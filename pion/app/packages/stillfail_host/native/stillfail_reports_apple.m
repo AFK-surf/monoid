@@ -284,7 +284,8 @@ static int sf_wd_tick(sf_wd_state *st, int active, uint64_t now_uptime_ms, uint6
 
 /// A kept report as its `$exception` event, as `account` (the signed-in account's id), with `here`'s properties (the
 /// app and device now: what the report itself does not say) under what the report says of the build and device it
-/// came from. kept: {"kind": "crash" | "hang" | "watchdog_hang", "at": ms, "hang_ms": ms, "diagnostic": MetricKit's JSON}.
+/// came from. kept: {"kind": "crash" | "hang" | "watchdog_hang", "at": ms, "hang_ms": ms, "diagnostic": MetricKit's JSON;
+/// a watchdog hang's "frames", "app_version" and "app_build" instead of a diagnostic}.
 static NSDictionary *sf_report_event(NSDictionary *kept, NSString *rid, NSString *account, NSDictionary *here) {
   NSString *kind = sf_string(kept[@"kind"]);
   NSString *uuid = sf_report_uuid(rid);
@@ -842,7 +843,9 @@ __attribute__((unused)) static void sf_mem_runaway_finish_live_clear(
 ///   crash:          exc=EXC_BAD_ACCESS(0x1) sig=SIGSEGV at=stillfail+0x12ab0 frames=stillfail+0x12ab0,libsystem_c.dylib+0x45f0
 ///                   exc=EXC_CRASH(0x0) sig=SIGABRT objc=NSInvalidArgumentException term=SIGNAL:0x6 at=... frames=...
 ///   watchdog_hang:  hang_ms=5200 frames=stillfail+0x12ab0,CoreFoundation+0x1f00
-/// (`sig`, `objc`, `term`, `at` and `frames` only where MetricKit said them; none at all: nil, and the app says
+/// Each also says the app's version and build that crashed or hung (`app=0.1.163(163)`, `app=0.1.163`, `app=(163)`): a
+/// crash comes the next start, perhaps in a newer app, and its offsets are read against its own build's binary.
+/// (`sig`, `objc`, `term`, `app`, `at` and `frames` only where said; none at all: nil, and the app says
 /// `detected_on_launch`.)
 static const NSUInteger SF_DETAIL_MAX = 480;
 static const NSUInteger SF_DETAIL_FRAMES = 6;
@@ -897,6 +900,13 @@ static NSString *sf_detail_term(id reason) {
   return [NSString stringWithFormat:@"%@:%@", ns, code];
 }
 
+/// The app's version and build as one word (`app=0.1.163(163)`, either alone), of `[A-Za-z0-9._]`; nil for neither.
+static NSString *sf_detail_app(id version, id build) {
+  NSString *v = sf_detail_token(version, NO, 24), *b = sf_detail_token(build, NO, 16);
+  if (!v && !b) return nil;
+  return b ? [NSString stringWithFormat:@"app=%@(%@)", v ?: @"", b] : [@"app=" stringByAppendingString:v];
+}
+
 /// One frame as `module+0xoffset` (`sf_frames`', `sf_wd_frames`').
 static NSString *sf_detail_frame(NSDictionary *f) {
   unsigned long long off = [f[@"offset"] isKindOfClass:NSNumber.class] ? [f[@"offset"] unsignedLongLongValue] : 0;
@@ -939,19 +949,25 @@ static NSString *sf_crash_trace_detail(NSDictionary *kept) {
   if (name) [words addObject:[@"objc=" stringByAppendingString:name]];
   NSString *term = sf_detail_term(meta[@"terminationReason"]);
   if (term) [words addObject:[@"term=" stringByAppendingString:term]];
+  NSString *app = sf_detail_app(meta[@"appVersion"], meta[@"appBuildVersion"]);
+  if (app) [words addObject:app];
   NSArray<NSDictionary *> *frames = sf_frames(sf_dict(d[@"callStackTree"]));
   if (frames.count) [words addObject:[@"at=" stringByAppendingString:sf_detail_frame(frames.firstObject)]];
   if (!words.count) return nil;
   return sf_detail_with_frames([words componentsJoinedByString:@" "], frames);
 }
 
-/// A kept watchdog hang's detail (`{"kind": "watchdog_hang", "hang_ms": ms, "frames": …}`): how long the main thread
-/// was held and its frames (`sf_wd_frames`, never their symbols); nil without a length.
+/// A kept watchdog hang's detail (`{"kind": "watchdog_hang", "hang_ms": ms, "app_version", "app_build", "frames": …}`):
+/// how long the main thread was held, the app that hung and its frames (`sf_wd_frames`, never their symbols); nil
+/// without a length.
 static NSString *sf_watchdog_trace_detail(NSDictionary *kept) {
   id raw = kept[@"hang_ms"];
   double ms = [raw isKindOfClass:NSNumber.class] ? [raw doubleValue] : 0;
   if (!(ms >= 1 && ms < 1e12)) return nil;
-  return sf_detail_with_frames([NSString stringWithFormat:@"hang_ms=%llu", (unsigned long long)ms], sf_wd_frames(kept[@"frames"]));
+  NSString *head = [NSString stringWithFormat:@"hang_ms=%llu", (unsigned long long)ms];
+  NSString *app = sf_detail_app(kept[@"app_version"], kept[@"app_build"]);
+  if (app) head = [head stringByAppendingFormat:@" %@", app];
+  return sf_detail_with_frames(head, sf_wd_frames(kept[@"frames"]));
 }
 
 /// `crash_pending`'s bit for a kept report's kind: 1 crash, 2 watchdog_hang, 4 memory_runaway, 8 hang (MetricKit's).
@@ -1913,6 +1929,10 @@ static void sf_watchdog_record(uint64_t hang_ms) {
   NSString *rid = [[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""] lowercaseString];
   NSMutableDictionary *kept = [@{@"kind" : @"watchdog_hang", @"at" : @(at), @"hang_ms" : @(hang_ms)} mutableCopy];
   if (frames.count) kept[@"frames"] = frames;
+  // (the app that hung, as a MetricKit report says its own: the next start may be a newer one)
+  NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+  if (sf_string(info[@"CFBundleShortVersionString"])) kept[@"app_version"] = info[@"CFBundleShortVersionString"];
+  if (sf_string(info[@"CFBundleVersion"])) kept[@"app_build"] = info[@"CFBundleVersion"];
   NSString *path = [sf_kept_dir() stringByAppendingPathComponent:[rid stringByAppendingPathExtension:@"json"]];
   [NSFileManager.defaultManager createDirectoryAtPath:sf_kept_dir() withIntermediateDirectories:YES attributes:nil error:nil];
   NSData *data = [NSJSONSerialization dataWithJSONObject:kept options:0 error:nil];

@@ -278,11 +278,35 @@ static void test_crash_detail(void) {
     @"terminationReason" : @"Namespace SIGNAL, Code 0xb",
     @"virtualMemoryRegionInfo" : @"0 is not in any region /Users/lin/secret",
     @"appVersion" : @"0.1.163",
+    @"appBuildVersion" : @"163",
   };
   NSDictionary *k = crash_kept(meta, @[ @[ @"stillfail", @0x12ab0 ], @[ @"libsystem_c.dylib", @0x45f0 ] ], 1000);
   check_eq(sf_crash_trace_detail(k),
-           @"exc=EXC_BAD_ACCESS(0x1) sig=SIGSEGV term=SIGNAL:0xb at=stillfail+0x12ab0 frames=stillfail+0x12ab0,libsystem_c.dylib+0x45f0",
-           "crash detail: exception, code, signal, termination, where and frames");
+           @"exc=EXC_BAD_ACCESS(0x1) sig=SIGSEGV term=SIGNAL:0xb app=0.1.163(163) at=stillfail+0x12ab0 frames=stillfail+0x12ab0,libsystem_c.dylib+0x45f0",
+           "crash detail: exception, code, signal, termination, app, where and frames");
+
+  // The app that crashed: version and build, either alone, neither; odd bytes and long ones made safe and short.
+  check_eq(sf_crash_trace_detail(crash_kept(@{@"signal" : @6, @"appVersion" : @"0.1.162"}, @[], 0)), @"sig=SIGABRT app=0.1.162",
+           "crash detail: version alone");
+  check_eq(sf_crash_trace_detail(crash_kept(@{@"signal" : @6, @"appBuildVersion" : @162}, @[], 0)), @"sig=SIGABRT app=(162)",
+           "crash detail: build alone (a number)");
+  check_eq(sf_crash_trace_detail(crash_kept(@{@"signal" : @6, @"appVersion" : @"", @"appBuildVersion" : @[]}, @[], 0)), @"sig=SIGABRT",
+           "crash detail: neither version nor build");
+  check_eq(sf_crash_trace_detail(crash_kept(@{@"appVersion" : @"1.0", @"appBuildVersion" : @"7"}, @[], 0)), @"app=1.0(7)",
+           "crash detail: the app alone");
+  NSMutableString *longVersion = [NSMutableString stringWithString:@"1.0 beta/lin (x)"];
+  for (int i = 0; i < 40; i++) [longVersion appendString:@"版"];
+  check_eq(sf_crash_trace_detail(crash_kept(@{@"signal" : @6, @"appVersion" : longVersion, @"appBuildVersion" : @"37 (TestFlight) more and more"}, @[], 0)),
+           @"sig=SIGABRT app=1.0_beta_lin__x_________(37__TestFlight__)", "crash detail: app word made safe, version 24 and build 16 at most");
+  // The app's word is in the head: frames never push it out of the 480 bytes.
+  NSMutableArray *wideFrames = [NSMutableArray array];
+  for (int i = 0; i < 6; i++) [wideFrames addObject:@[ [@"" stringByPaddingToLength:60 withString:@"m" startingAtIndex:0], @(0xffffffffffffULL) ]];
+  NSString *full = sf_crash_trace_detail(crash_kept(@{@"exceptionType" : @1, @"exceptionCode" : @1, @"signal" : @11,
+                                                       @"terminationReason" : @"Namespace SPRINGBOARD, Code 0x8badf00d",
+                                                       @"objectiveCexceptionReason" : @{@"exceptionName" : [@"" stringByPaddingToLength:60 withString:@"E" startingAtIndex:0]},
+                                                       @"appVersion" : longVersion, @"appBuildVersion" : @"1234567890123456789"}, wideFrames, 0));
+  check(full.length <= 480, "crash detail: at most 480 bytes with the app's word");
+  check_contains(full, @" app=1.0_beta_lin__x_________(1234567890123456) at=", "crash detail: the app's word kept before the frames");
 
   // An uncaught Objective-C exception: its name, never its message.
   NSDictionary *objc = crash_kept(@{
@@ -367,6 +391,13 @@ static void test_watchdog_detail(void) {
   check_eq(sf_watchdog_trace_detail(k), @"hang_ms=5200 frames=stillfail+0x12ab0,CoreFoundation+0x1f00",
            "watchdog detail: length and frames, never symbols");
   check_eq(sf_watchdog_trace_detail(@{@"kind" : @"watchdog_hang", @"hang_ms" : @2100.7}), @"hang_ms=2100", "watchdog detail: no frames");
+  check_eq(sf_watchdog_trace_detail(@{@"kind" : @"watchdog_hang", @"hang_ms" : @2500, @"app_version" : @"0.1.163", @"app_build" : @"163",
+                                      @"frames" : @[ @{@"binary" : @"stillfail", @"offset" : @16} ]}),
+           @"hang_ms=2500 app=0.1.163(163) frames=stillfail+0x10", "watchdog detail: the app that hung");
+  check_eq(sf_watchdog_trace_detail(@{@"kind" : @"watchdog_hang", @"hang_ms" : @2500, @"app_build" : @"163"}), @"hang_ms=2500 app=(163)",
+           "watchdog detail: build alone");
+  check_eq(sf_watchdog_trace_detail(@{@"kind" : @"watchdog_hang", @"hang_ms" : @2500, @"app_version" : @"0.1.163"}), @"hang_ms=2500 app=0.1.163",
+           "watchdog detail: version alone");
   check_eq(sf_watchdog_trace_detail(@{@"kind" : @"watchdog_hang"}), nil, "watchdog detail: none without a length");
   check_eq(sf_watchdog_trace_detail(@{@"kind" : @"watchdog_hang", @"hang_ms" : @"5200"}), nil, "watchdog detail: length not a number");
   check_eq(sf_watchdog_trace_detail(@{@"kind" : @"watchdog_hang", @"hang_ms" : @1e300}), nil, "watchdog detail: length out of range");
