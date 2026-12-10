@@ -12,6 +12,28 @@ import vm from "node:vm";
 const APP_JS = readFileSync(new URL("../pion/app/web/app.js", import.meta.url), "utf8");
 const CORE_TS = readFileSync(new URL("../web/src/mbui/core.ts", import.meta.url), "utf8");
 
+test("web boot skips an optional asset whose download fails after successful headers", async (t) => {
+  const { fetchOptionalAsset } = await import("../web/src/mbui/boot.ts");
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(Uint8Array.of(1, 2));
+      controller.error(new TypeError("download interrupted"));
+    },
+  });
+  t.mock.method(globalThis, "fetch", async () => new Response(body, { status: 200 }));
+  assert.equal(await fetchOptionalAsset("/font.woff2"), null);
+});
+
+test("web boot gives complete assets their bytes and skips missing assets", async (t) => {
+  const { fetchOptionalAsset } = await import("../web/src/mbui/boot.ts");
+  const bytes = Uint8Array.of(1, 2, 3);
+  t.mock.method(globalThis, "fetch", async (url: string) => url === "/font.woff2"
+    ? new Response(bytes)
+    : new Response("Not found", { status: 404 }));
+  assert.deepEqual(await fetchOptionalAsset("/font.woff2"), bytes);
+  assert.equal(await fetchOptionalAsset("/missing.woff2"), null);
+});
+
 test("pion/app/web/app.js hands async bootStillfail promise and beforeRun hook to __mbappBoot and propagates rejection", async () => {
   const dir = mkdtempSync(join(tmpdir(), "sf-web-boot-"));
   try {
