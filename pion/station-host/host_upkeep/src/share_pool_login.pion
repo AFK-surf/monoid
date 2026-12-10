@@ -15,11 +15,13 @@ pub let POOL_LOGIN_KEPT_MS : Int64 = 600000L
 pub let POOL_LOGIN_CODE_MOST : Int = 2048
 pub let POOL_NOT_POOL : String = "machine is not a pool host"
 pub let POOL_LOGIN_BUSY : String = "pool_login_busy"
-pub let POOL_LOGIN_RECENT_MOST : Int = 16
+pub let POOL_LOGIN_RECENT_MOST : Int = 1024
 pub let POOL_LOGINS_FILE : String = "pool-logins.json"
 let POOL_LOGIN_URL_MOST : Int = 4096
-// The most cancels and answers kept between two turns of the sessions actor (an answer past it given at once).
+// The most config puts waiting for the sessions actor: one more is refused before it is taken.
 let POOL_LOGIN_ASKED_MOST : Int = 64
+// The room a put's answer keeps for its login within the state's budget (a snapshot is far less: a link of 4096 at most).
+pub let POOL_LOGIN_ROOM : Int = 6144
 
 // Every reason a snapshot ever says (pool-login.ts `POOL_LOGIN_WORDS`): never what a command printed.
 pub let POOL_WORD_TIMED_OUT : String = "sign-in timed out"
@@ -157,52 +159,92 @@ pub fn pool_login_ask_json(a : PoolLoginAsk) -> base_codec::Json {
   base_codec::json_obj(f)
 }
 
-fn pl_printable(s : String) -> Bool {
-  for i in 0..<s.length() {
-    let c = s.code_unit_at(i)
-    if c <= 0x20 || c >= 0x7f { return false }
-  }
-  true
-}
-
-// The hosts each runtime's sign-in sends a person to, a host or one under it (pool-login.ts `POOL_LOGIN_HOSTS`).
-fn pl_hosts(runtime : String) -> Array[String] {
+// Where each runtime's sign-in sends a person, its host and path exactly (pool-login.ts `POOL_LOGIN_PAGES`).
+fn pl_pages(runtime : String) -> Array[String] {
   match runtime {
-    "claude" => ["claude.ai", "claude.com", "anthropic.com"]
-    "codex" => ["openai.com", "chatgpt.com"]
-    "agy" => ["accounts.google.com"]
-    "copilot" => ["github.com"]
+    "claude" => ["claude.com/cai/oauth/authorize", "claude.ai/oauth/authorize", "console.anthropic.com/oauth/authorize"]
+    "codex" => ["auth.openai.com/codex/device", "auth.openai.com/oauth/authorize"]
+    "agy" => ["accounts.google.com/o/oauth2/auth", "accounts.google.com/o/oauth2/v2/auth"]
+    "copilot" => ["github.com/login/device"]
     _ => []
   }
 }
 
-fn pl_first_of(s : String, from : Int, chars : String) -> Int {
-  for i in from..<s.length() { if chars.contains(s.slice(i, i + 1)) { return i } }
-  -1
+// The public parameters a sign-in page's link may carry (pool-login.ts `POOL_LOGIN_PARAMS`).
+let POOL_LOGIN_PARAMS : Array[String] = [
+  "code", "client_id", "response_type", "redirect_uri", "scope", "state", "code_challenge", "code_challenge_method", "access_type", "prompt",
+  "login_hint", "email", "hd", "include_granted_scopes", "audience", "organization", "originator", "codex_cli_simplified_flow", "id_token_add_organizations", "user_code",
+]
+
+fn pl_hex(c : Int) -> Int {
+  if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 97 && c <= 102 { c - 87 } else { -1 }
 }
 
-// A link said only where it is `runtime`'s own sign-in page (pool-login.ts `saidUrl`): `https://`, printable ASCII, no
-// user or port, its host one of `pl_hosts` or under one, no secret parameter in its query or fragment.
+// A parameter's name as unescaped (pool-login.ts `paramName`; none: a bad escape, or not of `[a-z0-9_]`).
+fn pl_param_name(raw : String) -> Option[String] {
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < raw.length() {
+    let c = raw.code_unit_at(i)
+    if c == 37 {
+      if i + 2 >= raw.length() { return None }
+      let h = pl_hex(raw.code_unit_at(i + 1))
+      let l = pl_hex(raw.code_unit_at(i + 2))
+      if h < 0 || l < 0 { return None }
+      sb.write_byte((h * 16 + l).to_byte())
+      i += 3
+    } else {
+      sb.write_byte(c.to_byte())
+      i += 1
+    }
+  }
+  let out = sb.to_string()
+  if out == "" { return None }
+  for j in 0..<out.length() {
+    let x = out.code_unit_at(j)
+    if !((x >= 97 && x <= 122) || (x >= 48 && x <= 57) || x == 95) { return None }
+  }
+  Some(out)
+}
+
+// A parameter's value (pool-login.ts `PARAM_VALUE`): unreserved characters, percent escapes, and `!$()*+,;=:@/?`.
+fn pl_param_value(v : String) -> Bool {
+  let mut i = 0
+  while i < v.length() {
+    let c = v.code_unit_at(i)
+    if c == 37 {
+      if i + 2 >= v.length() { return false }
+      if pl_hex(v.code_unit_at(i + 1)) < 0 || pl_hex(v.code_unit_at(i + 2)) < 0 { return false }
+      i += 3
+      continue
+    }
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || "-._~!$()*+,;=:@/?".contains(v.slice(i, i + 1))
+    if !ok { return false }
+    i += 1
+  }
+  true
+}
+
+// A link said only where it is `runtime`'s own sign-in page read as a browser reads it (pool-login.ts `saidUrl`):
+// `https://`, the page's host and path exactly, a query of public parameters alone, never a fragment.
 pub fn pool_said_url(u : Option[String], runtime : String) -> Option[String] {
   let s = match u { Some(x) => x; None => return None }
-  if s.length() > POOL_LOGIN_URL_MOST || s.length() < 8 || !pl_printable(s) { return None }
-  if station_common::ascii_lower(s.slice(0, 8)) != "https://" { return None }
-  let end = pl_first_of(s, 8, "/?#")
-  let host = station_common::ascii_lower(s.slice(8, if end < 0 { s.length() } else { end }))
-  if host == "" || host.contains("@") || host.contains(":") { return None }
-  let mut known = false
-  for d in pl_hosts(runtime) { if host == d || host.ends_with("." + d) { known = true } }
-  if !known { return None }
-  if end >= 0 {
-    let tail = s.slice(end, s.length())
-    let q = tail.index_of("?")
-    let h = tail.index_of("#")
-    let query = if q < 0 { "" } else { tail.slice(q + 1, if h > q { h } else { tail.length() }) }
-    let frag = if h < 0 { "" } else { tail.slice(h + 1, tail.length()) }
-    for part in (query + "&" + frag).replace(";", "&").split("&") {
-      let eq = part.index_of("=")
-      let name = station_common::ascii_lower(if eq < 0 { part } else { part.slice(0, eq) })
-      if ["access_token", "refresh_token", "code_verifier", "id_token", "cookie", "password", "client_secret", "token"].contains(name) { return None }
+  if s.length() > POOL_LOGIN_URL_MOST || !s.starts_with("https://") { return None }
+  let rest = s.slice(8, s.length())
+  let q = rest.index_of("?")
+  let page = if q < 0 { rest } else { rest.slice(0, q) }
+  if !pl_pages(runtime).contains(page) { return None }
+  if q >= 0 {
+    let query = rest.slice(q + 1, rest.length())
+    if query != "" {
+      for part in query.split("&") {
+        let eq = part.index_of("=")
+        match pl_param_name(if eq < 0 { part } else { part.slice(0, eq) }) {
+          Some(name) if POOL_LOGIN_PARAMS.contains(name) => ()
+          _ => return None
+        }
+        if eq >= 0 && !pl_param_value(part.slice(eq + 1, part.length())) { return None }
+      }
     }
   }
   Some(s)
@@ -261,43 +303,70 @@ pub fn ShareEventQueue::pool_login_said(self : ShareEventQueue, now : Int64) -> 
   match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
 }
 
-// A config put: its `login` ("" for none) handed on, a cancel kept apart (`pool_cancels`) so a newer `login` never
-// hides it, and its answer (the state, `done`) given by the sessions actor once it took the `login`; false where the
-// answers kept are many (the caller answers itself).
-fn ShareEventQueue::push_pool_login(self : ShareEventQueue, text : String, answer : Option[(String, host_http::Pending)]) -> Bool {
+// A config put as it was taken, for the sessions actor to act on in turn: how often the station had left the pool's
+// role then and whether it was a pool, its `login` ("" for none), and its answer (the put's state, made with room for a
+// login, and where it is told) that the sessions actor gives once it acted on it, its own login then in it.
+pub struct PoolConfigOp {
+  pub left_gen : Int64
+  pub is_pool : Bool
+  pub login : String
+  pub state : String
+  pub answer : Option[host_http::Pending]
+}
+
+// How often this station has left the pool's role, as the share actor counted it last.
+pub fn ShareEventQueue::pool_left_gen(self : ShareEventQueue) -> Int64 {
   let st = self.inner.lock()
-  match base_codec::json_parse(text) {
-    Ok(j) if jstr(j, "action") == "cancel" => {
-      let id = jstr(j, "id")
-      if !st.pool_cancels.contains(id) && st.pool_cancels.length() < POOL_LOGIN_ASKED_MOST { st.pool_cancels.push(id) }
-      match base_codec::json_parse(st.pool_latest) { Ok(l) if jstr(l, "id") == id => st.pool_latest = ""; _ => () }
-    }
-    Ok(_) => st.pool_latest = text
-    Err(_) => ()
-  }
-  st.pool_configured = true
-  let kept = match answer {
-    Some(a) if st.pool_answers.length() < POOL_LOGIN_ASKED_MOST => { st.pool_answers.push(a); true }
-    _ => false
-  }
+  let v = st.pool_left_gen
   self.inner.unlock()
-  kept
+  v
 }
 
+// Whether another put may be taken: none past POOL_LOGIN_ASKED_MOST waiting, so none is ever let go.
+fn ShareEventQueue::pool_room(self : ShareEventQueue) -> Bool {
+  let st = self.inner.lock()
+  let ok = st.pool_ops.length() < POOL_LOGIN_ASKED_MOST
+  self.inner.unlock()
+  ok
+}
+
+fn ShareEventQueue::push_pool_op(self : ShareEventQueue, login : String, state : String, answer : Option[host_http::Pending]) -> Unit {
+  let st = self.inner.lock()
+  st.pool_ops.push(PoolConfigOp::{ left_gen: st.pool_left_gen, is_pool: st.pool_is, login: login, state: state, answer: answer })
+  self.inner.unlock()
+}
+
+// (said too where the status socket reads it before a request's body: `ShareHandle::pool_is`)
 fn Sharing::pool_said_role(self : Sharing) -> Unit {
-  match self.lending.events { Some(q) => q.set_pool(self.pool_role() == "pool"); None => () }
+  let pool = self.pool_role() == "pool"
+  match self.lending.events { Some(q) => q.set_pool(pool); None => () }
+  self.view_set("pool:role", if pool { Some("pool") } else { None })
 }
 
-// What a config put hands the sessions actor (pool-login.ts `configured`): its `login` unless the put was of an older
-// revision ("": none), the sessions actor woken; with `answer`, the put's answer (its state), which the sessions actor
-// gives once it took the `login`, its `login` then as it stands. True: the answer is the sessions actor's to give.
-fn Sharing::pool_configured(self : Sharing, login : String, answer : Option[(String, host_http::Pending)]) -> Bool {
+// Whether this station is a pool now, as the share actor said it last (`pool_said_role`).
+pub fn ShareHandle::pool_is(self : ShareHandle) -> Bool {
+  let view = self.slots_view.lock()
+  let pool = view.get("pool:role") == Some("pool")
+  self.slots_view.unlock()
+  pool
+}
+
+// Whether a config put may be taken now (pool-login.ts has no bound: its puts wait their turn): the sessions actor
+// behind on as many as POOL_LOGIN_ASKED_MOST refuses another (503) before it is taken, so none is let go.
+fn Sharing::pool_puts_room(self : Sharing) -> Bool {
+  match self.lending.events { Some(q) => q.pool_room(); None => true }
+}
+
+// What a config put hands the sessions actor (pool-login.ts `configured`), in the order taken: the role as it stands
+// now, its `login` unless the put was of an older revision ("": none), and its answer (`state`, `done`), which the
+// sessions actor gives once it acted on it. True: the answer is the sessions actor's to give.
+fn Sharing::pool_configured(self : Sharing, login : String, state : String, answer : Option[host_http::Pending]) -> Bool {
   match self.lending.events {
     Some(q) => {
       q.set_pool(self.pool_role() == "pool")
-      let kept = q.push_pool_login(login, answer)
+      q.push_pool_op(login, state, answer)
       self.wake_sessions()
-      kept
+      answer.is_some()
     }
     None => false
   }

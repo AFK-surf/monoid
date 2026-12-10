@@ -191,14 +191,15 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     route("GET", /^\/*profiles\/+([^/]+)\/+login(?:\/.*)?$/, (r, [id]) =>
       answer((a) => {
         const profile = known(a, segment(id!));
-        return ok({ job: a.logins.get(profile) });
+        return ok({ job: a.memberJob(profile) });
       }),
     ),
     route("DELETE", /^\/*profiles\/+([^/]+)\/+login(?:\/.*)?$/, (r, [id]) =>
       answer((a) => {
         const profile = known(a, segment(id!));
-        a.logins.cancel(profile);
-        return ok({ job: a.logins.get(profile) });
+        // (the pool's console's sign-in is none of a member's: never cancelled from here)
+        if (a.memberJob(profile) !== null) a.logins.cancel(profile);
+        return ok({ job: a.memberJob(profile) });
       }),
     ),
     route("POST", /^\/*profiles\/+([^/]+)\/+login(?:\/.*)?$/, (r, [id]) => answer(async (a) => ok({ job: await a.startLogin(segment(id!), r.viewer, r.lang) }))),
@@ -214,6 +215,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
       answer(async (a) => {
         const i = input(r);
         const code = i.code === undefined || i.code === null ? "" : typeof i.code === "string" ? i.code : JSON.stringify(i.code);
+        if (a.memberJob(segment(id!)) === null) throw new Refusal(400, tr(r.lang, "station.login.notWaitingForCode"));
         try {
           return ok({ job: await a.logins.submitCode(segment(id!), code, r.lang) });
         } catch (e) {
@@ -316,7 +318,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     route("DELETE", /^\/*logins\/+([^/]+)\/*$/, (r, [id]) =>
       answer(async (a) => {
         const login = segment(id!);
-        if (!a.hasPending(login)) return noRoute(r);
+        if (!a.hasPending(login) || a.memberJob(login) === null) return noRoute(r);
         await a.dropLogin(login);
         return ok({ ok: true });
       }),
@@ -324,7 +326,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     route("POST", /^\/*logins\/+([^/]+)\/+code(?:\/.*)?$/, (r, [id]) =>
       answer(async (a) => {
         const login = segment(id!);
-        if (!a.hasPending(login)) return noRoute(r);
+        if (!a.hasPending(login) || a.memberJob(login) === null) return noRoute(r);
         const i = input(r);
         const code = i.code === undefined || i.code === null ? "" : typeof i.code === "string" ? i.code : JSON.stringify(i.code);
         try {

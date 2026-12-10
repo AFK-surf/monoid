@@ -76,21 +76,27 @@ test "a pool login's requests are taken only of their shape" {
   }
 }
 
-test "what a pool login says is never a credential: its runtime's own sign-in link over HTTPS, a device code" {
+test "what a pool login says is never a credential: its runtime's own sign-in page as a browser reads it, a device code" {
   for ok in [
-    ("claude", "https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=y&code_challenge=c&redirect_uri=https%3A%2F%2Fplatform.claude.com"),
-    ("claude", "https://claude.ai/oauth/authorize?state=y"), ("claude", "https://console.anthropic.com/oauth"),
-    ("codex", "https://auth.openai.com/codex/device"), ("codex", "https://chatgpt.com/auth"),
-    ("agy", "https://accounts.google.com/o/oauth2/auth?client_id=x&scope=openid"), ("copilot", "https://github.com/login/device"),
+    ("claude", "https://claude.com/cai/oauth/authorize?code=true&client_id=x&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Aprofile+user%3Ainference&code_challenge=c-_9&code_challenge_method=S256&state=y"),
+    ("claude", "https://claude.ai/oauth/authorize?state=y"), ("claude", "https://console.anthropic.com/oauth/authorize?client_id=x"),
+    ("codex", "https://auth.openai.com/codex/device"), ("codex", "https://auth.openai.com/oauth/authorize?originator=codex_cli_rs&codex_cli_simplified_flow=true&state=y"),
+    ("agy", "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=x.apps.googleusercontent.com&prompt=consent&redirect_uri=http%3A%2F%2Flocalhost%3A1&response_type=code&scope=openid&state=y"),
+    ("agy", "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&%73tate=y"), ("copilot", "https://github.com/login/device"),
   ] {
     debug_assert(pool_said_url(Some(ok.1), ok.0) == Some(ok.1), "said: " + ok.1)
   }
   for bad in [
-    ("claude", "http://claude.com/cai/oauth/authorize"), ("claude", "https://user:pass@claude.com/x"), ("claude", "https://claude.com:8443/x"),
-    ("claude", "https://claude.com.evil.example/x"), ("claude", "https://evilclaude.com/x"), ("claude", "https://x@login.claude.ai/x"), ("claude", "http://xclaude.ai/x"), ("claude", "https://evil.example/claude.com"), ("claude", "https://github.com/login/device"),
-    ("codex", "https://auth.openai.com/cb?access_token=x"), ("codex", "https://auth.openai.com/cb#refresh_token=x"), ("agy", "https://accounts.google.com/x?code_verifier=v"),
-    ("copilot", "https://github.com/x?a=1;id_token=y"), ("claude", "javascript:alert(1)"), ("claude", "https://claude.ai/a b"), ("claude", "https://claude.ai/\u{e4}"),
-    ("claude", "https://claude.ai/" + pl_rep("a", 4096)),
+    ("claude", "http://claude.com/cai/oauth/authorize"), ("claude", "https://user:pass@claude.com/cai/oauth/authorize"), ("claude", "https://claude.com:8443/cai/oauth/authorize"),
+    ("claude", "https://claude.com.evil.example/cai/oauth/authorize"), ("claude", "https://evilclaude.com/cai/oauth/authorize"), ("claude", "https://x@claude.ai/oauth/authorize"),
+    ("claude", "http://xclaude.ai/oauth/authorize"), ("claude", "https://evil.example\\@claude.ai/oauth/authorize"), ("claude", "https://claude.ai\\@evil.example/oauth/authorize"),
+    ("claude", "HTTPS://claude.ai/oauth/authorize"), ("claude", "https://CLAUDE.ai/oauth/authorize"), ("claude", "https://claude.ai/oauth/authorize/../../x"),
+    ("claude", "https://claude.ai/oauth/%61uthorize"), ("claude", "https://claude.ai/settings/usage"), ("claude", "https://github.com/login/device"),
+    ("codex", "https://auth.openai.com/cb?access_token=x"), ("codex", "https://auth.openai.com/codex/device#refresh_token=x"), ("codex", "https://auth.openai.com/codex/device#x"),
+    ("codex", "https://auth.openai.com/oauth/authorize?%61ccess_token=x"), ("codex", "https://auth.openai.com/oauth/authorize?state=y&unknown=1"),
+    ("agy", "https://accounts.google.com/o/oauth2/auth?code_verifier=v"), ("agy", "https://accounts.google.com/o/oauth2/auth?state=a b"), ("agy", "https://accounts.google.com/o/oauth2/auth?state='x'"),
+    ("agy", "https://accounts.google.com/o/oauth2/auth?state=%zz"), ("copilot", "https://github.com/login/device?a=1;id_token=y"), ("claude", "javascript:alert(1)"),
+    ("claude", "https://claude.ai/oauth/authorize?state=\u{e4}"), ("claude", "https://claude.ai/oauth/authorize?state=" + pl_rep("a", 4096)),
   ] {
     debug_assert(pool_said_url(Some(bad.1), bad.0).is_none(), "not said: " + bad.1)
   }
@@ -115,29 +121,38 @@ test "the share actor says whether it is a pool, hands each config's login on, a
   sharing.pool_asked(None, Some(base_codec::json_stringify(sp_config(put))), host_http::Pending::waiting(ch))
   match ch.try_recv() { Ok(Some(r)) => panic("answered before the sessions actor took it: " + r.body); _ => () }
   debug_assert(q.is_pool(), "a pool now")
+  debug_assert(sharing.slots_view.lock().get("pool:role") == Some("pool"), "said where the socket reads it before a body")
+  sharing.slots_view.unlock()
   let evs = q.drain()
   debug_assert(evs.length() == 1, "one config handed on")
   match evs[0] {
-    PoolConfigured(left, cancels, latest, answers) => {
-      debug_assert(left == 0L && cancels.length() == 0 && latest == "{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\"}", latest)
-      debug_assert(answers.length() == 1 && jstr(pl_json(answers[0].0), "role") == "pool", "its answer waits")
+    PoolConfigured(ops) => {
+      debug_assert(ops.length() == 1 && ops[0].left_gen == 0L && ops[0].is_pool && ops[0].login == "{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\"}", ops[0].login)
+      debug_assert(ops[0].answer.is_some() && jstr(pl_json(ops[0].state), "role") == "pool" && jget(pl_json(ops[0].state), "login") is Null, "its answer waits, room kept for its login")
     }
     _ => panic("not a config")
   }
-  // One of an older revision: its login never handed on; a cancel never hidden by a newer login; the role left counted
-  // though it came back.
+  // One of an older revision: its login never handed on. Each put is kept in the order taken with the role as it was:
+  // none hidden by the next, a role left counted though it came back.
   sharing.pool_asked(None, Some(base_codec::json_stringify(sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"login\":{\"id\":\"plg_9\",\"action\":\"cancel\"}}"))), host_http::Pending::waiting(ch))
-  match q.drain()[0] { PoolConfigured(_, cancels, latest, _) => debug_assert(cancels.length() == 0 && latest == "", "stale: " + latest); _ => panic("not a config") }
+  match q.drain()[0] { PoolConfigured(ops) => debug_assert(ops.length() == 1 && ops[0].login == "", "stale: " + ops[0].login); _ => panic("not a config") }
   sharing.pool_asked(None, Some(base_codec::json_stringify(sp_config("{\"revision\":3,\"role\":\"pool\",\"leases\":[],\"login\":{\"id\":\"plg_1\",\"action\":\"cancel\"}}"))), host_http::Pending::waiting(ch))
   sharing.pool_asked(None, Some(base_codec::json_stringify(sp_config("{\"revision\":4,\"role\":\"none\"}"))), host_http::Pending::waiting(ch))
   sharing.pool_asked(None, Some(base_codec::json_stringify(sp_config("{\"revision\":5,\"role\":\"pool\",\"leases\":[],\"login\":{\"id\":\"plg_2\",\"action\":\"run\",\"runtime\":\"codex\"}}"))), host_http::Pending::waiting(ch))
   match q.drain()[0] {
-    PoolConfigured(left, cancels, latest, answers) => {
-      debug_assert(left == 1L && q.is_pool(), "left once, a pool again")
-      debug_assert(cancels == ["plg_1"] && latest.contains("plg_2") && answers.length() == 3, latest)
+    PoolConfigured(ops) => {
+      debug_assert(ops.length() == 3 && q.pool_left_gen() == 1L, "three in order, left once")
+      debug_assert(ops[0].login.contains("cancel") && ops[0].left_gen == 0L && ops[0].is_pool, ops[0].login)
+      debug_assert(ops[1].login == "" && ops[1].left_gen == 1L && !ops[1].is_pool, "the role left")
+      debug_assert(ops[2].login.contains("plg_2") && ops[2].left_gen == 1L && ops[2].is_pool, ops[2].login)
     }
     _ => panic("not a config")
   }
+  // The sessions actor behind on as many as it keeps: another put refused before it is taken.
+  for i in 0..<64 { sharing.pool_asked(None, Some(base_codec::json_stringify(sp_config("{\"revision\":" + (10 + i).to_string() + ",\"role\":\"pool\",\"leases\":[]}"))), host_http::Pending::waiting(Channel::new(1))) }
+  sharing.pool_asked(None, Some(base_codec::json_stringify(sp_config("{\"revision\":99,\"role\":\"none\"}"))), host_http::Pending::waiting(ch))
+  match ch.try_recv() { Ok(Some(r)) => debug_assert(r.status == 503, r.body); _ => panic("not refused") }
+  debug_assert(sharing.pool_role() == "pool" && q.drain().length() == 1, "not taken: still a pool")
   // The sign-in the sessions actor told: said, then forgotten once it ended longer than its ten minutes ago.
   let now = host_shim::wall_ms()
   q.say_pool_login("{\"id\":\"plg_1\",\"state\":\"needs_code\"}", -1L)

@@ -513,9 +513,6 @@ export class Accounts {
   /// The sign-ins for new profiles being settled (pendingChanged), by id: whether it was told again meanwhile.
   private settling = new Map<string, boolean>();
   private pending = new Map<string, Pending>();
-  /// The sign-ins a pool's console runs on this station (share/pool-login.ts), by the id each runs under: never in what a
-  /// member is shown (`loginsView`, a profile's `login`), as the Pion station shows none of its console's to members.
-  private poolKeys = new Set<string>();
   /// Ids of profiles being made (their home moved or linked, not yet saved): taken, as a saved one's.
   private readonly making = new Set<string>();
   /// Profiles whose default placeholder name is being upgraded to their discovered account email.
@@ -1461,8 +1458,6 @@ export class Accounts {
 
   /// POST /profiles/:id/login: a subscription profile signed in (again).
   async startLogin(id: string, viewer: Viewer, lang: Lang = stationLang(), pool = false): Promise<LoginJob> {
-    if (pool) this.poolKeys.add(id);
-    else this.poolKeys.delete(id);
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
     const kind = accessKind(profile);
@@ -1484,13 +1479,13 @@ export class Accounts {
     if (kind === "opencode-go") return this.logins.startConsole({ id, home: profile.home }, lang);
     if (kimi) return this.logins.startKimi({ id, home: profile.home }, lang);
     if (profile.runtime === "cursor") return this.logins.startCursor({ id, home: profile.home }, lang);
-    if (profile.runtime === "copilot") return this.logins.startCopilot({ id, home: profile.home }, lang);
+    if (profile.runtime === "copilot") return this.logins.startCopilot({ id, home: profile.home, pool }, lang);
     let email: string | null = null;
     // A company's Google account signs in again the way it did (as it was made, or as its sign-in's file says).
     if (profile.runtime === "agy") {
       const access = profile.access as { enterprise?: unknown } | undefined;
       const enterprise = access?.enterprise === true || agyCompany(await readFile(agyToken(profile.home), "utf8").catch(() => ""));
-      return this.logins.start({ id, runtime: "agy", home: profile.home, ...(enterprise ? { enterprise } : {}) }, lang);
+      return this.logins.start({ id, runtime: "agy", home: profile.home, pool, ...(enterprise ? { enterprise } : {}) }, lang);
     }
     if (profile.runtime === "claude") {
       const fromHome = await accountEmailSoon("claude", profile.home);
@@ -1503,7 +1498,7 @@ export class Accounts {
     if (profile.runtime === "kiro") return this.logins.start({ id, runtime: "kiro", home: profile.home, kiro: await kiroMethodNoted(profile.home) }, lang);
     // (one on the Google AI Ultra plan signs in to it again: ultra.ts)
     const plan = (profile.access as Json)?.plan;
-    return this.logins.start({ id, runtime: profile.runtime, home: profile.home, ...(email ? { email } : {}), ...(typeof plan === "string" ? { plan } : {}) }, lang);
+    return this.logins.start({ id, runtime: profile.runtime, home: profile.home, pool, ...(email ? { email } : {}), ...(typeof plan === "string" ? { plan } : {}) }, lang);
   }
 
   /// POST /logins: signing a subscription in before there is a profile; the profile is made once it succeeds.
@@ -1515,7 +1510,6 @@ export class Accounts {
   /// subscription here is that plan's is signed in to it with none named, as cores before `plan` send).
   async newLogin(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang(), pool = false): Promise<{ id: string; job: LoginJob }> {
     const id = `login-${randomBytes(4).toString("hex")}`;
-    if (pool) this.poolKeys.add(id);
     const home = join(this.deps.data, "homes", id);
     if (typeof input.service === "string" && input.service !== "") {
       const adapter = this.services.get(input.service);
@@ -1537,7 +1531,7 @@ export class Accounts {
     if (input.access === "agy-enterprise") {
       this.pending.set(id, { runtime: "agy", access: "agy-enterprise", home, by: viewer, created: null, error: null });
       log.info("accounts", "company Google sign-in for a new profile started", { login: id, by: viewer.email });
-      return { id, job: await this.logins.start({ id, runtime: "agy", home, enterprise: true }, lang) };
+      return { id, job: await this.logins.start({ id, runtime: "agy", home, enterprise: true, pool }, lang) };
     }
     const kiro = typeof input.access === "string" ? KIRO_ACCESS[input.access] : undefined;
     if (kiro !== undefined) {
@@ -1553,8 +1547,15 @@ export class Accounts {
     const plan = ultra !== undefined ? ULTRA_PLAN : undefined;
     this.pending.set(id, { runtime, home, by: viewer, created: null, error: null, ...(plan !== undefined ? { plan } : {}) });
     log.info("accounts", "sign-in for a new profile started", { login: id, runtime, by: viewer.email, ...(plan !== undefined ? { plan } : {}) });
-    const job = runtime === "cursor" ? await this.logins.startCursor({ id, home }, lang) : runtime === "copilot" ? await this.logins.startCopilot({ id, home }, lang) : await this.logins.start({ id, runtime, home, ...(plan !== undefined ? { plan } : {}) }, lang);
+    const job = runtime === "cursor" ? await this.logins.startCursor({ id, home }, lang) : runtime === "copilot" ? await this.logins.startCopilot({ id, home, pool }, lang) : await this.logins.start({ id, runtime, home, pool, ...(plan !== undefined ? { plan } : {}) }, lang);
     return { id, job };
+  }
+
+  /// The sign-in under `id` as a member is shown it (the profile's page, `GET /profiles/:id/login`): none where the
+  /// pool's console runs it (share/pool-login.ts), which a member never sees, cancels or gives a code.
+  memberJob(id: string): LoginJob | null {
+    const job = this.logins.get(id);
+    return job?.pool === true ? null : job;
   }
 
   /// Whether a sign-in for a new profile is under that id.
@@ -1574,7 +1575,6 @@ export class Accounts {
     const pending = this.pending.get(id);
     if (!pending) return;
     this.pending.delete(id);
-    this.poolKeys.delete(id);
     this.logins.cancel(id);
     this.changed();
     if (pending.created === null) await rm(pending.home, { recursive: true, force: true });
@@ -1792,8 +1792,9 @@ export class Accounts {
       });
     } catch (e) {
       log.warn("accounts", "the signed-in profile was not saved", { login: id, error: (e as Error).message });
-      await rename(target, p.home).catch(() => {});
-      return this.pendingFailed(id, tr(lang, "station.login.saveFailed", { error: (e as Error).message }));
+      // (its home where it is now: back in its place, or still where it was moved to)
+      const back = await rename(target, p.home).then(() => true, () => false);
+      return this.pendingFailed(id, tr(lang, "station.login.saveFailed", { error: (e as Error).message }), back ? p.home : target);
     }
     p.created = profileId;
     this.changed();
@@ -1802,12 +1803,13 @@ export class Accounts {
     this.background.after(PENDING_KEPT_MS, () => void this.dropLogin(id));
   }
 
-  /// A sign-in for a new profile that made none: why kept for its page, its home (no profile's) removed.
-  private pendingFailed(id: string, error: string) {
+  /// A sign-in for a new profile that made none: why kept for its page, its home (no profile's, at `home`) removed.
+  private pendingFailed(id: string, error: string, home?: string) {
     const p = this.pending.get(id);
     if (p) {
       p.error = error;
-      void rm(p.home, { recursive: true, force: true }).catch(() => {});
+      const at = home ?? p.home;
+      void rm(at, { recursive: true, force: true }).catch((e) => log.warn("accounts", "a new profile's home that made none was not removed", { login: id, home: at, error: (e as Error).message }));
     }
     this.changed();
   }
@@ -3448,7 +3450,7 @@ export class Accounts {
         check: checkView,
         // One on a model server the station starts itself: the server's state (absent for every other profile).
         ...(servedBy(p) !== undefined ? { serving: this.deps.modelServers?.view(servedBy(p)!) ?? { state: "cold" } } : {}),
-        login: viewer !== undefined && this.poolKeys.has(p.id) ? null : this.logins.get(p.id),
+        login: viewer !== undefined ? this.memberJob(p.id) : this.logins.get(p.id),
         quota: this.quotaSeen(p.id, viewer),
         // Shared with the workspace's other stations, or another station's (absent: neither; old clients ignore it).
         share: this.deps.shared?.view(p, viewer?.workspace ?? null) ?? null,
@@ -3977,7 +3979,7 @@ export class Accounts {
 
   /// The overview's `logins`: sign-ins for new profiles.
   loginsView(viewer?: Viewer): Json[] {
-    return [...this.pending.entries()].filter(([id]) => viewer === undefined || !this.poolKeys.has(id)).map(([id, p]) => ({ id, runtime: p.runtime ?? null, ...(p.service !== undefined ? { service: p.service } : {}), job: this.logins.get(id), created: p.created, error: p.error }));
+    return [...this.pending.entries()].filter(([id]) => viewer === undefined || this.logins.get(id)?.pool !== true).map(([id, p]) => ({ id, runtime: p.runtime ?? null, ...(p.service !== undefined ? { service: p.service } : {}), job: this.logins.get(id), created: p.created, error: p.error }));
   }
 
   /// The overview's `machineLogins`.

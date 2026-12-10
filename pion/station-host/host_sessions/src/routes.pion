@@ -226,22 +226,36 @@ fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done 
 }
 
 // The local status socket's pool sign-ins (`/v1/pool/logins*`, api/status.ts), the sessions actor's (pool_logins.pion).
-pub fn register_pool_logins(routes : host_http::Routes, box : host_runtime::Mailbox[Request]) -> Unit {
-  routes.add("POST","/v1/pool/logins",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+pub fn register_pool_logins(routes : host_http::Routes, box : host_runtime::Mailbox[Request], share : host_upkeep::ShareHandle) -> Unit {
+  routes.add("POST","/v1/pool/logins",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    match pool_login_before_body(req, share) { Some(r) => return host_http::Handler::Respond(r); None => () }
     host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, pool_login_command("start", "", text), done) })
   }))
   routes.pattern("GET","/v1/pool/logins/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    match pool_login_before_body(req, share) { Some(r) => return host_http::Handler::Respond(r); None => () }
     let id = http::url_decode(req.path.split("/")[4].replace("+","%2B"))
     host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PoolLogin("get", id, "", false), done) })
   }))
   routes.pattern("DELETE","/v1/pool/logins/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    match pool_login_before_body(req, share) { Some(r) => return host_http::Handler::Respond(r); None => () }
     let id = http::url_decode(req.path.split("/")[4].replace("+","%2B"))
     host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PoolLogin("cancel", id, "", false), done) })
   }))
   routes.pattern("POST","/v1/pool/logins/:id/code",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    match pool_login_before_body(req, share) { Some(r) => return host_http::Handler::Respond(r); None => () }
     let id = http::url_decode(req.path.split("/")[4].replace("+","%2B"))
     host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, pool_login_command("code", id, text), done) })
   }))
+}
+
+// What a pool sign-in's request is answered before its body is read (api/status.ts): 409 off a pool, 413 where its
+// length is said past POOL_LOGIN_BODY_MOST (one sent in chunks is cut by its length once read: `pool_login_command`).
+fn pool_login_before_body(req : host_http::Request, share : host_upkeep::ShareHandle) -> Option[host_http::Reply] {
+  if !share.pool_is() { return Some(said(409, host_upkeep::POOL_NOT_POOL)) }
+  match req.head.content_length() {
+    Some(n) if n > POOL_LOGIN_BODY_MOST.to_int64() => Some(said(413, "the pool login request is too large"))
+    _ => None
+  }
 }
 
 // The most a pool sign-in's request may be (api/status.ts `POOL_LOGIN_MOST`): one past it handed on without its body.

@@ -51,12 +51,16 @@ fn plt_login(id : String, fresh : Bool, home : String, state : String, ev : Int6
 
 // The pool's entry for sign-in `p` (its run: `p`'s start).
 fn plt_entry(id : String, p : ProfileLogin) -> PoolLoginEntry {
-  PoolLoginEntry::{ id: id, runtime: "claude", key: p.id, run: p.started_at, profile: if p.fresh { "" } else { p.id }, fresh: p.fresh, started_at: p.started_at, expires_at: p.expires_at, applied: 0L, code_error: None, ended: None, ended_at: -1L }
+  PoolLoginEntry::{ id: id, runtime: "claude", key: p.id, run: p.event_id, profile: if p.fresh { "" } else { p.id }, fresh: p.fresh, started_at: p.started_at, expires_at: p.expires_at, applied: 0L, code_error: None, ended: None, ended_at: -1L }
 }
 
 // A config put as the share actor hands it on: how often the station had left the pool's role, and its `login`.
 fn plt_put(door : ProfileDoor, w : host_upkeep::Words, q : host_upkeep::ShareEventQueue, left : Int64, text : String) -> Unit {
-  door.pool_configured(w, q, left, [], text, [])
+  door.pool_configured(w, q, [plt_op(q, left, text, None)])
+}
+
+fn plt_op(q : host_upkeep::ShareEventQueue, left : Int64, text : String, answer : Option[host_http::Pending]) -> host_upkeep::PoolConfigOp {
+  host_upkeep::PoolConfigOp::{ left_gen: left, is_pool: q.is_pool(), login: text, state: "{\"role\":\"pool\",\"login\":null}", answer: answer }
 }
 
 fn plt_body(r : host_http::Reply) -> base_codec::Json { match base_codec::json_parse(r.body) { Ok(j) => j; Err(_) => panic("not JSON: " + r.body) } }
@@ -257,7 +261,8 @@ test "pool logins: a person's sign-in over the pool's replaces it untouched; a c
   door.logins.pool_login = Some(plt_entry("p1", mine))
   // A person signs the profile in again here: another run in its place.
   let theirs = plt_login("lin-example-com", false, root + "/homes/lin-example-com", "needs_code", 9202L)
-  let theirs2 = ProfileLogin::{ ..theirs, started_at: mine.started_at + 1000L }
+  // (in the same millisecond: told apart by its run alone)
+  let theirs2 = ProfileLogin::{ ..theirs, started_at: mine.started_at }
   door.logins.pending.set("lin-example-com", theirs2)
   let s = plt_body(door.pool_login_route(w, q, "get", "p1", "", false))
   debug_assert(field(s, "state") == "failed" && field(s, "error") == host_upkeep::POOL_WORD_REPLACED && prop(s, "url") is Null, base_codec::json_stringify(s))
@@ -302,19 +307,30 @@ test "pool logins: a station that left the pool ends the sign-in though it came 
   let p = plt_login("login-ll", true, root + "/homes/login-ll", "needs_code", 9301L)
   door.logins.pending.set("login-ll", p)
   door.logins.pool_login = Some(plt_entry("plg_l", p))
-  // pool -> none -> pool between two turns: still ended.
-  let ch : Channel[host_http::Reply] = Channel::new(2)
-  door.pool_configured(w, q, 1L, [], "", [("{\"role\":\"pool\",\"login\":null}", host_http::Pending::waiting(ch))])
-  debug_assert(!door.logins.pending.contains("login-ll"), "ended")
+  // pool -> none -> pool between two turns: still ended; each put answered with its own login; a run put before the
+  // role was left never started after it.
+  q.set_pool(false)
+  q.set_pool(true)
+  let ch : Channel[host_http::Reply] = Channel::new(4)
+  let ch2 : Channel[host_http::Reply] = Channel::new(4)
+  door.pool_configured(w, q, [
+    plt_op(q, 0L, "{\"id\":\"plg_old\",\"action\":\"run\",\"runtime\":\"codex\"}", Some(host_http::Pending::waiting(ch2))),
+    plt_op(q, 1L, "", Some(host_http::Pending::waiting(ch))),
+  ])
+  debug_assert(!door.logins.pending.contains("login-ll") && door.logins.pending.length() == 0, "ended, the old run never started")
+  match ch2.recv() { Some(r) => debug_assert(field(prop(plt_body(r), "login"), "id") == "plg_l", "the first put's own answer: " + r.body); None => panic("no answer") }
   match ch.recv() {
     Some(r) => debug_assert(r.status == 200 && field(prop(plt_body(r), "login"), "state") == "cancelled" && field(plt_body(r), "role") == "pool", r.body)
     None => panic("no answer")
   }
-  // A cancel never hidden by a newer login of another id in the same turn.
+  // With nothing under way, a run put before a role left and taken back is never started after it.
+  door.pool_configured(w, q, [plt_op(q, 0L, "{\"id\":\"plg_older\",\"action\":\"run\",\"runtime\":\"codex\"}", None), plt_op(q, 1L, "", None)])
+  debug_assert(door.logins.pending.length() == 0 && field(door.logins.pool_said_now().unwrap_or(base_codec::json_null()), "id") != "plg_older", "never started")
+  // A cancel and a run of another id put one after the other: each acted on in turn.
   let p2 = plt_login("login-l2", true, root + "/homes/login-l2", "needs_code", 9302L)
   door.logins.pending.set("login-l2", p2)
   door.logins.pool_login = Some(plt_entry("plg_m", p2))
-  door.pool_configured(w, q, 1L, ["plg_m"], "{\"id\":\"plg_n\",\"action\":\"run\",\"profile_id\":\"keyed\"}", [])
+  door.pool_configured(w, q, [plt_op(q, 1L, "{\"id\":\"plg_m\",\"action\":\"cancel\"}", None), plt_op(q, 1L, "{\"id\":\"plg_n\",\"action\":\"run\",\"profile_id\":\"keyed\"}", None)])
   debug_assert(!door.logins.pending.contains("login-l2"), "the cancel taken")
   debug_assert(field(door.logins.pool_said_now().unwrap_or(base_codec::json_null()), "id") == "plg_n", "then the newest login")
   let big = door.pool_login_route(w, q, "code", "plg_n", "", true)
@@ -337,5 +353,70 @@ test "pool logins: an Antigravity CLI profile signed in by a company's account s
     debug_assert(station_sys::write_file_atomic(tok, c.0.to_bytes(), mode=384), "write")
     debug_assert(agy_company_signed_in(home) == c.1, c.0)
   }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "pool logins: a takeover of one past its deadline whose profile is being written is busy; past as many ended in ten minutes none starts" {
+  let root = plt_root("takeover")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let cp = plt_login("login-cp", true, root + "/homes/login-cp", "verifying", 9401L)
+  let late = ProfileLogin::{ ..cp, expires_at: cp.started_at - 1L }
+  door.logins.pending.set("login-cp", late)
+  let gate = LoginCommitGate::new()
+  let tok = host_runtime::CancelToken::new()
+  debug_assert(gate.try_begin_commit(tok), "the worker took it")
+  door.logins.interactive.set("login-cp", InteractiveLoginState::{ kind: InteractiveLoginKind::Copilot, provider: "copilot", run_id: 1L, cancel: tok, gate: gate, device_code: "", device_id: "", cursor_uuid: "", cursor_verifier: "", poll_interval_ms: 5000L, next_poll_at: 0L, in_flight: true, words: None })
+  door.logins.pool_login = Some(PoolLoginEntry::{ ..plt_entry("plg_cp", late), runtime: "copilot" })
+  let r = door.pool_login_route(w, q, "start", "", "{\"id\":\"plg_new\",\"runtime\":\"codex\"}", false)
+  debug_assert(r.status == 409 && field(plt_body(r), "error") == host_upkeep::POOL_LOGIN_BUSY && field(prop(plt_body(r), "login"), "id") == "plg_cp", r.body)
+  debug_assert(door.logins.pending.length() == 1, "no second sign-in")
+  late.state = "done"
+  late.created = Some("copilot-sub")
+  debug_assert(field(plt_body(door.pool_login_route(w, q, "get", "plg_cp", "", false)), "profile_id") == "copilot-sub", "its profile said")
+  // 1024 ended within ten minutes: a new id refused, every one of them still answered.
+  let now = host_shim::wall_ms()
+  let many : Array[base_codec::Json] = []
+  for i in 0..<1024 { many.push(base_codec::json_obj([("id", base_codec::json_str("p" + i.to_string())), ("runtime", base_codec::json_str("codex")), ("profile_id", base_codec::json_null()), ("state", base_codec::json_str("failed")), ("error", base_codec::json_null()), ("started_at", base_codec::json_int64(now)), ("expires_at", base_codec::json_int64(now)), ("code_seq_applied", base_codec::json_int64(0L)), ("ended_at", base_codec::json_int64(now))])) }
+  door.logins.pool_recent = many
+  let full = door.pool_login_route(w, q, "start", "", "{\"id\":\"p-new\",\"runtime\":\"codex\"}", false)
+  debug_assert(full.status == 429, full.body)
+  let first = door.pool_login_route(w, q, "get", "p0", "", false)
+  debug_assert(field(plt_body(first), "state") == "failed", "the first still answered: " + first.body)
+  match cp.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+// pool-logins.json as both stations write and read it (station/test/share-pool-login.test.ts `RECENT_FILE`).
+let PLT_RECENT_FILE : String = "{\"recent\":[{\"id\":\"plg_x\",\"runtime\":\"codex\",\"profile_id\":\"lin-example-com\",\"state\":\"done\",\"error\":null,\"started_at\":1000,\"expires_at\":901000,\"code_seq_applied\":2,\"ended_at\":5000}]}\n"
+
+test "pool logins: the ended ones read as Node writes them and written as it reads them; said again after a restart and as asked again" {
+  let root = plt_root("file")
+  let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  // Node's file, its record dated now so it is within its ten minutes: read back and said at once after a restart.
+  let now = host_shim::wall_ms()
+  let file = PLT_RECENT_FILE.replace("\"ended_at\":5000", "\"ended_at\":" + now.to_string())
+  debug_assert(station_sys::write_file_atomic(root + "/share/pool-logins.json", file.to_bytes(), mode=384) || (station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(root + "/share/pool-logins.json", file.to_bytes(), mode=384)), "Node's file")
+  let door = plt_door(root)
+  door.pool_login_publish(q)
+  let said = q.pool_login_said(host_shim::wall_ms())
+  debug_assert(field(said, "id") == "plg_x" && field(said, "profile_id") == "lin-example-com" && base_codec::json_stringify(prop(said, "code_seq_applied")) == "2" && prop(said, "url") is Null, base_codec::json_stringify(said))
+  // A new one ending is written in Node's form, the record before kept.
+  let p = plt_login("login-zz", true, root + "/homes/login-zz", "failed", 9501L)
+  door.logins.pending.set("login-zz", p)
+  door.logins.pool_login = Some(plt_entry("plg_z", p))
+  let _ = door.pool_login_route(w, q, "get", "plg_z", "", false)
+  let kept = match station_sys::read_file_strict(root + "/share/pool-logins.json") { Ok(b) => b.to_string(); Err(_) => panic("not kept") }
+  debug_assert(kept.starts_with("{\"recent\":[{\"id\":\"plg_x\",\"runtime\":\"codex\",\"profile_id\":\"lin-example-com\",\"state\":\"done\",\"error\":null,\"started_at\":1000,\"expires_at\":901000,\"code_seq_applied\":2,\"ended_at\":") && kept.contains("{\"id\":\"plg_z\",\"runtime\":\"claude\",\"profile_id\":null,\"state\":\"failed\",\"error\":\"sign-in failed\",\"started_at\":") && kept.ends_with("}]}\n"), kept)
+  // Asked again with nothing under way (a config's run, a cancel): said again as the one last ended, nothing started.
+  plt_put(door, w, q, 0L, "{\"id\":\"plg_x\",\"action\":\"run\",\"runtime\":\"codex\"}")
+  debug_assert(field(door.logins.pool_said_now().unwrap_or(base_codec::json_null()), "id") == "plg_x" && door.logins.pending.length() == 1, "said again, nothing started")
+  plt_put(door, w, q, 0L, "{\"id\":\"plg_z\",\"action\":\"cancel\"}")
+  debug_assert(field(door.logins.pool_said_now().unwrap_or(base_codec::json_null()), "id") == "plg_z", "a cancel of it too")
+  match p.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }

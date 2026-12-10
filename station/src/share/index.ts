@@ -599,13 +599,15 @@ export class Sharing {
   /// Each account pool copy's lease generation here, raised as the copy is taken away (`poolStands`).
   private poolGen = new Map<string, number>();
 
-  /// The console's sign-ins on this pool station (pool-login.ts), none where the accounts are not given.
+  /// The console's sign-ins on this pool station (pool-login.ts), none where the accounts are not given; and how often
+  /// this station left the pool's role, which a sign-in started across ends by.
   readonly poolLogins: PoolLogins | null;
+  private poolLeftGen = 0;
 
   constructor(deps: SharingDeps) {
     this.deps = deps;
     this.time = new Fibers("share", deps.clock);
-    this.poolLogins = deps.poolLogins === undefined ? null : new PoolLogins({ ...deps.poolLogins, file: join(this.root, POOL_LOGINS_FILE), isPool: () => this.pool.role === "pool", now: () => this.time.now(), profile: (id) => this.profiles().find((p) => p?.id === id) });
+    this.poolLogins = deps.poolLogins === undefined ? null : new PoolLogins({ ...deps.poolLogins, file: join(this.root, POOL_LOGINS_FILE), leftGen: () => this.poolLeftGen, isPool: () => this.pool.role === "pool", now: () => this.time.now(), profile: (id) => this.profiles().find((p) => p?.id === id) });
     this.program = new MemoryProgram(this.root, {
       ...(deps.binary === undefined ? {} : { binary: deps.binary }),
     });
@@ -4341,14 +4343,22 @@ export class Sharing {
     if (given.role === "pool") await this.notePoolLogins();
     // (one at a time: a put of an older revision that waited never goes over one taken meanwhile)
     let login: PoolConfig["login"];
+    let gen: number | undefined;
     try {
       await this.poolSerial(async () => {
         const stale = given.revision < this.pool.revision;
-        await this.putPoolConfigNow(given);
+        const was = this.pool.role;
+        try {
+          await this.putPoolConfigNow(given);
+        } finally {
+          // (counted as the role is taken, whatever came of the rest: what is kept is what stands)
+          if (was === "pool" && this.pool.role !== "pool") this.poolLeftGen++;
+        }
         if (!stale) login = given.login;
+        gen = this.poolLeftGen;
       });
     } finally {
-      await this.poolLogins?.configured(login);
+      await this.poolLogins?.configured(login, gen);
     }
     return this.poolState();
   }

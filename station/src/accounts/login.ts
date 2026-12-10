@@ -96,6 +96,11 @@ export type LoginJob = {
   browser?: boolean;
   /// The screen of the tab its page is open in, in the station's browser, while it is.
   screen?: string;
+  /// Which start of a sign-in it is, one number a start for the whole manager: a sign-in started again over it is
+  /// another (share/pool-login.ts follows its own run by it).
+  run?: number;
+  /// Started by the pool's console (share/pool-login.ts): never shown to, cancelled or given a code by a member.
+  pool?: true;
 };
 
 /// A sign-in's tab in the station's browser (logins/pages.ts) is known by this.
@@ -162,7 +167,12 @@ export const LOGIN_BROWSER_FILE = ".stillfail-login-state.json";
 /// Cloud) rather than a person's. `kiro`: how a Kiro sign-in signs in (absent: AWS Builder ID, what its command
 /// chose by itself before the way could be chosen).
 /// `plan`: the subscription's plan where it names one (ultra.ts: the Google AI Ultra plan's, its harness's sign-in).
-export type LoginProfile = { id: string; runtime: Runtime; home: string; email?: string | null; enterprise?: boolean; kiro?: KiroMethod; os?: string; plan?: string };
+/// `pool`: started by the pool's console (`LoginJob.pool`).
+export type LoginProfile = { id: string; runtime: Runtime; home: string; email?: string | null; enterprise?: boolean; kiro?: KiroMethod; os?: string; plan?: string; pool?: boolean };
+/// What a sign-in of the station's own (no command) is for: a profile's id and home, and whether the pool's console
+/// started it.
+type SignInProfile = { id: string; home: string; pool?: boolean };
+const poolMark = (p: { pool?: boolean }): { pool?: true } => (p.pool === true ? { pool: true } : {});
 
 /// A sign-in under way: its command (none for OpenCode's, which `stop` ends), and the file its stand-in browser writes
 /// the pages it opens to.
@@ -444,14 +454,14 @@ export class LoginManager {
       delete env.SSH_CONNECTION;
       env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
       pathCommand = this.commands.agy ?? "agy";
-      if (terminal === null) return this.refused(profile.id, profile.runtime, tr(lang, "station.login.agyNoTerminal"));
+      if (terminal === null) return this.refused(profile.id, profile.runtime, tr(lang, "station.login.agyNoTerminal"), undefined, profile.pool === true);
       [command, args] = terminal;
     } else {
       env.CODEX_HOME = profile.home;
       [command, args] = [this.commands.codex, ["login", "--device-auth"]];
     }
     const now = this.background.now();
-    const job: LoginJob = { profile: profile.id, runtime: profile.runtime, state: "starting", url: null, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS };
+    const job: LoginJob = { profile: profile.id, runtime: profile.runtime, state: "starting", url: null, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS, run, ...poolMark(profile) };
     const id = profile.id;
     // The shell lookup can take time. Record the sign-in first so cancelling or replacing it stops this start too.
     const running: Running = {
@@ -593,7 +603,7 @@ export class LoginManager {
 
   /// Starts signing an OpenCode Go profile in to the person's OpenCode Console account, replacing any running sign-in:
   /// a code from the Console, then asked about at the interval it gives until it is approved, refused or runs out.
-  startConsole(profile: { id: string; home: string }, lang: Lang = stationLang()): Promise<LoginJob> {
+  startConsole(profile: SignInProfile, lang: Lang = stationLang()): Promise<LoginJob> {
     return this.deviceSignIn(profile, "opencode", lang, {
       start: () => startDevice(this.console),
       ask: (code) => deviceToken(this.console, code),
@@ -606,7 +616,7 @@ export class LoginManager {
 
   /// Starts signing a Copilot profile in to GitHub the same way (copilot.ts, the Copilot CLI's OAuth app): a code for
   /// github.com/login/device, then the token the profile keeps for its sessions.
-  startCopilot(profile: { id: string; home: string }, lang: Lang = stationLang()): Promise<LoginJob> {
+  startCopilot(profile: SignInProfile, lang: Lang = stationLang()): Promise<LoginJob> {
     return this.deviceSignIn(profile, "copilot", lang, {
       start: () => startCopilotDevice(),
       ask: (code) => copilotDeviceToken(code),
@@ -616,7 +626,7 @@ export class LoginManager {
 
   /// Starts signing a Kimi Code profile in to the person's Kimi account the same way (kimi.ts), for a device of its own:
   /// the one it signed in on before where it has one (Kimi renews a token only for the device it was given to).
-  async startKimi(profile: { id: string; home: string }, lang: Lang = stationLang()): Promise<LoginJob> {
+  async startKimi(profile: SignInProfile, lang: Lang = stationLang()): Promise<LoginJob> {
     const deviceId = (await readKimi(profile.home))?.deviceId ?? newDeviceId();
     return this.deviceSignIn(profile, "kimi", lang, {
       start: () => startKimiDevice(this.kimi, deviceId),
@@ -628,7 +638,7 @@ export class LoginManager {
   /// A device authorization grant (RFC 8628) the station follows itself: a code, then asked about at the interval given
   /// until it is approved, refused or runs out; then what `keep` makes of the tokens written to the profile's home.
   private async deviceSignIn(
-    profile: { id: string; home: string },
+    profile: SignInProfile,
     provider: "opencode" | "kimi" | "copilot",
     lang: Lang,
     steps: { start: () => Promise<Device>; ask: (deviceCode: string) => Promise<DeviceAnswer>; keep: (token: Token) => Promise<() => void | Promise<void>> },
@@ -643,8 +653,8 @@ export class LoginManager {
     this.finished.delete(profile.id);
     const id = profile.id;
     const now = this.background.now();
-    const job: LoginJob = { profile: id, provider, state: "starting", url: null, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS };
     const run = ++this.runs;
+    const job: LoginJob = { profile: id, provider, state: "starting", url: null, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS, run, ...poolMark(profile) };
     const running: Running = { run, job, child: null, raw: "", output: "", exited: true, lang, home: profile.home, cancelTimer: () => {} };
     this.jobs.set(id, running);
     this.emit(id);
@@ -702,14 +712,14 @@ export class LoginManager {
 
   /// Starts signing a Cursor profile in to the person's Cursor account, replacing any running sign-in: a page to confirm
   /// the login on (no code), asked about until it is confirmed or runs out; then the key minted for the station.
-  async startCursor(profile: { id: string; home: string }, lang: Lang = stationLang()): Promise<LoginJob> {
+  async startCursor(profile: SignInProfile, lang: Lang = stationLang()): Promise<LoginJob> {
     this.cancel(profile.id);
     this.finished.delete(profile.id);
     const id = profile.id;
     const now = this.background.now();
     const handshake = cursorHandshake(this.cursor);
-    const job: LoginJob = { profile: id, runtime: "cursor", state: "needs_approval", url: handshake.url, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS };
     const run = ++this.runs;
+    const job: LoginJob = { profile: id, runtime: "cursor", state: "needs_approval", url: handshake.url, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS, run };
     const running: Running = { run, job, child: null, raw: "", output: "", exited: true, lang, home: profile.home, cancelTimer: () => {} };
     this.jobs.set(id, running);
     running.cancelTimer = this.background.after(TIMEOUT_MS, () => this.failRun(id, run, tr(lang, "station.login.timedOut")));
@@ -778,6 +788,7 @@ export class LoginManager {
     this.finished.delete(profile.id);
     const id = profile.id;
     const now = this.background.now();
+    const run = ++this.runs;
     const job: LoginJob = {
       profile: id,
       service: profile.service,
@@ -787,8 +798,8 @@ export class LoginManager {
       error: null,
       startedAt: now,
       expiresAt: now + TIMEOUT_MS,
+      run,
     };
-    const run = ++this.runs;
     const running: Running = {
       run,
       job,
@@ -817,9 +828,9 @@ export class LoginManager {
   }
 
   /// A sign-in that cannot be started here, recorded like any other failure, so the page shows why.
-  private refused(id: string, runtime: Runtime | undefined, error: string, service?: string): LoginJob {
+  private refused(id: string, runtime: Runtime | undefined, error: string, service?: string, pool = false): LoginJob {
     const now = this.background.now();
-    const failed: LoginJob = { profile: id, ...(runtime !== undefined ? { runtime } : {}), ...(service !== undefined ? { service } : {}), state: "failed", url: null, userCode: null, error, startedAt: now, expiresAt: now };
+    const failed: LoginJob = { profile: id, ...(runtime !== undefined ? { runtime } : {}), ...(service !== undefined ? { service } : {}), state: "failed", url: null, userCode: null, error, startedAt: now, expiresAt: now, run: ++this.runs, ...poolMark({ pool }) };
     this.finished.set(id, failed);
     this.emit(id);
     return { ...failed };

@@ -124,6 +124,9 @@ fn ProfileLogins::launch_interactive_login_with(
   }
   self.next_run_id += 1L
   let run_id = self.next_run_id
+  // (a run of its own as every sign-in has, which share/pool_logins.pion follows: profile_logins.pion `next_event`)
+  let ev_id = self.next_event
+  self.next_event += 1L
   let cancel = host_runtime::CancelToken::new()
   let gate = LoginCommitGate::new()
   let p = ProfileLogin::{
@@ -142,7 +145,7 @@ fn ProfileLogins::launch_interactive_login_with(
     created: None,
     create_error: None,
     child: None,
-    event_id: 0L,
+    event_id: ev_id,
     out_eof: true,
     err_eof: true,
     exited: true,

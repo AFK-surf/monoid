@@ -49,7 +49,7 @@ export type PoolLoginSnapshot = {
 
 /// How long an ended sign-in is still said, and how many ended ones are kept for an id asked again.
 export const POOL_LOGIN_KEPT_MS = 10 * 60_000;
-export const POOL_LOGIN_RECENT_MOST = 16;
+export const POOL_LOGIN_RECENT_MOST = 1024;
 export const POOL_LOGIN_CODE_MOST = 2048;
 /// The file of the ended ones, beside pool.json.
 export const POOL_LOGINS_FILE = "pool-logins.json";
@@ -72,15 +72,22 @@ export const POOL_LOGIN_WORDS = {
   notPool: POOL_NOT_POOL,
 } as const;
 
-/// The hosts each runtime's sign-in sends a person to (a host or one under it), over HTTPS alone.
-export const POOL_LOGIN_HOSTS: Record<PoolLoginRuntime, readonly string[]> = {
-  claude: ["claude.ai", "claude.com", "anthropic.com"],
-  codex: ["openai.com", "chatgpt.com"],
-  agy: ["accounts.google.com"],
-  copilot: ["github.com"],
+/// Where each runtime's sign-in sends a person: its host and path exactly (what the station's sign-ins print: Claude
+/// Code's authorize page, Codex's device page, Google's OAuth page for the Antigravity CLI, GitHub's device page).
+export const POOL_LOGIN_PAGES: Record<PoolLoginRuntime, readonly string[]> = {
+  claude: ["claude.com/cai/oauth/authorize", "claude.ai/oauth/authorize", "console.anthropic.com/oauth/authorize"],
+  codex: ["auth.openai.com/codex/device", "auth.openai.com/oauth/authorize"],
+  agy: ["accounts.google.com/o/oauth2/auth", "accounts.google.com/o/oauth2/v2/auth"],
+  copilot: ["github.com/login/device"],
 };
-/// Parameters a sign-in link never carries: one naming any of them is no link to say.
-const SECRET_PARAMS = ["access_token", "refresh_token", "code_verifier", "id_token", "cookie", "password", "client_secret", "token"];
+/// The parameters a sign-in page's link may carry, each public (OAuth 2.0 with PKCE, OpenID Connect, a device code).
+export const POOL_LOGIN_PARAMS = [
+  "code", "client_id", "response_type", "redirect_uri", "scope", "state", "code_challenge", "code_challenge_method", "access_type", "prompt",
+  "login_hint", "email", "hd", "include_granted_scopes", "audience", "organization", "originator", "codex_cli_simplified_flow", "id_token_add_organizations", "user_code",
+];
+/// What a parameter's value may hold: unreserved characters, percent escapes, and the sub-delimiters a browser reads in
+/// a query as they are (no `'`, which it would escape; no `&`, `#`, `\` or space).
+const PARAM_VALUE = /^(?:[A-Za-z0-9\-._~!$()*+,;=:@/?]|%[0-9A-Fa-f]{2})*$/;
 
 /// A request refused: its status and what is said (`login`: the sign-in it is about, where there is one).
 export class PoolLoginRefused extends Error {
@@ -100,28 +107,45 @@ const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof 
 const terminal = (s: LoginState) => s === "done" || s === "failed" || s === "cancelled";
 const waitingForCode = (s: LoginState | undefined) => s === "needs_code" || s === "needs_project";
 
-/// A link said only where it is `runtime`'s own sign-in page: `https://`, printable ASCII, no user or port, its host one
-/// of POOL_LOGIN_HOSTS (or under one), and no parameter of SECRET_PARAMS in its query or fragment.
+/// A link said only where it is `runtime`'s own sign-in page (POOL_LOGIN_PAGES), read as a browser reads it: `https://`,
+/// then the page's host and path exactly (so no user, port, `\`, escape or dot segment), then a query of public
+/// parameters alone (POOL_LOGIN_PARAMS, each name as unescaped), never a fragment; said as the browser's own reading
+/// of it, which is the link itself.
 export function saidUrl(u: unknown, runtime: PoolLoginRuntime): string | null {
-  if (typeof u !== "string" || u.length > URL_MOST || !u.slice(0, 8).toLowerCase().startsWith("https://")) return null;
-  for (let i = 0; i < u.length; i++) {
-    const c = u.charCodeAt(i);
-    if (c <= 0x20 || c >= 0x7f) return null;
-  }
+  if (typeof u !== "string" || u.length > URL_MOST || !u.startsWith("https://")) return null;
   const rest = u.slice(8);
-  const end = rest.search(/[/?#]/);
-  const host = (end < 0 ? rest : rest.slice(0, end)).toLowerCase();
-  if (host === "" || host.includes("@") || host.includes(":")) return null;
-  if (!POOL_LOGIN_HOSTS[runtime].some((d) => host === d || host.endsWith(`.${d}`))) return null;
-  const tail = end < 0 ? "" : rest.slice(end);
-  const q = tail.indexOf("?");
-  const h = tail.indexOf("#");
-  const params = [q < 0 ? "" : tail.slice(q + 1, h > q ? h : undefined), h < 0 ? "" : tail.slice(h + 1)].join("&");
-  for (const part of params.split(/[&;]/)) {
-    const name = part.split("=")[0]!.toLowerCase();
-    if (SECRET_PARAMS.includes(name)) return null;
+  const q = rest.indexOf("?");
+  const page = q < 0 ? rest : rest.slice(0, q);
+  if (!POOL_LOGIN_PAGES[runtime].includes(page)) return null;
+  if (q >= 0) {
+    const query = rest.slice(q + 1);
+    for (const part of query === "" ? [] : query.split("&")) {
+      const eq = part.indexOf("=");
+      const name = paramName(eq < 0 ? part : part.slice(0, eq));
+      if (name === null || !POOL_LOGIN_PARAMS.includes(name)) return null;
+      if (eq >= 0 && !PARAM_VALUE.test(part.slice(eq + 1))) return null;
+    }
   }
-  return u;
+  try {
+    const url = new URL(u);
+    return url.href === u ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/// A parameter's name as unescaped (null: one with an escape that is not one, or not of `[a-z0-9_]`).
+function paramName(raw: string): string | null {
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === "%") {
+      const hex = raw.slice(i + 1, i + 3);
+      if (!/^[0-9A-Fa-f]{2}$/.test(hex)) return null;
+      out += String.fromCharCode(parseInt(hex, 16));
+      i += 2;
+    } else out += raw[i];
+  }
+  return /^[a-z0-9_]+$/.test(out) ? out : null;
 }
 
 /// A device code said only where it is one (groups of 3 to 16 capitals or digits, up to four, joined by `-`).
@@ -229,6 +253,9 @@ export type PoolLoginDeps = {
   submitCode(key: string, code: string): Promise<LoginJob>;
   changes?: (listener: () => void) => () => void;
   file?: string;
+  /// How often this station has left the pool's role (share/index.ts `poolLeftGen`): a sign-in started across a change
+  /// of it is ended, a config's `login` of an earlier one never started.
+  leftGen?: () => number;
 };
 
 /// The sign-in under way or last ended: the console's id for it, the accounts' (`key`) and its run (`startedAt`), a new
@@ -238,6 +265,7 @@ type Entry = {
   id: string;
   runtime: PoolLoginRuntime;
   key: string;
+  run: number | undefined;
   profile: string | null;
   fresh: boolean;
   startedAt: number;
@@ -284,21 +312,54 @@ export class PoolLogins {
   #recent: Recent[] = [];
   #loaded: Promise<void>;
   #writes: Promise<void> = Promise.resolve();
+  /// The ended ones not written yet (a write that failed): written again with the next request.
+  #dirty = false;
+  #seenLeft: number;
   #turn: Promise<unknown> = Promise.resolve();
   #off: () => void;
   private readonly deps: PoolLoginDeps;
   constructor(deps: PoolLoginDeps) {
     this.deps = deps;
-    this.#loaded = deps.file === undefined ? Promise.resolve() : readFile(deps.file, "utf8").then((t) => void (this.#recent = readRecent(JSON.parse(t), deps.now()))).catch(() => {});
+    this.#seenLeft = deps.leftGen?.() ?? 0;
+    // (read back, the newest is said again as the one last ended, so the console hears it after a restart too)
+    this.#loaded = deps.file === undefined ? Promise.resolve() : readFile(deps.file, "utf8").then((t) => {
+      this.#recent = readRecent(JSON.parse(t), deps.now());
+      const last = this.#recent.reduce<Recent | null>((a, r) => (a === null || r.ended_at >= a.ended_at ? r : a), null);
+      if (last !== null && this.#entry === null) this.#entry = this.#entryOf(last);
+    }).catch(() => {});
     // (what ended is said as of when it ended, read or not)
     this.#off = deps.changes?.(() => void this.said()) ?? (() => {});
   }
 
   /// One request at a time: two ids asked at once never both start.
   #serial<T>(f: () => Promise<T>): Promise<T> {
-    const run = this.#turn.then(() => this.#loaded).then(f, f);
+    const run = this.#turn.then(() => this.#loaded).then(async () => {
+      try {
+        return await f();
+      } finally {
+        // (what ended is written before it is answered: a station taken over meanwhile never forgets it)
+        if (this.#dirty) this.#write();
+        await this.#writes;
+      }
+    });
     this.#turn = run.catch(() => {});
     return run;
+  }
+
+  /// An ended one kept, said again as the one last ended.
+  #entryOf(r: Recent): Entry {
+    const { ended_at: endedAt, ...rest } = r;
+    return { id: r.id, runtime: r.runtime, key: "", run: undefined, profile: r.profile_id, fresh: false, startedAt: r.started_at, expiresAt: r.expires_at, applied: r.code_seq_applied, codeError: null, ended: { ...rest, url: null, user_code: null }, endedAt };
+  }
+
+  /// Id `id` asked again with nothing under way: said again as the one last ended, where it ended within
+  /// POOL_LOGIN_KEPT_MS (true).
+  #again(id: string): boolean {
+    const now = this.deps.now();
+    const r = this.#recent.find((x) => x.id === id && now - x.ended_at <= POOL_LOGIN_KEPT_MS);
+    if (r === undefined) return false;
+    if (this.#entry === null || this.#entry.ended !== null) this.#entry = this.#entryOf(r);
+    return true;
   }
 
   /// The sign-in said now, null for none (`GET /v1/pool/state`'s `login`): one ended longer than POOL_LOGIN_KEPT_MS
@@ -361,16 +422,27 @@ export class PoolLogins {
   cancel(id: string): Promise<PoolLoginSnapshot | null> {
     return this.#serial(async () => {
       this.#pool();
-      return (await this.#cancel(id)) ?? this.#recentOf(id);
+      const s = await this.#cancel(id);
+      if (s !== null) return s;
+      this.#again(id);
+      return this.#recentOf(id);
     });
   }
 
   /// A config put (`PUT /v1/pool/config`, once taken): the station out of the pool's role ends what is under way; then
   /// its `login`, which is never refused as a request is: what it cannot do is said as that sign-in failed, a busy
   /// station by the one under way.
-  configured(login: PoolLoginDirective | undefined): Promise<void> {
+  /// `gen`: how often the station had left the pool's role as the put was taken: a `login` of an earlier one than now is
+  /// not taken, and one left since the last put ends what is under way though the station is a pool again.
+  configured(login: PoolLoginDirective | undefined, gen?: number): Promise<void> {
     return this.#serial(async () => {
       const e = this.#entry;
+      const left = this.deps.leftGen?.() ?? 0;
+      if (left !== this.#seenLeft) {
+        this.#seenLeft = left;
+        if (e !== null && e.ended === null) await this.#cancel(e.id);
+      }
+      if (gen !== undefined && gen !== left) return;
       if (!this.deps.isPool()) {
         if (e !== null && e.ended === null) await this.#cancel(e.id);
         if (login !== undefined && login.action === "run" && this.said()?.id !== login.id && this.#recentOf(login.id) === null) this.#refused(login, POOL_NOT_POOL);
@@ -378,7 +450,7 @@ export class PoolLogins {
       }
       if (login === undefined) return;
       if (login.action === "cancel") {
-        await this.#cancel(login.id);
+        if ((await this.#cancel(login.id)) === null) this.#again(login.id);
         return;
       }
       try {
@@ -414,12 +486,17 @@ export class PoolLogins {
   async #begin(asked: PoolLoginStart): Promise<void> {
     const had = this.#entry;
     if (had !== null && had.id === asked.id) return;
-    if (this.#recentOf(asked.id) !== null) return;
     const now = this.said();
     if (had !== null && now !== null && !terminal(now.state)) {
+      if (this.#recentOf(asked.id) !== null) return;
       if (now.expires_at > this.deps.now()) throw new PoolLoginRefused(409, POOL_LOGIN_BUSY, now);
       await this.#cancel(had.id);
     }
+    if (this.#again(asked.id)) return;
+    // (every id that ended within POOL_LOGIN_KEPT_MS stays answerable: past as many, none is started)
+    const window = this.#recent.filter((r) => this.deps.now() - r.ended_at <= POOL_LOGIN_KEPT_MS).length;
+    if (window >= POOL_LOGIN_RECENT_MOST) throw new PoolLoginRefused(429, "too many pool sign-ins within ten minutes; ask again later");
+    const gen = this.deps.leftGen?.() ?? 0;
     if (asked.profile_id !== undefined) {
       const p = this.deps.profile(asked.profile_id);
       if (!isObject(p)) throw new PoolLoginRefused(404, `unknown profile ${asked.profile_id}`);
@@ -429,19 +506,32 @@ export class PoolLogins {
       if (!isPoolLoginRuntime(p.runtime)) throw new PoolLoginRefused(409, `only ${POOL_LOGIN_RUNTIMES.join(", ")} subscriptions are signed in for the pool`);
       if (asked.runtime !== undefined && asked.runtime !== p.runtime) throw new PoolLoginRefused(409, `profile ${asked.profile_id} is not a ${asked.runtime} subscription`);
       const job = await started(this.deps.startLogin(asked.profile_id));
-      this.#entry = { id: asked.id, runtime: p.runtime, key: asked.profile_id, profile: asked.profile_id, fresh: false, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null };
+      if (this.#leftMeanwhile(gen)) {
+        if (this.deps.job(asked.profile_id)?.run === job.run) this.deps.cancel(asked.profile_id);
+        throw new PoolLoginRefused(409, POOL_NOT_POOL);
+      }
+      this.#entry = { id: asked.id, runtime: p.runtime, key: asked.profile_id, run: job.run, profile: asked.profile_id, fresh: false, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null };
     } else {
       const runtime = asked.runtime!;
       const { id: key, job } = await started(this.deps.newLogin(asked.enterprise === true ? { access: "agy-enterprise" } : { runtime }));
-      this.#entry = { id: asked.id, runtime, key, profile: null, fresh: true, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null };
+      if (this.#leftMeanwhile(gen)) {
+        await this.deps.dropLogin(key);
+        throw new PoolLoginRefused(409, POOL_NOT_POOL);
+      }
+      this.#entry = { id: asked.id, runtime, key, run: job.run, profile: null, fresh: true, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null };
     }
     this.#snapshot(this.#entry!);
+  }
+
+  /// Whether the station left the pool's role (or is none now) since `gen` was read: what started meanwhile is ended.
+  #leftMeanwhile(gen: number): boolean {
+    return !this.deps.isPool() || (this.deps.leftGen?.() ?? 0) !== gen;
   }
 
   /// The accounts' sign-in `e` runs as, unless another run took its place (a person signing the profile in again here).
   #job(e: Entry): LoginJob | null | "replaced" {
     const job = this.deps.job(e.key);
-    return job !== null && job.startedAt !== e.startedAt ? "replaced" : job;
+    return job !== null && job.run !== e.run ? "replaced" : job;
   }
 
   /// A code typed in once: one at or below the sequence applied never again; without one, the next. One the sign-in is
@@ -493,7 +583,7 @@ export class PoolLogins {
     const p = login.profile_id === undefined ? undefined : this.deps.profile(login.profile_id);
     // (a profile of no runtime lent here said as Claude's: the field is never empty, the failure says why)
     const runtime: PoolLoginRuntime = login.runtime ?? (isPoolLoginRuntime(p?.runtime) ? p.runtime : "claude");
-    const entry: Entry = { id: login.id, runtime, key: "", profile: login.profile_id ?? null, fresh: false, startedAt: now, expiresAt: now, applied: 0, codeError: null, ended: null, endedAt: null };
+    const entry: Entry = { id: login.id, runtime, key: "", run: undefined, profile: login.profile_id ?? null, fresh: false, startedAt: now, expiresAt: now, applied: 0, codeError: null, ended: null, endedAt: null };
     this.#entry = entry;
     this.#end(entry, { id: login.id, runtime, profile_id: login.profile_id ?? null, state: "failed", url: null, user_code: null, error: why, started_at: now, expires_at: now, code_seq_applied: 0 });
   }
@@ -504,10 +594,19 @@ export class PoolLogins {
     e.endedAt = this.deps.now();
     const { url: _u, user_code: _c, ...rest } = s;
     this.#recent = [...this.#recent.filter((r) => r.id !== s.id && e.endedAt! - r.ended_at <= POOL_LOGIN_KEPT_MS), { ...rest, ended_at: e.endedAt }].slice(-POOL_LOGIN_RECENT_MOST);
+    this.#write();
+  }
+
+  /// The ended ones written beside pool.json, one write after another, each of them all as they stand; one that fails
+  /// logged and written again with the next request (`#dirty`).
+  #write() {
     const file = this.deps.file;
     if (file === undefined) return;
-    const text = `${JSON.stringify({ recent: this.#recent })}\n`;
-    this.#writes = this.#writes.then(() => writePrivateSoon(file, text)).catch((err) => log.warn("share", "the pool's ended sign-ins were not kept", { error: (err as Error).message }));
+    this.#dirty = false;
+    this.#writes = this.#writes.then(() => writePrivateSoon(file, `${JSON.stringify({ recent: this.#recent })}\n`)).catch((err) => {
+      this.#dirty = true;
+      log.warn("share", "the pool's ended sign-ins were not kept", { error: (err as Error).message });
+    });
   }
 
   /// What sign-in `e` says now, kept as it was once it ended: a new account's is `verifying` until its profile is made,

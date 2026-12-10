@@ -592,7 +592,8 @@ fn Sharing::drop_pool_slots(self : Sharing, id : String, station : String, ws : 
 }
 
 // GET /v1/pool/state (§2.3, index.ts `poolState`): never a credential; a pool's own profiles, lent or why not.
-fn Sharing::pool_state(self : Sharing, w : Option[World]) -> base_codec::Json {
+// `reserve`: a put's answer, its login (`null` here) given later by the sessions actor, so room is kept for it.
+fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = false) -> base_codec::Json {
   let role = self.pool_role()
   let accounts : Array[base_codec::Json] = []
   // (each account's stations named and of whole workspaces, said within the state's budget below)
@@ -665,9 +666,10 @@ fn Sharing::pool_state(self : Sharing, w : Option[World]) -> base_codec::Json {
     ("accounts", base_codec::json_arr(pool_capped(accounts))), ("trusted_hosts", base_codec::json_arr(trusted)), ("borrowed_leases", base_codec::json_arr([])),
     ("error", if unsupported { base_codec::json_str(POOL_CONSUMER_UNSUPPORTED) } else { base_codec::json_null() }),
     // (the console's sign-in on this pool station, as the sessions actor said it: never a credential)
-    ("login", self.pool_login_now()),
+    ("login", if reserve { base_codec::json_str(pool_room_mark()) } else { self.pool_login_now() }),
   ])
   pool_state_budgeted(out, accounts, said_of)
+  if reserve { base_codec::json_obj_set(obj_fields(out), "login", base_codec::json_null()) }
   out
 }
 
@@ -863,14 +865,16 @@ fn Sharing::pool_asked(self : Sharing, w : Option[World], config : Option[String
     None => { let _ = done.send(reply_json(200, self.pool_state(w))) }
     Some(text) => match base_codec::json_parse(text) {
       Ok(cfg) => {
+        if !self.pool_puts_room() { let _ = done.send(reply_json(503, base_codec::json_obj([("error", base_codec::json_str("the station is busy with the configs put before; ask again"))]))); return }
         // (its `login` handed on unless the put was of an older revision; whatever came of the put, the sessions actor
-        // told, so a station out of the pool's role ends the sign-in under way: index.ts `putPoolConfig`)
+        // told in turn, so a station out of the pool's role ends the sign-in under way: index.ts `putPoolConfig`)
         let stale = match (jget(cfg, "revision"), jget(self.pool, "revision")) { (Num(a, _), Num(b, _)) => a < b; _ => false }
         let got = self.put_pool_config(w, cfg)
         let login = match (got, jget(cfg, "login")) { (Ok(_), Obj(f)) if !stale => base_codec::json_stringify(base_codec::json_obj(f)); _ => "" }
-        // (its answer the sessions actor's once it took the login, so it says what the put did: index.ts `putPoolConfig`)
-        let answer = match got { Ok(v) => Some((base_codec::json_stringify(v), done)); Err(_) => None }
-        let given = self.pool_configured(login, answer)
+        // (its answer the sessions actor's once it acted on the login, so it says what the put did, within the budget with
+        // room kept for that login: index.ts `putPoolConfig`)
+        let state = match got { Ok(_) => base_codec::json_stringify(self.pool_state(w, reserve=true)); Err(_) => "" }
+        let given = self.pool_configured(login, state, match got { Ok(_) => Some(done); Err(_) => None })
         match got {
           Ok(v) => if !given { let _ = done.send(reply_json(200, v)) }
           Err(e) => { let _ = done.send(reply_json(if e == POOL_CONSUMER_UNSUPPORTED { 501 } else if e == POOL_NOT_KEPT { 500 } else { 400 }, base_codec::json_obj([("error", base_codec::json_str(e))]))) }
@@ -879,4 +883,11 @@ fn Sharing::pool_asked(self : Sharing, w : Option[World], config : Option[String
       Err(_) => { let _ = done.send(reply_json(400, base_codec::json_obj([("error", base_codec::json_str("the pool config is not JSON"))]))) }
     }
   }
+}
+
+// What stands in for a login while a put's answer is cut to the budget: as long as any snapshot can be.
+fn pool_room_mark() -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<POOL_LOGIN_ROOM { sb.write_byte((120).to_byte()) }
+  sb.to_string()
 }

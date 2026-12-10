@@ -79,6 +79,7 @@ struct ProfileLogins {
   mut pool_said : String
   mut pool_recent : Array[base_codec::Json]
   mut pool_recent_read : Bool
+  mut pool_recent_dirty : Bool
   mut pool_seen_left : Int64
 }
 
@@ -107,6 +108,7 @@ fn open_profile_logins(
     pool_said: "",
     pool_recent: [],
     pool_recent_read: false,
+    pool_recent_dirty: false,
     pool_seen_left: 0L,
   }
 }

@@ -54,9 +54,8 @@ pub enum ShareEvent {
   HostRecovered(String)
   // Incoming peer `share.status` for a hosted profile: (profile_id, recheck, restricted_reason, peer_request).
   HostStatusAsk(String, Bool, String, host_mesh::PeerRequest)
-  // Pool configs put since the last (share_pool_login.pion): how often this station left the pool's role, the ids
-  // cancelled, the newest `login` ("" for none), and the answers waiting (each put's state, where it is told).
-  PoolConfigured(Int64, Array[String], String, Array[(String, host_http::Pending)])
+  // Pool configs put since the last, in the order they were taken (share_pool_login.pion `PoolConfigOp`).
+  PoolConfigured(Array[PoolConfigOp])
 }
 
 pub fn ShareHandle::is_host_unreachable(self : ShareHandle, host : String) -> Bool {
@@ -85,10 +84,7 @@ pub struct ShareEventState {
   // handed on, and the sign-in as the sessions actor says it, with when it ended (-1: under way).
   mut pool_is : Bool
   mut pool_left_gen : Int64
-  mut pool_configured : Bool
-  pool_cancels : Array[String]
-  mut pool_latest : String
-  pool_answers : Array[(String, host_http::Pending)]
+  pool_ops : Array[PoolConfigOp]
   mut pool_said : String
   mut pool_said_ended : Int64
 }
@@ -108,10 +104,7 @@ pub fn ShareEventQueue::new() -> ShareEventQueue {
       status_asks: [],
       pool_is: false,
       pool_left_gen: 0L,
-      pool_configured: false,
-      pool_cancels: [],
-      pool_latest: "",
-      pool_answers: [],
+      pool_ops: [],
       pool_said: "",
       pool_said_ended: -1L,
     }),
@@ -161,16 +154,11 @@ pub fn ShareEventQueue::drain(self : ShareEventQueue) -> Array[ShareEvent] {
     out.push(ShareEvent::HostStatusAsk(pid, recheck, restricted, req))
   }
   st.status_asks.clear()
-  if st.pool_configured {
-    let cancels : Array[String] = []
-    for c in st.pool_cancels { cancels.push(c) }
-    let answers : Array[(String, host_http::Pending)] = []
-    for a in st.pool_answers { answers.push(a) }
-    out.push(ShareEvent::PoolConfigured(st.pool_left_gen, cancels, st.pool_latest, answers))
-    st.pool_cancels.clear()
-    st.pool_answers.clear()
-    st.pool_latest = ""
-    st.pool_configured = false
+  if st.pool_ops.length() > 0 {
+    let ops : Array[PoolConfigOp] = []
+    for o in st.pool_ops { ops.push(o) }
+    out.push(ShareEvent::PoolConfigured(ops))
+    st.pool_ops.clear()
   }
   self.inner.unlock()
   out
