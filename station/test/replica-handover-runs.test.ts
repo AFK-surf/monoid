@@ -23,6 +23,7 @@ test("a head further on holds as much only where it is known to go on from this 
     ["another run further on", head(12, [{ run: "aaaaaaaa", from: 1 }]), false],
     ["a history cut short, from 20, naming no run of this one", head(30, [{ run: "aaaaaaaa", from: 20 }]), false],
     ["this run, ended before 11", head(14, [{ run: "bbbbbbbb", from: 1 }, { run: "cccccccc", from: 10 }]), false],
+    ["a run of that name begun after 11", head(30, [{ run: "aaaaaaaa", from: 1 }, { run: "bbbbbbbb", from: 20 }]), false],
   ];
   for (const [why, theirs, holds] of cases) {
     assert.equal(holdsAll(mine, held(theirs)), holds, why);
