@@ -143,9 +143,10 @@ fn ClientCore::row_asked_card(self : ClientCore, station : String, th : Int, seq
   }
 }
 
-/// What a reply to a card quotes (`decisions.ts` `quoteOf`): its message as the agent's, by its author's name (else
-/// `agent`), with its `ts` where it has one; `None` for a card with no message.
-fn card_quote(asked : base_codec::Json) -> Option[base_codec::Json] {
+/// What a reply to a card quotes (`decisions.ts` `quoteOf`): its message as the agent's, by the model it was said with
+/// as its head names it (`agentIdentity`, in `lang`), else its author's name, else `agent`; with its `ts` where it has
+/// one; `None` for a card with no message.
+fn card_quote(asked : base_codec::Json, lang : String) -> Option[base_codec::Json] {
   let message = match base_codec::json_get(asked, "message") {
     Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
     _ => return None
@@ -154,9 +155,15 @@ fn card_quote(asked : base_codec::Json) -> Option[base_codec::Json] {
     Some(t) => t
     None => ""
   }
-  let author = match proto_str(message, "authorName") {
-    Some(a) => if a.length() > 0 { a } else { "agent" }
-    None => "agent"
+  let author = match base_codec::json_get(message, "agentIdentity") {
+    Some(base_codec::Json::Obj(fs)) => {
+      let identity = base_codec::Json::Obj(fs)
+      views::format_agent_label(proto_str(identity, "model"), proto_str(identity, "effort"), lang=lang)
+    }
+    _ => match proto_str(message, "authorName") {
+      Some(a) => if a.length() > 0 { a } else { "agent" }
+      None => "agent"
+    }
   }
   let fields : Array[(String, base_codec::Json)] = [
     ("author", base_codec::json_str(author)),
@@ -255,7 +262,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
       OpResult::Unknown => return Some(protocol::CoreEvent::Err(id, invalid_params("unknown op: decision.close")))
     }
   }
-  let quote = match card_quote(asked) {
+  let quote = match card_quote(asked, self.lang) {
     Some(q) => q
     None => return Some(protocol::CoreEvent::Err(id, no_option))
   }
