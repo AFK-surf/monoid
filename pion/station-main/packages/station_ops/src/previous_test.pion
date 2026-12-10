@@ -77,3 +77,16 @@ test "previous: /proc/<pid>/status read for its thread group and state" {
   let (_, z) = proc_status_of("State:\tZ (zombie)\nTgid:\t1069\n")
   assert_true(z, "zombie")
 }
+
+test "previous: a process started after this one, as health.json's saying goes to it" {
+  let me = pt_seen(PidSignal::Ours, Some(PT_BOOT), Some(4242L), Some(PT_PID), false, Some(PT_NOW))
+  assert_true(started_after(pt_seen(PidSignal::Ours, Some(PT_BOOT), Some(4300L), Some(2), false, Some(PT_NOW)), me), "Linux: later ticks, the same second")
+  assert_true(!started_after(pt_seen(PidSignal::Ours, Some(PT_BOOT), Some(4100L), Some(2), false, Some(PT_NOW + 9000L)), me), "Linux: earlier ticks, whatever the clock says")
+  assert_true(!started_after(pt_seen(PidSignal::Ours, Some(PT_BOOT), Some(4242L), Some(2), false, Some(PT_NOW)), me), "the same start is not later")
+  assert_true(started_after(pt_seen(PidSignal::Ours, Some("other-boot"), Some(1L), Some(2), false, Some(PT_NOW + 1000L)), me), "another boot: by the clock")
+  assert_true(started_after(pt_seen(PidSignal::Ours, None, None, None, false, Some(PT_NOW + 1L)), pt_seen(PidSignal::Ours, None, None, None, false, Some(PT_NOW))), "macOS/Windows: by the clock")
+  assert_true(!started_after(pt_seen(PidSignal::Ours, None, None, None, false, None), me), "nothing told: not later")
+  assert_true(!started_after(pt_seen(PidSignal::Gone, None, None, None, false, Some(PT_NOW + 1000L)), me), "gone")
+  assert_true(!started_after(pt_seen(PidSignal::Foreign, None, None, None, false, Some(PT_NOW + 1000L)), me), "another user's")
+  assert_true(!started_after(pt_seen(PidSignal::Ours, Some(PT_BOOT), Some(4300L), Some(2), true, Some(PT_NOW)), me), "a zombie")
+}

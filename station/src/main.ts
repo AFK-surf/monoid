@@ -29,6 +29,7 @@ import { recordNodeCrash, reportLauncherEvents, reportNodeCrash } from "./ops/la
 import { stationLog } from "./ops/log-export.ts";
 import { Forewarn, lookAt } from "./ops/forewarn.ts";
 import { pressureNow, pressureSince } from "./ops/pressure.ts";
+import { startedAfter } from "./ops/previous.ts";
 import { ConfigFile } from "./ops/config.ts";
 import { InvalidJsonFile } from "./ops/json-file.ts";
 import { ErrorReports, builtKey } from "./ops/telemetry.ts";
@@ -72,6 +73,7 @@ import {
   PEER_PROBE_MIN_INTERVAL_MS,
   PEER_PROBE_TIMEOUT_MS,
   computeMeshReachable,
+  healthPid,
   loopLagFromHistogram,
   pickProbeTargets,
   writeHealth,
@@ -335,6 +337,7 @@ function run() {
     let lastFront = mesh.frontLink?.() ?? ("direct" as const);
     let lastFrontAttached = peers.isAttached() && lastFront !== "reconnecting";
     let healthWritten: Promise<void> = Promise.resolve();
+    let healthYielded = false;
     const sayHealth = () => {
       if (!healthSaid) return;
       const front = mesh.frontLink?.() ?? ("direct" as const);
@@ -355,7 +358,17 @@ function run() {
         rssBytes: process.memoryUsage.rss(),
         ...(lastOpenFds !== null ? { openFds: lastOpenFds } : {}),
       };
-      healthWritten = healthWritten.then(() => writeHealth(data, health)).catch((e: Error) => log.warn("station", "health.json not written", { error: e.message }));
+      // (not said while a station process started after this one, the next taking over, says it: left as that one
+      // wrote it; said again should that one be gone with this one still serving)
+      healthWritten = healthWritten
+        .then(async () => {
+          const said = await healthPid(data);
+          const later = said !== null && said !== process.pid && (await startedAfter(said));
+          if (later !== healthYielded) log.info("station", later ? "health.json said by the next station process" : "health.json said by this station process again", { pid: said });
+          healthYielded = later;
+          if (!later && healthSaid) await writeHealth(data, health);
+        })
+        .catch((e: Error) => log.warn("station", "health.json not written", { error: e.message }));
     };
     const runPeerProbe = async (reason: "attach" | "front" | "online" | "heartbeat") => {
       if (!healthSaid || probeInFlight || !peers.isAttached()) return;

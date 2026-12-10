@@ -46,6 +46,22 @@ pub enum PreviousVerdict {
   Other
 }
 
+/// Whether the process `other` started after `me`, both as `process_seen` says them (previous.ts `startedAfter`): by
+/// Linux's start ticks on one boot (exact), else by when each started on the machine's clock. Nothing it cannot tell
+/// is later, nor a process gone, another user's or a zombie. A station process says its health.json only until one
+/// started after it (the next, taking over) says it (host_main lifecycle.pion, main.ts).
+pub fn started_after(other : ProcessSeen, me : ProcessSeen) -> Bool {
+  if !(other.signal is Ours) || other.zombie { return false }
+  match (other.boot_id, me.boot_id, other.start_ticks, me.start_ticks) {
+    (Some(a), Some(b), Some(x), Some(y)) if a == b => return x > y
+    _ => ()
+  }
+  match (other.start_time_ms, me.start_time_ms) {
+    (Some(x), Some(y)) => x > y
+    _ => false
+  }
+}
+
 fn opt_i64_ne(a : Option[Int64], b : Option[Int64]) -> Bool {
   match (a, b) { (Some(x), Some(y)) => x != y; _ => false }
 }

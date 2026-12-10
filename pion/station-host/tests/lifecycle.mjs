@@ -159,8 +159,13 @@ try {
   assert.equal(await b.next("drained"), "idle");
   // A station taking over writes its own in run/ before this one has gone (a Node one's ports.json as it starts, its
   // status.sock and mcp.sock renamed in, hub.json as it takes the sessions up): this one leaves what is not its own as it stops.
+  // The one taking over is a process started after this one, as the next station is: its health.json this one no longer
+  // writes over at its heartbeat (every second, at any time before the handover).
   const runDir = join(data, "run");
-  const taker = { hub: `{"pid":${process.pid}}\n`, ports: `{"admin":${b.child.pid}}\n`, health: `{"pid":${process.pid}}\n`, mcp: `{"port":${b.child.pid}}\n` };
+  const next = spawn(process.execPath, ["-e", "setInterval(() => {}, 60000)"], { stdio: "ignore" });
+  active.add({ child: next, ended: once(next, "exit") });
+  await once(next, "spawn");
+  const taker = { hub: `{"pid":${next.pid}}\n`, ports: `{"admin":${b.child.pid}}\n`, health: `{"pid":${next.pid}}\n`, mcp: `{"port":${b.child.pid}}\n` };
   for (const [name, text] of Object.entries(taker)) {
     await writeFile(join(runDir, `${name}.json.next`), text);
     await rename(join(runDir, `${name}.json.next`), join(runDir, `${name}.json`));

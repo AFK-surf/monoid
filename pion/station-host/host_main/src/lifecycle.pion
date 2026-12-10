@@ -220,7 +220,18 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   fs_write_atomic_bytes(dir + "/ports.json", ("{\"admin\":" + a + "}").to_bytes())?
   control.ports_id = file_id(dir + "/ports.json")
   fs_write_atomic_bytes(dir + "/hub.json", station_ops::own_hub_mark(getpid()).to_bytes())?
+  // (not said while a station process started after this one, the next taking over, says it: left as that one wrote
+  // it, and this one's leave_run leaves it too; said again should that one be gone with this one still serving)
+  let me = station_ops::process_seen(getpid())
+  let health_yielded : Array[Bool] = [false]
   let write_health = fn(p : String, body : String, p_id : Int, seq : Int) -> Result[Unit, String] {
+    let said = pid_in(p)
+    let later = said > 0L && said != p_id.to_int64() && station_ops::started_after(station_ops::process_seen(said.to_int()), me)
+    if later != health_yielded[0] {
+      health_yielded[0] = later
+      io_eprintln(w, if later { "health.json said by the next station process (" + said.to_string() + ")" } else { "health.json said by this station process again" })
+    }
+    if later { return Ok(()) }
     host_upkeep::write_private_retrying(w, p, body, p_id, seq)
   }
   let log_health_err = fn(msg : String) -> Unit { io_eprintln(w, msg) }

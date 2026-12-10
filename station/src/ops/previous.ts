@@ -108,6 +108,20 @@ export function thereNow(read: { mark: HubMark; writtenAt: number | null }, prob
   return judge(read.mark, read.writtenAt, { signal: sig, identity: sig === "ours" ? probe.identity(read.mark.pid) : null, startedAt: null });
 }
 
+/// Whether the process at `pid` started after this one (the next station process, taking over): by Linux's start ticks
+/// on one boot (exact), else by when each started. Nothing it cannot tell is later, nor a process gone, another user's
+/// or a zombie. This process says health.json only until one started after it says it (main.ts). Pion: previous.pion
+/// `started_after`.
+export async function startedAfter(pid: number, probe: Probe = system, own = process.pid, ownStartedAt = Math.round(wall.now() - process.uptime() * 1000)): Promise<boolean> {
+  if (pid === own || probe.signal(pid) !== "ours") return false;
+  const [them, me] = await Promise.all([probe.identitySoon(pid), probe.identitySoon(own)]);
+  if (them?.zombie === true) return false;
+  if (them !== null && me !== null && them.bootId === me.bootId) return them.startTicks > me.startTicks;
+  const at = them?.startedAt ?? (await probe.startTimeOf(pid));
+  const mine = me?.startedAt ?? ownStartedAt;
+  return at !== null && at > mine;
+}
+
 /// The station process before this one and its end: `pid` none when none holds the sessions (the one before let go of
 /// them as it stopped, none ran, or the pid hub.json names is another process's now), `gone` once it is gone or has
 /// been waited for long enough, `there` whether it is still that process (signal 0 and, where the system says it at
