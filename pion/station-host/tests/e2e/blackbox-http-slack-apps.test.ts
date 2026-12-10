@@ -170,14 +170,20 @@ test("blackbox HTTP: a Slack app is reached with its person's token that owns it
   const p = await plane(() => ({ ...membership, workspaces: [] }));
   mkdirSync(join(a.data, "mesh"), { recursive: true });
   writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, revocations: [] }));
-  const station = await launch(a.data, a.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: slack.api });
+  const env = { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: slack.api };
+  let station = await launch(a.data, a.app, env);
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   try {
-    const port = await given("mesh listening", () => station.meshPort(), station.err);
-    await given("online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
-    const owner = await openAdminConn(ep, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", ep.id(), "owner", { sub: "u-o", email: "o@example.com" }));
-    assert.ok(owner.helloReply.ok);
+    // (its owner on its member door; again once it is started again on the same data)
+    const ownerOn = async () => {
+      const port = await given("mesh listening", () => station.meshPort(), station.err);
+      await given("online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+      const o = await openAdminConn(ep, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", ep.id(), "owner", { sub: "u-o", email: "o@example.com" }));
+      assert.ok(o.helloReply.ok);
+      return o;
+    };
+    let owner = await ownerOn();
     const ask = async (method: string, path: string, body?: unknown) => {
       const bytes = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
       const r = await adminRaw(owner.conn, method, path, { "content-type": "application/json", "stillfail-lang": "en", ...(bytes ? { "content-length": String(bytes.length) } : {}) }, bytes);
@@ -227,10 +233,15 @@ test("blackbox HTTP: a Slack app is reached with its person's token that owns it
     assert.ok(icon!.body.includes('filename="icon.png"') && icon!.body.includes('name="app_id"') && icon!.body.includes("A2"), icon!.body.slice(0, 300));
     exported = null;
     // Two needing a rotation at once: rotated once (a refresh token works once), both answered on the new token.
+    // (an expired token no route writes: put in config.json while the station is stopped, never beside its writers,
+    // and read as it starts again on the same data)
+    await station.stop();
     const cfg = readJson(join(a.data, "config.json"));
     cfg.slackConfigTokens = [{ by: "o@example.com", teamId: "T2", accessToken: "old", refreshToken: "refresh-old", expiresAt: Date.now() }];
     writeFileSync(join(a.data, "config.json"), JSON.stringify(cfg));
-    await given("the expired token read", async () => readJson(join(a.data, "config.json")).slackConfigTokens[0].accessToken === "old");
+    station = await launch(a.data, a.app, env);
+    owner = await ownerOn();
+    assert.equal(readJson(join(a.data, "config.json")).slackConfigTokens[0].accessToken, "old", "the expired token as it was written");
     slack.seen.length = 0;
     rotations = 0;
     rotatedTeam = "T2";

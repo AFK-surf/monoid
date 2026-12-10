@@ -890,7 +890,8 @@ fn delete_connect_entry(cfg : Array[(String,base_codec::Json)], asker : Asker, i
       kept.push(c)
     }
   }
-  if !found { return Err(refusal(404,"unknown connect " + id)) }
+  // (none such: refused as a config edit is, 400; one of another workspace above is none to the asker, 404: connects.ts `save`)
+  if !found { return Err(refusal(400,"unknown connect " + id)) }
   base_codec::json_obj_set(cfg,"connects",base_codec::json_arr(kept))
   Ok(())
 }

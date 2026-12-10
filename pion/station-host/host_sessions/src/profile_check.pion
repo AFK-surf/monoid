@@ -218,6 +218,8 @@ fn run_status_cmd(
   let options = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_set: env_set, env_unset: env_unset }
   let child = match proc::child_spawn(w, argv, options) { Ok(c) => c; Err(_) => return None }
   proc::child_close_stdin(w, child)
+  let ended : Array[Bool] = [false]
+  let deadline = clock_monotonic_us() / 1000L + deadline_ms
   let (out, err) = status_read_loop(
     fn() -> StatusRead {
       match proc::child_read_stderr_timeout(w, child, 65536, 0) {
@@ -229,16 +231,29 @@ fn run_status_cmd(
       match proc::child_read_stdout_timeout(w, child, 65536, 100) {
         Ok(Data(b)) => StatusRead::Chunk(b.to_string())
         Ok(Timeout) => StatusRead::Quiet
-        _ => StatusRead::Ended
+        _ => { ended[0] = true; StatusRead::Ended }
       }
     },
     fn() -> Int64 { clock_monotonic_us() / 1000L },
-    clock_monotonic_us() / 1000L + deadline_ms,
+    deadline,
     fn() -> Bool { host_runtime::cancelled(stop) },
     match stop_when { Some(f) => f; None => fn(_o : String, _e : String) -> Bool { false } },
   )
+  // (a command whose output ended is let exit by itself, as Node's runs wait for it, until the deadline: a program
+  // closes its output on its way out (coreutils' `close_stdout`), and one killed in that moment says no code at all;
+  // only one still running then is ended with its tree)
+  let mut status : Option[Result[proc::ExitStatus, String]] = None
+  if ended[0] {
+    while status.is_none() && clock_monotonic_us() / 1000L < deadline && !host_runtime::cancelled(stop) {
+      match proc::child_try_wait(w, child) {
+        Ok(Some(st)) => status = Some(Ok(st))
+        Ok(None) => sleep_ms(w, 2)
+        Err(_) => break
+      }
+    }
+  }
   let _ = proc::child_kill_tree(w, child)
-  let status = proc::child_wait(w, child)
+  let status = match status { Some(st) => st; None => proc::child_wait(w, child) }
   proc::child_close(w, child)
   let code = match status { Ok(Exited(c)) => c; _ => -1 }
   Some((code, out, err))
@@ -696,7 +711,7 @@ fn check_profile_into(
         }
         let plan_str = field(j, "tier")
         let plan = if plan_str != "" { Some(plan_str) } else { None }
-        let probed = agy_quota_probe(w, stop, home, false, words, clock_now_ms(w))
+        let probed = agy_quota_probe(w, stop, data, home, false, words, clock_now_ms(w))
         match agy_check_quota(probed) { Some(q) => quota_out.push(q); None => () }
         if prop(probed, "signedOut") is Bool(true) {
           return check_result(w, "login", words.tr("station.profile.signedOut", []), None, None)

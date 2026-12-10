@@ -4,6 +4,7 @@ import "host_http"
 import "host_runtime"
 import "host_shim"
 import "host_upkeep"
+import "nodepath"
 import "station_jobs"
 import "station_ops"
 import "station_sys"
@@ -48,6 +49,17 @@ fn ProfileLogins::submit_interactive(self : ProfileLogins, work : ProfileWork) -
     }
     _ => false
   }
+}
+
+// A dropped sign-in's home is gone before it is answered (accounts/index.ts `dropLogin`), never removed on the actor:
+// one rename sets it aside under a dot name beside it, which no list of homes takes for one (`.stage-` too), and the pool
+// removes it there. One that cannot be set aside is removed on the pool as it is.
+fn ProfileLogins::drop_home(self : ProfileLogins, home : String) -> Unit {
+  if home == "" { return }
+  let aside = nodepath::dirname("/", home) + "/.dropped-" + nodepath::basename("/", home) + "-" + station_sys::random_hex(6).unwrap_or(host_shim::wall_ms().to_string())
+  if station_sys::rename(home, aside) { return self.cleanup_home_async(aside) }
+  if station_sys::lstat_raw(home).is_some() { let _ = host_shim::write_stderr_line("logins: cannot set " + home + " aside, removing it in place") }
+  self.cleanup_home_async(home)
 }
 
 // Schedules temp login home deletion off-actor on `WaitPool` (never blocks sessions actor with sync `rm_rf`).

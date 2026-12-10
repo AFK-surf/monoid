@@ -56,11 +56,14 @@ fn quota_keep_standing(stored : Option[base_codec::Json], signed_out : Bool, una
 // Logical login generation for CheckAny (`"gen:<n>"`) only bumps on explicit sign-in / credential edit,
 // never on routine Claude OAuth access-token auto-refresh; legacy SHA-256 generations still match disk token.
 fn check_generation_stale(w : World, tokens : TokenQuotas, id : String, home : String, generation : String) -> Bool {
-  if generation == "" { return false }
-  if generation.starts_with("gen:") {
-    return generation != "gen:" + tokens.login_generation_of(id).to_string()
-  }
-  login_generation(w, home) != generation
+  match logical_generation_stale(tokens, id, generation) { Some(stale) => stale; None => login_generation(w, home) != generation }
+}
+
+// As `check_generation_stale` for a logical generation ("gen:<n>", or none: never stale); None for a token's.
+fn logical_generation_stale(tokens : TokenQuotas, id : String, generation : String) -> Option[Bool] {
+  if generation == "" { return Some(false) }
+  if generation.starts_with("gen:") { return Some(generation != "gen:" + tokens.login_generation_of(id).to_string()) }
+  None
 }
 
 fn has_auth_recheck_waiter(owner : TurnOwner, key : String) -> Bool {

@@ -50,7 +50,7 @@ pub fn branded_products() -> Array[ProductZones] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 1256
+pub let CATALOG_COUNT : Int = 1261
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -331,6 +331,11 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "station.creator.localPage" => Some(LangEntries::{ zh: CatalogEntry::Plain("本机管理页"), zh_tw: CatalogEntry::Plain("本機管理頁"), en: CatalogEntry::Plain("Local admin page"), ja: CatalogEntry::Plain("ローカル管理ページ"), ko: CatalogEntry::Plain("로컬 관리 페이지") })
     "station.decisions.archive" => Some(LangEntries::{ zh: CatalogEntry::Plain("推荐归档"), zh_tw: CatalogEntry::Plain("建議封存"), en: CatalogEntry::Plain("Archive suggested"), ja: CatalogEntry::Plain("アーカイブ推奨"), ko: CatalogEntry::Plain("보관 권장") })
     "station.decisions.badSettings" => Some(LangEntries::{ zh: CatalogEntry::Plain("自动决策配置格式不正确"), zh_tw: CatalogEntry::Plain("自動決策設定格式不正確"), en: CatalogEntry::Plain("Invalid automatic decision settings"), ja: CatalogEntry::Plain("自動判定の設定が無効です"), ko: CatalogEntry::Plain("자동 결정 설정 형식이 올바르지 않습니다") })
+    "station.decisions.capabilityAddress" => Some(LangEntries::{ zh: CatalogEntry::Plain("Profile 的接口地址不支持决策检查"), zh_tw: CatalogEntry::Plain("Profile 的介面位址不支援決策檢查"), en: CatalogEntry::Plain("Profile endpoint does not support decision checks"), ja: CatalogEntry::Plain("Profile のエンドポイントは判定チェックに対応していません"), ko: CatalogEntry::Plain("Profile 엔드포인트가 결정 확인을 지원하지 않습니다") })
+    "station.decisions.capabilityFound" => Some(LangEntries::{ zh: CatalogEntry::Plain("已识别 {n} 个决策模型"), zh_tw: CatalogEntry::Plain("已識別 {n} 個決策模型"), en: CatalogEntry::Plain("Verified {n} decision model(s)"), ja: CatalogEntry::Plain("判定モデルを {n} 個確認しました"), ko: CatalogEntry::Plain("결정 모델 {n}개를 확인했습니다") })
+    "station.decisions.capabilityNoProbabilities" => Some(LangEntries::{ zh: CatalogEntry::Plain("当前登录未提供决策概率接口"), zh_tw: CatalogEntry::Plain("目前登入未提供決策機率介面"), en: CatalogEntry::Plain("Current login does not expose decision probabilities"), ja: CatalogEntry::Plain("現在のサインインは判定確率を提供していません"), ko: CatalogEntry::Plain("현재 로그인은 결정 확률을 제공하지 않습니다") })
+    "station.decisions.capabilityNoneVerified" => Some(LangEntries::{ zh: CatalogEntry::Plain("尚未验证可用的决策模型"), zh_tw: CatalogEntry::Plain("尚未驗證可用的決策模型"), en: CatalogEntry::Plain("No verified decision model available"), ja: CatalogEntry::Plain("検証済みの判定モデルはまだありません"), ko: CatalogEntry::Plain("아직 확인된 결정 모델이 없습니다") })
+    "station.decisions.capabilitySignedOut" => Some(LangEntries::{ zh: CatalogEntry::Plain("账号恢复后自动检查决策能力"), zh_tw: CatalogEntry::Plain("帳號恢復後自動檢查決策能力"), en: CatalogEntry::Plain("Decision capability will be checked once signed in"), ja: CatalogEntry::Plain("アカウントが復旧したら判定機能を自動で確認します"), ko: CatalogEntry::Plain("계정이 복구되면 결정 기능을 자동으로 확인합니다") })
     "station.decisions.enableFirst" => Some(LangEntries::{ zh: CatalogEntry::Plain("请先启用并保存此规则"), zh_tw: CatalogEntry::Plain("請先啟用並儲存此規則"), en: CatalogEntry::Plain("Turn this rule on and save it first"), ja: CatalogEntry::Plain("先にこのルールを有効にして保存してください"), ko: CatalogEntry::Plain("먼저 이 규칙을 켜고 저장하세요") })
     "station.decisions.failed" => Some(LangEntries::{ zh: CatalogEntry::Plain("检查失败"), zh_tw: CatalogEntry::Plain("檢查失敗"), en: CatalogEntry::Plain("Check failed"), ja: CatalogEntry::Plain("チェック失敗"), ko: CatalogEntry::Plain("확인 실패") })
     "station.decisions.keep" => Some(LangEntries::{ zh: CatalogEntry::Plain("不推荐"), zh_tw: CatalogEntry::Plain("不建議"), en: CatalogEntry::Plain("Not suggested"), ja: CatalogEntry::Plain("推奨なし"), ko: CatalogEntry::Plain("권장 안 함") })

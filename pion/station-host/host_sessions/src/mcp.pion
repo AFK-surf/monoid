@@ -364,6 +364,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             Some(m) if !no_plugins && is_plugin_tool(w, call_name) && m.plugins.is_some() =>
             return m.plugin_call(w, grants, owner.box, vault, token, session, workspace, owner.data, call_name, Some(call_args), id, done)
             Some(m) if !external && !owner.cmft.is_shadowed_global(session, call_name) && call_name.contains("__") => {
+              // (an outside server's tool reaches out of the station: refused while it is in no workspace, mcp.ts `outward`)
+              if !session_member(w,owner.data,workspace) { return Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:text_result(station_tools::UNBOUND_REFUSAL,true)}.to_json())) }
               if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), call_name, call_args, id, done) { return None }
               return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result("the station is busy; ask again shortly", true) }.to_json()))
             }
@@ -730,7 +732,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         Some(m) => { m.tool_later(base_codec::json_stringify(coerced),session,workspace.unwrap_or(""),base_codec::json_stringify(id),done); return None }
         None => text_result("moving chats is not available on this station",true)
       }
-      _ => match call_devices_or_connects_tool(w,workers,stop,connect_pool,db,owner.data,session,workspace,id,call_name,coerced,plane,devices,connects,done) {
+      _ => match call_devices_or_connects_tool(w,workers,stop,connect_pool,db,owner,session,workspace,id,call_name,coerced,plane,devices,connects,done) {
         Some(Some(res)) => res
         Some(None) => return None
         None => return Some(failure(id, -32602, "unknown tool: " + call_name))

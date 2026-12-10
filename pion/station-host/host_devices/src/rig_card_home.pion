@@ -116,7 +116,8 @@ fn join_home_chat_session(db : sqlite_ffi::Db, thread_id : Int64, sess : String,
 fn ensure_rig_home_chat_host(store : DevicesStore, sess : String, decider : String, now_ms : Int64) -> Option[Int64] {
   if query_session_archived(store.db, sess) { return None }
   let anchor = query_one_text(store.db, "SELECT COALESCE(NULLIF(conv, ''), key) FROM sessions WHERE key = ?1 LIMIT 1", sess).unwrap_or(sess)
-  let existing_stmt = match store.db.prepare("SELECT id, hidden_at, COALESCE(hidden_by, '') FROM threads WHERE home = ?1 ORDER BY id LIMIT 1") {
+  // (the session's own still.fail chat: a platform's thread whose home it is too, as a Comma task's, is not one)
+  let existing_stmt = match store.db.prepare("SELECT id, hidden_at, COALESCE(hidden_by, '') FROM threads WHERE home = ?1 AND surface = 'chat' ORDER BY id LIMIT 1") {
     Ok(s) => s
     Err(_) => return None
   }

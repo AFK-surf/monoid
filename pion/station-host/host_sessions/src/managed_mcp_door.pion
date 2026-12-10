@@ -99,7 +99,7 @@ struct McpCallJob {
 
 fn McpCallJob::run(self : McpCallJob, w : World) -> Unit {
   let args = match base_codec::json_parse(self.args) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
-  let result = match self.managed.call(w, self.ws, self.name, args) {
+  let result = match self.managed.call(w, self.ws, self.name, args, caller=self.done.cancel_token()) {
     Some(r) => r
     None => text_result("unknown tool: " + self.name, true)
   }

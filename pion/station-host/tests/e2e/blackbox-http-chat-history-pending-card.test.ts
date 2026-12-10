@@ -240,6 +240,19 @@ test("blackbox MCP: chat_history says which card is still pending (the latest un
       w2.prepare("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,options,at) VALUES(?,?,'message',?,'agent','worker','old options','{',?,?)").run(thread, n, `${Date.now()}.8`, JSON.stringify([{ label: "Old" }]), Date.now());
     } finally { w2.close(); }
     assert.match(await history(1), /old options[\s\S]*Answer card: pending/);
+    // An old message edited 150 times (edits kept as rows of their own, as an older station wrote them): the card the
+    // history says pending is still that message's, the edits read for none of it.
+    const w3 = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 10000 });
+    try {
+      const target = (w3.prepare("SELECT MAX(n) AS n FROM entries WHERE thread = ? AND kind = 'message'").get(thread) as { n: number }).n;
+      const edit = w3.prepare("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(?,?,'edit',?,'agent','worker','old options',?)");
+      w3.exec("BEGIN IMMEDIATE");
+      for (let i = 1; i <= 150; i++) edit.run(thread, target + i, target, Date.now());
+      w3.exec("COMMIT");
+    } finally { w3.close(); }
+    const edited = await history(1);
+    assert.match(edited, /old options[\s\S]*Answer card: pending/, edited);
+    assert.doesNotMatch(edited, /no longer pending/, edited);
   } finally {
     await ep.close();
     await station.stop();

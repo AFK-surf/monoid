@@ -17,7 +17,7 @@ enum ProfileWork {
   NewToken(String,String)
   // A token pasted over profile `id`'s login (its home).
   GiveToken(String,String,String)
-  // Profile `id`'s login checked (its home), its allowance asked after (a sign-in's).
+  // Profile `id`'s login checked (its home), its allowance asked after (a sign-in's); the login's generation as asked.
   Check(String,String,Bool,Int64,String)
   // Any profile checked across all runtimes/access kinds: id, profile JSON, recheck, ticket, generation.
   CheckAny(String,String,Bool,Int64,String,String)
@@ -107,6 +107,9 @@ pub enum ProfileDone {
   LoginFinished(String,Int64,Result[LoginSettled,(String,String)])
 }
 
+// A sign-in's home no profile was made in, removed on the pool (`RemoveLoginHome`).
+fn remove_login_home(path : String) -> Unit { if path != "" { let _ = (station_jobs::sys_fs().remove_dir_all)(path) } }
+
 fn run_move_profile_job(share : Option[host_upkeep::ShareHandle], id : String, to : String, ws : String) -> Result[String, (Int, String)] {
   match share {
     Some(sh) => {
@@ -120,6 +123,14 @@ fn run_move_profile_job(share : Option[host_upkeep::ShareHandle], id : String, t
 
 fn ProfileJob::told(self : ProfileJob, done : ProfileDone) -> Unit {
   if self.box.send(Request::Profiled(done)) { wake() }
+}
+
+// Profile `id`'s login checked by `check`, told with the generation it was asked under.
+fn ProfileJob::run_check(self : ProfileJob, id : String, then : Bool, ticket : Int64, generation : String, check : () -> base_codec::Json) -> Unit {
+  let c = check()
+  // (told with the logical generation it was asked under: a renewal of the login the check made keeps it, a sign-in or
+  // a token given meanwhile bumps it, making this older news: failover_recheck.pion `check_generation_stale`)
+  self.told(Checked(self.ask,id,base_codec::json_stringify(c),then,ticket,generation,""))
 }
 
 fn ProfileJob::run_check_any(self : ProfileJob, w : World, id : String, profile_json : String, recheck : Bool, ticket : Int64, generation : String, prev_check_json : String, by_person : Bool, assets~ : String = "") -> Unit {
@@ -176,7 +187,7 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
         Err(e) => self.refused(500,e)
       }
     }
-    Check(id,home,then,ticket,generation) => self.told(Checked(self.ask,id,base_codec::json_stringify(claude_subscription_check(w,self.stop,self.data,home)),then,ticket,generation,""))
+    Check(id,home,then,ticket,generation) => self.run_check(id,then,ticket,generation,fn() -> base_codec::Json { claude_subscription_check(w,self.stop,self.data,home) })
     CheckAny(id,profile_json,recheck,ticket,generation,prev_check_json) => self.run_check_any(w,id,profile_json,recheck,ticket,generation,prev_check_json,false,assets=assets)
     CheckAnyByPerson(id,profile_json,recheck,ticket,generation,prev_check_json) => self.run_check_any(w,id,profile_json,recheck,ticket,generation,prev_check_json,true,assets=assets)
     QuotaAny(id,profile_json,ticket,login_gen) => {
@@ -319,9 +330,7 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
         run_interactive_finish_and_settle(w, login_cancel, gate, self.data, id, kind, runtime, home, fresh, device_id, access, refresh, expires_in_ms, org)
       })
     }
-    RemoveLoginHome(path) => {
-      if path != "" { let _ = (station_jobs::sys_fs().remove_dir_all)(path) }
-    }
+    RemoveLoginHome(path) => remove_login_home(path)
     FinalizeKiroAside(pid, start_ticks, data_dir, gen) => {
       kiro_wait_and_finish_aside(w, pid, start_ticks, data_dir, gen)
     }

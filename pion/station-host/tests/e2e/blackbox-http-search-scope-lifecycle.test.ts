@@ -174,6 +174,34 @@ test("blackbox HTTP: chat search pages agree with the Node station's documents t
     // The workspace's session removed.
     db.prepare("DELETE FROM sessions WHERE key = 'mine'").run();
     await compare("session removed");
+    // A connection of an older process (its statements made before this station's writers, recursive triggers off or
+    // on) replaces a membership by its rowid, moves a session in, and evicts another through its unique token: the
+    // pages follow each.
+    for (const recursive of [false, true]) {
+      const old = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+      try {
+        old.exec(`PRAGMA recursive_triggers = ${recursive ? "ON" : "OFF"}`);
+        const k = recursive ? "r1" : "r0";
+        session(`${k}-a`, "w2");
+        session(`${k}-b`, "w9");
+        const first = chat(`${k}-first`, `${k}-a`, `${k}-a`);
+        const second = chat(`${k}-second`, `${k}-b`, `${k}-b`);
+        const replaceMember = old.prepare("INSERT OR REPLACE INTO thread_sessions(rowid,thread,session,connect,joined_at) VALUES (?,?,?,'ember',1)");
+        const replaceSession = old.prepare("UPDATE OR REPLACE sessions SET token = ? WHERE key = ?");
+        const move = old.prepare("UPDATE sessions SET ws = ? WHERE key = ?");
+        await compare(`recursive=${recursive}: made`);
+        const rowid = (old.prepare("SELECT rowid AS n FROM thread_sessions WHERE thread = ? AND session = ?").get(first, `${k}-a`) as { n: number }).n;
+        replaceMember.run(rowid, second, `${k}-a`);
+        move.run("w2", `${k}-b`);
+        await compare(`recursive=${recursive}: membership replaced, session moved in`);
+        const tokenOfA = (old.prepare("SELECT token FROM sessions WHERE key = ?").get(`${k}-a`) as { token: string }).token;
+        replaceSession.run(tokenOfA, `${k}-b`);
+        assert.equal(old.prepare("SELECT 1 FROM sessions WHERE key = ?").get(`${k}-a`), undefined, "evicted by its token");
+        await compare(`recursive=${recursive}: session evicted through its token`);
+      } finally {
+        old.close();
+      }
+    }
   } finally {
     reader.close();
     db.close();

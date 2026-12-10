@@ -99,11 +99,11 @@ test("blackbox HTTP: /profiles CRUD enforces validation, access-kind runtimes, c
       assert.equal(persisted?.name, "Custom API Updated");
       assert.deepEqual(persisted?.models, ["model-alpha", "model-beta"]);
 
-      // 5. Delete profile via DELETE /profiles/:id -> removed from config.json; deleting again returns 404.
+      // 5. Delete profile via DELETE /profiles/:id -> removed from config.json; deleting again is refused 400 (accounts/index.ts `deleteProfile`: no such profile).
       const del = await ask(owner, "DELETE", `/profiles/${encodeURIComponent(createdId)}`);
       assert.equal(del.status, 200, del.text);
       assert.equal(readJson(join(a.data, "config.json"))?.profiles?.some((pr: any) => pr.id === createdId), false);
-      assert.equal((await ask(owner, "DELETE", `/profiles/${encodeURIComponent(createdId)}`)).status, 404);
+      assert.equal((await ask(owner, "DELETE", `/profiles/${encodeURIComponent(createdId)}`)).status, 400);
     } finally {
       mockProvider.closeAllConnections();
       await new Promise<void>((r) => mockProvider.close(() => r()));

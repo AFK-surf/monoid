@@ -10,53 +10,6 @@ let TERM_VIEW_MAILBOX_CAP : Int = 1024
 // `out` piece is at most the runner's 64 KiB, a screen at most what fits the runner's 4 MiB line.
 pub let TERM_VIEW_MAX_BYTES : Int = 1048576
 let TERM_VIEW_PENDING_MAX : Int = 512
-// Wakes a view whose mailbox the hub stopped filling (`lag_view`): never a frame, which starts with its kind.
-let TERM_VIEW_LAG_WAKE : String = "\u{0}"
-pub let MAX_TERM_PENDING_IN_BYTES : Int = 262144
-
-// Unified per-terminal inbound backpressure credit: bytes <= 262,144 and items <= 64.
-struct TermInCredit {
-  bytes : Int
-  items : Int
-}
-
-fn new_in_credit() -> Mutex[TermInCredit] {
-  Mutex::new(TermInCredit::{ bytes: 0, items: 0 })
-}
-
-fn try_reserve_in_credit(pending_in : Mutex[TermInCredit], bytes : Int, items : Int) -> Bool {
-  let c = pending_in.lock()
-  if c.bytes + bytes > MAX_TERM_PENDING_IN_BYTES || c.items + items > term_max_tx_q_items {
-    pending_in.unlock()
-    return false
-  }
-  pending_in.set(TermInCredit::{ bytes: c.bytes + bytes, items: c.items + items })
-  pending_in.unlock()
-  true
-}
-
-fn release_in_credit(pending_in : Mutex[TermInCredit], bytes : Int, items : Int) -> Unit {
-  if bytes <= 0 && items <= 0 { return }
-  let c = pending_in.lock()
-  let nb = if c.bytes > bytes { c.bytes - bytes } else { 0 }
-  let ni = if c.items > items { c.items - items } else { 0 }
-  pending_in.set(TermInCredit::{ bytes: nb, items: ni })
-  pending_in.unlock()
-}
-
-fn read_in_bytes(pending_in : Mutex[TermInCredit]) -> Int {
-  let c = pending_in.lock()
-  let b = c.bytes
-  pending_in.unlock()
-  b
-}
-
-fn reset_in_credit(pending_in : Mutex[TermInCredit]) -> Unit {
-  let _ = pending_in.lock()
-  pending_in.set(TermInCredit::{ bytes: 0, items: 0 })
-  pending_in.unlock()
-}
-
 struct TermView {
   id : Int
   name : String
@@ -90,6 +43,8 @@ struct ManagedTerminal {
   mut rows : Int
   mut typing_view : Int
   mut ended : Bool
+  // Whether its runner said how its program exited (`ended_code`/`ended_signal`); one gone without saying is `null`.
+  mut ended_exit : Bool
   mut ended_code : Option[Int]
   mut ended_signal : Option[String]
   mut screen_inflight : Bool
@@ -118,7 +73,7 @@ pub enum HubCmd {
   RunnerScreen(String, Int64, String, Int, Int)
   RunnerScreenErr(String, String)
   RunnerDetached(String, Channel[Unit])
-  PtyEnded(String, Option[Int], Option[String], Channel[Unit])
+  PtyEnded(String, Bool, Option[Int], Option[String], Channel[Unit])
 }
 
 pub struct TerminalsHub {
@@ -179,11 +134,17 @@ fn state_frame_for(t : ManagedTerminal, view_id : Int) -> String {
     ("cwd", base_codec::json_str(t.cwd)),
     ("inband", base_codec::json_bool(true)),
   ]
-  if t.ended {
-    let ended = terminals_proto::TerminalEnded::{ code: t.ended_code, signal: t.ended_signal }
-    fields.push(("ended", ended.to_json_value()))
-  }
+  if t.ended { fields.push(("ended", ended_json(t))) }
   encode_terminal_frame(TERM_KIND_STATE, base_codec::json_stringify(base_codec::json_obj(fields)))
+}
+
+/// How its program ended, as link.ts `#end` says it: `{code, signal}` (each null when not said) once its runner said
+/// its exit, `null` when the runner went without saying.
+fn ended_json(t : ManagedTerminal) -> base_codec::Json {
+  if !t.ended_exit { return base_codec::json_null() }
+  let code = match t.ended_code { Some(c) => base_codec::json_int(c); None => base_codec::json_null() }
+  let signal = match t.ended_signal { Some(x) => base_codec::json_str(x); None => base_codec::json_null() }
+  base_codec::json_obj([("code", code), ("signal", signal)])
 }
 
 // Single source of truth for GET /admin/api/terminals and SSE `terminals` events
@@ -197,7 +158,7 @@ fn terminal_shown_json(t : ManagedTerminal) -> base_codec::Json {
   ]
   if t.by_email != "" { fields.push(("byEmail", base_codec::json_str(t.by_email))) }
   match t.chat { Some(c) if c != "" => fields.push(("chat", base_codec::json_str(c))), _ => () }
-  if t.ended { fields.push(("ended", terminals_proto::TerminalEnded::{ code: t.ended_code, signal: t.ended_signal }.to_json_value())) }
+  if t.ended { fields.push(("ended", ended_json(t))) }
   base_codec::json_obj(fields)
 }
 
@@ -213,85 +174,6 @@ fn notify_terminals_changed(terms : Map[String, ManagedTerminal], events_sink : 
   match events_sink {
     Some(q) if workspace != "" => q.push(workspace, terminals_list_json_for_ws(terms, workspace))
     _ => ()
-  }
-}
-
-// Non-blocking delivery: if a slow viewer's bounded mailbox is full, immediately cancel its
-// dedicated eviction token and stop its mailbox so it wakes and detaches even if client_overflow
-// has paused OutMail read interest.
-fn evict_view(v : TermView) -> Unit {
-  host_runtime::cancel(v.evict_tok)
-  v.out_box.stop()
-}
-
-// The typing view is never let go for falling behind (a slow link, or its program printing faster than the link
-// carries): what it is behind by is dropped, it is sent nothing more, and once its thread has given its client what
-// it holds (`HubCmd::ViewCaughtUp`) it gets the state and the screen as they are then, as a view opened anew does.
-// Ending its stream instead would end the typing it holds, and what it types meanwhile, for output it was too slow
-// to want. A view only looking is let go (`evict_view`): its client opens it again and is given the screen.
-fn lag_view(v : TermView) -> Unit {
-  if v.lagging { return }
-  v.lagging = true
-  v.want_screen_gen = -1
-  v.pending.clear()
-  v.lag.store(1)
-  let _ = v.out_box.try_send(TERM_VIEW_LAG_WAKE)
-}
-
-fn fall_behind(t : ManagedTerminal, v : TermView) -> Unit {
-  if t.typing_view != 0 && v.id == t.typing_view { lag_view(v) } else { evict_view(v) }
-}
-
-// Once typing passed to another view (taken, or given up), one left behind only looks now: it is let go as such.
-fn let_go_behind_lookers(t : ManagedTerminal) -> Unit {
-  for v in t.views {
-    if v.lagging && v.id != t.typing_view { evict_view(v) }
-  }
-}
-
-fn send_view_nb(t : ManagedTerminal, v : TermView, frame : String) -> Unit {
-  if v.lagging { return }
-  let n = frame.length()
-  if n > 0 && v.queued_bytes.load() > TERM_VIEW_MAX_BYTES {
-    fall_behind(t, v)
-    return
-  }
-  if !v.out_box.try_send(frame) {
-    fall_behind(t, v)
-    return
-  }
-  if n > 0 {
-    let _ = v.queued_bytes.fetch_add(n)
-  }
-}
-
-// The terminal is over (ended, or its runner let go): every view is told now, past its bound and whether behind or
-// not. One with no room in its mailbox falls behind as any other (`fall_behind`): a typing view is told at its catching
-// up, which is always answered (`HubCmd::ViewCaughtUp`), a looking one is let go.
-fn tell_over(t : ManagedTerminal, with_state : Bool) -> Unit {
-  for v in t.views {
-    if v.lagging {
-      v.lagging = false
-      v.lag.store(0)
-    }
-    let frames = if with_state { [state_frame_for(t, v.id), ""] } else { [""] }
-    for f in frames {
-      if !v.lagging {
-        if v.out_box.try_send(f) {
-          if f.length() > 0 { let _ = v.queued_bytes.fetch_add(f.length()) }
-        } else {
-          fall_behind(t, v)
-        }
-      }
-    }
-  }
-}
-
-fn broadcast_state(t : ManagedTerminal, skip_view : Int = -1) -> Unit {
-  for v in t.views {
-    if v.id != skip_view {
-      send_view_nb(t, v, state_frame_for(t, v.id))
-    }
   }
 }
 
@@ -422,6 +304,7 @@ fn run_terminals_hub_pump(
         rows: ar.rows,
         typing_view: 0,
         ended: false,
+        ended_exit: false,
         ended_code: None,
         ended_signal: None,
         screen_inflight: false,
@@ -540,6 +423,7 @@ fn run_terminals_hub_pump(
                       rows: rows,
                       typing_view: if types { view_id } else { 0 },
                       ended: false,
+                      ended_exit: false,
                       ended_code: None,
                       ended_signal: None,
                       screen_inflight: false,
@@ -639,7 +523,8 @@ fn run_terminals_hub_pump(
                       v.lagging = false
                       v.lag.store(0)
                       send_view_nb(t, v, state_frame_for(t, v.id))
-                      if t.ended || t.detached { send_view_nb(t, v, "") } else { request_screen_for(t, v) }
+                      // An ended terminal's view stays, told how it ended by the state (terminals.ts `#add`).
+                      if t.detached { send_view_nb(t, v, "") } else if !t.ended { request_screen_for(t, v) }
                     }
                   }
                 }
@@ -862,14 +747,17 @@ fn run_terminals_hub_pump(
             }
             let _ = ack.send(())
           }
-          HubCmd::PtyEnded(term_id, exit_code, exit_signal, ack) => {
+          HubCmd::PtyEnded(term_id, said, exit_code, exit_signal, ack) => {
             match terms.get(term_id) {
               Some(t) => {
                 let ws_key = t.workspace
                 t.ended = true
+                t.ended_exit = said
                 t.ended_code = exit_code
                 t.ended_signal = exit_signal
-                tell_over(t, true)
+                // The views still on it are told how it ended and stay until they go (terminals.ts `#add`):
+                // it leaves the list once none is left.
+                tell_over(t, true, close=false)
                 if t.views.length() == 0 {
                   drop_terminal_entry(data_dir, terms, term_id)
                 }

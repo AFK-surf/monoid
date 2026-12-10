@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
-import { TAG_TOFU_BASE, TAG_TOFU_KEY, TAG_TOFU_SIGN, TOFU_MAX_BODY_BYTES, TOFU_PER_SUB_MAX, tofuBindForm, tofuKeyForm } from "../../../../shared/tofu-form.ts";
+import { TAG_TOFU_BASE, TAG_TOFU_KEY, TAG_TOFU_SIGN, TOFU_FUTURE_SKEW_SECS, TOFU_MAX_BODY_BYTES, TOFU_PER_SUB_MAX, TOFU_TTL_SECS, tofuBindForm, tofuKeyForm } from "../../../../shared/tofu-form.ts";
 import { type Entry, endpointBytes, entryHash, genesis, signedBytes as lockBytes } from "../../../../shared/lock.ts";
 import { TAG, newBoxPair, signedBytes } from "../../../../station/src/vault/crypto.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
@@ -112,9 +112,9 @@ type Ed = ReturnType<typeof ed>;
 const tagged = (tag: string, canonicalJson: string) => Buffer.concat([Buffer.from(`${tag}\0`), createHash("sha256").update(canonicalJson, "utf8").digest()]);
 
 /// A pre-registered device key as an app signs it (device-keys.test.ts `makeRecord`).
-function makeRecord(o: { ws: string; sub: string; base?: Ed; personal?: Ed; signer?: Ed; at: number; label?: string }) {
+function makeRecord(o: { ws: string; sub: string; base?: Ed; personal?: Ed; signer?: Ed; at: number; label?: string; box?: string }) {
   const base = o.base ?? ed(), personal = o.personal ?? ed(), signer = o.signer ?? ed();
-  const box = newBoxPair().pub, label = o.label ?? "MacBook Pro";
+  const box = o.box ?? newBoxPair().pub, label = o.label ?? "MacBook Pro";
   const key_sig = personal.sign(tagged(TAG_TOFU_KEY, tofuKeyForm({ sub: o.sub, base: base.hex, key: personal.id })));
   const bindJson = tofuBindForm({ ws: o.ws, sub: o.sub, base: base.hex, key: personal.id, sign_key: signer.id, box, label, at: o.at });
   const certBody = { v: 1 as const, ws: o.ws, device: base.hex, box, at: o.at };
@@ -135,10 +135,11 @@ test("blackbox HTTP: /lock/device-keys checks every signature and the hello's en
   mkdirSync(join(a.data, "mesh"), { recursive: true });
   writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, revocations: [] }));
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
-  const station = await launch(a.data, a.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const stationEnv = { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" };
+  let station = await launch(a.data, a.app, stationEnv);
   const eps: any[] = [];
   try {
-    const port = await given("mesh listening", () => station.meshPort(), station.err);
+    let port = await given("mesh listening", () => station.meshPort(), station.err);
     await given("online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
     const now = Math.floor(Date.now() / 1000);
     const aliceDev = makeRecord({ ws: "w1", sub: "alice", at: now - 10 });
@@ -164,7 +165,7 @@ test("blackbox HTTP: /lock/device-keys checks every signature and the hello's en
       return { status: r.status, text, json };
     };
     const noProof = await device("alice");
-    const alice = await device("alice", aliceDev.base);
+    let alice = await device("alice", aliceDev.base);
     const bob = await device("bob");
     // No endpointProof: refused. A body past 8 KiB: refused before it is read.
     assert.equal((await ask(noProof, "PUT", aliceDev.rec)).status, 403);
@@ -173,6 +174,27 @@ test("blackbox HTTP: /lock/device-keys checks every signature and the hello's en
     assert.equal((await ask(alice, "PUT", { ...aliceDev.rec, sign_sig: aliceDev.rec.sign_sig.replace(/^./, (c: string) => (c === "0" ? "1" : "0")) })).status, 400);
     assert.equal((await ask(alice, "PUT", { ...aliceDev.rec, label: "Another label" })).status, 400, "the signed binding covers the label");
     assert.ok((await ask(alice, "PUT", makeRecord({ ws: "w1", sub: "bob", base: aliceDev.base, at: now }).rec)).status >= 400, "not hers to put");
+    // Every signature and bound of the record is checked (device-keys.test.ts verifyPreRegRecord), each refused with
+    // what failed and nothing kept.
+    const refused = async (rec: unknown, why: RegExp | null, label: string) => {
+      const r = await ask(alice, "PUT", rec);
+      assert.equal(r.status, 400, `${label}: ${r.text}`);
+      if (why !== null) assert.match(r.text, why, label);
+    };
+    const swapped = makeRecord({ ws: "w1", sub: "alice", base: aliceDev.base, at: now - 60 });
+    const otherKey = ed();
+    await refused({ ...swapped.rec, base_sig: otherKey.sign(tagged(TAG_TOFU_BASE, tofuBindForm({ ws: "w1", sub: "alice", base: aliceDev.base.hex, key: swapped.personal.id, sign_key: swapped.signer.id, box: swapped.rec.box, label: swapped.rec.label, at: now - 60 }))) }, /base key signature/, "a base signature by another key");
+    await refused({ ...aliceDev.rec, key_sig: "00".repeat(64) }, /personal pre-registration key signature/, "key_sig");
+    await refused({ ...aliceDev.rec, sign_sig: "00".repeat(64) }, /device signing key signature/, "sign_sig");
+    await refused({ ...aliceDev.rec, box_cert: { ...aliceDev.rec.box_cert, sig: { ...aliceDev.rec.box_cert.sig, sig: "00".repeat(64) } } }, /box certificate signature/, "box_cert");
+    await refused(makeRecord({ ws: "w1", sub: "alice", base: aliceDev.base, personal: aliceDev.personal, signer: aliceDev.signer, box: `x25519:${"00".repeat(31)}80`, at: now - 60 }).rec, /canonical usable x25519/, "a box key not canonical");
+    await refused({ ...aliceDev.rec, extra: 1 }, null, "a field more");
+    await refused({ ...aliceDev.rec, box_cert: { ...aliceDev.rec.box_cert, recovery: aliceDev.rec.box } }, null, "a recovery in the box certificate");
+    await refused(makeRecord({ ws: "w1", sub: "alice", base: aliceDev.base, at: now + TOFU_FUTURE_SKEW_SECS + 60 }).rec, /future/, "from the future");
+    await refused(makeRecord({ ws: "w1", sub: "alice", base: aliceDev.base, at: now - TOFU_TTL_SECS - 60 }).rec, /expired/, "expired");
+    assert.ok((await ask(alice, "PUT", makeRecord({ ws: "other-ws", sub: "alice", base: aliceDev.base, at: now }).rec)).status >= 400, "another workspace's");
+    assert.ok((await ask(alice, "PUT", makeRecord({ ws: "w1", sub: "alice", at: now }).rec)).status >= 400, "another base than the hello proved");
+    assert.deepEqual((await ask(alice, "GET")).json.devices, [], "nothing refused was kept");
     // Taken: hers alone to read.
     const put = await ask(alice, "PUT", aliceDev.rec);
     assert.equal(put.status, 200, put.text);
@@ -199,9 +221,15 @@ test("blackbox HTTP: /lock/device-keys checks every signature and the hello's en
     const reput = (await ask(alice, "GET")).json;
     assert.equal(reput.devices.length, 1);
     assert.deepEqual(reput.revoked, []);
-    // Put again as it is: the same; another at the same time: refused; an older one: not taken.
+    // Put again as it is: the same; another at the same time: refused; an older one: not taken; a newer one replaces it.
     assert.equal((await ask(alice, "PUT", fresh1.rec)).status, 200);
     assert.equal((await ask(alice, "PUT", makeRecord({ ws: "w1", sub: "alice", base: aliceDev.base, at: futureAt + 1 }).rec)).status, 409);
+    const older = makeRecord({ ws: "w1", sub: "alice", base: aliceDev.base, at: futureAt - 1 });
+    assert.ok((await ask(alice, "PUT", older.rec)).status !== 500);
+    assert.deepEqual((await ask(alice, "GET")).json.devices.map((d: any) => d.box), [fresh1.rec.box], "an older record not taken");
+    const newer = makeRecord({ ws: "w1", sub: "alice", base: aliceDev.base, personal: fresh1.personal, signer: fresh1.signer, at: futureAt + 2 });
+    assert.equal((await ask(alice, "PUT", newer.rec)).status, 200);
+    assert.deepEqual((await ask(alice, "GET")).json.devices.map((d: any) => d.box), [newer.rec.box], "a newer record replaces it");
     // A person's cap: the oldest let go.
     for (let i = 0; i < TOFU_PER_SUB_MAX + 3; i++) {
       const other = makeRecord({ ws: "w1", sub: "alice", at: now - 1000 + i });
@@ -209,6 +237,21 @@ test("blackbox HTTP: /lock/device-keys checks every signature and the hello's en
       assert.equal((await ask(conn, "PUT", other.rec)).status, 200);
     }
     assert.equal((await ask(alice, "GET")).json.devices.length, TOFU_PER_SUB_MAX);
+    // A label is bounded by 120 UTF-8 bytes: 40 CJK characters (120 bytes) taken, 41 (123) refused.
+    const cjk40 = makeRecord({ ws: "w1", sub: "alice", label: "中".repeat(40), at: now - 5 });
+    assert.equal((await ask(await device("alice", cjk40.base), "PUT", cjk40.rec)).status, 200);
+    const cjk41 = makeRecord({ ws: "w1", sub: "alice", label: "中".repeat(41), at: now - 5 });
+    assert.equal((await ask(await device("alice", cjk41.base), "PUT", cjk41.rec)).status, 400);
+    const held = (await ask(alice, "GET")).json.devices;
+    assert.equal(held.length, TOFU_PER_SUB_MAX);
+    assert.ok(held.some((d: any) => d.label === "中".repeat(40)));
+    // Kept on disk: the same records after the station starts again.
+    await station.stop();
+    station = await launch(a.data, a.app, stationEnv);
+    port = await given("mesh listening again", () => station.meshPort(), station.err);
+    await given("online again", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    alice = await device("alice", aliceDev.base);
+    assert.deepEqual((await ask(alice, "GET")).json.devices, held, "the records as they were kept");
     // The person's own lock kept here: their pre-registered keys dropped, none taken after.
     const logKey = ed();
     const g = { v: 1, ws: "person:alice", seq: 0, prev: null, at: now, kind: "genesis", body: { sub: "alice", device: { key: logKey.id, id: aliceDev.base.hex, label: "Mac", sign_key: aliceDev.signer.id } } } as Omit<Entry, "sig">;

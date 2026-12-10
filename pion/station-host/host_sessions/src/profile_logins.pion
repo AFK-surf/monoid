@@ -527,7 +527,7 @@ fn ProfileLogins::drop_login(self : ProfileLogins, id : String, workspace : Opti
   p.state = "cancelled"
   self.close_page(p,if p.fresh { "" } else { p.home })
   self.kill_and_finalize_pty(p, station_sys::SIG_KILL, false)
-  if p.fresh && p.created.is_none() { self.cleanup_home_async(p.home) }
+  if p.fresh && p.created.is_none() { self.drop_home(p.home) }
   reply(200, "{\"ok\":true}")
 }
 
@@ -765,8 +765,30 @@ fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin)
     p.create_error = Some("cannot move login home")
     return
   }
+  // (accounts/index.ts `pendingChanged`: the account signed in, else its runtime's subscription in the station's words)
+  // (an Ultra plan's login is said by its plan, as main's `login_plan_of` says it)
   let (plan_name, acc_fields) = login_plan_of(p)
-  let display_name = match email { Some(e) => e; None => plan_name }
+  let display_name = match email {
+    Some(e) => e
+    None if login_ultra(p).is_some() => plan_name
+    None => {
+      let words = host_upkeep::config_lang(w, self.data)
+      let enterprise = match p.agy { Some(st) => st.enterprise; None => false }
+      let key = if enterprise { "station.profile.agyEnterpriseSubscription" } else {
+        match p.runtime {
+          "claude" => "station.profile.claudeSubscription"
+          "codex" => "station.profile.chatgptSubscription"
+          "grok" => "station.profile.grokSubscription"
+          "cursor" => "station.profile.cursorSubscription"
+          "devin" => "station.profile.devinSubscription"
+          "agy" => "station.profile.agySubscription"
+          "kiro" => "station.profile.kiroSubscription"
+          _ => ""
+        }
+      }
+      if key == "" { profile_id } else { words.tr(key, []) }
+    }
+  }
   match p.agy { Some(st) if st.enterprise => acc_fields.push(("enterprise", base_codec::json_bool(true))); _ => () }
   match p.kiro { Some(ks) => kiro_note_account(dest, "", ks.method); None => () }
   let made = base_codec::json_obj([

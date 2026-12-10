@@ -442,3 +442,43 @@ test "parity(logins): real loopback TCP listener ownership check via /proc/net/t
   let lim = station_devices::login_limited(full)
   debug_assert(lim.url.is_none() && lim.code.is_none() && lim.error.is_none() && !lim.browser && lim.screen.is_none(), "login_limited strips all sensitive fields")
 }
+
+test "a dropped sign-in's home is set aside before it is answered and removed on the pool" {
+  let data = "/tmp/sf-pl-drop-home-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
+  let home = data + "/homes/login-d1"
+  debug_assert(station_sys::mkdir_p(home + "/.claude"), "home made")
+  debug_assert(station_sys::write_file_atomic(home + "/.claude/state.json", "{}".to_bytes(), mode=384), "a file in it")
+  let pool = WaitPool::new(1, 16)
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  let pl = open_profile_logins(data, pool=Some(pool), box=Some(box), stop=Some(host_runtime::CancelToken::new()))
+  let p = ProfileLogin::{
+    id: "login-d1", runtime: "claude", service: "", home: home, fresh: true, workspace: "ws1", state: "waiting",
+    url: None, user_code: None, error: None, started_at: 1L, expires_at: 1000L,
+    created: None, create_error: None, child: None, event_id: 7L,
+    out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "",
+    opened: "", page: host_connects::LoginPageLife::new(), browser: false, screen: None,
+    kiro: None, agy: None, plan: "", words: host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() },
+  }
+  pl.pending.set("login-d1", p)
+  let r = pl.drop_login("login-d1", workspace=Some("ws1"))
+  debug_assert(r.status == 200, "dropped")
+  debug_assert(station_sys::lstat_raw(home).is_none(), "the home is gone as it is answered")
+  let left = station_sys::read_dir(data + "/homes").unwrap_or([])
+  debug_assert(left.length() == 1 && left[0].starts_with(".dropped-login-d1-"), "set aside beside the homes under a dot name")
+  let aside = data + "/homes/" + left[0]
+  debug_assert(station_sys::lstat_raw(aside + "/.claude/state.json").is_some(), "its files moved with it, not removed on the actor")
+  let mut ran = 0
+  while true {
+    match pool.queue.try_recv() {
+      Ok(Some(Job::Profile(pj))) => match pj.work {
+        RemoveLoginHome(path) => { debug_assert(path == aside, "the pool removes what was set aside"); remove_login_home(path); ran = ran + 1 }
+        _ => ()
+      }
+      _ => break
+    }
+  }
+  debug_assert(ran == 1, "one removal on the pool")
+  debug_assert(station_sys::read_dir(data + "/homes").unwrap_or(["?"]).length() == 0, "nothing left in homes")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

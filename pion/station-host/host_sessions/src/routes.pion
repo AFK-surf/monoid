@@ -190,6 +190,8 @@ pub enum Request {
   // A session told something by the station from another thread (its inbox read again).
   Notified(String)
   MachineProfileFinish(String, String, host_http::Pending)
+  // The machine's own logins read again (host_upkeep `MachineLogins::on_read`).
+  MachineLoginsRead
   // What a profiles' job came to (profile_jobs.pion), kept and answered by the actor.
   Profiled(ProfileDone)
   SiteSigninFound(SiteSigninReady)
