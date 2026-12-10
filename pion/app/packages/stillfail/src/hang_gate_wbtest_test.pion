@@ -127,7 +127,7 @@ test "hang_summary_metric_params reports scroll bands, gpu counters, and worst_p
     gpu: ui::GpuFrames::{ timed: 3_600, over_120: 30, over_60: 15, over_hang: 5, dropped: 14, worst_ms: 31.6 },
   }
   ui::journal_arranged("medium", 720.4, 839.6)
-  let payload = hang_summary_metric_params(summary, 94.4)
+  let payload = hang_summary_metric_params(summary, 94.4, wire=(37, 41_250, 12, 9_004), scale=(20, 230))
   ui::journal_arranged("", 0.0, 0.0)
   guard payload is codec::Json::Object(top) else { panic("expected object payload") }
   if !(collections::ordered_map_get_mapkey(top, "kind") == Some(codec::Json::String("ui_hang_summary"))) {
@@ -159,6 +159,20 @@ test "hang_summary_metric_params reports scroll bands, gpu counters, and worst_p
   check_num("gpu_max_ms", 32.0)
   check_num("win_w", 720.0)
   check_num("win_h", 840.0)
+  // (what the core said while it was shown, what of it while a finger dragged, and the frames a finger moved in:
+  // 3,400 + 120 + 45 + 18 + 7)
+  check_num("core_msgs", 37.0)
+  check_num("core_bytes", 41_250.0)
+  check_num("moved_core_msgs", 12.0)
+  check_num("moved_core_bytes", 9_004.0)
+  check_num("moved_frames", 3_590.0)
+  // (the workspace's size in bands alone, never its counts)
+  if !(collections::ordered_map_get_mapkey(attrs, "stations_bucket") == Some(codec::Json::String("16+"))) {
+    panic("expected stations_bucket=16+")
+  }
+  if !(collections::ordered_map_get_mapkey(attrs, "chats_bucket") == Some(codec::Json::String("101-500"))) {
+    panic("expected chats_bucket=101-500")
+  }
   if !(collections::ordered_map_get_mapkey(attrs, "layout") == Some(codec::Json::String("medium"))) {
     panic("expected layout=medium")
   }
@@ -210,6 +224,10 @@ test "hang_summary_metric_params reports scroll bands, gpu counters, and worst_p
   if collections::ordered_map_get_mapkey(eattrs, "layout") is Some(_) {
     panic("layout must be omitted when journal_arranged is empty")
   }
+  // (no workspace's list read yet: no size said)
+  if collections::ordered_map_get_mapkey(eattrs, "stations_bucket") is Some(_) || collections::ordered_map_get_mapkey(eattrs, "chats_bucket") is Some(_) {
+    panic("the workspace's bands must be omitted before its list is read")
+  }
   let med_hang = ui::Hang::{
     trigger: ui::HangTrigger::Stall,
     page: "Chat",
@@ -237,7 +255,7 @@ test "hang_summary_metric_params reports scroll bands, gpu counters, and worst_p
     ..summary,
     gpu: ui::GpuFrames::{ timed: 3_600, over_120: 30, over_60: 15, over_hang: 5, dropped: 14, worst_ms: 4_440_000.0 },
   }
-  guard hang_summary_metric_params(outlier_summary, 120_000.0) is codec::Json::Object(otop) else {
+  guard hang_summary_metric_params(outlier_summary, 120_000.0, scale=(3, 12)) is codec::Json::Object(otop) else {
     panic("expected outlier object payload")
   }
   guard collections::ordered_map_get_mapkey(otop, "attrs") is Some(codec::Json::Object(oattrs)) else {
@@ -248,6 +266,25 @@ test "hang_summary_metric_params reports scroll bands, gpu counters, and worst_p
   }
   if collections::ordered_map_get_mapkey(oattrs, "gpu_max_ms") is Some(_) {
     panic("gpu_max_ms > 60s outlier must be omitted")
+  }
+  if !(collections::ordered_map_get_mapkey(oattrs, "stations_bucket") == Some(codec::Json::String("2-5")) && collections::ordered_map_get_mapkey(oattrs, "chats_bucket") == Some(codec::Json::String("0-20"))) {
+    panic("expected stations_bucket=2-5 chats_bucket=0-20")
+  }
+}
+
+///|
+test "a workspace's size is said in bands alone, at their bounds" {
+  let st = [(0, ""), (1, "1"), (2, "2-5"), (5, "2-5"), (6, "6-15"), (15, "6-15"), (16, "16+"), (400, "16+")]
+  for c in st {
+    if stations_band(c.0) != c.1 {
+      panic("stations_band(\{c.0}) = " + stations_band(c.0))
+    }
+  }
+  let ch = [(0, "0-20"), (20, "0-20"), (21, "21-100"), (100, "21-100"), (101, "101-500"), (500, "101-500"), (501, "500+")]
+  for c in ch {
+    if chats_band(c.0) != c.1 {
+      panic("chats_band(\{c.0}) = " + chats_band(c.0))
+    }
   }
 }
 

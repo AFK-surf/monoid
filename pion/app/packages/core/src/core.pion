@@ -367,6 +367,7 @@ fn decode_now_ms() -> Double {
 /// Parses inbound core wire JSON and records its monotonic parse time once (dropping single-parse sleep/clock-jump
 /// outliers > 60 s while preserving legitimate multi-minute cumulative totals).
 fn parse_wire_json(text : String) -> Option[codec::Json] {
+  parsed_count(text)
   let t0 = decode_now_ms()
   let res = codec::parse_json(text)
   if t0 >= 0.0 {
@@ -405,6 +406,38 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double, name : signa
   if t0 >= 0.0 {
     perf_in(what, text, bytes, ffi_now() - t0)
   }
+}
+
+///|
+/// A message of the core's parsed on the frame's thread (`text`), counted: how many and their length, and apart those
+/// parsed while a finger drags (set_wire_moving), since parsed_said last said them.
+fn parsed_count(text : String) -> Unit {
+  let n = wire_byte_len(text)
+  let (k, b) = parsed_in.v
+  parsed_in.v = (k + 1, b + n)
+  if wire_moving.v {
+    let (mk, mb) = parsed_moved.v
+    parsed_moved.v = (mk + 1, mb + n)
+  }
+}
+
+///|
+/// Whether a finger drags what the window shows now (the app's frames say it as each is built: stillfail's reports), so
+/// what the core says meanwhile is counted apart (parsed_said).
+pub fn set_wire_moving(on : Bool) -> Unit {
+  wire_moving.v = on
+}
+
+///|
+/// The core's messages parsed on the frame's thread since this was last asked (parse_wire_json's: never one let be
+/// unread for an id nothing holds): how many and their length in all, then those of them parsed while a finger dragged.
+/// Begun again. What a hang summary says of the traffic it was shown with and scrolled through.
+pub fn parsed_said() -> (Int, Int, Int, Int) {
+  let (k, b) = parsed_in.v
+  let (mk, mb) = parsed_moved.v
+  parsed_in.v = (0, 0)
+  parsed_moved.v = (0, 0)
+  (k, b, mk, mb)
 }
 
 ///|

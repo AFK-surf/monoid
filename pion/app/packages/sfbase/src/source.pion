@@ -643,6 +643,9 @@ pub fn invalidate_auth_scope(src : Source, matches : (String, collections::Order
   last_said.v = collections::arr_filter(last_said.v, fn(l) {
     !(physical_equal(l.source, src) && matches(l.name, l.params))
   })
+  // (what the bar's places were told ahead may be what was just forgotten: asked ahead again, bars.pion's
+  // places_ahead_node)
+  ahead_seeded.set("")
   let pending_bumps : Array[signals::Signal[Int]] = []
   followed_invalidate_matching(src, matches, pending_bumps)
   kept_forget_matching(src, fn(key) {

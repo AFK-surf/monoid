@@ -79,6 +79,15 @@ let decode_fg_ms : signals::Ref[Double] = signals::ref_new(0.0)
 /// Foreground predicate for `decode_fg_ms` (default: always true until host wires visibility).
 let decode_fg_check : signals::Ref[Option[() -> Bool]] = signals::ref_new(Option::None)
 
+// origin: core.pion: parsed_in
+let parsed_in : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
+
+// origin: core.pion: parsed_moved
+let parsed_moved : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
+
+// origin: core.pion: wire_moving
+let wire_moving : signals::Ref[Bool] = signals::ref_new(false)
+
 /// Optional clock override for deterministic unit tests of `parse_wire_json`.
 let decode_clock_override : signals::Ref[Option[() -> Double]] = signals::ref_new(Option::None)
 

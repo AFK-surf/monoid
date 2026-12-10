@@ -403,15 +403,20 @@ fn Ahead::release(self : Ahead, src : Source) -> Unit {
 }
 
 ///|
-/// What the places of the bar open on (place_reads) asked of the core ahead of them, for as long as the bar is there:
-/// from the moment `bar` says it is (the workspace whose bar shows: it came in, its page came back), held till it says
-/// none (its page gone from view under another, the stack at rest: Nav::root_shows), what changes of it meanwhile coming
-/// as what changed, not whole again; another bar or workspace in view, its places in their place. And what a place
-/// opens on that a station is asked for as it shows (用量, 已归档; Station's ways reached, sampled while shown: the
-/// core's rules 2 and 4), asked as a finger goes down on its tab and held till it leaves the tab, or, where it switched
-/// to it, till that place has come in (place_switched): never while the place is not to be shown. Both at their
-/// causes' moments, whatever frames are drawn: the page a place opens on is first built before either lets go, so it
-/// takes over what is held. What the core said is kept (`lasting`), so a place shows it at once, not its bones.
+/// What the places of the bar open on (place_reads) asked of the core ahead of them: from the moment `bar` says it is
+/// (the workspace whose bar shows: it came in, its page came back) till each has told what it is once (topic_told),
+/// then let go of, what it told kept (`lasting`: last_said), so a place switched to shows it at once, not its bones,
+/// and is asked again from the finger going down on its tab (below). Held no longer than that: held for as long as the
+/// bar was there, each held list (账号's, the stations', the workspace's) was told every change of every station while
+/// another place was scrolled, each message parsed on the frame's thread, more of them the more stations the
+/// workspace has (sfapp_realsize's scroll_scale_test). Asked once a workspace and set of places a run, again for
+/// another bar or workspace in view; let go of meanwhile where the bar is gone (its page gone from view under another,
+/// the stack at rest: Nav::root_shows). And what a place opens on that a station is asked for as it shows (用量,
+/// 已归档; Station's ways reached, sampled while shown: the core's rules 2 and 4), and every place of the bar's, asked
+/// as a finger goes down on its tab and held till it leaves the tab, or, where it switched to it, till that place has
+/// come in (place_switched): never while the place is not to be shown. The places of the bar's menu are held while it
+/// is open. All at their causes' moments, whatever frames are drawn: the page a place opens on is first built before
+/// any lets go, so it takes over what is held.
 pub fn places_ahead_node(v : view::View, src : Source, bar : () -> Option[String]) -> Unit {
   v.reacts(fn() {
     guard signals::untracked(fn() { (src.reads_ahead)() }) else { return None }
@@ -419,14 +424,40 @@ pub fn places_ahead_node(v : view::View, src : Source, bar : () -> Option[String
       Some(ws) => {
         // (the bar's slots: the first places kept, in their order; the rest are its menu's, sfapp's bar_menu.mbt)
         let flat = bars_flat(bars_in(src, ws).0)
-        Some((ws, if flat.length() > bar_slots_most { collections::array_slice_clamp(flat, 0, bar_slots_most) } else { flat }))
+        let places = if flat.length() > bar_slots_most { collections::array_slice_clamp(flat, 0, bar_slots_most) } else { flat }
+        // (each told once already, its value kept: nothing held)
+        if (places_seed_enabled.v)() && ahead_seeded.get() == ws + " " + places.join(",") {
+          None
+        } else {
+          Some((ws, places))
+        }
       }
       Option::None => None
     }
   }, fn(want) {
     match want {
-      Some((ws, places)) => ahead_bar.hold_places(src, ws, "ahead/" + ws, places, false)
-      None => ahead_bar.release(src)
+      Some((ws, places)) => {
+        ahead_bar.hold_places(src, ws, "ahead/" + ws, places, false)
+        ahead_bar_held.set(ahead_bar.scope_)
+      }
+      None => {
+        ahead_bar.release(src)
+        ahead_bar_held.set("")
+      }
+    }
+  })
+  // (the bar's places held till each told what it is: then they are seeded, and let go of above)
+  v.reacts(fn() {
+    let scope_ = ahead_bar_held.get()
+    if scope_ != "" && (places_seed_enabled.v)() && held_told_all(scope_) {
+      Some(ahead_bar.of)
+    } else {
+      None
+    }
+  }, fn(told) {
+    match told {
+      Some(of) => ahead_seeded.set(of)
+      None => ()
     }
   })
   // (the bar's menu's places, while it is open)
@@ -484,12 +515,20 @@ pub fn places_ahead_open() -> Bool {
 }
 
 ///|
+/// Whether what the bar's places open on was told once and let go of, what it said kept (places_ahead_node).
+pub fn places_ahead_seeded() -> Bool {
+  ahead_seeded.untracked() != ""
+}
+
+///|
 fn ahead_reset() -> Unit {
   for a in [ahead_bar, ahead_press, ahead_menu] {
     a.of = ""
     a.scope_ = ""
   }
   places_menu_now.set([])
+  ahead_bar_held.set("")
+  ahead_seeded.set("")
   bar_more_reset()
   place_pressed_now.set("")
   place_press_ends.set(-1.0)

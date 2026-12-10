@@ -268,6 +268,13 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
           worst_frame_ms: 25.92,
           worst_tree_ms: 23.05,
           worst_msgs_ms: 1.82,
+          moved_frames: 1180,
+          core_msgs: 37,
+          core_bytes: 41250,
+          moved_core_msgs: 12,
+          moved_core_bytes: 9004,
+          stations_bucket: "16+",
+          chats_bucket: "101-500",
           worst_paint_ms: 1.05,
           chat_title: "must-be-dropped",
         },
@@ -341,6 +348,10 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     assert.equal(hang0["stillfail.worst_frame_ms"], 25.92);
     assert.equal(hang0["stillfail.worst_tree_ms"], 23.05);
     assert.equal(hang0["stillfail.worst_msgs_ms"], 1.82);
+    assert.deepEqual(
+      [hang0["stillfail.moved_frames"], hang0["stillfail.core_msgs"], hang0["stillfail.core_bytes"], hang0["stillfail.moved_core_msgs"], hang0["stillfail.moved_core_bytes"], hang0["stillfail.stations_bucket"], hang0["stillfail.chats_bucket"]],
+      [1180, 37, 41250, 12, 9004, "16+", "101-500"],
+    );
     assert.equal(hang0["stillfail.worst_paint_ms"], 1.05);
     assert.equal(hang0["stillfail.chat_title"], undefined, "disallowed hang attr stripped");
     assert.equal(attrsOf(hangSpans[1]!)["stillfail.hangs"], 3);

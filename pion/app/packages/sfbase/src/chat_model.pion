@@ -1261,6 +1261,13 @@ pub fn stations_of(v : Option[codec::Json]) -> Array[Station] {
       // made again at every read of a chat's bar or page)
       Some(codec::Json::Array(list)) => match stations_made.v {
         Some((was, made)) if physical_equal(was, list) => made
+        // (a change of one station's row: the core's delta keeps every other row the same object, so what was made of
+        // those is kept and that row alone made again; a workspace of many stations reads one row a change, not all)
+        Some((was, made)) if was.length() == list.length() => {
+          let now = collections::arr_mapi(list, fn(i, x) { if physical_equal(was[i], x) { made[i] } else { station_read(x) } })
+          stations_made.v = Some((list, now))
+          now
+        }
         _ => {
           let made = stations_read(j)
           stations_made.v = Some((list, made))
@@ -1280,19 +1287,21 @@ pub fn stations_of(v : Option[codec::Json]) -> Array[Station] {
 /// The stations' rows as stations_of says them.
 fn stations_read(v : Option[codec::Json]) -> Array[Station] {
   match v {
-    Some(codec::Json::Array(list)) =>
-    collections::arr_map(list, fn(x) {
-      let s = Some(x)
-      let via = settings::station_via(s)
-      Station::{
-        address: settings::text(s, "station"),
-        name: settings::text(s, "name"),
-        emoji: settings::text(s, "emoji"),
-        icon: settings::text(s, "icon"),
-        via: via,
-      }
-    })
+    Some(codec::Json::Array(list)) => collections::arr_map(list, station_read)
     _ => []
+  }
+}
+
+///|
+/// One station's row as stations_of says it.
+fn station_read(x : codec::Json) -> Station {
+  let s = Some(x)
+  Station::{
+    address: settings::text(s, "station"),
+    name: settings::text(s, "name"),
+    emoji: settings::text(s, "emoji"),
+    icon: settings::text(s, "icon"),
+    via: settings::station_via(s),
   }
 }
 
