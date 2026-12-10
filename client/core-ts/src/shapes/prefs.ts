@@ -305,7 +305,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["ways", vec("WayRow")],
     ["off", "u32", { doc: "How many are turned off." }],
     ["offLabel", "String", { doc: "全部开启, 已关闭 2 项: the workspace page's 中继 row says it." }],
-    ["gitIdentity", opt("GitIdentityShown"), { doc: "The person's own Git commit identity in the workspace, its page's 我的 Git 提交署名 (views/git-identity.ts `shown`)." }],
+    ["gitIdentity", opt("GitIdentityShown"), { doc: "The person's own Git commit identity in the workspace, shown on its settings page (views/git-identity.ts `shown`)." }],
     ["agyFileInput", "bool", { default: true, doc: "Experimental: send Antigravity chat messages as temporary pasted-text files read by the agent (`workspaceSettings.set`)." }],
   ], { doc: "How a workspace's members' devices reach its stations (the `workspaceWays` view, views/ways.ts): still.fail's relays,\nthe workspace's own, the ways straight to a station; each on or turned off. As its stations keep them\n(views/ways-stations.ts), else from `/v1/me`; kept on the device." }),
   GitIdentityShown: struct([
