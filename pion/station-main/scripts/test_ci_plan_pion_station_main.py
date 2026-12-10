@@ -293,7 +293,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertFalse(any(res.values()))
 
     def test_guards_only_files_enable_zero_heavy_jobs(self) -> None:
-        # launcher-and-guards runs independently in ~18s using prebuilt launcher.
+        # launcher-guards-and-harness runs its launcher half on every run in ~18s using prebuilt launcher.
         for path in ("scripts/check.sh", "scripts/mesh-base.ts", "scripts/ci-timeouts.py", "station/test/w10-0-station-pion-guards.test.ts"):
             res = planner.plan_paths([path])
             self.assertFalse(any(res.values()), f"{path} should not trigger heavy host/main jobs: {res}")
@@ -338,7 +338,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertTrue(all(res.values()))
 
     def test_every_workflow_push_path_is_accounted_for(self) -> None:
-        # Guard-only paths intentionally run only launcher-and-guards.
+        # Guard-only paths intentionally run only launcher-guards-and-harness.
         guard_only = {
             "station/test/w10-0-station-pion-guards.test.ts",
             "scripts/check.sh",
@@ -525,7 +525,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "station-host", "station-host-sessions", "station-host-portable",
             "station-host-e2e", "station-host-token", "station-host-upkeep",
             "station-host-engines", "pion-main-unit", "wait-shell",
-            "station-test-harness", "launcher-and-guards",
+            "launcher-guards-and-harness",
         }
         non_linux = {
             "c-sys-shims-macos": "macos-26",
