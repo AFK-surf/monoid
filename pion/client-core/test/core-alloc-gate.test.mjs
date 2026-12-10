@@ -35,9 +35,11 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 /// counted up and down (`rc`), at most.
 const ALLOC_BUDGET = {
   json: { count: 1356156, bytes: 67623096, backing: 27384660, rc: 8072791 },
-  shape: { count: 278157, bytes: 11236992, backing: 813448, rc: 3432481 },
-  share: { count: 177563, bytes: 8252272, backing: 2564928, rc: 6595125 },
-  present: { count: 258294, bytes: 11518664, backing: 2133378, rc: 3173586 },
+  shape: { count: 308281, bytes: 12441952, backing: 813440, rc: 3393754 },
+  // (backing up with pion 65695837 (#556): a StringBuilder begins 64 bytes, not 32: 8,725 and 19,387 of them here,
+  // +256 and +612 KB, made in no more allocations; never more held)
+  share: { count: 177563, bytes: 8252272, backing: 2820576, rc: 6459982 },
+  present: { count: 249186, bytes: 11154344, backing: 2745506, rc: 3061278 },
 };
 /// The shape a topic's value is sent through (`client/core-ts/src/shapes` `TOPIC_SHAPES`, its struct alone where it is
 /// an option of one); a topic not here is not shaped.
