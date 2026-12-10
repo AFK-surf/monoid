@@ -1,0 +1,58 @@
+// A read the app's focus asks (`client.focus` at a chat's end) shown read at once on the pages the app already holds:
+// its `chats` list and the workspace's mark read again in the frame that asks it, while the station's `PUT` is held,
+// and again as it is refused (`sync`'s `cc_read_asked.pion` telling `ThreadReadChanged`, this drain's
+// `tally_chat_event`). The rows themselves are held by `sync`'s `read_held_row_test.pion` on its simulated database.
+
+import "base_codec"
+import "store"
+import "sync"
+
+fn rrs_read_again(h : Harness, what : String) -> Bool {
+  for s in h.ran {
+    if what == "marks" && (s.contains("(c.tone IS NOT NULL OR c.asks = 1)") || s.contains("(tone IS NOT NULL OR asks = 1)")) {
+      return true
+    }
+    if what == "chats" && s.contains("INDEXED BY chat_recent") {
+      return true
+    }
+  }
+  false
+}
+
+test "runtime: a read the focus asks is said at once to the chats list and the workspace's mark the app holds, and again as its PUT is refused" {
+  let h = Harness::new()
+  let (sess, st, station) = rgn_session(h)
+  sess.core.local_outbox.set_online(true)
+  sess.core.note_station_link(station, sync::ConnectionState::Connected)
+  h.canned.set(store::sql_thread_one(), [base_codec::json_arr([
+    base_codec::json_int(7), base_codec::json_int(3), base_codec::json_int(1), base_codec::json_int(2),
+    base_codec::json_int(1), base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(),
+    base_codec::json_str("{\"id\":7,\"title\":\"Chat 7\",\"session\":\"k1\",\"read\":1,\"last\":3}"),
+  ])])
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<3 {
+    let n = (3 - i).to_string()
+    rows.push(base_codec::json_arr([base_codec::json_int(3 - i), base_codec::json_str("{\"thread\":7,\"n\":" + n + ",\"kind\":\"message\",\"ts\":\"" + n + "\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"msg" + n + "\",\"at\":1000}")]))
+  }
+  h.canned.set("SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?", rows)
+  // (the chat's row, unread, its last message covered by the read)
+  h.canned.set(store::sql_chat_rows_read_asked(), [base_codec::json_arr([base_codec::json_str("k1"), base_codec::json_null()])])
+  // the pages the app holds: the list and the workspace's mark
+  send(h, sess, "{\"id\":90,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  send(h, sess, "{\"id\":91,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  rgn_settle(h, sess)
+  h.ran.clear()
+  let at = "\"station\":\"" + station + "\",\"thread\":7"
+  send(h, sess, "{\"id\":101,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{" + at + ",\"end\":true,\"endSeq\":3,\"seen\":3}}}")
+  send(h, sess, "{\"id\":102,\"subscribe\":{\"topic\":\"chat\"," + at + "}}")
+  h.rt.advance(5)
+  rgn_settle(h, sess)
+  rgn_must(st.count("PUT", "/threads/7/read") == 1, "the read asked, its PUT held")
+  rgn_must(rrs_read_again(h, "marks") && rrs_read_again(h, "chats"), "the list and the mark read again as the read is asked: " + h.ran.join(" | "))
+  // (what the read kept of the rows it showed read, as the account's `meta` holds it: this stand-in keeps no write)
+  h.canned.set(store::sql_meta_get(), [base_codec::json_arr([base_codec::json_str("[[\"" + station + "\",7,[[\"k1\",null]]]]")])])
+  h.ran.clear()
+  let _ = st.answer("PUT", "/threads/7/read", 503, "{}")
+  rgn_settle(h, sess)
+  rgn_must(rrs_read_again(h, "marks") && rrs_read_again(h, "chats"), "the list and the mark read again as the PUT is refused: " + h.ran.join(" | "))
+}
