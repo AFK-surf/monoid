@@ -210,12 +210,12 @@ jobs:
             } > "$exporter"
             chmod +x "$exporter"
             MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node"
-            # Run the 6 short smoke scripts as one sequential chain (~35s total, well inside rig_tunnel's ~55-70s)
+            # Run the 5 short smoke scripts as one sequential chain (~25s total, well inside rig_tunnel's ~55-70s)
             # and cap host.tap at --test-concurrency=2 (matching live-peers) so Phase 3 does not launch 10 heavy
-            # station E2E workers on a 4-vCPU runner and starve lifecycle.mjs's 20s cap.
+            # station E2E workers on a 4-vCPU runner. (lifecycle.mjs runs once Phase 1's unit tests are done: its
+            # stations' starts and stops beside them took twice as long and ran out of its 20s cap.)
             (
               rc_s=0
-              timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" || { echo "FAILED: lifecycle.mjs rc=$?"; rc_s=1; }
               node pion/station-host/tests/events.mjs "$binary" || { echo "FAILED: events.mjs rc=$?"; rc_s=1; }
               node pion/station-host/tests/cards.mjs "$binary" || { echo "FAILED: cards.mjs rc=$?"; rc_s=1; }
               node pion/station-host/tests/uploads.mjs "$binary" || { echo "FAILED: uploads.mjs rc=$?"; rc_s=1; }
@@ -264,9 +264,15 @@ jobs:
           wait "$p_fmt" || { echo "FAILED: pionc fmt --check rc=$?"; rc=1; }
           wait "$p_test" || { echo "FAILED: pionc test rc=$?"; rc=1; }
           at "phase 1 done"
+          p_life=""
+          if [ "$bin_ok" -eq 1 ]; then
+            timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_life=$!
+          fi
           wait "$p_rss" || { echo "FAILED: station-slab-rss rc=$?"; rc=1; }
           if [ "$bin_ok" -eq 1 ]; then
-            wait "$p_sm" || { echo "FAILED: smoke (lifecycle/events/cards/uploads/slack_cards/plugin_mcp) rc=$?"; rc=1; }
+            wait "$p_life" || { echo "FAILED: lifecycle.mjs rc=$?"; rc=1; }
+            at "lifecycle ended"
+            wait "$p_sm" || { echo "FAILED: smoke (events/cards/uploads/slack_cards/plugin_mcp) rc=$?"; rc=1; }
             wait "$p_cli" || { echo "FAILED: host.tap/admin-cli rc=$?"; rc=1; }
             cat "$RUNNER_TEMP/host.tap"
             wait "$p_live" || { echo "FAILED: live-peers.tap rc=$?"; cat "$RUNNER_TEMP/live-peers.tap"; rc=1; }
