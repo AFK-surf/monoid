@@ -6134,7 +6134,9 @@ export class Views implements Owner {
         ...(lender !== undefined ? { lender: lender } : {}),
       };
     }
-    return { ok: { v: 1, state: "fresh", key: isObject(e) ? (get(e, "key")) : null, station, profile: this.#machinesChats(profile, address), account } };
+    // (a subscription whose plan includes API credits: what its page offers to claim, and where)
+    const credits = present.apiCredits(profile);
+    return { ok: { v: 1, state: "fresh", key: isObject(e) ? (get(e, "key")) : null, station, profile: this.#machinesChats(profile, address), ...(credits !== null ? { apiCredits: credits } : {}), account } };
   }
 
   /// A page of the workspace's stations an account may be used on (`profilePlaces`, shapes ProfilePlacesView): its

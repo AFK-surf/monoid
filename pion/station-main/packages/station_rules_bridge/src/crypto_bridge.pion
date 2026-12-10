@@ -765,14 +765,3 @@ pub fn state4_moved(
 ) -> lock::State4 {
   lock::state4_moved(ws, chain, chains, bodies, now, lock_crypto_with(verify_fn))
 }
-
-pub fn roster_moved(
-  ws : String,
-  chain : Array[form::Json],
-  chains : Array[Array[form::Json]],
-  bodies : Array[form::Json],
-  without : Array[String],
-  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
-) -> lock::Roster {
-  lock::roster_moved(ws, chain, chains, bodies, without, lock_crypto_with(verify_fn))
-}

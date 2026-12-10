@@ -256,14 +256,6 @@ pub fn drive_transfers_of(data : String) -> Option[DriveTransfers] {
 // Told what changed with the system event `id` (the sessions actor's wake).
 pub fn DriveTransfers::wake_told_with(self : DriveTransfers, id : Int64) -> Unit { self.told_wake.store(id.to_int()) }
 
-// Whether there is anything to tell.
-pub fn DriveTransfers::told_pending(self : DriveTransfers) -> Bool {
-  let told = self.told.lock()
-  let n = told.length()
-  self.told.unlock()
-  n > 0
-}
-
 pub fn DriveTransfers::open(dir : String, now : Int64) -> DriveTransfers {
   let t = DriveTransfers::{ dir: dir, records: Mutex::new(Map::new()), running: Mutex::new(Map::new()), stopping: Mutex::new(Map::new()), told: Mutex::new([]), wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), told_wake: AtomicInt::new(0) }
   let _ = hc_mkdir_private(dir.as_cstr())

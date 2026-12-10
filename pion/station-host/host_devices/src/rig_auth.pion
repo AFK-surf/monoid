@@ -211,17 +211,6 @@ pub fn chain_matches_genesis(chain_json : String, expected_genesis : String) -> 
   Ok(genesis == expected_genesis)
 }
 
-pub fn verify_person_lock_chain(
-  chain_json : String,
-  owner_sub : String,
-  expected_genesis : String,
-) -> Result[Array[String], String] {
-  match merge_person_lock_chain(None, chain_json, owner_sub, expected_genesis) {
-    Ok(c) => Ok(c.keys)
-    Err(e) => Err(e)
-  }
-}
-
 // Computes exact signed bytes matching `client/core-ts/src/rig-form.ts::signedBytes`:
 // `stillfail-rig-<kind>/1\0 || sha256(utf8(canonical(body)))`.
 pub fn rig_signed_bytes(kind : String, body_json : base_codec::Json) -> Result[Bytes, String] {

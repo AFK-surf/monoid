@@ -362,18 +362,33 @@ fn profile_found_node(v : view::View, core : settings::Core, here : () -> settin
   let machines_told = signals::computed(fn(was) {
     was == Some(true) || settings::items(settings::field(p(), "quota"), "machines").length() > 0
   }, loc="src/sfpages/accounts.pion@stillfail")
+  // (a subscription whose plan includes API credits (Google AI Ultra, Claude Max and Ultra, ChatGPT Pro): what its own
+  // page's core says of them; its room only where told, kept once told, as the machines' is)
+  let credits = fn() { settings::field(detail(), "apiCredits") }
+  let credits_told = signals::computed(fn(was) {
+    was == Some(true) || credits() is Some(codec::Json::Object(_))
+  }, loc="src/sfpages/accounts.pion@stillfail")
   sf::page_node(v, fn() { sf::t("android-misc.bar.place.profiles") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, head=fn(h) { profile_head_node(h, core, here, address, id, s, p, entry_head, open, stint, tips) }, actions=fn(a) { profile_more_node(a, core, here, address, s, p, open, stint) }, // (every block it may have, in their order, each in a room that opens as profile_keys comes to name it and closes
     // as it stops naming it, on its way, as the old page's `keys` did: none come or gone at once over what is under them)
     fn() {
+      let keys = ["sign-in", "trouble", "protection", "quota"]
       if machines_told.get() {
-        ["sign-in", "trouble", "protection", "quota", "machines", "station", "settings"]
-      } else {
-        ["sign-in", "trouble", "protection", "quota", "station", "settings"]
+        keys.push("machines")
       }
+      if credits_told.get() {
+        keys.push("credits")
+      }
+      keys.push("station")
+      keys.push("settings")
+      keys
     }, fn(b, key) {
-      b.show(fn() { profile_keys(core, here, o, p, entry).contains(key) }, fn(r) {
-        profile_block_node(r, core, here, address, id, s, o, p, entry, open, stint, tips, key)
-      }, loc="src/sfpages/accounts.pion@stillfail")
+      if key == "credits" {
+        b.show(fn() { credits() is Some(codec::Json::Object(_)) }, fn(r) { profile_credits_node(r, core, credits) }, loc="src/sfpages/accounts.pion@stillfail")
+      } else {
+        b.show(fn() { profile_keys(core, here, o, p, entry).contains(key) }, fn(r) {
+          profile_block_node(r, core, here, address, id, s, o, p, entry, open, stint, tips, key)
+        }, loc="src/sfpages/accounts.pion@stillfail")
+      }
   })
 }
 
@@ -2124,6 +2139,18 @@ fn machine_note(m : Option[codec::Json]) -> String {
     None => ""
   }
   collections::arr_filter([chat, settings::text(m, "note")], fn(w) { w != "" }).join(" · ")
+}
+
+///|
+/// The API credits a subscription's plan includes (its page's `apiCredits`, as the core words them) in node `b`: a
+/// section of their own titled by whose API they are for, one row that opens the page they are claimed on, with how much
+/// as its value, and where and how under the section.
+fn profile_credits_node(b : view::View, core : settings::Core, credits : () -> Option[codec::Json]) -> Unit {
+  sf::section_node(b, fn() { settings::text(credits(), "title") }, fn(sec) {
+    sf::group_node(sec, fn(g) {
+      sf::link_row_node(g, fn() { settings::text(credits(), "claim") }, fn() { (core.open_link)(settings::text(signals::untracked(credits), "url")) }, value=fn() { settings::text(credits(), "amount") }, out=true, loc="src/sfpages/accounts.pion@stillfail")
+    }, loc="src/sfpages/accounts.pion@stillfail")
+  }, about=fn() { settings::text(credits(), "text") }, loc="src/sfpages/accounts.pion@stillfail")
 }
 
 ///|

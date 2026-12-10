@@ -3546,15 +3546,3 @@ pub fn FeishuConnector::lookup_person(
     Err(e) => Err(e)
   }
 }
-
-pub fn FeishuConnector::lookup_user_name(
-  self : FeishuConnector,
-  transport : ConnectTransport,
-  user_id : String,
-) -> Result[Option[String], String] {
-  match self.lookup_person(transport, user_id) {
-    Ok(Some((name, _))) => Ok(Some(name))
-    Ok(None) => Ok(None)
-    Err(e) => Err(e)
-  }
-}
