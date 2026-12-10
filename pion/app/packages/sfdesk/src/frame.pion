@@ -241,7 +241,7 @@ pub fn shown_in_page(p : sfbase::Page) -> Bool {
 ///|
 /// The sidebar folded or opened (⌘\, the lit place pressed again, ⌘K's command); nothing on the tape, where the
 /// sidebar is never put away but by a press on the page beside it or what is chosen to be shown in the page
-/// (show_page; asked, 2026-10-24: it went away unasked).
+/// (show_page; asked, 2026-10-24: it went away unasked); nor in the settings, whose list never folds (side_stays).
 pub fn sidebar_toggle() -> Unit {
   if !wide.tape.get() && !side_stays() {
     wide.folded.set(!wide.folded.get())

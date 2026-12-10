@@ -1043,12 +1043,17 @@ fn pane_edge_stands(src : sfbase::Source, n : view::View) -> Bool {
 /// nowhere there; the second of two) the sidebar folded or opened again, as Enter, Space or a screen reader's press of
 /// it do. Held, the wide frame's edge_held, from its press to its end (let go, called off, gone with its node). Its
 /// pointer the resizing one while the sidebar is open, a button's folded; read out as a button saying what a press does;
-/// its words by the pointer along it (tips). Where a list's thumb of the sidebar's is shown under its strip, that thumb's.
+/// its words by the pointer along it (tips). In the settings (side_stays) a press folds nothing: it says only that it
+/// resizes. Where a list's thumb of the sidebar's is shown under its strip, that thumb's.
 fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : sf::TipLayer) -> Unit {
   let held = signals::signal(false, same=fn(a, b) { a == b })
+  // (in the settings or not, told only as that changes, not at every page moved through them)
+  let stays = signals::computed(fn(_) { side_stays() }, loc="src/sfdesk/pane_view.pion@stillfail")
   let words = fn() {
     if side_folds() {
       sf::t("web-main.sidebar.open")
+    } else if stays.get() {
+      sf::t("web-pages.workspace.resizeSidebar")
     } else {
       sf::t("web-pages.workspace.resizeSidebar") + " · " + sf::t("web-main.sidebar.close")
     }
