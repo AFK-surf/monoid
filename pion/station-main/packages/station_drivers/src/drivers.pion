@@ -1881,7 +1881,7 @@ pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   })
 }
 
-/// Unified dispatcher across all 11 concrete runtime kinds (+ shared ACP layer).
+/// Unified dispatcher across all 12 concrete runtime kinds (+ shared ACP layer).
 pub fn build_driver_launch(runtime : RuntimeKind, opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   // (an external user's chat runs only where no shell or file tool can be turned off for certain: Claude Code)
   if opts.no_local_tools && runtime != RuntimeKind::Claude {
@@ -1899,5 +1899,6 @@ pub fn build_driver_launch(runtime : RuntimeKind, opts : OpenOptions) -> Result[
     RuntimeKind::Grok => build_grok_launch(opts)
     RuntimeKind::Hermes => build_hermes_launch(opts)
     RuntimeKind::Kiro => build_kiro_launch(opts)
+    RuntimeKind::Fx => build_fx_launch(opts)
   }
 }

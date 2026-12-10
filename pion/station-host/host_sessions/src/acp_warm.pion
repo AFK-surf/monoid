@@ -30,10 +30,12 @@ struct AcpWarmMeta {
   mut silent_since_wall_ms : Option[Int64]
   // Kiro's config options as its session last said them (kiro.ts `configOptions`), Null where not said.
   mut config_options : base_codec::Json
+  // fx's context its last call had and its model's window, as its `usage_update`s said them (fx.ts `context`).
+  fx_context : Array[Int]
 }
 
 fn AcpWarmMeta::empty() -> AcpWarmMeta {
-  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), aborting: false, asked_stop_wall_ms: 0L, silent_since_wall_ms: None, config_options: base_codec::json_null() }
+  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), aborting: false, asked_stop_wall_ms: 0L, silent_since_wall_ms: None, config_options: base_codec::json_null(), fx_context: [0, 0] }
 }
 
 fn devin_logical_model(raw : String) -> String {
@@ -74,8 +76,14 @@ fn AcpProcess::opened_on(self : AcpProcess, res : base_codec::Json) -> Unit {
     }
     _ => ()
   }
-  if self.kept.runtime == "kiro" {
+  if self.kept.runtime == "kiro" || self.kept.runtime == "fx" {
     match prop(res, "configOptions") { Arr(_) => self.warm.config_options = prop(res, "configOptions"); _ => () }
+  }
+  if self.kept.runtime == "fx" {
+    match station_drivers::kiro_option(prop(res, "configOptions"), "model") {
+      Some(opt) => { let cur = field(opt, "currentValue"); if cur != "" && self.warm.current_model == "" { self.warm.current_model = cur } }
+      None => ()
+    }
   }
   if self.kept.runtime == "devin" {
     match station_drivers::kiro_option(prop(res, "configOptions"), "model") {
@@ -190,6 +198,24 @@ fn acp_retune(run : AcpRun, p : AcpProcess) -> Result[Array[AcpAsk],String] {
     p.warm.current_model = base
     return Ok(asks)
   }
+  // (fx: its model, then its effort, by its options' ids as its session last said them: fx.ts `retune`, `set`; a model it
+  // does not offer starts its process again)
+  if run.runtime == "fx" {
+    run.absorb(p.warm.config_options)
+    let picker = match station_drivers::kiro_option(run.options, "model") { Some(o) => o; None => return Ok([]) }
+    let asks : Array[AcpAsk] = []
+    let current = if p.warm.current_model != "" { p.warm.current_model } else { field(picker, "currentValue") }
+    run.model = current
+    if run.asked != "" && run.asked != current {
+      if !station_drivers::kiro_choices(picker).contains(run.asked) { return Err("model_unsupported") }
+      asks.push(acp_set_option(p.session, field(picker, "id"), run.asked))
+      run.model = run.asked
+      // (its effort by the new model's options, once it answered them: `followed`)
+      return Ok(asks)
+    }
+    for ask in fx_thought(run, p.session) { asks.push(ask) }
+    return Ok(asks)
+  }
   if run.runtime == "grok" {
     let asks : Array[AcpAsk] = []
     if run.asked != "" && run.asked != p.warm.current_model {
@@ -278,6 +304,17 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
     let wins : Array[(String, base_codec::Json)] = []
     for k in self.warm.grok_windows.keys() { wins.push((k, base_codec::json_int(self.warm.grok_windows[k]))) }
     if wins.length() > 0 { fields.push(("windows", base_codec::json_obj(wins))) }
+  } else if rt == "fx" {
+    // (fx.ts `kept`: what it offers and runs, its config options as last said)
+    let models : Array[base_codec::Json] = []
+    match station_drivers::kiro_option(self.warm.config_options,"model") {
+      Some(picker) => { for m in station_drivers::kiro_choices(picker) { models.push(base_codec::json_str(m)) } }
+      None => ()
+    }
+    fields.push(("availableModels",base_codec::json_arr(models)))
+    fields.push(("currentModelId",opt(self.warm.current_model)))
+    fields.push(("configOptions",match self.warm.config_options { Arr(_) => self.warm.config_options; _ => base_codec::json_null() }))
+    fields.push(("context",base_codec::json_obj([("used",base_codec::json_int(self.warm.fx_context[0])),("size",base_codec::json_int(self.warm.fx_context[1]))])))
   } else if rt == "kiro" {
     // (kiro.ts `kept`: what it offers and runs, its config options as last said)
     fields.push(("availableModels",base_codec::json_arr(offered)))
@@ -399,6 +436,12 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     _ => ()
   }
   match prop(snap, "configOptions") { Arr(_) => self.warm.config_options = prop(snap, "configOptions"); _ => () }
+  if self.kept.runtime == "fx" && field(snap, "currentModelId") != "" { self.warm.current_model = field(snap, "currentModelId") }
+  if self.kept.runtime == "fx" {
+    let ctx = prop(snap, "context")
+    match prop(ctx, "used") { Num(n, _) if n > 0.0 => self.warm.fx_context[0] = n.to_int(); _ => () }
+    match prop(ctx, "size") { Num(n, _) if n > 0.0 => self.warm.fx_context[1] = n.to_int(); _ => () }
+  }
   match prop(snap, "families") {
     Arr(xs) => {
       let fams : Array[String] = []
@@ -464,6 +507,16 @@ fn acp_track_last_said(p : AcpProcess, frame : base_codec::Json, session_id : St
   let ev_kind = field(up, "sessionUpdate")
   let chunk = acp_message_chunk_text(params)
   if chunk != "" {
+    // (fx: its last message's text apart, why it failed a turn said in a message of its own, its last; a chunk naming no
+    // message goes on the one before: parse_acp `Session::heard_said`)
+    if p.runtime == "fx" {
+      let mid = field(up, "messageId")
+      if mid != "" {
+        if p.said_msg != "" && mid != p.said_msg { p.said_in_msg = "" }
+        p.said_msg = mid
+      }
+      p.said_in_msg = p.said_in_msg + chunk
+    }
     p.last_said = p.last_said + chunk
     if p.last_said.length() > 16384 {
       p.last_said = "\n" + p.last_said.slice(p.last_said.length() - 8192, p.last_said.length())

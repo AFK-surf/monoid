@@ -18,6 +18,7 @@ pub enum RuntimeKind {
   Pi
   Copilot
   Kiro
+  Fx
 }
 
 pub fn runtime_kinds() -> Array[RuntimeKind] {
@@ -33,6 +34,7 @@ pub fn runtime_kinds() -> Array[RuntimeKind] {
     RuntimeKind::Pi,
     RuntimeKind::Copilot,
     RuntimeKind::Kiro,
+    RuntimeKind::Fx,
   ]
 }
 
@@ -49,6 +51,7 @@ pub fn runtime_kind_to_str(r : RuntimeKind) -> String {
     RuntimeKind::Pi => "pi"
     RuntimeKind::Copilot => "copilot"
     RuntimeKind::Kiro => "kiro"
+    RuntimeKind::Fx => "fx"
   }
 }
 
@@ -75,6 +78,8 @@ pub fn runtime_kind_from_str(s : String) -> Option[RuntimeKind] {
     Some(RuntimeKind::Copilot)
   } else if s == "kiro" {
     Some(RuntimeKind::Kiro)
+  } else if s == "fx" {
+    Some(RuntimeKind::Fx)
   } else {
     None
   }
@@ -97,6 +102,7 @@ pub fn runtime_label(r : RuntimeKind) -> String {
     RuntimeKind::Pi => "Pi"
     RuntimeKind::Copilot => "GitHub Copilot"
     RuntimeKind::Kiro => "Kiro"
+    RuntimeKind::Fx => "fx"
   }
 }
 
@@ -615,6 +621,13 @@ pub fn driver_capabilities(runtime : RuntimeKind) -> DriverCapabilities {
       notice_failure: false,
     }
     RuntimeKind::Kiro => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: true,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Fx => DriverCapabilities::{
       outlived: false,
       sign_in_expired: false,
       set_model: true,

@@ -233,6 +233,9 @@ export type Platform = {
   agyInstall: How;
   /// How the Kiro CLI is installed where it is not (its own installer on macOS and Linux; null where unsupported).
   kiroInstall: How | null;
+  /// How fx is installed where it is not (its own installer into ~/.local/bin on macOS and Linux; null where it has no
+  /// build).
+  fxInstall: How | null;
   /// Which of the Antigravity CLI's builds that installer downloads here, as its manifests name it (darwin_arm64,
   /// linux_amd64, windows_amd64…); null for one not measured here (a musl Linux's, Termux's, another architecture's).
   agyBuild: () => Promise<string | null>;

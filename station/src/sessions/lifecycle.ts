@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { agyConversations } from "../agents/agy.ts";
+import { fxForget, fxSessionStore } from "../agents/fx.ts";
 import { withAgyMachineFiles } from "./agy-machine.ts";
 import { cloneFile } from "../ops/clone.ts";
 import { DISK_LOW_BYTES } from "../ops/disk.ts";
@@ -1524,6 +1525,7 @@ export async function deleteSession(hub: Hub, key: string) {
   const realData = await realpath(dataDir).catch(() => null);
   const exclusiveFiles: string[] = [];
   const exclusiveDirs: string[] = [];
+  const fxStores: { home: string; id: string }[] = [];
   const exclusiveAgy = new Map<string, string[]>();
   const addAgyExclusive = (id: string, path: string) => {
     const list = exclusiveAgy.get(id);
@@ -1542,11 +1544,21 @@ export async function deleteSession(hub: Hub, key: string) {
           const logical = join(parent, basename(found));
           if (runtime === "agy") addAgyExclusive(source.id, logical);
           else exclusiveFiles.push(logical);
+          // (fx's note of the instructions its session was given goes with its transcript, by its id whether the
+          // transcript is packed or not: agents/fx.ts)
+          if (runtime === "fx") exclusiveFiles.push(join(parent, `${source.id}.instructions`));
           if (runtime === "claude") {
             const subDir = join(parent, basename(found, ".jsonl"));
             await jsonlFilesSoon(subDir, exclusiveFiles);
             exclusiveDirs.push(subDir);
           }
+        }
+      }
+      // (what fx keeps of the session itself, its whole conversation, goes too: agents/fx.ts `fxForget`)
+      if (runtime === "fx") {
+        for (const home of homesFirst(profiles, source.profile)) {
+          const store = await realpath(fxSessionStore(home, source.id)).catch(() => null);
+          if (store !== null && within(store, realData)) fxStores.push({ home, id: source.id });
         }
       }
       if (runtime === "agy" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(source.id)) {
@@ -1587,6 +1599,9 @@ export async function deleteSession(hub: Hub, key: string) {
           for (const logical of new Set(paths)) await removeExclusive(logical);
         }
       });
+    }
+    for (const { home, id } of fxStores) {
+      await fxForget(home, id).catch((error) => log.warn("hub", "fx's own session not removed", { session: key, error: (error as Error).message }));
     }
     for (const dir of new Set(exclusiveDirs)) {
       const st = await lstat(dir).catch(() => null);
