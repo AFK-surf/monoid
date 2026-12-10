@@ -174,8 +174,10 @@ exit 1
 // never main's head now. Main moves on: a change there that means to change a key (#11550 keyed pion/base's manifest)
 // would else fail every branch behind it for what it did not do. On main itself (HEAD is main's, or behind it) there
 // is nothing to hold: each change met this in its pull request. Null where HEAD has nothing of its own beyond main.
+// (git asked with none of the GIT_* a hook or worktree caller sets, so it reads the repository at cwd alone)
+const ownGit = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
 function keyBase(cwd: string): string | null {
-  const git = (...a: string[]) => spawnSync("git", a, { cwd, encoding: "utf8" });
+  const git = (...a: string[]) => spawnSync("git", a, { cwd, encoding: "utf8", env: ownGit() });
   const main = git("rev-parse", "--verify", "--quiet", "origin/main^{commit}");
   assert.equal(main.status, 0, "no origin/main here: fetch main's history (bash scripts/git-history.sh main)");
   const base = git("merge-base", "origin/main", "HEAD");
@@ -215,7 +217,7 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
     t.skip("HEAD has no commit of its own beyond main's: each change met this in its pull request");
     return;
   }
-  const show = spawnSync("git", ["show", `${base}:scripts/native.ts`], { cwd: repoRoot, encoding: "utf8" });
+  const show = spawnSync("git", ["show", `${base}:scripts/native.ts`], { cwd: repoRoot, encoding: "utf8", env: ownGit() });
   assert.equal(show.status, 0, `scripts/native.ts at the merge base ${base}: ${show.stderr}`);
   const tmp = mkdtempSync(join(tmpdir(), "native-base-keys-"));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -231,9 +233,7 @@ test("the keys are held to the merge base, not main's head: main keying anew fai
   // A repository whose main changed native.ts's keying after a branch left it, the branch touching other files alone.
   const repo = join(tmp, "repo");
   mkdirSync(join(repo, "scripts"), { recursive: true });
-  const env = { ...process.env };
-  for (const k of Object.keys(env)) if (k.startsWith("GIT_")) delete env[k];
-  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=lin", "-c", "user.email=lin@example.com", ...a], { cwd: repo, encoding: "utf8", env }).trim();
+  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=lin", "-c", "user.email=lin@example.com", ...a], { cwd: repo, encoding: "utf8", env: ownGit() }).trim();
   const current = readFileSync(join(repoRoot, "scripts/native.ts"), "utf8");
   git("init", "-q", "-b", "main");
   writeFileSync(join(repo, "scripts/native.ts"), current);
@@ -261,4 +261,16 @@ test("the keys are held to the merge base, not main's head: main keying anew fai
   // On main (HEAD main's own), nothing is held.
   git("checkout", "-q", "main");
   assert.equal(keyBase(repo), null);
+});
+
+test("a change to scripts/native.ts alone runs the key check, the root's tests or not", () => {
+  // scripts/check.sh runs the root's tests (this file among them) only for changes to test/, client/, web/src/core/ or
+  // package.json: a change to native.ts alone reaches this check through its own step.
+  const check = readFileSync(join(repoRoot, "scripts/check.sh"), "utf8");
+  const line = check.split("\n").findIndex((l) => /step .*node --test test\/station-pion-bundle\.test\.ts/.test(l));
+  assert.ok(line > 0, "scripts/check.sh has a step running test/station-pion-bundle.test.ts");
+  const gate = /touches '([^']+)'/.exec(check.split("\n")[line - 1] ?? "")?.[1];
+  assert.ok(gate, "its step is gated by touches '<paths>' on the line before");
+  for (const f of ["scripts/native.ts", "test/station-pion-bundle.test.ts"]) assert.match(f, new RegExp(gate!), `${f} selects it`);
+  assert.doesNotMatch("scripts/plan.sh", new RegExp(gate!));
 });
