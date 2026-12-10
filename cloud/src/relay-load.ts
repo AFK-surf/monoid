@@ -37,7 +37,6 @@ export class RelayLoad extends DurableObject<Env> {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS samples (relay TEXT NOT NULL, at INTEGER NOT NULL, load TEXT NOT NULL, PRIMARY KEY (relay, at))");
     ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS samples_at ON samples(at)");
-    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS relay_resets (relay TEXT PRIMARY KEY, reset_id INTEGER NOT NULL)");
     initHubLoad(ctx.storage.sql);
     initClientMetrics(ctx.storage.sql);
     const { sql } = ctx.storage;
@@ -164,22 +163,13 @@ export class RelayLoad extends DurableObject<Env> {
 
   /**
    * A relay's counters now; what it did since its sample before (relay-load-view.ts `relayMinute`).
-   * When `resetId` advances past what has been applied for `relay` (a movable relay acquired this URL),
-   * stale samples and probes for `relay` are cleared atomically before writing the first new sample.
+   * Samples and probes are keyed purely by URL and stay fail-open (never rejected or wiped on move).
    */
-  record(relay: string, load: Load, resetId?: number | null): RelayMinute | null {
+  record(relay: string, load: Load): RelayMinute | null {
     const now = nowSeconds();
     this.#noteOfficialRelay(relay);
     const { sql } = this.ctx.storage;
     return this.ctx.storage.transactionSync(() => {
-      if (resetId != null && resetId > 0) {
-        const applied = sql.exec<{ reset_id: number }>("SELECT reset_id FROM relay_resets WHERE relay = ?", relay).toArray()[0]?.reset_id ?? 0;
-        if (resetId > applied) {
-          sql.exec("DELETE FROM samples WHERE relay = ?", relay);
-          sql.exec("DELETE FROM probes WHERE relay = ?", relay);
-          sql.exec("INSERT OR REPLACE INTO relay_resets (relay, reset_id) VALUES (?, ?)", relay, resetId);
-        }
-      }
       const before = sql.exec<{ at: number; load: string }>("SELECT at, load FROM samples WHERE relay = ? ORDER BY at DESC LIMIT 1", relay).toArray()[0];
       sql.exec("INSERT OR REPLACE INTO samples (relay, at, load) VALUES (?, ?, ?)", relay, now, JSON.stringify(load));
       sql.exec("DELETE FROM samples WHERE at < ?", now - KEEP);
@@ -258,7 +248,6 @@ export async function receiveLoad(request: Request, env: Env): Promise<Response>
   const dir = env.DIRECTORY.getByName("primary");
   const loads = env.RELAY_LOAD.getByName("primary");
   let url: string;
-  let resetId: number | null = null;
   try {
     const heard = await dir.relayHeard(secretHash, named, from, nowUrl);
     if (heard.kind === "move") {
@@ -266,13 +255,11 @@ export async function receiveLoad(request: Request, env: Env): Promise<Response>
       const lastSampled = await loads.lastSampled(heard.fromUrl);
       const committed = await dir.relayCommitMove(secretHash!, heard.fromUrl, heard.toUrl, from, lastSampled, heard.checkedSeq);
       url = committed.url;
-      resetId = committed.resetId;
       if (committed.moved) {
         await relayToTelemetry(env, url, null, [{ what: "relay moved", fields: { from: heard.fromUrl, to: url } }]).catch(() => undefined);
       }
     } else {
       url = heard.url;
-      resetId = heard.resetId;
     }
   } catch (error) {
     const code = error instanceof Error ? error.message : "";
@@ -281,7 +268,7 @@ export async function receiveLoad(request: Request, env: Env): Promise<Response>
     if (code === "relay_not_movable" || code === "relay_now_required" || code === "relay_taken" || code === "relay_elsewhere" || code === "relay_move_conflict") return reply({ error: code }, 409);
     throw error;
   }
-  const minute = await loads.record(url, relayLoad(text), resetId);
+  const minute = await loads.record(url, relayLoad(text));
   await relayToTelemetry(env, url, minute, relayConns(text).map((fields) => ({ what: "relay conn", fields })));
   return reply({ ok: true, url });
 }

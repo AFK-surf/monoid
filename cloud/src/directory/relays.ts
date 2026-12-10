@@ -19,13 +19,6 @@ export class DirectoryRelays {
   #lastHeard = new Map<string, number>();
   #heardSeq = new Map<string, number>();
   #seq = 0;
-  #lastResetId = 0;
-
-  #nextResetId(): number {
-    const maxRow = this.#db.one("SELECT MAX(reset_id) AS m FROM relays")?.m as number | null | undefined;
-    this.#lastResetId = Math.max(Date.now(), this.#lastResetId + 1, (maxRow ?? 0) + 1);
-    return this.#lastResetId;
-  }
 
   constructor(db: DirectoryDb, host: DirectoryHost, meshEvents: MeshRelayEvents) {
     this.#db = db;
@@ -198,14 +191,12 @@ export class DirectoryRelays {
    * so the caller can check persistent `RelayLoad.lastSampled` before calling `relayCommitMove`.
    * A quarantined relay reporting load recovers immediately without waiting for the next probe cycle.
    */
-  relayHeard(secretHash: string | null, named: string, from: string | null, nowUrl?: string | null): { kind: "ok"; url: string; resetId: number | null } | { kind: "move"; fromUrl: string; toUrl: string; checkedSeq: number } {
+  relayHeard(secretHash: string | null, named: string, from: string | null, nowUrl?: string | null): { kind: "ok"; url: string } | { kind: "move"; fromUrl: string; toUrl: string; checkedSeq: number } {
     const now = nowSeconds();
     let url: string;
-    let resetId: number | null = null;
     if (secretHash !== null) {
-      const row = this.#db.one("SELECT url, target, move_to, reset_id FROM relays WHERE secret_hash = ?", secretHash) ?? fail(403, "invalid_secret");
+      const row = this.#db.one("SELECT url, target, move_to FROM relays WHERE secret_hash = ?", secretHash) ?? fail(403, "invalid_secret");
       url = row.url as string;
-      resetId = (row.reset_id as number | null) ?? null;
       const moveTo = parseStoredMoveTo(row.move_to);
       if (moveTo !== null) {
         if (row.target !== null) fail(409, "relay_not_movable");
@@ -238,21 +229,23 @@ export class DirectoryRelays {
       this.#quarantined!.delete(url);
       this.#relaysChanged();
     }
-    return { kind: "ok", url, resetId };
+    return { kind: "ok", url };
   }
 
   /**
    * Commit a validated movable-relay URL change after checking `RelayLoad.lastSampled(fromUrl)`.
    * Re-verifies all invariants and the in-memory TOCTOU sequence inside one SQLite transaction:
-   * updates `relays.url`, assigns a fresh monotonic `reset_id` so `RelayLoad.record` clears stale
-   * destination samples/probes idempotently on first write (and retries), clears `quarantined_at`,
-   * cascades entry `relays.target`, revokes pending `relay_tokens` targeting `fromUrl`, and
-   * broadcasts `#relaysChanged()` once.
+   * updates `relays.url`, clears `quarantined_at`, cascades entry `relays.target`, revokes
+   * pending `relay_tokens` targeting `fromUrl`, and broadcasts `#relaysChanged()` once.
+   * Note: `RelayLoad` samples and probes remain URL-keyed and fail-open (not wiped on move); if
+   * the same URL changes ownership within 600s, `grew()` may miss some counter deltas across
+   * owners and an in-flight quarantine decision for the old owner may apply briefly until cleared
+   * by the next valid load report.
    */
-  relayCommitMove(secretHash: string, fromUrl: string, toUrl: string, from: string | null, lastSampled: number | null, checkedSeq: number): { url: string; moved: boolean; resetId: number | null } {
+  relayCommitMove(secretHash: string, fromUrl: string, toUrl: string, from: string | null, lastSampled: number | null, checkedSeq: number): { url: string; moved: boolean } {
     const now = nowSeconds();
-    const result = this.#db.ctx.storage.transactionSync(() => {
-      const row = this.#db.one("SELECT url, target, move_to, reset_id FROM relays WHERE secret_hash = ?", secretHash) ?? fail(403, "invalid_secret");
+    const moved = this.#db.ctx.storage.transactionSync(() => {
+      const row = this.#db.one("SELECT url, target, move_to FROM relays WHERE secret_hash = ?", secretHash) ?? fail(403, "invalid_secret");
       const currentUrl = row.url as string;
       const moveTo = parseStoredMoveTo(row.move_to) ?? fail(409, "relay_not_movable");
       if (row.target !== null) fail(409, "relay_not_movable");
@@ -262,7 +255,7 @@ export class DirectoryRelays {
         // Already moved concurrently to the same destination.
         this.#lastHeard.set(currentUrl, now);
         this.#heardSeq.set(currentUrl, ++this.#seq);
-        return { moved: false, resetId: (row.reset_id as number | null) ?? null };
+        return false;
       }
       if (sameUrl(currentUrl) !== sameUrl(fromUrl)) fail(409, "relay_move_conflict");
       if (!moveTargetAllowed(moveTo, currentUrl, toUrl)) fail(403, "relay_move_forbidden");
@@ -276,8 +269,7 @@ export class DirectoryRelays {
       if (curSeq !== checkedSeq || (memHeard !== undefined && now - memHeard < RELAY_MOVE_QUIET_SEC)) {
         fail(409, "relay_elsewhere");
       }
-      const resetId = this.#nextResetId();
-      this.#db.run("UPDATE relays SET url = ?, quarantined_at = NULL, reset_id = ? WHERE url = ?", toUrl, resetId, currentUrl);
+      this.#db.run("UPDATE relays SET url = ?, quarantined_at = NULL WHERE url = ?", toUrl, currentUrl);
       this.#db.run("UPDATE relays SET target = ? WHERE target = ?", toUrl, currentUrl);
       this.#db.run("DELETE FROM relay_tokens WHERE url = ? OR target = ?", currentUrl, currentUrl);
       this.#quarantined?.delete(currentUrl);
@@ -286,10 +278,10 @@ export class DirectoryRelays {
       this.#heardSeq.delete(currentUrl);
       this.#lastHeard.set(toUrl, now);
       this.#heardSeq.set(toUrl, ++this.#seq);
-      return { moved: true, resetId };
+      return true;
     });
-    if (result.moved) this.#relaysChanged();
-    return { url: toUrl, moved: result.moved, resetId: result.resetId };
+    if (moved) this.#relaysChanged();
+    return { url: toUrl, moved };
   }
 
   /** Current relay metadata needed for automatic dead-relay quarantine reconciliation. */

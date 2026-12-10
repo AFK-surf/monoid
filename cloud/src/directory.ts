@@ -585,11 +585,11 @@ export class Directory extends DurableObject<Env> {
     return this.#relays.relayEnrolled(token, said);
   }
 
-  relayHeard(secretHash: string | null, named: string, from: string | null, nowUrl?: string | null): { kind: "ok"; url: string; resetId: number | null } | { kind: "move"; fromUrl: string; toUrl: string; checkedSeq: number } {
+  relayHeard(secretHash: string | null, named: string, from: string | null, nowUrl?: string | null): { kind: "ok"; url: string } | { kind: "move"; fromUrl: string; toUrl: string; checkedSeq: number } {
     return this.#relays.relayHeard(secretHash, named, from, nowUrl);
   }
 
-  async relayCommitMove(secretHash: string, fromUrl: string, toUrl: string, from: string | null, lastSampled: number | null, checkedSeq: number): Promise<{ url: string; moved: boolean; resetId: number | null }> {
+  async relayCommitMove(secretHash: string, fromUrl: string, toUrl: string, from: string | null, lastSampled: number | null, checkedSeq: number): Promise<{ url: string; moved: boolean }> {
     return this.#relays.relayCommitMove(secretHash, fromUrl, toUrl, from, lastSampled, checkedSeq);
   }
 

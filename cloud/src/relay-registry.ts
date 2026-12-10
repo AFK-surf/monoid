@@ -17,7 +17,7 @@ import type { Listed, Relays } from "./relays";
 import { allRelayUrls, relayUrl, sameUrl } from "./relays";
 
 export const RELAY_TABLES = `
-  CREATE TABLE IF NOT EXISTS relays (url TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', target TEXT, secret_hash TEXT, added_at INTEGER NOT NULL, added_by TEXT NOT NULL DEFAULT '', quarantined_at INTEGER, move_to TEXT, reset_id INTEGER);
+  CREATE TABLE IF NOT EXISTS relays (url TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', target TEXT, secret_hash TEXT, added_at INTEGER NOT NULL, added_by TEXT NOT NULL DEFAULT '', quarantined_at INTEGER, move_to TEXT);
   CREATE TABLE IF NOT EXISTS relay_tokens (token_hash TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT, target TEXT, made_by TEXT NOT NULL, expires_at INTEGER NOT NULL);
 `;
 

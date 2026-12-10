@@ -136,10 +136,24 @@ test("movable relay: allowlist enforcement, source IP check, move broadcast, ent
     assert.equal((await postLoad({ authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_A, "cf-connecting-ip": IP_A }, "")).status, 400);
     assert.equal((await postLoad({ authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_A, "cf-connecting-ip": IP_A }, "# comment\ngarbage\n")).status, 400);
     assert.equal((await postLoad({ authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_A, "cf-connecting-ip": IP_A }, "a 1\n".repeat(70_000))).status, 413);
-    // Multi-byte UTF-8: JS string length < 256 KiB (100k chars) but UTF-8 byte length > 256 KiB (300k bytes)
+    // Multi-byte UTF-8 without content-length: JS string length < 256 KiB (100k chars) but UTF-8 byte length > 256 KiB (300k bytes)
     const utf8Oversized = `# ${"中".repeat(100_000)}\nrelayserver_bytes_sent_total 1\n`;
-    assert.ok(utf8Oversized.length < 256 * 1024 && new TextEncoder().encode(utf8Oversized).byteLength > 256 * 1024);
-    assert.equal((await postLoad({ authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_A, "cf-connecting-ip": IP_A }, utf8Oversized)).status, 413);
+    const utf8Bytes = new TextEncoder().encode(utf8Oversized);
+    assert.ok(utf8Oversized.length < 256 * 1024 && utf8Bytes.byteLength > 256 * 1024);
+    const utf8Stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(utf8Bytes.subarray(0, 150_000));
+        controller.enqueue(utf8Bytes.subarray(150_000));
+        controller.close();
+      },
+    });
+    const utf8Res = await h.fetch("/v1/relays/load", {
+      method: "POST",
+      headers: { authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_A, "cf-connecting-ip": IP_A },
+      body: utf8Stream,
+      duplex: "half",
+    } as RequestInit);
+    assert.equal(utf8Res.status, 413);
     // Streaming body without content-length exceeding 256 KiB must fail 413 without side effects
     const chunk = new TextEncoder().encode("relayserver_bytes_sent_total 1\n".repeat(4000));
     const stream = new ReadableStream({
@@ -189,10 +203,6 @@ test("movable relay: allowlist enforcement, source IP check, move broadcast, ent
     const loadDo = loads.get(loads.idFromName("primary"));
     await dir.relaySetQuarantined([{ url: URL_A, quarantined_at: h.now() }]);
     await events.take();
-
-    // Put a stale sample & stale probe on URL_B before the move (and advance to test clean reset)
-    await loadDo.record(URL_B, { sent: 999999, recv: 999999, frames: 99, packets: 99, dropped: 0, accepts: 10, disconnects: 0 });
-    await loadDo.recordProbes({ [URL_B]: [{ region: "hk", ok: false, rtt: null }] });
     await dir.advanceClock(RELAY_MOVE_QUIET_SEC + 10);
 
     // Move with unrelated metric (no parsed relayserver_*_total) rejected 400 without moving
@@ -206,10 +216,13 @@ test("movable relay: allowlist enforcement, source IP check, move broadcast, ent
     await h.settled();
     await s.heard();
 
-    // Verify stale orphan samples & probes on URL_B were wiped cleanly (no bogus delta or stale probe)
+    // Subsequent valid reports continue recording under the new URL
+    await dir.advanceClock(60);
+    const followUp = await postLoad({ authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_B, "cf-connecting-ip": IP_B }, "relayserver_bytes_sent_total 142\n");
+    assert.equal(followUp.status, 200);
+    assert.deepEqual(await followUp.json(), { ok: true, url: URL_B });
     const [viewB] = await loadDo.view([URL_B]);
-    assert.equal(viewB.probes, undefined, "stale probes on destination URL cleared on move");
-    assert.equal(viewB.today.bytes, 0, "first sample after move has clean today.bytes without stale orphan delta");
+    assert.equal(viewB.today.bytes, 100, "subsequent valid samples continue recording under new URL");
 
     const meAfter = await me();
     assert.deepEqual(meAfter.relay_urls, [h.origin, OTHER, URL_B]);
@@ -306,15 +319,13 @@ test("movable relay: persistent incumbent check survives Directory cold start, T
   }
 });
 
-test("movable relay: concurrent move race preserves winner's first sample and post-commit cleanup retries cleanly", async () => {
+test("movable relay: concurrent move race lets winner publish URL and rejects loser with 409 relay_taken", async () => {
   const IP_1 = "203.0.113.11";
   const IP_2 = "203.0.113.12";
   const IP_TARGET = "203.0.113.25";
-  const IP_RETRY = "203.0.113.26";
   const URL_1 = `https://${IP_1}`;
   const URL_2 = `https://${IP_2}`;
   const URL_TARGET = `https://${IP_TARGET}`;
-  const URL_RETRY = `https://${IP_RETRY}`;
 
   const h = await harness();
   try {
@@ -324,7 +335,7 @@ test("movable relay: concurrent move race preserves winner's first sample and po
     // Enroll two movable relays both allowed to move to URL_TARGET
     const tok1 = (await (await admin("/v1/admin/relays/token", { name: "R1", url: URL_1 })).json()) as { token: string };
     const { secret: sec1 } = (await (await h.fetch("/v1/relays/enroll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: tok1.token, url: URL_1 }) })).json()) as { secret: string };
-    assert.equal((await admin("/v1/admin/relays/put", { url: URL_1, name: "R1", move_to: [IP_1, IP_TARGET, IP_RETRY] })).status, 200);
+    assert.equal((await admin("/v1/admin/relays/put", { url: URL_1, name: "R1", move_to: [IP_1, IP_TARGET] })).status, 200);
 
     const tok2 = (await (await admin("/v1/admin/relays/token", { name: "R2", url: URL_2 })).json()) as { token: string };
     const { secret: sec2 } = (await (await h.fetch("/v1/relays/enroll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: tok2.token, url: URL_2 }) })).json()) as { secret: string };
@@ -334,10 +345,6 @@ test("movable relay: concurrent move race preserves winner's first sample and po
     const dir = dirs.get(dirs.idFromName("primary"));
     const loads: any = await h.mf.getDurableObjectNamespace("RELAY_LOAD", "api");
     const loadDo = loads.get(loads.idFromName("primary"));
-
-    // Seed stale orphan sample & probe on URL_TARGET at the exact same timestamp before the race
-    await loadDo.record(URL_TARGET, { sent: 888888, recv: 0, frames: 0, packets: 0, dropped: 0, accepts: 0, disconnects: 0 });
-    await loadDo.recordProbes({ [URL_TARGET]: [{ region: "hk", ok: false, rtt: null }] });
 
     const hash1 = await digest(sec1);
     const hash2 = await digest(sec2);
@@ -351,12 +358,11 @@ test("movable relay: concurrent move race preserves winner's first sample and po
     // R1 commits first and writes its first sample on URL_TARGET
     const commit1 = await dir.relayCommitMove(hash1, heard1.fromUrl, heard1.toUrl, IP_TARGET, null, heard1.checkedSeq);
     assert.equal(commit1.moved, true);
-    assert.ok(commit1.resetId !== null && commit1.resetId > 0);
-    await loadDo.record(URL_TARGET, { sent: 1234, recv: 0, frames: 0, packets: 0, dropped: 0, accepts: 1, disconnects: 0 }, commit1.resetId);
+    await loadDo.record(URL_TARGET, { sent: 1234, recv: 0, frames: 0, packets: 0, dropped: 0, accepts: 1, disconnects: 0 });
     const firstSampledAt = await loadDo.lastSampled(URL_TARGET);
     assert.notEqual(firstSampledAt, null);
 
-    // R2 now attempts to commit to URL_TARGET -> fails 409 relay_taken, NEVER clears R1's sample
+    // R2 now attempts to commit to URL_TARGET -> fails 409 relay_taken, leaving R1's listing & sample intact
     await assert.rejects(() => dir.relayCommitMove(hash2, heard2.fromUrl, heard2.toUrl, IP_TARGET, null, heard2.checkedSeq));
     const r2Http = await h.fetch("/v1/relays/load", {
       method: "POST",
@@ -365,31 +371,8 @@ test("movable relay: concurrent move race preserves winner's first sample and po
     });
     assert.equal(r2Http.status, 409);
     assert.deepEqual(await r2Http.json(), { error: "relay_taken" });
-    assert.equal(await loadDo.lastSampled(URL_TARGET), firstSampledAt, "losing concurrent mover MUST NOT delete winner's first sample");
-    const [viewTarget] = await loadDo.view([URL_TARGET]);
-    assert.equal(viewTarget.probes, undefined, "stale orphan probe was cleared for winner");
-    assert.equal(viewTarget.today.bytes, 0, "winner's first sample preserved cleanly without orphan delta");
-
-    // Retryable cleanup: R1 commits move to URL_RETRY (which has stale orphan data), but first record() is skipped/fails.
-    // The next normal POST /v1/relays/load must still clear stale data atomically via persisted reset_id.
-    await dir.advanceClock(RELAY_MOVE_QUIET_SEC + 10);
-    await loadDo.record(URL_RETRY, { sent: 777777, recv: 0, frames: 0, packets: 0, dropped: 0, accepts: 0, disconnects: 0 });
-    await loadDo.recordProbes({ [URL_RETRY]: [{ region: "sg", ok: false, rtt: null }] });
-
-    const heardRetry = await dir.relayHeard(hash1, "", IP_RETRY, URL_RETRY);
-    assert.equal(heardRetry.kind, "move");
-    const commitRetry = await dir.relayCommitMove(hash1, heardRetry.fromUrl, heardRetry.toUrl, IP_RETRY, null, heardRetry.checkedSeq);
-    assert.equal(commitRetry.moved, true);
-    // Simulate crash/timeout before loads.record() ran; next report arrives via normal POST /v1/relays/load
-    const retryRes = await h.fetch("/v1/relays/load", {
-      method: "POST",
-      headers: { authorization: `Bearer ${sec1}`, "x-stillfail-relay-now": URL_RETRY, "cf-connecting-ip": IP_RETRY },
-      body: "relayserver_bytes_sent_total 50\n",
-    });
-    assert.equal(retryRes.status, 200);
-    const [viewRetry] = await loadDo.view([URL_RETRY]);
-    assert.equal(viewRetry.probes, undefined, "retry cleared stale orphan probes");
-    assert.equal(viewRetry.today.bytes, 0, "retry cleared stale orphan samples");
+    assert.equal(await loadDo.lastSampled(URL_TARGET), firstSampledAt);
+    assert.deepEqual((await dir.relaysNow()).listed.map((r: any) => r.url).sort(), [URL_2, URL_TARGET].sort());
   } finally {
     await h.close();
   }
