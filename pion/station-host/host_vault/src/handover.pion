@@ -576,7 +576,32 @@ fn VaultActor::recheck_locked(
 ) -> Int {
   let db = match sql_db::Db::attach(self.path, wait_ms=2000) {
     Ok(d) => d
-    Err(_) => return 0
+    Err(_) => {
+      // Fail closed: cannot read sessions/vaults state, so drop ordinary held grants in scope while leaving `pool` intact.
+      let evicted : Array[(String, String)] = []
+      let entries = self.held.lock()
+      let keys : Array[String] = []
+      for k in entries.keys() { keys.push(k) }
+      for k in keys {
+        match entries.get(k) {
+          Some(Granted(g, _, _)) => {
+            let (ws, _) = split_held_key(k)
+            match ws_filter {
+              Some(w) if w != ws && w != g.cross_ws => continue
+              _ => ()
+            }
+            let _ = entries.remove(k)
+            evicted.push((k, g.session))
+          }
+          _ => ()
+        }
+      }
+      self.held.unlock()
+      for pair in evicted {
+        self.unindex_held_grant(pair.0, pair.1)
+      }
+      return evicted.length()
+    }
   }
   let evicted : Array[(String, String)] = []
   let entries = self.held.lock()
@@ -635,13 +660,14 @@ fn VaultActor::recheck_locked(
   evicted.length()
 }
 
-// Whether chat `session` is archived or gone (secrets.ts `#ended`); a store with no chats' table ends none.
+// Whether chat `session` is archived or gone (secrets.ts `#ended`): only a store with no `sessions` table means
+// not ended; any other read error fails closed so ordinary held grants are dropped.
 fn held_session_ended(db : sql_db::Db, session : String) -> Bool {
   if session == "" { return false }
   match db.first("SELECT archived_at FROM sessions WHERE key = ?", [text(session)]) {
     Ok(Some(r)) => match r.get("archived_at") { Some(Num(_, _)) => true; _ => false }
     Ok(None) => true
-    Err(_) => false
+    Err(e) => !e.message.contains("no such table: sessions")
   }
 }
 

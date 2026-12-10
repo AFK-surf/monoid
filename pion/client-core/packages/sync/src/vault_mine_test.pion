@@ -469,7 +469,7 @@ test "vault mine: when `mineAsk` was pending and local state already flipped to 
   vt_must(vs_granted(vs_body(st_b, "POST /vault/grants"), "r_flip").contains("ghp_x"), "sealed plaintext")
 }
 
-test "vault mine: deterministic `vault_invalid` refusal during `mineAsk` item write passes through instead of mapping to `vault_mine_untaken`" {
+test "vault mine: deterministic `vault_invalid` refusal during `mineAsk` item write passes through while transient transport errors map to `vault_mine_untaken`" {
   let rt = effect::Runtime::new()
   let st = VtStation::new()
   let h = VtHost::new()
@@ -489,4 +489,51 @@ test "vault mine: deterministic `vault_invalid` refusal during `mineAsk` item wr
   let r = vt_call(core, 20, "vault.approve", args)
   vt_must(vt_code(r) == "vault_invalid", "passes through vault_invalid: " + base_codec::json_stringify(r))
   vt_must(st.count("POST /vault/grants") == 0, "no grant sent")
+  // Transient hub/mesh/sleep transport codes map to vault_mine_untaken.
+  st.broken_receipt = false
+  st.routes.set("PUT /vault/items", (503, "{\"error\":\"hub down\",\"code\":\"hub_down\"}"))
+  let r2 = vt_call(core, 21, "vault.approve", args)
+  vt_must(vt_code(r2) == "vault_mine_untaken", "maps hub_down to vault_mine_untaken: " + base_codec::json_stringify(r2))
+  vt_must(st.count("POST /vault/grants") == 0, "still no grant sent")
+}
+
+test "vault mine: a second grant after the request's box changes refuses with `vault_conflict` when the forced station read brings a newer item version" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let core = vt_core(rt, "vm-box-rotated", st, h)
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let vid = vt_made(core, st)
+  let item = vj_text(vt_ok(vm_put(core, 11, vid, "", "")), "id")
+  let rid = "r_box_rot"
+  let request = b6b3c_request(rid, vid, item, [])
+  st.requests.push(request)
+  core.station_memory_told(vt_addr(), "vault-request", request)
+  let _ = rt.run_ready()
+  let path = "POST /vault/grants"
+  st.routes.set(path, (409, "{\"error\":\"keeper restarted\",\"code\":\"vault_refused\"}"))
+  st.hold_request = Some(path)
+  let _ = vt_call(core, 80, "vault.approve", "{" + vt_ws() + ",\"request\":\"" + rid + "\",\"scope\":\"once\"}")
+  vt_must(st.held.length() == 1 && st.count(path) == 1, "first grant held")
+  // Keeper restarted with a new box AND item rotated to version 1 on the station before the forced read.
+  let replacement = lw_seed(115)
+  let public = match vault_core::box_public(replacement) {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+  st.requests[0] = vault_merge(request, [("box", base_codec::json_str(public))])
+  let prev = match st.items.get(vid + "/" + item) { Some(x) => x; None => panic("no item") }
+  let rotated = match vault_core::sign_record(lw_keys().a1_sign, vault_core::tag_item, codec_to_form(vault_merge(prev, [("version", base_codec::json_int64(vj_num(prev, "version") + 1L))]))) {
+    Ok(value) => form_to_codec(value)
+    Err(e) => panic(e)
+  }
+  st.items.set(vid + "/" + item, rotated)
+  st.hold_request = None
+  st.routes.remove(path)
+  vr_release(rt, st.held)
+  let ans = r3_answer(core, 80)
+  let err = vj_or_null(base_codec::json_get(ans, "error"))
+  vt_must(vt_code(ans) == "vault_conflict" && vj_text(err, "message") == i18n::tr(core.lang, "core-misc.vault.itemChanged", []), "refused with localized vault_conflict: " + base_codec::json_stringify(ans))
+  vt_must(st.count(path) == 1, "no second grant sent after box change when item rotated")
 }

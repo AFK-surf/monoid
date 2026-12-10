@@ -107,3 +107,47 @@ test "parity(vault-mine): a grant run out leaves the chat's index and the order 
   debug_assert(!ordered, "out of the order")
   vm_close(w)
 }
+
+test "parity(vault-mine): handover import fails closed on sessions read error or store attach failure, dropping ordinary held grants while keeping pool" {
+  let w = vm_world("vault_mine_pool_fail_closed")
+  let lock_st = w.lock_st
+  let _ = vm_approved(w)
+  let carried = match w.actor.carried_json() { Some(j) => j; None => panic("nothing carried") }
+
+  // 1. Store whose `sessions` query fails (not "no such table: sessions"): ordinary held grant is dropped, pool stays.
+  let _ = vm_ok(w.db.run("DROP TABLE sessions", []), "drop sessions")
+  let _ = vm_ok(w.db.run("CREATE TABLE sessions(key TEXT PRIMARY KEY)", []), "broken sessions schema")
+  let (next_bad_query, _) = vm_actor(w.path)
+  next_bad_query.carry_json(carried, fn(_ws : String) -> Option[lock::LockState] { Some(lock_st) }, w.now)
+  debug_assert(next_bad_query.held_for_session("s1", w.now).length() == 0, "ordinary held grant dropped on sessions read error")
+  debug_assert(!next_bad_query.holds_session("s1"), "s1 unindexed on sessions read error")
+  debug_assert(vmp_pooled(next_bad_query) == 1, "pool kept intact on sessions read error")
+
+  // 2. Recheck whose Db::attach cannot open the store fails closed, dropping all ordinary held grants while keeping pool.
+  let (unopenable, _) = vm_actor(w.path + ".missing_dir/vault.db")
+  let src_entries = unopenable.held.lock()
+  let keeper = base_codec::json_get(carried, "keeper").unwrap_or(base_codec::json_null())
+  match base_codec::json_get(keeper, "held") {
+    Some(Arr(hs)) => {
+      for h in hs {
+        match lease_from_carried(h, w.now) {
+          Some((ws, id, lease, until, uses)) => unopenable.store_held_grant(src_entries, held_key(ws, id), lease, until, uses)
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  unopenable.held.unlock()
+  match base_codec::json_get(keeper, "pool") {
+    Some(Arr(ps)) => unopenable.pool_carry(ps, w.now)
+    _ => ()
+  }
+  debug_assert(unopenable.held_for_session("s1", w.now).length() == 1 && vmp_pooled(unopenable) == 1, "seeded ordinary + pooled grants")
+  let evicted = unopenable.recheck_locked(None, fn(_ws : String) -> Option[lock::LockState] { Some(lock_st) }, w.now)
+  debug_assert(evicted == 1, "evicted ordinary held grant when Db::attach failed")
+  debug_assert(unopenable.held_for_session("s1", w.now).length() == 0, "no ordinary held grants remain when Db::attach fails")
+  debug_assert(!unopenable.holds_session("s1"), "s1 unindexed when Db::attach fails")
+  debug_assert(vmp_pooled(unopenable) == 1, "pool kept intact when Db::attach fails")
+  vm_close(w)
+}

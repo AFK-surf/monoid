@@ -553,7 +553,7 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
       }
       // The item as granted: its renewal written (a sign-in's newer cookies), then the grant sealed and sent.
       let renew_and_grant = fn(item : base_codec::Json) -> Unit {
-        self.vault_renewed_k(ws, r, v, item, key, priv_key, bytes, device, cap, current, fn(bytes : Bytes) -> Unit {
+        self.vault_renewed_k(ws, r, v, item, key, priv_key, bytes, device, cap, current, fn(bytes : Bytes, granted_item : base_codec::Json) -> Unit {
           vault_core::zero_bytes(priv_key)
           if !ok() {
             vault_core::zero_bytes(bytes)
@@ -563,10 +563,13 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
           let mode = if vj_text(r, "mode") == "browse" { "proxy" } else { vj_text(r, "mode") }
           let hosts = match base_codec::json_get(r, "hosts") {
             Some(_) => vj_strings(base_codec::json_get(r, "hosts"))
-            None => match base_codec::json_get(item, "listing") { Some(l) => vj_strings(base_codec::json_get(l, "hosts")); None => [] }
+            None => match base_codec::json_get(granted_item, "listing") { Some(l) => vj_strings(base_codec::json_get(l, "hosts")); None => [] }
           }
           let make = fn(box_key : String) -> Result[base_codec::Json, protocol::CoreError] {
-            self.vault_grant(ws, r, vid, iid, mode, hosts, grant_scope, timeout, None, mine, bytes, box_key)
+            match self.vault_check_item_current(ws, vid, iid, granted_item, mine) {
+              Err(e) => Err(e)
+              Ok(_) => self.vault_grant(ws, r, vid, iid, mode, hosts, grant_scope, timeout, None, mine, bytes, box_key)
+            }
           }
           self.vault_send_grant_k(ws, r, station, make, ok, fn(g : Result[base_codec::Json, protocol::CoreError]) -> Unit {
             vault_core::zero_bytes(bytes)
@@ -604,6 +607,7 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
         k(Err(vault_err("vault_mine_shared", i18n::tr(self.lang, "core-misc.vault.mineShared", []))))
       }
       let push_target = fn(target : base_codec::Json, copy : Bool) -> Unit {
+        let received : Array[base_codec::Json] = []
         self.vault_put_item_k(ws, target, v, cap, true, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
           match p {
             Err(e) => {
@@ -616,24 +620,36 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
               }
             }
             Ok(_) => {
-              let shared = match self.vault_items(ws, vid) {
-                Ok(all) => match base_codec::json_obj_get(all, iid) { Some(i) => i; None => target }
-                Err(_) => target
+              if received.length() > 0 {
+                let raw = received[0]
+                if vj_true(raw, "deleted") {
+                  vault_core::zero_bytes(priv_key)
+                  vault_core::zero_bytes(bytes)
+                  k(Err(vault_err("vault_unknown", i18n::tr(self.lang, "core-misc.vault.unknownItem", []))))
+                  return
+                }
+                if !vault_core::mine_listed(raw) {
+                  refused()
+                  return
+                }
+                if !vault_same_item(raw, target) {
+                  vault_core::zero_bytes(priv_key)
+                  vault_core::zero_bytes(bytes)
+                  k(Err(vault_err("vault_conflict", i18n::tr(self.lang, "core-misc.vault.itemChanged", []))))
+                  return
+                }
               }
-              if vj_true(shared, "deleted") || !vault_core::mine_listed(shared) {
-                refused()
-                return
+              match self.vault_check_item_current(ws, vid, iid, target, true) {
+                Err(e) => {
+                  vault_core::zero_bytes(priv_key)
+                  vault_core::zero_bytes(bytes)
+                  k(Err(e))
+                }
+                Ok(shared) => renew_and_grant(shared)
               }
-              if vj_num(shared, "epoch") != vj_num(target, "epoch") || vj_num(shared, "version") != vj_num(target, "version") || vj_sig(shared) != vj_sig(target) {
-                vault_core::zero_bytes(priv_key)
-                vault_core::zero_bytes(bytes)
-                k(Err(vault_err("vault_conflict", "the item changed while it was being written")))
-                return
-              }
-              renew_and_grant(shared)
             }
           }
-        }, copy, at=Some(station))
+        }, copy, at=Some(station), on_receipt=fn(raw : base_codec::Json) -> Unit { received.push(raw) })
       }
       if already_mine {
         push_target(item, true)
@@ -702,6 +718,35 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
   })
 }
 
+/// Whether two signed item records have the same `(epoch, version, sig)`.
+fn vault_same_item(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  vj_num(a, "epoch") == vj_num(b, "epoch") && vj_num(a, "version") == vj_num(b, "version") && vj_sig(a) == vj_sig(b)
+}
+
+/// Confirm the local item still matches `expected` (not deleted, still `mine` when `mine` is true, and same
+/// `(epoch, version, sig)`) before sealing its decrypted bytes into a grant.
+fn ClientCore::vault_check_item_current(self : ClientCore, ws : String, vid : String, iid : String, expected : base_codec::Json, mine : Bool) -> Result[base_codec::Json, protocol::CoreError] {
+  let cur = match self.vault_items(ws, vid) {
+    Ok(all) => base_codec::json_obj_get(all, iid)
+    Err(_) => None
+  }
+  match cur {
+    None => Err(vault_err("vault_unknown", i18n::tr(self.lang, "core-misc.vault.unknownItem", [])))
+    Some(c) => {
+      if vj_true(c, "deleted") {
+        return Err(vault_err("vault_unknown", i18n::tr(self.lang, "core-misc.vault.unknownItem", [])))
+      }
+      if mine && !vault_core::mine_listed(c) {
+        return Err(vault_err("vault_mine_shared", i18n::tr(self.lang, "core-misc.vault.mineShared", [])))
+      }
+      if !vault_same_item(c, expected) {
+        return Err(vault_err("vault_conflict", i18n::tr(self.lang, "core-misc.vault.itemChanged", [])))
+      }
+      Ok(c)
+    }
+  }
+}
+
 /// A sign-in's newer cookies the request carries for this device (`renewal`), written into the item as its next
 /// version (a browser's, whose fields say its cookies) and granted; else what was opened, as it was.
 fn ClientCore::vault_renewed_k(
@@ -716,16 +761,16 @@ fn ClientCore::vault_renewed_k(
   device : String,
   cap : VaultCapability,
   current : Bool,
-  k : (Bytes) -> Unit,
+  k : (Bytes, base_codec::Json) -> Unit,
 ) -> Unit {
   if !current || vj_text(r, "mode") != "browser" {
-    k(bytes)
+    k(bytes, item)
     return
   }
   let renewal = match base_codec::json_get(r, "renewal") {
     Some(x) => x
     None => {
-      k(bytes)
+      k(bytes, item)
       return
     }
   }
@@ -738,21 +783,21 @@ fn ClientCore::vault_renewed_k(
   let secret = match sealed {
     Some(x) => x
     None => {
-      k(bytes)
+      k(bytes, item)
       return
     }
   }
   let was = match base_codec::json_parse(vault_core::utf8_text(bytes)) {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => {
-      k(bytes)
+      k(bytes, item)
       return
     }
   }
   let opened = match vault_core::open_seal(priv_key, secret, vault_core::save_context(ws, vj_text(renewal, "id")), kem=self.vault_kem()) {
     Ok(b) => b
     Err(_) => {
-      k(bytes)
+      k(bytes, item)
       return
     }
   }
@@ -763,7 +808,7 @@ fn ClientCore::vault_renewed_k(
   vault_core::zero_bytes(opened)
   let cookies = vj_text(fields, "cookies")
   if vj_text(was, "kind") != "browser" || cookies.length() == 0 {
-    k(bytes)
+    k(bytes, item)
     return
   }
   let wf = vj_fields(base_codec::json_get(was, "fields")).copy()
@@ -771,7 +816,7 @@ fn ClientCore::vault_renewed_k(
   let plain = match vault_core::plain_of(self.lang, vault_merge(was, [("fields", base_codec::json_obj(wf))])) {
     Ok(p) => p
     Err(_) => {
-      k(bytes)
+      k(bytes, item)
       return
     }
   }
@@ -779,18 +824,18 @@ fn ClientCore::vault_renewed_k(
   match self.vault_item_signed(ws, vj_text(v, "id"), vj_text(item, "id"), vj_num(item, "version") + 1L, vj_num(v, "epoch"), key, text, base_codec::json_get(item, "listing")) {
     Err(_) => {
       vault_core::zero_bytes(text)
-      k(bytes)
+      k(bytes, item)
     }
     Ok(next) =>
     self.vault_put_item_k(ws, next, v, cap, false, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match p {
         Ok(_) => {
           vault_core::zero_bytes(bytes)
-          k(text)
+          k(text, next)
         }
         Err(_) => {
           vault_core::zero_bytes(text)
-          k(bytes)
+          k(bytes, item)
         }
       }
     })

@@ -963,20 +963,39 @@ const isLockTrustRefusal = (e: CoreError): boolean =>
 const localFallback = (e: CoreError) =>
   e.status === undefined || e.status >= 500 || e.status === 408 || e.status === 429 || e.status === 404 || e.code === "vault_needs_lock" || e.code === "vault_handover";
 
+/// Definite non-connectivity refusals from a targeted `mine` item write that pass through as-is instead of mapping
+/// to `vault_mine_untaken`.
+const MINE_DEFINITE_CODES = new Set([
+  "auth_stale",
+  "vault_conflict",
+  "vault_invalid",
+  "vault_unknown",
+  "vault_unwritten",
+  "vault_mine_shared",
+  "vault_not_admin",
+  "vault_not_owner",
+  "vault_not_device",
+  "vault_locked",
+  "vault_read_only",
+  "lock_unconfirmed",
+  "pending_auth_confirm",
+  "invalid_params",
+  "signed_out",
+  "forbidden",
+  "unauthorized",
+  "unsupported",
+]);
+
 /// Whether a targeted `mine` item write failure means the requesting station could not take it right now
-/// (connectivity, timeout, handover, lock pending, 5xx/408/429), as opposed to a deterministic refusal (`vault_invalid`,
-/// `vault_conflict`, `vault_unknown`, `auth_stale`, etc.) that should pass through as-is.
-const mineUntaken = (e: CoreError): boolean =>
-  e.code === "vault_no_station"
-  || e.code === "vault_needs_lock"
-  || e.code === "vault_handover"
-  || e.code === "unavailable"
-  || e.code === "vault_error"
-  || e.code === "timeout"
-  || e.code === "network"
-  || e.code === "gone"
-  || e.code === "host"
-  || (e.status !== undefined && (e.status >= 500 || e.status === 408 || e.status === 429));
+/// (connectivity, hub/mesh/sleep/timeout, handover, lock pending, 5xx/408/429, or no-status transport error), as
+/// opposed to a deterministic refusal (`vault_invalid`, `vault_conflict`, `vault_unknown`, `auth_stale`, other 4xx)
+/// that passes through as-is.
+const mineUntaken = (e: CoreError): boolean => {
+  if (e.code === "vault_needs_lock" || e.code === "vault_handover") return true;
+  if (MINE_DEFINITE_CODES.has(e.code)) return false;
+  if (e.status !== undefined && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429) return false;
+  return true;
+};
 
 function held(inner: Inner, ws: string): Held {
   const h = inner.data.record("vault", ws);
@@ -9133,7 +9152,7 @@ export class Vaults {
     next: Item,
     v: Vault,
     cap: VaultCapability,
-    opts?: { allowLocalFallback?: boolean; copy?: boolean; at?: string },
+    opts?: { allowLocalFallback?: boolean; copy?: boolean; at?: string; onReceipt?: (raw: Item) => void },
   ): Effect.Effect<unknown, CoreError> {
     const self = this;
     const targets = opts?.at !== undefined ? [opts.at] : writeHosts(this.#inner, this.ws, v.id);
@@ -9205,6 +9224,7 @@ export class Vaults {
           });
           spreadAll(inner, self.ws);
         });
+        opts?.onReceipt?.(item);
       }
       return { id: item.id, version: item.version };
     });
@@ -10074,6 +10094,15 @@ export class Vaults {
       if (item.deleted) return yield* fail("vault_unknown", t("core-misc.vault.unknownItem"));
       if (!allows(item.listing?.lasts ?? v.lasts, scope)) return yield* fail("vault_scope", t("core-misc.vault.scopeTooLong"));
       let bytes = yield* self.#plain(as, v, item, key);
+      const sameItem = (a: Item, b: Item): boolean =>
+        a.epoch === b.epoch && a.version === b.version && a.sig?.sig === b.sig?.sig;
+      const checkItemCurrent = (expected: Item): Effect.Effect<Item, CoreError> => {
+        const cur = items(inner, self.ws, v.id)[r.item];
+        if (!cur || cur.deleted) return fail("vault_unknown", t("core-misc.vault.unknownItem"));
+        if (mine && cur.listing?.mine !== true) return fail("vault_mine_shared", t("core-misc.vault.mineShared"));
+        if (!sameItem(cur, expected)) return fail("vault_conflict", t("core-misc.vault.itemChanged"));
+        return Effect.succeed(cur);
+      };
       // Shared with its owner's chats only where the item's own listing, as this device verified it, says so (never on
       // the station's word alone): one that does not yet is shared first, its next version written with `listing.mine`
       // (the same plaintext; a personal vault of the approver's own, checked above) and that version granted. It is
@@ -10096,16 +10125,18 @@ export class Vaults {
           const ct = encryptWith(key, bytes, itemContext(self.ws, v.id, item.id, version, v.epoch), nonce);
           target = sign({ v: 1 as const, ws: self.ws, vault: v.id, id: item.id, version, epoch: v.epoch, ct, listing: { ...item.listing!, mine: true as const }, at: nowS(inner) }, TAG.item, signer);
         }
-        const put = yield* Effect.result(self.#putItem(target, v, cap, { at: station, ...(already ? { copy: true } : {}) }));
+        let received: Item | undefined;
+        const put = yield* Effect.result(self.#putItem(target, v, cap, { at: station, ...(already ? { copy: true } : {}), onReceipt: (raw) => { received = raw; } }));
         if (put._tag === "Failure") {
           if (!mineUntaken(put.failure)) return yield* Effect.fail(put.failure);
           return yield* fail("vault_mine_untaken", t("core-misc.vault.mineUntaken"));
         }
-        item = items(inner, self.ws, v.id)[r.item] ?? target;
-        if (item.deleted || item.listing?.mine !== true) return yield* fail("vault_mine_shared", t("core-misc.vault.mineShared"));
-        if (item.epoch !== target.epoch || item.version !== target.version || item.sig?.sig !== target.sig?.sig) {
-          return yield* fail("vault_conflict", "the item changed while it was being written");
+        if (received !== undefined) {
+          if (received.deleted) return yield* fail("vault_unknown", t("core-misc.vault.unknownItem"));
+          if (received.listing?.mine !== true) return yield* fail("vault_mine_shared", t("core-misc.vault.mineShared"));
+          if (!sameItem(received, target)) return yield* fail("vault_conflict", t("core-misc.vault.itemChanged"));
         }
+        item = yield* checkItemCurrent(target);
       }
       // A sign-in's newer cookies ( 登录态 写回): written as its next version, and granted (not into a vault waiting
       // to be keyed anew: the cookies it holds granted).
@@ -10130,22 +10161,27 @@ export class Vaults {
           const ct = encryptWith(key, utf8(JSON.stringify(plain)), itemContext(self.ws, v.id, item.id, version, v.epoch), nonce);
           const next = sign({ v: 1 as const, ws: self.ws, vault: v.id, id: item.id, version, epoch: v.epoch, ct, ...(item.listing ? { listing: item.listing } : {}), at: nowS(inner) }, TAG.item, signer);
           const put = yield* Effect.result(self.#putItem(next, v, cap));
-          if (put._tag === "Success") bytes = utf8(JSON.stringify(plain));
+          if (put._tag === "Success") {
+            bytes = utf8(JSON.stringify(plain));
+            item = next;
+          }
         }
       }
       yield* cap.assertValid();
       const mode = r.mode === "browse" ? "proxy" : r.mode;
-      const grantTo = (box: string): Grant => {
-        const eph = new Uint8Array(32);
-        inner.host.randomBytes(eph);
-        const now = nowS(inner);
-        return sign(
-          { v: 1 as const, ws: self.ws, request: r.id, vault: v.id, item: item.id, mode, hosts: r.hosts ?? item.listing?.hosts ?? [], scope, exp: now + (timeout ? timeout.seconds as number : GRANT_SECS[scope]), ...(timeout ? { timeout: timeout as { kind: "idle" | "fixed"; seconds: number } } : {}), ...(mine ? { mine: true as const } : {}), secret: sealWith(box, bytes, grantContext(self.ws, r.id), eph), at: now },
-          TAG.grant,
-          signer,
-        );
-      };
-      let grant = grantTo(r.box);
+      const sealGrant = (box: string): Effect.Effect<Grant, CoreError> =>
+        Effect.gen(function* () {
+          yield* checkItemCurrent(item);
+          const eph = new Uint8Array(32);
+          inner.host.randomBytes(eph);
+          const now = nowS(inner);
+          return sign(
+            { v: 1 as const, ws: self.ws, request: r.id, vault: v.id, item: item.id, mode, hosts: r.hosts ?? item.listing?.hosts ?? [], scope, exp: now + (timeout ? timeout.seconds as number : GRANT_SECS[scope]), ...(timeout ? { timeout: timeout as { kind: "idle" | "fixed"; seconds: number } } : {}), ...(mine ? { mine: true as const } : {}), secret: sealWith(box, bytes, grantContext(self.ws, r.id), eph), at: now },
+            TAG.grant,
+            signer,
+          );
+        });
+      let grant = yield* sealGrant(r.box);
       // The station restarted since this request was read: it waits on with a new box (told, maybe not heard yet), so
       // it is read again and sealed to that one.
       const sent = yield* Effect.result(self.#stationGuarded(cap, station, "POST", "/vault/grants", grant));
@@ -10156,7 +10192,7 @@ export class Vaults {
         yield* cap.assertValid();
         const again = held(inner, self.ws).requests[r.id];
         if (again?.status !== "pending" || !again.box || again.box === r.box) return yield* Effect.fail(sent.failure);
-        grant = grantTo(again.box);
+        grant = yield* sealGrant(again.box);
         yield* self.#postDecisionGuarded(cap, station, "/vault/grants", grant, r.id);
       }
       cap.commit(() => self.#settled(r.id, { status: "granted", scope, ...(timeout ? { timeout: timeout as { kind: "idle" | "fixed"; seconds: number } } : {}) }));

@@ -283,6 +283,7 @@ fn ClientCore::vault_put_item_k(
   copy : Bool = false,
   fence~ : () -> Option[protocol::CoreError] = fn() -> Option[protocol::CoreError] { None },
   at~ : Option[String] = None,
+  on_receipt~ : (base_codec::Json) -> Unit = fn(_ : base_codec::Json) -> Unit { () },
 ) -> Unit {
   let vid = vj_text(v, "id")
   let path = if copy { "/vault/items?copy=1" } else { "/vault/items" }
@@ -291,7 +292,7 @@ fn ClientCore::vault_put_item_k(
     return
   }
   let targets = match at { Some(s) => [s]; None => self.vault_write_hosts(ws, vid) }
-  let put = VaultItemPut::{ ws, vid, iid: vj_text(next, "id"), next, path, targets, cap, strict: strict || at.is_some(), fence, k, last: None }
+  let put = VaultItemPut::{ ws, vid, iid: vj_text(next, "id"), next, path, targets, cap, strict: strict || at.is_some(), fence, k, on_receipt, last: None }
   self.vault_item_put_step(put, 0)
 }
 
@@ -307,6 +308,7 @@ struct VaultItemPut {
   strict : Bool
   fence : () -> Option[protocol::CoreError]
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit
+  on_receipt : (base_codec::Json) -> Unit
   /// The last station's refusal, said where none takes it.
   mut last : Option[protocol::CoreError]
 }
@@ -435,6 +437,7 @@ fn ClientCore::vault_item_put_answered(self : ClientCore, p : VaultItemPut, n : 
           (p.k)(Err(self.vault_unwritten()))
           return
         }
+        (p.on_receipt)(it)
         (p.k)(Ok(vault_item_answer(it)))
       }
       None => {

@@ -6702,7 +6702,7 @@ test("when `mineAsk` was pending and local state already flipped to `mine: true`
   r.core.close();
 });
 
-test("deterministic `vault_invalid` refusal during `mineAsk` item write passes through instead of mapping to `vault_mine_untaken`", async () => {
+test("deterministic `vault_invalid` refusal during `mineAsk` item write passes through while transient transport errors map to `vault_mine_untaken`", async () => {
   const r = await rig();
   r.putLock();
   const { made: id } = await r.ask("vault.setup", {});
@@ -6715,11 +6715,51 @@ test("deterministic `vault_invalid` refusal during `mineAsk` item write passes t
   r.push("vault-request", q);
   await r.watch(2, { topic: "vaults", workspace: "ws" });
   await r.host.time.pass(500);
+  const reply = { status: 400, body: { error: "bad item", code: "vault_invalid" } };
   stationLater(r.host, (req) => {
-    if (req.method === "PUT" && req.url.includes("/vault/items")) return Promise.resolve(jsonResponse(400, { error: "bad item", code: "vault_invalid" }));
+    if (req.method === "PUT" && req.url.includes("/vault/items")) return Promise.resolve(jsonResponse(reply.status, reply.body));
     return undefined;
   });
   await fails(r.ask("vault.approve", { request: "r_inv", scope: "chat", timeout, mine: true }), "vault_invalid");
+  assert.equal(r.st.grants.length, 0);
+  // Transient hub/mesh/sleep transport codes map to vault_mine_untaken.
+  reply.status = 503;
+  reply.body = { error: "hub down", code: "hub_down" };
+  await fails(r.ask("vault.approve", { request: "r_inv", scope: "chat", timeout, mine: true }), "vault_mine_untaken");
+  assert.equal(r.st.grants.length, 0);
+  r.core.close();
+});
+
+test("a second grant after the request's box changes refuses with `vault_conflict` when the forced station read brings a newer item version", async () => {
+  const r = await rig();
+  r.putLock();
+  const { made: id } = await r.ask("vault.setup", {});
+  const listing = { name: "gh", kind: "token", modes: ["proxy"], hosts: ["api.github.com"] };
+  const put = await r.ask("vault.putItem", { vault: id, plain: { kind: "token", name: "GitHub", fields: { value: "ghp_old" } }, listing });
+  const keeper1 = fill(6);
+  const keeper2 = fill(8);
+  const q: Request = { id: "r_box", ws: "ws", vault: id, item: put.id, session: "k1", chat: "7", mode: "proxy", reason: "list PRs", hosts: ["api.github.com"], box: boxPublic(keeper1), at: 1, status: "pending" };
+  r.st.requests.push(q);
+  r.push("vault-request", q);
+  await r.watch(2, { topic: "vaults", workspace: "ws" });
+  await r.host.time.pass(500);
+  let grantPosts = 0;
+  stationLater(r.host, (req) => {
+    if (req.method === "POST" && req.url.includes("/vault/grants")) {
+      grantPosts++;
+      if (grantPosts === 1) {
+        // Simulate keeper restart (new box) AND concurrent item rotation on the station before the forced read.
+        r.st.requests[0] = { ...q, box: boxPublic(keeper2) };
+        const prev = r.st.items.get(put.id)!;
+        const { sig: _, ...rest } = prev;
+        r.st.items.set(put.id, sign({ ...rest, version: prev.version + 1 }, TAG.item, r.phone));
+        return Promise.resolve(jsonResponse(409, { error: "keeper restarted", code: "vault_refused" }));
+      }
+    }
+    return undefined;
+  });
+  await fails(r.ask("vault.approve", { request: "r_box", scope: "once" }), "vault_conflict");
+  assert.equal(grantPosts, 1, "no second grant sent with stale plaintext after box change");
   assert.equal(r.st.grants.length, 0);
   r.core.close();
 });
