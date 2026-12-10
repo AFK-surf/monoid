@@ -140,7 +140,7 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         across.resizes(loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
         opened.put(ts, !opened.get(ts).unwrap_or(false))
       })
-    }, fn(room) { room.pick(fn() { notice_words_of(m(), open()) }, fn(w, how) { notice_words_node(w, here, m, ink, open, how) }, loc="src/sfpages/message_notice_node.pion@stillfail") }, md_led=fn() { notice_words_of(m(), false) is NoticeWords::Md }, end=fn(line, strut) {
+    }, fn(room) { room.pick(fn() { notice_words_of(m(), open()) }, fn(w, how) { notice_words_node(w, src, here, m, ink, open, how) }, loc="src/sfpages/message_notice_node.pion@stillfail") }, md_led=fn() { notice_words_of(m(), false) is NoticeWords::Md }, end=fn(line, strut) {
       line.pick(end, fn(e, which) {
         match which {
           Install => {
@@ -209,7 +209,7 @@ fn notice_label(m : sfbase::Message) -> String {
 
 ///|
 /// A notice's words (system_notice's, by NoticeWords) in `v`, in `ink`, at the notice's size and leading.
-fn notice_words_node(v : view::View, here : MessageNodeHere, m : () -> sfbase::Message, ink : () -> ui::Color, open : () -> Bool, how : NoticeWords) -> Unit {
+fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, ink : () -> ui::Color, open : () -> Bool, how : NoticeWords) -> Unit {
   let style = fn(open : Bool) { (if open { notice_words_open } else { notice_words }).then(ui::text_style(color=ink())) }
   match how {
     .Lines =>
@@ -293,10 +293,11 @@ fn notice_words_node(v : view::View, here : MessageNodeHere, m : () -> sfbase::M
     }
     NoticeWords::Md => {
       // (its words as Markdown, as the core read them (a chat it opened: a link to it), of the notice's size open or
-      // closed; closed, their first block on one line)
+      // closed; closed, their first block on one line; each link's card over it as the pointer rests there, as an
+      // agent's words have theirs: a chat's its row and where it is)
       let th = ui::tree_theme()
       let meta = th.text_size(notice_size).0
-      sf::markdown_node(v, fn() { m().notice_words }, tree=fn() { m().notice_md }, size=fn() { meta }, line=fn() { th.leading(notice_leading).unwrap_or(0.0) / meta }, one_line_by=fn() { !open() }, ink=fn() { if m().notice_failed { sf::theme().p.red } else { 0L } }, on_link=fn(h) { sfbase::open_link(h) }, chat_title=fn(h) { chat_title_of(m())(h) }, loc="src/sfpages/message_notice_node.pion@stillfail")
+      sf::markdown_node(v, fn() { m().notice_words }, tree=fn() { m().notice_md }, size=fn() { meta }, line=fn() { th.leading(notice_leading).unwrap_or(0.0) / meta }, one_line_by=fn() { !open() }, ink=fn() { if m().notice_failed { sf::theme().p.red } else { 0L } }, on_link=fn(h) { sfbase::open_link(h) }, link_cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, loc="src/sfpages/message_notice_node.pion@stillfail")
       |> ignore
     }
   }

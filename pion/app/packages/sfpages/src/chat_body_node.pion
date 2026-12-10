@@ -1420,6 +1420,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     let drop_sent_from = fn(k : String) {
       sfbase::sent_from_take(k) |> ignore
       sfbase::sent_words_room_take(k) |> ignore
+      sfbase::sent_box_take(k) |> ignore
       sfbase::sent_quote_ids_take(k) |> ignore
       sfbase::sent_delay_take(k) |> ignore
       for p in sfbase::sent_parts_flying(k) {

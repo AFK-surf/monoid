@@ -166,8 +166,14 @@ fn table_runs_look(code_scale? : Double, cjk? : Option[view::CjkOverride], code_
   let cjk = match cjk { Some(v) => v, None => Option::None }
   let code_cjk = match code_cjk { Some(v) => v, None => Option::None }
 
-  let p = theme().p
-  view::RunsLook::{ link: p.blue, pressed: alpha(p.blue, 0.14), code_ink: p.code_ink, code_ground: 0L, code_scale: 0.9 * code_scale, words: true, cjk: cjk, code_cjk: code_cjk }
+  let t = theme()
+  let p = t.p
+  if comma_look() {
+    let inline_bg = if t.dark { 0x26282BFFL } else { 0xF1F1F2FFL }
+    view::RunsLook::{ link: p.blue, pressed: alpha(p.blue, 0.14), code_ink: p.code_ink, code_ground: inline_bg, code_scale: 0.92 * code_scale, words: true, cjk: cjk, code_cjk: code_cjk }
+  } else {
+    view::RunsLook::{ link: p.blue, pressed: alpha(p.blue, 0.14), code_ink: p.code_ink, code_ground: 0L, code_scale: 0.9 * code_scale, words: true, cjk: cjk, code_cjk: code_cjk }
+  }
 }
 
 ///|

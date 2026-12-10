@@ -100,6 +100,11 @@ export type AcpSnapshot = ProcessSnapshot & {
   /// What the model said last in the running turn, and Grok Build's subagents' steps (stillfail-pion `Session::state`).
   saidLast?: string;
   children?: [string, Json][];
+  /// Clock timestamp (ms) when the running turn's current silent stretch began, persisted across handovers so station
+  /// updates subtract elapsed silence instead of resetting the stall watchdog back to zero.
+  silentSince?: number | null;
+  /// Proxy fast-reset watchdog re-arms already spent in the current silent stretch (bounded by `ACP_PROXY_MAX_REARMS`).
+  proxyRearms?: number;
 };
 
 /// The transcript the station keeps of a session whose runtime keeps none it can read (Devin keeps its sessions in a
@@ -231,6 +236,16 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   protected stallMs(): number {
     return ACP_STALL_MS;
   }
+  /// Optional shorter stall deadline (ms) when the running turn has already streamed a terminal runtime error notice
+  /// (`agy` `noticeFailure`) and gone silent without returning `session/prompt`, or null to use `stallMs()`.
+  protected terminalNoticeGraceMs(): number | null {
+    return null;
+  }
+  /// Accumulated assistant text since the last non-text turn step in this turn (synced from live text deltas and
+  /// `snapshot.saidLast`), so subclasses can inspect terminal runtime error notices on stall or mid-turn exit.
+  protected saidLast(): string {
+    return this.#saidLast;
+  }
   /// Whether a silent stall sets `stalled: true` so `sessions_actors` automatically reopens and continues it.
   /// Only `agy` with `agyFastReset` enabled opts in; runtimes at the 15-minute ceiling surface the failure notice right away instead of waiting 45 minutes.
   protected autoReopenOnStall(): boolean {
@@ -277,6 +292,10 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   #stalledMs: number | null = null;
   /// Whether `#stalled` fired at the 15-minute ceiling while passively waiting on a backgrounded call.
   #stalledPassiveWait = false;
+  /// Accumulated assistant text since the last non-text turn step (capped to keep tail lines bounded).
+  #saidLast = "";
+  /// Driver clock timestamp (ms) when the current armed silent stretch began (null when disarmed or idle).
+  #silentSince: number | null = null;
 
   /// Open: session/new's or session/load's answer (`result`) says what it runs on besides. What it says of its past
   /// before is no turn's (the program is told).
@@ -413,6 +432,8 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       this.#stalledMs = null;
       this.#stalledPassiveWait = false;
       this.#proxyRearms = 0;
+      this.#saidLast = "";
+      this.#silentSince = null;
       this.#calls.clear();
       this.#bgCalls.clear();
       this.#awaitingBgAfterText = false;
@@ -421,6 +442,8 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     }
     if (e?.type === "turnEnded") {
       this.#proxyRearms = 0;
+      this.#saidLast = "";
+      this.#silentSince = null;
       this.#calls.clear();
       this.#bgCalls.clear();
       this.#awaitingBgAfterText = false;
@@ -441,7 +464,10 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     if (live?.kind === "start" && live.step === "tool" && typeof live.id === "string") {
       this.#calls.add(live.id);
       this.#bgCalls.delete(live.id);
-      if (!live.id.startsWith("sub:")) this.#awaitingBgAfterText = false;
+      if (!live.id.startsWith("sub:")) {
+        this.#awaitingBgAfterText = false;
+        this.#saidLast = "";
+      }
     } else if (live?.kind === "end" && typeof live.id === "string") {
       this.#calls.delete(live.id);
       const wasBg = this.#bgCalls.delete(live.id);
@@ -456,9 +482,14 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
         this.#backgroundOpenCalls("call:");
         const isAssistantText = (live.kind === "start" && live.step === "text") || (live.kind === "delta" && live.field === "text" && live.id.endsWith("/text"));
         if (isAssistantText) {
+          if (live.kind === "delta" && typeof live.text === "string") {
+            this.#saidLast += live.text;
+            if (this.#saidLast.length > 16384) this.#saidLast = `\n${this.#saidLast.slice(-8192)}`;
+          }
           if (this.backgroundCallsRearmStall() && this.#hasMainBgCall()) this.#awaitingBgAfterText = true;
         } else {
           this.#awaitingBgAfterText = false;
+          this.#saidLast = "";
         }
       } else {
         const saidAt = live.id.indexOf(":said:");
@@ -467,27 +498,43 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     }
   }
 
-  /// Its running turn's deadline for hearing something, from now: only while it runs, is not being stopped (that has
-  /// its own deadline, own-process.ts `abort`), and has no foreground call open and nothing in the background.
-  /// When passively waiting after assistant text on a main-session backgrounded call, the deadline steps up to the
-  /// 15-minute `ACP_STALL_MS` ceiling so legitimate waits are not killed at 4 min while hung calls still terminate.
-  #armStall() {
+  /// Its running turn's deadline for hearing something, from now (or subtracting elapsed silence after a handover when
+  /// `preserveElapsed` is true): only while it runs, is not being stopped (that has its own deadline, own-process.ts
+  /// `abort`), and has no foreground call open and nothing in the background. When passively waiting after assistant
+  /// text on a main-session backgrounded call, the deadline steps up to the 15-minute `ACP_STALL_MS` ceiling so
+  /// legitimate waits are not killed at 4 min while hung calls still terminate. When `terminalNoticeGraceMs()` returns
+  /// a shorter grace window (e.g. `agy` already streamed a fatal `⚠ agent executor error:` banner without returning
+  /// `session/prompt`), use that shorter grace window so dead turns recover quickly.
+  #armStall(preserveElapsed = false) {
     this.#stopStall();
     const proc = this.proc as typeof this.proc | undefined;
-    if (proc === undefined || this.turn.closed || !this.turn.busy || this.stopAsked() || this.#calls.size > 0 || this.#background > 0) return;
+    if (proc === undefined || this.turn.closed || !this.turn.busy || this.stopAsked() || this.#calls.size > 0 || this.#background > 0) {
+      this.#silentSince = null;
+      return;
+    }
     const passiveBgWait = this.#isPassiveBgWait();
-    const ms = passiveBgWait ? Math.max(this.stallMs(), ACP_STALL_MS) : this.stallMs();
+    const baseMs = passiveBgWait ? Math.max(this.stallMs(), ACP_STALL_MS) : this.stallMs();
+    const noticeGrace = this.terminalNoticeGraceMs();
+    const terminalNotice = noticeGrace !== null && noticeGrace < baseMs;
+    const ms = terminalNotice ? noticeGrace : baseMs;
+    const now = this.driver.fibers.now();
+    const since = preserveElapsed && this.#silentSince !== null ? this.#silentSince : now;
+    this.#silentSince = since;
+    const elapsed = preserveElapsed ? Math.max(0, now - since) : 0;
+    const waitMs = Math.max(0, ms - elapsed);
     // timer: a timeout or deadline (a running ACP turn that hears nothing for ms has its process ended)
-    this.#stallDeadline = this.driver.fibers.after(ms, () => {
+    this.#stallDeadline = this.driver.fibers.after(waitMs, () => {
       this.#stallDeadline = null;
       if (this.turn.closed || !this.turn.busy || this.stopAsked() || this.#calls.size > 0 || this.#background > 0) return;
       this.#stalled = true;
       this.#stalledMs = ms;
       this.#stalledPassiveWait = passiveBgWait;
       this.endProcess(
-        passiveBgWait
-          ? `its turn heard nothing for ${ms / 60_000} min while waiting on a backgrounded call`
-          : `its turn heard nothing for ${ms / 60_000} min with no call open`,
+        terminalNotice
+          ? `its turn emitted a terminal error notice and heard nothing for ${ms / 1000} s`
+          : passiveBgWait
+            ? `its turn heard nothing for ${ms / 60_000} min while waiting on a backgrounded call`
+            : `its turn heard nothing for ${ms / 60_000} min with no call open`,
       );
     });
   }
@@ -555,9 +602,8 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   }
 
   async adopted() {
-    this.#proxyRearms = 0;
     await super.adopted();
-    this.#armStall();
+    this.#armStall(true);
   }
 
   /// A turn its process went away during, ended for it heard nothing: failed as such (its notice offers 重试).
@@ -637,6 +683,9 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     this.#stalled = false;
     this.#stalledMs = null;
     this.#stalledPassiveWait = false;
+    this.#proxyRearms = 0;
+    this.#saidLast = "";
+    this.#silentSince = null;
     this.#calls.clear();
     this.#bgCalls.clear();
     this.#awaitingBgAfterText = false;
@@ -662,6 +711,8 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     this.turn.steering = [...steering];
     this.proc.say("acpInject", { id, takeOver, ...(this.transcript !== null ? { text } : {}) });
     this.proc.write(rpc(id, "session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text: this.promptText(text) }] }));
+    this.#saidLast = "";
+    this.#silentSince = null;
     this.#awaitingBgAfterText = false;
     this.#armStall();
     return true;
@@ -692,6 +743,12 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     this.liveState = { live: snapshot.live, said: snapshot.said ?? null, calls: snapshot.calls ?? [], saidLast: snapshot.saidLast ?? "", children: snapshot.children ?? [], loading: false, session: snapshot.id };
     this.toolsUrl = snapshot.tools;
     this.model = snapshot.model ?? this.model;
+    this.#saidLast = typeof snapshot.saidLast === "string" ? snapshot.saidLast : "";
+    this.#silentSince = snapshot.turn.busy && typeof snapshot.silentSince === "number" && Number.isFinite(snapshot.silentSince) && snapshot.silentSince >= 0 ? snapshot.silentSince : null;
+    this.#proxyRearms =
+      snapshot.turn.busy && typeof snapshot.proxyRearms === "number" && Number.isInteger(snapshot.proxyRearms) && snapshot.proxyRearms > 0
+        ? Math.min(snapshot.proxyRearms, ACP_PROXY_MAX_REARMS)
+        : 0;
     this.#open = true;
     this.taken(snapshot);
     this.#seed(this.liveState);
@@ -705,6 +762,9 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     const t = replayed.turn ?? {};
     this.turn = { busy: t.busy === true, aborting: false, closed: false, owner: null, steering: [] };
     this.liveState = replayed.live ?? null;
+    this.#saidLast = typeof replayed.live?.saidLast === "string" ? replayed.live.saidLast : "";
+    this.#silentSince = null;
+    this.#proxyRearms = 0;
     this.#seed(this.liveState);
     this.#open = true;
     const configured = this.model;
@@ -718,15 +778,18 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   }
 
   snapshot(): AcpSnapshot {
+    const silentSince = this.#silentSince;
+    const proxyRearms = this.#proxyRearms;
     this.#stopStall();
     const frozen = this.handOver();
     const turn = frozen?.turn ?? this.turnNow();
     const state = frozen?.live ?? this.liveState ?? {};
+    const busy = turn.busy === true;
     return {
       runtime: this.kind,
       id: this.sessionId,
       runner: this.proc.info.id,
-      turn: { busy: turn.busy === true, aborting: turn.aborting === true },
+      turn: { busy, aborting: turn.aborting === true },
       tools: this.toolsUrl,
       live: state.live ?? { open: [], said: null, n: 0, phase: null },
       model: this.model,
@@ -734,8 +797,10 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       steering: turn.steering ?? [],
       said: state.said ?? null,
       calls: state.calls ?? [],
-      saidLast: state.saidLast ?? "",
+      saidLast: (typeof state.saidLast === "string" && state.saidLast !== "" ? state.saidLast : this.#saidLast),
       children: state.children ?? [],
+      ...(busy && silentSince !== null ? { silentSince } : {}),
+      ...(busy && proxyRearms > 0 ? { proxyRearms } : {}),
       ...this.kept(),
     };
   }

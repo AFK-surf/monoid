@@ -182,6 +182,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       }
       return true
     }
+    q.metered_write(q.w_writing)
     match q.stage {
       WriteBody => match q.source {
         Some(_) => self.send_piece(q, now)
@@ -282,6 +283,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     self.end_unreached(q, why, now, stopped=was_connected, dial_failed=(q.stage is Connect && d.error != ""))
     return true
   }
+  q.metered_write(q.c_writing)
   match q.stage {
     Connect => {
       self.probe_peer_rtt(q.connection, q.peer)
@@ -296,6 +298,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     Open => {
       q.stream=handle
       if q.pooled { self.pool_note_heard(q.connection, now) }
+      self.meter_path(q)
       let head_out = if is_v1_peer_alpn(self.conn_value(q.connection, "alpn")) && q.head.length() > 0 && q.head[q.head.length() - 1] == (10 as Byte) {
         q.head.slice(0, q.head.length() - 1)
       } else {
