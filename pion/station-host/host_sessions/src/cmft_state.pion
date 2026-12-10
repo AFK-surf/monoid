@@ -259,7 +259,8 @@ fn CmftState::tools(self : CmftState, key : String) -> Array[(String, String, St
   out
 }
 
-/// The tools of one mounted CMFT session server `server`, with bare sanitized local names (`/mcp/x/<server>`).
+/// The tools of one mounted CMFT session server `server`, with bare sanitized local names (`/mcp/x/<mount>`), named for
+/// its mount `sf-<display>` (`station_tools::mount_display_name`: a long server name's display is shortened).
 fn CmftState::tools_for_server(self : CmftState, key : String, server : String) -> Array[(String, String, base_codec::Json)] {
   let out : Array[(String, String, base_codec::Json)] = []
   let m = match self.servers.get(key) { Some(m) => m; None => return out }
@@ -267,7 +268,7 @@ fn CmftState::tools_for_server(self : CmftState, key : String, server : String) 
   if srv.failed || srv.conn.is_dead() { return out }
   let names : Array[String] = []
   for t in srv.tools { names.push(field(t, "name")) }
-  for it__ in station_tools::local_tool_names(server, names) { let (orig, local_name) = it__;
+  for it__ in station_tools::local_tool_names(station_tools::mount_display_name(server), names) { let (orig, local_name) = it__;
     for t in srv.tools {
       if field(t, "name") != orig { continue }
       let d = field(t, "description")
@@ -394,6 +395,13 @@ fn cmft_ready(db : sql_db::Db, owner : TurnOwner, key : String, now_mono : Int64
 fn CmftState::has_tool(self : CmftState, key : String, name : String) -> Bool {
   for it in self.tools(key) { if it.0 == name { return true } }
   false
+}
+
+/// The session server `/mcp/x/<mount>` names among `shadowed` (mcp.ts `sessionServerOf`): `<display>=<server>`, or a
+/// bare name of a process from before.
+fn cmft_session_server_of(shadowed : Array[String], mount : String) -> Option[String] {
+  let (_, server, station, _) = station_tools::parse_mount(mount)
+  if station is None && shadowed.contains(server) { Some(server) } else { None }
 }
 
 /// Server names currently mounted for CMFT session `key` (`shadowedServers` in `station/src/tools/mcp.ts`).

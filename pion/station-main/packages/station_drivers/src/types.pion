@@ -283,8 +283,12 @@ pub struct OpenOptions {
   pub tmp_dir : Option[String]
   pub mcp_token : String
   pub mcp_url : String
-  /// External/session MCP server names to mount as separate `sf-<server>` -> `/mcp/x/<server>` entries (Claude Code).
+  /// External/session MCP server mounts, each a separate `sf-<display>` -> `/mcp/x/<mount>` entry (Claude Code):
+  /// `<display>=<server>[@<station>]` (`station_tools::mount_of`), or a bare name.
   pub mcp_servers : Array[String]
+  /// Mount the workspace's plugin tools apart (Claude Code `plugins` -> `/mcp/plugins`), so `stillfail` holds the
+  /// station's own tools alone and changes only with its version.
+  pub plugin_tools : Bool
   pub route : String
   pub text_only : Bool
   /// An external user's chat through a plugin's connect: no shell or file tool, no permission skipped, the station's
@@ -401,6 +405,7 @@ pub fn OpenOptions::new(
     mcp_token: mcp_token,
     mcp_url: mcp_url,
     mcp_servers: [],
+    plugin_tools: false,
     route: "route-1",
     text_only: false,
     no_local_tools: false,

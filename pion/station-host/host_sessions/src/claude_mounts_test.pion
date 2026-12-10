@@ -1,0 +1,22 @@
+import "station_tools"
+
+test "a Claude process's mounts come from one source, each name shortened once, a session server's display shadowing the station's" {
+  let long = "customer-feedback-triage-and-routing-service-v2"
+  let display = station_tools::mount_display_name(long)
+  debug_assert(display != long && display.length() <= station_tools::MAX_MOUNT_DISPLAY_LEN, display)
+  let mounts = claude_mounts([long, "cft"], ["cft=cft", "winnow=winnow", "winnow=winnow@bbbb2222"])
+  let want = [display + "=" + long, "cft=cft", "winnow=winnow", "winnow=winnow@bbbb2222"]
+  want.sort()
+  debug_assert(mounts.join(",") == want.join(","), mounts.join(","))
+  debug_assert(cmft_session_server_of([long, "cft"], display + "=" + long) == Some(long), "a session mount names its server")
+  debug_assert(cmft_session_server_of([long, "cft"], "cft") == Some("cft"), "a bare one from before")
+  debug_assert(cmft_session_server_of([long], "x=" + long + "@bbbb2222") is None, "a peer's is no session server")
+  // (Cue's contract still knows the session server's tool under its shortened mount)
+  debug_assert(is_session_server_tool("mcp__sf-" + display + "__summarize", [long]), "shortened mount")
+  debug_assert(is_session_server_tool("mcp__sf-cft__reply", ["cft"]) && !is_session_server_tool("mcp__sf-other__reply", ["cft"]), "as before")
+}
+
+test "the workspace's plugin tools are listed on merged /mcp and their own mount, never on /mcp/core" {
+  debug_assert(plugin_tools_listed("") && plugin_tools_listed("plugins"), "merged and plugins")
+  debug_assert(!plugin_tools_listed("core") && !plugin_tools_listed("x:winnow=winnow"), "never core nor a server's")
+}

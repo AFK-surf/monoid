@@ -115,6 +115,7 @@ fn make_opts(
     mcp_token: mcp_token,
     mcp_url: mcp_url,
     mcp_servers: [],
+    plugin_tools: false,
     route: "route-1",
     text_only: false,
     no_local_tools: false,
@@ -3617,6 +3618,18 @@ test "claude MCP server split mounts stillfail on /mcp/core and each external se
   expect(url_of("sf-open-loop") == "http://127.0.0.1:9000/mcp/x/open-loop", "sf-open-loop points to /mcp/x/open-loop")
   expect(url_of("sf-cft") == "http://127.0.0.1:9000/mcp/x/cft", "sf-cft points to /mcp/x/cft")
   expect(peer_http_base("http://127.0.0.1:9000/mcp/core") == "http://127.0.0.1:9000/peer", "peer_http_base strips /mcp/core")
+  // (the workspace's plugins on their own mount, never `stillfail`'s, only where asked)
+  expect(url_of("plugins") == "", "no plugins mount unless asked: " + cfg_raw)
+  let with_plugins = match build_driver_launch(RuntimeKind::Claude, OpenOptions::{ ..opts, plugin_tools: true }) { Ok(s) => s; Err(e) => panic(e) }
+  let mut plugins_cfg = ""
+  for i in 0..<with_plugins.args.length() {
+    if with_plugins.args[i] == "--mcp-config" && i + 1 < with_plugins.args.length() { plugins_cfg = with_plugins.args[i + 1] }
+  }
+  let plugins_srvs = match base_codec::json_parse(plugins_cfg) { Ok(v) => base_codec::json_get(v, "mcpServers").unwrap_or(base_codec::json_obj([])); Err(e) => panic(e) }
+  match base_codec::json_get(plugins_srvs, "plugins") {
+    Some(o) => expect(base_codec::json_get(o, "url") is Some(Str("http://127.0.0.1:9000/mcp/plugins")), "plugins -> /mcp/plugins: " + plugins_cfg)
+    None => panic("plugins mounted: " + plugins_cfg)
+  }
   // External user (no_local_tools) and text_only never mount sf-* servers.
   let ext = match build_driver_launch(RuntimeKind::Claude, OpenOptions::{ ..opts, no_local_tools: true }) { Ok(s) => s; Err(e) => panic(e) }
   let mut ext_cfg = ""

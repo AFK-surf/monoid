@@ -129,6 +129,20 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
           ),
         )
       }
+      // (the workspace's plugins on a mount of their own, never `stillfail`'s: `plugins` is no `sf-` name, so no
+      // server's mount takes it, and leaves a plugin's tool names, sized for `mcp__stillfail__`, their room)
+      if opts.plugin_tools {
+        srv_entries.push(
+          (
+            "plugins",
+            base_codec::json_obj([
+              ("type", base_codec::json_str("http")),
+              ("url", base_codec::json_str(base_url + "/plugins")),
+              ("headers", auth_headers),
+            ]),
+          ),
+        )
+      }
     }
     base_codec::json_obj([("mcpServers", base_codec::json_obj(srv_entries))])
   }

@@ -966,19 +966,28 @@ fn ManagedMcp::broadcast_changed(self : ManagedMcp, w : World, workers : Scope) 
       spawn(workers, fn() -> Unit {
         match base_codec::json_parse(raw) {
           Ok(req) => {
-            let (bcast_res, _) = ask_peer_bounded(pl, m.stop, w_id, pid, req)
-            if bcast_res is Ok(_) { m.mark_peer_reachable(w_id, pid) }
-            if bcast_res is Err(_) {
-              let lb2 = m.last_broadcast.lock()
-              if lb2.get(pk) == Some(sent_key) { lb2.set(pk, "__retry__") }
-              m.last_broadcast.unlock()
-            }
+            let (bcast_res, unreached) = ask_peer_bounded(pl, m.stop, w_id, pid, req)
+            m.changed_told(w_id, pid, bcast_res is Ok(_), unreached, now, pk, sent_key)
           }
           Err(_) => ()
         }
       })
     }
   }
+}
+
+// What an outbound `mcp.changed` to `pid` came to (managed-mcp.ts `broadcastChanged`): answered, the peer's grace ends;
+// failed, it is sent again on the next trigger (`sent_key` marked `__retry__`), and a transport failure (`unreached`, not
+// a peer's error reply) starts the grace clock like any other first failure.
+fn ManagedMcp::changed_told(self : ManagedMcp, ws : String, pid : String, answered : Bool, unreached : Bool, now : Int64, pk : String, sent_key : String) -> Unit {
+  if answered {
+    self.mark_peer_reachable(ws, pid)
+    return
+  }
+  if unreached { self.mark_peer_unreachable(ws, pid, now) }
+  let lb = self.last_broadcast.lock()
+  if lb.get(pk) == Some(sent_key) { lb.set(pk, "__retry__") }
+  self.last_broadcast.unlock()
 }
 
 // `exposedFor`, the merged `/mcp` view: reads purely from local slots + persisted/cached `peer_catalog` for `ws` (zero
@@ -1389,12 +1398,13 @@ fn ManagedMcp::resolve_remote_call_with_peers(self : ManagedMcp, ws : String, ex
     }
   }
 
-  // 2. Bare `<srvName>` match routes to unique online holder (or unique total holder if none online),
-  // unless a local server owns `<srvName>`.
+  // 2. A bare `<srvName>` match only where the merged view (`exposed_for`) names it so: its one holder, online or not,
+  // and none here. No online-first choice (that is the mounts' alone): as before #11493, a call takes the name the
+  // list showed.
   let local_servers = self.server_names_for(ws)
-  let (online_counts, total_counts) = count_peer_servers(all_peers)
+  let (_, total_counts) = count_peer_servers(all_peers)
   for item in all_peers {
-    let (pid, peer_name, online, srvs) = item
+    let (pid, peer_name, _, srvs) = item
     let skeys : Array[String] = []
     for k in srvs.keys() { skeys.push(k) }
     skeys.sort()
@@ -1402,10 +1412,7 @@ fn ManagedMcp::resolve_remote_call_with_peers(self : ManagedMcp, ws : String, ex
       if local_servers.contains(srv_name) { continue }
       let tools = match srvs.get(srv_name) { Some((_, ts)) => ts; None => continue }
       if tools.length() == 0 { continue }
-      let oc = online_counts.get(srv_name).unwrap_or(0)
-      let tc = total_counts.get(srv_name).unwrap_or(0)
-      let eligible = if online { oc == 1 } else { oc == 0 && tc == 1 }
-      if !eligible { continue }
+      if total_counts.get(srv_name).unwrap_or(0) != 1 { continue }
       let names : Array[String] = []
       for t in tools { names.push(t.name) }
       let mapped = station_tools::exported_tool_names(srv_name, names)
