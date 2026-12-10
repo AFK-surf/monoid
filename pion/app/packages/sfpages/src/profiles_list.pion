@@ -744,7 +744,11 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
       return
     }
     let e = signals::untracked(ev)
-    (core.push)(.Profile(settings::text(e, "station"), settings::text(settings::field(e, "profile"), "id")))
+    let route_station = settings::text(e, "station")
+    let route_id = settings::text(settings::field(e, "profile"), "id")
+    // (what the row draws of it carried to its page, drawn there at once)
+    sfbase::profile_carry(route_station, route_id, settings::field(e, "profile"))
+    (core.push)(.Profile(route_station, route_id))
   }
   r.box(fn(row) {
     row.transitions_only() |> ignore
@@ -1357,16 +1361,41 @@ pub fn profile_account_node(v : view::View, core : settings::Core, here : () -> 
     Some(t) => t
     Option::None => sf::TipLayer::new(fn() { Some(v) })
   }
-  // (that account alone, whole: its own topic, by its key; null where the workspace has it no more)
-  let topic = fn() { settings::profile_by_key_read(core, here(), key) }
+  // (that account alone, bounded: its own topic by its key, `profileDetail`, its members a page at a time: the first,
+  // and each after it as 更多 is pressed; absent where the workspace has it no more)
+  let topic = fn() { settings::profile_detail_by_key_read(core, here(), key) }
+  let pages_wanted = signals::signal(1)
   let entry_now = signals::computed(fn(_) {
-    match topic().value {
-      x if (match x { Some(codec::Json::Object(_)) => true, _ => false }) => x
-      _ => None
+    let d = topic().value
+    let state = settings::text(d, "state")
+    if !(d is Some(codec::Json::Object(_))) || state == "notReady" || state == "absent" {
+      return Option::None
     }
+    let a = settings::field(d, "account")
+    let members = settings::items(a, "items").copy()
+    let mut after = settings::text(a, "cursor")
+    let mut pages = 1
+    while after != "" && pages < pages_wanted.get() {
+      let more = settings::profile_detail_by_key_read(core, here(), key, after=after).value
+      let ma = settings::field(more, "account")
+      for m in settings::items(ma, "items") {
+        members.push(m)
+      }
+      after = settings::text(ma, "cursor")
+      pages += 1
+    }
+    Some(settings::obj([
+      ("station", settings::str(settings::text(settings::field(d, "station"), "station"))),
+      ("profile", collections::opt_unwrap(settings::field(d, "profile"))),
+      ("members", codec::Json::Array(members)),
+      ("more", if after != "" { codec::Json::True } else { codec::Json::False }),
+    ]))
   }, same=json_opt_same, loc="src/sfpages/profiles_list.pion@stillfail")
   let ev = fn() { entry_now.get() }
-  let p = fn() { settings::field(ev(), "profile") }
+  // (pressed from a row: what it drew of the account, its name and words, said at once while its page comes)
+  let carried = fn() { sfbase::profile_carried_of("", key) }
+
+  let p = fn() { if ev() is Some(_) { settings::field(ev(), "profile") } else { carried() } }
   let members_now = signals::computed(fn(_) { collections::arr_filter(settings::items(ev(), "members"), fn(m) { settings::text(Some(m), "role") != "user" }) }, same=jsons_same, loc="src/sfpages/profiles_list.pion@stillfail")
   sf::page_node(v, fn() {
     match settings::text(p(), "name") {
@@ -1375,10 +1404,23 @@ pub fn profile_account_node(v : view::View, core : settings::Core, here : () -> 
     }
   }, fn() {
     match ev() {
-      Option::None => if topic().value is Some(_) { ["none"] } else { ["waiting"] }
+      Option::None =>
+      if settings::text(topic().value, "state") == "absent" {
+        ["none"]
+      } else if carried() is Some(_) {
+        []
+      } else {
+        ["waiting"]
+      }
       // (each station it is on a block of its own, a piece of their card: only those that show made)
       // (each station it is on a block of its own, a piece of their card: only those that show made)
-      Option::Some(_) => collections::arr_concat(["check", "quota", "each"], collections::arr_map(members_now.get(), fn(m) { "m/" + pa_member_key(m) }))
+      Option::Some(_) => {
+        let keys = collections::arr_concat(["check", "quota", "each"], collections::arr_map(members_now.get(), fn(m) { "m/" + pa_member_key(m) }))
+        if settings::flag(ev(), "more") {
+          keys.push("more")
+        }
+        keys
+      }
     }
   }, fn(b, k) {
     match k {
@@ -1414,6 +1456,11 @@ pub fn profile_account_node(v : view::View, core : settings::Core, here : () -> 
         profile_quota_node(q, core, at.0, at.1, fn() { Option::None }, p, Some(tips), read_under=true)
       }, loc="src/sfpages/profiles_list.pion@stillfail")
       "each" => sf::section_heading_node(b, fn() { sf::t("web-pages.profiles.account.each") }, loc="src/sfpages/profiles_list.pion@stillfail")
+      // (its members past the pages read: the next page asked as it is pressed, never all of them at once)
+      "more" =>
+      sf::group_node(b, fn(g) {
+        sf::link_row_node(g, fn() { sf::t("common.more") }, fn() { pages_wanted.set(signals::untracked(fn() { pages_wanted.get() }) + 1) }, goes=false, loc="src/sfpages/profiles_list.pion@stillfail")
+      }, loc="src/sfpages/profiles_list.pion@stillfail")
       k if k.starts_with("m/") => {
         let key = utf16::exact_view(k, start=2)
         // (as it is now, as it was last while it goes; its piece of the card by where it is among them)

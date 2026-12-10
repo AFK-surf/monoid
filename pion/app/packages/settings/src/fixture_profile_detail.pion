@@ -1,0 +1,143 @@
+import "codec"
+import "collections"
+
+// An account's bounded page (`profileDetail`) and where it may be used (`profilePlaces`), of the account whole and its
+// station's page, for the made-up cores and the real size's values (sffixture, sfrealsize), as `client/core-ts`'s
+// `views.ts` `#profileDetailOf` and `#profilePlacesOf` make them.
+
+///|
+/// A field of `v`, an object's.
+fn rs_field(v : Option[codec::Json], k : String) -> Option[codec::Json] {
+  match v {
+    Some(codec::Json::Object(m)) => m.get(k)
+    _ => Option::None
+  }
+}
+
+///|
+fn rs_text(v : Option[codec::Json], k : String) -> String {
+  match rs_field(v, k) {
+    Some(codec::Json::String(s)) => s
+    _ => ""
+  }
+}
+
+///|
+fn rs_items(v : Option[codec::Json], k : String) -> Array[codec::Json] {
+  match rs_field(v, k) {
+    Some(codec::Json::Array(a)) => a
+    _ => []
+  }
+}
+
+///|
+/// An account's bounded page (`profileDetail`) as the core makes it of the account whole (`profile`, `whole`) and its
+/// station's page (`station`, `page_of` its address): as `client/core-ts`'s `views.ts` `#profileDetailOf` makes it.
+pub fn profile_detail_said(whole : Option[codec::Json], page_of : (String) -> Option[codec::Json], params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
+  let by_key = params.get("key") is Some(codec::Json::String(_))
+  let has_account = whole is Some(codec::Json::Object(_))
+  // An account none keeps whole (a profile only its station's page says): its station and itself, no account.
+  if !has_account && (by_key || whole is Option::None) {
+    return fixture_absent(whole)
+  }
+  let address = if by_key { rs_text(whole, "station") } else { rs_text(Some(codec::Json::Object(params)), "station") }
+  let pid = if by_key { rs_text(rs_field(whole, "profile"), "id") } else { rs_text(Some(codec::Json::Object(params)), "id") }
+  let page = page_of(address)
+  let ov = rs_field(page, "overview")
+  let mut profile = rs_field(whole, "profile")
+  for p in rs_items(ov, "profiles") {
+    if rs_text(Some(p), "id") == pid {
+      profile = Some(p)
+    }
+  }
+  if !has_account && (profile is Option::None) {
+    return fixture_absent(whole)
+  }
+  let used = rs_items(profile, "usedBy")
+  let connects : Array[codec::Json] = []
+  for c in rs_items(ov, "connects") {
+    for u in used {
+      if connects.length() < 8 && u == codec::Json::String(rs_text(Some(c), "id")) {
+        connects.push(c)
+      }
+    }
+  }
+  let head : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for k in ["sharing", "shareAllowAuto", "claudeTokenSignIn", "profileDisabledModels", "profileWithheld"] {
+    match rs_field(ov, k) {
+      Some(v) => head.set(k, v)
+      Option::None => ()
+    }
+  }
+  head.set("connects", codec::Json::Array(connects))
+  let station : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  station.set("station", codec::Json::String(address))
+  station.set("id", codec::Json::String(rs_text(page, "id")))
+  station.set("name", codec::Json::String(rs_text(page, "name")))
+  station.set("online", rs_field(page, "online").unwrap_or(codec::Json::False))
+  if rs_field(page, "unprotected") is Some(codec::Json::True) {
+    station.set("unprotected", codec::Json::True)
+  }
+  match rs_field(page, "safeModeBlock") {
+    Some(codec::Json::Object(b)) => station.set("safeModeBlock", codec::Json::Object(b))
+    _ => ()
+  }
+  station.set("overview", codec::Json::Object(head))
+  let members = rs_items(whole, "members")
+  let mut owners = 0
+  for m in members {
+    if rs_text(Some(m), "role") != "user" {
+      owners += 1
+    }
+  }
+  let items : Array[codec::Json] = []
+  for i in 0..<members.length() {
+    if i < 8 {
+      items.push(members[i])
+    }
+  }
+  let account : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  account.set("key", codec::Json::String(rs_text(whole, "key")))
+  account.set("group", codec::Json::String(rs_text(whole, "group")))
+  account.set("title", codec::Json::String(rs_text(whole, "title")))
+  account.set("members", codec::Json::Number(members.length().to_double(), Option::None))
+  account.set("owners", codec::Json::Number(owners.to_double(), Option::None))
+  account.set("several", if owners > 1 { codec::Json::True } else { codec::Json::False })
+  account.set("items", codec::Json::Array(items))
+  for m in members {
+    if rs_text(Some(m), "role") == "host" && !account.contains("lender") {
+      account.set("lender", m)
+    }
+  }
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  out.set("v", codec::Json::Number(1.0, Option::None))
+  out.set("state", codec::Json::String("fresh"))
+  out.set("key", if has_account { codec::Json::String(rs_text(whole, "key")) } else { codec::Json::Null })
+  out.set("station", codec::Json::Object(station))
+  out.set("profile", profile.unwrap_or(codec::Json::Null))
+  out.set("account", if has_account { codec::Json::Object(account) } else { codec::Json::Null })
+  Some(codec::Json::Object(out))
+}
+
+///|
+/// A page of where the account may be used (`profilePlaces`), of the account whole: its stations.
+pub fn profile_places_said(whole : Option[codec::Json], params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
+  let _ = params
+  guard whole is Some(codec::Json::Object(_)) else { return fixture_absent(whole) }
+  let all = rs_items(whole, "stations")
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  out.set("v", codec::Json::Number(1.0, Option::None))
+  out.set("state", codec::Json::String("fresh"))
+  out.set("items", codec::Json::Array(all))
+  out.set("total", codec::Json::Number(all.length().to_double(), Option::None))
+  Some(codec::Json::Object(out))
+}
+
+///|
+/// What an account's page says where its account is not (`absent`), none while not known.
+fn fixture_absent(whole : Option[codec::Json]) -> Option[codec::Json] {
+  match whole {
+    Some(_) => Some(codec::Json::Object(collections::ordered_map_from_array([("v", codec::Json::Number(1.0, Option::None)), ("state", codec::Json::String("absent"))])))
+    Option::None => Option::None
+  }
+}

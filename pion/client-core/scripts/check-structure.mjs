@@ -28,6 +28,11 @@
 //    it), read of the text: it reads no full semantics (a `match` arm's or a `for`'s bindings among what it leaves
 //    out), which a `pionc lint` rule on the compiler's tree is to take over.
 //
+// 5. A bounded view's source (`packages/sync/src/cc_topics_profile_detail.pion`, `cc_topics_profiles_window.pion`, and
+//    every `cc_topics_pc_*.pion`) reads what the core keeps of the workspace apart (`pc_*`) alone: it names none of the
+//    ways to every station's overview, the workspace's accounts whole or one account's members whole
+//    (`BOUNDED_VIEW_REFUSED`), so a read that grows with the workspace cannot be written there.
+//
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
 import fs from "node:fs";
@@ -42,6 +47,16 @@ const OVER = {};
 
 const ACCOUNT_DOC_CALL = /\b(get|put)_account_doc\s*\(/g;
 const DEBUG_ASSERT_CALL = /(?<![A-Za-z0-9_])debug_assert\s*\(/g;
+/// The bounded views' sources (rule 5), by their path under `packages/`.
+const BOUNDED_VIEW = /^packages\/sync\/src\/(cc_topics_profile_detail|cc_topics_profiles_window|cc_topics_pc_[a-z0-9_]+)\.pion$/;
+/// What a bounded view may not name (rule 5): every station's overview, a station's whole, the workspace's accounts whole.
+const BOUNDED_VIEW_REFUSED = [
+  "profile_rows_cached", "profile_rows_listed", "profiles_stations", "profiles_overview_of", "profile_items", "workspace_profile_items",
+  "workspace_profiles", "choose_overview", "overview_raw_cached", "overview_held", "station_overview_read", "get_station_doc",
+  "station_view_part", "overview_part", "station_infos", "page_stations", "profile_station_parts",
+  // (an account's members whole, a share's whole list, a station's or a share's profiles whole)
+  "pc_all_members", "pc_allowed_of", "pc_profiles_of_station", "pc_profiles_of_share", "pc_profiles_hosted_by",
+];
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // `pion/rules`, whose tests CI runs with `--release` alone (`pion-ui.yml`), so held to the same `debug_assert` rule.
@@ -452,6 +467,24 @@ function checkAsserts(files, read) {
   return errors;
 }
 
+/// Rule 5: what a bounded view's source names that it may not.
+function checkBoundedViews(files, read) {
+  const errors = [];
+  for (const rel of files) {
+    if (!BOUNDED_VIEW.test(rel)) continue;
+    const lines = read(rel).split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const code = lines[i].replace(/\/\/.*$/, "");
+      for (const name of BOUNDED_VIEW_REFUSED) {
+        if (new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`).test(code)) {
+          errors.push(`${rel}:${i + 1}: a bounded view names \`${name}\`, a read that grows with the workspace; read what is kept apart (pc_*)`);
+        }
+      }
+    }
+  }
+  return errors;
+}
+
 function selfTest() {
   const assert = (cond, what) => {
     if (!cond) {
@@ -597,6 +630,13 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(cells("let step : Array[() -> Unit] = [fn() -> Unit { () }]\nstep[0] = // again\n  fn() -> Unit { (step[0])() }") === "2", "a value on the line after an `=` and a comment found");
   assert(cells("let cell : Array[() -> Unit] = []\nlet go =\n  fn() -> Unit { (cell[0])() }\ncell.push(go)") === "4", "a local function given on the line after its `=` found");
   assert(checkSelfCells(["packages/a/src/a.pion"], () => "let mut f = fn() -> Unit { f() }").join() === "packages/a/src/a.pion:1: `let mut f` holds a local function; a closure kept in a cell it reads itself back from is never let go of (no cycle collector): make each step a call of its own", "rule 4's message");
+  const view = "packages/sync/src/cc_topics_profile_detail.pion";
+  assert(checkBoundedViews([view], () => "let x = self.profile_rows_cached(memo, ws, infos, false)").length === 1, "a bounded view reading the accounts whole fails");
+  assert(checkBoundedViews(["packages/sync/src/cc_topics_pc_usage.pion"], () => "match store::get_station_doc(self.db, a) {").length === 1, "a later bounded view reading an overview fails");
+  assert(checkBoundedViews([view], () => "// (never profile_rows_cached: the accounts whole)\nlet a = store::pc_account_of(self.db, ws, k)").length === 0, "a comment naming it, a kept read: passes");
+  assert(checkBoundedViews(["packages/sync/src/cc_topics_profiles_window.pion"], () => "let members = match self.pc_all_members(ws, key) {").length === 1, "a window row reading its account's members whole fails");
+  assert(checkBoundedViews(["packages/sync/src/cc_topics_profiles_window.pion"], () => "let names = store::pc_allowed_of(self.db, a, p)").length === 1, "a window row reading a share's whole list fails");
+  assert(checkBoundedViews(["packages/sync/src/cc_topics_workspace.pion"], () => "self.profile_rows_cached(m, ws, i, false)").length === 0, "another source is not a bounded view");
   console.log("check-structure self-test: ok");
 }
 
@@ -607,11 +647,11 @@ if (process.argv.includes("--self-test")) {
   const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
   const every = assertSources();
   const cells = allSources();
-  const errors = [...check(files, read), ...checkAsserts(every, read), ...checkSelfCells(cells, read)];
+  const errors = [...check(files, read), ...checkAsserts(every, read), ...checkSelfCells(cells, read), ...checkBoundedViews(files, read)];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone`);
 }

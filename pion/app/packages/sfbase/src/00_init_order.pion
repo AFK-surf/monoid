@@ -17,6 +17,7 @@ import "view"
 
 // origin: account_open.mbt:23:5:42:61
 pub let open_timing : signals::Ref[Option[OpenTiming]] = signals::ref_new(Option::None)
+pub let profile_carried : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
 
 // origin: account_open.mbt:100:5:108:169
 pub let station_open_more : signals::Ref[(Source, Workspace, String, codec::Json) -> Array[(String, collections::OrderedMap[String, codec::Json])]] = signals::ref_new(fn(_, _, _, _) {

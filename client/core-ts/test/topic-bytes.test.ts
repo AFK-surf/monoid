@@ -127,6 +127,8 @@ const NOT_MEASURED: Record<string, string> = {
   hubNet: "the core's own sampling of the Hub link the `hub` view is made of (station/hub-shown.ts), 30 samples at most",
   plugins: "a page of a station's plugins, 64 rows of fixed fields at most, each word held to its bytes (plugins-view.ts PAGE_SIZE), measured below",
   plugin: "one plugin's fixed fields, 32 grants at most within an 8 KB budget of their parameters (plugins-view.ts), measured below",
+  profileDetail: "one account's page bounded at 8 KB by the Pion core that keeps it (cc_topics_profile_detail.pion PD_BYTES_MOST, held at ten times the workspace along four ways by pion/client-core/test/pc-scale-gate.test.mjs); this core makes it of `profile` and `station`, each weighed here",
+  profilePlaces: "a page of the workspace's stations, 200 at most (cc_topics_profile_detail.pion, store PC_PAGE_MOST), each the fixed fields of a `profile` page's station rows, weighed here with it",
   passwords: "third-party password manager state and pending requests for one workspace (betaOnly experimental; views/passwords.ts)",
 };
 

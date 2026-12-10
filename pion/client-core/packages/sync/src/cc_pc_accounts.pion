@@ -1,0 +1,951 @@
+// The workspace's accounts kept apart by this core (`store`'s `pc_accounts.pion`), made as its stations' overviews are
+// written: each station marked (`pc_dirty`, by the triggers whichever core wrote it, or here as its link comes or goes)
+// read again by itself, and of the accounts only those whose members that station's profiles, their shares, or the
+// shares it hosts touch made again (`pc_settle`). An account's page then reads its own rows alone
+// (`cc_topics_profile_detail.pion`), never every station's overview.
+//
+// The workspace's stations as this core may read them (its roster: their order, ids and whether each is joined) are
+// what every account is made of; where they change, all is made again. Until every station of a workspace marked is
+// read again and its view written whole (`pc_view_gen`, of the roster it was made of), what is kept is said `stale`
+// (or `notReady` where it was never whole) beside what is read of it, and made whole in the turns after, never while a
+// page is read. What is made is written in one transaction a turn, at most `PC_SETTLE_STATIONS` stations of it, and the
+// pages that read it are told only once that is committed.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+
+/// Most stations read again in one turn's transaction.
+let PC_SETTLE_STATIONS : Int = 32
+
+/// The fields a profile's shapes say (`Profile`, `StationProfile`): what is kept of a profile, whatever else its station
+/// writes of it (a field no page reads kept wide never makes each read of it wider).
+let PC_PROFILE_FIELDS : Map[String, Bool] = {
+  let m : Map[String, Bool] = Map::new()
+  for k in present::shape_field_names("Profile") {
+    m.set(k, true)
+  }
+  for k in present::shape_field_names("StationProfile") {
+    m.set(k, true)
+  }
+  m
+}
+
+/// Profile `p` of the fields its shapes say alone.
+fn pc_profile_fields(p : base_codec::Json) -> base_codec::Json {
+  match p {
+    base_codec::Json::Obj(kvs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for kv in kvs {
+        if PC_PROFILE_FIELDS.get(kv.0).is_some() {
+          out.push(kv)
+        }
+      }
+      base_codec::json_obj(out)
+    }
+    _ => p
+  }
+}
+
+/// A station of a workspace's roster: its address, id, name, whether it is joined, its mode and its place.
+struct PcRosterStation {
+  address : String
+  id : String
+  name : String
+  joined : Bool
+  mode : String
+  ord : Int
+  /// The workspace's own row of it (for its safe mode's block).
+  row : base_codec::Json
+}
+
+/// A workspace's roster as made last, and what it was made under (`stamp`) and of (`sig`).
+struct PcRoster {
+  stamp : String
+  sig : String
+  list : Array[PcRosterStation]
+  by_address : Map[String, Int]
+  by_id : Map[String, Int]
+}
+
+/// What this core holds in memory of the kept accounts: each workspace's roster, the settling asked, the roster a
+/// whole making is under way for, and the stations whose links moved before anything of the workspace's kept accounts
+/// was read in this run (marked as it first is). The account's, let go of with it.
+pub struct PcState {
+  rosters : Map[String, PcRoster]
+  scheduled : Map[String, Bool]
+  building : Map[String, String]
+  built : Map[String, Bool]
+  moved : Map[String, Array[String]]
+  mut gen : Int64
+}
+
+pub fn PcState::new() -> PcState {
+  PcState::{ rosters: Map::new(), scheduled: Map::new(), building: Map::new(), built: Map::new(), moved: Map::new(), gen: 0L }
+}
+
+fn PcState::clear(self : PcState) -> Unit {
+  self.rosters.clear()
+  self.scheduled.clear()
+  self.building.clear()
+  self.built.clear()
+  self.moved.clear()
+}
+
+fn ClientCore::pc_stamp(self : ClientCore, ws : String) -> String {
+  self.db.table_generation("workspace").to_string() + "/" + self.auth.workspace_auth_gen(ws).to_string() + "/" + (if self.can_read_workspace(ws) { "1" } else { "0" })
+}
+
+/// The workspace's roster as this core may read it now, made again only as the workspace's record or its
+/// authorization moves; none while its view is not here.
+fn ClientCore::pc_roster(self : ClientCore, ws : String) -> Option[PcRoster] {
+  let stamp = self.pc_stamp(ws)
+  match self.pc.rosters.get(ws) {
+    Some(r) => if r.stamp == stamp { return Some(r) }
+    None => ()
+  }
+  let infos = match self.station_infos(ws) {
+    Some(s) => s
+    None => return None
+  }
+  let listed = self.choose_ws_stations(ws)
+  let rows : Map[String, base_codec::Json] = Map::new()
+  for l in listed {
+    match present::cj_string(l, "id") {
+      Some(id) => rows.set(id, l)
+      None => ()
+    }
+  }
+  let list : Array[PcRosterStation] = []
+  let by_address : Map[String, Int] = Map::new()
+  let by_id : Map[String, Int] = Map::new()
+  let sig = StringBuilder::new()
+  for s in infos {
+    if !self.can_read_station(s.address) {
+      continue
+    }
+    let row = rows.get(s.id).unwrap_or(base_codec::Json::Null)
+    let at = list.length()
+    list.push(PcRosterStation::{ address: s.address, id: s.id, name: s.name, joined: s.joined, mode: present::cj_string(row, "mode").unwrap_or(""), ord: at, row })
+    by_address.set(s.address, at)
+    if by_id.get(s.id).is_none() {
+      by_id.set(s.id, at)
+    }
+    sig.write_string(s.address)
+    sig.write_char('\u{0}')
+    sig.write_string(s.id)
+    sig.write_string(if s.joined { "\u{0}1\u{1}" } else { "\u{0}0\u{1}" })
+  }
+  let r = PcRoster::{ stamp, sig: crypto::sha256_hex(sig.to_string().to_bytes()), list, by_address, by_id }
+  if self.pc.rosters.length() >= 8 && self.pc.rosters.get(ws).is_none() {
+    self.pc.rosters.clear()
+  }
+  self.pc.rosters.set(ws, r)
+  Some(r)
+}
+
+/// Whether station `address` is up now, as the workspace's stations say it (`StationInfo.online`).
+fn ClientCore::pc_online(self : ClientCore, address : String) -> Bool {
+  let (state, last, cause) = self.station_link_of(address)
+  !present::link_down(state, last, cause)
+}
+
+/// A roster's station as `present`'s accounts read it, its head (as kept) for its overview.
+fn ClientCore::pc_profiles_station(self : ClientCore, rs : PcRosterStation, head : base_codec::Json) -> present::ProfilesStation {
+  present::ProfilesStation::{
+    station: rs.address,
+    id: rs.id,
+    name: rs.name,
+    online: self.pc_online(rs.address),
+    joined: rs.joined,
+    mode: rs.mode,
+    unprotected: false,
+    too_old: false,
+    can_protect: false,
+    overview: head,
+  }
+}
+
+fn pc_parse(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
+  }
+}
+
+/// What an account's page reads of a station's overview but its profiles and connects (`StationView.overview`'s
+/// flags), and whether it was up as it was read; of no language or clock.
+fn pc_head_of_overview(ov : base_codec::Json, online : Bool) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [("online", base_codec::json_bool(online))]
+  for k in ["sharing", "shareAllowAuto", "profileWithheld", "claudeTokenSignIn", "profileDisabledModels"] {
+    match present::cj_get(ov, k) {
+      Some(v) => fs.push((k, v))
+      None => ()
+    }
+  }
+  match present::cj_get(present::cj_at(ov, "autoChats"), "enabled") {
+    Some(v) => fs.push(("autoChats", base_codec::json_obj([("enabled", v)])))
+    None => ()
+  }
+  match present::cj_get(present::cj_at(ov, "mesh"), "reached") {
+    Some(v) => fs.push(("mesh", base_codec::json_obj([("reached", v)])))
+    None => ()
+  }
+  base_codec::json_obj(fs)
+}
+
+/// A share's lists a profile keeps (`users`, `allow`) at most.
+let PC_SHARE_LIST_MOST : Int = 8
+
+/// Profile `p` as kept: its share's lists cut to `PC_SHARE_LIST_MOST`, each saying how many more it had
+/// (`usersMore`, `allowMore`); whom it allows whole is kept apart (`pc_share_allow`).
+fn pc_share_cut(p : base_codec::Json) -> base_codec::Json {
+  let share = present::cj_at(p, "share")
+  if !present::cj_is_obj(share) {
+    return p
+  }
+  let mut out = share
+  for k in ["users", "allow"] {
+    match present::cj_get(share, k) {
+      Some(base_codec::Json::Arr(xs)) => if xs.length() > PC_SHARE_LIST_MOST {
+        let kept : Array[base_codec::Json] = []
+        for i in 0..<PC_SHARE_LIST_MOST {
+          kept.push(xs[i])
+        }
+        out = present::cj_with(present::cj_with(out, k, base_codec::json_arr(kept)), k + "More", base_codec::json_int(xs.length() - PC_SHARE_LIST_MOST))
+      }
+      _ => ()
+    }
+  }
+  present::cj_with(p, "share", out)
+}
+
+/// What a station's reading again touched: the shares its profiles named, before and now; and what was let go of.
+struct PcTouched {
+  addresses : Array[String]
+  shares : Array[String]
+  hosts : Array[String]
+  gone : Array[(String, String)]
+}
+
+fn pc_push_new(xs : Array[String], x : String) -> Unit {
+  if !xs.contains(x) {
+    xs.push(x)
+  }
+}
+
+/// Station `address` read again into what is kept, in `b`: its profiles, head and connects as its overview has them now
+/// (none where it is not read, or not this device's to read, or not of the roster), what changed alone written.
+fn ClientCore::pc_materialize(self : ClientCore, b : sql::Burst, ws : String, roster : PcRoster, address : String, t : PcTouched) -> sql::SqlResult[Unit] {
+  let before = match store::pc_profiles_of_station(self.db, address) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  pc_push_new(t.addresses, address)
+  for r in before {
+    match r.share_id {
+      Some(s) => pc_push_new(t.shares, s)
+      None => ()
+    }
+  }
+  let rs = match roster.by_address.get(address) {
+    Some(i) => Some(roster.list[i])
+    None => None
+  }
+  let ov = match rs {
+    Some(_) =>
+    if self.can_read_station_key(address, "chats:" + address) {
+      match store::get_station_doc(self.db, address) {
+        sql::SqlResult::Ok(Some(row)) => pc_parse(row.json)
+        sql::SqlResult::Ok(None) => base_codec::Json::Null
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    } else {
+      base_codec::Json::Null
+    }
+    None => base_codec::Json::Null
+  }
+  match rs {
+    Some(x) => pc_push_new(t.hosts, x.id)
+    None => ()
+  }
+  if !present::cj_is_obj(ov) {
+    for r in before {
+      t.gone.push((r.address, r.pid))
+      match store::pc_drop_profile(b, r.address, r.pid) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    match store::pc_drop_head(b, address) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    return self.pc_put_connects(b, address, [])
+  }
+  let was : Map[String, store::PcProfileRow] = Map::new()
+  for r in before {
+    was.set(r.pid, r)
+  }
+  let now : Map[String, Bool] = Map::new()
+  let ps = present::cj_arr(ov, "profiles")
+  for i in 0..<ps.length() {
+    let p = ps[i]
+    let pid = present::account_pid(p)
+    if now.get(pid).is_some() {
+      continue
+    }
+    now.set(pid, true)
+    let share = present::cj_at(p, "share")
+    let whole = base_codec::json_stringify(p)
+    let row = store::PcProfileRow::{
+      address,
+      pid,
+      at: i,
+      raw: base_codec::json_stringify(pc_share_cut(pc_profile_fields(p))),
+      sum: crypto::sha256_hex(whole.to_bytes()),
+      share_id: if present::cj_is_obj(share) { present::cj_string(share, "id") } else { None },
+      share_host: if present::cj_is_obj(share) { present::cj_text(share, "host") } else { None },
+    }
+    match row.share_id {
+      Some(s) => pc_push_new(t.shares, s)
+      None => ()
+    }
+    let same = match was.get(pid) {
+      Some(w) => w.sum == row.sum && w.at == row.at
+      None => false
+    }
+    if !same {
+      match store::pc_put_profile(b, ws, row) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      let allow : Array[String] = []
+      for x in present::cj_arr(share, "allow") {
+        match x {
+          base_codec::Json::Str(id) => allow.push(id)
+          _ => ()
+        }
+      }
+      match store::pc_put_allow(b, address, pid, allow) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+  }
+  for r in before {
+    if now.get(r.pid).is_none() {
+      t.gone.push((r.address, r.pid))
+      match store::pc_drop_profile(b, r.address, r.pid) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+  }
+  let head = base_codec::json_stringify(pc_head_of_overview(ov, self.pc_online(address)))
+  match store::pc_head_of(self.db, address) {
+    sql::SqlResult::Ok(Some(h)) if h == head => ()
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ =>
+    match store::pc_put_head(b, ws, address, head) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  self.pc_put_connects(b, address, present::cj_arr(ov, "connects"))
+}
+
+/// A station's connects kept as its overview has them now.
+fn ClientCore::pc_put_connects(self : ClientCore, b : sql::Burst, address : String, cs : Array[base_codec::Json]) -> sql::SqlResult[Unit] {
+  let had = match store::pc_connect_ids(self.db, address) {
+    sql::SqlResult::Ok(x) => x
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let now : Map[String, Bool] = Map::new()
+  for c in cs {
+    let cid = match present::cj_text(c, "id") {
+      Some(x) => x
+      None => continue
+    }
+    now.set(cid, true)
+    let row = base_codec::json_stringify(c)
+    let same = match store::pc_connect_of(self.db, address, cid) {
+      sql::SqlResult::Ok(Some(r)) => r == row
+      _ => false
+    }
+    if !same {
+      match store::pc_put_connect(b, address, cid, row) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+  }
+  for cid in had {
+    if now.get(cid).is_none() {
+      match store::pc_drop_connect(b, address, cid) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+fn pc_row_key(address : String, pid : String) -> String {
+  address + "\n" + pid
+}
+
+/// Whether station `id` (of the roster) is up and its overview read: a copy of a share it hosts but whose host it no
+/// more is left out.
+fn ClientCore::pc_up_read(self : ClientCore, roster : PcRoster, id : String, seen : Map[String, Bool]) -> Bool {
+  match seen.get(id) {
+    Some(v) => return v
+    None => ()
+  }
+  let v = match roster.by_id.get(id) {
+    Some(i) => {
+      let a = roster.list[i].address
+      self.pc_online(a) && (match store::pc_head_of(self.db, a) { sql::SqlResult::Ok(Some(_)) => true; _ => false })
+    }
+    None => false
+  }
+  seen.set(id, v)
+  v
+}
+
+/// The accounts the stations read again touch made again, in `b`: each touched profile's account worked out of its
+/// share's listed profiles, and every account it was or is of counted, its representative and host named again.
+fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster : PcRoster, t : PcTouched) -> sql::SqlResult[Unit] {
+  let rows : Map[String, store::PcProfileRow] = Map::new()
+  let order : Array[String] = []
+  let take = fn(rs : Array[store::PcProfileRow]) -> Unit {
+    for r in rs {
+      let k = pc_row_key(r.address, r.pid)
+      if rows.get(k).is_none() {
+        rows.set(k, r)
+        order.push(k)
+      }
+    }
+  }
+  for a in t.addresses {
+    match store::pc_profiles_of_station(self.db, a) {
+      sql::SqlResult::Ok(rs) => take(rs)
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  for h in t.hosts {
+    match store::pc_profiles_hosted_by(self.db, ws, h) {
+      sql::SqlResult::Ok(rs) => take(rs)
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  let shares = t.shares.copy()
+  for k in order {
+    match rows.get(k) {
+      Some(r) => match r.share_id { Some(s) => pc_push_new(shares, s); None => () }
+      None => ()
+    }
+  }
+  let parsed : Map[String, base_codec::Json] = Map::new()
+  let parse_of = fn(r : store::PcProfileRow) -> base_codec::Json {
+    let k = pc_row_key(r.address, r.pid)
+    match parsed.get(k) {
+      Some(j) => j
+      None => {
+        let j = pc_parse(r.raw)
+        parsed.set(k, j)
+        j
+      }
+    }
+  }
+  let station_of = fn(address : String) -> Option[PcRosterStation] {
+    match roster.by_address.get(address) {
+      Some(i) => Some(roster.list[i])
+      None => None
+    }
+  }
+  let listed = fn(r : store::PcProfileRow) -> Bool {
+    match station_of(r.address) {
+      Some(rs) => present::account_listed(parse_of(r), r.address, rs.joined)
+      None => false
+    }
+  }
+  let identities : Map[String, present::AccountShare] = Map::new()
+  for sh in shares {
+    let of_share = match store::pc_profiles_of_share(self.db, ws, sh) {
+      sql::SqlResult::Ok(rs) => rs
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    take(of_share)
+    // (in the workspace's order: its stations', then each's overview's)
+    let ins : Array[(Int, Int, base_codec::Json)] = []
+    for r in of_share {
+      if listed(r) {
+        match station_of(r.address) {
+          Some(rs) => ins.push((rs.ord, r.at, parse_of(r)))
+          None => ()
+        }
+      }
+    }
+    let sorted = pc_sort_placed(ins)
+    identities.set(sh, present::account_share_of(sorted))
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let keys : Array[String] = []
+  for g in t.gone {
+    let (address, pid) = g
+    match store::pc_key_of(self.db, address, pid) {
+      sql::SqlResult::Ok(Some(k)) => {
+        pc_push_new(keys, k)
+        match store::pc_drop_member(b, address, pid) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  for k in order {
+    let r = match rows.get(k) {
+      Some(x) => x
+      None => continue
+    }
+    let was = match store::pc_key_of(self.db, r.address, r.pid) {
+      sql::SqlResult::Ok(x) => x
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    match was {
+      Some(w) => pc_push_new(keys, w)
+      None => ()
+    }
+    let p = parse_of(r)
+    let rs = station_of(r.address)
+    let identity = match r.share_id {
+      Some(s) => identities.get(s)
+      None => None
+    }
+    let host_up = match present::cj_text(present::cj_at(p, "share"), "host") {
+      Some(h) => self.pc_up_read(roster, h, seen)
+      None => false
+    }
+    let key = match rs {
+      Some(x) => if listed(r) && !present::account_dropped(p, identity, host_up) { Some((x, present::account_key(p, r.address, identity))) } else { None }
+      None => None
+    }
+    match key {
+      Some((x, k)) => {
+        pc_push_new(keys, k)
+        let m = store::PcMember::{ address: r.address, pid: r.pid, ord: x.ord * 65536 + r.at, owns: present::account_owns(p), twin: 1 }
+        match store::pc_put_member(b, ws, k, m) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+      None => if was.is_some() {
+        match store::pc_drop_member(b, r.address, r.pid) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+    }
+  }
+  for k in keys {
+    match self.pc_account_again(b, ws, roster, k) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+/// Profiles by their place (a stable insertion sort: few of them, already near their order).
+fn pc_sort_placed(xs : Array[(Int, Int, base_codec::Json)]) -> Array[base_codec::Json] {
+  let a = xs.copy()
+  for i in 1..<a.length() {
+    let x = a[i]
+    let mut j = i
+    while j > 0 && (a[j - 1].0 > x.0 || (a[j - 1].0 == x.0 && a[j - 1].1 > x.1)) {
+      a[j] = a[j - 1]
+      j -= 1
+    }
+    a[j] = x
+  }
+  let out : Array[base_codec::Json] = []
+  for x in a {
+    out.push(x.2)
+  }
+  out
+}
+
+/// All of an account's members, in the workspace's order (page after page).
+fn ClientCore::pc_all_members(self : ClientCore, ws : String, key : String) -> sql::SqlResult[Array[store::PcMember]] {
+  let out : Array[store::PcMember] = []
+  let mut after : Option[(Int, String, String)] = None
+  while true {
+    let page = match store::pc_members_page(self.db, ws, key, after, store::PC_PAGE_MOST) {
+      sql::SqlResult::Ok(p) => p
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    for m in page {
+      out.push(m)
+    }
+    if page.length() < store::PC_PAGE_MOST {
+      break
+    }
+    let last = page[page.length() - 1]
+    after = Some((last.ord, last.address, last.pid))
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// The host station of a profile's share, of the roster, as `present`'s accounts read it (where it borrows).
+fn ClientCore::pc_host_station(self : ClientCore, roster : PcRoster, p : base_codec::Json) -> Option[present::ProfilesStation] {
+  let share = present::cj_at(p, "share")
+  if !present::cj_is_obj(share) {
+    return None
+  }
+  match present::cj_text(share, "host") {
+    Some(h) =>
+    match roster.by_id.get(h) {
+      Some(i) => Some(self.pc_profiles_station(roster.list[i], base_codec::Json::Null))
+      None => None
+    }
+    None => None
+  }
+}
+
+/// Account `key` counted again, in `b`: its members, those that own it, which stands for it (`rank`'s first best) and
+/// its host's member; each member told how many of the account its station has. Gone where it has no member.
+fn ClientCore::pc_account_again(self : ClientCore, b : sql::Burst, ws : String, roster : PcRoster, key : String) -> sql::SqlResult[Unit] {
+  let members = match self.pc_all_members(ws, key) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  if members.length() == 0 {
+    return match store::pc_drop_account(b, ws, key) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      _ => sql::SqlResult::Ok(())
+    }
+  }
+  let per_station : Map[String, Int] = Map::new()
+  for m in members {
+    per_station.set(m.address, per_station.get(m.address).unwrap_or(0) + 1)
+  }
+  let mut owners = 0
+  let mut host : Option[(String, String)] = None
+  for m in members {
+    if m.owns {
+      owners += 1
+    }
+    let twin = per_station.get(m.address).unwrap_or(1)
+    if twin != m.twin {
+      match store::pc_put_member(b, ws, key, store::PcMember::{ ..m, twin }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+  }
+  // (the account's item as the list makes it of its members' rows: which stands for it, its place in the list's
+  // order and whether it needs a look, of what its stations said, never of what is being put of it)
+  let (stations, list) = match self.pc_account_list(roster, members, false) {
+    Ok(x) => x
+    Err(e) => return sql::SqlResult::Err(e)
+  }
+  if list.length() == 0 {
+    return match store::pc_drop_account(b, ws, key) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      _ => sql::SqlResult::Ok(())
+    }
+  }
+  for x in list {
+    if host.is_none() && present::cj_string(present::cj_at(x.1, "share"), "role") == Some("host") {
+      host = Some((x.0.station, present::account_pid(x.1)))
+    }
+  }
+  let item = present::account_item(stations, key, list, self.lang, self.cloud_origin)
+  let (rank, mid, title16) = present::account_order(item)
+  let rep_address = present::cj_string(item, "station").unwrap_or(members[0].address)
+  let rep_pid = present::account_pid(present::cj_at(item, "profile"))
+  // (how many of the workspace's stations its hand-picked list lets use it, with its host: of the whole list kept
+  // apart and every station of the roster, never of the stations its members name alone)
+  let mut seed = present::account_row_seed(stations, list, item)
+  if present::cj_get(seed, "shareStationCount").is_some() {
+    let names = match store::pc_allowed_of(self.db, rep_address, rep_pid) {
+      sql::SqlResult::Ok(x) => x
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    let allowed : Map[String, Bool] = Map::new()
+    for n in names {
+      allowed.set(n, true)
+    }
+    let host = present::cj_string(seed, "host").unwrap_or("")
+    let mut n = 0
+    for rs in roster.list {
+      if rs.id == host || allowed.get(rs.id).is_some() {
+        n += 1
+      }
+    }
+    seed = present::cj_with(seed, "shareStationCount", base_codec::json_int(n))
+  }
+  let a = store::PcAccount::{
+    key,
+    members: members.length(),
+    owners,
+    rep_address,
+    rep_pid,
+    host,
+    order: store::PcOrder::{ rank, mid, title16, first: members[0].ord, key },
+    look: present::cj_true(item, "look"),
+    seed: base_codec::json_stringify(seed),
+  }
+  match store::pc_put_account(b, ws, a) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => sql::SqlResult::Ok(())
+  }
+}
+
+/// An account's members as the list makes its item of them (`profile_rows_part`): each its row (`profile_kept`'s
+/// `listed`) beside its station, its head its overview; and the stations they name (theirs, their shares' hosts).
+/// `shown`: what is being put of them shown over them.
+fn ClientCore::pc_account_list(self : ClientCore, roster : PcRoster, members : Array[store::PcMember], shown : Bool) -> Result[(Array[present::ProfilesStation], Array[(present::ProfilesStation, base_codec::Json)]), shell::ShellError] {
+  let by : Map[String, present::ProfilesStation] = Map::new()
+  let stations : Array[present::ProfilesStation] = []
+  let station_of = fn(rs : PcRosterStation) -> Result[present::ProfilesStation, shell::ShellError] {
+    match by.get(rs.address) {
+      Some(x) => return Ok(x)
+      None => ()
+    }
+    let head = match store::pc_head_of(self.db, rs.address) {
+      sql::SqlResult::Ok(Some(h)) => pc_parse(h)
+      sql::SqlResult::Ok(None) => base_codec::Json::Null
+      sql::SqlResult::Err(e) => return Err(e)
+    }
+    let x = self.pc_profiles_station(rs, head)
+    by.set(rs.address, x)
+    stations.push(x)
+    Ok(x)
+  }
+  let list : Array[(present::ProfilesStation, base_codec::Json)] = []
+  for m in members {
+    let rs = match pd_roster_at(roster, m.address) {
+      Some(x) => x
+      None => continue
+    }
+    let raw = match store::pc_profile_raw(self.db, m.address, m.pid) {
+      sql::SqlResult::Ok(Some(r)) => pc_parse(r)
+      sql::SqlResult::Ok(None) => continue
+      sql::SqlResult::Err(e) => return Err(e)
+    }
+    let p = if shown { self.profile_shown(m.address, raw) } else { raw }
+    let row = present::cj_at(present::profile_kept(p, self.lang), "listed")
+    let s = match station_of(rs) {
+      Ok(x) => x
+      Err(e) => return Err(e)
+    }
+    list.push((s, if present::cj_is_obj(row) { row } else { present::present_profile(p, self.lang) }))
+    match present::cj_text(present::cj_at(p, "share"), "host") {
+      Some(h) =>
+      match pd_roster_id(roster, h) {
+        Some(hs) =>
+        match station_of(hs) {
+          Err(e) => return Err(e)
+          _ => ()
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  Ok((stations, list))
+}
+
+/// How the workspace's kept accounts stand: whole (`fresh`), behind what was written (`stale`), or never made whole
+/// (`notReady`); made whole in the turns after where they are not.
+fn ClientCore::pc_standing(self : ClientCore, ws : String, roster : PcRoster) -> String {
+  // (the stations whose links moved before anything of it was read in this run: behind what is kept now)
+  match self.pc.moved.get(ws) {
+    Some(xs) => {
+      self.pc.moved.remove(ws)
+      for st in xs {
+        match self.db.run("INSERT OR IGNORE INTO pc_dirty (address) VALUES (?)", params=[base_codec::json_str(st)]) {
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  let view = match store::pc_view_of(self.db, ws) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => return "notReady"
+  }
+  let state = match view {
+    None => "notReady"
+    Some((_, sig)) =>
+    if sig != roster.sig {
+      "stale"
+    } else {
+      match store::pc_dirty_any(self.db, ws) {
+        sql::SqlResult::Ok(false) => "fresh"
+        _ => "stale"
+      }
+    }
+  }
+  if view.is_some() {
+    self.pc.built.set(ws, true)
+  }
+  if state != "fresh" {
+    self.pc_settle_soon(ws)
+  }
+  state
+}
+
+/// The workspace's kept accounts made whole in a turn after this one, once.
+fn ClientCore::pc_settle_soon(self : ClientCore, ws : String) -> Unit {
+  if self.pc.scheduled.get(ws).is_some() {
+    return
+  }
+  self.pc.scheduled.set(ws, true)
+  let ep = self.account_epoch
+  let run_ep = self.run_epoch
+  // (a turn of its own, after the page that asked it is answered)
+  let _ = self.rt.fork_quiet_named("pc-settle:" + ws, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    effect::pause_k(fn(_ex : effect::Exit[Unit]) -> Unit {
+      if self.account_epoch == ep && self.run_epoch == run_ep {
+        self.pc.scheduled.remove(ws)
+        self.pc_settle(ws)
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+/// Station `st` written (whichever core wrote it, its trigger marked it): its workspace's accounts made again after,
+/// where they are kept or being made.
+fn ClientCore::pc_station_written(self : ClientCore, ws : String) -> Unit {
+  if self.pc.built.get(ws).is_some() || self.pc.building.get(ws).is_some() {
+    self.pc_settle_soon(ws)
+  }
+}
+
+/// Station `st` came up or went down: what its accounts' members rank by moved; it is read again after. Where nothing
+/// of the workspace's kept accounts was read yet in this run (what a run before kept), noted in memory alone and marked
+/// as it first is (`pc_standing`), so a view kept whole before never says itself fresh over it and a cold start reads
+/// and writes nothing more for it.
+fn ClientCore::pc_link_moved(self : ClientCore, st : String) -> Unit {
+  let ws = self.resolve_station_workspace(st)
+  if self.pc.built.get(ws).is_none() && self.pc.building.get(ws).is_none() {
+    match self.pc.moved.get(ws) {
+      Some(xs) => if !xs.contains(st) { xs.push(st) }
+      None => self.pc.moved.set(ws, [st])
+    }
+    return
+  }
+  match self.db.run("INSERT OR IGNORE INTO pc_dirty (address) VALUES (?)", params=[base_codec::json_str(st)]) {
+    _ => ()
+  }
+  self.pc_settle_soon(ws)
+}
+
+/// A turn's making of the workspace's kept accounts: where its roster changed (or it was never whole and no making is
+/// under way), all let go of and every station marked; then at most `PC_SETTLE_STATIONS` marked stations read again
+/// and their accounts made again, in one transaction, the view written whole once none is left marked. Only once
+/// that is committed are the pages that read it told; more left, another turn after.
+fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
+  let roster = match self.pc_roster(ws) {
+    Some(r) => r
+    None => return
+  }
+  let view = match store::pc_view_of(self.db, ws) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => return
+  }
+  let whole_again = match view {
+    Some((_, sig)) => sig != roster.sig && self.pc.building.get(ws) != Some(roster.sig)
+    None => self.pc.building.get(ws) != Some(roster.sig)
+  }
+  let b = sql::Burst::new(self.db)
+  if whole_again {
+    match store::pc_forget_ws(b, ws) {
+      sql::SqlResult::Err(_) => {
+        b.rollback()
+        return
+      }
+      _ => ()
+    }
+    for s in roster.list {
+      match store::pc_mark_dirty(b, s.address) {
+        sql::SqlResult::Err(_) => {
+          b.rollback()
+          return
+        }
+        _ => ()
+      }
+    }
+    self.pc.building.set(ws, roster.sig)
+    self.pc.built.remove(ws)
+  }
+  let dirty = match store::pc_dirty_of(self.db, ws, PC_SETTLE_STATIONS) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => {
+      b.rollback()
+      return
+    }
+  }
+  let t = PcTouched::{ addresses: [], shares: [], hosts: [], gone: [] }
+  for a in dirty {
+    let done = match self.pc_materialize(b, ws, roster, a, t) {
+      sql::SqlResult::Ok(_) => store::pc_clear_dirty(b, a)
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+    match done {
+      sql::SqlResult::Err(_) => {
+        b.rollback()
+        return
+      }
+      _ => ()
+    }
+  }
+  match self.pc_regroup(b, ws, roster, t) {
+    sql::SqlResult::Err(_) => {
+      b.rollback()
+      return
+    }
+    _ => ()
+  }
+  let more = match store::pc_dirty_any(self.db, ws) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(_) => {
+      b.rollback()
+      return
+    }
+  }
+  if !more {
+    self.pc.gen = self.pc.gen + 1L
+    match store::pc_put_view(b, ws, self.pc.gen, roster.sig) {
+      sql::SqlResult::Err(_) => {
+        b.rollback()
+        return
+      }
+      _ => ()
+    }
+  }
+  match b.commit() {
+    sql::SqlResult::Err(_) => return
+    _ => ()
+  }
+  if !more {
+    self.pc.building.remove(ws)
+    self.pc.built.set(ws, true)
+  }
+  // (told only once committed: a transaction rolled back says nothing it did not keep)
+  self.push_subs_where(fn(tp : protocol::Topic) -> Bool {
+    (tp.name == "profileDetail" || tp.name == "profilePlaces" || (tp.name == "profiles" && tp.param("rows").is_some())) && topic_scope(self, tp) == ws
+  })
+  if more {
+    self.pc_settle_soon(ws)
+  }
+}

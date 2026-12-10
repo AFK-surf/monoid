@@ -740,6 +740,11 @@ pub struct StationEvents {
   mut overview_unread : Bool
   // Changes to replay over the active GET /overview.
   mut overview_fetch : Option[OverviewRead]
+  /// Whole reads of the overview begun, and the last of them answered (each numbered as it begins): a write answered
+  /// is known to be in what is kept once a read begun after its answer is answered (`cc_profile_put.pion`).
+  mut overview_reads_begun : Int
+  mut overview_read_done : Int
+  mut on_overview_read : (String, Int) -> Unit
   /// Why its overview's read was refused (its status and what it said), while none came since: what the `connects`
   /// list says of it (`views.ts` `connectsPartOf`'s `err`).
   pub mut overview_refused : Option[(Int, Bytes)]
@@ -897,6 +902,9 @@ pub fn StationEvents::new(
     paused_for_admission: false,
     overview_unread: false,
     overview_fetch: None,
+    overview_reads_begun: 0,
+    overview_read_done: 0,
+    on_overview_read: fn(_st : String, _seq : Int) -> Unit {},
     overview_refused: None,
     stream_epoch: 1L,
     stream_fiber: None,

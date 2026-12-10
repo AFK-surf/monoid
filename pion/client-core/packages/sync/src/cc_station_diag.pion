@@ -263,7 +263,11 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
     }
   }
   let came_back = seen.state == "online" && (match was { Some(w) => w.state != "online"; None => true })
+  let was_down = match was { Some(w) => views::link_down(w.state, w.last, w.cause); None => !self.link_up(st) }
   self.station_links.set(st, seen)
+  if was_down != views::link_down(seen.state, seen.last, seen.cause) {
+    self.pc_link_moved(st)
+  }
   if seen.state != "online" {
     match self.station_contacts.get(st) {
       Some(contact) => contact.flush(self.choose_now())
@@ -321,7 +325,7 @@ pub fn ClientCore::link_surface_refresh(self : ClientCore, st : String) -> Array
     out.push((tname, fn(t : protocol::Topic) -> Bool { topic_text(t, "station") == st }))
   }
   for tname in [
-    "chats", "stations", "chatSearch", "newChat", "profiles", "profile", "profilesOverview", "modelCache", "connects", "usage",
+    "chats", "stations", "chatSearch", "newChat", "profiles", "profile", "profileDetail", "profilePlaces", "profilesOverview", "modelCache", "connects", "usage",
     "usageWorkload", "agentRates", "fleet", "stationUpdates", "longJobs", "archive", "search",
   ] {
     out.push((tname, fn(t : protocol::Topic) -> Bool {

@@ -452,6 +452,8 @@ fn sanitize_profile_array_json(arr : codec::Json) -> (Bool, codec::Json) {
 pub fn sanitize_kept_json(name : String, value : codec::Json) -> codec::Json {
   match (name, value) {
     ("stationPart", Array(_)) => sanitize_profile_array_json(value).1
+    // (an account's page: its profile's active login)
+    ("profileDetail", .Object(_)) => sanitize_profile_item_json(value)
     ("profiles", .Object(obj)) => {
       let has_top = collections::ordered_map_contains_mapkey(obj, "machineLogins") || collections::ordered_map_contains_mapkey(obj, "manages")
       let (items_changed, clean_items) = match collections::ordered_map_get_mapkey(obj, "items") {

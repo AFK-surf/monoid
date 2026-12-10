@@ -162,6 +162,8 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   },
   profiles: LASTING,
   profile: viewKept(16),
+  profileDetail: viewKept(16),
+  profilePlaces: LIVE,
   profilesOverview: { retention: "swr", keep: 4, showKept: true, lazyWhenIdle: true, topicPolicy: true },
   modelCache: { retention: "swr", keep: 4, showKept: true, lazyWhenIdle: true, topicPolicy: true },
   connects: LASTING,
@@ -448,6 +450,7 @@ export function sanitizeKeptValue(
     }
     return value;
   }
+  if (name === "profileDetail") return stripLoginField(value);
   if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
   const obj = value as Record<string, unknown>;
   if (name === "profiles") {

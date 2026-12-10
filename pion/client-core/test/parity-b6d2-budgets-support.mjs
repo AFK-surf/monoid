@@ -54,6 +54,7 @@ export class Pion {
     this.sql = null;
     this.count = null;
     this.seen = new Map();
+    this.log = null;
     this.stderr = "";
     this.dead = null;
     this.closing = false;
@@ -90,6 +91,8 @@ export class Pion {
       if (op === "sql.inTransaction") return reply({ ok: this.sql.raw.isTransaction });
       const c = this.count;
       const sql = args.sql;
+      // (every statement asked, in order, with what it was given: for a test that runs them again, `log` set)
+      if (this.log) this.log.push({ op, sql, params: args.params ?? [] });
       if (c) {
         c.statements++;
         if (/^\s*BEGIN\b/i.test(sql)) c.transactions++;

@@ -3573,7 +3573,8 @@ jobs:
             chmod +x "$RUNNER_TEMP/pionc-parity"
             # (the store's plans and its reads at 1× and 3× the workspace, counted: KNOWN_* and GROWS only fall;
             # split into separate files so the real-size replay, wire budgets, and 3-scale view-work run in parallel;
-            # what the hot steps allocate over the real-size pages, counted by the profiling runtime: ALLOC_BUDGET only falls)
+            # what the hot steps allocate over the real-size pages, counted by the profiling runtime: ALLOC_BUDGET only falls;
+            # an account's bounded pages read and allocate the same as the workspace grows 10×: pc-scale-gate)
             PIONC="$RUNNER_TEMP/pionc-parity" \
               PION_COLD_RUNTIME_FIXTURE_ROOT="$test_root/cold-runtime-fixture" \
               node --test --test-concurrency=3 \
@@ -3584,6 +3585,7 @@ jobs:
               pion/client-core/test/parity-real-size.test.mjs \
               pion/client-core/test/parity-usage-csv.test.mjs \
               pion/client-core/test/parity-view-work-3scale.test.mjs \
+              pion/client-core/test/pc-scale-gate.test.mjs \
               pion/client-core/test/schema-chat-tag.test.mjs
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
           PID_NATIVE=$!

@@ -32,7 +32,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         show()
         return
       }
-      sfbase::show_answered(src, sfbase::route_open_asks(src, w, route), sfpages::station_shown_at(address), show, then?=sfbase::route_open_then(src, w, route))
+      sfbase::show_answered(src, sfbase::route_open(src, w, route), sfpages::station_shown_at(address), show, then?=sfbase::route_open_then(src, w, route))
     }
     // (its lines in their order: overview when any station/rig exists, the stations, those that only run tasks under
     // their heading, the devices under theirs)
@@ -707,12 +707,17 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       sfbase::show_chosen()
       return
     }
+    // (what the row draws of it carried to its page, drawn there at once)
+    match route {
+      settings::Route::Profile(station, id) => sfbase::profile_carry(station, id, signals::untracked(p))
+      _ => ()
+    }
     let at = match route {
       settings::Route::Profile(station, id) => sfbase::profile_shown_at(station, id)
       settings::Route::ProfilesOverview | settings::Route::Profiles("") => sfbase::profile_shown_at("", "")
       _ => ""
     }
-    sfbase::show_answered(src, sfbase::route_asks(w.id, route), at, fn() {
+    sfbase::show_answered(src, sfbase::decision_open(sfbase::route_asks(w.id, route)), at, fn() {
       sfbase::place_pick.put(sfbase::place_key(w.id, "profiles"), route)
       sfbase::show_chosen()
     })

@@ -407,7 +407,7 @@ fn profiles_place_node(v : view::View, src : sfbase::Source, core : settings::Co
           let ws = here().workspace
           let route = settings::Route::Profile(address, id)
           let at = sfbase::profile_shown_at(address, id)
-          sfbase::show_answered(src, sfbase::route_asks(ws, route), at, fn() {
+          sfbase::show_answered(src, sfbase::decision_open(sfbase::route_asks(ws, route)), at, fn() {
             sfbase::place_pick.put(sfbase::place_key(ws, "profiles"), route)
             sfbase::show_chosen()
           })

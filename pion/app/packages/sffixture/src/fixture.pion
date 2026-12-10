@@ -1329,6 +1329,16 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
     "profiles" => settings::profiles_rows(settings::profiles_of_stations(value, wholes()))
     "profile" =>
     settings::profile_said(fixture_topic_inner(f, "profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(settings::text(Some(codec::Json::Object(params)), "scope")))]; collections::ordered_map_from_array(pairs) })), params)
+    // (an account's bounded page and where it may be used, of the account whole and its station's page)
+    "profileDetail" | "profilePlaces" => {
+      let scope_ = settings::text(Some(codec::Json::Object(params)), "scope")
+      let whole = settings::profile_said(fixture_topic_inner(f, "profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_))]; collections::ordered_map_from_array(pairs) })), params)
+      if name == "profilePlaces" {
+        settings::profile_places_said(whole, params)
+      } else {
+        settings::profile_detail_said(whole, fn(address) { settings::station_said(wholes(), address, "") }, params)
+      }
+    }
     "chat" if f.mode == "chat-subchats-tall" && params.get("session") is Some(codec::Json::String("s-c1")) =>
     fixture_with_tabs(f, params, subchats_dressed(with_subchats_tall(value)))
     "chat" if f.mode == "chat-subchats-idle" && params.get("session") is Some(codec::Json::String("s-c1")) =>
@@ -3578,4 +3588,32 @@ fn fixture_agent_rates() -> codec::Json {
     }
   }
   codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("实时输出速度")), ("total", codec::Json::String("≈ " + total.to_int().to_string() + " token/s")), ("totalRate", codec::Json::Number(total, Option::None)), ("status", codec::Json::String(n.to_string() + " 个会话正在输出")), ("basis", codec::Json::String("按模型输出估算；每个会话包含并行的子 agent。")), ("rows", codec::Json::Array(rows)), ("activeCount", codec::Json::Number(n.to_double(), Option::None)), ("more", codec::Json::String(if n > 20 { "另有 " + (n - 20).to_string() + " 个会话计入合计" } else { "" })), ("notes", codec::Json::Array([]))]))
+}
+
+///|
+/// `s` answering an account's bounded page (`profileDetail`) and where it may be used (`profilePlaces`) of its own
+/// `profile` and `station` (settings' fixture_profile_detail.pion, as the core makes them), so what a test puts over
+/// those reaches the pages that read these.
+pub fn account_pages_over(s : sfbase::Source) -> sfbase::Source {
+  sfbase::Source::{ ..s, topic_read: fn(name, params) {
+    if name != "profileDetail" && name != "profilePlaces" {
+      return (s.topic_read)(name, params)
+    }
+    let asked = params.copy()
+    for k in ["membersAfter", "rows", "cursor"] {
+      asked.remove(k) |> ignore
+    }
+    let whole = (s.topic_read)("profile", asked)
+    if name == "profilePlaces" {
+      return sfbase::Topic::{ value: settings::profile_places_said(whole.value, params), error: whole.error, version: whole.version }
+    }
+    let mut version = whole.version
+    let value = settings::profile_detail_said(whole.value, fn(address) {
+      let pairs : Array[(String, codec::Json)] = [("scope", params.get("scope").unwrap_or(codec::Json::Null)), ("station", codec::Json::String(address))]
+      let st = (s.topic_read)("station", collections::ordered_map_from_array(pairs))
+      version = version * 4096 + st.version
+      st.value
+    }, params)
+    sfbase::Topic::{ value, error: whole.error, version }
+  } }
 }
