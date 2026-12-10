@@ -177,8 +177,7 @@ fn Copies::ask_counted(self : Copies, w : World, purpose : String, ws : String, 
     fn(line : Array[(String, base_codec::Json)]) -> Unit { station_log_info(w, "replica", "replica sent minute", line) },
     fn(meter : Option[host_mesh::AskMeter]) -> Result[host_mesh::PeerAnswer, Failed] { ask_place(self.plane, self.stop, ws, peer, request, bytes, meter=meter) },
   )
-  // (one gone on the local network: found off it again later, it is left out from NOT_LAN_FIRST_MS again)
-  if got is Ok(_) { let _ = self.not_lan_tries.remove(peer) }
+  if got is Ok(_) { self.lan_went(peer) }
   got
 }
 

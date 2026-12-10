@@ -478,7 +478,7 @@ test("a station whose connection is not direct yet as its first copy is asked ge
   const A = id("a");
   const B = id("b");
   mesh.rosters.set(HOME, [A, B]);
-  mesh.add(A, [HOME], station());
+  const a = mesh.add(A, [HOME], station());
   mesh.add(B, [HOME]);
   // (the two stations started together: the first ask finds the path not direct yet)
   mesh.offLan.add(B);
@@ -488,14 +488,21 @@ test("a station whose connection is not direct yet as its first copy is asked ge
   await mesh.settle();
   assert.ok(mesh.offLanRefused > 0, "its copy was asked while the path was not direct");
   assert.deepEqual(holders(mesh, HOME, A), [], "nothing went off the local network");
-  // (its path direct a moment later: the copy goes once it is let back in, by NOT_LAN_FIRST_MS on)
+  // (still off it once let back in: left out twice as long, nothing sent)
+  const refused = mesh.offLanRefused;
+  await mesh.clock.move(NOT_LAN_FIRST_MS);
+  await a.copies.levelsSettled();
+  assert.ok(mesh.offLanRefused > refused, "tried again once let back in, by its own timer");
+  assert.deepEqual(holders(mesh, HOME, A), []);
+  // (its path direct a moment later: the copy goes once it is let back in, by its own timer alone: no pass asked)
   mesh.offLan.delete(B);
   await mesh.clock.move(NOT_LAN_FIRST_MS);
-  await mesh.settle();
-  await mesh.clock.move(1_000);
-  await mesh.settle();
+  await a.copies.levelsSettled();
+  assert.deepEqual(holders(mesh, HOME, A), [], "not before its time out is over (twice as long now)");
+  await mesh.clock.move(NOT_LAN_FIRST_MS);
+  await a.copies.levelsSettled();
   assert.deepEqual(holders(mesh, HOME, A), [B], "kept on the station once its path is direct");
-  assert.ok(NOT_LAN_FIRST_MS < NOT_LAN_MS);
+  assert.ok(NOT_LAN_FIRST_MS * 2 < NOT_LAN_MS);
 });
 
 test("a keeper that answers but whose copies time out is tried again and gets no stand-in; it is not said offline", async () => {

@@ -259,7 +259,10 @@ fn Copies::run(self : Copies, w : World) -> Unit {
     // (cleared only as its one message is taken: then the channel is empty, and the next sender's send never waits)
     match got { Ok(None) => break; Ok(Some(_)) => self.handle.woken.store(0); Err(_) => () }
     // (a station whose time out of the places is over is one again for what this wake does)
-    for ws in self.not_lan_over(self.now_ms(w)) { if self.levelling > 0 { self.relevel.set(ws, true) } else { self.level_all(w, ws) } }
+    let back = self.not_lan_over(self.now_ms(w))
+    for ws in back { if self.levelling > 0 { self.relevel.set(ws, true) } else { self.level_all(w, ws) } }
+    // (a copy kept here for want of it may go to it now)
+    if back.length() > 0 { self.hand_at = earliest(self.hand_at, self.now_ms(w)) }
     let said = self.handle.said.lock()
     let items : Array[String] = []
     for x in said { items.push(x) }
@@ -604,6 +607,13 @@ fn Copies::found_not_lan(self : Copies, peer : String, now : Int64) -> Unit {
   self.not_lan.set(peer, now + (if wait > NOT_LAN_MS { NOT_LAN_MS } else { wait }))
 }
 
+// A copy's ask gone to `peer` (on the local network, then): found off it again later, it is left out from
+// NOT_LAN_FIRST_MS again (copies.ts `#asker`).
+fn Copies::lan_went(self : Copies, peer : String) -> Unit {
+  let _ = self.not_lan_tries.remove(peer)
+  let _ = self.not_lan.remove(peer)
+}
+
 // What `ask` answered `peer`, a station it did not go to for not being on the local network noted so.
 fn Copies::lan_noted(self : Copies, peer : String, got : Result[host_mesh::PeerAnswer, Failed], now : Int64) -> Result[host_mesh::PeerAnswer, Failed] {
   match got { Err(f) if f.why == host_mesh::NOT_LAN_WHY => self.found_not_lan(peer, now); _ => () }
@@ -611,18 +621,15 @@ fn Copies::lan_noted(self : Copies, peer : String, got : Result[host_mesh::PeerA
 }
 
 // The stations whose time out of the places for copies is over let back in (copies.ts `#foundNotLan`'s timer), and
-// the workspaces each was a place of, to be levelled again.
+// the workspaces each is of, to be levelled again (its place's record may be gone: `prune_non_targets`).
 fn Copies::not_lan_over(self : Copies, now : Int64) -> Array[String] {
   let over : Array[String] = []
   for s in self.not_lan.keys() { if self.not_lan.get(s).unwrap_or(0L) <= now { over.push(s) } }
   let spaces : Array[String] = []
   for s in over {
     let _ = self.not_lan.remove(s)
-    for key in self.keeping.keys() {
-      if key.ends_with("\n" + s) {
-        let ws = key.slice(0, key.length() - s.length() - 1)
-        if !station_common::str_array_contains(spaces, ws) { spaces.push(ws) }
-      }
+    for ws in self.workspaces {
+      if station_common::str_array_contains(self.of.get(ws).unwrap_or([]), s) && !station_common::str_array_contains(spaces, ws) { spaces.push(ws) }
     }
   }
   spaces

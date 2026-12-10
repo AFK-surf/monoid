@@ -421,7 +421,10 @@ export class Copies {
       if (purpose === null) return this.#d.ask(station, paced);
       const ask = (r: object) => this.#d.ask(station, Object.assign(r, { [LAN_ONLY]: true })).then(
         (got) => {
+          // (gone on the local network: found off it again later, from NOT_LAN_FIRST_MS again)
           this.#notLan.delete(station);
+          this.#notLanAgain.get(station)?.();
+          this.#notLanAgain.delete(station);
           return got;
         },
         (e) => {
@@ -446,9 +449,11 @@ export class Copies {
     this.#notLanAgain.set(station, this.#d.fibers.after(wait, () => { // timer: a retry after a failure (its places tried again once it is let back in)
       this.#notLanAgain.delete(station);
       if (this.#closed) return;
-      const spaces = new Set<string>();
-      for (const key of this.#keeping.keys()) if (key.endsWith(`\n${station}`)) spaces.add(key.slice(0, key.indexOf("\n")));
-      for (const ws of spaces) this.#levelAll(ws);
+      // (every workspace it is of: its place's record went as it left the places, `#level`, `#pruneNonTargets`)
+      for (const { workspace: ws } of this.#d.places().workspaces) {
+        if ((this.#d.roster(ws) ?? []).some((r) => r.id === station)) this.#levelAll(ws);
+      }
+      this.#handOverSoon();
       this.#changed(0);
     }));
   }
@@ -1534,6 +1539,13 @@ export class Copies {
   }
 
   /// The export brought to rest (no pass under way, nothing more waiting).
+  /// The levels and hand-overs under way done, with no pass asked (tests: what a timer of its own brought).
+  async levelsSettled(): Promise<void> {
+    while ([...this.#keeping.values()].some((k) => k.busy) || this.#handing !== null) {
+      await Promise.all([...this.#levelling.values(), this.#handing]);
+    }
+  }
+
   async settleExport(): Promise<void> {
     do {
       await this.#pass();

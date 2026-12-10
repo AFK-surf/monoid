@@ -580,10 +580,11 @@ test "a station found off the local network is left out a while, longer each tim
     accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
   debug_assert(c.targets(ws) == [p1], "the other station is a place")
-  let _ = c.keeping_of(ws + "\n" + p1)
-  // (its first copy asked while its connection's path is not direct yet)
+  // (its first copy asked while its connection's path is not direct yet: its place's record let go as it left them)
   c.found_not_lan(p1, 1000L)
   debug_assert(c.targets(ws).length() == 0, "left out")
+  c.prune_non_targets(ws)
+  debug_assert(!c.keeping.contains(ws + "\n" + p1), "no record of it kept")
   debug_assert(c.delay(1000L) == NOT_LAN_FIRST_MS, "woken when it is let back in: " + c.delay(1000L).to_string())
   c.found_not_lan(p1, 2000L)
   debug_assert(c.not_lan.get(p1) == Some(1000L + NOT_LAN_FIRST_MS), "asks under way at once are one finding")
@@ -604,7 +605,10 @@ test "a station found off the local network is left out a while, longer each tim
   debug_assert(at == found + NOT_LAN_MS, "at most NOT_LAN_MS")
   // (a copy's ask gone to it: found off it again later, from NOT_LAN_FIRST_MS again)
   let _ = c.not_lan_over(at)
-  let _ = c.not_lan_tries.remove(p1)
+  c.lan_went(p1)
   c.found_not_lan(p1, at)
   debug_assert(c.not_lan.get(p1) == Some(at + NOT_LAN_FIRST_MS), "starts over")
+  // (a copy's ask gone to it while still marked, as a hello's level can: let back in at once)
+  c.lan_went(p1)
+  debug_assert(c.targets(ws) == [p1], "a place again at once")
 }
