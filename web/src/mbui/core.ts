@@ -367,11 +367,12 @@ void subscribePush();
 void navigator.permissions?.query({ name: "notifications" }).then((status) => {
   status.addEventListener("change", () => void subscribePush());
 }, () => undefined);
-function handleStillfailNavigate(opens: unknown): void {
-  if (typeof opens !== "string" || opens === "") return;
+function handleStillfailNavigate(opens: unknown): boolean {
+  if (typeof opens !== "string" || opens === "") return false;
   const h = host() as (MbHost & MbHostPush) | undefined;
-  if (!h) return;
+  if (typeof h?.noticeTapped !== "function") return false;
   h.noticeTapped(opens);
+  return true;
 }
 
 // The service worker's asks of a notice (public/sw.js), answered once the app has presented its first frame (a page
@@ -386,9 +387,13 @@ navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
   }
   handleStillfailNavigate(data?.stillfailNavigate);
 });
-// Browser extension share-in navigation (apps/extension/background.js openInApp posts to same-window same-origin).
+// Older extension builds still send a same-window message.
 window.addEventListener("message", (event: MessageEvent) => {
   handleStillfailNavigate(stillfailWindowNavigateTarget(event, window, location.origin));
+});
+// Acknowledge only after the app can accept the chat. An unready page lets the extension try another tab.
+window.addEventListener("stillfail.share.open", (event) => {
+  if (firstFrameDrawn && handleStillfailNavigate((event as CustomEvent<unknown>).detail)) event.preventDefault();
 });
 
 /// The channel the app hears the page on (pion/app's sfbase web_history.pion `web_page_channel`): the tab's own back
