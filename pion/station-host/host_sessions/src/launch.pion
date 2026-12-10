@@ -513,7 +513,7 @@ fn resolve_served_profile(base_profile : station_drivers::Profile, served_endpoi
   }
 }
 
-fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String], in_process_runner : Bool = false, served_endpoint~ : Option[String] = None) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
+fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String], in_process_runner : Bool = false, served_endpoint~ : Option[String] = None, mcp_servers~ : Array[String] = []) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
   let raw_profile = profile_config(w,data,profile_id,runtime)?
@@ -539,7 +539,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   // (an external user's chat through a plugin's connect runs with no shell or file tool, on Claude Code alone, and is
   // given no skills: plugin_external.pion)
   let no_local = is_external_plugin_session(db, skey)
-  let opts = station_drivers::OpenOptions::{ ..station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) }), no_local_tools: no_local }
+  let opts = station_drivers::OpenOptions::{ ..station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) }), no_local_tools: no_local, mcp_servers: if no_local { [] } else { mcp_servers } }
   let instructions = launch_instructions(db, data, row, cwd, home, site)?
   let fast = match row.get("fast") { Some(Num(n,_)) => Some(n != 0.0); _ => None }
   // (its workspace's skills, linked where the runtime reads them: none for a session opened in a folder of its own,

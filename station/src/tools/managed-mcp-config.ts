@@ -317,6 +317,32 @@ export function canonicalJson(value: unknown): string {
 /// Deterministic, order-independent, runtime-safe exported tool names (`^[a-zA-Z0-9_-]{1,48}$`) for one server.
 /// Any tool whose sanitized name exceeds `MAX_TOOL_NAME_LEN` or collides with another tool on the same server receives
 /// a hash suffix derived solely from `(server, originalToolName)`, so reordering upstream tools never swaps names.
+export const CLAUDE_MCP_SERVER_PREFIX = "sf-";
+
+/// Computes deterministic per-server bare tool names for `/mcp/x/<server>` (sanitized, deduplicated, <= MAX_TOOL_NAME_LEN).
+export function localToolNames(server: string, tools: readonly string[]): Map<string, string> {
+  const rawByTool = new Map<string, string>();
+  const counts = new Map<string, number>();
+  for (const tool of tools) {
+    const sanitized = tool.replace(/[^a-zA-Z0-9_-]/g, "_").replace(/^_+|_+$/g, "") || "tool";
+    rawByTool.set(tool, sanitized);
+    counts.set(sanitized, (counts.get(sanitized) ?? 0) + 1);
+  }
+  const out = new Map<string, string>();
+  for (const tool of tools) {
+    const candidate = rawByTool.get(tool)!;
+    if (candidate.length <= MAX_TOOL_NAME_LEN && (counts.get(candidate) ?? 0) === 1) {
+      out.set(tool, candidate);
+    } else {
+      const hash = createHash("sha256").update(`${server}\0${tool}`).digest("hex").slice(0, 8);
+      const suffix = `_${hash}`;
+      const prefixMax = MAX_TOOL_NAME_LEN - suffix.length;
+      out.set(tool, `${candidate.slice(0, prefixMax)}${suffix}`);
+    }
+  }
+  return out;
+}
+
 export function exportedToolNames(server: string, tools: readonly string[]): Map<string, string> {
   const rawByTool = new Map<string, string>();
   const counts = new Map<string, number>();

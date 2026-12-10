@@ -20,6 +20,7 @@ let PEER_LIST_MS : Int64 = 2000L
 let DYNAMIC_WARMUP_MS : Int64 = 15000L
 let RESYNC_COOLDOWN_MS : Int64 = 10000L
 let SYNCED_REVALIDATE_MS : Int64 = 60000L
+let PEER_OFFLINE_GRACE_MS : Int64 = 900000L
 let MAX_CATALOG_TOOLS_PER_SERVER : Int = 256
 let MAX_CATALOG_BYTES : Int = 12582912
 let PEER_CALLS_MOST : Int = 16
@@ -217,7 +218,8 @@ fn ManagedMcp::run(self : ManagedMcp, w : World, workers : Scope) -> Unit {
       }
       Ok(Some(PeersSyncPeer(ws, pid, pname))) => {
         let m = self
-        spawn(workers, fn() -> Unit { m.sync_peer(ws, pid, pname) })
+        let now = clock_now_ms(w)
+        spawn(workers, fn() -> Unit { m.sync_peer(ws, pid, pname, now) })
       }
       Ok(Some(Reload(name))) => {
         self.reconnect(w, workers, name)
@@ -639,11 +641,75 @@ pub fn ManagedMcp::call(self : ManagedMcp, w : World, ws : String, exported : St
   let mut found : Option[base_codec::Json] = None
   match base_codec::json_parse(raw) { Ok(Arr(xs)) => { for x in xs { if station_common::json_str_field(x, "name") == Some(exported) { found = Some(x) } } }; _ => () }
   let r = match found { Some(r) => r; None => return None }
+  self.call_remote_entry(w, ws, r, args)
+}
+
+// A tool called via `/mcp/x/<server>` (bare tool name within `server`, or `<server>__<tool>` fallback).
+pub fn ManagedMcp::call_server(self : ManagedMcp, w : World, ws : String, server : String, tool_name : String, args : base_codec::Json) -> Option[base_codec::Json] {
+  let ws_opt = if ws != "" { Some(ws) } else { None }
+  let held = self.slots.lock()
+  let mut local_orig : Option[String] = None
+  match held.get(server) {
+    Some(slot) if slot_visible_in_ws(slot, ws_opt) && slot.enabled => {
+      let tools = slot.tools()
+      let names : Array[String] = []
+      for t in tools { names.push(t.name) }
+      let local_mapped = station_tools::local_tool_names(server, names)
+      let full_mapped = station_tools::exported_tool_names(server, names)
+      let full = server + "__" + tool_name
+      for i in 0..<tools.length() {
+        if local_mapped[i].1 == tool_name || full_mapped[i].1 == full || full_mapped[i].1 == tool_name {
+          local_orig = Some(tools[i].name)
+          break
+        }
+      }
+    }
+    _ => ()
+  }
+  self.slots.unlock()
+  match local_orig {
+    Some(orig) => return Some(self.call_tool(w, server, orig, args))
+    None => ()
+  }
+  if ws == "" { return None }
+  let rheld = self.remote.lock()
+  let has_ws = rheld.contains(ws)
+  self.remote.unlock()
+  if !has_ws { let _ = self.exposed_for(w, ws) }
+  let rheld2 = self.remote.lock()
+  let raw = rheld2.get(ws).unwrap_or("[]")
+  self.remote.unlock()
+  let full = server + "__" + tool_name
+  let mut found : Option[base_codec::Json] = None
+  match base_codec::json_parse(raw) {
+    Ok(Arr(xs)) => {
+      for x in xs {
+        if station_common::json_str_field(x, "prefix") == Some(server) {
+          let ln = station_common::json_str_field(x, "localName").unwrap_or("")
+          let en = station_common::json_str_field(x, "name").unwrap_or("")
+          if ln == tool_name || en == full || en == tool_name {
+            found = Some(x)
+            break
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  match found {
+    Some(r) => self.call_remote_entry(w, ws, r, args)
+    None => None
+  }
+}
+
+fn ManagedMcp::call_remote_entry(self : ManagedMcp, w : World, ws : String, r : base_codec::Json, args : base_codec::Json) -> Option[base_codec::Json] {
   let p = match self.plane { Some(p) => p; None => return None }
   let field = fn(k : String) -> String { station_common::json_str_field(r, k).unwrap_or("") }
+  let peer_id = field("peer")
   let request = base_codec::json_obj([("method", base_codec::json_str("mcp.call")), ("workspace", base_codec::json_str(ws)), ("server", base_codec::json_str(field("server"))), ("tool", base_codec::json_str(field("tool"))), ("arguments", args)])
-  Some(match p.ask(Some(ws), field("peer"), request, None) {
+  Some(match p.ask(Some(ws), peer_id, request, None) {
     Ok(a) => {
+      self.mark_peer_reachable(ws, peer_id)
       let res = a.json()
       let items : Array[station_tools::ContentItem] = []
       match base_codec::json_get(res, "content") { Some(Arr(xs)) => { for x in xs { items.push(station_tools::content_item_from_json(x)) } }; _ => items.push(station_tools::ContentItem::Text("")) }
@@ -653,7 +719,10 @@ pub fn ManagedMcp::call(self : ManagedMcp, w : World, ws : String, exported : St
       if base_codec::json_get(res, "isError") is Some(Bool(true)) { f.push(("isError", base_codec::json_bool(true))) }
       base_codec::json_obj(f)
     }
-    Err(e) => error_reply_json("Remote MCP call to " + field("server") + " on " + field("peerName") + " failed: " + e)
+    Err(e) => {
+      self.mark_peer_unreachable(ws, peer_id, clock_now_ms(w))
+      error_reply_json("Remote MCP call to " + field("server") + " on " + field("peerName") + " failed: " + e)
+    }
   })
 }
 

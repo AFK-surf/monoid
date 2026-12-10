@@ -246,3 +246,43 @@ test "mcp-catalog.json persists and reloads local, dynamic, and peer snapshots a
   let _ = station_sys::unlink(tmp + "/mcp-catalog.json")
   let _ = station_sys::rmdir(tmp)
 }
+
+test "offline peer grace period (unreachableSince) persists, clears on recovery, evicts past grace, and online peer wins collision" {
+  let tmp = station_sys::tmpdir() + "/stillfail-mcp-grace-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(tmp), "mkdir tmp")
+  let m1 = snap_manager(tmp)
+  let tool_a = McpTool::{ name: "ping", description: "Ping A", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
+  let tool_b = McpTool::{ name: "ping", description: "Ping B", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
+  m1.upsert_peer_server("ws-1", "aaaa1111", "Host-A", "winnow", tools_catalog_hash([tool_a]), [tool_a])
+  m1.upsert_peer_server("ws-1", "bbbb2222", "Host-B", "winnow", tools_catalog_hash([tool_b]), [tool_b])
+  let empty_peers : Map[String, String] = Map::new()
+
+  // Both online -> both disambiguated.
+  let both = m1.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L, PEER_OFFLINE_GRACE_MS)
+  debug_assert(both.length() == 2 && both[0] == "aaaa11_winnow" && both[1] == "bbbb22_winnow", "both online disambiguated")
+
+  // Host-A becomes unreachable at t=1_000_000 -> online Host-B gets clean `winnow`, degraded Host-A stays `aaaa11_winnow`.
+  m1.mark_peer_unreachable("ws-1", "aaaa1111", 1000000L)
+  let degraded = m1.exposed_server_names_with_peers("ws-1", false, empty_peers, 1010000L, PEER_OFFLINE_GRACE_MS)
+  debug_assert(degraded.length() == 2 && degraded[0] == "aaaa11_winnow" && degraded[1] == "winnow", "online peer wins clean name")
+
+  // Reload from disk preserves `unreachableSince`.
+  let m2 = snap_manager(tmp)
+  m2.load_catalog()
+  let within = m2.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L + 14L * 60L * 1000L, PEER_OFFLINE_GRACE_MS)
+  debug_assert(within.length() == 2, "still kept within 15m grace after restart")
+  let expired = m2.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L + 16L * 60L * 1000L, PEER_OFFLINE_GRACE_MS)
+  debug_assert(expired.length() == 1 && expired[0] == "winnow", "evicted lazily past 15m grace")
+
+  // Bare tool names for `/mcp/x/winnow` return `ping` (not `winnow__ping`).
+  let bare = m2.exposed_server_tools_with_peers("ws-1", "winnow", false, empty_peers, 1000000L + 16L * 60L * 1000L, PEER_OFFLINE_GRACE_MS)
+  debug_assert(bare.length() == 1 && bare[0].name == "ping", "bare local tool name on /mcp/x/winnow")
+
+  // Host-A recovers -> clears unreachableSince and both appear again.
+  m2.mark_peer_reachable("ws-1", "aaaa1111")
+  let recovered = m2.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L + 16L * 60L * 1000L, PEER_OFFLINE_GRACE_MS)
+  debug_assert(recovered.length() == 2 && recovered[0] == "aaaa11_winnow" && recovered[1] == "bbbb22_winnow", "recovery restores both")
+
+  let _ = station_sys::unlink(tmp + "/mcp-catalog.json")
+  let _ = station_sys::rmdir(tmp)
+}

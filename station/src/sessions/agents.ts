@@ -399,6 +399,7 @@ export const AgentsLive = (control: Control) =>
           kiro,
         ],
         mcpUrl: () => door?.url ?? "",
+        mcpServersFor: (session) => mcp.externalServersFor(session),
         toolsHeard: (session) => mcp.heard(session),
         internal: new InternalChat(),
         link: pageOf,

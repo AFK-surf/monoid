@@ -1021,6 +1021,42 @@ fn sanitize_tool_segment(tool : String) -> String {
 
 /// Deterministic, order-independent exported tool names (`^[a-zA-Z0-9_-]{1,48}$`) for one server.
 /// Matches `managed-mcp-config.ts:319-341` using SHA-256 over `server + "\0" + tool`.
+/// Computes deterministic per-server bare tool names for `/mcp/x/<server>` (`localToolNames`).
+pub fn local_tool_names(server : String, tools : Array[String]) -> Array[(String, String)] {
+  let raw_by_tool : Array[String] = []
+  let counts : Map[String, Int] = Map::new()
+  for i in 0..<tools.length() {
+    let candidate = sanitize_tool_segment(tools[i])
+    raw_by_tool.push(candidate)
+    let prev = counts.get(candidate).unwrap_or(0)
+    counts.set(candidate, prev + 1)
+  }
+  let out : Array[(String, String)] = []
+  for i in 0..<tools.length() {
+    let tool = tools[i]
+    let candidate = raw_by_tool[i]
+    let cnt = counts.get(candidate).unwrap_or(0)
+    if candidate.length() <= MAX_TOOL_NAME_LEN && cnt == 1 {
+      out.push((tool, candidate))
+    } else {
+      let hash_input = StringBuilder::new()
+      hash_input.write_string(server)
+      hash_input.write_byte(0 as Byte)
+      hash_input.write_string(tool)
+      let digest = crypto::sha256_hex(hash_input.to_string().to_bytes())
+      let suffix = "_" + digest.slice(0, 8)
+      let prefix_max = MAX_TOOL_NAME_LEN - suffix.length()
+      let prefix = if candidate.length() > prefix_max {
+        candidate.slice(0, prefix_max)
+      } else {
+        candidate
+      }
+      out.push((tool, prefix + suffix))
+    }
+  }
+  out
+}
+
 pub fn exported_tool_names(server : String, tools : Array[String]) -> Array[(String, String)] {
   let raw_by_tool : Array[String] = []
   let counts : Map[String, Int] = Map::new()

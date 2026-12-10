@@ -274,6 +274,8 @@ pub struct OpenOptions {
   pub tmp_dir : Option[String]
   pub mcp_token : String
   pub mcp_url : String
+  /// External/session MCP server names to mount as separate `sf-<server>` -> `/mcp/x/<server>` entries (Claude Code).
+  pub mcp_servers : Array[String]
   pub route : String
   pub text_only : Bool
   /// An external user's chat through a plugin's connect: no shell or file tool, no permission skipped, the station's
@@ -389,6 +391,7 @@ pub fn OpenOptions::new(
     tmp_dir: None,
     mcp_token: mcp_token,
     mcp_url: mcp_url,
+    mcp_servers: [],
     route: "route-1",
     text_only: false,
     no_local_tools: false,
@@ -995,9 +998,11 @@ pub fn is_local_mcp_url(url : String) -> Bool {
   }
 }
 
-/// Derive `$STILLFAIL_PEER_HTTP` from `mcp_url` by replacing trailing `/mcp` with `/peer`.
+/// Derive `$STILLFAIL_PEER_HTTP` from `mcp_url` by replacing trailing `/mcp` or `/mcp/core` with `/peer`.
 pub fn peer_http_base(mcp_url : String) -> String {
-  if station_common::str_has_suffix(mcp_url, "/mcp") {
+  if station_common::str_has_suffix(mcp_url, "/mcp/core") {
+    str_slice_bytes(mcp_url, 0, mcp_url.to_bytes().length() - 9) + "/peer"
+  } else if station_common::str_has_suffix(mcp_url, "/mcp") {
     str_slice_bytes(mcp_url, 0, mcp_url.to_bytes().length() - 4) + "/peer"
   } else {
     mcp_url

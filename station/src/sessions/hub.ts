@@ -223,6 +223,8 @@ export type HubOptions = {
   drivers: AgentDriver[];
   /// The agents' MCP endpoint (a function when it is known only once its server listens).
   mcpUrl: string | (() => string);
+  /// External/session MCP server names visible to `session` (for Claude Code split `sf-<server>` mounting).
+  mcpServersFor?: (session: string) => Promise<readonly string[]> | readonly string[];
   /// How many requests a session's token made of that endpoint (mcp.ts `heard`); absent where unknown.
   toolsHeard?: (session: string) => number;
   /// The station's own chat on its pages; sessions can be talked to there too.
@@ -3626,6 +3628,7 @@ export class Hub {
       toolsUnreachable: (key, ranOn, runtime) => this.toolsUnreachable(key, ranOn, runtime),
       noteOverageCredits: (key, knownRow) => this.noteOverageCredits(key, knownRow),
       mcpUrl: () => (typeof this.options.mcpUrl === "string" ? this.options.mcpUrl : this.options.mcpUrl()),
+      ...(this.options.mcpServersFor ? { mcpServersFor: this.options.mcpServersFor } : {}),
       ...(this.options.toolsHeard ? { toolsHeard: this.options.toolsHeard } : {}),
       reposDir: () => this.reposDir(),
       siteInstructions: () => this.options.siteInstructions ?? "",

@@ -1178,3 +1178,102 @@ test("review P1 regressions: declared-unknown empty digest preserves cache, dyna
     rmSync(dirPeer, { recursive: true, force: true });
   }
 });
+
+test("offline peer grace period (unreachableSince) persists, clears on recovery, evicts lazily past grace, and online peer wins name collisions", async () => {
+  const scope = Effect.runSync(Scope.make());
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  await Effect.runPromise(clock.setTime(1_000_000));
+  const dirA = mkdtempSync(join(tmpdir(), "sf-mcp-grace-a-"));
+  const dirB = mkdtempSync(join(tmpdir(), "sf-mcp-grace-b-"));
+  const dirPeer = mkdtempSync(join(tmpdir(), "sf-mcp-grace-p-"));
+  try {
+    const cfgA = new ConfigFile(dirA);
+    cfgA.update((raw) => { raw.mcpServers = { winnow: { command: "fake", shared: true } }; });
+    const cfgB = new ConfigFile(dirB);
+    cfgB.update((raw) => { raw.mcpServers = { winnow: { command: "fake", shared: true } }; });
+    const cfgPeer = new ConfigFile(dirPeer);
+
+    const makeFake = (tag: string) => (): McpClient => ({
+      connect: async () => [{ name: "ping", description: `ping-${tag}`, inputSchema: { type: "object", properties: {} } }],
+      listTools: async () => [{ name: "ping", description: `ping-${tag}`, inputSchema: { type: "object", properties: {} } }],
+      callTool: async () => ({ content: [{ type: "text", text: `from-${tag}` }] }),
+      close: async () => {},
+    });
+    const hostA = new ManagedMcp({ config: cfgA, dataDir: dirA, makeClient: makeFake("A") });
+    const hostB = new ManagedMcp({ config: cfgB, dataDir: dirB, makeClient: makeFake("B") });
+    await hostA.start();
+    await hostB.start();
+
+    let aReachable = true;
+    let bReachable = true;
+    const graceMs = 15 * 60 * 1000;
+
+    const makePeer = () => new ManagedMcp({
+      config: cfgPeer,
+      dataDir: dirPeer,
+      clock,
+      peerGraceMs: graceMs,
+      workspaces: () => ["ws-1"],
+      peers: (ws) => (ws === "ws-1" ? [{ id: "aaaa1111", name: "Host-A" }, { id: "bbbb2222", name: "Host-B" }] : null),
+      ask: async (st, req) => {
+        if (st === "aaaa1111") {
+          if (!aReachable) throw new Error("A unreachable");
+          return hostA.handlePeer("peer-1", req, "ws-1");
+        }
+        if (st === "bbbb2222") {
+          if (!bReachable) throw new Error("B unreachable");
+          return hostB.handlePeer("peer-1", req, "ws-1");
+        }
+        throw new Error("unknown");
+      },
+    });
+
+    const peer = makePeer();
+    await peer.start();
+    await peer.syncWorkspace("ws-1");
+    // Both online -> both disambiguated by peerTag.
+    const both = (await peer.exposedFor("ws-1")).map((t) => ({ name: t.name, srv: t.mcpServer, tool: t.mcpTool })).sort((x, y) => x.name.localeCompare(y.name));
+    assert.deepEqual(both, [
+      { name: "aaaa11_winnow__ping", srv: "aaaa11_winnow", tool: "ping" },
+      { name: "bbbb22_winnow__ping", srv: "bbbb22_winnow", tool: "ping" },
+    ]);
+
+    // Host-A goes unreachable -> first failed sync stamps unreachableSince = now.
+    // Within grace period: Host-B (online) gets clean `winnow`, degraded Host-A keeps `aaaa11_winnow`.
+    aReachable = false;
+    await Effect.runPromise(clock.setTime(1_010_000));
+    await peer.syncWorkspace("ws-1");
+    const degraded = (await peer.exposedFor("ws-1")).map((t) => ({ name: t.name, srv: t.mcpServer })).sort((x, y) => x.name.localeCompare(y.name));
+    assert.deepEqual(degraded, [
+      { name: "aaaa11_winnow__ping", srv: "aaaa11_winnow" },
+      { name: "winnow__ping", srv: "winnow" },
+    ]);
+
+    // Restarting peer preserves `unreachableSince` from disk.
+    await peer.close();
+    const peer2 = makePeer();
+    await peer2.start();
+    // Still within 15m grace (at +14m) -> Host-A still listed as degraded.
+    await Effect.runPromise(clock.setTime(1_010_000 + 14 * 60 * 1000));
+    assert.deepEqual((await peer2.exposedFor("ws-1")).map((t) => t.mcpServer).sort(), ["aaaa11_winnow", "winnow"]);
+
+    // Past 15m grace (at +16m since first failure) -> Host-A lazily hidden with zero timer.
+    await Effect.runPromise(clock.setTime(1_010_000 + 16 * 60 * 1000));
+    assert.deepEqual((await peer2.exposedFor("ws-1")).map((t) => t.mcpServer), ["winnow"]);
+
+    // Host-A comes back online -> sync clears unreachableSince and both appear disambiguated again.
+    await new Promise((r) => setImmediate(r));
+    aReachable = true;
+    await peer2.syncWorkspace("ws-1");
+    assert.deepEqual((await peer2.exposedFor("ws-1")).map((t) => t.mcpServer).sort(), ["aaaa11_winnow", "bbbb22_winnow"]);
+
+    await peer2.close();
+    await hostA.close();
+    await hostB.close();
+  } finally {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+    rmSync(dirA, { recursive: true, force: true });
+    rmSync(dirB, { recursive: true, force: true });
+    rmSync(dirPeer, { recursive: true, force: true });
+  }
+});

@@ -233,7 +233,7 @@ fn CmftState::live(self : CmftState, owner : TurnOwner, key : String, payload : 
       let tool = field(ev, "tool")
       if field(ev, "step") == "tool" && !sub && tool != "" {
         let servers = match self.servers.get(key) { Some(m) => m.keys(); None => [] }
-        for s in servers { let p = s + "__"; if tool.starts_with(p) || tool.contains("__" + p) || tool.contains("." + p) { return } }
+        for s in servers { let p = s + "__"; if tool.starts_with(p) || tool.contains("__" + p) || tool.contains("__sf-" + p) || tool.contains("." + p) { return } }
         t.tool_steps.push((id, tool))
         self.draft(owner, t, "working", "", now, Some((tool, id)))
       }
