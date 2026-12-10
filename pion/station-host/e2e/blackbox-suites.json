@@ -378,7 +378,7 @@
     {
       "ts_file": "station/test/chat-history-pending-card.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-chat-history-pending-card.test.ts",
-      "status": "ported_new",
+      "status": "partial",
       "test_names": [
         "blackbox HTTP: GET /threads/:id/entries projects pending options card & workspace isolation",
         "blackbox MCP: chat_history says which card is still pending (the latest unanswered), each older one no longer, a malformed one none, and a cardless page needs no status"
@@ -395,39 +395,8 @@
           "history readers share old card preparation after handover when one cancels"
         ]
       },
-      "node_internal": [
-        {
-          "assertion": "the status comes from a reader (hub.historyPendingCard), never the station's store.pendingCard, and a cardless page asks none (chat-history-pending-card.test.ts:18-39, by mocks that throw)",
-          "why": "which in-process object answers is Node's wiring; the binary answers the same words either way",
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/chat_history_scope_share_parity_test.pion::parity(chat-history-pending-card): cardless page skips pending lookup, two-conn snapshot isolation, and unprepared legacy_edit_meta scanned==0"
-          ],
-          "node_tests": [
-            "history's card status comes from a reader, and a cardless page needs no status"
-          ]
-        },
-        {
-          "assertion": "the pending number and its answer read in one snapshot while another connection writes (:66-89) and an unprepared old message's edits are not read (:91-113)",
-          "why": "SQLite snapshots and a counted scan of legacy edit rows are the store's implementation, seen only from inside",
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/chat_history_scope_share_parity_test.pion::parity(chat-history-pending-card): cardless page skips pending lookup, two-conn snapshot isolation, and unprepared legacy_edit_meta scanned==0",
-            "pion/station-host/host_sessions/src/chat_parity_history_test.pion::parity(chat-history-pending-card): options fallback, malformed card, closed_cards, person answer, and pending card_posts preparation"
-          ],
-          "node_tests": [
-            "the pending number and its answer use one snapshot",
-            "a pending number does not read an unprepared old message's edits"
-          ]
-        },
-        {
-          "assertion": "history readers share an old card's preparation after handover when one cancels (:115-144)",
-          "why": "Node's Readers pool and AbortController sharing; the binary prepares card posts in its own process",
-          "pion_refs": [
-            "pion/station-host/host_sessions/src/chat_parity_history_test.pion::parity(chat-history-pending-card): options fallback, malformed card, closed_cards, person answer, and pending card_posts preparation"
-          ],
-          "node_tests": [
-            "history readers share old card preparation after handover when one cancels"
-          ]
-        }
+      "missing_assertions": [
+        "history marks every system card still waiting as pending, not one answered or decided (#11527): several vault cards waiting at once each said pending in chat_history, a decided one and an answered one no longer; host_sessions' chat_history_scope_share_parity_test holds it in process, no run of this binary has it yet"
       ]
     },
     {

@@ -86,6 +86,11 @@ SHARED_STATION_PREFIXES = (
     "pion/sched/packages/sched_core/",
     "pion/base/packages/base_codec/",
 )
+# The manifests of the workspaces those packages sit in: pionc resolves their `workspace = true` entries through them.
+SHARED_STATION_MANIFESTS = frozenset({
+    "pion/station/pion.toml",
+    "pion/base/pion.toml",
+})
 
 # Packages only the station host links (host_plugins, the example its tests run, host_sessions' scheduler): a change
 # runs the host's jobs, as its own source does; their tests run in their own workspace's workflow.
@@ -95,6 +100,10 @@ HOST_ONLY_SHARED_PREFIXES = (
     "pion/plugin_sdk/examples/tool_linear_demo/manifest.json",
     "pion/sched/packages/sched_core/",
     "pion/sched/packages/sched_plugin/",
+    "pion/sched/pion.toml",
+    "pion/plugin_registry/pion.toml",
+    # (pion/base's line framing, which host_connects links; under CORE_E2E_PREFIXES too, for the client core)
+    "pion/base/packages/wire/",
 )
 
 CODECGEN_RT_PREFIX = "pion/tools/codecgen/packages/codecgen_rt/"
@@ -265,6 +274,9 @@ def plan_paths(paths: list[str], force_all: bool = False, main_mode: bool = Fals
         if p.startswith(CORE_E2E_PREFIXES) and not p.startswith(SHARED_STATION_PREFIXES):
             if not is_test_source(p):
                 out["host_token"] = True
+                if p.startswith(HOST_ONLY_SHARED_PREFIXES):
+                    for k in HOST_RUNTIME_KEYS:
+                        out[k] = True
             continue
 
         if p == "shared/lock.ts":
@@ -287,7 +299,7 @@ def plan_paths(paths: list[str], force_all: bool = False, main_mode: bool = Fals
                     out[k] = True
             continue
 
-        if p.startswith(SHARED_STATION_PREFIXES) or p in STATION_I18N_EXACT:
+        if p.startswith(SHARED_STATION_PREFIXES) or p in STATION_I18N_EXACT or p in SHARED_STATION_MANIFESTS:
             out["main_unit"] = True
             if not is_test_source(p):
                 out["test_harness"] = True

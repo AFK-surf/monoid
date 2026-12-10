@@ -3527,6 +3527,42 @@ jobs:
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
 
+      # Stands in for AFK-surf/pion's "cache progress after a cut" change (unindexed products adopted into the index,
+      # `testmeta` written per task) until the pin includes it, then goes: pionc 57380b7a indexes a test pool's objects
+      # and binaries only when the whole pool ends, so a cut round's finished ones are saved unindexed, and the next
+      # round's first other pionc to end (parity_cli's build, the rules' tests) sweeps them as orphans older than its
+      # 10-minute grace before the pool probes them. Products are published by rename, so a file with a product's name
+      # is whole; refreshed, the pool takes it (a probe needs the file, not its index row) and indexes it as it ends.
+      # Each generation is refreshed once: only what is newer than the marker (what the last cut round published), and
+      # the marker then set after it, so a streak of cut rounds does not keep superseded products alive; a round that
+      # restores anything but a cut round's save (`<prefix>-<run>-<attempt>`) drops the marker and refreshes nothing.
+      # The marker is a dotfile in the CAS: saved and restored with it, and pionc's sweep and the save's trim never
+      # remove dotfiles.
+      - name: Keep a cut round's finished test objects from the orphan sweep
+        if: steps.cas-cache.outputs.cache-hit != 'true'
+        env:
+          MATCHED: ${{ steps.cas-cache.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          cas="$HOME/.cache/pion/cas"
+          marker="$cas/.ci-cut-refreshed"
+          if ! printf '%s' "$MATCHED" | grep -Eq -- '-[0-9]+-[0-9]+$'; then
+            rm -f "$marker"
+            echo "restored ${MATCHED:-nothing}: not a cut round's save"
+            exit 0
+          fi
+          newer=()
+          [ ! -f "$marker" ] || newer=(-newer "$marker")
+          list="$RUNNER_TEMP/cas-refresh.list"
+          # (one `touch` for all of them: a restored CAS holds thousands of objects)
+          { find "$cas/testbin" -maxdepth 1 -type f "${newer[@]}" -regextype posix-extended -regex '.*/[0-9a-f]{64}(\.o)?' -print0
+            find "$cas/obj" -maxdepth 1 -type f "${newer[@]}" -name '*.o' ! -name '*.tmp.*' ! -name '*.s.*' ! -name '*.ssa.*' -print0
+          } 2>/dev/null > "$list" || true
+          n=$(tr -cd '\0' < "$list" | wc -c)
+          [ "$n" -eq 0 ] || xargs -0 touch -c -- < "$list"
+          touch "$marker"
+          echo "refreshed $n test objects, test binaries and objects ${newer:+newer than the last refresh }restored from $MATCHED"
+
       # (zig cross-links the scheduler CLI for arm64, whose decisions run under qemu-user against amd64's: the cache
       # pion-updater.yml and the station's workflows restore, else the pinned download)
       - name: Restore shared Zig 0.16.0 toolchain
