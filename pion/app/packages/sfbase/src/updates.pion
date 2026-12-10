@@ -43,6 +43,9 @@ pub fn update_reset() -> Unit {
     Option::None => ()
   }
   update_follow_stop.v = Option::None
+  update_go_timer_cancel()
+  update_go_gen.v = 0
+  update_go_active_gen.v = 0
   update_pending.set(Option::None)
   update.available.set(Option::None)
   update.asked = false
@@ -150,16 +153,7 @@ pub fn stale_build_action(src : Source) -> Unit {
           update_dialog(src)
           return
         }
-        update.checking.set(true)
-        update_check(src, true, done=fn(_) {
-          update.checking.set(false)
-          match update_now() {
-            .Offered(v, _) | UpdateNow::Failed(v, _) => update_fetch_found(v, true)
-            .Ready(v, _) | .Allow(v) =>
-            ui::update_apply(sf::t("android-misc.updates.updated", args=[("app", sf::product()), ("version", settings::text(Some(v), "versionName"))]))
-            _ => update_dialog(src)
-          }
-        })
+        update_go_inner(src, fallback_dialog=true)
       }
     }
     _ => ui::open_url("https://still.fail/download") |> ignore
@@ -456,27 +450,87 @@ pub fn update_wants_you() -> Bool {
   }
 }
 
+fn update_go_timer_cancel() -> Unit {
+  match update_go_timer_stop.v {
+    Some(stop) => stop()
+    Option::None => ()
+  }
+  update_go_timer_stop.v = Option::None
+}
+
+fn update_go_clock_now() -> Double {
+  match ui::view_tree() {
+    Some(tree) => sf::dmax(tree.root().logic_at(), ui::clock_now())
+    Option::None => ui::clock_now()
+  }
+}
+
+fn update_go_focus() -> Option[view::NodeId] {
+  match ui::view_tree() {
+    Some(tree) => tree.focused_now().0
+    Option::None => Option::None
+  }
+}
+
+fn update_go_inner(src : Source, fallback_dialog~ : Bool = false) -> Unit {
+  let gen = update_go_gen.v + 1
+  update_go_gen.v = gen
+  update_go_active_gen.v = gen
+  let started_at = update_go_clock_now()
+  let start_stay = signals::untracked(fn() { app.nav.top_stay() })
+  let start_shown = sf::last_presented()
+  let start_focus = update_go_focus()
+  update.checking.set(true)
+  update_check(src, true, done=fn(_) {
+    let expired = update_go_active_gen.v != gen || update_go_clock_now() - started_at > update_go_deadline_ms
+    if update_go_active_gen.v == gen {
+      update_go_active_gen.v = 0
+      update_go_timer_cancel()
+      update.checking.set(false)
+    }
+    if expired {
+      return
+    }
+    let still_here = signals::untracked(fn() { app.nav.top_stay() }) == start_stay &&
+    sf::last_presented() == start_shown &&
+    update_go_focus() == start_focus
+    match update_now() {
+      .Offered(v, _) | UpdateNow::Failed(v, _) => update_fetch_found(v, true)
+      .Ready(v, _) | .Allow(v) =>
+      if still_here {
+        ui::update_apply(sf::t("android-misc.updates.updated", args=[("app", sf::product()), ("version", settings::text(Some(v), "versionName"))]))
+      }
+      _ => if fallback_dialog && still_here { update_dialog(src) }
+    }
+  })
+  if update_go_active_gen.v == gen {
+    if ui::view_tree() is Some(tree) {
+      update_go_timer_cancel()
+      update_go_timer_stop.v = Some(tree.root().at_moment(started_at + update_go_deadline_ms, later=true, fn() { // det-ok(page-at-moment): bounded deadline for interactive update_go cloud check
+        update_go_timer_stop.v = Option::None
+        if update_go_active_gen.v == gen {
+          update_go_active_gen.v = 0
+          update.checking.set(false)
+        }
+      }, loc="src/sfbase/updates.pion@stillfail"))
+    }
+  }
+}
+
 ///|
 /// What the person's word does, wherever they give it: still.fail cloud asked now first (what they asked for is the
 /// newest there is, not one heard of a while ago: 2026-10-02 the user, 「更新的不是最新而是当时检查出来的版本」), then a
 /// build offered, or one that failed, downloaded now (on any network); one ready put in place now (the app starts
 /// again as it; on Android, it ends, the newer build's notification opening it), the system's page for the leave to
-/// install apps first where it is wanted. A newer one found meanwhile is the one downloaded. Where it could not ask, what
-/// is known is gone on with.
+/// install apps first where it is wanted. A newer one found meanwhile is the one downloaded. Where it could not ask
+/// within the interactive deadline while the person stays where they pressed, what is known is gone on with; if the
+/// check times out or the person moves on, the ready build is left for the next press or clean quit instead of forcing
+/// an unexpected restart.
 pub fn update_go(src : Source) -> Unit {
   if update.checking.get() {
     return
   }
-  update.checking.set(true)
-  update_check(src, true, done=fn(_) {
-    update.checking.set(false)
-    match update_now() {
-      .Offered(v, _) | UpdateNow::Failed(v, _) => update_fetch_found(v, true)
-      .Ready(v, _) | .Allow(v) =>
-      ui::update_apply(sf::t("android-misc.updates.updated", args=[("app", sf::product()), ("version", settings::text(Some(v), "versionName"))]))
-      _ => ()
-    }
-  })
+  update_go_inner(src)
 }
 
 ///|

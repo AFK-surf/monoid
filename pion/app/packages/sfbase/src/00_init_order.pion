@@ -5637,6 +5637,14 @@ let update_source_rev : signals::Signal[Int] = signals::signal(0)
 // origin: updates.mbt:574:1:37:49
 let update_again_at : signals::Ref[Double] = signals::ref_new(-1.0)
 
+pub let update_go_deadline_ms : Double = 3000.0
+
+let update_go_gen : signals::Ref[Int] = signals::ref_new(0)
+
+let update_go_active_gen : signals::Ref[Int] = signals::ref_new(0)
+
+let update_go_timer_stop : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+
 // origin: updates.mbt:815:1:30:30
 let update_news_most : Int = 5
 
