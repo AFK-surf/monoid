@@ -24,22 +24,22 @@ let SLOT_WAITERS_MOST : Int = 256
 
 // Dial `id` and ask it `request` in workspace `wanted` (the shared one when absent). `slot_deadline` (0: none yet)
 // is when an ask taken up again from the slot queue stops waiting.
-fn Plane::ask(self : Plane,wanted : Option[String],id : String,request : base_codec::Json,body : Option[Bytes],listed : Option[String],answer : Reply,now : Int64,secs : Int64,source : Option[station_sys::ReadOnlyFile]=None,allow_rig : Bool=false,keep_on_no_bytes : Bool=false,background : Bool=false,slot_deadline : Int64=0L) -> Unit {
+fn Plane::ask(self : Plane,wanted : Option[String],id : String,request : base_codec::Json,body : Option[Bytes],listed : Option[String],answer : Reply,now : Int64,secs : Int64,source : Option[station_sys::ReadOnlyFile]=None,allow_rig : Bool=false,keep_on_no_bytes : Bool=false,background : Bool=false,slot_deadline : Int64=0L,meter : Option[AskMeter]=None) -> Unit {
   let method = station_common::json_str_field(request,"method").unwrap_or("")
   // (none waits once the station is stopping: `fail_all_pending` answered those waiting already)
   let waits = !background && !background_peer_method(method) && self.inbox.stopping.load() == 0
   let deadline = if slot_deadline > 0L { slot_deadline } else { now + (if listed.is_some() { LIST_MS } else { SLOT_WAIT_MS }) }
   let wait = fn() -> Unit {
-    self.wait_for_slot(PendingAsk::{ wanted: wanted, peer: id, request: request, body: body, listed: listed, answer: answer, source: source, allow_rig: allow_rig, keep_on_no_bytes: keep_on_no_bytes, background: background, deadline_ms: deadline })
+    self.wait_for_slot(PendingAsk::{ wanted: wanted, peer: id, request: request, body: body, listed: listed, answer: answer, source: source, allow_rig: allow_rig, keep_on_no_bytes: keep_on_no_bytes, background: background, deadline_ms: deadline, meter: meter })
   }
   // (none goes before an ask of its kind already waiting for the same station)
   if waits && slot_deadline == 0L && self.net.bus.slot_waits_for(slot_lane(id,method)) { wait(); return }
-  if body.is_none() && source.is_none() && self.hub_ask(wanted,id,request,listed,answer,now,secs,background=background,wait_slot=if waits { Some(wait) } else { None }) { return }
-  match self.ask_start(wanted,id,request,body,listed,answer,now,secs,source=source,allow_rig=allow_rig,keep_on_no_bytes=keep_on_no_bytes,background=background) {
+  if body.is_none() && source.is_none() && meter.is_none() && self.hub_ask(wanted,id,request,listed,answer,now,secs,background=background,wait_slot=if waits { Some(wait) } else { None }) { return }
+  match self.ask_start(wanted,id,request,body,listed,answer,now,secs,source=source,allow_rig=allow_rig,keep_on_no_bytes=keep_on_no_bytes,background=background,meter=meter) {
     Ok(_) => ()
     Err((why,unreached)) => {
       if unreached && self.net.endpoint < 0L && self.mesh_bind_eligible() && self.net.bus.wait_ms > 0L && self.inbox.stopping.load() == 0 {
-        self.net.bus.enqueue_pending(PendingAsk::{ wanted: wanted, peer: id, request: request, body: body, listed: listed, answer: answer, source: source, allow_rig: allow_rig, keep_on_no_bytes: keep_on_no_bytes, background: background, deadline_ms: now + self.net.bus.wait_ms })
+        self.net.bus.enqueue_pending(PendingAsk::{ wanted: wanted, peer: id, request: request, body: body, listed: listed, answer: answer, source: source, allow_rig: allow_rig, keep_on_no_bytes: keep_on_no_bytes, background: background, deadline_ms: now + self.net.bus.wait_ms, meter: meter })
         return
       }
       if waits && why == PEER_TRANSPORT_BUSY { wait(); return }
@@ -132,7 +132,7 @@ fn Plane::slot_waits_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
       continue
     }
     let before = bus.slot_waiting.length()
-    self.ask(q.wanted,q.peer,q.request,q.body,q.listed,q.answer,now,secs,source=q.source,allow_rig=q.allow_rig,keep_on_no_bytes=q.keep_on_no_bytes,background=q.background,slot_deadline=q.deadline_ms)
+    self.ask(q.wanted,q.peer,q.request,q.body,q.listed,q.answer,now,secs,source=q.source,allow_rig=q.allow_rig,keep_on_no_bytes=q.keep_on_no_bytes,background=q.background,slot_deadline=q.deadline_ms,meter=q.meter)
     if bus.slot_waiting.length() > before { blocked.set(lane,true) }
   }
 }

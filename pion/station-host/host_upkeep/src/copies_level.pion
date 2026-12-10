@@ -55,9 +55,10 @@ struct Failed {
   unreached : Bool
 }
 
-fn ask_place(plane : host_mesh::PlaneInbox, stop : AtomicInt, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+fn ask_place(plane : host_mesh::PlaneInbox, stop : AtomicInt, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes], meter~ : Option[host_mesh::AskMeter] = None) -> Result[host_mesh::PeerAnswer, Failed] {
   let queue = host_mesh::ReplyQueue::new(1)
-  let _ = plane.ask_to(Some(ws), peer, request, bytes, host_mesh::Reply::{queue:queue,token:0L,wake:0L})
+  let reply = host_mesh::Reply::{queue:queue,token:0L,wake:0L}
+  let _ = match meter { Some(m) => plane.ask_metered(Some(ws), peer, request, bytes, reply, m); None => plane.ask_to(Some(ws), peer, request, bytes, reply) }
   // (waited for a while at most, and no longer once the station stops: its copies wait for nothing then)
   let mut waited = 0
   while waited < 600 {
@@ -486,6 +487,7 @@ fn level_place_with(
   on_zstd~ : (Bool) -> Unit = fn(_) { () },
   peer_patch~ : Bool = false,
   on_patch~ : (Bool) -> Unit = fn(_) { () },
+  include_transcripts~ : Bool = true,
 ) -> Result[Levelled, Failed] {
   let origin = own.origin
   let mut use_zstd = peer_zstd
@@ -536,12 +538,15 @@ fn level_place_with(
     }
   }
   let all_tf = tf.unwrap_or(Map::new())
+  // (the transcripts this place is to hold: none for a keeper station, which holds the chats alone, places.ts `ownTf`;
+  // the head it is put still names them all, so a copy at the same head never conflicts)
+  let own_tf : Map[String,Int64] = if include_transcripts { all_tf } else { Map::new() }
   // (the chats' own files first, then the transcripts: a transcript a file also names is the chat's)
   let lacking_chat : Array[String] = []
   let lacking_tr : Array[String] = []
   let mut wanted = 0
   for h in own.files.keys() { wanted += 1; if !k.files.contains(h) { lacking_chat.push(h) } }
-  for h in all_tf.keys() { if own.files.contains(h) { continue }; wanted += 1; if !k.files.contains(h) { lacking_tr.push(h) } }
+  for h in own_tf.keys() { if own.files.contains(h) { continue }; wanted += 1; if !k.files.contains(h) { lacking_tr.push(h) } }
   let asked : Array[String] = []
   for h in lacking_chat { asked.push(h) }
   for h in lacking_tr { asked.push(h) }
@@ -567,7 +572,7 @@ fn level_place_with(
     progress(k, uploaded)
     Ok(())
   }
-  for h in lacking_chat { send(h, all_tf.contains(h))? }
+  for h in lacking_chat { send(h, own_tf.contains(h))? }
   // (the chats as far as they go now, before the transcripts still to send: a head naming only those held, partial)
   if sendable_tr > 0 && k.to != own.to {
     put_head_known(ask, ws, wire_head(own, tf, Some(k.files)), k, use_patch, set_patch, peer_zstd=use_zstd, on_zstd=set_zstd)?
@@ -602,7 +607,8 @@ fn level_place_with(
             k.to = own.to
             k.made = own.made
             add_all(k.kept, t.files)
-            add_all(k.kept, ttf)
+            // (without transcripts, those this station's head names are not kept for the target's: they go)
+            for x in ttf.keys() { if include_transcripts || !all_tf.contains(x) { k.kept.set(x, true) } }
           }
           _ => return Err(fail("head conflict: existing same-to full head does not cover incoming head"))
         }
@@ -630,7 +636,7 @@ fn level_place_with(
   let old_files : Array[String] = []
   if !k.unverified && k.files.length() > wanted - missing {
     for f in k.files.keys() {
-      if !own.files.contains(f) && !all_tf.contains(f) && !k.others.contains(f) && !k.kept.contains(f) { old_files.push(f) }
+      if !own.files.contains(f) && !own_tf.contains(f) && !k.others.contains(f) && !k.kept.contains(f) { old_files.push(f) }
     }
   }
   let mut at = 0
@@ -638,7 +644,10 @@ fn level_place_with(
     let end = if at + drop_page_size < old_files.length() { at + drop_page_size } else { old_files.length() }
     let page : Array[String] = []
     for i in at..<end { page.push(old_files[i]) }
-    let _ = ask(req("replica.drop", ws, origin, [("gen",base_codec::json_str(own.gen)),("batches",strs_json(old_batches)),("files",strs_json(page))]), None)?
+    let fields = [("gen",base_codec::json_str(own.gen)),("batches",strs_json(old_batches)),("files",strs_json(page))]
+    // (the transcripts the current generation names go too: a keeper holds the chats alone, places.ts `dropOpts`)
+    if !include_transcripts { fields.push(("allowCurrentGenTranscripts",base_codec::json_bool(true))) }
+    let _ = ask(req("replica.drop", ws, origin, fields), None)?
     for b in old_batches { let _ = k.batches.remove(b) }
     old_batches.clear()
     for f in page { let _ = k.files.remove(f) }

@@ -21,6 +21,7 @@ struct PendingAsk {
   keep_on_no_bytes : Bool
   background : Bool
   deadline_ms : Int64
+  meter : Option[AskMeter]
 }
 
 struct PeerBus {
@@ -116,7 +117,7 @@ fn Plane::attach_transport(self : Plane, handle : Int64, now : Int64, secs : Int
   self.inbox.listening.store(1)
   let queued = self.net.bus.drain_on_attach()
   for q in queued {
-    self.ask(q.wanted, q.peer, q.request, q.body, q.listed, q.answer, now, secs, source=q.source, allow_rig=q.allow_rig, keep_on_no_bytes=q.keep_on_no_bytes, background=q.background)
+    self.ask(q.wanted, q.peer, q.request, q.body, q.listed, q.answer, now, secs, source=q.source, allow_rig=q.allow_rig, keep_on_no_bytes=q.keep_on_no_bytes, background=q.background, meter=q.meter)
   }
 }
 
