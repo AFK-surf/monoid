@@ -766,11 +766,15 @@ export const AgentsLive = (control: Control) =>
       // stations in the workspace over the mesh when `shared: true`).
       const managedMcp = new ManagedMcp({
         config,
+        dataDir: data,
         clock: hub.clock,
         onStatusChanged: () => events.overviewSoon("processStatus"),
+        workspaces: () => cloud.fullMemberships().map((m) => m.workspace),
         peers: (ws) => {
+          const membership = cloud.membership(ws);
+          if (!membership) return null;
           const selfId = cloud.state?.station ?? null;
-          return (cloud.membership(ws)?.peers ?? [])
+          return membership.peers
             .filter((p) => p.id !== selfId)
             .map((p) => ({ id: p.id, name: p.name ?? p.id }));
         },
@@ -1078,7 +1082,10 @@ export const AgentsLive = (control: Control) =>
           rowsSaid = now;
           events.rowsChanged(null);
         }),
-        cloud.listen(() => events.overviewSoon("cloud")),
+        cloud.listen(() => {
+          managedMcp.peersChanged();
+          events.overviewSoon("cloud");
+        }),
       ];
 
       // In a workspace, or out of it, as cloud.json says, from now on; and in which of them.

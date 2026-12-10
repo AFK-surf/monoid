@@ -43,6 +43,7 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry("config.json.bak-*", StorageClass::BoundedEphemeral, "settings as they were before a change", reclaim=Some("Upkeep: the newest 3 kept")),
     manifest_entry("presence.json", StorageClass::BoundedEphemeral, "whether the station is online (older stations)", max_bytes=Some(MIB)),
     manifest_entry("model-catalog.json", StorageClass::BoundedEphemeral, "the models' catalog as last read", max_bytes=Some(16L * MIB)),
+    manifest_entry("mcp-catalog.json", StorageClass::BoundedEphemeral, "cached local and peer-shared managed MCP tool catalogs (host_upkeep/managed_mcp_peers.pion)", max_bytes=Some(16L * MIB), reclaim=Some("rewritten in place by ManagedMcp")),
     manifest_entry("repo-index.json", StorageClass::BoundedEphemeral, "the repositories found on the machine", max_bytes=Some(64L * MIB)),
     manifest_entry(UPKEEP_STATE_FILE, StorageClass::BoundedEphemeral, "persistent timestamps and idle-rebuildable memo for periodic upkeep", max_bytes=Some(MIB), reclaim=Some("Upkeep / Hub: rewritten in place, idleMeasured capped at 4096")),
     manifest_entry("remote-connects.json", StorageClass::Authoritative, "connects of other stations (connects/keys.ts)"),
