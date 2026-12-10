@@ -239,7 +239,7 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     assert.equal(said(events), "hello");
 
     const started = JSON.parse(readFileSync(o.dump, "utf8").trim());
-    const mcp = JSON.stringify({ mcpServers: { stillfail: { type: "http", url: o.mcpUrl, headers: { Authorization: "Bearer ${STILLFAIL_MCP_TOKEN}" } } } });
+    const mcp = JSON.stringify({ mcpServers: { stillfail: { type: "http", url: `${o.mcpUrl}/core`, headers: { Authorization: "Bearer ${STILLFAIL_MCP_TOKEN}" } } } });
     const expectedInstructionsFile = join(o.profile.home, "stillfail", `${createHash("sha256").update(o.key).digest("hex").slice(0, 16)}.md`);
     assert.deepEqual(started.argv, [
       "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
