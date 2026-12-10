@@ -709,11 +709,11 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
     if err_msg.is_some() { h.end_all_terminals() }
     tcp_close(w, listener)
   })
+  let _ = unsetenv("STILLFAIL_MESH_FRONT".as_cstr())
   match ran_connects_9 {
     Err(e) => return Err("with_connects failed: " + e)
     Ok(_) => ()
   }
-  let _ = unsetenv("STILLFAIL_MESH_FRONT".as_cstr())
   if err_msg.is_some() {
     if live_term_id != "" {
       let live_m = fs_read(w, data_dir + "/run/runners/" + live_term_id + ".json").unwrap_or("")
