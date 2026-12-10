@@ -25,3 +25,7 @@
 - When Node and its programs stay past their combined hard limit, request a launcher handover (`station/src/ops/restart.ts` `restarter`), never `becomeOther` or exit (which would kill sessions when no launcher exists).
 - Track the launcher's front separately. When it stays past its limit, ask the launcher to restart it (`restartFront` in `station/src/ops/launcher.ts`, `station/native/launcher/src/lifecycle.rs` `restart_front`) and hand Node over to the new front.
 - Bound stdin to reader programs on both sides: Node kills a program leaving `STDIN_MOST` unread (`station/src/read/mb-reader.ts`), and the program pauses stdin reading past `STH_STDIN_MOST` (`pion/station/packages/host_shim/native/station_host.c`) without blocking tokio answer threads.
+
+## Processes a run/ file names
+
+- A pid in `<data>/run` (`hub.json`, `station.json`) names a process only as `station/src/ops/previous.ts` `judge` (Pion: `pion/station-main/packages/station_ops/src/previous.pion`) says: same boot and start ticks where Linux says them, else not started after the mark says (or the file was written); another user's (EPERM) never. Never `kill(pid, 0)` alone: after a reboot the pid is another program's, and whatever waits for it waits for good. What waits for the process before to exit is bounded (`PREVIOUS_EXIT_LIMIT_MS`), as a process stuck in the kernel outlives SIGKILL.

@@ -127,7 +127,7 @@ test("the station's readers start no usage checker: made and warmed, it waits fo
       const readers = yield* ReadersService;
       assert.equal((readers as unknown as { minutes: MinuteReader | null }).minutes, null, "no checker made");
       assert.equal(running("usage-check"), 0, "no checker's program");
-    })).pipe(Effect.provide(ReadersAndStore.pipe(Layer.provide(Layer.succeed(Previous)({ pid: null, gone: Promise.resolve(), exited: Promise.resolve() })), Layer.provide(paths)))));
+    })).pipe(Effect.provide(ReadersAndStore.pipe(Layer.provide(Layer.succeed(Previous)({ pid: null, gone: Promise.resolve(), exited: Promise.resolve(), mark: `{"pid":${process.pid}}\n` })), Layer.provide(paths)))));
   } finally {
     rmSync(data, { recursive: true, force: true });
   }
