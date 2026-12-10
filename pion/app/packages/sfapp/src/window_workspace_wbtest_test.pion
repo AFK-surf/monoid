@@ -163,7 +163,10 @@ test "大屏 on Windows, at 60 and 120 frames a second: a workspace's own window
     t.set_window_inset_of(wid, true)
     t.run_for(ui::move_most_ms)
     let docks = signals::ref_new(0)
-    t.in_window(wid, fn() { docks.v = t.all(.Button, label=sf::t("web-pages.window.backToMain")).length() })
+    t.in_window(wid, fn() {
+      docks.v = t.all(.Button, label=sf::t("web-pages.window.backToMain")).length()
+      assert_no_wk_faults(t, "\{at}: workspace window initial")
+    })
     if docks.v != 1 { panic("\{at}: \{docks.v} 移回主窗口 in its window") }
     if !wsw_press(t, wid, sf::t("web-pages.window.backToMain")) { panic("\{at}: not pressed") }
     t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
@@ -717,4 +720,36 @@ test "大屏 in a browser's tab (no windows of this run): a workspace's key's me
   if !(t.windows_beside().is_empty()) { panic("a window of the page's opened beside its tab") }
   // (the tab goes on showing what it showed)
   if ws_seen(t, src, 0).0 != first { panic("the tab moved") }
+}
+
+///|
+test "大屏 on Windows: a chat opened from the first window into a workspace's own window clears all 4 window keys" {
+  new_run()
+  let src = ws_calls(sffixture::fixture("home"), [])
+  let t = wsw_tester(src, 60.0, platform=3)
+  let first = ws_seen(t, src, 0).0
+  let other = match collections::arr_iter(wsw_all(src)).find_first(fn(w) { w.0 != first }) {
+    Some(w) => w.0
+    None => panic("no other workspace")
+  }
+  if !sfbase::workspace_window_open(other) { panic("not opened") }
+  t.run_for(ui::move_most_ms)
+  let wid = sfbase::workspace_window_of(other).unwrap_or(0)
+  if wid <= 0 { panic("missing workspace window id") }
+  t.set_window_inset_of(wid, true)
+  t.run_for(ui::move_most_ms)
+  // Trigger initial chat_bar_wide_node mount + first by_room layout in `wid` from Window 0's context.
+  let target = sfbase::LinkTarget::{ ..sfbase::link_target(codec::Json::Null), opens: "chat", workspace: other, station: "st1", chat: "s-review" }
+  let p = sfbase::Page::Chat(sfbase::ChatRef::{ station: other + "/st1", session: "s-review", title: "", station_name: "" })
+  sfbase::open_target(src, target, false, None) |> ignore
+  t.run_for(ui::move_most_ms)
+  if !ws_seen(t, src, wid).1.contains(p) { panic("chat did not open in workspace window") }
+  let docks = signals::ref_new(0)
+  t.in_window(wid, fn() {
+    docks.v = t.all(.Button, label=sf::t("web-pages.window.backToMain")).length()
+    assert_no_wk_faults(t, "Windows workspace window cross-window chat open")
+  })
+  if docks.v != 1 { panic("\{docks.v} 移回主窗口 in workspace window") }
+  t.close_window_beside(wid)
+  t.run_for(ui::move_most_ms)
 }
