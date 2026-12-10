@@ -205,7 +205,7 @@ pub fn sample_chat(i : Int) -> sfbase::ChatItem {
 /// The ink of a settled chat's row (all its work done or dropped, the archive box leading its second line:
 /// @sfbase.row_lead), its title and its second line alike: the words' own ink at settled_share, a step under the muted
 /// grey (some palettes' muted is all but the words' own, so a settled row read as a live one) and still over 4.5 to 1
-/// on every list's ground and on the row chosen (5.6 to 1 on Comma's light list).
+/// on every list's ground and on the row chosen (5.7 to 1 on Comma's light list).
 pub fn settled_ink(p : sf::Palette) -> Int64 {
   sf::alpha(p.text, settled_share)
 }
