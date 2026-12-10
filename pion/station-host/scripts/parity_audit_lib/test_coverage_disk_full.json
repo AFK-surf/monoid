@@ -1,0 +1,26 @@
+{
+ "track": "D182-disk-full",
+ "scope": "station/test/disk-full.test.ts",
+ "total": 1,
+ "entries": [
+  {
+   "ts_file": "station/test/disk-full.test.ts",
+   "status": "partial",
+   "pion_tests": [
+    {
+     "file": "pion/station-host/tests/e2e/blackbox-http-local-status.test.ts",
+     "test": "blackbox HTTP: a status.sock that cannot be had (a full disk refusing it) leaves the station up without its local status"
+    }
+   ],
+   "bugs_fixed": [
+    "host_main/src/{main,rig}.pion: a status.sock that cannot be bound is logged as a warning and the station runs without its local status door; it ended the station with \"cannot open status socket\""
+   ],
+   "missing_assertions": [
+    "a presence frame whose cloud.json write fails: Pion's CloudStore::save_state error is dropped (`let _ =`) and the frame stays in memory, where Node puts the state back and ends the socket; no Pion case holds either",
+    "a joined lock taking over as the home one with a rename refused half way: no Pion case for the put-back",
+    "mcp.sock refused by a full disk and run/ files an event writes: no Pion case"
+   ],
+   "notes": "The Node station's ENOSPC cases. Pion returns errors as values, so none of these ends its process; only the status socket ended it, and that has its black-box case."
+  }
+ ]
+}

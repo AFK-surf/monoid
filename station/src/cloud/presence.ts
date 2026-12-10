@@ -218,6 +218,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
     let unlisten = () => {};
     let unlistenWays = () => {};
     let unlistenPerson = () => {};
+    let notKept: (error: unknown) => void = () => {};
     const personRetries = new PersonLockRetries(after);
     try {
       const state = s.state!;
@@ -251,15 +252,29 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
           else socket.close();
           return;
         }
-        replaySkippedRigFrame(s, (frame) => open() && send(frame));
+        try {
+          replaySkippedRigFrame(s, (frame) => open() && send(frame));
+        } catch (error) {
+          return notKept(error);
+        }
         tell();
         tellWays();
       });
       if (plane.provider === "stillfail") unlistenWays = waysOf(s).listen(tellWays);
       let failed: Error | null = null;
+      // What the plane said that this station could not take (a write a full disk refused: ENOSPC, or anything else it
+      // threw; the error's code says which): not taken, said as an error, and never thrown out of the socket's
+      // callbacks, which ended the process. The socket is ended: the
+      // plane says its state again as the next one opens (its first frame, cloud/src/station.ts), with the backoff.
+      notKept = (error: unknown) => {
+        const e = error instanceof Error ? (error as NodeJS.ErrnoException & { dest?: string }) : new Error(String(error));
+        log.error("presence", "what the control plane said was not taken; taken as it says it again", writeFailure(e));
+        failed ??= e;
+        socket.terminate();
+      };
       socket.on("unexpected-response", (_, response) => {
         if (response.statusCode === 404) {
-          removed(s, 404);
+          removedKept(s, 404);
           failed = new Error("station removed");
         } else {
           failed = new Error(`${plane.name} answered ${response.statusCode}`);
@@ -268,7 +283,11 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
       });
       socket.on("error", (error) => (failed ??= error));
       socket.on("open", () => {
-        takenBack(s, plane);
+        try {
+          takenBack(s, plane);
+        } catch (error) {
+          return notKept(error);
+        }
         // Another station on this key still, until this socket holds (Replaced).
         writePresence(true, replaced.conflict ? CONFLICT_ERROR : null, replaced.conflict);
         log.info("presence", `online at ${plane.name}`);
@@ -358,7 +377,13 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         }
         if (cloudSaid(body, said)) return;
         if (body?.type === "tool") tool(s, plane, socket, body);
-        else applyFrame(s, body, (frame) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(frame)), personOpts);
+        else {
+          try {
+            applyFrame(s, body, (frame) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(frame)), personOpts);
+          } catch (error) {
+            notKept(error);
+          }
+        }
       });
       socket.on("close", (code, reason) => {
         ping?.();
@@ -370,7 +395,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
           resume(Effect.succeed({ why: "cloud origin changed", code: null, held: true, reconnectNow: true }));
           return;
         }
-        if (code === CLOSE_REMOVED) removed(s, CLOSE_REMOVED);
+        if (code === CLOSE_REMOVED) removedKept(s, CLOSE_REMOVED);
         // With its code and reason: replaced by another socket of this station's (4000), silent (4008), the cloud restarting (1001, 1012)…
         const why = reason.length > 0 ? `${code} ${reason.toString("utf8")}` : String(code);
         resume(failed ? Effect.fail(failed) : Effect.succeed({ why: `${plane.name} closed the presence socket (${why})`, code, held }));
@@ -478,6 +503,26 @@ function removed(s: CloudState, code: number) {
     st.removed_at = nowSecs();
     st.removed_code = code;
   });
+}
+
+/// `removed`, its write failing said and not thrown (the socket's callbacks): the cloud refuses the next socket again,
+/// and it is written then.
+function removedKept(s: CloudState, code: number) {
+  try {
+    removed(s, code);
+  } catch (error) {
+    log.error("presence", "this station's removal from its workspace was not written", writeFailure(error as NodeJS.ErrnoException));
+  }
+}
+
+/// What a failed write says in the log: the file (and where it was renamed to), the error's code (ENOSPC) and words.
+export function writeFailure(e: NodeJS.ErrnoException & { dest?: string }): Record<string, string> {
+  return {
+    ...(typeof e.path === "string" ? { path: e.path } : {}),
+    ...(typeof e.dest === "string" ? { dest: e.dest } : {}),
+    ...(typeof e.code === "string" ? { code: e.code } : {}),
+    error: e.message,
+  };
 }
 
 /// The cloud took the socket: a station it had removed is in its workspace again.
@@ -885,6 +930,8 @@ function takeFromPlane(s: CloudState, raw: unknown[], ws: string | null = null, 
       }
     }
   } catch (e) {
+    // Not written (a full disk): not the rules' refusal; the socket's handler says it and asks for it again.
+    if (typeof (e as NodeJS.ErrnoException).syscall === "string") throw e;
     log.warn("lock", "the control plane's lock entries were refused", { error: (e as Error).message });
   }
 }

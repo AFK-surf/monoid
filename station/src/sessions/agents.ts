@@ -41,7 +41,7 @@ import { ModelServers, modelRunnersDir } from "../agents/model-servers.ts";
 import { sweepRunners } from "../agents/runner.ts";
 import type { Control } from "../ops/launcher.ts";
 import { log } from "../ops/log.ts";
-import { mcpPortFile, ownData, portsToTry, rememberedMcpPort } from "../ops/files.ts";
+import { mcpPortFile, ownData, portsToTry, rememberedMcpPort, tellInRun } from "../ops/files.ts";
 import { AdminHost, ControlPlane, Events, Grants, HelperFolders, Key, Own, Parts, Paths, Peers, Previous, Readers, RigSide, ScreenRegistry, StationConfig, StationPacked, Store, Up, AgentsSide, MeshSide, type HubNow } from "../services.ts";
 import { claudeCredentialsFile, codexAuthFile } from "../agents/machine-logins.ts";
 import { permissionsView } from "../api/routes/permissions.ts";
@@ -1276,7 +1276,9 @@ export const AgentsLive = (control: Control) =>
               if (!passed || i === tries.length - 1) throw error;
             }
           }
-          writeFileSync(mcpPortFile(data), `{"port":${door!.port}}\n`);
+          // (not written, on a full disk: said, and the door serves all the same; the next start may take another port)
+          const unsaid = tellInRun(mcpPortFile(data), `{"port":${door!.port}}\n`);
+          if (unsaid !== null) log.warn("station", "the agents' door's port was not written to run/mcp.json", { error: unsaid.message });
         }
         const opened = door!;
         jobs.setNotifyUrl(opened.url.replace(/\/mcp$/, "/jobs/notify"));
@@ -1445,7 +1447,8 @@ export const AgentsLive = (control: Control) =>
       // people's messages waiting for up to 10 minutes.
       control.on("drain", () => {
         log.info("station", "drained: running turns are handed over to the next start");
-        writeFileSync(join(run, "drained"), "idle\n");
+        const unsaid = tellInRun(join(run, "drained"), "idle\n");
+        if (unsaid !== null) log.warn("station", "the drain was not written to run/drained", { error: unsaid.message });
         control.drained("idle");
       });
 

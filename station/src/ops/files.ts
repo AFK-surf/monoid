@@ -1,5 +1,5 @@
 // Files the station keeps: where its data directory is, and writing them whole (a reader never sees half a file).
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { copyFile, mkdir, open, opendir, rename, rm, stat, utimes } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -92,6 +92,19 @@ export function writePrivate(path: string, data: string | Uint8Array, opts?: Ren
   } catch (error) {
     try { rmSync(tmp, { force: true }); } catch {} // sync: remove failed private temp file beside target
     throw error;
+  }
+}
+
+/// A small file under <data>/run that only tells whoever reads it something (the loopback port, a drain), written on
+/// the caller's thread. Its callers are events (a server listening, the launcher's drain), where a throw ends the
+/// process: one not written (a full disk: ENOSPC) is given back for the caller to say, never thrown.
+export function tellInRun(path: string, text: string, write: (path: string, text: string) => void = writeFileSync): Error | null {
+  try {
+    mkdirSync(dirname(path), { recursive: true }); // sync: a small file an event writes as it is heard
+    write(path, text); // sync: the same
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error : new Error(String(error));
   }
 }
 

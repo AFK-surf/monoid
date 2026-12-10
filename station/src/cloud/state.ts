@@ -3,7 +3,7 @@
 // change and told to whoever listens; the file is watched only for `enroll` writing it from another process.
 import { CloudTransport, type CloudEntry } from "./transport.ts";
 import type { Clock } from "effect";
-import { type FSWatcher, existsSync, mkdirSync, readFileSync, rmSync, watch } from "node:fs";
+import { type FSWatcher, existsSync, mkdirSync, readFileSync, renameSync, rmSync, watch } from "node:fs";
 import { dirname, join } from "node:path";
 import { nowSecs, renameSyncRetrying, writePrivate } from "../ops/files.ts";
 import { wall } from "../ops/fibers.ts";
@@ -1291,28 +1291,38 @@ export class Cloud {
     if (this.chain() !== null && this.chain(ws) === null) return false;
     const oldHome = this.state?.workspace ?? null;
     this.writing = true;
+    // Every rename first, what no file replaces removed only once they all went: one that fails (a full disk refuses a
+    // rename: ENOSPC) puts back those before it and throws, the files and this process's locks as they were. Left half
+    // moved, the home lock was off its place, and the step taken again removed the old home's moved lock.
+    const moved: (readonly [string, string])[] = [];
+    const gone: string[] = [];
+    const move = (from: string, to: string) => {
+      if (!existsSync(from)) return void gone.push(to); // sync: atomic lock handover beside cloud.json
+      renameSyncRetrying(from, to); // sync: atomic lock handover beside cloud.json
+      moved.push([from, to]);
+    };
     try {
       if (demoteOldHome && oldHome !== null && oldHome !== "" && oldHome !== ws) {
         mkdirSync(dirname(joinedLockPath(this.data, oldHome)), { recursive: true }); // sync: atomic lock handover beside cloud.json
-        for (const [from, to] of [
-          [lockPath(this.data), joinedLockPath(this.data, oldHome)],
-          [turnedOffPath(lockPath(this.data)), turnedOffPath(joinedLockPath(this.data, oldHome))],
-          [resetReceiptPath(lockPath(this.data)), resetReceiptPath(joinedLockPath(this.data, oldHome))],
-          [pendingLockPath(this.data), joinedPendingPath(this.data, oldHome)],
-        ] as const) {
-          if (existsSync(from)) renameSyncRetrying(from, to); // sync: atomic lock handover beside cloud.json
-          else rmSync(to, { force: true }); // sync: atomic lock handover beside cloud.json
+        move(lockPath(this.data), joinedLockPath(this.data, oldHome));
+        move(turnedOffPath(lockPath(this.data)), turnedOffPath(joinedLockPath(this.data, oldHome)));
+        move(resetReceiptPath(lockPath(this.data)), resetReceiptPath(joinedLockPath(this.data, oldHome)));
+        move(pendingLockPath(this.data), joinedPendingPath(this.data, oldHome));
+      }
+      move(joinedLockPath(this.data, ws), lockPath(this.data));
+      move(turnedOffPath(joinedLockPath(this.data, ws)), turnedOffPath(lockPath(this.data)));
+      move(resetReceiptPath(joinedLockPath(this.data, ws)), resetReceiptPath(lockPath(this.data)));
+      move(joinedPendingPath(this.data, ws), pendingLockPath(this.data));
+      for (const to of gone) rmSync(to, { force: true }); // sync: atomic lock handover beside cloud.json
+    } catch (error) {
+      for (const [from, to] of moved.reverse()) {
+        try {
+          renameSync(to, from); // sync: the same lock handover, put back
+        } catch (back) {
+          log.error("lock", "a lock file of a handover that failed was not put back", { from: to, to: from, error: (back as Error).message });
         }
       }
-      for (const [from, to] of [
-        [joinedLockPath(this.data, ws), lockPath(this.data)],
-        [turnedOffPath(joinedLockPath(this.data, ws)), turnedOffPath(lockPath(this.data))],
-        [resetReceiptPath(joinedLockPath(this.data, ws)), resetReceiptPath(lockPath(this.data))],
-        [joinedPendingPath(this.data, ws), pendingLockPath(this.data)],
-      ] as const) {
-        if (existsSync(from)) renameSyncRetrying(from, to); // sync: atomic lock handover beside cloud.json
-        else rmSync(to, { force: true });
-      }
+      throw error;
     } finally {
       wall.after(100, () => (this.writing = false));
     }
