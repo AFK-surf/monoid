@@ -204,6 +204,45 @@ test("the pointer is held for the view whose app holds it, its controllers go to
 
 const heldPad: PadRead = { index: 0, connected: true, mapping: "standard", buttons: [{ pressed: true, value: 1 }], axes: [] };
 
+for (const lostControl of [true, false]) {
+  test(lostControl ? "a pointer lock granted after control ends is released" : "a pointer lock granted to a live view stays held", (t) => {
+    let requested = 0;
+    let exits = 0;
+    const canvas = { requestPointerLock: () => { requested++; } };
+    const doc = new class extends EventTarget {
+      pointerLockElement: typeof canvas | null = null;
+      exitPointerLock(): void {
+        exits++;
+        this.pointerLockElement = null;
+        this.dispatchEvent(new Event("pointerlockchange"));
+      }
+    }();
+    const target = new EventTarget();
+    const globals = { document: doc, addEventListener: target.addEventListener.bind(target) };
+    for (const [name, value] of Object.entries(globals)) {
+      const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+      Object.defineProperty(globalThis, name, { configurable: true, value });
+      t.after(() => {
+        if (previous) Object.defineProperty(globalThis, name, previous);
+        else Reflect.deleteProperty(globalThis, name);
+      });
+    }
+    const page = new ScreenPeripherals({ post: () => undefined, canvas: () => canvas as unknown as HTMLCanvasElement });
+    page.fromApp({ id: 7, call: "screen.view", params: { view: "mbui-1" } });
+    page.fromCore({ id: 7, value: { state: { phase: "live", control: true, pointerLock: true } } });
+    page.fromApp({ id: 8, call: "screen.input", params: { view: "mbui-1", input: { t: "pointer", kind: "down" } } });
+    assert.equal(requested, 1);
+    if (lostControl) {
+      page.fromApp({ id: 7, cancel: true });
+      assert.equal(exits, 0, "the browser has not granted the lock yet");
+    }
+    doc.pointerLockElement = canvas;
+    doc.dispatchEvent(new Event("pointerlockchange"));
+    assert.equal(doc.pointerLockElement, lostControl ? null : canvas);
+    assert.equal(exits, lostControl ? 1 : 0);
+  });
+}
+
 function gamepadPage(t: TestContext) {
   const frames = new Map<number, FrameRequestCallback>();
   let nextFrame = 0;

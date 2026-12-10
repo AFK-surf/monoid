@@ -414,8 +414,13 @@ export class ScreenPeripherals {
     addEventListener("gamepaddisconnected", () => this.sync());
     document.addEventListener("fullscreenchange", () => this.sync());
     document.addEventListener("pointerlockchange", () => {
-      // (let go of by the person, Escape: pressed on the picture again to hold it again)
-      if (document.pointerLockElement !== this.#reach.canvas()) this.#locked = null;
+      const canvas = this.#reach.canvas();
+      if (!canvas || document.pointerLockElement !== canvas) {
+        this.#locked = null;
+      } else if (this.#locked === null) {
+        // The view stopped driving while the browser was still granting the lock.
+        this.#unlockPointer();
+      }
     });
     for (const name of ["pointerdown", "pointermove", "pointerup"]) addEventListener(name, this.#held as EventListener, { capture: true });
   }
