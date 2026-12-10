@@ -28,7 +28,9 @@ export const FEEDBACK_DISMISSED = "feedbackDismissed";
 const DISMISSED_KEPT = 200;
 
 /// Compact revision token (`<reportCount>:<maxNumber>:<replyCount>:<maxReplyId>`) matching cloud's `/v1/me`
-/// `feedback_latest`, or `null` when the kept record has no replied reports.
+/// `feedback_latest`, or `null` when the kept record has no replied reports. Tracks visible report count, max report
+/// number, reply count, and max reply ID (title edits or author display-name renames refresh on the next reply or
+/// feedback event).
 export function feedbackRevision(kept: unknown): string | null {
   if (!isObject(kept) || !Array.isArray(kept.feedback)) return null;
   let reportCount = 0;

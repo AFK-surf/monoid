@@ -1654,10 +1654,12 @@ test("GET /v1/me includes feedback_latest revision tokens only for workspaces wi
     assert.deepEqual(me2.feedback_latest, { [ws1]: `1:1:1:${teamAns.id}` });
     assert.equal(ws2 in me2.feedback_latest, false);
 
-    // 3. After a member reply on ws1, the reply count and maxReplyId advance in feedback_latest.
+    // 3. After a member reply on ws1, the reply count and maxReplyId advance in feedback_latest
+    //    (sort ids defensively since two ulid() calls in the same millisecond order randomly).
     const memberAns = (await (await alice("POST", `/v1/workspaces/${ws1}/feedback/${fbId}/reply`, { text: "Thanks!" })).json()) as { id: string };
+    const maxReplyId = [teamAns.id, memberAns.id].sort().at(-1)!;
     const me3 = (await (await alice("GET", "/v1/me")).json()) as { feedback_latest: Record<string, string> };
-    assert.deepEqual(me3.feedback_latest, { [ws1]: `1:1:2:${memberAns.id}` });
+    assert.deepEqual(me3.feedback_latest, { [ws1]: `1:1:2:${maxReplyId}` });
   } finally {
     await h.close();
   }

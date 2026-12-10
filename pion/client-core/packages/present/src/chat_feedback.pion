@@ -14,7 +14,9 @@ pub let FEEDBACK_DISMISSED : String = "feedbackDismissed"
 pub let FEEDBACK_DISMISSED_KEPT : Int = 200
 
 /// Compact revision token (`<reportCount>:<maxNumber>:<replyCount>:<maxReplyId>`) matching cloud's `/v1/me`
-/// `feedback_latest`, or `None` when the kept record has no replied reports (`feedbackRevision`).
+/// `feedback_latest`, or `None` when the kept record has no replied reports (`feedbackRevision`). Tracks visible
+/// report count, max report number, reply count, and max reply ID (title edits or author display-name renames
+/// refresh on the next reply or feedback event).
 pub fn feedback_revision(kept : base_codec::Json) -> Option[String] {
   if !cj_is_obj(kept) {
     return None

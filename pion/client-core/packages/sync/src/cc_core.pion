@@ -132,6 +132,11 @@ pub struct ClientCore {
   mut feedback_cloud_ready : Bool
   feedback_synced : Map[String, Bool]
   feedback_dirty : Map[String, Bool]
+  feedback_inflight : Map[String, Int64]
+  feedback_live_seq : Map[String, Int64]
+  mut feedback_me_seq : Int64
+  mut feedback_me_fresh : Bool
+  mut feedback_awaiting_me : Bool
   mut feedback_retry_gen : Int
   mut feedback_retry_active : Bool
   feedback_retry_ids : Map[String, Bool]
@@ -551,6 +556,11 @@ pub fn ClientCore::new(
     feedback_cloud_ready: false,
     feedback_synced: Map::new(),
     feedback_dirty: Map::new(),
+    feedback_inflight: Map::new(),
+    feedback_live_seq: Map::new(),
+    feedback_me_seq: 0L,
+    feedback_me_fresh: false,
+    feedback_awaiting_me: false,
     feedback_retry_gen: 0,
     feedback_retry_active: false,
     feedback_retry_ids: Map::new(),

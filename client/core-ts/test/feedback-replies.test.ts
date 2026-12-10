@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { STORAGE_KEY } from "../src/accounts.ts";
 import { Core } from "../src/core.ts";
 import { chatFeedback, feedbackRevision } from "../src/feedback-replies.ts";
-import { LIMITED_MS } from "../src/sync/cloud.ts";
+import { FEEDBACK_LIMITED_MS } from "../src/sync/cloud.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import { FakeHost, jsonResponse } from "../src/testing.ts";
 import { account, answers, apply, call, nowS, subscribe, v } from "./helpers.ts";
@@ -179,7 +179,7 @@ test("startup and reconnect skip /feedback when /v1/me feedback_latest confirms 
   }
 });
 
-test("a 429 on /feedback halts remaining queued feedback reads for that account and retries once after LIMITED_MS", async () => {
+test("a 429 on /feedback halts remaining queued feedback reads for that account, allows forced self-reply, and retries once after FEEDBACK_LIMITED_MS", async () => {
   const host = new FakeHost();
   host.store(STORAGE_KEY, [account("s1", "a@x.com", "阿一", "a1", "r", nowS(host) + 3600)]);
   const workspaces = Array.from({ length: 12 }, (_, i) => ({ id: `w${i + 1}`, name: `W${i + 1}` }));
@@ -194,6 +194,7 @@ test("a 429 on /feedback halts remaining queued feedback reads for that account 
       if (rateLimit) return jsonResponse(429, { error: "rate_limited" });
       return jsonResponse(200, { feedback: [report(12, "chat:c-1", [team("r1", "ok")])] });
     }
+    if (path === "/v1/workspaces/w1/feedback/FB12/reply" && req.method === "POST") return jsonResponse(200, { id: "r2" });
     if (path === "/v1/auth/sessions") return jsonResponse(200, { sessions: [] });
     return jsonResponse(404, { error: "not_found" });
   });
@@ -206,20 +207,103 @@ test("a 429 on /feedback halts remaining queued feedback reads for that account 
     host.requests.slice(since).map((r) => r.url.replace("https://stillfail.test", "")).filter((p) => p.endsWith("/feedback"));
   try {
     await host.settle();
-    // Cloud lane concurrency is 4: once the first 429 lands, remaining queued feedback reads defer without hitting cloud.
-    const initialAttempts = fbPaths(0).length;
-    assert.ok(initialAttempts >= 1 && initialAttempts <= 4, `expected 1..4 feedback attempts before 429 cooldown, got ${initialAttempts}`);
+    // Background tasks on the cloud lane run one at a time: the 1st /feedback gets 429 and halts the remaining 11.
+    assert.equal(fbPaths(0).length, 1);
     // /v1/auth/sessions was enqueued before feedback and succeeded.
     assert.ok(host.requests.some((r) => r.url.endsWith("/v1/auth/sessions")));
 
-    // After LIMITED_MS with rate limiting cleared, all 12 deferred workspaces retry and populate cache.
+    // A forced read (user's own workspace.feedbackReply) bypasses the background 429 cooldown immediately.
+    const beforeForce = host.requests.length;
     rateLimit = false;
+    call(core, ui, 2, "workspace.feedbackReply", { account: "s1", workspace: "w1", id: "FB12", text: "补充说明" });
+    await host.settle();
+    assert.deepEqual(fbPaths(beforeForce), ["/v1/workspaces/w1/feedback"]);
+
+    // Background cooldown does not fire before FEEDBACK_LIMITED_MS.
+    const beforeWait = host.requests.length;
+    await host.time.pass(FEEDBACK_LIMITED_MS - 1_000, 1_000);
+    await host.settle();
+    assert.deepEqual(fbPaths(beforeWait), []);
+
+    // Once FEEDBACK_LIMITED_MS elapses, all 12 deferred workspaces retry and populate cache.
     const beforeRetry = host.requests.length;
-    await host.time.pass(LIMITED_MS + 100, 100);
+    await host.time.pass(1_100, 100);
     await host.settle();
     apply(host, values);
     assert.equal(fbPaths(beforeRetry).length, 12);
     assert.equal(v(values, 1).reports.length, 1);
+  } finally {
+    core.close();
+  }
+});
+
+test("unlinked workspace feedback event marks dirty and fetches on switch; stale /v1/me never clears newer live feedback", async () => {
+  const host = new FakeHost();
+  host.store(STORAGE_KEY, [account("s1", "a@x.com", "阿一", "a1", "r", nowS(host) + 3600)]);
+  const workspaces = [{ id: "w1", name: "W1" }, { id: "w2", name: "W2" }];
+  let w2Kept: J = { feedback: [] };
+  host.onFetch((req) => {
+    const path = req.url.replace("https://stillfail.test", "");
+    if (path === "/v1/me") {
+      return jsonResponse(200, { user: { sub: "s1" }, workspaces, invitations: [], relay_url: "https://relay.test", feedback_latest: {} });
+    }
+    const wsMatch = /^\/v1\/workspaces\/(w\d+)$/.exec(path);
+    if (wsMatch) return jsonResponse(200, { id: wsMatch[1], stations: [{ id: "st", name: "一号", online: false }] });
+    if (path === "/v1/workspaces/w2/feedback" && req.method === "GET") return jsonResponse(200, w2Kept);
+    if (path === "/v1/workspaces/w1/feedback" && req.method === "GET") return jsonResponse(200, { feedback: [] });
+    if (path === "/v1/auth/sessions") return jsonResponse(200, { sessions: [] });
+    return jsonResponse(404, { error: "not_found" });
+  });
+
+  const core = await Core.create(host, { clock: host.time.clock, sample: 0 });
+  const ui = core.connect();
+  const values = new Map();
+  subscribe(core, ui, 1, { topic: "chatFeedback", station: "w2/st", session: "chat:c-2" });
+  const fbPaths = (since = 0) =>
+    host.requests.slice(since).map((r) => r.url.replace("https://stillfail.test", "")).filter((p) => p.endsWith("/feedback"));
+  try {
+    call(core, ui, 10, "prefs.set", { otherWorkspaces: "off", workspace: "w1" });
+    await host.settle();
+    assert.deepEqual(fbPaths(0), []);
+
+    // Live feedback event arrives for unlinked w2 -> 0 HTTP while unlinked, marks dirty.
+    w2Kept = { feedback: [report(21, "chat:c-2", [team("r21", "已收到")])] };
+    const beforeEvent = host.requests.length;
+    host.socketSend("/v1/events", '{"type":"feedback","workspace":"w2"}');
+    await host.settle();
+    assert.deepEqual(fbPaths(beforeEvent), []);
+
+    // Switching to w2 lazily fetches w2 feedback once even though /v1/me still had feedback_latest: {}.
+    const beforeSwitch = host.requests.length;
+    call(core, ui, 11, "client.focus", { visible: true, focused: true, workspace: "w2" });
+    await host.settle();
+    apply(host, values);
+    assert.deepEqual(fbPaths(beforeSwitch), ["/v1/workspaces/w2/feedback"]);
+    assert.equal(v(values, 1).reports[0].latestId, "r21");
+
+    // A live feedback fetch starts and stays in flight while a reconnect kicks off /v1/me with stale
+    // feedback_latest: {}. The live fetch finishes with r22 before /v1/me resolves; the stale /v1/me must NOT wipe r22.
+    w2Kept = { feedback: [report(21, "chat:c-2", [team("r21", "已收到"), team("r22", "已修复")])] };
+    const releaseFb = host.hold("/v1/workspaces/w2/feedback");
+    host.socketSend("/v1/events", '{"type":"feedback","workspace":"w2"}');
+    await host.settle();
+
+    const releaseMe = host.hold("/v1/me");
+    const meCountBefore = host.requests.filter((r) => r.url.endsWith("/v1/me")).length;
+    host.sockets.at(-1)!.end();
+    await host.time.pass(5_000, 50);
+    assert.ok(host.requests.filter((r) => r.url.endsWith("/v1/me")).length > meCountBefore, "reconnect /v1/me should be in flight");
+
+    releaseFb();
+    await host.settle();
+    apply(host, values);
+    assert.equal(v(values, 1).reports[0].latestId, "r22");
+
+    releaseMe();
+    await host.settle();
+    apply(host, values);
+    assert.equal(v(values, 1).reports.length, 1);
+    assert.equal(v(values, 1).reports[0].latestId, "r22");
   } finally {
     core.close();
   }

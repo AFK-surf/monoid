@@ -32,6 +32,8 @@ import { normalizeHubUrl } from "../station/hub-wire.ts";
 export const SOCKET_RETRY_MS = 1_000;
 /// How long a read the cloud turned away for too many asks (429) waits to be asked again.
 export const LIMITED_MS = 10_000;
+/// How long background `/feedback` reads wait per account after a 429 (matches the cloud's 1-minute bucket).
+export const FEEDBACK_LIMITED_MS = 60_000;
 export const SOCKET_RETRY_MAX_MS = 60_000;
 /// An events socket that heard nothing this long is opened again, including before its first heartbeat.
 export const SOCKET_IDLE_MS = 2 * 25_000 + 10_000;
@@ -110,6 +112,11 @@ export class CloudSync {
   /// Per-account 429 cooldown timer and deferred workspace ids for background `/feedback` reads.
   readonly #feedbackRetry = new Map<string, Fiber.Fiber<unknown, unknown>>();
   readonly #feedbackRetryIds = new Map<string, Set<string>>();
+  /// Monotonic sequence guarding `/v1/me` `feedback_latest` against newer in-flight/completed live feedback fetches.
+  #feedbackSeq = 0;
+  readonly #feedbackLiveSeq = new Map<string, number>();
+  readonly #meFeedbackSeq = new Map<string, number>();
+  readonly #feedbackInflight = new Map<string, number>();
   /// A credential asked of the cloud and not answered yet, by device and key (`#credential`): what every dial of the
   /// device that wants it meanwhile waits on, renewed or not.
   readonly #asking = new Map<string, Deferred.Deferred<Credential, CoreError>>();
@@ -1457,6 +1464,7 @@ export class CloudSync {
       const snap = core.data.accountSessionSnapshot([sub]);
       const sid = core.accounts.sessionId(sub);
       const gen = core.store.readGen({ topic: "accounts" });
+      const fbSeqBeforeMe = this.#feedbackSeq;
       const answer = yield* Effect.result(core.provider.me(sub));
       if (core.data.accountSignedOutSince(snap) || !core.accounts.list().some((a) => a.sub === sub) || core.accounts.sessionId(sub) !== sid) return;
       if (core.store.readGen({ topic: "accounts" }).authGen !== gen.authGen) return;
@@ -1476,6 +1484,7 @@ export class CloudSync {
           this.#invalidateReplacedSession(sub, sid);
         }
         const live = this.#setLiveMe(sub, answer.success, sid);
+        this.#meFeedbackSeq.set(sub, fbSeqBeforeMe);
         if (db !== undefined && !db.readOnly) this.#persistLiveMe(sub, db, live);
         if (relays !== null && this.#relaySource === sub) this.onRelays?.(relays, entriesOf(answer.success), entryTargetsOf(answer.success));
         this.mes.set(sub, null);
@@ -1724,9 +1733,12 @@ export class CloudSync {
   /// the cloud confirms the workspace has no team-replied reports.
   #needsFeedbackFetch(sub: string, id: string): boolean {
     if (this.#dirtyFeedback.has(id)) return true;
+    if (this.#feedbackInflight.has(id)) return false;
     const me = this.#meOf(sub);
     const latestMap = isObject(me) && isObject(me.feedback_latest) ? me.feedback_latest : null;
     if (latestMap === null) return true;
+    const meSeq = this.#meFeedbackSeq.get(sub) ?? 0;
+    if ((this.#feedbackLiveSeq.get(id) ?? 0) > meSeq) return false;
     const raw = latestMap[id];
     const expected = typeof raw === "string" && raw.length > 0 ? raw : null;
     const cachedRev = feedbackRevision(this.#core.data.record("feedback", id));
@@ -1755,12 +1767,12 @@ export class CloudSync {
     this.#skippedFeedback.delete(id);
     this.#dirtyFeedback.delete(id);
     this.#failedFeedback.delete(id);
-    this.#core.scheduler.enqueue("cloud", `feedback/${id}`, Priority.background, this.#feedback(id));
+    this.#core.scheduler.enqueue("cloud", `feedback/${id}`, force ? Priority.shown : Priority.background, this.#feedback(id, force));
   }
 
   /// A workspace's reports with the team's replies (feedback-replies.ts), as its member reads them; what was kept stays
   /// when they cannot be read, and goes when the account is no member.
-  #feedback(id: string): Effect.Effect<void> {
+  #feedback(id: string, force = false): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
       const core = this.#core;
       const sub = core.workspaces.owner(id);
@@ -1768,13 +1780,20 @@ export class CloudSync {
         if (this.hasUnverifiedAccounts()) this.#deferredFeedbackSync.add(id);
         return;
       }
-      if (this.#feedbackRetry.has(sub)) {
+      if (!force && this.#feedbackRetry.has(sub)) {
         this.#feedbackLater(sub, id);
         return;
       }
       const wsTopic: Topic = { topic: "workspace", workspace: id };
       const gen = core.store.readGen(wsTopic);
-      const answer = yield* Effect.result(core.provider.request(sub, "GET", `/v1/workspaces/${encode(id)}/feedback`, null));
+      const reqSeq = ++this.#feedbackSeq;
+      this.#feedbackInflight.set(id, reqSeq);
+      const answer = yield* Effect.ensuring(
+        Effect.result(core.provider.request(sub, "GET", `/v1/workspaces/${encode(id)}/feedback`, null)),
+        Effect.sync(() => {
+          if (this.#feedbackInflight.get(id) === reqSeq) this.#feedbackInflight.delete(id);
+        }),
+      );
       if (core.workspaces.owner(id) !== sub) {
         if (this.hasUnverifiedAccounts()) this.#deferredFeedbackSync.add(id);
         return;
@@ -1784,11 +1803,13 @@ export class CloudSync {
         this.#skippedFeedback.delete(id);
         this.#dirtyFeedback.delete(id);
         this.#failedFeedback.delete(id);
+        this.#feedbackLiveSeq.set(id, ++this.#feedbackSeq);
         core.data.put("feedback", id, isObject(answer.success) ? answer.success : { feedback: [] });
       } else if (answer.failure.status === 404 || answer.failure.status === 403) {
         this.#skippedFeedback.delete(id);
         this.#dirtyFeedback.delete(id);
         this.#failedFeedback.delete(id);
+        this.#feedbackLiveSeq.set(id, ++this.#feedbackSeq);
         core.data.forgetRecord("feedback", id);
         core.data.forgetRecord("feedbackDismissed", id);
       } else if (answer.failure.status === 429) {
@@ -1809,7 +1830,7 @@ export class CloudSync {
     pending.add(id);
     if (this.#feedbackRetry.has(sub)) return;
     let fiber: Fiber.Fiber<unknown, unknown> | null = null;
-    const again = Effect.sleep(LIMITED_MS).pipe( // timer: a retry after a failure (429)
+    const again = Effect.sleep(FEEDBACK_LIMITED_MS).pipe( // timer: a retry after a failure (429)
       Effect.andThen(Effect.sync(() => {
         if (this.#feedbackRetry.get(sub) !== fiber) return;
         this.#feedbackRetry.delete(sub);
@@ -1837,6 +1858,7 @@ export class CloudSync {
     const fiber = this.#feedbackRetry.get(sub);
     this.#feedbackRetry.delete(sub);
     this.#feedbackRetryIds.delete(sub);
+    this.#meFeedbackSeq.delete(sub);
     if (fiber !== undefined) this.#core.runner.fork(Effect.ignore(Fiber.interrupt(fiber)));
   }
 
@@ -2226,6 +2248,8 @@ export class CloudSync {
     for (const id of [...this.#skippedFeedback]) if (!workspaces.has(id)) this.#skippedFeedback.delete(id);
     for (const id of [...this.#dirtyFeedback]) if (!workspaces.has(id)) this.#dirtyFeedback.delete(id);
     for (const id of [...this.#failedFeedback]) if (!workspaces.has(id)) this.#failedFeedback.delete(id);
+    for (const id of [...this.#feedbackLiveSeq.keys()]) if (!workspaces.has(id)) this.#feedbackLiveSeq.delete(id);
+    for (const id of [...this.#feedbackInflight.keys()]) if (!workspaces.has(id)) this.#feedbackInflight.delete(id);
     // (a workspace's own, held as a station's are: its new chat's draft)
     core.data.retain((station) => {
       const at = station.indexOf("/");

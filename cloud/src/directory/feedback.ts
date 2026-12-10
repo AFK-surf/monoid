@@ -189,6 +189,16 @@ export class DirectoryFeedback {
     });
   }
 
+  /** Workspace id named by a report's `context` (`context.workspace` or `/o/<ws>/` in `context.link`), if any. */
+  #chatWorkspaceNamed(context: string | null): string | null {
+    const said = contextOf(context);
+    return typeof said.workspace === "string"
+      ? said.workspace
+      : typeof said.link === "string"
+        ? (/\/o\/([0-9A-HJKMNP-TV-Z]{26})\//.exec(said.link)?.[1] ?? null)
+        : null;
+  }
+
   /**
    * The workspace a station's report came from a chat of: the one the station said (context.workspace, from stations
    * that say it), else the one its link names (context.link, `/o/<workspace>/…`); only while the station is in it.
@@ -196,8 +206,7 @@ export class DirectoryFeedback {
    */
   #chatWorkspace(station: string | null, context: string | null): string | null {
     if (!station) return null;
-    const said = contextOf(context);
-    const named = typeof said.workspace === "string" ? said.workspace : typeof said.link === "string" ? (/\/o\/([0-9A-HJKMNP-TV-Z]{26})\//.exec(said.link)?.[1] ?? null) : null;
+    const named = this.#chatWorkspaceNamed(context);
     return named && this.#db.memberships(station).includes(named) ? named : null;
   }
 
@@ -315,42 +324,38 @@ export class DirectoryFeedback {
    * Compact per-workspace revision tokens (`<reportCount>:<maxNumber>:<replyCount>:<maxReplyId>`) for all workspaces in
    * `workspaces` that have at least one team-replied feedback report, matching `feedbackOf`'s visibility and
    * `FEEDBACK_SHOWN` cap. Returned in `GET /v1/me` so clients skip `GET /v1/workspaces/<id>/feedback` on startup and
-   * reconnect for workspaces with no feedback or unchanged replies.
+   * reconnect for workspaces with no feedback or unchanged replies. Tracks visible report count, max report number,
+   * reply count, and max reply ID (title edits or author display-name renames refresh on the next reply or feedback event).
    */
   feedbackLatestFor(workspaces: readonly string[]): Record<string, string> {
     if (workspaces.length === 0) return {};
     const wsSet = new Set(workspaces);
-    const seenPerWs = new Map<string, number>();
     const visibleByWs = new Map<string, { ids: string[]; maxNumber: number }>();
     const allFeedbackIds = new Set<string>();
     const rows: Row[] = [];
     chunked([...wsSet], (batch, marks) => {
       rows.push(
         ...this.#db.rows(
-          `SELECT s.workspace AS member_ws, f.id, f.number, f.station, f.context
-           FROM feedback f JOIN station_members s ON s.station = f.station AND s.workspace IN (${marks})
-           WHERE EXISTS (SELECT 1 FROM feedback_replies r WHERE r.feedback = f.id AND r.author = 'team')
-           ORDER BY f.number DESC`,
+          `SELECT member_ws, id, number, context
+           FROM (
+             SELECT s.workspace AS member_ws, f.id, f.number, f.context,
+                    ROW_NUMBER() OVER (PARTITION BY s.workspace ORDER BY f.number DESC) AS rn
+             FROM feedback f JOIN station_members s ON s.station = f.station AND s.workspace IN (${marks})
+             WHERE EXISTS (SELECT 1 FROM feedback_replies r WHERE r.feedback = f.id AND r.author = 'team')
+           )
+           WHERE rn <= ${FEEDBACK_SHOWN}`,
           ...batch,
         ),
       );
     });
     if (rows.length === 0) return {};
-    if (wsSet.size > SQL_BATCH) rows.sort((a, b) => (b.number as number) - (a.number as number));
 
-    const chatWsCache = new Map<string, string | null>();
     for (const r of rows) {
       const ws = r.member_ws as string;
-      const seen = seenPerWs.get(ws) ?? 0;
-      if (seen >= FEEDBACK_SHOWN) continue;
-      seenPerWs.set(ws, seen + 1);
+      // The SQL JOIN on `station_members(workspace, station)` already proves `memberships(station).includes(ws)`,
+      // so matching `chatWorkspaceNamed(context) === ws` is exact with 0 per-row membership queries.
+      if (this.#chatWorkspaceNamed(r.context as string | null) !== ws) continue;
       const fid = r.id as string;
-      let chatWs = chatWsCache.get(fid);
-      if (chatWs === undefined) {
-        chatWs = this.#chatWorkspace(r.station as string, r.context as string | null);
-        chatWsCache.set(fid, chatWs);
-      }
-      if (chatWs !== ws) continue;
       const num = r.number as number;
       let entry = visibleByWs.get(ws);
       if (!entry) {

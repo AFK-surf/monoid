@@ -144,7 +144,7 @@ fn wire_live_cloud_sync(
           sess.ws_detail_fetched.clear()
           read_linked_workspaces(sess)
           login_sessions_me_came(sess)
-          sess.core.feedback_me_updated()
+          sess.core.feedback_me_updated(req_seq=req_seq)
         }
         Err(msg) => if msg == "reentrant_membership_commit" {
           schedule_deferred_me_reconcile(sess, cs)
