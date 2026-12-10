@@ -22,7 +22,7 @@ fn is_warm_kind(kind : station_drivers::RuntimeKind) -> Bool {
 // session/cancel), the process kept; else the process is ended with the turn (DeepSeek Harness, Cursor, Copilot, Pi).
 fn turn_cancels(kind : station_drivers::RuntimeKind) -> Bool {
   match kind {
-    Claude | Agy | Devin | Grok | Hermes | Kiro => true
+    Claude | Agy | Devin | Grok | Hermes | Kiro | Fx => true
     _ => false
   }
 }
@@ -67,7 +67,7 @@ struct WarmAgent {
 fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : String, link : RunnerSocket, first : WarmTurn, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, taken : Bool, snap : String, env : Array[String], known : Bool, runner_proxied~ : Option[Bool] = None, retry_open~ : Bool = false, profile_id~ : String = "") -> Result[WarmAgent,String] {
   let io = link_io(w,link)
   match spec.runtime {
-    Agy | Devin | Grok | Hermes | Kiro => {
+    Agy | Devin | Grok | Hermes | Kiro | Fx => {
       let input = first.input
       let said = match base_codec::json_parse(snap) { Ok(j) => j; Err(_) => base_codec::json_null() }
       let state = if !(spec.runtime is Agy) {

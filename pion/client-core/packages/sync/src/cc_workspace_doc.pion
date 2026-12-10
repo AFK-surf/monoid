@@ -1,0 +1,67 @@
+// A workspace's kept record (`workspace`'s `json`: its members, stations, role and all), parsed once while a chat's
+// page is made (`answer_chat_topic`) and let go of as it is made: a chat opened reads it several times over (its role,
+// its stations' names and marks, the chats its agent opened), each a statement and a parse of the whole record before.
+// Outside a page being made it is read each time, so nothing beyond one page's making rests on every write going
+// through the handle it watches; within it, a write of the `workspace` table (its generation,
+// `ensure_search_chat_observer`) reads it again.
+
+import "base_codec"
+import "sql"
+import "store"
+
+/// `ws`'s kept record parsed: `Ok(None)` where none is kept or it is not JSON, `Err` where it could not be read (never
+/// kept). The value is shared by every reader of it and never written.
+fn ClientCore::workspace_doc(self : ClientCore, ws : String) -> sql::SqlResult[Option[base_codec::Json]] {
+  let searches = self.station_searches
+  if searches.workspace_docs_held == 0 {
+    return match store::get_workspace(self.db, ws) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(row) => sql::SqlResult::Ok(workspace_doc_of(row))
+    }
+  }
+  self.ensure_search_chat_observer()
+  let gen = searches.workspace_table_gen.gen
+  match searches.workspace_docs.get(ws) {
+    Some((at, doc)) if at == gen => return sql::SqlResult::Ok(doc)
+    _ => ()
+  }
+  match store::get_workspace(self.db, ws) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(row) => {
+      let doc = workspace_doc_of(row)
+      searches.workspace_docs.set(ws, (gen, doc))
+      sql::SqlResult::Ok(doc)
+    }
+  }
+}
+
+/// A record's JSON parsed, none where there is none or it is not JSON.
+fn workspace_doc_of(row : Option[store::WorkspaceRow]) -> Option[base_codec::Json] {
+  match row {
+    Some(r) => match base_codec::json_parse(r.json) {
+      base_codec::JsonParseResult::Ok(j) => Some(j)
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    None => None
+  }
+}
+
+/// Keep what `workspace_doc` reads while `f` makes a chat's page, and let it go after.
+fn ClientCore::workspace_docs_while[T](self : ClientCore, f : () -> T) -> T {
+  let searches = self.station_searches
+  searches.workspace_docs_held += 1
+  let out = f()
+  searches.workspace_docs_held -= 1
+  if searches.workspace_docs_held == 0 {
+    searches.workspace_docs.clear()
+  }
+  out
+}
+
+/// `workspace_doc`, none where it could not be read.
+fn ClientCore::workspace_doc_or_none(self : ClientCore, ws : String) -> Option[base_codec::Json] {
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(doc) => doc
+    sql::SqlResult::Err(_) => None
+  }
+}

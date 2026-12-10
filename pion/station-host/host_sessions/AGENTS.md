@@ -48,3 +48,6 @@
   other's name, and only then is the other told (`hand_plugin_connect`): never two holders, never a message taken twice.
   Only an options or text card's own words go out with it (`plugin_card_out`, an allow list), never whom it is for nor who
   answered.
+- fx's `<id>.instructions` beside its kept transcript, written by both engines (`acp_runtimes.pion` `fx_note`, fx.ts
+  `#noteGiven`), is a cache: one missing, unreadable or not a hash says the station's instructions again with the next
+  prompt, and it is written only after that prompt went. Never let it fail an opening or a turn.

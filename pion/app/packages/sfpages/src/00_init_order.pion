@@ -18649,6 +18649,21 @@ let new_ws : NewWorkspace = NewWorkspace::{
 // origin: workspace.mbt:152:1:32:32
 let workspaces_tall : Double = 0.7
 
+// origin: list_reorder.pion
+let reorder_slop : Double = 4.0
+
+// origin: list_reorder.pion
+let reorder_lift_scale : Double = 1.06
+
+// origin: list_reorder.pion
+let reorder_edge_speed : Double = 0.5
+
+// origin: list_reorder.pion
+let reorder_edge_past : Double = 0.5
+
+// origin: workspace.pion
+let ws_list_fade : Double = 24.0
+
 // origin: workspace.mbt:324:1:29:29
 let ws_block_est : Double = 64.0
 
@@ -18690,9 +18705,6 @@ let ws_count_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wr
 
 // origin: workspace.mbt:652:1:37:37
 let new_ws_failed : ui::TextStyle = ui::text_style(size=.Meta, color=.Danger, w=ui::Len::Full)
-
-// origin: workspace.mbt:700:1:39:39
-let ws_menu : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // origin: workspace_git_identity_node.mbt:9:1:35:35
 fn st_ws_git_block() -> ui::Style {

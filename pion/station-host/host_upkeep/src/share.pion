@@ -102,6 +102,10 @@ struct Rosters {
   rig : Bool
   of : Map[String,Array[String]]
   workspaces : Array[String]
+  // This station's origin and the grant keys it pinned, what a consumer's membership token is checked by
+  // (share_pool_zone.pion).
+  origin : String
+  grant_keys : base_codec::Json
 }
 
 enum Asked {
@@ -142,6 +146,8 @@ enum Asked {
   // An account pool's target told of its lease (share_pool.pion): the share, `<workspace>/<station>`, the version
   // (null: its `gone`).
   PoolTold(String,String,base_codec::Json)
+  // A workspace's records of its pool hosts told to a station of it (share_pool_hosts.pion): the station, the workspace.
+  PoolHostsTold(String,String,String)
 }
 
 // What waits for the stations asked again: a lend asked now (its request, the profile's share id, what it refused
@@ -196,9 +202,15 @@ struct Sharing {
   sel : ShareSelectors
   // The account pool across workspaces as kept (`<data>/share/pool.json`, share_pool.pion).
   mut pool : base_codec::Json
+  // A workspace's records of its pool hosts still to be told each station (`station\nworkspace`, share_pool_hosts.pion).
+  pool_untold : Map[String,Bool]
+  // How soon those records are told again after a failure, doubling to SHARE_RETRY_MAX_MS, its own whatever the pass's.
+  mut pool_retry_ms : Int64
+  // When they are due to be told again after a failure (0: now), however soon a pass comes meanwhile.
+  mut pool_retry_at : Int64
 }
 
-fn no_rosters() -> Rosters { Rosters::{known:false,station:"",home:"",removed:false,rig:false,of:Map::new(),workspaces:[]} }
+fn no_rosters() -> Rosters { Rosters::{known:false,station:"",home:"",removed:false,rig:false,of:Map::new(),workspaces:[],origin:"",grant_keys:base_codec::json_null()} }
 
 fn said_lang(w : Option[World], data : String, zh : String, en : String) -> String {
   match sh_read_json(w,data + "/config.json") { Ok(cfg) => if jstr(cfg,"language").starts_with("en") { en } else { zh }; Err(_) => zh }
@@ -209,7 +221,7 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
   let made : Result[host_runtime::Mailbox[SkillWatch],String] = host_runtime::Mailbox::new(64)
   let watch = match made { Ok(m) => Some(m); Err(_) => None }
   let h = ShareHandle::{skill_watch:watch,input:input,peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_pending:AtomicInt::new(0),seen:Mutex::new(Map::new()),agy:AgyRenewer::start(w,s,input),copilot_exchanger:CopilotExchanger::start(w,s,input),local_active:Mutex::new(Map::new()),slots_view:Mutex::new(Map::new()),slot_freed:AtomicInt::new(0)}
-  let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(Some(w),data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:h.copilot_exchanger,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:h.local_active,slots_view:h.slots_view,slot_freed:h.slot_freed,skill_watch:watch,watched:Map::new(),sel:ShareSelectors::new(),pool:load_pool(Some(w),data)}
+  let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(Some(w),data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:h.copilot_exchanger,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:h.local_active,slots_view:h.slots_view,slot_freed:h.slot_freed,skill_watch:watch,watched:Map::new(),sel:ShareSelectors::new(),pool:load_pool(Some(w),data),pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L}
   sharing.pool_reach()
   spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.input.send(Peer(r)) { break }; None => break } } })
   spawn(s,fn() -> Unit { while true { match h.answers.recv() { Some(r) => { if !h.input.send(Heard(r)) { break } }; None => break } } })
@@ -366,7 +378,7 @@ fn Sharing::pass(self : Sharing, w : Option[World]) -> Unit {
 }
 
 fn parse_rosters(j : base_codec::Json) -> Rosters {
-  let r = Rosters::{known:jtrue(j,"current"),station:jstr(j,"station"),home:jstr(j,"home"),removed:jtrue(j,"removed"),rig:jtrue(j,"rig"),of:Map::new(),workspaces:[]}
+  let r = Rosters::{known:jtrue(j,"current"),station:jstr(j,"station"),home:jstr(j,"home"),removed:jtrue(j,"removed"),rig:jtrue(j,"rig"),of:Map::new(),workspaces:[],origin:jstr(j,"origin"),grant_keys:jget(j,"grant_keys")}
   match jget(j,"workspaces") {
     Arr(items) => {
       for m in items {
@@ -686,6 +698,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
     }
     ToldRosters => self.rosters_heard(w,result)
     PoolTold(id,key,version) => self.pool_told(w,id,key,version,result,unreached)
+    PoolHostsTold(peer,ws,sent) => { self.pool_hosts_told(w,peer,ws,sent,result); return }
     Tell(id,peer,version) => match result {
       Ok(_) => match self.state.hosted.get(id) {
         Some(h) => { let told = told_of(h); match version { Null => remove_key(told,peer); v => base_codec::json_obj_set(told,peer,v) } }
@@ -760,6 +773,12 @@ fn Sharing::pass_done(self : Sharing, w : Option[World]) -> Unit {
   } else {
     self.retry_ms = SHARE_RETRY_MS
     self.retry_at = -1L
+  }
+  // (a pass due no later than the records of a workspace's pool hosts are to be told again, one at once where that came
+  // while this pass ran: share_pool_hosts.pion, `pool_retry_at` 0 once they are told)
+  let now = sh_now(w)
+  if self.pool_untold.length() > 0 && self.pool_retry_at > 0L {
+    if self.pool_retry_at <= now { self.again = true } else if self.retry_at < 0L || self.retry_at > self.pool_retry_at { self.retry_at = self.pool_retry_at }
   }
   self.passing = false
   if self.again { self.again = false; self.pass(w) }

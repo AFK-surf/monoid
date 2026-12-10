@@ -1,4 +1,5 @@
 // Only the test bundler imports this entry. Production exports no fixture routes.
+import { membershipFrame } from "../src/grants";
 import worker, { Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
 import { probeLines, relaySamples, seedConsole, SEED_RELAYS } from "./console-seed.ts";
 import { clock, signToken, nowSeconds, reply, readJson } from "../src/auth";
@@ -786,6 +787,45 @@ export class Station extends ProductionStation {
   }
   protected override state(station: string) {
     return this.#lateState.through(super.state(station));
+  }
+  // How its membership tokens are signed (membership.ts): the next `n` failing, or the next held until let go.
+  #signFails = 0;
+  #signHeld: Promise<void> | null = null;
+  #signGo: (() => void) | null = null;
+  #signArrived: (() => void) | null = null;
+  #signHere: Promise<void> | null = null;
+  protected override signMembership = async (env: Parameters<typeof membershipFrame>[0], aud: string, station: string, ws: string[]) => {
+    if (this.#signFails > 0) {
+      this.#signFails--;
+      throw new Error("signing failed");
+    }
+    const held = this.#signHeld;
+    if (held !== null) {
+      this.#signHeld = null;
+      this.#signArrived?.();
+      await held;
+    }
+    return membershipFrame(env, aud, station, ws);
+  };
+  failMembership(n: number) {
+    this.#signFails = n;
+  }
+  holdMembership() {
+    this.#signHeld = new Promise<void>((resolve) => (this.#signGo = resolve));
+    this.#signHere = new Promise<void>((resolve) => (this.#signArrived = resolve));
+  }
+  membershipHeld() {
+    return this.#signHere;
+  }
+  letMembership() {
+    this.#signGo?.();
+  }
+  /** Its sockets as a station's from before membership tokens: none given, none asked for. */
+  forgetMembership() {
+    for (const ws of this.ctx.getWebSockets()) {
+      const { member: _m, memberWant: _w, ...rest } = ws.deserializeAttachment() as { member?: unknown; memberWant?: unknown };
+      ws.serializeAttachment(rest);
+    }
   }
 }
 

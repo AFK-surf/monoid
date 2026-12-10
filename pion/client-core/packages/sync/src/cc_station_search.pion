@@ -52,6 +52,10 @@ struct StationSearches {
   workspace_table_gen : ChatGenCell
   transcript_table_gen : ChatGenCell
   entry_table_gen : ChatGenCell
+  /// Each workspace's kept record parsed, with the `workspace` table's generation it was read at (`workspace_doc`):
+  /// kept only while a chat's page is made (`workspace_docs_held` deep), let go of as it is made.
+  workspace_docs : Map[String, (Int64, Option[base_codec::Json])]
+  mut workspace_docs_held : Int
   mut observed_db : Option[sql::Sql]
   mut next : Int64
 }
@@ -73,6 +77,8 @@ fn StationSearches::new(wake : () -> Unit) -> StationSearches {
     workspace_table_gen: ChatGenCell::{ gen: 0L },
     transcript_table_gen: ChatGenCell::{ gen: 0L },
     entry_table_gen: ChatGenCell::{ gen: 0L },
+    workspace_docs: Map::new(),
+    workspace_docs_held: 0,
     observed_db: None, next: 0L,
   }
 }

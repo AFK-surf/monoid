@@ -303,3 +303,60 @@ export function signHubJwtWithSeed(seedB64: string, claims: HubJwtClaims, kid?: 
   const sig = ml_dsa87.sign(enc.encode(`${head}.${body}`), kp.secretKey);
   return { token: `${head}.${body}.${b64urlEncode(sig)}`, expires_at: exp };
 }
+
+/**
+ * A station's membership token: which workspaces the cloud lists it in as a whole station its workspace's lock lets in
+ * (never one only as a rig, never one whose lock moved to its people's logs), so a station of another workspace (an
+ * account pool's, station/src/share/pool.ts) can check offline that the station at the other end of the mesh is of the
+ * workspace it says, with the grant keys it pinned already. Signed with the credentials' key under a type of its own
+ * (never taken for a member's credential or a relay token, nor the other way round), naming the station (`st`), its
+ * workspaces sorted (`ws`) and the origin it is told on (`aud`: a beta's never passes for a production one's).
+ *
+ * It lasts MEMBERSHIP_TTL_SEC: given as the presence socket opens, again as its workspaces change and once half its
+ * life has gone (membership.ts). A lease the console takes back ends at once (the pool refuses it); an honest station
+ * taken out of a workspace is given a token without it at once; a station taken out that keeps an old token and is cut
+ * off from the cloud can show it for at most MEMBERSHIP_TTL_SEC more.
+ */
+export const MEMBERSHIP_TOKEN_TYPE = "stillfail-membership+jwt";
+export const MEMBERSHIP_TTL_SEC = 10 * 60;
+
+export async function signMembershipToken(env: Env, origin: string, station: string, workspaces: string[]): Promise<{ token: string; expires_at: number }> {
+  const now = nowSeconds();
+  const expires = now + MEMBERSHIP_TTL_SEC;
+  const jwk = privateJwk(env);
+  const key = await importJWK(jwk, "EdDSA");
+  const token = await new SignJWT({ st: station, ws: [...new Set(workspaces)].sort() })
+    .setProtectedHeader({ alg: "EdDSA", typ: MEMBERSHIP_TOKEN_TYPE, kid: jwk.kid })
+    .setIssuer(CREDENTIAL_ISSUER)
+    .setAudience(origin)
+    .setIssuedAt(now)
+    .setExpirationTime(expires)
+    .sign(key);
+  return { token, expires_at: expires };
+}
+
+/** The workspaces a station's state frame lists it in as a whole station its lock lets in (its home and each other,
+ * never a rig's nor one `membership_excluded`), sorted. */
+export function wholeWorkspacesOf(frame: string): string[] | null {
+  let state: { type?: unknown; workspace?: unknown; rig?: unknown; membership_excluded?: unknown; workspaces?: unknown };
+  try {
+    state = JSON.parse(frame);
+  } catch {
+    return null;
+  }
+  if (state?.type !== "state") return null;
+  const out = new Set<string>();
+  const add = (w: { workspace?: unknown; rig?: unknown; membership_excluded?: unknown } | null | undefined) => {
+    if (w && typeof w.workspace === "string" && w.workspace !== "" && w.rig === undefined && w.membership_excluded !== true) out.add(w.workspace);
+  };
+  add(state);
+  if (Array.isArray(state.workspaces)) for (const w of state.workspaces) add(w);
+  return [...out].sort();
+}
+
+/** A station's membership token as a frame of its presence socket: `{ type: "membership", token, expires_at }`, which
+ * a station from before it ignores. */
+export async function membershipFrame(env: Env, origin: string, station: string, workspaces: string[]): Promise<string> {
+  const { token, expires_at } = await signMembershipToken(env, origin, station, workspaces);
+  return JSON.stringify({ type: "membership", token, expires_at });
+}

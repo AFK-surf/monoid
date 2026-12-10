@@ -844,6 +844,8 @@ export const unix: Platform = {
   agyInstall: { program: "/bin/sh", args: ["-c", "curl -fsSL https://antigravity.google/cli | bash"] },
   /// The Kiro CLI's own installer, as cli.kiro.dev/install gives it.
   kiroInstall: { program: "/bin/sh", args: ["-c", "curl -fsSL https://cli.kiro.dev/install | bash"] },
+  /// fx's own installer, as fx.sh/setup.sh gives it (into ~/.local/bin).
+  fxInstall: { program: "/bin/sh", args: ["-c", "curl -fsSL https://fx.sh/setup.sh | bash"] },
   agyBuild: async () => {
     const arch = process.arch === "arm64" ? "arm64" : process.arch === "x64" ? "amd64" : null;
     if (arch === null) return null;

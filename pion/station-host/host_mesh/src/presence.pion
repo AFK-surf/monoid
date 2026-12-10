@@ -913,7 +913,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
         q.cancel_reason = "station stopping"
         host_runtime::cancel(q.cancel)
         p.remove_active(q)
-        p.end_unreached(q, "station stopping", 0L, stopped=!(q.stage is Connect || q.stage is Open))
+        p.end_unreached(q, "station stopping", 0L, stopped=!(q.stage is Connect || q.stage is Open || q.stage is Path))
       }
       None => ()
     }
@@ -924,7 +924,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
         q.cancel_reason = "station stopping"
         host_runtime::cancel(q.cancel)
         match q.req_cancelled { Some(c) => c.store(1); None => () }
-        p.end_unreached(q, "station stopping", 0L, stopped=!(q.stage is Connect || q.stage is Open))
+        p.end_unreached(q, "station stopping", 0L, stopped=!(q.stage is Connect || q.stage is Open || q.stage is Path))
       }
       None => ()
     }

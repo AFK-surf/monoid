@@ -9,10 +9,6 @@ import "base_codec"
 let GROUP_COLLAPSED_KEPT : Int = 200
 let GROUP_COLLAPSED_BYTES_MAX : Int = 16384
 
-fn utf16_len(s : String) -> Int {
-  utf16_code_units(s).length()
-}
-
 /// A workspace's `groupCollapsed` entry as kept (`groupCollapsedOf`): JSON `{"d":bool,"x":string[]}` of at most
 /// GROUP_COLLAPSED_BYTES_MAX bytes, its keys each 1..120 long, once each, the last GROUP_COLLAPSED_KEPT of them;
 /// `Some("")` where it says the default (all expanded, no exceptions); None where it is none of that.

@@ -1,0 +1,22 @@
+import "base_codec"
+import "station_sys"
+
+test "a deleted session's kept transcript goes with it from the runtime's shared place, fx's note of its instructions too (lifecycle.ts deleteSession)" {
+  let data = scratch("delete-kept")
+  let real = station_sys::realpath(data).unwrap_or(data)
+  debug_assert(station_sys::mkdir_p(data + "/transcripts/fx") && station_sys::mkdir_p(data + "/transcripts/kiro"), "made")
+  for f in ["fx/s-1.jsonl", "fx/s-1.instructions", "fx/s-2.jsonl", "kiro/k-1.jsonl"] {
+    debug_assert(station_sys::write_file_atomic(data + "/transcripts/" + f, "{}\n".to_bytes()), "planted " + f)
+  }
+  let sources = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str("fx\ns-1"), base_codec::json_str("kiro\nk-1"), base_codec::json_str("fx\n../s-2")]))
+  let plan = DeleteSessionCleanup::{data:real,key:"chat:c-1",limit_file:data + "/none",places_json:"[]",exclusive_sources_json:sources,room_exclusive:false,ws:"",cwd:"",other_job_cwds_json:"[]"}
+  // (what fx keeps of the session itself, in a profile's FX_HOME under <data>/homes: fx.ts `fxForget`)
+  debug_assert(station_sys::mkdir_p(data + "/homes/fx/fx/home/sessions/v2/s-1/blobs") && station_sys::mkdir_p(data + "/homes/fx/fx/home/sessions/v2/s-3"), "fx's own")
+  debug_assert(station_sys::write_file_atomic(data + "/homes/fx/fx/home/sessions/v2/s-1/log.jsonl", "{}\n".to_bytes()), "planted fx's log")
+  let _ = plan.run_fs()
+  if station_sys::lstat_raw(data + "/homes/fx/fx/home/sessions/v2/s-1") is Some(_) { panic("fx's own copy of it kept") }
+  if station_sys::lstat_raw(data + "/homes/fx/fx/home/sessions/v2/s-3") is None { panic("another session's taken") }
+  let gone = fn(f : String) -> Bool { station_sys::lstat_raw(data + "/transcripts/" + f) is None }
+  debug_assert(gone("fx/s-1.jsonl") && gone("fx/s-1.instructions") && gone("kiro/k-1.jsonl"), "its own gone")
+  debug_assert(!gone("fx/s-2.jsonl"), "another session's kept, an id that is no path segment taking nothing")
+}

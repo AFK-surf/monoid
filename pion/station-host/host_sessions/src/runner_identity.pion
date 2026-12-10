@@ -34,6 +34,7 @@ fn identity_vars(kind : station_drivers::RuntimeKind) -> Array[String] {
     Dsh => ["DSH_HOME","DEEPSEEK_API_KEY","STILLFAIL_DSH_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
     Hermes => ["HERMES_HOME","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
     Kiro => ["KIRO_HOME","KIRO_DATA_DIR","KIRO_API_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
+    Fx => ["FX_HOME","AI_GATEWAY_API_KEY","GEMINI_API_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
     Cursor => ["STILLFAIL_CURSOR_HOME","CURSOR_API_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
     Copilot => ["STILLFAIL_COPILOT_TOKEN","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
     Pi => ["PI_CODING_AGENT_DIR","STILLFAIL_PI_SETUP","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
@@ -192,17 +193,18 @@ fn left_agent_argv(runners : String, id : String) -> Option[Array[String]] {
 // them (`snap`, Node's), else as its environment does (`env`: DeepSeek Harness's `STILLFAIL_PEER_HTTP`), else as a
 // legacy Claude Code process's `--mcp-config` argument does (`argv`: claude.ts `mcpUrlOf`); not told, not moved.
 fn tools_moved(snap : String, env : Option[Array[String]], mcp_url : String, argv : Option[Array[String]] = None) -> Bool {
+  let target = station_hooks_tui::normalize_mcp_url(mcp_url)
   let said = match base_codec::json_parse(snap) { Ok(j) => field(j,"tools"); Err(_) => "" }
-  if said != "" { return said != mcp_url }
+  if said != "" { return station_hooks_tui::normalize_mcp_url(said) != target }
   match env {
     Some(was) => {
       let at = env_value(was,"STILLFAIL_PEER_HTTP")
-      if at != "" { return at != station_drivers::peer_http_base(mcp_url) }
+      if at != "" { return at != station_drivers::peer_http_base(target) }
     }
     None => ()
   }
   match argv {
-    Some(args) => match station_hooks_tui::mcp_url_of(args) { Some(url) => url != mcp_url; None => false }
+    Some(args) => match station_hooks_tui::mcp_url_of(args) { Some(url) => station_hooks_tui::normalize_mcp_url(url) != target; None => false }
     None => false
   }
 }

@@ -99,6 +99,8 @@ export type AcpSnapshot = ProcessSnapshot & {
   calls?: [string, Call][];
   /// What the model said last in the running turn, and Grok Build's subagents' steps (stillfail-pion `Session::state`).
   saidLast?: string;
+  /// fx's: the message `saidLast` is of (its `messageId`; stillfail-pion `Session::state` says it only where there is one).
+  saidMsg?: string;
   children?: [string, Json][];
   /// Clock timestamp (ms) when the running turn's current silent stretch began, persisted across handovers so station
   /// updates subtract elapsed silence instead of resetting the stall watchdog back to zero.
@@ -740,7 +742,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   handed(snapshot: AcpSnapshot) {
     this.sessionId = snapshot.id;
     this.turn = { busy: snapshot.turn.busy, aborting: snapshot.turn.aborting, closed: false, owner: snapshot.owner ?? null, steering: snapshot.steering ?? [] };
-    this.liveState = { live: snapshot.live, said: snapshot.said ?? null, calls: snapshot.calls ?? [], saidLast: snapshot.saidLast ?? "", children: snapshot.children ?? [], loading: false, session: snapshot.id };
+    this.liveState = { live: snapshot.live, said: snapshot.said ?? null, calls: snapshot.calls ?? [], saidLast: snapshot.saidLast ?? "", ...(snapshot.saidMsg ? { saidMsg: snapshot.saidMsg } : {}), children: snapshot.children ?? [], loading: false, session: snapshot.id };
     this.toolsUrl = snapshot.tools;
     this.model = snapshot.model ?? this.model;
     this.#saidLast = typeof snapshot.saidLast === "string" ? snapshot.saidLast : "";
@@ -798,6 +800,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       said: state.said ?? null,
       calls: state.calls ?? [],
       saidLast: (typeof state.saidLast === "string" && state.saidLast !== "" ? state.saidLast : this.#saidLast),
+      ...(state.saidMsg ? { saidMsg: state.saidMsg } : {}),
       children: state.children ?? [],
       ...(busy && silentSince !== null ? { silentSince } : {}),
       ...(busy && proxyRearms > 0 ? { proxyRearms } : {}),
@@ -819,6 +822,9 @@ export type AcpStart = {
   opening?: Json;
   /// Alternate MCP server URL sent in `session/new` and `session/load` (e.g., `unix://<data>/run/mcp.sock`).
   mcpUrl?: string;
+  /// How a session it keeps is taken up: `session/load` (its history said again, no turn's), or `session/resume` where
+  /// the runtime goes on without saying it (fx).
+  resumeMethod?: "session/load" | "session/resume";
 };
 
 /// An opening given up (`OpenOptions.signal`): failed here, so that nothing more of it is started.
@@ -881,7 +887,7 @@ export abstract class AcpDriver<S extends AcpSession> extends OwnProcessDriver<S
       let opened: Json;
       if (options.resume !== undefined) {
         session.named(options.resume);
-        opened = await session.request(OPEN, "session/load", { sessionId: options.resume, ...opening });
+        opened = await session.request(OPEN, start.resumeMethod ?? "session/load", { sessionId: options.resume, ...opening });
       } else {
         opened = await session.request(OPEN, "session/new", opening);
         const id = opened?.result?.sessionId;

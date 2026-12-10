@@ -22,6 +22,9 @@ pub let PICTURES_MEM_BYTES : Int64 = 16777216L
 /// A picture that could not be fetched is not asked for again for this long.
 pub let PICTURE_RETRY_MS : Int64 = 600000L
 
+/// Bounded deadline for an explicit interactive `app.update (now: true)` check (1:1 with `asks.ts` `UPDATE_NOW_TIMEOUT_MS`).
+pub let UPDATE_NOW_TIMEOUT_MS : Int = 4000
+
 /// The record of the pictures kept on the device (`picture-<name>` each).
 pub let PICTURES_KEY : String = "pictures"
 
@@ -365,7 +368,10 @@ fn ClientCore::newest_k(self : ClientCore, platform : String, version : Double, 
   })
   let url = join_base_url(self.cloud_origin, "/releases/" + feed + "/latest.json")
   let lang = self.lang
-  (host.fetch_k)("GET", url, [("cache-control", "no-cache")], None, fn(got : Result[AskReply, String]) -> Unit {
+  let settled : Array[Bool] = [false]
+  let finish = fn(got : Result[AskReply, String]) -> Unit {
+    if settled[0] { return }
+    settled[0] = true
     let reply = match got {
       Err(said) => {
         // (not read: asked again the next time it is asked for; nothing put back once a release was said out since)
@@ -420,7 +426,12 @@ fn ClientCore::newest_k(self : ClientCore, platform : String, version : Double, 
       }
     }
     k(Ok(newer_of(read, version, self.asks_now())))
-  })
+  }
+  (host.fetch_k)("GET", url, [("cache-control", "no-cache")], None, finish)
+  if now && !settled[0] {
+    // timer: bound interactive app.update check deadline
+    self.rt.after_with(UPDATE_NOW_TIMEOUT_MS, fn() -> Unit { finish(Err("timed out")) }, true, "asks:update_now")
+  }
 }
 
 /// What a feed read says (`#newest` past its read): its release as conformed (`AppRelease`), none where none is
