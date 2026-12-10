@@ -13,7 +13,7 @@ declare module "@stillfail/core-ts/web" {
   };
   /** A core in this worker: one client per port; `bytes`, those a page handed over beside a message (src/mbui/core.ts). */
   export interface WebCore {
-    connect(): number;
+    connect(booted?: boolean): number;
     disconnect(client: number): void;
     receive(client: number, message: unknown, bytes?: Uint8Array): void;
   }
@@ -22,5 +22,5 @@ declare module "@stillfail/core-ts/web" {
   /** `emit(client, message)`: what the core says to each client; `onFatal`: a bug ended the core; `loadSqlite`: its databases;
    *  `onReport`: an error it goes on after, for error tracking; `build`: this build (`0.1.<n>`), said to the stations;
    *  `builtAt`: Unix ms build timestamp (0 in development). */
-  export function startWeb(emit: (client: number, message: unknown) => void, testChannel: boolean, loadIroh: () => Promise<IrohModule>, onFatal: (reason: string, error: unknown) => void, loadSqlite: () => Promise<WasmSqlite>, onReport?: (error: Error) => void, build?: string, builtAt?: number): Promise<WebCore>;
+  export function startWeb(emit: (client: number, message: unknown) => void, testChannel: boolean, loadIroh: () => Promise<IrohModule>, onFatal: (reason: string, error: unknown) => void, loadSqlite: () => Promise<WasmSqlite>, onReport?: (error: Error) => void, build?: string, builtAt?: number, bootSaid?: (message: unknown) => void): Promise<WebCore>;
 }
