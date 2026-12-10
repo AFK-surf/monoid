@@ -93,9 +93,6 @@ type ExposedEntry = {
   originalName: string;
   workspace: string | null;
   tool: Tool;
-  /// A persisted connect server whose connect has not registered since this station started: listed by its last
-  /// known tools, a call told it is not connected yet.
-  pending?: true;
 };
 
 type DynamicSnapshotEntry = {
@@ -239,12 +236,15 @@ export class ManagedMcp {
     await this.flushPersist();
   }
 
-  /// Reconciles running servers against current `config.json` and active dynamic connect MCPs.
+  /// Reconciles running servers against current `config.json` and active dynamic connect MCPs, and drops the kept
+  /// snapshots of connects it no longer has (at start too: a connect deleted while the station was down).
   /// Never restarts active agent sessions; chats discover updated tools on demand via `tools/list` or `station_tool`.
   async syncConfig(): Promise<void> {
     let connects: Promise<void>[] = [];
     await this.enqueue(async () => {
-      connects = await this.reconcile(this.effectiveEntries(this.deps.config.raw()));
+      const raw = this.deps.config.raw();
+      if (this.pruneUnconfiguredSnapshots(raw)) this.persistSoon();
+      connects = await this.reconcile(this.effectiveEntries(raw));
       this.rebuildExposed();
       this.broadcastChanged();
       this.deps.onStatusChanged?.();
@@ -1598,7 +1598,7 @@ export class ManagedMcp {
               })
             : (_session, args, signal): Promise<ToolReply> => this.callTool(serverName, origName, args, signal),
         };
-        list.push({ server: serverName, originalName: origName, workspace, tool, ...(pending ? { pending: true as const } : {}) });
+        list.push({ server: serverName, originalName: origName, workspace, tool });
       }
     };
     for (const serverName of [...this.servers.keys()].sort()) {
@@ -1613,17 +1613,37 @@ export class ManagedMcp {
   }
 
   /// The persisted connect servers of `ws` (kept with their `source`) whose connect has not registered since this
-  /// station started: no server here runs by that name in `ws`. Declared to peers (`sharedDeclared`) and listed here
-  /// alike, by their last known tools.
+  /// station started: no server here runs by that name in `ws` (Pion `pending_snapshots`). The shared ones are declared
+  /// to peers (`sharedDeclared`), tools known or none; those with tools are listed and mounted here too.
   private pendingSnapshotsIn(ws: string): string[] {
     const out: string[] = [];
     for (const [name, snap] of this.dynamicSnapshots.get(ws) ?? []) {
       const live = this.servers.get(name);
       // (a snapshot no connect is known to have made, kept from before sources were kept, seeds tools alone: no clear
       // could ever reach it)
-      if (snap.source && snap.tools.length > 0 && (!live || (live.workspace !== null && live.workspace !== ws))) out.push(name);
+      if (snap.source && (!live || (live.workspace !== null && live.workspace !== ws))) out.push(name);
     }
     return out.sort();
+  }
+
+  /// Drops the kept snapshots of connects `config.json` no longer has (one deleted while this station was down says no
+  /// clear): a snapshot whose `source` is a Comma connect not configured and not registered here (Pion
+  /// `prune_unconfigured_snapshots`). True when one was dropped.
+  private pruneUnconfiguredSnapshots(raw: unknown): boolean {
+    const connects = isRecord(raw) && Array.isArray(raw.connects) ? raw.connects : [];
+    const configured = new Set<string>();
+    for (const c of connects) if (isRecord(c) && c.kind === "comma" && typeof c.id === "string" && c.id !== "") configured.add(`comma:${c.id}`);
+    let pruned = false;
+    for (const [ws, wsMap] of [...this.dynamicSnapshots]) {
+      for (const [name, snap] of [...wsMap]) {
+        if (snap.source?.startsWith("comma:") && !configured.has(snap.source) && !this.dynamicServers.has(snap.source)) {
+          wsMap.delete(name);
+          pruned = true;
+        }
+      }
+      if (wsMap.size === 0) this.dynamicSnapshots.delete(ws);
+    }
+    return pruned;
   }
 
   private async callTool(serverName: string, originalToolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolReply> {

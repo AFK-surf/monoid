@@ -273,7 +273,7 @@ test "offline peer grace period (unreachableSince) persists, clears on recovery,
   // Host-A becomes unreachable at t=1_000_000 -> online Host-B gets clean `winnow`, degraded Host-A stays `aaaa11_winnow`.
   m1.mark_peer_unreachable("ws-1", "aaaa1111", 1000000L)
   let degraded = m1.exposed_server_names_with_peers("ws-1", false, empty_peers, 1010000L, PEER_OFFLINE_GRACE_MS)
-  debug_assert(degraded.length() == 2 && degraded[0] == "aaaa11_winnow=winnow@aaaa1111" && degraded[1] == "winnow@bbbb2222", "online peer wins clean name")
+  debug_assert(degraded.length() == 2 && degraded[0] == "aaaa11_winnow=winnow@aaaa1111" && degraded[1] == "winnow=winnow@bbbb2222", "online peer wins clean name")
   // (the merged `/mcp` view keeps its names: the online preference is for new processes' mounts alone)
   debug_assert(merged_names(m1) == "aaaa11_winnow__ping,bbbb22_winnow__ping", "merged view unrenamed")
 
@@ -283,7 +283,7 @@ test "offline peer grace period (unreachableSince) persists, clears on recovery,
   let within = m2.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L + 14L * 60L * 1000L, PEER_OFFLINE_GRACE_MS)
   debug_assert(within.length() == 2, "still kept within 15m grace after restart")
   let expired = m2.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L + 16L * 60L * 1000L, PEER_OFFLINE_GRACE_MS)
-  debug_assert(expired.length() == 1 && expired[0] == "winnow@bbbb2222", "evicted lazily past 15m grace")
+  debug_assert(expired.length() == 1 && expired[0] == "winnow=winnow@bbbb2222", "evicted lazily past 15m grace")
   debug_assert(merged_names(m2) == "aaaa11_winnow__ping,bbbb22_winnow__ping", "the grace never thins merged /mcp")
 
   // Bare tool names for `/mcp/x/winnow` return `ping` (not `winnow__ping`).
@@ -340,7 +340,7 @@ test "offline peer grace period (unreachableSince) persists, clears on recovery,
   // Host-A recovers -> clears unreachableSince and both appear again.
   m2.mark_peer_reachable("ws-1", "aaaa1111")
   let recovered = m2.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L + 16L * 60L * 1000L, PEER_OFFLINE_GRACE_MS)
-  debug_assert(recovered.length() == 3 && recovered[0] == "aaaa11_winnow=winnow@aaaa1111" && recovered[1] == "bbbb22_winnow=winnow@bbbb2222" && recovered[2] == "sole@aaaa1111", "recovery restores both + sole")
+  debug_assert(recovered.length() == 3 && recovered[0] == "aaaa11_winnow=winnow@aaaa1111" && recovered[1] == "bbbb22_winnow=winnow@bbbb2222" && recovered[2] == "sole=sole@aaaa1111", "recovery restores both + sole")
 
   // A process launched while A was offline mounted B as `sf-winnow` -> `/mcp/x/winnow@bbbb2222`: with A back, that
   // mount still lists and calls B alone, and keeps listing B past B's own grace.
@@ -440,7 +440,7 @@ test "a peer's mount is its server's real name pinned to it: two servers never s
   m.upsert_peer_server("ws-1", "bbbb2222", "Host-B", "winnow", tools_catalog_hash([t("q_win")]), [t("q_win")])
   let empty_peers : Map[String, String] = Map::new()
   let mounts = m.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000L, PEER_OFFLINE_GRACE_MS)
-  debug_assert(mounts.join(",") == "aaaa11_winnow@aaaa1111,aaaa11_winnow_c3eded=winnow@aaaa1111,bbbb22_winnow=winnow@bbbb2222", mounts.join(","))
+  debug_assert(mounts.join(",") == "aaaa11_winnow=aaaa11_winnow@aaaa1111,aaaa11_winnow_c3eded=winnow@aaaa1111,bbbb22_winnow=winnow@bbbb2222", mounts.join(","))
   let want = ["p_tagged", "p_win", "q_win"]
   let shown : Map[String, Bool] = Map::new()
   for i in 0..<mounts.length() {
@@ -453,9 +453,13 @@ test "a peer's mount is its server's real name pinned to it: two servers never s
     }
   }
   debug_assert(shown.length() == 3, "display names apart")
-  // (a bare name a process from before mounted resolves as before)
+  // (a bare name a process from before mounted resolves as before, as does its tagged pinned name; a new mount names
+  // its server, never a tagged one)
   let bare = m.exposed_server_tools_with_peers("ws-1", "bbbb22_winnow", false, empty_peers)
   debug_assert(bare.length() == 1 && bare[0].name == "q_win", "bare tagged mount")
+  let old_pinned = m.exposed_server_tools_with_peers("ws-1", "bbbb22_winnow@bbbb2222", false, empty_peers)
+  debug_assert(old_pinned.length() == 1 && old_pinned[0].name == "q_win", "tagged pinned mount from before")
+  debug_assert(m.exposed_server_tools_with_peers("ws-1", "x=bbbb22_winnow@bbbb2222", false, empty_peers).length() == 0, "a named mount is exact")
 }
 
 test "any answer from a peer ends its offline grace: a pull after a failed one, an empty list" {
@@ -482,4 +486,18 @@ test "any answer from a peer ends its offline grace: a pull after a failed one, 
   debug_assert(m.exposed_server_names_with_peers("ws-1", false, empty_peers, later, PEER_OFFLINE_GRACE_MS).length() == 0, "reconciling alone ends nothing")
   m.mark_peer_reachable("ws-1", "aaaa1111")
   debug_assert(m.exposed_server_names_with_peers("ws-1", false, empty_peers, later, PEER_OFFLINE_GRACE_MS).length() == 2, "the digest's answer does")
+}
+
+test "the snapshots of connects config.json no longer has are dropped, those of configured or registered ones kept" {
+  let m = snap_manager("")
+  let ds = m.dynamic_snapshots.lock()
+  // (`c9` was deleted while the station was down; `old-loop` was kept from before snapshots recorded their connect)
+  ds.set("ws-1", "{\"open-loop\":{\"shared\":true,\"tools\":[{\"name\":\"a\"}],\"source\":\"comma:c1\"},\"gone-loop\":{\"shared\":true,\"tools\":[{\"name\":\"b\"}],\"source\":\"comma:c9\"},\"live-loop\":{\"shared\":true,\"tools\":[{\"name\":\"c\"}],\"source\":\"comma:c5\"},\"old-loop\":{\"shared\":true,\"tools\":[{\"name\":\"d\"}]}}")
+  m.dynamic_snapshots.unlock()
+  m.set_dynamic("comma:c5", "live-loop", Some("ws-1"), mcpd_cfg(true))
+  let raw = mcp_json("{\"connects\":[{\"kind\":\"comma\",\"id\":\"c1\"},{\"kind\":\"slack\",\"id\":\"c9\"}]}")
+  debug_assert(m.prune_unconfigured_snapshots(raw), "one dropped")
+  let digest = base_codec::json_stringify(m.shared_digest(ws=Some("ws-1")))
+  debug_assert(digest.contains("open-loop") && digest.contains("live-loop") && !digest.contains("gone-loop") && !digest.contains("old-loop"), digest)
+  debug_assert(!m.prune_unconfigured_snapshots(raw), "none the second time")
 }

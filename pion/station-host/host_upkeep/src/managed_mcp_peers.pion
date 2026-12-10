@@ -331,31 +331,12 @@ fn ManagedMcp::get_dynamic_snapshot(self : ManagedMcp, ws : String, name : Strin
   out
 }
 
-fn ManagedMcp::shared_dynamic_snapshot_names(self : ManagedMcp, ws : String) -> Array[String] {
-  let out : Array[String] = []
-  let dsnaps = self.dynamic_snapshots.lock()
-  match dsnaps.get(ws) {
-    Some(raw) => match base_codec::json_parse(raw) {
-      Ok(Obj(fs)) => {
-        for kv in fs {
-          // (a snapshot no connect is known to have made, kept from before sources were kept, seeds tools alone: no
-          // clear could ever reach it)
-          if base_codec::json_get(kv.1, "shared") is Some(Bool(true)) && base_codec::json_get(kv.1, "source") is Some(Str(_)) { out.push(kv.0) }
-        }
-      }
-      _ => ()
-    }
-    None => ()
-  }
-  self.dynamic_snapshots.unlock()
-  out.sort()
-  out
-}
-
 // The persisted connect servers of `ws` (kept with their `source`) whose connect has not registered since this station
-// started, as (name, last known tools): no server here runs by that name in `ws` (managed-mcp.ts `pendingSnapshotsIn`).
-// Declared to peers (`shared_declared`) and listed here alike.
-fn ManagedMcp::pending_snapshots(self : ManagedMcp, ws : String) -> Array[(String, Array[McpTool])] {
+// started, as (name, shared, last known tools): no server here runs by that name in `ws` (managed-mcp.ts
+// `pendingSnapshotsIn`). The shared ones are declared to peers (`shared_declared`), tools known or none; those with
+// tools are listed and mounted here too. (A snapshot no connect is known to have made, kept from before sources were
+// kept, seeds tools alone: no clear could ever reach it.)
+fn ManagedMcp::pending_snapshots(self : ManagedMcp, ws : String) -> Array[(String, Bool, Array[McpTool])] {
   if ws == "" { return [] }
   let live : Map[String, Bool] = Map::new()
   let held = self.slots.lock()
@@ -363,20 +344,19 @@ fn ManagedMcp::pending_snapshots(self : ManagedMcp, ws : String) -> Array[(Strin
     match held.get(n) { Some(slot) if slot_visible_in_ws(slot, Some(ws)) => live.set(n, true); _ => () }
   }
   self.slots.unlock()
-  let found : Map[String, Array[McpTool]] = Map::new()
+  let found : Map[String, (Bool, Array[McpTool])] = Map::new()
   let dsnaps = self.dynamic_snapshots.lock()
   match dsnaps.get(ws) {
     Some(raw) => match base_codec::json_parse(raw) {
       Ok(Obj(fs)) => {
         for kv in fs {
           if live.contains(kv.0) || !(base_codec::json_get(kv.1, "source") is Some(Str(_))) { continue }
-          match base_codec::json_get(kv.1, "tools") {
-            Some(Arr(xs)) => {
-              let tools = tools_of_json(base_codec::json_stringify(base_codec::json_arr(xs)))
-              if tools.length() > 0 { found.set(kv.0, tools) }
-            }
-            _ => ()
+          let shared = base_codec::json_get(kv.1, "shared") is Some(Bool(true))
+          let tools = match base_codec::json_get(kv.1, "tools") {
+            Some(Arr(xs)) => tools_of_json(base_codec::json_stringify(base_codec::json_arr(xs)))
+            _ => []
           }
+          found.set(kv.0, (shared, tools))
         }
       }
       _ => ()
@@ -387,9 +367,59 @@ fn ManagedMcp::pending_snapshots(self : ManagedMcp, ws : String) -> Array[(Strin
   let names : Array[String] = []
   for k in found.keys() { names.push(k) }
   names.sort()
-  let out : Array[(String, Array[McpTool])] = []
-  for n in names { match found.get(n) { Some(ts) => out.push((n, ts)); None => () } }
+  let out : Array[(String, Bool, Array[McpTool])] = []
+  for n in names { match found.get(n) { Some((sh, ts)) => out.push((n, sh, ts)); None => () } }
   out
+}
+
+// Drops the kept snapshots of connects config.json (`raw`) no longer has (one deleted while this station was down says
+// no clear): a snapshot whose `source` is a Comma connect not configured and not registered here (managed-mcp.ts
+// `pruneUnconfiguredSnapshots`). True when one was dropped.
+fn ManagedMcp::prune_unconfigured_snapshots(self : ManagedMcp, raw : base_codec::Json) -> Bool {
+  let configured : Map[String, Bool] = Map::new()
+  match base_codec::json_get(raw, "connects") {
+    Some(Arr(cs)) => {
+      for c in cs {
+        match (station_common::json_str_field(c, "kind"), station_common::json_str_field(c, "id")) {
+          (Some(k), Some(id)) if k == "comma" && id != "" => configured.set("comma:" + id, true)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let dyn_map = self.dynamic.lock()
+  for k in dyn_map.keys() { configured.set(k, true) }
+  self.dynamic.unlock()
+  let dsnaps = self.dynamic_snapshots.lock()
+  let mut changed = false
+  let wss : Array[String] = []
+  for k in dsnaps.keys() { wss.push(k) }
+  for ws in wss {
+    match dsnaps.get(ws) {
+      Some(raw_ws) => match base_codec::json_parse(raw_ws) {
+        Ok(Obj(fs)) => {
+          let kept : Array[(String, base_codec::Json)] = []
+          let mut dropped = false
+          for kv in fs {
+            match base_codec::json_get(kv.1, "source") {
+              Some(Str(src)) if src.starts_with("comma:") && !configured.contains(src) => dropped = true
+              _ => kept.push(kv)
+            }
+          }
+          if dropped {
+            changed = true
+            if kept.length() == 0 { let _ = dsnaps.remove(ws) } else { dsnaps.set(ws, base_codec::json_stringify(base_codec::json_obj(kept))) }
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  self.dynamic_snapshots.unlock()
+  if changed { self.persist_catalog() }
+  changed
 }
 
 // Drops every kept snapshot the connect `source_key` registered; true when one was dropped.
@@ -1035,7 +1065,7 @@ fn ManagedMcp::exposed_server_names_with_peers(self : ManagedMcp, ws : String, h
     }
   }
   self.slots.unlock()
-  for p in self.pending_snapshots(ws) { if !locals.contains(p.0) { locals.push(p.0) } }
+  for p in self.pending_snapshots(ws) { if p.2.length() > 0 && !locals.contains(p.0) { locals.push(p.0) } }
   locals.sort()
   let shown : Map[String, Bool] = Map::new()
   let out : Array[String] = []
@@ -1125,7 +1155,7 @@ fn ManagedMcp::local_mounted(self : ManagedMcp, ws : String, real : String, disp
   self.slots.unlock()
   let mut pending = false
   if tools.length() == 0 {
-    for p in self.pending_snapshots(ws) { if p.0 == real { tools = p.1; pending = true } }
+    for p in self.pending_snapshots(ws) { if p.0 == real { tools = p.2; pending = true } }
   }
   let names : Array[String] = []
   for t in tools { names.push(t.name) }

@@ -370,10 +370,12 @@ export function mountDisplayName(name: string): string {
   return `${name.slice(0, MAX_MOUNT_DISPLAY_LEN - 7)}_${createHash("sha256").update(name).digest("hex").slice(0, 6)}`;
 }
 
-/// A mount a Claude process is given (`/mcp/x/<mount>`, shown as `sf-<display>`): `[<display>=]<server>[@<station>]`,
-/// the server by its real name, `<display>=` only where it is shown otherwise. Read back by `parseMount`.
+/// A mount a Claude process is given (`/mcp/x/<mount>`, shown as `sf-<display>`): this station's `[<display>=]<server>`
+/// (`<display>=` only where it is shown otherwise), another station's always `<display>=<server>@<station>`, so only a
+/// pinned mount from before has no `=`. Read back by `parseMount`.
 export function mountOf(display: string, server: string, station?: string): string {
-  return `${display === server ? server : `${display}=${server}`}${station !== undefined ? `@${station}` : ""}`;
+  if (station !== undefined) return `${display}=${server}@${station}`;
+  return display === server ? server : `${display}=${server}`;
 }
 
 /// A mount's parts. `named` says the server was given by its real name after `<display>=`; without it a pinned

@@ -436,8 +436,12 @@ fn ManagedMcp::effective_entries_of(self : ManagedMcp, static_cfg : Array[(Strin
   out
 }
 
-// `reconcile`: servers no longer configured let go, new ones made (seeded from disk snapshot), changed ones connected anew.
+// `reconcile`: servers no longer configured let go, new ones made (seeded from disk snapshot), changed ones connected
+// anew, and the snapshots of connects no longer configured dropped (`prune_unconfigured_snapshots`).
 fn ManagedMcp::reconcile(self : ManagedMcp, w : World, workers : Scope) -> Unit {
+  // (the kept snapshots of connects config.json no longer has dropped, at start too: one deleted while the station was
+  // down; never on a config.json that could not be read)
+  match read_json(w, self.data + "/config.json") { Ok(raw) => { let _ = self.prune_unconfigured_snapshots(raw) }; Err(_) => () }
   let cfg = self.effective_entries(w)
   let closing : Array[HttpMcp] = []
   let mut snapshot_changed = false
@@ -592,7 +596,7 @@ fn ManagedMcp::exposed_local_for(self : ManagedMcp, ws : String) -> Array[statio
     }
   }
   self.slots.unlock()
-  for p in self.pending_snapshots(ws) { servers.push(p) }
+  for p in self.pending_snapshots(ws) { servers.push((p.0, p.2)) }
   let out : Array[station_tools::ToolDecl] = []
   for kv in servers {
     let (n, tools) = kv
@@ -618,7 +622,7 @@ fn pending_reply(server : String) -> base_codec::Json {
 fn ManagedMcp::pending_server_of(self : ManagedMcp, ws : String, exported : String) -> Option[String] {
   for p in self.pending_snapshots(ws) {
     let names : Array[String] = []
-    for t in p.1 { names.push(t.name) }
+    for t in p.2 { names.push(t.name) }
     for pair in station_tools::exported_tool_names(p.0, names) { if pair.1 == exported { return Some(p.0) } }
   }
   None
@@ -739,26 +743,22 @@ fn ManagedMcp::call_remote_entry(self : ManagedMcp, w : World, ws : String, peer
 
 // Every shared server this station declares to workspace `ws`'s peers (managed-mcp.ts `sharedDeclared`), tools known
 // or not, as (name, status, tools): its running ones, and the persisted shared connect servers its connects have not
-// registered again since it started. A persisted one goes only as it is cleared, unshared or its workspace left, so a
+// registered again since it started (`pending_snapshots`, shared). A persisted one goes only as it is cleared, unshared or its workspace left, so a
 // peer reads a server missing from a digest as removed, never as late (however long a connect takes to come back).
 fn ManagedMcp::shared_declared(self : ManagedMcp, ws : Option[String]) -> Array[(String, String, Array[McpTool])] {
   let found : Map[String, (String, String, Array[McpTool])] = Map::new()
-  let live : Map[String, Bool] = Map::new()
   let held = self.slots.lock()
   for n in sorted_names(held) {
     match held.get(n) {
-      Some(slot) => {
-        if slot_visible_in_ws(slot, ws) { live.set(n, true) }
-        if slot_visible_in_ws(slot, ws) && slot.enabled && slot.shared { found.set(n, (n, slot.status, slot.tools())) }
-      }
-      None => ()
+      Some(slot) if slot_visible_in_ws(slot, ws) && slot.enabled && slot.shared => found.set(n, (n, slot.status, slot.tools()))
+      _ => ()
     }
   }
   self.slots.unlock()
   match ws {
     Some(w_id) if w_id != "" => {
-      for name in self.shared_dynamic_snapshot_names(w_id) {
-        if !live.contains(name) { found.set(name, (name, "stopped", tools_of_json(self.get_dynamic_snapshot(w_id, name)))) }
+      for p in self.pending_snapshots(w_id) {
+        if p.1 { found.set(p.0, (p.0, "stopped", p.2)) }
       }
     }
     _ => ()

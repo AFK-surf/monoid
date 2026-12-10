@@ -1076,6 +1076,8 @@ test("review P1 regressions: declared-unknown empty digest preserves cache, dyna
       raw.mcpServers = {
         staticSrv: { command: "fake", shared: true },
       };
+      // (the connect whose server is kept: one config.json no longer has is dropped as the station starts)
+      raw.connects = [{ kind: "comma", id: "c1" }];
     });
 
     let blockHostConnect = false;
@@ -1256,7 +1258,7 @@ test("offline peer grace period (unreachableSince) persists, clears on recovery,
     aReachable = false;
     await Effect.runPromise(clock.setTime(1_010_000));
     await peer.syncWorkspace("ws-1");
-    assert.deepEqual(peer.mountsFor("ws-1"), ["aaaa11_winnow=winnow@aaaa1111", "winnow@bbbb2222"]);
+    assert.deepEqual(peer.mountsFor("ws-1"), ["aaaa11_winnow=winnow@aaaa1111", "winnow=winnow@bbbb2222"]);
     // The merged `/mcp` view keeps its names: the online preference is for new processes' mounts alone.
     const merged = ["aaaa11_winnow__ping", "bbbb22_winnow__ping"];
     assert.deepEqual((await peer.exposedFor("ws-1")).map((t) => t.name).sort(), merged);
@@ -1267,7 +1269,7 @@ test("offline peer grace period (unreachableSince) persists, clears on recovery,
     await peer2.start();
     // Still within 15m grace (at +14m) -> Host-A still listed as degraded.
     await Effect.runPromise(clock.setTime(1_010_000 + 14 * 60 * 1000));
-    assert.deepEqual(peer2.mountsFor("ws-1"), ["aaaa11_winnow=winnow@aaaa1111", "winnow@bbbb2222"]);
+    assert.deepEqual(peer2.mountsFor("ws-1"), ["aaaa11_winnow=winnow@aaaa1111", "winnow=winnow@bbbb2222"]);
 
     // Running-session call routing (P1-1): even after online-peer-first switched Host-B's listing name from
     // `bbbb22_winnow` to `winnow`, calls using old tagged names (`bbbb22_winnow`) on both `/mcp` and `/mcp/x/<server>`
@@ -1302,8 +1304,8 @@ test("offline peer grace period (unreachableSince) persists, clears on recovery,
     // but running sessions calling `aaaa11_winnow` still reach `mcp.call` (getting unreachable error, not `unknown tool`),
     // and once Host-A is back, that call succeeds and clears `unreachableSince`!
     await Effect.runPromise(clock.setTime(1_010_000 + 16 * 60 * 1000));
-    assert.deepEqual(peer2.mountsFor("ws-1"), ["winnow@bbbb2222"]);
-    assert.deepEqual(await endpoint.externalServersFor("s1"), ["winnow@bbbb2222"]);
+    assert.deepEqual(peer2.mountsFor("ws-1"), ["winnow=winnow@bbbb2222"]);
+    assert.deepEqual(await endpoint.externalServersFor("s1"), ["winnow=winnow@bbbb2222"]);
     assert.deepEqual((await peer2.exposedFor("ws-1")).map((t) => t.name).sort(), merged, "the grace never thins merged /mcp");
 
     const expiredA = await endpoint.handle(
@@ -1341,7 +1343,7 @@ test("offline peer grace period (unreachableSince) persists, clears on recovery,
     bReachable = false;
     await peer2.syncWorkspace("ws-1");
     await Effect.runPromise(clock.setTime(1_010_000 + 40 * 60 * 1000));
-    assert.deepEqual(peer2.mountsFor("ws-1"), ["winnow@aaaa1111"]);
+    assert.deepEqual(peer2.mountsFor("ws-1"), ["winnow=winnow@aaaa1111"]);
     const pinnedGone = await endpoint.handle("POST", "Bearer tok-1", JSON.stringify({ jsonrpc: "2.0", id: 8, method: "tools/list" }), undefined, pinned);
     assert.deepEqual((pinnedGone.body as any).result.tools.map((t: any) => t.name), ["ping"]);
 
@@ -1415,7 +1417,7 @@ test("localToolNames enforces Claude's 64-char full tool name limit and non-tran
       const res = await tool.content!("s1", {});
       assert.equal(res.isError, true);
       await Effect.runPromise(clock.setTime(2_000_000 + 60_000));
-      assert.deepEqual(mgr.mountsFor("ws-1"), ["winnow@aaaa1111"], `non-transport error (${nonTransport.message}) must not evict peer`);
+      assert.deepEqual(mgr.mountsFor("ws-1"), ["winnow=winnow@aaaa1111"], `non-transport error (${nonTransport.message}) must not evict peer`);
     }
 
     await mgr.close();
@@ -1436,6 +1438,7 @@ test("absence from a digest is removal only: a host declares its servers until r
     const cfgHost = new ConfigFile(dirHost);
     cfgHost.update((raw) => {
       raw.mcpServers = { slow: { command: "fake", shared: true } };
+      raw.connects = [{ kind: "comma", id: "c1" }];
     });
     const never = Promise.withResolvers<UpstreamTool[]>();
     const loop = { type: "http" as const, url: "https://loop.example.com/mcp", enabled: true, shared: true };
@@ -1494,7 +1497,7 @@ test("absence from a digest is removal only: a host declares its servers until r
     assert.deepEqual((await peer.exposedFor("ws-1")).map((t) => t.name).sort(), ["a__a_op", "b__b_op"]);
     mode = "digest-changed";
     await peer.syncWorkspace("ws-1");
-    assert.deepEqual(peer.mountsFor("ws-1"), ["a@aaaa1111", "b@aaaa1111"], "within its grace");
+    assert.deepEqual(peer.mountsFor("ws-1"), ["a=a@aaaa1111", "b=b@aaaa1111"], "within its grace");
     await Effect.runPromise(clock.setTime(5_000_000 + 60 * 60 * 1000 + 2000));
     assert.deepEqual(peer.mountsFor("ws-1"), [], "a failed per-server pull started the grace");
     assert.deepEqual((await peer.exposedFor("ws-1")).map((t) => t.name).sort(), ["a__a_op", "b__b_op"], "and kept what was known");
@@ -1541,20 +1544,25 @@ test("a mount's display name leaves its tools 16 characters and is the Pion stat
   }
 });
 
-test("a persisted connect server whose connect is not back is listed and mounted here too, a call told it is not connected yet", async () => {
+test("a persisted connect server whose connect is not back is listed and mounted here too, a call told it is not connected yet; a deleted connect's is dropped", async () => {
   const dir = mkdtempSync(join(tmpdir(), "sf-mcp-pending-"));
   const tool = (name: string) => ({ name, description: name, inputSchema: { type: "object", properties: {} } });
   try {
     // (`old-loop` was kept by a station from before snapshots recorded their connect: no clear could reach it)
-    writeFileSync(join(dir, "mcp-catalog.json"), JSON.stringify({ v: 1, local: {}, dynamic: { "ws-1": { "open-loop": { shared: true, tools: [tool("loop_list")], source: "comma:c1" }, "old-loop": { shared: true, tools: [tool("old_op")] } } }, peers: {} }));
+    // (`gone-loop`'s connect was deleted while the station was down: config.json no longer has it, so no clear comes)
+    writeFileSync(join(dir, "mcp-catalog.json"), JSON.stringify({ v: 1, local: {}, dynamic: { "ws-1": { "open-loop": { shared: true, tools: [tool("loop_list")], source: "comma:c1" }, "old-loop": { shared: true, tools: [tool("old_op")] }, "gone-loop": { shared: true, tools: [tool("gone_op")], source: "comma:c9" } } }, peers: {} }));
+    const cfg = new ConfigFile(dir);
+    cfg.update((raw) => { raw.connects = [{ kind: "comma", id: "c1" }]; });
     const loop = { type: "http" as const, url: "https://loop.example.com/mcp", enabled: true, shared: true };
     const mgr = new ManagedMcp({
-      config: new ConfigFile(dir),
+      config: cfg,
       dataDir: dir,
       makeClient: () => ({ connect: async () => [tool("loop_list")], listTools: async () => [], callTool: async () => ({ content: [{ type: "text", text: "live" }] }), close: async () => {} }),
     });
     await mgr.start();
     assert.deepEqual((await mgr.exposedFor("ws-1")).map((t) => t.name), ["open-loop__loop_list"]);
+    const declared = (await mgr.handlePeer("p", { method: "mcp.digest", workspace: "ws-1" }, "ws-1")) as { servers: Record<string, string> };
+    assert.deepEqual(Object.keys(declared.servers), ["open-loop"], "a deleted connect's snapshot is dropped as the station starts");
     assert.deepEqual((await mgr.exposedFor("ws-2")).map((t) => t.name), [], "its workspace's alone");
     assert.deepEqual(mgr.mountsFor("ws-1"), ["open-loop"]);
     assert.deepEqual(mgr.serverToolsFor("ws-1", "open-loop").map((t) => t.mcpTool), ["loop_list"]);
@@ -1596,14 +1604,17 @@ test("a peer's mount is its server's real name pinned to it: two servers never s
   await peer.start();
   await peer.syncWorkspace("ws-1");
   const mounts = peer.mountsFor("ws-1");
-  assert.deepEqual(mounts, ["aaaa11_winnow@aaaa1111", "aaaa11_winnow_c3eded=winnow@aaaa1111", "bbbb22_winnow=winnow@bbbb2222"]);
+  assert.deepEqual(mounts, ["aaaa11_winnow=aaaa11_winnow@aaaa1111", "aaaa11_winnow_c3eded=winnow@aaaa1111", "bbbb22_winnow=winnow@bbbb2222"]);
   assert.equal(new Set(mounts.map((m) => parseMount(m).display)).size, 3, "display names apart");
   const reached = mounts.map((m) => peer.serverToolsFor("ws-1", m).map((t) => t.mcpTool).join());
   assert.deepEqual(reached, ["p_tagged", "p_win", "q_win"]);
   const called = mounts.map((m) => peer.resolveToolFor("ws-1", reached[mounts.indexOf(m)]!, m)?.description);
   assert.deepEqual(called, ["[aaaa11_winnow @ Host-A] p_tagged", "[winnow @ Host-A] p_win", "[winnow @ Host-B] q_win"]);
-  // (a bare name a process from before mounted resolves as before)
+  // (a bare name a process from before mounted resolves as before, as does its tagged pinned name; a new mount names
+  // its server, never a tagged one)
   assert.deepEqual(peer.serverToolsFor("ws-1", "bbbb22_winnow").map((t) => t.mcpTool), ["q_win"]);
+  assert.deepEqual(peer.serverToolsFor("ws-1", "bbbb22_winnow@bbbb2222").map((t) => t.mcpTool), ["q_win"]);
+  assert.deepEqual(peer.serverToolsFor("ws-1", "x=bbbb22_winnow@bbbb2222"), []);
   await peer.close();
 });
 
@@ -1647,13 +1658,13 @@ test("any answer from a peer ends its offline grace: a pull after a failed one, 
       mode = m;
       round++;
       await peer.syncWorkspace("ws-1");
-      assert.deepEqual(await later(), ["a@aaaa1111", "b@aaaa1111"], `${m}: b's answer ended the grace a's failure began`);
+      assert.deepEqual(await later(), ["a=a@aaaa1111", "b=b@aaaa1111"], `${m}: b's answer ended the grace a's failure began`);
     }
     mode = "down";
     await peer.syncWorkspace("ws-1");
     mode = "digest-only";
     await peer.syncWorkspace("ws-1");
-    assert.deepEqual(await later(), ["a@aaaa1111", "b@aaaa1111"], "a digest answered, nothing to pull");
+    assert.deepEqual(await later(), ["a=a@aaaa1111", "b=b@aaaa1111"], "a digest answered, nothing to pull");
     await peer.close();
   } finally {
     await Effect.runPromise(Scope.close(scope, Exit.void));
