@@ -11,6 +11,9 @@
   `ported_new` entry passed, not skipped, in a suite with no failure, skip or cancel. Nothing else counts: no
   results, stale or dirty results, a wrong digest, a skip, a `partial` entry, or a suite only named in a file's head.
 
+A Node test file may be cited by several entries, one a suite file (each cited case runs and passes in its own entry's
+suite), all of one status: it is verified only once every one of them is.
+
 A manifest entry's optional `node_cases` maps a cited case to the Node test cases (`test("…")` names in its `ts_file`)
 it stands for; each name must be cited and declared there.
 
@@ -184,9 +187,8 @@ def verify_blackbox_results(
     for r in results.get("results") or []:
         if isinstance(r, dict):
             by_suite[posixpath.normpath(str(r.get("suite") or "").replace("\\", "/"))] = r
-    verified: list[str] = []
+    verified: dict[str, tuple[int, int]] = {}
     not_verified: dict[str, str] = {}
-    cases = node_cases = 0
     for e in entries:
         ts = _ts_path(e)
         if e.get("status") != "ported_new":
@@ -207,21 +209,24 @@ def verify_blackbox_results(
         if not names or short:
             not_verified[ts] = f"cited cases did not pass: {short}"
             continue
-        verified.append(ts)
-        cases += len(names)
-        node_cases += sum(len(v) for v in (e.get("node_cases") or {}).values() if isinstance(v, list))
+        c, nc = verified.get(ts, (0, 0))
+        verified[ts] = (c + len(names), nc + sum(len(v) for v in (e.get("node_cases") or {}).values() if isinstance(v, list)))
+    whole = {ts: v for ts, v in verified.items() if ts not in not_verified}
     return {
         "accepted": True,
         "refused": [],
-        "verified": sorted(set(verified)),
-        "cases_verified": cases,
-        "node_cases_verified": node_cases,
+        "verified": sorted(whole),
+        "cases_verified": sum(v[0] for v in whole.values()),
+        "node_cases_verified": sum(v[1] for v in whole.values()),
         "not_verified": dict(sorted(not_verified.items())),
     }
 
 
 def layers(report_b: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str, Any]:
-    mstatus = {_ts_path(e): e.get("status") for e in entries}
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for e in entries:
+        groups.setdefault(_ts_path(e), []).append(e)
+    mstatus = {ts: es[0].get("status") for ts, es in groups.items()}
     unit = conflicts = 0
     conflict_list: list[str] = []
     unit_only = 0
@@ -235,17 +240,17 @@ def layers(report_b: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str,
             conflict_list.append(r["path"])
         if is_unit and r["path"] not in mstatus:
             unit_only += 1
-    partial = [e for e in entries if e.get("status") == "partial"]
-    ported = [e for e in entries if e.get("status") == "ported_new"]
-    with_internal = [e for e in ported if e.get("node_internal")]
+    partial = [ts for ts, s in mstatus.items() if s == "partial"]
+    ported = [ts for ts, s in mstatus.items() if s == "ported_new"]
+    with_internal = [ts for ts in ported if any(e.get("node_internal") for e in groups[ts])]
     return {
         "ported_new_split": {"pure_blackbox": len(ported) - len(with_internal), "blackbox_plus_node_internal": len(with_internal)},
-        "node_internal_assertions": sum(len(e.get("node_internal") or []) for e in with_internal),
+        "node_internal_assertions": sum(len(e.get("node_internal") or []) for ts in with_internal for e in groups[ts]),
         "unit_ported": unit,
         "unit_ported_without_blackbox": unit_only,
-        "blackbox_manifest": {"suites": len(entries), "ported_new": sum(e.get("status") == "ported_new" for e in entries), "partial": len(partial)},
+        "blackbox_manifest": {"suites": len(entries), "ported_new": len(ported), "partial": len(partial)},
         "manifest_partial_vs_ledger_ported_new": {"count": conflicts, "of_partial": len(partial), "tests": sorted(conflict_list)},
-        "missing_assertions": sum(len(e.get("missing_assertions") or []) for e in partial),
+        "missing_assertions": sum(len({m for e in groups[ts] for m in e.get("missing_assertions") or []}) for ts in partial),
         "static_binary_mentions": {k: sum(r.get("sub_status") == k for r in report_b["tests"]) for k in ("already_runs_pion_bin", "covered_in_pion_e2e")},
     }
 
