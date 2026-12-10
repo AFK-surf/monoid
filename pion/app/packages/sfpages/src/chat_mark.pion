@@ -3,13 +3,13 @@ import "ui"
 
 // A chat's state as a mark in a line:
 // before a row's title in the chats' lists (sidebar.mbt, a finger's and a mouse's alike), on the rail's lists and
-// workspaces. One meaning to a mark wherever it is (an agent's corner, agent_mark.mbt, says the same): yellow spokes
-// stepping round at work, a blue dot when it is the viewer's turn (a card or an agent waiting on them, or something
+// workspaces. One meaning to a mark wherever it is (an agent's corner, agent_mark.mbt, says the same): a turning
+// yellow ring at work (an agent's corner keeps its spokes), a blue dot when it is the viewer's turn (a card or an agent waiting on them, or something
 // unread), a red one when something went wrong; nothing when nothing is for them. What kind of turn it is the row's
 // second line says (its bell, card label, check), not a shape of its own here.
 
 ///|
-/// The spokes' box.
+/// The at-work mark's box (busy_mark_node).
 // moved to 00_init_order.pion: mark_busy_side
 
 ///|

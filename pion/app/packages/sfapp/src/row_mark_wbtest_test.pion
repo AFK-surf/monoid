@@ -54,7 +54,7 @@ test "a row's mark comes as the core says its chat needs handling (需要处理)
 }
 
 ///|
-/// The pieces of lines drawn and seen now (a working mark's spokes are 8).
+/// The pieces of lines drawn and seen now (a working mark's turning ring: its track and its arc, each in pieces).
 fn row_mark_lines_seen(t : ui::Tester) -> Int {
   collections::arr_filter(t.drawn_lines(), fn(l) { (l.5 & 0xFFL) > 0L }).length()
 }
@@ -99,21 +99,21 @@ test "a row's mark come while a page covers Home (工作中 as a chat opened ove
     t.run_for(back_ms)
     collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::go_back() |> ignore })
     t.run_for(kept_switch_over_ms)
-    if !(row_mark_lines_seen(t) == 8) { panic("assert_eq failed at row_mark_wbtest.mbt:99: the spokes drawn, over \{said}, back after \{dmath::format_double_shortest(back_ms)}") }
+    if !(row_mark_lines_seen(t) > 0) { panic("assert_eq failed at row_mark_wbtest.mbt:99: the turning ring drawn, over \{said}, back after \{dmath::format_double_shortest(back_ms)}") }
     // (their ink as the theme is now: amber by day, #f2b01e at night, told again in place as the theme changes)
     // (the theme the system's, its night come while the chats show: bar_moment_wbtest's bar_theme_switch_drawlist)
-    if !(row_mark_inked(t, day_ink) == 1) { panic("assert_eq failed at row_mark_wbtest.mbt:102: the brightest spoke by day, over \{said}") }
+    if !(row_mark_inked(t, day_ink) > 0) { panic("assert_eq failed at row_mark_wbtest.mbt:102: the ring's arc by day, over \{said}") }
     (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("appearance", codec::Json::String("system"))])), sfbase::answer_unread)
     t.set_dark(true)
     t.draw()
     t.run_for(ui::move_most_ms)
     if !(row_mark_inked(t, day_ink) == 0) { panic("assert_eq failed at row_mark_wbtest.mbt:107: at night, over \{said}") }
-    if !(row_mark_inked(t, night_ink) == 1) { panic("assert_eq failed at row_mark_wbtest.mbt:108: the brightest spoke at night, over \{said}") }
+    if !(row_mark_inked(t, night_ink) > 0) { panic("assert_eq failed at row_mark_wbtest.mbt:108: the ring's arc at night, over \{said}") }
   }
 }
 
 ///|
-/// The pieces of lines drawn now in `ink` (RRGGBBAA): a working mark's brightest spoke, in at work's ink.
+/// The pieces of lines drawn now in `ink` (RRGGBBAA): a working mark's arc, in at work's ink.
 fn row_mark_inked(t : ui::Tester, ink : Int64) -> Int {
   collections::arr_filter(t.drawn_lines(), fn(l) { l.5 == ink }).length()
 }

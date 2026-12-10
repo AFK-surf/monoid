@@ -1,5 +1,6 @@
 import "collections"
 import "motion"
+import "paint"
 import "sf"
 import "sfbase"
 import "signals"
@@ -13,7 +14,7 @@ import "view"
 ///|
 /// A chat's mark (chat_mark's) in `parent` as `tone` says it now (busy, waiting, done, alert, wait; anything else none):
 /// a dot 8 across, blue filled while it waits on the viewer (wait), a blue ring (chat_mark_ring wide) while only unread
-/// (done), red gone wrong; at work yellow spokes stepping round in 10 (busy); waiting on work it started or a colleague
+/// (done), red gone wrong; at work a yellow ring 10 across, a part of it whole, turning (busy: busy_mark_node); waiting on work it started or a colleague
 /// a gently breathing yellow ring 8 across (waiting). `filled_done`: done filled as wait is (what is not one chat's mark:
 /// the bell's, lit by anything in 待处理). `echoed`: while true, what is beside the mark already says it waits (its row's
 /// second line led by the breathing waiting arc), so a waiting ring stands still and is not read out (one waiting image,
@@ -71,8 +72,8 @@ pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : B
         .radius(.Is(1.0e6), loc="src/sfpages/chat_mark_node.pion@stillfail")
         .edge(.By(fn() { (chat_mark_ring, ui::tree_theme().color(sf::mark_blue)) }), loc="src/sfpages/chat_mark_node.pion@stillfail")
         |> ignore
-        3 => sf::spokes_node(k, mark_busy_side, sf::mark_yellow, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
-        // (waiting on work it started or a colleague: a yellow ring, distinct from active spokes; breathing unless its
+        3 => busy_mark_node(k, mark_busy_side)
+        // (waiting on work it started or a colleague: a whole yellow ring, distinct from the turning one; breathing unless its
         // line beside it breathes already)
         5 | 6 => waiting_ring_node(k, chat_mark_dot, chat_mark_ring, breathes=which == 5)
         _ => ()
@@ -102,6 +103,30 @@ pub fn waiting_ring_node(k : view::View, side : Double, ring : Double, breathes?
   if breathes {
     k.alpha(.By(waiting_breath(k)), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
   }
+}
+
+///|
+/// The at-work mark (`busy` as chat_mark_node's, a collapsed group head's, a sub-chat's, a project's): `k` a ring `side`
+/// across, its track in at work's ink at busy_track, busy_sweep of it in that ink whole, turning as the spokes did
+/// (sf::spokes_turn: on the resident clock, held while motion is reduced). The spokes' thin strokes, most of them faint,
+/// read as nothing from across a list; this is seen there, and apart from waiting's whole ring that does not turn.
+pub fn busy_mark_node(k : view::View, side : Double) -> Unit {
+  let mid = side / 2.0
+  let r = mid - busy_stroke / 2.0
+  let pi = 3.141592653589793
+  // (its points worked out once: only its ink changes as it lives)
+  let round = paint::arc(mid, mid, r, from=0.0, sweep=2.0 * pi)
+  let part = paint::arc(mid, mid, r, from=-0.5 * pi, sweep=busy_sweep * 2.0 * pi)
+  k
+  .width(.Is(Some(side)), loc="src/sfpages/chat_mark_node.pion@stillfail")
+  .height(.Is(Some(side)), loc="src/sfpages/chat_mark_node.pion@stillfail")
+  .shrink(.Is(0.0), loc="src/sfpages/chat_mark_node.pion@stillfail")
+  .lines(.By(fn() {
+    let ink = sf::mark_yellow()
+    [paint::line(round, width=busy_stroke, color=sf::alpha(ink, busy_track)), paint::line(part, width=busy_stroke, color=ink)]
+  }), loc="src/sfpages/chat_mark_node.pion@stillfail")
+  .turn(.By(fn() { sf::spokes_turn(k) }), drawn=true, loc="src/sfpages/chat_mark_node.pion@stillfail")
+  |> ignore
 }
 
 ///|

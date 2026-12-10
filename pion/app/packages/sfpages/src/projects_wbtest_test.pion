@@ -1305,7 +1305,7 @@ test "PR2 regressions: serial collapse persistence rollback, UTF-8 16KiB trim, a
 }
 
 ///|
-test "projects list row and project detail show breathing yellow ring when all running chats wait and spokes when any is active" {
+test "projects list row and project detail show breathing yellow ring when all running chats wait and the turning ring when any is active" {
   let waiting_all = signals::signal(true)
   let over = fn(base : sfbase::Source) -> sfbase::Source {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
@@ -1358,7 +1358,7 @@ test "projects list row and project detail show breathing yellow ring when all r
     collections::arr_filter(t.drawn_instances(), fn(a) { (a[2] - 6.0).abs() < 0.05 && (a[3] - 6.0).abs() < 0.05 && (a[6] - proj_mark_ring).abs() < 0.05 && a[11] == 0.0 && edge_rgb(a) == yellow_rgb }).length()
   }
 
-  // 1. Projects list page: all waiting -> hollow yellow ring (no spokes); mixed -> spinning spokes (no yellow ring).
+  // 1. Projects list page: all waiting -> hollow yellow ring (no spokes); mixed -> the turning ring (no yellow ring).
   let t_list = setting_tester(.Projects, 420.0, over=over, ready=fn() { sffixture::fx_projects_on.v = true })
   if !(count_rings(t_list) == 1) {
     panic("projects list all-waiting: expected 1 yellow ring, got \{count_rings(t_list)}")
@@ -1369,11 +1369,12 @@ test "projects list row and project detail show breathing yellow ring when all r
   if !(count_rings(t_list) == 0) {
     panic("projects list mixed: expected 0 yellow rings, got \{count_rings(t_list)}")
   }
-  if !(t_list.drawn_lines().length() - spokes_baseline == 8) {
-    panic("projects list mixed: expected +8 spokes lines, got \{t_list.drawn_lines().length() - spokes_baseline}")
+  let track = sf::alpha(sf::mark_yellow(), busy_track)
+  if !(t_list.drawn_lines().length() > spokes_baseline && collections::arr_iter(t_list.drawn_lines()).any(fn(l) { l.5 == track })) {
+    panic("projects list mixed: expected the turning ring's lines, got \{t_list.drawn_lines().length() - spokes_baseline}")
   }
 
-  // 2. Project detail page: all waiting -> hollow yellow ring; mixed -> spinning spokes.
+  // 2. Project detail page: all waiting -> hollow yellow ring; mixed -> the turning ring.
   waiting_all.set(true)
   let t_detail = setting_tester(.Project("monoid"), 420.0, over=over, ready=fn() { sffixture::fx_projects_on.v = true })
   if !(count_rings(t_detail) == 1) {
@@ -1385,8 +1386,8 @@ test "projects list row and project detail show breathing yellow ring when all r
   if !(count_rings(t_detail) == 0) {
     panic("project detail mixed: expected 0 yellow rings, got \{count_rings(t_detail)}")
   }
-  if !(t_detail.drawn_lines().length() - detail_baseline == 8) {
-    panic("project detail mixed: expected +8 spokes lines, got \{t_detail.drawn_lines().length() - detail_baseline}")
+  if !(t_detail.drawn_lines().length() > detail_baseline && collections::arr_iter(t_detail.drawn_lines()).any(fn(l) { l.5 == track })) {
+    panic("project detail mixed: expected the turning ring's lines, got \{t_detail.drawn_lines().length() - detail_baseline}")
   }
 }
 

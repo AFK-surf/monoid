@@ -422,10 +422,10 @@ test "opened_summary_tone and subchats_summary_mark_node match top-level chat ma
   if !(collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == red })) { panic("assertion failed at subchats_node_wbtest.mbt:439: fail mark must use mark_red") }
   tone.set("run")
   t.run_for(ui::move_most_ms)
-  if !(collections::arr_iter(t.drawn_lines()).any(fn(l) { l.5 == sf::mark_yellow() })) { panic("assertion failed at subchats_node_wbtest.mbt:442: run mark must use mark_yellow spokes") }
+  if !(collections::arr_iter(t.drawn_lines()).any(fn(l) { l.5 == sf::mark_yellow() })) { panic("assertion failed at subchats_node_wbtest.mbt:442: run mark must use mark_yellow's turning ring") }
   tone.set("waiting")
   t.run_for(ui::move_most_ms)
-  if !(t.drawn_lines().length() == 0) { panic("assertion failed: waiting summary mark must not draw spokes") }
+  if !(t.drawn_lines().length() == 0) { panic("assertion failed: waiting summary mark must not draw the turning ring") }
   let yellow_rgb = sf::mark_yellow() >> 8
   let ch = fn(v : Double) { (v * 255.0).round().to_int64() }
   let edge_rgb = fn(a : Array[Double]) { (ch(a[12]) << 16) | (ch(a[13]) << 8) | ch(a[14]) }
