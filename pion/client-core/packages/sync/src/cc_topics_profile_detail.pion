@@ -538,15 +538,16 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
     Some(x) => x
     None => return Some(protocol::CoreEvent::Value(id, pd_value(if state == "fresh" { "absent" } else { state }, []), None))
   }
-  // (the quick way to the Google AI Ultra plan reads the account as the station keeps it, as the TS core does: whether
-  // a company's (`access.enterprise`), whatever its presentation keeps)
-  let raw = match store::pc_profile_raw(self.db, address, pid) {
-    sql::SqlResult::Ok(Some(r)) => pc_parse(r)
-    _ => p
+  // (the quick way to the Google AI Ultra plan: only of an account that could have it, and then of its station's
+  // runtimes alone, never its whole overview, which grows with the workspace)
+  let ultra = if present::fm_ultra_could(p, self.lang) && self.can_read_station_key(address, "chats:" + address) {
+    present::fm_ultra_entries(p, base_codec::json_obj([("updates", store::station_update_ids(self.db, address))]), self.lang)
+  } else {
+    []
   }
   let fs : Array[(String, base_codec::Json)] = [
     ("key", match key { Some(k) => base_codec::json_str(k); None => base_codec::Json::Null }),
-    ("station", self.pd_station_head(ws, rs, present::cj_arr(p, "usedBy"), present::fm_ultra_entries(raw, self.choose_overview_or_null(address), self.lang))),
+    ("station", self.pd_station_head(ws, rs, present::cj_arr(p, "usedBy"), ultra)),
     ("profile", self.pd_machines_chats(p, address)),
   ]
   // (a subscription whose plan includes API credits: what its page offers to claim, and where)

@@ -328,18 +328,25 @@ fn fm_ultra_of(method : String) -> Option[String] {
   None
 }
 
+/// Whether an account is one `fm_ultra_entries` could offer the plan's way to, by itself alone (its station's runtimes
+/// not looked at): a person's own Google account of the Antigravity CLI's whose plan is Ultra. What an account's page
+/// asks before it reads its station's runtimes.
+pub fn fm_ultra_could(p : base_codec::Json, lang : String) -> Bool {
+  let access = cj_at(p, "access")
+  if cj_string(p, "runtime") != Some("agy") || cj_string(access, "kind") != Some("subscription") || cj_true(access, "enterprise") {
+    return false
+  }
+  let plan = profile_plan_text(p, lang)
+  plan.contains("Ultra") || plan.contains("ULTRA") || plan.contains("ultra")
+}
+
 /// `ultraEntries`: an account's page's quick way to that plan (`profileDetail`'s `ultra`), of a person's own Google
 /// account signed in to the Antigravity CLI (not a company's, not Colab's) whose plan is Ultra (its plan in words, as
 /// `planWeight` reads it), where its station runs any of `ULTRA_RUNTIMES`; one whatever how many: its id the Google tile's
 /// way it opens (`ultra`: that section alone), its label its words.
 pub fn fm_ultra_entries(p : base_codec::Json, overview : base_codec::Json, lang : String) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
-  let access = cj_at(p, "access")
-  if cj_string(p, "runtime") != Some("agy") || cj_string(access, "kind") != Some("subscription") || cj_true(access, "enterprise") {
-    return out
-  }
-  let plan = profile_plan_text(p, lang)
-  if !plan.contains("Ultra") && !plan.contains("ULTRA") && !plan.contains("ultra") {
+  if !fm_ultra_could(p, lang) {
     return out
   }
   let runs = fm_station_runtimes(overview)
