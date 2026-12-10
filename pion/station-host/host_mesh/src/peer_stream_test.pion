@@ -614,7 +614,7 @@ test "what keeps the stations level by itself never takes a station's ordinary s
     }
   }
   debug_assert(net.active.length() == MAX_BACKGROUND_PER_PEER,"the syncs take their own slots alone")
-  debug_assert(background_peer_method("lock.person.kept") && background_peer_method("memory.get") && background_peer_method("ways.get") && background_peer_method("meshScopes.exchange") && background_peer_method("meshRelays.exchange") && background_peer_method("share.autoChats") && !background_peer_method("meshRelays.revoke") && !background_peer_method("move.open") && !background_peer_method("login.call") && !background_peer_method("connect.directory") && !background_peer_method("describe"),"which are syncs")
+  debug_assert(background_peer_method("lock.person.kept") && background_peer_method("memory.get") && background_peer_method("ways.get") && background_peer_method("meshScopes.exchange") && background_peer_method("meshRelays.exchange") && background_peer_method("share.autoChats") && background_peer_method("mcp.digest") && background_peer_method("mcp.changed") && background_peer_method("mcp.list") && !background_peer_method("mcp.call") && !background_peer_method("meshRelays.revoke") && !background_peer_method("move.open") && !background_peer_method("login.call") && !background_peer_method("connect.directory") && !background_peer_method("describe"),"which are syncs")
   for m in ["connect.bots", "connect.call", "connect.route", "session.create.preset", "session.create.preset.speed", "session.list", "skill.read"] {
     debug_assert(!background_peer_method(m), "foreground RPC must not use background peer slots: " + m)
   }

@@ -376,8 +376,8 @@ fn radio_chip_grid_node(parent : view::View, said : () -> String, pairs : Array[
             .lines_up(view::Live::Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
             .ground(view::Live::By(fn() {
               let t = sf::theme()
-              let on_bg = sf::alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 })
-              let off_bg = ui::tree_theme().color(.Tint)
+              let on_bg = if sf::comma_look() { t.p.selected } else { sf::alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 }) }
+              let off_bg = if sf::comma_look() { t.p.raised } else { ui::tree_theme().color(.Tint) }
               let p = chosen_w.shown(chip)
               if p <= 0.0 {
                 off_bg
@@ -385,6 +385,14 @@ fn radio_chip_grid_node(parent : view::View, said : () -> String, pairs : Array[
                 on_bg
               } else {
                 sf::mix_seen(on_bg, p, off_bg)
+              }
+            }), loc="src/sfpages/sidebar.pion@stillfail")
+            .edge(view::Live::By(fn() {
+              if sf::comma_look() {
+                let p = sf::theme().p
+                (1.0, if item.chosen() { p.line_strong } else { p.line })
+              } else {
+                (0.0, 0L)
               }
             }), loc="src/sfpages/sidebar.pion@stillfail")
             .focus_ring_theme(loc="src/sfpages/sidebar.pion@stillfail")
@@ -397,13 +405,17 @@ fn radio_chip_grid_node(parent : view::View, said : () -> String, pairs : Array[
             }, loc="src/sfpages/sidebar.pion@stillfail")
             .ink(view::Live::By(fn() {
               let p = sf::theme().p
-              let k = chosen_w.shown(chip)
-              if k <= 0.0 {
-                p.text
-              } else if k >= 1.0 {
-                p.accent_text
+              if sf::comma_look() {
+                if item.chosen() || item.hovered() { p.text } else { p.muted }
               } else {
-                sf::mix(p.accent_text, k, p.text)
+                let k = chosen_w.shown(chip)
+                if k <= 0.0 {
+                  p.text
+                } else if k >= 1.0 {
+                  p.accent_text
+                } else {
+                  sf::mix(p.accent_text, k, p.text)
+                }
               }
             }), loc="src/sfpages/sidebar.pion@stillfail")
             .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
@@ -426,7 +438,7 @@ fn radio_chip_grid_node(parent : view::View, said : () -> String, pairs : Array[
 ///|
 /// 2×2 scope radio group (`all`, `mine`, `watching`, `hidden`) styled as Fill count chips with single Tab stop and arrow keys.
 fn cvp_scope_grid_node(parent : view::View, scope_now : () -> String, on_pick : (String) -> Unit) -> Unit {
-  radio_chip_grid_node(parent, fn() { sf::t("web-main.projects.scope") }, [[("all", fn() { sf::t("web-main.filter.chats.all") }), ("mine", fn() { sf::t("web-main.filter.chats.mine") })], [("watching", fn() { sf::t("web-main.filter.watching") }), ("hidden", fn() { sf::t("web-main.filter.hidden") })]], scope_now, on_pick, round=fn(chip) { chip.radius(.By(fn() { ui::tree_theme().corner(.Lg) }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore })
+  radio_chip_grid_node(parent, fn() { sf::t("web-main.projects.scope") }, [[("all", fn() { sf::t("web-main.filter.chats.all") }), ("mine", fn() { sf::t("web-main.filter.chats.mine") })], [("watching", fn() { sf::t("web-main.filter.watching") }), ("hidden", fn() { sf::t("web-main.filter.hidden") })]], scope_now, on_pick, round=fn(chip) { chip.radius(.By(fn() { if sf::comma_look() { sf::comma_menu_row_corner } else { ui::tree_theme().corner(.Lg) } }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore })
 }
 
 ///|
@@ -482,12 +494,16 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
     }
     pv.box(fn(col) {
       let in_pop = sf::in_small_panel_node(pv)
-      let body_px = if in_pop { cvp_body_in } else { 0.0 }
+      let comma = sf::comma_look_now()
+      let body_px = if in_pop && !comma { cvp_body_in } else { 0.0 }
+      let cap_px = if comma { 0.0 } else { cvp_cap_pad }
       col.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(10.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
       if in_pop {
         let top_pad = if in_archive || in_board { cvp_pad_x } else { 0.0 }
-        col.padding(.Is((cvp_cap_pad, top_pad, cvp_cap_pad, cvp_pad_x)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-        sf::corner_card_node(col, fn() { sf::r_menu }, inset=fn() { sf::panel_pad + cvp_pad_x })
+        col.padding(.Is((cap_px, top_pad, cap_px, cvp_pad_x)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+        if !comma {
+          sf::corner_card_node(col, fn() { sf::r_menu }, inset=fn() { sf::panel_pad + cvp_pad_x })
+        }
       }
       if in_archive {
         // Archive mode: scope switch on top, archive project/tag quick-picks & "更多…" picker in middle

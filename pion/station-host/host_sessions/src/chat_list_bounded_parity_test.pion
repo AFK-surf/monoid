@@ -670,3 +670,113 @@ test "parity(chat-list-index-reader): version=2 error refusal, limit=0 empty pag
   }
   db.close()
 }
+
+test "perf(search-chat-list): empty query and filtered search skip merged scans on excluded rows" {
+  let db = conv_db()
+  mk_sess(db, "agent-a", "chat", 1L, sc="all")
+  debug_assert(db.run("UPDATE sessions SET model = 'claude-opus', created_by = 'alice@x' WHERE key = 'agent-a'", []).is_ok(), "sess meta")
+  let seed_ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for n in 1..<121 {
+      let proj = if n <= 10 { "alpha" } else { "beta" }
+      let title : base_codec::Json = if n == 1 || n == 2 { base_codec::json_null() } else { base_codec::json_str("Chat " + n.to_string()) }
+      let _ = t.run(
+        "INSERT INTO threads(id,surface,channel,thread_ts,title,home,project,created_at) VALUES(?1,'chat','CHAT',?2,?3,'agent-a',?4,?5)",
+        [base_codec::json_int(n), base_codec::json_str("t-" + n.to_string()), title, base_codec::json_str(proj), base_codec::json_int(n)],
+      )?
+      let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'agent-a','chat',1)", [base_codec::json_int(n)])?
+      let body = if n == 3 || n == 50 { "original body " + n.to_string() } else { "plain words " + n.to_string() }
+      let _ = t.run(
+        "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message',?2,'person','alice@x',?3,?4)",
+        [base_codec::json_int(n), base_codec::json_str(n.to_string() + ".1"), base_codec::json_str(body), base_codec::json_int(1000 + n)],
+      )?
+      let _ = t.run("INSERT OR REPLACE INTO thread_state(thread,last_n,said_n,person_n,letters) VALUES(?1,1,1,1,0)", [base_codec::json_int(n)])?
+    }
+    // Edit thread 3 (in alpha) and thread 50 (in beta) so only edited text contains 'edited-needle'.
+    let _ = t.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,at) VALUES(3,2,'edit',1,'3.2','person','alice@x','found edited-needle in alpha',2003)", [])?
+    let _ = t.run("UPDATE thread_state SET last_n = 2 WHERE thread = 3", [])?
+    let _ = t.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,at) VALUES(50,2,'edit',1,'50.2','person','alice@x','found edited-needle in beta',2050)", [])?
+    let _ = t.run("UPDATE thread_state SET last_n = 2 WHERE thread = 50", [])?
+    Ok(())
+  })
+  debug_assert(seed_ok.is_ok(), "seed 120 chats")
+
+  // 1. Empty query + project filter: driving SQL must NOT touch merged/entries_edits.
+  let mut driving_sql_empty = ""
+  let mut merged_queries_empty = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
+      driving_sql_empty = sql
+    }
+    if sql.contains("merged") {
+      merged_queries_empty += 1
+    }
+  }))
+  let empty_res = conv_read(db, "searchChatList", [
+    ("ws", base_codec::json_null()),
+    ("home", base_codec::json_null()),
+    ("limit", base_codec::json_int(5)),
+    ("query", base_codec::json_str("")),
+    ("project", base_codec::json_str("alpha")),
+  ])
+  db.set_query_observer(None)
+  debug_assert(driving_sql_empty != "" && !driving_sql_empty.contains("merged"), "empty-query searchChatList driving SQL must not touch merged: " + driving_sql_empty)
+  debug_assert(merged_queries_empty <= 10, "empty-query searchChatList must only read merged for returned page, got " + merged_queries_empty.to_string())
+  debug_assert(cl_extract_ids(prop(empty_res, "threads")) == [10L, 9L, 8L, 7L, 6L] && cl_json_num(prop(empty_res, "total")) == 10.0, "empty query alpha page 1")
+
+  // Verify untitled chats on page 2 (offset=8 -> ids 2, 1) still populate firstText!
+  let empty_page2 = conv_read(db, "searchChatList", [
+    ("ws", base_codec::json_null()),
+    ("home", base_codec::json_null()),
+    ("limit", base_codec::json_int(5)),
+    ("offset", base_codec::json_int(8)),
+    ("query", base_codec::json_str("")),
+    ("project", base_codec::json_str("alpha")),
+  ])
+  let p2_threads = values(prop(empty_page2, "threads"))
+  debug_assert(cl_extract_ids(prop(empty_page2, "threads")) == [2L, 1L] && cl_json_num(prop(empty_page2, "total")) == 10.0, "empty query alpha page 2")
+  debug_assert(field(p2_threads[0], "firstText") == "plain words 2" && field(p2_threads[1], "firstText") == "plain words 1", "untitled firstText preserved on empty query")
+
+  // 2. Non-empty query + project filter: driving SQL must NOT touch merged, and batch merged read
+  // only inspects the 10 surviving 'alpha' candidates (not all 120 chats), still matching edited text.
+  let mut driving_sql_filt = ""
+  let mut batch_rows_filt = 0
+  let mut batch_sql_filt = ""
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
+      driving_sql_filt = sql
+    }
+    if sql.contains("json_each") && sql.contains("merged") {
+      batch_sql_filt = sql
+      batch_rows_filt += rows
+    }
+  }))
+  let filt_res = conv_read(db, "searchChatList", [
+    ("ws", base_codec::json_null()),
+    ("home", base_codec::json_null()),
+    ("limit", base_codec::json_int(5)),
+    ("query", base_codec::json_str("edited-needle")),
+    ("project", base_codec::json_str("alpha")),
+  ])
+  db.set_query_observer(None)
+  debug_assert(driving_sql_filt != "" && !driving_sql_filt.contains("merged"), "filtered query driving SQL must not touch merged")
+  debug_assert(batch_sql_filt != "" && batch_rows_filt == 10, "filtered batch merged query must only read 10 alpha candidates, got " + batch_rows_filt.to_string())
+  debug_assert(cl_extract_ids(prop(filt_res, "threads")) == [3L] && cl_json_num(prop(filt_res, "total")) == 1.0, "filtered query matches edited body in alpha only")
+  debug_assert(field(values(prop(filt_res, "threads"))[0], "firstText") == "found edited-needle in alpha", "filtered query preserves firstText")
+
+  // 3. Non-empty query + filter matching 0 chats: 0 merged queries executed at all.
+  let mut zero_merged = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("merged") { zero_merged += 1 }
+  }))
+  let zero_res = conv_read(db, "searchChatList", [
+    ("ws", base_codec::json_null()),
+    ("home", base_codec::json_null()),
+    ("limit", base_codec::json_int(5)),
+    ("query", base_codec::json_str("edited-needle")),
+    ("project", base_codec::json_str("missing-project")),
+  ])
+  db.set_query_observer(None)
+  debug_assert(zero_merged == 0, "0 candidates must run 0 merged queries, got " + zero_merged.to_string())
+  debug_assert(values(prop(zero_res, "threads")).length() == 0 && cl_json_num(prop(zero_res, "total")) == 0.0, "missing project returns 0")
+  db.close()
+}

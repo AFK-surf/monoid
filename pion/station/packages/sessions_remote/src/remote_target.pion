@@ -1879,6 +1879,10 @@ pub fn RemoteCtx::visit_files_k(
   })
 }
 
+/// Maximum latest job notices hashed by `said_k` and `push_missed_k`.
+/// Must match `PUSH_NOTICES_LIMIT` in `readops_core/src/jobs_ends.pion` and `station/src/store/job-ends.ts`.
+pub let PUSH_NOTICES_LIMIT : Int = 20
+
 pub fn RemoteCtx::said_k(self : RemoteCtx, id : String, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
   let job_id = "remote_" + id
   self.rstore_k("getJob", [sessions_core::jstr(job_id)], fn(jex : effect::Exit[base_codec::Json]) -> Unit {
@@ -1887,7 +1891,7 @@ pub fn RemoteCtx::said_k(self : RemoteCtx, id : String, k : (effect::Exit[base_c
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       effect::Exit::Succeeded(base_codec::Json::Null) => k(effect::Exit::Succeeded(base_codec::json_null()))
       effect::Exit::Succeeded(job) => {
-        self.rstore_k("jobNotices", [sessions_core::jstr(job_id), sessions_core::jnum(20.0)], fn(nex : effect::Exit[base_codec::Json]) -> Unit {
+        self.rstore_k("jobNotices", [sessions_core::jstr(job_id), sessions_core::jnum(PUSH_NOTICES_LIMIT.to_double())], fn(nex : effect::Exit[base_codec::Json]) -> Unit {
           bind_k(nex, k, fn(notices) {
             let h = self.rhash(base_codec::json_arr([
               sessions_core::field_of(job, "state"),

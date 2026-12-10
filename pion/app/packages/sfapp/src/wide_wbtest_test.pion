@@ -2555,6 +2555,43 @@ test "wide: a reference to a chat in a message has the chat's card while the poi
 }
 
 ///|
+test "wide: a notice that a chat was opened has the chat's card while the pointer rests on its chip, as an agent's reference has it" {
+  let calls : Array[Made] = []
+  let link = "https://app.still.fail/w/ws1/s/st1/chats/s-c2"
+  let words = "已创建对话：[首页的列表改成按天分组](\{link})"
+  // (the fixture's last message, said as the station says a chat it opened: sessions/opened.ts sayOpened, the core's
+  // tree of its words and the chat it names in `chats`)
+  let md = codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(0.0, Option::None), codec::Json::Number(6.0, Option::None)]), codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([codec::Json::Number(7.0, Option::None), codec::Json::Number(18.0, Option::None)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String(link)), ("to", codec::Json::Object(collections::ordered_map_from_array([("chat", codec::Json::True)])))]))])])])])
+  let notice = codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String(words)), ("md", md)]))
+  let chats = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String(link)), ("title", codec::Json::String("首页的列表改成按天分组"))]))])
+  new_run()
+  let base = sffixture::fixture("chat-peeks")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = base.topic(name, params).get().snapshot()
+    match (name, got.value) {
+      ("chat", Some(v)) => sfbase::Topic::{ ..got, value: Some(with_chat_message(v, 12.0, [("authorKind", codec::Json::String("ember")), ("system", codec::Json::True), ("author", codec::Json::String("still.fail")), ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))]))), ("text", codec::Json::String(words)), ("md", codec::Json::Null), ("notice", notice), ("chats", chats)])) }
+      _ => got
+    }
+  }, call: fn(name, params, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    (base.call)(name, params, done)
+  } }
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_wbtest.mbt:2590:11-2590:80@stillfail")
+  let word = fn(s : String) { collections::arr_filter(t.words(), fn(w) { w.0 == s && w.5 > 0.5 }) }
+  let said = "待处理 · 分组的标题用相对日期还是具体日期？"
+  if !(t.find("已创建对话：@首页的列表改成按天分组") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2593: the notice's line, the chat's chip in it") }
+  let (x, y) = peek_words_at(t, "@首页的列表改成按天分组")
+  if !(word(said).length() == 0) { panic("assert_eq failed at wide_wbtest.mbt:2595") }
+  t.move_to(x, y)
+  t.run_for(sfpages::hover_open_ms * 2.0)
+  if !(word(said).length() == 1) { panic("assert_eq failed at wide_wbtest.mbt:2598: the chat's card, where it stands") }
+  t.move_to(900.0, 100.0)
+  t.run_for(sfpages::hover_close_ms * 2.0)
+  if !(word(said).length() == 0) { panic("assert_eq failed at wide_wbtest.mbt:2601") }
+}
+
+///|
 test "wide: an agent's card says over each of its allowance's chips what is left of it (QuotaBars' tip)" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat-agent-card")
