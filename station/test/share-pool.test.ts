@@ -22,7 +22,7 @@ import { saveClaudeToken } from "../src/accounts/oauth.ts";
 import { chmodSync } from "node:fs";
 import { allowedIn } from "../src/sessions/config.ts";
 import { routes as accountRoutes } from "../src/api/routes/accounts.ts";
-import { given, testClock } from "./hub-fakes.ts";
+import { given, settle as settleFiles, testClock } from "./hub-fakes.ts";
 
 const A = "a".repeat(64); // the pool station, of workspace "pool-ws"
 const C = "c".repeat(64); // a customer station, of workspace "cust-ws", the lease's target
@@ -549,7 +549,8 @@ test("a pool machine keeps its own subscriptions signed in while none is lent, t
   const both = Promise.all([pool.sharing.keepPoolSignedIn(), cust.sharing.lendCodex(copy)]);
   await given(Promise.all([renewing, lending]), "the keep renews while the consumer asks");
   onCrossed = () => {};
-  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+  // (the pool reads the copy's file before the lend reaches the renewal under way)
+  await settleFiles();
   release();
   await both;
   assert.ok(renews.length >= 1 && renews.every((id) => id === CODEX.id));
