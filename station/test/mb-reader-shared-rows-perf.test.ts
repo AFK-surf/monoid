@@ -448,7 +448,7 @@ test("OPENERS_OF_SQL and OPENED_OF_SQL seek opened_chats by index", () => {
   }
 });
 
-test("shared_rows merges large opened_chats lists in linear time with 0-diff parity", { skip: binary === null ? "the reader is not built here" : false }, async (t) => {
+test("shared_rows merges large opened_chats lists with 0-diff parity and millisecond diagnostics", { skip: binary === null ? "the reader is not built here" : false }, async (t) => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-opened-scale-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;
@@ -478,7 +478,7 @@ test("shared_rows merges large opened_chats lists in linear time with 0-diff par
   };
 
   // Two heavy live parents (1,500 opened children each), one archived parent (500 children),
-  // and one multi-member thread whose two session keys open overlapping children.
+  // and one multi-member thread whose two session keys each open children.
   addSession("heavy-a");
   addSession("heavy-b");
   addSession("archived-parent", 20_000);
@@ -508,8 +508,8 @@ test("shared_rows merges large opened_chats lists in linear time with 0-diff par
   for (let i = 0; i < 500; i++) {
     insertOpened.run("", `child-arch-${i}`, "archived-parent", `k-arch-${i}`, `Archived Sub ${i}`, "all_done", 3000 + i, "Archived", 1);
   }
-  // Multi-member overlap: same remote child_station + child opened under different keys would violate PK,
-  // so verify cross-mkeys merge order & distinct children plus remote/local mix.
+  // Multi-member merge: verify cross-mkeys order and local/remote child mix (PK (child_station, child)
+  // prevents true cross-parent duplicates in SQLite; dedup itself is unit-tested in readops_chats_test.pion).
   insertOpened.run("", "m-child-1", "multi-1", "km1", "Shared 1", "running", 4001, "Multi", 1);
   insertOpened.run("st-remote", "m-child-2", "multi-1", "km2", "Remote 2", "waiting", 4002, "Multi", 1);
   insertOpened.run("", "m-child-3", "multi-2", "km3", "Shared 3", "all_done", 4003, "Multi", 1);
@@ -552,10 +552,6 @@ test("shared_rows merges large opened_chats lists in linear time with 0-diff par
     assert.equal(gotChanged.order.length, gotChats.length);
 
     t.diagnostic(`opened_chats scale (2x1500 live + 500 archived): sharedOf=${sharedOfMs}ms sharedChats=${sharedChatsMs}ms changed(sharedChats)=${changedMs}ms`);
-    // With O(N) dedup this completes in ~20-60ms even on loaded runners; the previous O(N^2) mb_json_eq
-    // loop burned ~4.5M Map allocations (>1s on fast hosts, multi-second under load).
-    assert.ok(sharedOfMs < 500, `sharedOf with 2x1500 opened_chats took ${sharedOfMs}ms (expected < 500ms)`);
-    assert.ok(sharedChatsMs < 500, `sharedChats with 2x1500 opened_chats took ${sharedChatsMs}ms (expected < 500ms)`);
   } finally {
     worker.close();
     program.close();

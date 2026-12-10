@@ -2183,10 +2183,13 @@ pub fn shared_rows(
   Ok(out)
 }
 
-/// Deduplicate `opened` child entries across a row's member session keys in O(N) while preserving
-/// first-seen order. Every element is built by `opened_named` with deterministic field order, so
-/// `stringify` matches `mb_json_eq` / TS `JSON.stringify` without quadratic object map allocations.
-pub fn merge_opened_children_with(
+/// Merge `opened` child entries across a row's member session keys in O(N), preserving first-seen
+/// order and deduplicating for parity with the TS reference (`opened_chats` has PK `(child_station,
+/// child)` and `mkeys` is deduplicated, so duplicates do not arise in standard stores, but the
+/// previous O(N^2) `mb_json_eq` scan still paid quadratic map allocations on every unique child).
+/// Every element is built by `opened_named` with deterministic field order, so `stringify` matches
+/// `mb_json_eq` / TS `JSON.stringify`.
+fn merge_opened_children_with(
   mkeys : Array[String],
   opened : Map[String, Array[base_codec::Json]],
   stringify : (base_codec::Json) -> String,
@@ -2211,7 +2214,7 @@ pub fn merge_opened_children_with(
   merged_opened
 }
 
-pub fn merge_opened_children(
+fn merge_opened_children(
   mkeys : Array[String],
   opened : Map[String, Array[base_codec::Json]],
 ) -> Array[base_codec::Json] {
