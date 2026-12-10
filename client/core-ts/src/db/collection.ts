@@ -329,8 +329,8 @@ export type DbEnv = {
   readonly cache: Cache;
   readonly derive: Derive;
   /// The chat indexes still to be made after the first views (schema.ts ensureChatColumns `later`): a read naming one
-  /// by `INDEXED BY` runs without it (`asBuilt`).
-  readonly unbuilt: ReadonlySet<string>;
+  /// by `INDEXED BY` runs without it (`asBuilt`). None where nothing waits (a store a test makes alone).
+  readonly unbuilt?: ReadonlySet<string>;
   full(): boolean;
   failed(): boolean;
   write(fn: () => void): void;

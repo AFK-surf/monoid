@@ -1020,8 +1020,8 @@ export function ensureChatLater(sql: Sql, name: string): boolean {
 
 /// A statement as SQLite can run it while the indexes named in `unbuilt` are still to be made (`later`): `INDEXED BY`
 /// one of them left out, so that it walks the table, slower, its answer the same.
-export function asBuilt(statement: string, unbuilt: ReadonlySet<string>): string {
-  if (unbuilt.size === 0 || !statement.includes("INDEXED BY")) return statement;
+export function asBuilt(statement: string, unbuilt: ReadonlySet<string> | undefined): string {
+  if (unbuilt === undefined || unbuilt.size === 0 || !statement.includes("INDEXED BY")) return statement;
   return statement.replace(/\s+INDEXED BY (\w+)/g, (all, name: string) => (unbuilt.has(name) ? "" : all));
 }
 
