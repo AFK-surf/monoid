@@ -65,15 +65,13 @@ test "ordinary asks past a station's slot budget wait for a slot in order instea
   debug_assert(p.net.bus.slot_waiting.length() == 3 && slots_dials(p, peer).length() == MAX_NORMAL_PER_PEER, "nothing taken up while every slot is held")
   debug_assert(slots_replies(q).length() == 0, "nobody answered while waiting")
 
-  // One dial ends (a real failure, said as itself): its slot goes to the fifth ask, the others keep waiting.
+  // One exchange is answered: its slot goes to the fifth ask, the others keep waiting.
   let first = slots_dials(p, peer)[0]
-  let _ = p.peer_completed(host_shim::ShellDone::{ id: first, error: "connect failed", json: "{}", bytes: None }, 1200L, secs)
+  let done = match p.net.active.get(first) { Some(x) => x; None => panic("a dial under way") }
+  p.remove_active(done)
+  p.end_exchange(done, Ok(PeerAnswer::of(base_codec::json_obj([]), None)), 1200L)
   let ended = slots_replies(q)
-  debug_assert(ended.length() == 1, "only the failed dial is answered")
-  match ended[0].result {
-    Err(e) => debug_assert(ended[0].unreached && e.contains("could not be reached") && e != PEER_TRANSPORT_BUSY, "a real failure keeps its own words, got: " + e)
-    Ok(_) => panic("a failed dial cannot answer")
-  }
+  debug_assert(ended.length() == 1 && ended[0].result is Ok(_), "only the answered ask is told")
   p.slot_waits_tick(1200L, secs)
   debug_assert(p.net.bus.slot_waiting.length() == 2, "the fifth ask took the freed slot")
   debug_assert(station_common::json_str_field(p.net.bus.slot_waiting[0].request, "key") == Some("conc-5"), "the sixth is next")
@@ -89,8 +87,21 @@ test "ordinary asks past a station's slot budget wait for a slot in order instea
     Err(e) => debug_assert(e == PEER_TRANSPORT_BUSY && late[0].unreached, "refused as busy, got: " + e)
     Ok(_) => panic("expected busy")
   }
-  p.slot_waits_tick(1001L + SLOT_WAIT_MS, secs)
-  debug_assert(p.net.bus.slot_waiting.length() == 0 && slots_replies(q).length() == 1, "the later ask is refused at its own deadline")
+  debug_assert(p.net.bus.slot_waiting.length() == 1, "the later ask waits on to its own deadline")
+
+  // A dial that fails (the station not reached) answers itself and every ask waiting for that station with its own
+  // words: each would only dial it again.
+  let failed = slots_dials(p, peer)[0]
+  let _ = p.peer_completed(host_shim::ShellDone::{ id: failed, error: "connect failed", json: "{}", bytes: None }, 1000L + SLOT_WAIT_MS, secs)
+  let gone = slots_replies(q)
+  debug_assert(gone.length() == 2, "the failed dial and the ask waiting behind it are both answered")
+  for r in gone {
+    match r.result {
+      Err(e) => debug_assert(r.unreached && e.contains("could not be reached") && e != PEER_TRANSPORT_BUSY, "a real failure keeps its own words, got: " + e)
+      Ok(_) => panic("a failed dial cannot answer")
+    }
+  }
+  debug_assert(p.net.bus.slot_waiting.length() == 0, "nothing waits for a station not reached")
 
   // Background syncs are still refused at once (each asks again with its own backoff).
   let qb = ReplyQueue::new(8)
@@ -143,6 +154,9 @@ test "an ordinary ask over a Hub with no fallback waits for the Hub's slot" {
   debug_assert(p.net.below_capacity(peer, Some(false)) && !p.slot_may_be_free(p.net.bus.slot_waiting[0], 1000L), "a Hub-only ask waits on the Hub's slots alone")
   p.slot_waits_tick(1050L, 1000L)
   debug_assert(p.net.bus.slot_waiting.length() == 1 && p.hub.outbox.length() == outbox, "nothing sent while the Hub's slots stay full")
+  // (a direct dial to the station failing leaves it waiting: the Hub may still reach the station)
+  p.fail_slot_waits(peer, "the other station could not be reached: connect failed")
+  debug_assert(p.net.bus.slot_waiting.length() == 1 && slots_replies(q).length() == 0, "a Hub ask outlives a failed direct dial")
   let _ = p.hub.asks.remove("h0")
   p.slot_waits_tick(1100L, 1000L)
   debug_assert(p.net.bus.slot_waiting.length() == 0 && p.hub.outbox.length() == outbox + 1, "sent through the Hub once its slot freed")
