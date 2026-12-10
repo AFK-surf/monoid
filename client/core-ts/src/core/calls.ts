@@ -445,6 +445,22 @@ const METRIC_ATTR_ALLOWLIST = new Set([
   "worst_tree_ms",
   "worst_msgs_ms",
   "worst_paint_ms",
+  "moved_frames",
+  "moved_laid_frames",
+  "late_vsync",
+  "late_vsync_max_ms",
+  "present_frames",
+  "present_jank",
+  "present_missed_beats",
+  "active_frames",
+  "active_jank",
+  "active_low_hz",
+  "true_gpu_frames",
+  "true_gpu_over_8",
+  "true_gpu_over_16",
+  "true_gpu_max_ms",
+  "present_miss_max_ms",
+  "top_hz",
 ]);
 
 function form(name: string, params: unknown, prefix: string, actions: string[]): { topic: Topic; action: string; patch: unknown } | null {
