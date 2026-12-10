@@ -88,16 +88,19 @@ export function installChoose(inner: Inner): Choose {
             const station = field("station");
             // (by the key the page named it by as its first words were sent: the topic's `next`)
             const key = field("key");
-            // (automatic assignment: made where `newChat.place` put it, else asked now and made only here: choose-place.ts)
+            // (automatic assignment: made where `newChat.place` put it, else asked now and made where it answers:
+            // choose-place.ts)
             let placed = of === "new" && key !== "" ? choose.placedTaken(key, station, inner.store.authGen.workspaceAuthGen(ofAddress(station))) : undefined;
             yield* attempt(() => choose.assertCreateStation(station, of, placed));
             if (placed === undefined) placed = yield* placeHere(inner, choose, station, key, of);
-            const ask = yield* attempt(() => choose.create(station, of, placed?.carry));
-            const made = yield* handlers.chatCreate!(inner, { kind: "chatCreate", station, ask, ...(key !== "" ? { key } : {}) }, progress, at, ctx);
-            choose.used(station, ask, of === "new" ? key : undefined);
+            // (made where it was placed: the station shown, or the one the scheduler answered)
+            const there = placed?.station ?? station;
+            const ask = yield* attempt(() => choose.create(there, of, placed?.carry));
+            const made = yield* handlers.chatCreate!(inner, { kind: "chatCreate", station: there, ask, ...(key !== "" ? { key } : {}) }, progress, at, ctx);
+            choose.used(there, ask, of === "new" ? key : undefined);
             // (a draft's chat made: what was picked for it let go of with it)
-            if (of !== "new") choose.set(station, of, { clear: true });
-            return { station, key: get(made, "key") ?? null, runtime: ask.runtime ?? null, model: ask.model ?? null, effort: ask.effort ?? null };
+            if (of !== "new") choose.set(there, of, { clear: true });
+            return { station: there, key: get(made, "key") ?? null, runtime: ask.runtime ?? null, model: ask.model ?? null, effort: ask.effort ?? null };
           });
         case "pick.set":
           return Effect.as(attempt(() => choose.set(field("station"), field("of"), params)), null);

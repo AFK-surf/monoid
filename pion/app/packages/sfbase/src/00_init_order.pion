@@ -4744,6 +4744,9 @@ let unread_filters : collections::OrderedMap[String, Bool] = collections::ordere
 // origin: projects.pion (the workspaces whose filters were chosen in this window this run)
 let scope_chosen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
+// origin: projects.pion (how many times each workspace's filters were chosen in this window this run)
+let scope_versions : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+
 // origin: projects.pion (the source the list filters are kept through)
 let scope_src : signals::Ref[Option[Source]] = signals::ref_new(Option::None)
 

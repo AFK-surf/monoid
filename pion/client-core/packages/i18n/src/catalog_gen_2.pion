@@ -3,7 +3,6 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
-    "core-views.notice.codexMissingTools" => Some(LangEntries::{ zh: CatalogEntry::Plain("无法启动 agent：Codex 缺少执行组件，无法使用工具"), zh_tw: CatalogEntry::Plain("無法啟動 agent：Codex 缺少執行元件，無法使用工具"), en: CatalogEntry::Plain("Couldn't start the agent: Codex is missing a component its tools need"), ja: CatalogEntry::Plain("agent を起動できませんでした：Codex のツールに必要な実行コンポーネントが不足しています"), ko: CatalogEntry::Plain("agent를 시작할 수 없습니다: Codex에 도구 실행에 필요한 구성 요소가 없습니다") })
     "core-views.notice.codexNoNewVersion" => Some(LangEntries::{ zh: CatalogEntry::Plain("没有可用的更新版本"), zh_tw: CatalogEntry::Plain("沒有可用的新版 Codex"), en: CatalogEntry::Plain("No newer Codex version is available"), ja: CatalogEntry::Plain("利用可能な新しい Codex バージョンがありません"), ko: CatalogEntry::Plain("사용 가능한 새 Codex 버전이 없습니다") })
     "core-views.notice.codexStillOld" => Some(LangEntries::{ zh: CatalogEntry::Plain("Codex 更新后仍不支持此模型"), zh_tw: CatalogEntry::Plain("Codex 更新後仍不支援此模型"), en: CatalogEntry::Plain("Codex still doesn't support this model after the update"), ja: CatalogEntry::Plain("更新後も Codex がこのモデルに対応していません"), ko: CatalogEntry::Plain("업데이트 후에도 Codex가 이 모델을 지원하지 않습니다") })
     "core-views.notice.codexUpdateFailed" => Some(LangEntries::{ zh: CatalogEntry::Plain("Codex 更新失败：{why}"), zh_tw: CatalogEntry::Plain("Codex 更新失敗：{why}"), en: CatalogEntry::Plain("Couldn't update Codex: {why}"), ja: CatalogEntry::Plain("Codex の更新に失敗しました：{why}"), ko: CatalogEntry::Plain("Codex 업데이트 실패: {why}") })
@@ -1403,6 +1402,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
     "station.profile.vertexUnchecked" => Some(LangEntries::{ zh: CatalogEntry::Plain("密钥格式正确，需要 Antigravity CLI 才能确认可用"), zh_tw: CatalogEntry::Plain("金鑰格式正確，需要 Antigravity CLI 才能確認可用"), en: CatalogEntry::Plain("The key is well-formed; Antigravity CLI is needed to confirm it works"), ja: CatalogEntry::Plain("キーの形式は正しいですが、動作確認には Antigravity CLI が必要です"), ko: CatalogEntry::Plain("키 형식은 올바르며, 작동 여부는 Antigravity CLI가 있어야 확인할 수 있습니다") })
     "station.profile.works" => Some(LangEntries::{ zh: CatalogEntry::Plain("可用，{n} 个模型"), zh_tw: CatalogEntry::Plain("可用，{n} 個模型"), en: CatalogEntry::Plural(Some("Works, 1 model"), "Works, {n} models"), ja: CatalogEntry::Plain("利用可能、{n} 個のモデル"), ko: CatalogEntry::Plain("사용 가능, 모델 {n}개") })
     "station.proposal.confirmId" => Some(LangEntries::{ zh: CatalogEntry::Plain("请在 still.fail 中确认该新建项目提案 [#{id}]。"), zh_tw: CatalogEntry::Plain("請在 still.fail 中確認該新建專案提案 [#{id}]。"), en: CatalogEntry::Plain("Please confirm this project proposal in still.fail [#{id}]."), ja: CatalogEntry::Plain("このプロジェクト作成の提案を still.fail で確認してください [#{id}]。"), ko: CatalogEntry::Plain("이 프로젝트 생성 제안을 still.fail에서 확인하세요 [#{id}].") })
+    "station.proposal.confirmLink" => Some(LangEntries::{ zh: CatalogEntry::Plain("请在 still.fail 中确认：{link}"), zh_tw: CatalogEntry::Plain("請在 still.fail 中確認：{link}"), en: CatalogEntry::Plain("Confirm in still.fail: {link}"), ja: CatalogEntry::Plain("still.fail で確認してください：{link}"), ko: CatalogEntry::Plain("still.fail에서 확인하세요: {link}") })
     _ => catalog_entries_3(key)
   }
 }

@@ -3,7 +3,6 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
-    "station.proposal.confirmLink" => Some(LangEntries::{ zh: CatalogEntry::Plain("请在 still.fail 中确认：{link}"), zh_tw: CatalogEntry::Plain("請在 still.fail 中確認：{link}"), en: CatalogEntry::Plain("Confirm in still.fail: {link}"), ja: CatalogEntry::Plain("still.fail で確認してください：{link}"), ko: CatalogEntry::Plain("still.fail에서 확인하세요: {link}") })
     "station.proposal.note" => Some(LangEntries::{ zh: CatalogEntry::Plain("说明：{note}"), zh_tw: CatalogEntry::Plain("說明：{note}"), en: CatalogEntry::Plain("Note: {note}"), ja: CatalogEntry::Plain("説明：{note}"), ko: CatalogEntry::Plain("설명: {note}") })
     "station.proposal.refs" => Some(LangEntries::{ zh: CatalogEntry::Plain("参考：{refs}"), zh_tw: CatalogEntry::Plain("參考：{refs}"), en: CatalogEntry::Plain("Refs: {refs}"), ja: CatalogEntry::Plain("参考：{refs}"), ko: CatalogEntry::Plain("참고: {refs}") })
     "station.proposal.refsSep" => Some(LangEntries::{ zh: CatalogEntry::Plain("、"), zh_tw: CatalogEntry::Plain("、"), en: CatalogEntry::Plain(", "), ja: CatalogEntry::Plain("、"), ko: CatalogEntry::Plain(", ") })

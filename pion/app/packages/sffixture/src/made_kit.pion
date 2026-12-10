@@ -53,10 +53,9 @@ fn projects_mode(mode : String) -> Unit {
 /// providers', TUI, ultrafast and its speeds; models starred, many of them, the one far down picked; the stations, the
 /// others' presets none, a preset's model bound or missing, a preset bound, a model borrowed.
 fn new_fix_mode(mode : String) -> Unit {
-  // (a new chat by automatic assignment, no station saying its workspace's scheduling policy is in force)
+  // (a new chat by automatic assignment)
   if mode == "newchat-auto" {
     new_fix.auto_station = true
-    new_fix.place_settled = true
   }
   // (a connect's page whose model is drafted another station's: 借用 at its panel's foot)
   if mode == "settings-connect-borrow" {

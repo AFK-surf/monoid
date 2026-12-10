@@ -17,9 +17,6 @@ import "utf16"
 pub struct NewFix {
   pub mut station : String
   pub mut auto_station : Bool
-  /// Where its chat goes is settled with no scheduler asked (`newChat` `placeSettled`): false, a station says its
-  /// workspace's scheduling policy is in force.
-  pub mut place_settled : Bool
   pub mut model : String
   pub mut runtime : String
   pub mut effort : String
@@ -955,7 +952,7 @@ fn fix_new_chat_of(f : Fixture) -> codec::Json {
     codec::Json::String("Maple 上没有预设「still.fail 开发」的模型 Claude Opus 5.5：请换到有它的 station，或编辑预设、选「不用预设」")
   } else {
     codec::Json::Null
-  }), ("presetStations", (if (n.preset != "" && n.bound) { codec::Json::True } else { codec::Json::False })), ("autoStation", (if n.auto_station { codec::Json::True } else { codec::Json::False })), ("autoPoolCount", codec::Json::Number(if n.station_many { 11.0 } else { 2.0 }, Option::None)), ("placeSettled", (if n.place_settled || !n.auto_station { codec::Json::True } else { codec::Json::False })), ("any", codec::Json::True), ("station", lend(fix_station(n.station))), ("model", fix_model(n.model)), ("runtime", codec::Json::String(n.runtime)), ("waiting", codec::Json::False), ("pick", fix_pick_face()), ("preset", codec::Json::String(n.preset)), ("presets", codec::Json::Array(collections::arr_map(n.presets, fn(p) {
+  }), ("presetStations", (if (n.preset != "" && n.bound) { codec::Json::True } else { codec::Json::False })), ("autoStation", (if n.auto_station { codec::Json::True } else { codec::Json::False })), ("autoPoolCount", codec::Json::Number(if n.station_many { 11.0 } else { 2.0 }, Option::None)), ("any", codec::Json::True), ("station", lend(fix_station(n.station))), ("model", fix_model(n.model)), ("runtime", codec::Json::String(n.runtime)), ("waiting", codec::Json::False), ("pick", fix_pick_face()), ("preset", codec::Json::String(n.preset)), ("presets", codec::Json::Array(collections::arr_map(n.presets, fn(p) {
     fix_preset_row_meta(p, ({ let pairs : Array[(String, codec::Json)] = [("id", settings::field(Some(p), "id").unwrap_or(codec::Json::String(""))), ("name", settings::field(Some(p), "name").unwrap_or(codec::Json::String(""))), ("station", codec::Json::String(settings::text(Some(fix_station(n.station)), "station"))), ("stationName", codec::Json::String(settings::text(Some(fix_station(n.station)), "name")))]; collections::ordered_map_from_array(pairs) }))
   }))), ("presetMarks", if n.preset == "" {
     codec::Json::Array([])

@@ -52,15 +52,18 @@
 //    operation in none, in two, or named nowhere fails, as does a `server` reason left empty and a `put` that
 //    `cc_put_specs.pion`'s `PUT_OPS` does not name (or the other way): a write is never left waiting on its station
 //    without having been decided so.
-//    A function handed the name is read by its `match`es, `==`s and `!=`s of it, a `let` of it as it is (read as that
-//    one too) and the calls handing it on; one that says it otherwise fails unless `NAME_READ_OTHERWISE` says why
-//    no name it answers is left out, so a dispatch written another way is never passed over unseen.
+//    Each place a function handed the name says it is read: a `match` of it, an `==` or `!=`, a `let` of it as it is
+//    (read as that one too), a call handing it on, a request's pattern binding it, a refusal's `message`; another
+//    form fails unless `NAME_READ_OTHERWISE` lists that form for that function (`OTHERWISE_FORMS`) and says why no
+//    name it answers is left out. Rule 7 reads the calls by how they are written: it holds the forms it lists, and
+//    nothing of a way of answering by name it does not know.
 // 8. Every call the app's shipped production sources give a callback run on its answer (`waitSites`), but those of
 //    `read` operations alone, is said once in `pion/app/answer-waits.json`: `fails` (its page holds nothing for the
 //    answer), `holds` (held, not gone on or not closed until it comes) or `none` (its callback reads nothing of it:
-//    `answer_unread`, one written empty, or one handed on whose own call says it; saying `why`). A callback is whatever
-//    is given in its place, `call_bytes`' too: one written there, one named, one handed on. Which of `fails` and
-//    `holds` a callback is is judged by hand as it is said, and not checked here (but `none` of one written there).
+//    `answer_unread` or one written empty, nothing else; saying `why`). A callback is whatever is given in its place,
+//    `call_bytes`' too: one written there, one named, one handed on. Which of `fails` and `holds` a callback is is
+//    judged by hand as it is said, never checked here. Rule 8 finds the calls by how they are written (the call forms
+//    `waitSites` lists, the carriers `WAIT_CARRIERS` names): a call made another way is not held.
 //    The holds are counted by what they wait on (the station's answer; what could be shown at once but whose page its
 //    answer decides, saying `why`; the core's on the device; what could be shown at once), each count at most
 //    `HOLDS_MOST`, which only falls: a page is never made to wait on an answer without having been decided so.
@@ -639,19 +642,40 @@ const DISPATCHERS = [
 // Not read: `call_station_op` answers `ops.ts`' operations (its `PARAMS`, read whole), and the functions below it only
 // class an operation's kind; the others only class a call's name for what it changes.
 const NOT_DISPATCHERS = new Set(["call_station_op", "is_credential_changing_op", "affected_topic_for_call"]);
-// Handed the name and read in a way rule 7 does not follow (a part of it, a pattern, words said with it): each read
-// by hand, and why no name it answers is left out of what the dispatchers' arms name whole. A function handed the
-// name that reads it otherwise, and is not here, fails.
+// The ways a function handed the name may say it beside those rule 7 follows, each read by the text around it
+// (`before` and `after` the name): a guard on its prefix, the rest after it, a test of whether a list holds it or of a
+// pattern, words or a label made with it, a struct carrying it on.
+const OTHERWISE_FORMS = {
+  prefix: (_b, a) => /^\s*\.starts_with\(/.test(a),
+  rest: (_b, a) => /^\s*\.(?:slice|length)\(/.test(a),
+  member: (b, _a) => /\.contains\(\s*$/.test(b),
+  holds: (_b, a) => /^\s*\.contains\(/.test(a),
+  pattern: (b, _a) => /\.is_match\(\s*$/.test(b),
+  words: (b, a) => /\+\s*$/.test(b) || /^\s*\+/.test(a) || (/\(\s*(?:"[^"\n]*")?\s*,\s*$/.test(b) && /^\s*\)/.test(a)),
+  carried: (b, a) => /[{,]\s*(?:\w+\s*:\s*)?$/.test(b) && /^\s*[,}]/.test(a),
+};
+// Functions handed the name that say it in those ways, which forms each, and why no name it answers is left out of
+// what the arms rule 7 reads name whole: read by hand. A use of another form, or one not listed here, fails.
 const NAME_READ_OTHERWISE = {
-  use_count_call: "counts a feature's use by the name as it is, answering nothing by it",
-  call_passwords: "reads what is after `password.`, reached only from `handle_call`'s arms naming each `password.*` whole",
-  call_download: "reads what is after `download.`, reached only from `handle_call`'s arms naming each `download.*` whole",
-  plugin_ask_of: "reads what is after `plugin.`, reached only from `handle_call`'s arm naming each `plugin.*` whole",
-  is_vault_call_here: "classes a `vault.*` name for where it is answered; each is named whole by `call_vault`'s arms",
-  invalid_params: "says the name in the words of a refusal",
-  vault_err: "says the name in the words of a refusal",
-  comma_unsupported: "says the name in the words of a refusal",
-  start: "keeps the name of a call being done for `doing`, answering nothing by it",
+  handle_call: { forms: ["prefix"], why: "guards on `client.` and `composer.` before its arms, answering nothing by the prefix itself" },
+  is_picker_call: { forms: ["prefix"], why: "classes a `chat.tabs.*` name for `call_picker`, which names each it answers in `call_chat_tabs`'s arms" },
+  call_picker: { forms: ["rest"], why: "hands what is after `chat.tabs.` to `call_chat_tabs`, whose arms name each `chat.tabs.*` (classed whole from the TypeScript core's `TABS_CALLS`)" },
+  call_choose: { forms: ["prefix"], why: "reads which params a `pick.*` call needs, answering nothing by the prefix itself" },
+  call_lock: { forms: ["prefix"], why: "guards `lockPrompt.*` before handing the name on to `call_lock_prompt`, which names each" },
+  is_device_prefs_write_call: { forms: ["prefix"], why: "classes a `composer.*` or `chat.tabs.*` call as a write of the device's, answering nothing by it" },
+  call_station_read: { forms: ["prefix", "words"], why: "reads `move.*`, `connect.*` and `slack.*` again after an answer, each named whole by `ops.ts` `PARAMS`, and names the fiber it runs in" },
+  call_put: { forms: ["member", "carried"], why: "takes only what `PUT_OPS` names, each classed `put` (rule 7 holds `PUT_OPS` to them), and carries it to its write" },
+  call_ways_set: { forms: ["carried"], why: "carries the name to `ways_set_step`, which hands it to `call_station_op` (`ops.ts` `PARAMS`)" },
+  ops_request: { forms: ["holds", "prefix"], why: "reads a station operation's name (`ops.ts` `PARAMS`, read whole) for its path" },
+  choose_perform_k: { forms: ["words"], why: "names the fiber its station operation runs in" },
+  use_count_call: { forms: ["pattern", "words"], why: "counts a feature's use by the name as it is, answering nothing by it" },
+  call_passwords: { forms: ["rest"], why: "reads what is after `password.`, reached only from `handle_call`'s arms naming each `password.*` whole" },
+  call_download: { forms: ["rest"], why: "reads what is after `download.`, reached only from `handle_call`'s arms naming each `download.*` whole" },
+  plugin_ask_of: { forms: ["rest"], why: "reads what is after `plugin.`, reached only from `handle_call`'s arm naming each `plugin.*` whole" },
+  is_vault_call_here: { forms: ["prefix"], why: "classes a `vault.*` name for where it is answered; each is named whole by `call_vault`'s arms" },
+  comma_unsupported: { forms: ["words"], why: "says the name in the words of a refusal" },
+  invalid_params: { forms: ["carried"], why: "says the name in the words of a refusal" },
+  start: { forms: ["carried"], why: "keeps the name of a call being done for `doing`, answering nothing by it" },
 };
 // Test drivers, answering no app (`pion/client-core/AGENTS.md`).
 const DRIVERS = ["packages/parity_cli/", "packages/live_shell_smoke/", "packages/alloc_gate/"];
@@ -700,7 +724,7 @@ function pionFunctions(files, read) {
 
 /// Rule 7's Pion names: what the dispatchers (and every function they hand the name to) answer by name: the arms of a
 /// `match <name> {` and each `<name> == "…"`. Each name with where it is answered.
-function pionCallNames(fns, seeds = DISPATCHERS, skip = NOT_DISPATCHERS) {
+function pionCallNames(fns, seeds = DISPATCHERS, skip = NOT_DISPATCHERS, otherwise = NAME_READ_OTHERWISE) {
   const names = new Map();
   // (a function handed the name that neither matches it, compares it, lets it under another name nor hands it on:
   // what it answers by that name is read nowhere here, so it is said, never passed over)
@@ -718,39 +742,77 @@ function pionCallNames(fns, seeds = DISPATCHERS, skip = NOT_DISPATCHERS) {
       const def = { rel: d.rel, ...d.of() };
       const where = `${def.rel} ${fn}`;
       const add = (n) => { if (CALL_NAME.test(n) && !names.has(n)) names.set(n, where); };
-      let read = false;
+      // (each place the name is said, read one of the ways followed below; one said any other way is said)
+      const code = def.code;
+      // (a field of a struct written or a pattern of one, \`{ name: … }\`, is no use of it)
+      const uses = [...code.matchAll(new RegExp(`(?<![.\\w])${v}(?![\\w])(?!\\s*:(?!:))`, "g"))].map((m) => m.index);
+      const covered = new Set();
+      // (its parameter, in the function's head)
+      const head = code.indexOf("{");
+      for (const at of uses) if (head < 0 || at < head) covered.add(at);
+      // (bound again by the request's pattern, \`CoreRequest::Call(id, call_name, …)\`, as the dispatcher is handed it)
+      for (const m of code.matchAll(/CoreRequest::Call\(([^()]*)\)/g)) {
+        for (const u of uses) if (u > m.index && u < m.index + m[0].length) covered.add(u);
+      }
+      // (said in the words of a refusal: \`message: name\`, \`message: "…" + name\`)
+      for (const m of code.matchAll(new RegExp(`\\bmessage\\s*:\\s*(?:(?:"[^"\\n]*")?\\s*\\+\\s*)?(${v})(?![\\w])`, "g"))) covered.add(m.index + m[0].lastIndexOf(v));
+      // (where it is let, as another's alias: \`let name = call_name\`)
+      for (const a of code.matchAll(new RegExp(`\\blet\\s+(${v})\\s*(?::\\s*String\\s*)?=`, "g"))) covered.add(a.index + a[0].indexOf(v, 3));
       // (the name let again under another, as it is: \`let name = call_name\`, read as that one too)
-      for (const a of def.code.matchAll(new RegExp(`\\blet\\s+(\\w+)\\s*(?::\\s*String\\s*)?=\\s*${v}\\s*(?:\\n|;)`, "g"))) {
-        read = true;
+      for (const a of code.matchAll(new RegExp(`\\blet\\s+(\\w+)\\s*(?::\\s*String\\s*)?=\\s*(${v})\\s*(?:\\n|;)`, "g"))) {
+        covered.add(a.index + a[0].lastIndexOf(v));
         queue.push([fn, a[1], d.rel]);
       }
-      for (const m of def.code.matchAll(new RegExp(`\\bmatch\\s+${v}\\s*\\{`, "g"))) {
-        read = true;
+      for (const m of code.matchAll(new RegExp(`\\bmatch\\s+${v}\\s*\\{`, "g"))) {
+        covered.add(m.index + m[0].indexOf(v, 5));
         const open = m.index + m[0].length - 1;
         let depth = 0, k = open;
-        for (; k < def.code.length; k++) {
-          if (def.code[k] === "{") depth++;
-          else if (def.code[k] === "}" && --depth === 0) break;
+        for (; k < code.length; k++) {
+          if (code[k] === "{") depth++;
+          else if (code[k] === "}" && --depth === 0) break;
         }
         const block = def.body.slice(open + 1, k);
         for (const a of block.matchAll(/^\s*((?:\|?\s*"[^"\n]+"\s*)+)(?:if [^\n]*?)?=>/gm)) for (const n of a[1].matchAll(/"([^"]+)"/g)) add(n[1]);
       }
       for (const a of def.body.matchAll(new RegExp(`(?<![.\\w])${v}\\s*[!=]=\\s*"([^"]+)"`, "g"))) {
-        read = true;
+        covered.add(a.index);
         add(a[1]);
       }
-      // (what it hands the name to, as which of that function's `String` parameters)
-      for (const c of def.code.matchAll(new RegExp(`(?<![\\w])(\\w+)\\(`, "g"))) {
+      // (what it hands the name to, as which of that function's \`String\` parameters)
+      for (const c of code.matchAll(new RegExp(`(?<![\\w])(\\w+)\\(`, "g"))) {
         if (!fns.has(c[1]) || c[1] === fn) continue;
-        const args = callArgs(def.body, def.code, c.index + c[0].length - 1).map((a) => a.replace(/^\w+\s*=\s*/, ""));
+        const open = c.index + c[0].length - 1;
+        const args = callArgs(def.body, code, open).map((a) => a.replace(/^\w+\s*=\s*/, ""));
         const at = args.indexOf(v);
         if (at < 0) continue;
-        read = true;
+        // (the place it is said in the call: the uses between its parentheses that stand alone as an argument)
+        let depth = 0, close = open;
+        for (; close < code.length; close++) {
+          if (code[close] === "(") depth++;
+          else if (code[close] === ")" && --depth === 0) break;
+        }
+        for (const u of uses) {
+          if (u <= open || u >= close) continue;
+          const before = code.slice(open + 1, u).replace(/\w+\s*=\s*$/, "");
+          const after = code.slice(u + v.length);
+          if (/(^|,)\s*$/.test(before) && /^\s*[,)]/.test(after)) covered.add(u);
+        }
         for (const d of fns.get(c[1])) if (d.names[at]) queue.push([c[1], d.names[at], d.rel]);
       }
-      // (one handed it that never says it again reads nothing by it)
-      const said = new RegExp(`(?<![.\\w])${v}(?![\\w])`, "g");
-      if (!read && !NAME_READ_OTHERWISE[fn] && [...def.code.matchAll(said)].length > 1) names.unread.push(`${where} (as \`${v}\`)`);
+      // (a name let again as another, not as it is: what is said after it in its block is that one, not the name)
+      for (const m of code.matchAll(new RegExp(`\\blet\\s+${v}\\s*(?::[^=]*)?=(?!=)\\s*(?!${v}\\s*(?:\\n|;))`, "g"))) {
+        let depth = 0, end = m.index;
+        for (; end < code.length; end++) {
+          if (code[end] === "{") depth++;
+          else if (code[end] === "}" && --depth < 0) break;
+        }
+        for (const u of uses) if (u >= m.index && u < end) covered.add(u);
+      }
+      {
+        const forms = otherwise[fn]?.forms ?? [];
+        const left = uses.filter((u) => !covered.has(u) && !forms.some((f) => OTHERWISE_FORMS[f](code.slice(Math.max(0, u - 40), u), code.slice(u + v.length, u + v.length + 40))));
+        if (left.length > 0) names.unread.push(`${where} (as \`${v}\`, line ${def.body.slice(0, left[0]).split("\n").length} of it: \`${code.slice(Math.max(0, left[0] - 24), left[0] + v.length + 12).replace(/\s+/g, " ").trim()}\`)`);
+      }
     }
   }
   return names;
@@ -844,14 +906,18 @@ function checkWriteClasses(classes, names, putOps, todoMost = TODO_MOST) {
 // (what the core answers on the device with no station or cloud asked: `local`, `outbox`, `carried`, a Core thread's
 // round trip a person still waits through when the core is busy); `unshown` (what could be shown at once).
 const HOLDS_ON = { server: "server", local: "device", outbox: "device", carried: "device" };
-const HOLDS_MOST = { server: 128, excepted: 3, device: 45, unshown: 5 };
+const HOLDS_MOST = { server: 127, excepted: 3, device: 45, unshown: 5 };
 const WAITS_FILE = "answer-waits.json";
 // A callback that reads nothing of its answer.
 const UNREAD_CB = /^(?:(?:sfbase::)?answer_unread|fn\s*\([^()]*\)\s*\{\s*\})$/;
 // Sources that only carry a call for their callers (the callers' calls are the ones read).
 const WAIT_CARRIERS = [
   /^settings\/src\/core\.pion$/, /^sfbase\/src\/act\.pion$/, /^sfapp\/src\/core_wire\.pion$/, /^sfreplay\//, /^stillfail\/src\/00_init_order\.pion$/,
-  /^sfbase\/src\/settings_core\.pion$/, /^sfbase\/src\/window_shell\.pion$/, /^sfapp\/src\/fixture_open\.pion$/,
+  // (these files' own calls are read; only the functions named hand on what they are given, a source's or a core's
+  // \`call\` made over another)
+  { file: /^sfbase\/src\/settings_core\.pion$/, fns: ["settings_core_of"] },
+  { file: /^sfbase\/src\/window_shell\.pion$/, fns: ["shell_answers"] },
+  { file: /^sfapp\/src\/fixture_open\.pion$/, fns: ["fixture_json"] },
 ];
 
 /// Rule 8's call sites in the app's shipped production sources (`files`, read by `read`): each call a callback is
@@ -863,7 +929,8 @@ const WAIT_CARRIERS = [
 function waitSites(files, read) {
   const sites = [];
   for (const rel of files) {
-    if (WAIT_CARRIERS.some((r) => r.test(rel))) continue;
+    if (WAIT_CARRIERS.some((r) => r instanceof RegExp && r.test(rel))) continue;
+    const carries = WAIT_CARRIERS.filter((r) => !(r instanceof RegExp) && r.file.test(rel)).flatMap((r) => r.fns);
     const text = read(rel);
     const code = codeOnly(text);
     const seen = new Map();
@@ -896,6 +963,7 @@ function waitSites(files, read) {
       } else continue;
       if (!waits || name === undefined) continue;
       const fn = [...code.slice(0, m.index).matchAll(/^(?:pub\s+)?fn\s+(?:\w+::)?(\w+)/gm)].pop()?.[1] ?? "";
+      if (carries.includes(fn)) continue;
       const lit = /^"([^"]+)"$/.exec(name);
       const said = lit ? lit[1] : name.replace(/\s+/g, " ");
       const base = `${rel} ${fn} ${said}`;
@@ -940,9 +1008,10 @@ function checkWaits(waits, sites, classes, most = HOLDS_MOST) {
     }
     const why = typeof w.why === "string" && w.why.trim() !== "";
     if (w.wait === "none") {
-      // (a callback that reads nothing: \`answer_unread\`, one written empty, or one handed on whose own call says it)
+      // (only a callback seen to read nothing: \`answer_unread\` or one written empty; one named or handed on is judged
+      // \`fails\` or \`holds\` by what it does)
       if (!why) errors.push(`${WAITS_FILE}: \`${s.key}\` is said to read nothing of its answer: say \`why\``);
-      else if (/^fn\b/.test(s.cb) && !UNREAD_CB.test(s.cb)) errors.push(`${WAITS_FILE}: \`${s.key}\` (pion/app/packages/${s.rel}:${s.line}) is said to read nothing of its answer, but its callback is written there and does something: say whether it \`holds\` or \`fails\``);
+      else if (!UNREAD_CB.test(s.cb)) errors.push(`${WAITS_FILE}: \`${s.key}\` (pion/app/packages/${s.rel}:${s.line}) is said to read nothing of its answer, but its callback (\`${s.cb.slice(0, 40)}\`) is not one seen to read nothing (\`answer_unread\`, or one written empty): say whether it \`holds\` or \`fails\``);
       counts.none++;
       continue;
     }
@@ -1155,7 +1224,7 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkListTopic(listTopic.replace("self.pw_profiles_whole(id, ws) {}", "1 {}")).join().includes("pw_profiles_whole"), "rule 6: the list whole no more read of what is kept fails, whoever else calls it");
   assert(checkListTopic(listTopic.replace("self.pw_profiles_window(id, t, ws)", "// self.pw_profiles_window(id, t, ws)\n 1")).join().includes("pw_profiles_window"), "rule 6: a comment calling it is no call");
   assert(checkListTopic("fn ClientCore::evaluate_profiles_topic(self : ClientCore) -> Unit {\n  let kept = self.profile_rows_cached(m, ws, i, false)\n  self.pw_profiles_window(id, t, ws)\n  self.pw_profiles_whole(id, ws)\n}\n").length === 2, "rule 6: what is kept read after the list made as before fails");
-  const pion = (files) => pionCallNames(pionFunctions(Object.keys(files), (rel) => files[rel]), [["packages/a/src/calls.pion", "handle_call"]], new Set(["is_kind"]));
+  const pion = (files) => pionCallNames(pionFunctions(Object.keys(files), (rel) => files[rel]), [["packages/a/src/calls.pion", "handle_call"]], new Set(["is_kind"]), { is_pick: { forms: ["prefix"], why: "classes a `p.*` name" } });
   const calls = {
     "packages/a/src/calls.pion": 'fn ClientCore::handle_call(self : ClientCore, id : Int, call_name : String) -> Unit {\n  match call_name {\n    "b.do" | "b.go" => 1\n    "a.set" if ok => 2\n    _ => ()\n  }\n  // if call_name == "c.said" in words\n  if is_pick(call_name) { return self.call_pick(id, call_name) }\n  if is_kind(call_name) { return }\n}\npub fn other(call_name : String) -> Unit {\n  match call_name {\n    "c.no" => 3\n  }\n}\n',
     "packages/a/src/pick.pion": 'fn is_pick(name : String) -> Bool {\n  name == "p.one" || name.starts_with("p.")\n}\n\nfn ClientCore::call_pick(self : ClientCore, id : Int, name : String) -> Unit {\n  match name {\n    "p.two" => ()\n    _ => ()\n  }\n}\n\nfn is_kind(op : String) -> Bool {\n  op == "k.dead"\n}\n',
@@ -1168,6 +1237,12 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert([...pion(aliased).keys()].join() === "al.one" && pion(aliased).unread.length === 0, "rule 7 reads a name let again under another (`let name = call_name`, then `match name`): " + [...pion(aliased).keys()].join());
   const blind = { "packages/a/src/calls.pion": 'fn ClientCore::handle_call(self : ClientCore, id : Int, call_name : String) -> Unit {\n  match call_name {\n    "b.do" => 1\n    _ => self.call_blind(id, call_name)\n  }\n}\nfn ClientCore::call_blind(self : ClientCore, id : Int, op : String) -> Unit {\n  let n = op.to_lower()\n  match n {\n    "bl.hid" => 1\n    _ => ()\n  }\n}\n' };
   assert(pion(blind).unread.join().includes("call_blind") && !pion(blind).has("bl.hid"), "rule 7: a function handed the name that reads it in no way rule 7 follows is said: " + pion(blind).unread.join());
+  const mixed = { "packages/a/src/calls.pion": 'fn ClientCore::handle_call(self : ClientCore, id : Int, call_name : String) -> Unit {\n  match call_name {\n    "b.do" => 1\n    _ => ()\n  }\n  if ["mx.one", "mx.two"].contains(call_name) { return self.answer_any(id) }\n}\nfn ClientCore::answer_any(self : ClientCore, id : Int) -> Unit {\n  ()\n}\n' };
+  assert(pion(mixed).unread.join().includes("handle_call") && !pion(mixed).has("mx.one"), "rule 7: a dispatcher that also says the name another way (a list holding it) fails for that use, its arms read or not: " + pion(mixed).unread.join());
+  const listedForm = pionCallNames(pionFunctions(Object.keys(mixed), (rel) => mixed[rel]), [["packages/a/src/calls.pion", "handle_call"]], new Set(), { handle_call: { forms: ["prefix"], why: "guards on a prefix" } });
+  assert(listedForm.unread.join().includes("handle_call"), "rule 7: a use of a form its entry does not list fails");
+  const held = pionCallNames(pionFunctions(Object.keys(mixed), (rel) => mixed[rel]), [["packages/a/src/calls.pion", "handle_call"]], new Set(), { handle_call: { forms: ["member"], why: "a list's" } });
+  assert(held.unread.length === 0, "rule 7: a use of a form its entry lists, saying why, passes");
   const unused = { "packages/a/src/calls.pion": 'fn ClientCore::handle_call(self : ClientCore, id : Int, call_name : String) -> Unit {\n  match call_name {\n    "b.do" => self.call_do(id, call_name)\n    _ => ()\n  }\n  if call_name != "ne.one" { return }\n}\nfn ClientCore::call_do(self : ClientCore, id : Int, op : String) -> Unit {\n  ()\n}\n' };
   assert(pion(unused).unread.length === 0 && pion(unused).has("ne.one"), "rule 7: a function handed the name and never saying it reads nothing by it, and a `!=` names one: " + pion(unused).unread.join());
   const names = operationNames('export const PARAMS: Record<string, string> = {\n  "a.set": "on:boolean",\n  "a.get": "",\n};', pion({ "packages/a/src/calls.pion": calls["packages/a/src/calls.pion"].replace(/  if is_pick[^\n]*\n/, "") }));
@@ -1210,6 +1285,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   const wsites2 = waitSites(Object.keys(app2), (rel) => app2[rel]);
   assert(wsites2.map((x) => x.key).join("|") === "p/src/b.pion go w.put|p/src/b.pion go w.put #2|p/src/b.pion go l.set|p/src/b.pion go l.set #2", "rule 8 takes a callback named or handed on, and `call_bytes`' fourth: " + wsites2.map((x) => x.key).join("|"));
   const unread = "its answer is read by no one";
+  const shell = { "sfbase/src/window_shell.pion": 'pub fn shell_answers(src : Source) -> Source {\n  (src.call)(name, params, done)\n}\npub fn workspace_pref_set(src : Source, ws : String) -> Unit {\n  (src.call)("prefs.set", p, answer_unread)\n}\n' };
+  assert(waitSites(Object.keys(shell), (rel) => shell[rel]).map((x) => x.key).join("|") === "sfbase/src/window_shell.pion workspace_pref_set prefs.set", "rule 8: a carrier's own function alone hands calls on; another call in its file is read");
   const good8b = { "p/src/b.pion go w.put": { wait: "holds" }, "p/src/b.pion go w.put #2": { wait: "none", why: unread }, "p/src/b.pion go l.set": { wait: "none", why: unread }, "p/src/b.pion go l.set #2": { wait: "fails" } };
   const most8b = { server: 0, excepted: 0, device: 0, unshown: 1 };
   assert(checkWaits(good8b, wsites2, wcls, most8b).errors.length === 0, "rule 8: a named callback and a `call_bytes` one, each said, pass: " + checkWaits(good8b, wsites2, wcls, most8b).errors.join());
@@ -1219,7 +1296,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   const { ["p/src/b.pion go w.put #2"]: _b, ...bytesUnsaid } = good8b;
   assert(checkWaits(bytesUnsaid, wsites2, wcls, most8b).errors.length === 1, "rule 8: a `call_bytes` callback said nowhere fails");
   assert(checkWaits({ ...good8b, "p/src/b.pion go l.set": { wait: "none" } }, wsites2, wcls, most8b).errors.join().includes("say `why`"), "rule 8: a callback said to read nothing, with no why, fails");
-  assert(checkWaits({ ...good8b, "p/src/b.pion go l.set #2": { wait: "none", why: unread } }, wsites2, wcls, most8b).errors.join().includes("does something"), "rule 8: a callback written there that does something, said to read nothing, fails");
+  assert(checkWaits({ ...good8b, "p/src/b.pion go l.set #2": { wait: "none", why: unread } }, wsites2, wcls, most8b).errors.join().includes("not one seen to read nothing"), "rule 8: a callback written there that does something, said to read nothing, fails");
+  assert(checkWaits({ ...good8b, "p/src/b.pion go w.put": { wait: "none", why: unread } }, wsites2, wcls, { ...most8b, unshown: 0 }).errors.join().includes("not one seen to read nothing"), "rule 8: a callback named or handed on, said to read nothing, fails");
   assert(checkWaits({ ...good8b, "p/src/b.pion go w.put #2": { wait: "fails" } }, wsites2, wcls, most8b).errors.join().includes("reads nothing"), "rule 8: `answer_unread` said as anything but `none` fails");
   console.log("check-structure self-test: ok");
 }

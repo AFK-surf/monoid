@@ -891,16 +891,18 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       }
       // (by the key the page named it by as its first words were sent: the topic's `next`)
       let key = field("key")
-      // (automatic assignment: made where `newChat.place` put it, else asked now and made only here: cc_choose_place.pion)
+      // (automatic assignment: made where `newChat.place` put it, else asked now and made where it answers:
+      // cc_choose_place.pion)
       let placed = if of_name == "new" && key.length() > 0 { self.choose_placed_taken(key, station, self.auth.workspace_auth_gen(choose_scope_of(station))) } else { None }
       match self.choose_assert_create_station(station, of_name, placed) {
         Ok(_) => ()
         Err(e) => return err(e)
       }
+      // (made where it was placed: the station shown, or the one the scheduler answered)
       let made = fn(at : Option[ChoosePlacement]) -> protocol::CoreEvent {
-        let carry = match at { Some(p) => p.carry; None => None }
-        match self.choose_create(station, of_name, carry) {
-          Ok(ask) => self.choose_create_made(id, station, of_name, key, ask)
+        let (there, carry) = match at { Some(p) => (p.station, p.carry); None => (station, None) }
+        match self.choose_create(there, of_name, carry) {
+          Ok(ask) => self.choose_create_made(id, there, of_name, key, ask)
           Err(e) => protocol::CoreEvent::Err(id, e)
         }
       }

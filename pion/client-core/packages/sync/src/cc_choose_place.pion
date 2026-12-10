@@ -1,16 +1,15 @@
 // Where the workspace's scheduler puts a new chat made by automatic assignment, 1:1 with
 // `client/core-ts/src/choose-place.ts` (`placeNew`, `placeHere`, `decide`) and `client/core-ts/src/choose.ts`
 // (`autoMode`, `upIn`, `preview`, `hasProfile`, `place`, `placedTaken`): `POST /scheduling/place` on a station of the
-// workspace that is up, never decided here (pion/sched is the station's alone). The page asks `newChat.place` as its
-// first words are sent, before anything of them goes anywhere, and sends its files, the chat and its first words to
-// the one station it answers; the chat is made there with what was picked on the station shown. A station from before
-// it (404, 405, 501) and a policy `off` or `shadow` leave the chat where it was to be made; anything else but a
-// policy's station that is up places nothing. `newChat.create` of a key never placed asks once itself and makes the
-// chat only where it was to be made, waiting on the answer unless no station up says the policy is in force and the
-// one shown, which it would be asked of, says so on a stream that stands this run (`choose_place_settled`): then the
-// chat is made here whatever it answers, so the page sends at once (`newChat` `placeSettled`). Never asked ahead of
-// a send: under a policy in force each placement holds a session on the station it picks for 15 s, so a question asked
-// and never sent takes others' room for one round trip of one's own.
+// workspace that is up, never decided here (pion/sched is the station's alone). The page becomes the chat the frame its
+// first words are sent, on the station shown, and `newChat.create` then asks where it goes before anything of it goes
+// anywhere: the chat is made on the one station it answers, with what was picked on the station shown, and the page
+// follows it there (`station` of what it answers); its files wait on the device until its first words go to that
+// station. A station from before it (404, 405, 501) and a policy `off` or `shadow` leave the chat where it was to be
+// made; anything else but a policy's station that is up places nothing: nothing is made, and the page goes back to
+// the new chat with what was written. `newChat.place` asks the same of a page that asks before it sends. Never asked
+// ahead of a send: under a policy in force each placement holds a session on the station it picks for 15 s, so a
+// question asked and never sent takes others' room for one round trip of one's own.
 
 import "base_codec"
 import "i18n"
@@ -42,31 +41,6 @@ fn ClientCore::choose_auto_mode(self : ClientCore, scope_ws : String) -> Bool {
 fn ClientCore::choose_enforcing(self : ClientCore, s : base_codec::Json) -> Bool {
   match cj_string(s, "station") {
     Some(at) => present::cj_true(self.choose_model_overview_or_null(at), "schedulingEnforced")
-    None => false
-  }
-}
-
-/// `linkSettled`: whether station `st`'s overview says what is so now: its stream is up in this run and caught up on
-/// what it missed (`link`'s state `online`, no `catching`), so a policy turned on there would have been told.
-fn ClientCore::choose_station_settled(self : ClientCore, st : String) -> Bool {
-  match self.station_links.get(st) {
-    Some(seen) => seen.state == "online" && self.history_catching(st).is_none()
-    None => false
-  }
-}
-
-/// `placeSettled`: whether where a new chat of `scope_ws` made on `station` (the one shown) goes is settled with no
-/// scheduler asked: no station up says its workspace's scheduling policy is in force, and the one the scheduler would
-/// be asked of then (`choose_place_decide`: the one shown) is up on a stream that stands (`choose_station_settled`),
-/// its word that none is in force its own of now. Shown on a stream down, opening again or catching up, it may have
-/// turned one on since: not settled, the scheduler asked first. Another station's stream opening again changes
-/// nothing: the scheduler is not asked of it.
-fn ClientCore::choose_place_settled(self : ClientCore, scope_ws : String, station : String) -> Bool {
-  if station.length() == 0 || self.choose_up_in(scope_ws, None, enforcing=true).is_some() {
-    return false
-  }
-  match self.choose_up_in(scope_ws, Some(present::choose_station_id(station))) {
-    Some(_) => self.choose_station_settled(station)
     None => false
   }
 }
@@ -172,29 +146,18 @@ fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : 
   })
 }
 
-/// `placeHere`: `newChat.create` of a key `newChat.place` did not place: asked once, made only where it was to be made,
-/// as placed there (None: not automatic assignment, nothing asked).
+/// `placeHere`: `newChat.create` of a key `newChat.place` did not place (the page sent it at once): asked now, its
+/// answer taken as `newChat.place` takes it, the chat made where it says, on the station shown or another (None: not
+/// automatic assignment, nothing asked).
 fn ClientCore::choose_place_here(self : ClientCore, station : String, key : String, of_name : String, k : (Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit) -> Unit {
   let scope_ws = choose_scope_of(station)
   if of_name != "new" || !self.choose_auto_mode(scope_ws) {
     k(Ok(None))
     return
   }
-  // (no station up says the policy is in force, the one shown on a stream that stands: whatever it answers, the chat is
-  // made here, so it is asked once for the policy's shadow and its answer let go of, never waited on)
-  if self.choose_place_settled(scope_ws, station) {
-    self.choose_place_decide(scope_ws, station, key, of_name, fn(_ : Result[ChoosePlacement, protocol::CoreError]) -> Unit { })
-    k(Ok(None))
-    return
-  }
   self.choose_place_decide(scope_ws, station, key, of_name, fn(got : Result[ChoosePlacement, protocol::CoreError]) -> Unit {
     match got {
-      Ok(p) => if p.station == station {
-        k(Ok(Some(p)))
-      } else {
-        let name = match self.choose_place_name(scope_ws, p.station) { Some(n) => n; None => p.station }
-        k(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.place_elsewhere", [("name", name)]))))
-      }
+      Ok(p) => k(Ok(Some(p)))
       Err(e) => k(Err(e))
     }
   })

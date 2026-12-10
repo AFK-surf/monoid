@@ -1,6 +1,6 @@
 // Where a new chat made by automatic assignment goes (cc_choose_place.pion), 1:1 with
-// client/core-ts/test/choose-place.test.ts: `newChat.place` asks the workspace's scheduler before anything of the chat
-// goes anywhere, and `newChat.create` makes it where that answered. Maple (`st1`) off the allowlist, Elm (`st2`) busy
+// client/core-ts/test/choose-place.test.ts: `newChat.create` (or `newChat.place` before it) asks the workspace's
+// scheduler before anything of the chat goes anywhere, and makes it where that answered. Maple (`st1`) off the allowlist, Elm (`st2`) busy
 // and Oak (`st3`) idle on it, each a stand-in station holding its replies until the test answers them. Made-up
 // stations and people.
 
@@ -11,8 +11,6 @@ import "present"
 
 let CP_BUSY : String = "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":5,\"running\":4,\"warm\":0},\"profiles\":[{\"id\":\"q1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}"
 let CP_IDLE : String = "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}"
-/// Oak as `CP_IDLE`, saying its workspace's scheduling policy is in force.
-let CP_IDLE_IN_FORCE : String = "{\"autoChats\":{\"enabled\":true},\"schedulingEnforced\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}"
 let CP_OFF : String = "{\"ok\":true,\"mode\":\"off\",\"epoch\":0,\"policyHash\":\"\"}"
 
 /// The core with Elm and Oak on the allowlist (Oak shown) and the stand-ins of Elm and Oak.
@@ -24,15 +22,7 @@ fn cp_core(rt : effect::Runtime, st1 : ChStation) -> (ClientCore, ChStation, ChS
   let oak = ChStation::new()
   core.attach_station_transport(ch_st("st2"), elm.transport(), workspace=CH_WS)
   core.attach_station_transport(ch_st("st3"), oak.transport(), workspace=CH_WS)
-  cp_streams_stand(core)
   (core, elm, oak)
-}
-
-/// Each station's stream up and caught up (`choose_station_settled`).
-fn cp_streams_stand(core : ClientCore) -> Unit {
-  for st in ["st1", "st2", "st3"] {
-    core.note_station_link(ch_st(st), ConnectionState::Connected)
-  }
 }
 
 /// `call` with `params`, its `/scheduling/place` answered by `st` as `status` `body` says: what it answered.
@@ -189,15 +179,15 @@ test "no station on the allowlist: the policy is still asked, of a station up" {
   ch_must(words == i18n::tr("zh", "core-logic.choose.error.auto_empty"), "nowhere: " + words)
 }
 
-test "a station picked by hand: placed where it is, nothing asked; newChat.create of a key never placed asks and makes it only where shown" {
+test "a station picked by hand: placed where it is, nothing asked; newChat.create of a key never placed asks and makes it where it answers" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let (core, elm, oak) = cp_core(rt, st1)
-  ch_overview(core, "st3", CP_IDLE_IN_FORCE)
-  // (a key never placed, the policy putting it elsewhere: nothing made, said where)
-  let (_, words) = cp_refused(cp_create(rt, core, oak, 1, "st3", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}")))
-  ch_must(words == i18n::tr("zh", "core-logic.choose.error.place_elsewhere", [("name", "Maple")]), "elsewhere: " + words)
-  ch_must(oak.count("POST", "/sessions") == 0, "nothing made")
+  // (a key never placed, the policy putting it elsewhere: made there, never on the station shown, and said where)
+  let there = cp_create(rt, core, oak, 1, "st3", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}"))
+  ch_must(cp_at(there) == ch_st("st1"), "made on Maple, said so: " + base_codec::json_stringify(there))
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/sessions") == 0 && st1.count("POST", "/sessions") == 1, "made on Maple alone")
   let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st2\"}")
   let at = ch_ok(core, 3, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:k2\"}")
   ch_must(ch_s(at, "station") == ch_st("st2"), "where it is")
@@ -290,7 +280,7 @@ test "the preset picked as it is asked is the chat's, and a speed it did not car
 test "newChat.create of a key never placed, the policy putting it here on its other account: made with that account" {
   let rt = effect::Runtime::new()
   let (core, _, oak) = cp_core(rt, ChStation::new())
-  ch_overview(core, "st3", "{\"autoChats\":{\"enabled\":true},\"schedulingEnforced\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]},{\"id\":\"q3\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}")
+  ch_overview(core, "st3", "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]},{\"id\":\"q3\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}")
   let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"profile\":\"q2\"}")
   let made = cp_asked(rt, core, oak, 2, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:k5\"}", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st3\",\"accountId\":\"q3\"}}"))
   ch_must(cp_at(made) == ch_st("st3"), "made on Oak: " + base_codec::json_stringify(made))
@@ -352,75 +342,88 @@ test "cross-station placement carries Codex ultrafast without false ultrafast_un
   }
 }
 
-test "placeSettled: settled where none up says the policy is in force, or not automatic assignment; asked first where one does, placed or not" {
-  let rt = effect::Runtime::new()
-  let (core, _, oak) = cp_core(rt, ChStation::new())
-  let none = ch_new_chat(core, 1)
-  ch_must(ch_s(none, "autoStation") == "true" && ch_s(none, "placeSettled") == "true", "none in force: " + base_codec::json_stringify(none))
-  // (placed already: the page still sends at once, nothing it could be told changes where)
-  let _ = cp_place(rt, core, oak, 2, "st3", "new:k1", 200, CP_OFF)
-  ch_must(ch_s(ch_new_chat(core, 3), "placeSettled") == "true", "placed, none in force")
-  ch_overview(core, "st3", CP_IDLE_IN_FORCE)
-  let force = ch_new_chat(core, 4)
-  ch_must(ch_s(force, "autoStation") == "true" && ch_s(force, "placeSettled") == "false", "in force: " + base_codec::json_stringify(force))
-  // (placed under a policy in force: asked again as it is sent, where it goes the policy's word now)
-  let _ = cp_place(rt, core, oak, 5, "st3", "new:k2", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st3\"}}"))
-  ch_must(ch_s(ch_new_chat(core, 6), "placeSettled") == "false", "placed, in force")
-  let _ = ch_ok(core, 7, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st2\"}")
-  let hand = ch_new_chat(core, 8)
-  ch_must(ch_s(hand, "autoStation") == "false" && ch_s(hand, "placeSettled") == "true", "picked by hand: " + base_codec::json_stringify(hand))
-}
-
-test "none in force: newChat.create of a key never placed is made at once, the scheduler asked once behind it and its answer, held or failed, let go of" {
-  for status in [0, 503, 200] {
+test "a new chat sent at once: newChat.create asks where it goes first and makes it only where that answers, every answer" {
+  // (each answer of the scheduler, asked of Oak (shown): where the chat is made, if anywhere, and what is said)
+  let cases : Array[(String, Int, String, String)] = [
+    ("here", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st3\"}}"), "st3"),
+    ("elsewhere", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st2\"}}"), "st2"),
+    ("refused for capacity", 200, cp_enforce("{\"action\":\"reject\",\"selected\":null,\"candidates\":[],\"why\":\"capacity\"}"), ""),
+    ("refused by the policy", 200, cp_enforce("{\"action\":\"reject\",\"selected\":null,\"candidates\":[],\"why\":\"no_target\"}"), ""),
+    ("a station from before (404)", 404, "{\"error\":\"no route\"}", "st3"),
+    ("busy (503)", 503, "{\"error\":\"the station is busy; try again shortly\"}", ""),
+    ("off", 200, CP_OFF, "st3"),
+    ("shadow elsewhere", 200, "{\"ok\":true,\"mode\":\"shadow\",\"epoch\":2,\"policyHash\":\"h\",\"decision\":{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st2\"}}}", "st3"),
+    // (the scheduler's word over the phone's: Oak's overview says no policy in force (its update not here yet), the
+    // scheduler puts it on Elm: never made on Oak)
+    ("in force before the phone heard", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st2\"}}"), "st2"),
+  ]
+  for c in cases {
+    let (name, status, body, want) = c
     let rt = effect::Runtime::new()
-    let (core, _, oak) = cp_core(rt, ChStation::new())
-    // (its place held, never answered: made and its first words sent all the same)
-    let made = ch_ok(core, 1, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:k1\"}")
-    ch_must(ch_s(made, "station") == ch_st("st3"), "made on Oak at once: " + base_codec::json_stringify(made))
+    let (core, elm, oak) = cp_core(rt, ChStation::new())
+    let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
+    ch_must(ch_text(ch_new_chat(core, 2), ["station", "id"]) == "st3", name + ": Oak shown")
+    let got = cp_asked(rt, core, oak, 3, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:k1\"}", status, body)
     let _ = rt.run_ready()
-    ch_must(oak.count("POST", "/scheduling/place") == 1 && oak.body_of("POST", "/scheduling/place").contains("\"key\":\"new:k1\""), "asked once, by its key")
-    ch_must(oak.count("POST", "/sessions") == 1, "the chat made on Oak while its place is held")
-    if status != 0 {
-      oak.answer("POST", "/scheduling/place", status, if status == 200 { "{\"ok\":true,\"mode\":\"shadow\",\"epoch\":2,\"policyHash\":\"h\",\"decision\":{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st2\"}}}" } else { "{\"error\":\"busy\"}" })
-      let _ = rt.run_ready()
+    ch_must(oak.count("POST", "/scheduling/place") == 1 && cp_last_body(oak, "POST", "/scheduling/place").contains("\"key\":\"new:k1\""), name + ": asked once, first, by its key")
+    let made_oak = oak.count("POST", "/sessions")
+    let made_elm = elm.count("POST", "/sessions")
+    if want == "" {
+      let _ = cp_refused(got)
+      ch_must(made_oak == 0 && made_elm == 0, name + ": made nowhere")
+    } else {
+      ch_must(cp_at(got) == ch_st(want), name + ": said where: " + base_codec::json_stringify(got))
+      ch_must(made_oak == (if want == "st3" { 1 } else { 0 }) && made_elm == (if want == "st2" { 1 } else { 0 }), name + ": made there alone")
     }
-    let frames = core.drain_pending_wire_events()
-    for i in 0..<frames.length() {
-      ch_must(!frames[i].0.contains("\"id\":1,"), "answered once, never again by its place: " + frames[i].0)
-    }
-    ch_must(oak.count("POST", "/scheduling/place") == 1 && oak.count("POST", "/sessions") == 1, "nothing asked again, nothing made twice: " + status.to_string())
   }
 }
 
-test "placeSettled: the station shown heard of only before (its stream opening again) is not settled, the scheduler asked first and its word taken; another's changes nothing" {
-  for state in [ConnectionState::Connecting] {
-    let rt = effect::Runtime::new()
-    let (core, _, oak) = cp_core(rt, ChStation::new())
-    core.note_station_link(ch_st("st3"), state)
-    ch_must(ch_s(ch_new_chat(core, 1), "placeSettled") == "false", "not settled")
-    // (the policy turned on there meanwhile, its overview not told yet: its word taken, nothing made on Oak)
-    let (_, words) = cp_refused(cp_create(rt, core, oak, 2, "st3", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}")))
-    ch_must(words == i18n::tr("zh", "core-logic.choose.error.place_elsewhere", [("name", "Maple")]), "said where: " + words)
-    ch_must(oak.count("POST", "/sessions") == 0, "nothing made on Oak")
-    let (_, why) = cp_refused(cp_asked(rt, core, oak, 3, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:k2\"}", 200, cp_enforce("{\"action\":\"reject\",\"why\":\"capacity\"}")))
-    ch_must(why.contains("capacity"), "a refusal taken: " + why)
-  }
-  // (another station's stream opening again, the one shown, which the scheduler would be asked of, standing: settled,
-  // the chat made on it at once)
+test "a new chat sent at once, its place unanswered: nothing made anywhere while it is held" {
   let rt = effect::Runtime::new()
-  let (core, _, oak) = cp_core(rt, ChStation::new())
-  core.note_station_link(ch_st("st2"), ConnectionState::Connecting)
-  let other = ch_new_chat(core, 6)
-  ch_must(ch_s(other, "placeSettled") == "true" && row_text(match base_codec::json_get(other, "station") { Some(s) => s; None => base_codec::Json::Null }, "station") == ch_st("st3"), "another opening again: " + base_codec::json_stringify(other))
-  let made = ch_ok(core, 7, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:k3\"}")
-  ch_must(ch_s(made, "station") == ch_st("st3"), "made on Oak at once: " + base_codec::json_stringify(made))
+  let (core, elm, oak) = cp_core(rt, ChStation::new())
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
+  ch_must(ch_call(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:k1\"}").is_none(), "answered once placed")
   let _ = rt.run_ready()
-  ch_must(oak.count("POST", "/sessions") == 1, "the chat made on Oak, its place asked behind it")
-  // (standing again: settled; then a policy said in force: not, at once)
+  ch_must(oak.count("POST", "/scheduling/place") == 1, "asked")
+  ch_must(oak.count("POST", "/sessions") == 0 && elm.count("POST", "/sessions") == 0, "held: made nowhere, never on the station shown")
+}
+
+///|
+/// The stations `net` was asked to take a file up at (`POST /uploads…`), in order.
+fn cp_uploads_at(net : B6CmNet) -> Array[String] {
+  let at : Array[String] = []
+  for r in net.reqs {
+    if r.method == "POST" && r.path.starts_with("/uploads") {
+      at.push(r.station)
+    }
+  }
+  at
+}
+
+test "a new chat sent at once: its files wait on the device, taken with no station named, and go up only to the station its first words go to" {
   let rt = effect::Runtime::new()
-  let (core, _, _) = cp_core(rt, ChStation::new())
-  ch_must(ch_s(ch_new_chat(core, 4), "placeSettled") == "true", "standing")
-  ch_overview(core, "st2", "{\"autoChats\":{\"enabled\":true},\"schedulingEnforced\":true,\"counts\":{\"sessions\":5,\"running\":4,\"warm\":0},\"profiles\":[{\"id\":\"q1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}")
-  ch_must(ch_s(ch_new_chat(core, 5), "placeSettled") == "false", "a policy said in force")
+  let sim = SimAccountDb::new(rt)
+  let kept = KeptSim::new(rt)
+  let net = B6CmNet::new()
+  let (core, st, other, _) = b6e1a_cm_open(rt, sim, kept, net, "cp-files")
+  let png = b6e1a_cm_seq_bytes(24)
+  let key = "new:" + CH_WS
+  let _ = b6e1a_cm_wire(core, "{\"id\":101,\"call\":\"composer.add\",\"params\":{\"key\":\"" + key + "\",\"station\":\"" + st + "\",\"files\":[{\"id\":\"w1\",\"name\":\"wait.png\",\"size\":24,\"blob\":{\"hostBytes\":[0,24],\"type\":\"image/png\"}}]}}", bytes=Some(png))
+  b6e1a_cm_settle(rt)
+  // (taken as automatic assignment takes it, its place not said yet: no station named)
+  let taken = b6e1a_cm_wire(core, "{\"id\":102,\"call\":\"composer.take\",\"params\":{\"key\":\"" + key + "\"}}")
+  b6e1a_cm_settle(rt)
+  b6e1a_cm_must(taken.contains("\"uploads\":[{"), "taken, its file still to go up: " + taken)
+  b6e1a_cm_must(cp_uploads_at(net).length() == 0, "held: nothing of its file has left the device: " + cp_uploads_at(net).join(","))
+  // (its first words go to the station the scheduler answered (`other`), never the one shown (`st`))
+  let id = present::cj_text(present::cj_arr(present::cj_at(b6e1a_cm_parse(taken), "ok"), "uploads")[0], "id").unwrap_or("")
+  let got : Array[Bool] = []
+  core.composer_uploaded_k(other, [(id, "wait.png")], false, fn(_) { got.push(true) })
+  b6e1a_cm_settle(rt)
+  let at = cp_uploads_at(net)
+  let mut elsewhere = 0
+  for s in at {
+    if s != other { elsewhere += 1 }
+  }
+  b6e1a_cm_must(at.length() > 0 && elsewhere == 0, "up to that station alone: " + at.join(","))
 }

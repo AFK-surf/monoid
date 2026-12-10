@@ -354,6 +354,29 @@ pub fn sent_local_taken(rk : String, sent_as : collections::OrderedMap[String, S
 }
 
 ///|
+/// What was sent from chat `from` goes on as chat `to`'s (a new chat the workspace's scheduler made on another station
+/// than the one its page showed): the same rows by the same keys, nothing of them sent or flown again.
+pub fn sent_local_moved(from : String, to : String) -> Unit {
+  guard from != to else { return }
+  let was = sending_of(from)
+  guard !was.is_empty() else { return }
+  let now = sending_kept(to)
+  for l in was {
+    now.push(l)
+  }
+  local_sending.remove(from, loc="src/sfbase/sent.pion@stillfail")
+  match signals::untracked(fn() { sent_here_n.get(from) }) {
+    Some(n) => sent_here_n.set(to, n)
+    None => ()
+  }
+  match collections::ordered_map_get_mapkey(sent_here_flew, from) {
+    Some(f) => sent_here_flew.set(to, f)
+    None => ()
+  }
+  sending_changed()
+}
+
+///|
 /// What was sent from chat `rk` (key: sent_local's) did not go: it leaves the list.
 pub fn sent_local_gone(rk : String, key : String) -> Unit {
   let sending = sending_of(rk)

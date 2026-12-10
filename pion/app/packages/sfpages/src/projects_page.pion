@@ -332,20 +332,21 @@ pub fn projects_page_node(v : view::View, src : sfbase::Source, core : settings:
 }
 
 ///|
-/// The list's filter by `tag`, in workspace `ws`, following it to `to` as its change is asked: what it was set to
-/// (none where the list was not filtered by it, and nothing set).
-fn tag_filter_follow(ws : String, tag : String, to : Option[String]) -> Option[Option[String]] {
+/// The list's filter by `tag`, in workspace `ws`, following it to `to` as its change is asked: the filters' version it
+/// set (`sfbase::scope_version`; none where the list was not filtered by it, and nothing set).
+fn tag_filter_follow(ws : String, tag : String, to : Option[String]) -> Option[Int] {
   guard signals::untracked(fn() { sfbase::tag_filter_of(ws) }) == Some(tag) else { return Option::None }
   sfbase::set_tag_filter(ws, to)
-  Some(signals::untracked(fn() { sfbase::tag_filter_of(ws) }))
+  Some(sfbase::scope_version(ws))
 }
 
 ///|
-/// The list's filter put back on `tag` where its change changed nothing after all, only while it is still what
-/// tag_filter_follow set (`set`): one chosen meanwhile stands.
-fn tag_filter_back(ws : String, tag : String, set : Option[Option[String]]) -> Unit {
+/// The list's filter put back on `tag` where its change changed nothing after all, only while the filters are still as
+/// tag_filter_follow set them (`set`, their version then): one chosen meanwhile stands, even where it came back to the
+/// same tag since.
+fn tag_filter_back(ws : String, tag : String, set : Option[Int]) -> Unit {
   match set {
-    Some(to) if signals::untracked(fn() { sfbase::tag_filter_of(ws) }) == to => sfbase::set_tag_filter(ws, Some(tag))
+    Some(version) if sfbase::scope_version(ws) == version => sfbase::set_tag_filter(ws, Some(tag))
     _ => ()
   }
 }
@@ -359,7 +360,7 @@ fn tag_menu(src : sfbase::Source, ws : String, tag : String, count : Int, at : v
     return
   }
   // (the list's filter by it follows it as it is asked, as the core shows the chats retagged at once)
-  let set : signals::Ref[Option[Option[String]]] = signals::ref_new(Option::None)
+  let set : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
   let begin = fn(to : Option[String]) {
     tags_busy.set(collections::arr_concat(tags_busy.untracked(), [tag]))
     set.v = tag_filter_follow(ws, tag, to)
