@@ -137,12 +137,7 @@ fn ProfileDoor::on_quota_checked_followups(
   if is_borrowed(prof) {
     return self.submit_ask_host(id, true, None)
   }
-  let (ticket, before) = self.tokens.begin_check(id)
-  if self.submit(CheckAny(id, base_codec::json_stringify(prof), false, ticket, "", prev_check_opt_json(prev_check)), None, from="profile_routes_parity:141") {
-    return true
-  }
-  self.tokens.undo_check(id, before)
-  false
+  self.submit_check_any(id, base_codec::json_stringify(prof), false, "", prev_check_opt_json(prev_check), from="profile_routes_parity:141")
 }
 
 // Ticks pending logins (including Agy staged-token completion), settling newly signed-in profiles and

@@ -34,13 +34,25 @@ struct Borrowing {
   slot_ready : Map[String,(String,Result[String,String])]
   slot_held : Map[String,String]
   slot_capped : Map[String,(String,Int64)]
+  // Local Claude logins being read on the wait pool, by profile, under which login generation (claude_handed.pion).
+  handing : Map[String,Int64]
+  // What the wait pool last read of each local Claude login, by profile (claude_handed.pion).
+  logins : Map[String,HandedLogin]
+  // The profiles' logical login generations, the profile door's own (TokenQuotas `login_gens`): a sign-in, a token
+  // given or an access changed bumps one, letting go of what was read of the login before.
+  mut login_gens : Map[String,Int64]
+  // What was asked of a process while its local Claude login was being read, by profile, done as it is read
+  // (claude_handed.pion `Parked`).
+  parked : Array[(String,Parked)]
+  // Local Claude logins whose read the wait pool, full, did not take: asked again each round (`read_unread`).
+  unread : Map[String,(String,Bool)]
 }
 
 // Fallback timeout for a capped session waiting on `share.slots` so a missed delta never wedges a turn forever.
 let SLOT_CAPPED_TTL_MS : Int64 = 30000L
 
 fn Borrowing::new(share : Option[host_upkeep::ShareHandle]) -> Borrowing {
-  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),next:0L,lent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),homes:Channel::new(64),statuses:Channel::new(64),share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new()}
+  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),next:0L,lent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),homes:Channel::new(64),statuses:Channel::new(64),share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new(),handing:Map::new(),logins:Map::new(),login_gens:Map::new(),parked:[],unread:Map::new()}
   match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Sessions(b.renewals,b.homes,MESH_WAKE)); let _ = sh.send(host_upkeep::ShareMsg::Statuses(b.statuses)); let _ = sh.send(host_upkeep::ShareMsg::Events(b.share_events)) }; None => () }
   b
 }
@@ -71,11 +83,17 @@ fn Borrowing::asking(self : Borrowing, key : String) -> Bool {
 
 // Whether a turn on `profile` waits for its login to be lent: asked of its host when not asked yet.
 // Borrowed Copilot subscriptions lease an API token via `share.copilotLease` (never `share.lend`).
-fn Borrowing::waits(self : Borrowing, w : World, owner : TurnOwner, profile : String, runtime : String, ws : String) -> Bool {
+// `local`: false where a local Claude login being read is waited for by the start itself, its place held
+// (claude_handed.pion `wait_login_start`), so only a lent login is waited for here.
+fn Borrowing::waits(self : Borrowing, w : World, owner : TurnOwner, profile : String, runtime : String, ws : String, local~ : Bool = true) -> Bool {
   if runtime == "codex" && owner.accounts.contains(profile) { return false }
   let key = lend_key(profile,ws)
   match self.lent_at.get(key) { Some(at) if clock_now_ms(w) - at > LENT_KEPT_MS => { let _ = self.lent.remove(key); let _ = self.lent_at.remove(key) }; _ => () }
-  if self.lent.contains(key) || !borrowed_profile(w,owner.data,profile) { return false }
+  if self.lent.contains(key) { return false }
+  if !borrowed_profile(w,owner.data,profile) {
+    if runtime != "claude" || !local { return false }
+    return match local_claude_login(w,owner.data,profile) { Some((dir,machine)) => self.claude_login(w,owner,profile,dir,machine) is LoginWaiting; None => false }
+  }
   if runtime == "copilot" {
     if self.copilot_asking.contains(key) { return true }
     let share = match self.share { Some(sh) => sh; None => { self.lent.set(key,Err("this station borrows no logins")); return false } }
@@ -214,6 +232,22 @@ fn Borrowing::is_host_unreachable(self : Borrowing, host : String) -> Bool {
 
 // The lent login a process on `profile` starts with (a Claude token; None for a Codex login, in its home, and for a
 // profile of this station's own), taken once.
+// The login a process on `profile` starts with and whether it is renewed as it runs: a lent one taken (once), a local
+// Claude subscription's as `claude_login` has it (`tui`: the process a TUI's), else none.
+fn Borrowing::take_login(self : Borrowing, w : World, owner : TurnOwner, profile : String, runtime : String, ws : String, tui~ : Bool = false) -> Result[(Option[String],Bool),String] {
+  if runtime == "claude" && !borrowed_profile(w,owner.data,profile) {
+    match local_claude_login(w,owner.data,profile) {
+      Some((dir,machine)) => return match self.claude_login(w,owner,profile,dir,machine,tui=tui) {
+        LoginReady(t,renews) => Ok((t,renews))
+        LoginRefused(e) => Err(e)
+        LoginWaiting => Err(CLAUDE_LOGIN_WAITING)
+      }
+      None => ()
+    }
+  }
+  match self.take(w,owner,profile,runtime,ws) { Ok(t) => Ok((t,true)); Err(e) => Err(e) }
+}
+
 fn Borrowing::take(self : Borrowing, w : World, owner : TurnOwner, profile : String, runtime : String, ws : String) -> Result[Option[String],String] {
   if runtime == "codex" && owner.accounts.contains(profile) { return Ok(None) }
   let key = lend_key(profile,ws)

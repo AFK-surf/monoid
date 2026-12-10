@@ -144,6 +144,7 @@ fn make_opts(
     git_identity: None,
     agy_upstream_proxy: false,
     agy_upstream_proxy_bin: None,
+    host_skills_off: [],
   }
 }
 
@@ -3624,4 +3625,38 @@ test "claude MCP server split mounts stillfail on /mcp/core and each external se
     if ext.args[i] == "--mcp-config" && i + 1 < ext.args.length() { ext_cfg = ext.args[i + 1] }
   }
   expect(!station_common::str_contains(ext_cfg, "sf-winnow"), "no_local_tools omits sf-* servers")
+}
+
+test "codex.ts withCaBundle: the system's root certificates given to Codex where none is named and the bundle is there" {
+  let there = fn(p : String) -> Bool { p == "/etc/ssl/cert.pem" }
+  debug_assert(with_ca_bundle([("PATH", "/bin")], there) == [("PATH", "/bin"), ("SSL_CERT_FILE", "/etc/ssl/cert.pem")], "given")
+  debug_assert(with_ca_bundle([("SSL_CERT_DIR", "/certs")], there) == [("SSL_CERT_DIR", "/certs")], "one named: kept")
+  debug_assert(with_ca_bundle([("CODEX_CA_CERTIFICATE", "/c.pem")], there) == [("CODEX_CA_CERTIFICATE", "/c.pem")], "Codex's own: kept")
+  debug_assert(with_ca_bundle([("PATH", "/bin")], fn(_p : String) -> Bool { false }) == [("PATH", "/bin")], "no bundle: none")
+}
+
+test "codex.ts prompt: a Codex subscription's turn asks its speed, else Fast as its chat or profile says; any other asks none" {
+  let say = fn(t : Option[base_codec::Json]) -> String { match t { Some(j) => base_codec::json_stringify(j); None => "none" } }
+  debug_assert(say(codex_service_tier(true, Some("ultrafast"), None, false)) == "\"ultrafast\"", "ultrafast")
+  debug_assert(say(codex_service_tier(true, Some("fast"), Some(false), false)) == "\"fast\"", "fast")
+  debug_assert(say(codex_service_tier(true, Some("standard"), Some(true), true)) == "null", "standard clears it")
+  debug_assert(say(codex_service_tier(true, None, None, true)) == "\"fast\"", "the profile's Fast")
+  debug_assert(say(codex_service_tier(true, None, Some(false), true)) == "null", "the chat's own over its profile's")
+  debug_assert(say(codex_service_tier(false, Some("fast"), Some(true), true)) == "none", "a key asks none")
+}
+
+test "a Codex subscription's speed changed alone changes the tier its turns ask, never its thread's settings" {
+  let p = make_profile("p-cx", Some(RuntimeKind::Codex), "/homes/cx", true, false, None, AccessKind::Subscription, "", None, None, [], None)
+  let base = OpenOptions::{ ..test_opts("chat:t-tier", p, "/ws/1", "http://127.0.0.1:9000/mcp", "tok-1"), model: Some("gpt-6.2-sol") }
+  let fast = match build_codex_launch(OpenOptions::{ ..base, speed: Some("fast") }) { Ok(s) => s; Err(e) => panic(e) }
+  let standard = match build_codex_launch(OpenOptions::{ ..base, speed: Some("standard") }) { Ok(s) => s; Err(e) => panic(e) }
+  let resumed = match build_codex_launch(OpenOptions::{ ..base, speed: Some("fast"), resume: Some("thr-1") }) { Ok(s) => s; Err(e) => panic(e) }
+  let resumed_std = match build_codex_launch(OpenOptions::{ ..base, speed: Some("standard"), resume: Some("thr-1") }) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(fast.mcp_config_json == standard.mcp_config_json, "thread/start settings byte for byte the same")
+  debug_assert(resumed.mcp_config_json == resumed_std.mcp_config_json, "thread/resume settings byte for byte the same")
+  debug_assert(!fast.mcp_config_json.unwrap_or("").contains("ervice"), "no tier among them")
+  debug_assert(fast.codex_turn_tier == Some("\"fast\"") && standard.codex_turn_tier == Some("null"), "the turn's tier changed")
+  let key = make_profile("p-cx-key", Some(RuntimeKind::Codex), "/homes/cxk", true, false, None, AccessKind::Env, "", None, None, [], None)
+  let keyed = match build_codex_launch(OpenOptions::{ ..test_opts("chat:t-key", key, "/ws/1", "http://127.0.0.1:9000/mcp", "tok-1"), speed: Some("fast") }) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(keyed.codex_turn_tier is None, "a key's turn asks none")
 }

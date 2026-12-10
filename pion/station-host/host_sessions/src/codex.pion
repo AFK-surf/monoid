@@ -14,6 +14,8 @@ struct CodexTurn {
   options : String
   prompt : String
   stop : host_runtime::CancelToken
+  // The service tier its turn asks, as JSON (`codex_service_tier`; "": not asked).
+  service_tier : String
 }
 
 struct AccountRunner {
@@ -21,6 +23,9 @@ struct AccountRunner {
   stop : host_runtime::CancelToken
   // Renewals of its login asked of it (a shared login lent in its early-renewal window: share/index.ts `lend`).
   renew : Channel[Int]
+  // A renewal a quota read asked of it not yet taken (codex_refresh.pion `codex_renew_running`): one at a time, so the
+  // sessions actor never waits on a full `renew`.
+  renew_asked : AtomicInt
   // Cancelled as the station stops (before `stop`): its app-server left running under its runner for the next process,
   // the turns whose prompts it was given handed over (`handed`: their sessions and turns, told once it let go).
   leave : host_runtime::CancelToken
@@ -30,7 +35,7 @@ struct AccountRunner {
 }
 
 fn AccountRunner::new(box : host_runtime::Mailbox[CodexTurn], stop : host_runtime::CancelToken, renew : Channel[Int], id~ : String = "") -> AccountRunner {
-  AccountRunner::{ box: box, stop: stop, renew: renew, leave: host_runtime::CancelToken::new(), handed: Channel::new(1), id: id }
+  AccountRunner::{ box: box, stop: stop, renew: renew, renew_asked: AtomicInt::new(0), leave: host_runtime::CancelToken::new(), handed: Channel::new(1), id: id }
 }
 
 struct ThreadTurn {
@@ -87,8 +92,9 @@ fn codex_prompt(write : (String) -> Result[Unit,String], state : CodexState, tur
   let original = UserInput::from_json(turn.request.prompt)?
   let preface = if turn.fresh { "This is a new conversation. Read session_history with chat "+input.key+" for its earlier context.\n" } else { "" }
   let text = base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(preface+prompt_text(original.message)))])
-  let params = base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id)),("input",base_codec::json_arr([text]))])
-  codex_send(write,state,"turn/start",params,Answer::Started(turn))?
+  let fields : Array[(String,base_codec::Json)] = [("threadId",base_codec::json_str(turn.thread_id)),("input",base_codec::json_arr([text]))]
+  match base_codec::json_parse(turn.request.service_tier) { Ok(t) => fields.push(("serviceTier",t)); Err(_) => () }
+  codex_send(write,state,"turn/start",base_codec::json_obj(fields),Answer::Started(turn))?
   if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
   Ok(())
 }
@@ -315,7 +321,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
     if run.stale && state.turns.length() == 0 && first_turn.is_none() { break }
     if state.ready {
       match account.renew.try_recv() {
-        Ok(Some(_)) => codex_send(io.write,state,"account/read",base_codec::json_obj([("refreshToken",base_codec::json_bool(true))]),Answer::Renew)?
+        Ok(Some(_)) => { account.renew_asked.store(0); codex_send(io.write,state,"account/read",base_codec::json_obj([("refreshToken",base_codec::json_bool(true))]),Answer::Renew)? }
         _ => ()
       }
       let req = match first_turn { Some(t) => { first_turn=None; Some(t) }; None => account.box.receive() }
@@ -486,6 +492,8 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
   let hosted = match binary { Some(b) if b != "" => Some(b); _ => None }
   let account = AccountRunner::new(box,host_runtime::CancelToken::new(),Channel::new(4),id=if hosted.is_some() { codex_runner_for(runners,profile,owner.mono_ms()) } else { "" })
   owner.accounts.set(profile,account)
+  let data = owner.data
+  codex_serving_told(data,profile,true)
   let sessions = request.input.sessions
   spawn(s,fn() -> Unit {
     let state = CodexState::{profile:profile,sessions:sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:2,ready:false}
@@ -494,6 +502,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
       None => codex_actor(w,account,move spec,state,request)
     }
     if result.is_err() && !state.ready { let _ = sessions.send(Request::Ended(request.input.key,request.input.turn,Some("Codex initialization failed"),TurnFailKind::Other)); wake() }
+    codex_serving_told(data,profile,false)
     if sessions.send(Request::AccountClosed(profile)) { wake() }
   })
   Ok(())

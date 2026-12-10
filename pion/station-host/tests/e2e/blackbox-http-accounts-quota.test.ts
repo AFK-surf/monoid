@@ -19,9 +19,10 @@ setupRetireHarness();
 
 // The cases of a station each run in two lanes from the start (one after another within a lane), each case's test
 // awaiting its own: they share nothing, and one after another they would pass the suite's time (blackbox-http-rig-
-// requests.test.ts's lanes). Antigravity and Kiro's, which waits out a renewal's deadline, has a lane of its own.
-const lanes: Record<"A" | "B", Promise<unknown>> = { A: Promise.resolve(), B: Promise.resolve() };
-const inLane = (l: "A" | "B") => (body: () => Promise<void>): Promise<void> => {
+// requests.test.ts's lanes). Antigravity and Kiro's, which waits out a renewal's deadline, has a lane of its own, as
+// the handed logins' chats have.
+const lanes: Record<"A" | "B" | "C", Promise<unknown>> = { A: Promise.resolve(), B: Promise.resolve(), C: Promise.resolve() };
+const inLane = (l: "A" | "B" | "C") => (body: () => Promise<void>): Promise<void> => {
   if (skip) return Promise.resolve();
   const run = lanes[l].then(body);
   lanes[l] = run.catch(() => {});
@@ -30,6 +31,7 @@ const inLane = (l: "A" | "B") => (body: () => Promise<void>): Promise<void> => {
 };
 const laneA = inLane("A");
 const laneB = inLane("B");
+const laneC = inLane("C");
 
 test("blackbox HTTP: /profiles/{pace,:id/fusion,priorities,:id/check,:id/quota,:id/reset-quota,:id/share} enforce RBAC, validation & 404", { skip, timeout: 60000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
@@ -1338,3 +1340,195 @@ export class CopilotClient {
 });
 test("blackbox HTTP: a chat running on an account past its allowance is told it goes on its additional budget or credits, in the station's words", { skip, timeout: 90000 }, () => overage);
 
+// accounts/index.ts `claudeToken` (HANDED_MARGIN_MS) and agents/claude.ts `open` as a chat starts on a Claude
+// subscription: its login renewed first where it lasts less than an hour, the token it has given where the renewal
+// fails (still lasting, or refused and kept: Claude Code is never left to touch the file), the renewed one handed to
+// the process. The process says the token it was given (`tokens`), then answers as the other suites' Claude does.
+const handed = laneC(async () => {
+  const asked: { method: string; body: string }[] = [];
+  let answer: () => { status: number; body: unknown } = () => ({ status: 500, body: {} });
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      if (req.url === "/token") asked.push({ method: req.method ?? "", body: Buffer.concat(chunks).toString("utf8") });
+      const r = req.url === "/token" ? answer() : { status: 404, body: {} };
+      res.writeHead(r.status, { "content-type": "application/json" }).end(JSON.stringify(r.body));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  const out = fresh("tokens");
+  const reply = binOf("a-reply");
+  const clis = fresh("clis");
+  // (a message saying `go-silent` is answered after 4 s with no state: the station nudges the turn on)
+  const fake = readFileSync(join(reply, "claude"), "utf8").replace("  /usr/bin/curl", `  case "$line" in *go-silent*) /bin/sleep 4; say '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"default","tools":[],"mcp_servers":[]}'; say '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"quiet"}'; continue ;; esac\n  /usr/bin/curl`);
+  assert.ok(fake.includes("go-silent"), "the stand-in patched");
+  writeFileSync(join(clis, "claude-fake"), fake, { mode: 0o755 });
+  writeFileSync(join(clis, "claude"), `#!/bin/sh\n[ "$1" = --version ] && exit 1\ncase " $* " in *" --session-id "*|*" --resume "*) printf '%s\\n' "$CLAUDE_CODE_OAUTH_TOKEN" >> ${out}/given ;; esac\nexec ${join(clis, "claude-fake")} "$@"\n`, { mode: 0o755 });
+
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const a = stationDir({ language: "zh", profiles: [
+    { id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "subscription" } },
+    { id: "mc", name: "Claude machine", runtime: "claude", home: "homes/mc", machine: true, access: { kind: "subscription" } },
+    { id: "mc2", name: "Claude machine 2", runtime: "claude", home: "homes/mc2", machine: true, access: { kind: "subscription" } },
+    { id: "mc3", name: "Claude machine 3", runtime: "claude", home: "homes/mc3", machine: true, access: { kind: "subscription" } },
+    { id: "cc2", name: "Claude 2", runtime: "claude", home: "homes/cc2", access: { kind: "subscription" } },
+  ] });
+  const home = join(a.data, "homes", "cc");
+  mkdirSync(home, { recursive: true });
+  // (the machine's own login: its HOME's ~/.claude)
+  const machineHome = fresh("machine-home");
+  mkdirSync(join(machineHome, ".claude"), { recursive: true });
+  const login = (token: string, expiresAt: number, dir = home) => writeFileSync(join(dir, ".credentials.json"), JSON.stringify({
+    claudeAiOauth: { accessToken: token, refreshToken: "refresh-" + token, expiresAt, scopes: ["user:profile", "user:inference"], subscriptionType: "max" },
+  }));
+  const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
+  const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers, grant_keys: grantKeys, joined: [] };
+  const p = await plane(() => ({ ...membership, workspaces: [] }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, revocations: [] }));
+  const env = {
+    PATH: `${clis}:${reply}`,
+    FAKE_OUT: fresh("out"),
+    FAKE_STATION: "a",
+    STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
+    STILLFAIL_CLAUDE_TOKEN_URL: `${base}/token`,
+    STILLFAIL_ANTHROPIC_API: `${base}/anth`,
+    HOME: machineHome,
+  };
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const station = await launch(a.data, a.app, env);
+  const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  try {
+    const port = await given("mesh listening", () => station.meshPort(), station.err);
+    await given("online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    const owner = await openAdminConn(ep, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", ep.id(), "owner", { sub: "u-o", email: "o@example.com" }));
+    assert.ok(owner.helloReply.ok);
+    const ask = async (method: string, path: string, body?: unknown) => {
+      const bytes = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
+      const r = await adminRaw(owner.conn, method, path, { "content-type": "application/json", "stillfail-lang": "zh", ...(bytes ? { "content-length": String(bytes.length) } : {}) }, bytes);
+      const text = r.body.toString("utf8");
+      let json: any = null;
+      try { json = JSON.parse(text); } catch {}
+      return { status: r.status, text, json };
+    };
+    // (a line each process, an empty one for a process given no token)
+    const given_ = () => { try { return readFileSync(join(out, "given"), "utf8").split("\n").slice(0, -1); } catch { return []; } };
+    // A new chat told something: the token its process was given, once it answered.
+    const started = async (profile = "cc") => {
+      const before = given_().length;
+      const made = await ask("POST", "/sessions", { runtime: "claude", profile });
+      assert.equal(made.status, 200, made.text);
+      const thread = made.json.thread.id as number;
+      const sent = await ask("POST", `/threads/${thread}/messages`, { text: "hello" });
+      assert.ok(sent.status < 300, sent.text);
+      const entries = async () => ((await ask("GET", `/threads/${thread}/entries`)).json?.entries ?? []) as any[];
+      await given("the chat answered", async () => (await entries()).some((e) => String(e.text ?? "").startsWith("a-reply-")), async () => `${JSON.stringify((await entries()).map((e) => e.text))}; ${station.err()}`);
+      assert.equal(given_().length, before + 1, `one process started: ${JSON.stringify(given_())}`);
+      return { key: made.json.key as string, token: given_().at(-1), said: (await entries()).map((e) => String(e.text ?? "")) };
+    };
+
+    // ① Run out: renewed once before the process starts, the new token handed to it and kept in its file.
+    login("old", Date.now() - 60_000);
+    answer = () => ({ status: 200, body: { access_token: "new", refresh_token: "refresh-new", expires_in: 28800, scope: "user:profile user:inference" } });
+    const renewed = await started();
+    assert.equal(renewed.token, "new");
+    assert.equal(asked.length, 1, "renewed once");
+    assert.match(asked[0]!.body, /"refresh_token":"refresh-old"/);
+    assert.equal(JSON.parse(readFileSync(join(home, ".credentials.json"), "utf8")).claudeAiOauth.accessToken, "new");
+    // Lasting the hour: given as it is, nothing asked.
+    assert.equal((await started()).token, "new");
+    assert.equal(asked.length, 1);
+
+    // ② Lasting under the hour, its provider in trouble: the token it has (still lasting) given, the chat started.
+    login("near", Date.now() + 30 * 60_000);
+    answer = () => ({ status: 503, body: { error: { message: "overloaded" } } });
+    asked.length = 0;
+    assert.equal((await started()).token, "near");
+    assert.equal(asked.length, 1, "renewal tried first");
+
+    // ③ Run out and its renewal refused: Claude Code is given the token kept (agents/claude.ts: a refused renewal hands
+    // the kept access token, so it never touches or deletes the file), never a station's own error in the chat.
+    login("dead", Date.now() - 60_000);
+    answer = () => ({ status: 400, body: { error: "invalid_grant", error_description: "Refresh token revoked" } });
+    asked.length = 0;
+    const refused = await started();
+    assert.equal(refused.token, "dead");
+    assert.equal(asked.length, 1);
+    assert.ok(!refused.said.some((t) => t.includes("session credential")), JSON.stringify(refused.said));
+
+    // The machine's own login, run out: renewed in its ~/.claude as a profile's is, the new token handed.
+    login("m-old", Date.now() - 60_000, join(machineHome, ".claude"));
+    answer = () => ({ status: 200, body: { access_token: "m-new", refresh_token: "refresh-m-new", expires_in: 28800, scope: "user:profile user:inference" } });
+    asked.length = 0;
+    assert.equal((await started("mc")).token, "m-new");
+    assert.equal(asked.length, 1);
+    assert.match(asked[0]!.body, /"refresh_token":"refresh-m-old"/);
+    // Started again and again: what was read of it given, its login neither renewed nor read again.
+    asked.length = 0;
+    for (let i = 0; i < 3; i++) assert.equal((await started("mc")).token, "m-new");
+    assert.equal(asked.length, 0);
+
+    // The machine's login not read yet (another profile on it): its session's warming starts no process signed out,
+    // and one is started once it was read, on its token.
+    {
+      const made = await ask("POST", "/sessions", { runtime: "claude", profile: "mc2" });
+      assert.equal(made.status, 200, made.text);
+      const before = given_().length;
+      await ask("POST", `/sessions/${made.json.key}/warm`, {});
+      await given("warmed on its login", async () => {
+        await ask("POST", `/sessions/${made.json.key}/warm`, {});
+        return given_().length > before;
+      }, station.err);
+      assert.deepEqual(given_().slice(before), ["m-new"], "never a process without its token");
+    }
+
+    // A turn's nudge (it ended saying nothing) started while the machine's login came due: waits for its renewal, then
+    // runs on the renewed token, never failed for it nor signed out.
+    {
+      login("m-near", Date.now() + 3_600_000 + 3_000, join(machineHome, ".claude"));
+      answer = () => ({ status: 200, body: { access_token: "m-nudge", refresh_token: "refresh-m-nudge", expires_in: 28800, scope: "user:profile user:inference" } });
+      asked.length = 0;
+      const made = await ask("POST", "/sessions", { runtime: "claude", profile: "mc3" });
+      assert.equal(made.status, 200, made.text);
+      const thread = made.json.thread.id as number;
+      const before = given_().length;
+      const sent = await ask("POST", `/threads/${thread}/messages`, { text: "go-silent" });
+      assert.ok(sent.status < 300, sent.text);
+      const entries = async () => ((await ask("GET", `/threads/${thread}/entries`)).json?.entries ?? []) as any[];
+      await given("the nudged turn answered", async () => (await entries()).some((e) => String(e.text ?? "").startsWith("a-reply-")), async () => `${JSON.stringify((await entries()).map((e) => e.text))} ${JSON.stringify(given_().slice(before))}; ${station.err()}`, 40_000);
+      const tokens = given_().slice(before);
+      assert.equal(tokens[0], "m-near", "the turn on the login as it was");
+      assert.equal(tokens.at(-1), "m-nudge", "the nudge on the renewed one");
+      assert.ok(!tokens.includes(""), "no process signed out");
+      assert.equal(asked.length, 1, "renewed once");
+      assert.ok(!(await entries()).some((e) => /being read|login was not read/.test(String(e.text ?? ""))), "never failed for it");
+    }
+
+    // A compaction asked while its login is due: answered, never refused for it, and done on the renewed login.
+    {
+      const home2 = join(a.data, "homes", "cc2");
+      mkdirSync(home2, { recursive: true });
+      login("c2-long", Date.now() + 5 * 3_600_000, home2);
+      const chat = await started("cc2");
+      assert.equal(chat.token, "c2-long");
+      login("c2-near", Date.now() + 30 * 60_000, home2);
+      answer = () => ({ status: 200, body: { access_token: "c2-new", refresh_token: "refresh-c2-new", expires_in: 28800, scope: "user:profile user:inference" } });
+      asked.length = 0;
+      const prompts = () => readdirSync(env.FAKE_OUT).filter((f) => f.startsWith("prompt-")).map((f) => readFileSync(join(env.FAKE_OUT, f), "utf8"));
+      const compacted = await ask("POST", `/sessions/${chat.key}/compact`, {});
+      assert.equal(compacted.status, 200, compacted.text);
+      // (its process kept warm since the chat's turn takes it: what matters is the login renewed first, then the turn)
+      await given("compacted once its login was renewed", () => asked.length === 1 && prompts().some((t) => t.includes("/compact")), station.err);
+      assert.ok(given_().every((t) => t !== ""), "no process signed out");
+    }
+  } finally {
+    await ep.close();
+    await station.stop();
+    server.closeAllConnections();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+test("blackbox HTTP: a chat on a Claude subscription starts on its login renewed within the hour, or on the token it has where the renewal fails", { skip, timeout: 120000 }, () => handed);

@@ -387,6 +387,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     silent_subagents_enabled: !bare,
     pty_mode: tui,
     no_local_tools: opts.no_local_tools,
+    codex_turn_tier: None
   })
 }
 
@@ -530,7 +531,25 @@ pub fn codex_thread_start_params_json(
 }
 
 pub fn codex_thread_config_json(opts : OpenOptions) -> String {
-  codex_thread_start_params_json(opts, [], [])
+  codex_thread_start_params_json(opts, opts.host_skills_off, [])
+}
+
+/// codex.ts `prompt`: the service tier a subscription's turn asks (an explicit null clears one chosen before, which
+/// left out would keep Fast on); none asked of any other.
+pub fn codex_service_tier(subscription : Bool, speed : Option[String], fast : Option[Bool], profile_fast : Bool) -> Option[base_codec::Json] {
+  if !subscription { return None }
+  let asked = speed.unwrap_or("")
+  if asked == "ultrafast" || asked == "fast" { return Some(base_codec::json_str(asked)) }
+  if asked == "standard" { return Some(base_codec::json_null()) }
+  Some(if fast.unwrap_or(profile_fast) { base_codec::json_str("fast") } else { base_codec::json_null() })
+}
+
+/// codex.ts `withCaBundle`: the system's bundle of root certificates (`bundle`, where it is there) given to Codex where
+/// no other is named, so it never reads them from the macOS keychain (up to 36 s outside the desktop session).
+pub fn with_ca_bundle(env : Array[(String, String)], exists : (String) -> Bool, bundle~ : String = "/etc/ssl/cert.pem") -> Array[(String, String)] {
+  for kv in env { if kv.0 == "SSL_CERT_FILE" || kv.0 == "SSL_CERT_DIR" || kv.0 == "CODEX_CA_CERTIFICATE" { return env } }
+  if !exists(bundle) { return env }
+  env_set(env, "SSL_CERT_FILE", bundle)
 }
 
 pub fn build_codex_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
@@ -544,6 +563,7 @@ pub fn build_codex_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
     ),
   )
   env = env_set(env, "CODEX_HOME", opts.profile.home)
+  env = with_ca_bundle(env, opts.has_path)
   let thread_cfg = codex_thread_config_json(opts)
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Codex,
@@ -563,6 +583,7 @@ pub fn build_codex_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
     silent_subagents_enabled: false,
     pty_mode: false,
     no_local_tools: false,
+    codex_turn_tier: match codex_service_tier(access_kind_eq(opts.profile.access_kind, AccessKind::Subscription), opts.speed, opts.fast, opts.profile.fast) { Some(t) => Some(base_codec::json_stringify(t)); None => None }
   })
 }
 
@@ -920,6 +941,7 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
     silent_subagents_enabled: false,
     pty_mode: false,
     no_local_tools: false,
+    codex_turn_tier: None
   })
 }
 
@@ -999,6 +1021,7 @@ pub fn build_cursor_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     silent_subagents_enabled: false,
     pty_mode: false,
     no_local_tools: false,
+    codex_turn_tier: None
   })
 }
 
@@ -1124,6 +1147,7 @@ pub fn build_copilot_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Stri
     silent_subagents_enabled: true,
     pty_mode: false,
     no_local_tools: false,
+    codex_turn_tier: None
   })
 }
 
@@ -1324,6 +1348,7 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
     silent_subagents_enabled: false,
     pty_mode: false,
     no_local_tools: false,
+    codex_turn_tier: None
   })
 }
 
@@ -1559,6 +1584,7 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
     silent_subagents_enabled: false,
     pty_mode: false,
     no_local_tools: false,
+    codex_turn_tier: None
   })
 }
 
@@ -1654,6 +1680,7 @@ pub fn build_devin_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
     silent_subagents_enabled: false,
     pty_mode: false,
     no_local_tools: false,
+    codex_turn_tier: None
   })
 }
 
@@ -1753,6 +1780,7 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
     silent_subagents_enabled: false,
     pty_mode: false,
     no_local_tools: false,
+    codex_turn_tier: None
   })
 }
 
@@ -1921,6 +1949,7 @@ pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     silent_subagents_enabled: false,
     pty_mode: false,
     no_local_tools: false,
+    codex_turn_tier: None
   })
 }
 

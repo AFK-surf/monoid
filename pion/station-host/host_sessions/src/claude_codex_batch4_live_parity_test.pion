@@ -222,7 +222,7 @@ test "parity(codex): build_codex_launch MCP/plugin/resume config and live app-se
   let (cp, io) = rdl_spawn_script_io(990005L, dir, "fake-codex-ok.sh", script, stop)
   let (input, sessions, _) = rdl_make_input(home, "k-cx", "turn-1", "gpt-5.2-codex", "", "", "", false, stop)
   let turn = ThreadTurn::{
-    request: CodexTurn::{ input: input, prompt: rdl_prompt_json("hi"), options: "{}", stop: stop },
+    request: CodexTurn::{ input: input, prompt: rdl_prompt_json("hi"), options: "{}", stop: stop, service_tier: "" },
     thread_id: "thr-ok",
     turn_id: "t-ok",
     fresh: false,
