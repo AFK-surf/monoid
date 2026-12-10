@@ -11,12 +11,10 @@ import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
 import { adminCall, adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip, pair } from "./fault-replica-retire-harness.ts";
-
-setupRetireHarness();
 
 const TOKEN = "tok-elsewhere-0123456789abcdef";
 
@@ -87,8 +85,34 @@ async function stations(orchardEnv: Record<string, string> = {}) {
   return { two, bob, call, key, db, workspace, mcp, cardOf, told, requestOf, pending, keepToken, granted, close };
 }
 
+/// The two-station tests' stations in the order the tests run (orchard's environment for each), each pair with its own
+/// directories, plane and kernel-given ports. A test's pair is begun no later than the test before it starts, so coming
+/// up (about two thirds of such a test) overlaps the test before instead of following it; two pairs at most at once.
+const pairs: Record<string, string>[] = [{}, {}, {}, { TOKEN_ON_ORCHARD: TOKEN }];
+const begun: ReturnType<typeof stations>[] = [];
+const begin = (i: number) => {
+  if (i >= pairs.length || begun[i] !== undefined) return;
+  begun[i] = stations(pairs[i]);
+  begun[i]!.catch(() => {});
+};
+const taken: boolean[] = [];
+/// Test `i`'s stations, then its own to close; the next test's begun beside them.
+const stationsOf = (i: number) => {
+  begin(i);
+  begin(i + 1);
+  taken[i] = true;
+  return begun[i]!;
+};
+// A pair begun for a test that never ran (a name pattern left it out, the file was cut short) is closed here: who
+// begins it closes it. Registered before the harness's own after(), which runs later (after() runs in order) and kills
+// what is left and removes the directories: a pair still coming up finishes while its plane and directories stand.
+after(async () => {
+  for (const [i, s] of begun.entries()) if (s !== undefined && !taken[i]) await s.then((t) => t.close(), () => {});
+});
+setupRetireHarness();
+
 test("blackbox: a grant asked for another station runs its commands there, in the chat's directory, the value hidden; nowhere else", { skip, timeout: 120_000 }, async () => {
-  const s = await stations();
+  const s = await stationsOf(0);
   try {
     await s.keepToken();
     const none = await s.mcp("secret_use", { item: "Router", reason: "x", station: "mini" });
@@ -147,7 +171,7 @@ test("blackbox: a grant asked for another station runs its commands there, in th
 // secrets.ts says where a use asked for another station runs: on its card (`vault.station` and its words,
 // station.vault.card.runOn: 运行在：<station>) and, once granted, to the agent ("Its commands run on <station>").
 test("blackbox: the card of a use asked for another station says where its commands run", { skip, timeout: 120_000 }, async () => {
-  const s = await stations();
+  const s = await stationsOf(1);
   try {
     await s.keepToken();
     const asked = await s.mcp("secret_use", { item: "Router", reason: "read the router's counters", command: "curl …", station: "orchard" });
@@ -165,7 +189,7 @@ test("blackbox: the card of a use asked for another station says where its comma
 });
 
 test("blackbox: a timed grant on a station not reached says so, never that it needs an update, and runs once it is back", { skip, timeout: 120_000 }, async () => {
-  const s = await stations();
+  const s = await stationsOf(2);
   try {
     await s.keepToken();
     const id = await s.granted({ command: "true", station: "orchard" }, true);
@@ -187,7 +211,7 @@ test("blackbox: a timed grant on a station not reached says so, never that it ne
 });
 
 test("blackbox: a secret to keep read on another station: its command runs there; the value comes back to be kept, never shown", { skip, timeout: 120_000 }, async () => {
-  const s = await stations({ TOKEN_ON_ORCHARD: TOKEN });
+  const s = await stationsOf(3);
   try {
     const asked = await s.mcp("secret_save", { name: "1Password item", about: "an item", kind: "token", reason: "keep it", command: 'printf "%s" "$TOKEN_ON_ORCHARD"', station: "orchard" });
     assert.equal(asked.isError, false, asked.text);

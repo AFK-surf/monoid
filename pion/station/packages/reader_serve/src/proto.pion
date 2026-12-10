@@ -26,6 +26,9 @@ pub fn parse_json_strict(text : String) -> base_codec::JsonParseResult {
 
 pub let PIPE_END : Int64 = (65535.to_int64() << 16.to_int64()) | 65534.to_int64() // 0xFFFFFFFE
 pub let PIPE_FAILED : Int64 = (65535.to_int64() << 16.to_int64()) | 65533.to_int64() // 0xFFFFFFFD
+pub let PIPE_ACK : Int64 = (65535.to_int64() << 16.to_int64()) | 65532.to_int64() // 0xFFFFFFFC
+pub let HEAD_KIND_ROUTED_ACK : Int = 4
+pub let HEAD_KIND_PROBE : Int = 5
 pub let PIPE_MOST : Int = 1048576
 pub let BODY_MOST : Int = 1048576
 pub let SAFE_INT_MAX : Double = 9007199254740991.0

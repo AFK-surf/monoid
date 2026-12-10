@@ -551,10 +551,14 @@ pub fn codex_usage_of(body : base_codec::Json, words : host_upkeep::Words, now :
 
 /// Pure dispatch pre-check for `check_quota_full`: handles non-networked unsupported/static cases
 /// (including unmatched runtime-less subscriptions, which must return `unsupported` without calling codex).
-fn check_quota_static_dispatch(kind : String, runtime : String, service : String, words : host_upkeep::Words, now : Int64) -> Option[base_codec::Json] {
+fn check_quota_static_dispatch(kind : String, runtime : String, service : String, words : host_upkeep::Words, now : Int64, plan~ : String = "") -> Option[base_codec::Json] {
   if kind == "anthropic-api" { return Some(base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))) }
   if kind == "env" { return Some(base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.envUnsupported", [])), now))) }
   if kind == "service" && service != "colab" { return Some(base_codec::json_obj(make_quota("unsupported", [], None, now))) }
+  // (nor does Google of the Google AI Ultra plan's allowance for third-party agents)
+  if station_drivers::ultra_plan_of(runtime, kind, plan) is Some(_) {
+    return Some(base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.ultraUnsupported", [])), now)))
+  }
   if kind == "subscription" {
     match runtime {
       "cursor" => return Some(base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.cursorUnsupported", [])), now)))
@@ -628,7 +632,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
     return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))
   }
 
-  match check_quota_static_dispatch(kind, runtime, field(access, "service"), words, now) {
+  match check_quota_static_dispatch(kind, runtime, field(access, "service"), words, now, plan=field(access, "plan")) {
     Some(ans) => return ans
     None => ()
   }

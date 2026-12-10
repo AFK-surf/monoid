@@ -15,6 +15,7 @@ import * as providers from "./shapes/providers.ts";
 import { qr } from "./qr.ts";
 import type { Store, Value, Watch } from "./store.ts";
 import { equal, get as getU, isObject } from "./util.ts";
+import { ULTRA_PLAN, ULTRA_RUNTIMES } from "./views/profiles.ts";
 import { ofAddress } from "./workspace.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -1054,16 +1055,41 @@ const PLANS: Record<string, string> = {
   copilot: "GitHub Copilot",
   kiro: "Kiro",
   agy: "Google AI",
+  ...Object.fromEntries(ULTRA_RUNTIMES.map((r) => [r, "Google AI Ultra"])),
 };
 const planOf = (runtime: string) => PLANS[runtime] ?? PLANS.claude!;
 /// The sign-in a connect step starts (`FlowSignIn`), its provider and kind as a profile's page says them.
-const signInFor = (runtime: string | undefined, access?: string, service?: string): J => {
-  const { provider, kind } = present.signInOf(runtime ?? "", access, service);
-  const given = { runtime, service, access };
+const signInFor = (runtime: string | undefined, access?: string, service?: string, plan?: string): J => {
+  const { provider, kind } = present.signInOf(runtime ?? "", access, service, plan);
+  const given = { runtime, service, access, plan };
   return { ...Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined)), provider, kind };
 };
 /// Google's tile signs in a company's Google account too (Gemini Enterprise: `login.new` access agy-enterprise).
 const companyPlan = (tile: J): boolean => tile?.id === "google" && tile.hasPlan === true;
+/// Google's tile signs in to the Google AI Ultra plan's allowance for third-party coding tools too: below its ways, a section
+/// of its own (`ultra`) with a tile (`ultra-<runtime>`, `login.new` of that runtime with the plan) for each of
+/// `ULTRA_RUNTIMES` the station runs, in its order; chosen as a way of its own (`ultra`), that section alone.
+const ULTRA = "ultra-";
+const ULTRA_ALONE = "ultra";
+const ultraRuntimes = (tile: J, runtimes: string[]): string[] => (tile?.id === "google" ? ULTRA_RUNTIMES.filter((r) => runtimes.includes(r)) : []);
+const ultraOf = (method: string | null): string | undefined => ULTRA_RUNTIMES.find((r) => ULTRA + r === method);
+const ultraSection = (ultra: string[]): J => ({
+  id: ULTRA_ALONE,
+  title: t("core-views.flow.ultra"),
+  // (each the runtime's own tile, as a plan alone's: its name and mark the runtime's, its plan the Ultra one)
+  providers: ultra.map((r) => ({ ...planTile(r), id: ULTRA + r, group: ULTRA_ALONE, kind: "subscription" })),
+});
+/// An account's page's quick way to that plan (`profileDetail`'s `ultra`): of a person's own Google account signed in to
+/// the Antigravity CLI (not a company's, not Colab's) whose plan is Ultra (its plan in words, as `planWeight` reads it),
+/// where its station runs any of `ULTRA_RUNTIMES`; one whatever how many. The page opens the Google tile's way of that id
+/// with it (`ultra`: that section alone), this one untouched.
+export function ultraEntries(p: J, overview: J): { id: string; label: string }[] {
+  const access = get(p, "access");
+  if (get(p, "runtime") !== "agy" || get(access, "kind") !== "subscription" || get(access, "enterprise") === true) return [];
+  if (!/Ultra|ULTRA|ultra/.test(present.profilePlanText(p))) return [];
+  const runs = stationRuntimes(overview);
+  return ULTRA_RUNTIMES.some((r) => runs.includes(r)) ? [{ id: ULTRA_ALONE, label: t("core-views.profile.ultra") }] : [];
+}
 /// Google's tile offers Vertex AI (service account JSON key, running Antigravity CLI) where the station lists `google-vertex` and runs `agy`.
 const vertexPlan = (tile: J): boolean => tile?.id === "google" && tile.hasVertex === true;
 /// Google's tile signs in a Google Colab compute account where the station advertises `colab` in `profileServices`.
@@ -1076,12 +1102,13 @@ const kiroWay = (method: string | null) => KIRO_WAYS.find((id) => id === method)
 /// Kiro's tile: its plan is signed in to one of `KIRO_WAYS`.
 const kiroPlan = (tile: J): boolean => tile?.id === "kiro" && tile.hasPlan === true;
 /// How many ways a tile is connected by: a key, a plan (Kiro's: each way it is signed in to), Google's company plan,
-/// Vertex AI, and Google Colab.
-const waysOf = (tile: J): number =>
+/// each of Google AI Ultra's, Vertex AI, and Google Colab.
+const waysOf = (tile: J, runtimes: string[]): number =>
   (kiroPlan(tile) ? KIRO_WAYS.length - 1 : 0) +
   (tile.hasKey === true ? 1 : 0) +
   (tile.hasPlan === true ? 1 : 0) +
   (companyPlan(tile) ? 1 : 0) +
+  ultraRuntimes(tile, runtimes).length +
   (vertexPlan(tile) ? 1 : 0) +
   (colabPlan(tile) ? 1 : 0);
 
@@ -1207,6 +1234,13 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
       ...(colabPlan(tile) ? [{ id: "colab", title: t("core-views.flow.colab"), hint: t("core-views.flow.colab_hint") }] : []),
       ...(tile.hasKey === true ? [{ id: "key", title: t("core-views.flow.key_card"), hint: t("core-views.flow.key_card_hint", { name: tile.id === "google" ? "Google Gemini" : name }) }] : []),
     ];
+    const ultra = ultraRuntimes(tile, runtimes);
+    if (ultra.length > 0) out.ultra = ultraSection(ultra);
+    return out;
+  }
+  if (method === ULTRA_ALONE && ultraRuntimes(tile, runtimes).length > 0) {
+    out.step = "method";
+    out.ultra = ultraSection(ultraRuntimes(tile, runtimes));
     return out;
   }
   out.step = "connect";
@@ -1231,6 +1265,18 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
     const install = present.installView(runtime, arr(get(overview, "updates")), manages);
     if (install !== null && install.state !== "installed") out.install = install;
     else out.signIn = signInFor(runtime, "agy-enterprise");
+    return out;
+  }
+  const ultra = ultraOf(method);
+  if (ultra !== undefined && ultraRuntimes(tile, runtimes).includes(ultra)) {
+    out.usesLine = t("core-views.flow.uses", { uses: runtimeName(ultra) });
+    const install = present.installView(ultra, arr(get(overview, "updates")), manages);
+    if (install !== null && install.state !== "installed") out.install = install;
+    else {
+      // (what Google may do with what is sent on that plan, said where it is signed in to: the page's hint)
+      out.hint = t("core-views.flow.ultra_terms");
+      out.signIn = signInFor(ultra, undefined, undefined, ULTRA_PLAN);
+    }
     return out;
   }
   const kiro = kiroPlan(tile) ? kiroWay(method) : undefined;
@@ -1347,26 +1393,27 @@ export class ProfileFlows {
     if (action === "edit") {
       if (d.pending) throw CoreError.invalid(t("core-views.flow.wait"));
       const o = overviewOf(this.#store, station);
-      const gs = groups(supportedOf(o), stationRuntimes(o), consoleOf(o), servicesOf(o));
+      const runtimes = stationRuntimes(o);
+      const gs = groups(supportedOf(o), runtimes, consoleOf(o), servicesOf(o));
       if (!isObject(patch)) return null;
       if (typeof patch.provider === "string") {
         if (patch.provider === "") d.value = blank();
         else {
           const tile = findTile(gs, patch.provider);
           if (tile === undefined) throw CoreError.invalid(t("core-views.flow.unknown_provider"));
-          const method = waysOf(tile) > 1 ? "" : tile.hasPlan === true ? "plan" : vertexPlan(tile) ? "vertex" : colabPlan(tile) ? "colab" : "key";
+          const method = waysOf(tile, runtimes) > 1 ? "" : tile.hasPlan === true ? "plan" : vertexPlan(tile) ? "vertex" : colabPlan(tile) ? "colab" : "key";
           d.value = { ...blank(), provider: patch.provider, method };
         }
       }
       if (typeof patch.method === "string") {
-        if (!["", "plan", "key", "enterprise", "vertex", "colab", ...KIRO_WAYS].includes(patch.method)) throw CoreError.invalid(t("core-views.flow.unknown_provider"));
+        if (!["", "plan", "key", "enterprise", ULTRA_ALONE, "vertex", "colab", ...KIRO_WAYS].includes(patch.method) && ultraOf(patch.method) === undefined) throw CoreError.invalid(t("core-views.flow.unknown_provider"));
         // (Kiro's plan alone is no way to sign in: kept unchosen, so its ways are asked and back leaves them at once)
         const tile = typeof d.value.provider === "string" ? findTile(gs, d.value.provider) : undefined;
         d.value.method = tile !== undefined && kiroPlan(tile) && kiroWay(patch.method) === undefined ? "" : patch.method;
       }
       if (patch.back === true) {
         const tile = typeof d.value.provider === "string" ? findTile(gs, d.value.provider) : undefined;
-        const both = tile !== undefined && waysOf(tile) > 1;
+        const both = tile !== undefined && waysOf(tile, runtimes) > 1;
         if (both && typeof d.value.method === "string" && d.value.method !== "") d.value.method = "";
         else d.value = blank();
       }

@@ -1291,8 +1291,9 @@ fn open_profile_disable_modal(core : settings::Core, here : settings::Here, addr
 }
 
 ///|
-/// Its menu, beside what opened it (`from`): renaming it (but the machine's own), turning a non-machine profile off or
-/// on, deleting it (the machine's own login: stopping it, the login stays the machine's), asked first. A copy of another
+/// Its menu, beside what opened it (`from`): renaming it (but the machine's own), a person's own Google account's Google AI
+/// Ultra in a partner tool where the core offers it (`ultra`), turning a non-machine profile off or on, deleting
+/// it (the machine's own login: stopping it, the login stays the machine's), asked first. A copy of another
 /// station's is edited there: here only whether this station uses it (停用, 启用: `profile.put` `enabled`, kept by its
 /// station as the copy is refreshed).
 fn profile_menu(core : settings::Core, here : settings::Here, address : String, ov : Option[codec::Json], p : Option[codec::Json], token : Bool, open : ProfileOpen, stint : () -> Int, from : sf::Beside) -> Unit {
@@ -1357,6 +1358,15 @@ fn profile_menu(core : settings::Core, here : settings::Here, address : String, 
           }
         }),))
       }
+    }
+    // (a person's own Google account on the Ultra plan, its Google AI Ultra in a partner tool as the core says it (`ultra`,
+    // one): the add page on Google's way of that id, its tools alone, a profile of its own, this one untouched)
+    for way in settings::items(ov, "ultra") {
+      let id = settings::text(Some(way), "id")
+      items.push(Some(sf::menu_item_of(settings::text(Some(way), "label"), icon="log-in", fn() {
+        add_profile_start.set(address, [("provider", settings::str("google")), ("method", settings::str(id))])
+        (core.push)(.NewProfile(address))
+      })))
     }
   }
   if can_disable {
@@ -1708,7 +1718,7 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
               "claude" => "web-pages.profiles.step1"
               "devin" => "web-pages.profiles.step1Devin"
               "colab" => "web-pages.profiles.step1Colab"
-              "google" => "web-pages.profiles.step1Google"
+              "google" | "google-ultra" => "web-pages.profiles.step1Google"
               _ => "web-pages.profiles.step1Generic"
             }
             sf::t(key, args=[("name", sf::product())])
@@ -1728,13 +1738,14 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
           |> ignore
         }, loc="src/sfpages/accounts.pion@stillfail")
         |> ignore
+        // (the Google AI Ultra plan's shows no code: the browser ends on a local address, pasted back whole)
         typed_step(q, fn() {
-          if sign_in() == "devin" {
-            sf::t("web-pages.profiles.step2Devin")
-          } else {
-            sf::t("web-pages.profiles.step2")
+          match sign_in() {
+            "devin" => sf::t("web-pages.profiles.step2Devin")
+            "google-ultra" => sf::t("web-pages.profiles.step2Address")
+            _ => sf::t("web-pages.profiles.step2")
           }
-        }, sf::t("web-pages.profiles.pasteCode"))
+        }, if signals::untracked(sign_in) == "google-ultra" { sf::t("web-pages.profiles.pasteAddress") } else { sf::t("web-pages.profiles.pasteCode") })
       }
       6 => typed_step(q, fn() { sf::t("web-pages.profiles.projectStep") }, sf::t("web-pages.profiles.projectPlaceholder"))
       2 => {

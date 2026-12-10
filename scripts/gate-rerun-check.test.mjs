@@ -119,6 +119,21 @@ test("a 504 under scripts/check.sh's own FAILED line: let through; beside what i
   assert.equal((await run([{ run: { conclusion: "failure" }, jobs }], { 10: summary })).ok, false);
 });
 
+test("a self-hosted Mac's disk too full: stopped in setup-mac, let through; out of space in its own build: not", async () => {
+  const mac = [step("Set up job"), step("Run actions/checkout@v5")];
+  const floor = await run(
+    [{ run: { conclusion: "failure" }, jobs: [job(12, "station-host-macos-build", { took: 25, runner: "mini1", steps: [...mac, step("Run ./.github/actions/setup-mac", "failure"), step("Build", "skipped")] }), gateFailed] }],
+    { 12: "##[error]runner disk low on mini1: 2.0 GiB free < 10 GiB after upkeep. The job stops before it builds\n" },
+  );
+  assert.equal(floor.ok, true, floor.said);
+  assert.match(floor.said, /station-host-macos-build: let through: only its setting up failed \(Run \.\/\.github\/actions\/setup-mac\)/);
+  const late = await run(
+    [{ run: { conclusion: "failure" }, jobs: [job(13, "station-host-macos-build", { took: 120, runner: "mini1", steps: [...mac, step("Run ./.github/actions/setup-mac"), step("Build", "failure")] }), gateFailed] }],
+    { 13: "ld: write() failed, errno=28\nar: libhost.a: No space left on device\n##[error]Process completed with exit code 1.\n" },
+  );
+  assert.equal(late.ok, false, late.said);
+});
+
 test("a step of the natives action failing is the job's setting up", async () => {
   const r = await run([{ run: { conclusion: "failure" }, jobs: [job(11, "check-core (0)", { took: 30, steps: [...setup, step("Run ./.github/actions/natives", "failure"), step("Core tests", "skipped")] }), gateFailed] }]);
   assert.equal(r.ok, true, r.said);

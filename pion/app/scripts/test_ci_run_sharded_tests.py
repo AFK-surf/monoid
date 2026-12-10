@@ -5,7 +5,7 @@ using the real pinned `pionc`.
 Verifies:
 1. Premature `_Exit(0)` + `panic` batch counterexample (Round-2 repro):
    batch [pass, _Exit(0), panic] MUST exit 1 with passed=1, unexpected_failed=2.
-2. Zero-match `--include-file-substr` MUST exit 2 (never silent 0/0 green).
+2. Zero-match `--include-file-substr` / `--include-name-substr` MUST exit 2 (never silent 0/0 green).
 3. Missing package dir MUST exit 2.
 4. Allowlist signature mismatch (wrong expected assertion line) MUST exit 1.
 5. Exact allowlist signature match on [pass, panic] exits 0 with expected_upstream_red=1.
@@ -150,6 +150,20 @@ def main() -> int:
             sys.stderr.write(f"CASE 2c-substr-neg FAILED (rc={r2c_sub.returncode}):\n{r2c_sub.stdout}\n{r2c_sub.stderr}\n")
             return 1
         print("PASS 2c: --include-file exact basename matching, validation, and union with --include-file-substr")
+
+        # 2d) --include-name-substr selects single tests by name (union with file selectors) and an unmatched one exits 2.
+        r2d_union = run_runner(
+            [exact_pkg, "--shard", "1/1", "--include-file", "alpha_test.pion", "--include-name-substr", "exact_beta"],
+            env,
+        )
+        if r2d_union.returncode != 0 or "2/2 tests (total pkg tests=3" not in r2d_union.stdout:
+            sys.stderr.write(f"CASE 2d-union FAILED (rc={r2d_union.returncode}):\n{r2d_union.stdout}\n{r2d_union.stderr}\n")
+            return 1
+        r2d_bad = run_runner([exact_pkg, "--shard", "1/1", "--include-name-substr", "no_such_test"], env)
+        if r2d_bad.returncode != 2 or "no_such_test" not in r2d_bad.stderr:
+            sys.stderr.write(f"CASE 2d-bad FAILED (rc={r2d_bad.returncode}):\n{r2d_bad.stdout}\n{r2d_bad.stderr}\n")
+            return 1
+        print("PASS 2d: --include-name-substr selects by test name, unions with file selectors, rejects 0 matches")
 
         # 3) Missing package -> exit 2
         r3 = run_runner([os.path.join(tmp, "missing_pkg"), "--shard", "1/1"], env)

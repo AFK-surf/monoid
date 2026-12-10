@@ -82,6 +82,7 @@ import { allowedIn } from "../sessions/config.ts";
 import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
 import { CodedRefusal, code } from "../ops/notice-code.ts";
 import { clipped, emptyPool, POOL_GONE_SETTLED, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, PoolConfigError, type PoolKept, poolHealth, quotaSummary, readPoolKept, type PoolTarget, targetKey, targetOf } from "./pool.ts";
+import { ultraOf } from "../accounts/ultra.ts";
 
 type Json = any;
 
@@ -311,14 +312,18 @@ export function signInFiles(p: Json, services: ServiceRegistry = DEFAULT_SERVICE
   }
   const out: string[] = [];
   if (kind === "subscription") {
-    const r = typeof p.runtime === "string" ? p.runtime : undefined;
-    if (r === "claude") out.push(".credentials.json", ".claude.json");
-    else if (r === "codex") out.push("auth.json");
-    else if (r === "grok") out.push(grokAuthFile(""));
-    else if (r === "cursor") out.push(cursorAuthFile(""));
-    else if (r === "devin") out.push(join(devinData(""), "devin", "credentials.toml"), devinAccountFile(""));
-    else if (r === "agy") out.push(agyToken(""), agyAccountFile(""));
-    else if (r === "kiro") out.push(join(kiroData(""), "kiro-cli", "data.sqlite3"), kiroAccountFile(""));
+    const ultra = ultraOf(p?.runtime, p?.access);
+    if (ultra !== undefined) out.push(...ultra.signInFiles);
+    else {
+      const r = typeof p.runtime === "string" ? p.runtime : undefined;
+      if (r === "claude") out.push(".credentials.json", ".claude.json");
+      else if (r === "codex") out.push("auth.json");
+      else if (r === "grok") out.push(grokAuthFile(""));
+      else if (r === "cursor") out.push(cursorAuthFile(""));
+      else if (r === "devin") out.push(join(devinData(""), "devin", "credentials.toml"), devinAccountFile(""));
+      else if (r === "agy") out.push(agyToken(""), agyAccountFile(""));
+      else if (r === "kiro") out.push(join(kiroData(""), "kiro-cli", "data.sqlite3"), kiroAccountFile(""));
+    }
   }
   // (an OpenCode Go profile signed in to the OpenCode Console, a Kimi Code one to Kimi: accounts/console.ts, kimi.ts)
   if (kind === "opencode-go" && p.access.login === true) out.push(CONSOLE_FILE);
@@ -438,6 +443,8 @@ export function shareRefusal(p: Json, services: ServiceRegistry = DEFAULT_SERVIC
     const adapter = s !== undefined ? services.get(s) : undefined;
     return adapter?.shareRefusal ? adapter.shareRefusal() : defaultServiceShareRefusal(s);
   }
+  // A Google AI Ultra plan sign-in is not lent yet (whichever harness's: accounts/ultra.ts).
+  if (ultraOf(p?.runtime, p?.access) !== undefined) return "a Google AI Ultra sign-in cannot be shared with other stations yet";
   // Grok Build's sign-in is not lent yet (only Claude Code's, Codex's and the Antigravity CLI's are: lendClaude,
   // lendCodex, lendAgy).
   if (p?.access?.kind === "subscription" && p.runtime === "grok") return "a SuperGrok subscription cannot be shared with other stations yet";

@@ -94,7 +94,7 @@ fn chaos_move_dst_transport(w : ChaosMoveWorld) -> StationTransport {
 
 fn chaos_move_setup(rt : effect::Runtime, seed : Int, w : ChaosMoveWorld) -> ClientCore {
   let sim_db = B6c2aSql::new(rt)
-  let rng = effect::Rng::new(seed * 7 + 3)
+  let rng = prop::Rng::new(seed * 7 + 3)
   let sh = shell::Shell::stood_in(
     rt,
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
@@ -173,7 +173,7 @@ fn mc_cmd_simpler(c : McCmd) -> Array[McCmd] {
 /// A run's steps drawn as the seeded runs drew them: `steps` steps (60% a send whose source tries meet 10% gone, 10%
 /// refused, 15% answers lost, the rest a stream dropped or a station going down or back), the handover somewhere past
 /// the third, each step followed by up to 400 ms of the clock and the stations 1–400 ms late.
-fn mc_cmds(rng : effect::Rng, steps : Int) -> Array[McCmd] {
+fn mc_cmds(rng : prop::Rng, steps : Int) -> Array[McCmd] {
   let out : Array[McCmd] = [McCmd::Seed(1 + rng.below(1000)), McCmd::Lag(1 + rng.below(400))]
   let move_at = 3 + rng.below(steps - 6)
   let src_off = [false]
@@ -291,7 +291,7 @@ fn mc_replay(cmds : Array[McCmd]) -> Option[prop::PropFailure] {
 }
 
 test "chat move chaos: a chat handed to another station while sending under faults (100 cases)" {
-  prop::check_commands("chat move chaos", prop::config(100, max_shrink_steps=200), fn(rng : effect::Rng) -> Array[McCmd] { mc_cmds(rng, 30) }, mc_replay, mc_cmd_show, simplify=Some(mc_cmd_simpler))
+  prop::check_commands("chat move chaos", prop::config(100, max_shrink_steps=200), fn(rng : prop::Rng) -> Array[McCmd] { mc_cmds(rng, 30) }, mc_replay, mc_cmd_show, simplify=Some(mc_cmd_simpler))
 }
 
 test "chat move chaos: a fixed case replays, a lost answer and a refusal across the handover" {

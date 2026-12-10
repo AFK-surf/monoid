@@ -113,9 +113,10 @@ export type Endpoint = {
   close(): Promise<void>;
   /// The requests asked on a stream after a connection's first, on a connection of protocol `alpn`, whose route (`"GET /path"`, the head line's method and
   /// path without its query) is among `routes` go to the Unix sockets at `to` in turn instead of `accept`'s connections,
-  /// on the connections taken from now on (a stream's, not this process's: its acceptBi does not give them). Where the
-  /// endpoint is kept by a program of its own (front.ts), and only one that does it.
-  route?(alpn: Buffer, to: string[], routes: string[]): Promise<boolean>;
+  /// updating both existing and future connections live (a stream's, not this process's: its acceptBi does not give them).
+  /// When `ack` is true, the front requires an application-level `PIPE_ACK` before committing a routed stream and fails
+  /// over immediately on missing ACK. Where the endpoint is kept by a program of its own (front.ts), and only one that does it.
+  route?(alpn: Buffer, to: string[], routes: string[], ack?: boolean): Promise<boolean>;
 };
 /// What an endpoint is bound with. `relayOnly`: through the relays alone, no IP transports (what measures the way
 /// through a relay). `dht`: false leaves the DHT out of `discovery`, mDNS kept (on when not said). `dscp`: the DSCP
