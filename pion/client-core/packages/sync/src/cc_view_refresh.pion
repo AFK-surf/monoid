@@ -26,6 +26,8 @@ struct ViewFlushSample {
   send : Int64
   chats_rows : Int64
   pick_make : Int64
+  /// Its own parts besides (`stillfail.ms.<part>`, ms): a chat's page made again, by part (`report_chat_update`).
+  parts : Array[(String, Int64)]
 }
 
 struct ViewFlushReports {
@@ -66,11 +68,56 @@ fn ClientCore::report_view_flush(self : ClientCore, report : ViewFlushSample) ->
   if worst.pick_make > 0L {
     attrs.push(("stillfail.ms.pick.make", base_codec::json_int64(worst.pick_make)))
   }
+  for part in worst.parts {
+    attrs.push(("stillfail.ms." + part.0, base_codec::json_int64(part.1)))
+  }
   self.client_span("core.flush", attrs)
   summary.sent_at = Some(now)
   summary.rounds = 0
   summary.elapsed = 0L
   summary.worst = None
+}
+
+/// The parts a chat's page is made again by (`report_chat_update`), in this order.
+let CHAT_UPDATE_PARTS : Array[String] = ["chat.entries", "chat.project", "chat.draw", "chat.opened", "chat.agents", "chat.shape", "md.tree_parse", "md.fresh"]
+
+/// What the core spent so far on each of `CHAT_UPDATE_PARTS`, µs: taken before a chat's page is made again.
+pub fn ClientCore::chat_update_parts_now(self : ClientCore) -> Array[Int64] {
+  let out : Array[Int64] = []
+  let md = self.md_stores.default_store.work()
+  for part in CHAT_UPDATE_PARTS {
+    if part.starts_with("md.") {
+      let mut us = 0L
+      for w in md {
+        if w.0 == part { us = w.1 }
+      }
+      out.push(us)
+    } else {
+      out.push(self.spent_part_us(part))
+    }
+  }
+  out
+}
+
+/// A chat's page made again for what changed in it (not its opening: `chat.open`), held the core's thread `held_ms`:
+/// said as the views' flush is (`core.flush`, the slowest of a minute, from 50 ms: `store.ts` `#heldFor`), with each
+/// part it took since `from` (`chat_update_parts_now`), `chat.shape` among them.
+pub fn ClientCore::report_chat_update(self : ClientCore, held_ms : Int64, from : Array[Int64]) -> Unit {
+  if held_ms < 50L {
+    return
+  }
+  let now = self.chat_update_parts_now()
+  let parts : Array[(String, Int64)] = []
+  for i in 0..<CHAT_UPDATE_PARTS.length() {
+    let us = if i < from.length() { now[i] - from[i] } else { 0L }
+    if us >= 500L {
+      parts.push((CHAT_UPDATE_PARTS[i], (us + 500L) / 1000L))
+    }
+  }
+  self.report_view_flush(ViewFlushSample::{
+    elapsed: held_ms, compute: held_ms, diff: 0L, topics: 1, slowest: "chat", slowest_ms: held_ms, shape: 0L, send: 0L,
+    chats_rows: 0L, pick_make: 0L, parts,
+  })
 }
 
 /// A refresh reports chat rows separately from the remainder of its compute time.
@@ -95,7 +142,7 @@ pub fn ClientCore::finish_chat_list_work(self : ClientCore, work : Option[ChatLi
   match work {
     Some(w) if w.topics > 0 => self.report_view_flush(ViewFlushSample::{
       elapsed: (w.now)() - w.started, compute: w.compute - w.rows, diff: 0L, topics: w.topics,
-      slowest: "chats", slowest_ms: w.compute, shape: 0L, send: 0L, chats_rows: w.rows, pick_make: 0L,
+      slowest: "chats", slowest_ms: w.compute, shape: 0L, send: 0L, chats_rows: w.rows, pick_make: 0L, parts: [],
     })
     _ => ()
   }
@@ -214,7 +261,7 @@ pub fn ClientCore::queue_view_refresh(self : ClientCore, include : (protocol::To
           self.report_view_flush(ViewFlushSample::{
             elapsed: self.rt.now() - start, compute: timing.compute, diff: timing.diff, topics: timing.topics,
             slowest: timing.slowest, slowest_ms: timing.slowest_ms, shape, send, chats_rows: 0L,
-            pick_make: self.spent_part_ms("pick.make") - before_pick_make,
+            pick_make: self.spent_part_ms("pick.make") - before_pick_make, parts: [],
           })
         }
         _ => ()

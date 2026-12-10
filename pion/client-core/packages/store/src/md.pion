@@ -265,10 +265,89 @@ pub struct MdBudget {
   mut fresh_chars : Int64
   /// The trees read this run, by their text (`markdown.ts` `kept`).
   trees : MdTrees
+  /// Where a chat's Markdown went, for its opening's trace (`stillfail.ms.md.*`, `stillfail.n.md.*`): rows of
+  /// `md_kept` read (µs, rows, bytes of their JSON), trees read of what was kept (µs, how many), Markdown read
+  /// afresh (µs).
+  mut kept_read_us : Int64
+  mut kept_rows : Int64
+  mut kept_bytes : Int64
+  mut tree_parse_us : Int64
+  mut trees_parsed : Int64
+  mut fresh_us : Int64
+  /// The largest single tree read since `tree_max_from` (the bytes of its kept JSON, or of the JSON it was read afresh
+  /// into): what one message alone costs a chat's opening (`stillfail.n.md.tree_max_bytes`).
+  mut tree_max : Int64
 }
 
 pub fn MdBudget::new() -> MdBudget {
-  MdBudget::{ size: None, evicted: Map::new(), fresh_chars: 0L, trees: MdTrees::new() }
+  MdBudget::{
+    size: None,
+    evicted: Map::new(),
+    fresh_chars: 0L,
+    trees: MdTrees::new(),
+    kept_read_us: 0L,
+    kept_rows: 0L,
+    kept_bytes: 0L,
+    tree_parse_us: 0L,
+    trees_parsed: 0L,
+    fresh_us: 0L,
+    tree_max: 0L,
+  }
+}
+
+/// What the account's stores spent on Markdown so far, as `(name, total)`: µs under `md.kept_read`, `md.tree_parse`
+/// and `md.fresh`, counts under `md.kept_rows`, `md.kept_bytes` and `md.trees`.
+pub fn MdStore::work(self : MdStore) -> Array[(String, Int64)] {
+  let b = self.budget
+  [
+    ("md.kept_read", b.kept_read_us),
+    ("md.tree_parse", b.tree_parse_us),
+    ("md.fresh", b.fresh_us),
+    ("md.kept_rows", b.kept_rows),
+    ("md.kept_bytes", b.kept_bytes),
+    ("md.trees", b.trees_parsed),
+  ]
+}
+
+/// A tree read of its kept JSON in `us` µs (`md_of`).
+pub fn MdStore::note_tree_parse(self : MdStore, us : Int64) -> Unit {
+  self.budget.tree_parse_us = self.budget.tree_parse_us + us
+  self.budget.trees_parsed = self.budget.trees_parsed + 1L
+}
+
+/// Markdown read afresh (its tree and JSON made) in `us` µs, its JSON `bytes` long (`md_of`).
+pub fn MdStore::note_fresh(self : MdStore, us : Int64, bytes : Int) -> Unit {
+  self.budget.fresh_us = self.budget.fresh_us + us
+  self.note_tree_size(bytes)
+}
+
+fn MdStore::note_tree_size(self : MdStore, bytes : Int) -> Unit {
+  if bytes.to_int64() > self.budget.tree_max {
+    self.budget.tree_max = bytes.to_int64()
+  }
+}
+
+/// The largest single tree read since the last `tree_max_from` (0 none), and from now on counted anew.
+pub fn MdStore::tree_max_from(self : MdStore) -> Int64 {
+  let was = self.budget.tree_max
+  self.budget.tree_max = 0L
+  was
+}
+
+/// The largest single tree read since the last `tree_max_from`.
+pub fn MdStore::tree_max(self : MdStore) -> Int64 {
+  self.budget.tree_max
+}
+
+/// The monotonic clock the notes above are timed by, in µs.
+pub fn md_now_us() -> Int64 {
+  clock_monotonic_us()
+}
+
+fn MdStore::note_kept_read(self : MdStore, from : Int64, rows : Int, bytes : Int) -> Unit {
+  self.budget.kept_read_us = self.budget.kept_read_us + (md_now_us() - from)
+  self.budget.kept_rows = self.budget.kept_rows + rows.to_int64()
+  self.budget.kept_bytes = self.budget.kept_bytes + bytes.to_int64()
 }
 
 pub struct MdStore {
@@ -289,7 +368,8 @@ pub struct MdStore {
   mut asked_later : Bool
 }
 
-/// Markdown of `chars` characters read afresh (`md_of_kept`'s parse): counted for the account (`fresh_chars`).
+/// Markdown of `chars` UTF-16 units read afresh (`md_of_kept`'s parse; `markdown.ts` `readAfresh.chars += text.length`):
+/// counted for the account (`fresh_chars`).
 pub fn MdStore::read_afresh(self : MdStore, chars : Int) -> Unit {
   self.budget.fresh_chars = self.budget.fresh_chars + chars.to_int64()
 }
@@ -589,6 +669,7 @@ fn MdStore::kept_one(self : MdStore, key : String) -> Option[Kept] {
   if !self.kept_there {
     return None
   }
+  let from = md_now_us()
   let rows = match self.db.all(sql_md_one(), params=[base_codec::json_str(self.station), base_codec::json_str(key)]) {
     sql::SqlResult::Err(_) => {
       self.kept_there = false
@@ -596,6 +677,9 @@ fn MdStore::kept_one(self : MdStore, key : String) -> Option[Kept] {
     }
     sql::SqlResult::Ok(r) => r
   }
+  let bytes = if rows.length() > 0 { sql::col_text(rows[0], 1).length() } else { 0 }
+  self.note_kept_read(from, rows.length(), bytes)
+  self.note_tree_size(bytes)
   if rows.length() > 0 {
     Some(Kept::{ used: sql::col_int64(rows[0], 0), json: sql::col_text(rows[0], 1) })
   } else {
@@ -608,6 +692,7 @@ fn MdStore::kept_many(self : MdStore, keys : Array[String]) -> Map[String, Kept]
   if !self.kept_there || keys.length() == 0 {
     return out
   }
+  let from = md_now_us()
   let found = match sql::query_in_chunks(
     self.db,
     keys,
@@ -623,6 +708,12 @@ fn MdStore::kept_many(self : MdStore, keys : Array[String]) -> Map[String, Kept]
     }
     sql::SqlResult::Ok(items) => items
   }
+  let mut bytes = 0
+  for item in found {
+    bytes += item.1.json.length()
+    self.note_tree_size(item.1.json.length())
+  }
+  self.note_kept_read(from, found.length(), bytes)
   for i in 0..<found.length() {
     let (k, v) = found[i]
     out.set(k, v)

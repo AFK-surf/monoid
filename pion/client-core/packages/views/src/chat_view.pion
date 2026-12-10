@@ -445,12 +445,17 @@ fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms : I
   }
   let md_k = store::md_key(text)
   match md_store.get(md_k, now_ms) {
-    Some(cached_json) => match base_codec::json_parse(cached_json) {
-      base_codec::JsonParseResult::Ok(j) => {
-        trees.put(text, j, store::utf16_len(cached_json))
-        return (j, false)
+    Some(cached_json) => {
+      let from = store::md_now_us()
+      let read = base_codec::json_parse(cached_json)
+      md_store.note_tree_parse(store::md_now_us() - from)
+      match read {
+        base_codec::JsonParseResult::Ok(j) => {
+          trees.put(text, j, store::utf16_len(cached_json))
+          return (j, false)
+        }
+        base_codec::JsonParseResult::Err(_) => ()
       }
-      base_codec::JsonParseResult::Err(_) => ()
     }
     None => ()
   }
@@ -473,9 +478,11 @@ fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms : I
     }
     None => ()
   }
+  let from = store::md_now_us()
   let parsed_md = parse_md_ast(text)
-  md_store.read_afresh(text.length())
+  md_store.read_afresh(store::utf16_len(text))
   let json = base_codec::json_stringify(parsed_md)
+  md_store.note_fresh(store::md_now_us() - from, json.length())
   md_store.put_prepared(md_k, json, "t:" + thread.to_string(), now_ms)
   trees.put(text, parsed_md, store::utf16_len(json))
   (parsed_md, false)
