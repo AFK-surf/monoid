@@ -1,6 +1,6 @@
 import "station_common"
-// Pure Pion CLI argv / environment / config / bridge builders for all 11 runtimes:
-//   claude, codex, agy, cursor, copilot, pi, acp, dsh, devin, grok, hermes.
+// Pure Pion CLI argv / environment / config / bridge builders for all 12 runtimes:
+//   claude, codex, agy, cursor, copilot, pi, acp, dsh, devin, grok, hermes, kiro, fx.
 //
 // Security invariant:
 // - Never writes third-party managed MCP configs or secrets into any runtime driver's
@@ -56,6 +56,24 @@ pub let NO_LOCAL_TOOLS_ALLOWED : Array[String] = ["mcp__stillfail__chat_post", "
 
 pub let NO_LOCAL_TOOLS_REFUSAL : String = "external plugin chats require a runtime that runs without local shell or file tools (claude)"
 
+fn encode_uri_component(s : String) -> String {
+  let bytes = s.to_bytes()
+  let hex = "0123456789ABCDEF".to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int() & 0xFF
+    let unreserved = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 126
+    if unreserved {
+      sb.write_byte(bytes[i])
+    } else {
+      sb.write_byte(37 as Byte)
+      sb.write_byte(hex[(b >> 4) & 0x0F])
+      sb.write_byte(hex[b & 0x0F])
+    }
+  }
+  sb.to_string()
+}
+
 pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   if !is_local_mcp_url(opts.mcp_url) {
     return Err("claude: mcp_url must be a local loopback address")
@@ -73,21 +91,43 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   let mcp_config = if opts.text_only {
     base_codec::json_obj([("mcpServers", base_codec::json_obj([]))])
   } else {
-    base_codec::json_obj([
+    let base_url = if station_common::str_has_suffix(opts.mcp_url, "/mcp/core") {
+      str_slice_bytes(opts.mcp_url, 0, opts.mcp_url.to_bytes().length() - 5)
+    } else {
+      opts.mcp_url
+    }
+    let auth_headers = base_codec::json_obj([("Authorization", base_codec::json_str("Bearer ${" + MCP_TOKEN_VAR + "}"))])
+    let srv_entries : Array[(String, base_codec::Json)] = [
       (
-        "mcpServers",
+        "stillfail",
         base_codec::json_obj([
-          (
-            "stillfail",
-            base_codec::json_obj([
-              ("type", base_codec::json_str("http")),
-              ("url", base_codec::json_str(opts.mcp_url)),
-              ("headers", base_codec::json_obj([("Authorization", base_codec::json_str("Bearer ${" + MCP_TOKEN_VAR + "}"))])),
-            ]),
-          ),
+          ("type", base_codec::json_str("http")),
+          ("url", base_codec::json_str(base_url + "/core")),
+          ("headers", auth_headers),
         ]),
       ),
-    ])
+    ]
+    if !opts.no_local_tools {
+      let seen : Array[String] = []
+      for i in 0..<opts.mcp_servers.length() {
+        let srv = opts.mcp_servers[i]
+        if srv == "" || srv == "stillfail" || srv == "ember" || seen.contains(srv) {
+          continue
+        }
+        seen.push(srv)
+        srv_entries.push(
+          (
+            "sf-" + srv,
+            base_codec::json_obj([
+              ("type", base_codec::json_str("http")),
+              ("url", base_codec::json_str(base_url + "/x/" + encode_uri_component(srv))),
+              ("headers", auth_headers),
+            ]),
+          ),
+        )
+      }
+    }
+    base_codec::json_obj([("mcpServers", base_codec::json_obj(srv_entries))])
   }
   let mcp_config_str = base_codec::json_stringify(mcp_config)
   let model = match opts.model {
@@ -1156,6 +1196,8 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   let setup_entries : Array[(String, base_codec::Json)] = [
     ("tools", base_codec::json_obj([("url", base_codec::json_str(opts.mcp_url))])),
   ]
+  // The Google AI Ultra plan signed in to: Pi's own provider, which finds its sign-in in Pi's directory.
+  let ultra = ultra_of_profile(opts.profile, "pi")
   match pi_route(opts.profile) {
     Some(route) => {
       let m = match model {
@@ -1219,6 +1261,10 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
       setup_entries.push(("provider", base_codec::json_obj(prov_entries)))
       args.push("--model")
       args.push("stillfail/" + m)
+    }
+    None if ultra is Some(h) => {
+      args.push("--model")
+      args.push((h.session_model)(model.unwrap_or(h.models[0])))
     }
     None => match model {
       Some(m) => {
@@ -1875,7 +1921,7 @@ pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   })
 }
 
-/// Unified dispatcher across all 11 concrete runtime kinds (+ shared ACP layer).
+/// Unified dispatcher across all 12 concrete runtime kinds (+ shared ACP layer).
 pub fn build_driver_launch(runtime : RuntimeKind, opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   // (an external user's chat runs only where no shell or file tool can be turned off for certain: Claude Code)
   if opts.no_local_tools && runtime != RuntimeKind::Claude {
@@ -1893,5 +1939,6 @@ pub fn build_driver_launch(runtime : RuntimeKind, opts : OpenOptions) -> Result[
     RuntimeKind::Grok => build_grok_launch(opts)
     RuntimeKind::Hermes => build_hermes_launch(opts)
     RuntimeKind::Kiro => build_kiro_launch(opts)
+    RuntimeKind::Fx => build_fx_launch(opts)
   }
 }

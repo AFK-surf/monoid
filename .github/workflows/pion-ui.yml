@@ -1167,23 +1167,23 @@ jobs:
       - uses: ./.github/actions/ensure-sqlite-dev
         if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
 
-      - name: Run sfapp smoke + stillfail (11) + sfstorybook (32, 0 upstream-red sig gate)
+      - name: Run stillfail (20) + sfstorybook (32, 0 upstream-red sig gate)
         if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true'
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          "$PIONC" test --release --json --filter "picture coming pill" pion/app/packages/sfapp
-          "$PIONC" test --release --json --filter "settings-home" pion/app/packages/sfapp
           "$PIONC" test --release --json pion/app/packages/stillfail
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfstorybook \
             --shard 1/1 \
             --known-fail-file pion/app/scripts/sfstorybook_known_upstream_red.json
           T1="$(date +%s)"
-          echo "Phase sfapp smoke + stillfail + sfstorybook: $((T1 - T0))s"
+          echo "Phase stillfail + sfstorybook: $((T1 - T0))s"
 
-      - name: Run sfapp core UI craftsmanship suites (1/1)
+      # (sfapp's smoke tests ride on the craftsmanship suites' one linked testbin: a `pionc test --filter` of its own
+      # would link sfapp again)
+      - name: Run sfapp smoke + core UI craftsmanship suites (1/1)
         if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true'
         run: |
           set -euo pipefail
@@ -1191,6 +1191,8 @@ jobs:
           T0="$(date +%s)"
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
             --shard 1/1 \
+            --include-name-substr "picture coming pill" \
+            --include-name-substr "settings-home" \
             --include-file-substr notice_jump_wbtest \
             --include-file-substr menu_node_wbtest \
             --include-file-substr daily_paths \
@@ -1219,7 +1221,9 @@ jobs:
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/fullstack >/dev/null
           T0="$(date +%s)"
-          "$PIONC" test --release pion/fullstack
+          # (each journey runs its seeds on one core; the journeys share nothing, so they run four at a time)
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/fullstack/packages/sffullstack \
+            --shard 1/1 --chunk-size 1 --jobs 4
           echo "Phase sffullstack: $(( $(date +%s) - T0 ))s"
 
       - name: Check sfapp cache save budget (main / workflow_dispatch)

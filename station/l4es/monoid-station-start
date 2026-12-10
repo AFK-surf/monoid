@@ -1,4 +1,8 @@
 #!/bin/sh
+# Start the Monoid station of this L4ES sandbox (monoid-station.service). The first boot installs it from the cloud
+# named by STILLFAIL_ORIGIN (the sandbox's env, /etc/sbx/env) and enrolls it with the launch secret
+# STILLFAIL_ENROLL_TOKEN; later boots reuse what the persistent volume keeps (identity, home, data), and the station
+# updates itself there. The STILLFAIL_* names and /var/lib/stillfail are what the station already reads.
 set -eu
 umask 077
 

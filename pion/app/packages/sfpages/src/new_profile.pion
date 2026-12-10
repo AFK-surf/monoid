@@ -85,7 +85,15 @@ pub fn new_profile_node(v : view::View, core : settings::Core, src : sfbase::Sou
 /// made its profile), its profile come: on to its page, in this page's place. Back goes to the step before (the
 /// providers), the system's back too; from the providers, to where it was opened from.
 fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, station : String, online : () -> Option[Array[codec::Json]], on_back : () -> Unit, frame : () -> sf::PageFrame, said : Option[(sf::PageSaid) -> Unit], width : Option[() -> Double], tips : Option[sf::TipLayer]) -> Unit {
-  let n = settings::new_profile_opened(core, station, collections::ordered_map_get_mapkey(add_profile_start, station))
+  let start = collections::ordered_map_get_mapkey(add_profile_start, station)
+  // (opened on Google's tools of its Google AI Ultra alone (`ultra`, an account's menu): those alone, back out from them)
+  let mut ultra_alone = false
+  for kv in start.unwrap_or([]) {
+    if kv.0 == "method" && (match kv.1 { codec::Json::String(m) => m == "ultra"; _ => false }) {
+      ultra_alone = true
+    }
+  }
+  let n = settings::new_profile_opened(core, station, start)
   add_profile_start.remove(station)
   let form = n.form
   let s = fn() { settings::station_of(core, here(), station) }
@@ -106,7 +114,7 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
   v.reacts(planning, fn(on) {
     if on && !n.asked {
       let sv = signals::untracked(sign)
-      settings::start_login(core, station, n, settings::text(sv, "runtime"), settings::text(sv, "access"), service=settings::text(sv, "service"))
+      settings::start_login(core, station, n, settings::text(sv, "runtime"), settings::text(sv, "access"), service=settings::text(sv, "service"), plan=settings::text(sv, "plan"))
     } else if !on && n.asked {
       settings::drop_login(core, station, n)
     }
@@ -123,13 +131,13 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
       None => ()
     }
   })
-  let picking = fn() { !(d() is Some(.Object(_))) || step() == "pick" }
+  let picking = fn() { !(d() is Some(.Object(_))) || step() == "pick" || (ultra_alone && settings::text(d(), "method") == "ultra") }
   let leave = fn() {
     if signals::untracked(picking) {
       on_back()
     } else {
       settings::drop_login(core, station, n)
-      edit([("provider", settings::str(""))])
+      edit(if ultra_alone { [("method", settings::str("ultra"))] } else { [("provider", settings::str(""))] })
     }
   }
   // (back over it to the providers, whether or not the frame has a way back past them (BackLink's words): that step is
@@ -162,7 +170,14 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
         }
         out
       }
-      "method" => ["method"]
+      // (Google's: the third-party tools of its Google AI Ultra in their own section beneath its ways)
+      "method" => {
+        let ways = if settings::items(d(), "choices").length() > 0 { ["method"] } else { [] }
+        if settings::field(d(), "ultra").is_some() {
+          ways.push("ultra")
+        }
+        ways
+      }
       _ => if plan() { ["plan"] } else { ["form"] }
     }
   }, fn(b, key) {
@@ -178,6 +193,7 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
       "machine" =>
       machine_offers_node(b, core, station, s, fn() { settings::field(settings::field(s(), "overview"), "machineLogins") }, fn(rt) { edit([("provider", settings::str(if rt == "claude" { "anthropic" } else { "openai" })), ("method", settings::str("plan"))]) }, tips)
       "method" => new_profile_methods_node(b, d, fn(id) { edit([("method", settings::str(id))]) })
+      "ultra" => provider_group_node(b, fn() { settings::field(d(), "ultra") }, fn(id) { edit([("method", settings::str(id))]) })
       "plan" => new_profile_plan_node(b, core, station, n, s, d, install)
       "form" => new_profile_form_node(b, core, station, n, d, edit)
       _ => {
@@ -322,9 +338,10 @@ fn providers_sample_node(b : view::View) -> Unit {
 
 ///|
 /// Whether a way to connect (the core's method id) is a sign-in, as against a key: a plan, Google's company plan and
-/// Colab, and each way a Kiro account is signed in to (`kiro-google`, `kiro-github`, `kiro-builder-id`).
+/// Colab, each tool of Google AI Ultra's (`ultra-<runtime>`) and each way a Kiro account is signed in to (`kiro-google`,
+/// `kiro-github`, `kiro-builder-id`).
 fn signs_in(way : String) -> Bool {
-  way == "plan" || way == "enterprise" || way == "colab" || way.starts_with("kiro-")
+  way == "plan" || way == "enterprise" || way == "colab" || way.starts_with("ultra-") || way.starts_with("kiro-")
 }
 
 ///|
@@ -408,7 +425,7 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
               // let go, then asked again at once
               settings::drop_login(core, station, n)
               let sv = settings::field(signals::untracked(d), "signIn")
-              settings::start_login(core, station, n, settings::text(sv, "runtime"), settings::text(sv, "access"), service=settings::text(sv, "service"))
+              settings::start_login(core, station, n, settings::text(sv, "runtime"), settings::text(sv, "access"), service=settings::text(sv, "service"), plan=settings::text(sv, "plan"))
             }, loc="src/sfpages/new_profile.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/new_profile.pion@stillfail")
@@ -455,6 +472,10 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
     f.show(fn() { settings::text(d(), "usesLine") != "" }, fn(u) {
       sf::style_node(u, fn() { ap_uses_below() }, loc="src/sfpages/new_profile.pion@stillfail")
       sf::words_node(u, fn() { settings::text(d(), "usesLine") }, fn() { pf_muted }, loc="src/sfpages/new_profile.pion@stillfail") |> ignore
+    }, loc="src/sfpages/new_profile.pion@stillfail")
+    // (the Google AI Ultra plan's sign-in: the terms its page's hint names, Google's Unpaid Services)
+    f.show(fn() { settings::text(settings::field(d(), "signIn"), "plan") == "google-ai-ultra" }, fn(u) {
+      sf::link_node(u, fn() { sf::t("common.legal.googleUnpaidTerms") }, fn() { (core.open_link)("https://ai.google.dev/gemini-api/terms#unpaid-services") }, icon="external", loc="src/sfpages/new_profile.pion@stillfail") |> ignore
     }, loc="src/sfpages/new_profile.pion@stillfail")
   }, loc="src/sfpages/new_profile.pion@stillfail")
   |> ignore

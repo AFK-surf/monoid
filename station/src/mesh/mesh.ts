@@ -310,17 +310,16 @@ export const MeshLive = Layer.effectDiscard(
             store?.told(changes);
           };
           served.says = { claim: (viewer, path, key, lang) => admin.claimSay(viewer, path, key, lang), said: (thread, n, text, row) => admin.saidElsewhere(thread, n, text, row) };
-          // (a program that ended taken off the routes the connections taken from then on go by, and put back once its
-          // next one listens)
-          served.onRoutes = (paths) => void route(ALPN, paths, SERVED_ROUTES).catch(() => {});
-          // Routed before the first connection is taken (the front gives a connection the routes said by the time this
-          // process takes it): one taken before would have every request of its handed to this process, a device's
-          // events stream too, for as long as it stays. Not started, this process answers them all.
+          // (a program that ended or missed liveness probes is taken off live routes at once, and put back once healthy
+          // or replaced on a fresh socket path; the front pushes updates to existing connections via conn.routes)
+          served.onRoutes = (paths, ack) => void route(ALPN, paths, SERVED_ROUTES, ack).catch(() => {});
+          // Routed before the first connection is taken (and updated live via conn.routes as workers come and go).
+          // Not started, this process answers every request until a worker listens.
           yield* Effect.promise(async () => {
             try {
               const paths = await served.start();
-              if (!(await route(ALPN, paths, SERVED_ROUTES))) log.info("mesh", "the front routes nothing (one from before); every request is this process's");
-              else log.info("mesh", "requests routed to the reader program", { routes: SERVED_ROUTES });
+              if (!(await route(ALPN, paths, SERVED_ROUTES, served.routesAck()))) log.info("mesh", "the front routes nothing (one from before); every request is this process's");
+              else log.info("mesh", "requests routed to the reader program", { routes: SERVED_ROUTES, ack: served.routesAck() });
             } catch (e) {
               log.warn("mesh", "the reader program that answers requests did not start", { error: (e as Error).message });
             }

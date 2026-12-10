@@ -437,11 +437,25 @@ pub fn md_of(md_store : store::MdStore, text : String, thread : Int, now_ms : In
 /// `md_of`, and whether the tree is of an older reading, taken till its own is read anew in the background
 /// (`markdown.ts` `isProvisionalMarkdown`).
 fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64) -> (base_codec::Json, Bool) {
+  // (read once this run while kept in memory, `markdown.ts` `kept`: no key, no row read or touched, nothing parsed)
+  let trees = md_store.trees()
+  match trees.get(text) {
+    Some(tree) => return (tree, false)
+    None => ()
+  }
   let md_k = store::md_key(text)
   match md_store.get(md_k, now_ms) {
-    Some(cached_json) => match base_codec::json_parse(cached_json) {
-      base_codec::JsonParseResult::Ok(j) => return (j, false)
-      base_codec::JsonParseResult::Err(_) => ()
+    Some(cached_json) => {
+      let from = store::md_now_us()
+      let read = base_codec::json_parse(cached_json)
+      md_store.note_tree_parse(store::md_now_us() - from)
+      match read {
+        base_codec::JsonParseResult::Ok(j) => {
+          trees.put(text, j, store::utf16_len(cached_json))
+          return (j, false)
+        }
+        base_codec::JsonParseResult::Err(_) => ()
+      }
     }
     None => ()
   }
@@ -464,9 +478,13 @@ fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms : I
     }
     None => ()
   }
+  let from = store::md_now_us()
   let parsed_md = parse_md_ast(text)
-  md_store.read_afresh(text.length())
-  md_store.put_prepared(md_k, base_codec::json_stringify(parsed_md), "t:" + thread.to_string(), now_ms)
+  md_store.read_afresh(store::utf16_len(text))
+  let json = base_codec::json_stringify(parsed_md)
+  md_store.note_fresh(store::md_now_us() - from, json.length())
+  md_store.put_prepared(md_k, json, "t:" + thread.to_string(), now_ms)
+  trees.put(text, parsed_md, store::utf16_len(json))
   (parsed_md, false)
 }
 
@@ -1117,10 +1135,11 @@ pub fn project_chat(
   // still.fail's notices as the page shows them together (`views.ts` `#shown`'s `blockedUnder`, the turns' marks,
   // `foldNotices`, `drawn`'s `notice.md`).
   // Where each card stands (`decisions.ts` `inMessages`): the one its row waits on still waiting unless answered from
-  // here (`local.ts` `answered`: something sent on its way, or sent here after it), the rest as answered or replaced.
+  // here (`local.ts` `answered`: something sent on its way, or sent here after it; never settling a system card), the
+  // rest as answered or replaced.
   let sending : Array[base_codec::Json] = []
   for o in outbox_out { if j_str(o, "state") != "failed" { sending.push(o) } }
-  let answered = fn(seq : Int) -> Bool {
+  let sent_after = fn(seq : Int) -> Bool {
     if sending.length() > 0 { return true }
     for m in messages {
       if j_opt_str(m, "outgoing").is_some() && j_opt_int(m, "seq").unwrap_or(0) > seq { return true }
@@ -1131,6 +1150,16 @@ pub fn project_chat(
     Some(row) => Some(if chat_row_ov.dismissed.length() > 0 { with_let_go(row, chat_row_ov.dismissed) } else { row })
     None => None
   }
+  // (words sent here settle no system card: its station keeps it waiting, and so does its page: `views.ts` `#chat`'s
+  // `open`, `decisions.ts` `system`)
+  let row_system = match row_now {
+    Some(row) => match card_of_row(row) {
+      Some(d) => is_system_card(base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null))
+      None => false
+    }
+    None => false
+  }
+  let answered = fn(seq : Int) -> Bool { !row_system && sent_after(seq) }
   let pending = match row_now {
     Some(row) => match card_of_row(row) {
       Some(d) => {
@@ -1141,7 +1170,7 @@ pub fn project_chat(
     }
     None => None
   }
-  cards_in_messages(messages, pending, sending, lang)
+  cards_in_messages(messages, pending, sending, lang, pending_system=row_system)
   let under = blocked_under(messages)
   mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"))
   // What its agents said in Slack and were given from it, each after the message it followed (`#sentElsewhere`); a

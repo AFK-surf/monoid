@@ -227,7 +227,8 @@ fn is_runtime_kind(s : String) -> Bool {
   s == "agy" ||
   s == "pi" ||
   s == "copilot" ||
-  s == "kiro"
+  s == "kiro" ||
+  s == "fx"
 }
 
 /// providers.ts `cleanEndpoint`: an address trimmed, without a trailing slash; none unless http(s).
@@ -410,7 +411,7 @@ pub fn first_runtime(p : js_json::JValue) -> Result[String, readops_core::ReadEr
   match text(readops_core::jget(Some(p), "runtime")) {
     Some(own) => {
       if is_runtime_kind(own) {
-        if (own == "dsh" || own == "pi") && host_shim::opt_str_eq(kind, Some("subscription")) {
+        if own == "dsh" && host_shim::opt_str_eq(kind, Some("subscription")) {
           Ok("claude")
         } else {
           Ok(own)

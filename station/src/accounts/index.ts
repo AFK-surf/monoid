@@ -63,6 +63,7 @@ import { catalog, facts } from "./catalog.ts";
 import { uncheckOutdated } from "./models.ts";
 import { type Bound, LEND_BOUND_MS, claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
 import { checkedClaudeToken, ClaudeTokenRefused, giveClaudeToken } from "./claude-token.ts";
+import { ULTRA_PLAN, ultraOf } from "./ultra.ts";
 import { accessKinds, checkProfile, devinAccountFile, devinNotedIn, grokAuthFile, grokEmailIn, keyed, loginCommand, needsKey, type ProfileCheck, type ProfileQuota, readKiroAccount, runtimesFor, runtimesOf, URLS, type Urls } from "./profiles.ts";
 import { checkQuota, claudeRateLimitQuota, codexUsage, lentCodexUsage, machineUsage } from "./quota.ts";
 import { type ClaudeProbe, claudeProbe } from "./claude-probe.ts";
@@ -309,6 +310,8 @@ export type AccountsDeps = {
   copilot?: () => { models(profile: Profile): Promise<string[]> } | undefined;
   /// Kiro CLI lists its available models via ACP session/new when checking env profiles or fallback.
   kiro?: () => { models(profile: Profile): Promise<string[]>; catalog?(profile: Profile): Promise<{ models: string[]; efforts?: Record<string, string[]>; defaults?: Record<string, string> }> } | undefined;
+  /// fx says the models it offers, and the levels of each it sets, in ACP session/new (no model turn).
+  fx?: () => { catalog(profile: Profile): Promise<{ models: string[]; efforts: Record<string, string[]> }> } | undefined;
   /// Whether someone follows the events or a turn runs (allowances are asked again on a round only then).
   following?: () => boolean;
   /// The station's environment (where the machine's logins are, and the CLIs found); process.env by default.
@@ -377,7 +380,8 @@ export type AccountsDeps = {
 /// A sign-in with no profile yet: its runtime, its home while signing in, who started it, what it made.
 /// `access`: an OpenCode Go profile signed in to the OpenCode Console, or a Kimi Code one to Kimi (absent: the runtime's
 /// subscription). `kiro`: how a Kiro one signs in.
-type Pending = { runtime?: Runtime; service?: string; access?: "opencode-go" | "kimi-code" | "agy-enterprise"; kiro?: KiroMethod; home: string; by: Viewer; created: string | null; error: string | null };
+/// `plan`: a subscription's plan where it names one (ultra.ts: the Google AI Ultra plan's), kept in the profile made.
+type Pending = { runtime?: Runtime; service?: string; access?: "opencode-go" | "kimi-code" | "agy-enterprise"; kiro?: KiroMethod; plan?: string; home: string; by: Viewer; created: string | null; error: string | null };
 
 /// `login.new`'s `access` for each way a Kiro account is signed in to.
 const KIRO_ACCESS: Record<string, KiroMethod> = { "kiro-google": "google", "kiro-github": "github", "kiro-builder-id": "builder-id" };
@@ -415,7 +419,9 @@ export function isDefaultSubscriptionName(p: Json): boolean {
   const key = SUBSCRIPTION_NAME_KEYS[runtime];
   if (key !== undefined) keys.push(key);
   if (runtime === "agy" && isObject(p?.access) && p.access.enterprise === true) keys.push("station.profile.agyEnterpriseSubscription");
-  return keys.some((k) => LANGS.some((l) => tr(l, k) === name));
+  // (the Google AI Ultra plan's names its harness: ultra.ts)
+  const ultra = ultraOf(runtime, p?.access) !== undefined && LANGS.some((l) => tr(l, "station.profile.ultraSubscription", { runtime: named(runtime) }) === name);
+  return ultra || keys.some((k) => LANGS.some((l) => tr(l, k) === name));
 }
 
 /// Which login a borrowed Codex process will read, without keeping its tokens in memory or logs.
@@ -1490,14 +1496,18 @@ export class Accounts {
     if (profile.runtime === undefined) throw new Refusal(400, tr(lang, "station.admin.loginSubscriptionOnly"));
     // A Kiro account signs in again the way it is signed in (as its check noted: another way is another account).
     if (profile.runtime === "kiro") return this.logins.start({ id, runtime: "kiro", home: profile.home, kiro: await kiroMethodNoted(profile.home) }, lang);
-    return this.logins.start({ id, runtime: profile.runtime, home: profile.home, ...(email ? { email } : {}) }, lang);
+    // (one on the Google AI Ultra plan signs in to it again: ultra.ts)
+    const plan = (profile.access as Json)?.plan;
+    return this.logins.start({ id, runtime: profile.runtime, home: profile.home, ...(email ? { email } : {}), ...(typeof plan === "string" ? { plan } : {}) }, lang);
   }
 
   /// POST /logins: signing a subscription in before there is a profile; the profile is made once it succeeds.
   /// `access: "opencode-go"`: an OpenCode Go profile signed in to the OpenCode Console instead (no runtime given);
   /// `access: "kimi-code"`: a Kimi Code profile signed in to Kimi; `access: "agy-enterprise"`: an Antigravity CLI one
   /// signed in to a company's Google account; `access: "kiro-google"`, `"kiro-github"`, `"kiro-builder-id"`: a Kiro one
-  /// signed in that way (`runtime: "kiro"` alone, as cores before the choice send: AWS Builder ID).
+  /// signed in that way (`runtime: "kiro"` alone, as cores before the choice send: AWS Builder ID). `plan:
+  /// "google-ai-ultra"`: the runtime's harness signed in to the Google AI Ultra plan (ultra.ts; a runtime whose only
+  /// subscription here is that plan's is signed in to it with none named, as cores before `plan` send).
   async newLogin(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<{ id: string; job: LoginJob }> {
     const id = `login-${randomBytes(4).toString("hex")}`;
     const home = join(this.deps.data, "homes", id);
@@ -1531,9 +1541,13 @@ export class Accounts {
     }
     const runtime = runtimeOf(input.runtime);
     if (!runtime) throw new Refusal(400, `unknown runtime ${text(input.runtime)}`);
-    this.pending.set(id, { runtime, home, by: viewer, created: null, error: null });
-    log.info("accounts", "sign-in for a new profile started", { login: id, runtime, by: viewer.email });
-    const job = runtime === "cursor" ? await this.logins.startCursor({ id, home }, lang) : runtime === "copilot" ? await this.logins.startCopilot({ id, home }, lang) : await this.logins.start({ id, runtime, home }, lang);
+    const given = input.plan === undefined || input.plan === null ? undefined : input.plan;
+    const ultra = ultraOf(runtime, { kind: "subscription", plan: given });
+    if (given !== undefined && ultra === undefined) throw new Refusal(400, `unknown plan ${text(given)} for ${runtime}`);
+    const plan = ultra !== undefined ? ULTRA_PLAN : undefined;
+    this.pending.set(id, { runtime, home, by: viewer, created: null, error: null, ...(plan !== undefined ? { plan } : {}) });
+    log.info("accounts", "sign-in for a new profile started", { login: id, runtime, by: viewer.email, ...(plan !== undefined ? { plan } : {}) });
+    const job = runtime === "cursor" ? await this.logins.startCursor({ id, home }, lang) : runtime === "copilot" ? await this.logins.startCopilot({ id, home }, lang) : await this.logins.start({ id, runtime, home, ...(plan !== undefined ? { plan } : {}) }, lang);
     return { id, job };
   }
 
@@ -1729,6 +1743,8 @@ export class Accounts {
     if (p.runtime === "kiro" && p.kiro !== undefined) await noteKiroAccount(target, { method: p.kiro }).catch(() => {});
     const enterprise = p.access === "agy-enterprise";
     const subscriptionName = () => {
+      // (no email kept of a Google AI Ultra plan sign-in: the plan and its harness name it)
+      if (p.runtime !== undefined && ultraOf(p.runtime, { kind: "subscription", plan: p.plan }) !== undefined) return tr(lang, "station.profile.ultraSubscription", { runtime: named(p.runtime) });
       if (p.runtime === "claude") return tr(lang, "station.profile.claudeSubscription");
       if (p.runtime === "codex") return tr(lang, "station.profile.chatgptSubscription");
       if (p.runtime === "grok") return tr(lang, "station.profile.grokSubscription");
@@ -1758,7 +1774,7 @@ export class Accounts {
             ? { id: profileId, name, access: { kind: "api-provider", provider: KIMI_CODE, login: true }, home: `homes/${profileId}`, env: {}, maxConcurrentSessions, newAccountProtection: true }
             : p.service !== undefined
               ? { id: profileId, name, access: { kind: "service", service: p.service }, home: `homes/${profileId}`, env: {} }
-              : { id: profileId, name, ...(p.runtime !== undefined ? { runtime: p.runtime } : {}), access: enterprise ? { kind: "subscription", enterprise: true } : { kind: "subscription" }, home: `homes/${profileId}`, env: {}, maxConcurrentSessions, newAccountProtection: true };
+              : { id: profileId, name, ...(p.runtime !== undefined ? { runtime: p.runtime } : {}), access: enterprise ? { kind: "subscription", enterprise: true } : { kind: "subscription", ...(p.plan !== undefined ? { plan: p.plan } : {}) }, home: `homes/${profileId}`, env: {}, maxConcurrentSessions, newAccountProtection: true };
         raw.profiles = [...(Array.isArray(raw.profiles) ? raw.profiles : []), made];
       });
     } catch (e) {
@@ -2464,6 +2480,20 @@ export class Accounts {
         if (previous?.modelEfforts !== undefined) check.modelEfforts = previous.modelEfforts;
         if (previous?.modelEffortDefaults !== undefined) check.modelEffortDefaults = previous.modelEffortDefaults;
         log.warn("accounts", "could not list Kiro models", { profile: id, error: (e as Error).message });
+      }
+    }
+    // (fx's own check says whether its credential works; only a session opened to ask says its models' levels)
+    if (profile.runtime === "fx" && check.state === "ok" && this.deps.fx?.()) {
+      try {
+        const catalog = await this.deps.fx()!.catalog(profile);
+        if (catalog.models.length > 0) {
+          if (check.models === null) check.models = catalog.models;
+          check.modelEfforts = { fx: catalog.efforts };
+        }
+      } catch (e) {
+        const previous = this.checks.get(id);
+        if (previous?.modelEfforts !== undefined) check.modelEfforts = previous.modelEfforts;
+        log.warn("accounts", "could not list fx models", { profile: id, error: (e as Error).message });
       }
     }
     if (kind !== "service") check.decision = await this.decisionOf(profile, check, rediscover);
@@ -3384,7 +3414,7 @@ export class Accounts {
         env,
         // Connects whose sessions can run on it: of its runtime, its models, and allowed in its workspace.
         usedBy: p.enabled === false ? [] : config.connects.filter((c) => p.runtimes.includes(c.bind.runtime) && serves(p, c.bind.model) && allowedIn(p, c.workspace ?? null, home)).map((c) => c.id),
-        loginCommand: kind === "subscription" ? loginCommand(p.runtime, p.home, p.machine === true) : "",
+        loginCommand: kind === "subscription" ? loginCommand(p.runtime, p.home, p.machine === true, undefined, (p.access as Json)?.plan) : "",
         machine: p.machine === true,
         enabled: p.enabled !== false,
         backgroundOnMessage: p.backgroundOnMessage,

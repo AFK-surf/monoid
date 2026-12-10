@@ -6,6 +6,7 @@
 
 import "base_codec"
 import "i18n"
+import "views"
 
 /// `profiles.ts` `GROUPS`: the kinds of account a station's list has a section each for, in their order.
 let PP_GROUPS : Array[String] = ["claude", "chatgpt", "grok", "kimi", "opencode", "cursor", "devin", "copilot", "kiro", "agy", "colab", "key", "local", "service"]
@@ -37,6 +38,7 @@ pub fn profile_group(p : base_codec::Json) -> String {
     Some("copilot") => "copilot"
     Some("kiro") => "kiro"
     Some("agy") => "agy"
+    _ if views::is_ultra(p) => "agy"
     _ => "claude"
   }
 }
@@ -209,7 +211,7 @@ fn pp_strs(v : base_codec::Json) -> Array[String] {
 }
 
 /// `format.RUNTIMES`, in the order they are offered.
-let PP_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro"]
+let PP_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx"]
 
 /// `uses`: what a profile can do (each runtime it runs, and `decision`), and its provider's name and mark.
 fn pp_uses(p : base_codec::Json) -> (Array[String], Option[(String, Option[String])]) {
@@ -575,7 +577,7 @@ pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json 
     Some(r) => r
     None => ""
   }
-  let (sign_provider, sign_kind) = fm_sign_in_of(runtime, sign_in_access, match service_id { Some(s) => s; None => "" })
+  let (sign_provider, sign_kind) = fm_sign_in_of(runtime, sign_in_access, match service_id { Some(s) => s; None => "" }, plan=cj_string(access, "plan").unwrap_or(""))
   o = cj_with(o, "signInProvider", base_codec::json_str(sign_provider))
   o = cj_with(o, "signInKind", base_codec::json_str(sign_kind))
   let detail_of = match cj_string(check, "detail") {

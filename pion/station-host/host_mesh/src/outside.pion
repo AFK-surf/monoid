@@ -14,7 +14,7 @@ pub let OUTSIDE_METHODS : Array[String] = [
 // notices to a consumer (`share.changed`, `share.slots`, `share.copilotInvalidate`) are not heard here: this host
 // borrows from no pool yet. Never `share.take`, `share.borrow`, `share.put` or `share.autoChats`.
 pub let OUTSIDE_SHARE_METHODS : Array[String] = [
-  "share.version", "share.get", "share.lend", "share.status", "share.slotClaim", "share.slotRelease", "share.slotRenew",
+  "share.list", "share.version", "share.get", "share.lend", "share.status", "share.slotClaim", "share.slotRelease", "share.slotRenew",
   "share.copilotLease", "share.quotaReset",
 ]
 

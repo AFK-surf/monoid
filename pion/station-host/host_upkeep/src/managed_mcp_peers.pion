@@ -168,8 +168,15 @@ fn ManagedMcp::load_catalog(self : ManagedMcp) -> Unit {
                 }
                 _ => ()
               }
+              let unreach = match base_codec::json_get(pentry, "unreachableSince") {
+                Some(Num(v, _)) if v > 0.0 => v.to_int64()
+                _ => 0L
+              }
               if clean_srvs.length() > 0 {
-                clean_peers.push((peer_id, base_codec::json_obj([("peerName", base_codec::json_str(peer_name)), ("servers", base_codec::json_obj(clean_srvs))])))
+                let pf : Array[(String, base_codec::Json)] = [("peerName", base_codec::json_str(peer_name))]
+                if unreach > 0L { pf.push(("unreachableSince", base_codec::json_int64(unreach))) }
+                pf.push(("servers", base_codec::json_obj(clean_srvs)))
+                clean_peers.push((peer_id, base_codec::json_obj(pf)))
               }
             }
             if clean_peers.length() > 0 {
@@ -360,14 +367,18 @@ fn ManagedMcp::prune_dynamic_snapshot(self : ManagedMcp, ws : String, name : Str
   if changed { self.persist_catalog() }
 }
 
-// Parses a workspace's peer catalog JSON `{ peerId: { peerName, servers: { srvName: { hash, tools } } } }`.
-fn parse_ws_peers_map(raw : String) -> Map[String, (String, Map[String, (String, Array[McpTool])])] {
-  let out : Map[String, (String, Map[String, (String, Array[McpTool])])] = Map::new()
+// Parses a workspace's peer catalog JSON `{ peerId: { peerName, unreachableSince?, servers: { srvName: { hash, tools } } } }`.
+fn parse_ws_peers_map(raw : String) -> Map[String, (String, Int64, Map[String, (String, Array[McpTool])])] {
+  let out : Map[String, (String, Int64, Map[String, (String, Array[McpTool])])] = Map::new()
   match base_codec::json_parse(raw) {
     Ok(Obj(pfs)) => {
       for pkv in pfs {
         let (peer_id, pentry) = pkv
         let peer_name = match station_common::json_str_field(pentry, "peerName") { Some(n) if n != "" => n; _ => peer_id }
+        let unreach = match base_codec::json_get(pentry, "unreachableSince") {
+          Some(Num(v, _)) if v > 0.0 => v.to_int64()
+          _ => 0L
+        }
         let srvs : Map[String, (String, Array[McpTool])] = Map::new()
         match base_codec::json_get(pentry, "servers") {
           Some(Obj(sfs)) => {
@@ -383,7 +394,7 @@ fn parse_ws_peers_map(raw : String) -> Map[String, (String, Map[String, (String,
           }
           _ => ()
         }
-        if srvs.length() > 0 { out.set(peer_id, (peer_name, srvs)) }
+        if srvs.length() > 0 { out.set(peer_id, (peer_name, unreach, srvs)) }
       }
     }
     _ => ()
@@ -391,14 +402,14 @@ fn parse_ws_peers_map(raw : String) -> Map[String, (String, Map[String, (String,
   out
 }
 
-fn serialize_ws_peers_map(m : Map[String, (String, Map[String, (String, Array[McpTool])])]) -> String {
+fn serialize_ws_peers_map(m : Map[String, (String, Int64, Map[String, (String, Array[McpTool])])]) -> String {
   let pkeys : Array[String] = []
   for k in m.keys() { pkeys.push(k) }
   pkeys.sort()
   let pfs : Array[(String, base_codec::Json)] = []
   for peer_id in pkeys {
     match m.get(peer_id) {
-      Some((peer_name, srvs)) => {
+      Some((peer_name, unreach, srvs)) => {
         let skeys : Array[String] = []
         for k in srvs.keys() { skeys.push(k) }
         skeys.sort()
@@ -414,7 +425,10 @@ fn serialize_ws_peers_map(m : Map[String, (String, Map[String, (String, Array[Mc
           }
         }
         if sfs.length() > 0 {
-          pfs.push((peer_id, base_codec::json_obj([("peerName", base_codec::json_str(peer_name)), ("servers", base_codec::json_obj(sfs))])))
+          let pf : Array[(String, base_codec::Json)] = [("peerName", base_codec::json_str(peer_name))]
+          if unreach > 0L { pf.push(("unreachableSince", base_codec::json_int64(unreach))) }
+          pf.push(("servers", base_codec::json_obj(sfs)))
+          pfs.push((peer_id, base_codec::json_obj(pf)))
         }
       }
       None => ()
@@ -423,22 +437,66 @@ fn serialize_ws_peers_map(m : Map[String, (String, Map[String, (String, Array[Mc
   base_codec::json_stringify(base_codec::json_obj(pfs))
 }
 
+fn ManagedMcp::mark_peer_reachable(self : ManagedMcp, ws : String, peer_id : String) -> Unit {
+  if ws == "" || peer_id == "" { return }
+  let pc = self.peer_catalog.lock()
+  let mut changed = false
+  match pc.get(ws) {
+    Some(raw) => {
+      let ws_map = parse_ws_peers_map(raw)
+      match ws_map.get(peer_id) {
+        Some((pn, unreach, srvs)) if unreach > 0L => {
+          ws_map.set(peer_id, (pn, 0L, srvs))
+          pc.set(ws, serialize_ws_peers_map(ws_map))
+          changed = true
+        }
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  self.peer_catalog.unlock()
+  if changed { self.persist_catalog() }
+}
+
+fn ManagedMcp::mark_peer_unreachable(self : ManagedMcp, ws : String, peer_id : String, now_ms : Int64) -> Unit {
+  if ws == "" || peer_id == "" || now_ms <= 0L { return }
+  let pc = self.peer_catalog.lock()
+  let mut changed = false
+  match pc.get(ws) {
+    Some(raw) => {
+      let ws_map = parse_ws_peers_map(raw)
+      match ws_map.get(peer_id) {
+        Some((pn, unreach, srvs)) if unreach == 0L => {
+          ws_map.set(peer_id, (pn, now_ms, srvs))
+          pc.set(ws, serialize_ws_peers_map(ws_map))
+          changed = true
+        }
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  self.peer_catalog.unlock()
+  if changed { self.persist_catalog() }
+}
+
 // Reconciles cached peer servers for `(ws, peer_id)` against a fresh digest `{ srvName: hash }`.
-// Immediately prunes removed servers; returns `[(srvName, expectedHash)]` for servers whose hash differs.
+// Clears `unreachableSince`, immediately prunes removed servers, and returns `[(srvName, expectedHash)]` to fetch.
 fn ManagedMcp::reconcile_peer_digest(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, digest : Map[String, String]) -> Array[(String, String)] {
   let pc = self.peer_catalog.lock()
   let ws_map = parse_ws_peers_map(pc.get(ws).unwrap_or("{}"))
   let mut changed = false
   let existing_srvs : Map[String, (String, Array[McpTool])] = match ws_map.get(peer_id) {
-    Some((old_name, srvs)) => {
-      if old_name != peer_name { changed = true }
+    Some((old_name, old_unreach, srvs)) => {
+      if old_name != peer_name || old_unreach > 0L { changed = true }
       let to_del : Array[String] = []
       for k in srvs.keys() { if !digest.contains(k) { to_del.push(k) } }
       for k in to_del { let _ = srvs.remove(k); changed = true }
       if srvs.length() == 0 && digest.length() == 0 {
         let _ = ws_map.remove(peer_id)
       } else {
-        ws_map.set(peer_id, (peer_name, srvs))
+        ws_map.set(peer_id, (peer_name, 0L, srvs))
       }
       srvs
     }
@@ -469,16 +527,16 @@ fn ManagedMcp::upsert_peer_server(self : ManagedMcp, ws : String, peer_id : Stri
   let ws_map = parse_ws_peers_map(pc.get(ws).unwrap_or("{}"))
   if tools.length() == 0 {
     match ws_map.get(peer_id) {
-      Some((pn, srvs)) => {
+      Some((pn, unreach, srvs)) => {
         let _ = srvs.remove(srv_name)
-        if srvs.length() == 0 { let _ = ws_map.remove(peer_id) } else { ws_map.set(peer_id, (pn, srvs)) }
+        if srvs.length() == 0 { let _ = ws_map.remove(peer_id) } else { ws_map.set(peer_id, (pn, unreach, srvs)) }
       }
       None => ()
     }
   } else {
-    let srvs = match ws_map.get(peer_id) { Some((_, s)) => s; None => Map::new() }
+    let srvs = match ws_map.get(peer_id) { Some((_, _, s)) => s; None => Map::new() }
     srvs.set(srv_name, (if hash != "" { hash } else { tools_catalog_hash(tools) }, tools))
-    ws_map.set(peer_id, (peer_name, srvs))
+    ws_map.set(peer_id, (peer_name, 0L, srvs))
   }
   if ws_map.length() == 0 { let _ = pc.remove(ws) } else { pc.set(ws, serialize_ws_peers_map(ws_map)) }
   self.peer_catalog.unlock()
@@ -509,29 +567,40 @@ fn ManagedMcp::replace_peer_servers(self : ManagedMcp, ws : String, peer_id : St
   if next.length() == 0 { return }
   let pc = self.peer_catalog.lock()
   let ws_map = parse_ws_peers_map(pc.get(ws).unwrap_or("{}"))
-  ws_map.set(peer_id, (peer_name, next))
+  ws_map.set(peer_id, (peer_name, 0L, next))
   pc.set(ws, serialize_ws_peers_map(ws_map))
   self.peer_catalog.unlock()
   self.persist_catalog()
 }
 
-fn ask_peer_bounded(plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, ws : String, peer_id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
-  if host_runtime::cancelled(stop) { return Err("stopped") }
+fn is_peer_reply_unreached(r : host_mesh::PeerReply, stop : host_runtime::CancelToken, err : String) -> Bool {
+  r.unreached && !r.stopping && !host_runtime::cancelled(stop) && err != host_mesh::PEER_TRANSPORT_BUSY && err != "station mesh stopped"
+}
+
+fn ask_peer_bounded(plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, ws : String, peer_id : String, req : base_codec::Json) -> (Result[base_codec::Json, String], Bool) {
+  if host_runtime::cancelled(stop) { return (Err("stopped"), false) }
   let q = host_mesh::ReplyQueue::new()
   let _ = plane.ask_background_to(Some(ws), peer_id, req, None, host_mesh::Reply::{ queue: q, token: 1L, wake: 0L })
   let mut left = PEER_LIST_MS
   let mut res : Result[base_codec::Json, String] = Err("timeout")
+  let mut unreached = true
   while left > 0L {
-    if host_runtime::cancelled(stop) { res = Err("stopped"); break }
+    if host_runtime::cancelled(stop) { res = Err("stopped"); unreached = false; break }
     let step = if left > 100L { 100L } else { left }
     match q.recv_timeout(step) {
-      Ok(Some(r)) => { res = match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(e) }; break }
-      Ok(None) => { res = Err("stopped"); break }
+      Ok(Some(r)) => {
+        match r.result {
+          Ok(a) => { res = Ok(a.json()); unreached = false }
+          Err(e) => { res = Err(e); unreached = is_peer_reply_unreached(r, stop, e) }
+        }
+        break
+      }
+      Ok(None) => { res = Err("stopped"); unreached = false; break }
       Err(_) => { left = left - step }
     }
   }
   q.close()
-  res
+  (res, unreached)
 }
 
 fn ManagedMcp::fetch_peer_servers(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, targets : Array[(String, String)]) -> Bool {
@@ -541,7 +610,8 @@ fn ManagedMcp::fetch_peer_servers(self : ManagedMcp, ws : String, peer_id : Stri
     if self.running.load() == 0 { return false }
     let (srv_name, expected_hash) = target
     let req = base_codec::json_obj([("method", base_codec::json_str("mcp.list")), ("workspace", base_codec::json_str(ws)), ("server", base_codec::json_str(srv_name))])
-    match ask_peer_bounded(plane, self.stop, ws, peer_id, req) {
+    let (ans_res, _) = ask_peer_bounded(plane, self.stop, ws, peer_id, req)
+    match ans_res {
       Ok(ans) => match base_codec::json_get(ans, "servers") {
         Some(Arr(xs)) => {
           let found_tools : Array[McpTool] = []
@@ -622,7 +692,7 @@ fn ManagedMcp::peer_changed(self : ManagedMcp, w : World, workers : Scope, peer_
   base_codec::json_obj([("ok", base_codec::json_bool(true))])
 }
 
-fn ManagedMcp::sync_peer(self : ManagedMcp, ws : String, peer_id : String, peer_name : String) -> Unit {
+fn ManagedMcp::sync_peer(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, now_ms : Int64) -> Unit {
   if self.running.load() == 0 || host_runtime::cancelled(self.stop) { return }
   let plane = match self.plane { Some(p) => p; None => return }
   let key = peer_sync_key(ws, peer_id)
@@ -634,7 +704,8 @@ fn ManagedMcp::sync_peer(self : ManagedMcp, ws : String, peer_id : String, peer_
   inflight.set(key, true)
   self.peer_inflight.unlock()
   let digest_req = base_codec::json_obj([("method", base_codec::json_str("mcp.digest")), ("workspace", base_codec::json_str(ws))])
-  match ask_peer_bounded(plane, self.stop, ws, peer_id, digest_req) {
+  let (digest_res, digest_unreached) = ask_peer_bounded(plane, self.stop, ws, peer_id, digest_req)
+  match digest_res {
     Ok(ans) => match base_codec::json_get(ans, "servers") {
       Some(Obj(fs)) => {
         let digest : Map[String, String] = Map::new()
@@ -648,18 +719,22 @@ fn ManagedMcp::sync_peer(self : ManagedMcp, ws : String, peer_id : String, peer_
       _ => ()
     }
     Err(err) => {
-      if station_common::ascii_lower(err).contains("unknown mcp peer method") {
+      if !station_common::ascii_lower(err).contains("unknown mcp peer method") {
+        if digest_unreached { self.mark_peer_unreachable(ws, peer_id, now_ms) }
+      } else {
         // Legacy peer fallback: pull full `mcp.list` once.
         let list_req = base_codec::json_obj([("method", base_codec::json_str("mcp.list")), ("workspace", base_codec::json_str(ws))])
-        match ask_peer_bounded(plane, self.stop, ws, peer_id, list_req) {
+        let (list_res, list_unreached) = ask_peer_bounded(plane, self.stop, ws, peer_id, list_req)
+        match list_res {
           Ok(ans) => match base_codec::json_get(ans, "servers") {
             Some(Arr(xs)) => {
+              self.mark_peer_reachable(ws, peer_id)
               self.replace_peer_servers(ws, peer_id, peer_name, xs)
               self.mark_peer_synced(ws, peer_id)
             }
             _ => ()
           }
-          Err(_) => ()
+          Err(_) => if list_unreached { self.mark_peer_unreachable(ws, peer_id, now_ms) }
         }
       }
     }
@@ -726,7 +801,7 @@ fn ManagedMcp::spawn_sync_all(self : ManagedMcp, w : World, workers : Scope) -> 
       self.peer_last_attempt.unlock()
       let m = self
       let w_id = ws
-      spawn(workers, fn() -> Unit { m.sync_peer(w_id, pid, pname) })
+      spawn(workers, fn() -> Unit { m.sync_peer(w_id, pid, pname, now) })
     }
   }
 }
@@ -768,7 +843,8 @@ fn ManagedMcp::broadcast_changed(self : ManagedMcp, w : World, workers : Scope) 
       spawn(workers, fn() -> Unit {
         match base_codec::json_parse(raw) {
           Ok(req) => {
-            if ask_peer_bounded(pl, m.stop, w_id, pid, req) is Err(_) {
+            let (bcast_res, _) = ask_peer_bounded(pl, m.stop, w_id, pid, req)
+            if bcast_res is Err(_) {
               let lb2 = m.last_broadcast.lock()
               if lb2.get(pk) == Some(sent_key) { lb2.set(pk, "__retry__") }
               m.last_broadcast.unlock()
@@ -816,10 +892,215 @@ pub fn ManagedMcp::exposed_for(self : ManagedMcp, w : World, ws : String) -> Arr
       let _ = self.input.send(McpTold::PeersSyncPeer(ws, p.0, p.1))
     }
   }
-  self.exposed_for_with_peers(ws, has_roster, current_peers)
+  self.exposed_for_with_peers(ws, has_roster, current_peers, clock_now_ms(w), PEER_OFFLINE_GRACE_MS)
 }
 
-fn ManagedMcp::exposed_for_with_peers(self : ManagedMcp, ws : String, has_roster : Bool, current_peers : Map[String, String]) -> Array[station_tools::ToolDecl] {
+// Effective external server names visible in `ws` (pure snapshot read, zero RPCs), used by Claude Code to mount `sf-<server>`.
+pub fn ManagedMcp::exposed_server_names_for(self : ManagedMcp, w : World, ws : String) -> Array[String] {
+  let mut has_roster = false
+  let current_peers : Map[String, String] = Map::new()
+  if self.data != "" && self.plane.is_some() && ws != "" {
+    match workspace_peers_opt(w, self.data, ws) {
+      Some(ps) => {
+        has_roster = true
+        for p in ps { current_peers.set(p.0, p.1) }
+      }
+      None => ()
+    }
+  }
+  self.exposed_server_names_with_peers(ws, has_roster, current_peers, clock_now_ms(w), PEER_OFFLINE_GRACE_MS)
+}
+
+fn ManagedMcp::exposed_server_names_with_peers(self : ManagedMcp, ws : String, has_roster : Bool, current_peers : Map[String, String], now_ms : Int64, grace_ms : Int64) -> Array[String] {
+  let ws_opt = if ws != "" { Some(ws) } else { None }
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[String] = []
+  let held = self.slots.lock()
+  for n in sorted_names(held) {
+    match held.get(n) {
+      Some(slot) if slot_visible_in_ws(slot, ws_opt) && slot.enabled && slot.tools().length() > 0 => {
+        if !seen.contains(n) { seen.set(n, true); out.push(n) }
+      }
+      _ => ()
+    }
+  }
+  self.slots.unlock()
+  if ws == "" { out.sort(); return out }
+  let pc = self.peer_catalog.lock()
+  let ws_raw = pc.get(ws).unwrap_or("{}")
+  self.peer_catalog.unlock()
+  let ws_map = parse_ws_peers_map(ws_raw)
+  if ws_map.length() == 0 { out.sort(); return out }
+  let local_servers = self.server_names_for(ws)
+  let active = filter_active_peers(ws_map, has_roster, current_peers, now_ms, grace_ms)
+  let (online_counts, total_counts) = count_peer_servers(active)
+  for item in active {
+    let (pid, _, online, srvs) = item
+    let tag = if pid.length() > 6 { pid.slice(0, 6) } else { pid }
+    for server in srvs.keys() {
+      let tools = match srvs.get(server) { Some((_, ts)) => ts; None => continue }
+      if tools.length() == 0 { continue }
+      let oc = online_counts.get(server).unwrap_or(0)
+      let tc = total_counts.get(server).unwrap_or(0)
+      let collides = local_servers.contains(server) || (if online { oc > 1 } else { oc > 0 || tc > 1 })
+      let prefix = if collides { tag + "_" + server } else { server }
+      if !seen.contains(prefix) { seen.set(prefix, true); out.push(prefix) }
+    }
+  }
+  out.sort()
+  out
+}
+
+// Bare tool declarations for `/mcp/x/<server>` (local slot or peer server matching effective prefix `server`).
+pub fn ManagedMcp::exposed_server_tools_for(self : ManagedMcp, w : World, ws : String, server : String) -> Array[station_tools::ToolDecl] {
+  if server == "" { return [] }
+  let ws_opt = if ws != "" { Some(ws) } else { None }
+  let held = self.slots.lock()
+  let local_decls : Array[station_tools::ToolDecl] = []
+  match held.get(server) {
+    Some(slot) if slot_visible_in_ws(slot, ws_opt) && slot.enabled => {
+      let tools = slot.tools()
+      if tools.length() > 0 {
+        let names : Array[String] = []
+        for t in tools { names.push(t.name) }
+        let mapped = station_tools::local_tool_names(server, names)
+        for i in 0..<tools.length() {
+          let t = tools[i]
+          local_decls.push(station_tools::ToolDecl::{ name: mapped[i].1, description: "[" + server + "] " + (if t.description != "" { t.description } else { t.name }), input_schema: t.input_schema, outward: true })
+        }
+      }
+    }
+    _ => ()
+  }
+  self.slots.unlock()
+  if local_decls.length() > 0 { return local_decls }
+  if ws == "" { return [] }
+  let mut has_roster = false
+  let current_peers : Map[String, String] = Map::new()
+  let due : Array[(String, String)] = []
+  if self.data != "" && self.plane.is_some() {
+    match workspace_peers_opt(w, self.data, ws) {
+      Some(ps) => {
+        has_roster = true
+        let now = clock_now_ms(w)
+        let synced_map = self.peer_synced.lock()
+        let attempt_map = self.peer_last_attempt.lock()
+        for p in ps {
+          current_peers.set(p.0, p.1)
+          let k = peer_sync_key(ws, p.0)
+          let cooldown = if synced_map.contains(k) { SYNCED_REVALIDATE_MS } else { RESYNC_COOLDOWN_MS }
+          let recent = match attempt_map.get(k) { Some(ts) => now - ts < cooldown; None => false }
+          if !recent {
+            attempt_map.set(k, now)
+            due.push(p)
+          }
+        }
+        self.peer_last_attempt.unlock()
+        self.peer_synced.unlock()
+      }
+      None => ()
+    }
+  }
+  if self.running.load() != 0 {
+    for p in due {
+      let _ = self.input.send(McpTold::PeersSyncPeer(ws, p.0, p.1))
+    }
+  }
+  self.exposed_server_tools_with_peers(ws, server, has_roster, current_peers, clock_now_ms(w), PEER_OFFLINE_GRACE_MS)
+}
+
+fn ManagedMcp::exposed_server_tools_with_peers(
+  self : ManagedMcp,
+  ws : String,
+  server : String,
+  has_roster : Bool,
+  current_peers : Map[String, String],
+  now_ms : Int64,
+  grace_ms : Int64,
+) -> Array[station_tools::ToolDecl] {
+  let pc = self.peer_catalog.lock()
+  let ws_raw = pc.get(ws).unwrap_or("{}")
+  self.peer_catalog.unlock()
+  let ws_map = parse_ws_peers_map(ws_raw)
+  let local_servers = self.server_names_for(ws)
+  let active = filter_active_peers(ws_map, has_roster, current_peers, now_ms, grace_ms)
+  let (online_counts, total_counts) = count_peer_servers(active)
+  let out : Array[station_tools::ToolDecl] = []
+  for item in active {
+    let (pid, peer_name, online, srvs) = item
+    let tag = if pid.length() > 6 { pid.slice(0, 6) } else { pid }
+    let skeys : Array[String] = []
+    for k in srvs.keys() { skeys.push(k) }
+    skeys.sort()
+    for srv_name in skeys {
+      let tools = match srvs.get(srv_name) { Some((_, ts)) => ts; None => continue }
+      if tools.length() == 0 { continue }
+      let oc = online_counts.get(srv_name).unwrap_or(0)
+      let tc = total_counts.get(srv_name).unwrap_or(0)
+      let collides = local_servers.contains(srv_name) || (if online { oc > 1 } else { oc > 0 || tc > 1 })
+      let prefix = if collides { tag + "_" + srv_name } else { srv_name }
+      if prefix != server { continue }
+      let names : Array[String] = []
+      for t in tools { names.push(t.name) }
+      let mapped = station_tools::local_tool_names(prefix, names)
+      for j in 0..<tools.length() {
+        let t = tools[j]
+        let description = "[" + srv_name + " @ " + peer_name + "] " + (if t.description != "" { t.description } else { t.name })
+        out.push(station_tools::ToolDecl::{ name: mapped[j].1, description: description, input_schema: t.input_schema, outward: true })
+      }
+    }
+  }
+  out
+}
+
+fn filter_active_peers(
+  ws_map : Map[String, (String, Int64, Map[String, (String, Array[McpTool])])],
+  has_roster : Bool,
+  current_peers : Map[String, String],
+  now_ms : Int64,
+  grace_ms : Int64,
+) -> Array[(String, String, Bool, Map[String, (String, Array[McpTool])])] {
+  let pkeys : Array[String] = []
+  for k in ws_map.keys() {
+    if has_roster && !current_peers.contains(k) { continue }
+    pkeys.push(k)
+  }
+  pkeys.sort()
+  let active : Array[(String, String, Bool, Map[String, (String, Array[McpTool])])] = []
+  for pid in pkeys {
+    match ws_map.get(pid) {
+      Some((stored_name, unreach, srvs)) => {
+        if unreach > 0L && grace_ms >= 0L && now_ms > 0L && now_ms - unreach >= grace_ms { continue }
+        let peer_name = if has_roster { current_peers.get(pid).unwrap_or(stored_name) } else { stored_name }
+        active.push((pid, peer_name, unreach == 0L, srvs))
+      }
+      None => ()
+    }
+  }
+  active
+}
+
+fn count_peer_servers(
+  active : Array[(String, String, Bool, Map[String, (String, Array[McpTool])])],
+) -> (Map[String, Int], Map[String, Int]) {
+  let online_counts : Map[String, Int] = Map::new()
+  let total_counts : Map[String, Int] = Map::new()
+  for item in active {
+    let (_, _, online, srvs) = item
+    for kv in srvs.keys() {
+      match srvs.get(kv) {
+        Some((_, tools)) if tools.length() > 0 => {
+          total_counts.set(kv, total_counts.get(kv).unwrap_or(0) + 1)
+          if online { online_counts.set(kv, online_counts.get(kv).unwrap_or(0) + 1) }
+        }
+        _ => ()
+      }
+    }
+  }
+  (online_counts, total_counts)
+}
+
+fn ManagedMcp::exposed_for_with_peers(self : ManagedMcp, ws : String, has_roster : Bool, current_peers : Map[String, String], now_ms : Int64 = 0L, grace_ms : Int64 = PEER_OFFLINE_GRACE_MS) -> Array[station_tools::ToolDecl] {
   let local = self.exposed_local_for(ws)
   if ws == "" { return local }
   let pc = self.peer_catalog.lock()
@@ -827,40 +1108,16 @@ fn ManagedMcp::exposed_for_with_peers(self : ManagedMcp, ws : String, has_roster
   self.peer_catalog.unlock()
   let ws_map = parse_ws_peers_map(ws_raw)
   if ws_map.length() == 0 {
-    let held = self.remote.lock()
-    let _ = held.remove(ws)
-    self.remote.unlock()
     return local
   }
 
   let local_servers = self.server_names_for(ws)
-  let pkeys : Array[String] = []
-  for k in ws_map.keys() {
-    if has_roster && !current_peers.contains(k) { continue }
-    pkeys.push(k)
-  }
-  pkeys.sort()
+  let active = filter_active_peers(ws_map, has_roster, current_peers, now_ms, grace_ms)
+  let (online_counts, total_counts) = count_peer_servers(active)
 
-  let counts : Map[String, Int] = Map::new()
-  for pid in pkeys {
-    match ws_map.get(pid) {
-      Some((_, srvs)) => {
-        for kv in srvs.keys() {
-          match srvs.get(kv) {
-            Some((_, tools)) if tools.length() > 0 => counts.set(kv, counts.get(kv).unwrap_or(0) + 1)
-            _ => ()
-          }
-        }
-      }
-      None => ()
-    }
-  }
-
-  let remote : Array[base_codec::Json] = []
   let decls : Array[station_tools::ToolDecl] = []
-  for pid in pkeys {
-    let (stored_name, srvs) = match ws_map.get(pid) { Some(v) => v; None => continue }
-    let peer_name = if has_roster { current_peers.get(pid).unwrap_or(stored_name) } else { stored_name }
+  for item in active {
+    let (pid, peer_name, online, srvs) = item
     let tag = if pid.length() > 6 { pid.slice(0, 6) } else { pid }
     let skeys : Array[String] = []
     for k in srvs.keys() { skeys.push(k) }
@@ -868,7 +1125,10 @@ fn ManagedMcp::exposed_for_with_peers(self : ManagedMcp, ws : String, has_roster
     for server in skeys {
       let tools = match srvs.get(server) { Some((_, ts)) => ts; None => continue }
       if tools.length() == 0 { continue }
-      let prefix = if local_servers.contains(server) || counts.get(server).unwrap_or(0) > 1 { tag + "_" + server } else { server }
+      let oc = online_counts.get(server).unwrap_or(0)
+      let tc = total_counts.get(server).unwrap_or(0)
+      let collides = local_servers.contains(server) || (if online { oc > 1 } else { oc > 0 || tc > 1 })
+      let prefix = if collides { tag + "_" + server } else { server }
       let names : Array[String] = []
       for t in tools { names.push(t.name) }
       let mapped = station_tools::exported_tool_names(prefix, names)
@@ -877,19 +1137,167 @@ fn ManagedMcp::exposed_for_with_peers(self : ManagedMcp, ws : String, has_roster
         let exported = mapped[j].1
         let description = "[" + server + " @ " + peer_name + "] " + (if t.description != "" { t.description } else { t.name })
         decls.push(station_tools::ToolDecl::{ name: exported, description: description, input_schema: t.input_schema, outward: true })
-        remote.push(base_codec::json_obj([("name", base_codec::json_str(exported)), ("peer", base_codec::json_str(pid)), ("peerName", base_codec::json_str(peer_name)), ("server", base_codec::json_str(server)), ("tool", base_codec::json_str(t.name))]))
       }
     }
   }
-  let held = self.remote.lock()
-  held.set(ws, base_codec::json_stringify(base_codec::json_arr(remote)))
-  self.remote.unlock()
   // (this station's own first; a remote name taken already is not given again)
   let out : Array[station_tools::ToolDecl] = []
   let seen : Map[String, Bool] = Map::new()
   for d in local { seen.set(d.name, true); out.push(d) }
   for d in decls { if !seen.contains(d.name) { seen.set(d.name, true); out.push(d) } }
   out
+}
+
+fn ManagedMcp::current_peers_for(self : ManagedMcp, w : World, ws : String) -> (Bool, Map[String, String]) {
+  let mut has_roster = false
+  let current_peers : Map[String, String] = Map::new()
+  if self.data != "" && self.plane.is_some() && ws != "" {
+    match workspace_peers_opt(w, self.data, ws) {
+      Some(ps) => {
+        has_roster = true
+        for p in ps { current_peers.set(p.0, p.1) }
+      }
+      None => ()
+    }
+  }
+  (has_roster, current_peers)
+}
+
+// Full-catalog call resolution for `/mcp` (`exported` tool name): ignores `unreachableSince` grace eviction,
+// always routes `<peerTag>_<server>` to that exact peer, and routes bare `<server>` to its unique online peer
+// (or unique peer total if none online), unless shadowed by a local server.
+fn ManagedMcp::resolve_remote_call(self : ManagedMcp, w : World, ws : String, exported : String) -> Option[(String, String, String, String)] {
+  let (has_roster, current_peers) = self.current_peers_for(w, ws)
+  self.resolve_remote_call_with_peers(ws, exported, has_roster, current_peers)
+}
+
+fn ManagedMcp::resolve_remote_call_with_peers(self : ManagedMcp, ws : String, exported : String, has_roster : Bool, current_peers : Map[String, String]) -> Option[(String, String, String, String)] {
+  let pc = self.peer_catalog.lock()
+  let ws_raw = pc.get(ws).unwrap_or("{}")
+  self.peer_catalog.unlock()
+  let ws_map = parse_ws_peers_map(ws_raw)
+  if ws_map.length() == 0 { return None }
+  let all_peers = filter_active_peers(ws_map, has_roster, current_peers, 0L, -1L)
+
+  // 1. Exact `<peerTag>_<srvName>` match always routes to that exact peer.
+  for item in all_peers {
+    let (pid, peer_name, _, srvs) = item
+    let tag = if pid.length() > 6 { pid.slice(0, 6) } else { pid }
+    if !exported.starts_with(tag + "_") { continue }
+    let skeys : Array[String] = []
+    for k in srvs.keys() { skeys.push(k) }
+    skeys.sort()
+    for srv_name in skeys {
+      let tools = match srvs.get(srv_name) { Some((_, ts)) => ts; None => continue }
+      if tools.length() == 0 { continue }
+      let prefix = tag + "_" + srv_name
+      let names : Array[String] = []
+      for t in tools { names.push(t.name) }
+      let mapped = station_tools::exported_tool_names(prefix, names)
+      for i in 0..<tools.length() {
+        if mapped[i].1 == exported { return Some((pid, peer_name, srv_name, tools[i].name)) }
+      }
+    }
+  }
+
+  // 2. Bare `<srvName>` match routes to unique online holder (or unique total holder if none online),
+  // unless a local server owns `<srvName>`.
+  let local_servers = self.server_names_for(ws)
+  let (online_counts, total_counts) = count_peer_servers(all_peers)
+  for item in all_peers {
+    let (pid, peer_name, online, srvs) = item
+    let skeys : Array[String] = []
+    for k in srvs.keys() { skeys.push(k) }
+    skeys.sort()
+    for srv_name in skeys {
+      if local_servers.contains(srv_name) { continue }
+      let tools = match srvs.get(srv_name) { Some((_, ts)) => ts; None => continue }
+      if tools.length() == 0 { continue }
+      let oc = online_counts.get(srv_name).unwrap_or(0)
+      let tc = total_counts.get(srv_name).unwrap_or(0)
+      let eligible = if online { oc == 1 } else { oc == 0 && tc == 1 }
+      if !eligible { continue }
+      let names : Array[String] = []
+      for t in tools { names.push(t.name) }
+      let mapped = station_tools::exported_tool_names(srv_name, names)
+      for i in 0..<tools.length() {
+        if mapped[i].1 == exported { return Some((pid, peer_name, srv_name, tools[i].name)) }
+      }
+    }
+  }
+  None
+}
+
+// Full-catalog call resolution for `/mcp/x/<server>` (`tool_name` within `server`).
+fn ManagedMcp::resolve_remote_server_call(self : ManagedMcp, w : World, ws : String, server : String, tool_name : String) -> Option[(String, String, String, String)] {
+  let (has_roster, current_peers) = self.current_peers_for(w, ws)
+  self.resolve_remote_server_call_with_peers(ws, server, tool_name, has_roster, current_peers)
+}
+
+fn match_peer_server_tool(prefix : String, tools : Array[McpTool], tool_name : String) -> Option[String] {
+  let names : Array[String] = []
+  for t in tools { names.push(t.name) }
+  let local_mapped = station_tools::local_tool_names(prefix, names)
+  let full_mapped = station_tools::exported_tool_names(prefix, names)
+  let full = prefix + "__" + tool_name
+  for i in 0..<tools.length() {
+    if local_mapped[i].1 == tool_name || full_mapped[i].1 == full || full_mapped[i].1 == tool_name {
+      return Some(tools[i].name)
+    }
+  }
+  None
+}
+
+fn ManagedMcp::resolve_remote_server_call_with_peers(self : ManagedMcp, ws : String, server : String, tool_name : String, has_roster : Bool, current_peers : Map[String, String]) -> Option[(String, String, String, String)] {
+  let pc = self.peer_catalog.lock()
+  let ws_raw = pc.get(ws).unwrap_or("{}")
+  self.peer_catalog.unlock()
+  let ws_map = parse_ws_peers_map(ws_raw)
+  if ws_map.length() == 0 { return None }
+  let all_peers = filter_active_peers(ws_map, has_roster, current_peers, 0L, -1L)
+
+  // 1. Exact `<peerTag>_<srvName>` always routes directly to that peer.
+  for item in all_peers {
+    let (pid, peer_name, _, srvs) = item
+    let tag = if pid.length() > 6 { pid.slice(0, 6) } else { pid }
+    let tag_prefix = tag + "_"
+    if !server.starts_with(tag_prefix) { continue }
+    let srv_name = server.slice(tag_prefix.length(), server.length())
+    let tools = match srvs.get(srv_name) { Some((_, ts)) => ts; None => continue }
+    if tools.length() == 0 { continue }
+    match match_peer_server_tool(server, tools, tool_name) {
+      Some(orig) => return Some((pid, peer_name, srv_name, orig))
+      None => ()
+    }
+  }
+
+  // 2. Bare `<srvName>` routes to unique online holder (or unique total holder if none online),
+  // unless a local server owns `<srvName>`.
+  let local_servers = self.server_names_for(ws)
+  if local_servers.contains(server) { return None }
+  let online_holders : Array[(String, String, Array[McpTool])] = []
+  let all_holders : Array[(String, String, Array[McpTool])] = []
+  for item in all_peers {
+    let (pid, peer_name, online, srvs) = item
+    let tools = match srvs.get(server) { Some((_, ts)) => ts; None => continue }
+    if tools.length() == 0 { continue }
+    all_holders.push((pid, peer_name, tools))
+    if online { online_holders.push((pid, peer_name, tools)) }
+  }
+  let chosen = if online_holders.length() == 1 {
+    Some(online_holders[0])
+  } else if online_holders.length() == 0 && all_holders.length() == 1 {
+    Some(all_holders[0])
+  } else {
+    None
+  }
+  match chosen {
+    Some((pid, peer_name, tools)) => match match_peer_server_tool(server, tools, tool_name) {
+      Some(orig) => Some((pid, peer_name, server, orig))
+      None => None
+    }
+    None => None
+  }
 }
 
 fn ManagedMcp::server_names_for(self : ManagedMcp, ws : String) -> Array[String] {

@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "i18n"
+import "views"
 
 /// A provider as `SOURCES` lists it.
 struct FmSource {
@@ -441,9 +442,14 @@ fn fm_sign_in_runtime(runtime : String) -> (String, String) {
 }
 
 /// `signInOf`: a sign-in's provider as the steps name it, and its kind.
-fn fm_sign_in_of(runtime : String, access : String, service : String) -> (String, String) {
+fn fm_sign_in_of(runtime : String, access : String, service : String, plan : String = "") -> (String, String) {
   if service == "colab" {
     return ("Google Colab", "colab")
+  }
+  // (the Google AI Ultra plan, whichever runtime signs in to it, or a runtime of it that says no plan: Google's, its
+  // steps' words its own: no code shown, the address the browser ends on pasted back)
+  if plan == views::ULTRA_PLAN || (plan == "" && ch_has(views::ULTRA_RUNTIMES, runtime)) {
+    return ("Google", "google-ultra")
   }
   if access == "opencode-go" {
     return ("OpenCode", "opencode")

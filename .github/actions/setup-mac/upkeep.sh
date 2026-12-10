@@ -11,29 +11,164 @@ set -u
 checkout=${1:-.}
 
 # Single-flight non-blocking kernel file lock (`lockf` on Darwin, `flock` on Linux):
-# concurrent Mini1 runners starting on the same push skip immediately rather than running
-# duplicate prunes and `du -sm` scans simultaneously. The kernel releases the lock automatically
-# if the holder exits or is SIGKILLed, and never steals a live holder's lock regardless of age.
+# concurrent Mini1 runners starting on the same push skip immediately rather than running duplicate prunes
+# simultaneously (the `du` breakdown runs after the lock, one per 30 minutes by its stamp). The kernel releases the lock
+# automatically if the holder exits or is SIGKILLed, and never steals a live holder's lock regardless of age.
+# UPKEEP_WAIT_SEC=<n> (disk-floor.sh's) waits up to n seconds for a running upkeep instead of skipping at once.
 upkeep_dir="$HOME/stillfail-ci"
 mkdir -p "$upkeep_dir" 2>/dev/null || true
 if [ "${UPKEEP_LOCKED:-0}" != 1 ]; then
   upkeep_lock="${UPKEEP_LOCK_FILE:-$upkeep_dir/.upkeep.lock}"
   mkdir -p "$(dirname "$upkeep_lock")" 2>/dev/null || true
   if command -v lockf >/dev/null 2>&1; then
-    UPKEEP_LOCKED=1 lockf -s -k -t 0 "$upkeep_lock" sh "$0" "$@"
+    UPKEEP_LOCKED=1 UPKEEP_DIAG_AFTER=1 lockf -s -k -t "${UPKEEP_WAIT_SEC:-0}" "$upkeep_lock" sh "$0" "$@"
     rc=$?
   elif command -v flock >/dev/null 2>&1; then
-    UPKEEP_LOCKED=1 flock -n -E 75 "$upkeep_lock" sh "$0" "$@"
+    if [ "${UPKEEP_WAIT_SEC:-0}" -gt 0 ]; then wait_flag="-w $UPKEEP_WAIT_SEC"; else wait_flag=-n; fi
+    # shellcheck disable=SC2086
+    UPKEEP_LOCKED=1 UPKEEP_DIAG_AFTER=1 flock $wait_flag -E 75 "$upkeep_lock" sh "$0" "$@"
     rc=$?
   else
     UPKEEP_LOCKED=1 sh "$0" "$@"
     rc=$?
   fi
+  if [ "$rc" -eq 76 ]; then
+    UPKEEP_LOCKED=1 UPKEEP_DIAG_ONLY=1 sh "$0" "$@"
+    exit $?
+  fi
   if [ "$rc" -eq 75 ]; then
-    echo "upkeep: skipped (already running)"
+    if [ "${UPKEEP_WAIT_SEC:-0}" -gt 0 ]; then echo "upkeep: skipped (still running after ${UPKEEP_WAIT_SEC} s)"; else echo "upkeep: skipped (already running)"; fi
     exit 0
   fi
   exit "$rc"
+fi
+
+sys_tmp=${UPKEEP_TMP_ROOT:-/tmp}
+tmp_primary=${TMPDIR:-/tmp}
+# The low-disk breakdown: sizes of CI's own paths, once below 25 GiB free (at most every 30 minutes).
+upkeep_diag() {
+  free_kb=${UPKEEP_FREE_KB:-$(df -Pk / | awk 'NR==2 {print $4}')}
+  diag_stamp="${UPKEEP_DIAG_STAMP:-$upkeep_dir/.upkeep-diag}"
+  if [ "${UPKEEP_FORCE_DIAG:-0}" = 1 ] || { [ "${free_kb:-0}" -lt 26214400 ] && [ -z "$(find "$diag_stamp" -mmin -30 2>/dev/null)" ]; }; then
+    touch "$diag_stamp" 2>/dev/null || true
+    summary=""
+    for d in \
+      "$HOME/stillfail-ci" \
+      "$HOME/Library/Caches/stillfail-native" \
+      "$HOME/Library/Caches/stillfail-build" \
+      "$HOME/.cache/pion" \
+      "$HOME/.cache/pion-station-toolchain" \
+      "$HOME/.cache/pion-ui-toolchain" \
+      "$HOME/.cache/pion-ui-toolchain-mac" \
+      "$HOME/.cargo" \
+      "$HOME/.gradle" \
+      "$HOME/Library/Developer/CoreSimulator" \
+      "$HOME/Library/Developer/Xcode" \
+      "$HOME/Library/pnpm" \
+      "$HOME"/actions-runner*; do
+      [ -d "$d" ] || continue
+      mb=$(du -sm "$d" 2>/dev/null | awk '{print $1}')
+      [ -n "$mb" ] && summary="${summary} ${d#"$HOME"/}=${mb}MB"
+    done
+    if [ -d "$tmp_primary" ]; then
+      mb=$(du -sm "$tmp_primary" 2>/dev/null | awk '{print $1}')
+      [ -n "$mb" ] && summary="${summary} TMPDIR=${mb}MB"
+    fi
+    if [ "${tmp_primary%/}" != "${sys_tmp%/}" ] && [ -d "$sys_tmp" ]; then
+      mb=$(du -Hsm "$sys_tmp" 2>/dev/null | awk '{print $1}')
+      [ -n "$mb" ] && summary="${summary} sys_tmp=${mb}MB"
+    fi
+    if [ -n "$summary" ]; then echo "upkeep low-disk breakdown:${summary}"; fi
+    sub_summary=""
+    for d in "$HOME/stillfail-ci"/* "$HOME/.cache/pion"/* "$HOME/Library/Caches"/*; do
+      [ -d "$d" ] || continue
+      case "$d" in
+        "$HOME/Library/Caches/stillfail-native"|"$HOME/Library/Caches/stillfail-build") continue ;;
+      esac
+      mb=$(du -sm "$d" 2>/dev/null | awk '{print $1}')
+      [ -n "$mb" ] && [ "$mb" -ge 100 ] && sub_summary="${sub_summary} ${d#"$HOME"/}=${mb}MB"
+    done
+    if [ -n "$sub_summary" ]; then echo "upkeep low-disk subdirs:${sub_summary}"; fi
+    tmp_min_mb=${UPKEEP_TMP_DIAG_MIN_MB:-100}
+    tmp_summary=""
+    tmp_groups=""
+    for pair in "TMPDIR:$tmp_primary" "sys_tmp:$sys_tmp"; do
+      label=${pair%%:*}
+      root=${pair#*:}
+      [ "$label" = "sys_tmp" ] && [ "${tmp_primary%/}" = "${sys_tmp%/}" ] && continue
+      [ -d "$root" ] || continue
+      has_entry=$(find -H "$root" -mindepth 1 -maxdepth 1 2>/dev/null | head -n 1)
+      [ -n "$has_entry" ] || continue
+      scan=$(find -H "$root" -mindepth 1 -maxdepth 1 -print0 2>/dev/null \
+        | xargs -0 du -sm 2>/dev/null \
+        | awk -v lbl="$label" -v min="$tmp_min_mb" '
+            function norm_group(name,   g, head, sep) {
+              g = name
+              while (match(g, /[-_.]([0-9a-fA-F]*[0-9][0-9a-fA-F]*|[0-9A-F][0-9A-F][0-9A-F][0-9A-F]+)$/)) {
+                head = substr(g, 1, RSTART - 1)
+                sep = substr(g, RSTART, 1)
+                if (length(head) < 2) break
+                g = head sep
+                if (match(head, /[-_.]([0-9a-fA-F]*[0-9][0-9a-fA-F]*|[0-9A-F][0-9A-F][0-9A-F][0-9A-F]+)$/)) {
+                  g = head
+                } else {
+                  break
+                }
+              }
+              if (g !~ /[-_.]$/ && match(g, /[-_.][^-_.]+$/)) {
+                head = substr(g, 1, RSTART - 1)
+                sep = substr(g, RSTART, 1)
+                if (length(head) >= 2) g = head sep
+              }
+              return g
+            }
+            {
+              mb = $1 + 0
+              sub(/^[0-9]+[[:space:]]+/, "")
+              sub(/\/+$/, "")
+              n = split($0, parts, "/")
+              name = parts[n]
+              gsub(/[[:space:]]+/, "_", name)
+              if (mb >= min + 0) {
+                printf "T\t%d\t%s/%s\n", mb, lbl, name
+              }
+              grp = norm_group(name)
+              gsum[grp] += mb
+              gcnt[grp] += 1
+            }
+            END {
+              for (grp in gsum) {
+                if (gcnt[grp] >= 2 && gsum[grp] >= min + 0) {
+                  printf "G\t%d\t%s/%s*\t%d\n", gsum[grp], lbl, grp, gcnt[grp]
+                }
+              }
+            }')
+      top=$(printf '%s\n' "$scan" | awk -F '\t' '$1 == "T" { print $2 "\t" $3 }' \
+        | sort -rn | head -n 10 \
+        | awk -F '\t' '{ printf " %s=%sMB", $2, $1 }')
+      grp=$(printf '%s\n' "$scan" | awk -F '\t' '$1 == "G" { print $2 "\t" $3 "\t" $4 }' \
+        | sort -rn | head -n 10 \
+        | awk -F '\t' '{ printf " %s=%sMB(n=%s)", $2, $1, $3 }')
+      tmp_summary="${tmp_summary}${top}"
+      tmp_groups="${tmp_groups}${grp}"
+    done
+    if [ -n "$tmp_summary" ]; then echo "upkeep low-disk tmp:${tmp_summary}"; fi
+    # Diagnostic-only prefix grouping (verify non-test creators before adding any prefix to cleanup rules).
+    if [ -n "$tmp_groups" ]; then echo "upkeep low-disk tmp-groups:${tmp_groups}"; fi
+    sccache_bin="${UPKEEP_SCCACHE:-/opt/homebrew/bin/sccache}"
+    sccache_running="${UPKEEP_SCCACHE_RUNNING:-}"
+    if [ -z "$sccache_running" ]; then
+      if pgrep -x sccache >/dev/null 2>&1; then sccache_running=1; else sccache_running=0; fi
+    fi
+    if [ -x "$sccache_bin" ] && [ "$sccache_running" = 1 ]; then
+      sc_max=$(SCCACHE_DIR="$upkeep_dir/sccache" "$sccache_bin" --show-stats 2>/dev/null | awk '/Max cache size/ {print $4, $5; exit}' || true)
+      [ -n "$sc_max" ] && echo "upkeep low-disk sccache: max=${sc_max}"
+    fi
+  fi
+}
+if [ "${UPKEEP_DIAG_ONLY:-0}" = 1 ]; then
+  upkeep_diag
+  exit 0
 fi
 
 # Re-check the 10m (below 25 GiB) / 60m cadence inside the lock before touching the stamp so
@@ -155,8 +290,6 @@ done
 # of merges cannot accumulate gigabytes before cleanup; longer release/deploy/side dirs keep the 240 m / 60 m guard.
 # Live station runtime dirs (sf-adb-*, sf-ssh-*, sf-file-*, stillfail-terminals, stillfail-zips, stillfail-device-chrome)
 # are intentionally excluded.
-sys_tmp=${UPKEEP_TMP_ROOT:-/tmp}
-tmp_primary=${TMPDIR:-/tmp}
 rm_err_count=0
 upkeep_rm_stale() {
   stale_dir=$1
@@ -262,121 +395,7 @@ if [ "${UPKEEP_SKIP_SIMCTL:-0}" != 1 ] && mkdir "$lock" 2>/dev/null; then
 fi
 
 echo "disk after upkeep: $(df -h / | awk 'NR==2 {print $4 " free of " $2}')"
-free_kb=${UPKEEP_FREE_KB:-$(df -Pk / | awk 'NR==2 {print $4}')}
-diag_stamp="${UPKEEP_DIAG_STAMP:-$upkeep_dir/.upkeep-diag}"
-if [ "${UPKEEP_FORCE_DIAG:-0}" = 1 ] || { [ "${free_kb:-0}" -lt 26214400 ] && [ -z "$(find "$diag_stamp" -mmin -30 2>/dev/null)" ]; }; then
-  touch "$diag_stamp" 2>/dev/null || true
-  summary=""
-  for d in \
-    "$HOME/stillfail-ci" \
-    "$HOME/Library/Caches/stillfail-native" \
-    "$HOME/Library/Caches/stillfail-build" \
-    "$HOME/.cache/pion" \
-    "$HOME/.cache/pion-station-toolchain" \
-    "$HOME/.cache/pion-ui-toolchain" \
-    "$HOME/.cache/pion-ui-toolchain-mac" \
-    "$HOME/.cargo" \
-    "$HOME/.gradle" \
-    "$HOME/Library/Developer/CoreSimulator" \
-    "$HOME/Library/Developer/Xcode" \
-    "$HOME/Library/pnpm" \
-    "$HOME"/actions-runner*; do
-    [ -d "$d" ] || continue
-    mb=$(du -sm "$d" 2>/dev/null | awk '{print $1}')
-    [ -n "$mb" ] && summary="${summary} ${d#"$HOME"/}=${mb}MB"
-  done
-  if [ -d "$tmp_primary" ]; then
-    mb=$(du -sm "$tmp_primary" 2>/dev/null | awk '{print $1}')
-    [ -n "$mb" ] && summary="${summary} TMPDIR=${mb}MB"
-  fi
-  if [ "${tmp_primary%/}" != "${sys_tmp%/}" ] && [ -d "$sys_tmp" ]; then
-    mb=$(du -Hsm "$sys_tmp" 2>/dev/null | awk '{print $1}')
-    [ -n "$mb" ] && summary="${summary} sys_tmp=${mb}MB"
-  fi
-  if [ -n "$summary" ]; then echo "upkeep low-disk breakdown:${summary}"; fi
-  sub_summary=""
-  for d in "$HOME/stillfail-ci"/* "$HOME/.cache/pion"/* "$HOME/Library/Caches"/*; do
-    [ -d "$d" ] || continue
-    case "$d" in
-      "$HOME/Library/Caches/stillfail-native"|"$HOME/Library/Caches/stillfail-build") continue ;;
-    esac
-    mb=$(du -sm "$d" 2>/dev/null | awk '{print $1}')
-    [ -n "$mb" ] && [ "$mb" -ge 100 ] && sub_summary="${sub_summary} ${d#"$HOME"/}=${mb}MB"
-  done
-  if [ -n "$sub_summary" ]; then echo "upkeep low-disk subdirs:${sub_summary}"; fi
-  tmp_min_mb=${UPKEEP_TMP_DIAG_MIN_MB:-100}
-  tmp_summary=""
-  tmp_groups=""
-  for pair in "TMPDIR:$tmp_primary" "sys_tmp:$sys_tmp"; do
-    label=${pair%%:*}
-    root=${pair#*:}
-    [ "$label" = "sys_tmp" ] && [ "${tmp_primary%/}" = "${sys_tmp%/}" ] && continue
-    [ -d "$root" ] || continue
-    has_entry=$(find -H "$root" -mindepth 1 -maxdepth 1 2>/dev/null | head -n 1)
-    [ -n "$has_entry" ] || continue
-    scan=$(find -H "$root" -mindepth 1 -maxdepth 1 -print0 2>/dev/null \
-      | xargs -0 du -sm 2>/dev/null \
-      | awk -v lbl="$label" -v min="$tmp_min_mb" '
-          function norm_group(name,   g, head, sep) {
-            g = name
-            while (match(g, /[-_.]([0-9a-fA-F]*[0-9][0-9a-fA-F]*|[0-9A-F][0-9A-F][0-9A-F][0-9A-F]+)$/)) {
-              head = substr(g, 1, RSTART - 1)
-              sep = substr(g, RSTART, 1)
-              if (length(head) < 2) break
-              g = head sep
-              if (match(head, /[-_.]([0-9a-fA-F]*[0-9][0-9a-fA-F]*|[0-9A-F][0-9A-F][0-9A-F][0-9A-F]+)$/)) {
-                g = head
-              } else {
-                break
-              }
-            }
-            if (g !~ /[-_.]$/ && match(g, /[-_.][^-_.]+$/)) {
-              head = substr(g, 1, RSTART - 1)
-              sep = substr(g, RSTART, 1)
-              if (length(head) >= 2) g = head sep
-            }
-            return g
-          }
-          {
-            mb = $1 + 0
-            sub(/^[0-9]+[[:space:]]+/, "")
-            sub(/\/+$/, "")
-            n = split($0, parts, "/")
-            name = parts[n]
-            gsub(/[[:space:]]+/, "_", name)
-            if (mb >= min + 0) {
-              printf "T\t%d\t%s/%s\n", mb, lbl, name
-            }
-            grp = norm_group(name)
-            gsum[grp] += mb
-            gcnt[grp] += 1
-          }
-          END {
-            for (grp in gsum) {
-              if (gcnt[grp] >= 2 && gsum[grp] >= min + 0) {
-                printf "G\t%d\t%s/%s*\t%d\n", gsum[grp], lbl, grp, gcnt[grp]
-              }
-            }
-          }')
-    top=$(printf '%s\n' "$scan" | awk -F '\t' '$1 == "T" { print $2 "\t" $3 }' \
-      | sort -rn | head -n 10 \
-      | awk -F '\t' '{ printf " %s=%sMB", $2, $1 }')
-    grp=$(printf '%s\n' "$scan" | awk -F '\t' '$1 == "G" { print $2 "\t" $3 "\t" $4 }' \
-      | sort -rn | head -n 10 \
-      | awk -F '\t' '{ printf " %s=%sMB(n=%s)", $2, $1, $3 }')
-    tmp_summary="${tmp_summary}${top}"
-    tmp_groups="${tmp_groups}${grp}"
-  done
-  if [ -n "$tmp_summary" ]; then echo "upkeep low-disk tmp:${tmp_summary}"; fi
-  # Diagnostic-only prefix grouping (verify non-test creators before adding any prefix to cleanup rules).
-  if [ -n "$tmp_groups" ]; then echo "upkeep low-disk tmp-groups:${tmp_groups}"; fi
-  sccache_bin="${UPKEEP_SCCACHE:-/opt/homebrew/bin/sccache}"
-  sccache_running="${UPKEEP_SCCACHE_RUNNING:-}"
-  if [ -z "$sccache_running" ]; then
-    if pgrep -x sccache >/dev/null 2>&1; then sccache_running=1; else sccache_running=0; fi
-  fi
-  if [ -x "$sccache_bin" ] && [ "$sccache_running" = 1 ]; then
-    sc_max=$(SCCACHE_DIR="$upkeep_dir/sccache" "$sccache_bin" --show-stats 2>/dev/null | awk '/Max cache size/ {print $4, $5; exit}' || true)
-    [ -n "$sc_max" ] && echo "upkeep low-disk sccache: max=${sc_max}"
-  fi
-fi
+# The low-disk breakdown runs after the lock is let go (its `du` scans take minutes on a full disk, and disk-floor.sh
+# waits on the lock): the locked run ends 76 and the wrapper runs it alone.
+if [ "${UPKEEP_DIAG_AFTER:-0}" = 1 ]; then exit 76; fi
+upkeep_diag

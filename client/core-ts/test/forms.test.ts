@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { conform } from "../src/conform.ts";
 import { CoreError } from "../src/error.ts";
 import * as format from "../src/format.ts";
-import { ConnectFlows, DecisionForms, PolicyForms, ProfileFlows, Tokens } from "../src/forms.ts";
+import { ConnectFlows, DecisionForms, PolicyForms, ProfileFlows, stationRuntimes, Tokens, ultraEntries } from "../src/forms.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import { profile as shownProfile, signInOf } from "../src/present.ts";
 import type { Topic } from "../src/protocol.ts";
@@ -482,7 +482,8 @@ test("every_sign_in_names_whom_it_goes_to_and_its_steps_words_alike_on_the_add_p
   for (const tile of tiles) {
     flows.change(topic, 1, "edit", { provider: tile.id });
     const view = flows.value(topic);
-    const methods: string[] = view.step === "method" ? view.choices.map((c: J) => c.id) : [view.method ?? ""];
+    // (the ways, and beneath Google's the tools of its Google AI Ultra)
+    const methods: string[] = view.step === "method" ? [...view.choices.map((c: J) => c.id), ...(view.ultra?.providers ?? []).map((p: J) => p.id)] : [view.method ?? ""];
     for (const method of methods) {
       flows.change(topic, 1, "edit", { provider: tile.id });
       if (method !== "") flows.change(topic, 1, "edit", { method });
@@ -495,7 +496,7 @@ test("every_sign_in_names_whom_it_goes_to_and_its_steps_words_alike_on_the_add_p
   assert.deepEqual(format.RUNTIMES.filter((r) => signInOf(r).provider !== ""), format.RUNTIMES.filter((r) => planned.has(r)));
   assert.deepEqual(
     [...new Set(signIns.map((x) => x.kind))].sort(),
-    ["chatgpt", "claude", "colab", "copilot", "cursor", "devin", "google", "grok", "kimi", "kiro", "opencode"],
+    ["chatgpt", "claude", "colab", "copilot", "cursor", "devin", "google", "google-ultra", "grok", "kimi", "kiro", "opencode"],
   );
   assert.deepEqual(signIns.find((x) => x.runtime === "copilot"), { runtime: "copilot", provider: "GitHub", kind: "copilot" });
   // A runtime or access named as an object's own (a profile written by hand) is no sign-in, nor breaks the list.
@@ -901,6 +902,105 @@ test("Google Vertex AI is offered as a way under the Google tile when google-ver
   view = flows.value(topic);
   assert.equal(view.step, "method");
   assert.deepEqual(view.choices.map((c: J) => c.id), ["plan", "enterprise", "vertex"]);
+});
+
+test("google_ai_ultra_in_pi_is_a_section_of_its_own_beneath_the_google_tiles_ways_where_the_station_runs_pi_and_signs_in_pi", () => {
+  const { s, flows, topic } = flow();
+  flows.change(topic, 1, "open", {});
+  // A station that runs Pi (and the Antigravity CLI): the ways as they were, the tools of Ultra in a section beneath.
+  s.set(overview, { ok: { apiProviders: [{ id: "google" }], updates: [{ id: "agy", name: "Antigravity CLI", installed: true }, { id: "pi", name: "Pi", installed: true }] } });
+  flows.change(topic, 1, "edit", { provider: "google" });
+  let view = flows.value(topic);
+  assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
+  assert.equal(view.step, "method");
+  assert.deepEqual(view.choices.map((c: J) => c.id), ["plan", "enterprise", "key"]);
+  assert.deepEqual([view.ultra.id, view.ultra.title], ["ultra", "Google AI Ultra · 合作工具"]);
+  assert.deepEqual(view.ultra.providers.map((p: J) => [p.id, p.name, p.runtime, p.kind]), [["ultra-pi", "Pi", "pi", "subscription"]]);
+  // (the plan of the Antigravity CLI as it was)
+  assert.deepEqual(view.choices[0].title, "订阅 · Google AI");
+  flows.change(topic, 1, "edit", { method: "ultra-pi" });
+  view = flows.value(topic);
+  assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
+  assert.deepEqual([view.step, view.method, view.canSubmit, view.usesLine], ["connect", "ultra-pi", false, "添加后可用于：Pi"]);
+  assert.deepEqual(view.signIn, { runtime: "pi", plan: "google-ai-ultra", provider: "Google", kind: "google-ultra" });
+  // Back goes to the ways, the plan's sign-in is still the Antigravity CLI's.
+  flows.change(topic, 1, "edit", { back: true });
+  assert.equal(flows.value(topic).step, "method");
+  flows.change(topic, 1, "edit", { method: "plan" });
+  assert.deepEqual(flows.value(topic).signIn, { runtime: "agy", provider: "Google", kind: "google" });
+  // Pi listed but not installed: installed first, the sign-in after.
+  s.set(overview, { ok: { apiProviders: [{ id: "google" }], updates: [{ id: "pi", name: "Pi", installed: false, updatable: true }] } });
+  flows.change(topic, 1, "edit", { provider: "google" });
+  assert.deepEqual(flows.value(topic).choices.map((c: J) => c.id), ["key"]);
+  assert.deepEqual(flows.value(topic).ultra.providers.map((p: J) => p.id), ["ultra-pi"]);
+  flows.change(topic, 1, "edit", { method: "ultra-pi" });
+  view = flows.value(topic);
+  assert.equal(view.signIn, null);
+  assert.equal(view.install?.state, "missing");
+  // A station that does not list Pi: no Ultra.
+  s.set(overview, { ok: { apiProviders: [{ id: "google" }], updates: [{ id: "agy", name: "Antigravity CLI", installed: true }] } });
+  flows.change(topic, 1, "edit", { provider: "google" });
+  assert.deepEqual(flows.value(topic).choices.map((c: J) => c.id), ["plan", "enterprise", "key"]);
+  assert.equal(flows.value(topic).ultra, undefined);
+  // A profile signed in so names Google as whom it signs in to, as the Antigravity CLI's does.
+  assert.deepEqual(signInOf("pi"), { provider: "Google", kind: "google-ultra" });
+  // Its plan says whom it signs in to, whichever runtime: Google AI Ultra Google's, another plan of Pi's not.
+  assert.deepEqual(signInOf("pi", "", "", "google-ai-ultra"), { provider: "Google", kind: "google-ultra" });
+  assert.deepEqual(signInOf("pi", "", "", "chatgpt"), { provider: "", kind: "" });
+});
+
+test("google_ai_ultra_offers_fx_beside_pi_where_the_station_runs_it_and_signs_fx_in_to_the_plan", () => {
+  const { s, flows, topic } = flow();
+  flows.change(topic, 1, "open", {});
+  // A station that runs Pi and fx: each a tool of the plan, in the table's order.
+  s.set(overview, { ok: { apiProviders: [{ id: "google" }], updates: [{ id: "pi", name: "Pi", installed: true }, { id: "fx", name: "fx", installed: true }] } });
+  flows.change(topic, 1, "edit", { provider: "google" });
+  let view = flows.value(topic);
+  assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
+  assert.deepEqual(view.ultra.providers.map((p: J) => [p.id, p.name, p.runtime, p.kind]), [["ultra-pi", "Pi", "pi", "subscription"], ["ultra-fx", "fx", "fx", "subscription"]]);
+  flows.change(topic, 1, "edit", { method: "ultra-fx" });
+  view = flows.value(topic);
+  assert.deepEqual([view.step, view.method, view.usesLine], ["connect", "ultra-fx", "添加后可用于：fx"]);
+  assert.deepEqual(view.signIn, { runtime: "fx", plan: "google-ai-ultra", provider: "Google", kind: "google-ultra" });
+  // fx alone, Pi not there: fx alone offered; a station that does not list fx offers none of it.
+  s.set(overview, { ok: { apiProviders: [{ id: "google" }], updates: [{ id: "fx", name: "fx", installed: true }] } });
+  flows.change(topic, 1, "edit", { provider: "google" });
+  assert.deepEqual(flows.value(topic).ultra.providers.map((p: J) => p.id), ["ultra-fx"]);
+  s.set(overview, { ok: { apiProviders: [{ id: "google" }], updates: [{ id: "agy", name: "Antigravity CLI", installed: true }] } });
+  flows.change(topic, 1, "edit", { provider: "google" });
+  assert.equal(flows.value(topic).ultra, undefined);
+  assert.deepEqual(signInOf("fx", "", "", "google-ai-ultra"), { provider: "Google", kind: "google-ultra" });
+  // (a runtime the station lists only where its overview says it: fx as Kiro and Hermes are)
+  assert.deepEqual(stationRuntimes({ updates: [] }).includes("fx"), false);
+  assert.deepEqual(stationRuntimes({ updates: [{ id: "fx" }] }).includes("fx"), true);
+});
+
+test("an_accounts_page_starts_the_google_tiles_ultra_way_in_one_edit_and_offers_it_only_for_a_persons_own_google_account_where_pi_runs", () => {
+  const updates = [{ id: "agy", installed: true }, { id: "pi", installed: true }];
+  const own = { runtime: "agy", access: { kind: "subscription", key: "" }, check: { state: "ok", plan: "ultra" } };
+  assert.deepEqual(ultraEntries(own, { updates }), [{ id: "ultra", label: "用 Ultra 额度登录合作工具" }]);
+  // (its plan Ultra alone: not Pro's, nor one whose plan is not known)
+  assert.deepEqual(ultraEntries({ ...own, check: { state: "ok", plan: "pro" } }, { updates }), [], "Pro");
+  assert.deepEqual(ultraEntries({ ...own, check: undefined }, { updates }), [], "plan not known");
+  assert.deepEqual(ultraEntries({ ...own, access: { kind: "subscription", key: "", enterprise: true } }, { updates }), [], "a company's");
+  assert.deepEqual(ultraEntries({ ...own, access: { kind: "api-provider", key: "k", provider: "google-vertex" } }, { updates }), [], "a key");
+  assert.deepEqual(ultraEntries({ runtime: "pi", access: { kind: "subscription", key: "" } }, { updates }), [], "Pi's own");
+  assert.deepEqual(ultraEntries(own, { updates: [{ id: "agy", installed: true }] }), [], "no Pi on the station");
+  // What its page sends as it opens the add page (`profile.flow.edit`): Google's tools of Ultra alone, none of its ways.
+  const { s, flows, topic } = flow();
+  flows.change(topic, 1, "open", {});
+  s.set(overview, { ok: { apiProviders: [{ id: "google" }], updates } });
+  flows.change(topic, 1, "edit", { provider: "google", method: "ultra" });
+  let view = flows.value(topic);
+  assert.deepEqual([view.step, view.choices, view.ultra.providers.map((p: J) => p.id)], ["method", [], ["ultra-pi"]]);
+  // A tool picked: its sign-in at once, and back to the ways.
+  flows.change(topic, 1, "edit", { method: "ultra-pi" });
+  view = flows.value(topic);
+  assert.deepEqual(view.signIn, { runtime: "pi", plan: "google-ai-ultra", provider: "Google", kind: "google-ultra" });
+  // (what Google may do with what is sent on that plan, as the page's hint; the app links its terms beneath)
+  assert.equal(view.hint, "使用 Google AI Ultra 额度时，请求按 Google 的 Unpaid Services 条款处理，Google 可能记录和审阅提示词与回复。");
+  flows.change(topic, 1, "edit", { back: true });
+  assert.equal(flows.value(topic).step, "method");
 });
 
 test("a_connect_opened_with_its_platform_chosen_begins_on_that_platforms_first_step_and_closes_back_to_where_it_was_chosen", () => {

@@ -281,6 +281,20 @@ pub fn station_view_part(db : sql::Sql, station : String, column : String, profi
   }
 }
 
+/// The ids of what a station's overview says it can update (`updates[].id`, each as `{ id }`), read alone: as much
+/// whatever else the overview holds.
+pub fn station_update_ids(db : sql::Sql, station : String) -> base_codec::Json {
+  let q = "SELECT json_group_array(json_object('id', u.value -> '$.id')) FROM station AS st, json_each(st.json, '$.updates') AS u WHERE st.address = ?1 AND st.kind = 'overview' AND json_valid(st.json) AND json_type(st.json, '$.updates') = 'array' AND u.type = 'object' AND json_type(u.value, '$.id') = 'text'"
+  match db.all(q, params=[base_codec::json_str(station)]) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 =>
+    match base_codec::json_parse(sql::col_text(rows[0], 0)) {
+      base_codec::JsonParseResult::Ok(v) => v
+      _ => base_codec::json_arr([])
+    }
+    _ => base_codec::json_arr([])
+  }
+}
+
 fn station_brief_matches_workspace(address : String, workspace : String) -> Bool {
   if workspace.length() == 0 || address == workspace {
     return true

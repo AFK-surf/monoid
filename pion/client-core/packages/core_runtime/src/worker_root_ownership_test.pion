@@ -52,8 +52,8 @@ test "worker_root: MT session, secure_call capture, and promote_slot stay thread
   shadow_hold()
   shadow_said("doing")
 
-  // Promote slot B directly (without stepping upstream `effect-v0.1.0`'s process-global `current_box`,
-  // which separately freezes stepped tasks until `effect` moves to per-thread storage):
+  // Promote slot B directly (without stepping a task through `effect`, whose `current_box` is a thread's own
+  // since `effect-v0.1.2` and is held apart from what this checks):
   // WorkerRoot stays intact (preserving `secure_waiting` & `shadow_held`), while `primary` switches
   // to `sess_b` and neither session is frozen.
   let sess_b = match new_slot_session(sess_a) {

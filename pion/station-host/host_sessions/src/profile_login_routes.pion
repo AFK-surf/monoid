@@ -97,7 +97,7 @@ fn ProfileDoor::login_profile(self : ProfileDoor, id : String, words : host_upke
     let ent = prop(access, "enterprise") is Bool(true)
     self.logins.launch_login(id,runtime,home,false,workspace=workspace,agy_enterprise=ent,words=Some(words))
   } else {
-    self.logins.launch_login(id,runtime,home,false,workspace=workspace,words=Some(words))
+    self.logins.launch_login(id,runtime,home,false,workspace=workspace,words=Some(words),plan=field(access,"plan"))
   }
   if started.status != 200 { return started }
   let job = self.logins.job_json_of(id)

@@ -483,6 +483,19 @@ pub fn DeleteSessionCleanup::run_fs(self : DeleteSessionCleanup) -> Result[Strin
       for f in collect_codex_exclusive_files(real_data, sid) {
         remove_if_inside_data(None, f, real_data, false)
       }
+    } else if (srt == "cursor" || srt == "devin" || srt == "hermes" || srt == "pi" || srt == "copilot" || srt == "kiro" || srt == "fx") && kept_sid_valid(sid) {
+      // (a transcript the station keeps, in the runtime's one shared place: lifecycle.ts `deleteSession`; fx's note of
+      // the instructions its session was given beside it)
+      let base = real_data + "/transcripts/" + srt + "/" + sid
+      remove_if_inside_data(None, base + ".jsonl", real_data, false)
+      remove_if_inside_data(None, base + ".jsonl.zst", real_data, false)
+      if srt == "fx" {
+        remove_if_inside_data(None, base + ".instructions", real_data, false)
+        // (what fx keeps of the session itself, its whole conversation, in the profile's FX_HOME: fx.ts `fxForget`)
+        for home in profile_homes_in_data(real_data) {
+          remove_if_inside_data(None, station_drivers::fx_session_store(home, sid, "/"), real_data, true)
+        }
+      }
     }
   }
   let mut room_ok = self.room_exclusive

@@ -1353,6 +1353,11 @@ export type Tree = { root: string; staged: [string, string][]; dirty: string[]; 
 let checkout: Tree | null = null;
 /// Whether this process reads its parts' inputs off that listing: main's, for the commands of many parts.
 let useTree = false;
+/// A process asking the keys of many parts and targets that does not come through main (a test): their inputs, and
+/// those of the parts their recipes name, read off that one listing too.
+export function readInputsOffListing(): void {
+  useTree = true;
+}
 export function tree(root: string): Tree {
   const staged: [string, string][] = [];
   for (const line of git(["ls-files", "-s", "-z"], undefined, root).split("\0")) {

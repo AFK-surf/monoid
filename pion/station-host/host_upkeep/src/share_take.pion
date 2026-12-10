@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "host_mesh"
 import "station_common"
+import "station_drivers"
 import "station_tools"
 
 // A profile's login handed to another station to host (index.ts `moveProfile`, `moveOwn`; a whole station's move,
@@ -66,7 +67,7 @@ struct HostMove {
 }
 
 // agents/runtime.ts RUNTIME_KINDS: a profile handed over runs one of these, or none (a service's).
-let RUNTIMES : Array[String] = ["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot","kiro"]
+let RUNTIMES : Array[String] = ["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot","kiro","fx"]
 
 // The files a profile's login is in, under its home (index.ts `signInFiles`): a subscription's by its runtime, a
 // service's (Colab's), an OpenCode Go profile signed in to the OpenCode Console, a Kimi Code one signed in to Kimi; a
@@ -77,15 +78,20 @@ fn sign_in_files(p : base_codec::Json) -> Array[String] {
   let out : Array[String] = []
   if kind == "service" && jstr(access,"service") == "colab" { out.push("colab-auth.json") }
   if kind == "subscription" {
-    match jstr(p,"runtime") {
-      "claude" => { out.push(".credentials.json"); out.push(".claude.json") }
-      "codex" => out.push("auth.json")
-      "grok" => out.push("grok/auth.json")
-      "cursor" => out.push("cursor/auth.json")
-      "devin" => { out.push("devin/data/devin/credentials.toml"); out.push("devin/account.json") }
-      "agy" => { out.push("agy/.gemini/antigravity-cli/antigravity-oauth-token"); out.push("agy/account.json") }
-      "kiro" => { out.push("kiro/data/kiro-cli/data.sqlite3"); out.push("kiro/account.json") }
-      _ => ()
+    match station_drivers::ultra_plan_of(jstr(p,"runtime"),kind,jstr(access,"plan")) {
+      Some(h) => {
+        for f in h.sign_in_files { out.push(f) }
+      }
+      None => match jstr(p,"runtime") {
+        "claude" => { out.push(".credentials.json"); out.push(".claude.json") }
+        "codex" => out.push("auth.json")
+        "grok" => out.push("grok/auth.json")
+        "cursor" => out.push("cursor/auth.json")
+        "devin" => { out.push("devin/data/devin/credentials.toml"); out.push("devin/account.json") }
+        "agy" => { out.push("agy/.gemini/antigravity-cli/antigravity-oauth-token"); out.push("agy/account.json") }
+        "kiro" => { out.push("kiro/data/kiro-cli/data.sqlite3"); out.push("kiro/account.json") }
+        _ => ()
+      }
     }
   }
   if kind == "opencode-go" && jtrue(access,"login") { out.push("opencode-console.json") }
