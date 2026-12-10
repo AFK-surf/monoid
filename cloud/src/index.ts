@@ -21,7 +21,7 @@ import { TUI_FEED } from "./install-tui.ts";
 import { verifyTuiFeedResponse } from "./tui-feed-verify.ts";
 import { windowsInstallScript } from "./install-windows.ts";
 import { cloudProduct, requestLang, setCloud, tr } from "./i18n.ts";
-import { cachedRelease, latestDownload, serveRelease, unavailable, upstreamRelease } from "./releases.ts";
+import { cachedRelease, latestDownload, releaseEtag, serveRelease, unavailable, upstreamRelease } from "./releases.ts";
 import { logAdminDenied } from "./admin";
 import { appleConfigured } from "./apple";
 import { authConfigured, bearerToken, clock, denied, digest, nowSeconds, readJson, readText, reply, validId, validSecret, verifyToken } from "./auth";
@@ -296,7 +296,8 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
         }
         return answer;
       };
-      const answer = await cachedRelease(feedRequest, ctx, release, loadRelease);
+      const etagNow = () => releaseEtag(env.RELEASES, env.RELEASES_UPSTREAM && sharedRelease(release) ? env.RELEASES_UPSTREAM : null, release);
+      const answer = await cachedRelease(feedRequest, ctx, release, loadRelease, etagNow);
       if (!isTuiFeed) return answer;
       const verified = await verifyTuiFeedResponse(answer, env.STILLFAIL_RELEASE_KEYS);
       if (request.method === "HEAD") {

@@ -136,8 +136,8 @@ export async function finishL4esConnect(dir: DurableObjectStub<Directory>, sub: 
 }
 
 /** `DELETE /v1/workspaces/:id/l4es`: the binding dropped, its token given back to L4ES (`revokeRetired`). */
-export async function disconnectL4es(dir: DurableObjectStub<Directory>, sub: string, workspace: string, force: boolean, env: Env): Promise<{ l4es: null }> {
-  const said = await dir.l4esDisconnect(sub, workspace, force);
+export async function disconnectL4es(dir: DurableObjectStub<Directory>, sub: string, workspace: string, env: Env): Promise<{ l4es: null }> {
+  const said = await dir.l4esDisconnect(sub, workspace);
   await revokeRetired(env);
   return said;
 }

@@ -277,7 +277,7 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   assert.equal(view.managed[0]!.station, station.id);
   assert.ok(view.stations.some((s) => s.id === station.id));
   await refusal(await owner("DELETE", root + "/l4es"), 409, "l4es_in_use");
-  // A workspace with serverless stations goes only past them on purpose: its owner's confirmed `force`, the operator's delete.
+  // A workspace with serverless stations is not deleted by its owner until they are; only the operator's delete goes past them.
   await refusal(await owner("DELETE", root), 409, "l4es_in_use");
 
   // Hub wakes it through its record; a station still.fail does not run there is not woken.
@@ -333,12 +333,9 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   assert.ok(!("managed" in after));
   assert.ok(!after.stations.some((s) => s.id === station.id));
   await refusal(await owner("DELETE", `${root}/serverless-stations/${managed.id}`), 404, "managed_not_found");
-  // Disconnecting goes past them only with force, which drops their records; the operator's delete always does.
+  // The operator's delete goes past serverless stations, as no owner's way does.
   assert.equal((await make()).status, 200);
   await refusal(await owner("DELETE", root + "/l4es"), 409, "l4es_in_use");
-  assert.deepEqual(await (await owner("DELETE", root + "/l4es?force=1")).json(), { l4es: null });
-  assert.ok(!("managed" in (await (await owner("GET", root)).json() as object)));
-  await authorize(h, owner, root, l4es, (state) => ({ code: "the-code", state }));
-  assert.equal((await make()).status, 200);
+  await refusal(await owner("DELETE", root), 409, "l4es_in_use");
   assert.equal((await admin("POST", `/v1/admin/workspaces/${ws}/delete`)).status, 200);
 });

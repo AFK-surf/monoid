@@ -11,3 +11,25 @@ test "join_path, parent_dir, parse_flag, and passthrough_args behave cleanly" {
   let pass = passthrough_args(argv)
   debug_assert(pass.length() == 2 && pass[0] == "--flag" && pass[1] == "val", "passthrough_args extracts tail")
 }
+
+test "is_valid_run_dir_name rejects numeric, traversal, and punctuation names" {
+  debug_assert(is_valid_run_dir_name("current"), "current is valid")
+  debug_assert(is_valid_run_dir_name("run_slot-1"), "alphanumeric with letter is valid")
+  debug_assert(!is_valid_run_dir_name(""), "empty rejected")
+  debug_assert(!is_valid_run_dir_name("14097"), "purely numeric build name rejected")
+  debug_assert(!is_valid_run_dir_name(".current"), "leading dot rejected")
+  debug_assert(!is_valid_run_dir_name("-current"), "leading dash rejected")
+  debug_assert(!is_valid_run_dir_name("a/b"), "slash rejected")
+  debug_assert(!is_valid_run_dir_name("a\\b"), "backslash rejected")
+  debug_assert(!is_valid_run_dir_name("current.staging-1"), "dot rejected")
+  debug_assert(!is_valid_run_dir_name(".."), "dotdot rejected")
+  debug_assert(!is_valid_run_dir_name("con"), "CON rejected")
+  debug_assert(!is_valid_run_dir_name("NUL"), "NUL rejected")
+  debug_assert(!is_valid_run_dir_name("COM1"), "COM1 rejected")
+  debug_assert(!is_valid_run_dir_name("lpt9"), "LPT9 rejected")
+}
+
+test "is_legacy_flat_marker detects legacy-flat source markers" {
+  debug_assert(is_legacy_flat_marker("build=1\nsource=legacy-flat\n"), "detects legacy-flat")
+  debug_assert(!is_legacy_flat_marker("build=14097\nsha256=abc123\n"), "normal slot marker is not legacy-flat")
+}

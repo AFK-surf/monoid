@@ -679,7 +679,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         None => ()
       }
       let way = dmax(pushed.untracked(), 1.0)
-      recede.go(layer, if h is Some(_) { 1.0 } else { 0.0 }, motion::moved(points=way), loc="src/controls/sheet_node.pion@ui")
+      recede.go(layer, if h is Some(_) { 1.0 } else { 0.0 }, comma_move_unit(points=way), loc="src/controls/sheet_node.pion@ui")
     })
     |> ignore
     // (its title and what it says as they are now, `live`'s where it says them, as the host's sheet heads a panel:
@@ -1161,7 +1161,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                       // (a tap on its grabber, its top 30: to the other end)
                       if d.oy < sheet_grab_tap {
                         let (lo, hi) = (sheet_grows_to[0], sheet_grows_to[1])
-                        tall.go(sheet, if at > (lo + hi) / 2.0 * total { lo * total } else { hi * total }, motion::moved(), loc="src/controls/sheet_node.pion@ui")
+                        tall.go(sheet, if at > (lo + hi) / 2.0 * total { lo * total } else { hi * total }, comma_move_px(), loc="src/controls/sheet_node.pion@ui")
                       }
                     } else if motion::sheet_goes_to(sheet_grows_to, at, speed, total, sheet_close_below) is Option::None {
                       // (hand the live scrim alpha to `dim`, and how hidden the page's foot is to `foot_held`, before
@@ -1174,7 +1174,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                     } else {
                       let f = motion::sheet_goes_to(sheet_grows_to, at, speed, total, sheet_close_below).unwrap_or(sheet_grows_to[0])
                       // (its height, up: its speed the other way, a second's)
-                      tall.go(sheet, f * total, motion::moved(), velocity=-speed * 1000.0, loc="src/controls/sheet_node.pion@ui")
+                      tall.go(sheet, f * total, comma_move_px(), velocity=-speed * 1000.0, loc="src/controls/sheet_node.pion@ui")
                     }
                   }
                 }
@@ -1203,7 +1203,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                       cancel()
                     } else {
                       // (back from its speed, a second's)
-                      back.go(layer, 0.0, motion::moved(), velocity=speed * 1000.0, loc="src/controls/sheet_node.pion@ui")
+                      back.go(layer, 0.0, comma_move_px(), velocity=speed * 1000.0, loc="src/controls/sheet_node.pion@ui")
                     }
                   }
                 }

@@ -1,0 +1,71 @@
+// An ask's meter (ask_meter.pion): a write counted only once the stream took it, what came back as it came, the path
+// asked of the connection its stream opened on.
+
+import "base_codec"
+import "host_shim"
+
+fn meter_call_of(p : Plane, peer : String, stage : Step) -> Int64 {
+  let mut found = 0L
+  for id in p.net.active.keys() {
+    match p.net.active.get(id) {
+      Some(ex) if ex.peer == peer && ex.stage == stage && (ex.call_id == id || ex.write_call_id == id) => found = id
+      _ => ()
+    }
+  }
+  found
+}
+
+fn meter_done(p : Plane, id : Int64, json : String, error : String, now : Int64, secs : Int64) -> Unit {
+  debug_assert(p.dispatch_endpoint_done(host_shim::ShellDone::{ id: id, error: error, json: json, bytes: None }, now, secs) || p.peer_completed(host_shim::ShellDone::{ id: id, error: error, json: json, bytes: None }, now, secs), "completed " + id.to_string())
+}
+
+test "an ask's meter counts what its stream took, not what failed, and the path its connection said" {
+  let peer = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let root = spool_scratch("ask-meter")
+  let p = stream_test_plane(root, peer, true)
+  let secs = 1800000000L
+  p.mesh_tick_bind(BindEnv::of(None, None, None, None), 1000L, secs)
+  meter_done(p, p.net.binding, "{\"id\":11,\"sockets\":[]}", "", 1005L, secs)
+
+  let meter = AskMeter::new()
+  let req = base_codec::json_obj([("method", base_codec::json_str("replica.put")), ("kind", base_codec::json_str("batch")), ("workspace", base_codec::json_str("w1"))])
+  p.ask(Some("w1"), peer, req, Some(Bytes::new(500)), None, Reply::{ queue: ReplyQueue::new(1), token: 1L, wake: 0L }, 1010L, secs, meter=Some(meter))
+  meter_done(p, meter_call_of(p, peer, Step::Connect), "{\"id\":21}", "", 1020L, secs)
+  debug_assert(meter.sent() == 0L, "nothing sent as it connects")
+  meter_done(p, meter_call_of(p, peer, Step::Open), "{\"id\":31}", "", 1030L, secs)
+  // (its path asked of connection 21 as the stream opened)
+  let ms = p.inbox.peer_rtts.meters.lock()
+  let probes = ms.keys()
+  p.inbox.peer_rtts.meters.unlock()
+  debug_assert(probes.length() == 1, "one conn.paths for the meter")
+  let write = meter_call_of(p, peer, Step::Write)
+  debug_assert(meter.sent() == 0L, "the head not counted before the stream took it")
+  meter_done(p, write, "{}", "", 1040L, secs)
+  let head = meter.sent()
+  debug_assert(head > 0L, "the head counted once taken")
+  // (the body's write fails: not counted)
+  let body = meter_call_of(p, peer, Step::WriteBody)
+  debug_assert(body != 0L, "the body's write issued")
+  meter_done(p, body, "", "stream reset", 1050L, secs)
+  debug_assert(meter.sent() == head, "a write the stream did not take is not counted")
+  meter_done(p, probes[0], "{\"paths\":[{\"selected\":false,\"ip\":\"10.0.0.2:1\"},{\"selected\":true,\"relay\":\"https://r.example/\"}]}", "", 1060L, secs)
+  debug_assert(meter.path() == "relay", "the path its connection said")
+}
+
+test "an ask refused before any stream counts nothing; what came back is counted as it came" {
+  // (no endpoint yet: refused, or held for one, before any stream)
+  let peer = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  let p = stream_test_plane(spool_scratch("ask-meter-refused"), peer, true)
+  let refused = AskMeter::new()
+  let req = base_codec::json_obj([("method", base_codec::json_str("replica.put")), ("kind", base_codec::json_str("file")), ("workspace", base_codec::json_str("w1"))])
+  p.ask(Some("w1"), peer, req, Some(Bytes::new(8388608)), None, Reply::{ queue: ReplyQueue::new(1), token: 1L, wake: 0L }, 1000L, 1800000000L, meter=Some(refused))
+  debug_assert(refused.sent() == 0L && refused.recv() == 0L, "nothing counted before a stream")
+  let q = exchange_for("p", "w1", "head".to_bytes(), None, None, None, -1L, Step::Read, 0L)
+  let m = AskMeter::new()
+  q.meter = Some(m)
+  let _ = q.came(Some("{\"result\":{}}\n".to_bytes()), 0L)
+  let _ = q.came(Some(Bytes::new(7)), 0L)
+  debug_assert(m.recv() == 21L && m.sent() == 0L && m.path() == "unknown", "an answer's bytes")
+  debug_assert(selected_path_kind(base_codec::json_null()) == "", "no paths")
+  debug_assert(selected_path_kind(match base_codec::json_parse("{\"value\":[{\"selected\":true,\"ip\":\"1.2.3.4:5\"}]}") { Ok(j) => j; Err(e) => panic(e) }) == "direct", "the shell's")
+}

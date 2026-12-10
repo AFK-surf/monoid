@@ -484,8 +484,8 @@ fn fold_moves_from(at : Double, to : FoldLook, was_look? : FoldLook) -> Unit {
   fold_goes.from = Some(from)
   fold_goes.to = Some(to)
   fold_goes.way.put(0.0, loc="src/sfdesk/pane_view.pion@stillfail")
-  fold_goes.way.go(1.0, motion::moved(over=fold_far(from, to)), velocity=v_norm, at=at, loc="src/sfdesk/pane_view.pion@stillfail")
-  fold_glass_goes(to, at, move_ms=ui::move_ms(fold_far(from, to)))
+  fold_goes.way.go(1.0, sf::comma_move_unit(over=fold_far(from, to)), velocity=v_norm, at=at, loc="src/sfdesk/pane_view.pion@stillfail")
+  fold_glass_goes(to, at, move_ms=if sf::comma_look() { 220.0 } else { ui::move_ms(fold_far(from, to)) })
   fold_said()
   match sfbase::app.nav.top() {
     .Chat(r) => sfbase::column_sets_off(r.station + "\u{1}" + r.session, resize=false)

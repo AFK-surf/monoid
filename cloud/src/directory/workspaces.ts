@@ -599,16 +599,17 @@ export class DirectoryWorkspaces {
     return this.view(sub, id, kept);
   }
 
-  async deleteWorkspace(sub: string, id: string, force = false): Promise<void> {
+  async deleteWorkspace(sub: string, id: string): Promise<void> {
     this.#db.role(sub, id, ["owner"]);
-    this.remove(id, force);
+    this.remove(id);
     await this.#host.delivered();
   }
 
   /**
-   * A workspace gone: its people told, its stations let go. Every way one goes comes here (its owner, the operator, its
-   * last member's account deleted): one with serverless stations is refused until they are deleted at L4ES, each by
-   * its own delete, so none is left running and billed with no record of it.
+   * A workspace gone: its people told, its stations let go. Every way one goes comes here (its owner, its last member's
+   * account deleted, the operator): one with serverless stations is refused (`l4es_in_use`) until each is deleted, at
+   * L4ES or, where L4ES cannot be reached for it, from Monoid alone (`force` on its own delete); only the operator's
+   * delete goes past them (`force`, directory/l4es.ts `managedGuard`).
    */
   remove(id: string, force = false): void {
     managedGuard(this.#db, id, force);

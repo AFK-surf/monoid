@@ -130,7 +130,7 @@ export interface OperationParams {
   "profile.loginCode": { id: string; code?: string | null | undefined };
   "profile.loginToken": { id: string; token: string };
   "profile.newClaudeToken": { token: string; login?: string | null | undefined };
-  "login.new": { runtime?: string | null | undefined; access?: string | null | undefined; service?: string | null | undefined };
+  "login.new": { runtime?: string | null | undefined; access?: string | null | undefined; service?: string | null | undefined; plan?: string | null | undefined };
   "login.code": { id: string; code?: string | null | undefined };
   "login.drop": { id: string };
   "profile.loginBrowser": { id: string };

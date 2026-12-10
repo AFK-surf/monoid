@@ -1167,23 +1167,23 @@ jobs:
       - uses: ./.github/actions/ensure-sqlite-dev
         if: needs.plan.result != 'success' || needs.plan.outputs.fullstack == 'true'
 
-      - name: Run sfapp smoke + stillfail (11) + sfstorybook (32, 0 upstream-red sig gate)
+      - name: Run stillfail (20) + sfstorybook (32, 0 upstream-red sig gate)
         if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true'
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          "$PIONC" test --release --json --filter "picture coming pill" pion/app/packages/sfapp
-          "$PIONC" test --release --json --filter "settings-home" pion/app/packages/sfapp
           "$PIONC" test --release --json pion/app/packages/stillfail
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfstorybook \
             --shard 1/1 \
             --known-fail-file pion/app/scripts/sfstorybook_known_upstream_red.json
           T1="$(date +%s)"
-          echo "Phase sfapp smoke + stillfail + sfstorybook: $((T1 - T0))s"
+          echo "Phase stillfail + sfstorybook: $((T1 - T0))s"
 
-      - name: Run sfapp core UI craftsmanship suites (1/1)
+      # (sfapp's smoke tests ride on the craftsmanship suites' one linked testbin: a `pionc test --filter` of its own
+      # would link sfapp again)
+      - name: Run sfapp smoke + core UI craftsmanship suites (1/1)
         if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites == 'true'
         run: |
           set -euo pipefail
@@ -1191,6 +1191,8 @@ jobs:
           T0="$(date +%s)"
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
             --shard 1/1 \
+            --include-name-substr "picture coming pill" \
+            --include-name-substr "settings-home" \
             --include-file-substr notice_jump_wbtest \
             --include-file-substr menu_node_wbtest \
             --include-file-substr daily_paths \
@@ -1219,7 +1221,9 @@ jobs:
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/fullstack >/dev/null
           T0="$(date +%s)"
-          "$PIONC" test --release pion/fullstack
+          # (each journey runs its seeds on one core; the journeys share nothing, so they run four at a time)
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/fullstack/packages/sffullstack \
+            --shard 1/1 --chunk-size 1 --jobs 4
           echo "Phase sffullstack: $(( $(date +%s) - T0 ))s"
 
       - name: Check sfapp cache save budget (main / workflow_dispatch)
@@ -3439,6 +3443,8 @@ jobs:
             client/core-ts/src
             client/i18n
             pion/ui/packages/sf_assets_data
+            # (the deadline the test step runs under on main and dispatch)
+            scripts/with-timeout.sh
 
       - uses: ./.github/actions/node
 
@@ -3534,8 +3540,33 @@ jobs:
           key: pion-qemu-aarch64-v1-ubuntu-24.04
 
       - name: Check and test pion/client-core and pion/rules
+        id: test
         run: |
           set -euo pipefail
+          # (a run that fails saves its CAS only when it wrote entries newer than this mark)
+          [ -n "${CORE_TEST_DEADLINE:-}" ] || : > "$RUNNER_TEMP/cas-test-start"
+          # (on main and dispatch, under a deadline of its own: a run that cannot finish fails here, 20 s before the job
+          # is cut, and the steps after it save what it compiled for the next commit. A job cut at its 3 minutes runs
+          # none of them, and every later run starts as cold and is cut again. On branches the job cuts it as before)
+          if [ -z "${CORE_TEST_DEADLINE:-}" ] && { [ "$GITHUB_REF" = refs/heads/main ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; }; then
+            export CORE_TEST_DEADLINE="@$((JOB_END - 20))"
+            run="$$-$(date +%s%N)"
+            rc=0
+            CORE_TEST_RUN="$run" bash scripts/with-timeout.sh "$CORE_TEST_DEADLINE" bash -euo pipefail "$0" || rc=$?
+            if [ "$rc" -eq 124 ]; then
+              # (a process the cut run left that with-timeout.sh's tree missed, given to init as its parent died, still
+              # has CORE_TEST_RUN: stopped here, or it writes into the CAS the next steps save)
+              for _ in 1 2 3 4 5 6 7 8; do
+                left="$(grep -lsxz "CORE_TEST_RUN=$run" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3 | tr '\n' ' ')" || true
+                [ -n "${left// /}" ] || break
+                echo "stopping what the cut run left: $left"
+                # shellcheck disable=SC2086
+                kill -KILL $left 2>/dev/null || true
+              done
+              echo "::error::pion-client-core-test ran out of its time (${CORE_TEST_DEADLINE#@}); what it compiled is saved for the next run"
+            fi
+            exit "$rc"
+          fi
           T0="$(date +%s)"
           echo "Available CPUs: $(nproc)"
           # Give the unit suites one dependency graph. The checkout keeps core_runtime
@@ -3754,26 +3785,44 @@ jobs:
 
       - name: Check client-core cache save budget (main / workflow_dispatch)
         id: save-budget
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        if: always() && !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (steps.test.outcome == 'success' || steps.test.outcome == 'failure')
         run: |
+          if [ "${{ steps.test.outcome }}" != success ] && { [ ! -f "$RUNNER_TEMP/cas-test-start" ] || [ -z "$(find ~/.cache/pion/cas -type f -newer "$RUNNER_TEMP/cas-test-start" -print -quit 2>/dev/null)" ]; }; then
+            echo "Skipping CAS save (the failed run wrote no new CAS entries)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           left=$(( JOB_END - $(date +%s) ))
-          if [ "$left" -ge 25 ]; then
-            # Keep test binaries and their metadata so the next job can run the suites from the CAS.
-            rm -rf ~/.cache/pion/cas/ssa \
-              ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
+          if [ "$left" -ge 10 ]; then
+            # Keep test binaries and their metadata so the next job can run the suites from the CAS. Of ssa/ keep only
+            # the `.syms` sidecars (about 5 MB): a `--profile` build (core-alloc-gate's alloc_gate, pc-scale-gate's
+            # parity_cli) takes a cached object only with its sidecar, and without them it compiles every package again.
+            find ~/.cache/pion/cas/ssa -type f ! -name '*.syms' -delete 2>/dev/null || true
+            rm -rf ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
+            # (a run that failed or ran out of time saves what it compiled under a key of its run. The restore-keys
+            # find it, and `chk cache-prune` takes it as the same kind as the full key, which replaces it)
+            base="pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}"
+            if [ "${{ steps.test.outcome }}" = success ]; then
+              key="$base-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**', 'pion/station/packages/sqlite_ffi/**') }}"
+            else
+              key="$base-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            fi
+            echo "CAS: $(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1) to save as $key (${left}s left)"
             echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "key=$key" >> "$GITHUB_OUTPUT"
           else
+            echo "Skipping CAS save (${left}s left, 10 s reserve required)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Save client-core CAS (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: always() && !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**', 'pion/station/packages/sqlite_ffi/**') }}
+          key: ${{ steps.save-budget.outputs.key }}
 
       - name: Save client-core git checkouts (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'

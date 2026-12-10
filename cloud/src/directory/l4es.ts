@@ -45,10 +45,9 @@ export function readWorkspaceL4es(db: DirectoryDb, workspace: string): Workspace
 }
 
 /**
- * The one way out for what Monoid keeps of serverless stations when they cannot be deleted at L4ES first (its token
- * refused, its workspace gone there): disconnecting, deleting a workspace or an account is refused `l4es_in_use` while
- * the workspace has any, unless `force` (an owner's confirmed choice, or the operator's), which drops the records and
- * their enrollments with it, their sandboxes and volumes left for the person to delete at L4ES.
+ * Disconnecting, deleting a workspace or an account is refused `l4es_in_use` while the workspace has serverless
+ * stations: each is deleted first, at L4ES, or from Monoid alone where L4ES cannot be reached for it (its own delete's
+ * `force`). Only the operator's delete passes `force` here, dropping the records and their enrollments with it.
  */
 export function managedGuard(db: DirectoryDb, workspace: string, force: boolean): void {
   if (!db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", workspace)) return;
@@ -134,9 +133,9 @@ export class DirectoryCompute {
   }
 
   /** The binding dropped, its token retired (l4es_retired's trigger) for the worker to give back to L4ES. */
-  disconnect(sub: string, workspace: string, force = false): { l4es: null } {
+  disconnect(sub: string, workspace: string): { l4es: null } {
     this.#db.role(sub, workspace, MANAGERS);
-    managedGuard(this.#db, workspace, force);
+    managedGuard(this.#db, workspace, false);
     this.#db.run("DELETE FROM workspace_l4es WHERE workspace = ?", workspace);
     this.#host.changed(workspace, false, [], null, "none");
     return { l4es: null };

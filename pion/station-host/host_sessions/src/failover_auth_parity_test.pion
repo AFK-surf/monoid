@@ -468,11 +468,11 @@ test "parity(codex-model-failover): switch_unsupported_plan negative cache by ac
     "pinned Vertex session preserves explicit escape hatch (matches Node accounts.ts:661-670)",
   )
 
-  // 11) D157 R3 P2: mixed runtime profile (pi + agy) where model only exists in live agy catalog and agy is disabled
-  //     must NOT count pi as runnable in session_refills_at_with_config.
+  // 11) D157 R3 P2: mixed runtime profile (dsh + agy) where model only exists in live agy catalog and agy is disabled
+  //     must NOT count dsh (no subscription of its own) as runnable in session_refills_at_with_config.
   let mix_cfg = "{\"disabledRuntimes\":[\"agy\"],\"profiles\":[" +
   "{\"id\":\"p-cc\",\"name\":\"Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc\",\"models\":[\"claude-opus-5-5\"]}," +
-  "{\"id\":\"p-mix\",\"name\":\"Mixed\",\"runtimes\":[\"pi\",\"agy\"],\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/mix\",\"models\":[\"gemini-4-neon\"]}" +
+  "{\"id\":\"p-mix\",\"name\":\"Mixed\",\"runtimes\":[\"dsh\",\"agy\"],\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/mix\",\"models\":[\"gemini-4-neon\"]}" +
   "]}"
   let mix_cfg_j = match base_codec::json_parse(mix_cfg) { Ok(v) => v; Err(e) => panic(e) }
   fo_set_status(db, "p-mix", "{\"state\":\"ok\",\"account\":\"acct-mix\",\"models\":[\"gemini-4-neon\",\"gemini-4-hydrogen\"],\"checkedAt\":" + now.to_string() + "}", "")
@@ -490,7 +490,7 @@ test "parity(codex-model-failover): switch_unsupported_plan negative cache by ac
   )
   debug_assert(
     refills_mix == reset_at,
-    "session_refills_at_with_config must not treat ineligible pi runtime on mixed profile as runnable now, got " + refills_mix.to_string(),
+    "session_refills_at_with_config must not treat ineligible dsh runtime on mixed profile as runnable now, got " + refills_mix.to_string(),
   )
 
   // 12) D157 R3 P2: open-catalog non-agy profile (Codex gateway) keeps baseline prof.model fallback under strict select

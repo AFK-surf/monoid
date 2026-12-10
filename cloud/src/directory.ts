@@ -320,8 +320,8 @@ export class Directory extends DurableObject<Env> {
     return this.#workspaces.updateWorkspace(sub, id, input);
   }
 
-  deleteWorkspace(sub: string, id: string, force = false): Promise<void> {
-    return this.#workspaces.deleteWorkspace(sub, id, force);
+  deleteWorkspace(sub: string, id: string): Promise<void> {
+    return this.#workspaces.deleteWorkspace(sub, id);
   }
 
   // ── members, invitations, and roles ─────────────────────────────────────
@@ -374,8 +374,8 @@ export class Directory extends DurableObject<Env> {
     return this.#members.removeMember(sub, workspace, target);
   }
 
-  deleteAccount(sub: string, force = false): Promise<{ appleTokens: string[] }> {
-    return this.#members.deleteAccount(sub, force);
+  deleteAccount(sub: string): Promise<{ appleTokens: string[] }> {
+    return this.#members.deleteAccount(sub);
   }
 
   // ── workspace locks ─────────────────────────────────────────────────────
@@ -773,8 +773,8 @@ export class Directory extends DurableObject<Env> {
     return this.#compute.revoked(tokens);
   }
 
-  l4esDisconnect(sub: string, workspace: string, force: boolean) {
-    return this.#compute.disconnect(sub, workspace, force);
+  l4esDisconnect(sub: string, workspace: string) {
+    return this.#compute.disconnect(sub, workspace);
   }
 
   createManaged(sub: string, workspace: string, size: ManagedSize) {

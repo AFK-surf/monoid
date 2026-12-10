@@ -340,6 +340,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["tile", opt("ApiProvider")],
     ["method", opt("String"), { doc: "plan | enterprise | vertex | colab | key | kiro-google | kiro-github | kiro-builder-id, once chosen." }],
     ["choices", vec("FlowChoice"), { doc: "At the method step: the cards, one each way (Kiro's: the ways its account is signed in to)." }],
+    ["ultra", opt("ProviderGroup"), { doc: "At Google's method step, on a station that runs any of `ULTRA_RUNTIMES`: its section of the Google AI Ultra\nplan in third-party tools beneath the ways, a tile each (its id the way, `ultra-<runtime>`)." }],
     ["showEndpoint", "bool"],
     ["endpoint", "String"],
     ["endpointExample", opt("String"), { default: true, doc: "An example of the address, for the protocol chosen." }],
@@ -365,6 +366,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["runtime", opt("RuntimeKind"), { doc: "The runtime whose subscription is signed in to (`login.new` runtime)." }],
     ["service", opt("String"), { doc: "The service id when signing in to a `service` profile." }],
     ["access", opt("String"), { doc: "opencode-go: the OpenCode Console instead; kimi-code: Kimi; agy-enterprise: a company's Google account; kiro-google, kiro-github,\nkiro-builder-id: how a Kiro account is signed in to (`login.new` access)." }],
+    ["plan", opt("String"), { doc: "The plan signed in to where its runtime signs in to more than one (`login.new` plan): google-ai-ultra." }],
     ["provider", "String", { doc: "Who is signed in to, as the steps name it: Claude, ChatGPT, OpenCode, Kimi, Grok, Cursor, Devin, GitHub (Copilot's),\nGoogle, Google Colab; for Kiro, who its account is signed in with (Google, GitHub, AWS Builder ID)." }],
     ["kind", "String", { default: true, doc: "As Profile's `signInKind`: which steps' words the app shows (Kiro's is kiro whoever its account is signed in\nwith)." }],
   ], { doc: "A sign-in the add-profile pages start." }),
@@ -523,6 +525,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["claudeTokenSignIn", opt("bool"), { doc: "As Overview's." }],
     ["profileDisabledModels", opt("bool"), { doc: "As Overview's." }],
     ["profileWithheld", opt("bool"), { doc: "As Overview's." }],
+    ["ultra", vec("FlowOption"), { default: true, doc: "Its profile a person's own Google account of the Antigravity CLI's, on a station that runs any of\n`ULTRA_RUNTIMES`: the one way to use its Google AI Ultra plan in a third-party tool from its page, its id the tile whose\nways it opens (google: the section beneath them) and its label its words." }],
   ], { doc: "What an account's page reads of its station's overview but its profiles." }),
   ProfileDetailAccount: struct([
     ["key", "String"],

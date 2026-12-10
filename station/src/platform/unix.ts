@@ -1,7 +1,7 @@
 // macOS and Linux (and another Unix as Linux): process groups and signals, /bin/sh, `/` paths, links. What the two
 // differ in (how the machine reads: sysctl and vm_stat, or /proc; the keychain and QuickLook) is said here too.
 import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { chmodSync, existsSync, readdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { arch, endianness, release, tmpdir, type as osType, userInfo } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { type Socket, createServer } from "node:net";
@@ -9,9 +9,9 @@ import { access, chmod, copyFile, lstat, mkdtemp, readFile, readdir, readlink, r
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { wall } from "../ops/fibers.ts";
-import type { Env, Found, Host, HostSample, Platform, ProcessInfo } from "./index.ts";
+import type { Env, Found, Host, HostSample, Platform, ProcessIdentity, ProcessInfo } from "./index.ts";
 import { holder, installJobCli, jobCliFound, osCpuTicks } from "./processes.ts";
-import { cmdlineUsesProfile, elasticMemory, fieldOrNull, firstWord, idleOfIoreg, isDom0MemAnswer, isPageSize, isMonoidStationVm, parseF64, parseLsof, parseAuxvPageSize, parseMounts, parseProcStat, parsePs, parseTopMem, parseU64, pressureOfAvailable, pressureOfLevel, pressureOfMemoryPsi, pressureOfSwap, pressureOfSwaplessAnon, procStatTicks, swapoutsOf, swapUsedOf, trim, worsePressure } from "./text.ts";
+import { cmdlineUsesProfile, elasticMemory, fieldOrNull, firstWord, idleOfIoreg, isDom0MemAnswer, isPageSize, isMonoidStationVm, parseF64, parseLsof, parseAuxvPageSize, parseMounts, parseProcStat, parsePs, parseTopMem, parseU64, pressureOfAvailable, pressureOfLevel, pressureOfMemoryPsi, pressureOfSwap, pressureOfSwaplessAnon, procIdentityOf, procStatTicks, swapoutsOf, swapUsedOf, trim, worsePressure } from "./text.ts";
 
 const MACOS = process.platform === "darwin";
 /// Names in the order people read them (numbers by value, case aside), as the drive sorts them.
@@ -150,6 +150,27 @@ async function startTimeOf(pid: number): Promise<number | null> {
   else return null;
   // ps says it on the machine's time.
   return wall.now() - (seconds + days * 86_400) * 1000;
+}
+
+/// Which process `pid` is, from Linux's /proc (text.ts `procIdentityOf`); none on macOS, which has no such files.
+function processIdentity(pid: number): ProcessIdentity | null {
+  if (MACOS || !Number.isSafeInteger(pid) || pid <= 0) return null;
+  const read = (path: string) => {
+    try {
+      return readFileSync(path, "utf8"); // sync: small /proc files, read once before the station serves (ops/previous.ts)
+    } catch {
+      return null;
+    }
+  };
+  return procIdentityOf(read("/proc/sys/kernel/random/boot_id"), read(`/proc/${pid}/stat`), read(`/proc/${pid}/status`), read("/proc/stat"));
+}
+
+/// processIdentity, read off the station's thread.
+async function processIdentitySoon(pid: number): Promise<ProcessIdentity | null> {
+  if (MACOS || !Number.isSafeInteger(pid) || pid <= 0) return null;
+  const read = (path: string) => readFile(path, "utf8").catch(() => null);
+  const [boot, stat, status, procStat] = await Promise.all([read("/proc/sys/kernel/random/boot_id"), read(`/proc/${pid}/stat`), read(`/proc/${pid}/status`), read("/proc/stat")]);
+  return procIdentityOf(boot, stat, status, procStat);
 }
 
 /// macOS's memory (host.memory) from what sysctl and vm_stat said; `swap` asked only when the rest is known.
@@ -695,6 +716,8 @@ export const unix: Platform = {
     }
   },
   startTimeOf,
+  processIdentity,
+  processIdentitySoon,
   groupOutlivesLeader: true,
   async tcpPortPids(port) {
     try {

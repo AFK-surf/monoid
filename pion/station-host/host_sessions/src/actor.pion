@@ -1263,6 +1263,32 @@ fn actor_handle_ended_with(
   wake_turn_waiters(owner, key)
   let _ = owner.active_progress.remove(key)
   let user_or_suspend = owner.stopping.get(key) == Some(turn) || owner.suspending.get(key) == Some(turn)
+  // Trailing auth or silent-stall cleanup after a turn already declared its state (`actor_run_turn.pion`):
+  // close the stale/hung process and preserve the declared state as `completed` instead of posting a false disconnect.
+  let trailing_declared = if !is_compact && !user_or_suspend {
+    match error {
+      Some(err) => {
+        let (_, plain_err) = stall_reopen_of(err)
+        let is_stall_err = plain_err.contains("heard nothing from its model for ") && plain_err.ends_with(": its process was ended")
+        if (fail_kind is TurnFailKind::Auth) || is_stall_err {
+          match db.first("SELECT declared FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
+            Ok(Some(r)) => text_column(r, "declared") != ""
+            _ => false
+          }
+        } else {
+          false
+        }
+      }
+      None => false
+    }
+  } else {
+    false
+  }
+  if trailing_declared {
+    match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
+  }
+  let error = if trailing_declared { None } else { error }
+  let fail_kind = if trailing_declared { TurnFailKind::Other } else { fail_kind }
   let _ = owner.waited.remove(key)
   // (a clear asked while this turn waited stays only for this turn ending stopped: session_context.pion `clear_after_stopped`)
   match owner.clearing.get(key) {
