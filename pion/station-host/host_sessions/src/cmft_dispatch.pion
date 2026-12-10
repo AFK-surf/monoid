@@ -107,7 +107,7 @@ fn cmft_converge_with(db : sql_db::Db, data : String, cfg : base_codec::Json, ac
   let cur_effort = optional(text_column(row, "effort"))
   let cur_profile = text_column(row, "profile")
   if t.runtime != "" && station_drivers_known(t.runtime) && t.runtime != cur_rt {
-    match cmft_pick_with(cfg, data, accounts, t.runtime, t.model, t.profiles, choose) {
+    match cmft_pick_with(db, cfg, data, accounts, t.runtime, t.model, t.profiles, choose) {
       Ok(p) if p.runtime == t.runtime => {
         let effort = cmft_allowed_effort(db, p.runtime, p.model, t.effort, p.profile)
         match cmft_set_runtime(db, key, row, p, effort, now) { Ok(_) => return (true, true); Err(_) => return (false, false) }
@@ -119,7 +119,7 @@ fn cmft_converge_with(db : sql_db::Db, data : String, cfg : base_codec::Json, ac
   if !station_drivers_known(rt) { return (false, true) }
   let mut next_model = cur_model
   match t.model {
-    Some(m) => { for a in accounts { if cmft_serves(cfg, data, a, rt, Some(m)) { next_model = Some(m); break } } }
+    Some(m) => { for a in accounts { if cmft_serves(db, cfg, data, a, rt, Some(m)) { next_model = Some(m); break } } }
     None => if t.from_bind { next_model = None }
   }
   let mut next_effort = cur_effort
@@ -129,13 +129,13 @@ fn cmft_converge_with(db : sql_db::Db, data : String, cfg : base_codec::Json, ac
     next_effort = None
   }
   let mut fits = false
-  for a in accounts { if a.id == cur_profile && cmft_serves(cfg, data, a, rt, next_model) { fits = true } }
+  for a in accounts { if a.id == cur_profile && cmft_serves(db, cfg, data, a, rt, next_model) { fits = true } }
   let expected = match t.profiles { Some(ps) if ps.length() > 0 => Some(ps); _ => None }
   let current = match base_codec::json_parse(text_column(row, "profiles")) { Ok(Arr(xs)) if xs.length() > 0 => Some(string_items(base_codec::json_arr(xs))); _ => None }
   let profiles_changed = t.from_bind && (match (expected, current) { (None, None) => false; (Some(a), Some(b)) => a != b; _ => true })
   let bound_mismatch = match expected { Some(ps) => !ps.contains(cur_profile); None => false }
   if !fits || bound_mismatch || profiles_changed {
-    match cmft_pick_with(cfg, data, accounts, rt, next_model, t.profiles, choose) {
+    match cmft_pick_with(db, cfg, data, accounts, rt, next_model, t.profiles, choose) {
       Ok(p) => {
         let effort = if t.effort != "" { cmft_allowed_effort(db, p.runtime, p.model, t.effort, p.profile) } else if t.from_bind { None } else { cur_effort }
         match cmft_set_runtime(db, key, row, p, effort, now) { Ok(_) => (); Err(_) => return (false, true) }
@@ -227,7 +227,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   let ws_opt = optional(target_ws)
   let accounts = cmft_accounts(w, owner.data, cfg, ws_opt, optional(home))
   let worker = cmft_is_worker(msg.metadata, msg.thread_key)
-  let infer = fn(m : String, pref : String) -> String { cmft_infer_runtime(cfg, owner.data, accounts, m, pref) }
+  let infer = fn(m : String, pref : String) -> String { cmft_infer_runtime(db, cfg, owner.data, accounts, m, pref) }
   // A connect's automatic run, where Cue names no runtime or model (model_tiers.pion): a new session made on `medium`
   // and held for its tier, an existing one on the tier it started on.
   let auto = if msg.runtime.trim() == "" && msg.model.trim() == "" { connect_auto(cfg, cid, worker) } else { None }
