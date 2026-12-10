@@ -366,11 +366,11 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
   // a workspace renamed from here, shown at once or let go of (`cc_ws_renames.pion`): its page, and every account's list
   // of workspaces (the primary's, which puts the others' in: `wire_workspaces_merge`)
   if sess.core.take_ws_renames_touched() {
-    emit_topic_refresh(sess, "workspace")
+    refresh_later(sess, "workspace")
     let dev = slot_dev(sess)
-    emit_topic_refresh(dev, "workspaces")
+    refresh_later(dev, "workspaces")
     if !physical_equal(dev, sess) {
-      emit_topic_refresh(sess, "workspaces")
+      refresh_later(sess, "workspaces")
     }
   }
   if sess.core.take_adb_touched() {
