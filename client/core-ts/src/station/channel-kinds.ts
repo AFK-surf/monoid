@@ -100,7 +100,7 @@ export const transcriptOf = (station: string, session: string): Channel => ({ ki
 /// Where the channels' items are held: the logs of the core's database, by number (data.ts), let go for room where a
 /// chat was not opened for long (KEPT). How far a thread goes is its summary's `last` there; a transcript, its session's
 /// summary's `transcriptLength`, or further as a stream or a read said. A transcript nothing shows is left as it is
-/// (`transcriptSpared`), and one shown is brought whole while `transcriptWhole` says (sync.ts).
+/// (`transcriptSpared`), and one shown is gone back in a page a bring while `transcriptWhole` says (sync.ts).
 export function heldIn(data: Data, transcriptSpared?: (station: string, key: string) => boolean, transcriptWhole?: (station: string, key: string) => boolean): Held {
   const table = (c: Channel) => (c.kind === ENTRIES ? "entry" : c.kind === LETTERS ? "letter" : "transcript");
   // (how far a thread's letters go, as told since its summary: a letter told before its summary is read again)

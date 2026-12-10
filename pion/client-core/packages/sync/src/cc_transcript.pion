@@ -1,8 +1,8 @@
 // An agent's transcript, read only while something shows it, 1:1 with `client/core-ts/src/station/channel-kinds.ts`
 // `TRANSCRIPT` and what `client/core-ts/src/channels/channels.ts` and `client/core-ts/src/channels/fill.ts` do of a
 // channel of its kind (`next`, `behind`, `bring`, `#page`, `#tookResult`, `read`, `older`, `goesTo`, `told`; its latest
-// page, then from the lowest item held on kept whole while its history is shown, the pages before as gone back to or all
-// of them while its history is shown) and `client/core-ts/src/station/sync.ts` (`#transcriptSpared`,
+// page, a hole in it and what came after it, the pages before as gone back to, or a page a bring while a chat reads what
+// its agent said in Slack from it) and `client/core-ts/src/station/sync.ts` (`#transcriptSpared`,
 // `#transcriptWhole`, `#onLive`, `#transcriptKnown`, `#transcriptFailed`, `detail`, `#onSession`'s `goesTo`, `unlisted`
 // and `#session`). Never swept, never written of what a stream tells while nothing shows it; what was read stays.
 // The room transcripts may take (#9935's `log_bytes`, `transcriptOverBudget`, `evict`) is `cc_transcript_room.pion`'s.
@@ -327,9 +327,8 @@ pub fn ClientCore::transcript_watched(self : ClientCore, st : String, key : Stri
   self.slack_said_read(st, key) || self.chat_watch_open_keys(st).contains(key)
 }
 
-/// `#transcriptWhole`: only when a chat shown reads what its agent said in Slack (`slackSaidRead`): its holes and what
-/// came after what is held are read, and a bring that finds it not behind goes back a page (`transcript_next`), never
-/// down to its first in one go. History pages and agent cards bring their latest page and load older pages on demand
+/// `#transcriptWhole`: only when a chat shown reads what its agent said in Slack (`slackSaidRead`): a bring that finds it
+/// not behind on its latest page goes back a page (`transcript_next`), never down to its first in one go. History pages and agent cards bring their latest page and load older pages on demand
 /// via `history.older`.
 pub fn ClientCore::transcript_whole(self : ClientCore, st : String, key : String) -> Bool {
   self.slack_said_read(st, key)
@@ -478,7 +477,8 @@ fn ClientCore::transcript_latest_window(self : ClientCore, st : String, key : St
 }
 
 /// The lowest of the stretch held unbroken down from a transcript's highest item held: from its span where it has no
-/// hole, else from its numbers.
+/// hole, else its numbers read a page at a time down from its highest, never those below the hole (a device that
+/// brought a router's whole transcript before holds hundreds of thousands there). None held, or none read: 0.
 fn ClientCore::transcript_unbroken_low(self : ClientCore, st : String, key : String) -> Int {
   let (lo, hi, held_n) = match store::transcript_span(self.db, st, key) {
     Some(span) => span
@@ -487,12 +487,27 @@ fn ClientCore::transcript_unbroken_low(self : ClientCore, st : String, key : Str
   if held_n == hi - lo + 1 {
     return lo
   }
-  let held = self.session_numbers(st, key)
-  let mut at = held.length() - 1
-  while at > 0 && held[at - 1] == held[at] - 1 {
-    at -= 1
+  let mut top = hi
+  let mut low = 0
+  while true {
+    let f = top - TRANSCRIPT_PAGE + 1
+    let from = if f > lo { f } else { lo }
+    let nums = self.log_numbers_between(st, base_codec::json_str(key), false, from, top, false)
+    // (the item below the page read last is not held, or nothing could be read: where it stands)
+    if nums.length() == 0 || nums[nums.length() - 1] != top {
+      return low
+    }
+    let mut at = nums.length() - 1
+    while at > 0 && nums[at - 1] == nums[at] - 1 {
+      at -= 1
+    }
+    low = nums[at]
+    if low > from || from == lo {
+      return low
+    }
+    top = from - 1
   }
-  held[at]
+  low
 }
 
 /// How many items of a transcript are held (`span.count`, `channels.ts` `#page`).
