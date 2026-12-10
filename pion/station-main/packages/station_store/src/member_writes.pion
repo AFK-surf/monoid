@@ -123,6 +123,7 @@ pub fn member_write_drift(kind : String, j : base_codec::Json) -> Option[String]
   if kind == "message.event" {
     match base_codec::json_get(j, "entries") {
       Some(Arr(xs)) => {
+        if xs.length() == 0 { return Some(kind + ": no entries") }
         for x in xs {
           match member_write_drift("message.entry", x) {
             Some(why) => return Some(why)

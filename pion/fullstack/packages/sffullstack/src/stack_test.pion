@@ -76,6 +76,8 @@ struct Fs {
   h : Double
   /// Whether the app moves as the person's setting keeps it (else motion reduced).
   motion : Bool
+  /// Each station's link as the drain last heard it (core_runtime's `station_online`).
+  online : Map[String, Bool]
 }
 
 /// The P2P link to the station: each request answered `ms` late (and as late again as the seed's `jit` says), refused
@@ -152,7 +154,7 @@ fn Fs::new(seed : Int, w : Double = 390.0, h : Double = 844.0, two : Bool = fals
   let p2p = FsP2p::{ ms: 20, down: false, jit, carried: [] }
   let wire : Array[String] = []
   let (core, t, wrapped, src) = fs_boot(rt, st, st2, hub, sh, p2p, w, h, wire, motion)
-  Fs::{ rt, st, st2, sh, core, t, wire, hub, p2p, wrapped, jit, src, w, h, motion }
+  Fs::{ rt, st, st2, sh, core, t, wire, hub, p2p, wrapped, jit, src, w, h, motion, online: Map::new() }
 }
 
 /// The app and its core started on the device's account database (made, or as it was left: an app started again),
@@ -259,6 +261,16 @@ fn fs_boot(rt : effect::Runtime, st : FsStation, st2 : Option[FsStation], hub : 
 fn Fs::restart(self : Fs) -> Unit {
   core::serve_end()
   self.core.stop()
+  // (what the stopped core listened to and its sockets let go of, as a process ending lets them go)
+  for l in self.st.listeners {
+    l.live = false
+  }
+  match self.st2 {
+    Some(s2) => { for l in s2.listeners { l.live = false } }
+    None => ()
+  }
+  self.hub.drop_all()
+  self.online.clear()
   let (core, t, wrapped, src) = fs_boot(self.rt, self.st, self.st2, self.hub, self.sh, self.p2p, self.w, self.h, self.wire, self.motion)
   self.core = core
   self.t = t
@@ -274,7 +286,7 @@ fn Fs::run(self : Fs, ms : Int, frame_ms : Int = 16) -> Unit {
   while left > 0 {
     let step = if left > 16 { 16 } else { left }
     self.rt.advance(step)
-    fs_drain(self.core)
+    fs_drain(self.core, self.online)
     since += step
     left -= step
     if since >= frame_ms || left == 0 {
@@ -291,13 +303,40 @@ fn Fs::run(self : Fs, ms : Int, frame_ms : Int = 16) -> Unit {
 /// `tally_station_event`, `station_tally_refresh`, `touched_refresh` and the rest the drain reads), and each page
 /// subscribed that reads it told again over the app's wire. Without it nothing a station's events change would reach
 /// a page already open.
-fn fs_drain(core : sync::ClientCore) -> Unit {
+fn fs_drain(core : sync::ClientCore, online : Map[String, Bool]) -> Unit {
   let evs = core.drain_frame()
   let t = sync::ChatTally::new()
   let st = sync::StationTally::new()
   for ev in evs {
-    if !core.tally_chat_event(t, ev) {
-      let _ = core.tally_station_event(st, t, ev)
+    if core.tally_chat_event(t, ev) || core.tally_station_event(st, t, ev) {
+      continue
+    }
+    match ev {
+      // (a station's link come or gone: what says it is reached read again, as the drain reads it)
+      sync::CoreEvent::ConnectionChanged(at, state) => {
+        let connected = match state {
+          sync::ConnectionState::Connected => true
+          _ => false
+        }
+        let was_online = online.get(at)
+        let was_profile_online = core.profile_station_link(at)
+        online.set(at, connected)
+        core.note_station_link(at, state)
+        if was_online != Some(connected) || was_profile_online != core.profile_station_link(at) {
+          st.station_accounts = true
+        }
+        st.live = true
+        st.chats_head = true
+        t.chat = true
+        t.chat_all = true
+        st.stations = true
+        st.stations_broad = true
+        st.station_list = true
+        st.connects = true
+        t.marks = true
+        st.cards = true
+      }
+      _ => ()
     }
   }
   let all = fn(_topic : protocol::Topic) -> Bool { true }

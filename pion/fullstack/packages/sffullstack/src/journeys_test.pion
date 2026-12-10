@@ -55,6 +55,14 @@ fn fs_words_of(t : ui::Tester) -> Array[String] {
   out
 }
 
+/// Where `w` first is among `words` (-1 nowhere).
+fn fs_index_of(words : Array[String], w : String) -> Int {
+  for i in 0..<words.length() {
+    if words[i] == w { return i }
+  }
+  -1
+}
+
 fn fs_count(words : Array[String], w : String) -> Int {
   let mut n = 0
   for x in words {
@@ -228,7 +236,7 @@ fn fs_image_journey(seed : Int) -> Option[String] {
 
 /// A chat with two unread messages open in a window shown but not in front (so this device reads none of it), read
 /// on another device of the viewer's (`PUT /threads/:id/read` there, `read` on the station's `/events`): the app's
-/// unread count gone at once with the chat still open, its unread line steady meanwhile (it marks where this visit
+/// unread count gone at once with the chat still open, its unread line there all the while (it marks where this visit
 /// began, attend.ts), none once the chat is opened again.
 fn fs_elsewhere_read_journey(seed : Int) -> Option[String] {
   let fs = Fs::new(seed)
@@ -262,18 +270,18 @@ fn fs_elsewhere_read_journey(seed : Int) -> Option[String] {
   }
   let start = fs.rt.now()
   let mut settled = -1
-  let mut gone = false
+  // (the line kept where this visit began all the while the chat stays open, the count gone meanwhile; a while after)
   while (fs.rt.now() - start).to_int() < FS_SETTLE_MS {
     fs.run(FS_STEP_MS, frame_ms=FS_STEP_MS)
     let w = fs_words_of(fs.t)
-    let shown = w.contains(line)
-    if !shown { gone = true }
-    if gone && shown {
+    if !w.contains(line) {
       fs.close()
-      return Some("the unread line went and came back while the chat was open: " + w.join(" | "))
+      return Some("the unread line went while the chat stayed open, as it was read elsewhere: " + w.join(" | "))
     }
-    if fs.t.badge() == 0 {
+    if settled < 0 && fs.t.badge() == 0 {
       settled = (fs.rt.now() - start).to_int()
+    }
+    if settled >= 0 && (fs.rt.now() - start).to_int() >= settled + 600 {
       break
     }
   }
@@ -323,8 +331,9 @@ fn fs_live_journey(seed : Int) -> Option[String] {
   for i in 0..<said.length() {
     n = fs.st.say(th, "agent", "agent-1", said[i])
     let at = fs.rt.now()
+    let gap = 600 + fs.jit.upto(400)
     let mut drawn = false
-    while (fs.rt.now() - at).to_int() < 600 + fs.jit.upto(400) || !drawn {
+    while (fs.rt.now() - at).to_int() < gap || !drawn {
       if (fs.rt.now() - at).to_int() > FS_SETTLE_MS {
         let w = fs_words_of(fs.t)
         fs.close()
@@ -336,11 +345,17 @@ fn fs_live_journey(seed : Int) -> Option[String] {
         fs.close()
         return Some("an unread line came over a message said live while the chat was open and read: " + w.join(" | "))
       }
-      // (each said so far drawn once, none of those after it before it)
+      // (each said so far drawn once and in the order said, none of those after it before it)
       let mut so_far = true
+      let mut last_at = -1
       for j in 0..<said.length() {
         let want = if j <= i { 1 } else { 0 }
         if fs_count(w, said[j]) != want { so_far = false }
+        if j <= i {
+          let at_w = fs_index_of(w, said[j])
+          if at_w <= last_at { so_far = false }
+          last_at = at_w
+        }
       }
       if so_far && !drawn {
         drawn = true
@@ -368,27 +383,21 @@ fn fs_live_journey(seed : Int) -> Option[String] {
     fs.close()
     return Some("the chat open at its foot was not read up to the last said live, " + n.to_string() + " (the station keeps " + kept.to_string() + ")")
   }
-  // (left and opened again: no unread line over what was read live)
+  // (left and opened again, drawn to its last and steady: no unread line over what was read live)
   fs.t.back()
   fs.run(600)
   fs_open(fs)
-  let mut read = false
-  for _ in 0..<50 {
+  let last = said[said.length() - 1]
+  let mut waited = 0
+  while !fs_words_of(fs.t).contains(last) && waited < 5000 {
     fs.run(FS_STEP_MS, frame_ms=FS_STEP_MS)
-    if fs_words_of(fs.t).contains(line) {
-      let w = fs_words_of(fs.t)
-      fs.close()
-      return Some("opened again, the chat shows an unread line over what was said live while it was open: " + w.join(" | "))
-    }
-    if fs_read_kept(fs, th) == n {
-      read = true
-      break
-    }
+    waited += FS_STEP_MS
   }
-  let kept = fs_read_kept(fs, th)
+  fs.run(600, frame_ms=FS_STEP_MS)
+  let again = fs_words_of(fs.t)
   fs.close()
-  if !read {
-    return Some("opened again, the chat was not read up to " + n.to_string() + " (the station keeps " + kept.to_string() + ")")
+  if !again.contains(last) || again.contains(line) {
+    return Some("opened again, the chat does not show what was said live, read, with no unread line: " + again.join(" | "))
   }
   fs_note("live", settled)
   None

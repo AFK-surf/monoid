@@ -49,10 +49,9 @@ test "contract(member writes): a message and a read mark are answered and told i
 
   // A message written: answered with its number, told as its entry.
   let before = ev.log.at()
-  let entry = station_store::member_message_entry(7L, 4L, station_store::format_message_ts(5000L, 4L), "lin@example.com", "fix both links", None, 5000L)
-  tell_member_message(ev, 7L, entry, None, "lin@example.com", "w1")
-  let reply = station_store::member_message_reply(4L)
-  mwc_shape("message.reply", reply, "the message's answer")
+  let (_, answer) = member_message_written(Some(ev), 7L, 4L, None, "lin@example.com", "fix both links", None, None, 5000L, "w1")
+  mwc_must(answer.status == 200, "the message answered " + answer.status.to_string())
+  mwc_shape("message.reply", mwc_body(answer), "the message's answer")
   let told = mwc_told(ev, before)
   let messages : Array[(String, base_codec::Json)] = []
   for t in told {

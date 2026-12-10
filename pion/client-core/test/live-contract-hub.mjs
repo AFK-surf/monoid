@@ -720,7 +720,7 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
     const took = Date.now() - asked;
     assert.ok(took <= HALF_DEAD_FOUND_MS, `the read asked while half-dead settled in ${took} ms (bound ${HALF_DEAD_FOUND_MS} ms): ${JSON.stringify(answered)}`);
     assert.ok(answered.error && answered.error.code !== "hub_timeout", `the read went on past the Hub, not timed out on it: ${JSON.stringify(answered)}`);
-    // 4. A replacement socket comes up on a fresh grant and carries the next read end to end, within the same bound.
+    // 4. A replacement socket comes up on a fresh grant and carries the next read end to end, within its own bound.
     await until(() => conns.length >= 2 && conns[1].eventsSid > 0, "a replacement socket with its /events stream", HALF_DEAD_RECOVERED_MS);
     await core.waitFor(() => viewOf(core, 10)?.online === true);
     const again = await core.call(14, "file.peek", { station: `${WS}/${station}`, key: "s-half", path: "notes.md" });

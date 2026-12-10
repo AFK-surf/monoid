@@ -25,6 +25,7 @@ import "reader_data"
 import "reader_serve"
 import "readops_core"
 import "sql_db"
+import "station_common"
 import "station_store"
 
 let FS_WS : String = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
@@ -441,10 +442,10 @@ fn fs_int(s : String) -> Int64 {
   }
 }
 
-/// Header `name` of a request ("" none).
+/// Header `name` (lowercase) of a request, its name in any case ("" none).
 fn fs_header(headers : Array[(String, String)], name : String) -> String {
   for h in headers {
-    if h.0 == name { return h.1 }
+    if station_common::ascii_lower(h.0) == name { return h.1 }
   }
   ""
 }

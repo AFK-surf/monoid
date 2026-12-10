@@ -69,19 +69,26 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
   })
   match result {
     Ok((n, read_n)) => {
-      let entry = station_store::member_message_entry(thread, n, station_store::format_message_ts(at, n), author, text, files, at, quotes=quotes_json)
-      match events {
-        Some(ev) => tell_member_message(ev, thread, entry, read_n, author, viewer_ws)
-        None => ()
-      }
+      let (entry, answered) = member_message_written(events, thread, n, read_n, author, text, files, quotes_json, at, viewer_ws)
       match owner {
         Some(o) => cloud_notify_said_entries(Some(w), db, data, o, thread, [entry], at)
         None => ()
       }
-      reply(200,base_codec::json_stringify(station_store::member_message_reply(n)))
+      answered
     }
     Err(e) => reply(if e.code == -1 { 409 } else { 500 },e.message)
   }
+}
+
+// A person's message `n` written in thread `thread` at `at`: its entry, told to the members who see it (with the read
+// mark it moved, `read_n`, told to its writer), and the answer to its writer.
+fn member_message_written(events : Option[MemberEvents], thread : Int64, n : Int64, read_n : Option[base_codec::Json], author : String, text : String, files : Option[String], quotes : Option[String], at : Int64, viewer_ws : String) -> (base_codec::Json, host_http::Reply) {
+  let entry = station_store::member_message_entry(thread, n, station_store::format_message_ts(at, n), author, text, files, at, quotes=quotes)
+  match events {
+    Some(ev) => tell_member_message(ev, thread, entry, read_n, author, viewer_ws)
+    None => ()
+  }
+  (entry, reply(200,base_codec::json_stringify(station_store::member_message_reply(n))))
 }
 
 // A person's message `entry` written in thread `thread` told to the members who see it, with the read mark it moved
