@@ -189,7 +189,7 @@ pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Opt
 ///|
 /// A piece of what a markdown_node draws (markdown_node's `piece`): its blocks from `from` up to (not) `upto`; where
 /// it is some rows of a table or some items of a list (`rows`: from, up to, not; a table's head's row its 0), that
-/// table or list alone, `from` its block; `last`,
+/// table or list alone, `from` its block, `table` whether they are a table's rows (else a list's items); `last`,
 /// whether it is the last piece.
 
 #derive(Eq)
@@ -197,6 +197,7 @@ pub struct MdPiece {
   pub from : Int
   pub upto : Int
   pub rows : Option[(Int, Int)]
+  pub table : Bool
   pub last : Bool
 }
 
@@ -224,7 +225,7 @@ pub fn markdown_pieces(text : String, tree : Option[codec::Json]) -> Option[Arra
       let at = signals::ref_new(0)
       for b in blocks_of(text, tree) {
         match b {
-          MdBlock::Table(t) => md_pieces_put(out, at, t.rows.length() + 1, md_table_piece_rows)
+          MdBlock::Table(t) => md_pieces_put(out, at, t.rows.length() + 1, md_table_piece_rows, table=true)
           .List(l) => md_pieces_put(out, at, l.items.length(), md_list_piece_items)
           _ => md_pieces_put(out, at, 1, 1)
         }
@@ -528,7 +529,9 @@ fn md_blocks_node(col : view::View, md : MdNode, blocks : () -> Array[MdBlock], 
     // across as one by the block it is)
     (Some((from, upto)), Some(at)) if upto == from + 1 && md.table_rows is Option::None => {
       let block = signals::computed(fn(_) { collections::arr_get(blocks(), at()) }, loc="src/controls/markdown_node.pion@ui")
-      col.box(made_for=loc, fn(slot) {
+      // (its column the block's box itself, no box of its own in it: the same room, a node fewer for each piece)
+      let slot = col
+      {
         let top_pad = signals::computed(fn(_) {
           let i = at()
           let bs = blocks()
@@ -552,8 +555,43 @@ fn md_blocks_node(col : view::View, md : MdNode, blocks : () -> Array[MdBlock], 
           let here = MdNode::{ ..md, before: fn() { (md.before)() + md_found_in(md, blocks(), at()) }, block_at: signals::untracked(at) }
           md_block_node(p, here, kind, fn() { block.get() }, tight, loc="src/controls/markdown_node.pion@ui")
         }, loc="src/controls/markdown_node.pion@ui")
-      }, loc="src/controls/markdown_node.pion@ui")
-      |> ignore
+      }
+      return
+    }
+    // (some rows of a table or items of a list, as its piece is now: which block read through `at`, right under those
+    // over it where it holds none of their first (the slot's own none), else as far under the block before as among
+    // all; its matches before it, and drawn as its kind draws it, a list's items those its piece draws now
+    // (md_list_node's `items_by`); a table the same nodes only while it is the same table (what its pieces scroll
+    // across together and measure their columns by, `across_of`'s and `tracks_of`'s of its block), made again for
+    // another)
+    (Some((from, upto)), Some(at)) if upto == from + 1 => {
+      let block = signals::computed(fn(_) { collections::arr_get(blocks(), at()) }, loc="src/controls/markdown_node.pion@ui")
+      // (its column the block's box itself, no box of its own in it: the same room, a node fewer for each piece)
+      let slot = col
+      {
+        match md.table_rows {
+          Some((r, _)) if r > 0 => slot.padding(.Is((0.0, 0.0, 0.0, 0.0)), loc="src/controls/markdown_node.pion@ui") |> ignore
+          _ => {
+            let top_pad = signals::computed(fn(_) {
+              let i = at()
+              let bs = blocks()
+              match (collections::arr_get(bs, i - 1), collections::arr_get(bs, i)) {
+                (Some(a), Some(b)) if i > 0 => dmax(md_node_margins(md, a, tight).1, md_node_margins(md, b, tight).0)
+                _ => 0.0
+              }
+            }, same=fn(a, b) { a == b }, loc="src/controls/markdown_node.pion@ui")
+            slot.padding(.By(fn() { (0.0, top_pad.get(), 0.0, 0.0) }), loc="src/controls/markdown_node.pion@ui") |> ignore
+          }
+        }
+        let kind_sig = signals::computed(fn(_) { collections::opt_map(block.get(), fn(x) { md_block_kind(md, x) }).unwrap_or(-1) }, same=fn(a, b) { a == b }, loc="src/controls/markdown_node.pion@ui")
+        slot.pick(fn() {
+          let kind = kind_sig.get()
+          (kind, if kind == 7 { (md.across_of)(at()).serial() } else { -1 })
+        }, fn(p, made) {
+          let here = MdNode::{ ..md, before: fn() { (md.before)() + md_found_in(md, blocks(), at()) }, block_at: signals::untracked(at) }
+          md_block_node(p, here, made.0, fn() { block.get() }, tight, loc="src/controls/markdown_node.pion@ui")
+        }, loc="src/controls/markdown_node.pion@ui")
+      }
       return
     }
     (Some((from, upto)), _) if upto == from + 1 => {
@@ -1251,25 +1289,36 @@ fn md_list_node(p : view::View, md : MdNode, list : () -> Option[MdList], depth 
     .unwrap_or(false)
   }, loc="src/controls/markdown_node.pion@ui")
   // (all its items, or those of them its piece draws (`items`), each by its place among all)
-  let count = fn() {
-    let n = collections::opt_map(list(), fn(l) { l.items.length() }).unwrap_or(0)
-    // (those its piece draws as it is now, where it is told so: more items may be added when the list is edited in
-    // place)
-    let items = match items_by {
+  // (those its piece draws as it is now, where it is told so (`items_by`): more items may be added when the list is
+  // edited in place, and a page's list's block taken for another message's piece of a list draws that one's)
+  let shown = fn() {
+    match items_by {
       Some(f) => f()
       Option::None => items
     }
-    match items {
+  }
+  let count = fn() {
+    let n = collections::opt_map(list(), fn(l) { l.items.length() }).unwrap_or(0)
+    match shown() {
       Some((from, upto)) => {
         let upto = if upto < n { upto } else { n }
-        collections::arr_makei(if upto > from { upto - from } else { 0 }, fn(i) { from + i })
+        // (told by where they are among those it draws, which of all they are read through `at` below: the same rows
+        // whichever items of its list it draws)
+        let first = if items_by is Some(_) { 0 } else { from }
+        collections::arr_makei(if upto > from { upto - from } else { 0 }, fn(i) { first + i })
       }
       Option::None => collections::arr_makei(n, fn(i) { i })
     }
   }
   p.each(count, fn(i) { i }, fn(row, i) {
     let i = i.untracked()
-    let item = fn() { collections::opt_bind(list(), fn(l) { collections::arr_get(l.items, i) }) }
+    // (which of all its items it is, as it is now: where its piece is read through `items_by`, its place among those
+    // the piece draws from the first of them; else the same all along)
+    let at = match items_by {
+      Some(_) => fn() { collections::opt_map_or(shown(), 0, fn(r) { r.0 }) + i }
+      Option::None => fn() { i }
+    }
+    let item = fn() { collections::opt_bind(list(), fn(l) { collections::arr_get(l.items, at()) }) }
     // (as far under the item before as the larger of their margins: stack's; the first right at the top)
     row.row(.Is(true), loc="src/controls/markdown_node.pion@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/markdown_node.pion@ui") |> ignore
     // (copied as an item of its list, at its depth, numbered as the list is then: @ui.picked_html)
@@ -1277,7 +1326,7 @@ fn md_list_node(p : view::View, md : MdNode, list : () -> Option[MdList], depth 
       // (read as it is copied, a press's: not followed)
       let number = signals::untracked(fn() {
         if ordered() {
-          collections::opt_map(list(), fn(l) { l.start }).unwrap_or(1) + i
+          collections::opt_map(list(), fn(l) { l.start }).unwrap_or(1) + at()
         } else {
           0
         }
@@ -1285,10 +1334,12 @@ fn md_list_node(p : view::View, md : MdNode, list : () -> Option[MdList], depth 
       ui::WordsShape::Item(depth, number, row.id())
     })
     |> ignore
-    if i == 0 {
+    if items_by is Option::None && i == 0 {
       row.padding(.Is((0.0, 0.0, 0.0, 0.0)), loc="src/controls/markdown_node.pion@ui") |> ignore
     } else {
       row.padding(.By(fn() {
+        let i = at()
+        guard i > 0 else { return (0.0, 0.0, 0.0, 0.0) }
         match (collections::opt_bind(list(), fn(l) { collections::arr_get(l.items, i - 1) }), item()) {
           (Some(a), Some(b)) => {
             let before = match collections::arr_last(a.blocks) {
@@ -1320,7 +1371,7 @@ fn md_list_node(p : view::View, md : MdNode, list : () -> Option[MdList], depth 
         |> ignore
         m.box(fn(n) {
           n
-          .words(.By(fn() { "\{collections::opt_map(list(), fn(l) { l.start }).unwrap_or(1) + i}." }), loc="src/controls/markdown_node.pion@ui")
+          .words(.By(fn() { "\{collections::opt_map(list(), fn(l) { l.start }).unwrap_or(1) + at()}." }), loc="src/controls/markdown_node.pion@ui")
           .words_look(.By(fn() { md_plain_look(s(), md_line(md, s())) }), loc="src/controls/markdown_node.pion@ui")
           .ink(.By(md.ink), loc="src/controls/markdown_node.pion@ui")
           |> ignore
@@ -1344,7 +1395,7 @@ fn md_list_node(p : view::View, md : MdNode, list : () -> Option[MdList], depth 
         // (the matches before it: the list's, the items' over it as quoted blocks, its own blocks' over it)
         let inner_md = MdNode::{ ..inner_md, before: fn() {
           let items = collections::opt_map(list(), fn(l) { l.items }).unwrap_or([])
-          (md.before)() + md_found_in(md, collections::arr_map(items, fn(it) { MdBlock::Quote(it.blocks) }), i) + md_found_in(md, bs(), k)
+          (md.before)() + md_found_in(md, collections::arr_map(items, fn(it) { MdBlock::Quote(it.blocks) }), at()) + md_found_in(md, bs(), k)
         } }
         // (its first block right at the item's top)
         if k == 0 {

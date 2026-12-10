@@ -824,6 +824,9 @@ let chat_held_tail : Int = 64
 // origin: chat_body_node.mbt:706:1:30:30
 let chat_tables_most : Int = 64
 
+// (message_agent_node.pion: how long a message's words revealed from a moment take to be all there)
+let agent_out_reveal_ms : Double = 500.0 + 120.0 + 50.0 / 2.0 + 220.0
+
 // origin: chat_body_node.mbt:2493:1:32:40
 let chat_body_none : sfbase::Message = sfbase::message_of(codec::Json::Object(collections::ordered_map_new()))
 
