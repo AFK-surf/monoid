@@ -458,6 +458,7 @@ fn present_sample_of(jank : Int, gpu_over_8 : Int, gpu_worst : Double, miss : Do
     worst_miss_ms: miss,
     top_hz: 119.6,
     stages: hostapi::PresentStages::unknown(),
+    gpu: hostapi::GpuStages::unknown(),
   }
 }
 
