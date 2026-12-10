@@ -105,20 +105,21 @@ fn station_unprotected_node(p : view::View, core : settings::Core, here : () -> 
   }
   let block = fn() { settings::field(s(), "safeModeBlock") }
   let too_old = fn() { safe_mode_block_is_old(block()) }
+  // (whom a viewer who cannot protect it is told to ask: the workspace's owners, by name)
+  let owners = fn() { if safe_mode_block_can_manage(block()) { "" } else { settings::manager_names(roles=["owner"], settings::workspace_view(core, here()).value, here().sub) } }
   let lead = fn() {
     let name = settings::text(s(), "name")
     if too_old() {
-      if safe_mode_block_can_manage(block()) {
-        sf::t("web-pages.stations.unprotected.bannerBodyTooOld")
-      } else {
-        sf::t("web-pages.stations.unprotected.bannerBodyTooOldMember")
-      }
+      safe_mode_banner_body(block(), names=owners())
     } else if settings::flag(s(), "protect") {
       sf::t("web-pages.stations.unprotected.leadOwner", args=[("name", name)])
     } else if role_of(core, here()) == "owner" {
       sf::t("web-pages.stations.unprotected.leadOwnerDevice", args=[("name", name)])
     } else {
-      sf::t("web-pages.stations.unprotected.leadMember", args=[("name", name)])
+      match owners() {
+        "" => sf::t("web-pages.stations.unprotected.leadMember", args=[("name", name)])
+        names => sf::t("web-pages.stations.unprotected.leadMemberNamed", args=[("name", name), ("names", names)])
+      }
     }
   }
   sf::page_node(p, title, fn() {

@@ -5,7 +5,8 @@
 //
 // - `up_dead`: the device's writes to it are taken by the socket (each `ws.send` answered) and never reach it: an
 //   upstream half-dead socket, the downstream still open, nothing OPENed is answered and no `ping` is ponged.
-// - `slow_ms`: what it answers comes that much later.
+// - `slow_ms`: what it answers comes that much later, and each frame as much later again as the run's seed says
+//   (`FsJitter`), its socket's order kept.
 // - `refuse_dials`: a socket asked of it is refused as it dials.
 //
 // The P2P link beside it (`fs_p2p`, `fs_p2p_events`) carries the same station directly, `p2p_ms` late.
@@ -29,6 +30,7 @@ struct HubSock {
 
 struct DstHub {
   rt : effect::Runtime
+  jit : FsJitter
   st : FsStation
   socks : Map[Int64, HubSock]
   mut sh : Option[shell::Shell]
@@ -40,8 +42,8 @@ struct DstHub {
   log : Array[String]
 }
 
-fn DstHub::new(rt : effect::Runtime, st : FsStation) -> DstHub {
-  DstHub::{ rt, st, socks: Map::new(), sh: None, next_handle: 100L, up_dead: false, slow_ms: 0, refuse_dials: false, log: [] }
+fn DstHub::new(rt : effect::Runtime, st : FsStation, jit : FsJitter) -> DstHub {
+  DstHub::{ rt, jit, st, socks: Map::new(), sh: None, next_handle: 100L, up_dead: false, slow_ms: 0, refuse_dials: false, log: [] }
 }
 
 fn DstHub::shell(self : DstHub) -> shell::Shell {
@@ -165,13 +167,15 @@ fn DstHub::flush(self : DstHub, s : HubSock) -> Unit {
   self.shell().answer(r, j, bytes=b)
 }
 
-/// Message `j` (with bytes `b`) on its way to the device on socket `s`, arriving `slow_ms` late, after everything
-/// said before it (a socket keeps its order whatever the runtime runs first).
+/// Message `j` (with bytes `b`) on its way to the device on socket `s`, arriving `slow_ms` late and as late again as the
+/// seed says, after everything said before it (a socket keeps its order whatever the runtime runs first).
 fn DstHub::say(self : DstHub, s : HubSock, j : base_codec::Json, b : Option[Bytes]) -> Unit {
-  let due = self.rt.now() + self.slow_ms.to_int64()
+  let now = self.rt.now()
+  let due0 = now + (self.slow_ms + self.jit.late()).to_int64()
   let last = if s.later.length() > 0 { s.later[s.later.length() - 1].0 } else { 0L }
-  s.later.push((if due > last { due } else { last }, j, b))
-  fs_in_task(self.rt, self.slow_ms, fn() -> Unit { self.arrive(s) })
+  let due = if due0 > last { due0 } else { last }
+  s.later.push((due, j, b))
+  fs_in_task(self.rt, (due - now).to_int(), fn() -> Unit { self.arrive(s) })
 }
 
 /// What of socket `s`'s messages on their way has arrived by now, queued to its reader in order.
@@ -236,6 +240,7 @@ fn DstHub::on_frame(self : DstHub, s : HubSock, data : Bytes) -> Unit {
     None => return
   }
   if f.kind == sync::HUB_RST {
+    self.log.push(self.rt.now().to_string() + " RST " + f.sid.to_string())
     match s.streams.get(f.sid) {
       Some(l) => l.live = false
       None => ()
@@ -270,7 +275,22 @@ fn DstHub::on_frame(self : DstHub, s : HubSock, data : Bytes) -> Unit {
     s.streams.set(f.sid, l)
     return
   }
-  let (status, headers, body) = self.st.answer(method, path, open.meta.body)
+  let asked : Array[(String, String)] = []
+  match base_codec::json_get(meta, "headers") {
+    Some(base_codec::Json::Arr(hs)) => {
+      for h in hs {
+        match h {
+          base_codec::Json::Arr(kv) if kv.length() == 2 => match (kv[0], kv[1]) {
+            (base_codec::Json::Str(k), base_codec::Json::Str(v)) => asked.push((k, v))
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let (status, headers, body) = self.st.answer(method, path, open.meta.body, headers=asked)
   self.log.push("RES " + status.to_string())
   // (the head with as much of the body as one frame takes, the rest as data, the last finishing it)
   let first = if body.length() > sync::HUB_CHUNK { sync::HUB_CHUNK } else { body.length() }

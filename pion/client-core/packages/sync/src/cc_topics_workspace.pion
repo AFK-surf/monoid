@@ -171,7 +171,7 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
     // (what its row reads of its overview, kept beside it: of a station the workspace's stations may be read of)
     let fit = self.overview_readable(address)
     let part = fn(column : String) -> Option[base_codec::Json] {
-      match store::station_view_part(self.db, address, column) { base_codec::Json::Null => None; v => Some(v) }
+      match store::station_view_part(self.db, address, column) { base_codec::Json::Null => None; v => Some(self.puts_overview_shown(address, v)) }
     }
     let row = part("row")
     let software = part("software")
