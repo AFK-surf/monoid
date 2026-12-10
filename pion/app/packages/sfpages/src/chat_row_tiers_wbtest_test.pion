@@ -3,11 +3,12 @@ import "sf"
 import "sfbase"
 import "ui"
 
-// A chat row's title says which of three it is: at work or wanting someone (as heavy as an unread one), at rest, or
-// settled (a step back from the muted grey, the archive box leading its line, what stands at its end quieter).
+// A chat row's title says whether it is settled: a step back from the muted grey, the archive box leading its line,
+// what stands at its end quieter. One at work is as heavy as one at rest (its mark says it is at work); only an
+// unread one is heavier.
 
 ///|
-test "a row at work has an unread one's title, a settled one its words and marks a step back, a quiet one as before" {
+test "a row at work has a quiet one's title, an unread one is heavier, a settled one its words a step back" {
   for platform in [0, 2] {
     sfbase::reset()
     sf::set_words(sfbase::fill)
@@ -37,7 +38,8 @@ test "a row at work has an unread one's title, a settled one its words and marks
     let work = one("At work")
     let rest = one("At rest")
     let settled = one("Settled")
-    if !(work.weight == one("Unread").weight && work.weight > rest.weight) { panic("platform \{platform}: at work, an unread one's weight: \{work.weight} against \{rest.weight}") }
+    if !(work.weight == rest.weight && work.color == rest.color) { panic("platform \{platform}: at work, a quiet one's title: \{work.weight} against \{rest.weight}") }
+    if !(one("Unread").weight > rest.weight) { panic("platform \{platform}: unread heavier than the rest") }
     if !(settled.weight == rest.weight && settled.color != rest.color) { panic("platform \{platform}: settled, at rest's weight in another ink") }
     let ink = settled_ink(sf::theme().p)
     if !(settled.color == ink) { panic("platform \{platform}: settled in settled_ink") }

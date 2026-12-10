@@ -220,21 +220,6 @@ pub fn settled_ink(p : sf::Palette) -> Int64 {
 // moved to 00_init_order.pion: settled_marks
 
 ///|
-/// The title of a row unread, at work or wanting someone: semibold with either input (a mouse's unread title's
-/// medium read as the rest on a Mac's list, so nothing stood above them).
-// moved to 00_init_order.pion: title_live
-
-///|
-/// Whether `item`'s row says work goes on or someone is wanted in it (row_tone's busy, waiting, wait or alert): its
-/// title then as heavy as an unread one's (title_live), so the rows at work stand above the rest.
-pub fn row_live(item : sfbase::ChatItem) -> Bool {
-  match sfbase::row_tone(item) {
-    "busy" | "waiting" | "wait" | "alert" => true
-    _ => false
-  }
-}
-
-///|
 /// (its state line where the core says one: the words pressed for the message it is about)
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: state_box

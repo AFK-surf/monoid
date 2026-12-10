@@ -265,8 +265,8 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         }, fn() {
           let look = t().chat_list
           let x = item()
-          // (unread, at work or wanting someone: title_live; settled: a step back, under the muted grey)
-          let title = if x.unread || row_live(x) { look.title.then(title_live) } else { look.title }
+          // (settled: a step back, under the muted grey)
+          let title = if x.unread { look.title_unread } else { look.title }
           if x.settled {
             title.then(ui::text_style(color=.Data(settled_ink(t().p))))
           } else if offline() {
