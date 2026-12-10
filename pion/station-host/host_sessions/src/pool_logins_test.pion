@@ -420,3 +420,76 @@ test "pool logins: the ended ones read as Node writes them and written as it rea
   match p.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
+
+test "pool logins: a config's run is acted on by the role as it stands then: a station no pool now never starts it" {
+  let root = plt_root("role-now")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  // (taken as a pool, acted on once the station is none: the role read as it is acted on, its count unchanged)
+  let op = host_upkeep::PoolConfigOp::{ left_gen: 0L, is_pool: true, login: "{\"id\":\"plg_r\",\"action\":\"run\",\"runtime\":\"codex\"}", state: "{\"role\":\"pool\",\"login\":null}", answer: None }
+  let events = door.logins.next_event
+  door.pool_configured(w, q, [op])
+  debug_assert(door.logins.pending.length() == 0 && door.logins.next_event == events, "never started, not even for a moment")
+  let said = door.logins.pool_said_now().unwrap_or(base_codec::json_null())
+  debug_assert(field(said, "id") == "plg_r" && field(said, "state") == "failed" && field(said, "error") == host_upkeep::POOL_NOT_POOL, base_codec::json_stringify(said))
+  debug_assert(door.logins.pool_recent.length() == 0, "its refusal never kept")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "pool logins: with POOL_LOGIN_RECENT_MOST ended a config's refusal is said, never kept: the first ended still answered" {
+  let root = plt_root("full")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let now = host_shim::wall_ms()
+  let many : Array[base_codec::Json] = []
+  for i in 0..<1024 { many.push(base_codec::json_obj([("id", base_codec::json_str("p" + i.to_string())), ("runtime", base_codec::json_str("codex")), ("profile_id", base_codec::json_null()), ("state", base_codec::json_str("failed")), ("error", base_codec::json_null()), ("started_at", base_codec::json_int64(now)), ("expires_at", base_codec::json_int64(now)), ("code_seq_applied", base_codec::json_int64(0L)), ("ended_at", base_codec::json_int64(now))])) }
+  door.logins.pool_recent_read = true
+  door.logins.pool_recent = many
+  plt_put(door, w, q, 0L, "{\"id\":\"p-new\",\"action\":\"run\",\"runtime\":\"codex\"}")
+  let said = door.logins.pool_said_now().unwrap_or(base_codec::json_null())
+  debug_assert(field(said, "id") == "p-new" && field(said, "state") == "failed", base_codec::json_stringify(said))
+  debug_assert(door.logins.pool_recent.length() == 1024 && field(door.logins.pool_recent[0], "id") == "p0", "none of them let go")
+  for r in door.logins.pool_recent { debug_assert(field(r, "id") != "p-new", "a refusal is not one of the kept") }
+  debug_assert(field(plt_body(door.pool_login_route(w, q, "get", "p0", "", false)), "state") == "failed", "the first still answered")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "pool logins: an end not written is never said: every answer is 503 until it is, then said, across a restart too" {
+  let root = plt_root("unwritten")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  // (where the file goes a directory with something in it: every write fails until it is gone)
+  let blocked = root + "/share/" + host_upkeep::POOL_LOGINS_FILE
+  debug_assert(station_sys::mkdir_p(blocked + "/x"), "blocked")
+  let p = plt_login("login-uw", true, root + "/homes/login-uw", "needs_code", 9501L)
+  door.logins.pending.set("login-uw", p)
+  door.logins.pool_login = Some(plt_entry("plg_1", p))
+  for kind in ["cancel", "get"] {
+    let r = door.pool_login_route(w, q, kind, "plg_1", "", false)
+    debug_assert(r.status == 503 && field(plt_body(r), "error") == host_upkeep::POOL_LOGIN_UNWRITTEN, kind + ": " + r.body)
+  }
+  let ch : Channel[host_http::Reply] = Channel::new(2)
+  door.pool_configured(w, q, [plt_op(q, 0L, "{\"id\":\"plg_1\",\"action\":\"cancel\"}", Some(host_http::Pending::waiting(ch)))])
+  match ch.recv() { Some(r) => debug_assert(r.status == 503 && field(plt_body(r), "error") == host_upkeep::POOL_LOGIN_UNWRITTEN, "the put: " + r.body); None => panic("no answer") }
+  debug_assert(field(q.pool_login_said(host_shim::wall_ms()), "state") == "verifying", "the state says no end not written")
+  // Writable again: asked again, the end written and said.
+  let _ = (station_jobs::sys_fs().remove_dir_all)(blocked)
+  let again = door.pool_login_route(w, q, "cancel", "plg_1", "", false)
+  debug_assert(again.status == 200 && field(prop(plt_body(again), "login"), "state") == "cancelled", again.body)
+  door.pool_login_publish(q)
+  debug_assert(field(q.pool_login_said(host_shim::wall_ms()), "state") == "cancelled", "said once written")
+  let kept = match station_sys::read_file_strict(blocked) { Ok(bytes) => bytes.to_string(); Err(_) => panic("not kept") }
+  debug_assert(kept.contains("\"id\":\"plg_1\"") && kept.contains("\"state\":\"cancelled\""), kept)
+  // A station started again reads it back and says it.
+  let restarted = plt_door(root)
+  let back = restarted.pool_login_route(w, q, "get", "plg_1", "", false)
+  debug_assert(back.status == 200 && field(plt_body(back), "state") == "cancelled", back.body)
+  debug_assert(field(restarted.logins.pool_said_now().unwrap_or(base_codec::json_null()), "id") == "plg_1", "said after a restart")
+  match p.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

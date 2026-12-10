@@ -83,6 +83,10 @@ test "what a pool login says is never a credential: its runtime's own sign-in pa
     ("codex", "https://auth.openai.com/codex/device"), ("codex", "https://auth.openai.com/oauth/authorize?originator=codex_cli_rs&codex_cli_simplified_flow=true&state=y"),
     ("agy", "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=x.apps.googleusercontent.com&prompt=consent&redirect_uri=http%3A%2F%2Flocalhost%3A1&response_type=code&scope=openid&state=y"),
     ("agy", "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&%73tate=y"), ("copilot", "https://github.com/login/device"),
+    ("copilot", "https://github.com/login/device?user_code=WDJB-MJHT"), ("codex", "https://auth.openai.com/codex/device?user_code=ABCD-12345"),
+    ("codex", "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_x&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&scope=openid&code_challenge=c&code_challenge_method=S256&id_token_add_organizations=true&codex_cli_simplified_flow=true&state=y&originator=codex_cli_rs"),
+    ("agy", "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&include_granted_scopes=true&access_type=online&state=y"),
+    ("agy", "https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2F%5B%3A%3A1%5D%3A8085%2F&state=%C3%A4"),
   ] {
     debug_assert(pool_said_url(Some(ok.1), ok.0) == Some(ok.1), "said: " + ok.1)
   }
@@ -97,6 +101,19 @@ test "what a pool login says is never a credential: its runtime's own sign-in pa
     ("agy", "https://accounts.google.com/o/oauth2/auth?code_verifier=v"), ("agy", "https://accounts.google.com/o/oauth2/auth?state=a b"), ("agy", "https://accounts.google.com/o/oauth2/auth?state='x'"),
     ("agy", "https://accounts.google.com/o/oauth2/auth?state=%zz"), ("copilot", "https://github.com/login/device?a=1;id_token=y"), ("claude", "javascript:alert(1)"),
     ("claude", "https://claude.ai/oauth/authorize?state=\u{e4}"), ("claude", "https://claude.ai/oauth/authorize?state=" + pl_rep("a", 4096)),
+    // Each page its own parameters, each with the values it takes: never an authorization code, never one twice.
+    ("claude", "https://claude.ai/oauth/authorize?code=an-authorization-code"), ("claude", "https://claude.ai/oauth/authorize?code=true&code=an-authorization-code"),
+    ("claude", "https://claude.ai/oauth/authorize?state=y&state=z"), ("claude", "https://claude.ai/oauth/authorize?originator=codex_cli_rs"),
+    ("claude", "https://claude.ai/oauth/authorize?response_type=token"), ("claude", "https://claude.ai/oauth/authorize?code_challenge_method=plain"),
+    ("claude", "https://claude.ai/oauth/authorize?redirect_uri=https%3A%2F%2Fevil.example%2Foauth%2Fcode%2Fcallback"),
+    ("codex", "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost.evil.example%3A1455%2Fauth%2Fcallback"),
+    ("codex", "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback%3Fcode%3Dx"),
+    ("codex", "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Fuser%40localhost%3A1455%2F"), ("codex", "https://auth.openai.com/oauth/authorize?id_token_add_organizations=yes"),
+    ("codex", "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A123456%2F"),
+    ("codex", "https://auth.openai.com/codex/device?state=y"), ("codex", "https://auth.openai.com/codex/device?user_code=abcd-1234"),
+    ("copilot", "https://github.com/login/device?client_id=x"), ("copilot", "https://github.com/login/device?user_code=WDJB-MJHT&user_code=ABCD-EFGH"),
+    ("agy", "https://accounts.google.com/o/oauth2/auth?access_type=forever"), ("agy", "https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fevil.example%2Foauth-callback"),
+    ("agy", "https://accounts.google.com/o/oauth2/auth?code=true"), ("agy", "https://accounts.google.com/o/oauth2/auth?state=%FF"), ("agy", "https://accounts.google.com/o/oauth2/auth?state=%C3"),
   ] {
     debug_assert(pool_said_url(Some(bad.1), bad.0).is_none(), "not said: " + bad.1)
   }

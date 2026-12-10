@@ -319,7 +319,8 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
       answer(async (a) => {
         const login = segment(id!);
         if (!a.hasPending(login) || a.memberJob(login) === null) return noRoute(r);
-        await a.dropLogin(login);
+        // (one making its profile now ends as that does)
+        if (!(await a.dropLogin(login))) throw new Refusal(409, "sign-in is already completing");
         return ok({ ok: true });
       }),
     ),

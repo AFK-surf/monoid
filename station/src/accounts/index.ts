@@ -381,7 +381,8 @@ export type AccountsDeps = {
 /// `access`: an OpenCode Go profile signed in to the OpenCode Console, or a Kimi Code one to Kimi (absent: the runtime's
 /// subscription). `kiro`: how a Kiro one signs in.
 /// `plan`: a subscription's plan where it names one (ultra.ts: the Google AI Ultra plan's), kept in the profile made.
-type Pending = { runtime?: Runtime; service?: string; access?: "opencode-go" | "kimi-code" | "agy-enterprise"; kiro?: KiroMethod; plan?: string; home: string; by: Viewer; created: string | null; error: string | null };
+/// `committing`: its profile being made (its home moved, the profile saved): not to be dropped then.
+type Pending = { runtime?: Runtime; service?: string; access?: "opencode-go" | "kimi-code" | "agy-enterprise"; kiro?: KiroMethod; plan?: string; home: string; by: Viewer; created: string | null; error: string | null; committing?: boolean };
 
 /// `login.new`'s `access` for each way a Kiro account is signed in to.
 const KIRO_ACCESS: Record<string, KiroMethod> = { "kiro-google": "google", "kiro-github": "github", "kiro-builder-id": "builder-id" };
@@ -1571,13 +1572,16 @@ export class Accounts {
 
   /// A sign-in for a new profile, dropped (DELETE /logins/:id): its command stopped, its home removed unless it made one.
   /// Gone from the list at once; a profile being made of it meanwhile takes its home away itself (`pendingSettled`).
-  async dropLogin(id: string): Promise<void> {
+  /// Whether it was dropped (one not known too): not one making its profile now (`committing`), nor one its command is
+  /// writing its sign-in for, which end as that does.
+  async dropLogin(id: string): Promise<boolean> {
     const pending = this.pending.get(id);
-    if (!pending) return;
+    if (!pending) return true;
+    if (pending.committing === true || !this.logins.cancel(id)) return false;
     this.pending.delete(id);
-    this.logins.cancel(id);
     this.changed();
     if (pending.created === null) await rm(pending.home, { recursive: true, force: true });
+    return true;
   }
 
   /// POST /profiles/claude-token: a Claude subscription made of a token `claude setup-token` made (claude-token.ts),
@@ -1616,7 +1620,8 @@ export class Accounts {
     } finally {
       this.making.delete(id);
     }
-    if (typeof input.login === "string" && this.pending.has(input.login)) await this.dropLogin(input.login);
+    // (a sign-in the pool's console runs is none of a member's to drop)
+    if (typeof input.login === "string" && this.pending.has(input.login) && this.memberJob(input.login) !== null) await this.dropLogin(input.login);
     this.afterSignIn(id);
     return id;
   }
@@ -1740,6 +1745,17 @@ export class Accounts {
 
   /// `pendingSettled`'s profile `profileId` made of sign-in `id`: its home moved to `target`, the profile saved.
   private async madeOfLogin(id: string, p: Pending, profileId: string, target: string, signedIn: ConsoleLogin | null, kimi: boolean, email: string | null, lang: Lang, gone: () => boolean) {
+    if (gone()) return;
+    // (one profile or none: a drop meanwhile is refused, never said over a profile that then lands)
+    p.committing = true;
+    try {
+      await this.makeOfLogin(id, p, profileId, target, signedIn, kimi, email, lang, gone);
+    } finally {
+      p.committing = false;
+    }
+  }
+
+  private async makeOfLogin(id: string, p: Pending, profileId: string, target: string, signedIn: ConsoleLogin | null, kimi: boolean, email: string | null, lang: Lang, gone: () => boolean) {
     try {
       await rename(p.home, target);
     } catch (e) {
@@ -1792,9 +1808,9 @@ export class Accounts {
       });
     } catch (e) {
       log.warn("accounts", "the signed-in profile was not saved", { login: id, error: (e as Error).message });
-      // (its home where it is now: back in its place, or still where it was moved to)
-      const back = await rename(target, p.home).then(() => true, () => false);
-      return this.pendingFailed(id, tr(lang, "station.login.saveFailed", { error: (e as Error).message }), back ? p.home : target);
+      // (its home, no profile's, removed wherever it is: where it was moved to, and where it was)
+      for (const at of [target, p.home]) await rm(at, { recursive: true, force: true }).catch((err) => log.warn("accounts", "a new profile's home that made none was not removed", { login: id, home: at, error: (err as Error).message }));
+      return this.pendingFailed(id, tr(lang, "station.login.saveFailed", { error: (e as Error).message }));
     }
     p.created = profileId;
     this.changed();
@@ -1803,13 +1819,12 @@ export class Accounts {
     this.background.after(PENDING_KEPT_MS, () => void this.dropLogin(id));
   }
 
-  /// A sign-in for a new profile that made none: why kept for its page, its home (no profile's, at `home`) removed.
-  private pendingFailed(id: string, error: string, home?: string) {
+  /// A sign-in for a new profile that made none: why kept for its page, its home (no profile's) removed.
+  private pendingFailed(id: string, error: string) {
     const p = this.pending.get(id);
     if (p) {
       p.error = error;
-      const at = home ?? p.home;
-      void rm(at, { recursive: true, force: true }).catch((e) => log.warn("accounts", "a new profile's home that made none was not removed", { login: id, home: at, error: (e as Error).message }));
+      void rm(p.home, { recursive: true, force: true }).catch((e) => log.warn("accounts", "a new profile's home that made none was not removed", { login: id, home: p.home, error: (e as Error).message }));
     }
     this.changed();
   }

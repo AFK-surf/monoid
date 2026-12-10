@@ -178,6 +178,8 @@ const poolMark = (p: { pool?: boolean }): { pool?: true } => (p.pool === true ? 
 /// the pages it opens to.
 /// `said`: what Claude's command said since its code went in (absent before), read for its refusal.
 type Running = {
+  /// Writing what it signed in with to the profile's home (a device sign-in's last step): not to be cancelled then.
+  committing?: boolean;
   run: number;
   job: LoginJob;
   child: ChildProcess | null;
@@ -662,13 +664,13 @@ export class LoginManager {
     let device: Device;
     try {
       await mkdir(profile.home, { recursive: true });
-      if (!current()) return this.get(id)!;
+      if (!current()) return this.ownJob(job, run);
       device = await steps.start();
     } catch (e) {
       if (current()) this.finish(id, "failed", tr(lang, failed, { error: (e as Error).message }));
-      return this.get(id)!;
+      return this.ownJob(job, run);
     }
-    if (!current()) return this.get(id)!;
+    if (!current()) return this.ownJob(job, run);
     Object.assign(job, { state: "needs_approval", url: device.url, userCode: device.userCode, expiresAt: now + Math.min(device.expiresInMs, TIMEOUT_MS) });
     running.cancelTimer = this.background.after(job.expiresAt - now, () => this.failRun(id, run, tr(lang, expired)));
     let interval = device.intervalMs;
@@ -696,11 +698,15 @@ export class LoginManager {
       this.emit(id);
       const write = await steps.keep(answer.token);
       if (!current()) return;
+      // (written whole or failed: a cancel meanwhile is refused, never said over a sign-in that then lands)
+      running.committing = true;
       try {
         await write();
       } catch (e) {
         if (current()) this.finish(id, "failed", tr(lang, "station.login.homeFailed", { error: (e as Error).message }));
         return;
+      } finally {
+        running.committing = false;
       }
       if (current()) this.finish(id, "done", null);
     };
@@ -728,9 +734,9 @@ export class LoginManager {
       await mkdir(profile.home, { recursive: true });
     } catch (e) {
       if (current()) this.finish(id, "failed", tr(lang, "station.login.homeFailed", { error: (e as Error).message }));
-      return this.get(id)!;
+      return this.ownJob(job, run);
     }
-    if (!current()) return this.get(id)!;
+    if (!current()) return this.ownJob(job, run);
     // Asked often at first (the person is on the page), less as it goes on.
     let interval = 1_000;
     const ask = async () => {
@@ -819,12 +825,19 @@ export class LoginManager {
       await mkdir(profile.home, { recursive: true });
     } catch (e) {
       if (this.jobs.get(id) === running) this.finish(id, "failed", tr(lang, "station.login.homeFailed", { error: (e as Error).message }));
-      return this.get(id)!;
+      return this.ownJob(job, run);
     }
-    if (this.jobs.get(id) !== running) return this.get(id) ?? { ...job, state: "cancelled" };
+    if (this.jobs.get(id) !== running) return this.ownJob(job, run);
     log.info("login", "OAuth code sign-in started", { profile: id, service: profile.service });
     this.emit(id);
     return { ...job };
+  }
+
+  /// What a start answers its caller once it waited: its own sign-in as it stands (ended, where it failed), or, where
+  /// another start took the profile meanwhile, its own as cancelled: never the other's (its run, its console's).
+  private ownJob(job: LoginJob, run: number): LoginJob {
+    const now = this.get(job.profile);
+    return now !== null && now.run === run ? now : { ...job, state: "cancelled" };
   }
 
   /// A sign-in that cannot be started here, recorded like any other failure, so the page shows why.
@@ -1101,9 +1114,12 @@ export class LoginManager {
     }
   }
 
-  cancel(profile: string) {
+  /// Whether it was cancelled: not one writing its sign-in now (`committing`), which ends as that write does.
+  cancel(profile: string): boolean {
+    if (this.jobs.get(profile)?.committing === true) return false;
     if (this.jobs.has(profile)) this.finish(profile, "cancelled", null);
     else if (this.finished.delete(profile)) this.emit(profile);
+    return true;
   }
 
   /// Drops a finished sign-in record (for example once post-sign-in checks settle still needing login),

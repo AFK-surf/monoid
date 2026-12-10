@@ -205,6 +205,7 @@ async function answerPool(route: "poolState" | "poolConfig", req: IncomingMessag
     } catch (e) {
       if (e instanceof PoolConfigError) return answerJson(res, 400, { error: e.message });
       if (e instanceof PoolNotKept) return answerJson(res, 500, { error: e.message });
+      if (e instanceof PoolLoginRefused) return answerJson(res, e.status, e.body());
       log.warn("status", "the pool config was not taken", { error: (e as Error).message });
       return answerJson(res, 500, { error: "the pool config was not taken" });
     }

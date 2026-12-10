@@ -4344,6 +4344,7 @@ export class Sharing {
     // (one at a time: a put of an older revision that waited never goes over one taken meanwhile)
     let login: PoolConfig["login"];
     let gen: number | undefined;
+    let pool: boolean | undefined;
     try {
       await this.poolSerial(async () => {
         const stale = given.revision < this.pool.revision;
@@ -4356,9 +4357,10 @@ export class Sharing {
         }
         if (!stale) login = given.login;
         gen = this.poolLeftGen;
+        pool = this.pool.role === "pool";
       });
     } finally {
-      await this.poolLogins?.configured(login, gen);
+      await this.poolLogins?.configured(login, gen, pool);
     }
     return this.poolState();
   }

@@ -106,12 +106,10 @@ fn ProfileLogins::pool_recent_now(self : ProfileLogins) -> Array[base_codec::Jso
       Err(_) => ()
     }
   }
+  // (only those past their ten minutes let go: within them every one stays, a new id refused instead: `pool_begin`)
   let now = host_shim::wall_ms()
-  let kept : Array[base_codec::Json] = []
-  for r in self.pool_recent { if now - pool_num(r, "ended_at") <= host_upkeep::POOL_LOGIN_KEPT_MS { kept.push(r) } }
-  let start = if kept.length() > host_upkeep::POOL_LOGIN_RECENT_MOST { kept.length() - host_upkeep::POOL_LOGIN_RECENT_MOST } else { 0 }
   let out : Array[base_codec::Json] = []
-  for i in start..<kept.length() { out.push(kept[i]) }
+  for r in self.pool_recent { if now - pool_num(r, "ended_at") <= host_upkeep::POOL_LOGIN_KEPT_MS { out.push(r) } }
   self.pool_recent = out
   // (read back, a station started again: the newest is said again as the one last ended, so the console hears it)
   if first && self.pool_login.is_none() && out.length() > 0 {
@@ -132,12 +130,13 @@ fn ProfileLogins::pool_recent_of(self : ProfileLogins, id : String) -> Option[ba
   None
 }
 
-// `e` ended as `s`: said as it is from now, and kept for its id asked again (written beside pool.json, in Node's
-// format: its public fields, then `ended_at`).
-fn ProfileLogins::pool_end(self : ProfileLogins, e : PoolLoginEntry, s : base_codec::Json) -> Unit {
+// `e` ended as `s`: said as it is from now, and kept for its id asked again where `keep` (written beside pool.json, in
+// Node's format: its public fields, then `ended_at`; said as ended once written).
+fn ProfileLogins::pool_end(self : ProfileLogins, e : PoolLoginEntry, s : base_codec::Json, keep~ : Bool = true) -> Unit {
   let now = host_shim::wall_ms()
   e.ended = Some(s)
   e.ended_at = now
+  if !keep { return }
   let rec : Array[(String, base_codec::Json)] = []
   match s { Obj(xs) => { for kv in xs { if kv.0 != "url" && kv.0 != "user_code" { rec.push(kv) } } }; _ => () }
   rec.push(("ended_at", base_codec::json_int64(now)))
@@ -145,19 +144,20 @@ fn ProfileLogins::pool_end(self : ProfileLogins, e : PoolLoginEntry, s : base_co
   for r in self.pool_recent_now() { if field(r, "id") != e.id { kept.push(r) } }
   kept.push(base_codec::json_obj(rec))
   self.pool_recent = kept
-  let recent = self.pool_recent_now()
-  let _ = station_sys::mkdir_p(self.data + "/share")
+  if !self.pool_unwritten.contains(e.id) { self.pool_unwritten.push(e.id) }
   self.pool_recent_dirty = true
-  self.pool_recent_write()
+  let _ = self.pool_recent_write()
 }
 
-// The ended ones written beside pool.json, all of them as they stand; one write that failed is tried again with the
-// next turn of the actor (`pool_login_publish`).
-fn ProfileLogins::pool_recent_write(self : ProfileLogins) -> Unit {
-  if !self.pool_recent_dirty { return }
+// The ended ones written beside pool.json, all of them as they stand, or not (false): one write that failed is tried
+// again with the next request or turn of the actor, and until it is written no answer says an end (503).
+fn ProfileLogins::pool_recent_write(self : ProfileLogins) -> Bool {
+  if !self.pool_recent_dirty { return true }
   let _ = station_sys::mkdir_p(self.data + "/share")
   let text = base_codec::json_stringify(base_codec::json_obj([("recent", base_codec::json_arr(self.pool_recent))])) + "\n"
   self.pool_recent_dirty = !station_sys::write_file_atomic(self.pool_recent_file(), text.to_bytes(), mode=384)
+  if !self.pool_recent_dirty { self.pool_unwritten = [] }
+  !self.pool_recent_dirty
 }
 
 // An ended one kept, said again as the one last ended.
@@ -226,6 +226,14 @@ fn ProfileLogins::pool_said_now(self : ProfileLogins) -> Option[base_codec::Json
   if e.ended_at >= 0L && host_shim::wall_ms() - e.ended_at > host_upkeep::POOL_LOGIN_KEPT_MS {
     self.pool_login = None
     return None
+  }
+  // (an end not written yet is not said as one: the console hears it once a station started again would too)
+  if e.ended.is_some() && self.pool_unwritten.contains(e.id) {
+    let f : Array[(String, base_codec::Json)] = []
+    match s { Obj(xs) => { for kv in xs { f.push(kv) } }; _ => () }
+    base_codec::json_obj_set(f, "state", base_codec::json_str("verifying"))
+    base_codec::json_obj_set(f, "error", base_codec::json_null())
+    return Some(base_codec::json_obj(f))
   }
   Some(s)
 }
@@ -300,7 +308,8 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, ask :
   let logins = self.logins
   match logins.pool_login { Some(had) if had.id == ask.id => return Ok(()); _ => () }
   match (logins.pool_login, logins.pool_said_now()) {
-    (Some(had), Some(now)) if !pool_login_terminal(field(now, "state")) => {
+    // (one ended, its end not written yet, is no longer under way: the end is written before this answers)
+    (Some(had), Some(now)) if had.ended.is_none() && !pool_login_terminal(field(now, "state")) => {
       if logins.pool_recent_of(ask.id).is_some() { return Ok(()) }
       if pool_num(now, "expires_at") > host_shim::wall_ms() { return Err(pool_refused(409, host_upkeep::POOL_LOGIN_BUSY, Some(now))) }
       let still = logins.pool_cancel(had.id)
@@ -342,6 +351,16 @@ fn ProfileDoor::pool_login_route(self : ProfileDoor, words : host_upkeep::Words,
   if !q.is_pool() { return pool_refused(409, host_upkeep::POOL_NOT_POOL, None) }
   if too_large { return pool_refused(413, "the pool login request is too large", None) }
   let logins = self.logins
+  logins.pool_restore()
+  // (what ended is written before it is answered: never said where a station taken over meanwhile would not say it)
+  let _ = logins.pool_recent_write()
+  let r = self.pool_login_act(words, kind, id, body)
+  if !logins.pool_recent_write() { return pool_refused(503, host_upkeep::POOL_LOGIN_UNWRITTEN, None) }
+  r
+}
+
+fn ProfileDoor::pool_login_act(self : ProfileDoor, words : host_upkeep::Words, kind : String, id : String, body : String) -> host_http::Reply {
+  let logins = self.logins
   if kind == "get" { return logins.pool_get(id) }
   if kind == "cancel" {
     let s = match logins.pool_cancel(id) { Some(j) => j; None => base_codec::json_null() }
@@ -370,7 +389,8 @@ fn ProfileDoor::pool_refused_login(self : ProfileDoor, ask : host_upkeep::PoolLo
   let runtime = if ask.runtime != "" { ask.runtime } else if host_upkeep::pool_login_runtime(had) { had } else { "claude" }
   let entry = PoolLoginEntry::{ id: ask.id, runtime: runtime, key: "", run: now, profile: ask.profile_id, fresh: false, started_at: now, expires_at: now, applied: 0L, code_error: None, ended: None, ended_at: -1L }
   logins.pool_login = Some(entry)
-  logins.pool_end(entry, pool_snapshot_json(ask.id, runtime, ask.profile_id, "failed", None, None, Some(why), now, now, 0L))
+  // (said, never kept with the sign-ins that ended: a refusal takes no room of theirs)
+  logins.pool_end(entry, pool_snapshot_json(ask.id, runtime, ask.profile_id, "failed", None, None, Some(why), now, now, 0L), keep=false)
 }
 
 // The configs put since this actor last heard (share_pool_login.pion `PoolConfigOp`, pool-login.ts `configured`), each
@@ -381,9 +401,11 @@ fn ProfileDoor::pool_refused_login(self : ProfileDoor, ask : host_upkeep::PoolLo
 fn ProfileDoor::pool_configured(self : ProfileDoor, words : host_upkeep::Words, q : host_upkeep::ShareEventQueue, ops : Array[host_upkeep::PoolConfigOp]) -> Unit {
   let logins = self.logins
   logins.pool_restore()
-  let now_left = q.pool_left_gen()
   for op in ops {
-    if op.left_gen != logins.pool_seen_left || !op.is_pool {
+    let _ = logins.pool_recent_write()
+    // (the role as it stands as each is acted on, read at once: a put of a role left since never starts)
+    let (now_left, now_pool) = q.pool_role_state()
+    if op.left_gen != logins.pool_seen_left || !op.is_pool || !now_pool {
       logins.pool_seen_left = op.left_gen
       match logins.pool_login { Some(e) if e.ended.is_none() => { let _ = logins.pool_cancel(e.id) }; _ => () }
     }
@@ -393,22 +415,43 @@ fn ProfileDoor::pool_configured(self : ProfileDoor, words : host_upkeep::Words, 
     }
     match ask {
       Some(a) if a.action == "cancel" => { let _ = logins.pool_cancel(a.id) }
-      Some(a) if !op.is_pool => if !logins.pool_again(a.id) { self.pool_refused_login(a, host_upkeep::POOL_NOT_POOL) }
+      Some(a) if !op.is_pool || !now_pool => if !logins.pool_again(a.id) { self.pool_refused_login(a, host_upkeep::POOL_NOT_POOL) }
       // (of a role left since: not started)
       Some(a) if op.left_gen != now_left => { let _ = logins.pool_again(a.id) }
-      Some(a) => match self.pool_begin(words, a) {
-        Err(r) => {
-          let why = pool_error_of(r)
-          if why != host_upkeep::POOL_LOGIN_BUSY { self.pool_refused_login(a, why) }
-        }
-        Ok(_) => match (a.code, a.code_seq) {
-          (Some(c), Some(n)) => { let _ = logins.pool_code(words, a.id, c, Some(n), false) }
-          _ => ()
+      Some(a) => {
+        let before = logins.pool_login
+        match self.pool_begin(words, a) {
+          Err(r) => {
+            let why = pool_error_of(r)
+            if why != host_upkeep::POOL_LOGIN_BUSY { self.pool_refused_login(a, why) }
+          }
+          Ok(_) => {
+            let (left_then, pool_then) = q.pool_role_state()
+            if left_then != op.left_gen || !pool_then {
+              // (the role left while it started: what started dropped at once, never kept: pool-login.ts `#leftMeanwhile`)
+              match logins.pool_login {
+                Some(e) if e.id == a.id && e.ended.is_none() && e.key != "" && (match before { Some(b) => b.id != a.id; None => true }) =>
+                if logins.drop_login(e.key).status != 409 {
+                  logins.pool_login = before
+                  self.pool_refused_login(a, host_upkeep::POOL_NOT_POOL)
+                }
+                _ => ()
+              }
+            } else {
+              match (a.code, a.code_seq) {
+                (Some(c), Some(n)) => { let _ = logins.pool_code(words, a.id, c, Some(n), false) }
+                _ => ()
+              }
+            }
+          }
         }
       }
       None => ()
     }
     match op.answer {
+      Some(done) if !logins.pool_recent_write() => {
+        let _ = done.send(host_http::Reply::{ status: 503, body: base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(host_upkeep::POOL_LOGIN_UNWRITTEN))])) })
+      }
       Some(done) => {
         let fields : Array[(String, base_codec::Json)] = []
         match base_codec::json_parse(op.state) { Ok(Obj(xs)) => { for kv in xs { fields.push(kv) } }; _ => () }
@@ -425,7 +468,7 @@ fn ProfileDoor::pool_configured(self : ProfileDoor, words : host_upkeep::Words, 
 fn ProfileDoor::pool_login_publish(self : ProfileDoor, q : host_upkeep::ShareEventQueue) -> Unit {
   let logins = self.logins
   logins.pool_restore()
-  logins.pool_recent_write()
+  let _ = logins.pool_recent_write()
   if logins.pool_login.is_none() && logins.pool_said == "" { return }
   let text = match logins.pool_said_now() { Some(s) => base_codec::json_stringify(s); None => "" }
   if text == logins.pool_said { return }

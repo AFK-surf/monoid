@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Accounts } from "../src/accounts/index.ts";
 import { checkConfig } from "../src/accounts/check.ts";
-import type { LoginJob, LoginState } from "../src/accounts/login.ts";
+import { LoginManager, type LoginJob, type LoginState } from "../src/accounts/login.ts";
 import { poolLoginOf, routeOf, statusOf, statusServer } from "../src/api/status.ts";
 import { Cloud } from "../src/cloud/state.ts";
 import { ConfigFile } from "../src/ops/config.ts";
@@ -17,7 +17,7 @@ import { Fibers } from "../src/ops/fibers.ts";
 import { Sharing } from "../src/share/index.ts";
 import { routes as accountRoutes } from "../src/api/routes/accounts.ts";
 import { parsePoolConfig, PoolConfigError, POOL_STATE_BUDGET } from "../src/share/pool.ts";
-import { parsePoolLoginCode, parsePoolLoginDirective, parsePoolLoginStart, POOL_LOGIN_BUSY, POOL_LOGIN_KEPT_MS, POOL_LOGIN_WORDS, POOL_NOT_POOL, PoolLoginRefused, PoolLogins, type PoolLoginDeps, saidUrl, saidUserCode } from "../src/share/pool-login.ts";
+import { parsePoolLoginCode, parsePoolLoginDirective, parsePoolLoginStart, POOL_LOGIN_BUSY, POOL_LOGIN_KEPT_MS, POOL_LOGINS_FILE, POOL_LOGIN_UNWRITTEN, POOL_LOGIN_WORDS, POOL_NOT_POOL, PoolLoginRefused, PoolLogins, type PoolLoginDeps, saidUrl, saidUserCode } from "../src/share/pool-login.ts";
 import { tr } from "../src/ops/i18n.ts";
 import { exe, script, temp, upon } from "./accounts-fakes.ts";
 import { testClock } from "./hub-fakes.ts";
@@ -88,6 +88,10 @@ test("what a pool login says is never a credential: its runtime's own sign-in pa
     ["codex", "https://auth.openai.com/codex/device"], ["codex", "https://auth.openai.com/oauth/authorize?originator=codex_cli_rs&codex_cli_simplified_flow=true&state=y"],
     ["agy", "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=x.apps.googleusercontent.com&prompt=consent&redirect_uri=http%3A%2F%2Flocalhost%3A1&response_type=code&scope=openid&state=y"],
     ["agy", "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&%73tate=y"], ["copilot", "https://github.com/login/device"],
+    ["copilot", "https://github.com/login/device?user_code=WDJB-MJHT"], ["codex", "https://auth.openai.com/codex/device?user_code=ABCD-12345"],
+    ["codex", "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_x&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&scope=openid&code_challenge=c&code_challenge_method=S256&id_token_add_organizations=true&codex_cli_simplified_flow=true&state=y&originator=codex_cli_rs"],
+    ["agy", "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&include_granted_scopes=true&access_type=online&state=y"],
+    ["agy", "https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2F%5B%3A%3A1%5D%3A8085%2F&state=%C3%A4"],
   ] as const) assert.equal(saidUrl(url, runtime), url, url);
   for (const [runtime, bad] of [
     ["claude", "http://claude.com/cai/oauth/authorize"], ["claude", "https://user:pass@claude.com/cai/oauth/authorize"], ["claude", "https://claude.com:8443/cai/oauth/authorize"],
@@ -100,6 +104,19 @@ test("what a pool login says is never a credential: its runtime's own sign-in pa
     ["agy", "https://accounts.google.com/o/oauth2/auth?code_verifier=v"], ["agy", "https://accounts.google.com/o/oauth2/auth?state=a b"], ["agy", "https://accounts.google.com/o/oauth2/auth?state='x'"],
     ["agy", "https://accounts.google.com/o/oauth2/auth?state=%zz"], ["copilot", "https://github.com/login/device?a=1;id_token=y"], ["claude", "javascript:alert(1)"],
     ["claude", "https://claude.ai/oauth/authorize?state=ä"], ["claude", "https://claude.ai/oauth/authorize?state=" + "a".repeat(4096)], ["claude", 1], ["claude", null],
+    // Each page its own parameters, each with the values it takes: never an authorization code, never one twice.
+    ["claude", "https://claude.ai/oauth/authorize?code=an-authorization-code"], ["claude", "https://claude.ai/oauth/authorize?code=true&code=an-authorization-code"],
+    ["claude", "https://claude.ai/oauth/authorize?state=y&state=z"], ["claude", "https://claude.ai/oauth/authorize?originator=codex_cli_rs"],
+    ["claude", "https://claude.ai/oauth/authorize?response_type=token"], ["claude", "https://claude.ai/oauth/authorize?code_challenge_method=plain"],
+    ["claude", "https://claude.ai/oauth/authorize?redirect_uri=https%3A%2F%2Fevil.example%2Foauth%2Fcode%2Fcallback"],
+    ["codex", "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost.evil.example%3A1455%2Fauth%2Fcallback"],
+    ["codex", "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback%3Fcode%3Dx"],
+    ["codex", "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Fuser%40localhost%3A1455%2F"], ["codex", "https://auth.openai.com/oauth/authorize?id_token_add_organizations=yes"],
+    ["codex", "https://auth.openai.com/codex/device?state=y"], ["codex", "https://auth.openai.com/codex/device?user_code=abcd-1234"],
+    ["copilot", "https://github.com/login/device?client_id=x"], ["copilot", "https://github.com/login/device?user_code=WDJB-MJHT&user_code=ABCD-EFGH"],
+    ["agy", "https://accounts.google.com/o/oauth2/auth?access_type=forever"], ["agy", "https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fevil.example%2Foauth-callback"],
+    ["codex", "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A123456%2F"],
+    ["agy", "https://accounts.google.com/o/oauth2/auth?code=true"], ["agy", "https://accounts.google.com/o/oauth2/auth?state=%FF"], ["agy", "https://accounts.google.com/o/oauth2/auth?state=%C3"],
   ] as const) assert.equal(saidUrl(bad, runtime), null, String(bad));
   for (const code of ["ABCD-12345", "ABCD-EFGH", "WDJB-MJHT", "ABC"]) assert.equal(saidUserCode(code), code);
   for (const bad of ["", "abcd-1234", "AB", "AB CD", "A".repeat(17), "ABC-DEF-GHI-JKL-MNO", "ABC\u0000", "ABC--DEF", 5]) assert.equal(saidUserCode(bad), null, String(bad));
@@ -126,6 +143,8 @@ class FakeAccounts {
   /// What submitCode does with a code (undefined: takes it, the job verifying).
   refuse: (code: string) => string | undefined = () => undefined;
   runs = 0;
+  /// Sign-ins writing what they signed in with, or making their profile: not to be dropped meanwhile.
+  committing = new Set<string>();
   job(key: string, state: LoginState, more: Partial<LoginJob> = {}): LoginJob {
     const j: LoginJob = { profile: key, state, url: null, userCode: null, error: null, startedAt: this.at, expiresAt: this.at + 15 * 60_000, run: ++this.runs, ...more };
     this.jobs.set(key, j);
@@ -150,14 +169,18 @@ class FakeAccounts {
       },
       dropLogin: async (key) => {
         this.dropped.push(key);
+        if (this.committing.has(key)) return false;
         this.pendings.delete(key);
         const j = this.jobs.get(key);
         if (j && j.state !== "done" && j.state !== "failed") j.state = "cancelled";
+        return true;
       },
       cancel: (key) => {
         this.cancelled.push(key);
+        if (this.committing.has(key)) return false;
         const j = this.jobs.get(key);
         if (j) j.state = "cancelled";
+        return true;
       },
       job: (key) => (this.jobs.has(key) ? { ...this.jobs.get(key)! } : null),
       pending: (key) => this.pendings.get(key) ?? null,
@@ -711,6 +734,8 @@ test("a pool station's console signs a new account in on its status socket, and 
     const made = await upon((wake) => config.listen(wake), () => (config.raw().profiles ?? [])[0], "the profile made");
     // (the profile is the sign-in's once its save went through: a few turns after config.json changed)
     while (accounts.pendingOf(key)?.created !== made.id) await new Promise((r) => setImmediate(r));
+    // (its end said once it is written: the login's own read waits for that write)
+    assert.equal((await ask("GET", "/v1/pool/logins/plg_1")).json.state, "done");
     const done = (await ask("GET", "/v1/pool/state")).json;
     assert.equal(done.login.state, "done");
     assert.deepEqual([done.login.id, done.login.profile_id, done.login.url], ["plg_1", made.id, null]);
@@ -829,5 +854,229 @@ test("the pool's state keeps within its budget with a sign-in said, the sign-in 
   } finally {
     await sharing.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/// A gate a step waits at: `entered` once it is there, `release` lets it on.
+function gate() {
+  let release!: () => void;
+  let entered!: () => void;
+  const open = new Promise<void>((r) => (release = r));
+  const reached = new Promise<void>((r) => (entered = r));
+  return { open, reached, release, entered };
+}
+
+test("a device sign-in writing what it signed in with is never cancelled under it; a start that lost its run gets its own run cancelled", async () => {
+  const dir = temp("pool-login-device");
+  const logins = new LoginManager(dir);
+  const device = { deviceCode: "dc", userCode: "WDJB-MJHT", url: "https://github.com/login/device", expiresInMs: 600_000, intervalMs: 0 };
+  const token = { access: "made-up", refresh: "", expiresInMs: 3_600_000, org: null };
+  const sign = (steps: Record<string, unknown>) => (logins as any).deviceSignIn({ id: "cp", home: join(dir, "homes", "cp"), pool: true }, "copilot", "en", steps) as Promise<LoginJob>;
+  try {
+    // Writing its token: a cancel refused, the job verifying, then done once written.
+    const writing = gate();
+    await sign({ start: async () => device, ask: async () => ({ token }), keep: async () => async () => { writing.entered(); await writing.open; } });
+    await writing.reached;
+    assert.equal(logins.cancel("cp"), false);
+    assert.equal(logins.get("cp")!.state, "verifying");
+    writing.release();
+    await upon((wake) => logins.changes(wake), () => logins.get("cp")?.state === "done", "done");
+    // Two starts at once: the one whose run was taken while it started answers its own run, cancelled, never the other's.
+    const starting = gate();
+    const first = sign({ start: async () => { starting.entered(); await starting.open; return device; }, ask: async () => ({ pending: true, slowDown: false }), keep: async () => () => {} });
+    await starting.reached;
+    const second = await sign({ start: async () => device, ask: async () => ({ pending: true, slowDown: false }), keep: async () => () => {} });
+    starting.release();
+    const lost = await first;
+    assert.deepEqual([lost.state, lost.run === second.run, logins.get("cp")!.run], ["cancelled", false, second.run]);
+  } finally {
+    await logins.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a new account's profile being made is never dropped under it: the pool's cancel and takeover wait, a member's token profile leaves it, a failed save leaves no home", { skip: WINDOWS ? "a POSIX stand-in CLI" : false }, async () => {
+  const dir = temp("pool-login-commit");
+  script(join(dir, "claude"), fakeClaude());
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ profiles: [] }));
+  const config = new ConfigFile(dir);
+  let refuse = false;
+  config.check = (raw: any, ...rest: any[]) => {
+    if (refuse && (raw?.profiles ?? []).length > 2) throw new Error("profiles are refused here");
+    return (checkConfig as any)(raw, ...rest);
+  };
+  const { Store } = await import("../src/store/store.ts");
+  const store = Store.open(":memory:", null);
+  const accounts = new Accounts({
+    data: dir, store, config, machine: null, checkOnStart: false,
+    loginCommands: { claude: exe(join(dir, "claude")), codex: "codex" },
+    check: async () => ({ state: "ok", detail: "ok", models: null, checkedAt: 0 }),
+    quota: async () => ({ state: "ok", windows: [], detail: null, checkedAt: 0 }),
+  });
+  accounts.start();
+  const viewer = { sub: "monoid-machine", email: "monoid-machine@localhost", name: "Monoid Machine", role: "owner", workspace: "", device: "status.sock" };
+  const member = { sub: "u-1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "pool-ws", device: "d-1" };
+  let now = 0;
+  const logins = new PoolLogins({
+    isPool: () => true, now: () => now, profile: (id) => (config.raw().profiles ?? []).find((p: any) => p.id === id),
+    newLogin: (input) => accounts.newLogin(input, viewer, undefined, true),
+    startLogin: (id) => accounts.startLogin(id, viewer, undefined, true),
+    dropLogin: (key) => accounts.dropLogin(key),
+    cancel: (key) => accounts.logins.cancel(key),
+    job: (key) => accounts.logins.get(key),
+    pending: (key) => accounts.pendingOf(key),
+    submitCode: (key, code) => accounts.logins.submitCode(key, code),
+  });
+  const keyOf = () => [...accounts.loginsView()].map((l: any) => l.id).find((id: string) => accounts.hasPending(id) && accounts.pendingOf(id)!.created === null && accounts.pendingOf(id)!.error === null)!;
+  const save = (accounts as any).save.bind(accounts);
+  const held = (g: ReturnType<typeof gate>) => async (...args: unknown[]) => {
+    g.entered();
+    await g.open;
+    return save(...args);
+  };
+  try {
+    await logins.start({ id: "plg_1", runtime: "claude" });
+    const key = keyOf();
+    await upon((wake) => accounts.logins.changes(wake), () => accounts.logins.get(key)?.state === "needs_code", "needs code");
+    // A member's Claude token profile naming the console's sign-in: made, the console's sign-in left as it is.
+    (accounts as any).claudeTokenGiven = async () => ACCESS;
+    const byToken = await accounts.newClaudeTokenProfile({ token: "pasted", login: key }, member as never, "en");
+    assert.deepEqual([accounts.hasPending(key), accounts.logins.get(key)?.state], [true, "needs_code"]);
+    // Its profile being made: the pool's cancel answers it as it stands, a takeover once it is past its deadline is busy.
+    const making = gate();
+    (accounts as any).save = held(making);
+    await logins.code("plg_1", "good-code#y", 1);
+    await making.reached;
+    assert.equal((await logins.cancel("plg_1"))!.state, "verifying");
+    assert.equal(await accounts.dropLogin(key), false, "a member's drop refused too");
+    now = (await logins.get("plg_1")).expires_at + 1;
+    await assert.rejects(logins.start({ id: "plg_2", runtime: "claude" }), (e: unknown) => refused(409, POOL_LOGIN_BUSY)(e) && (e as PoolLoginRefused).login?.id === "plg_1");
+    making.release();
+    while (accounts.pendingOf(key)?.created === null) await new Promise((r) => setImmediate(r));
+    const made = accounts.pendingOf(key)!.created!;
+    assert.deepEqual([(await logins.get("plg_1")).state, (await logins.get("plg_1")).profile_id], ["done", made]);
+    // A save that fails while a cancel is asked: refused, then no profile and no home of it anywhere.
+    refuse = true;
+    await logins.start({ id: "plg_3", runtime: "claude" });
+    const key3 = keyOf();
+    await upon((wake) => accounts.logins.changes(wake), () => accounts.logins.get(key3)?.state === "needs_code", "needs code");
+    const failing = gate();
+    (accounts as any).save = held(failing);
+    await logins.code("plg_3", "good-code#y", 1);
+    await failing.reached;
+    assert.equal((await logins.cancel("plg_3"))!.state, "verifying");
+    failing.release();
+    await upon((wake) => accounts.onChange(wake), () => typeof accounts.pendingOf(key3)?.error === "string", "save failed");
+    assert.deepEqual([(await logins.get("plg_3")).state, (await logins.get("plg_3")).error], ["failed", POOL_LOGIN_WORDS.saveFailed]);
+    const homes = () => readdirSync(join(dir, "homes")).filter((n) => !n.startsWith("."));
+    for (let i = 0; i < 1000 && homes().length > 2; i++) await new Promise((r) => setImmediate(r));
+    assert.deepEqual(homes().sort(), [byToken, made].sort(), "only the profiles made have homes");
+    assert.equal((config.raw().profiles ?? []).length, 2);
+  } finally {
+    await logins.close();
+    await accounts.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a config's run taken while the station was no pool never starts once it is one again", async () => {
+  const a = new FakeAccounts();
+  const logins = new PoolLogins(a.deps());
+  // (queued as no pool, acted on once the station is a pool again)
+  await logins.configured({ id: "plg_1", action: "run", runtime: "claude" }, 0, false);
+  assert.equal(a.started.length, 0);
+  assert.deepEqual([logins.said()!.state, logins.said()!.error], ["failed", POOL_NOT_POOL]);
+  assert.equal((await logins.start({ id: "plg_2", runtime: "claude" })).state, "starting", "its refusal takes no one's place");
+});
+
+test("with POOL_LOGIN_RECENT_MOST ended a refusal is said, never kept: the first ended still answered", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pool-login-full-"));
+  const a = new FakeAccounts();
+  a.file = join(dir, POOL_LOGINS_FILE);
+  const logins = new PoolLogins(a.deps());
+  for (let i = 0; i < 1024; i++) {
+    await logins.start({ id: `p${i}`, runtime: "codex" });
+    a.jobs.get(`login-${i + 1}`)!.state = "failed";
+    logins.said();
+  }
+  await logins.configured({ id: "p-new", action: "run", runtime: "codex" });
+  assert.deepEqual([logins.said()!.id, logins.said()!.state], ["p-new", "failed"]);
+  await logins.configured(undefined, 0, false);
+  assert.equal((await logins.get("p0")).state, "failed", "the first still answered");
+  assert.equal((await logins.get("p1023")).state, "failed");
+  const kept = JSON.parse(readFileSync(a.file, "utf8")).recent.map((r: any) => r.id);
+  assert.deepEqual([kept.length, kept[0], kept.includes("p-new")], [1024, "p0", false], "a refusal is not one of the kept");
+  await logins.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("an end not written is never said: every answer is 503 until it is, then said, across a restart too", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pool-login-unwritten-"));
+  mkdirSync(join(dir, "agent", "skills"), { recursive: true });
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ profiles: [] }));
+  // (where the file goes a directory with something in it: every write fails until it is gone)
+  const blocked = join(dir, "share", POOL_LOGINS_FILE);
+  mkdirSync(join(blocked, "x"), { recursive: true });
+  const config = new ConfigFile(dir);
+  const sharingOf = (a: FakeAccounts) => new Sharing({
+    data: dir, config, cloud: poolCloud(), ask: async () => { throw new Error("no peers here"); }, agentHome: () => join(dir, "agent"), env: {},
+    claudeToken: async () => { throw new Error("nothing is lent here"); }, codexRenewRunning: async () => false,
+    status: async () => ({ check: null, quota: null }), changed: () => {},
+    poolLogins: a.deps(),
+  });
+  const a = new FakeAccounts();
+  let sharing = sharingOf(a);
+  const fibers = new Fibers("pool-login-unwritten", testClock().clock);
+  const sock = join(mkdtempSync(join(tmpdir(), "pool-login-sock-")), "status.sock");
+  const status = () => statusOf({ version: "0.1.9", cloud: null, reached: true, running: [], processes: new Map(), waiting: [] });
+  const s = statusServer(status, () => () => {}, fibers, () => ({ state: () => sharing.poolState(), put: (c) => sharing.putPoolConfig(c), logins: sharing.poolLogins }));
+  await new Promise<void>((resolve) => s.server.listen(sock, resolve));
+  const ask = (method: string, url: string, body?: unknown) => onSocket(sock, method, url, body === undefined ? undefined : JSON.stringify(body));
+  const unwritten = POOL_LOGIN_UNWRITTEN;
+  try {
+    assert.equal((await ask("PUT", "/v1/pool/config", { revision: 1, role: "pool", leases: [] })).status, 200);
+    assert.equal((await ask("POST", "/v1/pool/logins", { id: "plg_1", runtime: "codex" })).status, 200);
+    a.jobs.get("login-1")!.state = "needs_code";
+    // Its cancel not written: 503, never said cancelled, by any read.
+    for (const [m, u, b] of [["DELETE", "/v1/pool/logins/plg_1"], ["GET", "/v1/pool/logins/plg_1"], ["PUT", "/v1/pool/config", { revision: 2, role: "pool", leases: [], login: { id: "plg_1", action: "cancel" } }]] as const) {
+      const r = await ask(m, u, b);
+      assert.deepEqual([r.status, r.json.error], [503, unwritten], `${m} ${u}`);
+    }
+    assert.equal((await ask("GET", "/v1/pool/state")).json.login.state, "verifying", "the state says no end not written");
+    // Writable again: asked again, the end written and said.
+    rmSync(blocked, { recursive: true, force: true });
+    const again = await ask("DELETE", "/v1/pool/logins/plg_1");
+    assert.deepEqual([again.status, again.json.login.state], [200, "cancelled"]);
+    assert.equal((await ask("GET", "/v1/pool/state")).json.login.state, "cancelled");
+    assert.equal(JSON.parse(readFileSync(blocked, "utf8")).recent[0].state, "cancelled");
+    // A station started again reads it back and says it.
+    await sharing.close();
+    sharing = sharingOf(new FakeAccounts());
+    const back = await ask("GET", "/v1/pool/logins/plg_1");
+    assert.deepEqual([back.status, back.json.state], [200, "cancelled"]);
+    assert.equal(sharing.poolLogins!.said()!.id, "plg_1");
+  } finally {
+    s.server.close();
+    await sharing.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a profile's start whose run another start took meanwhile is refused as replaced, never followed", async () => {
+  for (const how of ["replaced", "cancelled"] as const) {
+    const a = new FakeAccounts();
+    a.profiles = [{ id: "lin-example-com", runtime: "claude", access: { kind: "subscription" } }];
+    const deps = a.deps();
+    deps.startLogin = async (id) => {
+      const mine = a.job(id, "starting");
+      // (a person's start in its place before this one's answer came back, or this one cancelled meanwhile)
+      if (how === "replaced") a.job(id, "needs_code");
+      return how === "cancelled" ? { ...mine, state: "cancelled" } : mine;
+    };
+    const logins = new PoolLogins(deps);
+    await assert.rejects(logins.start({ id: "p1", profile_id: "lin-example-com" }), refused(409, POOL_LOGIN_WORDS.replaced), how);
+    assert.equal(logins.said(), null, `${how}: nothing followed`);
+    assert.equal(a.cancelled.length, 0, `${how}: the other run never touched`);
   }
 });

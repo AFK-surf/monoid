@@ -73,13 +73,14 @@ struct ProfileLogins {
   mut next_run_id : Int64
   mut dirty : Bool
   // The console's sign-in on this pool station (pool_logins.pion), what was last told the share actor of it, the ended
-  // ones kept for an id asked again (`<data>/share/pool-logins.json`, read once), and how often this station had left
-  // the pool's role as last heard.
+  // ones kept for an id asked again (`<data>/share/pool-logins.json`, read once) and those of them not written yet,
+  // and how often this station had left the pool's role as last heard.
   mut pool_login : Option[PoolLoginEntry]
   mut pool_said : String
   mut pool_recent : Array[base_codec::Json]
   mut pool_recent_read : Bool
   mut pool_recent_dirty : Bool
+  mut pool_unwritten : Array[String]
   mut pool_seen_left : Int64
 }
 
@@ -109,6 +110,7 @@ fn open_profile_logins(
     pool_recent: [],
     pool_recent_read: false,
     pool_recent_dirty: false,
+    pool_unwritten: [],
     pool_seen_left: 0L,
   }
 }
