@@ -2219,29 +2219,11 @@ pub fn outflow_chats_json(
       Err(e) => return Err(readops_core::map_sql_err(e))
     }
   }
-  // Probe optional tables (`comma_router_connects`, `comma_task_participants`) and covering index
-  // `entries_said` in one `sqlite_master` pass to keep snapshot schema probes bounded.
-  let mut has_router_connects = false
-  let mut has_task_participants = false
-  let mut has_entries_said = false
-  match db.each_row(
-    "SELECT type, name FROM sqlite_master WHERE (type = 'table' AND name IN ('comma_router_connects', 'comma_task_participants')) OR (type = 'index' AND name = 'entries_said')",
-    [],
-    fn(cur : sql_db::RowCursor) -> Unit {
-      let t = cur.str(0)
-      let n = cur.str(1)
-      if t == "table" && n == "comma_router_connects" {
-        has_router_connects = true
-      } else if t == "table" && n == "comma_task_participants" {
-        has_task_participants = true
-      } else if t == "index" && n == "entries_said" {
-        has_entries_said = true
-      }
-    },
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err(readops_core::map_sql_err(e))
-  }
+  // Optional tables (`comma_router_connects`, `comma_task_participants`) and the covering index `entries_said`, as the
+  // connection's kept schema says (sql_db schema.pion).
+  let has_router_connects = match db.has_schema("table", "comma_router_connects") { Ok(b) => b; Err(e) => return Err(readops_core::map_sql_err(e)) }
+  let has_task_participants = match db.has_schema("table", "comma_task_participants") { Ok(b) => b; Err(e) => return Err(readops_core::map_sql_err(e)) }
+  let has_entries_said = match db.has_schema("index", "entries_said") { Ok(b) => b; Err(e) => return Err(readops_core::map_sql_err(e)) }
   let router_by_thread : Map[String, Array[String]] = Map::new()
   if has_router_connects && chat_tid_arr.length() > 0 {
     match db.each_row(
