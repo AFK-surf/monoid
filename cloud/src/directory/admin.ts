@@ -298,7 +298,8 @@ export class DirectoryAdmin {
   /** The operator removes a workspace as its owner would; one made for a company may have no owner signed in yet. */
   async adminDeleteWorkspace(id: string): Promise<void> {
     if (!this.#db.one("SELECT 1 AS x FROM workspaces WHERE id = ?", id)) fail(404, "workspace_not_found");
-    this.#host.removeWorkspace(id);
+    // (the operator's delete goes past serverless stations: directory/l4es.ts managedGuard)
+    this.#host.removeWorkspace(id, true);
     await this.#host.delivered();
   }
 

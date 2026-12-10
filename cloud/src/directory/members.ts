@@ -313,6 +313,8 @@ export class DirectoryMembers {
       if (m.role !== "owner" || alone.includes(m.workspace)) continue;
       if ((this.#db.one("SELECT COUNT(*) AS n FROM members WHERE workspace = ? AND role = 'owner'", m.workspace)!.n as number) <= 1) fail(409, "sole_owner");
     }
+    // (refused before anything goes: a workspace it is alone in with serverless stations is not removed, workspaces.ts remove)
+    for (const workspace of alone) if (this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", workspace)) fail(409, "l4es_in_use");
     for (const workspace of alone) {
       this.#db.role(sub, workspace, ["owner"]);
       this.#host.removeWorkspace(workspace);

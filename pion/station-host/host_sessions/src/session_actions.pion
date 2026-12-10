@@ -134,6 +134,8 @@ fn stop_session_at(
     post_notice()?
     return Ok(())
   }
+  // (a person's stop is a stop: a change of its run asked before it takes nothing up again, `switch_now`)
+  let _ = owner.switching.remove(key)
   match owner.active.get(key) {
     Some(run) => {
       let _ = stop_waiting_session(db, owner, key)
@@ -227,8 +229,8 @@ fn stop_remote_connect_sessions(
 }
 
 // A turn the person stopped, ended (the actor's `stop_requested`): not a failure, nothing nudged or waited on after it,
-// the session idle and its chat told it stopped.
-fn finish_stopped(w : World, e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String) -> Result[Unit,String] {
+// the session idle and its chat told it stopped (`say`: not one their change of its run stopped, which goes on).
+fn finish_stopped(w : World, e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, say~ : Bool = true) -> Result[Unit,String] {
   let id = base_codec::json_str(turn)
   match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
     Ok(Some(_)) => {
@@ -239,7 +241,58 @@ fn finish_stopped(w : World, e : SessionEngine, db : sql_db::Db, data : String, 
     Err(err) => return Err(err.message)
   }
   e.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)])?
+  if !say { return Ok(()) }
   match post_session_notice(w,db,data,key,"station.notice.stopped") { Err(err) => Err(err.message); Ok(_) => Ok(()) }
+}
+
+// A person's change of a chat's run from the app while a turn ran (lifecycle.ts `configure` with `now`): its runtime,
+// model, effort or speed changed, that turn is stopped as by their stop, though what waits to be handed stays, and is
+// taken up again on the new run as it ends (`switched_go_on`). Whether one was.
+fn switch_now(db : sql_db::Db, owner : TurnOwner, key : String, before : base_codec::Json, after : base_codec::Json) -> Bool {
+  let mut changed = chosen_speed(before) != chosen_speed(after)
+  for name in ["runtime","model","effort"] {
+    if base_codec::json_stringify(prop(before,name)) != base_codec::json_stringify(prop(after,name)) { changed = true }
+  }
+  if !changed { return false }
+  let run = match owner.active.get(key) { Some(r) => r; None => return false }
+  if owner.stopping.get(key) == Some(run.turn) || owner.suspending.contains(key) { return false }
+  // (a compaction under way is left to finish, as the Node station's actor leaves one: `compacting`)
+  match db.first("SELECT kind FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
+    Ok(Some(r)) if text_column(r, "kind") == "compact" => return false
+    Ok(_) => ()
+    Err(_) => return false
+  }
+  let _ = owner.nudging.remove(key)
+  owner.failover.tools.reset_restarts(key)
+  let _ = owner.failover.tools.cancel_retry(key)
+  owner.switching.set(key, run.turn)
+  owner.stopping.set(key, run.turn)
+  host_runtime::cancel(run.stop)
+  if owner.failover.deferred_runner_launches.contains(key) { wake() }
+  if run.opening { match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () } }
+  true
+}
+
+// A run's speed as model-speed.ts `chosenSpeed` reads it: its `speed`, else Fast on or off, else none.
+fn chosen_speed(run : base_codec::Json) -> String {
+  match prop(run, "speed") {
+    Str(s) if s == "standard" || s == "fast" || s == "ultrafast" => s
+    _ => match prop(run, "fast") { Bool(true) => "fast"; Bool(false) => "standard"; _ => "" }
+  }
+}
+
+// The turn `switch_now` stopped, ended: the work goes on at once on the new run (GO_ON_AFTER_SWITCH), unless a message
+// waiting already started the next turn, or the chat was archived or handed over meanwhile.
+fn switched_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64) -> Unit {
+  if thread <= 0L || owner.active.contains(key) || owner.rooms.held(key) || has_auth_recheck_waiter(owner, key) { return }
+  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return
+  }
+  match resume_turn(w, s, e, db, owner, srow, key, thread, station_drivers::GO_ON_AFTER_SWITCH) {
+    Err((_, err)) => io_eprintln(w, "going on with " + key + " on its new run failed: " + err)
+    Ok(_) => ()
+  }
 }
 
 fn session_here(db : sql_db::Db, key : String) -> Bool {

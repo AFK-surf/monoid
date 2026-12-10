@@ -1351,6 +1351,9 @@ impl Station {
     }
 }
 
+// Through the real launcher binary, so its front's `--version` probe and listen wait are production's (10 s each): a
+// machine too slow for those starts Nodes on their own endpoint instead. That the readers' "mb" starts the Pion front is
+// front.rs' `a_config_whose_readers_say_mb_starts_the_pion_front`, on a held clock; this keeps the front across handovers.
 #[test]
 fn a_config_whose_readers_say_mb_runs_the_pion_front_and_keeps_it_across_handovers() {
     let mut station = Station::new("front-readers-mb");

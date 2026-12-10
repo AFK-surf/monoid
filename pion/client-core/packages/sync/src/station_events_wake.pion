@@ -96,6 +96,10 @@ struct StreamWoke {
   mut staged_shared_tag : Option[(String, String)]
   mut overview_dirty_gen : Int
   mut marks_dirty_gen : Int
+  // by thread: how far the station took a read asked here, the floor of its marks (`floor_station_reads`); and a read
+  // asked here it has not taken, its rows shown read over what it says meanwhile (`shown_read_mark`)
+  reads_confirmed : Map[Int, Int]
+  reads_asked : Map[Int, Int]
   mut shared_dirty_gen : Int
   mut shared_delta_projected : Int
   mut shared_delta_written : Int
@@ -141,7 +145,7 @@ struct StreamWoke {
 let g_streams_opened : Array[Int] = [0]
 
 fn StreamWoke::new() -> StreamWoke {
-  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, staged_delta_tag: None, staged_shared_tag: None, overview_dirty_gen: 0, marks_dirty_gen: 0, shared_dirty_gen: 0, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, again_now: false, on_chats_changed: None, on_burst_committed: None, on_burst_rolled_back: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, mesh_lock_retry_at: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None }
+  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, staged_delta_tag: None, staged_shared_tag: None, overview_dirty_gen: 0, marks_dirty_gen: 0, reads_confirmed: Map::new(), reads_asked: Map::new(), shared_dirty_gen: 0, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, again_now: false, on_chats_changed: None, on_burst_committed: None, on_burst_rolled_back: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, mesh_lock_retry_at: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None }
 }
 
 /// High-water mark of the SSE burst queue backing array length (for bounded-memory verification).
@@ -845,6 +849,8 @@ pub fn StationEvents::start(self : StationEvents, rt : effect::Runtime) -> Unit 
 /// and bump `stream_epoch` so late callbacks from prior streams are discarded.
 pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
   self.stream_epoch += 1L
+  self.woke.reads_confirmed.clear()
+  self.woke.reads_asked.clear()
   self.overview_refused = None
   self.clear_overview_baselines()
   self.clear_handover()

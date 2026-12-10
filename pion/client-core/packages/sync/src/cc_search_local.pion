@@ -174,6 +174,7 @@ fn ClientCore::ensure_search_chat_observer(self : ClientCore) -> Unit {
   searches.transcript_table_gen.gen += 1L
   searches.entry_table_gen.gen += 1L
   self.opened_kept.clear()
+  searches.workspace_docs.clear()
   self.transcripts.timelines.clear()
   self.chat_page_reads.outline_people.clear()
   for key in searches.local.keys() {

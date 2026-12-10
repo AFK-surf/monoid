@@ -428,8 +428,9 @@ pub fn chat_drawn(view : base_codec::Json) -> base_codec::Json {
       None => ()
     }
   }
-  let messages : Array[base_codec::Json] = hw_arr(view, "messages").copy()
+  // (the view's own list, copied only where what was said elsewhere is put in it)
   let elsewhere = hw_arr(view, "elsewhere")
+  let messages : Array[base_codec::Json] = if elsewhere.length() > 0 { hw_arr(view, "messages").copy() } else { hw_arr(view, "messages") }
   if elsewhere.length() > 0 {
     let by_seq : Map[Int64, Int] = Map::new()
     for i in 0..<messages.length() {
@@ -487,7 +488,8 @@ pub fn chat_drawn(view : base_codec::Json) -> base_codec::Json {
   }
   let newer = match base_codec::json_get(view, "newer") { Some(base_codec::Json::Bool(true)) => true; _ => false }
   let outbox : Array[base_codec::Json] = if newer { [] } else { hw_arr(view, "outbox") }
-  let all : Array[base_codec::Json] = messages.copy()
+  // (read only: the messages themselves where nothing waits to go)
+  let all : Array[base_codec::Json] = if outbox.length() == 0 { messages } else { messages.copy() }
   for o in outbox {
     all.push(o)
   }

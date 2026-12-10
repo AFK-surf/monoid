@@ -329,6 +329,28 @@ ACP.push(
   update("s-agy-resumed", text("agent_message_chunk", "fresh real answer")),
   answer("prompt:r2", { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 20 } }),
 );
+// fx 0.0.20: a turn that failed is answered `refusal`, why said in a message of its own after the model's text (only
+// that message's last paragraph classified); one the failure words do not know (the content filter's) fails it as the model's.
+const fxSaid = (messageId: string, t: string) => ({ sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text: t } });
+ACP.push(
+  { $new: { flavor: "fx", kept: true } },
+  { $session: "s-fx" },
+  { $opened: { resumed: false } },
+  { $prompt: { owner: "prompt:f1", text: "fix the 401 in auth.ts" } },
+  update("s-fx", fxSaid("m-model", "The 401 comes from a rate limit check; ")),
+  update("s-fx", fxSaid("m-model", "looking at it.")),
+  update("s-fx", fxSaid("m-fx", "Monthly Google AI Ultra plan allowance used up; resets in 1 d. All Gemini models share it. Use a Gemini API key: fx login google --api-key.")),
+  answer("prompt:f1", { stopReason: "refusal", usage: {} }),
+  { $prompt: { owner: "prompt:f2", text: "and the 429 too" } },
+  update("s-fx", fxSaid("m-model2", "Handling 429 too.")),
+  update("s-fx", fxSaid("m-fx2", "Blocked by the content filter. Change your request and send it again.")),
+  answer("prompt:f2", { stopReason: "refusal", usage: {} }),
+  { $prompt: { owner: "prompt:f3", text: "again" } },
+  update("s-fx", fxSaid("m-model3", "Your key got HTTP 401 earlier.")),
+  update("s-fx", fxSaid("m-fx3", "[context] 4 always-loaded MCP tools exceeded the mcp_selected_schema_bytes budget and stay available through toolbox")),
+  update("s-fx", fxSaid("m-fx3", "\n\nAI_GATEWAY_API_KEY authentication failed · HTTP 401")),
+  answer("prompt:f3", { stopReason: "refusal", usage: {} }),
+);
 // agy backgrounded tool call stays in_progress while model keeps thinking, steering, and finishing later tool calls:
 // later tool completions must still emit phase: "requesting" so steered unread messages clear.
 ACP.push(

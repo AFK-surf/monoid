@@ -1719,3 +1719,30 @@ test "registry: linear fitted matches brute-force byte accounting across escapin
   assert_eq_int(empty_got.declared.length(), 0, "empty declared")
   assert_eq_int(empty_got.indirect.length(), 0, "empty indirect")
 }
+
+test "local_tool_names keeps mcp__sf-<server>__<tool> within 64 chars deterministically" {
+  let servers = ["monoid-console", "a1b2c3_monoid-console", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  let tools = [
+    "remove_autoprovision_machine",
+    "very_long_tool_name_that_would_exceed_claude_sixty_four_char_limit_easily",
+    "very_long_tool_name_that_would_exceed_claude_sixty_four_char_limit_easily_2",
+  ]
+  let rev_tools = [tools[2], tools[1], tools[0]]
+  for s in servers {
+    let fwd = local_tool_names(s, tools)
+    let rev = local_tool_names(s, rev_tools)
+    let seen : Map[String, Bool] = Map::new()
+    for i in 0..<tools.length() {
+      let (orig, bare) = fwd[i]
+      let mut rev_bare = ""
+      for j in 0..<rev.length() {
+        if rev[j].0 == orig { rev_bare = rev[j].1 }
+      }
+      assert_eq_str(bare, rev_bare, "order-independent for " + s + "/" + orig)
+      assert_true(!seen.contains(bare), "unique bare name for " + s + "/" + orig)
+      seen.set(bare, true)
+      let full = "mcp__" + CLAUDE_MCP_SERVER_PREFIX + s + "__" + bare
+      assert_true(full.length() <= CLAUDE_MAX_FULL_TOOL_NAME_LEN, "full name <= 64 chars: " + full)
+    }
+  }
+}

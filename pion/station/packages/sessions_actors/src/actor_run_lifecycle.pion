@@ -256,6 +256,9 @@ pub fn ActorsGen::stop_k(
   self.enqueue_k(
     a,
     fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // (a stop is a stop: a switch asked before it, `changed` with `now`, takes nothing up again; cleared in this task,
+      // after any `changed` queued before it)
+      a.switch_after = None
       let finish = fn(ex : effect::Exit[Unit]) -> Unit {
         a.delivery_interruptions = a.delivery_interruptions - 1
         tk(ex)
@@ -1895,6 +1898,7 @@ pub fn ActorsGen::suspend_k(
             let had_slot = is_some(turn) || a.starting_turn
             a.turn = None
             a.clear_after = None
+            a.switch_after = None
             a.warm = false
             a.deferred_end = None
             self.cancel_tools_retry(a)
@@ -3192,6 +3196,7 @@ pub fn ActorsGen::called_k(
     return
   }
   if method == "stopFromSlack" {
+    a.switch_after = None
     self.stop_from_slack_k(a, args, k)
     return
   }
@@ -3498,6 +3503,10 @@ pub fn ActorsGen::called_k(
   }
   if method == "changed" {
     let restart = sessions_core::truthy(arg_or_null(args, 0))
+    // (`now`: a person changed its run from the app while a turn ran: that turn's agent is asked to abort, as `stop`
+    // would, in this same task so nothing ends between, and the turn is taken up again on the new run as it ends
+    // stopped, `on_turn_ended_notices_k`, rather than left to finish on the old one; what waits to be handed stays)
+    let now = sessions_core::truthy(arg_or_null(args, 1))
     let was_paused_cap = a.paused_cap
     a.paused_cap = false
     a.cap_wait_notified = false
@@ -3515,48 +3524,84 @@ pub fn ActorsGen::called_k(
     }
     self.enqueue_k(
       a,
-      fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
-        self.catch_up_k(a, !is_some(a.turn) && !is_some(a.waiting), fn(ex_cu : effect::Exit[Unit]) -> Unit {
-          match ex_cu {
-            effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
-            effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
-            effect::Exit::Succeeded(_) => {
-              if !was_paused_cap || is_some(a.turn) {
-                tk(effect::Exit::Succeeded(()))
-                return
-              }
-              self.busy_k(a, fn(ex_b : effect::Exit[Bool]) -> Unit {
-                match ex_b {
-                  effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
-                  effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
-                  effect::Exit::Succeeded(true) => tk(effect::Exit::Succeeded(()))
-                  effect::Exit::Succeeded(false) => {
-                    self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
-                      match ex_hp {
-                        effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
-                        effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
-                        effect::Exit::Succeeded(true) => self.pump_k(a, -1, tk)
-                        effect::Exit::Succeeded(false) => {
-                          match a.queued_retry {
-                            Some(r) => {
-                              a.queued_retry = None
-                              self.start_turn_k(a, r.kind, r.text, r.by, None, r.passive, 0, r.fresh, tk)
-                            }
-                            None => {
-                              if a.notices.length() > 0 {
-                                self.give_notices_k(a, tk)
-                              } else {
-                                tk(effect::Exit::Succeeded(()))
+      fn(tk0 : (effect::Exit[Unit]) -> Unit) -> Unit {
+        let go = fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          self.catch_up_k(a, !is_some(a.turn) && !is_some(a.waiting), fn(ex_cu : effect::Exit[Unit]) -> Unit {
+            match ex_cu {
+              effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+              effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+              effect::Exit::Succeeded(_) => {
+                if !was_paused_cap || is_some(a.turn) {
+                  tk(effect::Exit::Succeeded(()))
+                  return
+                }
+                self.busy_k(a, fn(ex_b : effect::Exit[Bool]) -> Unit {
+                  match ex_b {
+                    effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+                    effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+                    effect::Exit::Succeeded(true) => tk(effect::Exit::Succeeded(()))
+                    effect::Exit::Succeeded(false) => {
+                      self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+                        match ex_hp {
+                          effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+                          effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+                          effect::Exit::Succeeded(true) => self.pump_k(a, -1, tk)
+                          effect::Exit::Succeeded(false) => {
+                            match a.queued_retry {
+                              Some(r) => {
+                                a.queued_retry = None
+                                self.start_turn_k(a, r.kind, r.text, r.by, None, r.passive, 0, r.fresh, tk)
+                              }
+                              None => {
+                                if a.notices.length() > 0 {
+                                  self.give_notices_k(a, tk)
+                                } else {
+                                  tk(effect::Exit::Succeeded(()))
+                                }
                               }
                             }
                           }
                         }
-                      }
-                    })
+                      })
+                    }
                   }
+                })
+              }
+            }
+          })
+        }
+        if !now {
+          go(tk0)
+          return
+        }
+        let turn_id = match a.turn {
+          Some(t) if !is_some(a.codex_update) && !a.compacting && !a.stop_requested => t.id
+          _ => {
+            go(tk0)
+            return
+          }
+        }
+        self.busy_agent_k(a, fn(ex_ba : effect::Exit[Option[Agent]]) -> Unit {
+          match ex_ba {
+            effect::Exit::Interrupted => tk0(effect::Exit::Interrupted)
+            effect::Exit::Failed(e) => tk0(effect::Exit::Failed(e))
+            effect::Exit::Succeeded(Some(agent)) if a.turn is Some(t) && t.id == turn_id && !a.stop_requested => {
+              a.switch_after = Some(turn_id)
+              a.stop_requested = true
+              self.agent_do_k(a, agent, "abort", [], fn(ex_ab : effect::Exit[base_codec::Json]) -> Unit {
+                match ex_ab {
+                  effect::Exit::Interrupted => tk0(effect::Exit::Interrupted)
+                  effect::Exit::Failed(_) => {
+                    // (its runtime refused the abort: the turn finishes on the old run, nothing taken up after it)
+                    a.stop_requested = false
+                    a.switch_after = None
+                    go(tk0)
+                  }
+                  effect::Exit::Succeeded(_) => go(tk0)
                 }
               })
             }
+            effect::Exit::Succeeded(_) => go(tk0)
           }
         })
       },

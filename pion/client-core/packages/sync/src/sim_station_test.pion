@@ -928,6 +928,28 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         None => ()
       }
     }
+  } else if stmt == "SELECT c.id, c.last_active, c.json, c.unread FROM json_each(?) j CROSS JOIN chat c ON c.id = j.value WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)" {
+    // (`marks_rows.pion` `MarksMemo::of_station`: the dirty rows of one station, `?2`, by id)
+    let ids = match base_codec::json_parse(p_str(p, 0)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+      _ => []
+    }
+    let st = p_str(p, 1)
+    for idj in ids {
+      let id = match idj { base_codec::Json::Str(v) => v; _ => continue }
+      for i in 0..<self.chat_order.length() {
+        match self.chats.get(self.chat_order[i]) {
+          Some(c) if c.id == id && c.station == st && c.archived == 0 && (c.tone.is_some() || c.asks == 1) =>
+          rows.push(base_codec::json_arr([
+            base_codec::json_str(c.id),
+            base_codec::json_int64(c.last_active),
+            base_codec::json_str(c.json),
+            base_codec::json_int(c.unread),
+          ]))
+          _ => ()
+        }
+      }
+    }
   } else if stmt.starts_with("SELECT id, thread, archived_at, session, title,") {
     // (`db/chat-reads.ts` `archived`: one station's, `?1`, newest first)
     let st = p_str(p, 0)
@@ -1509,6 +1531,37 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
               json: next_json,
             })
             changed += 1
+          }
+        }
+        _ => ()
+      }
+    }
+  } else if stmt == store::sql_chat_rows_read_asked() || stmt == store::sql_chat_row_unread_again() {
+    let again = stmt == store::sql_chat_row_unread_again()
+    let st = p_str(p, 1)
+    for ck in self.chats.keys() {
+      match self.chats.get(ck) {
+        Some(c) if c.station == st && c.archived == 0 => {
+          let (has_json_unread, last_seq_opt) = match base_codec::json_parse(c.json) {
+            base_codec::JsonParseResult::Ok(cj) => (base_codec::json_get(cj, "unread").is_some(), match base_codec::json_get(cj, "last") {
+              Some(lm) => match j_opt_u64(lm, "seq") { Some(v) => Some(v.to_int()); None => None }
+              None => None
+            })
+            base_codec::JsonParseResult::Err(_) => (false, None)
+          }
+          if has_json_unread { continue }
+          if again {
+            let past = match last_seq_opt { Some(ls) => ls > p_int(p, 3); None => true }
+            if c.id == p_str(p, 2) && c.unread == 0 && past {
+              let tone = match c.tone { None => if p.length() > 0 && p[0] is base_codec::Json::Str(_) { Some(p_str(p, 0)) } else { None }; other => other }
+              self.chats.set(ck, SimChatRow::{ ..c, unread: 1, tone })
+              changed += 1
+            }
+          } else if c.thread == Some(p_int(p, 2)) && c.unread == 1 {
+            let covered = match last_seq_opt { Some(ls) => p_int(p, 0) >= ls; None => true }
+            if covered {
+              rows.push(base_codec::json_arr([base_codec::json_str(c.id), opt_str_json(c.tone)]))
+            }
           }
         }
         _ => ()
@@ -2833,10 +2886,23 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       Some((t, _, used, b)) => rows.push(base_codec::json_arr([base_codec::json_str(t), base_codec::json_int64(used), base_codec::json_str(b)]))
       None => ()
     }
-  } else if stmt == FILE_KEPT_HAS {
-    let pfx = p_str(p, 0) + "\u{1}" + p_str(p, 1) + "\u{1}" + p_str(p, 2) + "\u{1}"
-    if self.files_kept.get(pfx + "thumb").is_some() || self.files_kept.get(pfx + "poster").is_some() {
-      rows.push(base_codec::json_arr([base_codec::json_int(1)]))
+  } else if stmt == FILE_KEPT_HAS_MANY {
+    match base_codec::json_parse(p_str(p, 0)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(pairs)) => {
+        for pair in pairs {
+          let two = match pair { base_codec::Json::Arr(xs) if xs.length() == 2 => Some((xs[0], xs[1])); _ => None }
+          match two {
+            Some((base_codec::Json::Str(session), base_codec::Json::Str(name))) => {
+              let pfx = p_str(p, 1) + "\u{1}" + session + "\u{1}" + name + "\u{1}"
+              if self.files_kept.get(pfx + "thumb").is_some() || self.files_kept.get(pfx + "poster").is_some() {
+                rows.push(base_codec::json_arr([base_codec::json_str(session), base_codec::json_str(name)]))
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
     }
   } else if stmt == FILE_KEPT_USED {
     let k = p_str(p, 1) + "\u{1}" + p_str(p, 2) + "\u{1}" + p_str(p, 3) + "\u{1}" + p_str(p, 4)

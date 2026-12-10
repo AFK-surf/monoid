@@ -201,12 +201,13 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
   let theme : () -> ui::Theme = fn() { ui::tree_theme() }
   let cancel_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   parent.box(made_for=loc, fn(d) {
+    let r = look_corner(dialog_r)
     d
     .width(.By(fn() { Some(dmin(confirm_w, over_room(layer).0 - dialog_margin)) }), loc="src/controls/confirm_node.pion@ui")
     // (confirm_box: 24 in at its sides, 28 over its title, 8 between its title, its words and its foot)
     .padding(.Is((dialog_pad, confirm_top, dialog_pad, 0.0)), loc="src/controls/confirm_node.pion@ui")
     .gap(.Is(ui::Space::px(.S2)), loc="src/controls/confirm_node.pion@ui")
-    .radius(.Is(look_corner(dialog_r)), loc="src/controls/confirm_node.pion@ui")
+    .radius(.Is(r), loc="src/controls/confirm_node.pion@ui")
     |> ignore
     dialog_surface_decorate(d)
     .alpha(.By(fn() { look().alpha }), loc="src/controls/confirm_node.pion@ui")
@@ -214,7 +215,7 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
     .offset(.By(fn() { (look().dx, look().dy) }), loc="src/controls/confirm_node.pion@ui")
     .says(.By(fn() { Some(view::said(.Dialog, label=title(), description=confirm_description(facts, words(), warning))) }), loc="src/controls/confirm_node.pion@ui")
     |> ignore
-    corner_card_node(d, fn() { dialog_r }, inset=fn() { dialog_pad })
+    corner_card_node(d, fn() { r }, inset=fn() { dialog_pad })
     // (all it holds as far in as its look says, past its own ground, edge and shadow: each part of it, its title, its
     // words, its foot and its buttons, the same, Look's `words` as a surface's are)
     let words_in = fn() { look().words }
@@ -447,7 +448,7 @@ pub fn dialog_group_node(parent : view::View, rows : (view::View) -> Unit, inset
     .lends(part_at, PartAt::{ ..at, list: at.look is Look::Wide, card: false })
     .lends(panel_in_lent, PanelIn::{ ..panel_in_of(k), small: false, sides: panel_card_in, words: 0.0 })
     |> ignore
-    corner_card_node(k, fn() { dialog_card_corner }, inset=fn() { corner_inset })
+    corner_card_node(k, fn() { look_corner(dialog_card_corner) }, inset=fn() { corner_inset })
     rows(k)
   }, loc="src/controls/confirm_node.pion@ui")
   |> ignore

@@ -192,6 +192,8 @@ export class ScreenPeripherals {
   #padLoop = 0;
   #keysLocked = false;
   #locked: string | null = null;
+  /// the buttons #held sent down and not up yet, the view and place they went to: sent up as the lock ends
+  #heldDown: { view: string; x: unknown; y: unknown } | null = null;
   #heard = false;
 
   readonly #reach: Reach;
@@ -263,8 +265,11 @@ export class ScreenPeripherals {
       try {
         if (!ctx.audioWorklet) throw new Error("no worklet");
         const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
-        await ctx.audioWorklet.addModule(url);
-        URL.revokeObjectURL(url);
+        try {
+          await ctx.audioWorklet.addModule(url);
+        } finally {
+          URL.revokeObjectURL(url);
+        }
         if (open.gone) return;
         const node = new AudioWorkletNode(ctx, "sf-mic", { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 });
         node.port.onmessage = (e: MessageEvent) => take(e.data as Float32Array);
@@ -276,9 +281,8 @@ export class ScreenPeripherals {
         node.onaudioprocess = (e) => take(e.inputBuffer.getChannelData(0).slice());
         source.connect(node).connect(ctx.destination);
       }
-    }, () => {
-      // refused (the person said no, or no microphone): nothing goes; asked again as it is shared again
-      if (this.#mic === open) this.#mic = null;
+    }).catch(() => {
+      if (this.#mic === open) this.#micOff();
     });
   }
 
@@ -333,7 +337,16 @@ export class ScreenPeripherals {
       input.dy = e.movementY;
     }
     this.#call("screen.input", { view: v.view, input });
+    this.#heldDown = (e.buttons & 7) === 0 ? null : { view: v.view, x: v.at.x, y: v.at.y };
   };
+
+  /// The lock ended (the browser's Esc, the window out of focus, the app's own let go) with buttons #held sent down: the
+  /// up the page will not see as #held's, sent now. The app never saw those downs, so nothing else lets them go.
+  #heldLetGo(): void {
+    const down = this.#heldDown;
+    this.#heldDown = null;
+    if (down) this.#call("screen.input", { view: down.view, input: { t: "pointer", kind: "up", x: down.x, y: down.y, buttons: 0, relative: true } });
+  }
 
   // ---- keyboard lock in full screen
 
@@ -352,9 +365,13 @@ export class ScreenPeripherals {
 
   // ---- controllers
 
+  #visiblePadView(): string | null {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return null;
+    return this.views.padView();
+  }
+
   #pads(): void {
-    const view = this.views.padView();
-    if (view === null) {
+    if (this.#visiblePadView() === null) {
       this.#padsLetGo();
       return;
     }
@@ -369,7 +386,7 @@ export class ScreenPeripherals {
 
   /// The controllers read once, each one's state sent where it is due; whether to read them again next frame.
   #padRead(at: number): boolean {
-    const view = this.views.padView();
+    const view = this.#visiblePadView();
     if (view === null) {
       this.#padsLetGo();
       return false;
@@ -410,10 +427,18 @@ export class ScreenPeripherals {
     this.#heard = true;
     addEventListener("gamepadconnected", () => this.sync());
     addEventListener("gamepaddisconnected", () => this.sync());
+    // Hidden tabs can stop getting animation frames. Release held inputs without waiting for another frame.
+    document.addEventListener("visibilitychange", () => this.#pads());
     document.addEventListener("fullscreenchange", () => this.sync());
     document.addEventListener("pointerlockchange", () => {
-      // (let go of by the person, Escape: pressed on the picture again to hold it again)
-      if (document.pointerLockElement !== this.#reach.canvas()) this.#locked = null;
+      const canvas = this.#reach.canvas();
+      if (!canvas || document.pointerLockElement !== canvas) {
+        this.#locked = null;
+        this.#heldLetGo();
+      } else if (this.#locked === null) {
+        // The view stopped driving while the browser was still granting the lock.
+        this.#unlockPointer();
+      }
     });
     for (const name of ["pointerdown", "pointermove", "pointerup"]) addEventListener(name, this.#held as EventListener, { capture: true });
   }

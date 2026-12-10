@@ -5,7 +5,7 @@
 // in the minute between two samples goes to Cloud Logging as well (a `relay minute` log line), beside the
 // devices' and stations' records of the same minutes.
 import { DurableObject } from "cloudflare:workers";
-import { bearerToken, digest, nowSeconds, reply } from "./auth";
+import { bearerToken, digest, nowSeconds, readText, reply } from "./auth";
 import type { ClientMetricsDelta } from "./client-metrics";
 import { initClientMetrics, nextClientMetricsRefresh, pruneClientMetrics, putClientMetrics, readClientMetrics } from "./client-metrics-store";
 import { slotOf, type ClientMetricsView } from "./client-metrics-view";
@@ -17,7 +17,7 @@ import { initHubLoad, nextHubRefresh, pruneHubLoad, putHubLoad, readHubLoad } fr
 import { HUB_SLOT, hubSlot, type HubLoadView } from "./hub-load-view";
 import { LIMITS } from "./limits";
 import type { BudgetStanding, RelayBudget } from "./relay";
-import { relayConns, relayLoad, type Load } from "./relay-metrics";
+import { hasMetricSample, hasRelayCounterSample, relayConns, relayLoad, type Load } from "./relay-metrics";
 import { GAP, relayLoadView, relayMinute, type RelayLoadView, type RelayMinute } from "./relay-load-view";
 import { relayToTelemetry } from "./tracing";
 import { allRelayUrls, ownRelay, relayName } from "./relays";
@@ -36,6 +36,7 @@ export class RelayLoad extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS samples (relay TEXT NOT NULL, at INTEGER NOT NULL, load TEXT NOT NULL, PRIMARY KEY (relay, at))");
+    ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS samples_at ON samples(at)");
     initHubLoad(ctx.storage.sql);
     initClientMetrics(ctx.storage.sql);
     const { sql } = ctx.storage;
@@ -160,14 +161,20 @@ export class RelayLoad extends DurableObject<Env> {
     this.ctx.storage.sql.exec("DELETE FROM probes WHERE at < ?", now - KEEP);
   }
 
-  /** A relay's counters now; what it did since its sample before (relay-load-view.ts `relayMinute`). */
+  /**
+   * A relay's counters now; what it did since its sample before (relay-load-view.ts `relayMinute`).
+   * Samples and probes are keyed purely by URL and stay fail-open (never rejected or wiped on move).
+   */
   record(relay: string, load: Load): RelayMinute | null {
     const now = nowSeconds();
     this.#noteOfficialRelay(relay);
-    const before = this.ctx.storage.sql.exec<{ at: number; load: string }>("SELECT at, load FROM samples WHERE relay = ? ORDER BY at DESC LIMIT 1", relay).toArray()[0];
-    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO samples (relay, at, load) VALUES (?, ?, ?)", relay, now, JSON.stringify(load));
-    this.ctx.storage.sql.exec("DELETE FROM samples WHERE relay = ? AND at < ?", relay, now - KEEP);
-    return relayMinute(before ? { at: before.at, load: JSON.parse(before.load) as Load } : null, { at: now, load });
+    const { sql } = this.ctx.storage;
+    return this.ctx.storage.transactionSync(() => {
+      const before = sql.exec<{ at: number; load: string }>("SELECT at, load FROM samples WHERE relay = ? ORDER BY at DESC LIMIT 1", relay).toArray()[0];
+      sql.exec("INSERT OR REPLACE INTO samples (relay, at, load) VALUES (?, ?, ?)", relay, now, JSON.stringify(load));
+      sql.exec("DELETE FROM samples WHERE at < ?", now - KEEP);
+      return relayMinute(before ? { at: before.at, load: JSON.parse(before.load) as Load } : null, { at: now, load });
+    });
   }
 
   /** What a relay has carried since midnight UTC, as its budget counts (relay.ts): from its samples since then. */
@@ -222,22 +229,48 @@ const MAX_METRICS = 256 * 1024;
  * config listed, named by their IP, which is where they send from).
  */
 export async function receiveLoad(request: Request, env: Env): Promise<Response> {
-  const supplied = bearerToken(request);
-  let url: string;
+  if (Number(request.headers.get("content-length") ?? 0) > MAX_METRICS) return reply({ error: "too_large" }, 413);
+  let text: string;
   try {
-    url = await env.DIRECTORY.getByName("primary").relayHeard(supplied ? await digest(supplied) : null, request.headers.get("x-stillfail-relay") ?? "", request.headers.get("cf-connecting-ip"));
+    text = await readText(request, MAX_METRICS);
   } catch (error) {
     const code = error instanceof Error ? error.message : "";
-    if (code === "unknown_relay") return reply({ error: code }, 400);
-    if (code === "invalid_secret" || code === "not_from_relay") return reply({ error: code }, 403);
+    if (code === "body_too_large") return reply({ error: "too_large" }, 413);
+    if (code === "body_required") return reply({ error: "invalid_metrics" }, 400);
     throw error;
   }
-  if (Number(request.headers.get("content-length") ?? 0) > MAX_METRICS) return reply({ error: "too_large" }, 413);
-  const text = await request.text();
-  if (text.length > MAX_METRICS) return reply({ error: "too_large" }, 413);
-  const minute = await env.RELAY_LOAD.getByName("primary").record(url, relayLoad(text));
+  if (!hasMetricSample(text)) return reply({ error: "invalid_metrics" }, 400);
+  const supplied = bearerToken(request);
+  const secretHash = supplied ? await digest(supplied) : null;
+  const named = request.headers.get("x-stillfail-relay") ?? "";
+  const from = request.headers.get("cf-connecting-ip");
+  const nowUrl = request.headers.get("x-stillfail-relay-now");
+  const dir = env.DIRECTORY.getByName("primary");
+  const loads = env.RELAY_LOAD.getByName("primary");
+  let url: string;
+  try {
+    const heard = await dir.relayHeard(secretHash, named, from, nowUrl);
+    if (heard.kind === "move") {
+      if (!hasRelayCounterSample(text)) return reply({ error: "invalid_metrics" }, 400);
+      const lastSampled = await loads.lastSampled(heard.fromUrl);
+      const committed = await dir.relayCommitMove(secretHash!, heard.fromUrl, heard.toUrl, from, lastSampled, heard.checkedSeq);
+      url = committed.url;
+      if (committed.moved) {
+        await relayToTelemetry(env, url, null, [{ what: "relay moved", fields: { from: heard.fromUrl, to: url } }]).catch(() => undefined);
+      }
+    } else {
+      url = heard.url;
+    }
+  } catch (error) {
+    const code = error instanceof Error ? error.message : "";
+    if (code === "unknown_relay" || code === "invalid_relay") return reply({ error: code }, 400);
+    if (code === "invalid_secret" || code === "not_from_relay" || code === "relay_move_forbidden") return reply({ error: code }, 403);
+    if (code === "relay_not_movable" || code === "relay_now_required" || code === "relay_taken" || code === "relay_elsewhere" || code === "relay_move_conflict") return reply({ error: code }, 409);
+    throw error;
+  }
+  const minute = await loads.record(url, relayLoad(text));
   await relayToTelemetry(env, url, minute, relayConns(text).map((fields) => ({ what: "relay conn", fields })));
-  return reply({ ok: true });
+  return reply({ ok: true, url });
 }
 
 /**

@@ -47,7 +47,9 @@ let FILE_KEPT_PUT : String = "INSERT OR REPLACE INTO file_kept (station, session
 let FILE_KEPT_TOTAL : String = "SELECT coalesce(sum(size), 0) FROM file_kept"
 let FILE_KEPT_OLDEST : String = "SELECT station, session, name, kind, size FROM file_kept ORDER BY used"
 let FILE_KEPT_DROP : String = "DELETE FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind = ?"
-let FILE_KEPT_HAS : String = "SELECT 1 FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind IN ('thumb', 'poster') LIMIT 1"
+/// Which of a page's files (`?1` `[[session, name], …]` as JSON, of station `?2`) have a picture kept, each by the
+/// primary key's first three columns.
+let FILE_KEPT_HAS_MANY : String = "SELECT k.value ->> 0, k.value ->> 1 FROM json_each(?1) AS k WHERE EXISTS (SELECT 1 FROM file_kept AS f WHERE f.station = ?2 AND f.session = k.value ->> 0 AND f.name = k.value ->> 1 AND f.kind IN ('thumb', 'poster'))"
 
 /// What a chat shows small, as kept here (`kind`: `thumb`, `poster`): its type and bytes (base64), noted as shown now;
 /// None where it is not kept (or the table was never made).

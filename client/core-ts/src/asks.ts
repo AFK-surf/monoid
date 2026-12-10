@@ -9,7 +9,7 @@ import type { AccountSessions } from "./account-provider.ts";
 import type { Ask } from "./asks-parse.ts";
 import * as brand from "./brand.ts";
 import { conform } from "./conform.ts";
-import { CoreError } from "./error.ts";
+import { CoreError, HostError } from "./error.ts";
 import { header, type Host } from "./host.ts";
 import { t } from "./i18n.ts";
 import { Beside } from "./protocol.ts";
@@ -27,6 +27,8 @@ const PICTURES_MEM_BYTES = 16 * 1024 * 1024;
 /// A picture that could not be fetched is not asked for again for this long: a Google account's, where Google cannot be
 /// reached, waited 15 s each time it was drawn, about half of a phone's.
 export const PICTURE_RETRY_MS = 10 * 60_000;
+/// Bounded deadline for an explicit interactive `app.update (now: true)` cloud check.
+export const UPDATE_NOW_TIMEOUT_MS = 4_000;
 /// Pictures kept on the device past the app's life, so a face is there before (or without) the network: each under
 /// `picture-<sha256 of its address>` (its kind, a newline, its bytes); `pictures` lists them, the least lately had
 /// first, with what stands in for an address not had yet (an account's picture changed: its last one). An address
@@ -134,7 +136,15 @@ export class Asks {
       if (kept && !now && (kept[3] === null || time <= kept[3])) return newer(kept);
       this.#releases.set(feed, [time, kept?.[1] ?? null, kept?.[2] ?? null, kept?.[3] ?? null]);
       const url = `${this.#host.cloudOrigin()}/releases/${feed}/latest.json`;
-      const response = yield* Effect.result(this.#host.fetch({ method: "GET", url, headers: [["cache-control", "no-cache"]], body: null }));
+      const req = this.#host.fetch({ method: "GET", url, headers: [["cache-control", "no-cache"]], body: null });
+      const response = yield* Effect.result(
+        now
+          ? Effect.flatMap(
+              Effect.timeoutOption(req, UPDATE_NOW_TIMEOUT_MS), // timer: bound interactive app.update check deadline
+              (o) => (o._tag === "Some" ? Effect.succeed(o.value) : Effect.fail(new HostError("timed out"))),
+            )
+          : req,
+      );
       if (response._tag === "Failure") {
         // Not read: asked again the next time it is asked for.
         if (kept) this.#releases.set(feed, kept);

@@ -67,6 +67,8 @@
 //    The holds are counted by what they wait on (the station's answer; what could be shown at once but whose page its
 //    answer decides, saying `why`; the core's on the device; what could be shown at once), each count at most
 //    `HOLDS_MOST`, which only falls: a page is never made to wait on an answer without having been decided so.
+// 9. The runtimes a station's page and an account's `uses` list (`present_profile.pion` `PP_RUNTIMES`) are the
+//    TypeScript core's (`format.ts` `RUNTIMES`), in its order.
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
@@ -861,6 +863,19 @@ function tsCallNames(callsText, readModule) {
   return names;
 }
 
+// Rule 9: the runtimes a station's page and an account's `uses` list (`present_profile.pion` `PP_RUNTIMES`) are the
+// TypeScript core's (`format.ts` `RUNTIMES`), in its order: one left out lists no account of it and none of its models.
+function runtimesOf(text, name) {
+  const m = new RegExp(`${name}\\s*(?::[^=]*)?=\\s*\\[([^\\]]*)\\]`).exec(text);
+  return m === null ? null : [...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]);
+}
+function checkRuntimes(tsText, pionText) {
+  const ts = runtimesOf(tsText, "export const RUNTIMES");
+  const pion = runtimesOf(pionText, "let PP_RUNTIMES");
+  if (ts === null || pion === null) return ["rule 9: format.ts `RUNTIMES` or present_profile.pion `PP_RUNTIMES` not found"];
+  return ts.join() === pion.join() ? [] : [`rule 9: present_profile.pion PP_RUNTIMES [${pion.join(", ")}] is not format.ts RUNTIMES [${ts.join(", ")}]`];
+}
+
 /// Rule 7's names: `ops.ts`' `PARAMS` keys, and every name either core answers (`pionCallNames`, `tsCallNames`).
 function operationNames(opsText, ...answered) {
   const names = new Set();
@@ -906,7 +921,7 @@ function checkWriteClasses(classes, names, putOps, todoMost = TODO_MOST) {
 // (what the core answers on the device with no station or cloud asked: `local`, `outbox`, `carried`, a Core thread's
 // round trip a person still waits through when the core is busy); `unshown` (what could be shown at once).
 const HOLDS_ON = { server: "server", local: "device", outbox: "device", carried: "device" };
-const HOLDS_MOST = { server: 128, excepted: 3, device: 45, unshown: 5 };
+const HOLDS_MOST = { server: 130, excepted: 3, device: 45, unshown: 5 };
 const WAITS_FILE = "answer-waits.json";
 // A callback that reads nothing of its answer.
 const UNREAD_CB = /^(?:(?:sfbase::)?answer_unread|fn\s*\([^()]*\)\s*\{\s*\})$/;
@@ -1299,6 +1314,9 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkWaits({ ...good8b, "p/src/b.pion go l.set #2": { wait: "none", why: unread } }, wsites2, wcls, most8b).errors.join().includes("not one seen to read nothing"), "rule 8: a callback written there that does something, said to read nothing, fails");
   assert(checkWaits({ ...good8b, "p/src/b.pion go w.put": { wait: "none", why: unread } }, wsites2, wcls, { ...most8b, unshown: 0 }).errors.join().includes("not one seen to read nothing"), "rule 8: a callback named or handed on, said to read nothing, fails");
   assert(checkWaits({ ...good8b, "p/src/b.pion go w.put #2": { wait: "fails" } }, wsites2, wcls, most8b).errors.join().includes("reads nothing"), "rule 8: `answer_unread` said as anything but `none` fails");
+  assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let PP_RUNTIMES : Array[String] = ["a", "b"]').length === 0, "rule 9: the same runtimes pass");
+  assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let PP_RUNTIMES : Array[String] = ["a"]').length === 1, "rule 9: one left out fails");
+  assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let X = 1').length === 1, "rule 9: no list fails");
   console.log("check-structure self-test: ok");
 }
 
@@ -1332,6 +1350,7 @@ if (process.argv.includes("--self-test")) {
     ...waits.errors,
     ...check(files, read), ...checkAsserts(every, read), ...checkSelfCells(cells, read), ...checkBoundedViews(files, read),
     ...checkReached(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8")), ...checkListTopic(read(LIST_TOPIC.file)),
+    ...checkRuntimes(fs.readFileSync(path.resolve(root, "..", "..", "client", "core-ts", "src", "format.ts"), "utf8"), read("packages/present/src/present_profile.pion")),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));

@@ -1122,11 +1122,31 @@
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-vault-elsewhere.test.ts",
       "status": "partial",
       "test_names": [
-        "blackbox HTTP: /vault/plain isolates secrets strictly between w1 and w2 workspaces",
         "blackbox: a grant asked for another station runs its commands there, in the chat's directory, the value hidden; nowhere else",
         "blackbox: a secret to keep read on another station: its command runs there; the value comes back to be kept, never shown",
-        "blackbox: a timed grant on a station not reached says so, never that it needs an update, and runs once it is back",
         "blackbox: the card of a use asked for another station says where its commands run"
+      ],
+      "missing_assertions": [
+        "a peer's forged vault.done, an older station's unknown method, and an idle renewal of a remote grant"
+      ]
+    },
+    {
+      "ts_file": "station/test/vault-elsewhere.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-vault-elsewhere-back.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox: a timed grant on a station not reached says so, never that it needs an update, and runs once it is back"
+      ],
+      "missing_assertions": [
+        "a peer's forged vault.done, an older station's unknown method, and an idle renewal of a remote grant"
+      ]
+    },
+    {
+      "ts_file": "station/test/vault-elsewhere.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-vault-elsewhere-isolation.test.ts",
+      "status": "partial",
+      "test_names": [
+        "blackbox HTTP: /vault/plain isolates secrets strictly between w1 and w2 workspaces"
       ],
       "missing_assertions": [
         "a peer's forged vault.done, an older station's unknown method, and an idle renewal of a remote grant"

@@ -56,6 +56,7 @@ import { AWAKE_JOBS, REMOTE_QUEUE_JOBS, RUNNING_LIMIT, RUNNING_JOB_SESSIONS, RUN
 import { activeRemoteJobsAvailable, REMOTE_QUEUE_PREPARED } from "./active-jobs-upgrade.ts";
 import { installJobEnds, type JobEnd, jobEndsReady, JOBS_ENDS, JOBS_ENDS_BEFORE_BACKFILL, readJobsEnds } from "./job-ends.ts";
 import { installJobEndedTime } from "./job-ended-time.ts";
+import { installJobWorkloadEnded } from "./job-workload-ended.ts";
 import { installUsageFilesSession } from "./usage-files-session.ts";
 import { agentWriters, installAgentWriters } from "./agent-writers.ts";
 import { installWorkspaceActivity, workspaceActivityReady, WORKSPACE_ACTIVITY } from "./workspace-activity.ts";
@@ -934,6 +935,7 @@ export class Store {
       addSizeColumn(db);
       addSmallJobColumn(db);
       addJobRanAtColumn(db);
+      installJobWorkloadEnded(db);
       addWaitWatchColumn(db);
       addWorkspaceColumns(db);
       addConvColumn(db);
@@ -5608,6 +5610,17 @@ export class Store {
     for (const n of ns) {
       const r = this.#one("SELECT thread, n, ts, viewer, option, at FROM card_choices WHERE thread = ? AND n = ?", thread, n);
       if (r !== undefined) out.set(n, this.#cardChoice(r));
+    }
+    return out;
+  }
+
+  /// Which of these posts of a thread are system cards still waiting (chat_history): each waits until it is closed,
+  /// several at once (card-kinds.ts), by pending_system_cards' key.
+  systemCardsWaiting(thread: number, ns: readonly number[]): Set<number> {
+    const out = new Set<number>();
+    for (const n of ns) {
+      if (this.#one(SYSTEM_CARD_KEPT, thread, n) === undefined) continue;
+      if (this.#one("SELECT 1 FROM closed_cards WHERE thread = ? AND n = ?", thread, n) === undefined) out.add(n);
     }
     return out;
   }

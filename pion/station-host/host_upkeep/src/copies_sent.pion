@@ -157,9 +157,10 @@ fn sent_ask(
   ask : (Option[host_mesh::AskMeter]) -> Result[host_mesh::PeerAnswer, Failed],
 ) -> Result[host_mesh::PeerAnswer, Failed] {
   let kind = sent_kind(request)
-  if kind == "" { return ask(None) }
-  let meter = host_mesh::AskMeter::new()
+  // (a copy goes only direct on the local network, never through a relay: copies.ts `#asker`, `LAN_ONLY`)
+  let meter = host_mesh::AskMeter::new(lan_only=true)
   let got = ask(Some(meter))
+  if kind == "" { return got }
   let key = kind + "." + purpose + "." + meter.path()
   match minutes.add(peer, key, 1L, meter.sent(), meter.recv(), now()) { Some(line) => say(line); None => () }
   got
@@ -167,7 +168,7 @@ fn sent_ask(
 
 // `ask_place`, counted (`sent_ask`) with this station's own minutes.
 fn Copies::ask_counted(self : Copies, w : World, purpose : String, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-  sent_ask(
+  let got = sent_ask(
     self.sent,
     purpose,
     peer,
@@ -176,6 +177,8 @@ fn Copies::ask_counted(self : Copies, w : World, purpose : String, ws : String, 
     fn(line : Array[(String, base_codec::Json)]) -> Unit { station_log_info(w, "replica", "replica sent minute", line) },
     fn(meter : Option[host_mesh::AskMeter]) -> Result[host_mesh::PeerAnswer, Failed] { ask_place(self.plane, self.stop, ws, peer, request, bytes, meter=meter) },
   )
+  if got is Ok(_) { self.lan_went(peer) }
+  got
 }
 
 // Every minute over by now said (the copies thread's wake, `next_due`).
