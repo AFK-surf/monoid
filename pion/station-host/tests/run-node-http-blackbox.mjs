@@ -20,7 +20,7 @@ const FAILURE_TAP_MAX_LINES = 120;
 
 // Measured Linux x64 CI durations (ms, pion-station-main run 48477153962, both black-box shards at concurrency 8) for
 // heavy suites (>= 6s). The three blackbox-http-vault-elsewhere*.test.ts files are that run's one file (46503 ms)
-// apportioned by its cases' durations.
+// apportioned by its cases' durations, rounded down (45000 ms together); replace them once CI has timed the files.
 // Used by selectBlackboxShard() for deterministic LPT bin-packing across shards and descending
 // execution order inside each shard so heavy suites start first and never sit at the tail.
 export const BLACKBOX_DEFAULT_WEIGHT_MS = 3800;
