@@ -32,7 +32,9 @@ export class ModelUnsupportedError extends Error {
 /// (`context`), else the model's own error; the process gone (`exited`), or the station's (`other`).
 export type FailureReason = "auth" | "refused" | "blocked" | "denied" | "rate_limit" | "overloaded" | "network" | "context" | "model" | "exited" | "other";
 
-export type TurnOutcome = { kind: "completed" } | { kind: "aborted" } | { kind: "failed"; reason: FailureReason; message: string; stalled?: boolean };
+/// `stalled`: ended for its silence, to be reopened at once (acp.ts `autoReopenOnStall`); `silent`: ended for its silence and
+/// left to a person, never tried again by itself (the station's own retries of a model not reached pass it over).
+export type TurnOutcome = { kind: "completed" } | { kind: "aborted" } | { kind: "failed"; reason: FailureReason; message: string; stalled?: boolean; silent?: boolean };
 
 /// A turn's steps as they happen (runtime/mod.rs `LiveEvent`, the same JSON).
 export type LiveEvent =

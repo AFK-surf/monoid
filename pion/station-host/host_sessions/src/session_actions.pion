@@ -283,6 +283,7 @@ fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bod
   }
   if !is_retrying_wait(last) || int_column(last,"about_thread") != thread || int_column(last,"about_n") != seq { return Ok(()) }
   cancel_waiting(owner,key)
+  net_forget(owner,key)
   let _ = stop_wait_in_db(db,key)
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
   match post_session_notice(w,db,owner.data,key,"station.notice.retryCanceled") { Err(e) => Err((500,e.message)); Ok(_) => Ok(()) }

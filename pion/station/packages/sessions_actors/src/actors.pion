@@ -92,6 +92,7 @@ pub enum ActorTimerAction {
   FireSteerSilent(Int, String)
   FireRefill(Int)
   FireToolsRetry(Int)
+  FireOpenRetry
   OpenTimeout(Int)
 }
 
@@ -174,6 +175,17 @@ pub struct Actor {
   pub mut overloads : Int
   pub mut stall_retries : Int
   pub mut stall_reopens : Int
+  /// Turns in a row that could not reach the model service, each tried again by itself (`net_retry_of`).
+  pub mut net_failures : Int
+  /// It waits to try such a turn again: woken sooner once another turn on its runtime reached its model.
+  pub mut net_waiting : Bool
+  /// GO_ON_AFTER_NETWORK's words, once asked: a turn of them tries again one that could not reach its model, about
+  /// what that one was about (as one of GO_ON_AFTER_OVERLOADED's), however it came to start.
+  pub mut net_words : String
+  /// Startups in a row that timed out, each tried again by itself (`after_open_timeout`).
+  pub mut open_retries : Int
+  /// When the startup that timed out is tried again (`open_retry` armed), for a handover's snapshot.
+  pub mut open_retry_at : Double
   pub mut tools_lost : Option[String]
   pub mut tools_lost_heard : Option[Double]
   pub mut tools_restarts : Int
@@ -262,6 +274,9 @@ pub struct ActorsGen {
   /// The running turns that said they wait (`declareTurn` in the local store): one leaving its wait is told as its
   /// session's change too.
   pub waited : Map[String, Bool]
+  /// By runtime, the session whose turn tries again, for all of that runtime's waiting on the model service, whether it
+  /// is reached again (`net_probe_busy`): one at a time, never every waiting session at once.
+  pub net_probes : Map[String, String]
 }
 
 pub fn ActorsGen::new_with_store(
@@ -281,6 +296,7 @@ pub fn ActorsGen::new_with_store(
     actor_timers: Map::new(),
     live: ActorLiveHooks::noop(),
     waited: Map::new(),
+    net_probes: Map::new(),
   }
 }
 
@@ -736,6 +752,11 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         overloads: 0,
         stall_retries: 0,
         stall_reopens: 0,
+        net_failures: 0,
+        net_waiting: false,
+        net_words: "",
+        open_retries: 0,
+        open_retry_at: 0.0,
         tools_lost: None,
         tools_lost_heard: None,
         tools_restarts: 0,

@@ -570,7 +570,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       : `${runtimeLabel(this.kind)} heard nothing from its model for ${mins} minutes with no tool running: its process was ended`;
     return this.autoReopenOnStall() && !this.#stalledPassiveWait
       ? { kind: "failed", reason: "network", message, stalled: true }
-      : { kind: "failed", reason: "network", message };
+      : { kind: "failed", reason: "network", message, silent: true };
   }
 
   protected override exited(said: string, stderr: string): void | Promise<void> {

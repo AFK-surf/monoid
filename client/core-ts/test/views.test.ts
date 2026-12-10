@@ -3510,6 +3510,10 @@ test("only the overload notice belonging to a waiting retry offers its cancellat
     await t.read(u, 1);
     assert.equal(u.value.messages[2].notice.retrySession, undefined);
   }
+  // A wait to try again a model not reached is cancelled the same way.
+  t.set(sessionOf("ws/a", "k"), { session: fullSession("k", { lastTurn: { ...waiting, detail: "network: EAI_AGAIN" } }), threads: [chat], turns: [] });
+  await t.read(u, 1);
+  assert.equal(u.value.messages[2].notice.retrySession, "k");
 });
 
 test("only the notice of a failed turn still where its agent stands offers 重试, for a failure a retry can mend", async () => {

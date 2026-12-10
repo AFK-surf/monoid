@@ -362,6 +362,8 @@ test "only the current overload notice offers to cancel a waiting retry" {
   check("aborted", "overloaded: at capacity", "", 42, None)
   check("completed", "", "waiting", 42, None)
   check("failed", "overloaded: at capacity", "waiting", 43, None)
+  // (a wait to try again a model not reached: cancelled the same way)
+  check("failed", "network: EAI_AGAIN", "waiting", 42, Some("k"))
 }
 
 test "a created chat's link is drawn in the notice Markdown only" {

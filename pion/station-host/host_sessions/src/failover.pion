@@ -987,6 +987,8 @@ fn handle_turn_ended_failover_with(
       }
     }
     station_drivers::FailureReason::Auth => handle_auth_failure_ended(w_opt, group_opt, engine, db, owner, key, run, error_msg, now_ms, on_start, fail_kind)
+    // (its model not reached: tried again by itself as sessions_actors `transient_step` says, net_retry.pion)
+    station_drivers::FailureReason::Network => net_failed(w_opt, engine, db, owner, key, session_runtime_of(db, key), run, error_msg, now_ms, now_mono_ms)
     _ => false
   }
 }
