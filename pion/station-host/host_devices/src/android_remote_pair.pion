@@ -31,7 +31,8 @@ let TV_TIMED_OUT : String = "The Android TV didn't answer in time; check that it
 let TV_STOPPED : String = "Connecting to the Android TV was cancelled because this station is stopping; try again once it's back"
 let TV_UNAVAILABLE : String = "This station couldn't start its network component to reach the Android TV; restart the station, then try again"
 
-fn tv_pair_call(error : host_native::TvTlsError) -> station_devices::AndroidTvError {
+/// A call to the TV that failed as a person is told it on the pair route.
+pub fn tv_pair_call(error : host_native::TvTlsError) -> station_devices::AndroidTvError {
   match error {
     host_native::TvTlsError::Ended(host_native::NativeEnd::TimedOut) => android_error("connection_error",TV_TIMED_OUT)
     host_native::TvTlsError::Ended(host_native::NativeEnd::Stopped) => android_error("connection_error",TV_STOPPED)

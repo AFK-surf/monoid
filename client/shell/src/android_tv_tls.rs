@@ -1,7 +1,7 @@
 // Android TV Remote v2 uses a fresh client certificate per pairing. The six-character code
 // binds the first connection to the TV. A control connection checks the saved SHA-256 pin.
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
 use aws_lc_rs::rsa::{KeyPair, KeySize};
@@ -155,13 +155,10 @@ pub(crate) async fn connect(args: &Value) -> Result<(Handle, Value), String> {
     config.resumption = rustls::client::Resumption::disabled();
     let tls = TlsConnector::from(Arc::new(config));
     let name = server_name_of(host)?;
-    // timer: the TV may leave a TCP connect or TLS handshake unanswered.
-    let stream = tokio::time::timeout(Duration::from_secs(10), async {
-        let tcp = tcp_connect_keepalive(host, port).await?;
-        tls.connect(name, tcp).await.map_err(err)
-    })
-    .await
-    .map_err(|_| "Android TV TLS timed out".to_owned())??;
+    // The TV may leave a TCP connect or TLS handshake unanswered: the station's deadline for the call (host_native
+    // `android_tv_wait_ms`) cancels it (`Shell::call`), so it ends as that deadline's, never as an error of its own.
+    let tcp = tcp_connect_keepalive(host, port).await?;
+    let stream = tls.connect(name, tcp).await.map_err(err)?;
     let cert = stream
         .get_ref()
         .1

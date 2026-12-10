@@ -25,7 +25,7 @@ test "a call to the Android TV ended unanswered is told apart, each with its nex
 test "what the shell said of an Android TV call keeps its words and has no code" {
   let changed = tv_pair_call(host_native::TvTlsError::Said("the Android TV certificate changed; pair it again"))
   debug_assert(changed.code == "auth_failed", "a changed certificate is auth_failed")
-  let refused = tv_pair_call(host_native::TvTlsError::Said("Android TV TLS timed out"))
-  debug_assert(refused.code == "connection_error" && refused.message == "Android TV TLS timed out", "the shell's words kept")
+  let refused = tv_pair_call(host_native::TvTlsError::Said("Android TV did not present a certificate"))
+  debug_assert(refused.code == "connection_error" && refused.message == "Android TV did not present a certificate", "the shell's words kept")
   debug_assert(android_tv_refusal_code(refused.message).is_none(), "the shell's words are not coded")
 }

@@ -5377,3 +5377,36 @@ fn fs_write_and_rename_sync_dir_validation_and_durability() {
         assert_eq!(std::fs::read_to_string(&wo_file).unwrap(), "wo");
     }
 }
+
+/// An Android TV that takes the TCP connection and never answers the TLS handshake keeps `atv.tls` waiting with no
+/// timeout of the shell's own: only the station's deadline ends it, cancelling it (`fetch.cancel`), which drops its
+/// socket and keeps nothing.
+#[cfg(feature = "station")]
+#[test]
+fn an_android_tv_silent_through_tls_is_ended_by_the_stations_cancel_alone() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let (heard, mut hearing) = tokio::sync::mpsc::unbounded_channel();
+    let (addr, _server) = served(&shell, |listener| async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        // The ClientHello's first byte (a TLS handshake record), then nothing answered until the client goes.
+        let _ = heard.send(socket.read_u8().await.ok());
+        let mut rest = Vec::new();
+        let _ = socket.read_to_end(&mut rest).await;
+        let _ = heard.send(None);
+    });
+    let identity = asked(&shell, 96_201, "atv.identity", json!({})).unwrap();
+    let kept = shell.inner.handles.lock().unwrap().len();
+    let args = json!({
+        "host": "127.0.0.1", "port": addr.port(), "pairing": true,
+        "certPem": identity["certPem"], "keyPem": identity["keyPem"],
+    });
+    shell.call(96_202, "atv.tls".into(), args.to_string().as_bytes(), None);
+    assert_eq!(shell.runtime.block_on(hearing.recv()).unwrap(), Some(0x16));
+    let cancel = || serde_json::from_slice::<Value>(&shell.call_sync("fetch.cancel", json!({ "id": 96_202 }).to_string().as_bytes())).unwrap();
+    assert_eq!(cancel(), json!({ "value": true }));
+    assert_eq!(answer(96_202).1, "cancelled");
+    assert_eq!(shell.runtime.block_on(hearing.recv()).unwrap(), None);
+    assert_eq!(cancel(), json!({ "value": false }));
+    assert_eq!(shell.inner.handles.lock().unwrap().len(), kept);
+}
