@@ -708,13 +708,16 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
   }
   let t = fn() { sf::theme() }
   // (archived as it is made: it stays so, its row made again under another group's head as that changes; ended with
-  // nothing under its title as it is made: one line, never an empty second)
+  // nothing under its title as it is made: one line, never an empty second. `made_high` is untracked so `high` stays
+  // fixed at mount; if `last` or `found` arrives asynchronously later, the hugging `item` row grows to two lines and
+  // agents move from inline in the head to the trailing corner)
   let made_high = signals::untracked(fn() { !o().archived && (line_kind() != 0 || !subchat_is_done(o())) })
+  let two_lines = fn() { made_high || line_kind() != 0 }
   sf::list_row_node(row, at, high=made_high, corner?=if at != .Whole {
     Some(fn(k : view::View) { row_agents_node(k, tips, agents) })
   } else {
     Option::None
-  }, corner_shown=fn() { !agents().is_empty() }, corner_w=fn() { row_agents_w_node(row, agents()) }, end_slot=kind_slot_w, corner_end=fn() { row_agents_end_w_node(row, agents()) }, fn(h) {
+  }, corner_shown=fn() { two_lines() && !agents().is_empty() }, corner_w=fn() { row_agents_w_node(row, agents()) }, end_slot=kind_slot_w, corner_end=fn() { row_agents_end_w_node(row, agents()) }, fn(h) {
     h.show(fn() { tone() != "" }, along_row=true, fn(m) {
       sf::style_node(m, fn() { mark_slot() }, in_row=true, loc="src/sfpages/subchats_node.pion@stillfail")
       chat_mark_node(m, tone, echoed=fn() { line_kind() == 2 && lead() == "wait" })
@@ -732,6 +735,11 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
       |> ignore
     }, loc="src/sfpages/subchats_node.pion@stillfail")
     |> ignore
+    // (one-line ended row: agents sit inline beside the title before the station mark so neither overlaps)
+    h.show(fn() { at != .Whole && !two_lines() && !agents().is_empty() }, along_row=true, fn(a) {
+      a.shrink(.Is(0.0), loc="src/sfpages/subchats_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
+      row_agents_node(a, tips, agents)
+    }, loc="src/sfpages/subchats_node.pion@stillfail")
     // the station it runs on, by its mark: last, in the same column at every row's end (chat_row_node's)
     h.pick(fn() {
       if o().chat.station != here && sf::has_station_mark(o().station_emoji, o().station_icon) {
@@ -752,7 +760,7 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
     }, loc="src/sfpages/subchats_node.pion@stillfail")
   }, fn(u) {
     // (made one line high, none under its title but what comes)
-    u.show(fn() { made_high || line_kind() != 0 }, fn(l) {
+    u.show(two_lines, fn(l) {
       sf::list_row_line_node(l, fn(m) {
         m.box(fn(s) {
           s.grow(.Is(1.0), loc="src/sfpages/subchats_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/subchats_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore

@@ -406,6 +406,35 @@ test "an ended sub-chat with nothing under its title stands one line high" {
 }
 
 ///|
+test "a cross-station bare ended sub-chat with an agent keeps one line without overlapping station mark and agent badge, and expands cleanly when last arrives" {
+  let bare_item : sfbase::OpenedChat = sfbase::OpenedChat::{
+    ..subchat_told("bare", lead="done", state_text=sf::t("core-views.present.done"), agents=[agent_of("anthropic", "claude", "Claude Opus 5.5")]),
+    chat: sfbase::ChatRef::{ station: "ws/maple", session: "bare", title: "子会话 bare", station_name: "Maple" },
+    station_icon: "glyph:laptop:teal",
+  }
+  let said_item = subchat_told("said", lead="done", state_text="已完成：都改好了", rest="都改好了")
+  let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([bare_item, said_item])
+  let t = subchats_tester_on(opened, 0, chat=sfbase::ChatRef::{ station: "ws/oak", session: "lead", title: "lead", station_name: "Oak" })
+  let bare = collections::opt_unwrap(t.query(.Button, label="子会话 bare")).rect
+  let said = collections::opt_unwrap(t.query(.Button, label="子会话 said")).rect
+  if !(bare.3 < said.3) { panic("assertion failed: cross-station bare ended row stays one line high (\{bare.3} vs \{said.3})") }
+  let station = collections::opt_unwrap(t.query(.Image, label="Maple")).rect
+  let agent = collections::opt_unwrap(t.query(.Image, label="Claude Opus 5.5")).rect
+  if !(agent.0 + agent.2 <= station.0) { panic("assertion failed: agent badge (\{agent.0}..\{agent.0 + agent.2}) must sit left of station mark (\{station.0}..\{station.0 + station.2}) on a one-line row") }
+  if !(agent.1 >= bare.1 && agent.1 + agent.3 <= bare.1 + bare.3 + 0.5) { panic("assertion failed: agent badge inside one-line row bounds") }
+  if !(list_faults(t) == []) { panic("assert_eq failed: list faults on one-line row") }
+  // When `last` arrives asynchronously on a row mounted one line high (`made_high == false`), it grows to two lines and moves agents to the trailing corner under the station mark.
+  opened.set([sfbase::OpenedChat::{ ..bare_item, last: "已同步最新回复" }, said_item])
+  t.run_for(ui::move_most_ms)
+  let grown = collections::opt_unwrap(t.query(.Button, label="子会话 bare")).rect
+  if !(grown.3 > bare.3) { panic("assertion failed: row expands when last arrives (\{grown.3} vs \{bare.3})") }
+  let station2 = collections::opt_unwrap(t.query(.Image, label="Maple")).rect
+  let agent2 = collections::opt_unwrap(t.query(.Image, label="Claude Opus 5.5")).rect
+  if !(agent2.1 >= station2.1 + station2.3 - 1.0) { panic("assertion failed: agent badge moves below station mark once second line appears (agent y=\{agent2.1}, station bottom=\{station2.1 + station2.3})") }
+  if !(list_faults(t) == []) { panic("assert_eq failed: list faults after last arrives") }
+}
+
+///|
 test "opened_summary_tone and subchats_summary_mark_node match top-level chat marks" {
   let run = subchat_told("r", tone="busy", mark="run")
   let waiting = subchat_told("wt", tone="busy", mark="run", lead="wait", state_text="等待：CI")

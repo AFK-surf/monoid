@@ -4,6 +4,7 @@ import "dmath"
 import "settings"
 import "sf"
 import "sfbase"
+import "sffixture"
 import "sfpages"
 import "ui"
 import "utf16"
@@ -541,7 +542,7 @@ test "small: subchats sheet aligns heading, shows header counts, collapses/expan
                   let (x_archived, _, _, _) = collections::opt_unwrap(t.rect_of("已归档"))
                   let (x_row_title, _, _, _) = collections::opt_unwrap(t.rect_of("安卓构建与冒烟测试"))
                   if !((x_archived - x_row_title).abs() <= 1.0) { panic("assertion failed at opener_wbtest.mbt:457: archived head x=\{dmath::format_double_shortest(x_archived)} must align with row titles x=\{dmath::format_double_shortest(x_row_title)}") }
-                  if !(t.find("暂无进行中") is Option::None) { panic("assertion failed at opener_wbtest.mbt:458: expected true") }
+                  if !(t.find("1 已完成") is Option::None) { panic("assertion failed at opener_wbtest.mbt:458: no done count while active subchats exist") }
                   if !(t.find("1 进行中") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:459: expected running count in sheet head_end") }
                   if !(t.find("1 待处理") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:460: expected need count in sheet head_end") }
                   if !(t.find("正在运行端到端用例") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:461: active subchat stateText must show") }
@@ -1273,4 +1274,71 @@ test "wide popover, side panel, and small sheet: pull-down search hidden by defa
     }
     _ => { { panic("abort: fail at opener_wbtest.mbt:1023: expected popover search after pull down") } }
   }
+}
+
+///|
+test "small: subchats sheet hides same-station mark and places agent badge beside station mark on cross-station bare ended rows" {
+  new_run()
+  let base = sffixture::fixture("chat-subchats-pop")
+  let agent = fn(key : String, maker : String, runtime : String, text : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("key", codec::Json::String(key)),
+      ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(maker))]))),
+      ("runtime", codec::Json::String(runtime)),
+      ("agentText", codec::Json::String(text)),
+    ]))
+  }
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let raw = (base.topic_read)(name, params)
+    if name != "chat" {
+      return raw
+    }
+    match raw.value {
+      Some(codec::Json::Object(m)) => {
+        let m = m.copy()
+        m.set("opened", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("station", codec::Json::String("ws1/st1")),
+            ("session", codec::Json::String("s-same")),
+            ("title", codec::Json::String("同站已完成")),
+            ("stateLead", codec::Json::String("done")),
+            ("stateText", codec::Json::String("已完成")),
+            ("stationName", codec::Json::String("Willow")),
+            ("stationIcon", codec::Json::String("glyph:laptop:teal")),
+            ("agents", codec::Json::Array([agent("c1", "anthropic", "claude", "Claude Sonnet 5.5")])),
+            ("led", codec::Json::True),
+          ])),
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("station", codec::Json::String("ws1/st2")),
+            ("session", codec::Json::String("s-other")),
+            ("title", codec::Json::String("跨站已完成")),
+            ("stateLead", codec::Json::String("done")),
+            ("stateText", codec::Json::String("已完成")),
+            ("stationName", codec::Json::String("Maple")),
+            ("stationIcon", codec::Json::String("glyph:desktop:blue")),
+            ("agents", codec::Json::Array([agent("c2", "openai", "codex", "GPT-6.2 Astra")])),
+            ("led", codec::Json::True),
+          ])),
+        ]))
+        sfbase::Topic::{ ..raw, value: Some(codec::Json::Object(m)) }
+      }
+      _ => raw
+    }
+  } }
+  open_fixture_over("chat-subchats-pop", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/opener_wbtest_test.pion:1325@stillfail")
+  t.run_for(ui::move_most_ms)
+  if !(t.query(.Button, label="同站已完成") is Some(_)) { panic("assertion failed: same-station row shown") }
+  if !(t.query(.Button, label="跨站已完成") is Some(_)) { panic("assertion failed: cross-station row shown") }
+  if !(t.query(.Image, label="Willow") is Option::None) { panic("assertion failed: same-station mark must be hidden in Small sheet") }
+  let station = match t.query(.Image, label="Maple") {
+    Some(n) => n.rect
+    Option::None => panic("assertion failed: cross-station mark Maple must be shown in Small sheet")
+  }
+  let agent_rect = match t.query(.Image, label="GPT-6.2 Astra") {
+    Some(n) => n.rect
+    Option::None => panic("assertion failed: agent badge GPT-6.2 Astra must be shown in Small sheet")
+  }
+  if !(agent_rect.0 + agent_rect.2 <= station.0) { panic("assertion failed: Small sheet cross-station bare ended agent badge must not overlap station mark") }
+  if !(t.audit() == []) { panic("assert_eq failed: Small sheet audit faults") }
 }
