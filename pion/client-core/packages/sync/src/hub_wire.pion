@@ -23,6 +23,9 @@ let HUB_PROBE_GRACE_MS : Int = 5000
 // a handshake a wake finds this old, when how long the device was away is not known, was begun before it went away
 // (`hub-wire.ts` `HUB_WAKE_STALE_DIAL_MS`)
 let HUB_WAKE_STALE_DIAL_MS : Int = 2000
+// bytes that must come down a socket under suspicion within each grace for its probe to wait one grace more, never
+// past `HUB_PING_MS` from the probe (`hub-wire.ts` `HUB_PROBE_BUSY_BYTES`, where what sets it is said)
+let HUB_PROBE_BUSY_BYTES : Int64 = 65536L
 
 struct HubProbe {
   mut attempt : Int
@@ -118,6 +121,9 @@ struct SharedHubLink {
   mut probe_lost : Bool
   // when its dial began (`hub-wire.ts` `#dialAt`)
   dialed_at : Int64
+  // (what had come down as the probe's grace began, and when: `HUB_PROBE_BUSY_BYTES`)
+  mut probe_rx : Int64
+  mut probe_rx_at : Int64
   req_timeout_ms : Int
   ping_ms : Int
   probe_grace_ms : Int
@@ -296,10 +302,12 @@ pub fn HubClientPool::note_wake(self : HubClientPool, suspect : Bool, checks : B
     for url in self.links.keys() {
       match self.links.get(url) {
         Some(link) if !link.closed && link.welcomed => {
+          // (one in flight keeps its sending and its grace's window: a wake never lengthens a probe's grace)
           if link.probe_sent_at < 0L {
-            link.probe_sent_at = now
+            link.start_probe(now)
+          } else {
+            link.send_probe(now)
           }
-          link.send_probe(now)
         }
         _ => ()
       }
@@ -919,7 +927,8 @@ fn SharedHubLink::open_granted_k(
 /// One wake of the keepalive (`hub-wire.ts` `#keepalive`): silence alone never closes the socket, since a timer held
 /// back (the app in the background, the machine asleep) wakes long after anything could have been heard. A probe is
 /// sent instead; one still unanswered at the next wake puts the socket under suspicion and sends another, given
-/// `HUB_PROBE_GRACE_MS`; that one unanswered as well (two wakes in a row with nothing heard) the Hub is down. Before
+/// `HUB_PROBE_GRACE_MS`; that one unanswered as well (two wakes in a row with nothing heard) the Hub is down. A burst
+/// still coming down holds that grace open a grace at a time, never past `ping_ms` from the probe. Before
 /// the welcome nothing is probed nor judged: `HUB_HANDSHAKE_MS` (`start`) bounds the handshake. A frame the shell has
 /// held `HUB_OUT_STALL_MS` lets the socket go at the wake after (`out_stalled`), within that and one `ping_ms`.
 fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> Unit, wait_ms_opt : Option[Int] = None) -> Unit {
@@ -946,6 +955,26 @@ fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> 
           } else {
             if self.probe_sent_at >= 0L && self.pong_at < self.probe_sent_at {
               if self.suspect {
+                // A burst still coming down: its `pong` may wait behind what the socket carries (events replayed
+                // down a slow link), so the probe waits one grace more while each grace brings
+                // `HUB_PROBE_BUSY_BYTES`, never past `ping_ms` from its sending. A half-dead socket's drips
+                // (`client.life`, a stream's keepalive) never hold it, and a burst that stops is given up one grace
+                // after. Only a round trip clears the suspicion (`hub-wire.ts` `#keepalive`).
+                let age = now - self.probe_sent_at
+                let grace = self.probe_grace_ms.to_int64()
+                let most = self.ping_ms.to_int64()
+                let window = now - self.probe_rx_at
+                if age < most && (window < grace || self.rx_bytes - self.probe_rx >= HUB_PROBE_BUSY_BYTES) {
+                  let a = if window < grace { grace - window } else { grace }
+                  if window >= grace {
+                    self.probe_rx = self.rx_bytes
+                    self.probe_rx_at = now
+                  }
+                  let b = most - age
+                  let rem = if a < b { a } else { b }
+                  self.heartbeat_k(k, wait_ms_opt=Some(if rem > 1L { rem.to_int() } else { 1 }))
+                  return
+                }
                 self.probe_lost = true
                 self.close(HUB_UNAVAILABLE)
                 k(effect::Exit::Succeeded(()))
@@ -963,8 +992,7 @@ fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> 
             } else {
               self.suspect = false
             }
-            self.probe_sent_at = now
-            self.send_probe(now)
+            self.start_probe(now)
           }
         }
         self.heartbeat_k(k, wait_ms_opt=next_wait)
@@ -996,8 +1024,7 @@ fn SharedHubLink::suspect_on_timeout(self : SharedHubLink) -> Unit {
       }
       None => ()
     }
-    self.probe_sent_at = now
-    self.send_probe(now)
+    self.start_probe(now)
   }
   self.suspect = true
   match self.heartbeat {
@@ -1015,6 +1042,16 @@ fn SharedHubLink::suspect_on_timeout(self : SharedHubLink) -> Unit {
 /// (`heartbeat_k`), the next one's grace running.
 fn SharedHubLink::is_suspect(self : SharedHubLink) -> Bool {
   self.suspect
+}
+
+/// A new probe begun now: its sending and the first window of its grace (`probe_rx`, `probe_rx_at`; `hub-wire.ts`
+/// `#sendProbe`), then its `ping` sent. Only a new probe starts a window: a probe in flight sent again (`note_wake`)
+/// keeps its own.
+fn SharedHubLink::start_probe(self : SharedHubLink, now : Int64) -> Unit {
+  self.probe_sent_at = now
+  self.probe_rx = self.rx_bytes
+  self.probe_rx_at = now
+  self.send_probe(now)
 }
 
 /// A probe `ping` sent (its id kept for the round trip `pong` answers); none while the last one is still being sent.
@@ -1276,6 +1313,8 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     ping_id: "",
     ping_sent_at: 0L,
     probe_sent_at: -1L,
+    probe_rx: 0L,
+    probe_rx_at: -1L,
     pong_at: -1L,
     suspect: false,
     probe_lost: false,
