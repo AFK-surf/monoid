@@ -147,7 +147,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   db.run(`CREATE TRIGGER IF NOT EXISTS l4es_retired_on_delete AFTER DELETE ON workspace_l4es
     BEGIN INSERT OR IGNORE INTO l4es_retired (token, url, at) VALUES (old.token, old.l4es_url, unixepoch()); END`);
   // (a token sealed in place, directory/l4es.ts sealLegacy, is the same token: not retired)
-  db.run(`CREATE TRIGGER IF NOT EXISTS l4es_retired_on_replace AFTER UPDATE OF token ON workspace_l4es WHEN old.token IS NOT new.token AND old.token LIKE 'eyJ%'
+  db.run(`CREATE TRIGGER IF NOT EXISTS l4es_retired_on_replace AFTER UPDATE OF token ON workspace_l4es WHEN old.token IS NOT new.token AND old.token LIKE 'sealed1:%'
     BEGIN INSERT OR IGNORE INTO l4es_retired (token, url, at) VALUES (old.token, old.l4es_url, unixepoch()); END`);
   db.run(`CREATE TABLE IF NOT EXISTS hub_wake_jtis (
     jti TEXT PRIMARY KEY,

@@ -42,8 +42,12 @@ async function authorizationServer(issuer: URL): Promise<oauth.AuthorizationServ
 }
 
 const unavailable = () => reply({ error: "l4es_unavailable" }, 502);
-/** L4ES no longer takes the token (RFC 6750 `invalid_token`, 401; `insufficient_scope`, 403): connect it again. */
-const reconnect = () => reply({ error: "l4es_reconnect" }, 409);
+/**
+ * L4ES no longer takes the workspace's connection (RFC 6750 `invalid_token`, 401; `insufficient_scope`, 403; the
+ * member who connected it gone from the L4ES workspace): connect again, or remove what Monoid keeps of a station
+ * alone (`force`, the person told to delete its sandbox and volume at L4ES themselves).
+ */
+const unreachable = () => reply({ error: "l4es_unreachable" }, 409);
 
 /** `POST /v1/workspaces/:id/l4es/connect`: an authorization begun, the URL the manager's browser opens to grant it. */
 export async function beginL4esConnect(dir: DurableObjectStub<Directory>, sub: string, workspace: string, env: Env): Promise<Response | { authorize_url: string }> {
@@ -80,9 +84,13 @@ export async function l4esCallback(url: URL, env: Env): Promise<Response> {
   if (workspace) {
     const error = url.searchParams.get("error");
     const code = url.searchParams.get("code");
+    const iss = url.searchParams.get("iss");
     if (error) said.set("error", error === "access_denied" ? "l4es_denied" : "l4es_refused");
-    else if (code) said.set("code", code);
-    else said.set("error", "l4es_refused");
+    else if (code) {
+      said.set("code", code);
+      // (RFC 9207: the issuer it came from, checked as the code is finished)
+      if (iss) said.set("iss", iss);
+    } else said.set("error", "l4es_refused");
   }
   return new Response(null, { status: 302, headers: { location: `${env.PUBLIC_ORIGIN}/l4es/connected?${said}`, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
 }
@@ -94,13 +102,14 @@ export async function l4esCallback(url: URL, env: Env): Promise<Response> {
 export async function finishL4esConnect(dir: DurableObjectStub<Directory>, sub: string, workspace: string, input: Record<string, unknown>, env: Env): Promise<Response | object> {
   const code = typeof input.code === "string" ? input.code : "";
   const state = typeof input.state === "string" ? input.state : "";
-  if (!code || !state || code.length > 2048 || state.length > 512) return reply({ error: "invalid_request" }, 400);
+  const iss = typeof input.iss === "string" && input.iss ? input.iss : null;
+  if (!code || !state || code.length > 2048 || state.length > 512 || (iss !== null && iss.length > 256)) return reply({ error: "invalid_request" }, 400);
   const grant = await dir.l4esTakeGrant(sub, workspace, state);
   const issuer = new URL(grant.url);
   let token: oauth.TokenEndpointResponse;
   try {
     const as = await authorizationServer(issuer);
-    const params = oauth.validateAuthResponse(as, client(env), new URLSearchParams({ code, state }), state);
+    const params = oauth.validateAuthResponse(as, client(env), new URLSearchParams({ code, state, ...(iss ? { iss } : {}) }), state);
     const response = await oauth.authorizationCodeGrantRequest(as, client(env), oauth.None(), params, callbackOf(env), grant.verifier, options(issuer));
     token = await oauth.processAuthorizationCodeResponse(as, client(env), response);
   } catch (error) {
@@ -127,8 +136,8 @@ export async function finishL4esConnect(dir: DurableObjectStub<Directory>, sub: 
 }
 
 /** `DELETE /v1/workspaces/:id/l4es`: the binding dropped, its token given back to L4ES (`revokeRetired`). */
-export async function disconnectL4es(dir: DurableObjectStub<Directory>, sub: string, workspace: string, env: Env): Promise<{ l4es: null }> {
-  const said = await dir.l4esDisconnect(sub, workspace);
+export async function disconnectL4es(dir: DurableObjectStub<Directory>, sub: string, workspace: string, force: boolean, env: Env): Promise<{ l4es: null }> {
+  const said = await dir.l4esDisconnect(sub, workspace, force);
   await revokeRetired(env);
   return said;
 }
@@ -205,20 +214,20 @@ async function stationImage(env: Env): Promise<StationImage | null> {
 async function ensureStationImage(access: L4esAccess, image: StationImage): Promise<Response | null> {
   const at = `/api/workspaces/${access.org_id}/images`;
   const listed = await l4esCall(access, "GET", at);
-  if (listed.status === 401 || listed.status === 403) return reconnect();
+  if (listed.status === 401 || listed.status === 403) return unreachable();
   if (listed.status !== 200 || !Array.isArray(listed.data.images)) return reply({ error: "l4es_refused" }, 502);
   const images = listed.data.images as { name?: unknown; sha256?: unknown }[];
   const held = images.find((i) => i.name === STATION_IMAGE);
   if (held?.sha256 === image.sha256) return null;
   if (held) {
     const { status } = await l4esCall(access, "DELETE", `${at}/${STATION_IMAGE}`);
-    if (status === 401 || status === 403) return reconnect();
+    if (status === 401 || status === 403) return unreachable();
     if (status !== 404 && (status < 200 || status > 299)) return reply({ error: "l4es_refused" }, 502);
   } else if (images.length >= (positiveId(listed.data.max) ? listed.data.max : 5)) {
     return reply({ error: "l4es_images_full" }, 409);
   }
   const added = await l4esCall(access, "POST", at, { name: STATION_IMAGE, url: image.url, sha256: image.sha256, verity: image.verity });
-  if (added.status === 401 || added.status === 403) return reconnect();
+  if (added.status === 401 || added.status === 403) return unreachable();
   // (another create added it meanwhile: as good, when it is this one)
   if (added.status === 409) {
     const again = await l4esCall(access, "GET", at);
@@ -271,25 +280,38 @@ export async function createServerlessStation(dir: DurableObjectStub<Directory>,
       await dir.managedMade(workspace, made.managed.id, data.id);
       return { managed: made.managed };
     }
-    answer = status === 401 || status === 403 ? reconnect() : reply({ error: "l4es_refused", ...(typeof data.error === "string" ? { message: data.error.slice(0, 512) } : {}) }, 502);
+    // (refused outright, nothing made: the record goes as if never begun)
+    if (status >= 400 && status < 500) {
+      await dir.managedFailed(workspace, made.managed.id, false);
+      return status === 401 || status === 403 ? unreachable() : reply({ error: "l4es_refused", ...(typeof data.error === "string" ? { message: data.error.slice(0, 512) } : {}) }, 502);
+    }
+    answer = reply({ error: "l4es_refused" }, 502);
   } catch {
     answer = unavailable();
   }
-  // Asked, and not answered with a sandbox: whatever it may have made (a timeout, a failure after the row was written)
-  // is deleted by name; what cannot be deleted keeps its record, `failed`, for its managers to delete again.
-  const cleared = await removeAtL4es(made.l4es, made.managed.id);
-  await dir.managedFailed(workspace, made.managed.id, cleared !== null);
+  // Not known what came of it (a timeout, a 5xx, a 2xx without a sandbox): the record stays `failed`, deleted by name
+  // at L4ES only as its managers delete it, so nothing here races a create still going on there.
+  await dir.managedFailed(workspace, made.managed.id, true);
   return answer;
 }
 
-/** A managed station's sandbox and volume deleted at L4ES (either already gone counts): null once both are gone, else why not. */
+/**
+ * A managed station's sandbox and volume deleted at L4ES: null once both are gone, else why not. L4ES answers 404 both
+ * for a sandbox or volume that is not there and for a workspace the token's member is no longer in; a 404 counts as
+ * gone only while the workspace still lists its volumes to this token, else L4ES is not reachable for it.
+ */
 async function removeAtL4es(l4es: L4esAccess, id: string): Promise<Response | null> {
   const name = encodeURIComponent(sandboxName(id));
+  const at = `/api/workspaces/${l4es.org_id}`;
   try {
-    for (const path of [`/api/workspaces/${l4es.org_id}/sandboxes/${name}?force=1`, `/api/workspaces/${l4es.org_id}/volumes/${name}`]) {
+    for (const path of [`${at}/sandboxes/${name}?force=1`, `${at}/volumes/${name}`]) {
       const { status } = await l4esCall(l4es, "DELETE", path);
-      if (status === 401 || status === 403) return reconnect();
-      if (status !== 404 && (status < 200 || status > 299)) return reply({ error: "l4es_refused" }, 502);
+      if (status === 401 || status === 403) return unreachable();
+      if (status === 404) {
+        if ((await l4esCall(l4es, "GET", `${at}/volumes`)).status !== 200) return unreachable();
+        continue;
+      }
+      if (status < 200 || status > 299) return reply({ error: "l4es_refused" }, 502);
     }
   } catch {
     return unavailable();
@@ -298,10 +320,13 @@ async function removeAtL4es(l4es: L4esAccess, id: string): Promise<Response | nu
 }
 
 /**
- * `DELETE /v1/workspaces/:id/serverless-stations/:managed`: its sandbox and volume deleted at L4ES (either already gone
- * counts), then the station out of the workspace and the record dropped.
+ * `DELETE /v1/workspaces/:id/serverless-stations/:managed[?force=1]`: its sandbox and volume deleted at L4ES, then the
+ * station out of the workspace and the record dropped; with `force`, the record alone (`l4es_unreachable`).
  */
-export async function deleteServerlessStation(dir: DurableObjectStub<Directory>, sub: string, workspace: string, id: string): Promise<Response | object> {
+export async function deleteServerlessStation(dir: DurableObjectStub<Directory>, sub: string, workspace: string, id: string, force: boolean): Promise<Response | object> {
+  // (`force`: L4ES cannot be reached for it, and its manager said to remove what Monoid keeps of it alone, its sandbox
+  // and volume theirs to delete at L4ES)
+  if (force) return dir.managedDeleted(sub, workspace, id);
   const { l4es } = await dir.managedDeleting(sub, workspace, id);
   return (await removeAtL4es(l4es, id)) ?? dir.managedDeleted(sub, workspace, id);
 }
@@ -350,7 +375,7 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
   if ("error" in found) {
     if (found.error === "station_not_member") return refuse(403, found.error, "station is not a full member of a Hub-enabled workspace");
     if (found.error === "l4es_not_bound") return refuse(404, found.error, "workspace has no L4ES binding");
-    if (found.error === "l4es_reconnect") return refuse(409, found.error, "the workspace's L4ES token no longer unseals: connect L4ES again");
+    if (found.error === "l4es_unreachable") return refuse(409, found.error, "the workspace's L4ES token no longer unseals: connect L4ES again");
     return refuse(404, "station_not_managed", "station is not a serverless station of this workspace");
   }
   try {

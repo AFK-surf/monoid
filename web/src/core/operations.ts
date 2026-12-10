@@ -198,10 +198,10 @@ export interface OperationParams {
   "workspace.create": { name?: string | null | undefined; invite_code?: string | null | undefined };
   "workspace.rename": { workspace: string; name?: string | null | undefined; emoji?: string | null | undefined; icon?: string | null | undefined };
   "workspace.connectL4es": { workspace: string };
-  "workspace.finishL4es": { workspace: string; code: string; state: string };
+  "workspace.finishL4es": { workspace: string; code: string; state: string; iss?: string | null | undefined };
   "workspace.deleteL4es": { workspace: string };
   "workspace.addServerless": { workspace: string; size?: string | null | undefined };
-  "workspace.deleteServerless": { workspace: string; id: string };
+  "workspace.deleteServerless": { workspace: string; id: string; force?: boolean | null | undefined };
   "workspace.setRelays": { workspace: string; relays?: string[] | null | undefined };
   "workspace.setWay": { workspace: string; way: string; on: boolean };
   "workspace.delete": { workspace: string };

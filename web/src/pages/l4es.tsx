@@ -34,14 +34,14 @@ const SAID: Record<string, string> = {
 type Result = "connected" | "signedOut" | { error: string };
 
 /** The code finished with each account signed in here until one is the one that began (the others are refused). */
-async function finish(workspace: string, code: string, state: string): Promise<Result> {
+async function finish(workspace: string, code: string, state: string, iss: string | null): Promise<Result> {
   await takeSignedIn();
   const signedIn = await accounts();
   if (signedIn.length === 0) return "signedOut";
   let last = "forbidden";
   for (const { sub } of signedIn) {
     try {
-      await core().call("workspace.finishL4es", { account: sub, workspace, code, state });
+      await core().call("workspace.finishL4es", { account: sub, workspace, code, state, ...(iss ? { iss } : {}) });
       return "connected";
     } catch (error) {
       last = (error as { code?: string }).code ?? (error as Error).message;
@@ -58,7 +58,7 @@ function L4esConnected() {
   const [result, setResult] = useState<Result | null>(said ? { error: said } : null);
   useEffect(() => {
     if (said || !code) return;
-    void finish(query.get("workspace") ?? "", code, query.get("state") ?? "").then(setResult);
+    void finish(query.get("workspace") ?? "", code, query.get("state") ?? "", query.get("iss")).then(setResult);
   }, []);
   const back = <ButtonLink href="/">{t("web-pages.cloud.backTo", { name: NAME })}</ButtonLink>;
   if (result === null) return <StandPage title={t("web-pages.cloud.l4esConnected.finishing")} lead="" />;

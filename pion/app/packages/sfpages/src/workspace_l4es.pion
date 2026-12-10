@@ -159,7 +159,21 @@ pub fn serverless_delete_ask(core : settings::Core, here : settings::Here, m : c
   let action = sf::t("web-pages.settings.serverless.delete")
   settings::confirm(action, sf::t("web-pages.settings.serverless.deleteConfirm"), action, danger=true, facts=[(sf::t("common.confirmFact.station"), settings::text(Some(m), "name"))], fn() {
     then()
-    settings::act(core, action, "workspace.deleteServerless", l4es_params(here, [("id", settings::str(settings::text(Some(m), "id")))]), done=sf::t("web-pages.settings.serverless.deleted"))
+    let id = settings::str(settings::text(Some(m), "id"))
+    (core.call)("workspace.deleteServerless", l4es_params(here, [("id", id)]), fn(r) {
+      match r {
+        Ok(_) => (core.say)(sf::t("web-pages.settings.serverless.deleted"))
+        // L4ES cannot be reached for it: what Monoid keeps of it removed alone, as its manager confirms, its sandbox
+        // and volume theirs to delete at L4ES (cloud l4es.ts `force`).
+        Err(e) if settings::text(Some(e), "code") == "l4es_unreachable" => {
+          let only = sf::t("web-pages.settings.serverless.removeOnly")
+          settings::confirm(only, sf::t("web-pages.settings.serverless.removeOnlyConfirm"), only, danger=true, facts=[(sf::t("common.confirmFact.station"), settings::text(Some(m), "name"))], fn() {
+            settings::act(core, only, "workspace.deleteServerless", l4es_params(here, [("id", id), ("force", codec::Json::True)]), done=sf::t("web-pages.settings.serverless.removed"))
+          })
+        }
+        Err(e) => (core.say)(sf::t("android-misc.act.failed", args=[("what", action), ("error", settings::error_text(e))]))
+      }
+    })
   })
 }
 

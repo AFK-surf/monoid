@@ -305,7 +305,7 @@ export class DirectoryMembers {
    * email (pending, added, invitations). Refused (409 sole_owner)
    * while it is the only owner of a workspace others are in: they would be left with no one to manage it.
    */
-  async deleteAccount(sub: string): Promise<{ appleTokens: string[] }> {
+  async deleteAccount(sub: string, force = false): Promise<{ appleTokens: string[] }> {
     const email = this.#db.one("SELECT email FROM users WHERE sub = ?", sub)?.email as string | undefined;
     const memberships = this.#db.rows("SELECT workspace, role FROM members WHERE sub = ?", sub).map((r) => ({ workspace: r.workspace as string, role: r.role as Role }));
     const alone = memberships.filter((m) => this.#db.members(m.workspace).length === 1).map((m) => m.workspace);
@@ -314,10 +314,10 @@ export class DirectoryMembers {
       if ((this.#db.one("SELECT COUNT(*) AS n FROM members WHERE workspace = ? AND role = 'owner'", m.workspace)!.n as number) <= 1) fail(409, "sole_owner");
     }
     // (refused before anything goes: a workspace it is alone in with serverless stations is not removed, workspaces.ts remove)
-    for (const workspace of alone) if (this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", workspace)) fail(409, "l4es_in_use");
+    if (!force) for (const workspace of alone) if (this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", workspace)) fail(409, "l4es_in_use");
     for (const workspace of alone) {
       this.#db.role(sub, workspace, ["owner"]);
-      this.#host.removeWorkspace(workspace);
+      this.#host.removeWorkspace(workspace, force);
     }
     for (const { workspace, role } of memberships.filter((m) => !alone.includes(m.workspace))) {
       this.#db.run("DELETE FROM members WHERE workspace = ? AND sub = ?", workspace, sub);

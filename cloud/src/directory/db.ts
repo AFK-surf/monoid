@@ -212,7 +212,8 @@ export interface DirectoryHost {
   changed(workspace: string, list: boolean, also?: Iterable<string>, only?: "lock" | "requests" | null, stations?: "all" | "full" | "none", membershipsChanged?: boolean): ChangedView | null;
   notifyStationPeers(workspace: string, skip?: Iterable<string>): void;
   view(sub: string, id: string, kept?: ChangedView | null, includeMemberships?: boolean): WorkspaceView;
-  removeWorkspace(id: string): void;
+  /** `force`: its serverless stations' records go with it (directory/l4es.ts `managedGuard`). */
+  removeWorkspace(id: string, force?: boolean): void;
   standard(sub: string): boolean;
   accountCaps(sub: string, admin: boolean): AccountCaps;
   activateReferral(invitee: string, station: string): string[];

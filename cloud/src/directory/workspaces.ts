@@ -4,7 +4,7 @@ import { clock, nowSeconds, type Identity } from "../auth";
 import { publicOrigins } from "../compat";
 import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, waysOf } from "../relays";
 import type { AccountEvent, AddedView, InvitationView, MeView, MemberView, Role, ViewTold, WorkspaceSummary, WorkspaceView } from "../types";
-import { managedViews, readWorkspaceL4es } from "./l4es";
+import { managedGuard, managedViews, readWorkspaceL4es } from "./l4es";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import { referralSteps } from "./referrals";
@@ -599,9 +599,9 @@ export class DirectoryWorkspaces {
     return this.view(sub, id, kept);
   }
 
-  async deleteWorkspace(sub: string, id: string): Promise<void> {
+  async deleteWorkspace(sub: string, id: string, force = false): Promise<void> {
     this.#db.role(sub, id, ["owner"]);
-    this.remove(id);
+    this.remove(id, force);
     await this.#host.delivered();
   }
 
@@ -610,8 +610,8 @@ export class DirectoryWorkspaces {
    * last member's account deleted): one with serverless stations is refused until they are deleted at L4ES, each by
    * its own delete, so none is left running and billed with no record of it.
    */
-  remove(id: string): void {
-    if (this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", id)) fail(409, "l4es_in_use");
+  remove(id: string, force = false): void {
+    managedGuard(this.#db, id, force);
     const told = [...this.#db.members(id), ...this.#db.invitees(id)];
     const stations = this.#db.stationsIn(id).map((station) => ({ station, home: this.#db.memberships(station)[0] }));
     this.#db.ctx.storage.transactionSync(() => {

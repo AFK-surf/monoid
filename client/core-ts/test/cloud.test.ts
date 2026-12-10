@@ -472,4 +472,6 @@ test("L4ES workspace operations go to the connect, binding and serverless statio
   assert.deepEqual([add?.method, add?.path, add?.body], ["POST", "/v1/workspaces/workspace/serverless-stations", { size: "large" }]);
   const gone = request("workspace.deleteServerless", { ...at, id: "0a1b2c3d4e" });
   assert.deepEqual([gone?.method, gone?.path, gone?.body], ["DELETE", "/v1/workspaces/workspace/serverless-stations/0a1b2c3d4e", null]);
+  assert.equal(request("workspace.deleteServerless", { ...at, id: "0a1b2c3d4e", force: true })?.path, "/v1/workspaces/workspace/serverless-stations/0a1b2c3d4e?force=1");
+  assert.deepEqual(request("workspace.finishL4es", { ...at, code: "c", state: "s", iss: "https://l4es.example" })?.body, { code: "c", state: "s", iss: "https://l4es.example" });
 });

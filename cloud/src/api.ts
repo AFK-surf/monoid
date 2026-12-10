@@ -47,7 +47,7 @@ const STATUS: Record<string, number> = {
   feedback_not_found: 404, unauthorized: 401,
   invalid_signature: 401, wrong_relay_kind: 403, too_many_mesh_relays: 409, mesh_registry_capacity: 409, mesh_generation_exhausted: 409, mesh_relay_not_registered: 403, stale_mesh_address: 409, invalid_node: 400, mesh_relay_not_found: 404,
   invalid_target: 400, too_many_relays: 429, relay_not_found: 404, invalid_token: 403, wrong_relay: 403, unknown_relay: 400, invalid_secret: 403, not_from_relay: 403, invalid_request: 400,
-  hub_not_configured: 404, l4es_in_use: 409, l4es_not_connected: 409, l4es_reconnect: 409, l4es_expired: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, rotation_in_progress: 409,
+  hub_not_configured: 404, l4es_in_use: 409, l4es_not_connected: 409, l4es_unreachable: 409, l4es_expired: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, rotation_in_progress: 409,
   invalid_lock_entries: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, invalid_device: 400, invalid_kind: 400,
 };
 
@@ -564,7 +564,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   // Deleting the account: the Directory first (it may refuse: 409 sole_owner), then its sessions, and revoke any linked Sign in with Apple tokens.
   if (path === "/v1/me" && method === "DELETE") {
     return directory(async () => {
-      const { appleTokens } = await dir.deleteAccount(sub);
+      const { appleTokens } = await dir.deleteAccount(sub, url.searchParams.get("force") === "1");
       // (the workspaces it was alone in went with it, and their L4ES tokens to give back)
       await revokeRetired(env);
       await env.ACCOUNTS.getByName(sub).erase();
@@ -609,19 +609,20 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "GET") return directory(() => readDirectory(env, (d) => d.workspace(sub, ws)));
     if (method === "PATCH") return directory(async () => dir.updateWorkspace(sub, ws, { name: input.name, emoji: input.emoji, icon: await icon() }));
     if (method === "DELETE") return directory(async () => {
-      await dir.deleteWorkspace(sub, ws);
+      // (?force=1: its owner confirmed its serverless stations' records go with it, directory/l4es.ts managedGuard)
+      await dir.deleteWorkspace(sub, ws, url.searchParams.get("force") === "1");
       await revokeRetired(env);
     });
   }
   // The workspace's L4ES compute (l4es.ts): its binding, connected by OAuth and disconnected, and its serverless stations.
   if (kind === "l4es" && parts.length === 2) {
     if (method === "GET") return directory(() => readDirectory(env, (d) => d.workspaceL4es(sub, ws)));
-    if (method === "DELETE") return directory(() => disconnectL4es(dir, sub, ws, env));
+    if (method === "DELETE") return directory(() => disconnectL4es(dir, sub, ws, url.searchParams.get("force") === "1", env));
   }
   if (kind === "l4es" && target === "connect" && parts.length === 3 && method === "POST") return directory(() => beginL4esConnect(dir, sub, ws, env));
   if (kind === "l4es" && target === "finish" && parts.length === 3 && method === "POST") return directory(() => finishL4esConnect(dir, sub, ws, input, env));
   if (kind === "serverless-stations" && !target && method === "POST") return directory(() => createServerlessStation(dir, sub, ws, input, env));
-  if (kind === "serverless-stations" && target && !action && method === "DELETE") return directory(() => deleteServerlessStation(dir, sub, ws, target));
+  if (kind === "serverless-stations" && target && !action && method === "DELETE") return directory(() => deleteServerlessStation(dir, sub, ws, target, url.searchParams.get("force") === "1"));
   if (kind === "invitations" && !target && method === "POST") {
     const email = text("email").trim().toLowerCase() || null;
     const origin = (onTestChannel.has(request) || header(request, "channel") === "beta" ? betaOrigin(env) : null) ?? env.PUBLIC_ORIGIN;

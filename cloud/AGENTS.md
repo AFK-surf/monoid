@@ -64,9 +64,11 @@
   a wake goes by that record, never by what a station advertises. Every way a binding goes (replaced, disconnected,
   its workspace deleted by anyone) retires its token by a trigger into `l4es_retired`, which the API Worker revokes at
   L4ES as the binding goes and by the cron's minute: L4ES never revokes a client's earlier tokens itself. Only the API
-  Worker calls L4ES; the Directory keeps the token and never returns it to a client. A create that went wrong after
-  the sandbox was asked for deletes it by name before its record goes, or keeps the record `failed`; no way a
-  workspace goes (`workspaces.ts` `remove`, account deletion) drops records of stations still at L4ES.
+  Worker calls L4ES; the Directory keeps the token and never returns it to a client. A create whose outcome is not
+  known keeps its record `failed`, deleted by name at L4ES only as its managers delete it. Removing what Monoid keeps
+  never depends on L4ES: a station L4ES cannot be reached for (`l4es_unreachable`) is removed from Monoid alone with
+  an explicit `force`, and disconnecting, deleting a workspace or an account go past serverless stations only through
+  that same `force` (`directory/l4es.ts` `managedGuard`: an owner's confirmed choice, always the operator's delete).
   Personal locks (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`) and workspace locks
   (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked here by `rules/` (`shared/lock.ts`)
   without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Once a personal

@@ -31,7 +31,7 @@ import { DirectoryHub, type HubTokenMaterial } from "./directory/hub";
 import { DirectoryLocks, type LockRequestNotify } from "./directory/locks";
 import { DirectoryMembers } from "./directory/members";
 import { DirectoryReferrals, type ReferralView } from "./directory/referrals";
-import { DirectoryCompute, type ManagedSize } from "./directory/l4es";
+import { DirectoryCompute, SEALED, type ManagedSize } from "./directory/l4es";
 import { seal, unseal } from "./sealed";
 
 /** What the Directory seals a workspace's L4ES token for (sealed.ts). */
@@ -103,7 +103,7 @@ export class Directory extends DurableObject<Env> {
       changed: (workspace, list, also, only, stations, membershipsChanged) => this.#workspaces.changed(workspace, list, also, only, stations, membershipsChanged),
       notifyStationPeers: (workspace, skip) => this.#workspaces.notifyStationPeers(workspace, skip),
       view: (sub, id, kept, includeMemberships) => this.#workspaces.view(sub, id, kept, includeMemberships),
-      removeWorkspace: (id) => this.#workspaces.remove(id),
+      removeWorkspace: (id, force) => this.#workspaces.remove(id, force),
       standard: (sub) => this.#workspaces.standard(sub),
       accountCaps: (sub, admin) => this.#workspaces.accountCaps(sub, admin),
       activateReferral: (invitee, station) => this.#referrals.activate(invitee, station),
@@ -148,8 +148,8 @@ export class Directory extends DurableObject<Env> {
     this.#members = new DirectoryMembers(this.#db, host);
     this.#referrals = new DirectoryReferrals(this.#db, host);
     this.#compute = new DirectoryCompute(this.#db, host, (sub, workspace, station) => this.#stations.removeStation(sub, workspace, station), {
-      seal: (token) => seal(this.env, L4ES_TOKEN_PURPOSE, token),
-      unseal: (sealed) => unseal(this.env, L4ES_TOKEN_PURPOSE, sealed),
+      seal: async (token) => SEALED + (await seal(this.env, L4ES_TOKEN_PURPOSE, token)),
+      unseal: async (sealed) => (sealed.startsWith(SEALED) ? unseal(this.env, L4ES_TOKEN_PURPOSE, sealed.slice(SEALED.length)) : null),
     });
     this.#admin = new DirectoryAdmin(this.#db, host, () => counted.get(this));
     this.#feedback = new DirectoryFeedback(this.#db, host);
@@ -159,7 +159,7 @@ export class Directory extends DurableObject<Env> {
     if (sockets.where(env) === "objects") this.handOff();
     // What deliveries a restart cut short still owe.
     if (this.#db.one("SELECT 1 AS x FROM outbox LIMIT 1")) void ctx.blockConcurrencyWhile(() => this.#sockets.arm());
-    if (this.#db.one("SELECT 1 AS x FROM workspace_l4es WHERE token NOT LIKE 'eyJ%' LIMIT 1")) void ctx.blockConcurrencyWhile(() => this.#compute.sealLegacy());
+    if (this.#db.one(`SELECT 1 AS x FROM workspace_l4es WHERE token NOT LIKE '${SEALED}%' LIMIT 1`)) void ctx.blockConcurrencyWhile(() => this.#compute.sealLegacy());
   }
 
   // ── protected hooks (used by migrations & tests) ────────────────────────
@@ -320,8 +320,8 @@ export class Directory extends DurableObject<Env> {
     return this.#workspaces.updateWorkspace(sub, id, input);
   }
 
-  deleteWorkspace(sub: string, id: string): Promise<void> {
-    return this.#workspaces.deleteWorkspace(sub, id);
+  deleteWorkspace(sub: string, id: string, force = false): Promise<void> {
+    return this.#workspaces.deleteWorkspace(sub, id, force);
   }
 
   // ── members, invitations, and roles ─────────────────────────────────────
@@ -374,8 +374,8 @@ export class Directory extends DurableObject<Env> {
     return this.#members.removeMember(sub, workspace, target);
   }
 
-  deleteAccount(sub: string): Promise<{ appleTokens: string[] }> {
-    return this.#members.deleteAccount(sub);
+  deleteAccount(sub: string, force = false): Promise<{ appleTokens: string[] }> {
+    return this.#members.deleteAccount(sub, force);
   }
 
   // ── workspace locks ─────────────────────────────────────────────────────
@@ -773,8 +773,8 @@ export class Directory extends DurableObject<Env> {
     return this.#compute.revoked(tokens);
   }
 
-  l4esDisconnect(sub: string, workspace: string) {
-    return this.#compute.disconnect(sub, workspace);
+  l4esDisconnect(sub: string, workspace: string, force: boolean) {
+    return this.#compute.disconnect(sub, workspace, force);
   }
 
   createManaged(sub: string, workspace: string, size: ManagedSize) {

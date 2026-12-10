@@ -27,4 +27,6 @@ test "L4ES workspace operations go to the connect, binding and serverless statio
   l4es_op_is("workspace.deleteL4es", [], "DELETE", "/v1/workspaces/workspace/l4es", None)
   l4es_op_is("workspace.addServerless", [("size", base_codec::json_str("large"))], "POST", "/v1/workspaces/workspace/serverless-stations", Some(base_codec::json_obj([("size", base_codec::json_str("large"))])))
   l4es_op_is("workspace.deleteServerless", [("id", base_codec::json_str("0a1b2c3d4e"))], "DELETE", "/v1/workspaces/workspace/serverless-stations/0a1b2c3d4e", None)
+  l4es_op_is("workspace.deleteServerless", [("id", base_codec::json_str("0a1b2c3d4e")), ("force", base_codec::json_bool(true))], "DELETE", "/v1/workspaces/workspace/serverless-stations/0a1b2c3d4e?force=1", None)
+  l4es_op_is("workspace.finishL4es", [("code", base_codec::json_str("c")), ("state", base_codec::json_str("s")), ("iss", base_codec::json_str("https://l4es.example"))], "POST", "/v1/workspaces/workspace/l4es/finish", Some(base_codec::json_obj([("code", base_codec::json_str("c")), ("state", base_codec::json_str("s")), ("iss", base_codec::json_str("https://l4es.example"))])))
 }

@@ -12,6 +12,9 @@ import type { ManagedStationView, WorkspaceL4es } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { MANAGERS, fail, type Row } from "./types";
 
+/** What starts a sealed token as kept here (its version: a token written before sealing has none, `sealLegacy`). */
+export const SEALED = "sealed1:";
+
 export const L4ES_SUMMARY_COLUMNS = "l4es_url AS url, l4es_org_id AS org_id, l4es_org_name AS org_name, token_prefix, updated_at";
 
 /** How long an authorization begun at L4ES may take to come back (RFC 6749 §10.12's state, RFC 7636's verifier). */
@@ -39,6 +42,19 @@ export function workspaceL4es(row: Row | null | undefined): WorkspaceL4es | null
 
 export function readWorkspaceL4es(db: DirectoryDb, workspace: string): WorkspaceL4es | null {
   return workspaceL4es(db.one(`SELECT ${L4ES_SUMMARY_COLUMNS} FROM workspace_l4es WHERE workspace = ?`, workspace));
+}
+
+/**
+ * The one way out for what Monoid keeps of serverless stations when they cannot be deleted at L4ES first (its token
+ * refused, its workspace gone there): disconnecting, deleting a workspace or an account is refused `l4es_in_use` while
+ * the workspace has any, unless `force` (an owner's confirmed choice, or the operator's), which drops the records and
+ * their enrollments with it, their sandboxes and volumes left for the person to delete at L4ES.
+ */
+export function managedGuard(db: DirectoryDb, workspace: string, force: boolean): void {
+  if (!db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", workspace)) return;
+  if (!force) fail(409, "l4es_in_use");
+  for (const r of db.rows("SELECT enrollment FROM managed_stations WHERE workspace = ? AND enrollment IS NOT NULL", workspace)) db.run("DELETE FROM enrollments WHERE token_hash = ?", r.enrollment);
+  db.run("DELETE FROM managed_stations WHERE workspace = ?", workspace);
 }
 
 /** The workspace's managed stations, as every member's view lists them (the provider's ids and tokens never). */
@@ -118,9 +134,9 @@ export class DirectoryCompute {
   }
 
   /** The binding dropped, its token retired (l4es_retired's trigger) for the worker to give back to L4ES. */
-  disconnect(sub: string, workspace: string): { l4es: null } {
+  disconnect(sub: string, workspace: string, force = false): { l4es: null } {
     this.#db.role(sub, workspace, MANAGERS);
-    if (this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", workspace)) fail(409, "l4es_in_use");
+    managedGuard(this.#db, workspace, force);
     this.#db.run("DELETE FROM workspace_l4es WHERE workspace = ?", workspace);
     this.#host.changed(workspace, false, [], null, "none");
     return { l4es: null };
@@ -214,27 +230,27 @@ export class DirectoryCompute {
   }
 
   /** What waking `station` asks of its provider: the binding and its sandbox there (hub.ts `wakeTarget`). */
-  async wakeTarget(workspace: string, station: string): Promise<{ error: "l4es_not_bound" | "station_not_managed" | "l4es_reconnect" } | (L4esAccess & { sandbox_id: number })> {
+  async wakeTarget(workspace: string, station: string): Promise<{ error: "l4es_not_bound" | "station_not_managed" | "l4es_unreachable" } | (L4esAccess & { sandbox_id: number })> {
     const row = this.#db.one("SELECT external_id FROM managed_stations WHERE workspace = ? AND station = ? AND provider = 'l4es'", workspace, station);
     const access = await this.#access(workspace);
     if (!access) return { error: "l4es_not_bound" };
     if (!row?.external_id) return { error: "station_not_managed" };
-    if (!access.token) return { error: "l4es_reconnect" };
+    if (!access.token) return { error: "l4es_unreachable" };
     return { ...access, token: access.token, sandbox_id: Number(row.external_id) };
   }
 
   /** Bindings kept before tokens were sealed (pasted wake tokens), sealed in place: run once as the Directory starts. */
   async sealLegacy(): Promise<void> {
-    for (const r of this.#db.rows("SELECT workspace, token FROM workspace_l4es WHERE token NOT LIKE 'eyJ%'")) {
+    for (const r of this.#db.rows(`SELECT workspace, token FROM workspace_l4es WHERE token NOT LIKE '${SEALED}%'`)) {
       this.#db.run("UPDATE workspace_l4es SET token = ? WHERE workspace = ? AND token = ?", await this.#sealer.seal(r.token as string), r.workspace, r.token);
     }
   }
 
-  /** The binding with its token, or a refusal: none (`l4es_not_connected`), or one that no longer unseals (`l4es_reconnect`). */
+  /** The binding with its token, or a refusal: none (`l4es_not_connected`), or one that no longer unseals (`l4es_unreachable`). */
   async #usable(workspace: string): Promise<L4esAccess> {
     const access = await this.#access(workspace);
     if (!access) fail(409, "l4es_not_connected");
-    if (!access!.token) fail(409, "l4es_reconnect");
+    if (!access!.token) fail(409, "l4es_unreachable");
     return { ...access!, token: access!.token! };
   }
 

@@ -319,7 +319,9 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let code = match proto_str(params, "code") { Some(s) => s; None => return OpResult::Invalid("missing code") }
     let state = match proto_str(params, "state") { Some(s) => s; None => return OpResult::Invalid("missing state") }
-    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/l4es/finish", Some(base_codec::json_obj([("code", base_codec::json_str(code)), ("state", base_codec::json_str(state))])))
+    let body = base_codec::json_obj([("code", base_codec::json_str(code)), ("state", base_codec::json_str(state))])
+    let with_iss = match proto_str(params, "iss") { Some(iss) => j_set_field(body, "iss", base_codec::json_str(iss)); None => body }
+    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/l4es/finish", Some(with_iss))
   }
   if op == "workspace.deleteL4es" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
@@ -332,7 +334,8 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
   if op == "workspace.deleteServerless" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let id = match p_at(params, "id") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
-    return make_cloud_op(params, "DELETE", "/v1/workspaces/" + ws + "/serverless-stations/" + id, None)
+    let forced = if p_bool(params, "force") { "?force=1" } else { "" }
+    return make_cloud_op(params, "DELETE", "/v1/workspaces/" + ws + "/serverless-stations/" + id + forced, None)
   }
   if op == "workspace.setRelays" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
