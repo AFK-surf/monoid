@@ -1,0 +1,78 @@
+name: pipeline-after
+
+# What follows a main run of the pipeline, once it has ended, outside its concurrency group: inside it, these two kept
+# the run going after `put` and `done` (release-prune and then timing, each queued for a runner), and the next run of
+# main waited on them: 100 s at the median and 546 s at p90 of 32 runs (2026-12-09/10), 908 s at most. Neither bears on
+# what was released: `done` (the tag deployed/beta and the check that every planned part went out) stays the pipeline's.
+on:
+  workflow_run:
+    workflows: [pipeline]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read # scripts/ci-time.ts reads the run and its jobs
+
+# One per pipeline run, never cancelled: a later run's never stops an earlier one's prune.
+concurrency:
+  group: pipeline-after-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+env:
+  RUN_ID: ${{ github.event.workflow_run.id }}
+  RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+
+jobs:
+  # How long the run took against its budget (scripts/ci-time.ts), in this run's summary; a warning when over. A station's
+  # watch reads the same of every run and has an agent find why one went over.
+  timing:
+    if: >-
+      github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository
+      && contains(fromJSON('["push","workflow_dispatch"]'), github.event.workflow_run.event)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v5
+        with: { sparse-checkout: "scripts/ci-time.ts\n.node-version\n.github/actions/node", sparse-checkout-cone-mode: false }
+      - uses: ./.github/actions/node
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rc=0
+          node scripts/ci-time.ts "$RUN_ID" "$RUN_ATTEMPT" > "$RUNNER_TEMP/timing.txt" || rc=$?
+          cat "$RUNNER_TEMP/timing.txt"
+          { echo '```'; cat "$RUNNER_TEMP/timing.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ $rc = 3 ]; then echo "::warning::$(head -1 "$RUNNER_TEMP/timing.txt")"; elif [ $rc != 0 ]; then exit $rc; fi
+
+  # The releases bucket's prune (scripts/release-prune.ts) after a run that put a release out (its put or tui-put
+  # succeeded), as it ran inside the pipeline after them: its failing fails only this job.
+  release-prune:
+    if: >-
+      github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository
+      && contains(fromJSON('["push","workflow_dispatch"]'), github.event.workflow_run.event)
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            /scripts/
+            /shared/delta.ts
+            /shared/release-signed.ts
+            /shared/release-keys.ts
+            /.node-version
+            /.github/actions/node/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/node
+      # One REST call (the attempt's jobs, 100 a page) on the run's GITHUB_TOKEN.
+      - id: released
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "released=$(node scripts/ci-time.ts "$RUN_ID" "$RUN_ATTEMPT" --released)" >> "$GITHUB_OUTPUT"
+      - if: steps.released.outputs.released == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/release-prune.ts
