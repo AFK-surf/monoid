@@ -133,3 +133,55 @@ test "account limited: a refusal that says nothing waits 10 s; an account let go
   let _ = h.rt.run_ready()
   al_must(al_views_held(h, wss) == 0, "nothing asked of the cloud after")
 }
+
+test "account limited: a workspace event's view read waits for the account's gate as the others do, and its 429 closes it" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_open(h, sess)
+  // (a bare event: its view read whole; the cloud turns it away: the gate closed, read again as it opens)
+  b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
+  guard h.take_fetch(rct_ws_url()) is Some(c) else { panic("the event's read not held") }
+  al_limited(h, c, Some(20))
+  al_must(sess.core.limited_closed(), "the event's 429 closes the account's gate")
+  let _ = h.rt.advance(20000)
+  let _ = h.rt.run_ready()
+  al_must(h.fetches_of(rct_ws_url()) == 1, "read again as it opens: " + h.fetches_of(rct_ws_url()).to_string())
+  rct_reply(h, rct_ws_url(), 200, rct_view(1, "full"))
+  // (the gate closed by another read: the next event's read waits for it, then is read once)
+  sess.core.limited(Some(30))
+  b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
+  al_must(h.fetches_of(rct_ws_url()) == 0, "not asked while the gate is closed")
+  let _ = h.rt.advance(30000)
+  let _ = h.rt.run_ready()
+  al_must(h.fetches_of(rct_ws_url()) == 1, "read once as it opens: " + h.fetches_of(rct_ws_url()).to_string())
+}
+
+test "account limited: a core stopped takes its gates with it: nothing waiting is asked as they would have opened" {
+  let h = Harness::new()
+  let (sess, wss) = al_started(h)
+  for i in 0..<60 {
+    guard h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + wss[i]) is Some(c) else { panic("view not held") }
+    al_limited(h, c, Some(30))
+  }
+  sess.core.stop()
+  al_must(sess.core.limited_until_ms().is_none(), "its gate gone with it")
+  let _ = h.rt.advance(60000)
+  let _ = h.rt.run_ready()
+  al_must(al_views_held(h, wss) == 0, "nothing asked after: " + al_views_held(h, wss).to_string())
+}
+
+test "account limited: a confirmation that read a view waiting for the gate lets it go: not asked again as the gate opens" {
+  let h = Harness::new()
+  let (sess, wss) = al_started(h)
+  guard h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + wss[0]) is Some(first) else { panic("view not held") }
+  al_limited(h, first, Some(30))
+  al_must(sess.core.limited_waits("workspace/" + wss[0]), "waits for the gate")
+  // (its confirmation reads it meanwhile, as `ws_confirm` reads what an authorization boundary asks again)
+  trigger_workspace_confirm_fetch(sess, wss[0])
+  let _ = h.rt.run_ready()
+  answer_workspace(h, wss[0], [])
+  al_must(!sess.core.limited_waits("workspace/" + wss[0]), "read: let go of")
+  let _ = h.rt.advance(30000)
+  let _ = h.rt.run_ready()
+  al_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + wss[0]) == 0, "not asked again")
+}

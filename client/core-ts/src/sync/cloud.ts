@@ -1826,7 +1826,9 @@ export class CloudSync {
     this.#skippedFeedback.delete(id);
     this.#dirtyFeedback.delete(id);
     this.#failedFeedback.delete(id);
-    this.#core.scheduler.enqueue("cloud", `feedback/${id}`, force ? Priority.shown : Priority.background, this.#feedback(id, force));
+    // (forced: a person just answered one, so asked as a person asks: a read of it waiting already is raised to it, and
+    // goes whatever the account's gate, `#limitedNow` going by what the task runs at, never by its first `force`)
+    this.#core.scheduler.enqueue("cloud", `feedback/${id}`, force ? Priority.asked : Priority.background, this.#feedback(id, force));
   }
 
   /// A workspace's reports with the team's replies (feedback-replies.ts), as its member reads them; what was kept stays

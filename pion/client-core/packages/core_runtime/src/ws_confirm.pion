@@ -310,6 +310,8 @@ fn trigger_workspace_confirm_fetch(sess : RuntimeSession, ws_id : String, done :
                     sess.ws_confirm_retry_attempt.remove(ws_id)
                     sess.ws_confirm_retry_pending.remove(ws_id)
                     clear_ws_confirm_401_state(sess, ws_id, committed_req_seq=req_seq)
+                    // (read: a background read of it waiting for the account's gate is not asked again)
+                    sess.core.limited_done("workspace/" + ws_id)
                     sess.core.memberships_workspace_committed(ws_id)
                     // (the same commit as a view read after `/v1/me`: its name, role and stations merged into the
                     // account's list too, so the list and every page of its stations are said again with its own)

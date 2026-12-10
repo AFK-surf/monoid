@@ -420,7 +420,8 @@ fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> U
             sess.ws_detail_fetched.set(req_gen.to_string() + "|" + w.id, true)
             sess.core.limited_done("workspace/" + w.id)
             clear_ws_confirm_401_state(sess, w.id, committed_req_seq=ws_seq)
-            sess.core.memberships_workspace_committed(w.id)
+            // (an event's read held back by the account's gate left its hint: this read is the one it asked for)
+            sess.core.memberships_workspace_committed(w.id, same_rev_hint=cs.take_memberships_hint(w.id))
             emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(w.id))
             let _ = reconcile_station_autodial(sess)
           }

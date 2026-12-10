@@ -137,6 +137,26 @@ fn wire_live_cloud_sync(
         sess.core.limited(retry_after_ms)
       }
     }),
+    // (an event's read of a workspace's view waits for that gate as `read_workspace_view` does, its 429 closes it and
+    // is read again as it opens, one taken lets go of what waited of it)
+    on_workspace_gate=Some(fn(ws : String) -> Bool {
+      if sess.stopped || !sess.core.limited_closed() {
+        return false
+      }
+      sess.core.limited_later("workspace/" + ws)
+      true
+    }),
+    on_workspace_answered=Some(fn(ws : String, status : Int, retry_after_ms : Option[Int]) -> Unit {
+      if sess.stopped {
+        return
+      }
+      if status == 429 {
+        sess.core.limited(retry_after_ms)
+        sess.core.limited_later("workspace/" + ws)
+      } else {
+        sess.core.limited_done("workspace/" + ws)
+      }
+    }),
     on_me_fetched=Some(fn(me : sync::CloudMe, req_seq : Int64) -> Unit {
       if sess.core.membership.is_session_invalidated() {
         return

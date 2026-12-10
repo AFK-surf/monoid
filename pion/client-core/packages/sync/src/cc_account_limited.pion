@@ -150,7 +150,8 @@ fn ClientCore::gate_close_for(self : ClientCore, gate : LimitGate, ms : Int) -> 
   }
 }
 
-/// A gate's one timer, armed for its generation `gen`.
+/// A gate's one timer, armed for its generation `gen`: one let go of (the account went, the core stopped,
+/// `limited_forget`) asks nothing again.
 fn ClientCore::limited_wait(self : ClientCore, gate : LimitGate, gen : Int) -> Unit {
   let left = gate.until - self.rt.now()
   let ms = if left < 0L { 0 } else { left.to_int() }

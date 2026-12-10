@@ -1,7 +1,7 @@
 // An account the cloud turned away for too many asks (429, sync/limited.ts): its background reads wait behind one gate
 // until the time the cloud said, then each is asked once; what a person asks goes as ever. (2026-12-10: 41 workspaces'
 // views of an account were each asked again every 10 s until the cloud's minute turned, 206 asks refused in a minute.)
-// `pion/client-core/packages/sync/src/account_limited_test.pion` holds the Pion core to the same.
+// `pion/client-core/packages/core_runtime/src/account_limited_test.pion` holds the Pion core to the same.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { STORAGE_KEY } from "../src/accounts.ts";
