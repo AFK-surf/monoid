@@ -256,6 +256,9 @@ pub fn ActorsGen::stop_k(
   self.enqueue_k(
     a,
     fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // (a stop is a stop: a switch asked before it, `changed` with `now`, takes nothing up again; cleared in this task,
+      // after any `changed` queued before it)
+      a.switch_after = None
       let finish = fn(ex : effect::Exit[Unit]) -> Unit {
         a.delivery_interruptions = a.delivery_interruptions - 1
         tk(ex)
@@ -3012,8 +3015,6 @@ pub fn ActorsGen::called_k(
     return
   }
   if method == "stop" {
-    // (a person's stop is a stop: a switch asked before it takes nothing up again)
-    a.switch_after = None
     self.stop_k(a, args, k)
     return
   }
