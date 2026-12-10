@@ -23,6 +23,11 @@ pub fn AskMeter::new(lan_only~ : Bool = false) -> AskMeter { AskMeter::{ sent: A
 // What an ask kept off a path not of the local network is told (Node bus.ts `NotLan`), as one not reached.
 pub let NOT_LAN_WHY : String = "that station is not reached directly on this station's local network"
 
+// How long an ask that goes only on the local network waits for its connection's path to turn direct, and how often it
+// is asked meanwhile (Node peer.ts `LAN_WAIT_MS`, `LAN_ASK_MS`).
+let LAN_WAIT_MS : Int64 = 3000L
+let LAN_ASK_MS : Int64 = 250L
+
 // Whether `q` goes only direct on the local network.
 fn Exchange::lan_only(self : Exchange) -> Bool {
   match self.meter { Some(m) => m.lan_only; None => false }

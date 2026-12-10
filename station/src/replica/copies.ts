@@ -1319,7 +1319,8 @@ export class Copies {
         }
         // (one not reached or refusing copies: the next station after those this one's copies fall to holds them
         // meanwhile; one that answers is still among those that hold them)
-        if (((wasError === null && !answers) || (refusedCopies && wasAccepting)) && this.#backup().mode === "auto") this.#levelAll(ws);
+        // (one found off the local network is out of the places now, answering or not: the next holds the copy)
+        if (((wasError === null && !answers) || (refusedCopies && wasAccepting) || e instanceof NotLan) && this.#backup().mode === "auto") this.#levelAll(ws);
       } finally {
         keeping.busy = false;
         this.#changed(keeping.error === wasError ? TELL_MS : 0);

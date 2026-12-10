@@ -84,7 +84,15 @@ test "an ask that goes only on the local network writes nothing where its connec
   meter_done(p, meter_call_of(p, peer, Step::Connect), "{\"id\":21}", "", 1020L, secs)
   meter_done(p, meter_call_of(p, peer, Step::Open), "{\"id\":31}", "", 1030L, secs)
   debug_assert(meter_call_of(p, peer, Step::Write) == 0L, "no head written before the path is known")
-  meter_done(p, meter_call_of(p, peer, Step::Path), "{\"paths\":[{\"selected\":true,\"relay\":\"https://r.example/\"},{\"selected\":false,\"ip\":\"192.168.1.2:1\"}]}", "", 1040L, secs)
+  let relay = "{\"paths\":[{\"selected\":true,\"relay\":\"https://r.example/\"},{\"selected\":false,\"ip\":\"192.168.1.2:1\"}]}"
+  meter_done(p, meter_call_of(p, peer, Step::Path), relay, "", 1040L, secs)
+  debug_assert(meter_call_of(p, peer, Step::Write) == 0L, "nothing written through a relay")
+  match q1.recv_timeout(0L) { Ok(Some(_)) => panic("given up before its path could turn direct"); _ => () }
+  // (asked again a moment later, still on a relay once LAN_WAIT_MS is over: given up)
+  p.active_tick(1300L, secs)
+  let again = meter_call_of(p, peer, Step::Path)
+  debug_assert(again != 0L, "its path asked again")
+  meter_done(p, again, relay, "", 1040L + LAN_WAIT_MS + 100L, secs)
   debug_assert(meter_call_of(p, peer, Step::Write) == 0L, "nothing written through a relay")
   match q1.recv_timeout(0L) {
     Ok(Some(r)) => match r.result {
@@ -97,11 +105,14 @@ test "an ask that goes only on the local network writes nothing where its connec
 
   let direct = AskMeter::new(lan_only=true)
   let q2 = ReplyQueue::new(1)
-  p.ask(Some("w1"), peer, req, Some(Bytes::new(500)), None, Reply::{ queue: q2, token: 2L, wake: 0L }, 1050L, secs, meter=Some(direct))
+  p.ask(Some("w1"), peer, req, Some(Bytes::new(500)), None, Reply::{ queue: q2, token: 2L, wake: 0L }, 1050L + LAN_WAIT_MS, secs, meter=Some(direct))
   let connect = meter_call_of(p, peer, Step::Connect)
-  if connect != 0L { meter_done(p, connect, "{\"id\":22}", "", 1060L, secs) }
-  meter_done(p, meter_call_of(p, peer, Step::Open), "{\"id\":32}", "", 1070L, secs)
-  meter_done(p, meter_call_of(p, peer, Step::Path), "{\"value\":[{\"selected\":true,\"ip\":\"192.168.1.2:7000\"}]}", "", 1080L, secs)
+  if connect != 0L { meter_done(p, connect, "{\"id\":22}", "", 1060L + LAN_WAIT_MS, secs) }
+  meter_done(p, meter_call_of(p, peer, Step::Open), "{\"id\":32}", "", 1070L + LAN_WAIT_MS, secs)
+  // (a relay first, then direct on the local network as it is asked again: its head goes)
+  meter_done(p, meter_call_of(p, peer, Step::Path), relay, "", 1080L + LAN_WAIT_MS, secs)
+  p.active_tick(1400L + LAN_WAIT_MS, secs)
+  meter_done(p, meter_call_of(p, peer, Step::Path), "{\"value\":[{\"selected\":true,\"ip\":\"192.168.1.2:7000\"}]}", "", 1410L + LAN_WAIT_MS, secs)
   debug_assert(meter_call_of(p, peer, Step::Write) != 0L, "its head written on the local network")
   debug_assert(direct.path() == "direct", "the path its connection said")
 }

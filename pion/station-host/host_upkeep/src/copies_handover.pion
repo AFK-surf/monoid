@@ -511,7 +511,7 @@ fn Copies::hand_over_kept_wait_on(
           for i in 0..<last_uploaded_idx {
             let peer = should[i]
             match place_held_with(fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-              ask(ws, peer, r, b)
+              self.lan_noted(peer, ask(ws, peer, r, b), now_ms())
             }, ws, origin) {
               Ok(h) => {
                 let peer_ask = fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { ask(ws, peer, r, b) }

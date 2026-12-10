@@ -226,9 +226,21 @@ async function pathNow(conn: Connection): Promise<PathKind> {
   return p?.relay ? "relay" : p?.ip ? "direct" : "unknown";
 }
 
-/// Whether `conn` goes direct on the local network now (mesh/lan.ts), asked of it as `pathNow` is.
-async function lanNow(conn: Connection): Promise<boolean> {
-  return onLan(conn.pathsNow !== undefined ? await conn.pathsNow() : (conn.paths?.() ?? []));
+/// How long a request that may go only on the local network waits for its connection's path to turn direct: iroh
+/// answers a dial as its handshake ends, often on a relay, and moves it to a direct path a moment later.
+export const LAN_WAIT_MS = 3_000;
+/// How often its path is asked again meanwhile.
+const LAN_ASK_MS = 250;
+
+/// Whether `conn` goes direct on the local network (mesh/lan.ts), asked of it as `pathNow` is, again every LAN_ASK_MS
+/// for `waitMs`. Its paths not given (the connection gone, the front not answering) throws as that, never NotLan.
+async function lanWithin(conn: Connection, waitMs: number): Promise<boolean> {
+  const until = wall.now() + waitMs;
+  for (;;) {
+    if (onLan(conn.pathsNow !== undefined ? await conn.pathsNow() : (conn.paths?.() ?? []))) return true;
+    if (wall.now() >= until || conn.isClosed()) return false;
+    await wall.sleep(LAN_ASK_MS); // timer: a deadline (a new connection's path turning direct, asked again till then)
+  }
 }
 
 /// Stations of other workspaces this one shares chats with (xshare/index.ts): whether it may ask one.
@@ -333,7 +345,7 @@ const received = (conn: Connection): number | null => {
 /// ask takes at most, `idleMs` how long a request's bytes wait for the other end to take a piece (tests shorten them).
 export function peerCall(
   endpoint: Endpoint, cloud: Cloud, given?: (id: string, workspace?: string | null) => Addr, outside?: Outside, answerMs = ANSWER_MS,
-  timing: { checkMs?: number; heardMs?: number; idleMs?: number } = {},
+  timing: { checkMs?: number; heardMs?: number; idleMs?: number; lanWaitMs?: number } = {},
   meshScope?: (target: string, workspace: string | null) => string | undefined,
 ): StationCall {
   const addr = given ?? ((id: string, workspace?: string | null) => stationAddr(cloud, id, workspace ?? null));
@@ -352,6 +364,7 @@ export function peerCall(
   const checkMs = timing.checkMs ?? CHECK_MS;
   const heardMs = timing.heardMs ?? HEARD_MS;
   const idleMs = timing.idleMs ?? IDLE_MS;
+  const lanWaitMs = timing.lanWaitMs ?? LAN_WAIT_MS;
   const connections = new Map<string, Connection>();
   /// The workspace each station was last asked in: what a connection kept to it is held to as the ways change.
   const askedIn = new Map<string, string | null>();
@@ -538,7 +551,7 @@ export function peerCall(
         const stream = body === null ? await c.openBi() : await within(answerMs, c.openBi(), late);
         opened = stream;
         // (a request that may go only on the local network: its connection's path asked before anything is written)
-        if (lanOnly && !(await lanNow(c).catch(() => false))) {
+        if (lanOnly && !(await lanWithin(c, lanWaitMs))) {
           void stream.reset(STOPPED).catch(() => {});
           throw new NotLan("that station is not reached directly on this station's local network");
         }

@@ -254,6 +254,8 @@ fn Copies::run(self : Copies, w : World) -> Unit {
     let got = if wait < 0L { match self.handle.wake.recv() { Some(_) => Ok(Some(true)); None => Ok(None) } } else { self.handle.wake.recv_timeout(wait) }
     // (cleared only as its one message is taken: then the channel is empty, and the next sender's send never waits)
     match got { Ok(None) => break; Ok(Some(_)) => self.handle.woken.store(0); Err(_) => () }
+    // (a station whose time out of the places is over is one again for what this wake does)
+    self.not_lan_over(self.now_ms(w))
     let said = self.handle.said.lock()
     let items : Array[String] = []
     for x in said { items.push(x) }
@@ -277,7 +279,6 @@ fn Copies::run(self : Copies, w : World) -> Unit {
       }
     }
     let now = self.now_ms(w)
-    self.not_lan_over(now)
     if self.transcripts_at >= 0L && self.transcripts_at <= now { self.transcripts_at = -1L; self.want_transcripts = true; self.gather_at = now }
     if self.places_at >= 0L && self.places_at <= now { self.places_at = -1L; self.places_changed(w) }
     // timer: local machine sampling (its free disk), so a station whose disk is no longer low takes copies again

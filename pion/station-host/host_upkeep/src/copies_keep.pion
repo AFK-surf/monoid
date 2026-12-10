@@ -313,7 +313,8 @@ fn Copies::on_level_error(
     k.again_fresh = true
   }
   // (one not reached or refusing copies: the next station after those this one's copies fall to holds them)
-  if (was_error is None && !answers) || (refused_copies && was_accepting) { on_relevel() }
+  // (one found off the local network is out of the places now, answering or not: the next holds the copy)
+  if (was_error is None && !answers) || (refused_copies && was_accepting) || not_lan { on_relevel() }
 }
 
 // Retries of stations no longer among those that hold this station's copies in `ws` let go (copies.ts

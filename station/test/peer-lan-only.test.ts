@@ -71,7 +71,7 @@ test("a request that may go only on the local network is not sent through a rela
     }
   })();
   let paths: Path[] = [{ selected: true, relay: "https://relay.example/", ip: null }];
-  const call = peerCall(goingBy(source, () => paths), cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 60_000 });
+  const call = peerCall(goingBy(source, () => paths), cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 60_000, lanWaitMs: 0 });
   try {
     const relayed = await given(call(target.id(), "ws", { method: "replica.put", [LAN_ONLY]: true }).then(() => null, (e: Error) => e), "refused");
     assert.ok(relayed instanceof NotLan, `told NotLan: ${relayed}`);
@@ -83,6 +83,52 @@ test("a request that may go only on the local network is not sent through a rela
     paths = [{ selected: true, ip: "192.168.1.20:7000" }];
     assert.deepEqual(await given(call(target.id(), "ws", { method: "replica.put", [LAN_ONLY]: true }), "sent on the local network"), { ok: true });
     assert.deepEqual(heard, ["replica.hello", "replica.put"], "on the local network it goes, on the same connection");
+  } finally {
+    await Promise.all([source.close(), target.close()]);
+  }
+});
+
+test("a new connection on a relay a moment before its path turns direct on the local network is waited for, not refused", async () => {
+  const mesh = memoryMesh();
+  const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+  const [source, target] = await Promise.all([bind(), bind()]);
+  const remote: any = { handle: async () => ({ ok: true }) };
+  void (async () => {
+    for (;;) {
+      const conn = await target.accept();
+      if (!conn) return;
+      void servePeer(conn, cloudOf(target.id(), [source.id()]), remote).catch(() => {});
+    }
+  })();
+  // (the path asked: on a relay the first two times, then direct on the local network)
+  let asked = 0;
+  const paths = (): Path[] => (++asked <= 2 ? [{ selected: true, relay: "https://relay.example/", ip: null }] : [{ selected: true, ip: "10.0.0.5:7000" }]);
+  const call = peerCall(goingBy(source, paths), cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 60_000, lanWaitMs: 60_000 });
+  try {
+    // (not `given`: the wait between asks is a timer of the machine's own, which `given` takes for nothing to come)
+    assert.deepEqual(await call(target.id(), "ws", { method: "replica.put", [LAN_ONLY]: true }), { ok: true });
+    assert.ok(asked >= 3, "its path asked again until it turned direct");
+  } finally {
+    await Promise.all([source.close(), target.close()]);
+  }
+});
+
+test("a connection whose paths cannot be asked fails as that, not as off the local network", async () => {
+  const mesh = memoryMesh();
+  const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+  const [source, target] = await Promise.all([bind(), bind()]);
+  const remote: any = { handle: async () => ({ ok: true }) };
+  void (async () => {
+    for (;;) {
+      const conn = await target.accept();
+      if (!conn) return;
+      void servePeer(conn, cloudOf(target.id(), [source.id()]), remote).catch(() => {});
+    }
+  })();
+  const call = peerCall(goingBy(source, () => { throw new Error("the front did not answer"); }), cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 60_000, lanWaitMs: 0 });
+  try {
+    const got = await given(call(target.id(), "ws", { method: "replica.put", [LAN_ONLY]: true }).then(() => null, (e: Error) => e), "failed");
+    assert.ok(got instanceof Error && !(got instanceof NotLan), `not NotLan: ${got}`);
   } finally {
     await Promise.all([source.close(), target.close()]);
   }
