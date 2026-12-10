@@ -55,7 +55,11 @@ export const TRANSCRIPT_GATHER_MS = 30_000;
 export const RETRY_MS = 5_000;
 export const RETRY_MOST_MS = 10 * 60_000;
 /// How long a station found not reached directly on the local network is left out of the places for copies
-/// (`#targets`, `#handOver`) before it is tried again: a try costs a dial and nothing of the copy.
+/// (`#targets`, `#handOver`) before it is tried again: NOT_LAN_FIRST_MS the first time, twice as long each time it is
+/// still found so, up to NOT_LAN_MS; once a copy's ask goes to it, it starts over. A connection's path turns direct
+/// a moment after it opens, or not at all within LAN_WAIT_MS while a station starts: one such ask is no reason to go
+/// without its copies for long. A try costs a dial and nothing of the copy.
+export const NOT_LAN_FIRST_MS = 10_000;
 export const NOT_LAN_MS = 10 * 60_000;
 /// Quiet period after the last incoming `replica.put`/`replica.drop` before handing over and removing a non-keeper copy.
 export const HANDOVER_QUIET_MS = 15_000;
@@ -365,7 +369,9 @@ export class Copies {
   readonly #peerAccepts = new Map<string, boolean>();
   /// When each station was last found not reached directly on the local network (mesh/bus.ts `NotLan`): copies go
   /// only on a direct path of the local network, never through a relay or across the internet.
-  readonly #notLan = new Map<string, number>();
+  readonly #notLan = new Map<string, { until: number; tries: number }>();
+  /// Each station's levels again once it is no longer left out (`#notLan`), by station.
+  readonly #notLanAgain = new Map<string, () => void>();
   /// Transient low-disk pause (`nextDiskLowPaused` hysteresis): refuses new incoming `replica.put` and announces
   /// `acceptCopies: false`, without ever handing over or dropping already-kept copies.
   #diskLowPaused = false;
@@ -413,28 +419,44 @@ export class Copies {
       const paced = bytes === null ? request : withBytes({ ...request }, this.#pace.paced(bytes));
       const kind = purpose === null ? null : sentKind(request);
       if (purpose === null) return this.#d.ask(station, paced);
-      const ask = (r: object) => this.#d.ask(station, Object.assign(r, { [LAN_ONLY]: true })).catch((e) => {
-        if (e instanceof NotLan) this.#foundNotLan(station);
-        throw e;
-      });
+      const ask = (r: object) => this.#d.ask(station, Object.assign(r, { [LAN_ONLY]: true })).then(
+        (got) => {
+          this.#notLan.delete(station);
+          return got;
+        },
+        (e) => {
+          if (e instanceof NotLan) this.#foundNotLan(station);
+          throw e;
+        },
+      );
       if (kind === null) return ask(paced === request ? { ...request } : paced);
       return countedAsk(this.#sent, station, kind, purpose, paced === request ? { ...request } : paced, ask);
     };
   }
 
   #foundNotLan(station: string): void {
-    const first = !this.#notLanNow(station);
-    this.#notLan.set(station, this.#d.fibers.now());
-    if (first) {
-      log.info("copies", "a station not reached directly on the local network: no copies go to it", { place: station });
+    if (this.#notLanNow(station)) return; // (asks under way at once: one finding)
+    const tries = (this.#notLan.get(station)?.tries ?? -1) + 1;
+    const wait = Math.min(NOT_LAN_MS, NOT_LAN_FIRST_MS * 2 ** Math.min(tries, 20));
+    this.#notLan.set(station, { until: this.#d.fibers.now() + wait, tries });
+    log.info("copies", "a station not reached directly on the local network: no copies go to it for now", { place: station, secs: wait / 1000 });
+    this.#changed(0);
+    this.#notLanAgain.get(station)?.();
+    if (this.#closed) return;
+    this.#notLanAgain.set(station, this.#d.fibers.after(wait, () => { // timer: a retry after a failure (its places tried again once it is let back in)
+      this.#notLanAgain.delete(station);
+      if (this.#closed) return;
+      const spaces = new Set<string>();
+      for (const key of this.#keeping.keys()) if (key.endsWith(`\n${station}`)) spaces.add(key.slice(0, key.indexOf("\n")));
+      for (const ws of spaces) this.#levelAll(ws);
       this.#changed(0);
-    }
+    }));
   }
 
-  /// Whether `station` was found not reached directly on the local network within NOT_LAN_MS.
+  /// Whether `station` is left out for now, found not reached directly on the local network (`#foundNotLan`).
   #notLanNow(station: string): boolean {
     const at = this.#notLan.get(station);
-    return at !== undefined && this.#d.fibers.now() - at < NOT_LAN_MS;
+    return at !== undefined && this.#d.fibers.now() < at.until;
   }
   readonly #ask: Ask = this.#asker("sync");
   readonly #handoverAsk: Ask = this.#asker("handover");
@@ -502,6 +524,8 @@ export class Copies {
     this.#retrying = null;
     this.#telling?.();
     for (const k of this.#keeping.values()) k.again?.();
+    for (const cancel of this.#notLanAgain.values()) cancel();
+    this.#notLanAgain.clear();
     this.#handAgain?.();
     // Close the export runner BEFORE awaiting `#passing` so ProgramRunner's closeGraceMs watchdog can force-kill a
     // hung child process and unblock `#passing`.
