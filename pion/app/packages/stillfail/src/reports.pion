@@ -239,6 +239,10 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
       attrs.set("worst_tree_ms", codec::Json::Number(bar_round2(wf.tree_ms), Option::None))
       attrs.set("worst_msgs_ms", codec::Json::Number(bar_round2(wf.msgs_ms), Option::None))
       attrs.set("worst_paint_ms", codec::Json::Number(bar_round2(wf.paint_ms), Option::None))
+      match s.worst_frame_why() {
+        Some(w) => hang_summary_worst_why_params(attrs, w)
+        Option::None => ()
+      }
     }
     _ => ()
   }
@@ -282,6 +286,7 @@ fn hang_summary_present_params(attrs : collections::OrderedMap[String, codec::Js
       attrs.set("top_hz", codec::Json::Number(dmath::round_half_up(p.top_hz), Option::None))
     }
   }
+  hang_summary_gpu_params(attrs, p.gpu)
   let g = p.stages
   if !g.known() {
     return
@@ -318,6 +323,76 @@ fn hang_summary_present_params(attrs : collections::OrderedMap[String, codec::Js
   c("fallback_link", g.fallback_frames)
   c("windows", g.windows)
   c("screens", g.screens)
+}
+
+///|
+/// Where the GPU's time went by render pass with the frames timed in the window (`gpu`: Android's GLES, one frame timed
+/// in `every`; unknown elsewhere, then none of it is said): each `gpu_<stage>_ms` is the SUM over the
+/// `gpu_stage_frames` timed frames, never a mean (a mean is `gpu_<stage>_ms / gpu_stage_frames`), each
+/// `gpu_<stage>_max_ms` one frame's most; the passes summed and a frame's most; the megapixels drawn, summed. A read
+/// the host did not say (-1) is left out.
+fn hang_summary_gpu_params(attrs : collections::OrderedMap[String, codec::Json], g : hostapi::GpuStages) -> Unit {
+  if !g.known() {
+    return
+  }
+  let c = fn(k : String, v : Int) {
+    if v >= 0 {
+      attrs.set(k, codec::Json::Number(v.to_double(), Option::None))
+    }
+  }
+  // (a sum of many frames may pass a single frame's outlier bound: only a frame's most is held to it)
+  let sum = fn(k : String, v : Double) {
+    if v >= 0.0 {
+      attrs.set(k, codec::Json::Number(bar_round2(v), Option::None))
+    }
+  }
+  let most = fn(k : String, v : Double) {
+    if v >= 0.0 && v <= hang_outlier_ms {
+      attrs.set(k, codec::Json::Number(bar_round2(v), Option::None))
+    }
+  }
+  c("gpu_stage_frames", g.frames)
+  c("gpu_stage_every", g.every)
+  sum("gpu_main_ms", g.main_ms)
+  most("gpu_main_max_ms", g.main_worst_ms)
+  sum("gpu_capture_ms", g.capture_ms)
+  most("gpu_capture_max_ms", g.capture_worst_ms)
+  sum("gpu_blur_ms", g.blur_ms)
+  most("gpu_blur_max_ms", g.blur_worst_ms)
+  sum("gpu_adaptive_ms", g.adaptive_ms)
+  most("gpu_adaptive_max_ms", g.adaptive_worst_ms)
+  sum("gpu_layer_ms", g.layer_ms)
+  most("gpu_layer_max_ms", g.layer_worst_ms)
+  sum("gpu_other_ms", g.other_ms)
+  most("gpu_other_max_ms", g.other_worst_ms)
+  sum("gpu_swap_ms", g.swap_ms)
+  most("gpu_swap_max_ms", g.swap_worst_ms)
+  sum("gpu_stage_total_ms", g.total_ms)
+  most("gpu_stage_total_max_ms", g.total_worst_ms)
+  c("gpu_passes", g.passes)
+  c("gpu_passes_max", g.passes_worst)
+  sum("gpu_glass_mpx", g.glass_mpx)
+  sum("gpu_other_mpx", g.other_mpx)
+}
+
+///|
+/// More of the window's worst frame (`w`): its thread's CPU time (left out where the host does not say it, -1), the
+/// part of it that took longest by the code's own name for it (invar's frame_note_name: a constant of the code, or the
+/// kind alone of one that carries a place or a key; none, "", left out with its ms) and that part's ms, and the time
+/// its text's glyphs took to draw.
+fn hang_summary_worst_why_params(attrs : collections::OrderedMap[String, codec::Json], w : ui::WorstFrameWhy) -> Unit {
+  if w.cpu_ms >= 0.0 && w.cpu_ms <= hang_outlier_ms {
+    attrs.set("worst_cpu_ms", codec::Json::Number(bar_round2(w.cpu_ms), Option::None))
+  }
+  if w.note != "" {
+    attrs.set("worst_note", codec::Json::String(w.note))
+    if w.note_ms >= 0.0 && w.note_ms <= hang_outlier_ms {
+      attrs.set("worst_note_ms", codec::Json::Number(bar_round2(w.note_ms), Option::None))
+    }
+  }
+  if w.glyph_ms >= 0.0 && w.glyph_ms <= hang_outlier_ms {
+    attrs.set("worst_glyph_ms", codec::Json::Number(bar_round2(w.glyph_ms), Option::None))
+  }
 }
 
 ///|

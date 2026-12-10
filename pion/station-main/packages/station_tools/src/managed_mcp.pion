@@ -1073,6 +1073,44 @@ pub fn local_tool_names(server : String, tools : Array[String]) -> Array[(String
   map_tool_names(server, tools, "", budget)
 }
 
+/// The fewest characters a tool's own part of `mcp__sf-<display>__<tool>` is left: a longer display is shortened.
+pub let MIN_LOCAL_TOOL_NAME_LEN : Int = 16
+/// The longest display name `sf-<display>` carries (38): `mcp__sf-` + display + `__` + 16 = 64.
+pub let MAX_MOUNT_DISPLAY_LEN : Int = 38
+
+/// What Claude is shown as `sf-<display>` for a server shown as `name` (`mountDisplayName`): itself, or one too long
+/// for its tools' names shortened to `<head>_<hash6>` (sha256 of the whole name), the same bytes as the Node station.
+pub fn mount_display_name(name : String) -> String {
+  if name.length() <= MAX_MOUNT_DISPLAY_LEN {
+    return name
+  }
+  name.slice(0, MAX_MOUNT_DISPLAY_LEN - 7) + "_" + crypto::sha256_hex(name.to_bytes()).slice(0, 6)
+}
+
+/// A mount a Claude process is given (`/mcp/x/<mount>`, shown as `sf-<display>`, `mountOf`): this station's
+/// `[<display>=]<server>` (`<display>=` only where it is shown otherwise), another station's always
+/// `<display>=<server>@<station>`, so only a pinned mount from before has no `=`.
+pub fn mount_of(display : String, server : String, station : Option[String]) -> String {
+  match station {
+    Some(s) => display + "=" + server + "@" + s
+    None => if display == server { server } else { display + "=" + server }
+  }
+}
+
+/// A mount's parts (`parseMount`) as (display, server, station, named): `named` says the server was given by its real
+/// name after `<display>=`; without it a pinned `<name>@<station>` of a process from before may name the server with
+/// its station's tag (`<peerTag>_<server>`).
+pub fn parse_mount(mount : String) -> (String, String, Option[String], Bool) {
+  let at = mount.split("@")
+  let (left, station) = if at.length() == 2 && at[0] != "" { (at[0], Some(at[1])) } else { (mount, None) }
+  let eq = left.split("=")
+  if eq.length() == 2 && eq[0] != "" {
+    (eq[0], eq[1], station, true)
+  } else {
+    (left, left, station, false)
+  }
+}
+
 /// Deterministic, order-independent exported tool names (`^[a-zA-Z0-9_-]{1,48}$`) for one server.
 /// Matches `managed-mcp-config.ts` using SHA-256 over `server + "\0" + tool`.
 pub fn exported_tool_names(server : String, tools : Array[String]) -> Array[(String, String)] {

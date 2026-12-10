@@ -98,7 +98,12 @@ fn device_admin_error(code : String, message : String) -> host_http::Reply {
     "pyatv_missing" | "adb_missing" => 503
     _ => 502
   }
-  reply(status,base_codec::json_stringify(base_codec::json_obj([
-    ("error",base_codec::json_str(message)),("code",base_codec::json_str(code)),
-  ])))
+  let fields : Array[(String,base_codec::Json)] = [("error",base_codec::json_str(message))]
+  // (a refusal a client says in its own words keeps the station's beside its code: station_ops' `refusal_json`)
+  match host_devices::android_tv_refusal_code(message) {
+    Some(coded) => fields.push(("errorCode",coded))
+    None => ()
+  }
+  fields.push(("code",base_codec::json_str(code)))
+  reply(status,base_codec::json_stringify(base_codec::json_obj(fields)))
 }

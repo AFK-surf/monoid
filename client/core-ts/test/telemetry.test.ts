@@ -294,6 +294,32 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
           screens: 2,
           os_major: 15,
           low_power: false,
+          gpu_stage_frames: 12,
+          gpu_stage_every: 16,
+          gpu_main_ms: 60.5,
+          gpu_main_max_ms: 7.25,
+          gpu_capture_ms: 3.5,
+          gpu_capture_max_ms: 0.5,
+          gpu_blur_ms: 9.75,
+          gpu_blur_max_ms: 1.25,
+          gpu_adaptive_ms: 1.5,
+          gpu_adaptive_max_ms: 0.25,
+          gpu_layer_ms: 0,
+          gpu_layer_max_ms: 0,
+          gpu_other_ms: 0.75,
+          gpu_other_max_ms: 0.125,
+          gpu_swap_ms: 12.5,
+          gpu_swap_max_ms: 2.5,
+          gpu_stage_total_ms: 88.5,
+          gpu_stage_total_max_ms: 10.5,
+          gpu_passes: 96,
+          gpu_passes_max: 9,
+          gpu_glass_mpx: 14.2,
+          gpu_other_mpx: 31.6,
+          worst_cpu_ms: 11.5,
+          worst_note: "paint glyphs",
+          worst_note_ms: 6.25,
+          worst_glyph_ms: 6.25,
           chat_title: "must-be-dropped",
         },
       },
@@ -375,6 +401,11 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     assert.deepEqual(
       ["stage_frames", "queue_over", "queue_max_ms", "ring_over", "ring_max_ms", "drawable_over", "drawable_max_ms", "encode_over", "encode_max_ms", "job_over", "job_max_ms", "link_ms_min", "link_ms_max", "fallback_link", "windows", "screens", "os_major", "low_power"].map((k) => hang0[`stillfail.${k}`]),
       [1180, 1, 9.5, 0, 0.4, 31, 15.25, 0, 2.1, 33, 17.8, 8.33, 16.67, 0, 1, 2, 15, false],
+    );
+    // where Android's GPU time went by render pass (sums over the frames timed) and what its worst frame went on, allowed
+    assert.deepEqual(
+      ["gpu_stage_frames", "gpu_stage_every", "gpu_main_ms", "gpu_main_max_ms", "gpu_capture_ms", "gpu_capture_max_ms", "gpu_blur_ms", "gpu_blur_max_ms", "gpu_adaptive_ms", "gpu_adaptive_max_ms", "gpu_layer_ms", "gpu_layer_max_ms", "gpu_other_ms", "gpu_other_max_ms", "gpu_swap_ms", "gpu_swap_max_ms", "gpu_stage_total_ms", "gpu_stage_total_max_ms", "gpu_passes", "gpu_passes_max", "gpu_glass_mpx", "gpu_other_mpx", "worst_cpu_ms", "worst_note", "worst_note_ms", "worst_glyph_ms"].map((k) => hang0[`stillfail.${k}`]),
+      [12, 16, 60.5, 7.25, 3.5, 0.5, 9.75, 1.25, 1.5, 0.25, 0, 0, 0.75, 0.125, 12.5, 2.5, 88.5, 10.5, 96, 9, 14.2, 31.6, 11.5, "paint glyphs", 6.25, 6.25],
     );
     assert.equal(hang0["stillfail.chat_title"], undefined, "disallowed hang attr stripped");
     assert.equal(attrsOf(hangSpans[1]!)["stillfail.hangs"], 3);

@@ -137,6 +137,10 @@ fn run_smoke_sql_db(world : World, db_path : String) -> Unit {
     Ok(_) => ()
     Err(msg) => panic("sql kernel selftest failed: " + msg)
   }
+  match run_sql_schema_selftest(db_path + "-schema") {
+    Ok(said) => io_println(world, said)
+    Err(msg) => panic("sql schema selftest failed: " + msg)
+  }
   match run_js_json_selftest() {
     Ok(_) => ()
     Err(msg) => panic("js_json selftest failed: " + msg)

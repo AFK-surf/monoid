@@ -1310,10 +1310,16 @@ export class CmftConnectRuntime {
     return snapshot;
   }
 
+  /// The station's own tools a session is withheld, at once and with no session server's handshake waited on (what
+  /// `/mcp/core` reads): `HOST_CHAT_TOOLS` for a host-isolated one.
+  withheldFor(sessionKey: string): ReadonlySet<string> | undefined {
+    return this.hostIsolated(sessionKey) ? HOST_CHAT_TOOL_SET : undefined;
+  }
+
   /// Per-session isolated MCP tools (synchronous in-memory snapshot); a host-isolated session's withholds
   /// `HOST_CHAT_TOOLS`.
   sessionToolsFor(sessionKey: string): SessionToolsSnapshot {
-    const withheld = this.hostIsolated(sessionKey) ? HOST_CHAT_TOOL_SET : undefined;
+    const withheld = this.withheldFor(sessionKey);
     const servers = this.sessionServers.get(sessionKey);
     if (!servers || servers.size === 0) return withheld === undefined ? { tools: [] } : { tools: [], withheld };
     const shadowedServers = new Set<string>();

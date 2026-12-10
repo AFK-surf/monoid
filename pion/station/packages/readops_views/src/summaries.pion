@@ -340,13 +340,8 @@ fn lengths_and_usages(
   }
   // (one usage that does not read is none of them, as JSON.parse throwing in the map makes it)
   let read_usages = fn() -> Option[Array[(String, base_codec::Json)]] {
-    let incremental = match readops_core::one(
-      db,
-      "SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'usage_totals_incremental'",
-      [],
-    ) {
-      Ok(Some(_)) => true
-      Ok(None) => false
+    let incremental = match db.has_schema("table", "usage_totals_incremental") {
+      Ok(b) => b
       Err(_) => return None
     }
     let source = if incremental {

@@ -13,6 +13,8 @@
 # (packages/stillfail_host, link-stillfail.sh linux) into out/pion-ui/linux-pion/stillfail with the shell alone beside
 # it: no core.hbc, no engine, no Hermes, held to that by check-zero-hermes.sh. Its files where linux_core.c keeps the
 # Hermes core's (stillfail_host_glue.c, core_data_dir.h). `core` has nothing to make for it.
+# STILLFAIL_RERECORD=1 (with ts): the app scripts/rerecord.sh records traces with (packages/stillfail_host_rerecord:
+# scripted runs opted into) into out/pion-ui/linux-rerecord, never one a release ships.
 AD="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$AD/env.sh"
 STILLFAIL_CORE=${STILLFAIL_CORE:-dual}
@@ -21,6 +23,10 @@ t=linux-$(uname -m | sed 's/x86_64/x64/; s/aarch64/arm64/')
 [ "$STILLFAIL_CORE" = pion ] || engine=$(cd "$SF_SRC" && node scripts/native.ts path engine $t) || exit 1
 shell=$(cd "$SF_SRC" && node scripts/native.ts path shell $t) || exit 1
 dir=$A/out/pion-ui/linux
+if [ "${STILLFAIL_RERECORD:-}" = 1 ]; then
+  [ "$STILLFAIL_CORE" = ts ] || { echo "linux.sh: STILLFAIL_RERECORD=1 is the ts app's, not $STILLFAIL_CORE's" >&2; exit 1; }
+  dir=$A/out/pion-ui/linux-rerecord
+fi
 core() { HERMESC="$engine/hermesc" bash "$AD/core.sh" hermes; }
 if [ "$STILLFAIL_CORE" = pion ]; then
   dir=$A/out/pion-ui/linux-pion

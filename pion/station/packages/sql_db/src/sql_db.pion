@@ -34,6 +34,28 @@ fn is_tx_control_sql(sql : String) -> Bool {
   sql.starts_with("RELEASE ")
 }
 
+/// Whether `sql` begins or ends a transaction or savepoint, whatever its case (schema.pion `schema_note`).
+fn is_tx_word(sql : String) -> Bool {
+  let t = sql.trim()
+  let words = ["BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"]
+  for w in words {
+    if t.length() >= w.length() {
+      let mut same = true
+      for i in 0..<w.length() {
+        let c = t.code_unit_at(i)
+        if (if c >= 97 && c <= 122 { c - 32 } else { c }) != w.code_unit_at(i) {
+          same = false
+          break
+        }
+      }
+      if same {
+        return true
+      }
+    }
+  }
+  false
+}
+
 struct KeptStmt {
   stmt : sqlite_ffi::Stmt
   names : Array[String]
@@ -55,8 +77,8 @@ pub struct Db {
   mut timing_clock : Option[() -> Int64]
   mut timing_global : Bool
   mut timing_label : String
-  mut snapshot_depth : Int
-  mut schema_cache : Option[Map[String, Option[String]]]
+  /// What `sqlite_master` holds, kept across reads while SQLite's schema cookie stays as it was (schema.pion).
+  schema : SchemaKnown
   mut iter_depth : Int
   /// A budget armed on the connection by a call `*_within` (meter.pion's contract): no test ceiling armed beside it.
   mut armed : Bool
@@ -71,34 +93,6 @@ pub struct Db {
   /// (`preempted_error`) and only what closes a transaction runs, so a read that swallowed the error makes no answer
   /// of what it did not read.
   mut sticky : Bool
-}
-
-fn Db::enter_schema_snapshot(self : Db) -> Unit {
-  if self.snapshot_depth == 0 {
-    self.schema_cache = Some(Map::new())
-  }
-  self.snapshot_depth = self.snapshot_depth + 1
-}
-
-fn Db::leave_schema_snapshot(self : Db) -> Unit {
-  if self.snapshot_depth > 0 {
-    self.snapshot_depth = self.snapshot_depth - 1
-  }
-  if self.snapshot_depth == 0 {
-    self.schema_cache = None
-  }
-}
-
-fn Db::invalidate_schema_cache_for_prepared(self : Db, sql : String, reads_only : Bool) -> Unit {
-  if self.schema_cache is Some(_) && (!reads_only || !is_pure_read_sql(sql)) {
-    self.schema_cache = Some(Map::new())
-  }
-}
-
-fn Db::invalidate_schema_cache_if_needed(self : Db, sql : String) -> Unit {
-  if self.schema_cache is Some(_) && !is_tx_control_sql(sql) {
-    self.schema_cache = Some(Map::new())
-  }
 }
 
 pub fn Db::set_query_observer(
@@ -522,8 +516,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     timing_clock: None,
     timing_global: false,
     timing_label: "",
-    snapshot_depth: 0,
-    schema_cache: None,
+    schema: SchemaKnown::new(),
     iter_depth: 0,
     armed: false,
     strict_armed: false,
@@ -565,8 +558,7 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     timing_clock: None,
     timing_global: false,
     timing_label: "",
-    snapshot_depth: 0,
-    schema_cache: None,
+    schema: SchemaKnown::new(),
     iter_depth: 0,
     armed: false,
     strict_armed: false,
@@ -591,8 +583,7 @@ pub fn Db::close(self : Db) -> Unit {
   }
   self.kept = Map::new()
   self.kept_list = []
-  self.snapshot_depth = 0
-  self.schema_cache = None
+  self.schema.forget()
   let _ = self.raw.close()
 }
 
@@ -613,7 +604,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     return Err(preempted_error())
   }
   self.changed = self.changed + 1
-  self.invalidate_schema_cache_if_needed(sql)
+  let was_auto = self.raw.autocommit()
   match self.observer {
     Some(cb) => cb(sql, [], 0, 0)
     None => ()
@@ -625,6 +616,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   let strict = !off && (ms0 & 1L) == 1L
   let t0 = self.timing_t0(ms0)
   let done = self.raw.exec(sql)
+  self.schema_after_exec(sql, was_auto)
   let mut over : Option[String] = None
   if !off {
     // (sqlite3_exec's statements are its own: their steps as an armed budget saw them)
@@ -785,7 +777,6 @@ fn read_column_value(stmt : sqlite_ffi::Stmt, index : Int, len_buf : Ptr) -> bas
 /// Execute a non-query statement with parameters; returns number of changed rows.
 pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Result[Int, SqlError] {
   self.changed = self.changed + 1
-  self.invalidate_schema_cache_if_needed(sql)
   let ms0 = self.meter_start()
   let t0 = self.timing_t0(ms0)
   let kept = match self.prepared(sql, params) {
@@ -800,6 +791,7 @@ pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Res
       return Err(e)
     }
   }
+  self.schema_note(sql, kept.reads_only)
   let rc = kept.stmt.step()
   let obs_vm = self.meter_done(kept, ms0, rc)
   let outcome : Result[Int, SqlError] = if rc == sqlite_ffi::SQLITE_ROW {
@@ -857,7 +849,7 @@ fn Db::all_timed(
   if !kept.reads_only {
     self.changed = self.changed + 1
   }
-  self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
+  self.schema_note(sql, kept.reads_only)
   let len_buf = sqlite_ffi::alloc_len_buf()
   let rows : Array[Map[String, base_codec::Json]] = []
   let ncols = kept.names.length()
@@ -1052,7 +1044,7 @@ pub fn Db::all_rows(
   if !kept.reads_only {
     self.changed = self.changed + 1
   }
-  self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
+  self.schema_note(sql, kept.reads_only)
   let len_buf = sqlite_ffi::alloc_len_buf()
   let rows : Array[Array[base_codec::Json]] = []
   let ncols = kept.names.length()
@@ -1110,7 +1102,7 @@ pub fn Db::all_ordered(
   if !kept.reads_only {
     self.changed = self.changed + 1
   }
-  self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
+  self.schema_note(sql, kept.reads_only)
   let len_buf = sqlite_ffi::alloc_len_buf()
   let rows : Array[Array[(String, base_codec::Json)]] = []
   let ncols = kept.names.length()
@@ -1218,9 +1210,7 @@ pub fn Db::deferred_tx_err[T, E](
     Ok(_) => ()
     Err(e) => return Err(map_sql(e))
   }
-  self.enter_schema_snapshot()
   let res = f()
-  self.leave_schema_snapshot()
   match res {
     Ok(v) => {
       match self.exec("COMMIT") {
@@ -1271,9 +1261,7 @@ pub fn Db::read_snapshot_err[T, E](
     Ok(_) => ()
     Err(e) => return Err(map_sql(e))
   }
-  self.enter_schema_snapshot()
   let res = f()
-  self.leave_schema_snapshot()
   match self.exec("COMMIT") {
     Ok(_) => ()
     Err(_) => {
@@ -1414,50 +1402,10 @@ pub fn Db::savepoint_swallow_err[T, E](
 }
 
 pub fn Db::schema_version(self : Db) -> Result[base_codec::Json, SqlError] {
-  match self.first("PRAGMA schema_version", []) {
-    Ok(Some(r)) => Ok(row_val(r, "schema_version"))
-    Ok(None) => Ok(base_codec::json_null())
+  match self.schema_cookie() {
+    Ok(c) => Ok(int64_to_json(c))
     Err(e) => Err(e)
   }
-}
-
-pub fn Db::has_schema(self : Db, kind : String, name : String) -> Result[Bool, SqlError] {
-  match self.sqlite_master_sql(kind, name) {
-    Ok(Some(_)) => Ok(true)
-    Ok(None) => Ok(false)
-    Err(e) => Err(e)
-  }
-}
-
-pub fn Db::sqlite_master_sql(self : Db, kind : String, name : String) -> Result[Option[String], SqlError] {
-  let cache_key = kind + ":" + name
-  match self.schema_cache {
-    Some(cache) => {
-      match cache.get(cache_key) {
-        Some(cached) => return Ok(cached)
-        None => ()
-      }
-    }
-    None => ()
-  }
-  let res = match self.first(
-    "SELECT sql FROM sqlite_master WHERE type=? AND name=?",
-    [base_codec::json_str(kind), base_codec::json_str(name)],
-  ) {
-    Ok(Some(r)) => {
-      match r.get("sql") {
-        Some(base_codec::Json::Str(s)) => Some(s)
-        _ => Some("")
-      }
-    }
-    Ok(None) => None
-    Err(e) => return Err(e)
-  }
-  match self.schema_cache {
-    Some(cache) => cache.set(cache_key, res)
-    None => ()
-  }
-  Ok(res)
 }
 
 /// Whether `entries_target` is a valid BINARY `(thread, target)` index usable with `INDEXED BY entries_target`.
@@ -1566,9 +1514,7 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
     Ok(_) => ()
     Err(e) => return self.begin_failed(e, t0)
   }
-  self.enter_schema_snapshot()
   let res = f()
-  self.leave_schema_snapshot()
   let by = self.raw.budget_by()
   let out = if by != 0 { Some(self.preempted_by(by, t0, "")) } else { None }
   // (let go of before the snapshot is ended, which the spent budget would stop again)

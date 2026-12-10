@@ -65,6 +65,8 @@ case "$STILLFAIL_CORE" in
   ts)
     HOST_PKG="$APP_DIR/packages/stillfail_host_ts"
     LIB_TAG="_ui_ts"
+    # (STILLFAIL_RERECORD=1: the recording app, build-stillfail.sh's)
+    if [ "${STILLFAIL_RERECORD:-}" = 1 ]; then HOST_PKG="$APP_DIR/packages/stillfail_host_rerecord"; LIB_TAG="_ui_rerecord"; fi
     CORE_DESC="its core_api.h core (STILLFAIL_UI=pion, STILLFAIL_CORE=ts)"
     ;;
   pion)

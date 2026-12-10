@@ -261,7 +261,7 @@ test "offline peer grace period (unreachableSince) persists, clears on recovery,
 
   // Both online -> both disambiguated, each mount pinned to its station.
   let both = m1.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L, PEER_OFFLINE_GRACE_MS)
-  debug_assert(both.length() == 2 && both[0] == "aaaa11_winnow@aaaa1111" && both[1] == "bbbb22_winnow@bbbb2222", "both online disambiguated")
+  debug_assert(both.length() == 2 && both[0] == "aaaa11_winnow=winnow@aaaa1111" && both[1] == "bbbb22_winnow=winnow@bbbb2222", "both online disambiguated")
   let merged_names = fn(m : ManagedMcp) -> String {
     let names : Array[String] = []
     for d in m.exposed_for_with_peers("ws-1", false, empty_peers) { names.push(d.name) }
@@ -273,7 +273,7 @@ test "offline peer grace period (unreachableSince) persists, clears on recovery,
   // Host-A becomes unreachable at t=1_000_000 -> online Host-B gets clean `winnow`, degraded Host-A stays `aaaa11_winnow`.
   m1.mark_peer_unreachable("ws-1", "aaaa1111", 1000000L)
   let degraded = m1.exposed_server_names_with_peers("ws-1", false, empty_peers, 1010000L, PEER_OFFLINE_GRACE_MS)
-  debug_assert(degraded.length() == 2 && degraded[0] == "aaaa11_winnow@aaaa1111" && degraded[1] == "winnow@bbbb2222", "online peer wins clean name")
+  debug_assert(degraded.length() == 2 && degraded[0] == "aaaa11_winnow=winnow@aaaa1111" && degraded[1] == "winnow=winnow@bbbb2222", "online peer wins clean name")
   // (the merged `/mcp` view keeps its names: the online preference is for new processes' mounts alone)
   debug_assert(merged_names(m1) == "aaaa11_winnow__ping,bbbb22_winnow__ping", "merged view unrenamed")
 
@@ -283,7 +283,7 @@ test "offline peer grace period (unreachableSince) persists, clears on recovery,
   let within = m2.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L + 14L * 60L * 1000L, PEER_OFFLINE_GRACE_MS)
   debug_assert(within.length() == 2, "still kept within 15m grace after restart")
   let expired = m2.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L + 16L * 60L * 1000L, PEER_OFFLINE_GRACE_MS)
-  debug_assert(expired.length() == 1 && expired[0] == "winnow@bbbb2222", "evicted lazily past 15m grace")
+  debug_assert(expired.length() == 1 && expired[0] == "winnow=winnow@bbbb2222", "evicted lazily past 15m grace")
   debug_assert(merged_names(m2) == "aaaa11_winnow__ping,bbbb22_winnow__ping", "the grace never thins merged /mcp")
 
   // Bare tool names for `/mcp/x/winnow` return `ping` (not `winnow__ping`).
@@ -340,7 +340,7 @@ test "offline peer grace period (unreachableSince) persists, clears on recovery,
   // Host-A recovers -> clears unreachableSince and both appear again.
   m2.mark_peer_reachable("ws-1", "aaaa1111")
   let recovered = m2.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L + 16L * 60L * 1000L, PEER_OFFLINE_GRACE_MS)
-  debug_assert(recovered.length() == 3 && recovered[0] == "aaaa11_winnow@aaaa1111" && recovered[1] == "bbbb22_winnow@bbbb2222" && recovered[2] == "sole@aaaa1111", "recovery restores both + sole")
+  debug_assert(recovered.length() == 3 && recovered[0] == "aaaa11_winnow=winnow@aaaa1111" && recovered[1] == "bbbb22_winnow=winnow@bbbb2222" && recovered[2] == "sole=sole@aaaa1111", "recovery restores both + sole")
 
   // A process launched while A was offline mounted B as `sf-winnow` -> `/mcp/x/winnow@bbbb2222`: with A back, that
   // mount still lists and calls B alone, and keeps listing B past B's own grace.
@@ -381,4 +381,123 @@ test "a declared server without tools is listed, a legacy list merges, and a fai
   let _ = m.peer_server_pulled("ws-1", "aaaa1111", "Host-A", "a", "h", (Err("dial failed"), true), 1000000L)
   debug_assert(m.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L + 16L * 60L * 1000L, PEER_OFFLINE_GRACE_MS).length() == 0, "transport failure started the grace")
   debug_assert(m.exposed_for_with_peers("ws-1", false, empty_peers).length() == 2, "and kept what was known")
+}
+
+// Shared with Node `managed-mcp.test.ts` (`mountDisplayName`): the same bytes on both stations.
+test "a mount's display name leaves its tools 16 characters, byte for byte as the Node station's; a long-named server's tools fit" {
+  let vectors : Array[(String, String)] = [
+    ("winnow", "winnow"),
+    ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    ("winnow-observability-and-triage-platform-for-teams", "winnow-observability-and-triage_e4b3ea"),
+    ("aaaa11_winnow-observability-and-triage-platform", "aaaa11_winnow-observability-and_28852d"),
+  ]
+  for v in vectors { debug_assert(station_tools::mount_display_name(v.0) == v.1, v.0 + " -> " + station_tools::mount_display_name(v.0)) }
+  let m = snap_manager("")
+  let long = "winnow-observability-and-triage-platform-for-teams"
+  let tool = "search_cases_by_free_text_query_and_filters"
+  let held = m.slots.lock()
+  held.set(long, Slot::{ name: long, cfg_raw: "{\"command\":\"fake\"}", workspace: None, enabled: true, shared: false, key: "k", status: "ready", tools_raw: "[{\"name\":\"" + tool + "\",\"description\":\"S\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]", error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
+  m.slots.unlock()
+  let mount = "winnow-observability-and-triage_e4b3ea=" + long
+  let mounts = m.exposed_server_names_with_peers("ws-1", false, Map::new(), 0L, PEER_OFFLINE_GRACE_MS)
+  debug_assert(mounts.length() == 1 && mounts[0] == mount, "shortened display: " + mounts.join(","))
+  let (display, real, station, named) = station_tools::parse_mount(mount)
+  debug_assert(real == long && station is None && named, "parsed back")
+  let (local, pending) = m.local_mounted("ws-1", real, display)
+  debug_assert(local.length() == 1 && local[0].0 == tool && !pending, "listed")
+  let full = "mcp__sf-" + display + "__" + local[0].1.name
+  debug_assert(full.length() <= 64 && local[0].1.name.length() >= 16, full)
+}
+
+test "a persisted connect server whose connect is not back is listed and mounted here too, a call told it is not connected yet" {
+  let m = snap_manager("")
+  let ds = m.dynamic_snapshots.lock()
+  // (`old-loop` was kept by a station from before snapshots recorded their connect: no clear could reach it)
+  ds.set("ws-1", "{\"open-loop\":{\"shared\":true,\"tools\":[{\"name\":\"loop_list\",\"description\":\"L\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}],\"source\":\"comma:c1\"},\"old-loop\":{\"shared\":true,\"tools\":[{\"name\":\"old_op\",\"description\":\"O\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]}}")
+  m.dynamic_snapshots.unlock()
+  let local = m.exposed_local_for("ws-1")
+  debug_assert(local.length() == 1 && local[0].name == "open-loop__loop_list", "listed in its workspace")
+  debug_assert(m.exposed_local_for("ws-2").length() == 0, "its workspace's alone")
+  let mounts = m.exposed_server_names_with_peers("ws-1", false, Map::new(), 0L, PEER_OFFLINE_GRACE_MS)
+  debug_assert(mounts.length() == 1 && mounts[0] == "open-loop", "mounted: " + mounts.join(","))
+  let (decls, pending) = m.local_mounted("ws-1", "open-loop", "open-loop")
+  debug_assert(decls.length() == 1 && decls[0].1.name == "loop_list" && pending, "mounted tools, pending")
+  debug_assert(m.pending_server_of("ws-1", "open-loop__loop_list") == Some("open-loop"), "a merged call finds it")
+  debug_assert(base_codec::json_stringify(pending_reply("open-loop")).contains("open-loop is not connected yet"), "told not connected yet")
+  // Its connect back: the server it runs is listed instead, not pending.
+  let held = m.slots.lock()
+  held.set("open-loop", Slot::{ name: "open-loop", cfg_raw: "{\"type\":\"http\",\"url\":\"https://loop.example.com/mcp\",\"shared\":true}", workspace: Some("ws-1"), enabled: true, shared: true, key: "k", status: "ready", tools_raw: "[{\"name\":\"loop_list\",\"description\":\"L\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]", error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
+  m.slots.unlock()
+  debug_assert(m.pending_snapshots("ws-1").length() == 0 && !m.local_mounted("ws-1", "open-loop", "open-loop").1, "live, not pending")
+  debug_assert(m.exposed_local_for("ws-1").length() == 1, "listed once")
+}
+
+test "a peer's mount is its server's real name pinned to it: two servers never share a path or a display name" {
+  let m = snap_manager("")
+  let t = fn(n : String) -> McpTool { McpTool::{ name: n, description: n, input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") } }
+  m.upsert_peer_server("ws-1", "aaaa1111", "Host-A", "winnow", tools_catalog_hash([t("p_win")]), [t("p_win")])
+  m.upsert_peer_server("ws-1", "aaaa1111", "Host-A", "aaaa11_winnow", tools_catalog_hash([t("p_tagged")]), [t("p_tagged")])
+  m.upsert_peer_server("ws-1", "bbbb2222", "Host-B", "winnow", tools_catalog_hash([t("q_win")]), [t("q_win")])
+  let empty_peers : Map[String, String] = Map::new()
+  let mounts = m.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000L, PEER_OFFLINE_GRACE_MS)
+  debug_assert(mounts.join(",") == "aaaa11_winnow=aaaa11_winnow@aaaa1111,aaaa11_winnow_c3eded=winnow@aaaa1111,bbbb22_winnow=winnow@bbbb2222", mounts.join(","))
+  let want = ["p_tagged", "p_win", "q_win"]
+  let shown : Map[String, Bool] = Map::new()
+  for i in 0..<mounts.length() {
+    shown.set(station_tools::parse_mount(mounts[i]).0, true)
+    let decls = m.exposed_server_tools_with_peers("ws-1", mounts[i], false, empty_peers)
+    debug_assert(decls.length() == 1 && decls[0].name == want[i], mounts[i] + " lists " + want[i])
+    match m.resolve_remote_server_call_with_peers("ws-1", mounts[i], want[i], false, empty_peers) {
+      Some((_, _, _, orig)) => debug_assert(orig == want[i], mounts[i] + " calls " + want[i])
+      None => panic(mounts[i] + " must route")
+    }
+  }
+  debug_assert(shown.length() == 3, "display names apart")
+  // (a bare name a process from before mounted resolves as before, as does its tagged pinned name; a new mount names
+  // its server, never a tagged one)
+  let bare = m.exposed_server_tools_with_peers("ws-1", "bbbb22_winnow", false, empty_peers)
+  debug_assert(bare.length() == 1 && bare[0].name == "q_win", "bare tagged mount")
+  let old_pinned = m.exposed_server_tools_with_peers("ws-1", "bbbb22_winnow@bbbb2222", false, empty_peers)
+  debug_assert(old_pinned.length() == 1 && old_pinned[0].name == "q_win", "tagged pinned mount from before")
+  debug_assert(m.exposed_server_tools_with_peers("ws-1", "x=bbbb22_winnow@bbbb2222", false, empty_peers).length() == 0, "a named mount is exact")
+}
+
+test "any answer from a peer ends its offline grace: a pull after a failed one, an empty list" {
+  let m = snap_manager("")
+  let t = McpTool::{ name: "ping", description: "Ping", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
+  m.upsert_peer_server("ws-1", "aaaa1111", "Host-A", "a", tools_catalog_hash([t]), [t])
+  m.upsert_peer_server("ws-1", "aaaa1111", "Host-A", "b", tools_catalog_hash([t]), [t])
+  let empty_peers : Map[String, String] = Map::new()
+  let later = 1000000L + 16L * 60L * 1000L
+  // (a's pull fails on the transport, then b's is answered with its tools)
+  let _ = m.peer_server_pulled("ws-1", "aaaa1111", "Host-A", "a", "h", (Err("dial failed"), true), 1000000L)
+  let _ = m.peer_server_pulled("ws-1", "aaaa1111", "Host-A", "b", "h", (Ok(mcp_json("{\"servers\":[{\"name\":\"b\",\"tools\":[{\"name\":\"ping\"}]}]}")), false), 1000000L)
+  debug_assert(m.exposed_server_names_with_peers("ws-1", false, empty_peers, later, PEER_OFFLINE_GRACE_MS).length() == 2, "b's answer ended the grace")
+  // (a's fails again, then b's list comes back empty)
+  let _ = m.peer_server_pulled("ws-1", "aaaa1111", "Host-A", "a", "h", (Err("dial failed"), true), 1000000L)
+  let _ = m.peer_server_pulled("ws-1", "aaaa1111", "Host-A", "b", "h", (Ok(mcp_json("{\"servers\":[]}")), false), 1000000L)
+  debug_assert(m.exposed_server_names_with_peers("ws-1", false, empty_peers, later, PEER_OFFLINE_GRACE_MS).length() == 2, "an empty list is an answer")
+  // (a digest is said apart from what it changes: the grace stays until an answer)
+  let _ = m.peer_server_pulled("ws-1", "aaaa1111", "Host-A", "a", "h", (Err("dial failed"), true), 1000000L)
+  let digest : Map[String, String] = Map::new()
+  digest.set("a", tools_catalog_hash([t]))
+  digest.set("b", tools_catalog_hash([t]))
+  let _ = m.reconcile_peer_digest("ws-1", "aaaa1111", "Host-A", digest)
+  debug_assert(m.exposed_server_names_with_peers("ws-1", false, empty_peers, later, PEER_OFFLINE_GRACE_MS).length() == 0, "reconciling alone ends nothing")
+  m.mark_peer_reachable("ws-1", "aaaa1111")
+  debug_assert(m.exposed_server_names_with_peers("ws-1", false, empty_peers, later, PEER_OFFLINE_GRACE_MS).length() == 2, "the digest's answer does")
+}
+
+test "the snapshots of connects config.json no longer has are dropped, those of configured or registered ones kept" {
+  let m = snap_manager("")
+  let ds = m.dynamic_snapshots.lock()
+  // (`c9` was deleted while the station was down; `old-loop` was kept from before snapshots recorded their connect)
+  ds.set("ws-1", "{\"open-loop\":{\"shared\":true,\"tools\":[{\"name\":\"a\"}],\"source\":\"comma:c1\"},\"gone-loop\":{\"shared\":true,\"tools\":[{\"name\":\"b\"}],\"source\":\"comma:c9\"},\"live-loop\":{\"shared\":true,\"tools\":[{\"name\":\"c\"}],\"source\":\"comma:c5\"},\"old-loop\":{\"shared\":true,\"tools\":[{\"name\":\"d\"}]}}")
+  m.dynamic_snapshots.unlock()
+  m.set_dynamic("comma:c5", "live-loop", Some("ws-1"), mcpd_cfg(true))
+  let raw = mcp_json("{\"connects\":[{\"kind\":\"comma\",\"id\":\"c1\"},{\"kind\":\"slack\",\"id\":\"c9\"}]}")
+  debug_assert(m.prune_unconfigured_snapshots(raw), "one dropped")
+  let digest = base_codec::json_stringify(m.shared_digest(ws=Some("ws-1")))
+  debug_assert(digest.contains("open-loop") && digest.contains("live-loop") && !digest.contains("gone-loop") && !digest.contains("old-loop"), digest)
+  debug_assert(!m.prune_unconfigured_snapshots(raw), "none the second time")
 }

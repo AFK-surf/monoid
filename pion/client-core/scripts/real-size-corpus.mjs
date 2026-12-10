@@ -18,7 +18,7 @@
 // that differs (`REAL_SIZE_OUT=<dir>`: both sides of each written there). `--write` writes the corpus; `--check` fails
 // if what it makes differs from what is checked in. Runs where `client/core-ts` has its packages installed.
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
@@ -59,18 +59,14 @@ const RUNS = { "first-page": false, "six-pages": true };
 const KEPT = new Set(["workspace", "stations", "stationNet", "profiles", "connects", "usage", "archive", "chat"]);
 const KEPT_CAUSES = new Set(["host", "quota", "message", "minute"]);
 /// Fields of a value the Pion core says that the TypeScript rig's value has not, each with why: held apart, asserted by
-/// the replay on its own, every other field equal.
-const APART = {
-  // (the rig gives the views `ways` but not the device's git identity, `gitIdentityOf`: the core says it as
-  // views/git-identity.ts `shown` says it of what the workspace's stations answered GET /git-identities (`steps`,
-  // `GIT_IDENTITY`): nothing pending nor kept here, the first station's identity adopted as confirmed (`carry`, the
-  // station not held and its value not empty: `#seq` one more, views/git-identity.ts:548), the others the same; no
-  // station outdated nor in error)
-  workspaceWays: { gitIdentity: { gitName: "Example Person", gitEmail: "dev@example.com", outdated: [], error: "", seq: 2 } },
-};
+/// the replay on its own, every other field equal. None now: the rig gives the views the person's Git commit identity
+/// (`gitIdentityOf`, of what `real-size.ts` `records` keeps), and the stations answer what it keeps (`GIT_IDENTITY`).
+const APART = {};
 /// What a station answers GET /git-identities of the person (`me`) and the workspace's members.
+/// (the identity `real-size.ts` `records` keeps as confirmed, `gitIdentityPrefs`: taken by the stations up, so each says
+/// the same of it)
 const GIT_IDENTITY = (base, email) => {
-  const me = { email, gitName: "Example Person", gitEmail: "dev@example.com", updatedAt: base - 86_400_000 };
+  const me = { email, gitName: PEOPLE[0].name, gitEmail: PEOPLE[0].email, updatedAt: base - 86_400_000 };
   return { workspace: "ws", members: [me], me };
 };
 // (the chat's station's stream resumed from where the device heard it last, `steps`; and how long its connection's card
@@ -1145,6 +1141,29 @@ async function corpusOf() {
   return { corpus, seeds };
 }
 
+/// `made` with the random ids the core made (src/ids.ts `localId`) said as `had` says them, the n-th of a kind met as
+/// the n-th `had` met (`steady`'s order), and the steps' references to what is said twice made again of what they
+/// refer to: so the same rig writes the same corpus.
+function idsKept(had, made) {
+  const before = new Map();
+  steady(had, before);
+  const now = new Map();
+  steady(made, now);
+  const named = new Map([...before].map(([id, name]) => [name, id]));
+  const to = new Map([...now].filter(([, name]) => named.has(name)).map(([id, name]) => [id, named.get(name)]));
+  const kept = JSON.parse(JSON.stringify(made).replace(/\b[a-z]+-[0-9a-f]{18}\b/g, (id) => to.get(id) ?? id));
+  const refs = new Map();
+  const said = {};
+  for (const [ref, args] of Object.entries(kept.said ?? {})) {
+    const again = createHash("sha256").update(JSON.stringify(args)).digest("hex").slice(0, 16);
+    refs.set(ref, again);
+    said[again] = args;
+  }
+  kept.said = said;
+  for (const run of Object.values(kept.runs)) run.steps = run.steps.map((step) => ("ref" in step ? { op: step.op, ref: refs.get(step.ref) } : step));
+  return kept;
+}
+
 holdLanguage();
 const mode = process.argv[2] ?? "";
 const { corpus, seeds } = await corpusOf();
@@ -1152,10 +1171,14 @@ const zipped = packed(Buffer.from(JSON.stringify(corpus)));
 const zippedSeeds = Object.fromEntries(Object.entries(seeds).map(([run, bytes]) => [run, packed(bytes)]));
 if (mode === "--write") {
   mkdirSync(REAL_SIZE_DIR, { recursive: true });
-  writeFileSync(new URL("corpus.json.br", REAL_SIZE_DIR), zipped);
+  // (the ids the core makes at random kept as the corpus checked in says them, where they stand in the same places:
+  // what is written differs from it only where the rig makes something else)
+  const at = new URL("corpus.json.br", REAL_SIZE_DIR);
+  const kept = existsSync(at) ? idsKept(JSON.parse(unpacked(readFileSync(at))), corpus) : corpus;
+  writeFileSync(at, packed(Buffer.from(JSON.stringify(kept))));
   for (const [run, bytes] of Object.entries(zippedSeeds)) writeFileSync(new URL(`${run}.sqlite.br`, REAL_SIZE_DIR), bytes);
-  const total = zipped.length + Object.values(zippedSeeds).reduce((n, b) => n + b.length, 0);
-  console.log(`wrote the real-size corpus: ${(total / 1024).toFixed(1)} KB (corpus ${(zipped.length / 1024).toFixed(1)} KB)`);
+  const total = readFileSync(at).length + Object.values(zippedSeeds).reduce((n, b) => n + b.length, 0);
+  console.log(`wrote the real-size corpus: ${(total / 1024).toFixed(1)} KB (corpus ${(readFileSync(at).length / 1024).toFixed(1)} KB)`);
 } else if (mode === "--check") {
   const had = JSON.parse(unpacked(readFileSync(new URL("corpus.json.br", REAL_SIZE_DIR))));
   // (the ids the core makes at random, `src/ids.ts` `localId`, named as the replay names them: `steady`)
