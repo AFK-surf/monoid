@@ -20,6 +20,9 @@ let HUB_TIMEOUT : String = "hub_timeout"
 let HUB_PING_MS : Int = 25000
 // how long a probe sent as the socket fell under suspicion waits for anything heard (`hub-wire.ts` `HUB_PROBE_GRACE_MS`)
 let HUB_PROBE_GRACE_MS : Int = 5000
+// a handshake a wake finds this old, when how long the device was away is not known, was begun before it went away
+// (`hub-wire.ts` `HUB_WAKE_STALE_DIAL_MS`)
+let HUB_WAKE_STALE_DIAL_MS : Int = 2000
 
 struct HubProbe {
   mut attempt : Int
@@ -113,6 +116,8 @@ struct SharedHubLink {
   mut suspect : Bool
   // let go of for a probe unanswered under suspicion: the Hub is dialled again at once (`hub-wire.ts` `#redialNow`)
   mut probe_lost : Bool
+  // when its dial began (`hub-wire.ts` `#dialAt`)
+  dialed_at : Int64
   req_timeout_ms : Int
   ping_ms : Int
   probe_grace_ms : Int
@@ -258,8 +263,9 @@ pub fn HubClientPool::forget_refusals(self : HubClientPool) -> Bool {
 /// after being away (`checks`, including long sleeps), welcomed sockets send an immediate liveness
 /// probe instead of closing on silence alone or waiting a full heartbeat interval, and a Hub whose socket is gone and
 /// waits its probe's backoff (grown while away) is dialled at once, the backoff started over (`hub-wire.ts`
-/// `noteWake`); a handshake under way is left to its own deadline.
-pub fn HubClientPool::note_wake(self : HubClientPool, suspect : Bool, checks : Bool) -> Unit {
+/// `noteWake`). A handshake begun before the device went away (`away` ms before the wake, or `HUB_WAKE_STALE_DIAL_MS`
+/// when `away` is not known) is given up and dialled again at once; one begun since is left to its own deadline.
+pub fn HubClientPool::note_wake(self : HubClientPool, suspect : Bool, checks : Bool, away : Int64 = 0L) -> Unit {
   if suspect {
     let redial : Array[String] = []
     for url in self.links.keys() {
@@ -295,6 +301,14 @@ pub fn HubClientPool::note_wake(self : HubClientPool, suspect : Bool, checks : B
           }
           link.send_probe(now)
         }
+        _ => ()
+      }
+    }
+    let before = now - (if away > 0L { away } else { HUB_WAKE_STALE_DIAL_MS.to_int64() })
+    for url in self.links.keys() {
+      match self.links.get(url) {
+        // (its `disconnected` puts it among the probes, dialled again below)
+        Some(link) if !link.closed && !link.welcomed && link.dialed_at <= before => link.close(HUB_UNAVAILABLE)
         _ => ()
       }
     }
@@ -1054,8 +1068,8 @@ fn HubClientPool::clear_probe(self : HubClientPool, url : String) -> Unit {
   }
 }
 
-/// A lost or refused socket's next dial after a backoff; `now`, one judged dead by its probe, dials at the next turn
-/// with the backoff left where it was (`hub-wire.ts` `#startRetry`).
+/// The next dial of a socket lost or refused, after a backoff; `now` (one an unanswered probe judged dead) dials at
+/// once, at the next turn, the backoff not moved on (`hub-wire.ts` `#startRetry`).
 fn HubClientPool::retry_probe(self : HubClientPool, url : String, now : Bool = false) -> Unit {
   let workspaces = hub_workspaces(self.routes, url)
   if workspaces.length() == 0 { return }
@@ -1265,6 +1279,7 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     pong_at: -1L,
     suspect: false,
     probe_lost: false,
+    dialed_at: self.sh.rt.now(),
     req_timeout_ms: self.req_timeout_ms,
     ping_ms: self.ping_ms,
     probe_grace_ms: self.probe_grace_ms,

@@ -478,6 +478,22 @@ test("noteWake(checks) with the Hub down dials at once instead of waiting out a 
   assert.ok(await h.host.time.passUntil(100, h.online), "online without waiting the backoff");
 });
 
+test("noteWake(checks) gives up a handshake begun before the device went away and dials again at once", async (t) => {
+  const h = hub(t, { welcome: false });
+  h.runner.fork(Effect.ignore(h.wire.hubOnline(ST)));
+  await h.host.time.pass(3_000);
+  assert.equal(h.state.dials, 1, "a dial, its welcome not come");
+  h.state.welcome = true;
+  // Away 5 s: the dial began 3 s ago, after the device went away, and is left to its own deadline.
+  h.wire.noteWake(false, true, 5_000);
+  await flush();
+  assert.equal(h.state.dials, 1, "a handshake begun since is kept");
+  // Away 1 s: the dial began before, so it is given up and dialled again at once.
+  h.wire.noteWake(false, true, 1_000);
+  assert.ok(await h.host.time.passUntil(100, h.online), "online without waiting HUB_HANDSHAKE_MS");
+  assert.equal(h.state.dials, 2);
+});
+
 test("a socket a wake's probe finds dead is dialled again at once, not after a backoff", async (t) => {
   const h = hub(t, { fallback: true });
   await connected(h);

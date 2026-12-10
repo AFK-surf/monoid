@@ -291,3 +291,23 @@ test "hub keepalive: a socket its probe finds dead is dialled again at once, not
   hub_must(l.h.opened == 2, "dialled again at once")
   l.h.stop()
 }
+
+test "hub keepalive: a check wake gives up a handshake begun before the device went away and dials again at once" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.drain()
+  hub_must(h.opened == 1, "a dial, its welcome not come")
+  h.rt.advance(3000)
+  h.drain()
+  // Away 5 s: the dial began 3 s ago, after the device went away, and is left to its own deadline.
+  h.pool.note_wake(false, true, away=5000L)
+  h.drain()
+  hub_must(h.opened == 1 && h.closed == 0, "a handshake begun since is kept")
+  // Away 1 s: the dial began before, so it is given up and dialled again at once.
+  h.pool.note_wake(false, true, away=1000L)
+  h.drain()
+  hub_must(h.closed == 1 && h.opened == 2, "the old handshake given up, dialled again at once")
+  h.handshake()
+  h.stop()
+}

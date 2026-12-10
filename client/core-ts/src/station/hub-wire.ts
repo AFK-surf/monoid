@@ -30,6 +30,9 @@ export const HUB_PROBE_GRACE_MS = 5_000;
 export const HUB_HANDSHAKE_MS = 10_000;
 /// Default RPC deadline over the Hub.
 export const HUB_REQ_TIMEOUT_MS = 30_000;
+/// A handshake a wake finds this old, when how long the device was away is not known, was begun before it went away
+/// (`hub_wire.pion` `HUB_WAKE_STALE_DIAL_MS`).
+export const HUB_WAKE_STALE_DIAL_MS = 2_000;
 export type HubConnectorMethod =
   | "connect.list" | "connect.upsert" | "connect.delete" | "connect.verify"
   | "connect.reconnect" | "connect.admin" | "connect.route";
@@ -424,6 +427,8 @@ class SharedHubLink {
   /// The next retry dials at once (`hub_wire.pion` `probe_lost`, `note_wake`): the socket was judged dead by an unanswered
   /// probe, or a wake back from the background found it down. Cleared as a dial starts.
   #redialNow = false;
+  /// When the dial under way began (`monotonicMs`).
+  #dialAt = 0;
   #keepaliveWake = Deferred.makeUnsafe<void>();
   readonly #stationsReq = new Map<string, string>();
   readonly #connectorCalls = new Map<string, { method: HubConnectorMethod; reply: Deferred.Deferred<J, CoreError> }>();
@@ -818,6 +823,7 @@ class SharedHubLink {
       const ready = Deferred.makeUnsafe<void, CoreError>();
       const generation = ++self.#generation;
       self.#redialNow = false;
+      self.#dialAt = self.#host.monotonicMs();
       self.#ready = ready;
       self.counts.dials++;
       self.#fiber = self.#runner.fork(Effect.scoped(Effect.gen(function* () {
@@ -947,8 +953,10 @@ class SharedHubLink {
   /// Only explicit network changes or user-requested retries (`suspect`) tear down the socket immediately;
   /// returning after being away (`checks`) sends an immediate liveness probe instead of closing on silence alone,
   /// and where the socket is already gone and a retry waits its backoff (grown while away), dials at once with the
-  /// backoff started over. A handshake under way is left to its own deadline.
-  noteWake(suspect: boolean, checks: boolean): void {
+  /// backoff started over. A handshake begun before the device went away (`away` ms before the wake, or
+  /// HUB_WAKE_STALE_DIAL_MS when `away` is not known) is given up and dialled again at once; one begun since is left
+  /// to its own deadline.
+  noteWake(suspect: boolean, checks: boolean, away = 0): void {
     if (this.#retired) return;
     if (suspect) {
       const wasActive = this.#socket !== null || this.#ready !== null || this.#fiber !== null || this.#retry !== null;
@@ -964,10 +972,22 @@ class SharedHubLink {
     } else if (checks && this.#negotiated && this.#socket !== null) {
       this.#wakeProbe = true;
       Deferred.doneUnsafe(this.#keepaliveWake, Effect.void);
-    } else if (checks && !this.connected() && this.#retry !== null) {
+    } else if (checks && !this.connected()) {
+      const now = this.#host.monotonicMs();
+      const stale = this.#ready !== null && this.#dialAt <= now - (away > 0 ? away : HUB_WAKE_STALE_DIAL_MS);
+      if (!stale && this.#retry === null) return;
+      // (a dial no fallback stream waits on is made once, as `suspect` makes it)
+      const retrying = this.#retry !== null || this.#fallbacks > 0;
       this.#stopRetry();
       this.#redialNow = true;
-      this.#startRetry();
+      if (stale) {
+        const fiber = this.#fiber;
+        // (with a fallback stream waiting, `#closed` starts the retry itself, at once)
+        this.#closed(new CoreError("hub_down", "hub handshake from before the wake given up"));
+        if (fiber !== null) this.#runner.fork(Fiber.interrupt(fiber));
+      }
+      if (retrying) this.#startRetry();
+      else this.#runner.fork(Effect.ignore(this.#connect()));
     }
   }
 
@@ -2266,9 +2286,9 @@ export class HubStationWire implements StationWire {
   reset(station: StationAddr): void {
     this.#inner.reset?.(station);
   }
-  noteWake(suspect: boolean, checks: boolean): void {
-    for (const link of this.#links.values()) link.noteWake(suspect, checks);
-    this.#inner.noteWake?.(suspect, checks);
+  noteWake(suspect: boolean, checks: boolean, away = 0): void {
+    for (const link of this.#links.values()) link.noteWake(suspect, checks, away);
+    this.#inner.noteWake?.(suspect, checks, away);
   }
   races(): boolean {
     return this.#inner.races?.() ?? false;
