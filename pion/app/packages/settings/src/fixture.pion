@@ -425,6 +425,7 @@ fn fixture_reset() -> Unit {
   fx_station_override.v = false
   fx_unprotected.v = false
   fx_unprotected_blocked.v = false
+  fx_newest_models.v = ""
   fx.restored.clear()
   fx.skills_shared.clear()
   fx.drive_kept = fx_drive_kept
@@ -1143,6 +1144,10 @@ pub fn fixture_page(mode : String) -> String {
       fx.copy_shown = true
       up("", "settings/profile/ws1/st1/bx", 0)
     }
+    "settings-profile-newest" | "settings-profile-newest-agy" => {
+      fx_newest_models.v = if m == "settings-profile-newest-agy" { "agy" } else { "claude" }
+      up("", "settings/profile/ws1/st1/cc", 0)
+    }
     "settings-profile-old-models" => {
       fx.profile_disabled_models = false
       up("", "settings/profile/ws1/st1/cc", 0)
@@ -1652,7 +1657,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-memory-copies" => "memory:ws1/st1"
     "settings-memories-copies" => "memories"
     "settings-memory-conflict" => "memory-doc:ws1/st1#"
-    "settings-profile" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-workspaces-disabled" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
+    "settings-profile" | "settings-profile-newest" | "settings-profile-newest-agy" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-workspaces-disabled" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
     "profile:ws1/st1#cc"
     "settings-profile-key" | "settings-profile-move-key" => "profile:ws1/st1#k2"
     "settings-profile-claude-max" => "profile:ws1/st1#cc"
@@ -1753,6 +1758,25 @@ fn fx_profile(id : String, name : String, kind : String, tone : String, check : 
   })])
   for kv in more {
     p.set(kv.0, kv.1)
+  }
+  // (settings-profile-newest…: its models a real account's, by series as the core lists them, for 只选最新)
+  if id == "cc" && fx_newest_models.v != "" {
+    let series = fx_newest_series(fx_newest_models.v)
+    let ids : Array[String] = []
+    let names : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    for s in series {
+      for m in s.1 {
+        ids.push(m.0)
+        names.set(m.0, str(m.1))
+      }
+    }
+    let dis = fx.models_disabled.get(id).unwrap_or([])
+    let en = collections::arr_filter(ids, fn(m) { !dis.contains(m) })
+    p.set("models", codec::Json::Array(collections::arr_map(en, str)))
+    p.set("available", codec::Json::Array(collections::arr_map(ids, str)))
+    p.set("names", codec::Json::Object(names))
+    p.set("series", codec::Json::Array(collections::arr_map(series, fn(s) { obj([("name", str(s.0)), ("models", codec::Json::Array(collections::arr_map(s.1, fn(m) { str(m.0) })))]) })))
+    p.set("modelsText", str(if en.length() == ids.length() { "\{ids.length()} 个模型" } else { "\{en.length()} / \{ids.length()} 个模型" }))
   }
   // (the core's words of it: present.ts profile, as it is after `more`)
   let pv = Some(codec::Json::Object(p))
@@ -5547,5 +5571,33 @@ fn fx_with_visibility(v : codec::Json, given : String) -> codec::Json {
       codec::Json::Object(m)
     }
     other => other
+  }
+}
+
+///|
+/// A real account's models by series, newest first, as the core's present.ts `series` lists them (each with the name
+/// the core gives it): `claude` a Claude subscription's fourteen, `agy` an Antigravity account's eleven.
+fn fx_newest_series(which : String) -> Array[(String, Array[(String, String)])] {
+  if which == "agy" {
+    [
+      ("Opus", [("claude-opus-5-5", "Opus 5.5")]),
+      ("Sonnet", [("claude-sonnet-5-5", "Sonnet 5.5")]),
+      ("GPT", [("gpt-oss-120b", "GPT-oss 120b")]),
+      ("Gemini", [
+        ("gemini-4-argon", "Gemini 4 Argon"), ("gemini-4-carbon", "Gemini 4 Carbon"), ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+        ("gemini-4-neon", "Gemini 4 Neon"), ("gemini-3.8-flash", "Gemini 3.8 Flash"), ("gemini-pro-orchestrator", "Gemini Pro Orchestrator"),
+        ("gemini-pro-orchestrator-argon", "Gemini Pro Orchestrator Argon"), ("gemini-pro-orchestrator-neon", "Gemini Pro Orchestrator Neon"),
+      ]),
+    ]
+  } else {
+    [
+      ("Fable", [("claude-fable-5-2", "Fable 5.2"), ("claude-fable-5-1", "Fable 5.1"), ("claude-fable-5", "Fable 5")]),
+      ("Opus", [
+        ("claude-opus-5-5", "Opus 5.5"), ("claude-opus-5", "Opus 5"), ("claude-opus-4-8", "Opus 4.8"), ("claude-opus-4-7", "Opus 4.7"),
+        ("claude-opus-4-6", "Opus 4.6"), ("claude-opus-4-5-20251101", "Opus 4.5"),
+      ]),
+      ("Sonnet", [("claude-sonnet-5-5", "Sonnet 5.5"), ("claude-sonnet-5", "Sonnet 5"), ("claude-sonnet-4-6", "Sonnet 4.6")]),
+      ("Haiku", [("claude-haiku-5-5", "Haiku 5.5"), ("claude-haiku-4-5-20251001", "Haiku 4.5")]),
+    ]
   }
 }

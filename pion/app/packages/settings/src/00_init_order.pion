@@ -331,6 +331,9 @@ let fx_unprotected : signals::Ref[Bool] = signals::ref_new(false)
 // origin: fixture.mbt:674:1:42:54
 let fx_unprotected_blocked : signals::Ref[Bool] = signals::ref_new(false)
 
+// (settings-profile-newest…: whose models Claude 主账号 has, "" its own)
+let fx_newest_models : signals::Ref[String] = signals::ref_new("")
+
 // origin: fixture.mbt:677:1:56:75
 let fx_connect_stations : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
 
