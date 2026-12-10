@@ -344,8 +344,11 @@ fn comma_prepare_and_apply_stats(
   valid : () -> Bool,
   yield_step : () -> Unit,
   sleep_retry : (Int64) -> Unit,
+  task_drop : Option[(base_codec::Json) -> Bool] = None,
 ) -> Result[Option[(Int, Int)], String] {
   let read_ok = fn(row : base_codec::Json) -> Bool { !unread.contains(field(row, "station")) }
+  // (a build of some stations: what `task_drop` says goes, stats.ts `#goneOf`; else every chat of a station read not given)
+  let task_gone = match task_drop { Some(d) => d; None => read_ok }
   let mut installed = false
   let mut retry_ms : Int64 = 25L
   let mut version : Option[Int64] = None
@@ -382,7 +385,7 @@ fn comma_prepare_and_apply_stats(
         } else {
           stats.write(stats_rows, fn(_row : base_codec::Json) -> Bool { false }, scan=false)?
         }
-        let tc = tasks.write(task_rows, read_ok)?
+        let tc = tasks.write(task_rows, task_gone)?
         Ok(Some((sc, tc)))
       }, index_db_err)
     }
