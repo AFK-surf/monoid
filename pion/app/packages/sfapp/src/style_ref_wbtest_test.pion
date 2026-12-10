@@ -147,7 +147,7 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // 预设's row marked by a bot, not 项目与标签's folder beside it.
   // open_where skips pushing an identical page onto top (wide settings-me-reading no longer stacks .Setting(.Me) over .Setting(.Me)).
   // pane_stack omits redundant full-pane nav_flat_view bg fill on Large (paned_shell already paints theme bg underneath; -128..148 bytes on wide drawlists, 0 pixel diff).
-  // The account page's delete row under a 危险区 heading (me-reading's page, and wide settings' Me beside its list).
+  // The account page's delete row under a danger zone heading.
   inspect_eq((out.to_string()).to_string(), (
     #|settings narrow 316291:2e0b9d1b
     #|station narrow 131092:d690854a
