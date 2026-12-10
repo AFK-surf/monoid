@@ -264,3 +264,106 @@ test "a failed direct dial answers a waiting ask the Hub does not carry, never o
   let hub_told = slots_replies(q)
   debug_assert(hub_told.length() == 1 && p.net.bus.slot_waiting.length() == 0, "a Hub that went down is said at once")
 }
+
+// A station's word on itself (`share.autoChats`: its labels, which a host's share selector lends by) is a background
+// ask: refused at once while the startup syncs held the station's background slots, its sender told it again only on
+// its next pass, 60 s to 5 min on (scheduling-policy-stations.test.ts: a login lent by a selector neither taken back
+// nor lent again after the owner changed the labels). It waits for a background slot instead, in a lane of its own,
+// and goes as soon as one frees; the syncs keep their immediate refusal.
+test "a station's word on itself waits for a background slot and goes as soon as one frees" {
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let p = stream_test_plane(spool_scratch("slots-told"), peer, true)
+  let secs = 1800000000L
+  p.attach_transport(11L, 1000L, secs)
+  let q = ReplyQueue::new(16)
+  // The startup syncs hold both background slots; the ordinary ones are full and one more ordinary ask waits.
+  for i in 0..<MAX_BACKGROUND_PER_PEER {
+    p.ask(Some("w1"), peer, slots_req("memory.get", "m" + i.to_string()), None, None, Reply::{ queue: q, token: (10 + i).to_int64(), wake: 0L }, 1000L, secs)
+  }
+  for i in 0..<(MAX_NORMAL_PER_PEER + 1) {
+    p.ask(Some("w1"), peer, slots_req("sync.changes", "n" + i.to_string()), None, None, Reply::{ queue: q, token: (20 + i).to_int64(), wake: 0L }, 1000L, secs)
+  }
+  let held = slots_dials(p, peer)
+  debug_assert(held.length() == MAX_BACKGROUND_PER_PEER + MAX_NORMAL_PER_PEER && p.net.bus.slot_waiting.length() == 1, "every slot held, one ordinary ask waiting")
+  p.ask(Some("w1"), peer, slots_req("share.autoChats", "told"), None, None, Reply::{ queue: q, token: 1L, wake: 0L }, 1001L, secs)
+  debug_assert(slots_replies(q).length() == 0, "not refused while the background slots are held")
+  debug_assert(p.net.bus.slot_waiting.length() == 2 && p.net.bus.slot_waits_for(slot_lane(peer, "share.autoChats")), "it waits in the background lane")
+  // A background sync past its slots is still refused at once, and never waits behind it.
+  p.ask(Some("w1"), peer, slots_req("plugin.registry.head", "sync"), None, None, Reply::{ queue: q, token: 2L, wake: 0L }, 1002L, secs)
+  let refused = slots_replies(q)
+  debug_assert(refused.length() == 1 && refused[0].token == 2L && p.net.bus.slot_waiting.length() == 2, "a sync is refused at once")
+  p.slot_waits_tick(1100L, secs)
+  debug_assert(p.net.bus.slot_waiting.length() == 2 && slots_dials(p, peer).length() == held.length(), "nothing taken up while every slot is held")
+  // An ordinary exchange ends: the ordinary ask takes its slot; the word waits on (no background slot freed).
+  let mut ordinary = -1L
+  for id in held { match p.net.active.get(id) { Some(x) if !x.background && ordinary < 0L => ordinary = id; _ => () } }
+  let o = match p.net.active.get(ordinary) { Some(x) => x; None => panic("an ordinary dial") }
+  p.remove_active(o)
+  p.end_exchange(o, Ok(PeerAnswer::of(base_codec::json_obj([]), None)), 1200L)
+  p.slot_waits_tick(1200L, secs)
+  debug_assert(p.net.bus.slot_waiting.length() == 1 && p.net.bus.slot_waits_for(slot_lane(peer, "share.autoChats")), "the ordinary ask went; the word still waits")
+  // A background exchange ends: the word goes at once, on the next tick (no timer), and is dialed.
+  let mut bgid = -1L
+  for id in slots_dials(p, peer) { match p.net.active.get(id) { Some(x) if x.background && bgid < 0L => bgid = id; _ => () } }
+  let b = match p.net.active.get(bgid) { Some(x) => x; None => panic("a background dial") }
+  p.remove_active(b)
+  p.end_exchange(b, Ok(PeerAnswer::of(base_codec::json_obj([]), None)), 1300L)
+  let _ = slots_replies(q)
+  p.slot_waits_tick(1300L, secs)
+  debug_assert(p.net.bus.slot_waiting.length() == 0, "taken up as the background slot freed")
+  let mut told = false
+  for id in slots_dials(p, peer) { match p.net.active.get(id) { Some(x) if x.method == "share.autoChats" && x.background => told = true; _ => () } }
+  debug_assert(told, "the word is dialed in a background slot")
+  debug_assert(slots_replies(q).length() == 0, "and not refused")
+  // Still refused busy once its own deadline passes with no slot freed, as before: its sender's backoff takes over.
+  p.ask(Some("w1"), peer, slots_req("share.autoChats", "late"), None, None, Reply::{ queue: q, token: 3L, wake: 0L }, 2000L, secs)
+  debug_assert(p.net.bus.slot_waiting.length() == 1, "waits again while the slots are held")
+  p.slot_waits_tick(2000L + SLOT_WAIT_MS, secs)
+  let late = slots_replies(q)
+  debug_assert(late.length() == 1 && late[0].token == 3L && (match late[0].result { Err(e) => e == PEER_TRANSPORT_BUSY; Ok(_) => false }), "refused busy at its deadline")
+}
+
+test "a station's word on itself over a Hub with no fallback waits for the Hub's background slot" {
+  let peer = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  let p = stream_test_plane(spool_scratch("slots-hub-told"), peer, true)
+  p.net.endpoint = 1L
+  p.hub.handle = Some(1)
+  p.hub.sending = 1L
+  p.hub.settings = Some(station_mesh::HubSettings::{ url: "wss://hub.example/v1/hub/ws", mode: "resident", token: None, fallback: false })
+  p.hub.workspaces.push("w1")
+  p.hub.machine.welcomed = true
+  p.hub.announced.push("w1")
+  let qh = ReplyQueue::new(8)
+  let hold = fn(key : String, token : Int64) -> Unit {
+    p.hub.asks.set(key, HubAsk::{
+      ws: "w1", peer: peer, request: slots_req("memory.get", key), listed: None,
+      answer: Reply::{ queue: qh, token: token, wake: 0L }, fallback: false, telling: false, background: true, deadline: 30000L,
+    })
+  }
+  for i in 0..<MAX_BACKGROUND_PER_PEER { hold("m" + i.to_string(), i.to_int64()) }
+  let q = ReplyQueue::new(8)
+  let outbox = p.hub.outbox.length()
+  p.ask(Some("w1"), peer, slots_req("share.autoChats", "told"), None, None, Reply::{ queue: q, token: 1L, wake: 0L }, 1000L, 1000L)
+  debug_assert(slots_replies(q).length() == 0, "not refused while the Hub's background slots are held")
+  debug_assert(p.net.bus.slot_waiting.length() == 1 && p.net.bus.slot_waits_for(slot_lane(peer, "share.autoChats")), "it waits in the background lane")
+  // (the Hub alone carries it: free direct slots are no reason to take it up)
+  debug_assert(p.net.below_capacity(peer, Some(false), background=true) && !p.slot_may_be_free(p.net.bus.slot_waiting[0], 1000L), "it waits on the Hub's background slots alone")
+  p.slot_waits_tick(1050L, 1000L)
+  debug_assert(p.net.bus.slot_waiting.length() == 1 && p.hub.outbox.length() == outbox, "nothing sent while the Hub's background slots stay full")
+  let _ = p.hub.asks.remove("m0")
+  p.slot_waits_tick(1100L, 1000L)
+  debug_assert(p.net.bus.slot_waiting.length() == 0 && p.hub.outbox.length() == outbox + 1, "sent through the Hub on the tick after its background slot freed")
+  debug_assert(slots_replies(q).length() == 0, "and not refused")
+  // With the Hub down (no fallback) a waiting word is taken up at once and told so, never left waiting.
+  hold("m2", 2L)
+  p.ask(Some("w1"), peer, slots_req("share.autoChats", "again"), None, None, Reply::{ queue: q, token: 2L, wake: 0L }, 1200L, 1000L)
+  debug_assert(p.net.bus.slot_waiting.length() == 1, "waits again while the Hub's background slots are held")
+  p.hub.machine.welcomed = false
+  p.slot_waits_tick(1300L, 1000L)
+  let told = slots_replies(q)
+  debug_assert(p.net.bus.slot_waiting.length() == 0 && told.length() == 1 && told[0].token == 2L, "taken up as the Hub went down")
+  match told[0].result {
+    Err(e) => debug_assert(told[0].unreached && e == "the Hub is not connected", "said as the Hub not connected, got: " + e)
+    Ok(_) => panic("a Hub that is down cannot answer")
+  }
+}
