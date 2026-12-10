@@ -213,6 +213,17 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
     }, loc="src/sfpages/message_media_node.pion@stillfail")
     |> ignore
     image_coming_node(f, src, place, a, id, asked, corner)
+    if sf::comma_look_now() {
+      f.box(fn(e) {
+        e
+        .over(.Is(true), loc="src/sfpages/message_media_node.pion@stillfail")
+        .points(.Is(false))
+        .radius(.Is(sf::look_corner(corner)), loc="src/sfpages/message_media_node.pion@stillfail")
+        .edge(.By(fn() { if sf::comma_look() { (1.0, sf::theme().p.line) } else { (0.0, 0L) } }), loc="src/sfpages/message_media_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/message_media_node.pion@stillfail")
+      |> ignore
+    }
   }, loc="src/sfpages/message_media_node.pion@stillfail")
   |> ignore
 }

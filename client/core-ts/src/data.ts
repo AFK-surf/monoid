@@ -543,7 +543,7 @@ export const rowsRead: { count: number; by?: Map<string, number> } = { count: 0 
 /// An account's database opened, or why not (`sql`: the file opened, its tables not read).
 type Opened = { db: AccountDb; sql: Sql } | { db: null; sql: Sql | null; error: SqlError | HostError };
 
-const NO_DERIVE: Derive = { tone: () => null, asks: () => false, state: () => null, watched: () => false };
+const NO_DERIVE: Derive = { tone: () => null, asks: () => false, state: () => null, watched: () => false, waiting: () => false };
 /// Every declared read of the chat table (db/chat-reads.ts).
 const CHAT_READ_LIST: readonly ChatRead<never>[] = Object.values(CHAT_READS) as readonly ChatRead<never>[];
 /// Direct string key for a declared chat read (avoids allocating a Topic object and `toJson` key-sorting).
@@ -1363,7 +1363,7 @@ export class Data {
             row.id,
             value,
             markedRead && !row.archived && (tone !== null || asks),
-            { state: this.#derive.state(value), watched: this.#derive.watched(value), tone, asking: !row.archived && (tone === "wait" || asks) },
+            { state: this.#derive.state(value), watched: this.#derive.watched(value), waiting: this.#derive.waiting?.(value) ?? false, tone, asking: !row.archived && (tone === "wait" || asks) },
             ord ?? 0,
           );
         };

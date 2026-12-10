@@ -9,6 +9,8 @@
 //    async wake, timer wake, a concurrent wake storm with no lost wakeup, and stop during a long timer.
 // 7. Lifecycle races: concurrent `mb_core_stop` calls, `mb_core_start` during a stop, a message flood
 //    that must not starve a due timer, and unregistering `on_wake` while it runs (no use after free).
+// 8. What the driver reads of the queue (`mb_core_queued`, `mb_core_taken_wait_ms`): counted up as messages come and
+//    down as they are taken, each message's wait said while it runs and none after it, both none after a stop.
 
 #include <assert.h>
 #include <pthread.h>
@@ -57,6 +59,8 @@ extern int mb_core_deliver_media(
 typedef int64_t (*mb_core_driver_wake_fn)(void *);
 extern void mb_core_register_wake(mb_core_driver_wake_fn on_wake, void *user_ctx);
 extern void mb_core_wake(void);
+extern int64_t mb_core_queued(void);
+extern int64_t mb_core_taken_wait_ms(void);
 
 // Compile-time exact ABI signature assertions against `core_api.h`
 static void (*const k_chk_start)(const char *, const char *, int, mb_core_message_fn, void *) = mb_core_start;
@@ -1001,6 +1005,126 @@ static void run_wake_tests(void) {
            atomic_load(&g_ws.post_stop_messages));
 }
 
+// ── 8. What the driver reads of the queue ──
+
+typedef struct queue_state {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int held;     // the first message is in `on_send`, waiting to be let go
+    int release;  // let it go
+    int sent;     // messages `on_send` ran
+    int64_t waited[4];
+    int64_t queued_at[4];
+    int64_t wake_wait_max;
+    int wakes;
+} queue_state_t;
+
+static queue_state_t g_qs;
+
+static void qs_on_start(const char *data_dir, const char *cloud_origin, int beta, void *u) {
+    (void)data_dir;
+    (void)cloud_origin;
+    (void)beta;
+    (void)u;
+}
+
+static void qs_on_send(const char *json, size_t len, const uint8_t *bytes, size_t blen, void *u) {
+    (void)json;
+    (void)len;
+    (void)bytes;
+    (void)blen;
+    queue_state_t *q = (queue_state_t *)u;
+    pthread_mutex_lock(&q->mu);
+    int i = q->sent;
+    if (i < 4) {
+        q->waited[i] = mb_core_taken_wait_ms();
+        q->queued_at[i] = mb_core_queued();
+    }
+    if (i == 0) {
+        q->held = 1;
+        pthread_cond_broadcast(&q->cv);
+        while (!q->release) {
+            pthread_cond_wait(&q->cv, &q->mu);
+        }
+    }
+    q->sent += 1;
+    pthread_cond_broadcast(&q->cv);
+    pthread_mutex_unlock(&q->mu);
+}
+
+static void qs_on_stop(void *u) {
+    (void)u;
+}
+
+static int64_t qs_on_wake(void *u) {
+    queue_state_t *q = (queue_state_t *)u;
+    int64_t w = mb_core_taken_wait_ms();
+    pthread_mutex_lock(&q->mu);
+    if (w > q->wake_wait_max) {
+        q->wake_wait_max = w;
+    }
+    q->wakes += 1;
+    pthread_cond_broadcast(&q->cv);
+    pthread_mutex_unlock(&q->mu);
+    return -1;
+}
+
+static void run_queue_tests(void) {
+    memset(&g_qs, 0, sizeof(g_qs));
+    pthread_mutex_init(&g_qs.mu, NULL);
+    pthread_cond_init(&g_qs.cv, NULL);
+    mb_core_driver_t drv = {qs_on_start, qs_on_send, qs_on_stop, NULL, NULL, &g_qs};
+    mb_core_register_driver(&drv);
+    mb_core_register_wake(qs_on_wake, &g_qs);
+    mb_core_start("/tmp/pion-core-queue-test", "https://app.still.fail", 0, on_host_message, &g_st);
+    assert(mb_core_queued() == 0);
+
+    static const char msg[] = "{\"id\":1,\"call\":\"q\"}";
+    mb_core_send(msg, sizeof(msg) - 1, NULL, 0);
+    pthread_mutex_lock(&g_qs.mu);
+    while (!g_qs.held) {
+        pthread_cond_wait(&g_qs.cv, &g_qs.mu);
+    }
+    pthread_mutex_unlock(&g_qs.mu);
+    // the first one taken (none queued then), three more come while it runs: counted, none taken
+    assert(g_qs.queued_at[0] == 0);
+    for (int i = 0; i < 3; i++) {
+        mb_core_send(msg, sizeof(msg) - 1, NULL, 0);
+    }
+    assert(mb_core_queued() == 3);
+    // (held a few milliseconds more, on the monotonic clock, so their wait is more than none)
+    int64_t until = now_ns() + 3000000LL;
+    while (now_ns() < until) {
+        sched_yield();
+    }
+    pthread_mutex_lock(&g_qs.mu);
+    g_qs.release = 1;
+    pthread_cond_broadcast(&g_qs.cv);
+    while (g_qs.sent < 4) {
+        pthread_cond_wait(&g_qs.cv, &g_qs.mu);
+    }
+    pthread_mutex_unlock(&g_qs.mu);
+    // each taken in turn, the count falling as it goes; each said what it waited, those behind the first more than none
+    assert(g_qs.queued_at[1] == 2 && g_qs.queued_at[2] == 1 && g_qs.queued_at[3] == 0);
+    assert(g_qs.waited[0] >= 0);
+    for (int i = 1; i < 4; i++) {
+        assert(g_qs.waited[i] >= 1);
+    }
+    // the wake after them reads no wait of theirs
+    mb_core_wake();
+    pthread_mutex_lock(&g_qs.mu);
+    while (g_qs.wakes < 2) {
+        pthread_cond_wait(&g_qs.cv, &g_qs.mu);
+    }
+    assert(g_qs.wake_wait_max == 0);
+    pthread_mutex_unlock(&g_qs.mu);
+    mb_core_stop();
+    assert(mb_core_queued() == 0 && mb_core_taken_wait_ms() == 0);
+    mb_core_register_wake(NULL, NULL);
+    printf("core_abi_test: queue OK (waited %lld/%lld/%lld ms)\n",
+           (long long)g_qs.waited[1], (long long)g_qs.waited[2], (long long)g_qs.waited[3]);
+}
+
 int main(void) {
     (void)k_chk_start;
     (void)k_chk_send;
@@ -1124,5 +1248,6 @@ int main(void) {
            atomic_load(&g_st.post_stop_callbacks));
 
     run_wake_tests();
+    run_queue_tests();
     return 0;
 }

@@ -237,6 +237,12 @@ fn SeenDevices::saw(
     Some(w) if !absorbed && at - w.last_seen < SEEN_DEVICES_AGAIN_SECS && w.device == next.device && w.base == next.base && w.kind == next.kind && w.label == next.label && w.email == next.email && w.role == next.role => return
     _ => ()
   }
+  // (what others read of it from the file, the vault's members and roles among them, written at once; only a device
+  // seen again, nothing of it changed but when, waits for the next flush)
+  let changed = match was {
+    Some(w) => absorbed || w.base != next.base || w.kind != next.kind || w.label != next.label || w.email != next.email || w.role != next.role
+    None => true
+  }
   let nk = seen_key(next.workspace, next.sub, next.device, next.base)
   if was_key != nk { self.remove_row(was_key) }
   self.set_row(nk, next)
@@ -251,8 +257,9 @@ fn SeenDevices::saw(
     self.remove_row(oldest)
   }
   self.dirty = true
-  // P2-2: Bounded persistence — sync_persist flushes immediately; handshake path flushes on first seen and at most once per 60s thereafter.
-  if sync_persist || self.last_flush_at == 0L || at - self.last_flush_at >= 60L {
+  // P2-2: Bounded persistence — sync_persist or a change of who, which device or what role flushes immediately; a
+  // device only seen again flushes at most once per 60s.
+  if sync_persist || changed || self.last_flush_at == 0L || at - self.last_flush_at >= 60L {
     let _ = self.flush(data, at=at)
   }
 }

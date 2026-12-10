@@ -139,6 +139,12 @@ pub fn handle_l3_pages_op(op : String, args : base_codec::Json) -> Option[String
       None => base_codec::json_str("same")
     }))
   }
+  if op == "pages.feedbackRevision" {
+    return Some(ok_resp(match present::feedback_revision(get_json(args, "kept")) {
+      Some(s) => base_codec::json_str(s)
+      None => base_codec::json_null()
+    }))
+  }
   if op == "pages.merge" {
     return Some(ok_resp(base_codec::json_arr(present::merge_messages(pg_entries(get_json(args, "entries")), lang))))
   }

@@ -268,9 +268,12 @@ test "domain(vault-cross-workspace): same-name rejection, item-id disambiguation
   let c2 = Caller::{ workspace: "w", token: "t2" }
   debug_assert(cancel_request_in_db(db, c2, "w", "r_c1").is_err(), "cross-session cancel refused")
   match cancel_request_in_db(db, c1, "w", "r_c1") {
-    Ok(msg) => debug_assert(msg.contains("withdrawn"), "cancel succeeded: " + msg)
+    Ok(msg) => debug_assert(msg == "Withdrew request r_c1: its card is closed and its owner no longer sees it waiting.", "cancel succeeded: " + msg)
     Err(e) => panic("cancel failed: " + e)
   }
-  debug_assert(cancel_request_in_db(db, c1, "w", "r_c1").is_err(), "repeat cancel refused")
+  match cancel_request_in_db(db, c1, "w", "r_c1") {
+    Err(e) => debug_assert(e.contains("Request r_c1 is no longer pending (withdrawn): nothing to withdraw."), "repeat cancel refused: " + e)
+    Ok(m) => panic("repeat cancel withdrew again: " + m)
+  }
   db.close()
 }

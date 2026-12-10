@@ -370,7 +370,7 @@ def _apply_blackbox_manifest(
 
     entries = _extract_manifest_entries(data, mf_name, errors)
     seen_manifest: set[str] = set()
-    upgraded = 0
+    upgraded = conflicts = 0
     runner_dir = repo / BLACKBOX_RUNNER_E2E_DIR
     runner_real = runner_dir.resolve()
     station_test_real = (repo / "station" / "test").resolve()
@@ -516,6 +516,9 @@ def _apply_blackbox_manifest(
                 if sf_rel not in suites_list:
                     suites_list.append(sf_rel)
                 existing["pion_refs_count"] = existing.get("pion_refs_count", 0) + len(cited_names)
+                if status == "partial":  # unit-ported, the real binary short: it is partial, never ported_new
+                    existing.update(status="partial", manifest_conflict=True, missing_assertions=list(missing_assertions))
+                    conflicts += 1
             elif orig_status in BLACKBOX_UPGRADEABLE_STATUSES:
                 base_missing = list(existing.get("missing_assertions") or [])
                 if status == "partial" and resolved_missing:
@@ -570,7 +573,7 @@ def _apply_blackbox_manifest(
                 new_entry["missing_assertions"] = list(missing_assertions)
             entries_by_test[ts_path] = new_entry
 
-    return {"file": mf_name, "entries": len(entries), "upgraded": upgraded}
+    return {"file": mf_name, "entries": len(entries), "upgraded": upgraded, "ledger_ported_new_vs_manifest_partial": conflicts}
 
 
 def validate_ledgers(
@@ -689,7 +692,7 @@ def validate_ledgers(
                 elif not declared:
                     errors.append(f"{fname}: {ts_path} cites {pf} which declares no tests")
             if ts_path not in entries_by_test and status in LEDGER_STATUSES:
-                entry: dict[str, Any] = {"status": status, "ledger": fname, "pion_refs_count": len(refs)}
+                entry: dict[str, Any] = {"status": status, "ledger": fname, "pion_refs_count": len(refs), "unit_refs": len(refs), "base_status": status}
                 if status in BLACKBOX_UPGRADEABLE_STATUSES:
                     raw_ma = e.get("missing_assertions")
                     if isinstance(raw_ma, list):
@@ -752,6 +755,7 @@ def audit_station_tests(repo: Path) -> dict[str, Any]:
             bucket = le["status"]
             r["ledger_status"] = le["status"]
             r["ledger_file"] = le["ledger"]
+            r["ledger_layers"] = {k: le[k] for k in ("base_status", "unit_refs", "manifest_conflict") if k in le}
             if le.get("blackbox_suites"):
                 r["blackbox_suites"] = le["blackbox_suites"]
             if le["status"] == "partial" and le.get("missing_assertions"):

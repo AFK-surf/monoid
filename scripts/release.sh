@@ -282,7 +282,13 @@ for platform in $platforms; do
       app_dmg="$out/mbui/mac/app-$variant.dmg"
       dmg=""
       if [ -f "$app_dmg" ]; then
-        hdiutil verify "$app_dmg" >/dev/null || { echo "release.sh: $app_dmg failed hdiutil verify: not released" >&2; exit 1; }
+        # (tried again as mac-dmg.sh's: diskimagesiod answers EAGAIN now and then, two images verified at once on one Mac)
+        verified=
+        for attempt in 1 2 3; do
+          if hdiutil verify "$app_dmg" >/dev/null; then verified=1; break; fi
+          [ "$attempt" = 3 ] || { echo "release.sh: hdiutil verify $app_dmg failed (attempt $attempt/3); again in 2 s" >&2; sleep 2; }
+        done
+        [ -n "$verified" ] || { echo "release.sh: $app_dmg failed hdiutil verify: not released" >&2; exit 1; }
         codesign --verify --verbose=2 "$app_dmg" || { echo "release.sh: $app_dmg does not verify (codesign): not released" >&2; exit 1; }
         dmg_signed=$(codesign -dvv "$app_dmg" 2>&1)
         dmg_team=$(printf '%s\n' "$dmg_signed" | sed -n 's/^TeamIdentifier=//p')
@@ -294,8 +300,9 @@ for platform in $platforms; do
         put "$app_dmg" "desktop/$dmg" application/x-apple-diskimage
       fi
       if [ -z "${RELEASE_DIR:-}" ]; then
-        sh "$root/scripts/release-put.sh" --clean-uploaded "desktop/$zip" "$root/pion/app/out/mac/$product${beta:+-beta}-$build-arm64-mac.zip"
-        [ -z "$dmg" ] || sh "$root/scripts/release-put.sh" --clean-uploaded "desktop/$dmg" "$root/pion/app/out/mac/$product${beta:+-beta}-$build-arm64-mac.dmg"
+        macout=${MBUI_MAC_OUT:-$root/pion/app/out/mac}
+        sh "$root/scripts/release-put.sh" --clean-uploaded "desktop/$zip" "${macout%/}/$product${beta:+-beta}-$build-arm64-mac.zip"
+        [ -z "$dmg" ] || sh "$root/scripts/release-put.sh" --clean-uploaded "desktop/$dmg" "${macout%/}/$product${beta:+-beta}-$build-arm64-mac.dmg"
       fi
       sh "$root/scripts/mac-feeds.sh" "$app_zip" "$zip" "$build" "$out/mac-latest.json" "$out/mac.yml" "$app_zip.sig" "$dmg"
       put_feed "$out/mac-latest.json" "mac/${beta:+beta/}latest.json" application/json "desktop/$zip=$app_zip"

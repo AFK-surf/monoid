@@ -202,14 +202,21 @@ export const cloudJson = (data: string, o: { origin: string; id: string; name: s
 };
 
 /// The control plane of the test's: its HTTP answered `{}`, its presence socket given each station its state.
-export async function plane(stateOf: (station: string) => object) {
+/// The control plane a station dials: its presence socket says `stateOf(station)` as it connects and on `push()`, and
+/// `send(frame)` says one frame more (a `revoke`); `http`, given, answers its requests (path, body) where `{}` would not.
+export async function plane(stateOf: (station: string) => object, http?: (path: string, body: string) => [number, unknown] | null) {
   const sockets = new Map<WebSocket, string>();
   const sendState = (ws: WebSocket, station: string) => {
     if (ws.readyState === 1) ws.send(JSON.stringify({ type: "state", relay_urls: [], revocations: [], ...stateOf(station) }));
   };
   const server = httpServer((req, res) => {
-    req.resume();
-    req.on("end", () => res.writeHead(200, { "content-type": "application/json" }).end("{}"));
+    const chunks: Buffer[] = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const said = http?.(String(req.url ?? ""), Buffer.concat(chunks).toString("utf8")) ?? null;
+      const [status, body] = said ?? [200, {}];
+      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    });
   });
   const wss = new WebSocketServer({ noServer: true });
   server.on("upgrade", (req, socket, head) => {
@@ -236,7 +243,10 @@ export async function plane(stateOf: (station: string) => object) {
   const push = () => {
     for (const [ws, station] of sockets) sendState(ws, station);
   };
-  return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, push };
+  const send = (frame: object) => {
+    for (const ws of sockets.keys()) if (ws.readyState === 1) ws.send(JSON.stringify(frame));
+  };
+  return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, push, send };
 }
 
 export type Launched = {
@@ -245,6 +255,8 @@ export type Launched = {
   stop: () => Promise<void>;
   kill: () => Promise<void>;
   err: () => string;
+  /// Everything it said so far (stdout and stderr), not only the tail `err` gives.
+  said: () => string;
   alive: () => boolean;
   meshPort: () => number | null;
 };
@@ -301,7 +313,7 @@ export async function launch(data: string, app: string, env: Record<string, stri
     }
     return port;
   };
-  return { child, door, stop, kill, err: tail, alive, meshPort };
+  return { child, door, stop, kill, err: tail, said: () => err, alive, meshPort };
 }
 
 export type Answer = { status: number; text: string; json: any };

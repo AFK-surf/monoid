@@ -132,6 +132,7 @@ pub fn ClientCore::confirm_station_auth_key(
     }
     if resource_key.starts_with("chats:") {
       self.clear_attend_failed_station(resource_key.slice(6, resource_key.length()))
+      self.pc_station_confirmed(resource_key.slice(6, resource_key.length()))
     }
     self.refresh_subs_for_confirmed_key(ws, resource_key)
     // (its downloads waiting on the confirmation go on)

@@ -711,7 +711,16 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
         const changed = await wire({ id: 12, call: "prefs.set", params: { language: lang } });
         assert.ok("ok" in changed, JSON.stringify(changed));
         const id = 21 + index;
-        const before = (await wire({ id, subscribe })).value;
+        // (the list made whole as before, of the rows each station's part keeps: what is kept of the accounts apart let
+        // go of first, so it is read so in each language)
+        sql.run("DELETE FROM pc_view_gen");
+        const made = (await wire({ id, subscribe })).value;
+        // (then read of what is kept apart, once that is made whole in the turns after: the same list)
+        let before = made;
+        for (const frame of (await pion.call(sql, "budget.advance", { ms: 0 })).filter(frame => frame.id === id)) {
+          before = frame.value ?? await pion.call(sql, "collections.applyKeyed", { value: before, ops: frame.delta });
+        }
+        assert.deepEqual(before, made, "the list of what is kept apart is the list made whole");
         const window = v => v.items[0].profile.quota.windows[0];
         assert.equal(typeof window(before).refills, "string");
         assert.equal(window(before).left, 20);

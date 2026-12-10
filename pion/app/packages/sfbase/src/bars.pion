@@ -275,6 +275,8 @@ struct AheadBar {
   ahead : Ahead
   held_now : signals::Signal[String]
   seeded : signals::Signal[String]
+  // (the places_ahead_node that holds it now: made again in the same window, the one before lets go of nothing)
+  mut node : Int
 }
 
 ///|
@@ -430,11 +432,24 @@ pub fn places_ahead_node(v : view::View, src : Source, bar : () -> Option[String
   let mine = match collections::ordered_map_get_mapkey(ahead_bars, shell) {
     Some(b) => b
     Option::None => {
-      let b = AheadBar::{ ahead: Ahead::{ of: "", scope_: "" }, held_now: signals::signal("", same=fn(a, b) { a == b }), seeded: signals::signal("", same=fn(a, b) { a == b }) }
+      let b = AheadBar::{ ahead: Ahead::{ of: "", scope_: "" }, held_now: signals::signal("", same=fn(a, b) { a == b }), seeded: signals::signal("", same=fn(a, b) { a == b }), node: 0 }
       ahead_bars.set(shell, b)
       b
     }
   }
+  ahead_nodes.v += 1
+  let node = ahead_nodes.v
+  mine.node = node
+  // (let go with the node what it held and had not yet told what it is (its seed under way as the window closed or
+  // its shell went wide): else held for good, the bar's places told every station's change with no bar to show them;
+  // not where another node of the same window holds it since, nor where held while the bar is there, as before)
+  v.owns(fn() {
+    if mine.node == node && (places_seed_enabled.v)() {
+      mine.ahead.release(src)
+      mine.held_now.set("")
+    }
+  })
+  |> ignore
   v.reacts(fn() {
     guard signals::untracked(fn() { (src.reads_ahead)() }) else { return None }
     match bar() {

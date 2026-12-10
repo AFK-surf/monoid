@@ -34,6 +34,8 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
   let mine = sec_keyed_at(fn() { sec_mine_devices(lock()) }, fn(d) { settings::text(Some(d), "id") })
   let others = sec_keyed_at(fn() { sec_others(lock()) }, fn(m) { settings::text(Some(m), "sub") })
   let stations = sec_keyed_at(fn() { settings::items(lock(), "stations") }, fn(s) { settings::text(Some(s), "id") })
+  // (newcomers waiting to be let in, of an owner's or admin's page: the core's `waitingPeople`)
+  let waiting = sec_keyed_at(fn() { settings::items(lock(), "waitingPeople") }, fn(w) { settings::text(Some(w), "base") })
   // (what the person's own trusted devices are at odds about, the core's `vaults`: said here too, where one looking
   // for 安全模式 looks, never on 密钥 alone: to people there is one safe mode)
   let vaults = fn() { (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
@@ -89,6 +91,8 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
         // (what the upgrade of safe mode waits for, on the owner's device that is to finish it: first after the state,
         // where one looking for 安全模式 looks first)
         upgrade_keys(l, out)
+        // (newcomers waiting on this owner or admin to let them in: first of what waits on the viewer)
+        waiting_keys(l, out)
         // (what was just done and is not in effect: after the state and the upgrade)
         pending_keys(l, out)
         if settings::flag(l, "mixedBrands") {
@@ -153,6 +157,13 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
       upgrade_line_node(b, core, lock, match utf16::parse_int(({ let xs = k; utf16::slice(xs, utf16::len(upgrade_key), utf16::len(xs)) })) { Ok(x) => x, Err(_) => 0 })
       "pending" => sf::section_heading_node(b, fn() { settings::text(lock(), "pendingText") }, loc="src/sfpages/security.pion@stillfail")
       k if k.starts_with(pending_key) => pending_node(b, core, ws, lock, utf16::substr(k, start=utf16::len(pending_key), end=utf16::len(k)))
+      "newcomers" => sf::section_heading_node(b, fn() { sf::t("web-pages.security.waiting") }, loc="src/sfpages/security.pion@stillfail")
+      // (where the code comes up: this device where it can show one, an app; else the viewer's trusted app)
+      "newcomers-note" => sf::page_section_note_node(b, fn() { if settings::flag(lock(), "canSign") { sf::t("web-pages.security.waitingNote") } else { sf::t("web-pages.security.waitingNoteWeb") } }, loc="src/sfpages/security.pion@stillfail")
+      k if k.starts_with(waiting_key) =>
+      sec_piece_node(b, waiting, utf16::substr(k, start=utf16::len(waiting_key), end=utf16::len(k)), fn(card, w, _) {
+        sec_waiting_node(card, core, ws, w)
+      })
       "mixed-brands" => mixed_brands_node(b)
       "mine" => sf::section_heading_node(b, fn() { sf::t("web-pages.security.myDevices") }, loc="src/sfpages/security.pion@stillfail")
       k if k.starts_with(mine_key) =>
@@ -776,6 +787,51 @@ fn others_keys(l : Option[codec::Json], out : Array[String]) -> Unit {
       out.push(member_key + settings::text(Some(m), "sub"))
     }
   }
+}
+
+///|
+/// The newcomers waiting on this owner or admin to let them in (the core's `waitingPeople`), as the page's list's
+/// blocks (`out`): 待你批准, each a block by its device, then what to do; none while none waits.
+fn waiting_keys(l : Option[codec::Json], out : Array[String]) -> Unit {
+  let rows = settings::items(l, "waitingPeople")
+  if rows.length() == 0 {
+    return
+  }
+  out.push("newcomers")
+  for r in rows {
+    out.push(waiting_key + settings::text(Some(r), "base"))
+  }
+  out.push("newcomers-note")
+}
+
+///|
+/// A waiting block's key: this, then the device's base key.
+// moved to 00_init_order.pion: waiting_key
+
+///|
+/// A newcomer waiting to be let in, `wv` as it is now: who, their device and its code (what their own page shows, to
+/// say aloud), and 通知 TA 现在发起, which tells them (a push, `lock.readyNewcomer`) that this person is here: they ask
+/// again while this device is open, and its code comes up here, as every approval does.
+fn sec_waiting_node(parent : view::View, core : settings::Core, ws : () -> String, wv : () -> Option[codec::Json]) -> Unit {
+  let base = fn() { settings::text(wv(), "base") }
+  let telling = fn() { settings::is_doing(core, ["lock.readyNewcomer"], [("workspace", ws()), ("base", base())]) }
+  sec_said_line_node(parent, fn() { settings::text(wv(), "nameText") }, fn() { "wait" }, fn() { sf::theme().p.warn_ink }, note=fn() { settings::text(wv(), "metaText") }, acts=fn(a) {
+    sec_tap_do_node(a, fn() { sf::t("web-pages.security.waitingReady") }, fn() {
+      let (w, b) = signals::untracked(fn() { (ws(), base()) })
+      // (said as it went: told, told a moment ago, or nobody reached, never "told" for a push that went nowhere)
+      settings::act(core, sf::t("web-pages.security.waitingReady"), "lock.readyNewcomer", settings::obj([("workspace", settings::str(w)), ("base", settings::str(b))]), then=fn(v) {
+        sfbase::toast_later(if settings::flag(Some(v), "told") {
+          sf::t("web-pages.security.waitingReadyDone")
+        } else if settings::flag(Some(v), "off") {
+          sf::t("web-pages.security.waitingReadyOff")
+        } else if settings::flag(Some(v), "cooled") {
+          sf::t("web-pages.security.waitingReadyCooled")
+        } else {
+          sf::t("web-pages.security.waitingReadyNone")
+        })
+      })
+    }, telling)
+  }, acts_shown=fn() { true })
 }
 
 ///|

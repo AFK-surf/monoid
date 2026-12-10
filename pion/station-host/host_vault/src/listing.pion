@@ -45,7 +45,19 @@ fn listing_owner(db : sql_db::Db,session : String,named : String) -> Result[Stri
       Err(_) => return Err(Storage)
     }
   }
-  Err(Refused(403,"name someone who wrote in this chat from the still.fail app"))
+  // (who it may be for, as secrets.ts `#personFor` names them: the people who wrote in it from still.fail)
+  let people : Array[String] = []
+  match db.all("SELECT LOWER(e.author) AS a, MIN(e.at) AS f" + members + " GROUP BY LOWER(e.author) ORDER BY f LIMIT 50", args) {
+    Ok(rows) => {
+      for r in rows {
+        let a = row_text(r,"a")
+        if a.contains("@") && !a.contains(":") { people.push(a) }
+      }
+    }
+    Err(_) => return Err(Storage)
+  }
+  let who = if people.length() > 0 { "the people who wrote in it from still.fail: " + people.join(", ") } else { "no one has written in it from still.fail yet: ask them to write in this chat in the still.fail app, then name them" }
+  Err(Refused(403,named.trim() + " has not written in this chat: name one of " + who + "; or leave person out for whoever started it."))
 }
 
 fn listed(id : String,listing : base_codec::Json) -> Array[(String,base_codec::Json)] {

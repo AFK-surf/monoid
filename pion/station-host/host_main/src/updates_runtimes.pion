@@ -251,6 +251,9 @@ fn agy_host_build() -> Option[String] {
     "x64" => "amd64"
     _ => return None
   }
+  if os == "linux" && (station_sys::stat_raw("/lib/libc.musl-x86_64.so.1").is_some() || station_sys::stat_raw("/lib/libc.musl-aarch64.so.1").is_some()) {
+    return None
+  }
   Some(os + "_" + arch)
 }
 
@@ -513,7 +516,13 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, data : String, app 
   if kind == "hermes" {
     return Seen::{ installed: found is Some(_), version: version, latest: None, how: None, uninstall: uninstall, unremovable: unremovable, at: at, repairable: false, note: Some(said("station.updates.hermesExternal", [])) }
   }
-  let latest = if kind != "agy" && kind != "kiro" { latest_of(w, stop, kind) } else { None }
+  let latest = if kind == "agy" {
+    host_connects::latest_agy(w, stop, agy_host_build(), None)
+  } else if kind != "kiro" {
+    latest_of(w, stop, kind)
+  } else {
+    None
+  }
   let plan = match found { Some(f) => how_to_update(w, path, kind, f); None => how_to_install(path, own, kind) }
   Seen::{ installed: found is Some(_), version: version, latest: latest, how: plan_how(plan), uninstall: uninstall, unremovable: unremovable, at: at, repairable: repairable, note: plan_why(plan) }
 }
@@ -535,11 +544,11 @@ fn running_on(data : String, kind : String) -> Int {
   }
 }
 
-/// versions.ts `stepOf`: the step a line of an installer says it is at (Homebrew's, Claude Code's installer's).
+/// versions.ts `stepOf`: the step a line of an installer says it is at (Homebrew's, Claude Code's installer's, and Antigravity CLI's updater's).
 fn step_of(line : String) -> Option[host_upkeep::Said] {
   let l = line.trim()
-  for s in ["==> Fetching", "==> Downloading"] { if l.starts_with(s) { return Some(said("station.updates.downloading", [])) } }
-  for s in ["==> Installing", "==> Pouring", "==> Upgrading", "==> Moving", "==> Linking", "Setting up Claude Code"] { if l.starts_with(s) { return Some(said("station.updates.installing", [])) } }
+  for s in ["==> Fetching", "==> Downloading", "⟳ Downloading update", "Downloading update"] { if l.starts_with(s) { return Some(said("station.updates.downloading", [])) } }
+  for s in ["==> Installing", "==> Pouring", "==> Upgrading", "==> Moving", "==> Linking", "Setting up Claude Code", "⟳ Extracting files", "Extracting files", "⟳ Installing update", "Installing update"] { if l.starts_with(s) { return Some(said("station.updates.installing", [])) } }
   None
 }
 
@@ -561,10 +570,10 @@ fn agy_content_length(headers_raw : String) -> Int64 {
   0L
 }
 
-let AGY_MANIFESTS_URL : String = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
+let AGY_MANIFESTS_URL : String = host_connects::AGY_MANIFESTS_URL
 
 fn agy_manifest_url(build : String) -> String {
-  AGY_MANIFESTS_URL + "/" + build + ".json"
+  host_connects::agy_manifest_url(None, build)
 }
 
 fn watch_agy_download(

@@ -1,0 +1,197 @@
+// Which station writes are shown at once (`cc_puts.pion`), and what each sets of what its station's overview shows:
+// a write a few lines here, every one of them read off the operation's own params (`client/core-ts/src/ops.ts`), so
+// what is shown is what is sent. A write whose params ask something else (a secret, a field this cannot say before the
+// station does, a value of another shape) is no write here: it goes as every other operation does. Each operation of
+// `ops.ts` is classed in `pion/client-core/write-classes.json`, held by `scripts/check-structure.mjs`.
+
+import "base_codec"
+import "present"
+
+/// Where in a station's overview what a write sets is: a field of the overview (`Root("search")`), an item of one of its
+/// lists by `id` (`Item("connects", id)`), or whether a list of strings has a string (`Member("disabledRuntimes",
+/// "codex")`, whose one field is `PUT_IN`).
+enum PutAt {
+  Root(String)
+  Item(String, String)
+  Member(String, String)
+}
+
+fn PutAt::key(self : PutAt) -> String {
+  match self {
+    PutAt::Root(name) => "root\u{1}" + name
+    PutAt::Item(list, id) => list + "\u{1}" + id
+    PutAt::Member(list, member) => list + "\u{2}" + member
+  }
+}
+
+/// The station says the same value.
+let PUT_EQ : Int = 0
+
+/// The station says the same strings, in any order.
+let PUT_SET : Int = 1
+
+/// The station says none.
+let PUT_GONE : Int = 2
+
+/// `Member`'s one field: whether the string is in the list.
+let PUT_IN : String = "in"
+
+/// One field set (`field` dotted where it is inside another: `share.allow`), and how its station says it.
+struct PutSet {
+  field : String
+  value : base_codec::Json
+  how : Int
+}
+
+/// What a write sets, and where.
+struct PutPlan {
+  at : PutAt
+  sets : Array[PutSet]
+}
+
+/// Whether `profile.put` asks only what is shown at once: its name (a string) or whether it is on (true or false).
+pub fn is_profile_put_shown(name : String, params : base_codec::Json) -> Bool {
+  if name != "profile.put" {
+    return false
+  }
+  match present::cj_at(params, "input") {
+    base_codec::Json::Obj(fs) => {
+      if fs.length() == 0 {
+        return false
+      }
+      for f in fs {
+        let ok = match (f.0, f.1) {
+          ("name", base_codec::Json::Str(s)) => s.length() > 0
+          ("enabled", base_codec::Json::Bool(_)) => true
+          _ => false
+        }
+        if !ok {
+          return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn put_set(field : String, value : base_codec::Json) -> PutSet {
+  PutSet::{ field, value, how: PUT_EQ }
+}
+
+/// Each of `fields` the params give, each of its kind (`b` true or false, `n` a number, `s` a string that is not
+/// empty); none where one given is of another kind or none is given.
+fn put_fields(params : base_codec::Json, fields : Array[(String, String)]) -> Option[Array[PutSet]] {
+  let out : Array[PutSet] = []
+  for f in fields {
+    match (f.1, present::cj_get(params, f.0)) {
+      (_, None) => ()
+      ("b", Some(base_codec::Json::Bool(b))) => out.push(put_set(f.0, base_codec::json_bool(b)))
+      ("n", Some(base_codec::Json::Num(n, r))) => out.push(put_set(f.0, base_codec::Json::Num(n, r)))
+      ("s", Some(base_codec::Json::Str(s))) => if s.length() > 0 { out.push(put_set(f.0, base_codec::json_str(s))) } else { return None }
+      _ => return None
+    }
+  }
+  if out.length() == 0 { None } else { Some(out) }
+}
+
+/// The keys an object has, all of them among `allowed`.
+fn put_only(v : base_codec::Json, allowed : Array[String]) -> Bool {
+  match v {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        if !allowed.contains(f.0) {
+          return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn put_root(name : String, params : base_codec::Json, fields : Array[(String, String)], all : Bool) -> Option[PutPlan] {
+  match put_fields(params, fields) {
+    Some(sets) => if all && sets.length() != fields.length() { None } else { Some(PutPlan::{ at: PutAt::Root(name), sets }) }
+    None => None
+  }
+}
+
+/// The operations a write here may be (`write-classes.json`'s `put`): what else is asked goes as every operation does.
+let PUT_OPS : Array[String] = [
+  "profile.put", "profile.share", "connect.put", "runtime.setEnabled", "search.setPersonal", "diagnostics.setLogs",
+  "autoChats.save", "archiving.save", "context.setAfresh", "network.setCongestion",
+]
+
+/// What write `name` with `params` sets of its station's overview, where it is shown at once; `shown` reads a thing as
+/// it is shown now (for a write that says what it sets only of what is there).
+fn put_plan(name : String, params : base_codec::Json, shown : (PutAt) -> base_codec::Json) -> Option[PutPlan] {
+  match name {
+    "profile.put" => {
+      if !is_profile_put_shown(name, params) {
+        return None
+      }
+      match (present::cj_text(params, "id"), put_fields(present::cj_at(params, "input"), [("name", "s"), ("enabled", "b")])) {
+        (Some(id), Some(sets)) if id.length() > 0 => Some(PutPlan::{ at: PutAt::Item("profiles", id), sets })
+        _ => None
+      }
+    }
+    "search.setPersonal" => put_root("search", params, [("personal", "b")], true)
+    "diagnostics.setLogs" => put_root("diagnostics", params, [("logs", "b")], true)
+    "autoChats.save" => put_root("autoChats", params, [("enabled", "b")], true)
+    "archiving.save" => put_root("archiving", params, [("days", "n"), ("slackDays", "n"), ("reviewed", "b")], true)
+    "context.setAfresh" => put_root("context", params, [("afreshWhenCold", "b"), ("afreshAbove", "n"), ("agyColdAfterHour", "b")], false)
+    "network.setCongestion" => put_root("network", params, [("congestion", "s")], true)
+    "runtime.setEnabled" =>
+    match (present::cj_text(params, "runtime"), present::cj_get(params, "enabled")) {
+      (Some(rt), Some(base_codec::Json::Bool(on))) if rt.length() > 0 =>
+      Some(PutPlan::{ at: PutAt::Member("disabledRuntimes", rt), sets: [put_set(PUT_IN, base_codec::json_bool(!on))] })
+      _ => None
+    }
+    "connect.put" => {
+      // (turning it on or off, whether it must be mentioned, its mode: what its overview says as asked; a token, a
+      // binding, an owner, where it starts are the station's to say)
+      let input = present::cj_at(params, "input")
+      if !put_only(input, ["enabled", "requireMention", "mode"]) {
+        return None
+      }
+      match (present::cj_text(params, "id"), put_fields(input, [("enabled", "b"), ("requireMention", "b"), ("mode", "s")])) {
+        (Some(id), Some(sets)) if id.length() > 0 => Some(PutPlan::{ at: PutAt::Item("connects", id), sets })
+        _ => None
+      }
+    }
+    "profile.share" => {
+      let id = match present::cj_text(params, "id") {
+        Some(id) if id.length() > 0 => id
+        _ => return None
+      }
+      if !put_only(params, ["station", "id", "on", "allow"]) {
+        return None
+      }
+      let at = PutAt::Item("profiles", id)
+      match (present::cj_get(params, "on"), present::cj_get(params, "allow")) {
+        // (no longer shared: its share gone)
+        (Some(base_codec::Json::Bool(false)), None) => Some(PutPlan::{ at, sets: [PutSet::{ field: "share", value: base_codec::Json::Null, how: PUT_GONE }] })
+        // (shared already from here by a list chosen by hand: that list as asked; one shared anew, or following the
+        // workspace's whitelist, is said by its station)
+        (Some(base_codec::Json::Bool(true)), Some(base_codec::Json::Arr(allow))) => {
+          let share = present::cj_at(shown(at), "share")
+          if present::cj_text(share, "role") != Some("host") || present::cj_true(share, "allowAuto") {
+            return None
+          }
+          // (each a station's id, each once: a list of anything else is the station's to read)
+          let names : Array[base_codec::Json] = []
+          for x in allow {
+            match x {
+              base_codec::Json::Str(n) if n.length() > 0 => if !put_names(names, n) { names.push(base_codec::json_str(n)) }
+              _ => return None
+            }
+          }
+          Some(PutPlan::{ at, sets: [PutSet::{ field: "share.allow", value: base_codec::json_arr(names), how: PUT_SET }] })
+        }
+        _ => None
+      }
+    }
+    _ => None
+  }
+}

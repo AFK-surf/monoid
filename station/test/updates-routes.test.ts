@@ -25,7 +25,7 @@ function installed(data: string, channel: string | null): Updates {
   mkdirSync(app, { recursive: true });
   writeFileSync(join(app, "BUILD"), "1300");
   if (channel !== null) writeFileSync(join(app, "CHANNEL"), channel);
-  return new Updates({ app, data, config: new ConfigFile(data), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", env: { PATH: "/nowhere" } });
+  return new Updates({ app, data, config: new ConfigFile(data), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", agyManifests: "http://127.0.0.1:1", env: { PATH: "/nowhere" } });
 }
 
 function rig(updates: Updates | null) {
@@ -237,7 +237,7 @@ test("asked to update with a delta to take first, the station answers at once, i
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   t.after(() => server.close());
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const updates = new Updates({ app, data, config: new ConfigFile(data), origin: () => origin, registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", env: { PATH: "/usr/bin:/bin" }, trusted, timing: { followLook: 200 } });
+  const updates = new Updates({ app, data, config: new ConfigFile(data), origin: () => origin, registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", agyManifests: "http://127.0.0.1:1", env: { PATH: "/usr/bin:/bin" }, trusted, timing: { followLook: 200 } });
   t.after(() => updates.close());
   const ask = rig(updates);
   await ask("POST", "/updates/check");

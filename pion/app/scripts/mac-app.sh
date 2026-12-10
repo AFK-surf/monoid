@@ -108,8 +108,11 @@ PY
 if [ "${MBUI_IN_MAC_APP_SH:-}" = 1 ]; then return 0 2>/dev/null || exit 0; fi
 load_variant
 # (the Pion core's app beside it, never in its place: `sign` and MBUI_MAC_FROM take one core's app alone)
-OUT=$A/out/mac
-[ "$STILLFAIL_CORE" != pion ] || OUT=$A/out/mac-pion
+# MBUI_MAC_OUT: another directory in out/mac's place (its -pion beside it), for a second variant signed beside the first
+# on one machine at once (pipeline.yml's desktop: monoid's beside still.fail's), sharing none of their files.
+OUT=${MBUI_MAC_OUT:-$A/out/mac}
+OUT=${OUT%/}
+[ "$STILLFAIL_CORE" != pion ] || OUT=$OUT-pion
 APPDIR="$OUT/$NAME.app"
 ZIP=$OUT/$ZIP_NAME-$N-arm64-mac.zip
 DMG=$OUT/$ZIP_NAME-$N-arm64-mac.dmg
@@ -117,8 +120,9 @@ mkdir -p "$OUT"
 t0=$(now)
 export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-$MAC_MIN_VERSION}
 # what was built for another one goes (the core's objects, the shell's .a: their keys do not hold it), and the Rust
-# shell builds in a target of its own for it
-if [ "$(cat out/.macos-min 2>/dev/null)" != "$MACOSX_DEPLOYMENT_TARGET" ]; then
+# shell builds in a target of its own for it; only by a build of its own (not `sign`, nor MBUI_MAC_FROM's renaming, which
+# read none of it: two of those at once write nothing they share)
+if [ "${1:-build}" != sign ] && [ -z "${MBUI_MAC_FROM:-}" ] && [ "$(cat out/.macos-min 2>/dev/null)" != "$MACOSX_DEPLOYMENT_TARGET" ]; then
   rm -rf out/core/aarch64-apple-darwin out/pion-ui/macos out/pion-ui/macos-pion
   mkdir -p out && echo "$MACOSX_DEPLOYMENT_TARGET" > out/.macos-min
 fi

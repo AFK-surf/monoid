@@ -11,13 +11,17 @@ import "view"
 // nodes of the window's tree: the same marks, made once, each following what the core says of its chat as it changes.
 
 ///|
-/// A chat's mark (chat_mark's) in `parent` as `tone` says it now (busy, done, alert, wait; anything else none): a dot 8
-/// across, blue filled while it waits on the viewer (wait), a blue ring (chat_mark_ring wide) while only unread (done),
-/// red gone wrong; or at work yellow spokes stepping round in 10. `filled_done`: done filled as wait is (what is not one
-/// chat's mark: the bell's, lit by anything in 待处理). One that comes while it shows fades in over @sf.dur_ms (140 ms
-/// Out, no scale); one there as it is made does not.
-pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : Bool) -> Unit {
+/// A chat's mark (chat_mark's) in `parent` as `tone` says it now (busy, waiting, done, alert, wait; anything else none):
+/// a dot 8 across, blue filled while it waits on the viewer (wait), a blue ring (chat_mark_ring wide) while only unread
+/// (done), red gone wrong; at work yellow spokes stepping round in 10 (busy); waiting on work it started or a colleague
+/// a gently breathing yellow ring 8 across (waiting). `filled_done`: done filled as wait is (what is not one chat's mark:
+/// the bell's, lit by anything in 待处理). `echoed`: while true, what is beside the mark already says it waits (its row's
+/// second line led by the breathing waiting arc), so a waiting ring stands still and is not read out (one waiting image,
+/// one thing breathing, per row). One that comes while it shows fades in over @sf.dur_ms (140 ms Out, no scale); one
+/// there as it is made does not.
+pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : Bool, echoed? : () -> Bool) -> Unit {
   let filled_done = match filled_done { Some(v) => v, None => false }
+  let echoed = match echoed { Some(f) => f, None => fn() { false } }
   let pop = motion::NodeWay::new(1.0)
   parent.box(fn(m) {
     // (one there as it is made does not fade in: only one that comes while it shows)
@@ -35,6 +39,7 @@ pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : B
     m.says(.By(fn() {
       match tone() {
         "busy" | "done" | "alert" | "wait" => Some(view::said(.Image, label=sf::t("web-main.chatMark." + tone())))
+        "waiting" => if echoed() { Option::None } else { Some(view::said(.Image, label=sf::t("web-main.status.waiting"))) }
         _ => Option::None
       }
     }), loc="src/sfpages/chat_mark_node.pion@stillfail")
@@ -45,6 +50,7 @@ pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : B
         "done" => if filled_done { 1 } else { 4 }
         "alert" => 2
         "busy" => 3
+        "waiting" => if echoed() { 6 } else { 5 }
         _ => 0
       }
     }, fn(k, which) {
@@ -66,6 +72,9 @@ pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : B
         .edge(.By(fn() { (chat_mark_ring, ui::tree_theme().color(sf::mark_blue)) }), loc="src/sfpages/chat_mark_node.pion@stillfail")
         |> ignore
         3 => sf::spokes_node(k, mark_busy_side, sf::mark_yellow, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+        // (waiting on work it started or a colleague: a yellow ring, distinct from active spokes; breathing unless its
+        // line beside it breathes already)
+        5 | 6 => waiting_ring_node(k, chat_mark_dot, chat_mark_ring, breathes=which == 5)
         _ => ()
       }
     }, loc="src/sfpages/chat_mark_node.pion@stillfail")
@@ -76,6 +85,30 @@ pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : B
 ///|
 /// A chat's mark's dot across (mark_done's, mark_alert's: S2).
 // moved to 00_init_order.pion: chat_mark_dot
+
+///|
+/// The waiting mark (`waiting` as chat_mark_node's, a sub-chats summary's, a collapsed group head's, an agent's badge
+/// on its model's mark in sfapp's info sheets): `k` a hollow yellow ring `side` across, its edge `ring` wide, breathing
+/// (whole to waiting_breath_low and back in sf::breath_ms) unless `breathes` is false.
+pub fn waiting_ring_node(k : view::View, side : Double, ring : Double, breathes? : Bool) -> Unit {
+  let breathes = match breathes { Some(b) => b, None => true }
+  k
+  .width(.Is(Some(side)), loc="src/sfpages/chat_mark_node.pion@stillfail")
+  .height(.Is(Some(side)), loc="src/sfpages/chat_mark_node.pion@stillfail")
+  .radius(.Is(1.0e6), loc="src/sfpages/chat_mark_node.pion@stillfail")
+  .edge(.By(fn() { (ring, sf::mark_yellow()) }), loc="src/sfpages/chat_mark_node.pion@stillfail")
+  .shrink(.Is(0.0), loc="src/sfpages/chat_mark_node.pion@stillfail")
+  |> ignore
+  if breathes {
+    k.alpha(.By(waiting_breath(k)), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+  }
+}
+
+///|
+/// How a waiting mark on `v` breathes now (its alpha): every waiting mark's one breath (waiting_breath_low, sf::breath_ms).
+pub fn waiting_breath(v : view::View) -> () -> Double {
+  motion::breathe_alpha(v, period_ms=sf::breath_ms, low=waiting_breath_low, resident=true)
+}
 
 ///|
 /// The state line (state_line's) in `parent`, as the core says it now: `text`, what leads it (`lead`), a card's lead

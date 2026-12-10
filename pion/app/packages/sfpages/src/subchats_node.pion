@@ -16,11 +16,12 @@ pub fn led_subchats(opened : Array[sfbase::OpenedChat]) -> Array[sfbase::OpenedC
 }
 
 ///|
-/// Highest-priority status tone across led sub-chats for the bar entry mark: `"fail"` > `"need"` > `"run"` > `""`,
-/// following each row's own `opened_tone` so bar marks and row marks always agree.
+/// Highest-priority status tone across led sub-chats for the bar entry mark: `"fail"` > `"need"` > `"run"` >
+/// `"waiting"` > `""`, following each row's own `opened_tone` so bar marks and row marks always agree.
 pub fn opened_summary_tone(opened : Array[sfbase::OpenedChat]) -> String {
   let mut has_need = false
   let mut has_run = false
+  let mut has_waiting = false
   for o in opened {
     if !o.led || o.archived {
       continue
@@ -29,6 +30,7 @@ pub fn opened_summary_tone(opened : Array[sfbase::OpenedChat]) -> String {
       "alert" => return "fail"
       "wait" => has_need = true
       "busy" => has_run = true
+      "waiting" => has_waiting = true
       _ => ()
     }
   }
@@ -36,17 +38,19 @@ pub fn opened_summary_tone(opened : Array[sfbase::OpenedChat]) -> String {
     "need"
   } else if has_run {
     "run"
+  } else if has_waiting {
+    "waiting"
   } else {
     ""
   }
 }
 
 ///|
-/// Count of active led sub-chats currently running (`opened_tone == "busy"`).
+/// Count of active led sub-chats currently running or waiting on background work (`opened_tone == "busy" | "waiting"`).
 pub fn subchats_running_count(subchats : Array[sfbase::OpenedChat]) -> Int {
   let mut n = 0
   for o in subchats {
-    if !o.archived && sfbase::opened_tone(o) == "busy" {
+    if !o.archived && (match sfbase::opened_tone(o) { "busy" | "waiting" => true, _ => false }) {
       n += 1
     }
   }
@@ -218,7 +222,7 @@ pub fn subchats_search_results(src : Option[sfbase::Source], chat : Option[sfbas
 ///|
 /// Summary status mark on a chat's sub-chats composer pill (`chat_bar_wide_node`, Small `chat_bar_node`), matching
 /// `chat_mark_node`, collapsed sidebar headers, and project rows: `"fail"` -> red dot, `"need"` -> blue dot,
-/// `"run"` -> yellow spokes, `""` -> nothing.
+/// `"run"` -> yellow spokes, `"waiting"` -> breathing yellow ring, `""` -> nothing.
 pub fn subchats_summary_mark_node(parent : view::View, tone : () -> String) -> Unit {
   parent.show(at_once=true, fn() { tone() != "" }, fn(m) {
     m.shrink(.Is(0.0), loc="src/sfpages/subchats_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/subchats_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
@@ -227,6 +231,7 @@ pub fn subchats_summary_mark_node(parent : view::View, tone : () -> String) -> U
         "fail" => 1
         "need" => 2
         "run" => 3
+        "waiting" => 4
         _ => 0
       }
     }, fn(d, which) {
@@ -243,6 +248,7 @@ pub fn subchats_summary_mark_node(parent : view::View, tone : () -> String) -> U
           d.shrink(.Is(0.0), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
           sf::spokes_node(d, 10.0, sf::mark_yellow, loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
         }
+        4 => waiting_ring_node(d, 6.0, proj_mark_ring)
         _ => ()
       }
     }, loc="src/sfpages/subchats_node.pion@stillfail")
@@ -704,7 +710,7 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
   }, corner_shown=fn() { !agents().is_empty() }, corner_w=fn() { row_agents_w_node(row, agents()) }, end_slot=kind_slot_w, corner_end=fn() { row_agents_end_w_node(row, agents()) }, fn(h) {
     h.show(fn() { tone() != "" }, along_row=true, fn(m) {
       sf::style_node(m, fn() { mark_slot() }, in_row=true, loc="src/sfpages/subchats_node.pion@stillfail")
-      chat_mark_node(m, tone)
+      chat_mark_node(m, tone, echoed=fn() { line_kind() == 2 && lead() == "wait" })
     }, loc="src/sfpages/subchats_node.pion@stillfail")
     h.box(fn(n) {
       n.grow(.Is(1.0), loc="src/sfpages/subchats_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/subchats_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/subchats_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore

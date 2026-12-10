@@ -419,6 +419,32 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       }
       open_page(Page::Setting(route))
     }
+    // a workspace's 设置 › 安全 (/w/<ws>/security), as the cloud's push of a newcomer waiting to be let in opens it: its
+    // workspace in view, the page over Home (waiting to be let in, the workspace's waiting page is in its place)
+    "security" => {
+      if ws == "" {
+        return false
+      }
+      let route : settings::Route = settings::Route::Security
+      let away = ws != current
+      if !away && app.nav.top() == Setting(route) {
+        if outside {
+          bring_chosen()
+        }
+        return true
+      }
+      if away {
+        pick_workspace(src, ws)
+      }
+      (shell.v.close_overlays)()
+      if outside || away {
+        (shell.v.home)()
+        if app.nav.top() != Home {
+          app.nav.replace(Home)
+        }
+      }
+      open_page(Page::Setting(route))
+    }
     // a station's web service on a page of its own (its "open on its own", /w/…/s/…/services/<job>): the service over
     // whatever page is open, its workspace's Home under it when it is another workspace's or from outside
     // a station's web service on a page of its own (its "open on its own", /w/…/s/…/services/<job>): the service over

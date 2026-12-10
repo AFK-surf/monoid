@@ -180,3 +180,26 @@ test "a borrower refused a slot as full is told when it opens, though it was nev
   debug_assert(ss_pushed(n, "sh-1", "peer-b").length() == 0, "a station the share does not allow is told nothing")
   let _ = wqu_run_sync("/bin/rm", ["-rf", n.data], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }
+
+test "a share no longer hosted here lets go of its borrowers' slots and forgets who was answered its counts" {
+  let profile = base_codec::json_obj([("id", base_codec::json_str("max")), ("maxConcurrentSessions", base_codec::json_int(1))])
+  let t0 = 100000L
+  let s = ss_host_one("slot-clear", "")
+  let claim = fn(at : Int64, peer : String, session : String) -> base_codec::Json {
+    match s.handle_slot_claim(at, peer, "sh-1", profile, base_codec::json_obj([("session", base_codec::json_str(session))])) {
+      Ok(v) => v
+      Err(e) => panic("claim failed: " + e)
+    }
+  }
+  debug_assert(jtrue(claim(t0, "peer-a", "s1"), "ok"), "peer-a holds the one slot")
+  debug_assert(jtrue(claim(t0 + 1L, "peer-b", "s2"), "capped"), "peer-b answered as full")
+  debug_assert(s.slots.hosted.length() == 1 && s.slots.counted.get("sh-1") is Some(_), "a slot held, two stations answered")
+  // (index.ts `clearHostedSlotsForShare`)
+  s.clear_hosted_slots_for_share(t0 + 2L, "sh-1")
+  debug_assert(s.slots.hosted.length() == 0, "the slot let go")
+  debug_assert(s.slots.counted.get("sh-1") is None, "who was answered its counts forgotten")
+  let mut told = 0
+  for k in s.slots.last_told.keys() { if k.starts_with("sh-1\x00") { told += 1 } }
+  debug_assert(told == 0, "no count kept for its borrowers, " + told.to_string() + " left")
+  let _ = wqu_run_sync("/bin/rm", ["-rf", s.data], "/tmp", Some(["PATH=/usr/bin:/bin"]))
+}

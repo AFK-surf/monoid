@@ -159,15 +159,6 @@ fn SlotBook::hosted_remote_active(self : SlotBook, account_key : String, exclude
   count
 }
 
-// What `peer` was answered of share `id`'s slots, kept as the sig its next change is weighed against.
-fn SlotBook::answered(self : SlotBook, id : String, peer : String, sig : String) -> Unit {
-  self.last_told.set(id + "\x00" + peer, sig)
-  match self.counted.get(id) {
-    Some(m) => m.set(peer, true)
-    None => { let m : Map[String, Bool] = Map::new(); m.set(peer, true); self.counted.set(id, m) }
-  }
-}
-
 fn slot_sig(other_active : Int, cap : Option[Int]) -> String {
   other_active.to_string() + ":" + match cap { Some(c) => c.to_string(); None => "" }
 }

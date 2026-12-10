@@ -1305,6 +1305,92 @@ test "PR2 regressions: serial collapse persistence rollback, UTF-8 16KiB trim, a
 }
 
 ///|
+test "projects list row and project detail show breathing yellow ring when all running chats wait and spokes when any is active" {
+  let waiting_all = signals::signal(true)
+  let over = fn(base : sfbase::Source) -> sfbase::Source {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let wc = if waiting_all.get() { 2.0 } else { 1.0 }
+      if name == "projects" {
+        sfbase::Topic::{
+          value: Some(codec::Json::Object(collections::ordered_map_from_array([
+            ("items", codec::Json::Array([
+              codec::Json::Object(collections::ordered_map_from_array([
+                ("name", codec::Json::String("monoid")),
+                ("chatCount", codec::Json::Number(4.0, Option::None)),
+                ("runningCount", codec::Json::Number(2.0, Option::None)),
+                ("waitingCount", codec::Json::Number(wc, Option::None)),
+                ("latestActiveAt", codec::Json::Number(1700000000000.0, Option::None)),
+                ("hasInfo", codec::Json::True),
+              ])),
+            ])),
+            ("total", codec::Json::Number(1.0, Option::None)),
+            ("unclassifiedCount", codec::Json::Number(0.0, Option::None)),
+            ("crossCount", codec::Json::Number(0.0, Option::None)),
+          ]))),
+          error: Option::None,
+          version: 1,
+        }
+      } else if name == "project" {
+        sfbase::Topic::{
+          value: Some(codec::Json::Object(collections::ordered_map_from_array([
+            ("name", codec::Json::String("monoid")),
+            ("note", codec::Json::String("Core")),
+            ("refs", codec::Json::Array([])),
+            ("chatCount", codec::Json::Number(4.0, Option::None)),
+            ("runningCount", codec::Json::Number(2.0, Option::None)),
+            ("waitingCount", codec::Json::Number(wc, Option::None)),
+            ("latestActiveAt", codec::Json::Number(1700000000000.0, Option::None)),
+            ("hasInfo", codec::Json::True),
+            ("infoRevision", codec::Json::String("rev-1")),
+          ]))),
+          error: Option::None,
+          version: 1,
+        }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    } }
+  }
+  let yellow_rgb = sf::mark_yellow() >> 8
+  let ch = fn(v : Double) { (v * 255.0).round().to_int64() }
+  let edge_rgb = fn(a : Array[Double]) { (ch(a[12]) << 16) | (ch(a[13]) << 8) | ch(a[14]) }
+  let count_rings = fn(t : ui::Tester) {
+    collections::arr_filter(t.drawn_instances(), fn(a) { (a[2] - 6.0).abs() < 0.05 && (a[3] - 6.0).abs() < 0.05 && (a[6] - proj_mark_ring).abs() < 0.05 && a[11] == 0.0 && edge_rgb(a) == yellow_rgb }).length()
+  }
+
+  // 1. Projects list page: all waiting -> hollow yellow ring (no spokes); mixed -> spinning spokes (no yellow ring).
+  let t_list = setting_tester(.Projects, 420.0, over=over, ready=fn() { sffixture::fx_projects_on.v = true })
+  if !(count_rings(t_list) == 1) {
+    panic("projects list all-waiting: expected 1 yellow ring, got \{count_rings(t_list)}")
+  }
+  let spokes_baseline = t_list.drawn_lines().length()
+  waiting_all.set(false)
+  t_list.draw()
+  if !(count_rings(t_list) == 0) {
+    panic("projects list mixed: expected 0 yellow rings, got \{count_rings(t_list)}")
+  }
+  if !(t_list.drawn_lines().length() - spokes_baseline == 8) {
+    panic("projects list mixed: expected +8 spokes lines, got \{t_list.drawn_lines().length() - spokes_baseline}")
+  }
+
+  // 2. Project detail page: all waiting -> hollow yellow ring; mixed -> spinning spokes.
+  waiting_all.set(true)
+  let t_detail = setting_tester(.Project("monoid"), 420.0, over=over, ready=fn() { sffixture::fx_projects_on.v = true })
+  if !(count_rings(t_detail) == 1) {
+    panic("project detail all-waiting: expected 1 yellow ring, got \{count_rings(t_detail)}")
+  }
+  let detail_baseline = t_detail.drawn_lines().length()
+  waiting_all.set(false)
+  t_detail.draw()
+  if !(count_rings(t_detail) == 0) {
+    panic("project detail mixed: expected 0 yellow rings, got \{count_rings(t_detail)}")
+  }
+  if !(t_detail.drawn_lines().length() - detail_baseline == 8) {
+    panic("project detail mixed: expected +8 spokes lines, got \{t_detail.drawn_lines().length() - detail_baseline}")
+  }
+}
+
+///|
 test "grouped list load_more stays reachable when expanded group has >=8 rows and next page lands in collapsed group (Astra M3)" {
   sfbase::projects_reset()
   sfbase::reset()

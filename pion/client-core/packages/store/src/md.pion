@@ -201,10 +201,13 @@ struct LogUsePending {
 pub struct MdBudget {
   mut size : Option[Int]
   evicted : Map[String, Array[String]]
+  /// Markdown read afresh, in characters, by any station's store of the account (`markdown.ts` `readAfresh.chars`):
+  /// what a chat's opening read that was kept neither here nor on the device (`stillfail.md_chars`).
+  mut fresh_chars : Int64
 }
 
 pub fn MdBudget::new() -> MdBudget {
-  MdBudget::{ size: None, evicted: Map::new() }
+  MdBudget::{ size: None, evicted: Map::new(), fresh_chars: 0L }
 }
 
 pub struct MdStore {
@@ -223,6 +226,16 @@ pub struct MdStore {
   pub on_stale : Option[(String, Int, String, String, String) -> Unit]
   later_fn : () -> Unit
   mut asked_later : Bool
+}
+
+/// Markdown of `chars` characters read afresh (`md_of_kept`'s parse): counted for the account (`fresh_chars`).
+pub fn MdStore::read_afresh(self : MdStore, chars : Int) -> Unit {
+  self.budget.fresh_chars = self.budget.fresh_chars + chars.to_int64()
+}
+
+/// Markdown read afresh so far by any station's store of the account, in characters.
+pub fn MdStore::fresh_chars(self : MdStore) -> Int64 {
+  self.budget.fresh_chars
 }
 
 pub fn MdStore::new(
