@@ -587,3 +587,62 @@ test "dropping a workspace releases its exclusive stations' pace buckets while k
   pow_must(base_codec::json_stringify(ws2_after) == base_codec::json_stringify(ws2_before), "ws2 overview unchanged")
   core.stop()
 }
+
+test "legacy profile_row rows with NULL profiled backfill digest on first read, parse 0 on unrelated updates, and still detect same-length recreate" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = pow_open_on(rt, s, 3, 2)
+  let _ = pow_shown(core)
+  let a1 = pow_address(1)
+  let (rev0, len0) = pow_profile_row_meta(core, a1)
+  pow_must(rev0 == 0L && len0 > 0L, "initial profile_row ready")
+
+  // Simulate legacy rows upgraded from an older version (`profiled IS NULL`) and a fresh core memo.
+  match core.db.run("UPDATE profile_row SET profiled = NULL") {
+    sql::SqlResult::Err(e) => panic("profilesOverview work: null legacy profiled: " + e.message)
+    _ => ()
+  }
+  core.clear_profile_rows_memos()
+  core.profiles_overview.clear()
+
+  // First warm read parses legacy rows and backfills `profile_row.profiled`.
+  let warmed = pow_value(core)
+  match core.db.all("SELECT count(*) FROM profile_row WHERE profiled IS NULL") {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => pow_must(sql::col_int64(rs[0], 0) == 0L, "legacy profile_row.profiled backfilled")
+    _ => panic("profilesOverview work: count null profiled failed")
+  }
+  let (parsed0, _, _, _) = pow_work(core)
+
+  // Unrelated overview update (busy count): 0 additional parses because the backfilled digest hits `ProfilePartsMemo`.
+  pow_write(core, 2, pow_overview(2, 2, 9))
+  let after_busy = pow_value(core)
+  let (parsed1, _, _, _) = pow_work(core)
+  pow_must(parsed1 == parsed0, "unrelated update after backfill parsed " + (parsed1 - parsed0).to_string() + " stations")
+  pow_must(base_codec::json_stringify(after_busy) == base_codec::json_stringify(warmed), "unrelated update kept same overview")
+
+  // Recreate `st1` at the same address with `profiled_rev=0` and identical `r.rows` length: hot read still matches cold read.
+  match core.db.run("DELETE FROM station WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(a1)]) {
+    sql::SqlResult::Err(e) => panic("profilesOverview work: delete legacy station: " + e.message)
+    _ => ()
+  }
+  match core.db.run(
+    "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)",
+    params=[base_codec::json_str(a1), base_codec::json_str(pow_overview(1, 2, 0, k=0, used=42))],
+  ) {
+    sql::SqlResult::Err(e) => panic("profilesOverview work: reinsert legacy station: " + e.message)
+    _ => ()
+  }
+  let cold = dk_open(rt, s, FileStation::new())
+  for i in 1..<4 {
+    cold.note_station_link(pow_address(i), ConnectionState::Connected)
+  }
+  let _ = pow_value(cold)
+  cold.stop()
+  let (rev1, len1) = pow_profile_row_meta(core, a1)
+  pow_must(rev1 == 0L && len1 == len0, "recreated legacy station has profiled_rev=0 and identical length")
+  core.forget_profile_rows_workspace(OPS_WS)
+  let hot = pow_value(core)
+  pow_must(base_codec::json_stringify(hot) != base_codec::json_stringify(warmed), "warm core saw recreated station's new usage")
+  pow_must(base_codec::json_stringify(hot) == base_codec::json_stringify(pow_fresh(core)), "recreated legacy station: hot read matches cold read")
+  core.stop()
+}

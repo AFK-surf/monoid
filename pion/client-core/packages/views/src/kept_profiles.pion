@@ -233,7 +233,23 @@ fn kept_stations_for_profiles(
         match memo { Some(m) => m.parsed += 1; None => () }
         match base_codec::json_parse(text) {
           base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => {
-            match (memo, rows_key) {
+            let effective_key = match rows_key {
+              Some(k) => Some(k)
+              None => match (memo, r[5]) {
+                (Some(_), base_codec::Json::Num(_, _)) if !db.is_read_only() => {
+                  let digest = crypto::sha256_hex(text.to_bytes())
+                  match db.run(
+                    "UPDATE profile_row SET profiled = ? WHERE address = ? AND key = ? AND (profiled IS NULL OR profiled = '') AND EXISTS (SELECT 1 FROM station_part_profiles WHERE address = ? AND profiled_rev = ?)",
+                    params=[base_codec::json_str(digest), base_codec::json_str(address), base_codec::json_str(key), base_codec::json_str(address), r[5]],
+                  ) {
+                    sql::SqlResult::Ok(n) if n > 0 => ppm_rows_key(r[5], Some(digest))
+                    _ => None
+                  }
+                }
+                _ => None
+              }
+            }
+            match (memo, effective_key) {
               (Some(m), Some(k)) => m.rows.set(address, (k, items))
               _ => ()
             }
