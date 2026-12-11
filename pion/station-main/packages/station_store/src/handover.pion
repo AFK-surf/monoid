@@ -439,6 +439,9 @@ pub fn chat_page(
   if table == "session_usage" {
     return db.all("SELECT * FROM session_usage WHERE session = ?1", [target_id])
   }
+  if table == "cut_off_let_be" {
+    return db.all("SELECT * FROM cut_off_let_be WHERE session = ?1", [target_id])
+  }
   Err(sql_db::sql_error(1, "unsupported handover table: " + table))
 }
 
@@ -1305,6 +1308,32 @@ fn import_opened_row(
   Ok(0)
 }
 
+/// A person's letting be of a chat a restart cut off put in (1:1 with `handover.ts` `importRows`): the one of its
+/// session as it was let be there, what was here of it before put back if the hand-over fails. Counted as it came.
+fn import_let_be_row(
+  db : sql_db::Db,
+  next : HandoverImportState,
+  r : Map[String, base_codec::Json],
+) -> Result[Int, sql_db::SqlError] {
+  let (sess_j, turn_j, at_j) = match (sql_db::row_val(r, "session"), sql_db::row_val(r, "turn"), sql_db::row_val(r, "at")) {
+    (Str(s), Str(t), Num(a, _)) => (base_codec::json_str(s), base_codec::json_str(t), base_codec::json_num(a))
+    _ => return Ok(0)
+  }
+  let was = db.first("SELECT * FROM cut_off_let_be WHERE session = ?1", [sess_j])?
+  let same = match was {
+    Some(old) => base_codec::json_stringify(sql_db::row_val(old, "turn")) == base_codec::json_stringify(turn_j) && base_codec::json_stringify(sql_db::row_val(old, "at")) == base_codec::json_stringify(at_j)
+    None => false
+  }
+  if !same {
+    let _ = db.run("INSERT OR REPLACE INTO cut_off_let_be (session, turn, at) VALUES (?1, ?2, ?3)", [sess_j, turn_j, at_j])?
+    match was {
+      None => next.added_rows.push(("cut_off_let_be", [("session", sess_j)]))
+      Some(old) => record_before_row(next, "cut_off_let_be", "session", base_codec::json_stringify(sess_j), old)
+    }
+  }
+  Ok(1)
+}
+
 fn import_other_row(
   db : sql_db::Db,
   next : HandoverImportState,
@@ -1422,6 +1451,9 @@ fn import_other_row(
       Some(old) => record_before_row(next, "session_usage", "session", base_codec::json_stringify(sess_j), old)
     }
     return Ok(1)
+  }
+  if table == "cut_off_let_be" {
+    return import_let_be_row(db, next, r)
   }
   if table == "opened_chats" {
     return import_opened_row(db, next, r)

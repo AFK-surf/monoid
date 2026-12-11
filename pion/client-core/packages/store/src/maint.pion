@@ -523,7 +523,11 @@ pub fn logs_to_count(db : sql::Sql) -> Bool {
   }
   for t in log_cursor_tables() {
     match db.all("SELECT 1 FROM log_bytes_done WHERE tbl = ? AND station = ''", params=[base_codec::json_str(t.0)]) {
-      sql::SqlResult::Ok(rows) => if rows.length() == 0 { return true }
+      sql::SqlResult::Ok(rows) =>
+      // (the trees where none is kept yet: none to count, as `count_logs_part` skips them)
+      if rows.length() == 0 && !(t.0 == "md_kept" && room_rows(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'md_kept'", []).length() == 0) {
+        return true
+      }
       sql::SqlResult::Err(_) => return false
     }
   }

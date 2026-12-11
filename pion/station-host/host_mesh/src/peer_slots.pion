@@ -1,5 +1,6 @@
 import "base_codec"
 import "station_common"
+import "station_mesh"
 import "station_sys"
 
 // An ordinary ask the local slot budget has no room for (`below_capacity`, `hub_below_capacity`) waits its turn,
@@ -40,7 +41,8 @@ fn Plane::ask(self : Plane,wanted : Option[String],id : String,request : base_co
   // (none goes before an ask of its kind already waiting for the same station)
   if waits && slot_deadline == 0L && self.net.bus.slot_waits_for(slot_lane(id,method)) { wait(); return }
   if body.is_none() && source.is_none() && meter.is_none() && self.hub_ask(wanted,id,request,listed,answer,now,secs,background=background,wait_slot=if waits { Some(wait) } else { None }) { return }
-  match self.ask_start(wanted,id,request,body,listed,answer,now,secs,source=source,allow_rig=allow_rig,keep_on_no_bytes=keep_on_no_bytes,background=background,meter=meter) {
+  // (`wake` is for the hub alone: a station reached directly is awake, and never sees it)
+  match self.ask_start(wanted,id,station_mesh::hub_ask_body(request),body,listed,answer,now,secs,source=source,allow_rig=allow_rig,keep_on_no_bytes=keep_on_no_bytes,background=background,meter=meter) {
     Ok(_) => ()
     Err((why,unreached)) => {
       if unreached && self.net.endpoint < 0L && self.mesh_bind_eligible() && self.net.bus.wait_ms > 0L && self.inbox.stopping.load() == 0 {

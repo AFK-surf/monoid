@@ -823,7 +823,9 @@ test("the first settings subscriptions answer before cache.usage on a device hol
     }
     assert.deepEqual([...answered.keys()].sort(), [20, 21, 22, 23, 24, 25]);
     assert.equal([...answered.keys()].at(-1), 20, JSON.stringify([...answered.keys()]));
-    assert.ok(answered.get(20).ok.chats.length >= 40);
+    // (all of them counted, the first few alone answered with their titles: `cache.usage` with no `first`)
+    assert.ok(answered.get(20).ok.count >= 40, JSON.stringify(answered.get(20).ok.count));
+    assert.equal(answered.get(20).ok.chats.length, 8);
     const target = { station, thread: 100 };
     const changes = [
       { id: 31, subscribe: { topic: "chat", ...target } },

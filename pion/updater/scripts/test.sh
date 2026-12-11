@@ -8,6 +8,7 @@
 #    - 4b: Atomic swap immediate crash -> fast zombie-reap detection + rollback + quarantine + relaunch old
 #    - 4c: Real TS `release-sign.ts` (desktop + station) -> `verify-manifest` -> `stage` -> `launch-slot` -> `commit-health` + GC
 #    - 4d: Immutable slot crash (fast reap) + hung trial child termination -> rollback + quarantine
+#    - 4d': A slot that crashes once is launched again within its attempts and committed, not quarantined
 #    - 4e: `recover` under unwritable target parent preserves backup & state, then recovers idempotently
 #    - 4f: `apply-mac` refuses in-flight `Trial` without destroying existing backup
 #    - 4g: Crash mid-`Swapping` after RENAME_SWAP before backup rename -> `recover` restores OLD without blacklisting candidate
@@ -244,6 +245,33 @@ if kill -0 "$HUNG_PID" 2>/dev/null; then
 fi
 grep -q '"badBuilds":\[401,402\]' "$T4/state/state.json"
 echo "E2E 4d PASS: crashing slot reaped fast & hung trial child killed before rollback"
+
+# 4d'. A slot that dies on its first start and comes up on its second (an app that steps around its own crash on the next
+# start) is launched again within its attempts and committed, never quarantined for the one crash.
+T4B="$work/e2e-slot-crash-once"
+mkdir -p "$T4B/releases/450" "$T4B/releases/451" "$T4B/state"
+cat > "$T4B/releases/450/app" <<EOF
+#!/bin/sh
+echo "fallback-450" >> "$T4B/ran.txt"
+EOF
+cat > "$T4B/releases/451/app" <<EOF
+#!/bin/sh
+echo "start-451" >> "$T4B/ran.txt"
+[ -f "$T4B/crashed-once" ] || { : > "$T4B/crashed-once"; exit 139; }
+"$BIN" commit-health --state-dir "$T4B/state" --build 451
+EOF
+chmod +x "$T4B/releases/450/app" "$T4B/releases/451/app"
+printf 'build=451\nsha256=test\n' > "$T4B/releases/451/.updater-slot-verified"
+printf '{"schemaVersion":1,"phase":"staged","currentBuild":450,"previousBuild":0,"pendingBuild":451,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","stagedSha256":"test","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+  "$T4B/releases/451" > "$T4B/state/state.json"
+"$BIN" launch-slot --root "$T4B" --state-dir "$T4B/state" --exe app --health-timeout-ms 6000
+[ "$(grep -c 'start-451' "$T4B/ran.txt")" = 2 ] || { echo "FAIL: build 451 was not launched exactly twice" >&2; cat "$T4B/ran.txt" >&2; exit 1; }
+! grep -q 'fallback-450' "$T4B/ran.txt" || { echo "FAIL: rolled back to 450 after one crash" >&2; exit 1; }
+grep -q '"phase":"committed"' "$T4B/state/state.json"
+grep -q '"currentBuild":451' "$T4B/state/state.json"
+grep -q '"badBuilds":\[\]' "$T4B/state/state.json"
+grep -q 'exited before its health commit; launching it again attempt=2' "$T4B/state/updater.log"
+echo "E2E 4d' PASS: a slot that crashed once was launched again and committed, not quarantined"
 
 # 4e. (R1) recover with unwritable target parent MUST fail non-zero and preserve backup & state; then succeed idempotently
 T5="$work/e2e-recover-ro"
@@ -1048,5 +1076,29 @@ printf '{corrupt\n' > "$T20/state/state.json"
 "$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
 wait_file_grep "$T20/ran.log" "ver=1607 path=$T20/root/releases/1607/app cwd=$T20_ROOT_REAL" 30 0.05
 echo "E2E 4s PASS: launch-slot --run-dir current fixed path, cwd=root, idempotency, active-trial forward, rollback marker invalidation, live-instance deferral, equal-length repair, and fallbacks verified"
+
+# 4t. Manual installer `--clear-quarantine` unblocks a previously quarantined build while keeping other badBuilds and downgrade guard
+T21="$work/e2e-clear-quarantine"
+mkdir -p "$T21/root/releases/1700" "$T21/root/releases/1702" "$T21/root/releases/1699" "$T21/state"
+for b in 1699 1700 1702; do
+  printf '#!/bin/sh\nexit 0\n' > "$T21/root/releases/$b/app"
+  chmod +x "$T21/root/releases/$b/app"
+done
+printf '{"schemaVersion":1,"phase":"idle","currentBuild":1700,"previousBuild":0,"pendingBuild":0,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"","stagedSha256":"","backupPath":"","targetPath":"","badBuilds":[1701,1702],"lastError":"trial failed","updatedAt":1}\n' \
+  > "$T21/state/state.json"
+if "$BIN" stage-slot --root "$T21/root" --state-dir "$T21/state" --build 1702 --exe app 2>/dev/null; then
+  echo "FAIL: stage-slot without --clear-quarantine must refuse quarantined build 1702" >&2
+  exit 1
+fi
+if "$BIN" stage-slot --root "$T21/root" --state-dir "$T21/state" --build 1699 --exe app --clear-quarantine 2>/dev/null; then
+  echo "FAIL: stage-slot --clear-quarantine must still refuse downgrade 1699 < 1700" >&2
+  exit 1
+fi
+"$BIN" stage-slot --root "$T21/root" --state-dir "$T21/state" --build 1702 --exe app --clear-quarantine
+grep -Fq '"phase":"staged"' "$T21/state/state.json"
+grep -Fq '"pendingBuild":1702' "$T21/state/state.json"
+grep -Fq '"badBuilds":[1701]' "$T21/state/state.json"
+grep -q 'stage-slot: cleared quarantine for build=1702' "$T21/state/updater.log"
+echo "E2E 4t PASS: stage-slot --clear-quarantine unblocks target build, preserves other badBuilds and downgrade guard"
 
 echo "ALL pion/updater TESTS PASSED"

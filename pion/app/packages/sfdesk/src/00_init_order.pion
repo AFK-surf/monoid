@@ -1660,6 +1660,12 @@ fn rail_ws_list() -> ui::Style {
 // origin: rail_node.mbt:990:1:27:27
 let rail_bar_w : Double = 3.0
 
+// origin: rail_node.mbt:993:1:29:29
+let rail_bar_out : Double = 6.0
+
+// origin: rail_node.mbt:996:1:30:30
+let rail_bar_down : Double = 8.0
+
 // origin: rail_node.mbt:987:1:28:28
 fn rail_bar() -> ui::Style {
   style_kept(115, fn() { ui::style(w=.Fixed(rail_bar_w), h=.S3_5, radius=.Sm, bg=.Fg) })
