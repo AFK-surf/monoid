@@ -288,7 +288,9 @@ test "read bounds: the chats of an ID or a session read as many of SQLite's step
     steps.push(sum)
     was_steps.push(was_sum)
   }
-  ts_must(steps[0] == steps[1], "steps " + steps[0].to_string() + " at 200 chats vs " + steps[1].to_string() + " at 2,000")
+  // (within a few steps: some builds of SQLite step past a row or two of the key's neighbours before they seek, for
+  // `archived IN (0, 1)`, as the rows beside it lie; never as many as the station holds)
+  ts_must(steps[1] <= steps[0] + 16L && steps[0] <= steps[1] + 16L, "steps " + steps[0].to_string() + " at 200 chats vs " + steps[1].to_string() + " at 2,000")
   // (each half a step down its own index: the session's by one led by `(station, session)`, which it names not)
   let plan = ts_rows(core, "EXPLAIN QUERY PLAN " + CHAT_OF_ID_OR_SESSION, [base_codec::json_str("ws/large"), base_codec::json_str("two")])
   let told = plan.join(" ")
