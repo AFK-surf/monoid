@@ -76,7 +76,15 @@ export type PresenceParts = {
   every?: (ms: number, f: () => void) => () => void;
   /// One-shot timer for bounded failure retries (tests: theirs).
   after?: (ms: number, f: () => void) => () => void;
+  /// What ends the process on a lock handover failed half way (`HandoverFailed`): thrown on a tick of its own, where
+  /// nothing catches it (tests: theirs).
+  fatal?: (error: Error) => void;
 };
+
+/// Ends the process: `error` thrown where nothing catches it (main.ts says it as an uncaught exception).
+const endProcess = (error: Error) => process.nextTick(() => {
+  throw error;
+});
 
 /// Whether another station uses this one's key, as its sockets end (`ended`) and hold (`steady`): REPLACED_IN_A_ROW
 /// replaced in a row before they held is a conflict, which only a socket that held a heartbeat ends. Not on its open:
@@ -111,7 +119,7 @@ export class Replaced {
 }
 
 /// Keeps the socket for good (until interrupted): open while the station is up.
-export const presence = ({ cloud, key, up, spec, said, every = wall.every, after = wall.after }: PresenceParts) => Effect.gen(function* () {
+export const presence = ({ cloud, key, up, spec, said, every = wall.every, after = wall.after, fatal = endProcess }: PresenceParts) => Effect.gen(function* () {
   const until = (wanted: boolean) => SubscriptionRef.changes(up).pipe(Stream.filter((now) => now === wanted), Stream.runHead);
   let backoff = 1000;
   const writePresence = presenceWriter(cloud.state.data);
@@ -136,7 +144,7 @@ export const presence = ({ cloud, key, up, spec, said, every = wall.every, after
     const plane = spec();
     // The socket, until it ends or the station stops answering (then it is closed: offline at the cloud).
     const notAnswering = { why: `station not answering; went offline at ${plane.name}`, code: null, held: false, reconnectNow: false };
-    const ended = yield* Effect.result(Effect.raceFirst(connect(s, key, plane, said, every, after, replaced, writePresence), Effect.as(until(false), notAnswering)));
+    const ended = yield* Effect.result(Effect.raceFirst(connect(s, key, plane, said, every, after, replaced, writePresence, fatal), Effect.as(until(false), notAnswering)));
     lapse(s);
     if (ended._tag === "Success") replaced.ended(ended.success.code, ended.success.held);
     const why = ended._tag === "Success" ? ended.success.why : failureText(ended.failure);
@@ -212,7 +220,7 @@ function cloudSaid(event: unknown, said?: (event: CloudSaid) => void): boolean {
 
 /// One socket, signed at connect like enrollment: succeeds with why it ended when the cloud closes it (its code, and
 /// whether it held a heartbeat first), fails when it can't be had or breaks; closed when interrupted.
-const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((event: CloudSaid) => void) | undefined, every: (ms: number, f: () => void) => () => void, after: (ms: number, f: () => void) => () => void, replaced: Replaced, writePresence: ReturnType<typeof presenceWriter>) =>
+const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((event: CloudSaid) => void) | undefined, every: (ms: number, f: () => void) => () => void, after: (ms: number, f: () => void) => () => void, replaced: Replaced, writePresence: ReturnType<typeof presenceWriter>, fatal: (error: Error) => void) =>
   Effect.callback<{ why: string; code: number | null; held: boolean; reconnectNow?: boolean }, Error>((resume) => {
     let created: WebSocket | undefined;
     let ping: (() => void) | undefined;
@@ -268,6 +276,12 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
       // callbacks, which ended the process. The socket is ended: the
       // plane says its state again as the next one opens (its first frame, cloud/src/station.ts), with the backoff.
       notKept = (error: unknown) => {
+        // (a handover failed half way: the process ends, wherever this was called from, a listener of cloud.json too)
+        if (error instanceof HandoverFailed) {
+          log.error("presence", "a lock handover failed half way; the station ends, and the next process reads the lock files as they are", writeFailure((error.cause ?? error) as NodeJS.ErrnoException));
+          socket.terminate();
+          return fatal(error);
+        }
         const e = error instanceof Error ? (error as NodeJS.ErrnoException & { dest?: string }) : new Error(String(error));
         log.error("presence", "what the control plane said was not taken; taken as it says it again", writeFailure(e));
         failed ??= e;
@@ -524,6 +538,17 @@ export function writeFailure(e: NodeJS.ErrnoException & { dest?: string }): Reco
   };
 }
 
+/// A lock handover (cloud/state.ts `succeed`) that failed after it began: its files half moved, or cloud.json not
+/// saying the workspace whose lock is the home one now. The one write failure in a socket's events that is thrown on and
+/// ends the process: serving on from files half moved is worse, and the next process reads them as they are. Making
+/// it one step that can be taken back is a change of its own.
+export class HandoverFailed extends Error {
+  constructor(cause: unknown) {
+    super(`a lock handover failed half way: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = "HandoverFailed";
+  }
+}
+
 /// The cloud took the socket: a station it had removed is in its workspace again.
 function takenBack(s: CloudState, plane: ProviderSpec) {
   if (!s.removed()) return;
@@ -584,14 +609,20 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
     const moved = was !== null && typeof body.workspace === "string" && body.workspace !== was.workspace;
     const oldHomeStillIn = moved && incomingJoined.some((j) => j.workspace === was.workspace);
     const keptThere = moved && s.chain() === null && (s.chain(body.workspace) !== null || s.pendingLock(body.workspace) !== null);
-    // What this process holds that the frame changes before cloud.json is written, and the lock files the handover
-    // moved: put back where it is not written (a full disk), as if the frame never came; the handover's files removed
-    // only once it is (cloud/state.ts `succeed`).
+    // What this process holds that the frame changes before cloud.json is written: put back where it is not written
+    // (a full disk), as if the frame never came.
     const back = s.heldBack();
-    const handover = !moved ? null : oldHomeStillIn
-      ? s.succeed(body.workspace, true)
-      : (keptThere || (was.joined ?? []).some((j) => j.workspace === body.workspace)) ? s.succeed(body.workspace, false) : null;
-    const took = handover !== null;
+    const handingOver = moved && (oldHomeStillIn || keptThere || (was.joined ?? []).some((j) => j.workspace === body.workspace));
+    // A handover begins only where the lock's places take its writes now (`handoverRoom`; else the frame is not
+    // taken, nothing moved). Begun, it is not one step with cloud.json yet: failing half way (a rename, or cloud.json
+    // after it), it ends the process (`HandoverFailed`), which is better than serving on with the files half moved.
+    if (handingOver) s.handoverRoom();
+    let took = false;
+    try {
+      took = handingOver && s.succeed(body.workspace, oldHomeStillIn);
+    } catch (error) {
+      throw new HandoverFailed(error);
+    }
     const clearedRigWorkspaces: string[] = [];
     const skippedRigWs = new Set<string>();
     const locked = s.chain() !== null;
@@ -753,11 +784,10 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
         }
       });
     } catch (error) {
-      handover?.undo();
+      if (took) throw new HandoverFailed(error);
       back();
       throw error;
     }
-    handover?.commit();
     if (skippedRigWs.size > 0) skippedRigState.set(s, { skipped: skippedRigWs, frame: body });
     else skippedRigState.delete(s);
     // When no rig workspaces remain at all, remove grants.json; otherwise Rig's cloud listener clears each workspace's grants individually.

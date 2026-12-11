@@ -123,9 +123,7 @@ test("stillfail lock reset emits signed reset receipt for home & joined locks, s
     assert.deepEqual(bodyJoinReset.reset, rawJoinReceipt);
 
     // Home promotion (`succeed`) moves reset receipts alongside lock files.
-    const handover = cloud.succeed("ws_join", true);
-    assert.ok(handover);
-    handover.commit();
+    assert.equal(cloud.succeed("ws_join", true), true);
     assert.equal(existsSync(resetReceiptPath(lockPath(data))), true);
     assert.equal(existsSync(resetReceiptPath(joinedLockPath(data, "ws_home"))), true);
     const promotedHomeReceipt = parseLockResetReceipt(JSON.parse(readFileSync(resetReceiptPath(lockPath(data)), "utf8")));

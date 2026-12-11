@@ -3,7 +3,7 @@
 // change and told to whoever listens; the file is watched only for `enroll` writing it from another process.
 import { CloudTransport, type CloudEntry } from "./transport.ts";
 import type { Clock } from "effect";
-import { type FSWatcher, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, watch } from "node:fs";
+import { type FSWatcher, existsSync, mkdirSync, readFileSync, rmSync, statSync, watch } from "node:fs";
 import { dirname, join } from "node:path";
 import { nowSecs, renameSyncRetrying, writePrivate } from "../ops/files.ts";
 import { wall } from "../ops/fibers.ts";
@@ -147,16 +147,6 @@ const turnedOffPath = (path: string) => `${path}.off`;
 /// Signed receipt emitted when `stillfail lock reset` moves a pinned lock aside, served on `GET /lock` while unpinned
 /// and deleted as soon as a lock is pinned again.
 export const resetReceiptPath = (path: string) => `${path}.reset-receipt`;
-/// A lock file a handover (`Cloud.succeed`) set aside from the place another took, until cloud.json says the handover:
-/// beside it under this name.
-export const HANDOVER_ASIDE = ".handover-before";
-/// A lock handover made and not yet said in cloud.json: `commit` once it is, `undo` where it is not (`Cloud.succeed`).
-export type Handover = { commit(): void; undo(): void };
-/// What a failed write says in the log: its code and words.
-const writeFailureOf = (e: unknown): Record<string, string> => ({
-  ...(typeof (e as NodeJS.ErrnoException)?.code === "string" ? { code: (e as NodeJS.ErrnoException).code! } : {}),
-  error: e instanceof Error ? e.message : String(e),
-});
 
 function readResetReceipt(path: string): LockResetReceipt | null {
   try {
@@ -1296,132 +1286,74 @@ export class Cloud {
   /// A workspace it joined takes over as its home one, the home it was taken out of gone (or, its home not locked, any
   /// the plane makes its home that it keeps a lock for: presence.ts `took`): that
   /// workspace's lock, pinned or named by joining, is the home one's now (lock.json, lock-pending.json), the old home's
-  /// forgotten. Refused (null) while the home one is locked and that workspace's lock is not pinned here: the station
-  /// stays where its lock keeps it; and while a handover before left a file aside (`HANDOVER_ASIDE`): nothing is moved
-  /// over what was put back of it.
-  ///
-  /// One step with the workspace cloud.json names: the handover given back is `commit`ted once cloud.json is written,
-  /// and `undo`ne where anything before failed (presence.ts `applyFrame`). Until then each file is only renamed, never
-  /// overwritten or removed: a lock file in a target's place is renamed aside first (`HANDOVER_ASIDE`), and those
-  /// aside are removed only by `commit`. `undo` renames each back, the last first, and this process's locks are as
-  /// they were: a full disk (ENOSPC) refusing a rename or cloud.json leaves every lock file as it was, and the step
-  /// taken again does it whole. An `undo` that fails itself stops at once and leaves the files aside where they are.
-  succeed(ws: string, demoteOldHome = false): Handover | null {
-    if (this.chain() !== null && this.chain(ws) === null) return null;
-    const left = this.handoverLeft();
-    if (left.length > 0) {
-      log.error("lock", "a lock handover that failed left files aside that were not put back; no handover is made until they are", { files: left });
-      return null;
-    }
+  /// forgotten. Refused (false) while the home one is locked and that workspace's lock is not pinned here: the station
+  /// stays where its lock keeps it.
+  succeed(ws: string, demoteOldHome = false): boolean {
+    if (this.chain() !== null && this.chain(ws) === null) return false;
     const oldHome = this.state?.workspace ?? null;
-    const demote = demoteOldHome && oldHome !== null && oldHome !== "" && oldHome !== ws;
     this.writing = true;
-    // (each rename done, by the order they were done: undone the last first)
-    const done: (readonly [string, string])[] = [];
-    const aside: string[] = [];
-    const rename = (from: string, to: string) => {
-      renameSyncRetrying(from, to); // sync: atomic lock handover beside cloud.json
-      done.push([from, to]);
-    };
-    const move = (from: string, to: string) => {
-      if (existsSync(to)) { // sync: atomic lock handover beside cloud.json
-        rename(to, `${to}${HANDOVER_ASIDE}`);
-        aside.push(`${to}${HANDOVER_ASIDE}`);
-      }
-      if (existsSync(from)) rename(from, to); // sync: atomic lock handover beside cloud.json
-    };
-    const undoFiles = (): boolean => {
-      for (const [from, to] of [...done].reverse()) {
-        try {
-          renameSyncRetrying(to, from); // sync: the same lock handover, put back
-        } catch (back) {
-          log.error("lock", "a lock file of a handover that failed was not put back; the files aside are kept, and no handover is made until they are put back", { from: to, to: from, ...writeFailureOf(back) });
-          return false;
-        }
-        done.pop();
-      }
-      return true;
-    };
     try {
-      if (demote) {
-        mkdirSync(dirname(joinedLockPath(this.data, oldHome!)), { recursive: true }); // sync: atomic lock handover beside cloud.json
-        move(lockPath(this.data), joinedLockPath(this.data, oldHome!));
-        move(turnedOffPath(lockPath(this.data)), turnedOffPath(joinedLockPath(this.data, oldHome!)));
-        move(resetReceiptPath(lockPath(this.data)), resetReceiptPath(joinedLockPath(this.data, oldHome!)));
-        move(pendingLockPath(this.data), joinedPendingPath(this.data, oldHome!));
+      if (demoteOldHome && oldHome !== null && oldHome !== "" && oldHome !== ws) {
+        mkdirSync(dirname(joinedLockPath(this.data, oldHome)), { recursive: true }); // sync: atomic lock handover beside cloud.json
+        for (const [from, to] of [
+          [lockPath(this.data), joinedLockPath(this.data, oldHome)],
+          [turnedOffPath(lockPath(this.data)), turnedOffPath(joinedLockPath(this.data, oldHome))],
+          [resetReceiptPath(lockPath(this.data)), resetReceiptPath(joinedLockPath(this.data, oldHome))],
+          [pendingLockPath(this.data), joinedPendingPath(this.data, oldHome)],
+        ] as const) {
+          if (existsSync(from)) renameSyncRetrying(from, to); // sync: atomic lock handover beside cloud.json
+          else rmSync(to, { force: true }); // sync: atomic lock handover beside cloud.json
+        }
       }
-      move(joinedLockPath(this.data, ws), lockPath(this.data));
-      move(turnedOffPath(joinedLockPath(this.data, ws)), turnedOffPath(lockPath(this.data)));
-      move(resetReceiptPath(joinedLockPath(this.data, ws)), resetReceiptPath(lockPath(this.data)));
-      move(joinedPendingPath(this.data, ws), pendingLockPath(this.data));
-    } catch (error) {
-      undoFiles();
-      wall.after(100, () => (this.writing = false)); // timer: a debounce of a burst (its own renames, which the watch sees a moment later)
-      throw error;
+      for (const [from, to] of [
+        [joinedLockPath(this.data, ws), lockPath(this.data)],
+        [turnedOffPath(joinedLockPath(this.data, ws)), turnedOffPath(lockPath(this.data))],
+        [resetReceiptPath(joinedLockPath(this.data, ws)), resetReceiptPath(lockPath(this.data))],
+        [joinedPendingPath(this.data, ws), pendingLockPath(this.data)],
+      ] as const) {
+        if (existsSync(from)) renameSyncRetrying(from, to); // sync: atomic lock handover beside cloud.json
+        else rmSync(to, { force: true });
+      }
+    } finally {
+      wall.after(100, () => (this.writing = false));
     }
-    // This process's locks as the files are now, what they were kept for `undo`.
-    const was = {
-      lock: this.lock,
-      joinedLocks: new Map(this.joinedLocks),
-      joinedPending: new Map(this.joinedPending),
-      offLogs: new Map(this.offLogs),
-      resetReceipts: new Map(this.resetReceipts),
-      planeLockSeqs: new Map(this.planeLockSeqs),
-    };
     this.lock = readLock(this.data);
     this.joinedLocks.delete(ws);
     this.joinedPending?.delete(ws);
-    if (demote) {
-      this.joinedLocks.delete(oldHome!);
-      this.joinedPending?.delete(oldHome!);
+    if (demoteOldHome && oldHome !== null && oldHome !== "" && oldHome !== ws) {
+      this.joinedLocks.delete(oldHome);
+      this.joinedPending?.delete(oldHome);
     }
     this.offLogs?.clear();
     this.resetReceipts?.clear();
     this.planeLockSeqs.delete(ws);
-    let ended = false;
-    return {
-      commit: () => {
-        if (ended) return;
-        ended = true;
-        for (const path of aside) {
-          try {
-            rmSync(path, { force: true }); // sync: atomic lock handover beside cloud.json
-          } catch (error) {
-            log.error("lock", "a lock file a handover set aside was not removed", { path, ...writeFailureOf(error) });
-          }
-        }
-        wall.after(100, () => (this.writing = false)); // timer: a debounce of a burst (its own renames, which the watch sees a moment later)
-        log.info("lock", "a workspace this station joined took over as its home one; its lock is the home one's now", { workspace: ws, locked: this.lock !== null, demoted: demote ? oldHome : undefined });
-      },
-      undo: () => {
-        if (ended) return;
-        ended = true;
-        undoFiles();
-        this.lock = was.lock;
-        this.joinedLocks = was.joinedLocks;
-        this.joinedPending = was.joinedPending;
-        this.offLogs = was.offLogs;
-        this.resetReceipts = was.resetReceipts;
-        this.planeLockSeqs = was.planeLockSeqs;
-        wall.after(100, () => (this.writing = false)); // timer: a debounce of a burst (its own renames, which the watch sees a moment later)
-      },
-    };
+    log.info("lock", "a workspace this station joined took over as its home one; its lock is the home one's now", { workspace: ws, locked: this.lock !== null, demoted: demoteOldHome ? oldHome : undefined });
+    return true;
   }
 
-  /// The files a lock handover set aside and did not put back (an `undo` that failed itself, the process ended half
-  /// way): while one is there, no handover is made (`succeed`).
-  handoverLeft(): string[] {
-    const out: string[] = [];
-    for (const dir of [meshDir(this.data), join(meshDir(this.data), "locks")]) {
-      let names: string[];
-      try {
-        names = readdirSync(dir); // sync: atomic lock handover beside cloud.json
-      } catch {
-        continue;
+  /// Whether the lock's places take what a handover writes now, before it begins (presence.ts `applyFrame`): a file
+  /// as large as cloud.json twice over written whole beside it, renamed and removed, and a small one in locks/, where
+  /// the old home's lock goes. Throws the write's error (a full disk: ENOSPC), nothing moved: the frame is not taken.
+  /// A handover begun is not one step with cloud.json yet: one that fails half way ends the process (`HandoverFailed`).
+  handoverRoom(): void {
+    let size = 4096;
+    try {
+      size = Math.max(size, 2 * statSync(statePath(this.data)).size); // sync: before a lock handover beside cloud.json
+    } catch {}
+    const probes = [join(meshDir(this.data), `.handover-room-${process.pid}`), join(meshDir(this.data), "locks", `.handover-room-${process.pid}`)];
+    try {
+      writePrivate(probes[0]!, Buffer.alloc(size));
+      rmSync(probes[0]!); // sync: before a lock handover beside cloud.json
+      writePrivate(probes[1]!, "\n");
+      rmSync(probes[1]!); // sync: before a lock handover beside cloud.json
+    } catch (error) {
+      for (const probe of probes) {
+        try {
+          rmSync(probe, { force: true }); // sync: before a lock handover beside cloud.json
+        } catch {}
       }
-      for (const n of names) if (n.endsWith(HANDOVER_ASIDE)) out.push(join(dir, n));
+      throw error;
     }
-    return out;
   }
 
   /// What a presence frame changes in this process before cloud.json is written (presence.ts `applyFrame`): the
@@ -1759,7 +1691,13 @@ export class Cloud {
   /// `st` (read from cloud.json) with the removal held in this process, where it is of the same station and workspace.
   private heldRemoval(st: CloudState | null) {
     const h = this.removalHeld;
-    if (h === null || st === null || st.station !== h.station || st.workspace !== h.workspace || st.removed_at !== undefined) return;
+    if (h === null || st === null) return;
+    // (another station's or workspace's cloud.json now, enrolled again at the machine: the removal held was of before)
+    if (st.station !== h.station || st.workspace !== h.workspace) {
+      this.removalHeld = null;
+      return;
+    }
+    if (st.removed_at !== undefined) return;
     st.removed_at = h.at;
     st.removed_code = h.code;
   }
@@ -2050,7 +1988,16 @@ export class Cloud {
     return () => this.listeners.delete(f);
   }
 
+  /// Each listener told, one apart from another: one that throws is said as an error and the rest are told all the
+  /// same, nothing thrown on. So what `update` throws is its write's alone (a frame not written, presence.ts), and a
+  /// listener never throws out of cloud.json's watch, which ended the process.
   private tell() {
-    for (const f of this.listeners) f(this.state);
+    for (const f of [...this.listeners]) {
+      try {
+        f(this.state);
+      } catch (error) {
+        log.error("cloud", "what follows cloud.json failed as it was told of a change", { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
   }
 }
