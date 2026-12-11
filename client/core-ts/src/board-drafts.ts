@@ -23,6 +23,7 @@ export type DraftRecord = {
   station: string;
   stationName: string;
   files: DraftFile[];
+  encoding?: 1;
 };
 
 /// A draft started or deleted: nothing else of it kept.
@@ -95,7 +96,9 @@ export function draftOf(raw: unknown): KeptDraft {
   if (station === null || station === "" || station.length > NAME_MOST) throw new DraftRefusal("station: the address of the station it is to run on");
   const stationName = str(o.stationName) ?? "";
   if (stationName.length > NAME_MOST) throw new DraftRefusal("stationName is too long");
-  return { id, owner, rev, at: o.at as number, updatedAt, title, station, stationName, files };
+  const enc = o.encoding;
+  if (enc !== undefined && enc !== null && enc !== 1) throw new DraftRefusal("encoding: unsupported draft encoding");
+  return { id, owner, rev, at: o.at as number, updatedAt, title, station, stationName, files, ...(enc === 1 ? { encoding: 1 as const } : {}) };
 }
 
 /// What a device or a station said of drafts, each checked; one that does not check left out.

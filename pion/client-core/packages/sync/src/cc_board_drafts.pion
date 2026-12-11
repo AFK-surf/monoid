@@ -140,7 +140,14 @@ pub fn board_draft_of(raw : base_codec::Json) -> Result[views::BoardDraftRecord,
   if views::utf16_len(station_name) > 200 {
     return Err("stationName is too long")
   }
-  Ok(views::BoardDraftRecord::live(id, owner, rev.to_int(), at, updated_at, title, station, station_name, files=files))
+  let encoding = match base_codec::json_get(raw, "encoding") {
+    None | Some(base_codec::Json::Null) => 0
+    v => match board_count(v, 1L) {
+      Some(x) if x == 1L => 1
+      _ => return Err("encoding: unsupported draft encoding")
+    }
+  }
+  Ok(views::BoardDraftRecord::live(id, owner, rev.to_int(), at, updated_at, title, station, station_name, files=files, encoding=encoding))
 }
 
 /// `draftsOf`: what a device or a station said of drafts, each checked; one that does not check left out.
@@ -175,7 +182,7 @@ pub fn board_draft_json(d : views::BoardDraftRecord) -> base_codec::Json {
   for f in d.files {
     fs.push(base_codec::json_obj([("id", base_codec::json_str(f.id)), ("name", base_codec::json_str(f.name)), ("size", base_codec::json_int64(f.size))]))
   }
-  base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(d.id)),
     ("owner", base_codec::json_str(d.owner)),
     ("rev", base_codec::json_int(d.rev)),
@@ -185,7 +192,11 @@ pub fn board_draft_json(d : views::BoardDraftRecord) -> base_codec::Json {
     ("station", base_codec::json_str(d.station)),
     ("stationName", base_codec::json_str(d.station_name)),
     ("files", base_codec::json_arr(fs)),
-  ])
+  ]
+  if d.encoding == 1 {
+    fields.push(("encoding", base_codec::json_int(1)))
+  }
+  base_codec::json_obj(fields)
 }
 
 /// What the device keeps of a workspace (`Held`).
@@ -729,7 +740,7 @@ fn ClientCore::call_board_drafts(self : ClientCore, id : Int64, params : base_co
       }
       files.push(base_codec::json_obj([("id", base_codec::json_str(fid)), ("name", base_codec::json_str(fname)), ("size", base_codec::json_int64(size))]))
     }
-    let raw = base_codec::json_obj([
+    let raw_fields : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(did)),
       ("owner", base_codec::json_str(sub)),
       ("rev", base_codec::json_int(match was { Some(w) => w.rev + 1; None => 1 })),
@@ -739,7 +750,12 @@ fn ClientCore::call_board_drafts(self : ClientCore, id : Int64, params : base_co
       ("station", base_codec::json_get(g, "station").unwrap_or(base_codec::json_null())),
       ("stationName", match base_codec::json_get(g, "stationName") { Some(base_codec::Json::Null) | None => base_codec::json_str(""); Some(v) => v }),
       ("files", base_codec::json_arr(files)),
-    ])
+    ]
+    match base_codec::json_get(g, "encoding") {
+      Some(base_codec::Json::Null) | None => ()
+      Some(v) => raw_fields.push(("encoding", v))
+    }
+    let raw = base_codec::json_obj(raw_fields)
     let r = match board_draft_of(raw) {
       Ok(r) => r
       Err(why) => return invalid("drafts: " + why)

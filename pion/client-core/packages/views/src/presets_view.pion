@@ -772,6 +772,7 @@ pub struct BoardDraftRecord {
   pub station : String
   pub station_name : String
   pub files : Array[DraftAttachment]
+  pub encoding : Int
 }
 
 pub fn BoardDraftRecord::live(
@@ -784,6 +785,7 @@ pub fn BoardDraftRecord::live(
   station : String,
   station_name : String,
   files : Array[DraftAttachment] = [],
+  encoding : Int = 0,
 ) -> BoardDraftRecord {
   BoardDraftRecord::{
     id: id,
@@ -796,6 +798,7 @@ pub fn BoardDraftRecord::live(
     station: station,
     station_name: station_name,
     files: files,
+    encoding: encoding,
   }
 }
 
@@ -816,6 +819,7 @@ pub fn BoardDraftRecord::tombstone(
     station: "",
     station_name: "",
     files: [],
+    encoding: 0,
   }
 }
 
@@ -838,17 +842,19 @@ pub fn draft_canonical(d : BoardDraftRecord) -> String {
         ("size", form::Json::Num(f.size.to_double())),
       ]))
     }
-    form::Json::Obj([
-      ("at", form::Json::Num(d.at.to_double())),
-      ("files", form::Json::Arr(fs)),
-      ("id", form::Json::Str(d.id)),
-      ("owner", form::Json::Str(d.owner)),
-      ("rev", form::Json::Num(d.rev.to_double())),
-      ("station", form::Json::Str(d.station)),
-      ("stationName", form::Json::Str(d.station_name)),
-      ("title", form::Json::Str(d.title)),
-      ("updatedAt", form::Json::Num(d.updated_at.to_double())),
-    ])
+    let fields : Array[(String, form::Json)] = [("at", form::Json::Num(d.at.to_double()))]
+    if d.encoding == 1 {
+      fields.push(("encoding", form::Json::Num(1.0)))
+    }
+    fields.push(("files", form::Json::Arr(fs)))
+    fields.push(("id", form::Json::Str(d.id)))
+    fields.push(("owner", form::Json::Str(d.owner)))
+    fields.push(("rev", form::Json::Num(d.rev.to_double())))
+    fields.push(("station", form::Json::Str(d.station)))
+    fields.push(("stationName", form::Json::Str(d.station_name)))
+    fields.push(("title", form::Json::Str(d.title)))
+    fields.push(("updatedAt", form::Json::Num(d.updated_at.to_double())))
+    form::Json::Obj(fields)
   }
   match form::canonical(obj) {
     Ok(s) => s
@@ -1041,6 +1047,9 @@ pub fn project_board_drafts(
       ("station", base_codec::json_str(d.station)),
       ("stationName", base_codec::json_str(d.station_name)),
     ]
+    if d.encoding == 1 {
+      fields.push(("encoding", base_codec::json_int(1)))
+    }
     if d.files.length() > 0 {
       let fs : Array[base_codec::Json] = []
       for j in 0..<d.files.length() {

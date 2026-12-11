@@ -8,6 +8,7 @@ export const COMPOSER_SHAPES: Record<string, Shape> = {
     ["files", vec("Attachment")],
     ["links", vec("ComposerLink"), { default: true, doc: "Links shared into it: drawn as files are, sent as words after the text." }],
     ["id", opt("String"), { doc: "The draft's own name, the core's (`draft.get` gives it, `draft.put` answers it): what is written between two\nsends is one draft; taken to send, or put back empty, the next is another. What goes up from it is named by it\n(the station gives back an upload it finished within the hour by its id), so the same file in the next message,\nor in another new chat, is another upload. Said by `draft.put`, it is not taken: the core keeps its own." }],
+    ["encoding", opt("i64"), { skipNone: true, client: opt("I54"), doc: "Draft encoding version (`1`: serialized Markdown links; absent/0: legacy `@[title]` marks)." }],
   ], { doc: "What is being written to a chat on this device (the `draft` topic, `draft.put`): its text as typed, the passages\nit quotes with what is said about them, and the files already up (the station keeps them in no chat until a\nmessage takes them). Files still going up are the page's own.", keepNone: true }),
   PastedInfo: struct([
     ["preview", "String", { said: true }],
@@ -62,6 +63,9 @@ export const COMPOSER_SHAPES: Record<string, Shape> = {
     ["starting", "bool", { doc: "A new chat being made for the message." }],
     ["error", opt("String")],
     ["version", "i64", { client: "I54", doc: "Every change, counted: each `composer.*` call answers the one it made." }],
+    ["draftId", opt("String"), { doc: "Stable identity of the current draft, verified atomically on `composer.take` and `chat.outsideShare`." }],
+    ["contentRev", opt("i64"), { client: opt("I54"), doc: "Monotonic content revision: advances only on changes to sent content, never upload progress or focus/status." }],
+    ["encoding", opt("i64"), { client: opt("I54"), doc: "Draft encoding version (`1`: serialized Markdown links; `0`/absent: legacy `@[title]` marks)." }],
   ], { doc: "What is being written in a chat (the `composer` topic, by the draft's key), as the core keeps it (composer.ts)." }),
   NewChatView: struct([
     ["kept", "String", { doc: "The station last started on (or picked) in the scope, its id: the page holds its place with it until the\nstations are known." }],

@@ -17,6 +17,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["station", "String"],
     ["stationName", "String"],
     ["files", opt(vec("BoardFile"))],
+    ["encoding", opt("i64"), { client: opt("I54"), doc: "Draft encoding version (`1`: serialized Markdown links; absent: legacy)." }],
   ], { doc: "An unstarted task of a workspace's 待派发 column: its key, its words, the station it is to run on and that station's name." }),
   BoardDraftsView: struct([
     ["drafts", vec("BoardDraft")],

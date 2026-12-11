@@ -212,7 +212,11 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     Some(t) => t
     None => ""
   }
-  let text = self.expand_chat_refs(station, text)
+  let serialized = match base_codec::json_get(params, "serialized") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  let text = if serialized { text } else { self.expand_chat_refs(station, text) }
   let author = if self.viewer_marks.me.length() > 0 { self.viewer_marks.me } else { "me" }
   // (its key drawn here, `outgoing`'s `idem`: what the station knows the message by)
   let idem = self.message_key_made()
@@ -498,7 +502,11 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
   for i in 0..<quotes.length() {
     all_quotes.push(quotes[i])
   }
-  let text = self.expand_chat_refs(station, text)
+  let serialized = match base_codec::json_get(params, "serialized") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  let text = if serialized { text } else { self.expand_chat_refs(station, text) }
   let ck = "reply-" + th.to_string() + "-" + seq.to_string() + "-" + base_codec::hex_encode(self.db.shell.random(6))
   let author = if self.viewer_marks.me.length() > 0 { self.viewer_marks.me } else { "me" }
   // (copied to the chat's threads ticked, `chat.cc`: `send`'s `message.cc`)
