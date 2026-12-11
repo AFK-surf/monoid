@@ -403,25 +403,58 @@ test "replica_coord tr_del throttling write gate handoff and restore" {
 
 test "share_records presets goneKept stars drafts and progress" {
 
-  // Stars eviction drops unstarrings before stars.
+  // Stars separate active and tombstone pools: active cap refuses, tombstone cap trims only tombstones.
   let s_kept : Map[String, StarRecord] = Map::new()
   s_kept.set("m_live", StarRecord::{ on: true, rev: 1, at: 10.to_int64() })
   s_kept.set("m_off", StarRecord::{ on: false, rev: 2, at: 50.to_int64() })
   let s_given : Map[String, StarRecord] = Map::new()
   s_given.set("m_new", StarRecord::{ on: true, rev: 1, at: 20.to_int64() })
-  let s_merged = merge_stars(s_kept, s_given, limit=2)
-  match s_merged.get("m_off") {
-    None => assert(true)
-    Some(_) => assert(false)
+  let s_merged = match merge_stars(s_kept, s_given, limit=2, gone_limit=1) {
+    Ok(m) => m
+    Err(_) => {
+      assert(false)
+      Map::new()
+    }
   }
-  match s_merged.get("m_live") {
-    Some(_) => assert(true)
-    None => assert(false)
+  assert(s_merged.get("m_off").is_some())
+  assert(s_merged.get("m_live").is_some())
+  assert(s_merged.get("m_new").is_some())
+  let s_over : Map[String, StarRecord] = Map::new()
+  s_over.set("m_over", StarRecord::{ on: true, rev: 1, at: 30.to_int64() })
+  assert(merge_stars(s_merged, s_over, limit=2, gone_limit=1).is_err())
+  let s_gone_more : Map[String, StarRecord] = Map::new()
+  s_gone_more.set("m_off2", StarRecord::{ on: false, rev: 2, at: 60.to_int64() })
+  let s_trimmed = match merge_stars(s_merged, s_gone_more, limit=2, gone_limit=1) {
+    Ok(m) => m
+    Err(_) => {
+      assert(false)
+      Map::new()
+    }
   }
-  match s_merged.get("m_new") {
-    Some(_) => assert(true)
-    None => assert(false)
+  assert(s_trimmed.get("m_off").is_none())
+  assert(s_trimmed.get("m_off2").is_some())
+  assert(s_trimmed.get("m_live").is_some())
+  assert(s_trimmed.get("m_new").is_some())
+
+  // Board drafts separate active and tombstone pools: exceeding live_limit refuses instead of marking live drafts gone.
+  let d_kept : Map[String, DraftRecord] = Map::new()
+  d_kept.set("d1", DraftRecord::{ id: "d1", owner: "u1", rev: 1, gone: false, at: 10L, updated_at: 10L, title: "a", station: "ws/s1", canonical_text: "" })
+  d_kept.set("d2", DraftRecord::{ id: "d2", owner: "u1", rev: 1, gone: false, at: 20L, updated_at: 20L, title: "b", station: "ws/s1", canonical_text: "" })
+  let d_over = [DraftRecord::{ id: "d3", owner: "u1", rev: 1, gone: false, at: 30L, updated_at: 30L, title: "c", station: "ws/s1", canonical_text: "" }]
+  assert(merge_drafts(d_kept, d_over, live_limit=2, gone_limit=1).is_err())
+  let d_gones = [
+    DraftRecord::{ id: "g1", owner: "u1", rev: 2, gone: true, at: 0L, updated_at: 100L, title: "", station: "", canonical_text: "" },
+    DraftRecord::{ id: "g2", owner: "u1", rev: 2, gone: true, at: 0L, updated_at: 200L, title: "", station: "", canonical_text: "" },
+  ]
+  let d_trimmed = match merge_drafts(d_kept, d_gones, live_limit=2, gone_limit=1) {
+    Ok(m) => m
+    Err(_) => {
+      assert(false)
+      Map::new()
+    }
   }
+  assert(d_trimmed.get("d1").is_some() && d_trimmed.get("d2").is_some())
+  assert(d_trimmed.get("g1").is_none() && d_trimmed.get("g2").is_some())
 
   // Progress validation.
   match validate_progress(ProgressPrefs::{ minutes: 3, strength: "require", during_turn: false, rev: 1L, at: 100.to_int64() }) {

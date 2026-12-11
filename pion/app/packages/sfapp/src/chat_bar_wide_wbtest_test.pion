@@ -1628,13 +1628,13 @@ test "大屏/中屏输入框上方胶囊：Gemini 4 Neon · 高 宽屏完整展�
 }
 
 ///|
-/// The bar's soft scroll edge as drawn (chat_bar_wide_node's wide_bar_scrim_node: frosted glass from the bar's top, as
+/// The bar's soft scroll edge as drawn (chat_bar_wide_node's wide_bar_scrim_node: fading ground from the bar's top, as
 /// wide as the bar, as tall as it and 16 more; the rightmost such, the page's over the sidebar's), (x, y, w, h).
 fn wide_bar_edge(t : ui::Tester) -> Option[(Double, Double, Double, Double)] {
   let mut found : Option[(Double, Double, Double, Double)] = Option::None
-  for g in t.drawn_glass() {
-    let (x, y, w, h, kind, _) = g
-    if kind == 5 &&
+  for a in t.drawn_instances() {
+    let (x, y, w, h) = (a[0], a[1], a[2], a[3])
+    if a[5] == 0.0 && a[55] > 0.0 &&
     y < 40.0 &&
     w >= 300.0 &&
     h >= sf::wide_bar_h + 16.0 - 0.01 &&
@@ -1808,7 +1808,14 @@ test "大屏, 中屏: under the bar a soft scroll edge, as tall as it and 16 mor
 
             if !(grounds.length() == 0) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1864: \{msg}: a ground as the bar's: \{repr_array(collections::arr_map(grounds, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string()]) }))}") }
             match wide_bar_title_at(t, wide_bar_title_words) {
-              Some(_) => {
+              Some((_, y, _, h)) => {
+                let bands = collections::arr_filter(t.drawn_instances(), fn(a) {
+                  (a[0] - ex).abs() < 0.5 && (a[1] - ey).abs() < 0.5 && (a[2] - ew).abs() < 0.5 && (a[3] - eh).abs() < 0.5
+                })
+                if collections::arr_iter(bands).any(fn(a) { a[5] == 5.0 || a[5] == 6.0 }) ||
+                !collections::arr_iter(bands).any(fn(a) { a[5] == 0.0 && title_band_alpha(a, y + h) >= 0.9 }) {
+                  panic("wide chat title has no opaque ground over the messages")
+                }
 
                 let audit = collections::arr_filter(t.audit(), fn(f) { f.contains("chat_bar_wide_node") || f.contains("find_bar_node") })
                 if !(audit == []) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1867: " + msg) }
@@ -1870,16 +1877,34 @@ test "大屏侧栏: 静止时收在顶部横带下的搜索框 alpha 为 0，下
 }
 
 ///|
+test "大屏侧栏底部状态带: no ground fade or capture when the status row is absent" {
+  let t = wide_tester([], mode="home-attention", h=320.0)
+  t.run_for(ui::move_most_ms)
+  if t.rect_of("Maple 离线") is Some(_) { panic("test requires the status row to be absent") }
+  for a in t.drawn_instances() {
+    if a[0] < 100.0 && a[1] > 200.0 && a[2] > 150.0 && a[1] + a[3] >= 319.0 &&
+    ((a[5] == 0.0 && a[53] == 14.0) || (a[5] == 5.0 && a[22] == -1.0)) {
+      panic("the hidden sidebar foot drew a fade or captured a backdrop")
+    }
+  }
+  t.dispose()
+}
+
+///|
 test "大屏侧栏底部状态带: 空白处拦截点击，不穿透到下方聊天行" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="home-foot", h=320.0)
   t.run_for(ui::move_most_ms)
-  // Find the foot band's progressive blur scrim at the bottom of the sidebar
-  let foot_scrims = collections::arr_filter(t
-    .drawn_instances(), fn(a) { a.length() >= 56 && a[5] == 5.0 && a[22] == -1.0 && a[0] < 100.0 && a[1] > 200.0 && a[2] > 150.0 })
-
-  if !(foot_scrims.length() >= 1) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1918: expected visible lists_foot_node progressive blur scrim at sidebar bottom") }
-  let f = foot_scrims[0]
+  let in_foot = fn(a : Array[Double]) {
+    a[0] < 100.0 && a[1] > 200.0 && a[2] > 150.0 && a[1] + a[3] >= 319.0
+  }
+  let instances = t.drawn_instances()
+  if collections::arr_iter(instances).any(fn(a) { in_foot(a) && (a[5] == 5.0 || a[5] == 6.0) }) {
+    panic("the sidebar foot sampled its backdrop")
+  }
+  let scrims = collections::arr_filter(instances, fn(a) { in_foot(a) && a[5] == 0.0 && a[53] == 14.0 })
+  if scrims.length() != 1 { panic("expected one 14 pt sidebar ground fade, got \{scrims.length()}") }
+  let f = scrims[0]
   // Tap the blank bottom-padding strip of the foot band (strictly below both controls, inside foot scrim body where fades_ramp >= 0.2)
   let (tx, ty, tw, th) = collections::opt_unwrap(t.rect_of("Maple 离线"))
   let (cx, _, _, _) = collections::opt_unwrap(t.rect_of("运行中 1"))

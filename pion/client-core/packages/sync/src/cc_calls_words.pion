@@ -8,6 +8,7 @@ import "base_codec"
 import "protocol"
 import "regex"
 import "views"
+import "words"
 
 /// Counts wait this long to go out together (`use-counts.ts` `USAGE_MS`).
 pub let USAGE_MS : Int = 30000
@@ -371,5 +372,5 @@ fn ClientCore::call_words(self : ClientCore, id : Int64, name : String, params :
     }
     _ => len
   }
-  Some(protocol::CoreEvent::Ok(id, views::words_answer(name, text, caret, param_str(p, "here"), self.lang), None))
+  Some(protocol::CoreEvent::Ok(id, words::words_answer(name, text, caret, param_str(p, "here"), self.lang), None))
 }

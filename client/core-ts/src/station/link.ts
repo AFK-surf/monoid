@@ -276,6 +276,14 @@ export class Link {
   /// Since the usage held was read: when the earliest call the station recorded since was made, as it said (what is
   /// read again of it, from that day on); null where it said a change without when (all of it), none where it said none.
   usageFrom: number | null | undefined = undefined;
+  /// Next `/usage` read must fetch the full 60-day window (set on coverage/baseline mismatch or authGen refresh).
+  usageForceWhole = false;
+  /// A `/usage` read is already queued in the scheduler for this link.
+  usageQueued = false;
+  /// Fleet opened and requires `remoteRuns` on the next/re-fetched `/usage` read.
+  usageWantRemoteRuns = false;
+  /// Whether the currently in-flight `/usage` request asked for `remoteRuns`.
+  usageInFlightRemoteRuns = false;
   /// The chat list the station makes once for everyone (`GET /chats?shared=1`, chat-row.ts), by row id (null till read).
   sharedRows: Map<string, Record<string, any>> | null = null;
   /// All row ids currently in the station's shared list (including unchanged rows backed by persisted `chat` + `shared_sidecar`).

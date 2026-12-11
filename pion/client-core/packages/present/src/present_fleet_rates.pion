@@ -18,8 +18,10 @@ pub struct RateSource {
 
 struct RateHit {
   source_idx : Int
-  address : String
-  key : String
+  full_key : String
+  title : String
+  model : Option[String]
+  chat : Option[String]
   rate : Double
 }
 
@@ -51,23 +53,32 @@ pub fn agent_rates(sources : Array[RateSource], lang : String) -> base_codec::Js
     for it in cj_arr(s.value, "items") {
       match (cj_get(it, "key"), cj_get(it, "rate")) {
         (Some(base_codec::Json::Str(k)), Some(base_codec::Json::Num(r, _))) => if fr_finite_pos(r) {
-          all.push(RateHit::{ source_idx: idx, address: s.address, key: k, rate: r })
+          let (title_opt, model_opt, chat_opt) = (s.named)(k)
+          let title = match title_opt {
+            Some(t) => if t.length() > 0 { t } else { i18n::tr(lang, "core-views.rates.untitled") }
+            None => i18n::tr(lang, "core-views.rates.untitled")
+          }
+          all.push(RateHit::{
+            source_idx: idx,
+            full_key: s.address + "\n" + k,
+            title,
+            model: model_opt,
+            chat: chat_opt,
+            rate: r,
+          })
         }
         _ => ()
       }
     }
   }
+  // By title, then by key, in UTF-16 units as `agent-rates.ts` compares them.
   for i in 1..<all.length() {
     let cur = all[i]
     let mut j = i - 1
     while j >= 0 {
       let prev = all[j]
-      let cmp = if prev.rate != cur.rate {
-        if prev.rate < cur.rate { 1 } else { -1 }
-      } else {
-        let ca = protocol::compare_utf16(prev.address, cur.address)
-        if ca != 0 { ca } else { protocol::compare_utf16(prev.key, cur.key) }
-      }
+      let by_title = protocol::compare_utf16(prev.title, cur.title)
+      let cmp = if by_title != 0 { by_title } else { protocol::compare_utf16(prev.full_key, cur.full_key) }
       if cmp > 0 {
         all[j + 1] = prev
         j -= 1
@@ -86,22 +97,17 @@ pub fn agent_rates(sources : Array[RateSource], lang : String) -> base_codec::Js
   for i in 0..<cap {
     let h = all[i]
     let s = sources[h.source_idx]
-    let (title_opt, model_opt, chat_opt) = (s.named)(h.key)
-    let title = match title_opt {
-      Some(t) => if t.length() > 0 { t } else { i18n::tr(lang, "core-views.rates.untitled") }
-      None => i18n::tr(lang, "core-views.rates.untitled")
-    }
-    let sub = match model_opt {
+    let sub = match h.model {
       Some(m) => if m.length() > 0 { s.name + " · " + m } else { s.name }
       None => s.name
     }
     rows.push(base_codec::json_obj([
-      ("key", base_codec::json_str(s.address + "\n" + h.key)),
-      ("title", base_codec::json_str(title)),
+      ("key", base_codec::json_str(h.full_key)),
+      ("title", base_codec::json_str(h.title)),
       ("sub", base_codec::json_str(sub)),
       ("rate", base_codec::json_str(i18n::tr(lang, "core-views.rates.value", [("n", usage_count_in(lang, h.rate))]))),
       ("station", base_codec::json_str(s.address)),
-      ("chat", match chat_opt { Some(ch) => base_codec::json_str(ch); None => base_codec::Json::Null }),
+      ("chat", match h.chat { Some(ch) => base_codec::json_str(ch); None => base_codec::Json::Null }),
     ]))
   }
   let notes : Array[base_codec::Json] = []

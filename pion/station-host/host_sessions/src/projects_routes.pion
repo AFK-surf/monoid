@@ -10,6 +10,7 @@ import "station_store"
 // default project per preset. None of them a read-only member makes (admin.ts `readOnlyMay`).
 
 let PROJECTS_BODY_MOST : Int = 262144
+let PRESET_PROJECTS_BODY_MOST : Int = 1048576
 
 // The decision ids of the renames still to be kept in PROJECTS.jsonl (store.ts `listPendingRenameInfoOpIds`).
 fn pending_rename_op_ids(db : sql_db::Db, ws : String) -> Result[Array[String],sql_db::SqlError] {
@@ -173,7 +174,7 @@ fn preset_projects_route(db : sql_db::Db, events : MemberEvents, home : String, 
     }
   }
   if method == "GET" { return Some(reply(200,js_stringify(base_codec::json_obj([("presetProjects",pprojects_json(read().0))])))) }
-  if body.to_bytes().length() > PROJECTS_BODY_MOST { return Some(generic(413,"request too large")) }
+  if body.to_bytes().length() > PRESET_PROJECTS_BODY_MOST { return Some(generic(413,"request too large")) }
   let given = match base_codec::json_parse(if body == "" { "{}" } else { body }) {
     Ok(j) => match preset_projects_of(prop(j,"presetProjects")) { Ok(m) => m; Err(e) => return Some(said(400,e)) }
     Err(_) => return Some(generic(400,"invalid JSON"))
@@ -184,7 +185,8 @@ fn preset_projects_route(db : sql_db::Db, events : MemberEvents, home : String, 
   let mut info = PDoc::empty()
   if home != "" && renames.length() > 0 {
     let mut need = false
-    for x in merge_preset_projects(read().0,given) {
+    let pre_merged = match merge_preset_projects(read().0,given) { Ok(m) => m; Err(e) => return Some(said(400,e)) }
+    for x in pre_merged {
       let p = match x.1.project { Some(p) if p != "" => p; _ => continue }
       for ev in renames {
         if ev.from == p && x.1.at.to_double() == ev.wall_at && x.1.at.to_double() < ev.renamed_at && x.1.ren.is_none() && !local(p) { need = true; break }
@@ -199,7 +201,7 @@ fn preset_projects_route(db : sql_db::Db, events : MemberEvents, home : String, 
     }
   }
   let (was,was_meta,was_meta_raw) = read()
-  let merged = merge_preset_projects(was,given)
+  let merged = match merge_preset_projects(was,given) { Ok(m) => m; Err(e) => return Some(said(400,e)) }
   let merged_meta : Array[(String,PWatermark)] = []
   for x in merged {
     match (pp_get(was,x.0),wm_get(was_meta,x.0)) {

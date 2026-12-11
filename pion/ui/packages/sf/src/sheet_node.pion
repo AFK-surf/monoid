@@ -396,14 +396,20 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         Option::None => 0.0
       }
     }
-    let foot_back_end = fn() {
-      let (_, own, _) = drawn.v
+    let foot_back_end = fn(own : Double) {
       let active = match placed.get() {
         Some(p) => Some(p)
         Option::None => foot_carried.get()
       }
       match active {
-        Some((stood, at, least, v)) => at + placed_end(own, stood, v, least)
+        Some((stood, at, least, v)) => {
+          let end = at + placed_end(own, stood, v, least)
+          // The foot subtracts the original rise for as long as that rise still moves.
+          match folded.v {
+            Some((rise, height)) => dmax(end, rise.ends(h=height))
+            None => end
+          }
+        }
         Option::None => -1.0
       }
     }
@@ -423,7 +429,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
       }
     }
     let foot_stays = fn(f : view::View, shows : () -> Bool, own : Bool) {
-      f.moved_by(fn(_, _, t) { (0.0, -back_of(shows, own, t)) }, fn(_, _) { foot_back_end() }, loc="src/controls/sheet_node.pion@ui") |> ignore
+      f.moved_by(fn(_, _, t) { (0.0, -back_of(shows, own, t)) }, fn(_, _) { foot_back_end(drawn.v.1) }, loc="src/controls/sheet_node.pion@ui") |> ignore
     }
     // (what a page holds over its foot, in `page` (`grows`: filling the room the page leaves it): cut off where its
     // foot drawn back stands over it, so none of it shows under the foot on that way (the host's sheet holds what it
@@ -447,9 +453,9 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         .min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui")
         .clips(.Is(true), loc="src/controls/sheet_node.pion@ui")
         |> ignore
-        o.moved_by(fn(_, _, t) { (0.0, -dmax(0.0, back_of(shows, nodes, t))) }, fn(_, _) { foot_back_end() }, loc="src/controls/sheet_node.pion@ui") |> ignore
+        o.moved_by(fn(_, _, t) { (0.0, -dmax(0.0, back_of(shows, nodes, t))) }, fn(_, _) { foot_back_end(drawn.v.1) }, loc="src/controls/sheet_node.pion@ui") |> ignore
         o.box(fn(b) {
-          b.moved_by(fn(_, _, t) { (0.0, dmax(0.0, back_of(shows, nodes, t))) }, fn(_, _) { foot_back_end() }, loc="src/controls/sheet_node.pion@ui") |> ignore
+          b.moved_by(fn(_, _, t) { (0.0, dmax(0.0, back_of(shows, nodes, t))) }, fn(_, _) { foot_back_end(drawn.v.1) }, loc="src/controls/sheet_node.pion@ui") |> ignore
           make(b)
         }, loc="src/controls/sheet_node.pion@ui")
         |> ignore
@@ -961,10 +967,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
           }
         }, fn(_, h) {
           let own = h - reach.get()
-          match placed.get() {
-            Some((stood, at, least, v)) => dmax(below.ends(h=own), at + placed_end(own, stood, v, least))
-            Option::None => below.ends(h=own)
-          }
+          dmax(below.ends(h=own), foot_back_end(own))
         }, holds_leaving=true, loc="src/controls/sheet_node.pion@ui")
         .offset(.By(fn() {
           let raised = recede.shown(layer) * pushed.get()

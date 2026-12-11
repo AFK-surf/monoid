@@ -717,6 +717,9 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       trouble()
     } else if settings::text(quota(), "creditsText") != "" {
       settings::text(quota(), "creditsText")
+    } else if usable() && settings::text(p(), "reauthText") != "" && !((match settings::text(e(), "group") { "key" | "local" => true, _ => false })) {
+      // (said short in the row, its account's name kept whole; said whole on its card)
+      if settings::text(p(), "reauthShort") != "" { settings::text(p(), "reauthShort") } else { settings::text(p(), "reauthText") }
     } else if no_api() {
       sf::t("web-pages.profiles.pool.noApi")
     } else if usable() && (match quota() { Option::None | Option::Some(.Null) => true, _ => false }) && !((match settings::text(e(), "group") { "key" | "local" => true, _ => false })) {
@@ -788,6 +791,8 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
   let note = held(fn() {
     if trouble() != "" {
       trouble()
+    } else if usable() && settings::text(p(), "reauthText") != "" && !((match settings::text(e(), "group") { "key" | "local" => true, _ => false })) {
+      settings::text(p(), "reauthText")
     } else if no_api() {
       let d = settings::text(quota(), "detail")
       if d != "" { d } else { sf::t("web-pages.profiles.pool.noApiNote") }

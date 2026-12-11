@@ -85,6 +85,8 @@ fn ClientCore::station_get_k(
   on_request : Option[(RequestHandle) -> Unit] = None,
   wake : Bool = false,
   dial : Bool = false,
+  if_none_match : Option[String] = None,
+  on_etag : Option[(Option[String]) -> Unit] = None,
 ) -> Bool {
   if !self.station_read_open(st) {
     return false
@@ -101,6 +103,7 @@ fn ClientCore::station_get_k(
   let base_headers = [("accept", "application/json")]
   if wake { base_headers.push((WAKE_HEADER, "1")) }
   if dial { base_headers.push((P2P_DIAL_HEADER, "1")) }
+  match if_none_match { Some(tag) => base_headers.push(("if-none-match", tag)); None => () }
   let headers = self.trace_call_headers(base_headers)
   let _ = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     // (looked at again as its task runs: what moved on before it went asks nothing, `on_drop` told)
@@ -119,6 +122,19 @@ fn ClientCore::station_get_k(
       if stands {
         match station_http_outcome(ex) {
           effect::Exit::Succeeded(reply) => {
+            match on_etag {
+              Some(cb) => {
+                let mut found : Option[String] = None
+                for h in reply.headers {
+                  if present::mn_lower(h.0) == "etag" && h.1.length() > 0 {
+                    found = Some(h.1)
+                    break
+                  }
+                }
+                cb(found)
+              }
+              None => ()
+            }
             let raw = bytes_to_str(reply.body)
             match base_codec::json_parse(raw) {
               base_codec::JsonParseResult::Ok(body) => k(StationGot::Answered(reply.status, body))

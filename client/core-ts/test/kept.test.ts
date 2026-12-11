@@ -58,6 +58,15 @@ const HOW: Record<string, { asked: string; owners: (sql: Sql) => Owner[]; write:
     },
     older: (sql, [station]) => sql.run("UPDATE station SET json = json_set(json, '$.profiles[0].name', '旧的核心改了名') WHERE address = ? AND kind = 'overview'", [station]),
   },
+  usageRollup: {
+    asked: "usage",
+    owners: (sql) => sql.all("SELECT address FROM station WHERE kind = 'usage'").map((r) => [String(r[0])]),
+    write: (t, [station], n) => {
+      const u = t.data.shared({ topic: "stationUsage", station }) as J;
+      t.set({ topic: "stationUsage", station }, { ...u, reading: n % 2 === 1 });
+    },
+    older: (sql, [station]) => sql.run("UPDATE station SET json = json_set(json, '$.reading', json('true')) WHERE address = ? AND kind = 'usage'", [station]),
+  },
 };
 
 const sqlOf = (host: FakeHost) => host.sqls.get(dbName("s1"))!;

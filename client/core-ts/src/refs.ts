@@ -10,7 +10,7 @@
 import type { Data } from "./data.ts";
 import { t } from "./i18n.ts";
 import { encode } from "./ops.ts";
-import { REF_MARK } from "./refLinks.ts";
+import { REF_MARK, chatLinkId } from "./refLinks.ts";
 import { ofAddress } from "./workspace.ts";
 import { arr as arrU, get as getU } from "./util.ts";
 import { work } from "./work.ts";
@@ -31,7 +31,7 @@ const MARK_MAX = 120;
 
 /// A chat's title, as a reference shows it: its start, on one line.
 export function title(full: string): string {
-  const plain = full.replace(/[[\]\n]/g, " ");
+  const plain = full.replace(/[[\]\n`\\]/g, " ");
   const words = plain.split(/\s+/).filter((w) => w !== "").join(" ");
   const chars = Array.from(words);
   const shown = chars.length > TITLE ? `${chars.slice(0, TITLE).join("").trimEnd()}…` : words;
@@ -42,10 +42,12 @@ export function title(full: string): string {
 export function link(base: string, station: string, id: string): string {
   const at = station.indexOf("/");
   const under = at >= 0 ? `/w/${station.slice(0, at)}/s/${station.slice(at + 1)}` : "";
-  return `${base.replace(/\/+$/, "")}${under}/chats/${encode(id)}`;
+  return `${base.replace(/\/+$/, "")}${under}/chats/${encode(id).replace(/\)/g, "%29")}`;
 }
 
 function workspaceOf(l: string): string | null {
+  const cid = chatLinkId(l);
+  if (cid !== null) return cid.workspace;
   const parts = l.split("/");
   for (let i = 0; i + 2 < parts.length; i++) if (parts[i] === "w" && parts[i + 2] === "s") return parts[i + 1];
   return null;

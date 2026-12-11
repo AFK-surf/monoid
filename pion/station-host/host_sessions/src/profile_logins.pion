@@ -820,6 +820,7 @@ fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin)
   }
   match p.agy { Some(st) if st.enterprise => acc_fields.push(("enterprise", base_codec::json_bool(true))); _ => () }
   match p.kiro { Some(ks) => kiro_note_account(dest, "", ks.method); None => () }
+  match login_ultra(p) { Some(h) => { let _ = ultra_note_account(h, dest, None, Some(clock_now_ms(w))) }; None => () }
   let made = base_codec::json_obj([
     ("id", base_codec::json_str(profile_id)), ("name", base_codec::json_str(display_name)),
     ("runtime", base_codec::json_str(p.runtime)), ("access", base_codec::json_obj(acc_fields)),

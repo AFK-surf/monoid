@@ -162,7 +162,24 @@ fn ClientCore::preset_keep(self : ClientCore, ws : String, r : base_codec::Json)
     sql::SqlResult::Err(e) => return Err(unkept(e.to_string()))
   }
   let existing = if present::cj_is_obj(present::cj_at(held, "records")) { present::cj_fields(present::cj_at(held, "records")).copy() } else { [] }
-  base_codec::json_obj_set(existing, cj_string(r, "id").unwrap_or(""), r)
+  let rid = cj_string(r, "id").unwrap_or("")
+  let is_gone = present::cj_true(r, "gone")
+  if !is_gone {
+    let mut already_live = false
+    let mut live_count = 0
+    for f in existing {
+      if !present::cj_true(f.1, "gone") {
+        live_count += 1
+        if f.0 == rid {
+          already_live = true
+        }
+      }
+    }
+    if !already_live && live_count >= 2000 {
+      return Err(invalid_params("presets: 2000 active presets at most"))
+    }
+  }
+  base_codec::json_obj_set(existing, rid, r)
   let kept = views::records_kept_json(base_codec::json_obj(existing))
   match store::put_workspace_pref(self.db, ws, "presetRecords", base_codec::json_stringify(present::cj_with(held, "records", kept))) {
     sql::SqlResult::Ok(_) => ()

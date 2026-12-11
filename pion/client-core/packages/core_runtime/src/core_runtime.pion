@@ -204,8 +204,10 @@ fn on_wake_now() -> Int64 {
         }
         // Keep Markdown and list rows once queued foreground requests have yielded.
         from = pion_core_mono_us()
-        flush_session_md_stores(s)
+        let md_more = flush_session_md_stores(s)
         steps.note("flush", "", from)
+        if md_more { ready = true }
+        if app_waits() { return 0L }
         // Pre-parse at most one cooperative batch (8 items) of queued Markdown AFTER all pending
         // `FrameOutbox` updates and topic refreshes have been emitted; return relative `0L`
         // (matching TS `laterSleep(0)`) while backlog remains — `core_pion.c` runs queued UI messages
@@ -224,11 +226,12 @@ fn on_wake_now() -> Int64 {
         if s.core.md_ahead_has_work() {
           // (giving way before each of them while the app's messages wait)
           from = pion_core_mono_us()
-          let more = s.core.md_ahead_step(yield_now=app_waits)
+          let more = s.core.md_ahead_step(yield_now=app_waits, allow_evict=!md_more)
           steps.note("md_ahead", "", from)
           // (what it told waits in the outbox for this wake's drain to take only where the slot syncs live: one
           // being mounted drains none, so its outbox is no reason to come again at once)
           if more || (s.live_sync_enabled && s.core.outbox.waiting() > 0) || app_waits() { return 0L }
+          if s.core.md_evicting() { ready = true }
         }
       }
       // (one step of what an account's database keeps up a wake, after the app's messages and the topics a frame says

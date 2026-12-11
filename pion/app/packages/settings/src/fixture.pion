@@ -1362,6 +1362,10 @@ pub fn fixture_page(mode : String) -> String {
       fx.vault_own = "outside"
       fx_adb.v = "lock-outside"
     }
+    "settings-vault-own-non-cas-head" => {
+      fx.vault_own = "non-cas-head"
+      fx_adb.v = "lock-outside"
+    }
     "settings-vault-own-finding" => {
       fx.vault_own = "outside"
       fx_adb.v = "lock-finding"
@@ -1627,7 +1631,7 @@ pub fn fixture_page(mode : String) -> String {
     // the page of a connect of another kind, none of its sessions yet
     "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" | "settings-connect-auto" | "settings-connect-auto-on" | "settings-connect-comma-auto" | "settings-connect-comma-auto-worker" | "settings-connect-visibility" | "settings-connect-visibility-auto" | "settings-connect-comma-visibility" => "connect:ws1/st1#k1"
     "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-platform-hub" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma" | "settings-new-connect-platform-group" | "settings-new-connect-group" => "connects"
-    "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-mine" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
+    "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-mine" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-non-cas-head" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
     "settings-vault-item" | "settings-vault-item-cross" | "settings-vault-item-mine" => "vault-item:v1#it1"
     "settings-decisions" => "decisions-settings"
@@ -3612,16 +3616,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     }
     "vaults" =>
     Some(obj(collections::arr_concat(({ let out : Array[(String, codec::Json)] = []; out.push(("available", codec::Json::True)); out.push(// (no safe mode: the vault its person's own all the same, `locked` saying only safe mode's off)
-      ("locked", (if (fx.vault_own == "") { codec::Json::True } else { codec::Json::False }))); out.push(("canSign", (if (fx.vault_own != "outside" && !["confirm", "syncing", "waiting", "waiting-was", "replaced", "replaced-was"].contains(fx.lock_case)) { codec::Json::True } else { codec::Json::False }))); out.push(("setUp", (if (!fx.vault_off) { codec::Json::True } else { codec::Json::False }))); let src : Array[(String, codec::Json)] = (if fx.vault_told {
-      collections::arr_concat([("elsewhereText", str(fx_told_words)), ("elsewhereNoteText", str("选错了也没关系：之后可以在这一页选「撤销」，这些设备会重新出现在这里")), ("elsewhereRoots", codec::Json::Array([str(utf16::str_repeat("ab", 32))]))], (if fx.vault_told_setup { [("elsewhereSetup", codec::Json::True)] } else { [] }))
-
-    } else {
-      []
-    }); for item in src { out.push(item) }; let rest : Array[(String, codec::Json)] = (if fx.vault_undo {
-      [("elsewhereUndoText", str("你已将另一组设备标为不是你的。选「撤销」可以取消这个标记")), ("elsewhereUndoBatch", codec::Json::Number(1.0, Option::None))]
-    } else {
-      []
-    }); for x2 in rest { out.push(x2) }; out.push(("canCreateWorkspace", (if (fx.vault_workspace == "create") { codec::Json::True } else { codec::Json::False }))); let given : Array[(String, codec::Json)] = (if fx.vault_recover_replaced { [("canRecoverReplaced", codec::Json::True)] } else { [] }); for x3 in given { out.push(x3) }; out.push(("plainLeft", codec::Json::Number(fx.plain_left.to_double(), Option::None))); out.push(("vaults", // (none where it is on nowhere: settings-vault-off in safe mode too)
+      ("locked", (if (fx.vault_own == "") { codec::Json::True } else { codec::Json::False }))); out.push(("canSign", (if (fx.vault_own != "outside" && fx.vault_own != "non-cas-head" && !["confirm", "syncing", "waiting", "waiting-was", "replaced", "replaced-was"].contains(fx.lock_case)) { codec::Json::True } else { codec::Json::False }))); out.push(("setUp", (if (!fx.vault_off) { codec::Json::True } else { codec::Json::False }))); if fx.vault_own == "non-cas-head" { out.push(("securityNoticeText", str("另一台设备重置并新建了空密钥库（它无法读取你原有的密钥）。如非本人操作，请检查账号安全。"))); out.push(("lockedReason", str("unverified_new_root"))) }; out.push(("canCreateWorkspace", (if (fx.vault_workspace == "create") { codec::Json::True } else { codec::Json::False }))); let given : Array[(String, codec::Json)] = (if fx.vault_recover_replaced { [("canRecoverReplaced", codec::Json::True)] } else { [] }); for x3 in given { out.push(x3) }; out.push(("plainLeft", codec::Json::Number(fx.plain_left.to_double(), Option::None))); out.push(("vaults", // (none where it is on nowhere: settings-vault-off in safe mode too)
       if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != "" || (fx.vault_off && !fx.vault_elsewhere) {
         codec::Json::Array([])
       } else if fx.vault_workspace == "has" {
@@ -3945,24 +3940,8 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     }
     // (not theirs, they say: told of none any more, 开启 back)
     // (only with the geneses the card showed, as the core turns down no others)
-    // (a station saying a new one each time: told again, and some said not to be theirs, 开启 beside the card)
-    // (not theirs, they say: told of none any more, 开启 back)
-    // (only with the geneses the card showed, as the core turns down no others)
-    // (a station saying a new one each time: told again, and some said not to be theirs, 开启 beside the card)
-    "adb.personalNotMine" if fx.vault_told && collections::arr_map(items(Some(params), "roots"), fn(r) { if r is codec::Json::String(s) { Some(s) } else { None } }).contains(Some(utf16::str_repeat("ab", 32))) => {
-      fx.vault_told = fx.vault_told_again
-      fx.vault_told_setup = true
-      fx.vault_undo = true
-      fx_changed()
-      Some(Ok(codec::Json::Null))
-    }
-    // (撤销: those devices told of again)
-    // (撤销: those devices told of again)
-    "adb.personalNotMineUndo" if fx.vault_undo && field(Some(params), "batch") == Some(codec::Json::Number(1.0, Option::None)) => {
-      fx.vault_told = fx.vault_own != "outside"
-      fx.vault_undo = false
-      // (the only press undone: none dismissed any more, 开启 not offered beside the notice)
-      fx.vault_told_setup = false
+    "adb.personalCancel" => {
+      fx_adb.v = ""
       fx_changed()
       Some(Ok(codec::Json::Null))
     }

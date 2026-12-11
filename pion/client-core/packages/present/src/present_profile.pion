@@ -606,6 +606,11 @@ pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json 
     i18n::tr(lang, "core-views.present.profile.never_checked")
   }
   o = cj_with(o, "checkLine", base_codec::json_str(check_line))
+  let reauth_ok = !disabled_profile && cj_string(check, "state") == Some("ok")
+  match cj_num(check, "reauthAt") {
+    Some(at) if reauth_ok && at > 0.0 => o = cj_with(o, "reauthAt", base_codec::json_int64(at.to_int64()))
+    _ => o = cj_without(o, "reauthAt")
+  }
   o
 }
 

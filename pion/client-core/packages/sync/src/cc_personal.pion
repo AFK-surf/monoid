@@ -141,6 +141,13 @@ struct PersonalState {
   mut join_roots : Option[PersonalJoinRoots]
   mut join_pulling : Bool
   mut join_again : Bool
+  /// Whether Cloud advertised `"person-retire"` in `GET /v1/me/personal-lock` `serves`.
+  mut cloud_retire_served : Bool
+  /// Deterministic non-CAS-head downgrade (Opus P0-1 / Astra #5): Some(cloud_root) when Cloud's verified active CAS
+  /// head differs from this device's pinned root with no verified recovery succession or `chain.retire { by: "recovery" }`.
+  mut non_cas_head : Option[String]
+  /// Guards single-flight background draining of `stage: "retire_pending"` Recovery WAL entries.
+  mut retire_draining : Bool
 }
 
 fn PersonalState::new() -> PersonalState {
@@ -186,6 +193,9 @@ fn PersonalState::new() -> PersonalState {
     join_roots: None,
     join_pulling: false,
     join_again: false,
+    cloud_retire_served: false,
+    non_cas_head: None,
+    retire_draining: false,
   }
 }
 
@@ -716,7 +726,7 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
     (personal_prereg_key(sub), true), (personal_tofu_wal_key(sub), true),
     (personal_tofu_keep_key(sub), false), (personal_stated_key(sub), false),
     (personal_not_mine_key(sub), false), (personal_rejected_key(sub), true),
-    (personal_join_roots_key(sub), false),
+    (personal_join_roots_key(sub), false), (personal_non_cas_head_key(sub), false),
   ]
   let prereg_ver0 = [0]
   let replies : Map[String, Result[Option[base_codec::Json], String]] = Map::new()
@@ -838,6 +848,17 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
     self.personal_take_kept(fence, soft(aside), soft(left), rows, gen, !foreign)
     // (roots said on a proved connection: kept only while nothing is pinned)
     self.personal_take_join_roots(sub, read(personal_join_roots_key(sub)))
+    // (persisted unverified foreign Cloud CAS head: survives offline restart, P2-1)
+    match read(personal_non_cas_head_key(sub)) {
+      Ok(Some(doc)) => {
+        let cr = vj_text(doc, "cloudRoot")
+        let pr = self.person_lock_root()
+        if cr.length() == 64 && pr.length() == 64 && cr != pr {
+          st.non_cas_head = Some(cr)
+        }
+      }
+      _ => ()
+    }
     // (what statements showed, as kept: what is not of that shape is let be, as the TypeScript core does)
     personal_take_stated(st, stated)
     // (the geneses said not the person's: one not read whole decides nothing and is never written over)
@@ -979,6 +1000,7 @@ fn ClientCore::personal_loaded_now(self : ClientCore, st : PersonalState) -> Uni
   }
   // (this device pre-registered where a station said it keeps such records before this was read)
   self.prereg_soon_all()
+  self.personal_drain_pending_retire(self.membership.effective_sub())
 }
 
 /// An entry kept aside on the disk (`asideAs`) that may stand beside the chain: of this person's lock, its signature

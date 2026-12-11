@@ -138,12 +138,16 @@ fn pm_status_of(ev : Option[codec::Json]) -> (String, String) {
   }
   let grp = settings::text(ev, "group")
   if grp != "" && !((match grp { "key" | "local" => true, _ => false })) {
-    if (match quota { Option::None | Some(codec::Json::Null) => true, _ => false }) {
+    let reauth = settings::text(settings::field(ev, "profile"), "reauthText")
+    if reauth != "" {
+      let tone = if reauth == sf::t("core-views.present.profile.reauth_due") { "amber" } else { "ok" }
+      return (reauth, tone)
+    } else if (match quota { Option::None | Some(codec::Json::Null) => true, _ => false }) {
       return (sf::t("web-main.quota.unchecked"), "ok")
     } else if settings::text(quota, "detail") != "" {
       return (settings::text(quota, "detail"), "ok")
     } else if settings::text(quota, "state") == "unsupported" {
-      return (sf::t("android-settings.quota.none"), "ok")
+      return (sf::t("web-pages.profiles.manage.statusOk"), "ok")
     } else if settings::text(quota, "state") != "ok" {
       return (sf::t("web-main.quota.unknown"), "ok")
     }

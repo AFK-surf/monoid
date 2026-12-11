@@ -121,7 +121,7 @@ const FILE = "presets.json";
 export const COPY = ".stillfail-preset.json";
 // (the deleted presets it keeps: preset-records.ts `goneKept`, so many of each owner's, the rule a device keeps too)
 /// The live presets a workspace's file keeps at most: one more a device brings is refused.
-export const LIVE_MOST = 1000;
+export const LIVE_MOST = 2000;
 
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
@@ -399,6 +399,7 @@ export class Presets {
     const given = await presetInput(input);
     return this.#serial(ws, async () => {
       const file = await this.#file(ws);
+      if (file.presets.length >= LIVE_MOST) throw new Error(`this station keeps ${LIVE_MOST} presets of a workspace at most`);
       const now = this.now();
       const preset: Preset = { id: `p-${randomBytes(5).toString("hex")}`, ...given, createdBy: by, createdAt: now, updatedAt: now, owner, rev: 1, home: this.me() };
       await writePresets(this.home(ws), [...file.presets, preset], file.gone);

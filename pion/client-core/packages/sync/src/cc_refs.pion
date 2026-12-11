@@ -11,6 +11,7 @@ import "protocol"
 import "sql"
 import "store"
 import "views"
+import "words"
 
 /// The links kept of each workspace (`refs.ts` `KEPT`).
 pub let REFS_KEPT : Int = 200
@@ -62,76 +63,20 @@ fn ref_bytes_of(s : String, from : Int, to : Int) -> String {
 
 /// A chat's title, as a reference shows it: its start, on one line (`refs.ts` `title`).
 pub fn ref_title(lang : String, full : String) -> String {
-  let cps = ref_code_points(full)
-  // the words, `[`, `]` and line breaks taken as spaces, each kept as its code points
-  let words : Array[Array[(Int, Int, Int)]] = []
-  let mut cur : Array[(Int, Int, Int)] = []
-  for i in 0..<cps.length() {
-    let (cp, _, _) = cps[i]
-    if cp == 0x5B || cp == 0x5D || cp == 0x0A || ref_is_space(cp) {
-      if cur.length() > 0 {
-        words.push(cur)
-        cur = []
-      }
-    } else {
-      cur.push(cps[i])
-    }
-  }
-  if cur.length() > 0 {
-    words.push(cur)
-  }
-  if words.length() == 0 {
-    return i18n::tr(lang, "core-logic.refs.untitled")
-  }
-  let sb = StringBuilder::new()
-  let mut count = 0
-  let mut cut = false
-  for w in 0..<words.length() {
-    if w > 0 {
-      if count == REF_TITLE {
-        cut = true
-        break
-      }
-      sb.write_string(" ")
-      count += 1
-    }
-    for c in 0..<words[w].length() {
-      if count == REF_TITLE {
-        cut = true
-        break
-      }
-      let (_, from, to) = words[w][c]
-      sb.write_string(ref_bytes_of(full, from, to))
-      count += 1
-    }
-    if cut {
-      break
-    }
-  }
-  let shown = sb.to_string()
-  if !cut {
-    return shown
-  }
-  // (cut short: what is left without the space it may end in, then `…`)
-  let trimmed = if shown.ends_with(" ") { shown.slice(0, shown.length() - 1) } else { shown }
-  trimmed + "…"
+  words::ref_title(lang, full)
 }
 
 /// A chat's page: under `base`, its station's pages, then the chat (`refs.ts` `link`).
 pub fn ref_link(base : String, station : String, id : String) -> String {
-  let under = match station.index_of("/") {
-    at if at >= 0 => "/w/" + station.slice(0, at) + "/s/" + station.slice(at + 1, station.length())
-    _ => ""
-  }
-  let mut b = base
-  while b.ends_with("/") {
-    b = b.slice(0, b.length() - 1)
-  }
-  b + under + "/chats/" + encode_uri_component(id)
+  words::ref_link(base, station, id)
 }
 
 /// The workspace a chat's page link is of (`refs.ts` `workspaceOf`).
 pub fn ref_workspace_of(l : String) -> Option[String] {
+  match words::chat_link_id(l) {
+    Some(cid) => return Some(cid.workspace)
+    None => ()
+  }
   let parts = l.split("/")
   let mut i = 0
   while i + 2 < parts.length() {

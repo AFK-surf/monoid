@@ -236,7 +236,8 @@ fn given_into(src : sfbase::Source, station : String, w : sfbase::Writing, no_fi
 ///|
 /// What draft `w` says once a visualization's `words` are put after what is written in it (a line between).
 fn followed_words(w : sfbase::Writing, words : String) -> String {
-  let now = w.field.commit_composing()
+  w.field.commit_composing() |> ignore
+  let now = sfbase::refs_serialized(w.key, w.field)
   if now.trim() == "" {
     words
   } else {

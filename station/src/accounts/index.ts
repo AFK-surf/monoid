@@ -66,7 +66,7 @@ import { catalog, facts } from "./catalog.ts";
 import { uncheckOutdated } from "./models.ts";
 import { type Bound, LEND_BOUND_MS, claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
 import { checkedClaudeToken, ClaudeTokenRefused, giveClaudeToken } from "./claude-token.ts";
-import { ULTRA_PLAN, ultraOf } from "./ultra.ts";
+import { ULTRA_PLAN, noteUltraAccount, resolveUltraAccount, ultraAccountFile, ultraHarness, ultraOf } from "./ultra.ts";
 import { accessKinds, checkProfile, devinAccountFile, devinNotedIn, grokAuthFile, grokEmailIn, keyed, loginCommand, needsKey, type ProfileCheck, type ProfileQuota, readKiroAccount, runtimesFor, runtimesOf, URLS, type Urls } from "./profiles.ts";
 import { checkQuota, claudeRateLimitQuota, codexUsage, lentCodexUsage, machineUsage } from "./quota.ts";
 import { type ClaudeProbe, claudeProbe } from "./claude-probe.ts";
@@ -648,6 +648,11 @@ export class Accounts {
           this.background.spawn(async () => {
             // An OpenCode sign-in of a profile there is: its token is its key from now on, before it is checked.
             if (job.provider === "opencode" && (await this.signedInConsole(id, job.startedAt))) this.changed();
+            const existing = this.profile(id);
+            const ultra = existing !== undefined ? ultraOf(existing.runtime, existing.access) : undefined;
+            if (ultra !== undefined && existing !== undefined) {
+              await noteUltraAccount(ultra, existing.home, { signedInAt: this.background.now() }).catch(() => {});
+            }
             this.afterSignIn(id, job.startedAt);
           });
       }),
@@ -1735,6 +1740,13 @@ export class Accounts {
       if (gone()) return;
       if (who?.parsed.loggedIn) kiroEmail = who.parsed.email;
     }
+    let ultraEmail: string | null = null;
+    const ultra = p.runtime !== undefined ? ultraOf(p.runtime, { kind: "subscription", plan: p.plan }) : undefined;
+    if (ultra !== undefined) {
+      const acct = await resolveUltraAccount(ultra, p.home, { signedInAt: this.background.now(), userinfoUrl: this.deps.urls?.googleUserinfo }).catch(() => null);
+      if (gone()) return;
+      if (acct !== null) ultraEmail = acct.email;
+    }
     const email = signedIn
       ? signedIn.email
       : kimi
@@ -1742,7 +1754,7 @@ export class Accounts {
         : p.service !== undefined
           ? ((await this.services.get(p.service)?.identity(p.home)) ?? null)
           : p.runtime !== undefined
-            ? (kiroEmail ?? (await accountEmailSoon(p.runtime, p.home)))
+            ? (kiroEmail ?? ultraEmail ?? (await accountEmailSoon(p.runtime, p.home)))
             : null;
     if (gone()) return;
     const base = signedIn
@@ -2611,9 +2623,13 @@ export class Accounts {
       this.quotas.set(id, probedQuota);
       this.#keepQuota(id, probedQuota);
     }
-    // Checks for Kiro, Devin and Agy note `<home>/<runtime>/account.json`: refresh the cached home email now
+    // Checks for Kiro, Devin, Agy and Google AI Ultra note `account.json`: refresh the cached home email now
     // (and upgrade an untouched default placeholder name to that email) instead of waiting for HOMES_EVERY_MS.
-    if (kind === "subscription" && !borrowed(profile) && (profile.runtime === "kiro" || profile.runtime === "devin" || profile.runtime === "agy")) {
+    if (
+      kind === "subscription" &&
+      !borrowed(profile) &&
+      (profile.runtime === "kiro" || profile.runtime === "devin" || profile.runtime === "agy" || ultraOf(profile.runtime, profile.access) !== undefined)
+    ) {
       this.invalidateHome(id);
       await this.homeRead(profile, true);
     }
@@ -4111,6 +4127,8 @@ function accountFiles(runtime: Runtime, home: string): AccountFile[] {
   if (runtime === "devin") return [{ path: devinAccountFile(home), email: devinNotedIn }];
   if (runtime === "agy") return [{ path: agyToken(home), email: agyEmailIn }, { path: agyAccountFile(home), email: devinNotedIn }];
   if (runtime === "kiro") return [{ path: kiroAccountFile(home), email: devinNotedIn }];
+  const ultra = ultraHarness(runtime);
+  if (ultra !== undefined) return [{ path: ultraAccountFile(ultra, home), email: devinNotedIn }];
   if (runtime === "codex") {
     const email = (text: string) => {
       const claims = codexClaimsIn(text);

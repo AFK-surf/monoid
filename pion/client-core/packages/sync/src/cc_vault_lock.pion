@@ -201,6 +201,7 @@ fn ClientCore::vault_personal_lock_on(
   standing : views::PersonalLockStanding,
   pinned : Array[form::Json],
   my_signer : Option[String] = None,
+  allow_retired_historical : Bool = false,
 ) -> Result[vault::LockView, protocol::CoreError] {
   let sub = self.membership.effective_sub()
   let not_trusted = i18n::tr(self.lang, "core-misc.vault.notTrusted", [])
@@ -249,7 +250,7 @@ fn ClientCore::vault_personal_lock_on(
       chains.push((f.0, fs))
     }
   }
-  match views::personal_lock_of(ws, sub, standing, pinned, chains, roles, self.verified_person_crypto(), my_signer~) {
+  match views::personal_lock_of(ws, sub, standing, pinned, chains, roles, self.verified_person_crypto(), my_signer~, allow_retired_historical~) {
     Ok(l) => Ok(l)
     Err(code) =>
     if code == "vault_personal_outside" || code == "vault_no_account" {

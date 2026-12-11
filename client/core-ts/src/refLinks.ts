@@ -10,7 +10,7 @@ import { shaped, sharedValue } from "./util.ts";
 /// A reference as the composer holds it.
 export const REF_MARK = /@\[([^\]\n]{1,120})\]/g;
 /// A reference as sent: a link to a chat's page, or its still.fail link (…/o/<workspace>/<station>/<key>, as copied).
-export const REF_LINK = /\[([^\]\n]{1,120})\]\((\S*?(?:\/chats\/|\/o\/[^/\s)]+\/[^/\s)]+\/)[^\s)]+)\)/g;
+export const REF_LINK = /\[([^\]\n]{1,120})\]\(([^\s)]*?(?:\/chats\/|\/o\/[^/\s)]+\/[^/\s)]+\/)[^\s)]+)\)/g;
 
 /// Text split into its plain runs and the parts `pattern` finds (with its groups).
 export function splitBy(text: string, pattern: RegExp): (string | RegExpExecArray)[] {
@@ -61,6 +61,7 @@ export function copiedRef(title: string, link: string): { shown: string; plain: 
 /// history (`?history=<session>`, maybe `&entry=<n>`; else "") or one of its messages (`?message=<seq>`; else ""). Null
 /// otherwise.
 export function chatOfLink(href: string): { station: string; id: string; history: string; message: string } | null {
+  if (serviceOfLink(href) !== null) return null;
   const m = /\/o\/([^/?#\s]+)\/([^/?#\s]+)\/([^/?#\s]+)\/?(\?history=[^&#\s]+(?:&entry=\d+)?|\?message=[1-9]\d{0,14})?$/.exec(href)
     ?? /\/w\/([^/?#\s]+)\/s\/([^/?#\s]+)\/chats\/([^/?#\s]+)\/?(\?history=[^&#\s]+(?:&entry=\d+)?|\?message=[1-9]\d{0,14})?$/.exec(href);
   if (!m) return null;
@@ -71,6 +72,106 @@ export function chatOfLink(href: string): { station: string; id: string; history
   } catch {
     return null;
   }
+}
+
+export type ChatLinkId = { station: string; workspace: string; id: string; history: string; message: string };
+export type MentionSpan = { start: number; end: number; link: string };
+export type ShownDraft = { text: string; mentions: MentionSpan[] };
+
+/// Single link-identity resolver (1:1 with `words::chat_link_id`): uses `linkTo` / `isChatLink` so `?service=` links
+/// are excluded, parses both `/w/<ws>/s/<st>/chats/<id>` and `/o/<ws>/<st>/<id>`, and splits `?history=` / `?message=`.
+export function chatLinkId(href: string): ChatLinkId | null {
+  const to = linkTo(href);
+  if (!to || to.chat !== true) return null;
+  const of = chatOfLink(href);
+  if (of === null) return null;
+  const slash = of.station.indexOf("/");
+  if (slash <= 0 || slash + 1 >= of.station.length) return null;
+  return { station: of.station, workspace: of.station.slice(0, slash), id: of.id, history: of.history, message: of.message };
+}
+
+function isEscapedAt(text: string, lo: number, pos: number): boolean {
+  let k = 0;
+  for (let p = pos - 1; p >= lo && text.charCodeAt(p) === 92; p--) k++;
+  return (k & 1) === 1;
+}
+
+/// Parse serialized Markdown text into editor-form `ShownDraft` (1:1 with `words::parse_mentions`).
+/// Skips fenced code blocks, inline code spans, backslash-escaped `\[title](link)`, and bare URLs.
+export function parseMentions(serialized: string): ShownDraft {
+  let out = "";
+  const mentions: MentionSpan[] = [];
+  const fenceRe = /(?:^|\n)( {0,3}```[^`\n]*\n[\s\S]*?\n {0,3}```[ \t]*(?=\n|$))/g;
+  const codeRe = new RegExp(CODE.source, "g");
+  const scanPlain = (chunk: string) => {
+    let at = 0;
+    for (const m of chunk.matchAll(new RegExp(REF_LINK.source, "g"))) {
+      const idx = m.index;
+      if (isEscapedAt(chunk, 0, idx)) continue;
+      const href = m[2]!;
+      if (chatLinkId(href) === null) continue;
+      if (idx > at) out += chunk.slice(at, idx);
+      const start = out.length;
+      const label = m[1]!;
+      out += `@${label}`;
+      mentions.push({ start, end: out.length, link: href });
+      at = idx + m[0].length;
+    }
+    if (at < chunk.length) out += chunk.slice(at);
+  };
+  const scanBlock = (block: string) => {
+    let at = 0;
+    for (const m of block.matchAll(codeRe)) {
+      const idx = m.index;
+      if (idx > at) scanPlain(block.slice(at, idx));
+      out += m[0];
+      at = idx + m[0].length;
+    }
+    if (at < block.length) scanPlain(block.slice(at));
+  };
+  let at = 0;
+  for (const m of serialized.matchAll(fenceRe)) {
+    const start = m.index + (m[0].startsWith("\n") ? 1 : 0);
+    if (start > at) scanBlock(serialized.slice(at, start));
+    out += serialized.slice(start, m.index + m[0].length);
+    at = m.index + m[0].length;
+  }
+  if (at < serialized.length) scanBlock(serialized.slice(at));
+  return { text: out, mentions };
+}
+
+/// Serialize editor-form `ShownDraft` back into Markdown (`[title](encoded_link)`), encoding `)` as `%29`.
+export function serializeMentions(shown: ShownDraft): string {
+  if (shown.mentions.length === 0) return shown.text;
+  let out = "";
+  let cursor = 0;
+  for (const sp of shown.mentions) {
+    if (sp.start < cursor || sp.end <= sp.start || sp.end > shown.text.length) continue;
+    if (sp.start > cursor) out += shown.text.slice(cursor, sp.start);
+    const titleStart = shown.text.charCodeAt(sp.start) === 64 && sp.start + 1 < sp.end ? sp.start + 1 : sp.start;
+    const label = shown.text.slice(titleStart, sp.end);
+    const href = sp.link.replace(/\)/g, "%29");
+    out += `[${label}](${href})`;
+    cursor = sp.end;
+  }
+  if (cursor < shown.text.length) out += shown.text.slice(cursor);
+  return out;
+}
+
+/// Deduplicated chat mentions in serialized text (1:1 with `words::mention_links_in`), deduped by `(station, id)`.
+export function mentionLinksIn(serialized: string): { link: string; chat: ChatLinkId }[] {
+  const { mentions } = parseMentions(serialized);
+  const out: { link: string; chat: ChatLinkId }[] = [];
+  const seen = new Set<string>();
+  for (const sp of mentions) {
+    const chat = chatLinkId(sp.link);
+    if (chat === null) continue;
+    const key = `${chat.station}\u0001${chat.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ link: sp.link, chat });
+  }
+  return out;
 }
 
 /// The chats what is written links to, each link once: in a reference (`[its title](link)`), then written bare
