@@ -36,7 +36,11 @@ export type VaultDeps = {
   /// A checked certificate is held: seal its person's waiting saves to it (vault/secrets.ts `boxed`). False says a
   /// conflicting write delayed reboxing; the certificate is already held and its retry is scheduled there.
   boxed?(lock: LockState, cert: BoxCert): boolean | void;
+  /// Wall clock in ms for rejecting far-future `BoxCert.at` timestamps (> 300s skew).
+  now?(): number;
 };
+
+const BOX_CERT_MAX_FUTURE_SKEW_SECS = 300;
 
 /// A refusal with its code, which the core says as it is.
 const refuse = (status: number, code: string, error: string, more: Record<string, unknown> = {}): Answer =>
@@ -128,7 +132,7 @@ function workspaceCheckLock(l: LockState, prev: Vault | null, next: Vault): Lock
   return members === null ? l : { ...l, members };
 }
 
-export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, boxed, beforeWrite }: VaultDeps): Route[] => {
+export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, boxed, beforeWrite, now }: VaultDeps): Route[] => {
   /// The lock of the viewer's workspace, or the refusal.
   const locked = (r: Request): LockState | Answer => lock(r.viewer.workspace, r.viewer) ?? NEEDS_LOCK();
   const isAnswer = (v: LockState | Answer): v is Answer => "status" in v;
@@ -423,6 +427,10 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
         const why = certOk(l, cert);
         if (why !== null) return refuseIn(l, 400, "vault_invalid", why);
         if (!usableBoxKey(cert.box)) return refuse(400, "vault_invalid", "a box certificate's box is a canonical usable x25519 key");
+        // Reject far-future `cert.at` past clock skew so an attacker cannot freeze `bestAt` with a future timestamp.
+        if (now !== undefined && cert.at > Math.floor(now() / 1000) + BOX_CERT_MAX_FUTURE_SKEW_SECS) {
+          return refuse(400, "vault_invalid", "a box certificate's timestamp is too far in the future");
+        }
         // Published by the device itself, as the lock admits it: a signing key alone (an admin's, who put a device in
         // under someone's name) does not publish a box that the person's secrets would be sealed to.
         if (deviceOf(l, r) !== cert.device || !certOwners(l, cert).includes(r.viewer.sub)) return refuse(403, "vault_not_device", "a device publishes its own box certificate");

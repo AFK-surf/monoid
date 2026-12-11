@@ -119,6 +119,8 @@ const PERSONAL_INVALID_TEXTS = new Map<string, string>([
   ["the key ask's device is not an app device in the lock", "station.refused.vault.personalDeviceNotAdmitted"],
   ["the join ask's device is not an app device of that member in the lock", "station.refused.vault.personalDeviceNotAdmitted"],
   ["an item is signed by a vault member's device in the lock", "station.refused.vault.personalDeviceNotAdmitted"],
+  ["lock is retired", "station.refused.vault.personalLockRetired"],
+  ["this personal lock has been retired", "station.refused.vault.personalLockRetired"],
 ]);
 const NEEDS_LOCK_TEXT = "the vault needs the workspace's security mode (its lock) pinned on this station";
 const MEMBER_NOT_IN_LOCK = /^member .+ is not in the lock$/;

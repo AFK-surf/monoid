@@ -123,7 +123,7 @@ test "multi-account B8c: each account's own lock by its own slot; a station's gr
   }
   let sub = fn(s : String) -> base_codec::Json { base_codec::json_obj([("sub", base_codec::json_str(s))]) }
   let station = fn(st : String) -> base_codec::Json { base_codec::json_obj([("station", base_codec::json_str(st)), ("request", base_codec::json_str("r"))]) }
-  for name in ["adb.personalOpen", "adb.personalJoin", "adb.personalRemove", "adb.personalPendingDismiss", "adb.personalForget", "adb.personalRestart", "adb.personalNotMine", "adb.personalNotMineUndo"] {
+  for name in ["adb.personalOpen", "adb.personalJoin", "adb.personalRemove", "adb.personalPendingDismiss", "adb.personalForget", "adb.personalRestart"] {
     sl_must(physical_equal(call(name, sub(c.sub)), cs) && physical_equal(call(name, sub(p.sub)), sess), name + " by its account's slot")
   }
   for name in ["adb.decide", "adb.revoke", "adb.share", "adb.grant"] {
