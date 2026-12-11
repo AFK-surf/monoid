@@ -685,7 +685,8 @@ fn ClientCore::choose_rows(self : ClientCore, rows : Array[base_codec::Json]) ->
     let mut r = rows[i]
     match cj_string(r, "station") {
       Some(st) =>
-      if !present::cj_true(r, "acceptAutoChats") || !present::cj_is_obj(present::cj_at(r, "overview")) {
+      // (a row whose overview it shows said already whether it takes chats automatically, of the same part)
+      if !present::cj_is_obj(present::cj_at(r, "overview")) {
         match self.overview_part(st, "row") {
           Some(ov) => {
             if !present::cj_true(r, "acceptAutoChats") && present::cj_true(present::cj_at(ov, "autoChats"), "enabled") {

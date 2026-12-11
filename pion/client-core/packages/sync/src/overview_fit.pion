@@ -308,6 +308,12 @@ pub struct OverviewCache {
   /// change of another station tells it nothing it reads, save its row. Made whole by each making alone; let go of
   /// with every overview (`clear_entries`) or its workspace (`drop_stations`), never as one station's is told again.
   new_chat_reads : Map[String, Map[String, Bool]]
+  /// Each station's overview's version as its row reads it (`cc_station_rows_memo.pion`): moved as it is let go of.
+  row_versions : Map[String, Int64]
+  /// Moved as every overview, or a workspace's, is let go of: every row made again.
+  mut row_epoch : Int64
+  /// The stations' rows as last made (`cc_station_rows_memo.pion`).
+  pub station_rows : StationRowsMemo
   pub mut overviews_read : Int
   pub mut overviews_decorated : Int
   pub mut profiled_parts_decorated : Int
@@ -348,6 +354,9 @@ pub fn OverviewCache::new() -> OverviewCache {
     fit_readable: Map::new(),
     reading: None,
     new_chat_reads: Map::new(),
+    row_versions: Map::new(),
+    row_epoch: 0L,
+    station_rows: StationRowsMemo::new(),
     overviews_read: 0,
     overviews_decorated: 0,
     profiled_parts_decorated: 0,
@@ -379,6 +388,8 @@ pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
   self.borrow_overviews.clear()
   self.fit_readable.clear()
   self.new_chat_reads.clear()
+  self.row_epoch += 1L
+  self.station_rows.rows.clear()
 }
 
 pub fn OverviewCache::reset_counters(self : OverviewCache) -> Unit {
@@ -403,6 +414,10 @@ pub fn OverviewCache::drop_station(self : OverviewCache, station : String) -> Un
   self.profiled_shown.remove(station)
   self.borrow_overviews.remove(station)
   self.fit_readable.remove(station)
+  // (its row made again: `cc_station_rows_memo.pion`)
+  self.row_versions.set(station, self.row_versions.get(station).unwrap_or(0L) + 1L)
+  self.station_rows.rows.remove(station + "\u{1}true")
+  self.station_rows.rows.remove(station + "\u{1}false")
   // (what a new chat's page read stands: a station's overview let go of as it is told again is one it may read again,
   // and one gone from the workspace makes the page again whole, `stations_broad`)
 }
@@ -417,6 +432,8 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   for st in self.profiled_shown.keys() { if owns(st) { self.profiled_shown.remove(st) } }
   for st in self.borrow_overviews.keys() { if owns(st) { self.borrow_overviews.remove(st) } }
   for st in self.fit_readable.keys() { if owns(st) { self.fit_readable.remove(st) } }
+  self.row_epoch += 1L
+  self.station_rows.rows.clear()
   for ws in self.new_chat_reads.keys() {
     match self.new_chat_reads.get(ws) {
       Some(m) => {
@@ -458,8 +475,10 @@ pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String
   if station.length() == 0 {
     self.overview_cache.clear_entries()
     self.clear_profile_rows_memos()
+    self.rows_accounted_now()
   } else {
     self.overview_cache.drop_station(station)
+    self.rows_accounted_now()
     self.forget_profile_rows_workspace(choose_scope_of(station))
     let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
     if ws.length() > 0 {

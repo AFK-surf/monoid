@@ -87,6 +87,14 @@
 //    the definitions of `native_person_crypto`, `views_person_crypto` and `person_lock_crypto` themselves, so each
 //    signature is checked once a core, not again each time a chain is folded.
 //
+// 13. Every place in `packages/sync/src` and `packages/core_runtime/src` that writes a station's overview, what is kept
+//    beside it (`station_part`, `station_part_profiles`) or whether it fits (`station_fit`) is listed in
+//    `STATION_ROW_WRITERS`, by its file and how many such writes it holds, each with what lets its station's overview go
+//    as it is written (`invalidate_overview_cache`, by the `overview` it tells): the stations' rows kept as last made
+//    (`cc_station_rows_memo.pion`) are made again by that alone. A write added, moved or taken away fails until its
+//    file's entry says it; one no overview let go of follows still makes every row again (`rows_accounted`), but a
+//    write that must is never left to that.
+//
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
 import fs from "node:fs";
@@ -128,6 +136,29 @@ const BOUNDED_VIEW_REFUSED = [
 const GATED_TOPICS = ["profileDetail", "profilePlaces", "profiles"];
 /// What the list's topic must read of what is kept before it makes the list as before (rule 6), by the source it is in.
 const LIST_TOPIC = { file: "packages/sync/src/cc_topics_workspace.pion", fn: "evaluate_profiles_topic", reads: ["pw_profiles_whole", "pw_profiles_window"], before: "profile_rows_cached" };
+
+/// Rule 13: what writes a station's overview, what is kept beside it, or whether it fits.
+const STATION_ROW_WRITE = [
+  /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_overview_upsert\s*\(\s*\)/g,
+  /(?<![A-Za-z0-9_])(upsert|delete)_station_doc\s*\([^)]*"overview"/g,
+  /\b(INSERT(\s+OR\s+REPLACE)?\s+INTO|DELETE\s+FROM|UPDATE)\s+station(_fit|_part(_profiles)?)?(?![A-Za-z0-9_])/gi,
+];
+/// Rule 13: each file's writes of rule 13, and what lets the station's overview go as each is written.
+const STATION_ROW_WRITERS = {
+  // (an `overview` or `overview-patch` written: `OverviewChanged` told, its tally lets it go)
+  "packages/sync/src/station_events_sse.pion": 1,
+  // (what that write says)
+  "packages/sync/src/station_events.pion": 1,
+  // (whether it fits, written with the overview above, or where none was kept: `station_rows_of` makes every row
+  // again where that wrote)
+  "packages/sync/src/overview_fit.pion": 2,
+  // (a station's updates kept: `overview_changed` told, its tally lets it go)
+  "packages/sync/src/cc_calls_software.pion": 1,
+  // (an overview a call answered with: `OverlayApplied(…, "overview", "overview")` told, its tally lets it go)
+  "packages/sync/src/cc_calls_choose.pion": 1,
+  // (a workspace, or a station of it, let go of: `forget_stations` lets their overviews go)
+  "packages/sync/src/membership_drop.pion": 2,
+};
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // The app's packages (rule 6): what it ships is read of them.
@@ -548,6 +579,28 @@ function checkAsserts(files, read) {
     for (const line of debugAsserts(read(rel))) {
       errors.push(`${rel}:${line}: debug_assert is left out of release builds; check with a panic of the file's own (<file>_must)`);
     }
+  }
+  return errors;
+}
+
+/// Rule 13: where `files` (read by `read`) write a station's overview, what is kept beside it, or whether it fits, other
+/// than `writers` says.
+function checkStationRowWriters(files, read, writers = STATION_ROW_WRITERS) {
+  const errors = [];
+  const seen = {};
+  for (const rel of files) {
+    if (!/^packages\/(sync|core_runtime)\/src\//.test(rel)) continue;
+    // (its comments left out: a `//` after a space or at a line's start, never one in an address)
+    const code = read(rel).replace(/(^|\s)\/\/[^\n]*/g, "$1");
+    let n = 0;
+    for (const re of STATION_ROW_WRITE) n += [...code.matchAll(re)].length;
+    if (n > 0 || writers[rel] !== undefined) seen[rel] = n;
+  }
+  for (const [rel, n] of Object.entries(seen)) {
+    if (writers[rel] !== n) errors.push(`${rel}: ${n} writes of a station's overview, what is kept beside it or whether it fits, where STATION_ROW_WRITERS says ${writers[rel] ?? 0}: say in its entry what lets the station's overview go as each is written (invalidate_overview_cache)`);
+  }
+  for (const rel of Object.keys(writers)) {
+    if (seen[rel] === undefined) errors.push(`${rel}: listed in STATION_ROW_WRITERS and not read`);
   }
   return errors;
 }
@@ -1401,6 +1454,14 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkPersonCrypto(["packages/vault/src/sig.pion"], () => "pub fn person_lock_crypto(cache : Option[VerifiedCache] = None) -> lock::Crypto {\n  lock::Crypto::{}\n}").length === 0, "rule 12: person_lock_crypto definition in vault passes");
   assert(checkPersonCrypto(["packages/vault/src/other.pion"], () => "pub fn bad() -> lock::Crypto {\n  person_lock_crypto()\n}").length === 1, "rule 12: vault package is not exempt from calling person_lock_crypto()");
   assert(checkPersonCrypto(["packages/views/src/lock_view.pion"], () => "keep(x, views_person_crypto())").length === 1, "rule 12: a view calling it fails");
+  // Rule 13: a write of a station's overview no entry says fails, as does an entry no longer true.
+  {
+    const src = { "packages/sync/src/a.pion": 'fn f() {\n  db.run("INSERT OR REPLACE INTO station_fit(address) VALUES (?)")\n}\n', "packages/sync/src/b.pion": "fn g() {\n  // sql_station_overview_upsert()\n}\n" };
+    const r = (rel) => src[rel];
+    assert(checkStationRowWriters(Object.keys(src), r, { "packages/sync/src/a.pion": 1 }).length === 0, "rule 13: a listed write passes, a comment is no write");
+    assert(checkStationRowWriters(Object.keys(src), r, {}).length === 1, "rule 13: a write not listed fails");
+    assert(checkStationRowWriters(Object.keys(src), r, { "packages/sync/src/a.pion": 1, "packages/sync/src/b.pion": 1 }).length === 1, "rule 13: an entry no longer true fails");
+  }
   console.log("check-structure self-test: ok");
 }
 
@@ -1444,6 +1505,7 @@ if (process.argv.includes("--self-test")) {
     ...checkRuntimes(fs.readFileSync(path.resolve(root, "..", "..", "client", "core-ts", "src", "format.ts"), "utf8"), read("packages/present/src/present_profile.pion")),
     ...checkDoingRows(files, read), ...checkCallDoing(classes, read(CALL_DOING)),
     ...checkCountedWrites(files, read, countedTablesOf(read("packages/store/src/transcript_room.pion")), tsLogTablesOf(needTs("db/schema.ts", 11))),
+    ...checkStationRowWriters(files, read),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));

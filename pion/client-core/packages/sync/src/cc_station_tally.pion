@@ -19,7 +19,7 @@ pub struct StationTally {
   /// All of a station's overview may have changed (written whole, its link come or gone): what reads only some of it
   /// read again whole, not by what its change touched.
   pub mut stations_broad : Bool
-  /// The stations' list (a station's row, its part, what it fits).
+  /// The stations' list (a station's row, its software, what it fits).
   pub mut station_list : Bool
   /// The accounts its stations run (`profiles`, `usage`).
   pub mut station_accounts : Bool
@@ -105,7 +105,9 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
         s.station_list = true
       }
       for col in changed {
-        if col == "row" || col == "part" || col == "software" {
+        // (a station's row reads its overview's `row` and `software` parts and whether it fits, never the chat list's
+        // `part`: `station_rows_of`)
+        if col == "row" || col == "software" {
           s.station_list = true
         }
         if col == "profiles" || col == "profiled" {
