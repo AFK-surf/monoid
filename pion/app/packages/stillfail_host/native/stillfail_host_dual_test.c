@@ -13,7 +13,9 @@
  *   - time behind is no hang; a clean stop is no crash;
  *   - STILLFAIL_CORE_RUNTIME chooses alone, and the switch still keeps the next start's choice;
  *   - `host_detail` and `host_tell` the switch does not take go to the platform's own;
- *   - a build's name as a platform reads it (trimmed, refused where it is not one, MBUI_BUILD, else "0").
+ *   - a build's name as a platform reads it (trimmed, refused where it is not one, MBUI_BUILD, else "0");
+ *   - Windows' channel as its MBUI_BETA reads (`stillfail_host_dual_beta_w`), and its own platform before `main()`
+ *     (`stillfail_host_dual_win_test.c`).
  *
  *   cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Iclient/hermes-host -Ipion/app/native \
  *     pion/app/packages/stillfail_host/native/stillfail_host_dual_test.c -lpthread -o /tmp/dual_test && /tmp/dual_test
@@ -247,6 +249,16 @@ static void test_build_of(void) {
   CHECK(b && strcmp(b, "8123") == 0, "the platform's first: %s", b ? b : "(null)");
   free(b);
   test_unsetenv("MBUI_BUILD");
+}
+
+/* Windows' channel as `mb_win_env` reads MBUI_BETA (UTF-16): a beta's "1" alone, as the other platforms' `getenv`. */
+static void test_beta_w(void) {
+  CHECK(stillfail_host_dual_beta_w(L"1"), "MBUI_BETA=1: a beta");
+  CHECK(!stillfail_host_dual_beta_w(NULL), "MBUI_BETA unset: stable");
+  CHECK(!stillfail_host_dual_beta_w(L""), "MBUI_BETA empty: stable");
+  CHECK(!stillfail_host_dual_beta_w(L"0"), "MBUI_BETA=0: stable");
+  CHECK(!stillfail_host_dual_beta_w(L"11"), "MBUI_BETA=11: stable");
+  CHECK(!stillfail_host_dual_beta_w(L"1 "), "MBUI_BETA='1 ': stable");
 }
 
 static void test_default_hermes(void) {
@@ -585,6 +597,7 @@ int main(void) {
   test_unsetenv("STILLFAIL_CORE_RUNTIME");
   stillfail_host_dual_set_base(base_tell, base_detail);
   test_build_of();
+  test_beta_w();
   test_default_hermes();
   test_beta_default_pion();
   test_switch_on_healthy();

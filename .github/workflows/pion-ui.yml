@@ -2689,6 +2689,21 @@ jobs:
             clang -std=c11 -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Iclient/hermes-host -Ipion/app/native \
               pion/app/packages/stillfail_host/native/stillfail_host_dual_test.c -o "$RUNNER_TEMP/stillfail_host_dual_test.exe"
             "$RUNNER_TEMP/stillfail_host_dual_test.exe"
+            # the dual host over its own Windows platform, a process a case: MBUI_BETA and MBUI_BUILD read through
+            # mb_win_env before main() (MT entered there or never), a beta's Pion, its build's fallback, a new build's
+            # Pion again, stable's Hermes
+            clang -std=c11 -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Iclient/hermes-host -Ipion/app/native \
+              pion/app/packages/stillfail_host/native/stillfail_host_dual_win_test.c -o "$RUNNER_TEMP/stillfail_host_dual_win_test.exe"
+            dual_win="$RUNNER_TEMP/stillfail_host_dual_win_test.exe"
+            mkdir -p "$RUNNER_TEMP/dual-win-beta" "$RUNNER_TEMP/dual-win-stable"
+            (
+              unset STILLFAIL_CORE_RUNTIME MBUI_BETA
+              export STILLFAIL_DUAL_WIN_DIR="$(cygpath -w "$RUNNER_TEMP/dual-win-beta")"
+              MBUI_BETA=1 MBUI_BUILD=100 "$dual_win" pion crash
+              MBUI_BETA=1 MBUI_BUILD=100 "$dual_win" ts stop fell
+              MBUI_BETA=1 MBUI_BUILD=101 "$dual_win" pion stop
+              STILLFAIL_DUAL_WIN_DIR="$(cygpath -w "$RUNNER_TEMP/dual-win-stable")" MBUI_BUILD=101 "$dual_win" ts stop
+            )
             for f in stillfail_host_glue stillfail_host_dual; do
               clang -O2 -Wall -Wextra -Werror -DPION_CORE_IN_PION_APP -DSTILLFAIL_CORE_DUAL -D_CRT_SECURE_NO_WARNINGS \
                 -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native \
