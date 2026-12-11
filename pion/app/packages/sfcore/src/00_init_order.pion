@@ -141,7 +141,9 @@ pub let trace_switches : Array[String] = [// (#5227: what the places of the bar 
   "MBUI_PLACES_SEED", // (a page of the narrow stack lets go of what it read once another has come to rest over it, its nodes kept, and
   // asks it again as it shows: sfapp's covered_parked, `covered_park_enabled`. A trace without it holds what a covered
   // page read, as its run's app did)
-  "MBUI_COVERED_PARK"]
+  "MBUI_COVERED_PARK", // (Home's `status` and `doing` let go of keeping them, as a page comes to rest over it, and asked again with what was
+  // kept: client/core-ts topic-policy.ts HOME_DELTA. A trace without it lets them go whole, as its run's app did)
+  "MBUI_HOME_DELTA"]
 
 // origin: vault_oauth.mbt:8:1:103:122
 let oauth_login : signals::Ref[Option[(hostapi::BrowserLogin, (String) -> Unit, (Result[String, String]) -> Unit)]] = signals::ref_new(Option::None)

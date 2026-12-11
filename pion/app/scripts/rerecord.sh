@@ -34,17 +34,20 @@
 # has (a first page waited for, a topic let go of and asked again, a slide drawn in four frames), which another
 # rate's replay does not meet. Refused where the load (the last minute's, a core) is over RERECORD_MAX_LOAD (1.0),
 # before and as each flow is recorded; RERECORD_FORCE=1 records all the same, for debugging the tool, never a trace to
-# keep. Each trace says first where it was recorded ({"recorded":{host, load, cores, window, forced}}).
+# keep. Each trace says first where it was recorded ({"recorded":{host, load, cores, window, forced, warmed, round,
+# dropped}}).
 #
-# Its invar must hold AFK-surf/invar#925 (a held window's frames at a display's pace, a drive step asking its next
-# frame): without it the app draws a frame a millisecond till its first page shows, a drive step whose input changes
-# nothing (a wheel at a list's end) waits until something else asks for a frame, and a run's steps go by those. Until
-# pion/app's invar pin holds it, the recording app is built with the pin pointed (in a worktree of its own, never
-# committed) at a commit that does: `diag/linux-held-frames-paced-aa2fb3a` (5f593a4, #925 on the pinned aa2fb3a).
+# Its invar holds AFK-surf/invar#925 (a held window's frames at a display's pace, a drive step asking its next frame):
+# without it the app draws a frame a millisecond till its first page shows, a drive step whose input changes nothing (a
+# wheel at a list's end) waits until something else asks for a frame, and a run's steps go by those.
 #
 # Its display is Xvfb's (llvmpipe): a pipeline's first use is compiled then, stalling that frame hundreds of
 # milliseconds, so a slide's end can fall after the run's next step, which a replay's strict pass refuses. Each flow is
-# run once first, not kept, to warm that cache (RERECORD_WARM, on by default; 0 skips it).
+# run once first, not kept, to warm that cache (RERECORD_WARM, on by default; 0 skips it). Now and then it draws a frame
+# on the CPU for a second or two all the same (its host's `HANG trigger=stall … by: present`; 2 runs of 20 of
+# notice-looking, there after its back): a take with a present over RERECORD_MAX_STALL_MS (500; the first Home's is
+# about 350 in every run) is dropped and taken again, at most RERECORD_STALL_TRIES (3) times, then refused; the trace's
+# head says how many were dropped (`dropped`).
 #
 # Env: PIONC (default pionc on PATH, at pion/app/TOOLCHAIN); E2E_PORT, E2E_RELAY, E2E_WORK, E2E_STATION as
 # e2e-local.sh's; E2E_KEEP=1 leaves the local still.fail up; KEEP_NEW=1 keeps a new trace its test fails over;
@@ -108,9 +111,9 @@ at_rest() {
   die "load $l on $CORES cores, over ${RERECORD_MAX_LOAD:-1.0} a core: a run here is slower than a phone's, its trace would keep timings no device has; record on a machine at rest (RERECORD_FORCE=1 only to debug the tool)"
 }
 recorded() {
-  printf '{"host":"linux","load":%s,"cores":%s,"forced":%s,"warmed":%s,"round":%s}' "$(load_now)" "$CORES" \
+  printf '{"host":"linux","load":%s,"cores":%s,"forced":%s,"warmed":%s,"round":%s,"dropped":%s}' "$(load_now)" "$CORES" \
     "$([ "${RERECORD_FORCE:-}" = 1 ] && echo true || echo false)" "$([ "${RERECORD_WARM:-1}" = 1 ] && echo true || echo false)" \
-    "${RECORD_ROUND:-1}"
+    "${RECORD_ROUND:-1}" "${RERECORD_DROPPED:-0}"
 }
 [ -n "${RERECORD_EMIT_ONLY:-}" ] || at_rest
 
@@ -254,6 +257,7 @@ record() {
       run_flow "$t.before-$b" "e2e/flows/$b.drive" || { grep -a 'DRIVE FAIL' "$TMP/$t.before-$b.log" | head -3; die "$b (before $t) did not pass"; }
     done
     at_rest
+    RERECORD_DROPPED=$(cat "$TMP/$t.dropped" 2> /dev/null || echo 0)
     export RERECORD_RECORDED
     RERECORD_RECORDED=$(recorded)
     if ! run_flow "$t" "$TMP/$t.drive"; then
@@ -261,10 +265,47 @@ record() {
       return 1
     fi
     [ -z "${WARMING:-}" ] || continue
+    # (a frame whose present held the app a software renderer's second or two: the take dropped, per-flow counter and
+    # preserved log so batch runs keep each flow's dropped count and rejected logs apart)
+    if ! node "$AD/trace.mjs" stalls "$TMP/$t.log" "${RERECORD_MAX_STALL_MS:-500}" > "$TMP/$t.stalls" 2>&1; then
+      local d seq
+      d=$(( $(cat "$TMP/$t.dropped" 2> /dev/null || echo 0) + 1 ))
+      seq=$(( $(cat "$TMP/$t.drop_seq" 2> /dev/null || echo 0) + 1 ))
+      printf '%s\n' "$d" > "$TMP/$t.dropped"
+      printf '%s\n' "$seq" > "$TMP/$t.drop_seq"
+      cp "$TMP/$t.log" "$TMP/$t.drop-$seq.log"
+      cp "$TMP/$t.stalls" "$TMP/$t.drop-$seq.stalls"
+      echo "rerecord: $t: take #$d dropped (log #$seq), over ${RERECORD_MAX_STALL_MS:-500} ms in one frame's present ($TMP/$t.drop-$seq.log):"
+      sed 's/^/  /' "$TMP/$t.stalls"
+      return 3
+    fi
     [ -f "$TMP/$t.old.trace" ] || cp "e2e/traces/$t.trace" "$TMP/$t.old.trace"
     rm -f "$TMP/$t.made"
     node "$AD/trace.mjs" make "$TMP/$t.log" "$t" || { cp "$TMP/$t.old.trace" "e2e/traces/$t.trace"; return 1; }
     : > "$TMP/$t.made"
+  done
+}
+
+# anew: the local still.fail made again, as the run before left nothing of its own
+anew() {
+  bash "$ROOT/scripts/e2e-local.sh" down > /dev/null 2>&1
+  bash "$ROOT/scripts/e2e-local.sh" up > "$TMP/up-again.log" 2>&1 || { tail -30 "$TMP/up-again.log"; die "the local still.fail did not come up again"; }
+  . "$E2E_WORK/run/e2e-env.sh"
+  bash "$ROOT/scripts/e2e-local.sh" drive-seed "$TAG" > /dev/null || die "no drive folder"
+}
+
+# take TRACES…: record, a take with a present stall (record's 3) dropped and taken again, at most RERECORD_STALL_TRIES
+# (3) batch restarts, then refused; each trace's own drop count is recorded in its trace head (`dropped`)
+take() {
+  local rc tries=0 t
+  for t in "$@"; do printf '0\n' > "$TMP/$t.dropped"; done
+  while :; do
+    record "$@"; rc=$?
+    [ "$rc" = 3 ] || return "$rc"
+    tries=$((tries + 1))
+    [ "$tries" -le "${RERECORD_STALL_TRIES:-3}" ] ||
+      die "$tries takes in a row dropped for a present stall: this machine's renderer is not fit to record on"
+    anew
   done
 }
 
@@ -283,18 +324,11 @@ for t in "$@"; do
     echo "rerecord: $t round $round: its test stopped over the trace after $got steps, at: $(grep -v '^#' "$TMP/$t.drive" | tail -1)"
     [ "$got" -gt "$last" ] || { cp "$TMP/$t.old.trace" "e2e/traces/$t.trace" 2> /dev/null; die "$t comes no further than step $got ($(grep -v '^#' "$TMP/$t.drive" | tail -1)): see $TMP/$t.emit.log"; }
     [ "$round" -lt "$ROUNDS" ] || die "$t not whole after $ROUNDS rounds"
-    record "$t" || die "$t: recording its part failed"
+    take "$t" || die "$t: recording its part failed"
     last=$got round=$((round + 1))
   done
   echo "rerecord: $t: its script is whole ($(steps_of "$TMP/$t.drive") steps, round $round)"
 done
-# anew: the local still.fail made again, as the run before left nothing of its own
-anew() {
-  bash "$ROOT/scripts/e2e-local.sh" down > /dev/null 2>&1
-  bash "$ROOT/scripts/e2e-local.sh" up > "$TMP/up-again.log" 2>&1 || { tail -30 "$TMP/up-again.log"; die "the local still.fail did not come up again"; }
-  . "$E2E_WORK/run/e2e-env.sh"
-  bash "$ROOT/scripts/e2e-local.sh" drive-seed "$TAG" > /dev/null || die "no drive folder"
-}
 # (the run once beside, kept by nothing: a software renderer compiles each pipeline as a page first draws it, hundreds
 # of milliseconds to seconds of one frame, which its disk cache keeps for the next process; then the local still.fail
 # made anew and the run again, recorded, drawn as a device draws a page it has drawn before. RERECORD_WARM=0: not)
@@ -303,7 +337,7 @@ if [ "${RERECORD_WARM:-1}" = 1 ]; then
   WARMING=1 record "$@" || die "the run before the recording failed"
   anew
 fi
-record "$@" || code=1
+take "$@" || code=1
 # (the test's steps as it writes them over the trace just made: where they are not the ones recorded by (a wait for a
 # page sliding in that the old trace's run never slid), the trace is recorded again by them, till they are the same)
 if [ -z "${RERECORD_DRIVES:-}" ]; then
@@ -320,7 +354,7 @@ if [ -z "${RERECORD_DRIVES:-}" ]; then
     # (a third take: the steps the test writes keep changing with the take's timing, which is said, not hidden)
     [ "$RECORD_ROUND" -le 2 ] || echo "rerecord: WARNING: take $RECORD_ROUND: the test's steps over the trace change with each take's timing (above)" >&2
     anew
-    record "$@" || { code=1; break; }
+    take "$@" || { code=1; break; }
   done
 fi
 for t in "$@"; do

@@ -761,6 +761,8 @@ fn replay_kept(name : String, params : codec::Json) -> Int {
   let policy = sfcore::trace_switch("MBUI_TOPIC_POLICY")
   let on = if name == "chat" {
     sfcore::trace_switch("MBUI_KEEP_CHAT")
+  } else if name == "status" || name == "doing" {
+    sfcore::trace_switch("MBUI_HOME_DELTA")
   } else if sfbase::home_lasting_of(name) {
     sfcore::trace_switch("MBUI_HOME_SAME")
   } else if sfbase::topic_policy_show_kept_by(name, params, views, policy) {

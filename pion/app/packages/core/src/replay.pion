@@ -1425,6 +1425,9 @@ fn Replay::out(self : Replay, text : String) -> Unit {
       }
       Some(now) if kind == "unsubscribe" && self.stations_asked.contains(now) => {
         self.stations_asked.remove(now)
+        if m.get("keep") is Some(codec::Json::True) {
+          self.owed.push(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(now.to_double(), Option::None)), ("v", codec::Json::Null)])))
+        }
         return
       }
       _ => ()
@@ -1438,6 +1441,9 @@ fn Replay::out(self : Replay, text : String) -> Unit {
       Some(then) if collections::opt_map_or(self.copies.get(then), false, fn(more) { more.contains(now) }) => {
         self.copies.set(then, collections::arr_filter(self.copies.get(then).unwrap_or([]), fn(x) { x != now }))
         self.back.remove(now)
+        if m.get("keep") is Some(codec::Json::True) {
+          self.owed.push(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(now.to_double(), Option::None)), ("v", codec::Json::Null)])))
+        }
         return
       }
       _ => ()

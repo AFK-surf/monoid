@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { type LoginJob, LoginManager, parse } from "../src/accounts/login.ts";
 import { checkConfig } from "../src/accounts/check.ts";
 import { ULTRA, ULTRA_PLAN, type UltraHarness, ultraModel } from "../src/accounts/ultra.ts";
+import { overview } from "../src/api/overview.ts";
 import { Accounts, isDefaultSubscriptionName } from "../src/accounts/index.ts";
 import { accessKinds, checkProfile, loginCommand, runtimesOf } from "../src/accounts/profiles.ts";
 import { checkQuota } from "../src/accounts/quota.ts";
@@ -45,12 +46,14 @@ if [ "$1" = auth ] && [ "$2" = check ]; then
     old) echo '{"status":"not_ready","provider":"google-ai-ultra","reason":"provider_not_found"}'; exit 1;;
     unreachable) echo '{"status":"invalid","provider":"google-ai-ultra","reason":"invalid_state"}'; exit 2;;
     ancient) echo 'Error: Unknown auth command "check". Use "pi auth print-api-key".' >&2; exit 2;;
+    pre087) echo 'Error: Unknown option: --json' >&2; exit 1;;
     broken) echo 'something broke' >&2; exit 3;;
   esac
   echo '{"status":"not_ready","provider":"google-ai-ultra","reason":"credentials_not_configured"}'; exit 1
 fi
 if [ "$FAKE_PI" = old ]; then echo 'Unknown provider "google-ai-ultra".' >&2; echo 'Providers: anthropic, google' >&2; exit 1; fi
 if [ "$FAKE_PI" = ancient ]; then echo 'Error: Unknown auth command "login". Use "pi auth print-api-key" or "pi auth check".' >&2; exit 1; fi
+if [ "$FAKE_PI" = pre087 ]; then printf 'No API key found for the selected model.\n\nUse /login to log into a provider via OAuth or API key.\n' >&2; exit 1; fi
 cat <<'EOF'
 ${SAID}
 EOF
@@ -84,6 +87,8 @@ test("Pi's sign-in is read off what it says: its link once it asks for the final
   assert.equal(tooOld('Unknown provider "google-ai-ultra".\nProviders: anthropic, google'), true);
   assert.equal(tooOld("Provider google-ai-ultra not found"), true);
   assert.equal(tooOld('Error: Unknown auth command "login". Use "pi auth print-api-key" or "pi auth check".'), true, "Pi 0.87 to 1.5");
+  assert.equal(tooOld("No API key found for the selected model.\n\nUse /login to log into a provider via OAuth or API key."), true, "Pi before 0.87 (login)");
+  assert.equal(tooOld("Error: Unknown option: --json"), true, "Pi before 0.87 (check)");
   assert.equal(tooOld("Failed to log in to Google AI Ultra: Sign-in state mismatch"), false);
 });
 
@@ -108,6 +113,9 @@ test("Pi's check says ready with the plan's models, signed out or invalid as a s
   state("ancient");
   const ancient = await check();
   assert.deepEqual([ancient.state, ancient.detail], ["failed", tr("en", "station.login.ultraTooOld", { runtime: "Pi", version: "1.9.0" })], "one with no `auth check` at all");
+  state("pre087");
+  const pre087 = await check();
+  assert.deepEqual([pre087.state, pre087.detail], ["failed", tr("en", "station.login.ultraTooOld", { runtime: "Pi", version: "1.9.0" })], "one before 0.87 refusing `--json`");
   // Its sign-in not renewed (`invalid_state`: the network, Google's 5xx, or the grant over, which Pi does not tell
   // apart): a failed check saying what to do either way, then what Pi said.
   state("unreachable");
@@ -151,7 +159,7 @@ test("Pi's sign-in runs in a terminal of its own: the final URL pasted back is t
     assert.equal(readFileSync(join(piHome(home), "state"), "utf8").trim(), "ready", "signed in where its sessions read it");
     const runs = readFileSync(dump, "utf8").trim().split("\n");
     assert.ok(runs.every((l) => l === `auth login google-ai-ultra|${piHome(home)}|0|1|unset|unset`), runs.join("\n"));
-    for (const version of ["old", "ancient"]) {
+    for (const version of ["old", "ancient", "pre087"]) {
       env = { ...env, FAKE_PI: version };
       await logins.start({ id: "p", runtime: "pi", home }, "en");
       assert.equal((await reached("failed")).error, tr("en", "station.login.ultraTooOld", { runtime: "Pi", version: "1.9.0" }), version);
@@ -194,6 +202,15 @@ test("a Pi account through the accounts: `login.new` with the plan makes a Googl
   try {
     await assert.rejects(accounts.newLogin({ runtime: "pi", plan: "chatgpt" }, viewer, "en"), /unknown plan "?chatgpt"? for pi/);
     await assert.rejects(accounts.newLogin({ runtime: "claude", plan: ULTRA_PLAN }, viewer, "en"), /unknown plan google-ai-ultra for claude/);
+    await assert.rejects(accounts.newLogin({ runtime: "dsh" }, viewer, "en"), /unknown runtime dsh/, "non-subscription runtime refused instead of falling through to codex");
+    await assert.rejects(accounts.newLogin({ runtime: "fx" }, viewer, "en"), /unknown runtime fx/, "planless fx refused");
+    const direct = await accounts.logins.start({ id: "bad", runtime: "dsh", home: join(dir, "bad") }, "en");
+    assert.deepEqual([direct.state, direct.error], ["failed", "unknown runtime dsh"]);
+    const ovViewer = { sub: "s", email: "owner@example.com", name: "O", role: "owner" as const, workspace: "ws", device: "d", home: true };
+    const ov = await overview({ store, hub: { processes: () => [], config: () => ({ dataDir: dir }) } as never, cloud: { state: null, membership: () => null, reached: true } as never, config: () => config.raw(), accounts }, ovViewer, "en") as { ultraRuntimes?: string[] };
+    assert.deepEqual(ov.ultraRuntimes, Object.keys(ULTRA), "overview advertises supported ultraRuntimes");
+    const noAccounts = await overview({ store, hub: { processes: () => [], config: () => ({ dataDir: dir }) } as never, cloud: { state: null, membership: () => null, reached: true } as never, config: () => config.raw() }, ovViewer, "en") as { ultraRuntimes?: string[] };
+    assert.deepEqual(noAccounts.ultraRuntimes, [], "overview without accounts advertises none");
     const { id } = await accounts.newLogin({ runtime: "pi", plan: ULTRA_PLAN }, viewer, "en");
     const asked = await upon((wake) => accounts.logins.changes(wake), () => (accounts.logins.get(id)?.state === "needs_code" ? accounts.logins.get(id)! : undefined), "its link");
     assert.equal(asked.url, LINK);
