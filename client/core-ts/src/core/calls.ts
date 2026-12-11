@@ -511,6 +511,12 @@ const METRIC_ATTR_ALLOWLIST = new Set([
   "worst_note",
   "worst_note_ms",
   "worst_glyph_ms",
+  "true_gpu_ms",
+  "timed_true_gpu_ms",
+  "timed_true_gpu_frames",
+  "worst_vol_switches",
+  "worst_invol_switches",
+  "worst_major_faults",
 ]);
 
 function form(name: string, params: unknown, prefix: string, actions: string[]): { topic: Topic; action: string; patch: unknown } | null {
