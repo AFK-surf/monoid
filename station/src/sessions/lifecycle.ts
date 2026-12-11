@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { AGY_ID, agyHomes, agyKept, agyLetGo, withAgyLock } from "../agents/agy-kept.ts";
+import { acpSessions, parseAcpSessionId } from "../agents/generic-acp-id.ts";
 import { fxForget, fxSessionStore } from "../agents/fx.ts";
 import { withAgyMachineFiles } from "./agy-machine.ts";
 import { cloneFile } from "../ops/clone.ts";
@@ -295,7 +296,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   const all = config.profiles.filter((p) => p.runtimes.includes(runtime));
   if (all.length === 0) throw withCode(`no ${runtime} profile configured`, code("station.refused.profile.noneForRuntime", { runtime: runtimeTitle(runtime) }));
   const rawList = Array.isArray(options.profiles) ? [...new Set(options.profiles.map((x) => x.trim()).filter((x) => x !== ""))] : [];
-  const wantedProfiles = rawList.length > 0 ? rawList : options.profile ? [options.profile] : null;
+  let wantedProfiles = rawList.length > 0 ? rawList : options.profile ? [options.profile] : null;
   if (wantedProfiles !== null) {
     for (const id of wantedProfiles) {
       const requested = all.find((p) => p.id === id);
@@ -306,6 +307,13 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   const profiles = all.filter((p) => here.has(p.id));
   if (profiles.length === 0) throw new Said(noProfileHereCode(runtime, all), lang);
   const model = trimmed(options.model);
+  if (runtime === "acp") {
+    const choices = profiles.filter((p) => p.enabled !== false && serves(p, model));
+    if (wantedProfiles === null && choices.length === 1) wantedProfiles = [choices[0]!.id];
+    if (wantedProfiles?.length !== 1 || (options.profile && options.profile !== wantedProfiles[0])) {
+      throw new Said(code("station.profile.acpProfileRequired", { profiles: choices.map((p) => `${p.name} (${p.id})`).join(", ") }), lang);
+    }
+  }
   // (what its preset binds it to, held here too: an app from before or another way in changes none of it)
   const bound = options.presetCopy ?? (preset !== null ? await hub.presets.get(options.ws ?? hub.workspaces()[0] ?? null, preset) : null);
   const refused = bound === null ? null : presetRefusal(bound, hub.station(), { runtime, model }, lang);
@@ -367,7 +375,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
     profile: profile.id,
     profilePinned: wantedProfiles?.length === 1,
     profiles: wantedProfiles,
-    model: model ?? profile.model ?? null,
+    model: runtime === "acp" ? model : model ?? profile.model ?? null,
     effort,
     fast: FAST_RUNTIMES.includes(runtime) ? (options.speed ? options.speed !== "standard" : options.fast ?? null) : null,
     tui: runtime === "claude" && options.tui === true,
@@ -420,15 +428,16 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
       && serves(p, model) && hub.accounts.supportsUltrafast(p, model)));
   const speed = change.speed !== undefined ? change.speed : change.fast !== undefined || runtime !== row.runtime || (row.speed === "ultrafast" && !supportsUltrafast) ? null : row.speed ?? null;
   checkSpeed(runtime, speed, supportsUltrafast, lang);
-  const movedRuntime = runtime !== row.runtime && typeof profile === "string";
+  const switchedAcp = runtime === "acp" && row.runtime === "acp" && typeof profile === "string" && profile !== row.profile;
+  const movedRuntime = typeof profile === "string" && (runtime !== row.runtime || switchedAcp);
   const recapped = change.context !== undefined && change.context !== row.context;
   // Its runtime compacts on its own only some calls into a new process: what it holds over a lower most is compacted
   // once this turn is over, not sent whole again first.
   const over = !movedRuntime && typeof change.context === "number" && (usageNow(hub.store, key)?.contextTokens ?? 0) > change.context;
   if (movedRuntime) {
     if (row.runtimeSessionId) hub.store.ranIn(key, row.runtimeSessionId, row.profile);
-    hub.store.setSessionRuntime(key, runtime, profile, pinned === true, model, effort, change.fast ?? null, change.context ?? null, profiles ?? null);
-    hub.store.setSessionContextBefore(key, null);
+    hub.store.setSessionRuntime(key, runtime, profile, pinned === true, model, effort, change.fast ?? null, change.context ?? null, profiles ?? null, switchedAcp);
+    if (!switchedAcp) hub.store.setSessionContextBefore(key, null);
   } else {
     const leftPool = profiles !== undefined && profiles !== null && profiles.length > 1 && !profiles.includes(row.profile);
     if (profiles !== undefined) hub.store.setSessionProfile(key, profile ?? row.profile, profile !== null, profiles);
@@ -457,8 +466,8 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
   // Another most context is what its process starts with (Claude Code's settings, a Codex thread's config): only a new
   // one takes it.
   // (a turn stopped for the change is said changed first, before the turn that goes on after it can start)
-  const switching = now && ranAnew && hub.processState(key) === "running";
-  if (switching && after && shown) await hub.actor(after).runChanged(shown);
+  const switching = now && (ranAnew || switchedAcp) && hub.processState(key) === "running";
+  if (switching && ranAnew && after && shown) await hub.actor(after).runChanged(shown);
   await hub.changed(key, movedRuntime || recapped || modeChanged, switching);
   if (!switching && after && shown && ranAnew) await hub.actor(after).runChanged(shown);
   if (recapped && over) await hub.actor(hub.store.getSession(key) ?? row).compactToCap();
@@ -1538,6 +1547,7 @@ export async function deleteSession(hub: Hub, key: string) {
   // Collect exclusive transcript files and Claude session directories under `<data>` before removing the session row.
   const realData = await realpath(dataDir).catch(() => null);
   const exclusiveFiles: string[] = [];
+  const acpAliases = new Set<string>();
   const exclusiveDirs: string[] = [];
   const fxStores: { home: string; id: string }[] = [];
   const exclusiveAgy = new Map<string, string[]>();
@@ -1552,6 +1562,21 @@ export async function deleteSession(hub: Hub, key: string) {
       if (hub.store.transcriptReferenced(source.runtime, source.id, key)) continue;
       const runtime = runtimeNamed(source.runtime);
       if (!runtime) continue;
+      if (runtime === "acp") {
+        const parsed = parseAcpSessionId(source.id);
+        if (parsed === null) continue;
+        const profile = profiles.find((p) => p.id === parsed.profile);
+        const home = profile?.home ?? join(dataDir, "homes", parsed.profile);
+        for (const dir of [acpSessions(home), sharedTranscripts(dataDir, "acp")]) {
+          const parent = await realpath(dir).catch(() => null);
+          if (parent !== null && within(parent, realData)) {
+            const file = join(parent, `${parsed.uuid}.jsonl`);
+            exclusiveFiles.push(file, join(parent, `${parsed.uuid}.instructions`));
+            if (dir === sharedTranscripts(dataDir, "acp")) acpAliases.add(file);
+          }
+        }
+        continue;
+      }
       const found = (await transcriptPathsSoon(runtime, dataDir, homesFirst(profiles, source.profile), [source.id], places)).paths[0];
       if (found !== undefined) {
         const parent = await realpath(dirname(found)).catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : Promise.reject(error)));
@@ -1593,9 +1618,13 @@ export async function deleteSession(hub: Hub, key: string) {
     const removeExclusive = async (logical: string) => {
       for (const candidate of [logical, packed(logical)]) {
         const st = await lstat(candidate).catch(() => null);
-        if (st === null || st.isSymbolicLink()) continue;
-        const realPath = await realpath(candidate).catch(() => null);
-        if (realPath === null || !within(realPath, realData)) continue;
+        if (st === null) continue;
+        if (st.isSymbolicLink()) {
+          if (!acpAliases.has(logical)) continue;
+        } else {
+          const realPath = await realpath(candidate).catch(() => null);
+          if (realPath === null || !within(realPath, realData)) continue;
+        }
         await rm(candidate, { force: true }).catch((error) => log.warn("hub", "exclusive transcript not removed", { session: key, path: candidate, error: (error as Error).message }));
       }
     };

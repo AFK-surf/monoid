@@ -37,7 +37,7 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   match prop(cfg,"connects") { Arr(cs) => { for c in cs { if scope_sees(sight,host_connects::connect_workspace(c)) { connects.push(c) } } }; _ => () }
   for p in ps {
     let id = field(p,"id")
-    if id == "" { continue }
+    if id == "" || (joined.is_some() && field(p,"runtime") == "acp") { continue }
     // (a member sees the copies that serve their workspace alone; the station's own door, every one)
     // (judged on this one reading of config.json, never read again by its id: a copy taken away meanwhile is not shown)
     match viewer { Some(v) if is_borrowed(p) && !copy_serves(p,joined,match home { Some(h) => Some(h); None => Some(v.workspace) }) => continue; _ => () }
@@ -73,8 +73,10 @@ fn with_machine_email(view : base_codec::Json, runtime : String, machine_logins 
 // Whether profile `p` (as this reading of config.json has it) serves workspace `ws` (None: the home one): a copy those
 // its host named, one of this station's own those not withheld from it (sessions/config.ts `allowedIn`).
 fn profile_serves_ws(p : base_codec::Json, ws : Option[String], home : Option[String]) -> Bool {
+  let at = match ws { Some(v) => Some(v); None => home }
+  if field(p,"runtime") == "acp" && at.is_some() && at != home { return false }
   if is_borrowed(p) { return copy_serves(p,ws,home) }
-  let at = match ws { Some(v) => v; None => home.unwrap_or("") }
+  let at = at.unwrap_or("")
   match prop(p,"withheld") { Arr(held) => !string_items(base_codec::json_arr(held)).contains(at); _ => true }
 }
 
@@ -178,9 +180,9 @@ fn profile_view_with(
       for k in keys {
         // (accounts/index.ts `secretKey`)
         let low = station_common::ascii_lower(k)
-        let secret = low.contains("key") || low.contains("token") || low.contains("secret") || low.contains("password") || low.contains("auth")
+        let secret = runtime == "acp" || low.contains("key") || low.contains("token") || low.contains("secret") || low.contains("password") || low.contains("auth")
         let value = field(prop(p,"env"),k)
-        env.push(base_codec::json_obj([("key",base_codec::json_str(k)),("secret",base_codec::json_bool(secret)),("value",base_codec::json_str(if secret { station_tools::mask_value(value) } else { value }))]))
+        env.push(base_codec::json_obj([("key",base_codec::json_str(k)),("secret",base_codec::json_bool(secret)),("value",base_codec::json_str(if runtime == "acp" { "••••" } else if secret { station_tools::mask_value(value) } else { value }))]))
       }
     }
     _ => ()
@@ -222,6 +224,9 @@ fn profile_view_with(
     ("models",base_codec::json_arr(models)),("named",base_codec::json_arr(named)),
   ]
   match prop(p,"disabledModels") { Arr(ms) if ms.length() > 0 => out.push(("disabledModels",base_codec::json_arr(ms))); _ => () }
+  if runtime == "acp" {
+    match station_drivers::acp_spec(prop(p,"acp")) { Some(spec) => out.push(("acp",station_drivers::acp_spec_json(spec))); None => () }
+  }
   out.push(("env",base_codec::json_arr(env)))
   out.push(("usedBy",base_codec::json_arr(used_by)))
   out.push(("loginCommand",base_codec::json_str(login_command)))
@@ -249,7 +254,7 @@ fn profile_view_with(
   out.push(("login",base_codec::json_null()))
   out.push(("quota",quota))
   out.push(("share",share))
-  out.push(("shareable",base_codec::json_bool(!is_borrowed(p) && !(subscription && (runtime == "grok" || runtime == "cursor" || runtime == "devin")) && station_drivers::ultra_plan_of(runtime, kind, field(access,"plan")).is_none())))
+  out.push(("shareable",base_codec::json_bool(runtime != "acp" && !is_borrowed(p) && !(subscription && (runtime == "grok" || runtime == "cursor" || runtime == "devin")) && station_drivers::ultra_plan_of(runtime, kind, field(access,"plan")).is_none())))
   // (the joined workspaces whose chats run on it; those withheld from it, a member shown only their own: accounts/index.ts)
   let serving : Array[base_codec::Json] = []
   for i in 1..<all_ws.length() { if profile_serves_ws(p,Some(all_ws[i]),home) { serving.push(base_codec::json_str(all_ws[i])) } }

@@ -201,6 +201,7 @@ const STARTED_SLACK_MS = 60_000;
 /// Whether the runner an info file names is alive and is that runner (native/runner `live_runner`): its pid there, and
 /// not started after the runner said it had (a pid gone long ago reused by another process).
 export async function liveRunner(info: RunnerInfo): Promise<boolean> {
+  if (!Number.isSafeInteger(info.runner) || info.runner <= 0) return false;
   try {
     process.kill(info.runner, 0);
   } catch {
@@ -211,8 +212,8 @@ export async function liveRunner(info: RunnerInfo): Promise<boolean> {
   return started === null || typeof info.startedAt !== "number" || started <= info.startedAt + STARTED_SLACK_MS;
 }
 
-/// The files a runner keeps beside its info file (native/runner `Paths`).
-const RUNNER_FILES = [".json", ".out", ".err", ".sock", ".scope"];
+/// The files kept for a runner, including the station's recorded launch identity and agent scope marker.
+const RUNNER_FILES = [".json", ".out", ".err", ".sock", ".who", ".scope"];
 /// A runner's files with no info file beside them this long are left over (one starting writes its info file last).
 export const RUNNER_LEFT_MS = 5 * 60_000;
 
@@ -255,7 +256,7 @@ export async function sweepRunners(data: string, now: number, orphan?: (info: Ru
   const gone = new Set<string>();
   const remove = async (id: string) => {
     await unlinkDerivedShortSocket(dir, id);
-    for (const ext of [".out", ".err", ".sock", ".json"]) await rm(join(dir, `${id}${ext}`), { force: true }).catch(() => undefined);
+    for (const ext of RUNNER_FILES) await rm(join(dir, `${id}${ext}`), { force: true }).catch(() => undefined);
     gone.add(id);
   };
   for (const id of infos) {

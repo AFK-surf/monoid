@@ -48,7 +48,9 @@ const ALLOC_BUDGET = {
   // `GitIdentityShown` too, which it had sent unshaped; +188 with `mineAsk` on `VaultUseRequest` / `AskItem`;
   // `ChatSearchView.reading` declared and emitted in the real-size corpus's chatSearch pages: each page
   // parses/shapes/shares that one boolean field)
-  shape: { count: 278188, bytes: 11238232, backing: 813528, rc: 3365403 },
+  // (backing fell from 813,528 to 523,520 by sizing `sh_out_upto` to `min(fs.length() + 4, nf)` and skipping redundant
+  // `found[j]` writes in `shape_conform.pion`, keeping `shape` net-negative despite new optional ACP shape fields)
+  shape: { count: 278188, bytes: 11238232, backing: 523520, rc: 3365403 },
   // (backing up with pion 57380b7a (#556): a StringBuilder begins 64 bytes, not 32: 8,725 and 19,387 of them here,
   // +256 and +612 KB, made in no more allocations; never more held)
   share: { count: 177641, bytes: 8256000, backing: 2821536, rc: 6416154 },

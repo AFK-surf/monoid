@@ -3039,6 +3039,44 @@ test("no safe mode: one whose own lock is begun signs and reads the vault by it 
   n.core.close();
 });
 
+/// FB-147: no safe mode, s1's own lock pinned here (`ownRig` begun), every station answering this device's box
+/// certificate as `PUT /vault/boxes` gives `answer` (a refusal by its rules or lock, or none reached); what this
+/// device holds of the vault here.
+async function boxesAnswered(answer: () => unknown) {
+  const r = await ownRig({ begun: true });
+  const put = { n: 0 };
+  stationReplies(r.host, (req) => {
+    if (new URL(req.url).pathname.endsWith("/vault/boxes") && req.method === "PUT") {
+      put.n++;
+      return answer();
+    }
+    return r.st.reply(req);
+  });
+  const heldOf = () => (r.core.inner.data.record("vault", "ws") ?? {}) as { boxes?: Record<string, unknown> };
+  return Object.assign(r, { put, heldOf });
+}
+
+test("FB-147 no safe mode, the stations refusing this device's certificate by their rules or lock: 开启 says that refusal, nothing kept here to show this device set up, and 保存 not offered", async () => {
+  const r = await boxesAnswered(() => status(400, { error: "the box certificate's device is not an app device in the lock", code: "vault_invalid" }));
+  const vaults = await r.watch(1, { topic: "vaults", workspace: "ws" });
+  await fails(r.ask("vault.setup", {}), "vault_invalid");
+  await r.host.time.pass(300);
+  assert.ok(r.put.n > 0, "the station asked");
+  assert.deepEqual(Object.keys(r.heldOf().boxes ?? {}), [], "nothing kept to show this device set up");
+  assert.equal(vaults().setUp, false);
+  assert.equal(askAnswers(r.core.inner, "ws", [{ request: "", save: true }])[0]!.answer, "setUp", "保存 not offered");
+  r.core.close();
+});
+
+test("FB-147 no safe mode, no station reached as this device's certificate is published: kept here to bring each as it is next read", async () => {
+  const r = await boxesAnswered(() => status(503, { error: "busy" }));
+  await r.ask("vault.setup", {});
+  await r.host.time.pass(300);
+  assert.ok(r.put.n > 0, "the station asked");
+  assert.notEqual(Object.keys(r.heldOf().boxes ?? {}).length, 0, "kept here, to bring later");
+  r.core.close();
+});
+
 test("a file kept: its bytes in base64 under its name; opened, shown as its text, or as binary and its size; too big, refused; one an agent asks for, picked on its card", async () => {
   const r = await rig();
   r.putLock();

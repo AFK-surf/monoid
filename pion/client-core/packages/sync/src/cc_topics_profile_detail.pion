@@ -482,6 +482,12 @@ fn pd_bounded(v : base_codec::Json, places : Array[String]) -> base_codec::Json 
   if pd_bytes(out) <= PD_BYTES_MOST {
     return out
   }
+  if !(present::cj_at(out, "acp") is base_codec::Json::Null) {
+    out = pd_with_cut(present::cj_without(out, "acp"), "acp")
+    if pd_bytes(out) <= PD_BYTES_MOST {
+      return out
+    }
+  }
   // (what is left still more: every long text cut short, then the profile left for its station's part to say)
   out = pd_with_cut(pd_texts_cut(out, PD_TEXT_MOST), "text")
   if pd_bytes(out) <= PD_BYTES_MOST {
@@ -550,6 +556,10 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
     ("station", self.pd_station_head(ws, rs, present::cj_arr(p, "usedBy"), ultra)),
     ("profile", self.pd_machines_chats(p, address)),
   ]
+  match present::cj_get(p, "acp") {
+    Some(a) if present::cj_is_obj(a) => fs.push(("acp", a))
+    _ => ()
+  }
   // (a subscription whose plan includes API credits: what its page offers to claim, and where)
   match present::api_credits(p, self.lang) {
     Some(c) => fs.push(("apiCredits", c))

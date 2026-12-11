@@ -187,6 +187,8 @@ test "acp_stall_on_frame gates backgrounded-call re-arming behind agy_fast_reset
     kept: KeptTranscript::new("/tmp", "agy"),
     state: AgyState::unwatched(),
     session: "s1",
+    generic_id: "",
+    generic_caps: base_codec::json_null(),
     models: base_codec::json_null(),
     default_model: "",
     tools: "unix:///tmp/mcp.sock",

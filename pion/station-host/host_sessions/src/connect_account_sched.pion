@@ -207,6 +207,13 @@ fn group_run(bind : base_codec::Json, runtime : String, profile : String, model 
 // `group_run` as it is.
 fn group_account(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, connect_id : String, ws : Option[String], runtime : String, profile : String, model : Option[String], now_ms : Int64) -> Result[InboundRun, String] {
   let bind = local_connect_bind(cfg, connect_id).unwrap_or(base_codec::json_null())
+  if runtime == "acp" {
+    let chosen = match local_bind_pick(w,db,owner,cfg,ws,failover_home_ws(w,owner.data),bind,"acp") {
+      Some(r) if r.runtime == "acp" => r
+      _ => return Err("The ACP connect must bind one enabled profile that serves its model in the home workspace")
+    }
+    return connect_account(w,db,owner,ws,chosen,now_ms,bound=[chosen.profile])
+  }
   connect_account(w, db, owner, ws, group_run(bind, runtime, profile, model), now_ms, bound=bound_of(bind))
 }
 

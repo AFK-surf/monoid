@@ -130,6 +130,7 @@ fn profile_models_sync() -> ProfileModelsSync {
 /// steps shown, its variables opened to be written, a device's code copied, and workspace/model write queues.
 struct ProfileOpen {
   command : signals::Signal[Bool]
+  acp : signals::Signal[Bool]
   env : signals::Signal[Bool]
   copied : signals::Signal[Bool]
   ws_sync : ProfileWsSync
@@ -327,6 +328,7 @@ fn profile_carried_node(v : view::View, core : settings::Core, here : () -> sett
 fn profile_open() -> ProfileOpen {
   ProfileOpen::{
     command: signals::signal(false),
+    acp: signals::signal(false),
     env: signals::signal(false),
     copied: signals::signal(false),
     ws_sync: profile_ws_sync(),
@@ -2447,7 +2449,14 @@ fn profile_moved_to(ws : String, old_route : settings::Route, next_route : setti
 /// Its settings in node `b`: its models, its key or machine login, how it runs (fast mode, background on message), the
 /// other workspaces the station serves, and its environment variables, in one Settings card.
 fn profile_settings_node(b : view::View, core : settings::Core, here : () -> settings::Here, address : String, id : String, s : () -> Option[codec::Json], o : () -> Option[codec::Json], p : () -> Option[codec::Json], entry : () -> Option[codec::Json], open : ProfileOpen, stint : () -> Int, tips : Option[sf::TipLayer]) -> Unit {
+  let detail = fn() { settings::profile_detail_read(core, here(), address, id).value }
   let ov_ver = fn() { settings::profile_detail_read(core, here(), address, id).version }
+  let acp_spec = fn() {
+    match settings::field(detail(), "acp") {
+      Some(v) => Some(v)
+      Option::None => settings::field(p(), "acp")
+    }
+  }
   let on = [("station", address), ("id", id)]
   let access = fn() { settings::field(p(), "access") }
   let kind = fn() { settings::text(access(), "kind") }
@@ -2651,14 +2660,40 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               }, goes=goes, loc="src/sfpages/accounts.pion@stillfail")
             }, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
+          let is_acp = fn() { settings::text(p(), "runtime") == "acp" }
+          let can_manage_acp = fn() { settings::flag(o(), "canManageAcp") }
+          g.show(at_once=true, is_acp, fn(acp_box) {
+            let acp_args_text = fn() -> String {
+              let xs = collections::arr_filter_map(settings::items(acp_spec(), "args"), fn(a) {
+                match a {
+                  codec::Json::String(s) => Some(s)
+                  _ => Option::None
+                }
+              })
+              if xs.is_empty() { "—" } else { xs.join(" ") }
+            }
+            sf::link_row_node(acp_box, fn() { sf::t("web-pages.profiles.acpCommand") }, fn() { }, note=fn() {
+              let cmd = settings::text(acp_spec(), "command")
+              if cmd == "" { "—" } else { cmd }
+            }, goes=false, loc="src/sfpages/accounts.pion@stillfail")
+            sf::link_row_node(acp_box, fn() { sf::t("web-pages.profiles.acpArgs") }, fn() { }, note=acp_args_text, goes=false, loc="src/sfpages/accounts.pion@stillfail")
+            acp_box.show(at_once=true, fn() { can_manage_acp() && acp_spec() is Some(_) }, fn(edit_row) {
+              sf::link_row_node(edit_row, fn() { if open.acp.get() { sf::t("web-pages.profiles.collapse") } else { sf::t("web-pages.profiles.acpEdit") } }, fn() { open.acp.set(!open.acp.untracked()) }, chevron=false, tail=fn(t) { doing_mark_node(t, busy, fn() { settings::failed_of(core, ["profile.put"], on) }, tips?=tips) }, tail_shown=fn() { busy() || settings::failed_of(core, ["profile.put"], on) is Some(_) }, loc="src/sfpages/accounts.pion@stillfail")
+            }, loc="src/sfpages/accounts.pion@stillfail")
+          }, loc="src/sfpages/accounts.pion@stillfail")
           g.show(at_once=true, fn() { kind() == "env" }, fn(env_box) {
             env_box.each(fn() { settings::items(p(), "env") }, fn(e) { settings::text(Some(e), "key") }, fn(r, e) {
               sf::link_row_node(r, fn() { settings::text(Some(e.get()), "key") }, fn() { }, note=fn() { settings::text(Some(e.get()), "value") }, goes=false, loc="src/sfpages/accounts.pion@stillfail")
             }, loc="src/sfpages/accounts.pion@stillfail")
-            sf::link_row_node(env_box, fn() { if open.env.get() { sf::t("web-pages.profiles.collapse") } else { sf::t("android-settings.env.edit") } }, fn() { open.env.set(!open.env.untracked()) }, chevron=false, tail=fn(t) { doing_mark_node(t, busy, fn() { settings::failed_of(core, ["profile.put"], on) }, tips?=tips) }, tail_shown=fn() { busy() || settings::failed_of(core, ["profile.put"], on) is Some(_) }, loc="src/sfpages/accounts.pion@stillfail")
+            env_box.show(at_once=true, fn() { !is_acp() || can_manage_acp() }, fn(eb) {
+              sf::link_row_node(eb, fn() { if open.env.get() { sf::t("web-pages.profiles.collapse") } else { sf::t("android-settings.env.edit") } }, fn() { open.env.set(!open.env.untracked()) }, chevron=false, tail=fn(t) { doing_mark_node(t, busy, fn() { settings::failed_of(core, ["profile.put"], on) }, tips?=tips) }, tail_shown=fn() { busy() || settings::failed_of(core, ["profile.put"], on) is Some(_) }, loc="src/sfpages/accounts.pion@stillfail")
+            }, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
         }, loc="src/sfpages/accounts.pion@stillfail")
-        sec.show(fn() { kind() == "env" && open.env.get() }, fn(c) {
+        sec.show(fn() { settings::text(p(), "runtime") == "acp" && settings::flag(o(), "canManageAcp") && acp_spec() is Some(_) && open.acp.get() }, fn(c) {
+          sf::page_card_node(c, footed=true, fn(k) { acp_editor_node(k, core, address, id, acp_spec, busy, fn() { open.acp.set(false) }) }, loc="src/sfpages/accounts.pion@stillfail")
+        }, loc="src/sfpages/accounts.pion@stillfail")
+        sec.show(fn() { kind() == "env" && (settings::text(p(), "runtime") != "acp" || settings::flag(o(), "canManageAcp")) && open.env.get() }, fn(c) {
           sf::page_card_node(c, footed=true, fn(k) { env_editor_node(k, core, address, id, p, busy) }, loc="src/sfpages/accounts.pion@stillfail")
         }, loc="src/sfpages/accounts.pion@stillfail")
         sec.show(at_once=true, fn() { settings::failed_of(core, ["profile.put"], on) is Some(_) }, fn(n) {
@@ -2738,6 +2773,52 @@ fn profile_rename(core : settings::Core, address : String, p : Option[codec::Jso
       settings::act(core, sf::t("web-pages.settings.stations.rename"), "profile.put", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("input", settings::obj([("name", settings::str(to))]))]), done=sf::t("web-pages.settings.workspace.renamed"))
     }
   })
+}
+
+///|
+/// Inline editor for a custom ACP harness profile's `command` and `args`, saved via `profile.put`.
+fn acp_editor_node(k : view::View, core : settings::Core, address : String, id : String, acp_spec : () -> Option[codec::Json], busy : () -> Bool, on_saved : () -> Unit) -> Unit {
+  let spec = signals::untracked(acp_spec)
+  let init_cmd = settings::text(spec, "command")
+  let init_args = collections::arr_filter_map(settings::items(spec, "args"), fn(a) {
+    match a {
+      codec::Json::String(s) => Some(s)
+      _ => Option::None
+    }
+  }).join("\n")
+  let cmd_field = ui::Field::new(text=init_cmd)
+  let args_field = ui::Field::new(text=init_args)
+  let can_save = fn() -> Bool {
+    let c = utf16::trim(cmd_field.text(), chars=" \t\r\n")
+    c != "" && !cmd_field.text().contains("\n") && !cmd_field.text().contains("\r")
+  }
+  k.box(fn(t) {
+    sf::style_node(t, fn() { pf_env_table() }, loc="src/sfpages/accounts.pion@stillfail")
+    sf::field_node(t, fn() { sf::t("core-views.flow.acp_command") }, fn(c) {
+      sf::input_node(c, cmd_field, placeholder=sf::t("core-views.flow.acp_command_placeholder"), disabled=busy) |> ignore
+    }, loc="src/sfpages/accounts.pion@stillfail")
+    sf::field_node(t, fn() { sf::t("core-views.flow.acp_args") }, fn(c) {
+      sf::textarea_node(c, args_field, rows=3, placeholder=sf::t("core-views.flow.acp_args_placeholder"), disabled=busy) |> ignore
+    }, loc="src/sfpages/accounts.pion@stillfail")
+  }, loc="src/sfpages/accounts.pion@stillfail")
+  |> ignore
+  sf::card_foot_node(k, at_end=true, fn(f) {
+    sf::button_node(f, fn() { sf::t("common.save") }, fn() {
+      let cmd = utf16::trim(cmd_field.text(), chars=" \t\r\n")
+      if cmd == "" {
+        return
+      }
+      let lines : Array[codec::Json] = []
+      for raw in args_field.text().split("\n") {
+        let trimmed = utf16::trim(raw, chars=" \t\r")
+        if trimmed != "" {
+          lines.push(settings::str(trimmed))
+        }
+      }
+      settings::act(core, sf::t("web-pages.profiles.acpEdit"), "profile.put", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("input", settings::obj([("acp", settings::obj([("command", settings::str(cmd)), ("args", codec::Json::Array(lines))]))]))]), done=sf::t("web-pages.profiles.saved"), then=fn(_) { on_saved() })
+    }, tone=.Primary, busy=busy, disabled=fn() { !can_save() }, loc="src/sfpages/accounts.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/accounts.pion@stillfail")
 }
 
 ///|

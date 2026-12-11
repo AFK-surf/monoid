@@ -8,6 +8,7 @@ import "host_plugins"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
+import "locate"
 import "station_jobs"
 import "station_store"
 import "station_sys"
@@ -500,6 +501,25 @@ pub fn DeleteSessionCleanup::run_fs(self : DeleteSessionCleanup) -> Result[Strin
         }
         gone
       })
+    } else if srt == "acp" {
+      match locate::parse_acp_session_id(sid) {
+        Some(id) => {
+          let cfg = failover_disk_json(None,real_data + "/config.json").unwrap_or(base_codec::json_null())
+          let mut home = real_data + "/homes/" + id.profile
+          for p in values(prop(cfg,"profiles")) {
+            if field(p,"id") == id.profile { home = home_of_profile(real_data,p); break }
+          }
+          for dir in [generic_acp_dir(home),real_data + "/transcripts/acp"] {
+            match station_sys::realpath(dir) {
+              Some(parent) if del_within(parent,real_data) && parent != real_data => {
+                for ext in [".jsonl",".jsonl.zst",".instructions"] { let _ = station_sys::unlink_under_nofollow(parent,id.local + ext) }
+              }
+              _ => ()
+            }
+          }
+        }
+        None => ()
+      }
     } else if (srt == "cursor" || srt == "devin" || srt == "hermes" || srt == "pi" || srt == "copilot" || srt == "kiro" || srt == "fx") && kept_sid_valid(sid) {
       // (a transcript the station keeps, in the runtime's one shared place: lifecycle.ts `deleteSession`; fx's note of
       // the instructions its session was given beside it)

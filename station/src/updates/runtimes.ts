@@ -15,9 +15,9 @@ import { RUNTIME_KINDS, runtimeLabel, type RuntimeKind } from "../agents/runtime
 /// The environment commands run in: the station's own (its PATH says where the runtimes are).
 export type Env = Record<string, string | undefined>;
 
-export type Kind = "station" | RuntimeKind;
-export const KINDS: Kind[] = ["station", ...RUNTIME_KINDS];
-export const RUNTIMES: Exclude<Kind, "station">[] = RUNTIME_KINDS;
+export type Kind = "station" | Exclude<RuntimeKind, "acp">;
+export const RUNTIMES = RUNTIME_KINDS.filter((runtime) => runtime !== "acp");
+export const KINDS: Kind[] = ["station", ...RUNTIMES];
 
 export const kindName = (k: Kind) => (k === "station" ? "Station" : runtimeLabel(k));
 export const kindCommand = (k: Kind) => (k === "station" ? "stillfail-station" : k === "kiro" ? "kiro-cli" : k);

@@ -202,7 +202,7 @@ fn codex_drain_key(profile : String, id : String) -> String { profile + "\u{0}" 
 // turns followed to their ends; one whose turns are all gone ended. One that runs not as its profile would now, or
 // beside another of its profile's taken up first, is taken up as being replaced (`codex_drain_key`): no turn goes to it,
 // and it ends after its own. A turn that cannot be followed is ended as cut off.
-fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String,String]) -> Unit {
+fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String,String], crash_resume~ : Bool = false) -> Unit {
   let runners = station_drivers::runners_dir(owner.data, "/")
   let ids : Array[String] = []
   // (one whose sessions were not read is kept for its time, whoever's: trim_left_runners)
@@ -232,7 +232,7 @@ fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
       Ok(_) => ()
       Err(why) => {
         io_eprintln(w, "handover: a Codex app-server left with turns under way not taken up (" + why + ")")
-        for t in turns { let (key, turn, _) = t; end_cut_off(w, e, db, owner, key, turn) }
+        for t in turns { let (key, turn, _) = t; left_not_taken_up(crash_resume, key, turn, fn(k : String, t : String) -> Unit { end_cut_off(w, e, db, owner, k, t) }) }
       }
     }
   }
@@ -248,12 +248,21 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
     Ok(l) => l
     Err(why) => { box.release(w); return Err(why) }
   }
+  // (every turn's mailbox made before any is taken up: one not made leaves none of them taken up, all left for the
+  // judgment of turns not followed)
+  let steers = match all_or_none(
+    turns.length(),
+    fn(_i : Int) -> Result[host_runtime::Mailbox[String], String] { host_runtime::Mailbox::new(4) },
+    fn(m : host_runtime::Mailbox[String]) -> Unit { m.release(w) },
+  ) {
+    Ok(made) => made
+    Err(why) => { let _ = link.leave(w); box.release(w); return Err(why) }
+  }
   let _ = owner.left.remove(id)
   let followed : Array[CodexTurn] = []
-  for t in turns {
-    let (key, turn, row) = t
-    let made : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
-    let steer = match made { Ok(m) => m; Err(why) => { let _ = link.leave(w); box.release(w); return Err(why) } }
+  for i in 0..<turns.length() {
+    let (key, turn, row) = turns[i]
+    let steer = steers[i]
     let thread = match db.first("SELECT thread FROM turns WHERE id=?1", [base_codec::json_str(turn)]) { Ok(Some(r)) => int_column(r, "thread"); _ => 0L }
     let turn_stop = host_runtime::CancelToken::new()
     let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, row_on(row, profile)), effort: text_column(row, "effort"), instructions: "", skills_dir: None, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
@@ -277,6 +286,21 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
     if sessions.send(Request::AccountClosed(key)) { wake() }
   })
   Ok(())
+}
+
+// `n` things made by `make`, or none: one not made, those made before it are undone and its reason said.
+fn[T] all_or_none(n : Int, make : (Int) -> Result[T,String], undo : (T) -> Unit) -> Result[Array[T],String] {
+  let made : Array[T] = []
+  for i in 0..<n {
+    match make(i) {
+      Ok(m) => made.push(m)
+      Err(why) => {
+        for m in made { undo(m) }
+        return Err(why)
+      }
+    }
+  }
+  Ok(made)
 }
 
 // The first request id of an app-server taken up: apart from those the process before sent it, whose late answers are

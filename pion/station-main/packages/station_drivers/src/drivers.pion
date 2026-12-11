@@ -1,5 +1,5 @@
 import "station_common"
-// Pure Pion CLI argv / environment / config / bridge builders for all 12 runtimes:
+// Pure Pion CLI argv / environment / config / bridge builders for all 13 runtimes:
 //   claude, codex, agy, cursor, copilot, pi, acp, dsh, devin, grok, hermes, kiro, fx.
 //
 // Security invariant:
@@ -2051,5 +2051,6 @@ pub fn build_driver_launch(runtime : RuntimeKind, opts : OpenOptions) -> Result[
     RuntimeKind::Hermes => build_hermes_launch(opts)
     RuntimeKind::Kiro => build_kiro_launch(opts)
     RuntimeKind::Fx => build_fx_launch(opts)
+    RuntimeKind::Acp => build_generic_acp_launch(opts)
   }
 }
