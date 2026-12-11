@@ -744,6 +744,8 @@ jobs:
             pion-station-host-toolchain-${{ runner.os }}-
       - name: Build the host and move chats between two stations
         env:
+          # Each suite runs in its own process. Let later suites reuse the modules earlier ones compiled.
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/station-host-e2e-node
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           FILES: ${{ matrix.files }}
