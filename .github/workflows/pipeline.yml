@@ -55,7 +55,12 @@ jobs:
     # Trusted repository pushes only. Never add pull_request or pull_request_target here:
     # deployment jobs use production secrets; local signing stays isolated.
     if: github.repository_owner == 'AFK-surf' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-24.04
+    # (main's on the office Mac mini unless vars.MINI1 == 'off': one machine, 3720-Mac-mini-1, runs five runners, macos-ci
+    # its four and quick its fifth alone, so jobs there queue behind each other and the line it shares with android's and
+    # desktop-build's uploads (0.67-2.8 MB/s to the bucket, 2026-12-10). quick waited 9 s p50, 74 s p90, 330 s at most that
+    # day; replayed with plan, monoid-api and tui-put moved there, api would have waited up to 64 s behind monoid-api,
+    # so api takes macos-ci. A slow round there is a busy machine, not a short pool.)
+    runs-on: ${{ github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && fromJSON('["self-hosted","quick"]') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
       range: ${{ steps.plan.outputs.range }}
@@ -108,7 +113,9 @@ jobs:
       station_host_sessions: ${{ steps.plan.outputs.station_host_sessions }}
       build_number: ${{ steps.plan.outputs.build_number }}
     steps:
-      - run: git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
+      # (never on the office Mac: its runners share one global git config)
+      - if: runner.environment != 'self-hosted'
+        run: git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
       # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again)
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
@@ -2397,13 +2404,20 @@ jobs:
   api:
     needs: [plan]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.outputs.api == 'true' }}
-    runs-on: ubuntu-24.04
+    # (macos-ci on main: plan's comment says why; wrangler deploys from there already, stable.yml's site)
+    runs-on: ${{ github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && fromJSON('["self-hosted","macos-ci"]') || 'ubuntu-24.04' }}
     environment: production
     timeout-minutes: 5
     steps:
-      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - if: runner.environment != 'self-hosted'
+        run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup
+        with:
+          fetch-depth: ${{ runner.environment == 'self-hosted' && '0' || '1' }}
+      - if: runner.environment == 'self-hosted'
+        uses: ./.github/actions/setup-mac
+      - if: runner.environment != 'self-hosted'
+        uses: ./.github/actions/setup
       - name: Deploy api
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -2618,16 +2632,21 @@ jobs:
   monoid-api:
     needs: [plan, api]
     if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.api == 'true' && needs.api.result == 'success' }}
-    runs-on: ubuntu-24.04
+    # (quick on main: plan's comment says why)
+    runs-on: ${{ github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && fromJSON('["self-hosted","quick"]') || 'ubuntu-24.04' }}
     environment: production
     concurrency:
       group: monoid-api-production
       queue: max
     timeout-minutes: 5
     steps:
-      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - if: runner.environment != 'self-hosted'
+        run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup
+      - if: runner.environment == 'self-hosted'
+        uses: ./.github/actions/setup-mac
+      - if: runner.environment != 'self-hosted'
+        uses: ./.github/actions/setup
       - name: Deploy api to monoid
         env:
           STILLFAIL_CLOUD: monoid
@@ -2800,7 +2819,9 @@ jobs:
   tui-mac:
     needs: [plan, natives-mac-shell-station]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.outputs.tui == 'true' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) }}
-    runs-on: macos-26
+    # (macos-ci on main, as desktop-build: plan's comment says why; a macos-26 slot was 90 s a round, 284 s waited for it
+    # p50, 2026-12-10. Its build needs a Mac, not only its signing: build-monoid-tui.sh links Apple's shell library.)
+    runs-on: ${{ github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && fromJSON('["self-hosted","macos-ci"]') || 'macos-26' }}
     environment: production
     timeout-minutes: 5
     env:
@@ -2808,13 +2829,20 @@ jobs:
       TUI_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: ${{ runner.environment == 'self-hosted' && '0' || '1' }}
+      - if: runner.environment == 'self-hosted'
+        uses: ./.github/actions/setup-mac
       - uses: ./.github/actions/node
+      # (on Mini1 build-monoid-tui.sh takes ensure-pionc.sh's pionc from the persistent disk, as desktop-build does)
       - id: pion-ui
+        if: runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-ui
         with: { slot: tui-mac, token: "${{ secrets.PION_TOKEN }}" }
       - name: Build the macOS 11 arm64 binary
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           shell_dir=$(node scripts/native.ts fetch shell-apple-station darwin-arm64)
           MONOID_TUI_VERSION="0.1.$TUI_BUILD" MONOID_TUI_SHELL_LIB="$shell_dir/libstillfail_shell.a" \
@@ -2837,7 +2865,7 @@ jobs:
           sh scripts/release-put.sh --files "$RUNNER_TEMP/tui-release"
       - uses: actions/upload-artifact@v4
         with: { name: 'tui-meta-mac-${{ github.sha }}', path: '${{ runner.temp }}/tui-meta/*.json', if-no-files-found: error, retention-days: 1 }
-      - if: always() && !cancelled()
+      - if: always() && !cancelled() && runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
@@ -2846,14 +2874,16 @@ jobs:
   tui-put:
     needs: [plan, tui-linux, tui-mac]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.outputs.tui == 'true' && needs.plan.result == 'success' && needs.tui-linux.result == 'success' && needs.tui-mac.result == 'success' }}
-    runs-on: ubuntu-24.04
+    # (quick on main: plan's comment says why; it signs and puts two small feeds)
+    runs-on: ${{ github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && fromJSON('["self-hosted","quick"]') || 'ubuntu-24.04' }}
     environment: production
     timeout-minutes: 5
     env:
       TUI_BUILD: ${{ needs.plan.outputs.build_number }}
       TUI_COMMIT: ${{ github.sha }}
     steps:
-      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - if: runner.environment != 'self-hosted'
+        run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
       - uses: actions/download-artifact@v4

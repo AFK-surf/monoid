@@ -354,6 +354,52 @@ test("nothing on main's way to a release waits for the natives join job: its fou
   }
 });
 
+// --- the light release jobs on the office Mac mini ---------------------------------------------------------------------
+// main's plan, monoid-api and tui-put on quick, api and tui-mac on macos-ci (one Mac mini runs both), each back on
+// GitHub's runners on a branch or with vars.MINI1 = 'off'.
+const OFFICE: Record<string, { pool: string; hosted: string }> = {
+  plan: { pool: "quick", hosted: "ubuntu-24.04" },
+  "monoid-api": { pool: "quick", hosted: "ubuntu-24.04" },
+  "tui-put": { pool: "quick", hosted: "ubuntu-24.04" },
+  api: { pool: "macos-ci", hosted: "ubuntu-24.04" },
+  "tui-mac": { pool: "macos-ci", hosted: "macos-26" },
+};
+function runsOn(name: string, ref: string, mini1: string) {
+  const expr = jobBlock(pipeline, name).match(/^    runs-on: (.+)$/m)![1]!;
+  const lookup = (path: string) => (path === "github.ref" ? ref : path === "vars.MINI1" ? mini1 : (() => { throw new Error(`unmodelled ${path}`); })());
+  return evaluate(expr.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), { lookup, cancelled: false, needs: [] }).value;
+}
+
+test("office Mac: main's light release jobs run there, a branch's and MINI1 = off's on GitHub's runners", () => {
+  for (const [name, { pool, hosted }] of Object.entries(OFFICE)) {
+    assert.deepEqual(runsOn(name, "refs/heads/main", ""), ["self-hosted", pool], `${name} on main`);
+    assert.equal(runsOn(name, "refs/heads/feature", ""), hosted, `${name} on a branch`);
+    assert.equal(runsOn(name, "refs/heads/main", "off"), hosted, `${name} with MINI1 off`);
+  }
+});
+
+test("office Mac: what a hosted runner may do there is guarded, and macos-ci keeps its full checkouts", () => {
+  for (const name of Object.keys(OFFICE)) {
+    const block = jobBlock(pipeline, name);
+    // the machine's one global git config and its sysctl are the machine's, not a job's
+    for (const m of block.matchAll(/^      - (?:if: (.+)\n {8})?run: (?:git config --global|sudo -n sysctl)/gm)) {
+      assert.match(m[1] ?? "", /runner\.environment != 'self-hosted'/, `${name}: an unguarded global change`);
+    }
+  }
+  for (const name of ["api", "tui-mac"]) {
+    assert.match(jobBlock(pipeline, name), /uses: actions\/checkout@v5\n\s+with:\n\s+fetch-depth: \$\{\{ runner\.environment == 'self-hosted' && '0' \|\| '1' \}\}/, `${name}: a full checkout on macos-ci`);
+  }
+  for (const name of ["api", "monoid-api"]) {
+    const block = jobBlock(pipeline, name);
+    assert.match(block, /- if: runner\.environment == 'self-hosted'\n\s+uses: \.\/\.github\/actions\/setup-mac/, `${name}: setup-mac there`);
+    assert.match(block, /- if: runner\.environment != 'self-hosted'\n\s+uses: \.\/\.github\/actions\/setup\n/, `${name}: setup on GitHub's`);
+  }
+  // pion-ui's caches are GitHub's; on Mini1 build-monoid-tui.sh takes ensure-pionc.sh's pionc from its disk
+  const pionUi = [...jobBlock(pipeline, "tui-mac").matchAll(/^      - (?:id: pion-ui\n\s+)?if: (.+)\n\s+uses: \.\/\.github\/actions\/pion-ui/gm)];
+  assert.equal(pionUi.length, 2, "tui-mac's pion-ui restore and save, each with its if");
+  for (const m of pionUi) assert.match(m[1]!, /runner\.environment != 'self-hosted'/, "tui-mac's pion-ui only on GitHub's runners");
+});
+
 // --- pipeline-after ----------------------------------------------------------------------------------------------------
 type Event = { branch?: string; repo?: string; event?: string; conclusion?: string; released?: "true" | "false" | "error" };
 

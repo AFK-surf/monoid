@@ -6,7 +6,7 @@
   secrets; never give pipeline a fork's trigger.
 - A pull request merges once its own checks passed (`gh pr merge --squash`), no queue before it. Red on main holds no
   one back and is mended forward by whoever brought it, never rolled back.
-- Push-triggered workflows use `branches: ["**"]` (or listed branches) so force-pushing the `deployed/beta` tag never re-runs CI. `workflows/cache-prune.yml` runs on its 15-minute schedule and manual dispatch (no `workflow_run` fan-out). To stay under `GITHUB_TOKEN`'s 1,000 req/hr REST limit, CI lookups prefer git or the separate GraphQL quota over REST, REST wait loops poll at a deadline-clamped 15 s cadence and skip `/artifacts` while queued, and rolling check caches save only when their contents change.
+- Push-triggered workflows use `branches: ["**"]` (or listed branches) so force-pushing the `deployed/beta` tag never re-runs CI. `workflows/cache-prune.yml` runs every 15 minutes and by hand (no `workflow_run`). To stay under `GITHUB_TOKEN`'s 1,000 req/hr REST limit, CI lookups prefer git or the separate GraphQL quota over REST, REST wait loops poll at a deadline-clamped 15 s cadence and skip `/artifacts` while queued, and rolling check caches save only when their contents change.
 - Every job declares `timeout-minutes` <= 5 except `scripts/ci-timeouts.py`'s `LONGER` (10m; 15m: `prebuild.yml` `build`,
   `security-checks.yml` `codeql`). Pion workflows (`pion-*.yml`, `PION_WORKFLOWS`) cap jobs at 3m (`PION_LIMIT`),
   total slots at `MAX_PION_WORKFLOW_SLOTS` (`DYNAMIC_SLOTS` for dynamic matrices; caps only fall), and warn `> 60s`
@@ -56,7 +56,8 @@
   `station`/`mac_build_macos`/`release_smoke`. On main, those four jobs — and `workflows/stable.yml`'s
   `station-natives-mac` — on self-hosted Macs use `native.ts ensure --publish-store` (Cloudflare token, `production`
   env), never `--publish` (Shanghai `gh release upload` timed out at 5m); `macos-26` or runs without the token use
-  `--publish`. Android builds and `station-update` use Mini1; Mac app/station signing use `macos-26`.
+  `--publish`. Android, main's `plan` and `station-update` use Mini1 (a Mac mini: `macos-ci` and `quick`;
+  away, main halts at `plan` till `vars.MINI1 = 'off'`); Mac app/station signing use `macos-26`.
 - A job that needs another job's output says that job's result in its `if:` (`contains(fromJSON('["success","skipped"]'),
   needs.natives.result)`): one cut at its `timeout-minutes` is `cancelled`, not `failure`, so `!cancelled() && !failure()`
   alone runs downstream jobs without the readers. A `skipped` upstream with `needs:` of its own may be skipped by their
@@ -118,11 +119,11 @@
   cancelled part leaves its feed unchanged, stays red on main, and `done` waits for it so the next run plans it again. Only the workflow's concurrency group keeps a late put
   from landing over the next run's: no `put-*` takes its own group or leaves `pipeline.yml`.
 - The Monoid TUI publishes three content-addressed archives to the shared releases bucket before `tui-put` publishes
-  either signed feed. Its beta jobs wait only for their native inputs, and the stable jobs build the revision selected
-  in `plan`. The deploy marker waits for a requested TUI feed. Keep each of these jobs within five minutes.
+  either signed feed. Its beta jobs wait only for their native inputs; the stable jobs build the revision selected
+  in `plan`. The deploy marker waits for a requested TUI feed.
 - The Android delta's deflater is part of the format: JZlib's version (`pion/app/android/jzlib`) and the level and settings
   `Delta.java` deflates with must be what every installed app carries, or what it makes no longer is the release's APK
-  (each delta is checked by the Java applier before it is published, so such a change only stops Android's deltas).
+  (each delta is checked before it is published, so this only stops Android's deltas).
 - `pion-ui.yml`'s `pion-app-host-build` runs `pion/app/scripts/check-android-java.py` (`ANDROID_PION_STAGE_ONLY=1
   android-pion.sh` staging of the `ts`, `pion` and `dual` cores on variant `beta`, `aapt2` + `javac 17`) beside the
   Android arm64 link gate, so `invar` Java or `apk.lock` drift fails on PRs, not `main`'s Android release. Its pruned Maven/AAR cache (`~/.cache/stillfail-android-java-gate`,
@@ -152,4 +153,4 @@
   (`pion-ui.yml`'s three, and `actions/pion-ui`'s users) read those ahead in the background with `.github/win-warm.py`
   (LLVM's programs, the headers the restored CAS's `cstub_dep_*.deps` name, the libraries' heads), at background I/O
   priority and only after a cache's restore has begun, as reads beside its writes to C: slowed it several times over.
-  Read what a build reads, never whole directories: the SDK's headers alone take minutes cold.
+  Read what a build reads, never whole directories (the SDK's headers alone take minutes cold).
