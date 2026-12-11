@@ -542,6 +542,31 @@ pub fn pick_workspace(src : Source, ws : String) -> Unit {
 }
 
 ///|
+/// A notification's chat (`station`, `session`, at `at`) opened over the chat open now on a phone's stack where that is
+/// of its workspace `ws`, in view: the same chat gone to the message alone. Whether it was (none open, or another workspace's: no).
+fn notice_over_chat(src : Source, ws : String, station : String, session : String, at : Option[Double]) -> Bool {
+  guard shell.v.stacked else { return false }
+  guard signals::untracked(fn() { workspace_in_view(src).0 }) is Some(w) && w.id == ws else { return false }
+  guard app.nav.top() is .Chat(open) else { return false }
+  // (what is over the chat put down first: the notification's chat is not opened under a sheet or menu)
+  (shell.v.close_overlays)()
+  let r = chat_ref(station, session)
+  match at {
+    Some(seq) => {
+      hostapi::log("notice opens \{station}|\{session} at \{seq.to_int()}")
+      go_to(r, seq, keep_place=false)
+    }
+    Option::None => ()
+  }
+  if open.station != r.station || open.session != r.session {
+    history_act(fn() { (shell.v.open_over)(.Chat(r)) })
+  }
+  mark_notice_immediate_stay()
+  bring_chosen()
+  true
+}
+
+///|
 /// An item's chat from outside (AppState.openItem): its workspace in view, nothing over Home but the chat (and its
 /// web service over it), opened at `at` (the message a notification is about).
 pub fn open_item(src : Source, ws : String, station : String, session : String, service : Option[String], at : Option[Double], notice? : Bool) -> Unit {
@@ -552,6 +577,11 @@ pub fn open_item(src : Source, ws : String, station : String, session : String, 
     return
   }
   if in_workspace_window(ws, fn() { open_item(src, ws, station, session, service, at, notice=notice) }) {
+    return
+  }
+  // (a notification tapped while a chat of its workspace is open: over it, Back going to it again, not to the list;
+  // the same chat, only to the message)
+  if notice && service is None && notice_over_chat(src, ws, station, session, at) {
     return
   }
   // (one act, all its steps: an entry for where it left from, of where it lands)

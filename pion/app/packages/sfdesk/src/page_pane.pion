@@ -347,7 +347,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     sfbase::Page::Archived => made("archived", fn(a, _core, _here, _stint, _frame, _width) { archive_main_node(a) })
     .Setting(.Archive) =>
     made("archive", fn(a, core, here, _stint, frame, width) {
-      sfpages::archive_node(a, core, here, on_back=core.pop, frame=frame, width=width, tips=tips)
+      sfpages::archive_node(a, src, core, here, on_back=core.pop, frame=frame, width=width, tips=tips)
     })
     .Setting(.Archiving) =>
     // (its pictures asked for again each time it is come back to, not each frame it stays: nav_flat_view's stint)
@@ -547,6 +547,14 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     .Setting(.Usage) =>
     made("usage", fn(a, core, here, _stint, frame, width) {
       sfpages::usage_node(a, core, src, here, on_back=core.pop, frame=frame, width=width, tips=tips)
+    })
+    // (待处理 as a phone's place, come to this frame as the window widened: its page, as the phone's is)
+    sfbase::Page::Place("attention") =>
+    made("place/attention", fn(a, core, _here, _stint, frame, width) {
+      match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+        Some(w) => attention_page_node(a, src, w, on_back=core.pop, frame=frame, width=width, tips=tips)
+        Option::None => ()
+      }
     })
     // (by its days: another's of other days another page)
     // (by its days: another's of other days another page)

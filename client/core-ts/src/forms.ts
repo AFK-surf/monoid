@@ -1066,12 +1066,19 @@ const signInFor = (runtime: string | undefined, access?: string, service?: strin
 };
 /// Google's tile signs in a company's Google account too (Gemini Enterprise: `login.new` access agy-enterprise).
 const companyPlan = (tile: J): boolean => tile?.id === "google" && tile.hasPlan === true;
+/// The runtimes of `ULTRA_RUNTIMES` this station can sign in to the Google AI Ultra plan: advertised in its overview's
+/// `ultraRuntimes` (a station from before says none, so none are offered) and listed in its `updates`.
+function stationUltraRuntimes(overview: J, runtimes: string[] = stationRuntimes(overview)): string[] {
+  const list = get(overview, "ultraRuntimes");
+  if (!Array.isArray(list)) return [];
+  return ULTRA_RUNTIMES.filter((r) => list.includes(r) && runtimes.includes(r));
+}
 /// Google's tile signs in to the Google AI Ultra plan's allowance for third-party coding tools too: below its ways, a section
 /// of its own (`ultra`) with a tile (`ultra-<runtime>`, `login.new` of that runtime with the plan) for each of
-/// `ULTRA_RUNTIMES` the station runs, in its order; chosen as a way of its own (`ultra`), that section alone.
+/// `ULTRA_RUNTIMES` the station advertises and runs, in its order; chosen as a way of its own (`ultra`), that section alone.
 const ULTRA = "ultra-";
 const ULTRA_ALONE = "ultra";
-const ultraRuntimes = (tile: J, runtimes: string[]): string[] => (tile?.id === "google" ? ULTRA_RUNTIMES.filter((r) => runtimes.includes(r)) : []);
+const ultraRuntimes = (tile: J, ultra: string[]): string[] => (tile?.id === "google" ? ultra : []);
 const ultraOf = (method: string | null): string | undefined => ULTRA_RUNTIMES.find((r) => ULTRA + r === method);
 const ultraSection = (ultra: string[]): J => ({
   id: ULTRA_ALONE,
@@ -1081,14 +1088,13 @@ const ultraSection = (ultra: string[]): J => ({
 });
 /// An account's page's quick way to that plan (`profileDetail`'s `ultra`): of a person's own Google account signed in to
 /// the Antigravity CLI (not a company's, not Colab's) whose plan is Ultra (its plan in words, as `planWeight` reads it),
-/// where its station runs any of `ULTRA_RUNTIMES`; one whatever how many. The page opens the Google tile's way of that id
-/// with it (`ultra`: that section alone), this one untouched.
+/// where its station advertises and runs any of `ULTRA_RUNTIMES`; one whatever how many. The page opens the Google tile's
+/// way of that id with it (`ultra`: that section alone), this one untouched.
 export function ultraEntries(p: J, overview: J): { id: string; label: string }[] {
   const access = get(p, "access");
   if (get(p, "runtime") !== "agy" || get(access, "kind") !== "subscription" || get(access, "enterprise") === true) return [];
   if (!/Ultra|ULTRA|ultra/.test(present.profilePlanText(p))) return [];
-  const runs = stationRuntimes(overview);
-  return ULTRA_RUNTIMES.some((r) => runs.includes(r)) ? [{ id: ULTRA_ALONE, label: t("core-views.profile.ultra") }] : [];
+  return stationUltraRuntimes(overview).length > 0 ? [{ id: ULTRA_ALONE, label: t("core-views.profile.ultra") }] : [];
 }
 /// Google's tile offers Vertex AI (service account JSON key, running Antigravity CLI) where the station lists `google-vertex` and runs `agy`.
 const vertexPlan = (tile: J): boolean => tile?.id === "google" && tile.hasVertex === true;
@@ -1103,12 +1109,12 @@ const kiroWay = (method: string | null) => KIRO_WAYS.find((id) => id === method)
 const kiroPlan = (tile: J): boolean => tile?.id === "kiro" && tile.hasPlan === true;
 /// How many ways a tile is connected by: a key, a plan (Kiro's: each way it is signed in to), Google's company plan,
 /// each of Google AI Ultra's, Vertex AI, and Google Colab.
-const waysOf = (tile: J, runtimes: string[]): number =>
+const waysOf = (tile: J, ultra: string[]): number =>
   (kiroPlan(tile) ? KIRO_WAYS.length - 1 : 0) +
   (tile.hasKey === true ? 1 : 0) +
   (tile.hasPlan === true ? 1 : 0) +
   (companyPlan(tile) ? 1 : 0) +
-  ultraRuntimes(tile, runtimes).length +
+  ultraRuntimes(tile, ultra).length +
   (vertexPlan(tile) ? 1 : 0) +
   (colabPlan(tile) ? 1 : 0);
 
@@ -1222,6 +1228,7 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
   // Code's with a Kimi account, and runs Claude Code (the only one that reads its token again as it is renewed).
   const opencode = tile.id === "opencode-go";
   const kimi = tile.id === "moonshotai";
+  const ultra = ultraRuntimes(tile, stationUltraRuntimes(overview, runtimes));
   if (method === null) {
     const plan = opencode ? "OpenCode Go" : kimi ? "Kimi Code" : planOf(runtime);
     const claudeToken = runtime === "claude" && !opencode && !kimi && get(overview, "claudeTokenSignIn") === true;
@@ -1234,13 +1241,12 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
       ...(colabPlan(tile) ? [{ id: "colab", title: t("core-views.flow.colab"), hint: t("core-views.flow.colab_hint") }] : []),
       ...(tile.hasKey === true ? [{ id: "key", title: t("core-views.flow.key_card"), hint: t("core-views.flow.key_card_hint", { name: tile.id === "google" ? "Google Gemini" : name }) }] : []),
     ];
-    const ultra = ultraRuntimes(tile, runtimes);
     if (ultra.length > 0) out.ultra = ultraSection(ultra);
     return out;
   }
-  if (method === ULTRA_ALONE && ultraRuntimes(tile, runtimes).length > 0) {
+  if (method === ULTRA_ALONE && ultra.length > 0) {
     out.step = "method";
-    out.ultra = ultraSection(ultraRuntimes(tile, runtimes));
+    out.ultra = ultraSection(ultra);
     return out;
   }
   out.step = "connect";
@@ -1267,15 +1273,15 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
     else out.signIn = signInFor(runtime, "agy-enterprise");
     return out;
   }
-  const ultra = ultraOf(method);
-  if (ultra !== undefined && ultraRuntimes(tile, runtimes).includes(ultra)) {
-    out.usesLine = t("core-views.flow.uses", { uses: runtimeName(ultra) });
-    const install = present.installView(ultra, arr(get(overview, "updates")), manages);
+  const ultraPick = ultraOf(method);
+  if (ultraPick !== undefined && ultra.includes(ultraPick)) {
+    out.usesLine = t("core-views.flow.uses", { uses: runtimeName(ultraPick) });
+    const install = present.installView(ultraPick, arr(get(overview, "updates")), manages);
     if (install !== null && install.state !== "installed") out.install = install;
     else {
       // (what Google may do with what is sent on that plan, said where it is signed in to: the page's hint)
       out.hint = t("core-views.flow.ultra_terms");
-      out.signIn = signInFor(ultra, undefined, undefined, ULTRA_PLAN);
+      out.signIn = signInFor(ultraPick, undefined, undefined, ULTRA_PLAN);
     }
     return out;
   }
@@ -1394,6 +1400,7 @@ export class ProfileFlows {
       if (d.pending) throw CoreError.invalid(t("core-views.flow.wait"));
       const o = overviewOf(this.#store, station);
       const runtimes = stationRuntimes(o);
+      const ultra = stationUltraRuntimes(o, runtimes);
       const gs = groups(supportedOf(o), runtimes, consoleOf(o), servicesOf(o));
       if (!isObject(patch)) return null;
       if (typeof patch.provider === "string") {
@@ -1401,7 +1408,7 @@ export class ProfileFlows {
         else {
           const tile = findTile(gs, patch.provider);
           if (tile === undefined) throw CoreError.invalid(t("core-views.flow.unknown_provider"));
-          const method = waysOf(tile, runtimes) > 1 ? "" : tile.hasPlan === true ? "plan" : vertexPlan(tile) ? "vertex" : colabPlan(tile) ? "colab" : "key";
+          const method = waysOf(tile, ultra) > 1 ? "" : tile.hasPlan === true ? "plan" : vertexPlan(tile) ? "vertex" : colabPlan(tile) ? "colab" : "key";
           d.value = { ...blank(), provider: patch.provider, method };
         }
       }
@@ -1413,7 +1420,7 @@ export class ProfileFlows {
       }
       if (patch.back === true) {
         const tile = typeof d.value.provider === "string" ? findTile(gs, d.value.provider) : undefined;
-        const both = tile !== undefined && waysOf(tile, runtimes) > 1;
+        const both = tile !== undefined && waysOf(tile, ultra) > 1;
         if (both && typeof d.value.method === "string" && d.value.method !== "") d.value.method = "";
         else d.value = blank();
       }

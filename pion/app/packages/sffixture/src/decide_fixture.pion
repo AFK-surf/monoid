@@ -41,6 +41,7 @@ pub fn decide_mode(mode : String) -> Bool {
     "chat-jobs-bar", "chat-things", "chat-things-side", "chat-info-pulls", "chat-info-bare",
     "chat-jobs-side", "chat-history-side", "chat-history-side-working", "chat-service-side", "chat-tabs-side", "chat-model-pop", "chat-model-accounts", "chat-find", "chat-agent-card",
     "chat-station-tag", "home-attention", "home-syncing", "home-foot", "home-foot-many", "home-shared", "home-shared-bell",
+    "triage-home", "triage-place", "triage-review",
   ].contains(mode)
 }
 
@@ -270,6 +271,8 @@ pub fn decide_fixture_topic(f : Fixture, name : String, params : collections::Or
     // (待处理 beside the rail's bell lists them over its chats: the panel as it was reported, 2026-11-12)
     if f.mode == "settings-jobs" {
       Some(Some(long_every_view()))
+    } else if f.mode == "settings-jobs-queued" {
+      Some(Some(long_every_view_queued()))
     } else if f.mode == "home-jobs-screens" || f.mode == "home-attention" {
       Some(Some(long_screens_view()))
     } else if f.mode == "home-foot-many" {
@@ -330,6 +333,32 @@ pub fn long_shared_view() -> codec::Json {
 ///|
 /// The `longJobs` view with `every` (settings-jobs, the 后台任务 page): a service up three hours, two watches (one only
 /// minutes old, which 待处理 never lists), a build minutes in; another member's long job among the others'.
+/// `long_every_view`'s with two jobs waiting for room before it, their own group first (`jobs.ts` `queued`).
+pub fn long_every_view_queued() -> codec::Json {
+  match long_every_view() {
+    codec::Json::Object(m) => {
+      let m = m.copy()
+      let job = fn(id : String, name : String) {
+        let j = match long_job() { codec::Json::Object(x) => x.copy(); _ => collections::ordered_map_new() }
+        j.set("id", codec::Json::String(id))
+        j.set("name", codec::Json::String(name))
+        j.set("whereText", codec::Json::String("Willow · 整理发布清单"))
+        j.set("age", codec::Json::String("排队中"))
+        j.set("service", codec::Json::False)
+        j.set("tone", codec::Json::String("wait"))
+        j.set("port", codec::Json::Null)
+        codec::Json::Object(j)
+      }
+      let queued = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("queued")), ("head", codec::Json::String("排队中 · 2")), ("jobs", codec::Json::Array([job("j-q1", "全量回归测试"), job("j-q2", "打包 Android 测试版")]))]))
+      let groups = [queued]
+      for g in settings::items(Some(codec::Json::Object(m)), "groups") { groups.push(g) }
+      m.set("groups", codec::Json::Array(groups))
+      codec::Json::Object(m)
+    }
+    other => other
+  }
+}
+
 pub fn long_every_view() -> codec::Json {
   let job = fn(id : String, name : String, where_text : String, age : String, service : Bool, tone : String) {
     let m = match long_job() {
@@ -590,4 +619,35 @@ fn fix_job_lines() -> Array[codec::Json] {
     out.push(codec::Json::Object(collections::ordered_map_from_array([("n", codec::Json::Number(k.to_double(), Option::None)), ("runs", runs)])))
   }
   out
+}
+
+///|
+/// What wants the viewer in 待处理 as a phone goes through it (triage-home, triage-place, triage-review: the core's
+/// `workspaceMarks`): a failure, two cards of one chat waiting on them, at its own posts (the first said more of each
+/// choice; the second's answers given in place: the core's `options`), a chat unread. Every word here is made up.
+pub fn fix_triage_marks() -> codec::Json {
+  let item = fn(kind : String, title : String, what : String, station : String, name : String, thread : Double, session : String, seq : Double, options : Array[String]) {
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("kind", codec::Json::String(kind)), ("workspace", codec::Json::String("ws1")), ("station", codec::Json::String(station)), ("stationName", codec::Json::String(name)), ("title", codec::Json::String(title)), ("what", codec::Json::String(what)), ("thread", codec::Json::Number(thread, Option::None))])
+    if session != "" {
+      m.set("session", codec::Json::String(session))
+    }
+    if seq > 0.0 {
+      m.set("seq", codec::Json::Number(seq, Option::None))
+    }
+    if options.length() > 0 {
+      m.set("options", codec::Json::Array(collections::arr_map(options, fn(o) { codec::Json::String(o) })))
+    }
+    codec::Json::Object(m)
+  }
+  let n = fn(x : Double) { codec::Json::Number(x, Option::None) }
+  let items = [
+    item("alert", "夜里的备份", "备份没有跑完：磁盘空间不足", "ws1/st2", "Maple", 21.0, "", 0.0, []),
+    // (its chat's two cards, as its chat has them (chat_fixture's with_triage_card): the first said more of each choice, so
+    // not answered in its row; the second three plain choices)
+    item("wait", "整理发布清单", "要不要把旧的截图也一起换掉？", "ws1/st1", "Willow", 7.0, "s-c1", 8.0, []),
+    item("wait", "整理发布清单", "选一个发布的时间", "ws1/st1", "Willow", 7.0, "s-c1", 12.0, ["今晚 8 点", "明早 9 点", "先不发"]),
+    item("done", "给设置页加一个深色模式开关", "做完了：开关和三处颜色都改好了", "ws1/st1", "Willow", 11.0, "s-c4", 30.0, []),
+  ]
+  let mark = codec::Json::Object(collections::ordered_map_from_array([("workspaceName", codec::Json::String("家里")), ("alert", n(1.0)), ("wait", n(2.0)), ("unread", n(1.0)), ("tone", codec::Json::String("alert")), ("badge", n(4.0)), ("items", codec::Json::Array(items))]))
+  codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(collections::ordered_map_from_array([("ws1", mark)]))), ("badge", n(4.0)), ("badgeKinds", codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("wait", codec::Json::True), ("failed", codec::Json::True), ("done", codec::Json::True), ("message", codec::Json::True), ("services", codec::Json::True)])))]))
 }

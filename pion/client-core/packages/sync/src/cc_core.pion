@@ -78,6 +78,10 @@ pub struct ClientCore {
   pub auth : AuthGenTracker
   pub membership : MembershipAuthority
   pub doing : DoingTracker
+  // the calls under way on `doing` by id, and the idempotent asks on their way each with the calls waiting on it
+  // (cc_call_doing.pion)
+  doing_calls : Map[Int64, CallDoing]
+  coalesced_asks : Map[String, CoalescedAsk]
   hub_connects : HubConnectState
   // The orders the `projects` and `tags` topics' first pages were made in (`views/projects.ts` `pageSnapshots`).
   pub project_pages : views::ProjectPages
@@ -202,6 +206,8 @@ pub struct ClientCore {
   profiles_overview : present::ProfilesOverviewMemo
   profile_rows_memo : Map[String, ProfileRowsKept]
   profiles_overview_rows_memo : Map[String, ProfileRowsKept]
+  /// What the accounts' lists were last made of, station by station (`views::ProfilePartsMemo`).
+  profile_parts : views::ProfilePartsMemo
   /// A chat's agents' attention as last made (`views.ts` `agent`'s computed): by the agent, what it was made of and
   /// when; the minute alone does not make it again (`cc_topics_chat.pion` `attention_made_at`).
   attention_made : Map[String, (AttentionOf, Int64)]
@@ -307,7 +313,10 @@ pub struct ClientCore {
   /// Where a star changed in a workspace is carried to its stations (`views/presets.ts` `carryAll(…, "stars")`).
   mut on_stars_changed : Option[(String) -> Unit]
   /// Files of stations kept on this device (`drive_kept.pion`; nothing kept until the host gives its database).
-  cache_usage_requests : Array[(Int64, Int64)]
+  /// `cache.usage` calls waiting (their id, the account's turn they were asked in, how many chats they answer) and the
+  /// read of what is kept going on for them (`cc_calls_cache.pion`).
+  cache_usage_requests : Array[(Int64, Int64, Int)]
+  mut cache_usage_read : Option[CacheUsageGoing]
   pub mut drive_kept : DriveKept
   /// The composer's files going up or waiting to (`composer_upload.pion`).
   composer_uploads : ComposerUploads
@@ -444,6 +453,8 @@ pub struct ClientCore {
   xshare : XshareAsking
   /// In-memory overview & projection cache + work counters (`overview_fit.pion`).
   pub overview_cache : OverviewCache
+  // each station's readings held over its overview kept, shared with its events (`overview_readings.pion`)
+  overview_readings : OverviewReadings
   /// Memoized `chat #opened` sub-chat lists (`cc_chat_opened.pion`, LRU max 16).
   opened_kept : OpenedKeptState
   /// Cumulative per-part durations in µs (`spent.ts` `timed`, e.g. `"pick.make"`), read in ms (`spent_part_ms`).
@@ -541,6 +552,8 @@ pub fn ClientCore::new(
     auth: auth,
     membership: membership,
     doing: DoingTracker::new(),
+    doing_calls: Map::new(),
+    coalesced_asks: Map::new(),
     hub_connects: HubConnectState::new(),
     project_pages: views::ProjectPages::new(),
     composers,
@@ -620,6 +633,7 @@ pub fn ClientCore::new(
     profiles_overview: present::ProfilesOverviewMemo::new(),
     profile_rows_memo: Map::new(),
     profiles_overview_rows_memo: Map::new(),
+    profile_parts: views::ProfilePartsMemo::new(),
     attention_made: Map::new(),
     made: MadeKept::new(),
     attention_asked: Map::new(),
@@ -689,6 +703,7 @@ pub fn ClientCore::new(
     in_view: InViewWaits::new(),
     on_stars_changed: None,
     cache_usage_requests: [],
+    cache_usage_read: None,
     drive_kept: DriveKept::none(fn() -> Int64 { rt.now() }),
     composer_uploads: ComposerUploads::new(),
     station_files: StationFiles::new(),
@@ -788,6 +803,7 @@ pub fn ClientCore::new(
     vaults_set_up: false,
     xshare: XshareAsking::new(),
     overview_cache: OverviewCache::new(),
+    overview_readings: OverviewReadings::new(),
     opened_kept: OpenedKeptState::new(),
     spent_us: Map::new(),
     spent_sql: Map::new(),
@@ -815,6 +831,8 @@ pub fn ClientCore::new(
   router.set_gen_of(fn(topic : protocol::Topic) -> (Int64, Int64) {
     (auth.auth_gen_of(topic).to_int64(), auth.vault_gen_of(topic).to_int64())
   })
+  // (a new chat's page asked again answered what it was sent last, where it holds: `cc_new_chat_retained.pion`)
+  core.install_new_chat_retained()
   if shared_auth.is_none() {
     auth.set_station_ws_resolver(fn(st : String) -> String {
       core.membership.station_workspace(st, fallback_ws=core.workspace)
@@ -900,18 +918,8 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
   }
   // (an archive held for its station, refused as it was reached: told as a failed call is, `#archiveAgain`'s doing)
   self.local_outbox.on_held_refused = fn(st : String, session : String, why : String) -> Unit {
-    let epoch = self.account_epoch
     let params = base_codec::json_obj([("station", base_codec::json_str(st)), ("session", base_codec::json_str(session)), ("archived", base_codec::json_bool(true))])
-    let entry = self.doing.start("chat.archive", params, self.choose_now())
-    self.doing.fail(entry, why)
-    self.push_topic_changes("doing")
-    // timer: a failed archive stays on the doing topic for FAILED_SHOWN_MS, as a call's.
-    self.rt.after(doing_failed_shown_ms(), fn() -> Unit {
-      if self.account_epoch == epoch && self.doing.get(entry).is_some() {
-        self.doing.end(entry)
-        self.push_topic_changes("doing")
-      }
-    })
+    self.doing_fail_brief("chat.archive", params, why)
   }
   self.local_outbox.on_overlay_changed = fn(st : String) -> Unit {
     self.rows_memo.invalidate_station(st)

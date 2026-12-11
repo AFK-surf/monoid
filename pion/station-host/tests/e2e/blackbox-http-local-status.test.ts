@@ -3,7 +3,7 @@
 // enrolled vs removed_at state) against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -348,5 +348,99 @@ test("blackbox HTTP: Unix status.sock ?watch=1 streams real turn busy 0 -> 1 -> 
     await new Promise<void>((resolve) => gateServer.close(() => resolve()));
     await ep.close();
     await station.stop();
+  }
+});
+
+test("blackbox HTTP: a status.sock that cannot be had (a full disk refusing it) leaves the station up without its local status", { skip, timeout: 60000 }, async () => {
+  const a = stationDir({ language: "en", profiles: [] });
+  // What host_status_listener cannot bind over, as a full disk refuses the socket's file: the station kept running
+  // before only where it was had (main.pion ended with "cannot open status socket", and the launcher started it again).
+  const sockPath = join(a.data, "run", "status.sock");
+  mkdirSync(sockPath, { recursive: true });
+  const station = await launch(a.data, a.app, {
+    PATH: binOf("a-reply"),
+    FAKE_OUT: fresh("out"),
+    FAKE_STATION: "a",
+    STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
+  });
+  try {
+    // Ready and its agents' door serving (launch waits for both), and still running.
+    assert.equal(station.alive(), true, station.err());
+    assert.equal(statSync(sockPath).isDirectory(), true, "what was at status.sock is left as it was");
+    await given("said as a warning", () => /the local status's socket is not had/.test(station.said()), station.err);
+  } finally {
+    await station.stop();
+  }
+});
+
+// A ready station whose sessions actor stands still on one step past its limit (90 s, the launcher's for a Node's
+// heartbeat; shortened here) ends the process with a failure, so its launcher starts the next and counts it, and the
+// agents' runners stay for the next to take up.
+test("blackbox HTTP: a ready station whose sessions actor stalls past its limit ends failed, its agents' runners left for the next", { skip, timeout: 60000 }, async () => {
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const a = stationDir({
+    language: "en",
+    profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+  });
+  const membership = { workspace: "w1", workspace_name: "Lab", name: "a", peers: [{ id: a.id, name: "a", ips: [] as string[] }], grant_keys: grantKeys, joined: [] };
+  const p = await plane(() => ({ ...membership, workspaces: [] }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, relay_url: "", relay_urls: [], revocations: [] }));
+  const out = fresh("out");
+  const stallOn = join(fresh("stall"), "now");
+  const station = await launch(a.data, a.app, {
+    PATH: binOf("a-reply"),
+    FAKE_OUT: out,
+    FAKE_STATION: "a",
+    STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
+    STILLFAIL_TEST_SESSIONS_STALL_ON: stallOn,
+    STILLFAIL_TEST_SESSIONS_STALL_END_MS: "3000",
+  });
+  const ended = new Promise<number | null>((resolve) => {
+    if (station.child.exitCode !== null) resolve(station.child.exitCode);
+    else station.child.once("exit", (code) => resolve(code));
+  });
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const runners = join(a.data, "run", "runners");
+  const runnerPids = () => (existsSync(runners) ? readdirSync(runners).filter((n) => n.endsWith(".json")) : []).flatMap((f) => {
+    try {
+      const info = JSON.parse(readFileSync(join(runners, f), "utf8"));
+      return typeof info.runner === "number" ? [{ runner: info.runner as number, pgid: info.pgid as number | undefined }] : [];
+    } catch {
+      return [];
+    }
+  });
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  try {
+    const port = await given("mesh listening", () => station.meshPort(), station.err);
+    await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    const member = await openAdminConn(ep, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", ep.id(), "owner"));
+    assert.ok(member.helloReply.ok);
+    const created = await adminRaw(member.conn, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ runtime: "claude", profile: "cc" })));
+    assert.equal(created.status, 200, created.body.toString());
+    const { thread } = JSON.parse(created.body.toString()) as { thread: { id: number } };
+    const sent = await adminRaw(member.conn, "POST", `/threads/${thread.id}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "a turn" })));
+    assert.equal(sent.status, 200, sent.body.toString());
+    // Its agent answered and kept warm under its runner.
+    await given("the agent answered", () => existsSync(out) && readdirSync(out).some((n) => n.startsWith("post-")), station.err);
+    const kept = await given("its runner", () => { const r = runnerPids().filter((x) => alive(x.runner)); return r.length > 0 ? r : null; }, station.err);
+    // The actor stands still on the round that finds the mark. This request wakes it and is not waited for: an actor
+    // that finds the mark first never answers it, and a station that ended tells its client nothing.
+    writeFileSync(stallOn, "");
+    void adminRaw(member.conn, "GET", "/overview", { "stillfail-lang": "en" }).catch(() => undefined);
+    // (the limit's timer let go once the station ended, so this file's process does not stay for it)
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    const code = await Promise.race([ended, new Promise<string>((r) => { limit = setTimeout(() => r("still running"), 30000); })]).finally(() => clearTimeout(limit));
+    assert.equal(code, 1, `ended failed (exit 1, which the launcher counts against the engine): ${station.err()}`);
+    assert.match(station.said(), /sessions actor: no round for \d+ s, on its round[^\n]*; the process ends without it, the launcher starting the next station/, station.err());
+    for (const r of kept) assert.ok(alive(r.runner), `the agent's runner ${r.runner} left for the next station`);
+  } finally {
+    await ep.close().catch(() => undefined);
+    if (station.alive()) await station.kill();
+    for (const r of runnerPids()) {
+      if (typeof r.pgid === "number") try { process.kill(-r.pgid, "SIGKILL"); } catch {}
+      try { process.kill(r.runner, "SIGKILL"); } catch {}
+    }
   }
 });

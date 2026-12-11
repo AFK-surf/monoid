@@ -87,20 +87,43 @@ export function differences(expected, actual, prefix = "", found = new Map()) {
 /// A run's steps on the Pion core over the database at `file`: the answer of each, and every frame the core sent its
 /// subscriptions meanwhile, in order.
 export class Replay {
-  constructor(pion, file) {
+  /// (`open`: the database's host; when omitted, `budget.open` opens `file` directly in `parity_cli`'s
+  /// in-process SQLite instead of shuttling every statement over stdio, while a custom host such as
+  /// the scale gate's measured one keeps using the stdio bridge)
+  constructor(pion, file, open = null) {
     this.pion = pion;
-    this.db = nodeSql(file);
+    this.file = file;
+    this.customHost = open !== null;
+    this.db = this.customHost ? open(file) : null;
+    this.directOpen = false;
     this.frames = [];
     /// The core's clock, as the steps set and moved it.
     this.now = 0;
   }
   async step({ op, args }) {
     // (what the device kept that no call of the core's writes here: written to its database as it is)
-    if (op === "sql.run") return this.db.run(args.sql, args.params ?? []);
+    if (op === "sql.run") {
+      if (this.directOpen) {
+        const result = await this.pion.call(null, "budget.sqlRun", args, false);
+        if (!("ok" in result)) throw new Error(`${op}: ${JSON.stringify(result)}`);
+        return result.ok;
+      }
+      if (!this.db) this.db = nodeSql(this.file);
+      return this.db.run(args.sql, args.params ?? []);
+    }
     if (op === "budget.open") this.now = args.startMs;
     if (op === "budget.advance") this.now += args.ms;
-    const result = await this.pion.call(this.db, op, args, false);
+    let callArgs = args;
+    if (op === "budget.open" && !this.customHost) {
+      if (this.db) {
+        this.db.close();
+        this.db = null;
+      }
+      callArgs = { ...args, dbPath: this.file, pragma: "PRAGMA synchronous = OFF; PRAGMA temp_store = MEMORY;" };
+    }
+    const result = await this.pion.call(this.customHost ? this.db : null, op, callArgs, false);
     if (!("ok" in result)) throw new Error(`${op}: ${JSON.stringify(result)}`);
+    if (op === "budget.open" && !this.customHost) this.directOpen = true;
     // (what a step drains is what went out to the subscriptions as it was told: `budget.advance` as the clock passed,
     // a station's event, a link or the cloud's workspace as it was taken, parity_cli `budget_pending_wire`)
     if (op.startsWith("budget.") && Array.isArray(result.ok) && result.ok.every((f) => f !== null && typeof f === "object" && "id" in f)) this.frames.push(...result.ok);
@@ -124,7 +147,10 @@ export class Replay {
     return this.frames.splice(0);
   }
   close() {
-    this.db.close();
+    if (this.db) {
+      this.db.close();
+      this.db = null;
+    }
   }
 }
 

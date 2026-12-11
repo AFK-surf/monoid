@@ -131,7 +131,7 @@ export class Pion {
     }).finally(() => {
       this.sql = null;
     });
-    const count = this.count;
+    const count = resp.sqlCount ?? this.count;
     this.count = null;
     if ("err" in resp) throw new Error(`${op}: ${resp.err}`);
     return { ok: resp.ok, count };

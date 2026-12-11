@@ -135,7 +135,7 @@ fn FsStation::chat(self : FsStation, key : String, title : String) -> Int64 {
   match self.store.insert_session(station_store::NewSession::{
     key, connect: "", sess_scope: "", title: Some(title), created_by: Some(FS_ME), created_by_sub: Some(FS_SUB),
     runtime: "claude", profile: "default", model: None, effort: None, workspace: "/work", cwd: None, token: "t-" + key,
-    created_at: self.now, last_active_at: self.now, ws: Some(self.ws), told_notes: 0L,
+    created_at: self.now, last_active_at: self.now, ws: Some(self.ws), told_notes: 0L, profile_pinned: None, profiles: None, runtime_session_id: None, fast: None, context: None, speed: None, tui: false,
   }) {
     Ok(_) => ()
     Err(e) => panic("station: session: " + e.message)

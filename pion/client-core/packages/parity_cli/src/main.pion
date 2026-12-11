@@ -213,7 +213,18 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, vw 
     None => ()
   }
   if op.starts_with("budget.") { return budget_call(op, args, sess, world) }
-  if op.starts_with("viewwork.") { return viewwork_call(op, args, sess, vw, world) }
+  if op.starts_with("viewwork.") {
+    match vw.direct_sql {
+      Some(ds) => ds.reset_counts()
+      None => ()
+    }
+    let resp = viewwork_call(op, args, sess, vw, world)
+    return match vw.direct_sql {
+      Some(ds) if ds.count_enabled && resp.starts_with("{\"ok\":") && resp.ends_with("}") =>
+      resp.slice(0, resp.length() - 1) + ",\"sqlCount\":" + base_codec::json_stringify(ds.counts_json()) + "}"
+      _ => resp
+    }
+  }
   match handle_l5_op(op, args, sess, world) {
     Some(r) => return r
     None => ()
@@ -690,7 +701,23 @@ fn main(world : World) -> Unit {
   let vw = ViewWorkState::new()
   while true {
     match io_read_line(world) {
-      None => break
+      None => {
+        match sess.direct_sql {
+          Some(ds) => {
+            ds.close()
+            sess.direct_sql = None
+          }
+          None => ()
+        }
+        match vw.direct_sql {
+          Some(ds) => {
+            ds.close()
+            vw.direct_sql = None
+          }
+          None => ()
+        }
+        break
+      }
       Some(line) => {
         if line.length() == 0 {
           continue

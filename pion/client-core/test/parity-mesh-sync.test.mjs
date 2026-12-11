@@ -649,8 +649,8 @@ class DriverClient {
     this.proc.stderr.on("data", (d) => {
       this.stderr += d.toString("utf8");
     });
-    this.proc.stdout.on("data", (chunk) => {
-      this.buf += chunk.toString("utf8");
+    this.proc.stdout.setEncoding("utf8").on("data", (chunk) => {
+      this.buf += chunk;
       let nl;
       while ((nl = this.buf.indexOf("\n")) >= 0) {
         const line = this.buf.slice(0, nl);
@@ -816,6 +816,7 @@ const OP_VECTORS = [
   ["move.back", { station: "ws/st1", from: "st2", all: true }],
   ["move.stop", { station: "ws/st1" }],
   ["station.restart", { station: "ws/st1" }],
+  ["station.interrupted", { station: "ws/st1" }],
   ["station.resumeInterrupted", { station: "ws/st1", keys: ["s1", "s2"] }],
   ["station.dismissInterrupted", { station: "ws/st1" }],
   ["context.setAfresh", { station: "ws/st1", afreshWhenCold: true, afreshAbove: 2 }],

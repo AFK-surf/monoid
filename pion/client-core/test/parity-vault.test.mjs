@@ -69,8 +69,8 @@ class Rpc {
     this.queue = [];
     this.stderr = "";
     this.proc.stderr.on("data", (d) => (this.stderr += d));
-    this.proc.stdout.on("data", (chunk) => {
-      this.buf += chunk.toString("utf8");
+    this.proc.stdout.setEncoding("utf8").on("data", (chunk) => {
+      this.buf += chunk;
       let nl;
       while ((nl = this.buf.indexOf("\n")) >= 0) {
         const line = this.buf.slice(0, nl);
@@ -104,8 +104,12 @@ let parseRecoveryState;
 const counts = { crypto: 0, lockCheck: 0, personLock: 0, asks: 0, verified: 0, oauth: 0, disk: 0 };
 
 before(async () => {
-  bin = path.join(os.tmpdir(), `pion-vault-parity-${process.pid}`);
-  execFileSync(pioncBin, ["build", "-o", bin, "pion/client-core/packages/parity_cli"], { cwd: repoRoot, stdio: "pipe" });
+  // (one build shared by the suites a run takes together, `PION_PARITY_BIN`, else its own)
+  if (process.env.PION_PARITY_BIN) bin = process.env.PION_PARITY_BIN;
+  else {
+    bin = path.join(os.tmpdir(), `pion-vault-parity-${process.pid}`);
+    execFileSync(pioncBin, ["build", "-o", bin, "pion/client-core/packages/parity_cli"], { cwd: repoRoot, stdio: "pipe" });
+  }
   rpc = new Rpc(bin);
   // lock-check.ts as it is, its private checks exported (a copy beside it, so its imports resolve as they do)
   const src = fs.readFileSync(path.join(vaultSrc, "lock-check.ts"), "utf8");
@@ -129,7 +133,7 @@ before(async () => {
 after(() => {
   rpc?.close();
   if (lockCheckCopy) fs.rmSync(lockCheckCopy, { force: true });
-  if (bin) fs.rmSync(bin, { force: true });
+  if (bin && bin !== process.env.PION_PARITY_BIN) fs.rmSync(bin, { force: true });
   console.log("vault parity checks (0 diffs):", counts);
 });
 
@@ -907,7 +911,9 @@ test("views/vault.ts and decisions.ts: one approval shared by its owner's chats 
   const condOf = (line) => line.slice(line.indexOf("if (") + 4, line.lastIndexOf(") return yield*"));
   const asked = condOf(take("      if (mine && (!mineOffered(", "with a timeout\"));"));
   const own = condOf(take("      if (mine && (v.scope === \"workspace\"", "of the approver's own\"));"));
-  const listed = condOf(take("      if (mine && found.listing", "whose listing shares it\"));"));
+  // (the third: an item whose own listing does not say `mine` is shared first, so it is the condition of that step)
+  const sharing = take("      if (mine && item.listing?.mine !== true) {", "{");
+  const listed = sharing.slice(sharing.indexOf("if (") + 4, sharing.lastIndexOf(") {"));
   const src = [
     "const PLAIN = \"plain\";",
     take("const KINDS =", ";\n"),
@@ -917,7 +923,7 @@ test("views/vault.ts and decisions.ts: one approval shared by its owner's chats 
     take("function mineOffered(", "\n}\n"),
     `function mineRefused(mine, asked, scope, timeoutValue) { return ${asked}; }`,
     `function mineNotOwn(mine, v, who, r) { return ${own}; }`,
-    `function mineUnlisted(mine, found) { return ${listed}; }`,
+    `function mineUnlisted(mine, item) { return ${listed}; }`,
   ].join("\n");
   class CoreError { constructor(code, message) { this.code = code; this.message = message; } static invalid(m) { return new CoreError("invalid_params", m); } }
   const js = `${module.stripTypeScriptTypes(`type J = any; type Listing = any; type Request = any;\n${src}\n`)}\nreturn { listingOf, mineOffered, mineRefused, mineNotOwn, mineUnlisted };`;
@@ -943,7 +949,11 @@ test("views/vault.ts and decisions.ts: one approval shared by its owner's chats 
   const base = { id: "r1", ws: "w1", vault: "v_1", item: "i_1", session: "s", chat: "c", mode: "proxy", reason: "r", hosts: ["a.com"], box: "x", at: 1, status: "pending", mine: true };
   const requests = [base, { ...base, mine: false }, { ...base, mine: "true" }, { ...base, mine: undefined }, { ...base, vault: "plain" }, { ...base, mode: "browse" }, { ...base, mode: "env" },
     { ...base, cross: { workspace: "w2", workspaceName: "Two", vaultName: "T" } }, { ...base, cross: null }, { ...base, browse: {} }, { ...base, save: { kind: "token" } }, { ...base, save: null },
-    { ...base, save: false }, { ...base, describe: { name: "n", about: "", was: { name: "o" } } }, { ...base, describe: "" }, { ...base, remove: { name: "n" } }, { ...base, remove: 0 }, { ...base, remove: 1 }];
+    { ...base, save: false }, { ...base, describe: { name: "n", about: "", was: { name: "o" } } }, { ...base, describe: "" }, { ...base, remove: { name: "n" } }, { ...base, remove: 0 }, { ...base, remove: 1 },
+    // (`mineAsk`: the item not shared so yet, offered all the same)
+    { ...base, mine: undefined, mineAsk: true }, { ...base, mine: false, mineAsk: true }, { ...base, mine: undefined, mineAsk: "true" }, { ...base, mine: undefined, mineAsk: false },
+    { ...base, mine: undefined, mineAsk: true, vault: "plain" }, { ...base, mine: undefined, mineAsk: true, cross: { workspace: "w2", workspaceName: "Two", vaultName: "T" } },
+    { ...base, mine: undefined, mineAsk: true, save: { kind: "token" } }, { ...base, mine: undefined, mineAsk: true, mode: "browse" }];
   const vaults = [{ id: "v_1", owner: "u-a" }, { id: "v_1", owner: "u-a", scope: "workspace" }, { id: "v_1", owner: "u-b" }, { id: "v_1" }];
   for (const r of requests) {
     const offered = ts.mineOffered(r);
@@ -973,7 +983,8 @@ test("views/vault.ts and decisions.ts: one approval shared by its owner's chats 
   const { cardShown } = await import("../../../client/core-ts/src/decisions.ts");
   const card = { request: "r1", name: "gh", reason: "deploy", mode: "proxy", hosts: ["api.github.com"], timeout: { kind: "idle", seconds: 600 } };
   const extras = [{}, { mine: true }, { mine: false }, { mine: "yes" }, { mine: true, save: { kind: "token" } }, { mine: true, describe: { name: "n", about: "" } }, { mine: true, remove: {} },
-    { mine: true, browse: {} }, { mine: true, cross: { workspace: "w2", workspaceName: "Two", vaultName: "T" } }, { mine: true, save: null }, { mine: true, station: "Box", command: "gh pr" }];
+    { mine: true, browse: {} }, { mine: true, cross: { workspace: "w2", workspaceName: "Two", vaultName: "T" } }, { mine: true, save: null }, { mine: true, station: "Box", command: "gh pr" },
+    { mineAsk: true }, { mine: false, mineAsk: true }, { mineAsk: "yes" }, { mineAsk: true, save: { kind: "token" } }, { mineAsk: true, cross: { workspace: "w2", workspaceName: "Two", vaultName: "T" } }];
   for (const extra of extras) {
     const vault = { ...card, ...extra };
     const want = cardShown({ type: "options", vault }).vaultAsk ?? null;

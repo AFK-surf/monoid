@@ -106,6 +106,17 @@ pub fn comma_move_px(over? : Double, points? : Double) -> motion::Spec {
 }
 
 ///|
+/// Motion spec for image/video lightbox open & close shared-element flight:
+/// tuned spring ease-out in Comma's look, else `motion::moved`.
+pub fn comma_preview_flight() -> motion::Spec {
+  if comma_look() {
+    motion::spring(ratio=0.87, stiffness=520.0, threshold=0.0015)
+  } else {
+    motion::moved()
+  }
+}
+
+///|
 /// Popover enter duration in the current look (90 ms in Comma's look, else `motion::pop_ms`).
 fn pop_in_ms_for() -> Double {
   if comma_look_set.untracked() { 90.0 } else { motion::pop_ms }

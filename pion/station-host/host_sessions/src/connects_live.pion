@@ -256,29 +256,8 @@ fn handle_connect_inbound_in_db(
           let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
           let wd = data + "/sessions/" + sanitize_path_segment(ev.connect_id) + "/" + sanitize_path_segment(key) + "/workspace"
           if !station_sys::mkdir_p(wd) { return Err(reject("could not create connect workspace")) }
-          let mval = match run.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
-          let at = sql_db::int64_to_json(now)
           let created_by = person_of_inbound(ev)
-          let _ = t.run(
-            "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws,profiles,profile_pinned) VALUES(?1,?2,?13,?3,?4,?5,?6,?7,?12,?8,?9,?10,?10,?11,?14,?15)",
-            [
-              base_codec::json_str(key),
-              base_codec::json_str(ev.connect_id),
-              base_codec::json_str(ev.channel),
-              base_codec::json_str(created_by),
-              base_codec::json_str(run.runtime),
-              base_codec::json_str(run.profile),
-              mval,
-              base_codec::json_str(wd),
-              base_codec::json_str(token),
-              at,
-              ws_json,
-              run.effort,
-              base_codec::json_str(if single { "all" } else { "thread" }),
-              run.profiles,
-              base_codec::json_int(if run.pinned { 1 } else { 0 }),
-            ],
-          )?
+          inbound_session_made(t, key, ev.connect_id, if single { "all" } else { "thread" }, created_by, run, wd, token, now, ws_json)?
           if single { let _ = t.run("INSERT OR REPLACE INTO bindings(connect,session_key) VALUES(?1,?2)",[base_codec::json_str(ev.connect_id),base_codec::json_str(key)])? }
           made.push(key)
           Ok(true)

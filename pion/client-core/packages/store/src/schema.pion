@@ -122,6 +122,7 @@ pub fn sql_ensure_said_ddl() -> String {
   "  n INTEGER NOT NULL, at INTEGER, text TEXT NOT NULL,\n" +
   "  UNIQUE (station, thread, seq)\n" +
   ");\n" +
+  sql_said_station_at_index() + ";\n" +
   "CREATE INDEX IF NOT EXISTS entry_edit ON entry (station, thread, json_extract(json, '$.target')) WHERE json_extract(json, '$.kind') = 'edit';\n" +
   sql_entry_person_index() + ";\n" +
   "CREATE TRIGGER IF NOT EXISTS said_put AFTER INSERT ON entry WHEN " + said_says("new") + "\n" +
@@ -287,7 +288,7 @@ pub fn upgrade_entry_person(db : sql::Sql) -> Unit {
 }
 
 pub fn sql_said_station_at_index() -> String {
-  "CREATE INDEX IF NOT EXISTS said_station_at ON said(station, at DESC, seq DESC)"
+  "CREATE INDEX IF NOT EXISTS said_station_at ON said (station, at DESC, seq DESC)"
 }
 
 pub fn sql_said_at_index() -> String {
@@ -446,11 +447,18 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
   // (a newer core's database: nothing is written through this handle by anyone, `AccountDb`'s `readOnly`)
   if !writable {
     db.set_read_only(true)
+    // (`thread_unread` and `chat_recent` both seen made: account.ts' read-only open; without `chat_recent`, `FIRST_FOUND` fails)
+    match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name IN (?, 'chat_recent')", params=[base_codec::json_str(THREAD_UNREAD_NAME)]) {
+      sql::SqlResult::Ok(rows) => if rows.length() == 2 { thread_unread_seen(db) }
+      sql::SqlResult::Err(_) => ()
+    }
   }
   // (what agents said in Slack, made where missing and filled where made now: `SlackSaidStore.open`)
   let slack = if !writable {
     SlackTables::{ said: has_slack_said(db), who: has_slack_who(db) }
   } else if names.contains("slack_said") && names.contains("slack_who") && names.contains("slack_said_user") && names.contains("slack_said_at") && ss_slack_said_current(db) {
+    db.verified_tables.set("slack_said", true)
+    db.verified_tables.set("slack_who", true)
     SlackTables::{ said: true, who: true }
   } else {
     open_slack(db, slack_read)

@@ -431,6 +431,8 @@ fn agy_company_sign_in(w : World, home : String) -> Bool {
 fn agy_usage_run(w : World, stop : host_runtime::CancelToken, home : String, deadline_ms : Int64, cmd~ : String = "agy") -> Option[(Int, String, String)] {
   let env_set : Map[String, String] = Map::new()
   env_set.set("HOME", home + "/agy")
+  // (Windows: `agy -p /usage` takes no `--gemini-dir` and Go's `os.UserHomeDir()` reads `USERPROFILE`, ignoring `HOME`.)
+  env_set.set("USERPROFILE", home + "/agy")
   env_set.set("ANTIGRAVITY_GEMINI_DIR", home + "/agy/.gemini")
   env_set.set("AGY_CLI_DISABLE_AUTO_UPDATE", "1")
   env_set.set("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")

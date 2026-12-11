@@ -23,8 +23,9 @@ fn ue_said(xs : Array[base_codec::Json]) -> String {
 }
 
 test "an account's page offers signing in to Google AI Ultra for a person's own Google account, a way each its station runs" {
-  let both = ue_json("{\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"pi\",\"installed\":true}]}")
-  let agy_only = ue_json("{\"updates\":[{\"id\":\"agy\",\"installed\":true}]}")
+  let both = ue_json("{\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"pi\",\"installed\":true}],\"ultraRuntimes\":[\"pi\"]}")
+  let older_station = ue_json("{\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"pi\",\"installed\":true}]}")
+  let agy_only = ue_json("{\"updates\":[{\"id\":\"agy\",\"installed\":true}],\"ultraRuntimes\":[\"pi\"]}")
   let own = ue_json("{\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"check\":{\"state\":\"ok\",\"plan\":\"ultra\"}}")
   let pro = ue_json("{\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"check\":{\"state\":\"ok\",\"plan\":\"pro\"}}")
   let unknown = ue_json("{\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\",\"key\":\"\"}}")
@@ -33,6 +34,7 @@ test "an account's page offers signing in to Google AI Ultra for a person's own 
   let pi = ue_json("{\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\",\"key\":\"\"}}")
   ue_must(ue_said(fm_ultra_entries(own, both, "zh")) == "[{\"id\":\"ultra\",\"label\":\"用 Ultra 额度登录合作工具\"}]", "own: " + ue_said(fm_ultra_entries(own, both, "zh")))
   ue_must(ue_said(fm_ultra_entries(own, both, "en")) == "[{\"id\":\"ultra\",\"label\":\"Use Ultra in a partner tool\"}]", "own, in English")
+  ue_must(fm_ultra_entries(own, older_station, "zh").length() == 0, "older station without ultraRuntimes")
   ue_must(fm_ultra_entries(pro, both, "zh").length() == 0, "Pro")
   ue_must(fm_ultra_entries(unknown, both, "zh").length() == 0, "plan not known")
   ue_must(fm_ultra_entries(company, both, "zh").length() == 0, "a company's")

@@ -20,6 +20,8 @@ struct PendingInput {
   notices_upto : Int64
   choices : Array[Map[String,base_codec::Json]]
   widgets : Array[(String,String)]
+  // (a note of its chat having moved here was said in it: told once it is taken, store.ts `markMovedNoteTold`)
+  moved : Bool
   newest : String
 }
 
@@ -329,7 +331,7 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
 fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64) -> Result[Unit,sql_db::SqlError] {
   let now = sql_db::int64_to_json(at)
   let k = base_codec::json_str(key)
-  if pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 { db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+  if pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved { db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     for item in pending.deliveries {
       let table = if item.letter { "letter_deliveries" } else { "deliveries" }
       let _ = t.run("UPDATE "+table+" SET delivered_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n])?
@@ -338,6 +340,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
       let _ = t.run("UPDATE card_choices SET told_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND told_at IS NULL",[now,k,sql_db::row_val(choice,"thread"),sql_db::row_val(choice,"n")])?
     }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?
+    if pending.moved { station_store::mark_moved_note_told(t, key, at)? }
     Ok(())
   })? }
   notices.ack(key,pending.notices_upto)
@@ -651,6 +654,7 @@ fn deliver_pending_with(
   on_start_turn : (InputBatch, Map[String, base_codec::Json], String, base_codec::Json, Option[String], String, PendingInput, String) -> Result[Bool, String],
   now_ms : Int64,
   on_files_kick~ : Option[(Map[String, base_codec::Json]) -> Bool] = None,
+  on_login~ : Option[(Map[String, base_codec::Json]) -> Option[ClaudeLogin]] = None,
 ) -> Result[Unit, String] {
   let batches = cap_order_batches(db, owner, deliver_pending_prepare(db, owner, on_legacy_prep)?)
   for batch in batches {
@@ -670,6 +674,12 @@ fn deliver_pending_with(
     let prof_id = text_column(row, "profile")
     let pinned = sql_db::row_val(row, "profile_pinned") is Num(n, _) && n != 0.0
     if running.is_none() && !on_idle_ready(row, key, rt, prof_id, pinned) { continue }
+    // (a turn to start on a local Claude login being read is not made: its messages wait for the login, given as it is
+    // read, actor.pion `ClaudeHanded`; the login looked at here is the one its start is made with, deliver_pending)
+    match (running, on_login) {
+      (None, Some(look)) => match look(row) { Some(LoginWaiting) => continue; _ => () }
+      _ => ()
+    }
     let keyarg = base_codec::json_str(key)
     let row_connect = text_column(row, "connect")
     let row_ws = text_column(row, "ws")
@@ -710,8 +720,12 @@ fn deliver_pending_with(
     let notes_prefix = if notes_text == "" { "" } else { notes_text + "\n\n" }
     let body_text = batch.messages.join("\n")
     let choices_prefix = if prefix == "" { "" } else if body_text == "" { prefix } else { prefix + "\n\n" }
-    let prompt = user_line(notes_prefix + projects_prefix + choices_prefix + body_text + widget_suffix)
-    let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, newest: newest }
+    // (its chat moved here: said once, after the projects and before the rest, actor.ts `handedWithChoices`)
+    let after_moved = choices_prefix + body_text + widget_suffix
+    let moved = match station_store::untold_moved_note(db, key) { Ok(Some(m)) => m; _ => "" }
+    let moved_prefix = if moved == "" { "" } else if after_moved == "" { moved } else { moved + "\n\n" }
+    let prompt = user_line(notes_prefix + projects_prefix + moved_prefix + after_moved)
+    let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, moved: moved != "", newest: newest }
     match running {
       Some(r) => {
         cancel_waiting(owner, key)
@@ -759,9 +773,11 @@ fn preturn_prepare_turn(
         let listed = parse_session_profiles(row)
         match select_profile(w, db, owner, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false) {
           Ok(next_p) if next_p.id != prof_id => {
-            let _ = db.run("UPDATE sessions SET profile=?1,runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL", [base_codec::json_str(next_p.id), base_codec::json_str(key), base_codec::json_str(prof_id)])
-            row.set("profile", base_codec::json_str(next_p.id))
-            row.set("runtime_session_id", base_codec::json_null())
+            // (its slot let go and the turn started on the other account only once the row says it: else not started now)
+            match switch_session_profile(db, key, row, next_p.id, from=Some(prof_id)) {
+              Ok(1) => row_switched(db, key, row, rt, next_p.id)
+              _ => return false
+            }
             owner.borrow.release_slot(key)
             prof_id = next_p.id
           }
@@ -778,6 +794,8 @@ fn preturn_prepare_turn(
 }
 
 fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None) -> Result[Unit,String] {
+  // (each session's local Claude login as `on_login` looked at it, the one its start is then made with: never read twice)
+  let looked : Map[String, ClaudeLogin] = Map::new()
   deliver_pending_with(
     db,
     owner,
@@ -815,7 +833,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       e.app.gen().counters.now = now
       e.store("startTurnFor", [base_codec::json_str(turn), keyarg, base_codec::json_str(kind), by])?
       if thawing.is_some() { consume_restore_error(key) }
-      match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep) }) {
+      match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep, login=looked.get(key)) }) {
         Err(err) => {
           let tid_live = match batch.live_thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
           if thawing.is_none() && handle_open_failure_failover(Some(w), Some(s), e, db, owner, row, key, turn, prompt, err, Some(pending), tid_live, batch.trigger_ts, owner.wall_ms(w)) { return Ok(true) }
@@ -838,5 +856,10 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     },
     owner.wall_ms(w),
     on_files_kick=Some(fn(row : Map[String, base_codec::Json]) -> Bool { files_kick(w, s, owner, row) }),
+    on_login=Some(fn(row : Map[String, base_codec::Json]) -> Option[ClaudeLogin] {
+      let got = local_claude_login_now(w, owner, row)
+      match got { Some(l) => looked.set(text_column(row, "key"), l); None => { let _ = looked.remove(text_column(row, "key")) } }
+      got
+    }),
   )
 }

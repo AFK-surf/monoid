@@ -8,13 +8,13 @@ import "station_sessions_host"
 import "station_sys"
 
 // Off-actor `store.jobsEnds` reader for `#remote` (`jobs/remote.ts` `readJobsEnds`).
-// Runs SQLite reads on a dedicated `PRAGMA query_only = ON` connection inside `WaitPool`
+// Runs SQLite reads on the members' read lane's `query_only` connection (slow queue; a rig's on its wait pool)
 // and overlays live in-memory `JobManager` entries back on the sessions actor with zero actor-thread SQL.
 
 struct RemoteJobsEndsJob {
   id : Int64
   db_path : String
-  ids : Array[String]
+  ids : ImmArray[String]
   with_notices : Bool
   box : host_runtime::Mailbox[Request]
 }
@@ -61,24 +61,6 @@ fn query_remote_jobs_ends_db(db : sql_db::Db, ids : Array[String], with_notices 
     Ok(v) => Ok(v)
     Err(e) => Err(readops_core::read_error_message(e))
   }
-}
-
-fn query_remote_jobs_ends_ro(db_path : String, ids : Array[String], with_notices : Bool = false) -> Result[base_codec::Json, String] {
-  if ids.length() == 0 { return Ok(base_codec::json_obj([])) }
-  let ro = match sql_db::Db::attach(db_path, wait_ms=250) {
-    Ok(d) => d
-    Err(e) => return Err(e.message)
-  }
-  match ro.exec("PRAGMA query_only = ON;") {
-    Ok(_) => ()
-    Err(e) => {
-      let _ = ro.close()
-      return Err(e.message)
-    }
-  }
-  let res = query_remote_jobs_ends_db(ro, ids, with_notices=with_notices)
-  let _ = ro.close()
-  res
 }
 
 // Pure in-memory overlay on the sessions actor: overlays `state` and `endedAt` from `JobManager` while
@@ -156,18 +138,44 @@ fn RemoteJobsEndsJob::run_with(
   self : RemoteJobsEndsJob,
   lookup : (Array[String]) -> Result[base_codec::Json, String],
 ) -> Unit {
-  let res = match lookup(self.ids) {
+  let res = match lookup(self.ids.to_array()) {
     Ok(v) => Ok(base_codec::json_stringify(v))
     Err(e) => Err(e)
   }
   if self.box.send(Request::RemoteJobsEndsDone(self.id, res)) { wake() }
 }
 
+// On a wait pool's thread, a connection of its own (a rig's).
 fn RemoteJobsEndsJob::run(self : RemoteJobsEndsJob) -> Unit {
   let db_path = self.db_path
   let with_notices = self.with_notices
   self.run_with(fn(ids : Array[String]) -> Result[base_codec::Json, String] {
-    query_remote_jobs_ends_ro(db_path, ids, with_notices=with_notices)
+    if ids.length() == 0 { return Ok(base_codec::json_obj([])) }
+    let ro = match sql_db::Db::attach(db_path, wait_ms=250) { Ok(d) => d; Err(e) => return Err(e.message) }
+    let res = match ro.exec("PRAGMA query_only = ON;") {
+      Ok(_) => query_remote_jobs_ends_db(ro, ids, with_notices=with_notices)
+      Err(e) => Err(e.message)
+    }
+    ro.close()
+    res
+  })
+}
+
+// On the members' read lane's connection (`LaneJob::JobsEnds`).
+fn RemoteJobsEndsJob::run_on(self : RemoteJobsEndsJob, conn : ReadConn) -> Unit {
+  let with_notices = self.with_notices
+  self.run_with(fn(ids : Array[String]) -> Result[base_codec::Json, String] {
+    if ids.length() == 0 { return Ok(base_codec::json_obj([])) }
+    if READ_INDEXES_MADE.load() == 0 {
+      match active_read_index_builder_for(conn.file()) {
+        Some(b) if b.started.load() != 0 => match b.prepare_read_indexes(host_runtime::CancelToken::new()) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+        _ => ()
+      }
+    }
+    query_remote_jobs_ends_db(conn.db, ids, with_notices=with_notices)
   })
 }
 
@@ -198,8 +206,10 @@ fn RemoteJobsEndsDesk::start(
       self.next += 1L
       let req_id = self.next
       self.waiters.set(req_id, (ids, with_notices, reply))
-      let job = RemoteJobsEndsJob::{ id: req_id, db_path: data + "/stillfail.db", ids: ids, with_notices: with_notices, box: box }
-      if !waits.submit(Job::RemoteJobsEnds(job)) {
+      let job = RemoteJobsEndsJob::{ id: req_id, db_path: data + "/stillfail.db", ids: ids.to_imm(), with_notices: with_notices, box: box }
+      // (a full station's on its members' read lane, a rig's on its wait pool)
+      let taken = match member_read_lane_for(data) { Some(l) => l.submit(LaneJob::JobsEnds(job), quiet=true); None => waits.submit(Job::RemoteJobsEnds(job)) }
+      if !taken {
         self.waiters.remove(req_id)
         reply(Err(rpc_err("the station is busy; ask again shortly")))
       }

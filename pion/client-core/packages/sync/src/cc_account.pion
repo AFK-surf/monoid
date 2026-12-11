@@ -303,6 +303,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.usage_memo.clear()
   self.local_outbox.rollback_staged_pending()
   self.doing.clear()
+  self.call_doing_let_go()
   self.clear_all_md_stores()
   self.router.invalidate_kept_where(fn(_ : protocol::Topic) -> Bool { true })
   self.router.invalidate_sub_cache_where(fn(_ : protocol::Topic) -> Bool { true })

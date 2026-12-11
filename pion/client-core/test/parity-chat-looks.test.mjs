@@ -349,7 +349,7 @@ for (const lang of LANGS) {
 
 test("features: what the prefs say of the registry and a station's capabilities as features.ts says them", async () => {
   const r = makeRng(0xfea7);
-  const ids = ["board", "selectionIntent", "cmdQuote", "projects", "terminal", "nope"];
+  const ids = ["board", "cmdQuote", "projects", "terminal", "nope"];
   for (let i = 0; i < CASES; i++) {
     const experimental = {};
     for (const id of ids) if (r.chance(0.4)) experimental[id] = r.pick([true, false, "yes", 1, null]);

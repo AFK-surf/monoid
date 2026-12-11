@@ -445,7 +445,7 @@ let attach_icon : Double = 22.0
 ///|
 /// ＋'s sheet's head (照片和视频 ›): across it, 12 over the strip.
 fn attach_sheet_head() -> ui::Style {
-  css_kept(1634, "row w=Full pb=S3 gap=S1 align=ACenter")
+  css_kept(1622, "row w=Full pb=S3 gap=S1 align=ACenter")
 }
 
 ///|
@@ -458,13 +458,13 @@ let attach_sheet_head_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg
 ///|
 /// ＋'s sheet's rows under the strip, the sheet's foot room under them.
 fn attach_sheet_rows() -> ui::Style {
-  css_kept(1635, "w=Full pt=S3 pb=S4")
+  css_kept(1623, "w=Full pt=S3 pb=S4")
 }
 
 ///|
 /// A row of ＋'s sheet: a finger's height, its icon then its name 16 after it.
 fn attach_sheet_row_look() -> ui::Style {
-  css_kept(1636, "row w=Full h=S14 gap=S4 align=ACenter")
+  css_kept(1624, "row w=Full h=S14 gap=S4 align=ACenter")
 }
 
 ///|
@@ -1405,6 +1405,9 @@ let now_words_hot : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, wrap=f
 
 // origin: chat_rows.mbt:150:1:38:38
 let activity_clock : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, wrap=false)
+
+// The clock of an agent's line where its step may be stuck: amber, as a mark that waits on someone.
+let activity_clock_stuck : ui::TextStyle = ui::text_style(size=.Meta, color=.WarnInk, wrap=false)
 
 // origin: chat_rows.mbt:155:1:33:33
 fn activity_stop() -> ui::Style {
@@ -2570,8 +2573,6 @@ fn column_edge_room() -> ui::Style {
 let AGY_FILE_INPUT_KEY : String = "agyFileInput"
 
 let CORE_MODE_KEY : String = "coreMode"
-
-let POKE_MODEL_KEY : String = "pokeModel"
 
 // origin: feedback_replies.mbt:41:1:48:67
 let feedback_fields : collections::OrderedMap[String, ui::Field] = collections::ordered_map_new()
@@ -4598,22 +4599,22 @@ let ls_warn : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Medi
 
 // new_chat_node.pion: a new chat's one thing to do next and what is beside it, along a line in the middle
 fn new_first_acts() -> ui::Style {
-  css_kept(1639, "row gap=S2 align=ACenter justify=JCenter")
+  css_kept(1627, "row gap=S2 align=ACenter justify=JCenter")
 }
 
 // new_chat_node.pion new_blocked_node: this machine's own logins offered across the column, 添加 Profile under them
 fn new_offers_column() -> ui::Style {
-  css_kept(1640, "w=Full gap=S3 align=ACenter")
+  css_kept(1628, "w=Full gap=S3 align=ACenter")
 }
 
 // local_station.pion local_failed_node: 重试 and 打开日志 along a line under what went wrong
 fn ls_failed_acts() -> ui::Style {
-  css_kept(1637, "row w=Full pt=S1 gap=S2 align=ACenter")
+  css_kept(1625, "row w=Full pt=S1 gap=S2 align=ACenter")
 }
 
 // local_station.pion local_ready_node: what comes next under the card, its words over 开始对话
 fn ls_ready() -> ui::Style {
-  css_kept(1638, "w=Full pt=S6 gap=S3 align=AStart")
+  css_kept(1626, "w=Full pt=S6 gap=S3 align=AStart")
 }
 
 // origin: local_station.mbt:577:1:31:31
@@ -5131,6 +5132,7 @@ let vault_ask_none : sfbase::VaultAsk = sfbase::VaultAsk::{
   hosts: [],
   save_plain: false,
   mine: false,
+  mine_ask: false,
 }
 
 // origin: message_decision_node.mbt:431:1:45:64
@@ -5854,7 +5856,7 @@ let triple_mark_room : Double = 14.0 + ui::Space::S1_5.px()
 pub let new_chat_drafts : String = "new:"
 
 // origin: new_chat.mbt:35:1:36:36
-let new_chat_state : NewChatPage = NewChatPage::{ asked: "", send_seq: 0, placing: false, place_seq: 0, made_key: "", made_at: "", made_name: "" }
+let new_chat_state : NewChatPage = NewChatPage::{ asked: "", send_seq: 0, sends: new_chat_sends_new() }
 
 // origin: new_chat.mbt:47:1:49:49
 let new_chat_asked_seq : signals::Signal[Int] = signals::signal(0)
@@ -6218,6 +6220,49 @@ let restart_card_item : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted,
 // origin: news_node.mbt:548:1:45:45
 let restart_card_item_lit : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading=.L5, wrap=false, max_lines=1, w=.Cut)
 
+// A chat cut off's own take-up and let-be, under its words, from its start.
+fn restart_card_item_head() -> ui::Style {
+  css_kept(1632, "row w=Full gap=S2 align=ACenter")
+}
+
+// A chat cut off's take-up or let-be: a quiet word, its press room round it.
+fn restart_card_item_act() -> ui::Style {
+  css_kept(1633, "py=S0_5")
+}
+
+// Under a chat cut off's card's acts: its chats, from the body's inset, below the acts.
+fn restart_card_list_room() -> ui::Style {
+  css_kept(1634, "w=Full px=S4 pb=S3")
+}
+
+// How high a card's list of chats cut off goes before it scrolls: some six of them.
+let restart_card_list_most : Double = 264.0
+
+let restart_card_act : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L5, wrap=false)
+
+let restart_card_act_lit : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading=.L5, wrap=false)
+
+// A sub-chat at work's clock at its line's end: kept whole, the line before it giving way.
+fn subchat_clock_box() -> ui::Style {
+  css_kept(1631, "row pl=S2 pr=S2 align=ACenter")
+}
+
+// A sub-chat at work's clock: quiet, as a row's time is.
+let subchat_clock : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, wrap=false)
+
+// A chat cut off's line in its card: what opens it, then its own take-up and let-be.
+fn restart_card_item_line() -> ui::Style {
+  css_kept(1629, "w=Full gap=S0")
+}
+
+// What opens a chat cut off: its name over what it was doing, taking what its own buttons leave.
+fn restart_card_item_text() -> ui::Style {
+  style_kept(1630, fn() { ui::css("py=S0_5").then(ui::style(w=sf::grow)) })
+}
+
+// What a chat cut off was doing and when, under its name.
+let restart_card_item_meta : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, leading=.L4_75, wrap=false, max_lines=1, w=.Cut)
+
 // origin: news_node.mbt:552:1:41:41
 let restart_card_more : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, leading=.L4_75, w=ui::Len::Full)
 
@@ -6406,6 +6451,8 @@ let init_pages : Unit = {
   sfbase::screen_made_input.v = screen_fixture_input
   sf::picture_out_now_by.v = fn(png, said) { picture_out_now(png, copy_said=said) }
   sfbase::on_account_revoked(screen_revoke_account)
+  // (side chats' memory, an account's alone: gone as it signs out or is switched from, as their tabs are)
+  sfbase::on_account_revoked(fn(_) { side_chat_reset() })
   sfbase::on_workspace_owner_change(screen_revoke_workspace_owner)
   sfbase::on_workspace_switched.v = screen_workspace_switched
   ui::on_reset(screen_leases_reset)
@@ -8974,18 +9021,18 @@ fn sc_scenes() -> ui::Style {
 }
 // origin: folder_node.pion: the filter under a folder's head, as wide as a field needs on a wide page
 fn folder_filter_at() -> ui::Style {
-  css_kept(1622, "w=Full max_w=S80 pt=S2")
+  css_kept(858, "w=Full max_w=S80 pt=S2")
 }
 
 // origin: folder_node.pion: the filter under a folder's head on a phone: across, as the rows' card under it
 fn folder_filter_across() -> ui::Style {
-  css_kept(1624, "w=Full pt=S2")
+  css_kept(860, "w=Full pt=S2")
 }
 
 // origin: folder_node.pion: the filter's ×, as far in from the small capsule's end (16 its words are in) as from its
 // top ((36 - 28) / 2): concentric with it
 fn folder_filter_clear_at() -> ui::Style {
-  style_kept(1623, fn() { ui::style(mr=sf::room_of(-12.0)) })
+  style_kept(859, fn() { ui::style(mr=sf::room_of(-12.0)) })
 }
 
 // origin: folder_node.pion: nothing matching what a folder is filtered by
@@ -9068,6 +9115,12 @@ let init_screen_view : Unit = {
 // origin: screen_view.mbt:1905:1:50:69
 let screens_perf_was : collections::OrderedMap[String, (Int, Int)] = collections::ordered_map_new()
 
+///|
+/// The search's field at a list's top pressed (`f`): whether the frame took it, its own search opened in place of the
+/// search's page (⌘K's panel, pressed with a mouse where the window has one: sfdesk's frame_actions). None takes it
+/// until a frame says so.
+pub let search_field_taken : signals::Ref[(view::View) -> Bool] = signals::ref_new(fn(_) { false })
+
 // origin: search.mbt:32:1:23:23
 let search : Search = Search::{
   open: false,
@@ -9125,6 +9178,9 @@ let search_field_words : ui::TextStyle = ui::text_style(color=.Muted)
 
 // origin: search.mbt:255:1:37:37
 let search_cancel : ui::TextStyle = ui::text_style(size=.Title, color=ui::Color::Link, wrap=false)
+
+/// 取消 in a column beside a page: the column's words' size.
+let search_cancel_beside : ui::TextStyle = ui::text_style(size=.Ui, color=ui::Color::Link, wrap=false)
 
 // origin: search.mbt:510:1:31:31
 let search_bar_top : Double = 8.0
@@ -9204,111 +9260,6 @@ fn lock_devices_carded() -> ui::Style {
 // origin: security.mbt:1436:1:37:37
 fn lock_devices_rows() -> ui::Style {
   css_kept(857, "gap=S3")
-}
-
-// origin: selection_intent_node.mbt:254:1:33:33
-fn intent_column() -> ui::Style {
-  css_kept(858, "w=Full pt=S1 pb=S3 gap=S2")
-}
-
-// origin: selection_intent_node.mbt:258:1:31:31
-fn intent_head() -> ui::Style {
-  css_kept(859, "row w=Full gap=S1 align=ACenter")
-}
-
-// origin: selection_intent_node.mbt:267:1:42:42
-let intent_title_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibold, color=.Fg, wrap=false, w=ui::Len::Full)
-
-// origin: selection_intent_node.mbt:271:1:38:38
-fn intent_loading_row() -> ui::Style {
-  css_kept(860, "row w=Full gap=S2 py=S1 align=ACenter")
-}
-
-// origin: selection_intent_node.mbt:275:1:40:40
-fn intent_failed_column() -> ui::Style {
-  css_kept(861, "w=Full gap=S1 py=S1")
-}
-
-// origin: selection_intent_node.mbt:279:1:41:41
-let intent_meta_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, w=ui::Len::Full)
-
-// origin: selection_intent_node.mbt:283:1:43:43
-let intent_failed_title : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, weight=.Medium, w=ui::Len::Full)
-
-// (what answered a 戳一下, under its answer: one quiet line)
-let intent_model_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, w=ui::Len::Full)
-
-// origin: selection_intent_node.mbt:287:1:37:37
-fn intent_pins_layer() -> ui::Style {
-  css_kept(862, "w=Full px=S5 pt=S16 align=AEnd")
-}
-
-// origin: selection_intent_node.mbt:291:1:37:37
-fn intent_pins_stack() -> ui::Style {
-  css_kept(863, "gap=S2_5 align=AEnd")
-}
-
-// origin: selection_intent_node.mbt:295:1:35:35
-fn intent_pin_card() -> ui::Style {
-  style_kept(864, fn() { ui::style(w=.Fixed(sf::panel_w), gap=.S2, radius=.Xl) })
-}
-
-// origin: selection_intent_node.mbt:299:1:35:35
-let intent_pin_side_in : Double = 16.0
-
-// origin: selection_intent_node.mbt:303:1:35:35
-fn intent_pin_head() -> ui::Style {
-  css_kept(865, "row w=Full gap=S1 align=ACenter")
-}
-
-// origin: selection_intent_node.mbt:307:1:41:41
-fn intent_pin_title_wrap() -> ui::Style {
-  style_kept(866, fn() { ui::style(w=sf::grow) })
-}
-
-// origin: selection_intent_node.mbt:310:1:31:31
-let intent_pin_btn : Double = 26.0
-
-// origin: selection_intent_node.mbt:263:1:30:30
-// origin-probes: mbt_div_probe=263:58
-let intent_key_in : Double = sf::r_menu - intent_pin_btn / 2.0 - sf::panel_pad
-
-// origin: selection_intent_node.mbt:313:1:32:32
-let intent_pin_icon : Double = 14.0
-
-// origin: selection_intent_node.mbt:318:1:30:30
-let intent_note_w : Double = 280.0
-
-// origin: selection_intent_node.mbt:321:1:32:32
-let intent_note_gap : Double = 16.0
-
-// origin: selection_intent_node.mbt:325:1:33:33
-let intent_note_edge : Double = 40.0
-
-// origin: selection_intent_node.mbt:330:1:37:37
-let intent_notes_least_w : Double = 760.0
-
-// origin: selection_intent_node.mbt:363:1:61:61
-let intent_note_row : view::Lent[(view::View, () -> Int)] = view::Lent::new()
-
-// origin: selection_intent_node.mbt:368:1:77:77
-let intent_note_margin : view::Lent[(view::View, () -> (Double, Double))] = view::Lent::new()
-
-let intent_note_gutter : view::Lent[Bool] = view::Lent::new()
-
-// origin: selection_intent_node.mbt:535:1:39:39
-fn intent_notes_column() -> ui::Style {
-  style_kept(867, fn() { ui::style(w=.Fixed(intent_note_w), gap=.S2) })
-}
-
-// origin: selection_intent_node.mbt:539:1:42:42
-fn intent_note_card_style() -> ui::Style {
-  css_kept(868, "w=Full gap=S2 radius=Xl")
-}
-
-// origin: selection_intent_node.mbt:543:1:36:36
-fn intent_note_body() -> ui::Style {
-  css_kept(869, "w=Full gap=S1")
 }
 
 // origin: service.mbt:22:1:34:34
@@ -18086,6 +18037,7 @@ let finder : Finder = Finder::{
   keyed: signals::signal(0, same=fn(a, b) { a == b }),
   to_top: signals::signal(0, same=fn(a, b) { a == b }),
   held: Option::None,
+  idle_order: [],
 }
 
 // origin: switcher.mbt:127:1:41:58
@@ -18602,8 +18554,15 @@ fn vd_file() -> ui::Style {
 let vd_file_name : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Fg, wrap=false, w=.Cut)
 
 // origin: vault_dialogs.mbt:1207:1:28:28
+fn vd_mine() -> ui::Style {
+  ui::css("w=Full gap=S0_5")
+}
+
+// (as a dialog's field hint and its switch rows' notes: sf field_hint_overlay)
+let vd_mine_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, w=ui::Len::Full, dark=ui::text_patch(color=.Over(.Muted, .A(.Fg, .O75))))
+
 fn vd_agent() -> ui::Style {
-  css_kept(1554, "w=Full gap=S2_5 pt=S1")
+  css_kept(1554, "w=Full gap=S4 pt=S1")
 }
 
 // origin: vault_dialogs.mbt:1212:1:37:37
@@ -18685,6 +18644,9 @@ let ws_block_est : Double = 64.0
 // origin: workspace.mbt:365:1:27:27
 let ws_list : ui::Style = ui::css("w=Full")
 
+// origin: workspace.pion
+let ws_list_apart : ui::Style = ui::style(gap=.S0_5)
+
 // origin: workspace.mbt:370:1:31:31
 fn ws_list_row() -> ui::Style {
   css_kept(1558, "w=Full")
@@ -18699,6 +18661,9 @@ fn ws_list_compact() -> ui::Style {
 fn ws_foot() -> ui::Style {
   css_kept(1560, "w=Full pb=S2")
 }
+
+// origin: workspace.pion
+let ws_foot_beside : ui::Style = ui::css("w=Full")
 
 // origin: workspace.mbt:385:1:30:30
 fn ws_rule_in() -> ui::Style {
@@ -18973,32 +18938,32 @@ let sc_shadow_bar_h : Double = 4.0
 
 // origin: memory_conflict.pion: a skill's copies kept beside it, on its card under its head: 16 under it (md_under_head's)
 fn mc_out() -> ui::Style {
-  css_kept(1625, "w=Full mb=S4")
+  css_kept(861, "w=Full mb=S4")
 }
 
 // origin: memory_conflict.pion: the copies' head, its words and how many there are, 8 apart across its middle
 fn mc_head() -> ui::Style {
-  css_kept(1626, "row w=Full gap=S2 align=ACenter")
+  css_kept(862, "row w=Full gap=S2 align=ACenter")
 }
 
 // origin: memory_conflict.pion: the copies' pills (memory_doc's md_chips without its foot)
 fn mc_chips() -> ui::Style {
-  css_kept(1627, "row w=Full")
+  css_kept(863, "row w=Full")
 }
 
 // origin: memory_conflict.pion: a copy's whole text, opened
 fn mc_text() -> ui::Style {
-  css_kept(1628, "w=Full")
+  css_kept(864, "w=Full")
 }
 
 // origin: memory.pion: a row's badge of the copies kept beside its skill, after its title
 fn mm_conflict_badge() -> ui::Style {
-  css_kept(1629, "row align=ACenter")
+  css_kept(865, "row align=ACenter")
 }
 
 // origin: memory_create.pion: the new skill's form, its fields 16 apart
 fn mm_form() -> ui::Style {
-  css_kept(1630, "w=Full gap=S4")
+  css_kept(866, "w=Full gap=S4")
 }
 
 // origin: memory_conflict.pion: the copies' head
@@ -19009,12 +18974,12 @@ let mc_from : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Fg, w
 
 // origin: memory_conflict.pion: its quiet actions (查看全文, 手动合并) in a row, 16 apart across their middle
 fn mc_quiet() -> ui::Style {
-  css_kept(1631, "row w=Full gap=S4 align=ACenter")
+  css_kept(867, "row w=Full gap=S4 align=ACenter")
 }
 
 // origin: memory_conflict.pion: a badge of the copies kept beside a skill (its room: memory_badge_room)
 fn mm_badge() -> ui::Style {
-  css_kept(1632, "row align=ACenter radius=Base")
+  css_kept(868, "row align=ACenter radius=Base")
 }
 
 // origin: memory_conflict.pion: its words, one compact line in the warning's ink
@@ -19022,5 +18987,9 @@ let mm_badge_words : ui::TextStyle = ui::text_style(size=.Caption, leading=.Font
 
 // origin: memory.pion: 展开全部改动 under a change cut softly, 8 under it
 fn mc_more() -> ui::Style {
-  css_kept(1633, "row w=Full pt=S2")
+  css_kept(869, "row w=Full pt=S2")
 }
+
+let ws_pin_side : Double = 24.0
+
+let ws_pin_icon : Double = 14.0
