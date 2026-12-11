@@ -73,11 +73,16 @@ pub struct HistoryLink {
   mut first_session_at : Int
   first_seen_threads : Map[Int, Bool]
   first_seen_sessions : Map[String, Bool]
-  // Keyset pagination cursors for the idle (`rest`) sweep: O(log N + 32) per step, zero full-table load.
-  mut rest_thread_cursor : Option[(Int64, Int64, Int)]
+  // Immutable-PK keyset pagination cursors for the idle (`rest`) sweep: O(1) PK seek, zero temp B-tree.
+  mut rest_thread_cursor : Option[Int]
   mut rest_threads_done : Bool
-  mut rest_session_cursor : Option[(Int64, Double, Int64)]
+  mut rest_session_cursor : Option[String]
   mut rest_sessions_done : Bool
+  // Resumable 1-window-per-turn `(thread_id, next_cursor_n)` scans for large threads (`max_n > 512`).
+  hole_scans_first : Array[(Int, Int)]
+  hole_scans_rest : Array[(Int, Int)]
+  // Re-entrancy guard for bounded legacy `history_each_step` scheduling.
+  mut each_scheduled : Bool
   asked : Map[String, Bool]
   mut batch_refused : Option[Int64]
   mut catching : Option[HistoryCatching]
@@ -116,6 +121,9 @@ fn HistoryLink::new() -> HistoryLink {
     rest_threads_done: true,
     rest_session_cursor: None,
     rest_sessions_done: true,
+    hole_scans_first: [],
+    hole_scans_rest: [],
+    each_scheduled: false,
     asked: Map::new(),
     batch_refused: None,
     catching: None,
@@ -134,11 +142,13 @@ fn HistoryLink::new() -> HistoryLink {
 }
 
 fn HistoryLink::has_first_cursors(self : HistoryLink) -> Bool {
-  self.first_thread_at < self.first_threads.length() || self.first_session_at < self.first_sessions.length()
+  self.first_thread_at < self.first_threads.length() ||
+  self.first_session_at < self.first_sessions.length() ||
+  self.hole_scans_first.length() > 0
 }
 
 fn HistoryLink::has_rest_work(self : HistoryLink) -> Bool {
-  self.rest.length() > 0 || !self.rest_threads_done || !self.rest_sessions_done
+  self.rest.length() > 0 || !self.rest_threads_done || !self.rest_sessions_done || self.hole_scans_rest.length() > 0
 }
 
 fn HistoryLink::clear_rest_cursors(self : HistoryLink) -> Unit {
@@ -146,6 +156,7 @@ fn HistoryLink::clear_rest_cursors(self : HistoryLink) -> Unit {
   self.rest_threads_done = true
   self.rest_session_cursor = None
   self.rest_sessions_done = true
+  self.hole_scans_rest.clear()
 }
 
 /// Every station's history as it is brought: the account's (`clear`), each station's with its transport and its
@@ -546,20 +557,24 @@ pub fn ClientCore::history_start(self : ClientCore, st : String) -> Unit {
   link.first_thread_at = 0
   link.first_sessions = store::history_session_keys(self.db, st, PRIORITY_SESSIONS, false)
   link.first_session_at = 0
+  link.hole_scans_first.clear()
+  link.each_scheduled = false
   link.clear_rest_cursors()
   link.rest_owed = true
   self.history_plan_first_chunk(st, link)
   self.history_enqueue(st, sweep, 0, false)
 }
 
-/// A thread's next page of entries (`channels.ts` `next` of `ENTRIES`, whole): the latest page where none is held,
-/// what came after what is held, then each hole, as far as its summary says it goes.
-fn ClientCore::history_entries_read(self : ClientCore, st : String, id : Int) -> Option[HistoryRead] {
-  let held = self.entry_numbers(st, id)
-  let last = store::history_thread_last(self.db, st, id)
-  match fill_next(held, last, ENTRIES_PAGE) {
-    Some(read) => Some(HistoryRead::Entries(id, entries_path(id, read)))
-    None => None
+/// A thread's next page of entries (`channels.ts` `next` of `ENTRIES`), unified on the bounded stats + 1-window
+/// hole-scan path so post-reply continuation never triggers full `entry_numbers` scans on large threads.
+fn ClientCore::history_entries_read(self : ClientCore, st : String, id : Int, idle : Bool = false) -> Option[HistoryRead] {
+  let link = self.history_link(st)
+  let hole_scans = if idle { link.hole_scans_rest } else { link.hole_scans_first }
+  let window_used = [false]
+  match store::history_thread_entries_stats_one(self.db, st, id) {
+    sql::SqlResult::Ok(Some((last, count, min_n, max_n))) =>
+    self.history_plan_one_thread_stats(st, id, last, count, min_n, max_n, hole_scans, window_used)
+    _ => None
   }
 }
 
@@ -579,20 +594,27 @@ pub fn history_session_path(key : String) -> String {
   "/sessions/" + encode_uri_component(key) + "?turns=0&jobs=now"
 }
 
-/// Batch-plan entry reads for a chunk of thread IDs using 1 zero-temp-B-tree `CROSS JOIN` aggregate query, reading
-/// live `thread.last` and falling back per-thread on aggregate SQL error without ever fabricating `Latest`.
-fn ClientCore::history_entries_reads_chunk(self : ClientCore, st : String, ids : Array[Int]) -> Array[HistoryRead] {
+/// Batch-plan entry reads for a chunk of thread IDs using 1 bounded `Q1_bounded` query, reading live `thread.last`,
+/// enforcing at most 1 512-row window scan per turn (deferring remaining large threads into `hole_scans`), and falling
+/// back per-thread on aggregate SQL error without ever fabricating `Latest`.
+fn ClientCore::history_entries_reads_chunk(
+  self : ClientCore,
+  st : String,
+  ids : Array[Int],
+  hole_scans : Array[(Int, Int)],
+) -> Array[HistoryRead] {
   let reads : Array[HistoryRead] = []
   if ids.length() == 0 {
     return reads
   }
+  let window_used = [false]
   match store::history_threads_entries_stats_batch(self.db, st, ids) {
     sql::SqlResult::Ok(stats) => {
       for id in ids {
         match stats.get(id) {
           None => ()
           Some((last, count, min_n, max_n)) =>
-          match self.history_plan_one_thread_stats(st, id, last, count, min_n, max_n) {
+          match self.history_plan_one_thread_stats(st, id, last, count, min_n, max_n, hole_scans, window_used) {
             Some(r) => reads.push(r)
             None => ()
           }
@@ -603,7 +625,7 @@ fn ClientCore::history_entries_reads_chunk(self : ClientCore, st : String, ids :
       for id in ids {
         match store::history_thread_entries_stats_one(self.db, st, id) {
           sql::SqlResult::Ok(Some((last, count, min_n, max_n))) =>
-          match self.history_plan_one_thread_stats(st, id, last, count, min_n, max_n) {
+          match self.history_plan_one_thread_stats(st, id, last, count, min_n, max_n, hole_scans, window_used) {
             Some(r) => reads.push(r)
             None => ()
           }
@@ -776,7 +798,7 @@ fn ClientCore::history_finish_entries_page(
         self.md_ahead_thread(st, id, max_n_hint=Some(local_max), entries_hint=Some(entries))
       }
     }
-    self.history_entries_read(st, id)
+    self.history_entries_read(st, id, idle=idle)
   } else {
     None
   }
@@ -932,15 +954,12 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
     link.idle_turn += 1
   }
   let my_turn = link.idle_turn
-  match link.batch_refused {
-    Some(at) => if self.rt.now() - at < CHANGES_RETRY_MS {
-      if !idle {
-        self.history_each(st, sweep)
-      }
-      done()
-      return
+  if self.history_batch_is_refused(link) {
+    if !idle || self.history_in_view(st) {
+      self.history_each(st, sweep)
     }
-    None => ()
+    done()
+    return
   }
   // (of the rest, its workspace out of view: left as it is till it is in view again, `history_idle_on`)
   if idle && !self.history_in_view(st) {
@@ -955,8 +974,9 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
   let queue = if idle { link.rest } else { link.first }
   let batch : Array[HistoryRead] = []
   let most = if idle { HISTORY_IDLE_BATCH } else { HISTORY_BATCH }
+  let mut idle_had_err = false
   if idle && queue.length() < most {
-    self.history_plan_idle_chunk(st, link)
+    idle_had_err = self.history_plan_idle_chunk(st, link)
   } else if !idle && queue.length() < most && link.has_first_cursors() {
     self.history_plan_first_chunk(st, link)
   }
@@ -975,7 +995,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
       } else {
         self.history_rest(st, sweep)
       }
-    } else if link.has_rest_work() && self.history_stands(st, f) && self.history_in_view(st) {
+    } else if !idle_had_err && link.has_rest_work() && self.history_stands(st, f) && self.history_in_view(st) {
       self.history_enqueue(st, sweep, 0, true)
     }
     done()

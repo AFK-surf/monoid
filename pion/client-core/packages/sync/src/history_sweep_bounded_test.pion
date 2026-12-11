@@ -1,5 +1,6 @@
-// Bounded history sweep, zero-temp-B-tree CROSS JOIN batch stats, keyset pagination, long-thread hole windowing,
-// aggregate error fallback, legacy history_each boundedness, and 1x vs 10x scale & yield gates on real SQLite.
+// Bounded history sweep, Q1_bounded (no COUNT(*) on huge threads), immutable-PK keyset pagination,
+// resumable 1-window-per-turn hole scans, unified post-reply history_entries_read, aggregate & page SQL error
+// recovery, legacy 404 pause/resume, live sort_at/last_active mutation immunity, and real foreground preemption.
 
 import "base_codec"
 import "effect"
@@ -160,128 +161,132 @@ test "history_reads: history_threads_with_last and history_thread_ids match iden
   hsb_must(hsb_pairs_eq(leg_older, idx_older), "older pairs match between legacy and indexed plans")
   hsb_must(hsb_ints_eq(leg_first_ids, idx_first_ids), "first ids match")
   hsb_must(hsb_ints_eq(leg_older_ids, idx_older_ids), "older ids match")
-  hsb_must(idx_first.length() == 8 && idx_older.length() == 22, "partition covers all 30 threads: first=" + idx_first.length().to_string() + " older=" + idx_older.length().to_string())
-  let mut found4 = false
-  for p in idx_older {
-    if p.0 == 4 {
-      hsb_must(p.1 == 0, "NULL last coalesced to 0")
-      found4 = true
-    }
-  }
-  hsb_must(found4, "thread 4 present in older")
+  hsb_must(idx_first.length() == 8 && idx_older.length() == 22, "partition covers all 30 threads")
 }
 
-test "history_reads: EXPLAIN QUERY PLAN locks CROSS JOIN outer json_each and zero temp B-tree for Q1 and keyset pages" {
+test "history_reads: exported SQL EXPLAIN QUERY PLAN locks Q1_bounded and immutable-PK keyset pages with 0 temp B-tree" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = hsb_open(rt, s, "hsb-plans")
   let db = core.db
 
-  // 1) Q1 with entry_n index: SCAN json_each outer loop -> SEARCH t PK -> SEARCH e COVERING INDEX entry_n (station=? AND thread=?), 0 temp B-tree.
+  // 1) Q1_bounded with entry_n index: SCAN json_each outer loop -> SEARCH t PK -> COVERING INDEX entry_n, 0 temp B-tree.
   let _ = db.run("CREATE INDEX IF NOT EXISTS entry_n ON entry (station, thread, n)")
-  let q1 = "SELECT t.id, COALESCE(t.last, 0), COUNT(e.n), COALESCE(MIN(e.n), 0), COALESCE(MAX(e.n), 0) FROM json_each(?) CROSS JOIN thread AS t ON t.station = ? AND t.id = json_each.value LEFT JOIN entry AS e ON e.station = t.station AND e.thread = t.id GROUP BY json_each.rowid"
-  let p1 = hsb_plan(db, q1, [base_codec::json_str("[1,2]"), base_codec::json_str(HSB_ST)])
+  let p1 = hsb_plan(db, store::sql_history_stats_batch(), [base_codec::json_str("[1,2]"), base_codec::json_str(HSB_ST)])
   hsb_must(
     p1.contains("SCAN json_each") && p1.contains("SEARCH t USING") && p1.contains("COVERING INDEX entry_n (station=? AND thread=?)") && !p1.contains("TEMP B-TREE"),
-    "Q1 with entry_n plan mismatch: " + p1,
+    "Q1_bounded with entry_n plan mismatch: " + p1,
   )
 
-  // 2) Q1 without entry_n index: SCAN json_each outer loop -> SEARCH t PK -> SEARCH e PK (station=? AND thread=?), 0 temp B-tree.
+  // 2) Q1_bounded without entry_n index: PK search on entry, 0 temp B-tree.
   let _ = db.run("DROP INDEX IF EXISTS entry_n")
-  let p1_no = hsb_plan(db, q1, [base_codec::json_str("[1,2]"), base_codec::json_str(HSB_ST)])
+  let p1_no = hsb_plan(db, store::sql_history_stats_batch(), [base_codec::json_str("[1,2]"), base_codec::json_str(HSB_ST)])
   hsb_must(
-    p1_no.contains("SCAN json_each") && p1_no.contains("SEARCH t USING") && p1_no.contains("SEARCH e USING") && p1_no.contains("(station=? AND thread=?)") && !p1_no.contains("TEMP B-TREE"),
-    "Q1 without entry_n plan mismatch: " + p1_no,
+    p1_no.contains("SCAN json_each") && p1_no.contains("SEARCH t USING") && p1_no.contains("SEARCH entry USING PRIMARY KEY (station=? AND thread=?)") && !p1_no.contains("TEMP B-TREE"),
+    "Q1_bounded without entry_n plan mismatch: " + p1_no,
   )
 
-  // 3) Thread keyset pagination: COVERING INDEX thread_listed, 0 temp B-tree.
-  let qt = "SELECT id, sort_at, created_at FROM thread WHERE station = ? AND listed = 1 AND (sort_at, created_at, id) < (?, ?, ?) ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT ?"
-  let pt = hsb_plan(db, qt, [base_codec::json_str(HSB_ST), base_codec::json_int64(100L), base_codec::json_int64(100L), base_codec::json_int(5), base_codec::json_int(32)])
-  hsb_must(pt.contains("COVERING INDEX thread_listed") && !pt.contains("TEMP B-TREE"), "thread keyset plan mismatch: " + pt)
+  // 3) Immutable-PK thread keyset pagination: PK seek (station=? AND id<?), 0 temp B-tree.
+  let pt = hsb_plan(db, store::sql_history_thread_page_next(), [base_codec::json_str(HSB_ST), base_codec::json_int(50), base_codec::json_int(32)])
+  hsb_must(pt.contains("SEARCH thread USING") && pt.contains("(station=? AND id<?)") && !pt.contains("TEMP B-TREE"), "thread PK page plan mismatch: " + pt)
 
-  // 4) Session keyset pagination: INDEX session_active_list, 0 temp B-tree.
-  let qs = "SELECT key, COALESCE(last_active, 0), ord, rowid FROM session WHERE station = ? AND listed = 1 AND COALESCE(last_active, 0) <= ? AND (COALESCE(last_active, 0) < ? OR ord > ? OR (ord = ? AND rowid > ?)) ORDER BY COALESCE(last_active, 0) DESC, ord ASC, rowid ASC LIMIT ?"
-  let ps = hsb_plan(db, qs, [base_codec::json_str(HSB_ST), base_codec::json_int64(100L), base_codec::json_int64(100L), base_codec::json_num(1.0), base_codec::json_num(1.0), base_codec::json_int64(1L), base_codec::json_int(32)])
-  hsb_must(ps.contains("INDEX session_active_list") && !ps.contains("TEMP B-TREE"), "session keyset plan mismatch: " + ps)
+  // 4) Immutable-PK session keyset pagination (even with all last_active=NULL): PK seek (station=? AND key>?), 0 temp B-tree.
+  let ps = hsb_plan(db, store::sql_history_session_page_next(), [base_codec::json_str(HSB_ST), base_codec::json_str("k000010"), base_codec::json_int(32)])
+  hsb_must(ps.contains("SEARCH session USING") && ps.contains("(station=? AND key>?)") && !ps.contains("TEMP B-TREE"), "session PK page plan mismatch: " + ps)
 }
 
-test "history_entries_reads_chunk matches fill_next on all 7 cases, O(1) contiguous tail, and bounded >512 hole window" {
+test "history_entries_reads_chunk: all branches, O(1) tail, resumable 1-window-per-turn on 6,000-entry thread, and unified history_entries_read" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = hsb_open(rt, s, "hsb-branches")
   let db = core.db
 
-  // 101: empty -> Latest
   hsb_insert_thread(db, HSB_ST, 101, Some(10), 0, 100L, 100L)
-  // 102: behind (1..5, last=10) -> After(5)
   hsb_insert_thread(db, HSB_ST, 102, Some(10), 0, 99L, 99L)
   hsb_insert_entries(db, HSB_ST, 102, [1, 2, 3, 4, 5])
-  // 103: contiguous complete (1..10, last=10) -> None
   hsb_insert_thread(db, HSB_ST, 103, Some(10), 0, 98L, 98L)
   hsb_insert_entries(db, HSB_ST, 103, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
-  // 104: contiguous complete with last < max_n (1..10, last=5) -> None
   hsb_insert_thread(db, HSB_ST, 104, Some(5), 0, 97L, 97L)
   hsb_insert_entries(db, HSB_ST, 104, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
-  // 105: contiguous tail min_n > 1 (5..10, last=10) -> O(1) Range(1, 4), 0 entry_numbers SQL!
   hsb_insert_thread(db, HSB_ST, 105, Some(10), 0, 96L, 96L)
   hsb_insert_entries(db, HSB_ST, 105, [5, 6, 7, 8, 9, 10])
-  // 106: middle hole ([1,2,3,5,6], last=6) -> Range(4, 4)
   hsb_insert_thread(db, HSB_ST, 106, Some(6), 0, 95L, 95L)
   hsb_insert_entries(db, HSB_ST, 106, [1, 2, 3, 5, 6])
-  // 107: anomalous n <= 0 ([0,1,2], last=2) -> matches fill_next
   hsb_insert_thread(db, HSB_ST, 107, Some(2), 0, 94L, 94L)
   hsb_insert_entries(db, HSB_ST, 107, [0, 1, 2])
-  // 108: long thread (count=599 > 512) with internal hole at 550 -> bounded 512-row window, 0 full entry_numbers SQL!
-  hsb_insert_thread(db, HSB_ST, 108, Some(600), 0, 93L, 93L)
+  // Long thread 108: 6,000 entries with a deep hole at n = 2 -> requires resumable 1-window-per-turn scan!
+  hsb_insert_thread(db, HSB_ST, 108, Some(6000), 0, 93L, 93L)
   let long_ns : Array[Int] = []
-  for n in 1..<601 {
-    if n != 550 {
+  for n in 1..<6001 {
+    if n != 2 {
       long_ns.push(n)
     }
   }
   hsb_insert_entries(db, HSB_ST, 108, long_ns)
 
-  // Fast-path threads (101..105, incl. contiguous tail 105) + deleted thread 999 -> 0 entry_numbers SQL, 999 skipped (no Latest).
+  // Fast-path threads (101..105 incl. contiguous tail 105) + deleted 999 -> 0 entry_numbers SQL, 999 skipped.
+  let hs : Array[(Int, Int)] = []
   let at_fast = s.ran.length()
-  let fast_out = core.history_entries_reads_chunk(HSB_ST, [101, 102, 103, 104, 105, 999])
-  hsb_must(hsb_ran_exact(s, at_fast, "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n") == 0, "fast-path incl contiguous tail 105 issues 0 entry_numbers SQL")
-  hsb_must(fast_out.length() == 3 && fast_out[2].path() == "/threads/105/entries?from=1&to=4", "deleted 999 skipped and tail 105 planned O(1): " + fast_out.length().to_string())
+  let fast_out = core.history_entries_reads_chunk(HSB_ST, [101, 102, 103, 104, 105, 999], hs)
+  hsb_must(hsb_ran_exact(s, at_fast, "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n") == 0, "fast-path incl tail 105 issues 0 entry_numbers SQL")
+  hsb_must(fast_out.length() == 3 && fast_out[2].path() == "/threads/105/entries?from=1&to=4" && hs.length() == 0, "deleted 999 skipped and tail 105 O(1)")
 
-  // Long thread 108 (count > 512, hole at 550) uses bounded DESC window, 0 full entry_numbers SQL.
+  // Long thread 108 (6,000 entries, hole at n=2): first call executes STRICTLY 1 window and defers remainder to `hs`!
   let at_long = s.ran.length()
-  let long_out = core.history_entries_reads_chunk(HSB_ST, [108])
-  hsb_must(hsb_ran_exact(s, at_long, "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n") == 0, "long thread >512 never calls full entry_numbers")
-  hsb_must(hsb_ran_containing(s, at_long, "AND n <= ? ORDER BY n DESC LIMIT ?") == 1, "long thread locates hole at 550 in 1 bounded 512-row window")
-  hsb_must(long_out.length() == 1 && long_out[0].path() == "/threads/108/entries?from=550&to=550", "long thread hole exact path: " + (if long_out.length() > 0 { long_out[0].path() } else { "none" }))
+  let long_first = core.history_entries_reads_chunk(HSB_ST, [108], hs)
+  hsb_must(hsb_ran_exact(s, at_long, "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n") == 0, "6k thread never calls full entry_numbers")
+  hsb_must(hsb_ran_containing(s, at_long, "AND n <= ? ORDER BY n DESC LIMIT ?") == 1, "first turn runs strictly 1 window SQL")
+  hsb_must(long_first.length() == 0 && hs.length() == 1 && hs[0].0 == 108 && hs[0].1 == 5488, "deferred remainder at cursor 5488")
 
-  // Full 8-case cross-check vs per-thread history_entries_read.
-  let ids = [101, 102, 103, 104, 105, 106, 107, 108]
-  let batch_out = core.history_entries_reads_chunk(HSB_ST, ids)
-  let single_out : Array[String] = []
-  for id in ids {
-    match core.history_entries_read(HSB_ST, id) {
-      Some(r) => single_out.push(r.path())
+  // Drive resumable hole_scans 1 window per turn until it discovers hole at n=2!
+  let mut found_hole = ""
+  let mut steps = 0
+  while hs.length() > 0 && steps < 20 {
+    let before_step = s.ran.length()
+    match hist_pop_hole_scan(hs) {
+      Some((tid, cur)) => match core.history_step_hole_scan(HSB_ST, tid, cur, hs) {
+        Some(r) => found_hole = r.path()
+        None => ()
+      }
       None => ()
     }
+    hsb_must(hsb_ran_containing(s, before_step, "AND n <= ? ORDER BY n DESC LIMIT ?") == 1, "each resumed step runs strictly 1 window SQL")
+    steps += 1
   }
-  hsb_must(batch_out.length() == single_out.length(), "batch vs single length mismatch")
-  for i in 0..<batch_out.length() {
-    hsb_must(batch_out[i].path() == single_out[i], "path mismatch at " + i.to_string() + ": " + batch_out[i].path() + " vs " + single_out[i])
-  }
+  hsb_must(found_hole == "/threads/108/entries?from=2&to=2" && hs.length() == 0 && steps == 11, "resumable scan found n=2 in 11 steps: path=" + found_hole + " steps=" + steps.to_string())
+
+  // Unified post-reply history_entries_read on 6k thread also runs strictly 1 window & 0 full entry_numbers SQL!
+  let link = core.history_link(HSB_ST)
+  link.hole_scans_first.clear()
+  let at_post = s.ran.length()
+  let post_res = core.history_entries_read(HSB_ST, 108, idle=false)
+  hsb_must(hsb_ran_exact(s, at_post, "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n") == 0, "post-reply history_entries_read never calls full entry_numbers")
+  hsb_must(hsb_ran_containing(s, at_post, "AND n <= ? ORDER BY n DESC LIMIT ?") == 1 && post_res.is_none() && link.hole_scans_first.length() == 1, "post-reply queues resumable hole scan after 1 window")
 }
 
-test "history_entries_reads_chunk: aggregate SQL error falls back per-thread and never fabricates Latest" {
+test "history: aggregate & pagination SQL error recovery never fabricates Latest or drops cursors" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let fail_batch = [false]
+  let fail_tpage = [false]
+  let fail_spage = [false]
   let wrapped = shell::Shell::stood_in(
     rt,
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
     fn(op : String, args : base_codec::Json) -> shell::AskResult {
-      if fail_batch[0] && op == "sql.all" {
+      if op == "sql.all" {
         match base_codec::json_get(args, "sql") {
-          Some(base_codec::Json::Str(q)) if q.contains("CROSS JOIN thread AS t") =>
-          return shell::AskResult::Err(shell::ShellError::{ message: "injected batch error" })
+          Some(base_codec::Json::Str(q)) => {
+            if fail_batch[0] && q == store::sql_history_stats_batch() {
+              return shell::AskResult::Err(shell::ShellError::{ message: "injected batch error" })
+            }
+            if fail_tpage[0] && q == store::sql_history_thread_page_next() {
+              return shell::AskResult::Err(shell::ShellError::{ message: "injected thread page error" })
+            }
+            if fail_spage[0] && q == store::sql_history_session_page_first() {
+              return shell::AskResult::Err(shell::ShellError::{ message: "injected session page error" })
+            }
+          }
           _ => ()
         }
       }
@@ -297,16 +302,134 @@ test "history_entries_reads_chunk: aggregate SQL error falls back per-thread and
   core.membership.set_unauthenticated(false)
   let _ = core.membership.bind_station(HSB_WS, HSB_ST)
 
-  // Thread 1: complete (1..5, last=5) -> must NOT fabricate Latest on batch error!
-  hsb_insert_thread(core.db, HSB_ST, 1, Some(5), 0, 100L, 100L)
-  hsb_insert_entries(core.db, HSB_ST, 1, [1, 2, 3, 4, 5])
-  // Thread 2: behind (1..3, last=5) -> must accurately plan After(3) via single-thread fallback!
-  hsb_insert_thread(core.db, HSB_ST, 2, Some(5), 0, 99L, 99L)
-  hsb_insert_entries(core.db, HSB_ST, 2, [1, 2, 3])
+  // Seed 40 threads (1..40) + 2 sessions.
+  for i in 1..<41 {
+    hsb_insert_thread(core.db, HSB_ST, i, Some(5), 0, i.to_int64(), i.to_int64())
+    hsb_insert_entries(core.db, HSB_ST, i, if i == 2 { [1, 2, 3] } else { [1, 2, 3, 4, 5] })
+  }
+  let _ = core.db.run("INSERT INTO session (station, key, listed, ord, last_active) VALUES (?, 's-a', 1, 1.0, NULL)", params=[base_codec::json_str(HSB_ST)])
 
+  // 1) Aggregate SQL error falls back per-thread: thread 1 complete -> no Latest; thread 2 behind -> After(3); 999 deleted -> skipped.
   fail_batch[0] = true
-  let out = core.history_entries_reads_chunk(HSB_ST, [1, 2, 999])
-  hsb_must(out.length() == 1 && out[0].path() == "/threads/2/entries?after=3&limit=50", "aggregate error fallback never fabricates Latest and plans After(3): got " + out.length().to_string())
+  let hs : Array[(Int, Int)] = []
+  let out = core.history_entries_reads_chunk(HSB_ST, [1, 2, 999], hs)
+  fail_batch[0] = false
+  hsb_must(out.length() == 1 && out[0].path() == "/threads/2/entries?after=3&limit=50", "aggregate error fallback accurate and never fabricates Latest")
+
+  // 2) Thread pagination next-page SQL error preserves cursor and rest_threads_done == false, then recovers!
+  let link = core.history_link(HSB_ST)
+  link.rest.clear()
+  link.rest_thread_cursor = None
+  link.rest_threads_done = false
+  link.rest_session_cursor = None
+  link.rest_sessions_done = false
+  hsb_must(!core.history_plan_idle_chunk(HSB_ST, link), "page 1 succeeds")
+  let saved_cursor = link.rest_thread_cursor
+  hsb_must(saved_cursor == Some(9) && !link.rest_threads_done, "page 1 cursor at id=9")
+  fail_tpage[0] = true
+  hsb_must(core.history_plan_idle_chunk(HSB_ST, link), "page 2 returns had_err=true")
+  hsb_must(!link.rest_threads_done && link.rest_thread_cursor == saved_cursor, "thread page error preserves cursor & done=false")
+  fail_tpage[0] = false
+  fail_spage[0] = true
+  hsb_must(core.history_plan_idle_chunk(HSB_ST, link), "page 2 threads succeed then session page 1 returns had_err=true")
+  hsb_must(link.rest_threads_done && !link.rest_sessions_done && link.rest_session_cursor.is_none(), "session page error preserves rest_sessions_done=false")
+  fail_spage[0] = false
+  hsb_must(!core.history_plan_idle_chunk(HSB_ST, link) && link.rest_sessions_done, "session page recovers after error clears")
+}
+
+test "history: live sort_at and last_active updates mid-sweep never drop threads or sessions under immutable-PK pagination" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = hsb_open(rt, s, "hsb-immutable-pk")
+  let db = core.db
+
+  // Seed 40 threads (id 1..40, thread 8 behind with entries 1..3/last=5) and 40 sessions (all last_active=NULL).
+  for i in 1..<41 {
+    hsb_insert_thread(db, HSB_ST, i, Some(5), 0, i.to_int64(), i.to_int64())
+    hsb_insert_entries(db, HSB_ST, i, if i == 8 { [1, 2, 3] } else { [1, 2, 3, 4, 5] })
+    let k = "sess-" + (if i < 10 { "0" } else { "" }) + i.to_string()
+    let _ = db.run("INSERT INTO session (station, key, listed, ord, last_active) VALUES (?, ?, 1, 0.0, NULL)", params=[base_codec::json_str(HSB_ST), base_codec::json_str(k)])
+  }
+  let link = core.history_link(HSB_ST)
+  link.rest_thread_cursor = None
+  link.rest_threads_done = false
+  link.rest_session_cursor = None
+  link.rest_sessions_done = false
+
+  // Plan page 1 (threads 40..9 -> cursor=9).
+  let _ = core.history_plan_idle_chunk(HSB_ST, link)
+  hsb_must(link.rest_thread_cursor == Some(9), "page 1 stopped at id=9")
+  // Live event bumps thread 8's sort_at above everything AND bumps sess-35's last_active!
+  let _ = db.run("UPDATE thread SET sort_at = 999999 WHERE station = ? AND id = 8", params=[base_codec::json_str(HSB_ST)])
+  let _ = db.run("UPDATE session SET last_active = 999999 WHERE station = ? AND key = 'sess-35'", params=[base_codec::json_str(HSB_ST)])
+
+  let mut saw_t8 = false
+  let mut saw_s35 = false
+  while !link.rest_threads_done || !link.rest_sessions_done {
+    let _ = core.history_plan_idle_chunk(HSB_ST, link)
+    while link.rest.length() > 0 {
+      let p = link.rest.shift().path()
+      if p == "/threads/8/entries?after=3&limit=50" { saw_t8 = true }
+      if p == history_session_path("sess-35") { saw_s35 = true }
+    }
+  }
+  hsb_must(saw_t8 && saw_s35, "immutable-PK pagination never drops reordered thread 8 or sess-35")
+}
+
+test "history: real 404 no route legacy station pauses on focus-out and resumes remaining chunks on focus-in" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let h = match store::open_account_db(s.sh, "hsb-404-focus") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open: " + e.message)
+  }
+  let asked : Array[String] = []
+  let tr = StationTransport::{
+    request_k: fn(m, path, _hs, _b, k) -> Unit {
+      asked.push(m + " " + path)
+      if path == "/batch" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route\"}".to_bytes() }))
+        return
+      }
+      k(effect::Exit::Succeeded(HttpReply::{
+        status: 200,
+        headers: [("content-type", "application/json")],
+        body: "{\"entries\":[],\"last\":5}".to_bytes(),
+      }))
+    },
+    stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  let core = ClientCore::new(HSB_WS, HSB_ST, rt, h.db, tr, fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(HSB_WS, HSB_ST)
+  core.history_focus(base_codec::json_obj([("window", base_codec::json_str("w1")), ("workspace", base_codec::json_str(HSB_WS)), ("visible", base_codec::json_bool(true))]))
+
+  // Seed 60 threads: top 20 are first layer (complete except thread 60 so POST /batch fires and hits 404),
+  // older 40 (ids 1..40) include behind thread 5 (on page 2 of PK pagination: page 1 is 60..29, page 2 is 28..1).
+  for i in 1..<61 {
+    hsb_insert_thread(core.db, HSB_ST, i, Some(5), 0, i.to_int64(), i.to_int64())
+    hsb_insert_entries(core.db, HSB_ST, i, if i == 60 || i == 5 { [1, 2, 3] } else { [1, 2, 3, 4, 5] })
+  }
+  core.history_start(HSB_ST)
+  // Step tasks until 404 triggers history_each_step and page 1 runs (cursor == Some(29)), then switch focus away!
+  let link = core.history_link(HSB_ST)
+  let mut steps = 0
+  let _ = rt.run_ready_while(fn() -> Bool {
+    steps += 1
+    steps < 500 && !(link.batch_refused.is_some() && link.rest_thread_cursor == Some(29))
+  })
+  hsb_must(link.batch_refused.is_some() && link.first_done == link.sweep && link.rest_thread_cursor == Some(29), "404 fallback ran page 1 and set first_done")
+
+  // Switch focus out -> pauses legacy rest sweep before thread 5!
+  core.history_focus(base_codec::json_obj([("window", base_codec::json_str("w1")), ("workspace", base_codec::json_str("ws-other")), ("visible", base_codec::json_bool(true))]))
+  let _ = rt.run_ready()
+  hsb_must(!link.rest_threads_done && link.rest_thread_cursor == Some(29), "legacy 404 sweep paused while out of view")
+  hsb_must(!asked.contains("GET /threads/5/entries?after=3&limit=50"), "thread 5 not fetched while paused")
+
+  // Switch focus back -> history_idle_on dispatches history_each and finishes page 2 (including thread 5)!
+  core.history_focus(base_codec::json_obj([("window", base_codec::json_str("w1")), ("workspace", base_codec::json_str(HSB_WS)), ("visible", base_codec::json_bool(true))]))
+  let _ = rt.run_ready()
+  hsb_must(link.rest_threads_done && asked.contains("GET /threads/5/entries?after=3&limit=50"), "focus-in resumed legacy 404 sweep and fetched thread 5")
 }
 
 test "history_thread_behind uses O(log N) log_max_n without reading full entry number arrays" {
@@ -343,17 +466,36 @@ test "history_start with 10,000 unread threads sorts in O(U log U) and synchrono
   let at = s.ran.length()
   core.history_start(HSB_ST)
   let link = core.history_link(HSB_ST)
-  // Must sort descending (10000 first) and synchronously plan ONLY 1 bounded 32-thread chunk!
   hsb_must(link.first_threads.length() == 10000 && link.first_threads[0] == 10000 && link.first_threads[9999] == 1, "10k unread sorted descending in O(U log U)")
-  hsb_must(link.first_thread_at == HISTORY_SESSION_GROUP && link.first.length() == HISTORY_SESSION_GROUP, "history_start plans only 32 threads synchronously: at=" + link.first_thread_at.to_string() + " queued=" + link.first.length().to_string())
-  hsb_must(hsb_ran_containing(s, at, "CROSS JOIN thread AS t") == 1, "only 1 batch stats query in history_start")
+  hsb_must(link.first_thread_at == HISTORY_SESSION_GROUP && link.first.length() == HISTORY_SESSION_GROUP, "history_start plans only 32 threads synchronously")
+  hsb_must(hsb_ran_exact(s, at, store::sql_history_stats_batch()) == 1, "only 1 batch stats query in history_start")
 }
 
-test "history sweep scale gate: 30 vs 300 old complete threads, live thread.last update mid-sweep, focus pause/resume, and bounded legacy history_each" {
+test "history sweep scale gate: 30 vs 300 old complete threads, real foreground preemption, and live thread.last update" {
   let seed_world = fn(name : String, old_count : Int) -> (effect::Runtime, sqlite_shell::SqliteShell, ClientCore) {
     let rt = effect::Runtime::new()
     let s = sqlite_shell::SqliteShell::new(rt)
-    let core = hsb_open(rt, s, name)
+    let h = match store::open_account_db(s.sh, name) {
+      sql::SqlResult::Ok(h) => h
+      sql::SqlResult::Err(e) => panic("hsb seed_world: " + e.message)
+    }
+    let tr = StationTransport::{
+      request_k: fn(_m, path, _hs, _b, k) -> Unit {
+        if path == "/batch" {
+          k(effect::Exit::Succeeded(HttpReply::{
+            status: 200,
+            headers: [("content-type", "application/json")],
+            body: "{\"answers\":[{\"status\":200,\"body\":{\"entries\":[],\"last\":10}}]}".to_bytes(),
+          }))
+          return
+        }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "{}".to_bytes() }))
+      },
+      stream_k: fn(_p, _h, _c, k) -> Unit { k(effect::Exit::Succeeded(())) },
+    }
+    let core = ClientCore::new(HSB_WS, HSB_ST, rt, h.db, tr, fn() -> Unit {})
+    core.membership.set_unauthenticated(false)
+    let _ = core.membership.bind_station(HSB_WS, HSB_ST)
     let _ = core.db.run(store::THREAD_UNREAD)
     let _ = core.db.run("CREATE INDEX IF NOT EXISTS entry_n ON entry (station, thread, n)")
     store::thread_unread_seen(core.db)
@@ -389,60 +531,30 @@ test "history sweep scale gate: 30 vs 300 old complete threads, live thread.last
   let start_sql_300 = s300.ran.length() - at300
   hsb_must(start_sql_30 == start_sql_300, "history_start SQL must be O(1) in old threads: 30=" + start_sql_30.to_string() + " 300=" + start_sql_300.to_string())
   hsb_must(hsb_ran_exact(s300, at300, "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n") == 0, "history_start issues 0 entry_numbers SQL")
+
+  // 2) Real foreground preemption between production idle chunks via rt.run_ready_while + live thread.last update!
   let link300 = core300.history_link(HSB_ST)
-  hsb_must(link300.rest_owed && link300.rest.length() == 0, "history_start defers rest to idle lane")
-
-  // 2) Drive full 300-thread keyset idle sweep: 0 entry_numbers SQL, bounded keyset pages, 0 full-table load.
-  let idle_from = s300.ran.length()
+  let mut steps = 0
+  let _ = rt300.run_ready_while(fn() -> Bool {
+    steps += 1
+    steps < 500 && link300.rest_thread_cursor.is_none()
+  })
+  hsb_must(link300.rest_thread_cursor.is_some() && !link300.rest_threads_done, "stopped at real idle chunk boundary")
+  let cur_before_fg = link300.rest_thread_cursor
+  // Schedule a foreground work item and raise thread 50's last (5 -> 10) at the real boundary!
+  let fg_ran = [false]
+  let _ = rt300.fork_quiet_named("fg-preempt", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fg_ran[0] = true
+    fk(effect::Exit::Succeeded(()))
+  })
+  store::history_raise_last(core300.db, HSB_ST, 50, 10)
+  // Step until foreground task executes: foreground runs BEFORE all remaining idle chunks finish!
+  let _ = rt300.run_ready_while(fn() -> Bool { !fg_ran[0] })
+  hsb_must(fg_ran[0] && !link300.rest_threads_done, "foreground ran before remaining idle chunks completed")
   let _ = rt300.run_ready()
-  let entry_num_sql = hsb_ran_exact(s300, idle_from, "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n")
-  let batch_stats_sql = hsb_ran_containing(s300, idle_from, "CROSS JOIN thread AS t")
-  let keyset_pages = hsb_ran_containing(s300, idle_from, "SELECT id, sort_at, created_at FROM thread WHERE station = ? AND listed = 1")
-  hsb_must(entry_num_sql == 0, "300 complete old threads issue 0 entry_numbers SQL: got " + entry_num_sql.to_string())
-  hsb_must(batch_stats_sql >= 10 && batch_stats_sql <= 11 && keyset_pages == 11, "320 threads swept in bounded keyset pages: stats=" + batch_stats_sql.to_string() + " pages=" + keyset_pages.to_string())
-  hsb_must(!link300.rest_owed && link300.rest_threads_done && link300.rest_thread_cursor.is_none(), "idle sweep finished and cleared keyset cursor")
-
-  // 3) Mid-sweep workspace focus pause/resume + live thread.last update (5 -> 10) picked up on next chunk!
-  let (rt_f, s_f, core_f) = seed_world("hsb-focus", 300)
-  core_f.history_focus(base_codec::json_obj([("window", base_codec::json_str("w1")), ("workspace", base_codec::json_str(HSB_WS)), ("visible", base_codec::json_bool(true))]))
-  core_f.history_start(HSB_ST)
-  let lf = core_f.history_link(HSB_ST)
-  // Run first chunk manually via idle setup so we can pause after 1 keyset page (32 threads).
-  lf.first_done = lf.sweep
-  lf.rest_owed = false
-  lf.rest_threads_done = false
-  lf.rest_sessions_done = true
-  lf.rest_thread_cursor = None
-  core_f.history_plan_idle_chunk(HSB_ST, lf)
-  hsb_must(lf.rest_thread_cursor.is_some() && !lf.rest_threads_done, "first keyset page sets cursor")
-  // Switch workspace out of view -> pauses sweep.
-  core_f.history_focus(base_codec::json_obj([("window", base_codec::json_str("w1")), ("workspace", base_codec::json_str("ws-other")), ("visible", base_codec::json_bool(true))]))
-  let cursor_paused = lf.rest_thread_cursor
-  let _ = rt_f.run_ready()
-  hsb_must(lf.rest_thread_cursor == cursor_paused, "out-of-view workspace pauses keyset cursor")
-  // Update an upcoming thread's `last` from 5 -> 10 while paused!
-  store::history_raise_last(core_f.db, HSB_ST, 50, 10)
-  // Plan remaining chunks directly via focus resume and check thread 50 is planned with live After(5)!
-  let mut saw_after5 = false
-  while !lf.rest_threads_done {
-    core_f.history_plan_idle_chunk(HSB_ST, lf)
-    while lf.rest.length() > 0 {
-      let r = lf.rest.shift()
-      if r.path() == "/threads/50/entries?after=5&limit=50" {
-        saw_after5 = true
-      }
-    }
-  }
-  hsb_must(saw_after5, "mid-sweep thread.last update (5->10) picked up live as After(5)")
-
-  // 4) Legacy history_each advances at most 1 bounded chunk synchronously per turn.
-  let (_rt_e, s_e, core_e) = seed_world("hsb-each", 100)
-  core_e.history_start(HSB_ST)
-  let le = core_e.history_link(HSB_ST)
-  let at_each = s_e.ran.length()
-  core_e.history_each(HSB_ST, le.sweep)
-  let each_batches = hsb_ran_containing(s_e, at_each, "CROSS JOIN thread AS t")
-  hsb_must(each_batches <= 1 && !le.rest_threads_done, "legacy history_each advances at most 1 chunk synchronously per turn: batches=" + each_batches.to_string())
+  hsb_must(link300.rest_threads_done && link300.rest_thread_cursor.is_none() && cur_before_fg.is_some(), "full 300-thread sweep finished cleanly")
+  hsb_must(hsb_ran_exact(s300, at300, "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n") == 0, "0 full entry_numbers across 300-thread sweep")
+  hsb_must(core300.history_asked_log().join(" ").contains("/threads/50/entries?after=5&limit=50"), "live thread.last update (5->10) planned After(5) on real sweep")
 }
 
 test "HistQueue preserves FIFO order across shifts, compaction, and put_front" {

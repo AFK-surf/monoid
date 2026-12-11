@@ -418,7 +418,7 @@ fn B6c2aSql::new(rt : effect::Runtime) -> B6c2aSql {
       }
       return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_int(max_n)])]))
     }
-    if stmt.starts_with("SELECT t.id, COALESCE(t.last, 0), COUNT(e.n), COALESCE(MIN(e.n), 0), COALESCE(MAX(e.n), 0) FROM json_each(?) CROSS JOIN thread AS t") {
+    if stmt == store::sql_history_stats_batch() {
       let st = p_str(p, 1)
       let out : Array[base_codec::Json] = []
       match base_codec::json_parse(p_str(p, 0)) {
@@ -437,16 +437,17 @@ fn B6c2aSql::new(rt : effect::Runtime) -> B6c2aSql {
                           if es[ei].0 < mn { mn = es[ei].0 }
                           if es[ei].0 > mx { mx = es[ei].0 }
                         }
-                        (es.length(), mn, mx)
+                        let c = if mn >= 0 && mx <= 512 { es.length() } else { -1 }
+                        (c, mn, mx)
                       }
                       _ => (0, 0, 0)
                     }
                     out.push(base_codec::json_arr([
                       base_codec::json_int(th),
                       base_codec::json_int(r.last.unwrap_or(0)),
-                      base_codec::json_int(cnt),
                       base_codec::json_int(min_n),
                       base_codec::json_int(max_n),
+                      base_codec::json_int(cnt),
                     ]))
                   }
                   None => ()
@@ -460,15 +461,42 @@ fn B6c2aSql::new(rt : effect::Runtime) -> B6c2aSql {
       }
       return shell::AskResult::Ok(base_codec::json_arr(out))
     }
-    if stmt.starts_with("SELECT id, sort_at, created_at FROM thread WHERE station = ? AND listed = 1") {
+    if stmt == store::sql_history_stats_one() {
+      let st = p_str(p, 0)
+      let th = p_int(p, 1)
+      match trows.get(st + ":" + th.to_string()) {
+        Some(r) => {
+          let (cnt, min_n, max_n) = match inner.entries.get(st + " " + th.to_string()) {
+            Some(es) if es.length() > 0 => {
+              let mut mn = es[0].0
+              let mut mx = es[0].0
+              for ei in 1..<es.length() {
+                if es[ei].0 < mn { mn = es[ei].0 }
+                if es[ei].0 > mx { mx = es[ei].0 }
+              }
+              let c = if mn >= 0 && mx <= 512 { es.length() } else { -1 }
+              (c, mn, mx)
+            }
+            _ => (0, 0, 0)
+          }
+          return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([
+            base_codec::json_int(r.last.unwrap_or(0)),
+            base_codec::json_int(min_n),
+            base_codec::json_int(max_n),
+            base_codec::json_int(cnt),
+          ])]))
+        }
+        None => return shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+    }
+    if stmt == store::sql_history_thread_page_first() || stmt == store::sql_history_thread_page_next() {
       let st = p_str(p, 0)
       let out : Array[base_codec::Json] = []
       for tk in trows.keys() {
         match trows.get(tk) {
-          Some(r) if r.station == st && r.listed == 1 => out.push(base_codec::json_arr([
+          Some(r) if r.station == st => out.push(base_codec::json_arr([
             base_codec::json_int(r.id),
-            base_codec::json_int64(r.sort_at),
-            base_codec::json_int64(r.created_at),
+            base_codec::json_int(r.listed),
           ]))
           _ => ()
         }

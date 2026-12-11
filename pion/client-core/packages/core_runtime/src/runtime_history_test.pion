@@ -177,7 +177,7 @@ fn rh_db(h : Harness) -> RhDb {
       }
       return Some(ints(d.first))
     }
-    if stmt.starts_with("SELECT t.id, COALESCE(t.last, 0), COUNT(e.n), COALESCE(MIN(e.n), 0), COALESCE(MAX(e.n), 0) FROM json_each(?) CROSS JOIN thread AS t") {
+    if stmt == store::sql_history_stats_batch() {
       let est = param_text(p, 1)
       let rows : Array[base_codec::Json] = []
       match base_codec::json_parse(param_text(p, 0)) {
@@ -189,12 +189,13 @@ fn rh_db(h : Harness) -> RhDb {
                 let ns = held(est, th)
                 let min_n = if ns.length() > 0 { ns[0] } else { 0 }
                 let max_n = if ns.length() > 0 { ns[ns.length() - 1] } else { 0 }
+                let cnt = if min_n >= 0 && max_n <= 512 { ns.length() } else { -1 }
                 rows.push(base_codec::json_arr([
                   base_codec::json_int(th),
                   base_codec::json_int(d.last),
-                  base_codec::json_int(ns.length()),
                   base_codec::json_int(min_n),
                   base_codec::json_int(max_n),
+                  base_codec::json_int(cnt),
                 ]))
               }
               _ => ()
@@ -205,30 +206,35 @@ fn rh_db(h : Harness) -> RhDb {
       }
       return Some(rows)
     }
-    if stmt.starts_with("SELECT id, sort_at, created_at FROM thread WHERE station = ? AND listed = 1") {
+    if stmt == store::sql_history_stats_one() {
+      let ns = held(st, sql::col_int(p, 1))
+      let min_n = if ns.length() > 0 { ns[0] } else { 0 }
+      let max_n = if ns.length() > 0 { ns[ns.length() - 1] } else { 0 }
+      let cnt = if min_n >= 0 && max_n <= 512 { ns.length() } else { -1 }
+      return Some([base_codec::json_arr([
+        base_codec::json_int(d.last),
+        base_codec::json_int(min_n),
+        base_codec::json_int(max_n),
+        base_codec::json_int(cnt),
+      ])])
+    }
+    if stmt == store::sql_history_thread_page_first() || stmt == store::sql_history_thread_page_next() {
       let rows : Array[base_codec::Json] = []
       let all : Array[Int] = []
       for x in d.first { all.push(x) }
       for x in d.older { all.push(x) }
-      let mut rank = 1000
       for x in all {
-        rows.push(base_codec::json_arr([base_codec::json_int(x), base_codec::json_int(rank), base_codec::json_int(rank)]))
-        rank -= 1
+        rows.push(base_codec::json_arr([base_codec::json_int(x), base_codec::json_int(1)]))
       }
       return Some(rows)
     }
-    if stmt.starts_with("SELECT key, COALESCE(last_active, 0), ord, rowid FROM session WHERE station = ? AND listed = 1") {
+    if stmt == store::sql_history_session_page_first() || stmt == store::sql_history_session_page_next() {
       let rows : Array[base_codec::Json] = []
-      let all : Array[String] = []
-      for k in d.sessions_first { all.push(k) }
-      for k in d.sessions_older { all.push(k) }
-      for i in 0..<all.length() {
-        rows.push(base_codec::json_arr([
-          base_codec::json_str(all[i]),
-          base_codec::json_int(1000 - i),
-          base_codec::json_int(i + 1),
-          base_codec::json_int(i + 1),
-        ]))
+      for k in d.sessions_first {
+        rows.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_int(1)]))
+      }
+      for k in d.sessions_older {
+        rows.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_int(1)]))
       }
       return Some(rows)
     }

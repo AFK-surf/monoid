@@ -105,9 +105,17 @@ pub fn ClientCore::history_focus_moved(self : ClientCore) -> Unit {
   }
 }
 
+/// Whether the station refused `POST /batch` within `CHANGES_RETRY_MS` (legacy pre-batch station).
+fn ClientCore::history_batch_is_refused(self : ClientCore, link : HistoryLink) -> Bool {
+  match link.batch_refused {
+    Some(at) => self.rt.now() - at < CHANGES_RETRY_MS
+    None => false
+  }
+}
+
 /// `#idleOn`: the rest of a station's sweep asked while its lane is idle, its first all asked: where it was left, or,
-/// where it was never looked for (`rest_owed`), looked for first at the same idle, its chats among it (`rest_only`). A
-/// newer sweep meanwhile makes this one's nothing.
+/// where it was never looked for (`rest_owed`), looked for first at the same idle. A newer sweep meanwhile makes this
+/// one's nothing.
 fn ClientCore::history_idle_on(self : ClientCore, st : String) -> Unit {
   let link = match self.history.links.get(st) {
     Some(l) => l
@@ -115,6 +123,12 @@ fn ClientCore::history_idle_on(self : ClientCore, st : String) -> Unit {
   }
   let sweep = link.sweep
   if link.first_done != sweep {
+    return
+  }
+  if self.history_batch_is_refused(link) {
+    if (link.has_rest_work() || link.rest_owed) && self.history_in_view(st) {
+      self.history_each(st, sweep)
+    }
     return
   }
   if link.has_rest_work() {
@@ -233,13 +247,61 @@ fn HistQueue::take_all(self : HistQueue) -> Array[HistoryRead] {
   out
 }
 
-/// Plan the next read for one thread given its live `(last, count, min_n, max_n)` stats:
-/// - empty (`count <= 0`) -> `Latest` (0 extra SQL)
+/// Execute AT MOST 1 bounded 512-row descending window scan for a large thread (`cursor -> expected`).
+/// If no hole is found in this 512-row window and more rows remain below, pushes `(id, expected)` onto `hole_scans`
+/// and returns `None` so the caller yields the Core event loop before scanning the next 512 rows.
+fn ClientCore::history_step_hole_scan(
+  self : ClientCore,
+  st : String,
+  id : Int,
+  cursor : Int,
+  hole_scans : Array[(Int, Int)],
+) -> Option[HistoryRead] {
+  if cursor < 1 {
+    return None
+  }
+  let win = match store::history_entry_numbers_window_desc(self.db, st, id, cursor, 512) {
+    sql::SqlResult::Ok(ns) => ns
+    sql::SqlResult::Err(_) => return None
+  }
+  let mut expected = cursor
+  for n in win {
+    if n == expected {
+      expected -= 1
+      if expected == 0 {
+        return None
+      }
+    } else if n < expected {
+      let hole = expected
+      let below = if n > 0 { n } else { 0 }
+      let a = below + 1
+      let b = hole - ENTRIES_PAGE + 1
+      return Some(HistoryRead::Entries(id, entries_path(id, TRead::Range(if a > b { a } else { b }, hole, false))))
+    }
+  }
+  if win.length() < 512 {
+    if expected >= 1 {
+      let hole = expected
+      let b = hole - ENTRIES_PAGE + 1
+      return Some(HistoryRead::Entries(id, entries_path(id, TRead::Range(if b > 1 { b } else { 1 }, hole, false))))
+    }
+    return None
+  }
+  // Full 512-row contiguous window with more rows below -> defer remainder to next turn.
+  if expected >= 1 {
+    hole_scans.push((id, expected))
+  }
+  None
+}
+
+/// Plan the next read for one thread given its live bounded `(last, count, min_n, max_n)` stats:
+/// - empty (`count == 0`) -> `Latest` (0 extra SQL)
 /// - behind (`last > max_n`) -> `After(max_n)` (0 extra SQL)
-/// - contiguous complete (`min_n == 1 && count == max_n`) -> `None` (0 extra SQL)
-/// - contiguous tail (`min_n > 1 && count == max_n - min_n + 1`) -> `Range(max(1, min_n - PAGE), min_n - 1)` (0 extra SQL)
-/// - internal hole with `count <= 512` -> `entry_numbers` + `fill_next`
-/// - internal hole with `count > 512` -> bounded 512-row descending window scan from `max_n`.
+/// - contiguous complete (`count > 0 && min_n == 1 && count == max_n`) -> `None` (0 extra SQL)
+/// - contiguous tail (`count > 0 && min_n > 1 && count == max_n - min_n + 1`) -> `Range(max(1, min_n - PAGE), min_n - 1)` (0 extra SQL)
+/// - small thread (`0 < count <= 512`) with internal hole -> `entry_numbers` + `fill_next`
+/// - large thread (`count < 0`, i.e., `max_n > 512` or `min_n < 0`) -> at most 1 512-row window per turn, deferring
+///   any remaining range into `hole_scans`.
 fn ClientCore::history_plan_one_thread_stats(
   self : ClientCore,
   st : String,
@@ -248,65 +310,72 @@ fn ClientCore::history_plan_one_thread_stats(
   count : Int,
   min_n : Int,
   max_n : Int,
+  hole_scans : Array[(Int, Int)],
+  window_used : Array[Bool],
 ) -> Option[HistoryRead] {
-  if count <= 0 {
+  if count == 0 {
     return Some(HistoryRead::Entries(id, entries_path(id, TRead::Latest)))
   }
   if last > max_n {
     return Some(HistoryRead::Entries(id, entries_path(id, TRead::After(max_n))))
   }
-  if min_n == 1 && count == max_n {
-    return None
-  }
-  if min_n > 1 && count == max_n - min_n + 1 {
-    let hole = min_n - 1
-    let b = hole - ENTRIES_PAGE + 1
-    let from = if b > 1 { b } else { 1 }
-    return Some(HistoryRead::Entries(id, entries_path(id, TRead::Range(from, hole, false))))
-  }
-  if count <= 512 {
+  if count > 0 {
+    if min_n == 1 && count == max_n {
+      return None
+    }
+    if min_n > 1 && count == max_n - min_n + 1 {
+      let hole = min_n - 1
+      let b = hole - ENTRIES_PAGE + 1
+      let from = if b > 1 { b } else { 1 }
+      return Some(HistoryRead::Entries(id, entries_path(id, TRead::Range(from, hole, false))))
+    }
     let held = self.entry_numbers(st, id)
     return match fill_next(held, last, ENTRIES_PAGE) {
       Some(read) => Some(HistoryRead::Entries(id, entries_path(id, read)))
       None => None
     }
   }
-  let mut cursor = max_n
-  while cursor >= 1 {
-    let win = match store::history_entry_numbers_window_desc(self.db, st, id, cursor, 512) {
-      sql::SqlResult::Ok(ns) => ns
-      sql::SqlResult::Err(_) => return None
-    }
-    let mut expected = cursor
-    for n in win {
-      if n == expected {
-        expected -= 1
-        if expected == 0 {
-          return None
-        }
-      } else if n < expected {
-        let hole = expected
-        let below = if n > 0 { n } else { 0 }
-        let a = below + 1
-        let b = hole - ENTRIES_PAGE + 1
-        return Some(HistoryRead::Entries(id, entries_path(id, TRead::Range(if a > b { a } else { b }, hole, false))))
-      }
-    }
-    if win.length() < 512 {
-      if expected >= 1 {
-        let hole = expected
-        let b = hole - ENTRIES_PAGE + 1
-        return Some(HistoryRead::Entries(id, entries_path(id, TRead::Range(if b > 1 { b } else { 1 }, hole, false))))
-      }
-      return None
-    }
-    cursor = expected
+  // Large thread (`count == -1`): enforce strictly <= 1 window scan per turn.
+  if max_n < 1 {
+    return None
   }
-  None
+  if window_used[0] {
+    hole_scans.push((id, max_n))
+    return None
+  }
+  window_used[0] = true
+  self.history_step_hole_scan(st, id, max_n, hole_scans)
 }
 
-/// Plan at most 1 bounded 32-item chunk of the priority (`first`) layer into `link.first`.
+/// Pop 1 deferred `(thread_id, cursor)` from `hole_scans` (FIFO-preserving order via swap/shift on tiny queue).
+fn hist_pop_hole_scan(hole_scans : Array[(Int, Int)]) -> Option[(Int, Int)] {
+  if hole_scans.length() == 0 {
+    return None
+  }
+  let head = hole_scans[0]
+  let rest : Array[(Int, Int)] = []
+  for i in 1..<hole_scans.length() {
+    rest.push(hole_scans[i])
+  }
+  hole_scans.clear()
+  for x in rest {
+    hole_scans.push(x)
+  }
+  Some(head)
+}
+
+/// Plan at most 1 bounded 32-item chunk (or 1 deferred 512-row hole window) of the priority (`first`) layer.
 fn ClientCore::history_plan_first_chunk(self : ClientCore, st : String, link : HistoryLink) -> Unit {
+  match hist_pop_hole_scan(link.hole_scans_first) {
+    Some((id, cursor)) => {
+      match self.history_step_hole_scan(st, id, cursor, link.hole_scans_first) {
+        Some(r) => link.first.push(r)
+        None => ()
+      }
+      return
+    }
+    None => ()
+  }
   if link.first_thread_at < link.first_threads.length() {
     let end = if link.first_thread_at + HISTORY_SESSION_GROUP < link.first_threads.length() {
       link.first_thread_at + HISTORY_SESSION_GROUP
@@ -324,11 +393,11 @@ fn ClientCore::history_plan_first_chunk(self : ClientCore, st : String, link : H
       link.first_threads = []
       link.first_thread_at = 0
     }
-    for r in self.history_entries_reads_chunk(st, chunk) {
+    for r in self.history_entries_reads_chunk(st, chunk, link.hole_scans_first) {
       link.first.push(r)
     }
     // If priority threads finished on this chunk and batch still has room, pack priority sessions too.
-    if link.first_threads.length() > 0 || link.first.length() >= HISTORY_BATCH {
+    if link.first_threads.length() > 0 || link.hole_scans_first.length() > 0 || link.first.length() >= HISTORY_BATCH {
       return
     }
   }
@@ -355,42 +424,57 @@ fn ClientCore::history_plan_first_chunk(self : ClientCore, st : String, link : H
   }
 }
 
-/// Plan at most 1 bounded 32-item keyset page of the idle (`rest`) layer into `link.rest` (O(log N + 32) per step).
-fn ClientCore::history_plan_idle_chunk(self : ClientCore, st : String, link : HistoryLink) -> Unit {
+/// Plan at most 1 bounded 32-item immutable-PK page (or 1 deferred 512-row hole window) of the idle (`rest`) layer.
+/// Returns `true` if a pagination SQL query returned `Err` (preserving cursor & `done=false` without spinning).
+fn ClientCore::history_plan_idle_chunk(self : ClientCore, st : String, link : HistoryLink) -> Bool {
+  match hist_pop_hole_scan(link.hole_scans_rest) {
+    Some((id, cursor)) => {
+      match self.history_step_hole_scan(st, id, cursor, link.hole_scans_rest) {
+        Some(r) => link.rest.push(r)
+        None => ()
+      }
+      return false
+    }
+    None => ()
+  }
   if !link.rest_threads_done {
-    let page = store::history_thread_page(self.db, st, link.rest_thread_cursor, HISTORY_SESSION_GROUP)
+    let page = match store::history_thread_page(self.db, st, link.rest_thread_cursor, HISTORY_SESSION_GROUP) {
+      sql::SqlResult::Err(_) => return true
+      sql::SqlResult::Ok(p) => p
+    }
     if page.length() < HISTORY_SESSION_GROUP {
       link.rest_threads_done = true
       link.rest_thread_cursor = None
     } else {
-      let last = page[page.length() - 1]
-      link.rest_thread_cursor = Some((last.1, last.2, last.0))
+      link.rest_thread_cursor = Some(page[page.length() - 1].0)
     }
     let ids : Array[Int] = []
     for p in page {
-      if !link.first_seen_threads.contains(p.0) {
+      if p.1 == 1 && !link.first_seen_threads.contains(p.0) {
         ids.push(p.0)
       }
     }
-    for r in self.history_entries_reads_chunk(st, ids) {
+    for r in self.history_entries_reads_chunk(st, ids, link.hole_scans_rest) {
       link.rest.push(r)
     }
-    if !link.rest_threads_done || link.rest.length() >= HISTORY_IDLE_BATCH {
-      return
+    if !link.rest_threads_done || link.hole_scans_rest.length() > 0 || link.rest.length() >= HISTORY_IDLE_BATCH {
+      return false
     }
   }
   if !link.rest_sessions_done {
-    let page = store::history_session_page(self.db, st, link.rest_session_cursor, HISTORY_SESSION_GROUP)
+    let page = match store::history_session_page(self.db, st, link.rest_session_cursor, HISTORY_SESSION_GROUP) {
+      sql::SqlResult::Err(_) => return true
+      sql::SqlResult::Ok(p) => p
+    }
     if page.length() < HISTORY_SESSION_GROUP {
       link.rest_sessions_done = true
       link.rest_session_cursor = None
     } else {
-      let last = page[page.length() - 1]
-      link.rest_session_cursor = Some((last.1, last.2, last.3))
+      link.rest_session_cursor = Some(page[page.length() - 1].0)
     }
     let keys : Array[String] = []
     for p in page {
-      if !link.first_seen_sessions.contains(p.0) {
+      if p.1 == 1 && !link.first_seen_sessions.contains(p.0) {
         keys.push(p.0)
       }
     }
@@ -398,10 +482,12 @@ fn ClientCore::history_plan_idle_chunk(self : ClientCore, st : String, link : Hi
       link.rest.push(r)
     }
   }
+  false
 }
 
 /// Bounded chunked dispatcher for legacy pre-batch stations (`history_each`): plans and dispatches at most 1 chunk per
-/// runtime turn so large stations yield between chunks instead of exhausting all cursors synchronously.
+/// runtime turn, sets `link.first_done = sweep` once `first` finishes, and deduplicates continuation via `each_scheduled`
+/// so focus pause/resume continues remaining chunks cleanly.
 fn ClientCore::history_each_step(self : ClientCore, st : String, sweep : Int) -> Unit {
   let f = self.history_fence(st, sweep)
   if !self.history_stands(st, f) {
@@ -424,21 +510,32 @@ fn ClientCore::history_each_step(self : ClientCore, st : String, sweep : Int) ->
     self.history_one(st, sweep, r, priority)
   }
   if link.has_first_cursors() {
-    let _ = self.rt.fork_quiet_named(st + ":history-each", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      self.history_each_step(st, sweep)
-      fk(effect::Exit::Succeeded(()))
-    })
+    if !link.each_scheduled {
+      link.each_scheduled = true
+      let _ = self.rt.fork_quiet_named(st + ":history-each", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        link.each_scheduled = false
+        self.history_each_step(st, sweep)
+        fk(effect::Exit::Succeeded(()))
+      })
+    }
     return
   }
-  if link.rest_owed && self.history_in_view(st) {
+  if link.first_done != sweep {
+    link.first_done = sweep
+  }
+  if !self.history_in_view(st) {
+    return
+  }
+  if link.rest_owed {
     link.rest_owed = false
     link.rest_thread_cursor = None
     link.rest_threads_done = false
     link.rest_session_cursor = None
     link.rest_sessions_done = false
   }
-  if link.rest.length() == 0 && (!link.rest_threads_done || !link.rest_sessions_done) && self.history_in_view(st) {
-    self.history_plan_idle_chunk(st, link)
+  let mut had_err = false
+  if link.rest.length() == 0 && (!link.rest_threads_done || !link.rest_sessions_done || link.hole_scans_rest.length() > 0) {
+    had_err = self.history_plan_idle_chunk(st, link)
   }
   let rest = link.rest.take_all()
   for r in rest {
@@ -448,8 +545,10 @@ fn ClientCore::history_each_step(self : ClientCore, st : String, sweep : Int) ->
     link.asked.set(r.path(), true)
     self.history_one(st, sweep, r, effect::priority_idle())
   }
-  if link.has_rest_work() && self.history_in_view(st) {
+  if !had_err && link.has_rest_work() && self.history_in_view(st) && !link.each_scheduled {
+    link.each_scheduled = true
     let _ = self.rt.fork_quiet_named(st + ":history-each-idle", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      link.each_scheduled = false
       self.history_each_step(st, sweep)
       fk(effect::Exit::Succeeded(()))
     })
