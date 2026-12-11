@@ -621,6 +621,9 @@ fn MoveHandle::begin(self : MoveHandle, w : World, data : String, lang : host_up
     return move_error(400,"module " + module + " cannot be moved one item at a time on this station (supported: chats, accounts, connects, repos, jobs, settings, vault)")
   }
   // (a station out of reach, or one that moves nothing: said before anything is held)
+  // (move.open goes by iroh alone, which wakes nobody: try a marked `describe` first as best effort so a sleeping
+  // target wakes before move.open; whatever it answers, still try move.open)
+  let _ = ask_station(lang,plane,home,to,base_codec::json_obj([("method",base_codec::json_str("describe")),("workspace",base_codec::json_str(home)),("wake",base_codec::json_bool(true))]),None)
   match ask_station(lang,plane,home,to,base_codec::json_obj([("method",base_codec::json_str("move.open")),("workspace",base_codec::json_str(home))]),None) {
     Err(_) => {
       let why = move_words(lang,"station.move.unreachable",[("station",name)])

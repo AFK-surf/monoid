@@ -753,6 +753,9 @@ export class Moves {
       throw e;
     }
     const name = () => this.#d.roster(ws)?.find((r) => r.id === station)?.name || station.slice(0, 12);
+    // (`move.open` goes by iroh alone, which wakes nobody: try a marked `describe` first as best effort so a sleeping
+    // target wakes before `move.open`; whatever it answers, still try `move.open`)
+    await this.#d.ask(station, { method: "describe", workspace: ws, wake: true }).catch(() => null);
     let open: Json;
     // (a connection found gone fails its request, the next is dialed anew: asked once more before it is said to be out
     // of reach, as the stations' other asks are; a station just started again answers then, and so does the next process
