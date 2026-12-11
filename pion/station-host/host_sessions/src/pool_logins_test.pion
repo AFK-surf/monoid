@@ -655,7 +655,7 @@ test "pool logins: a queued start or code from before a role leave is 409; recov
   door.logins.pool_login = Some(plt_entry("plg_g1", p))
   let stale_code = door.pool_login_route(w, q, "code", "plg_g1", "{\"code\":\"ok#good_state\",\"seq\":1}", false, req_left=gen0)
   debug_assert(stale_code.status == 409 && field(plt_body(stale_code), "error") == host_upkeep::POOL_NOT_POOL, "stale code refused: " + stale_code.body)
-  debug_assert(door.logins.pool_login.unwrap().applied == 0L, "stale code never applied")
+  match door.logins.pool_login { Some(e) => debug_assert(e.applied == 0L, "stale code never applied"); None => panic("entry gone") }
   // Persisted arbitrary error and config refusal error both normalize to POOL_LOGIN_WORDS.
   let file = root + "/share/" + host_upkeep::POOL_LOGINS_FILE
   let now = host_shim::wall_ms().to_string()
