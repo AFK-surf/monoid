@@ -108,9 +108,10 @@ test("a half-dead Hub socket is found out and the read asked meanwhile is answer
   let settledAt = 0;
   const read = w.core.call(21, "file.peek", peek).then((m) => { settledAt = Date.now(); hub.changed(); return m; });
   // (told at once, never waited out, where the read's OPEN can no longer come up this socket: it closed first, or the
-  // read settled first)
+  // read settled first. Only what was seen is told: the cause may be this process stalling, or the core routing the read
+  // elsewhere)
   await hub.until(() => bad.halfDead || bad.closed || settledAt > 0, "the read's OPEN sent up the socket while its probes were still answered", 5000);
-  assert.ok(bad.halfDead, `the read's OPEN never came up conn #${bad.no} (${bad.closed ? "it closed first" : "the read settled first"}). This test process stalled longer than the keepalive's probe and grace (about 800 ms) while the socket still had to answer its probes, so the core lawfully gave it up: not a defect of the core. ${JSON.stringify(hub.conns.map(({ socket, ...c }) => c))}`);
+  assert.ok(bad.halfDead, `the read's OPEN had not come up conn #${bad.no} when ${bad.closed ? "it closed" : "the read settled"}: ${JSON.stringify(hub.conns.map(({ socket, ...c }) => c))}`);
   await hub.until(() => bad.closed, "the half-dead socket closed by the core", 5000);
   const answered = await read;
   const took = settledAt - asked;

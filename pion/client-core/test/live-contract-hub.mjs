@@ -731,9 +731,10 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
     let settledAt = 0;
     const peek = core.call(13, "file.peek", { station: `${WS}/${station}`, key: "s-half", path: "notes.md" }).then((m) => { settledAt = Date.now(); changed(); return m; });
     // (told at once, never waited out, where the read's OPEN can no longer come up conn #1: conn #1 closed first, or
-    // the read settled first)
+    // the read settled first. Only what was seen is told: the cause may be this process stalling, or the core routing the
+    // read elsewhere)
     await until(() => bad.halfDead || bad.closed || settledAt > 0, "the read's OPEN sent up the socket while its probes were still answered");
-    assert.ok(bad.halfDead, `the read's OPEN never came up conn #1 (${bad.closed ? "conn #1 closed first" : "the read settled first"}). This test process stalled longer than the keepalive's probe and grace (about 800 ms) while conn #1 still had to answer its probes, so the core lawfully gave conn #1 up: not a defect of the core. ${state()}`);
+    assert.ok(bad.halfDead, `the read's OPEN had not come up conn #1 when ${bad.closed ? "conn #1 closed" : "the read settled"}: ${state()}`);
 
     // 1. The drips never stood in for an answer: the probes went on unanswered and the core closed the socket.
     await until(() => bad.closed, "the half-dead socket closed by the core", HALF_DEAD_FOUND_MS);
