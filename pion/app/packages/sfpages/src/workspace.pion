@@ -272,7 +272,8 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
   }, loc="src/sfpages/workspace.pion@stillfail")
   if compact {
     v.box(fn(list) {
-      sf::style_node(list, fn() { ws_list_compact() }, loc="src/sfpages/workspace.pion@stillfail")
+      let gap = ws_row_gap(list)
+      sf::style_node(list, fn() { if gap > 0.0 { ws_list_compact().then(ws_list_apart) } else { ws_list_compact() } }, loc="src/sfpages/workspace.pion@stillfail")
       // (each block in a box of no padding of its own: what comes and goes down a column closes its way to none of
       // what it holds, its padding not)
       list.each(blocks, fn(k) { k }, fn(row, k) { row.box(fn(b) { block(b, k.untracked()) }, loc="src/sfpages/workspace.pion@stillfail") |> ignore }, loc="src/sfpages/workspace.pion@stillfail")
@@ -300,8 +301,9 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
       |> ignore
       room.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(body) {
         body.box(fn(col) {
-          sf::style_node(col, fn() { ws_list }, loc="src/sfpages/workspace.pion@stillfail")
-          let moved = ListReorder::new(col, room, scroll, blocks, pitch=ws_block_est, side=ws_block_est, measured=true, save=fn(id, to, done) {
+          let gap = ws_row_gap(col)
+          sf::style_node(col, fn() { if gap > 0.0 { ws_list.then(ws_list_apart) } else { ws_list } }, loc="src/sfpages/workspace.pion@stillfail")
+          let moved = ListReorder::new(col, room, scroll, blocks, pitch=ws_block_est, side=ws_block_est, measured=true, gap=gap, save=fn(id, to, done) {
             guard collections::arr_get(signals::untracked(blocks), to) is Option::Some(onto) else { return done(false) }
             sfbase::move_workspace_told(src, id, onto, done)
           })
@@ -362,6 +364,17 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
     }, loc="src/sfpages/workspace.pion@stillfail")
   }, loc="src/sfpages/workspace.pion@stillfail")
 }
+
+///|
+/// How far apart the list's rows in `col` stand: 2 where each has a pill of its own for a ground (a mouse's, beside
+/// what opened it: workspace_row_node), so the one in use and the one under the pointer never run into one shape.
+fn ws_row_gap(col : view::View) -> Double {
+  if sf::in_small_panel_node(col) && !sf::theme().touch { 2.0 } else { 0.0 }
+}
+
+///|
+/// The list's rows that far apart.
+// moved to 00_init_order.pion: ws_list_apart
 
 ///|
 /// How tall a block of the list is taken to be before it is first laid out.
