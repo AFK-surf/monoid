@@ -272,7 +272,7 @@ export const PARAMS: Record<string, string> = {
   "workspace.connectL4es": "workspace:string",
   "workspace.finishL4es": "workspace:string code:string state:string iss?:string",
   "workspace.deleteL4es": "workspace:string",
-  "workspace.addServerless": "workspace:string size?:string",
+  "workspace.addServerless": "workspace:string size?:string system?:string",
   "workspace.deleteServerless": "workspace:string id:string force?:boolean",
   "workspace.setRelays": "workspace:string relays?:strings",
   "workspace.setWay": "workspace:string way:string on:boolean",
@@ -1115,7 +1115,7 @@ function cloudOp(name: string, params: unknown): Request | null {
     case "workspace.deleteL4es":
       return op("DELETE", () => `${ws()}/l4es`, null);
     case "workspace.addServerless":
-      return op("POST", () => `${ws()}/serverless-stations`, p.pick(["size"]));
+      return op("POST", () => `${ws()}/serverless-stations`, p.pick(["size", "system"]));
     case "workspace.deleteServerless":
       return op("DELETE", () => `${ws()}/serverless-stations/${p.at("id")}${p.bool("force") ? "?force=1" : ""}`, null);
     case "workspace.setRelays":

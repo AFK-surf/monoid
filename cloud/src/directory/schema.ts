@@ -140,6 +140,8 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   db.run(`CREATE TABLE IF NOT EXISTS managed_stations (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL,
     size TEXT NOT NULL, enrollment TEXT UNIQUE, station TEXT, external_id TEXT, failed INTEGER, created_by TEXT NOT NULL, created_at INTEGER NOT NULL)`);
   db.run("CREATE INDEX IF NOT EXISTS managed_stations_by_workspace ON managed_stations (workspace, station)");
+  // (NULL: Linux, as every station made before macOS ones)
+  if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "system")) db.run("ALTER TABLE managed_stations ADD COLUMN system TEXT");
   // A granted L4ES token no binding holds any more (disconnected, replaced by connecting again, its workspace deleted
   // by anyone: every way a binding goes, as these triggers see it) waits here until L4ES took it back (RFC 7009,
   // l4es.ts revokeRetired): L4ES never revokes a client's earlier tokens itself.

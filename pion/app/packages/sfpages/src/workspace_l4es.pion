@@ -114,19 +114,23 @@ fn serverless_group_node(body : view::View, core : settings::Core, here : settin
 }
 
 ///|
-/// What a serverless station's row says at its end: its size, and 启动中 until it joins (启动失败 where its create went
-/// wrong and what it may have made at L4ES is not deleted yet: deleting it again is its row's press).
+/// What a serverless station's row says at its end: its size (after macOS for a macOS one), and 启动中 until it joins
+/// (启动失败 where its create went wrong and what it may have made at L4ES is not deleted yet: deleting it again is its
+/// row's press).
 fn serverless_state(m : codec::Json) -> String {
   if settings::flag(Some(m), "failed") {
     return sf::t("web-pages.settings.serverless.failed")
   }
   let size = sf::t(if settings::text(Some(m), "size") == "large" { "web-pages.settings.serverless.large" } else { "web-pages.settings.serverless.standard" })
+  let size = if settings::text(Some(m), "system") == "macos" { sf::t("web-pages.settings.serverless.macos") + " · " + size } else { size }
   if settings::text(Some(m), "station") == "" { size + " · " + sf::t("web-pages.settings.serverless.starting") } else { size }
 }
 
 ///|
-/// 新建 serverless station: its size chosen (L4ES's default or its large one), then made; it joins as it starts.
+/// 新建 serverless station: its system (Linux, or macOS on L4ES's macOS image) and size (L4ES's default or its large
+/// one) chosen, then made; it joins as it starts.
 pub fn open_new_serverless(core : settings::Core, here : settings::Here, from : sf::Anchor) -> Unit {
+  let macos = signals::signal(false)
   let large = signals::signal(false)
   let busy = fn() { settings::is_doing(core, ["workspace.addServerless"], [("workspace", here.workspace)]) }
   let org = settings::text(settings::field(settings::workspace_view(core, here).value, "l4es"), "org_name")
@@ -136,17 +140,24 @@ pub fn open_new_serverless(core : settings::Core, here : settings::Here, from : 
       v.box(fn(line) {
         line.row(.Is(true)) |> ignore
         line.box(fn(slot) {
+          sf::segmented_node(slot, fn() { [sf::t("web-pages.settings.serverless.linux"), sf::t("web-pages.settings.serverless.macos")] }, fn() { if macos.get() { 1 } else { 0 } }, fn(i) { macos.set(i == 1) }, said=sf::t("web-pages.settings.serverless.system"))
+        }) |> ignore
+      }) |> ignore
+      v.box(fn(line) {
+        line.row(.Is(true)) |> ignore
+        line.box(fn(slot) {
           sf::segmented_node(slot, fn() { [sf::t("web-pages.settings.serverless.standard"), sf::t("web-pages.settings.serverless.large")] }, fn() { if large.get() { 1 } else { 0 } }, fn(i) { large.set(i == 1) }, said=sf::t("web-pages.settings.serverless.size"))
         }) |> ignore
       }) |> ignore
-      sf::words_node(v, fn() { sf::t("web-pages.settings.serverless.lead", args=[("org", org)]) }, fn() { pf_muted }) |> ignore
+      sf::words_node(v, fn() { sf::t(if macos.get() { "web-pages.settings.serverless.leadMacos" } else { "web-pages.settings.serverless.lead" }, args=[("org", org)]) }, fn() { pf_muted }) |> ignore
     }) |> ignore
   }, foot=fn(f, close) {
     f.box(fn(v) {
       sf::style_node(v, fn() { confirm_foot() })
       sf::button_node(v, fn() { sf::t("web-pages.settings.serverless.create") }, fn() {
         let size = if signals::untracked(fn() { large.get() }) { "large" } else { "standard" }
-        settings::act(core, sf::t("web-pages.settings.serverless.add"), "workspace.addServerless", l4es_params(here, [("size", settings::str(size))]), done=sf::t("web-pages.settings.serverless.added"), then=fn(_) { close() })
+        let system = if signals::untracked(fn() { macos.get() }) { "macos" } else { "linux" }
+        settings::act(core, sf::t("web-pages.settings.serverless.add"), "workspace.addServerless", l4es_params(here, [("size", settings::str(size)), ("system", settings::str(system))]), done=sf::t("web-pages.settings.serverless.added"), then=fn(_) { close() })
       }, tone=.Primary, busy=busy, disabled=busy) |> ignore
     }) |> ignore
   })

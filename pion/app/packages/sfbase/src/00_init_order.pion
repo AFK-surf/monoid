@@ -9587,6 +9587,9 @@ let words_keys : String =
 "web-pages.settings.serverless.failed\u{1e}" +
 "web-pages.settings.serverless.large\u{1e}" +
 "web-pages.settings.serverless.lead\u{1e}" +
+"web-pages.settings.serverless.leadMacos\u{1e}" +
+"web-pages.settings.serverless.linux\u{1e}" +
+"web-pages.settings.serverless.macos\u{1e}" +
 "web-pages.settings.serverless.mark\u{1e}" +
 "web-pages.settings.serverless.removeOnly\u{1e}" +
 "web-pages.settings.serverless.removeOnlyConfirm\u{1e}" +
@@ -9594,6 +9597,7 @@ let words_keys : String =
 "web-pages.settings.serverless.size\u{1e}" +
 "web-pages.settings.serverless.standard\u{1e}" +
 "web-pages.settings.serverless.starting\u{1e}" +
+"web-pages.settings.serverless.system\u{1e}" +
 "web-pages.settings.stations.add\u{1e}" +
 "web-pages.settings.stations.namePrompt\u{1e}" +
 "web-pages.settings.stations.noneYet\u{1e}" +
@@ -14444,6 +14448,9 @@ let en_packed : String =
 "Failed to start, tap to delete\u{1e}" +
 "Large\u{1e}" +
 "Runs in the L4ES workspace “{org}”, sleeps when idle and wakes when needed. Its data stays on its own volume.\u{1e}" +
+"Runs macOS in the L4ES workspace “{org}”, sleeps when idle and wakes when needed. Its data stays on its own disk; if L4ES reclaims that disk, the data is lost and you delete and create the station again.\u{1e}" +
+"Linux\u{1e}" +
+"macOS\u{1e}" +
 "Serverless\u{1e}" +
 "Remove from Monoid only\u{1e}" +
 "It cannot be deleted through L4ES now. Monoid stops keeping this station, but its sandbox and data volume stay on L4ES, may keep being billed, and are yours to delete there.\u{1e}" +
@@ -14451,6 +14458,7 @@ let en_packed : String =
 "Size\u{1e}" +
 "Standard\u{1e}" +
 "Starting\u{1e}" +
+"System\u{1e}" +
 "Add station\u{1e}" +
 "Station name\u{1e}" +
 "No stations yet. An admin needs to add one.\u{1e}" +
@@ -19289,6 +19297,9 @@ let ja_packed : String =
 "起動に失敗しました。タップして削除\u{1e}" +
 "大\u{1e}" +
 "L4ES ワークスペース「{org}」で動き、アイドル時は休止し、必要なときに起動します。データは専用のボリュームに保存されます。\u{1e}" +
+"L4ES ワークスペース「{org}」で macOS を動かし、アイドル時は休止し、必要なときに起動します。データは専用のディスクに保存されます。L4ES がそのディスクを回収するとデータは失われるため、削除して作成し直してください。\u{1e}" +
+"Linux\u{1e}" +
+"macOS\u{1e}" +
 "サーバーレス\u{1e}" +
 "Monoid からのみ削除\u{1e}" +
 "現在 L4ES 経由では削除できません。削除すると Monoid はこの Station を記録しなくなりますが、L4ES 上のサンドボックスとデータボリュームは残り、課金が続く場合があります。L4ES でご自身で削除してください。\u{1e}" +
@@ -19296,6 +19307,7 @@ let ja_packed : String =
 "サイズ\u{1e}" +
 "標準\u{1e}" +
 "起動中\u{1e}" +
+"システム\u{1e}" +
 "station を追加\u{1e}" +
 "station 名\u{1e}" +
 "このワークスペースにはまだ station がありません。管理者が追加する必要があります。\u{1e}" +
@@ -24134,6 +24146,9 @@ let ko_packed : String =
 "시작 실패, 탭하여 삭제\u{1e}" +
 "대형\u{1e}" +
 "L4ES 워크스페이스 “{org}”에서 실행되며 유휴 시 절전하고 필요할 때 깨어납니다. 데이터는 전용 볼륨에 보관됩니다.\u{1e}" +
+"L4ES 워크스페이스 “{org}”에서 macOS를 실행하며 유휴 시 절전하고 필요할 때 깨어납니다. 데이터는 전용 디스크에 보관됩니다. L4ES가 그 디스크를 회수하면 데이터가 사라지므로 삭제 후 다시 만들어야 합니다.\u{1e}" +
+"Linux\u{1e}" +
+"macOS\u{1e}" +
 "서버리스\u{1e}" +
 "Monoid에서만 제거\u{1e}" +
 "지금은 L4ES를 통해 삭제할 수 없습니다. 제거하면 Monoid는 이 Station을 더 이상 기록하지 않지만, L4ES의 샌드박스와 데이터 볼륨은 남아 계속 과금될 수 있으니 L4ES에서 직접 삭제해야 합니다.\u{1e}" +
@@ -24141,6 +24156,7 @@ let ko_packed : String =
 "크기\u{1e}" +
 "표준\u{1e}" +
 "시작 중\u{1e}" +
+"시스템\u{1e}" +
 "station 추가\u{1e}" +
 "station 이름\u{1e}" +
 "이 워크스페이스에는 아직 station이 없습니다. 관리자가 추가해야 합니다.\u{1e}" +
@@ -28979,6 +28995,9 @@ let zh_packed : String =
 "启动失败，点按删除\u{1e}" +
 "大\u{1e}" +
 "在 L4ES 工作区「{org}」中运行，空闲时休眠，需要时自动唤醒；数据保存在它自己的数据卷中。\u{1e}" +
+"在 L4ES 工作区「{org}」中运行 macOS，空闲时休眠，需要时自动唤醒；数据保存在它自己的磁盘上，L4ES 回收这块磁盘时会丢失，届时需要删除后重新创建。\u{1e}" +
+"Linux\u{1e}" +
+"macOS\u{1e}" +
 "无服务器\u{1e}" +
 "仅从 Monoid 移除\u{1e}" +
 "现在无法通过 L4ES 删除它。移除后 Monoid 不再记录这个 Station，但它在 L4ES 上的沙箱和数据卷仍然存在并可能继续计费，需要你自己到 L4ES 删除。\u{1e}" +
@@ -28986,6 +29005,7 @@ let zh_packed : String =
 "规格\u{1e}" +
 "标准\u{1e}" +
 "启动中\u{1e}" +
+"系统\u{1e}" +
 "添加 station\u{1e}" +
 "station 名称\u{1e}" +
 "此 workspace 暂无 station，需由管理员添加\u{1e}" +
@@ -33824,6 +33844,9 @@ let zh_tw_packed : String =
 "啟動失敗，點按刪除\u{1e}" +
 "大\u{1e}" +
 "在 L4ES 工作區「{org}」中執行，閒置時休眠，需要時自動喚醒；資料保存在它自己的資料卷中。\u{1e}" +
+"在 L4ES 工作區「{org}」中執行 macOS，閒置時休眠，需要時自動喚醒；資料保存在它自己的磁碟上，L4ES 回收這塊磁碟時會遺失，屆時需要刪除後重新建立。\u{1e}" +
+"Linux\u{1e}" +
+"macOS\u{1e}" +
 "無伺服器\u{1e}" +
 "僅從 Monoid 移除\u{1e}" +
 "現在無法透過 L4ES 刪除它。移除後 Monoid 不再記錄這個 Station，但它在 L4ES 上的沙箱和資料卷仍然存在並可能繼續計費，需要你自己到 L4ES 刪除。\u{1e}" +
@@ -33831,6 +33854,7 @@ let zh_tw_packed : String =
 "規格\u{1e}" +
 "標準\u{1e}" +
 "啟動中\u{1e}" +
+"系統\u{1e}" +
 "新增 station\u{1e}" +
 "station 名稱\u{1e}" +
 "此 workspace 暫無 station，需由管理員新增\u{1e}" +
