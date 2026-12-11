@@ -23,6 +23,7 @@ import { DOWNLOAD_PART } from "../views/downloads.ts";
 import * as logins from "./machine-logins.ts";
 import { filePeekKey, linkPreviewKey } from "./link.ts";
 import { linkPicture, peekPicture, peekShown } from "../peek-pictures.ts";
+import { CACHE_FIRST, CACHE_TITLES_STEP, type CacheChat } from "../db/kept-cache.ts";
 
 const parse = (station: string) => Effect.try({ try: () => StationAddr.parse(station), catch: asCoreError });
 
@@ -850,35 +851,56 @@ export function install(): void {
     });
   };
   // Each chat, called as the chats' list calls it, with the files of its sessions kept (`files`, the most lately read
-  // first), the one keeping most first; those of no chat known apart (`loose`: its sessions' chats let go, or never
-  // held here).
-  // It changes nothing and no page waits on it: asked with the page that shows it (the settings' first screen asks it
-  // ahead of its topics, apps/mbui/e2e/traces/settings-appearance.trace), it lets what came with it be taken (the JS
-  // loop's turn: a call's fiber runs as it is forked, ahead of the messages after it) and their first values go first
-  // (store.ts `turn`, `answered`), then counts what is not counted yet a station at a time, the JS loop's turn between (what
-  // comes in meanwhile is taken, the pages' values sent: `turn`). A call that changes something never waits so: it
-  // takes effect in the core at once (rule 5), whatever pages wait.
-  handlers.cacheUsage = (inner) =>
-    Effect.gen(function* () {
+  // first), the one keeping most first, the first `first` of them (`CACHE_FIRST` where none is said: the few the page
+  // of what is kept shows till all are asked for; how many there are in `count`, what all their messages and files take
+  // in `messages` and `opened`); those of no chat known apart (`loose`: its sessions' chats let go, or never held here).
+  // The settings' first screen and the page of what is kept ask it as it is (what all of it takes, the first few), the
+  // page again for all of them as they are asked for (`first: count`).
+  // It changes nothing and no page waits on it: asked with the page that shows it, it lets what came with it be taken
+  // (the JS loop's turn: a call's fiber runs as it is forked, ahead of the messages after it) and their first values go
+  // first (store.ts `turn`, `answered`), then counts what is not counted yet a station at a time, then reads the counts
+  // and the titles of the chats it answers a page at a time (kept-cache.ts `CacheUsageRead`, `cacheTitles`), the JS
+  // loop's turn between each (what comes in meanwhile is taken, the pages' values sent: `turn`), so no turn of it takes
+  // longer however many chats a database keeps. A call that changes something never waits so: it takes effect in the
+  // core at once (rule 5), whatever pages wait.
+  handlers.cacheUsage = (inner, call) => {
+    const c = call as Extract<Call, { kind: "cacheUsage" }>;
+    return Effect.gen(function* () {
       yield* inner.store.turn();
-      while (inner.data.countLogs()) yield* inner.store.turn();
+      yield* inner.data.logsCounted();
       const drive = yield* inner.driveKept.usage();
       const kept = yield* inner.driveKept.chatFiles();
-      const chats = inner.data.cacheUsage().map(({ view, ...chat }) => ({ ...chat, title: view === null ? null : format.chatTitle(view), files: [] as { bytes: number }[] }));
+      const chats: { chat: CacheChat; titles: (chats: readonly CacheChat[], from: number, most: number) => void; files: { key: string; name: string; size: number; bytes: number; opened: number }[] }[] = [];
+      for (const { read, titles } of inner.data.cacheUsageReads()) {
+        while (!read.step()) yield* inner.store.turn();
+        for (const chat of read.chats()) chats.push({ chat, titles, files: [] });
+      }
       // (each session to the first chat of its station listing it, as the chats come: by its key, not a walk of them)
       const bySession = new Map<string, (typeof chats)[number]>();
-      for (const chat of chats) for (const session of chat.sessions) if (!bySession.has(`${chat.station}\0${session}`)) bySession.set(`${chat.station}\0${session}`, chat);
+      for (const x of chats) for (const session of x.chat.sessions) if (!bySession.has(`${x.chat.station}\0${session}`)) bySession.set(`${x.chat.station}\0${session}`, x);
       const loose: unknown[] = [];
       for (const f of kept) {
         const shown = { key: f.key, name: f.name, size: f.size, bytes: f.bytes, opened: f.used };
-        const chat = bySession.get(`${f.station}\0${f.key}`);
-        if (chat !== undefined) chat.files.push(shown);
+        const x = bySession.get(`${f.station}\0${f.key}`);
+        if (x !== undefined) x.files.push(shown);
         else loose.push({ station: f.station, ...shown });
       }
-      const all = (x: (typeof chats)[number]) => x.files.reduce((n, f) => n + f.bytes, x.bytes);
-      chats.sort((a, b) => all(b) - all(a));
-      return { chats, drive, loose };
+      const files = (x: (typeof chats)[number]) => x.files.reduce((n, f) => n + f.bytes, 0);
+      chats.sort((a, b) => files(b) + b.chat.bytes - (files(a) + a.chat.bytes));
+      const first = Math.min(c.first ?? CACHE_FIRST, chats.length);
+      // (the titles of those answered alone, a page a turn, each of its database)
+      for (let at = 0; at < first; at += CACHE_TITLES_STEP) {
+        yield* inner.store.turn();
+        const of = new Map<(typeof chats)[number]["titles"], CacheChat[]>();
+        for (const x of chats.slice(at, Math.min(first, at + CACHE_TITLES_STEP))) of.set(x.titles, [...(of.get(x.titles) ?? []), x.chat]);
+        for (const [titles, some] of of) titles(some, 0, some.length);
+      }
+      const answered = chats.slice(0, first).map(({ chat: { station, thread, sessions, bytes, view }, files }) => ({ station, thread, sessions, bytes, title: view === null ? null : format.chatTitle(view), files }));
+      const messages = chats.reduce((n, x) => n + x.chat.bytes, 0);
+      const opened = chats.reduce((n, x) => n + files(x), 0);
+      return { chats: answered, count: chats.length, messages, opened, drive, loose };
     });
+  };
   // A chat's files kept go with what is kept of its messages.
   handlers.cacheClear = (inner, call) => {
     const c = call as Extract<Call, { kind: "cacheClear" }>;

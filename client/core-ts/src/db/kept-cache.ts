@@ -1,8 +1,8 @@
 // Kept small files (`file_kept`), parsed Markdown trees (`md_kept`), log byte counts (`log_bytes`), and cache usage (account.ts).
-import type { SqlRow } from "../host.ts";
+import type { Sql, SqlRow, SqlValue } from "../host.ts";
 import { TITLED } from "../titles.ts";
 import { type DbEnv, type J, type MdPut, parse } from "./collection.ts";
-import { type SchemaSnapshot, ensureFilesKept, ensureLogBytes, ensureMdKept, LOG_TABLES } from "./schema.ts";
+import { type SchemaSnapshot, dropLogCountCursor, ensureFilesKept, ensureLogBytes, ensureMdKept, LOG_COUNT_CURSOR, LOG_CURSOR_TABLES, logCountCursorTriggers, logSize, MD_COUNTED } from "./schema.ts";
 
 /// What chats show small, kept (`file_kept`, in characters of base64): at most this much, let go to FILES_KEPT_TO of it
 /// past that; one larger than FILE_KEPT_MOST is not kept (a thumbnail is a few dozen KB). When one was shown is noted
@@ -42,7 +42,7 @@ export class KeptCacheStore {
   #mdSize: number | null = null;
   /// Whether `log_bytes` is kept (schema.ts ensureLogBytes).
   #logBytes = false;
-  /// The tables whose every station's logs are counted in `log_bytes` (countLogs), as far as this core knows.
+  /// The tables whose every station's logs are counted in `log_bytes` (`countLogsStep`), as far as this core knows.
   #logsCounted = new Set<string>();
   /// What the transcripts take as last counted (`transcriptsUsed`), till anything is written.
   #transcripts: number | null | undefined = undefined;
@@ -260,14 +260,15 @@ export class KeptCacheStore {
     if (this.#env.readOnly || (puts.length === 0 && touches.length === 0)) return;
     this.#env.write(() => {
       if (!this.#mdKept) {
-        ensureMdKept(this.#env.sql);
+        ensureMdKept(this.#env.sql, this.#logBytes);
         this.#mdKept = true;
       }
       const put = new Set(puts.map((p) => p.key));
       for (const t of touches) if (!put.has(t.key)) this.#env.sql.run("UPDATE md_kept SET used = ? WHERE station = ? AND key = ?", [t.at, station, t.key]);
       if (puts.length === 0) return;
       // (what all of them take, counted once and then kept count of: a tree is kept with each reply read)
-      this.#mdSize ??= Number(this.#env.sql.all("SELECT coalesce(sum(size), 0) FROM md_kept")[0]?.[0] ?? 0);
+      // (of their counts where every station's are kept, `log_bytes`: a row a chat or agent, not every tree read whole)
+      this.#mdSize ??= Number(this.#env.sql.all(this.#mdCounted() ? "SELECT coalesce(sum(bytes), 0) FROM log_bytes WHERE tbl = 'md_kept'" : "SELECT coalesce(sum(size), 0) FROM md_kept")[0]?.[0] ?? 0);
       for (const p of puts) {
         const was = Number(this.#env.sql.all("SELECT size FROM md_kept WHERE station = ? AND key = ?", [station, p.key])[0]?.[0] ?? 0);
         if (p.replaces !== undefined && p.replaces !== p.key) {
@@ -289,64 +290,112 @@ export class KeptCacheStore {
 
   // ── cache usage and per-chat eviction ──
 
-  /// One step of counting the logs not counted yet (schema.ts ensureLogBytes: each station's of a table, whole, once):
-  /// answers whether any is left. A step reads one station's rows of one table, so the caller can let other work in
-  /// between (station/calls.ts cache.usage); what is written meanwhile the triggers count, and a station counted anew
-  /// is counted whole. Nothing to count where the counts are not kept (a database a newer core wrote) or cannot be
-  /// written (no room, a write of this burst that failed): a step that cannot write says none is left, so a caller's
-  /// loop ends, and what is not counted is read of its rows (cacheUsage).
-  countLogs(): boolean {
-    if (!this.#logBytes || this.#env.readOnly) return false;
-    for (const [table, key] of Object.entries(LOG_TABLES) as [keyof typeof LOG_TABLES, string][]) {
-      if (this.#logsCounted.has(table)) continue;
-      const done = new Set(this.#env.sql.all("SELECT station FROM log_bytes_done WHERE tbl = ?", [table]).map((r) => String(r[0])));
-      if (done.has("")) {
+  /// Whether any log is left to count (`countLogsStep`): none where the counts are not kept (a database a newer core
+  /// wrote) or cannot be written (no room, a write of this burst that failed).
+  logsToCount(): boolean {
+    if (!this.#logBytes || this.#env.readOnly || this.#env.full() || this.#env.failed()) return false;
+    for (const [table] of LOG_CURSOR_TABLES) {
+      if (this.#logsCounted.has(table) || (table === MD_COUNTED && !this.#mdKept)) continue;
+      if (this.#env.sql.all("SELECT 1 FROM log_bytes_done WHERE tbl = ? AND station = ''", [table]).length > 0) this.#logsCounted.add(table);
+      else return true;
+    }
+    return false;
+  }
+
+  /// One step of counting the logs not counted yet (schema.ts ensureLogBytes: each station's of a table, once), in a
+  /// step of the caller's own (account.ts `logBytesTask`): at most `rows` rows of one station's log, after the last it
+  /// counted (`pc_log_count`), by the primary key; a station counted whole (`log_bytes_done`) once its last row is,
+  /// every station's once all are (`''`). The rows before the cursor are kept counted meanwhile by the cursor's
+  /// triggers (schema.ts `logCountCursorTriggers`), made only while a station takes more than one step. Answers whether
+  /// any step is left. 1:1 with pion/client-core store's transcript_room.pion `count_logs_step`.
+  countLogsStep(rows: number): boolean {
+    const sql = this.#env.sql;
+    const limit = Math.max(1, Math.floor(rows));
+    for (const [table, key, num] of LOG_CURSOR_TABLES) {
+      // (the trees where none is kept yet: none to count, and those kept from now on counted as they are kept)
+      if (this.#logsCounted.has(table) || (table === MD_COUNTED && !this.#mdKept)) continue;
+      if (sql.all("SELECT 1 FROM log_bytes_done WHERE tbl = ? AND station = ''", [table]).length > 0) {
         this.#logsCounted.add(table);
         continue;
       }
-      // (each station of the table, seeking to the next in its key: DISTINCT would walk every row)
-      const stations = this.#env.sql.all(
-        `WITH RECURSIVE s(station) AS (
-           SELECT min(station) FROM ${table}
-           UNION ALL
-           SELECT (SELECT min(t.station) FROM ${table} t WHERE t.station > s.station) FROM s WHERE s.station IS NOT NULL
-         ) SELECT station FROM s WHERE station IS NOT NULL`,
-      ).map((r) => String(r[0]));
-      const next = stations.find((st) => !done.has(st));
-      if (this.#env.full() || this.#env.failed()) return false;
-      let wrote = false;
-      this.#env.write(() => {
-        if (next === undefined) {
-          // (every station of the table counted, listed in this same step: from now on all of them are; a count of one
-          // not counted, were there one, goes)
-          this.#env.sql.run("DELETE FROM log_bytes WHERE tbl = ? AND station NOT IN (SELECT station FROM log_bytes_done WHERE tbl = ?)", [table, table]);
-          this.#env.sql.run("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES (?, '')", [table]);
-          this.#env.sql.run("DELETE FROM log_bytes_done WHERE tbl = ? AND station <> ''", [table]);
-          wrote = true;
-          return;
+      const cursorMade = sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pc_log_count'").length > 0;
+      // (a station counted in parts: taken up after its last row counted; one the other core counted whole since, or
+      // gone, let go of)
+      let at: [string, SqlValue, SqlValue] | null = null;
+      if (cursorMade) {
+        const c = sql.all("SELECT c.station, c.k, c.n, EXISTS (SELECT 1 FROM log_bytes_done d WHERE d.tbl = c.tbl AND d.station IN ('', c.station)) FROM pc_log_count c WHERE c.tbl = ?", [table])[0];
+        if (c !== undefined) {
+          if (Number(c[3]) !== 0) {
+            dropLogCountCursor(sql, table);
+            return true;
+          }
+          at = [String(c[0]), c[1]!, c[2]!];
         }
-        this.#env.sql.run("DELETE FROM log_bytes WHERE tbl = ? AND station = ?", [table, next]);
-        this.#env.sql.run(`INSERT INTO log_bytes (tbl, station, id, bytes) SELECT ?, station, ${key}, sum(length(json)) FROM ${table} WHERE station = ? GROUP BY ${key} HAVING sum(length(json)) <> 0`, [table, next]);
-        this.#env.sql.run("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES (?, ?)", [table, next]);
-        wrote = true;
-      });
-      if (!wrote || this.#env.failed()) return false;
-      if (next === undefined) this.#logsCounted.add(table);
+      }
+      let station: string;
+      if (at !== null) station = at[0];
+      else {
+        // (each station of the table not counted yet, seeking to the next in its key: DISTINCT would walk every row)
+        const next = sql.all(
+          `WITH RECURSIVE s(station) AS (SELECT min(station) FROM ${table} UNION ALL SELECT (SELECT min(t.station) FROM ${table} t WHERE t.station > s.station) FROM s WHERE s.station IS NOT NULL) SELECT station FROM s WHERE station IS NOT NULL AND NOT EXISTS (SELECT 1 FROM log_bytes_done d WHERE d.tbl = ? AND d.station IN ('', s.station)) LIMIT 1`,
+          [table],
+        )[0];
+        if (next === undefined) {
+          // (every station of the table counted: from now on all of them are; a count of one not counted goes)
+          sql.run("DELETE FROM log_bytes WHERE tbl = ?1 AND NOT EXISTS (SELECT 1 FROM log_bytes_done d WHERE d.tbl = ?1 AND d.station IN ('', log_bytes.station))", [table]);
+          sql.run("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES (?, '')", [table]);
+          sql.run("DELETE FROM log_bytes_done WHERE tbl = ? AND station <> ''", [table]);
+          this.#logsCounted.add(table);
+          return true;
+        }
+        station = String(next[0]);
+        // (a station begun: what was counted of it before goes, to be counted anew)
+        sql.run("DELETE FROM log_bytes WHERE tbl = ? AND station = ?", [table, station]);
+      }
+      const got =
+        at === null
+          ? sql.all(`SELECT ${key}, ${num}, ${logSize(table)} FROM ${table} WHERE station = ? ORDER BY ${key}, ${num} LIMIT ?`, [station, limit])
+          : sql.all(`SELECT ${key}, ${num}, ${logSize(table)} FROM ${table} WHERE station = ? AND (${key}, ${num}) > (?, ?) ORDER BY ${key}, ${num} LIMIT ?`, [station, at[1], at[2], limit]);
+      // (each log's rows next to each other, in the key's order: one count put a log)
+      for (let i = 0; i < got.length; ) {
+        const id = got[i]![0];
+        let bytes = 0;
+        for (; i < got.length && got[i]![0] === id; i++) bytes += Number(got[i]![2] ?? 0);
+        if (bytes !== 0) sql.run("INSERT INTO log_bytes (tbl, station, id, bytes) VALUES (?, ?, ?, ?) ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes", [table, station, id!, bytes]);
+      }
+      if (got.length < limit) {
+        // (its last row counted: the station whole, its cursor and triggers let go of)
+        if (cursorMade) dropLogCountCursor(sql, table);
+        sql.run("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES (?, ?)", [table, station]);
+        return true;
+      }
+      const last = got[got.length - 1]!;
+      if (!cursorMade) sql.exec(LOG_COUNT_CURSOR);
+      sql.run("INSERT OR REPLACE INTO pc_log_count (tbl, station, k, n) VALUES (?, ?, ?, ?)", [table, station, last[0]!, last[1]!]);
+      // (its triggers made with its first part, standing until it is whole)
+      if (at === null) for (const [, statement] of logCountCursorTriggers(table)) sql.exec(statement);
       return true;
     }
     return false;
   }
 
-  /// Whether every station's transcripts are counted in `log_bytes` (`countLogs`).
+  /// Whether every station's transcripts are counted in `log_bytes` (`countLogsStep`).
   transcriptsCounted(): boolean {
     if (!this.#logBytes || this.#env.readOnly) return false;
     if (!this.#logsCounted.has("transcript") && this.#env.sql.all("SELECT 1 FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''").length > 0) this.#logsCounted.add("transcript");
     return this.#logsCounted.has("transcript");
   }
 
+  /// Whether every station's trees are counted in `log_bytes` (`countLogsStep`).
+  #mdCounted(): boolean {
+    if (!this.#logBytes || this.#env.readOnly) return false;
+    if (!this.#logsCounted.has(MD_COUNTED) && this.#env.sql.all("SELECT 1 FROM log_bytes_done WHERE tbl = 'md_kept' AND station = ''").length > 0) this.#logsCounted.add(MD_COUNTED);
+    return this.#logsCounted.has(MD_COUNTED);
+  }
+
   /// What the agents' transcripts take, in characters of their JSON (`length(json)`, as `log_bytes` counts every log,
   /// `cacheUsage` and `md_kept` too: near enough their bytes), of their counts, never of their rows; null until every
-  /// station's are counted (`countLogs`), or where they cannot be. Kept till anything is written (`invalidate`).
+  /// station's are counted (`countLogsStep`), or where they cannot be. Kept till anything is written (`invalidate`).
   transcriptsUsed(): number | null {
     if (this.#transcripts !== undefined) return this.#transcripts;
     if (!this.transcriptsCounted()) return null;
@@ -368,73 +417,20 @@ export class KeptCacheStore {
   /// What this database keeps of each chat (a thread): its entries, its sessions' transcripts and what it shows small, in
   /// characters of their JSON (near enough their bytes), with its sessions and what of its row says what it is called
   /// (`view`: format.ts chatTitle's fields, null when no row is held); what a session has counted with its first
-  /// thread. For the device's page of what it keeps (`cache.usage`). Its logs are read of what they are counted at
-  /// (`log_bytes`, counted first where they are not: countLogs), never of their rows.
-  cacheUsage(): { station: string; thread: number; view: J | null; sessions: string[]; bytes: number }[] {
-    while (this.countLogs());
-    // (read of the counts only where every table's are whole: where a step could not be written, of the rows)
-    const counted = this.#logBytes && !this.#env.readOnly && Object.keys(LOG_TABLES).every((t) => this.#logsCounted.has(t));
-    const out = new Map<string, { station: string; thread: number; view: J | null; sessions: string[]; bytes: number }>();
-    const of = (station: string, thread: number) => {
-      const k = `${station}\0${thread}`;
-      let row = out.get(k);
-      if (row === undefined) out.set(k, (row = { station, thread, view: null, sessions: [], bytes: 0 }));
-      return row;
-    };
-    const logs = counted
-      ? this.#env.sql.all("SELECT tbl, station, id, bytes FROM log_bytes")
-      : [
-          ...this.#env.sql.all("SELECT 'entry', station, thread, sum(length(json)) FROM entry GROUP BY station, thread"),
-          ...this.#env.sql.all("SELECT 'transcript', station, session, sum(length(json)) FROM transcript GROUP BY station, session"),
-        ];
-    for (const r of logs) if (r[0] === "entry") of(r[1] as string, Number(r[2])).bytes += Number(r[3] ?? 0);
-    const firstThread = new Map<string, number>();
-    for (const r of this.#env.sql.all("SELECT station, session, thread FROM thread_member ORDER BY station, session, thread")) {
-      const [station, session, thread] = [r[0] as string, r[1] as string, r[2] as number];
-      of(station, thread).sessions.push(session);
-      if (!firstThread.has(`${station}\0${session}`)) firstThread.set(`${station}\0${session}`, thread);
-    }
-    for (const r of logs) {
-      if (r[0] !== "transcript") continue;
-      const thread = firstThread.get(`${r[1] as string}\0${r[2] as string}`);
-      if (thread !== undefined) of(r[1] as string, thread).bytes += Number(r[3] ?? 0);
-    }
-    if (this.#filesKept) {
-      for (const r of this.#env.sql.all("SELECT station, session, sum(size) FROM file_kept GROUP BY station, session")) {
-        const thread = firstThread.get(`${r[0] as string}\0${r[1] as string}`);
-        if (thread !== undefined) of(r[0] as string, thread).bytes += Number(r[2] ?? 0);
-      }
-    }
-    if (this.#mdKept) {
-      for (const r of this.#env.sql.all("SELECT station, of, sum(size) FROM md_kept GROUP BY station, of")) {
-        const [station, at] = [r[0] as string, r[1] as string];
-        const thread = at.startsWith("t:") ? Number(at.slice(2)) : firstThread.get(`${station}\0${at.slice(2)}`);
-        if (thread !== undefined && Number.isInteger(thread)) of(station, thread).bytes += Number(r[2] ?? 0);
-      }
-    }
-    const shown = [...out.values()].filter((r) => r.bytes > 0);
-    // (each row's fields its title is made of, by SQLite, in one statement: neither a statement nor a whole row parsed
-    // here a chat)
-    if (shown.length > 0) {
-      const keys = JSON.stringify(shown.map((r) => [r.station, r.thread]));
-      const rows = this.#env.sql.all(
-        `SELECT t.station, t.id, json_type(t.json), ${TITLED.map((k) => `CASE json_type(t.json, '$.${k}') WHEN 'text' THEN json_extract(t.json, '$.${k}') END`).join(", ")}
-         FROM json_each(?) AS k JOIN thread AS t ON t.station = k.value ->> 0 AND t.id = k.value ->> 1`,
-        [keys],
-      );
-      // (each a text, or not there: what is not a text is nothing to chatTitle; a record that is JSON's null, none)
-      for (const r of rows) {
-        const row = out.get(`${r[0] as string}\0${r[1] as number}`);
-        if (row === undefined || r[2] === "null") continue;
-        const view: Record<string, string> = {};
-        TITLED.forEach((k, i) => {
-          const v = r[3 + i];
-          if (typeof v === "string") view[k] = v;
-        });
-        row.view = view;
-      }
-    }
-    return shown;
+  /// thread. For the device's page of what it keeps (`cache.usage`), read a step at a time (`CacheUsageRead`). Its logs
+  /// and trees are read of what they are counted at (`log_bytes`, counted first where they are not: `countLogsStep`),
+  /// never of their rows.
+  cacheUsageRead(): CacheUsageRead {
+    return new CacheUsageRead(this.#env.sql, this.#logBytes, this.#filesKept);
+  }
+
+  /// `cacheUsageRead` read whole at once, each chat's title read with it (a test's, the parity driver's).
+  cacheUsage(): CacheChat[] {
+    const read = this.cacheUsageRead();
+    while (!read.step()) continue;
+    const chats = read.chats();
+    for (let at = 0; at < chats.length; at += CACHE_TITLES_STEP) cacheTitles(this.#env.sql, chats, at, CACHE_TITLES_STEP);
+    return chats;
   }
 
   /// Forgets what is kept of a chat: its entries, its sessions' transcripts and what it shows small (read again from its
@@ -454,5 +450,161 @@ export class KeptCacheStore {
         this.#mdSize = null;
       }
     });
+  }
+}
+
+/// A chat as the device's page of what it keeps counts it (`cacheUsage`).
+export type CacheChat = { station: string; thread: number; view: J | null; sessions: string[]; bytes: number };
+
+/// The most rows one step of `CacheUsageRead` reads, and the most chats one step of `cacheTitles` reads the titles of:
+/// each a statement seeking by its table's primary key, so a step's work stays bounded (a few milliseconds of a
+/// phone's) however many chats a database keeps. 1:1 with pion/client-core store's cache_usage.pion.
+export const CACHE_ROWS_STEP = 1024;
+export const CACHE_TITLES_STEP = 32;
+/// The chats `cache.usage` answers with their titles where it is not told how many: those the device's page of what it
+/// keeps shows until all are asked for (pion/app settings' `kept_first`).
+export const CACHE_FIRST = 8;
+
+/// What a database keeps of each chat (`cacheUsage`), read a step at a time (`step`, till it says it is done): the
+/// counts (`log_bytes`), the sessions of each chat (`thread_member`) and what each session shows small (`file_kept`),
+/// each read by its primary key a page at a time after the last row read. Each row is read once: one written meanwhile
+/// is counted where the read has not passed it yet, and the next read counts the rest (what it keeps is as it is asked,
+/// near enough); on a database nothing writes, what reading all of it at once says. The chats keep the order they
+/// came in: those of a thread's entries counted, then those of a session, of a session's transcript, of what it shows
+/// small, of the trees read for them.
+export class CacheUsageRead {
+  readonly #sql: Sql;
+  readonly #files: boolean;
+  #phase: 0 | 1 | 2 | 3;
+  /// The last row read of the table read now (its primary key), none before its first.
+  #at: SqlValue[] | null = null;
+  readonly #out = new Map<string, CacheChat>();
+  readonly #firstThread = new Map<string, number>();
+  /// What sessions' transcripts and trees take, as counted: told to their chats once the chats' sessions are read.
+  readonly #transcripts: [string, string, number][] = [];
+  readonly #trees: [string, string, number][] = [];
+  /// The session whose files are summed now (`station␀session`), and what they take so far.
+  #filesOf: string | null = null;
+  #filesSum = 0;
+
+  constructor(sql: Sql, logBytes: boolean, filesKept: boolean) {
+    this.#sql = sql;
+    this.#files = filesKept;
+    // (never of the rows: where the counts are not kept, what is counted of it: nothing)
+    this.#phase = logBytes ? 0 : 1;
+  }
+
+  #of(station: string, thread: number): CacheChat {
+    const k = `${station}\0${thread}`;
+    let row = this.#out.get(k);
+    if (row === undefined) this.#out.set(k, (row = { station, thread, view: null, sessions: [], bytes: 0 }));
+    return row;
+  }
+
+  /// One page read: whether all of it is.
+  step(): boolean {
+    const sql = this.#sql;
+    const at = this.#at;
+    if (this.#phase === 0) {
+      const rows = at === null
+        ? sql.all("SELECT tbl, station, id, bytes FROM log_bytes ORDER BY tbl, station, id LIMIT ?", [CACHE_ROWS_STEP])
+        : sql.all("SELECT tbl, station, id, bytes FROM log_bytes WHERE (tbl, station, id) > (?, ?, ?) ORDER BY tbl, station, id LIMIT ?", [...at, CACHE_ROWS_STEP]);
+      for (const r of rows) {
+        if (r[0] === "entry") this.#of(r[1] as string, Number(r[2])).bytes += Number(r[3] ?? 0);
+        else if (r[0] === "transcript") this.#transcripts.push([r[1] as string, String(r[2]), Number(r[3] ?? 0)]);
+        else if (r[0] === MD_COUNTED) this.#trees.push([r[1] as string, String(r[2]), Number(r[3] ?? 0)]);
+      }
+      return this.#next(rows, 3, 1);
+    }
+    if (this.#phase === 1) {
+      const rows = at === null
+        ? sql.all("SELECT station, session, thread FROM thread_member ORDER BY station, session, thread LIMIT ?", [CACHE_ROWS_STEP])
+        : sql.all("SELECT station, session, thread FROM thread_member WHERE (station, session, thread) > (?, ?, ?) ORDER BY station, session, thread LIMIT ?", [...at, CACHE_ROWS_STEP]);
+      for (const r of rows) {
+        const [station, session, thread] = [r[0] as string, r[1] as string, r[2] as number];
+        this.#of(station, thread).sessions.push(session);
+        if (!this.#firstThread.has(`${station}\0${session}`)) this.#firstThread.set(`${station}\0${session}`, thread);
+      }
+      if (rows.length === CACHE_ROWS_STEP) return this.#next(rows, 3, 1);
+      for (const [station, session, bytes] of this.#transcripts) {
+        const thread = this.#firstThread.get(`${station}\0${session}`);
+        if (thread !== undefined) this.#of(station, thread).bytes += bytes;
+      }
+      return this.#next(rows, 3, this.#files ? 2 : 3);
+    }
+    if (this.#phase === 2) {
+      const rows = at === null
+        ? sql.all("SELECT station, session, name, kind, size FROM file_kept ORDER BY station, session, name, kind LIMIT ?", [CACHE_ROWS_STEP])
+        : sql.all("SELECT station, session, name, kind, size FROM file_kept WHERE (station, session, name, kind) > (?, ?, ?, ?) ORDER BY station, session, name, kind LIMIT ?", [...at, CACHE_ROWS_STEP]);
+      for (const r of rows) {
+        const of = `${r[0] as string}\0${r[1] as string}`;
+        if (of !== this.#filesOf) this.#filesTold();
+        this.#filesOf = of;
+        this.#filesSum += Number(r[4] ?? 0);
+      }
+      if (rows.length < CACHE_ROWS_STEP) this.#filesTold();
+      return this.#next(rows, 4, 3);
+    }
+    return true;
+  }
+
+  /// What the session summed now keeps of the files it shows small told to its first chat.
+  #filesTold(): void {
+    if (this.#filesOf !== null) {
+      const thread = this.#firstThread.get(this.#filesOf);
+      const [station] = this.#filesOf.split("\0");
+      if (thread !== undefined) this.#of(station!, thread).bytes += this.#filesSum;
+    }
+    this.#filesOf = null;
+    this.#filesSum = 0;
+  }
+
+  /// After a page of `keys` columns of primary key: the next page after its last row, or the next table where it was the
+  /// last (`then`); whether all is read.
+  #next(rows: SqlRow[], keys: number, then: 0 | 1 | 2 | 3): boolean {
+    if (rows.length === CACHE_ROWS_STEP) {
+      this.#at = rows[rows.length - 1]!.slice(0, keys);
+      return false;
+    }
+    this.#at = null;
+    this.#phase = then;
+    if (then !== 3) return false;
+    // (the trees last, each told to its chat, or to its session's first: as they were read of `md_kept`)
+    for (const [station, at, bytes] of this.#trees) {
+      const thread = at.startsWith("t:") ? Number(at.slice(2)) : this.#firstThread.get(`${station}\0${at.slice(2)}`);
+      if (thread !== undefined && Number.isInteger(thread)) this.#of(station, thread).bytes += bytes;
+    }
+    this.#trees.length = 0;
+    return true;
+  }
+
+  /// The chats keeping anything, in the order they came in (their titles not read: `cacheTitles`).
+  chats(): CacheChat[] {
+    return [...this.#out.values()].filter((r) => r.bytes > 0);
+  }
+}
+
+/// The titles of `chats[from, from + most)` read (`view`): each row's fields its title is made of, by SQLite, in one
+/// statement, its record parsed once (neither a statement nor a whole row parsed here a chat).
+export function cacheTitles(sql: Sql, chats: readonly CacheChat[], from: number, most: number): void {
+  const some = chats.slice(from, from + most);
+  if (some.length === 0) return;
+  const by = new Map(some.map((c) => [`${c.station}\0${c.thread}`, c]));
+  const rows = sql.all(
+    `SELECT t.station, t.id, json_type(t.json), json_extract(t.json, ${TITLED.map((k) => `'$.${k}'`).join(", ")})
+     FROM json_each(?) AS k JOIN thread AS t ON t.station = k.value ->> 0 AND t.id = k.value ->> 1`,
+    [JSON.stringify(some.map((c) => [c.station, c.thread]))],
+  );
+  // (each a text, or not there: what is not a text is nothing to chatTitle; a record that is JSON's null, none)
+  for (const r of rows) {
+    const chat = by.get(`${r[0] as string}\0${r[1] as number}`);
+    if (chat === undefined || r[2] === "null") continue;
+    const values = JSON.parse(String(r[3])) as unknown[];
+    const view: Record<string, string> = {};
+    TITLED.forEach((k, i) => {
+      const v = values[i];
+      if (typeof v === "string") view[k] = v;
+    });
+    chat.view = view;
   }
 }

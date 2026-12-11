@@ -265,6 +265,12 @@ pub fn subchats_counts_node(parent : view::View, opened : () -> Array[sfbase::Op
   let need_count = fn() { subchats_need_count(subchats()) }
   parent.box(fn(counts) {
     sf::style_node(counts, fn() { subchats_counts() }, in_row=true, loc="src/sfpages/subchats_node.pion@stillfail")
+    // (how many it leads in all, first: what the counts after it are of)
+    counts.show(at_once=true, fn() { subchats().length() > 1 }, fn(all) {
+      sf::words_node(all, fn() { sf::t("web-pages.chat.subchatsTotal", args=[("n", subchats().length().to_string())]) }, fn() { subchats_count_words }, loc="src/sfpages/subchats_node.pion@stillfail")
+      .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/subchats_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/subchats_node.pion@stillfail")
     counts.show(at_once=true, fn() { running_count() > 0 }, fn(rn) {
       sf::words_node(rn, fn() { sf::t("web-pages.chat.subchatsRunning", args=[("n", running_count().to_string())]) }, fn() { subchats_count_words }, loc="src/sfpages/subchats_node.pion@stillfail")
       .ink(.By(fn() { sf::theme().p.warn_ink }), loc="src/sfpages/subchats_node.pion@stillfail")
@@ -656,8 +662,7 @@ fn subchat_row_node(row : view::View, item : () -> Option[sfbase::OpenedChat], f
 /// `here` (the station of the chat that leads it); its second line
 /// the message's words a search matched (`found`), else where it stands (subchat_row_state_text, its lead a mark of its
 /// own), else its last message; its agents' marks in its foot's end corner (their models their tip). As high as a chat's
-/// row unless, as it was made, it was archived or ended with nothing to say under its title (one line then, a second
-/// only for what comes). Tips in the panel's
+/// row unless it was archived as it was made (nothing under its title but what a search matched). Tips in the panel's
 /// tip layer, else the window's.
 pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::OpenedChat], at : sf::ListAt, found? : () -> String, here? : String) -> Unit {
   let found = match found { Some(v) => v, None => fn() { "" } }
@@ -678,7 +683,7 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
     last: "",
     station_emoji: "",
     station_icon: "",
-    agents: [],
+    agents: [], since: Option::None
   }
   let o = fn() { item().unwrap_or(none) }
   let tone = fn() { sfbase::opened_tone(o()) }
@@ -707,17 +712,13 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
     }
   }
   let t = fn() { sf::theme() }
-  // (archived as it is made: it stays so, its row made again under another group's head as that changes; ended with
-  // nothing under its title as it is made: one line, never an empty second. `made_high` is untracked so `high` stays
-  // fixed at mount; if `last` or `found` arrives asynchronously later, the hugging `item` row grows to two lines and
-  // agents move from inline in the head to the trailing corner)
-  let made_high = signals::untracked(fn() { !o().archived && (line_kind() != 0 || !subchat_is_done(o())) })
-  let two_lines = fn() { made_high || line_kind() != 0 }
-  sf::list_row_node(row, at, high=made_high, corner?=if at != .Whole {
+  // (archived as it is made: it stays so, its row made again under another group's head as that changes)
+  let made_archived = signals::untracked(fn() { o().archived })
+  sf::list_row_node(row, at, high=!made_archived, corner?=if at != .Whole {
     Some(fn(k : view::View) { row_agents_node(k, tips, agents) })
   } else {
     Option::None
-  }, corner_shown=fn() { two_lines() && !agents().is_empty() }, corner_w=fn() { row_agents_w_node(row, agents()) }, end_slot=kind_slot_w, corner_end=fn() { row_agents_end_w_node(row, agents()) }, fn(h) {
+  }, corner_shown=fn() { !agents().is_empty() }, corner_w=fn() { row_agents_w_node(row, agents()) }, end_slot=kind_slot_w, corner_end=fn() { row_agents_end_w_node(row, agents()) }, fn(h) {
     h.show(fn() { tone() != "" }, along_row=true, fn(m) {
       sf::style_node(m, fn() { mark_slot() }, in_row=true, loc="src/sfpages/subchats_node.pion@stillfail")
       chat_mark_node(m, tone, echoed=fn() { line_kind() == 2 && lead() == "wait" })
@@ -735,11 +736,6 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
       |> ignore
     }, loc="src/sfpages/subchats_node.pion@stillfail")
     |> ignore
-    // (one-line ended row: agents sit inline beside the title before the station mark so neither overlaps)
-    h.show(fn() { at != .Whole && !two_lines() && !agents().is_empty() }, along_row=true, fn(a) {
-      a.shrink(.Is(0.0), loc="src/sfpages/subchats_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
-      row_agents_node(a, tips, agents)
-    }, loc="src/sfpages/subchats_node.pion@stillfail")
     // the station it runs on, by its mark: last, in the same column at every row's end (chat_row_node's)
     h.pick(fn() {
       if o().chat.station != here && sf::has_station_mark(o().station_emoji, o().station_icon) {
@@ -759,8 +755,8 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
       sf::tip_node(tips, s, fn() { o().chat.station_name }, within=true) |> ignore
     }, loc="src/sfpages/subchats_node.pion@stillfail")
   }, fn(u) {
-    // (made one line high, none under its title but what comes)
-    u.show(two_lines, fn(l) {
+    // (archived, none under its title but the words a search matched)
+    u.show(fn() { !made_archived || line_kind() != 0 }, fn(l) {
       sf::list_row_line_node(l, fn(m) {
         m.box(fn(s) {
           s.grow(.Is(1.0), loc="src/sfpages/subchats_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/subchats_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
@@ -781,9 +777,31 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
           }, loc="src/sfpages/subchats_node.pion@stillfail")
         }, loc="src/sfpages/subchats_node.pion@stillfail")
         |> ignore
+        // (at work: how long its turn has run, at its line's end, going on each minute while shown. When it last moved
+        // on is not said: its record knows only when a turn began or ended, so a long one at work would read as stuck)
+        m.show(at_once=true, fn() { tone() == "busy" && o().since is Some(_) }, fn(c) {
+          sf::style_node(c, fn() { subchat_clock_box() }, in_row=true, loc="src/sfpages/subchats_node.pion@stillfail")
+          let minutes = signals::signal(0)
+          let shown_at = c.cause_at()
+          let minute_past = sf::waited_past_node(c, fn() { shown_at + minutes.get().to_double() * 60000.0 }, 60000.0)
+          c.reacts(minute_past, fn(past) { if past { minutes.set(minutes.untracked() + 1) } })
+          let words = fn() {
+            minutes.get() |> ignore
+            subchat_clock_words(o().since, (sfbase::src_now.v)())
+          }
+          sf::words_node(c, words, fn() { subchat_clock }, loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/subchats_node.pion@stillfail")
       }, loc="src/sfpages/subchats_node.pion@stillfail")
     }, loc="src/sfpages/subchats_node.pion@stillfail")
   }, loc="src/sfpages/subchats_node.pion@stillfail")
+}
+
+///|
+/// What a sub-chat at work's row says at its line's end at the core's moment `now`, its turn running since `since`: how
+/// long it has run ("" where it is not known).
+fn subchat_clock_words(since : Option[Double], now : Double) -> String {
+  guard since is Some(st) else { return "" }
+  sf::t("web-pages.chat.subchatRunFor", args=[("time", sfbase::elapsed(sf::dmax(now - st, 0.0)))])
 }
 
 ///|

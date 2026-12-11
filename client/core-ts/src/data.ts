@@ -8,6 +8,7 @@
 import { Deferred, Effect, Fiber, Queue, Semaphore } from "effect";
 import { OVERVIEW_CHAT, OVERVIEW_PROFILED, OVERVIEW_SETTINGS, ROOM_BACK_PAGES } from "./db/schema.ts";
 import { CLOSED_JOBS_KEPT } from "./db/jobs.ts";
+import { Maint, type MaintEvent, type Quiet, type Task, errorKind, keptKey, keptOf, specOf } from "./db/maintenance.ts";
 import { AccountDb, LIST_OF, MD_SHOWN_EVERY, foundOf, type ChatFound, type Changes, type Derive, type HeadRow, type ListKind, type LogTable, type MdPut, type MovedTo, type RowChange, frozen } from "./db/account.ts";
 import type { SharedMarkKind, SharedMarksSnapshot, SharedMeta, SharedSyncTags } from "./db/chats.ts";
 import type { SyncTagRecord } from "./db/docs.ts";
@@ -25,13 +26,14 @@ import {
   type ChatWindowMatchSpec,
   type ReadKey,
 } from "./db/chat-reads.ts";
-import type { Host, Sql, SqlRow, SqlValue } from "./host.ts";
+import type { Host, Sql, SqlBudget, SqlRow, SqlValue } from "./host.ts";
 import { HostError, SqlError, sqlError } from "./host.ts";
 import { olderMdKeys, type MdStore } from "./markdown.ts";
 import { topicKey, type Topic } from "./protocol.ts";
 import { Marks, signal, tracking, untracked, type Source as ReactiveSource } from "./reactive.ts";
 import type { Runner } from "./runtime.ts";
 import { equal, get, isObject, parseJson, toJsonBytes, u64 } from "./util.ts";
+import { readingsOf } from "./overview-readings.ts";
 import * as model from "./shapes/model.ts";
 import { worded, type SharedSidecar, type Words } from "./chat-row.ts";
 import { rowWords, type Marks as StationMarks } from "./station/rows-made.ts";
@@ -433,8 +435,9 @@ const KEPT_CHECK_MS = 10_000;
 const KEPT_FULL_BACKOFF_MS = 10 * 60_000;
 /// Minimum interval between runtime room-reclamation runs triggered by eviction (startup always runs once).
 const ROOM_BACK_EVERY_MS = 5 * 60_000;
-/// How many jobs over one step of letting them go looks at (`#pruneClosedJobs`): a transaction of a few hundred rows.
-export const CLOSED_JOBS_STEP = 500;
+/// How many jobs over one step of letting them go looks at at most (`jobs.prune`, db/maintenance.json): a transaction
+/// of a few hundred rows.
+export const CLOSED_JOBS_STEP = specOf("jobs.prune").n;
 
 /// What a database's state says through the `status` topic: a burst not written for want of room, a database a newer
 /// core wrote (read only), one another process holds.
@@ -493,9 +496,42 @@ class Watched implements Sql {
   readonly #inner: Sql;
   readonly #onDamaged: (error: SqlError) => void;
 
+  /// The host's budgets, carried where it has them (host-of.ts `Sql.allWithin`, `runWithin`, `step`): what the
+  /// database keeps up runs under them (db/maintenance.ts), damage found by them told as by any statement.
+  readonly allWithin?: Sql["allWithin"];
+  readonly runWithin?: Sql["runWithin"];
+  readonly step?: Sql["step"];
+
   constructor(inner: Sql, onDamaged: (error: SqlError) => void) {
     this.#inner = inner;
     this.#onDamaged = onDamaged;
+    if (inner.allWithin) {
+      this.allWithin = (budget, sql, params) => {
+        try {
+          return inner.allWithin!(budget, sql, params);
+        } catch (e) {
+          return this.#saw(e);
+        }
+      };
+    }
+    if (inner.runWithin) {
+      this.runWithin = (budget, sql, params) => {
+        try {
+          return inner.runWithin!(budget, sql, params);
+        } catch (e) {
+          return this.#saw(e);
+        }
+      };
+    }
+    if (inner.step) {
+      this.step = <T>(budget: SqlBudget, fn: () => T) => {
+        try {
+          return inner.step!(budget, fn);
+        } catch (e) {
+          return this.#saw(e);
+        }
+      };
+    }
   }
 
   #saw(e: unknown): never {
@@ -709,6 +745,10 @@ export class Data {
   readonly #archiveFilters = new Map<string, { db: AccountDb; rev: number; projects?: readonly [string, number][]; tags?: readonly [string, number][] }>();
   readonly #listReads = new Map<string, { signal: ReactiveSource<boolean>; station: string; kind: ListKind }>();
   readonly #slackNamesReads = new Map<string, { signal: ReactiveSource<number>; revision: number; names: [string, string][]; sawDifferent: boolean }>();
+  /// Each station's readings held over its overview kept (`overview-readings.ts`), never written, and the overview
+  /// shown of them, made again only as either moves.
+  readonly #readings = new Map<string, Readonly<Record<string, unknown>>>();
+  readonly #readingsShown = new Map<string, { kept: unknown; readings: unknown; shown: unknown }>();
   readonly #modelEdits = new Map<string, { models?: unknown; disabledModels?: unknown; changed: unknown[] }>();
   /// How the views make what is kept beside a record (makes; db/kept.ts).
   readonly #makers = new Map<AnyKept, Maker<unknown>>();
@@ -752,24 +792,13 @@ export class Data {
   readonly #kept: number | undefined;
   readonly #phone: () => boolean;
   readonly #shown = new Map<string, number>();
-  /// A room check already running for an account; writes during it do not start another one.
-  readonly #keeping = new Set<AccountDb>();
-  /// Accounts letting go of jobs over past what is kept (`#pruneClosedJobs`).
-  readonly #pruningJobs = new Set<AccountDb>();
-  #pruneWaiters: Deferred.Deferred<void>[] = [];
-  /// Accounts currently giving unused pages back to the device (`#giveBackRoom`).
-  readonly #givingBack = new Set<AccountDb>();
-  /// Accounts building deferred `LOG_NUMBERS` indexes in the background (`#ensureLogNumbers`).
-  readonly #indexingLogs = new Set<AccountDb>();
-  #logIndexWaiters: Deferred.Deferred<void>[] = [];
   /// Per-db backoff timestamp when the transcripts that may not go alone exceed the room.
   readonly #keptUntil = new WeakMap<AccountDb, number>();
-  /// Last time runtime eviction ran `#giveBackRoom` for each db.
+  /// Last time letting transcripts go gave the room back for each db (`room.trim`).
   readonly #gaveBackAt = new WeakMap<AccountDb, number>();
   /// The databases a transcript was left as it was for want of room in (`transcriptOverBudget`): told once they have
   /// room again (`onRoomAgain`), as any commit finds it.
   readonly #roomOwed = new Set<AccountDb>();
-  #roomWaiters: Deferred.Deferred<void>[] = [];
   #keptAt = -Infinity;
 
   constructor(host: Host, runner: Runner, options: DataOptions) {
@@ -956,6 +985,11 @@ export class Data {
       if (explicitlyRemoved) for (const sub of explicitlyRemoved) if (!subs.includes(sub)) removed.add(sub);
       this.#order = [...subs];
       this.#ordered = true;
+      // (an account let go of: every station's readings held go, told again within seconds)
+      if (removed.size > 0) {
+        this.#readings.clear();
+        this.#readingsShown.clear();
+      }
       for (const sub of removed) {
         this.#deferred.delete(sub);
         this.#subGen.set(sub, (this.#subGen.get(sub) ?? 0) + 1);
@@ -998,6 +1032,7 @@ export class Data {
                 if (db) {
                   me = db.accountDoc("me");
                   this.#dbs.delete(sub);
+                  this.#stopMaint(db);
                   this.#setNote(sub, null);
                   db.close();
                 } else {
@@ -1108,7 +1143,10 @@ export class Data {
           db.onCommit = (changes) => this.#committed(db, changes);
           if (this.onReplay) db.onReplay = (affected) => this.onReplay?.((station) => this.of(station) === db && affected(station));
           for (const [d, maker] of this.#makers) db.kept.made(d, maker);
-          db.onFull = (full, error) => this.#setNote(sub, full ? { kind: "full", detail: error } : null);
+          db.onFull = (full, error) => {
+            this.#setNote(sub, full ? { kind: "full", detail: error } : null);
+            if (!full) this.#maints.get(db)?.wake();
+          };
           // Run legacy import before publishing `db` to `#dbs`, so sign-out cannot close `db` mid-import.
           const tImp = timing ? this.#host.monotonicMs() : 0;
           yield* this.onOpened(db);
@@ -1122,10 +1160,8 @@ export class Data {
           unstored = null;
           this.#setNote(sub, note);
           this.onPublished(db);
+          this.#startMaint(db);
           this.#keepWithin(db);
-          this.#ensureLogNumbers(db);
-          this.#giveBackRoom(db);
-          this.#pruneClosedJobs(db);
           this.#tellAll();
           return db;
         }),
@@ -1297,7 +1333,10 @@ export class Data {
         this.onRoomAgain((station) => this.of(station) === db);
       }
     }
-    if (db.closedJobsWritten() >= CLOSED_JOBS_KEPT) this.#pruneClosedJobs(db);
+    const maint = this.#maints.get(db);
+    if (maint !== undefined && db.closedJobsWritten() >= CLOSED_JOBS_KEPT && !maint.has("jobs.prune")) this.#prune(db, maint);
+    // (a write written again after one that failed: an executor paused for it goes on)
+    maint?.wake();
     if (changes.logs.size > 0) {
       const now = this.#host.nowMs();
       if (now - this.#keptAt >= KEPT_CHECK_MS) {
@@ -1813,7 +1852,7 @@ export class Data {
     switch (topic.topic) {
       case "overview":
         if (this.#overlaid(station)) return this.shown(topic);
-        return db.stationDoc(station, "overview");
+        return this.#rawOverview(topic);
       case "stationUsage":
         return db.stationDoc(station, "usage");
       case "drive":
@@ -1862,9 +1901,23 @@ export class Data {
     return false;
   }
 
+  /// The overview kept, its readings held over it (`overview-readings.ts`), as `{ ...overview, ...readings }`.
   #rawOverview(topic: Topic): unknown {
     const station = String(topic.station);
-    return this.of(station)?.stationDoc(station, "overview");
+    const kept = this.of(station)?.stationDoc(station, "overview");
+    const readings = this.#readings.get(station);
+    if (readings === undefined || !isObject(kept)) return kept;
+    const was = this.#readingsShown.get(station);
+    if (was !== undefined && was.kept === kept && was.readings === readings) return was.shown;
+    const shown = frozen({ ...kept, ...readings });
+    this.#readingsShown.set(station, { kept, readings, shown });
+    return shown;
+  }
+
+  /// A station's readings moved, nothing else of its overview: what reads its overview whole reads it again, and
+  /// nothing kept is made again (1:1 with `overview_readings.pion` `overview_readings_changed`).
+  #overviewReadingsWritten(station: string): void {
+    this.#tell({ topic: "overview", station });
   }
 
   /// Applies a top-level `overview-patch` (`set` / `del` / `profilesPatch`) onto the stored raw overview without baking
@@ -1877,8 +1930,9 @@ export class Data {
     profilesPatch: { set: readonly unknown[] } | null = null,
   ): boolean {
     const topic: Topic = { topic: "overview", station };
+    const kept = this.of(station)?.stationDoc(station, "overview");
     const prev = this.#rawOverview(topic);
-    if (!isObject(prev)) return false;
+    if (!isObject(prev) || !isObject(kept)) return false;
     let patchedProfiles: unknown[] | undefined;
     if (profilesPatch !== null && profilesPatch.set.length > 0) {
       if (del !== null && del.includes("profiles")) return false;
@@ -1900,6 +1954,19 @@ export class Data {
     const delSame = del === null || del.every((k) => !Object.prototype.hasOwnProperty.call(prev, k));
     const profilesPatchSame = patchedProfiles === undefined || (Object.prototype.hasOwnProperty.call(prev, "profiles") && equal(prev.profiles, patchedProfiles));
     if (setSame && delSame && profilesPatchSame) return true;
+    // (none but its readings moved: held over the overview kept, nothing written, `overview-readings.ts`)
+    const moved = patchedProfiles === undefined || (Object.prototype.hasOwnProperty.call(kept, "profiles") && equal(kept.profiles, patchedProfiles)) ? readingsOf(kept, set, del) : null;
+    if (moved !== null) {
+      const next: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(this.#readings.get(station) ?? {})) {
+        if ((set === null || !Object.prototype.hasOwnProperty.call(set, k)) && (del === null || !del.includes(k))) next[k] = v;
+      }
+      Object.assign(next, moved);
+      if (Object.keys(next).length === 0) this.#readings.delete(station);
+      else this.#readings.set(station, frozen(next));
+      this.#overviewReadingsWritten(station);
+      return true;
+    }
     const next: Record<string, unknown> = { ...prev };
     if (set !== null) for (const [k, v] of Object.entries(set)) next[k] = v;
     if (del !== null) for (const k of del) delete next[k];
@@ -2109,6 +2176,8 @@ export class Data {
         return db.setJobs(station, list, at);
       case "overview":
         this.#loginsMoved(station, value);
+        // (written whole, it says its readings as they are now: none held over it after)
+        this.#readings.delete(station);
         return db.putStationDoc(station, "overview", value, at, topic);
       case "stationUsage":
         return db.putStationDoc(station, "usage", value, at, topic);
@@ -2396,6 +2465,8 @@ export class Data {
         const owner = this.#owner(workspaceOf(station));
         if (!keep(station) || (owner !== null && owner !== sub)) {
           db.forgetStation(station);
+          this.#readings.delete(station);
+          this.#readingsShown.delete(station);
           this.onForgotten(station);
         }
       }
@@ -2470,6 +2541,7 @@ export class Data {
     if (!db) return;
     const at = confirmed ? this.#host.nowMs() : null;
     this.#loginsMoved(station, value);
+    this.#readings.delete(station);
     db.putStationDoc(station, "overview", value, at, { topic: "overview", station }, true, tag);
   }
 
@@ -3498,6 +3570,83 @@ export class Data {
     return this.#kept ?? (this.#phone() ? TRANSCRIPTS_KEPT_PHONE : TRANSCRIPTS_KEPT_DESKTOP);
   }
 
+  // ── what each database keeps up after its first views (db/maintenance.ts) ──
+
+  /// Each open database's executor of what it keeps up.
+  readonly #maints = new Map<AccountDb, Maint>();
+  /// Whether the device is idle for a task of one statement (`Quiet`): none told, as for a database alone, nothing asks.
+  maintQuiet: () => Quiet = () => null;
+  /// The first views out (core.ts: store.ts `firstViews`); with no core, a background step's turn.
+  maintFirst: () => Effect.Effect<void> = () => this.mdTurn();
+  /// A step's turn: what pages wait for sent, and no page subscribed waiting for its first value (core.ts: store.ts
+  /// `turn` and `firstAnswered`); with no core, a background step's turn.
+  maintTurn: () => Effect.Effect<void> = () => this.mdTurn();
+  /// A task of one statement ended (`core.maint`).
+  maintTold: (event: MaintEvent) => void = () => {};
+
+  /// `db`'s executor, made as it is published: what its open left to after the first views, the jobs over let go of,
+  /// the room given back.
+  #startMaint(db: AccountDb): void {
+    if (db.readOnly || this.#maints.has(db)) return;
+    // (its kind alone, once an open: a host with no budgets runs the steps unbudgeted, never stops them)
+    db.onNoBudgets = () => this.#host.report?.(new Error("a database's upkeep runs unbudgeted: this host's SQL runs no budgets"));
+    const maint = new Maint(
+      {
+        readOnly: db.readOnly,
+        open: () => this.#dbs.get(db.sub) === db && !this.#closed,
+        settle: () => db.settle(),
+        writable: () => !db.full && !db.failedWrite(),
+        ctx: (n, budget) => db.maintCtx(n, budget),
+        kept: (name) => keptOf(db.meta(keptKey(name))),
+        keep: (name, kept) => db.putMetaNow(keptKey(name), kept === null ? null : JSON.stringify(kept)),
+      },
+      {
+        firstValues: () => this.maintFirst(),
+        turn: () => this.maintTurn(),
+        quiet: () => this.maintQuiet(),
+        now: () => this.#host.monotonicMs(),
+        yields: this.#host.sqlYields === true,
+        told: (event) => this.maintTold(event),
+        // (its kind alone: an error's words may name what it was about)
+        failed: (task, error) => this.#host.report?.(new Error(`a database's upkeep failed: ${task} (${errorKind(error)})`)),
+      },
+    );
+    this.#maints.set(db, maint);
+    for (const task of db.maintTasks()) maint.add(task);
+    this.#prune(db, maint);
+    maint.add(db.vacuumTask());
+    maint.add(db.trimTask(1));
+    this.#runner.fork(Effect.ensuring(maint.run(), Effect.sync(() => this.#maints.get(db) === maint && this.#maints.delete(db))));
+  }
+
+  /// The jobs over past what is kept let go of (`jobs.prune`), the room they took given back after (`room.trim`).
+  #prune(db: AccountDb, maint: Maint): void {
+    const task = db.pruneTask((station, id) => this.jobShown(station, id));
+    if (task === null) return;
+    maint.add({ ...task, step: task.step, ended: () => maint.add(db.trimTask(ROOM_BACK_PAGES)) });
+  }
+
+  /// `db` closed: its executor ends.
+  #stopMaint(db: AccountDb): void {
+    this.#maints.get(db)?.stop();
+    this.#maints.delete(db);
+  }
+
+  /// Something an executor waits on may have changed (a page shown or not: `Quiet`).
+  maintWake(): void {
+    for (const m of this.#maints.values()) m.wake();
+  }
+
+  /// A task of another part's (md-ahead.ts) registered with `db`'s executor.
+  maintain(db: AccountDb, task: Task): void {
+    this.#maints.get(db)?.add(task);
+  }
+
+  /// Resolves once no task `names` names is pending in any open database.
+  #maintUntil(names: readonly string[]): Effect.Effect<void> {
+    return Effect.suspend(() => Effect.asVoid(Effect.all([...this.#maints.values()].map((m) => m.until(names)))));
+  }
+
   /// Whether a database's transcripts take more than `bound`: of their counts, or, where they cannot be counted (no
   /// room to keep the counts), of what the whole database takes. A database within `bound` whole needs no count.
   #transcriptsPast(db: AccountDb, bound: number): boolean {
@@ -3505,193 +3654,108 @@ export class Data {
     return whole > bound && (db.transcriptsUsed() ?? whole) > bound;
   }
 
-  /// Past its room: the agents' transcripts not shown, least recently used first, let go down to KEPT_TO. Each
-  /// transcript is a separate turn, so the app and the other accounts can be answered while room is being made.
+  /// Past its room: the agents' transcripts not shown, least recently used first, let go down to KEPT_TO, one a step
+  /// of `db`'s executor (`room.keep`), after their counts are made where they are not yet (`log.bytes`), so the app and
+  /// the other accounts are answered while room is made. A database within the room whole has its transcripts within
+  /// it: nothing counted.
   #keepWithin(db: AccountDb): void {
-    if (db.readOnly || this.#keeping.has(db)) return;
-    this.#keeping.add(db);
-    this.#runner.fork(Effect.gen({ self: this }, function* () {
-      let evicted = false;
-      let exhausted = false;
-      try {
-        // Do not make the account's first values or a committed change wait for maintenance.
-        yield* Effect.yieldNow;
-        // (a database within the room whole has its transcripts within it: nothing counted. Past it, the transcripts'
-        // counts made where they are not yet, a step at a time, once a database)
-        if (this.#dbs.get(db.sub) !== db || db.used() <= this.#cap()) return;
-        while (this.#dbs.get(db.sub) === db && !db.transcriptsCounted() && db.countLogs()) yield* Effect.yieldNow;
-        if (this.#dbs.get(db.sub) !== db || !this.#transcriptsPast(db, this.#cap())) return;
-        // (the logs opened lately written first: they go last, by when they were opened)
-        this.flushMd();
+    const maint = this.#maints.get(db);
+    if (db.readOnly || maint === undefined || maint.has("room.keep") || db.used() <= this.#cap()) return;
+    // (the transcripts' counts made first where they are not yet: what the room reads)
+    if (!db.transcriptsCounted()) maint.add(db.logBytesTask());
+    let left: number | null | undefined;
+    const gone = new Set<string>();
+    // (how many are asked for at once: more where all of those are shown or read, until none is left to ask for)
+    let most = 50;
+    let queue: { station: string; id: string }[] = [];
+    let evicted = false;
+    let exhausted = false;
+    const ended = () => {
+      if (this.#dbs.get(db.sub) !== db) return;
+      const now = this.#host.nowMs();
+      if (exhausted && this.#transcriptsPast(db, this.#cap())) this.#keptUntil.set(db, now + KEPT_FULL_BACKOFF_MS);
+      else this.#keptUntil.delete(db);
+      if (evicted && now - (this.#gaveBackAt.get(db) ?? -Infinity) >= ROOM_BACK_EVERY_MS) {
+        this.#gaveBackAt.set(db, now);
+        maint.add(db.trimTask(ROOM_BACK_PAGES));
+      }
+    };
+    maint.add({
+      name: "room.keep",
+      // (however it ends, done, refused or failed: the room it gave back is trimmed after, as `#prune`)
+      ended,
+      step: (ctx) => {
+        if (left === undefined) {
+          if (!this.#transcriptsPast(db, this.#cap())) return { more: false };
+          // (the logs opened lately written first: they go last, by when they were opened; committed before this task's
+          // own steps, which never write into the burst)
+          this.flushMd();
+          if (db.settle() === "rolledBack") return { refused: "rolledBack" };
+          // What the transcripts take, counted once and less each one let go by its own count (`log_bytes` by its
+          // key): summed again after each, a few thousand transcripts were a sum of all of them each (null: not
+          // counted here, what the whole database takes asked again).
+          left = db.transcriptsUsed();
+        }
         const to = this.#cap() * KEPT_TO;
-        // What the transcripts take, counted once and less each one let go by its own count (`log_bytes` by its key):
-        // summed again after each, a few thousand transcripts were a sum of all of them each (null: not counted here,
-        // what the whole database takes asked again).
-        let left = db.transcriptsUsed();
-        const gone = new Set<string>();
-        // (how many are asked for at once: more where all of those are shown or read, until none is left to ask for)
-        let most = 50;
-        for (;;) {
+        if (queue.length === 0) {
           const asked = db.transcriptsByUse(most);
-          const logs = asked.filter((l) => {
+          queue = asked.filter((l) => {
             const key = `transcript\u0001${l.station}\u0001${l.id}`;
             return !this.#shown.has(key) && !gone.has(key) && !this.#transcriptRead(l.station, l.id);
           });
-          if (logs.length === 0) {
+          if (queue.length === 0) {
             if (asked.length >= most) {
               most *= 4;
-              continue;
+              return { more: true };
             }
             exhausted = true;
-            return;
-          }
-          for (const l of logs) {
-            if (this.#dbs.get(db.sub) !== db) return;
-            const key = `transcript\u0001${l.station}\u0001${l.id}`;
-            // A chat may have opened since this list was read.
-            if (this.#transcriptRead(l.station, l.id)) continue;
-            gone.add(key);
-            if (left !== null) left -= db.transcriptBytes(l.station, l.id);
-            db.evict(l.station, l.id);
-            evicted = true;
-            if (left !== null ? left <= to : !this.#transcriptsPast(db, to)) return;
-            yield* Effect.yieldNow;
+            return { more: false };
           }
         }
-      } finally {
-        this.#keeping.delete(db);
-        if (this.#dbs.get(db.sub) === db) {
-          const now = this.#host.nowMs();
-          if (exhausted && this.#transcriptsPast(db, this.#cap())) this.#keptUntil.set(db, now + KEPT_FULL_BACKOFF_MS);
-          else this.#keptUntil.delete(db);
-          if (evicted && db.freelistPages() >= ROOM_BACK_PAGES && now - (this.#gaveBackAt.get(db) ?? -Infinity) >= ROOM_BACK_EVERY_MS) {
-            this.#gaveBackAt.set(db, now);
-            this.#giveBackRoom(db, ROOM_BACK_PAGES);
-          }
-        }
-      }
-    }));
+        const l = queue[0]!;
+        // A chat may have opened since this list was read.
+        if (this.#transcriptRead(l.station, l.id)) return (queue.shift(), { more: true });
+        // (its items deleted in a step of its own, under the budget: one out of it is tried again)
+        const bytes = left !== null ? db.transcriptBytes(l.station, l.id) : 0;
+        const stepped = db.evictStep(ctx, l.station, l.id);
+        if (!("more" in stepped)) return stepped;
+        queue.shift();
+        gone.add(`transcript\u0001${l.station}\u0001${l.id}`);
+        if (left !== null) left -= bytes;
+        evicted = true;
+        if (left !== null ? left <= to : !this.#transcriptsPast(db, to)) return { more: false };
+        return { more: true };
+      },
+    });
   }
 
-  /// The jobs over past what a database keeps (db/jobs.ts CLOSED_JOBS_KEPT) let go of, CLOSED_JOBS_STEP at a time, each
-  /// step its own transaction and a turn of its own, after the first views have been answered (`mdTurn`): at open (a
-  /// database of before may hold hundreds of thousands), and once as many more were written as it keeps. Those shown are
-  /// spared (`jobShown`). The pages they took are given back to the device after (`#giveBackRoom`).
-  #pruneClosedJobs(db: AccountDb): void {
-    if (db.readOnly || this.#pruningJobs.has(db)) return;
-    this.#pruningJobs.add(db);
-    let gone = false;
-    this.#runner.fork(Effect.gen({ self: this }, function* () {
-      try {
-        yield* Effect.yieldNow;
-        yield* this.mdTurn();
-        db.closedJobsWritten(true);
-        let after = 0;
-        while (this.#dbs.get(db.sub) === db) {
-          const step = db.pruneClosedJobs(after, CLOSED_JOBS_STEP, (station, id) => this.jobShown(station, id));
-          if (step === null) return;
-          if (step === "busy") yield* db.committed;
-          else {
-            after = step;
-            gone = true;
-            yield* Effect.yieldNow;
-          }
-        }
-      } finally {
-        this.#pruningJobs.delete(db);
-        if (gone && this.#dbs.get(db.sub) === db && db.freelistPages() >= ROOM_BACK_PAGES) this.#giveBackRoom(db, ROOM_BACK_PAGES);
-        if (this.#pruningJobs.size === 0) {
-          const waiting = this.#pruneWaiters;
-          this.#pruneWaiters = [];
-          for (const d of waiting) Deferred.doneUnsafe(d, Effect.void);
-        }
-      }
-    }));
-  }
-
-  /// Resolves once the jobs over past what is kept are let go of (`#pruneClosedJobs`) in every open database.
+  /// Resolves once the jobs over past what is kept are let go of (`jobs.prune`) in every open database.
   get closedJobsLetGo(): Effect.Effect<void> {
-    return Effect.suspend(() => {
-      if (this.#pruningJobs.size === 0) return Effect.void;
-      return Effect.flatMap(Deferred.make<void>(), (d) => {
-        this.#pruneWaiters.push(d);
-        return Deferred.await(d);
-      });
-    });
+    return this.#maintUntil(["jobs.prune"]);
   }
 
-  /// Moves one-time `LOG_NUMBERS` covering index builds for non-empty upgrading tables off cold start to after the
-  /// first views (`mdTurn`), running one `CREATE INDEX` per turn outside active write transactions; before them, what
-  /// schema.ts ensureChatColumns left to `later` (the chat indexes, `chat_agent` and `chat_tag` made again).
-  #ensureLogNumbers(db: AccountDb): void {
-    if (!db.hasPendingLogNumbers() || this.#indexingLogs.has(db)) return;
-    this.#indexingLogs.add(db);
-    this.#runner.fork(Effect.gen({ self: this }, function* () {
-      try {
-        yield* Effect.yieldNow;
-        yield* this.mdTurn();
-        while (this.#dbs.get(db.sub) === db) {
-          const step = db.ensureLogNumberStep();
-          if (step === "done") return;
-          if (step === "busy") yield* db.committed;
-          else yield* Effect.yieldNow;
-        }
-      } finally {
-        this.#indexingLogs.delete(db);
-        if (this.#indexingLogs.size === 0) {
-          const waiting = this.#logIndexWaiters;
-          this.#logIndexWaiters = [];
-          for (const d of waiting) Deferred.doneUnsafe(d, Effect.void);
-        }
-      }
-    }));
-  }
-
-  /// Resolves once deferred background `LOG_NUMBERS` index creation (`#ensureLogNumbers`) has finished for all open databases.
+  /// Resolves once what the opens left to after the first views is made in every open database: the chat indexes,
+  /// `chat_agent` and `chat_tag` made again, the large tables' indexes, the `slack_said` backfill.
   get logNumbersEnsured(): Effect.Effect<void> {
-    return Effect.suspend(() => {
-      if (this.#indexingLogs.size === 0) return Effect.void;
-      return Effect.flatMap(Deferred.make<void>(), (d) => {
-        this.#logIndexWaiters.push(d);
-        return Deferred.await(d);
-      });
-    });
+    return this.#maintUntil(["index", "chat.remake", "slack.bot"]);
   }
 
-  /// Gives unused pages in `db` back to the device in bounded steps after the first views have been answered
-  /// (`mdTurn`), yielding between steps so startup reads and writes are never blocked.
-  #giveBackRoom(db: AccountDb, minFree = 1): void {
-    if (db.readOnly || this.#givingBack.has(db)) return;
-    this.#givingBack.add(db);
-    this.#runner.fork(Effect.gen({ self: this }, function* () {
-      try {
-        // Yield first so Core.create finishes wiring `mdTurn = () => store.turn()` after `data.open()`.
-        yield* Effect.yieldNow;
-        yield* this.mdTurn();
-        let min = minFree;
-        while (this.#dbs.get(db.sub) === db && db.giveBackRoomStep(undefined, min)) {
-          min = 1;
-          yield* Effect.yieldNow;
-        }
-      } finally {
-        this.#givingBack.delete(db);
-        if (this.#givingBack.size === 0) {
-          const waiting = this.#roomWaiters;
-          this.#roomWaiters = [];
-          for (const d of waiting) Deferred.doneUnsafe(d, Effect.void);
-        }
-      }
-    }));
-  }
-
-  /// Resolves once background room reclamation (`#giveBackRoom`) has finished for all open databases.
+  /// Resolves once the room every open database no longer uses is given back to the device (`room.vacuum`,
+  /// `room.trim`).
   get roomGivenBack(): Effect.Effect<void> {
+    return this.#maintUntil(["room.vacuum", "room.trim"]);
+  }
+
+  /// Resolves once nothing is pending of what any open database keeps up (a test's).
+  get maintained(): Effect.Effect<void> {
+    return Effect.suspend(() => Effect.asVoid(Effect.all([...this.#maints.values()].map((m) => m.until()))));
+  }
+
+  /// Resolves once every open database's logs are counted (`log.bytes`: `cache.usage`).
+  logsCounted(): Effect.Effect<void> {
     return Effect.suspend(() => {
-      if (this.#givingBack.size === 0) return Effect.void;
-      return Effect.flatMap(Deferred.make<void>(), (d) => {
-        this.#roomWaiters.push(d);
-        return Deferred.await(d);
-      });
+      for (const db of this.#dbs.values()) this.#maints.get(db)?.add(db.logBytesTask());
+      return this.#maintUntil(["log.bytes"]);
     });
   }
 
@@ -3943,10 +4007,7 @@ export class Data {
     this.of(station)?.forgetLog(table, station, id);
   }
 
-  /// One step of counting what each chat keeps where it is not counted yet (AccountDb.countLogs): whether any is left.
-  countLogs(): boolean {
-    return this.dbs().some((db) => db.countLogs());
-  }
+
 
   /// The sessions of a chat (AccountDb.threadSessions).
   threadSessions(station: string, thread: number): string[] {
@@ -3956,6 +4017,11 @@ export class Data {
   /// What every account's database keeps of each chat (AccountDb.cacheUsage).
   cacheUsage(): ReturnType<AccountDb["cacheUsage"]> {
     return this.dbs().flatMap((db) => db.cacheUsage());
+  }
+
+  /// Every account's database's `cacheUsage` read a step at a time (`cache.usage`), each with what reads its titles.
+  cacheUsageReads(): { read: ReturnType<AccountDb["cacheUsageRead"]>; titles: AccountDb["cacheTitles"] }[] {
+    return this.dbs().map((db) => ({ read: db.cacheUsageRead(), titles: (chats, from, most) => db.cacheTitles(chats, from, most) }));
   }
 
   /// Forgets what is kept of a chat (AccountDb.forgetChat).

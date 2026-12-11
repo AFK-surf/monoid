@@ -745,6 +745,8 @@ pub struct StationEvents {
   mut overview_reads_begun : Int
   mut overview_read_done : Int
   mut on_overview_read : (String, Int) -> Unit
+  /// Its readings held over its overview kept, and the overview kept as last written or read (`overview_readings.pion`).
+  rd : StationReadings
   /// Why its overview's read was refused (its status and what it said), while none came since: what the `connects`
   /// list says of it (`views.ts` `connectsPartOf`'s `err`).
   pub mut overview_refused : Option[(Int, Bytes)]
@@ -906,6 +908,7 @@ pub fn StationEvents::new(
     overview_reads_begun: 0,
     overview_read_done: 0,
     on_overview_read: fn(_st : String, _seq : Int) -> Unit {},
+    rd: StationReadings::new(),
     overview_refused: None,
     stream_epoch: 1L,
     stream_fiber: None,

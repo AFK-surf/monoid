@@ -29,7 +29,7 @@ fn subchat_of(session : String, mark? : String, lead? : String, state_text? : St
     last: "",
     station_emoji: "",
     station_icon: "",
-    agents: [],
+    agents: [], since: Option::None
   }
 }
 
@@ -396,17 +396,7 @@ test "a sub-chat on the station of the chat leading it shows no station mark" {
 }
 
 ///|
-test "an ended sub-chat with nothing under its title stands one line high" {
-  let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([subchat_told("bare", lead="done", state_text=sf::t("core-views.present.done")), subchat_told("said", lead="done", state_text="已完成：都改好了", rest="都改好了")])
-  let t = subchats_tester_on(opened, 0)
-  let bare = collections::opt_unwrap(t.query(.Button, label="子会话 bare")).rect
-  let said = collections::opt_unwrap(t.query(.Button, label="子会话 said")).rect
-  if !(bare.3 < said.3) { panic("assertion failed: one line high, lower than a row with a second line (\{bare.3} vs \{said.3})") }
-  if !(list_faults(t) == []) { panic("assert_eq failed: list faults") }
-}
-
-///|
-test "a cross-station bare ended sub-chat with an agent keeps one line without overlapping station mark and agent badge, and expands cleanly when last arrives" {
+test "an ended sub-chat with nothing under its title keeps fixed two-line height and trailing-corner agent mark when last arrives" {
   let bare_item : sfbase::OpenedChat = sfbase::OpenedChat::{
     ..subchat_told("bare", lead="done", state_text=sf::t("core-views.present.done"), agents=[agent_of("anthropic", "claude", "Claude Opus 5.5")]),
     chat: sfbase::ChatRef::{ station: "ws/maple", session: "bare", title: "子会话 bare", station_name: "Maple" },
@@ -417,20 +407,18 @@ test "a cross-station bare ended sub-chat with an agent keeps one line without o
   let t = subchats_tester_on(opened, 0, chat=sfbase::ChatRef::{ station: "ws/oak", session: "lead", title: "lead", station_name: "Oak" })
   let bare = collections::opt_unwrap(t.query(.Button, label="子会话 bare")).rect
   let said = collections::opt_unwrap(t.query(.Button, label="子会话 said")).rect
-  if !(bare.3 < said.3) { panic("assertion failed: cross-station bare ended row stays one line high (\{bare.3} vs \{said.3})") }
+  if !((bare.3 - said.3).abs() <= 0.5) { panic("assertion failed: bare ended row must match two-line row height (\{bare.3} vs \{said.3})") }
   let station = collections::opt_unwrap(t.query(.Image, label="Maple")).rect
   let agent = collections::opt_unwrap(t.query(.Image, label="Claude Opus 5.5")).rect
-  if !(agent.0 + agent.2 <= station.0) { panic("assertion failed: agent badge (\{agent.0}..\{agent.0 + agent.2}) must sit left of station mark (\{station.0}..\{station.0 + station.2}) on a one-line row") }
-  if !(agent.1 >= bare.1 && agent.1 + agent.3 <= bare.1 + bare.3 + 0.5) { panic("assertion failed: agent badge inside one-line row bounds") }
-  if !(list_faults(t) == []) { panic("assert_eq failed: list faults on one-line row") }
-  // When `last` arrives asynchronously on a row mounted one line high (`made_high == false`), it grows to two lines and moves agents to the trailing corner under the station mark.
+  if !(agent.1 >= station.1 + station.3 - 1.0) { panic("assertion failed: agent badge must stay in the trailing corner under the station mark (agent y=\{agent.1}, station bottom=\{station.1 + station.3})") }
+  if !(list_faults(t) == []) { panic("assert_eq failed: list faults on bare ended row") }
+  // When `last` arrives asynchronously, neither row height nor agent badge position moves.
   opened.set([sfbase::OpenedChat::{ ..bare_item, last: "已同步最新回复" }, said_item])
   t.run_for(ui::move_most_ms)
-  let grown = collections::opt_unwrap(t.query(.Button, label="子会话 bare")).rect
-  if !(grown.3 > bare.3) { panic("assertion failed: row expands when last arrives (\{grown.3} vs \{bare.3})") }
-  let station2 = collections::opt_unwrap(t.query(.Image, label="Maple")).rect
+  let after = collections::opt_unwrap(t.query(.Button, label="子会话 bare")).rect
+  if !((after.3 - bare.3).abs() <= 0.5) { panic("assertion failed: row height must stay steady when last arrives (\{after.3} vs \{bare.3})") }
   let agent2 = collections::opt_unwrap(t.query(.Image, label="Claude Opus 5.5")).rect
-  if !(agent2.1 >= station2.1 + station2.3 - 1.0) { panic("assertion failed: agent badge moves below station mark once second line appears (agent y=\{agent2.1}, station bottom=\{station2.1 + station2.3})") }
+  if !((agent2.0 - agent.0).abs() <= 0.5 && (agent2.1 - agent.1).abs() <= 0.5) { panic("assertion failed: agent badge must stay put when last arrives (\{agent2.0},\{agent2.1} vs \{agent.0},\{agent.1})") }
   if !(list_faults(t) == []) { panic("assert_eq failed: list faults after last arrives") }
 }
 
@@ -482,4 +470,13 @@ test "opened_summary_tone and subchats_summary_mark_node match top-level chat ma
   t.run_for(ui::move_most_ms)
   if !(collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == blue || r.4 == red }).length() == 0) { panic("assert_eq failed at subchats_node_wbtest.mbt:445") }
   if !(collections::arr_filter(t.drawn_lines(), fn(l) { l.5 == sf::mark_yellow() }).length() == 0) { panic("assert_eq failed at subchats_node_wbtest.mbt:446") }
+}
+
+///|
+test "a sub-chat at work's clock: how long its turn has run, nothing where that is not known" {
+  let m = 60000.0
+  let now = 500.0 * m
+  if subchat_clock_words(Option::None, now) != "" { panic("none at work: nothing") }
+  let w = subchat_clock_words(Some(now - 130.0 * m), now)
+  if w != sf::t("web-pages.chat.subchatRunFor", args=[("time", sfbase::elapsed(130.0 * m))]) { panic("ran: " + w) }
 }

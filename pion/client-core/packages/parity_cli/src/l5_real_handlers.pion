@@ -17,6 +17,8 @@ import "views"
 import "wire"
 
 fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Option[String] {
+  if op == "l5real.maint" { return Some(maint_parity(world, args)) }
+  if op == "l5real.maintPolicy" { return Some(maint_policy_parity(args)) }
   // ── Gate #3: Real ops.ts route mapping ──
   if op == "l5real.opsRequest" {
     let name = j_s(args, "name")
@@ -787,6 +789,11 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
     let db = match sql::Sql::open(sh, "real") {
       sql::SqlResult::Ok(d) => d
       sql::SqlResult::Err(e) => return Some(err_resp("open failed: " + e.to_string()))
+    }
+    // (the counts' tables and triggers made as an open makes them, `md_kept`'s with them: kept-cache.ts `openLogBytes`)
+    match store::ensure_log_bytes(db) {
+      sql::SqlResult::Err(e) => return Some(err_resp("log bytes: " + e.to_string()))
+      sql::SqlResult::Ok(_) => ()
     }
     if j_s(args, "what") == "usage" {
       while store::count_logs_step(db) { }

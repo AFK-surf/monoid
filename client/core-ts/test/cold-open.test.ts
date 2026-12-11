@@ -29,7 +29,7 @@ import { parseTopic, type Topic } from "../src/protocol.ts";
 import { install } from "../src/station/calls.ts";
 import { HostWire } from "../src/station/wire.ts";
 import { FakeHost } from "../src/testing.ts";
-import { work } from "../src/work.ts";
+import { maintaining, work } from "../src/work.ts";
 import { held } from "./real-size-asked.ts";
 import { DOWN, PLAIN_WORKSPACE, UP, fixture, more } from "./real-size.ts";
 import { call, subscribe } from "./helpers.ts";
@@ -51,21 +51,30 @@ let said: string[] | null = null;
 /// scripts/sql-meter-bench.ts).
 let traced: [NodeSql, string, J][] | null = null;
 {
+  // (a step of what a database keeps up after its first views (db/maintenance.ts) is none of what a page reads: it
+  // grows with what the database holds by design, a bounded step at a time, counted apart)
+  // (nor a page of what `cache.usage` reads a step at a time (kept-cache.ts `CacheUsageRead`): their number grows with
+  // the rows it counts by design, each one statement of at most `CACHE_ROWS_STEP` rows in a turn of its own,
+  // cache-usage-steps.test.ts)
   const proto = NodeSql.prototype as J;
   const all = proto.all, run = proto.run, exec = proto.exec;
+  const paged = /^SELECT [^;]* FROM (log_bytes|thread_member|file_kept) (WHERE \([^)]*\) > \([?, ]*\) )?ORDER BY [^;]* LIMIT \?$/;
   proto.all = function (...a: J[]) {
+    if (maintaining.now || paged.test(String(a[0]))) return all.apply(this, a);
     statements++;
     said?.push(String(a[0]));
     traced?.push([this, String(a[0]), a[1] ?? []]);
     return all.apply(this, a);
   };
   proto.run = function (...a: J[]) {
+    if (maintaining.now) return run.apply(this, a);
     statements++;
     writes++;
     said?.push(String(a[0]));
     return run.apply(this, a);
   };
   proto.exec = function (...a: J[]) {
+    if (maintaining.now) return exec.apply(this, a);
     statements++;
     writes++;
     said?.push(String(a[0]));

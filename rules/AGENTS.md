@@ -107,7 +107,7 @@
   `reset_receipt_is_stations`) against an untrusted cloud and cross-protocol station signatures (any new signature made
   with a station's `secret.key` must start with a fixed constant domain tag distinct from `stillfail-lock-reset-v1:`);
   `rules/protocol/person.spthy` also models first-time personal-vault TOFU pre-registration, batch genesis approval, and
-  Device B root-code comparison (`a_tofu_flow_can_complete`, `tofu_tuple_is_bases`, `pinned_compared_is_begun`);
+  Device B root-code comparison (`a_tofu_flow_can_complete`, `tofu_tuple_is_bases`, `pinned_compared_is_begun`), and a new device joining after its pairing try ended by the root the approver said (`joined_late_root_was_said`, `joined_late_each_key_as_its_signer_approved`);
   `rules/protocol/retire.spthy` models terminal signed personal-chain retirement (`chain.retire`: `by: "device"`
   restricted to single-device chains with fork-choice weight 0 so concurrent device entries win; `by: "recovery"`
   authorized exclusively by the immutable `recovery_pub: {pub, sig}` bound directly inside `genesis` (`seq == 0`,

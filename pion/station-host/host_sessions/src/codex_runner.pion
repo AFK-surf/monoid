@@ -256,7 +256,7 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
     let thread = match db.first("SELECT thread FROM turns WHERE id=?1", [base_codec::json_str(turn)]) { Ok(Some(r)) => int_column(r, "thread"); _ => 0L }
     let turn_stop = host_runtime::CancelToken::new()
     let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, row_on(row, profile)), effort: text_column(row, "effort"), instructions: "", skills_dir: None, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
-    followed.push(CodexTurn::{ input: input, options: "", prompt: "", stop: turn_stop })
+    followed.push(CodexTurn::{ input: input, options: "", prompt: "", stop: turn_stop, service_tier: "" })
     owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: turn_stop, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false })
     owner.borrow.adopt_slot(w, owner.data, key, profile)
   }
@@ -264,12 +264,15 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
   let draining = owner.accounts.contains(profile) || !runs_as(runners, id, spec, "")
   let key = if draining { codex_drain_key(profile, id) } else { profile }
   owner.accounts.set(key, account)
+  let data = owner.data
+  codex_serving_told(data, key, true)
   let sessions = owner.box
   spawn(s, fn() -> Unit {
     let link = move link
     let followed = move followed
     let state = CodexState::{profile:profile,sessions:sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:codex_taken_ids(),ready:true}
     let _ = codex_hosted(w, account, state, None, link, CodexRun::on(link, followed, draining))
+    codex_serving_told(data, key, false)
     if sessions.send(Request::AccountClosed(key)) { wake() }
   })
   Ok(())

@@ -16,7 +16,7 @@
 // current by the writer, row by row, until no topic reads it. Nothing is loaded at start.
 import { Deferred, Effect, type Fiber, Queue } from "effect";
 import type { Said } from "../elsewhere.ts";
-import type { Sql, SqlRow, SqlValue } from "../host.ts";
+import type { Sql, SqlBudget, SqlRow, SqlValue, SqlWithin } from "../host.ts";
 import { SqlError, sqlError } from "../host.ts";
 import { topicKey, type Topic } from "../protocol.ts";
 import type { Runner } from "../runtime.ts";
@@ -55,9 +55,10 @@ import {
 import { DocsStore, type SyncTagRecord } from "./docs.ts";
 import { JobsStore } from "./jobs.ts";
 import { KEPT_ALL, KeptValues } from "./kept.ts";
-import { KeptCacheStore } from "./kept-cache.ts";
+import { type CacheChat, type CacheUsageRead, cacheTitles, KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
-import { type ChatColumnsMade, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, CHAT_REMAKE, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, giveBackRoomStep, migrate, readSchemaSnapshot, versionOf } from "./schema.ts";
+import { type ChatColumnsMade, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, CHAT_REMAKE, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, migrate, readSchemaSnapshot, remakeChatTagsMarked, roomRewritten, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
+import type { StepCtx, Stepped, Task } from "./maintenance.ts";
 import { SessionsThreadsStore, counted, placeTurn, sameTurns } from "./sessions-threads.ts";
 import { SlackSaidStore, type SlackSaidRange } from "./slack-said.ts";
 export type { SlackSaidRange };
@@ -146,6 +147,8 @@ export class AccountDb {
   /// Told when a burst could not be written for want of room (true), and once one could again (false).
   onFull: (full: boolean, error: string | null) => void = () => {};
   #full = false;
+  /// How the last commit of a burst went (`settle`).
+  #lastCommit: "committed" | "rolledBack" = "committed";
   /// What deriving the chat columns again took as this database was opened (schema.ts ensureChatColumns).
   chatColumnsMade: ChatColumnsMade | null = null;
   /// Large-table indexes deferred on open because their tables already held rows (`Data.#ensureLogNumbers`).
@@ -475,6 +478,7 @@ export class AccountDb {
         for (const [sql, params] of this.#unwritten) this.sql.run(sql, params);
       }
       this.sql.exec("COMMIT");
+      this.#lastCommit = "committed";
       this.#unwritten = [];
       if (this.#full) {
         this.#full = false;
@@ -482,6 +486,7 @@ export class AccountDb {
       }
     } catch (e) {
       const error = sqlError(e);
+      this.#lastCommit = "rolledBack";
       this.#missed(participants);
       try {
         this.sql.exec("ROLLBACK");
@@ -590,6 +595,11 @@ export class AccountDb {
     return this.#full;
   }
 
+  /// Whether a write of the burst under way failed (it is rolled back as it is committed).
+  failedWrite(): boolean {
+    return this.#failed !== null;
+  }
+
   #tell(topic: Topic): void {
     this.#changes.topics.set(topicKey(topic), topic);
   }
@@ -645,76 +655,215 @@ export class AccountDb {
     }
   }
 
-  /// Whether any deferred large-table indexes or `slack_said` backfills remain after cold open.
-  hasPendingLogNumbers(): boolean {
-    return !this.readOnly && !this.#closed && (this.#pendingChat.length > 0 || this.#pendingLogNumbers.length > 0 || this.#pendingSlackBotBackfill);
+  // ── what is kept up after the first views (maintenance.ts) ──
+
+  /// The tasks this open left to after the first views, in the order they run: the indexes ensureChatColumns left to
+  /// `later` (the lists read `chat` first), `chat_agent` and `chat_tag` made again, the large tables' indexes, the
+  /// `slack_said` backfill. Asked once: a database only read keeps nothing up.
+  maintTasks(): Task[] {
+    if (this.readOnly || this.#closed) return [];
+    const out: Task[] = [];
+    for (const name of this.#pendingChat) {
+      if (name === CHAT_REMAKE) out.push({ name: "chat.remake", step: (ctx) => this.#remakeStep(ctx) });
+      else out.push({ name: `index:${name}`, step: (ctx) => this.#indexStep(ctx, name, () => ensureChatLater(this.sql, name)) });
+    }
+    for (const name of this.#pendingLogNumbers) out.push({ name: `index:${name}`, step: (ctx) => this.#indexStep(ctx, name, () => ensureLogNumberIndex(this.sql, name, true)) });
+    if (this.#pendingSlackBotBackfill) out.push({ name: "slack.bot", step: (ctx) => this.#slackBotStep(ctx) });
+    this.#pendingChat = [];
+    this.#pendingLogNumbers = [];
+    this.#pendingSlackBotBackfill = false;
+    return out;
   }
 
-  /// Runs one deferred large-table index build or one session of `slack_said` backfill outside any active write
-  /// transaction (`Data.#ensureLogNumbers`).
-  ensureLogNumberStep(): "done" | "more" | "busy" {
-    if (this.readOnly || this.#closed) return "done";
-    if (this.#pendingChat.length === 0 && this.#pendingLogNumbers.length === 0 && !this.#pendingSlackBotBackfill) return "done";
-    if (this.#inTx) return "busy";
-    if (this.#pendingChat.length > 0) {
-      const next = this.#pendingChat.shift()!;
-      try {
-        if (ensureChatLater(this.sql, next)) {
-          // (every read of `chat_agent` or `chat_tag` read again: the tag windows, counts and summaries, an agent's chat)
-          const changes: Changes = { topics: new Map([["*", { topic: "*" }]]), chats: new Map(), readChats: new Map(), logs: new Map(), firstChats: new Set(), freed: [], came: [] };
-          this.onCommit(changes);
+  /// A step under `budget` (none: as before budgets), in a transaction of its own (`Sql.step`; where the host has no
+  /// budgets, one begun and committed here), and one statement alone outside any (`alone`: `VACUUM`, a checkpoint).
+  /// Out of its budget, what was read of what it wrote is read again (`#steppedBack`).
+  maintCtx(n: number, budget: SqlBudget | null): StepCtx {
+    const sql = this.sql;
+    const back = <T>(w: SqlWithin<T>): SqlWithin<T> => {
+      if ("preempted" in w) this.#steppedBack();
+      return w;
+    };
+    // (a host whose SQL runs no budget (a WASM build without its exports) says so of each: the step runs as it would
+    // with none, never let go of for it, and that told once an open, `onNoBudgets`)
+    const budgeted = <T>(w: SqlWithin<T>): SqlWithin<T> | null => {
+      if (!("refused" in w) || w.refused !== "no_budgets") return back(w);
+      if (!this.#noBudgets) {
+        this.#noBudgets = true;
+        this.onNoBudgets();
+      }
+      return null;
+    };
+    return {
+      n,
+      within: <T>(fn: () => T): SqlWithin<T> => {
+        if (budget !== null && sql.step !== undefined && !this.#noBudgets) {
+          let w: SqlWithin<T>;
+          try {
+            w = sql.step(budget, fn);
+          } catch (e) {
+            // (rolled back by the host before it throws: what was read of what it wrote is read again, as below)
+            this.#steppedBack();
+            throw e;
+          }
+          const said = budgeted(w);
+          if (said !== null) return said;
         }
-        this.#unbuilt.delete(next);
-      } catch {
-        // No room to make it: reads stay on their fallback path, and a remake's `meta` mark is left for the next open.
-      }
-      return "more";
-    }
-    if (this.#pendingLogNumbers.length > 0) {
-      const next = this.#pendingLogNumbers.shift()!;
-      try {
-        ensureLogNumberIndex(this.sql, next);
-        if (next === "entry_person") this.#logs.markEntryPersonReady();
-      } catch {
-        // No room to make it: queries stay on their fallback path this time.
-      }
-      return this.#pendingLogNumbers.length > 0 || this.#pendingSlackBotBackfill ? "more" : "done";
-    }
-    try {
-      const res = this.#slack.backfillBotStep();
-      if (res.changed !== null) {
-        const [station, session] = res.changed;
-        this.#logs.invalidateUsed();
-        this.#keptCache.invalidate();
-        const changes: Changes = { topics: new Map(), chats: new Map(), readChats: new Map(), logs: new Map(), firstChats: new Set(), freed: [], came: [] };
-        changes.logs.set(K("slack", station, session), ["slack", station, session]);
-        this.onCommit(changes);
-      }
-      if (res.status === "done") this.#pendingSlackBotBackfill = false;
-      return this.#pendingSlackBotBackfill ? "more" : "done";
-    } catch {
-      // No room or transient error: leave the durable `meta` cursor for the next open.
-      this.#pendingSlackBotBackfill = false;
-      return "done";
-    }
+        sql.exec("BEGIN IMMEDIATE");
+        try {
+          const v = fn();
+          sql.exec("COMMIT");
+          return { done: v };
+        } catch (e) {
+          try {
+            sql.exec("ROLLBACK");
+          } catch {
+            // Rolled back already.
+          }
+          this.#steppedBack();
+          throw e;
+        }
+      },
+      alone: (q: string): SqlWithin<number> => {
+        if (budget !== null && sql.runWithin !== undefined && !this.#noBudgets) {
+          const said = budgeted(sql.runWithin(budget, q));
+          if (said !== null) return said;
+        }
+        sql.exec(q);
+        return { done: 0 };
+      },
+    };
   }
 
-  /// One step of giving unused pages back to the device (schema.ts `giveBackRoomStep`). Returns true while more steps
-  /// remain, including when a write transaction is open so the writer commits before vacuum runs.
-  giveBackRoomStep(pages?: number, minFree?: number): boolean {
-    if (this.readOnly || this.#closed) return false;
-    if (this.#inTx) {
-      this.#hurry();
-      return true;
-    }
-    try {
-      return giveBackRoomStep(this.sql, pages, minFree);
-    } catch {
-      return false;
-    } finally {
+  /// The host's SQL ran no budget a step asked for (`maintCtx`): told once an open (data.ts: `host.report`).
+  onNoBudgets: () => void = () => {};
+  #noBudgets = false;
+
+  /// A step rolled back: what was read of what it wrote is read again.
+  #steppedBack(): void {
+    this.#slack.onRollback();
+    this.#logs.invalidateUsed();
+    this.#keptCache.invalidate();
+    this.#keptCache.onRollback();
+  }
+
+  /// The burst under way committed now, so that a task's step begins with no transaction of another's open (`soon`):
+  /// `clean` where none was, `committed`, or `rolledBack` where its commit failed (what it wrote let go of, its
+  /// stations' cursors held: `#commitNow`), even where the device's own writes were written again after.
+  settle(): "clean" | "committed" | "rolledBack" {
+    if (this.#closed || !this.#inTx) return "clean";
+    this.#commitTimed();
+    return this.#lastCommit;
+  }
+
+  /// One index made (`whole`): its reads go by it from now on (`asBuilt`).
+  #indexStep(ctx: StepCtx, name: string, make: () => unknown): Stepped {
+    const w = ctx.within(make);
+    if (!("done" in w)) return w;
+    this.#unbuilt.delete(name);
+    if (name === "entry_person") this.#logs.markEntryPersonReady();
+    return { more: false };
+  }
+
+  /// `chat_agent` and `chat_tag` made again whole (`whole`), the `meta` mark gone with it; every read of them read again.
+  #remakeStep(ctx: StepCtx): Stepped {
+    const w = ctx.within(() => remakeChatTagsMarked(this.sql));
+    if (!("done" in w)) return w;
+    this.onCommit({ topics: new Map([["*", { topic: "*" }]]), chats: new Map(), readChats: new Map(), logs: new Map(), firstChats: new Set(), freed: [], came: [] });
+    return { more: false };
+  }
+
+  /// One session of the `slack_said` `bot` backfill (slack-said.ts `backfillBotStep`).
+  #slackBotStep(ctx: StepCtx): Stepped {
+    const w = ctx.within(() => this.#slack.backfillBotStep());
+    if (!("done" in w)) return w;
+    const res = w.done;
+    if (res.changed !== null) {
+      const [station, session] = res.changed;
       this.#logs.invalidateUsed();
       this.#keptCache.invalidate();
+      const changes: Changes = { topics: new Map(), chats: new Map(), readChats: new Map(), logs: new Map(), firstChats: new Set(), freed: [], came: [] };
+      changes.logs.set(K("slack", station, session), ["slack", station, session]);
+      this.onCommit(changes);
     }
+    return { more: res.status === "more" };
+  }
+
+  /// The logs not counted yet counted, `n` rows of one station's a step (kept-cache.ts `countLogsStep`).
+  logBytesTask(): Task | null {
+    if (this.readOnly || this.#closed || !this.#keptCache.logsToCount()) return null;
+    return {
+      name: "log.bytes",
+      step: (ctx) => {
+        const w = ctx.within(() => this.#keptCache.countLogsStep(ctx.n));
+        if (!("done" in w)) return w;
+        return { more: w.done };
+      },
+    };
+  }
+
+  /// The jobs over past what is kept let go of, `n` a step from the `rowid` the last reached (jobs.ts `pruneClosed`),
+  /// those `spared` kept; counted again from its first step on (`closedJobsWritten`).
+  pruneTask(spared: (station: string, id: string) => boolean): Task | null {
+    if (this.readOnly || this.#closed) return null;
+    let after = 0;
+    let begun = false;
+    return {
+      name: "jobs.prune",
+      step: (ctx) => {
+        // (counted again from its first step on, as it begins)
+        if (!begun) {
+          begun = true;
+          this.#jobs.closedWritten = 0;
+        }
+        const found = this.#jobs.closedPast(after, ctx.n);
+        if (found === null) return { more: false };
+        const w = ctx.within(() => this.#jobs.pruneClosed(found, spared));
+        if (!("done" in w)) return w;
+        after = w.done;
+        return { more: true };
+      },
+    };
+  }
+
+  /// The database rewritten once to keep its free pages at its end (`auto_vacuum` INCREMENTAL, `VACUUM`: `whole`), where
+  /// it was made before that (schema.ts `roomRewritten`).
+  vacuumTask(): Task | null {
+    if (this.readOnly || this.#closed || roomRewritten(this.sql)) return null;
+    return {
+      name: "room.vacuum",
+      step: (ctx) => {
+        // (too little free to be worth rewriting the file: looked at again at the next open, after what that lets go of)
+        if (!vacuumWorth(this.sql)) return { more: false };
+        this.sql.exec("PRAGMA auto_vacuum = INCREMENTAL");
+        const w = ctx.alone("VACUUM");
+        if (!("done" in w)) return w;
+        // (a checkpoint answers a row: read, as `giveBackRoom` reads it; one that cannot be made is made at the next)
+        try {
+          this.sql.all("PRAGMA wal_checkpoint(TRUNCATE)");
+        } catch {
+          // The log is truncated at the next checkpoint.
+        }
+        this.#logs.invalidateUsed();
+        this.#keptCache.invalidate();
+        return { more: false };
+      },
+    };
+  }
+
+  /// The free pages at the file's end cut off, `n` a step, the log truncated once none is left, where at least
+  /// `minFree` are free (schema.ts `trimRoomStep`).
+  trimTask(minFree: number): Task | null {
+    if (this.readOnly || this.#closed || this.freelistPages() < Math.max(1, minFree)) return null;
+    return {
+      name: "room.trim",
+      step: (ctx) => {
+        const s = trimRoomStep(this.sql, ctx.n, ctx);
+        this.#logs.invalidateUsed();
+        this.#keptCache.invalidate();
+        return s;
+      },
+    };
   }
 
   /// The burst under way committed now, not as its writer next runs: what a core closing wrote (Data.closing).
@@ -1014,13 +1163,6 @@ export class AccountDb {
     if (take) this.#jobs.closedWritten = 0;
     return n;
   }
-  /// One step of letting go of the jobs over past what is kept (jobs.ts `pruneClosed`), each in a transaction of its
-  /// own: "busy" while the one before (or another write) is not committed yet (wait on `committed`: never hurried).
-  pruneClosedJobs(after: number, most: number, spared: (station: string, id: string) => boolean): number | null | "busy" {
-    if (this.readOnly || this.#closed) return null;
-    if (this.#inTx) return "busy";
-    return this.#jobs.pruneClosed(after, most, spared);
-  }
   dropJob(station: string, id: string): boolean { return this.#jobs.dropJob(station, id); }
   closeSessionJobs(station: string, session: string): void { this.#jobs.closeSessionJobs(station, session); }
 
@@ -1038,6 +1180,13 @@ export class AccountDb {
   noteOpened(kind: LogTable, station: string, id: string, at: number): void { this.#logs.noteOpened(kind, station, id, at); }
   transcriptsByUse(limit: number): { station: string; id: string }[] { return this.#logs.transcriptsByUse(limit); }
   evict(station: string, session: string): void { this.#logs.evict(station, session); }
+  /// A transcript let go of in a step of the register's own (`room.keep`), under its budget, never in the burst.
+  evictStep(ctx: StepCtx, station: string, session: string): Stepped {
+    const w = ctx.within(() => this.#logs.evictIn(station, session));
+    if (!("done" in w)) return w;
+    this.#logs.letGo(station, session, w.done);
+    return { more: true };
+  }
   logNumbers(table: LogTable, station: string, id: string): readonly number[] { return this.#logs.logNumbers(table, station, id); }
   logRange(table: LogTable, station: string, id: string, from: number, to: number): Map<number, J> { return this.#logs.logRange(table, station, id, from, to); }
   peopleEntries(station: string, thread: number, upTo: number): { held: Map<number, J>; edits: Map<number, number[]> } { return this.#logs.peopleEntries(station, thread, upTo); }
@@ -1072,11 +1221,14 @@ export class AccountDb {
   keptMdMany(station: string, keys: readonly string[]): Map<string, { used: number; json: string }> { return this.#keptCache.keptMdMany(station, keys); }
   keepMd(station: string, of: string, key: string, json: string, at: number, replaces?: string): void { this.#keptCache.keepMd(station, of, key, json, at, replaces); }
   flushMd(station: string, puts: readonly MdPut[], touches: readonly { key: string; at: number }[]): void { this.#keptCache.flushMd(station, puts, touches); }
-  countLogs(): boolean { return this.#keptCache.countLogs(); }
   transcriptsCounted(): boolean { return this.#keptCache.transcriptsCounted(); }
   transcriptsUsed(): number | null { return this.#keptCache.transcriptsUsed(); }
   transcriptBytes(station: string, session: string): number { return this.#keptCache.transcriptBytes(station, session); }
-  cacheUsage(): { station: string; thread: number; view: J | null; sessions: string[]; bytes: number }[] { return this.#keptCache.cacheUsage(); }
+  cacheUsage(): CacheChat[] { return this.#keptCache.cacheUsage(); }
+  /// `cacheUsage` read a step at a time (`cache.usage`).
+  cacheUsageRead(): CacheUsageRead { return this.#keptCache.cacheUsageRead(); }
+  /// The titles of `chats[from, from + most)` read (`cacheTitles`).
+  cacheTitles(chats: readonly CacheChat[], from: number, most: number): void { cacheTitles(this.sql, chats, from, most); }
   forgetChat(station: string, thread: number): void { this.#keptCache.forgetChat(station, thread); }
 
   // ── what goes ──
@@ -1120,6 +1272,24 @@ export class AccountDb {
 
   setMeta(key: string, value: string): void {
     this.#write(() => void this.sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [key, value]));
+  }
+
+  /// A `meta` key written (`null`: deleted) and committed at once where no burst is under way, in it otherwise (what the
+  /// register keeps of a task: maintenance.ts `Kept`).
+  putMetaNow(key: string, value: string | null): boolean {
+    if (this.readOnly || this.#closed) return false;
+    const put = () => void (value === null ? this.sql.run("DELETE FROM meta WHERE key = ?", [key]) : this.sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [key, value]));
+    if (this.#inTx) {
+      this.#write(put);
+      return this.#failed === null;
+    }
+    try {
+      put();
+      return true;
+    } catch {
+      // No room: what it counts is counted again next time.
+      return false;
+    }
   }
 
   /// Several writes as one (an import): run now, in the burst's transaction.

@@ -306,22 +306,26 @@ test "B6e-2a drive-kept: cache usage groups files under chat titles and forgets 
   sim.thread_members.set(DL_ST + " 1", ["k1"])
   let db = shell::Shell::stood_in(rt, fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {}, fn(op : String, args : base_codec::Json) -> shell::AskResult {
     let q = cj_string(args, "sql").unwrap_or("")
-    if q.starts_with("SELECT 'entry', station, thread, sum(length(json))") {
+    // (what the logs are counted at: read of the counts, never of the rows)
+    if q == "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?" && base_codec::json_stringify(base_codec::json_get(args, "params").unwrap_or(base_codec::json_null())).contains("log_bytes") {
+      return kj_rows([[kj_int(1L)]])
+    }
+    if q == "SELECT tbl, station, id, bytes FROM log_bytes ORDER BY tbl, station, id LIMIT ?" {
       return kj_rows([
         [kj_str("entry"), kj_str(DL_ST), kj_str("1"), kj_int(10L)],
         [kj_str("entry"), kj_str(DL_ST), kj_str("2"), kj_int(500L)],
         [kj_str("entry"), kj_str(DL_ST), kj_str("3"), kj_int(50L)],
       ])
     }
-    if q == "SELECT station, session, thread FROM thread_member ORDER BY station, session, thread" {
+    if q == "SELECT station, session, thread FROM thread_member ORDER BY station, session, thread LIMIT ?" {
       return kj_rows([[kj_str(DL_ST), kj_str("k1"), kj_int(1L)], [kj_str(DL_ST), kj_str("k2"), kj_int(2L)], [kj_str(DL_ST), kj_str("k3"), kj_int(3L)]])
     }
     if q.starts_with("SELECT t.station, t.id, json_type(t.json)") {
-      let nil = base_codec::json_null()
+      // (the fields a title is made of, one JSON array a record: `json_extract` of several paths)
       return kj_rows([
-        [kj_str(DL_ST), kj_int(1L), kj_str("object"), kj_str("ember"), nil, nil, kj_str("Build plan"), nil, nil],
-        [kj_str(DL_ST), kj_int(2L), kj_str("object"), kj_str("ember"), nil, nil, nil, nil, nil],
-        [kj_str(DL_ST), kj_int(3L), kj_str("object"), kj_str("slack:T1"), kj_str("C1"), nil, nil, kj_str("<@U1> Check the build"), nil],
+        [kj_str(DL_ST), kj_int(1L), kj_str("object"), kj_str("[\"ember\",null,null,\"Build plan\",null,null]")],
+        [kj_str(DL_ST), kj_int(2L), kj_str("object"), kj_str("[\"ember\",null,null,null,null,null]")],
+        [kj_str(DL_ST), kj_int(3L), kj_str("object"), kj_str("[\"slack:T1\",\"C1\",null,null,\"<@U1> Check the build\",null]")],
       ])
     }
     sim.answer(op, args)
@@ -336,7 +340,12 @@ test "B6e-2a drive-kept: cache usage groups files under chat titles and forgets 
   core.drive_kept.keep_k(plan, "chat", 0L, 10L, "application/pdf", 0L, Bytes::new(10), fn() -> Unit {})
   let _ = dl_call(core, 1, "cache.usage", "{}")
   let _ = rt.run_ready()
-  while core.cache_usage_turn() {}
+  let _ = core.cache_usage_turn()
+  let _ = core.maint_run()
+  // (read a page a turn, sorted, titled a page a turn, then answered)
+  for _ in 0..<16 {
+    let _ = core.cache_usage_turn()
+  }
   let (answer, _) = dl_answer(core, 1)
   dl_must(answer.index_of("\"thread\":2") < answer.index_of("\"thread\":3") && answer.index_of("\"thread\":3") < answer.index_of("\"thread\":1") && answer.index_of("\"thread\":2") >= 0, "chats ordered by kept bytes: " + answer)
   dl_must(answer.contains("Build plan") && answer.contains("Check the build") && answer.contains("新对话"), "chat titles follow their own surface: " + answer)

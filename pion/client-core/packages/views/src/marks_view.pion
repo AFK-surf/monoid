@@ -328,9 +328,10 @@ fn build_station_mark_slice(
           if is_mine { mine_unread += 1 }
           if is_watch { watch_unread += 1 }
         }
-        // Filter `items` strictly by `badgeKinds` (marks.ts:277).
-        let include_item = (tone == "alert" && bk.failed) ||
-        (tone == "wait" && bk.wait) ||
+        // 待处理 lists every card and failure whatever the badge counts; its unread only those the badge counts
+        // (marks.ts computeStationMark).
+        let include_item = tone == "alert" ||
+        tone == "wait" ||
         (is_unread && tone == "done" && (if by_person { bk.message } else { bk.done }))
         if !include_item {
           continue
@@ -356,7 +357,7 @@ fn build_station_mark_slice(
         }
         let at_ms = row.at
         // Canonical `MarkItem` field order matching `shapes_gen.pion` (`MarkItem`):
-        // kind, workspace, station, stationName, session?, thread?, title, what, seq?, failure?, login?, loginEnds?, at
+        // kind, workspace, station, stationName, session?, thread?, title, what, seq?, failure?, login?, loginEnds?, options?, at
         let item_fields : Array[(String, base_codec::Json)] = [
           ("kind", base_codec::json_str(tone)),
           ("workspace", base_codec::json_str(ws_id)),
@@ -386,6 +387,15 @@ fn build_station_mark_slice(
           Some(at) => item_fields.push(("loginEnds", base_codec::json_int64(at)))
           None => ()
         }
+        // (a card answered in its row; not a message of theirs that did not go, which is that alert's)
+        match row.quick {
+          Some(labels) if row.waits && unsent_opt is None => {
+            let said : Array[base_codec::Json] = []
+            for l in labels { said.push(base_codec::json_str(l)) }
+            item_fields.push(("options", base_codec::json_arr(said)))
+          }
+          _ => ()
+        }
         item_fields.push(("at", base_codec::json_int64(at_ms)))
         let urgency = if login.is_some() { -1 } else { marks_item_urgency(tone) }
         marked_items.push((urgency, at_ms, base_codec::json_obj(item_fields)))
@@ -406,7 +416,6 @@ fn build_station_mark_slice(
     alert_n += 1
     if chat.mine { mine_alert += 1 }
     if chat.watch { watch_alert += 1 }
-    if !bk.failed { continue }
     let preview = plain_text_preview(j_str(m, "text"), lang=lang)
     let what = if preview.length() > 0 { preview } else { i18n::tr(lang, "core-views.file") }
     let at_ms = chat.at
@@ -621,23 +630,22 @@ pub fn project_workspace_marks(
           rows.push(marked)
           let st_logins : Array[(String, String, Option[Int64])] = []
           let seen_l : Map[String, Bool] = Map::new()
-          if bk.wait {
-            for row in marked {
-              match row.login {
-                Some(id) => {
-                  if !seen_l.contains(id) {
-                    seen_l.set(id, true)
-                    let (lname, until) = login_at(st, id)
-                    st_logins.push((id, lname, until))
-                    inputs.push(base_codec::json_arr([
-                      base_codec::json_str(st + "\u{1}" + id),
-                      base_codec::json_str(lname),
-                      match until { Some(at) => base_codec::json_int64(at); None => base_codec::Json::Null },
-                    ]))
-                  }
+          // (a login card is listed whatever the badge counts: its program is looked up for every one)
+          for row in marked {
+            match row.login {
+              Some(id) => {
+                if !seen_l.contains(id) {
+                  seen_l.set(id, true)
+                  let (lname, until) = login_at(st, id)
+                  st_logins.push((id, lname, until))
+                  inputs.push(base_codec::json_arr([
+                    base_codec::json_str(st + "\u{1}" + id),
+                    base_codec::json_str(lname),
+                    match until { Some(at) => base_codec::json_int64(at); None => base_codec::Json::Null },
+                  ]))
                 }
-                None => ()
               }
+              None => ()
             }
           }
           st_logins_all.push(st_logins)
@@ -713,8 +721,26 @@ pub fn project_workspace_marks(
 
     sort_marks_items(items_list)
     let items_arr : Array[base_codec::Json] = []
+    // (the first `quick_items` answered in their rows carry their answers; those after, theirs left out:
+    // `marks.ts` `withoutOptions`)
+    let mut quick = 0
     for i in 0..<items_list.length() {
-      items_arr.push(items_list[i].2)
+      let it = items_list[i].2
+      match it {
+        base_codec::Json::Obj(fields) if base_codec::json_get(it, "options") is Some(_) => {
+          if quick < quick_items {
+            quick += 1
+            items_arr.push(it)
+          } else {
+            let rest : Array[(String, base_codec::Json)] = []
+            for f in fields {
+              if f.0 != "options" { rest.push(f) }
+            }
+            items_arr.push(base_codec::json_obj(rest))
+          }
+        }
+        _ => items_arr.push(it)
+      }
     }
     let items_json = base_codec::json_arr(items_arr)
 

@@ -502,6 +502,7 @@ fn is_aborted_recovery_open(db : sql_db::Db, owner : TurnOwner, key : String, ru
 }
 
 fn finish_remaining_active_stopping(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, left_turns : Map[String, String]) -> Unit {
+  settle_login_holds_for_handover(db, owner, owner.wall_ms(w), fn(m : host_runtime::Mailbox[String]) -> Unit { m.release(w) })
   for key in owner.active.keys() {
     match owner.active.get(key) {
       Some(run) if left_turns.get(key) != Some(run.turn) => {
@@ -573,7 +574,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         _ => ()
       }
       Some(RuntimeId(key, turn, id)) => match owner.active.get(key) {
-        Some(r) if r.turn == turn => { let _ = e.store("setRuntimeSessionId", [base_codec::json_str(key), base_codec::json_str(id)]) }
+        Some(r) if r.turn == turn => runtime_session_opened(db, e, owner, key, id, r.profile, wall_now())
         _ => ()
       }
       // (a turn that ended before its runner was let go ends here; one cut by the letting go is the next process's)
@@ -600,6 +601,8 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
     }
   }
   let handed : Map[String, String] = Map::new()
+  // (a place held while what was kept waits for a login is no turn under way: let go of first, claude_handed.pion)
+  settle_login_holds_for_handover(db, owner, wall_now(), fn(m : host_runtime::Mailbox[String]) -> Unit { match w_opt { Some(w) => m.release(w); None => () } })
   for key in owner.active.keys() {
     let run = owner.active[key]
     let ran = ended.contains(key)

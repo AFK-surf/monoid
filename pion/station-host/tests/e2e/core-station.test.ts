@@ -82,12 +82,14 @@ test("a chat open while its turn runs is told as the turn ends", { skip: off, ti
 });
 
 // A Hub socket whose upstream died while its downstream still drips (asymmetric half-dead): what the core asks meanwhile
-// goes up into nothing. The core, its Hub timers shortened as `HubClientPool::set_timeouts` takes them from the build,
-// must find the socket out by its unanswered probes (the drips never standing in for an answer) and carry the read on
-// the real P2P link to this host, answered as the station answers it, well inside a bound, never its 30 s deadline.
+// goes up into nothing. The core, its Hub probes shortened as `HubClientPool::set_timeouts` takes them from the build
+// (its request deadline left at 30 s, so a slow core still sends the read up the socket: live-contract-hub.mjs
+// `HALF_DEAD`), must find the socket out by its unanswered probes (the drips never standing in for an answer) and
+// carry the read on the real P2P link to this host, answered as the station answers it, well inside a bound, never its
+// 30 s deadline.
 test("a half-dead Hub socket is found out and the read asked meanwhile is answered by the station over P2P within a bounded wall clock", { skip: off, timeout: 120_000 }, async () => {
   const hub = new Hub();
-  const w = await coreAndStation(coreBin, undefined, { hub, env: { STILLFAIL_E2E_HUB_REQ_MS: "600", STILLFAIL_E2E_HUB_PING_MS: "400", STILLFAIL_E2E_HUB_GRACE_MS: "400" } });
+  const w = await coreAndStation(coreBin, undefined, { hub, env: { STILLFAIL_E2E_HUB_PING_MS: "400", STILLFAIL_E2E_HUB_GRACE_MS: "400" } });
   w.core.send({ id: 11, subscribe: { topic: "stations", scope: WS } });
   await w.core.until(11, (v) => Array.isArray(v) && v[0]?.online === true, "the station up");
   await hub.until(() => hub.conns.some((c) => c.pings >= 1 && !c.closed), "a Hub socket up, its probes answered");
@@ -96,15 +98,26 @@ test("a half-dead Hub socket is found out and the read asked meanwhile is answer
   const before = await w.core.call(20, "file.peek", peek);
   await hub.until(() => hub.conns.some((c) => c.opens >= 1), "the read offered to the Hub first");
 
+  // (it dies in two steps, `Hub.halfDead`: its OPENs swallowed while its probes are still answered, so the read's OPEN
+  // must go up it; then, from that OPEN on (`deadAt`), its probes unanswered too. Dying at once raced the read's OPEN
+  // against the keepalive closing the socket, which a slow core lost, its read sent up the replacement socket)
   const bad = hub.conns.find((c) => !c.closed)!;
-  hub.halfDead(bad);
+  hub.halfDead(bad, "/peek");
+  // (its time taken as it settles, not after the socket closed)
   const asked = Date.now();
-  const read = w.core.call(21, "file.peek", peek);
-  await hub.until(() => bad.deadOpens >= 1, "the read's OPEN sent up the half-dead socket", 5000);
+  let settledAt = 0;
+  const read = w.core.call(21, "file.peek", peek).then((m) => { settledAt = Date.now(); hub.changed(); return m; });
+  // (told at once, never waited out, where the read's OPEN can no longer come up this socket: it closed first, or the
+  // read settled first. Only what was seen is told: the cause may be this process stalling, or the core routing the read
+  // elsewhere)
+  await hub.until(() => bad.halfDead || bad.closed || settledAt > 0, "the read's OPEN sent up the socket while its probes were still answered", 5000);
+  assert.ok(bad.halfDead, `the read's OPEN had not come up conn #${bad.no} when ${bad.closed ? "it closed" : "the read settled"}: ${JSON.stringify(hub.conns.map(({ socket, ...c }) => c))}`);
   await hub.until(() => bad.closed, "the half-dead socket closed by the core", 5000);
   const answered = await read;
-  const took = Date.now() - asked;
-  assert.ok(bad.drips >= 3 && bad.deadPings >= 1, `probes went up unanswered while the Hub kept dripping: ${JSON.stringify({ drips: bad.drips, deadPings: bad.deadPings })}`);
+  const took = settledAt - asked;
+  // (at least one drip came after a probe that went unanswered, and the socket was still closed within the bound: the
+  // drips did not stand in for an answer. Counted as caused, never by how often a timer fired)
+  assert.ok(bad.deadDrips >= 1 && bad.deadPings >= 1, `probes went up unanswered while the Hub kept dripping: ${JSON.stringify({ deadDrips: bad.deadDrips, deadPings: bad.deadPings })}`);
   assert.ok(bad.closedAt - bad.deadAt < 5000, `the half-dead socket found out in ${bad.closedAt - bad.deadAt} ms`);
   assert.ok(took < 5000, `the read asked while half-dead answered in ${took} ms: ${JSON.stringify(answered)}`);
   // (the station's own answer, as over P2P before: never a Hub deadline, never the device's own failure)

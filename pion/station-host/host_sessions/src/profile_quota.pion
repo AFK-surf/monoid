@@ -659,45 +659,10 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
         )
       }
       "codex" => {
-        let auth_file = if is_machine {
-          match env_get(w, "CODEX_HOME") { Some(h) if h != "" => h + "/auth.json"; _ => env_get(w, "HOME").unwrap_or("") + "/.codex/auth.json" }
-        } else { home + "/auth.json" }
-        let auth = match disk_json(w, auth_file) { Ok(j) => j; Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.codexLogin", [])), now)) }
-        let toks = prop(auth, "tokens")
-        let access_tok = field(toks, "access_token")
-        if access_tok == "" { return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.codexLogin", [])), now)) }
-        let hdrs : Array[(String, String)] = [("authorization", "Bearer " + access_tok), ("user-agent", "codex_cli_rs")]
-        let aid = field(toks, "account_id")
-        if aid != "" { hdrs.push(("chatgpt-account-id", aid)) }
-        let base = env_get(w, "STILLFAIL_CHATGPT_API").unwrap_or("https://chatgpt.com")
-        match profile_http_request(w, stop, data, "GET", base + "/backend-api/wham/usage", hdrs, "", 15000) {
-          Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
-            Ok(j) => {
-              let q = codex_usage_of(j, words, now)
-              let wants = match (prop(q, "resetCount"), prop(q, "resetExpiries")) {
-                (Num(n, _), Arr(xs)) => n.to_int() > xs.length()
-                (Num(n, _), _) => n.to_int() > 0
-                _ => false
-              }
-              if !wants { return q }
-              let detail = match profile_http_request(w, stop, data, "GET", base + "/backend-api/wham/rate-limit-reset-credits", hdrs, "", 15000) {
-                Ok((dst, dbody, _)) if dst >= 200 && dst < 300 => match base_codec::json_parse(dbody) { Ok(d) => Some(d); Err(_) => None }
-                _ => None
-              }
-              return codex_reset_details(q, detail)
-            }
-            Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.chatgptNoWindows", [])), now))
-          }
-          Ok((st, text, _)) => {
-            // (its login refused: its profile checked again to say so, quota.ts `codexUsage`)
-            let refused = quota_refused_saying("ChatGPT ", st, text, words, now)
-            if st != 401 { return refused }
-            let rfs : Array[(String, base_codec::Json)] = match refused { Obj(f) => f.copy(); _ => [] }
-            rfs.push(("signedOut", base_codec::json_bool(true)))
-            return base_codec::json_obj(rfs)
-          }
-          Err(_) => return quota_unanswered(words.tr("station.quota.unreachable", []), now)
-        }
+        // (the login its app-server uses: one on the machine's login reads it through its home's link, or the home's own
+        // file where there is one, codex_refresh.pion)
+        if is_machine { let _ = codex_machine_login_kept(w, home) }
+        return codex_quota_renewing(w, stop, data, profile, home + "/auth.json", words, now)
       }
       _ => ()
     }

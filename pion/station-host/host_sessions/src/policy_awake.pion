@@ -746,12 +746,12 @@ fn AwakeHolder::sync(self : AwakeHolder, w : World, data : String, jobs : statio
     },
     fn() -> Int {
       // (Windows holds it by a power request of the process's own, runner_socket.c: no program to find)
-      let use_systemd = if station_sys::os_name() == "win32" {
+      // (macOS caffeinate, Linux systemd-inhibit, none without it: platform/unix.ts `holdAwake`)
+      let os = station_sys::os_name()
+      let use_systemd = if os == "win32" || os == "darwin" {
         0
       } else if program_on_path(w, "systemd-inhibit") {
         1
-      } else if program_on_path(w, "caffeinate") {
-        0
       } else {
         return 0
       }

@@ -83,6 +83,8 @@ test("older_cached_trees_are_read_ahead_even_for_old_entries_and_transcripts", a
   stationLater(host, () => new Promise(() => {}));
   const again = await Core.create(host, { clock: host.time.clock, sample: 0, wire: () => new HostWire(host) });
   try {
+    // (a page shown elsewhere: what a database keeps up waits for the first views, db/maintenance.ts `firstValues`)
+    subscribe(again, again.connect(), 1, { topic: "chats", scope: "ws", mine: false });
     await host.time.pass(AHEAD_AFTER_MS + 100, 10);
     for (const text of texts) {
       const rows = [...host.sqls.values()].flatMap((sql) => {

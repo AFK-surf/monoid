@@ -1277,7 +1277,7 @@ test "wide popover, side panel, and small sheet: pull-down search hidden by defa
 }
 
 ///|
-test "small: subchats sheet hides same-station mark and places agent badge beside station mark on cross-station bare ended rows" {
+test "small: subchats sheet hides same-station mark, shows done count, and keeps fixed two-line height with trailing-corner agent badge" {
   new_run()
   let base = sffixture::fixture("chat-subchats-pop")
   let agent = fn(key : String, maker : String, runtime : String, text : String) -> codec::Json {
@@ -1319,6 +1319,17 @@ test "small: subchats sheet hides same-station mark and places agent badge besid
             ("agents", codec::Json::Array([agent("c2", "openai", "codex", "GPT-6.2 Astra")])),
             ("led", codec::Json::True),
           ])),
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("station", codec::Json::String("ws1/st1")),
+            ("session", codec::Json::String("s-said")),
+            ("title", codec::Json::String("有回复已完成")),
+            ("stateLead", codec::Json::String("done")),
+            ("stateText", codec::Json::String("已完成：都改好了")),
+            ("stateRest", codec::Json::String("都改好了")),
+            ("stationName", codec::Json::String("Willow")),
+            ("stationIcon", codec::Json::String("glyph:laptop:teal")),
+            ("led", codec::Json::True),
+          ])),
         ]))
         sfbase::Topic::{ ..raw, value: Some(codec::Json::Object(m)) }
       }
@@ -1328,8 +1339,22 @@ test "small: subchats sheet hides same-station mark and places agent badge besid
   open_fixture_over("chat-subchats-pop", src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/opener_wbtest_test.pion:1325@stillfail")
   t.run_for(ui::move_most_ms)
-  if !(t.query(.Button, label="同站已完成") is Some(_)) { panic("assertion failed: same-station row shown") }
-  if !(t.query(.Button, label="跨站已完成") is Some(_)) { panic("assertion failed: cross-station row shown") }
+  if !(t.find("3 已完成") is Some(_)) { panic("assertion failed: done count header shown") }
+  let same_rect = match t.query(.Button, label="同站已完成") {
+    Some(n) => n.rect
+    Option::None => panic("assertion failed: same-station row shown")
+  }
+  let other_rect = match t.query(.Button, label="跨站已完成") {
+    Some(n) => n.rect
+    Option::None => panic("assertion failed: cross-station row shown")
+  }
+  let said_rect = match t.query(.Button, label="有回复已完成") {
+    Some(n) => n.rect
+    Option::None => panic("assertion failed: said row shown")
+  }
+  if !((same_rect.3 - said_rect.3).abs() <= 0.5 && (other_rect.3 - said_rect.3).abs() <= 0.5) {
+    panic("assertion failed: Small sheet bare ended rows must keep fixed two-line height (\{same_rect.3}, \{other_rect.3} vs \{said_rect.3})")
+  }
   if !(t.query(.Image, label="Willow") is Option::None) { panic("assertion failed: same-station mark must be hidden in Small sheet") }
   let station = match t.query(.Image, label="Maple") {
     Some(n) => n.rect
@@ -1339,6 +1364,6 @@ test "small: subchats sheet hides same-station mark and places agent badge besid
     Some(n) => n.rect
     Option::None => panic("assertion failed: agent badge GPT-6.2 Astra must be shown in Small sheet")
   }
-  if !(agent_rect.0 + agent_rect.2 <= station.0) { panic("assertion failed: Small sheet cross-station bare ended agent badge must not overlap station mark") }
+  if !(agent_rect.1 >= station.1 + station.3 - 1.0) { panic("assertion failed: Small sheet agent badge must stay in trailing corner below station mark") }
   if !(t.audit() == []) { panic("assert_eq failed: Small sheet audit faults") }
 }

@@ -74,7 +74,7 @@ test "net retry: a model not reached waits 30 s then 60 s, told once; another fa
     r2_seed_turn(db, "s4", turn, "cc1", "message", at)
     let opening = r2_make_run("cc1", turn, ["cc1"])
     opening.opening = true
-    opening.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], newest: "m-1" })
+    opening.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "m-1" })
     owner.active.set("s4", opening)
     actor_handle_ended_with(None, None, engine, db, owner, "s4", turn, Some(lost), dir, at, mono_at)
   }
@@ -104,7 +104,7 @@ test "net retry: a model not reached waits 30 s then 60 s, told once; another fa
     r2_seed_turn(db, "s6", turn, "cc1", "message", at)
     let opening = r2_make_run("cc1", turn, ["cc1"])
     opening.opening = true
-    opening.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], newest: "m-6" })
+    opening.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "m-6" })
     owner.active.set("s6", opening)
     let said = AGY_UNREACHED_ERR + " (failed to get load code assist response: dial tcp: lookup example.invalid: i/o timeout)"
     actor_handle_ended_with(None, None, engine, db, owner, "s6", turn, Some(said), dir, at, mono_at)
@@ -178,7 +178,7 @@ test "net retry: a held start is not made again once a turn of its own began, or
     r2_seed_turn(db, "s7", turn, "cc1", "message", at)
     let opening = r2_make_run("cc1", turn, ["cc1"])
     opening.opening = true
-    opening.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], newest: "m-old" })
+    opening.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "m-old" })
     owner.active.set("s7", opening)
     actor_handle_ended_with(None, None, engine, db, owner, "s7", turn, Some(lost), dir, at, mono_at)
   }
