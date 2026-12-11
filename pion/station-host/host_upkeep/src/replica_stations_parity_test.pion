@@ -44,7 +44,7 @@ test "parity(replica-low-disk): multi-peer Copies::targets failover skips DISK_L
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
 
   // Initial targets pick the first 2 rendezvous peers (replica_copies == 2).
@@ -91,6 +91,61 @@ test "parity(replica-low-disk): multi-peer Copies::targets failover skips DISK_L
   let _ = c.keeping.remove(ws + "\n" + low_peer)
   let t2 = c.targets(ws)
   debug_assert(t2.length() == 2 && t2[0] == low_peer, "targets returns to 2 primary keepers after recovery")
+
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "replica-low-disk: an answer of accepting to a hello asked before a refusal of copies does not take the station back" {
+  let (parent, data) = rw3_tmp("ld-stale-hello")
+  let ws = RW3_HOME
+  let origin = RW3_ORIGIN
+  let p1 = "1111111111111111111111111111111111111111111111111111111111111111"
+  let p2 = "2222222222222222222222222222222222222222222222222222222222222222"
+  let p3 = "3333333333333333333333333333333333333333333333333333333333333333"
+  let of_map : Map[String, Array[String]] = Map::new()
+  of_map.set(ws, [origin, p1, p2, p3])
+  let inbox = host_mesh::PlaneInbox::new()
+  let handle = rw3_make_handle(data)
+  let c = Copies::{
+    data: data, real: data, plane: inbox, handle: handle, stop: handle.stop, exports: Channel::new(1),
+    here: origin, home: ws, known_rosters: true, of: of_map, workspaces: [ws],
+    placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
+    backup: station_replica::read_backup_config(base_codec::json_null()),
+    told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
+    want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
+    heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+  }
+  let low_peer = c.targets(ws)[0]
+
+  // A hello asked (token 1), then the station refuses a put for its low disk before that hello is answered.
+  c.next = 1L
+  c.on_level_error(
+    ws,
+    low_peer,
+    c.keeping_of(ws + "\n" + low_peer),
+    Failed::{ why: DISK_LOW_REFUSAL, unreached: false },
+    fn() -> Int64 { 1000L },
+    None,
+    "",
+    "low_peer",
+    fn(_was_away : Bool) -> (String, Bool) { ("error", true) },
+    fn(_msg : String) -> Unit { () },
+    fn() -> Unit { () },
+  )
+  debug_assert(c.accepts.get(low_peer) == Some(false), "refusal marks the station not accepting")
+
+  // That hello's answer of accepting comes after: it is older than the refusal.
+  c.hello_heard_accepts(low_peer, 1L, true)
+  debug_assert(c.accepts.get(low_peer) == Some(false), "a stale answer of accepting keeps the station not accepting")
+  debug_assert(!c.targets(ws).contains(low_peer), "the refusing station stays out of the targets")
+
+  // A hello asked after the refusal is the station's word now.
+  c.next = 2L
+  c.hello_heard_accepts(low_peer, 2L, true)
+  debug_assert(c.accepts.get(low_peer) == Some(true), "an answer to a hello asked after the refusal takes the station back")
+  c.hello_heard_accepts(low_peer, 1L, false)
+  debug_assert(c.accepts.get(low_peer) == Some(false), "an answer of not accepting is taken whenever it was asked")
 
   let _ = remove_tree_under_root(parent, data)
 }
@@ -204,7 +259,7 @@ test "replica-transcript parity: production Copies transcript sweep retry backof
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
 
   // 1. Session change schedules transcript sweep at now + TRANSCRIPT_GATHER_MS (30s) and gather at now + GATHER_MS (1s).
@@ -497,7 +552,7 @@ test "parity(replica-stations): bounded offline backoff (<=154 asks/day) and Cop
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
   let initial_keepers = c.keepers_of(ws)
   debug_assert(initial_keepers.length() == 2, "2 initial keepers")
@@ -577,7 +632,7 @@ test "a station found off the local network is left out a while, longer each tim
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
   debug_assert(c.targets(ws) == [p1], "the other station is a place")
   // (its first copy asked while its connection's path is not direct yet: its place's record let go as it left them)

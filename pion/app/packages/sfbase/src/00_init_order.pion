@@ -6176,7 +6176,6 @@ let words_keys : String =
 "android-misc.wide.empty\u{1e}" +
 "android-misc.workspace.account\u{1e}" +
 "android-misc.workspace.addAccount\u{1e}" +
-"android-misc.workspace.addAccount.sub\u{1e}" +
 "android-misc.workspace.create\u{1e}" +
 "android-misc.workspace.createButton\u{1e}" +
 "android-misc.workspace.createOne\u{1e}" +
@@ -11026,7 +11025,6 @@ let en_packed : String =
 "No chats yet\u{1e}" +
 "Account\u{1e}" +
 "Add account\u{1e}" +
-"Keep signed-in accounts and add another\u{1e}" +
 "Create workspace\u{1e}" +
 "Create\u{1e}" +
 "Create a workspace\u{1e}" +
@@ -15864,7 +15862,6 @@ let ja_packed : String =
 "チャットはまだありません\u{1e}" +
 "アカウント\u{1e}" +
 "別のアカウントを追加\u{1e}" +
-"サインイン済みのアカウントを残したまま別のアカウントを追加します\u{1e}" +
 "ワークスペースを作成\u{1e}" +
 "作成\u{1e}" +
 "ワークスペースを作成\u{1e}" +
@@ -20702,7 +20699,6 @@ let ko_packed : String =
 "아직 대화 없음\u{1e}" +
 "계정\u{1e}" +
 "계정 추가\u{1e}" +
-"로그인된 계정을 유지한 채 다른 계정을 추가합니다\u{1e}" +
 "워크스페이스 만들기\u{1e}" +
 "만들기\u{1e}" +
 "워크스페이스 만들기\u{1e}" +
@@ -25540,7 +25536,6 @@ let zh_packed : String =
 "暂无会话\u{1e}" +
 "所属账号\u{1e}" +
 "登录其他账号\u{1e}" +
-"保留已登录账号，添加另一个账号\u{1e}" +
 "创建 workspace\u{1e}" +
 "新建\u{1e}" +
 "创建 workspace\u{1e}" +
@@ -30378,7 +30373,6 @@ let zh_tw_packed : String =
 "暫無對話\u{1e}" +
 "所屬帳號\u{1e}" +
 "登入其他帳號\u{1e}" +
-"保留已登入帳號，新增另一個帳號\u{1e}" +
 "建立 workspace\u{1e}" +
 "建立\u{1e}" +
 "建立 workspace\u{1e}" +
@@ -37156,10 +37150,16 @@ fn ws_row_lead() -> ui::Style {
 let ws_row_mark : Double = 16.0
 
 // origin: workspace_row_node.pion
-let ws_mark_tile : ui::Style = ui::css("w=S6 h=S6 radius=Sm bg=Hover align=ACenter justify=JCenter clip")
+let ws_mark_tile : ui::Style = ui::css("w=S6 h=S6 radius=Sm align=ACenter justify=JCenter clip")
 
 // origin: workspace_row_node.mbt:251:1:28:28
 let ws_row_icon : Double = 20.0
+
+let ws_action_icon_mouse : Double = 15.0
+
+let ws_row_mouse : ui::Style = ui::css("min_h=S10")
+
+let ws_action_row_mouse : ui::Style = ui::style(min_h=.Fixed(sf::menu_row_min), py=.S1_5)
 
 // origin: workspace_row_node.mbt:254:1:29:29
 let ws_row_check : Double = 14.0
@@ -37169,6 +37169,10 @@ let ws_row_letter : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, c
 
 // origin: workspace_row_node.mbt:263:1:36:36
 let ws_row_label : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false)
+
+let ws_row_label_active : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false)
+
+let ws_action_label : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, wrap=false)
 
 // origin: workspace_row_node.mbt:267:1:34:34
 let ws_row_sub : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, w=.Cut, leading=sf::pick_sub_line)
