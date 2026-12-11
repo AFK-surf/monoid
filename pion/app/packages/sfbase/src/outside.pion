@@ -102,7 +102,7 @@ fn outside_abort(s : OutsideAsk) -> Unit {
 /// Checks locally whether serialized `words` contains any mention link pointing to a workspace other than `station`'s.
 fn has_outside_mention(station : String, words : String) -> Bool {
   let here_ws = settings::workspace_of(station)
-  for pair in words::mention_links_in(words) {
+  for pair in words::mention_links_in(words, origin=cloud_origin()) {
     let cid = pair.1
     if cid.workspace != "" && cid.workspace != here_ws {
       return true

@@ -46,7 +46,7 @@ import { topicKey, type Topic } from "../protocol.ts";
 import * as refs from "../refs.ts";
 import { computed, Marks, untracked, type Derived } from "../reactive.ts";
 import { Moments } from "../clock.ts";
-import { chatOfLink, chatsLinked, personWords } from "../refLinks.ts";
+import { chatOfLink, chatsLinked, isChatLink, isCloudOrigin, personWords } from "../refLinks.ts";
 import { timed } from "../spent.ts";
 import type { Value, Watch } from "../store.ts";
 import { arr as arrU, deepFreeze, equal, fromUtf8, get as getU, isObject, shaped, shapedAs, sharedValue } from "../util.ts";
@@ -57,7 +57,7 @@ import { sentFrom, sentHead } from "../sent-from.ts";
 export { sentFrom };
 import { archiveHintOf, badgeKindsOf, failsGoneOf, jobsSeenOf, type ArchiveHint } from "../prefs.ts";
 import { stationHasCapability } from "../features.ts";
-import { isProvisionalMarkdown, markdown, markdownHere, mdKey, type MdStore } from "../markdown.ts";
+import { isProvisionalMarkdown, markdown, markdownHere, mdForOrigin, mdKey, type MdStore } from "../markdown.ts";
 import { heardFiles, isExternalBot, type Said } from "../elsewhere.ts";
 import { isImage, near, placeFiles } from "../placed.ts";
 import { type HostCollate, makeCollator, projectDetailView, projectsView, tagsView } from "./projects.ts";
@@ -3048,7 +3048,7 @@ export class Views implements Owner {
     const hit = this.#core.data.chatFindByLinks(
       [link],
       (l) => {
-        const of = chatOfLink(l) ?? (here === undefined ? undefined : this.#chatsLinked(l, here)[0]) ?? null;
+        const of = (isChatLink(l, this.#core.host.cloudOrigin()) ? chatOfLink(l) : null) ?? (here === undefined ? undefined : this.#chatsLinked(l, here)[0]) ?? null;
         return of === null ? null : { station: this.stationNow(of.station), id: of.id };
       },
       { columnsOnly: true },
@@ -3134,14 +3134,15 @@ export class Views implements Owner {
   readonly #linksFound = new Map<string, ReturnType<typeof chatsLinked>>();
   #chatsLinked(text: string, station: string): ReturnType<typeof chatsLinked> {
     if (!text.includes("/chats/") && !text.includes("/o/")) return EMPTY_CHATS_LINKED;
-    const key = `${station}\u0001${text}`;
+    const origin = this.#core.host.cloudOrigin();
+    const key = origin && !isCloudOrigin(origin) ? `${origin}\u0001${station}\u0001${text}` : `${station}\u0001${text}`;
     const was = this.#linksFound.get(key);
     if (was !== undefined) {
       this.#linksFound.delete(key);
       this.#linksFound.set(key, was);
       return was;
     }
-    const found = sharedValue(chatsLinked(text, station));
+    const found = sharedValue(chatsLinked(text, station, origin));
     if (this.#linksFound.size >= LINKS_KEPT) this.#linksFound.delete(this.#linksFound.keys().next().value!);
     this.#linksFound.set(key, found);
     return found;
@@ -3585,7 +3586,7 @@ export class Views implements Owner {
           const linkedPrefetch = out !== undefined && "ok" in out && isObject(out.ok)
             ? timed("chat.links", () => this.#prefetchLinkedChats(station, arr(get(out.ok, "messages")), now))
             : undefined;
-          const shown = timed("chat.draw", () => drawn(out, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, of), (text) => timed("chat.links", () => this.#linkedChats(station, text, now, linkedPrefetch)), held));
+          const shown = timed("chat.draw", () => drawn(out, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, of), (text) => timed("chat.links", () => this.#linkedChats(station, text, now, linkedPrefetch)), held, this.#core.host.cloudOrigin()));
           return timed("chat.vault", () => this.#vaultCards(view, shown));
         };
         if (typeof view.thread === "number") return draw(this.#chat(station, view.thread));
@@ -7373,7 +7374,7 @@ export class Views implements Owner {
     const agents = this.#agentsOf(station, thread);
     const keys = new Set(members(thread));
     const messages = foldNotices(decisions.inMessages(this.#shown(station, thread, agents, merge(entries).filter((m) => !isLetter(m, keys)), []), null));
-    const out = drawn({ ok: { agents, messages } }, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, `t:${id}`));
+    const out = drawn({ ok: { agents, messages } }, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, `t:${id}`), undefined, undefined, this.#core.host.cloudOrigin());
     const ws = ofAddress(station);
     const msgs = arr(get(out.ok, "messages"));
     return this.#applyVaultAndPasswordCards(msgs, ws) ?? msgs;
@@ -7508,7 +7509,7 @@ export class Views implements Owner {
     });
     // Each chat's letters drawn as the chat's page draws its messages (their Markdown, their files).
     const chats = lettersByChat(letters).map((c) => {
-      const out = drawn({ ok: { agents, messages: c.letters } }, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, `t:${id}`));
+      const out = drawn({ ok: { agents, messages: c.letters } }, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, `t:${id}`), undefined, undefined, this.#core.host.cloudOrigin());
       return { ...c, letters: arr(get(out.ok, "messages")) };
     });
     return { ok: { title: view.title, chats, whole: get(held.ok, "whole") === true } };
@@ -7544,7 +7545,7 @@ export class Views implements Owner {
       return (Array.isArray(m.attachments) && m.attachments.length > 0) || (str(m.text) ?? "").includes("://");
     });
     const shown = some.map((m) => shownMessage(m, agents, viewer, [], members_, [], thread?.creator));
-    const out = drawn({ ok: { agents, messages: shown } }, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, `t:${id}`));
+    const out = drawn({ ok: { agents, messages: shown } }, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, `t:${id}`), undefined, undefined, this.#core.host.cloudOrigin());
     const messages = arr(get(out.ok, "messages"));
     const value = { messages, things: thingsOf(messages), whole: get(held.ok, "whole") === true, title: view.title };
     return value;
@@ -8543,6 +8544,7 @@ export class Views implements Owner {
         stations: this.stationNames(ofAddress(station)),
         chatTitle: (link) => this.chatTitleOfLink(link, station),
         agyText: (path) => this.local.agyTexts.get(station, path),
+        origin: this.#core.host.cloudOrigin(),
         turnOpen: isObject(get(session, "lastTurn")) && typeof get(get(session, "lastTurn"), "endedAt") !== "number",
         ...(md !== undefined ? { md } : {}),
       }),
@@ -8643,7 +8645,7 @@ function mayLink(m: J): boolean {
 /// A message as drawn (`drawn`), by the message shown: what it was drawn with (its files as drawn and what each was drawn
 /// with, `drawn` fileParts; the chats it links to; who it is by, and whether that is one of the chat's agents; its words
 /// as read), and how.
-const drawnMade = new WeakMap<object, { files: J; fileParts: unknown[] | null; chats: J[]; by: J; byHere: boolean; tree: unknown; out: J }>();
+const drawnMade = new WeakMap<object, { files: J; fileParts: unknown[] | null; chats: J[]; by: J; byHere: boolean; tree: unknown; origin: string | undefined; out: J }>();
 const drawnElsewhereItem = new WeakMap<object, { here: boolean; out: J }>();
 const drawnMsgElsewhere = new WeakMap<object, { items: J[]; out: J }>();
 /// A message that links to no chat (never drawn: `chats` goes out only where it has some).
@@ -8657,7 +8659,7 @@ function sameParts(a: unknown[] | null, b: unknown[] | null): boolean {
   return true;
 }
 
-function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) => string | undefined, md?: MdStore, linked?: (text: string) => J[], held?: (session: string, name: string) => boolean): V {
+function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) => string | undefined, md?: MdStore, linked?: (text: string) => J[], held?: (session: string, name: string) => boolean, origin?: string): V {
   if (out === undefined || !("ok" in out) || !isObject(out.ok)) return out;
   // Everything said here goes on copies: what the view is made of may be the core's kept values, frozen (a message's
   // files, the outbox's), and writing on one of them threw and took the core down.
@@ -8736,16 +8738,16 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
     const tree =
       words === null
         ? null
-        : was !== undefined && was.tree !== null && !isProvisionalMarkdown(was.tree)
+        : was !== undefined && was.origin === origin && was.tree !== null && !isProvisionalMarkdown(was.tree)
           ? was.tree
-          : markdown(words, md, keyed.get(words));
+          : mdForOrigin(markdown(words, md, keyed.get(words)), origin);
     // Drawn as before while what it is drawn with is (its files, its links, who it is by, its words as read): the
     // same object.
-    if (was !== undefined && ((was.files === files && was.chats === chats && was.by === by && was.tree === tree) || equal([was.files, was.chats, was.by, was.tree], [files, chats, by, tree]))) return was.out;
+    if (was !== undefined && was.origin === origin && ((was.files === files && was.chats === chats && was.by === by && was.tree === tree) || equal([was.files, was.chats, was.by, was.tree], [files, chats, by, tree]))) return was.out;
     const out: J = { ...m, by, attachments: files };
     if (chats.length > 0) out.chats = chats;
     if (isObject(m.notice)) out.notice = { ...m.notice, md: tree };
-    else if (m.authorKind === "person") out.words = personWords(str(m.text) ?? "");
+    else if (m.authorKind === "person") out.words = personWords(str(m.text) ?? "", origin);
     else {
       out.md = tree;
       if (Array.isArray(files) && files.length > 0) {
@@ -8753,11 +8755,11 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
         if (placed.size > 0) out.placed = [...placed.keys()];
       }
     }
-    drawnMade.set(m, { files, fileParts: parts, chats, by, byHere, tree, out: sharedValue(out) });
+    drawnMade.set(m, { files, fileParts: parts, chats, by, byHere, tree, origin, out: sharedValue(out) });
     return out;
   });
   view.messages = messages;
-  if (Array.isArray(view.outbox)) view.outbox = view.outbox.map((o: J) => (isObject(o) ? goingUp(wordsAsFile({ ...errorSaid(o), attachments: own(o.attachments), ...(typeof o.text === "string" && o.text !== "" ? { words: personWords(o.text) } : {}) })) : o));
+  if (Array.isArray(view.outbox)) view.outbox = view.outbox.map((o: J) => (isObject(o) ? goingUp(wordsAsFile({ ...errorSaid(o), attachments: own(o.attachments), ...(typeof o.text === "string" && o.text !== "" ? { words: personWords(o.text, origin) } : {}) })) : o));
   const elsewhere = arr(view.elsewhere);
   if (elsewhere.length > 0) {
     // (a folded notice's last seq too: what was sent after its last is after it)
