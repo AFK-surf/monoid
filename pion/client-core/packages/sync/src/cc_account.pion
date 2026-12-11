@@ -421,6 +421,7 @@ pub fn ClientCore::rebind_default_station(
       }
       None => {
         let next_events = StationEvents::new(eff_ws, eff_st, self.db, self.outbox, off)
+        next_events.handoff.wants_deferred = self.station_wants_deferred
         if !self.membership.is_unauthenticated() && prev_email.length() > 0 {
           next_events.set_viewer_email(prev_email)
           next_events.set_viewer_selves(prev_selves)

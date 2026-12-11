@@ -587,3 +587,29 @@ test("going_out_of_a_chat_into_another_and_back_opens_no_stream_for_one_carried_
     s.core.close();
   }
 });
+
+test("what_a_stream_is_wanted_for_changing_while_it_opens_begins_it_never_again_and_is_taken_over_once_as_it_opens", async () => {
+  // Every station's stream begun again for each switch of the bar while it opened (link.ts `openEvents`): one opening
+  // goes on opening, and is taken over once, as it opens, by one asking as it is wanted then.
+  const s = await started(threeSessions(), 0, undefined, (f) => {
+    f.gate.marks = true;
+    f.gate.resumes = true;
+    f.gate.stream = "held";
+  });
+  const ui = s.core.connect();
+  try {
+    const asked = s.gate.asked;
+    assert.ok(asked >= 1, "its stream asked");
+    for (const [id, key] of [[1, "k1"], [2, "k2"], [3, "k3"]] as const) {
+      subscribe(s.core, ui, id, { topic: "live", station: S, key });
+      await s.host.time.pass(100, 5);
+    }
+    assert.equal(s.gate.asked, asked, "none begun again while it opens");
+    s.gate.stream = "open";
+    await s.host.time.pass(1000, 20);
+    assert.equal(s.gate.asked, asked + 1, "taken over once as it opened");
+    assert.ok(streamOf(s).includes("open=k3"), streamOf(s));
+  } finally {
+    s.core.close();
+  }
+});

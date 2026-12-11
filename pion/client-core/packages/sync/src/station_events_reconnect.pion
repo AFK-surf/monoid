@@ -516,11 +516,54 @@ pub fn StationEvents::wants_open(self : StationEvents) -> Option[Array[String]] 
   self.wants_open
 }
 
-/// What the stream is opened for changed: one running is taken over by a new one (quietly where it is alive: heard
-/// within `STREAM_QUIET_MS`, or by the Hub the Hub's socket heard), one not running asks so as it opens.
+/// What the stream is opened for changed: settled at once, or at the end of the turn where a turn settles them
+/// (`StreamHandoff.wants_deferred`), every change of a turn as one.
 fn StationEvents::wants_moved(self : StationEvents, rt : effect::Runtime) -> Unit {
+  if self.handoff.wants_deferred {
+    self.handoff.wants_dirty = true
+    return
+  }
+  self.settle_wants(rt)
+}
+
+/// What the stream is opened for, as it is now, taken up: one running that asks for it already is left as it is (a
+/// new one opening for something else let go of); one still opening goes on opening and is taken over once it has
+/// opened, should it still ask otherwise (`wants_opened`), so a change that comes while it opens never makes it begin
+/// again; one open is taken over by a new one (quietly where it is alive: heard within `STREAM_QUIET_MS`, or by the
+/// Hub the Hub's socket heard); one not running asks so as it opens.
+pub fn StationEvents::settle_wants(self : StationEvents, rt : effect::Runtime) -> Unit {
+  self.handoff.wants_dirty = false
   if self.stopped || self.paused_for_admission || self.stream_fiber.is_none() {
     return
+  }
+  let want = self.wants_now()
+  match self.state {
+    ConnectionState::Connecting => {
+      self.handoff.wants_after_open = want != self.handoff.wants_said
+      return
+    }
+    ConnectionState::Connected => ()
+    // (waiting to open again: its next try asks as it is now)
+    _ => return
+  }
+  // (asked already: by the one open, a new one opening for something else let go of; or by the one opening)
+  match self.handoff.probe {
+    Some(p) => {
+      if wants_of_path(p.path) == want {
+        return
+      }
+      if want == self.handoff.wants_said {
+        self.probe_cancel(p)
+        self.stop_probe_retry()
+        return
+      }
+    }
+    None => {
+      if want == self.handoff.wants_said {
+        self.stop_probe_retry()
+        return
+      }
+    }
   }
   // (taken over quietly only from a stream alive: one quiet longer than `STREAM_QUIET_MS` may have died unnoticed, and
   // what it missed is read as a stream opened anew reads it; one the Hub carries asks no pings of the station
@@ -535,14 +578,8 @@ fn StationEvents::wants_moved(self : StationEvents, rt : effect::Runtime) -> Uni
   } else {
     rt.now() - self.heard_at < STREAM_QUIET_MS
   })
-  let handover = match self.state {
-    ConnectionState::Connected => heard
-    ConnectionState::Connecting => false
-    // (waiting to open again: its next try asks as it is now)
-    _ => return
-  }
   // (one open and heard goes on till a new one opens in its place: `station_events_handoff.pion`)
-  if handover {
+  if heard {
     self.probe_open(rt)
     return
   }

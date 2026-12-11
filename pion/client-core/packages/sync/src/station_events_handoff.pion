@@ -36,10 +36,53 @@ struct StreamHandoff {
   mut previous : Option[(String, Int64)]
   // the last event the one taken over from told: what the new one tells again up to it is not told twice
   mut skip_through : Option[String]
+  // what the stream opening or open asks for (`events_path` without its `since`): a change back to it is none
+  mut wants_said : String
+  // what it asks for changed while it opened: looked at again once it has opened (`wants_opened`)
+  mut wants_after_open : Bool
+  // changes to what it asks for are settled at the end of a turn of the core's thread (`settle_wants`), all of a
+  // turn's as one: a page left and one shown in one turn ask nothing anew (`ClientCore::defer_station_wants`)
+  mut wants_deferred : Bool
+  mut wants_dirty : Bool
 }
 
 fn StreamHandoff::new() -> StreamHandoff {
-  StreamHandoff::{ recent: [], probe: None, retry: None, tries: 0, first: false, previous: None, skip_through: None }
+  StreamHandoff::{
+    recent: [],
+    probe: None,
+    retry: None,
+    tries: 0,
+    first: false,
+    previous: None,
+    skip_through: None,
+    wants_said: "",
+    wants_after_open: false,
+    wants_deferred: false,
+    wants_dirty: false,
+  }
+}
+
+/// What a stream's path asks for, its `since` left out (it is the last of its query, `events_path`).
+fn wants_of_path(path : String) -> String {
+  let i = path.index_of("&since=")
+  if i >= 0 { path.slice(0, i) } else { path }
+}
+
+/// What a stream opened now would ask for.
+fn StationEvents::wants_now(self : StationEvents) -> String {
+  events_path(self.wants_host, self.wants_open, None, logins=self.wants_logins, logs=self.wants_logs)
+}
+
+/// A stream that opened while what it asks for changed: taken over once by one asking as it is now, unless it came back
+/// to what this one asked.
+fn StationEvents::wants_opened(self : StationEvents, rt : effect::Runtime) -> Unit {
+  if !self.handoff.wants_after_open {
+    return
+  }
+  self.handoff.wants_after_open = false
+  if self.wants_now() != self.handoff.wants_said {
+    self.probe_open(rt)
+  }
 }
 
 /// A new stream opening in the place of one open: what came of it until the stream loop takes it. Each reference it

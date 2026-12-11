@@ -187,6 +187,7 @@ pub fn ClientCore::attach_station_transport(
     }
     if !reuse_existing {
       let ev = StationEvents::new(target_ws, station, self.db, self.outbox, transport)
+      ev.handoff.wants_deferred = self.station_wants_deferred
       ev.woke.reports = Some(self.client_reports)
       ev.set_event_stream(event_stream, mesh_lock_retry_at=mesh_lock_retry_at)
       ev.woke.mesh_health_k = mesh_health_k
@@ -641,6 +642,46 @@ pub fn ClientCore::station_event_keys(self : ClientCore) -> Array[String] {
 }
 
 /// Look up the `StationEvents` bound to `station` (primary or extra attached station).
+/// Changes to what each station's stream asks for settled at the end of each turn of the core's thread
+/// (`settle_station_wants`), every change of a turn as one: a page left and one shown in one turn ask nothing anew.
+pub fn ClientCore::defer_station_wants(self : ClientCore) -> Unit {
+  self.station_wants_deferred = true
+  self.events.handoff.wants_deferred = true
+  for st in self.extra_events.keys() {
+    match self.extra_events.get(st) {
+      Some(ev) => ev.handoff.wants_deferred = true
+      None => ()
+    }
+  }
+}
+
+/// Whether what a station's stream asks for changed since it was last settled.
+pub fn ClientCore::station_wants_dirty(self : ClientCore) -> Bool {
+  if self.events.handoff.wants_dirty {
+    return true
+  }
+  for st in self.extra_events.keys() {
+    match self.extra_events.get(st) {
+      Some(ev) => if ev.handoff.wants_dirty { return true }
+      None => ()
+    }
+  }
+  false
+}
+
+/// The end of a turn of the core's thread: each station's stream asks for what it is wanted for now, as it settled.
+pub fn ClientCore::settle_station_wants(self : ClientCore) -> Unit {
+  if self.events.handoff.wants_dirty {
+    self.events.settle_wants(self.rt)
+  }
+  for st in self.extra_events.keys() {
+    match self.extra_events.get(st) {
+      Some(ev) => if ev.handoff.wants_dirty { ev.settle_wants(self.rt) }
+      None => ()
+    }
+  }
+}
+
 pub fn ClientCore::station_events(self : ClientCore, station : String) -> Option[StationEvents] {
   if station == self.station {
     Some(self.events)

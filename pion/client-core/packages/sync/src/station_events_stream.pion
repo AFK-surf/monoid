@@ -880,6 +880,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     Some(p) => p.path
     None => events_path(self.wants_host, self.wants_open, self.last_event_id, logins=self.wants_logins, logs=self.wants_logs)
   }
+  self.handoff.wants_said = wants_of_path(path)
   let stream_account_epoch = self.current_account_epoch()
   let stream_link_uid_box : Array[Int] = [self.current_serving_link_uid()]
   let stream_cap : Option[WorkspaceCapability] = match self.auth {
@@ -1084,6 +1085,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           on_conn()
           match self.woke.reports { Some(r) => r.fresh.opening.remove(self.station); None => () }
         }
+        // (what it asks for changed while it opened: taken over once by one asking as it is now)
+        self.wants_opened(rt)
         let memory = self.on_memory_event
         memory("live-rates-opened", base_codec::Json::Null)
         // Start mesh healthChange watcher only when NOT via Hub (`link.ts:1043-1058`, `#10279`).

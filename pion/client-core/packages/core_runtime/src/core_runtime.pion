@@ -169,11 +169,24 @@ fn on_wake_now() -> Int64 {
     Some(sess) => {
       // (each part a step of the core's thread, `core_steps.pion`)
       let steps = sess.telemetry.steps
+      // (what each station's stream asks for, as the app's messages before this wake left it, all of them as one: a
+      // page left and one shown ask nothing anew; what a stream opening is asked meanwhile waits for it to open)
+      for s in all_slots(sess) {
+        if !s.stopped {
+          s.core.settle_station_wants()
+        }
+      }
       // (its parts noted each as it held the thread: an answer, a task, a frame, `drain.pion`)
       let mut next_due = drain_and_emit(sess)
       // (the app's messages waiting, or tasks left ready as it gave way to them: they go first, this wake's upkeep and
       // the rest after them, `core_pion.c` running one a turn; never waiting on a timer with tasks ready)
       if app_waits() || !sess.sh.rt.idle() { return 0L }
+      // (what the drain changed of what a stream asks for: settled at the next wake, at once)
+      for s in all_slots(sess) {
+        if !s.stopped && s.core.station_wants_dirty() {
+          return 0L
+        }
+      }
       let mut from = pion_core_mono_us()
       flush_credential_receipts(sess)
       steps.note("maintenance", "credential_receipts", from)

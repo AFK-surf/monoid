@@ -221,6 +221,10 @@ export class Link {
   generation = 0;
   /// The stream open now (or opening), and what it was opened for; the one it replaces, until it is open.
   events: { fiber: Fiber.Fiber<void, never>; wants: EventsFor } | null = null;
+  /// The generation of the stream that opened last; `again`: asked for something else while the one asked for opened,
+  /// so looked at again as it opens (`openEvents`), never begun again for it.
+  openedGeneration = -1;
+  again = false;
   replaced: Fiber.Fiber<void, never> | null = null;
   /// The sessions shown, the latest first (`OPEN_MOST`): those a stream opened asks again (`openWithKept`).
   recentOpen: string[] = [];
@@ -894,6 +898,11 @@ export class Links {
     const wants = this.#wants(address);
     if (wants.spare) link.recentOpen = [...new Set([...wants.spare, ...link.recentOpen])].slice(0, OPEN_MOST);
     if (!anew && link.events && covers(link.events.wants, wants)) return;
+    // Still opening: it goes on opening, and is looked at again once it has (as many changes meanwhile as one).
+    if (!anew && link.events && link.openedGeneration !== link.generation) {
+      link.again = true;
+      return;
+    }
     if (wants.spare) wants.spare = openWithKept(wants.spare, link.recentOpen);
     // Handed over from a stream that is open and alive (wanted for more or less now): it kept the records current until
     // the new one opens, so the new one reads nothing again (it goes on from the old one's last event, `since`; a
@@ -1081,6 +1090,12 @@ export class Links {
             self.#setDiag(link, { misses: 0, slowBackoff: false, retryAt: null, retryWaitMs: null, downAt: null, cloudDown: core.status.cloudDown() }, false);
             if (!handing && link.state.state !== "online") self.#told.freshOpening?.(address);
             self.setLink(address, { state: "online" });
+            // What it is wanted for changed while it opened: taken over once by one asking as it is wanted now.
+            link.openedGeneration = generation;
+            if (link.again) {
+              link.again = false;
+              self.openEvents(address, false);
+            }
             // Told what came after the last event heard (RESUMED): nothing is read again. Otherwise (the first stream,
             // one that could not be resumed, a station from before) what the station holds is read now, in the trace of
             // its connecting; unless this stream took over from one still open (a station from before resuming says
