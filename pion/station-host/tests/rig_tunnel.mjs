@@ -325,11 +325,12 @@ after(() => {
     process.exit(process.exitCode || 1);
   }, 5000).unref();
 });
-test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no-touch, workspace-leave cut, and restart recovery", async () => {
+test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no-touch, workspace-leave cut, and restart recovery", async (t) => {
   assert.ok(binary, "pass compiled host binary as argv[2]");
   assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node");
 
   const root = await mkdtemp(join(tmpdir(), "n3-rig-tunnel-"));
+  t.after(() => cleanupTestRoot(root));
   const rigDir = join(root, "rig");
   const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
   const rigAddr = await freeUdpAddr();
@@ -658,6 +659,8 @@ test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device 
   assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node");
 
   const root = await mkdtemp(join(tmpdir(), "n3-rig-only-"));
+  // (each thing this case makes is let go as the case ends, however it ends: a setup failure included)
+  t.after(() => cleanupTestRoot(root));
   const rigDir = join(root, "rig");
   const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
   const rigAddr = await freeUdpAddr();
@@ -688,6 +691,7 @@ test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device 
   echo.listen(0, "127.0.0.1");
   adbServer.listen(0, "127.0.0.1");
   decoyTcp.listen(0, "127.0.0.1");
+  t.after(() => { echo.close(); adbServer.close(); decoyTcp.close(); });
   await Promise.all([once(echo, "listening"), once(adbServer, "listening"), once(decoyTcp, "listening")]);
   const echoPort = echo.address().port;
   const adbServerPort = adbServer.address().port;
@@ -1209,10 +1213,11 @@ while True:
   }
 });
 
-test("R5 P1: legacy bare rig_grant_usage migrates only uniquely owned workspace and never pollutes same request_id in another workspace (verified with Node RigGrants)", async () => {
+test("R5 P1: legacy bare rig_grant_usage migrates only uniquely owned workspace and never pollutes same request_id in another workspace (verified with Node RigGrants)", async (t) => {
   assert.ok(binary, "pass compiled host binary as argv[2]");
 
   const root = await mkdtemp(join(tmpdir(), "n3-rig-mig-"));
+  t.after(() => cleanupTestRoot(root));
   const rigDir = join(root, "rig");
   const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
   const rigAddr = await freeUdpAddr();
@@ -1400,10 +1405,11 @@ test("R5 P1: legacy bare rig_grant_usage migrates only uniquely owned workspace 
   }
 });
 
-test("R7 P0: mixed-role whole station (full ws-full + rig ws-rig) enforces owner-signed rig grant on ws-rig", async () => {
+test("R7 P0: mixed-role whole station (full ws-full + rig ws-rig) enforces owner-signed rig grant on ws-rig", async (t) => {
   assert.ok(binary, "pass compiled host binary as argv[2]");
 
   const root = await mkdtemp(join(tmpdir(), "n3-mixed-p0-"));
+  t.after(() => cleanupTestRoot(root));
   const stDir = join(root, "mixed");
   const stId = execFileSync(binary, ["id", "--data", stDir], { encoding: "utf8" }).trim();
   const stAddr = await freeUdpAddr();
@@ -1513,11 +1519,12 @@ test("R7 P0: mixed-role whole station (full ws-full + rig ws-rig) enforces owner
   }
 });
 
-test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, outbound task.changed, rig.revoke, and idle-grant busy renewal", async () => {
+test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, outbound task.changed, rig.revoke, and idle-grant busy renewal", async (t) => {
   assert.ok(binary, "pass compiled host binary as argv[2]");
   assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node");
 
   const root = await mkdtemp(join(tmpdir(), "n3-r9-rig-"));
+  t.after(() => cleanupTestRoot(root));
   const rigDir = join(root, "rig");
   const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
   const rigAddr = await freeUdpAddr();
@@ -1772,11 +1779,12 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
   }
 });
 
-test("R10: Pion whole <-> Pion rig interop, 20 MiB whole:true chunked download, rig.proof/log, read-only dir error, multi-owner chains handover to Node RigGrants, and seq/device floors", async () => {
+test("R10: Pion whole <-> Pion rig interop, 20 MiB whole:true chunked download, rig.proof/log, read-only dir error, multi-owner chains handover to Node RigGrants, and seq/device floors", async (t) => {
   assert.ok(binary, "pass compiled host binary as argv[2]");
   assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node");
 
   const root = await mkdtemp(join(tmpdir(), "n3-r10-interop-"));
+  t.after(() => cleanupTestRoot(root));
   const rigDir = join(root, "rig");
   const wholeDir = join(root, "whole");
   const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
@@ -2081,11 +2089,12 @@ test("R10: Pion whole <-> Pion rig interop, 20 MiB whole:true chunked download, 
 });
 
 
-test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & ID, task.changed, station_file), rig.log single entry, chunked file.put, rig.added lock-pending.json + verify_add, rig.full, rig.join", async () => {
+test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & ID, task.changed, station_file), rig.log single entry, chunked file.put, rig.added lock-pending.json + verify_add, rig.full, rig.join", async (t) => {
   assert.ok(binary, "pass compiled host binary as argv[2]");
   assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node");
 
   const root = await mkdtemp(join(tmpdir(), "n3-r11-e2e-"));
+  t.after(() => cleanupTestRoot(root));
   const rigDir = join(root, "rig");
   const wholeDir = join(root, "whole");
   const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
@@ -2467,13 +2476,14 @@ test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & 
 });
 
 
-test("R12: 20 MiB MCP station_file download + default open:false station_use approval chain + security-mode RigAdds.holds via stillfail.db", async () => {
+test("R12: 20 MiB MCP station_file download + default open:false station_use approval chain + security-mode RigAdds.holds via stillfail.db", async (t) => {
   assert.ok(binary, "pass compiled host binary as argv[2]");
   assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node");
 
   // ── Part A: default open:false station_use (by name & ID) -> owner approval -> task + 20 MiB MCP station_file download ──
   {
     const root = await mkdtemp(join(tmpdir(), "n3-r12a-"));
+    t.after(() => cleanupTestRoot(root));
     const rigDir = join(root, "rig");
     const wholeDir = join(root, "whole");
     const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
@@ -2640,6 +2650,7 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
   // ── Part B: P1 #3 — Security-mode workspace lock + real Node RigAdds.take -> Pion whole RigAdds.holds ──
   {
     const root = await mkdtemp(join(tmpdir(), "n3-r12b-"));
+    t.after(() => cleanupTestRoot(root));
     const rigDir = join(root, "rig");
     const wholeDir = join(root, "whole");
     const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
@@ -2823,11 +2834,12 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
   }
 });
 
-test("R13: real member-door stillfail/admin/1 GET /rigs + decide (120s<3600s) + approval card + 20 MiB back bring-back + station_use(done:true) + member-door revoke", async () => {
+test("R13: real member-door stillfail/admin/1 GET /rigs + decide (120s<3600s) + approval card + 20 MiB back bring-back + station_use(done:true) + member-door revoke", async (t) => {
   assert.ok(binary, "pass compiled station-host binary path as argv[2]");
   assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node path");
   const meshMod = require(meshNative);
   const root = await mkdtemp(join(tmpdir(), "n3-r13-"));
+  t.after(() => cleanupTestRoot(root));
   const rigDir = join(root, "rig");
   const wholeDir = join(root, "whole");
   const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
@@ -3034,11 +3046,12 @@ test("R13: real member-door stillfail/admin/1 GET /rigs + decide (120s<3600s) + 
   }
 });
 
-test("R14: client/core-ts cardShown+decider, GET /rigs+log+settings, whole restart revoke+done, offline rig_outbox auto-converge, and back overwrite vs explicit noreplace", async () => {
+test("R14: client/core-ts cardShown+decider, GET /rigs+log+settings, whole restart revoke+done, offline rig_outbox auto-converge, and back overwrite vs explicit noreplace", async (t) => {
   assert.ok(binary, "pass compiled station-host binary path as argv[2]");
   assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node path");
   const meshMod = require(meshNative);
   const root = await mkdtemp(join(tmpdir(), "n3-r14-"));
+  t.after(() => cleanupTestRoot(root));
   const rigDir = join(root, "rig");
   const wholeDir = join(root, "whole");
   const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
@@ -3328,11 +3341,12 @@ test("R14: client/core-ts cardShown+decider, GET /rigs+log+settings, whole resta
   }
 });
 
-test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 + rig-side grant expiry reconciliation on station_use", async () => {
+test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 + rig-side grant expiry reconciliation on station_use", async (t) => {
   assert.ok(binary, "pass compiled station-host binary path as argv[2]");
   assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node path");
   const meshMod = require(meshNative);
   const root = await mkdtemp(join(tmpdir(), "n3-r15-"));
+  t.after(() => cleanupTestRoot(root));
   const rigDir = join(root, "rig");
   const wholeDir = join(root, "whole");
   const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
@@ -3492,11 +3506,12 @@ test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 
   }
 });
 
-test("R16: dual-whole rig.proof auto-vouch, dual-sig rig_adds pin preservation, and admitted rig.hello/rig.changed with (boot,rev) ordering", async () => {
+test("R16: dual-whole rig.proof auto-vouch, dual-sig rig_adds pin preservation, and admitted rig.hello/rig.changed with (boot,rev) ordering", async (t) => {
   assert.ok(binary, "pass compiled station-host binary path as argv[2]");
   assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node path");
   const meshMod = require(meshNative);
   const root = await mkdtemp(join(tmpdir(), "n3-r16-"));
+  t.after(() => cleanupTestRoot(root));
   const rigDir = join(root, "rig");
   const whole1Dir = join(root, "whole1");
   const whole2Dir = join(root, "whole2");

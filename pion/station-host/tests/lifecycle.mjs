@@ -1,6 +1,6 @@
 // Run the launcher protocol without mesh or an agent runtime.
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { once } from "node:events";
 import { watch } from "node:fs";
@@ -10,23 +10,71 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { promisify } from "node:util";
 import { psField } from "../../../station/test/child-processes.ts";
 import { setTimeout as delay } from "node:timers/promises";
 
-const run = promisify(execFile);
 const binary = process.argv[2];
-const data = await mkdtemp(join(tmpdir(), "host-life-"));
-const active = new Set();
-// (set as a lane fails: nothing more is started)
+
+// Everything this run starts or makes it owns, registered as it is made: each process (the leader of a process group of
+// its own, so what it starts goes with it), listener and directory. A case that fails halts the run: no process starts
+// after that (checked as one is spawned, never before an await), and at the end every process group is killed and
+// waited for, every listener closed, then every directory removed, and the first failure thrown.
+const owned = { procs: new Set(), servers: new Set(), dirs: new Set() };
 let halted = false;
-const notHalted = () => { if (halted) throw new Error("halted: the other lane failed"); };
+let firstFailure;
+function launch(command, args, options = {}) {
+  if (halted) throw new Error("halted: another case failed");
+  const child = spawn(command, args, { ...options, detached: true });
+  const proc = { child, ended: once(child, "exit") };
+  owned.procs.add(proc);
+  return proc;
+}
+const killGroup = (child) => { try { process.kill(-child.pid, "SIGKILL"); } catch {} };
+/// A command's output, refused on an exit other than 0 or past `timeout` ms (its group killed then).
+async function run(command, args, { timeout, env } = {}) {
+  const { child } = launch(command, args, { stdio: ["ignore", "pipe", "pipe"], env });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (c) => { stdout += c; });
+  child.stderr.on("data", (c) => { stderr += c; });
+  const timer = setTimeout(() => killGroup(child), timeout);
+  const [code, signal] = await once(child, "close");
+  clearTimeout(timer);
+  if (code !== 0) throw Object.assign(new Error(`${command} ${args.join(" ")} ended ${code ?? signal}: ${stderr}`), { stdout, stderr });
+  return { stdout, stderr };
+}
+async function tempDir(prefix) {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  owned.dirs.add(dir);
+  return dir;
+}
+async function listening(server) {
+  owned.servers.add(server);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return server;
+}
+/// The end of the run: every process group killed and gone (its leader's exit waited for, then the group's last
+/// member, at most 5 s), every listener closed, every directory removed.
+async function reapAll() {
+  for (const { child } of owned.procs) killGroup(child);
+  for (const { child, ended } of owned.procs) {
+    await ended;
+    for (const until = Date.now() + 5000; Date.now() < until; await delay(10)) {
+      try { process.kill(-child.pid, 0); } catch { break; }
+    }
+  }
+  for (const server of owned.servers) server.close();
+  for (const dir of owned.dirs) await rm(dir, { recursive: true, force: true });
+}
+
+const data = await tempDir("host-life-");
 const chromePath = process.env.STILLFAIL_TEST_CHROME_HANDOVER;
 const chromeFixture = chromePath ? await import("./chrome_handover_fixture.mjs") : null;
 const farviewRelease = process.env.STILLFAIL_TEST_FARVIEW_HANDOVER;
 const farviewFixture = farviewRelease ? (await import("./farview_handover_fixture.mjs")).farviewHandoverFixture(data, farviewRelease) : null;
 let chrome;
-const cli = async (...args) => { notHalted(); return (await run(binary, [...args, "--data", data], { timeout: 5000 })).stdout.trim(); };
+const cli = async (...args) => (await run(binary, [...args, "--data", data], { timeout: 5000 })).stdout.trim();
 // The version its `--version` says (the release's BUILD, as Node's `appDir`: 0.1.<n>), which `status` says too.
 const releaseVersion = async () => (await run(binary, ["--version"], { timeout: 20000 })).stdout.trim().split(/\s+/)[1];
 
@@ -39,15 +87,7 @@ const appears = (file, ms) => new Promise((resolve, reject) => {
   look();
 });
 
-/// Ends a station a case started (SIGKILL where it still runs) before its directory is removed: a case that failed
-/// midway never removes the directory under a station still writing to it (which would fail the case for that instead).
-async function ended(peer) {
-  if (peer && peer.child.exitCode === null && peer.child.signalCode === null) peer.child.kill("SIGKILL");
-  if (peer) await peer.ended;
-}
-
 async function start(env = {}, extraArgs = ["--launcher-carries"], dir = data) {
-  notHalted();
   const listeners = [];
   try {
     for (let i = 0; i < 2; i++) {
@@ -56,13 +96,10 @@ async function start(env = {}, extraArgs = ["--launcher-carries"], dir = data) {
       s.listen(0, "127.0.0.1");
       await once(s, "listening");
     }
-    const child = spawn(binary, ["run", "--app", dir, "--data", dir, "--launcher-fds", "3,4,5", ...extraArgs], {
+    const { child, ended } = launch(binary, ["run", "--app", dir, "--data", dir, "--launcher-fds", "3,4,5", ...extraArgs], {
       stdio: ["ignore", "ignore", "inherit", ...listeners.map(s => s._handle.fd), "pipe"],
       env: { ...process.env, STILLFAIL_JOB_CGROUP: "0", ...env },
     });
-    const ended = once(child, "exit");
-    const peer = { child, ended };
-    active.add(peer);
     const fd = child.stdio[5];
     const lines = createInterface({ input: fd })[Symbol.asyncIterator]();
     return {
@@ -87,7 +124,11 @@ async function start(env = {}, extraArgs = ["--launcher-carries"], dir = data) {
 try {
   // a, b taking over from it, then the test standing in for the next one: one chain, in this data directory.
   const handedOver = async () => {
-    const ids = await Promise.all(Array.from({ length: 4 }, () => cli("id")));
+    // (all four waited for, a failed one too, before its failure is thrown: none writes after the run ends)
+    const asked = await Promise.allSettled(Array.from({ length: 4 }, () => cli("id")));
+    const refused = asked.find((r) => r.status === "rejected");
+    if (refused) throw refused.reason;
+    const ids = asked.map((r) => r.value);
     const path = join(data, "mesh", "secret.key");
     assert.equal((await stat(path)).mode & 0o777, 0o600);
     const seed = await readFile(path);
@@ -210,69 +251,46 @@ try {
   // seconds on a slow runner, and six of them one after another were all of the 20 s this file is given.
   const oldLauncher = async () => {
     // Old launcher without --launcher-carries must NOT receive a carry frame on handover and must still exit cleanly.
-    const oldDir = await mkdtemp(join(tmpdir(), "host-old-launcher-"));
-    let oldLauncher;
-    try {
-      await writeFile(join(oldDir, "BUILD"), "");
-      oldLauncher = await start({}, [], oldDir);
-      assert.equal(await oldLauncher.next("ready"), true);
-      assert.equal(await oldLauncher.next("serving"), "admin");
-      oldLauncher.send({ op: "handover" });
-      await assert.rejects(() => oldLauncher.next("carry"), /control channel ended before carry/);
-      assert.deepEqual(await oldLauncher.ended, [0, null]);
-    } finally {
-      await ended(oldLauncher);
-      await rm(oldDir, { recursive: true, force: true });
-    }
+    const oldDir = await tempDir("host-old-launcher-");
+    await writeFile(join(oldDir, "BUILD"), "");
+    const oldLauncher = await start({}, [], oldDir);
+    assert.equal(await oldLauncher.next("ready"), true);
+    assert.equal(await oldLauncher.next("serving"), "admin");
+    oldLauncher.send({ op: "handover" });
+    await assert.rejects(() => oldLauncher.next("carry"), /control channel ended before carry/);
+    assert.deepEqual(await oldLauncher.ended, [0, null]);
   };
   const closedLauncher = async () => {
     // Parity(launcher-carry): launcher closing its end of the control channel first stops the station cleanly once (exit 0, no crash/SIGPIPE).
-    const closedDir = await mkdtemp(join(tmpdir(), "host-launcher-closed-"));
-    let closedLauncher;
-    try {
-      await writeFile(join(closedDir, "BUILD"), "");
-      closedLauncher = await start({}, ["--launcher-carries", "--launcher-heartbeat"], closedDir);
-      assert.equal(await closedLauncher.next("ready"), true);
-      assert.equal(await closedLauncher.next("serving"), "admin");
-      closedLauncher.child.stdio[5].destroy();
-      assert.deepEqual(await closedLauncher.ended, [0, null]);
-    } finally {
-      await ended(closedLauncher);
-      await rm(closedDir, { recursive: true, force: true });
-    }
+    const closedDir = await tempDir("host-launcher-closed-");
+    await writeFile(join(closedDir, "BUILD"), "");
+    const closedLauncher = await start({}, ["--launcher-carries", "--launcher-heartbeat"], closedDir);
+    assert.equal(await closedLauncher.next("ready"), true);
+    assert.equal(await closedLauncher.next("serving"), "admin");
+    closedLauncher.child.stdio[5].destroy();
+    assert.deepEqual(await closedLauncher.ended, [0, null]);
   };
   const onItsOwn = async () => {
     // On its own, it leaves nothing of its own in run/ as it stops.
-    const alone = await mkdtemp(join(tmpdir(), "host-alone-"));
-    let lone;
-    try {
-      await writeFile(join(alone, "BUILD"), "");
-      notHalted();
-      const c = spawn(binary, ["run", "--app", alone, "--data", alone, "--port", "0"], { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, STILLFAIL_JOB_CGROUP: "0" } });
-      const cEnded = once(c, "exit");
-      lone = { child: c, ended: cEnded };
-      active.add(lone);
-      await appears(join(alone, "run", "mcp.json"), 10_000);
-      for (const name of ["ports.json", "mcp.json", "hub.json", "health.json", "status.sock", "mcp.sock"]) await access(join(alone, "run", name));
-      c.kill("SIGTERM");
-      assert.deepEqual(await cEnded, [0, null]);
-      for (const name of ["ports.json", "mcp.json", "hub.json", "health.json", "status.sock", "mcp.sock"]) {
-        await assert.rejects(access(join(alone, "run", name)), `${name} left behind`);
-      }
-    } finally {
-      await ended(lone);
-      await rm(alone, { recursive: true, force: true });
+    const alone = await tempDir("host-alone-");
+    await writeFile(join(alone, "BUILD"), "");
+    const { child: c, ended: cEnded } = launch(binary, ["run", "--app", alone, "--data", alone, "--port", "0"], { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, STILLFAIL_JOB_CGROUP: "0" } });
+    await appears(join(alone, "run", "mcp.json"), 10_000);
+    for (const name of ["ports.json", "mcp.json", "hub.json", "health.json", "status.sock", "mcp.sock"]) await access(join(alone, "run", name));
+    c.kill("SIGTERM");
+    assert.deepEqual(await cEnded, [0, null]);
+    for (const name of ["ports.json", "mcp.json", "hub.json", "health.json", "status.sock", "mcp.sock"]) {
+      await assert.rejects(access(join(alone, "run", name)), `${name} left behind`);
     }
   };
   const agyProxy = async () => {
     // Real-binary CLI E2E for `stillfail-station-pion agy-upstream-proxy`: complete stdout/stderr drain on exit,
     // live CONNECT relay + env scrubbing + unverified fail-open, and abrupt wrapper SIGKILL recovery (child stdin EOF).
     if (process.platform !== "win32") {
-      const proxyDir = await mkdtemp(join(tmpdir(), "host-agy-proxy-"));
+      const proxyDir = await tempDir("host-agy-proxy-");
       const echoSrv = createServer((sock) => sock.pipe(sock));
       try {
-        echoSrv.listen(0, "127.0.0.1");
-        await once(echoSrv, "listening");
+        await listening(echoSrv);
         const echoPort = echoSrv.address().port;
         const stateDir = join(proxyDir, "state");
         await mkdir(stateDir, { recursive: true });
@@ -289,7 +307,7 @@ process.stderr.write(err);
 process.stdout.end(() => process.stderr.end(() => process.exit(0)));
 `,
         );
-        const drainChild = spawn(binary, ["agy-upstream-proxy", "--verified", "--", process.execPath, drainScript], {
+        const { child: drainChild } = launch(binary, ["agy-upstream-proxy", "--verified", "--", process.execPath, drainScript], {
           stdio: ["pipe", "pipe", "pipe"],
           env: { ...process.env, STILLFAIL_AGY_STATE_DIR: stateDir },
         });
@@ -392,9 +410,7 @@ printf '%s|%s\\n' "\${AGY_LLM_GATEWAY_PROXY_URL:-NONE}" "\${NODE_DEBUG:-NONE}"
         let childPid = 0;
         try {
           // (the child holds a connection to this test as long as it lives: its end is told as the connection closes)
-          lifeline = createServer();
-          lifeline.listen(0, "127.0.0.1");
-          await once(lifeline, "listening");
+          lifeline = await listening(createServer());
           const held = once(lifeline, "connection").then(([sock]) => { sock.resume(); return once(sock, "close"); });
           await writeFile(
             eofChildScript,
@@ -407,10 +423,10 @@ process.stdin.on("end", () => process.exit(0));
 setTimeout(() => process.exit(99), 30000);
 `,
           );
-          killWrap = spawn(binary, ["agy-upstream-proxy", "--verified", "--", process.execPath, eofChildScript], {
+          killWrap = launch(binary, ["agy-upstream-proxy", "--verified", "--", process.execPath, eofChildScript], {
             stdio: ["pipe", "pipe", "pipe"],
             env: { ...process.env, STILLFAIL_AGY_STATE_DIR: stateDir },
-          });
+          }).child;
           await new Promise((resolve, reject) => {
             let s = "";
             const t = setTimeout(() => reject(new Error("eof-child not ready")), 5000);
@@ -431,6 +447,8 @@ setTimeout(() => process.exit(99), 30000);
         } finally {
           lifeline?.close();
           if (killWrap && killWrap.exitCode === null && killWrap.signalCode === null) killWrap.kill("SIGKILL");
+          // (its PID is in the file before it says READY: read here when READY never came)
+          if (childPid <= 1) childPid = Number(await readFile(pidFile, "utf8").catch(() => "0"));
           if (childPid > 1 && !["", "Z"].includes(psField(childPid, "stat").slice(0, 1))) process.kill(childPid, "SIGKILL");
         }
 
@@ -450,7 +468,7 @@ exit 7
         );
         let gcPid = 0;
         try {
-          const gcProc = spawn(binary, ["agy-upstream-proxy", "--verified", "--", gcScript], {
+          const { child: gcProc } = launch(binary, ["agy-upstream-proxy", "--verified", "--", gcScript], {
             stdio: ["pipe", "pipe", "pipe"],
             env: { ...process.env, STILLFAIL_AGY_STATE_DIR: stateDir },
           });
@@ -471,7 +489,6 @@ exit 7
         }
       } finally {
         echoSrv.close();
-        await rm(proxyDir, { recursive: true, force: true });
       }
     }
   };
@@ -479,69 +496,64 @@ exit 7
     // Parity(json-startup): real compiled binary `run --app ... --launcher-pipe unused` refuses unreadable
     // cloud.json and config.json with exit 1, writes matching <data>/run/handoff-error, and leaks neither SyntaxError nor contents.
     {
-      const jsDir = await mkdtemp(join(tmpdir(), "pion-json-startup-"));
-      try {
-        await mkdir(join(jsDir, "mesh"), { recursive: true });
-        const hidden = "%TSD-Header-###%private-content";
-        const cfgPath = join(jsDir, "config.json");
-        const cloudPath = join(jsDir, "mesh", "cloud.json");
-        await writeFile(cfgPath, JSON.stringify({ language: "en" }));
-        await writeFile(cloudPath, hidden);
-        const runStart = (extraEnv = {}) =>
-          new Promise((resolve) => {
-            notHalted();
-            const p = spawn(binary, ["run", "--app", join(jsDir, "app"), "--launcher-pipe", "unused", "--data", jsDir], {
-              stdio: ["ignore", "pipe", "pipe"],
-              env: { ...process.env, STILLFAIL_CONFIG: cfgPath, ...extraEnv },
-            });
-            let stderr = "";
-            p.stderr.on("data", (c) => { stderr += c.toString("utf8"); });
-            p.on("close", (code) => resolve({ code, stderr }));
+      const jsDir = await tempDir("pion-json-startup-");
+      await mkdir(join(jsDir, "mesh"), { recursive: true });
+      const hidden = "%TSD-Header-###%private-content";
+      const cfgPath = join(jsDir, "config.json");
+      const cloudPath = join(jsDir, "mesh", "cloud.json");
+      await writeFile(cfgPath, JSON.stringify({ language: "en" }));
+      await writeFile(cloudPath, hidden);
+      const runStart = (extraEnv = {}) =>
+        new Promise((resolve) => {
+          const { child: p } = launch(binary, ["run", "--app", join(jsDir, "app"), "--launcher-pipe", "unused", "--data", jsDir], {
+            stdio: ["ignore", "pipe", "pipe"],
+            env: { ...process.env, STILLFAIL_CONFIG: cfgPath, ...extraEnv },
           });
-        const r1 = await runStart();
-        assert.equal(r1.code, 1, `unreadable cloud.json must exit 1: ${r1.stderr}`);
-        assert.doesNotMatch(r1.stderr, /SyntaxError|private-content/);
-        const ho1 = await readFile(join(jsDir, "run", "handoff-error"), "utf8");
-        assert.equal(ho1.trim(), r1.stderr.trim(), "handoff-error must match stderr for cloud.json");
+          let stderr = "";
+          p.stderr.on("data", (c) => { stderr += c.toString("utf8"); });
+          p.on("close", (code) => resolve({ code, stderr }));
+        });
+      const r1 = await runStart();
+      assert.equal(r1.code, 1, `unreadable cloud.json must exit 1: ${r1.stderr}`);
+      assert.doesNotMatch(r1.stderr, /SyntaxError|private-content/);
+      const ho1 = await readFile(join(jsDir, "run", "handoff-error"), "utf8");
+      assert.equal(ho1.trim(), r1.stderr.trim(), "handoff-error must match stderr for cloud.json");
 
-        await writeFile(cfgPath, hidden);
-        await writeFile(cloudPath, JSON.stringify({ origin: "https://example.test" }));
-        const r2 = await runStart();
-        assert.equal(r2.code, 1, `unreadable config.json must exit 1: ${r2.stderr}`);
-        assert.doesNotMatch(r2.stderr, /SyntaxError|private-content/);
-        const ho2 = await readFile(join(jsDir, "run", "handoff-error"), "utf8");
-        assert.equal(ho2.trim(), r2.stderr.trim(), "handoff-error must match stderr for config.json");
-        assert.equal(await readFile(cfgPath, "utf8"), hidden, "config.json must not be clobbered");
-      } finally {
-        await rm(jsDir, { recursive: true, force: true });
-      }
+      await writeFile(cfgPath, hidden);
+      await writeFile(cloudPath, JSON.stringify({ origin: "https://example.test" }));
+      const r2 = await runStart();
+      assert.equal(r2.code, 1, `unreadable config.json must exit 1: ${r2.stderr}`);
+      assert.doesNotMatch(r2.stderr, /SyntaxError|private-content/);
+      const ho2 = await readFile(join(jsDir, "run", "handoff-error"), "utf8");
+      assert.equal(ho2.trim(), r2.stderr.trim(), "handoff-error must match stderr for config.json");
+      assert.equal(await readFile(cfgPath, "utf8"), hidden, "config.json must not be clobbered");
     }
   };
   // (two lanes, so at most two stations start at once, each starting three: the chain and then a launcher closing its
   // end, and the other cases one after another)
-  // A lane that fails halts the other (no station or CLI started after it, the stations running ended) and both are
-  // waited for before anything is removed: then the first failure is thrown.
+  // A lane that fails halts the run (no process starts after it, every process group killed) and both lanes are waited
+  // for before anything is removed.
   const lane = async (cases) => {
     try {
       for (const each of cases) await each();
     } catch (error) {
       if (!halted) firstFailure = error;
       halted = true;
-      for (const peer of active) if (peer.child.exitCode === null && peer.child.signalCode === null) peer.child.kill("SIGKILL");
+      for (const { child } of owned.procs) killGroup(child);
       throw error;
     }
   };
-  let firstFailure;
-  const lanes = await Promise.allSettled([lane([handedOver, closedLauncher]), lane([oldLauncher, onItsOwn, agyProxy, jsonStartup])]);
-  if (lanes.some((r) => r.status === "rejected")) throw firstFailure;
+  await Promise.allSettled([lane([handedOver, closedLauncher]), lane([oldLauncher, onItsOwn, agyProxy, jsonStartup])]);
+} catch (error) {
+  // (a failure outside the lanes)
+  if (!halted) firstFailure = error;
+  halted = true;
 } finally {
-  for (const { child, ended } of active) {
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    await ended;
-  }
   try {
     await farviewFixture?.close();
     if (chromeFixture) await chromeFixture.closeFixtureChrome(chrome);
+  } finally {
+    await reapAll();
   }
-  finally { await rm(data, { recursive: true, force: true }); }
 }
+if (halted) throw firstFailure;
