@@ -249,7 +249,7 @@ fn ClientCore::search_out(self : ClientCore, id : Int64, value : base_codec::Jso
   // (what `#foundMessages` reads beyond what it shows: the workspace's members, who said each; made again as they
   // change, its words then of now)
   let said = match self.router.active_sub_topic(id) {
-    Some(t) => base_codec::json_stringify(present::cj_at(self.workspace_doc_json(self.search_scope(t)), "members"))
+    Some(t) => self.workspace_members(self.search_scope(t)).key()
     None => ""
   }
   let mut out = value

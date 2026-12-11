@@ -1373,7 +1373,7 @@ pub fn history_topic_value(
   live : base_codec::Json,
   detail : base_codec::Json,
   overview : base_codec::Json,
-  members : Array[base_codec::Json],
+  members : views::Members,
   stations : Array[(String, String)],
   now : Double,
   offset_min : Int,
@@ -1408,7 +1408,7 @@ pub fn history_topic_value(
   let last_turn = hw_at(session, "lastTurn")
   let cx = HistoryContext::{
     threads,
-    members: views::Members::of(members),
+    members,
     slack_users,
     bot_user_id: if signed_in { hw_str(connection, "botUserId") } else { None },
     bot_name: match hw_str(connect, "name") { Some(n) => n; None => hw_str(session, "connect").unwrap_or("") },

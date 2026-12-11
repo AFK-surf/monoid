@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "effect"
+import "present"
 import "protocol"
 import "sqlite_shell"
 import "store"
@@ -183,6 +184,50 @@ test "the overview parts kept parsed are those of the stations read last, a few 
   for k in core.overview_parts.keys() { held.set(k.split("\u{1}")[0], true) }
   co_must(held.length() <= OVERVIEW_PARTS_STATIONS, "a few stations' parts kept: " + held.length().to_string())
   co_must(held.contains(CO_WS + "/s5") && !held.contains(CO_WS + "/s0"), "the last read kept, the first let go of")
+}
+
+test "a workspace dropped, as the cloud's commit drops it too, and the account let go of, let go of its record as read and its stations' overview parts" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = kd_open(rt, s, "kd-drop", 20)
+  let _ = co_chat(core, 7)
+  // (another workspace's station's parts kept beside)
+  let elsewhere = "other/z"
+  core.overview_parts.set(elsewhere + "\u{1}chat", ("{}", base_codec::Json::Null))
+  core.overview_parts_order.push(elsewhere)
+  co_must(core.station_searches.workspace_docs.contains(CO_WS) && core.overview_parts_order.contains(CO_ST), "kept as read")
+  // (`drop_workspace_locked`: the way `drop_workspace` and the cloud's commit of a purge drop it)
+  match core.drop_workspace_locked(CO_WS) {
+    Err(e) => panic("kept docs: drop: " + e)
+    Ok(_) => ()
+  }
+  co_must(!core.station_searches.workspace_docs.contains(CO_WS), "its record as read let go of")
+  for k in core.overview_parts.keys() {
+    co_must(k.split("\u{1}")[0] == elsewhere, "only another workspace's parts kept: " + k)
+  }
+  co_must(core.overview_parts_order.length() == 1 && core.overview_parts_order[0] == elsewhere, "its stations no more among those read last: " + core.overview_parts_order.length().to_string())
+  // (the account let go of: all of it)
+  let _ = core.workspace_doc(CO_WS)
+  co_must(core.station_searches.workspace_docs.length() == 1, "read again as none")
+  core.clear_account_scoped_runtime_state()
+  co_must(core.station_searches.workspace_docs.length() == 0 && core.overview_parts.length() == 0 && core.overview_parts_order.length() == 0, "the account's let go of whole")
+}
+
+test "what shows a workspace's record (usage, roles, search, notices, history) reads it through the one keeping" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = kd_open(rt, s, "kd-shown", 1500)
+  let _ = core.workspace_doc_json(CO_WS)
+  let at = s.ran.length()
+  let parsed = core.station_searches.workspace_parses
+  let entry = base_codec::json_obj([("authorKind", base_codec::json_str("person")), ("author", base_codec::json_str("M2@Example.com"))])
+  for _r in 0..<3 {
+    co_must(present::cj_string(core.workspace_doc_json(CO_WS), "role") == Some("owner"), "its role as kept")
+    let named = present::search_author_name(entry, base_codec::json_obj([]), base_codec::json_obj([]), [], core.live_members_index(CO_WS), "en", "still.fail")
+    co_must(named == "Lin", "a hit's author named by the members kept, whatever the e-mail's case: " + named)
+  }
+  co_must(co_ran(s, at, store::sql_workspace_one()) == 0 && core.station_searches.workspace_parses == parsed, "not read nor parsed again: " + co_ran(s, at, store::sql_workspace_one()).to_string())
+  co_must(core.live_members_index(CO_WS).key() == core.workspace_members(CO_WS).key() && core.workspace_members(CO_WS).keyed == 1, "their key made once")
 }
 
 /// A shared row of chat `i` (`b6c1_sc_row`'s shape), its title `title`, its last words by member `m2`.

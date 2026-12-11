@@ -608,15 +608,27 @@ fn ClientCore::overview_parts_used(self : ClientCore, station : String) -> Unit 
   let kept : Array[String] = []
   for st in order { if st != station { kept.push(st) } }
   kept.push(station)
-  while kept.length() > OVERVIEW_PARTS_STATIONS {
-    let gone = kept.remove(0)
-    let prefix = gone + "\u{1}"
-    let keys : Array[String] = []
-    for k in self.overview_parts.keys() { if k.starts_with(prefix) { keys.push(k) } }
-    for k in keys { let _ = self.overview_parts.remove(k) }
-  }
+  let dropped : Array[String] = []
+  while kept.length() > OVERVIEW_PARTS_STATIONS { dropped.push(kept.remove(0)) }
   order.clear()
   for st in kept { order.push(st) }
+  if dropped.length() > 0 { self.overview_parts_forget(fn(st : String) -> Bool { dropped.contains(st) }) }
+}
+
+/// The overview parts kept parsed of the stations `gone` says let go of, and those stations' place among those read last.
+fn ClientCore::overview_parts_forget(self : ClientCore, gone : (String) -> Bool) -> Unit {
+  let keys : Array[String] = []
+  for k in self.overview_parts.keys() {
+    if gone(k.split("\u{1}")[0]) { keys.push(k) }
+  }
+  for k in keys { let _ = self.overview_parts.remove(k) }
+  let order = self.overview_parts_order
+  let kept : Array[String] = []
+  for st in order { if !gone(st) { kept.push(st) } }
+  if kept.length() != order.length() {
+    order.clear()
+    for st in kept { order.push(st) }
+  }
 }
 
 /// A part of `station`'s overview as kept (`store::station_view_part`), read each time (one statement) and parsed once

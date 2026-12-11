@@ -244,14 +244,9 @@ fn ClientCore::collect_usage_sources(
   (sources, indexes, sig.to_string(), max_day_ms)
 }
 
+/// `ws_scope`'s record parsed, null where none is kept, it is not JSON or it cannot be read (`workspace_kept`).
 fn ClientCore::workspace_doc_json(self : ClientCore, ws_scope : String) -> base_codec::Json {
-  if ws_scope.length() == 0 {
-    return base_codec::Json::Null
-  }
-  match store::get_workspace(self.db, ws_scope) {
-    sql::SqlResult::Ok(Some(row)) => cctu_parse_or_null(row.json)
-    _ => base_codec::Json::Null
-  }
+  self.workspace_doc_json_cached(ws_scope).0
 }
 
 /// `ws_scope`'s record parsed (null where none is kept, it is not JSON or it cannot be read) and the revision it was

@@ -104,6 +104,10 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     }
   }
   let _ = self.drop_station_memory(stations, of_ws)
+  // (its record as read last, and its stations' overview parts kept parsed, let go of: `workspace_kept`,
+  // `overview_part`)
+  let _ = self.station_searches.workspace_docs.remove(ws)
+  self.overview_parts_forget(of_ws)
   // (its vaults' keys unsealed here wiped, what was refused of them let go of)
   self.vault_let_go_workspace(ws)
   // (its password requests forgotten, what the password manager unlocked wiped)
@@ -385,13 +389,6 @@ pub fn ClientCore::drop_workspace(
   let stations_hint = self.collect_stations_to_purge(ws)
   // (its renames shown at once let go of, those waiting told: what they were asked under is gone)
   self.puts_let_go(self.ws_renames.drop_workspace(ws))
-  // (its record as read last let go of: `workspace_kept`)
-  let _ = self.station_searches.workspace_docs.remove(ws)
-  let gone : Array[String] = []
-  for k in self.overview_parts.keys() {
-    if k.starts_with(ws + "/") { gone.push(k) }
-  }
-  for k in gone { let _ = self.overview_parts.remove(k) }
   let res = self.drop_workspace_locked(ws, emit_boundary=emit_boundary)
   self.membership.leave_commit_guard()
   // Asynchronous host mirror & runtime callbacks run strictly OUTSIDE the commit critical section!

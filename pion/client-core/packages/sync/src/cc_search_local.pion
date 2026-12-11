@@ -571,7 +571,7 @@ fn ClientCore::search_message_author(self : ClientCore, entry : base_codec::Json
     viewer.push(("email", base_codec::json_str(self.viewer_marks.me)))
   }
   let me = base_codec::json_obj(viewer)
-  present::search_author_name(entry, chat, me, slack_users, self.live_members(ws), self.lang, self.brand_name_now())
+  present::search_author_name(entry, chat, me, slack_users, self.live_members_index(ws), self.lang, self.brand_name_now())
 }
 
 fn ClientCore::with_local_search_messages(
