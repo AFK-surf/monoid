@@ -69,8 +69,8 @@ class Rpc {
     this.queue = [];
     this.stderr = "";
     this.proc.stderr.on("data", (d) => (this.stderr += d));
-    this.proc.stdout.on("data", (chunk) => {
-      this.buf += chunk.toString("utf8");
+    this.proc.stdout.setEncoding("utf8").on("data", (chunk) => {
+      this.buf += chunk;
       let nl;
       while ((nl = this.buf.indexOf("\n")) >= 0) {
         const line = this.buf.slice(0, nl);
@@ -104,8 +104,12 @@ let parseRecoveryState;
 const counts = { crypto: 0, lockCheck: 0, personLock: 0, asks: 0, verified: 0, oauth: 0, disk: 0 };
 
 before(async () => {
-  bin = path.join(os.tmpdir(), `pion-vault-parity-${process.pid}`);
-  execFileSync(pioncBin, ["build", "-o", bin, "pion/client-core/packages/parity_cli"], { cwd: repoRoot, stdio: "pipe" });
+  // (one build shared by the suites a run takes together, `PION_PARITY_BIN`, else its own)
+  if (process.env.PION_PARITY_BIN) bin = process.env.PION_PARITY_BIN;
+  else {
+    bin = path.join(os.tmpdir(), `pion-vault-parity-${process.pid}`);
+    execFileSync(pioncBin, ["build", "-o", bin, "pion/client-core/packages/parity_cli"], { cwd: repoRoot, stdio: "pipe" });
+  }
   rpc = new Rpc(bin);
   // lock-check.ts as it is, its private checks exported (a copy beside it, so its imports resolve as they do)
   const src = fs.readFileSync(path.join(vaultSrc, "lock-check.ts"), "utf8");
@@ -129,7 +133,7 @@ before(async () => {
 after(() => {
   rpc?.close();
   if (lockCheckCopy) fs.rmSync(lockCheckCopy, { force: true });
-  if (bin) fs.rmSync(bin, { force: true });
+  if (bin && bin !== process.env.PION_PARITY_BIN) fs.rmSync(bin, { force: true });
   console.log("vault parity checks (0 diffs):", counts);
 });
 

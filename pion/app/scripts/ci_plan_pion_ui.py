@@ -63,6 +63,12 @@ CLIENT_CORE_PREFIXES = (
     "pion/station/packages/sqlite_ffi/",
 )
 
+# (the app's recorded sessions: `pion/client-core/test/sfreplay-audit.test.mjs` replays them through both cores)
+APP_RECORDINGS = (
+    "pion/app/e2e/traces/",
+    "pion/app/e2e/tapes/",
+)
+
 # (the full-stack test (`pion/fullstack`) and the station's store and reads it runs the app over)
 FULLSTACK_PREFIXES = (
     "pion/fullstack/",
@@ -97,10 +103,12 @@ CONTRACT_PREFIXES = (
 CONTRACT_EXACT = frozenset({
     "client/core-ts/test/station-fixture.ts",
     "client/core-ts/test/helpers.ts",
+    "client/core-ts/test/views-rig.ts",
     "client/core-ts/package.json",
     "client/core-ts/pnpm-lock.yaml",
     "station/src/agents/runtime.ts",
     "station/src/read/runtime-view.ts",
+    "station/test/fixtures/vault-vectors.json",
     "pion/station-host/host_sessions/src/runtime_compat.pion",
     "pion/station-host/host_sessions/src/plugins_door.pion",
     "pion/station-host/host_plugins/src/install.pion",
@@ -161,6 +169,9 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
             out["host"] = True
             out["host_win"] = True
             out["ui_win"] = True
+            if p.startswith(APP_RECORDINGS):
+                # (the app's recordings, which `sfreplay-audit` replays through both cores in the contract job)
+                out["client_core_contract"] = True
         elif p.startswith(CLIENT_CORE_PREFIXES):
             out["ui_check"] = True
             out["host"] = True

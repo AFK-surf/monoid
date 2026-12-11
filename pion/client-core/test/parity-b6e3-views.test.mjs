@@ -199,7 +199,7 @@ function runParityBatch(requests) {
 test("behavioral differential: features.ts vs Pion store::features_of / experimental_json / station_has_capability", () => {
   const cases = [
     { prefs: {}, test: false, overview: {} },
-    { prefs: { experimental: { board: true, selectionIntent: true } }, test: false, overview: { features: ["terminal"] } },
+    { prefs: { experimental: { board: true, cmdQuote: true } }, test: false, overview: { features: ["terminal"] } },
     {
       prefs: {
         chatPage: "nodes",
@@ -208,7 +208,7 @@ test("behavioral differential: features.ts vs Pion store::features_of / experime
       test: true,
       overview: { features: ["terminal", "projects"] },
     },
-    { prefs: { experimental: { board: false, selectionIntent: null } }, test: true, overview: { features: [] } },
+    { prefs: { experimental: { board: false, cmdQuote: null } }, test: true, overview: { features: [] } },
   ];
   const replies = runParityBatch(cases.map((c) => ({ op: "features.prefs", args: c })));
   for (let i = 0; i < cases.length; i++) {

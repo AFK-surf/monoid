@@ -43,7 +43,7 @@ test "parity(opened-chat-said): PageLetters handover and concurrent cancel throu
     // 1. Empty thread returns 200 false immediately even while handover is held.
     let empty_tok = host_runtime::CancelToken::new()
     let empty_rep = answer_read_at_with_cancel(
-      st.db,
+      ReadConn::of(st.db),
       dir,
       Map::new(),
       "en",
@@ -51,7 +51,7 @@ test "parity(opened-chat-said): PageLetters handover and concurrent cancel throu
       [("thread", base_codec::json_int(2)), ("author", base_codec::json_str("opener")), ("agentOnly", base_codec::json_bool(true))],
       100L,
       empty_tok,
-      bring_cancel=Some(empty_tok),
+      bring=Some(BringBudget::whole()),
     )
     debug_assert(empty_rep.status == 200 && empty_rep.body.to_string() == "false", "empty thread must answer false during handover: " + empty_rep.body.to_string())
 
@@ -68,7 +68,7 @@ test "parity(opened-chat-said): PageLetters handover and concurrent cancel throu
     host_runtime::cancel(tok_a)
     b.prune_cancelled_key(page_letters_key(1L))
     let cancelled_rep = answer_read_at_with_cancel(
-      st.db,
+      ReadConn::of(st.db),
       dir,
       Map::new(),
       "en",
@@ -76,7 +76,7 @@ test "parity(opened-chat-said): PageLetters handover and concurrent cancel throu
       [("thread", base_codec::json_int(1)), ("author", base_codec::json_str("opener")), ("agentOnly", base_codec::json_bool(true))],
       100L,
       tok_a,
-      bring_cancel=Some(tok_a),
+      bring=Some(BringBudget::whole()),
     )
     debug_assert(
       cancelled_rep.status == 503 && cancelled_rep.body.to_string().contains("read cancelled"),
@@ -96,7 +96,7 @@ test "parity(opened-chat-said): PageLetters handover and concurrent cancel throu
     }
     debug_assert(prepared, "kept waiter B must receive Ok after handover release")
     let kept_rep = answer_read_at_with_cancel(
-      st.db,
+      ReadConn::of(st.db),
       dir,
       Map::new(),
       "en",
@@ -104,7 +104,7 @@ test "parity(opened-chat-said): PageLetters handover and concurrent cancel throu
       [("thread", base_codec::json_int(1)), ("author", base_codec::json_str("opener")), ("agentOnly", base_codec::json_bool(true))],
       100L,
       tok_b,
-      bring_cancel=Some(tok_b),
+      bring=Some(BringBudget::whole()),
     )
     debug_assert(kept_rep.status == 200 && kept_rep.body.to_string() == "true", "openedChatSaid must return true after PageLetters prep: " + kept_rep.body.to_string())
 

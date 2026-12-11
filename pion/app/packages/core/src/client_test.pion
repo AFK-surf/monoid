@@ -864,21 +864,89 @@ test "a topic shown as kept, its first answer what changed from what it kept: ap
 }
 
 ///|
-test "a topic let go of and asked again before the core said its version: what it held shown at once, asked whole" {
+test "a topic let go of and asked again before the core said its version: what it held shown at once, asked with that version once it is said" {
   let (c, sent) = shown_kept_recorder()
   let s = c.subscribe("chatJobs")
-  if !(c.receive("{\"id\":1,\"value\":{\"n\":1}}")) { panic("assertion failed at client_test.mbt:940: expected true") }
+  if !(c.receive("{\"id\":1,\"value\":{\"n\":1}}")) { panic("the first value taken") }
   c.unsubscribe(s)
   // (closed and opened again at once: the core's `{id, v}` still on its way)
   let again = c.subscribe("chatJobs")
-  if !(collections::opt_unwrap(again.value).stringify() == "{\"n\":1}") { panic("assert_eq failed at client_test.mbt:944") }
-  if !(again.version == -2) { panic("assert_eq failed at client_test.mbt:945") }
+  if !(collections::opt_unwrap(again.value).stringify() == "{\"n\":1}") { panic("what it held shown at once") }
+  if !(again.version == -2) { panic("shown as kept, below every core's version") }
+  // (not asked yet: asked whole now, the core would send all of it again)
+  let last = sent[sent.length() - 1].stringify()
+  if !(last.contains("\"unsubscribe\"") && !last.contains("subscribe\":{")) { panic("asked before the core said its version: " + last) }
+  if !(c.receive("{\"id\":1,\"v\":\"k:1\"}")) { panic("the version said taken") }
   let asked = sent[sent.length() - 1].stringify()
-  if !(!asked.contains("have")) { panic("assertion failed at client_test.mbt:947: " + asked) }
-  if !(c.receive("{\"id\":1,\"v\":\"k:1\"}")) { panic("assertion failed at client_test.mbt:948: expected true") }
-  if !(c.receive("{\"id\":2,\"value\":{\"n\":2}}")) { panic("assertion failed at client_test.mbt:949: expected true") }
-  if !(collections::opt_unwrap(again.value).stringify() == "{\"n\":2}") { panic("assert_eq failed at client_test.mbt:950") }
-  if !(again.version == 1) { panic("assert_eq failed at client_test.mbt:951") }
+  if !(asked.contains("\"id\":2") && asked.contains("\"subscribe\"") && asked.contains("\"have\":\"k:1\"")) { panic("asked with the version said: " + asked) }
+  if !(c.receive("{\"id\":2,\"same\":true}")) { panic("the core's same taken") }
+  if !(collections::opt_unwrap(again.value).stringify() == "{\"n\":1}") { panic("the value kept, the core's now") }
+  if !(again.version == 1) { panic("the core's version") }
+}
+
+///|
+test "a topic let go of before its first value and asked again: asked whole at once, as nothing of it is kept" {
+  let (c, sent) = shown_kept_recorder()
+  let s = c.subscribe("chatJobs")
+  c.unsubscribe(s)
+  c.subscribe("chatJobs") |> ignore
+  let asked = sent[sent.length() - 1].stringify()
+  if !(asked.contains("\"id\":2") && asked.contains("\"subscribe\"") && !asked.contains("have")) { panic("asked at once, whole: " + asked) }
+}
+
+///|
+test "one asked again while the one let go of waits for its version, let go of in turn, is never told to the core" {
+  let (c, sent) = shown_kept_recorder()
+  let s = c.subscribe("chatJobs")
+  if !(c.receive("{\"id\":1,\"value\":{\"n\":1}}")) { panic("the first value taken") }
+  c.unsubscribe(s)
+  let again = c.subscribe("chatJobs")
+  let before = sent.length()
+  c.unsubscribe(again)
+  if !(sent.length() == before) { panic("an unsubscribe for an id the core was never asked: " + sent[sent.length() - 1].stringify()) }
+  if !(c.receive("{\"id\":1,\"v\":\"k:1\"}")) { panic("the version said taken") }
+  if !(sent.length() == before) { panic("asked after it was let go of: " + sent[sent.length() - 1].stringify()) }
+  // (asked a third time: with what was kept, at once)
+  c.subscribe("chatJobs") |> ignore
+  let asked = sent[sent.length() - 1].stringify()
+  if !(asked.contains("\"id\":3") && asked.contains("\"have\":\"k:1\"")) { panic(asked) }
+}
+
+///|
+test "one asked again while the one let go of waits for its version is asked whole when that one is sealed instead" {
+  // (forgotten as the one signed in changes: its version, come, is stale; asked whole, nothing kept)
+  let (c, sent) = shown_kept_recorder()
+  let s = c.subscribe("chatJobs")
+  if !(c.receive("{\"id\":1,\"value\":{\"n\":1}}")) { panic("the first value taken") }
+  c.unsubscribe(s)
+  let again = c.subscribe("chatJobs")
+  c.forget_kept()
+  // (sealed alone, no version come: asked now, whole)
+  kw_asked_whole(sent, 2, "as it is sealed")
+  if !(c.receive("{\"id\":2,\"value\":{\"n\":2}}")) { panic("its value taken") }
+  if !(collections::opt_unwrap(again.value).stringify() == "{\"n\":2}") { panic("the core's value, whole") }
+  // (its version, come late, stale: asked once all the same)
+  c.receive("{\"id\":1,\"v\":\"k:1\"}") |> ignore
+  kw_asked_whole(sent, 2, "after the late version")
+  // (its scope's authorization moved on: the one let go of sealed and gone at once, the new one asked)
+  let (c2, sent2) = shown_kept_recorder()
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String("ws/a"))])
+  let s2 = c2.subscribe("chatJobs", params=params)
+  if !(c2.receive("{\"id\":1,\"value\":{\"n\":1}}")) { panic("the first value taken") }
+  c2.unsubscribe(s2)
+  c2.subscribe("chatJobs", params=params) |> ignore
+  c2.mask_scope(.Global) |> ignore
+  let asked2 = sent2[sent2.length() - 1].stringify()
+  if !(asked2.contains("\"id\":2") && asked2.contains("\"subscribe\"") && !asked2.contains("have")) { panic(asked2) }
+  // (a core started anew: every subscription asked of it, this one too, once)
+  let (c3, sent3) = shown_kept_recorder()
+  let s3 = c3.subscribe("chatJobs")
+  if !(c3.receive("{\"id\":1,\"value\":{\"n\":1}}")) { panic("the first value taken") }
+  c3.unsubscribe(s3)
+  c3.subscribe("chatJobs") |> ignore
+  c3.restarted()
+  let asks = collections::arr_filter(sent3, fn(m) { m.stringify().contains("\"id\":2") })
+  if !(asks.length() == 1 && !asks[0].stringify().contains("have")) { panic("asked of the new core once: " + asks.length().to_string()) }
 }
 
 ///|
@@ -1179,4 +1247,91 @@ test "a reset between two topics let go of in one flush lets go of the new clien
   if !(sent.length() == 5 && sent[4].stringify() == "{\"id\":2,\"unsubscribe\":true}") {
     panic("a later topic let go of as its last reader leaves: " + sent[sent.length() - 1].stringify())
   }
+}
+
+///|
+/// What the app sent last for subscription `id`: a subscribe, whole (no `have`), or panics with `why`.
+fn kw_asked_whole(sent : Array[codec::Json], id : Int, why : String) -> Unit {
+  let asks = collections::arr_filter(sent, fn(m) { let t = m.stringify(); t.contains("\"id\":\{id},") && t.contains("\"subscribe\":{") })
+  if !(asks.length() == 1) { panic(why + ": asked \{asks.length()} times") }
+  if asks[0].stringify().contains("have") { panic(why + ": asked with what was kept: " + asks[0].stringify()) }
+}
+
+///|
+test "one asked again while the one let go of waits for its version: asked whole as that one's answer is an error, or no version" {
+  // (the core's error for the one let go of, then its version: nothing of the core's held, nothing kept)
+  let (c, sent) = shown_kept_recorder()
+  let s = c.subscribe("chatJobs")
+  if !(c.receive("{\"id\":1,\"value\":{\"n\":1}}")) { panic("the first value taken") }
+  c.unsubscribe(s)
+  let again = c.subscribe("chatJobs")
+  c.receive("{\"id\":1,\"error\":{\"code\":\"not_found\",\"message\":\"gone\"}}") |> ignore
+  // (the error alone, no version come: asked now, whole)
+  kw_asked_whole(sent, 2, "after an error")
+  if !(c.receive("{\"id\":2,\"value\":{\"n\":2}}")) { panic("its value taken") }
+  if !(collections::opt_unwrap(again.value).stringify() == "{\"n\":2}") { panic("the core's value, whole") }
+  c.receive("{\"id\":1,\"v\":\"k:1\"}") |> ignore
+  kw_asked_whole(sent, 2, "after the version that follows the error")
+  // (the core keeping nothing of it (`v` null, as for a topic it never keeps): asked whole as it says so)
+  let (c2, sent2) = shown_kept_recorder()
+  let s2 = c2.subscribe("chatJobs")
+  if !(c2.receive("{\"id\":1,\"value\":{\"n\":1}}")) { panic("the first value taken") }
+  c2.unsubscribe(s2)
+  c2.subscribe("chatJobs") |> ignore
+  c2.receive("{\"id\":1,\"v\":null}") |> ignore
+  kw_asked_whole(sent2, 2, "after no version")
+}
+
+///|
+test "one asked again while the one let go of waits for its version: asked whole as the core's connection changes before it is said" {
+  let (c, sent) = shown_kept_recorder()
+  c.receive("{\"auth\":{\"conn\":5,\"global\":1,\"aggregate\":1,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}") |> ignore
+  let s = c.subscribe("chatJobs")
+  if !(c.receive("{\"id\":1,\"value\":{\"n\":1},\"conn\":5,\"authGen\":1}")) { panic("the first value taken") }
+  c.unsubscribe(s)
+  let again = c.subscribe("chatJobs")
+  if collections::arr_filter(sent, fn(m) { m.stringify().contains("\"id\":2,") }).length() > 0 { panic("asked before the version came") }
+  // (the connection the version was to come on gone: the next one's word, nothing said of the one let go of)
+  c.receive("{\"auth\":{\"conn\":6,\"global\":1,\"aggregate\":1,\"vaultGlobal\":1}}") |> ignore
+  kw_asked_whole(sent, 2, "on the next connection")
+  // (its version, come late from the connection before, changes nothing: asked once)
+  c.receive("{\"id\":1,\"v\":\"k:1\",\"conn\":5,\"authGen\":1}") |> ignore
+  kw_asked_whole(sent, 2, "after the late version")
+  if !(c.receive("{\"id\":2,\"value\":{\"n\":2},\"conn\":6,\"authGen\":1}")) { panic("its value taken") }
+  if !(collections::opt_unwrap(again.value).stringify() == "{\"n\":2}") { panic("the core's value") }
+}
+
+///|
+test "cancelling a paged subscription waiting on after_keep releases its from subscription once in both orders" {
+  // Order 1: older page B is released while A waits on after_keep, then A is cancelled -> B unsubscribes once
+  let (c1, sent1) = shown_kept_recorder()
+  let p20 : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("limit", codec::Json::Number(20.0, Option::None))])
+  let p40 : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("limit", codec::Json::Number(40.0, Option::None))])
+  let b1 = c1.subscribe("chatJobs", params=p20)
+  if !(c1.receive("{\"id\":1,\"value\":{\"rows\":[1]}}")) { panic("B first value") }
+  let old_a1 = c1.subscribe("chatJobs", params=p40)
+  if !(c1.receive("{\"id\":2,\"value\":{\"rows\":[1,2]}}")) { panic("old A first value") }
+  c1.unsubscribe(old_a1)
+  // A waits on old_a1's keep ack and references B via `from`
+  let a1 = c1.subscribe("chatJobs", params=p40)
+  c1.unsubscribe(b1)
+  let unsub_b_before = collections::arr_filter(sent1, fn(m) { m.stringify().contains("\"id\":1,") && m.stringify().contains("\"unsubscribe\":true") }).length()
+  if !(unsub_b_before == 0) { panic("B held while A still references it via from") }
+  c1.unsubscribe(a1)
+  let unsub_b_after = collections::arr_filter(sent1, fn(m) { m.stringify().contains("\"id\":1,") && m.stringify().contains("\"unsubscribe\":true") }).length()
+  if !(unsub_b_after == 1) { panic("B must be unsubscribed once when waiting A is cancelled, got \{unsub_b_after}") }
+  // Order 2: waiting A is cancelled first, then B is released -> B unsubscribes once
+  let (c2, sent2) = shown_kept_recorder()
+  let b2 = c2.subscribe("chatJobs", params=p20)
+  if !(c2.receive("{\"id\":1,\"value\":{\"rows\":[1]}}")) { panic("B2 first value") }
+  let old_a2 = c2.subscribe("chatJobs", params=p40)
+  if !(c2.receive("{\"id\":2,\"value\":{\"rows\":[1,2]}}")) { panic("old A2 first value") }
+  c2.unsubscribe(old_a2)
+  let a2 = c2.subscribe("chatJobs", params=p40)
+  c2.unsubscribe(a2)
+  let unsub_b2_mid = collections::arr_filter(sent2, fn(m) { m.stringify().contains("\"id\":1,") && m.stringify().contains("\"unsubscribe\":true") }).length()
+  if !(unsub_b2_mid == 0) { panic("B2 still active while held by caller") }
+  c2.unsubscribe(b2)
+  let unsub_b2_after = collections::arr_filter(sent2, fn(m) { m.stringify().contains("\"id\":1,") && m.stringify().contains("\"unsubscribe\":true") }).length()
+  if !(unsub_b2_after == 1) { panic("B2 must be unsubscribed once on release, got \{unsub_b2_after}") }
 }
