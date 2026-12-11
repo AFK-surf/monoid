@@ -331,9 +331,15 @@ pub fn maint_chat_index(db : sql::Sql, b : Option[sql::Budget], name : String) -
 }
 
 /// One large table's index made after the first views (`ensureLogNumberIndex` in a step): a log's numbers,
-/// `entry_person` made again, `said_station_at`, `said_at`, `slack_said_at`.
+/// `entry_person` made again, `said_station_at`, `said_at`, `slack_said_at`, `thread_unread`.
 pub fn maint_log_index(db : sql::Sql, b : Option[sql::Budget], name : String) -> MaintStepped {
-  maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] { maint_log_index_in(d, name) }), fn(_ : Unit) -> Bool { false })
+  let s = maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] { maint_log_index_in(d, name) }), fn(_ : Unit) -> Bool { false })
+  // (`thread_unread` made and committed: the first threads found by it from now on, account.ts `#indexStep`)
+  match s {
+    MaintStepped::More(_) => if name == THREAD_UNREAD_NAME { thread_unread_seen(db) }
+    _ => ()
+  }
+  s
 }
 
 fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
@@ -366,6 +372,9 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
   }
   if name == "slack_said_at" {
     return db.exec(SLACK_SAID_AT_DDL)
+  }
+  if name == THREAD_UNREAD_NAME {
+    return db.exec(THREAD_UNREAD)
   }
   sql::SqlResult::Ok(())
 }
@@ -404,6 +413,9 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
   }
   if has_slack_said(db) && !has_index("slack_said_at") {
     out.push("slack_said_at")
+  }
+  if has_table("thread") && !has_index(THREAD_UNREAD_NAME) {
+    out.push(THREAD_UNREAD_NAME)
   }
   out
 }

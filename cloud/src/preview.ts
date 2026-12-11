@@ -160,7 +160,12 @@ const FRAME = `<!doctype html>
     worker.postMessage({ type: "stillfail-preview-frame", nonce });
     inner = document.createElement("iframe");
     inner.src = params.get("path") || "/";
-    inner.addEventListener("load", () => { report(); moving = false; });
+    const landed = () => { report(); moving = false; };
+    inner.addEventListener("load", () => {
+      // Back and Forward between anchors change the hash without loading a document.
+      inner.contentDocument?.defaultView?.addEventListener("hashchange", landed);
+      landed();
+    });
     document.body.append(inner);
     // Marking the page for a chat (annotate.js, web/src/annotate/frame.ts), when it loaded.
     annotator()?.attach(inner, nonce);
