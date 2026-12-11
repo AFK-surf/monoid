@@ -64,6 +64,13 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
     } }
   })
   let view = fn() { last.get() }
+  let search_error = fn() {
+    let current = read()
+    match (current.value, current.error) {
+      (None, Some(e)) if limit.get() == archive_page_size && (q.get() != "" || filtered()) => settings::error_text(e)
+      _ => ""
+    }
+  }
   let days = fn() { settings::items(view(), "days") }
   let wait = fn() { settings::field(view(), "wait") }
   let reading = fn() { view() is Option::None || (days().length() == 0 && note_waits(wait())) }
@@ -87,6 +94,10 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
     let out = ["search"]
     if filtered() {
       out.push("filter")
+    }
+    if search_error() != "" {
+      out.push("search-error")
+      return out
     }
     if reading() {
       out.push("wait")
@@ -184,6 +195,7 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
       }, note=fn() {
         sf::WaitNote::{ reading: true, text: "", failing: settings::failing_of(wait()) }
       }, loc="src/sfpages/archive_node.pion@stillfail")
+      "search-error" => sf::page_said_node(b, search_error, bad=true, loc="src/sfpages/archive_node.pion@stillfail")
       "note" => sf::page_said_node(b, fn() { settings::text(view(), "note") }, loc="src/sfpages/archive_node.pion@stillfail")
       "empty" => sf::page_said_node(b, fn() { sf::t("android-misc.archive.note") }, loc="src/sfpages/archive_node.pion@stillfail")
       _ if key.starts_with("error/") => {
