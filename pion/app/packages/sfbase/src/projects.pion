@@ -375,16 +375,6 @@ pub fn list_scope_source(src : Source) -> Unit {
 /// the whole list, deletes its entry).
 fn scope_choose(ws : String, chosen : (ProjectFilter, Option[String], Bool)) -> Unit {
   let was = signals::untracked(fn() { scope_of(ws) })
-  scope_show(ws, chosen)
-  if was == chosen {
-    return
-  }
-  scope_keep(ws, chosen)
-}
-
-///|
-/// Workspace `ws`'s filters shown as `chosen` in this window, this run (nothing kept on the device: scope_keep).
-fn scope_show(ws : String, chosen : (ProjectFilter, Option[String], Bool)) -> Unit {
   let (project, tag, unread) = chosen
   scope_chosen.set(ws, true)
   match project {
@@ -401,13 +391,9 @@ fn scope_show(ws : String, chosen : (ProjectFilter, Option[String], Bool)) -> Un
     unread_filters.remove(ws)
   }
   bump_filter_tick()
-}
-
-///|
-/// Workspace `ws`'s filters kept on this device as `chosen` (`prefs.set` `listScope`: none, the whole list, deletes its
-/// entry): what a window opened afresh, or the app started again, shows.
-fn scope_keep(ws : String, chosen : (ProjectFilter, Option[String], Bool)) -> Unit {
-  let (project, tag, unread) = chosen
+  if was == chosen {
+    return
+  }
   let kept : Array[(String, codec::Json)] = []
   match project {
     ProjectFilter::Named(p) => kept.push(("p", codec::Json::String(p)))
@@ -460,29 +446,6 @@ pub fn set_tag_filter(ws : String, tag : Option[String]) -> Unit {
     return
   }
   scope_choose(ws, (project, next, unread))
-}
-
-///|
-/// The list's tag filter in workspace `ws` put back on `tag`, where a change of that tag that set it to `set`
-/// (`set_tag_filter`) changed nothing after all, in the window that asked it: only while this window's tag filter is
-/// still `set` (another chosen since stands), its project and unread as they are now. What the device keeps is put
-/// back only where it is still what this window shows (its last choice the device's last) or, kept by another window,
-/// where its tag is still `set`, the new name no tag has: another window's choice since, or one with no tag, stands.
-/// False where this window's filter was not put back.
-pub fn tag_filter_put_back(ws : String, set : Option[String], tag : String) -> Bool {
-  let was = signals::untracked(fn() { scope_of(ws) })
-  let (project, now, unread) = was
-  if now != set {
-    return false
-  }
-  let back = (project, Some(tag), unread)
-  scope_show(ws, back)
-  match signals::untracked(fn() { scope_kept_of(ws) }) {
-    Some(kept) if kept == was => scope_keep(ws, back)
-    Some((p, Some(t), u)) if set == Some(t) => scope_keep(ws, (p, Some(tag), u))
-    _ => ()
-  }
-  true
 }
 
 ///|

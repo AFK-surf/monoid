@@ -2816,8 +2816,6 @@ pub fn fixture(mode : String) -> sfbase::Source {
           }
           done(Ok(codec::Json::Object(collections::ordered_map_new())))
         }
-        // (a tag renamed or taken off: on the two chats the made-up list has it on)
-        "tag.rename" | "tag.delete" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("changed", codec::Json::Number(2.0, Option::None)), ("failed", codec::Json::Number(0.0, Option::None))]))))
         "chat.archive" => {
           let session = settings::text(Some(params), "session")
           f.archived.set(utf16::clamped_view(session, start=2), true)
