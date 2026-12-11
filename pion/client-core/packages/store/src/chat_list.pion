@@ -894,6 +894,7 @@ pub fn upsert_station_doc(
       if kind != "overview" { station_brief_cache_preserved(db, before_gen) }
       if kind != "usage" { station_usage_cache_preserved(db, before_gen) }
       if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
+      if kind == "overview" { station_overview_row_written(db, address, before_gen) } else { station_overview_row_preserved(db, before_gen) }
       sql::SqlResult::Ok(())
     }
   }
@@ -919,6 +920,7 @@ pub fn upsert_station_doc_in_burst(
       if kind != "overview" { station_brief_cache_preserved(b.db, before_gen) }
       if kind != "usage" { station_usage_cache_preserved(b.db, before_gen) }
       if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(b.db, before_gen) }
+      if kind == "overview" { station_overview_row_written(b.db, address, before_gen) } else { station_overview_row_preserved(b.db, before_gen) }
       sql::SqlResult::Ok(())
     }
   }
@@ -972,6 +974,7 @@ pub fn delete_station_doc(db : sql::Sql, address : String, kind : String) -> sql
       if kind != "overview" { station_brief_cache_preserved(db, before_gen) }
       if kind != "usage" { station_usage_cache_preserved(db, before_gen) }
       if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
+      if kind == "overview" { station_overview_row_written(db, address, before_gen) } else { station_overview_row_preserved(db, before_gen) }
       sql::SqlResult::Ok(())
     }
   }
@@ -999,6 +1002,7 @@ pub fn delete_workspace_station_docs(db : sql::Sql, ws : Option[String], kind : 
       if kind != "overview" { station_brief_cache_preserved(db, before_gen) }
       if kind != "usage" { station_usage_cache_preserved(db, before_gen) }
       if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
+      if kind != "overview" { station_overview_row_preserved(db, before_gen) }
       sql::SqlResult::Ok(())
     }
   }

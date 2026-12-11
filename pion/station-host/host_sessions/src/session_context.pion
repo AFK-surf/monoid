@@ -279,13 +279,21 @@ fn clear_now_at(db : sql_db::Db, owner : TurnOwner, key : String, left : String,
 
 // The clear asked while `turn` waited (`clear_session`), done now that it ended stopped. One kept for another turn
 // is let go, never done later.
-fn clear_after_stopped(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
+fn clear_after_stopped_with(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms : Int64) -> Unit {
   let read_back = match owner.clearing.get(key) { Some((_,rb)) => rb; None => return }
-  let said = host_upkeep::config_lang(w,owner.data).tr(cleared_notice(read_back),[])
-  match clear_after_stopped_at(db,owner,key,turn,said,clock_now_ms(w)) {
-    Err((_,e)) => io_eprintln(w,"clearing " + key + " after its turn stopped failed: " + e)
+  let words = match w_opt {
+    Some(w) => host_upkeep::config_lang(w,owner.data)
+    None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  }
+  let said = words.tr(cleared_notice(read_back),[])
+  match clear_after_stopped_at(db,owner,key,turn,said,now_ms) {
+    Err((_,e)) => match w_opt { Some(w) => io_eprintln(w,"clearing " + key + " after its turn stopped failed: " + e); None => () }
     Ok(_) => ()
   }
+}
+
+fn clear_after_stopped(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
+  clear_after_stopped_with(Some(w), db, owner, key, turn, clock_now_ms(w))
 }
 
 fn clear_after_stopped_at(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, said : String, now_ms : Int64) -> Result[Bool,(Int,String)] {

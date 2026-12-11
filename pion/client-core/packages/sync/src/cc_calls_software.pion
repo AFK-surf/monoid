@@ -150,6 +150,7 @@ fn ClientCore::keep_software_updates(self : ClientCore, st : String, updates : b
       sql::SqlResult::Ok(_) => {
         store::station_usage_cache_preserved(b.db, st_gen_before)
         store::station_last_seen_cache_preserved(b.db, st_gen_before)
+        store::station_overview_row_written(b.db, st, st_gen_before)
       }
     }
     if b.db.verified_tables.contains("station_fit") {

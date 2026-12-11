@@ -236,11 +236,11 @@ fn stop_remote_connect_sessions(
 
 // A turn the person stopped, ended (the actor's `stop_requested`): not a failure, nothing nudged or waited on after it,
 // the session idle and its chat told it stopped (`say`: not one their change of its run stopped, which goes on).
-fn finish_stopped(w : World, e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, say~ : Bool = true) -> Result[Unit,String] {
+fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, now_ms : Int64, say~ : Bool = true) -> Result[Unit,String] {
   let id = base_codec::json_str(turn)
   match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
     Ok(Some(_)) => {
-      e.app.gen().counters.now = clock_now_ms(w).to_double()
+      e.app.gen().counters.now = now_ms.to_double()
       e.store("endTurn",[id,base_codec::json_str("aborted"),base_codec::json_str("other: stopped"),base_codec::json_null(),base_codec::json_null()])?
     }
     Ok(None) => ()
@@ -248,7 +248,17 @@ fn finish_stopped(w : World, e : SessionEngine, db : sql_db::Db, data : String, 
   }
   e.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)])?
   if !say { return Ok(()) }
-  match post_session_notice(w,db,data,key,"station.notice.stopped") { Err(err) => Err(err.message); Ok(_) => Ok(()) }
+  let said = match w_opt {
+    Some(w) => host_upkeep::config_lang(w,data).tr("station.notice.stopped",[])
+    None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }.tr("station.notice.stopped",[])
+  }
+  match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
+    post_session_notice_in_tx(t,said,key,"station.notice.stopped",false,now_ms)
+  }) { Err(err) => Err(err.message); Ok(_) => Ok(()) }
+}
+
+fn finish_stopped(w : World, e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, say~ : Bool = true) -> Result[Unit,String] {
+  finish_stopped_with(Some(w),e,db,data,key,turn,clock_now_ms(w),say=say)
 }
 
 // A person's change of a chat's run from the app while a turn ran (lifecycle.ts `configure` with `now`): its runtime,
