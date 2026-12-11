@@ -1315,7 +1315,7 @@ fn count_ran_stmt(ran : Array[String], start : Int, target : String) -> Int {
 }
 
 ///|
-fn measure_incremental_outbox_ops(failed_count : Int) -> (Int, Int, Int, Int, Int, Int, Int, Int) {
+fn measure_incremental_outbox_ops(failed_count : Int) -> (Int, Int, Int, Int, Int, Int, Int, Int, Int, Int) {
   let fake = ViewsFakeDb::new()
   let db = match sql::Sql::open(fake.shell, "acct-inc-outbox") {
     sql::SqlResult::Ok(d) => d
@@ -1412,21 +1412,21 @@ fn measure_incremental_outbox_ops(failed_count : Int) -> (Int, Int, Int, Int, In
   // Note: st-b cold-builds its own 1-thread cache (touched=1), while st-a is untouched (0).
   let b_touched = memo.summary_unsent_touched - t_b0
   // 1b/1c. The same message failing, then withdrawn (`discard`): one outbox row read each, nothing read whole.
-  let b_step = fn(json : Option[String]) -> Int {
+  let op_step = fn(st : String, th : Int, json : Option[String]) -> Int {
     let r0 = fake.ran.length()
     let t0 = memo.summary_unsent_touched
     let g0 = db.table_generation("outbox")
     match json {
       Some(j) => {
-        fake.outbox.set("ws-1/st-b:5001", j)
+        fake.outbox.set(st + ":" + th.to_string(), j)
         let _ = db.run("UPDATE outbox SET json = json")
       }
       None => {
-        fake.outbox.remove("ws-1/st-b:5001")
-        let _ = db.run("DELETE FROM outbox WHERE station = 'ws-1/st-b' AND thread = 5001")
+        fake.outbox.remove(st + ":" + th.to_string())
+        let _ = db.run("DELETE FROM outbox WHERE station = '" + st + "' AND thread = " + th.to_string())
       }
     }
-    memo.outbox_changed("ws-1/st-b", 5001, g0, db.table_generation("outbox"))
+    memo.outbox_changed(st, th, g0, db.table_generation("outbox"))
     let _ = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
       sql::SqlResult::Ok(v) => v
       sql::SqlResult::Err(e) => panic(e.message)
@@ -1435,8 +1435,8 @@ fn measure_incremental_outbox_ops(failed_count : Int) -> (Int, Int, Int, Int, In
     assert_eq(count_ran_stmt(fake.ran, r0, store::sql_outbox_one()), 1)
     memo.summary_unsent_touched - t0
   }
-  let b_fail_touched = b_step(Some("[{\"id\":\"ob-b1\",\"text\":\"hi\",\"state\":\"failed\"}]"))
-  let b_discard_touched = b_step(None)
+  let b_fail_touched = op_step("ws-1/st-b", 5001, Some("[{\"id\":\"ob-b1\",\"text\":\"hi\",\"state\":\"failed\"}]"))
+  let b_discard_touched = op_step("ws-1/st-b", 5001, None)
 
   // 2. Station A (same station with 20 vs 200 failed threads) enqueue on thread 5002 via outbox_changed:
   //    Expect 0 sql_outbox_all, 1 sql_outbox_one, and summary_unsent_touched == 1 (ZERO full-set scan!).
@@ -1453,6 +1453,9 @@ fn measure_incremental_outbox_ops(failed_count : Int) -> (Int, Int, Int, Int, In
   let a_all = count_ran_stmt(fake.ran, r_a0, store::sql_outbox_all())
   let a_one = count_ran_stmt(fake.ran, r_a0, store::sql_outbox_one())
   let a_touched = memo.summary_unsent_touched - t_a0
+  // 2b/2c. On the station with 20 or 200 failed threads, the same message failing, then withdrawn.
+  let a_fail_touched = op_step("ws-1/st-a", 5002, Some("[{\"id\":\"ob-a2\",\"text\":\"hi\",\"state\":\"failed\"}]"))
+  let a_discard_touched = op_step("ws-1/st-a", 5002, None)
 
   // 3. Unnotified bypass raw SQL write (no memo.outbox_changed): MUST fail closed to sql_outbox_all == 1 and reflect new failure!
   let r_raw = fake.ran.length()
@@ -1466,7 +1469,7 @@ fn measure_incremental_outbox_ops(failed_count : Int) -> (Int, Int, Int, Int, In
   let ws_raw = base_codec::json_get(base_codec::json_get(v_raw, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
   assert_opt_eq(j_opt_int(ws_raw, "alert"), Some(failed_count + 1))
 
-  (b_all, b_one, b_touched, a_all, a_one, a_touched, b_fail_touched, b_discard_touched)
+  (b_all, b_one, b_touched, a_all, a_one, a_touched, b_fail_touched, b_discard_touched, a_fail_touched, a_discard_touched)
 }
 
 ///|
@@ -1492,5 +1495,11 @@ test "workspaceMarks incremental per-thread outbox cache is O(1) across 20 vs 20
   assert_eq(x.7, y.7)
   if !(x.6 <= 1 && x.7 <= 1) {
     panic("fail/discard touched more than their thread: " + x.6.to_string() + "/" + x.7.to_string())
+  }
+  // The same on the station holding 20 or 200 failed threads.
+  assert_eq(x.8, y.8)
+  assert_eq(x.9, y.9)
+  if !(x.8 <= 1 && x.9 <= 1) {
+    panic("same-station fail/discard touched more than their thread: " + x.8.to_string() + "/" + x.9.to_string())
   }
 }

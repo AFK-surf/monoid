@@ -413,7 +413,7 @@ fn MarksMemo::outbox_summary_delta(
   unsent_chats : Map[Int, MarksUnsentChat],
   outbox_rev : Int,
   unsent_rev : Int,
-) -> (MarksStationBase, Map[Int, Bool]) {
+) -> (MarksStationBase, Map[Int, Bool], Option[Array[Int]]) {
   let fg_set : Map[String, Bool] = Map::new()
   for fk in st_fg { fg_set.set(fk, true) }
   let eval_thread = fn(th : Int, failed_threads : Map[Int, Bool], active_threads : Map[Int, Bool]) -> MarksStationBase {
@@ -473,6 +473,8 @@ fn MarksMemo::outbox_summary_delta(
   match self.outbox_summary_by_station.get(st_addr) {
     Some(cache) => {
       let dirty : Map[Int, Bool] = Map::new()
+      // (the threads whose outbox moved this time: what came into or left `outbox_threads` is among them alone)
+      let moved : Array[Int] = []
       if cache.outbox_rev != outbox_rev {
         match self.dirty_outbox_summary_threads.get(st_addr) {
           Some(ths) => {
@@ -488,6 +490,7 @@ fn MarksMemo::outbox_summary_delta(
                 cache.outbox_threads.remove(th)
               }
               dirty.set(th, true)
+              moved.push(th)
             }
             self.dirty_outbox_summary_threads.remove(st_addr)
           }
@@ -585,7 +588,7 @@ fn MarksMemo::outbox_summary_delta(
       for th in dirty.keys() {
         refresh_thread(cache, th)
       }
-      (cache.delta, cache.outbox_threads)
+      (cache.delta, cache.outbox_threads, Some(moved))
     }
     None => {
       let failed_threads : Map[Int, Bool] = Map::new()
@@ -624,7 +627,7 @@ fn MarksMemo::outbox_summary_delta(
         refresh_thread(cache, th)
       }
       self.outbox_summary_by_station.set(st_addr, cache)
-      (cache.delta, cache.outbox_threads)
+      (cache.delta, cache.outbox_threads, None)
     }
   }
 }

@@ -301,19 +301,19 @@ fn build_station_mark_summary(
   memo : MarksMemo,
 ) -> MarksStationSlice {
   let c = st.base.clone()
-  let ob_threads : Map[Int, Bool] = if st_unsent.length() > 0 || st_active.length() > 0 || st_sent_in.length() > 0 {
-    let (ob_delta, ob_ths) = memo.outbox_summary_delta(
+  let (ob_threads, ob_moved) : (Map[Int, Bool], Option[Array[Int]]) = if st_unsent.length() > 0 || st_active.length() > 0 || st_sent_in.length() > 0 {
+    let (ob_delta, ob_ths, moved) = memo.outbox_summary_delta(
       st_addr, st, st_fg, st_unsent, st_active, st_sent_in, changing, unsent_chats, outbox_rev, unsent_rev,
     )
     c.add_scaled(ob_delta, 1)
-    ob_ths
+    (ob_ths, moved)
   } else {
     memo.outbox_summary_by_station.remove(st_addr)
     memo.dirty_outbox_summary_threads.remove(st_addr)
     st.dirty_threads.clear()
-    memo.empty_active_outbox
+    (memo.empty_active_outbox, None)
   }
-  c.add_scaled(memo.overlay_summary_delta(st, st_fg, changing, ob_threads), 1)
+  c.add_scaled(memo.overlay_summary_delta(st, st_fg, changing, ob_threads, outbox_rev, ob_moved), 1)
   let (item_count, item_tone) = marks_item_summary(c, bk)
   MarksStationSlice::{
     station_rev: st.rev,
