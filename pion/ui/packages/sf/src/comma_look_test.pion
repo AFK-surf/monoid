@@ -1,3 +1,5 @@
+import "codec"
+import "collections"
 import "glass"
 import "motion"
 import "ui"
@@ -272,4 +274,70 @@ test "comma look: touch wide screen (iPad / Duo) uses drill-down submenu instead
   set_comma_look(false)
   ui::set_glass_solid(Option::None)
   presenters_reset()
+}
+
+test "comma look: drag selection and Cmd-hover highlight paint above markdown inline code pill" {
+  let s = fn(x : String) { codec::Json::String(x) }
+  let code_node = codec::Json::Array([
+    s("code"),
+    codec::Json::Array([]),
+    codec::Json::Object(collections::ordered_map_from_array([("content", s("v1.2.3 beta"))])),
+  ])
+  let tree_json = codec::Json::Array([
+    codec::Json::Array([s("p"), codec::Json::Array([s("Version "), code_node, s(" installed.")])]),
+  ])
+  let rect_index = fn(t : ui::Tester, color : Int64) -> Int {
+    for i, r in t.drawn_rects() {
+      if r.4 == color {
+        return i
+      }
+    }
+    -1
+  }
+  for dark in [false, true] {
+    let want_pill = if dark { 0x26282BFFL } else { 0xF1F1F2FFL }
+    let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=520.0, h=180.0, dark=dark, platform=0, tree=fn(root) {
+      ui::set_tree_theme(ui_theme_now)
+      set_comma_look(true)
+      set_dark(Some(dark))
+      ui::words_picked(root)
+      ui::words_cmd_pick(root, fn() { true }, fn() { theme().p.accent }, fn(_, _) { })
+      root.padding(.Is((20.0, 20.0, 20.0, 20.0)), loc="src/comma_look_test.pion@ui") |> ignore
+      root.box(fn(row) {
+        ui::picked_of(row, "m:comma-code")
+        markdown_node(row, fn() { "Version `v1.2.3 beta` installed." }, tree=fn() { Some(tree_json) }, loc="src/comma_look_test.pion@ui") |> ignore
+      }, loc="src/comma_look_test.pion@ui")
+      |> ignore
+    }, loc="src/comma_look_test.pion@ui")
+    t.draw()
+    t.draw()
+    let (rx, ry, rw, rh) = match t.rect_of("Version") {
+      Some(r) => r
+      Option::None => panic("comma look: inline code paragraph missing, dark=\{dark}")
+    }
+    let mid_y = ry + rh / 2.0
+    // 1. Pointer drag selection renders after the opaque inline code pill
+    t.drag(rx + 2.0, mid_y, rx + rw - 4.0, mid_y)
+    t.draw()
+    let pill_i = rect_index(t, want_pill)
+    let sel_i = rect_index(t, 0x3B82F64DL)
+    comma_look_must(pill_i >= 0, "inline code pill emitted under selection, dark=\{dark}")
+    comma_look_must(sel_i > pill_i, "selection highlight paints above inline code pill, dark=\{dark}")
+    // 2. Cmd-hover fill and underline render after the opaque inline code pill
+    let accent = theme().p.accent
+    let hover_fill = (accent & 0xFFFFFF00L) | 0x26L
+    let hover_line = (accent & 0xFFFFFF00L) | 0xE6L
+    t.hold_mods(ui::mod_cmd)
+    t.move_to(rx + 95.0, mid_y)
+    t.draw()
+    let pill_i2 = rect_index(t, want_pill)
+    let hover_fill_i = rect_index(t, hover_fill)
+    let hover_line_i = rect_index(t, hover_line)
+    comma_look_must(pill_i2 >= 0, "inline code pill emitted under Cmd-hover, dark=\{dark}")
+    comma_look_must(hover_fill_i > pill_i2, "Cmd-hover fill paints above inline code pill, dark=\{dark}")
+    comma_look_must(hover_line_i > pill_i2, "Cmd-hover underline paints above inline code pill, dark=\{dark}")
+    t.hold_mods(0)
+  }
+  set_dark(Option::None)
+  set_comma_look(false)
 }
