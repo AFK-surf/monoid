@@ -384,6 +384,8 @@ export class Served {
       else if (typeof said?.claim === "number") void this.#claim(server, said);
       else if (said?.said !== undefined) this.#said(server, said);
       else if (typeof said?.stop === "number") this.#streaming.get(child)?.get(said.stop)?.();
+      // (a read the program took long on, said as the readers' are: `waitedMs` from the host having the whole request)
+      else if (said?.slow !== null && typeof said?.slow === "object") log.warn("readers", "a read went slowly", { mode: "serve", ...said.slow });
     });
     child.on("error", (error: Error) => log.warn("served", "a serving program failed", { error: error.message }));
     child.on("exit", (code: number) => {
