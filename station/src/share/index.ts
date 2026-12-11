@@ -283,6 +283,20 @@ const NOT_THERE = "that share is not for this station's workspaces";
 const STATIONS_UNKNOWN = "this station does not know its workspaces' stations yet";
 const NOT_SHARED = "this station does not share that";
 const HOST_DISABLED = "this profile is disabled on its host";
+const MODEL_POLICY_CAPS = ["modelPolicy"];
+const MODEL_POLICY_UPGRADE = "Upgrade the target Station before moving this allowlist account.";
+const readsModelPolicy = (msg: Json): boolean => Array.isArray(msg?.caps) && msg.caps.includes("modelPolicy");
+const allowlistProfile = (p: Json): boolean => p?.modelPolicy === "allowlist";
+
+/// A borrower must use the current selection, even before share.changed reaches it.
+const policyFingerprint = (p: Json): string => allowlistProfile(p) ? hashOf(p.allowedModels ?? []) : "";
+
+function profileForBorrower(p: Json, compatible: boolean): Json {
+  if (compatible || !allowlistProfile(p)) return portable(p);
+  const access = isObject(p.access) ? { ...p.access } : {};
+  delete access.key;
+  return { name: p.name, runtime: p.runtime, access, enabled: false, models: [], env: {} };
+}
 /// Whether a host answered that its `allow` leaves this station out (NOT_FOR_IT): the copy it has is not its to keep, as
 /// the `gone` its host tells (share.changed) would have said had it got here. Only that, the host's own word: what the
 /// cloud's list says (NOT_THERE, STATIONS_UNKNOWN) it can hold back or lose a station of a while, a host that forgot a
@@ -352,7 +366,7 @@ const keyed = (kind: unknown) => kind === "opencode-go" || kind === "anthropic-a
 export function portable(p: Json, moving = false): Json {
   if (p?.runtime === "acp" || p?.acp !== undefined) throw new Said(code("station.share.acpLocalOnly"));
   const out: Json = {};
-  for (const k of ["name", "runtime", "access", "env", "model", "models", "disabledModels", "backgroundOnMessage", "claudeArtifacts", "fast", "enabled", "maxConcurrentSessions", "newAccountProtection", "directQuota", "agyFastReset", "priority", "contextDefault"]) if (p[k] !== undefined) out[k] = structuredClone(p[k]);
+  for (const k of ["name", "runtime", "access", "env", "model", "models", "disabledModels", "modelPolicy", "allowedModels", "backgroundOnMessage", "claudeArtifacts", "fast", "enabled", "maxConcurrentSessions", "newAccountProtection", "directQuota", "agyFastReset", "priority", "contextDefault"]) if (p[k] !== undefined) out[k] = structuredClone(p[k]);
   if (isObject(out.access) && !keyed(out.access.kind)) delete out.access.key;
   // A proxy is this machine's, not the profile's: the other station has its own way out, or none.
   if (isObject(out.env)) for (const k of Object.keys(out.env)) if (machineProxy(k)) delete out.env[k];
@@ -751,7 +765,7 @@ export class Sharing {
         stop = this.time.after(DESCRIBE_MS, () => reject(new Error("no answer to describe"))); // timer: a deadline for an answer
       });
       try {
-        const got = await Promise.race([this.deps.ask(peer, ws, { method: "describe", ...(ws === null ? {} : { workspace: ws }) }), late]);
+        const got = await Promise.race([this.deps.ask(peer, ws, { method: "describe", caps: MODEL_POLICY_CAPS, ...(ws === null ? {} : { workspace: ws }) }), late]);
         const on = got?.acceptAutoChats === true && got?.mode !== "tasks" && got?.sessions !== false;
         this.heardAuto(peer, on);
         return on;
@@ -1573,7 +1587,9 @@ export class Sharing {
             this.kickBorrowedHost(now.moved);
             progressed = true;
             continue;
-          } else if (now?.version === had.version) {
+          } else if (now?.version === had.version &&
+              (now?.modelPolicy !== "allowlist" || had.kind !== "profile" ||
+                this.profiles().some((p) => p.share?.id === id && p.share?.borrowed === true && allowlistProfile(p)))) {
             if (had.kind === "profile") this.ensureHostSlotsSynced(had.host);
             if (!this.checked.has(id)) {
               this.checked.add(id);
@@ -1719,7 +1735,11 @@ export class Sharing {
       }
       // Disabled by its host (kept apart from a pause here, so that the host enabling it again does not end the pause);
       // paused on this station (accounts/index.ts putProfile): still, as the host changes it.
-      if (given.enabled === false) made.share.hostOff = true;
+      if (given.enabled === false || got.enabled === false) {
+        made.share.hostOff = true;
+        made.enabled = false;
+      }
+      if (got.policyUpgrade === true) made.share.policyUpgrade = true;
       if (at >= 0 && isObject(list[at].share) && list[at].share.paused === true) {
         made.share.paused = true;
         made.enabled = false;
@@ -1986,8 +2006,14 @@ export class Sharing {
       if (moving !== undefined) await moving;
       return this.heard(peer, id, request, workspace ?? this.deps.cloud.home());
     }
-    if (method === "share.take") return this.take(peer, request);
-    if (method === "share.borrow") return this.borrow(peer, id, request);
+    if (method === "share.take" || method === "share.takeModelPolicy") {
+      if (allowlistProfile(request.profile) && method !== "share.takeModelPolicy") throw new Error(MODEL_POLICY_UPGRADE);
+      return this.take(peer, request);
+    }
+    if (method === "share.borrow" || method === "share.borrowModelPolicy") {
+      if (allowlistProfile(request.profile) && method !== "share.borrowModelPolicy") throw new Error(MODEL_POLICY_UPGRADE);
+      return this.borrow(peer, id, request);
+    }
     // Another station says whether it is on the workspace's whitelist (takes automatically assigned chats, and not
     // only tasks), as that changed: who may use what follows the whitelist here changes with it.
     if (method === "share.autoChats") {
@@ -2034,7 +2060,7 @@ export class Sharing {
         this.writeState(state);
         this.deps.changed();
       }
-      return { version, slotEpoch: this.slotEpoch };
+      return { version, slotEpoch: this.slotEpoch, ...(allowlistProfile(own.profile) ? { modelPolicy: "allowlist" } : {}) };
     }
     if (own.kind === "profile") return this.answerProfile(peer, id, own, method, request, null);
     {
@@ -2069,6 +2095,9 @@ export class Sharing {
       if (now?.kind !== "profile") throw new Error("this station does not share that");
       if (as !== null && !stillFor(now)) throw new Error(NOT_FOR_IT);
       const at = state.hosted[id]?.version ?? 0;
+      const supported = readsModelPolicy(request);
+      const sent = profileForBorrower(now.profile, supported);
+      const policyOff = !supported && allowlistProfile(now.profile);
       // It has a copy now: it is told when this one changes. (A pool's target is counted as having it only once it says
       // it has put it in place, answering `share.changed`: `tellPoolOnce`.)
       if (as === null) this.told(id, peer, at);
@@ -2077,30 +2106,35 @@ export class Sharing {
       const otherActive = this.hostOtherActiveFor(accountKey, peer);
       this.answeredSlots(id, peer, `${otherActive}:${hostCap ?? ""}`);
       // (to a pool's target: no environment of this station's, the workspace it borrows for alone)
-      if (as !== null) return { version: at, profile: { ...portable(now.profile), env: {} }, email, allow: null, workspaces: [as], quotaRevision: state.hosted[id]?.quotaRevision ?? 0, otherActive, hostCap, slotEpoch: this.slotEpoch };
-      return { version: at, profile: portable(now.profile), email, allow: now.allow, ...(now.allowAuto ? { allowAuto: true } : {}), workspaces: this.sharedIn(now.profile), quotaRevision: state.hosted[id]?.quotaRevision ?? 0, otherActive, hostCap, slotEpoch: this.slotEpoch };
+      if (as !== null) return { version: at, profile: { ...sent, env: {} }, ...(policyOff ? { enabled: false, policyUpgrade: true } : {}), email, allow: null, workspaces: [as], quotaRevision: state.hosted[id]?.quotaRevision ?? 0, otherActive, hostCap, slotEpoch: this.slotEpoch };
+      return { version: at, profile: sent, ...(policyOff ? { enabled: false, policyUpgrade: true } : {}), email, allow: now.allow, ...(now.allowAuto ? { allowAuto: true } : {}), workspaces: this.sharedIn(now.profile), quotaRevision: state.hosted[id]?.quotaRevision ?? 0, otherActive, hostCap, slotEpoch: this.slotEpoch };
     }
+    const currentPolicyAllows = (profile: Json) =>
+      !allowlistProfile(profile) || (readsModelPolicy(request) && request.policyFingerprint === policyFingerprint(profile));
     if (method === "share.slotClaim") {
-      if (p.enabled === false) throw new Error(HOST_DISABLED);
+      if (!currentPolicyAllows(p) || p.enabled === false) throw new Error(HOST_DISABLED);
       return this.handleSlotClaim(peer, id, p, request, as);
     }
     if (method === "share.copilotLease") {
+      if (!currentPolicyAllows(p)) throw new Error(HOST_DISABLED);
       if (p.runtime !== "copilot" || p.access?.kind !== "subscription" || p.share?.borrowed || p.enabled === false || this.moving.has(id)) throw new Error("Copilot subscription unavailable");
       const login = await copilotToken({ ...p, home: this.home(p) });
       if (!login) throw new Error(NOT_SIGNED_IN);
       const lease = await this.copilotLeases.get(p.id, login, this.time.now(), this.deps.copilotExchange, typeof request.rejected === "string" ? request.rejected : undefined);
       const current = this.shares().get(id);
+      if (!currentPolicyAllows(current?.profile)) throw new Error(HOST_DISABLED);
       if (current?.profile?.enabled === false || this.moving.has(id) || !stillFor(current)) throw new Error(NOT_FOR_IT);
       return as !== null ? this.poolLent("copilot", lease) : lease;
     }
     if (method === "share.lend") {
-      if (p.enabled === false) throw new Error(HOST_DISABLED);
+      if (!currentPolicyAllows(p) || p.enabled === false) throw new Error(HOST_DISABLED);
       if (this.moving.has(id)) throw new Error("the login is being moved to another station");
       if (as !== null) {
         await this.notePoolLogins();
         if (this.poolRefusal(p) !== null) throw new Error(NOT_FOR_IT);
       }
       const lent = await this.lend(p, typeof request.rejected === "string" ? request.rejected : undefined);
+      if (!currentPolicyAllows(this.shares().get(id)?.profile)) throw new Error(HOST_DISABLED);
       // (a pool's lease taken back while the token was renewed: nothing goes out; one lasting a year never does)
       if (as !== null && !this.externalAllowed(id, as, peer)) throw new Error(NOT_FOR_IT);
       return as !== null ? this.poolLent(p.runtime, lent) : lent;
@@ -2586,6 +2620,7 @@ export class Sharing {
 
   /// Whether starting a turn on `profile` requires an authoritative slot claim on its host station.
   needsRemoteSlot(profile: Json): boolean {
+    if (profile?.share?.borrowed === true && allowlistProfile(profile)) return true;
     if (!this.borrowedSubscription(profile)) return false;
     const shareId = typeof profile?.share?.id === "string" ? profile.share.id : null;
     if (shareId === null) return false;
@@ -2832,14 +2867,18 @@ export class Sharing {
   async claimBorrowedSlot(profile: Json, session: string, force = false, ws: string | null = null): Promise<SlotClaimResult> {
     const host = this.hostOf(profile);
     const shareId = String(profile.share.id);
-    if (this.slotUnsupportedHosts.has(host)) return { ok: true, fallback: true };
+    if (this.slotUnsupportedHosts.has(host)) {
+      if (allowlistProfile(profile)) throw new Error(HOST_DISABLED);
+      return { ok: true, fallback: true };
+    }
     const as = this.slotAs(profile, ws);
     if (this.unreachable.has(host)) {
+      if (allowlistProfile(profile)) throw new Error(HOST_DISABLED);
       this.setBorrowedHeldSlot(session, { host, shareId, profileId: String(profile.id), ...as });
       return { ok: true, fallback: true };
     }
     const sentAt = this.time.now();
-    const asked = this.askHost(host, null, { method: "share.slotClaim", id: shareId, session, ...(force ? { force: true } : {}), ...as });
+    const asked = this.askHost(host, null, { method: "share.slotClaim", id: shareId, session, policyFingerprint: policyFingerprint(profile), ...(force ? { force: true } : {}), ...as });
     let stop = () => {};
     const slow = new Promise<"slow">((resolve) => {
       stop = this.time.after(SLOT_CLAIM_WAIT_MS, () => resolve("slow")); // timer: a deadline for the host's answer
@@ -2847,6 +2886,7 @@ export class Sharing {
     const first = await Promise.race([asked.then(() => "answered" as const, () => "answered" as const), slow]);
     stop();
     if (first === "slow") {
+      if (allowlistProfile(profile)) return this.claimAnswered(asked, profile, host, shareId, session, null, as);
       // Start now under the local cap; the late answer or failure is still taken as it comes.
       log.info("share", "host slow to answer concurrency slot claim; starting under the local cap", { profile: profile.id });
       this.setBorrowedHeldSlot(session, { host, shareId, profileId: String(profile.id), ...as });
@@ -2891,6 +2931,7 @@ export class Sharing {
         this.askAgain(shareId);
         throw e;
       }
+      if (allowlistProfile(profile)) throw e;
       if (e instanceof Refused && /unknown share request/i.test(e.message)) {
         this.slotUnsupportedHosts.add(host);
         return { ok: true, fallback: true };
@@ -3355,6 +3396,10 @@ export class Sharing {
     if (to === this.me()) return { id: profileId };
     const ws = this.reach({ kind: "profile", profile: p }, to);
     if (ws === null) throw new Said(code("station.share.moveWhere"), lang);
+    if (allowlistProfile(p)) {
+      const described = await this.deps.ask(to, ws, { method: "describe", workspace: ws, caps: MODEL_POLICY_CAPS });
+      if (!readsModelPolicy(described)) throw new Error(MODEL_POLICY_UPGRADE);
+    }
     const credentials: Record<string, string> = {};
     const home = this.home(p);
     for (const name of signInFiles(p, this.services)) {
@@ -3394,7 +3439,7 @@ export class Sharing {
         made = true;
         log.info("share", "a profile shared as it moves, with this station and the one it goes to only", { profile: profileId, to });
       }
-      const answer = await this.deps.ask(to, ws, { method: "share.take", id, profileId, profile: { ...portable(p, true), access: p.access }, served: this.sharedIn(p), lang, email, credentials, allow, ...following, version: (was?.version ?? 0) + 1, quotaRevision: was?.quotaRevision ?? 0, resetKeys: was?.resetKeys ?? [] });
+      const answer = await this.deps.ask(to, ws, { method: allowlistProfile(p) ? "share.takeModelPolicy" : "share.take", id, profileId, profile: { ...portable(p, true), access: p.access }, served: this.sharedIn(p), lang, email, credentials, allow, ...following, version: (was?.version ?? 0) + 1, quotaRevision: was?.quotaRevision ?? 0, resetKeys: was?.resetKeys ?? [] });
       taken = true;
       if (typeof answer?.id === "string") there = answer.id;
       // Ours no more: the login forgotten (the new host renews it now), the profile kept as a copy under the same id.
@@ -3471,10 +3516,14 @@ export class Sharing {
     const state = this.readState();
     const version = state.hosted[share]?.version ?? 1;
     try {
+      const supported = !allowlistProfile(now) || readsModelPolicy(await this.deps.ask(to, null, { method: "describe", caps: MODEL_POLICY_CAPS }));
       await this.deps.ask(to, null, {
-        method: "share.borrow", id: share, version, profile: portable(now), email,
+        method: allowlistProfile(now) && supported ? "share.borrowModelPolicy" : "share.borrow",
+        id: share, version, profile: profileForBorrower(now, supported), email,
+        ...(supported ? {} : { enabled: false, policyUpgrade: true }),
         allow, ...(now.share.allowAuto === true ? { allowAuto: true } : {}), workspaces: this.sharedIn(now), quotaRevision: state.hosted[share]?.quotaRevision ?? 0,
       });
+      if (!supported) throw new Error(MODEL_POLICY_UPGRADE);
       this.told(share, to, version);
     } catch (e) {
       await this.unlend(share, to, made, widened).catch(() => {});
@@ -3556,7 +3605,7 @@ export class Sharing {
     this.moving.add(key);
     let there: string;
     try {
-      const answer = await this.deps.ask(to, ws, { method: "share.take", own: true, profileId: p.id, profile: { ...portable(p, true), access: p.access }, served: this.sharedIn(p), lang, email: await this.emailOf(p), credentials });
+      const answer = await this.deps.ask(to, ws, { method: allowlistProfile(p) ? "share.takeModelPolicy" : "share.take", own: true, profileId: p.id, profile: { ...portable(p, true), access: p.access }, served: this.sharedIn(p), lang, email: await this.emailOf(p), credentials });
       if (answer?.taken !== true || typeof answer.id !== "string") throw new Said(code("station.share.moveNotTaken"), lang);
       there = answer.id;
       // (the other has it now: the login here goes, so that one station alone renews it)
@@ -4022,6 +4071,10 @@ export class Sharing {
   /// A request to the host a copy is had from: an account pool's across workspaces naming the workspace it lends to
   /// (`as`, share/pool.ts: the request's own, else that of the copy it names), any other as before.
   private askHost(host: string, ws: string | null, request: Json): Promise<Json> {
+    const profile = ["share.lend", "share.copilotLease"].includes(request?.method)
+      ? this.profiles().find((p) => p.share?.id === request.id && p.share?.borrowed === true)
+      : undefined;
+    request = { ...request, caps: MODEL_POLICY_CAPS, ...(profile ? { policyFingerprint: policyFingerprint(profile) } : {}) };
     const link = this.rosters()?.has(host) === true ? null : this.poolLinkOf(host, typeof request?.id === "string" ? request.id : undefined, typeof request?.as === "string" ? request.as : undefined);
     if (link === null) return this.deps.ask(host, ws, request);
     return this.deps.ask(host, link.hostWorkspace, { ...request, as: link.as, ...this.poolProof() });

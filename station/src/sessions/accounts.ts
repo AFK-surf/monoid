@@ -671,7 +671,7 @@ export class Accounts {
     // to the least loaded, its own process counted where it is, back and forth. A profile that explicitly disabled
     // `row.model` — or disabled all models when `row.model` is unset — never fits, even when pinned or unstrict.)
     if (current && row.profilePinned) {
-      if (refusesModel(current, row.model)) {
+      if (current.modelPolicy === "allowlist" ? !runs(current, row.model ?? current.model ?? "") : refusesModel(current, row.model)) {
         throw new Error(
           row.model !== null
             ? tr(stationLang(), "station.session.modelOff", { profile: current.name, model: row.model })

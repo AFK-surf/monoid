@@ -861,7 +861,18 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
   const extra = deps.extraInstructions?.(row.key)?.trim() ?? "";
   const skills = row.cwd ? undefined : join(dirname(deps.memoryPath(row.key)), "skills");
   // The model as this profile spells it (openai/gpt-6-astra on a router for gpt-6-astra).
-  const model = row.model ? (row.runtime === "acp" ? row.model : profile.spelling?.(row.model) ?? row.model) : undefined;
+  let model: string | undefined;
+  if (profile.modelPolicy === "allowlist") {
+    const requested = row.model || (typeof profile.model === "string" ? profile.model : "");
+    model = profile.spelling?.(requested) ?? undefined;
+    if (model === undefined) {
+      const name = typeof profile.name === "string" ? profile.name : profile.id;
+      throw new Error(row.model ? t("station.session.modelOff", { profile: name, model: row.model })
+        : `profile "${name}" has all models disabled; enable a model first`);
+    }
+  } else if (row.model) {
+    model = row.runtime === "acp" ? row.model : profile.spelling?.(row.model) ?? row.model;
+  }
   // What its chat was opened with (presets.ts): told after the station's own instructions (its folders' skills are in
   // its workspace already).
   const isolated = isolatedOf(deps, row.key);

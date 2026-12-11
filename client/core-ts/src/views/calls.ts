@@ -832,6 +832,10 @@ export class ViewCalls {
           if (slot.wire === null && slot.next === null) this.#profileModels.delete(key);
         };
         if (slot.next !== null) {
+          const next = slot.next.body;
+          if (next.modelPolicy !== undefined || body.modelPolicy !== undefined || next.expectedPolicy !== body.expectedPolicy) {
+            return Effect.fail(CoreError.invalid(t("core-misc.params.bad_models")));
+          }
           slot.next.body = mergeModelPatches(slot.next.body, body);
           show();
           return Deferred.await(slot.next.done);
@@ -848,7 +852,12 @@ export class ViewCalls {
             show();
           }
           const patch = { ...batch.body };
-          const legacy = get(inner.data.shared({ topic: "overview", station }), "profileModelDelta") !== true;
+          const overview = inner.data.overviewModelFields(station);
+          const legacy = get(overview, "profileModelDelta") !== true;
+          if (["modelPolicy", "expectedPolicy", "allowedModels"].some((key) => patch[key] !== undefined) &&
+              get(overview, "profileModelPolicy") !== true) {
+            return Effect.fail(CoreError.invalid(t("web-pages.profiles.modelsUpdateStation")));
+          }
           if (!modelDeltaValid(patch)) return Effect.fail(CoreError.invalid(t("core-misc.params.bad_models")));
           if (legacy) {
             const replacements = modelReplacements(inner.data.confirmedProfile(station, c.id), patch);

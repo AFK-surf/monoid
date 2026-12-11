@@ -156,7 +156,7 @@ fn Sharing::fresh(self : Sharing, w : Option[World], what : Lending_, result : R
   self.rosters = now
   self.keep_seen()
   let p = match self.lendable(w,share,req.peer,req.workspace,as_ws=req_as(req)) { Ok(p) => p; Err(e) => { req.answer(Err(e)); return } }
-  match jget(p,"enabled") { Bool(false) => { req.answer(Err(HOST_DISABLED)); return }; _ => () }
+  if !policy_allows_peer(p, req) || (jget(p,"enabled") is Bool(false)) { req.answer(Err(HOST_DISABLED)); return }
   match what {
     Asked(_,_,rejected) => self.lend(w,req,p,rejected)
     Waited(pl) => self.lend_checked(w,pl,p)
@@ -280,7 +280,8 @@ fn Sharing::borrow_lend(self : Sharing, w : Option[World], id : String, ws : Str
   let at = lend_workspace(ws,self.rosters,json_strings(jget(jget(p,"share"),"workspaces")),theirs)
   if at == "" { to.tell(Err(self.not_lent_for(w,id))); return }
   if !self.state.borrowed.contains(share) { to.tell(Err(self.not_lent_for(w,id))); return }
-  let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("share.lend")),("id",base_codec::json_str(share))]
+  let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("share.lend")),("id",base_codec::json_str(share)),
+    ("caps", MODEL_POLICY_CAPS), ("policyFingerprint", base_codec::json_str(policy_fingerprint(p)))]
   if rejected != "" { fields.push(("rejected",base_codec::json_str(rejected))) }
   let request = base_codec::json_obj(fields)
   self.ask(host,Some(at),request,LendUp(id,host,share,self.gens.get(share).unwrap_or(0),rejected != "",to))

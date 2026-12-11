@@ -279,12 +279,12 @@ export class DocsStore {
     const cached = this.#env.cache.get(K("st", station, "overview"));
     if (cached !== undefined) {
       if (!isObject(cached)) return cached;
-      const { profileModelDelta, profileDisabledModels, modelMakers } = cached;
-      return { profileModelDelta, profileDisabledModels, modelMakers };
+      const { profileModelPolicy, profileModelDelta, profileDisabledModels, modelMakers } = cached;
+      return { profileModelPolicy, profileModelDelta, profileDisabledModels, modelMakers };
     }
     const row = this.#env.sql.all(
       `SELECT json_type(json), json_type(json, '$.profileModelDelta'), json_type(json, '$.profileDisabledModels'),
-              json -> '$.modelMakers' FROM station WHERE address = ? AND kind = 'overview'`,
+              json -> '$.modelMakers', json_type(json, '$.profileModelPolicy') FROM station WHERE address = ? AND kind = 'overview'`,
       [station],
     )[0];
     if (row === undefined) return undefined;
@@ -293,6 +293,7 @@ export class DocsStore {
       profileModelDelta: row[1] === "true",
       profileDisabledModels: row[2] === "true",
       modelMakers: parse(row[3]),
+      profileModelPolicy: row[4] === "true",
     };
   }
 
