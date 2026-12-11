@@ -52,10 +52,10 @@ jobs:
           { echo '```'; cat "$RUNNER_TEMP/timing.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           if [ $rc = 3 ]; then echo "::warning::$(head -1 "$RUNNER_TEMP/timing.txt")"; elif [ $rc != 0 ]; then exit $rc; fi
 
-  # Whether the run put a release out (its put or tui-put succeeded), outside the production environment: a run that
+  # Whether the run put a release out (a part's put-* or tui-put succeeded), outside the production environment: a run that
   # released nothing never enters it. One REST call (the attempt's jobs, 100 a page); a failed read fails this job,
   # which skips the prune rather than pass for a run with nothing to prune. A cancelled run prunes nothing, as
-  # release-prune's `!cancelled()` held inside the pipeline; one where another job failed but put succeeded does.
+  # release-prune's `!cancelled()` held inside the pipeline; one where another job failed but a put succeeded does.
   released:
     if: >-
       github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository
