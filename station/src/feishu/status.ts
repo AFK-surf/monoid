@@ -33,7 +33,7 @@ export class FeishuStatus extends StatusLine {
   /// The card of the turn now (its entity, or its message where there is none), and how many times it changed.
   private card: { id: string | null; message: string | null; sequence: number } | null = null;
   private startedAt: number | null = null;
-  /// The agent posted in the thread during this turn.
+  /// The agent posted in the thread during this turn (a station notice is not its answer: surface.ts `post`).
   private said = false;
   /// The app may not make CardKit cards: messages stand in.
   private noEntities = false;

@@ -65,6 +65,12 @@ pub fn ActorsGen::say(self : ActorsGen, a : Actor, status : base_codec::Json) ->
   if a.working_for.length() == 0 {
     return
   }
+  // (FB-149: waiting on its account's concurrency cap, its people told so, it says nothing of working until it has its
+  // process: every turn ending elsewhere wakes it, and a try meeting the cap again would only take back what it said,
+  // a Feishu card posted and recalled each time. `say_now` says it once the process stands.)
+  if a.cap_wait_notified && !is_some(a.agent) && sessions_core::str_of(Some(status)) != Some("") {
+    return
+  }
   let items : Array[base_codec::Json] = []
   for i in 0..<a.working_for.length() {
     items.push(working_json(a.working_for[i]))
@@ -292,6 +298,11 @@ pub fn ActorsGen::on_live(self : ActorsGen, a : Actor, event : base_codec::Json)
   } else if kind != "phase" {
     return
   }
+  self.say_now(a)
+}
+
+/// Says what `a` does now: its latest open tool, else thinking.
+pub fn ActorsGen::say_now(self : ActorsGen, a : Actor) -> Unit {
   if a.tools.length() > 0 {
     let (_, tool) = a.tools[a.tools.length() - 1]
     self.say(a, base_codec::json_obj([("tool", sessions_core::jstr(tool))]))
