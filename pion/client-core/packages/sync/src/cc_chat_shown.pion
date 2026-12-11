@@ -20,7 +20,7 @@ fn ClientCore::chat_shown_out(self : ClientCore, v : base_codec::Json, station :
     None => host.now_ms
   }
   let c = present::PresentClock::{ now, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
-  let members = self.live_members(choose_scope_of(station))
+  let members = self.live_members_index(choose_scope_of(station))
   let me = if host.viewer_email.length() > 0 { Some(host.viewer_email) } else { None }
   let person = fn(p : base_codec::Json) -> base_codec::Json { present::person_shown_of(p, me, members, host.lang) }
   let mut out = v

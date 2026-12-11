@@ -52,6 +52,8 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
     },
     "agents": {
         "counterparts": [
+            "pion/station-main/packages/station_drivers/src/agy_kept.pion",
+            "pion/station-host/host_upkeep/src/agy_kept_fs.pion",
             "pion/station/packages/sessions_agents/src/",
             "pion/station/packages/parse_claude/src/",
             "pion/station/packages/parse_codex/src/",

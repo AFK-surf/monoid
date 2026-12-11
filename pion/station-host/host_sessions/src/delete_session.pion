@@ -483,6 +483,23 @@ pub fn DeleteSessionCleanup::run_fs(self : DeleteSessionCleanup) -> Result[Strin
       for f in collect_codex_exclusive_files(real_data, sid) {
         remove_if_inside_data(None, f, real_data, false)
       }
+    } else if srt == "agy" && station_drivers::agy_is_id(sid) {
+      // (its station transcript, and what its CLI keeps of it in every home under the data directory, under the
+      // station's lock of its conversations: lifecycle.ts `deleteSession`, agy-kept.ts; that lock held now, the CLI's
+      // is left for `relieve_orphan_transcripts_now`, no session naming it any more)
+      let base = real_data + "/transcripts/agy/" + sid
+      remove_if_inside_data(None, base + ".jsonl", real_data, false)
+      remove_if_inside_data(None, base + ".jsonl.zst", real_data, false)
+      let _ = host_upkeep::agy_locked(self.data, fn() -> Int {
+        let mut gone = 0
+        for home in host_upkeep::agy_homes(real_data) {
+          match station_drivers::agy_kept(home, sid, "/") {
+            Some(k) => gone = gone + host_upkeep::agy_let_go(k, real_data, false)
+            None => ()
+          }
+        }
+        gone
+      })
     } else if (srt == "cursor" || srt == "devin" || srt == "hermes" || srt == "pi" || srt == "copilot" || srt == "kiro" || srt == "fx") && kept_sid_valid(sid) {
       // (a transcript the station keeps, in the runtime's one shared place: lifecycle.ts `deleteSession`; fx's note of
       // the instructions its session was given beside it)

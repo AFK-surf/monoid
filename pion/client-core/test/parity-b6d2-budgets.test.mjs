@@ -1678,7 +1678,8 @@ test("one chat changes only its own row text, indexed window and station counts"
       if (made) assert.equal(listItems(out.value).find(item => item.id === r.id).title, r.title);
       assert.equal(out.made, made);
       assert.deepEqual(out.texts.map(([, raw]) => JSON.parse(raw).id), [r.id]);
-      assert.match(out.texts[0][0], /FROM chat c LEFT JOIN chat_row r .* WHERE c\.station=\? AND c\.archived=\? AND c\.id=\?$/);
+      // (the rows an answer writes over, read at once for all of them: `chat_rows_known_in_burst`)
+      assert.match(out.texts[0][0], /FROM chat c LEFT JOIN chat_row r .* WHERE c\.station=\?1 AND c\.archived IN \(0, 1\) AND c\.id IN \(SELECT value FROM json_each\(\?2\)\)$/);
       assert.equal(out.windows.length, 0);
     }
     const running = { ...far, agents: [{ ...far.agents[0], process: "running" }] };

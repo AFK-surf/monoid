@@ -649,6 +649,8 @@ struct MergedJobRow {
 }
 
 pub struct StationEvents {
+  /// The core's one keeping of its workspaces' records (`workspace_kept`): what its rows' kept keys are made again with.
+  pub mut kept_docs : StationSearches
   pub workspace : String
   pub station : String
   pub mut db : sql::Sql
@@ -718,7 +720,6 @@ pub struct StationEvents {
   mut on_rows_changed : (String, Array[RowTold], Bool) -> Unit
   mut on_rows_untracked : (String) -> Unit
   mut on_rows_archived : (String, Bool, Bool) -> Unit
-  mut on_search_rows_committed : (String, Array[RowTold], Int64, Int64) -> Unit
   mut on_opened_rows_committed : (String, Array[RowTold], Int64, Int64, Bool) -> Unit
   mut chat_gen_of : Option[() -> Int64]
   rows_told : Array[RowTold]
@@ -824,6 +825,7 @@ pub fn StationEvents::new(
   transport : StationTransport,
 ) -> StationEvents {
   StationEvents::{
+    kept_docs: StationSearches::new(fn() -> Unit { }),
     on_entry_written: fn(_ : Int, _ : Int) -> Unit { },
     log_indices: None,
     workspace: workspace,
@@ -886,7 +888,6 @@ pub fn StationEvents::new(
     on_rows_changed: fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit {},
     on_rows_untracked: fn(_st : String) -> Unit {},
     on_rows_archived: fn(_st : String, _proj : Bool, _tags : Bool) -> Unit {},
-    on_search_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64) -> Unit {},
     on_opened_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool) -> Unit {},
     chat_gen_of: None,
     rows_told: [],
@@ -1223,7 +1224,6 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_overview_written = fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit { }
   self.on_entry_written = fn(_ : Int, _ : Int) -> Unit { }
   self.on_rows_changed = fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit { }
-  self.on_search_rows_committed = fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64) -> Unit { }
   self.on_opened_rows_committed = fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool) -> Unit { }
   self.chat_gen_of = None
   self.rows_told_untracked = false
@@ -1487,14 +1487,5 @@ fn sse_event_establishes_stream(
       ev.name != "login-screen" &&
       ev.name != "log"
     }
-  }
-}
-
-/// A stream over the Hub is established (its first event): the Hub's backoff of handing streams back to it begins anew
-/// (`HubWrappedStation::note_events_established`, `link.ts` `established`).
-fn StationEvents::note_hub_established(self : StationEvents) -> Unit {
-  match self.hub_established {
-    Some(tell) => tell()
-    None => ()
   }
 }

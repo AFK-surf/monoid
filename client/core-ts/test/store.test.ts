@@ -395,12 +395,12 @@ test("a_topic_of_words_typed_let_go_of_is_made_again_only_as_it_is_asked_again",
   await pass(COALESCE_MS * 2);
   source.take();
   host.takeEmitted();
-  // a chat changed: what reads every chat is made again, the words shown and those let go of last too, but not those
-  // let go of before
+  // a chat changed: only the active subscription (`Mon`) and `chats` recompute; idle `chatSearch` topics (including
+  // the last let-go `Mo`, lazyWhenIdle) stay deferred until subscribed again
   for (const q of ["", "M", "Mo", "Mon"]) store.invalidate(typed(q));
   store.invalidate(chats);
   await pass(COALESCE_MS * 2);
-  assert.deepEqual(source.take().sort(), [`compute ${topicDebug(chats)}`, `compute ${topicDebug(typed("Mo"))}`, `compute ${topicDebug(typed("Mon"))}`].sort());
+  assert.deepEqual(source.take().sort(), [`compute ${topicDebug(chats)}`, `compute ${topicDebug(typed("Mon"))}`].sort());
   host.takeEmitted();
   // asked again, it is made then, and what it is now goes out
   source.computed = { ok: { items: ["found"] } };
@@ -442,15 +442,12 @@ test("stationSearch_wordsKind_tracks_each_station_independently_and_skips_stale_
   source.take();
   host.takeEmitted();
 
-  // Invalidate all three while idle: st1("ab") and st2("x") recompute; older st1("a") does not.
+  // Invalidate all three while idle: all idle ASKED_BY_WORDS topics stay skipped until subscribed again.
   store.invalidate(st1("a"));
   store.invalidate(st1("ab"));
   store.invalidate(st2("x"));
   await pass(COALESCE_MS * 2);
-  assert.deepEqual(
-    source.take().sort(),
-    [`compute ${topicDebug(st1("ab"))}`, `compute ${topicDebug(st2("x"))}`].sort(),
-  );
+  assert.deepEqual(source.take(), []);
 
   // Re-subscribing older st1("a") recomputes it on demand and emits the fresh value.
   source.computed = { ok: { items: ["hit-a"] } };

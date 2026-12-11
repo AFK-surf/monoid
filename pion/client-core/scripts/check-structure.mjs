@@ -80,6 +80,13 @@
 //    that list (sync's cc_maint_test.pion, client/core-ts/test/maintenance.test.ts, on real SQLite), and
 //    `client/core-ts/scripts/counted-writes.ts` holds the TypeScript core to the same.
 //
+// 12. A person's lock and a moved workspace's state are verified through the core's one strict cache of signatures
+//    checked (`ClientCore::verified_person_crypto`, `vault_core::person_lock_crypto(cache=…)`): no production source
+//    outside the test driver `packages/parity_cli` calls `native_person_crypto`, `views_person_crypto` or an uncached
+//    `person_lock_crypto()` / `person_lock_crypto(cache=None)` / `person_lock_crypto(cache=Option::None)`, except inside
+//    the definitions of `native_person_crypto`, `views_person_crypto` and `person_lock_crypto` themselves, so each
+//    signature is checked once a core, not again each time a chain is folded.
+//
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
 import fs from "node:fs";
@@ -943,6 +950,59 @@ function checkCountedWrites(files, read, pionTables, tsTables) {
   return errors;
 }
 
+// Rule 12: what verifies a person's lock without the core's cache, and the narrow definitions where it may appear.
+const PERSON_CRYPTO_CALL = /(?<![A-Za-z0-9_])(native_person_crypto|views_person_crypto|person_lock_crypto)\s*\(/g;
+const PERSON_CRYPTO_HOME = new Map([
+  ["packages/sync/src/lock_bridge.pion", "native_person_crypto"],
+  ["packages/views/src/lock_view_crypto.pion", "views_person_crypto"],
+]);
+const NONE_CACHE_VALUE = /^(?:\(\s*)*(?:Option::)?None(?:\s*\))*$/;
+function fnBodyRange(code, name) {
+  const m = new RegExp(`\\bfn\\s+${name}\\s*\\(`).exec(code);
+  if (!m) return null;
+  const open = code.indexOf("{", m.index + m[0].length);
+  if (open < 0) return null;
+  let depth = 0;
+  for (let i = open; i < code.length; i++) {
+    if (code[i] === "{") depth++;
+    else if (code[i] === "}") {
+      depth--;
+      if (depth === 0) return [open, i];
+    }
+  }
+  return null;
+}
+function uncachedPersonCrypto(text, allowedFn = null) {
+  const found = [];
+  const code = codeOnly(text);
+  const allowed = allowedFn ? fnBodyRange(code, allowedFn) : null;
+  for (const m of code.matchAll(PERSON_CRYPTO_CALL)) {
+    if (/\bfn\s+$/.test(code.slice(Math.max(0, m.index - 8), m.index))) continue;
+    if (allowed && m[1] === "person_lock_crypto" && m.index > allowed[0] && m.index < allowed[1]) continue;
+    const args = callArgs(text, code, m.index + m[0].length - 1);
+    if (m[1] === "person_lock_crypto") {
+      const cached = args.some((a) => {
+        const cm = /^cache\s*=\s*(.+)$/s.exec(a);
+        return cm !== null && !NONE_CACHE_VALUE.test(cm[1].trim());
+      });
+      if (cached) continue;
+    }
+    found.push([text.slice(0, m.index).split("\n").length, m[1]]);
+  }
+  return found;
+}
+function checkPersonCrypto(files, read) {
+  const errors = [];
+  for (const rel of files) {
+    if (rel.startsWith("packages/parity_cli/")) continue;
+    const allowedFn = PERSON_CRYPTO_HOME.get(rel) ?? null;
+    for (const [line, name] of uncachedPersonCrypto(read(rel), allowedFn)) {
+      errors.push(`rule 12: ${rel}:${line}: \`${name}\` verifies a person's lock without the core's cache; use \`self.verified_person_crypto()\` or take the crypto as a parameter`);
+    }
+  }
+  return errors;
+}
+
 /// Rule 7's names: `ops.ts`' `PARAMS` keys, and every name either core answers (`pionCallNames`, `tsCallNames`).
 function operationNames(opsText, ...answered) {
   const names = new Set();
@@ -1328,6 +1388,19 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(tsLogTablesOf('export const LOG_CURSOR_TABLES: readonly (readonly [string, string, string])[] = [\n  ["entry", "thread", "n"],\n  ["transcript", "session", "i"],\n  ["md_kept", "of", "key"],\n];').join() === "entry,transcript,md_kept", "rule 11: schema.ts' list read");
   assert(checkCountedWrites([], () => "", ["entry"], ["entry", "transcript"]).length === 1, "rule 11: lists that differ fail");
   assert(checkCountedWrites([], () => "", null, ["entry"]).length === 1, "rule 11: no list fails");
+  assert(uncachedPersonCrypto("let c = native_person_crypto()").length === 1, "rule 12: an uncached person crypto found");
+  assert(uncachedPersonCrypto("pub fn native_person_crypto() -> lock::Crypto {").length === 0, "rule 12: its definition passes");
+  assert(uncachedPersonCrypto("vault_core::person_lock_crypto(cache=Some(v))").length === 0, "rule 12: a cached one passes");
+  assert(uncachedPersonCrypto("vault_core::person_lock_crypto()").length === 1, "rule 12: an uncached vault one found");
+  assert(uncachedPersonCrypto("vault_core::person_lock_crypto(cache=None)").length === 1, "rule 12: cache=None rejected");
+  assert(uncachedPersonCrypto("vault_core::person_lock_crypto(cache=Option::None)").length === 1, "rule 12: cache=Option::None rejected");
+  assert(uncachedPersonCrypto("// native_person_crypto()\nlet s = \"views_person_crypto()\"").length === 0, "rule 12: comments and strings pass");
+  assert(checkPersonCrypto(["packages/parity_cli/src/a.pion", "packages/sync/src/b.pion"], (r) => r.includes("parity") ? "native_person_crypto()" : "f(self.verified_person_crypto())").length === 0, "rule 12: the test driver and the cache pass");
+  assert(checkPersonCrypto(["packages/views/src/lock_view_crypto.pion"], () => "pub fn views_person_crypto() -> lock::Crypto {\n  vault_core::person_lock_crypto()\n}").length === 0, "rule 12: a home's definition passes");
+  assert(checkPersonCrypto(["packages/views/src/lock_view_crypto.pion"], () => "pub fn views_person_crypto() -> lock::Crypto {\n  vault_core::person_lock_crypto()\n}\npub fn other() -> lock::Crypto {\n  vault_core::person_lock_crypto()\n}").length === 1, "rule 12: another function in the home file calling person_lock_crypto() fails");
+  assert(checkPersonCrypto(["packages/vault/src/sig.pion"], () => "pub fn person_lock_crypto(cache : Option[VerifiedCache] = None) -> lock::Crypto {\n  lock::Crypto::{}\n}").length === 0, "rule 12: person_lock_crypto definition in vault passes");
+  assert(checkPersonCrypto(["packages/vault/src/other.pion"], () => "pub fn bad() -> lock::Crypto {\n  person_lock_crypto()\n}").length === 1, "rule 12: vault package is not exempt from calling person_lock_crypto()");
+  assert(checkPersonCrypto(["packages/views/src/lock_view.pion"], () => "keep(x, views_person_crypto())").length === 1, "rule 12: a view calling it fails");
   console.log("check-structure self-test: ok");
 }
 
@@ -1367,6 +1440,7 @@ if (process.argv.includes("--self-test")) {
     ...Object.keys(NAME_READ_OTHERWISE).filter((f) => !pionNames.reached.has(f)).map((f) => `check-structure.mjs: NAME_READ_OTHERWISE's \`${f}\` is handed no call's name: take it out`),
     ...check(files, read), ...checkAsserts(every, read), ...checkSelfCells(cells, read), ...checkBoundedViews(files, read),
     ...checkReached(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8")), ...checkListTopic(read(LIST_TOPIC.file)),
+    ...checkPersonCrypto(files, read),
     ...checkRuntimes(fs.readFileSync(path.resolve(root, "..", "..", "client", "core-ts", "src", "format.ts"), "utf8"), read("packages/present/src/present_profile.pion")),
     ...checkDoingRows(files, read), ...checkCallDoing(classes, read(CALL_DOING)),
     ...checkCountedWrites(files, read, countedTablesOf(read("packages/store/src/transcript_room.pion")), tsLogTablesOf(needTs("db/schema.ts", 11))),
@@ -1376,5 +1450,5 @@ if (process.argv.includes("--self-test")) {
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache`);
 }

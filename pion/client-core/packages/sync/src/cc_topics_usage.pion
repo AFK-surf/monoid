@@ -244,39 +244,21 @@ fn ClientCore::collect_usage_sources(
   (sources, indexes, sig.to_string(), max_day_ms)
 }
 
+/// `ws_scope`'s record parsed, null where none is kept, it is not JSON or it cannot be read (`workspace_kept`).
 fn ClientCore::workspace_doc_json(self : ClientCore, ws_scope : String) -> base_codec::Json {
-  if ws_scope.length() == 0 {
-    return base_codec::Json::Null
-  }
-  match store::get_workspace(self.db, ws_scope) {
-    sql::SqlResult::Ok(Some(row)) => cctu_parse_or_null(row.json)
-    _ => base_codec::Json::Null
-  }
+  self.workspace_doc_json_cached(ws_scope).0
 }
 
+/// `ws_scope`'s record parsed (null where none is kept, it is not JSON or it cannot be read) and the revision it was
+/// parsed as (`workspace_kept`): one more each time it changes.
 fn ClientCore::workspace_doc_json_cached(self : ClientCore, ws_scope : String) -> (base_codec::Json, Int64) {
   if ws_scope.length() == 0 {
     return (base_codec::Json::Null, 0L)
   }
-  let can_trust_gen = self.db.verified_tables.contains("station_fit") && !self.db.is_read_only()
-  let ws_gen = self.db.table_generation("workspace")
-  if can_trust_gen {
-    match self.usage_memo.ws_doc {
-      Some(hit) if hit.db_id == self.db.id && hit.ws_gen == ws_gen && hit.ws == ws_scope => return (hit.doc, hit.members_rev)
-      _ => ()
-    }
+  match self.workspace_kept(ws_scope) {
+    sql::SqlResult::Ok(k) => (match k.doc { Some(d) => d; None => base_codec::Json::Null }, k.rev)
+    sql::SqlResult::Err(_) => (base_codec::Json::Null, 0L)
   }
-  let doc = self.workspace_doc_json(ws_scope)
-  if !can_trust_gen {
-    match self.usage_memo.ws_doc {
-      Some(hit) if hit.db_id == self.db.id && hit.ws == ws_scope && protocol::json_equal(hit.doc, doc) => return (hit.doc, hit.members_rev)
-      _ => ()
-    }
-  }
-  self.usage_memo.next_rev += 1L
-  let rev = self.usage_memo.next_rev
-  self.usage_memo.ws_doc = Some(UsageWsDocCached::{ db_id: self.db.id, ws_gen, ws: ws_scope, doc, members_rev: rev })
-  (doc, rev)
 }
 
 fn ClientCore::viewer_me_json(self : ClientCore) -> base_codec::Json {

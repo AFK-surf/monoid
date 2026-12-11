@@ -5987,7 +5987,7 @@ test("an AccountDb's open times each of its steps (core.start's stillfail.ensure
   const runner = new Runner(new FakeHost().time.clock);
   let at = 0;
   const db = new AccountDb("s1", "account-s1", sql, runner, chatDerive, () => (at += 1));
-  const steps = ["migrate", "readSchemaSnapshot", "ensureLetters", "ensureLogNumbersOnOpen", "ensureThreadUnreadOnOpen", "openMoved", "openSharedSidecar", "openSaid", "openParts", "openDetail", "kept.open", "ensureChatColumns", "slack.open", "openEvicted", "openLogBytes", "openMediaTables"];
+  const steps = ["migrate", "readSchemaSnapshot", "ensureLetters", "ensureLogNumbersOnOpen", "ensureThreadUnreadOnOpen", "openMoved", "openSharedSidecar", "openSaid", "openParts", "openDetail", "kept.open", "ensureChatFind", "ensureChatColumns", "slack.open", "openEvicted", "openLogBytes", "openMediaTables"];
   assert.deepEqual(Object.keys(db.openSteps).sort(), [...steps].sort());
   for (const step of steps) assert.equal(db.openSteps[step], 1, step);
   // (none timed where no clock is given)

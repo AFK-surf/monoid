@@ -66,8 +66,7 @@ fn ClientCore::personal_is_left(self : ClientCore, chain : Array[form::Json]) ->
 
 /// Two chains of one genesis `root` that each hold, kept together as the rules choose (`#mergeSameRoot`): a
 /// `device.remove` branch wins over a longer one from before it.
-fn personal_merge_same_root(sub : String, root : String, a : Array[form::Json], b : Array[form::Json]) -> Array[form::Json] {
-  let c = native_lock_crypto()
+fn personal_merge_same_root(sub : String, root : String, a : Array[form::Json], b : Array[form::Json], pc : lock::Crypto) -> Array[form::Json] {
   let seen : Map[String, Bool] = Map::new()
   let all : Array[form::Json] = []
   let add = fn(xs : Array[form::Json]) -> Unit {
@@ -81,8 +80,8 @@ fn personal_merge_same_root(sub : String, root : String, a : Array[form::Json], 
   }
   add(a)
   add(b)
-  match lock::person_chain(all, root, native_person_crypto()) {
-    Ok(ch) => if ch.entries.length() > 0 && personal_check(ch.entries, sub).is_some() { ch.entries } else { a }
+  match lock::person_chain(all, root, pc) {
+    Ok(ch) => if ch.entries.length() > 0 && personal_check(ch.entries, sub, pc).is_some() { ch.entries } else { a }
     Err(_) => if a.length() >= b.length() { a } else { b }
   }
 }
@@ -100,7 +99,7 @@ fn ClientCore::personal_record_candidates(self : ClientCore, chains : Array[Arra
   let prev = if replace { [] } else { rd.candidates }
   let by : form::OrderedMap[Array[form::Json]] = form::OrderedMap::new()
   let add = fn(ch : Array[form::Json]) -> Unit {
-    if ch.length() == 0 || self.personal_is_left(ch) || personal_check(ch, sub).is_none() {
+    if ch.length() == 0 || self.personal_is_left(ch) || personal_check(ch, sub, self.verified_person_crypto()).is_none() {
       return
     }
     let g = personal_root_of(ch)
@@ -109,7 +108,7 @@ fn ClientCore::personal_record_candidates(self : ClientCore, chains : Array[Arra
     }
     match by.get(g) {
       None => by.set(g, ch)
-      Some(cur) => by.set(g, personal_merge_same_root(sub, g, cur, ch))
+      Some(cur) => by.set(g, personal_merge_same_root(sub, g, cur, ch, self.verified_person_crypto()))
     }
   }
   for i in 0..<prev.length() {
@@ -136,7 +135,7 @@ fn ClientCore::personal_competing(self : ClientCore, own : String) -> Bool {
   let cs = self.lock_writes.personal.read.candidates
   for i in 0..<cs.length() {
     let ch = cs[i]
-    if ch.length() == 0 || self.personal_is_left(ch) || personal_check_active(ch, sub).is_none() {
+    if ch.length() == 0 || self.personal_is_left(ch) || personal_check_active(ch, sub, self.verified_person_crypto()).is_none() {
       continue
     }
     if personal_root_of(ch) != own {
@@ -219,7 +218,7 @@ fn ClientCore::personal_best(self : ClientCore, chains : Array[Array[form::Json]
         order.push(g)
       }
       Some(cur) => {
-        by_root.set(g, personal_merge_same_root(sub, g, cur, ch))
+        by_root.set(g, personal_merge_same_root(sub, g, cur, ch, self.verified_person_crypto()))
         order.push(g)
       }
     }
@@ -554,7 +553,7 @@ fn ClientCore::personal_no_stations(self : ClientCore) -> Bool {
 fn ClientCore::personal_put_on_by(self : ClientCore, entries : Array[form::Json]) -> Bool {
   let sub = self.membership.effective_sub()
   let vouchers = self.personal_vouchers()
-  let devices = match personal_check(entries, sub) {
+  let devices = match personal_check(entries, sub, self.verified_person_crypto()) {
     Some(d) => d
     None => return false
   }
@@ -626,7 +625,7 @@ fn ClientCore::personal_seen_beside(self : ClientCore, fence : PersonalFence, fr
     }
     let mut keeps = false
     for j in 0..<said.length() {
-      if said[j].length() > 0 && !self.personal_is_left(said[j]) && personal_root_of(said[j]) == root && !personal_valid_retired(said[j], sub) {
+      if said[j].length() > 0 && !self.personal_is_left(said[j]) && personal_root_of(said[j]) == root && !personal_valid_retired(said[j], sub, self.verified_person_crypto()) {
         keeps = true
       }
     }
@@ -661,7 +660,7 @@ fn ClientCore::personal_seen_beside(self : ClientCore, fence : PersonalFence, fr
         continue
       }
       let r = personal_root_of(ch)
-      if r != root && !rd.rejected.contains(r) && personal_check_active(ch, sub).is_some() {
+      if r != root && !rd.rejected.contains(r) && personal_check_active(ch, sub, self.verified_person_crypto()).is_some() {
         theirs = true
         other = Some(ch)
       }
@@ -842,7 +841,7 @@ fn ClientCore::personal_wal_heard(self : ClientCore, entries : Array[form::Json]
 
 /// Whether a station's chain proves a set-up's whole batch taken (`#walBatchCoveredBy`): its last entry there, or a
 /// removal after it that the rules choose over it.
-fn personal_wal_covered(sub : String, wal : Array[form::Json], station : Array[form::Json]) -> Bool {
+fn personal_wal_covered(sub : String, wal : Array[form::Json], station : Array[form::Json], pc : lock::Crypto) -> Bool {
   if wal.length() == 0 || station.length() == 0 || personal_root_of(wal) != personal_root_of(station) {
     return false
   }
@@ -859,7 +858,7 @@ fn personal_wal_covered(sub : String, wal : Array[form::Json], station : Array[f
   if !removal {
     return false
   }
-  let merged = personal_merge_same_root(sub, personal_root_of(wal), station, wal)
+  let merged = personal_merge_same_root(sub, personal_root_of(wal), station, wal, pc)
   if merged.length() != station.length() {
     return false
   }
@@ -886,11 +885,11 @@ fn ClientCore::personal_wal_heard_in_turn_k(self : ClientCore, fence : PersonalF
   let mut reconciled = entries
   for i in 0..<chains.length() {
     let cand = chains[i]
-    if cand.length() > 0 && personal_root_of(cand) == root && !self.personal_is_left(cand) && personal_check(cand, fence.sub).is_some() {
-      reconciled = personal_merge_same_root(fence.sub, root, reconciled, cand)
+    if cand.length() > 0 && personal_root_of(cand) == root && !self.personal_is_left(cand) && personal_check(cand, fence.sub, self.verified_person_crypto()).is_some() {
+      reconciled = personal_merge_same_root(fence.sub, root, reconciled, cand, self.verified_person_crypto())
     }
   }
-  if !personal_wal_covered(fence.sub, wal_chain, reconciled) {
+  if !personal_wal_covered(fence.sub, wal_chain, reconciled, self.verified_person_crypto()) {
     self.personal_put_seen(reconciled, Some(n))
     k()
     return

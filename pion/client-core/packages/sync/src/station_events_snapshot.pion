@@ -522,6 +522,11 @@ fn StationEvents::write_chat_listing_in_burst(
     sql::SqlResult::Ok(l) => first[0] = !l
   }
   let mut held_marks : Option[Map[String, String]] = None
+  // (the rows they will be written over, read once for all of them)
+  let known = match chat_rows_known_in_burst(b, self.station, chats) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(k) => k
+  }
   for item in chats {
     let put_res = if is_shared_chat_row(item) {
       if held_marks.is_none() {
@@ -530,9 +535,9 @@ fn StationEvents::write_chat_listing_in_burst(
           sql::SqlResult::Ok(marks) => held_marks = Some(marks)
         }
       }
-      self.upsert_chat_shared_in_burst(b, item, held_marks=held_marks, viewer=viewer)
+      self.upsert_chat_shared_in_burst(b, item, held_marks=held_marks, viewer=viewer, known=Some(known))
     } else {
-      upsert_chat_change_in_burst(b, self.station, item)
+      upsert_chat_change_in_burst(b, self.station, item, self.kept_docs, known=Some(known))
     }
     match put_res {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -540,10 +545,13 @@ fn StationEvents::write_chat_listing_in_burst(
         self.note_chat_put(put)
         if put.changed { changed_chats.push(put.id) }
         let cb = self.on_chat_client_key
+        let chat_gen = b.db.table_generation("chat")
         match cb(b, put.id, j_opt_str(item, "clientKey").unwrap_or("")) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
+        // (a chat asked for here and made: rows it moved read again as they now are)
+        if b.db.table_generation("chat") != chat_gen { known.forget() }
       }
     }
   }
@@ -962,11 +970,24 @@ fn StationEvents::apply_shared_delta_in_burst(
       }
     }
   }
+  // (the rows they will be written over, read once for all of them)
+  let candidates : Array[base_codec::Json] = changed_rows.copy()
+  for id in self.shared_events.keys() {
+    match self.shared_events.get(id) {
+      Some(Some(r)) => candidates.push(r)
+      _ => ()
+    }
+  }
+  let known = match chat_rows_known_in_burst(b, self.station, candidates) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(k) => k
+  }
   for i in 0..<changed_rows.length() {
     let row = changed_rows[i]
     let cid = j_str(row, "id")
     match self.shared_events.get(cid) {
       Some(None) => {
+        known.forget()
         match self.drop_one_shared_in_burst(b, cid, affected) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => {
@@ -978,7 +999,7 @@ fn StationEvents::apply_shared_delta_in_burst(
       }
       Some(Some(newer)) => {
         self.woke.shared_delta_projected += 1
-        match self.upsert_chat_shared_in_burst(b, newer, viewer=Some(viewer)) {
+        match self.upsert_chat_shared_in_burst(b, newer, viewer=Some(viewer), known=Some(known)) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(put) => {
             seen.set(cid, true)
@@ -988,10 +1009,12 @@ fn StationEvents::apply_shared_delta_in_burst(
               affected.push(cid)
             }
             let cb = self.on_chat_client_key
+            let chat_gen = b.db.table_generation("chat")
             match cb(b, put.id, j_opt_str(newer, "clientKey").unwrap_or("")) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(_) => ()
             }
+            if b.db.table_generation("chat") != chat_gen { known.forget() }
             count += 1
           }
         }
@@ -1000,7 +1023,7 @@ fn StationEvents::apply_shared_delta_in_burst(
       None => ()
     }
     self.woke.shared_delta_projected += 1
-    match self.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer)) {
+    match self.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer), known=Some(known)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(put) => {
         seen.set(cid, true)
@@ -1010,10 +1033,12 @@ fn StationEvents::apply_shared_delta_in_burst(
           affected.push(cid)
         }
         let cb = self.on_chat_client_key
+        let chat_gen = b.db.table_generation("chat")
         match cb(b, put.id, j_opt_str(row, "clientKey").unwrap_or("")) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
+        if b.db.table_generation("chat") != chat_gen { known.forget() }
         count += 1
       }
     }
@@ -1025,7 +1050,7 @@ fn StationEvents::apply_shared_delta_in_burst(
     match self.shared_events.get(id) {
       Some(Some(row)) => {
         self.woke.shared_delta_projected += 1
-        match self.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer)) {
+        match self.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer), known=Some(known)) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(put) => {
             seen.set(id, true)
@@ -1035,10 +1060,12 @@ fn StationEvents::apply_shared_delta_in_burst(
               affected.push(id)
             }
             let cb = self.on_chat_client_key
+            let chat_gen = b.db.table_generation("chat")
             match cb(b, put.id, j_opt_str(row, "clientKey").unwrap_or("")) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(_) => ()
             }
+            if b.db.table_generation("chat") != chat_gen { known.forget() }
             count += 1
           }
         }

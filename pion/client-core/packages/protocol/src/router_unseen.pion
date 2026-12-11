@@ -36,3 +36,11 @@ pub fn Slice1Router::set_in_view(self : Slice1Router, in_view : Bool) -> Array[(
   }
   self.refresh_topics_matching(fn(_topic) { true }, deferred_only=true)
 }
+
+/// The last value sent to active subscription `id`, if any (None before its first value or once unsubscribed).
+pub fn Slice1Router::active_sub_value(self : Slice1Router, id : Int64) -> Option[base_codec::Json] {
+  match self.subs.get(id) {
+    Some(s) => s.last_value
+    None => None
+  }
+}

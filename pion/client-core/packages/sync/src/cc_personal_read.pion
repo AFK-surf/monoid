@@ -728,7 +728,7 @@ fn ClientCore::personal_read_cloud_k(
       }
       // Cloud Account DO is account-wide across every workspace: explicit empty `entries: []` (or a valid chain for
       // WAL resume) confirms absence of any competing root; malformed responses or invalid chains stay fail-closed.
-      let cloud_fresh = entries_explicit && (corroborate || self.personal_unasked().length() == 0) && (entries.length() == 0 || personal_check(entries, sub).is_some())
+      let cloud_fresh = entries_explicit && (corroborate || self.personal_unasked().length() == 0) && (entries.length() == 0 || personal_check(entries, sub, self.verified_person_crypto()).is_some())
       let store_fresh = if corroborate && (self.personal_unasked().length() > 0 || rd.unanswered.length() > 0) { false } else { cloud_fresh }
       let made = match no {
         Some(x) => Some(self.personal_heard_of(x, [entries], cloud_fresh, if self.personal_stations().length() == 0 { true } else { rd.reached_answered }, [], unanswered=rd.unanswered, store_fresh=Some(store_fresh)))

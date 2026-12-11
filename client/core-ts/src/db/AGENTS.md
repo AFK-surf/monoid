@@ -19,6 +19,7 @@
 - Triggers invalidate kept rows whenever any writer updates the source record. A cache hit reads no source record.
 - Register every declaration in `client/core-ts/test/kept.test.ts` `HOW`. Makers must read only their record and key (verified by `list-rows.test.ts`, `profile-rows.test.ts`). Bump `making` whenever derivation output changes.
 - Keep reader-specific overlays out of kept rows: pending local edits (`client/core-ts/src/views/local.ts`), unsent messages (`#unsentRow`), cross-chat opens, and cross-station account merges/refills.
+- What finds each chat (`chat_find`, `client/core-ts/src/db/chat-find.ts`, the same statements as `pion/client-core/packages/store/src/chat_find.pion`) is marked by its triggers, never dropped by them: whatever writes, archives or deletes a record leaves its row keyed '' so the core making the rows finds what to make (or drop) by index, never by comparing the tables.
 
 ## Cold-open database work (`client/core-ts/test/cold-open.test.ts`)
 

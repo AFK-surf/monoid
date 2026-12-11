@@ -588,6 +588,7 @@ fn StationEvents::stop_health_watch(self : StationEvents) -> Unit {
 
 fn StationEvents::run_health_watch_k(
   self : StationEvents,
+  rt : effect::Runtime,
   health_k : (Bool, (effect::Exit[Bool]) -> Unit) -> Unit,
   my_epoch : Int64,
   up : Bool,
@@ -609,11 +610,13 @@ fn StationEvents::run_health_watch_k(
         if next_up && self.link.state == "reconnecting" {
           self.link.opened()
           self.set_state(ConnectionState::Connected)
+          // (its link come back: what it was wanted for meanwhile asked now)
+          self.reconcile_wants(rt)
         } else if !next_up && self.link.state == "online" {
           self.link.ended(true, true, false, None)
           self.set_state(ConnectionState::Reconnecting(self.attempts))
         }
-        self.run_health_watch_k(health_k, my_epoch, next_up, k)
+        self.run_health_watch_k(rt, health_k, my_epoch, next_up, k)
       }
     }
   })

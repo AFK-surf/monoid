@@ -3537,6 +3537,8 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
     n.pick(fn() {
       match shown_found() {
         Some((_, topic, _)) if topic.value is None => if topic.error is Some(_) { 2 } else { 1 }
+        // (none found yet of chats the core is still making ready to be found: reading, never 没有找到)
+        Some((_, topic, list)) if list.is_empty() && settings::flag(topic.value, "reading") => 1
         Some((q, _, list)) if list.is_empty() => if q != "" { 3 } else { 4 }
         _ => 0
       }

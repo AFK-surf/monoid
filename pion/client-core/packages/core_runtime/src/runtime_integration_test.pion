@@ -436,6 +436,21 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
         self.station_docs.remove(ks[i])
       }
     }
+  } else if stmt == store::sql_station_doc_by_ws_kind() {
+    let lo = param_text(p, 0)
+    let hi = param_text(p, 1)
+    if param_text(p, 2) == "overview" {
+      let addrs = self.overviews.keys()
+      addrs.sort()
+      for i in 0..<addrs.length() {
+        if addrs[i] >= lo && addrs[i] < hi {
+          match self.overviews.get(addrs[i]) {
+            Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(addrs[i]), base_codec::json_str("overview"), base_codec::json_str(j), base_codec::json_null()]))
+            None => ()
+          }
+        }
+      }
+    }
   } else if stmt == "SELECT address, kind, json, confirmed FROM station WHERE kind = ? ORDER BY address" {
     if param_text(p, 0) == "overview" {
       let addrs = self.overviews.keys()

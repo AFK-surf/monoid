@@ -1,0 +1,179 @@
+// What searching `chat_find` costs SQLite itself, not only what comes back: every statement's virtual machine steps
+// and full-scan steps as SQLite counts them (`sqlite3_stmt_status`, `sqlite_shell`'s meter), at 1x and 3x the chats,
+// for the kinds of words people type: one CJK letter, two, a Latin word, and one nothing has. With
+// `CHAT_FIND_BENCH=1` the same at 10,000 and 100,000 chats, in milliseconds, with how long making the rows takes and
+// what a chat's write costs with and without the triggers marking its row.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+extern "C" fn cw_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn cw_puts(line : Ptr) -> Int = "puts"
+
+/// A line of what was measured, on the test's output.
+fn cw_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = cw_puts(str_data_ptr(held))
+}
+
+fn cw_bench_on() -> Bool {
+  let p = cw_getenv(str_data_ptr("CHAT_FIND_BENCH\u{0}"))
+  !ptr_is_null(p) && cstr_to_str(p) == "1"
+}
+
+/// What the meter counted since it was last taken, of the statements whose text has `has`: steps, full-scan steps,
+/// calls, microseconds.
+fn cw_meter(s : sqlite_shell::SqliteShell, has : String) -> (Int64, Int64, Int64, Int64) {
+  let j = match sql::meter(s.sh, take=true) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic("chat_find_work_test: meter: " + e.message)
+  }
+  let mut steps = 0L
+  let mut fullscan = 0L
+  let mut calls = 0L
+  let mut us = 0L
+  for e in present::cj_arr(j, "entries") {
+    let text = present::cj_text(e, "text").unwrap_or("")
+    if has.length() == 0 || text.contains(has) {
+      steps = steps + cw_num(e, "steps")
+      fullscan = fullscan + cw_num(e, "fullscan")
+      calls = calls + cw_num(e, "calls")
+      us = us + cw_num(e, "us")
+    }
+  }
+  (steps, fullscan, calls, us)
+}
+
+fn cw_num(j : base_codec::Json, k : String) -> Int64 {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => 0L
+  }
+}
+
+fn cw_fill(core : ClientCore, n : Int) -> Unit {
+  let _ = core.db.exec("BEGIN")
+  for i in 0..<n {
+    cf_put(core, if i % 2 == 0 { CF_WS + "/maple" } else { CF_WS + "/cedar" }, i, i)
+  }
+  let _ = core.db.exec("COMMIT")
+}
+
+let CW_WORDS : Array[String] = ["迁", "迁移", "deploy", "zzz"]
+
+/// One search of `q` walked afresh (nothing it found before kept): its steps of the walks, in all and full scan.
+fn cw_search(core : ClientCore, s : sqlite_shell::SqliteShell, q : String) -> (Int64, Int64, Int64) {
+  core.station_searches.find_kept.clear()
+  core.station_searches.find_kept_order.clear()
+  let briefs = [cf_brief(CF_WS + "/maple", "Maple"), cf_brief(CF_WS + "/cedar", "Cedar")]
+  let _ = cw_meter(s, "")
+  let _ = cf_found(core, briefs, present::search_terms(q), "", 8, true, [])
+  let (steps, fullscan, _, us) = cw_meter(s, "chat_find")
+  (steps, fullscan, us)
+}
+
+test "chat_find work: the steps a search takes, at 1x and 3x the chats, for each kind of word" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let seen : Map[String, (Int64, Int64)] = Map::new()
+  for n in [400, 1200] {
+    let core = cf_core(rt, s, "acct-work-" + n.to_string())
+    cw_fill(core, n)
+    let _ = cf_made(core)
+    for q in CW_WORDS {
+      let (steps, fullscan, _) = cw_search(core, s, q)
+      cw_say("chat_find work n=" + n.to_string() + " q=" + q + " steps=" + steps.to_string() + " fullscan=" + fullscan.to_string())
+      seen.set(q + "/" + n.to_string(), (steps, fullscan))
+    }
+    core.stop()
+  }
+  // (a word most chats' titles have: the walk stops at what the menu shows, the same steps at 3x)
+  let (a, _) = seen.get("迁/400").unwrap_or((0L, 0L))
+  let (b, _) = seen.get("迁/1200").unwrap_or((0L, 0L))
+  cf_must(a > 0L && b <= a + a / 10L, "a common word walks no more at 3x the chats: " + a.to_string() + " -> " + b.to_string())
+  // (none walks the table or an index whole as SQLite counts a full scan: each walk is the index's range of one key)
+  for k in seen.keys() {
+    let (_, fullscan) = seen.get(k).unwrap_or((0L, 0L))
+    cf_must(fullscan == 0L, "no full scan: " + k + " " + fullscan.to_string())
+  }
+}
+
+test "chat_find work: a chat written costs its triggers' steps and one row made, whatever the chats" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let put_steps : Array[Int64] = []
+  for marked in [false, true] {
+    let core = cf_core(rt, s, "acct-work-put-" + marked.to_string())
+    if !marked {
+      let _ = core.db.exec("DROP TRIGGER chat_find_put; DROP TRIGGER chat_find_set; DROP TRIGGER chat_find_drop")
+    }
+    cw_fill(core, 400)
+    let _ = cf_made(core)
+    let _ = cw_meter(s, "")
+    for i in 0..<100 {
+      cf_put(core, CF_WS + "/maple", i * 2, i + 7)
+    }
+    let (steps, _, calls, _) = cw_meter(s, "INSERT INTO chat")
+    cw_say("chat_find work put marked=" + marked.to_string() + " calls=" + calls.to_string() + " steps=" + steps.to_string())
+    put_steps.push(steps)
+    if marked {
+      let _ = cw_meter(s, "")
+      let _ = cf_made(core)
+      let (made_steps, _, made_calls, _) = cw_meter(s, "chat_find")
+      cw_say("chat_find work made after 100 writes: statements=" + made_calls.to_string() + " steps=" + made_steps.to_string())
+    }
+    core.stop()
+  }
+  cw_say("chat_find work put: triggers add " + ((put_steps[1] - put_steps[0]) / 100L).to_string() + " steps a write")
+}
+
+test "chat_find bench (CHAT_FIND_BENCH=1): 10,000 and 100,000 chats" {
+  if !cw_bench_on() {
+    return
+  }
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  for n in [10000, 100000] {
+    let core = cf_core(rt, s, "acct-bench-" + n.to_string())
+    // (the records there before the rows' table, as a database from before opens)
+    let _ = core.db.exec("DROP TRIGGER chat_find_put; DROP TRIGGER chat_find_set; DROP TRIGGER chat_find_drop; DROP TABLE chat_find")
+    cw_fill(core, n)
+    core.db.verified_tables.remove("chat_find")
+    store::ensure_chat_find(core.db, Map::new())
+    core.station_searches.find_filled = false
+    core.station_searches.find_checked = -1L
+    let t0 = clock_monotonic_us()
+    let mut turns = 0
+    let mut longest = 0L
+    while true {
+      let t = clock_monotonic_us()
+      let more = core.chat_find_turn()
+      let took = clock_monotonic_us() - t
+      if took > longest { longest = took }
+      turns += 1
+      if !more { break }
+    }
+    let made_ms = (clock_monotonic_us() - t0) / 1000L
+    cw_say("chat_find bench n=" + n.to_string() + " made in turns=" + turns.to_string() + " ms=" + made_ms.to_string() + " longest turn us=" + longest.to_string())
+    for q in CW_WORDS {
+      let mut best = 0L
+      let mut worst = 0L
+      let mut steps = 0L
+      for r in 0..<5 {
+        let t = clock_monotonic_us()
+        let (st, _, _) = cw_search(core, s, q)
+        let took = clock_monotonic_us() - t
+        if r == 0 || took < best { best = took }
+        if took > worst { worst = took }
+        steps = st
+      }
+      cw_say("chat_find bench n=" + n.to_string() + " q=" + q + " steps=" + steps.to_string() + " us best=" + best.to_string() + " worst=" + worst.to_string())
+    }
+    core.stop()
+  }
+}
