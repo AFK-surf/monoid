@@ -1316,6 +1316,7 @@ fn actor_handle_ended_with(
 ) -> Bool {
   match owner.active.get(key) { Some(r) if r.turn == turn => (); _ => return false }
   cancel_mid_turn_wait(owner, key)
+  clear_declared_terminal_turn(owner.data, key)
   match owner.warm.get(key) { Some(r) => r.idle_at = now_mono_ms; None => () }
   let run = owner.active[key]
   let is_compact = match db.first("SELECT kind FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {

@@ -446,7 +446,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (text === 'deaf-bg-and-fg') update({ sessionUpdate: 'tool_call', toolCallId: 'd1', title: 'run_command', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'sleep 3600' } });
       continue;
     }
-    if (text === 'deaf-bg-text') {
+    if (text.includes('deaf-bg-text')) {
       deaf = true;
       update({ sessionUpdate: 'tool_call', toolCallId: 'bg1', title: 'run_workflow', kind: 'execute', status: 'in_progress', rawInput: { Description: 'bg workflow' } });
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Waiting for background workflow...' } });

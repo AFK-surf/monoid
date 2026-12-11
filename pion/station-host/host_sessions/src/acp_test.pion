@@ -102,15 +102,18 @@ test "acp_stall_on_frame gates backgrounded-call re-arming behind agy_fast_reset
   let fg_done = acp_test_json("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"fg2\",\"status\":\"completed\"}}}")
   let old_prompt_answer = acp_test_json("{\"jsonrpc\":\"2.0\",\"id\":\"prompt:1\",\"result\":{\"stopReason\":\"end_turn\"}}")
 
-  // 1. Default OFF: open call stays in open_calls across thinking, text, and superseded prompt answer.
+  // 1. Default OFF: superseded call moves to bg_calls but still blocks stall while undeclared;
+  //    once declared_terminal is set, ACP_DECLARED_TERMINAL_GRACE_MS (60s) arms immediately.
   let off = station_drivers::AcpTurnGuard::new(station_drivers::RuntimeKind::Agy)
   off.stop.busy = true
   acp_stall_on_frame(off, bg_start, "s1", 4, "prompt:1", 1000L)
   acp_stall_on_frame(off, main_thought, "s1", 4, "prompt:1", 1100L)
   acp_stall_on_frame(off, main_text, "s1", 4, "prompt:1", 1200L)
   acp_stall_on_frame(off, old_prompt_answer, "s1", 4, "steer:2", 1300L)
-  debug_assert(off.open_calls.length() == 1 && off.bg_calls.length() == 0, "default OFF never moves calls out of open_calls")
-  debug_assert(off.stall_deadline_at is None, "default OFF keeps stall disarmed while call is open")
+  debug_assert(off.open_calls.length() == 0 && off.bg_calls.length() == 1 && off.has_blocking_calls(), "default OFF keeps backgrounded call blocking while undeclared")
+  debug_assert(off.stall_deadline_at is None, "default OFF keeps stall disarmed while backgrounded call is open")
+  let _ = off.set_declared_terminal(true, 1400L)
+  debug_assert(off.stall_deadline_at == Some(1400L + station_drivers::ACP_DECLARED_TERMINAL_GRACE_MS), "declared terminal arms 60s grace on default OFF with hung bg1")
 
   // 2. Opted in (for_fast_reset true): text after bg call steps up from 4m to 15m ceiling; hung bg call fires at 15m without auto-reopen.
   let on_hung = station_drivers::AcpTurnGuard::for_fast_reset(station_drivers::RuntimeKind::Agy, true)
@@ -302,6 +305,19 @@ test "acp_stall_on_frame gates backgrounded-call re-arming behind agy_fast_reset
   acp_seed_and_arm_turn_guard(agy_spec, p_pw, g_pw, true, 2_000_000_000L, 10_000L)
   debug_assert(g_pw.is_passive_bg_wait(), "adopted passive bg wait restored from snapshot")
   debug_assert(g_pw.stall_deadline_at == Some(10_000L + (station_drivers::ACP_STALL_MS - 600_000L)), "adopted passive bg wait keeps 15m ceiling minus 10m elapsed")
+
+  // 11. Handover snapshot/take and acp_seed_and_arm_turn_guard preserve declaredTerminal with fastReset=false + hung bg1.
+  let decl_snap = acp_test_json("{\"id\":\"s1\",\"owner\":\"prompt:1\",\"turn\":{\"busy\":true,\"aborting\":false},\"live\":{\"open\":[\"call:bg1\"],\"background\":[\"call:bg1\"],\"said\":\"said:1/text\",\"n\":2,\"phase\":null},\"children\":[],\"fastReset\":false,\"declaredTerminal\":true,\"silentSince\":1999980000}")
+  let p_decl = AcpProcess::{ ..p_ho, state: AgyState::unwatched(), last_said: "", warm: AcpWarmMeta::empty(), fast_reset: None }
+  p_decl.take(decl_snap, "s1", "unix:///tmp/mcp.sock", true, runner_proxied=Some(false))
+  debug_assert(p_decl.warm.declared_terminal, "take restores declared_terminal when busy")
+  let decl_round = acp_test_json(p_decl.snapshot("r1"))
+  debug_assert(prop(decl_round, "declaredTerminal") is Bool(true), "snapshot persists declaredTerminal when busy")
+  let g_decl = station_drivers::AcpTurnGuard::for_fast_reset(station_drivers::RuntimeKind::Agy, false)
+  g_decl.stop.busy = true
+  acp_seed_and_arm_turn_guard(agy_spec, p_decl, g_decl, true, 2_000_000_000L, 10_000L)
+  debug_assert(g_decl.declared_terminal && g_decl.open_calls.length() == 0 && g_decl.bg_calls.length() == 1, "adopted declaredTerminal seeded with bg1")
+  debug_assert(g_decl.stall_deadline_at == Some(10_000L + (station_drivers::ACP_DECLARED_TERMINAL_GRACE_MS - 20_000L)), "adopted declaredTerminal arms remaining 40s of 60s grace")
 }
 
 test "trailing declared-turn silent stall preserves declared state and handle_turn_read clears stale declared state" {
@@ -316,21 +332,35 @@ test "trailing declared-turn silent stall preserves declared state and handle_tu
   let owner = mbw_make_owner(dir)
   fb66_seed_session(db, "s-decl", "t", "agy", "ag", false)
 
-  // 1. Declared all_done + trailing silent stall -> finishes completed (no disconnect error).
+  // 1. Declared all_done + trailing 60s declared-terminal silent stall -> finishes completed (no disconnect error).
   r2_seed_turn(db, "s-decl", "t1", "ag", "message", 1000L)
   owner.active.set("s-decl", r2_make_run("ag", "t1", ["ag"]))
   let _ = db.run("UPDATE turns SET declared='all_done' WHERE id='t1'", [])
-  let stall_msg = "Antigravity CLI heard nothing from its model for 15 minutes with no tool running: its process was ended"
+  apply_state_write_post_commit(owner, "s-decl", "t1", "all_done", 0L, false, 1500L, false, false, db=Some(db))
+  debug_assert(is_declared_terminal_turn(dir, "s-decl", "t1"), "apply_state_write_post_commit marks declared terminal turn")
+  let stall_msg = "Antigravity CLI heard nothing from its model for 60 seconds after declaring the turn finished: its process was ended"
   let retried = actor_handle_ended_with(None, None, engine, db, owner, "s-decl", "t1", Some(stall_msg), dir, 2000L, 2000L, fail_kind=TurnFailKind::Other)
   debug_assert(!retried, "trailing declared stall does not schedule failover retry")
+  debug_assert(!is_declared_terminal_turn(dir, "s-decl", "t1"), "actor_handle_ended_with clears declared terminal turn")
   let r1 = match db.first("SELECT outcome, declared FROM turns WHERE id='t1'", []) { Ok(Some(r)) => r; _ => panic("missing t1") }
   debug_assert(text_column(r1, "outcome") == "completed" && text_column(r1, "declared") == "all_done", "t1 preserved completed/all_done")
 
-  // 2. Steered message read after need_human clears turns.declared so a subsequent stall/auth failure is NOT swallowed.
+  // 2. Steered message read after need_human clears turns.declared and declared-terminal marker so a subsequent stall is NOT swallowed.
   r2_seed_turn(db, "s-decl", "t2", "ag", "message", 3000L)
   owner.active.set("s-decl", r2_make_run("ag", "t2", ["ag"]))
-  let _ = db.run("UPDATE turns SET declared='need_human' WHERE id='t2'", [])
+  let _ = db.run("UPDATE turns SET declared='need_help' WHERE id='t2'", [])
+  apply_state_write_post_commit(owner, "s-decl", "t2", "need_human", 0L, false, 3100L, false, false, db=Some(db))
+  debug_assert(is_declared_terminal_turn(dir, "s-decl", "t2"), "need_human marks declared terminal turn")
+  // Switching to waiting clears declared-terminal marker.
+  let _ = db.run("UPDATE turns SET declared='waiting' WHERE id='t2'", [])
+  apply_state_write_post_commit(owner, "s-decl", "t2", "waiting", 60L, false, 3200L, false, false, db=Some(db))
+  debug_assert(!is_declared_terminal_turn(dir, "s-decl", "t2"), "waiting clears declared terminal marker")
+  // Re-declaring need_human then reading steer clears both DB declared and marker.
+  let _ = db.run("UPDATE turns SET declared='need_help' WHERE id='t2'", [])
+  apply_state_write_post_commit(owner, "s-decl", "t2", "need_human", 0L, false, 3300L, false, false, db=Some(db))
+  debug_assert(is_declared_terminal_turn(dir, "s-decl", "t2"), "re-declared need_human marks declared terminal turn")
   let _ = handle_turn_read(db, owner, "s-decl", "t2")
+  debug_assert(!is_declared_terminal_turn(dir, "s-decl", "t2"), "handle_turn_read clears declared terminal marker")
   let r2_mid = match db.first("SELECT declared FROM turns WHERE id='t2'", []) { Ok(Some(r)) => r; _ => panic("missing t2") }
   debug_assert(text_column(r2_mid, "declared") == "", "handle_turn_read cleared stale declared state")
   let _ = actor_handle_ended_with(None, None, engine, db, owner, "s-decl", "t2", Some(stall_msg), dir, 4000L, 4000L, fail_kind=TurnFailKind::Other)

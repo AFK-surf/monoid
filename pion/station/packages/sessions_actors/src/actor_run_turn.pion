@@ -151,6 +151,7 @@ pub fn ActorsGen::undeclare_k(
   ])
   t.declared = None
   self.cancel_mid_wait(a)
+  self.tell_agent_declared_terminal(a, false)
   self.declare_turn_k(a, t.id, None, k)
 }
 
@@ -555,17 +556,32 @@ pub fn ActorsGen::maybe_progress_reminder_k(
   )
 }
 
+pub fn ActorsGen::tell_agent_declared_terminal(self : ActorsGen, a : Actor, terminal : Bool) -> Unit {
+  match a.agent {
+    Some(agent) =>
+      self.tell(a.key, "agent.declaredTerminal", [
+        sessions_core::jint(agent.handle),
+        sessions_core::jbool(terminal),
+      ])
+    None => ()
+  }
+}
+
 pub fn ActorsGen::on_declared(self : ActorsGen, a : Actor, t : Turn, state : base_codec::Json) -> Unit {
-  if opt_str_is(kind_of(Some(state)), "waiting") {
+  let kind = kind_of(Some(state))
+  if opt_str_is(kind, "waiting") {
     let seconds = num_or(sessions_core::num_of(sessions_core::jget(state, "seconds")), 0.0)
     t.last_tool_at = self.gen.counters.now
     self.cancel_steer_silent(a)
+    self.tell_agent_declared_terminal(a, false)
     self.arm_mid_wait(a, t.id, seconds, seconds * 1000.0)
     if !t.wait_watch {
       self.track_silent_wait(a, t)
     }
   } else {
     self.cancel_mid_wait(a)
+    let terminal = opt_str_is(kind, "all_done") || opt_str_is(kind, "need_help")
+    self.tell_agent_declared_terminal(a, terminal)
   }
 }
 

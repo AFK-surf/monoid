@@ -6105,3 +6105,96 @@ test "trailing silent stall after declared state closes hung process, requeues u
   assert_run(open_calls == 2, "fresh process must open for requeued steer")
   assert_run_rt_clean(s.actors.host.rt)
 }
+
+
+test "actor notifies agent.declaredTerminal on terminal declare, waiting, goesOn, and undeclare" {
+  let s = r2_new()
+  let mut open_calls = 0
+  let mut pending_left = true
+  let responder = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.held" || f == "store.getSession" || f == "agent.holding" || f == "deps.coldAfresh" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "agent.busy" {
+      return Some(Ok(sessions_core::jbool(is_some(get_actor(s.actors, "s1").turn))))
+    }
+    if f == "store.hasPending" {
+      return Some(Ok(sessions_core::jbool(pending_left)))
+    }
+    if f == "node.pendingAndFormat" {
+      return Some(Ok(base_codec::json_obj([
+        ("pending", base_codec::json_arr([base_codec::json_obj([("handed", sessions_core::jstr("m1")), ("apart", sessions_core::jbool(false)), ("authorKind", sessions_core::jstr("person")), ("person", sessions_core::jstr("ada")), ("thread", sessions_core::jstr("th1")), ("surface", sessions_core::jstr("stillfail"))])])),
+        ("text", sessions_core::jstr("msg:m1")),
+        ("widgets", base_codec::json_arr([])),
+      ])))
+    }
+    if f == "store.markDelivered" {
+      pending_left = false
+      return Some(Ok(sessions_core::jint(1)))
+    }
+    if f == "node.open" {
+      open_calls = open_calls + 1
+      return Some(Ok(base_codec::json_obj([
+        ("handle", sessions_core::jint(open_calls)),
+        ("generation", sessions_core::jint(open_calls)),
+        ("runtime", sessions_core::jstr("agy")),
+        ("profile", sessions_core::jstr("ag")),
+        ("identity", base_codec::json_obj([])),
+      ])))
+    }
+    if f == "node.withChoices" {
+      return Some(Ok(base_codec::json_obj([("text", args[0]), ("told", base_codec::json_null())])))
+    }
+    if f == "node.prompt" || f == "node.timed" || f == "node.words" {
+      return Some(Ok(args[0]))
+    }
+    if f == "node.uuid" {
+      return Some(Ok(sessions_core::jstr("turn-decl-term")))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+
+  let collect_declared_tells = fn() -> Array[Bool] {
+    let out : Array[Bool] = []
+    for i in 0..<s.tells.length() {
+      let (_, f, args) = s.tells[i]
+      if f == "agent.declaredTerminal" && args.length() >= 2 {
+        match args[1] {
+          base_codec::Json::Bool(v) => out.push(v)
+          _ => ()
+        }
+      }
+    }
+    out
+  }
+
+  s.actors.heard("{\"call\":1,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"kick\",\"args\":[],\"now\":1000}", s.disp)
+  s.drive(responder)
+  assert_run(collect_declared_tells().length() == 0, "no declaredTerminal tell before declare")
+
+  // declare all_done -> true
+  s.actors.heard("{\"call\":2,\"actor\":\"s1\",\"method\":\"declare\",\"args\":[{\"kind\":\"all_done\"}],\"now\":1010}", s.disp)
+  s.drive(responder)
+  let t1 = collect_declared_tells()
+  assert_run(t1.length() == 1 && t1[0], "declare all_done emits agent.declaredTerminal(true)")
+
+  // goesOn -> false
+  s.actors.heard("{\"call\":3,\"actor\":\"s1\",\"method\":\"goesOn\",\"args\":[],\"now\":1020}", s.disp)
+  s.drive(responder)
+  let t2 = collect_declared_tells()
+  assert_run(t2.length() == 2 && !t2[1], "goesOn emits agent.declaredTerminal(false)")
+
+  // declare need_help -> true
+  s.actors.heard("{\"call\":4,\"actor\":\"s1\",\"method\":\"declare\",\"args\":[{\"kind\":\"need_help\"}],\"now\":1030}", s.disp)
+  s.drive(responder)
+  let t3 = collect_declared_tells()
+  assert_run(t3.length() == 3 && t3[2], "declare need_help emits agent.declaredTerminal(true)")
+
+  // declare waiting -> false
+  s.actors.heard("{\"call\":5,\"actor\":\"s1\",\"method\":\"declare\",\"args\":[{\"kind\":\"waiting\",\"seconds\":60}],\"now\":1040}", s.disp)
+  s.drive(responder)
+  let t4 = collect_declared_tells()
+  assert_run(t4.length() == 4 && !t4[3], "declare waiting emits agent.declaredTerminal(false)")
+
+  assert_run_rt_clean(s.actors.host.rt)
+}
