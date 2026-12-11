@@ -1547,44 +1547,72 @@ test "a tag's change the list's filter followed is put back where it changed not
 }
 
 ///|
-test "a tag's rename that changed nothing puts the list's tag back over what else of its filters was chosen meanwhile" {
+/// A made-up core keeping the prefs' `listScope` as `prefs.set` writes it, read back as the `prefs` topic: what the
+/// device keeps of workspace `ws`'s filters ("" none), what a window opened afresh or the app started again shows.
+fn tag_back_prefs(ws : String) -> (sfbase::Source, () -> String) {
+  let kept : signals::Ref[String] = signals::ref_new("")
+  let src = sfbase::made_source(topic=fn(name, _) {
+    if name == "prefs" {
+      Some(codec::Json::Object(collections::ordered_map_from_array([("listScope", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String(kept.v))])))])))
+    } else {
+      Option::None
+    }
+  }, call=fn(name, params, done) {
+    if name == "prefs.set" {
+      match settings::field(settings::field(Some(params), "listScope"), ws) {
+        Some(codec::Json::String(t)) => kept.v = t
+        Some(codec::Json::Null) => kept.v = ""
+        _ => ()
+      }
+    }
+    done(Ok(codec::Json::Null))
+  })
+  (src, fn() { kept.v })
+}
+
+///|
+test "a tag's rename that changed nothing puts the list's tag back over what else of its filters was chosen meanwhile, and the device keeps it so" {
   let ws = "ws-tag-follow-scope"
   let filter = fn() { signals::untracked(fn() { (sfbase::tag_filter_of(ws), sfbase::unread_filter_of(ws)) }) }
   let must = fn(ok : Bool, what : String) { if !ok { panic(what) } }
-  // (what the device keeps of the list's filters: the last listScope written for ws)
-  let kept : signals::Ref[String] = signals::ref_new("")
-  sfbase::list_scope_source(sfbase::made_source(call=fn(name, params, done) {
-    if name == "prefs.set" {
-      kept.v = settings::text(settings::field(Some(params), "listScope"), ws)
-    }
-    done(Ok(codec::Json::Null))
-  }))
-  // (unread alone turned on while the rename went: the tag put back, unread kept, and kept so on the device)
+  let (src, kept) = tag_back_prefs(ws)
+  sfbase::list_scope_source(src)
+  // (a rename that changed nothing: the filter and what the device keeps put back)
   sfbase::set_tag_filter(ws, Some("alpha"))
+  let set = tag_filter_follow(ws, "alpha", Some("beta"))
+  must(kept().contains("\"t\":\"beta\""), "the device keeps the filter followed to the new name: " + kept())
+  tag_filter_back(ws, "alpha", set)
+  must(filter() == (Some("alpha"), false), "a rename that changed nothing puts the filter back")
+  must(kept().contains("\"t\":\"alpha\""), "and the device keeps it put back: " + kept())
+  // (unread alone turned on while the rename went: the tag put back, unread kept, and kept so on the device)
   let set = tag_filter_follow(ws, "alpha", Some("beta"))
   sfbase::set_unread_filter(ws, true)
   tag_filter_back(ws, "alpha", set)
   must(filter() == (Some("alpha"), true), "unread turned on meanwhile keeps the rename from being put back")
-  must(kept.v.contains("\"t\":\"alpha\"") && kept.v.contains("\"r\":true"), "the device keeps the tag put back with unread: " + kept.v)
-  // (another tag chosen meanwhile: it stands)
+  must(kept().contains("\"t\":\"alpha\"") && kept().contains("\"r\":true"), "the device keeps the tag put back with unread: " + kept())
+  // (another tag chosen meanwhile: it stands, here and on the device)
   sfbase::set_unread_filter(ws, false)
   let set = tag_filter_follow(ws, "alpha", Some("beta"))
   sfbase::set_tag_filter(ws, Some("gamma"))
   tag_filter_back(ws, "alpha", set)
   must(filter() == (Some("gamma"), false), "a tag chosen meanwhile stands as the rename fails")
+  must(kept().contains("\"t\":\"gamma\""), "and the device keeps it: " + kept())
   // (a rename that did change: nothing put back, the filter on the new name)
   sfbase::set_tag_filter(ws, Some("alpha"))
   let _ = tag_filter_follow(ws, "alpha", Some("beta"))
-  must(filter() == (Some("beta"), false), "a rename that changed chats leaves the filter on its new name")
+  must(filter() == (Some("beta"), false) && kept().contains("\"t\":\"beta\""), "a rename that changed chats leaves the filter on its new name")
   sfbase::projects_reset()
 }
 
 ///|
-test "a tag's rename that changed nothing puts back the tag of the window that asked it, another window's chosen meanwhile kept" {
+test "a tag's rename that changed nothing puts back the tag of the window that asked it, what another window chose meanwhile kept there and on the device" {
   let ws = "ws-tag-follow-windows"
   let filter = fn() { signals::untracked(fn() { (sfbase::tag_filter_of(ws), sfbase::unread_filter_of(ws)) }) }
   let must = fn(ok : Bool, what : String) { if !ok { panic(what) } }
+  let (src, kept) = tag_back_prefs(ws)
   sfbase::window_shells_reset()
+  sfbase::list_scope_source(src)
+  // (window 2 chooses another tag while window 1's rename goes: each window's own, the device keeps window 2's)
   sfbase::set_tag_filter(ws, Some("alpha"))
   let set = tag_filter_follow(ws, "alpha", Some("beta"))
   sfbase::window_shell_begin(1)
@@ -1592,6 +1620,33 @@ test "a tag's rename that changed nothing puts back the tag of the window that a
   sfbase::in_shell(0, fn() { tag_filter_back(ws, "alpha", set) })
   must(filter() == (Some("gamma"), false), "the other window keeps the tag it chose")
   sfbase::in_shell(0, fn() { must(filter() == (Some("alpha"), false), "the window that asked the rename has its tag put back") })
+  must(kept().contains("\"t\":\"gamma\""), "the device keeps what the other window chose last: " + kept())
+  // (window 2 chooses another tag, then unread: the device keeps window 2's last choice, untouched by window 1's failure)
+  sfbase::window_shells_reset()
+  sfbase::projects_reset()
+  let (src, kept) = tag_back_prefs(ws)
+  sfbase::list_scope_source(src)
+  sfbase::set_tag_filter(ws, Some("alpha"))
+  let set = tag_filter_follow(ws, "alpha", Some("beta"))
+  sfbase::window_shell_begin(1)
+  sfbase::set_tag_filter(ws, Some("delta"))
+  sfbase::set_unread_filter(ws, true)
+  sfbase::in_shell(0, fn() { tag_filter_back(ws, "alpha", set) })
+  must(kept().contains("\"t\":\"delta\"") && kept().contains("\"r\":true"), "the device keeps the other window's last choice: " + kept())
+  // (window 2 chose the new name too, its unread on: the device keeps window 2's filters on the old tag, as the new
+  // name is no tag's)
+  sfbase::window_shells_reset()
+  sfbase::projects_reset()
+  let (src, kept) = tag_back_prefs(ws)
+  sfbase::list_scope_source(src)
+  sfbase::set_tag_filter(ws, Some("alpha"))
+  let set = tag_filter_follow(ws, "alpha", Some("beta"))
+  sfbase::window_shell_begin(1)
+  sfbase::set_tag_filter(ws, Some("beta"))
+  sfbase::set_unread_filter(ws, true)
+  sfbase::in_shell(0, fn() { tag_filter_back(ws, "alpha", set) })
+  must(filter() == (Some("beta"), true), "the other window's own filters stay as it shows them")
+  must(kept().contains("\"t\":\"alpha\"") && kept().contains("\"r\":true"), "the device keeps the other window's filters on the old tag: " + kept())
   sfbase::window_shells_reset()
   sfbase::projects_reset()
 }

@@ -345,10 +345,11 @@ fn tag_filter_follow(ws : String, tag : String, to : Option[String]) -> Option[O
 /// is still the one tag_filter_follow set (`set`): another tag chosen meanwhile stands; its project and unread, whatever
 /// they are now, stay. Each window holds its own filters, so this is the asking window's alone. One that is `set` again
 /// however it came (chosen away and back meanwhile) is put back too: a tag filter says nothing of how it was chosen.
+/// What the device keeps follows sfbase::tag_filter_put_back.
 fn tag_filter_back(ws : String, tag : String, set : Option[Option[String]]) -> Unit {
   match set {
-    Some(to) if signals::untracked(fn() { sfbase::tag_filter_of(ws) }) == to => sfbase::set_tag_filter(ws, Some(tag))
-    _ => ()
+    Some(to) => sfbase::tag_filter_put_back(ws, to, tag) |> ignore
+    Option::None => ()
   }
 }
 
