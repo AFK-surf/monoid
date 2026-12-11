@@ -235,14 +235,13 @@ fn ds_open_station(
     ])),
   ])
   plane.set_host_description(healthy_load, false, false, base_codec::json_arr([]), "normal")
-  let comma = host_connects::CommaBridge::new()
   let disk : Array[Option[station_ops::DiskSpace]] = [Some(station_ops::DiskSpace::{ free: 200L * 1073741824L, total: 500L * 1073741824L })]
   let clock_ref = clock
   let disk_ref = disk
   let disk_fn : Array[() -> Option[station_ops::DiskSpace]] = [fn() -> Option[station_ops::DiskSpace] { disk_ref[0] }]
   let disk_fn_ref = disk_fn
   let remoting = open_remoting_opt(
-    None, engine, data, "", 0, db, jobs, notices, Some(plane), requests, admin, None, comma,
+    None, engine, data, "", 0, db, jobs, notices, Some(plane), requests, admin, None,
     rig_only=true,
     now_fn=fn() -> Int64 { clock_ref[0] },
     disk_fn=Some(fn() -> Option[station_ops::DiskSpace] { (disk_fn_ref[0])() }),

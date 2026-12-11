@@ -107,6 +107,9 @@ export interface StationWire {
   hubOnline?(station: StationAddr): Effect.Effect<boolean>;
   /// Trims or updates open Hub WebSockets when the set of linked workspaces changes (e.g. `otherWorkspaces` off).
   reconcileWorkspaces?(): void;
+  /// `told` each station the wire's Hub serves again (not serving it, then serving it): one waiting to reconnect tries
+  /// now (`sync.ts`, to `link.ts` `cameOnline`). Never, for a wire with no Hub.
+  onServesAgain?(told: (address: string) => void): void;
   /// Notifies the wire of a global `client.wake` (network change, retry, or resume after sleep/background).
   /// `away`: how long the device was away (`Wake.away`, 0 when not known).
   noteWake?(suspect: boolean, checks: boolean, away?: number): void;

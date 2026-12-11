@@ -16,6 +16,7 @@ import { observe, signal } from "../src/reactive.ts";
 import { FakeHost, flush } from "../src/testing.ts";
 import { token, version } from "../src/digest.ts";
 import { work } from "../src/work.ts";
+import { Wakes, WakingHost } from "../src/wake.ts";
 import { topicDebug } from "../src/protocol.ts";
 
 holdLanguage();
@@ -1920,4 +1921,43 @@ test("runner_shutdown_detaches_store_and_output_observers", async () => {
   external.set(2);
   await flush();
   assert.equal(computes, 1);
+});
+
+test("a_turn_that_held_the_core_says_its_holder_and_the_statements_of_the_most_steps", () => {
+  // (`core.held`, 1:1 with pion/client-core core_runtime's held.pion: one at once, then at most one a minute)
+  const host = new FakeHost();
+  const spans: { name: string; attrs: Record<string, unknown> }[] = [];
+  const tracer = { root: (name: string) => { const s = { name, attrs: {} as Record<string, unknown> }; spans.push(s); return { set: (k: string, v: unknown) => void (s.attrs[k] = v), end: () => {} }; } };
+  const turns: number[] = [];
+  const meters: boolean[] = [];
+  const top = [{ fp: "0123456789abcdef", text: "SELECT k FROM t WHERE k = ?", calls: 3, steps: 90, us: 120 }];
+  Object.assign(host, {
+    sqlTurn: (ms: number) => (turns.push(ms), { top, lost: false }),
+    sqlMeter: (take: boolean) => (meters.push(take), { entries: [{ ...top[0], stepsMax: 30, fullscan: 0, sorts: 0, autoindex: 0, misses: 0, usMax: 50, preempted: 0, hist: [] }], other: {} }),
+  });
+  // (through the host the core runs on: what it asks of the host goes through `WakingHost`, core.ts `make`)
+  const store = new Store(new WakingHost(host, new Wakes()) as never, new Runner(host.time.clock), tracer as never);
+  let named = 0;
+  const holder = () => (named++, "call:cache.usage");
+  // a turn shorter asks nothing of the host and names nothing
+  let t0 = host.monotonicMs();
+  store.heldTurn(holder, t0);
+  assert.equal(named, 0);
+  assert.deepEqual(turns, []);
+  // one that held it: told at once
+  host.advance(150);
+  store.heldTurn(holder, t0);
+  assert.equal(spans.length, 1);
+  assert.equal(spans[0]!.name, "core.held");
+  assert.equal(spans[0]!.attrs["stillfail.holder"], "call:cache.usage");
+  assert.equal(spans[0]!.attrs["stillfail.held_ms"], 150);
+  assert.deepEqual(JSON.parse(spans[0]!.attrs["stillfail.sql.turn"] as string), top);
+  assert.deepEqual(JSON.parse(spans[0]!.attrs["stillfail.sql.window"] as string), top);
+  assert.deepEqual(turns, [150]);
+  assert.deepEqual(meters, [true]);
+  // the next within a minute counted, not told
+  t0 = host.monotonicMs();
+  host.advance(200);
+  store.heldTurn(holder, t0);
+  assert.equal(spans.length, 1);
 });

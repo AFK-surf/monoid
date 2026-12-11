@@ -7,7 +7,7 @@
 // passed case named with the Node test file (and cases) the manifest says it stands for.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, readdirSync, readFileSync } from "node:fs";
+import { createReadStream, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,42 +19,56 @@ const SUITE_TIMEOUT_MS = 90_000;
 const FAILURE_TAP_MAX_LINES = 120;
 
 // Measured Linux x64 CI durations (ms, pion-station-main run 48477153962, both black-box shards at concurrency 8) for
-// heavy suites (>= 6s). The three blackbox-http-vault-elsewhere*.test.ts files are that run's one file (46503 ms)
-// apportioned by its cases' durations, rounded down (45000 ms together); replace them once CI has timed the files.
+// heavy suites (>= 6s); a suite whose cases grew since is its local run's time times 1.34, the CI-to-local ratio of the
+// suites unchanged, until a CI run measures it. The blackbox-http-vault-elsewhere*.test.ts files but -peers are that
+// run's one file (46503 ms) apportioned by its cases' durations, rounded down (45000 ms together); -peers (one station
+// and two the test plays) is left at the default until timed; replace them once CI has timed the files.
 // Used by selectBlackboxShard() for deterministic LPT bin-packing across shards and descending
 // execution order inside each shard so heavy suites start first and never sit at the tail.
 export const BLACKBOX_DEFAULT_WEIGHT_MS = 3800;
 export const BLACKBOX_HEAVY_WEIGHTS_MS = Object.freeze({
+  "blackbox-http-selection-intent.test.ts": 86380,
+  "blackbox-http-slack-routes.test.ts": 71050,
+  "blackbox-http-accounts-routes.test.ts": 66710,
+  "blackbox-http-accounts-quota.test.ts": 57000,
   "blackbox-http-preview-ops.test.ts": 55346,
   "blackbox-http-load.test.ts": 51436,
+  "blackbox-http-rig-requests.test.ts": 51080,
   "blackbox-http-conversation-archive.test.ts": 48650,
+  "blackbox-http-managed-mcp.test.ts": 48400,
+  "blackbox-http-log-export.test.ts": 44350,
+  "blackbox-http-events.test.ts": 42490,
+  "blackbox-http-chat-list-index.test.ts": 42370,
+  "blackbox-http-accounts-check.test.ts": 41750,
+  "blackbox-http-legacy-decision-session-dropped.test.ts": 37600,
+  "blackbox-http-vault-asks-bounded.test.ts": 35850,
+  "blackbox-http-vault-cross-workspace.test.ts": 35700,
+  "blackbox-http-agent-env.test.ts": 34610,
   "blackbox-http-model-tiers.test.ts": 34162,
   "blackbox-http-card-outcomes-no-history.test.ts": 33702,
   "blackbox-http-core.test.ts": 28874,
-  "blackbox-http-agent-env.test.ts": 28421,
+  "blackbox-http-updates-routes.test.ts": 26600,
   "blackbox-http-search-scope-lifecycle.test.ts": 26239,
+  "blackbox-http-lock-routes.test.ts": 25850,
   "blackbox-http-usage-retire.test.ts": 25468,
   "blackbox-http-egress.test.ts": 24316,
-  "blackbox-http-selection-intent.test.ts": 23737,
   "blackbox-http-host-info.test.ts": 23694,
-  "blackbox-http-lock-routes.test.ts": 21464,
   "blackbox-http-vault-elsewhere.test.ts": 21000,
   "blackbox-http-projects-classification.test.ts": 20954,
   "blackbox-http-marks-drafts.test.ts": 20747,
+  "blackbox-http-vault-joins-bounded.test.ts": 19720,
   "blackbox-http-chat-create-opener.test.ts": 19308,
+  "blackbox-http-model-catalog.test.ts": 19090,
   "blackbox-http-connects-slack.test.ts": 18614,
   "blackbox-http-presets-clones.test.ts": 18454,
   "blackbox-http-search.test.ts": 17912,
-  "blackbox-http-slack-routes.test.ts": 17650,
-  "blackbox-http-log-export.test.ts": 17337,
   "blackbox-http-door.test.ts": 17189,
   "blackbox-http-copies-move-retire.test.ts": 16656,
-  "blackbox-http-devices.test.ts": 16589,
   "blackbox-http-settings.test.ts": 16111,
   "blackbox-http-features.test.ts": 15731,
-  "blackbox-http-accounts-routes.test.ts": 15398,
   "blackbox-http-vault-save.test.ts": 15017,
   "blackbox-http-vault-elsewhere-back.test.ts": 15000,
+  "blackbox-http-devices.test.ts": 14920,
   "blackbox-http-terminals.test.ts": 14878,
   "blackbox-http-machine-sessions.test.ts": 14413,
   "blackbox-http-memory-report-ws.test.ts": 14216,
@@ -64,67 +78,61 @@ export const BLACKBOX_HEAVY_WEIGHTS_MS = Object.freeze({
   "blackbox-http-event-log.test.ts": 13889,
   "blackbox-http-refusals.test.ts": 13767,
   "blackbox-http-drive-vault.test.ts": 13395,
-  "blackbox-http-accounts-check.test.ts": 13003,
-  "blackbox-http-accounts-quota.test.ts": 12994,
   "blackbox-http-vault-uses-title-bounded.test.ts": 12889,
+  "blackbox-http-android-tv.test.ts": 12850,
   "blackbox-http-accounts-config.test.ts": 12382,
   "blackbox-http-accounts-login.test.ts": 12338,
   "blackbox-http-runtime-uninstall.test.ts": 12127,
   "blackbox-http-jobs-logs.test.ts": 11921,
   "blackbox-http-cold-files.test.ts": 11726,
   "blackbox-http-android-screen.test.ts": 11703,
-  "blackbox-http-mcp-servers.test.ts": 11499,
   "blackbox-http-local-status.test.ts": 11432,
   "blackbox-http-workspace-connects.test.ts": 11128,
   "blackbox-http-vault-personal-lock.test.ts": 11095,
-  "blackbox-http-events.test.ts": 11056,
-  "blackbox-http-model-catalog.test.ts": 10717,
+  "blackbox-http-parts.test.ts": 10910,
   "blackbox-http-drive-transfers.test.ts": 10672,
+  "blackbox-http-session-chat-index.test.ts": 10660,
   "blackbox-http-device-builds.test.ts": 10545,
   "blackbox-http-multi-workspace.test.ts": 10475,
   "blackbox-http-adb.test.ts": 10296,
   "blackbox-http-connect-directory.test.ts": 9615,
   "blackbox-http-override-replace.test.ts": 9526,
-  "blackbox-http-session-chat-index.test.ts": 9459,
   "blackbox-http-resources-watch.test.ts": 9212,
-  "blackbox-http-android-tv.test.ts": 9157,
   "blackbox-http-xshare.test.ts": 9077,
   "blackbox-http-vault-elsewhere-isolation.test.ts": 9000,
   "blackbox-http-group-connect.test.ts": 8982,
   "blackbox-http-ways.test.ts": 8812,
   "blackbox-http-memory-lock.test.ts": 8578,
   "blackbox-http-session-details.test.ts": 8512,
-  "blackbox-http-legacy-decision-session-dropped.test.ts": 8504,
   "blackbox-http-jobs.test.ts": 8489,
-  "blackbox-http-profile-quota-hours.test.ts": 8367,
   "blackbox-http-hub-routes.test.ts": 8307,
-  "blackbox-http-replica-retire.test.ts": 8119,
-  "blackbox-http-screens.test.ts": 8045,
+  "blackbox-http-projects-presets.test.ts": 8170,
   "blackbox-http-changed.test.ts": 8022,
-  "blackbox-http-feedback-notice.test.ts": 7907,
+  "blackbox-http-mcp-servers.test.ts": 7900,
   "blackbox-http-sessions-jobs.test.ts": 7884,
-  "blackbox-http-updates-routes.test.ts": 7841,
   "blackbox-http-claude-setup-token.test.ts": 7658,
   "blackbox-http-link-preview.test.ts": 7477,
   "blackbox-http-regenerate-title.test.ts": 7457,
-  "blackbox-http-vault-cross-workspace.test.ts": 7429,
-  "blackbox-http-remote-task-workspace.test.ts": 7421,
-  "blackbox-http-chat-list-index.test.ts": 7258,
-  "blackbox-http-station-bundle-builders.test.ts": 7228,
+  "blackbox-http-weixin.test.ts": 7410,
   "blackbox-http-permissions.test.ts": 7209,
   "blackbox-http-slack-apps.test.ts": 7121,
-  "blackbox-http-vault-asks-bounded.test.ts": 7029,
   "blackbox-http-skills-list.test.ts": 7021,
-  "blackbox-http-parts.test.ts": 6982,
+  "blackbox-http-signed.test.ts": 6980,
   "blackbox-http-host-resources.test.ts": 6900,
-  "blackbox-http-infer-routes.test.ts": 6744,
-  "blackbox-http-projects-presets.test.ts": 6668,
   "blackbox-http-preset-projects.test.ts": 6662,
-  "blackbox-http-compress.test.ts": 6596,
   "blackbox-http-usage-counter.test.ts": 6489,
   "blackbox-http-handover-kept-sends.test.ts": 6443,
   "blackbox-http-git-identities.test.ts": 6351,
+  "blackbox-http-agents-door.test.ts": 6330,
   "blackbox-http-reader-cancel.test.ts": 6222,
+  "blackbox-http-feedback-notice.test.ts": 6180,
+  "blackbox-http-remote-task-workspace.test.ts": 5310,
+  "blackbox-http-screens.test.ts": 5160,
+  "blackbox-http-infer-routes.test.ts": 4980,
+  "blackbox-http-profile-quota-hours.test.ts": 4830,
+  "blackbox-http-replica-retire.test.ts": 4770,
+  "blackbox-http-compress.test.ts": 4720,
+  "blackbox-http-station-bundle-builders.test.ts": 3800,
 });
 
 function suiteWeightMs(suitePath, weights) {
@@ -325,7 +333,7 @@ function usage() {
     "  --filter <substr>     Only run suites whose filename contains <substr>",
     "  --shard <i>/<n>       Deterministic 0-indexed shard slice (0 <= i < n)",
     "  --concurrency <k>     Max suites to run concurrently (default: 4)",
-    "  --json                Emit machine-readable JSON summary",
+    "  --json [<path>]       Emit the machine-readable JSON summary (to <path>, keeping the human summary, else to stdout)",
   ].join("\n");
 }
 
@@ -357,12 +365,13 @@ function parseConcurrency(raw) {
   return n;
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   let bin = process.env.STILLFAIL_MB_STATION_BIN || "";
   let filter = "";
   let shard = null;
   let concurrency = 4;
   let jsonOut = false;
+  let jsonPath = "";
 
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -374,6 +383,8 @@ function parseArgs(argv) {
     else if (a.startsWith("--shard=")) shard = parseShard(a.slice("--shard=".length));
     else if (a === "--concurrency" && i + 1 < argv.length) concurrency = parseConcurrency(argv[++i]);
     else if (a.startsWith("--concurrency=")) concurrency = parseConcurrency(a.slice("--concurrency=".length));
+    else if (a === "--json" && i + 1 < argv.length && !argv[i + 1].startsWith("-")) jsonPath = argv[++i];
+    else if (a.startsWith("--json=") && a.length > "--json=".length) jsonPath = a.slice("--json=".length);
     else if (a === "--json") jsonOut = true;
     else if (a === "-h" || a === "--help") {
       console.log(usage());
@@ -383,7 +394,7 @@ function parseArgs(argv) {
       process.exit(2);
     }
   }
-  return { bin, filter, shard, concurrency, jsonOut };
+  return { bin, filter, shard, concurrency, jsonOut, jsonPath };
 }
 
 function resolveNativePath(part, file) {
@@ -539,7 +550,7 @@ export function buildBlackboxChildEnv(baseEnv, { stationBin, meshNative, runnerB
 }
 
 async function main() {
-  const { bin, filter, shard, concurrency, jsonOut } = parseArgs(process.argv.slice(2));
+  const { bin, filter, shard, concurrency, jsonOut, jsonPath } = parseArgs(process.argv.slice(2));
   const stationBin = resolve(bin || join(repoRoot, "../stillfail-station-pion"));
   if (!existsSync(stationBin)) {
     console.error(`stillfail-station-pion binary not found at ${stationBin} (pass --bin <path> or set STILLFAIL_MB_STATION_BIN)`);
@@ -608,7 +619,9 @@ async function main() {
   let anyFail = false;
   for (const r of results) {
     totalPass += r.passed.length;
-    totalFail += r.failed.length;
+    // A suite cut at its deadline, ended by a signal or exiting non-zero with no `not ok` line failed whole: the
+    // summary counts it, never "0 failed" beside a suite that did not pass.
+    totalFail += r.failed.length || (!r.ok && (r.timedOut || r.signal || r.exitCode !== 0) ? 1 : 0);
     totalSkip += r.skipped;
     if (!r.ok) anyFail = true;
   }
@@ -623,33 +636,41 @@ async function main() {
     manifestCheck.ok;
   const shardLabel = shard ? `shard ${shard.index}/${shard.total} of ${allSuites.length}` : `all ${allSuites.length}`;
 
-  if (jsonOut) {
+  if (jsonOut || jsonPath) {
     const entries = manifestEntriesOf(defaultManifestPath);
     for (const r of results) r.cases = casesOf(r, entries);
     const evidence = await evidenceOf(stationBin, defaultManifestPath);
-    console.log(
-      JSON.stringify(
-        {
-          ...evidence,
-          binary: stationBin,
-          shard: shard ? `${shard.index}/${shard.total}` : null,
-          filter: filter || null,
-          concurrency,
-          totalDiscovered: allSuites.length,
-          suites: results.length,
-          passed: totalPass,
-          failed: totalFail,
-          skipped: totalSkip,
-          elapsedMs: wallMs,
-          manifestCheck,
-          ok,
-          results,
-        },
-        null,
-        2,
-      ),
+    const text = JSON.stringify(
+      {
+        ...evidence,
+        binary: stationBin,
+        shard: shard ? `${shard.index}/${shard.total}` : null,
+        filter: filter || null,
+        concurrency,
+        totalDiscovered: allSuites.length,
+        // Every suite the shards split among them: `parity_audit.py --gate` checks each ported_new entry's suite is
+        // one of them, so a shard proving all of its own share proves its part of the whole.
+        discovered: allSuites.map((f) => f.slice(repoRoot.length + 1)),
+        suites: results.length,
+        passed: totalPass,
+        failed: totalFail,
+        skipped: totalSkip,
+        elapsedMs: wallMs,
+        manifestCheck,
+        ok,
+        results,
+      },
+      null,
+      2,
     );
-  } else {
+    if (jsonPath) {
+      writeFileSync(`${jsonPath}.part`, `${text}\n`);
+      renameSync(`${jsonPath}.part`, jsonPath);
+    } else {
+      console.log(text);
+    }
+  }
+  if (!jsonOut) {
     for (const err of manifestCheck.errors) {
       console.error(`MANIFEST FAIL: ${err}`);
     }

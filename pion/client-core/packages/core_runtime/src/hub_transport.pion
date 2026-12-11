@@ -179,5 +179,7 @@ fn wrap_hub_station(
   }),
   trace_fence=fn(headers) { ctrl.trace_fence(headers) },
   on_path=Some(fn(headers, path) { sess.core.note_request_path(headers, path) }),
-  lang=fn() -> String { sess.core.lang })
+  lang=fn() -> String { sess.core.lang },
+  // (the Hub serving it again: its stream waiting to be tried again tries now)
+  serves_again=Some(fn() -> Unit { sess.core.hub_serves_again(address) }))
 }

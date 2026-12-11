@@ -778,6 +778,8 @@ let news_gone : signals::Signal[Option[codec::Json]] = signals::signal(Option::N
 // origin: changelog.mbt:13:1:48:48
 let monoid_hint_gone : signals::Signal[Bool] = signals::signal(false)
 
+let monoid_mixed_gone : signals::Signal[Bool] = signals::signal(false)
+
 // origin: changelog.mbt:40:1:29:29
 let news_lines_most : Int = 3
 
@@ -1449,6 +1451,7 @@ let landing : LandingState = LandingState::{
   leaving: signals::signal(false, same=fn(a, b) { a == b }),
   leave_error: signals::signal("", same=fn(a, b) { a == b }),
   code: ui::Field::new(),
+  signed_in_here: signals::signal(false, same=fn(a, b) { a == b }),
 }
 
 // origin: composer.mbt:166:1:29:29
@@ -4592,6 +4595,26 @@ fn ls_bar() -> ui::Style {
 
 // origin: local_station.mbt:572:1:31:31
 let ls_warn : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Danger, w=ui::Len::Full)
+
+// new_chat_node.pion: a new chat's one thing to do next and what is beside it, along a line in the middle
+fn new_first_acts() -> ui::Style {
+  css_kept(1639, "row gap=S2 align=ACenter justify=JCenter")
+}
+
+// new_chat_node.pion new_blocked_node: this machine's own logins offered across the column, 添加 Profile under them
+fn new_offers_column() -> ui::Style {
+  css_kept(1640, "w=Full gap=S3 align=ACenter")
+}
+
+// local_station.pion local_failed_node: 重试 and 打开日志 along a line under what went wrong
+fn ls_failed_acts() -> ui::Style {
+  css_kept(1637, "row w=Full pt=S1 gap=S2 align=ACenter")
+}
+
+// local_station.pion local_ready_node: what comes next under the card, its words over 开始对话
+fn ls_ready() -> ui::Style {
+  css_kept(1638, "w=Full pt=S6 gap=S3 align=AStart")
+}
 
 // origin: local_station.mbt:577:1:31:31
 fn ls_dot_room() -> ui::Style {

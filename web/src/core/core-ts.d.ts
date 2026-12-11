@@ -10,7 +10,13 @@ declare module "@stillfail/core-ts/web" {
     memory(): never;
     unlink(path: string): boolean;
     reserve(files: number): Promise<void>;
+    /** The C API a budget and the meter take (`wasmCapiOf`): none where the build lacks it. */
+    capi?: WasmCapi | undefined;
   };
+  /** The few C calls of SQLite's WASM build a budget and the meter take (src/hosts/wasm-sql.ts). */
+  export type WasmCapi = object;
+  /** Those calls of a loaded `@sqlite.org/sqlite-wasm` module, or none where it lacks one. */
+  export function wasmCapiOf(sqlite3: unknown): WasmCapi | undefined;
   /** A core in this worker: one client per port; `bytes`, those a page handed over beside a message (src/mbui/core.ts). */
   export interface WebCore {
     connect(): number;

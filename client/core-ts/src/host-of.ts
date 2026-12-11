@@ -70,7 +70,32 @@ export interface Sql {
   /// One statement's rows, each its columns in order.
   all(sql: string, params?: readonly SqlValue[]): SqlRow[];
   close(): void;
+  /// One read under `budget`, inside a transaction of the caller's too (SQLite never rolls a transaction back for an
+  /// interrupted read). A host with no budgets (node:sqlite's) has none of these.
+  allWithin?(budget: SqlBudget, sql: string, params?: readonly SqlValue[]): SqlWithin<SqlRow[]>;
+  /// One write under `budget`, outside any transaction: refused inside one, which its interruption would roll back.
+  runWithin?(budget: SqlBudget, sql: string, params?: readonly SqlValue[]): SqlWithin<number>;
+  /// `fn` as a step of the caller's own under `budget` (`BEGIN IMMEDIATE`, `fn`, `COMMIT`), refused while another
+  /// transaction is open. Out of its budget, the step rolled back whole and every statement `fn` asks after that throws
+  /// `SqlOutOfBudget` till it returns.
+  step?<T>(budget: SqlBudget, fn: () => T): SqlWithin<T>;
 }
+
+/// A budget (client/shell/src/sql_meter.rs): at most `steps` VM steps, `ms` milliseconds, and (`yield`) none while the
+/// app's messages wait for the core (the web's host cannot tell: it has none).
+export type SqlBudget = { steps?: number; ms?: number; yield?: boolean };
+/// A budget that ran out: why, the steps it saw, how long it ran, the statement's fingerprint.
+export type SqlPreempted = { by: "steps" | "ms" | "yield"; steps: number; ms: number; fp?: string };
+/// How a call under a budget ended: done, out of its budget (what it wrote rolled back), or not run (`in_transaction`,
+/// `step_open`).
+export type SqlWithin<T> = { done: T } | { preempted: SqlPreempted } | { refused: string };
+/// What one statement cost.
+export type SqlCost = { steps: number; fullscan: number; sorts: number; autoindex: number; misses: number; us: number };
+/// A fingerprint's sums since the meter was last taken: its time in µs, `hist` its calls by time (under 1 ms, 2, 4, …
+/// 1024 ms, and the rest).
+export type SqlMeterEntry = SqlCost & { fp: string; text: string; calls: number; stepsMax: number; usMax: number; preempted: number; hist: number[] };
+export type SqlMeterTable = { entries: SqlMeterEntry[]; other: Omit<SqlMeterEntry, "fp" | "text"> };
+export type SqlTurnTop = { top: { fp: string; text: string; calls: number; steps: number; us: number }[]; lost: boolean };
 
 /// What SQLite said went wrong: `full` (no room left: the disk or the browser's quota), `busy` (another process holds
 /// the database), `corrupt` (its file is damaged, or no database at all), or anything else.
@@ -79,6 +104,15 @@ export class SqlError extends Error {
   constructor(message: string, kind: "full" | "busy" | "corrupt" | "other") {
     super(message);
     this.kind = kind;
+  }
+}
+
+/// A statement asked inside a step that ran out of its budget (`Sql.step`): the step was rolled back.
+export class SqlOutOfBudget extends SqlError {
+  readonly preempted: SqlPreempted;
+  constructor(preempted: SqlPreempted) {
+    super(`out of its budget (${preempted.by})`, "other");
+    this.preempted = preempted;
   }
 }
 
@@ -221,6 +255,20 @@ export interface HostOf<Message> extends BaseHost {
   memoryDb?(): Sql | undefined;
   /// An account's database gone (it signed out, or its file was damaged and is made again).
   deleteDb?(name: string): Effect.Effect<void, HostError>;
+  /// What the statements on this host's databases cost since last taken, by fingerprint (`take` starts again): none
+  /// where the host keeps no meter (node:sqlite's).
+  sqlMeter?(take?: boolean): SqlMeterTable | null;
+  /// The fingerprints of the most steps among the statements that ended in the last `ms` (a turn that held the core
+  /// long, asked as it ends: store.ts `heldTurn`).
+  sqlTurn?(ms: number): SqlTurnTop | null;
+  /// A test's ceiling on every statement's steps outside a step, on each of the host's databases (0 lets it go): a
+  /// statement over it fails, naming its fingerprint. Tests alone set it.
+  sqlStrict?(steps: number): void;
+  /// Whether a budget that gives way (`SqlBudget.yield`) does give way on this host: it sees the app's messages wait
+  /// while SQLite runs (the native shell, true), or not (the web's worker, false). None where the host runs no budget.
+  /// What the core keeps up of one statement goes by it (db/maintenance.ts `budgetOf`): where it gives way, nothing but
+  /// a message waiting interrupts it; where not, a time does.
+  readonly sqlYields?: boolean;
   /// An error the core goes on after, told to the host's error tracking (the web's goes to its page's):
   /// one that says why the device keeps less than it should (an account's database that cannot be opened, or was made
   /// again). Its message names no one's content. A host without error tracking has none.

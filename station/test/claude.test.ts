@@ -191,6 +191,24 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     await session.dispose();
   });
 
+  test("each external server is mounted as sf-<name>, another station's pinned to it and `ember` like any other", async () => {
+    const d = driver();
+    const o = options({ mcpServers: ["winnow@bbbb2222", "ember", "cft", "aaaa11_winnow=winnow@aaaa1111"] });
+    const session = await d.open(o, listen().push);
+    await eventually(() => existsSync(o.dump) && readFileSync(o.dump, "utf8").endsWith("\n"));
+    const args = JSON.parse(readFileSync(o.dump, "utf8").trim()).argv as string[];
+    const servers = JSON.parse(args[args.indexOf("--mcp-config") + 1]!).mcpServers as Record<string, { url: string }>;
+    assert.deepEqual(Object.fromEntries(Object.entries(servers).map(([k, v]) => [k, v.url])), {
+      stillfail: `${o.mcpUrl}/core`,
+      "sf-winnow": `${o.mcpUrl}/x/winnow%40bbbb2222`,
+      "sf-ember": `${o.mcpUrl}/x/ember`,
+      "sf-cft": `${o.mcpUrl}/x/cft`,
+      // (shown otherwise than its server's real name: `<display>=<server>@<station>`)
+      "sf-aaaa11_winnow": `${o.mcpUrl}/x/aaaa11_winnow%3Dwinnow%40aaaa1111`,
+    });
+    await session.dispose();
+  });
+
   test("its temporary files are kept where it is told, a directory made for them", async () => {
     const d = driver();
     const tmpDir = join(mkdtempSync(join(tmpdir(), "claude-tmp-")), "room", "tmp");

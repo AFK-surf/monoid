@@ -425,7 +425,12 @@ fn thread_lines_in_tx(db : sql_db::Db, th : base_codec::Json, before : String, r
     let opts_raw = text_column(r, "options")
     let card_note = if card_raw != "" || opts_raw != "" {
       let n_val = row_id(r, "n").unwrap_or(-1L)
-      let status = if pending_n == Some(n_val) { "Answer card: pending" } else { "Answer card: no longer pending" }
+      // Every system card still waiting is pending too: several wait at once (store/card-kinds.ts), by pending_system_cards' key.
+      let waits = pending_n == Some(n_val) || (match db.first("SELECT 1 AS x FROM pending_system_cards s WHERE s.thread=?1 AND s.n=?2 AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=s.thread AND c.n=s.n)", [th, sql_db::row_val(r, "n")]) {
+        Ok(Some(_)) => true
+        _ => false
+      })
+      let status = if waits { "Answer card: pending" } else { "Answer card: no longer pending" }
       let lbls = format_card_labels(card_raw, opts_raw)
       if lbls != "" { status + " (" + lbls + ")" } else { status }
     } else { "" }

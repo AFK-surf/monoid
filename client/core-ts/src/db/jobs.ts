@@ -150,26 +150,28 @@ export class JobsStore {
     });
   }
 
-  /// One step of letting go of the jobs over past the latest CLOSED_JOBS_KEPT written (by `rowid`, as each was last put
-  /// in: `INSERT OR REPLACE` gives it a new one), the oldest first, of those after `after` (the `rowid` the step before
-  /// reached), at most `most`, sparing those `spared` (shown). Answers the `rowid` it reached, or null where none is
-  /// left past them. Its reads walk the table's own order from either end, no index, and stop at once: of a database
-  /// within them, one short look.
-  pruneClosed(after: number, most: number, spared: (station: string, id: string) => boolean): number | null {
+  /// What one step of letting go of the jobs over past the latest CLOSED_JOBS_KEPT written (by `rowid`, as each was last
+  /// put in: `INSERT OR REPLACE` gives it a new one) looks at: the oldest first, of those after `after` (the `rowid` the
+  /// step before reached), at most `most`; none where none is left past them. Its reads walk the table's own order from
+  /// either end, no index, and stop at once: of a database within them, one short look (and nothing written).
+  closedPast(after: number, most: number): SqlRow[] | null {
     const sql = this.#env.sql;
     const edge = sql.all("SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIMIT 1 OFFSET ?", [CLOSED_JOBS_KEPT - 1])[0]?.[0];
     if (typeof edge !== "number") return null;
     const found = sql.all("SELECT rowid, station, id FROM job NOT INDEXED WHERE rowid > ? AND rowid < ? AND open = 0 ORDER BY rowid LIMIT ?", [after, edge, most]);
-    if (found.length === 0) return null;
-    this.#env.write(() => {
-      for (const [rowid, station, id] of found) {
-        if (spared(String(station), String(id))) continue;
-        this.#env.run("DELETE FROM job WHERE rowid = ?", [rowid as number]);
-        // (over, it was in no open list: only what was kept of it as itself goes)
-        this.#env.cache.delete(K("job", String(station), String(id)));
-        this.#env.cache.delete(K("jobitem", String(station), String(id)));
-      }
-    });
+    return found.length === 0 ? null : found;
+  }
+
+  /// Those `closedPast` found let go of, sparing those `spared` (shown), in a step of the caller's own (account.ts
+  /// `pruneTask`): the `rowid` it reached.
+  pruneClosed(found: readonly SqlRow[], spared: (station: string, id: string) => boolean): number {
+    for (const [rowid, station, id] of found) {
+      if (spared(String(station), String(id))) continue;
+      this.#env.sql.run("DELETE FROM job WHERE rowid = ?", [rowid as number]);
+      // (over, it was in no open list: only what was kept of it as itself goes)
+      this.#env.cache.delete(K("job", String(station), String(id)));
+      this.#env.cache.delete(K("jobitem", String(station), String(id)));
+    }
     return found[found.length - 1]![0] as number;
   }
 }

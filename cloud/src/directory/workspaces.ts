@@ -392,17 +392,22 @@ export class DirectoryWorkspaces {
    * more for each referral). The standard plan's are the account's to earn: the admin's say, or a code (used up by the
    * workspace it is redeemed with), or three referrals, or having been in a workspace before codes existed. An account
    * on the free plan that has used its free ones is asked for a code, and redeeming it makes the account, and so every
-   * workspace it created, standard; one whose referrals already gave it the standard plan's count is at its end.
-   * Nothing here awaits, so two creations with one code cannot both see it unused.
+   * workspace it created, standard; one whose referrals already gave it the standard plan's count is at its end. One
+   * let into the test channel makes as many as that plan says with no code, its own plan staying what it was (free
+   * ones noted `free`), so let out of it, it is on that again. Nothing here awaits, so two creations with one code
+   * cannot both see it unused.
    */
   createWorkspace(sub: string, name: string, admin: boolean, code: unknown): WorkspaceView {
     const clean = cleanName(name) ?? fail(400, "invalid_name");
     // Those the admin made for others (with limits of their own) are not the admin's to count.
     const made = this.#db.one("SELECT COUNT(*) AS n FROM workspaces WHERE created_by = ? AND max_members IS NULL", sub)!.n as number;
     const caps = this.accountCaps(sub, admin);
-    const standard = caps.plan !== "free";
+    // Whether the account is standard by itself: the test channel's plan is not its own, so it is no reason to redeem
+    // nothing, nor to leave `admitted` unset (as a member from before codes, standardOf would make it standard for good).
+    const standard = admin || this.standard(sub);
     const given = typeof code === "string" && code.trim() !== "";
-    if (made >= (admin ? PLANS.admin : PLANS.standard).workspaces) fail(429, "too_many_workspaces");
+    // The most an account makes: its plan's, the free plan's counted as the standard one's (a code raises it there).
+    if (made >= Math.max(caps.workspaces, PLANS.standard.workspaces)) fail(429, "too_many_workspaces");
     // A code given on the free plan is redeemed even while a free workspace is left: it is what the person asked for.
     const redeem = standard || (!given && made < caps.workspaces) ? null : this.#redeemable(code);
     const id = ulid();
@@ -434,15 +439,16 @@ export class DirectoryWorkspaces {
   }
 
   /**
-   * What an account may create, and what each workspace it created may hold: the admin's, the standard plan's, or
-   * the free plan's raised by its referrals (never beyond the standard plan's). Everything that counts or shows a cap
-   * asks here (createWorkspace, workspaceCaps, `/v1/me/referral`) or reckons as caps.ts does (the console's lists), so
-   * none tells another number.
+   * What an account may create, and what each workspace it created may hold: the admin's, the test channel's (its
+   * account let in, `users.beta`), the standard plan's, or the free plan's raised by its referrals (never beyond the
+   * standard plan's). Everything that counts or shows a cap asks here (createWorkspace, workspaceCaps,
+   * `/v1/me/referral`) or reckons as caps.ts does (the console's lists), so none tells another number.
    */
   accountCaps(sub: string, admin: boolean): AccountCaps {
-    if (admin) return capsOf(true, false, 0);
+    if (admin) return capsOf(true, false, false, 0);
+    const beta = Boolean(this.#db.one("SELECT beta FROM users WHERE sub = ?", sub)?.beta);
     const standard = this.standard(sub);
-    return capsOf(false, standard, standard ? 0 : referralSteps(this.#db, sub));
+    return capsOf(false, beta, standard, standard || beta ? 0 : referralSteps(this.#db, sub));
   }
 
   /** What a workspace may hold: its own limits (rigs the shared cap), or its creator's (accountCaps). */

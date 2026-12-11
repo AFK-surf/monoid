@@ -1746,3 +1746,12 @@ test "local_tool_names keeps mcp__sf-<server>__<tool> within 64 chars determinis
     }
   }
 }
+
+test "every new mount carries =: this station's strictly local, another's pinned; a bare one parses as one from before" {
+  debug_assert(mount_of("winnow", "winnow", None) == "winnow=winnow", "local")
+  debug_assert(mount_of("aaaa11_winnow", "winnow", Some("aaaa1111")) == "aaaa11_winnow=winnow@aaaa1111", "peer")
+  let (d, s, st, named) = parse_mount("winnow=winnow")
+  debug_assert(d == "winnow" && s == "winnow" && st is None && named, "local parsed")
+  let (_, s2, st2, named2) = parse_mount("winnow")
+  debug_assert(s2 == "winnow" && st2 is None && !named2, "bare from before")
+}

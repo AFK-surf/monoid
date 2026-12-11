@@ -28,6 +28,7 @@ uint8_t sf_shell_screen_ack(const void*, uint64_t, double) { return 0; }
 uint8_t sf_shell_screen_ack_wait(const void*, uint64_t, double, uint32_t) { return 0; }
 uint8_t sf_shell_screen_input(const void*, uint64_t, const uint8_t*, size_t) { return 0; }
 int32_t sf_utc_offset_min(double) { return 0; }
+void sf_shell_set_waiting(const void*, const int64_t*) {}
 }
 #endif
 

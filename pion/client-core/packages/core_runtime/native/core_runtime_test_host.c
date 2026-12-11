@@ -117,6 +117,17 @@ void pion_rt_test_set_mono_us(int64_t us) {
     g_mono_us = us;
 }
 
+// The core thread's CPU time, as the test says (`pion_rt_test_set_cpu_us`), else still.
+static int64_t g_cpu_us = 0;
+
+int64_t pion_core_thread_cpu_us(void) {
+    return g_cpu_us;
+}
+
+void pion_rt_test_set_cpu_us(int64_t us) {
+    g_cpu_us = us;
+}
+
 // The app's messages waiting on the core thread (`core_pion.c` `mb_core_queued`), as the test says; and how long the
 // one being handled waited (`mb_core_taken_wait_ms`).
 static int64_t g_queued = 0;
@@ -124,6 +135,10 @@ static int64_t g_taken_wait_ms = 0;
 
 int64_t mb_core_queued(void) {
     return g_queued;
+}
+
+const int64_t *mb_core_queued_word(void) {
+    return &g_queued;
 }
 
 int64_t mb_core_taken_wait_ms(void) {

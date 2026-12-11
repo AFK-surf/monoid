@@ -6,7 +6,7 @@
 // routes to (index.ts).
 import { ADMIN_KEY_FORMAT, accessConfigState, adminRouteScope, consoleAdmin, consoleAdminResult, isAdmin, isAllowedAdminAccount, logAdminDenied, parseAdminKeyScopes, redactAuditTarget, redactInviteCode, safeKeyPrefix, scopeSatisfies } from "./admin";
 import { revokeAppleToken, unsealAppleToken } from "./apple";
-import { bearerToken, clock, denied, digest, limited, readJson, readText, reply, verifyToken, type Claims } from "./auth";
+import { bearerToken, clock, denied, digest, limited, minuteLeft, readJson, readText, reply, verifyToken, type Claims } from "./auth";
 import { checkApiKeyRate, recordApiKeyFailure } from "./login";
 import { adminOrigins, betaOrigin, header, publicOrigins, shownVersion, signedMessages } from "./compat";
 import { guestOf, guests } from "./guests";
@@ -165,7 +165,7 @@ async function account(token: string | null, env: Env, request: Request): Promis
   const claims = token ? await verifyToken(env, token, "access") : null;
   if (!claims) return denied();
   const live = await liveOf(request, env, claims);
-  return live === true ? claims : live === "limited" ? limited() : live === "not_beta" ? notBetaReply(env, request) : denied();
+  return live === true ? claims : live === "limited" ? limited(minuteLeft()) : live === "not_beta" ? notBetaReply(env, request) : denied();
 }
 
 const isUpgrade = (request: Request) => request.headers.get("upgrade")?.toLowerCase() === "websocket";
@@ -176,7 +176,7 @@ const EVENTS_REFUSED: Record<number, string> = { 401: "session_denied", 429: "ra
 /** An events socket on the Directory (`DIRECTORY_SOCKETS=primary`): its session checked here, as any call's. */
 async function primaryEvents(request: Request, env: Env, claims: Claims, protocol: string): Promise<Response> {
   const live = await liveOf(request, env, claims);
-  if (live !== true) return live === "limited" ? limited() : live === "not_beta" ? notBetaReply(env, request) : denied();
+  if (live !== true) return live === "limited" ? limited(minuteLeft()) : live === "not_beta" ? notBetaReply(env, request) : denied();
   return onceMore(() => env.DIRECTORY.getByName("primary").fetch(new Request("https://directory/events", { headers: { upgrade: "websocket", "x-stillfail-sub": claims.sub, "x-stillfail-sid": claims.sid, "x-stillfail-protocol": protocol } })));
 }
 

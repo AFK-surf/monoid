@@ -5,7 +5,7 @@
 # file not there yet.
 # CI builds the releases beside the check: an app's files, named by their version, are put by its own job at once
 # (nothing points at them yet: --files); the station's, named the same each time, and every feed, once the check
-# passed (.github/workflows/pipeline.yml, put). --files takes each file it put out of the directory, leaving the feeds
+# passed (.github/workflows/pipeline.yml, each part's put-*). --files takes each file it put out of the directory, leaving the feeds
 # for the put after.
 # --stage (the station's job, on the CI Mac): its files put in the bucket at once all the same, under staged/<when>-<commit>/,
 # not carried to the put in a run artifact (that went up through the proxy the CI Mac's DNS sends GitHub to, 40 MB a release,

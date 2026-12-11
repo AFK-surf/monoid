@@ -1,0 +1,40 @@
+import "host_native"
+import "station_ops"
+
+test "a call to the Android TV ended unanswered is told apart, each with its next step and its code" {
+  let cases = [
+    (host_native::NativeEnd::TimedOut, TV_TIMED_OUT, "station.refused.androidTv.timedOut"),
+    (host_native::NativeEnd::Stopped, TV_STOPPED, "station.refused.androidTv.stopped"),
+    (host_native::NativeEnd::Unavailable, TV_UNAVAILABLE, "station.refused.androidTv.unavailable"),
+  ]
+  for c in cases {
+    let (end, words, key) = c
+    let e = tv_pair_call(host_native::TvTlsError::Ended(end), true)
+    debug_assert(e.code == "connection_error" && e.message == words, "the words of " + key)
+    match android_tv_refusal_code(e.message) {
+      Some(coded) => {
+        debug_assert(station_ops::valid_code(coded), key + " is a code the station's catalog holds")
+        debug_assert(station_ops::notice_key(coded) == Some(key), "coded " + key)
+      }
+      None => panic("no code for " + key)
+    }
+  }
+  debug_assert(TV_TIMED_OUT != TV_STOPPED && TV_STOPPED != TV_UNAVAILABLE && TV_TIMED_OUT != TV_UNAVAILABLE, "three distinct errors")
+}
+
+test "what the shell said of an Android TV call keeps its words and has no code" {
+  let changed = tv_pair_call(host_native::TvTlsError::Said("the Android TV certificate changed; pair it again"), true)
+  debug_assert(changed.code == "auth_failed", "a changed certificate is auth_failed")
+  let refused = tv_pair_call(host_native::TvTlsError::Said("Android TV did not present a certificate"), false)
+  debug_assert(refused.code == "connection_error" && refused.message == "Android TV did not present a certificate", "the shell's words kept")
+  debug_assert(android_tv_refusal_code(refused.message).is_none(), "the shell's words are not coded")
+}
+
+test "a control link's call cancelled with its tunnel names no cause and has no pairing code" {
+  let e = tv_pair_call(host_native::TvTlsError::Ended(host_native::NativeEnd::Stopped), false)
+  debug_assert(e.code == "connection_error" && e.message == TV_CANCELLED, "a control link's cancel")
+  debug_assert(!e.message.contains("stopping"), "no cause named for a control link")
+  debug_assert(android_tv_refusal_code(e.message).is_none(), "the control path has no pairing code")
+  let timed = tv_pair_call(host_native::TvTlsError::Ended(host_native::NativeEnd::TimedOut), false)
+  debug_assert(timed.message == TV_TIMED_OUT, "a silent TV is told so on a control link too")
+}

@@ -1984,11 +1984,10 @@ jobs:
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          # All 93/93 sfreplay_flows tests run on every push (90/93 must pass; 87-device-pages, 86-decisions and 84-connect are pinned
-          # to their exact panic signatures while settings-device-pages.trace (#10247) and settings-decisions.trace (#11061) are re-recorded).
+          # All 93/93 sfreplay_flows tests run and pass on every push (a flow whose page changed is recorded again:
+          # pion/app/scripts/rerecord.sh, never pinned as known red).
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
             --shard "1/1" \
-            --known-fail-file pion/app/scripts/sfreplay_flows_known_upstream_red.json \
             --chunk-size 4 --jobs 4
           echo "Phase sfreplay_flows (1/1): $(( $(date +%s) - T0 ))s"
 
@@ -2219,6 +2218,7 @@ jobs:
           uint8_t sf_shell_screen_ack(const void *s, uint64_t c, double t) { (void)s;(void)c;(void)t; return 0; }
           uint8_t sf_shell_screen_ack_wait(const void *s, uint64_t c, double t, uint32_t w) { (void)s;(void)c;(void)t;(void)w; return 0; }
           uint8_t sf_shell_screen_input(const void *s, uint64_t c, const uint8_t *j, size_t l) { (void)s;(void)c;(void)j;(void)l; return 0; }
+          void sf_shell_set_waiting(const void *s, const int64_t *w) { (void)s;(void)w; }
           void sf_free(uint8_t *p, size_t l) { (void)p;(void)l; }
           STUB
           cc -O2 -c "$RUNNER_TEMP/sf_shell_ci_stub.c" -o "$RUNNER_TEMP/sf_shell_ci_stub.o"
@@ -3527,6 +3527,43 @@ jobs:
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
 
+      # Stands in for AFK-surf/pion's "cache progress after a cut" change (unindexed products adopted into the index,
+      # `testmeta` written per task) until the pin includes it, then goes: pionc 57380b7a indexes a test pool's objects
+      # and binaries only when the whole pool ends, so a cut round's finished ones are saved unindexed, and the next
+      # round's first other pionc to end (parity_cli's build, the rules' tests) sweeps them as orphans older than its
+      # 10-minute grace before the pool probes them. Products are published by rename, so a file with a product's name
+      # is whole; refreshed, the pool takes it (a probe needs the file, not its index row) and indexes it as it ends.
+      # Each generation is refreshed once: only what is newer than the marker (what the last cut round published), and
+      # the marker then set after it, so a streak of cut rounds does not keep superseded products alive; a round that
+      # restores anything but a cut round's save (`<prefix>-<run>-<attempt>`) by a prefix drops the marker and refreshes
+      # nothing. An exact hit of the full key skips this step and keeps the marker as that save left it.
+      # The marker is a dotfile in the CAS: saved and restored with it, and pionc's sweep and the save's trim never
+      # remove dotfiles.
+      - name: Keep a cut round's finished test objects from the orphan sweep
+        if: steps.cas-cache.outputs.cache-hit != 'true'
+        env:
+          MATCHED: ${{ steps.cas-cache.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          cas="$HOME/.cache/pion/cas"
+          marker="$cas/.ci-cut-refreshed"
+          if ! printf '%s' "$MATCHED" | grep -Eq -- '-[0-9]+-[0-9]+$'; then
+            rm -f "$marker"
+            echo "restored ${MATCHED:-nothing}: not a cut round's save"
+            exit 0
+          fi
+          newer=()
+          [ ! -f "$marker" ] || newer=(-newer "$marker")
+          list="$RUNNER_TEMP/cas-refresh.list"
+          # (one `touch` for all of them: a restored CAS holds thousands of objects)
+          { find "$cas/testbin" -maxdepth 1 -type f "${newer[@]}" -regextype posix-extended -regex '.*/[0-9a-f]{64}(\.o)?' -print0
+            find "$cas/obj" -maxdepth 1 -type f "${newer[@]}" -name '*.o' ! -name '*.tmp.*' ! -name '*.s.*' ! -name '*.ssa.*' -print0
+          } 2>/dev/null > "$list" || true
+          n=$(tr -cd '\0' < "$list" | wc -c)
+          [ "$n" -eq 0 ] || xargs -0 touch -c -- < "$list"
+          touch "$marker"
+          echo "refreshed $n test objects, test binaries and objects ${newer:+newer than the last refresh }restored from $MATCHED"
+
       # (zig cross-links the scheduler CLI for arm64, whose decisions run under qemu-user against amd64's: the cache
       # pion-updater.yml and the station's workflows restore, else the pinned download)
       - name: Restore shared Zig 0.16.0 toolchain
@@ -3583,7 +3620,25 @@ jobs:
             exit "$rc"
           fi
           T0="$(date +%s)"
-          echo "Available CPUs: $(nproc)"
+          echo "Available CPUs: $(nproc), $(lscpu 2>/dev/null | sed -n 's/^Model name: *//p' | head -n 1)"
+          # (each part writes when it starts and ends, its status and the CPU its programs took, to a file of the run's
+          # (lanes.txt, appended: a part's own log is written from its start by a shell that would write over it), never
+          # to this step's output, which no part may block on at the deadline; "Show what each client-core part ran", the
+          # job's last step, prints it. Nothing here changes a part's status: taken first, every write allowed to fail,
+          # the part then exits with it)
+          lane_end() {
+            set +e
+            { times > "$RUNNER_TEMP/lane-$1.times"; } 2>/dev/null
+            { printf '[lane %s] end %s %s, cpu (user sys) %s\n' "$1" "$(date -u +%T)" "$3" "$(tail -n 1 "$RUNNER_TEMP/lane-$1.times")" >> "$RUNNER_TEMP/lanes.txt"; } 2>/dev/null
+            exit "$2"
+          }
+          lane_begin() {
+            { printf '[lane %s] start %s\n' "$1" "$(date -u +%T)" >> "$RUNNER_TEMP/lanes.txt"; } 2>/dev/null || true
+            # shellcheck disable=SC2064 # the part's name now, its status as it ends
+            trap "lane_end $1 \$? rc=\$?" EXIT
+            # shellcheck disable=SC2064
+            trap "trap - EXIT; lane_end $1 143 stopped" TERM
+          }
           # (to find why under pion 57380b7a no CAS key carries from one run to the next: what pionc's fingerprint reads,
           # compared between two runs. Delete once two consecutive main runs show the same pionc sha256 and warm hits. By name alone:
           # no other variable is printed, this log is public. Nothing here can fail the step)
@@ -3626,6 +3681,7 @@ jobs:
           ' pion/client-core/pion.toml > "$test_root/pion/client-core/pion.toml"
           (
             set -euo pipefail
+            lane_begin native
             node pion/client-core/scripts/check-structure.mjs --self-test
             node pion/client-core/scripts/check-structure.mjs
             # (a mermaid chart's words measured by the TypeScript core's table of Inter's advances)
@@ -3687,6 +3743,7 @@ jobs:
           # waited on below: one tested by `||` would run with `set -e` off and go on past a failure)
           (
             set -euo pipefail
+            lane_begin rules
             "$PIONC" fmt --check pion/rules
             # (release alone: the rules' tests check with a panic of each file's own (`<file>_must`), kept in every build;
             # check-structure.mjs refuses a `debug_assert` under pion/rules/packages/, which `--release` would leave out)
@@ -3761,6 +3818,7 @@ jobs:
           # plugin-conformance emit compared with amd64's below, byte for byte)
           (
             set -euo pipefail
+            lane_begin arm64
             zdir="$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0"
             if [ ! -x "$zdir/zig" ]; then
               mkdir -p "$RUNNER_TEMP/zig"
@@ -3786,6 +3844,7 @@ jobs:
           PID_ARM64=$!
           (
             set -euo pipefail
+            lane_begin core
             TIMEFORMAT="client-core format: %3R s"
             time "$PIONC" fmt --check pion/client-core
             cd "$test_root"
@@ -3911,6 +3970,16 @@ jobs:
             echo "::warning title=CI duration > 60s::pion-client-core-test took ${ELAPSED}s (> 60s budget)"
           fi
 
+      # (what each part of the test step ran, and on a run cut at its deadline what was still running, read from the
+      # files they wrote: last, after every step with a deadline, so it takes none of their time)
+      - name: Show what each client-core part ran
+        if: always()
+        timeout-minutes: 1
+        continue-on-error: true
+        run: |
+          cat "$RUNNER_TEMP/lanes.txt" 2>/dev/null || echo "(no part started)"
+          grep -E '^(✔|✖) ' "$RUNNER_TEMP/native.log" 2>/dev/null | tail -n 300 | sed 's/^/[native] /' || true
+
   # The live contract gate (`pion/client-core/test/live-contract-cloud-station.test.mjs`): the native `core_runtime`
   # with the real Rust shell (main's prebuilt `libstillfail_shell.so` of `scripts/native.ts`) signing in, reading
   # `/v1/me`, refreshing, opening `/v1/events`, signing out and talking to a station against loopback servers that
@@ -3962,6 +4031,7 @@ jobs:
             client/core-ts/src
             client/core-ts/test/station-fixture.ts
             client/core-ts/test/helpers.ts
+            client/core-ts/test/run.ts
             client/core-ts/package.json
             client/core-ts/pnpm-lock.yaml
             client/core-ts/pnpm-workspace.yaml
@@ -4070,6 +4140,10 @@ jobs:
             T1="$(date +%s)"
             node --test --test-timeout=90000 pion/client-core/test/parity-stateful.test.mjs
             echo "Stateful parity: $(( $(date +%s) - T1 ))s"
+            # (both cores' registers of what a database keeps up on one database: it runs that core itself too)
+            T2="$(date +%s)"
+            node --test --test-timeout=90000 pion/client-core/test/parity-maint.test.mjs
+            echo "Maintenance parity: $(( $(date +%s) - T2 ))s"
           ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
           PID_STATEFUL=$!
           node --test --test-timeout=60000 pion/client-core/test/live-contract-cloud-station.test.mjs

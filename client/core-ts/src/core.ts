@@ -207,6 +207,9 @@ export class Inner {
   deviceId: () => Effect.Effect<string, CoreError> = () =>
     Effect.catch(Effect.map(this.mesh(), (mesh) => mesh.deviceId()), () => readDeviceId(this.host));
   attention!: Attention;
+  /// When the UIs last asked anything of the core (`monotonicMs`): what a database keeps up of one statement waits
+  /// for the device to be idle (db/maintenance.ts `Quiet`).
+  asked = 0;
   choose!: Choose;
   /// A person's presets and starred models as their devices carry them (views/presets.ts).
   presets!: presetCalls.PresetViews;
@@ -555,6 +558,23 @@ export class Core {
       inner.data.onOldMd = (station, of, text) => ahead.refresh(station, of, text);
       // (what reading and showing them notes of the trees written after what pages wait for: data.ts `flushMd`)
       inner.data.mdTurn = () => inner.store.turn();
+      // (whether the device is idle for what a database keeps up of one statement, and that told: db/maintenance.ts)
+      // (never before a page had its first value and while one waits for its first: store.ts `firstViews`)
+      inner.data.maintFirst = () => inner.store.firstViews();
+      inner.data.maintTurn = () => inner.store.firstAnswered();
+      inner.data.maintQuiet = () => ({ since: inner.asked, hidden: inner.attention?.attend.shown() === false, firstPending: !inner.store.firstViewsOut() });
+      inner.data.maintTold = (event) => {
+        const span = inner.tracer.root("core.maint", Kind.Internal);
+        span.set("stillfail.task", event.task);
+        span.set("stillfail.steps", event.steps);
+        span.set("stillfail.tries", event.tries);
+        span.set("stillfail.opens", event.opens);
+        span.set("stillfail.forced", event.forced);
+        span.set("stillfail.ms", event.ms);
+        span.set("stillfail.outcome", event.outcome);
+        if (event.kind !== undefined) span.set("stillfail.kind", event.kind);
+        span.end();
+      };
       inner.data.onLogChange((table, station, id) => {
         if (table === "entry") ahead.thread(station, Number(id));
       });
@@ -1168,9 +1188,22 @@ export class Core {
     this.receive(client, message);
   }
 
-  /// A message from a UI. Answers and values go out through `Host.emit`.
+  /// A message from a UI. Answers and values go out through `Host.emit`; one that held the core long is told
+  /// (store.ts `heldTurn`).
   receive(client: ClientId, message: ClientMessage): void {
+    const t0 = this.inner.host.monotonicMs();
+    try {
+      this.#receive(client, message);
+    } finally {
+      this.inner.store.heldTurn(() => (message.kind === "call" ? `call:${message.call}` : message.kind === "subscribe" ? `subscribe:${message.subscribe.topic}` : message.kind), t0);
+    }
+  }
+
+  #receive(client: ClientId, message: ClientMessage): void {
     const inner = this.inner;
+    inner.asked = inner.host.monotonicMs();
+    // (a whole task waiting out the quiet it was interrupted in looks again: db/maintenance.ts `#cooled`)
+    inner.data?.maintWake();
     switch (message.kind) {
       case "subscribe": {
         const clientGen =

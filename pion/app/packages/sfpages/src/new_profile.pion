@@ -126,7 +126,7 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
       Some(id) => {
         n.login.set("")
         (core.say)(sf::t("web-pages.profiles.signedInAdded"))
-        (core.in_place)(.Profile(station, id))
+        profile_made(core, station, id)
       }
       None => ()
     }
@@ -465,7 +465,7 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
           n.login.set("")
           sent()
           (core.say)(sf::t("web-pages.profiles.signedInAdded"))
-          (core.in_place)(.Profile(station, settings::text(Some(v), "id")))
+          profile_made(core, station, settings::text(Some(v), "id"))
         }, refused)
       })
     }, loc="src/sfpages/new_profile.pion@stillfail")
@@ -552,7 +552,7 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
         match r {
           Ok(v) => {
             (core.say)(sf::t("web-pages.profiles.verifiedAdded"))
-            (core.in_place)(.Profile(station, settings::text(Some(v), "id")))
+            profile_made(core, station, settings::text(Some(v), "id"))
           }
           Err(e) => refused.set(settings::error_text(e))
         }
@@ -669,7 +669,7 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
 fn machine_offers_node(b : view::View, core : settings::Core, station : String, s : () -> Option[codec::Json], logins : () -> Option[codec::Json], sign_in : (String) -> Unit, tips : Option[sf::TipLayer]) -> Unit {
   machine_offers_list_node(b, core, station, fn() {
     sf::t("web-pages.profiles.machineSignedIn", args=[("station", if settings::text(s(), "name") != "" { settings::text(s(), "name") } else { sf::t("web-main.machine.this") })])
-  }, logins, fn(id) { (core.in_place)(.Profile(station, id)) }, sign_in, tips, frame=fn(x, heading, body) {
+  }, logins, fn(id) { profile_made(core, station, id) }, sign_in, tips, frame=fn(x, heading, body) {
     sf::style_node(x, fn() { ap_offers() }, loc="src/sfpages/new_profile.pion@stillfail")
     sf::pick_group_node(x, heading, body, loc="src/sfpages/new_profile.pion@stillfail")
   })
@@ -794,3 +794,14 @@ pub fn profiles_first_node(v : view::View, core : settings::Core, here : () -> s
 ///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: pf_first_offline
+
+///|
+/// Profile `id` made on `station` from this page: on to its page in this one's place, but where it was asked from a
+/// new chat with nothing to run (settings' profile_made_goes_back): back to that chat, its composer there now.
+fn profile_made(core : settings::Core, station : String, id : String) -> Unit {
+  if settings::profile_made_goes_back(station) {
+    sfbase::open_page(.NewChat)
+  } else {
+    (core.in_place)(.Profile(station, id))
+  }
+}

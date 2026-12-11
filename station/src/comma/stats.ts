@@ -47,11 +47,24 @@ const MAX_TEXT = 200;
 
 /// What one station of the workspace gave: its usage rows (`outflowUsage`'s, omitted on a fast chats-only build) and
 /// chats (`outflowChats`'), and the people its rows name. `station`: another station's id; none for this one.
-export type StationRows = { station?: string; usage?: Json; chats: Json[] };
+/// `gone`: given when it was read by key (`moved`), the chats asked that it no longer gives (outflow.ts `ChatKeys`);
+/// absent, its chats are all of the window's, and a chat of it not among them is gone.
+export type StationRows = { station?: string; usage?: Json; chats: Json[]; gone?: number[] };
+
+/// What moved of one station's chats, as its store or its `comma.changed` said: those chats (`threads`) and the chats of
+/// those sessions (`sessions`), or any of them (`whole`).
+export type Moved = { threads: Set<number>; sessions: Set<string>; whole: boolean };
+
+/// What moved, by station (`""`: this one): as the store or another station tells it (`station` the other's id).
+export type MovedSaid = { station?: string; threads?: readonly number[]; sessions?: readonly string[] };
+
+/// The chats a chats-only build asks by key, at most: past them it reads every station whole.
+export const MOVED_MOST = 64;
 
 /// Whether a build reads 31-day usage (`outflowUsage`) in addition to chats (`outflowChats`). Fast chat/read nudges
 /// only refresh chats so active workspaces do not trigger full 31-day usage scans every second across all peers.
-export type ReadOptions = { usage?: boolean };
+/// `moved`: only these stations (`""`: this one), each only the chats that moved unless `whole`.
+export type ReadOptions = { usage?: boolean; moved?: ReadonlyMap<string, Moved> };
 
 /// What a build reads: this station's rows, and those of each other station of the workspace that answered
 /// (`unread`, the ids of those that did not: their rows stay as they were).
@@ -382,6 +395,17 @@ export class RevIndex {
     return Number(this.#meta("rev") ?? 0);
   }
 
+  /// The rows of these keys that are not removed (a build's candidates to remove).
+  activeRows(keys: readonly string[]): { key: Uint8Array; json: string }[] {
+    const out: { key: Uint8Array; json: string }[] = [];
+    for (let off = 0; off < keys.length; off += LOOKUP_BATCH) {
+      const slice = keys.slice(off, off + LOOKUP_BATCH);
+      const stmt = this.#db.prepare(`SELECT CAST(key AS BLOB) AS key, json FROM ${this.#name} WHERE removed = 0 AND key IN (${slice.map(() => "?").join(",")})`);
+      out.push(...(stmt.all(...slice) as { key: Uint8Array; json: string }[]));
+    }
+    return out;
+  }
+
   since(since: number, limit: number, omitRemovedBodies = false): IndexRow[] {
     // The built-in wire encoders never use a removed row's old body. Other readers still receive it.
     const body = omitRemovedBodies ? "CASE WHEN removed IS NOT 0 THEN '' ELSE json END AS json" : "json";
@@ -663,6 +687,10 @@ export class RevIndex {
   }
 }
 
+/// Tells when the agents spent (`fast` false) or chats moved (`fast`, with what moved when it is known: none, every
+/// chat of every station), until the function it answers is called.
+export type Changes = (changed: (fast?: boolean, moved?: MovedSaid) => void) => () => void;
+
 export type UnreadRetryOptions = {
   baseMs?: number;
   maxMs?: number;
@@ -679,7 +707,7 @@ export class CommaStats {
   #again = false;
   #againUsage = false;
   #stops: (() => void)[] | null = null;
-  #nudge: (() => void) | null = null;
+  #nudge: ((moved?: MovedSaid) => void) | null = null;
   #closed = false;
   #stopRetry: (() => void) | null = null;
   #stopUnreadRetry: (() => void) | null = null;
@@ -691,12 +719,15 @@ export class CommaStats {
   readonly #retryMaxAttempts: number;
   readonly #after: (ms: number, f: () => void) => () => void;
   readonly #read: Read;
-  readonly #changes: (changed: (fast?: boolean) => void) => () => void;
+  readonly #changes: Changes;
+  /// What moved since the build under way began, by station (`""`: this one); `#movedAll`: of every station.
+  #moved = new Map<string, Moved>();
+  #movedAll = false;
 
   /// `changes`: tells when the agents spent or a chat moved, until the function it answers is called. `busyMs`: how long
   /// a statement waits for another's write before it is refused (`BUSY_MS`; a test holding the database's lock to see
   /// what is tried again gives less, each try else 5 s of its time).
-  constructor(path: string, read: Read, changes: (changed: (fast?: boolean) => void) => () => void, ready: Promise<void> = Promise.resolve(), busyMs = BUSY_MS, retry: UnreadRetryOptions = {}) {
+  constructor(path: string, read: Read, changes: Changes, ready: Promise<void> = Promise.resolve(), busyMs = BUSY_MS, retry: UnreadRetryOptions = {}) {
     this.#read = read;
     this.#changes = changes;
     this.#retryMs = retry.baseMs ?? UNREAD_RETRY_MS;
@@ -739,12 +770,12 @@ export class CommaStats {
     await mkdir(join(data, "comma-indexes"), { recursive: true, mode: 0o700 });
   }
 
-  static at(data: string, read: Read, changes: (changed: (fast?: boolean) => void) => () => void, ready?: Promise<void>, busyMs?: number, retry?: UnreadRetryOptions): CommaStats {
+  static at(data: string, read: Read, changes: Changes, ready?: Promise<void>, busyMs?: number, retry?: UnreadRetryOptions): CommaStats {
     return new CommaStats(join(data, "comma-stats.db"), read, changes, ready, busyMs, retry);
   }
 
   /// A workspace's index is never taken from the old, unscoped index: its owner is not known after a home change.
-  static inWorkspace(data: string, workspace: string, read: Read, changes: (changed: (fast?: boolean) => void) => () => void, retry?: UnreadRetryOptions): CommaStats {
+  static inWorkspace(data: string, workspace: string, read: Read, changes: Changes, retry?: UnreadRetryOptions): CommaStats {
     const dir = join(data, "comma-indexes");
     // Preserve JavaScript's whole string, including lone surrogates, rather than folding them to U+FFFD in UTF-8.
     const name = createHash("sha256").update(workspace, "utf16le").digest("hex");
@@ -757,8 +788,9 @@ export class CommaStats {
     if (this.#closed || this.#stops !== null) return;
     let chatsSettle: (() => void) | null = null;
     let usageSettle: (() => void) | null = null;
-    const schedule = (fast = false) => {
+    const schedule = (fast = false, moved?: MovedSaid) => {
       if (fast === true) {
+        this.#note(moved);
         if (chatsSettle !== null) return;
         chatsSettle = this.#after(FAST_SETTLE_MS, () => { // timer: burst debouncing
           chatsSettle = null;
@@ -777,7 +809,7 @@ export class CommaStats {
       });
     };
     const stopChanges = this.#changes(schedule);
-    this.#nudge = () => schedule(true);
+    this.#nudge = (moved) => schedule(true, moved);
     const tick = () => {
       chatsSettle?.();
       chatsSettle = null;
@@ -792,9 +824,38 @@ export class CommaStats {
     this.build(true);
   }
 
-  /// Schedules a fast chats-only build once started (for peer chat-change pushes).
-  nudge(): void {
-    this.#nudge?.();
+  /// Schedules a fast chats-only build once started (for peer chat-change pushes): of what moved, when it is said.
+  nudge(moved?: MovedSaid): void {
+    this.#nudge?.(moved);
+  }
+
+  /// Keeps what moved for the next chats-only build: none said, every chat of every station; a station's with neither
+  /// chats nor sessions, every chat of it.
+  #note(moved?: MovedSaid): void {
+    if (moved === undefined) { this.#movedAll = true; return; }
+    const at = moved.station ?? "";
+    let m = this.#moved.get(at);
+    if (m === undefined) { m = { threads: new Set(), sessions: new Set(), whole: false }; this.#moved.set(at, m); }
+    if (moved.threads === undefined && moved.sessions === undefined) { m.whole = true; return; }
+    for (const t of moved.threads ?? []) if (Number.isSafeInteger(t) && t > 0) m.threads.add(t);
+    for (const k of moved.sessions ?? []) if (typeof k === "string") m.sessions.add(k);
+  }
+
+  /// What moved since it was last taken, now taken.
+  #takeMoved(): { all: boolean; by: Map<string, Moved> } {
+    const taken = { all: this.#movedAll, by: this.#moved };
+    this.#movedAll = false;
+    this.#moved = new Map();
+    return taken;
+  }
+
+  /// What a build took and did not read, kept again for the next one.
+  #keepMoved(all: boolean, by: ReadonlyMap<string, Moved>): void {
+    if (all) this.#movedAll = true;
+    for (const [at, m] of by) {
+      if (m.whole) { this.#note({ station: at === "" ? undefined : at }); continue; }
+      this.#note({ ...(at === "" ? {} : { station: at }), threads: [...m.threads], sessions: [...m.sessions] });
+    }
   }
 
   /// Rebuilds immediately when the previous build left peers unread or failed (for example on Comma reconnect).
@@ -833,10 +894,28 @@ export class CommaStats {
     }
     const now = wall.now();
     const from = buildFrom(now);
-    this.#building = this.#read(from, now, { usage: includeUsage })
+    // A chats-only build reads only what moved (outflow.ts `ChatKeys`) while that is known and few; a build with usage,
+    // one after a change said without what moved, or past MOVED_MOST reads every station whole.
+    const taken = this.#takeMoved();
+    let moved: Map<string, Moved> | undefined;
+    if (!includeUsage && !taken.all && taken.by.size > 0) {
+      // A station said to have moved nothing (keys, none of them) is not read; none left, nothing is built. One never
+      // noted (a retry, `rebuildIfUnread`) is read whole.
+      const by = new Map([...taken.by].filter(([, m]) => m.whole || m.threads.size + m.sessions.size > 0));
+      if (by.size === 0) return;
+      let count = 0;
+      for (const m of by.values()) count += m.threads.size + m.sessions.size;
+      if (count <= MOVED_MOST) moved = by;
+    }
+    this.#building = this.#read(from, now, { usage: includeUsage, ...(moved === undefined ? {} : { moved }) })
       .then(async ({ stations, unread, valid }) => {
-        await this.#applyBuild(stations, unread, from, valid, includeUsage);
+        await this.#applyBuild(stations, unread, from, valid, includeUsage, moved);
         if (this.#closed || (valid !== undefined && !valid())) return;
+        // A station not read this time is read again: what moved of it, or all of it after a whole build.
+        for (const at of unread) {
+          const m = moved?.get(at);
+          this.#keepMoved(false, new Map([[at, m ?? { threads: new Set(), sessions: new Set(), whole: true }]]));
+        }
         if (unread.length > 0) {
           this.#hasUnread = true;
           if (includeUsage) this.#unreadNeedsUsage = true;
@@ -855,6 +934,7 @@ export class CommaStats {
       .catch((e) => {
         log.info("comma", "the statistics were not read this time", { error: (e as Error).message });
         if (!this.#closed) {
+          this.#keepMoved(taken.all, taken.by);
           this.#hasUnread = true;
           if (includeUsage) this.#unreadNeedsUsage = true;
           this.#scheduleUnreadRetry();
@@ -921,8 +1001,9 @@ export class CommaStats {
 
   // Prepare only as a build needs it. Each batch commits and yields so a first build on an old database does not
   // parse its whole history in one turn; another station's older writer is followed by the index's triggers.
-  async #applyBuild(stations: StationRows[], unread: string[], from: number, valid: () => boolean = () => true, includeUsage = true): Promise<void> {
+  async #applyBuild(stations: StationRows[], unread: string[], from: number, valid: () => boolean = () => true, includeUsage = true, moved?: ReadonlyMap<string, Moved>): Promise<void> {
     const built = await this.#buildRows(stations, from, valid);
+    const gone = moved === undefined ? undefined : this.#goneOf(stations, unread);
     if (built === null || this.#closed || !valid()) return;
     let installed = false;
     let retryMs = 25;
@@ -932,7 +1013,7 @@ export class CommaStats {
       try {
         if (!includeUsage) {
           if (!valid()) return;
-          if (this.#apply(built, unread, false, 0, false) !== null) return;
+          if (this.#apply(built, unread, false, 0, false, gone) !== null) return;
         } else {
           if (!installed) { noteOwnWrite(this.#db, () => installStatsAge(this.#db)); installed = true; }
           const ready = statsAgeReady(this.#db, 0) || noteOwnWrite(this.#db, () => statsAgeStep(this.#db)).done;
@@ -981,7 +1062,31 @@ export class CommaStats {
     return this.#apply({ fromDay, stats, tasks }, unread, false, 0, includeUsage)!;
   }
 
-  #apply(built: { fromDay: string; stats: Map<string, { kind: string; json: string }>; tasks: Map<string, { kind: string; json: string }> }, unread: string[], indexed: boolean, dirtyLimit: number | null = 0, includeUsage = true): { stats: number; tasks: number } | null {
+  /// What a build of some stations (`moved`) takes away of the Task index: each station read whole, every chat of it not
+  /// given; each read by key, the chats it says are gone. `candidates`: the Task rows that could go, when none was read
+  /// whole (else every row is looked at).
+  #goneOf(stations: StationRows[], unread: string[]): { drop: (row: Json) => boolean; candidates?: () => { key: Uint8Array; json: string }[] } {
+    const skipped = new Set(unread);
+    const byStation = new Map<string, StationRows>();
+    for (const s of stations) byStation.set(s.station ?? "", s);
+    const refs = new Set<string>();
+    let whole = false;
+    for (const s of stations) {
+      if (s.gone === undefined) { whole = true; continue; }
+      for (const t of s.gone) refs.add(chatRef(t, s.station));
+    }
+    const drop = (row: Json) => {
+      const at = typeof row?.station === "string" ? row.station : "";
+      if (skipped.has(at)) return false;
+      const s = byStation.get(at);
+      if (s === undefined) return false;
+      return s.gone === undefined || refs.has(row.task);
+    };
+    return whole ? { drop } : { drop, candidates: () => this.tasks.activeRows([...refs]) };
+  }
+
+  #apply(built: { fromDay: string; stats: Map<string, { kind: string; json: string }>; tasks: Map<string, { kind: string; json: string }> }, unread: string[], indexed: boolean, dirtyLimit: number | null = 0, includeUsage = true,
+    gone?: { drop: (row: Json) => boolean; candidates?: () => { key: Uint8Array; json: string }[] }): { stats: number; tasks: number } | null {
     const { fromDay, stats, tasks } = built;
     const skipped = new Set(unread);
     const read = (row: Json) => !skipped.has(row.station ?? "");
@@ -1000,7 +1105,7 @@ export class CommaStats {
           ? this.stats.write(stats, (row) => row.day !== undefined && row.day >= fromDay && read(row),
               indexed ? () => statsAgeCandidates(this.#db, fromDay) : undefined)
           : this.stats.write(stats, () => false, () => []),
-        tasks: this.tasks.write(tasks, read),
+        tasks: gone === undefined ? this.tasks.write(tasks, read) : this.tasks.write(tasks, gone.drop, gone.candidates),
       };
       this.#db.exec("COMMIT");
       this.stats.commitCache();

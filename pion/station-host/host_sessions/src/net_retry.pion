@@ -14,7 +14,8 @@ import "station_store"
 //   a turn of that runtime reaching its model wakes them all, 2 s apart.
 // - A start that failed so before its prompt went (an empty agy catalog's words too) ends failed and its messages stay
 //   held (`failed_input`) until `NET_REDELIVER` hands them again, a few times (`START_RETRY_MOST`), then it is left for
-//   a person.
+//   a person. One whose process said it could not dial its model service (`AGY_UNREACHED_ERR`, acp.pion
+//   `acp_agy_unopened`) is handed again as such a turn is tried, `NET_RETRY_MOST` times (`unreached`).
 // - Its chat is told once for a run of them: only when the last entry of its thread is not that notice already.
 // The counts are the sessions actor's alone (its thread), kept by data directory as `MID_TURN_WAITS` is.
 
@@ -117,7 +118,8 @@ fn net_failed(
   // (a turn of its own that held no message, a try at its model above all, is tried again as a turn: nothing to hand)
   let went = !run.opening || run.pending.is_none()
   let tries = net_count_of(if went { NET_RETRIES } else { NET_STARTS }, owner, key)
-  match sessions_actors::transient_step("network", went, false, false, false, tries) {
+  let reason = if !went && error_msg.contains(AGY_UNREACHED_ERR) { "unreached" } else { "network" }
+  match sessions_actors::transient_step(reason, went, false, false, false, tries) {
     sessions_actors::TransientStep::TryTurnAgain(secs) => net_retry_wait(w_opt, engine, db, owner, key, runtime, run, error_msg, net_seconds(secs), now_ms, now_mono_ms)
     sessions_actors::TransientStep::TryStartAgain(secs) => {
       // (its messages held, never handed before it is time: handed again by `net_redeliver_due`)

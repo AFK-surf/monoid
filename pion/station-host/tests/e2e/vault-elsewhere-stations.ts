@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
 import { adminCall, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
-import { pair } from "./fault-replica-retire-harness.ts";
+import { pair, type Launched } from "./fault-replica-retire-harness.ts";
 
 export const TOKEN = "tok-elsewhere-0123456789abcdef";
 
@@ -31,16 +31,21 @@ function mcpCall(port: number, token: string, name: string, args: Record<string,
   });
 }
 
-const profile = { id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] };
+export const profile = { id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] };
 
 /// cedar and orchard in w1 (orchard's environment `orchardEnv`), bob a member on cedar's member door with a chat there.
 export async function stations(orchardEnv: Record<string, string> = {}) {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const two = await pair(["cedar", "orchard"], [{ language: "zh", profiles: [profile], connects: [] }, { language: "zh", profiles: [profile], connects: [] }], [{}, orchardEnv], [false, false], grantKeys);
-  const [cedar] = two.stations;
+  const chat = await chatOn(two.stations[0], two.a.id, two.a.data, signMemberJwt);
+  return { two, ...chat, close: async () => { await chat.close(); for (const s of two.stations) await s.stop().catch(() => {}); } };
+}
+
+/// bob, a member on the member door of `cedar` (station `id`, its data `data`), with a chat there.
+export async function chatOn(cedar: Launched, id: string, data: string, signMemberJwt: ReturnType<typeof makeGrantKeysAndSigner>["signMemberJwt"]) {
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
-  const bob = (await openAdminConn(ep, two.a.id, `127.0.0.1:${cedar.meshPort()}`, signMemberJwt("w1", ep.id(), "owner", { sub: "u_bob", email: "bob@x.com" }))).conn;
+  const bob = (await openAdminConn(ep, id, `127.0.0.1:${cedar.meshPort()}`, signMemberJwt("w1", ep.id(), "owner", { sub: "u_bob", email: "bob@x.com" }))).conn;
   const call = async (conn: Connection, method: string, path: string, body?: unknown) => {
     const r = await adminCall(conn, method, path, body === undefined ? {} : { "content-type": "application/json" }, body === undefined ? undefined : Buffer.from(JSON.stringify(body)));
     return { status: r.status, body: r.body, json: (() => { try { return JSON.parse(r.body); } catch { return null; } })() };
@@ -48,10 +53,10 @@ export async function stations(orchardEnv: Record<string, string> = {}) {
   const made = await call(bob, "POST", "/sessions", { runtime: "claude", profile: "p", title: "Router" });
   assert.equal(made.status, 200, made.body);
   const key = made.json.key as string;
-  const db = new DatabaseSync(join(two.a.data, "stillfail.db"), { timeout: 5000 });
+  const db = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5000 });
   const token = (db.prepare("SELECT token FROM sessions WHERE key = ?").get(key) as { token: string }).token;
   const workspace = (db.prepare("SELECT workspace FROM sessions WHERE key = ?").get(key) as { workspace: string }).workspace;
-  const mcp = (name: string, args: Record<string, unknown>) => mcpCall(two.stations[0].door, token, name, args);
+  const mcp = (name: string, args: Record<string, unknown>) => mcpCall(cedar.door, token, name, args);
   const cardOf = (request: string) => db.prepare("SELECT text, card FROM entries WHERE card LIKE ? ORDER BY n DESC LIMIT 1").get(`%${request}%`) as { text: string; card: string } | undefined;
   const told = (like: string) => (db.prepare("SELECT text FROM entries WHERE author_kind = 'station' AND text LIKE ? ORDER BY n DESC LIMIT 1").get(like) as { text: string } | undefined)?.text;
   const requestOf = (text: string) => /request (r_[0-9A-Z]+)/.exec(text)?.[1] ?? assert.fail(`no request in: ${text}`);
@@ -75,7 +80,6 @@ export async function stations(orchardEnv: Record<string, string> = {}) {
   const close = async () => {
     db.close();
     await ep.close();
-    for (const s of two.stations) await s.stop().catch(() => {});
   };
-  return { two, bob, call, key, db, workspace, mcp, cardOf, told, requestOf, pending, keepToken, granted, close };
+  return { bob, call, key, db, workspace, mcp, cardOf, told, requestOf, pending, keepToken, granted, close };
 }

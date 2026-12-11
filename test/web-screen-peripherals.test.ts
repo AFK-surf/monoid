@@ -243,6 +243,73 @@ for (const lostControl of [true, false]) {
   });
 }
 
+/// A page whose canvas holds the pointer for view "mbui-1" (the browser granted it), the pointer's events dispatched as
+/// the window gets them and the inputs sent kept.
+function lockedPage(t: TestContext) {
+  const canvas = { requestPointerLock: () => undefined };
+  const doc = new class extends EventTarget {
+    pointerLockElement: typeof canvas | null = null;
+    exitPointerLock(): void {
+      this.pointerLockElement = null;
+      this.dispatchEvent(new Event("pointerlockchange"));
+    }
+  }();
+  const target = new EventTarget();
+  const globals = { document: doc, addEventListener: target.addEventListener.bind(target) };
+  for (const [name, value] of Object.entries(globals)) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, name, previous);
+      else Reflect.deleteProperty(globalThis, name);
+    });
+  }
+  const inputs: Array<{ view: string; input: Record<string, unknown> }> = [];
+  const page = new ScreenPeripherals({
+    post: (message) => {
+      const m = message as { call: string; params: { view: string; input: Record<string, unknown> } };
+      if (m.call === "screen.input") inputs.push(m.params);
+    },
+    canvas: () => canvas as unknown as HTMLCanvasElement,
+  });
+  page.fromApp({ id: 7, call: "screen.view", params: { view: "mbui-1" } });
+  page.fromCore({ id: 7, value: { state: { phase: "live", control: true, pointerLock: true } } });
+  page.fromApp({ id: 8, call: "screen.input", params: { view: "mbui-1", input: { t: "pointer", kind: "down", x: 0.5, y: 0.5, buttons: 1 } } });
+  page.fromApp({ id: 9, call: "screen.input", params: { view: "mbui-1", input: { t: "pointer", kind: "up", x: 0.5, y: 0.5, buttons: 0 } } });
+  doc.pointerLockElement = canvas;
+  doc.dispatchEvent(new Event("pointerlockchange"));
+  return {
+    inputs,
+    pointer: (type: string, buttons: number) => target.dispatchEvent(Object.assign(new Event(type), { buttons, movementX: 0, movementY: 0 })),
+    /// the browser lets the lock go by itself (Esc, the window out of focus)
+    lost: () => {
+      doc.pointerLockElement = null;
+      doc.dispatchEvent(new Event("pointerlockchange"));
+    },
+  };
+}
+
+test("buttons pressed while the pointer is held are sent up as the browser lets the lock go before their up", (t) => {
+  const p = lockedPage(t);
+  p.pointer("pointerdown", 2);
+  p.pointer("pointerdown", 6);
+  assert.deepEqual(p.inputs.map((i) => [i.input.kind, i.input.buttons]), [["down", 2], ["down", 6]]);
+  p.lost();
+  assert.deepEqual(p.inputs.at(-1), { view: "mbui-1", input: { t: "pointer", kind: "up", x: 0.5, y: 0.5, buttons: 0, relative: true } });
+  // (their own up come after, the lock gone: the app's, nothing of #held's sent; lost again, nothing)
+  p.pointer("pointerup", 0);
+  p.lost();
+  assert.equal(p.inputs.length, 3);
+});
+
+test("buttons pressed and let go while the pointer is held: nothing more sent as the lock goes", (t) => {
+  const p = lockedPage(t);
+  p.pointer("pointerdown", 2);
+  p.pointer("pointerup", 0);
+  p.lost();
+  assert.deepEqual(p.inputs.map((i) => [i.input.kind, i.input.buttons]), [["down", 2], ["up", 0]]);
+});
+
 function gamepadPage(t: TestContext) {
   const frames = new Map<number, FrameRequestCallback>();
   let nextFrame = 0;
