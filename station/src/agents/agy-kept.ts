@@ -8,10 +8,11 @@
 // text-only one's that nothing names (ops/storage.ts `relieveAgyOrphans`, each round of archive upkeep and on a low
 // disk). Pion's is station_drivers `agy_kept`; both are held to
 // `station/test/fixtures/agy-kept.json`.
-import { lstat, mkdir, readdir, realpath, rm } from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
+import { lstat, mkdir, readdir, realpath, rmdir, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { within } from "../ops/paths.ts";
-import { walkBounded } from "../ops/walk.ts";
+import { WALK_YIELD_EVERY, walkBounded, yieldLoop } from "../ops/walk.ts";
 import { sharedTranscripts } from "../read/transcript.ts";
 import { withLock } from "../sessions/archive.ts";
 
@@ -89,7 +90,8 @@ export const AGY_BRAIN_WALK = { maxEntries: 20_000, maxDepth: 32 } as const;
 
 /// When anything of `kept` was last written: its database files, annotations, and every entry of its brain (a file
 /// written in place inside it changes no directory's time above it); null where none of it is there, `Infinity` where its
-/// brain could not be looked through whole (too large, too deep, unreadable): such a one is never let go for its age.
+/// brain could not be looked through whole (too large, too deep, unreadable, another file system mounted in it): such a
+/// one is never let go for its age.
 export async function agyLastWritten(kept: AgyKept): Promise<number | null> {
   let at: number | null = null;
   for (const p of [...kept.db, kept.annotations]) {
@@ -104,7 +106,7 @@ export async function agyLastWritten(kept: AgyKept): Promise<number | null> {
   const walked = await walkBounded(kept.brain, (e) => {
     if (e.stats !== null) at = Math.max(at ?? 0, Number(e.stats.mtimeMs));
   }, { stat: true, ...AGY_BRAIN_WALK, onError: () => void (failed = true) });
-  return walked.truncated || failed ? Number.POSITIVE_INFINITY : at;
+  return walked.truncated || failed || walked.crossed > 0 ? Number.POSITIVE_INFINITY : at;
 }
 
 /// Whether nothing of `kept` is there but its scratch (none at all included): nothing left of it to let go but with its
@@ -154,19 +156,40 @@ export async function agyLetGo(kept: AgyKept, realData: string, opts: { keepScra
   return freed;
 }
 
-/// A path's blocks, then the path removed (a directory whole). Never through a link.
-async function removed(path: string): Promise<number> {
-  const st = await lstat(path).catch(() => null);
+/// How deep `agyRemoveOneFs` goes into a directory: what is deeper stays, and so do the directories above it.
+const AGY_REMOVE_DEPTH = 256;
+
+/// `path` removed, a directory from the bottom up, on its own file system alone (Pion host_upkeep `remove_tree_under_root`,
+/// `upkeep_rm_rf_one_fs`): never through a link (one is removed as itself), never into a directory of another file system
+/// mounted in it, which stays with the directories above it. The blocks of what went. (`look`: the lstat it goes by.)
+export async function agyRemoveOneFs(path: string, look: (p: string) => Promise<BigIntStats> = (p) => lstat(p, { bigint: true })): Promise<number> {
+  const st = await look(path).catch(() => null);
   if (st === null) return 0;
-  let bytes = blocks(st);
-  if (st.isDirectory()) {
-    await walkBounded(path, (e) => {
-      if (e.stats !== null) bytes += blocks(e.stats);
-    }, { stat: true, maxEntries: 2_000_000, maxDepth: 256, maxDurationMs: 60_000 });
-  }
-  await rm(path, { recursive: true, force: true });
+  if (!st.isDirectory()) return (await unlink(path).then(() => true, () => false)) ? blocks(st) : 0;
+  const dev = st.dev;
+  let bytes = 0;
+  let seen = 0;
+  const down = async (dir: string, depth: number): Promise<void> => {
+    for (const name of await readdir(dir).catch(() => [] as string[])) {
+      if (++seen % WALK_YIELD_EVERY === 0) await yieldLoop();
+      const p = join(dir, name);
+      const s = await look(p).catch(() => null);
+      if (s === null) continue;
+      if (!s.isDirectory()) {
+        if (await unlink(p).then(() => true, () => false)) bytes += blocks(s);
+        continue;
+      }
+      if (s.dev !== dev || depth >= AGY_REMOVE_DEPTH) continue;
+      await down(p, depth + 1);
+      if (await rmdir(p).then(() => true, () => false)) bytes += blocks(s);
+    }
+  };
+  await down(path, 1);
+  if (await rmdir(path).then(() => true, () => false)) bytes += blocks(st);
   return bytes;
 }
+
+const removed = (path: string) => agyRemoveOneFs(path);
 
 const blocks = (st: { blocks?: number | bigint; size: number | bigint }) =>
   st.blocks !== undefined && Number(st.blocks) >= 0 ? Number(st.blocks) * 512 : Number(st.size);

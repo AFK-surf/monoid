@@ -35,7 +35,8 @@ let AGY_BRAIN_MAX_DEPTH : Int = 32
 
 /// When anything of `k` was last written, in ms: its database files, annotations, and every entry of its brain (a file
 /// written in place inside it changes no directory's time above it); None where none of it is there, the largest time
-/// where its brain could not be looked through whole (too large, too deep, unreadable): never let go for its age.
+/// where its brain could not be looked through whole (too large, too deep, unreadable, another file system mounted in
+/// it): never let go for its age.
 pub fn agy_last_written(k : station_drivers::AgyKept) -> Option[Int64] {
   let mut at : Option[Int64] = None
   let paths : Array[String] = []
@@ -51,14 +52,15 @@ pub fn agy_last_written(k : station_drivers::AgyKept) -> Option[Int64] {
   if b.kind <= 0 { return at }
   let own = match at { Some(a) => if b.mtime > a { b.mtime } else { a }; None => b.mtime }
   if b.kind != 1 { return Some(own) }
-  match agy_brain_newest(k.brain, own) {
+  match agy_brain_newest(k.brain, b.dev, own) {
     Some(t) => Some(t)
     None => Some(9223372036854775807L)
   }
 }
 
-// The latest time of anything under directory `dir`, `at` at least; None where it could not be looked through whole.
-fn agy_brain_newest(dir : String, at : Int64) -> Option[Int64] {
+// The latest time of anything under directory `dir` (on file system `dev`), `at` at least; None where it could not be
+// looked through whole, a directory of another file system in it too (agy-kept.ts: `walkBounded`'s `crossed`).
+fn agy_brain_newest(dir : String, dev : Int64, at : Int64) -> Option[Int64] {
   let mut newest = at
   let mut seen = 0
   let stack : Array[(String, Int)] = [(dir, 0)]
@@ -73,7 +75,7 @@ fn agy_brain_newest(dir : String, at : Int64) -> Option[Int64] {
       if st.kind <= 0 { return None }
       if st.mtime > newest { newest = st.mtime }
       if st.kind == 1 {
-        if depth + 1 >= AGY_BRAIN_MAX_DEPTH { return None }
+        if st.dev != dev || depth + 1 >= AGY_BRAIN_MAX_DEPTH { return None }
         stack.push((p, depth + 1))
       }
     }
@@ -173,12 +175,13 @@ pub fn drop_left_agy(db : sql_db::Db, data : String, key : String, id : String, 
     if !agy_left_gone(db, key, id) { return 0 }
     let mut n = 0
     for home in agy_homes(real_data) {
+      // (one with nothing left but its scratch is not walked through)
       match station_drivers::agy_kept(home, id, "/") {
-        Some(k) => match agy_last_written(k) {
-          Some(at) if !agy_only_scratch(k) && now - at >= LEFT_PACK_AFTER_MS => n = n + agy_let_go(k, real_data, true)
+        Some(k) if !agy_only_scratch(k) => match agy_last_written(k) {
+          Some(at) if now - at >= LEFT_PACK_AFTER_MS => n = n + agy_let_go(k, real_data, true)
           _ => ()
         }
-        None => ()
+        _ => ()
       }
     }
     n
@@ -218,6 +221,19 @@ pub fn agy_only_scratch(k : station_drivers::AgyKept) -> Bool {
 /// `AGY_ORPHANS_PER_ROUND`).
 pub let AGY_ORPHANS_PER_ROUND : Int = 64
 
+// No session names Antigravity conversation `id` and the station keeps no transcript of it (storage.ts
+// `relieveAgyOrphans`).
+fn agy_orphan(db : sql_db::Db, real_data : String, id : String) -> Result[Bool, String] {
+  if transcript_referenced(db, "agy", id)? { return Ok(false) }
+  let base = real_data + "/transcripts/agy/" + id
+  Ok(stat(base + ".jsonl").kind <= 0 && stat(base + ".jsonl.zst").kind <= 0)
+}
+
+// Nothing of `k` was written for a day.
+fn agy_day_old(k : station_drivers::AgyKept, now : Int64) -> Bool {
+  match agy_last_written(k) { Some(at) => now - at >= 86400000L; None => false }
+}
+
 /// Antigravity conversations in every home under `<data>/homes` no session names, the station keeps no transcript of and
 /// nothing of which was written for a day, let go whole (storage.ts `relieveAgyOrphans`): each round of archive upkeep
 /// and on a low disk. At most `most`, stopping before the next once `stop` says so; their brains, relative to `<data>`.
@@ -247,15 +263,16 @@ pub fn relieve_agy_orphans(db : sql_db::Db, data : String, now : Int64, most : I
     for id in ids {
       if gone.length() >= most || stop() { break }
       let k = match station_drivers::agy_kept(home, id, "/") { Some(k) => k; None => continue }
-      match agy_last_written(k) { Some(at) if now - at >= 86400000L => (); _ => continue }
-      match transcript_referenced(db, "agy", id) {
-        Ok(true) => continue
-        Ok(false) => ()
+      // (what costs nothing first, so that one a session names is never walked through each round; all of it asked again
+      // under the lock before it goes)
+      match agy_orphan(db, real_data, id) {
+        Ok(true) => ()
+        Ok(false) => continue
         Err(_) => return gone
       }
-      if stat(real_data + "/transcripts/agy/" + id + ".jsonl").kind > 0 || stat(real_data + "/transcripts/agy/" + id + ".jsonl.zst").kind > 0 { continue }
+      if !agy_day_old(k, now) { continue }
       let n = agy_locked(data, fn() -> Int {
-        match transcript_referenced(db, "agy", id) { Ok(false) => agy_let_go(k, real_data, false); _ => 0 }
+        match agy_orphan(db, real_data, id) { Ok(true) if agy_day_old(k, now) => agy_let_go(k, real_data, false); _ => 0 }
       }).unwrap_or(0)
       if n > 0 {
         gone.push(if k.brain.starts_with(real_data + "/") { k.brain.slice(real_data.length() + 1, k.brain.length()) } else { k.brain })

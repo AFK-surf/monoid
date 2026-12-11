@@ -903,16 +903,20 @@ export async function relieveAgyOrphans(
     for (const id of [...ids].sort()) {
       if (gone.length >= most || (await stop())) break;
       const kept = agyKept(home, id)!;
-      const written = await agyLastWritten(kept);
-      if (written === null || now - written < AGY_ORPHAN_MS) continue;
-      let referenced = true;
+      // (what costs nothing first, so that one a session names is never walked through each round; all of it asked again
+      // under the lock before it goes)
+      const orphan = async () => !store.transcriptReferenced("agy", id, "") && !(await there(join(transcripts, `${id}.jsonl`))) && !(await there(join(transcripts, `${id}.jsonl.zst`)));
+      const old = async () => {
+        const written = await agyLastWritten(kept);
+        return written !== null && now - written >= AGY_ORPHAN_MS;
+      };
       try {
-        referenced = store.transcriptReferenced("agy", id, "");
+        if (!(await orphan())) continue;
       } catch {
         return gone;
       }
-      if (referenced || (await there(join(transcripts, `${id}.jsonl`))) || (await there(join(transcripts, `${id}.jsonl.zst`)))) continue;
-      const bytes = await withAgyLock(data, async () => (store.transcriptReferenced("agy", id, "") ? 0 : await agyLetGo(kept, realData))).catch(() => 0);
+      if (!(await old())) continue;
+      const bytes = await withAgyLock(data, async () => ((await orphan()) && (await old()) ? await agyLetGo(kept, realData) : 0)).catch(() => 0);
       if (bytes > 0) {
         const relPath = relative(realData, kept.brain);
         log.info("hub", "reclaimed orphan transcript", { path: relPath, runtime: "agy", bytes });

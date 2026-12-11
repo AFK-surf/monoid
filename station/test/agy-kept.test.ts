@@ -3,11 +3,13 @@
 // later, the current one never; from the home it was brought in from; its derived caches once archived, with no backup
 // target; a text-only run's that nothing names, on a low disk. And the paths are Pion's (`station/test/fixtures/agy-kept.json`).
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { AGY_REMADE, agyKept, agyLastWritten, agyLetGo, type AgyKept } from "../src/agents/agy-kept.ts";
+import { AGY_REMADE, agyKept, agyLastWritten, agyLetGo, agyRemoveOneFs, type AgyKept } from "../src/agents/agy-kept.ts";
 import { wall } from "../src/ops/fibers.ts";
 import { AGY_ORPHANS_PER_ROUND, relieveAgyOrphans, relieveOrphanTranscripts } from "../src/ops/storage.ts";
 import { readBackupConfig } from "../src/replica/backup-config.ts";
@@ -257,5 +259,58 @@ test("letting a conversation go never follows a link on the way to it: what anot
   await agyLetGo(kept, realpathSync(data));
   assert.ok(!existsSync(kept.db[0]!), "its own database goes");
   assert.equal(readFileSync(join(elsewhere, ID(4), "theirs.md"), "utf8"), "theirs", "the linked directory's stays");
+  await r.close();
+});
+
+test("letting a conversation go stays on its own file system: a directory of another one mounted in its brain stays, with the directories above it, and the rest goes", async () => {
+  const [r] = coldRig();
+  const home = r.config.profiles[0]!.home;
+  const kept = keep(home, ID(3), 0);
+  const mounted = join(kept.brain, ".system_generated", "logs");
+  writeFileSync(join(mounted, "theirs.md"), "theirs");
+  // (the lstat it goes by says `logs` is of another file system, as a mount there would be)
+  const look = async (p: string) => {
+    const st = await lstat(p, { bigint: true });
+    if (p === mounted) Object.defineProperty(st, "dev", { value: st.dev + 1n });
+    return st;
+  };
+  const freed = await agyRemoveOneFs(kept.brain, look);
+  assert.ok(freed > 0, "what is on its own file system went");
+  assert.equal(readFileSync(join(mounted, "theirs.md"), "utf8"), "theirs", "what the other file system keeps stays");
+  assert.ok(!existsSync(join(kept.brain, "task.md")) && !existsSync(kept.scratch), "the rest of its brain went");
+  assert.ok(existsSync(join(kept.brain, ".system_generated")), "the directories above the mount stay");
+  await r.close();
+});
+
+test("a brain with another file system mounted in it is taken for written now, and nothing of what is mounted goes as its conversation is let go", { skip: (process.platform !== "linux" || process.getuid?.() !== 0) && "mounting a file system needs root on Linux" }, async (t) => {
+  const [r] = coldRig();
+  const home = r.config.profiles[0]!.home;
+  const dayAgo = wall.now() - 86_400_000 - 60_000;
+  const kept = keep(home, ID(2), dayAgo);
+  const mounted = join(kept.brain, "mnt");
+  mkdirSync(mounted);
+  utimesSync(mounted, dayAgo / 1000, dayAgo / 1000);
+  utimesSync(kept.brain, dayAgo / 1000, dayAgo / 1000);
+  try {
+    execFileSync("mount", ["-t", "tmpfs", "-o", "size=1m", "tmpfs", mounted], { stdio: "ignore" });
+  } catch {
+    t.skip("tmpfs cannot be mounted here");
+    await r.close();
+    return;
+  }
+  try {
+    writeFileSync(join(mounted, "theirs.md"), "theirs");
+    utimesSync(join(mounted, "theirs.md"), dayAgo / 1000, dayAgo / 1000);
+    utimesSync(mounted, dayAgo / 1000, dayAgo / 1000);
+    assert.notEqual(lstatSync(mounted).dev, lstatSync(kept.brain).dev);
+    assert.equal(await agyLastWritten(kept), Number.POSITIVE_INFINITY, "not looked through whole");
+    await relieveAgyOrphans(r.config.dataDir, wall.now(), r.store);
+    assert.ok(allOf(kept), "never let go for its age");
+    await agyLetGo(kept, realpathSync(r.config.dataDir));
+    assert.equal(readFileSync(join(mounted, "theirs.md"), "utf8"), "theirs", "let go as its session goes: what is mounted stays");
+    assert.ok(!existsSync(kept.db[0]!) && !existsSync(join(kept.brain, "task.md")), "the rest goes");
+  } finally {
+    execFileSync("umount", [mounted], { stdio: "ignore" });
+  }
   await r.close();
 });

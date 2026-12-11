@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
-import { AGY_SKILL_BUDGET, AGY_STALL_MS, AgyUnreached, agyUnreached, agyUnopenedLines, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_TERMINAL_NOTICE_GRACE_MS, agyExperimentsFailed, agyLogFile, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, AgyNoExperiments, SESSIONS, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyRunnerIsProxied, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, probeAgyProxyVersion, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile, type AgyVersionProbeChild } from "../src/agents/agy.ts";
+import { AGY_SKILL_BUDGET, AGY_STALL_MS, AgyUnreached, agyUnreached, agyUnopenedLines, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_TERMINAL_NOTICE_GRACE_MS, agyExperimentsFailed, agyLogFile, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, AgyNoExperiments, SESSIONS, AGY_BRING_TRIES, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyRunnerIsProxied, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, probeAgyProxyVersion, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile, type AgyVersionProbeChild } from "../src/agents/agy.ts";
 import { stationPionBinary } from "../src/read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, openAgentsDoor } from "../src/tools/http.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
@@ -336,6 +336,63 @@ test("a conversation brought in from homes not the station's own (another direct
     // nanosecond, and the first by name of homes written as last is taken)
     rmSync(join(outside, to), { recursive: true, force: true });
   }
+});
+
+test("a conversation another home's CLI writes while it is copied is put in place only from a copy taken while nothing wrote it; one written each time is not brought, and what was here stays as it was", async () => {
+  const station = mkdtempSync(join(data, "bring-busy-"));
+  const homes = join(station, "homes");
+  const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+  const put = (name: string, rel: string, text: string, at: number) => {
+    const path = join(cli(name), rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    utimesSync(path, at, at);
+  };
+  const id = "conv-busy";
+  put("P1", `conversations/${id}.db`, "mine", 1_700_000_000);
+  put("P1", `brain/${id}/plan.md`, "my plan", 1_700_000_000);
+  put("P2", `conversations/${id}.db`, "theirs", 1_700_000_100);
+  put("P2", `brain/${id}/plan.md`, "their plan", 1_700_000_100);
+  let writes = 0;
+  // P2's CLI writes on as each copy is taken.
+  const writing = async () => {
+    writes++;
+    appendFileSync(join(cli("P2"), "conversations", `${id}.db`), "+");
+  };
+  await assert.rejects(agyBringIn(join(homes, "P1"), id, station, { copied: writing }), /while it was copied/);
+  assert.equal(writes, AGY_BRING_TRIES, "copied again as many times as it may be");
+  const conv = join(cli("P1"), "conversations");
+  assert.equal(readFileSync(join(conv, `${id}.db`), "utf8"), "mine", "what was here stays as it was");
+  assert.equal(readFileSync(join(cli("P1"), "brain", id, "plan.md"), "utf8"), "my plan", "its brain too");
+  assert.deepEqual(readdirSync(conv), [`${id}.db`], "no copy left beside it");
+  assert.ok(existsSync(join(cli("P2"), "conversations", `${id}.db`)), "nor let go where it came from");
+  // Written as the first copy was taken alone: the next copy is put in place, all of what is there now.
+  writes = 0;
+  const once = async () => {
+    if (writes++ === 0) appendFileSync(join(cli("P2"), "conversations", `${id}.db`), "!");
+  };
+  assert.equal(await agyBringIn(join(homes, "P1"), id, station, { copied: once }), "P2");
+  assert.equal(writes, 2);
+  assert.equal(readFileSync(join(conv, `${id}.db`), "utf8"), `theirs${"+".repeat(AGY_BRING_TRIES)}!`);
+  assert.equal(readFileSync(join(cli("P1"), "brain", id, "plan.md"), "utf8"), "their plan");
+  assert.deepEqual(readdirSync(conv), [`${id}.db`]);
+});
+
+test("a conversation brought in keeps the links of its brain as they say: one relative to it still reads its file once the home it came from let it go", { skip: process.platform === "win32" && "links need privileges on Windows" }, async () => {
+  const station = mkdtempSync(join(data, "bring-links-"));
+  const homes = join(station, "homes");
+  const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+  const id = "conv-links";
+  const scratch = (name: string) => join(cli(name), "brain", id, "scratch");
+  mkdirSync(join(cli("P2"), "conversations"), { recursive: true });
+  writeFileSync(join(cli("P2"), "conversations", `${id}.db`), "theirs");
+  mkdirSync(scratch("P2"), { recursive: true });
+  writeFileSync(join(scratch("P2"), "plan.md"), "the plan");
+  symlinkSync("plan.md", join(scratch("P2"), "latest"));
+  assert.equal(await agyBringIn(join(homes, "P1"), id, station), "P2");
+  assert.ok(!existsSync(join(cli("P2"), "brain", id)), "let go where it came from");
+  assert.equal(readlinkSync(join(scratch("P1"), "latest")), "plan.md", "the link as it said");
+  assert.equal(readFileSync(join(scratch("P1"), "latest"), "utf8"), "the plan", "and it reads its file here");
 });
 
 test("brought in from SQLite as its CLI left it: a -wal not yet checkpointed opens here with its rows and goes from there; a write left half done (-journal) is rolled back here and stays there", async () => {
