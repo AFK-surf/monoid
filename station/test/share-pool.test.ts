@@ -409,7 +409,7 @@ test("the local status socket serves the pool's state and takes its config, the 
     side = { state: () => pool.sharing.poolState(), put: (c) => pool.sharing.putPoolConfig(c) };
     const none = await onSocket(path, "GET", "/v1/pool/state");
     assert.equal(none.status, 200);
-    assert.deepEqual({ ...none.json, accounts: undefined }, { supported: true, consumer_supported: true, workspace_targets_supported: true, revision: 0, role: "none", station: A, workspace: POOL, origin: "https://cloud.example", accounts: undefined, trusted_hosts: [], borrowed_leases: [], error: null });
+    assert.deepEqual({ ...none.json, accounts: undefined }, { supported: true, consumer_supported: true, workspace_targets_supported: true, revision: 0, role: "none", station: A, workspace: POOL, origin: "https://cloud.example", accounts: undefined, trusted_hosts: [], borrowed_leases: [], error: null, login: null });
     assert.equal((await onSocket(path, "PUT", "/v1/pool/config", "{not json")).status, 400);
     const leaky = await onSocket(path, "PUT", "/v1/pool/config", JSON.stringify({ revision: 1, role: "pool", leases: [{ profile_id: SUB.id, targets: [], access_token: "x" }] }));
     assert.equal(leaky.status, 400);

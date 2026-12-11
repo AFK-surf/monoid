@@ -81,6 +81,7 @@ import { Sharing } from "../share/index.ts";
 import { MemorySync, sharesSkill } from "../share/memory.ts";
 import { ChatShares } from "../xshare/index.ts";
 import { composeOutside } from "../share/pool.ts";
+import { POOL_LOGIN_VIEWER } from "../share/pool-login.ts";
 import { ChatShareIndexBuilder } from "../xshare/index-builder.ts";
 import { overview, type OverviewRound } from "../api/overview.ts";
 import { builtAt } from "../ops/version.ts";
@@ -908,6 +909,20 @@ export const AgentsLive = (control: Control) =>
         poolHealth: (id) => {
           const h = accounts.health(id);
           return { check: h.check ?? null, quota: h.quota ?? null };
+        },
+        poolLogins: {
+          newLogin: (input) => accounts.newLogin(input, POOL_LOGIN_VIEWER, undefined, true),
+          startLogin: (id) => accounts.startLogin(id, POOL_LOGIN_VIEWER, undefined, true),
+          dropLogin: (key) => accounts.dropLogin(key),
+          cancel: (key) => accounts.logins.cancel(key),
+          job: (key) => accounts.logins.get(key),
+          pending: (key) => accounts.pendingOf(key),
+          submitCode: (key, code) => accounts.logins.submitCode(key, code),
+          changes: (f) => {
+            const offLogins = accounts.logins.changes(f);
+            const offAccounts = accounts.onChange(f);
+            return () => { offLogins(); offAccounts(); };
+          },
         },
       });
       hub.setSlotCoordinator(sharing);

@@ -199,6 +199,7 @@ pub fn set_bars(src : Source, ws : String, sets : Array[Array[String]], cur : In
 pub fn place_icon(place : String) -> String {
   match place {
     "chats" => "chats"
+    "attention" => "bell"
     "files" => "folder"
     "remote" => "monitor"
     "profiles" => "quota"
@@ -252,6 +253,7 @@ fn place_reads(src : Source, ws : String, scope_ : String, place : String, shown
     "profiles" => [("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", of)]; collections::ordered_map_from_array(pairs) }))]
     "connects" => [("stations", stations), ("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", of), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) }))]
     "vault" => [("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))]
+    // (every workspace's 待处理, as the bell's reads it: one subscription, held all along by whatever lights the bell)
     // (as their pages ask them with nothing chosen in them: sfpages usage_ask's seven days, the archive's first page)
     // (as their pages ask them with nothing chosen in them: sfpages usage_ask's seven days, the archive's first page)
     "usage" if shown => {
