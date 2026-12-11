@@ -66,6 +66,7 @@ import { takeBackSoon } from "./replica/restore.ts";
 import { PROVIDERS, type Provider } from "./cloud/provider.ts";
 import { wall } from "./ops/fibers.ts";
 import { protectSelfOomScore } from "./jobs/linux-cgroup.ts";
+import { agentScopes } from "./jobs/agent-scope.ts";
 import {
   LOOP_LAG_RESOLUTION_MS,
   PEER_PROBE_HEARTBEAT_MS,
@@ -236,6 +237,10 @@ function run() {
   keepRunnerIn(join(data, "run", "bin"));
   // Linux: the station less likely taken by the OOM killer than what its agents run (jobs/linux-cgroup.ts).
   void protectSelfOomScore();
+  // Linux: what it starts for its agents in cgroup scopes of their own where config.json says so (jobs/agent-scope.ts),
+  // read at each start; probed now, off the way.
+  agentScopes.configure({ enabled: () => settings.raw()?.agentCgroup === true });
+  void agentScopes.probe();
   // Error lines to still.fail's error tracking, while config.json says so (telemetry.errors) and the build has a key.
   // The station's id as cloud.json says it, held here: read once before the station serves, then as the control plane's
   // state says it changed (`main`). Read from the disk at each of the log's batches (every 5 s), a file of 3 KB held the

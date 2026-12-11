@@ -119,15 +119,16 @@ fn codex_hosted(w : World, account : AccountRunner, state : CodexState, first : 
 }
 
 // A new app-server of `profile`'s under a runner (`binary`), its first turn `first`.
-fn codex_spawned(w : World, account : AccountRunner, spec : station_drivers::DriverLaunchSpec, state : CodexState, first : CodexTurn, binary : String, runners : String, id : String) -> Result[Unit,String] {
+fn codex_spawned(w : World, data : String, account : AccountRunner, spec : station_drivers::DriverLaunchSpec, state : CodexState, first : CodexTurn, binary : String, runners : String, id : String) -> Result[Unit,String] {
   // (it runs in its profile's home, made where it is not yet: codex.ts `Host.start`)
   let _ = station_sys::mkdir_p(spec.cwd)
   let (argv, options) = warm_spawn_params(prepare_runner_binary(w, binary), runners, id, spec)
-  let child = match proc::child_spawn(w, move argv, move options) {
+  // (in the agents' cgroup scope where there is one: runner_scope.pion)
+  let (child, attached) = match runner_spawn_attach(w, data, runners, id, move argv, move options, account.stop, fn() -> Bool { true }) {
     Ok(c) => c
     Err(e) => { codex_actor_cleanup(account, state); return Err(e) }
   }
-  let (result, left) = match runner_attach_ex(w, child, account.stop) {
+  let (result, left) = match attached {
     Attached(link) => {
       match write_who(runners, id, link.pid, spec, "") { Err(e) => io_eprintln(w, e); Ok(_) => () }
       codex_hosted(w, account, state, Some(first), link, CodexRun::on(link, [], false))

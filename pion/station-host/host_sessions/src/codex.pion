@@ -502,6 +502,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
   match owner.accounts.get(profile) { Some(a) => { if !a.box.send(request) { return Err("Codex app-server is stopping") }; return Ok(()) }; None => () }
   let box : host_runtime::Mailbox[CodexTurn] = host_runtime::Mailbox::new(16)?
   let runners = station_drivers::runners_dir(owner.data,"/")
+  let data = owner.data
   let hosted = match binary { Some(b) if b != "" => Some(b); _ => None }
   let account = AccountRunner::new(box,host_runtime::CancelToken::new(),Channel::new(4),id=if hosted.is_some() { codex_runner_for(runners,profile,owner.mono_ms()) } else { "" })
   owner.accounts.set(profile,account)
@@ -511,7 +512,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
   spawn(s,fn() -> Unit {
     let state = CodexState::{profile:profile,sessions:sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:2,ready:false}
     let result = match hosted {
-      Some(b) => codex_spawned(w,account,move spec,state,request,b,runners,account.id)
+      Some(b) => codex_spawned(w,data,account,move spec,state,request,b,runners,account.id)
       None => codex_actor(w,account,move spec,state,request)
     }
     if result.is_err() && !state.ready { let _ = sessions.send(Request::Ended(request.input.key,request.input.turn,Some("Codex initialization failed"),TurnFailKind::Other)); wake() }
