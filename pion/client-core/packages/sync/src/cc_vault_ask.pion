@@ -456,22 +456,45 @@ fn ClientCore::vault_set_up_here(self : ClientCore, ws : String, lock : vault::L
   }
 }
 
-/// Read a newly authorized workspace whose vaults have never been seen here, once per account run.
+/// Read a newly authorized workspace's vaults once per account run (`vaultCome`): where none of them is held here yet,
+/// or a vault of its person's held has no key of this device's (let in after what was held was read: the approval
+/// signed after its try ended, its key sealed to it then and brought to the stations, across a restart too).
 fn ClientCore::vault_read_on_admission(self : ClientCore, ws : String) -> Unit {
   if !self.vault_able() || !self.vault_ws_shown(ws) || self.vault.came_read.contains(ws) {
     return
   }
-  match self.vault_held(ws) {
-    Ok(x) => {
-      let h = VaultHeldEdit::of(x)
-      if h.map("vaults").length() != 0 || h.map("boxes").length() != 0 {
-        return
-      }
+  let (device, sub) = match self.vault_lock_of(ws) {
+    Ok(lock) => match self.vault_me(ws, lock) {
+      Some(x) => x
+      None => return
     }
     Err(_) => return
   }
-  match self.vault_lock_of(ws) {
-    Ok(lock) => if self.vault_me(ws, lock).is_none() { return }
+  match self.vault_held(ws) {
+    Ok(x) => {
+      let h = VaultHeldEdit::of(x)
+      let none = h.map("vaults").length() == 0 && h.map("boxes").length() == 0
+      let mut unkeyed = false
+      for f in h.map("vaults") {
+        let v = f.1
+        if vj_true(v, "deleted") || !vault_members(v).contains(sub) {
+          continue
+        }
+        let mut mine = false
+        for key in vj_arr(base_codec::json_get(v, "keys")) {
+          match base_codec::json_get(key, "cert") {
+            Some(c) => if vj_field(c, "device") == Some(device) { mine = true }
+            None => ()
+          }
+        }
+        if !mine {
+          unkeyed = true
+        }
+      }
+      if !none && !unkeyed {
+        return
+      }
+    }
     Err(_) => return
   }
   let reached : Array[String] = []

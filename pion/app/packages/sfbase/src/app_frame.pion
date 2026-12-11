@@ -782,6 +782,41 @@ pub fn in_front_of(wid : Int) -> Bool {
 }
 
 ///|
+/// The workspaces kept on the rail on this device (prefs' workspacePinned), each pressed there to switch to it at once,
+/// in the order of the list (workspace_in_view's); the rest are chosen from the list. A membership gone is passed over.
+pub fn workspaces_pinned(src : Source) -> Array[Workspace] {
+  let ids = collections::arr_map(settings::items(src.topic("prefs", collections::ordered_map_new()).get().value, "workspacePinned"), fn(j) {
+    match j {
+      codec::Json::String(id) => id
+      _ => ""
+    }
+  })
+  guard !ids.is_empty() else { return [] }
+  collections::arr_filter(workspace_in_view(src).1, fn(w) { ids.contains(w.id) })
+}
+
+///|
+/// Whether workspace `id` is kept on the rail on this device (workspaces_pinned).
+pub fn workspace_pinned(src : Source, id : String) -> Bool {
+  collections::arr_iter(settings::items(src.topic("prefs", collections::ordered_map_new()).get().value, "workspacePinned")).any(fn(j) { j is codec::Json::String(x) && x == id })
+}
+
+///|
+/// Workspace `id` kept on the rail on this device (`on`), or taken off it, the others kept as they were (an account's
+/// not answered yet among them); told to `done` whether it was kept.
+pub fn pin_workspace_told(src : Source, id : String, on : Bool, done : (Bool) -> Unit) -> Unit {
+  let next : Array[String] = []
+  for entry in settings::items(src.topic("prefs", collections::ordered_map_new()).get().value, "workspacePinned") {
+    if entry is codec::Json::String(key) && key != id && !next.contains(key) { next.push(key) }
+  }
+  if on { next.push(id) }
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("workspacePinned", codec::Json::Array(collections::arr_map(next, fn(w) { codec::Json::String(w) })))])), fn(result) {
+    if result is Err(e) { toast_later(sf::t("android-chat.save.failed", args=[("error", error_words(e))])) }
+    done(result is Ok(_))
+  })
+}
+
+///|
 /// Workspace `id` put where `onto` is in this device's order of them (prefs' workspaceOrder), the rest kept as they
 /// were; told to `done` whether it was kept.
 pub fn move_workspace_told(src : Source, id : String, onto : String, done : (Bool) -> Unit) -> Unit {
