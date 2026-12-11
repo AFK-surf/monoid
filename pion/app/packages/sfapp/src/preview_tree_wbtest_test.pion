@@ -1167,7 +1167,7 @@ test "viewer on the tree, a phone's screen: a picture as it comes, its floating 
   t.run_for(ui::move_most_ms)
   let v = collections::opt_unwrap(sfbase::viewer.get())
   if !(v.coming() && v.in_tree) { panic("assertion failed at preview_tree_wbtest.mbt:1190: coming, the tree's viewer") }
-  let close = sf::t("web-main.preview.closeKey")
+  let close = sf::t("common.back")
   if !(t.all(.Button, label=close).length() == 1) { panic("assert_eq failed at preview_tree_wbtest.mbt:1192: its ×, once: the old bar's not drawn as well") }
   if !(t.locate("icon:close").length() == 1) { panic("assertion failed at preview_tree_wbtest.mbt:1193: its × the node's") }
   let opening_bars = t.all(.ProgressBar)
@@ -1233,7 +1233,7 @@ test "viewer on the tree, a phone's screen: a picture coming, how much in its ba
   if !(t.find("1 KB / ") is Some(_)) { panic("assertion failed at preview_tree_wbtest.mbt:1254: its size not said by the core: how much of the size it was sent with, in its bar") }
   t.run_for(motion::progress_known_ms)
   t.assert_idle()
-  pressed(t, .Button, sf::t("web-main.preview.closeKey"))
+  pressed(t, .Button, sf::t("common.back"))
   t.run_for(ui::move_most_ms)
   t.run_for(sfpages::reveal_ms)
   if !(sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None) { panic("assertion failed at preview_tree_wbtest.mbt:1260: closed") }
@@ -1249,7 +1249,7 @@ test "viewer on the tree, a phone's screen: its floating bar its nodes, one of e
     sf::t("common.copy"),
     sf::t("android-misc.drive.share"),
     sf::t("web-main.preview.download"),
-    sf::t("web-main.preview.closeKey"),
+    sf::t("common.back"),
   ]
   for l in labels {
     // (one of each: the old bar's not drawn as well)
@@ -1264,7 +1264,7 @@ test "viewer on the tree, a phone's screen: its floating bar its nodes, one of e
   woken_till(t, pressed_at + sf::copied_ms * 1.5)
   if !(t.all(.Button, label=sf::t("common.copy")).length() == 1) { panic("assert_eq failed at preview_tree_wbtest.mbt:1286: past its time: copy again") }
   if !(sf::words_told_count() == told) { panic("assert_eq failed at preview_tree_wbtest.mbt:1287: the words told once") }
-  pressed(t, .Button, sf::t("web-main.preview.closeKey"))
+  pressed(t, .Button, sf::t("common.back"))
   t.run_for(ui::move_most_ms)
   t.run_for(sfpages::reveal_ms)
   if !(sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None) { panic("assertion failed at preview_tree_wbtest.mbt:1291: closed by its ×") }
@@ -1533,7 +1533,7 @@ test "viewer on the tree, a fold half open wider than a phone: its floating bar 
   t.draw()
   t.run_for(motion::progress_known_ms)
   if !(!v.coming()) { panic("assertion failed at preview_tree_wbtest.mbt:1570: whole") }
-  for l in [sf::t("web-main.annotate.image"), sf::t("common.copy"), sf::t("android-misc.drive.share"), sf::t("web-main.preview.download"), sf::t("web-main.preview.closeKey")] {
+  for l in [sf::t("web-main.annotate.image"), sf::t("common.copy"), sf::t("android-misc.drive.share"), sf::t("web-main.preview.download"), sf::t("common.back")] {
     if !(t.all(.Button, label=l).length() == 1) { panic("assert_eq failed at preview_tree_wbtest.mbt:1572: \{l}: one, the node's: \{t.all(.Button, label=l).length()}") }
   }
   for l in zoom {
@@ -1559,7 +1559,7 @@ test "viewer on the tree, a fold half open wider than a phone: its floating bar 
   t.resize(890.0, 626.0)
   t.post(hostapi::system_channel, "{\"fold\":{\"hinge\":\"half\",\"divisions\":[{\"x\":0,\"y\":300,\"w\":890,\"h\":30}]}}")
   t.draw()
-  for l in [sf::t("common.copy"), sf::t("web-main.preview.closeKey")] {
+  for l in [sf::t("common.copy"), sf::t("common.back")] {
     if !(t.all(.Button, label=l).length() == 1) { panic("assert_eq failed at preview_tree_wbtest.mbt:1598: wide again: \{l} one: \{t.all(.Button, label=l).length()}") }
   }
   for l in zoom {
@@ -1619,7 +1619,7 @@ test "viewer on the tree, its window made narrow then wide again (Large, Small, 
     if !(!now.tree_way.get() || now.tree_back.get()) { panic("assertion failed at preview_tree_wbtest.mbt:1654: \{repr_tuple([dmath::format_double_shortest(size.0), dmath::format_double_shortest(size.1)])}: flying in no more") }
     if !(now.zoom.scale_at(t.time()) == zoomed) { panic("assert_eq failed at preview_tree_wbtest.mbt:1655: \{repr_tuple([dmath::format_double_shortest(size.0), dmath::format_double_shortest(size.1)])}: as zoomed") }
     // (one bar drawn: the floating one's × on a small screen, none across the top's, whose way back closes it)
-    let closes = t.all(.Button, label=sf::t("web-main.preview.closeKey")).length()
+    let closes = t.all(.Button, label=sf::t("common.back")).length()
     if !(closes == (if size.0 < 600.0 { 1 } else { 0 })) { panic("assert_eq failed at preview_tree_wbtest.mbt:1658: \{repr_tuple([dmath::format_double_shortest(size.0), dmath::format_double_shortest(size.1)])}: one bar's") }
   }
   t.key_told(ui::key_escape, 0, t.time())
@@ -2940,7 +2940,8 @@ test "viewer on the tree, a phone, marking: its floating bar never narrower, mar
     t.touch(0, x + w / 2.0, y + h / 2.0)
     t.touch(2, x + w / 2.0, y + h / 2.0)
   }
-  let close = fn() { t.get(.Button, label=sf::t("web-main.preview.closeKey")).rect.0 }
+  // (the bar split, its way back at the start: how wide its tools' pill is, from where it begins at the end's side)
+  let close = fn() { head_pill_x() }
   let plain = close()
   tap(sf::t("web-main.annotate.image"))
   t.draw()
@@ -2948,8 +2949,20 @@ test "viewer on the tree, a phone, marking: its floating bar never narrower, mar
   tap(sfbase::pv("common.cancel"))
   t.draw()
   if !(!sfbase::marking.on) { panic("assertion failed at preview_tree_wbtest.mbt:3003: left") }
-  if !(marked >= plain) { panic("assertion failed at preview_tree_wbtest.mbt:3004: as wide marking at least: \{dmath::format_double_shortest(plain)} \{dmath::format_double_shortest(marked)}") }
-  if !(close() == marked) { panic("assert_eq failed at preview_tree_wbtest.mbt:3005: × where it was while it marked") }
+  if !(marked <= plain) { panic("assertion failed at preview_tree_wbtest.mbt:3004: as wide marking at least: \{dmath::format_double_shortest(plain)} \{dmath::format_double_shortest(marked)}") }
+  if !(close() == marked) { panic("assert_eq failed at preview_tree_wbtest.mbt:3005: its pill as wide as while it marked") }
+}
+
+///|
+/// Where the floating bar's tools' pill begins (its glass, 44 high along the top, wider than the round way back).
+fn head_pill_x() -> Double {
+  let mut x = 1.0e9
+  for d in collections::opt_unwrap(ui::view_tree()).drawn() {
+    if d.glass is Some(_) && d.h == ui::Space::px(.S11) && d.w > ui::Space::px(.S11) + 1.0 && d.y < 120.0 && d.x < x {
+      x = d.x
+    }
+  }
+  x
 }
 
 ///|
@@ -3006,13 +3019,13 @@ test "viewer on the tree, a phone, marking: its floating bar wider as what marki
   t.touch(0, x + w / 2.0, y + h / 2.0)
   t.touch(2, x + w / 2.0, y + h / 2.0)
   t.draw()
-  let close = fn() { t.get(.Button, label=sf::t("web-main.preview.closeKey")).rect.0 }
+  let close = fn() { head_pill_x() }
   let marked = close()
   sfbase::marking.error = sfbase::pv("android-chat.file.drawFailed")
   sfbase::marks_changed()
   t.draw()
   let failed = close()
-  if !(failed > marked) { panic("assertion failed at preview_tree_wbtest.mbt:3068: why it failed: wider: \{dmath::format_double_shortest(marked)} \{dmath::format_double_shortest(failed)}") }
+  if !(failed < marked) { panic("assertion failed at preview_tree_wbtest.mbt:3068: why it failed: wider: \{dmath::format_double_shortest(marked)} \{dmath::format_double_shortest(failed)}") }
   sfbase::marking.error = ""
   sfbase::marks_changed()
   t.draw()
@@ -3021,17 +3034,19 @@ test "viewer on the tree, a phone, marking: its floating bar wider as what marki
 }
 
 ///|
-test "viewer on the tree, a phone: its floating bar's tools and × as far apart as keys are (keys_apart), each from the one before it" {
+test "viewer on the tree, a phone: its floating bar's tools as far apart as keys are (keys_apart), each from the one before it; its way back on its own at the start, no ×" {
   let t = preview_tester("image", w=390.0, platform=2)
-  // (its tools and × by what they say: 标注图片, 复制, 分享, 下载, 关闭)
+  if !(t.all(.Button, label=sf::t("web-main.preview.closeKey")).length() == 0) { panic("assertion failed at preview_tree_wbtest.mbt:3082: no ×") }
+  let (bx, _, bw, _) = t.get(.Button, label=sf::t("common.back")).rect
+  // (its tools by what they say: 标注图片, 复制, 分享, 下载)
   let keys = collections::arr_map([
     sf::t("web-main.annotate.image"),
     sf::t("common.copy"),
     sf::t("android-misc.drive.share"),
     sf::t("web-main.preview.download"),
-    sf::t("web-main.preview.closeKey"),
   ], fn(label) { t.get(.Button, label=label).rect })
   collections::arr_sort_by(keys, fn(a, b) { a.0.compare(b.0) })
+  if !(bx + bw < keys[0].0 - 100.0) { panic("assertion failed at preview_tree_wbtest.mbt:3087: the way back at the start, split from the tools") }
   if !(keys.length() >= 3) { panic("assertion failed at preview_tree_wbtest.mbt:3088: its tools and ×: \{repr_array(collections::arr_map(keys, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3)]) }))}") }
   for i in 1..<keys.length() {
     let (px, _, pw, _) = keys[i - 1]
@@ -3040,7 +3055,7 @@ test "viewer on the tree, a phone: its floating bar's tools and × as far apart 
 }
 
 ///|
-test "viewer on the tree, a phone, marking a picture of a long name: 添加到对话 a button of its own on the floating bar, its words 12 inside it, it before ×" {
+test "viewer on the tree, a phone, marking a picture of a long name: 添加到对话 a button of its own on the floating bar, its words 12 inside it, after the way back, inside the window" {
   let t = preview_tester("step", w=390.0, platform=0)
   let (a, _) = collections::opt_unwrap(collections::arr_iter(sffixture::preview_files()).find_first(fn(f) { f.0.name == "界面草图.png" }))
   sfbase::open_preview("ws1/st1", "s-c1", sfbase::Attachment::{ ..a, name: "web-open-2-folded-preview-of-the-chat.png" }, steps=.InChat(Some(1.0), "s-c1"))
@@ -3053,10 +3068,10 @@ test "viewer on the tree, a phone, marking a picture of a long name: 添加到�
   let (bx, _, bw, _) = pills[0].rect
   let words = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.words == put && d.alpha > 0.0 })
   if !(words.length() == 1) { panic("assert_eq failed at preview_tree_wbtest.mbt:3108: its words drawn, once") }
-  let (xx, _, _, _) = t.get(.Button, label=sf::t("web-main.preview.closeKey")).rect
+  let (xx, _, xw, _) = t.get(.Button, label=sf::t("common.back")).rect
   if !(words[0].x + words[0].w <= bx + bw - 12.0 + 0.5) { panic("assertion failed at preview_tree_wbtest.mbt:3110: its words 12 inside it") }
   if !(words[0].x >= bx + 12.0 - 0.5) { panic("assertion failed at preview_tree_wbtest.mbt:3111: its words 12 inside it, from its start") }
-  if !(bx + bw <= xx + 0.5) { panic("assertion failed at preview_tree_wbtest.mbt:3112: before ×") }
+  if !(bx >= xx + xw - 0.5 && bx + bw <= 390.0) { panic("assertion failed at preview_tree_wbtest.mbt:3112: after the way back, inside the window") }
   sfbase::marks_leave()
 }
 
