@@ -339,7 +339,7 @@ fn restore_build_in_db(
           "CREATE TEMP TABLE imported_runtime_sessions (session_key TEXT NOT NULL, id TEXT NOT NULL, runtime TEXT NOT NULL, profile TEXT NOT NULL, PRIMARY KEY (session_key, id)) WITHOUT ROWID;" +
           "CREATE TEMP TABLE existing_sessions (key TEXT PRIMARY KEY) WITHOUT ROWID;" +
           "CREATE TEMP TABLE existing_runtime_ids (rt TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (rt, id)) WITHOUT ROWID;" +
-          "CREATE TEMP TABLE restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID;",
+          "CREATE TEMP TABLE restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, raw INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;",
         ) {
           Ok(()) => ()
           Err(e) => return Err(RestoreError::Other(e.message))
@@ -628,9 +628,13 @@ fn restore_build_in_db(
                   None => jval_arr([])
                 }
                 let chunks_json = js_json::stringify(chunks_val)
+                let is_raw = match jval_get(rec, "raw") {
+                  Some(js_json::JValue::Bool(true)) => 1
+                  _ => 0
+                }
                 match tx_db.run(
-                  "INSERT OR REPLACE INTO restore_transcripts (path, room, mode, chunks_json) VALUES (?, ?, ?, ?)",
-                  [base_codec::json_str(path), room, sql_db::double_to_json(mode), base_codec::json_str(chunks_json)],
+                  "INSERT OR REPLACE INTO restore_transcripts (path, room, mode, chunks_json, raw) VALUES (?, ?, ?, ?, ?)",
+                  [base_codec::json_str(path), room, sql_db::double_to_json(mode), base_codec::json_str(chunks_json), base_codec::json_int(is_raw)],
                 ) {
                   Ok(_) => return Ok(())
                   Err(e) => return Err(e.message)
@@ -716,7 +720,7 @@ fn restore_build_in_db(
   // Place files AFTER the DB transaction has committed.
   match d.exec(
     "CREATE TABLE IF NOT EXISTS replica_restore_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL) WITHOUT ROWID;" +
-    "CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID;" +
+    "CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, raw INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;" +
     "CREATE TABLE IF NOT EXISTS replica_restore_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID;",
   ) {
     Ok(()) => ()
@@ -856,10 +860,17 @@ fn place_restored_files(
   }
 
   // Transcript files: remap path via carried_to, enforce whitelist + symlink-free boundary, verify chunk hashes.
+  let has_raw_col = match d.all("SELECT 1 FROM pragma_table_info('replica_restore_transcripts') WHERE name = 'raw' LIMIT 1", []) {
+    Ok(rs) => rs.length() > 0
+    Err(_) => false
+  }
+  if !has_raw_col {
+    let _ = d.exec("ALTER TABLE replica_restore_transcripts ADD COLUMN raw INTEGER NOT NULL DEFAULT 0")
+  }
   let mut after_path = ""
   while true {
     let tr_rows = match d.all(
-      "SELECT path, room, mode, chunks_json FROM replica_restore_transcripts WHERE path > ? ORDER BY path LIMIT 500",
+      "SELECT path, room, mode, chunks_json, raw FROM replica_restore_transcripts WHERE path > ? ORDER BY path LIMIT 500",
       [base_codec::json_str(after_path)],
     ) {
       Ok(rs) => rs
@@ -917,7 +928,8 @@ fn place_restored_files(
             Ok(r) => r
             Err(e) => return Err(e)
           }
-          if verify_existing_transcript(files, from_files, chunks, safe_dest, rand_chk) {
+          let is_raw = field_num(row, "raw").to_int() != 0
+          if verify_existing_transcript(files, from_files, chunks, safe_dest, rand_chk, raw=is_raw) {
             inc_placed()
           } else {
             inc_missing()
@@ -939,7 +951,8 @@ fn place_restored_files(
         Ok(r) => r
         Err(e) => return Err(e)
       }
-      match place_one_transcript(files, from_files, chunks, safe_dest, rand, field_num(row, "mode").to_int()) {
+      let is_raw = field_num(row, "raw").to_int() != 0
+      match place_one_transcript(files, from_files, chunks, safe_dest, rand, field_num(row, "mode").to_int(), raw=is_raw) {
         Ok(true) => inc_placed()
         Ok(false) => inc_missing()
         Err(e) => return Err(e)

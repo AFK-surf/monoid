@@ -34,6 +34,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -128,6 +129,10 @@ int stillfail_host_dual_build_of(const char *text, size_t n, char *out, size_t c
   return 1;
 }
 
+/* Whether MBUI_BETA as Windows reads it (`mb_win_env`'s UTF-16; NULL: unset) says the test channel: "1" alone, as the
+ * other platforms' `dual_env_beta`. */
+int stillfail_host_dual_beta_w(const wchar_t *b) { return b && b[0] == L'1' && b[1] == L'\0'; }
+
 /* The first of `said` (its `n` bytes) that is a build's name, else MBUI_BUILD, else "0", malloc'd. */
 static char *dual_build_or(const char *said, size_t n) {
   char buf[CORE_MODE_VER_MAX];
@@ -185,9 +190,10 @@ static char *dual_platform_build(void) {
   int n = w ? WideCharToMultiByte(CP_UTF8, 0, w, -1, said, (int)sizeof said, NULL, NULL) : 0;
   return dual_build_or(said, n > 0 ? (size_t)n - 1 : 0);
 }
-/* (no channel's: the Pion core faults in its heap as it first starts here, and that start, the updater's trial of a new
- * build, marks the build bad before the switch can fall back to Hermes; on by hand only until it starts) */
-static int dual_platform_pion_default(void) { return 0; }
+/* (read before `main()` too, by `stillfail_host_dual_pre_init` from `stillfail_host_glue.c`'s constructor: `mb_win_env`
+ * asks the CRT's `_wgetenv`, set up before any `.CRT$XCU` initializer runs, then its own RCDATA through an
+ * `INIT_ONCE_STATIC_INIT` once, so whichever initializer asks first reads the same, never an unset one) */
+static int dual_platform_pion_default(void) { return stillfail_host_dual_beta_w(mb_win_env(L"MBUI_BETA")); }
 /* (the window in front this process's: asked of the system, from any thread) */
 static int dual_win_front(void) {
   HWND w = GetForegroundWindow();
@@ -258,20 +264,29 @@ static void dual_lock(void) { pthread_mutex_lock(&g_dual_lock); }
 static void dual_unlock(void) { pthread_mutex_unlock(&g_dual_lock); }
 #endif
 
+static int g_dual_pre_init_ran = 0; /* under g_dual_lock */
 static int g_dual_mt_entered = 0;  /* under g_dual_lock */
 static int g_dual_pion_ready = 0;  /* under g_dual_lock */
 
 /* The engine this process runs: chosen as it is first asked, the first choice kept for the process.
- * STILLFAIL_CORE_RUNTIME (ts, pion) chooses with nothing read. */
+ * STILLFAIL_CORE_RUNTIME (ts, pion) chooses with nothing read. If `stillfail_host_dual_pre_init` already ran before
+ * `main()` and skipped `pion_enter_mt()` (e.g. transient lock or `want=ts` at pre-init), `init_consts()` ran
+ * single-threaded and this process must keep Hermes without entering Pion MT late or mutating disk state. */
 core_engine stillfail_host_dual_engine(void) {
   int e = core_mode_rt_engine();
   if (e >= 0) return (core_engine)e;
   core_mode_rt_front(dual_platform_front());
   int beta = dual_platform_pion_default();
+  dual_lock();
+  int allow_pion = !(g_dual_pre_init_ran && !g_dual_mt_entered);
+  dual_unlock();
   const char *over = getenv("STILLFAIL_CORE_RUNTIME");
-  if (over && (strcmp(over, "ts") == 0 || strcmp(over, "pion") == 0)) return core_mode_rt_choose(NULL, NULL, beta, over);
+  if (over && (strcmp(over, "ts") == 0 || (allow_pion && strcmp(over, "pion") == 0))) {
+    return core_mode_rt_choose(NULL, NULL, beta, over);
+  }
   char *build = dual_platform_build();
-  core_engine chosen = core_mode_rt_choose_ex(dual_platform_dir(), build, beta, over, dual_platform_prewarm());
+  core_engine chosen =
+      core_mode_rt_choose_opts(dual_platform_dir(), build, beta, over, dual_platform_prewarm(), allow_pion);
   free(build);
   if (chosen == CORE_ENGINE_TS) fprintf(stderr, "[core] this process runs the Hermes core\n");
   return chosen;
@@ -306,6 +321,9 @@ void stillfail_host_dual_pion_ready(void) {
  * single-instance handoff constructors, macOS move-to-Applications) never mutate `<data_dir>/core_mode`. The real
  * `core_mode_rt_choose_ex` runs later at `pion_stillfail_host_attach()`. */
 void stillfail_host_dual_pre_init(void) {
+  dual_lock();
+  g_dual_pre_init_ran = 1;
+  dual_unlock();
   int beta = dual_platform_pion_default();
   const char *over = getenv("STILLFAIL_CORE_RUNTIME");
   core_engine peeked;

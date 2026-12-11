@@ -1294,6 +1294,7 @@ fn ClientCore::chat_whole_row_shown(
         Some(at) if present::cj_is_obj(shown) => shown = present::cj_with(shown, "lastActiveAt", at)
         _ => ()
       }
+      shown = self.chat_row_opener(shown)
       sql::SqlResult::Ok(present::as_shaped("ChatItem", present::present_times(shown, self.station_clock()), tolerant=true))
     }
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -1411,7 +1412,7 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
                 self.rt.now(),
                 lang=self.lang,
               )
-              return Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatItem", row_j, tolerant=true), None))
+              return Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatItem", self.chat_row_opener(row_j), tolerant=true), None))
             }
           }
           ChatPeekState::Loaded(None, ag) => {
@@ -1436,8 +1437,19 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
       }
       return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
     }
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatItem", j, tolerant=true), None))
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatItem", self.chat_row_opener(j), tolerant=true), None))
   }
+}
+
+/// `row` (a chat's whole row or its peek) with its opener as the list's row says it (`views.ts` `#chatRow`'s
+/// `#opener`, `chat_list_openers`): where it is, its title and what it is to the chat in words, as its station's record
+/// writes it raw (no words; its station none where it is the same one) before the shape keeps only a whole one. A row
+/// no agent opened is as it is, nothing read.
+fn ClientCore::chat_row_opener(self : ClientCore, row : base_codec::Json) -> base_codec::Json {
+  if !present::cj_is_obj(present::cj_at(row, "opener")) {
+    return row
+  }
+  self.chat_list_openers([row], self.lang)[0]
 }
 
 fn brief_addresses(briefs : Array[views::StationBrief]) -> Array[String] {

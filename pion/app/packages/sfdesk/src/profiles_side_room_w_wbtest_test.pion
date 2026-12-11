@@ -7,6 +7,7 @@ import "sfbase"
 import "signals"
 import "ui"
 import "utf16"
+import "view"
 
 // Verification for the profiles' and stations' sidebars (`places_side_node.pion`):
 // - an account's card in `profiles_side_node`: one line, its tightest window's bar (a Google account's one a pool), a
@@ -40,21 +41,57 @@ fn test_side_at(laid_w : Double, tape : Bool) -> SideAt {
 }
 
 ///|
-fn open_profiles_side_tester(items : Array[codec::Json], laid_w~ : Double, platform? : Int, words_scale? : Double) -> ui::Tester {
+/// What `prefs.set` says of the prefs' `sidebars` written into `kept` as the core keeps them (null taken out): told on
+/// as a new value, as the core's prefs topic is.
+fn prefs_sidebars_write(kept : signals::Signal[Option[codec::Json]], said : collections::OrderedMap[String, codec::Json]) -> Unit {
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  match signals::untracked(fn() { kept.get() }) {
+    Some(codec::Json::Object(m)) =>
+    { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => out.set(k, v), None => break } } }
+    _ => ()
+  }
+  { let it = collections::ordered_map_iter_lazy(said); while true { match (it.next)() { Some((k, codec::Json::Null)) => out.remove(k) |> ignore, Some((k, v)) => out.set(k, v), None => break } } }
+  kept.set(Some(codec::Json::Object(out)))
+}
+
+///|
+/// The profiles' sidebar of workspace `ws` (two workspaces listed), the prefs' `sidebars` the device's `kept` (None: not
+/// come yet). `prefs.set` goes to `call` where given, else what it says of them is written into `kept` (null taken out)
+/// as the core keeps them, and answered.
+fn open_profiles_side_tester(items : Array[codec::Json], laid_w~ : Double, platform? : Int, words_scale? : Double, ws? : String, kept? : signals::Signal[Option[codec::Json]], call? : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit) -> ui::Tester {
   let platform = match platform { Some(x) => x, None => 0 }
   let words_scale = match words_scale { Some(x) => x, None => 1.0 }
+  let ws = match ws { Some(x) => x, None => "ws-side-align" }
+  let kept : signals::Signal[Option[codec::Json]] = match kept { Some(x) => x, None => signals::signal(Some(codec::Json::Object(collections::ordered_map_new()))) }
+  let call = match call { Some(x) => x, None => fn(name, params, done) {
+    match (name, settings::field(Some(params), "sidebars")) {
+      ("prefs.set", Some(codec::Json::Object(said))) => {
+        prefs_sidebars_write(kept, said)
+        done(Ok(codec::Json::Null))
+      }
+      _ => done(Err(codec::Json::String("no " + name + " made up")))
+    }
+  } }
 
   sfbase::reset()
   sf::set_words(sfbase::fill)
+  let workspace = fn(id : String) { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(id))])) }
   let src = sfbase::made_source(topic=fn(name, _) {
     match name {
       "workspaces" =>
-      Some(codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("loaded", codec::Json::True), ("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("a@b.c"))]))), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-side-align")), ("name", codec::Json::String("W"))]))]))]; collections::ordered_map_from_array(pairs) }))]),)
-      "prefs" => Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws-side-align"))]; collections::ordered_map_from_array(pairs) })))
+      Some(codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("loaded", codec::Json::True), ("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("a@b.c"))]))), ("workspaces", codec::Json::Array([workspace("ws-side-align"), workspace("ws-other")]))]; collections::ordered_map_from_array(pairs) }))]),)
+      "prefs" => {
+        let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]
+        match kept.get() {
+          Some(said) => pairs.push(("sidebars", said))
+          Option::None => ()
+        }
+        Some(codec::Json::Object(collections::ordered_map_from_array(pairs)))
+      }
       "profiles" => Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("items", codec::Json::Array(items)), ("manages", codec::Json::True)]; collections::ordered_map_from_array(pairs) })))
       _ => Option::None
     }
-  })
+  }, call=call)
   let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=laid_w, h=900.0, platform=platform, loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:209:11-209:94@stillfail")
   t.set_font_scale(words_scale)
   ui::set_view_app(fn(root) {
@@ -131,6 +168,103 @@ test "profiles_side_node: an account's card is one line, its tightest window's b
   t.click(.Switch, label="显示 9 个已耗尽的")
   t.run_for(ui::move_most_ms)
   if !(t.find("zoe@example.com") is Some(_)) { panic("the spent not shown again") }
+}
+
+///|
+/// Whether the spent accounts of fx_cards_profiles show in `t` (all of them, or none: never some), and the switch says so.
+fn spent_rows_shown(t : ui::Tester, at : String) -> Bool {
+  let shown = collections::arr_filter(["zoe@example.com", "ben@example.com", "ivy@example.com", "1h33m"], fn(w) { t.find(w) is Some(_) })
+  if !(t.find("lin@example.com") is Some(_)) { panic("an account with allowance left not shown \{at}") }
+  let on = t.get(.Switch, label="显示 9 个已耗尽的").check == Some(view::Check::On)
+  if shown.length() == 4 && on { true } else if shown.length() == 0 && !on { false } else { panic("the spent shown in part, or not as the switch says \{at}: " + shown.join(", ")) }
+}
+
+///|
+fn spent_fx_items() -> Array[codec::Json] {
+  match settings::fx_cards_profiles() {
+    codec::Json::Object(m) =>
+    match m.get("items") {
+      Some(codec::Json::Array(xs)) => xs
+      _ => []
+    }
+    _ => []
+  }
+}
+
+///|
+test "profiles_side_node: the switch folding the spent away is kept for the workspace, as the sidebar is made again" {
+  let items = spent_fx_items()
+  let kept : signals::Signal[Option[codec::Json]] = signals::signal(Some(codec::Json::Object(collections::ordered_map_new())))
+  let key = "ws-side-align\nprofilesSpent"
+  let said = fn() { settings::text(signals::untracked(fn() { kept.get() }), key) }
+  let t = open_profiles_side_tester(items, laid_w=320.0, kept=kept)
+  if !spent_rows_shown(t, "where nothing is kept") { panic("the spent folded away where nothing is kept") }
+  // (folded away: at once, kept as "closed", and still folded once the sidebar is made again)
+  t.click(.Switch, label="显示 9 个已耗尽的")
+  t.run_for(ui::move_most_ms)
+  if spent_rows_shown(t, "just folded") { panic("the spent shown just after the switch folded them away") }
+  if !(said() == "closed") { panic("the fold not kept: \{said()}") }
+  let t = open_profiles_side_tester(items, laid_w=320.0, kept=kept)
+  if spent_rows_shown(t, "made again folded") { panic("the spent shown again as the sidebar is made again") }
+  // (another workspace keeps its own: shown there)
+  let o = open_profiles_side_tester(items, laid_w=320.0, ws="ws-other", kept=kept)
+  if !spent_rows_shown(o, "in another workspace") { panic("another workspace's spent folded away with this one's") }
+  // (shown again: the kept fold taken out, and shown once the sidebar is made again)
+  let t = open_profiles_side_tester(items, laid_w=320.0, kept=kept)
+  t.click(.Switch, label="显示 9 个已耗尽的")
+  t.run_for(ui::move_most_ms)
+  if !spent_rows_shown(t, "just shown") { panic("the spent not shown just after the switch showed them") }
+  if !(said() == "") { panic("the fold still kept once shown again: \{said()}") }
+  let t = open_profiles_side_tester(items, laid_w=320.0, kept=kept)
+  if !spent_rows_shown(t, "made again shown") { panic("the spent folded away again as the sidebar is made again") }
+}
+
+///|
+test "profiles_side_node: the spent switch follows prefs that come late, holds a press until the prefs say it, then follows another window" {
+  let items = spent_fx_items()
+  let key = "ws-side-align\nprofilesSpent"
+  let folded = fn(v : codec::Json) { Some(codec::Json::Object(collections::ordered_map_from_array([(key, v)]))) }
+  // (the prefs' sidebars not come yet: shown; come folded: folded)
+  let kept : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = open_profiles_side_tester(items, laid_w=320.0, kept=kept, call=fn(_, _, done) { answers.push(done) })
+  if !spent_rows_shown(t, "before the prefs") { panic("the spent folded away before the prefs came") }
+  kept.set(folded(codec::Json::String("closed")))
+  t.run_for(ui::move_most_ms)
+  if spent_rows_shown(t, "prefs came folded") { panic("the spent shown though the prefs came folded") }
+  // (pressed, answered Ok before the prefs say it: held, shown)
+  t.click(.Switch, label="显示 9 个已耗尽的")
+  t.run_for(ui::move_most_ms)
+  if !spent_rows_shown(t, "pressed") { panic("the spent not shown at the press") }
+  answers[0](Ok(codec::Json::Null))
+  t.run_for(ui::move_most_ms)
+  if !spent_rows_shown(t, "answered before the prefs") { panic("the press let go of before the prefs said it") }
+  // (the prefs say it: theirs from now on; another window folds them again: folded here too)
+  kept.set(folded(codec::Json::Null))
+  t.run_for(ui::move_most_ms)
+  if !spent_rows_shown(t, "prefs said it") { panic("the spent folded away as the prefs said what was pressed") }
+  kept.set(folded(codec::Json::String("closed")))
+  t.run_for(ui::move_most_ms)
+  if spent_rows_shown(t, "another window folded") { panic("another window's fold held off by a press already written") }
+  // (pressed, the prefs say it before the answer: let go of; another window shows them: shown, the late Ok changes nothing)
+  t.click(.Switch, label="显示 9 个已耗尽的")
+  t.run_for(ui::move_most_ms)
+  kept.set(folded(codec::Json::Null))
+  t.run_for(ui::move_most_ms)
+  kept.set(folded(codec::Json::String("closed")))
+  t.run_for(ui::move_most_ms)
+  if spent_rows_shown(t, "another window folded before the answer") { panic("another window's fold held off by a press the prefs said") }
+  answers[1](Ok(codec::Json::Null))
+  t.run_for(ui::move_most_ms)
+  if spent_rows_shown(t, "late Ok") { panic("a late Ok took the press back over the prefs") }
+  // (pressed and refused: back to what the prefs say)
+  t.click(.Switch, label="显示 9 个已耗尽的")
+  t.run_for(ui::move_most_ms)
+  if !spent_rows_shown(t, "pressed again") { panic("the spent not shown at the press") }
+  answers[2](Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("refused")), ("message", codec::Json::String("no"))]))))
+  t.run_for(ui::move_most_ms)
+  if spent_rows_shown(t, "refused") { panic("a refused press still shown as kept") }
+  if !(answers.length() == 3) { panic("prefs.set said \{answers.length()} times, not 3") }
 }
 
 ///|

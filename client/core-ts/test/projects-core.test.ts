@@ -814,6 +814,85 @@ test("a_tag_renamed_or_taken_off_goes_so_on_every_chat_this_device_keeps_listed_
   }
 });
 
+test("tag.rename and tag.delete fan out POST /tags/{rename,delete} in parallel across online full stations with 404 legacy fallback", async () => {
+  const t = setup();
+  t.router.all = true;
+  try {
+    t.set(workspace(), {
+      id: "ws",
+      name: "W",
+      stations: [
+        { id: "s1", name: "S1", online: true },
+        { id: "s2", name: "S2", online: true },
+        { id: "s3", name: "S3-Rig", online: true, mode: "tasks" },
+        { id: "s4", name: "S4-Offline", online: false },
+      ],
+      members: [{ sub: "u1", role: "member" }],
+    });
+    t.set(overview("ws/s1"), { connects: [], profiles: [], features: ["projects"] });
+    t.set(overview("ws/s2"), { connects: [], profiles: [], features: ["projects"] });
+    t.set({ topic: "chatRows", station: "ws/s2" }, [
+      { id: "c2", session: "c2", thread: 20, title: "Legacy", lastActiveAt: 800, mine: false, tags: ["ui", "bug"], agents: [] },
+    ]);
+    const calls: [string, string, string, unknown][] = [];
+    const inner = {
+      provider: { kind: "stillfail" },
+      data: t.data,
+      views: t.views,
+      store: t.store,
+      host: t.host,
+      router: { owners: [] },
+      workspaces: { owner: () => "u1" },
+      accounts: { list: () => [{ sub: "u1", email: "u1@x.com" }] },
+      scheduler: { enqueue: () => {} },
+      stations: {
+        also: [] as any[],
+        link: (a: string) => ({ addr: { toString: () => a } }),
+        reachable: (a: string) => a !== "ws/s4",
+        requests: {
+          call: (addr: { toString(): string }, method: string, path: string, body: any) => {
+            const st = addr.toString();
+            calls.push([st, method, path, body]);
+            if (method === "POST" && path === "/tags/rename") {
+              if (st === "ws/s1") return Effect.succeed({ changed: 620, failed: 0 });
+              if (st === "ws/s2") return Effect.fail(new CoreError("http_404", "no route POST /tags/rename", 404));
+            }
+            if (method === "PUT" && path === "/threads/20/classification" && st === "ws/s2") {
+              return Effect.succeed({ changed: true });
+            }
+            if (method === "POST" && path === "/tags/delete") {
+              if (st === "ws/s1") return Effect.succeed({ changed: 620, failed: 0 });
+              if (st === "ws/s2") return Effect.fail(new CoreError("http_500", "db busy", 500));
+            }
+            return Effect.fail(new CoreError("http_404", `no route ${method} ${path}`, 404));
+          },
+        },
+      },
+    } as any;
+    installProjects(inner);
+
+    // Rename: s1 native (620 changed), s2 404 -> legacy fallback (1 changed), s3 rig skipped, s4 offline (1 failed).
+    const ren = await Effect.runPromise(
+      handlers.projects!(inner, { kind: "projects", name: "renameTag", scope: "ws", params: { scope: "ws", from: "ui", to: "design" } } as any, (() => {}) as any, ["c", 1] as any, null as any),
+    );
+    assert.deepEqual(ren, { changed: 621, failed: 1 });
+    assert.ok(calls.some(([st, m, p, b]) => st === "ws/s1" && m === "POST" && p === "/tags/rename" && (b as any).from === "ui" && (b as any).to === "design"));
+    assert.ok(calls.some(([st, m, p]) => st === "ws/s2" && m === "POST" && p === "/tags/rename"));
+    assert.ok(calls.some(([st, m, p, b]) => st === "ws/s2" && m === "PUT" && p === "/threads/20/classification" && JSON.stringify((b as any).tags) === JSON.stringify(["design", "bug"])));
+    assert.ok(!calls.some(([st]) => st === "ws/s3" || st === "ws/s4"), "rig and offline stations not called");
+
+    // Delete: s1 native (620 changed), s2 500 error (counted as failed: 1 without legacy fallback), s4 offline (failed: 1).
+    calls.length = 0;
+    const del = await Effect.runPromise(
+      handlers.projects!(inner, { kind: "projects", name: "deleteTag", scope: "ws", params: { scope: "ws", from: "design" } } as any, (() => {}) as any, ["c", 2] as any, null as any),
+    );
+    assert.deepEqual(del, { changed: 620, failed: 2 });
+    assert.ok(!calls.some(([st, m]) => st === "ws/s2" && m === "PUT"), "non-404 error must not fall back to legacy PUT");
+  } finally {
+    t.store.runner.shutdown();
+  }
+});
+
 test("projectsInfo per-station snapshots: empty station never wipes another station, and cross-device deletion converges when all stations drop key", async () => {
   const t = setup();
   t.router.all = true;

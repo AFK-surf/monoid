@@ -39,6 +39,9 @@ export interface Place {
   putHead?(ws: string, origin: string, gen: string, bytes: Buffer, base: HeadBase | undefined): Promise<string | undefined>;
   /// Optional post-head orphan file cleanup (e.g. S3Place after crash recovery when all heads are verified).
   pruneOrphans?(ws: string, origin: string, liveHead?: Head): Promise<void>;
+  /// Optional retirement of older generations' heads/batches once `currentGen` is fully synced (e.g. S3Place),
+  /// releasing `k.others` protection on deleted sessions' attachments.
+  retireOldGens?(ws: string, origin: string, currentGen: string): Promise<string[]>;
 }
 
 function check(ws: string, origin: string, gen?: string): void {
@@ -775,6 +778,8 @@ export type Known = {
   batches: Set<string>;
   files: Set<string>;
   others: Set<string>;
+  /// True when the target holds at least one generation other than `gen` (including text-only gens with no files).
+  hasOlderGens?: boolean;
   hasUnverifiedHead?: boolean;
   unverifiedGens?: Set<string>;
   to: number;
@@ -872,6 +877,8 @@ export async function level(
   known: Known | null = null,
   opts: {
     includeTranscripts?: boolean;
+    /// Explicitly retire older generations on S3 once current gen is fully synced (set after privacy deletion).
+    retireOlderGens?: boolean;
     onPartial?: (to: number, lacking: number) => void;
     onProgress?: (known: Known, uploaded: number) => void;
     dropFilesPage?: number;
@@ -879,6 +886,7 @@ export async function level(
   } = {},
 ): Promise<Levelled> {
   const includeTranscripts = opts.includeTranscripts !== false;
+  const retireOlderGens = opts.retireOlderGens === true;
   const strategy = includeTranscripts ? "with-transcripts" : "no-transcripts";
   const origin = own.head.origin;
   let k = known;
@@ -922,11 +930,13 @@ export async function level(
         }
       }
     }
+    const hasOlderGens = held.gens.some((g) => g.gen !== own.head.gen);
     k = {
       gen: own.head.gen,
       batches: new Set(holding?.batches ?? []),
       files: new Set(held.files),
       others,
+      ...(hasOlderGens ? { hasOlderGens: true } : {}),
       ...(hasUnverifiedHead ? { hasUnverifiedHead: true } : {}),
       ...(unverifiedGens.size > 0 ? { unverifiedGens } : {}),
       to: holding?.head?.to ?? -1,
@@ -1121,6 +1131,13 @@ export async function level(
     };
   } else {
     k.manifest = undefined;
+  }
+  if (!k.hasUnverifiedHead && missing === 0 && retireOlderGens && place.retireOldGens !== undefined && (k.hasOlderGens === true || k.others.size > 0)) {
+    const retired = await place.retireOldGens(ws, origin, own.head.gen);
+    if (retired.length > 0) {
+      k.others.clear();
+      k.hasOlderGens = false;
+    }
   }
   const oldBatches = [...k.batches].filter((b) => !own.head.batches.includes(b));
   const oldFiles: string[] = [];

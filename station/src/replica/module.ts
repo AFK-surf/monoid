@@ -2,6 +2,7 @@
 // what the store says changed told to it, the other stations' requests of the copies this one keeps (`replica.*`), a
 // lost station's links taken to the one that took its place, the copies' part of the overview and their routes; a
 // station's retirement (retire.ts) and station_retire, its cards' choices (retire-asks.ts).
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Effect, Layer } from "effect";
 import { routes } from "../api/routes/copies.ts";
@@ -69,6 +70,8 @@ export const CopiesLive = Layer.effectDiscard(
       backup: () => readBackupConfig(agents.config.raw()),
       traces: () => meshSide.traces ?? null,
       diskTier: () => diskOf(data).then((d) => diskTier(d.free, d.total), () => "ok" as const),
+      retireOldGensNeeded: (ws, targetId) => store.retireOldGensNeeded(ws, targetId),
+      clearRetireOldGens: (ws, targetId, retiredAt) => store.clearRetireOldGens(ws, targetId, retiredAt),
     });
     // Archived conversations sealed into each transcript-carrying S3/R2 target and, once archived long enough, let go of
     // the disk; brought back as they are read or shown again (cloud-archive.ts).
@@ -84,6 +87,33 @@ export const CopiesLive = Layer.effectDiscard(
       restoring: (session) => hub.restoring(session),
       transcriptCopy: (session) => transcriptCopy(hub, session),
       formerly: () => copies.formerly(),
+      liveHeadFiles: async (ws) => {
+        const out = new Set<string>();
+        const wsDir = join(data, "replica", "own", ws);
+        let gens: string[];
+        try {
+          gens = await readdir(wsDir);
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === "ENOENT") return out;
+          throw e;
+        }
+        for (const gen of gens) {
+          const headPath = join(wsDir, gen, "head.json");
+          let raw: string;
+          try {
+            raw = await readFile(headPath, "utf8");
+          } catch (e) {
+            if ((e as NodeJS.ErrnoException).code === "ENOENT") continue;
+            throw e;
+          }
+          const parsed = JSON.parse(raw) as { files?: unknown };
+          if (parsed === null || typeof parsed !== "object" || parsed.files === null || typeof parsed.files !== "object" || Array.isArray(parsed.files)) {
+            throw new Error(`live head.json malformed at ${headPath}`);
+          }
+          for (const h of Object.keys(parsed.files as Record<string, unknown>)) out.add(h);
+        }
+        return out;
+      },
       s3: { pace: copies.pace },
     });
     hub.cloudArchive = cloudArchive;
@@ -247,6 +277,7 @@ export const CopiesLive = Layer.effectDiscard(
       handoff: (a) => handoffs.ask(a),
       quiet: (ws) => agents.hub.quietIn(ws),
       cloudStranded: (gone) => store.cloudStranded(gone),
+      cloudDeletePending: (gone) => store.cloudDeletePending(gone),
     }));
   }),
 );

@@ -361,7 +361,7 @@ pub fn file_line(path : String, hash : String, size : Double) -> String {
   js_json::stringify(jval_obj([("file", jval_str(hash)), ("size", jval_num(size)), ("path", jval_str(path))]))
 }
 
-let FOLD_SCHEMA : String = "CREATE TABLE IF NOT EXISTS rows (tbl INTEGER NOT NULL, k TEXT NOT NULL, seq INTEGER NOT NULL, line TEXT NOT NULL, thread INTEGER, session TEXT, message INTEGER NOT NULL, PRIMARY KEY (tbl, k)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS rows_order ON rows (tbl, seq); CREATE INDEX IF NOT EXISTS rows_thread ON rows (thread) WHERE thread IS NOT NULL; CREATE INDEX IF NOT EXISTS rows_session ON rows (session) WHERE session IS NOT NULL; CREATE TABLE IF NOT EXISTS attached (tbl INTEGER NOT NULL, k TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (tbl, k, path)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS attached_path ON attached (path); CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, seq INTEGER NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS files_order ON files (seq); CREATE TABLE IF NOT EXISTS transcripts (path TEXT PRIMARY KEY, seq INTEGER NOT NULL, line TEXT NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS transcripts_order ON transcripts (seq); CREATE TABLE IF NOT EXISTS tr_dels (path TEXT PRIMARY KEY, seq INTEGER NOT NULL, line TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS dels (tk TEXT PRIMARY KEY, seq INTEGER NOT NULL, line TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS gone (line TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;"
+let FOLD_SCHEMA : String = "CREATE TABLE IF NOT EXISTS rows (tbl INTEGER NOT NULL, k TEXT NOT NULL, seq INTEGER NOT NULL, line TEXT NOT NULL, thread INTEGER, session TEXT, message INTEGER NOT NULL, PRIMARY KEY (tbl, k)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS rows_order ON rows (tbl, seq); CREATE INDEX IF NOT EXISTS rows_thread ON rows (thread) WHERE thread IS NOT NULL; CREATE INDEX IF NOT EXISTS rows_session ON rows (session) WHERE session IS NOT NULL; CREATE TABLE IF NOT EXISTS attached (tbl INTEGER NOT NULL, k TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (tbl, k, path)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS attached_path ON attached (path); CREATE TABLE IF NOT EXISTS evicted_threads (thread INTEGER PRIMARY KEY) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, seq INTEGER NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS files_order ON files (seq); CREATE TABLE IF NOT EXISTS transcripts (path TEXT PRIMARY KEY, seq INTEGER NOT NULL, line TEXT NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS transcripts_order ON transcripts (seq); CREATE TABLE IF NOT EXISTS tr_dels (path TEXT PRIMARY KEY, seq INTEGER NOT NULL, line TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS dels (tk TEXT PRIMARY KEY, seq INTEGER NOT NULL, line TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS gone (line TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;"
 
 pub struct Folded {
   db : sql_db::Db
@@ -491,6 +491,16 @@ pub fn Folded::apply(self : Folded, line : String) -> Result[Unit, String] {
       match db.run("DELETE FROM attached WHERE tbl = ? AND k = ?", [base_codec::json_int(tbl), base_codec::json_str(key)]) {
         Ok(_) => ()
         Err(e) => return Err(e.message)
+      }
+      if table == "threads" {
+        match jval_get(row, "cloud_evicted_at") {
+          Some(js_json::JValue::Num(_)) => {
+            let _ = db.run("INSERT OR IGNORE INTO evicted_threads (thread) VALUES (?)", [thread])
+          }
+          _ => {
+            let _ = db.run("DELETE FROM evicted_threads WHERE thread = ?", [thread])
+          }
+        }
       }
       if table == "entries" || table == "letters" {
         let paths = attached_paths(row)
@@ -649,7 +659,7 @@ pub fn Folded::each_named_file(self : Folded, f : (String, String, Double) -> Re
   let mut seq = 0.0
   while true {
     let rows = match self.db.all(
-      "SELECT f.seq, f.path, f.hash, f.size FROM files f WHERE f.seq > ? AND EXISTS (SELECT 1 FROM attached a WHERE a.path = f.path) ORDER BY f.seq LIMIT ?",
+      "SELECT f.seq, f.path, f.hash, f.size FROM files f WHERE f.seq > ? AND EXISTS (SELECT 1 FROM attached a LEFT JOIN rows r ON r.tbl = a.tbl AND r.k = a.k WHERE a.path = f.path AND (r.thread IS NULL OR NOT EXISTS (SELECT 1 FROM evicted_threads e WHERE e.thread = r.thread))) ORDER BY f.seq LIMIT ?",
       [sql_db::double_to_json(seq), base_codec::json_int(PAGE_SIZE)],
     ) {
       Ok(rs) => rs
