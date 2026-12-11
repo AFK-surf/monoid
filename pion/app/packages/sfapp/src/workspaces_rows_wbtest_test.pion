@@ -315,7 +315,7 @@ test "the workspaces, compact or as a sheet: a few as tall as what they hold, no
 }
 
 ///|
-test "the workspaces on each screen: 邀请 and its invitation, the workspaces in their order, then 登录其他账号 and 新建 workspace at its foot, all in it" {
+test "the workspaces on each screen: 邀请 and its invitation, the workspaces in their order, then 新建 workspace and 登录其他账号 at its foot, all in it" {
   for screen in ws_screens {
     let (platform, wide) = screen
     let at = "platform \{platform} wide \{wide}"
@@ -724,5 +724,117 @@ test "workspace switch from syncing workspace to idle workspace clears previous 
   }
   if t.corner_faults() != [] {
     panic("corner_faults failed after syncing->idle workspace switch")
+  }
+}
+
+///|
+test "workspace action rows: touch keeps full-contrast ink; desktop mouse popover is muted at rest and lights up on hover or keyboard focus" {
+  // Popover glyphs are painted after the underlying page; take the trailing `count` glyphs inside the action label's
+  // box so background chat text behind the popover does not mix into the sample.
+  let action_inks = fn(t : ui::Tester, label : String, count : Int) -> Array[Int64] {
+    let p = collections::opt_unwrap(ws_panel(t))
+    let btn = collections::opt_unwrap(t.query(.Button, label=label, within=p)).rect
+    let all = collections::arr_map(collections::arr_filter(t.drawn_glyphs(), fn(g) { g.0 >= btn.0 && g.0 <= btn.0 + btn.2 && g.1 >= btn.1 && g.1 <= btn.1 + btn.3 }), fn(g) { g.2 })
+    if all.length() <= count {
+      all
+    } else {
+      let out : Array[Int64] = []
+      for let mut i = all.length() - count; i < all.length(); i = i + 1 {
+        out.push(all[i])
+      }
+      out
+    }
+  }
+
+  // 1) Phone bottom sheet (touch): action rows keep full-contrast p.text ink
+  new_run()
+  let invited1 = signals::signal(false, same=fn(a, b) { a == b })
+  let left1 : signals::Signal[Array[String]] = signals::signal([])
+  let t_phone = ws_list_over(ws_told([], invited1, left1), platform=2, wide=false)
+  t_phone.run_for(ui::move_most_ms)
+  for pair in [("新建 workspace", 11), ("登录其他账号", 6)] {
+    let inks = action_inks(t_phone, pair.0, pair.1)
+    if !(inks.length() == pair.1 && collections::arr_iter(inks).all(fn(k) { k == sf::theme().p.text })) {
+      panic("phone sheet action \{pair.0} must use full-contrast text ink: \{repr_array(collections::arr_map(inks, fn(el) { el.to_string() }))}")
+    }
+  }
+
+  // 2) Wide touch popover: keeps panel header and full-contrast action rows
+  new_run()
+  let invited2 = signals::signal(false, same=fn(a, b) { a == b })
+  let left2 : signals::Signal[Array[String]] = signals::signal([])
+  let t_touch_wide = ws_list_over(ws_told([], invited2, left2), platform=2, wide=true)
+  t_touch_wide.run_for(ui::move_most_ms)
+  if ws_in_panel(t_touch_wide, sf::t("android-misc.workspace.sheet.title")) is None {
+    panic("wide touch popover must keep panel header")
+  }
+  for pair in [("新建 workspace", 11), ("登录其他账号", 6)] {
+    let inks = action_inks(t_touch_wide, pair.0, pair.1)
+    if !(inks.length() == pair.1 && collections::arr_iter(inks).all(fn(k) { k == sf::theme().p.text })) {
+      panic("wide touch popover action \{pair.0} must use full-contrast text ink: \{repr_array(collections::arr_map(inks, fn(el) { el.to_string() }))}")
+    }
+  }
+
+  // 3) Desktop mouse popover: omits redundant header; action rows are muted at rest, text ink on hover and keyboard focus
+  new_run()
+  let invited3 = signals::signal(false, same=fn(a, b) { a == b })
+  let left3 : signals::Signal[Array[String]] = signals::signal([])
+  let t_mouse = ws_list_over(ws_told([], invited3, left3), platform=0, wide=true)
+  t_mouse.run_for(ui::move_most_ms)
+  if ws_in_panel(t_mouse, sf::t("android-misc.workspace.sheet.title")) is Some(_) {
+    panic("desktop mouse popover should omit redundant panel header")
+  }
+  let (nx, ny) = ws_at(t_mouse, "新建 workspace", "mouse-rest")
+  let rest_inks = action_inks(t_mouse, "新建 workspace", 11)
+  if !(rest_inks.length() == 11 && collections::arr_iter(rest_inks).all(fn(k) { k == sf::theme().p.muted })) {
+    panic("desktop mouse action row must be muted at rest: \{repr_array(collections::arr_map(rest_inks, fn(el) { el.to_string() }))}")
+  }
+  t_mouse.move_to(nx, ny)
+  t_mouse.run_for(sf::dur_ms)
+  let hover_inks = action_inks(t_mouse, "新建 workspace", 11)
+  if !(hover_inks.length() == 11 && collections::arr_iter(hover_inks).all(fn(k) { k == sf::theme().p.text })) {
+    panic("desktop mouse action row must use full-contrast text ink on hover: \{repr_array(collections::arr_map(hover_inks, fn(el) { el.to_string() }))}")
+  }
+  t_mouse.leave()
+  t_mouse.run_for(sf::dur_ms)
+  // Keyboard Shift+Tab navigation into the footer action row lights up text ink in sync with hover_ground_node / lit_node
+  let mut focused_new = false
+  let seen_focus : Array[String] = []
+  for _ in 0..<12 {
+    t_mouse.tab(back=true)
+    t_mouse.run_for(sf::dur_ms)
+    match t_mouse.focused() {
+      Some(f) => {
+        seen_focus.push(f.label)
+        if f.label == "新建 workspace" {
+          let inks = action_inks(t_mouse, "新建 workspace", 11)
+          if !(inks.length() == 11 && collections::arr_iter(inks).all(fn(k) { k == sf::theme().p.text })) {
+            panic("desktop mouse action row focused via keyboard but ink stayed muted: \{repr_array(collections::arr_map(inks, fn(el) { el.to_string() }))}")
+          }
+          focused_new = true
+          break
+        }
+      }
+      Option::None => seen_focus.push("<none>")
+    }
+  }
+  if !focused_new {
+    panic("desktop mouse action row was not reached by Shift+Tab; seen: " + seen_focus.join(", "))
+  }
+}
+
+///|
+test "the workspaces, thirteen on desktop mouse: popover hits 70% height cap and scrolls to the last workspace" {
+  let t = ws_many_over(1200.0, 800.0, platform=0)
+  let p = collections::opt_unwrap(ws_panel(t))
+  let cap = 0.7 * 800.0
+  if !(p.rect.3 <= cap + 1.0 && p.rect.3 >= cap - 40.0) {
+    panic("desktop 13-workspace popover height=\{dmath::format_double_shortest(p.rect.3)} expected near 70% cap (\{dmath::format_double_shortest(cap)})")
+  }
+  if ws_softs(t) != (0.0, 24.0) {
+    panic("desktop 13-workspace popover expected bottom scroll fade at top: \{ws_softs(t).0}, \{ws_softs(t).1}")
+  }
+  if t.audit() != [] {
+    panic("desktop 13-workspace popover audit failed: " + t.audit().join("; "))
   }
 }

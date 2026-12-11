@@ -18,7 +18,7 @@ import "station_sys"
 pub let HANDOVER_ROWS_MOST : Int = 500
 pub let HANDOVER_LACK_MOST : Int = 2000
 
-let CHAT_TABLES : Array[String] = ["letter_deliveries","threads","sessions","thread_sessions","entries","letters","turns","runtime_sessions","closed_cards","entry_proposals","proposal_outcomes","deferred_files","reads","hidden_chats","shown_chats","muted_chats","kept_chats","dismissed","pins","opened_chats","deliveries","usage","usage_files","session_usage"]
+let CHAT_TABLES : Array[String] = ["letter_deliveries","threads","sessions","thread_sessions","entries","letters","turns","cut_off_let_be","runtime_sessions","closed_cards","entry_proposals","proposal_outcomes","deferred_files","reads","hidden_chats","shown_chats","muted_chats","kept_chats","dismissed","pins","opened_chats","deliveries","usage","usage_files","session_usage"]
 // What may still come after it was shown: what was said where it was meanwhile (handover.ts `AFTER_SHOWN`).
 let AFTER_SHOWN : Array[String] = ["letter_deliveries","entries","letters","deferred_files","deliveries","usage","usage_files","session_usage"]
 
@@ -211,7 +211,7 @@ fn strs_of_nums(j : base_codec::Json) -> Array[String] { strs(j) }
 // Why a page names what is not this hand-over's (none: all of it is): a session of another chat, or a thread none
 // of its sessions takes part in (`threads`: those its `thread_sessions` brought, by the sender's ids, grown here).
 fn rows_ours(table : String, rows : Array[Map[String,base_codec::Json]], keys : Array[String], threads : Map[String,Bool]) -> Option[String] {
-  let by_session = ["letter_deliveries","sessions","turns","runtime_sessions","pins","deliveries","usage","usage_files","session_usage"]
+  let by_session = ["letter_deliveries","sessions","turns","cut_off_let_be","runtime_sessions","pins","deliveries","usage","usage_files","session_usage"]
   for r in rows {
     if table == "threads" {
       // (a thread of its own chats: their home thread, never another's or a platform's this station has no connect of)
@@ -458,7 +458,7 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   Ok(base_codec::json_obj([
     ("ok",base_codec::json_bool(true)),("free",free),("total",total),("git",base_codec::json_bool(git_available(w, self.stop))),("usage",base_codec::json_bool(true)),
     ("rows",base_codec::json_str("batched")),("projects",base_codec::json_bool(true)),("deferredFiles",base_codec::json_bool(true)),("letterDeliveries",base_codec::json_bool(true)),
-    ("shownChats",base_codec::json_bool(true)),("pack",base_codec::json_str(PACK_ENCODING)),
+    ("shownChats",base_codec::json_bool(true)),("cutOffLetBe",base_codec::json_bool(true)),("pack",base_codec::json_str(PACK_ENCODING)),
   ]))
 }
 

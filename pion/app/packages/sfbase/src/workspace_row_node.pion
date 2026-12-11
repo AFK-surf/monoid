@@ -25,12 +25,13 @@ pub fn workspace_label_node(parent : view::View, label : () -> String, loc~ : St
 /// A row of the workspaces' list in `parent`: what (`label`), a line under it (`sub`, none where ""), the one in use
 /// (`checked`, as it says now) checked where it stands, read out selected; lit as pressed while `lit` says so (a finger
 /// that opened the list held over it); before it what `lead` makes (a workspace's
-/// mark: workspace_mark_node) or an icon; after its words what `after` makes (what a workspace has waiting: as tall as their first line), each on the first line of its
-/// words, never across both. `press` done as it is pressed, rippling (clip(Smooth(
+/// mark: workspace_mark_node) or an icon; after its words what `after` makes (what a workspace has waiting: as tall as their first line), and
+/// last, past its check, what `end` makes (its pin: one column down the list whichever row is checked), each on the
+/// first line of its words, never across both. `press` done as it is pressed, rippling (clip(Smooth(
 /// LIST_ROW_CORNER)).clickable); read out a button named `label`. Its mark and words on a panel's words' line, every
 /// row's on one.
 
-pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () -> String, press : () -> Unit, checked? : () -> Bool, lit? : () -> Bool, lead? : (view::View) -> Unit, icon? : String, after? : (view::View) -> Unit, loc~ : String = "") -> Unit {
+pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () -> String, press : () -> Unit, checked? : () -> Bool, lit? : () -> Bool, lead? : (view::View) -> Unit, icon? : String, after? : (view::View) -> Unit, end? : (view::View) -> Unit, loc~ : String = "") -> Unit {
   let checked = match checked { Some(v) => v, None => fn() { false } }
   let lit = match lit { Some(v) => v, None => fn() { false } }
   let icon = match icon { Some(v) => v, None => "" }
@@ -44,7 +45,7 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
     o.box(fn(r) {
       // (in a small panel beside what opened it, its rows at the panel's padding as a menu's are: on desktop mouse,
       // inset by corner_inset so the 24pt workspace tile sits concentrically inside the active/hover pill; on touch,
-      // under the panel's title; elsewhere on the panel's words' line)
+      // under the panel's title at a finger's least height; elsewhere on the panel's words' line)
       let small = sf::in_small_panel_node(r)
       let pill_row = small && !sf::theme().touch
       sf::style_node(r, fn() {
@@ -58,7 +59,7 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
         if pill_row {
           base.then(ui::style(px=sf::room_of(sf::corner_inset)))
         } else if small {
-          base.then(ui::style(px=sf::room_of(sf::panel_title_at_node(r))))
+          base.then(ui::style(min_h=.Fixed(sf::dmax(ws_row_small, ui::room_least())), px=sf::room_of(sf::panel_title_at_node(r))))
         } else {
           base
         }
@@ -101,9 +102,14 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
         Option::None => ()
       }
       if icon != "" {
+        let action_icon = if pill_row { ws_action_icon_mouse } else { ws_row_icon }
         lead_square(fn(l) {
-          sf::icon_node(l, icon, ws_row_icon, .By(fn() {
-            if r.pointed() { sf::theme().p.text } else { sf::theme().p.muted }
+          sf::icon_node(l, icon, action_icon, .By(fn() {
+            if pill_row && !(sf::lit_node(r) || lit()) {
+              sf::theme().p.muted
+            } else {
+              sf::theme().p.text
+            }
           }), loc="src/sfbase/workspace_row_node.pion@stillfail")
           |> ignore
         })
@@ -111,9 +117,9 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
       r.box(fn(words) {
         sf::style_node(words, fn() { sf::full_width }, in_row=true, loc="src/sfbase/workspace_row_node.pion@stillfail")
         sf::words_node(words, label, fn() {
-          if is_action {
-            if r.pointed() { ws_action_label_lit } else { ws_action_label }
-          } else if checked() {
+          if is_action && pill_row {
+            if sf::lit_node(r) || lit() { ws_row_label } else { ws_action_label }
+          } else if pill_row && checked() {
             ws_row_label_active
           } else {
             ws_row_label
@@ -137,6 +143,10 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
         sf::first_line_node(k, .Ui, fn(c) { sf::icon_node(c, "check", ws_row_check, .By(fn() { sf::theme().p.accent_text }), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore }, loc="src/sfbase/workspace_row_node.pion@stillfail")
         |> ignore
       }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+      match end {
+        Some(make) => make(r)
+        Option::None => ()
+      }
     }, loc="src/sfbase/workspace_row_node.pion@stillfail")
     |> ignore
   }, loc="src/sfbase/workspace_row_node.pion@stillfail")
@@ -266,15 +276,14 @@ pub fn provider_badge_node(parent : view::View, runtime : String, kind : String,
 // moved to 00_init_order.pion: ws_row_in
 
 ///|
-/// A row: 8 over and under its words, 44 at least (a finger's room; a row of one line as tall as one beside its mark:
-/// a dozen workspaces in a panel before it scrolls), its mark, words,
-/// marks and check 12 apart, each by its words' first line (workspace_row_node).
+/// A row: 8 over and under its words, 44 at least on touch (40 on desktop mouse, menu_row_min for mouse action rows),
+/// its mark, words, marks and check 12 apart, each by its words' first line (workspace_row_node).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: ws_row
 
 ///|
-/// A workspace's mark or its letter in a square 24 across: the mark 22, the letter 15 semibold, muted; an icon 20 in
-/// the same square (an action's: 登录其他账号, 新建 workspace), the check 14.
+/// A workspace's mark or its letter in a square 24 across: the mark 16, the letter 15 semibold, muted; an action icon
+/// 20 on touch and 15 in a desktop mouse popover (新建 workspace, 通过邀请链接加入, 登录其他账号), the check 14.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: ws_row_lead
 

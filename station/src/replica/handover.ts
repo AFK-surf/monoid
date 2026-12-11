@@ -35,7 +35,7 @@ import { log } from "../ops/log.ts";
 import { PREVIOUS_LIMIT_MS } from "../ops/previous.ts";
 import { knownOf } from "../connects/remote.ts";
 import type { Described, Known } from "../connects/remote.ts";
-import { CHAT_TABLES, BY_N, MARKS, SHOWN_MARKS, USAGE_TABLES, type ChatTable, type Counts, type HandedUsage, type ImportCtx, afterOf, handedStations, handedWithUsage, hasUsage, importHandedUsage, newCtx, threadOfRef, threadRefs, type ThreadRef } from "../store/handover.ts";
+import { CHAT_TABLES, BY_N, LET_BE, MARKS, SHOWN_MARKS, USAGE_TABLES, type ChatTable, type Counts, type HandedUsage, type ImportCtx, afterOf, handedStations, handedWithUsage, hasUsage, importHandedUsage, newCtx, threadOfRef, threadRefs, type ThreadRef } from "../store/handover.ts";
 import { usageNow } from "../read/usage.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionRow } from "../store/rows.ts";
@@ -158,6 +158,8 @@ export type Out = {
   deferredFiles?: boolean;
   /// The station it goes to keeps a viewer's showing of a chat its connect hid (`handover.begin`'s `shownChats`).
   shownChats?: boolean;
+  /// The station it goes to keeps a person's letting be of a chat a restart cut off (`handover.begin`'s `cutOffLetBe`).
+  cutOffLetBe?: boolean;
   /// Other names of this station's data directory its sessions' rooms go by (`linkedRooms`: the data directory reached
   /// through a link, /home/yf → /home/YF): paths under one go said under the data directory as this station names it.
   aliases?: string[];
@@ -1004,6 +1006,7 @@ export class Handover {
         o.projects = begun?.projects === true;
         o.deferredFiles = begun?.deferredFiles === true;
         o.shownChats = begun?.shownChats === true;
+        o.cutOffLetBe = begun?.cutOffLetBe === true;
         if (!o.projects) {
           let hasClassificationOrProposal = false;
           let scanAfter = 0;
@@ -1337,7 +1340,7 @@ export class Handover {
         const rows = store.chatPage(table, of, after, 500, o.keys);
         await page(table, rows);
         last = rows.at(-1) ?? last;
-        if (rows.length < 500 || table === "threads" || table === "sessions" || table === "thread_sessions" || table === "session_usage") return last;
+        if (rows.length < 500 || table === "threads" || table === "sessions" || table === "thread_sessions" || table === "session_usage" || table === "cut_off_let_be") return last;
         after = afterOf(table, rows.at(-1)!);
       }
     };
@@ -1361,7 +1364,7 @@ export class Handover {
       after = threads.at(-1)!;
     }
     for (const k of o.keys) {
-      for (const table of (from === null ? ["turns", "runtime_sessions", "pins", "opened_chats", "deliveries"] : ["deliveries"]) as ChatTable[]) await pages(table, k);
+      for (const table of (from === null ? ["turns", ...(o.cutOffLetBe === true ? LET_BE : []), "runtime_sessions", "pins", "opened_chats", "deliveries"] : ["deliveries"]) as ChatTable[]) await pages(table, k);
     }
     // (its calls, after its threads: those they name are known there by then. After it went, those counted since)
     if (o.usage === true) {
@@ -1855,7 +1858,7 @@ export class Handover {
     await this.#saveIn(i);
     const [room, git] = await Promise.all([(this.#d.room ?? roomHere(this.#d.data))().catch(() => ({ free: null, total: null })), (this.#d.hasGit ?? (async () => true))().catch(() => false)]);
     // (`usage`: its calls are taken with its rows, and a chat's handed before as `handover.usage` brings them)
-    return { ok: true, free: room.free, total: room.total ?? null, git, usage: true, rows: ROWS_BATCHED, projects: true, deferredFiles: true, shownChats: true, ...(hubConnectors ? { hubConnectors } : {}) };
+    return { ok: true, free: room.free, total: room.total ?? null, git, usage: true, rows: ROWS_BATCHED, projects: true, deferredFiles: true, shownChats: true, cutOffLetBe: true, ...(hubConnectors ? { hubConnectors } : {}) };
   }
 
   #storeRuntimeSessions(keys: readonly string[]): { key: string; runtime: string; id: string; profile: string | null }[] {
