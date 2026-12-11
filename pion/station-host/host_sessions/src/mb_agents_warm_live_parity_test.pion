@@ -91,6 +91,7 @@ fn mbw_spawn_runner_script(bin : String, data : String, rt : station_drivers::Ru
     silent_subagents_enabled: false,
     pty_mode: false,
     no_local_tools: false,
+    codex_turn_tier: None
   }
   let id = station_drivers::runner_id(rt, key)
   let (argv, _) = warm_spawn_params(bin, runners, id, spec)

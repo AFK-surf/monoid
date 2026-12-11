@@ -24,12 +24,31 @@ pub fn transcript_numbers(db : sql::Sql, st : String, key : String) -> Array[Int
   out
 }
 
-/// The lowest and highest numbers held, and how many (`logSpan`); none where nothing is held.
+/// The lowest and highest numbers held, and how many (`logSpan`); none where nothing is held. The count reads every
+/// number held (the TypeScript core keeps each span read in memory, `#logSpans`, so reads it once): only where a caller
+/// needs how many; the ends alone are `transcript_ends`.
 pub fn transcript_span(db : sql::Sql, st : String, key : String) -> Option[(Int, Int, Int)] {
   match db.all("SELECT min(i), max(i), count(*) FROM transcript WHERE station = ? AND session = ?", params=tr_params(st, key)) {
     sql::SqlResult::Ok(rows) =>
     if rows.length() > 0 && sql::col_int(rows[0], 2) > 0 {
       Some((sql::col_int(rows[0], 0), sql::col_int(rows[0], 1), sql::col_int(rows[0], 2)))
+    } else {
+      None
+    }
+    sql::SqlResult::Err(_) => None
+  }
+}
+
+/// The lowest and highest numbers held (`logSpan`'s `min` and `max`), each a step down the table's key from either end,
+/// as many steps however long the transcript is; none where nothing is held.
+pub fn transcript_ends(db : sql::Sql, st : String, key : String) -> Option[(Int, Int)] {
+  match db.all("SELECT (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i LIMIT 1), (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i DESC LIMIT 1)", params=tr_params(st, key)) {
+    sql::SqlResult::Ok(rows) =>
+    if rows.length() > 0 {
+      match (sql::col_opt_int64(rows[0], 0), sql::col_opt_int64(rows[0], 1)) {
+        (Some(lo), Some(hi)) => Some((lo.to_int(), hi.to_int()))
+        _ => None
+      }
     } else {
       None
     }
@@ -77,6 +96,8 @@ pub fn transcript_range(db : sql::Sql, st : String, key : String, from : Int, to
 /// Items into a transcript by number, in place of those held under the same numbers (those held the same not
 /// written); `cut_after`: nothing past it is kept (`putLog`). Whether anything changed; an error leaves it as it was.
 /// `slack`: given in the same transaction what was written (and the cut), as `putLog` keeps `slack_said` with it.
+/// `added`: given the numbers it held none of before, and `cut`: how many rows the cut took, once it is committed
+/// (`putLog`'s `added`; what is held grew by their difference).
 pub fn transcript_put(
   db : sql::Sql,
   st : String,
@@ -84,7 +105,12 @@ pub fn transcript_put(
   items : Array[(Int, base_codec::Json)],
   cut_after : Option[Int],
   slack : Option[(sql::Burst, Array[(Int, base_codec::Json)], Option[Int]) -> sql::SqlResult[Bool]] = None,
+  added : Array[Int] = [],
+  cut : Array[Int] = [],
 ) -> sql::SqlResult[Bool] {
+  let fresh : Array[Int] = []
+  let fresh_seen : Map[Int, Bool] = Map::new()
+  let mut cut_n = 0
   if items.length() == 0 && cut_after.is_none() {
     return sql::SqlResult::Ok(false)
   }
@@ -128,6 +154,10 @@ pub fn transcript_put(
         ]) {
           sql::SqlResult::Ok(_) => {
             changed = true
+            if held.get(it.0).is_none() && !fresh_seen.contains(it.0) {
+              fresh_seen.set(it.0, true)
+              fresh.push(it.0)
+            }
             written.push(it)
           }
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -141,7 +171,10 @@ pub fn transcript_put(
         base_codec::json_str(key),
         base_codec::json_int(cut),
       ]) {
-        sql::SqlResult::Ok(n) => if n > 0 { changed = true }
+        sql::SqlResult::Ok(n) => if n > 0 {
+          changed = true
+          cut_n = n
+        }
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       }
       None => ()
@@ -159,7 +192,16 @@ pub fn transcript_put(
   match r {
     sql::SqlResult::Ok(v) =>
     match b.commit() {
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(v)
+      sql::SqlResult::Ok(_) => {
+        // (a database read only took none of it)
+        if !db.is_read_only() {
+          for n in fresh {
+            added.push(n)
+          }
+          cut.push(cut_n)
+        }
+        sql::SqlResult::Ok(v)
+      }
       sql::SqlResult::Err(e) => {
         b.rollback()
         sql::SqlResult::Err(e)

@@ -141,23 +141,7 @@ test "P1-5/P2-1/P2-2 pace v1/v2+sinceRev distinct hour/quarter buckets, real mac
   let mobj = base_codec::json_obj(mfields)
   debug_assert(base_codec::json_get(mobj, "enabled").is_none(), "enabled omitted on machine profile")
   debug_assert(prop(mobj, "withheld") is Arr(_), "withheld persisted on machine profile")
-  // P1-1 R6: codex_auth_matches_source accepts live symlink to exact source, rejects regular file, wrong target, and broken symlink.
-  let cdir = dir + "/codex-auth-check"
-  debug_assert(station_sys::mkdir_p(cdir), "mkdir cdir")
-  let src_a = cdir + "/src-a.json"
-  let src_b = cdir + "/src-b.json"
-  debug_assert(station_sys::write_file_atomic(src_a, "{}".to_bytes(), mode=384), "write src_a")
-  debug_assert(station_sys::write_file_atomic(src_b, "{}".to_bytes(), mode=384), "write src_b")
-  let link_ok = cdir + "/ok.json"
-  let link_wrong = cdir + "/wrong.json"
-  let link_broken = cdir + "/broken.json"
-  debug_assert(station_sys::symlink(src_a, link_ok), "symlink ok")
-  debug_assert(station_sys::symlink(src_b, link_wrong), "symlink wrong")
-  debug_assert(station_sys::symlink(cdir + "/missing.json", link_broken), "symlink broken")
-  debug_assert(codex_auth_matches_source(link_ok, src_a), "live symlink to same source matches")
-  debug_assert(!codex_auth_matches_source(src_a, src_a), "regular file must not match")
-  debug_assert(!codex_auth_matches_source(link_wrong, src_a), "symlink to different source must not match")
-  debug_assert(!codex_auth_matches_source(link_broken, src_a), "broken symlink must not match")
+  // (a machine Codex home's link: codex_refresh_test.pion `codex_login_settled`)
   db.close()
 }
 

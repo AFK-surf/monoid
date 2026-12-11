@@ -140,7 +140,7 @@ test "a Codex app-server taken up with a turn under way: ready already, nothing 
   let script = ScriptedIo::new(["{\"id\":7,\"result\":{}}", completed], fn(_ : String) -> Option[String] { None })
   let account = arh_account()
   let state = arh_codex_state(input)
-  let run = CodexRun::{ ..CodexRun::none(), taken: true, followed: [CodexTurn::{ input: input, options: "", prompt: "", stop: host_runtime::CancelToken::new() }], before: fn() -> Int64 { 100L } }
+  let run = CodexRun::{ ..CodexRun::none(), taken: true, followed: [CodexTurn::{ input: input, options: "", prompt: "", stop: host_runtime::CancelToken::new(), service_tier: "" }], before: fn() -> Int64 { 100L } }
   let _ = codex_actor_loop_on(script.io(), account, state, None, run)
   debug_assert(state.ready && script.given.length() == 0, "nothing written to it: " + script.given.join(""))
   let mut ended = false
@@ -162,7 +162,7 @@ test "a Codex app-server let go as the station stops hands over the turns whose 
   let c = RunnerInput::{ ..warm_input("thr-c"), key: "chat:c", turn: "t-3" }
   let state = arh_codex_state(a)
   let run = CodexRun::{ ..CodexRun::none(), before: fn() -> Int64 { 40L } }
-  let turn_of = fn(i : RunnerInput) -> ThreadTurn { ThreadTurn::{request:CodexTurn::{ input: i, options: "{}", prompt: user_line("hi"), stop: host_runtime::CancelToken::new() },turn_id:"",cancel_at:-1L,interrupt_sent:false,thread_id:i.resume,restarting:false,fresh:false} }
+  let turn_of = fn(i : RunnerInput) -> ThreadTurn { ThreadTurn::{request:CodexTurn::{ input: i, options: "{}", prompt: user_line("hi"), stop: host_runtime::CancelToken::new(), service_tier: "" },turn_id:"",cancel_at:-1L,interrupt_sent:false,thread_id:i.resume,restarting:false,fresh:false} }
   let ta = turn_of(a)
   ta.turn_id = "tu-a"
   let tb = turn_of(b)

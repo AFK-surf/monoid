@@ -106,7 +106,8 @@
         "blackbox HTTP: /profiles/{pace,:id/fusion,priorities,:id/check,:id/quota,:id/reset-quota,:id/share} enforce RBAC, validation & 404",
         "blackbox HTTP: POST /profiles/:id/quota reads an Antigravity sign-in by `agy -p /usage` in its files and a Kiro login at Kiro's API, renewed by `kiro-cli`",
         "blackbox HTTP: POST /profiles/:id/quota reads MiniMax, GLM, Claude (renewed under its locks), Codex, Copilot, Kimi, Grok and Antigravity allowances as accounts-quota.test.ts says",
-        "blackbox HTTP: a chat running on an account past its allowance is told it goes on its additional budget or credits, in the station's words"
+        "blackbox HTTP: a chat running on an account past its allowance is told it goes on its additional budget or credits, in the station's words",
+        "blackbox HTTP: a chat on a Claude subscription starts on its login renewed within the hour, or on the token it has where the renewal fails"
       ],
       "missing_assertions": [
         "an Antigravity CLI Google sign-in's allowance…: macOS keychain take-back, another account's keychain item and an unsigned profile spawning nothing (macOS only: the login keychain)",
@@ -114,7 +115,6 @@
         "Kiro subscription checkQuota…: the legacy macOS shared DB and an explicit profile.env.HOME on macOS (macOS only)",
         "keychain cases (a keychain read failure never replays a stale file's refresh token, a keychain failure on the locked reread, machine credential discovery on keychain errors, a missing keychain item, the machine's login renewed in the keychain): macOS only",
         "Codex's wrapped usage errors, a Codex app-server's missing or partial reset details, codex app-server limits and window names: Node reads a Codex profile's allowance from its warm app-server's rate limits (`codexRateLimits`), the Pion host only from ChatGPT's wham/usage, so no app-server answer reaches it to classify",
-        "a token handed out is renewed while it still lasts the usual margin, and given as it is when that fails: the Pion host does not do it (launch.pion `claude_token` hands a local subscription's session the token in its .credentials.json as it is, refusing one run out, never renewing it within accounts/index.ts `HANDED_MARGIN_MS` nor falling back to the kept token as agents/claude.ts does); a feature gap of the turn start (`start_runner`), to be ported apart",
         "background quota poll suppresses onChange…, same-hour unchanged quota persists checkedAt across restart…, sameProfileQuota ignores sub-minute jitter…: the background poll runs on the station's own hourly clock, which a black-box run cannot advance"
       ],
       "node_cases": {
@@ -151,6 +151,9 @@
         ],
         "blackbox HTTP: a chat running on an account past its allowance is told it goes on its additional budget or credits, in the station's words": [
           "going past the included requests on an additional budget is told as that, never as credits remaining"
+        ],
+        "blackbox HTTP: a chat on a Claude subscription starts on its login renewed within the hour, or on the token it has where the renewal fails": [
+          "a token handed out is renewed while it still lasts the usual margin, and given as it is when that fails"
         ]
       }
     },

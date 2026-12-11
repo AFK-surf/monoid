@@ -151,6 +151,16 @@ fn said_changes_marks(payload : base_codec::Json) -> Bool {
   }
 }
 
+/// The chats of a station whose ID or session is `?2`, listed or archived: each half a step down its own index, never
+/// one `id = ? OR session = ?`, which the planner takes by `station` alone and so reads every chat of the station. The
+/// ID's half names the key's index (every database has it); the session's names none: the planner takes
+/// `chat_session` of itself, and where an open dropped it to make it again later it walks the station's chats, slower
+/// but right (an `INDEXED BY` of an index not there fails to prepare).
+let CHAT_OF_ID_OR_SESSION : String = "SELECT archived, id, json FROM chat INDEXED BY sqlite_autoindex_chat_1 WHERE station = ?1 AND archived IN (0, 1) AND id = ?2 UNION SELECT archived, id, json FROM chat WHERE station = ?1 AND session = ?2"
+
+/// `CHAT_OF_ID_OR_SESSION`'s keys alone.
+let CHAT_KEYS_OF_ID_OR_SESSION : String = "SELECT archived, id FROM chat INDEXED BY sqlite_autoindex_chat_1 WHERE station = ?1 AND archived IN (0, 1) AND id = ?2 UNION SELECT archived, id FROM chat WHERE station = ?1 AND session = ?2"
+
 fn StationEvents::apply_sse_pin(
   self : StationEvents,
   b : sql::Burst,
@@ -159,9 +169,8 @@ fn StationEvents::apply_sse_pin(
 ) -> sql::SqlResult[Int] {
   let sess = match j_opt_str(payload, "session") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let at_val = j_opt_u64(payload, "at")
-  match b.all("SELECT archived, id, json FROM chat WHERE station = ? AND (id = ? OR session = ?)", params=[
+  match b.all(CHAT_OF_ID_OR_SESSION, params=[
     base_codec::json_str(self.station),
-    base_codec::json_str(sess),
     base_codec::json_str(sess),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -328,15 +337,17 @@ fn StationEvents::apply_sse_session_removed(
   }
   let sidecar_ids : Array[String] = []
   let sidecar_seen : Map[String, Bool] = Map::new()
-  match b.all("SELECT id FROM chat WHERE station = ? AND (id = ? OR session = ?)", params=[
+  // (its chats' keys, read once: what is told gone and deleted is these, each by the key)
+  let gone : Array[(Int, String)] = []
+  match b.all(CHAT_KEYS_OF_ID_OR_SESSION, params=[
     base_codec::json_str(self.station),
-    base_codec::json_str(key),
     base_codec::json_str(key),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(crows) => {
       for ci in 0..<crows.length() {
-        let cid = sql::col_text(crows[ci], 0)
+        let cid = sql::col_text(crows[ci], 1)
+        gone.push((sql::col_int(crows[ci], 0), cid))
         if cid.length() > 0 && sidecar_seen.get(cid).is_none() {
           sidecar_seen.set(cid, true)
           sidecar_ids.push(cid)
@@ -356,22 +367,29 @@ fn StationEvents::apply_sse_session_removed(
       sql::SqlResult::Ok(_) => ()
     }
   }
-  match self.tell_rows_gone(b, "(id = ? OR session = ?)", [base_codec::json_str(key), base_codec::json_str(key)]) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
-  }
-  match b.run("DELETE FROM chat WHERE station = ? AND (id = ? OR session = ?)", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(key),
-    base_codec::json_str(key),
-  ]) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
-      self.rows_told_chat_writes += 1L
-      self.rows_told_archived_touched = true
-      self.rows_told_archived_projects = true
-      self.rows_told_archived_tags = true
+  for g in gone {
+    if g.0 == 0 {
+      match self.tell_rows_gone(b, "id = ?", [base_codec::json_str(g.1)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
     }
+  }
+  for g in gone {
+    match b.run("DELETE FROM chat WHERE station = ? AND archived = ? AND id = ?", params=[
+      base_codec::json_str(self.station),
+      base_codec::json_int(g.0),
+      base_codec::json_str(g.1),
+    ]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      // (each statement written to `chat` counted, as `take_rows_told` holds them to the table's own count)
+      sql::SqlResult::Ok(_) => self.rows_told_chat_writes += 1L
+    }
+  }
+  if gone.length() > 0 {
+    self.rows_told_archived_touched = true
+    self.rows_told_archived_projects = true
+    self.rows_told_archived_tags = true
   }
   // (`closeSessionJobs`: each open job of it over, written anew so it is among the latest kept, `store::jobs_kept`)
   match store::open_jobs_of_session(b, self.station, key) {

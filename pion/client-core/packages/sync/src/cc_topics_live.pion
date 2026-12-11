@@ -149,13 +149,13 @@ fn ClientCore::live_timeline_of(self : ClientCore, st : String, key : String) ->
     _ => ()
   }
   self.transcripts.timeline_reads += 1
-  let span = store::transcript_span(self.db, st, key)
-  let end = match span { Some((_, max, _)) => max + 1; None => 0 }
+  let span = store::transcript_ends(self.db, st, key)
+  let end = match span { Some((_, max)) => max + 1; None => 0 }
   let first = match self.transcripts.firsts.get(k) {
     Some(f) => f
     None => {
       let a = end - TRANSCRIPT_PAGE
-      let b = match span { Some((min, _, _)) => min; None => 0 }
+      let b = match span { Some((min, _)) => min; None => 0 }
       let f = if a > b { a } else { b }
       self.transcripts.firsts.set(k, f)
       f
