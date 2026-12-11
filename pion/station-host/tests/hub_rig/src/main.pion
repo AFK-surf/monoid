@@ -1,6 +1,7 @@
 import "base_codec"
 import "sql_db"
 import "station_jobs"
+import "station_store"
 import "station_sys"
 
 fn setup_offline_shims(w : World) -> String {
@@ -124,6 +125,8 @@ fn parse_shard_spec(spec : String) -> Result[(Int, Int), String] {
 }
 
 pub fn main(w : World) -> Int {
+  // (every rig's fresh store after the first of a `now_ms` given what the steps made of it: station_store fresh_schema.pion)
+  let _ = station_store::keep_fresh_schemas_in_tests()
   let args = world_args(w)
   let mut filter = ""
   let mut shard_idx = 0
