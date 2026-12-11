@@ -16,7 +16,7 @@ import { type ChatEvent, type ChatMessage, type Handler, type InboundFile, type 
 import { type CardEnd, endedWords } from "../connects/card-ends.ts";
 import { type Answer, answeredCard, endedCard, inline, questionCard, textPosts } from "./cards.ts";
 import { CONTROL, DATA, type Frame, Parts, decode, encode, header } from "./frame.ts";
-import { type FeishuMessage, cardAnswerOf, listedAsEvent, messageOf, resourceOf } from "./parse.ts";
+import { type FeishuMessage, cardAnswerOf, isBotSender, listedAsEvent, messageOf, resourceOf } from "./parse.ts";
 import { FeishuStatus } from "./status.ts";
 import type { FeishuThreads } from "./threads.ts";
 import { type Domain, FeishuClient } from "./web.ts";
@@ -752,7 +752,7 @@ export class FeishuSurface extends ConnectedSurface {
         }
       }
       for (const item of Array.isArray(d.items) ? d.items : []) {
-        if (text(item?.sender?.sender_type) !== "app") continue;
+        if (!isBotSender(text(item?.sender?.sender_type))) continue;
         const senderId = text(item?.sender?.id) || text(item?.sender?.sender_id?.open_id);
         const trusted = (this.appId !== "" && senderId === this.appId) || (bot !== "" && senderId === bot);
         if (!trusted) continue;
@@ -790,7 +790,7 @@ export class FeishuSurface extends ConnectedSurface {
         for (const item of Array.isArray(d.items) ? d.items : []) {
           const id = text(item?.message_id);
           if (id === before) return all.slice(Math.max(0, all.length - limit));
-          const fromBot = text(item?.sender?.sender_type) === "app";
+          const fromBot = isBotSender(text(item?.sender?.sender_type));
           const event = listedAsEvent(item);
           event.sender.sender_type = "user";
           event.sender.sender_id = { open_id: text(item?.sender?.id) || this.botUserId() || "app" };

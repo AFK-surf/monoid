@@ -805,9 +805,18 @@ fn feishu_extract_quoted_text(msg_type : String, content_raw : String) -> String
   ""
 }
 
+/// Whether a listed message's `sender` is this bot's own: a bot sender (`"app"` from the OpenAPI, `"bot"` as live
+/// events say) whose id is this app's or this bot's open_id, or says none.
+fn feishu_quoted_is_own(sender : base_codec::Json, app_id : String, bot_open_id : String) -> Bool {
+  let st = j_str(sender, "sender_type")
+  if st != "app" && st != "bot" { return false }
+  let sid = j_str(sender, "id")
+  sid == "" || sid == app_id || (bot_open_id != "" && sid == bot_open_id)
+}
+
 /// Fetches a quoted Feishu parent message via `GET /open-apis/im/v1/messages/:id`
 /// (Node `station/src/feishu/surface.ts` `quoted`), returning `(quoted_text, quoted_files_json)`.
-/// This bot's own messages (`sender.sender_type == "app"` matching `cfg.feishu_app_id` or `bot_open_id`)
+/// This bot's own messages (`sender.sender_type` `"app"` or `"bot"` matching `cfg.feishu_app_id` or `bot_open_id`)
 /// return empty `("", "")`; messages from peer bots are preserved.
 pub fn feishu_fetch_quoted_message(
   w : World,
@@ -836,11 +845,8 @@ pub fn feishu_fetch_quoted_message(
     _ => return Ok(("", ""))
   }
   let sender = base_codec::json_get(item, "sender").unwrap_or(base_codec::json_null())
-  if j_str(sender, "sender_type") == "app" {
-    let sid = j_str(sender, "id")
-    if sid == "" || sid == cfg.feishu_app_id || (cfg.feishu_bot_open_id != "" && sid == cfg.feishu_bot_open_id) {
-      return Ok(("", ""))
-    }
+  if feishu_quoted_is_own(sender, cfg.feishu_app_id, cfg.feishu_bot_open_id) {
+    return Ok(("", ""))
   }
   let msg_type = j_str(item, "msg_type")
   let body_obj = base_codec::json_get(item, "body").unwrap_or(base_codec::json_null())
