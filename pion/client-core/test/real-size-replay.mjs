@@ -87,9 +87,10 @@ export function differences(expected, actual, prefix = "", found = new Map()) {
 /// A run's steps on the Pion core over the database at `file`: the answer of each, and every frame the core sent its
 /// subscriptions meanwhile, in order.
 export class Replay {
-  constructor(pion, file) {
+  /// (`open`: the database's host, `node:sqlite` unless given: the scale gate's measured one, wasm-sql-support.mjs)
+  constructor(pion, file, open = nodeSql) {
     this.pion = pion;
-    this.db = nodeSql(file);
+    this.db = open(file);
     this.frames = [];
     /// The core's clock, as the steps set and moved it.
     this.now = 0;
