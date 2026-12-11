@@ -4691,6 +4691,9 @@ jobs:
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write # the clouds believe it as it tells them the changelog is out (scripts/release-told.sh)
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
@@ -4708,6 +4711,10 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
         run: sh scripts/changelog-put.sh
+      # (no put told the clouds this round, and static told them before this changelog was up: told now, so stations
+      # ask which of their reports are fixed and out, station/src/feedback; cloud/src/status.ts receiveReleased)
+      - name: Tell the clouds the changelog is out (their stations read which fixes are out then)
+        run: sh scripts/release-told.sh https://app.still.fail
 
   # main, once all of it is out (every part the plan said to release is put: its put-* succeeded) and every main
   # check passed: the tag the next run's range starts from, so a red check or a part not out holds deployed/beta back
