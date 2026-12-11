@@ -176,7 +176,8 @@ fn ClientCore::pc_parsed_row(self : ClientCore, ws : String, r : store::PcProfil
     None =>
     match store::pc_profile_raw(self.db, r.address, r.pid) {
       sql::SqlResult::Ok(Some(x)) => x
-      sql::SqlResult::Ok(None) => ""
+      // (read just now beside the rest of the row: one gone between is not as kept, and nothing is held of it)
+      sql::SqlResult::Ok(None) => return sql::SqlResult::Err(shell::ShellError::{ message: "pc_profile: " + pc_row_key(r.address, r.pid) + " not kept" })
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
   }
