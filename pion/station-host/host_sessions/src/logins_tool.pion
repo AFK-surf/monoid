@@ -125,6 +125,8 @@ fn Remoting::login_tool(self : Remoting, session : String, workspace : Option[St
     ("method",base_codec::json_str("login.call")),("workspace",base_codec::json_str(ws)),("session",base_codec::json_str(session)),
     ("by",base_codec::json_obj([("email",base_codec::json_str(starter.by.email)),("name",base_codec::json_str(starter.by.name))])),
     ("chatTitle",base_codec::json_null()),("args",base_codec::json_obj(rest)),
+    // (work asked of that station by name: one asleep is woken for it, station_mesh `hub_ask_wakes`)
+    ("wake",base_codec::json_bool(true)),
   ])
   self.ask(if ws != "" { Some(ws) } else { None },peer,request,None,fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
     match r {

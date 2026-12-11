@@ -420,7 +420,8 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
     decision_for_other(now, fn() {
       // picked, felt as something done (a no as something refused: act)
       ui::haptic(.Confirm)
-      sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", o.label)]), "", "decision.answer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("option", codec::Json::String(o.label))])))
+      // (answered while 待处理 is gone through on a phone: on to the next of it, sfbase's review.pion)
+      sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", o.label)]), "", "decision.answer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("option", codec::Json::String(o.label))])), ok=fn(_) { sfbase::review_answered(here.station, here.session, now.seq) })
       // (its answer said in the chat, sent from here: the list goes to its end, as for words sent; one that closes
       // the card says nothing there)
       if !o.closes {
@@ -485,7 +486,7 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
     decision_for_other(now, fn() {
       // sent, felt as something done (a no as something refused: act)
       ui::haptic(.Confirm)
-      sfbase::act(src, sf::t("web-main.decisions.reply"), doing, "decision.reply", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("text", codec::Json::String(words))])))
+      sfbase::act(src, sf::t("web-main.decisions.reply"), doing, "decision.reply", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("text", codec::Json::String(words))])), ok=fn(_) { sfbase::review_answered(here.station, here.session, now.seq) })
       // (its answer said in the chat, sent from here: the list goes to its end, as for words sent)
       sfbase::sent_here_told(here.station + "\u{1}" + here.session, flies=false)
     })

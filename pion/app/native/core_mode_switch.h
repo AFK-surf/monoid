@@ -5,8 +5,8 @@
  * What is kept is one small file, `<data_dir>/core_mode`, ASCII `key=value` lines, replaced whole (a temporary file
  * written, synced and renamed over it, then its directory synced; on Windows `MoveFileExW` write-through):
  *
- *   want=default|pion|ts     the person's switch (设置 › 实验性功能): default is Hermes on both channels until multi-account
- *                            Pion core lands (pion opts in)
+ *   want=default|pion|ts     the person's switch (设置 › 实验性功能): default follows the channel (a beta's runs Pion,
+ *                            stable's Hermes)
  *   pending=0|1              a Pion core started and not yet healthy: found set as a process starts, the last one died
  *   pending_ver=<build>      the build that started it ("" from before it was kept): another build's is stale, never
  *                            this build's crash

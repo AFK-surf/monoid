@@ -241,7 +241,7 @@ let bar_timed_gen : signals::Ref[Int] = signals::ref_new(0)
 let bar_timed_target_serial : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
 
 // origin: bars.mbt:7:1:34:34
-let bar_places : Array[String] = ["chats", "files", "remote", "stations", "profiles", "connects", "usage", "archive", "vault"]
+let bar_places : Array[String] = ["chats", "attention", "files", "remote", "stations", "profiles", "connects", "usage", "archive", "vault"]
 
 // origin: bars.mbt:57:5:71:78
 pub let bars_picked : signals::Signal[Option[(Array[Array[String]], Int)]] = signals::signal(Option::None)
@@ -5824,6 +5824,7 @@ let words_keys : String =
 "android-misc.bar.menu\u{1e}" +
 "android-misc.bar.more\u{1e}" +
 "android-misc.bar.place.archive\u{1e}" +
+"android-misc.bar.place.attention\u{1e}" +
 "android-misc.bar.place.chats\u{1e}" +
 "android-misc.bar.place.connects\u{1e}" +
 "android-misc.bar.place.files\u{1e}" +
@@ -6191,6 +6192,7 @@ let words_keys : String =
 "android-misc.updates.installingVersion\u{1e}" +
 "android-misc.updates.latest\u{1e}" +
 "android-misc.updates.mismatch\u{1e}" +
+"android-misc.updates.quarantined\u{1e}" +
 "android-misc.updates.ready\u{1e}" +
 "android-misc.updates.readyAway\u{1e}" +
 "android-misc.updates.readyQuit\u{1e}" +
@@ -6457,8 +6459,12 @@ let words_keys : String =
 "web-main.attention.label\u{1e}" +
 "web-main.attention.loginLast\u{1e}" +
 "web-main.attention.loginLeft\u{1e}" +
+"web-main.attention.next\u{1e}" +
 "web-main.attention.readAll\u{1e}" +
+"web-main.attention.reviewAt\u{1e}" +
+"web-main.attention.reviewDone\u{1e}" +
 "web-main.attention.settings\u{1e}" +
+"web-main.attention.skip\u{1e}" +
 "web-main.attention.untitled\u{1e}" +
 "web-main.attention.waitOne\u{1e}" +
 "web-main.board.add\u{1e}" +
@@ -6709,6 +6715,7 @@ let words_keys : String =
 "web-main.filter.hidden\u{1e}" +
 "web-main.filter.hiddenEmpty\u{1e}" +
 "web-main.filter.unreadEmpty\u{1e}" +
+"web-main.filter.waiting\u{1e}" +
 "web-main.filter.watching\u{1e}" +
 "web-main.find.bringing\u{1e}" +
 "web-main.find.close\u{1e}" +
@@ -7192,6 +7199,7 @@ let words_keys : String =
 "web-main.rail.add\u{1e}" +
 "web-main.rail.addWorkspace\u{1e}" +
 "web-main.rail.allIn\u{1e}" +
+"web-main.rail.allWorkspaces\u{1e}" +
 "web-main.rail.away\u{1e}" +
 "web-main.rail.chats\u{1e}" +
 "web-main.rail.customize\u{1e}" +
@@ -7203,10 +7211,12 @@ let words_keys : String =
 "web-main.rail.label\u{1e}" +
 "web-main.rail.lead\u{1e}" +
 "web-main.rail.notFollowed\u{1e}" +
+"web-main.rail.pinWorkspace\u{1e}" +
 "web-main.rail.remote\u{1e}" +
 "web-main.rail.remove\u{1e}" +
 "web-main.rail.reset\u{1e}" +
 "web-main.rail.title\u{1e}" +
+"web-main.rail.unpinWorkspace\u{1e}" +
 "web-main.relay.action\u{1e}" +
 "web-main.relay.addConnect\u{1e}" +
 "web-main.relay.bot.in\u{1e}" +
@@ -10681,6 +10691,7 @@ let en_packed : String =
 "More pages\u{1e}" +
 "More: {name}\u{1e}" +
 "Archived\u{1e}" +
+"To do\u{1e}" +
 "Chats\u{1e}" +
 "Connects\u{1e}" +
 "Files\u{1e}" +
@@ -11048,6 +11059,7 @@ let en_packed : String =
 "Installing {version}\u{1e}" +
 "Up to date\u{1e}" +
 "The downloaded update failed verification (it doesn't match the release). Try again later.\u{1e}" +
+"This version didn't start properly after it was last installed, so the app went back to the current version. Update again once the next version is out.\u{1e}" +
 "Restart to update to {version}\u{1e}" +
 "{from} → {to} downloaded. Installs by itself once you've been away from {app} for a while\u{1e}" +
 "{from} → {to} downloaded. Installs when you quit {app}\u{1e}" +
@@ -11314,8 +11326,12 @@ let en_packed : String =
 "{n} items to do, click to view\u{1f}1 item to do, click to view\u{1e}" +
 "under a minute left\u{1e}" +
 "{minutes} min left\u{1e}" +
+"Next\u{1e}" +
 "Mark all read\u{1e}" +
+"To do {i} of {n}\u{1e}" +
+"Done\u{1e}" +
 "Notification settings\u{1e}" +
+"Skip\u{1e}" +
 "New chat\u{1e}" +
 "Needs you\u{1e}" +
 "Add\u{1e}" +
@@ -11566,6 +11582,7 @@ let en_packed : String =
 "Hidden\u{1e}" +
 "No hidden chats\u{1e}" +
 "No unread chats\u{1e}" +
+"Waiting on me\u{1e}" +
 "Watching\u{1e}" +
 "Searched only the {held} loaded items; loading the rest\u{1e}" +
 "Close find\u{1e}" +
@@ -12049,6 +12066,7 @@ let en_packed : String =
 "Add {name} to the rail\u{1e}" +
 "Create workspace or add account\u{1e}" +
 "Everything is on the rail\u{1e}" +
+"All workspaces\u{1e}" +
 "Not on the rail\u{1e}" +
 "Chats\u{1e}" +
 "Customize rail\u{1e}" +
@@ -12060,10 +12078,12 @@ let en_packed : String =
 "Main\u{1e}" +
 "What the left column shows, and in what order\u{1e}" +
 "Background sync off: connects when switched to\u{1e}" +
+"Keep on the rail\u{1e}" +
 "Remote\u{1e}" +
 "Remove {name} from the rail\u{1e}" +
 "Reset the rail\u{1e}" +
 "Rail\u{1e}" +
+"Remove from the rail\u{1e}" +
 "Relay to channel\u{1e}" +
 "Add a connection\u{1e}" +
 "In the channel\u{1e}" +
@@ -15526,6 +15546,7 @@ let ja_packed : String =
 "その他のページ\u{1e}" +
 "その他: {name}\u{1e}" +
 "アーカイブ済み\u{1e}" +
+"要対応\u{1e}" +
 "チャット\u{1e}" +
 "接続\u{1e}" +
 "ファイル\u{1e}" +
@@ -15893,6 +15914,7 @@ let ja_packed : String =
 "{version} をインストール中\u{1e}" +
 "最新です\u{1e}" +
 "ダウンロードした更新の検証に失敗しました（リリースと一致しません）。しばらくしてからもう一度お試しください。\u{1e}" +
+"このバージョンは前回のインストール後に正常に起動できなかったため、現在のバージョンに戻しました。次のバージョンが公開されてから更新してください。\u{1e}" +
 "再起動して {version} にアップデート\u{1e}" +
 "{from} → {to} をダウンロード済み。しばらく {app} を離れると自動でインストールされます\u{1e}" +
 "{from} → {to} をダウンロード済み。{app} の終了時に自動でインストールされます\u{1e}" +
@@ -16159,8 +16181,12 @@ let ja_packed : String =
 "{n} 件の要対応（クリックして表示）\u{1e}" +
 "残り 1 分未満\u{1e}" +
 "残り {minutes} 分\u{1e}" +
+"次へ\u{1e}" +
 "すべて既読にする\u{1e}" +
+"要対応 {n} 件中 {i} 件目\u{1e}" +
+"完了\u{1e}" +
 "通知設定\u{1e}" +
+"スキップ\u{1e}" +
 "新しいチャット\u{1e}" +
 "確認待ち\u{1e}" +
 "追加\u{1e}" +
@@ -16411,6 +16437,7 @@ let ja_packed : String =
 "非表示\u{1e}" +
 "非表示のチャットはありません\u{1e}" +
 "未読のチャットはありません\u{1e}" +
+"自分の対応待ち\u{1e}" +
 "監視中\u{1e}" +
 "読み込み済みの {held} 件のみ検索しました。残りを読み込み中\u{1e}" +
 "検索を閉じる\u{1e}" +
@@ -16894,6 +16921,7 @@ let ja_packed : String =
 "{name} をサイドレールに追加\u{1e}" +
 "ワークスペースを作成・アカウントを追加\u{1e}" +
 "すべての項目がサイドレールにあります\u{1e}" +
+"すべてのワークスペース\u{1e}" +
 "サイドレールに未表示\u{1e}" +
 "チャット\u{1e}" +
 "サイドレールをカスタマイズ\u{1e}" +
@@ -16905,10 +16933,12 @@ let ja_packed : String =
 "メインナビゲーション\u{1e}" +
 "左カラムに表示する項目と並び順\u{1e}" +
 "バックグラウンド同期はオフ。切り替えたときに接続します\u{1e}" +
+"サイドバーに常駐\u{1e}" +
 "リモート\u{1e}" +
 "{name} をサイドレールから削除\u{1e}" +
 "サイドレールを初期設定に戻す\u{1e}" +
 "サイドレール\u{1e}" +
+"サイドバーの常駐を解除\u{1e}" +
 "チャンネルに引き継ぐ\u{1e}" +
 "外部接続を追加\u{1e}" +
 "参加済み\u{1e}" +
@@ -20371,6 +20401,7 @@ let ko_packed : String =
 "더 많은 페이지\u{1e}" +
 "더보기: {name}\u{1e}" +
 "보관됨\u{1e}" +
+"할 일\u{1e}" +
 "대화\u{1e}" +
 "연결\u{1e}" +
 "파일\u{1e}" +
@@ -20738,6 +20769,7 @@ let ko_packed : String =
 "{version} 설치 중\u{1e}" +
 "최신 버전\u{1e}" +
 "다운로드한 업데이트의 검증에 실패했습니다(릴리스와 일치하지 않음). 잠시 후 다시 시도하세요.\u{1e}" +
+"이 버전은 지난번 설치 후 정상적으로 시작되지 않아 현재 버전으로 되돌렸습니다. 다음 버전이 나오면 다시 업데이트하세요.\u{1e}" +
 "재시작하여 {version} 버전으로 업데이트\u{1e}" +
 "{from} → {to} 다운로드됨. 잠시 {app} 앱을 비워 두면 자동으로 설치됩니다\u{1e}" +
 "{from} → {to} 다운로드됨. {app} 종료 시 자동으로 설치됩니다\u{1e}" +
@@ -21004,8 +21036,12 @@ let ko_packed : String =
 "할 일 {n}개, 클릭하여 보기\u{1e}" +
 "1분 미만 남음\u{1e}" +
 "{minutes}분 남음\u{1e}" +
+"다음\u{1e}" +
 "모두 읽음 처리\u{1e}" +
+"할 일 {n}개 중 {i}번째\u{1e}" +
+"완료\u{1e}" +
 "알림 설정\u{1e}" +
+"건너뛰기\u{1e}" +
 "새 대화\u{1e}" +
 "확인 필요\u{1e}" +
 "추가\u{1e}" +
@@ -21256,6 +21292,7 @@ let ko_packed : String =
 "숨김\u{1e}" +
 "숨긴 대화가 없습니다\u{1e}" +
 "읽지 않은 대화가 없습니다\u{1e}" +
+"내 처리 대기\u{1e}" +
 "모니터링 중\u{1e}" +
 "로드된 {held}개 항목만 검색했으며 나머지를 불러오는 중입니다\u{1e}" +
 "찾기 닫기\u{1e}" +
@@ -21739,6 +21776,7 @@ let ko_packed : String =
 "사이드바에 {name} 추가\u{1e}" +
 "새 워크스페이스 만들기 또는 계정 추가\u{1e}" +
 "모든 항목이 사이드바에 있습니다\u{1e}" +
+"모든 워크스페이스\u{1e}" +
 "사이드바에 없음\u{1e}" +
 "대화\u{1e}" +
 "사이드바 사용자 지정\u{1e}" +
@@ -21750,10 +21788,12 @@ let ko_packed : String =
 "메인 탐색\u{1e}" +
 "왼쪽 사이드바에 표시할 항목과 순서\u{1e}" +
 "백그라운드 동기화 꺼짐: 전환하면 연결합니다\u{1e}" +
+"사이드바에 고정\u{1e}" +
 "원격\u{1e}" +
 "사이드바에서 {name} 제거\u{1e}" +
 "사이드바 기본값 복원\u{1e}" +
 "사이드바\u{1e}" +
+"사이드바 고정 해제\u{1e}" +
 "채널에서 이어가기\u{1e}" +
 "외부 연결 추가\u{1e}" +
 "채널에 참여 중\u{1e}" +
@@ -25216,6 +25256,7 @@ let zh_packed : String =
 "更多页面\u{1e}" +
 "更多：{name}\u{1e}" +
 "已归档\u{1e}" +
+"待处理\u{1e}" +
 "对话\u{1e}" +
 "连接\u{1e}" +
 "文件\u{1e}" +
@@ -25583,6 +25624,7 @@ let zh_packed : String =
 "正在安装 {version}\u{1e}" +
 "已是最新\u{1e}" +
 "下载的更新包校验失败（与发布的版本不一致），请稍后重试\u{1e}" +
+"这个版本上次安装后没能正常启动，已退回当前版本。等下一个版本发布后再更新\u{1e}" +
 "重启以更新到 {version}\u{1e}" +
 "{from} → {to} 已下载，离开 {app} 一段时间后自动安装\u{1e}" +
 "{from} → {to} 已下载，退出 {app} 时自动安装\u{1e}" +
@@ -25849,8 +25891,12 @@ let zh_packed : String =
 "{n} 个待处理，点击查看\u{1e}" +
 "不到 1 分钟\u{1e}" +
 "剩 {minutes} 分钟\u{1e}" +
+"下一条\u{1e}" +
 "全部已读\u{1e}" +
+"待处理第 {i} 条，共 {n} 条\u{1e}" +
+"完成\u{1e}" +
 "通知设置\u{1e}" +
+"跳过\u{1e}" +
 "新对话\u{1e}" +
 "待你处理\u{1e}" +
 "添加\u{1e}" +
@@ -26101,6 +26147,7 @@ let zh_packed : String =
 "已隐藏\u{1e}" +
 "没有已隐藏的对话\u{1e}" +
 "没有未读对话\u{1e}" +
+"等我处理\u{1e}" +
 "监控中\u{1e}" +
 "仅搜索了已读取的 {held} 条，正在读取其余内容\u{1e}" +
 "关闭查找\u{1e}" +
@@ -26584,6 +26631,7 @@ let zh_packed : String =
 "将{name}添加到侧边条\u{1e}" +
 "新建 workspace、添加账号\u{1e}" +
 "所有项目都已在侧边条上\u{1e}" +
+"所有 workspace\u{1e}" +
 "不在侧边条上\u{1e}" +
 "对话\u{1e}" +
 "自定义侧边条\u{1e}" +
@@ -26595,10 +26643,12 @@ let zh_packed : String =
 "主导航\u{1e}" +
 "侧栏显示什么、按什么顺序\u{1e}" +
 "后台同步已关，切换过去时再连接\u{1e}" +
+"常驻侧边条\u{1e}" +
 "远程\u{1e}" +
 "从侧边条移除{name}\u{1e}" +
 "侧边条恢复默认\u{1e}" +
 "侧边条\u{1e}" +
+"取消常驻侧边条\u{1e}" +
 "接力到频道\u{1e}" +
 "去添加外部连接\u{1e}" +
 "在频道里\u{1e}" +
@@ -30061,6 +30111,7 @@ let zh_tw_packed : String =
 "更多頁面\u{1e}" +
 "更多：{name}\u{1e}" +
 "已封存\u{1e}" +
+"待處理\u{1e}" +
 "對話\u{1e}" +
 "連接\u{1e}" +
 "檔案\u{1e}" +
@@ -30428,6 +30479,7 @@ let zh_tw_packed : String =
 "正在安裝 {version}\u{1e}" +
 "已是最新\u{1e}" +
 "下載的更新包驗證失敗（與發布的版本不一致），請稍後重試\u{1e}" +
+"這個版本上次安裝後沒能正常啟動，已退回目前版本。等下一個版本發布後再更新\u{1e}" +
 "重新啟動以更新到 {version}\u{1e}" +
 "{from} → {to} 已下載，離開 {app} 一段時間後自動安裝\u{1e}" +
 "{from} → {to} 已下載，結束 {app} 時自動安裝\u{1e}" +
@@ -30694,8 +30746,12 @@ let zh_tw_packed : String =
 "{n} 個待處理，點擊查看\u{1e}" +
 "不到 1 分鐘\u{1e}" +
 "剩 {minutes} 分鐘\u{1e}" +
+"下一條\u{1e}" +
 "全部已讀\u{1e}" +
+"待處理第 {i} 條，共 {n} 條\u{1e}" +
+"完成\u{1e}" +
 "通知設定\u{1e}" +
+"跳過\u{1e}" +
 "新對話\u{1e}" +
 "待你處理\u{1e}" +
 "新增\u{1e}" +
@@ -30946,6 +31002,7 @@ let zh_tw_packed : String =
 "已隱藏\u{1e}" +
 "沒有已隱藏的對話\u{1e}" +
 "沒有未讀對話\u{1e}" +
+"等我處理\u{1e}" +
 "監控中\u{1e}" +
 "僅搜尋了已讀取的 {held} 筆，正在讀取其餘內容\u{1e}" +
 "關閉尋找\u{1e}" +
@@ -31429,6 +31486,7 @@ let zh_tw_packed : String =
 "將{name}新增到側邊列\u{1e}" +
 "建立 workspace、新增帳號\u{1e}" +
 "所有項目都已在側邊列上\u{1e}" +
+"所有 workspace\u{1e}" +
 "不在側邊列上\u{1e}" +
 "對話\u{1e}" +
 "自訂側邊列\u{1e}" +
@@ -31440,10 +31498,12 @@ let zh_tw_packed : String =
 "主導覽\u{1e}" +
 "側欄顯示什麼、按什麼順序\u{1e}" +
 "背景同步已關，切換過去時再連線\u{1e}" +
+"常駐側邊條\u{1e}" +
 "遠端\u{1e}" +
 "從側邊列移除{name}\u{1e}" +
 "側邊列恢復預設\u{1e}" +
 "側邊列\u{1e}" +
+"取消常駐側邊條\u{1e}" +
 "接力到頻道\u{1e}" +
 "去新增外部連線\u{1e}" +
 "在頻道裡\u{1e}" +
@@ -34820,6 +34880,9 @@ pub let pv_fade_ms : Double = 140.0
 // origin: viewer.mbt:805:5:30:30
 pub let bars_from : Double = 0.9
 
+// origin: review.pion (待处理 gone through one after another, each window's own)
+pub let review : ShellSignal[Option[Review]] = ShellSignal::new(signals::signal_ref(Option::None))
+
 // origin: viewer.mbt:827:5:45:52
 pub let viewer : ShellSignal[Option[Viewer]] = ShellSignal::new(signals::signal_ref(Option::None))
 
@@ -37218,6 +37281,9 @@ fn ws_row() -> ui::Style {
   style_kept(98, fn() { ui::css("row w=Full min_h=S11 py=S2 gap=S3").then(ui::style(px=sf::room_of(sf::panel_words - sf::panel_card_in))) })
 }
 
+// origin: workspace_row_node.pion
+let ws_row_small : Double = 40.0
+
 // origin: workspace_row_node.mbt:245:1:31:31
 fn ws_row_lead() -> ui::Style {
   css_kept(55, "w=S6 h=S6 align=ACenter justify=JCenter")
@@ -37434,6 +37500,7 @@ let init_window_shell : Unit = {
   shell_kept(list_scope_take, list_scope_fresh)
   // (each shell's own full-window preview overlay and marking state: viewer.pion, viewer_marks.pion)
   shell_kept_signal(viewer, fn() { signals::signal_ref(Option::None) })
+  shell_kept_signal(review, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(pv_leaving, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(pv_under, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(pv_info_open, fn() { signals::signal(0, same=fn(a, b) { a == b }) })

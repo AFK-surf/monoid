@@ -74,6 +74,8 @@ LONGER = {
     ("prebuild.yml", "again"): 10,
     ("mbui-testflight.yml", "release"): 10,
     ("side.yml", "side"): 10,
+    # The scale gate at ten times (daily schedule and manual dispatch only; blocks no PR or push).
+    ("scale-daily.yml", "daily"): 10,
     ("side.yml", "side-mac"): 10,
     ("stable.yml", "desktop-win"): 10,
     ("stable.yml", "desktop-win-arm64"): 10,

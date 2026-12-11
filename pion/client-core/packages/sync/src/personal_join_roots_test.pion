@@ -1,0 +1,121 @@
+// A new device whose code a device on its person's own lock took, that device signing it on long after the try
+// ended (`cc_personal_join_roots.pion`, 1:1 with `client/core-ts/test/personal-lock-join-late.test.ts`): the root said
+// on the proved connection is kept, and the lock is taken as the cloud tells it; another root, a retired one, one past
+// JOIN_ROOT_SECS or one let go of by `forget` is never taken.
+
+import "base_codec"
+import "form"
+import "protocol"
+
+/// Device x of alice's lock (its own seed and id), its genesis, and that chain with this device (`pr_world`'s key and
+/// id) put on it by x.
+struct JrCase {
+  w : PrWorld
+  x_id : String
+  g : form::Json
+  joined : Array[form::Json]
+}
+
+fn jr_case(name : String) -> JrCase {
+  let pseed = lw_seed(231)
+  let w = pr_world(name, pseed, true)
+  let xseed = lw_seed(232)
+  let x_id = lw_pub_hex(lw_seed(233))
+  let g = lw_entry(xseed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
+    ("sub", lw_s("u-alice")), ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(xseed))), ("id", lw_s(x_id)), ("label", lw_s("Alice Mac"))])),
+  ]))
+  let add = lw_entry(xseed, "person:u-alice", 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Phone")),
+  ]))
+  // (what is kept beside the lock read, nothing pinned: the stations and the cloud keep none of it yet)
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([])))
+  let _ = w.read()
+  while w.cloud.next < w.cloud.held.length() {
+    w.cloud.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([]))]))
+    let _ = w.rt.run_ready()
+  }
+  pr_must(w.core.lock_writes.personal.loaded, "what is kept beside the lock read")
+  JrCase::{ w: w, x_id: x_id, g: g, joined: [g, add] }
+}
+
+fn jr_note(c : JrCase) -> Unit {
+  let out : Array[Option[Result[Bool, protocol::CoreError]]] = [None]
+  c.w.core.personal_note_join_root_k(c.w.core.personal_fence(), lw_hash(c.g), c.x_id, fn(r : Result[Bool, protocol::CoreError]) -> Unit { out[0] = Some(r) })
+  let _ = c.w.rt.run_ready()
+  match out[0] {
+    Some(Ok(true)) => ()
+    _ => panic("the root said not kept")
+  }
+}
+
+/// The cloud tells the lock moved and answers its read with `entries`.
+fn jr_told(c : JrCase, entries : Array[form::Json]) -> Unit {
+  let head = base_codec::json_obj([("seq", base_codec::json_int(entries.length() - 1)), ("hash", base_codec::json_str(lw_hash(entries[entries.length() - 1]))), ("genesis", base_codec::json_str(lw_hash(entries[0])))])
+  c.w.core.personal_lock_notified("u-alice", head)
+  let _ = c.w.rt.run_ready()
+  while c.w.cloud.next < c.w.cloud.held.length() {
+    c.w.cloud.reply(200, base_codec::json_obj([("entries", lw_codec(entries))]))
+    let _ = c.w.rt.run_ready()
+  }
+}
+
+fn jr_kept(c : JrCase) -> Bool {
+  c.w.h.kv.get(personal_join_roots_key("u-alice")).is_some()
+}
+
+test "join roots: signed on 216 s after the code checked, the try long over: taken as the cloud tells it, the root kept let go" {
+  let c = jr_case("jr-late")
+  jr_note(c)
+  pr_must(jr_kept(c), "the root said kept before the confirmation goes")
+  c.w.rt.advance(216500)
+  jr_told(c, c.joined)
+  pr_must(c.w.core.person_lock_kept_entries().length() == 2, "the chain the approver signed pinned")
+  pr_must(c.w.core.personal_standing() == "member", "on it")
+  pr_must(!jr_kept(c), "once pinned, the root said is let go")
+  c.w.core.stop()
+}
+
+test "join roots: a chain of another root naming this device, or of the root said under another id, is never taken" {
+  let c = jr_case("jr-other")
+  jr_note(c)
+  let fseed = lw_seed(234)
+  let fg = lw_entry(fseed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
+    ("sub", lw_s("u-alice")), ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(fseed))), ("id", lw_s(lw_pub_hex(lw_seed(235)))), ("label", lw_s("F"))])),
+  ]))
+  let fadd = lw_entry(fseed, "person:u-alice", 1, Some(lw_hash(fg)), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(lw_seed(231)))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Phone")),
+  ]))
+  jr_told(c, [fg, fadd])
+  pr_must(c.w.core.person_lock_kept_entries().length() == 0, "another root: not taken")
+  let other = lw_entry(lw_seed(232), "person:u-alice", 1, Some(lw_hash(c.g)), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(lw_seed(231)))), ("id", lw_s(lw_pub_hex(lw_seed(236)))), ("label", lw_s("E")),
+  ]))
+  jr_told(c, [c.g, other])
+  pr_must(c.w.core.person_lock_kept_entries().length() == 0, "under another id: not taken")
+  pr_must(jr_kept(c), "still waited for")
+  c.w.core.stop()
+}
+
+test "join roots: past JOIN_ROOT_SECS the chain that comes is not taken" {
+  let c = jr_case("jr-expired")
+  jr_note(c)
+  c.w.rt.advance(604801000)
+  jr_told(c, c.joined)
+  pr_must(c.w.core.person_lock_kept_entries().length() == 0, "too late: not taken")
+  c.w.core.stop()
+}
+
+test "join roots: the root said not kept fails the note, so no confirmation goes on it" {
+  let c = jr_case("jr-fail")
+  c.w.h.fail_writes.push(personal_join_roots_key("u-alice"))
+  let out : Array[Option[Result[Bool, protocol::CoreError]]] = [None]
+  c.w.core.personal_note_join_root_k(c.w.core.personal_fence(), lw_hash(c.g), c.x_id, fn(r : Result[Bool, protocol::CoreError]) -> Unit { out[0] = Some(r) })
+  let _ = c.w.rt.run_ready()
+  match out[0] {
+    Some(Err(_)) => ()
+    _ => panic("a note not kept must fail")
+  }
+  pr_must(c.w.core.lock_writes.personal.join_roots.is_none(), "nothing held as kept")
+  c.w.core.stop()
+}
