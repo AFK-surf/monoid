@@ -246,3 +246,23 @@ test "host_release_shell underflow guard and idempotent SessionEngine::close kee
   debug_assert(host_native::acquire_shell(d3), "acquire_shell after double SessionEngine::close")
   host_native::release_shell()
 }
+
+test "a context cleared after the session moved to another account keeps the runtime session on the one it ran on" {
+  let db = context_db()
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id='R', profile='B' WHERE key='chat:c1'", []).is_ok(), "moved to B, R still its runtime session")
+  debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:c1','R','A',1,'claude')", []).is_ok(), "R ran on A")
+  match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { clear_context_in_tx(t, "chat:c1", "R", "station.notice.cleared", "cleared", 50L) }) {
+    Ok(true) => ()
+    _ => panic("cleared")
+  }
+  let on = match db.first("SELECT profile FROM runtime_sessions WHERE session_key='chat:c1' AND id='R'", []) { Ok(Some(r)) => text_column(r, "profile"); _ => "" }
+  debug_assert(on == "A", "R still on A, not B: " + on)
+  // (one never said before is kept with no account, as Node's)
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id='R2' WHERE key='chat:c1'", []).is_ok(), "R2")
+  match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { clear_context_in_tx(t, "chat:c1", "R2", "station.notice.cleared", "cleared", 60L) }) {
+    Ok(true) => ()
+    _ => panic("cleared R2")
+  }
+  let on2 = match db.first("SELECT count(*) AS n FROM runtime_sessions WHERE session_key='chat:c1' AND id='R2' AND profile IS NULL", []) { Ok(Some(r)) => int_column(r, "n"); _ => -1L }
+  debug_assert(on2 == 1L, "R2 kept with no account")
+}

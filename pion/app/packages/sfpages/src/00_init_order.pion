@@ -9114,6 +9114,12 @@ let init_screen_view : Unit = {
 // origin: screen_view.mbt:1905:1:50:69
 let screens_perf_was : collections::OrderedMap[String, (Int, Int)] = collections::ordered_map_new()
 
+///|
+/// The search's field at a list's top pressed (`f`): whether the frame took it, its own search opened in place of the
+/// search's page (⌘K's panel, pressed with a mouse where the window has one: sfdesk's frame_actions). None takes it
+/// until a frame says so.
+pub let search_field_taken : signals::Ref[(view::View) -> Bool] = signals::ref_new(fn(_) { false })
+
 // origin: search.mbt:32:1:23:23
 let search : Search = Search::{
   open: false,
@@ -9171,6 +9177,9 @@ let search_field_words : ui::TextStyle = ui::text_style(color=.Muted)
 
 // origin: search.mbt:255:1:37:37
 let search_cancel : ui::TextStyle = ui::text_style(size=.Title, color=ui::Color::Link, wrap=false)
+
+/// 取消 in a column beside a page: the column's words' size.
+let search_cancel_beside : ui::TextStyle = ui::text_style(size=.Ui, color=ui::Color::Link, wrap=false)
 
 // origin: search.mbt:510:1:31:31
 let search_bar_top : Double = 8.0

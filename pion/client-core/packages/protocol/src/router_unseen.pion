@@ -1,0 +1,21 @@
+// What a hidden page left behind, said again a topic a step as the page is shown again: `Slice1Router::set_in_view`
+// only notes the topics where its host asks it to (`set_unseen_later`), and the host makes each in its turn
+// (`core_runtime`'s `drain.pion` `FrameRefreshes`), so the message that shows the app never makes them all at once.
+
+/// Note what a hidden page left behind as the page is shown again, each made later by `refresh_unseen_of`, never all
+/// at once in `set_in_view`.
+pub fn Slice1Router::set_unseen_later(self : Slice1Router, later : Bool) -> Unit {
+  self.unseen_later = later
+}
+
+/// The topics `set_in_view` noted, in the order of their first subscription, let go of.
+pub fn Slice1Router::take_unseen_shown(self : Slice1Router) -> Array[String] {
+  let out = self.unseen_shown.copy()
+  self.unseen_shown.clear()
+  out
+}
+
+/// The subscriptions to `topic_name` a hidden page left behind made again, as `set_in_view` makes them.
+pub fn Slice1Router::refresh_unseen_of(self : Slice1Router, topic_name : String, include : (Topic) -> Bool = fn(_topic) { true }) -> Array[(Topic, CoreEvent)] {
+  self.refresh_topics_matching(fn(t : Topic) -> Bool { t.name == topic_name && include(t) }, deferred_only=true)
+}

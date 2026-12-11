@@ -30,7 +30,7 @@ fn menu_items_counting(labels : Array[String], chosen : Array[Int], off? : Array
   let off = match off { Some(v) => v, None => [] }
 
   collections::arr_mapi(labels, fn(i, l) {
-    Some({ label: l, icon: "", danger: false, disabled: off.contains(i), chosen: None, checkbox: false, heading: false, further: false, select: fn() { chosen.push(i) } })
+    Some({ label: l, icon: "", danger: false, disabled: off.contains(i), chosen: None, checkbox: false, heading: false, further: false, select: fn() { chosen.push(i) }, submenu: Option::None })
   })
 }
 
@@ -141,7 +141,7 @@ test "大屏, keyboard and mouse, a short window: a menu taller than it, the poi
 test "大屏, keyboard and mouse: a menu with a heading, a line and an item not to be chosen: a press on its heading, on that item and on its padding, nothing chosen, the menu open; a press outside it: closed as it goes down" {
   let t = menu_tester(1280.0, 800.0, 0)
   let chosen = []
-  let items : Array[Option[sf::MenuItem]] = [Some(sf::MenuItem::{ label: "一组", icon: "", danger: false, disabled: false, chosen: Option::None, checkbox: false, heading: true, further: false, select: fn() { chosen.push(-1) } }), Some(sf::MenuItem::{ label: "复制", icon: "", danger: false, disabled: false, chosen: Option::None, checkbox: false, heading: false, further: false, select: fn() { chosen.push(0) } }), Option::None, Some(sf::MenuItem::{ label: "删除", icon: "", danger: true, disabled: true, chosen: Option::None, checkbox: false, heading: false, further: false, select: fn() { chosen.push(1) } })]
+  let items : Array[Option[sf::MenuItem]] = [Some(sf::MenuItem::{ label: "一组", icon: "", danger: false, disabled: false, chosen: Option::None, checkbox: false, heading: true, further: false, select: fn() { chosen.push(-1) }, submenu: Option::None }), Some(sf::MenuItem::{ label: "复制", icon: "", danger: false, disabled: false, chosen: Option::None, checkbox: false, heading: false, further: false, select: fn() { chosen.push(0) }, submenu: Option::None }), Option::None, Some(sf::MenuItem::{ label: "删除", icon: "", danger: true, disabled: true, chosen: Option::None, checkbox: false, heading: false, further: false, select: fn() { chosen.push(1) }, submenu: Option::None })]
   sf::menu(items, from=sf::at_point(600.0, 300.0))
   t.run_for(ui::move_most_ms)
   let press = fn(r : (Double, Double, Double, Double)) {
@@ -501,7 +501,7 @@ fn menu_item_doing(label : String, done : Array[String], off? : Bool, heading? :
   let off = match off { Some(v) => v, None => false }
   let heading = match heading { Some(v) => v, None => false }
 
-  Some(sf::MenuItem::{ label: label, icon: "", danger: false, disabled: off, chosen: Option::None, checkbox: false, heading: heading, further: false, select: fn() { done.push(label) } })
+  Some(sf::MenuItem::{ label: label, icon: "", danger: false, disabled: off, chosen: Option::None, checkbox: false, heading: heading, further: false, select: fn() { done.push(label) }, submenu: Option::None })
 }
 
 ///|

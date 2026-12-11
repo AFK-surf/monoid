@@ -53,10 +53,10 @@
   `workflows/macos-pion-cache.yml` warms `macos-26` CAS/toolchain on main for PRs). A branch plans `natives-mac`
   only when used, `natives-mac-reader` for `check-mac`/`mac-build`, `natives-mac-shell-station` for
   `station`/`mac_build_macos`/`release_smoke`/`station_host_macos`, and `natives-mac-station-pion` for
-  `station`/`mac_build_macos`/`release_smoke`. On main, those four jobs — and `workflows/stable.yml`'s
-  `station-natives-mac` — on self-hosted Macs use `native.ts ensure --publish-store` (Cloudflare token, `production`
-  env), never `--publish` (Shanghai `gh release upload` timed out at 5m); `macos-26` or runs without the token use
-  `--publish`. Android builds and `station-update` use Mini1; Mac app/station signing use `macos-26`.
+  `station`/`mac_build_macos`/`release_smoke`. Those four on main's self-hosted Macs and
+  `workflows/stable.yml`'s `station-natives-*` use `native.ts ensure --publish-store` (Cloudflare token, `production`
+  env), never `--publish` (Shanghai's uploads cut at 5m; native-artifacts keeps main's newest 10); `macos-26` or no
+  token use `--publish`. Android builds and `station-update` use Mini1; Mac app/station signing use `macos-26`.
 - A job that needs another job's output says that job's result in its `if:` (`contains(fromJSON('["success","skipped"]'),
   needs.natives.result)`): one cut at its `timeout-minutes` is `cancelled`, not `failure`, so `!cancelled() && !failure()`
   alone runs downstream jobs without the readers. A `skipped` upstream with `needs:` of its own may be skipped by their

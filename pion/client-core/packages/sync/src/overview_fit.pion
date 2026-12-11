@@ -463,10 +463,16 @@ pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> O
     }
   }
   // (`kept` holds only the row as parsed: what is shown over it is put on `raw` from here on)
-  if self.overview_cache.scope_depth > 0 {
-    self.overview_cache.full.set(station, raw)
+  let shown = match raw {
+    Some(base_codec::Json::Obj(fs)) =>
+    // (its readings held over it, `overview_readings.pion`)
+    Some(base_codec::json_obj(overview_with_readings(fs, self.overview_readings.of(self.db.id, station))))
+    other => other
   }
-  raw
+  if self.overview_cache.scope_depth > 0 {
+    self.overview_cache.full.set(station, shown)
+  }
+  shown
 }
 
 /// Raw profiled overview projection (`OVERVIEW_PROFILED_FIELDS`) for `station`, BEFORE optimistic
