@@ -3489,7 +3489,8 @@ export class Hub {
     // Started past the cap as a person asked: on that profile the cap never queues it again (`Store.capAdmitted`), its
     // later turns and a process opened again after it went idle alike.
     const admit = (profile: RunOn) => {
-      if (forceCap && !billedPerUse(profile) && this.accounts.accountMaxSessions(profile.id) !== undefined) this.store.admitOverCap(key, profile.id);
+      // (a borrowed account whose host has not told its cap yet is let on too: its cap may come after)
+      if (forceCap && !billedPerUse(profile) && (this.accounts.accountMaxSessions(profile.id) !== undefined || coord?.needsRemoteSlot(profile) === true)) this.store.admitOverCap(key, profile.id);
     };
     if (!coord) {
       const profile = this.accounts.runOn(key, holding, false, across, forceCap);
