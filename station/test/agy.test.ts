@@ -50,7 +50,9 @@ after(async () => {
 });
 const fake = `${fileURLToPath(new URL("./fake", import.meta.url))}${delimiter}${process.env.PATH}`;
 let n = 0;
-function setup(env: Record<string, string> = {}, extra: { agyFastReset?: boolean } = {}) {
+// (`homes`: the profile's home in the station's own `<data>/homes`, where a conversation brought in goes from the home
+// it came from, agy.ts `agyBringIn`)
+function setup(env: Record<string, string> = {}, extra: { agyFastReset?: boolean; homes?: boolean } = {}) {
   const id = ++n;
   const dump = join(data, `dump-${id}`);
   const options: OpenOptions = {
@@ -58,7 +60,7 @@ function setup(env: Record<string, string> = {}, extra: { agyFastReset?: boolean
     profile: {
       id: "ag",
       runtime: "agy",
-      home: join(data, `home-${id}`),
+      home: extra.homes ? join(data, "homes", `home-${id}`) : join(data, `home-${id}`),
       access: { kind: "api-provider", provider: "google", key: "gemini-key" },
       ...(extra.agyFastReset !== undefined ? { agyFastReset: extra.agyFastReset } : {}),
       env: { PATH: fake, FAKE_DUMP: dump, ...env },
@@ -153,7 +155,7 @@ test("a Gemini key runs the Antigravity CLI in its profile's files, with the sta
 });
 
 test("a conversation the station kept but its CLI does not is not taken up: failed before anything starts, so the session goes on afresh; one another home of the station keeps is brought in and taken up", async () => {
-  const { options, events, driver, dump } = setup();
+  const { options, events, driver, dump } = setup({}, { homes: true });
   const session = await driver.open(options, (e) => events.push(e));
   await session.prompt("hello");
   await until(() => ended(events).length === 1);
@@ -169,7 +171,7 @@ test("a conversation the station kept but its CLI does not is not taken up: fail
   const before = started();
   await assert.rejects(driver.open({ ...options, resume: id }, (e) => events.push(e)), /no Antigravity conversation .* in its CLI's store/);
   assert.equal(started(), before, "no process started for it");
-  const other = join(data, `moved-from-${id}`);
+  const other = join(data, "homes", `moved-from-${id}`);
   mkdirSync(agyConversations(other), { recursive: true });
   mkdirSync(join(cli(other), "brain", id, "notes"), { recursive: true });
   mkdirSync(join(cli(other), "annotations"), { recursive: true });
@@ -330,6 +332,9 @@ test("a conversation brought in from homes not the station's own (another direct
     assert.equal(readFileSync(join(geminiDir(join(outside, to)), "antigravity-cli", "conversations", `${id}.db`), "utf8"), "theirs");
     assert.equal(readFileSync(join(from, "conversations", `${id}.db`), "utf8"), "theirs", `${to}: still where it came from`);
     assert.ok(existsSync(join(from, "brain", id, "plan.md")), `${to}: its brain too`);
+    // (the copy goes, so that the next is brought from P2 again: a copy keeps P2's times, which on Linux tie to the
+    // nanosecond, and the first by name of homes written as last is taken)
+    rmSync(join(outside, to), { recursive: true, force: true });
   }
 });
 
