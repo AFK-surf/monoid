@@ -25,7 +25,7 @@ import { setStationLang, stationLang, tr } from "./ops/i18n.ts";
 import { SLEEP_EXIT, type Control, launcher, sleepAction } from "./ops/launcher.ts";
 import { HELD, heldBy } from "./ops/held.ts";
 import { hearErrors, hearLines, log } from "./ops/log.ts";
-import { recordNodeCrash, reportLauncherEvents, reportNodeCrash } from "./ops/launcher-events.ts";
+import { exitWords, recordNodeCrash, reportLauncherEvents, reportNodeCrash } from "./ops/launcher-events.ts";
 import { stationLog } from "./ops/log-export.ts";
 import { Forewarn, lookAt } from "./ops/forewarn.ts";
 import { pressureNow, pressureSince } from "./ops/pressure.ts";
@@ -613,7 +613,8 @@ function run() {
   });
   fiber.addObserver((exit) => {
     if (!stopping) {
-      const message = String(exit);
+      // (with the defect's stack: which fiber it was)
+      const message = exitWords(exit);
       log.error("station", "the station stopped by itself", { exit: message });
       recordCrash("fiberExit", message);
       process.exit(1);

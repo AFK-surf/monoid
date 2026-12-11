@@ -281,8 +281,8 @@ fn restore_build_in_db(
     match d.tx_err(
       fn(tx_db : sql_db::Db) -> Result[js_json::JValue, RestoreError] {
         let has = fn(t : String) -> Result[Bool, RestoreError] {
-          match tx_db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [base_codec::json_str(t)]) {
-            Ok(rs) => Ok(rs.length() > 0)
+          match tx_db.has_schema("table", t) {
+            Ok(b) => Ok(b)
             Err(e) => Err(RestoreError::Other(e.message))
           }
         }
