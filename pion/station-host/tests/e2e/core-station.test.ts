@@ -96,15 +96,20 @@ test("a half-dead Hub socket is found out and the read asked meanwhile is answer
   const before = await w.core.call(20, "file.peek", peek);
   await hub.until(() => hub.conns.some((c) => c.opens >= 1), "the read offered to the Hub first");
 
+  // (it dies in two steps, `Hub.halfDead`: its OPENs swallowed while its probes are still answered, so the read's OPEN
+  // must go up it; then, from that OPEN on (`deadAt`), its probes unanswered too. Dying at once raced the read's OPEN
+  // against the keepalive closing the socket, which a slow core lost, its read sent up the replacement socket)
   const bad = hub.conns.find((c) => !c.closed)!;
-  hub.halfDead(bad);
+  hub.halfDead(bad, "/peek");
   const asked = Date.now();
   const read = w.core.call(21, "file.peek", peek);
-  await hub.until(() => bad.deadOpens >= 1, "the read's OPEN sent up the half-dead socket", 5000);
+  await hub.until(() => bad.halfDead, "the read's OPEN sent up the socket while its probes were still answered", 5000);
   await hub.until(() => bad.closed, "the half-dead socket closed by the core", 5000);
   const answered = await read;
   const took = Date.now() - asked;
-  assert.ok(bad.drips >= 3 && bad.deadPings >= 1, `probes went up unanswered while the Hub kept dripping: ${JSON.stringify({ drips: bad.drips, deadPings: bad.deadPings })}`);
+  // (at least one drip came after a probe that went unanswered, and the socket was still closed within the bound: the
+  // drips did not stand in for an answer. Counted as caused, never by how often a timer fired)
+  assert.ok(bad.deadDrips >= 1 && bad.deadPings >= 1, `probes went up unanswered while the Hub kept dripping: ${JSON.stringify({ deadDrips: bad.deadDrips, deadPings: bad.deadPings })}`);
   assert.ok(bad.closedAt - bad.deadAt < 5000, `the half-dead socket found out in ${bad.closedAt - bad.deadAt} ms`);
   assert.ok(took < 5000, `the read asked while half-dead answered in ${took} ms: ${JSON.stringify(answered)}`);
   // (the station's own answer, as over P2P before: never a Hub deadline, never the device's own failure)
