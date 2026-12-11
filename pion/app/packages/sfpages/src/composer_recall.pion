@@ -253,6 +253,7 @@ fn recall_back(w : sfbase::Writing, r : Recall) -> Unit {
   r.ceiling = -1
   r.older_than = -1
   r.round += 1
+  r.asking = false
   r.wants_older = false
   signals::end_batch()
 }
@@ -357,9 +358,9 @@ fn recall_go_older(src : sfbase::Source, station : String, th : Double, w : sfba
   }
   recall_tell(r, note=RecallNote::Reading, since=at)
   (src.call)("chat.said.mine", codec::Json::Object(params), fn(res) {
-    r.asking = false
-    // (of a round over: nothing of it)
+    // Only a reply from this round can release its pending read.
     guard r.round == round else { return }
+    r.asking = false
     match res {
       Ok(v) => {
         let before = r.items.length()
