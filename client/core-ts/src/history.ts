@@ -6,7 +6,7 @@ import { AGY_FILE_INPUT_NAME } from "./agy-file-input.ts";
 import * as format from "./format.ts";
 import * as brand from "./brand.ts";
 import { current, t } from "./i18n.ts";
-import { isProvisionalMarkdown, lineOf, markdown, markdownHere, mdKey, type MdStore } from "./markdown.ts";
+import { isProvisionalMarkdown, lineOf, markdown, markdownHere, mdForOrigin, mdKey, type MdStore } from "./markdown.ts";
 import * as present from "./present.ts";
 import { money } from "./views/usage.ts";
 import { isStationAuthor } from "./titles.ts";
@@ -41,6 +41,8 @@ export type Context = {
   agyText?: (path: string) => string | undefined;
   /// Where the trees of its Markdown are kept on the device (markdown.ts); absent: read here only.
   md?: MdStore;
+  /// Cloud/web origin for projecting `/o/` chat links without mutating `md_kept`.
+  origin?: string;
   /// Its latest turn has not ended: a waiting state it said may still be taken back.
   turnOpen?: boolean;
 };
@@ -1153,9 +1155,9 @@ function itemsOf(held: J[], from: number, cx: Context, sig: Sig | null, day: num
     // trees are pure functions of `text` and must not be re-queried through `markdown()` on every flush (which would
     // thrash markdown.ts's 2 MB LRU cache and re-read SQLite `md_kept` on long histories).
     const mdOf = (text: string) => {
-      const tree = markdown(text, cx.md);
-      if (isProvisionalMarkdown(tree)) md.push([text, tree]);
-      return tree;
+      const rawTree = markdown(text, cx.md);
+      if (isProvisionalMarkdown(rawTree)) md.push([text, rawTree]);
+      return mdForOrigin(rawTree, cx.origin);
     };
     const looked = (which: 0 | 1, map: ReadonlyMap<string, string> | undefined): ReadonlyMap<string, string> | undefined =>
       map === undefined

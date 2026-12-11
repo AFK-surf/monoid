@@ -264,7 +264,7 @@ fn ClientCore::call_markdown(self : ClientCore, req : protocol::CoreRequest, id 
       parsed
     }
   }
-  return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("md", md_json)]), None))
+  return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("md", views::md_for_origin(md_json, self.cloud_origin))]), None))
   self.router.handle(req)
 }
 

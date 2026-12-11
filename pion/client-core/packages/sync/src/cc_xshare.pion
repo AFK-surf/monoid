@@ -1182,13 +1182,13 @@ pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text
     xs.push((chat_st, chat_id))
   }
   if serialized {
-    for pair in words::mention_links_in(text) {
+    for pair in words::mention_links_in(text, origin=self.cloud_origin) {
       add_target(pair.0, pair.1.station, pair.1.id)
     }
   } else {
     let links = self.refs_marked(station, text)
     for i in 0..<links.length() {
-      match words::chat_link_id(links[i]) {
+      match words::chat_link_id(links[i], origin=self.cloud_origin) {
         Some(cid) => add_target(links[i], cid.station, cid.id)
         None => match ref_linked_chat(links[i]) {
           Some((chat_st, chat_id)) => add_target(links[i], chat_st, chat_id)

@@ -127,5 +127,31 @@ describe("mention link identity & parser parity (Pion words vs core-ts)", () => 
     for (let i = 0; i < titles.length; i++) {
       assert.equal(titleReplies[i].ok, refTitle(titles[i]), `refTitle mismatch for ${titles[i]}`);
     }
+
+    const originCases = [
+      { origin: "https://app.youdid.wtf", href: "https://app.still.fail/o/ws/st/c-1" },
+      { origin: "https://app.youdid.wtf", href: "https://app.stillfail/o/ws/st/c-1" },
+      { origin: "https://cloud.example.com", href: "https://cloud.example.com/o/other/st/chat%3Ac-1" },
+      { origin: "https://cloud.example.com", href: "https://app.still.fail/o/other/st/chat%3Ac-1" },
+      { origin: "http://10.0.2.2:8877", href: "http://10.0.2.2:8877/o/ws/st/c-1" },
+      { origin: "https://cloud.example.com", href: "https://cloud.example.com/o/ws/st/c-1?service=job1" },
+    ];
+    const cidReplies = askBatch(originCases.map((c, i) => ({ id: i + 1, op: "words.chatLinkId", args: c })));
+    const pmReplies = askBatch(originCases.map((c, i) => ({ id: i + 1, op: "words.parseMentions", args: { text: `[D1](${c.href})`, origin: c.origin } })));
+    const mlReplies = askBatch(originCases.map((c, i) => ({ id: i + 1, op: "words.mentionLinksIn", args: { text: `[D1](${c.href})`, origin: c.origin } })));
+    for (let i = 0; i < originCases.length; i++) {
+      const { origin, href } = originCases[i];
+      assert.deepEqual(cidReplies[i].ok, chatLinkId(href, origin), `chatLinkId origin mismatch case[${i}]`);
+      assert.deepEqual(pmReplies[i].ok, parseMentions(`[D1](${href})`, origin), `parseMentions origin mismatch case[${i}]`);
+      const tsLinks = mentionLinksIn(`[D1](${href})`, origin).map((x) => ({
+        link: x.link,
+        station: x.chat.station,
+        workspace: x.chat.workspace,
+        id: x.chat.id,
+        history: x.chat.history,
+        message: x.chat.message,
+      }));
+      assert.deepEqual(mlReplies[i].ok, tsLinks, `mentionLinksIn origin mismatch case[${i}]`);
+    }
   });
 });
