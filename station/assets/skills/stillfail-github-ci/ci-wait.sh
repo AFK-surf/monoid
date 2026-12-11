@@ -24,6 +24,9 @@
 set -u
 pr=${1:?usage: ci-wait.sh <PR number> [owner/name]}
 repo=${2:-}
+# Both are checked before GitHub is asked anything (see run-wait.sh): a number caught from a failed `gh api` is its error.
+[[ "$pr" =~ ^[0-9]+$ ]] || { echo "not a PR number: ${pr:0:40}" >&2; exit 2; }
+[ -z "$repo" ] || [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "not owner/name: ${repo:0:40}" >&2; exit 2; }
 every=${CI_WAIT_EVERY:-30}
 # (the interval in whole seconds, rounded up and at least 1, for arithmetic; sleep takes it as given, 1.5 too)
 secs=${every%%.*}

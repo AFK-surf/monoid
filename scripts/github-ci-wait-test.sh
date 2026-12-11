@@ -395,4 +395,27 @@ done
 # (a run whose first look met a limit, then unread too often: 2 as ever, saying so)
 clocked; put all head aaa; spent 1 $((T0 + 600))
 EVERY=30 rw 2 "a limit at first, then 3 unread"; said "run-wait: a limit at first, then 3 unread" "cannot read run 9 for 3 looks in a row"
+# Arguments that are not a run id, PR number or owner/name (the words of an error a failed `gh api` wrote to stdout,
+# taken as run ids): 2 before any gh call at all.
+mkdir "$T/count"
+printf '#!/bin/bash\necho "$*" >> "$S/calls"\nexit 1\n' > "$T/count/gh"
+chmod +x "$T/count/gh"
+ERR='{ "message": "API rate limit exceeded for installation ID 1234567. (But here is the good news: Authenticated requests get a higher rate limit.)",'
+refused() { # <name> <said> <script and arguments...>
+  local what=$1 says=$2 code=0
+  shift 2
+  fresh
+  S=$S PATH="$T/count:$PATH" bash "$@" > "$T/out" 2>&1 || code=$?
+  [ "$code" = 2 ] || { cat "$T/out" >&2; fail "$what: exit $code, not 2"; }
+  [ ! -s "$S/calls" ] || fail "$what: called gh $(wc -l < "$S/calls" | tr -d ' ') times: $(head -1 "$S/calls")"
+  said "$what" "$says"
+}
+# shellcheck disable=SC2086 # (the error split into words, as the caller's $IDS was)
+refused "run-wait: an error's words as run ids" "not a run id: {" "$D/run-wait.sh" o/r $ERR
+refused "run-wait: a good id, then an error's" "not a run id: API rate limit exceeded for installation" \
+  "$D/run-wait.sh" o/r 9 "${ERR#*\"message\": \"}"
+not_said "run-wait: an error's first 40 characters" "installation ID"
+refused "run-wait: a repository not owner/name" "not owner/name: o/r/x" "$D/run-wait.sh" o/r/x 9
+refused "ci-wait: an error as the PR number" "not a PR number: {" "$D/ci-wait.sh" "{" o/r
+refused "ci-wait: a repository not owner/name" "not owner/name: o r" "$D/ci-wait.sh" 5 "o r"
 echo "github-ci-wait-test: ok"

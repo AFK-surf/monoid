@@ -19,6 +19,13 @@ if [ "$#" -eq 0 ]; then
   echo 'at least one run id is needed' >&2
   exit 2
 fi
+# Every argument is checked before GitHub is asked anything: `gh api` that fails writes its error to stdout, so
+# `ids=$(gh api …)` with the quota spent handed each word of the error here as a run id, and each was read by REST at
+# every look (from a spent quota, keeping it spent).
+[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "not owner/name: ${repo:0:40}" >&2; exit 2; }
+for id in "$@"; do
+  [[ "$id" =~ ^[0-9]+$ ]] || { echo "not a run id: ${id:0:40}" >&2; exit 2; }
+done
 every=${RUN_WAIT_EVERY:-20}
 # (the interval in whole seconds, rounded up and at least 1, for arithmetic; sleep takes it as given, 1.5 too)
 secs=${every%%.*}
