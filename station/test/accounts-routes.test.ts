@@ -2895,6 +2895,13 @@ test("PUT /profiles/:id disabledModels toggles per-profile models without re-che
     assert.equal(addStatus, 200);
     assert.deepEqual(t.view("p1")!.models, ["claude-sonnet-5", "claude-opus-5-5"]);
     assert.equal(t.view("p1")!.disabledModels, undefined);
+
+    // Disabling more than 200 models (e.g., OpenRouter catalogs) keeps all entries instead of truncating at 200.
+    const manyDisabled = Array.from({ length: 250 }, (_, i) => `openrouter/model-${String(i).padStart(3, "0")}`);
+    const [manyStatus] = await t.call("PUT", "/profiles/p1", { disabledModels: manyDisabled });
+    assert.equal(manyStatus, 200);
+    const savedDisabled = JSON.parse(readFileSync(join(data, "config.json"), "utf8")).profiles.find((p: any) => p.id === "p1")?.disabledModels;
+    assert.equal(savedDisabled?.length, 250);
   } finally {
     await t.close();
   }

@@ -318,7 +318,7 @@ fn parse_disabled_models_patch(v : base_codec::Json) -> Result[Option[Array[Stri
         match it {
           Str(s) => {
             let t = s.trim()
-            if t != "" && !seen.contains(t) && out.length() < 200 {
+            if t != "" && !seen.contains(t) && out.length() < 2000 {
               seen.set(t, true)
               out.push(t)
             }

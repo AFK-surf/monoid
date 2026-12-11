@@ -1015,7 +1015,8 @@ export class Accounts {
         disabledModels = givenDisabled
           .map((m) => m.trim())
           .filter((m) => m !== "" && !seen.has(m) && (seen.add(m), true))
-          .slice(0, 200);
+          // Catalog providers like OpenRouter list 300+ models; keep the bound well above 200.
+          .slice(0, 2000);
       } else if (givenDisabled !== undefined) {
         throw new Refusal(400, "disabledModels must be an array of strings");
       } else if (Array.isArray(existing?.disabledModels)) {

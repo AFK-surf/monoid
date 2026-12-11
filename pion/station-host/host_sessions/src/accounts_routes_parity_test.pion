@@ -215,6 +215,16 @@ test "parity(accounts-routes): PUT /profiles/:id disabledModels validation, addM
   let p1_re = config_profile_local(root, "p1").unwrap_or(base_codec::json_null())
   debug_assert(string_items(prop(p1_re, "disabledModels")).length() == 0, "addModel removed from disabledModels")
 
+  // 3b. Disabling >200 models preserves all entries instead of truncating at 200.
+  let many_disabled : Array[String] = []
+  for i = 0; i < 250; i = i + 1 {
+    many_disabled.push("\"m-" + i.to_string() + "\"")
+  }
+  debug_assert(do_put("p1", "{\"disabledModels\":[" + many_disabled.join(",") + "]}").is_none(), "PUT 250 disabledModels succeeds")
+  let p1_many = config_profile_local(root, "p1").unwrap_or(base_codec::json_null())
+  debug_assert(string_items(prop(p1_many, "disabledModels")).length() == 250, "250 disabledModels preserved without 200 truncation")
+  debug_assert(do_put("p1", "{\"disabledModels\":[]}").is_none(), "clear 250 disabledModels succeeds")
+
   // 4. PUT disabledModels on DeepSeek api-provider (has decision capability) DOES trigger decision re-probe!
   debug_assert(do_put("ds", "{\"disabledModels\":[\"deepseek-v4-flash\"]}").is_none(), "PUT disabledModels ds succeeds")
   let ds_t1 = door.tokens.checks.get("ds").unwrap_or(0L)
