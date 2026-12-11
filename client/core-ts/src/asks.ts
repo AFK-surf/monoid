@@ -13,14 +13,12 @@ import { CoreError, HostError } from "./error.ts";
 import { header, type Host } from "./host.ts";
 import { t } from "./i18n.ts";
 import { Beside } from "./protocol.ts";
+import { CLOUD_HOSTS } from "./refLinks.ts";
 import { fromUtf8, hex, isObject, parseJson, sha256, toJsonBytes, utf8 } from "./util.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
 
-/// still.fail / monoid cloud under all its names: the released app's, the test channel's (youdid.wtf, monoid.zone),
-/// and ember's from before the rename. All of them share the same cloud backend, so links under any of them open in-app.
-const CLOUD_HOSTS = ["app.still.fail", "app.youdid.wtf", "ember.3720.org", "app.monoid.build", "app.monoid.zone"];
 const PICTURES = 256;
 /// In-memory byte cap for `#pictures` so decoded image caches stay bounded without thrashing on clear-all.
 const PICTURES_MEM_BYTES = 16 * 1024 * 1024;

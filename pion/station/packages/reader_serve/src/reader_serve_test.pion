@@ -178,12 +178,30 @@ test "title_of 80 code points including emoji surrogate pairs, client_of, and qu
     Ok(v) => v
     Err(_) => panic("parse failed")
   }
-  let qs = quotes_of_with(jval_get(js_q, "quotes"), fn(d : Double) -> String { d.to_int().to_string() })
+  let qs = match quotes_of_with(jval_get(js_q, "quotes"), fn(d : Double) -> String { d.to_int().to_string() }) {
+    Ok(v) => v
+    Err(e) => panic("quotes_of_with failed: " + e)
+  }
   eq_int(qs.length(), 2)
   eq_str(
     js_json::stringify_with_num(js_json::JValue::Arr(qs), fn(d : Double) -> String { d.to_int().to_string() }),
     "[{\"author\":\"A\",\"text\":\"hi\",\"comment\":\"5\",\"ts\":\"1.2\",\"role\":\"agent\",\"file\":\"f.png\"},{\"author\":\"消息\",\"text\":\"ok\",\"comment\":\"\"}]",
   )
+
+  // 20 quotes pass; 21 quotes are explicitly rejected instead of silently truncated.
+  let q20 : Array[js_json::JValue] = []
+  for _i in 0..<20 {
+    q20.push(js_json::JValue::Obj([(js_json::utf16_units("text"), js_json::JValue::Str(js_json::utf16_units("ok")))]))
+  }
+  match quotes_of_with(Some(js_json::JValue::Arr(q20)), fn(d : Double) -> String { d.to_int().to_string() }) {
+    Ok(v) => eq_int(v.length(), 20)
+    Err(e) => panic("expected 20 quotes to pass: " + e)
+  }
+  q20.push(js_json::JValue::Obj([(js_json::utf16_units("text"), js_json::JValue::Str(js_json::utf16_units("extra")))]))
+  match quotes_of_with(Some(js_json::JValue::Arr(q20)), fn(d : Double) -> String { d.to_int().to_string() }) {
+    Ok(_) => panic("expected 21 quotes to fail")
+    Err(e) => eq_str(e, "station.admin.tooManyQuotes")
+  }
 }
 
 test "listener_gone_msg aligns with host/net.mbt and conn_key_of_with normalizes >2^53 by Double" {

@@ -72,8 +72,8 @@ pub fn ref_link(base : String, station : String, id : String) -> String {
 }
 
 /// The workspace a chat's page link is of (`refs.ts` `workspaceOf`).
-pub fn ref_workspace_of(l : String) -> Option[String] {
-  match words::chat_link_id(l) {
+pub fn ref_workspace_of(l : String, origin~ : String = "") -> Option[String] {
+  match words::chat_link_id(l, origin~) {
     Some(cid) => return Some(cid.workspace)
     None => ()
   }
@@ -116,14 +116,15 @@ fn ref_record(db : sql::Sql, ws : String) -> Array[(String, String)] {
 
 /// Keeps these links (title, link), each with its workspace's (or, `into`, with that workspace's), the latest, the
 /// oldest going past `REFS_KEPT` (`refs.ts` `keep`). A workspace this account does not reach keeps none.
-pub fn ClientCore::refs_keep(self : ClientCore, added : Array[(String, String)], into : Option[String] = None) -> Unit {
+pub fn ClientCore::refs_keep(self : ClientCore, added : Array[(String, String)], into : Option[String] = None, origin~ : String = "") -> Unit {
+  let orig = if origin.length() > 0 { origin } else { self.cloud_origin }
   let order : Array[String] = []
   let by : Map[String, Array[(String, String)]] = Map::new()
   for i in 0..<added.length() {
     let (ti, l) = added[i]
     let ws = match into {
       Some(w) => w
-      None => match ref_workspace_of(l) {
+      None => match ref_workspace_of(l, origin=orig) {
         Some(w) => w
         None => continue
       }
@@ -168,9 +169,9 @@ pub fn ClientCore::refs_keep(self : ClientCore, added : Array[(String, String)],
 pub fn ClientCore::ref_mark(self : ClientCore, base : String, station : String, id : String, full_title : String, into : Option[String]) -> String {
   let ti = ref_title(self.lang, full_title)
   let l = ref_link(base, station, id)
-  self.refs_keep([(ti, l)])
+  self.refs_keep([(ti, l)], origin=base)
   match into {
-    Some(w) => if Some(w) != ref_workspace_of(l) { self.refs_keep([(ti, l)], into=Some(w)) }
+    Some(w) => if Some(w) != ref_workspace_of(l, origin=base) { self.refs_keep([(ti, l)], into=Some(w), origin=base) }
     None => ()
   }
   "@[" + ti + "]"

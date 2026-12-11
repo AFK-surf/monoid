@@ -83,7 +83,7 @@ pub fn ref_mention_runs(out : Array[text::Run], title : String, link : String, a
 /// Shared segmentation of serialized message text into `WordsRun` JSON (identical to core `words::words_runs_of` with
 /// `marks=false`), used by optimistic local sent rows so local and core rows produce identical runs.
 pub fn serialized_words_runs(serialized : String) -> codec::Json {
-  let runs = words::words_runs_of(serialized, marks=false)
+  let runs = words::words_runs_of(serialized, marks=false, origin=cloud_origin())
   let out : Array[codec::Json] = []
   for r in runs {
     let pairs : Array[(String, codec::Json)] = [("text", codec::Json::String(r.text))]

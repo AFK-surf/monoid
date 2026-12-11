@@ -6,7 +6,7 @@ import * as brand from "../brand.ts";
 import type { Inner, Progress } from "../core.ts";
 import { CoreError, asCoreError } from "../error.ts";
 import { inkKept } from "../highlight.ts";
-import { markdown } from "../markdown.ts";
+import { markdown, mdForOrigin } from "../markdown.ts";
 import { bookAnswer, keepBook, keptBook, searchBook } from "../reader.ts";
 import { Beside } from "../protocol.ts";
 import * as keymap from "../keymap.ts";
@@ -358,7 +358,7 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
       case "codeInk":
         return Effect.succeed({ ink: inkKept(call.code, call.lang) });
       case "markdown":
-        return Effect.succeed({ md: markdown(call.text) });
+        return Effect.succeed({ md: mdForOrigin(markdown(call.text), inner.host.cloudOrigin()) });
       case "readerBook": {
         const { id, book } = keepBook(call.text, call.markdown);
         return Effect.succeed(bookAnswer(id, book, call.text, call));

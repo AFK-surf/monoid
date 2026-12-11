@@ -2697,9 +2697,9 @@ pub fn mark_yellow() -> Int64 {
 /// in by 2.5 (in a Mac's 16, 6.5 to 4 for their grounds); here they keep the places of the radius as drawn, a quarter
 /// longer (smooth_scale: the window's followed `window_in` in, 11.2 in a Mac's 16, a ground at most so far in that its
 /// own corner is corner_fit's least, (11.2 - 6) × 1.25 = 6.5), the corners themselves as they are now.
-pub fn rail_in_tape() -> Double {
+pub fn rail_in_tape(roots? : paint::CornerRoots) -> Double {
   let ground_in = (38.0 - rail_ground_side) / 2.0
-  let at = ui::corner_roots()
+  let at = match roots { Some(v) => v, None => ui::corner_roots() }
   let k = tape_side_corners()[3]
   let corner = k.radius(at)
   let d = paint::capsule_in(corner, rail_ground_side)
@@ -2793,12 +2793,13 @@ pub fn panel_corner_foot() -> ui::Style {
 /// Its corner, all its places' grounds one (one layer, one corner: the web's 9 each), `ground_in` from the edges of the
 /// rail's corner `corner` (the closed bar's, the tape's sidebar panel's): linked to it, concentric with it; where that
 /// is as round as the ground's half, a circle (a corner round enough for one: a pane's 34, 19 in; a bar's 21, 6 in).
-pub fn rail_ground_radius(corner : paint::CornerOf, ground_in : Double, alone? : Double) -> ui::Radius {
+pub fn rail_ground_radius(corner : paint::CornerOf, ground_in : Double, alone? : Double, roots? : paint::CornerRoots) -> ui::Radius {
+  let roots = match roots { Some(v) => v, None => ui::corner_roots() }
   let alone = match alone { Some(v) => v, None => small_corner }
 
   let link : paint::CornerOf = .Follow(corner, ground_in, alone)
   // (as round as its half or rounder there, a circle: a corner round enough for one)
-  if link.radius(ui::corner_roots()) >= rail_ground_side / 2.0 - 0.5 {
+  if link.radius(roots) >= rail_ground_side / 2.0 - 0.5 {
     .Full
   } else {
     .Linked(link)

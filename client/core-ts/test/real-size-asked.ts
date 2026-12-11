@@ -419,6 +419,7 @@ export async function held(long = false, on: { host?: FakeHost; cold?: boolean }
       ];
     },
   });
+  if (on.host === undefined) t.host.origin = "https://app.still.fail";
   if (on.after !== undefined) {
     const after = on.after({ host: t.host, store: t.store, data: t.data, inner: innerFor(t) });
     const compute = t.router.compute.bind(t.router);

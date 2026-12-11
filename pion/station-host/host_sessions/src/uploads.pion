@@ -717,6 +717,8 @@ struct ArchivedAttachmentItem {
   parts : Array[String]
 }
 
+let MAX_MESSAGE_ATTACHMENTS : Int = 20
+
 // Inspects `POST /threads/:id/messages` attachments and returns deduplicated entries that are
 // absent on disk (`lstat_raw` is None — never overwriting symlinks or existing files) inside an
 // archived session workspace (`<room>/workspace.tar.zst`).
@@ -732,7 +734,7 @@ fn find_archived_message_attachments(
     Ok(j) => match base_codec::json_get(j, "attachments") { Some(Arr(xs)) => xs; _ => return out }
     Err(_) => return out
   }
-  if items.length() == 0 { return out }
+  if items.length() == 0 || items.length() > MAX_MESSAGE_ATTACHMENTS { return out }
   let wss : Array[String] = []
   match db.all("SELECT s.workspace FROM thread_sessions t JOIN sessions s ON s.key=t.session WHERE t.thread=?1 ORDER BY t.rowid", [sql_db::int64_to_json(thread)]) {
     Ok(rows) => { for r in rows { match sql_db::row_val(r, "workspace") { Str(ws) if ws != "" => wss.push(ws); _ => () } } }
@@ -740,7 +742,6 @@ fn find_archived_message_attachments(
   }
   let seen : Map[String, Bool] = Map::new()
   for i in 0..<items.length() {
-    if i >= 20 { break }
     let path = match base_codec::json_get(items[i], "path") { Some(Str(p)) => p; _ => "" }
     if path == "" { continue }
     for ws in wss {
@@ -891,13 +892,14 @@ fn restore_archived_attachments_async(
   })
 }
 
-// The files a message names (hub.ts `attachments`, at most 20): one waiting in the uploads moves into the uploads of
-// the chat's first session (one sent again has moved already); any other must be in the uploads of one of its
-// sessions, where they may be (`uploads_of`). Each is kept as a path in its chat's uploads as the chat names them (the
-// path the export looks for), however it was named. None where it names none; refused where one is not there.
+// The files a message names (hub.ts `attachments`, at most 20, more refused with 400): one waiting in the uploads moves
+// into the uploads of the chat's first session (one sent again has moved already); any other must be in the uploads of
+// one of its sessions, where they may be (`uploads_of`). Each is kept as a path in its chat's uploads as the chat names
+// them (the path the export looks for), however it was named. None where it names none; refused where one is not there.
 fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : base_codec::Json) -> Result[Option[String], String] {
   let items = match given { Arr(xs) => xs; _ => return Ok(None) }
   if items.length() == 0 { return Ok(None) }
+  if items.length() > MAX_MESSAGE_ATTACHMENTS { return Err("station.files.tooManyAttachments") }
   let sess_wss : Array[(String, String)] = []
   match db.all("SELECT s.key, s.workspace FROM thread_sessions t JOIN sessions s ON s.key=t.session WHERE t.thread=?1 ORDER BY t.rowid", [sql_db::int64_to_json(thread)]) {
     Ok(rows) => {
@@ -914,7 +916,6 @@ fn message_attachments(db : sql_db::Db, data : String, thread : Int64, given : b
   let staged_real = real_dir(staged)
   let out : Array[base_codec::Json] = []
   for i in 0..<items.length() {
-    if i >= 20 { break }
     let o = items[i]
     let mut path = match base_codec::json_get(o, "path") { Some(Str(p)) => p; _ => "" }
     match rel_in(path, staged, staged_real) {

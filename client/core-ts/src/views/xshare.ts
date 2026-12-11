@@ -316,11 +316,12 @@ export function outsideRefs(inner: Inner, station: string, text: string, seriali
     seen.add(key);
     parsed.push({ l, station: st, id });
   };
+  const origin = inner.host.cloudOrigin();
   if (serialized) {
-    for (const { link, chat } of mentionLinksIn(text)) addTarget(link, chat.station, chat.id);
+    for (const { link, chat } of mentionLinksIn(text, origin)) addTarget(link, chat.station, chat.id);
   } else {
-    for (const l of refs.marked(inner.data, station, text)) {
-      const chat = chatLinkId(l) ?? refs.linkedChat(l);
+    for (const l of refs.marked(inner.data, station, text, origin)) {
+      const chat = chatLinkId(l, origin) ?? refs.linkedChat(l);
       if (chat === null) continue;
       addTarget(l, chat.station, chat.id);
     }
