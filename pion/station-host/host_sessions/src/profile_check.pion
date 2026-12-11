@@ -653,7 +653,7 @@ fn check_profile_checked(
   }
 
   match station_drivers::ultra_plan_of(runtime, kind, field(access, "plan")) {
-    Some(h) => return ultra_check(w, stop, h, home, words)
+    Some(h) => return ultra_check(w, stop, data, h, home, words)
     None => ()
   }
 

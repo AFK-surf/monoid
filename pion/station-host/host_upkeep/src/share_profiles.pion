@@ -464,6 +464,8 @@ fn email_of_disk(data : String, p : base_codec::Json) -> Option[String] {
     "cursor" => match read_json_disk(home + "/cursor/auth.json") { Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }; None => None }
     "devin" => match read_json_disk(home + "/devin/account.json") { Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }; None => None }
     "kiro" => match read_json_disk(home + "/kiro/account.json") { Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }; None => None }
+    "pi" => match read_json_disk(home + "/pi/account.json") { Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }; None => None }
+    "fx" => match read_json_disk(home + "/fx/home/account.json") { Some(j) => match jstr(j,"email") { "" => None; e => Some(e) }; None => None }
     "grok" => match read_json_disk(home + "/grok/auth.json") {
       Some(j) => {
         for kv in obj_fields(j) {

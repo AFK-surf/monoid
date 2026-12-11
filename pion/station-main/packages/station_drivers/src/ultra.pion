@@ -7,6 +7,10 @@ import "station_common"
 
 /// The plan a profile signed in to it carries (`access.plan`).
 pub let ULTRA_PLAN : String = "google-ai-ultra"
+/// Google's third-party OAuth grant for personal Google AI Ultra accounts expires after 7 days.
+pub let ULTRA_REAUTH_MS : Int64 = 604800000L
+/// Google OIDC UserInfo endpoint used to read the signed-in Google account's email.
+pub let ULTRA_USERINFO_URL : String = "https://www.googleapis.com/oauth2/v2/userinfo"
 
 /// How one harness does the plan.
 pub struct UltraHarness {
@@ -74,7 +78,7 @@ pub fn ultra_harnesses() -> Array[UltraHarness] {
       terminal: true,
       home_env: fn(home : String) -> Array[(String, String)] { [("PI_CODING_AGENT_DIR", home + "/pi")] },
       quiet_env: [("PI_TELEMETRY", "0"), ("PI_SKIP_VERSION_CHECK", "1")],
-      sign_in_files: ["pi/auth.json"],
+      sign_in_files: ["pi/auth.json", "pi/account.json"],
       scrub: ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "GEMINI_API_KEY", "GOOGLE_API_KEY"],
       is_link: fn(u : String) -> Bool {
         u.starts_with("https://accounts.google.com/o/oauth2/") && u.contains("generative-language.peruserquota")
@@ -112,7 +116,7 @@ pub fn ultra_harnesses() -> Array[UltraHarness] {
       check_args: ["status", "--json"],
       terminal: false,
       home_env: fn(home : String) -> Array[(String, String)] { [("FX_HOME", fx_home(home, "/"))] },
-      sign_in_files: ["fx/home/google-auth.json"],
+      sign_in_files: ["fx/home/google-auth.json", "fx/home/account.json"],
       quiet_env: [("FX_PROVIDER", "google"), ("FX_DISABLE_KEYCHAIN", "1"), ("FX_AUTO_UPGRADE", "0"), ("FX_NO_OPEN_BROWSER", "1")],
       scrub: ["FX_HOME", "FX_PROVIDER", "FX_MODEL", "GEMINI_API_KEY", "GOOGLE_API_KEY", "AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"],
       is_link: fn(u : String) -> Bool {
@@ -194,6 +198,41 @@ pub fn ultra_env(h : UltraHarness, home : String) -> Array[(String, String)] {
   let out = (h.home_env)(home)
   for kv in h.quiet_env { out.push(kv) }
   out
+}
+
+/// Where the station notes signed-in account metadata (`email`, `signedInAt`) for a Google AI Ultra profile.
+pub fn ultra_account_file(h : UltraHarness, home : String) -> String {
+  let dirs = (h.home_env)(home)
+  if dirs.length() > 0 { dirs[0].1 + "/account.json" } else { home + "/account.json" }
+}
+
+/// Primary sign-in credential file written by `h` under `home`.
+pub fn ultra_sign_in_file(h : UltraHarness, home : String) -> String {
+  if h.sign_in_files.length() > 0 { home + "/" + h.sign_in_files[0] } else { home + "/auth.json" }
+}
+
+/// Extracts `(access_token, inline_email)` from a harness's sign-in file JSON.
+pub fn ultra_token_in(h : UltraHarness, text : String) -> (Option[String], Option[String]) {
+  let j = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return (None, None) }
+  let src = match base_codec::json_get(j, h.provider) {
+    Some(base_codec::Json::Obj(fields)) => base_codec::Json::Obj(fields)
+    _ => j
+  }
+  let access = match base_codec::json_get(src, "access") {
+    Some(base_codec::Json::Str(s)) if s.trim() != "" => Some(s.trim())
+    _ => match base_codec::json_get(src, "access_token") {
+      Some(base_codec::Json::Str(s)) if s.trim() != "" => Some(s.trim())
+      _ => None
+    }
+  }
+  let email = match base_codec::json_get(src, "email") {
+    Some(base_codec::Json::Str(s)) if s.trim() != "" => Some(s.trim())
+    _ => match base_codec::json_get(j, "email") {
+      Some(base_codec::Json::Str(s)) if s.trim() != "" => Some(s.trim())
+      _ => None
+    }
+  }
+  (access, email)
 }
 
 /// Whether some harness's commands would be pointed elsewhere by inherited `name`.

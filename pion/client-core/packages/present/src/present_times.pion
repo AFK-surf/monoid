@@ -129,6 +129,16 @@ fn pt_left_level(used : Double) -> (Int64, String) {
   (ch_round(if rest > 0.0 { rest } else { 0.0 }), if used >= 90.0 { "red" } else if used >= 70.0 { "amber" } else { "ok" })
 }
 
+/// `reauthTextOf`: when a time-limited subscription sign-in must be renewed, in words.
+pub fn reauth_text(reauth_at : Double, c : PresentClock) -> String {
+  let at = reauth_at.to_int64()
+  if at <= c.now {
+    i18n::tr(c.lang, "core-views.present.profile.reauth_due")
+  } else {
+    i18n::tr(c.lang, "core-views.present.profile.reauth_at", args=[("time", views::format_date_clock(at, c.offset_min, c.lang))])
+  }
+}
+
 /// `refillsOf`: the live part of a window already named and marked in a kept profile row.
 pub fn kept_window_refills(w : base_codec::Json, c : PresentClock) -> base_codec::Json {
   match cj_num(w, "resetsAt") {
@@ -563,6 +573,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
   let mut has_windows = false
   let mut has_state = false
   let mut has_machines = false
+  let mut reauth_at : Double = 0.0
   let mut out : Option[Array[(String, base_codec::Json)]] = None
   let mut stamps : Option[Array[(String, base_codec::Json)]] = None
   let mut drop_scoped = false
@@ -582,6 +593,9 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
     match from[i].1 {
       base_codec::Json::Num(num, _) => {
         if num > 0.0 {
+          if from[i].0 == "reauthAt" {
+            reauth_at = num
+          }
           let kind = pt_time_kind(from[i].0)
           if kind != 0 {
             let st = match stamps {
@@ -689,6 +703,9 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
       base_codec::json_obj(arr)
     }
     None => obj
+  }
+  if reauth_at > 0.0 && !has_state && c.now > 0L {
+    map = cj_with(map, "reauthText", base_codec::json_str(reauth_text(reauth_at, c)))
   }
   if has_windows && has_state {
     match cj_get(map, "credits") {

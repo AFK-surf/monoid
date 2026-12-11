@@ -1422,3 +1422,28 @@ test("present.connect distinguishes Comma for Teams and personal Comma in both z
   assert.equal(unknown.name, "Comma");
   assert.equal(unknown.placeText, "salix.comma.surf");
 });
+
+test("profile_hoists_reauthAt_and_formats_reauthText_in_viewer_timezone", () => {
+  const reauthAt = Date.UTC(2026, 11, 18, 8, 42, 0);
+  const nowBefore = Date.UTC(2026, 11, 11, 8, 42, 0);
+  const nowAfter = Date.UTC(2026, 11, 18, 9, 0, 0);
+  const base = {
+    id: "pi-1",
+    name: "user@example.com",
+    email: "user@example.com",
+    runtime: "pi",
+    runtimes: ["pi"],
+    access: { kind: "subscription", plan: "google-ai-ultra", key: "" },
+    check: { state: "ok", detail: "已登录，user@example.com", reauthAt, checkedAt: nowBefore },
+    quota: { state: "unsupported", windows: [], detail: null, checkedAt: nowBefore },
+  };
+  const prof = p.profile(base);
+  assert.equal(prof.reauthAt, reauthAt);
+  const shown = p.times(prof, { now: nowBefore, offsetMin: 480 }) as J;
+  assert.equal(shown.reauthText, "下次登录 12月18日 16:42");
+  const due = p.times(prof, { now: nowAfter, offsetMin: 480 }) as J;
+  assert.equal(due.reauthText, "需重新登录");
+  // Signed-out or disabled profiles do not expose reauthAt.
+  assert.equal(p.profile({ ...base, enabled: false }).reauthAt, undefined);
+  assert.equal(p.profile({ ...base, check: { ...base.check, state: "login" } }).reauthAt, undefined);
+});

@@ -440,7 +440,7 @@ let fx_overview_plain : String =
 let profile_row_fields : Array[String] = ["key", "group", "groupTitle", "station", "profile", "title", "usable", "state", "look", "where", "shared", "shareAuto", "shareStationCount", "canBatchShare", "batchShareAllowAuto", "batchShareWhy"]
 
 // origin: fixture_profiles.mbt:19:1:42:42
-let row_profile_fields : Array[String] = ["id", "name", "runtime", "access", "providerMark", "checkText", "checkTone", "usesText", "kindText", "planText", "quota"]
+let row_profile_fields : Array[String] = ["id", "name", "runtime", "access", "providerMark", "checkText", "checkTone", "usesText", "kindText", "planText", "reauthText", "quota"]
 
 // origin: fixture_profiles.mbt:26:1:40:40
 let row_quota_fields : Array[String] = ["state", "windows", "detail", "creditsText"]
@@ -475,7 +475,7 @@ let quota_window_fields : Array[String] = ["label", "scope", "mark", "left", "le
 let row_window_fields : Array[String] = ["label", "scope", "mark", "left", "level", "refills", "refillShort", "resetsAt", "kind"]
 
 // origin: fixture_stations.mbt:188:1:45:45
-let listed_profile_fields : Array[String] = ["id", "name", "email", "runtime", "access", "usedBy", "check", "checkText", "checkTone", "group", "quota", "usesText", "kindText", "planText", "providerMark"]
+let listed_profile_fields : Array[String] = ["id", "name", "email", "runtime", "access", "usedBy", "check", "checkText", "checkTone", "group", "quota", "usesText", "kindText", "planText", "reauthText", "providerMark"]
 
 // origin: fonts.mbt:7:5:39:39
 pub let font_places : Array[String] = ["ui", "text", "code"]

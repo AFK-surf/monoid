@@ -152,7 +152,7 @@ test "accounts parity: the Google AI Ultra plan's table decides which runtime ha
   // Pi's entry: the one wired up, a Pi subscription naming no plan read as the plan's.
   let pi = match ultra_plan_of("pi", "subscription", "") { Some(h) => h; None => panic("pi has the plan") }
   debug_assert(ultra_login_command(pi, "/h") == "PI_CODING_AGENT_DIR=/h/pi pi auth login google-ai-ultra", "Pi's login command")
-  debug_assert(pi.models[0] == "gemini-4-hydrogen" && pi.min_version == "1.9.0" && pi.sign_in_files == ["pi/auth.json"] && ultra_scrubbed("PI_CODING_AGENT_SESSION_DIR"), "Pi's entry")
+  debug_assert(pi.models[0] == "gemini-4-hydrogen" && pi.min_version == "1.9.0" && pi.sign_in_files == ["pi/auth.json", "pi/account.json"] && ultra_scrubbed("PI_CODING_AGENT_SESSION_DIR"), "Pi's entry")
 }
 
 fn pair_val(pairs : Array[(String, String)], key : String) -> Option[String] {

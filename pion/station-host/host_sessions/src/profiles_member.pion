@@ -664,7 +664,10 @@ fn ProfileDoor::handle_login_sys(self : ProfileDoor, w : World, logins : Profile
 fn ProfileDoor::signed_in_here(self : ProfileDoor, w : World, p : ProfileLogin) -> Unit {
   if p.state != "done" { return }
   let id = match (if p.fresh { p.created } else { Some(p.id) }) { Some(x) => x; None => return }
-  if !p.fresh { self.tokens.signed_in_at.set(id, p.started_at) }
+  if !p.fresh {
+    self.tokens.signed_in_at.set(id, p.started_at)
+    match login_ultra(p) { Some(h) => { let _ = ultra_note_account(h, p.home, None, Some(clock_now_ms(w))) }; None => () }
+  }
   self.after_sign_in(w, id)
 }
 

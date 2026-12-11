@@ -201,17 +201,33 @@ fn profile_view_with(
   // usage credits on: agents/profiles.ts `takesFast`, `fastNeedsCredits`)
   let takes_fast = if runtime == "codex" { subscription } else if runtime == "claude" { kind == "anthropic-api" || subscription || (kind == "api-provider" && field(access,"provider") == "openrouter") } else { false }
   let fast = if takes_fast && (!(runtime == "claude" && subscription) || prop(quota,"extraUsage") is Bool(true)) { base_codec::json_bool(prop(p,"fast") is Bool(true)) } else { base_codec::json_null() }
+  let ultra_h = station_drivers::ultra_plan_of(runtime, kind, field(access, "plan"))
   let email = if subscription && runtime == "claude" {
     match read_json_fn(dir + "/.claude.json") { Ok(c) => str_or_null(field(prop(c,"oauthAccount"),"emailAddress")); Err(_) => base_codec::json_null() }
   } else if kind == "opencode-go" && prop(access,"login") is Bool(true) {
     match read_json_fn(dir + "/opencode-console.json") { Ok(c) => str_or_null(field(c,"email")); Err(_) => base_codec::json_null() }
+  } else if ultra_h is Some(h) {
+    match read_json_fn(station_drivers::ultra_account_file(h, dir)) { Ok(c) => str_or_null(field(c,"email")); Err(_) => base_codec::json_null() }
   } else {
     base_codec::json_null()
+  }
+  let raw_name = station_drivers::strip_machine_profile_name(field(p,"name"),machine)
+  let shown_name = match (ultra_h, email) {
+    (Some(h), Str(e)) if e != "" && !machine && !is_borrowed(p) => {
+      let rt_label = station_drivers::ultra_label(h)
+      let mut is_default = false
+      for l in [station_ops::Lang::Zh, station_ops::Lang::ZhTw, station_ops::Lang::En, station_ops::Lang::Ja, station_ops::Lang::Ko] {
+        let w = host_upkeep::Words::{ lang: l, product: station_ops::stillfail_product() }
+        if w.tr("station.profile.ultraSubscription", [("runtime", rt_label)]) == raw_name { is_default = true; break }
+      }
+      if is_default { e } else { raw_name }
+    }
+    _ => raw_name
   }
   let svc = { let s = field(access,"service").trim(); if s != "" { s } else { field(p,"service").trim() } }
   let serves = profile_serves_ws(p,joined,home)
   let out : Array[(String,base_codec::Json)] = [
-    ("id",base_codec::json_str(id)),("name",base_codec::json_str(station_drivers::strip_machine_profile_name(field(p,"name"),machine))),("runtime",str_or_null(runtime)),("service",str_or_null(svc)),
+    ("id",base_codec::json_str(id)),("name",base_codec::json_str(shown_name)),("runtime",str_or_null(runtime)),("service",str_or_null(svc)),
     ("runtimes",runtimes),("email",email),
     ("access",base_codec::json_obj([
       ("kind",base_codec::json_str(if kind == "api-provider" { "env" } else { kind })),("key",base_codec::json_str(station_tools::mask_value(field(access,"key").trim()))),

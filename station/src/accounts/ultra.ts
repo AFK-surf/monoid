@@ -4,12 +4,20 @@
 // profile apart (the access kinds a runtime takes, its login command, the sign-in, the check, its allowance, sharing,
 // moving, its name, a session's model) asks this table, so another harness is one entry here and its runtime's driver.
 // The Pion station keeps the same table.
+import { mkdir, readFile, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type { Runtime } from "../agents/profiles.ts";
 import { piHome } from "../agents/pi.ts";
 import { fxHome } from "../agents/fx.ts";
+import { profileFetch } from "../ops/agent-env.ts";
+import { writePrivateSoon } from "../ops/files.ts";
 
 /// The plan, as a profile's `access.plan` and `login.new`'s `plan` name it.
 export const ULTRA_PLAN = "google-ai-ultra";
+/// Google's third-party OAuth grant for personal Google AI Ultra accounts expires after 7 days.
+export const ULTRA_REAUTH_MS = 7 * 86_400_000;
+/// Google OIDC UserInfo endpoint used to read the signed-in Google account's email.
+export const ULTRA_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo";
 
 /// What a harness's check said: signed in (`ok`), to sign in (again) (`login`), too old to know the plan (`too_old`),
 /// its sign-in not renewed for a reason it does not tell (`renew_failed`: the network, the provider, or the grant over),
@@ -83,7 +91,7 @@ export const ULTRA: Partial<Record<Runtime, UltraHarness>> = {
     command: "pi",
     dir: (home) => piHome(home),
     dirEnv: "PI_CODING_AGENT_DIR",
-    signInFiles: ["pi/auth.json"],
+    signInFiles: ["pi/auth.json", "pi/account.json"],
     env: { PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1" },
     scrub: ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "GEMINI_API_KEY", "GOOGLE_API_KEY"],
     login: {
@@ -128,7 +136,7 @@ export const ULTRA: Partial<Record<Runtime, UltraHarness>> = {
     dirEnv: "FX_HOME",
     // (its sign-in alone: its settings are preferences, its provider the station's to say; one moved with that file alone
     // says `Google AI Ultra plan` and opens a session)
-    signInFiles: ["fx/home/google-auth.json"],
+    signInFiles: ["fx/home/google-auth.json", "fx/home/account.json"],
     env: { FX_PROVIDER: "google", FX_DISABLE_KEYCHAIN: "1", FX_AUTO_UPGRADE: "0", FX_NO_OPEN_BROWSER: "1" },
     scrub: ["FX_HOME", "FX_PROVIDER", "FX_MODEL", "GEMINI_API_KEY", "GOOGLE_API_KEY", "AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"],
     login: {
@@ -183,3 +191,113 @@ export const ultraCommand = (harness: UltraHarness, home: string) => [`${harness
 
 /// The model a session on the plan is given: the one named, else the plan's default.
 export const ultraModel = (harness: UltraHarness, model: string | undefined) => harness.sessionModel(model ?? harness.defaultModel);
+
+/// Where the station notes the signed-in account metadata (`email`, `signedInAt`) for a Google AI Ultra profile.
+export const ultraAccountFile = (harness: UltraHarness, home: string): string => join(harness.dir(home), "account.json");
+
+/// Primary sign-in credential file written by `harness` under `home`.
+export const ultraSignInFile = (harness: UltraHarness, home: string): string => join(home, harness.signInFiles[0]!);
+
+export type UltraAccountInfo = { email: string | null; signedInAt: number | null };
+
+/// Reads noted metadata (`email`, `signedInAt`) from `<harness-dir>/account.json`.
+export async function readUltraAccount(harness: UltraHarness, home: string): Promise<UltraAccountInfo> {
+  try {
+    const raw = JSON.parse(await readFile(ultraAccountFile(harness, home), "utf8"));
+    const email = typeof raw?.email === "string" && raw.email.trim() !== "" ? raw.email.trim() : null;
+    const signedInAt = typeof raw?.signedInAt === "number" && Number.isFinite(raw.signedInAt) && raw.signedInAt > 0 ? Math.floor(raw.signedInAt) : null;
+    return { email, signedInAt };
+  } catch {
+    return { email: null, signedInAt: null };
+  }
+}
+
+/// Merges `patch` into `<harness-dir>/account.json` (0600, atomic).
+export async function noteUltraAccount(harness: UltraHarness, home: string, patch: { email?: string | null; signedInAt?: number | null }): Promise<UltraAccountInfo> {
+  const cur = await readUltraAccount(harness, home);
+  const email = patch.email !== undefined ? (typeof patch.email === "string" && patch.email.trim() !== "" ? patch.email.trim() : null) : cur.email;
+  const signedInAt =
+    patch.signedInAt !== undefined
+      ? typeof patch.signedInAt === "number" && Number.isFinite(patch.signedInAt) && patch.signedInAt > 0
+        ? Math.floor(patch.signedInAt)
+        : null
+      : cur.signedInAt;
+  const file = ultraAccountFile(harness, home);
+  await mkdir(dirname(file), { recursive: true });
+  const body: Record<string, unknown> = {};
+  if (email !== null) body.email = email;
+  if (signedInAt !== null) body.signedInAt = signedInAt;
+  await writePrivateSoon(file, `${JSON.stringify(body)}\n`);
+  return { email, signedInAt };
+}
+
+/// Extracts the Bearer access token (and optional inline email) from a harness's sign-in file JSON.
+export function ultraTokenIn(harness: UltraHarness, text: string): { access: string | null; email: string | null } {
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { access: null, email: null };
+    const entry = parsed[harness.provider];
+    const src = entry && typeof entry === "object" && !Array.isArray(entry) ? entry : parsed;
+    const accessRaw = typeof src.access === "string" ? src.access : typeof src.access_token === "string" ? src.access_token : "";
+    const emailRaw = typeof src.email === "string" ? src.email : typeof parsed.email === "string" ? parsed.email : "";
+    return {
+      access: accessRaw.trim() !== "" ? accessRaw.trim() : null,
+      email: emailRaw.trim() !== "" ? emailRaw.trim() : null,
+    };
+  } catch {
+    return { access: null, email: null };
+  }
+}
+
+/// Queries Google OIDC UserInfo for the signed-in account's email; returns null on any error.
+export async function fetchUltraEmail(accessToken: string, userinfoUrl = process.env.STILLFAIL_GOOGLE_USERINFO || ULTRA_USERINFO_URL): Promise<string | null> {
+  try {
+    const res = await profileFetch(userinfoUrl, {
+      headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { email?: unknown };
+    return typeof body?.email === "string" && body.email.trim() !== "" ? body.email.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/// Resolves and persists `email` and `signedInAt` (plus `reauthAt = signedInAt + 7d`) for a signed-in Ultra profile.
+/// Existing profiles without `account.json` seed `signedInAt` once from the sign-in file's creation time (`birthtimeMs`,
+/// falling back to `mtimeMs`). Email fetch failures are non-fatal and keep any previously noted email.
+export async function resolveUltraAccount(
+  harness: UltraHarness,
+  home: string,
+  opts: { signedInAt?: number; userinfoUrl?: string } = {},
+): Promise<{ email: string | null; signedInAt: number | null; reauthAt: number | null }> {
+  const existing = await readUltraAccount(harness, home);
+  let signedInAt =
+    typeof opts.signedInAt === "number" && Number.isFinite(opts.signedInAt) && opts.signedInAt > 0
+      ? Math.floor(opts.signedInAt)
+      : existing.signedInAt;
+  const authPath = ultraSignInFile(harness, home);
+  if (signedInAt === null) {
+    try {
+      const st = await stat(authPath);
+      const ms = st.birthtimeMs > 0 && Number.isFinite(st.birthtimeMs) && st.birthtimeMs <= st.mtimeMs ? st.birthtimeMs : st.mtimeMs;
+      if (Number.isFinite(ms) && ms > 0) signedInAt = Math.floor(ms);
+    } catch {}
+  }
+  let email = existing.email;
+  try {
+    const token = ultraTokenIn(harness, await readFile(authPath, "utf8"));
+    if (token.email !== null) email = token.email;
+    else if (token.access !== null) {
+      const fetched = await fetchUltraEmail(token.access, opts.userinfoUrl);
+      if (fetched !== null) email = fetched;
+    }
+  } catch {}
+  if (email !== existing.email || signedInAt !== existing.signedInAt) {
+    if (email !== null || signedInAt !== null) {
+      await noteUltraAccount(harness, home, { email, signedInAt }).catch(() => {});
+    }
+  }
+  return { email, signedInAt, reauthAt: signedInAt !== null ? signedInAt + ULTRA_REAUTH_MS : null };
+}

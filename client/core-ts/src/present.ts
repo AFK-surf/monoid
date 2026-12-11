@@ -139,6 +139,19 @@ export function rowRefillsOf(resetsAt: unknown, left: number, now: number): Retu
   return refillsOf(resetsAt, left, now);
 }
 
+/// When a time-limited subscription sign-in (such as Google AI Ultra's 7-day OAuth grant) must be renewed, in words.
+export function reauthTextOf(reauthAt: number, c: Clock): string {
+  if (reauthAt <= c.now) return t("core-views.present.profile.reauth_due");
+  return t("core-views.present.profile.reauth_at", { time: format.dateClock(reauthAt, c.offsetMin) });
+}
+
+/// A kept profile row tracks the minute only when it has a next sign-in time to show.
+export function rowReauthText(reauthAt: unknown, c: Clock): string | undefined {
+  if (typeof reauthAt !== "number" || !Number.isFinite(reauthAt) || reauthAt <= 0) return undefined;
+  byMinute();
+  return reauthTextOf(reauthAt, c);
+}
+
 /// What a window with `used` percent of it used has left, and how full it is.
 export function leftLevel(used: number): [number, string] {
   return [format.round(Math.max(100 - used, 0)), used >= 90 ? "red" : used >= 70 ? "amber" : "ok"];
@@ -320,6 +333,10 @@ export function times(value: unknown, c: Clock): unknown {
     if (typeof v === "number" && v > 0) {
       if (SECONDS.has(key)) (stamps ??= {})[key] = stamp(v * 1000, c);
       else if (MILLIS.has(key)) (stamps ??= {})[key] = stamp(v, c);
+      else if (key === "reauthAt" && !("state" in from) && c.now > 0) {
+        byMinute();
+        (map ??= { ...from }).reauthText = reauthTextOf(v, c);
+      }
     } else if (key === "windows" && Array.isArray(v) && [v, (map ?? from).scoped].some((l) => Array.isArray(l) && l.some((w) => get(w, "usedPercent") !== undefined))) {
       // What its models have to themselves (`scoped`: Fable's week) drawn after the account's own. Where one model
       // is asked about (a chat's agent, an account to run a model on), views/models.ts quotaFor has left only its.
@@ -1346,6 +1363,12 @@ export function profile(p: J): J {
   o.checkLine = o.enabled === false ? "" : isObject(o.check)
     ? withoutPart(detail, o.runtime === "claude" && checkPlan?.toLowerCase() === "ultra" ? "max" : "")
     : t("core-views.present.profile.never_checked");
+  const checkReauthAt = get(o.check, "reauthAt");
+  if (o.enabled !== false && get(o.check, "state") === "ok" && typeof checkReauthAt === "number" && Number.isFinite(checkReauthAt) && checkReauthAt > 0) {
+    o.reauthAt = checkReauthAt;
+  } else {
+    delete o.reauthAt;
+  }
   return o;
 }
 

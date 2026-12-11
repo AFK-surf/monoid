@@ -668,12 +668,14 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
     if credits() {
       settings::text(quota(), "creditsText")
     } else if usable() && trouble() == "" && !windows() && !((match settings::text(e(), "group") { "key" | "local" => true, _ => false })) {
-      if (match quota() { Option::None | Option::Some(.Null) => true, _ => false }) {
+      if settings::text(p(), "reauthText") != "" {
+        settings::text(p(), "reauthText")
+      } else if (match quota() { Option::None | Option::Some(.Null) => true, _ => false }) {
         sf::t("web-main.quota.unchecked")
       } else if settings::text(quota(), "detail") != "" {
         settings::text(quota(), "detail")
       } else if settings::text(quota(), "state") == "unsupported" {
-        sf::t("android-settings.quota.none")
+        ""
       } else if settings::text(quota(), "state") != "ok" {
         sf::t("web-main.quota.unknown")
       } else {

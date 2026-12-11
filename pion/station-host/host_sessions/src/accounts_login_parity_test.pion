@@ -433,17 +433,31 @@ test "parity(accounts-login): Pi's Google AI Ultra sign-in in a terminal, its pa
   debug_assert(field(garbled, "state") == "failed" && field(garbled, "detail").contains("Command failed: pi auth check --provider google-ai-ultra --json") && field(garbled, "detail").contains("TypeError: boom"), "anything else fails with its output")
   debug_assert(field(check(None), "state") == "failed", "a check that could not run")
 
-  // No quota endpoint: unsupported, as Devin's; a Pi subscription naming no plan is the plan's.
+  // No quota endpoint: unsupported with no detail; a Pi subscription naming no plan is the plan's.
   for plan in ["", "google-ai-ultra"] {
     match check_quota_static_dispatch("subscription", "pi", "", words, now, plan=plan) {
-      Some(q) => debug_assert(field(q, "state") == "unsupported" && field(q, "detail") == words.tr("station.quota.ultraUnsupported", []), "pi quota unsupported: " + plan)
+      Some(q) => debug_assert(field(q, "state") == "unsupported" && prop(q, "detail") is Null, "pi quota unsupported: " + plan)
       None => panic("pi subscription quota not answered")
     }
   }
   match check_quota_static_dispatch("subscription", "pi", "", words, now, plan="another") {
-    Some(q) => debug_assert(field(q, "detail") != words.tr("station.quota.ultraUnsupported", []), "another plan is not the Google AI Ultra plan's")
+    Some(q) => debug_assert(field(q, "state") == "unsupported", "another plan unsupported")
     None => ()
   }
+  // Email resolution from pi/auth.json + 7-day reauthAt in account.json and check result.
+  let _ = host_upkeep::write_private(phome + "/pi/auth.json", "{\"google-ai-ultra\":{\"access\":\"tok-pi\"}}\n")
+  let mut got_tok = ""
+  let (resolved_email, resolved_reauth) = ultra_resolve_account_with(
+    pi,
+    phome,
+    fn(tok : String) -> Option[String] { got_tok = tok; Some("user@example.com") },
+    fn(_path : String) -> Option[Int64] { Some(now - 3600000L) },
+  )
+  debug_assert(got_tok == "tok-pi" && resolved_email == Some("user@example.com"), "ultra email resolved")
+  debug_assert(resolved_reauth == Some(now - 3600000L + station_drivers::ULTRA_REAUTH_MS), "ultra 7-day reauthAt")
+  let ready_with_acct = ultra_check_with(now, pi, fn(_args : Array[String]) -> Option[(Int, String, String)] { Some((0, "{\"status\":\"ready\",\"provider\":\"google-ai-ultra\"}\n", "")) }, words, account=Some((resolved_email, resolved_reauth)))
+  debug_assert(field(ready_with_acct, "detail") == words.tr("station.profile.signedIn", []) + words.tr("station.list.comma", []) + "user@example.com", "check detail carries email")
+  debug_assert(prop(ready_with_acct, "reauthAt") == base_codec::json_int64(now - 3600000L + station_drivers::ULTRA_REAUTH_MS), "check carries reauthAt")
   match base_codec::json_parse("{\"id\":\"u\",\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\"}}") {
     Ok(j) => debug_assert(host_upkeep::share_refusal(j).is_some(), "a pi subscription with no plan is not shared")
     Err(e) => panic(e)

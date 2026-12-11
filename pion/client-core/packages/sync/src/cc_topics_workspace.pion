@@ -486,7 +486,11 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
     let profile = present::cj_at(item, "profile")
     let quota = present::cj_at(profile, "quota")
     let windows = present::cj_arr(quota, "windows")
-    if windows.length() == 0 {
+    let reauth_at = match present::cj_num(profile, "reauthAt") {
+      Some(n) if n > 0.0 => Some(n)
+      _ => None
+    }
+    if windows.length() == 0 && reauth_at.is_none() {
       let shaped_row = match kept.shaped_rows.get(row_key) {
         Some((was_refills, was_row)) if was_refills.length() == 0 => was_row
         _ => {
@@ -506,10 +510,26 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
       refill_sig.push(present::cj_string(sw, "refills").unwrap_or(""))
       refill_sig.push(present::cj_string(sw, "refillShort").unwrap_or(""))
     }
+    let reauth_str = match reauth_at {
+      Some(at) => {
+        let rt = present::reauth_text(at, clock)
+        refill_sig.push(rt)
+        Some(rt)
+      }
+      None => None
+    }
     let shaped_row = match kept.shaped_rows.get(row_key) {
       Some((was_refills, was_row)) if pr_same_strings(was_refills, refill_sig) => was_row
       _ => {
-        let with_ws = present::cj_with(item, "profile", present::cj_with(profile, "quota", present::cj_with(quota, "windows", base_codec::json_arr(shown))))
+        let mut next_profile = profile
+        if windows.length() > 0 {
+          next_profile = present::cj_with(next_profile, "quota", present::cj_with(quota, "windows", base_codec::json_arr(shown)))
+        }
+        match reauth_str {
+          Some(rt) => next_profile = present::cj_with(next_profile, "reauthText", base_codec::json_str(rt))
+          None => ()
+        }
+        let with_ws = present::cj_with(item, "profile", next_profile)
         let r = present::as_shaped("ProfileRow", with_ws, tolerant=true)
         kept.shaped_rows.set(row_key, (refill_sig, r))
         r

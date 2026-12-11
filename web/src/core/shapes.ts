@@ -771,6 +771,8 @@ export interface ProfileCheck {
 	state: string;
 	detail: string;
 	models?: string[];
+	/** When a time-limited subscription grant (such as Google AI Ultra's 7-day OAuth) must be signed in again, in epoch ms. */
+	reauthAt?: number;
 	checkedAt: number;
 	/** Its times in words, by field (`createdAt`, `lastActiveAt`, …). */
 	time?: Record<string, Stamp>;
@@ -1095,6 +1097,10 @@ export interface Profile {
 	signInKind?: string;
 	/** Its last check in a line: its detail (without the 可用 a working one starts with), or that it has none yet. */
 	checkLine?: string;
+	/** When a time-limited subscription sign-in must be renewed, in epoch ms; absent when not applicable or not signed in. */
+	reauthAt?: number;
+	/** When the sign-in must be renewed, in words. */
+	reauthText?: string;
 }
 
 export interface AgentProcess {
