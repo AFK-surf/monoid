@@ -65,7 +65,7 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
     ("params", base_codec::json_arr(params)),
     ("budget", b.json()),
   ])
-  match self.shell.ask("sql.all", args) {
+  match self.asked("sql.all", args) {
     shell::AskResult::Err(e) => within_of(e)
     shell::AskResult::Ok(base_codec::Json::Arr(rows)) => {
       let out : Array[Array[base_codec::Json]] = []
@@ -99,7 +99,7 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
     ("params", base_codec::json_arr(params)),
     ("budget", b.json()),
   ])
-  match self.shell.ask("sql.run", args) {
+  match self.asked("sql.run", args) {
     shell::AskResult::Err(e) => {
       let w : Within[Int] = within_of(e)
       match w { Within::Out(_) => self.rolled_back(); _ => () }

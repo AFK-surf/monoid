@@ -287,6 +287,7 @@ test "client telemetry exports a separate trace for the first local chat view" {
 
 extern "C" fn pion_rt_test_set_queued(n : Int64, taken_wait_ms : Int64) -> Unit
 extern "C" fn pion_rt_test_set_mono_us(us : Int64) -> Unit
+extern "C" fn pion_rt_test_set_cpu_us(us : Int64) -> Unit
 
 test "client telemetry says how long a chat's opening waited on the core thread and where its time went, by part" {
   let h = Harness::new()
@@ -315,9 +316,11 @@ test "client telemetry says how long a chat's opening waited on the core thread 
   let us = [0L]
   // (while a change is measured below, each reading also moves the runtime's clock 10 ms on)
   let measuring = [false]
+  // (and the core thread's CPU time half of it: the other half it was off the CPU)
   sess.core.set_spent_clock_us(Some(fn() -> Int64 {
     if measuring[0] { h.rt.advance(10) }
     us[0] = us[0] + 1200L
+    pion_rt_test_set_cpu_us(us[0] / 2L)
     us[0]
   }))
   pion_rt_test_set_queued(0L, 37L)
@@ -333,9 +336,22 @@ test "client telemetry says how long a chat's opening waited on the core thread 
   ct_must(ct_get(ct_attribute(span, "stillfail.queued_ms"), "intValue") is base_codec::Json::Str("37"), "how long it waited on the core thread")
   ct_must(ct_get(ct_attribute(span, "stillfail.queued_by"), "stringValue") is base_codec::Json::Str("md_ahead"), "what held it longest meanwhile: " + base_codec::json_stringify(span))
   ct_must(ct_get(ct_attribute(span, "stillfail.queued_by_ms"), "intValue") is base_codec::Json::Str("30"), "and how long")
-  for part in ["chat.make", "chat.sync", "chat.entries", "chat.project", "chat.draw", "chat.agents", "chat.shape", "chat.emit"] {
+  for part in [
+    "chat.answer", "chat.make", "chat.gate", "chat.sync", "chat.entries", "chat.overview", "chat.project", "chat.project.reads",
+    "chat.draw", "chat.with_opened", "chat.cards", "chat.share", "chat.agents", "chat.station", "chat.attend", "chat.tabs",
+    "chat.shape", "chat.emit",
+  ] {
     ct_must(ct_get(ct_attribute(span, "stillfail.ms." + part), "intValue") is base_codec::Json::Str(_), "its part " + part + ": " + base_codec::json_stringify(span))
   }
+  // (the core thread's CPU time beside the clock's, and the statements it asked, in all and by part)
+  ct_must(ct_get(ct_attribute(span, "stillfail.cpu_ms"), "intValue") is base_codec::Json::Str(_), "its CPU time: " + base_codec::json_stringify(span))
+  let sql_n = match ct_get(ct_attribute(span, "stillfail.n.sql"), "intValue") {
+    base_codec::Json::Str(n) => n
+    _ => ""
+  }
+  ct_must(sql_n.length() > 0 && sql_n != "0", "the statements it asked: " + base_codec::json_stringify(span))
+  ct_must(ct_get(ct_attribute(span, "stillfail.ms.sql"), "intValue") is base_codec::Json::Str(_), "the time they took")
+  ct_must(ct_get(ct_attribute(span, "stillfail.n.sql.chat.entries"), "intValue") is base_codec::Json::Str(_), "the statements of a part: " + base_codec::json_stringify(span))
   ct_must(ct_get(ct_attribute(span, "stillfail.md_chars"), "intValue") is base_codec::Json::Str(_), "the Markdown it read afresh")
   // The page made again for a change in it, holding the core's thread 50 ms or more: told as a views' flush is, its
   // parts by name, `chat.shape` among them (`report_chat_update`).
@@ -351,9 +367,10 @@ test "client telemetry says how long a chat's opening waited on the core thread 
     if json.contains("\"name\":\"core.flush\"") { flush = json }
   }
   ct_must(flush.contains("\"stillfail.slowest\":\"chat\""), "a chat's page made again: " + flush)
-  for part in ["chat.project", "chat.shape"] {
+  for part in ["chat.gate", "chat.project", "chat.project.reads", "chat.attend", "chat.tabs", "chat.shape"] {
     ct_must(flush.contains("\"stillfail.ms." + part + "\":"), "its part " + part + ": " + flush)
   }
+  pion_rt_test_set_cpu_us(0L)
 }
 
 test "client telemetry station open and initial reads share the exported trace" {

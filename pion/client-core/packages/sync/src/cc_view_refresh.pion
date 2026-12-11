@@ -79,7 +79,12 @@ fn ClientCore::report_view_flush(self : ClientCore, report : ViewFlushSample) ->
 }
 
 /// The parts a chat's page is made again by (`report_chat_update`), in this order.
-let CHAT_UPDATE_PARTS : Array[String] = ["chat.entries", "chat.project", "chat.draw", "chat.opened", "chat.agents", "chat.shape", "md.tree_parse", "md.fresh"]
+let CHAT_UPDATE_PARTS : Array[String] = [
+  "chat.gate", "chat.sync", "chat.entries", "chat.overview", "chat.project", "chat.project.reads", "chat.project.agents",
+  "chat.project.people", "chat.project.notices", "chat.project.elsewhere", "chat.draw", "chat.with_opened", "chat.opened",
+  "chat.cards", "chat.share", "chat.agents", "chat.station", "chat.attend", "chat.tabs", "chat.shape", "md.tree_parse",
+  "md.fresh",
+]
 
 /// What the core spent so far on each of `CHAT_UPDATE_PARTS`, µs: taken before a chat's page is made again.
 pub fn ClientCore::chat_update_parts_now(self : ClientCore) -> Array[Int64] {

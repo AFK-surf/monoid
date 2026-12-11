@@ -448,6 +448,8 @@ pub struct ClientCore {
   opened_kept : OpenedKeptState
   /// Cumulative per-part durations in µs (`spent.ts` `timed`, e.g. `"pick.make"`), read in ms (`spent_part_ms`).
   spent_us : Map[String, Int64]
+  /// Cumulative per-part statements asked of the account's database (`spent_end`), beside `spent_us`.
+  spent_sql : Map[String, Int64]
   /// Optional clock override for `timed_part` in ms (tests; defaults to `self.rt.now()`).
   mut spent_clock : Option[() -> Int64]
   /// The host's monotonic clock in µs (`core_runtime`'s `pion_core_mono_us`), over `spent_clock`: what lasts less than a
@@ -778,6 +780,7 @@ pub fn ClientCore::new(
     overview_cache: OverviewCache::new(),
     opened_kept: OpenedKeptState::new(),
     spent_us: Map::new(),
+    spent_sql: Map::new(),
     spent_clock: None,
     spent_clock_us: None,
   }
@@ -1093,6 +1096,36 @@ pub fn ClientCore::spent_to(self : ClientCore, part : String, from : Int64) -> U
   if dt > 0L {
     self.spent_us.set(part, self.spent_part_us(part) + dt)
   }
+}
+
+/// Where a part began (`spent_end`): the clock and the statements asked so far.
+pub fn ClientCore::spent_begin(self : ClientCore) -> (Int64, Int64) {
+  (self.spent_from(), self.db.statements)
+}
+
+/// What was spent on `part` since `from` (`spent_begin`): its time (`spent_to`) and the statements it asked.
+pub fn ClientCore::spent_end(self : ClientCore, part : String, from : (Int64, Int64)) -> Unit {
+  self.spent_to(part, from.0)
+  let n = self.db.statements - from.1
+  if n > 0L {
+    self.spent_sql.set(part, self.spent_part_sql(part) + n)
+  }
+}
+
+pub fn ClientCore::spent_part_sql(self : ClientCore, part : String) -> Int64 {
+  match self.spent_sql.get(part) {
+    Some(n) => n
+    None => 0L
+  }
+}
+
+/// The statements each part asked so far (`spent_end`), copied as an opening begins.
+pub fn ClientCore::spent_sql_now(self : ClientCore) -> Map[String, Int64] {
+  let out : Map[String, Int64] = Map::new()
+  for k in self.spent_sql.keys() {
+    out.set(k, self.spent_part_sql(k))
+  }
+  out
 }
 
 /// Measure `f()` under `part` (`spent.ts` `timed`).
