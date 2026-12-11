@@ -521,7 +521,7 @@ pub fn ClientCore::switch_account_db(
   self.adb_save_pending_grants()
   self.db = new_db
   // (its statements timed by the clock the core's parts are: `set_spent_clock_us`)
-  self.db.clock_us = self.spent_clock_us
+  self.spent_clock_on_db()
   self.prefs_override = None
   self.clear_all_md_stores()
   self.md_stores.switch_db(new_db)
@@ -606,7 +606,7 @@ pub fn ClientCore::switch_to_unauthenticated_db(self : ClientCore, new_mem_db : 
 
   self.adb_save_pending_grants()
   self.db = new_mem_db
-  self.db.clock_us = self.spent_clock_us
+  self.spent_clock_on_db()
   self.clear_all_md_stores()
   self.md_stores.switch_db(new_mem_db)
   self.router.switch_db(new_mem_db)

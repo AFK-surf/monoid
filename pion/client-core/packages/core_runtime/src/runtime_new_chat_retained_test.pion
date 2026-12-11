@@ -6,6 +6,7 @@
 
 import "base_codec"
 import "present"
+import "sql"
 import "sync"
 
 fn rnc_must(cond : Bool, msg : String) -> Unit {
@@ -338,7 +339,7 @@ test "runtime: newChat asked again after the preset's name changed is made with 
 /// The statements a page asked again (`id`) asks in the message, answered of what was kept or made, by their kind.
 fn rnc_statements(h : Harness, sess : RuntimeSession, id : Int64) -> (Int64, String) {
   let kinds : Map[String, Int] = Map::new()
-  let before = sess.core.db.statements
+  let before = sql::statements(sess.core.db.shell).calls
   sess.core.db.with_read_trace(fn(q : String) -> Unit {
     let at = q.index_of(" FROM ")
     let end = if at >= 0 { at + 40 } else { 30 }
@@ -347,7 +348,7 @@ fn rnc_statements(h : Harness, sess : RuntimeSession, id : Int64) -> (Int64, Str
   }, fn() -> Unit { let _ = rnc_ask(h, sess, id) })
   let said : Array[String] = []
   for k in kinds.keys() { said.push(kinds.get(k).unwrap_or(0).to_string() + "x " + k) }
-  (sess.core.db.statements - before, said.join("; "))
+  (sql::statements(sess.core.db.shell).calls - before, said.join("; "))
 }
 
 test "runtime: newChat asked again answered of what was kept asks fewer statements than made" {

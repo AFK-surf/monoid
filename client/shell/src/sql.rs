@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::sql_meter::{BY_MS, BY_STEPS, BY_YIELD, Budget, ConnMeter, Cost, Gate, MeterSlot, Print, QuickMap, Sums, Waiting, by_name, hex, turn_json};
+use crate::sql_meter::{BY_MS, BY_STEPS, BY_YIELD, Budget, ConnMeter, Cost, Gate, MeterSlot, Print, QuickMap, Sums, Waiting, TOTAL_CALLS, TOTAL_US, by_name, hex, turn_json};
 use crate::{Answer, Done, Inner, err, id_of, str_of};
 
 /// How long a statement on an account's database waits while another connection holds it.
@@ -319,6 +319,9 @@ impl Inner {
                 }
                 Ok(sums.json())
             }
+            // Every statement run so far and the µs they took, only ever growing (a turn of the core's, as it begins and
+            // as it ends).
+            "sql.total" => Ok(json!({ "calls": TOTAL_CALLS.load(Ordering::Relaxed), "us": TOTAL_US.load(Ordering::Relaxed) })),
             // The statements of the most steps among those that ended in the last `ms` (a turn of the core's that held
             // it long, asked as it ends).
             "sql.turn" => {
