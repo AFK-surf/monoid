@@ -906,23 +906,6 @@ pub fn Slice1Router::refresh_topic_with_topics(self : Slice1Router, topic_name :
   self.refresh_topics_matching(fn(t : Topic) -> Bool { t.name == topic_name && include(t) })
 }
 
-/// Once a page returns, compare each deferred topic with what its subscriber last received.
-pub fn Slice1Router::set_in_view(self : Slice1Router, in_view : Bool) -> Array[(Topic, CoreEvent)] {
-  if in_view == self.in_view { return [] }
-  self.in_view = in_view
-  if !in_view { return [] }
-  if self.unseen_later {
-    for sid in self.sub_ids {
-      match self.subs.get(sid) {
-        Some(sub) if sub.unseen_change && !self.unseen_shown.contains(sub.topic.name) => self.unseen_shown.push(sub.topic.name)
-        _ => ()
-      }
-    }
-    return []
-  }
-  self.refresh_topics_matching(fn(_topic) { true }, deferred_only=true)
-}
-
 /// Force re-evaluation of an active subscription (clearing cached `last_value`/`last_source` first),
 /// returning a fresh `Value`, `Waiting`, or `Err` paired with its `Topic` for boundary re-anchoring.
 pub fn Slice1Router::refresh_sub_force(self : Slice1Router, id : Int64) -> Option[(Topic, CoreEvent)] {
