@@ -109,9 +109,13 @@ test("Linux /proc/pressure/memory (PSI) catches reclaim thrashing that MemAvaila
   assert.equal(pressureOfMemoryPsi(psi(12), 2 * GiB, 24 * GiB), "high");
   assert.equal(pressureOfMemoryPsi(psi(22.3), 2 * GiB, 24 * GiB), "critical");
   assert.equal(worsePressure(pressureOfAvailable(2 * GiB, 24 * GiB), pressureOfMemoryPsi(psi(22.3), 2 * GiB, 24 * GiB)), "critical");
-  // Plenty of available RAM (>= 25%): moderate PSI does not false-trigger, while severe (>= 50% full) is critical.
+  // Plenty of available RAM (>= 25%): moderate PSI does not false-trigger, and severe (>= 50% full) only holds new
+  // tasks back (high): a stall on file cache with most memory available is not eased by stopping a job.
   assert.equal(pressureOfMemoryPsi(psi(22.3), 8 * GiB, 24 * GiB), "normal");
-  assert.equal(pressureOfMemoryPsi(psi(50), 8 * GiB, 24 * GiB), "critical");
+  assert.equal(pressureOfMemoryPsi(psi(50), 8 * GiB, 24 * GiB), "high");
+  assert.equal(pressureOfMemoryPsi(psi(65), 24 * GiB, 28 * GiB), "high");
+  // Tight, severe full stays critical.
+  assert.equal(pressureOfMemoryPsi(psi(50), 2 * GiB, 24 * GiB), "critical");
   // Unknown available/total still honors PSI thresholds; missing PSI falls back cleanly to MemAvailable.
   assert.equal(pressureOfMemoryPsi(psi(20), null, null), "critical");
   assert.equal(worsePressure(pressureOfAvailable(2 * GiB, 24 * GiB), pressureOfMemoryPsi(null, 2 * GiB, 24 * GiB)), "high");
@@ -128,9 +132,9 @@ test("PSI `some` catches the station's own thread stuck in reclaim while `full` 
   assert.equal(pressureOfMemoryPsi(psi(22, 31), 2 * GiB, 24 * GiB), "critical");
   assert.equal(pressureOfMemoryPsi(psi(12, 61), 2 * GiB, 24 * GiB), "critical");
   assert.equal(pressureOfMemoryPsi(psi(12, 10), 2 * GiB, 24 * GiB), "high");
-  // Plenty available: some says nothing; only severe full does.
+  // Plenty available: some says nothing; only severe full does, and then only high.
   assert.equal(pressureOfMemoryPsi(psi(1, 60), 8 * GiB, 24 * GiB), "normal");
-  assert.equal(pressureOfMemoryPsi(psi(50, 1), 8 * GiB, 24 * GiB), "critical");
+  assert.equal(pressureOfMemoryPsi(psi(50, 1), 8 * GiB, 24 * GiB), "high");
   // Only one line there: that line decides; neither: unknown.
   assert.equal(pressureOfMemoryPsi("some avg10=65.00 avg60=1.00 avg300=1.00 total=1\n", null, null), "critical");
   assert.equal(pressureOfMemoryPsi("full avg10=12.00 avg60=1.00 avg300=1.00 total=1\n", null, null), "high");

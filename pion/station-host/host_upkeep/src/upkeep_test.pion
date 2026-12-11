@@ -8,6 +8,8 @@ test "memory pressure respects available memory and PSI boundaries" {
   match memory_pressure(99L,1000L,0.0) { High => (); _ => panic("below 10 percent is high") }
   match memory_pressure(39L,1000L,0.0) { Critical => (); _ => panic("below 4 percent is critical") }
   match memory_pressure(250L,1000L,20.0) { Normal => (); _ => panic("PSI below 50 with enough available memory") }
+  match memory_pressure(500L,1000L,60.0) { High => (); _ => panic("severe PSI with enough available memory only holds work back") }
+  match memory_pressure(200L,1000L,60.0) { Critical => (); _ => panic("severe PSI under tight memory") }
   match memory_pressure(249L,1000L,20.0) { Critical => (); _ => panic("stalls under tight memory") }
   match memory_pressure(150L,1000L,0.0,swapless_anon=0.86) { High => (); _ => panic("swapless unreclaimable memory") }
   match memory_pressure(200L,1000L,0.0,some=60.0) { Critical => (); _ => panic("partial system stalls") }
