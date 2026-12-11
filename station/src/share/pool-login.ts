@@ -284,6 +284,10 @@ export type PoolLoginDeps = {
   submitCode(key: string, code: string): Promise<LoginJob>;
   changes?: (listener: () => void) => () => void;
   file?: string;
+  /// How `file` is read (tests hold a read back; none: from disk).
+  read?: (file: string) => Promise<string>;
+  /// How `file` is written (tests hold a write; none: `writePrivateSoon`).
+  write?: (file: string, text: string) => Promise<void>;
   /// How often this station has left the pool's role (share/index.ts `poolLeftGen`): a sign-in started across a change
   /// of it is ended, a config's `login` of an earlier one never started.
   leftGen?: () => number;
@@ -376,7 +380,7 @@ export class PoolLogins {
     if (file === undefined) return void (this.#loadOk = true);
     let raw: unknown;
     try {
-      const text = await readFile(file, "utf8");
+      const text = await (this.deps.read ?? ((f: string) => readFile(f, "utf8")))(file);
       try {
         raw = JSON.parse(text);
       } catch {
@@ -388,6 +392,8 @@ export class PoolLogins {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") return void log.warn("share", "the pool's ended sign-ins could not be read", { error: (err as Error).message });
       raw = null;
     }
+    // (once read, never a read that came back later over what was written since)
+    if (this.#loadOk) return;
     this.#recent = readRecent(raw, this.deps.now());
     const last = this.#recent.reduce<Recent | null>((a, r) => (a === null || r.ended_at >= a.ended_at ? r : a), null);
     if (last !== null && this.#entry === null) this.#entry = this.#entryOf(last);
@@ -461,13 +467,11 @@ export class PoolLogins {
   }
 
   /// `GET /v1/pool/logins/:id`: the one under way or last ended, or one that ended within POOL_LOGIN_KEPT_MS.
+  /// One request at a time like the others, so no two read the ended ones again at once.
   async get(id: string): Promise<PoolLoginSnapshot> {
     this.#pool();
-    await this.#loaded;
-    // (an end the accounts' sign-in reached since it was last read is noticed, then written, then said)
-    this.said();
-    await this.#kept();
-    return this.#found(id);
+    // (an end the accounts' sign-in reached since it was last read is noticed, then written, then said: `#serial`)
+    return this.#serial(async () => this.#pool(), () => this.#found(id));
   }
 
   #found(id: string): PoolLoginSnapshot {
@@ -488,20 +492,25 @@ export class PoolLogins {
 
   /// `POST /v1/pool/logins`.
   start(asked: PoolLoginStart): Promise<PoolLoginSnapshot> {
+    // (the role as the request came: left at any wait after it, nothing is started)
+    const gen = this.deps.leftGen?.() ?? 0;
     return this.#serial(async () => {
       this.#pool();
       // (nothing started while an end is not written, or the ended ones not read: 503 first)
       await this.#kept();
-      await this.#begin(asked);
+      if (this.#leftMeanwhile(gen)) throw new PoolLoginRefused(409, POOL_NOT_POOL);
+      await this.#begin(asked, gen);
       if (asked.code !== undefined) await this.#code(asked.id, asked.code, asked.code_seq, true);
     }, () => this.#found(asked.id));
   }
 
   /// `POST /v1/pool/logins/:id/code`.
   code(id: string, code: string, seq?: number): Promise<PoolLoginSnapshot> {
+    const gen = this.deps.leftGen?.() ?? 0;
     return this.#serial(async () => {
       this.#pool();
       await this.#kept();
+      if (this.#leftMeanwhile(gen)) throw new PoolLoginRefused(409, POOL_NOT_POOL);
       this.#found(id);
       await this.#code(id, code, seq, true);
     }, () => this.#found(id));
@@ -543,10 +552,16 @@ export class PoolLogins {
         return;
       }
       await this.#kept();
+      // (a role left while that was written: the put's login is not started)
+      if (this.#leftMeanwhile(gen ?? left)) {
+        if (this.said()?.id !== login.id && this.#recentOf(login.id) === null) this.#refused(login, POOL_NOT_POOL);
+        return;
+      }
       try {
-        await this.#begin(login);
+        await this.#begin(login, gen ?? left);
       } catch (err) {
-        if (!(err instanceof PoolLoginRefused)) throw err;
+        // (an end it could not write first: the put is answered 503, nothing said of its login)
+        if (!(err instanceof PoolLoginRefused) || err.status === 503) throw err;
         if (err.message !== POOL_LOGIN_BUSY) this.#refused(login, err.message);
         return;
       }
@@ -573,9 +588,8 @@ export class PoolLogins {
 
   /// `asked` started, unless it is the one kept or one ended within POOL_LOGIN_KEPT_MS (whatever its state): another
   /// under way refuses it, one past its deadline ended first.
-  async #begin(asked: PoolLoginStart): Promise<void> {
-    // (the role as the request came: left at any wait after it, nothing is started)
-    const gen = this.deps.leftGen?.() ?? 0;
+  /// `gen`: how often the station had left the pool's role as the request came (`leftGen`).
+  async #begin(asked: PoolLoginStart, gen: number): Promise<void> {
     const had = this.#entry;
     if (had !== null && had.id === asked.id && (had.ended === null || had.kept)) return;
     const now = this.said();
@@ -586,6 +600,8 @@ export class PoolLogins {
       await this.#cancel(had.id);
       // (one the accounts are still finishing, its profile being made, keeps its place: busy)
       if (had.ended === null) throw new PoolLoginRefused(409, POOL_LOGIN_BUSY, this.#snapshot(had));
+      // (its end written before another starts: 503 where it cannot be; a role left meanwhile, by then too: 409)
+      await this.#kept();
       if (this.#leftMeanwhile(gen)) throw new PoolLoginRefused(409, POOL_NOT_POOL);
     }
     if (this.#again(asked.id)) return;
@@ -716,7 +732,8 @@ export class PoolLogins {
       return n;
     }
     this.#dirty = false;
-    this.#writes = this.#writes.then(() => writePrivateSoon(file, `${JSON.stringify({ recent: this.#recent })}\n`)).then(
+    const write = this.deps.write ?? writePrivateSoon;
+    this.#writes = this.#writes.then(() => write(file, `${JSON.stringify({ recent: this.#recent })}\n`)).then(
       () => void (this.#written = Math.max(this.#written, n)),
       (err) => {
         this.#dirty = true;

@@ -82,6 +82,8 @@ struct ProfileLogins {
   mut pool_recent_dirty : Bool
   mut pool_unwritten : Array[String]
   mut pool_seen_left : Int64
+  // Writes of the ended ones that fail before they are tried (tests: a disk that fails for a while, then mends).
+  mut pool_write_fails : Int64
 }
 
 fn open_profile_logins(
@@ -112,6 +114,7 @@ fn open_profile_logins(
     pool_recent_dirty: false,
     pool_unwritten: [],
     pool_seen_left: 0L,
+    pool_write_fails: 0L,
   }
 }
 

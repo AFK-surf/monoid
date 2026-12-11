@@ -103,7 +103,8 @@ fn ProfileLogins::pool_ensure_ready(self : ProfileLogins) -> Bool {
     Ok(bytes) => match base_codec::json_parse(bytes.to_string()) {
       Ok(j) => j
       Err(_) => {
-        let _ = station_sys::rename(file, file + ".corrupt")
+        // (one that cannot be set aside is not ready: never written over)
+        if !station_sys::rename(file, file + ".corrupt") { return false }
         base_codec::json_null()
       }
     }
@@ -170,6 +171,10 @@ fn ProfileLogins::pool_recent_write(self : ProfileLogins) -> Bool {
   // (never over a file that could not be read: written once it is)
   if !self.pool_ensure_ready() { return false }
   if !self.pool_recent_dirty { return true }
+  if self.pool_write_fails > 0L {
+    self.pool_write_fails = self.pool_write_fails - 1L
+    return false
+  }
   let _ = station_sys::mkdir_p(self.data + "/share")
   let text = base_codec::json_stringify(base_codec::json_obj([("recent", base_codec::json_arr(self.pool_recent))])) + "\n"
   self.pool_recent_dirty = !station_sys::write_file_atomic(self.pool_recent_file(), text.to_bytes(), mode=384)
@@ -332,6 +337,8 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, ask :
       let still = logins.pool_cancel(had.id)
       // (one the accounts are still finishing, its profile being written, keeps its place: busy)
       if had.ended.is_none() { return Err(pool_refused(409, host_upkeep::POOL_LOGIN_BUSY, still)) }
+      // (its end written before another starts: 503 where it cannot be)
+      if !logins.pool_recent_write() { return Err(pool_refused(503, host_upkeep::POOL_LOGIN_UNWRITTEN, None)) }
     }
     _ => ()
   }
@@ -441,6 +448,8 @@ fn ProfileDoor::pool_configured(self : ProfileDoor, words : host_upkeep::Words, 
   logins.pool_restore()
   for op in ops {
     let _ = logins.pool_recent_write()
+    // (its run not acted on for an end not written: answered 503 though the write goes through by then)
+    let mut skipped_unwritten = false
     // (the role as it stands as each is acted on, read at once: a put of a role left since never starts)
     let (now_left, now_pool) = q.pool_role_state()
     if op.left_gen != logins.pool_seen_left || !op.is_pool || !now_pool {
@@ -457,10 +466,11 @@ fn ProfileDoor::pool_configured(self : ProfileDoor, words : host_upkeep::Words, 
       // (of a role left since: not started)
       Some(a) if op.left_gen != now_left => { let _ = logins.pool_again(a.id) }
       // (nothing started while an end is not written, or the ended ones not read: its answer 503)
-      Some(_) if !logins.pool_recent_write() => ()
+      Some(_) if !logins.pool_recent_write() => { skipped_unwritten = true }
       Some(a) => {
         let before = logins.pool_login
         match self.pool_begin(words, a) {
+          Err(r) if r.status == 503 => { skipped_unwritten = true }
           Err(r) => {
             let why = pool_error_of(r)
             if why != host_upkeep::POOL_LOGIN_BUSY { self.pool_refused_login(a, why) }
@@ -481,7 +491,7 @@ fn ProfileDoor::pool_configured(self : ProfileDoor, words : host_upkeep::Words, 
       None => ()
     }
     match op.answer {
-      Some(done) if !logins.pool_recent_write() => {
+      Some(done) if skipped_unwritten || !logins.pool_recent_write() => {
         let _ = done.send(host_http::Reply::{ status: 503, body: base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(host_upkeep::POOL_LOGIN_UNWRITTEN))])) })
       }
       Some(done) => {

@@ -417,6 +417,91 @@
       "bugs_fixed": [],
       "missing_assertions": [],
       "notes": "station/test/usage-cache.test.ts invokes stillfail-pion --builder usage-cache directly at lines :341, :479, and :789 (ALREADY_COVERED_ON_PION) and checks gen-usage-cache-pion.ts byte parity; complemented by Pion builders_usage_test.pion and profiles_residual_test.pion."
+    },
+    {
+      "ts_file": "station/test/share-pool-login.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_upkeep/src/share_pool_login_test.pion",
+          "test": "a pool login's requests are taken only of their shape"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/share_pool_login_test.pion",
+          "test": "what a pool login says is never a credential: its runtime's own sign-in page as a browser reads it, a device code"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/share_pool_login_test.pion",
+          "test": "the share actor says whether it is a pool, hands each config's login on, and says the sign-in the sessions actor told it"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool logins: only a pool signs in for its console, a lendable subscription alone"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool logins: one at a time, a code once by its sequence, verifying until the profile is made, never a credential said"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool logins: a cancel ends it and removes a new account's home; a config drives it; leaving the pool ends it"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool logins: an id ended within ten minutes is answered as it ended, never started again, across a restart too"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool logins: a person's sign-in over the pool's replaces it untouched; a cancel the accounts are finishing is followed on"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool logins: a station that left the pool ends the sign-in though it came back; a put's answer says its login; one too large 413"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool logins: an Antigravity CLI profile signed in by a company's account signs in again that way (agy.ts agyCompany)"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool logins: a takeover of one past its deadline whose profile is being written is busy; past as many ended in ten minutes none starts"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool logins: the ended ones read as Node writes them and written as it reads them; said again after a restart and as asked again"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool logins: a config's run is acted on by the role as it stands then: a station no pool now never starts it"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool logins: with POOL_LOGIN_RECENT_MOST ended a config's refusal is said, never kept: the first ended still answered"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool logins: an end not written is never said: every answer is 503 until it is, then said, across a restart too"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool logins: ended ones that cannot be read are read again, never written over, and nothing starts until they are; one not JSON set aside"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool logins: an id refused while the window was full is tried again with room; a profile whose own sign-in is writing is busy"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool logins: a takeover whose end of the one before cannot be written is 503, nothing started; a put's run so skipped never 200"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool logins: ended ones not JSON that cannot be set aside are not read: never written over, read once they can be"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "#11575: the pool's console sign-ins ported with the Node change, unit tests alone (no black-box suite runs the Pion binary's status socket yet): request shapes, the sign-in page and device code rules with the same URL vectors, the share actor's configs in order, pool-only and lendable-runtime refusals, one at a time, code_seq replay, verifying until the profile is made, cancel and home removal, the ten-minute window and 429, the file bytes both stations share, a replaced run, a takeover while a profile is written, leaving the pool, 413, an unwritten end and an unreadable or non-JSON file. The Node run through a real Accounts with a stand-in claude has no Pion twin: Pion keeps its console's sign-ins out of member routes by workspace."
     }
   ]
 }

@@ -569,3 +569,65 @@ test "pool logins: an id refused while the window was full is tried again with r
   match theirs.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
+
+test "pool logins: a takeover whose end of the one before cannot be written is 503, nothing started; a put's run so skipped never 200" {
+  let root = plt_root("takeover-unwritten")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  door.logins.pool_recent_read = true
+  let old = plt_login("login-old", true, root + "/homes/login-old", "needs_code", 9701L)
+  let late = ProfileLogin::{ ..old, expires_at: old.started_at - 1L }
+  door.logins.pending.set("login-old", late)
+  door.logins.pool_login = Some(plt_entry("plg_old", late))
+  // The end of the one past its deadline not written: 503, nothing new started.
+  // (as it is ended, and again before another starts)
+  door.logins.pool_write_fails = 2L
+  let events = door.logins.next_event
+  let pending = door.logins.pending.length()
+  let r = door.pool_login_route(w, q, "start", "", "{\"id\":\"plg_new\",\"runtime\":\"codex\"}", false)
+  debug_assert(r.status == 503 && field(plt_body(r), "error") == host_upkeep::POOL_LOGIN_UNWRITTEN, r.body)
+  debug_assert(door.logins.next_event == events && door.logins.pending.length() <= pending, "nothing started")
+  debug_assert(door.logins.pool_recent_write(), "written once the disk mends")
+  // A put's run the same way, its disk mended by the time it is answered: still 503, its run never started.
+  let other = plt_login("login-old2", true, root + "/homes/login-old2", "needs_code", 9702L)
+  let late2 = ProfileLogin::{ ..other, expires_at: other.started_at - 1L }
+  door.logins.pending.set("login-old2", late2)
+  door.logins.pool_login = Some(plt_entry("plg_old2", late2))
+  // (as it is ended, and again before another starts)
+  door.logins.pool_write_fails = 2L
+  let ch : Channel[host_http::Reply] = Channel::new(2)
+  door.pool_configured(w, q, [plt_op(q, 0L, "{\"id\":\"plg_put\",\"action\":\"run\",\"runtime\":\"codex\"}", Some(host_http::Pending::waiting(ch)))])
+  match ch.recv() { Some(a) => debug_assert(a.status == 503 && field(plt_body(a), "error") == host_upkeep::POOL_LOGIN_UNWRITTEN, "the put: " + a.body); None => panic("no answer") }
+  debug_assert(door.logins.pool_write_fails == 0L && !door.logins.pool_recent_dirty, "written by the answer")
+  debug_assert(door.logins.next_event == events && !door.logins.pending.contains("login-old2") && door.logins.pending.length() <= pending, "its run never started")
+  // Asked again, written: past the write, judged as any (a key is no subscription).
+  let again = door.pool_login_route(w, q, "start", "", "{\"id\":\"plg_new\",\"profile_id\":\"keyed\"}", false)
+  debug_assert(again.status == 409 && field(plt_body(again), "error") == "only a subscription is signed in for the pool", again.body)
+  for p in [old, other] { match p.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () } }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "pool logins: ended ones not JSON that cannot be set aside are not read: never written over, read once they can be" {
+  let root = plt_root("corrupt-kept")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let file = root + "/share/" + host_upkeep::POOL_LOGINS_FILE
+  debug_assert(station_sys::mkdir_p(file + ".corrupt/x"), "where it is set aside, taken")
+  debug_assert(station_sys::write_file_atomic(file, "not json".to_bytes(), mode=384), "corrupt")
+  let events = door.logins.next_event
+  for c in [("get", "plg_x", ""), ("start", "", "{\"id\":\"plg_1\",\"runtime\":\"codex\"}")] {
+    let r = door.pool_login_route(w, q, c.0, c.1, c.2, false)
+    debug_assert(r.status == 503 && field(plt_body(r), "error") == host_upkeep::POOL_LOGIN_UNWRITTEN, c.0 + ": " + r.body)
+  }
+  debug_assert(!door.logins.pool_recent_read && door.logins.next_event == events, "not ready, nothing started")
+  match station_sys::read_file_strict(file) { Ok(b) => debug_assert(b.to_string() == "not json", "never written over"); Err(_) => panic("gone") }
+  // Room to set it aside: set aside, taken as none.
+  let _ = (station_jobs::sys_fs().remove_dir_all)(file + ".corrupt")
+  debug_assert(door.pool_login_route(w, q, "get", "plg_x", "", false).status == 404, "taken as none")
+  match station_sys::read_file_strict(file + ".corrupt") { Ok(b) => debug_assert(b.to_string() == "not json", "set aside"); Err(_) => panic("not set aside") }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

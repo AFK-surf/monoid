@@ -1190,3 +1190,149 @@ test("an id refused while POOL_LOGIN_RECENT_MOST had ended starts once there is 
   assert.equal(saidUrl("https://__proto__?constructor=1", "claude"), null);
   assert.equal(saidUrl("https://toString?length=1", "__proto__" as never), null);
 });
+
+/// Reads of the ended ones held back: each answered as the test says.
+function heldReads() {
+  const reads: { resolve(text: string): void; reject(err: unknown): void }[] = [];
+  const read = (_file: string) => new Promise<string>((resolve, reject) => void reads.push({ resolve, reject }));
+  const fail = (code: string) => Object.assign(new Error(code), { code });
+  return { reads, read, fail };
+}
+
+const turn = () => new Promise((r) => setImmediate(r));
+
+test("pool login requests go one at a time: two reads asked while the ended ones could not be read read them again once", async () => {
+  const a = new FakeAccounts();
+  a.file = join(temp("pool-login-serial-read"), POOL_LOGINS_FILE);
+  const { reads, read, fail } = heldReads();
+  const logins = new PoolLogins({ ...a.deps(), read });
+  await turn();
+  reads[0]!.reject(fail("EACCES"));
+  const first = logins.get("plg_x");
+  const second = logins.get("plg_x");
+  await turn();
+  assert.equal(reads.length, 2, "read again once: the second request waits its turn");
+  reads[1]!.resolve(`{"recent":[{"id":"plg_x","runtime":"codex","profile_id":"lin-example-com","state":"done","error":null,"started_at":${a.at},"expires_at":${a.at},"code_seq_applied":0,"ended_at":${a.at}}]}\n`);
+  assert.deepEqual([(await first).state, (await second).state], ["done", "done"]);
+  assert.equal(reads.length, 2, "never read again once read");
+});
+
+test("a role left while a takeover's end is written: the new one refused 409, nothing started", async () => {
+  const dir = temp("pool-login-takeover-left");
+  const a = new FakeAccounts();
+  a.file = join(dir, POOL_LOGINS_FILE);
+  let gen = 0;
+  let hold: PromiseWithResolvers<void> | null = null;
+  const entered = Promise.withResolvers<void>();
+  const written: string[] = [];
+  const logins = new PoolLogins({
+    ...a.deps(),
+    leftGen: () => gen,
+    write: async (_f, text) => {
+      if (hold !== null) {
+        entered.resolve();
+        await hold.promise;
+      }
+      written.push(text);
+    },
+  });
+  assert.equal((await logins.start({ id: "plg_1", runtime: "codex" })).state, "starting");
+  a.at += 16 * 60_000;
+  hold = Promise.withResolvers<void>();
+  const started = a.started.length;
+  const asked = logins.start({ id: "plg_2", runtime: "codex" });
+  await entered.promise;
+  // (left the pool's role and took it back while the end of plg_1 was being written)
+  gen++;
+  hold.resolve();
+  await assert.rejects(asked, refused(409, POOL_NOT_POOL));
+  assert.equal(a.started.length, started, "nothing started after the write");
+  assert.deepEqual(a.dropped, ["login-1"], "the one before ended");
+  assert.ok(written.some((t) => t.includes('"plg_1"')), "its end written");
+  assert.equal(logins.said()!.id, "plg_1");
+});
+
+test("a takeover whose end of the one before cannot be written is 503, nothing new started", async () => {
+  const dir = temp("pool-login-takeover-unwritten");
+  const a = new FakeAccounts();
+  a.file = join(dir, POOL_LOGINS_FILE);
+  const logins = new PoolLogins(a.deps());
+  assert.equal((await logins.start({ id: "plg_1", runtime: "codex" })).state, "starting");
+  a.at += 16 * 60_000;
+  // (where the file goes a directory with something in it: every write fails until it is gone)
+  rmSync(a.file, { force: true });
+  mkdirSync(join(a.file, "x"), { recursive: true });
+  const started = a.started.length;
+  await assert.rejects(logins.start({ id: "plg_2", runtime: "codex" }), refused(503, POOL_LOGIN_UNWRITTEN));
+  assert.deepEqual([a.started.length, a.dropped], [started, ["login-1"]], "the one before ended, none started after it");
+  await assert.rejects(logins.configured({ id: "plg_3", action: "run", runtime: "codex" }, 0, true), refused(503, POOL_LOGIN_UNWRITTEN));
+  assert.equal(a.started.length, started, "nor by a config");
+  assert.equal(logins.said()!.id, "plg_1", "a config's login not written is not said refused");
+  rmSync(a.file, { recursive: true, force: true });
+  assert.equal((await logins.start({ id: "plg_2", runtime: "codex" })).state, "starting", "written: started");
+  // A config's run taking over one past its deadline, nothing unwritten before it: the end it makes cannot be written.
+  a.at += 16 * 60_000;
+  rmSync(a.file, { force: true });
+  mkdirSync(join(a.file, "x"), { recursive: true });
+  const before = a.started.length;
+  await assert.rejects(logins.configured({ id: "plg_5", action: "run", runtime: "codex" }, 0, true), refused(503, POOL_LOGIN_UNWRITTEN));
+  assert.equal(a.started.length, before, "not started");
+  assert.equal(logins.said()!.id, "plg_2", "its run not said refused: the put answered 503 alone");
+  rmSync(a.file, { recursive: true, force: true });
+});
+
+test("a role left and taken back while a request waited on the ended ones is 409: nothing started, no code typed in", async () => {
+  const a = new FakeAccounts();
+  a.file = join(temp("pool-login-gen-wait"), POOL_LOGINS_FILE);
+  let gen = 0;
+  const { reads, read, fail } = heldReads();
+  const deps: PoolLoginDeps = { ...a.deps(), read, leftGen: () => gen };
+  const logins = new PoolLogins(deps);
+  await turn();
+  reads[0]!.reject(fail("EACCES"));
+  // A start waiting on the read: the role left and taken back meanwhile.
+  const start = logins.start({ id: "plg_1", runtime: "codex" });
+  await turn();
+  gen++;
+  reads[1]!.reject(fail("ENOENT"));
+  await assert.rejects(start, refused(409, POOL_NOT_POOL));
+  assert.equal(a.started.length, 0, "nothing started");
+  // A code waiting its turn behind another: the role left and taken back meanwhile.
+  const b = new FakeAccounts();
+  const bd: PoolLoginDeps = { ...b.deps(), leftGen: () => gen };
+  let release!: () => void;
+  const typing = new Promise<void>((r) => (release = r));
+  const submit = bd.submitCode;
+  bd.submitCode = async (key, code) => {
+    await typing;
+    return submit(key, code);
+  };
+  const lb = new PoolLogins(bd);
+  await lb.start({ id: "plg_c", runtime: "codex" });
+  b.jobs.get("login-1")!.state = "needs_code";
+  const one = lb.code("plg_c", "aaa", 1);
+  const two = lb.code("plg_c", "bbb", 2);
+  await turn();
+  gen++;
+  release();
+  await one;
+  await assert.rejects(two, refused(409, POOL_NOT_POOL));
+  assert.deepEqual(b.submitted.map((s) => s.code), ["aaa"], "the code asked before the role left alone");
+});
+
+test("a config's run waiting on the ended ones while the role was left and taken back is not started", async () => {
+  const a = new FakeAccounts();
+  a.file = join(temp("pool-login-gen-config"), POOL_LOGINS_FILE);
+  let gen = 0;
+  const { reads, read, fail } = heldReads();
+  const logins = new PoolLogins({ ...a.deps(), read, leftGen: () => gen });
+  await turn();
+  reads[0]!.reject(fail("EACCES"));
+  const put = logins.configured({ id: "plg_1", action: "run", runtime: "codex" }, 0, true);
+  await turn();
+  gen++;
+  reads[1]!.reject(fail("ENOENT"));
+  await put;
+  assert.equal(a.started.length, 0, "not started");
+  assert.deepEqual([logins.said()!.id, logins.said()!.state, logins.said()!.error], ["plg_1", "failed", POOL_NOT_POOL]);
+});
