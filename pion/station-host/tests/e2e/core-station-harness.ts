@@ -274,7 +274,8 @@ export class Hub {
   #waiters: (() => void)[] = [];
   /// The station it says is online (set as the station is made).
   station = "";
-  #changed() {
+  /// Wakes whatever waits in `until`, for a change of the test's own its predicate reads.
+  changed() {
     for (const w of this.#waiters.splice(0)) w();
   }
   /// Until `pred` holds of the Hub's sockets, or `ms` passed: then it fails saying what they are.
@@ -289,7 +290,7 @@ export class Hub {
     const conn: HubConn = { no: this.conns.length + 1, socket, swallowing: false, halfDead: false, deadAt: 0, closed: false, closedAt: 0, pings: 0, deadPings: 0, opens: 0, swallowed: 0, drips: 0, deadDrips: 0 };
     this.conns.push(conn);
     socket.on("error", () => {});
-    socket.on("close", () => { conn.closed = true; conn.closedAt = Date.now(); this.#changed(); });
+    socket.on("close", () => { conn.closed = true; conn.closedAt = Date.now(); this.changed(); });
     const text = (v: unknown) => hubFrame(socket, 1, Buffer.from(JSON.stringify(v)));
     text({ type: "challenge", nonce: `nonce-${conn.no}` });
     let buf = Buffer.alloc(0);
@@ -336,7 +337,7 @@ export class Hub {
         hubFrame(conn.socket, 2, rst);
       }
     }
-    this.#changed();
+    this.changed();
   }
   /// The socket's upstream dies from now, its probes too once the OPEN of a path containing `path` came up it: its
   /// downstream drips the station's life every 100 ms from now, and at once after each probe it does not answer.

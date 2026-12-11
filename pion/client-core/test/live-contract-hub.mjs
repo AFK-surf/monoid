@@ -574,8 +574,9 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
       sendWsText(c.socket, JSON.stringify({ type: "client.life", workspace: WS, station, status: "online", mode: "resident", at: Date.now() }));
       sendWsBin(c.socket, encodeData(c.eventsSid, 6, zstdCompressSync(Buffer.from(`: drip ${n}\n\n`, "utf8"))));
     };
+    const state = () => JSON.stringify(conns.map((c) => ({ no: c.no, swallowing: c.swallowing, halfDead: c.halfDead, closed: c.closed, opens: c.opens, swallowed: c.swallowed, pings: c.pings, deadPings: c.deadPings, drips: c.drips, deadDrips: c.deadDrips, peeks: c.peeks })));
     const until = (pred, what, ms = 8000) => new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}: ${JSON.stringify(conns.map((c) => ({ no: c.no, swallowing: c.swallowing, halfDead: c.halfDead, closed: c.closed, opens: c.opens, swallowed: c.swallowed, pings: c.pings, deadPings: c.deadPings, drips: c.drips, deadDrips: c.deadDrips, peeks: c.peeks })))}`)), ms);
+      const timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}: ${state()}`)), ms);
       const check = () => { if (pred()) { clearTimeout(timer); resolve(); } else waiters.push(check); };
       check();
     });
@@ -724,10 +725,15 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
       if (!bad.closed) dripOnce(bad);
     }, 100);
 
-    // A read asked while the socket swallows OPENs: its OPEN goes up into nothing, and the socket dies with it.
+    // A read asked while the socket swallows OPENs: its OPEN goes up into nothing, and the socket dies with it. Its time
+    // is taken as it settles, not after the socket closed.
     const asked = Date.now();
-    const peek = core.call(13, "file.peek", { station: `${WS}/${station}`, key: "s-half", path: "notes.md" });
-    await until(() => bad.halfDead, "the read's OPEN sent up the socket while its probes were still answered");
+    let settledAt = 0;
+    const peek = core.call(13, "file.peek", { station: `${WS}/${station}`, key: "s-half", path: "notes.md" }).then((m) => { settledAt = Date.now(); changed(); return m; });
+    // (told at once, never waited out, where the read's OPEN can no longer come up conn #1: conn #1 closed first, or
+    // the read settled first)
+    await until(() => bad.halfDead || bad.closed || settledAt > 0, "the read's OPEN sent up the socket while its probes were still answered");
+    assert.ok(bad.halfDead, `the read's OPEN never came up conn #1 (${bad.closed ? "conn #1 closed first" : "the read settled first"}). This test process stalled longer than the keepalive's probe and grace (about 800 ms) while conn #1 still had to answer its probes, so the core lawfully gave conn #1 up: not a defect of the core. ${state()}`);
 
     // 1. The drips never stood in for an answer: the probes went on unanswered and the core closed the socket.
     await until(() => bad.closed, "the half-dead socket closed by the core", HALF_DEAD_FOUND_MS);
@@ -743,7 +749,7 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
     // the P2P link at once (`hub_can_fallback`), which this made-up station has none of, so it is refused there, never
     // with `hub_timeout`; on a real station that link answers it (pion/station-host/tests/e2e/core-station.test.ts).
     const answered = await peek;
-    const took = Date.now() - asked;
+    const took = settledAt - asked;
     assert.ok(took <= HALF_DEAD_FOUND_MS, `the read asked while half-dead settled in ${took} ms (bound ${HALF_DEAD_FOUND_MS} ms): ${JSON.stringify(answered)}`);
     assert.ok(answered.error && answered.error.code !== "hub_timeout", `the read went on past the Hub, not timed out on it: ${JSON.stringify(answered)}`);
     // 4. A replacement socket comes up on a fresh grant and carries the next read end to end, within its own bound.

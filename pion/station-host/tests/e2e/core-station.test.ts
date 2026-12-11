@@ -103,12 +103,17 @@ test("a half-dead Hub socket is found out and the read asked meanwhile is answer
   // against the keepalive closing the socket, which a slow core lost, its read sent up the replacement socket)
   const bad = hub.conns.find((c) => !c.closed)!;
   hub.halfDead(bad, "/peek");
+  // (its time taken as it settles, not after the socket closed)
   const asked = Date.now();
-  const read = w.core.call(21, "file.peek", peek);
-  await hub.until(() => bad.halfDead, "the read's OPEN sent up the socket while its probes were still answered", 5000);
+  let settledAt = 0;
+  const read = w.core.call(21, "file.peek", peek).then((m) => { settledAt = Date.now(); hub.changed(); return m; });
+  // (told at once, never waited out, where the read's OPEN can no longer come up this socket: it closed first, or the
+  // read settled first)
+  await hub.until(() => bad.halfDead || bad.closed || settledAt > 0, "the read's OPEN sent up the socket while its probes were still answered", 5000);
+  assert.ok(bad.halfDead, `the read's OPEN never came up conn #${bad.no} (${bad.closed ? "it closed first" : "the read settled first"}). This test process stalled longer than the keepalive's probe and grace (about 800 ms) while the socket still had to answer its probes, so the core lawfully gave it up: not a defect of the core. ${JSON.stringify(hub.conns.map(({ socket, ...c }) => c))}`);
   await hub.until(() => bad.closed, "the half-dead socket closed by the core", 5000);
   const answered = await read;
-  const took = Date.now() - asked;
+  const took = settledAt - asked;
   // (at least one drip came after a probe that went unanswered, and the socket was still closed within the bound: the
   // drips did not stand in for an answer. Counted as caused, never by how often a timer fired)
   assert.ok(bad.deadDrips >= 1 && bad.deadPings >= 1, `probes went up unanswered while the Hub kept dripping: ${JSON.stringify({ deadDrips: bad.deadDrips, deadPings: bad.deadPings })}`);
