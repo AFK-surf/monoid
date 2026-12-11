@@ -1169,7 +1169,9 @@ test "viewer on the tree, a phone's screen: a picture as it comes, its floating 
   if !(v.coming() && v.in_tree) { panic("assertion failed at preview_tree_wbtest.mbt:1190: coming, the tree's viewer") }
   let close = sf::t("common.back")
   if !(t.all(.Button, label=close).length() == 1) { panic("assert_eq failed at preview_tree_wbtest.mbt:1192: its ×, once: the old bar's not drawn as well") }
-  if !(t.locate("icon:close").length() == 1) { panic("assertion failed at preview_tree_wbtest.mbt:1193: its × the node's") }
+  let (cbx, cby, cbw, cbh) = t.get(.Button, label=close).rect
+  let back_icon = collections::arr_iter(t.locate("icon:chevron-left")).any(fn(p) { p.0 >= cbx && p.0 <= cbx + cbw && p.1 >= cby && p.1 <= cby + cbh })
+  if !(back_icon && t.locate("icon:close").length() == 0) { panic("assertion failed at preview_tree_wbtest.mbt:1193: its way back the node's, no ×") }
   let opening_bars = t.all(.ProgressBar)
   if !(opening_bars.length() == 1 && opening_bars[0].value == "" && opening_bars[0].range == None) { panic("assert_eq failed: sweeping indeterminate bar before the core has said") }
   if !(t.find(sf::t("common.opening")) is Some(_)) { panic("assertion failed: 正在打开 before the core has said") }
@@ -1185,7 +1187,7 @@ test "viewer on the tree, a phone's screen: a picture as it comes, its floating 
   t.draw()
   if !(t.find("1 KB / 4 KB") is Some(_)) { panic("assertion failed at preview_tree_wbtest.mbt:1204: how much, in words") }
   if !(t.find("正在读取") is Option::None) { panic("assertion failed at preview_tree_wbtest.mbt:1205: no 正在读取 in the bar: its bar says it") }
-  if !(t.find(sfbase::vf_title(v)) is Some(_)) { panic("assertion failed at preview_tree_wbtest.mbt:1206: its name drawn whole beside it") }
+  if !(t.find(sfbase::vf_title(v)) is Option::None) { panic("assertion failed at preview_tree_wbtest.mbt:1206: its name not in the picture's bar") }
   let bars = t.all(.ProgressBar)
   if !(bars.length() == 1) { panic("assert_eq failed at preview_tree_wbtest.mbt:1208: one bar") }
   if !(bars[0].value == "25%") { panic("assert_eq failed at preview_tree_wbtest.mbt:1209") }
@@ -3975,30 +3977,21 @@ test "viewer on the tree: closed, the chat moved under it on the way back: the p
 
 ///|
 /// The index in the frame's draw order of the viewer's own bar's frosted glass: the window's tree's node of glass that
-/// holds its title's words `s` (the closest round them), drawn where that node is.
-fn viewer_glass(t : ui::Tester, s : String) -> Int {
+/// holds a way back (‹, a picture's bar saying no name: the closest round it), drawn where that node is; of the ways
+/// back drawn (the chat's own under it), the one drawn last.
+fn viewer_glass(t : ui::Tester) -> Int {
   let drawn = collections::opt_unwrap(ui::view_tree()).drawn()
-  let title = match collections::arr_iter(drawn).find_first(fn(d) { d.words == s }) {
-    Some(d) => d
-    None => return -1
-  }
-  let mut best : Option[view::Drawn] = Option::None
-  for d in drawn {
-    if d.glass is Some(_) && d.x <= title.x && d.y <= title.y && d.x + d.w >= title.x + title.w && d.y + d.h >= title.y + title.h {
-      match best {
-        Some(b) if b.w * b.h <= d.w * d.h => ()
-        _ => best = Some(d)
-      }
-    }
-  }
-  let g = match best {
-    Some(g) => g
-    Option::None => return -1
-  }
   let mut at = -1
-  for k, i in t.drawn_instances() {
-    if at < 0 && (i[5] == 5.0 || i[5] == 6.0) && (i[0] - g.x).abs() < 0.5 && (i[1] - g.y).abs() < 0.5 && (i[2] - g.w).abs() < 0.5 && (i[3] - g.h).abs() < 0.5 {
-      at = k
+  for p in t.locate("icon:chevron-left") {
+    let (bx, by) = p
+    for d in drawn {
+      if d.glass is Some(_) && d.x <= bx && d.y <= by && d.x + d.w >= bx && d.y + d.h >= by {
+        for k, i in t.drawn_instances() {
+          if k > at && (i[5] == 5.0 || i[5] == 6.0) && (i[0] - d.x).abs() < 0.5 && (i[1] - d.y).abs() < 0.5 && (i[2] - d.w).abs() < 0.5 && (i[3] - d.h).abs() < 0.5 {
+            at = k
+          }
+        }
+      }
     }
   }
   at
@@ -4040,7 +4033,7 @@ test "viewer on the tree: its picture flying in, as it grows: over the viewer's 
         ground = k
       }
     }
-    let head = viewer_glass(t, "compare.png")
+    let head = viewer_glass(t)
     let chat = chat_glass(t)
     if !(pic >= 0 && ground >= 0 && head >= 0 && chat >= 0) { panic("assertion failed at preview_tree_wbtest.mbt:4075: \{dmath::format_double_shortest(share)}: found: picture \{pic}, ground \{ground}, its bar \{head}, the chat's \{chat}") }
     if !(ground < pic) { panic("assertion failed at preview_tree_wbtest.mbt:4076: \{dmath::format_double_shortest(share)}: over the ground: \{ground} \{pic}") }

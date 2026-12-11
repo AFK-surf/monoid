@@ -155,14 +155,15 @@ pub fn viewer_head_node(parent : view::View, name : () -> String, meta : () -> S
     head = Some(h)
     // (never narrower once open: as wide as it is laid out at each change that sets how wide it is, View::keeps_width:
     // what it holds, its words and how they are set, the room it is given; said once all it holds is made, so that what
-    // changes it (another tool) is in it as it is measured)
+    // changes it (another tool) is in it as it is measured. Split, as wide as its tools at each moment: no name to keep
+    // still, and room kept would stand its first tool off the corner it is round in)
     h.keeps_width(fn() {
       let th = ui::tree_theme()
       (
         (name(), meta(), holds(), small(), width()),
         (h.words_redone(), th.text_size(.Body), th.text_size(.Meta)),
       )
-    }, most=most, loc="src/controls/viewer_head_node.mbt:149:5-158:6@ui")
+    }, most=fn() { if titled() { most() } else { 0.0 } }, loc="src/controls/viewer_head_node.mbt:149:5-158:6@ui")
     |> ignore
   }, loc="src/controls/viewer_head_node.mbt:36:3-160:5@ui")
   |> ignore
