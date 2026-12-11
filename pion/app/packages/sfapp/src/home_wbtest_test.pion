@@ -1477,7 +1477,7 @@ test "the workspaces' sheet: more workspaces than it holds are reached by scroll
   presented_rested(t)
   if !(sf::presenting()) { panic("assertion failed at home_wbtest.mbt:1509: expected true") }
   let last = "工作区 20"
-  let (_, foot_y) = collections::opt_unwrap(t.find("登录其他账号"))
+  let (_, foot_y) = collections::opt_unwrap(t.find("新建 workspace"))
   // (the list's room ends at the line over its foot: a row's words under it, though over 登录其他账号's, are cut away)
 
   let line_y = collections::arr_map(collections::arr_filter(t

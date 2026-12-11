@@ -35,20 +35,49 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
   let lit = match lit { Some(v) => v, None => fn() { false } }
   let icon = match icon { Some(v) => v, None => "" }
 
+  let is_action = icon != "" && lead is Option::None
+
   // (a row of the panel's own `panel_card_in` from its sides: its mark and words on the panel's words' line, every
   // row's on one)
   parent.box(made_for=loc, fn(o) {
     sf::style_node(o, fn() { ws_row_in().then(sf::panel_card_out_node(o)) }, loc="src/sfbase/workspace_row_node.pion@stillfail")
     o.box(fn(r) {
-      // (in a small panel beside what opened it, its rows at the panel's padding as a menu's are: its mark under the
-      // start of the panel's title, one edge down the panel; elsewhere on the panel's words' line)
+      // (in a small panel beside what opened it, its rows at the panel's padding as a menu's are: on desktop mouse,
+      // inset by corner_inset so the 24pt workspace tile sits concentrically inside the active/hover pill; on touch,
+      // under the panel's title; elsewhere on the panel's words' line)
       let small = sf::in_small_panel_node(r)
-      sf::style_node(r, fn() { if small { ws_row().then(ui::style(px=sf::room_of(sf::panel_title_at_node(r)))) } else { ws_row() } }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+      let pill_row = small && !sf::theme().touch
+      sf::style_node(r, fn() {
+        let base = if sf::theme().touch {
+          ws_row()
+        } else if is_action {
+          ws_row().then(ws_action_row_mouse)
+        } else {
+          ws_row().then(ws_row_mouse)
+        }
+        if pill_row {
+          base.then(ui::style(px=sf::room_of(sf::corner_inset)))
+        } else if small {
+          base.then(ui::style(px=sf::room_of(sf::panel_title_at_node(r))))
+        } else {
+          base
+        }
+      }, loc="src/sfbase/workspace_row_node.pion@stillfail")
       // (what stands beside its words on their first line, under a line under it as well: from its top, each on that
       // line (first_line_node); a row of one line in its middle, its least height's)
       r.lines_up(.By(fn() { Some(if sub() != "" { .Start } else { .Middle }) }), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
-      // (its ripple a card's corner in a panel)
-      let corner = r.concentric_radius(fn() { sf::card_corner })
+      // (its ripple a card's corner in a panel; on desktop popovers, a concentric pill ground highlights the active
+      // workspace and pointer hover)
+      let corner : view::Live[Double] = if pill_row {
+        let row_r = fn() { sf::look_corner(sf::small_panel_inner(sf::r_menu)) }
+        let c : view::Live[Double] = .By(row_r)
+        r.radius(c, loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
+        sf::corner_card_node(r, row_r, inset=fn() { sf::corner_inset })
+        sf::hover_ground_node(r, extra=checked)
+        c
+      } else {
+        r.concentric_radius(fn() { sf::card_corner })
+      }
       sf::pressed_box_node(r, press, corner, .Button, label, selected=fn() { Some(checked()) }, loc="src/sfbase/workspace_row_node.pion@stillfail")
       // (under a finger that opened the list and slid onto it: lit as a pointer's press lights it, to its corners)
       r.show(lit, at_once=true, fn(k) {
@@ -72,11 +101,25 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
         Option::None => ()
       }
       if icon != "" {
-        lead_square(fn(l) { sf::icon_node(l, icon, ws_row_icon, .By(fn() { sf::theme().p.text }), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore })
+        lead_square(fn(l) {
+          sf::icon_node(l, icon, ws_row_icon, .By(fn() {
+            if r.pointed() { sf::theme().p.text } else { sf::theme().p.muted }
+          }), loc="src/sfbase/workspace_row_node.pion@stillfail")
+          |> ignore
+        })
       }
       r.box(fn(words) {
         sf::style_node(words, fn() { sf::full_width }, in_row=true, loc="src/sfbase/workspace_row_node.pion@stillfail")
-        sf::words_node(words, label, fn() { ws_row_label }, loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
+        sf::words_node(words, label, fn() {
+          if is_action {
+            if r.pointed() { ws_action_label_lit } else { ws_action_label }
+          } else if checked() {
+            ws_row_label_active
+          } else {
+            ws_row_label
+          }
+        }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+        |> ignore
         // (as wide as it says, cut short where the row has not the room: ws_row_sub's w=Cut; under the label, down the
         // words' column: making its way in as it comes to say something, closing it as it says nothing)
         words.show(fn() { sub() != "" }, fn(s) {
@@ -111,6 +154,9 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
 pub fn workspace_mark_node(parent : view::View, emoji : () -> String, icon : () -> String, name : () -> String, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(t) {
     sf::style_node(t, fn() { ws_mark_tile }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+    if sf::in_small_panel_node(t) && !sf::theme().touch {
+      sf::concentric_radius_node(t, fn() { sf::small_corner }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+    }
     t.pick(fn() { sf::has_station_mark(emoji(), icon()) }, fn(m, marked) {
       if marked {
         sf::station_mark_node(m, emoji, icon, ws_row_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfbase/workspace_row_node.pion@stillfail")
