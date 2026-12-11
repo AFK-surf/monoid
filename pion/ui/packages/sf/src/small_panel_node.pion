@@ -76,7 +76,7 @@ pub fn panel_link_button_node(parent : view::View, label : () -> String, press :
     v
     .row(.Is(true), loc="src/controls/small_panel_node.pion@ui")
     .lines_up(.Is(Some(if to_corner { view::Along::Start } else { .Middle })), loc="src/controls/small_panel_node.pion@ui")
-    .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/small_panel_node.pion@ui")
+    .min_height(.By(fn() { Some(if comma_look() && !theme().touch && !to_corner { 24.0 } else { theme().items.least }) }), loc="src/controls/small_panel_node.pion@ui")
     .focus_ring_theme(loc="src/controls/small_panel_node.pion@ui")
     |> ignore
     if to_corner {
@@ -91,19 +91,19 @@ pub fn panel_link_button_node(parent : view::View, label : () -> String, press :
       .gap(.Is(2.0), loc="src/controls/small_panel_node.pion@ui")
       .min_height(.Is(Some(24.0)), loc="src/controls/small_panel_node.pion@ui")
       .padding(.Is(pad), loc="src/controls/small_panel_node.pion@ui")
-      .radius(.By(fn() { ui::tree_theme().corner(.Full) }), loc="src/controls/small_panel_node.pion@ui")
+      .radius(.By(fn() { if comma_look() { comma_menu_row_corner } else { ui::tree_theme().corner(.Full) } }), loc="src/controls/small_panel_node.pion@ui")
       |> ignore
       hover_ground_node(pill, lit=Some(lit))
       words_node(pill, label, fn() {
         match tone {
           PanelTone::Accent | .Filled => panel_button_accent
-          .Quiet => if lit() { panel_button_words } else { panel_button_quiet }
+          .Quiet => if lit() { panel_button_words } else if comma_look() { panel_button_quiet_comma } else { panel_button_quiet }
           .Plainly => panel_button_words
         }
       }, loc="src/controls/small_panel_node.pion@ui")
       |> ignore
       if icon != "" {
-        icon_node(pill, icon, 12.0, .By(fn() { theme().p.muted }), loc="src/controls/small_panel_node.pion@ui") |> ignore
+        icon_node(pill, icon, 12.0, .By(fn() { if comma_look() && !lit() { theme().p.subtle } else { theme().p.muted } }), loc="src/controls/small_panel_node.pion@ui") |> ignore
       }
     }, loc="src/controls/small_panel_node.pion@ui")
     |> ignore
