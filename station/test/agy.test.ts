@@ -661,6 +661,41 @@ test("bringing a conversation rolls back completely when moving scratch out of a
   }
 });
 
+test("bringing a conversation rolls back brain, scratch, annotations, and db together when removing an old annotation fails on a read-only annotations directory", { skip: (process.platform === "win32" || process.getuid?.() === 0) && "non-root POSIX directory permissions required" }, async () => {
+  const station = mkdtempSync(join(data, "bring-locked-annotations-"));
+  const homes = join(station, "homes");
+  const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+  const id = "conv-locked-annotations";
+  const put = (name: string, rel: string, text: string, at: number) => {
+    const path = join(cli(name), rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    utimesSync(path, at, at);
+  };
+  put("P1", `conversations/${id}.db`, "old db", 1_700_000_000);
+  put("P1", `annotations/${id}.pbtxt`, "old ann", 1_700_000_000);
+  put("P1", `brain/${id}/plan.md`, "old plan", 1_700_000_000);
+  put("P1", `brain/${id}/scratch/note.md`, "mine", 1_700_000_000);
+  put("P2", `conversations/${id}.db`, "new db", 1_700_000_100);
+  put("P2", `brain/${id}/plan.md`, "new plan", 1_700_000_100);
+  const annDir = join(cli("P1"), "annotations");
+  chmodSync(annDir, 0o555);
+  try {
+    await assert.rejects(agyBringIn(join(homes, "P1"), id, station), /EACCES|EPERM|permission/i);
+    assert.equal(readFileSync(join(cli("P1"), "conversations", `${id}.db`), "utf8"), "old db", "P1 db intact");
+    assert.equal(readFileSync(join(cli("P1"), "annotations", `${id}.pbtxt`), "utf8"), "old ann", "P1 annotations intact");
+    assert.equal(readFileSync(join(cli("P1"), "brain", id, "plan.md"), "utf8"), "old plan", "P1 brain plan.md rolled back");
+    assert.equal(readFileSync(join(cli("P1"), "brain", id, "scratch", "note.md"), "utf8"), "mine", "P1 scratch intact");
+    assert.equal(readFileSync(join(cli("P2"), "conversations", `${id}.db`), "utf8"), "new db", "P2 db intact");
+    assert.equal(readFileSync(join(cli("P2"), "brain", id, "plan.md"), "utf8"), "new plan", "P2 brain intact");
+    assert.deepEqual(readdirSync(join(cli("P1"), "conversations")), [`${id}.db`], "no .bringing or .replacing left beside db");
+    assert.deepEqual(readdirSync(join(cli("P1"), "annotations")), [`${id}.pbtxt`], "no .bringing or .replacing left beside annotations");
+    assert.deepEqual(readdirSync(join(cli("P1"), "brain")), [id], "no .bringing or .replacing left beside brain");
+  } finally {
+    if (existsSync(annDir)) chmodSync(annDir, 0o700);
+  }
+});
+
 test("bringing a conversation for the first time refuses when the destination brain parent directory is a symlink to an outside directory, creating no conversations directory or .bringing files", { skip: process.platform === "win32" && "links need privileges on Windows" }, async () => {
   const station = mkdtempSync(join(data, "bring-parent-symlink-"));
   const homes = join(station, "homes");

@@ -266,44 +266,69 @@ async function bringIn(home: string, id: string, realHomes: string | null, seams
   // since have been taken back older; and then what is brought does not go from where it came either, so that neither
   // home's scratch is lost)
   const scratchHere = brainSt !== null && !brainSt.isSymbolicLink() && brainSt.isDirectory() && (await lstat(here.scratch).then((s) => !s.isSymbolicLink(), () => false));
-  // (swap the old brain aside atomically before publishing the new one, rolling back on any failure so the destination
-  // brain is never half-deleted; reclaim the old brain best-effort on the home's file system after publish succeeds)
-  const brainOld = `${here.brain}.${process.pid}.${n}.replacing`;
-  let movedOld = false;
-  let movedScratch = false;
+  // (swap all destination targets aside atomically before publishing the new conversation, rolling back in strict LIFO
+  // order on any failure so brain, annotations, and database are never torn; reclaim old targets best-effort on the
+  // home's file system only after the entire publish succeeds)
+  const replacing = (p: string) => `${p}.${process.pid}.${n}.replacing`;
+  const [dbOld, walOld, shmOld, journalOld, annotationsOld, brainOld] = [db, wal, shm, journal, here.annotations, here.brain].map(replacing) as [string, string, string, string, string, string];
+  const undo: Array<() => Promise<void>> = [];
+  const movedOlds: string[] = [];
+  const moveAside = async (live: string, old: string): Promise<boolean> => {
+    if (!(await lstat(live).then(() => true, () => false))) return false;
+    await rename(live, old);
+    movedOlds.push(old);
+    undo.push(() => rename(old, live));
+    return true;
+  };
+  const place = async (staged: string, live: string): Promise<void> => {
+    await rename(staged, live);
+    undo.push(() => rename(live, staged));
+  };
   try {
-    if (brainSt !== null) {
-      await rename(here.brain, brainOld);
-      movedOld = true;
-    }
+    if (brainSt !== null) await moveAside(here.brain, brainOld);
     if (scratchHere) {
       if (!(await there(brainBringing))) await mkdir(brainBringing, { recursive: true });
       await agyRemoveOneFs(join(brainBringing, AGY_SCRATCH), homeDev);
       await rename(join(brainOld, AGY_SCRATCH), join(brainBringing, AGY_SCRATCH));
-      movedScratch = true;
-      await rename(brainBringing, here.brain);
+      undo.push(() => rename(join(brainBringing, AGY_SCRATCH), join(brainOld, AGY_SCRATCH)));
+      await place(brainBringing, here.brain);
     } else if (await there(brainBringing)) {
-      await rename(brainBringing, here.brain);
+      await place(brainBringing, here.brain);
     }
+    await moveAside(here.annotations, annotationsOld);
+    if (await there(annotationsBringing)) await place(annotationsBringing, here.annotations);
+    await moveAside(wal, walOld);
+    await moveAside(shm, shmOld);
+    await moveAside(journal, journalOld);
+    await moveAside(db, dbOld);
+    await place(dbBringing, db);
+    if (fromWal !== null) await place(walBringing, wal);
+    if (fromJournal !== null) await place(journalBringing, journal);
   } catch (error) {
-    if (movedScratch) await rename(join(brainBringing, AGY_SCRATCH), join(brainOld, AGY_SCRATCH)).catch(() => {});
-    if (movedOld) await rename(brainOld, here.brain).catch(() => {});
-    await dropBringing();
-    throw error;
-  }
-  await rm(here.annotations, { force: true });
-  if (await there(annotationsBringing)) await rename(annotationsBringing, here.annotations);
-  await rm(wal, { force: true });
-  await rm(shm, { force: true });
-  await rm(journal, { force: true });
-  await rename(dbBringing, db);
-  if (fromWal !== null) await rename(walBringing, wal);
-  if (fromJournal !== null) await rename(journalBringing, journal);
-  if (movedOld) {
-    await agyRemoveOneFs(brainOld, homeDev).catch(() => 0);
-    if (await lstat(brainOld).then(() => true, () => false)) {
-      log.warn("agy", "old brain left behind after bringing in a conversation", { id, from: best.name, to: home, path: brainOld });
+    const rollbackErrors: string[] = [];
+    for (let i = undo.length - 1; i >= 0; i--) {
+      try {
+        await undo[i]!();
+      } catch (rollbackError) {
+        rollbackErrors.push(errorText(rollbackError));
+      }
     }
+    if (rollbackErrors.length === 0) {
+      await dropBringing();
+      throw error;
+    }
+    log.error("agy", "failed to roll back bringing in a conversation; recovery files kept", {
+      id,
+      from: best.name,
+      to: home,
+      error: errorText(error),
+      rollbackErrors,
+    });
+    throw new Error(`Antigravity conversation ${id} bring-in failed (${errorText(error)}) and rollback failed (${rollbackErrors.join("; ")}); recovery files kept`);
+  }
+  await Promise.all(movedOlds.map((p) => agyRemoveOneFs(p, homeDev).catch(() => 0)));
+  if (movedOlds.includes(brainOld) && (await lstat(brainOld).then(() => true, () => false))) {
+    log.warn("agy", "old brain left behind after bringing in a conversation", { id, from: best.name, to: home, path: brainOld });
   }
   const brainSteady = keptBefore !== null && !scratchHere;
   log.info("agy", "a conversation brought into the profile's CLI from another home of the station", { id, from: best.name, to: home });
