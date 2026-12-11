@@ -343,6 +343,9 @@ test("only explicitly listed requests, or work marked wake, can wake a peer", as
   assert.deepEqual([...said], [["describe", true]]);
   // (`wake` is the frame's own: the request the station asked gets carries none)
   assert.deepEqual(inner.filter((w) => w !== undefined), []);
+  // (nor one reached directly: `peers` goes by iroh)
+  await a.call(B, WS, { method: "peers", workspace: WS, wake: true });
+  assert.deepEqual(a.byIroh.map(({ request }) => request), [{ method: "peers", workspace: WS }, { method: "peers", workspace: WS }]);
   a.client.stop();
   b.client.stop();
 });

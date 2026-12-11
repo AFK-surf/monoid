@@ -40,7 +40,10 @@ export function wrapPeerCallWithHub<C extends PeerCall & Extras>(hub: HubClient,
   const viaHub = { asked: 0, told: 0, iroh: 0 };
   const byIroh = (station: string, workspace: string | null, request: Json) => {
     viaHub.iroh++;
-    return iroh(station, workspace, request);
+    // (`wake` is for the hub alone: a station reached directly is awake, and never sees it)
+    if (request?.wake === undefined) return iroh(station, workspace, request);
+    const { wake: _wake, ...unmarked } = request;
+    return iroh(station, workspace, unmarked);
   };
   const call: PeerCall = async (station, workspace, request) => {
     if (station === HUB_PEER && routing.mirror !== undefined) return routing.mirror(station, workspace, request);
