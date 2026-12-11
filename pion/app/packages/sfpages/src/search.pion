@@ -278,6 +278,9 @@ fn search_field_node(line : view::View, at : sf::ListAt, reveal? : () -> Double)
       }
     }, loc="src/sfpages/search.pion@stillfail")
     sf::action_box_node(l, fn() { sf::t("android-chat.search.field") }, fn(f) {
+      if (search_field_taken.v)(f) {
+        return
+      }
       let (_, y, _, _) = f.placed_window_now()
       search_open_from(y)
     }, fn(f) {

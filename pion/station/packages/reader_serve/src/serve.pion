@@ -101,6 +101,8 @@ struct StreamState {
   mut relay_queue : Array[Option[String]]
   mut relay_q_head : Int
   mut relay_busy : Bool
+  /// When the host had the whole request (its `PIPE_END`'s event: `host_shim::last_event_at_ms`), -1 before.
+  mut ready_at : Int64
 }
 
 fn StreamState::new(stream_id : Int, sock_id : base_codec::Json) -> StreamState {
@@ -124,6 +126,7 @@ fn StreamState::new(stream_id : Int, sock_id : base_codec::Json) -> StreamState 
     relay_queue: [],
     relay_q_head: 0,
     relay_busy: false,
+    ready_at: -1L,
   }
 }
 
@@ -347,6 +350,8 @@ pub struct ServeRunner {
   mut at : Int64
   mut running : Bool
   mut exit_code : Int
+  /// The request being answered now had all of it by then (`StreamState::ready_at`; its reads' `waitedMs`).
+  mut ready_at : Int64
 }
 
 pub fn ServeRunner::new(
@@ -379,6 +384,7 @@ pub fn ServeRunner::new(
     at: init_at,
     running: true,
     exit_code: 0,
+    ready_at: -1L,
   }
 }
 
@@ -1045,6 +1051,7 @@ fn ServeRunner::advance_stream_read(self : ServeRunner, stream_id : Int) -> Unit
       }
       let n = be_u(st.take_have(4), 0, 4)
       if n == PIPE_END {
+        st.ready_at = host_shim::last_event_at_ms()
         break
       }
       if n == PIPE_FAILED || n > PIPE_MOST.to_int64() || st.body.length().to_int64() + n > BODY_MOST.to_int64() {
@@ -1108,6 +1115,7 @@ fn ServeRunner::dispatch_request(self : ServeRunner, stream_id : Int) -> Unit {
     Some(s) => s
     None => return
   }
+  self.ready_at = st.ready_at
   let who = match self.members.get(st.conn_key) {
     Some(m) => m
     None => {
@@ -1390,6 +1398,26 @@ fn ServeRunner::dispatch_request(self : ServeRunner, stream_id : Int) -> Unit {
       self.send_raw_json_and_close(stream_id, 500, error_json("read failed"))
     }
   }
+}
+
+/// What a read says to Node to log as the readers' slow reads are (served.ts), once it took `READ_SLOW_US` or more
+/// (none before): its op, its run (`ms`, `cpuMs`), `waitedMs` from the host having the whole request (`ready_at`, -1:
+/// not known) to the read starting (`begun`: this program answers one request at a time, so a request behind another
+/// waits in the host's queue), and its connection's statements of the most steps (`sql`, `Db::turn_line`).
+fn slow_read(op : String, took_us : Int64, cpu_ms : Int64, ready_at : Int64, begun : Int64, sql : String) -> Option[base_codec::Json] {
+  if took_us < reader_data::READ_SLOW_US {
+    return None
+  }
+  let waited = if ready_at >= 0L && begun > ready_at { begun - ready_at } else { 0L }
+  Some(
+    base_codec::json_obj([
+      ("op", base_codec::json_str(op)),
+      ("ms", base_codec::json_int64(took_us / 1000L)),
+      ("cpuMs", base_codec::json_int64(cpu_ms)),
+      ("waitedMs", base_codec::json_int64(waited)),
+      ("sql", base_codec::json_str(sql)),
+    ]),
+  )
 }
 
 fn ServeRunner::start_fallback(self : ServeRunner, stream_id : Int) -> Unit {
@@ -1900,7 +1928,18 @@ fn ServeRunner::read_path(
     ("clientKeys", base_codec::json_arr([])),
   ])
   let signals = readops_core::ReadSignals::new()
-  match self.reader.read_text(op, ask, signals) {
+  let begun = host_shim::now_ms()
+  let (us0, cpu0) = (clock_monotonic_us(), sql_db::thread_cpu_ns())
+  let read = self.reader.read_text(op, ask, signals)
+  let took = clock_monotonic_us() - us0
+  if took >= reader_data::READ_SLOW_US {
+    let sql = match self.reader.reading { Some(db) => db.turn_line(took); None => "" }
+    match slow_read(op, took, (sql_db::thread_cpu_ns() - cpu0) / 1000000L, self.ready_at, begun, sql) {
+      Some(slow) => self.say(base_codec::json_obj([("slow", slow)]))
+      None => ()
+    }
+  }
+  match read {
     Ok(text) => {
       if posted.is_none() && route == "/admin/api/chats" && !has_chat_scope_param(pairs) && !param_is(pairs, "archived", "1") {
         let inm = match req_headers {

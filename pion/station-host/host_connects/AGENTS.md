@@ -64,7 +64,9 @@ and directory watching, Screens enumeration, and member PTY Terminals.
   backlog is dropped and it is given the state and screen anew once its thread caught up (`lag_view`). A view only
   looking, one behind that lost its typing too, is let go and its client opens it again. Nothing a view waits for may
   depend on an event that might not come: a terminal over tells every view at once (`tell_over`), and a view's
-  catching up is answered, false where the hub no longer has it.
+  catching up is answered, false where the hub no longer has it. A view's stream ends only at a frame's end: one whose
+  terminal went before it caught up writes out the whole frames it holds first (a frame cut short is a client's decode
+  error).
 - A runner's line past `TERM_RUNNER_LINE_MAX` (only a screen is that long) is dropped to its newline and answered as
   that screen's failure; the link is never cut for it, which would take the terminal off the list while its runner
   lives on.

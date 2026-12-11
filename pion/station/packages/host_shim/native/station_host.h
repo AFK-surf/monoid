@@ -94,6 +94,12 @@ void *sth_args(int64_t *out_len);
 int32_t sth_pid(void);
 void sth_exit(int32_t code);
 int64_t sth_now_ms(void);
+/// When the host had the event this thread took last from `sth_wait` / `sth_wait_side` (`sth_now_ms`; -1: none yet).
+int64_t sth_last_event_at_ms(void);
+/// Says `at` again as the last taken: an event a wait held and the loop takes later (builders_core `HeldEvents`).
+void sth_restore_event_at_ms(int64_t at);
+/// Stamps events by `clock` rather than `sth_now_ms` (NULL: back to it). Tests only.
+void sth_set_event_clock_for_test(int64_t (*clock)(void));
 int64_t sth_wall_ms(void);
 int64_t sth_rss_bytes(void);
 int32_t sth_open_fd_count(void);

@@ -88,7 +88,7 @@ async function world() {
   const toStation = peerCall(rig, rigCloud, at(station));
   stationBus.attach(toRig);
   return {
-    station, rig, owner, stationCloud, rigCloud, made, ran, told, greeted, toRig, toStation,
+    station, rig, owner, stationCloud, rigCloud, stationBus, made, ran, told, greeted, toRig, toStation,
     attachRig: () => rigBus.attach(toStation),
     grant: (request: string, session: string) => {
       const now = Math.floor(Date.now() / 1000);
@@ -160,6 +160,32 @@ test("a rig asks nothing of a station: it tells of itself, and of the tasks it w
     }
     // Another rig is no station to it: asked nothing, told nothing.
     await assert.rejects(w.toStation("ab".repeat(32), "ws", { method: "rig.hello" }), /not another station/);
+  } finally {
+    await w.close();
+  }
+});
+
+test("a rig that is a whole station of another workspace is heard as that workspace's station for the chats shared with it", async () => {
+  const w = await world();
+  try {
+    // A station that hears no other workspace refuses it as before.
+    await assert.rejects(w.toStation(w.station.id(), "ws", { method: "xshare.list", as: "w2" }), (e) => e instanceof Refused && /a rig asks nothing of a station/.test(e.message));
+    const outside: any[] = [];
+    w.stationBus.outside(async (peer, request, workspace) => (outside.push([peer, request.method, request.as, workspace]), { outside: request.method }));
+    // Naming the workspace of its own it asks for (`as`), the rig is heard as a station of that one: xshare's to answer.
+    for (const method of ["xshare.list", "xshare.roster", "session.read"]) {
+      assert.deepEqual(await w.toStation(w.station.id(), "ws", { method, session: "s", as: "w2" }), { outside: method });
+    }
+    assert.deepEqual(outside.map((o) => o.slice(1)), [["xshare.list", "w2", "ws"], ["xshare.roster", "w2", "ws"], ["session.read", "w2", "ws"]]);
+    assert.ok(outside.every((o) => o[0] === w.rig.id()));
+    // Never as the workspace it is a rig of, and never with no word of which it asks as: still nothing of a station.
+    for (const request of [{ method: "session.read", session: "s" }, { method: "session.read", session: "s", as: "" }, { method: "session.read", session: "s", as: "ws" }, { method: "session.read", session: "s", as: 7 }]) {
+      await assert.rejects(w.toStation(w.station.id(), "ws", request), (e) => e instanceof Refused && /a rig asks nothing of a station/.test(e.message), JSON.stringify(request));
+    }
+    assert.equal(outside.length, 3);
+    // What it tells of itself goes on as before, whether it names a workspace or not.
+    assert.deepEqual(await w.toStation(w.station.id(), "ws", { method: "task.changed", as: "w2" }), { answered: "task.changed" });
+    assert.equal(outside.length, 3);
   } finally {
     await w.close();
   }

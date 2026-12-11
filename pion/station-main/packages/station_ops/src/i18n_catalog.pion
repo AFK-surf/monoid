@@ -50,8 +50,6 @@ pub fn branded_products() -> Array[ProductZones] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 1270
-
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
     "station.adb.allowPrompt" => Some(LangEntries::{ zh: CatalogEntry::Plain("手机上弹出「允许 USB 调试吗？」时，点「允许」"), zh_tw: CatalogEntry::Plain("手機上彈出「允許 USB 偵錯嗎？」時，點「允許」"), en: CatalogEntry::Plain("Tap Allow on the phone's “Allow USB debugging?” prompt"), ja: CatalogEntry::Plain("スマートフォンに「USB デバッグを許可しますか？」と表示されたら「許可」をタップしてください"), ko: CatalogEntry::Plain("휴대폰에 ‘USB 디버깅을 허용하시겠습니까?’ 창이 뜨면 ‘허용’을 탭하세요") })

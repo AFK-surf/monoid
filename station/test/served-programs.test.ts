@@ -433,3 +433,21 @@ test("probeUnixServe speaks kind-5 ack and legacy PIPE_END frames and fails dete
   assert.equal(errSock.destroyed, true);
   assert.equal(timers.at(-1)!.cancelled, true);
 });
+
+test("a read a program took long on is logged as the readers' slow reads are, its mode `serve`", async () => {
+  const { log } = await import("../src/ops/log.ts");
+  const warned: { at: string; message: string; fields?: Record<string, unknown> }[] = [];
+  const warn = log.warn;
+  log.warn = (at, message, fields) => { warned.push({ at, message, fields }); };
+  try {
+    const { s, programs } = served();
+    const started = s.start();
+    for (const p of programs) p.listen();
+    await started;
+    const slow = { op: "threads", ms: 250, cpuMs: 40, waitedMs: 2500, sql: "abc 900st×1 250ms SELECT 1" };
+    programs[0]!.say({ slow });
+    assert.deepEqual(warned.filter((w) => w.message === "a read went slowly"), [{ at: "readers", message: "a read went slowly", fields: { mode: "serve", ...slow } }]);
+  } finally {
+    log.warn = warn;
+  }
+});

@@ -294,3 +294,39 @@ test "s1a_etag, if_none_match_hit, sorted_runtimes_csv, and has_chat_scope_param
   eq_bool(has_chat_scope_param([("marks", "1"), ("own", "1"), ("thread", "42")]), true)
   eq_bool(has_chat_scope_param([("marks", "1"), ("own", "1"), ("session", "")]), true)
 }
+
+/// A slow line's fields as text: a string's itself, a number's as written.
+fn slow_fields(j : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match j {
+    base_codec::Json::Obj(fields) => {
+      for f in fields {
+        match f.1 {
+          base_codec::Json::Str(s) => out.push(f.0 + "=" + s)
+          base_codec::Json::Num(_, repr) => out.push(f.0 + "=" + repr)
+          _ => out.push(f.0 + "=?")
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+test "slow_read: said at READ_SLOW_US with all five fields, waitedMs from the whole request to the read, none for a fast read" {
+  // A fast read says nothing.
+  debug_assert(slow_read("thread", 199999L, 5L, 1000L, 1000L, "") is None, "a fast read is not said")
+  // A read queued behind another: the host had it whole at 1000, its read began at 3500 and ran 250 ms.
+  match slow_read("threads", 250000L, 40L, 1000L, 3500L, "abc 900st 250ms SELECT 1") {
+    Some(j) => {
+      let got = slow_fields(j).join(",")
+      debug_assert(got == "op=threads,ms=250,cpuMs=40,waitedMs=2500,sql=abc 900st 250ms SELECT 1", "the slow line: " + got)
+    }
+    None => panic("a slow read is said")
+  }
+  // Not known when it was had whole (-1): no wait said, never a negative one.
+  match slow_read("thread", 200000L, 0L, -1L, 3500L, "") {
+    Some(j) => debug_assert(slow_fields(j).contains("waitedMs=0"), "unknown: 0")
+    None => panic("a slow read is said")
+  }
+}

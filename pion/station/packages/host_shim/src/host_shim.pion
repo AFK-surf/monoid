@@ -27,6 +27,8 @@ extern "C" fn sth_args(out_len : Ptr) -> Ptr
 extern "C" fn sth_pid() -> Int
 extern "C" fn sth_exit(code : Int) -> Unit
 extern "C" fn sth_now_ms() -> Int64
+extern "C" fn sth_last_event_at_ms() -> Int64
+extern "C" fn sth_restore_event_at_ms(at : Int64) -> Unit
 extern "C" fn sth_wall_ms() -> Int64
 extern "C" fn sth_rss_bytes() -> Int64
 extern "C" fn sth_open_fd_count() -> Int
@@ -678,6 +680,16 @@ pub fn exit_process(code : Int) -> Unit {
 
 pub fn now_ms() -> Int64 {
   sth_now_ms()
+}
+
+/// When the host had the event this thread took last from `wait` / `wait_side` (`now_ms`; -1: none yet).
+pub fn last_event_at_ms() -> Int64 {
+  sth_last_event_at_ms()
+}
+
+/// Says `at` again as the last taken (`last_event_at_ms`): an event held and taken later.
+pub fn restore_event_at_ms(at : Int64) -> Unit {
+  sth_restore_event_at_ms(at)
 }
 
 pub fn wall_ms() -> Int64 {

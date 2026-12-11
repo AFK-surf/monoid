@@ -614,6 +614,10 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     Ok(_) => io_println(w, "PASS: terminal_hub_big_screen_and_taken_while_behind")
     Err(e) => return fail(w, e)
   }
+  match test_terminal_hub_stream_end_whole_or_cut(w) {
+    Ok(_) => io_println(w, "PASS: terminal_hub_stream_end_whole_or_cut")
+    Err(e) => return fail(w, e)
+  }
   match test_terminal_hub_typist_behind_told_the_end(w, base) {
     Ok(_) => io_println(w, "PASS: terminal_hub_typist_behind_told_the_end")
     Err(e) => return fail(w, e)

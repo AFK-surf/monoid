@@ -433,7 +433,8 @@ pub fn ConnectsHandle::serve_terminal_view(
             }
           }
           Ok(None) => {
-            running = false
+            // (the hub let it go: what it was given is written out whole before its stream ends, never cut mid-frame)
+            pty_ended = true
             break
           }
           Err(_) => {
@@ -442,7 +443,8 @@ pub fn ConnectsHandle::serve_terminal_view(
               lag.store(2)
               let kept : Channel[Bool] = Channel::new(1)
               if !self.hub_cmds.send(HubCmd::ViewCaughtUp(own_str(active_id), view_id, kept)) || kept.recv() != Some(true) {
-                running = false
+                // (the terminal gone meanwhile: its stream ends once what it holds is written, at a frame's end)
+                pty_ended = true
               }
             }
             break

@@ -423,6 +423,30 @@ static void test_mt_sys_queue(void) {
     }
 }
 
+static int64_t g_test_clock = 0;
+static int64_t test_clock(void) { return g_test_clock; }
+
+// Each event says when the host had it (`sth_last_event_at_ms`, its enqueue), never when it was taken.
+static void test_event_enqueue_time(void) {
+    uint8_t b[4] = {1, 2, 3, 4};
+    sth_set_event_clock_for_test(test_clock);
+    g_test_clock = 1000;
+    sth_push_sys(7001, b, sizeof(b));
+    g_test_clock = 1200;
+    sth_push_sys(7002, b, sizeof(b));
+    g_test_clock = 5000;
+    int64_t n = 0;
+    uint8_t *ev = (uint8_t *)sth_wait(1000, &n);
+    assert(ev != NULL && ev[0] == STH_EV_SYS);
+    assert(sth_last_event_at_ms() == 1000);
+    sth_free(ev);
+    ev = (uint8_t *)sth_wait(1000, &n);
+    assert(ev != NULL && ev[0] == STH_EV_SYS);
+    assert(sth_last_event_at_ms() == 1200 && sth_last_event_at_ms() < g_test_clock);
+    sth_free(ev);
+    sth_set_event_clock_for_test(NULL);
+}
+
 static void test_process_utils(void) {
     assert(sth_pid() > 0);
     int64_t t0 = sth_now_ms();
@@ -619,6 +643,7 @@ int main(void) {
     test_shell_lifecycle_and_foreign_thread_race();
     test_side_lane();
     test_mt_sys_queue();
+    test_event_enqueue_time();
     test_process_utils();
     sth_disable_thp();
     sth_malloc_trim();

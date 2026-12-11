@@ -1606,7 +1606,10 @@ void mic_sync() {
     std::lock_guard<std::mutex> lock(M.mutex);
     const MicView *want = mic_wanted();
     if (!want || (M.engine && M.feeding != want->view)) gone = mic_stop_locked();
-    if (want) M.epoch = want->epoch;
+    if (want && M.epoch != want->epoch) {
+      M.pcm.clear();
+      M.epoch = want->epoch;
+    }
     if (want && !M.engine) mic_start_locked(*want);
   }
   mic_stopped(gone);
