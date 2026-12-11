@@ -306,7 +306,7 @@ void stillfail_host_dual_pion_ready(void) {
  * single-instance handoff constructors, macOS move-to-Applications) never mutate `<data_dir>/core_mode`. The real
  * `core_mode_rt_choose_ex` runs later at `pion_stillfail_host_attach()`. */
 void stillfail_host_dual_pre_init(void) {
-  int beta = dual_platform_beta();
+  int beta = dual_platform_pion_default();
   const char *over = getenv("STILLFAIL_CORE_RUNTIME");
   core_engine peeked;
   if (over && (strcmp(over, "ts") == 0 || strcmp(over, "pion") == 0)) {
