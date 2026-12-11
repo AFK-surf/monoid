@@ -3602,14 +3602,10 @@ jobs:
           # 4.99 s cut, 105.0 MB in 3.34 s green) and 1 s)
           if [ -z "${CORE_TEST_DEADLINE:-}" ] && { [ "$GITHUB_REF" = refs/heads/main ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; }; then
             export CORE_TEST_DEADLINE="@$((JOB_END - 14))"
-            # (the parts' lines go to this shell's output: it outlives a cut, which stops the run's own shell first)
-            export LANE_OUT="/proc/$$/fd/1"
             run="$$-$(date +%s%N)"
             rc=0
             CORE_TEST_RUN="$run" bash scripts/with-timeout.sh "$CORE_TEST_DEADLINE" bash -euo pipefail "$0" || rc=$?
             if [ "$rc" -eq 124 ]; then
-              # (the node files' tests that finished before the cut, from the log the part writes)
-              grep -E '^(✔|✖) ' "$RUNNER_TEMP/native.log" 2>/dev/null | sed 's/^/[native] /' || true
               # (a process the cut run left that with-timeout.sh's tree missed, given to init as its parent died, still
               # has CORE_TEST_RUN: stopped here, or it writes into the CAS the next steps save)
               for _ in 1 2 3 4 5 6 7 8; do
@@ -3625,21 +3621,19 @@ jobs:
           fi
           T0="$(date +%s)"
           echo "Available CPUs: $(nproc), $(lscpu 2>/dev/null | sed -n 's/^Model name: *//p' | head -n 1)"
-          # (each part says on the step's own output, at once, as it starts and ends, with the CPU its programs took: a run
-          # cut at its deadline shows what was still running, and a passed one each part's seconds on this runner. Each
-          # line opens this shell's output for itself, so no process a part starts holds it, and the step's output ends
-          # when its work does; nothing here can change a part's status: taken first, every line allowed to fail, the
-          # part then exits with it)
-          lane_out="${LANE_OUT:-/proc/$$/fd/1}"
-          lane_say() { { printf '%s\n' "$1" >> "$lane_out"; } 2>/dev/null || true; }
+          # (each part writes when it starts and ends, its status and the CPU its programs took, to a file of the run's
+          # (lanes.txt, appended: a part's own log is written from its start by a shell that would write over it), never
+          # to this step's output, which no part may block on at the deadline; "Show what each client-core part ran", the
+          # job's last step, prints it. Nothing here changes a part's status: taken first, every write allowed to fail,
+          # the part then exits with it)
           lane_end() {
             set +e
             { times > "$RUNNER_TEMP/lane-$1.times"; } 2>/dev/null
-            lane_say "[lane $1] end $(date -u +%T) $3, cpu (user sys) $(tail -n 1 "$RUNNER_TEMP/lane-$1.times" 2>/dev/null)"
+            { printf '[lane %s] end %s %s, cpu (user sys) %s\n' "$1" "$(date -u +%T)" "$3" "$(tail -n 1 "$RUNNER_TEMP/lane-$1.times")" >> "$RUNNER_TEMP/lanes.txt"; } 2>/dev/null
             exit "$2"
           }
           lane_begin() {
-            lane_say "[lane $1] start $(date -u +%T)"
+            { printf '[lane %s] start %s\n' "$1" "$(date -u +%T)" >> "$RUNNER_TEMP/lanes.txt"; } 2>/dev/null || true
             # shellcheck disable=SC2064 # the part's name now, its status as it ends
             trap "lane_end $1 \$? rc=\$?" EXIT
             # shellcheck disable=SC2064
@@ -3975,6 +3969,16 @@ jobs:
           if [ "$ELAPSED" -gt 60 ]; then
             echo "::warning title=CI duration > 60s::pion-client-core-test took ${ELAPSED}s (> 60s budget)"
           fi
+
+      # (what each part of the test step ran, and on a run cut at its deadline what was still running, read from the
+      # files they wrote: last, after every step with a deadline, so it takes none of their time)
+      - name: Show what each client-core part ran
+        if: always()
+        timeout-minutes: 1
+        continue-on-error: true
+        run: |
+          cat "$RUNNER_TEMP/lanes.txt" 2>/dev/null || echo "(no part started)"
+          grep -E '^(✔|✖) ' "$RUNNER_TEMP/native.log" 2>/dev/null | tail -n 300 | sed 's/^/[native] /' || true
 
   # The live contract gate (`pion/client-core/test/live-contract-cloud-station.test.mjs`): the native `core_runtime`
   # with the real Rust shell (main's prebuilt `libstillfail_shell.so` of `scripts/native.ts`) signing in, reading
