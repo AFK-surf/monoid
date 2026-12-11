@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
-import { previewFiles } from "../cloud/src/preview.ts";
+import { previewFiles } from "../src/preview.ts";
 
 const script = previewFiles()["_stillfail/sw.js"]!;
 const origin = "https://preview.example";
@@ -21,7 +21,8 @@ class Port {
 }
 
 function previewRequest(signal: AbortSignal) {
-  const sent = Promise.withResolvers<Port>();
+  let forward!: (port: Port) => void;
+  const sent = new Promise<Port>((resolve) => { forward = resolve; });
   const cancelled: unknown[] = [];
   let forwarded = false;
   let onFetch: ((event: {
@@ -33,7 +34,7 @@ function previewRequest(signal: AbortSignal) {
     postMessage(_message: unknown, [port]: Port[]) {
       forwarded = true;
       port!.onmessage = ({ data }) => cancelled.push(data);
-      sent.resolve(port!);
+      forward(port!);
     },
   };
   vm.runInNewContext(script, {
@@ -51,12 +52,12 @@ function previewRequest(signal: AbortSignal) {
       }
     },
   });
-  const response = Promise.withResolvers<Response>();
+  let response!: Promise<Response>;
   onFetch!({
     request: new Request(origin + "/stream", { signal }),
-    respondWith(p) { p.then(response.resolve, response.reject); },
+    respondWith(p) { response = p; },
   });
-  return { sent: sent.promise, cancelled, response: response.promise, forwarded: () => forwarded };
+  return { sent, cancelled, response, forwarded: () => forwarded };
 }
 
 test("aborting a preview fetch before headers cancels the relay and settles the worker response", async () => {
