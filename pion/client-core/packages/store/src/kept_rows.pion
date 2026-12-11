@@ -157,19 +157,26 @@ pub fn get_usage_rollup(db : sql::Sql, address : String, key : String) -> sql::S
   }
 }
 
+fn json_str_array(items : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  sb.write_char('[')
+  for i in 0..<items.length() {
+    if i > 0 { sb.write_char(',') }
+    sb.write_string(base_codec::json_stringify(base_codec::json_str(items[i])))
+  }
+  sb.write_char(']')
+  sb.to_string()
+}
+
 /// Batch-read kept 7-day usage rollup JSON rows for `addresses` under `key` without touching `station.json`.
 pub fn get_usage_rollups_batch(db : sql::Sql, addresses : Array[String], key : String) -> sql::SqlResult[Map[String, String]] {
   let out : Map[String, String] = Map::new()
   if !db.verified_tables.contains("usage_rollup") || addresses.length() == 0 {
     return sql::SqlResult::Ok(out)
   }
-  let addr_json : Array[base_codec::Json] = []
-  for a in addresses {
-    addr_json.push(base_codec::json_str(a))
-  }
   match db.all(
     "SELECT address, json FROM usage_rollup WHERE key = ? AND address IN (SELECT value FROM json_each(?))",
-    params=[base_codec::json_str(key), base_codec::json_stringify(base_codec::json_arr(addr_json)) |> base_codec::json_str],
+    params=[base_codec::json_str(key), base_codec::json_str(json_str_array(addresses))],
   ) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
@@ -187,13 +194,9 @@ pub fn stations_with_usage(db : sql::Sql, addresses : Array[String]) -> sql::Sql
   if addresses.length() == 0 {
     return sql::SqlResult::Ok(out)
   }
-  let addr_json : Array[base_codec::Json] = []
-  for a in addresses {
-    addr_json.push(base_codec::json_str(a))
-  }
   match db.all(
     "SELECT address FROM station WHERE kind = 'usage' AND address IN (SELECT value FROM json_each(?))",
-    params=[base_codec::json_stringify(base_codec::json_arr(addr_json)) |> base_codec::json_str],
+    params=[base_codec::json_str(json_str_array(addresses))],
   ) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {

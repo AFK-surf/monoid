@@ -335,7 +335,13 @@ function stationUsageIndexOf(doc: J): StationUsageIndex | null {
 }
 
 function formatShownItem(i: Item, total: Sum, byCost: boolean): J {
-  const share = byCost ? i.sum.cost / total.cost : total.calls > 0 ? i.sum.calls / total.calls : 0;
+  const share = byCost
+    ? i.sum.calls === total.calls && i.sum.unpriced === total.unpriced && total.calls > 0 && Math.abs(i.sum.cost - total.cost) <= 1e-9 * Math.max(1, total.cost)
+      ? 1
+      : i.sum.cost / total.cost
+    : total.calls > 0
+      ? i.sum.calls / total.calls
+      : 0;
   return {
     key: i.key,
     title: i.title,

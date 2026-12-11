@@ -27,12 +27,7 @@ pub fn list_sync_tags_for_stations(db : sql::Sql, stations : Array[String], kind
   if !db.verified_tables.contains("sync_tag") || stations.length() == 0 {
     return sql::SqlResult::Ok(out)
   }
-  let addrs_j : Array[base_codec::Json] = []
-  for s in stations {
-    addrs_j.push(base_codec::json_str(s))
-  }
-  let addrs_json = base_codec::json_stringify(base_codec::json_arr(addrs_j))
-  match db.all("SELECT station, etag, scope FROM sync_tag WHERE kind = ? AND station IN (SELECT value FROM json_each(?))", params=[base_codec::json_str(kind), base_codec::json_str(addrs_json)]) {
+  match db.all("SELECT station, etag, scope FROM sync_tag WHERE kind = ? AND station IN (SELECT value FROM json_each(?))", params=[base_codec::json_str(kind), base_codec::json_str(json_str_array(stations))]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       for i in 0..<rows.length() {
