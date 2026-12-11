@@ -208,7 +208,16 @@ function strings(src) {
   // (the open brackets: a call's name for its `(`, `\{` where a string's expression ends at its `}`)
   const open = [];
   const called = () => open.findLast((o) => o === "sf::t" || o === "sf::t_around" || OWN.has(o)) ?? "";
-  const lineAt = (i) => { let n = 1; for (let k = src.indexOf("\n"); k >= 0 && k < i; k = src.indexOf("\n", k + 1)) n++; return n; };
+  // (the line `i` is on, counted on from the last one asked: strings are said in order, so each \n is passed once)
+  let lineN = 1;
+  let lineK = src.indexOf("\n");
+  let lineFrom = 0;
+  const lineAt = (i) => {
+    if (i < lineFrom) [lineN, lineK] = [1, src.indexOf("\n")];
+    for (; lineK >= 0 && lineK < i; lineK = src.indexOf("\n", lineK + 1)) lineN++;
+    lineFrom = i;
+    return lineN;
+  };
   const say = (text, i) => { if (/^[\w.-]+$/.test(text)) out.push([text, lineAt(i), called()]); };
   let i = 0;
   // (from inside a string at `i`, begun there or gone on after an expression in it; `from` -1 in the second)

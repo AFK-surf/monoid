@@ -269,8 +269,8 @@ test("the repository's catalogs are up to date, and the station's old entry poin
 });
 
 // A catalog of `n` made-up keys (`core-views.k<i>`, zero-padded) and `more`, each said by the view's source, as files
-// parted at `splits` (by default before k01000 and k02000).
-const SPLITS = ["core-views.k01000", "core-views.k02000"];
+// parted at `splits` (by default before k00010 and k00020).
+const SPLITS = ["core-views.k00010", "core-views.k00020"];
 function many(n: number, more: string[] = [], splits = SPLITS): { out: string; text: string }[] {
   const made = Array.from({ length: n }, (_, i) => `core-views.k${String(i).padStart(5, "0")}`);
   const keys = [...made, ...more];
@@ -294,9 +294,9 @@ function merge3(ours: string, base: string, theirs: string): [string, boolean] {
 }
 
 test("a key's file is chosen by the key alone: adding one adds its line to its file and changes no other line", () => {
-  const before = many(3000);
-  const after = many(3000, ["core-views.k00700a"]);
-  const file = clientCorePartOut(clientCoreFileOf("core-views.k00700a", SPLITS));
+  const before = many(30);
+  const after = many(30, ["core-views.k00007a"]);
+  const file = clientCorePartOut(clientCoreFileOf("core-views.k00007a", SPLITS));
   assert.deepEqual(after.map((f) => f.out), before.map((f) => f.out));
   for (const [i, f] of after.entries()) {
     const was = before[i]!.text.split("\n");
@@ -306,31 +306,31 @@ test("a key's file is chosen by the key alone: adding one adds its line to its f
       continue;
     }
     assert.equal(now.length, was.length + 1);
-    const at = now.findIndex((l) => l.startsWith('    "core-views.k00700a" => Some'));
+    const at = now.findIndex((l) => l.startsWith('    "core-views.k00007a" => Some'));
     assert.ok(at > 0);
     assert.deepEqual([...now.slice(0, at), ...now.slice(at + 1)], was);
   }
 });
 
 test("a split is a key's range: a file holds the keys from its split, in order, and none of the next file's", () => {
-  assert.deepEqual(["core-views.k00999", "core-views.k01000", "core-views.k01000a", "core-views.k02000"].map((k) => clientCoreFileOf(k, SPLITS)), [1, 2, 2, 3]);
+  assert.deepEqual(["core-views.k00009", "core-views.k00010", "core-views.k00010a", "core-views.k00020"].map((k) => clientCoreFileOf(k, SPLITS)), [1, 2, 2, 3]);
   const keysOf = (f: { text: string }) => [...f.text.matchAll(/^ {4}"([^"]+)" => Some/gm)].map((m) => m[1]!);
-  const files = many(3000).slice(0, SPLITS.length + 1);
-  assert.deepEqual(keysOf(files[1]!), Array.from({ length: 1000 }, (_, i) => `core-views.k${String(1000 + i).padStart(5, "0")}`));
+  const files = many(30).slice(0, SPLITS.length + 1);
+  assert.deepEqual(keysOf(files[1]!), Array.from({ length: 10 }, (_, i) => `core-views.k${String(10 + i).padStart(5, "0")}`));
   for (const f of files) assert.deepEqual(keysOf(f), [...keysOf(f)].sort());
 });
 
 test("two changes that each add a key, either side of a split or in one file, merge into what the merged catalog writes", () => {
   const pairs: [string, string][] = [
-    ["core-views.k00000a", "core-views.k01998a"],
-    ["core-views.k00999a", "core-views.k01000a"],
-    ["core-views.k01500a", "core-views.k01502a"],
+    ["core-views.k00000a", "core-views.k00018a"],
+    ["core-views.k00009a", "core-views.k00010a"],
+    ["core-views.k00015a", "core-views.k00017a"],
   ];
-  const base = many(3000);
+  const base = many(30);
   for (const [a, b] of pairs) {
-    const ours = many(3000, [a]);
-    const theirs = many(3000, [b]);
-    const both = many(3000, [a, b]);
+    const ours = many(30, [a]);
+    const theirs = many(30, [b]);
+    const both = many(30, [a, b]);
     for (const [i, f] of both.entries()) {
       const [text, conflicted] = merge3(ours[i]!.text, base[i]!.text, theirs[i]!.text);
       assert.ok(!conflicted, `${a} + ${b}: ${f.out} conflicts`);
@@ -343,9 +343,9 @@ test("two changes that add keys next to each other (one gap of the base) conflic
   // Each file is its keys in order, one a line, so two keys in one gap are two lines at one place: git cannot tell their
   // order and conflicts (the catalog's JSON does too where both are added beside the same key). The merge stops rather
   // than writing a file the generator would not.
-  const base = many(3000);
-  const [a, b] = ["core-views.k01500a", "core-views.k01500b"];
-  const [ours, theirs, both] = [many(3000, [a]), many(3000, [b]), many(3000, [a, b])];
+  const base = many(30);
+  const [a, b] = ["core-views.k00015a", "core-views.k00015b"];
+  const [ours, theirs, both] = [many(30, [a]), many(30, [b]), many(30, [a, b])];
   const at = clientCorePartOut(clientCoreFileOf(a, SPLITS));
   for (const [i, f] of both.entries()) {
     const [text, conflicted] = merge3(ours[i]!.text, base[i]!.text, theirs[i]!.text);

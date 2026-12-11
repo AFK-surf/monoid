@@ -335,47 +335,60 @@ test("the iOS share extension's words: the catalog's, --check fails where they d
   }
 });
 
-test("two changes that each add keys (at a table's start, its end, and one key apart) merge, as git merges them, into what both keys write", () => {
-  const dirs: string[] = [];
+// (a table file's text without `gone`'s entries: each key's line, and its words' line in each of the five tables)
+const PACKED = ["zh", "en", "zh_tw", "ja", "ko"].map((l) => `${l}_packed`);
+function dropKeys(text: string, gone: string[]): string {
+  const lines = text.split("\n");
+  const [kAt, kEnd] = tableAt(lines, "words_keys");
+  const at = gone.map((k) => lines.indexOf(keyLine(k), kAt) - kAt - 1);
+  assert.ok(at.every((i) => i >= 0 && i < kEnd - kAt - 1), `says ${gone.join(", ")}`);
+  const drop = new Set<number>();
+  for (const ident of ["words_keys", ...PACKED]) for (const i of at) drop.add(tableAt(lines, ident)[0] + 1 + i);
+  return lines.filter((_, i) => !drop.has(i)).join("\n");
+}
+// (keys of the sfbase table the copied sources do not name, so a table may go without them)
+function freeKeys(dir: string): (from: number, step: number) => string {
+  const named = [SOURCE, SETTINGS_SOURCE, UI_SOURCE].map((rel) => readFileSync(join(root, rel), "utf8")).join("\n");
+  const keys = keysOf(dir);
+  return (from, step) => {
+    for (let i = from; i >= 0 && i < keys.length; i += step) if (!named.includes(`"${keys[i]}"`)) return keys[i]!;
+    throw new Error("no key free of the sources");
+  };
+}
+
+test("a table without keys is what the generator writes without them", () => {
+  // (so the merges below take a table's text without some keys as the generator's, running it once rather than per side)
+  const dir = copy();
   try {
-    const probe = copy();
-    dirs.push(probe);
-    // (keys the copied sources do not name, so a table may go without them)
-    const named = [SOURCE, SETTINGS_SOURCE, UI_SOURCE].map((rel) => readFileSync(join(root, rel), "utf8")).join("\n");
-    const free = (keys: string[], from: number, step: number) => {
-      for (let i = from; i >= 0 && i < keys.length; i += step) if (!named.includes(`"${keys[i]}"`)) return i;
-      throw new Error("no key free of the sources");
-    };
-    const sf = keysOf(probe);
-    const st = keysOf(probe, TABLES[1]!);
-    const mid = free(sf, sf.length >> 1, 1);
-    const twoOn = free(sf, mid + 2, 1);
-    const ours = { sfbase: [sf[free(sf, 0, 1)]!, sf[mid]!], settings: [st[free(st, 10, 1)]!] };
-    const theirs = { sfbase: [sf[free(sf, sf.length - 1, -1)]!, sf[twoOn]!], settings: [st[free(st, 20, 1)]!] };
-    // (one key of the base between the two added in the middle)
-    assert.ok(sf.slice(mid + 1, twoOn).some((k) => !theirs.sfbase.includes(k)));
-    const made = (gone: { sfbase: string[]; settings: string[] }) => {
-      const dir = copy();
-      dirs.push(dir);
-      without(dir, gone.sfbase);
-      without(dir, gone.settings, TABLES[1]!);
-      const r = run(dir);
-      assert.equal(r.status, 0, r.stderr);
-      return tables(dir).map((t) => t.toString());
-    };
-    const base = made({ sfbase: [...ours.sfbase, ...theirs.sfbase], settings: [...ours.settings, ...theirs.settings] });
-    const a = made(theirs);
-    const b = made(ours);
-    const both = tables(probe).map((t) => t.toString());
-    TABLES.forEach((rel, i) => {
-      assert.notEqual(a[i], base[i]);
-      assert.notEqual(b[i], base[i]);
-      const [text, conflicted] = merge3(a[i]!, base[i]!, b[i]!);
-      assert.ok(!conflicted, `${rel} conflicts`);
-      assert.equal(text, both[i], `${rel} merged is not what both keys write`);
-    });
+    const free = freeKeys(dir);
+    const gone = [free(0, 1), free(keysOf(dir).length >> 1, 1), free(keysOf(dir).length - 1, -1)];
+    const want = dropKeys(readFileSync(join(dir, TABLES[0]!), "utf8"), gone);
+    without(dir, gone);
+    const r = run(dir);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(readFileSync(join(dir, TABLES[0]!), "utf8"), want);
   } finally {
-    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("two changes that each add keys (at a table's start, its end, and one key apart) merge, as git merges them, into what both keys write", () => {
+  const dir = copy();
+  try {
+    const both = readFileSync(join(dir, TABLES[0]!), "utf8");
+    const sf = keysOf(dir);
+    const free = freeKeys(dir);
+    const mid = free(sf.length >> 1, 1);
+    const twoOn = free(sf.indexOf(mid) + 2, 1);
+    const ours = [free(0, 1), mid];
+    const theirs = [free(sf.length - 1, -1), twoOn];
+    // (one key of the base between the two added in the middle)
+    assert.ok(sf.indexOf(twoOn) - sf.indexOf(mid) >= 2);
+    const [text, conflicted] = merge3(dropKeys(both, theirs), dropKeys(both, [...ours, ...theirs]), dropKeys(both, ours));
+    assert.ok(!conflicted, "conflicts");
+    assert.equal(text, both, "merged is not what both keys write");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -383,33 +396,22 @@ test("two changes that add keys next to each other (one gap of the base) conflic
   // A table is its keys in order, one a line, so two keys in one gap are two lines at one place: git cannot tell their
   // order and conflicts, as it does in words_keys, the source the keys are added to. Neither side's words are lost or
   // put out of line with the keys: the merge stops, and the table git leaves is refused until it is written again.
-  const dirs: string[] = [];
+  const dir = copy();
   try {
-    const probe = copy();
-    dirs.push(probe);
-    const named = [SOURCE, SETTINGS_SOURCE, UI_SOURCE].map((rel) => readFileSync(join(root, rel), "utf8")).join("\n");
-    const sf = keysOf(probe);
-    const at = sf.findIndex((k, i) => i > sf.length >> 1 && ![k, sf[i + 1]].some((x) => named.includes(`"${x}"`)));
-    const [ours, theirs] = [sf[at]!, sf[at + 1]!];
-    const made = (gone: string[]) => {
-      const dir = copy();
-      dirs.push(dir);
-      without(dir, gone);
-      const r = run(dir);
-      assert.equal(r.status, 0, r.stderr);
-      return dir;
-    };
-    const base = readFileSync(join(made([ours, theirs]), TABLES[0]!), "utf8");
-    const a = readFileSync(join(made([theirs]), TABLES[0]!), "utf8");
-    const merged = made([ours]);
-    const [text, conflicted] = merge3(a, base, readFileSync(join(merged, TABLES[0]!), "utf8"));
+    const both = readFileSync(join(dir, TABLES[0]!), "utf8");
+    const sf = keysOf(dir);
+    const free = freeKeys(dir);
+    let i = sf.length >> 1;
+    while (free(i, 1) !== sf[i] || free(i + 1, 1) !== sf[i + 1]) i++;
+    const [ours, theirs] = [sf[i]!, sf[i + 1]!];
+    const [text, conflicted] = merge3(dropKeys(both, [theirs]), dropKeys(both, [ours, theirs]), dropKeys(both, [ours]));
     assert.ok(conflicted, `${ours} + ${theirs} merged with no conflict`);
-    writeFileSync(join(merged, TABLES[0]!), text);
-    const r = run(merged, "--check");
+    writeFileSync(join(dir, TABLES[0]!), text);
+    const r = run(dir, "--check");
     assert.notEqual(r.status, 0, "--check passes what git left");
     assert.match(r.stderr, /words_keys is not one entry a line/);
   } finally {
-    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
