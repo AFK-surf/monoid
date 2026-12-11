@@ -25,12 +25,13 @@ pub fn workspace_label_node(parent : view::View, label : () -> String, loc~ : St
 /// A row of the workspaces' list in `parent`: what (`label`), a line under it (`sub`, none where ""), the one in use
 /// (`checked`, as it says now) checked where it stands, read out selected; lit as pressed while `lit` says so (a finger
 /// that opened the list held over it); before it what `lead` makes (a workspace's
-/// mark: workspace_mark_node) or an icon; after its words what `after` makes (what a workspace has waiting: as tall as their first line), each on the first line of its
-/// words, never across both. `press` done as it is pressed, rippling (clip(Smooth(
+/// mark: workspace_mark_node) or an icon; after its words what `after` makes (what a workspace has waiting: as tall as their first line), and
+/// last, past its check, what `end` makes (its pin: one column down the list whichever row is checked), each on the
+/// first line of its words, never across both. `press` done as it is pressed, rippling (clip(Smooth(
 /// LIST_ROW_CORNER)).clickable); read out a button named `label`. Its mark and words on a panel's words' line, every
 /// row's on one.
 
-pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () -> String, press : () -> Unit, checked? : () -> Bool, lit? : () -> Bool, lead? : (view::View) -> Unit, icon? : String, after? : (view::View) -> Unit, loc~ : String = "") -> Unit {
+pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () -> String, press : () -> Unit, checked? : () -> Bool, lit? : () -> Bool, lead? : (view::View) -> Unit, icon? : String, after? : (view::View) -> Unit, end? : (view::View) -> Unit, loc~ : String = "") -> Unit {
   let checked = match checked { Some(v) => v, None => fn() { false } }
   let lit = match lit { Some(v) => v, None => fn() { false } }
   let icon = match icon { Some(v) => v, None => "" }
@@ -41,9 +42,11 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
     sf::style_node(o, fn() { ws_row_in().then(sf::panel_card_out_node(o)) }, loc="src/sfbase/workspace_row_node.pion@stillfail")
     o.box(fn(r) {
       // (in a small panel beside what opened it, its rows at the panel's padding as a menu's are: its mark under the
-      // start of the panel's title, one edge down the panel; elsewhere on the panel's words' line)
+      // start of the panel's title, one edge down the panel, and as tall as its tile and 8 over and under it where
+      // that is room enough to press it (a mouse's), else a finger's least (@ui.room_least); elsewhere on the panel's
+      // words' line)
       let small = sf::in_small_panel_node(r)
-      sf::style_node(r, fn() { if small { ws_row().then(ui::style(px=sf::room_of(sf::panel_title_at_node(r)))) } else { ws_row() } }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+      sf::style_node(r, fn() { if small { ws_row().then(ui::style(min_h=.Fixed(sf::dmax(ws_row_small, ui::room_least())), px=sf::room_of(sf::panel_title_at_node(r)))) } else { ws_row() } }, loc="src/sfbase/workspace_row_node.pion@stillfail")
       // (what stands beside its words on their first line, under a line under it as well: from its top, each on that
       // line (first_line_node); a row of one line in its middle, its least height's)
       r.lines_up(.By(fn() { Some(if sub() != "" { .Start } else { .Middle }) }), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
@@ -94,6 +97,10 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
         sf::first_line_node(k, .Ui, fn(c) { sf::icon_node(c, "check", ws_row_check, .By(fn() { sf::theme().p.accent_text }), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore }, loc="src/sfbase/workspace_row_node.pion@stillfail")
         |> ignore
       }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+      match end {
+        Some(make) => make(r)
+        Option::None => ()
+      }
     }, loc="src/sfbase/workspace_row_node.pion@stillfail")
     |> ignore
   }, loc="src/sfbase/workspace_row_node.pion@stillfail")

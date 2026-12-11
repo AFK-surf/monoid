@@ -274,12 +274,13 @@ fn ClientCore::personal_heard_k(
   k : () -> Unit,
   record : Option[(Array[Array[form::Json]], Bool)] = None,
   pin_failed : (protocol::CoreError) -> Unit = fn(_) { () },
+  on_taking : () -> Unit = fn() -> Unit { () },
 ) -> Unit {
   self.in_personal_turn(fn(done : () -> Unit) -> Unit {
     self.personal_heard_in_turn_k(fence, heard, more, from, fn() -> Unit {
       done()
       k()
-    }, record=record, pin_failed=pin_failed)
+    }, record=record, pin_failed=pin_failed, on_taking=on_taking)
   })
 }
 
@@ -294,6 +295,7 @@ fn ClientCore::personal_heard_in_turn_k(
   k : () -> Unit,
   record : Option[(Array[Array[form::Json]], Bool)] = None,
   pin_failed : (protocol::CoreError) -> Unit = fn(_) { () },
+  on_taking : () -> Unit = fn() -> Unit { () },
 ) -> Unit {
   if self.personal_fence_broken(fence).is_some() {
     k()
@@ -309,10 +311,10 @@ fn ClientCore::personal_heard_in_turn_k(
   }
   let rd = self.lock_writes.personal.read
   if from.chains.is_some() && !rd.keepers_read {
-    self.personal_keepers_kept_k(fence, fn() -> Unit { self.personal_heard_now_k(fence, heard, more, from, k, pin_failed) })
+    self.personal_keepers_kept_k(fence, fn() -> Unit { self.personal_heard_now_k(fence, heard, more, from, k, pin_failed, on_taking) })
     return
   }
-  self.personal_heard_now_k(fence, heard, more, from, k, pin_failed)
+  self.personal_heard_now_k(fence, heard, more, from, k, pin_failed, on_taking)
 }
 
 fn ClientCore::personal_heard_now_k(
@@ -323,6 +325,7 @@ fn ClientCore::personal_heard_now_k(
   from : PersonalHeardFrom,
   k : () -> Unit,
   pin_failed : (protocol::CoreError) -> Unit,
+  on_taking : () -> Unit,
 ) -> Unit {
   let st = self.lock_writes.personal
   if self.personal_fence_broken(fence).is_some() || st.beginning.is_some() {
@@ -339,6 +342,22 @@ fn ClientCore::personal_heard_now_k(
   let grows = pinned.length() > 0 && holds && entries.length() >= pinned.length() && personal_same_prefix(entries, pinned, pinned.length())
   let behind = entries.length() > 0 && entries.length() < pinned.length() && personal_same_prefix(entries, pinned, entries.length())
   let of_pinned = pinned.length() > 0 && entries.length() > 0 && personal_root_of(entries) == personal_root_of(pinned)
+  // (nothing pinned, a root said on a proved connection waited for: looked for among every chain heard, each root's put
+  // together, not the one `#best` picked alone, `#joinCandidate`)
+  let join_chain = if pinned.length() == 0 && st.join_roots.is_some() {
+    let all : Array[Array[form::Json]] = [entries]
+    match from.chains {
+      Some(cs) => {
+        for c in cs {
+          all.push(c)
+        }
+      }
+      None => ()
+    }
+    self.personal_join_candidate(sub, all)
+  } else {
+    None
+  }
   let end = fn() -> Unit {
     if self.personal_fence_broken(fence).is_none() {
       // (told only where it changed: what is told asks the stations refusing this device again)
@@ -433,6 +452,24 @@ fn ClientCore::personal_heard_now_k(
     // (this device's own genesis kept to be sent again, the stations keeping it, or none to ask: pinned)
     if (stations || self.personal_no_stations()) && self.person_lock_entries.length() == 0 && st.beginning.is_none() {
       self.personal_pin_k(fence, entries, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+        match r {
+          Ok(_) => {
+            self.personal_put_seen([], None)
+            rd_clear_candidates(self)
+          }
+          Err(e) => pin_failed(e)
+        }
+        end()
+      })
+    } else {
+      end()
+    }
+  } else if join_chain.is_some() {
+    // (a device whose code was typed here said this root, and put this device on it after the try had ended: the
+    // stations' word or the cloud's alike, as `recoverJoined` takes it, neither forging the signatures that decide)
+    if self.person_lock_entries.length() == 0 && st.beginning.is_none() {
+      on_taking()
+      self.personal_pin_k(fence, join_chain.unwrap_or([]), None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
         match r {
           Ok(_) => {
             self.personal_put_seen([], None)

@@ -37,12 +37,15 @@
 // there): a cause is measured on the rig as the causes before it left it (its core warmed by them, what they changed
 // changed), so a cause inserted in the middle can move the numbers of those after it.
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
 import { availableParallelism, totalmem } from "node:os";
 import { test } from "node:test";
 import { Worker } from "node:worker_threads";
 import type { Found, Measured } from "./topic-work-measure.ts";
 import { ASKED, CAUSES, UNTOLD } from "./real-size-asked.ts";
 import type { Size } from "./real-size.ts";
+import { type Run, type Sums, dropOneFails, held, judge, said as saidOf, wouldBe } from "../../../scripts/scale-gate.ts";
+import { FULLSCAN, GROWS_RUN, KNOWN_RUN, WHY } from "./topic-work-known.ts";
 
 const print = process.env.TOPIC_WORK_PRINT === "1";
 /// The clock's step, in ms, as answers are waited for (TOPIC_WORK_STEP): what is counted is taken as each answer goes
@@ -57,7 +60,11 @@ const READ_PER_SENT = 2;
 const GROWS_SLACK = 1.2;
 
 /// The sizes measured: the workspace, and each thing it holds three times.
-const KNOBS = { chats: { chats: 3 }, messages: { messages: 3 }, profiles: { profiles: 3 }, people: { people: 3 }, stations: { stations: 3 } } as const satisfies Record<string, Partial<Size>>;
+/// How many times each thing is held at the larger size: three, or ten in the scale gate's daily run (`SCALE_FACTOR=10`:
+/// the byte bars, calibrated at three, are left to the runs at three; the scale gate's tables held by their keys alone).
+const FACTOR = Number(process.env.SCALE_FACTOR ?? "3");
+const DAILY = FACTOR !== 3;
+const KNOBS = { chats: { chats: FACTOR }, messages: { messages: FACTOR }, profiles: { profiles: FACTOR }, people: { people: FACTOR }, stations: { stations: FACTOR } } as const satisfies Record<string, Partial<Size>>;
 type Knob = keyof typeof KNOBS;
 
 /// The ways of asking the rig cannot answer as a device does, and why.
@@ -290,6 +297,8 @@ const everySize = () => {
     order.forEach((idx, pos) => {
       out[idx] = res[pos]!;
     });
+    // (TOPIC_WORK_DUMP=<file>: every size's measures as found, for a run to be held to another's)
+    if (process.env.TOPIC_WORK_DUMP) writeFileSync(process.env.TOPIC_WORK_DUMP, JSON.stringify(out));
     return out;
   }));
 };
@@ -394,7 +403,7 @@ const flat = (o: Record<string, number>) => Object.entries(o).map(([n, v]) => ` 
 const nested = (o: Record<string, Partial<Record<Knob, number>>>) =>
   Object.entries(o).map(([n, v]) => `  ${keyed(n)}: { ${Object.entries(v).map(([kn, r]) => `${kn}: ${r}`).join(", ")} },`).join("\n");
 
-test("what answering each way the app asks reads follows what it sends, not how much the device holds", async () => {
+test("what answering each way the app asks reads follows what it sends, not how much the device holds", { skip: DAILY }, async () => {
   const skip = Object.keys(NOT_HELD);
   // (every name of ASKED measured, or said why not)
   assert.deepEqual(skip.filter((n) => !(n in ASKED)), [], "NOT_HELD names a way the app asks");
@@ -442,7 +451,7 @@ test("what answering each way the app asks reads follows what it sends, not how 
   assert.deepEqual(faults, []);
 });
 
-test("what each change the sync writes makes the core read follows what it writes and sends, not how much the device holds", async () => {
+test("what each change the sync writes makes the core read follows what it writes and sends, not how much the device holds", { skip: DAILY }, async () => {
   const sizes = bySize(await everySize(), changesByName);
   const one = sizes.get("k = 1")!;
   const { faults, failing, fail } = faulted();
@@ -485,4 +494,58 @@ test("what each change the sync writes makes the core read follows what it write
   }
   if (print) console.log(`The tables as they would be:\nconst OVER_WRITE: Record<string, number> = {\n${flat(wouldRead)}\n};\nconst GROWS_WRITE: Record<string, Partial<Record<Knob, number>>> = {\n${nested(wouldGrow)}\n};\nEND TABLES`);
   assert.deepEqual(faults, []);
+});
+
+// ── what each runs, by the statement kernel's counts (scripts/scale-gate.ts) ──
+
+/// A measure as the scale gate takes it: its statements by fingerprint and what it gave out (`out`).
+const runOf = (m: Measured, out: Out): Run => ({ sql: (m.kern ?? {}) as Record<string, Sums>, out: out.of(m) });
+
+test("what answering each way and each change runs follows what it gives out: statements and steps, not how much the device holds", async () => {
+  const found = await everySize();
+  const text = new Map<string, string>();
+  for (const f of found) for (const [fp, t] of Object.entries(f.kernText ?? {})) text.set(fp, t);
+  const violations = [];
+  const measured = new Set<string>();
+  for (const [names, out] of [[byName, SENDS], [changesByName, WRITES]] as const) {
+    const sizes = bySize(found, names);
+    const one = sizes.get("k = 1")!;
+    for (const name of one.keys()) measured.add(name);
+    for (const knob of Object.keys(KNOBS) as Knob[]) {
+      const three = sizes.get(knob)!;
+      for (const [name, m1] of one) {
+        const m3 = three.get(name);
+        if (m3 === undefined || m1.kern === undefined || m3.kern === undefined) continue;
+        violations.push(...judge(name, knob, runOf(m1, out), runOf(m3, out)));
+      }
+    }
+  }
+  const faults = held(violations, { KNOWN_RUN, GROWS_RUN, FULLSCAN }, WHY, measured, (fp) => text.get(fp), DAILY);
+  // (what each table lists would fail it: each less its first entry, judged again on these counts)
+  if (!DAILY) assert.ok(dropOneFails(violations, { KNOWN_RUN, GROWS_RUN, FULLSCAN }, WHY, measured), "a table less one entry passes: the gate would let it in");
+  if (print) console.log(`The scale gate's tables as they would be:\n${JSON.stringify(wouldBe(violations), null, 1)}\nEND TABLES\n${violations.map((v) => saidOf(v, (fp) => text.get(fp))).join("\n")}`);
+  assert.deepEqual(faults, []);
+});
+
+test("the scale gate fails a journey made to grow: a statement reading a table whole, on the measured host", async () => {
+  // (a journey of this test's alone, run on SQLite's WASM build with the statement kernel's meter as the rig's are: one
+  // count over a table three times as large, its answer the same)
+  const { SqlMeter } = await import("../src/hosts/sql-meter.ts");
+  const { WasmSql, wasmCapiOf } = await import("../src/hosts/wasm-sql.ts");
+  const sqlite3 = await (await import("@sqlite.org/sqlite-wasm")).default();
+  const capi = wasmCapiOf(sqlite3);
+  const runAt = (n: number): Run => {
+    const meter = new SqlMeter();
+    const sql = new WasmSql(new sqlite3.oo1.DB(":memory:") as never, capi, meter);
+    sql.exec("CREATE TABLE said (id INTEGER PRIMARY KEY, text TEXT)");
+    for (let i = 0; i < n; i++) sql.run("INSERT INTO said (text) VALUES (?)", [`said ${i}`]);
+    meter.table(true);
+    const answer = sql.all("SELECT count(*) FROM said WHERE text LIKE ?", ["%9%"]);
+    const t = meter.table(true);
+    const out: Record<string, Sums> = {};
+    for (const e of t.entries) out[e.fp] = [e.calls, e.steps, e.fullscan, e.sorts, e.autoindex, e.stepsMax];
+    return { sql: out, out: JSON.stringify(answer[0]).length };
+  };
+  const kinds = judge("injected: a count over every row", "chats", runAt(1000), runAt(3000)).map((v) => v.kind).sort();
+  assert.deepEqual(kinds, ["fullscan", "steps", "stepsMax"]);
 });
