@@ -471,7 +471,7 @@ fn ro_row(key : String, title : String, rate : String) -> codec::Json {
 
 ///|
 /// The app over the chats with the rate overlay's card pinned (`expanded,br`), `agentRates`' rows what `rows` holds.
-fn ro_live_at(rows : signals::Signal[Array[codec::Json]]) -> ui::Tester {
+fn ro_live_src_at(rows : signals::Signal[Array[codec::Json]]) -> (ui::Tester, sfbase::Source) {
   new_run()
   let base = sffixture::fixture("chats")
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
@@ -493,7 +493,11 @@ fn ro_live_at(rows : signals::Signal[Array[codec::Json]]) -> ui::Tester {
   t.run_for(ui::move_most_ms)
   (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("rateOverlay", codec::Json::String("expanded,br")), ("experimental", codec::Json::Object(collections::ordered_map_from_array([("rateOverlay", codec::Json::True)])))])), fn(_) { })
   t.run_for(ui::move_most_ms)
-  t
+  (t, src)
+}
+
+fn ro_live_at(rows : signals::Signal[Array[codec::Json]]) -> ui::Tester {
+  ro_live_src_at(rows).0
 }
 
 ///|
@@ -589,4 +593,79 @@ test "rateOverlay: a stopped session is kept in its title's place among the rows
   if !(ro_order(t, titles) == "A 部署 / B 评审 / C 测试") { panic("all stopped, in order: " + ro_order(t, titles)) }
   t.run_for(5000.0 + 320.0 + ui::move_most_ms)
   if !(ro_order(t, titles) == "") { panic("all gone: " + ro_order(t, titles)) }
+}
+
+test "rateOverlay: switching workspace clears stopped rows and cancels their timers" {
+  let a = ro_row("1", "准备发布说明", "≈ 72 token/s")
+  let b = ro_row("2", "排查构建失败", "≈ 49 token/s")
+  let rows : signals::Signal[Array[codec::Json]] = signals::signal([a, b])
+  let (t, src) = ro_live_src_at(rows)
+  rows.set([b])
+  t.run_for(16.0)
+  if !(t.find("准备发布说明") is Some(_) && t.find("0 tok/s") is Some(_)) {
+    panic("abort: stopped row must be kept before workspace switch")
+  }
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws2"))])), fn(_) { })
+  t.run_for(16.0)
+  if !(t.find("准备发布说明") is Option::None && t.find("0 tok/s") is Option::None && t.find("排查构建失败") is Some(_)) {
+    panic("workspace switch must clear stopped rows immediately")
+  }
+  // If ws1's 5 s timer for key "1" were not cancelled, stopping "1" in ws2 at +3 s would expire early at +5 s.
+  rows.set([a, b])
+  t.run_for(3000.0)
+  rows.set([b])
+  t.run_for(2500.0)
+  if !(t.find("准备发布说明") is Some(_) && t.find("0 tok/s") is Some(_)) {
+    panic("stale timer from previous workspace must be cancelled")
+  }
+  t.run_for(3000.0 + ui::move_most_ms)
+  if !(t.find("准备发布说明") is Option::None) {
+    panic("ws2 stopped row must expire after its own 5 s hold")
+  }
+}
+
+test "rateOverlay: disabling experimental.rateOverlay unmounts cleanly and cancels stopped timers" {
+  let a = ro_row("1", "准备发布说明", "≈ 72 token/s")
+  let b = ro_row("2", "排查构建失败", "≈ 49 token/s")
+  let rows : signals::Signal[Array[codec::Json]] = signals::signal([a, b])
+  let (t, src) = ro_live_src_at(rows)
+  rows.set([b])
+  t.run_for(16.0)
+  if !(t.find("准备发布说明") is Some(_) && t.find("0 tok/s") is Some(_)) {
+    panic("abort: stopped row must be kept before disable")
+  }
+  exp_set(t, src, ["rateOverlay"], false)
+  if !(t.find("准备发布说明") is Option::None && t.find("排查构建失败") is Option::None) {
+    panic("disabling experimental.rateOverlay must unmount overlay immediately")
+  }
+  t.run_for(6000.0)
+  exp_set(t, src, ["rateOverlay"], true)
+  if !(t.find("排查构建失败") is Some(_) && t.find("准备发布说明") is Option::None && t.find("0 tok/s") is Option::None) {
+    panic("re-enabling overlay must not restore previously stopped rows")
+  }
+}
+
+test "rateOverlay: emoji and full-width punctuation stay in UTF-16 order when stopped" {
+  let emoji = ro_row("1", "🚀 发布", "≈ 40 token/s")
+  let full = ro_row("2", "（审查）", "≈ 20 token/s")
+  let titles = ["🚀 发布", "（审查）"]
+  let rows : signals::Signal[Array[codec::Json]] = signals::signal([emoji, full])
+  let t = ro_live_at(rows)
+  let want = "🚀 发布 / （审查）"
+  if !(ro_order(t, titles) == want) {
+    panic("abort: initial UTF-16 order: " + ro_order(t, titles))
+  }
+  // In UTF-16, U+1F680 (0xD83D 0xDE80) < U+FF08 (0xFF08); UTF-8 byte order would reverse them.
+  rows.set([full])
+  t.run_for(16.0)
+  if !(ro_order(t, titles) == want && t.find("0 tok/s") is Some(_)) {
+    panic("stopped emoji row must stay before full-width punctuation: " + ro_order(t, titles))
+  }
+  rows.set([emoji, full])
+  t.run_for(16.0)
+  rows.set([emoji])
+  t.run_for(16.0)
+  if !(ro_order(t, titles) == want && t.find("0 tok/s") is Some(_)) {
+    panic("stopped full-width punctuation row must stay after emoji row: " + ro_order(t, titles))
+  }
 }

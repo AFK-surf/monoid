@@ -9,6 +9,7 @@ import "sf"
 import "sfbase"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 // Opt-in floating live rate & running-agent overlay (`experimental.rateOverlay`, `prefs.rateOverlay`).
@@ -49,11 +50,13 @@ fn ro_key(r : codec::Json) -> String {
 }
 
 ///|
-/// Whether row `a` goes before `b`: by title, then by key, as the core orders them (`agent-rates.ts`).
+/// Whether row `a` goes before `b`: by title, then by key, in lexicographical UTF-16 code-unit order as both cores
+/// order them (`agent-rates.ts`, `protocol::compare_utf16`; `utf16::compare_utf16` is length-first shortlex).
 fn ro_before(a : codec::Json, b : codec::Json) -> Bool {
   let ta = settings::text(Some(a), "title")
   let tb = settings::text(Some(b), "title")
-  ta < tb || (ta == tb && ro_key(a) < ro_key(b))
+  let by_title = utf16::str_lexical_compare(ta, tb)
+  by_title < 0 || (by_title == 0 && utf16::str_lexical_compare(ro_key(a), ro_key(b)) < 0)
 }
 
 ///|

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { holdLanguage } from "../src/i18n.ts";
 import { agentRates, RATE_ROWS } from "../src/views/agent-rates.ts";
+import { apply, subscribe, v } from "./helpers.ts";
+import { base, started } from "./station-fixture.ts";
 
 holdLanguage();
 
@@ -57,4 +59,49 @@ test("rows keep their places as speeds change, one title by station and session"
   const first = at([1, 50, 9, 3]);
   assert.deepEqual(first, ["a\nAlpha", "a\nsame", "b\nsame", "b\n部署"]);
   assert.deepEqual(at([90, 2, 1, 40]), first);
+});
+
+test("more than 64 active sessions do not thrash the rate name cache across rate updates", async () => {
+  const { host, core, push } = await started(base(), 0, undefined, (s) => { s.gate.rates = true; });
+  const totalSessions = 80;
+  const chats = Array.from({ length: totalSessions }, (_, i) => ({
+    id: `c-${i}`,
+    thread: i + 1,
+    session: `k-${i}`,
+    title: `会话 ${String(i).padStart(3, "0")}`,
+    agents: [{ key: `k-${i}`, process: "running" }],
+    lastActiveAt: i + 1,
+  }));
+  core.inner.data.setChatsAt("ws/st", chats, chats.map(() => 0));
+
+  let lookups = 0;
+  const origChatNamed = core.inner.data.chatNamedOfAgent.bind(core.inner.data);
+  core.inner.data.chatNamedOfAgent = (station: string, key: string) => {
+    lookups += 1;
+    return origChatNamed(station, key);
+  };
+
+  const ui = core.connect();
+  const values = new Map();
+  subscribe(core, ui, 1, { topic: "agentRates", scope: "ws" });
+  await host.time.pass(100);
+  apply(host, values);
+
+  for (let i = 0; i < totalSessions; i += 1) {
+    push("live", { key: `k-${i}`, type: "rate", tokensPerSecond: i + 1 });
+  }
+  await host.time.pass(100);
+  apply(host, values);
+  assert.equal(v(values, 1).activeCount, totalSessions);
+  assert.equal(v(values, 1).rows.length, RATE_ROWS);
+  assert.equal(v(values, 1).rows[0]?.title, "会话 000");
+
+  lookups = 0;
+  push("live", { key: "k-0", type: "rate", tokensPerSecond: 999 });
+  await host.time.pass(100);
+  apply(host, values);
+  assert.equal(lookups, 0);
+  assert.equal(v(values, 1).activeCount, totalSessions);
+  assert.equal(v(values, 1).rows[0]?.title, "会话 000");
+  core.close();
 });
