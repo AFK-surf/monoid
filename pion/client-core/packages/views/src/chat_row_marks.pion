@@ -44,13 +44,8 @@ pub fn ViewerMarks::new(me : String) -> ViewerMarks {
   }
 }
 
-/// The workspace's members the rows are named by, with their key.
-pub fn ViewerMarks::with_members(self : ViewerMarks, members : Array[base_codec::Json]) -> ViewerMarks {
-  self.with_member_index(Members::of(members))
-}
-
-/// As `with_members`, of the members kept with a workspace's record (`sync`'s `workspace_members`): their key and
-/// their index made once with it, whatever the number of rows named by them.
+/// The workspace's members the rows are named by, as kept with its record (`sync`'s `workspace_members`): their key
+/// and their index made once with it, whatever the number of rows named by them.
 pub fn ViewerMarks::with_member_index(self : ViewerMarks, members : Members) -> ViewerMarks {
   ViewerMarks::{ ..self, members: members.list, members_key: members.key(), member_index: members }
 }
