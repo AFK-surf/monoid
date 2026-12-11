@@ -378,17 +378,21 @@ test "parity(cloud-archive): shared transcript, continuing thread, derived cache
   debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 3, "all 3 entries preserved")
   debug_assert(cb_count(rig.db, "SELECT default_hidden AS c FROM threads WHERE id = 1") == 1, "default_hidden preserved")
 
-  // 2. Antigravity derived caches dropped while plan.md stays.
+  // 2. What Antigravity makes again dropped while its scratch and plan.md stay.
   let agy_id = "bbbbbbbb-0000-4000-8000-000000000002"
   cb_run(rig.db, "INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES ('s1', '" + agy_id + "', 'cc', 0, 'agy')")
-  let brain = rig.home_dir + "/.gemini/antigravity-cli/brain/" + agy_id
-  for d in CLOUD_AGY_DERIVED {
-    debug_assert(station_sys::mkdir_p(brain + "/" + d), "mkdir derived")
-    debug_assert(station_sys::write_file_atomic(brain + "/" + d + "/cache.bin", "derived".to_bytes()), "write derived")
+  // (a profile's CLI keeps it under the profile's `agy/` HOME: agy-kept.ts)
+  let brain = rig.home_dir + "/agy/.gemini/antigravity-cli/brain/" + agy_id
+  let derived = [brain + "/.system_generated/steps", brain + "/.system_generated/logs/chunks", brain + "/scratch"]
+  for d in derived {
+    debug_assert(station_sys::mkdir_p(d), "mkdir derived")
+    debug_assert(station_sys::write_file_atomic(d + "/cache.bin", "derived".to_bytes()), "write derived")
   }
   debug_assert(station_sys::write_file_atomic(brain + "/plan.md", "kept".to_bytes()), "write plan")
   let dropped = match cloud.drop_derived_caches(rig.db, "s1") { Ok(n) => n; Err(e) => panic(e) }
-  debug_assert(dropped == CLOUD_AGY_DERIVED.length(), "all derived dirs dropped")
+  debug_assert(dropped == 2, "what is made again dropped")
+  for d in [derived[0], derived[1]] { debug_assert(station_sys::lstat_raw(d).is_none(), "made again, gone: " + d) }
+  debug_assert(station_sys::lstat_raw(derived[2] + "/cache.bin").is_some(), "its scratch stays")
   debug_assert(station_sys::lstat_raw(brain + "/plan.md").is_some(), "plan.md stays")
   rig.db.close()
   ca_cleanup(rig.root)
@@ -485,4 +489,19 @@ test "parity(cloud-archive-move): sealed & evicted chat brought back whole befor
     rig.db.close()
     ca_cleanup(rig.root)
   }
+}
+
+// (the test's own directories gone, as they were made)
+fn ca_rm_tree_under(dir : String, real_root : String) -> Result[Unit, String] {
+  let kind = match ca_lstat_kind(dir)? { Some(k) => k; None => return Ok(()) }
+  let rdir = match station_sys::realpath(dir) { Some(r) => r; None => return Ok(()) }
+  if !within(rdir, real_root) { return Ok(()) }
+  if kind != "dir" {
+    let _ = station_sys::unlink(dir)
+    return Ok(())
+  }
+  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return Ok(()) }
+  for name in names { ca_rm_tree_under(dir + "/" + name, real_root)? }
+  let _ = station_sys::rmdir(dir)
+  Ok(())
 }

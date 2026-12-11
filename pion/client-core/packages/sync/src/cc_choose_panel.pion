@@ -78,58 +78,6 @@ fn option_runtimes(o : Option[base_codec::Json]) -> Array[String] {
   }
 }
 
-/// Project an internal model option (which carries full `accounts`, `efforts`, `contexts`, `borrow`, etc.) to only
-/// the `ModelOption` fields exposed by `PickView`, eliminating ~97% stripped payload before `json_stringify`/`as_shaped`.
-fn pick_option_view(
-  opt : base_codec::Json,
-  extra : Option[(base_codec::Json, Option[String], Option[String], Bool)] = None,
-) -> base_codec::Json {
-  let fs : Array[(String, base_codec::Json)] = [
-    ("model", present::cj_at(opt, "model")),
-    ("name", present::cj_at(opt, "name")),
-    ("ids", present::cj_at(opt, "ids")),
-    ("runtimes", present::cj_at(opt, "runtimes")),
-  ]
-  match present::cj_get(opt, "shortName") {
-    Some(v) => fs.push(("shortName", v))
-    None => ()
-  }
-  match present::cj_get(opt, "family") {
-    Some(v) => fs.push(("family", v))
-    None => ()
-  }
-  match present::cj_get(opt, "maker") {
-    Some(v) => fs.push(("maker", v))
-    None => ()
-  }
-  match present::cj_get(opt, "spent") {
-    Some(v) => fs.push(("spent", v))
-    None => ()
-  }
-  match present::cj_get(opt, "availability") {
-    Some(v) => fs.push(("availability", v))
-    None => ()
-  }
-  match present::cj_get(opt, "fromText") {
-    Some(v) => fs.push(("fromText", v))
-    None => ()
-  }
-  match present::cj_get(opt, "fromStation") {
-    Some(v) => fs.push(("fromStation", v))
-    None => ()
-  }
-  match extra {
-    Some((usual, usual_text, usual_most, liked)) => {
-      fs.push(("usual", usual))
-      fs.push(("usualText", present::cj_opt_str(usual_text)))
-      fs.push(("usualMost", present::cj_opt_str(usual_most)))
-      fs.push(("liked", base_codec::json_bool(liked)))
-    }
-    None => ()
-  }
-  base_codec::json_obj(fs)
-}
-
 /// `#pick`: the `pick` topic's value of control `of_name` on `station` (`PickView`, before it is shaped); `Ok(None)`
 /// while what it runs on is not known.
 fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : String) -> Result[Option[base_codec::Json], protocol::CoreError] {
@@ -321,8 +269,10 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   } else {
     present::choice_accounts(value)
   }
-  let option = present::option_of(options, m, lang)
-  let value_option = present::option_of(options, cj_string(value, "model"), lang)
+  let draft_profile = if present::cj_in(draft, "profile") { present::cj_text(draft, "profile") } else { present::cj_text(value, "profile") }
+  let draft_rt = match runtime { Some(r) => Some(r); None => value_rt }
+  let option = present::option_of(options, m, lang, runtime=draft_rt, profile=draft_profile)
+  let value_option = present::option_of(options, cj_string(value, "model"), lang, runtime=value_rt, profile=present::cj_text(value, "profile"))
   let fusion_split = match m {
     Some(x) => present::split_devin_fusion(x)
     None => None
@@ -392,7 +342,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     Some(x) => present::ch_strings(present::cj_arr(present::cj_at(x, "efforts"), on_name))
     None => if fixed || is_session { present::reasoning_fallback(on_name) } else { [] }
   }
-  let (profile, profiles, dropped) = present::resolve_accounts(accounts, asked, multi)
+  let (p0, ps0, dropped) = present::resolve_accounts(accounts, asked, multi)
+  let (profile, profiles) = present::lock_acp_account(on, option, accounts, p0, ps0)
   match profile {
     Some(_) =>
     match account_by_id(accounts, profile) {
@@ -431,6 +382,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     None => None
   }
   let next_model : base_codec::Json = match option {
+    Some(x) if present::cj_true(x, "acpDefault") => base_codec::Json::Null
     Some(x) => {
       let differs = match value_option {
         None => true
@@ -650,7 +602,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   }
   // A chat's account picked again now (`pick.repick`), beside 全选: when at least two accounts can take it.
   let most = if runnable > accounts.length() { runnable } else { accounts.length() }
-  let repick = if !none_picked && !present::cj_none(current) && profile.is_none() && most > 1 && on == value_rt { Some(i18n::tr(lang, "core-logic.choose.account.repick")) } else { None }
+  let repick = if on_name != "acp" && !none_picked && !present::cj_none(current) && profile.is_none() && most > 1 && on == value_rt { Some(i18n::tr(lang, "core-logic.choose.account.repick")) } else { None }
   let option_name = match option {
     Some(x) => cj_string(x, "name")
     None => None
@@ -697,7 +649,10 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     on_current = there && (match profiles { None => true; Some(ps) => match current_id { Some(c) => present::ch_has(ps, c); None => false } })
   }
   let moves_off = !none_picked && profile.is_none() && kept.is_none() && m.is_some() && !present::cj_none(current) && !on_current
-  let model_name_now = name_of(m)
+  let model_name_now = match option {
+    Some(x) if present::cj_true(x, "acpDefault") => option_name
+    _ => name_of(m)
+  }
   let effort_text = match effort {
     Some(e) => e
     None => i18n::tr(lang, "core-logic.choose.default_effort")
@@ -1076,6 +1031,10 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   let annotated_by_key : Map[String, base_codec::Json] = Map::new()
   for oi in 0..<shown.length() {
     let opt = shown[oi]
+    if present::cj_true(opt, "acpDefault") {
+      annotated.push(present::acp_default_pick_option(opt, lang))
+      continue
+    }
     let id = match present::cj_get(opt, "model") {
       Some(base_codec::Json::Str(s)) => s
       _ => ""
@@ -1279,7 +1238,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       }
     }
     let id_key = present::model_key(id)
-    let view = pick_option_view(opt, extra=Some((usual, usual_text, usual_most, liked_set.contains(id_key))))
+    let view = present::pick_option_view(opt, extra=Some((usual, usual_text, usual_most, liked_set.contains(id_key))))
     annotated.push(view)
     if !annotated_by_key.contains(id_key) {
       annotated_by_key.set(id_key, present::cj_at(opt, "model"))
@@ -1411,7 +1370,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     out.push(("showRuntime", base_codec::json_bool(true)))
   }
   out.push(("value", value))
-  out.push(("valueOption", match value_option { Some(x) => pick_option_view(x); None => base_codec::Json::Null }))
+  out.push(("valueOption", match value_option { Some(x) => present::pick_option_view(x); None => base_codec::Json::Null }))
   out.push(("account", account_view))
   let draft_fields : Array[(String, base_codec::Json)] = [("model", present::cj_opt_str(m)), ("runtime", present::cj_opt_str(on)), ("effort", present::cj_opt_str(effort)), ("profile", present::cj_opt_str(profile))]
   if none_picked {

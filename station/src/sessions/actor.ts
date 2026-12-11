@@ -561,14 +561,15 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     } else if (row.runtimeSessionId) {
       try {
         agent = await open({ ...base, resume: row.runtimeSessionId });
-        resumable = subagents;
+        if (runtime === "acp" && row.runtimeSessionId !== agent.id()) told.resumeLost = true;
+        else resumable = subagents;
       } catch (error) {
         // (given up, or timed out: nothing said of the conversation, which stays the session's)
         if (error instanceof OpenAborted || how.signal?.aborted) throw error;
         // Nothing wrong with the conversation (the network, the account, a borrowing): it stays the session's, opened
         // again with its next turn. Left for a new one, a long chat lost its whole conversation to a process that could
         // not reach its provider once (tokyo-mac-studio-0, 2026-11-16, as the machine came up).
-        if (isNonSessionOpenError(error)) throw error;
+        if (runtime === "acp" || isNonSessionOpenError(error)) throw error;
         log.warn("session", "resume failed; starting a new runtime session", { session: key, id: row.runtimeSessionId, error: (error as Error).message });
         agent = await open(base);
         told.resumeLost = true;
@@ -860,7 +861,7 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
   const extra = deps.extraInstructions?.(row.key)?.trim() ?? "";
   const skills = row.cwd ? undefined : join(dirname(deps.memoryPath(row.key)), "skills");
   // The model as this profile spells it (openai/gpt-6-astra on a router for gpt-6-astra).
-  const model = row.model ? (profile.spelling?.(row.model) ?? row.model) : undefined;
+  const model = row.model ? (row.runtime === "acp" ? row.model : profile.spelling?.(row.model) ?? row.model) : undefined;
   // What its chat was opened with (presets.ts): told after the station's own instructions (its folders' skills are in
   // its workspace already).
   const isolated = isolatedOf(deps, row.key);
@@ -886,6 +887,7 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
       ? { mcpServers: await Promise.resolve(deps.mcpServersFor(row.key)).catch(() => []) }
       : {}),
     route: row.key,
+    ...(row.runtime === "acp" && (row.noLocalTools === true || isolated) ? { noLocalTools: true } : {}),
     ...(gitIdentity !== null ? { gitIdentity } : {}),
   };
 }

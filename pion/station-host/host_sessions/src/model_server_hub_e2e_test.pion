@@ -403,7 +403,7 @@ test "parity(model-servers): async QueryUsers/UsersReply derives live active and
     query_users: Some(fn(sid : String, req_id : Int64) -> Unit { queries.push((sid, req_id)) }),
     changed: None,
     moved: None,
-    start: fn(_r : ModelServerRecipe, _port : Int, _c : Option[ModelServerCommand]) -> StartOutcome {
+    start: fn(_r : ModelServerRecipe, _port : Int, _c : Option[ModelServerCommand], _due : Int64) -> StartOutcome {
       StartOutcome::Done(Ok(proc.as_server_process()))
     },
     end_proc: None,
@@ -490,7 +490,7 @@ test "parity(model-servers): handover TakeUpGate queues concurrent EnsureAsync a
     query_users: None,
     changed: None,
     moved: None,
-    start: fn(_r : ModelServerRecipe, _p : Int, _c : Option[ModelServerCommand]) -> StartOutcome {
+    start: fn(_r : ModelServerRecipe, _p : Int, _c : Option[ModelServerCommand], _due : Int64) -> StartOutcome {
       spawns[0] = spawns[0] + 1
       StartOutcome::Done(Err("duplicate spawn must not occur during handover take_up"))
     },
@@ -597,7 +597,7 @@ test "parity(model-servers): close() settles starting_waiters already past TakeU
     query_users: None,
     changed: None,
     moved: None,
-    start: fn(_r : ModelServerRecipe, _p : Int, _c : Option[ModelServerCommand]) -> StartOutcome {
+    start: fn(_r : ModelServerRecipe, _p : Int, _c : Option[ModelServerCommand], _due : Int64) -> StartOutcome {
       StartOutcome::Done(Ok(fake.as_server_process()))
     },
     end_proc: None,

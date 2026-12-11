@@ -158,6 +158,9 @@ export interface ColdStorage {
   /// Lets go of the temporary files of Claude runtime session `id` that unarchived session `key` went on from, once
   /// long enough ago. Returns the bytes let go.
   dropLeftTmp?(key: string, id: string, now: number): Promise<number>;
+  /// Lets go of what the Antigravity CLI keeps of conversation `id` that session `key` (archived or not) went on from,
+  /// once long enough ago. Returns the bytes let go.
+  dropLeftAgy?(key: string, id: string, now: number): Promise<number>;
 }
 
 /// The most of a shared file the station fetches, as much as an agent may attach.
@@ -1614,6 +1617,9 @@ export class Hub {
         const person = await personOf(row, { starterEmail: async (key) => this.#knownStarterEmail(key) });
         const memory = await this.deps.linkSkills(row, person);
         const on = this.accounts.profile(ranOn) ?? this.accounts.runOn(row.key);
+        if (snap.runtime === "acp" && (on.id !== row.profile || on.enabled === false || !allowedIn(on, row.ws, this.workspaces()[0] ?? null))) {
+          throw new Error("The ACP profile is unavailable to this session");
+        }
         // (one on a model server of this station's: its server was taken up before it, agents.ts, and is its still)
         const server = servedBy(on);
         if (server !== undefined) this.servedSessions.set(row.key, server);
@@ -1621,7 +1627,7 @@ export class Hub {
         // (a Codex thread by its id, for the driver taking it up with no snapshot: a station that crashed left none, and
         // only the store knows which thread of the app-server's it is. Not for the others: their own output says whether
         // their session was open, and an id given here would take one stuck before it opened as open, own-process.ts)
-        const resume = snap.agent === null && snap.runtime === "codex" && row.runtimeSessionId ? { resume: row.runtimeSessionId } : {};
+        const resume = snap.agent === null && (snap.runtime === "codex" || snap.runtime === "acp") && row.runtimeSessionId ? { resume: row.runtimeSessionId } : {};
         agent = await driver.adopt({ ...options, ...resume, router, taking: this.options.taking }, snap.agent, actor.listener(generation));
       } catch (error) {
         actor.cancelAdopt(generation);
@@ -2335,9 +2341,13 @@ export class Hub {
 
   /// After a restart: resume cut-off turns (those not taken up with their runtime), then deliver whatever is still
   /// pending. On a non-update restart (no handover.json), cut-off turns are ended cleanly and await manual resume
-  /// instead of auto-spawning every runtime process at once.
+  /// instead of auto-spawning every runtime process at once, unless the station is set to take them up after a crash
+  /// (`resumeAfterCrash`): then each turn under way that said no state and asks nothing is taken up, once: one cut off
+  /// again as it went on (a crash it may bring on itself) is left for a person, so a crash loop never runs on by itself
+  /// (store.ts `crashResumable`).
   recover() {
     const manualResume = this.nonUpdateRestart;
+    const resumeAfterCrash = manualResume && this.config().resumeAfterCrash;
     this.nonUpdateRestart = false;
     // Those a restart before cut off that nobody took up or let be since are offered again (a second restart lost
     // them while they were kept in memory alone).
@@ -2354,7 +2364,7 @@ export class Hub {
     for (const row of running) {
       // Taken up from the previous station: its turn runs on.
       if (this.adopted.has(row.key) || !this.online(row)) continue;
-      if (manualResume) {
+      if (manualResume && !(resumeAfterCrash && this.store.crashResumable(row.key))) {
         log.info("hub", "turn cut off by non-update restart; awaiting manual resume", { session: row.key });
         void this.actor(row).cutOffByRestart().then((interrupted) => {
           if (!interrupted) return;
@@ -2419,7 +2429,7 @@ export class Hub {
   }
 
   private copyProfileScopes(profiles: Profile[]): Profile[] {
-    return profiles.map((p) => ({ ...p, runtimes: [...p.runtimes], withheld: p.withheld?.slice(), share: structuredClone(p.share) }));
+    return profiles.map((p) => ({ ...p, runtimes: [...p.runtimes], withheld: p.withheld?.slice(), share: structuredClone(p.share), ...(p.runtime === "acp" ? { acp: structuredClone(p.acp), env: structuredClone(p.env) } : {}) }));
   }
 
   /// A profile newly became available to a workspace: retry its failed starts without a second message. A profile
@@ -2439,6 +2449,12 @@ export class Hub {
       if (prev && (prev.claudeArtifacts !== false) !== (p.claudeArtifacts !== false)) {
         for (const row of this.store.listSessions()) {
           if (row.profile !== p.id || row.runtime !== "claude" || this.handedOver(row.key)) continue;
+          void this.actors.get(row.key)?.changed(true).catch(() => {});
+        }
+      }
+      if (prev?.runtime === "acp" && JSON.stringify([prev.acp, prev.env, prev.home]) !== JSON.stringify([p.acp, p.env, p.home])) {
+        for (const row of this.store.listSessions()) {
+          if (row.profile !== p.id || row.runtime !== "acp" || this.handedOver(row.key)) continue;
           void this.actors.get(row.key)?.changed(true).catch(() => {});
         }
       }
@@ -3083,7 +3099,9 @@ export class Hub {
     const profiles = config.profiles.filter((p) => p.enabled !== false && allowedIn(p, connect.workspace ?? null, this.workspaces()[0] ?? null));
     const ownKey = own.model === null ? null : modelKey(own.model);
     const same = (c: ModelChoice) => c.runtime === own.runtime && (c.model === null || ownKey === null ? c.model === own.model : modelKey(c.model) === ownKey);
-    return [own, ...modelsRun(profiles, null).filter((c) => !same(c))];
+    const bound = connect.bind.profiles ?? (connect.bind.profile ? [connect.bind.profile] : []);
+    const defaults = own.runtime !== "acp" || (bound.length === 1 && profiles.some((p) => p.id === bound[0] && p.runtime === "acp")) ? [own] : [];
+    return [...defaults, ...modelsRun(profiles, null).filter((c) => c.runtime !== "acp" && !same(c))];
   }
 
   /// Of those, the few `user` (a person as the connect's platform names them) is offered before they type anything
@@ -3131,12 +3149,13 @@ export class Hub {
     const fits = chosen === null ? profilesFor(config, connect, home) : config.profiles.filter((p) => p.enabled !== false && p.runtimes.includes(runtime) && allowedIn(p, connect.workspace ?? null, home) && serves(p, model));
     if (fits.length === 0 && chosen !== null) throw new PermanentSessionError(tr(stationLang(), "station.session.noProfileForModel", { model: model ?? runtimeTitle(runtime), runtime: runtimeTitle(runtime) }));
     if (fits.length === 0 && profilesFor(config, connect).length > 0) throw new PermanentSessionError(tr(stationLang(), "station.session.noProfileHere", { runtime: runtimeTitle(connect.bind.runtime) }));
-    const boundIds = chosen === null && connect.bind.profiles && connect.bind.profiles.length > 0
-      ? connect.bind.profiles
-      : chosen === null && connect.bind.profile !== undefined
-        ? [connect.bind.profile]
-        : null;
+    const useBind = chosen === null || (runtime === "acp" && connect.bind.runtime === "acp");
+    const boundIds = !useBind ? null : connect.bind.profiles?.length ? connect.bind.profiles : connect.bind.profile === undefined ? null : [connect.bind.profile];
     const boundFits = boundIds !== null ? fits.filter((p) => boundIds.includes(p.id) && serves(p, model)) : [];
+    if (runtime === "acp" && (boundIds?.length !== 1 || boundFits.length !== 1 ||
+        (connect.bind.profile !== undefined && connect.bind.profile !== boundIds[0]))) {
+      throw new PermanentSessionError("The ACP connect must bind one enabled profile that serves its model in the home workspace");
+    }
     const savedProfiles = boundFits.length > 0 ? boundFits.map((p) => p.id) : null;
     const profile = boundFits.length === 1 ? boundFits[0]! : this.accounts.pick(boundFits.length > 0 ? boundFits : fits, model, false);
     const roomDir = sessionRoomDirOf(
@@ -3486,11 +3505,18 @@ export class Hub {
   /// uncapped account before throwing `AccountCapError`.
   private async acquireRunOn(key: string, holding = false, across = false, forceCap = false): Promise<RunOn> {
     const coord = this.slotCoordinator;
+    // Started past the cap as a person asked: on that profile the cap never queues it again (`Store.capAdmitted`), its
+    // later turns and a process opened again after it went idle alike.
+    const admit = (profile: RunOn) => {
+      // (a borrowed account whose host has not told its cap yet is let on too: its cap may come after)
+      if (forceCap && !billedPerUse(profile) && (this.accounts.accountMaxSessions(profile.id) !== undefined || coord?.needsRemoteSlot(profile) === true)) this.store.admitOverCap(key, profile.id);
+    };
     if (!coord) {
       const profile = this.accounts.runOn(key, holding, false, across, forceCap);
       if (!billedPerUse(profile) && this.accounts.accountMaxSessions(profile.id) !== undefined) {
         this.inFlightClaims.set(key, profile.id);
       }
+      admit(profile);
       return profile;
     }
     const initialRow = this.store.getSession(key);
@@ -3527,9 +3553,10 @@ export class Hub {
           this.activeMoved(prev, this.effectiveProfile(key));
         }
         this.finishRunOnNotice(key, initialRow, profile);
+        admit(profile);
         return profile;
       }
-      const force = forceCap || holding || initialRow.profilePinned;
+      const force = forceCap || holding || initialRow.profilePinned || this.store.capAdmitted(key) === profile.id;
       this.inFlightClaims.set(key, profile.id);
       let claimed: SlotClaimResult;
       try {
@@ -3541,6 +3568,7 @@ export class Hub {
       }
       if (claimed.ok) {
         this.finishRunOnNotice(key, initialRow, profile);
+        admit(profile);
         return profile;
       }
       this.dropInFlight(key);

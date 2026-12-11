@@ -125,6 +125,9 @@ struct Copies {
   old : Map[String,Bool]
   online : Map[String,Bool]
   hellos : Map[Int64,(String,String,Int64)]
+  // The last `replica.hello` token asked before each station's last refusal of copies: an answer to one asked by then
+  // says nothing newer than that refusal, so it never takes the station for accepting again.
+  refused_at : Map[String,Int64]
   mut next : Int64
   // Next displaced-keeper handover retry deadline & backoff attempt count (`#retryHand`).
   mut hand_at : Int64
@@ -154,7 +157,7 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
   let history = CopyHistory::load(data)
   let s3 = S3Backup::start(w,s,data,exports,history,plane=Some(plane))
   let h = CopiesHandle::{s3:s3,wake:Channel::new(1),woken:AtomicInt::new(0),said:Mutex::new([]),replies:Mutex::new([]),stop:AtomicInt::new(0),stop_token:host_runtime::CancelToken::new(),disk_low:AtomicInt::new(0),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_dirty:AtomicInt::new(0),chats:ChatReads::new(),history:history,restarts:Channel::new(1),writes:kept_write_gate_new()}
-  let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],marks:[],want_transcripts:false,gather_at:-1L,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new()}
+  let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],marks:[],want_transcripts:false,gather_at:-1L,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new()}
   let kept = kept_root(real_data(data))
   spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else { serve_replica(data,kept,r,h,fn() -> Int64 { clock_now_ms(w) }) }; None => break } } })
   spawn(s,fn() -> Unit { h.chats.serve(w,data) })
@@ -493,8 +496,8 @@ fn Copies::hello_answered(self : Copies, w : World, ws : String, peer : String, 
       self.peer_zstd.set(peer, station_common::str_array_contains(json_strings(jget(a.json(),"encodings")), "zstd"))
       self.peer_patch.set(peer, station_common::str_array_contains(json_strings(jget(a.json(),"heads")), "patch"))
       let before = self.accepts.get(peer)
-      self.accepts.set(peer,accepts)
-      if !accepts && before != Some(false) && self.backup.mode == "auto" { self.level_all(w,ws) }
+      self.hello_heard_accepts(peer, r.token, accepts)
+      if self.accepts.get(peer) == Some(false) && before != Some(false) && self.backup.mode == "auto" { self.level_all(w,ws) }
     }
     // (one that answers with a refusal is up but knows no `replica.*`: from before copies)
     Err(_) if !r.unreached => self.old.set(peer,true)
@@ -502,6 +505,16 @@ fn Copies::hello_answered(self : Copies, w : World, ws : String, peer : String, 
       let _ = self.online.remove(peer)
       self.handle.s3.forget_peer_rtt(peer)
     }
+  }
+}
+
+// What `peer` answered to the `replica.hello` asked as `token` says of its taking copies (copies.ts `#heardAccepts`):
+// one asked before the station last refused copies answers from before that refusal, so its word of accepting is
+// not taken.
+fn Copies::hello_heard_accepts(self : Copies, peer : String, token : Int64, accepts : Bool) -> Unit {
+  if token > self.refused_at.get(peer).unwrap_or(-1L) {
+    self.accepts.set(peer, accepts)
+    self.refused_at.set(peer, token)
   }
 }
 
@@ -548,6 +561,7 @@ fn Copies::heard_on(
   match patch { Some(p) => self.peer_patch.set(peer, p); None => () }
   let prev_accept = self.accepts.get(peer)
   self.accepts.set(peer, accept)
+  self.refused_at.set(peer, self.next)
   match self.keeping.get(ws + "\n" + peer) { Some(k) => k.known = None; None => () }
   let keeps = self.backup.mode == "auto" && station_common::str_array_contains(self.keepers_of(ws), peer)
   if accept && (station_common::str_array_contains(self.targets(ws), peer) || keeps) {

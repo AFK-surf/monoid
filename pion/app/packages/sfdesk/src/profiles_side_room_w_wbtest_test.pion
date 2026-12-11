@@ -8,17 +8,12 @@ import "signals"
 import "ui"
 import "utf16"
 
-// Verification for wide-sidebar quota & station alignment (`places_side_node.mbt`):
-// - `profiles_side_node` room_w matches laid-out `nav_quota_compact_node` width across Side, Tape, and touch
-// - Per-provider-group aligned quota columns (`5h`, `周`/`W`, `月`/`M`, `Fable`), missing-leading-window placeholders,
-//   pooled multi-row alignment, zh/en mark localization, and narrow `side_min=180pt` / 1.3x audit cleanliness
+// Verification for the profiles' and stations' sidebars (`places_side_node.pion`):
+// - an account's card in `profiles_side_node`: one line, its tightest window's bar (a Google account's one a pool), a
+//   spent one its refill alone, the pool's order, the switch folding the spent away, audit-clean from 180pt to 320pt
+//   and at 1.3x
 // - `stations_side_node` aligned CPU / Memory / Disk / Network columns matching small-screen `stations_list.mbt`,
 //   constant online/offline 2-line height, and graceful `side_min=180pt` / 1.3x degradation with 0 audit faults.
-
-///|
-fn profiles_side_room_w_data() -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("st1/cc")), ("station", codec::Json::String("st1")), ("group", codec::Json::String("claude")), ("groupTitle", codec::Json::String("Claude")), ("title", codec::Json::String("Claude 主账号")), ("usable", codec::Json::True), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("cc")), ("name", codec::Json::String("Claude 主账号")), ("runtime", codec::Json::String("claude")), ("planText", codec::Json::String("Max")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时")), ("mark", codec::Json::String("5H")), ("left", codec::Json::Number(Double::from_bits(0x4054000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周")), ("mark", codec::Json::String("W")), ("left", codec::Json::Number(Double::from_bits(0x4050400000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))]))]))])))])))]))]))]))
-}
 
 ///|
 fn test_side_at(laid_w : Double, tape : Bool) -> SideAt {
@@ -42,108 +37,6 @@ fn test_side_at(laid_w : Double, tape : Bool) -> SideAt {
     seen: 1.0,
     tape: tape,
   }
-}
-
-///|
-fn find_side_quota_width(boxes : Array[ui::Laid], chip_text : String) -> (Double, String) {
-  let mut text_idx = -1
-  for i, b in boxes {
-    if b.text == chip_text {
-      text_idx = i
-      break
-    }
-  }
-  if text_idx < 0 {
-    let texts = collections::arr_map(collections::arr_filter(boxes, fn(b) { b.text != "" }), fn(b) { b.text }).join(", ")
-    return (-1.0, "text \{chip_text} not found; texts=[\{texts}]")
-  }
-  // Walk up from chip text to the nav_item_node hit target (`r`).
-  // Chain: button(r, hit=true) -> t -> fb -> x(nav_quota_compact_node) -> ... -> chip_text
-  let chain : Array[Int] = []
-  let mut cur = text_idx
-  while cur >= 0 {
-    chain.push(cur)
-    if boxes[cur].hit {
-      break
-    }
-    cur = boxes[cur].parent
-  }
-  let desc = collections::arr_map(chain, fn(i) { "(\{dmath::format_double_shortest(boxes[i].w)},hit=\{boxes[i].hit})" }).join(" -> ")
-  let n = chain.length()
-  if n < 4 || !boxes[chain[n - 1]].hit {
-    return (-1.0, "hit row not in chain: \{desc}")
-  }
-  // x is 3 steps below button (button -> t -> fb -> x)
-  (boxes[chain[n - 4]].w, desc)
-}
-
-///|
-test "profiles_side_node quota room_w matches laid-out nav_quota_compact_node width across Side, Tape, and touch" {
-  let cases : Array[(String, Int, Bool, Array[Double])] = [("desktop Side", 0, false, [240.0, 320.0]), ("desktop Tape", 0, true, [300.0]), ("touch Side", 2, false, [300.0])]
-  for c in cases {
-    let (tag, platform, tape, widths) = c
-    sfbase::reset()
-    sf::set_words(sfbase::fill)
-    let src = sfbase::made_source(topic=fn(name, _) {
-      match name {
-        "workspaces" =>
-        Some(codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("loaded", codec::Json::True), ("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("a@b.c"))]))), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-side-rw")), ("name", codec::Json::String("W"))]))]))]; collections::ordered_map_from_array(pairs) }))]),)
-        "prefs" => Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws-side-rw"))]; collections::ordered_map_from_array(pairs) })))
-        "profiles" => Some(profiles_side_room_w_data())
-        _ => Option::None
-      }
-    })
-    let laid_w = signals::signal(widths[0])
-    let list_at : sf::ListAt = if tape { .Tape } else { sf::ListAt::Side }
-    let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=400.0, h=600.0, platform=platform, loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:127:13-127:95@stillfail")
-    ui::set_view_app(fn(root) {
-      ui::set_tree_theme(sf::ui_theme_now)
-      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:130:36-130:52@stillfail") |> ignore }, loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:130:19-130:65@stillfail")
-      let tips = sf::TipLayer::new(fn() { Some(popup) })
-      root.box(fn(s) {
-        s.width(.By(fn() { Some(laid_w.get()) }), loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:133:9-133:49@stillfail").height(.Is(Some(600.0)), loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:133:9-133:73@stillfail") |> ignore
-        profiles_side_node(s, src, tips, fn() { test_side_at(laid_w.get(), tape) })
-      }, loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:132:7-135:9@stillfail")
-      |> ignore
-    })
-    t.draw()
-    for i, w in widths {
-      if i > 0 {
-        laid_w.set(w)
-        t.frame()
-      }
-      let (actual, desc) = find_side_quota_width(t.boxes_held(), "80%")
-      if !(actual > 0.0) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:145: \{tag} w=\{dmath::format_double_shortest(w)}: quota chip box not found: \{desc}") }
-      let expected = profiles_side_quota_room_w(fn() { laid_w.get() }, list_at)()
-      if !((expected - actual).abs() <= 0.01) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:147: \{tag} w=\{dmath::format_double_shortest(w)}: expected room_w=\{dmath::format_double_shortest(expected)}, actual laid width=\{dmath::format_double_shortest(actual)}, chain=\{desc}") }
-      if !(t.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:151: \{tag} w=\{dmath::format_double_shortest(w)}: audit failed") }
-    }
-  }
-}
-
-///|
-/// Horizontal center X of each quota micro-capsule matching `mark` (`(mark_left + fig_right) / 2.0`).
-fn side_slot_centers(t : ui::Tester, mark : String) -> Array[Double] {
-  let ws = t.words()
-  let out : Array[Double] = []
-  for w in ws {
-    if w.0 != mark {
-      continue
-    }
-    let mut best_right = w.1 + w.3
-    let mut best_dx = 1.0e9
-    for other in ws {
-      if (other.2 - w.2).abs() <= 4.0 && other.1 > w.1 + w.3 - 0.5 {
-        let dx = other.1 - (w.1 + w.3)
-        if dx < best_dx {
-          best_dx = dx
-          best_right = other.1 + other.3
-        }
-      }
-    }
-    out.push((w.1 + best_right) / 2.0)
-  }
-  out
 }
 
 ///|
@@ -179,174 +72,72 @@ fn open_profiles_side_tester(items : Array[codec::Json], laid_w~ : Double, platf
 }
 
 ///|
-test "profiles_side_node aligns quota columns across sibling rows (including missing leading 5h and pooled Google), localizes W/M, and passes audit at 240pt, 180pt, and 1.3x" {
-  let claude_full : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("st1/c1")), ("station", codec::Json::String("st1")), ("group", codec::Json::String("claude")), ("groupTitle", codec::Json::String("Claude 订阅")), ("title", codec::Json::String("Claude 主账号")), ("usable", codec::Json::True), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c1")), ("name", codec::Json::String("Claude 主账号")), ("runtime", codec::Json::String("claude")), ("planText", codec::Json::String("Max 20x")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时")), ("mark", codec::Json::String("5H")), ("left", codec::Json::Number(Double::from_bits(0x4048000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周")), ("mark", codec::Json::String("W")), ("left", codec::Json::Number(Double::from_bits(0x403C000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Fable")), ("mark", codec::Json::String("Fable")), ("left", codec::Json::Number(Double::from_bits(0x404A000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))]))]))])))])))]))
-  let claude_refill : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("st1/c2")), ("station", codec::Json::String("st1")), ("group", codec::Json::String("claude")), ("groupTitle", codec::Json::String("Claude 订阅")), ("title", codec::Json::String("ben.dev@example.com")), ("usable", codec::Json::True), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c2")), ("name", codec::Json::String("ben.dev@example.com")), ("runtime", codec::Json::String("claude")), ("planText", codec::Json::String("Max 5x")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时")), ("mark", codec::Json::String("5H")), ("left", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("refillShort", codec::Json::String("42m")), ("level", codec::Json::String("red"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周")), ("mark", codec::Json::String("W")), ("left", codec::Json::Number(Double::from_bits(0x4044000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Fable")), ("mark", codec::Json::String("Fable")), ("left", codec::Json::Number(Double::from_bits(0x4054000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))]))]))])))])))]))
-  let claude_no_5h : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("st1/c3")), ("station", codec::Json::String("st1")), ("group", codec::Json::String("claude")), ("groupTitle", codec::Json::String("Claude 订阅")), ("title", codec::Json::String("chen.w@example.com")), ("usable", codec::Json::True), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c3")), ("name", codec::Json::String("chen.w@example.com")), ("runtime", codec::Json::String("claude")), ("planText", codec::Json::String("Max 20x")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周")), ("mark", codec::Json::String("W")), ("left", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("refillShort", codec::Json::String("2d")), ("level", codec::Json::String("red"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Fable")), ("mark", codec::Json::String("Fable")), ("left", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))]))]))])))])))]))
-  let google_one : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("st1/g1")), ("station", codec::Json::String("st1")), ("group", codec::Json::String("antigravity")), ("groupTitle", codec::Json::String("Google 订阅")), ("title", codec::Json::String("gemini-only@gmail.com")), ("usable", codec::Json::True), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("g1")), ("name", codec::Json::String("gemini-only@gmail.com")), ("runtime", codec::Json::String("antigravity")), ("planText", codec::Json::String("Pro")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时 · Gemini")), ("mark", codec::Json::String("Gemini 5H")), ("scope", codec::Json::String("gemini")), ("left", codec::Json::Number(Double::from_bits(0x4053000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周 · Gemini")), ("mark", codec::Json::String("Gemini W")), ("scope", codec::Json::String("gemini")), ("left", codec::Json::Number(Double::from_bits(0x4051000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))]))]))])))])))]))
-  let google_both : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("st1/g2")), ("station", codec::Json::String("st1")), ("group", codec::Json::String("antigravity")), ("groupTitle", codec::Json::String("Google 订阅")), ("title", codec::Json::String("zover.v@gmail.com")), ("usable", codec::Json::True), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("g2")), ("name", codec::Json::String("zover.v@gmail.com")), ("runtime", codec::Json::String("antigravity")), ("planText", codec::Json::String("AI Ultra")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时 · Gemini")), ("mark", codec::Json::String("Gemini 5H")), ("scope", codec::Json::String("gemini")), ("left", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周 · Gemini")), ("mark", codec::Json::String("Gemini W")), ("scope", codec::Json::String("gemini")), ("left", codec::Json::Number(Double::from_bits(0x4055000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时 · Claude / GPT")), ("mark", codec::Json::String("Claude / GPT 5H")), ("scope", codec::Json::String("claude")), ("left", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("refillShort", codec::Json::String("14h21m")), ("level", codec::Json::String("red"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周 · Claude / GPT")), ("mark", codec::Json::String("Claude / GPT W")), ("scope", codec::Json::String("claude")), ("left", codec::Json::Number(Double::from_bits(0x4048800000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))]))]))])))])))]))
-  // 1. Claude group at real desktop default non-native width (`laid_w = 248.0`, i.e., `side_own + 8.0` in
-  // `pane_view.mbt:304`): all 3 aligned columns (`5h`, `周`, `Fable`, including two refills + `100%`) stay on ONE
-  // single horizontal row per account and align vertically across all 3 rows (including missing leading `5h`).
-  let t = open_profiles_side_tester([claude_full, claude_refill, claude_no_5h], laid_w=side_own + 8.0)
-  if !(t.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:345: 248pt default claude audit failed") }
-  let ww_cx = side_slot_centers(t, "周")
-  let fb_cx = side_slot_centers(t, "Fable")
-  if !(ww_cx.length() == 3) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:348: expected 3 周 slots, got \{repr_array(collections::arr_map(ww_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
-  if !(fb_cx.length() == 3) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:349: expected 3 Fable slots, got \{repr_array(collections::arr_map(fb_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
-  for i in 1..<3 {
-    if !((ww_cx[i] - ww_cx[0]).abs() <= 0.5) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:351: 周 column misaligned: \{repr_array(collections::arr_map(ww_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
-    if !((fb_cx[i] - fb_cx[0]).abs() <= 0.5) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:352: Fable column misaligned: \{repr_array(collections::arr_map(fb_cx, fn(x) { dmath::format_double_shortest(x) }))}") }
-  }
-  let ww_pts = t.locate("周")
-  let fb_pts = t.locate("Fable")
-  if !(ww_pts.length() == 3) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:356") }
-  if !(fb_pts.length() == 3) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:357") }
-  for i in 0..<3 {
-    if !((ww_pts[i].1 - fb_pts[i].1).abs() <= 1.0) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:359: row \{i} wrapped at default 248pt: 周 y=\{dmath::format_double_shortest(ww_pts[i].1)}, Fable y=\{dmath::format_double_shortest(fb_pts[i].1)}") }
-  }
-  // Confirm normal subscription rows without trouble/sub_line have no phantom 2pt gap (58pt pitch between rows)
-  let r1_title = collections::opt_unwrap(t.rect_of("Claude 主账号"))
-  let r2_title = collections::opt_unwrap(t.rect_of("ben.dev@example.com"))
-  if !((r2_title.1 - r1_title.1 - 58.0).abs() <= 1.0) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:364: unexpected row pitch (phantom gap?): \{dmath::format_double_shortest(r2_title.1 - r1_title.1)}") }
-  // English switches 周 back to W (read on `t` before opening the next Tester)
-  sf::set_language(Some("en"))
-  t.draw()
-  let en_w = side_slot_centers(t, "W")
-  if !(en_w.length() == 3) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:369: expected 3 W slots in en, got \{repr_array(collections::arr_map(en_w, fn(x) { dmath::format_double_shortest(x) }))}") }
-  sf::set_language(Option::None)
-
-  // 2. Pooled Google accounts align vertically at 240pt, 248pt, 280pt, and 320pt
-  for w in [240.0, side_own + 8.0, 280.0, 320.0] {
-    let tg = open_profiles_side_tester([google_one, google_both], laid_w=w)
-    if !(tg.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:375: google w=\{dmath::format_double_shortest(w)} audit failed") }
-    let g5h = side_slot_centers(tg, "5h")
-    let gww = side_slot_centers(tg, "周")
-    if !(g5h.length() == 3) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:378: google w=\{dmath::format_double_shortest(w)}: expected 3 5h slots, got \{repr_array(collections::arr_map(g5h, fn(x) { dmath::format_double_shortest(x) }))}") }
-    if !(gww.length() == 3) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:379: google w=\{dmath::format_double_shortest(w)}: expected 3 周 slots, got \{repr_array(collections::arr_map(gww, fn(x) { dmath::format_double_shortest(x) }))}") }
-    for i in 1..<3 {
-      if !((g5h[i] - g5h[0]).abs() <= 0.5) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:381: google w=\{dmath::format_double_shortest(w)} 5h misaligned: \{repr_array(collections::arr_map(g5h, fn(x) { dmath::format_double_shortest(x) }))}") }
-      if !((gww[i] - gww[0]).abs() <= 0.5) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:382: google w=\{dmath::format_double_shortest(w)} 周 misaligned: \{repr_array(collections::arr_map(gww, fn(x) { dmath::format_double_shortest(x) }))}") }
+test "profiles_side_node: an account's card is one line, its tightest window's bar, spent ones their refill, in the pool's order, and passes audit from 180pt to 320pt and at 1.3x" {
+  let items = match settings::fx_cards_profiles() {
+    codec::Json::Object(m) =>
+    match m.get("items") {
+      Some(codec::Json::Array(xs)) => xs
+      _ => []
     }
+    _ => []
   }
-
-  // 3. Profile with BOTH trouble state AND creditsText renders BOTH lines (P1-3 regression)
-  let openrouter_both : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("st1/or1")), ("station", codec::Json::String("st1")), ("group", codec::Json::String("key")), ("groupTitle", codec::Json::String("API key")), ("title", codec::Json::String("OpenRouter")), ("usable", codec::Json::False), ("state", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("Station 离线")), ("tone", codec::Json::String("red"))]))), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("or1")), ("name", codec::Json::String("OpenRouter")), ("runtime", codec::Json::String("openrouter")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("api_key")), ("provider", codec::Json::String("openrouter"))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([])), ("creditsText", codec::Json::String("余额 $42.80"))])))])))]))
-  let t_or = open_profiles_side_tester([openrouter_both], laid_w=side_own + 8.0)
-  if !(t_or.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:404: openrouter trouble+credits audit failed") }
-  if !(t_or.find("Station 离线") is Some(_)) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:405: expected trouble line") }
-  if !(t_or.find("余额 $42.80") is Some(_)) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:406: expected credits line alongside trouble") }
-
-  // 4. Narrow 240pt, extreme narrow `side_min=180pt`, 1.3x font scale, and 180pt + 1.3x pass audit with 0 faults
-  let t240 = open_profiles_side_tester([claude_full, claude_refill, claude_no_5h], laid_w=240.0)
-  if !(t240.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:410: 240pt profiles sidebar audit failed: \{repr_array(collections::arr_map(t240.audit(), fn(x) { utf16::debug_quote(x) }))}") }
-  let t180 = open_profiles_side_tester([claude_full, claude_refill, claude_no_5h, google_both], laid_w=side_min)
-  if !(t180.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:412: 180pt profiles sidebar audit failed: \{repr_array(collections::arr_map(t180.audit(), fn(x) { utf16::debug_quote(x) }))}") }
-  let t13 = open_profiles_side_tester([claude_full, claude_refill, claude_no_5h], laid_w=side_own + 8.0, words_scale=1.3)
-  if !(t13.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:414: 248pt 1.3x profiles sidebar audit failed: \{repr_array(collections::arr_map(t13.audit(), fn(x) { utf16::debug_quote(x) }))}") }
-  let t180_13 = open_profiles_side_tester([claude_full, claude_no_5h], laid_w=side_min, words_scale=1.3)
-  if !(t180_13.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:416: 180pt 1.3x profiles sidebar audit failed: \{repr_array(collections::arr_map(t180_13.audit(), fn(x) { utf16::debug_quote(x) }))}") }
-}
-
-///|
-test "profiles_side_node: a row's trouble after its station's name is a tag on its tone's ground from the sidebar's own width, plain words below it and with no station, its station's name never cut to nothing" {
-  let o = fn(a : Array[(String, codec::Json)]) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array(a)) }
-  let s = fn(x : String) -> codec::Json { codec::Json::String(x) }
-  let st : codec::Json = o([("station", s("st1")), ("name", s("g1")), ("emoji", s("")), ("icon", s("")), ("online", codec::Json::True)])
-  let item = fn(key : String, station : String, name : String, state : String, tone : String) -> codec::Json {
-    o([
-      ("key", s(key)),
-      ("station", s(station)),
-      ("group", s("claude")),
-      ("groupTitle", s("Claude 订阅")),
-      ("title", s(name)),
-      ("usable", codec::Json::True),
-      ("state", o([("text", s(state)), ("tone", s(tone))])),
-      ("profile", o([("id", s(key)), ("name", s(name)), ("runtime", s("claude")), ("planText", s("Max")), ("access", o([("kind", s("subscription"))]))])),
-    ])
-  }
-  let items : Array[codec::Json] = [
-    item("c1", "st1", "ann@example.com", "对此 workspace 停用", "neutral"),
-    item("c2", "st1", "bea@example.com", "需要登录", "amber"),
-    // (its station not among the workspace's: its trouble alone on its line, words with no ground)
-    item("c3", "gone", "cal@example.com", "不可用", "red"),
-    // (long enough to fill its line after the station's name: cut short, clear of the row's corner at its foot)
-    item("c4", "st1", "dan@example.com", "ChatGPT sign-in is no longer valid. Sign in again.", "red"),
-  ]
-  // (from the sidebar's own width a tag; below it, at its least, words in their tone's colour)
-  for cfg in [(side_own + 8.0, 1.0), (280.0, 1.0), (side_own + 8.0, 1.3), (side_min, 1.0), (side_min, 1.3)] {
+  for cfg in [(320.0, 1.0), (side_own + 8.0, 1.0), (240.0, 1.0), (side_min, 1.0), (side_own + 8.0, 1.3), (side_min, 1.3)] {
     let (laid_w, scale) = cfg
-    let tagged = laid_w >= side_own
-    sfbase::reset()
-    sf::set_words(sfbase::fill)
-    let src = sfbase::made_source(topic=fn(name, _) {
-      match name {
-        "workspaces" =>
-        Some(codec::Json::Array([o([("loaded", codec::Json::True), ("account", o([("email", s("a@b.c"))])), ("workspaces", codec::Json::Array([o([("id", s("ws-side-tag")), ("name", s("W"))])]))])]))
-        "prefs" => Some(o([("workspace", s("ws-side-tag"))]))
-        "profiles" => Some(o([("items", codec::Json::Array(items)), ("manages", codec::Json::True)]))
-        "stations" => Some(codec::Json::Array([st]))
-        _ => Option::None
-      }
-    })
-    let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=laid_w, h=900.0, platform=0, loc="src/sfdesk/profiles_side_room_w_wbtest_test.pion:state-tag@stillfail")
-    t.set_font_scale(scale)
-    ui::set_view_app(fn(root) {
-      ui::set_tree_theme(sf::ui_theme_now)
-      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/profiles_side_room_w_wbtest_test.pion:state-tag@stillfail") |> ignore }, loc="src/sfdesk/profiles_side_room_w_wbtest_test.pion:state-tag@stillfail")
-      let tips = sf::TipLayer::new(fn() { Some(popup) })
-      root.box(fn(b) {
-        b.width(.Is(Some(laid_w)), loc="src/sfdesk/profiles_side_room_w_wbtest_test.pion:state-tag@stillfail").height(.Is(Some(900.0)), loc="src/sfdesk/profiles_side_room_w_wbtest_test.pion:state-tag@stillfail") |> ignore
-        profiles_side_node(b, src, tips, fn() { test_side_at(laid_w, false) })
-      }, loc="src/sfdesk/profiles_side_room_w_wbtest_test.pion:state-tag@stillfail")
-      |> ignore
-    })
-    t.draw()
     let at = "w=\{dmath::format_double_shortest(laid_w)} scale=\{dmath::format_double_shortest(scale)}"
-    if !(t.audit() == []) { panic("side state tag audit failed at \{at}: " + t.audit().join("; ")) }
-    let p = sf::theme().p
-    // (the words shown that begin as `said` does: cut short, they end in an ellipsis)
-    let words_of = fn(said : String) -> (Double, Double, Double, Double) {
-      let head = utf16::exact_view(said, end=if utf16::len(said) < 8 { utf16::len(said) } else { 8 }).to_string()
-      let found = collections::arr_filter(t.words(), fn(x) { x.0.starts_with(head) })
-      if found.length() == 0 { panic("\{said} not shown at \{at}") }
-      (found[0].1, found[0].2, found[0].3, found[0].4)
+    let t = open_profiles_side_tester(items, laid_w=laid_w, words_scale=scale)
+    if !(t.audit() == []) { panic("card audit failed at \{at}: " + t.audit().join("; ")) }
+    // (its plan, its station, its model's own allowance only in the card over it)
+    for gone in ["Max", "Ultra", "Pro", "Willow", "Fable"] {
+      if collections::arr_filter(t.words(), fn(w) { w.0 == gone }).length() > 0 { panic("\{gone} shown on a card at \{at}") }
     }
-    // (the grounds of `ground` drawn round `said`'s words no wider than its words and their padding: its tag, not a
-    // row's ground)
-    let grounds_of = fn(said : String, ground : Int64) -> Array[(Double, Double, Double, Double, Int64)] {
-      let (x, y, ww, hh) = words_of(said)
-      collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == ground && r.0 <= x + 0.5 && r.1 <= y + 0.5 && r.0 + r.2 >= x + ww - 0.5 && r.1 + r.3 >= y + hh - 0.5 && r.2 < ww + 16.0 })
+    for shown in ["去登录", "无额度接口", "显示 9 个已耗尽的", "1h33m", "3d7h", "30m", "78%"] {
+      if !(t.find(shown) is Some(_)) { panic("\{shown} not shown at \{at}") }
     }
-    let shown : Array[(String, Int64)] = [("对此 workspace 停用", p.neutral_bg), ("需要登录", p.amber_bg), ("ChatGPT sign-in is no longer valid. Sign in again.", p.red_bg)]
-    // (no station before it: its words in its tone's colour, on no ground of their own, at every width)
-    if grounds_of("不可用", p.red_bg).length() != 0 { panic("a trouble with no station before it wants no ground at \{at}") }
-    // (its station's name whole on each of its three rows: never cut to nothing, nor short, beside a long trouble)
-    let names = collections::arr_filter(t.words(), fn(x) { x.0 == "g1" })
-    if names.length() != 3 { panic("the station's name wanted whole on three rows at \{at}, found \{names.length().to_string()}") }
-    for pair in shown {
-      let (said, ground) = pair
-      let held = grounds_of(said, ground)
-      if !tagged {
-        if held.length() != 0 { panic("\{said} wants plain words, no tag, in a sidebar narrower than its own at \{at}") }
-        continue
-      }
-      if held.length() != 1 { panic("\{said} wants one tag on its tone's ground at \{at}, found \{held.length().to_string()}") }
-      let tag = held[0]
-      // (after the station's name on its line, no higher than that name's line, so the row is as tall as it was)
-      let name = collections::arr_filter(names, fn(n) { (n.2 + n.4 / 2.0 - (tag.1 + tag.3 / 2.0)).abs() < tag.3 })
-      if name.length() != 1 { panic("no station's name on the tag's line at \{at}") }
-      if !(tag.0 >= name[0].1 + name[0].3 - 0.5) { panic("the tag begins before the station's name ends at \{at}") }
-      if tag.3 > name[0].4 + 0.5 { panic("a tag \{dmath::format_double_shortest(tag.3)} high beside a name's line \{dmath::format_double_shortest(name[0].4)} high at \{at}") }
+    // (the tightest window alone: lin's 5h at 48%, its week's 85% only over it; one bar of each pool where it is Google's)
+    if t.find("85%") is Some(_) { panic("a window other than the tightest shown at \{at}") }
+    if !(t.find("48%") is Some(_)) { panic("lin's 5h not shown at \{at}") }
+    if !(t.find("Gemini") is Some(_) && t.find("C/G") is Some(_)) { panic("a Google pool's bar not shown at \{at}") }
+  }
+  // (the pool's order in each group: to sign in again, usable from the most left, no allowance to read, spent by when it refills)
+  let t = open_profiles_side_tester(items, laid_w=320.0)
+  let y = fn(said : String) -> Double {
+    match t.rect_of(said) {
+      Some(r) => r.1
+      Option::None => panic("\{said} not shown")
     }
   }
+  let order = fn(saids : Array[String]) {
+    for i in 1..<saids.length() {
+      if !(y(saids[i - 1]) < y(saids[i])) { panic("\{saids[i - 1]} wanted above \{saids[i]}") }
+    }
+  }
+  order(["lin@example.com", "zoe@example.com", "sam@example.com"])
+  order(["kai@example.com", "ann@example.com", "mia@example.com", "ben@example.com", "ray@example.com"])
+  order(["leo@example.com", "dev001@example.com", "Google AI Ultra（Pi）", "ivy@example.com", "joy@example.com"])
+  // (the switch's words as far in as the groups' headings under them, the switch a small one)
+  match (t.rect_of("显示 9 个已耗尽的"), t.rect_of("Google")) {
+    (Some(said), Some(heading)) => if !(said.0 == heading.0) { panic("the switch's words at \{said.0}, the headings at \{heading.0}") }
+    _ => panic("the switch's words or a group's heading not shown")
+  }
+  let (_, _, sw, sh) = t.get(.Switch, label="显示 9 个已耗尽的").rect
+  if !(sw == sf::small_switch.0 && sh == sf::small_switch.1) { panic("the switch \{sw} by \{sh}, not a small one") }
+  // (the switch folds the spent away, and back)
+  t.click(.Switch, label="显示 9 个已耗尽的")
+  t.run_for(ui::move_most_ms)
+  for gone in ["zoe@example.com", "ben@example.com", "ivy@example.com", "1h33m"] {
+    if t.find(gone) is Some(_) { panic("\{gone} shown with the spent folded away") }
+  }
+  if !(t.find("lin@example.com") is Some(_)) { panic("an account with allowance left folded away with the spent") }
+  t.click(.Switch, label="显示 9 个已耗尽的")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("zoe@example.com") is Some(_)) { panic("the spent not shown again") }
 }
 
 ///|
-test "profiles_side_node: same-digit-width percentage refresh causes 0 sibling column reflow" {
+test "profiles_side_node: same-digit-width percentage refresh moves no other words and makes or drops no node" {
   sfbase::reset()
   sf::set_words(sfbase::fill)
-  let pct = signals::signal(48.0)
+  let pct = signals::signal(18.0)
   let src = sfbase::made_source(topic=fn(name, _params) {
     match name {
       "workspaces" =>
@@ -372,15 +163,14 @@ test "profiles_side_node: same-digit-width percentage refresh causes 0 sibling c
     |> ignore
   })
   t.draw()
-  let before_ww = side_slot_centers(t, "周")
-  if !(before_ww.length() == 2) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:509") }
-  // Refresh 48% -> 47% (same digit width): acct2's 周 column does not shift and 0 nodes are made/dropped
+  let others = fn() { collections::arr_filter(t.words(), fn(w) { w.0 != "18%" && w.0 != "17%" }) }
+  let before = others()
+  // Refresh 18% -> 17% (same digit width): no other words move and 0 nodes are made/dropped
   t.tree_frames_from_now()
-  pct.set(47.0)
+  pct.set(17.0)
   t.frame()
-  if !(t.find("47%") is Some(_)) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:514: expected true") }
-  let after_ww = side_slot_centers(t, "周")
-  if !(after_ww == before_ww) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:516: sibling column shifted on same-width refresh") }
+  if !(t.find("17%") is Some(_)) { panic("assertion failed at profiles_side_room_w_wbtest.mbt:514: expected true") }
+  if !(others() == before) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:516: sibling column shifted on same-width refresh") }
   let delta = collections::arr_fold(t.tree_frames(), (0, 0), fn(a, f) { (a.0 + f.made, a.1 + f.let_go) })
   if !(delta == (0, 0)) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:518: same-width refresh should make/drop 0 nodes, got \{repr_tuple([(delta.0).to_string(), (delta.1).to_string()])}") }
 }

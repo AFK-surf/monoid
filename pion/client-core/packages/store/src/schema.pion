@@ -114,6 +114,42 @@ pub fn sql_entry_person_current(ddl : String) -> Bool {
   ddl.contains("json_extract(json, '$.authorKind')) WHERE")
 }
 
+/// `meta` key for resumable `said.fill` backfill (`'1'` or JSON `[station, thread, n]`); absent when done.
+pub let SAID_FILL_KEY : String = "said_fill"
+
+pub fn sql_entry_edit_index() -> String {
+  "CREATE INDEX IF NOT EXISTS entry_edit ON entry (station, thread, json_extract(json, '$.target')) WHERE json_extract(json, '$.kind') = 'edit'"
+}
+
+/// DDL creating `said` table and its `said_put` / `said_drop` triggers without indexes (O(1) on cold open).
+pub fn sql_ensure_said_tables_triggers() -> String {
+  "CREATE TABLE IF NOT EXISTS said (\n" +
+  "  id INTEGER PRIMARY KEY, station TEXT NOT NULL, thread INTEGER NOT NULL, seq INTEGER NOT NULL,\n" +
+  "  n INTEGER NOT NULL, at INTEGER, text TEXT NOT NULL,\n" +
+  "  UNIQUE (station, thread, seq)\n" +
+  ");\n" +
+  "CREATE TRIGGER IF NOT EXISTS said_put AFTER INSERT ON entry WHEN " + said_says("new") + "\n" +
+  "BEGIN\n" +
+  "  INSERT INTO said (station, thread, seq, n, at, text) VALUES (new.station, new.thread, " + said_seq("new") + ", new.n, " + said_at("new") + ", " + said_text("new") + ")\n" +
+  "  " + said_upsert() + ";\n" +
+  "END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS said_drop AFTER DELETE ON entry WHEN " + said_says("old") + "\n" +
+  "BEGIN\n" +
+  "  DELETE FROM said WHERE station = old.station AND thread = old.thread AND seq = " + said_seq("old") + " AND n = old.n;\n" +
+  "  INSERT INTO said (station, thread, seq, n, at, text)\n" +
+  "  SELECT * FROM (\n" +
+  "    SELECT e.station, e.thread, e.n AS seq, e.n, " + said_at("e") + ", " + said_text("e") + " FROM entry e\n" +
+  "    WHERE e.station = old.station AND e.thread = old.thread AND e.n = " + said_seq("old") + " AND " + said_kind("e") + " = 'message'\n" +
+  "    UNION ALL\n" +
+  "    SELECT e.station, e.thread, json_extract(e.json, '$.target'), e.n, NULL, " + said_text("e") + " FROM entry e\n" +
+  "    WHERE e.station = old.station AND e.thread = old.thread AND json_extract(e.json, '$.target') = " + said_seq("old") + " AND json_extract(e.json, '$.kind') = 'edit'\n" +
+  "  )\n" +
+  "  WHERE NOT EXISTS (SELECT 1 FROM said WHERE station = old.station AND thread = old.thread AND seq = " + said_seq("old") + ")\n" +
+  "  ORDER BY 4\n" +
+  "  " + said_upsert() + ";\n" +
+  "END;"
+}
+
 /// DDL creating `said`, `entry_edit`, `entry_person`, and the `said_put` / `said_drop` triggers
 /// (schema.ts `ensureSaid`).
 pub fn sql_ensure_said_ddl() -> String {
@@ -123,7 +159,7 @@ pub fn sql_ensure_said_ddl() -> String {
   "  UNIQUE (station, thread, seq)\n" +
   ");\n" +
   sql_said_station_at_index() + ";\n" +
-  "CREATE INDEX IF NOT EXISTS entry_edit ON entry (station, thread, json_extract(json, '$.target')) WHERE json_extract(json, '$.kind') = 'edit';\n" +
+  sql_entry_edit_index() + ";\n" +
   sql_entry_person_index() + ";\n" +
   "CREATE TRIGGER IF NOT EXISTS said_put AFTER INSERT ON entry WHEN " + said_says("new") + "\n" +
   "BEGIN\n" +
@@ -296,8 +332,17 @@ pub fn sql_said_at_index() -> String {
 }
 
 /// Ensure `said` table, indexes, and triggers exist; upgrade `entry_person` to covering index if stale; backfill once if newly created.
-pub fn ensure_said(db : sql::Sql) -> sql::SqlResult[Unit] {
+/// With `defer_non_empty=true` (cold open), defers `entry_edit`, `entry_person`, `said_station_at` and `said.fill` when `entry`/`said` is non-empty.
+pub fn ensure_said(db : sql::Sql, defer_non_empty~ : Bool = false) -> sql::SqlResult[Unit] {
   let had = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'said'") {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+  }
+  let has_entry_edit = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'entry_edit'") {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+  }
+  let has_station_at = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'said_station_at'") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => rows.length() > 0
   }
@@ -306,20 +351,46 @@ pub fn ensure_said(db : sql::Sql) -> sql::SqlResult[Unit] {
     sql::SqlResult::Ok(rows) =>
     rows.length() > 0 && !sql_entry_person_current(sql::col_text(rows[0], 0))
   }
+  let entry_empty = !defer_non_empty || table_is_empty(db, "SELECT 1 FROM entry WHERE station >= '' LIMIT 1")
   let burst = sql::Burst::new(db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    if drop_old_person {
-      match b.exec("DROP INDEX entry_person") {
+    if !defer_non_empty || entry_empty {
+      if drop_old_person {
+        match b.exec("DROP INDEX entry_person") {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+      match b.exec(sql_ensure_said_ddl()) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
+      if !had && !defer_non_empty {
+        match b.exec(sql_ensure_said_backfill()) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+      return sql::SqlResult::Ok(())
     }
-    match b.exec(sql_ensure_said_ddl()) {
+    match b.exec(sql_ensure_said_tables_triggers()) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
+    if !has_station_at {
+      let said_empty = !had || (match b.all("SELECT 1 FROM said WHERE station >= '' LIMIT 1") {
+        sql::SqlResult::Ok(rows) => rows.length() == 0
+        sql::SqlResult::Err(_) => false
+      })
+      if said_empty {
+        match b.exec(sql_said_station_at_index()) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+    }
     if !had {
-      match b.exec(sql_ensure_said_backfill()) {
+      match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[base_codec::json_str(SAID_FILL_KEY)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
@@ -329,10 +400,96 @@ pub fn ensure_said(db : sql::Sql) -> sql::SqlResult[Unit] {
   match res {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
+      if defer_non_empty && !entry_empty && !has_entry_edit {
+        db.indexes_later.set("entry_edit", true)
+      }
       drop_said_index(db)
       sql::SqlResult::Ok(())
     }
   }
+}
+
+fn parse_said_cursor(raw : String) -> Option[(String, Int, Int)] {
+  if !raw.starts_with("[") { return None }
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) if items.length() == 3 =>
+    match (items[0], items[1], items[2]) {
+      (base_codec::Json::Str(st), base_codec::Json::Num(th, _), base_codec::Json::Num(n, _)) => Some((st, th.to_int(), n.to_int()))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// One paginated step of `said.fill` (E3 ①, 1:1 with `schema.ts` `saidFillStep`), paging `entry` by composite key `(station, thread, n)`.
+pub fn said_fill_step_in(db : sql::Sql, limit : Int) -> sql::SqlResult[Bool] {
+  let n = if limit < 1 { 1 } else { limit }
+  let raw = match db.all("SELECT value FROM meta WHERE key = ? LIMIT 1", params=[base_codec::json_str(SAID_FILL_KEY)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::col_text(rows[0], 0)
+    sql::SqlResult::Ok(_) => return sql::SqlResult::Ok(false)
+  }
+  let cursor = if raw == "1" { None } else { parse_said_cursor(raw) }
+  let page = match cursor {
+    None =>
+    match db.all("SELECT station, thread, n FROM entry WHERE station >= '' ORDER BY station, thread, n LIMIT ?", params=[base_codec::json_int(n)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => rows
+    }
+    Some((cs, ct, cn)) =>
+    match db.all("SELECT station, thread, n FROM entry WHERE (station, thread, n) > (?, ?, ?) ORDER BY station, thread, n LIMIT ?", params=[base_codec::json_str(cs), base_codec::json_int(ct), base_codec::json_int(cn), base_codec::json_int(n)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => rows
+    }
+  }
+  if page.length() == 0 {
+    match db.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(SAID_FILL_KEY)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    return sql::SqlResult::Ok(false)
+  }
+  let last = page[page.length() - 1]
+  let es = sql::col_text(last, 0)
+  let et = sql::col_int(last, 1)
+  let en = sql::col_int(last, 2)
+  match cursor {
+    None => {
+      let ins = "INSERT INTO said (station, thread, seq, n, at, text)\n" +
+      "SELECT e.station, e.thread, " + said_seq("e") + ", e.n, " + said_at("e") + ", " + said_text("e") + " FROM entry e\n" +
+      "WHERE (e.station, e.thread, e.n) <= (?, ?, ?) AND " + said_says("e") + "\n" +
+      "ORDER BY e.station, e.thread, e.n\n" +
+      said_upsert()
+      match db.run(ins, params=[base_codec::json_str(es), base_codec::json_int(et), base_codec::json_int(en)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    Some((cs, ct, cn)) => {
+      let ins = "INSERT INTO said (station, thread, seq, n, at, text)\n" +
+      "SELECT e.station, e.thread, " + said_seq("e") + ", e.n, " + said_at("e") + ", " + said_text("e") + " FROM entry e\n" +
+      "WHERE (e.station, e.thread, e.n) > (?, ?, ?) AND (e.station, e.thread, e.n) <= (?, ?, ?) AND " + said_says("e") + "\n" +
+      "ORDER BY e.station, e.thread, e.n\n" +
+      said_upsert()
+      match db.run(ins, params=[base_codec::json_str(cs), base_codec::json_int(ct), base_codec::json_int(cn), base_codec::json_str(es), base_codec::json_int(et), base_codec::json_int(en)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+  }
+  if page.length() < n {
+    match db.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(SAID_FILL_KEY)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    return sql::SqlResult::Ok(false)
+  }
+  let cur_json = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(es), base_codec::json_int(et), base_codec::json_int(en)]))
+  match db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(SAID_FILL_KEY), base_codec::json_str(cur_json)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  sql::SqlResult::Ok(true)
 }
 
 /// Read `PRAGMA user_version` from the database.
@@ -447,14 +604,21 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
   // (a newer core's database: nothing is written through this handle by anyone, `AccountDb`'s `readOnly`)
   if !writable {
     db.set_read_only(true)
+    // (`thread_unread` and `chat_recent` both seen made: account.ts' read-only open; without `chat_recent`, `FIRST_FOUND` fails)
+    match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name IN (?, 'chat_recent')", params=[base_codec::json_str(THREAD_UNREAD_NAME)]) {
+      sql::SqlResult::Ok(rows) => if rows.length() == 2 { thread_unread_seen(db) }
+      sql::SqlResult::Err(_) => ()
+    }
   }
   // (what agents said in Slack, made where missing and filled where made now: `SlackSaidStore.open`)
   let slack = if !writable {
     SlackTables::{ said: has_slack_said(db), who: has_slack_who(db) }
   } else if names.contains("slack_said") && names.contains("slack_who") && names.contains("slack_said_user") && names.contains("slack_said_at") && ss_slack_said_current(db) {
+    db.verified_tables.set("slack_said", true)
+    db.verified_tables.set("slack_who", true)
     SlackTables::{ said: true, who: true }
   } else {
-    open_slack(db, slack_read)
+    open_slack(db, slack_read, defer_non_empty=true)
   }
   sql::SqlResult::Ok(AccountDbHandle::{
     db: db,

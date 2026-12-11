@@ -132,22 +132,28 @@ test("every job that restores pionc's CAS saves its own slot after, bounded, and
     const yml = readFileSync(join(root, ".github/workflows", file), "utf8");
     // (a step: from its "      - " to the next one's; the CAS's are those using the action)
     const steps = yml.split(/\n(?= {6}- )/).filter((s) => /^ {8}uses: \.\/\.github\/actions\/pion-cas$|^ {6}- uses: \.\/\.github\/actions\/pion-cas$/m.test(s));
-    const restores = new Map<string, number>(), saves = new Map<string, number>();
+    const restores = new Map<string, number>(), saves = new Map<string, number>(), readonlyRestores = new Set<string>();
     for (const s of steps) {
-      const m = /with: \{ (mode: save, )?slot: (?:"([^"]+)"|([^,} ]+))/.exec(s);
+      const m = /with: \{ (mode: (save|restore), )?slot: (?:"([^"]+)"|([^,} ]+))/.exec(s);
       assert.ok(m, `${file}: a pion-cas step says its slot\n${s}`);
-      const into = m[1] ? saves : restores, slot = m[2] ?? m[3]!;
-      into.set(slot, (into.get(slot) ?? 0) + 1);
-      if (m[1]) {
+      const mode = m[2], slot = m[3] ?? m[4]!;
+      if (mode === "save") {
+        saves.set(slot, (saves.get(slot) ?? 0) + 1);
         assert.match(s, /timeout-minutes: 1\n/, `${file}: a save is bounded\n${s}`);
         assert.match(s, /if: always\(\) && !cancelled\(\)/, `${file}: a save runs after a failed build too\n${s}`);
         assert.match(s, /key: "\$\{\{ steps\.pion-cas\.outputs\.key \}\}", hit: "\$\{\{ steps\.pion-cas\.outputs\.hit \}\}"/, `${file}: a save takes restore's key\n${s}`);
+      } else if (mode === "restore") {
+        // Explicit `mode: restore` without `id: pion-cas` is a read-only borrower of another job's slot (no extra slot, no save).
+        assert.doesNotMatch(s, /id: pion-cas\n/, `${file}: a read-only restore omits id: pion-cas\n${s}`);
+        readonlyRestores.add(slot);
       } else {
+        restores.set(slot, (restores.get(slot) ?? 0) + 1);
         assert.match(s, /id: pion-cas\n/, `${file}: a restore is the step its save reads\n${s}`);
       }
     }
     assert.ok(restores.size > 0, `${file} keeps pionc's CAS`);
     assert.deepEqual([...saves.keys()].sort(), [...restores.keys()].sort(), `${file}: a save for every restore`);
+    for (const slot of readonlyRestores) assert.ok(saves.has(slot), `${file}: read-only restore borrows an existing saved slot (${slot})`);
     // (hosted build/reader steps are YAML anchors shared across natives-build-linux/natives-build and the 5 reader/harness
     // jobs: plan builds a target's Pion parts in one of those jobs a run, never two)
     for (const [slot, n] of [...restores, ...saves]) assert.equal(n, 1, `${file}: slot ${slot} once`);
@@ -594,15 +600,14 @@ test("plan.sh scopes check_rust_matrix to affected Rust crates and pipeline.yml 
   assert.deepEqual(cratesOf(["station/native/rescue/src/main.rs"]), ["rescue"]);
   assert.deepEqual(cratesOf(["station/native/screen/src/lib.rs"]), ["screen"]);
   assert.deepEqual(cratesOf(["station/native/screen-linux/src/lib.rs"]), ["screen-linux"]);
-  assert.deepEqual(cratesOf(["client/pdf-wasm/src/lib.rs"]), ["pdf-wasm"]);
   assert.deepEqual(cratesOf(["client/shell/src/lib.rs"]), ["client"]);
   assert.deepEqual(cratesOf(["client/shell/src/mesh.rs"]), ["mesh", "client"]);
   assert.deepEqual(cratesOf(["client/shell/src/screen_dgram.rs"]), ["mesh", "client"]);
   assert.deepEqual(cratesOf(["libs/mesh-transport/src/lib.rs"]), ["mesh", "mesh-transport", "client"]);
   assert.deepEqual(cratesOf(["vendor/noq-udp/src/lib.rs"]), ["mesh", "client"]);
-  const allNine = ["launcher", "runner", "mesh", "rescue", "screen", "screen-linux", "mesh-transport", "client", "pdf-wasm"];
-  assert.deepEqual(cratesOf([".github/actions/setup-native-linux/action.yml"]), allNine);
-  assert.deepEqual(cratesOf(["docs/development.md"], { range: "all" }), allNine);
+  const allEight = ["launcher", "runner", "mesh", "rescue", "screen", "screen-linux", "mesh-transport", "client"];
+  assert.deepEqual(cratesOf([".github/actions/setup-native-linux/action.yml"]), allEight);
+  assert.deepEqual(cratesOf(["docs/development.md"], { range: "all" }), allEight);
 
   // pipeline.yml wires check_rust_matrix into check-rust and skips desktop-updater-win when plan cached & uploaded it.
   assert.match(pipeline, /check_rust_matrix: \$\{\{ steps\.plan\.outputs\.check_rust_matrix \}\}/);

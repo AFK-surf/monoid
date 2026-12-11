@@ -4,9 +4,11 @@
 import { statfs } from "node:fs/promises";
 import { homedir } from "node:os";
 import type { Accounts } from "../accounts/index.ts";
+import { ULTRA } from "../accounts/ultra.ts";
 import { facts } from "../accounts/catalog.ts";
 import { RUNTIME_KINDS, runtimeKind, type RuntimeKind } from "../agents/runtime.ts";
 import type { Cloud } from "../cloud/state.ts";
+import { isHomeManager } from "../accounts/index.ts";
 import { type Viewer, managesStation, readOnly } from "../mesh/credential.ts";
 import { platform } from "../platform/index.ts";
 import type { Lang } from "../ops/i18n.ts";
@@ -288,21 +290,26 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     logins: roundCached(round, `ws:logins:${wsScope}`, () => d.accounts?.loginsView(viewer) ?? []),
     apiProviders: roundCached(round, "st:apiProviders", () => d.accounts?.apiProviders() ?? []),
     profileServices: roundCached(round, "st:profileServices", () => d.accounts?.profileServices?.() ?? []),
+    // The runtimes this station can sign in to the Google AI Ultra plan (`accounts/ultra.ts`): a station from before
+    // says none, so clients do not send `login.new` with `plan` to a station that ignores it.
+    ultraRuntimes: roundCached(round, "st:ultraRuntimes", () => (d.accounts !== undefined ? Object.keys(ULTRA) : [])),
     machineLogins: roundCached(round, "st:machineLogins", () => d.accounts?.machineLogins() ?? []),
     // An OpenCode Go profile can be signed in to the OpenCode Console (accounts/console.ts) rather than given a key.
     consoleSignIn: d.accounts !== undefined,
     // A Claude subscription can be given a token `claude setup-token` made rather than signed in (accounts/claude-token.ts:
     // POST /profiles/claude-token, POST /profiles/:id/login-token).
     claudeTokenSignIn: d.accounts !== undefined,
+    canManageAcp: isHomeManager(viewer, d.cloud.state?.workspace ?? null),
     // It shares profiles and skills with its workspaces' other stations (share/index.ts).
     sharing: d.accounts !== undefined,
     // A profile's stations can follow the workspace's whitelist (share/index.ts `allowAuto`).
     shareAllowAuto: d.accounts !== undefined,
     // A profile's models can be enabled or disabled per profile (`PUT /profiles/:id` `disabledModels`).
     profileDisabledModels: d.accounts !== undefined,
+    profileModelDelta: d.accounts !== undefined,
     // An owned profile can be disabled per workspace (`PUT /profiles/:id` `withheld`), including the home workspace.
     profileWithheld: d.accounts !== undefined,
-    updates: roundCached(round, `lang:updates:${lang}`, () => d.updates?.get(lang) ?? []),
+    updates: roundCached(round, `lang:updates:${lang}`, () => [...(d.updates?.get(lang) ?? []), { id: "acp", name: "ACP", installed: true, version: null, latest: null, newer: false, updatable: false, uninstallable: false, state: "idle" }]),
     // The folders pinned in its drive (drive/drive.ts), each with whether it can be browsed now; a member who may write
     // browses every folder from the home (`anywhere`).
     // Those of a joined workspace browse only its pinned folders, never the whole machine.

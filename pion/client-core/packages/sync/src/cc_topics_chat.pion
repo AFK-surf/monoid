@@ -193,7 +193,7 @@ pub fn ClientCore::answer_chats_topic(
     let running = match present::cj_num(part, "running") { Some(n) => n.to_int(); None => brief.running }
     briefs.push(views::StationBrief::{ ..brief, running })
   }
-  let marks = self.viewer_marks.with_station_slack_users(row_parts).with_members(self.live_members(ws_scope))
+  let marks = self.viewer_marks.with_station_slack_users(row_parts).with_member_index(self.live_members_index(ws_scope))
   let working : Array[String] = []
   let unknown : Array[String] = []
   let move_parts = base_codec::json_obj(moves)
@@ -596,11 +596,65 @@ fn ClientCore::chat_overview(self : ClientCore, station : String) -> base_codec:
   self.overview_part(station, "chat").unwrap_or(base_codec::Json::Null)
 }
 
+/// The stations whose overview parts are kept parsed at most (`overview_parts`): those read last, the others let go of.
+let OVERVIEW_PARTS_STATIONS : Int = 4
+
+/// `station`'s overview parts read now: kept the last read, the parts of the one read longest ago let go of past
+/// `OVERVIEW_PARTS_STATIONS`.
+fn ClientCore::overview_parts_used(self : ClientCore, station : String) -> Unit {
+  let order = self.overview_parts_order
+  let n = order.length()
+  if n > 0 && order[n - 1] == station { return }
+  let kept : Array[String] = []
+  for st in order { if st != station { kept.push(st) } }
+  kept.push(station)
+  let cut = if kept.length() > OVERVIEW_PARTS_STATIONS { kept.length() - OVERVIEW_PARTS_STATIONS } else { 0 }
+  let dropped : Array[String] = []
+  order.clear()
+  for i in 0..<kept.length() {
+    if i < cut { dropped.push(kept[i]) } else { order.push(kept[i]) }
+  }
+  if dropped.length() > 0 { self.overview_parts_forget(fn(st : String) -> Bool { dropped.contains(st) }) }
+}
+
+/// The overview parts kept parsed of the stations `gone` says let go of, and those stations' place among those read last.
+fn ClientCore::overview_parts_forget(self : ClientCore, gone : (String) -> Bool) -> Unit {
+  let keys : Array[String] = []
+  for k in self.overview_parts.keys() {
+    if gone(k.split("\u{1}")[0]) { keys.push(k) }
+  }
+  for k in keys { let _ = self.overview_parts.remove(k) }
+  let order = self.overview_parts_order
+  let kept : Array[String] = []
+  for st in order { if !gone(st) { kept.push(st) } }
+  if kept.length() != order.length() {
+    order.clear()
+    for st in kept { order.push(st) }
+  }
+}
+
+/// A part of `station`'s overview as kept (`store::station_view_part`), read each time (one statement) and parsed once
+/// while its text stays the same (`overview_parts`): what is shown at once over it put on it each time.
 fn ClientCore::overview_part(self : ClientCore, station : String, column : String) -> Option[base_codec::Json] {
   if !self.can_read_station_key(station, "chats:" + station) { return None }
-  match store::station_view_part(self.db, station, column) {
+  let text = match store::station_view_part_text(self.db, station, column) {
+    Some(t) => t
+    None => return None
+  }
+  let key = station + "\u{1}" + column
+  self.overview_parts_used(station)
+  let v = match self.overview_parts.get(key) {
+    Some((was, parsed)) if was == text => parsed
+    _ => {
+      self.overview_parses += 1L
+      let parsed = store::station_part_parsed(text)
+      self.overview_parts.set(key, (text, parsed))
+      parsed
+    }
+  }
+  match v {
     base_codec::Json::Null => None
-    v => Some(self.puts_overview_shown(station, v, whole=column != "part"))
+    _ => Some(self.puts_overview_shown(station, v, whole=column != "part"))
   }
 }
 
@@ -641,9 +695,9 @@ fn ClientCore::attention_made_at(self : ClientCore, station : String, raw : base
 
 fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost, part : base_codec::Json, profile : (String) -> base_codec::Json) -> views::ChatReads {
   let c = present::PresentClock::{ now: host.now_ms, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
-  let held_members : Array[Array[base_codec::Json]] = []
-  let members = fn() -> Array[base_codec::Json] {
-    if held_members.length() == 0 { held_members.push(self.live_members(choose_scope_of(station))) }
+  let held_members : Array[views::Members] = []
+  let members = fn() -> views::Members {
+    if held_members.length() == 0 { held_members.push(self.live_members_index(choose_scope_of(station))) }
     held_members[0]
   }
   let held_bots : Array[Array[(String, String)]] = []
@@ -863,9 +917,17 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
   }
   let opened = if scope_ok && ws_scope.length() > 0 { self.refs_opened_in(ws_scope) } else { [] }
   let exclude = topic_text(topic, "exclude")
-  let state = self.search_chat_state(topic, ws_scope, briefs, messages > 0 && words.length() > 0, opened=opened, scope_ok=scope_ok)
-  let cached_hits = match self.search_picker_chat_matches(state, briefs, words, exclude, lim + 1, opened) {
-    sql::SqlResult::Ok(rows) => rows
+  let _ = self.search_chat_state(topic, ws_scope, messages > 0 && words.length() > 0)
+  let cached_hits = match self.search_picker_chat_matches(briefs, words, exclude, lim + 1, opened) {
+    sql::SqlResult::Ok(rows) => {
+      if self.station_searches.find_partial && self.station_searches.find_defer {
+        match self.router.active_sub_value(id) {
+          Some(prev) => return Some(protocol::CoreEvent::Value(id, prev, None))
+          None => ()
+        }
+      }
+      rows
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
   let active : Map[String, Int64] = Map::new()
@@ -909,9 +971,10 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
         found = present::cj_at(local, "messages")
         said = present::cj_at(j, "words")
       }
-      let value = base_codec::json_obj([
-        ("items", base_codec::json_arr(items)), ("words", said), ("messages", found),
-      ])
+      // (chats not ready to be found yet: what it lists may lack some, `cc_chat_find.pion`; always emitted as `ChatSearchView`'s default)
+      let reading = words.length() > 0 && self.chat_find_reading()
+      let fields = [("items", base_codec::json_arr(items)), ("words", said), ("messages", found), ("reading", base_codec::json_bool(reading))]
+      let value = base_codec::json_obj(fields)
       return Some(protocol::CoreEvent::Value(id, self.search_out(id, value, active), None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -1188,7 +1251,7 @@ fn ClientCore::chat_whole_row_shown(
 ) -> sql::SqlResult[base_codec::Json] {
   let briefs = self.station_briefs_for_scope(dest_ws)
   let part = self.overview_part(final_st, "part").unwrap_or(base_codec::Json::Null)
-  let marks = self.viewer_marks.with_station_slack_users([(final_st, part)]).with_members(self.live_members(dest_ws))
+  let marks = self.viewer_marks.with_station_slack_users([(final_st, part)]).with_member_index(self.live_members_index(dest_ws))
   let from_record = raw.is_none()
   // (`raw`: a row its station said of it, `peekChatRow` of the read's row, unread as it says, `views.ts` `#chatRow`
   // whole: not where the viewer's marks read its thread to; else its record as held)

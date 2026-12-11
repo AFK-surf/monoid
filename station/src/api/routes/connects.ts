@@ -116,6 +116,17 @@ export function connectEdits(deps: ConnectEditDeps) {
     const out = [...new Set(v.filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()))];
     return out.length > 0 ? out : null;
   };
+  const validateAcpBinding = (bind: Json) => {
+    const tiers = bind?.auto?.tiers;
+    for (const run of [bind, tiers?.low, tiers?.medium, tiers?.high]) {
+      if (run?.runtime !== "acp") continue;
+      const single = typeof run.profile === "string" && run.profile.trim() !== "" ? run.profile : null;
+      const ids = run.profiles === undefined ? (single === null ? [] : [single]) : run.profiles;
+      if (!Array.isArray(ids) || ids.length !== 1 || typeof ids[0] !== "string" || ids[0].trim() === "" || (single !== null && single !== ids[0])) {
+        throw new Refused(400, "An ACP connect must bind exactly one profile");
+      }
+    }
+  };
   type Made = { bind: Json; runtime: RuntimeKind; moved: boolean; model: string | null; effort: string | null; profiles: string[] | null; oldProfiles: string[] | null; oldBind: Json };
   /// A connect's `bind` (or a Comma connect's `workerBind`) from what was given (`bind`) and what it had (`oldBind`; none:
   /// `was0` is the runtime it is taken to have run on): a runtime, model, effort or profile(s) not given kept as they were
@@ -160,6 +171,11 @@ export function connectEdits(deps: ConnectEditDeps) {
         : !moved
           ? oldProfiles
           : null;
+    if (runtime === "acp" && (profiles?.length !== 1 ||
+        (Array.isArray(rawBindProfiles) && rawBindProfiles.length !== 1) ||
+        (profileValue !== null && profileValue !== profiles[0]))) {
+      throw new Refused(400, "An ACP connect must bind exactly one profile");
+    }
     if (moved) {
       const available = (deps.hub()?.config() ?? hubConfig(raw, deps.data)).profiles.filter((p) => p.enabled !== false && p.runtimes.includes(runtime));
       if (available.length === 0) throw new Error(tr(lang, "station.session.noProfileHere", { runtime: runtimeTitle(runtime) }));
@@ -362,6 +378,8 @@ export function connectEdits(deps: ConnectEditDeps) {
         if (next.kind !== "comma") throw new Refused(400, "workerBind is for a Comma connect");
         next.workerBind = bindOf(raw, lang, i.workerBind, oldWorker, oldWorker === null ? runtime : null, false, b, autoWs).bind;
       } else if (oldWorker !== null && next.kind === "comma") next.workerBind = oldWorker;
+      validateAcpBinding(next.bind);
+      validateAcpBinding(next.workerBind);
       // (checked before it is saved: a model its session cannot run is refused for both)
       const bound = hub !== undefined && oldBind !== null && next.mode === "single-session" ? hub.store.binding(id) : null;
       if (hub !== undefined && bound !== null) {

@@ -27,6 +27,7 @@ fn Sharing::take_request_kept(self : Sharing, now : Option[base_codec::Json], ke
   let carried = jget(kept,"selector")
   match now {
     Some(p) if !borrowed_profile(p) => {
+      if nonportable_acp(p) { return Err("station.share.acpLocalOnly") }
       match self.selector_refusal(p,to,ws,done="handed over") { Some(e) => return Err(e); None => () }
       // (alike whatever order their keys were written in)
       if station_tools::canonical_json(jget(jget(p,"share"),"selector")) != station_tools::canonical_json(carried) { return Err("this account's share selector changed after its move to that station began: the move is not asked again as it was") }
@@ -128,6 +129,7 @@ fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : 
     Err(e) => { fail(e); return }
   }
   let p = match profile_by_id_disk(self.data,profile) { Some(p) => p; None => { fail("this station has no such account"); return } }
+  if nonportable_acp(p) { fail("station.share.acpLocalOnly"); return }
   if jtrue(p,"machine") { fail("this machine's own login stays on this machine"); return }
   if borrowed_profile(p) { fail("this account is borrowed from another station: it moves from the station that has it"); return }
   let me = self.rosters.station
@@ -426,6 +428,7 @@ fn Sharing::withheld_for(self : Sharing, served : base_codec::Json) -> Option[Ar
 fn Sharing::take(self : Sharing, w : Option[World], peer : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
   if !self.rosters.known || self.rosters.station == "" { return Err(STATIONS_UNKNOWN) }
   let given = match jget(request,"profile") { Obj(f) => base_codec::json_obj(f); _ => return Err("nothing handed over") }
+  if nonportable_acp(given) { return Err("station.share.acpLocalOnly") }
   match jget(given,"runtime") { Str(r) if RUNTIMES.contains(r) => (); Null => (); _ => return Err("nothing handed over") }
   let files = sign_ins_of(given,jget(request,"credentials"))?
   let withheld = self.withheld_for(jget(request,"served"))

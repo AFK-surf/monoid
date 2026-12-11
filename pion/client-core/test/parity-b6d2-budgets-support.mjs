@@ -89,6 +89,15 @@ export class Pion {
       if (op === "sql.open") return reply({ ok: { id: 1 } });
       if (op === "sql.close") return reply({ ok: null });
       if (op === "sql.inTransaction") return reply({ ok: this.sql.raw.isTransaction });
+      if (op === "sql.begin") {
+        if (this.sql.raw.isTransaction) return reply({ err: "refused: in_transaction" });
+        this.sql.raw.exec("BEGIN IMMEDIATE");
+        return reply({ ok: null });
+      }
+      if (op === "sql.end") {
+        if (this.sql.raw.isTransaction) this.sql.raw.exec(args.commit ? "COMMIT" : "ROLLBACK");
+        return reply({ ok: null });
+      }
       const c = this.count;
       const sql = args.sql;
       // (every statement asked, in order, with what it was given: for a test that runs them again, `log` set)
@@ -131,7 +140,7 @@ export class Pion {
     }).finally(() => {
       this.sql = null;
     });
-    const count = this.count;
+    const count = resp.sqlCount ?? this.count;
     this.count = null;
     if ("err" in resp) throw new Error(`${op}: ${resp.err}`);
     return { ok: resp.ok, count };
@@ -233,6 +242,10 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
       } else if (op === "sql.turn") {
         // (a turn that held the core asks the shell's meter, which this host keeps none of: held.pion)
         value = { top: [], lost: false };
+      } else if (op === "sql.total") {
+        // (the shell's statement totals, which a turn that may hold the core marks before its first statement:
+        // this host keeps none, so it answers none ran)
+        value = { calls: 0, us: 0 };
       } else if (op === "sql.meter") {
         value = { entries: [], other: {} };
       } else {

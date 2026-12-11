@@ -239,6 +239,56 @@ pub fn pc_members_page(db : sql::Sql, ws : String, key : String, after : Option[
   }
 }
 
+/// A page of an account's members as `pc_members_page` reads it, each with what its profile was as kept (`pc_profile`'s
+/// `sum`; none where its profile is not kept): whether what was made of it before stands, its JSON not read.
+pub fn pc_members_sums_page(db : sql::Sql, ws : String, key : String, after : Option[(Int, String, String)], most : Int) -> sql::SqlResult[Array[(PcMember, Option[String])]] {
+  let n = base_codec::json_int(pc_clamp(most))
+  let sum = "(SELECT p.sum FROM pc_profile p WHERE p.address = m.address AND p.pid = m.pid)"
+  let got = match after {
+    None => db.all("SELECT address, pid, ord, owns, twin, " + sum + " FROM pc_account_member m WHERE ws = ? AND key = ? ORDER BY ord, address, pid LIMIT ?", params=[base_codec::json_str(ws), base_codec::json_str(key), n])
+    Some((o, a, p)) =>
+    db.all(
+      "SELECT address, pid, ord, owns, twin, " + sum + " FROM pc_account_member m WHERE ws = ? AND key = ? AND (ord, address, pid) > (?, ?, ?) ORDER BY ord, address, pid LIMIT ?",
+      params=[base_codec::json_str(ws), base_codec::json_str(key), base_codec::json_int(o), base_codec::json_str(a), base_codec::json_str(p), n],
+    )
+  }
+  match got {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let ms = pc_members_of_rows(rows)
+      let out : Array[(PcMember, Option[String])] = []
+      for i in 0..<ms.length() {
+        out.push((ms[i], sql::col_opt_text(rows[i], 5)))
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// Whether account `a` is kept as it is already, every field of its row: none need be written.
+pub fn pc_account_same(db : sql::Sql, ws : String, a : PcAccount) -> sql::SqlResult[Bool] {
+  match db.all("SELECT members, owners, rep_address, rep_pid, host_address, host_pid, grp_rank, mid, title16, first, look, seed FROM pc_account WHERE ws = ? AND key = ?", params=[base_codec::json_str(ws), base_codec::json_str(a.key)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      if rows.length() == 0 {
+        return sql::SqlResult::Ok(false)
+      }
+      let r = rows[0]
+      // (each of its host's columns as it would be written: a row with one of them alone is written again)
+      let (ha, hp) = match a.host {
+        Some((x, y)) => (Some(x), Some(y))
+        None => (None, None)
+      }
+      sql::SqlResult::Ok(
+        sql::col_int(r, 0) == a.members && sql::col_int(r, 1) == a.owners && sql::col_text(r, 2) == a.rep_address && sql::col_text(r, 3) == a.rep_pid &&
+        sql::col_opt_text(r, 4) == ha && sql::col_opt_text(r, 5) == hp &&
+        sql::col_int(r, 6) == a.order.rank && sql::col_double(r, 7) == a.order.mid && sql::col_text(r, 8) == a.order.title16 && sql::col_int(r, 9) == a.order.first &&
+        sql::col_bool(r, 10) == a.look && sql::col_text(r, 11) == a.seed,
+      )
+    }
+  }
+}
+
 /// One member as kept, by its station and profile.
 pub fn pc_member_of(db : sql::Sql, address : String, pid : String) -> sql::SqlResult[Option[PcMember]] {
   match db.all("SELECT address, pid, ord, owns, twin FROM pc_account_member WHERE address = ? AND pid = ?", params=[base_codec::json_str(address), base_codec::json_str(pid)]) {
@@ -281,8 +331,9 @@ pub struct PcProfileRow {
   pub address : String
   pub pid : String
   pub at : Int
-  /// Its JSON, its share's lists cut to a page (`pc_share_allow` keeps whom it allows whole).
-  pub raw : String
+  /// Its JSON, its share's lists cut to a page (`pc_share_allow` keeps whom it allows whole), where it is in hand: a
+  /// row read of what is kept comes without it, its JSON read by `pc_profile_raw` only where it is needed.
+  pub raw : Option[String]
   /// What its whole JSON was (its SHA-256): whether it changed.
   pub sum : String
   pub share_id : Option[String]
@@ -296,10 +347,10 @@ fn pc_profile_rows(rows : Array[Array[base_codec::Json]]) -> Array[PcProfileRow]
       address: sql::col_text(r, 0),
       pid: sql::col_text(r, 1),
       at: sql::col_int(r, 2),
-      raw: sql::col_text(r, 3),
-      sum: sql::col_text(r, 4),
-      share_id: sql::col_opt_text(r, 5),
-      share_host: sql::col_opt_text(r, 6),
+      raw: None,
+      sum: sql::col_text(r, 3),
+      share_id: sql::col_opt_text(r, 4),
+      share_host: sql::col_opt_text(r, 5),
     })
   }
   out
@@ -312,22 +363,23 @@ fn pc_rows_of(r : sql::SqlResult[Array[Array[base_codec::Json]]]) -> sql::SqlRes
   }
 }
 
-/// A station's kept profiles, in its overview's order.
+/// A station's kept profiles (their JSON not read), in its overview's order.
 pub fn pc_profiles_of_station(db : sql::Sql, address : String) -> sql::SqlResult[Array[PcProfileRow]] {
-  pc_rows_of(db.all("SELECT address, pid, at, raw, sum, share_id, share_host FROM pc_profile WHERE address = ? ORDER BY address, pid", params=[base_codec::json_str(address)]))
+  pc_rows_of(db.all("SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE address = ? ORDER BY address, pid", params=[base_codec::json_str(address)]))
 }
 
 /// The workspace's kept profiles of one share.
 pub fn pc_profiles_of_share(db : sql::Sql, ws : String, share : String) -> sql::SqlResult[Array[PcProfileRow]] {
-  pc_rows_of(db.all("SELECT address, pid, at, raw, sum, share_id, share_host FROM pc_profile WHERE ws = ? AND share_id = ?", params=[base_codec::json_str(ws), base_codec::json_str(share)]))
+  pc_rows_of(db.all("SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE ws = ? AND share_id = ?", params=[base_codec::json_str(ws), base_codec::json_str(share)]))
 }
 
 /// The workspace's kept profiles of shares station `host` (its id) hosts.
 pub fn pc_profiles_hosted_by(db : sql::Sql, ws : String, host : String) -> sql::SqlResult[Array[PcProfileRow]] {
-  pc_rows_of(db.all("SELECT address, pid, at, raw, sum, share_id, share_host FROM pc_profile WHERE ws = ? AND share_host = ?", params=[base_codec::json_str(ws), base_codec::json_str(host)]))
+  pc_rows_of(db.all("SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE ws = ? AND share_host = ?", params=[base_codec::json_str(ws), base_codec::json_str(host)]))
 }
 
-pub fn pc_put_profile(b : sql::Burst, ws : String, row : PcProfileRow) -> sql::SqlResult[Int] {
+/// Profile `row` kept, of JSON `raw`.
+pub fn pc_put_profile(b : sql::Burst, ws : String, row : PcProfileRow, raw : String) -> sql::SqlResult[Int] {
   let opt = fn(v : Option[String]) -> base_codec::Json {
     match v {
       Some(s) => base_codec::json_str(s)
@@ -336,7 +388,7 @@ pub fn pc_put_profile(b : sql::Burst, ws : String, row : PcProfileRow) -> sql::S
   }
   b.run(
     "INSERT OR REPLACE INTO pc_profile (address, pid, ws, at, raw, sum, share_id, share_host) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    params=[base_codec::json_str(row.address), base_codec::json_str(row.pid), base_codec::json_str(ws), base_codec::json_int(row.at), base_codec::json_str(row.raw), base_codec::json_str(row.sum), opt(row.share_id), opt(row.share_host)],
+    params=[base_codec::json_str(row.address), base_codec::json_str(row.pid), base_codec::json_str(ws), base_codec::json_int(row.at), base_codec::json_str(raw), base_codec::json_str(row.sum), opt(row.share_id), opt(row.share_host)],
   )
 }
 
@@ -559,4 +611,28 @@ pub fn pc_forget_ws(b : sql::Burst, ws : String) -> sql::SqlResult[Unit] {
     }
   }
   sql::SqlResult::Ok(())
+}
+
+/// The 12 overview keys `pc_materialize` reads of station `address`, projected in SQLite so unrelated overview churn
+/// (`counts`, `processes`, `disk`, `updates`, `mesh.peers`, etc.) neither crosses the SQLite boundary nor invalidates
+/// the in-memory short-circuit slice; `None` where no overview row is held or it is not a JSON object.
+pub fn pc_station_overview_slice(db : sql::Sql, address : String) -> sql::SqlResult[Option[String]] {
+  let query = "SELECT CASE WHEN json_valid(s.json) AND json_type(s.json) = 'object' THEN " +
+  "(SELECT json_group_object(o.key, json(" +
+  "CASE o.key " +
+  "WHEN 'autoChats' THEN CASE WHEN json_type(s.json, '$.autoChats.enabled') IS NOT NULL THEN json_object('enabled', s.json -> '$.autoChats.enabled') ELSE json_object() END " +
+  "WHEN 'mesh' THEN CASE WHEN json_type(s.json, '$.mesh.reached') IS NOT NULL THEN json_object('reached', s.json -> '$.mesh.reached') ELSE json_object() END " +
+  "ELSE s.json -> o.fullkey END)) " +
+  "FROM json_each(s.json) AS o " +
+  "WHERE o.key IN ('profiles', 'connects', 'machineLogins', 'machineProfileBindings', 'sharing', 'shareAllowAuto', 'profileWithheld', 'claudeTokenSignIn', 'canManageAcp', 'profileDisabledModels', 'autoChats', 'mesh')) " +
+  "END FROM station AS s WHERE s.address = ? AND s.kind = 'overview'"
+  match db.all(query, params=[base_codec::json_str(address)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) =>
+    if rows.length() == 0 {
+      sql::SqlResult::Ok(None)
+    } else {
+      sql::SqlResult::Ok(sql::col_opt_text(rows[0], 0))
+    }
+  }
 }

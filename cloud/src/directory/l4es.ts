@@ -229,13 +229,13 @@ export class DirectoryCompute {
   }
 
   /** What waking `station` asks of its provider: the binding and its sandbox there (hub.ts `wakeTarget`). */
-  async wakeTarget(workspace: string, station: string): Promise<{ error: "l4es_not_bound" | "station_not_managed" | "l4es_unreachable" } | (L4esAccess & { sandbox_id: number })> {
-    const row = this.#db.one("SELECT external_id FROM managed_stations WHERE workspace = ? AND station = ? AND provider = 'l4es'", workspace, station);
+  async wakeTarget(workspace: string, station: string): Promise<{ error: "l4es_not_bound" | "station_not_managed" | "l4es_unreachable" } | (L4esAccess & { sandbox_id: number; managed: string })> {
+    const row = this.#db.one("SELECT id, external_id FROM managed_stations WHERE workspace = ? AND station = ? AND provider = 'l4es'", workspace, station);
     const access = await this.#access(workspace);
     if (!access) return { error: "l4es_not_bound" };
     if (!row?.external_id) return { error: "station_not_managed" };
     if (!access.token) return { error: "l4es_unreachable" };
-    return { ...access, token: access.token, sandbox_id: Number(row.external_id) };
+    return { ...access, token: access.token, sandbox_id: Number(row.external_id), managed: row.id as string };
   }
 
   /** Bindings kept before tokens were sealed (pasted wake tokens), sealed in place: run once as the Directory starts. */

@@ -348,7 +348,7 @@ fn build_listed_chat(
   archive_hint : String = "done",
   lang : String = "zh",
 ) -> (base_codec::Json, Option[Int64], Int64, Bool, Option[String]) {
-  let members = marks.members
+  let members = marks.member_index
   let session = match j_opt_str(raw, "session") {
     Some(s) => s
     None => row_id

@@ -187,6 +187,8 @@ pub fn ClientCore::attach_station_transport(
     }
     if !reuse_existing {
       let ev = StationEvents::new(target_ws, station, self.db, self.outbox, transport)
+      ev.kept_docs = self.station_searches
+      ev.handoff.wants_queue = self.station_wants
       ev.woke.reports = Some(self.client_reports)
       ev.set_event_stream(event_stream, mesh_lock_retry_at=mesh_lock_retry_at)
       ev.woke.mesh_health_k = mesh_health_k
@@ -641,6 +643,52 @@ pub fn ClientCore::station_event_keys(self : ClientCore) -> Array[String] {
 }
 
 /// Look up the `StationEvents` bound to `station` (primary or extra attached station).
+/// What each station's stream asks for looked at at the end of each turn of the core's thread
+/// (`settle_station_wants`), every change of a turn as one: a page left and one shown in one turn ask nothing anew.
+pub fn ClientCore::defer_station_wants(self : ClientCore) -> Unit {
+  let q : Array[String] = []
+  self.station_wants = Some(q)
+  self.events.handoff.wants_queue = Some(q)
+  for st in self.extra_events.keys() {
+    match self.extra_events.get(st) {
+      Some(ev) => ev.handoff.wants_queue = Some(q)
+      None => ()
+    }
+  }
+}
+
+/// Whether a station's stream's wants changed since the end of the last turn.
+pub fn ClientCore::station_wants_dirty(self : ClientCore) -> Bool {
+  match self.station_wants {
+    Some(q) => q.length() > 0
+    None => false
+  }
+}
+
+/// The end of a turn of the core's thread: the stations whose wants changed in it each looked at once
+/// (`StationEvents::reconcile_wants`); the others not at all.
+pub fn ClientCore::settle_station_wants(self : ClientCore) -> Unit {
+  match self.station_wants {
+    Some(q) => {
+      if q.length() == 0 {
+        return
+      }
+      let stations : Array[String] = []
+      for st in q {
+        stations.push(st)
+      }
+      q.clear()
+      for st in stations {
+        match self.station_events(st) {
+          Some(ev) => ev.reconcile_wants(self.rt)
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+}
+
 pub fn ClientCore::station_events(self : ClientCore, station : String) -> Option[StationEvents] {
   if station == self.station {
     Some(self.events)
@@ -656,8 +704,9 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.client_reports.station_traces.remove(station)
   self.forget_station_contact(station)
   let st_ws = self.resolve_station_workspace(station)
-  self.profiles_overview.forget_workspace(st_ws)
+  self.profiles_overview.forget_station(st_ws, station)
   self.forget_profile_rows_workspace(st_ws)
+  self.profile_parts.forget_station(station)
   self.search_stamps.clear()
   self.workspace_marks.changed(station, [])
   self.chat_move_reads.remove(station)
@@ -803,6 +852,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.link_cards.clear_shown()
   self.workspace_marks.clear()
   self.cache_usage_requests.clear()
+  self.cache_usage_read = None
   self.chat_pages.clear()
   self.opened_kept.clear()
   self.transcripts.histories.clear()

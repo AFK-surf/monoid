@@ -1,0 +1,112 @@
+import "base_codec"
+import "crypto"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+test "claude setup_token quota: Checked ok routes through Probe, never QuotaAny, and preserves ok reading" {
+  let dir = scratch("claude-setup-token-quota")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let now = 1700000000000L
+
+  let cc_home = dir + "/homes/cc-tok"
+  debug_assert(station_sys::mkdir_p(cc_home), "mkdir cc_home")
+  let token = "sk-ant-oat01-test-setup-token-value"
+  let creds = base_codec::json_obj([
+    ("claudeAiOauth", base_codec::json_obj([
+      ("accessToken", base_codec::json_str(token)),
+      ("scopes", base_codec::json_arr([base_codec::json_str("user:inference")])),
+      ("expiresAt", sql_db::int64_to_json(now + 3600000L)),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(cc_home + "/.credentials.json", base_codec::json_stringify(creds).to_bytes(), mode=384), "write setup token creds")
+
+  let cc_prof = base_codec::json_obj([
+    ("id", base_codec::json_str("cc-tok")),
+    ("name", base_codec::json_str("cc-tok")),
+    ("runtime", base_codec::json_str("claude")),
+    ("home", base_codec::json_str("homes/cc-tok")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+  let codex_prof = base_codec::json_obj([
+    ("id", base_codec::json_str("cx-sub")),
+    ("name", base_codec::json_str("cx-sub")),
+    ("runtime", base_codec::json_str("codex")),
+    ("home", base_codec::json_str("homes/cx-sub")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([cc_prof, codex_prof]))])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write config.json")
+
+  let (door, pool) = br_make_door(dir)
+  let owner = wt_test_owner(dir)
+
+  debug_assert(is_local_claude_setup_token_at(dir, cc_prof, now), "cc-tok detected as local claude setup_token")
+  debug_assert(!is_local_claude_setup_token_at(dir, codex_prof, now), "cx-sub is not claude setup_token")
+  debug_assert(!is_local_claude_setup_token_at(dir, br_lent_profile("cc-tok", "host-a"), now), "borrowed profile is not local setup_token")
+
+  // 1) Claude setup_token Checked -> ok with then=false and prev_quota=None: must enqueue Probe, NEVER QuotaAny.
+  let ok_check = base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(now))])
+  keep_checked_at(db, "cc-tok", ok_check, "", false, now)
+  door.checked_follow_up_quota_at(None, db, owner, "cc-tok", false, "ok", None, Some(cc_prof), now)
+
+  let mut probes = 0
+  let mut quota_anys = 0
+  for pj in ajq_drain_pool_jobs(pool) {
+    match pj.work {
+      Probe(pid, _, tok, _, _) => {
+        debug_assert(pid == "cc-tok" && tok == token, "Probe targets cc-tok with setup token")
+        probes += 1
+      }
+      QuotaAny(_, _, _, _) => quota_anys += 1
+      _ => ()
+    }
+  }
+  debug_assert(probes == 1, "expected 1 Probe job for claude setup_token")
+  debug_assert(quota_anys == 0, "must never enqueue QuotaAny for claude setup_token")
+
+  // Stored quota was not clobbered to unsupported.
+  let (_, stored_after_probe_submit) = status_of(db, "cc-tok")
+  match stored_after_probe_submit {
+    Some(q) => debug_assert(field(q, "state") != "unsupported", "must not overwrite with unsupported")
+    None => ()
+  }
+
+  // 2) Existing ok reading with matching generation stays ok (never overwritten with unsupported).
+  let gen = crypto::sha256_hex(token.to_bytes())
+  let ok_quota = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("windows", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("5h")), ("usedPercent", base_codec::json_int(12))])])),
+    ("checkedAt", sql_db::int64_to_json(now)),
+  ])
+  keep_quota_at(db, "cc-tok", ok_quota, now)
+  owner.quota_generation.set("cc-tok", gen)
+  let _ = door.token_quota_at(None, db, owner, "cc-tok", false, None, now + 1000L)
+  let (_, stored_ok) = status_of(db, "cc-tok")
+  debug_assert(match stored_ok { Some(q) => field(q, "state") == "ok"; None => false }, "ok quota preserved")
+
+  // 3) Non-setup-token subscription (Codex) still enqueues QuotaAny on Checked -> ok with prev_quota=None.
+  door.checked_follow_up_quota_at(None, db, owner, "cx-sub", false, "ok", None, Some(codex_prof), now)
+  let mut cx_quota_anys = 0
+  for pj in ajq_drain_pool_jobs(pool) {
+    match pj.work {
+      QuotaAny(pid, _, _, _) if pid == "cx-sub" => cx_quota_anys += 1
+      _ => ()
+    }
+  }
+  debug_assert(cx_quota_anys == 1, "codex subscription still enqueues QuotaAny")
+
+  // 4) Negative background AskHost token occupying `in_flight_host` releases slot on empty HostSaid without clobbering `ok` quota.
+  let neg_token = -7L
+  door.tokens.borrowed.in_flight_host.set(neg_token, "host-a")
+  door.tokens.borrowed.lanes.set("host-a", HostAskLane::{ running: 1, waiting: [] })
+  let res_hs = door.apply_host_said_core(db, neg_token, "cc-tok", false, "", "", false, "", now + 2000L)
+  debug_assert(res_hs.is_ok(), "apply_host_said_core ok for empty background HostSaid")
+  debug_assert(!door.tokens.borrowed.in_flight_host.contains(neg_token), "negative AskHost token released from in_flight_host")
+  debug_assert(door.tokens.borrowed.lanes.length() == 0, "host-a lane released")
+  let (_, stored_after_hs) = status_of(db, "cc-tok")
+  debug_assert(match stored_after_hs { Some(q) => field(q, "state") == "ok"; None => false }, "ok quota preserved after background HostSaid")
+
+  db.close()
+}

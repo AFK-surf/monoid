@@ -285,7 +285,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(Status(profile,recheck,restricted,reply))) => self.status_asked(w,profile,reply,recheck=recheck,restricted=restricted)
       Ok(Some(StatusUpdated(profile))) => self.status_updated(w,profile)
       Ok(Some(Statuses(queue))) => self.statuses = Some(queue)
-      Ok(Some(Events(queue))) => self.lending.events = Some(queue)
+      Ok(Some(Events(queue))) => { self.lending.events = Some(queue); self.pool_said_role() }
       Ok(Some(CopilotLease(profile,rejected,reply))) => self.borrow_copilot_lease(w,profile,rejected,reply)
       Ok(Some(SlotClaim(profile,session,force,reply))) => self.claim_borrowed_slot(sh_now(w),profile,session,force,reply)
       Ok(Some(SlotRelease(session))) => self.release_borrowed_slot(session)
@@ -864,6 +864,7 @@ fn num_or0(v : base_codec::Json) -> base_codec::Json { match v { Num(_,_) => v; 
 // config.json's profiles with share `id`'s copy from `host` made or changed as `got` says, and its home: only a copy
 // is ever written over, a profile of this station's own never, by its id or its share's.
 fn copy_into(list : Array[base_codec::Json], id : String, host : String, given : base_codec::Json, got : base_codec::Json, common : Array[String]) -> Result[(Array[base_codec::Json],String),String] {
+  if nonportable_acp(given) { return Err("station.share.acpLocalOnly") }
   let mut at = -1
   for i in 0..<list.length() {
     let share = jget(list[i],"share")

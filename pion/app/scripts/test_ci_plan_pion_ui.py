@@ -103,6 +103,25 @@ class PlanPionUiTest(unittest.TestCase):
                 msg=p,
             )
 
+    def test_client_core_test_only_skips_host_fullstack_and_ui_check(self) -> None:
+        res = plan_paths(["pion/client-core/test/parity-stateful.test.mjs"])
+        self.assertEqual(
+            res,
+            {k: k in ("client_core_test", "client_core_contract") for k in ALL_KEYS},
+        )
+        res_shell = plan_paths(["pion/client-core/test/shell-contract-parity.test.mjs"])
+        self.assertEqual(
+            res_shell,
+            {k: k in ("client_core_test", "client_core_contract", "ui_check") for k in ALL_KEYS},
+        )
+
+    def test_sqlite_ffi_runs_client_core_and_fullstack_only(self) -> None:
+        res = plan_paths(["pion/station/packages/sqlite_ffi/native/station_sqlite.c"])
+        self.assertEqual(
+            res,
+            {k: k in ("client_core_test", "client_core_contract", "fullstack") for k in ALL_KEYS},
+        )
+
     def test_plugin_protocol_and_registry_run_the_app_suites_too(self) -> None:
         # (settings links them for a plugin ask's card, whatever the core)
         for p in (
@@ -131,6 +150,14 @@ class PlanPionUiTest(unittest.TestCase):
                 },
                 msg=p,
             )
+
+    def test_app_recordings_run_the_contract_too(self) -> None:
+        for p in ("pion/app/e2e/traces/open-chat.trace", "pion/app/e2e/tapes/scroll.trace"):
+            res = plan_paths([p])
+            self.assertTrue(res["client_core_contract"], msg=p)
+            self.assertTrue(res["ui_check"], msg=p)
+            self.assertFalse(res["client_core_test"], msg=p)
+        self.assertFalse(plan_paths(["pion/app/e2e/flows/x.txt"])["client_core_contract"])
 
     def test_station_reads_run_the_fullstack_step_alone(self) -> None:
         # (the station's store and reads the app's full-stack test runs over: that step, nothing of the app's else)
@@ -198,7 +225,7 @@ class PlanPionUiTest(unittest.TestCase):
             # (and the contract job: its stateful parity runs the TypeScript core whole beside the Pion core)
             expected = {k: (k in ("client_core_test", "client_core_contract")) for k in ALL_KEYS}
             self.assertEqual(res, expected, msg=p)
-        for p in ("client/core-ts/test/station-fixture.ts", "client/core-ts/pnpm-lock.yaml", "shared/moved-from.ts", "rules/js/rules.js"):
+        for p in ("client/core-ts/test/station-fixture.ts", "client/core-ts/test/views-rig.ts", "station/test/fixtures/vault-vectors.json", "client/core-ts/pnpm-lock.yaml", "shared/moved-from.ts", "rules/js/rules.js"):
             self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
             self.assertTrue(plan_paths([p])["client_core_contract"], msg=p)
 
@@ -391,7 +418,8 @@ class PlanPionUiTest(unittest.TestCase):
         """Pure-Pion Linux jobs support optional L4ES runner routing with ubuntu-24.04 fallback;
         JDK/Android-SDK jobs stay pinned to ubuntu-24.04; every workflow job is explicitly classified."""
         expected_expr = (
-            "${{ github.repository == 'AFK-surf/monoid' "
+            "${{ github.event_name != 'pull_request' "
+            "&& github.repository == 'AFK-surf/monoid' "
             "&& (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' "
             "&& (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' "
             "&& (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}"

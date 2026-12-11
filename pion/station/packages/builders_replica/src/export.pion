@@ -1396,16 +1396,16 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     Ok(None) => 0.0
     Err(e) => return Err(e)
   }
-  let has_ep = match self.db.all_ordered("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entry_proposals'", []) {
-    Ok(rs) => rs.length() > 0
+  let has_ep = match self.db.has_schema("table", "entry_proposals") {
+    Ok(b) => b
     Err(_) => false
   }
-  let has_po = match self.db.all_ordered("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'proposal_outcomes'", []) {
-    Ok(rs) => rs.length() > 0
+  let has_po = match self.db.has_schema("table", "proposal_outcomes") {
+    Ok(b) => b
     Err(_) => false
   }
-  let has_df = match self.db.all_ordered("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deferred_files'", []) {
-    Ok(rs) => rs.length() > 0
+  let has_df = match self.db.has_schema("table", "deferred_files") {
+    Ok(b) => b
     Err(_) => false
   }
   // A session's own rows, but for its threads (which `session_rows` enters).

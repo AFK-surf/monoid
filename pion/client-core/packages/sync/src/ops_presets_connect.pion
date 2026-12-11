@@ -137,7 +137,7 @@ fn ops_preset_profile_request(op : String, params : base_codec::Json) -> OpResul
     return make_station_op(params, "POST", "/machine-sessions", Some(p_pick(params, ["runtime", "id"])), OpEffect::None)
   }
   if op == "profile.add" {
-    return make_station_op(params, "POST", "/profiles", Some(p_pick(params, ["runtime", "access"])), OpEffect::Overview)
+    return make_station_op(params, "POST", "/profiles", Some(p_pick(params, ["runtime", "name", "access", "acp", "env"])), OpEffect::Overview)
   }
   if op == "profile.useMachineLogin" {
     return make_station_op(params, "POST", "/profiles/machine", Some(p_pick(params, ["runtime"])), OpEffect::Overview)

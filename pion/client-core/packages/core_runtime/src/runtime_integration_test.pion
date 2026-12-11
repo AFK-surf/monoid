@@ -238,6 +238,10 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     self.db_log.push("open:" + name)
     return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(id))]))
   }
+  // (what a held turn asks of the shell, no statement: answered as a shell that ran none)
+  if op == "sql.total" {
+    return shell::AskResult::Ok(base_codec::json_obj([("calls", base_codec::json_int(0)), ("us", base_codec::json_int(0))]))
+  }
   if op == "sql.close" {
     self.closes.push(self.db_name_of(args))
     self.db_log.push("close:" + self.db_name_of(args))
@@ -430,6 +434,21 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
       let kind = ks[i].slice(at + 1, ks[i].length())
       if (whole && kind == param_text(p, 0)) || (!whole && addr >= param_text(p, 0) && addr < param_text(p, 1) && kind == param_text(p, 2)) {
         self.station_docs.remove(ks[i])
+      }
+    }
+  } else if stmt == store::sql_station_doc_by_ws_kind() {
+    let lo = param_text(p, 0)
+    let hi = param_text(p, 1)
+    if param_text(p, 2) == "overview" {
+      let addrs = self.overviews.keys()
+      addrs.sort()
+      for i in 0..<addrs.length() {
+        if addrs[i] >= lo && addrs[i] < hi {
+          match self.overviews.get(addrs[i]) {
+            Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(addrs[i]), base_codec::json_str("overview"), base_codec::json_str(j), base_codec::json_null()]))
+            None => ()
+          }
+        }
       }
     }
   } else if stmt == "SELECT address, kind, json, confirmed FROM station WHERE kind = ? ORDER BY address" {

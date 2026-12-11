@@ -1173,14 +1173,14 @@ test "Duo files and settings have no legacy workspace switch" {
 }
 
 ///|
-test "non-native workspace panels retain their existing tall layout" {
+test "non-native workspace panels: as tall as what they hold, not a share of the window" {
   for platform in [0, 2] {
     let t = native_chat(951.0, 669.0, false, platform=platform)
     sfpages::open_workspaces(sffixture::fixture("chat"), sf::Anchor::At(32.0, 16.0, 150.0, 38.0))
     t.run_for(ui::move_most_ms)
     let panels = collections::arr_filter(t.semantics(), fn(s) { !s.hidden && s.role == view::Role::Dialog })
     if !(panels.length() > 0) { panic("assertion failed at duo_wbtest.mbt:1121: expected true") }
-    if !(panels[0].rect.3 >= 450.0) { panic("assertion failed at duo_wbtest.mbt:1122: non-native panel height changed: \{dmath::format_double_shortest(panels[0].rect.3)}") }
+    if !(panels[0].rect.3 < 669.0 * 0.7 - 1.0) { panic("assertion failed at duo_wbtest.mbt:1122: non-native panel a share of the window, not its rows' height: \{dmath::format_double_shortest(panels[0].rect.3)}") }
   }
 }
 

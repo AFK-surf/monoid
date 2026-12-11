@@ -551,6 +551,7 @@ fn ClientCore::personal_refresh_k(
   // (none answering, the cloud read: not for a read the Hub's stations were left out of, whose cloud is a hint alone)
   cloud : Bool = true,
   corroborate : Bool = false,
+  on_taking : () -> Unit = fn() -> Unit { () },
 ) -> Unit {
   self.personal_loaded_k(fence, fn() -> Unit {
     // (what is kept not read: no read goes by a lock not known, `#read` failing the refresh)
@@ -629,9 +630,9 @@ fn ClientCore::personal_refresh_k(
               }
               None => k(Ok(None))
             }
-          }, record=Some((cs, replace_now)), pin_failed=fn(e) { storage_error[0] = Some(e) })
+          }, record=Some((cs, replace_now)), pin_failed=fn(e) { storage_error[0] = Some(e) }, on_taking=on_taking)
         }
-        None => if cloud { self.personal_read_cloud_k(fence, n, no, k, corroborate=corroborate) } else { k(Ok(None)) }
+        None => if cloud { self.personal_read_cloud_k(fence, n, no, k, corroborate=corroborate, on_taking=on_taking) } else { k(Ok(None)) }
       }
     }, join=join)
   })
@@ -706,6 +707,7 @@ fn ClientCore::personal_read_cloud_k(
   no : Option[Int],
   k : (Result[Option[LockRead], protocol::CoreError]) -> Unit,
   corroborate : Bool = false,
+  on_taking : () -> Unit = fn() -> Unit { () },
 ) -> Unit {
   let sub = fence.sub
   let may = fn() -> Bool { self.personal_fence_broken(fence).is_none() }
@@ -726,14 +728,14 @@ fn ClientCore::personal_read_cloud_k(
       }
       // Cloud Account DO is account-wide across every workspace: explicit empty `entries: []` (or a valid chain for
       // WAL resume) confirms absence of any competing root; malformed responses or invalid chains stay fail-closed.
-      let cloud_fresh = entries_explicit && (corroborate || self.personal_unasked().length() == 0) && (entries.length() == 0 || personal_check(entries, sub).is_some())
+      let cloud_fresh = entries_explicit && (corroborate || self.personal_unasked().length() == 0) && (entries.length() == 0 || personal_check(entries, sub, self.verified_person_crypto()).is_some())
       let store_fresh = if corroborate && (self.personal_unasked().length() > 0 || rd.unanswered.length() > 0) { false } else { cloud_fresh }
       let made = match no {
         Some(x) => Some(self.personal_heard_of(x, [entries], cloud_fresh, if self.personal_stations().length() == 0 { true } else { rd.reached_answered }, [], unanswered=rd.unanswered, store_fresh=Some(store_fresh)))
         None => None
       }
       k(Ok(made))
-    }, record=if entries.length() > 0 { Some(([entries], false)) } else { None }, pin_failed=fn(e) { storage_error[0] = Some(e) })
+    }, record=if entries.length() > 0 { Some(([entries], false)) } else { None }, pin_failed=fn(e) { storage_error[0] = Some(e) }, on_taking=on_taking)
   }
   let fg_corroborate = corroborate && self.person_lock_entries.length() == 0
   let unasked_now = self.personal_unasked()

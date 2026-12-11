@@ -102,7 +102,7 @@ decide() {
   windows_natives=false
   if has '^(client/shell/|libs/mesh-transport/|client/Cargo\.(toml|lock)$|vendor/|client/hermes-host/engine/|scripts/native\.ts$)'; then windows_natives=true; fi
   # Standalone workflows that never affect launcher-windows, check-station, check-core, or check-mac.
-  local standalone_wf='^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid-ci-r2-signer\.yml$|pion-(ui|station|station-main|updater|tui)\.yml$)'
+  local standalone_wf='^\.github/workflows/(mbui-|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid-ci-r2-signer\.yml$|pion-(ui|station|station-main|updater|tui)\.yml$)'
   # The launcher's and the screen's tests on Windows (launcher-windows: the launcher's own code there, a renew under
   # stillfail-station-w; the screen's service pipe and view), for a change to either, to the Windows installer that
   # hands over through the launcher, or to CI's own files.
@@ -120,6 +120,13 @@ decide() {
   core_tests=false
   core_test_paths=$_plan_core_test_paths
   if has "$core_test_paths" || has '^scripts/check\.sh$' || has_but '^\.github/' "$standalone_wf"; then core_tests=true; fi
+  # The Pion core's scale gate (pipeline.yml's pion-scale-gate, a branch's alone: on main its corpus is made by
+  # scale-corpus.yml): for a change to the Pion core or what it is built on, to the gate's own files and the rig its
+  # corpus is made by, or to how it runs. A change to the TypeScript core alone does not run it: no Pion code changed
+  # for it to hold back (that the rig still makes the corpus is check.sh's "the checked-in real-size corpus made again",
+  # the core's typecheck of real-size-corpus-names.ts, and main's scale-corpus.yml).
+  pion_scale=false
+  if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(pion/client-core/(packages/|pion\.(toml|lock)$|scripts/real-size-corpus\.mjs$|test/(pion-scale-[a-z.]+|wasm-sql-support|real-size-replay|parity-b6d2-budgets-support)\.mjs$)|pion/(base|rules|sched)/(packages/|pion\.(toml|lock)$)|pion/plugin_sdk/packages/plugin_proto/|pion/plugin_registry/packages/plugin_registry/|pion/station/packages/sqlite_ffi/|client/core-ts/test/(real-size(-asked)?|views-rig)\.ts$|scripts/(scale-gate\.ts|plan\.sh)$|pion/app/TOOLCHAIN$|\.github/workflows/(pipeline|scale-corpus)\.yml$)'; then pion_scale=true; fi
   # Exercise the GitHub-hosted web and Mac release paths, without secrets or publishing, when their CI changes.
   release_smoke=false
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] || has '^(\.github/workflows/pipeline\.yml$|\.github/deploy\.sh$|\.github/actions/(setup|natives|pion-ui)/|scripts/release\.sh$)'; }; then release_smoke=true; fi
@@ -130,7 +137,7 @@ decide() {
   check_mac=false
   if has '^(station/native/helper/|station/native/launcher/|vendor/(PermissionFlow|serve-sim)/|pion/app/scripts/(ios-product-test\.(sh|m)|ios-bundle\.sh)$|pion/app/native/apple_product\.h$|pion/app/ios/|pion/app/packages/stillfail_host/native/stillfail_(reports_apple|move_applications_mac)(_test)?\.m$|pion/app/native/core_mode_switch(_test)?\.[ch]$|pion/app/packages/stillfail_host/native/stillfail_host_(dual|pushed_apple)(_test)?\.[cm]$)' || has_but '^\.github/' "$standalone_wf"; then check_mac=true; fi
   # Queue only the Rust test shards whose sources, vendored crates, or build setup changed
-  # (all 9 crates when range=all or setup-native-linux/setup-linux/setup-mac changed).
+  # (all 8 crates when range=all or setup-native-linux/setup-linux/setup-mac changed).
   local rust_all=false
   if [ "${range:-}" = all ] || has '^\.github/actions/setup-(native-linux|linux|mac)/'; then rust_all=true; fi
   local rust_crates=()
@@ -142,7 +149,6 @@ decide() {
   if [ "$rust_all" = true ] || has '^station/native/screen-linux/'; then rust_crates+=('{"crate":"screen-linux","dir":"station/native/screen-linux"}'); fi
   if [ "$rust_all" = true ] || has '^libs/mesh-transport/'; then rust_crates+=('{"crate":"mesh-transport","dir":"libs/mesh-transport"}'); fi
   if [ "$rust_all" = true ] || has '^(client/(shell|iroh-wasm)/|libs/mesh-transport/|client/Cargo\.(toml|lock)$|vendor/)'; then rust_crates+=('{"crate":"client","dir":"client"}'); fi
-  if [ "$rust_all" = true ] || has '^client/pdf-wasm/'; then rust_crates+=('{"crate":"pdf-wasm","dir":"client/pdf-wasm"}'); fi
   if [ ${#rust_crates[@]} -gt 0 ]; then
     check_rust=true
     local _saved_ifs="$IFS"
@@ -163,7 +169,7 @@ decide() {
   # Branch PR non-blocking signal: run side rigs + locks-moved suites when core-ts auth/host/protocol/lock/vault paths, station lock paths, or e2e harnesses change.
   # (a branch: the real core cold started under the pure-Pion web app, to its sign-in page: pipeline.yml's check-cold-start)
   cold_start=false
-  if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(client/(core-ts|i18n)/|shared/|rules/js/|pion/app/(packages/|web/|pion\.(toml|lock)$|TOOLCHAIN$|scripts/(build-stillfail\.sh|cold-start-web\.mjs)$)|pion/ui/(packages/|pion\.(toml|lock)$)|pion/client-core/|scripts/plan\.sh$|\.github/workflows/pipeline\.yml$|\.github/actions/(setup|node)/)'; then cold_start=true; fi
+  if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(client/(core-ts|i18n)/|shared/|rules/js/|pion/app/(packages/|web/|pion\.(toml|lock)$|TOOLCHAIN$|scripts/(build-stillfail\.sh|cold-start-web\.mjs)$)|pion/ui/(packages/|pion\.(toml|lock)$)|pion/client-core/(packages/|pion\.(toml|lock)$)|scripts/plan\.sh$|\.github/workflows/pipeline\.yml$|\.github/actions/(setup|node)/)'; then cold_start=true; fi
   side_core=false
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(client/core-ts/src/(hosts/|core\.ts$|core/|auth-gen\.ts$|client-auth\.ts$|store\.ts$|protocol\.ts$|topic-policy\.ts$|station/(calls|link)\.ts$|sync/cloud\.ts$|views/(lock|vault)\.ts$|personal-lock\.ts$|adb\.ts$|lock-.*\.ts$)|station/src/(mesh/(lock-.*|person-chains|device-keys)\.ts$|cloud/(log-keep|presence|person-sync|vault-lock)\.ts$)|pion/station-main/packages/station_cloud/src/(presence|person_sync|vault_lock)\.pion$|client/core-ts/e2e/|scripts/side\.sh$|scripts/e2e-local\.sh$)'; then side_core=true; fi
   # Keep mac-build on macOS when macOS-specific station startup or bundle layout inputs change.
@@ -194,6 +200,7 @@ print() {
     echo "launcher_windows=$launcher_windows"
     echo "station_tests=$station_tests"
     echo "core_tests=$core_tests"
+    echo "pion_scale=$pion_scale"
     echo "release_smoke=$release_smoke"
     echo "check_mac=$check_mac"
     echo "check_rust=$check_rust"

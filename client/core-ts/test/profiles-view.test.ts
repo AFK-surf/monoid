@@ -8,6 +8,9 @@ import { apiCredits, profile as shownProfile, times } from "../src/present.ts";
 import { choices, models, runtimes, runnableOn, servingIn } from "../src/views/models.ts";
 import { stationProfileSummary, workspaceProfiles } from "../src/views/profiles.ts";
 import { profilesOverview } from "../src/views/profiles-overview.ts";
+import { topicKey } from "../src/protocol.ts";
+import { largeModelCatalog, overviewOf } from "./real-size.ts";
+import { setup, ui } from "./views-rig.ts";
 
 holdLanguage();
 
@@ -990,4 +993,49 @@ test("an account pool's copy is its own row, usable by its station's word on the
   assert.deepEqual(stationProfileSummary(mini.overview, mini, byId).profileStates, {}, "usable with no station of its host here");
   const unreached = station(B, "mini", true, [{ ...copy, share: { ...pooled, reachable: false, poolName: "Team pool" } }]);
   assert.deepEqual(stationProfileSummary(unreached.overview, unreached, new Map([[B, unreached]])).profileStates, { "claude-sub-1": { text: "Team pool 离线", tone: "red" } });
+});
+
+test("the account detail stays small and the model panel exposes all 334 models in bounded pages", async () => {
+  const t = setup({ all: true });
+  const station = "ws/maple";
+  const id = "openrouter-maple-0";
+  const catalog = largeModelCatalog();
+  const data = overviewOf(t.host.nowMs(), 0);
+  const account = { ...data.profiles.find((p: { id: string }) => p.id === id), models: catalog, disabledModels: [], named: [catalog[0]], check: { state: "ok", checkedAt: 1, detail: "", models: catalog } };
+  t.set({ topic: "workspace", workspace: "ws" }, { id: "ws", name: "Acme", role: "owner", stations: [{ id: "maple", name: "Maple" }], members: [] });
+  t.set({ topic: "overview", station }, { ...data, profileModelDelta: true, modelMakers: { [catalog[0]]: { maker: "google" } }, profiles: [account] });
+  const asked = { scope: "ws", station, id };
+  const detail = ui();
+  t.subscribe(1, { topic: "profileDetail", ...asked });
+  await t.read(detail, 1);
+  assert.equal(detail.value.profile.id, id);
+  assert.equal(detail.value.profile.availableCount, 334);
+  assert.ok(Buffer.byteLength(JSON.stringify(detail.value)) < 8192);
+  for (const field of ["available", "makers", "names", "series", "models", "disabledModels", "named"]) {
+    assert.equal(detail.value.profile[field], undefined, field);
+  }
+  assert.equal(detail.value.profile.check.models, undefined);
+
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  let number = 2;
+  do {
+    const page = ui();
+    const topic = { topic: "profileModels", ...asked, ...(cursor === undefined ? {} : { cursor }) };
+    t.subscribe(number, topic);
+    await t.read(page, number++);
+    assert.equal(page.value.profileModelDelta, true, topicKey(topic));
+    assert.equal(page.value.totalCount, cursor === undefined ? catalog.length : undefined);
+    assert.equal(page.value.enabledCount, cursor === undefined ? catalog.length : undefined);
+    assert.ok(Buffer.byteLength(JSON.stringify(page.value)) <= 24 * 1024, topicKey(topic));
+    for (const item of page.value.items) {
+      assert.ok(!seen.has(item.id), item.id);
+      seen.add(item.id);
+      if (item.id === catalog[0]) assert.equal(item.maker, "gemini");
+    }
+    cursor = page.value.nextCursor;
+    assert.equal(page.value.hasMore, cursor !== undefined);
+    assert.ok(number < 20);
+  } while (cursor !== undefined);
+  assert.deepEqual([...seen].sort(), catalog.toSorted());
 });

@@ -116,7 +116,7 @@ fn seg(s : String) -> String { http::url_decode(s.replace("+","%2B")) }
 
 fn said_error(status : Int, words : String) -> host_http::Reply { reply(status,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(words))]))) }
 
-fn header_lang(headers : String) -> String { match base_codec::json_parse(headers) { Ok(h) => field(h,"stillfail-lang"); Err(_) => "" } }
+fn header_lang(headers : String) -> String { station_ops::core_lang_of(headers) }
 
 // The words of whoever asks: their language, else the station's.
 fn words_in(w : World, data : String, lang : String) -> host_upkeep::Words {
@@ -518,6 +518,7 @@ fn bind_single_in(db : sql_db::Db, owner : TurnOwner, data : String, cfg : base_
     // else the first that may, on the connect's model, else its account's)
     let run = match local_bind_pick(w,db,owner,cfg,optional(ws),optional(home),bind,runtime) {
       Some(r) => r
+      None if runtime == "acp" => return Err("The ACP connect must bind one enabled profile that serves its model in the home workspace")
       None => {
         let named = if field(bind,"profile") != "" { field(bind,"profile") } else { match prop(bind,"profiles") { Arr(ps) if ps.length() > 0 => jtext(ps[0]); _ => "" } }
         let (rt,prof,resolved) = resolve_connect_profile(data,runtime,named)
@@ -650,6 +651,11 @@ fn ConnectsDoor::start_registrar(self : ConnectsDoor, w : World, s : Scope) -> U
 // Whether a member's request was taken by a door (`route`'s answer): answered now, or later by its job.
 fn answered_now(ask : host_mesh::MemberAsk, taken : Option[Option[host_http::Reply]]) -> Bool {
   match taken {
+    // (a read kept for the members' read lane, which answers it: `read_later`)
+    Some(Some(raw)) if is_later(raw) => {
+      hand_reads(raw.body)
+      true
+    }
     Some(Some(raw)) => {
       ask.answer_projected(raw.status, "application/json", raw.body, once_compat_project)
       true

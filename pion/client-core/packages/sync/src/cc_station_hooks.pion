@@ -373,9 +373,8 @@ fn ClientCore::wire_station_hooks(
   self.ensure_search_chat_observer()
   let chat_gen_cell = self.station_searches.chat_table_gen
   events.chat_gen_of = Some(fn() -> Int64 { chat_gen_cell.gen })
-  events.on_search_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64) -> Unit {
-    self.search_chats_committed(st, rows, before_gen, after_gen)
-  }
+  events.rd.held = self.overview_readings
+  events.rd.on_changed = fn(st : String) -> Unit { self.overview_readings_changed(st) }
   events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived_touched : Bool) -> Unit {
     self.opened_chats_committed(st, rows, before_gen, after_gen, archived_touched)
   }

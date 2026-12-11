@@ -8,7 +8,7 @@ Narrower rules:
 - `station/src/mesh/AGENTS.md`: mesh base, ways and relays, station name and icon
 - `station/src/rig/AGENTS.md`: task-only stations, ownership, signed grants, mode switch, devices
 - `station/src/share/AGENTS.md`: shared agent memory, team skills, presets, starred models, profiles following the whitelist
-- `station/src/ops/AGENTS.md`: storage manifest, logs, background yielding, bounded walks, self-memory, stdin backpressure
+- `station/src/ops/AGENTS.md`: storage manifest, logs, background yielding, bounded walks, self-memory, stdin backpressure, agents' cgroup scopes
 - `station/src/move/AGENTS.md`, `station/src/replica/AGENTS.md`: migration, chat handovers, backups, retirement (off)
 - `station/docker/AGENTS.md`: Docker
 - `station/src/screens/AGENTS.md`: clipboard privacy marks, pointer lock, gamepads
@@ -39,7 +39,7 @@ Narrower rules:
 - State is one SQLite file, `stillfail.db` (`station/src/store/store.ts`, `station/src/store/schema.ts`), one writer on the main thread. Reads, card pages, checkpoints, backfills, replica export/restore run in the reader and its builders (`pion/station`, `station/src/read/pool.ts`, `station/src/read/mb-reader.ts`, `station/src/replica/`): no JS workers, no TypeScript fallback. Schema repairs (`Readers.repairEdits`) run on the writer, retrying on busy without blocking. Parity references: `station/test/reference/`, `station/test/workers/`.
 - Two processes open `stillfail.db` during a handover: each connection sets a busy timeout, each writing transaction starts `BEGIN IMMEDIATE` (`scripts/check.sh`).
 - Station reads carry no UI words (the core's: `client/core-ts/src/chat-row.ts` `worded`, `entries.ts` `authorNameOf`, local pages, `station.files.*` refusals, `inScript`); only station notices and Comma messages do (`station/src/read/pool.ts` `SAID`).
-- Every read uses an index and a limit; a new read gets a bounded test (`station/test/*-bounded.test.ts`). New indexes come from background backfills sharing one permit (`station/src/read/*-builder.ts`, `station/src/store/backfill.ts`); bound reads another way until then.
+- Every read uses an index and a limit; a new read gets a bounded test (`station/test/*-bounded.test.ts`) and a journey of the scale gate (`station/test/scale-reads.test.ts`, or a reason in its `NOT_MEASURED`): what it runs and touches at three times the station is held to what it answers, its tables only fall (`scripts/scale-gate.ts`; what a change sets going, `station/test/scale-propagate.test.ts`). New indexes come from background backfills sharing one permit (`station/src/read/*-builder.ts`, `station/src/store/backfill.ts`); bound reads another way until then.
 - Threads are append-only logs (edits append, Slack deletes ignored, readers merge); migrations go forward only; every change is pushed on `GET /events` (`station/src/api/events.ts`).
 - A Comma Task index's chats-only build reads only the chats the store's changes name (`station/src/comma/module.ts` `movedOf`, Pion `CommaBridge::nudge_rows`), so a write that changes what `outflowChats` says of a chat must tell a change naming its chat or session; one that tells none waits for the hourly whole build.
 - No per-person or per-chat permission inside a workspace: every member and agent reads every chat (private too); agents share one OS user and database. Only workspaces are isolated. Never propose or build per-chat visibility: it is by design unless the owner changes it.

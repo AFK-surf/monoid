@@ -792,9 +792,15 @@ export const CUT_OFF_AT =
   "SELECT ended_at FROM turns WHERE session_key = ?1 AND detail = 'other: cut off by restart' ORDER BY started_at DESC LIMIT 1";
 export const CUT_OFF_LAST =
   "SELECT trim(replace(replace(substr(text, 1, 140), char(13), ' '), char(10), ' ')) AS text FROM entries WHERE thread = ?1 AND kind = 'message' AND author_kind = 'agent' AND author = ?2 AND at <= ?3 AND text IS NOT NULL ORDER BY n DESC LIMIT 1";
+/// A session's latest turn and the one before (`crashResumable`).
+export const CRASH_RESUMABLE = "SELECT kind, detail, declared, about_n, ended_at FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 2";
 export const CUT_OFF_LED = "SELECT 1 AS led FROM opened_chats WHERE child_station = '' AND child = ?1 AND led = 1";
 export const CUT_OFF_LET_BE =
   "INSERT OR REPLACE INTO cut_off_let_be (session, turn, at) SELECT session_key, id, ?2 FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1";
+// The chats a person started past their account's concurrency cap (capAdmitted, admitOverCap): one text each with
+// host_sessions `cap_queue.pion`. Read by its key.
+export const CAP_ADMITTED = "SELECT profile FROM cap_admitted WHERE session = ?1";
+export const CAP_ADMIT = "INSERT OR REPLACE INTO cap_admitted (session, profile, at) VALUES (?1, ?2, ?3)";
 export { writeCompressed } from "./archive.ts";
 export type { UsageCall, UsageFile, UsageFor, UsageGroup, UsageTurn } from "./usage.ts";
 
@@ -1406,7 +1412,7 @@ export class Store {
   }
 
   insertSession(s: NewSession): void {
-    s = { ...s, connect: ownName(s.connect) };
+    s = { ...s, connect: ownName(s.connect), ...(s.runtime === "acp" ? { profilePinned: true, profiles: [s.profile] } : {}) };
     const list = s.profiles !== undefined ? (s.profiles && s.profiles.length > 0 ? s.profiles : null) : (s.profilePinned ? [s.profile] : null);
     // Pinned to a pool of one unless told it is not (a session on another account, borrowed while that one was off).
     const pinned = list !== null ? list.length === 1 && s.profilePinned !== false : (s.profilePinned ?? false);
@@ -1437,13 +1443,14 @@ export class Store {
   }
 
   /// A runtime change is one setting: readers must never see a runtime paired with another's profile or model.
-  setSessionRuntime(key: string, runtime: string, profile: string, pinned: boolean, model: string | null, effort: string | null, fast: boolean | null, context: number | null, profiles?: string[] | null): void {
+  setSessionRuntime(key: string, runtime: string, profile: string, pinned: boolean, model: string | null, effort: string | null, fast: boolean | null, context: number | null, profiles?: string[] | null, resetTranscript = false): void {
     const list = profiles !== undefined ? (profiles && profiles.length > 0 ? profiles : null) : (pinned ? [profile] : null);
     // Before this field existed a station with the ordered index could already have changed runtime. Its first
     // transcript recovers the original. Without the index no older station could have made such a change.
     const first = hasRuntimeOrderIndex(this.db)
       ? "(SELECT runtime FROM runtime_sessions INDEXED BY runtime_sessions_ordered WHERE session_key = ?9 ORDER BY at, rowid LIMIT 1), " : "";
-    this.#updateSession(key, `UPDATE sessions SET original_runtime = COALESCE(original_runtime, ${first}runtime), runtime = ?1, profile = ?2, profile_pinned = ?3, profiles = ?4, model = ?5, effort = ?6, fast = ?7, speed = NULL, tui = NULL, context = ?8 WHERE key = ?9`, runtime, profile, flag(pinned), list !== null ? JSON.stringify(list) : null, model, effort, optFlag(fast), context, key);
+    const reset = resetTranscript ? ", runtime_session_id = NULL, compactions = NULL, context_before = NULL" : "";
+    this.#updateSession(key, `UPDATE sessions SET original_runtime = COALESCE(original_runtime, ${first}runtime), runtime = ?1, profile = ?2, profile_pinned = ?3, profiles = ?4, model = ?5, effort = ?6, fast = ?7, speed = NULL, tui = NULL, context = ?8${reset} WHERE key = ?9`, runtime, profile, flag(pinned), list !== null ? JSON.stringify(list) : null, model, effort, optFlag(fast), context, key);
   }
 
   /// A session's model and effort from its next start on (null: the runtime's default).
@@ -2518,6 +2525,18 @@ export class Store {
     };
   }
 
+  /// Whether a crash's cut off of `key` is taken up again by itself where the station is set to (hub.ts `recover`;
+  /// host_sessions `crash_resumable`, the same statement): its latest turn is under way, has said no state it ends in
+  /// but a wait (about a post or not) and asks nothing (a turn retried, as `endCutOff` binds its notice), and is not the resume of one a
+  /// restart cut off (a crash it brings on itself: left for a person, so a crash loop never runs on by itself).
+  crashResumable(key: string): boolean {
+    const [last, before] = this.#all(CRASH_RESUMABLE, key);
+    if (last === undefined || last.ended_at !== null) return false;
+    // (a wait may say which progress post it is about; a turn that said nothing must ask nothing)
+    if (!(last.declared === "waiting" || (last.declared === null && last.about_n === null))) return false;
+    return !(last.kind === "resume" && before?.detail === "other: cut off by restart");
+  }
+
   /// Whether an agent leads session `key` (chat_create for me): a chat cut off taken up after its leader
   /// (host_sessions `cut_off_led`, the same statement).
   cutOffLed(key: string): boolean {
@@ -2532,6 +2551,27 @@ export class Store {
     this.#with(() => {
       for (const key of keys) this.#run(CUT_OFF_LET_BE, key, at);
     });
+  }
+
+  /// The profile session `key` was started on past its account's concurrency cap by a person (a retry or a reply to it
+  /// queued), on which the cap never queues it again (accounts.ts `runOn`); null: none. Asked as each turn starts, so
+  /// kept in memory once read (as `sessionWs`): only `admitOverCap` and deleting the session change it, and this
+  /// station's writer alone writes it; read inside a transaction, it is not kept.
+  capAdmitted(key: string): string | null {
+    if (this.#capAdmittedOf.has(key)) return this.#capAdmittedOf.get(key)!;
+    const row = this.#one(CAP_ADMITTED, key);
+    const profile = row !== undefined && typeof row.profile === "string" && row.profile !== "" ? row.profile : null;
+    if (!this.db.isTransaction) this.#capAdmittedOf.set(key, profile);
+    return profile;
+  }
+  readonly #capAdmittedOf = new Map<string, string | null>();
+
+  /// Session `key` was started on `profile` past its account's concurrency cap, as a person asked (`capAdmitted`).
+  admitOverCap(key: string, profile: string): void {
+    if (this.capAdmitted(key) === profile) return;
+    this.#run(CAP_ADMIT, key, profile, this.now());
+    if (this.db.isTransaction) this.#capAdmittedOf.delete(key);
+    else this.#capAdmittedOf.set(key, profile);
   }
 
   /// Who opened session `child` of this station, if another agent did.
@@ -3100,6 +3140,8 @@ export class Store {
         this.#run("DELETE FROM session_usage WHERE session = ?", key);
         this.#run("DELETE FROM pending_proposals WHERE author = ?", key);
         this.#run("DELETE FROM session_creators WHERE session_key = ?", key);
+        this.#run("DELETE FROM cap_admitted WHERE session = ?", key);
+        this.#capAdmittedOf.delete(key);
         this.#run("DELETE FROM sessions WHERE key = ?", key);
         this.#wsOf.delete(key);
         for (const [token, of] of this.#tokenKey) if (of === key) this.#tokenKey.delete(token);

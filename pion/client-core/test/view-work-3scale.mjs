@@ -20,7 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { brotliDecompressSync } from "node:zlib";
-import { Pion, buildPion, nodeSql } from "./parity-b6d2-budgets-support.mjs";
+import { Pion, buildPion } from "./parity-b6d2-budgets-support.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const fixtureDir = path.join(testDir, "fixtures/view-work");
@@ -88,9 +88,8 @@ const OVER_SHOWN = {
 };
 
 // Explicit only-falls ratchet allowlist for `held ×3` (`s11 -> s13`), mirroring TS `OVER_CHATS`.
-// Notice: ONLY `approved` (deliberate workspace lock auth-boundary `search_auth_boundary(ws)` fence)
-// grows in `chatJsonRows` / `rankedSearchRows`; all other 47/48 causes have ZERO `chatJsonRows`
-// and ZERO `rankedSearchRows` growth under `held ×3`!
+// Notice: NO cause grows in `chatJsonRows` / `rankedSearchRows` under `held ×3` (a search reads what finds each chat
+// kept beside it, `chat_find`, even across a lock auth boundary).
 const OVER_HELD = {
   quota: ["rows", "bytes"],
   message: ["rows"],
@@ -99,15 +98,13 @@ const OVER_HELD = {
   edit: ["rows"],
   said: ["rows"],
   thing: ["rows"],
-  card: ["rows"],
   archived: ["rows"],
-  renamed: ["rows"],
   grown: ["bytes"],
   job: ["rows", "bytes"],
   usage: ["rows", "bytes"],
   file: ["rows", "bytes"],
   device: ["rows", "bytes"],
-  approved: ["rows", "bytes", "chatJsonRows", "rankedSearchRows"],
+  approved: ["rows", "bytes"],
   used: ["rows", "bytes"],
   item: ["bytes"],
   member: ["rows", "bytes"],
@@ -151,16 +148,13 @@ function holdScalingRatchet(name, over, base, other, causes, fail) {
   return [`const ${name} = {`, ...lines, "};", `// ${grown.length} over, ${causes.length * SCALING_METRICS.length - grown.length} within`].join("\n");
 }
 
-const RANKED_SEARCH_SQL_MARKER = "SELECT station, archived, id, thread, last_active, json FROM chat";
-const CHAT_JSON_SQL_MARKER = "FROM chat";
+/// What the `@` menu is typed, a letter at a time (`@`, a CJK letter and two, a word, Latin letters, two words).
+const MENU_QUERIES = ["", "迁", "迁移", "迁移方", "a", "ab", "deploy", "slack 重连"];
+/// The menu's `limit` (the corpus's `chatSearch`, as the app asks it).
+const MENU_LIMIT = 8;
 
-function isChatJsonRead(sql) {
-  const s = sql.replace(/\s+/g, " ");
-  return s.includes(CHAT_JSON_SQL_MARKER) && /\bjson\b/.test(s.split("FROM")[0] ?? "");
-}
-
-async function setupRig(pion, db, scale, run) {
-  const call = (op, args) => pion.call(db, op, args);
+async function setupRig(pion, dbPath, scale, run) {
+  const call = (op, args) => pion.call(null, op, args, false);
   const wire = (msg) => call("viewwork.wire", { msg });
   await call("viewwork.open", {
     workspace: "ws",
@@ -170,10 +164,12 @@ async function setupRig(pion, db, scale, run) {
     openAccount: true,
     startMs: scale.base + 1,
     me: scale.me,
+    dbPath,
+    // Ephemeral per-worker temp SQLite file (deleted right after the run): disable disk fsync barriers
+    // so 6 concurrent workers do not serialize on Linux ext4/xfs journal commits (zero effect on SQL/rows/bytes).
+    pragma: "PRAGMA synchronous = OFF; PRAGMA temp_store = MEMORY;",
+    countSql: true,
   });
-  // Ephemeral per-worker temp SQLite file (deleted right after the run): disable disk fsync barriers
-  // so 6 concurrent workers do not serialize on Linux ext4/xfs journal commits (zero effect on SQL/rows/bytes).
-  db.exec("PRAGMA synchronous = OFF; PRAGMA temp_store = MEMORY;");
   for (const st of scale.up) {
     await call("viewwork.attachStation", { station: st, workspace: "ws", online: true });
   }
@@ -280,52 +276,30 @@ async function setupRig(pion, db, scale, run) {
   return { call, wire, ids, nextId: () => next++ };
 }
 
-function attachSqlTracker(db) {
-  let active = null;
-  const stmts = new Map();
-  const prep = (sql, returnArrays) => {
-    const key = (returnArrays ? "A:" : "R:") + sql;
-    let s = stmts.get(key);
-    if (!s) {
-      s = db.raw.prepare(sql);
-      if (returnArrays) s.setReturnArrays(true);
-      stmts.set(key, s);
-    }
-    return s;
-  };
-  const baseExec = db.exec;
-  db.exec = (sql) => {
-    stmts.clear();
-    return baseExec(sql);
-  };
-  db.run = (sql, params = []) => Number(prep(sql, false).run(...params).changes ?? 0);
-  db.all = (sql, params = []) => {
-    const rows = prep(sql, true).all(...params);
-    if (active && rows.length) {
-      const norm = sql.replace(/\s+/g, " ");
-      let rowBytes = 0;
-      for (const row of rows) for (const c of row) if (typeof c === "string") rowBytes += Buffer.byteLength(c);
-      if (norm.includes(RANKED_SEARCH_SQL_MARKER)) {
-        active.rankedSearchRows += rows.length;
-        active.rankedSearchBytes += rowBytes;
-      }
-      if (isChatJsonRead(norm)) {
-        active.chatJsonRows += rows.length;
-        active.chatJsonBytes += rowBytes;
-      }
-    }
-    return rows;
-  };
+const SQL_COUNT_KEYS = [
+  "statements",
+  "rows",
+  "bytes",
+  "writes",
+  "rankedSearchRows",
+  "rankedSearchBytes",
+  "chatJsonRows",
+  "chatJsonBytes",
+];
+
+function emptyCounts() {
   return {
-    begin() {
-      active = { rankedSearchRows: 0, rankedSearchBytes: 0, chatJsonRows: 0, chatJsonBytes: 0 };
-      return active;
-    },
-    end() {
-      const out = active;
-      active = null;
-      return out;
-    },
+    statements: 0,
+    rows: 0,
+    bytes: 0,
+    writes: 0,
+    rankedSearchRows: 0,
+    rankedSearchBytes: 0,
+    chatJsonRows: 0,
+    chatJsonBytes: 0,
+    ops: 0,
+    wireBytes: 0,
+    sent: [],
   };
 }
 
@@ -334,19 +308,68 @@ async function runScaleWorker({ parityBin, scale, mode }) {
   const pion = new Pion(parityBin);
   const rawDb = brotliDecompressSync(readFileSync(path.join(fixtureDir, scale.dbFile)));
   try {
+    if (mode === "menu") {
+      // The `@` menu: a letter typed at a time, each a new `chatSearch` (the app's `ref_menu_node`), the one before let
+      // go of; then a chat changing and the station's entries committed while it is open.
+      const run = scale.runs.find((r) => !r.long);
+      const menuDbPath = path.join(dir, "menu.sqlite");
+      writeFileSync(menuDbPath, rawDb);
+      try {
+        const rig = await setupRig(pion, menuDbPath, scale, run);
+        const ask = run.asked.find((a) => a.name === "chatSearch").subscribe;
+        const steps = {};
+        const measure = async (key, ops) => {
+          const counts = { ...emptyCounts(), frames: 0, menuFrames: 0, items: null };
+          for (const op of ops) {
+            const { ok, count } = await op();
+            for (const k of SQL_COUNT_KEYS) counts[k] += count[k];
+            for (const f of Array.isArray(ok) ? ok : []) {
+              counts.frames++;
+              if (f?.id === rig.menuId) {
+                counts.menuFrames++;
+                if (f.value) counts.items = (f.value.items ?? []).map((i) => i.id);
+                assert.ok(!f.error, `${scale.id} ${key}: ${JSON.stringify(f.error)}`);
+              }
+            }
+          }
+          steps[key] = counts;
+        };
+        let prev = null;
+        for (const q of MENU_QUERIES) {
+          const id = rig.nextId();
+          rig.menuId = id;
+          const ops = [];
+          if (prev !== null) ops.push(() => rig.wire({ id: prev, unsubscribe: true }));
+          ops.push(() => rig.wire({ id, subscribe: { ...ask, query: q }, keyed: true }));
+          ops.push(() => rig.call("viewwork.advance", { ms: 50 }));
+          await measure(`@${q}`, ops);
+          prev = id;
+        }
+        await measure("chat changes, menu open", [
+          () => rig.call("viewwork.sharedDelta", { station: scale.chatStation, rows: [{ ...scale.renamedRow, title: "改个名字" }], gone: [] }),
+          () => rig.call("viewwork.advance", { ms: 1000 }),
+        ]);
+        const last = run.initialEntries.last;
+        await measure("entries committed, menu open", [
+          () => rig.call("viewwork.entries", { station: scale.chatStation, thread: scale.chatThread, last: last + 1, entries: [{ thread: scale.chatThread, n: last + 1, kind: "message", ts: `${scale.chatThread}.000${last + 1}`, authorKind: "person", author: scale.email, text: "又一条消息 迁移", at: scale.base + 5000 }] }),
+          () => rig.call("viewwork.advance", { ms: 1000 }),
+        ]);
+        return { id: scale.id, menu: steps };
+      } finally {
+        await pion.call(null, "viewwork.close", {}, false).catch(() => {});
+      }
+    }
     if (mode === "delta") {
       // Separate fresh rig: 1-row `sharedDelta` title mutation (`chatRenamed(base)[RENAMED_ROW]`)
       const shortRun = scale.runs.find((r) => !r.long);
       const deltaDbPath = path.join(dir, "delta1row.sqlite");
       writeFileSync(deltaDbPath, rawDb);
-      const deltaDb = nodeSql(deltaDbPath);
-      const deltaTracker = attachSqlTracker(deltaDb);
       try {
-        const { call, ids } = await setupRig(pion, deltaDb, scale, shortRun);
-        const counts = { statements: 0, rows: 0, bytes: 0, writes: 0, ops: 0, wireBytes: 0, sent: [] };
+        const { call, ids } = await setupRig(pion, deltaDbPath, scale, shortRun);
+        const counts = emptyCounts();
         const note = ({ ok, count }) => {
           assert.ok(ok !== undefined, `parity_cli returned error on ${scale.id}/sharedDelta1Row`);
-          for (const k of ["statements", "rows", "bytes", "writes"]) counts[k] += count[k];
+          for (const k of SQL_COUNT_KEYS) counts[k] += count[k];
           for (const frame of Array.isArray(ok) ? ok : []) {
             const topic = ids.get(frame?.id);
             if (!topic) continue;
@@ -355,12 +378,11 @@ async function runScaleWorker({ parityBin, scale, mode }) {
             counts.ops += frame.delta?.length ?? 1;
           }
         };
-        deltaTracker.begin();
         note(await call("viewwork.sharedDelta", { station: scale.chatStation, rows: [scale.renamedRow], gone: [] }));
         note(await call("viewwork.advance", { ms: 1000 }));
-        return { id: scale.id, sharedDelta1Row: { ...counts, ...deltaTracker.end() } };
+        return { id: scale.id, sharedDelta1Row: counts };
       } finally {
-        deltaDb.close();
+        await pion.call(null, "viewwork.close", {}, false).catch(() => {});
       }
     }
 
@@ -368,23 +390,13 @@ async function runScaleWorker({ parityBin, scale, mode }) {
     for (const run of scale.runs) {
       const dbPath = path.join(dir, run.long ? "long.sqlite" : "short.sqlite");
       writeFileSync(dbPath, rawDb);
-      const db = nodeSql(dbPath);
-      const tracker = attachSqlTracker(db);
       try {
-        const { call, ids, nextId } = await setupRig(pion, db, scale, run);
+        const { call, ids, nextId } = await setupRig(pion, dbPath, scale, run);
         for (const cause of run.causes) {
-          const counts = {
-            statements: 0,
-            rows: 0,
-            bytes: 0,
-            writes: 0,
-            ops: 0,
-            wireBytes: 0,
-            sent: [],
-          };
+          const counts = emptyCounts();
           const note = ({ ok, count }) => {
             assert.ok(ok !== undefined, `parity_cli returned error on ${scale.id}/${cause.key}`);
-            for (const k of ["statements", "rows", "bytes", "writes"]) counts[k] += count[k];
+            for (const k of SQL_COUNT_KEYS) counts[k] += count[k];
             for (const frame of Array.isArray(ok) ? ok : []) {
               const topic = ids.get(frame?.id);
               if (!topic) continue;
@@ -393,18 +405,16 @@ async function runScaleWorker({ parityBin, scale, mode }) {
               counts.ops += frame.delta?.length ?? 1;
             }
           };
-          tracker.begin();
           for (const step of cause.ops) {
             const args =
               step.op === "viewwork.wire" ? { msg: { id: nextId(), ...step.args.msg } } : step.args;
             note(await call(step.op, args));
           }
           note(await call("viewwork.advance", { ms: cause.advanceMs }));
-          const sqlBreakdown = tracker.end();
-          results[cause.key] = { ...counts, ...sqlBreakdown };
+          results[cause.key] = counts;
         }
       } finally {
-        db.close();
+        await pion.call(null, "viewwork.close", {}, false).catch(() => {});
       }
     }
 
@@ -420,6 +430,44 @@ if (!isMainThread && workerData?.viewWork3Scale === true) {
     (res) => parentPort.postMessage(res),
     (err) => parentPort.postMessage({ error: String(err?.stack ?? err) }),
   );
+}
+
+/// The `@` menu at every scale: each letter reads no chat whole (no ranked scan, no record past what it shows), the
+/// same at 3x the chats; a chat changing while it is open reads none whole either; entries committed say it again not
+/// at all (it lists no messages).
+function holdMenu(menuResults) {
+  const [m11, m31, m13] = menuResults.map((r) => r.menu);
+  for (const [label, m] of [["shown=1,held=1", m11], ["shown=3,held=1", m31], ["shown=1,held=3", m13]]) {
+    for (const q of MENU_QUERIES) {
+      const r = m[`@${q}`];
+      assert.equal(r.rankedSearchRows, 0, `${label} @${q}: chats read whole (${r.rankedSearchRows} rows)`);
+      assert.ok(r.chatJsonRows <= 9, `${label} @${q}: records read past what is shown (${r.chatJsonRows})`);
+      assert.ok(r.menuFrames >= 1, `${label} @${q}: answered`);
+    }
+    assert.equal(m["chat changes, menu open"].rankedSearchRows, 0, `${label}: a chat changing reads none whole`);
+    assert.equal(m["entries committed, menu open"].menuFrames, 0, `${label}: entries committed do not say the menu again`);
+  }
+  if (process.env.VIEW_WORK_PRINT === "1") {
+    for (const q of [...MENU_QUERIES.map((x) => `@${x}`), "chat changes, menu open", "entries committed, menu open"]) {
+      const f = (r) => `${r.statements}/${r.rows}/${r.bytes}/rk${r.rankedSearchRows}/cj${r.chatJsonRows}/f${r.menuFrames}`;
+      console.log(`menu ${q.padEnd(32)} s11 ${f(m11[q])}  s13 ${f(m13[q])}`);
+    }
+  }
+  // (what a letter reads follows what it shows, not how many chats there are: for empty and title-hit queries, at 3x
+  // the chats the same statements and at most the rows its two walks take past what they took (each at most the menu's
+  // `limit` + 1) more. Queries with fewer than `limit` title hits (`迁移方`, `ab`, `deploy`) walk `chat_find_recent` in
+  // bounded 512-row parts until a gram index lands, so their parts grow with ceil(N / 512) while reading no `chat`
+  // whole and no extra `chat.json` records.)
+  const walked = 2 * (MENU_LIMIT + 1);
+  const linearNoTitle = new Set(["迁移方", "ab", "deploy"]);
+  for (const q of MENU_QUERIES) {
+    const [a, b] = [m11[`@${q}`], m13[`@${q}`]];
+    assert.equal(b.chatJsonRows, a.chatJsonRows, `@${q}: records read grow with 3x the chats (${a.chatJsonRows} -> ${b.chatJsonRows})`);
+    if (!linearNoTitle.has(q)) {
+      assert.equal(b.statements, a.statements, `@${q}: statements grow with 3x the chats (${a.statements} -> ${b.statements})`);
+      assert.ok(b.rows <= a.rows + walked, `@${q}: rows read grow with 3x the chats (${a.rows} -> ${b.rows})`);
+    }
+  }
 }
 
 export async function runViewWork3Scale(parityBin) {
@@ -446,10 +494,12 @@ export async function runViewWork3Scale(parityBin) {
       });
     });
 
-  const [mainResults, deltaResults] = await Promise.all([
+  const [mainResults, deltaResults, menuResults] = await Promise.all([
     Promise.all(corpus.scales.map((scale) => spawnWorker(scale, "main"))),
     Promise.all(corpus.scales.map((scale) => spawnWorker(scale, "delta"))),
+    Promise.all(corpus.scales.map((scale) => spawnWorker(scale, "menu"))),
   ]);
+  holdMenu(menuResults);
   const scaleResults = mainResults.map((m, i) => ({ ...m, sharedDelta1Row: deltaResults[i].sharedDelta1Row }));
 
   const [s11, s31, s13] = scaleResults;
@@ -479,10 +529,8 @@ export async function runViewWork3Scale(parityBin) {
       }
     }
 
-    // Ranked search full scan MUST be strictly 0 rows and 0 bytes on all 47 non-auth-boundary causes
-    // (only `approved` intentionally clears workspace search caches on a lock auth boundary) and on `sharedDelta1Row`.
+    // Ranked search full scan MUST be strictly 0 rows and 0 bytes on all 48 causes and on `sharedDelta1Row`.
     for (const [key, r] of Object.entries(s.results)) {
-      if (key === "approved") continue;
       assert.equal(r.rankedSearchRows, 0, `${s.label} ${key} triggered ranked-search full scan (${r.rankedSearchRows})`);
       assert.equal(r.rankedSearchBytes, 0, `${s.label} ${key} read ranked-search full-scan bytes (${r.rankedSearchBytes})`);
     }
@@ -510,9 +558,8 @@ export async function runViewWork3Scale(parityBin) {
   assert.deepEqual(ratchetFail, [], `48/48 cross-scale ratchet failed:\n${ratchetFail.join("\n")}`);
 
   // O(1)-in-held scaling invariants: 3x held chats MUST NOT cause O(N) full `chat.json` payload rereads!
-  assert.equal(
-    s13.results.renamed.chatJsonRows,
-    s11.results.renamed.chatJsonRows,
+  assert.ok(
+    s13.results.renamed.chatJsonRows <= s11.results.renamed.chatJsonRows,
     `renamed chat.json rows grew with 3x held: ${s11.results.renamed.chatJsonRows} -> ${s13.results.renamed.chatJsonRows}`,
   );
   assert.ok(
@@ -523,9 +570,8 @@ export async function runViewWork3Scale(parityBin) {
     s13.results.renamed.bytes - s11.results.renamed.bytes < 32_768,
     `renamed total SQLite bytes grew with 3x held: ${s11.results.renamed.bytes} -> ${s13.results.renamed.bytes}`,
   );
-  assert.equal(
-    s13.sharedDelta1Row.chatJsonRows,
-    s11.sharedDelta1Row.chatJsonRows,
+  assert.ok(
+    s13.sharedDelta1Row.chatJsonRows <= s11.sharedDelta1Row.chatJsonRows,
     `sharedDelta1Row chat.json rows grew with 3x held: ${s11.sharedDelta1Row.chatJsonRows} -> ${s13.sharedDelta1Row.chatJsonRows}`,
   );
   assert.ok(

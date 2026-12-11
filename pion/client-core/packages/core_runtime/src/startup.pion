@@ -158,6 +158,9 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   core.utc_offset_min = pion_core_utc_offset_min(pion_core_wall_now_ms())
   core.utc_offset_at = Some(fn(at : Int64) -> Int { pion_core_utc_offset_min(at) })
   core.set_spent_clock_us(Some(fn() -> Int64 { pion_core_mono_us() }))
+  // (what each station's stream asks for settled once a wake, every change of the app's messages before it as one:
+  // `core_runtime.pion` `pion_core_runtime_on_wake`)
+  core.defer_station_wants()
   let account_prefs = seed_core_prefs(db, prefs_map, core, prefs_read=prefs_read, prefs_unread=prefs_unread[0], ws_rows_opt=if startup_ws_unreadable { None } else { Some(startup_ws_rows) }, ws_unreadable=startup_ws_unreadable, keep_foreign_ws=accounts.length() > 1)
   if comma.is_none() {
     let reporting_prefs = if prefs_map.get("reports") is Some(base_codec::Json::Str("off")) {

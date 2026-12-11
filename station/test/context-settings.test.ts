@@ -25,26 +25,37 @@ test("the cold-cache threshold is editable by managers, validated, and saved ind
       body: Buffer.from(JSON.stringify(body)),
       viewer: { sub: "a", email: "a@x", name: "A", role, workspace: "w", device: "d" },
     });
-    assert.deepEqual(contextView(config.raw()), { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: false });
+    assert.deepEqual(contextView(config.raw()), { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: false, resumeAfterCrash: false });
     assert.equal((await route.handle(request("member", { afreshAbove: 2 }), [])).status, 403);
     for (const bad of [-1, "2", null]) assert.equal((await route.handle(request("admin", { afreshAbove: bad }), [])).status, 400);
     assert.equal((await route.handle(request("admin", {}), [])).status, 400);
     assert.equal((await route.handle(request("admin", { afreshWhenCold: true }), [])).status, 200);
     assert.equal((await route.handle(request("admin", { afreshAbove: 2.5 }), [])).status, 200);
-    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: true, afreshAbove: 2.5, agyColdAfterHour: false });
+    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: true, afreshAbove: 2.5, agyColdAfterHour: false, resumeAfterCrash: false });
     assert.equal((await route.handle(request("admin", { afreshWhenCold: false }), [])).status, 200);
-    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 2.5, agyColdAfterHour: false });
+    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 2.5, agyColdAfterHour: false, resumeAfterCrash: false });
     assert.equal((await route.handle(request("admin", { afreshAbove: 0 }), [])).status, 200);
-    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 0, agyColdAfterHour: false });
+    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 0, agyColdAfterHour: false, resumeAfterCrash: false });
     assert.equal((await route.handle(request("admin", { afreshAbove: 1 }), [])).status, 200);
-    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: false });
+    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: false, resumeAfterCrash: false });
     // (an Antigravity CLI chat's hour: off by default, a manager's switch of its own)
     assert.equal((await route.handle(request("member", { agyColdAfterHour: true }), [])).status, 403);
     assert.equal((await route.handle(request("admin", { agyColdAfterHour: "yes" }), [])).status, 400);
     assert.equal((await route.handle(request("admin", { agyColdAfterHour: true }), [])).status, 200);
-    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: true });
+    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: true, resumeAfterCrash: false });
     assert.equal((await route.handle(request("admin", { agyColdAfterHour: false }), [])).status, 200);
     assert.equal(new ConfigFile(dir).raw().agyColdAfterHour, undefined, "off is the default: not written");
+    // (a turn a crash cut off taken up by itself, once: off by default, a manager's switch of its own)
+    assert.equal((await route.handle(request("member", { resumeAfterCrash: true }), [])).status, 403);
+    assert.equal((await route.handle(request("admin", { resumeAfterCrash: 1 }), [])).status, 400);
+    // Wrong twice: told of the first in host_sessions `context_settings`' order, as the Pion station tells it.
+    const twice = await route.handle(request("admin", { resumeAfterCrash: 1, afreshWhenCold: "yes" }), []);
+    assert.deepEqual([twice.status, String(twice.body)], [400, JSON.stringify({ error: "afreshWhenCold is true or false" })]);
+    assert.equal((await route.handle(request("admin", { resumeAfterCrash: true }), [])).status, 200);
+    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: false, resumeAfterCrash: true });
+    assert.equal(hubConfig(new ConfigFile(dir).raw(), dir).resumeAfterCrash, true, "the hub reads it");
+    assert.equal((await route.handle(request("admin", { resumeAfterCrash: false }), [])).status, 200);
+    assert.equal(new ConfigFile(dir).raw().resumeAfterCrash, undefined, "off is the default: not written");
   } finally {
     if (oldConfig === undefined) delete process.env.STILLFAIL_CONFIG;
     else process.env.STILLFAIL_CONFIG = oldConfig;

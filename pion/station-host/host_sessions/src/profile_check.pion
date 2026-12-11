@@ -555,6 +555,12 @@ fn check_profile_checked(
   let access = prop(profile, "access")
   let kind = { let k = field(access, "kind"); if k == "" { "env" } else { k } }
   let runtime = field(profile, "runtime")
+  if runtime == "acp" {
+    return match generic_probe(w,stop,data,profile) {
+      Ok((_,check)) => check
+      Err(detail) => check_result(w,"failed",detail,None,None)
+    }
+  }
   let home = home_of_profile(data, profile)
   let is_machine = prop(profile, "machine") is Bool(true)
   let is_login = prop(access, "login") is Bool(true)

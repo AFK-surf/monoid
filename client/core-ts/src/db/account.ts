@@ -55,9 +55,10 @@ import {
 import { DocsStore, type SyncTagRecord } from "./docs.ts";
 import { JobsStore } from "./jobs.ts";
 import { KEPT_ALL, KeptValues } from "./kept.ts";
-import { KeptCacheStore } from "./kept-cache.ts";
+import { ChatFindState, type ChatFindMaker, type ChatFindMade, chatFindFillAt, chatFindFillPart, ensureChatFind } from "./chat-find.ts";
+import { type CacheChat, type CacheUsageRead, cacheTitles, KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
-import { type ChatColumnsMade, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, CHAT_REMAKE, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, migrate, readSchemaSnapshot, remakeChatTagsMarked, roomRewritten, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
+import { type ChatColumnsMade, CHAT_DERIVE, CHAT_MADE_KEY, CHAT_REMAKE, SAID_FILL, SAID_FILL_KEY, SLACK_FILL_KEY, SLACK_IDENTITY_FILL_KEY, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, SLACK_WHO_FILL_KEY, THREAD_UNREAD_NAME, deriveChatStep, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, ensureThreadUnreadOnOpen, migrate, readSchemaSnapshot, remakeChatTagsStep, roomRewritten, saidFillStep, slackIdentityFillStep, threadUnreadMade, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
 import type { StepCtx, Stepped, Task } from "./maintenance.ts";
 import { SessionsThreadsStore, counted, placeTurn, sameTurns } from "./sessions-threads.ts";
 import { SlackSaidStore, type SlackSaidRange } from "./slack-said.ts";
@@ -98,6 +99,8 @@ export class AccountDb {
   /// What is made of a record and kept beside it (db/kept.ts): a chat list's rows, the overviews' verdicts, the
   /// accounts' rows.
   readonly kept: KeptValues;
+  /// Incremental `chat_find` state: derivation log, bounded search cache, and settle/walk helpers.
+  readonly chatFind = new ChatFindState();
   readonly #runner: Runner;
   #inTx = false;
   /// The stations whose events wrote in this transaction. A write outside an event has no known station.
@@ -156,12 +159,18 @@ export class AccountDb {
   /// What ensureChatColumns left to after the first views (its `later`), made before `#pendingLogNumbers`: the lists
   /// read `chat` first.
   #pendingChat: string[] = [];
+  readonly #derive: Derive;
   /// The chat indexes of `#pendingChat` not made yet: reads naming them run without (schema.ts `asBuilt`).
   readonly #unbuilt = new Set<string>();
   /// What each step of this database's open took, ms (`Data` `OpenTiming`): zero where not timed (no `now`).
   readonly openSteps: Record<string, number> = {};
   /// Whether a resumable background `slack_said` `bot`/`group`/`comma` backfill is pending (`meta`).
   #pendingSlackBotBackfill = false;
+  #pendingSlackFill = false;
+  #pendingSlackWho = false;
+  #pendingSlackIdentity = false;
+  /// Whether a resumable background `said.fill` backfill is pending (`meta`).
+  #pendingSaidFill = false;
 
   constructor(sub: string, name: string, sql: Sql, runner: Runner, derive: Derive, now?: () => number) {
     const timed = <T>(step: string, f: () => T): T => {
@@ -177,6 +186,7 @@ export class AccountDb {
     this.name = name;
     this.sql = sql;
     this.#runner = runner;
+    this.#derive = derive;
     this.found = versionOf(sql);
     this.kept = new KeptValues({
       sql,
@@ -236,14 +246,32 @@ export class AccountDb {
       } catch {
         // Ignore on custom/mock Sql adapters that do not implement journal_size_limit.
       }
-      const metaRows = this.sql.all("SELECT key, value FROM meta WHERE key IN ('account', ?, ?)", [SLACK_SAID_BOT_BACKFILL_KEY, CHAT_REMAKE]);
+      const metaRows = this.sql.all("SELECT key, value FROM meta WHERE key IN ('account', ?, ?, ?, ?, ?, ?, ?)", [
+        SLACK_SAID_BOT_BACKFILL_KEY,
+        CHAT_REMAKE,
+        CHAT_MADE_KEY,
+        SAID_FILL_KEY,
+        SLACK_FILL_KEY,
+        SLACK_WHO_FILL_KEY,
+        SLACK_IDENTITY_FILL_KEY,
+      ]);
       let hadAccount = false;
       let botBackfillDone = false;
       let chatRemake = false;
+      let chatMadeMeta: string | null = null;
+      let saidFillPending = false;
+      let slackFillPending = false;
+      let slackWhoPending = false;
+      let slackIdentityPending = false;
       for (const r of metaRows) {
         if (r[0] === "account") hadAccount = true;
         else if (r[0] === SLACK_SAID_BOT_BACKFILL_KEY && r[1] === SLACK_SAID_BOT_BACKFILL_DONE) botBackfillDone = true;
         else if (r[0] === CHAT_REMAKE) chatRemake = true;
+        else if (r[0] === CHAT_MADE_KEY) chatMadeMeta = String(r[1]);
+        else if (r[0] === SAID_FILL_KEY) saidFillPending = true;
+        else if (r[0] === SLACK_FILL_KEY) slackFillPending = true;
+        else if (r[0] === SLACK_WHO_FILL_KEY) slackWhoPending = true;
+        else if (r[0] === SLACK_IDENTITY_FILL_KEY) slackIdentityPending = true;
       }
       if (!hadAccount) this.sql.run("INSERT INTO meta (key, value) VALUES ('account', ?)", [sub]);
       timed("ensureLetters", () => ensureLetters(sql, snapshot));
@@ -254,19 +282,45 @@ export class AccountDb {
       }
       timed("openMoved", () => this.#chats.openMoved(snapshot));
       timed("openSharedSidecar", () => this.#chats.openSharedSidecar(snapshot));
-      this.#pendingLogNumbers.push(...timed("openSaid", () => this.#logs.openSaid(false, snapshot)));
+      for (const name of timed("openSaid", () => this.#logs.openSaid(false, snapshot))) {
+        if (name === SAID_FILL) saidFillPending = true;
+        else {
+          this.#pendingLogNumbers.push(name);
+          if (name === "entry_edit") this.#unbuilt.add(name);
+        }
+      }
+      this.#pendingSaidFill = saidFillPending;
       timed("openParts", () => this.#docs.openParts(false, snapshot));
       timed("openDetail", () => this.#sessions.openDetail(false, snapshot));
+      try {
+        if (timed("ensureThreadUnreadOnOpen", () => ensureThreadUnreadOnOpen(sql, snapshot))) this.#sessions.firstFound();
+        else this.#pendingLogNumbers.push(THREAD_UNREAD_NAME);
+      } catch {
+        // No room to make it: the first threads are found by FIRST this time.
+      }
       // (after the tables they are kept beside, station_part's: ensureOverviewParts)
       timed("kept.open", () => this.kept.open(KEPT_ALL, snapshot));
       try {
+        // (what finds each chat, beside it: made by the Pion core, kept by the triggers here: chat-find.ts)
+        timed("ensureChatFind", () => ensureChatFind(sql, snapshot));
+      } catch {
+        // No room to make it: the Pion core makes it at its next open.
+      }
+      try {
         const later: string[] = [];
-        this.chatColumnsMade = timed("ensureChatColumns", () => ensureChatColumns(sql, (agents) => ({ state: derive.state({ agents }), watched: derive.watched({ agents }), waiting: derive.waiting?.({ agents }) ?? false }), snapshot, later));
+        this.chatColumnsMade = timed("ensureChatColumns", () => ensureChatColumns(sql, (agents) => ({ state: derive.state({ agents }), watched: derive.watched({ agents }), waiting: derive.waiting?.({ agents }) ?? false }), snapshot, later, chatMadeMeta));
         this.#pendingChat = later;
-        for (const name of later) if (name !== CHAT_REMAKE) this.#unbuilt.add(name);
+        for (const name of later) if (name !== CHAT_REMAKE && name !== CHAT_DERIVE) this.#unbuilt.add(name);
       } catch (e) {
         // (a chat's document SQLite cannot read as JSON: the database is not as written, made again: `data.ts` `#openFile`)
         if (e instanceof Error && /malformed JSON/.test(e.message)) throw e;
+        let hasRecent = false;
+        try {
+          hasRecent = snapshot.indexes.has("chat_recent") && sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'chat_recent'").length > 0;
+        } catch {
+          hasRecent = false;
+        }
+        if (!hasRecent) this.#unbuilt.add("chat_recent");
         // No room to derive them: the rows another core wrote are read by the columns they have, this time.
         console.error("still.fail core: a chat's columns could not be derived:", e instanceof Error ? e.message : String(e));
       }
@@ -274,7 +328,11 @@ export class AccountDb {
       if (chatRemake && !this.#pendingChat.includes(CHAT_REMAKE)) this.#pendingChat.push(CHAT_REMAKE);
       const slackOpened = timed("slack.open", () => this.#slack.open(snapshot, botBackfillDone));
       if (slackOpened.deferAtIndex) this.#pendingLogNumbers.push("slack_said_at");
+      if (slackOpened.deferUserIndex) this.#pendingLogNumbers.push("slack_said_user");
       this.#pendingSlackBotBackfill = slackOpened.backfillBot;
+      this.#pendingSlackFill = slackFillPending || slackOpened.fillSaid;
+      this.#pendingSlackWho = slackWhoPending || slackOpened.fillWho;
+      this.#pendingSlackIdentity = slackIdentityPending || slackOpened.backfillIdentity;
       timed("openEvicted", () => this.#logs.openEvicted(snapshot));
       timed("openLogBytes", () => this.#keptCache.openLogBytes(snapshot));
       timed("openMediaTables", () => this.#keptCache.openMediaTables(snapshot));
@@ -282,6 +340,7 @@ export class AccountDb {
       this.#logs.openSaid(true, snapshot);
       this.#docs.openParts(true, snapshot);
       this.#sessions.openDetail(true, snapshot);
+      if (threadUnreadMade(this.sql, snapshot) && snapshot.indexes.has("chat_recent")) this.#sessions.firstFound();
     }
     this.#bursts = Effect.runSync(Queue.unbounded<void>());
     // The one write fiber: a burst is committed once what started it has run.
@@ -665,14 +724,76 @@ export class AccountDb {
     const out: Task[] = [];
     for (const name of this.#pendingChat) {
       if (name === CHAT_REMAKE) out.push({ name: "chat.remake", step: (ctx) => this.#remakeStep(ctx) });
+      else if (name === CHAT_DERIVE) out.push({ name: "chat.derive", step: (ctx) => this.#deriveStep(ctx) });
       else out.push({ name: `index:${name}`, step: (ctx) => this.#indexStep(ctx, name, () => ensureChatLater(this.sql, name)) });
     }
     for (const name of this.#pendingLogNumbers) out.push({ name: `index:${name}`, step: (ctx) => this.#indexStep(ctx, name, () => ensureLogNumberIndex(this.sql, name, true)) });
+    if (this.#pendingSaidFill) out.push({ name: "said.fill", step: (ctx) => this.#saidFillStep(ctx) });
+    if (this.#pendingSlackFill) out.push({ name: "slack.fill", step: (ctx) => this.#slackFillStep(ctx) });
+    if (this.#pendingSlackWho) out.push({ name: "slack.who", step: (ctx) => this.#slackWhoStep(ctx) });
+    if (this.#pendingSlackIdentity) out.push({ name: "slack.identity", step: (ctx) => this.#slackIdentityStep(ctx) });
     if (this.#pendingSlackBotBackfill) out.push({ name: "slack.bot", step: (ctx) => this.#slackBotStep(ctx) });
+    if (chatFindFillAt(this.sql) !== null) out.push({ name: "chat.find", step: (ctx) => this.#chatFindStep(ctx) });
     this.#pendingChat = [];
     this.#pendingLogNumbers = [];
+    this.#pendingSaidFill = false;
     this.#pendingSlackBotBackfill = false;
+    this.#pendingSlackFill = false;
+    this.#pendingSlackWho = false;
+    this.#pendingSlackIdentity = false;
     return out;
+  }
+
+  /// Settle up to `CHAT_FIND_INLINE` dirty `chat_find` rows inline in the burst's transaction; returns whether rows
+  /// are still left to derive via `chat.find` maintenance.
+  chatFindSettle(key: string, maker: ChatFindMaker): boolean {
+    if (this.readOnly || this.#closed) return false;
+    return this.chatFind.settle(this.sql, key, false, maker, (fn) => this.#write(fn));
+  }
+
+  /// Register task for `chat.find`: marks existing `chat` rows first (`chatFindFillPart`), then derives marked or
+  /// foreign-keyed rows under `key()` in bounded steps (`chatFind.makePart`), calling `onSettled` once all are made
+  /// if a search was answered while rows were left.
+  chatFindTask(key: () => string, maker: ChatFindMaker, onSettled?: () => void): Task {
+    return {
+      name: "chat.find",
+      step: (ctx) => {
+        if (this.readOnly || this.#closed) return { more: false };
+        const at = chatFindFillAt(this.sql);
+        if (at !== null) {
+          const w = ctx.within(() => chatFindFillPart(this.sql, at, ctx.n));
+          if (!("done" in w)) return w;
+          return { more: true };
+        }
+        let made: ChatFindMade[] = [];
+        let gone: [string, string][] = [];
+        const w = ctx.within(() => {
+          made = [];
+          gone = [];
+          const res = this.chatFind.makePart(this.sql, key(), ctx.n, maker);
+          made = res.made;
+          gone = res.gone;
+          return res.more;
+        });
+        if (!("done" in w)) return w;
+        this.chatFind.noted(made, gone);
+        if (!w.done && this.chatFind.owed) {
+          this.chatFind.owed = false;
+          onSettled?.();
+        }
+        return { more: w.done };
+      },
+    };
+  }
+
+  /// One step of `chat.find`: `n` records already there marked (chat-find.ts `chatFindFillPart`). Replaced by
+  /// `chatFindTask` once the views register the row maker.
+  #chatFindStep(ctx: StepCtx): Stepped {
+    const at = chatFindFillAt(this.sql);
+    if (at === null) return { more: false };
+    const w = ctx.within(() => chatFindFillPart(this.sql, at, ctx.n));
+    if (!("done" in w)) return w;
+    return { more: w.done };
   }
 
   /// A step under `budget` (none: as before budgets), in a transaction of its own (`Sql.step`; where the host has no
@@ -762,15 +883,78 @@ export class AccountDb {
     if (!("done" in w)) return w;
     this.#unbuilt.delete(name);
     if (name === "entry_person") this.#logs.markEntryPersonReady();
+    if (name === THREAD_UNREAD_NAME) this.#sessions.firstFound();
     return { more: false };
   }
 
-  /// `chat_agent` and `chat_tag` made again whole (`whole`), the `meta` mark gone with it; every read of them read again.
-  #remakeStep(ctx: StepCtx): Stepped {
-    const w = ctx.within(() => remakeChatTagsMarked(this.sql));
+  /// One page of `chat.derive` (`schema.ts` `deriveChatStep`): derives SQL and core columns together, telling views
+  /// once done.
+  #deriveStep(ctx: StepCtx): Stepped {
+    const derive = this.#derive;
+    const w = ctx.within(() =>
+      deriveChatStep(this.sql, (agents) => ({ state: derive.state({ agents }), watched: derive.watched({ agents }), waiting: derive.waiting?.({ agents }) ?? false }), ctx.n),
+    );
     if (!("done" in w)) return w;
-    this.onCommit({ topics: new Map([["*", { topic: "*" }]]), chats: new Map(), readChats: new Map(), logs: new Map(), firstChats: new Set(), freed: [], came: [] });
-    return { more: false };
+    if (!w.done) {
+      this.onCommit({ topics: new Map([["*", { topic: "*" }]]), chats: new Map(), readChats: new Map(), logs: new Map(), firstChats: new Set(), freed: [], came: [] });
+    }
+    return { more: w.done };
+  }
+
+  /// One page of `chat.remake` (`schema.ts` `remakeChatTagsStep`): reconciles `chat_agent` and `chat_tag` a page at a
+  /// time without clearing them first; every read of them read again once finished.
+  #remakeStep(ctx: StepCtx): Stepped {
+    const w = ctx.within(() => remakeChatTagsStep(this.sql, ctx.n));
+    if (!("done" in w)) return w;
+    if (!w.done) {
+      this.onCommit({ topics: new Map([["*", { topic: "*" }]]), chats: new Map(), readChats: new Map(), logs: new Map(), firstChats: new Set(), freed: [], came: [] });
+    }
+    return { more: w.done };
+  }
+
+  /// One page of `said.fill` (`schema.ts` `saidFillStep`): backfills `said` from `entry` by composite key
+  /// `(station, thread, n)`, telling search views once done.
+  #saidFillStep(ctx: StepCtx): Stepped {
+    const w = ctx.within(() => saidFillStep(this.sql, ctx.n));
+    if (!("done" in w)) return w;
+    if (!w.done) {
+      this.onCommit({ topics: new Map([["*", { topic: "*" }]]), chats: new Map(), readChats: new Map(), logs: new Map(), firstChats: new Set(), freed: [], came: [] });
+    }
+    return { more: w.done };
+  }
+
+  /// One page of `slack.fill` (slack-said.ts `fillSaidStep`).
+  #slackFillStep(ctx: StepCtx): Stepped {
+    const w = ctx.within(() => this.#slack.fillSaidStep(ctx.n));
+    if (!("done" in w)) return w;
+    if (w.done.changed.length > 0) {
+      this.#logs.invalidateUsed();
+      this.#keptCache.invalidate();
+      const changes: Changes = { topics: new Map(), chats: new Map(), readChats: new Map(), logs: new Map(), firstChats: new Set(), freed: [], came: [] };
+      for (const [station, session] of w.done.changed) changes.logs.set(K("slack", station, session), ["slack", station, session]);
+      this.onCommit(changes);
+    }
+    return { more: w.done.more };
+  }
+
+  /// One page of `slack.who` (slack-said.ts `fillWhoStep`).
+  #slackWhoStep(ctx: StepCtx): Stepped {
+    const w = ctx.within(() => this.#slack.fillWhoStep(ctx.n));
+    if (!("done" in w)) return w;
+    if (!w.done) {
+      this.onCommit({ topics: new Map([["*", { topic: "*" }]]), chats: new Map(), readChats: new Map(), logs: new Map(), firstChats: new Set(), freed: [], came: [] });
+    }
+    return { more: w.done };
+  }
+
+  /// One page of `slack.identity` (schema.ts `slackIdentityFillStep`).
+  #slackIdentityStep(ctx: StepCtx): Stepped {
+    const w = ctx.within(() => slackIdentityFillStep(this.sql, ctx.n));
+    if (!("done" in w)) return w;
+    if (!w.done) {
+      this.onCommit({ topics: new Map([["*", { topic: "*" }]]), chats: new Map(), readChats: new Map(), logs: new Map(), firstChats: new Set(), freed: [], came: [] });
+    }
+    return { more: w.done };
   }
 
   /// One session of the `slack_said` `bot` backfill (slack-said.ts `backfillBotStep`).
@@ -798,6 +982,20 @@ export class AccountDb {
         const w = ctx.within(() => this.#keptCache.countLogsStep(ctx.n));
         if (!("done" in w)) return w;
         return { more: w.done };
+      },
+    };
+  }
+
+  /// The logs' counts made again once where they may have been kept short (kept-cache.ts `recountLogs`): one step,
+  /// `log.bytes:again`, before `log.bytes` counts them (data.ts `#recount`).
+  logRecountTask(): Task | null {
+    if (this.readOnly || this.#closed || !this.#keptCache.logsToRecount()) return null;
+    return {
+      name: "log.bytes:again",
+      step: (ctx) => {
+        const w = ctx.within(() => this.#keptCache.recountLogs());
+        if (!("done" in w)) return w;
+        return { more: false };
       },
     };
   }
@@ -913,6 +1111,7 @@ export class AccountDb {
   overviewOrigin(station: string): J { return this.#docs.overviewOrigin(station); }
   overviewProfile(station: string, id: string): J { return this.#docs.overviewProfile(station, id); }
   overviewHeld(station: string): boolean { return this.#docs.overviewHeld(station); }
+  overviewModelFields(station: string): J { return this.#docs.overviewModelFields(station); }
   boundStationDocs(station: string, prefix: string, most: number): void { this.#docs.boundStationDocs(station, prefix, most); }
   dropWorkspaceStationDocs(workspace: string | null, prefix: string): void { this.#docs.dropWorkspaceStationDocs(workspace, prefix); }
   slackApp(station: string, connect: string): J { return this.#docs.slackApp(station, connect); }
@@ -1112,6 +1311,8 @@ export class AccountDb {
   chatCounted<P>(read: ChatRead<P>, p: P, params?: readonly SqlValue[]): SqlRow[] { return this.#chats.chatCounted(read, p, params); }
   heldChat(station: string, id: string): J { return this.#chats.heldChat(station, id); }
   chat(station: string, id: string): J { return this.#chats.chat(station, id); }
+  chatCached(station: string, id: string): J { return this.#chats.chatCached(station, id); }
+  chatFromJson(station: string, id: string, json: string, unread: boolean): J { return this.#chats.chatFromJson(station, id, json, unread); }
   chatOfThread(station: string, thread: number): J { return this.#chats.chatOfThread(station, thread); }
   chatsOfOriginThread(station: string, thread: number): J[] { return this.#chats.chatsOfOriginThread(station, thread); }
   chatsOf(station: string, of: { thread: number } | { session: string }): J[] { return this.#chats.chatsOf(station, of); }
@@ -1224,7 +1425,11 @@ export class AccountDb {
   transcriptsCounted(): boolean { return this.#keptCache.transcriptsCounted(); }
   transcriptsUsed(): number | null { return this.#keptCache.transcriptsUsed(); }
   transcriptBytes(station: string, session: string): number { return this.#keptCache.transcriptBytes(station, session); }
-  cacheUsage(): { station: string; thread: number; view: J | null; sessions: string[]; bytes: number }[] { return this.#keptCache.cacheUsage(); }
+  cacheUsage(): CacheChat[] { return this.#keptCache.cacheUsage(); }
+  /// `cacheUsage` read a step at a time (`cache.usage`).
+  cacheUsageRead(): CacheUsageRead { return this.#keptCache.cacheUsageRead(); }
+  /// The titles of `chats[from, from + most)` read (`cacheTitles`).
+  cacheTitles(chats: readonly CacheChat[], from: number, most: number): void { cacheTitles(this.sql, chats, from, most); }
   forgetChat(station: string, thread: number): void { this.#keptCache.forgetChat(station, thread); }
 
   // ── what goes ──

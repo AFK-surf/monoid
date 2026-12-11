@@ -2,7 +2,19 @@ name: pion-plugin-sdk
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
+    paths:
+      - "pion/plugin_sdk/**"
+      # (the app's copy of the view example, held to the one built here: check-app-fixture.py)
+      - "pion/app/packages/sfplugin_fixture/**"
+      # (the example plugins also run as their real modules on the VM: pion/wasm_vm/tests/plugin_examples)
+      - "pion/wasm_vm/tests/plugin_examples/**"
+      - "pion/station/TOOLCHAIN"
+      - "pion/station/scripts/ensure-pionc.sh"
+      - ".github/workflows/pion-plugin-sdk.yml"
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "pion/plugin_sdk/**"
       # (the app's copy of the view example, held to the one built here: check-app-fixture.py)
@@ -15,7 +27,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: pion-plugin-sdk-${{ github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('pion-plugin-sdk-pr-{0}', github.event.pull_request.number) || format('pion-plugin-sdk-{0}', github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -23,6 +35,7 @@ permissions:
 
 jobs:
   plugin-sdk:
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:

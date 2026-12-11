@@ -6,6 +6,7 @@ import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
+import "station_drivers"
 import "station_sys"
 
 extern "C" fn host_disk_space(path : Ptr, out_free : Ptr, out_total : Ptr) -> Int
@@ -192,6 +193,11 @@ fn build_overview_fields(
     Some(Arr(lines)) => { for l in lines { updates_arr.push(l) } }
     _ => match read_cached_release(w, data) { Some(rel) => updates_arr.push(rel); None => () }
   }
+  updates_arr.push(base_codec::json_obj([
+    ("id", base_codec::json_str("acp")), ("name", base_codec::json_str("ACP")), ("installed", base_codec::json_bool(true)),
+    ("version", base_codec::json_null()), ("latest", base_codec::json_null()), ("newer", base_codec::json_bool(false)),
+    ("updatable", base_codec::json_bool(false)), ("uninstallable", base_codec::json_bool(false)), ("state", base_codec::json_str("idle")),
+  ]))
   let by = match viewer { Some(v) => v.email; None => "local" }
   let (slack_apps, slack_teams) = slack_overview(cfg, by)
   let logins_arr = match profile_logins { Some(pl) => pl.overview_json(viewer=viewer); None => [] }
@@ -257,6 +263,11 @@ fn build_overview_fields(
     ("disk", disk_space_json(data)),
     ("logins", base_codec::json_arr(logins_arr)),
     ("apiProviders", base_codec::json_arr(api_providers_overview_json())),
+    ("ultraRuntimes", {
+      let ur : Array[base_codec::Json] = []
+      for h in station_drivers::ultra_harnesses() { ur.push(base_codec::json_str(h.runtime)) }
+      base_codec::json_arr(ur)
+    }),
     ("machineLogins", base_codec::json_arr(machine_arr)),
     ("rigs", base_codec::json_arr([])),
     ("sessionRuntimeChange", base_codec::json_bool(true)),
@@ -269,7 +280,12 @@ fn build_overview_fields(
     // A Claude subscription can be given a token `claude setup-token` made rather than signed in (profiles_member.pion:
     // POST /profiles/claude-token, POST /profiles/:id/login-token).
     ("claudeTokenSignIn", base_codec::json_bool(true)),
+    ("canManageAcp", base_codec::json_bool(match viewer { Some(v) => v.manages() && v.home; None => true })),
     ("sharing", base_codec::json_bool(true)),
+    ("shareAllowAuto", base_codec::json_bool(true)),
+    ("profileDisabledModels", base_codec::json_bool(true)),
+    ("profileModelDelta", base_codec::json_bool(true)),
+    ("profileWithheld", base_codec::json_bool(true)),
     ("agentEnv", agent_env_view(cfg)),
     ("modelMakers", catalog_model_makers(data, profiles_arr)),
     ("contextCaps", base_codec::json_obj([])),
@@ -279,6 +295,7 @@ fn build_overview_fields(
       ("afreshWhenCold", base_codec::json_bool(prop(cfg, "afreshWhenCold") is Bool(true))),
       ("afreshAbove", match prop(cfg, "afreshAbove") { Num(n, _) if n >= 0.0 => base_codec::json_num(n); _ => base_codec::json_int(1) }),
       ("agyColdAfterHour", base_codec::json_bool(prop(cfg, "agyColdAfterHour") is Bool(true))),
+      ("resumeAfterCrash", base_codec::json_bool(prop(cfg, "resumeAfterCrash") is Bool(true))),
     ])),
     ("diagnostics", base_codec::json_obj([("logs", base_codec::json_bool(!(prop(prop(cfg, "telemetry"), "logs") is Bool(false))))])),
     ("network", base_codec::json_obj([("congestion", base_codec::json_str(if field(prop(cfg, "network"), "congestion") == "cubic" { "cubic" } else { "bbr" }))])),

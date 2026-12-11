@@ -29,7 +29,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { CHAT_READS } from "../../../client/core-ts/src/db/chat-reads.ts";
-import { ensureChatColumns, ensureFilesKept, ensureKept, ensureLetters, ensureLogBytes, ensureLogNumbers, ensureMdKept, ensureMoved, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
+import { THREAD_UNREAD, ensureChatColumns, ensureFilesKept, ensureKept, ensureLetters, ensureLogBytes, ensureLogNumbers, ensureMdKept, ensureMoved, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
 import { makeRng, slackItem } from "./slack-fuzz.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -42,10 +42,6 @@ const storeDir = path.join(repoRoot, "pion/client-core/packages/store/src");
 /// says. Those of the chat list's tables apart (`KNOWN_CHAT_PLAN_GAPS`): never one reading `chat` whole but those
 /// `KNOWN_CHAT_SCANS` names.
 const KNOWN_PLAN_GAPS = {
-  "cache_usage.pion:SELECT tbl, station, id, bytes FROM log_bytes #d0e53c": "SCAN log_bytes",
-  "cache_usage.pion:SELECT station, session, thread FROM thread_member ORDER BY station, ses #9b7858": "SCAN thread_member USING COVERING INDEX sqlite_autoindex_thread_member_1",
-  "cache_usage.pion:SELECT station, session, sum(size) FROM file_kept GROUP BY station, sess #5ce83b": "SCAN file_kept USING INDEX sqlite_autoindex_file_kept_1",
-  "cache_usage.pion:SELECT station, of, sum(size) FROM md_kept GROUP BY station, of #1920b2": "SCAN md_kept USING INDEX md_kept_of",
   "chat_list.pion:SELECT station, thread, json FROM outbox ORDER BY station, thread #baa373": "SCAN outbox USING INDEX sqlite_autoindex_outbox_1",
   "chat_list.pion:SELECT key, station, json FROM pending ORDER BY station, key #ac1f3a": "SCAN pending USING INDEX pending_station",
   "chat_list.pion:SELECT station, id, json FROM changing ORDER BY station, id #4943c2": "SCAN changing USING INDEX sqlite_autoindex_changing_1",
@@ -407,6 +403,63 @@ test("no store statement reads chat whole, and the others' gaps are the known on
   assert.deepEqual(chatGaps, KNOWN_CHAT_PLAN_GAPS, "chat list plans that sort apart (KNOWN_CHAT_PLAN_GAPS only falls)");
   assert.deepEqual(unprepared, KNOWN_UNPREPARED, "statements that do not prepare (KNOWN_UNPREPARED only falls)");
   assert.deepEqual(gaps, KNOWN_PLAN_GAPS, "plans that read a table whole or sort apart (KNOWN_PLAN_GAPS only falls)");
+});
+
+// The threads a reconnect's tally finds behind among the first of a station (`history_reads.pion`
+// `history_first_found`, byte for byte `sessions-threads.ts` `FIRST_FOUND`), by the same plan on a database the
+// TypeScript core made, one the Pion core's `open_account_db` made (whose `chat_recent` the runtime remakes later), and one from before (`chat_recent` of the first schema's three columns,
+// `thread_unread` made after the first views): each looked up by the thread's key, of those unread by `thread_unread`,
+// the latest by `thread_listed` as far as its LIMIT and the pinned by `chat_recent`. Never every listed thread of the
+// station walked (`thread_listed`, which SQLite takes without the key named), nor every chat of it (`chat_thread`, which
+// SQLite 3.53 took for the pinned without `chat_recent` named), and nothing sorted (`IN` makes the three one set).
+const FIRST_FOUND_PLAN = [
+  "SEARCH t USING INDEX sqlite_autoindex_thread_1 (station=? AND id=?)",
+  "LIST SUBQUERY 4",
+  "COMPOUND QUERY",
+  "LEFT-MOST SUBQUERY",
+  "SEARCH thread USING COVERING INDEX thread_unread (station=?)",
+  "UNION ALL",
+  "CO-ROUTINE (subquery-2)",
+  "SEARCH thread USING COVERING INDEX thread_listed (station=? AND listed=?)",
+  "SCAN (subquery-2)",
+  "UNION ALL",
+  "SEARCH chat USING INDEX chat_recent (archived=? AND pinned_at>?)",
+  "CORRELATED SCALAR SUBQUERY 5",
+  "SEARCH entry USING COVERING INDEX entry_n (station=? AND thread=?)",
+];
+test("the threads behind among the first are found by three small sets, by one plan on every database", async () => {
+  const found = /"(SELECT t\.id FROM thread AS t INDEXED BY [^"]*)"/.exec(fs.readFileSync(path.join(storeDir, "history_reads.pion"), "utf8"))?.[1];
+  const tsFound = /const FIRST_FOUND = "([^"]*)"/.exec(fs.readFileSync(path.join(repoRoot, "client/core-ts/src/db/sessions-threads.ts"), "utf8"))?.[1];
+  assert.ok(found !== undefined && found === tsFound, "the same statement in both cores");
+  const made = {
+    ts: async (sql) => {
+      migrate(sql);
+      ensureChatColumns(sql, () => ({ state: null, watched: false }));
+      ensureLetters(sql);
+      ensureLogNumbers(sql);
+      sql.exec(THREAD_UNREAD);
+    },
+    pion: async (sql) => {
+      await pion.call(sql, "l5real.initPionDb", {}, false);
+    },
+    before: async (sql) => {
+      migrate(sql);
+      ensureLetters(sql);
+      ensureLogNumbers(sql);
+      sql.exec(THREAD_UNREAD);
+    },
+  };
+  for (const [name, make] of Object.entries(made)) {
+    const sql = nodeSql(path.join(dir, `first-found-${name}.db`));
+    await make(sql);
+    const recent = String(sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_recent'")[0]?.[0] ?? "");
+    if (name !== "pion") assert.equal(/WHERE archived = 0/.test(recent), name === "ts", `${name}: chat_recent ${recent}`);
+    assert.equal(sql.all("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat1'").length, 0, `${name}: no sqlite_stat1`);
+    const rows = sql.raw.prepare(`EXPLAIN QUERY PLAN ${found} AND t.last > COALESCE((SELECT max(n) FROM entry WHERE entry.station = t.station AND entry.thread = t.id), 0)`).all("w/a", 20);
+    if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ firstFoundPlan: name, rows: rows.map((r) => r.detail) }));
+    assert.deepEqual(rows.map((r) => String(r.detail).replace("COVERING INDEX chat_recent", "INDEX chat_recent")), FIRST_FOUND_PLAN, `${name}: threadsBehind`);
+    sql.close();
+  }
 });
 
 test("scoped marks probe the composite key and return the same rows at 10 and 1000 marks", () => {

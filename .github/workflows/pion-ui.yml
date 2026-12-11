@@ -2,7 +2,7 @@ name: pion-ui
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
     paths:
       - "pion/ui/**"
       - "pion/app/**"
@@ -22,6 +22,7 @@ on:
       - "station/src/api/routes/events.ts"
       - "station/src/read/runtime-view.ts"
       - "station/src/agents/runtime.ts"
+      - "station/test/fixtures/vault-vectors.json"
       - "pion/station-host/host_sessions/src/runtime_compat.pion"
       - "pion/station-host/host_sessions/src/plugins_door.pion"
       - "pion/station-host/host_plugins/src/install.pion"
@@ -48,6 +49,65 @@ on:
       - "client/core-ts/src/**"
       - "client/core-ts/test/station-fixture.ts"
       - "client/core-ts/test/helpers.ts"
+      - "client/core-ts/test/views-rig.ts"
+      - "client/core-ts/package.json"
+      - "client/core-ts/pnpm-lock.yaml"
+      - "client/i18n/**"
+      - "shared/**"
+      - "rules/js/**"
+      - ".github/workflows/pion-ui.yml"
+      - ".github/win-warm.py"
+      - ".github/test_win_warm.py"
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "pion/ui/**"
+      - "pion/app/**"
+      # (the Wasm VM the app runs mini-programs on: sfbase's path dependency)
+      - "pion/client-core/**"
+      # what `pion/client-core/test/live-contract-cloud-station.test.mjs` reads the cloud's and stations' contract of
+      - "cloud/src/auth.ts"
+      - "cloud/src/login.ts"
+      - "cloud/src/index.ts"
+      - "cloud/src/api.ts"
+      - "cloud/src/account.ts"
+      - "cloud/src/password.ts"
+      - "cloud/src/push.ts"
+      - "cloud/src/directory/types.ts"
+      - "station/src/api/oldest.ts"
+      - "station/src/api/runtime-compat.ts"
+      - "station/src/api/routes/events.ts"
+      - "station/src/read/runtime-view.ts"
+      - "station/src/agents/runtime.ts"
+      - "station/test/fixtures/vault-vectors.json"
+      - "pion/station-host/host_sessions/src/runtime_compat.pion"
+      - "pion/station-host/host_sessions/src/plugins_door.pion"
+      - "pion/station-host/host_plugins/src/install.pion"
+      - "pion/station-host/host_plugins/src/asks.pion"
+      - "pion/base/**"
+      - "pion/rules/**"
+      - "pion/sched/**"
+      - "pion/fullstack/**"
+      # (the station's store and reads the app's full-stack test runs over, and its SQLite bridge)
+      - "pion/station/packages/**"
+      - "pion/station-main/packages/station_store/**"
+      - "pion/station-main/packages/station_ops/**"
+      - "pion/station-main/packages/station_common/**"
+      - "pion/station-main/packages/station_sys/**"
+      # what pion/sched's sched_plugin links and loads beside the Wasm VM above: the plugin protocol and the example it runs
+      - "pion/plugin_sdk/packages/plugin_proto/**"
+      # what the client core's sync links: a workspace's plugins' registry
+      - "pion/plugin_registry/packages/plugin_registry/**"
+      - "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"
+      - "client/hermes-host/**"
+      # (what the shell reads of each op, held against what both cores send: pion-ui-check's shell-contract-parity)
+      - "client/shell/src/**"
+      - "bin/stillfail.ps1"
+      - "client/core-ts/src/**"
+      - "client/core-ts/test/station-fixture.ts"
+      - "client/core-ts/test/helpers.ts"
+      - "client/core-ts/test/views-rig.ts"
       - "client/core-ts/package.json"
       - "client/core-ts/pnpm-lock.yaml"
       - "client/i18n/**"
@@ -64,7 +124,7 @@ on:
 # its own: in main's group a push's run, waiting, would cancel the release's waiting tests. Called, github.workflow
 # is the caller's name)
 concurrency:
-  group: ${{ github.workflow == 'pion-ui' && format('pion-ui-{0}', github.ref) || format('pion-ui-call-{0}-{1}', github.run_id, github.run_attempt) }}
+  group: ${{ github.workflow == 'pion-ui' && (github.event_name == 'pull_request' && format('pion-ui-pr-{0}', github.event.pull_request.number) || format('pion-ui-{0}', github.ref)) || format('pion-ui-call-{0}-{1}', github.run_id, github.run_attempt) }}
   cancel-in-progress: ${{ github.workflow == 'pion-ui' && github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -72,10 +132,10 @@ permissions:
 
 jobs:
   plan:
-    if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+    if: (github.event_name == 'push' && github.ref != 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     # Optional L4ES routing (see .github/AGENTS.md for >=4 vCPU pool, org Runner Group
     # selected-workflows restriction, and canary prerequisites; this expression is not a fork boundary).
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     outputs:
       ui_check: ${{ steps.plan.outputs.ui_check }}
@@ -107,7 +167,7 @@ jobs:
               echo "$k=true"
             done
           }
-          if [ "${GITHUB_EVENT_NAME:-}" != "push" ] || [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
+          if { [ "${GITHUB_EVENT_NAME:-}" != "push" ] && [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; } || [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
             emit_all | tee -a "$GITHUB_OUTPUT"
             echo "Plan mode: full (${GITHUB_EVENT_NAME:-unknown} / ${GITHUB_REF:-unknown})"
             exit 0
@@ -144,7 +204,7 @@ jobs:
 
   pion-ui-check:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_check == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_check == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -175,6 +235,10 @@ jobs:
             client/hermes-host
             client/shell/src
             client/core-ts/src/hosts
+            # (check-structure.mjs's rule 7 reads the TypeScript core's calls: core/calls.ts and what it hands names to)
+            client/core-ts/src/core
+            # (check-structure.mjs's rule 11 reads schema.ts LOG_CURSOR_TABLES)
+            client/core-ts/src/db
             bin/stillfail.ps1
 
       - name: Test the Windows jobs' read-ahead (.github/win-warm.py)
@@ -444,7 +508,15 @@ jobs:
           python3 pion/app/scripts/test_prune_pion_git_cache.py
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" &
           PID_WASM_UI=$!
-          "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm" &
+          # (then the client core's own packages the web runs, each alone, as `pion/client-core/AGENTS.md` asks: after the
+          # app's core, whose objects of `sync` and what it takes they reuse)
+          (
+            set -e
+            "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm"
+            for p in sync views present vault passwords; do
+              "$PIONC" build --target wasm32 "pion/client-core/packages/$p" -o "$RUNNER_TEMP/client_core_$p.wasm"
+            done
+          ) &
           PID_WASM_CORE=$!
           "$PIONC" test --release --json pion/ui > "$RUNNER_TEMP/test_ui.json"
           "$PIONC" test --release --json pion/app \
@@ -519,8 +591,8 @@ jobs:
 
   pion-app-sfpages:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
       PION_CACHE_MAX_MB: "1024"
@@ -691,8 +763,8 @@ jobs:
 
   pion-app-web-build:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
       PION_CACHE_MAX_MB: "1024"
@@ -903,8 +975,8 @@ jobs:
 
   pion-app-pages-test:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
       PION_CACHE_MAX_MB: "1024"
@@ -1052,8 +1124,8 @@ jobs:
 
   pion-app-sfapp-smoke:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && (needs.plan.outputs.ui_suites == 'true' || needs.plan.outputs.fullstack == 'true'))) }}
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && (needs.plan.outputs.ui_suites == 'true' || needs.plan.outputs.fullstack == 'true'))) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
       PION_CACHE_MAX_MB: "1024"
@@ -1259,8 +1331,8 @@ jobs:
 
   pion-app-ui-motion:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     strategy:
       fail-fast: false
@@ -1408,8 +1480,8 @@ jobs:
 
   pion-app-pages-motion:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
       PION_CACHE_MAX_MB: "1024"
@@ -1550,8 +1622,8 @@ jobs:
 
   pion-app-replay-motion:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
       PION_CACHE_MAX_MB: "1024"
@@ -1703,8 +1775,8 @@ jobs:
 
   pion-app-realsize:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
       PION_CACHE_MAX_MB: "1024"
@@ -1871,8 +1943,8 @@ jobs:
 
   pion-app-replay-flows:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
       PION_CACHE_MAX_MB: "1024"
@@ -2025,7 +2097,7 @@ jobs:
 
   pion-app-host-build:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.host == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.host == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -2307,7 +2379,7 @@ jobs:
 
   pion-app-host-windows:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true')) }}
     runs-on: windows-latest
     timeout-minutes: 3
     env:
@@ -2736,7 +2808,7 @@ jobs:
   # (`timeout`, Git Bash's) so what it said is shown.
   pion-app-host-windows-arm64:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true')) }}
     runs-on: windows-latest
     timeout-minutes: 3
     env:
@@ -3059,7 +3131,7 @@ jobs:
 
   pion-app-ui-windows-arm64:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_win == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_win == 'true')) }}
     runs-on: windows-latest
     timeout-minutes: 3
     env:
@@ -3408,7 +3480,7 @@ jobs:
   # natives run beside the client core.
   pion-client-core-test:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.client_core_test == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.client_core_test == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -4020,8 +4092,8 @@ jobs:
   # saves none (`pion-client-core-test` saves them).
   pion-client-core-contract:
     needs: [plan]
-    if: ${{ !cancelled() && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.client_core_contract == 'true')) }}
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.client_core_contract == 'true')) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
       PION_CACHE_MAX_MB: "1024"
@@ -4054,6 +4126,7 @@ jobs:
             station/src/read/runtime-view.ts
             station/src/ops
             station/src/mesh/serve.ts
+            station/test/fixtures/vault-vectors.json
             pion/station-host/host_sessions/src/runtime_compat.pion
             pion/station-host/host_sessions/src/plugins_door.pion
             pion/station-host/host_plugins/src/install.pion
@@ -4062,9 +4135,7 @@ jobs:
             # its plugin module request the contract pins; and the core itself with its tests' station, which the stateful
             # parity feeds beside the Pion core's, with what it reads beside it)
             client/core-ts/src
-            client/core-ts/test/station-fixture.ts
-            client/core-ts/test/helpers.ts
-            client/core-ts/test/run.ts
+            client/core-ts/test
             client/core-ts/package.json
             client/core-ts/pnpm-lock.yaml
             client/core-ts/pnpm-workspace.yaml
@@ -4076,6 +4147,10 @@ jobs:
             rules/js
             web/public/avatars
             scripts
+            # (the app's sources and recordings `sfreplay-audit` replays and counts the core's topics against)
+            pion/app/packages
+            pion/app/e2e/traces
+            pion/app/e2e/tapes
 
       - uses: ./.github/actions/node
 
@@ -4162,28 +4237,58 @@ jobs:
           node: 'false'
           pnpm-save: 'false'
 
-      - name: Live contract against the cloud's and the station's sources, and both cores fed one station
+      - name: Live contract against the cloud's and the station's sources, and the two cores' parity beside it
         run: |
           set -euo pipefail
           T0="$(date +%s)"
-          # (the stateful parity's half beside the contract: the TypeScript core's packages, parity_cli, its scenarios)
+          # (beside the contract: the TypeScript core's packages and one parity_cli, which every parity suite here runs
+          # (`PION_PARITY_BIN`); then the stateful and maintenance parity in one lane, the two cores' other parity suites
+          # and the generated vectors' checks in another)
           (
             set -euo pipefail
             (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline --reporter=append-only)
             T1="$(date +%s)"
-            node --test --test-timeout=90000 pion/client-core/test/parity-stateful.test.mjs
-            echo "Stateful parity: $(( $(date +%s) - T1 ))s"
-            # (both cores' registers of what a database keeps up on one database: it runs that core itself too)
-            T2="$(date +%s)"
-            node --test --test-timeout=90000 pion/client-core/test/parity-maint.test.mjs
-            echo "Maintenance parity: $(( $(date +%s) - T2 ))s"
-          ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
-          PID_STATEFUL=$!
-          node --test --test-timeout=60000 pion/client-core/test/live-contract-cloud-station.test.mjs
-          echo "Live contract: $(( $(date +%s) - T0 ))s"
+            "$PIONC" build --release -o "$RUNNER_TEMP/parity_cli" pion/client-core/packages/parity_cli
+            export PION_PARITY_BIN="$RUNNER_TEMP/parity_cli"
+            echo "parity_cli: $(( $(date +%s) - T1 ))s"
+            (
+              set -euo pipefail
+              T2="$(date +%s)"
+              node --test --test-timeout=90000 pion/client-core/test/parity-stateful.test.mjs
+              echo "Stateful parity: $(( $(date +%s) - T2 ))s"
+              # (both cores' registers of what a database keeps up on one database: it runs that core itself too)
+              T3="$(date +%s)"
+              node --test --test-timeout=90000 pion/client-core/test/parity-maint.test.mjs
+              echo "Maintenance parity: $(( $(date +%s) - T3 ))s"
+            ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
+            PID_STATEFUL=$!
+            (
+              set -euo pipefail
+              T4="$(date +%s)"
+              # (one file at a time, beside the contract on the same CPUs)
+              node --test --test-concurrency=1 --test-timeout=90000 \
+                pion/client-core/test/parity.test.mjs \
+                pion/client-core/test/parity-l4.test.mjs pion/client-core/test/parity-l5.test.mjs \
+                pion/client-core/test/parity-vault.test.mjs pion/client-core/test/parity-asks.test.mjs \
+                pion/client-core/test/sfreplay-audit.test.mjs
+              node pion/client-core/scripts/gen-notice-parity.mjs --check
+              node pion/client-core/scripts/gen-tofu-vectors.mjs --check
+              echo "Parity suites: $(( $(date +%s) - T4 ))s"
+            ) > "$RUNNER_TEMP/parity.log" 2>&1 &
+            PID_PARITY=$!
+            rc=0
+            wait "$PID_STATEFUL" || rc=1
+            wait "$PID_PARITY" || rc=1
+            exit "$rc"
+          ) > "$RUNNER_TEMP/beside.log" 2>&1 &
+          PID_BESIDE=$!
+          # (a failed contract still waits for what runs beside it, so each says how it ended and when)
           rc=0
-          wait "$PID_STATEFUL" || rc=$?
-          cat "$RUNNER_TEMP/stateful.log"
+          node --test --test-timeout=60000 pion/client-core/test/live-contract-cloud-station.test.mjs || rc=$?
+          echo "Live contract: $(( $(date +%s) - T0 ))s"
+          wait "$PID_BESIDE" || rc=1
+          echo "Beside the contract: $(( $(date +%s) - T0 ))s"
+          cat "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/parity.log" 2>/dev/null || true
           exit "$rc"
 
       - name: Warn if job exceeded 60s budget

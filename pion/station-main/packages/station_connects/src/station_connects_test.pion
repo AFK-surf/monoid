@@ -369,6 +369,131 @@ test "Feishu: 64-bit length overflow vector 42 81 80 80 80 10 41, routing, textP
 // 6. Comma: Origin-Only URL, Explicit `commit_put`, Validation & Question Card
 // ---------------------------------------------------------------------------
 
+fn live_bot_event(
+  sender_type : String,
+  open_id : String,
+  msg_type : String,
+  content : base_codec::Json,
+  mentions : Array[base_codec::Json],
+) -> base_codec::Json {
+  base_codec::json_obj([
+    (
+      "sender",
+      base_codec::json_obj([
+        ("sender_type", base_codec::json_str(sender_type)),
+        (
+          "sender_id",
+          base_codec::json_obj([
+            ("open_id", base_codec::json_str(open_id)),
+            ("union_id", base_codec::json_str("on_" + open_id)),
+          ]),
+        ),
+      ]),
+    ),
+    (
+      "message",
+      base_codec::json_obj([
+        ("message_id", base_codec::json_str("om_live")),
+        ("chat_id", base_codec::json_str("oc_g")),
+        ("chat_type", base_codec::json_str("group")),
+        ("message_type", base_codec::json_str(msg_type)),
+        ("content", base_codec::json_str(base_codec::json_stringify(content))),
+        ("mentions", base_codec::json_arr(mentions)),
+      ]),
+    ),
+  ])
+}
+
+fn live_mention(key : String, open_id : String, name : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("key", base_codec::json_str(key)),
+    ("id", base_codec::json_obj([("open_id", base_codec::json_str(open_id))])),
+    ("name", base_codec::json_str(name)),
+  ])
+}
+
+fn live_post(elems : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([("title", base_codec::json_str("")), ("content", base_codec::json_arr([base_codec::json_arr(elems)]))])
+}
+
+fn live_el(pairs : Array[(String, String)]) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = []
+  for kv in pairs {
+    fields.push((kv.0, base_codec::json_str(kv.1)))
+  }
+  base_codec::json_obj(fields)
+}
+
+test "Feishu: live bot events say sender_type bot; post @ placeholders resolve through mentions; own echo dropped" {
+  let mentions = [live_mention("@_user_1", "ou_bot", "Bot"), live_mention("@_user_2", "ou_other", "Other")]
+  let content = live_post([
+    live_el([("tag", "at"), ("user_id", "@_user_1"), ("user_name", "Bot")]),
+    live_el([("tag", "text"), ("text", " 请和 ")]),
+    live_el([("tag", "at"), ("user_id", "@_user_2"), ("user_name", "")]),
+    live_el([("tag", "text"), ("text", " 一起看 /new")]),
+  ])
+  match feishu_parse_message_for_app(live_bot_event("bot", "ou_peer", "post", content, mentions), "ou_bot", "cli_mine") {
+    Some(m) => {
+      debug_assert(m.user == "ou_peer", "peer bot open_id is the user")
+      debug_assert(m.text == "@Bot 请和 @Other (<at id=ou_other></at>) 一起看 /new", "placeholders resolved: " + m.text)
+      debug_assert(m.addressed && !m.fresh && m.from_bot, "addressed, not fresh, from a bot")
+    }
+    None => debug_assert(false, "a live bot post must be taken")
+  }
+  // Only the other bot named: not addressed.
+  let other_only = live_post([
+    live_el([("tag", "at"), ("user_id", "@_user_1"), ("user_name", "Other")]),
+    live_el([("tag", "text"), ("text", " 你看")]),
+  ])
+  match feishu_parse_message_for_app(live_bot_event("bot", "ou_peer", "post", other_only, [live_mention("@_user_1", "ou_other", "Other")]), "ou_bot", "cli_mine") {
+    Some(m) => {
+      debug_assert(m.text == "@Other (<at id=ou_other></at>) 你看", "other bot tagged: " + m.text)
+      debug_assert(!m.addressed && m.from_bot, "not addressed")
+    }
+    None => debug_assert(false, "a live bot post naming another bot must be taken")
+  }
+  // A live bot text event.
+  let said = base_codec::json_obj([("text", base_codec::json_str("@_user_1 hi"))])
+  match feishu_parse_message_for_app(live_bot_event("bot", "ou_peer", "text", said, mentions), "ou_bot", "cli_mine") {
+    Some(m) => debug_assert(m.user == "ou_peer" && m.text == "@Bot hi" && m.addressed && m.from_bot, "live bot text")
+    None => debug_assert(false, "a live bot text must be taken")
+  }
+  debug_assert(feishu_parse_message_for_app(live_bot_event("bot", "ou_bot", "post", content, mentions), "ou_bot", "cli_mine") is None, "own echo dropped")
+  debug_assert(feishu_parse_message_for_app(live_bot_event("bot", "ou_peer", "post", content, mentions), "", "") is None, "fail closed with own identity unknown")
+  debug_assert(feishu_parse_message_for_app(live_bot_event("system", "ou_peer", "post", content, mentions), "ou_bot", "cli_mine") is None, "other sender types dropped")
+  // A person's post resolves the same placeholders.
+  match feishu_parse_message_for_app(live_bot_event("user", "ou_ada", "post", content, mentions), "ou_bot", "") {
+    Some(m) => {
+      debug_assert(m.text == "@Bot 请和 @Other (<at id=ou_other></at>) 一起看 /new", "person's post: " + m.text)
+      debug_assert(m.addressed && !m.fresh && !m.from_bot, "person's post addressed, not fresh (text after mentions)")
+    }
+    None => debug_assert(false, "a person's post must be taken")
+  }
+  // Only this app's app_id known: a sender named by open_id alone cannot be told from this bot's own echo.
+  debug_assert(feishu_parse_message_for_app(live_bot_event("bot", "ou_bot", "post", content, mentions), "", "cli_mine") is None, "own echo, own open_id unknown")
+  debug_assert(feishu_parse_message_for_app(live_bot_event("bot", "ou_peer", "post", content, mentions), "", "cli_mine") is None, "peer by open_id, own open_id unknown")
+  // Only this bot's open_id known: a sender named by app_id alone cannot be told either.
+  let app_only = fn(app : String) -> base_codec::Json {
+    base_codec::json_obj([
+      (
+        "sender",
+        base_codec::json_obj([
+          ("sender_type", base_codec::json_str("app")),
+          ("sender_id", base_codec::json_obj([("app_id", base_codec::json_str(app))])),
+        ]),
+      ),
+      ("message", base_codec::json_get(live_bot_event("bot", "ou_peer", "post", content, mentions), "message").unwrap_or(base_codec::json_null())),
+    ])
+  }
+  debug_assert(feishu_parse_message_for_app(app_only("cli_mine"), "ou_bot", "") is None, "own app_id, own app_id unknown")
+  debug_assert(feishu_parse_message_for_app(app_only("cli_peer"), "ou_bot", "") is None, "peer app_id, own app_id unknown")
+  match feishu_parse_message_for_app(app_only("cli_peer"), "ou_bot", "cli_mine") {
+    Some(m) => debug_assert(m.user == "cli_peer", "peer app_id with own app_id known")
+    None => debug_assert(false, "a peer app named by app_id must be taken when this app's app_id is known")
+  }
+  debug_assert(feishu_is_bot_sender("bot") && feishu_is_bot_sender("app") && !feishu_is_bot_sender("user"), "bot senders")
+}
+
 test "CommaConnector: origin URL, explicit commit_put, seq sorting, task mismatch, and question card" {
   // P2 #3: strips base path & maps non-http to wss
   let u1 = comma_connect_url("https://comma.example.com/api/v2/extra?foo=bar", "mac", Some("ws1"), "linux", "x64")

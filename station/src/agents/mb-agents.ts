@@ -375,7 +375,7 @@ export class HostedProcess {
     const closed = () => new Error(`${options.label} not started: the station's agents were let go`);
     if (host.closed) throw closed();
     await endRunner(data, id, options.label);
-    const info = await startRunner(data, id, program, args, env, cwd);
+    const info = await startRunner(data, id, program, args, env, cwd, undefined, undefined, () => !host.closed);
     if (host.closed) {
       await endRunner(data, id, options.label, info);
       throw closed();

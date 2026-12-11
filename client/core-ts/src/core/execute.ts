@@ -166,6 +166,15 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
           span.end();
           return Effect.succeed(null);
         }
+        // (an interaction that waited for the core, from its press or push till every wait it began was over, each one:
+        // only those that waited are told, so its spread is the whole of theirs)
+        if (call.metricKind === "interaction") {
+          const span = inner.tracer.always("ui.interaction", Kind.Internal);
+          span.set("stillfail.duration_ms", Math.round(call.durationMs));
+          for (const [k, v] of Object.entries(call.attrs)) span.set(`stillfail.${k}`, v);
+          span.end();
+          return Effect.succeed(null);
+        }
         // (the app's first page shown, how long from its splash: app.first_page, beside core.start; where it was let in
         // before what it shows was there, `expired`, that came later: app.first_page_ready; a chat opened, from its
         // page entered till its words show or it is left: ui.chat_open)

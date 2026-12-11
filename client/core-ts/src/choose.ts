@@ -47,6 +47,9 @@ const AUTO_STATION = "__auto__";
 /// Where `newChat.place` put a new chat (choose-place.ts): the station's address, whether the workspace's scheduler
 /// chose it, and what was picked for it on the station the page showed.
 export type Placement = { station: string; policy: boolean; gen: number; carry?: J };
+/// What a station said of `/scheduling/place` on its link now (choose-place.ts): its link's count (`link`, one more each
+/// time it comes up again), whether it has the route (`route`; undefined: not known) and whether it was asked ahead.
+export type PlaceRoute = { link: number; route?: boolean; ahead?: boolean };
 /// Relative glyph advance widths for printable ASCII (32..126) measured in SF Pro 11pt, scaled to CJK = 100.
 const ASCII_WIDTHS = [
   29, 32, 49, 64, 64, 94, 72, 30, 39, 39, 48, 64, 30, 48, 30, 31,
@@ -293,6 +296,8 @@ function pickOptionView(opt: J, extra?: { usual: J; usualText: string | null; us
     ids: opt.ids,
     runtimes: opt.runtimes,
   };
+  if (opt.acpDefault === true) out.acpDefault = true;
+  if (typeof opt.acpProfile === "string") out.acpProfile = opt.acpProfile;
   if (opt.shortName !== undefined) out.shortName = opt.shortName;
   if (opt.family !== undefined) out.family = opt.family;
   if (opt.maker !== undefined) out.maker = opt.maker;
@@ -460,10 +465,26 @@ function runtimeInstalled(overview: J, runtime: string | null | undefined): bool
 /// Whether model option `o` runs on `runtime`.
 const runsOn = (o: J, runtime: unknown): boolean => arr(get(o, "runtimes")).some((r) => equal(r, runtime));
 
-function optionOf(options: J[], m: string | null): J {
-  if (m === null || m === "") return undefined;
+function optionOf(options: J[], m: string | null, runtime: string | null = null, profile: string | null = null): J {
+  if (m === null || m === "") {
+    if (runtime === "acp") {
+      if (profile !== null && profile !== "") {
+        const byProfile = options.find((o) => o.acpDefault === true && o.acpProfile === profile);
+        if (byProfile !== undefined) return byProfile;
+      }
+      return options.find((o) => o.acpDefault === true);
+    }
+    return undefined;
+  }
+  if (runtime !== null && runtime !== "") {
+    const byRt =
+      options.find((o) => runsOn(o, runtime) && o.model === m) ??
+      options.find((o) => runsOn(o, runtime) && arr(o.ids).some((i) => i === m));
+    if (byRt !== undefined) return byRt;
+  }
   const direct = options.find((o) => o.model === m) ?? options.find((o) => arr(o.ids).some((i) => i === m));
   if (direct !== undefined) return direct;
+  if (runtime === "acp") return undefined;
   const k = model.key(m);
   const byKey = options.find((o) => typeof o.model === "string" && model.key(o.model) === k);
   if (byKey !== undefined) return byKey;
@@ -549,9 +570,14 @@ function resolveEntry(entry: J, choice: J, subsets = true, fallbackEffort: strin
   const accounts = at("accounts");
   const { asked, multi } = choiceAccounts(choice);
   let { profile, profiles } = resolveAccounts(accounts, asked, multi);
-  if (!subsets && profiles !== null) {
+  if ((!subsets || runtime === "acp") && profiles !== null) {
     profile = profiles[0] ?? null;
     profiles = null;
+  }
+  if (runtime === "acp" && profile === null && accounts.length > 0) {
+    profile = entry?.acpDefault === true && typeof entry.acpProfile === "string" && entry.acpProfile !== ""
+      ? entry.acpProfile
+      : (typeof accounts[0]?.id === "string" ? accounts[0].id : null);
   }
   if (profile !== null) {
     const levels = get(accounts.find((a) => a.id === profile), "efforts");
@@ -573,9 +599,10 @@ function resolveEntry(entry: J, choice: J, subsets = true, fallbackEffort: strin
 export function resolve(options: J[], choice: J, subsets = true): Resolved {
   const rawModel = typeof get(choice, "model") === "string" ? choice.model : null;
   const rawRt = get(choice, "runtime");
+  const rawProfile = text(get(choice, "profile"));
   const tiered = rawRt === "agy" || rawRt === "devin" || rawRt === undefined || rawRt === "" || rawRt === null ? matchTiered(options, rawModel) : null;
   const useTiered = tiered !== null && (rawRt === tiered.runtime || rawRt === undefined || rawRt === "" || rawRt === null);
-  const entry = (useTiered ? tiered.entry : optionOf(options, rawModel)) ?? options[0];
+  const entry = (useTiered ? tiered.entry : optionOf(options, rawModel, typeof rawRt === "string" ? rawRt : null, rawProfile)) ?? options[0];
   const runtimes = entry !== undefined ? arr(entry.runtimes) : [];
   const rt = runtimes.find((r) => equal(r, rawRt)) ?? runtimes[0];
   const runtime = typeof rt === "string" ? rt : null;
@@ -584,7 +611,7 @@ export function resolve(options: J[], choice: J, subsets = true): Resolved {
 
 function picked(r: Resolved): J {
   return {
-    model: r.entry !== null ? r.entry.model : null,
+    model: r.entry !== null ? (r.entry.acpDefault === true ? null : r.entry.model) : null,
     runtime: r.runtime ?? "claude",
     effort: r.effort,
     fast: r.fast,
@@ -799,6 +826,8 @@ export class Choose implements Owner {
   /// whether the workspace's scheduler chose it (`policy`) and what was picked for it on the station shown (`carry`).
   /// Taken by `newChat.create` of that key on that station alone.
   readonly #placements = new Map<string, Placement>();
+  /// What each station said of `/scheduling/place` on its link now, by its address (choose-place.ts): one a station.
+  readonly placeRoutes = new Map<string, PlaceRoute>();
   /// Per-station borrow-relevant overview projections (`computed` with `equal` reference preservation, LRU-capped):
   /// shields `pick` from normal quota/pace/checkedAt ticks on other stations in the workspace.
   readonly #borrowOverviews = new Map<string, Derived<J>>();
@@ -2147,9 +2176,11 @@ export class Choose implements Owner {
       }
       return choiceAccounts(value);
     };
+    const draftProfile = "profile" in draft ? text(draft.profile) : text(get(value, "profile"));
+    const draftRt = typeof runtime === "string" ? runtime : text(value.runtime);
     const { asked, multi } = draftedAccounts();
-    const option = optionOf(options, m);
-    const valueOption = optionOf(options, typeof value.model === "string" ? value.model : null);
+    const option = optionOf(options, m, draftRt, draftProfile);
+    const valueOption = optionOf(options, typeof value.model === "string" ? value.model : null, text(value.runtime), text(get(value, "profile")));
     const fusionSplit = m !== null ? model.splitDevinFusion(m) : null;
     const leadOption = fusionSplit !== null ? optionOf(options, fusionSplit.lead) : option;
     const runtimes = option !== undefined ? arr(option.runtimes) : [];
@@ -2175,7 +2206,18 @@ export class Choose implements Owner {
     });
     let efforts: J[] = option !== undefined ? arr(get(get(option, "efforts"), onName)) : fixed || o.kind === "session" ? format.efforts(onName) : [];
     const account = (id: string | null) => (id === null ? undefined : accounts.find((a) => a.id === id));
-    const { profile, profiles, dropped } = resolveAccounts(accounts, asked, multi);
+    let { profile, profiles, dropped } = resolveAccounts(accounts, asked, multi);
+    if (onName === "acp") {
+      if (profiles !== null) {
+        profile = profiles[0] ?? null;
+        profiles = null;
+      }
+      if (profile === null && accounts.length > 0) {
+        profile = option?.acpDefault === true && typeof option.acpProfile === "string" && option.acpProfile !== ""
+          ? option.acpProfile
+          : (typeof accounts[0]?.id === "string" ? accounts[0].id : null);
+      }
+    }
     if (profile !== null) {
       const levels = get(accounts.find((a) => a.id === profile), "efforts");
       if (Array.isArray(levels)) efforts = levels;
@@ -2192,7 +2234,11 @@ export class Choose implements Owner {
       : [];
     const cPicked = contextOf("context" in draft ? draft.context : get(value, "context"));
     const context = cPicked !== null && contexts.includes(cPicked) ? cPicked : null;
-    const nextModel = option !== undefined && (valueOption === undefined || valueOption.model !== option.model) ? option.model : (value.model ?? null);
+    const nextModel = option?.acpDefault === true
+      ? null
+      : option !== undefined && (valueOption === undefined || valueOption.model !== option.model)
+        ? option.model
+        : (value.model ?? null);
     const allowedIds: string[] | null = profiles ?? (profile !== null ? [profile] : null);
     const fastAvailable =
       fastRuntime(onName) &&
@@ -2250,7 +2296,7 @@ export class Choose implements Owner {
           ? t("core-logic.choose.account.now", { name: currentName })
           : t("core-logic.choose.account.auto_note");
     // A chat's account picked again now (`pick.repick`), beside 全选: when at least two checked accounts can take it.
-    const repick = !nonePicked && current !== null && profile === null && Math.max(runnable, accounts.length) > 1 && on === value.runtime ? t("core-logic.choose.account.repick") : null;
+    const repick = onName !== "acp" && !nonePicked && current !== null && profile === null && Math.max(runnable, accounts.length) > 1 && on === value.runtime ? t("core-logic.choose.account.repick") : null;
     const optionName = option !== undefined && typeof option.name === "string" ? option.name : null;
     const nameOf = (x: string | null): string | null => {
       if (x === null) return null;
@@ -2265,11 +2311,11 @@ export class Choose implements Owner {
     };
     const onCurrent = !nonePicked && current !== null && accounts.some((a) => equal(a.id, current.id)) && (profiles === null || profiles.includes(current.id));
     const movesOff = !nonePicked && profile === null && kept === null && m !== null && current !== null && !onCurrent;
-    const modelName = nameOf(m);
+    const modelName = option?.acpDefault === true ? optionName : nameOf(m);
     const effortText = effort ?? t("core-logic.choose.default_effort");
     const chosenText = nonePicked ? t("core-logic.choose.account.none") : profile !== null ? accountText(profile) : profiles !== null ? t("core-logic.choose.account.count", { n: profiles.length }) : t("core-logic.choose.account.auto");
     const was = [
-      nameOf(typeof value.model === "string" ? value.model : null) ?? t("core-logic.format.default_model"),
+      (valueOption?.acpDefault === true ? (typeof valueOption.name === "string" ? valueOption.name : null) : nameOf(typeof value.model === "string" ? value.model : null)) ?? t("core-logic.format.default_model"),
       text(get(value, "effort")) ?? t("core-logic.choose.default_effort"),
       kept !== null
         ? currentName
@@ -2460,6 +2506,15 @@ export class Choose implements Owner {
     work.annotated += shown.length;
     const annotatedByKey = new Map<string, J>();
     const annotated = shown.map((opt: J) => {
+      if (opt.acpDefault === true) {
+        const label = t("core-views.choose.acp_default");
+        return pickOptionView(opt, {
+          usual: { runtime: "acp", effort: null, fast: null, context: null },
+          usualText: label,
+          usualMost: label,
+          liked: false,
+        });
+      }
       const id = typeof opt.model === "string" ? opt.model : "";
       const idKey = model.key(id);
       const currentOption = id === m || id === panelOption;

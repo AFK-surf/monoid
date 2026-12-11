@@ -20,7 +20,8 @@ import { checkDeclaredReads } from "./declared-chat-reads.mjs";
 import { KEPT_ALL } from "../../../client/core-ts/src/db/kept.ts";
 import { CHAT_READS } from "../../../client/core-ts/src/db/chat-reads.ts";
 import { CLOSED_JOBS_KEPT, JobsStore } from "../../../client/core-ts/src/db/jobs.ts";
-import { CHAT_REMAKE, PART_COLUMNS, PROFILE_PART_COLUMNS, ensureOverviewParts, LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureChatLater, remakeChatTagsMarked, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, LOG_COUNT_CURSOR, logCountCursorTriggers, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
+import { CHAT_FIND_FILL, ensureChatFind } from "../../../client/core-ts/src/db/chat-find.ts";
+import { CHAT_REMAKE, PART_COLUMNS, PROFILE_PART_COLUMNS, ensureOverviewParts, LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureChatLater, remakeChatTagsMarked, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, LOG_COUNT_CURSOR, logCountCursorTriggers, ensureSlackSaid, ensureSlackWho, migrate, slackIdentityFillStep } from "../../../client/core-ts/src/db/schema.ts";
 import { makeRng, slackItem } from "./slack-fuzz.mjs";
 
 // `slack-said.ts` reads transcript items with `elsewhere.ts`, which needs `client/core-ts`'s packages installed
@@ -89,12 +90,22 @@ class Pion {
       if (op === "sql.open") return reply({ ok: { id: 1 } });
       if (op === "sql.close") return reply({ ok: null });
       if (op === "sql.inTransaction") return reply({ ok: this.sql.raw.isTransaction });
+      if (op === "sql.begin") {
+        if (this.sql.raw.isTransaction) return reply({ err: "refused: in_transaction" });
+        this.sql.raw.exec("BEGIN IMMEDIATE");
+        return reply({ ok: null });
+      }
+      if (op === "sql.end") {
+        if (this.sql.raw.isTransaction) this.sql.raw.exec(args.commit ? "COMMIT" : "ROLLBACK");
+        return reply({ ok: null });
+      }
       this.ran.push(args.sql);
       if (op === "sql.exec") return reply({ ok: (this.sql.exec(args.sql), null) });
       if (op === "sql.run") return reply({ ok: this.sql.run(args.sql, args.params ?? []) });
       if (op === "sql.all") return reply({ ok: this.sql.all(args.sql, args.params ?? []) });
       reply({ err: `unsupported ${op}` });
     } catch (e) {
+      if (op === "sql.end" && this.sql?.raw?.isTransaction) this.sql.raw.exec("ROLLBACK");
       reply({ err: String(e?.message ?? e) });
     }
   }
@@ -362,6 +373,57 @@ test("a populated database of an older schema: both cores leave the same to afte
 // `logs.ts`): `log_bytes`, `log_bytes_done` and their eight triggers the same whichever core made them (neither makes
 // the other's again, so neither lets the other's counts go), each station's logs counted once, the triggers keeping the
 // counts as rows come, change and go, the least recently used first, and one let go of alone.
+const FIND = ["chat_find", "chat_find_recent", "chat_find_put", "chat_find_set", "chat_find_drop"];
+const findOf = (sql) =>
+  Object.fromEntries(sql.all(`SELECT name, sql FROM sqlite_master WHERE name IN (${FIND.map(() => "?").join(", ")})`, FIND).map(([n, s]) => [n, spaced(String(s))]));
+const marked = (sql) => sql.all("SELECT station, id, key FROM chat_find ORDER BY station, id").map((r) => r.map(num));
+
+test("chat_find, its index and triggers are the same whichever core made them, neither makes the other's again, and any write marks its row", async () => {
+  const ts = nodeSql(path.join(dir, "find-ts.db"));
+  migrate(ts);
+  ensureChatColumns(ts, derive);
+  ensureChatFind(ts);
+  const tsMade = findOf(ts);
+  assert.deepEqual(Object.keys(tsMade).sort(), [...FIND].sort());
+  assert.equal(ts.all("SELECT value FROM meta WHERE key = ?", [CHAT_FIND_FILL])[0]?.[0], "done", "no record there: none to mark");
+  const pn = nodeSql(path.join(dir, "find-pion.db"));
+  await pion.open(pn);
+  assert.deepEqual(findOf(pn), tsMade, "Pion makes what chat-find.ts makes");
+  assert.deepEqual(writes(await pion.open(ts)).filter((q) => /chat_find/.test(q)), [], "Pion opening schema.ts's database makes nothing of it again");
+  ensureChatFind(pn);
+  assert.deepEqual(findOf(pn), tsMade);
+  // (whatever writes a record marks its row: put, changed in place, its last activity, archived, deleted)
+  const put = (sql, id, json, archived = 0) =>
+    sql.run("INSERT INTO chat (station, id, archived, ord, thread, session, last_active, json) VALUES ('ws/st', ?, ?, 0, 1, ?, 5, ?) ON CONFLICT (station, archived, id) DO UPDATE SET json = excluded.json", [id, archived, id, JSON.stringify(json)]);
+  for (const sql of [ts, pn]) {
+    put(sql, "a", { title: "one" });
+    put(sql, "b", { title: "two" });
+    put(sql, "z", { title: "archived" }, 1);
+    assert.deepEqual(marked(sql), [["ws/st", "a", ""], ["ws/st", "b", ""]], "put: marked, the archived not");
+    sql.run("UPDATE chat_find SET key = 'pion/1/zh/'");
+    put(sql, "a", { title: "one again" });
+    sql.run("UPDATE chat SET last_active = 9 WHERE id = 'b'");
+    assert.deepEqual(marked(sql), [["ws/st", "a", ""], ["ws/st", "b", ""]], "changed: marked again");
+    sql.run("UPDATE chat_find SET key = 'pion/1/zh/'");
+    sql.run("UPDATE chat SET unread = 1 WHERE id = 'a'");
+    assert.deepEqual(marked(sql), [["ws/st", "a", "pion/1/zh/"], ["ws/st", "b", "pion/1/zh/"]], "what a search reads not changed: left as made");
+    sql.run("UPDATE chat SET archived = 1 WHERE id = 'a'");
+    sql.run("DELETE FROM chat WHERE id = 'b'");
+    assert.deepEqual(marked(sql), [["ws/st", "a", ""], ["ws/st", "b", ""]], "archived and deleted: marked, to be dropped as made");
+  }
+  // (rows a core made stand as the other core opens the database and as the first opens it again: none made again)
+  pn.run("DELETE FROM chat");
+  pn.run("DELETE FROM chat_find");
+  for (const id of ["c", "d", "e"]) put(pn, id, { title: id });
+  pn.run("UPDATE chat_find SET key = 'pion/1/zh/'");
+  ensureChatFind(pn);
+  const again = writes(await pion.open(pn)).filter((q) => /chat_find/.test(q));
+  assert.deepEqual(again, [], "Pion opening it after schema.ts writes nothing of chat_find");
+  assert.deepEqual(marked(pn), [["ws/st", "c", "pion/1/zh/"], ["ws/st", "d", "pion/1/zh/"], ["ws/st", "e", "pion/1/zh/"]], "no row to make again");
+  ts.close();
+  pn.close();
+});
+
 const ROOM = ["log_bytes", "log_bytes_done", ...["entry", "transcript"].flatMap((t) => ["was", "put", "set", "drop"].map((w) => `log_bytes_${t}_${w}`))];
 const roomOf = (sql) =>
   Object.fromEntries(sql.all(`SELECT name, sql FROM sqlite_master WHERE name IN (${ROOM.map(() => "?").join(", ")})`, ROOM).map(([n, s]) => [n, spaced(String(s))]));
@@ -626,11 +688,76 @@ test("the history's reads: the same threads, sessions and details whichever core
   putChat(sql, "c32", { id: "c32", thread: 32 });
   sql.run("UPDATE chat SET station = ?, thread = 32, pinned_at = 3 WHERE id = 'c32'", [st]);
   sql.run("INSERT INTO entry (station, thread, n, json) VALUES (?, 30, 4, '{}'), (?, 27, 2, '{}')", [st, st]);
+  // (latest ones alike in what they are ordered by, but their ids; one unread and one pinned with all of them held: of
+  // the first, never behind)
+  thread(34, 1030, 3, 0);
+  thread(35, 1030, 3, 0);
+  thread(36, 12, 2, 1);
+  thread(37, 13, 1, 0);
+  putChat(sql, "c37", { id: "c37", thread: 37 });
+  sql.run("UPDATE chat SET station = ?, thread = 37, pinned_at = 4 WHERE id = 'c37'", [st]);
+  sql.run("INSERT INTO entry (station, thread, n, json) VALUES (?, 34, 3, '{}'), (?, 36, 1, '{}'), (?, 36, 2, '{}'), (?, 37, 1, '{}')", [st, st, st, st]);
   const h = (what, args) => pion.call(sql, "l5real.history", { what, station: st, ...args });
-  for (const first of [0, 5, 20, 40]) {
-    assert.deepEqual(await h("threadIds", { first, older: false }), ts.threadIds(st, first), `first ${first}`);
+  // The Pion core finds the first by `thread_unread` (made as it opened the empty database); the TypeScript core by
+  // FIRST, then, `thread_unread` seen, by FIRST_FOUND (`threadsBehind` alone: `threadIds` reads FIRST either way): the
+  // same threads every way, and those behind.
+  assert.ok(sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'thread_unread'").length === 1, "made on open");
+  const tsFound = new SessionsThreadsStore({ sql }, {});
+  tsFound.firstFound();
+  for (const first of [0, 1, 5, 20, 40]) {
+    const ids = await h("threadIds", { first, older: false });
+    assert.deepEqual(ids, ts.threadIds(st, first), `first ${first}`);
     assert.deepEqual(await h("threadIds", { first, older: true }), ts.threadIds(st, first, true), `older ${first}`);
-    assert.deepEqual((await h("threadsBehind", { first })).sort((a, b) => a - b), ts.threadsBehind(st, first).sort((a, b) => a - b), `behind ${first}`);
+    const behind = (await h("threadsBehind", { first })).sort((a, b) => a - b);
+    assert.deepEqual(behind, ts.threadsBehind(st, first).sort((a, b) => a - b), `behind ${first}`);
+    assert.deepEqual(tsFound.threadsBehind(st, first).sort((a, b) => a - b), behind, `behind ${first}, found`);
+  }
+  // `chat_recent` left to after the first views (dropped as not covering, `ensureChatColumns`' `later`): FIRST read till
+  // it is made, never FIRST_FOUND without it (whose pinned would be found by `chat_thread`, every chat of the station
+  // walked: `hr_first_found` alike), its answer the same.
+  const recentSql = String(sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_recent'")[0][0]);
+  sql.exec("DROP INDEX chat_recent");
+  const asked = [];
+  const told = new Proxy(sql, { get: (t, k) => (k === "all" ? (q, p) => (asked.push(q), t.all(q, p)) : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
+  const tsUnbuilt = new SessionsThreadsStore({ sql: told, unbuilt: new Set(["chat_recent"]) }, {});
+  tsUnbuilt.firstFound();
+  const prevVersion = Number(sql.all("PRAGMA user_version")[0][0]);
+  for (const first of [0, 1, 5, 20, 40]) {
+    const want = ts.threadsBehind(st, first).sort((a, b) => a - b);
+    assert.deepEqual(tsUnbuilt.threadsBehind(st, first).sort((a, b) => a - b), want, `behind ${first}, chat_recent not made`);
+    assert.deepEqual((await h("threadsBehind", { first })).sort((a, b) => a - b), want, `behind ${first}, pion direct without chat_recent`);
+    assert.deepEqual((await h("threadsBehind", { first, open: true })).sort((a, b) => a - b), want, `behind ${first}, pion writable open without chat_recent`);
+  }
+  sql.exec("PRAGMA user_version = 9999");
+  try {
+    for (const first of [0, 1, 5, 20, 40]) {
+      const want = ts.threadsBehind(st, first).sort((a, b) => a - b);
+      assert.deepEqual((await h("threadsBehind", { first, open: true })).sort((a, b) => a - b), want, `behind ${first}, pion read-only open without chat_recent`);
+    }
+  } finally {
+    sql.exec(`PRAGMA user_version = ${prevVersion}`);
+  }
+  assert.ok(asked.length > 0 && asked.every((q) => !q.includes("sqlite_autoindex_thread_1")), "FIRST while chat_recent is not made");
+  sql.exec(recentSql);
+  // Non-empty `thread` defers `thread_unread` on open (FIRST), then `index:thread_unread` makes it and switches to FIRST_FOUND.
+  sql.exec("DROP INDEX thread_unread");
+  const switched = await h("threadsBehindDeferred", { first: 20, open: true });
+  const want20 = ts.threadsBehind(st, 20).sort((a, b) => a - b);
+  assert.equal(switched.beforeSeen, false, "non-empty open defers thread_unread");
+  assert.equal(switched.stepped, "done", "maint_log_index builds thread_unread");
+  assert.equal(switched.afterSeen, true, "maint_log_index marks thread_unread seen");
+  assert.deepEqual(switched.beforeBehind.sort((a, b) => a - b), want20, "FIRST before index:thread_unread");
+  assert.deepEqual(switched.afterBehind.sort((a, b) => a - b), want20, "FIRST_FOUND after index:thread_unread");
+  assert.equal(sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'thread_unread'").length, 1, "thread_unread created by maint");
+  assert.deepEqual((await h("threadIds", { first: 2, older: false })).slice(0, 2), [35, 34], "alike but their ids: the higher first");
+  assert.ok(!(await h("threadsBehind", { first: 40 })).includes(36) && !(await h("threadsBehind", { first: 40 })).includes(37), "first, all held: not behind");
+  // (a station of one thread, and one of none)
+  sql.run("INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, json) VALUES ('w/one', 1, 1, 2, 0, 0, 1, 1, '{}')");
+  for (const [station, want] of [["w/one", [1]], ["w/none", []]]) {
+    assert.deepEqual(await pion.call(sql, "l5real.history", { what: "threadIds", station, first: 20, older: false }), want, station);
+    assert.deepEqual(ts.threadIds(station, 20), want, `${station}, FIRST`);
+    assert.deepEqual(tsFound.threadsBehind(station, 20), want, `${station}, behind, found`);
+    assert.deepEqual(await pion.call(sql, "l5real.history", { what: "threadsBehind", station, first: 20 }), want, `${station}, behind`);
   }
   assert.ok((await h("threadIds", { first: 20, older: false })).includes(31), "an unread one first");
   assert.ok((await h("threadIds", { first: 20, older: false })).includes(32), "a pinned one first");
@@ -670,6 +797,9 @@ const whoRows = (sql) => sql.all("SELECT station, user, first, who, at FROM slac
 const tsSlack = (sql) => {
   const store = new SlackSaidStore({ sql });
   store.open();
+  while (store.fillSaidStep(256).more) {}
+  while (store.fillWhoStep(256)) {}
+  while (slackIdentityFillStep(sql, 256)) {}
   return store;
 };
 const saidJson = (s) => ({ ...s });
@@ -705,6 +835,7 @@ test("a slack_said from before `refused`: both cores add it the same way and fil
   }
   tsSlack(olds[0]);
   await pion.open(olds[1]);
+  await pion.call(olds[1], "l5real.maint", {});
   assert.deepEqual(columns(olds[1], "slack_said"), columns(olds[0], "slack_said"));
   assert.deepEqual(saidRows(olds[1]), saidRows(olds[0]), "refused added and filled again alike");
   assert.equal(saidRows(olds[1])[0][12], 1, "the tool's refusal said");
@@ -731,6 +862,7 @@ test("a slack_said from before `agent_identity`: both cores add and backfill it 
   }
   const tsStore = tsSlack(olds[0]);
   const ran = await pion.open(olds[1]);
+  await pion.call(olds[1], "l5real.maint", {});
   assert.equal(ran.some((q) => /SELECT DISTINCT station, session FROM transcript/i.test(q)), false, "Pion must not full-scan transcript on agent_identity upgrade");
   assert.deepEqual(columns(olds[1], "slack_said"), columns(olds[0], "slack_said"));
   assert.deepEqual(saidRows(olds[1]), saidRows(olds[0]), "agent_identity added and backfilled alike");
@@ -763,6 +895,7 @@ test("slack_said and slack_who filled of the transcripts held, written, cut and 
     }
     const store = tsSlack(ts);
     await pion.open(pn);
+    await pion.call(pn, "l5real.maint", {});
     assert.deepEqual(saidRows(pn), saidRows(ts), `filled whole, round ${round}`);
     filled += saidRows(ts).length;
     assert.deepEqual(whoRows(pn), whoRows(ts), `slack_who filled, round ${round}`);
@@ -1038,7 +1171,7 @@ test("cache.usage's chats and cache.clear's forgetting: the same rows, counts, t
     store.openMediaTables();
     return store;
   };
-  const dump = (sql) => Object.fromEntries(["entry", "letter", "transcript", "file_kept", "md_kept", "thread_member", "thread"].map((t) => [t, sql.all(`SELECT * FROM ${t} ORDER BY 1, 2, 3`).map((r) => r.map(num))]));
+  const dump = (sql) => Object.fromEntries(["entry", "letter", "transcript", "file_kept", "md_kept", "thread_member", "thread", "log_bytes", "log_bytes_done"].map((t) => [t, sql.all(`SELECT * FROM ${t} ORDER BY ${t === "log_bytes_done" ? "1, 2" : "1, 2, 3"}`).map((r) => r.map(num))]));
   const TITLES = [{}, { title: "名" }, { autoTitle: 3 }, { surface: "chat", firstText: "x", channelName: null }, { channel: "D1", channelName: "dev" }, null, { title: ["no"] }];
   for (let seed = 1; seed <= 12; seed++) {
     const rng = makeRng(0xcac4e + seed);
@@ -1239,6 +1372,7 @@ test("legacy FTS storage is reclaimed on open and message edits survive backfill
   assert.deepEqual(words(), [[1, "edited", 123]]);
   sql.exec("DROP TRIGGER said_put; DROP TRIGGER said_drop; DROP TABLE said");
   await pion.open(sql);
+  await pion.call(sql, "l5real.maint", {});
   assert.deepEqual(words(), [[1, "edited", 123]]);
   sql.exec("DELETE FROM entry WHERE n > 1");
   assert.deepEqual(words(), [[1, "original", 123]]);

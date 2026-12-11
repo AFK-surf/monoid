@@ -499,6 +499,34 @@ test("Updates.setAuto while overridden refuses enabling and clears restoreAuto o
   }
 });
 
+test("prepareReplace takes a package with a station runtime and refuses one with only stillfail-reader", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "replace-runtime-test-"));
+  try {
+    const app = join(dir, "app");
+    mkdirSync(join(app, "bin"), { recursive: true });
+    mkdirSync(join(app, "station"), { recursive: true });
+    writeFileSync(join(app, "bin", "stillfail"), "#!/bin/sh\n");
+    writeFileSync(join(app, "station", "main.js"), "// old\n");
+    const pkg = (name: string) => {
+      const src = join(dir, `pkg-${name}`);
+      mkdirSync(join(src, "bin"), { recursive: true });
+      mkdirSync(join(src, "station"), { recursive: true });
+      writeFileSync(join(src, "bin", "stillfail"), "#!/bin/sh\n");
+      writeFileSync(join(src, "station", name), "runtime");
+      return src;
+    };
+    for (const name of ["main.js", "stillfail-pion", "stillfail-pion.exe", "stillfail-station-pion", "stillfail-station-pion.exe"]) {
+      const meta = await prepareReplace({ app, data: dir, stage: join(dir, `stage-${name}`), source: pkg(name) });
+      assert.equal(meta.kind, "bundle", name);
+    }
+    for (const name of ["stillfail-reader", "stillfail-reader.exe"]) {
+      await assert.rejects(prepareReplace({ app, data: dir, stage: join(dir, `stage-${name}`), source: pkg(name) }), /invalid station bundle/, name);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("prepareReplace and setWaitConfig helpers work directly", async () => {
   const dir = mkdtempSync(join(tmpdir(), "replace-helper-test-"));
   const data = join(dir, "data");

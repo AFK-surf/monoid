@@ -41,6 +41,11 @@ fn said_len(name : String, len : Int) -> Int {
 }
 
 test "stillfail_host attaches core_linked, UTF-8 local_station bridge, and Apple reports host_tell" {
+  // Constructor `stillfail_host_pre_init` must enter MT mode before `init_consts` runs so
+  // mutable `!Send` globals read by the core worker thread are immortalized (Pion SPEC §4.2 (5)).
+  if c_host_mt_flag() != 1L {
+    panic("expected pion_mt_flag == 1 before pion_stillfail_host_attach() (entered before init_consts)")
+  }
   host::install()
   pion_stillfail_host_attach()
   if c_host_mt_flag() != 1L {

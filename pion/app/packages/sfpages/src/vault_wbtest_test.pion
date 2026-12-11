@@ -2949,7 +2949,7 @@ test "an item of a vault whose mine is not the viewer's to change: no 我的对�
 }
 
 ///|
-test "settings-vault-item-mine and settings-vault-mine, as their screens are driven: 编辑 shows 我的对话共用授权; r1's 授权时限 offers 我在这台 station 上的对话都可用" {
+test "settings-vault-item-mine and settings-vault-mine, as their screens are driven: 编辑 shows 我的对话共用授权; r1's card offers 我在这台 station 上的对话都可用 on itself, ticked, how long still chosen" {
   for w in [1100.0, 390.0] {
     let at = dmath::format_double_shortest(w)
     let t = setting_tester(settings::Route::VaultItem("v1", "it1"), w, platform=if w < 600.0 { 2 } else { 0 }, mode="settings-vault-item-mine")
@@ -2960,16 +2960,11 @@ test "settings-vault-item-mine and settings-vault-mine, as their screens are dri
     if !(t.find("我的对话共用授权") is Some(_)) { panic("assertion failed at vault_wbtest.mbt: \{at}: settings-vault-item-mine 编辑") }
     let c = setting_tester(settings::Route::Vault, w, platform=if w < 600.0 { 2 } else { 0 }, mode="settings-vault-mine")
     c.run_for(ui::move_most_ms)
-    scrolled_to(c, w, "闲置 1 小时后失效")
-    c.tap_text("闲置 1 小时后失效")
-    c.frame()
-    presented_in(c)
-    let (x, y, bw, bh) = collections::opt_unwrap(c.query(.Button, label="时长: 1 小时")).rect
-    c.tap(x + bw / 2.0, y + bh / 2.0)
-    c.frame()
-    presented_in(c)
-    if !(c.find("我在这台 station 上的对话都可用") is Some(_)) { panic("assertion failed at vault_wbtest.mbt: \{at}: settings-vault-mine's choice") }
-    if c.find("搜索") is Some(_) { panic("assertion failed at vault_wbtest.mbt: \{at}: settings-vault-mine duration menu should not show search") }
+    scrolled_to(c, w, "我在这台 station 上的对话都可用")
+    if !(c.find("我在这台 station 上的对话都可用") is Some(_)) { panic("assertion failed at vault_wbtest.mbt: \{at}: settings-vault-mine's row on the card") }
+    // (ticked as it comes, its item shared: how long is still chosen beside it)
+    if !(c.find("闲置 1 小时后失效") is Some(_)) { panic("assertion failed at vault_wbtest.mbt: \{at}: how long while ticked") }
+    if !(c.query(.Checkbox, label="我在这台 station 上的对话都可用", checked=view::Check::On) is Some(_)) { panic("assertion failed at vault_wbtest.mbt: \{at}: ticked as it comes, its item shared") }
   }
 }
 
