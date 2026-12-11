@@ -47,7 +47,7 @@ fn fsp_ident(name : String) -> String {
 /// The store as it is.
 fn fsp_dump(db : sql_db::Db) -> String {
   let sb = StringBuilder::new()
-  for pragma in ["page_size", "auto_vacuum", "encoding", "journal_mode", "application_id"] {
+  for pragma in ["page_size", "auto_vacuum", "encoding", "journal_mode", "application_id", "default_cache_size"] {
     match db.all_rows("PRAGMA " + pragma, []) {
       Ok(rows) => {
         for r in rows {
@@ -216,6 +216,7 @@ test "fresh schema: the comparison sees each kind of difference a store given co
     ("a column added", "ALTER TABLE sessions ADD COLUMN fsp_extra TEXT"),
     ("another user_version", "PRAGMA user_version = 12"),
     ("another application_id", "PRAGMA application_id = 42"),
+    ("another default_cache_size", "PRAGMA default_cache_size = 1234"),
     ("a seeded row left out", "DELETE FROM usage_15m_meta"),
     ("a seeded row changed", "UPDATE session_work_from SET at = at + 1"),
   ]
@@ -285,6 +286,20 @@ test "fresh schema: a store that is not empty, stamped 1..12, application_id != 
     fsp_close(qo, qo_path)
   }
 
+  // An empty store with default_cache_size != default (-2000): runs the steps and preserves default_cache_size across reopen.
+  let (dcs, dcs_path) = fsp_open("dcs")
+  fsp_assert(dcs.exec("PRAGMA journal_mode = WAL").is_ok(), "dcs WAL")
+  fsp_assert(dcs.exec("PRAGMA default_cache_size = 1234").is_ok(), "default_cache_size 1234")
+  let dcs_ran = fsp_init(dcs, now_ms)
+  fsp_assert(fsp_by_steps(dcs_ran), "a store with default_cache_size=1234 runs the steps (" + dcs_ran.to_string() + " statements)")
+  dcs.close()
+  let dcs2 = match sql_db::Db::create(dcs_path) {
+    Ok(db) => db
+    Err(e) => panic("reopen dcs: " + e.message)
+  }
+  fsp_assert(fsp_dump(dcs2).contains("default_cache_size 1234\n"), "and keeps its default_cache_size across reopen")
+  fsp_close(dcs2, dcs_path)
+
   // Another page size (a file setting a copy would carry over): the steps, keeping its own.
   let (p, p_path) = fsp_open("page")
   fsp_assert(p.exec("PRAGMA page_size = 8192").is_ok(), "page size")
@@ -342,6 +357,104 @@ test "fresh schema: backup_from clears cached prepared statements and refuses st
   )
   fsp_close(dst, dst_path)
   fsp_close(src, src_path)
+}
+
+test "fresh schema: two-connection WAL and DELETE exclusive lock preserves pre-committed objects and releases cleanly" {
+  let now_ms = 1796955000010L
+  // 0. Direct bundled-SQLite WAL exclusive lock probe: after EXCLUSIVE + BEGIN IMMEDIATE + COMMIT on p0a, a second
+  //    connection cannot initialize or write until p0a cycles DELETE -> NORMAL -> read -> WAL.
+  let (p0a, p0_path) = fsp_open("wal-excl-probe")
+  fsp_assert(p0a.exec("PRAGMA journal_mode = WAL").is_ok(), "p0a WAL")
+  fsp_assert(p0a.all_rows("PRAGMA locking_mode = EXCLUSIVE", []).is_ok(), "p0a EXCLUSIVE")
+  fsp_assert(p0a.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    let _ = t.all_rows("SELECT count(*) FROM sqlite_master", [])?
+    Ok(0)
+  }).is_ok(), "p0a tx")
+  // While p0a holds the WAL exclusive lock, another sql_db connection (which runs PRAGMA synchronous = NORMAL) is blocked.
+  fsp_assert(sql_db::Db::create(p0_path, wait_ms=50).is_err(), "second connection blocked while p0a holds WAL exclusive lock")
+  let _ = p0a.all_rows("PRAGMA journal_mode = DELETE", [])
+  let _ = p0a.all_rows("PRAGMA locking_mode = NORMAL", [])
+  let _ = p0a.all_rows("SELECT 1 FROM sqlite_master LIMIT 1", [])
+  let _ = p0a.all_rows("PRAGMA journal_mode = WAL", [])
+  let p0b = match sql_db::Db::create(p0_path, wait_ms=50) {
+    Ok(db) => db
+    Err(e) => panic("open p0b after release: " + e.message)
+  }
+  fsp_assert(p0b.exec("CREATE TABLE allowed_after_release (x INT)").is_ok(), "p0b write succeeds after WAL exclusive release")
+  p0b.close()
+  fsp_close(p0a, p0_path)
+
+  // 1a. Fresh WAL DB (single connection): c1 takes backup fast path, releases EXCLUSIVE, stays WAL/normal, and c2 opened
+  //     afterwards can read and write immediately.
+  let (c1, p1) = fsp_open("wal-single")
+  fsp_assert(c1.exec("PRAGMA journal_mode = WAL").is_ok(), "c1 WAL")
+  let c1_ran = fsp_init(c1, now_ms)
+  fsp_assert(fsp_given(c1_ran), "fresh WAL DB took backup fast path (" + c1_ran.to_string() + " statements)")
+  let jm_after = c1.all_rows("PRAGMA journal_mode", []).unwrap_or([])
+  let lm_after = c1.all_rows("PRAGMA locking_mode", []).unwrap_or([])
+  fsp_assert(
+    jm_after.length() > 0 && sql_db::stringify_json(jm_after[0][0]) == "\"wal\"",
+    "c1 stayed in WAL mode after releasing exclusive lock",
+  )
+  fsp_assert(
+    lm_after.length() > 0 && sql_db::stringify_json(lm_after[0][0]) == "\"normal\"",
+    "c1 returned to normal locking mode",
+  )
+  let c2 = match sql_db::Db::create(p1, wait_ms=50) {
+    Ok(db) => db
+    Err(e) => panic("open c2 after init: " + e.message)
+  }
+  fsp_assert(c2.has_schema("table", "sessions").unwrap_or(false), "c2 can read sessions after c1 released exclusive lock")
+  fsp_assert(c2.exec("CREATE TEMP TABLE probe_ok (x INT); PRAGMA user_version = 13;").is_ok(), "c2 can write after c1 released exclusive lock")
+  c2.close()
+  fsp_close(c1, p1)
+
+  // 1b. Fresh WAL DB with a second connection already attached to WAL before init_schema: EXCLUSIVE gets BUSY, c1
+  //     cleanly restores WAL/normal and falls back to normal migration steps without locking out c2.
+  let (b1, bp) = fsp_open("wal-two-open")
+  fsp_assert(b1.exec("PRAGMA journal_mode = WAL").is_ok(), "b1 WAL")
+  let b2 = match sql_db::Db::create(bp, wait_ms=50) {
+    Ok(db) => db
+    Err(e) => panic("open b2: " + e.message)
+  }
+  let b1_ran = fsp_init(b1, now_ms)
+  fsp_assert(fsp_by_steps(b1_ran), "WAL DB with second connection attached fell back to steps (" + b1_ran.to_string() + " statements)")
+  let b1_jm = b1.all_rows("PRAGMA journal_mode", []).unwrap_or([])
+  let b1_lm = b1.all_rows("PRAGMA locking_mode", []).unwrap_or([])
+  fsp_assert(b1_jm.length() > 0 && sql_db::stringify_json(b1_jm[0][0]) == "\"wal\"", "b1 stayed WAL after BUSY fallback")
+  fsp_assert(b1_lm.length() > 0 && sql_db::stringify_json(b1_lm[0][0]) == "\"normal\"", "b1 stayed normal after BUSY fallback")
+  fsp_assert(b2.has_schema("table", "sessions").unwrap_or(false), "b2 reads sessions after BUSY fallback")
+  b2.close()
+  fsp_close(b1, bp)
+
+  // 2. WAL DB where c2 pre-committed a view before c1 runs init_schema: c1 falls back to normal migration and keeps it.
+  let (w1, wp) = fsp_open("wal-pre")
+  fsp_assert(w1.exec("PRAGMA journal_mode = WAL").is_ok(), "w1 WAL")
+  let w2 = match sql_db::Db::create(wp, wait_ms=50) {
+    Ok(db) => db
+    Err(e) => panic("open w2: " + e.message)
+  }
+  fsp_assert(w2.exec("CREATE VIEW sneaky_wal AS SELECT 1 AS one").is_ok(), "w2 creates view")
+  let w1_ran = fsp_init(w1, now_ms)
+  fsp_assert(fsp_by_steps(w1_ran), "WAL DB with pre-committed view fell back to steps (" + w1_ran.to_string() + " statements)")
+  fsp_assert(w1.has_schema("view", "sneaky_wal").unwrap_or(false), "w1 kept sneaky_wal")
+  fsp_assert(w2.has_schema("table", "sessions").unwrap_or(false), "w2 sees sessions and is not locked out")
+  w2.close()
+  fsp_close(w1, wp)
+
+  // 3. DELETE-mode DB where c2 pre-committed a view before c1 runs init_schema: c1 sees it under EXCLUSIVE and keeps it.
+  let (d1, dp) = fsp_open("del-pre")
+  let d2 = match sql_db::Db::create(dp, wait_ms=50) {
+    Ok(db) => db
+    Err(e) => panic("open d2: " + e.message)
+  }
+  fsp_assert(d2.exec("CREATE VIEW sneaky_del AS SELECT 1 AS one").is_ok(), "d2 creates view")
+  let d1_ran = fsp_init(d1, now_ms)
+  fsp_assert(fsp_by_steps(d1_ran), "DELETE DB with pre-committed view fell back to steps (" + d1_ran.to_string() + " statements)")
+  fsp_assert(d1.has_schema("view", "sneaky_del").unwrap_or(false), "d1 kept sneaky_del")
+  fsp_assert(d2.has_schema("table", "sessions").unwrap_or(false), "d2 sees sessions after d1 released exclusive lock")
+  d2.close()
+  fsp_close(d1, dp)
 }
 
 test "fresh schema: template pool is bounded at 16 entries and closes evicted handles" {
