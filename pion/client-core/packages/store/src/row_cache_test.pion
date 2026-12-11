@@ -393,16 +393,20 @@ test "row_cache: in-place writes keep unrelated keys warm and reflect deletes" {
   let (dp1, dpr1) = rc_count_reads(db, fn() { get_workspace_pref(db, "ws1", "k1") })
   rc_must(dp1 == 0 && match dpr1 { sql::SqlResult::Ok(None) => true; _ => false }, "deleted k1 is 0-SQL None")
 
-  // Same for workspace upsert keeping workspace_all and workspace_one warm.
+  // Same for workspace upsert keeping workspace_all and workspace_one warm while workspace_list rebuilds from SQLite.
   let _ = upsert_workspace(db, "ws1", "{\"v\":1}")
   let _ = upsert_workspace(db, "ws2", "{\"v\":2}")
   let _ = list_workspaces(db)
   let _ = upsert_workspace(db, "ws1", "{\"v\":10}", confirmed=Some(99L))
   let (w1, wr1) = rc_count_reads(db, fn() { get_workspace(db, "ws1") })
   let (w2, wr2) = rc_count_reads(db, fn() { get_workspace(db, "ws2") })
-  rc_must(w1 == 0 && w2 == 0, "workspace upsert keeps workspace_all warm")
+  rc_must(w1 == 0 && w2 == 0, "workspace upsert keeps workspace_all warm for get_workspace")
   rc_must(match wr1 { sql::SqlResult::Ok(Some(w)) => w.json == "{\"v\":10}" && w.confirmed == Some(99L); _ => false }, "ws1 updated")
   rc_must(match wr2 { sql::SqlResult::Ok(Some(w)) => w.json == "{\"v\":2}"; _ => false }, "ws2 preserved")
+  let (wl1, wlr1) = rc_count_reads(db, fn() { list_workspaces(db) })
+  let (wl2, _) = rc_count_reads(db, fn() { list_workspaces(db) })
+  rc_must(wl1 == 1 && wl2 == 0, "list_workspaces invalidates on upsert_workspace then re-warms to 0 SQL")
+  rc_must(match wlr1 { sql::SqlResult::Ok(rs) => rs.length() == 2 && rs[0].json == "{\"v\":10}" && rs[1].json == "{\"v\":2}"; _ => false }, "rebuilt list_workspaces reflects upsert")
 }
 
 test "row_cache: fail-open on raw SQL, Burst::in_tx rollback, read-only, close, untrusted, and SqlResult::Err" {

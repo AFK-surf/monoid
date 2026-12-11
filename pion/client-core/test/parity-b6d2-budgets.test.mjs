@@ -5033,13 +5033,40 @@ test("a job moving names twelve stations' jobs' chats in two statements at 1x an
 test("budget.sqlRun direct external writes invalidate warm hot-table row_caches and list_caches", async () => {
   const dbPath = path.join(dir, "direct-sqlrun-cache.sqlite");
   await pion.call(null, "budget.open", { workspace, station, email, sub: "s1", openAccount: true, dbPath });
-  const ws1 = JSON.stringify({ id: workspace, name: "W", role: "owner", stations: [{ id: "maple", name: "Maple-V1", online: true }] });
+  const ws1 = JSON.stringify({ id: workspace, name: "W-V1", role: "owner", stations: [{ id: "maple", name: "Maple-V1", online: true }] });
   await pion.call(null, "budget.sqlRun", { sql: "INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", params: [workspace, ws1] });
   const first = (await pion.call(null, "core.wire", { msg: { id: 910, subscribe: { topic: "stations", scope: workspace } } })).ok.value;
   assert.equal(first.find((r) => r.id === "maple")?.name, "Maple-V1");
+  const list1 = (await pion.call(null, "core.wire", { msg: { id: 912, call: "workspaces.list", params: {} } })).ok.ok.workspaces;
+  assert.equal(list1.find((w) => w.id === workspace)?.doc?.name, "W-V1");
 
-  const ws2 = JSON.stringify({ id: workspace, name: "W", role: "owner", stations: [{ id: "maple", name: "Maple-V2", online: true }] });
+  const ws2 = JSON.stringify({ id: workspace, name: "W-V2", role: "owner", stations: [{ id: "maple", name: "Maple-V2", online: true }] });
   await pion.call(null, "budget.sqlRun", { sql: "UPDATE workspace SET json=? WHERE id=?", params: [ws2, workspace] });
   const second = (await pion.call(null, "core.wire", { msg: { id: 911, subscribe: { topic: "stations", scope: workspace } } })).ok.value;
   assert.equal(second.find((r) => r.id === "maple")?.name, "Maple-V2");
+  const list2 = (await pion.call(null, "core.wire", { msg: { id: 913, call: "workspaces.list", params: {} } })).ok.ok.workspaces;
+  assert.equal(list2.find((w) => w.id === workspace)?.doc?.name, "W-V2");
+});
+
+test("shallow-cloned nodeSql wrapper shares extState dirty flag across external writes", async () => {
+  const sql = nodeSql(path.join(dir, "shallow-clone-extstate.sqlite"));
+  const wrapped = { ...sql, all: (q, p) => sql.all(q, p) };
+  try {
+    await pion.call(wrapped, "budget.open", { workspace, station, email, sub: "s1", openAccount: true });
+    sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", [
+      workspace, JSON.stringify({ id: workspace, name: "Clone-V1", role: "owner", stations: [{ id: "maple", name: "Maple-V1", online: true }] }),
+    ]);
+    const list1 = (await pion.call(wrapped, "core.wire", { msg: { id: 914, call: "workspaces.list", params: {} } })).ok.ok.workspaces;
+    assert.equal(list1.find((w) => w.id === workspace)?.doc?.name, "Clone-V1");
+
+    // Mutate via original `sql` handle while reading through shallow-cloned `wrapped` handle.
+    sql.run("UPDATE workspace SET json=? WHERE id=?", [
+      JSON.stringify({ id: workspace, name: "Clone-V2", role: "owner", stations: [{ id: "maple", name: "Maple-V2", online: true }] }),
+      workspace,
+    ]);
+    const list2 = (await pion.call(wrapped, "core.wire", { msg: { id: 915, call: "workspaces.list", params: {} } })).ok.ok.workspaces;
+    assert.equal(list2.find((w) => w.id === workspace)?.doc?.name, "Clone-V2");
+  } finally {
+    sql.close();
+  }
 });

@@ -27,11 +27,12 @@ export const spaced = (s) => s.replace(/\s+/g, " ").trim();
 
 export function nodeSql(file) {
   const db = new DatabaseSync(file);
-  const handle = {
+  const extState = { dirty: false };
+  return {
     raw: db,
-    extDirty: false,
-    exec: (sql) => { handle.extDirty = true; return db.exec(sql); },
-    run: (sql, params = []) => { handle.extDirty = true; return Number(db.prepare(sql).run(...params).changes ?? 0); },
+    extState,
+    exec: (sql) => { extState.dirty = true; return db.exec(sql); },
+    run: (sql, params = []) => { extState.dirty = true; return Number(db.prepare(sql).run(...params).changes ?? 0); },
     all: (sql, params = []) => {
       const s = db.prepare(sql);
       s.setReturnArrays(true);
@@ -39,7 +40,6 @@ export function nodeSql(file) {
     },
     close: () => db.close(),
   };
-  return handle;
 }
 
 const textBytes = (v) => (typeof v === "string" ? Buffer.byteLength(v) : v instanceof Uint8Array ? v.byteLength : 0);
@@ -116,15 +116,15 @@ export class Pion {
         c.by[k] = (c.by[k] ?? 0) + 1;
       }
       if (op === "sql.exec") {
-        const prev = this.sql.extDirty;
+        const prev = this.sql.extState?.dirty;
         this.sql.exec(sql);
-        if ("extDirty" in this.sql) this.sql.extDirty = prev;
+        if (this.sql.extState) this.sql.extState.dirty = prev;
         return reply({ ok: null });
       }
       if (op === "sql.run") {
-        const prev = this.sql.extDirty;
+        const prev = this.sql.extState?.dirty;
         const n = this.sql.run(sql, args.params ?? []);
-        if ("extDirty" in this.sql) this.sql.extDirty = prev;
+        if (this.sql.extState) this.sql.extState.dirty = prev;
         return reply({ ok: n });
       }
       if (op === "sql.all") {
@@ -143,8 +143,8 @@ export class Pion {
 
   /// `op` on `sql`, counted: its answer and what it asked of the database.
   async call(sql, op, args, counted = true) {
-    if (sql && sql.extDirty) {
-      sql.extDirty = false;
+    if (sql && sql.extState && sql.extState.dirty) {
+      sql.extState.dirty = false;
       if (op !== "budget.open" && op !== "budget.clearRowCaches" && op !== "viewwork.open") {
         await this.call(sql, "budget.clearRowCaches", {}, false);
       }

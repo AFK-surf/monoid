@@ -137,17 +137,21 @@ test("wasmSql external writes invalidate warm hot-table row_caches and list_cach
     const st = "ws-wasm/maple";
     await pion.call(sql, "budget.open", { workspace: ws, station: st, email: "lin@example.com", sub: "s1", openAccount: true });
     sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", [
-      ws, JSON.stringify({ id: ws, name: "W", role: "owner", stations: [{ id: "maple", name: "Wasm-V1", online: true }] }),
+      ws, JSON.stringify({ id: ws, name: "W-Wasm-V1", role: "owner", stations: [{ id: "maple", name: "Wasm-V1", online: true }] }),
     ]);
     const first = (await pion.call(sql, "core.wire", { msg: { id: 920, subscribe: { topic: "stations", scope: ws } } })).ok.value;
     assert.equal(first.find((r) => r.id === "maple")?.name, "Wasm-V1");
+    const list1 = (await pion.call(sql, "core.wire", { msg: { id: 922, call: "workspaces.list", params: {} } })).ok.ok.workspaces;
+    assert.equal(list1.find((w) => w.id === ws)?.doc?.name, "W-Wasm-V1");
 
     sql.run("UPDATE workspace SET json=? WHERE id=?", [
-      JSON.stringify({ id: ws, name: "W", role: "owner", stations: [{ id: "maple", name: "Wasm-V2", online: true }] }),
+      JSON.stringify({ id: ws, name: "W-Wasm-V2", role: "owner", stations: [{ id: "maple", name: "Wasm-V2", online: true }] }),
       ws,
     ]);
     const second = (await pion.call(sql, "core.wire", { msg: { id: 921, subscribe: { topic: "stations", scope: ws } } })).ok.value;
     assert.equal(second.find((r) => r.id === "maple")?.name, "Wasm-V2");
+    const list2 = (await pion.call(sql, "core.wire", { msg: { id: 923, call: "workspaces.list", params: {} } })).ok.ok.workspaces;
+    assert.equal(list2.find((w) => w.id === ws)?.doc?.name, "W-Wasm-V2");
   } finally {
     await pion.finished();
     sql.close();

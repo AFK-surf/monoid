@@ -225,35 +225,6 @@ fn row_cache_put_workspace_one(db : sql::Sql, read_gen : Int64, id : String, row
   }
 }
 
-fn row_cache_upsert_sorted_list(
-  items : Array[(String, Option[Int64], String)],
-  id : String,
-  confirmed : Option[Int64],
-  json : String,
-) -> Array[(String, Option[Int64], String)] {
-  let out : Array[(String, Option[Int64], String)] = []
-  let mut inserted = false
-  for i in 0..<items.length() {
-    let cur = items[i]
-    if !inserted {
-      if cur.0 == id {
-        out.push((id, confirmed, json))
-        inserted = true
-        continue
-      }
-      if id < cur.0 {
-        out.push((id, confirmed, json))
-        inserted = true
-      }
-    }
-    out.push(cur)
-  }
-  if !inserted {
-    out.push((id, confirmed, json))
-  }
-  out
-}
-
 fn row_cache_on_workspace_upsert(
   db : sql::Sql,
   before_gen : Int64,
@@ -265,23 +236,12 @@ fn row_cache_on_workspace_upsert(
     return
   }
   let after_gen = db.table_generation("workspace")
-  let mut has_clean_all = false
   match db.row_caches.get(CACHE_WORKSPACE_ALL) {
     Some((cached_gen, map)) if cached_gen == before_gen => {
       map.set(id, (confirmed, json))
       db.row_caches.set(CACHE_WORKSPACE_ALL, (after_gen, map))
-      has_clean_all = true
     }
     _ => ()
-  }
-  if has_clean_all {
-    match db.list_caches.get(CACHE_WORKSPACE_LIST) {
-      Some((cached_gen, items)) if cached_gen == before_gen => {
-        let next = row_cache_upsert_sorted_list(items, id, confirmed, json)
-        db.list_caches.set(CACHE_WORKSPACE_LIST, (after_gen, next))
-      }
-      _ => ()
-    }
   }
   match db.row_caches.get(CACHE_WORKSPACE_ONE) {
     Some((cached_gen, map)) if cached_gen == before_gen => {
