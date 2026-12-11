@@ -389,6 +389,15 @@ describe("pc-scale-gate", { concurrency: true }, () => {
     silentMove[moveIdx].saidNewChat = 0;
     silentMove[moveIdx].newChatRuns = 0;
     assert.ok(stationsFaults(a, silentMove).length > 0, "moving event missing newChat refresh must fail");
+    const dupFrame = structuredClone(b);
+    dupFrame[moveIdx].saidNewChat = 2;
+    assert.ok(stationsFaults(a, dupFrame).length > 0, "duplicate frame on moving event must fail");
+    const missingSaid = structuredClone(b);
+    missingSaid[moveIdx].saidNewChat = undefined;
+    assert.ok(stationsFaults(a, missingSaid).length > 0, "missing saidNewChat must fail");
+    const badPayload = structuredClone(b);
+    badPayload[moveIdx].payloadOk = false;
+    assert.ok(stationsFaults(a, badPayload).length > 0, "moving event with payloadOk=false must fail");
   });
 
   // (the dimensions measured as the tests above ran: begun in `before`)

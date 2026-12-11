@@ -147,3 +147,47 @@ test "sync: choose_rows respects auth transition and optimistic puts over choose
   let auth2 = core.choose_rows(row_in)
   srm_must(present::cj_true(auth2[0], "acceptAutoChats"), "optimistic put visible at once in choose_rows: " + base_codec::json_stringify(auth2[0]))
 }
+
+test "sync: StationContact::queue invalidates only its station in last_seen_kept and keeps offline stations warm" {
+  let rt = effect::Runtime::new()
+  let core = srm_core(rt)
+  // Warm last_seen_kept for both online st-1 and offline st-off.
+  srm_must(core.station_last_seen("ws1/st-1").is_none(), "st-1 starts with no lastSeen")
+  srm_must(core.station_last_seen("ws1/st-off").is_none(), "st-off starts with no lastSeen")
+  let gen_before = store::station_last_seen_gen_sync(core.db)
+  srm_must(core.overview_cache.station_rows.last_seen_kept.get("ws1/st-off").is_some(), "st-off cached in last_seen_kept")
+
+  // Online station writes memory\nlastSeen via StationContact::heard + flush_soon.
+  core.station_contact("ws1/st-1").heard(20000L, rt, core.station_contact_due)
+  let _ = core.db.flush_soon()
+  // Logical lastSeen generation preserved so offline station stays warm (0 SQL).
+  srm_must(store::station_last_seen_gen_sync(core.db) == gen_before, "StationContact::queue preserves station_last_seen_gen_sync for offline stations")
+  srm_must(core.overview_cache.station_rows.last_seen_kept.get("ws1/st-off").is_some(), "st-off remains warm in last_seen_kept")
+  srm_must(core.overview_cache.station_rows.last_seen_kept.get("ws1/st-1").is_none(), "st-1 removed from last_seen_kept on queue")
+
+  // After drop_station_contact, st-1 reads the newly persisted timestamp (20.0) from SQLite, not stale None.
+  core.drop_station_contact("ws1/st-1")
+  srm_must(core.station_last_seen("ws1/st-1") == Some(20.0), "dropped contact reads newly persisted lastSeen=20")
+}
+
+test "sync: warm-hit shadow sample skips rows_checked when SQL read fails" {
+  let rt = effect::Runtime::new()
+  let core = srm_core(rt)
+  let ov = "{\"station\":\"ws1/st-1\",\"counts\":{\"running\":2},\"updates\":[]}"
+  let _ = store::upsert_station_doc(core.db, "ws1/st-1", "overview", ov, confirmed=Some(1000L))
+  let first = match core.station_rows_of("ws1", srm_host()) {
+    Some(r) => r
+    None => panic("expected warm row")
+  }
+  srm_must(first.length() == 1, "one row built")
+
+  // Enable shadow verification and break station_fit reads so sample_err == true on the warm hit.
+  core.overview_cache.station_rows.shadow = true
+  mt_run(core.db, "DROP TABLE station_fit")
+  let second = match core.station_rows_of("ws1", srm_host()) {
+    Some(r) => r
+    None => panic("expected cached row on sample read_err")
+  }
+  srm_must(core.overview_cache.station_rows.mismatched == 0, "sample read_err must not record mismatch")
+  srm_must(present::cj_eq(first[0], second[0]), "warm hit keeps trusted cached row when sample read fails")
+}

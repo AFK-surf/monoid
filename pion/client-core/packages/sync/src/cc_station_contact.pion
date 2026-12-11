@@ -20,6 +20,7 @@ struct ContactDue {
 struct StationContact {
   db : sql::Sql
   address : String
+  last_seen_kept : Map[String, Option[Double]]
   mut active : Bool
   mut last : Option[Int64]
   mut queued : Option[Int64]
@@ -51,8 +52,10 @@ fn StationContact::queue(self : StationContact, now : Int64, later : (() -> Unit
         base_codec::json_int64(now),
       ], later) {
         sql::SqlResult::Ok(_) => {
+          self.last_seen_kept.remove(self.address)
           store::station_brief_cache_preserved(self.db, before_gen)
           store::station_usage_cache_preserved(self.db, before_gen)
+          store::station_last_seen_cache_preserved(self.db, before_gen)
           self.queued = Some(at)
           self.written_ms = Some(now)
           self.written_under = loss
@@ -123,6 +126,7 @@ fn ClientCore::station_contact(self : ClientCore, st : String) -> StationContact
       let contact = StationContact::{
         db: self.db,
         address: st,
+        last_seen_kept: self.overview_cache.station_rows.last_seen_kept,
         active: true,
         last: None,
         queued: kept,
@@ -193,6 +197,7 @@ pub fn ClientCore::with_station_contact(
 }
 
 fn ClientCore::drop_station_contact(self : ClientCore, st : String) -> Unit {
+  self.overview_cache.station_rows.last_seen_kept.remove(st)
   match self.station_contacts.get(st) {
     Some(contact) => {
       contact.active = false
@@ -202,6 +207,12 @@ fn ClientCore::drop_station_contact(self : ClientCore, st : String) -> Unit {
     }
     None => ()
   }
+}
+
+/// Record a station contact now and flush the delayed contact write (used by scale-gate harness).
+pub fn ClientCore::note_station_contact_now(self : ClientCore, st : String) -> Unit {
+  self.station_contact(st).heard(self.choose_now(), self.rt, self.station_contact_due)
+  let _ = self.db.flush_soon()
 }
 
 fn ClientCore::forget_station_contact(self : ClientCore, st : String) -> Unit {
@@ -217,6 +228,7 @@ fn ClientCore::forget_station_contact(self : ClientCore, st : String) -> Unit {
 fn ClientCore::close_station_contacts(self : ClientCore) -> Unit {
   self.pause_station_contacts()
   self.station_contacts.clear()
+  self.overview_cache.station_rows.last_seen_kept.clear()
 }
 
 fn ClientCore::station_last_seen(self : ClientCore, st : String) -> Option[Double] {

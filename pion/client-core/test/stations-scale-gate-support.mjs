@@ -106,11 +106,11 @@ export async function eventsAt(bin, dir, n) {
         await call("viewwork.advance", { ms: 0 });
         await call("viewwork.counters", {});
       }
-      const steps = op === "steps" ? args : op === "afterAllOtherTicks" ? [args] : [[op, args]];
+      let steps = op === "steps" ? args : op === "afterAllOtherTicks" ? [args] : [[op, args]];
       let statements = 0;
       let writeCount = 0;
-      let saidNewChat = 0;
-      let saidStations = 0;
+      const ncFrames = [];
+      const stFrames = [];
       let by;
       pion.log = [];
       for (const [subOp, subArgs] of steps) {
@@ -118,12 +118,18 @@ export async function eventsAt(bin, dir, n) {
         const r = await call(`viewwork.${subOp}`, { station, ...subArgs });
         statements += r.count.statements;
         writeCount += writes(r.count.by);
-        saidNewChat += r.ok.filter((f) => f.id === 900).length;
-        saidStations += r.ok.filter((f) => f.id === 901).length;
+        for (const f of r.ok) {
+          if (f.id === 900) ncFrames.push(f);
+          if (f.id === 901) stFrames.push(f);
+        }
         if (process.env.STATIONS_GATE_BY) by = { ...(by ?? {}), ...r.count.by };
       }
       // (a page said on a later turn too)
       const r2 = await call("viewwork.advance", { ms: 0 });
+      for (const f of r2.ok) {
+        if (f.id === 900) ncFrames.push(f);
+        if (f.id === 901) stFrames.push(f);
+      }
       const log = pion.log;
       pion.log = null;
       const [vm] = await vmStepsOf(dir, db, [log]);
@@ -131,14 +137,17 @@ export async function eventsAt(bin, dir, n) {
       if (typeof c.stationRowsUnaccounted !== "number") {
         throw new Error(`viewwork.counters missing numeric stationRowsUnaccounted: ${JSON.stringify(c)}`);
       }
+      const hasTarget = (f) => ("value" in f || "delta" in f) && JSON.stringify(f).includes(station);
+      const payloadOk = !moves || (ncFrames.some(hasTarget) && stFrames.some(hasTarget));
       out.push({
         event: `${name} (${on})`, moves, noWrites, newChatRuns: c.newChatRuns, stationsRuns: c.stationsRuns, rowsMade: c.stationRowsMade,
         unaccounted: c.stationRowsUnaccounted,
         statements: statements + r2.count.statements, writes: writeCount + writes(r2.count.by),
         vm,
         overviewBytes: c.overviewBytesRead,
-        saidNewChat: saidNewChat + r2.ok.filter((f) => f.id === 900).length,
-        saidStations: saidStations + r2.ok.filter((f) => f.id === 901).length,
+        saidNewChat: ncFrames.length,
+        saidStations: stFrames.length,
+        payloadOk,
         by,
       });
     }
@@ -185,10 +194,26 @@ async function degradedScenarioAt(bin, dir, n, mode) {
     await call("viewwork.counters", {});
     const picked = sub.ok.find((f) => f.id === 900 && "value" in f)?.value?.station?.station ?? `${WS}/${stations[0].id}`;
     const other = [0, 1].map((i) => `${WS}/${stations[i].id}`).find((a) => a !== picked) ?? `${WS}/${stations[1].id}`;
-    const measureOne = async (label, noWrites, op, args) => {
+    const measureSteps = async (label, noWrites, targetStation, stepList) => {
+      let statements = 0;
+      let writeCount = 0;
+      const ncFrames = [];
+      const stFrames = [];
       pion.log = [];
-      const r = await call(op, args);
+      for (const [op, args] of stepList) {
+        const r = await call(op, args);
+        statements += r.count.statements;
+        writeCount += writes(r.count.by);
+        for (const f of r.ok) {
+          if (f.id === 900) ncFrames.push(f);
+          if (f.id === 901) stFrames.push(f);
+        }
+      }
       const r2 = await call("viewwork.advance", { ms: 0 });
+      for (const f of r2.ok) {
+        if (f.id === 900) ncFrames.push(f);
+        if (f.id === 901) stFrames.push(f);
+      }
       const log = pion.log;
       pion.log = null;
       const [vm] = await vmStepsOf(dir, db, [log]);
@@ -196,24 +221,30 @@ async function degradedScenarioAt(bin, dir, n, mode) {
       if (typeof c.stationRowsUnaccounted !== "number") {
         throw new Error(`viewwork.counters missing numeric stationRowsUnaccounted: ${JSON.stringify(c)}`);
       }
+      const hasTarget = (f) => ("value" in f || "delta" in f) && JSON.stringify(f).includes(targetStation);
       return {
         event: label, moves: true, noWrites, newChatRuns: c.newChatRuns, stationsRuns: c.stationsRuns, rowsMade: c.stationRowsMade,
         unaccounted: c.stationRowsUnaccounted,
-        statements: r.count.statements + r2.count.statements, writes: writes(r.count.by) + writes(r2.count.by),
+        statements: statements + r2.count.statements, writes: writeCount + writes(r2.count.by),
         vm,
         overviewBytes: c.overviewBytesRead,
-        saidNewChat: [...r.ok, ...r2.ok].filter((f) => f.id === 900).length,
-        saidStations: [...r.ok, ...r2.ok].filter((f) => f.id === 901).length,
+        saidNewChat: ncFrames.length,
+        saidStations: stFrames.length,
+        payloadOk: ncFrames.some(hasTarget) && stFrames.some(hasTarget),
       };
     };
     const results = [];
     const label = mode === "offline"
       ? "host reading, its meters moved with most stations offline (other)"
       : "host reading, its meters moved with half stations missing overview (other)";
-    results.push(await measureOne(label, true, "viewwork.memoryTold", { station: other, event: "host", body: readingAt(1, 0.53) }));
+    results.push(await measureSteps(label, true, other, [["viewwork.memoryTold", { station: other, event: "host", body: readingAt(1, 0.53) }]]));
     if (mode === "offline") {
       const ovNext = counts(held.get(other), (x) => { x.counts = { ...(x.counts ?? {}), running: 9 }; });
-      results.push(await measureOne("overview: agents at work with most stations offline (other)", false, "viewwork.stationEvent", { station: other, event: "overview", body: ovNext }));
+      results.push(await measureSteps("overview: agents at work with most stations offline (other)", false, other, [["viewwork.stationEvent", { station: other, event: "overview", body: ovNext }]]));
+      results.push(await measureSteps("stationContact + host reading, its meters moved with most stations offline (other)", false, other, [
+        ["viewwork.stationContact", { station: other }],
+        ["viewwork.memoryTold", { station: other, event: "host", body: readingAt(2, 0.67) }],
+      ]));
     }
     return results;
   } finally {
@@ -238,12 +269,14 @@ export function stationsFaults(small, big) {
     }
     for (const r of [a, b]) {
       if (typeof r.unaccounted !== "number" || r.unaccounted !== 0) faults.push(`${r.event}: unaccounted=${r.unaccounted}, expected 0`);
+      if (typeof r.saidNewChat !== "number" || typeof r.saidStations !== "number") faults.push(`${r.event}: missing numeric saidNewChat/saidStations`);
       if (r.noWrites && r.writes !== 0) faults.push(`${r.event}: wrote ${r.writes} times, where it must write nothing`);
       if (!r.moves && (r.newChatRuns !== 0 || r.stationsRuns !== 0)) faults.push(`${r.event}: made newChat ${r.newChatRuns}, stations ${r.stationsRuns} times, changing neither`);
       if (!r.moves && r.rowsMade !== 0) faults.push(`${r.event}: made ${r.rowsMade} stations' rows, changing none`);
       if (!r.moves && (r.saidNewChat !== 0 || r.saidStations !== 0)) faults.push(`${r.event}: said newChat=${r.saidNewChat} stations=${r.saidStations}, changing neither`);
-      if (r.moves && (r.newChatRuns < 1 || r.stationsRuns < 1)) faults.push(`${r.event}: runs newChat=${r.newChatRuns} stations=${r.stationsRuns} for a moving event`);
-      if (r.moves && (r.saidNewChat < 1 || r.saidStations < 1)) faults.push(`${r.event}: said newChat=${r.saidNewChat} stations=${r.saidStations} for a moving event`);
+      if (r.moves && (r.newChatRuns !== 1 || r.stationsRuns !== 1)) faults.push(`${r.event}: runs newChat=${r.newChatRuns} stations=${r.stationsRuns}, expected 1/1`);
+      if (r.moves && (r.saidNewChat !== 1 || r.saidStations !== 1)) faults.push(`${r.event}: said newChat=${r.saidNewChat} stations=${r.saidStations}, expected 1/1`);
+      if (r.moves && r.payloadOk !== true) faults.push(`${r.event}: payloadOk=${r.payloadOk}, expected true`);
       if (r.moves && (r.rowsMade < 1 || r.rowsMade > 2)) faults.push(`${r.event}: made ${r.rowsMade} stations' rows for one station's`);
     }
   }

@@ -313,8 +313,8 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
           if do_sample {
             sample_idx = -1
           }
-          let (made, _, _, _) = make()
-          if !self.rows_checked(ws, m.row, made) {
+          let (made, _, _, sample_err) = make()
+          if !sample_err && !self.rows_checked(ws, m.row, made) {
             rows.push(made)
             continue
           }
