@@ -60,3 +60,13 @@ test "words at 1.3: every screen in a phone's window fits and shows no words ove
 test "words at 1.3: every screen in a phone's window fits and shows no words over words, in English" {
   words_large_check("en")
 }
+
+///|
+test "the phone chat handoff action fits at 1.3x text size" {
+  let phone = ("phone", 360.0, 740.0, 2, "")
+  let t = screen_in("chat-handoff", phone, "en", font_scale=words_large_scale, loc="src/sfapp/words_large_wbtest_test.pion:64@stillfail")
+  let faults = t.squeeze_faults()
+  if !faults.is_empty() {
+    panic("the handoff action is clipped: " + faults.join("\n"))
+  }
+}
