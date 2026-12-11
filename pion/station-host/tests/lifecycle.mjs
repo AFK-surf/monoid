@@ -11,18 +11,22 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
+import { psField } from "../../../station/test/child-processes.ts";
 import { setTimeout as delay } from "node:timers/promises";
 
 const run = promisify(execFile);
 const binary = process.argv[2];
 const data = await mkdtemp(join(tmpdir(), "host-life-"));
 const active = new Set();
+// (set as a lane fails: nothing more is started)
+let halted = false;
+const notHalted = () => { if (halted) throw new Error("halted: the other lane failed"); };
 const chromePath = process.env.STILLFAIL_TEST_CHROME_HANDOVER;
 const chromeFixture = chromePath ? await import("./chrome_handover_fixture.mjs") : null;
 const farviewRelease = process.env.STILLFAIL_TEST_FARVIEW_HANDOVER;
 const farviewFixture = farviewRelease ? (await import("./farview_handover_fixture.mjs")).farviewHandoverFixture(data, farviewRelease) : null;
 let chrome;
-const cli = async (...args) => (await run(binary, [...args, "--data", data], { timeout: 5000 })).stdout.trim();
+const cli = async (...args) => { notHalted(); return (await run(binary, [...args, "--data", data], { timeout: 5000 })).stdout.trim(); };
 // The version its `--version` says (the release's BUILD, as Node's `appDir`: 0.1.<n>), which `status` says too.
 const releaseVersion = async () => (await run(binary, ["--version"], { timeout: 20000 })).stdout.trim().split(/\s+/)[1];
 
@@ -43,6 +47,7 @@ async function ended(peer) {
 }
 
 async function start(env = {}, extraArgs = ["--launcher-carries"], dir = data) {
+  notHalted();
   const listeners = [];
   try {
     for (let i = 0; i < 2; i++) {
@@ -242,6 +247,7 @@ try {
     let lone;
     try {
       await writeFile(join(alone, "BUILD"), "");
+      notHalted();
       const c = spawn(binary, ["run", "--app", alone, "--data", alone, "--port", "0"], { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, STILLFAIL_JOB_CGROUP: "0" } });
       const cEnded = once(c, "exit");
       lone = { child: c, ended: cEnded };
@@ -381,42 +387,52 @@ printf '%s|%s\\n' "\${AGY_LLM_GATEWAY_PROXY_URL:-NONE}" "\${NODE_DEBUG:-NONE}"
         // (d) Abrupt wrapper SIGKILL: child observes immediate stdin EOF and exits (no silent hang / orphan).
         const pidFile = join(proxyDir, "child.pid");
         const eofChildScript = join(proxyDir, "eof-child.mjs");
-        // (the child holds a connection to this test as long as it lives: its end is told as the connection closes)
-        const lifeline = createServer();
-        lifeline.listen(0, "127.0.0.1");
-        await once(lifeline, "listening");
-        const held = once(lifeline, "connection").then(([sock]) => { sock.resume(); return once(sock, "close"); });
-        await writeFile(
-          eofChildScript,
-          `import { writeFileSync } from "node:fs";
+        let lifeline;
+        let killWrap;
+        let childPid = 0;
+        try {
+          // (the child holds a connection to this test as long as it lives: its end is told as the connection closes)
+          lifeline = createServer();
+          lifeline.listen(0, "127.0.0.1");
+          await once(lifeline, "listening");
+          const held = once(lifeline, "connection").then(([sock]) => { sock.resume(); return once(sock, "close"); });
+          await writeFile(
+            eofChildScript,
+            `import { writeFileSync } from "node:fs";
 import { connect } from "node:net";
 writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-connect(${lifeline.address().port}, "127.0.0.1");
-process.stdout.write("READY\\n");
+connect(${lifeline.address().port}, "127.0.0.1", () => process.stdout.write("READY\\n"));
 process.stdin.resume();
 process.stdin.on("end", () => process.exit(0));
 setTimeout(() => process.exit(99), 30000);
 `,
-        );
-        const killWrap = spawn(binary, ["agy-upstream-proxy", "--verified", "--", process.execPath, eofChildScript], {
-          stdio: ["pipe", "pipe", "pipe"],
-          env: { ...process.env, STILLFAIL_AGY_STATE_DIR: stateDir },
-        });
-        await new Promise((resolve, reject) => {
-          let s = "";
-          const t = setTimeout(() => reject(new Error("eof-child not ready")), 5000);
-          killWrap.stdout.on("data", (c) => {
-            s += c.toString("utf8");
-            if (s.includes("READY\n")) { clearTimeout(t); resolve(); }
+          );
+          killWrap = spawn(binary, ["agy-upstream-proxy", "--verified", "--", process.execPath, eofChildScript], {
+            stdio: ["pipe", "pipe", "pipe"],
+            env: { ...process.env, STILLFAIL_AGY_STATE_DIR: stateDir },
           });
-        });
-        const childPid = Number((await readFile(pidFile, "utf8")).trim());
-        assert.ok(childPid > 1);
-        killWrap.kill("SIGKILL");
-        await once(killWrap, "exit");
-        const childGone = await Promise.race([held.then(() => true), delay(1500).then(() => false)]);
-        lifeline.close();
-        assert.equal(childGone, true, "child must exit on stdin EOF immediately after abrupt wrapper SIGKILL");
+          await new Promise((resolve, reject) => {
+            let s = "";
+            const t = setTimeout(() => reject(new Error("eof-child not ready")), 5000);
+            killWrap.stdout.on("data", (c) => {
+              s += c.toString("utf8");
+              if (s.includes("READY\n")) { clearTimeout(t); resolve(); }
+            });
+          });
+          childPid = Number((await readFile(pidFile, "utf8")).trim());
+          assert.ok(childPid > 1);
+          killWrap.kill("SIGKILL");
+          await once(killWrap, "exit");
+          // (its connection closed, and then the process itself no longer runs: gone, or a zombie not yet reaped)
+          const closed = await Promise.race([held.then(() => true), delay(1500).then(() => false)]);
+          const state = closed ? psField(childPid, "stat") : "running";
+          const childGone = state === "" || state.startsWith("Z");
+          assert.equal(childGone, true, `child must exit on stdin EOF immediately after abrupt wrapper SIGKILL (closed ${closed}, state ${JSON.stringify(state)})`);
+        } finally {
+          lifeline?.close();
+          if (killWrap && killWrap.exitCode === null && killWrap.signalCode === null) killWrap.kill("SIGKILL");
+          if (childPid > 1 && !["", "Z"].includes(psField(childPid, "stat").slice(0, 1))) process.kill(childPid, "SIGKILL");
+        }
 
         // (e) Grandchild inheriting fd 1/2 stays alive after agy exits: wrapper must exit with child's
         //     status after bounded post-exit drain rather than hanging forever for stdout/stderr EOF.
@@ -473,6 +489,7 @@ exit 7
         await writeFile(cloudPath, hidden);
         const runStart = (extraEnv = {}) =>
           new Promise((resolve) => {
+            notHalted();
             const p = spawn(binary, ["run", "--app", join(jsDir, "app"), "--launcher-pipe", "unused", "--data", jsDir], {
               stdio: ["ignore", "pipe", "pipe"],
               env: { ...process.env, STILLFAIL_CONFIG: cfgPath, ...extraEnv },
@@ -502,8 +519,21 @@ exit 7
   };
   // (two lanes, so at most two stations start at once, each starting three: the chain and then a launcher closing its
   // end, and the other cases one after another)
-  const lane = async (cases) => { for (const each of cases) await each(); };
-  await Promise.all([lane([handedOver, closedLauncher]), lane([oldLauncher, onItsOwn, agyProxy, jsonStartup])]);
+  // A lane that fails halts the other (no station or CLI started after it, the stations running ended) and both are
+  // waited for before anything is removed: then the first failure is thrown.
+  const lane = async (cases) => {
+    try {
+      for (const each of cases) await each();
+    } catch (error) {
+      if (!halted) firstFailure = error;
+      halted = true;
+      for (const peer of active) if (peer.child.exitCode === null && peer.child.signalCode === null) peer.child.kill("SIGKILL");
+      throw error;
+    }
+  };
+  let firstFailure;
+  const lanes = await Promise.allSettled([lane([handedOver, closedLauncher]), lane([oldLauncher, onItsOwn, agyProxy, jsonStartup])]);
+  if (lanes.some((r) => r.status === "rejected")) throw firstFailure;
 } finally {
   for (const { child, ended } of active) {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");

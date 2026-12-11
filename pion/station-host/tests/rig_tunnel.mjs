@@ -653,7 +653,7 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
   }
 });
 
-test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device tunnel, rejects port-forward and PEER_BYTES_ALPN", async () => {
+test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device tunnel, rejects port-forward and PEER_BYTES_ALPN", async (t) => {
   assert.ok(binary, "pass compiled host binary as argv[2]");
   assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node");
 
@@ -709,6 +709,8 @@ while True:
         except OSError:
             break
 `], { stdio: ["ignore", "pipe", "inherit"] });
+  // (ended with the case however it ends, a failure in the setup below too: never left running once this file exits)
+  t.after(() => { if (ptyChild.exitCode === null && ptyChild.signalCode === null) ptyChild.kill("SIGKILL"); });
   const ptyPath = await new Promise((resolve, reject) => {
     let buf = "";
     ptyChild.stdout.on("data", (c) => {

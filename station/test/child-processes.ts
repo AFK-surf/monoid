@@ -42,27 +42,32 @@ function linuxChildren(pid: number): ChildProcessRow[] {
   return rows;
 }
 
-function pgrepChildren(pid: number): ChildProcessRow[] {
+// (pgrep and ps say "none matched" by exiting 1 with nothing written; any other end is a failed look)
+function failed(what: string, r: ReturnType<typeof spawnSync>): Error | null {
+  if (r.error) return r.error;
+  if (r.signal !== null) return new Error(`${what} ended by ${r.signal}`);
+  if (r.status === 0) return null;
+  if (r.status === 1 && String(r.stdout).trim() === "" && String(r.stderr).trim() === "") return null;
+  return new Error(`${what} failed (${r.status}): ${String(r.stderr).trim()}`);
+}
+
+export function pgrepChildren(pid: number): ChildProcessRow[] {
   const found = spawnSync("pgrep", ["-P", String(pid)], { encoding: "utf8" });
-  if (found.error) throw found.error;
-  // (pgrep: 0 some matched, 1 none did, anything else it failed)
-  if (found.status === 1) return [];
-  if (found.status !== 0) throw new Error(`pgrep -P ${pid} failed (${found.status}): ${found.stderr}`);
+  const e = failed(`pgrep -P ${pid}`, found);
+  if (e) throw e;
   const pids = found.stdout.split(/\s+/).filter(Boolean);
   if (pids.length === 0) return [];
   const listed = spawnSync("ps", ["-o", "pid=,command=", "-p", pids.join(",")], { encoding: "utf8" });
-  if (listed.error) throw listed.error;
-  // (ps exits 1 when none of them still runs)
-  if (listed.status !== 0 && listed.stdout.trim() !== "") throw new Error(`ps -p failed (${listed.status}): ${listed.stderr}`);
+  const f = failed(`ps -p ${pids.join(",")}`, listed);
+  if (f) throw f;
   return listed.stdout.split("\n").map((line) => /^\s*(\d+)\s+(.*)$/.exec(line)).filter((m) => m !== null)
     .map((m) => ({ pid: Number(m![1]), command: m![2]! }));
 }
 
-/// One process's `ps -o <field>=` for `pid`, its error thrown: "" only where the process is gone.
+/// One process's `ps -o <field>=` for `pid`, its error thrown: "" only where no such process is.
 export function psField(pid: number, field: string): string {
   const r = spawnSync("ps", ["-o", `${field}=`, "-p", String(pid)], { encoding: "utf8" });
-  if (r.error) throw r.error;
-  if (r.status !== 0 && r.stdout.trim() !== "") throw new Error(`ps -o ${field}= -p ${pid} failed (${r.status}): ${r.stderr}`);
+  const e = failed(`ps -o ${field}= -p ${pid}`, r);
+  if (e) throw e;
   return r.stdout.trim();
 }
-
