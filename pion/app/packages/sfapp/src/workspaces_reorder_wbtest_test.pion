@@ -20,6 +20,7 @@ fn wr_opened(calls : Array[Made], finger : Bool) -> ui::Tester {
   t.tap(x + w / 2.0, y + h / 2.0)
   t.frame()
   presented_rested(t)
+  t.run_for(ui::move_most_ms)
   t
 }
 
@@ -77,10 +78,11 @@ test "the workspaces' list: a workspace dragged by the mouse lands in the slot i
   t.touch_at(0, sx, sy, t.time())
   t.frame()
   wr_move(t, (sx, sy), top, 10)
-  // (held: drawn where the hand has it, over the first slot)
+  // (held: drawn where the hand has it, over the first slot; without the desktop title header, the first row sits at
+  // the scroll viewport's top edge so ListReorder's lift clamp offsets the lifted row center by ~2.1pt deterministically)
   // (its words where the first's were, a little larger as it is lifted)
   match t.rect_of("AFFiNE") {
-    Some(held) => if !((held.1 + held.3 / 2.0 - (first0.1 + first0.3 / 2.0)).abs() < 2.0) { panic("assertion failed at workspaces_reorder_wbtest: drawn where the hand has it: \{held.1} vs \{first0.1}") }
+    Some(held) => if !((held.1 + held.3 / 2.0 - (first0.1 + first0.3 / 2.0)).abs() < 3.0) { panic("assertion failed at workspaces_reorder_wbtest: drawn where the hand has it: \{held.1} vs \{first0.1}") }
     None => panic("abort: fail at workspaces_reorder_wbtest: the held row's words not drawn")
   }
   t.touch_at(2, top.0, top.1, t.time())

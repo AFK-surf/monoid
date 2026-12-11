@@ -64,7 +64,7 @@ struct ListMovedRow {
 
 ///|
 /// One list a hand reorders, laid out down a column `pitch` apart, its keys `side` tall (`measured`: each its row's
-/// height, as its row is laid out as it is taken: a panel's rows, one after another), in what scrolls it
+/// height, as its row is laid out as it is taken: a panel's rows, one after another, `gap` apart), in what scrolls it
 /// (`viewport`, `scroll`); `order` its keys as they are now (followed), `save` what keeps a key moved to an index (told
 /// whether it was kept), `lifted_by` told the key held ("" none: what holds back the rail's tips). While a key is held: which (`held`, "" none), whether a finger lifted it, how far down from
 /// where it went down the hand has it (`ptr`), and, as of the change it was taken in, the order and its slot then, where
@@ -78,6 +78,7 @@ pub struct ListReorder {
   mut pitch : Double
   mut side : Double
   measured : Bool
+  gap : Double
   save : (String, Int, (Bool) -> Unit) -> Unit
   scope_ : () -> String
   lifted_by : signals::Signal[String]
@@ -104,7 +105,7 @@ pub struct ListReorder {
 ///|
 /// A list a hand reorders, made with its column `host` (what holds its rows), its `viewport` and its
 /// `scroll`: ListReorder's.
-pub fn ListReorder::new(host : view::View, viewport : view::View, scroll : view::Scroll, order : () -> Array[String], pitch~ : Double, side~ : Double, save~ : (String, Int, (Bool) -> Unit) -> Unit, scope_? : () -> String, measured? : Bool, lifted_by? : signals::Signal[String]) -> ListReorder {
+pub fn ListReorder::new(host : view::View, viewport : view::View, scroll : view::Scroll, order : () -> Array[String], pitch~ : Double, side~ : Double, save~ : (String, Int, (Bool) -> Unit) -> Unit, scope_? : () -> String, measured? : Bool, lifted_by? : signals::Signal[String], gap? : Double) -> ListReorder {
   let scope_ = match scope_ { Some(v) => v, None => fn() { "" } }
   let lifted_by = match lifted_by { Some(v) => v, None => signals::signal("", same=fn(a, b) { a == b }) }
 
@@ -116,6 +117,7 @@ pub fn ListReorder::new(host : view::View, viewport : view::View, scroll : view:
     pitch: pitch,
     side: side,
     measured: measured.unwrap_or(false),
+    gap: gap.unwrap_or(0.0),
     save: save,
     scope_: scope_,
     lifted_by: lifted_by,
@@ -304,7 +306,7 @@ fn ListReorder::take(self : ListReorder, id : String, finger : Bool) -> Unit {
   self.k0 = ky
   // (a panel's rows: a slot as tall as the row taken)
   if self.measured && kh > 0.0 {
-    self.pitch = kh
+    self.pitch = kh + self.gap
     self.side = kh
   }
   let (_, vy, _, vh) = self.viewport.placed_window_now()
