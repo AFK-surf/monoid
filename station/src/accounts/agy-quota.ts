@@ -413,7 +413,9 @@ export async function agyQuota(home: string, sourceEnv: Env, urls: Urls, lang: L
   }
   // HOME isolated to `<home>/agy` and the sign-in kept in the file alone (`AGY_FILE_TOKENS`), so `agy` reads only the
   // profile's token file, never the OS keyring item, which is the machine's last account.
+  // (Windows: `agy -p /usage` takes no `--gemini-dir` and Go's `os.UserHomeDir()` reads `USERPROFILE`, ignoring `HOME`.)
   baseEnv.HOME = agyHome(home);
+  baseEnv.USERPROFILE = agyHome(home);
   Object.assign(baseEnv, AGY_FILE_TOKENS);
   baseEnv.ANTIGRAVITY_GEMINI_DIR = geminiDir(home);
   baseEnv.AGY_CLI_DISABLE_AUTO_UPDATE = "1";

@@ -41,7 +41,7 @@ fn part_of(column : String, j : String) -> String {
     "    END"
     "profiles" =>
     "CASE WHEN json_type(" + j + ", '$.profiles') = 'array'\n" +
-    "    THEN json((SELECT json_group_object(p.value ->> '$.id', p.value) FROM json_each(" + j + ", '$.profiles') AS p\n" +
+    "    THEN json((SELECT json_group_object(p.value ->> '$.id', json(p.value)) FROM json_each(" + j + ", '$.profiles') AS p\n" +
     "      WHERE p.type = 'object' AND json_type(p.value, '$.id') = 'text'))\n" +
     "    ELSE json_object() END"
     "formerly" =>

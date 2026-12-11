@@ -17,6 +17,7 @@ extern "C" {
 
 int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms);
 int32_t stq_close(int64_t db);
+int64_t stq_table_use(int32_t what);
 void *stq_errmsg(int64_t db, int64_t *out_len);
 void *stq_errstr(int32_t rc, int64_t *out_len);
 int32_t stq_exec(int64_t db, const char *sql);
@@ -50,6 +51,12 @@ int32_t stq_budget_arm(int64_t db, int64_t steps, int64_t ms, int32_t give_way);
 int32_t stq_budget_disarm(int64_t db);
 int32_t stq_budget_by(int64_t db);
 int64_t stq_budget_steps(int64_t db);
+// A word that stops this connection (owner thread; NULL: none): while it is above 0 every statement fails
+// SQLITE_INTERRUPT and every wait for another's lock gives up, armed or not (`disarm`/`by` say 4). The word is read
+// atomically, written by any thread with `stq_word_store`, and lives as long as the connection.
+int32_t stq_stop_on(int64_t db, const int64_t *word);
+void stq_word_store(int64_t *word, int64_t v);
+int64_t stq_word_load(const int64_t *word);
 // Where the process counts what waits for it (an aligned 64-bit word read atomically, alive while any budget is).
 void stq_set_waiting(const int64_t *word);
 int32_t stq_waiting_now(void);
@@ -68,6 +75,8 @@ int64_t stq_meter_note(int64_t stmt, int64_t db, int32_t idx, int64_t us, int64_
 int32_t stq_meter_note_exec(int64_t db, int32_t idx, int64_t steps, int64_t us, int64_t ended_us, int32_t preempted);
 void *stq_meter_take(int32_t take, int64_t *out_len);
 void *stq_meter_turn(int64_t db, int64_t since_us, int32_t most, int64_t *out_len);
+void *stq_meter_last(int64_t db, int64_t n, int32_t most, int64_t *out_len);
+int64_t stq_meter_noted(int64_t db);
 // The calling thread's CPU time (ns), for a benchmark alone.
 int64_t stq_thread_cpu_ns(void);
 
