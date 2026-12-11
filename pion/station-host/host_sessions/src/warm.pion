@@ -646,7 +646,7 @@ fn runner_takeup_sessions(db : sql_db::Db, parts : Array[String]) -> Result[Opti
 
 // `agents`: what the handover said of each session's process (Node's agent snapshot), by session.
 // Fails closed on unreadable or non-directory runners path (e.g. ENOTDIR) rather than silently skipping take-up.
-fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int64, agents~ : Map[String,String] = Map::new()) -> Result[Unit, String] {
+fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int64, agents~ : Map[String,String] = Map::new(), handed_turns~ : Option[Map[String, String]] = None) -> Result[Unit, String] {
   let runners = station_drivers::runners_dir(owner.data,"/")
   for id in end_foreign_runners(runners) { owner.keep_left(id,now) }
   let left = left_runners_sys(runners)?
@@ -675,7 +675,7 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
   let until = now+keep
   // (a Codex app-server, its profile's: kept while a turn of one of its sessions is under way, followed as the station
   // starts, codex_runner.pion; an idle one is nobody's)
-  let codex = codex_left_wanted(db, agents, live=left)
+  let codex = codex_left_wanted(db, agents, live=left, handed_turns=handed_turns)
   for id in left {
     if id.starts_with("codex-") {
       match codex {
@@ -700,8 +700,8 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
 
 // The runners left running as the process before stopped: a session's kept for it as an idle one is kept, one whose
 // session is gone (archived, deleted, moved away) ended at once.
-fn take_up_left(_w : World, db : sql_db::Db, owner : TurnOwner, keep : Int64, agents : Map[String,String]) -> Result[Unit, String] {
-  take_up_left_from(db,owner,keep,owner.mono_ms(),agents=agents)
+fn take_up_left(_w : World, db : sql_db::Db, owner : TurnOwner, keep : Int64, agents : Map[String,String], handed_turns~ : Option[Map[String, String]] = None) -> Result[Unit, String] {
+  take_up_left_from(db,owner,keep,owner.mono_ms(),agents=agents,handed_turns=handed_turns)
 }
 
 // A runner left by the process before that nothing took up: ended with its agent.

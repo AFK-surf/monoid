@@ -38,7 +38,7 @@ fn handed_turn(db : sql_db::Db, key : String, turn : String) -> base_codec::Json
 // `notices`: what the station told it and it has not taken yet (actor.ts `notices`), given to it by the next station.
 // `codex_runner`: the runner of the Codex app-server its turn is left on (one being replaced runs as `<id>.<n>`), said
 // beside the snapshot Node reads (it finds its own: codex.ts `leftRunners`), for this host's next process.
-fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json, waiting : Option[(Int64, Int64)], agent~ : String = "", notices~ : Array[String] = [], mid_waiting~ : Option[(Int64, Int64, Int64)] = None, tools_unheard~ : Bool = false, tools_restarts~ : Int = 0, tools_retry_ms~ : Option[Int64] = None, codex_runner~ : String = "") -> base_codec::Json {
+fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json, waiting : Option[(Int64, Int64)], agent~ : String = "", notices~ : Array[String] = [], mid_waiting~ : Option[(Int64, Int64, Int64)] = None, tools_unheard~ : Bool = false, tools_restarts~ : Int = 0, tools_retry_ms~ : Option[Int64] = None, codex_runner~ : String = "", stop_requested~ : Bool = false) -> base_codec::Json {
   let told : Array[base_codec::Json] = []
   for n in notices { told.push(base_codec::json_str(n)) }
   let fields : Array[(String, base_codec::Json)] = [
@@ -51,7 +51,7 @@ fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_co
     ("waitingMs", match waiting { Some((ms, _)) => base_codec::json_int64(ms); None => base_codec::json_null() }),
     ("waitingSeconds", match waiting { Some((_, secs)) => base_codec::json_int64(secs); None => base_codec::json_int(0) }),
     ("nudges", base_codec::json_int(0)),
-    ("stopRequested", base_codec::json_bool(false)),
+    ("stopRequested", base_codec::json_bool(stop_requested)),
     ("idleMs", base_codec::json_int64(if idle_ms > 0L { idle_ms } else { 0L })),
   ]
   match mid_waiting {
@@ -87,7 +87,7 @@ fn write_handover_file(run : String, sessions : Array[base_codec::Json]) -> Resu
 // process) are looked up, one by one, each told as of its runner's runtime; then each session waiting (`waiting`) whose
 // runner is not left; then each session with notices told it and not taken (`notices`, hub.ts `handOver` snapshots every
 // actor that has any), its notices with it.
-fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(String, String, String)], handed : Map[String, String], now_mono : Int64 = 0L, waiting : Option[Map[String, WaitingTimer]] = None, notices : Map[String, Array[String]] = Map::new(), mid_waiting : Option[Map[String, (Int64, Int64, Int64)]] = None, tools : Option[ToolsReachState] = None) -> Array[base_codec::Json] {
+fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(String, String, String)], handed : Map[String, String], now_mono : Int64 = 0L, waiting : Option[Map[String, WaitingTimer]] = None, notices : Map[String, Array[String]] = Map::new(), mid_waiting : Option[Map[String, (Int64, Int64, Int64)]] = None, tools : Option[ToolsReachState] = None, stop_requested~ : Map[String, Bool] = Map::new()) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let told = fn(key : String) -> Array[String] {
     let raw = notices.get(key).unwrap_or([])
@@ -125,8 +125,23 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(St
       let t_unheard = match tools { Some(ts) => ts.is_process_unheard(key); None => false }
       let t_restarts = match tools { Some(ts) => ts.restarts.get(key).unwrap_or(0); None => 0 }
       let t_retry = match tools { Some(ts) => match ts.retry_due.get(key) { Some(r) => Some(if r.due_ms > now_mono { r.due_ms - now_mono } else { 0L }); None => None }; None => None }
-      out.push(left_snapshot(key, runtime, now - at, turn, wait_opt, agent=agent, notices=told(key), mid_waiting=mid_opt, tools_unheard=t_unheard, tools_restarts=t_restarts, tools_retry_ms=t_retry, codex_runner=if runtime == "codex" { id } else { "" }))
+      out.push(left_snapshot(key, runtime, now - at, turn, wait_opt, agent=agent, notices=told(key), mid_waiting=mid_opt, tools_unheard=t_unheard, tools_restarts=t_restarts, tools_retry_ms=t_retry, codex_runner=if runtime == "codex" { id } else { "" }, stop_requested=stop_requested.get(key).unwrap_or(false)))
     }
+  }
+  // If a stop-requested shared runner (e.g. Codex app-server) exited between reporting `handed` and runner enumeration,
+  // still emit its snapshot with `turn` and `stopRequested: true` so the successor finishes it stopped instead of auto-resuming.
+  for key in stop_requested.keys() {
+    if !stop_requested[key] || seen.contains(key) { continue }
+    seen.set(key, true)
+    let row = match db.first("SELECT runtime,last_active_at FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => r
+      _ => continue
+    }
+    let rt_raw = text_column(row, "runtime")
+    let rt = if rt_raw != "" { rt_raw } else { "claude" }
+    let at = match sql_db::row_val(row, "last_active_at") { Num(n, _) => n.to_int64(); _ => now }
+    let turn = match handed.get(key) { Some(t) => handed_turn(db, key, t); None => base_codec::json_null() }
+    out.push(left_snapshot(key, rt, now - at, turn, None, notices=told(key), stop_requested=true))
   }
   match waiting {
     Some(wmap) => {
@@ -253,7 +268,13 @@ fn runner_keys(owner : TurnOwner, told : Map[String, String]) -> Array[(String, 
 // what was said of each warm process let go.
 fn hand_over(w : World, data : String, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], told : Map[String, String]) -> Unit {
   let _ = station_sys::mkdir_p(data + "/run")
-  match write_handover_file(data + "/run", left_running(db, data, owner.wall_ms(w), runner_keys(owner, told), handed, now_mono=owner.mono_ms(), waiting=Some(owner.waiting), notices=pending_notices(owner.notices), mid_waiting=Some(snapshot_mid_turn_waits(data, owner.mono_ms())), tools=Some(owner.failover.tools))) {
+  let stopping_handed : Map[String, Bool] = Map::new()
+  for key in handed.keys() {
+    if owner.stopping.get(key) == Some(handed[key]) {
+      stopping_handed.set(key, true)
+    }
+  }
+  match write_handover_file(data + "/run", left_running(db, data, owner.wall_ms(w), runner_keys(owner, told), handed, now_mono=owner.mono_ms(), waiting=Some(owner.waiting), notices=pending_notices(owner.notices), mid_waiting=Some(snapshot_mid_turn_waits(data, owner.mono_ms())), tools=Some(owner.failover.tools), stop_requested=stopping_handed)) {
     Ok(_) => ()
     Err(e) => io_eprintln(w, "handover: " + e)
   }
@@ -285,16 +306,127 @@ struct ClaimedHandover {
   tools_unheard : Map[String, Bool]
   tools_restarts : Map[String, Int]
   tools_retry_ms : Map[String, Int64]
+  // Sessions whose handed-over turn already had a user stop accepted before handover (key -> exact snap.turn.id).
+  stop_requested : Map[String, String]
 }
 
 fn ClaimedHandover::none(run : String) -> ClaimedHandover {
-  ClaimedHandover::{ run: run, claimed: "", turns: Map::new(), agents: Map::new(), waiting: Map::new(), mid_waiting: Map::new(), notices: Map::new(), has_snapshot: false, found: false, superseded: [], tools_unheard: Map::new(), tools_restarts: Map::new(), tools_retry_ms: Map::new() }
+  ClaimedHandover::{ run: run, claimed: "", turns: Map::new(), agents: Map::new(), waiting: Map::new(), mid_waiting: Map::new(), notices: Map::new(), has_snapshot: false, found: false, superseded: [], tools_unheard: Map::new(), tools_restarts: Map::new(), tools_retry_ms: Map::new(), stop_requested: Map::new() }
 }
 
 // What was handed over taken up: the claimed file and the dead claims it superseded let go.
 fn ClaimedHandover::settle(self : ClaimedHandover) -> Unit {
   if self.claimed != "" { let _ = station_sys::unlink_under_nofollow(self.run, self.claimed) }
   for name in self.superseded { let _ = station_sys::unlink_under_nofollow(self.run, name) }
+}
+
+// Reconciles a claimed handover snapshot against SQLite before `take_up_left` / `seed_handed_tools_unheard` /
+// `adopt_left_turns` / `settle_and_restore_handed`: if a snapshot's named turn is already closed in DB (e.g. replaying
+// a stale claim after a newer turn or profile/runtime switch), discards all untrusted turn/driver/timer/stop/tools
+// state while preserving session-level `notices`, and rebinds `handed.turns[key]` to the DB's current open turn if any.
+fn reconcile_claimed_handover(db : sql_db::Db, handed : ClaimedHandover) -> Unit {
+  if !handed.has_snapshot { return }
+  // 1. Check handed.turns for turns already closed in SQLite.
+  let turn_keys : Array[String] = []
+  for key in handed.turns.keys() { turn_keys.push(key) }
+  for key in turn_keys {
+    let ht = handed.turns[key]
+    if ht == "" { continue }
+    match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(ht), base_codec::json_str(key)]) {
+      Ok(None) => {
+        let _ = handed.agents.remove(key)
+        let _ = handed.stop_requested.remove(key)
+        let _ = handed.waiting.remove(key)
+        let _ = handed.mid_waiting.remove(key)
+        let _ = handed.tools_unheard.remove(key)
+        let _ = handed.tools_restarts.remove(key)
+        let _ = handed.tools_retry_ms.remove(key)
+        match db.first("SELECT t.id FROM turns t JOIN sessions s ON s.key = t.session_key WHERE t.session_key=?1 AND s.running=1 AND s.archived_at IS NULL AND t.ended_at IS NULL ORDER BY t.started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
+          Ok(Some(r)) => {
+            let live_tid = text_column(r, "id")
+            if live_tid != "" {
+              handed.turns.set(key, live_tid)
+            } else {
+              let _ = handed.turns.remove(key)
+            }
+          }
+          _ => { let _ = handed.turns.remove(key) }
+        }
+      }
+      _ => ()
+    }
+  }
+  // 2. Reconcile stale idle warm-process snapshots in handed.agents (agent != null, turn == null) when DB says the
+  // session is now running=1: if DB has an open turn T2, drop stale idle/timer/tools state (keeping notices) and bind
+  // handed.turns[key] = T2 so take_up_left preserves the live runner instead of killing it as an orphan.
+  // (Model-switching sessions write agent: null and are never in handed.agents, so they stay excluded for recover().)
+  let agent_keys : Array[String] = []
+  for key in handed.agents.keys() { agent_keys.push(key) }
+  for key in agent_keys {
+    if handed.turns.contains(key) { continue }
+    match db.first("SELECT t.id FROM turns t JOIN sessions s ON s.key = t.session_key WHERE t.session_key=?1 AND s.running=1 AND s.archived_at IS NULL AND t.ended_at IS NULL ORDER BY t.started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => {
+        let live_tid = text_column(r, "id")
+        if live_tid != "" {
+          let _ = handed.agents.remove(key)
+          let _ = handed.waiting.remove(key)
+          let _ = handed.mid_waiting.remove(key)
+          let _ = handed.stop_requested.remove(key)
+          let _ = handed.tools_unheard.remove(key)
+          let _ = handed.tools_restarts.remove(key)
+          let _ = handed.tools_retry_ms.remove(key)
+          handed.turns.set(key, live_tid)
+          continue
+        }
+      }
+      _ => ()
+    }
+    match db.first("SELECT running FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => match sql_db::row_val(r, "running") {
+        Num(n, _) if n != 0.0 => { let _ = handed.agents.remove(key) }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  // 3. Defensively drop orphaned ended turns in stop_requested and mid_waiting.
+  let sr_keys : Array[String] = []
+  for key in handed.stop_requested.keys() { sr_keys.push(key) }
+  for key in sr_keys {
+    let tid = handed.stop_requested[key]
+    if tid == "" { continue }
+    match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(tid), base_codec::json_str(key)]) {
+      Ok(None) => { let _ = handed.stop_requested.remove(key) }
+      _ => ()
+    }
+  }
+  let mw_keys : Array[String] = []
+  for key in handed.mid_waiting.keys() { mw_keys.push(key) }
+  for key in mw_keys {
+    let (tid, _, _, _) = handed.mid_waiting[key]
+    if tid == "" { continue }
+    match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(tid), base_codec::json_str(key)]) {
+      Ok(None) => { let _ = handed.mid_waiting.remove(key) }
+      _ => ()
+    }
+  }
+}
+
+fn handed_stop_requested(sessions : Array[base_codec::Json]) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  for snap in sessions {
+    let key = match base_codec::json_get(snap, "key") { Some(Str(k)) if k != "" => k; _ => continue }
+    if base_codec::json_get(snap, "stopRequested") is Some(Bool(true)) {
+      match base_codec::json_get(snap, "turn") {
+        Some(t) => match base_codec::json_get(t, "id") {
+          Some(Str(id)) if id != "" => out.set(key, id)
+          _ => ()
+        }
+        None => ()
+      }
+    }
+  }
+  out
 }
 
 // The turn under way each handed-over session names (key to turn id).
@@ -478,7 +610,7 @@ fn claim_handover_file(run : String) -> (ClaimedHandover, Option[String]) {
       }
       Ok(file) => {
         let (tu, tr, tm) = handed_tools_state(file.sessions)
-        (ClaimedHandover::{ run: run, claimed: claimed, turns: handed_turns(file.sessions), agents: handed_agents(file.sessions), waiting: handed_waiting(file.sessions), mid_waiting: handed_mid_waiting(file.sessions), notices: handed_notices(file.sessions), has_snapshot: true, found: true, superseded: superseded, tools_unheard: tu, tools_restarts: tr, tools_retry_ms: tm }, None)
+        (ClaimedHandover::{ run: run, claimed: claimed, turns: handed_turns(file.sessions), agents: handed_agents(file.sessions), waiting: handed_waiting(file.sessions), mid_waiting: handed_mid_waiting(file.sessions), notices: handed_notices(file.sessions), has_snapshot: true, found: true, superseded: superseded, tools_unheard: tu, tools_restarts: tr, tools_retry_ms: tm, stop_requested: handed_stop_requested(file.sessions) }, None)
       }
     }
   }
@@ -501,21 +633,48 @@ fn is_aborted_recovery_open(db : sql_db::Db, owner : TurnOwner, key : String, ru
   }
 }
 
-fn finish_remaining_active_stopping(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, left_turns : Map[String, String]) -> Unit {
-  settle_login_holds_for_handover(db, owner, owner.wall_ms(w), fn(m : host_runtime::Mailbox[String]) -> Unit { m.release(w) })
+fn finish_remaining_active_stopping_at(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owner : TurnOwner, left_turns : Map[String, String], now_ms : Int64) -> Unit {
+  settle_login_holds_for_handover(db, owner, now_ms, fn(m : host_runtime::Mailbox[String]) -> Unit { match w_opt { Some(w) => m.release(w); None => () } })
   for key in owner.active.keys() {
     match owner.active.get(key) {
       Some(run) if left_turns.get(key) != Some(run.turn) => {
         host_runtime::cancel(run.stop)
-        if is_aborted_recovery_open(db, owner, key, run, Some("station stopped")) {
+        if owner.stopping.get(key) == Some(run.turn) {
+          let switched = owner.switching.get(key) == Some(run.turn)
+          let _ = owner.stopping.remove(key)
+          let _ = owner.switching.remove(key)
+          let _ = owner.nudging.remove(key)
+          owner.failover.tools.reset_restarts(key)
+          if switched {
+            let _ = owner.clearing.remove(key)
+            let _ = owner.active.remove(key)
+            wake_turn_waiters(owner, key)
+            match w_opt { Some(w) => run.input.release(w); None => () }
+            let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)])
+          } else {
+            match finish_stopped_with(w_opt, e, db, owner.data, key, run.turn, now_ms, say=true) {
+              Ok(_) => {
+                let _ = owner.active.remove(key)
+                wake_turn_waiters(owner, key)
+                match w_opt { Some(w) => run.input.release(w); None => () }
+                clear_after_stopped_with(w_opt, db, owner, key, run.turn, now_ms)
+              }
+              Err(_) => ()
+            }
+          }
+        } else if is_aborted_recovery_open(db, owner, key, run, Some("station stopped")) {
           let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)])
         } else {
-          let _ = finish(w, e, db, key, run.turn, Some("station stopped"), owner=Some(owner))
+          let _ = finish_with(w_opt, e, db, key, run.turn, Some("station stopped"), now_ms, owner=Some(owner))
         }
       }
       _ => ()
     }
   }
+}
+
+fn finish_remaining_active_stopping(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, left_turns : Map[String, String]) -> Unit {
+  finish_remaining_active_stopping_at(Some(w), e, db, owner, left_turns, owner.wall_ms(w))
 }
 
 // As the station stops, before its handover is written and while the store and the sessions' transport still take
@@ -527,9 +686,18 @@ fn finish_remaining_active_stopping(w : World, e : SessionEngine, db : sql_db::D
 fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owner : TurnOwner, box : host_runtime::Mailbox[Request], wall_now : () -> Int64, wait_ms~ : Int64 = SETTLE_RUNNERS_MS, lengths~ : Option[TranscriptLengthsGatherer] = None) -> (Map[String, String], Map[String, String]) {
   let log_err = fn(msg : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, msg); None => () } }
   let waiting : Array[(String, Channel[Bool])] = []
+  let stopping_warm : Map[String, Bool] = Map::new()
   for key in owner.warm.keys() {
     let r = owner.warm[key]
-    host_runtime::cancel(r.leave)
+    let is_stopping = match owner.active.get(key) {
+      Some(run) => owner.stopping.get(key) == Some(run.turn)
+      None => false
+    }
+    if is_stopping {
+      stopping_warm.set(key, true)
+    } else {
+      host_runtime::cancel(r.leave)
+    }
     host_runtime::cancel(r.stop)
     waiting.push((key, r.joined))
   }
@@ -562,9 +730,13 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
     let ms = until - clock_monotonic_us() / 1000L
     match ch.recv_timeout(if ms > 1L { ms } else { 1L }) {
       Ok(Some(true)) => ()
-      _ => left.set(key, true)
+      _ => if !stopping_warm.contains(key) { left.set(key, true) }
     }
-    match owner.warm.get(key) { Some(r) => match r.told.try_recv() { Ok(Some(said)) => told.set(key, said); _ => () }; None => () }
+    if stopping_warm.contains(key) {
+      let _ = owner.warm.remove(key)
+    } else {
+      match owner.warm.get(key) { Some(r) => match r.told.try_recv() { Ok(Some(said)) => told.set(key, said); _ => () }; None => () }
+    }
   }
   let ended : Map[String, (Option[String], TurnFailKind)] = Map::new()
   while true {
@@ -606,10 +778,39 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
   for key in owner.active.keys() {
     let run = owner.active[key]
     let ran = ended.contains(key)
+    let switched = owner.switching.get(key) == Some(run.turn)
+    let clearing = match owner.clearing.get(key) { Some((t, _)) => t == run.turn; None => false }
     let (error, fail_kind) = match ended.get(key) {
       Some(pair) => pair
-      None if left.contains(key) => { handed.set(key, run.turn); continue }
+      None if left.contains(key) && !switched && !clearing => { handed.set(key, run.turn); continue }
       None => { host_runtime::cancel(run.stop); (Some("station stopped"), TurnFailKind::Other) }
+    }
+    if owner.stopping.get(key) == Some(run.turn) {
+      host_runtime::cancel(run.stop)
+      let _ = told.remove(key)
+      let _ = owner.stopping.remove(key)
+      let _ = owner.switching.remove(key)
+      let _ = owner.nudging.remove(key)
+      owner.failover.tools.reset_restarts(key)
+      if switched {
+        let _ = owner.clearing.remove(key)
+        let _ = owner.active.remove(key)
+        wake_turn_waiters(owner, key)
+        match w_opt { Some(w) => run.input.release(w); None => () }
+        let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)])
+      } else {
+        let now = wall_now()
+        match finish_stopped_with(w_opt, e, db, owner.data, key, run.turn, now, say=true) {
+          Ok(_) => {
+            let _ = owner.active.remove(key)
+            wake_turn_waiters(owner, key)
+            match w_opt { Some(w) => run.input.release(w); None => () }
+            clear_after_stopped_with(w_opt, db, owner, key, run.turn, now)
+          }
+          Err(why) => log_err("handover: a stopped turn under way not ended: " + why)
+        }
+      }
+      continue
     }
     if is_aborted_recovery_open(db, owner, key, run, error) {
       let _ = owner.active.remove(key)

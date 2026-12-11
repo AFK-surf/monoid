@@ -61,7 +61,7 @@ fn login_of(w : World, data : String, profile : String) -> (String, Option[Strin
 // session's, or a Codex app-server its profile's sessions share) is followed; every other turn left under way (one
 // `handed` names, or a running session's) is ended as cut off. `crash_resume`: a restart no update made, the station
 // set to take up what it cut off (config.json `resumeAfterCrash`, hub.ts `recover`).
-fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false, crash_resume~ : Bool = false) -> Unit {
+fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false, crash_resume~ : Bool = false, stop_requested~ : Map[String, String] = Map::new(), has_snapshot~ : Bool = false) -> Unit {
   register_adopted_served_sessions(w, db, owner)
   let runners = station_drivers::runners_dir(owner.data, "/")
   let ids : Array[String] = []
@@ -69,18 +69,27 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   for id in ids {
     let key = match owner.left.get(id) { Some(l) if l.key != "" => l.key; _ => continue }
     match turn_left_under_way(db, key, handed.get(key)) {
-      Some(turn) => match follow_left_turn(w, s, db, owner, runners, id, key, turn) {
-        Ok(_) => ()
-        Err(why) => {
-          io_eprintln(w, "handover: a turn left under way not taken up (" + why + ")")
-          left_not_taken_up(crash_resume, key, turn, fn(k : String, t : String) -> Unit { end_cut_off(w, e, db, owner, k, t) })
+      Some(turn) => {
+        let stop_this = stop_requested.get(key) == Some(turn)
+        match follow_left_turn(w, s, db, owner, runners, id, key, turn, stop_requested=stop_this) {
+          Ok(_) => ()
+          Err(why) => {
+            if stop_this {
+              let _ = finish_stopped_with(Some(w), e, db, owner.data, key, turn, owner.wall_ms(w), say=true)
+            } else {
+              io_eprintln(w, "handover: a turn left under way not taken up (" + why + ")")
+              left_not_taken_up(crash_resume, key, turn, fn(k : String, t : String) -> Unit { end_cut_off(w, e, db, owner, k, t) })
+            }
+          }
         }
       }
       None => ()
     }
   }
   // (each Codex app-server left with turns under way on it: taken up as its profile's, those turns followed)
-  follow_codex_turns(w, s, e, db, owner, handed, crash_resume~)
+  follow_codex_turns(w, s, e, db, owner, handed, crash_resume~, stop_requested=stop_requested, has_snapshot=has_snapshot)
+  // A handed-over turn already marked `stopRequested` whose runner exited before adoption ends stopped (never cut off / auto-resumed).
+  finish_unadopted_stop_requested_with(Some(w), e, db, owner, stop_requested, owner.wall_ms(w), fn(msg : String) -> Unit { io_eprintln(w, msg) })
   adopt_cut_off_turns_with(
     e,
     db,
@@ -102,6 +111,29 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
 // otherwise ended as cut off.
 fn left_not_taken_up(crash_resume : Bool, key : String, turn : String, end : (String, String) -> Unit) -> Unit {
   if !crash_resume { end(key, turn) }
+}
+
+fn finish_unadopted_stop_requested_with(
+  w_opt : Option[World],
+  e : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  stop_requested : Map[String, String],
+  now_ms : Int64,
+  log_err : (String) -> Unit,
+) -> Unit {
+  for key in stop_requested.keys() {
+    if owner.active.contains(key) { continue }
+    let tid = stop_requested[key]
+    if tid == "" { continue }
+    match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(tid), base_codec::json_str(key)]) {
+      Ok(Some(_)) => match finish_stopped_with(w_opt, e, db, owner.data, key, tid, now_ms, say=true) {
+        Ok(_) => ()
+        Err(why) => log_err("handover: a stop-requested turn not ended: " + why)
+      }
+      _ => ()
+    }
+  }
 }
 
 fn adopt_cut_off_turns_with(
@@ -325,7 +357,7 @@ fn left_turn_tools_lost(runners : String, id : String, said : String, port : Int
 }
 
 // followed as their session's launch now says them (`plan`), on the session open on their process.
-fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, runners : String, id : String, key : String, turn : String) -> Result[Unit, String] {
+fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, runners : String, id : String, key : String, turn : String, stop_requested~ : Bool = false) -> Result[Unit, String] {
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Err("its session is gone")
@@ -375,7 +407,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   let said_json = match base_codec::json_parse(said) { Ok(j) => j; Err(_) => base_codec::json_null() }
   // (asked to stop before it was handed over: stopped here as its runtime stops a turn, its process asked or, one ended
   // with its turn, its process ended)
-  if prop(prop(said_json, "turn"), "aborting") is Bool(true) {
+  if stop_requested || (prop(prop(said_json, "turn"), "aborting") is Bool(true)) {
     owner.stopping.set(key, turn)
     host_runtime::cancel(if turn_cancels(kind) { turn_stop } else { slot.stop })
   }

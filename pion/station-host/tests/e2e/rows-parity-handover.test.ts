@@ -98,16 +98,16 @@ describe("rows parity across hand-overs", { concurrency: 2 }, () => {
   });
 });
 
-// NOTE, held to nothing: a -stop the station took (marked given as it is done) whose turn had not ended yet as it was
-// handed to the other engine: a stop carried out, its runner not ended (the baseline's `known`). What the next process
-// makes of it is said, so it is seen; nothing here fails on it but a wait that never ends. The judge goes Node → Pion and the subject Pion → Node: each way once.
-test("NOTE: a -stop taken and not yet done as the station is handed to the other engine, each way", { skip, timeout: 600_000 }, async () => {
-  const pair = new Pair("note-stop-handover", false);
+// A -stop the station took (marked given as it is done) whose turn had not ended yet as it was handed to the other
+// engine: both ways (Node → Pion and Pion → Node) must finish the turn aborted (`other: stopped`), post
+// `station.notice.stopped`, never feed `-stop` as words into a prompt, and never spawn an extra `resume` turn.
+test("a -stop taken and not yet done survives hand-over to the other engine, each way", { skip, timeout: 600_000 }, async () => {
+  const pair = new Pair("stop-handover", false);
   try {
     await pair.start("pion", false);
     const made = await pair.chat("app", "cc");
     writeFileSync(join(pair.twins.scripts, "hn.sh"), `/bin/echo started > "$FAKE_OUT/started-hn"\nwhile [ ! -f "$FAKE_OUT/release-hn" ]; do /bin/sleep 0.1; done\n`);
-    await pair.each("note", async (s, i) => {
+    await pair.each("stop-handover", async (s, i) => {
       const m = made[i]!;
       const sent = await s.ask("POST", `/threads/${m.thread}/messages`, { text: "do: hn held" });
       assert.ok(sent.status >= 200 && sent.status < 300, `${s.kind}: ${sent.text}`);
@@ -119,13 +119,27 @@ test("NOTE: a -stop taken and not yet done as the station is handed to the other
       const to = i === 0 ? "pion" : "node";
       await pair.handOver(s, to);
       writeFileSync(join(s.out, "release-hn"), "");
-      const said = () => promptsOf(s, m.key).some((p) => p.includes("\n-stop\n"));
-      await until(`${s.kind} → ${to}: the held turn over`, () => noticedAfter(s, m, after, ["station.notice.stopped"]) || settled(s, m.key) || said(), s.tail, 60_000, s.exited);
+      const turnClosed = () => {
+        const db = s.db();
+        try {
+          const open = (db.prepare("SELECT count(*) AS n FROM turns WHERE session_key = ? AND ended_at IS NULL").get(m.key) as { n: number }).n;
+          const running = (db.prepare("SELECT running FROM sessions WHERE key = ?").get(m.key) as { running: number } | undefined)?.running ?? 1;
+          return open === 0 && running === 0;
+        } finally {
+          db.close();
+        }
+      };
+      await until(`${s.kind} → ${to}: the held turn stopped`, () => noticedAfter(s, m, after, ["station.notice.stopped"]) && turnClosed(), s.tail, 60_000, s.exited);
+      const said = promptsOf(s, m.key).some((p) => p.includes("\n-stop\n"));
       const db = s.db();
       try {
-        const turns = db.prepare("SELECT kind, outcome, declared, detail FROM turns WHERE session_key = ? ORDER BY started_at, rowid").all(m.key);
-        const notices = db.prepare("SELECT n, notice FROM entries WHERE thread = ? AND n > ? AND notice IS NOT NULL").all(m.thread, after);
-        pair.told(`NOTE ${s.kind} → ${to}: turns ${JSON.stringify(turns)}; notices since ${JSON.stringify(notices)}; -stop given to the agent as words: ${said()}`);
+        const turns = db.prepare("SELECT kind, outcome, declared, detail FROM turns WHERE session_key = ? ORDER BY started_at, rowid").all(m.key) as Array<{ kind: string; outcome: string | null; declared: string | null; detail: string | null }>;
+        const notices = db.prepare("SELECT n, notice FROM entries WHERE thread = ? AND n > ? AND notice IS NOT NULL").all(m.thread, after) as Array<{ n: number; notice: string }>;
+        assert.equal(said, false, `${s.kind} → ${to}: -stop must not be given to the agent as words`);
+        assert.equal(turns.some((t) => t.kind === "resume"), false, `${s.kind} → ${to}: no extra resume turn after stopped handover: ${JSON.stringify(turns)}`);
+        const stoppedTurns = turns.filter((t) => t.outcome === "aborted" && t.detail === "other: stopped");
+        assert.equal(stoppedTurns.length, 1, `${s.kind} → ${to}: expected 1 aborted other: stopped turn, got ${JSON.stringify(turns)}`);
+        assert.equal(notices.some((row) => row.notice.includes("station.notice.stopped")), true, `${s.kind} → ${to}: expected station.notice.stopped in ${JSON.stringify(notices)}`);
       } finally {
         db.close();
       }
