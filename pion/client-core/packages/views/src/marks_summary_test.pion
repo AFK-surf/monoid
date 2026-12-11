@@ -1014,6 +1014,96 @@ test "workspaceMarks outbox_resolved sent_in keeps card settled after outbox ret
   assert_eq(j_arr(f3, "items").length(), 1)
 }
 
+test "workspaceMarks full outbox reload from another station's bypass write keeps an unconsumed sent_in settle" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct-sent-in-reload") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  fake.workspaces.push(("ws-1", "{\"id\":\"ws-1\",\"name\":\"W1\"}"))
+  fake.stations.push(("ws-1/st-1", "overview", "{\"id\":\"st-1\",\"name\":\"S1\"}"))
+  let now = 1795460000000L
+  let mk_card = fn(seq : Int) -> FakeChatEntry {
+    let card = base_codec::json_obj([
+      ("type", base_codec::json_str("options")),
+      ("assignee", base_codec::json_str("alice@example.com")),
+      ("options", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("Ship"))])])),
+    ])
+    let raw = base_codec::json_obj([
+      ("id", base_codec::json_str("c-reply")),
+      ("session", base_codec::json_str("c-reply")),
+      ("thread", base_codec::json_int(41)),
+      ("title", base_codec::json_str("Release")),
+      ("mine", base_codec::json_bool(true)),
+      ("unread", base_codec::json_bool(false)),
+      ("lastActiveAt", base_codec::json_int64(now)),
+      ("agents", base_codec::json_arr([])),
+      ("card", base_codec::json_obj([("seq", base_codec::json_int(seq)), ("card", card)])),
+    ])
+    FakeChatEntry::{
+      station: "ws-1/st-1",
+      archived: 0,
+      id: "c-reply",
+      ord: 1.0,
+      thread: Some(41),
+      session: Some("c-reply"),
+      pinned_at: None,
+      last_active: now,
+      unread: Some(0),
+      mine: 1,
+      hidden: 0,
+      led: 0,
+      watched: 0,
+      json: base_codec::json_stringify(raw),
+    }
+  }
+  fake.chats.push(mk_card(4))
+  let memo = MarksMemo::new()
+  let read_both = fn() -> (base_codec::Json, base_codec::Json) {
+    let s = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let f = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=false) {
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    (s, f)
+  }
+
+  // Summary cached while the card waits (st-1's failed thread 42 keeps its outbox summary cache alive).
+  fake.outbox.set("ws-1/st-1:42", "[{\"id\":\"ob-42\",\"text\":\"old\",\"state\":\"failed\"}]")
+  let (s0, _) = read_both()
+  assert_opt_eq(j_opt_int(s0, "wait"), Some(1))
+  let read_full = fn() -> base_codec::Json {
+    match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=false) {
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  // Reply queued and retired with OutboxResolved(seq=5), read only in full: st-1's summary marks stay unconsumed.
+  let g0 = db.table_generation("outbox")
+  fake.outbox.set("ws-1/st-1:41", "[{\"id\":\"ob-41\",\"text\":\"Ship\",\"state\":\"queued\"}]")
+  let _ = db.run("UPDATE outbox SET json = json")
+  memo.outbox_changed("ws-1/st-1", 41, g0, db.table_generation("outbox"))
+  let _ = read_full()
+  let g1 = db.table_generation("outbox")
+  fake.outbox.remove("ws-1/st-1:41")
+  let _ = db.run("DELETE FROM outbox WHERE station = 'ws-1/st-1' AND thread = 41")
+  memo.outbox_changed("ws-1/st-1", 41, g1, db.table_generation("outbox"))
+  memo.outbox_resolved("ws-1/st-1", 41, 5)
+  let f1 = read_full()
+  assert_eq(j_arr(f1, "items").length(), 0)
+
+  // st-2's unnotified raw write forces a full reload, where st-1's outbox is unchanged: its sent_in settle MUST hold.
+  fake.outbox.set("ws-1/st-2:7", "[{\"id\":\"ob-7\",\"text\":\"hi\",\"state\":\"failed\"}]")
+  let _ = db.run("UPDATE outbox SET json = json")
+  let (s2, f2) = read_both()
+  assert_opt_eq(j_opt_int(s2, "wait"), None)
+  assert_opt_eq(j_opt_int(s2, "itemCount"), Some(0))
+  assert_eq(j_arr(f2, "items").length(), 0)
+}
+
 ///|
 fn count_ran_stmt(ran : Array[String], start : Int, target : String) -> Int {
   let mut n = 0

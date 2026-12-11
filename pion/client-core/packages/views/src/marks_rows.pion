@@ -611,6 +611,18 @@ pub fn MarksMemo::forget_workspace(self : MarksMemo, ws : String, stations : Arr
   for st in self.sent_in_by_station.keys() {
     if st.starts_with(ws + "/") || stations.contains(st) { self.sent_in_by_station.remove(st) }
   }
+  for st in self.dirty_outbox_threads.keys() {
+    if st.starts_with(ws + "/") || stations.contains(st) { self.dirty_outbox_threads.remove(st) }
+  }
+  for st in self.dirty_outbox_summary_threads.keys() {
+    if st.starts_with(ws + "/") || stations.contains(st) { self.dirty_outbox_summary_threads.remove(st) }
+  }
+  for st in self.dirty_unsent_outbox_threads.keys() {
+    if st.starts_with(ws + "/") || stations.contains(st) { self.dirty_unsent_outbox_threads.remove(st) }
+  }
+  for st in self.outbox_full_reloaded_stations.keys() {
+    if st.starts_with(ws + "/") || stations.contains(st) { self.outbox_full_reloaded_stations.remove(st) }
+  }
   if self.sent_in_order.length() > 0 {
     let kept_sent : Array[(String, Int, Int)] = []
     for entry in self.sent_in_order {
@@ -670,7 +682,11 @@ pub fn MarksMemo::outbox_resolved(self : MarksMemo, st : String, th : Int, seq :
     marks_dirty_thread_set(self.dirty_outbox_summary_threads, st, th)
   }
   if self.sent_in_order.length() > 256 {
-    let evicted = self.sent_in_order.remove(0)
+    let evicted = self.sent_in_order[0]
+    for i in 1..<self.sent_in_order.length() {
+      self.sent_in_order[i - 1] = self.sent_in_order[i]
+    }
+    let _ = self.sent_in_order.pop()
     let ost = evicted.0
     let oth = evicted.1
     let mut best = 0
@@ -791,13 +807,17 @@ fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResu
           for th in ths.keys() {
             let row_opt = match store::get_outbox(db, st, th) {
               sql::SqlResult::Err(e) => {
+                // (stations before this one may already have been rewritten: drop every derived outbox cache so
+                // the full reload that follows rebuilds all of them at once)
                 self.outbox_loaded = false
                 self.outbox_notified_gen = -1L
                 self.dirty_outbox_threads.clear()
-                self.dirty_outbox_summary_threads.remove(st)
-                self.dirty_unsent_outbox_threads.remove(st)
-                self.unsent_chats_by_station.remove(st)
-                self.outbox_summary_by_station.remove(st)
+                self.outbox_by_station.clear()
+                self.active_outbox_by_station.clear()
+                self.outbox_summary_by_station.clear()
+                self.unsent_chats_by_station.clear()
+                self.dirty_outbox_summary_threads.clear()
+                self.dirty_unsent_outbox_threads.clear()
                 return sql::SqlResult::Err(e)
               }
               sql::SqlResult::Ok(r) => r
@@ -932,6 +952,14 @@ fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResu
   self.active_outbox_by_station.clear()
   for st in next_active.keys() {
     match next_active.get(st) { Some(m) => self.active_outbox_by_station.set(st, m); None => () }
+  }
+  // (a station still holding unconsumed dirty marks, such as a `sent_in` from `outbox_resolved`, is rebuilt whole
+  // rather than losing them with the clear below)
+  for st in self.dirty_outbox_summary_threads.keys() {
+    self.outbox_summary_by_station.remove(st)
+  }
+  for st in self.dirty_unsent_outbox_threads.keys() {
+    self.outbox_full_reloaded_stations.set(st, true)
   }
   self.dirty_outbox_threads.clear()
   self.dirty_outbox_summary_threads.clear()
