@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { log } from "../ops/log.ts";
 import { BYTES, NoLink, Refused, bytesOf, type PeerCall, type Rtt } from "./bus.ts";
 import { AskRefused, HubError, type HubClient } from "./hub-client.ts";
-import { HUB_PEER, STREAM_ONLY_METHODS, TELL_METHODS, WAKE_METHODS, isReplyTooLarge } from "./hub-protocol.ts";
+import { HUB_PEER, STREAM_ONLY_METHODS, TELL_METHODS, askWakes, isReplyTooLarge } from "./hub-protocol.ts";
 
 type Json = any;
 type Extras = { rtts?: () => Rtt[]; connected?: (key: string) => boolean; close?: () => void; arrived?: (conn: any) => void };
@@ -55,7 +55,7 @@ export function wrapPeerCallWithHub<C extends PeerCall & Extras>(hub: HubClient,
     const body = { ...request, ...(typeof request?.workspace === "string" || workspace === null ? {} : { workspace }) };
     try {
       viaHub.asked++;
-      return await hub.ask(ws, station, body, { wake: WAKE_METHODS.has(method) });
+      return await hub.ask(ws, station, body, { wake: askWakes(request) });
     } catch (e) {
       if (!(e instanceof HubError)) throw e;
       switch (e.code) {

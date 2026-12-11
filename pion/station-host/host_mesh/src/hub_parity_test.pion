@@ -756,3 +756,23 @@ test "parity(hub-transport): outbound replica.* is strictly iroh-only while inbo
   let p_frames = hp_drain_outbox(b)
   hp_must(p_frames.length() == 1 && hub_text(p_frames[0], "error") == "peer not admitted on this Hub", "inbound Hub still rejects replica.put")
 }
+
+test "parity(hub-transport): work asked of a station by name wakes it, though its method alone would not" {
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+  let id_a = hss_hex_id(1)
+  let id_b = hss_hex_id(2)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  let a = hp_make_plane(id_a, ws, peers_json, MemFs::{ files: Map::new() }, "/hub-wake-a", "resident", false, true)
+  let asked_wake = fn(request : String) -> Bool {
+    let rq = ReplyQueue::new(1)
+    hp_must(a.hub_ask(Some(ws), id_b, decoded(request), None, Reply::{ queue: rq, token: 1L, wake: 0L }, 100L, 100L), "asked through the hub")
+    let out = hp_drain_outbox(a)
+    hp_must(out.length() == 1 && hub_text(out[0], "type") == "ask", "one ask frame")
+    match base_codec::json_get(out[0], "wake") { Some(Bool(w)) => w; _ => panic("ask frame says no wake") }
+  }
+  // station_task prepare with a dir or small asks `describe` first: alone it never wakes a sleeping station
+  hp_must(!asked_wake("{\"method\":\"describe\",\"workspace\":\"" + ws + "\"}"), "a plain describe does not wake")
+  hp_must(asked_wake("{\"method\":\"describe\",\"workspace\":\"" + ws + "\",\"wake\":true}"), "a describe marked wake wakes")
+  hp_must(asked_wake("{\"method\":\"task.get\",\"workspace\":\"" + ws + "\",\"wake\":true}"), "a task.get marked wake wakes")
+  hp_must(asked_wake("{\"method\":\"task.prepare\",\"workspace\":\"" + ws + "\"}"), "task.prepare wakes by its method")
+}

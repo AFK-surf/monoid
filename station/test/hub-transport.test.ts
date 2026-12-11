@@ -313,7 +313,7 @@ test("deleted hub-cursor.json recovers with unix-second epoch floor instead of g
   assert.equal(b2.client.connected(), true);
 });
 
-test("only explicitly listed requests can wake a peer", async () => {
+test("only explicitly listed requests, or work marked wake, can wake a peer", async () => {
   const hub = new MockHub();
   const a = station(hub, A);
   const b = station(hub, B);
@@ -335,6 +335,10 @@ test("only explicitly listed requests can wake a peer", async () => {
   ]);
   await a.bus.ask(B, { method: "peers", workspace: WS });
   assert.equal(said.has("peers"), false);
+  // (station_task's prepare with a dir asks `describe` first, marked as work asked of that station)
+  said.clear();
+  assert.equal(await a.bus.ask(B, { method: "describe", workspace: WS, wake: true }), true);
+  assert.deepEqual([...said], [["describe", true]]);
   a.client.stop();
   b.client.stop();
 });

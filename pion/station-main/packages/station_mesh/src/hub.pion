@@ -62,6 +62,14 @@ pub fn hub_wakes(method : String) -> Bool {
   station_common::str_array_contains(WAKE_METHODS, method)
 }
 
+/// Whether an ask of `request` wakes a sleeping station: a method of `WAKE_METHODS`, or any request its asker marked
+/// `wake` (work asked of that station by name: station_task, station_file), whose first step may be one that alone
+/// would not wake it (a `describe` before `task.prepare`).
+pub fn hub_ask_wakes(request : base_codec::Json) -> Bool {
+  hub_wakes(station_common::json_str_field(request, "method").unwrap_or("")) ||
+  station_common::json_bool_field(request, "wake").unwrap_or(false)
+}
+
 /// Answers or bodies that are streams of bytes: never through the hub.
 pub let HUB_STREAM_ONLY_METHODS : Array[String] = [
   "file.get", "file.put", "task.file", "task.files", "session.file", "drive.walk", "drive.part", "drive.release",

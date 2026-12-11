@@ -432,6 +432,17 @@ pub fn RemoteCtx::ask_k(
   self.rnode_k("ask", [sessions_core::jstr(station), request], k)
 }
 
+/// Work a tool asks of `station` by name (station_task, station_file): marked `wake`, so a station asleep is woken for
+/// it whatever the method (station_mesh `hub_ask_wakes`, hub-protocol.ts `askWakes`).
+pub fn RemoteCtx::work_k(
+  self : RemoteCtx,
+  station : String,
+  request : base_codec::Json,
+  k : (effect::Exit[base_codec::Json]) -> Unit,
+) -> Unit {
+  self.ask_k(station, with_field(request, "wake", sessions_core::jbool(true)), k)
+}
+
 /// Schedule a pure-value Node timer on `#remote`'s clock stored in `state.timers` tagged
 /// by `epoch` (zero `SessionHost`/`HubGen`/`RemoteCtx` capture in pending timer table).
 /// Returns a leaf cancel closure capturing only `state.timers`, `counters`, `id`, `epoch`.
