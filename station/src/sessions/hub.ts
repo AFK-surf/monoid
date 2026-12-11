@@ -158,6 +158,9 @@ export interface ColdStorage {
   /// Lets go of the temporary files of Claude runtime session `id` that unarchived session `key` went on from, once
   /// long enough ago. Returns the bytes let go.
   dropLeftTmp?(key: string, id: string, now: number): Promise<number>;
+  /// Lets go of what the Antigravity CLI keeps of conversation `id` that session `key` (archived or not) went on from,
+  /// once long enough ago. Returns the bytes let go.
+  dropLeftAgy?(key: string, id: string, now: number): Promise<number>;
 }
 
 /// The most of a shared file the station fetches, as much as an agent may attach.

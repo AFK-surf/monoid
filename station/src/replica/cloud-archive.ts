@@ -21,7 +21,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { createZstdCompress, createZstdDecompress, zstdCompress, zstdDecompress } from "node:zlib";
-import { agyConversations } from "../agents/agy.ts";
+import { AGY_DERIVED, AGY_ID, agyHomes, agyKept } from "../agents/agy-kept.ts";
 import { runtimeNamed } from "../sessions/config.ts";
 import { log } from "../ops/log.ts";
 import { within } from "../ops/paths.ts";
@@ -136,6 +136,8 @@ export class CloudArchive {
   readonly #manifests = new Map<string, Manifest>();
   /// Where the round of upkeep goes on from (an archived session, by `(archivedAt, key)`).
   #cursor: { archivedAt: number; key: string } | null = null;
+  /// Where the last round of `#derivedOnly` stopped.
+  #derivedCursor: { archivedAt: number; key: string } | null = null;
 
   constructor(d: CloudArchiveDeps) {
     this.#d = d;
@@ -211,7 +213,11 @@ export class CloudArchive {
   /// EVICT_MOST), going on next round from the first conversation it did not look at.
   async upkeep(now: number): Promise<{ sealed: number; evicted: number }> {
     const done = { sealed: 0, evicted: 0 };
-    if (this.#targets(true).length === 0) return done;
+    // (no target to seal into: what Antigravity makes again of an archived conversation goes all the same)
+    if (this.#targets(true).length === 0) {
+      await this.#derivedOnly(now);
+      return done;
+    }
     await this.#leftovers();
     await this.#recover().catch((error) => log.warn("copies", "receipts of a restored station's cloud archives not found", { error: (error as Error).message }));
     const days = this.#d.backup().evictArchivedAfterDays ?? DEFAULT_EVICT_ARCHIVED_AFTER_DAYS;
@@ -255,6 +261,33 @@ export class CloudArchive {
       }
     }
     return done;
+  }
+
+  /// A round of `dropDerivedCaches` alone (what Antigravity makes again, never a scratch), over conversations archived a
+  /// day (`SEAL_AFTER_MS`), where no target seals them: bounded by CHECK_MOST, going on next round from the first it did not look at (`#derivedCursor`).
+  async #derivedOnly(now: number): Promise<void> {
+    const seen = new Set<string>();
+    let checked = 0;
+    for (;;) {
+      const page = this.#d.store.archivedSessions(this.#derivedCursor, now - SEAL_AFTER_MS);
+      if (page.length === 0) {
+        this.#derivedCursor = null;
+        return;
+      }
+      for (const s of page) {
+        if (this.#stopping) return;
+        const anchor = this.#d.store.conversationOf(s.key);
+        if (!seen.has(anchor)) {
+          if (checked >= (this.#d.most?.check ?? CHECK_MOST)) return;
+          seen.add(anchor);
+          checked++;
+          await this.#locked(anchor, () => this.dropDerivedCaches(anchor, true)).catch((error) =>
+            log.warn("copies", "an archived conversation's derived caches were not let go", { conversation: anchor, error: (error as Error).message }));
+          await yieldLoop();
+        }
+        this.#derivedCursor = s;
+      }
+    }
   }
 
   /// What a bringing back left in the replica directory as the station stopped (a chat read before it was checked).
@@ -510,7 +543,7 @@ export class CloudArchive {
             for (const f of await filesUnder(sub, realData)) await add(m.key, f);
           }
         }
-        if (runtime === "agy" && UUID.test(source.id)) {
+        if (runtime === "agy" && AGY_ID.test(source.id)) {
           for (const home of homes) {
             for (const f of await agyFiles(home, source.id, realData)) await add(m.key, f);
           }
@@ -520,10 +553,12 @@ export class CloudArchive {
     return { realData, files: [...out.values()] };
   }
 
-  /// The derived caches of an archived conversation's Antigravity runs (`brain/<id>/.system_generated/steps`,
-  /// `brain/<id>/.system_generated/logs/chunks`, `brain/<id>/scratch`, which no copy keeps either): let go once it is
-  /// archived and idle, where no session of another conversation goes on with them.
-  async dropDerivedCaches(anchor: string): Promise<number> {
+  /// The derived caches of an archived conversation's Antigravity runs, let go once it is archived and idle, where no
+  /// session of another conversation goes on with them, in every home of the station that keeps it (`agyHomes`):
+  /// sealed into a target, all no copy keeps (agents/agy-kept.ts `AGY_DERIVED`, its scratch with them, as before); with no
+  /// target (`#derivedOnly`, `remadeOnly`), only what Antigravity makes again itself (`AGY_REMADE`), never its scratch,
+  /// an agent's own work no archive holds then.
+  async dropDerivedCaches(anchor: string, remadeOnly = false): Promise<number> {
     const conv = this.#d.store.cloudConversation(anchor);
     if (conv.blocked !== null) return 0;
     const { dataDir, profiles } = this.#d.config();
@@ -533,12 +568,11 @@ export class CloudArchive {
     let dropped = 0;
     for (const m of conv.members) {
       for (const source of this.#d.store.runtimeSessionSources(m.key)) {
-        if (source.runtime !== "agy" || !UUID.test(source.id)) continue;
+        if (source.runtime !== "agy" || !AGY_ID.test(source.id)) continue;
         if (this.#d.store.transcriptReferencedOutside(source.runtime, source.id, keys)) continue;
-        for (const home of homesFirst(profiles, source.profile)) {
-          const brain = join(agyRoot(home), "brain", source.id);
-          for (const rel of AGY_DERIVED) {
-            const dir = join(brain, rel);
+        for (const home of await agyHomes(dataDir, homesFirst(profiles, source.profile))) {
+          const kept = agyKept(home, source.id);
+          for (const dir of (remadeOnly ? kept?.remade : kept?.derived) ?? []) {
             const st = await lstat(dir).catch(() => null);
             if (st === null || !st.isDirectory()) continue;
             const real = await realpath(dir).catch(() => null);
@@ -999,10 +1033,8 @@ function sameState(a: CloudConversation, b: CloudConversation): boolean {
   });
 }
 
-const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-/// What Antigravity makes again of a conversation (replica/AGENTS.md: never in a copy).
-export const AGY_DERIVED = [join(".system_generated", "steps"), join(".system_generated", "logs", "chunks"), "scratch"];
-const agyRoot = (home: string) => dirname(agyConversations(home));
+/// What Antigravity makes again of a conversation (agents/agy-kept.ts).
+export { AGY_DERIVED };
 
 const there = (path: string) => lstat(path).then(() => true, () => false);
 
@@ -1031,23 +1063,18 @@ async function filesUnder(dir: string, realData: string): Promise<string[]> {
   return out;
 }
 
-/// An Antigravity conversation's files in profile home `home` (its database, its brain without what is made again,
-/// its annotations), under the data directory only.
+/// An Antigravity conversation's files in profile home `home` (agents/agy-kept.ts `agyKept`: its database, its brain
+/// without what is made again, its annotations), under the data directory only.
 async function agyFiles(home: string, id: string, realData: string): Promise<string[]> {
-  const root = agyRoot(home);
-  const real = await realpath(root).catch(() => null);
+  const kept = agyKept(home, id);
+  if (kept === null) return [];
+  const real = await realpath(dirname(dirname(kept.brain))).catch(() => null);
   if (real === null || !within(real, realData)) return [];
-  const out: string[] = [];
-  for (const suffix of ["", "-wal", "-shm", "-journal"]) out.push(join(root, "conversations", `${id}.db${suffix}`));
-  const brain = join(root, "brain", id);
-  const derived = AGY_DERIVED.map((d) => join(brain, d));
-  for (const f of await filesUnder(brain, realData)) {
-    if (!derived.some((d) => f === d || f.startsWith(d + sep))) out.push(f);
+  const out: string[] = [...kept.db];
+  for (const f of await filesUnder(kept.brain, realData)) {
+    if (!kept.derived.some((d) => f === d || f.startsWith(d + sep))) out.push(f);
   }
-  const annotations = join(root, "annotations");
-  for (const name of await readdir(annotations).catch(() => [] as string[])) {
-    if (name.startsWith(id)) out.push(join(annotations, name));
-  }
+  if (await there(kept.annotations)) out.push(kept.annotations);
   return out;
 }
 

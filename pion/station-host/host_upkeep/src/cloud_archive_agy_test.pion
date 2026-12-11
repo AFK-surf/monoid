@@ -1,0 +1,29 @@
+// With no backup target, archive upkeep lets go of what Antigravity makes again of an archived conversation and never
+// its scratch (`station/test/agy-kept.test.ts`, cloud-archive.ts `#derivedOnly`).
+
+import "station_drivers"
+import "station_sys"
+
+test "agy: with no backup target, archive upkeep lets go of what Antigravity makes again of an archived conversation, never its scratch" {
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let agy_id = "bbbbbbbb-0000-4000-8000-000000000003"
+  cb_run(rig.db, "INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES ('s1', '" + agy_id + "', 'cc', 0, 'agy')")
+  let k = match station_drivers::agy_kept(rig.home_dir, agy_id, "/") { Some(k) => k; None => panic("kept") }
+  for d in k.derived {
+    debug_assert(station_sys::mkdir_p(d), "mkdir " + d)
+    debug_assert(station_sys::write_file_atomic(d + "/cache.bin", "derived".to_bytes()), "write " + d)
+  }
+  debug_assert(station_sys::write_file_atomic(k.brain + "/plan.md", "kept".to_bytes()), "write plan")
+  let cloud = rig.cloud(s3_on=false)
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  match cloud.upkeep(rig.db, rig.now_ref[0]) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  for d in k.remade { debug_assert(station_sys::lstat_raw(d).is_none(), "made again, let go: " + d) }
+  debug_assert(station_sys::lstat_raw(k.scratch + "/cache.bin").is_some(), "its scratch stays: no archive holds it")
+  debug_assert(station_sys::lstat_raw(k.brain + "/plan.md").is_some(), "the rest of its brain stays")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

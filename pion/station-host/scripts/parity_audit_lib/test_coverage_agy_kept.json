@@ -1,0 +1,47 @@
+{
+  "track": "D187-agy-kept",
+  "scope": "station/test/agy-kept.test.ts: what an Antigravity CLI keeps of a conversation follows its session",
+  "total": 1,
+  "entries": [
+    {
+      "ts_file": "station/test/agy-kept.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/agy_kept_parity_test.pion",
+          "test": "agy_kept: the same paths as agy-kept.ts for every case of the shared fixture"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/delete_kept_transcripts_test.pion",
+          "test": "a deleted session's Antigravity conversation goes from every home under the data directory, a profile's removed since too, its station transcript with it (lifecycle.ts deleteSession, agy-kept.ts)"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/agy_kept_fs_test.pion",
+          "test": "agy: a conversation a session went on from goes once left a while, archived or not, its scratch never; the current one, one named elsewhere and one written lately stay"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/agy_kept_fs_test.pion",
+          "test": "agy: archive upkeep's round of left runtime sessions lets go of a left Antigravity conversation, archived or not (maintenance.pion)"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/agy_kept_fs_test.pion",
+          "test": "agy: agy_let_go never goes through a link nor outside the data directory"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/agy_kept_fs_test.pion",
+          "test": "agy: a conversation no session names, nor the station keeps a transcript of, goes a day after it was last written, a few a round; one named, one transcribed and one written lately stay"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/cloud_archive_agy_test.pion",
+          "test": "agy: with no backup target, archive upkeep lets go of what Antigravity makes again of an archived conversation, never its scratch"
+        }
+      ],
+      "bugs_fixed": [
+        "host_upkeep/src/cloud_archive.pion: Antigravity files were looked for under <home>/.gemini instead of the profile's agy/ HOME (station_drivers agy_kept now)",
+        "host_sessions/src/delete_session.pion: a deleted session's Antigravity conversation and station transcript were left"
+      ],
+      "missing_assertions": [],
+      "notes": "New with the change letting a conversation's files in a profile home follow its session."
+    }
+  ]
+}

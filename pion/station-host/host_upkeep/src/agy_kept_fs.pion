@@ -1,0 +1,190 @@
+// Letting go of what an Antigravity CLI keeps of a conversation (station_drivers `agy_kept`), 1:1 with
+// `station/src/agents/agy-kept.ts` `agyHomes`, `agyLastWritten`, `agyLetGo` and `withAgyLock`: never through a link nor
+// outside the real data directory, under the station's one lock of its Antigravity conversations
+// (`<data>/transcripts/agy/archive.lock`, the file Node's takes). The lock is taken without waiting: held by another,
+// the conversation stays for a later round (its session gone, for `relieve_orphan_transcripts_now`).
+
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+/// The homes under `<data>/homes` that have an Antigravity CLI, by their real paths, each within `real_data`.
+pub fn agy_homes(real_data : String) -> Array[String] {
+  let out : Array[String] = []
+  let homes = real_data + "/homes"
+  match station_sys::read_dir(homes) {
+    Some(names) => {
+      for name in names {
+        if name.starts_with(".") { continue }
+        match real(homes + "/" + name) {
+          Some(rh) if within(rh, real_data) && rh != real_data && stat(station_drivers::agy_cli(rh, "/")).kind == 1 => out.push(rh)
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  out
+}
+
+/// When anything of `k` was last written (its database files, annotations and the brain directory's own entry), in ms;
+/// None where none of it is there.
+pub fn agy_last_written(k : station_drivers::AgyKept) -> Option[Int64] {
+  let mut at : Option[Int64] = None
+  let paths : Array[String] = []
+  for p in k.db { paths.push(p) }
+  paths.push(k.annotations)
+  paths.push(k.brain)
+  for p in paths {
+    let st = stat(p)
+    if st.kind > 0 {
+      at = Some(match at { Some(a) => if st.mtime > a { st.mtime } else { a }; None => st.mtime })
+    }
+  }
+  at
+}
+
+/// What of `k` is there, let go: all of it, or all but its scratch (`keep_scratch`). How many paths went.
+pub fn agy_let_go(k : station_drivers::AgyKept, real_data : String, keep_scratch : Bool) -> Int {
+  let paths : Array[String] = []
+  for p in k.db { paths.push(p) }
+  paths.push(k.annotations)
+  if keep_scratch {
+    // (the brain but its scratch: what else is in it goes, the directory stays for the scratch)
+    if stat(k.brain).kind == 1 {
+      for name in station_sys::read_dir(k.brain).unwrap_or([]) {
+        let child = k.brain + "/" + name
+        if child != k.scratch { paths.push(child) }
+      }
+    }
+  } else {
+    paths.push(k.brain)
+  }
+  let mut gone = 0
+  for p in paths {
+    let kind = stat(p).kind
+    if kind != 1 && kind != 2 { continue }
+    match real(p) {
+      Some(rp) if within(rp, real_data) && rp != real_data => {
+        let ok = if kind == 1 { remove_tree_under_root(real_data, rp).is_ok() } else { station_sys::unlink(rp) }
+        if ok { gone = gone + 1 }
+      }
+      _ => ()
+    }
+  }
+  gone
+}
+
+/// `f` under the station's lock of its Antigravity conversations; None where another holds it now.
+pub fn agy_locked(data : String, f : () -> Int) -> Option[Int] {
+  let dir = data + "/transcripts/agy"
+  if !station_sys::mkdir_p(dir) { return None }
+  match station_sys::flock_try_nofollow(dir + "/archive.lock", true) {
+    Acquired(fh) => {
+      let n = f()
+      let _ = fh.unlock()
+      Some(n)
+    }
+    _ => None
+  }
+}
+
+/// What the Antigravity CLI keeps of conversation `id` that session `key` (archived or not) went on from, let go
+/// (sessions/cold.ts `dropLeftAgy`): once it was left `LEFT_PACK_AFTER_MS` ago, its id current for no session and named
+/// by no other, and nothing of it written for as long; all of it but its scratch, an agent's own work kept until its
+/// session goes. One with nothing left but its scratch is not looked at again. How many paths went.
+pub fn drop_left_agy(db : sql_db::Db, data : String, key : String, id : String, now : Int64) -> Int {
+  if !station_drivers::agy_is_id(id) || !agy_left_gone(db, key, id) { return 0 }
+  let left = match db_left_at(db, key, id) { Some(t) => t; None => return 0 }
+  if now - left < LEFT_PACK_AFTER_MS { return 0 }
+  let real_data = match real(data) { Some(r) => r; None => return 0 }
+  agy_locked(data, fn() -> Int {
+    // (asked again under the lock: one taken up meanwhile stays)
+    if !agy_left_gone(db, key, id) { return 0 }
+    let mut n = 0
+    for home in agy_homes(real_data) {
+      match station_drivers::agy_kept(home, id, "/") {
+        Some(k) => match agy_last_written(k) {
+          Some(at) if !agy_only_scratch(k) && now - at >= LEFT_PACK_AFTER_MS => n = n + agy_let_go(k, real_data, true)
+          _ => ()
+        }
+        None => ()
+      }
+    }
+    n
+  }).unwrap_or(0)
+}
+
+// Session `key` went on from Antigravity conversation `id` to another, and no other session names `id` (store.ts
+// `TRANSCRIPT_REFERENCED`, its runtime as `COALESCE(r.runtime, s.original_runtime, s.runtime)` says). An unreadable
+// store says no.
+fn agy_left_gone(db : sql_db::Db, key : String, id : String) -> Bool {
+  match db.first(
+    "SELECT 1 FROM sessions s JOIN runtime_sessions r ON r.session_key = s.key" +
+    " WHERE s.key = ?1 AND r.id = ?2 AND s.runtime_session_id IS NOT NULL AND s.runtime_session_id <> ?2" +
+    " AND COALESCE(r.runtime, s.original_runtime, s.runtime) = 'agy'" +
+    " AND NOT EXISTS (SELECT 1 FROM runtime_sessions r2 JOIN sessions s2 ON s2.key = r2.session_key" +
+    " WHERE r2.id = ?2 AND s2.key <> ?1 AND COALESCE(r2.runtime, s2.original_runtime, s2.runtime) = 'agy')" +
+    " AND NOT EXISTS (SELECT 1 FROM sessions s3 WHERE s3.runtime_session_id = ?2 AND s3.runtime = 'agy' AND s3.key <> ?1)" +
+    " LIMIT 1",
+    [base_codec::json_str(key), base_codec::json_str(id)],
+  ) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+/// Whether nothing of `k` is there but its scratch (none at all included): agy-kept.ts `agyOnlyScratch`.
+pub fn agy_only_scratch(k : station_drivers::AgyKept) -> Bool {
+  for p in k.db { if stat(p).kind > 0 { return false } }
+  if stat(k.annotations).kind > 0 { return false }
+  for name in station_sys::read_dir(k.brain).unwrap_or([]) {
+    if k.brain + "/" + name != k.scratch { return false }
+  }
+  true
+}
+
+/// How many Antigravity conversations no session names one round of archive upkeep lets go at most (storage.ts
+/// `AGY_ORPHANS_PER_ROUND`).
+pub let AGY_ORPHANS_PER_ROUND : Int = 64
+
+/// Antigravity conversations in every home under `<data>/homes` no session names, the station keeps no transcript of and
+/// nothing of which was written for a day, let go whole (storage.ts `relieveAgyOrphans`): each round of archive upkeep
+/// and on a low disk. At most `most`, stopping before the next once `stop` says so; their brains, relative to `<data>`.
+pub fn relieve_agy_orphans(db : sql_db::Db, data : String, now : Int64, most : Int, stop : () -> Bool) -> Array[String] {
+  let gone : Array[String] = []
+  let real_data = match real(data) { Some(r) => r; None => return gone }
+  for home in agy_homes(real_data) {
+    if gone.length() >= most || stop() { break }
+    let cli = station_drivers::agy_cli(home, "/")
+    let seen : Map[String, Bool] = Map::new()
+    let ids : Array[String] = []
+    let add = fn(id : String) -> Unit {
+      if station_drivers::agy_is_id(id) && !seen.contains(id) {
+        seen.set(id, true)
+        ids.push(id)
+      }
+    }
+    for name in station_sys::read_dir(cli + "/conversations").unwrap_or([]) { if name.ends_with(".db") { add(name.slice(0, name.length() - 3)) } }
+    for name in station_sys::read_dir(cli + "/brain").unwrap_or([]) { add(name) }
+    for id in ids {
+      if gone.length() >= most || stop() { break }
+      let k = match station_drivers::agy_kept(home, id, "/") { Some(k) => k; None => continue }
+      match agy_last_written(k) { Some(at) if now - at >= 86400000L => (); _ => continue }
+      match transcript_referenced(db, "agy", id) {
+        Ok(true) => continue
+        Ok(false) => ()
+        Err(_) => return gone
+      }
+      if stat(real_data + "/transcripts/agy/" + id + ".jsonl").kind > 0 || stat(real_data + "/transcripts/agy/" + id + ".jsonl.zst").kind > 0 { continue }
+      let n = agy_locked(data, fn() -> Int {
+        match transcript_referenced(db, "agy", id) { Ok(false) => agy_let_go(k, real_data, false); _ => 0 }
+      }).unwrap_or(0)
+      if n > 0 {
+        gone.push(if k.brain.starts_with(real_data + "/") { k.brain.slice(real_data.length() + 1, k.brain.length()) } else { k.brain })
+      }
+    }
+  }
+  gone
+}

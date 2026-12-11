@@ -446,8 +446,18 @@ pub fn ArchiveCadence::drop_left_packed_tmp(
       if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
       self.left_after_key = r.key
       self.left_after_id = r.id
+      if r.current.is_none() || r.current == Some(r.id) { continue }
+      // (an Antigravity conversation a session went on from goes archived or not: `drop_left_agy`, cold.ts `dropLeftAgy`)
+      if r.runtime == "agy" {
+        if now_ms > 0L && packed_left < hit_cap && drop_left_agy(db, data, r.key, r.id, now_ms) > 0 { packed_left += 1 }
+        if packed_left >= hit_cap {
+          hit_stopped = true
+          break
+        }
+        continue
+      }
       // Only unarchived sessions with a live current segment and superseded (non-current) segments are eligible.
-      if r.archived_at.is_some() || r.current.is_none() || r.current == Some(r.id) { continue }
+      if r.archived_at.is_some() { continue }
       if r.key != "" && r.id != "" && !r.id.contains("/") && !r.id.contains("..") {
         let tmp = data + "/sessions/" + r.key + "/history/" + r.id + ".zst.tmp"
         if stat(tmp).kind == 2 && station_sys::unlink(tmp) {
@@ -503,6 +513,9 @@ fn ArchiveCadence::run_archive_upkeep_post_steps(
   now_ms : Int64 = 0L,
 ) -> Result[Int, String] {
   let _ = self.drop_left_packed_tmp(t, db, data, now_ms=now_ms)
+  // (Antigravity conversations no session names, a few a round: `relieve_agy_orphans`, lifecycle.ts
+  // `runArchiveUpkeepIfDue`)
+  if now_ms > 0L { let _ = relieve_agy_orphans(db, data, now_ms, AGY_ORPHANS_PER_ROUND, fn() -> Bool { host_runtime::cancelled(t) }) }
   if now_ms > 0L { cloud_archive_kick(now_ms) }
   segment_histories(
     t,

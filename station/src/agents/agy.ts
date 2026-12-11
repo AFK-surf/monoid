@@ -23,6 +23,7 @@ import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
 import { findStationPionBinary } from "../read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, peerHttpBase } from "../tools/http.ts";
+import { type AgyKept, agyKept, agyLetGo, withAgyLock } from "./agy-kept.ts";
 import { ACP_STALL_MS, AcpDriver, AcpSession, KeptTranscript, errorText, type AcpStart } from "./acp.ts";
 import { chars } from "./live.ts";
 import type { Events, Replayed } from "./own-process.ts";
@@ -76,61 +77,83 @@ export const agyConversations = (home: string) => join(geminiDir(home), "antigra
 let bringSeq = 0;
 
 /// Conversation `id` brought into the CLI's store of profile home `home` from another home beside it (the station's
-/// `homes/`) that kept it last: its database (and `-wal`), `annotations/<id>.pbtxt` and `brain/<id>/`
-/// (replica/carry.ts `cliKept`). A chat moved from another station comes with what its CLI kept under the id of the
-/// profile it ran on there, which may be known here by another (a login lent: `sh-…`); `session/load` finds the
-/// conversation only in the profile's own `--gemini-dir`. One that went from this profile to another and back (a
-/// quota's switch, a move there and back on another login) finds an older copy here: the home whose database or its
-/// `-wal` was written last is the one taken, here kept where none is later. What comes is that home's whole, never
-/// joined with what was here: its `-wal` with its database, or none (a `-wal` left beside a database it is not of is
-/// replayed into it, which the CLI then finds malformed, 2026-11-16), the `-shm` made again, `annotations` and `brain`
-/// as there. In the order that leaves a database here whole at every step: what was here of it out, the database put,
-/// then its `-wal`. The name of the home it came from; null where nothing was brought.
+/// `homes/`) that kept it last: what the CLI keeps of it there (agy-kept.ts `agyKept`: its database and `-wal`,
+/// `annotations/<id>.pbtxt` and `brain/<id>/`, replica/carry.ts `cliKept`). A chat moved from another station comes with
+/// what its CLI kept under the id of the profile it ran on there, which may be known here by another (a login lent:
+/// `sh-…`); `session/load` finds the conversation only in the profile's own `--gemini-dir`. One that went from this
+/// profile to another and back (a quota's switch, a move there and back on another login) finds an older copy here: the
+/// home whose database or its `-wal` was written last is the one taken, here kept where none is later. What comes is
+/// that home's whole, never joined with what was here: its `-wal` with its database, or none (a `-wal` left beside a
+/// database it is not of is replayed into it, which the CLI then finds malformed, 2026-11-16), the `-shm` made again,
+/// `annotations` and `brain` as there. In the order that leaves a database here whole at every step: what was here of it
+/// out, the database put, then its `-wal`. Once it is here as it was there, it goes from there: a conversation is kept
+/// in one home of the station, never a stale copy per account it ran on. Under the station's lock of its conversations
+/// (`withAgyLock`) where the homes are its own `<data>/homes`. The name of the home it came from; null where nothing was
+/// brought.
 export async function agyBringIn(home: string, id: string): Promise<string | null> {
   if (!SESSION_ID.test(id)) return null;
-  const cliOf = (h: string) => join(geminiDir(h), "antigravity-cli");
-  const here = cliOf(home);
   const homes = dirname(home);
-  let best: { name: string; cli: string; at: number } | null = null;
-  const mine = await lastWritten(here, id);
+  const data = basename(homes) === "homes" ? dirname(homes) : null;
+  return data === null ? await bringIn(home, id) : await withAgyLock(data, () => bringIn(home, id));
+}
+
+async function bringIn(home: string, id: string): Promise<string | null> {
+  const here = agyKept(home, id);
+  if (here === null) return null;
+  const homes = dirname(home);
+  let best: { name: string; home: string; at: number } | null = null;
+  const mine = await lastWritten(here);
   for (const name of (await readdir(homes).catch(() => [] as string[])).sort()) {
     const other = join(homes, name);
     if (other === home) continue;
-    const at = await lastWritten(cliOf(other), id);
-    if (at !== null && (mine === null || at > mine) && (best === null || at > best.at)) best = { name, cli: cliOf(other), at };
+    const kept = agyKept(other, id);
+    const at = kept === null ? null : await lastWritten(kept);
+    if (at !== null && (mine === null || at > mine) && (best === null || at > best.at)) best = { name, home: other, at };
   }
   if (best === null) return null;
-  const { name, cli } = best;
-  const db = join(here, "conversations", `${id}.db`);
-  await mkdir(join(here, "conversations"), { recursive: true });
-  const fromWal = (await there(join(cli, "conversations", `${id}.db-wal`))) ? join(cli, "conversations", `${id}.db-wal`) : null;
+  const from = agyKept(best.home, id)!;
+  const [db, wal, shm] = here.db as [string, string, string];
+  await mkdir(dirname(db), { recursive: true });
+  const fromWal = (await there(from.db[1]!)) ? from.db[1]! : null;
   // (copied beside first, so that what was here goes only once all of it came; under names of its own, so that two
   // bringing it at once, or one left by a failed one, are not each other's)
   const n = ++bringSeq;
   const dbBringing = `${db}.${process.pid}.${n}.bringing`;
-  const walBringing = `${db}-wal.${process.pid}.${n}.bringing`;
-  await cp(join(cli, "conversations", `${id}.db`), dbBringing, { preserveTimestamps: true });
+  const walBringing = `${wal}.${process.pid}.${n}.bringing`;
+  await cp(from.db[0]!, dbBringing, { preserveTimestamps: true });
   if (fromWal !== null) await cp(fromWal, walBringing, { preserveTimestamps: true });
-  for (const [dir, entry] of [["annotations", `${id}.pbtxt`], ["brain", id]] as const) {
-    await rm(join(here, dir, entry), { recursive: true, force: true });
-    if (!(await there(join(cli, dir, entry)))) continue;
-    await mkdir(join(here, dir), { recursive: true });
-    await cp(join(cli, dir, entry), join(here, dir, entry), { recursive: true, preserveTimestamps: true });
+  for (const [to, of] of [[here.annotations, from.annotations], [here.brain, from.brain]] as const) {
+    await rm(to, { recursive: true, force: true });
+    if (!(await there(of))) continue;
+    await mkdir(dirname(to), { recursive: true });
+    await cp(of, to, { recursive: true, preserveTimestamps: true });
   }
-  await rm(`${db}-wal`, { force: true });
-  await rm(`${db}-shm`, { force: true });
+  await rm(wal, { force: true });
+  await rm(shm, { force: true });
   await rename(dbBringing, db);
-  if (fromWal !== null) await rename(walBringing, `${db}-wal`);
-  log.info("agy", "a conversation brought into the profile's CLI from another home of the station", { id, from: name, to: home });
-  return name;
+  if (fromWal !== null) await rename(walBringing, wal);
+  log.info("agy", "a conversation brought into the profile's CLI from another home of the station", { id, from: best.name, to: home });
+  // What was brought goes from where it came, once its database (and `-wal`) here are as large as there and its
+  // brain is here: what is left there was only ever loaded again by another bringing in, which takes this one now.
+  const same = async (a: string, b: string) => (await stat(a).then((s) => s.size, () => -1)) === (await stat(b).then((s) => s.size, () => -2));
+  const whole = (await same(db, from.db[0]!)) && (fromWal === null || (await same(wal, fromWal))) && (!(await there(from.brain)) || (await there(here.brain)));
+  const realHomes = await realpath(homes).catch(() => null);
+  if (whole && realHomes !== null) {
+    const freed = await agyLetGo(from, realHomes).catch((error) => {
+      log.warn("agy", "a conversation brought in was not let go where it came from", { id, from: best.name, error: (error as Error).message });
+      return 0;
+    });
+    if (freed > 0) log.info("agy", "a conversation brought in let go where it came from", { id, from: best.name, freed });
+  }
+  return best.name;
 }
 
-/// When the CLI at `cli` last wrote conversation `id` (its database's time, or its `-wal`'s where later); null where it
-/// keeps none.
-async function lastWritten(cli: string, id: string): Promise<number | null> {
-  const db = await stat(join(cli, "conversations", `${id}.db`)).catch(() => null);
+/// When a home's CLI last wrote a conversation (its database's time, or its `-wal`'s where later); null where it keeps
+/// none.
+async function lastWritten(kept: AgyKept): Promise<number | null> {
+  const db = await stat(kept.db[0]!).catch(() => null);
   if (db === null) return null;
-  const wal = await stat(join(cli, "conversations", `${id}.db-wal`)).catch(() => null);
+  const wal = await stat(kept.db[1]!).catch(() => null);
   return Math.max(db.mtimeMs, wal?.mtimeMs ?? 0);
 }
 
@@ -2182,16 +2205,10 @@ export class AgySession extends AcpSession {
     if (home === null && dir === null) return Promise.resolve();
     const targets: string[] = [];
     if (dir !== null) targets.push(dir);
-    if (home !== null && id !== "" && SESSION_ID.test(id)) {
-      const cli = join(geminiDir(home), "antigravity-cli");
-      targets.push(
-        join(cli, "conversations", `${id}.db`),
-        join(cli, "conversations", `${id}.db-wal`),
-        join(cli, "conversations", `${id}.db-shm`),
-        join(cli, "annotations", `${id}.pbtxt`),
-        join(cli, "brain", id),
-      );
-    }
+    // (what the CLI kept of it, agy-kept.ts `agyKept`; one ended before it got here is found by its station on a low
+    // disk instead, ops/storage.ts `relieveOrphanTranscripts`)
+    const kept = home !== null && id !== "" && SESSION_ID.test(id) ? agyKept(home, id) : null;
+    if (kept !== null) targets.push(...kept.db, kept.annotations, kept.brain);
     this.#textOnlyCleanup = Promise.all(targets.map((p) => rm(p, { recursive: true, force: true }).catch(() => {}))).then(() => undefined);
     return this.#textOnlyCleanup;
   }

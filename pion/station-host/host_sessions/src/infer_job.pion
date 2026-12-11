@@ -227,7 +227,7 @@ fn helper_answer(w : World, job : InferJob, c : Candidate, what : String, instru
   // ran a chat here has none yet, and a child cannot start in a directory that is not there)
   if c.runtime == "codex" && !codex_home_ready(w, profile) { return Err(attempt_elsewhere("open","cannot make the profile's home")) }
   let answer = if c.runtime == "codex" { exchange_codex(w,spec,input,heard,deadline,job.stop) } else {
-    exchange_child(w,spec,profile.home,data,key,c.model.unwrap_or(""),effort,instructions,input,heard,deadline,job.stop)
+    exchange_child(w,spec,profile.home,data,key,c.model.unwrap_or(""),effort,instructions,input,heard,deadline,job.stop,agy=c.runtime == "agy")
   }
   if c.runtime == "claude" { let _ = station_sys::unlink(inst) }
   answer

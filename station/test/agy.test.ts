@@ -184,7 +184,7 @@ test("a conversation the station kept but its CLI does not is not taken up: fail
   assert.equal(readFileSync(`${own}-wal`, "utf8"), "wal");
   assert.equal(readFileSync(join(cli(options.profile.home), "brain", id, "notes", "plan.md"), "utf8"), "plan");
   assert.equal(readFileSync(join(cli(options.profile.home), "annotations", `${id}.pbtxt`), "utf8"), "seen");
-  assert.ok(existsSync(join(agyConversations(other), `${id}.db`)), "copied: the home it came from keeps its own");
+  assert.ok(!existsSync(join(agyConversations(other), `${id}.db`)) && !existsSync(join(cli(other), "brain", id)), "brought: kept in this home alone, none left where it came from");
   await resumed.prompt("again");
   await until(() => ended(events).length === 1);
   await resumed.dispose();
@@ -271,7 +271,7 @@ test("a conversation moved here from a station whose data directory is another (
   assert.deepEqual(read()[0], meta);
 });
 
-test("a conversation that went from one profile to another and back (P1, P2, P1): the home that wrote it last is brought in whole, what P1 kept of it before gone, its old -wal and -shm too; one P1 wrote last stays as it is", async () => {
+test("a conversation that went from one profile to another and back (P1, P2, P1): the home that wrote it last is brought in whole and let go there, what P1 kept of it before gone, its old -wal and -shm too; one P1 wrote last stays as it is", async () => {
   const homes = mkdtempSync(join(data, "bring-"));
   const id = "conv-1";
   const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
@@ -301,8 +301,10 @@ test("a conversation that went from one profile to another and back (P1, P2, P1)
   assert.deepEqual(readdirSync(join(cli("P1"), "brain", id)), ["plan.md"], "its brain as P2's, nothing P2 no longer has");
   assert.ok(!existsSync(join(cli("P1"), "annotations", `${id}.pbtxt`)), "nor an annotation P2 has none of");
   assert.equal(readFileSync(join(conv, "other.db-wal"), "utf8"), "other wal");
-  assert.equal(await agyBringIn(join(homes, "P1"), id), null, "brought: P1's is as late as P2's, nothing brought again");
-  // P2 writes on with its -wal: brought with it.
+  assert.ok(!existsSync(join(cli("P2"), "conversations", `${id}.db`)) && !existsSync(join(cli("P2"), "brain", id)), "brought: gone from P2, kept in one home alone");
+  assert.equal(await agyBringIn(join(homes, "P1"), id), null, "brought: nothing left to bring again");
+  // P2 takes it on again and writes on with its -wal: brought with it.
+  put("P2", `conversations/${id}.db`, "new db", 1_700_000_200);
   put("P2", `conversations/${id}.db-wal`, "new wal", 1_700_000_200);
   assert.equal(await agyBringIn(join(homes, "P1"), id), "P2");
   assert.equal(readFileSync(join(conv, `${id}.db-wal`), "utf8"), "new wal");

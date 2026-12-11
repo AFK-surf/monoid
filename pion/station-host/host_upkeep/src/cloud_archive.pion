@@ -24,7 +24,6 @@ let CLOUD_EVICT_MOST : Int = 8
 let CLOUD_RECOVER_MOST : Int = 20000
 let CLOUD_RECOVER_AGAIN_MS : Int64 = 600000L
 let CLOUD_MANIFESTS_KEPT : Int = 32
-let CLOUD_AGY_DERIVED : Array[String] = [".system_generated/steps", ".system_generated/logs/chunks", "scratch"]
 
 struct CloudUpkeepResult {
   mut sealed : Int
@@ -274,10 +273,6 @@ fn ca_uploads_of(workspace : String, real_data : String) -> Result[Array[String]
   Ok(out)
 }
 
-fn ca_agy_root(home : String) -> String {
-  home + "/.gemini/antigravity-cli"
-}
-
 fn ca_session_places(db : sql_db::Db, key : String) -> Array[String] {
   let places : Array[String] = []
   match db.first("SELECT workspace, cwd FROM sessions WHERE key = ?1", [base_codec::json_str(key)]) {
@@ -353,21 +348,18 @@ fn CloudArchive::exclusive_files(self : CloudArchive, db : sql_db::Db, conv : st
     for src in exclusive_sources {
       if src.runtime == "agy" && ca_is_uuid(src.id) {
         for h in homes {
-          let root = ca_agy_root(h.1)
-          for suf in ["", "-wal", "-shm", "-journal"] { add(m.key, root + "/conversations/" + src.id + ".db" + suf)? }
-          let brain = root + "/brain/" + src.id
-          for f in ca_files_under(brain, real_data)? {
+          // (its files as station_drivers `agy_kept` says them, agy-kept.ts: its brain without what is made again)
+          let k = match station_drivers::agy_kept(h.1, src.id, "/") { Some(k) => k; None => continue }
+          for p in k.db { add(m.key, p)? }
+          for f in ca_files_under(k.brain, real_data)? {
             let mut is_derived = false
-            for d in CLOUD_AGY_DERIVED {
-              let dp = brain + "/" + d
+            for dp in k.derived {
               if f == dp || f.starts_with(dp + "/") { is_derived = true }
             }
             if !is_derived { add(m.key, f)? }
           }
-          match station_sys::read_dir(root + "/annotations") {
-            Some(ns) => {
-              for n in ns { if n.starts_with(src.id) { add(m.key, root + "/annotations/" + n)? } }
-            }
+          match ca_lstat_kind(k.annotations)? {
+            Some(_) => add(m.key, k.annotations)?
             None => ()
           }
         }
@@ -377,14 +369,20 @@ fn CloudArchive::exclusive_files(self : CloudArchive, db : sql_db::Db, conv : st
   Ok((real_data, out))
 }
 
-/// Drops Antigravity derived caches for archived idle conversation `anchor` when unreferenced outside it.
-fn CloudArchive::drop_derived_caches(self : CloudArchive, db : sql_db::Db, anchor : String) -> Result[Int, String] {
+/// Drops Antigravity derived caches for archived idle conversation `anchor` when unreferenced outside it
+/// (cloud-archive.ts `dropDerivedCaches`): all no copy keeps, its scratch with them, where a target seals it; with none
+/// (`remade_only`), only what Antigravity makes again itself, never its scratch.
+fn CloudArchive::drop_derived_caches(self : CloudArchive, db : sql_db::Db, anchor : String, remade_only : Bool = false) -> Result[Int, String] {
   let conv = match station_store::cloud_conversation(db, anchor) { Ok(c) => c; Err(e) => return Err(e.message) }
   if conv.blocked.is_some() { return Ok(0) }
   let real_data = match station_sys::realpath(self.cfg.data) { Some(r) => r; None => return Ok(0) }
   let keys : Array[String] = []
   for m in conv.members { keys.push(m.key) }
-  let homes = (self.cfg.profiles)()
+  // (every home of the station that keeps it: the profiles', then those under `<data>/homes`, agy-kept.ts `agyHomes`)
+  let homes : Array[String] = []
+  for h in (self.cfg.profiles)() { homes.push(h.1) }
+  for h in agy_homes(real_data) { homes.push(h) }
+  let done_real : Map[String, Bool] = Map::new()
   let mut dropped = 0
   for m in conv.members {
     let sources = match locate::history_sources(db, base_codec::json_str(m.key)) { Ok(xs) => xs; Err(e) => return Err(e.message) }
@@ -394,12 +392,13 @@ fn CloudArchive::drop_derived_caches(self : CloudArchive, db : sql_db::Db, ancho
       let shared = match station_store::transcript_referenced_outside(db, src.runtime, src.id, keys) { Ok(v) => v; Err(e) => return Err(e.message) }
       if shared { continue }
       for h in homes {
-        let brain = ca_agy_root(h.1) + "/brain/" + src.id
-        for rel in CLOUD_AGY_DERIVED {
-          let dir = brain + "/" + rel
+        let derived = match station_drivers::agy_kept(h, src.id, "/") { Some(k) => if remade_only { k.remade } else { k.derived }; None => continue }
+        for dir in derived {
           match ca_lstat_kind(dir)? {
             Some("dir") => {
               let r = match station_sys::realpath(dir) { Some(p) if within(p, real_data) => p; _ => continue }
+              if done_real.contains(r) { continue }
+              done_real.set(r, true)
               ca_rm_tree_under(r, real_data)?
               dropped = dropped + 1
             }
