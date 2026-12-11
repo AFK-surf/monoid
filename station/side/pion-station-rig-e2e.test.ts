@@ -33,6 +33,7 @@ import { type Entry, entryHash, signedBytes as entryBytes } from "../../shared/l
 import { loadMesh, type Endpoint } from "../src/mesh/native.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN } from "../src/mesh/peer.ts";
 import { Store } from "../src/store/store.ts";
+import { psField } from "../test/child-processes.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest();
@@ -110,8 +111,7 @@ function readProcCmdline(pid: number): string {
     return readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ").trim();
   } catch {
     if (process.platform === "darwin") {
-      const r = spawnSync("ps", ["-p", String(pid), "-o", "args="], { encoding: "utf8" });
-      if (r.status === 0) return r.stdout.trim();
+      return psField(pid, "args");
     }
     return "";
   }
