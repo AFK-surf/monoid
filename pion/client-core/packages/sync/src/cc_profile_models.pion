@@ -127,7 +127,7 @@ pub fn is_profile_models_call(name : String, params : base_codec::Json) -> Bool 
     return false
   }
   let input = present::cj_at(params, "input")
-  for field in ["models", "disabledModels", "addModels", "removeModels", "disableModels", "enableModels"] {
+  for field in ["models", "disabledModels", "modelPolicy", "expectedPolicy", "allowedModels", "addModels", "removeModels", "disableModels", "enableModels"] {
     if present::cj_get(input, field).is_some() { return true }
   }
   false
@@ -345,6 +345,18 @@ fn ClientCore::profile_models_shown(self : ClientCore, station : String, p : bas
     Some(items) => items
     None => return p
   }
+  let mut authoritative = false
+  let saving : Array[base_codec::Json] = []
+  for patch in patches {
+    if present::cj_get(patch, "modelPolicy").is_some() {
+      authoritative = true
+    }
+    for field in ["addModels", "removeModels", "disableModels", "enableModels"] {
+      for m in present::cj_arr(patch, field) { if !pm_has(saving, m) { saving.push(m) } }
+    }
+  }
+  if authoritative { return present::cj_with(p, "modelsSaving", base_codec::json_arr(saving)) }
+  let key_of = if present::cj_text(p, "modelPolicy") == Some("allowlist") { present::exact_model_key } else { present::model_key }
   let mut state = p
   let mut models : Option[base_codec::Json] = None
   let mut disabled : Option[base_codec::Json] = None
@@ -416,12 +428,12 @@ fn ClientCore::profile_models_shown(self : ClientCore, station : String, p : bas
         let mut kept = false
         for n in next_named {
           match n {
-            base_codec::Json::Str(t) => if present::model_key(t) == present::model_key(s) { kept = true }
+            base_codec::Json::Str(t) => if key_of(t) == key_of(s) { kept = true }
             _ => ()
           }
         }
         if !kept {
-          removed.push(present::model_key(s))
+          removed.push(key_of(s))
         }
       }
       _ => ()
@@ -429,7 +441,7 @@ fn ClientCore::profile_models_shown(self : ClientCore, station : String, p : bas
   }
   for m in was_disabled {
     match m {
-      base_codec::Json::Str(s) => if !pm_in(removed, present::model_key(s)) { pool.push(m) }
+      base_codec::Json::Str(s) => if !pm_in(removed, key_of(s)) { pool.push(m) }
       _ => pool.push(m)
     }
   }
@@ -439,7 +451,7 @@ fn ClientCore::profile_models_shown(self : ClientCore, station : String, p : bas
   let off : Array[String] = []
   for m in next_disabled {
     match m {
-      base_codec::Json::Str(s) => off.push(present::model_key(s))
+      base_codec::Json::Str(s) => off.push(key_of(s))
       _ => ()
     }
   }
@@ -448,7 +460,7 @@ fn ClientCore::profile_models_shown(self : ClientCore, station : String, p : bas
   for m in pool {
     match m {
       base_codec::Json::Str(s) => {
-        let k = present::model_key(s)
+        let k = key_of(s)
         if pm_in(seen, k) || pm_in(off, k) {
           continue
         }
@@ -489,6 +501,10 @@ fn ClientCore::call_profile_models(self : ClientCore, id : Int64, params : base_
     Some(slot) => {
       match slot.next {
         Some(next) => {
+          if present::cj_get(next.input, "modelPolicy").is_some() || present::cj_get(batch.input, "modelPolicy").is_some() ||
+          present::cj_text(next.input, "expectedPolicy") != present::cj_text(batch.input, "expectedPolicy") {
+            return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.bad_models"))))
+          }
           next.input = pm_merge(next.input, batch.input)
           next.ids.push(id)
         }
@@ -519,6 +535,14 @@ fn ClientCore::models_write(self : ClientCore, station : String, pid : String, s
     return
   }
   let mut input = batch.input
+  if !present::cj_true(ov.unwrap_or(base_codec::Json::Null), "profileModelPolicy") {
+    for field in ["modelPolicy", "expectedPolicy", "allowedModels"] {
+      if present::cj_get(input, field).is_some() {
+        done(Err(invalid_params(i18n::tr(self.lang, "web-pages.profiles.modelsUpdateStation"))))
+        return
+      }
+    }
+  }
   if !(present::cj_at(ov.unwrap_or(base_codec::Json::Null), "profileModelDelta") is base_codec::Json::Bool(true)) {
     let replace = pm_replacements(pm_profile(ov, pid), input)
     for field in ["models", "disabledModels"] {

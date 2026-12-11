@@ -2022,6 +2022,16 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
       None => Option::None
     }
   }
+  g.show(at_once=true, fn() {
+    if profile_copy(p()) { return settings::flag(p(), "sharePolicyUpgrade") }
+    if subscription() || settings::text(p(), "modelPolicy") != "allowlist" { return false }
+    let users = settings::strings(share(), "users")
+    collections::arr_iter(stations()).any(fn(station) {
+      users.contains(settings::text(Some(station), "id")) && !settings::flag(Some(station), "online")
+    })
+  }, fn(x) {
+    said_row_node(x, fn() { sf::t("web-pages.profiles.share.modelPolicyUpgrade") })
+  }, loc="src/sfpages/accounts.pion@stillfail")
   let copy_note = fn() -> String {
     let host = name_of(settings::text(share(), "host"))
     if subscription() && settings::field(share(), "reachable") is Some(codec::Json::False) {
@@ -2346,6 +2356,8 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
             }, value=fn() {
               if settings::flag(p(), "modelsSavingNow") {
                 sf::t("common.saving")
+              } else if settings::text(p(), "modelPolicy") == "allowlist" {
+                settings::text(p(), "modelsText")
               } else if settings::number(p(), "availableCount") == 0.0 && settings::strings(p(), "available").is_empty() {
                 if settings::flag(p(), "modelsReading") || settings::is_doing(core, ["profile.check"], on) {
                   sf::t("common.reading")
@@ -2832,6 +2844,24 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
     settings::flag(head, "profileModelDelta") || settings::flag(head, "profileDisabledModels")
   }
   let busy = fn() { settings::flag(pages.get().head, "modelsSaving") }
+  let policy_supported = fn() { settings::flag(pages.get().head, "profileModelPolicy") }
+  let expected = fn() {
+    if !policy_supported() { "" }
+    else if settings::text(pages.get().head, "modelPolicy") == "allowlist" { "allowlist" }
+    else { "blocklist" }
+  }
+  let policy_actions = fn() { !copy() && policy_supported() && !busy() }
+  let policy_chosen = fn() {
+    if expected() == "allowlist" || (expected() == "" && settings::text(p(), "modelPolicy") == "allowlist") { 1 } else { 0 }
+  }
+  let choose_policy = fn(next : Int) {
+    if !signals::untracked(policy_actions) || next == signals::untracked(policy_chosen) { return }
+    let next_policy = if next == 1 { "allowlist" } else { "blocklist" }
+    let input = settings::obj([("modelPolicy", settings::str(next_policy)), ("expectedPolicy", settings::str(signals::untracked(expected)))])
+    settings::act(core, sf::t("web-pages.profiles.modelPolicy"), "profile.put", settings::obj([
+      ("station", settings::str(address)), ("id", settings::str(id)), ("input", input)
+    ]))
+  }
   // what is starred, as the new chat's model control of this station has it (used when syncing Devin Fusion pairs)
   let liked = fn(m : String) {
     let options = settings::items((core.topic)("pick", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("of", codec::Json::String("new"))]; collections::ordered_map_from_array(pairs) })).get().value, "options")
@@ -2891,7 +2921,7 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
       collections::arr_filter(visible_models(), fn(m) { disabled(m) == want_on })
     })
     let what = sf::t(if want_on { "web-pages.profiles.enableAllModels" } else { "web-pages.profiles.disableAllModels" })
-    profile_models_put(core, address, id, what, [(if want_on { "enableModels" } else { "disableModels" }, items)])
+    profile_models_put(core, address, id, what, [(if want_on { "enableModels" } else { "disableModels" }, items)], expected=signals::untracked(expected))
   }
   // (the strongest of each series on, every other off)
   let newest = fn() -> Array[String] { newest_models(shown_series()) }
@@ -2908,7 +2938,7 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
         collections::arr_filter(all, fn(m) { !keep.contains(m) && !disabled(m) }),
       )
     })
-    profile_models_put(core, address, id, sf::t("web-pages.profiles.enableNewestModels"), [("enableModels", enable), ("disableModels", disable)])
+    profile_models_put(core, address, id, sf::t("web-pages.profiles.enableNewestModels"), [("enableModels", enable), ("disableModels", disable)], expected=signals::untracked(expected))
   }
   // (one more named by hand over them, where it can be: under them it stood in the panel's corner)
   // (what is named by hand and the models as far apart as the panel's body's parts are, on its words' line; giving
@@ -2921,11 +2951,39 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
     }
     body.show(at_once=true, fn() { settings::flag(p(), "canAddModel") && !copy() }, fn(b) {
       sf::style_node(b, fn() { pf_models_add().then(sf::panel_words_in_node(b)) }, loc="src/sfpages/accounts.pion@stillfail")
-      add_model_node(b, core, address, id, busy)
+      add_model_node(b, core, address, id, busy, expected)
     }, loc="src/sfpages/accounts.pion@stillfail")
-    body.show(at_once=true, fn() { pages.get().complete && !copy() && !can_filter() }, fn(b) {
-      sf::style_node(b, fn() { pf_models_add().then(sf::panel_words_in_node(b)) }, loc="src/sfpages/accounts.pion@stillfail")
-      sf::words_node(b, fn() { sf::t("web-pages.profiles.modelsUpdateStation") }, fn() { pf_muted }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+    let policy_inset = fn(row : view::View) {
+      sf::style_node(row, fn() {
+        let inset = sf::panel_words_at_node(row) + ui::Space::px(.S2_5)
+        pf_models_add().then(ui::style(px=sf::room_of(inset)))
+      }, loc="src/sfpages/accounts.pion@stillfail")
+    }
+    body.show(at_once=true, fn() { pages.get().complete && !copy() && !can_filter() }, fn(row) {
+      policy_inset(row)
+      sf::words_node(row, fn() { sf::t("web-pages.profiles.modelsUpdateStation") }, fn() { pf_muted }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+    }, loc="src/sfpages/accounts.pion@stillfail")
+    body.show(at_once=true, fn() { !copy() && can_filter() && !policy_supported() && settings::text(pages.get().head, "state") == "fresh" }, fn(row) {
+      policy_inset(row)
+      sf::words_node(row, fn() { sf::t("web-pages.profiles.modelPolicyUpdate") }, fn() { pf_muted }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+    }, loc="src/sfpages/accounts.pion@stillfail")
+    body.show(at_once=true, fn() { policy_supported() && !copy() }, fn(row) {
+      policy_inset(row)
+      row.gap(.Is(6.0), loc="src/sfpages/accounts.pion@stillfail") |> ignore
+      let labels = fn() { [sf::t("web-pages.profiles.modelPolicyNewOn"), sf::t("web-pages.profiles.modelPolicySelected")] }
+      sf::seg_fill_node(row, labels, policy_chosen, choose_policy, said=sf::t("web-pages.profiles.modelPolicy"), loc="src/sfpages/accounts.pion@stillfail") |> ignore
+      sf::words_node(row, fn() {
+        if policy_chosen() == 1 { sf::t("web-pages.profiles.modelPolicySelectedHint") }
+        else { sf::t("web-pages.profiles.modelPolicyNewOnHint") }
+      }, fn() { pf_muted }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+    }, loc="src/sfpages/accounts.pion@stillfail")
+    body.show(at_once=true, copy, fn(row) {
+      policy_inset(row)
+      sf::words_node(row, fn() {
+        if policy_chosen() == 1 { sf::t("web-pages.profiles.modelPolicySelected") }
+        else { sf::t("web-pages.profiles.modelPolicyNewOn") }
+      }, fn() { pf_model_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+      sf::words_node(row, fn() { sf::t("web-pages.profiles.modelPolicyCopy") }, fn() { pf_muted }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
     body.show(at_once=true, fn() { !copy() && can_filter() && (settings::number(p(), "availableCount") > 0.0 || total_count() > 0) }, fn(header) {
       sf::style_node(header, fn() { sf::panel_words_in_node(header) }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2978,9 +3036,9 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
             }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
           } else if key.starts_with("model:") {
             let m = key.slice(6, key.length())
-            profile_model_row_node(content, core, address, id, p, m, name, fn() { model_row(m) }, copy, can_filter)
+            profile_model_row_node(content, core, address, id, p, m, name, fn() { model_row(m) }, copy, can_filter, expected)
           } else {
-            profile_fusion_node(content, core, address, id, p, fusion, fusion_lead, named, liked, busy)
+            profile_fusion_node(content, core, address, id, p, fusion, fusion_lead, named, liked, busy, expected)
           }
         }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
       }
@@ -2994,14 +3052,14 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
 /// A model's row in its panel in node `row`: its box (enabled on this profile), its maker's mark, its name, cut short
 /// where it has not the room, and its × where it was named by hand; its id beside it under the pointer (where it says
 /// more than its name, or its name shows cut short).
-fn profile_model_row_node(row : view::View, core : settings::Core, address : String, id : String, p : () -> Option[codec::Json], m : String, name : (String) -> String, data : () -> Option[codec::Json], copy : () -> Bool, can_filter : () -> Bool) -> Unit {
+fn profile_model_row_node(row : view::View, core : settings::Core, address : String, id : String, p : () -> Option[codec::Json], m : String, name : (String) -> String, data : () -> Option[codec::Json], copy : () -> Bool, can_filter : () -> Bool, expected : () -> String) -> Unit {
   let tips = sf::panel_tips_of(row)
   let locked = fn() { copy() || !can_filter() }
   let item = row.box(fn(r) {
     sf::style_node(r, fn() { pf_model_row().then(sf::row_least_h()) }, loc="src/sfpages/accounts.pion@stillfail")
     sf::check_node(r, fn() { !settings::flag(data(), "disabled") }, fn(on) {
       let label = signals::untracked(fn() { sf::t("web-pages.profiles.enableModel", args=[("model", name(m))]) })
-      profile_models_put(core, address, id, label, [(if on { "enableModels" } else { "disableModels" }, [m])])
+      profile_models_put(core, address, id, label, [(if on { "enableModels" } else { "disableModels" }, [m])], expected=signals::untracked(expected))
     }, fn() { sf::t("web-pages.profiles.enableModel", args=[("model", name(m))]) }, disabled=locked, loc="src/sfpages/accounts.pion@stillfail")
     let maker = signals::untracked(fn() { settings::text(data(), "maker") })
     let runtime = signals::untracked(fn() { settings::text(p(), "runtime") })
@@ -3010,7 +3068,7 @@ fn profile_model_row_node(row : view::View, core : settings::Core, address : Str
     r.show(at_once=true, fn() { settings::flag(data(), "added") && !copy() }, fn(x) {
       sf::icon_button_node(x, "close", fn() { sf::t("web-pages.profiles.removeModel", args=[("model", name(m))]) }, fn() {
         let label = signals::untracked(fn() { sf::t("web-pages.profiles.removeModel", args=[("model", name(m))]) })
-        profile_models_put(core, address, id, label, [("removeModels", [m])])
+        profile_models_put(core, address, id, label, [("removeModels", [m])], expected=signals::untracked(expected))
       }, tips?=tips, size=pf_chip_off, icon_size=pf_chip_glyph, loc="src/sfpages/accounts.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
@@ -3028,14 +3086,14 @@ fn profile_model_row_node(row : view::View, core : settings::Core, address : Str
 /// pairs can be pinned to the main model list without scrolling through hundreds of flat variants: the pairs pinned
 /// (each unticked to take it off), the leads to choose among (`fusion_lead`: the first where none is chosen or the one
 /// chosen is gone), the chosen lead's sidekicks, each ticked while pinned.
-fn profile_fusion_node(v : view::View, core : settings::Core, address : String, id : String, p : () -> Option[codec::Json], fusion : () -> Option[codec::Json], fusion_lead : signals::Signal[String], named : () -> Array[String], liked : (String) -> Bool, busy : () -> Bool) -> Unit {
+fn profile_fusion_node(v : view::View, core : settings::Core, address : String, id : String, p : () -> Option[codec::Json], fusion : () -> Option[codec::Json], fusion_lead : signals::Signal[String], named : () -> Array[String], liked : (String) -> Bool, busy : () -> Bool, expected : () -> String) -> Unit {
   let sides = fn() { settings::items(fusion(), "sides") }
   let leads = fn() { settings::items(fusion(), "leads") }
   let runtime = fn() { settings::text(p(), "runtime") }
   let tips = sf::panel_tips_of(v)
   let toggle_pair = fn(uid : String, want_on : Bool) {
     let edits = if want_on { [("addModels", [uid]), ("enableModels", [uid])] } else { [("removeModels", [uid])] }
-    profile_models_put(core, address, id, sf::t("web-pages.profiles.fusionModels"), edits)
+    profile_models_put(core, address, id, sf::t("web-pages.profiles.fusionModels"), edits, expected=signals::untracked(expected))
     if want_on || signals::untracked(fn() { liked(uid) }) {
       (core.call)(
         "pick.like",
@@ -3186,13 +3244,13 @@ fn profile_fusion_chip_content(b : view::View, maker : String, runtime : String,
 ///|
 /// A model named by hand (AddModel) in node `b`, for a provider that does not list them all: its name typed, added
 /// by Enter or 添加, the field emptied.
-fn add_model_node(b : view::View, core : settings::Core, address : String, id : String, adding : () -> Bool) -> Unit {
+fn add_model_node(b : view::View, core : settings::Core, address : String, id : String, adding : () -> Bool, expected : () -> String) -> Unit {
   let f = profile_field("add-model/" + address + "/" + id)
   let typed = fn() { utf16::trim(f.text(), chars=" \t\n") }
   let add = fn() {
     let m = signals::untracked(typed)
     if m != "" && !signals::untracked(adding) {
-      profile_models_put(core, address, id, sf::t("web-pages.profiles.addModelWhat"), [("addModels", [m]), ("enableModels", [m])])
+      profile_models_put(core, address, id, sf::t("web-pages.profiles.addModelWhat"), [("addModels", [m]), ("enableModels", [m])], expected=signals::untracked(expected))
       f.set("")
     }
   }

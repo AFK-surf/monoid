@@ -8,28 +8,30 @@ import "views"
 
 let PROFILE_MODEL_PAGE_BYTES : Int = 23 * 1024
 
-fn pm_topic_keys(profile : base_codec::Json, field_name : String) -> Map[String, Bool] {
+fn pm_topic_keys(profile : base_codec::Json, field_name : String, key_of : (String) -> String) -> Map[String, Bool] {
   let out : Map[String, Bool] = Map::new()
   for item in present::cj_arr(profile, field_name) {
-    if item is base_codec::Json::Str(m) { out.set(present::model_key(m), true) }
+    if item is base_codec::Json::Str(m) { out.set(key_of(m), true) }
   }
   out
 }
 
-fn profile_models_page(profile : base_codec::Json, makers : base_codec::Json, delta : Bool, disabled_models : Bool, cursor : Int, lang : String) -> base_codec::Json {
+fn profile_models_page(profile : base_codec::Json, makers : base_codec::Json, delta : Bool, disabled_models : Bool, cursor : Int, lang : String, supported~ : Bool = false) -> base_codec::Json {
   let p = present::present_profile(profile, lang)
-  let named = pm_topic_keys(p, "named")
-  let added = pm_topic_keys(p, "added")
-  let disabled = pm_topic_keys(p, "disabledModels")
-  let saving = pm_topic_keys(p, "modelsSaving")
-  let available = pm_topic_keys(p, "available")
+  let allowlist = present::cj_text(p, "modelPolicy") == Some("allowlist")
+  let key_of = if allowlist { present::exact_model_key } else { present::model_key }
+  let named = pm_topic_keys(p, "named", key_of)
+  let added = pm_topic_keys(p, "added", key_of)
+  let disabled = pm_topic_keys(p, "disabledModels", key_of)
+  let saving = pm_topic_keys(p, "modelsSaving", key_of)
+  let available = pm_topic_keys(p, "available", key_of)
   let seen : Map[String, Bool] = Map::new()
   let catalog : Array[String] = []
   let mut enabled_count = 0
   for list in [present::cj_arr(present::cj_at(p, "check"), "models"), present::cj_arr(p, "named"), present::cj_arr(p, "available")] {
     for item in list {
       if item is base_codec::Json::Str(m) {
-        let key = present::model_key(m)
+        let key = key_of(m)
         if !seen.contains(key) && (available.contains(key) || named.contains(key)) {
           seen.set(key, true)
           catalog.push(m)
@@ -51,7 +53,7 @@ fn profile_models_page(profile : base_codec::Json, makers : base_codec::Json, de
         continue
       }
       let id = present::cj_text_of(item).unwrap_or("")
-      let key = present::model_key(id)
+      let key = key_of(id)
       let said = present::cj_get(makers, id).unwrap_or(present::cj_at(makers, present::devin_fusion_lead(id)))
       let maker = present::model_maker_said(Some(id), said, lang)
       let fields : Array[(String, base_codec::Json)] = [
@@ -87,6 +89,8 @@ fn profile_models_page(profile : base_codec::Json, makers : base_codec::Json, de
     ("modelsReading", base_codec::json_bool(present::cj_true(p, "modelsReading"))),
     ("modelsSaving", base_codec::json_bool(present::cj_at(p, "modelsSaving") is base_codec::Json::Arr(_))),
   ]
+  if supported { fields.push(("profileModelPolicy", base_codec::json_bool(true))) }
+  if allowlist { fields.push(("modelPolicy", base_codec::json_str("allowlist"))) }
   if cursor == 0 {
     fields.push(("enabledCount", base_codec::json_int(enabled_count)))
     fields.push(("totalCount", base_codec::json_int(catalog.length())))
@@ -109,9 +113,9 @@ fn ClientCore::evaluate_profile_models_topic(self : ClientCore, id : Int64, topi
   if pd_roster_at(roster, station).is_none() { return bare("absent") }
   if !self.can_read_station(station) { return Some(protocol::CoreEvent::Err(id, self.gate_err())) }
   if !self.can_read_station_key(station, "chats:" + station) { return Some(protocol::CoreEvent::Waiting(id)) }
-  let (profile, delta, filter, makers) = match store::station_profile_models_source(self.db, station, pid) {
-    sql::SqlResult::Ok(Some((Some(raw), delta, filter, makers))) => (self.profile_shown(station, pc_parse(raw)), delta, filter, pc_parse(makers.unwrap_or("")))
-    sql::SqlResult::Ok(Some((None, _, _, _))) => return bare("absent")
+  let (profile, delta, filter, makers, supported) = match store::station_profile_models_source(self.db, station, pid) {
+    sql::SqlResult::Ok(Some((Some(raw), delta, filter, makers, supported))) => (self.profile_shown(station, pc_parse(raw)), delta, filter, pc_parse(makers.unwrap_or("")), supported)
+    sql::SqlResult::Ok(Some((None, _, _, _, _))) => return bare("absent")
     _ => return bare("notReady")
   }
   let c = topic_text(topic, "cursor")
@@ -126,5 +130,5 @@ fn ClientCore::evaluate_profile_models_topic(self : ClientCore, id : Int64, topi
       cursor = cursor * 10 + digit
     }
   }
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfileModels", profile_models_page(profile, makers, delta, filter, cursor, self.lang)), None))
+  Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfileModels", profile_models_page(profile, makers, delta, filter, cursor, self.lang, supported~)), None))
 }

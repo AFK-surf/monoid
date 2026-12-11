@@ -703,7 +703,7 @@ fn Sharing::serve_pool(self : Sharing, w : Option[World], req : host_mesh::PeerR
   let other_active = self.host_other_active_for(ak, req.peer, sh_now(w))
   self.slots.answered(id, req.peer, slot_sig(other_active, cap))
   // (to a pool's target: no environment of this station's, the workspace it borrows for alone)
-  let lent = obj_fields(share_lent(p)).copy()
+  let lent = obj_fields(borrow_profile_for(p, policy_capable(request))).copy()
   base_codec::json_obj_set(lent, "env", base_codec::json_obj([]))
   answer_json(req, base_codec::json_obj([
     ("version", version), ("profile", base_codec::json_obj(lent)),

@@ -67,15 +67,18 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // The folded rail rests on the page's ground, with no line or shadow of its own.
   // Narrow glass controls cast iOS 27's shadow (sf::glass_control_shadow), one in light and dark.
   // invar#1021: vector shapes rasterize into A8 glyph atlas tiles (kind 11) with legacy kind 12 segment rows removed.
+  // The wide spinner's cycle_look pivot comes from the Float instance bounds, within one ULP
+  // of the former Double pivot. At 3× Metal, finding differs in 4 of 9,216,000 pixels and
+  // checking in 6, by at most 1/255 per channel. Both dark frames match exactly.
   inspect_eq((out.to_string()).to_string(), (
     #|waiting narrow 13605:b5b5b623
     #|waiting wide 14758:83159ea7
     #|waiting-dark narrow 13527:5a6a3c6c
     #|waiting-dark wide 14700:b95fc3df
     #|finding narrow 22470:e1773f69
-    #|finding wide 23942:b9bb05d1
+    #|finding wide 23942:3db6f7e9
     #|finding-dark narrow 22397:d402a871
-    #|finding-dark wide 23889:cc5958e0
+    #|finding-dark wide 23889:371e5e88
     #|code narrow 13467:b03b6740
     #|code wide 14735:7cf55bfe
     #|code-dark narrow 13344:12d306ed
@@ -85,9 +88,9 @@ test "styles: the lock's waiting page, every state, drawn as before" {
     #|wrong-dark narrow 13702:8cbf402a
     #|wrong-dark wide 15048:93d56d41
     #|checking narrow 20493:e52f9887
-    #|checking wide 21913:5e464ad9
+    #|checking wide 21913:e2b04779
     #|checking-dark narrow 20455:5c5124b9
-    #|checking-dark wide 21895:9ce2cff4
+    #|checking-dark wide 21895:f9aa36bc
     #|none narrow 15890:5799084d
     #|none wide 17267:8f86bcf8
     #|none-dark narrow 15776:b9eb288

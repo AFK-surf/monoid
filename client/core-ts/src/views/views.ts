@@ -6403,6 +6403,8 @@ export class Views implements Owner {
         modelName: typeof modelId === "string" ? get(get(profile, "names"), modelId) : undefined,
         availableCount: arr(get(profile, "available")).length,
         modelsSavingNow: Array.isArray(get(profile, "modelsSaving")),
+        modelPolicy: get(rawProfile, "modelPolicy"),
+        ...(get(rawProfile, "sharePolicyUpgrade") === true ? { sharePolicyUpgrade: true } : {}),
       },
       ...(isObject(rawAcp) ? { acp: rawAcp } : {}),
       ...(credits !== null ? { apiCredits: credits } : {}),

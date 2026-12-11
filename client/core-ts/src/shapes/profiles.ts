@@ -522,6 +522,8 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["nextCursor", opt("String")],
     ["hasMore", "bool", { default: true }],
     ["profileModelDelta", "bool", { default: true }],
+    ["profileModelPolicy", opt("bool")],
+    ["modelPolicy", opt("String")],
     ["profileDisabledModels", "bool", { default: true }],
     ["modelsReading", "bool", { default: true }],
     ["modelsSaving", "bool", { default: true }],
@@ -909,6 +911,8 @@ const stationProfile = PROFILE_SHAPES.StationProfile!;
 if (stationProfile.kind !== "struct") throw new Error("StationProfile must be a struct");
 const modelFields = new Set(["available", "added", "makers", "models", "modelsSaving", "named", "names", "series", "disabledModels"]);
 const detailModelFields = struct([
+  ["modelPolicy", opt("String")],
+  ["sharePolicyUpgrade", opt("bool")],
   ["modelName", opt("String")],
   ["availableCount", "u32", { default: true }],
   ["modelsSavingNow", "bool", { default: true }],
