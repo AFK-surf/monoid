@@ -762,14 +762,17 @@ pub fn has_entries_before(db : sql::Sql, station : String, thread : Int, before_
 
 /// Read an `account_doc` row by `name` (e.g. `"me"`, `"login_sessions"`).
 pub fn get_account_doc(db : sql::Sql, name : String) -> sql::SqlResult[Option[String]] {
+  match row_cache_get_account_doc(db, name) {
+    Some(hit) => return sql::SqlResult::Ok(hit)
+    None => ()
+  }
+  let read_gen = db.table_generation("account_doc")
   match db.all(sql_account_doc_one(), params=[base_codec::json_str(name)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        sql::SqlResult::Ok(Some(sql::col_text(rows[0], 0)))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
+      let out = if rows.length() > 0 { Some(sql::col_text(rows[0], 0)) } else { None }
+      row_cache_put_account_doc_read(db, read_gen, name, out)
+      sql::SqlResult::Ok(out)
     }
   }
 }
@@ -801,21 +804,29 @@ pub fn put_account_doc(
   json : String,
   confirmed : Option[Int64] = None,
 ) -> sql::SqlResult[Unit] {
+  let before_gen = db.table_generation("account_doc")
   match db.run(sql_account_doc_put(), params=[
     base_codec::json_str(name),
     base_codec::json_str(json),
     opt_i64_param(confirmed),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Ok(_) => {
+      row_cache_on_account_doc_write(db, before_gen, name, Some(json))
+      sql::SqlResult::Ok(())
+    }
   }
 }
 
 /// Delete an `account_doc` row by `name`.
 pub fn delete_account_doc(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
+  let before_gen = db.table_generation("account_doc")
   match db.run(sql_account_doc_delete(), params=[base_codec::json_str(name)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Ok(_) => {
+      row_cache_on_account_doc_write(db, before_gen, name, None)
+      sql::SqlResult::Ok(())
+    }
   }
 }
 
@@ -826,18 +837,27 @@ pub fn upsert_workspace(
   json : String,
   confirmed : Option[Int64] = None,
 ) -> sql::SqlResult[Unit] {
+  let before_gen = db.table_generation("workspace")
   match db.run(sql_workspace_put(), params=[
     base_codec::json_str(id),
     base_codec::json_str(json),
     opt_i64_param(confirmed),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Ok(_) => {
+      row_cache_on_workspace_upsert(db, before_gen, id, json, confirmed)
+      sql::SqlResult::Ok(())
+    }
   }
 }
 
 /// List all workspaces ordered by `id`.
 pub fn list_workspaces(db : sql::Sql) -> sql::SqlResult[Array[WorkspaceRow]] {
+  match row_cache_list_workspaces(db) {
+    Some(hit) => return sql::SqlResult::Ok(hit)
+    None => ()
+  }
+  let read_gen = db.table_generation("workspace")
   match db.all(sql_workspace_all()) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
@@ -850,6 +870,7 @@ pub fn list_workspaces(db : sql::Sql) -> sql::SqlResult[Array[WorkspaceRow]] {
           confirmed: sql::col_opt_int64(r, 2),
         })
       }
+      row_cache_put_workspace_all(db, read_gen, out)
       sql::SqlResult::Ok(out)
     }
   }
@@ -857,19 +878,26 @@ pub fn list_workspaces(db : sql::Sql) -> sql::SqlResult[Array[WorkspaceRow]] {
 
 /// Fetch one workspace by `id`.
 pub fn get_workspace(db : sql::Sql, id : String) -> sql::SqlResult[Option[WorkspaceRow]] {
+  match row_cache_get_workspace(db, id) {
+    Some(hit) => return sql::SqlResult::Ok(hit)
+    None => ()
+  }
+  let read_gen = db.table_generation("workspace")
   match db.all(sql_workspace_one(), params=[base_codec::json_str(id)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
+      let out = if rows.length() > 0 {
         let r = rows[0]
-        sql::SqlResult::Ok(Some(WorkspaceRow::{
+        Some(WorkspaceRow::{
           id: sql::col_text(r, 0),
           json: sql::col_text(r, 1),
           confirmed: sql::col_opt_int64(r, 2),
-        }))
+        })
       } else {
-        sql::SqlResult::Ok(None)
+        None
       }
+      row_cache_put_workspace_one(db, read_gen, id, out)
+      sql::SqlResult::Ok(out)
     }
   }
 }

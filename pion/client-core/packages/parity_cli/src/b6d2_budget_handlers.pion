@@ -694,6 +694,10 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     }
     return ok_resp(base_codec::json_bool(true))
   }
+  if op == "budget.clearRowCaches" {
+    sess.db.row_caches.clear()
+    return ok_resp(base_codec::json_bool(true))
+  }
   if op == "budget.sqlRun" {
     return match sess.direct_sql {
       Some(ds) =>
