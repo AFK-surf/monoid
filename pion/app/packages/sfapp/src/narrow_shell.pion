@@ -130,6 +130,13 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
     }
   }, most=page_local_ms, made=fn(page) { covered_parked(narrow_made(src, page)) }, keeps_made=true, keeps_left=sfbase::chat_page_left_key, transition=ui::NavTransition::layered(), tab_moves_slot=false)
   |> ignore
+  // (a page pushed that waits for what it shows timed as a wait of the interaction that pushed it)
+  sfbase::stack_waits_timed(v, src, fn(page) {
+    match sfbase::workspace_in_view(src).0 {
+      Some(w) => page_ready(src, w, page)
+      Option::None => true
+    }
+  }, fn() { page_local_ms }, false)
   // (none kept of another workspace: those put by left for good only when switching between two distinct workspaces,
   // never on initial mount or transient None during unrelated workspace invalidation)
   let last_ws : signals::Ref[Option[String]] = signals::ref_new(Option::None)
