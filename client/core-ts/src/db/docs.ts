@@ -274,6 +274,28 @@ export class DocsStore {
     return this.#env.sql.all("SELECT 1 FROM station WHERE address = ? AND kind = 'overview'", [station]).length > 0;
   }
 
+  /// Station capabilities and maker names used by a model catalog page.
+  overviewModelFields(station: string): J {
+    const cached = this.#env.cache.get(K("st", station, "overview"));
+    if (cached !== undefined) {
+      if (!isObject(cached)) return cached;
+      const { profileModelDelta, profileDisabledModels, modelMakers } = cached;
+      return { profileModelDelta, profileDisabledModels, modelMakers };
+    }
+    const row = this.#env.sql.all(
+      `SELECT json_type(json), json_type(json, '$.profileModelDelta'), json_type(json, '$.profileDisabledModels'),
+              json -> '$.modelMakers' FROM station WHERE address = ? AND kind = 'overview'`,
+      [station],
+    )[0];
+    if (row === undefined) return undefined;
+    if (row[0] !== "object") return null;
+    return {
+      profileModelDelta: row[1] === "true",
+      profileDisabledModels: row[2] === "true",
+      modelMakers: parse(row[3]),
+    };
+  }
+
   /// What each column of a station's part is now, as its revision says it (schema.ts partRev): -1 where it holds no text
   /// (none held, or the overview not an object), its revision where it holds one, null where nothing says (a row a core
   /// that knows nothing of them put in, or a database that keeps no parts). A few numbers: no text read.
@@ -312,7 +334,7 @@ export class DocsStore {
         // (its profiles read one by one, not parsed whole: each read again of them)
         if (column === "profiles") for (const id of this.#profilesRead.get(station) ?? []) this.#env.cache.delete(K("profile", station, id));
         else this.#env.cache.delete(K(column, station));
-        if (column === "profiled") this.#env.kept.wrote(profiled, () => this.#overviewColumn(station, column));
+        if (column === "profiled") this.#env.kept.wrote(profiled, () => this.overviewProfiled(station));
         this.#env.tell({ topic: `$overview-${column}`, station });
       }
       const now = this.#env.cache.get(key);

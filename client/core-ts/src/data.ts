@@ -3520,6 +3520,10 @@ export class Data {
     return this.of(station)?.overviewProfile(station, id) ?? undefined;
   }
 
+  overviewModelFields(station: string): unknown {
+    return this.of(station)?.overviewModelFields(station);
+  }
+
   /// Profile `id` of a station's overview (account.ts overviewProfile), alone: read in a computed, it is made again as
   /// the station's profiles change. Where the overview is shown with what is being done to it here (overlaid), that
   /// one of what is shown.

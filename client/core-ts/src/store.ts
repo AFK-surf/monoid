@@ -1000,11 +1000,12 @@ export class Store {
   }
 
   /// The topic's value or error; undefined while it has neither or while unauthorized for positive data.
-  value(topic: Topic): Value | undefined {
+  /// A caller that needs only part of a held record can supply a narrower read under the same gate.
+  value(topic: Topic, readHeld?: () => unknown): Value | undefined {
     const entry = this.#entryForRead(topic);
     const authorized = this.#isAuthorized(topic);
     // Held values come straight from Data, but changes to their topics must still invalidate their readers.
-    const held = authorized ? this.#heldValue(topic) : undefined;
+    const held = authorized ? (readHeld === undefined ? this.#heldValue(topic) : readHeld()) : undefined;
     if (entry && (held !== undefined || (this.#held !== null && holds(topic)))) void entry.input.get();
     if (held !== undefined) {
       return { ok: held };

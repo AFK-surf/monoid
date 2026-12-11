@@ -13,7 +13,7 @@ import { deepFreeze, isObject } from "../src/util.ts";
 import {
   CHANGELOG_DEVICE, CHANGELOG_SEEN, CHAT, PEOPLE, CHAT_MESSAGES, DRIVE, LETTERS_COUNT, JOB, JOB_LOG_LINES, OPENS, OTHER_WORKSPACE, OUTLINED, PEEKS, PLAIN_WORKSPACE, SEARCH, UP, VAULT_ITEM, cardCame, changelogFeed, changelogReleased,
   chatArchived, chatRenamed, devicesAdded, devicesSaid, driveAdded, fixture, hostReading, jobLogOf, jobsMoved, lettersHeld, listedOf, liveStepped, lockApproved, memberJoined, messageAdded, more,
-  netOf, outlinedEdit, outlinedLog, outlinedSaid, outlinedWorking, overviewMoved, othersPresetsChanged, othersPresetsOf, presetRecordsChanged, boardDraftsChanged, presetsChanged, quotaChanged, records, resourcesOf, screensMoved, screensOf, sessionMade, thingSaid, transcriptOf,
+  netOf, outlinedEdit, outlinedLog, outlinedSaid, outlinedWorking, overviewMoved, overviewOf, othersPresetsChanged, othersPresetsOf, presetRecordsChanged, boardDraftsChanged, presetsChanged, quotaChanged, records, resourcesOf, screensMoved, screensOf, sessionMade, thingSaid, transcriptOf,
   usageRead, vaultAdded, vaultUsed, ownPendingOf, OWN_LOCK, PERSONAL_VAULT, VAULT_BOX, VAULT_SIGNER, STATIONS, MOVES_ASKED, moveOf, subchatSearchOf, workloadOf,
 } from "./real-size.ts";
 import { workloadWindow } from "../src/views/usage-workload.ts";
@@ -652,14 +652,12 @@ export const CAUSES: Record<string, Cause> = {
   carried: { run: ({ t, base }) => t.data.put("presetRecords", "ws", presetRecordsChanged(base, t.host.nowMs())) },
   // Others' presets read again as Maple told `presets` while they are shown: one of them changed.
   others: { run: ({ t, base, presets }) => presets.heard("ws", station, othersPresetsChanged(base, t.host.nowMs())) },
-  // Another device disables a model on Maple. The station tells the new overview.
-  modelToggle: { run: ({ t }) => {
-    const topic = { topic: "overview", station };
-    const ov = t.data.get(topic) as J;
-    if (!ov) return;
-    const profiles = ov.profiles.map((p: J) =>
-      p.id === "openrouter-maple-0" ? { ...p, models: p.models.slice(1), disabledModels: [...p.disabledModels, p.models[0]] } : p);
-    t.set(topic, { ...ov, profiles });
+  // Maple sends an overview-patch with only the account whose model another device disabled.
+  modelToggle: { run: ({ t, base }) => {
+    const profile = overviewOf(base, 0).profiles.find((p: J) => p.id === "openrouter-maple-0");
+    if (!profile) throw new Error("Maple's model catalog is missing");
+    const changed = { ...profile, models: profile.models.slice(1), disabledModels: [...profile.disabledModels, profile.models[0]] };
+    if (!t.data.patchOverview(station, null, null, { set: [changed] })) throw new Error("Maple's model update was not applied");
   } },
   // A chat of Maple's moved to Willow and the next one moving (its `move` event, read again where shown).
   moving: { run: ({ t, base }) => { for (const a of MOVES_ASKED) t.set({ topic: "stationMove", station, ...a }, moveOf(base, a, 1)); } },

@@ -6318,7 +6318,7 @@ export class Views implements Owner {
     if (ofAddress(station) !== scope || !arr(get(ws.ok, "stations")).some((s) => `${scope}/${get(s, "id")}` === station)) {
       return { ok: { state: "absent" } };
     }
-    const overview = this.value({ topic: "overview", station });
+    const overview = this.#core.store.value({ topic: "overview", station }, () => this.#core.data.overviewModelFields(station));
     if (overview === undefined || "err" in overview) return overview;
     if (!isObject(overview.ok)) return { ok: { state: "notReady" } };
     const profile = this.#core.data.overviewProfile(station, id);

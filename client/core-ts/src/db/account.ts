@@ -1004,6 +1004,7 @@ export class AccountDb {
   overviewOrigin(station: string): J { return this.#docs.overviewOrigin(station); }
   overviewProfile(station: string, id: string): J { return this.#docs.overviewProfile(station, id); }
   overviewHeld(station: string): boolean { return this.#docs.overviewHeld(station); }
+  overviewModelFields(station: string): J { return this.#docs.overviewModelFields(station); }
   boundStationDocs(station: string, prefix: string, most: number): void { this.#docs.boundStationDocs(station, prefix, most); }
   dropWorkspaceStationDocs(workspace: string | null, prefix: string): void { this.#docs.dropWorkspaceStationDocs(workspace, prefix); }
   slackApp(station: string, connect: string): J { return this.#docs.slackApp(station, connect); }
