@@ -175,7 +175,41 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (
   (words, pending_input)
 }
 
+// A turn the station's start cut off taken up again in its thread (hub.ts `resumeInterrupted` at start), or left to be
+// resumed by hand (its retry notice bound to it, the session marked interrupted) where it cannot be. Its one entry: a
+// start (maintenance.pion), a hold let go of, and a resume kept while its local Claude login was read
+// (claude_handed.pion `replay_parked`), which comes back here as it was asked.
 fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, tid : Int64) -> Unit {
+  auto_resume_turn_with(
+    Some(w),
+    db,
+    owner,
+    key,
+    turn,
+    tid,
+    fn(row : Map[String, base_codec::Json]) -> Bool { local_claude_reading(w, owner, text_column(row, "profile"), text_column(row, "runtime")) },
+    fn(row : Map[String, base_codec::Json], words : String, pending : Option[PendingInput]) -> Result[Unit, (Int, String)] {
+      resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=true, pending=pending)
+    },
+    owner.wall_ms(w),
+  )
+}
+
+// `launch_auto_resume_turn`'s steps, `reading` and `resume` given: a session running or held here, archived, handed,
+// coming, retired or handed over is let be; one whose local Claude login is being read is kept (`ParkedResume`) to come
+// back here once it is; otherwise resumed with what waits for it, and where that fails left to be resumed by hand.
+fn auto_resume_turn_with(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  turn : String,
+  tid : Int64,
+  reading : (Map[String, base_codec::Json]) -> Bool,
+  resume : (Map[String, base_codec::Json], String, Option[PendingInput]) -> Result[Unit, (Int, String)],
+  at : Int64,
+  park~ : Option[(String, Parked) -> Bool] = None,
+) -> Unit {
   if owner.active.contains(key) || owner.rooms.held(key) { return }
   let srow = match db.first(
     "SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=sessions.key)",
@@ -184,12 +218,15 @@ fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db:
     Ok(Some(r)) => r
     _ => return
   }
+  // (its place not held, it is not kept: resumed now, its login not at hand failing it as below)
+  let keep = match park { Some(f) => f; None => fn(profile : String, p : Parked) -> Bool { park_for_login(owner, profile, key, turn, p) } }
+  if tid > 0L && reading(srow) && keep(text_column(srow, "profile"), ParkedResume(key, ResumeAfterRestart(turn, tid))) { return }
   let (words, pending_input) = auto_resume_prompt_for(db, owner, key)
   let ok = if tid > 0L {
-    match resume_turn(w, s, e, db, owner, srow, key, tid, words, fail_on_plan_err=true, pending=pending_input) {
+    match resume(srow, words, pending_input) {
       Ok(_) => true
       Err(why) => {
-        io_eprintln(w, "handover: auto-resume failed for " + key + " (" + why.1 + "); falling back to manual resume")
+        match w_opt { Some(w) => io_eprintln(w, "handover: auto-resume failed for " + key + " (" + why.1 + "); falling back to manual resume"); None => () }
         false
       }
     }
@@ -197,9 +234,8 @@ fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db:
     false
   }
   if !ok {
-    let at = owner.wall_ms(w)
     if turn != "" {
-      let _ = turn_notice_at(db, key, turn, RESTART_CUT_OFF_NOTICE, at, bind_retry=true, owner=Some(owner), w_opt=Some(w))
+      let _ = turn_notice_at(db, key, turn, RESTART_CUT_OFF_NOTICE, at, bind_retry=true, owner=Some(owner), w_opt=w_opt)
     }
     owner.interrupted.set(key, true)
   }

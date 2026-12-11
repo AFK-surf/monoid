@@ -476,7 +476,7 @@ fn strip_quota_internal(quota : base_codec::Json) -> base_codec::Json {
     Obj(fs) => {
       let clean : Array[(String, base_codec::Json)] = []
       for kv in fs {
-        if kv.0 != "unanswered" && kv.0 != "recheck" && kv.0 != "signedOut" { clean.push(kv) }
+        if kv.0 != "unanswered" && kv.0 != "recheck" && kv.0 != "signedOut" && kv.0 != "codexRenew" { clean.push(kv) }
       }
       base_codec::json_obj(clean)
     }

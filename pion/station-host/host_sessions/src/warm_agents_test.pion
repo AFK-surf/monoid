@@ -53,7 +53,7 @@ fn warm_input(prompt_of : String) -> RunnerInput {
 }
 
 fn warm_spec(kind : station_drivers::RuntimeKind) -> station_drivers::DriverLaunchSpec {
-  station_drivers::DriverLaunchSpec::{ runtime: kind, program: "x", args: [], env: [], cwd: "/w", bridge_script: None, mcp_config_json: None, settings_json: None, setup_json: None, patch_yaml: None, opening_meta_json: None, rules_dir: None, silent_subagents_enabled: false, pty_mode:false,no_local_tools:false }
+  station_drivers::DriverLaunchSpec::{ runtime: kind, program: "x", args: [], env: [], cwd: "/w", bridge_script: None, mcp_config_json: None, settings_json: None, setup_json: None, patch_yaml: None, opening_meta_json: None, rules_dir: None, silent_subagents_enabled: false, pty_mode:false,no_local_tools:false, codex_turn_tier: None }
 }
 
 test "the runtimes kept warm, known by their runners' ids" {
