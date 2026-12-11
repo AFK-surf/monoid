@@ -113,15 +113,16 @@ runs:
       with:
         path: ~/.cache/${{ steps.pin.outputs.dir }}
         key: ${{ steps.pin.outputs.key }}
-    # On Windows, prefer pion-ui.yml's sparse v2 git checkout cache (~17 MiB vs ~89 MiB unsparsed v1) on exact
-    # lockfile match only (never prefix-fallback to an older sparse v2, which could omit a newly added subdir on an
-    # existing rev since pionc reuses checkouts/<rev> by directory presence); fall back to full v1 checkouts instead.
+    # On Windows, prefer pion-ui.yml's v3 git checkout cache (invar's revs whole, pion-packages' as pionc's own
+    # `sparse/<rev>` + `.ro` seals, bare repos pruned) on exact lockfile match only (never prefix-fallback to an older
+    # v3 or v2, which could omit a package newly locked on an existing rev since pionc reuses checkouts/<rev> by
+    # directory presence); fall back to full v1 checkouts instead.
     - id: git-win
       if: inputs.mode == 'restore' && runner.os == 'Windows'
       uses: actions/cache/restore@v4
       with:
         path: ~/.cache/pion/git
-        key: pion-ui-git-win-v2-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+        key: pion-ui-git-win-v3-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
         restore-keys: |
           pion-ui-git-${{ steps.pin.outputs.os }}-v1-${{ steps.pin.outputs.locks }}
           pion-ui-git-${{ steps.pin.outputs.os }}-v1-
@@ -307,7 +308,7 @@ runs:
         path: ~/.cache/pion/cas
         key: ${{ steps.prune-cas.outputs.save_key }}
     # (pion.lock's checkouts kept beside the CAS, once a lockfile: platform-independent trees, no .git; on Windows,
-    # pion-ui.yml maintains the sparse v2 cache so release jobs do not spend time uploading an unsparsed v1 cache.
+    # pion-ui.yml maintains the sparse v3 cache so release jobs do not spend time uploading an unsparsed v1 cache.
     # Never prune or upload on self-hosted runners, where ~/.cache/pion/git is shared across repos/jobs and managed by upkeep.)
     - id: prune-git
       if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && runner.os != 'Windows' && runner.environment != 'self-hosted' && inputs.key != '' && inputs.git-hit != 'true' && steps.prune-cas.outputs.skip != 'true'

@@ -132,11 +132,17 @@ permissions:
 
 jobs:
   plan:
-    if: (github.event_name == 'push' && github.ref != 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+    # (a push to main is planned against its last run unless `vars.PION_UI_MAIN_PLAN` is `off` (`shadow`: logged, all
+    # run); called or dispatched, everything runs)
+    if: (github.event_name == 'push' && github.ref != 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft) || (github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PION_UI_MAIN_PLAN != 'off')
     # Optional L4ES routing (see .github/AGENTS.md for >=4 vCPU pool, org Runner Group
     # selected-workflows restriction, and canary prerequisites; this expression is not a fork boundary).
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
+    # (main's plan reads this workflow's earlier runs and their jobs)
+    permissions:
+      actions: read
+      contents: read
     outputs:
       ui_check: ${{ steps.plan.outputs.ui_check }}
       ui_suites: ${{ steps.plan.outputs.ui_suites }}
@@ -157,9 +163,13 @@ jobs:
           sparse-checkout: |
             scripts/git-history.sh
             pion/app/scripts/ci_plan_pion_ui.py
+            .github/workflows/pion-ui.yml
 
       - name: Plan pion-ui jobs from branch diff against origin/main
         id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PION_UI_MAIN_PLAN: ${{ vars.PION_UI_MAIN_PLAN }}
         run: |
           set -euo pipefail
           emit_all() {
@@ -167,9 +177,31 @@ jobs:
               echo "$k=true"
             done
           }
-          if { [ "${GITHUB_EVENT_NAME:-}" != "push" ] && [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; } || [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
+          if { [ "${GITHUB_EVENT_NAME:-}" != "push" ] && [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; } || { [ "${GITHUB_REF:-}" = "refs/heads/main" ] && [ "${GITHUB_EVENT_NAME:-}" != "push" ]; }; then
             emit_all | tee -a "$GITHUB_OUTPUT"
             echo "Plan mode: full (${GITHUB_EVENT_NAME:-unknown} / ${GITHUB_REF:-unknown})"
+            exit 0
+          fi
+          if [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
+            # (against the last run of main that started: what it saw pass and nothing it reads changed is not run
+            # again; ci_plan_pion_ui.py logs each group's reason, and anything it cannot read runs all)
+            shadow=""
+            [ "${PION_UI_MAIN_PLAN:-}" != shadow ] || shadow=--shadow
+            plan_out=""
+            # (bounded, so a slow fetch or API leaves time to say all: the job's 3 minutes never cut it red)
+            if ! timeout 60 bash scripts/git-history.sh main; then
+              echo "::warning::git-history.sh failed or took over 60 s; failing open to full pion-ui run"
+            elif ! plan_out="$(timeout 60 python3 pion/app/scripts/ci_plan_pion_ui.py --main $shadow)"; then
+              echo "::warning::main plan failed; failing open to full pion-ui run"
+              plan_out=""
+            fi
+            # (exactly the eight outputs, each true or false, or all run)
+            if [ "$(printf '%s\n' "$plan_out" | grep -cxE '(ui_check|ui_suites|host|host_win|ui_win|client_core_test|client_core_contract|fullstack)=(true|false)')" != 8 ] ||
+              [ "$(printf '%s\n' "$plan_out" | cut -d= -f1 | sort -u | wc -l)" != 8 ]; then
+              plan_out="$(emit_all)"
+            fi
+            printf '%s\n' "$plan_out" | tee -a "$GITHUB_OUTPUT"
+            echo "Plan mode: main${shadow:+ (shadow)}: $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
             exit 0
           fi
           if ! bash scripts/git-history.sh main; then
@@ -204,7 +236,7 @@ jobs:
 
   pion-ui-check:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_check == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_check == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -240,6 +272,8 @@ jobs:
             # (check-structure.mjs's rule 11 reads schema.ts LOG_CURSOR_TABLES)
             client/core-ts/src/db
             bin/stillfail.ps1
+            # (test_ci_plan_pion_ui.py reads the native shell's inputs the live contract links)
+            scripts/native.ts
 
       - name: Test the Windows jobs' read-ahead (.github/win-warm.py)
         run: python3 -m unittest discover -s .github -p 'test_win_warm.py'
@@ -506,6 +540,7 @@ jobs:
           python3 pion/app/scripts/test_ci_plan_pion_ui.py
           python3 pion/app/scripts/test_check_android_java.py
           python3 pion/app/scripts/test_prune_pion_git_cache.py
+          python3 pion/app/scripts/test_pion_git_checkouts.py
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" &
           PID_WASM_UI=$!
           # (then the client core's own packages the web runs, each alone, as `pion/client-core/AGENTS.md` asks: after the
@@ -591,7 +626,7 @@ jobs:
 
   pion-app-sfpages:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -763,7 +798,7 @@ jobs:
 
   pion-app-web-build:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -975,7 +1010,7 @@ jobs:
 
   pion-app-pages-test:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -1124,7 +1159,7 @@ jobs:
 
   pion-app-sfapp-smoke:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && (needs.plan.outputs.ui_suites == 'true' || needs.plan.outputs.fullstack == 'true'))) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && (needs.plan.outputs.ui_suites == 'true' || needs.plan.outputs.fullstack == 'true'))) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -1331,7 +1366,7 @@ jobs:
 
   pion-app-ui-motion:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     strategy:
@@ -1480,7 +1515,7 @@ jobs:
 
   pion-app-pages-motion:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -1622,7 +1657,7 @@ jobs:
 
   pion-app-replay-motion:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -1775,7 +1810,7 @@ jobs:
 
   pion-app-realsize:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -1943,7 +1978,7 @@ jobs:
 
   pion-app-replay-flows:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -2097,7 +2132,7 @@ jobs:
 
   pion-app-host-build:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.host == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.host == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -2379,7 +2414,7 @@ jobs:
 
   pion-app-host-windows:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true')) }}
     runs-on: windows-latest
     timeout-minutes: 3
     env:
@@ -2473,7 +2508,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-win-v2-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-win-v3-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -2509,66 +2544,16 @@ jobs:
             auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
           fi
-          # With no git checkouts kept, make them while the toolchain builds, as pionc would one at a time
-          # (`<git>/checkouts/<rev>`: the tree at the locked rev, no .git), so `pionc fetch` finds every one in place.
+          # With no git checkouts kept, make invar's (whole, as pionc makes them: native) and WebView2's SDK while the
+          # toolchain builds; pionc fetches the rest once it is built (pion-packages' revs cut to what their locked
+          # packages read: `sparse/<rev>` and its `.ro` seal).
           GIT_ROOT="$HOME/.cache/pion/git"
           CHECKOUT_PIDS=""
           if [ ! -d "$GIT_ROOT/checkouts" ]; then
             T_G0="$(date +%s)"
-            mkdir -p "$GIT_ROOT/checkouts" "$RUNNER_TEMP/git-mirrors"
-            for url in $(awk '/^git = /{print $3}' pion/app/pion.lock pion/ui/pion.lock | tr -d '"' | sort -u); do
-              (
-                set -euo pipefail
-                mirror="$RUNNER_TEMP/git-mirrors/$(basename "$url")"
-                git clone -q --bare "$url" "$mirror"
-                pids=""
-                for rev in $(awk -v u="\"$url\"" '/^git = /{g=$3} /^rev = /{if (g == u) print $3}' pion/app/pion.lock pion/ui/pion.lock | tr -d '"' | sort -u); do
-                  (
-                    set -euo pipefail
-                    tmp="$GIT_ROOT/checkouts/$rev.tmp"
-                    git clone -q --shared --no-checkout "$mirror" "$tmp"
-                    # Sparse-checkout only locked subdirs (--cone keeps root pion.toml) so multi-package repos
-                    # like pion-packages do not unpack 14k+ unused files onto Windows NTFS on every cache restore.
-                    subdirs="$(awk -v u="\"$url\"" -v r="\"$rev\"" '
-                      function flush() { if (g == u && v == r) { if (s == "") full = 1; else subs[s] = 1 } g = v = s = "" }
-                      /^\[\[/ { flush(); next }
-                      /^git = / { g = $3 }
-                      /^rev = / { v = $3 }
-                      /^subdir = / { s = $3; gsub(/"/, "", s) }
-                      END { flush(); if (!full) for (k in subs) print k }
-                    ' pion/app/pion.lock pion/ui/pion.lock | sort)"
-                    if [ -n "$subdirs" ]; then
-                      # Keep full checkout when any locked subdir uses local path or workspace deps (e.g. invar),
-                      # so pionc's workspace manifest resolution always sees every member and sibling package.
-                      need_full=0
-                      for s in $subdirs; do
-                        if git -C "$tmp" show "$rev:$s/pion.toml" 2>/dev/null | grep -Eq 'path *=|workspace *= *true'; then
-                          need_full=1
-                          break
-                        fi
-                      done
-                      if [ "$need_full" -eq 0 ]; then
-                        git -C "$tmp" sparse-checkout init --cone
-                        # shellcheck disable=SC2086
-                        git -C "$tmp" sparse-checkout set -- $subdirs
-                      fi
-                    fi
-                    git -C "$tmp" -c advice.detachedHead=false checkout -q --detach "$rev"
-                    rm -rf "$tmp/.git"
-                    mv "$tmp" "$GIT_ROOT/checkouts/$rev"
-                  ) &
-                  pids="$pids $!"
-                done
-                for pid in $pids; do wait "$pid"; done
-                # invar's Windows host includes WebView2's SDK from its own checkout: fetch it here, beside the
-                # toolchain build, rather than in series before the host build (check-native-host.sh then finds it kept).
-                for rev in $(awk -v u="\"$url\"" '/^git = /{g=$3} /^rev = /{if (g == u) print $3}' pion/app/pion.lock | tr -d '"' | sort -u); do
-                  f="$GIT_ROOT/checkouts/$rev/packages/host/tools/fetch-webview2.sh"
-                  if [ -f "$f" ]; then sh "$f"; fi
-                done
-              ) &
-              CHECKOUT_PIDS="$CHECKOUT_PIDS $!"
-            done
+            bash pion/app/scripts/pion_git_checkouts.sh --repo https://github.com/AFK-surf/invar.git --webview2 pion/app/pion.lock \
+              "$GIT_ROOT" "$RUNNER_TEMP/git-mirrors" pion/app/pion.lock pion/ui/pion.lock &
+            CHECKOUT_PIDS="$!"
           fi
           PREFIX="$HOME/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}"
           if [ ! -x "$PREFIX/bin/pionc.exe" ]; then
@@ -2595,7 +2580,9 @@ jobs:
           fi
           for pid in $CHECKOUT_PIDS; do wait "$pid"; done
           if [ -n "${T_G0:-}" ]; then
-            echo "Phase Windows pion git checkouts: $(( $(date +%s) - T_G0 ))s ($(du -sh "$GIT_ROOT/checkouts" 2>/dev/null | cut -f1), $(find "$GIT_ROOT/checkouts" -type f 2>/dev/null | wc -l | tr -d ' ') files)"
+            "$PREFIX/bin/pionc.exe" fetch --locked pion/app > /dev/null
+            "$PREFIX/bin/pionc.exe" fetch --locked pion/ui > /dev/null
+            echo "Phase Windows pion git checkouts: $(( $(date +%s) - T_G0 ))s ($(du -sh "$GIT_ROOT" 2>/dev/null | cut -f1), $(find "$GIT_ROOT/checkouts" "$GIT_ROOT/sparse" -type f 2>/dev/null | wc -l | tr -d ' ') files)"
           fi
           "$PREFIX/bin/pionc.exe" --version
           {
@@ -2614,14 +2601,28 @@ jobs:
           path: ~/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-win-x64-v1-${{ steps.pin.outputs.pion_sha }}
 
-      - name: Save Pion git checkouts (main / workflow_dispatch)
+      # (saved only once, pruned to the lockfiles' revs (no bare repos), `pionc fetch --locked --offline` resolves both
+      # lockfiles from it: release jobs restore this key through actions/pion-ui; saved before the build, so a build cut
+      # at the job's limit still keeps it)
+      - name: Verify Pion git checkouts before saving (main / workflow_dispatch)
+        id: git-verify
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
+        run: |
+          if python3 pion/app/scripts/prune_pion_git_cache.py --cache-dir ~/.cache/pion/git pion/ui/pion.lock pion/app/pion.lock &&
+            "$PIONC" fetch --locked --offline pion/app > /dev/null && "$PIONC" fetch --locked --offline pion/ui > /dev/null; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=pion-ui-git-win checkouts unverified::skipping their cache save"
+          fi
+
+      - name: Save Pion git checkouts (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true' && steps.git-verify.outputs.ok == 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-win-v2-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-win-v3-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Build Windows x64 stillfail_host (clang, x86_64-pc-windows-msvc), check symbols and link
         id: build
@@ -2824,7 +2825,7 @@ jobs:
   # (`timeout`, Git Bash's) so what it said is shown.
   pion-app-host-windows-arm64:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true')) }}
     runs-on: windows-latest
     timeout-minutes: 3
     env:
@@ -2914,7 +2915,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-win-v2-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-win-v3-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -2948,66 +2949,16 @@ jobs:
             auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
           fi
-          # With no git checkouts kept, make them while the toolchain builds, as pionc would one at a time
-          # (`<git>/checkouts/<rev>`: the tree at the locked rev, no .git), so `pionc fetch` finds every one in place.
+          # With no git checkouts kept, make invar's (whole, as pionc makes them: native) and WebView2's SDK while the
+          # toolchain builds; pionc fetches the rest once it is built (pion-packages' revs cut to what their locked
+          # packages read: `sparse/<rev>` and its `.ro` seal).
           GIT_ROOT="$HOME/.cache/pion/git"
           CHECKOUT_PIDS=""
           if [ ! -d "$GIT_ROOT/checkouts" ]; then
             T_G0="$(date +%s)"
-            mkdir -p "$GIT_ROOT/checkouts" "$RUNNER_TEMP/git-mirrors"
-            for url in $(awk '/^git = /{print $3}' pion/app/pion.lock pion/ui/pion.lock | tr -d '"' | sort -u); do
-              (
-                set -euo pipefail
-                mirror="$RUNNER_TEMP/git-mirrors/$(basename "$url")"
-                git clone -q --bare "$url" "$mirror"
-                pids=""
-                for rev in $(awk -v u="\"$url\"" '/^git = /{g=$3} /^rev = /{if (g == u) print $3}' pion/app/pion.lock pion/ui/pion.lock | tr -d '"' | sort -u); do
-                  (
-                    set -euo pipefail
-                    tmp="$GIT_ROOT/checkouts/$rev.tmp"
-                    git clone -q --shared --no-checkout "$mirror" "$tmp"
-                    # Sparse-checkout only locked subdirs (--cone keeps root pion.toml) so multi-package repos
-                    # like pion-packages do not unpack 14k+ unused files onto Windows NTFS on every cache restore.
-                    subdirs="$(awk -v u="\"$url\"" -v r="\"$rev\"" '
-                      function flush() { if (g == u && v == r) { if (s == "") full = 1; else subs[s] = 1 } g = v = s = "" }
-                      /^\[\[/ { flush(); next }
-                      /^git = / { g = $3 }
-                      /^rev = / { v = $3 }
-                      /^subdir = / { s = $3; gsub(/"/, "", s) }
-                      END { flush(); if (!full) for (k in subs) print k }
-                    ' pion/app/pion.lock pion/ui/pion.lock | sort)"
-                    if [ -n "$subdirs" ]; then
-                      # Keep full checkout when any locked subdir uses local path or workspace deps (e.g. invar),
-                      # so pionc's workspace manifest resolution always sees every member and sibling package.
-                      need_full=0
-                      for s in $subdirs; do
-                        if git -C "$tmp" show "$rev:$s/pion.toml" 2>/dev/null | grep -Eq 'path *=|workspace *= *true'; then
-                          need_full=1
-                          break
-                        fi
-                      done
-                      if [ "$need_full" -eq 0 ]; then
-                        git -C "$tmp" sparse-checkout init --cone
-                        # shellcheck disable=SC2086
-                        git -C "$tmp" sparse-checkout set -- $subdirs
-                      fi
-                    fi
-                    git -C "$tmp" -c advice.detachedHead=false checkout -q --detach "$rev"
-                    rm -rf "$tmp/.git"
-                    mv "$tmp" "$GIT_ROOT/checkouts/$rev"
-                  ) &
-                  pids="$pids $!"
-                done
-                for pid in $pids; do wait "$pid"; done
-                # invar's Windows host includes WebView2's SDK from its own checkout: fetch it here, beside the
-                # toolchain build, rather than in series before the host build (check-native-host.sh then finds it kept).
-                for rev in $(awk -v u="\"$url\"" '/^git = /{g=$3} /^rev = /{if (g == u) print $3}' pion/app/pion.lock | tr -d '"' | sort -u); do
-                  f="$GIT_ROOT/checkouts/$rev/packages/host/tools/fetch-webview2.sh"
-                  if [ -f "$f" ]; then sh "$f"; fi
-                done
-              ) &
-              CHECKOUT_PIDS="$CHECKOUT_PIDS $!"
-            done
+            bash pion/app/scripts/pion_git_checkouts.sh --repo https://github.com/AFK-surf/invar.git --webview2 pion/app/pion.lock \
+              "$GIT_ROOT" "$RUNNER_TEMP/git-mirrors" pion/app/pion.lock pion/ui/pion.lock &
+            CHECKOUT_PIDS="$!"
           fi
           PREFIX="$HOME/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}"
           if [ ! -x "$PREFIX/bin/pionc.exe" ]; then
@@ -3034,7 +2985,9 @@ jobs:
           fi
           for pid in $CHECKOUT_PIDS; do wait "$pid"; done
           if [ -n "${T_G0:-}" ]; then
-            echo "Phase Windows pion git checkouts: $(( $(date +%s) - T_G0 ))s ($(du -sh "$GIT_ROOT/checkouts" 2>/dev/null | cut -f1), $(find "$GIT_ROOT/checkouts" -type f 2>/dev/null | wc -l | tr -d ' ') files)"
+            "$PREFIX/bin/pionc.exe" fetch --locked pion/app > /dev/null
+            "$PREFIX/bin/pionc.exe" fetch --locked pion/ui > /dev/null
+            echo "Phase Windows pion git checkouts: $(( $(date +%s) - T_G0 ))s ($(du -sh "$GIT_ROOT" 2>/dev/null | cut -f1), $(find "$GIT_ROOT/checkouts" "$GIT_ROOT/sparse" -type f 2>/dev/null | wc -l | tr -d ' ') files)"
           fi
           "$PREFIX/bin/pionc.exe" --version
           {
@@ -3147,7 +3100,7 @@ jobs:
 
   pion-app-ui-windows-arm64:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.ui_win == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_win == 'true')) }}
     runs-on: windows-latest
     timeout-minutes: 3
     env:
@@ -3241,7 +3194,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-win-v2-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-win-v3-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -3275,66 +3228,16 @@ jobs:
             auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
           fi
-          # With no git checkouts kept, make them while the toolchain builds, as pionc would one at a time
-          # (`<git>/checkouts/<rev>`: the tree at the locked rev, no .git), so `pionc fetch` finds every one in place.
+          # With no git checkouts kept, make invar's (whole, as pionc makes them: native) and WebView2's SDK while the
+          # toolchain builds; pionc fetches the rest once it is built (pion-packages' revs cut to what their locked
+          # packages read: `sparse/<rev>` and its `.ro` seal).
           GIT_ROOT="$HOME/.cache/pion/git"
           CHECKOUT_PIDS=""
           if [ ! -d "$GIT_ROOT/checkouts" ]; then
             T_G0="$(date +%s)"
-            mkdir -p "$GIT_ROOT/checkouts" "$RUNNER_TEMP/git-mirrors"
-            for url in $(awk '/^git = /{print $3}' pion/app/pion.lock pion/ui/pion.lock | tr -d '"' | sort -u); do
-              (
-                set -euo pipefail
-                mirror="$RUNNER_TEMP/git-mirrors/$(basename "$url")"
-                git clone -q --bare "$url" "$mirror"
-                pids=""
-                for rev in $(awk -v u="\"$url\"" '/^git = /{g=$3} /^rev = /{if (g == u) print $3}' pion/app/pion.lock pion/ui/pion.lock | tr -d '"' | sort -u); do
-                  (
-                    set -euo pipefail
-                    tmp="$GIT_ROOT/checkouts/$rev.tmp"
-                    git clone -q --shared --no-checkout "$mirror" "$tmp"
-                    # Sparse-checkout only locked subdirs (--cone keeps root pion.toml) so multi-package repos
-                    # like pion-packages do not unpack 14k+ unused files onto Windows NTFS on every cache restore.
-                    subdirs="$(awk -v u="\"$url\"" -v r="\"$rev\"" '
-                      function flush() { if (g == u && v == r) { if (s == "") full = 1; else subs[s] = 1 } g = v = s = "" }
-                      /^\[\[/ { flush(); next }
-                      /^git = / { g = $3 }
-                      /^rev = / { v = $3 }
-                      /^subdir = / { s = $3; gsub(/"/, "", s) }
-                      END { flush(); if (!full) for (k in subs) print k }
-                    ' pion/app/pion.lock pion/ui/pion.lock | sort)"
-                    if [ -n "$subdirs" ]; then
-                      # Keep full checkout when any locked subdir uses local path or workspace deps (e.g. invar),
-                      # so pionc's workspace manifest resolution always sees every member and sibling package.
-                      need_full=0
-                      for s in $subdirs; do
-                        if git -C "$tmp" show "$rev:$s/pion.toml" 2>/dev/null | grep -Eq 'path *=|workspace *= *true'; then
-                          need_full=1
-                          break
-                        fi
-                      done
-                      if [ "$need_full" -eq 0 ]; then
-                        git -C "$tmp" sparse-checkout init --cone
-                        # shellcheck disable=SC2086
-                        git -C "$tmp" sparse-checkout set -- $subdirs
-                      fi
-                    fi
-                    git -C "$tmp" -c advice.detachedHead=false checkout -q --detach "$rev"
-                    rm -rf "$tmp/.git"
-                    mv "$tmp" "$GIT_ROOT/checkouts/$rev"
-                  ) &
-                  pids="$pids $!"
-                done
-                for pid in $pids; do wait "$pid"; done
-                # invar's Windows host includes WebView2's SDK from its own checkout: fetch it here, beside the
-                # toolchain build, rather than in series before the host build (check-native-host.sh then finds it kept).
-                for rev in $(awk -v u="\"$url\"" '/^git = /{g=$3} /^rev = /{if (g == u) print $3}' pion/app/pion.lock | tr -d '"' | sort -u); do
-                  f="$GIT_ROOT/checkouts/$rev/packages/host/tools/fetch-webview2.sh"
-                  if [ -f "$f" ]; then sh "$f"; fi
-                done
-              ) &
-              CHECKOUT_PIDS="$CHECKOUT_PIDS $!"
-            done
+            bash pion/app/scripts/pion_git_checkouts.sh --repo https://github.com/AFK-surf/invar.git --webview2 pion/app/pion.lock \
+              "$GIT_ROOT" "$RUNNER_TEMP/git-mirrors" pion/app/pion.lock pion/ui/pion.lock &
+            CHECKOUT_PIDS="$!"
           fi
           PREFIX="$HOME/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}"
           if [ ! -x "$PREFIX/bin/pionc.exe" ]; then
@@ -3361,7 +3264,9 @@ jobs:
           fi
           for pid in $CHECKOUT_PIDS; do wait "$pid"; done
           if [ -n "${T_G0:-}" ]; then
-            echo "Phase Windows pion git checkouts: $(( $(date +%s) - T_G0 ))s ($(du -sh "$GIT_ROOT/checkouts" 2>/dev/null | cut -f1), $(find "$GIT_ROOT/checkouts" -type f 2>/dev/null | wc -l | tr -d ' ') files)"
+            "$PREFIX/bin/pionc.exe" fetch --locked pion/app > /dev/null
+            "$PREFIX/bin/pionc.exe" fetch --locked pion/ui > /dev/null
+            echo "Phase Windows pion git checkouts: $(( $(date +%s) - T_G0 ))s ($(du -sh "$GIT_ROOT" 2>/dev/null | cut -f1), $(find "$GIT_ROOT/checkouts" "$GIT_ROOT/sparse" -type f 2>/dev/null | wc -l | tr -d ' ') files)"
           fi
           "$PREFIX/bin/pionc.exe" --version
           {
@@ -3496,7 +3401,7 @@ jobs:
   # natives run beside the client core.
   pion-client-core-test:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.client_core_test == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.client_core_test == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -3832,9 +3737,10 @@ jobs:
           SH
             chmod +x "$RUNNER_TEMP/pionc-parity"
             # (the store's plans and its reads at 1× and 3× the workspace, counted: KNOWN_* and GROWS only fall;
-            # split into separate files so the real-size replay, wire budgets, and 3-scale view-work run in parallel;
-            # what the hot steps allocate over the real-size pages, counted by the profiling runtime: ALLOC_BUDGET only falls;
-            # an account's bounded pages read and allocate the same as the workspace grows 10×: pc-scale-gate)
+            # split into separate files so the wire budgets run in parallel; what the hot steps allocate over the
+            # real-size pages, counted by the profiling runtime: ALLOC_BUDGET only falls; an account's bounded pages
+            # read and allocate the same as the workspace grows 10×: pc-scale-gate. The real-size replay and the 3-scale
+            # view-work run in pion-client-core-contract, beside its live contract, off these four CPUs)
             [ -z "${CORE_TEST_NODE_TMP:-}" ] || export TMPDIR="$CORE_TEST_NODE_TMP"
             echo "node tests' TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp} ($(df -Pk "${TMPDIR:-/tmp}" 2>/dev/null | awk 'NR == 2 { print $4 }') KB free)"
             PIONC="$RUNNER_TEMP/pionc-parity" \
@@ -3846,9 +3752,7 @@ jobs:
               pion/client-core/test/core-alloc-gate.test.mjs \
               pion/client-core/test/parity-b6d2-budgets.test.mjs \
               pion/client-core/test/parity-b6e3-views.test.mjs \
-              pion/client-core/test/parity-real-size.test.mjs \
               pion/client-core/test/parity-usage-csv.test.mjs \
-              pion/client-core/test/parity-view-work-3scale.test.mjs \
               pion/client-core/test/pc-scale-gate.test.mjs \
               pion/client-core/test/schema-chat-tag.test.mjs
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
@@ -4108,7 +4012,7 @@ jobs:
   # saves none (`pion-client-core-test` saves them).
   pion-client-core-contract:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result == 'success' && needs.plan.outputs.client_core_contract == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.client_core_contract == 'true')) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -4258,8 +4162,8 @@ jobs:
           set -euo pipefail
           T0="$(date +%s)"
           # (beside the contract: the TypeScript core's packages and one parity_cli, which every parity suite here runs
-          # (`PION_PARITY_BIN`); then the stateful and maintenance parity in one lane, the two cores' other parity suites
-          # and the generated vectors' checks in another)
+          # (`PION_PARITY_BIN`); then the stateful and maintenance parity in one lane, then in it the real-size and
+          # 3-scale parity, the two cores' other parity suites and the generated vectors' checks in another)
           (
             set -euo pipefail
             (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline --reporter=append-only)
@@ -4276,6 +4180,13 @@ jobs:
               T3="$(date +%s)"
               node --test --test-timeout=90000 pion/client-core/test/parity-maint.test.mjs
               echo "Maintenance parity: $(( $(date +%s) - T3 ))s"
+              # (the real-size replay and the 3-scale view-work, moved here from pion-client-core-test's native lane,
+              # whose four CPUs its builds and other gates fill: on this release parity_cli, after the two above)
+              T5="$(date +%s)"
+              node --test --test-concurrency=2 \
+                pion/client-core/test/parity-real-size.test.mjs \
+                pion/client-core/test/parity-view-work-3scale.test.mjs
+              echo "Real-size and 3-scale parity: $(( $(date +%s) - T5 ))s"
             ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
             PID_STATEFUL=$!
             (
