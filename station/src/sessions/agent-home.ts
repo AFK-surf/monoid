@@ -5,10 +5,10 @@
 // instructions, the skills linked where it runs (`sessionSkills`). The station's own skills are written into each at
 // start. Their text is src/skills/*.md (with the scripts some bring in src/skills/<name>/), read from there when running from source and from dist/skills/ (copied there by
 // the build) when bundled.
-import { link as hardLink, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, link as hardLink, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { RUNTIME_KINDS } from "../agents/runtime.ts";
-import { renameRetrying } from "../ops/files.ts";
+import { type RenameRetry, renameRetrying } from "../ops/files.ts";
 import { link } from "../ops/links.ts";
 import { log } from "../ops/log.ts";
 import { within } from "../ops/paths.ts";
@@ -120,8 +120,10 @@ export const MOVE_SKILL = "stillfail-move";
 /// Writes the station's own skills into the shared skills directory; `feedback`: the stillfail-feedback skill too
 /// (else it is taken away, unless someone added to it); `site`: the deployment's skills linked beside them
 /// (`linkSiteSkills`); `move`: stillfail-move too (else it is taken away so, as stillfail-feedback is). The retired
-/// skills (`RETIRED_SKILLS`) are taken away so, always.
-export async function writeBuiltinSkills(agentHome: string, feedback: boolean, site: string | null = siteSkills(), move = true): Promise<void> {
+/// skills (`RETIRED_SKILLS`) are taken away so, always. A file that cannot be replaced (Windows: another process
+/// holding it) is said and left as it is, to be tried again at the next start; the rest are still written. `replace`:
+/// how a file is put in place (tests).
+export async function writeBuiltinSkills(agentHome: string, feedback: boolean, site: string | null = siteSkills(), move = true, replace?: RenameRetry): Promise<void> {
   const [, skills] = agentHomePaths(agentHome);
   if (site !== null) await linkSiteSkills(skills, site);
   if (!feedback && (await onlySkill(join(skills, FEEDBACK_SKILL)))) await rm(join(skills, FEEDBACK_SKILL), { recursive: true, force: true });
@@ -133,26 +135,30 @@ export async function writeBuiltinSkills(agentHome: string, feedback: boolean, s
     await mkdir(dir, { recursive: true });
     const path = join(dir, "SKILL.md");
     const now = await readFile(path, "utf8").catch(() => null);
-    if (now !== text) await replaceFile(path, text, 0o644);
+    if (now !== text) await replaceFile(path, text, undefined, replace);
     for (const [file, body] of files) {
       const at = join(dir, file);
       const had = await readFile(at).catch(() => null);
-      if (had === null || !had.equals(body)) await replaceFile(at, body, 0o755);
+      if (had === null || !had.equals(body)) await replaceFile(at, body, 0o755, replace);
     }
   }
 }
 
 /// `path` made `body` by a file of its own beside it, renamed over it: never written over in place. A script a session
 /// runs (a skill's ci-wait.sh, waiting for minutes) is read by bash as it goes, so bytes changed under it ran as
-/// whatever stood at its offset; a rename leaves it its old file whole. What is left beside where one fails goes.
-async function replaceFile(path: string, body: string | Buffer, mode: number): Promise<void> {
+/// whatever stood at its offset; a rename leaves it its old file whole. The file keeps the mode it had; a new one is
+/// made as `writeFile` makes it (`mode`, else 0666, through the umask). One that cannot be put in place is said, and
+/// what was left beside it goes.
+async function replaceFile(path: string, body: string | Buffer, mode: number | undefined, replace?: RenameRetry): Promise<void> {
   const tmp = `${path}.${process.pid}.${++replaceSeq}.tmp`;
   try {
-    await writeFile(tmp, body, { mode });
-    await renameRetrying(tmp, path);
+    const was = await stat(path).catch(() => null);
+    await writeFile(tmp, body, mode === undefined ? {} : { mode });
+    if (was !== null) await chmod(tmp, was.mode & 0o7777);
+    await renameRetrying(tmp, path, replace);
   } catch (error) {
     await rm(tmp, { force: true }).catch(() => {});
-    throw error;
+    log.warn("agent_home", "a skill's file could not be replaced: left as it is until the next start", { path, error: (error as Error).message });
   }
 }
 let replaceSeq = 0;

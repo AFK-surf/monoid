@@ -1185,6 +1185,51 @@ test("a skill's script that runs while the station writes its skills again goes 
   }
 });
 
+test("a skill's file written again keeps its mode; a new one is made through the umask as before", { skip: process.platform === "win32" ? "no POSIX modes" : false }, async () => {
+  const home = join(temp(), "agent");
+  await writeBuiltinSkills(home, false, null);
+  const md = join(home, "skills", "stillfail-jobs", "SKILL.md");
+  const script = join(home, "skills", "stillfail-github-ci", "ci-wait.sh");
+  fs.chmodSync(md, 0o600);
+  fs.chmodSync(script, 0o700);
+  writeFileSync(md, "edited by hand");
+  writeFileSync(script, "edited by hand");
+  await writeBuiltinSkills(home, false, null);
+  assert.ok(readFileSync(md, "utf8").includes("job_start"), "written again");
+  assert.equal(statSync(md).mode & 0o7777, 0o600, "SKILL.md keeps its mode");
+  assert.ok(readFileSync(script, "utf8").includes("gh pr checks"), "written again");
+  assert.equal(statSync(script).mode & 0o7777, 0o700, "the script keeps its mode");
+  const mask = process.umask(0o002);
+  try {
+    const fresh = join(temp(), "agent");
+    await writeBuiltinSkills(fresh, false, null);
+    assert.equal(statSync(join(fresh, "skills", "stillfail-jobs", "SKILL.md")).mode & 0o7777, 0o664, "0666 through the umask");
+    assert.equal(statSync(join(fresh, "skills", "stillfail-github-ci", "ci-wait.sh")).mode & 0o7777, 0o755, "0755 through the umask");
+  } finally {
+    process.umask(mask);
+  }
+});
+
+test("a skill's file that cannot be replaced (held open on Windows) is left as it is, and the others are still written", async () => {
+  const home = join(temp(), "agent");
+  await writeBuiltinSkills(home, false, null);
+  const md = join(home, "skills", "stillfail-jobs", "SKILL.md");
+  const dir = join(home, "skills", "stillfail-github-ci");
+  const script = join(dir, "ci-wait.sh");
+  writeFileSync(md, "edited by hand");
+  writeFileSync(script, "edited by hand");
+  const busy = Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+  await writeBuiltinSkills(home, false, null, true, {
+    rename: (from, to) => (to === script ? Promise.reject(busy) : promises.rename(from, to)),
+    wait: async () => {},
+    backoff: [0, 0],
+  });
+  assert.equal(readFileSync(script, "utf8"), "edited by hand", "left as it is");
+  assert.ok(readFileSync(md, "utf8").includes("job_start"), "the others written");
+  assert.ok(readFileSync(join(dir, "SKILL.md"), "utf8").includes("ci-wait.sh"), "its own skill's SKILL.md written");
+  assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith(".tmp")), [], "nothing left beside it");
+});
+
 test("the station's own skills are written and kept as the station has them; the feedback skill on the stable channel only; a retired one taken away", async () => {
   const root = temp();
   const home = join(root, "agent");
