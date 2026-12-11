@@ -9,10 +9,8 @@ import "view"
 // The lists a hand puts in another order (the rail's places, sfdesk's rail_node; the workspaces' list, workspace.pion),
 // one way for all:
 //
-//   - a key is lifted by a mouse dragging it past the slop (where its list lets it: rail_place_node's ⌘ or the rail
-//     being changed, a workspace's row always; a finger's too, at once, where the list says so: the places while the rail is changed), or by a
-//     finger held still on it a long press (felt; the places only while the rail is changed, else that long press is
-//     the tree's, its menu, as ever), a cover over the key answering the hold alone
+//   - a mouse lifts a key by dragging it past the slop. A finger can do the same while editing the rail, or lift
+//     the key with a long press (felt), a cover over the key answering the hold alone
 //     (View::gesture's `hold`, the key's press called off, no menu of the tree's), and then moved: its grip takes the
 //     hold over from there (View::claims), told Down where the finger went down;
 //   - lifted, it is drawn lit, a little larger (@sf.lift_node), on a ground of its own, over the rest of its list
