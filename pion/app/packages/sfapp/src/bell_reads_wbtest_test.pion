@@ -162,6 +162,9 @@ test "大屏 待处理: closing panel immediately releases full workspaceMarks b
     },
     call: fn(name, params, done) {
       if name == "decision.dismiss" || name == "decision.answer" {
+        // Core settles the card via `changing` (`decision.dismiss`) or `active_outbox` (`decision.answer`),
+        // dropping workspaceMarks wait/itemCount to 0 immediately.
+        has_card.set(false)
         done(Ok(codec::Json::Object(collections::ordered_map_from_array([
           ("queued", codec::Json::True),
           ("action", codec::Json::String("reply")),
@@ -204,10 +207,13 @@ test "大屏 待处理: closing panel immediately releases full workspaceMarks b
   t.run_for(ui::move_most_ms)
   if !(t.find("选一个发布的时间") is Option::None) { panic("dismissed item should be hidden at once") }
 
-  // 3. Close panel: full workspaceMarks {} MUST be released IMMEDIATELY even though attention.gone is non-empty!
+  // 3. Close panel: full workspaceMarks {} MUST be released IMMEDIATELY and bell stays unlit (core settled the card)!
+  let w = sfbase::Workspace::{ id: "ws1", name: "家里", emoji: "", icon: "", email: "" }
   let from_close = heard.length()
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(ui::move_most_ms)
+  if signals::untracked(fn() { sfdesk::bell_lit(src, w) }) { panic("bell_lit must be false after dismiss and panel close") }
+  if signals::untracked(fn() { sfdesk::bell_tone(src, w) }) != "" { panic("bell_tone must be empty after dismiss and panel close") }
   let target_id = collections::opt_unwrap(full_id)
   let mut released = false
   for i in from_close..<heard.length() {

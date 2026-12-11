@@ -941,9 +941,10 @@ fn ClientCore::settle_chat_outbox(self : ClientCore, station : String, th : Int,
     args.push(base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(settled.kept))))
     sql_outbox_put()
   }
+  let before_gen = self.db.table_generation("outbox")
   match self.db.run(stmt, params=args) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
+    _ => self.workspace_marks.outbox_changed(station, th, before_gen, self.db.table_generation("outbox"))
   }
   // (what is kept, as the view settled it (`after` moved on), held as written: a later write of the thread's outbox
   // writes it, never what was held before)

@@ -1113,6 +1113,11 @@ pub fn ClientCore::workspace_marks_changed(self : ClientCore, station : String, 
   self.workspace_marks.changed(station, keys)
 }
 
+/// Confirmed server entry sequence from `CoreEvent::OutboxResolved` for `workspaceMarks` `local.answered` parity.
+pub fn ClientCore::workspace_marks_outbox_resolved(self : ClientCore, station : String, thread : Int, seq : Int) -> Unit {
+  self.workspace_marks.outbox_resolved(station, thread, seq)
+}
+
 /// The `composer` topic.
 fn ClientCore::evaluate_composer_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let key = match topic.param("key") {

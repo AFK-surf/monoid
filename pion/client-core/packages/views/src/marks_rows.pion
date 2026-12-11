@@ -233,10 +233,11 @@ fn row_contrib(
   row : MarkedRow,
   has_unsent : Bool,
   has_active_outbox : Bool,
+  card_settled : Bool,
   is_fails_gone : Bool,
   sign : Int,
 ) -> (Option[String], Option[String]) {
-  let waits = row.waits && (row.system || !has_active_outbox)
+  let waits = row.waits && !card_settled && (row.system || !has_active_outbox)
   let asked_opt = if has_unsent {
     Some("alert")
   } else if waits {
@@ -364,7 +365,7 @@ fn MarksStation::put_row(self : MarksStation, row : MarkedRow) -> Unit {
     None => ()
   }
   self.rows.set(row.id, row)
-  let _ = row_contrib(self.base, row, false, false, false, 1)
+  let _ = row_contrib(self.base, row, false, false, false, false, 1)
   match row.login {
     Some(lid) => self.login_counts.set(lid, self.login_counts.get(lid).unwrap_or(0) + 1)
     None => ()
@@ -397,7 +398,7 @@ fn MarksStation::remove_row(self : MarksStation, id : String) -> Bool {
     None => false
     Some(row) => {
       self.rows.remove(id)
-      let _ = row_contrib(self.base, row, false, false, false, -1)
+      let _ = row_contrib(self.base, row, false, false, false, false, -1)
       match row.login {
         Some(lid) => {
           let left = self.login_counts.get(lid).unwrap_or(0) - 1
@@ -489,11 +490,18 @@ pub struct MarksMemo {
   stations : Map[String, MarksStation]
   slices : Map[String, MarksStationSlice]
   workspaces : Map[String, MarksWorkspace]
-  outbox_by_station : Map[String, Array[(Int, base_codec::Json)]]
+  outbox_by_station : Map[String, Map[Int, base_codec::Json]]
   active_outbox_by_station : Map[String, Map[Int, Bool]]
   outbox_station_rev : Map[String, Int]
-  empty_unsent : Array[(Int, base_codec::Json)]
+  dirty_outbox_threads : Map[String, Map[Int, Bool]]
+  dirty_outbox_summary_threads : Map[String, Map[Int, Bool]]
+  dirty_unsent_outbox_threads : Map[String, Map[Int, Bool]]
+  outbox_full_reloaded_stations : Map[String, Bool]
+  sent_in_order : Array[(String, Int, Int)]
+  sent_in_by_station : Map[String, Map[Int, Int]]
+  empty_unsent : Map[Int, base_codec::Json]
   empty_active_outbox : Map[Int, Bool]
+  empty_sent_in : Map[Int, Int]
   changing_by_station : Map[String, MarksChanging]
   empty_changing : MarksChanging
   unsent_chats_by_station : Map[String, MarksUnsentStation]
@@ -501,6 +509,7 @@ pub struct MarksMemo {
   outbox_summary_by_station : Map[String, MarksOutboxSummaryCache]
   mut db_id : Int
   mut outbox_gen : Int64
+  mut outbox_notified_gen : Int64
   mut outbox_loaded : Bool
   mut changing_gen : Int64
   mut changing_loaded : Bool
@@ -524,8 +533,15 @@ pub fn MarksMemo::new() -> MarksMemo {
     outbox_by_station: Map::new(),
     active_outbox_by_station: Map::new(),
     outbox_station_rev: Map::new(),
-    empty_unsent: [],
+    dirty_outbox_threads: Map::new(),
+    dirty_outbox_summary_threads: Map::new(),
+    dirty_unsent_outbox_threads: Map::new(),
+    outbox_full_reloaded_stations: Map::new(),
+    sent_in_order: [],
+    sent_in_by_station: Map::new(),
+    empty_unsent: Map::new(),
     empty_active_outbox: Map::new(),
+    empty_sent_in: Map::new(),
     changing_by_station: Map::new(),
     empty_changing: marks_changing_none(),
     unsent_chats_by_station: Map::new(),
@@ -533,6 +549,7 @@ pub fn MarksMemo::new() -> MarksMemo {
     outbox_summary_by_station: Map::new(),
     db_id: -1,
     outbox_gen: -1L,
+    outbox_notified_gen: -1L,
     outbox_loaded: false,
     changing_gen: -1L,
     changing_loaded: false,
@@ -556,7 +573,14 @@ pub fn MarksMemo::clear(self : MarksMemo) -> Unit {
   self.outbox_by_station.clear()
   self.active_outbox_by_station.clear()
   self.outbox_station_rev.clear()
+  self.dirty_outbox_threads.clear()
+  self.dirty_outbox_summary_threads.clear()
+  self.dirty_unsent_outbox_threads.clear()
+  self.outbox_full_reloaded_stations.clear()
+  self.sent_in_order.clear()
+  self.sent_in_by_station.clear()
   self.outbox_gen = -1L
+  self.outbox_notified_gen = -1L
   self.outbox_loaded = false
   self.changing_by_station.clear()
   self.changing_gen = -1L
@@ -584,10 +608,95 @@ pub fn MarksMemo::forget_workspace(self : MarksMemo, ws : String, stations : Arr
   for st in self.outbox_summary_by_station.keys() {
     if st.starts_with(ws + "/") || stations.contains(st) { self.outbox_summary_by_station.remove(st) }
   }
+  for st in self.sent_in_by_station.keys() {
+    if st.starts_with(ws + "/") || stations.contains(st) { self.sent_in_by_station.remove(st) }
+  }
+  if self.sent_in_order.length() > 0 {
+    let kept_sent : Array[(String, Int, Int)] = []
+    for entry in self.sent_in_order {
+      if !(entry.0.starts_with(ws + "/") || stations.contains(entry.0)) {
+        kept_sent.push(entry)
+      }
+    }
+    self.sent_in_order.clear()
+    for entry in kept_sent { self.sent_in_order.push(entry) }
+  }
   // (what is being archived is read of every station at once: read again whole, never kept for some alone)
   self.changing_by_station.clear()
   self.changing_gen = -1L
   self.changing_loaded = false
+}
+
+fn marks_dirty_thread_set(m : Map[String, Map[Int, Bool]], st : String, th : Int) -> Unit {
+  match m.get(st) {
+    Some(ths) => ths.set(th, true)
+    None => {
+      let ths : Map[Int, Bool] = Map::new()
+      ths.set(th, true)
+      m.set(st, ths)
+    }
+  }
+}
+
+/// Record a committed single-thread `outbox` write so `failed_outbox_map` refreshes only `(st, th)` via
+/// `store::get_outbox` (0 `sql_outbox_all`). Unnotified bypass writes leave `outbox_notified_gen` behind and
+/// automatically fail closed to a full `sql_outbox_all` reload.
+pub fn MarksMemo::outbox_changed(self : MarksMemo, st : String, th : Int, before_gen : Int64, after_gen : Int64) -> Unit {
+  if self.outbox_loaded && (self.outbox_notified_gen == before_gen || self.outbox_gen == before_gen) {
+    marks_dirty_thread_set(self.dirty_outbox_threads, st, th)
+    self.outbox_notified_gen = after_gen
+  }
+}
+
+/// Record a confirmed server entry sequence from `CoreEvent::OutboxResolved` (matching TS `local.ts` `#sentIn`,
+/// capped at 256 FIFO entries) so an answered non-system card stays settled between outbox retirement and the
+/// next `ChatsChanged` row update.
+pub fn MarksMemo::outbox_resolved(self : MarksMemo, st : String, th : Int, seq : Int) -> Unit {
+  if seq <= 0 { return }
+  self.sent_in_order.push((st, th, seq))
+  let st_map = match self.sent_in_by_station.get(st) {
+    Some(m) => m
+    None => {
+      let m : Map[Int, Int] = Map::new()
+      self.sent_in_by_station.set(st, m)
+      m
+    }
+  }
+  let prev = st_map.get(th).unwrap_or(0)
+  if seq > prev {
+    st_map.set(th, seq)
+    self.next_rev += 1
+    self.outbox_station_rev.set(st, self.next_rev)
+    marks_dirty_thread_set(self.dirty_outbox_summary_threads, st, th)
+  }
+  if self.sent_in_order.length() > 256 {
+    let evicted = self.sent_in_order.remove(0)
+    let ost = evicted.0
+    let oth = evicted.1
+    let mut best = 0
+    for e in self.sent_in_order {
+      if e.0 == ost && e.1 == oth && e.2 > best {
+        best = e.2
+      }
+    }
+    match self.sent_in_by_station.get(ost) {
+      Some(om) => {
+        let old = om.get(oth).unwrap_or(0)
+        if best != old {
+          if best == 0 {
+            om.remove(oth)
+            if om.length() == 0 { self.sent_in_by_station.remove(ost) }
+          } else {
+            om.set(oth, best)
+          }
+          self.next_rev += 1
+          self.outbox_station_rev.set(ost, self.next_rev)
+          marks_dirty_thread_set(self.dirty_outbox_summary_threads, ost, oth)
+        }
+      }
+      None => ()
+    }
+  }
 }
 
 /// An empty key list means the station must be read anew.
@@ -618,10 +727,13 @@ fn MarksMemo::set_db_and_viewer(self : MarksMemo, db_id : Int, viewer : String, 
   }
 }
 
-fn marks_unsent_list_eq(a : Array[(Int, base_codec::Json)], b : Array[(Int, base_codec::Json)]) -> Bool {
+fn marks_unsent_map_eq(a : Map[Int, base_codec::Json], b : Map[Int, base_codec::Json]) -> Bool {
   if a.length() != b.length() { return false }
-  for i in 0..<a.length() {
-    if a[i].0 != b[i].0 || !base_codec::json_eq(a[i].1, b[i].1) { return false }
+  for k in a.keys() {
+    match (a.get(k), b.get(k)) {
+      (Some(va), Some(vb)) => if !base_codec::json_eq(va, vb) { return false }
+      _ => return false
+    }
   }
   true
 }
@@ -634,46 +746,156 @@ fn marks_int_set_eq(a : Map[Int, Bool], b : Map[Int, Bool]) -> Bool {
   true
 }
 
-fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[Map[String, Array[(Int, base_codec::Json)]]] {
+fn marks_parse_outbox_row(json_str : String) -> (Option[base_codec::Json], Bool) {
+  let ob_json = parse_json_or_null(json_str)
+  let ob_items : Array[base_codec::Json] = match ob_json {
+    base_codec::Json::Arr(xs) => xs
+    _ => []
+  }
+  let mut failed_opt : Option[base_codec::Json] = None
+  let mut has_active = false
+  for mi in 0..<ob_items.length() {
+    let m = ob_items[mi]
+    let failed_msg = j_str(m, "state") == "failed" || j_str(m, "status") == "failed" || j_str(m, "error").length() > 0
+    if failed_msg {
+      if failed_opt is None { failed_opt = Some(m) }
+    } else {
+      has_active = true
+    }
+    if failed_opt.is_some() && has_active { break }
+  }
+  (failed_opt, has_active)
+}
+
+fn marks_opt_json_eq(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => base_codec::json_eq(x, y)
+    _ => false
+  }
+}
+
+fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[Map[String, Map[Int, base_codec::Json]]] {
   let gen = db.table_generation("outbox")
-  if self.outbox_loaded && self.outbox_gen == gen && self.db_id == db.id {
+  if self.outbox_loaded && self.outbox_gen == gen && self.dirty_outbox_threads.length() == 0 && self.db_id == db.id {
+    return sql::SqlResult::Ok(self.outbox_by_station)
+  }
+  // Incremental O(Δ) path when all writes since `outbox_gen` were notified via `outbox_changed`:
+  // 0 `sql_outbox_all` scans, 1 primary-key lookup (`store::get_outbox`) per dirty `(station, thread)`.
+  if self.outbox_loaded && self.db_id == db.id && self.outbox_notified_gen == gen && self.dirty_outbox_threads.length() > 0 {
+    for st in self.dirty_outbox_threads.keys() {
+      match self.dirty_outbox_threads.get(st) {
+        None => ()
+        Some(ths) => {
+          let mut st_changed = false
+          for th in ths.keys() {
+            let row_opt = match store::get_outbox(db, st, th) {
+              sql::SqlResult::Err(e) => {
+                self.outbox_loaded = false
+                self.outbox_notified_gen = -1L
+                self.dirty_outbox_threads.clear()
+                self.dirty_outbox_summary_threads.remove(st)
+                self.dirty_unsent_outbox_threads.remove(st)
+                self.unsent_chats_by_station.remove(st)
+                self.outbox_summary_by_station.remove(st)
+                return sql::SqlResult::Err(e)
+              }
+              sql::SqlResult::Ok(r) => r
+            }
+            let (new_failed, new_active) = match row_opt {
+              Some(r) => marks_parse_outbox_row(r.json)
+              None => (None, false)
+            }
+            let old_failed : Option[base_codec::Json] = match self.outbox_by_station.get(st) {
+              Some(m) => m.get(th)
+              None => None
+            }
+            if !marks_opt_json_eq(old_failed, new_failed) {
+              match new_failed {
+                Some(m_json) => {
+                  match self.outbox_by_station.get(st) {
+                    Some(m) => m.set(th, m_json)
+                    None => {
+                      let m : Map[Int, base_codec::Json] = Map::new()
+                      m.set(th, m_json)
+                      self.outbox_by_station.set(st, m)
+                    }
+                  }
+                }
+                None => {
+                  match self.outbox_by_station.get(st) {
+                    Some(m) => {
+                      m.remove(th)
+                      if m.length() == 0 { self.outbox_by_station.remove(st) }
+                    }
+                    None => ()
+                  }
+                }
+              }
+              st_changed = true
+              marks_dirty_thread_set(self.dirty_unsent_outbox_threads, st, th)
+              marks_dirty_thread_set(self.dirty_outbox_summary_threads, st, th)
+            }
+            let old_active = match self.active_outbox_by_station.get(st) {
+              Some(m) => m.contains(th)
+              None => false
+            }
+            if old_active != new_active {
+              if new_active {
+                match self.active_outbox_by_station.get(st) {
+                  Some(m) => m.set(th, true)
+                  None => {
+                    let m : Map[Int, Bool] = Map::new()
+                    m.set(th, true)
+                    self.active_outbox_by_station.set(st, m)
+                  }
+                }
+              } else {
+                match self.active_outbox_by_station.get(st) {
+                  Some(m) => {
+                    m.remove(th)
+                    if m.length() == 0 { self.active_outbox_by_station.remove(st) }
+                  }
+                  None => ()
+                }
+              }
+              st_changed = true
+              marks_dirty_thread_set(self.dirty_outbox_summary_threads, st, th)
+            }
+          }
+          if st_changed {
+            self.next_rev += 1
+            self.outbox_station_rev.set(st, self.next_rev)
+          }
+        }
+      }
+    }
+    self.dirty_outbox_threads.clear()
+    self.outbox_gen = gen
     return sql::SqlResult::Ok(self.outbox_by_station)
   }
   let rows = match db.all(store::sql_outbox_all()) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }
-  let next_failed : Map[String, Array[(Int, base_codec::Json)]] = Map::new()
+  let next_failed : Map[String, Map[Int, base_codec::Json]] = Map::new()
   let next_active : Map[String, Map[Int, Bool]] = Map::new()
-  let seen_failed : Map[String, Bool] = Map::new()
   for i in 0..<rows.length() {
     let st = sql::col_text(rows[i], 0)
     let th = sql::col_int(rows[i], 1)
-    let ob_key = st + ":" + th.to_string()
-    let ob_json = parse_json_or_null(sql::col_text(rows[i], 2))
-    // (the list the cores write, none where the row is not one: `sync` `outbox_kept.pion`)
-    let ob_items : Array[base_codec::Json] = match ob_json {
-      base_codec::Json::Arr(xs) => xs
-      _ => []
-    }
-    let mut recorded_failed = seen_failed.contains(ob_key)
-    let mut has_active = false
-    for mi in 0..<ob_items.length() {
-      let m = ob_items[mi]
-      let failed_msg = j_str(m, "state") == "failed" || j_str(m, "status") == "failed" || j_str(m, "error").length() > 0
-      if failed_msg {
-        if !recorded_failed {
-          seen_failed.set(ob_key, true)
-          recorded_failed = true
-          match next_failed.get(st) {
-            Some(list) => list.push((th, m))
-            None => next_failed.set(st, [(th, m)])
+    let (failed_opt, has_active) = marks_parse_outbox_row(sql::col_text(rows[i], 2))
+    match failed_opt {
+      Some(m) => {
+        match next_failed.get(st) {
+          Some(fm) => if !fm.contains(th) { fm.set(th, m) }
+          None => {
+            let fm : Map[Int, base_codec::Json] = Map::new()
+            fm.set(th, m)
+            next_failed.set(st, fm)
           }
         }
-      } else {
-        has_active = true
       }
-      if recorded_failed && has_active { break }
+      None => ()
     }
     if has_active {
       match next_active.get(st) {
@@ -696,21 +918,27 @@ fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResu
     let new_f = next_failed.get(st).unwrap_or(self.empty_unsent)
     let old_a = self.active_outbox_by_station.get(st).unwrap_or(self.empty_active_outbox)
     let new_a = next_active.get(st).unwrap_or(self.empty_active_outbox)
-    if !marks_unsent_list_eq(old_f, new_f) || !marks_int_set_eq(old_a, new_a) {
+    if !marks_unsent_map_eq(old_f, new_f) || !marks_int_set_eq(old_a, new_a) {
       self.next_rev += 1
       self.outbox_station_rev.set(st, self.next_rev)
+      self.outbox_summary_by_station.remove(st)
+      self.outbox_full_reloaded_stations.set(st, true)
     }
   }
   self.outbox_by_station.clear()
   for st in next_failed.keys() {
-    match next_failed.get(st) { Some(xs) => self.outbox_by_station.set(st, xs); None => () }
+    match next_failed.get(st) { Some(m) => self.outbox_by_station.set(st, m); None => () }
   }
   self.active_outbox_by_station.clear()
   for st in next_active.keys() {
     match next_active.get(st) { Some(m) => self.active_outbox_by_station.set(st, m); None => () }
   }
+  self.dirty_outbox_threads.clear()
+  self.dirty_outbox_summary_threads.clear()
+  self.dirty_unsent_outbox_threads.clear()
   self.db_id = db.id
   self.outbox_gen = gen
+  self.outbox_notified_gen = gen
   self.outbox_loaded = true
   sql::SqlResult::Ok(self.outbox_by_station)
 }
@@ -754,6 +982,40 @@ fn MarksChanging::being_archived(self : MarksChanging, id : String, session : St
   archived == Some(true)
 }
 
+/// Whether a specific card `seq` on a chat has been dismissed (`decision.dismiss`) or closed (`decision.close`)
+/// in `changing` before the station echoes the updated chat row.
+fn MarksChanging::card_settled(self : MarksChanging, id : String, session : String, thread : Option[Int], seq : Option[Int]) -> Bool {
+  if self.fp.length() == 0 { return false }
+  let s = match seq {
+    Some(n) => n
+    None => return false
+  }
+  match self.by_id.get(id) {
+    Some(ov) => if ov.dismissed.contains(s) || ov.closed_cards.contains(s) { return true }
+    None => ()
+  }
+  if session != id {
+    match self.by_id.get(session) {
+      Some(ov) => if ov.dismissed.contains(s) || ov.closed_cards.contains(s) { return true }
+      None => ()
+    }
+  }
+  match thread {
+    Some(th) => match self.by_thread.get(th) {
+      Some(ov) => if ov.dismissed.contains(s) || ov.closed_cards.contains(s) { return true }
+      None => ()
+    }
+    None => ()
+  }
+  false
+}
+
+fn marks_ints_fp(xs : Array[Int]) -> String {
+  let parts : Array[String] = []
+  for x in xs { parts.push(x.to_string()) }
+  parts.join(",")
+}
+
 /// The thread a change asked from here names a chat by: its own, else its origin's (`local.ts` `#matchesRow`).
 fn marks_change_thread(raw : base_codec::Json, thread : Option[Int]) -> Option[Int] {
   match thread {
@@ -794,23 +1056,39 @@ fn MarksMemo::changing_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[Ma
     let named : Array[String] = []
     for key in by_id.keys() {
       match by_id.get(key) {
-        Some(ov) => match ov.archive_override {
-          Some(b) => named.push("i\u{1}" + key + "\u{1}" + b.to_string())
-          None => ()
+        Some(ov) => {
+          match ov.archive_override {
+            Some(b) => named.push("i\u{1}" + key + "\u{1}" + b.to_string())
+            None => ()
+          }
+          if ov.dismissed.length() > 0 {
+            named.push("id\u{1}" + key + "\u{1}" + marks_ints_fp(ov.dismissed))
+          }
+          if ov.closed_cards.length() > 0 {
+            named.push("ic\u{1}" + key + "\u{1}" + marks_ints_fp(ov.closed_cards))
+          }
         }
         None => ()
       }
     }
     for th in by_thread.keys() {
       match by_thread.get(th) {
-        Some(ov) => match ov.archive_override {
-          Some(b) => named.push("t\u{1}" + th.to_string() + "\u{1}" + b.to_string())
-          None => ()
+        Some(ov) => {
+          match ov.archive_override {
+            Some(b) => named.push("t\u{1}" + th.to_string() + "\u{1}" + b.to_string())
+            None => ()
+          }
+          if ov.dismissed.length() > 0 {
+            named.push("td\u{1}" + th.to_string() + "\u{1}" + marks_ints_fp(ov.dismissed))
+          }
+          if ov.closed_cards.length() > 0 {
+            named.push("tc\u{1}" + th.to_string() + "\u{1}" + marks_ints_fp(ov.closed_cards))
+          }
         }
         None => ()
       }
     }
-    // (only what archives or takes back: a rename or a pin asked from here changes no mark)
+    // (only what archives, dismisses, or closes cards: a rename/pin/classify asked from here changes no mark)
     if named.length() == 0 { continue }
     named.sort()
     self.changing_by_station.set(st, MarksChanging::{ by_id, by_thread, fp: named.join("\u{2}") })
