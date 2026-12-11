@@ -857,6 +857,12 @@ fn unwrap_post_body(content : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj([])
 }
 
+/// Whether a `sender_type` is a bot's: live `im.message.receive_v1` events say `"bot"`, the
+/// OpenAPI (`GET /im/v1/messages`, replies) says `"app"`.
+pub fn feishu_is_bot_sender(sender_type : String) -> Bool {
+  sender_type == "app" || sender_type == "bot"
+}
+
 /// Parses an `im.message.receive_v1` event payload, substituting `@_user_N`
 /// mentions and `<at>` tags, handling language-wrapped `post` + styles +
 /// `code_block` + `emotion`, extracting attachments, and computing `addressed`,
@@ -876,10 +882,10 @@ pub fn feishu_parse_message_for_app(
 ) -> Option[FeishuInbound] {
   let sender = base_codec::json_get(event, "sender")?
   let sender_type = json_str_or(sender, "sender_type")
-  if sender_type != "user" && sender_type != "app" {
+  let from_bot = feishu_is_bot_sender(sender_type)
+  if sender_type != "user" && !from_bot {
     return None
   }
-  let from_bot = sender_type == "app"
   let sender_id = base_codec::json_get(sender, "sender_id")?
   let open_id = json_str_or(sender_id, "open_id")
   let sender_app_id = json_str_or(sender_id, "app_id")
@@ -979,11 +985,27 @@ pub fn feishu_parse_message_for_app(
                 } else if tag == "at" {
                   let uid = json_str_or(el, "user_id")
                   let oid = json_str_or(el, "open_id")
-                  let id = if uid != "" { uid } else { oid }
+                  let mut id = if uid != "" { uid } else { oid }
+                  let mut uname = json_str_or(el, "user_name")
+                  // Live events name the `@_user_N` placeholder here; its open_id is the outer
+                  // `mentions` entry of that `key`.
+                  if id != "" {
+                    for k in 0..<mentions.length() {
+                      if json_str_or(mentions[k], "key") == id {
+                        id = match base_codec::json_get(mentions[k], "id") {
+                          Some(id_obj) => json_str_or(id_obj, "open_id")
+                          None => ""
+                        }
+                        if uname == "" {
+                          uname = json_str_or(mentions[k], "name")
+                        }
+                        break
+                      }
+                    }
+                  }
                   if id != "" && id == bot_open_id {
                     addressed = true
                   }
-                  let uname = json_str_or(el, "user_name")
                   sb.write_string(feishu_mention_text(uname, id, bot_open_id))
                 } else if tag == "img" {
                   let k = json_str_or(el, "image_key")
@@ -2890,7 +2912,7 @@ pub fn FeishuConnector::catch_up_async(
             let sender_id = json_str_or(sender, "id")
             let sender_type = json_str_or(sender, "sender_type")
             let sender_id_type = json_str_or(sender, "id_type")
-            let sender_id_obj = if sender_type == "app" && (sender_id_type == "app_id" || (sender_id.length() >= 4 && sender_id.slice(0, 4) == "cli_")) {
+            let sender_id_obj = if feishu_is_bot_sender(sender_type) && (sender_id_type == "app_id" || (sender_id.length() >= 4 && sender_id.slice(0, 4) == "cli_")) {
               base_codec::json_obj([("app_id", base_codec::json_str(sender_id))])
             } else {
               base_codec::json_obj([("open_id", base_codec::json_str(sender_id))])
