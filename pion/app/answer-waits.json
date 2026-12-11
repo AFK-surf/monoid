@@ -1,5 +1,5 @@
 {
- "about": "Every call the app gives a callback that runs on its answer (pion/client-core/scripts/check-structure.mjs rule 8), by `<file> <function> <name called>` (`#2` for the same again there), but those of `read` operations alone (pion/client-core/write-classes.json): `fails` where its page holds nothing for the answer (what the answer brings is only said: words, a rollback), `holds` where the page is held for it (not gone on, not closed, not let go of), or `none` where its callback reads nothing of the answer (`answer_unread` or one written empty, nothing named or handed on), saying `why`. A callback is whatever is given in its place: one written there, one named, one handed on, `call_bytes`' too. `fails` and `holds` are judged by hand as each is said; the script checks only that each site is said, and that `none` is said only of a callback seen to read nothing. It reads calls by how they are written, and holds nothing of a way it does not list. A `holds` stands on the station’s answer (`server`); on one of a class shown at once whose page its station’s answer decides there, saying `why` (excepted); on the core’s answer on the device (`local`, `outbox`, `carried`); or on what could be shown at once (any other class): each count at most the script’s HOLDS_MOST, which only falls. A call named by an expression lists the `names` it may call.",
+ "about": "Every call the app gives a callback that runs on its answer (pion/client-core/scripts/check-structure.mjs rule 8), by `<file> <function> <name called>` (`#2` for the same again there), but those of `read` operations alone (pion/client-core/write-classes.json): `fails` where its page holds nothing for the answer (what the answer brings is only said: words, a rollback), `holds` where the page is held for it (not gone on, not closed, not let go of), or `none` where its callback reads nothing of the answer (`answer_unread` or one written empty, nothing named or handed on), saying `why`. A callback is whatever is given in its place: one written there, one named, one handed on, `call_bytes`' too. `fails` and `holds` are judged as each is said, by the call's name, never by where its reader stands: a site `holds` where any `is_doing` of its name (anywhere in the app, its params a part of the site's) is wired to a control's `disabled`, `busy`, a menu's `count`, a `show` or `pick` of a control, or a press's guard (`if busy() { return }`), as `is_doing` is keyed by name and params alone; a reader that only draws a `doing_mark_node` spinner or a `tail_shown` holds no page, and its site `fails`. A helper's site is judged by its callers' readers. The script checks only that each site is said, and that `none` is said only of a callback seen to read nothing. It reads calls by how they are written, and holds nothing of a way it does not list. A `holds` stands on the station’s answer (`server`); on one of a class shown at once whose page its station’s answer decides there, saying `why` (excepted); on the core’s answer on the device (`local`, `outbox`, `carried`); or on what could be shown at once (any other class): each count at most the script’s HOLDS_MOST, which only falls. A call named by an expression lists the `names` it may call.",
  "sites": {
   "settings/src/adb_node.pion personal_join_node adb.personalCode": {
    "wait": "fails"
@@ -1299,10 +1299,10 @@
    ]
   },
   "sfpages/src/share_pick.pion pick_stations profile.share": {
-   "wait": "fails"
+   "wait": "holds"
   },
   "sfpages/src/share_pick.pion pick_stations profile.share #2": {
-   "wait": "fails"
+   "wait": "holds"
   },
   "sfpages/src/share_pick.pion share_pick_node lock.joinStation": {
    "wait": "holds"
@@ -1441,7 +1441,7 @@
    "wait": "holds"
   },
   "sfpages/src/station_page.pion station_rename_ask workspace.renameStation": {
-   "wait": "fails"
+   "wait": "holds"
   },
   "sfpages/src/station_rig.pion rig_mode_node rig.setMode": {
    "wait": "holds"
