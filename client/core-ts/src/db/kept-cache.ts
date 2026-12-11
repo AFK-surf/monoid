@@ -260,7 +260,8 @@ export class KeptCacheStore {
     if (this.#env.readOnly || (puts.length === 0 && touches.length === 0)) return;
     this.#env.write(() => {
       if (!this.#mdKept) {
-        ensureMdKept(this.#env.sql, this.#logBytes);
+        // `md_kept` did not exist at open (`openMediaTables`), so it has no existing triggers in `sqlite_master`.
+        ensureMdKept(this.#env.sql, this.#logBytes, new Map());
         this.#mdKept = true;
       }
       const put = new Set(puts.map((p) => p.key));
