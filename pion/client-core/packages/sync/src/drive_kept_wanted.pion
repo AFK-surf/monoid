@@ -30,6 +30,31 @@ pub struct Unfinished {
   used : Int64
 }
 
+/// Cached result of `DriveKept::unfinished` for one `(db, kinds, since)` snapshot, valid while
+/// `kept`/`part`/`wanted` table generations and `writing_gen` stay unchanged and `since` moves forward.
+struct UnfinishedCache {
+  db_id : Int
+  kinds : Array[String]
+  since : Int64
+  kept_gen : Int64
+  part_gen : Int64
+  wanted_gen : Int64
+  writing_gen : Int64
+  rows : Array[Unfinished]
+}
+
+fn unfinished_kinds_eq(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
 /// The files of `kinds` a part of which is kept and not all, read since `since` (ms), the most lately read first, each
 /// with where the first of it not kept is: those whose rest fits in what their kind keeps beside all else kept of it,
 /// and none being written now. Those a person asked to load first, however long ago and however little of them is kept
@@ -37,7 +62,37 @@ pub struct Unfinished {
 pub fn DriveKept::unfinished(self : DriveKept, kinds : Array[String], since : Int64) -> Array[Unfinished] {
   let db = match self.sql {
     Some(d) => d
-    None => return []
+    None => {
+      self.unfinished_cache = None
+      return []
+    }
+  }
+  let kept_gen = db.table_generation("kept")
+  let part_gen = db.table_generation("part")
+  let wanted_gen = db.table_generation("wanted")
+  let writing_gen = self.writing_gen
+  match self.unfinished_cache {
+    Some(c) =>
+    if c.db_id == db.id &&
+    unfinished_kinds_eq(c.kinds, kinds) &&
+    c.kept_gen == kept_gen &&
+    c.part_gen == part_gen &&
+    c.wanted_gen == wanted_gen &&
+    c.writing_gen == writing_gen &&
+    since >= c.since {
+      if c.rows.length() == 0 {
+        return []
+      }
+      let out : Array[Unfinished] = []
+      for i in 0..<c.rows.length() {
+        let u = c.rows[i]
+        if u.wanted || u.used >= since {
+          out.push(u)
+        }
+      }
+      return out
+    }
+    None => ()
   }
   let found : Array[Unfinished] = []
   let wanted : Map[String, (String, Int64)] = Map::new()
@@ -153,6 +208,24 @@ pub fn DriveKept::unfinished(self : DriveKept, kinds : Array[String], since : In
     }
     found[j + 1] = cur
   }
+  let kinds_copy : Array[String] = []
+  for i in 0..<kinds.length() {
+    kinds_copy.push(kinds[i])
+  }
+  let rows_copy : Array[Unfinished] = []
+  for i in 0..<found.length() {
+    rows_copy.push(found[i])
+  }
+  self.unfinished_cache = Some(UnfinishedCache::{
+    db_id: db.id,
+    kinds: kinds_copy,
+    since: since,
+    kept_gen: kept_gen,
+    part_gen: part_gen,
+    wanted_gen: wanted_gen,
+    writing_gen: writing_gen,
+    rows: rows_copy,
+  })
   found
 }
 

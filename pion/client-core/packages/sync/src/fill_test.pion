@@ -185,7 +185,9 @@ test "fill: one given way is started by a person and comes at once; all stopped 
   let _ = rt.run_ready()
   fl_must(kept.wanted.get(id).is_none() && kept.origin.get(id).is_none() && fl_chat_range(core, "k1", "v.mp4") == 0, "all stopped, where it was opened forgotten")
   // the prefs turned off: one opened and let go is not brought
-  let other = fl_plant(kept, "k4", "c.mp4", 100L, 10L, 0L)
+  let other = chat_kept_id(DL_ST, "k4", "c.mp4")
+  core.drive_kept.keep_k(other, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
+  core.drive_kept.note_from(other, base_codec::json_obj([("session", base_codec::json_str("k4"))]))
   let _ = dl_call(core, 4, "prefs.set", "{\"fillOff\":true}")
   fl_reply_at(st, 0, 5L, Some(1L), dl_bytes(0L, 5L))
   let _ = rt.run_ready()
@@ -434,8 +436,7 @@ test "fill R2: a file that went up from here is here already: asked to load, or 
   let _ = rt.run_ready()
   fl_must(asked.contains("\"ok\":{}") && kept.wanted.get(id).is_none() && st.seen.length() == 0, "here already: nothing written down or asked")
   // one written down before (a core from before, its copy gone up since): no longer asked to load, never brought
-  kept.wanted.set(id, ("chat", 50L))
-  kept.wanted_order.push(id)
+  core.drive_kept.want(id, "chat", 50L)
   let reads = kept.sets
   core.fill_poke()
   let _ = rt.run_ready()
@@ -463,7 +464,9 @@ test "fill R2: what waits for a request to begin is let go as each part ends, an
   let _ = rt.run_ready()
   fl_must(kept.kept_bytes(a) == 100L && kept.kept_bytes(b) == 100L && core.status.waited.begun.length() == 0, "none left after both: " + core.status.waited.begun.length().to_string())
   // a request out and something waiting on it: let go with the account
-  let c = fl_plant(kept, "k1", "x.mp4", 100L, 10L, 0L)
+  let c = chat_kept_id(DL_ST, "k1", "x.mp4")
+  core.drive_kept.keep_k(c, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
+  core.drive_kept.note_from(c, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
   let _ = c
   core.fill_poke()
   let _ = rt.run_ready()
@@ -560,4 +563,96 @@ test "fill: a download written down goes on as the account is mounted again what
   core2.downloads_resume()
   let _ = rt.run_ready()
   fl_must(st2.seen.length() == 1 && st2.seen[0].contains("offset=4194304&length=4194304"), "the person's download goes on: " + st2.seen.join(" | "))
+}
+
+fn fl_spy_poked(core : ClientCore, wakes : Array[Int]) -> Unit {
+  match core.fill.poked {
+    Some(orig) =>
+    core.fill.poked = Some(fn() -> Unit {
+      wakes[0] += 1
+      orig()
+    })
+    None => panic("expected fill.poked to be parked")
+  }
+}
+
+test "fill scale gate: 12 vs 120 unrelated fill_station_back calls run 0 unfinished SQL and 0 task:fill wakeups" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let disk = KeptSim::new(rt)
+  let core = dl_core(rt, st, disk)
+  let (counted_kept, _reads, rows_q, parts_q, wanted_q) = b6e2a_counted_kept(rt, disk)
+  core.drive_kept = counted_kept
+  core.downloads_resume()
+  let _ = rt.run_ready()
+  fl_must(core.fill.poked.is_some() && !core.fill.dirty, "fill is quiescent and parked on poked")
+
+  let wakes = [0]
+  fl_spy_poked(core, wakes)
+
+  // 12 unrelated stations reconnect
+  rows_q[0] = 0
+  parts_q[0] = 0
+  wanted_q[0] = 0
+  wakes[0] = 0
+  for i in 0..<12 {
+    core.fill_station_back(OPS_WS + "/unrelated-" + i.to_string())
+  }
+  let ran_12 = rt.run_ready()
+  fl_must(
+    rows_q[0] == 0 && parts_q[0] == 0 && wanted_q[0] == 0 && wakes[0] == 0 && ran_12 == 0 && core.fill.poked.is_some() && !core.fill.dirty,
+    "12 unrelated stations: 0 unfinished SQL, 0 wakeups, 0 fill_step",
+  )
+
+  // 120 unrelated stations reconnect (1.00x scaling)
+  rows_q[0] = 0
+  parts_q[0] = 0
+  wanted_q[0] = 0
+  wakes[0] = 0
+  for i in 0..<120 {
+    core.fill_station_back(OPS_WS + "/unrelated-" + i.to_string())
+  }
+  let ran_120 = rt.run_ready()
+  fl_must(
+    rows_q[0] == 0 && parts_q[0] == 0 && wanted_q[0] == 0 && wakes[0] == 0 && ran_120 == 0 && core.fill.poked.is_some() && !core.fill.dirty,
+    "120 unrelated stations: 0 unfinished SQL, 0 wakeups, 0 fill_step",
+  )
+}
+
+test "fill: fill_station_back wakes and fetches when the station has an unfinished file or was away" {
+  // Case A: station has an unfinished file (initially unreached via Hub-cold P2P, then back)
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let disk = KeptSim::new(rt)
+  let core = dl_core(rt, st, disk)
+  let up = [false]
+  fl_hub_carried(core, up)
+  let id = fl_plant(disk, "k1", "v.mp4", 100L, 10L, 0L)
+  core.downloads_resume()
+  let _ = rt.run_ready()
+  fl_must(st.seen.length() == 0 && core.fill.poked.is_some(), "parked while cold")
+  let wakes_a = [0]
+  fl_spy_poked(core, wakes_a)
+  up[0] = true
+  core.fill_station_back(DL_ST)
+  let _ = rt.run_ready()
+  fl_must(wakes_a[0] == 1 && st.seen.length() == 1 && st.seen[0] == fl_part("k1", "v.mp4", 10L, 90L), "station with unfinished file wakes and fetches")
+  st.part(100L, None, dl_bytes(10L, 90L))
+  let _ = rt.run_ready()
+  fl_must(disk.kept_bytes(id) == 100L, "fetched whole")
+
+  // Case B: station was marked away -> fill_station_back clears away and wakes
+  let rt2 = effect::Runtime::new()
+  let st2 = FileStation::new()
+  let disk2 = KeptSim::new(rt2)
+  let core2 = dl_core(rt2, st2, disk2)
+  core2.downloads_resume()
+  let _ = rt2.run_ready()
+  fl_must(core2.fill.poked.is_some(), "quiescent")
+  core2.fill.away.set(DL_ST, true)
+  let wakes_b = [0]
+  fl_spy_poked(core2, wakes_b)
+  core2.fill_station_back(DL_ST)
+  let _ = rt2.run_ready()
+  fl_must(wakes_b[0] == 1 && core2.fill.away.get(DL_ST).is_none(), "away station clears away and wakes fill")
 }
