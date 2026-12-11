@@ -7,6 +7,9 @@
 // counters (work.ts).
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
 import { NodeSql } from "../src/hosts/node-sql.ts";
+import { SqlMeter } from "../src/hosts/sql-meter.ts";
+import { WasmSql, wasmCapiOf, type WasmDb } from "../src/hosts/wasm-sql.ts";
+import { Effect } from "effect";
 import { holdLanguage } from "../src/i18n.ts";
 import { parseTopic, topicKey, type Topic } from "../src/protocol.ts";
 import { EVICT_AFTER_MS } from "../src/store.ts";
@@ -23,13 +26,13 @@ type J = any;
 export type Statement = { sql: string; runs: number; rows: number; bytes: number; written: number };
 /// What answering or a change took: statements run, rows read, bytes of text read, bytes of text written; bytes sent (as
 /// topic-bytes weighs them); the statements that read most; each `work` counter that moved.
-export type Measured = { statements: number; rows: number; read: number; written: number; sent: number; top: Statement[]; work: Record<string, number>; error?: string };
+export type Measured = { statements: number; rows: number; read: number; written: number; sent: number; top: Statement[]; work: Record<string, number>; error?: string; kern?: Record<string, number[]> };
 export type Interaction = { name: string; waited: Measured; idle: Measured; unanswered: string[] };
 /// What a change cost (by its cause's name, `<cause> six pages` done with the chat's six pages loaded): `alone`, on a core
 /// started anew on the device, nothing of the app's asked (the write's own cost); `held`, on a rig holding every way the
 /// app asks, at rest (the write and every reader's reaction).
 export type Changed = { name: string; alone: Measured; held: Measured };
-export type Found = { size: Size; asked: { name: string; cold: Measured; warm: Measured }[]; interactions: Interaction[]; changes: Changed[] };
+export type Found = { size: Size; asked: { name: string; cold: Measured; warm: Measured }[]; interactions: Interaction[]; changes: Changed[]; kernText?: Record<string, string> };
 
 // ── the instrument ──
 
@@ -88,9 +91,104 @@ const wrote = (s: Statement, sql: string, params: unknown[]) => {
   };
 }
 
+// (each account's database in SQLite's WASM build (TOPIC_WORK_SQL=node: node:sqlite, as before, for a comparison), every statement measured by the kernel's meter
+// (`METER`), counted here as NodeSql's are above)
+export const METER = new SqlMeter();
+const WASM = process.env.TOPIC_WORK_SQL !== "node";
+if (WASM) {
+  const sqlite3 = await (await import("@sqlite.org/sqlite-wasm")).default();
+  const capi = wasmCapiOf(sqlite3);
+  const dbs = new WeakMap<FakeHost, Map<string, WasmSql>>();
+  const hp = FakeHost.prototype as J;
+  hp.openDb = function (this: FakeHost, name: string) {
+    return Effect.suspend(() => {
+      const hooked = (this as J).openDbHook?.(name) ?? null;
+      if (hooked instanceof Error) return Effect.fail(hooked);
+      if (hooked !== null) return Effect.succeed(hooked);
+      let m = dbs.get(this);
+      if (!m) dbs.set(this, (m = new Map()));
+      let sql = m.get(name);
+      if (!sql) m.set(name, (sql = new WasmSql(new sqlite3.oo1.DB(":memory:") as unknown as WasmDb, capi, METER)));
+      return Effect.succeed(sql);
+    });
+  };
+  hp.deleteDb = function (this: FakeHost, name: string) {
+    return Effect.sync(() => {
+      const m = dbs.get(this);
+      const sql = m?.get(name);
+      m?.delete(name);
+      (sql as J)?.close?.();
+    });
+  };
+  // (a database closed by the core is kept, as NodeSql's `keep` keeps it: a core started anew opens it again)
+  (WasmSql.prototype as J).close = function () {};
+  const proto = WasmSql.prototype as J;
+  const all = proto.all, run = proto.run, exec = proto.exec;
+  proto.all = function (sql: string, params: unknown[] = []) {
+    const rows = all.call(this, sql, params) as unknown[][];
+    count.statements++;
+    if (!measuring) return rows;
+    let bytes = 0;
+    for (const row of rows) for (const v of row) bytes += textOf(v);
+    const s = statementOf(sql);
+    wrote(s, sql, params);
+    s.runs++;
+    s.rows += rows.length;
+    s.bytes += bytes;
+    count.rows += rows.length;
+    count.read += bytes;
+    return rows;
+  };
+  proto.run = function (sql: string, params: unknown[] = []) {
+    count.statements++;
+    if (measuring) {
+      const s = statementOf(sql);
+      s.runs++;
+      wrote(s, sql, params);
+    }
+    return run.call(this, sql, params);
+  };
+  proto.exec = function (sql: string) {
+    count.statements++;
+    if (measuring) statementOf(sql).runs++;
+    return exec.call(this, sql);
+  };
+}
+/// What the kernel's meter counted, a take at each snapshot (`kern`): a measure between two snapshots is the takes between
+/// them merged, its sums and its most steps of one statement exact. Each fingerprint's text, as the meter said it.
+type Taken = Map<string, [number, number, number, number, number, number]>;
+const takes: Taken[] = [];
+export const KERN_TEXT = new Map<string, string>();
+/// The index of the take made now (what it counted since the one before).
+const kern = (): number => {
+  if (!WASM) return 0;
+  const t = METER.table(true);
+  if (t.other.calls > 0) throw new Error(`the meter spilled ${t.other.calls} statements into other`);
+  const m: Taken = new Map();
+  for (const e of t.entries) {
+    KERN_TEXT.set(e.fp, e.text);
+    m.set(e.fp, [e.calls, e.steps, e.fullscan, e.sorts, e.autoindex, e.stepsMax]);
+  }
+  takes.push(m);
+  return takes.length;
+};
+/// The takes after snapshot `a`'s up to `b`'s, merged: by fingerprint, calls, steps, full-scan steps, sorts, automatic
+/// indexes and the most steps of one statement.
+const kernBetween = (a: number, b: number): Record<string, number[]> => {
+  const out: Record<string, number[]> = {};
+  for (let i = a; i < b; i++) {
+    for (const [fp, v] of takes[i]!) {
+      const w = (out[fp] ??= [0, 0, 0, 0, 0, 0]);
+      for (let k = 0; k < 5; k++) w[k]! += v[k]!;
+      w[5] = Math.max(w[5]!, v[5]);
+    }
+  }
+  return out;
+};
+
 /// The counters as they stand: the totals, each statement's (since the last `mark`), the core's `work`.
-type Snap = { count: typeof count; by: Statement[]; work: Work };
-const snap = (): Snap => ({ count: { ...count }, by: [...by.values()].map((s) => ({ ...s })), work: { ...work } });
+type Snap = { count: typeof count; by: Statement[]; work: Work; kern: number };
+const snap = (): Snap => ({ count: { ...count }, by: [...by.values()].map((s) => ({ ...s })), work: { ...work }, kern: kern() });
 /// Where measuring begins: each statement's counted afresh from here.
 const mark = (): Snap => {
   measuring = true;
@@ -105,7 +203,7 @@ const between = (from: Snap, to: Snap, sent: number, error?: string): Measured =
   const top = [...to.by].sort((a, b) => b.bytes - a.bytes || b.runs - a.runs).slice(0, TOP).map((s) => ({ ...s, sql: s.sql.replace(/\s+/g, " ").trim().slice(0, 120) }));
   return {
     statements: to.count.statements - from.count.statements, rows: to.count.rows - from.count.rows, read: to.count.read - from.count.read, written: to.count.written - from.count.written,
-    sent, top, work: moved, ...(error !== undefined ? { error } : {}),
+    sent, top, work: moved, ...(error !== undefined ? { error } : {}), ...(WASM ? { kern: kernBetween(from.kern, to.kern) } : {}),
   };
 };
 
@@ -372,5 +470,5 @@ export async function measure(skip: string[]): Promise<Found> {
 }
 
 if (!isMainThread && (workerData as J)?.topicWork === true) {
-  measure((workerData as J).skip ?? []).then((f) => parentPort!.postMessage(f), (e) => parentPort!.postMessage({ error: String(e?.stack ?? e) }));
+  measure((workerData as J).skip ?? []).then((f) => parentPort!.postMessage(WASM ? { ...f, kernText: Object.fromEntries(KERN_TEXT) } : f), (e) => parentPort!.postMessage({ error: String(e?.stack ?? e) }));
 }

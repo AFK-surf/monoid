@@ -81,6 +81,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["remoteTabs", map("String"), { default: true, doc: "The remote workbench's tabs on this device, by workspace (JSON)." }],
     ["driveFavorites", map("String"), { default: true, doc: "Folders this person keeps at hand on the files' page, by workspace, on this device: each a station's folder\n(JSON: [{station, path, name}]), whoever else browses there." }],
     ["workspaceOrder", opt(vec("String")), { doc: "Workspace IDs in the order chosen on this device. New memberships follow them." }],
+    ["workspacePinned", opt(vec("String")), { doc: "Workspace IDs kept on the rail on this device, each pressed to switch to it at once; the rest are chosen from the list." }],
     ["workspaceWindows", opt(vec("String")), { doc: "Workspace IDs shown each in a window of its own on this desktop (Open in New Window on the rail), opened\nagain as the app starts; one no longer a membership is left out." }],
     ["driveFavoritesHidden", map("String"), { default: true, doc: "Formerly pinned folders the person removed from their shortcuts on this device, by workspace (JSON places).\nThis leaves the station's existing pinned folders and access rules unchanged." }],
     ["shareLook", opt("String"), { doc: "The look the card shared of the agents at work is drawn in, as last chosen under it on this device: the app's\nkey for it (`night`, `poster`, …; none or one the app does not know: its first)." }],

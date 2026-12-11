@@ -139,3 +139,22 @@ test("what the bucket holds not known: never put blind", (t) => {
   assert.match(r.stderr, /could not tell what the bucket holds as desktop\/monoid-0\.1\.13817-x64-win\.exe \(try 3\)/);
   assert.equal(b.object(EXE), null);
 });
+
+test("a rerun refused one name written once puts nothing beside it: not its .sig, not another installer", (t) => {
+  const b = fakeBucket(t);
+  const SIG = `${EXE}.sig`;
+  const ARM = "desktop/monoid-0.1.13817-arm64-win.exe";
+  b.stage({ [EXE]: "first build", [SIG]: "first build's signature" });
+  assert.equal(b.put().status, 0);
+
+  // the job re-run builds the installer anew, signs it anew, and builds another one the first never put
+  b.stage({ [EXE]: "second build", [SIG]: "second build's signature", [ARM]: "arm64 build", [FEED]: "feed" });
+  const r = b.put();
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /desktop\/monoid-0\.1\.13817-x64-win\.exe is in the bucket already with other bytes/);
+  assert.match(r.stderr, /nothing put/);
+  assert.equal(b.object(SIG), "first build's signature", "the signature still the installer's");
+  assert.equal(b.object(ARM), null);
+  assert.equal(b.object(FEED), null);
+  assert.deepEqual(b.puts().sort(), [EXE, SIG]);
+});

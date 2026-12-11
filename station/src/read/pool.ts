@@ -169,6 +169,8 @@ const HISTORY = new Set(["timeline", "transcriptState"]);
 /// The reads the reader answers itself (stillfail-pion) on the shared DB line (`moved`): with
 /// `HISTORY`, `PLACE_OPS`, `TAIL_READ`, and the checkpoint, every read there is.
 const MOVED = new Set(["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload", "outflowUsage", "changed", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl", "internalJobsEnds", "internalProfileHours"]);
+/// Every read the reader answers, by its name: what the scale gate's coverage is counted of (test/scale-reads.test.ts).
+export const READ_OPS: readonly string[] = [...MOVED, ...HISTORY, ...PLACE_OPS, TAIL_READ];
 /// The reads of this machine's own Claude Code and Codex sessions: the reader is told where they are kept, from
 /// this process's environment (read/machine.ts `roots`).
 const MACHINE = new Set(["machineSessions", "machineSession"]);
@@ -315,6 +317,25 @@ export class Readers {
     this.told = { told: true, size: tellers, room: false, slots: [], waiting: [] };
     this.log = { told: true, size: 1, room: false, slots: [], waiting: [] };
     this.moved = { told: false, size, room: true, slots: [], waiting: [] };
+  }
+
+  /// The statement kernel's sums of every reader running now, each its own (stillfail-pion `meter`: a process's
+  /// connections summed by fingerprint), for a test's scale gate alone (station/test/scale-reads.test.ts): asked of each
+  /// reader as it is free, on its own stdin, never a device's (`--serve` reads by route). `take`: each begun again;
+  /// `cold`: each reader's page cache let go first, held large enough that a read lets none go.
+  async meterAll(o: { take?: boolean; cold?: boolean } = {}): Promise<unknown[]> {
+    const out: unknown[] = [];
+    for (const line of [this.asked, this.pages, this.tail, this.places, this.told, this.log, this.moved]) {
+      for (const slot of line.slots) {
+        if (slot.held !== null) throw new Error("meterAll: a reader is reading");
+        const text = await new Promise<Text>((resolve, reject) => {
+          const ask: Ask = { id: this.next++, op: "meter", args: { take: o.take === true, cold: o.cold === true }, lang: "en", names: [], processes: [], clientKeys: [] };
+          this.give(slot, { ask, session: null, home: null, background: false, at: wall.now(), took: 0, resolve, reject });
+        });
+        out.push(JSON.parse(typeof text === "string" ? text : String(text)));
+      }
+    }
+    return out;
   }
 
   /// Check statistical coverage without occupying a device reader or writing old history.
@@ -1116,8 +1137,13 @@ export class Readers {
       asked.ask.catalog = current.models;
       slot.catalogVersion = current.version;
     }
+    this.onGive?.(asked.ask);
     slot.worker.postMessage(asked.ask);
   }
+
+  /// Told each ask as it goes to a reader, for a test's scale gate alone (test/scale-reads.test.ts: what crosses to the
+  /// reader for one read, which grows with the station where it carries what Node keeps of every session).
+  onGive?: (ask: Ask) => void;
 
   /// The store changed: what its log (the WAL) holds is written into the database shortly, by a reader (stillfail-pion
   /// `checkpoint`), one at a time, at most once a CHECKPOINT_MS. The main thread does not (store.ts): there it held
