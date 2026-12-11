@@ -1,8 +1,10 @@
 // A station's overview is parsed again only as its own row moves (`OverviewCache::kept`): a new chat's page made again
-// over twelve stations parses the one whose overview was written, none for a write of another table, and never answers
-// what was parsed of a row that moved behind the handle, was deleted, or is another workspace's.
+// over twelve stations parses the one whose overview was written, none for a write of another table or a profile's
+// models shown as asked, and never answers what was parsed of a row that moved behind the handle, was deleted, or is
+// another workspace's. What is kept stays within its budget, letting go of the overviews read least lately.
 
 import "base_codec"
+import "effect"
 import "present"
 import "sql"
 import "sync"
@@ -39,6 +41,18 @@ fn rok_setup(n : Int) -> (Harness, RuntimeSession, Array[String]) {
   }
   rpi_flush(h, sess)
   (h, sess, stations)
+}
+
+/// A station whose requests are held unanswered, each said in `held` as its method and path.
+fn rok_held_transport(held : Array[String]) -> sync::StationTransport {
+  sync::StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, _k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      held.push(m + " " + p)
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _on : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      ()
+    },
+  }
 }
 
 /// A new chat's page asked as subscription `id` and let go of after, so nothing makes it again meanwhile.
@@ -94,4 +108,59 @@ test "runtime: an overview is parsed again only as its own row moves" {
 
   // The same station of another workspace: its own row (none), never the first's.
   rok_must(sess.core.overview_raw_cached(IT_WS2 + "/st-1").is_none(), "another workspace's station reads its own row")
+}
+
+test "runtime: overviews kept stay within their budget, the least lately read let go of first" {
+  let (h, sess, stations) = rok_setup(12)
+  let _ = rok_new_chat(h, sess, 2)
+  let one = sess.core.overview_cache.kept_text
+  rok_must(one > 0, "the twelve overviews are kept")
+  // (room for one workspace's twelve and half as many again)
+  let budget = one + one / 2
+  sess.core.overview_cache.kept_budget = budget
+
+  // One workspace alone: made again, it parses nothing again whatever the budget.
+  sess.core.overview_cache.reset_counters()
+  let _ = rok_new_chat(h, sess, 3)
+  rok_must(sess.core.overview_cache.overviews_read == 0, "one workspace within the budget parses nothing again (got " + sess.core.overview_cache.overviews_read.to_string() + ")")
+
+  // Another workspace's twelve stations read after it: never more kept than the budget.
+  for i in 0..<12 {
+    let st = IT_WS2 + "/st-" + (i + 1).to_string()
+    h.overviews.set(st, base_codec::json_stringify(rpi_overview("st-" + (i + 1).to_string(), "claude-opus-5-5", "claude", true, 0, 0, "", false, false, false, true)))
+    rok_must(sess.core.overview_raw_cached(st).is_some(), "the other workspace's overview is read")
+    rok_must(sess.core.overview_cache.kept_text <= budget, "what is kept stays within the budget (" + sess.core.overview_cache.kept_text.to_string() + " > " + budget.to_string() + ")")
+  }
+
+  // The first workspace's page again: those let go of are parsed again, once; made again after, none.
+  sess.core.overview_cache.reset_counters()
+  let _ = rok_new_chat(h, sess, 4)
+  let again = sess.core.overview_cache.overviews_read
+  rok_must(again > 0 && again <= 12, "the overviews let go of are parsed again (got " + again.to_string() + ")")
+  rok_must(sess.core.overview_cache.kept_text <= budget, "what is kept stays within the budget")
+  sess.core.overview_cache.reset_counters()
+  let _ = rok_new_chat(h, sess, 5)
+  rok_must(sess.core.overview_cache.overviews_read == 0, "made again, nothing is parsed again (got " + sess.core.overview_cache.overviews_read.to_string() + ")")
+  rok_must(stations.length() == 12, "twelve stations")
+}
+
+test "runtime: a profile's models shown as asked parse no overview again" {
+  let (h, sess, stations) = rok_setup(12)
+  let _ = rok_new_chat(h, sess, 2)
+  // (the first station's write held unanswered: its models shown as asked, its overview's row as it was)
+  let held : Array[String] = []
+  sess.core.attach_station_transport(stations[0], rok_held_transport(held), workspace=IT_WS1)
+  sess.core.note_station_link(stations[0], sync::ConnectionState::Connected)
+  rpi_flush(h, sess)
+  let row = h.overviews.get(stations[0])
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":160,\"call\":\"profile.put\",\"params\":{\"station\":\"" + stations[0] + "\",\"id\":\"p-st-1\",\"input\":{\"models\":[\"claude-opus-5-5\"]}}}")
+  rpi_flush(h, sess)
+  rok_must(emitted("\"id\":160,\"error\"") == 0, "the models are asked: " + emitted_text())
+  rok_must(held.contains("PUT /profiles/p-st-1"), "the models are written to the station: " + held.join(", "))
+  rok_must(h.overviews.get(stations[0]) == row, "the overview's row is as it was")
+  sess.core.overview_cache.reset_counters()
+  let _ = rok_new_chat(h, sess, 3)
+  rok_must(sess.core.overview_cache.new_chat_runs >= 1, "the page is made again")
+  rok_must(sess.core.overview_cache.overviews_read == 0, "no overview is parsed again (got " + sess.core.overview_cache.overviews_read.to_string() + ")")
 }
