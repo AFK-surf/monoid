@@ -305,6 +305,20 @@ pub fn Db::meter_turn_json(self : Db, within_us : Int64, most : Int = 3) -> Stri
   bytes_to_str(take_c_bytes(p, len))
 }
 
+/// As `meter_turn_json`, of this connection's last `n` statements (`meter_noted` now less as it was); `lost` where any
+/// of them is no longer kept (more than 1024, or the meter taken since some ran).
+pub fn Db::meter_last_json(self : Db, n : Int64, most : Int) -> String {
+  let len = alloc_len_buf()
+  let p = stq_meter_last(self.handle, n, most, len)
+  bytes_to_str(take_c_bytes(p, len))
+}
+
+/// How many statements were counted on this connection ever: read before and after to name one's own
+/// (`meter_last_json`).
+pub fn Db::meter_noted(self : Db) -> Int64 {
+  stq_meter_noted(self.handle)
+}
+
 /// A test's ceiling on every statement's steps outside a budget of its own (0: none): kept in C, read as each statement
 /// starts with no lock.
 pub fn set_meter_strict(steps : Int64) -> Unit {

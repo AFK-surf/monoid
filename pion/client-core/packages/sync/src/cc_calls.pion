@@ -29,6 +29,15 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       let previous = self.router.active_sub_topic(id)
       if topic.name == "archive" { self.archive_topics_moved(topic, opening=true) }
       let ev = self.router.handle(asked)
+      // (answered what was kept of the page let go of last: made again after, a background step of its own, never
+      // on this message: `router_retained.pion`)
+      match self.router.take_answered_retained() {
+        Some(_) => {
+          let key = protocol::topic_key(topic)
+          self.queue_view_refresh(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
+        }
+        None => ()
+      }
       match previous {
         Some(was) if protocol::topic_key(was) != protocol::topic_key(topic) => self.topic_hidden(was)
         _ => ()
@@ -209,7 +218,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "push.register" => return self.call_push_register(id, params)
     "drive.upload.part" => return self.call_drive_upload_part(id, params, bytes)
     "drive.upload.release" => return self.call_drive_upload_release(id, params)
-    "cache.usage" => return self.call_cache_usage(id)
+    "cache.usage" => return self.call_cache_usage(id, params)
     "usage.csv" => return self.call_usage_csv(id, params)
     "cache.clear" => return self.call_cache_clear(id, params)
     "cache.file.clear" => return self.call_cache_file_clear(id, params)

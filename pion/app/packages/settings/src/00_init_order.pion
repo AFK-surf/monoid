@@ -675,9 +675,9 @@ pub let bar_size : Int = 4
 pub let all_places : Array[String] = ["chats", "attention", "files", "remote", "stations", "profiles", "connects", "usage", "archive", "vault"]
 
 // origin: more_pages.mbt:122:1:19:19
-let kept : Kept = Kept::{ chats: signals::signal(Option::None), drive: signals::signal(0.0, same=fn(a, b) { a == b }), loose: signals::signal([]), asked: signals::signal(0, same=fn(a, b) { a == b }), read: signals::signal(-1, same=fn(a, b) { a == b })}
+let kept : Kept = Kept::{ chats: signals::signal(Option::None), whole: signals::signal(Option::None), drive: signals::signal(0.0, same=fn(a, b) { a == b }), loose: signals::signal([]), asked: signals::signal(0, same=fn(a, b) { a == b }), read: signals::signal(-1, same=fn(a, b) { a == b })}
 
-// kept across runs: the last chats the core said and their sums (kept_sums)
+// kept across runs: the last chats the core said and where each is among them (kept_sums)
 let kept_sums_last : signals::Ref[Option[(Array[codec::Json], KeptSums)]] = signals::ref_new(Option::None)
 
 // origin: more_pages.mbt:230:1:24:24
@@ -3107,8 +3107,6 @@ let words_keys : String =
 "web-pages.experimental.plugins.title\u{1e}" +
 "web-pages.experimental.rateOverlay.description\u{1e}" +
 "web-pages.experimental.rateOverlay.title\u{1e}" +
-"web-pages.experimental.selectionIntent.description\u{1e}" +
-"web-pages.experimental.selectionIntent.title\u{1e}" +
 "web-pages.experimental.title\u{1e}" +
 "web-pages.experimental.winTextPolish.description\u{1e}" +
 "web-pages.experimental.winTextPolish.title\u{1e}" +
@@ -3354,10 +3352,6 @@ let words_keys : String =
 "web-pages.plugins.bitwarden.saveSuccess\u{1e}" +
 "web-pages.plugins.bitwarden.saveUri\u{1e}" +
 "web-pages.plugins.bitwarden.saveUriPlaceholder\u{1e}" +
-"web-pages.pokeModel.auto\u{1e}" +
-"web-pages.pokeModel.autoItem\u{1e}" +
-"web-pages.pokeModel.description\u{1e}" +
-"web-pages.pokeModel.title\u{1e}" +
 "web-pages.profiles.account.each\u{1e}" +
 "web-pages.profiles.contextDefault\u{1e}" +
 "web-pages.profiles.contextDefaultNote\u{1e}" +
@@ -5590,8 +5584,6 @@ let en_packed : String =
 "Workspace plugins\u{1e}" +
 "Show a floating overlay with running agent count and live token throughput on desktop and wide windows; switch freely between Mini, Compact with sparkline, and Expanded list\u{1e}" +
 "Live rate overlay\u{1e}" +
-"Show a “Poke” button beside Quote when selecting text in a chat; a lightweight model reads context and replies directly\u{1e}" +
-"Poke\u{1e}" +
 "Experimental features\u{1e}" +
 "Draw text on Windows with 4x unhinted grayscale and polarity-aware gamma (including glass overlays), and default the UI CJK font to Noto Sans SC Variable when unset. Turn off to restore the default immediately\u{1e}" +
 "Enhanced Windows text rendering\u{1e}" +
@@ -5837,10 +5829,6 @@ let en_packed : String =
 "Saved \"{name}\" to Bitwarden\u{1e}" +
 "Website / Host (optional)\u{1e}" +
 "https://example.com or api.github.com\u{1e}" +
-"Automatic\u{1e}" +
-"Automatic (lightweight model first)\u{1e}" +
-"By default the station picks a lightweight model. Once you choose one here, every Poke tries it first.\u{1e}" +
-"Poke model\u{1e}" +
 "Available on\u{1e}" +
 "Default context limit\u{1e}" +
 "Chats that chose no limit compact here\u{1e}" +
@@ -8061,8 +8049,6 @@ let ja_packed : String =
 "ワークスペースのプラグイン\u{1e}" +
 "デスクトップと広い画面のウィンドウ隅に、実行中のエージェント数とリアルタイムのトークン出力速度を表示します。Mini・スパークライン付き・一覧展開を自由に切り替えられます\u{1e}" +
 "リアルタイム速度オーバーレイ\u{1e}" +
-"チャット内でテキストを選択した際、引用ボタンの横に「つつく」を表示し、軽量モデルが文脈を読み取って直接返答します\u{1e}" +
-"つつく\u{1e}" +
 "実験的機能\u{1e}" +
 "Windows で 4 倍のグレースケール アンチエイリアスと極性に応じたガンマ補正で文字を描画し（ガラスのパネルを含む）、画面の中国語フォントを選んでいない場合は Noto Sans SC 可変フォントを自動で使います。オフにするとすぐにシステムの既定に戻ります\u{1e}" +
 "Windows の文字描画を強化\u{1e}" +
@@ -8308,10 +8294,6 @@ let ja_packed : String =
 "「{name}」を Bitwarden に保存しました\u{1e}" +
 "ウェブサイト / ホスト（任意）\u{1e}" +
 "https://example.com または api.github.com\u{1e}" +
-"自動\u{1e}" +
-"自動（軽量モデルを優先）\u{1e}" +
-"既定では station が軽量モデルを自動で選びます。ここで選ぶと、つつくたびにまずこのモデルを試します。\u{1e}" +
-"「つつく」のモデル\u{1e}" +
 "利用可能な station\u{1e}" +
 "既定のコンテキスト上限\u{1e}" +
 "個別に上限を選んでいないチャットはここで圧縮\u{1e}" +
@@ -10532,8 +10514,6 @@ let ko_packed : String =
 "워크스페이스 플러그인\u{1e}" +
 "데스크톱과 넓은 화면의 창 모서리에 실행 중인 에이전트 수와 실시간 토큰 출력 속도를 표시하며, 미니(Mini)·그래프 포함·목록 확장 모드를 자유롭게 전환할 수 있습니다\u{1e}" +
 "실시간 속도 오버레이\u{1e}" +
-"대화에서 텍스트를 선택하면 인용 버튼 옆에 '콕 찌르기'를 표시하며, 경량 모델이 맥락을 읽고 바로 답변합니다\u{1e}" +
-"콕 찌르기\u{1e}" +
 "실험적 기능\u{1e}" +
 "Windows에서 4배 그레이스케일 안티앨리어싱과 극성별 감마 보정으로 글자를 그리고(유리 패널 포함), 화면 중국어 글꼴을 직접 고르지 않았으면 Noto Sans SC 가변 글꼴을 자동으로 씁니다. 끄면 바로 시스템 기본값으로 돌아갑니다\u{1e}" +
 "Windows 글자 렌더링 향상\u{1e}" +
@@ -10779,10 +10759,6 @@ let ko_packed : String =
 "\"{name}\"을(를) Bitwarden에 저장했습니다\u{1e}" +
 "웹사이트 / 호스트(선택)\u{1e}" +
 "https://example.com 또는 api.github.com\u{1e}" +
-"자동\u{1e}" +
-"자동(경량 모델 우선)\u{1e}" +
-"기본적으로 station이 경량 모델을 자동으로 고릅니다. 여기서 선택하면 콕 찌르기를 할 때마다 이 모델을 먼저 시도합니다.\u{1e}" +
-"콕 찌르기 모델\u{1e}" +
 "사용 가능한 station\u{1e}" +
 "기본 컨텍스트 상한\u{1e}" +
 "따로 상한을 고르지 않은 대화는 여기서 압축\u{1e}" +
@@ -13003,8 +12979,6 @@ let zh_packed : String =
 "工作区插件\u{1e}" +
 "在桌面端和宽屏窗口角落显示当前运行中的 agent 数量与实时 token 输出速度，支持极简（Mini）、带曲线与展开列表三档自由切换\u{1e}" +
 "实时速率悬浮窗\u{1e}" +
-"在对话中选中一段文字后，在引用按钮旁显示「戳一下」，由轻量模型读取上下文直接给出回复\u{1e}" +
-"戳一下\u{1e}" +
 "实验性功能\u{1e}" +
 "在 Windows 上以 4 倍灰度抗锯齿与极性 Gamma 校准绘制文字（含玻璃浮层），并在未手选界面中文字体时自动启用思源黑体可变字体；关闭后立即恢复系统默认\u{1e}" +
 "Windows 文字渲染增强\u{1e}" +
@@ -13250,10 +13224,6 @@ let zh_packed : String =
 "已将「{name}」保存到 Bitwarden\u{1e}" +
 "网站 / 主机（可选）\u{1e}" +
 "https://example.com 或 api.github.com\u{1e}" +
-"自动\u{1e}" +
-"自动（优先轻量模型）\u{1e}" +
-"默认由 station 自动挑选轻量模型；在这里选定后，每次戳一下都会先试这个模型。\u{1e}" +
-"戳一下的模型\u{1e}" +
 "可使用的 station\u{1e}" +
 "默认上下文上限\u{1e}" +
 "没单独选过上下文的对话到这里就自动压缩\u{1e}" +
@@ -15474,8 +15444,6 @@ let zh_tw_packed : String =
 "工作區外掛\u{1e}" +
 "在桌面端和寬螢幕視窗角落顯示目前執行中的 agent 數量與即時 token 輸出速度，支援極簡（Mini）、帶曲線與展開列表三檔自由切換\u{1e}" +
 "即時速率懸浮窗\u{1e}" +
-"在對話中選取一段文字後，在引用按鈕旁顯示「戳一下」，由輕量模型讀取上下文直接給出回覆\u{1e}" +
-"戳一下\u{1e}" +
 "實驗性功能\u{1e}" +
 "在 Windows 上以 4 倍灰階抗鋸齒與極性 Gamma 校準繪製文字（含玻璃浮層），並在未手選介面中文字體時自動啟用思源黑體可變字體；關閉後立即恢復系統預設\u{1e}" +
 "Windows 文字渲染增強\u{1e}" +
@@ -15721,10 +15689,6 @@ let zh_tw_packed : String =
 "已將「{name}」儲存到 Bitwarden\u{1e}" +
 "網站 / 主機（選填）\u{1e}" +
 "https://example.com 或 api.github.com\u{1e}" +
-"自動\u{1e}" +
-"自動（優先輕量模型）\u{1e}" +
-"預設由 station 自動挑選輕量模型；在這裡選定後，每次戳一下都會先試這個模型。\u{1e}" +
-"戳一下的模型\u{1e}" +
 "可使用的 station\u{1e}" +
 "預設上下文上限\u{1e}" +
 "沒單獨選過上下文的對話到這裡就自動壓縮\u{1e}" +

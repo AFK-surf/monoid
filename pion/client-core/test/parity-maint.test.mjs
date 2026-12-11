@@ -286,8 +286,9 @@ const final = (file) => {
 
 before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "parity-maint-"));
-  const bin = path.join(dir, "parity_cli");
-  execFileSync(pioncBin, ["build", "-o", bin, "pion/client-core/packages/parity_cli"], { cwd: repoRoot, stdio: "inherit" });
+  // (one build shared by the suites a run takes together, `PION_PARITY_BIN`, else its own)
+  const bin = process.env.PION_PARITY_BIN || path.join(dir, "parity_cli");
+  if (!process.env.PION_PARITY_BIN) execFileSync(pioncBin, ["build", "-o", bin, "pion/client-core/packages/parity_cli"], { cwd: repoRoot, stdio: "inherit" });
   pion = new Pion(bin);
   fixture = path.join(dir, "old.db");
   await made_old(fixture);

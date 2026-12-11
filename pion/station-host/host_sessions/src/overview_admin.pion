@@ -6,6 +6,7 @@ import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
+import "station_drivers"
 import "station_sys"
 
 extern "C" fn host_disk_space(path : Ptr, out_free : Ptr, out_total : Ptr) -> Int
@@ -257,6 +258,11 @@ fn build_overview_fields(
     ("disk", disk_space_json(data)),
     ("logins", base_codec::json_arr(logins_arr)),
     ("apiProviders", base_codec::json_arr(api_providers_overview_json())),
+    ("ultraRuntimes", {
+      let ur : Array[base_codec::Json] = []
+      for h in station_drivers::ultra_harnesses() { ur.push(base_codec::json_str(h.runtime)) }
+      base_codec::json_arr(ur)
+    }),
     ("machineLogins", base_codec::json_arr(machine_arr)),
     ("rigs", base_codec::json_arr([])),
     ("sessionRuntimeChange", base_codec::json_bool(true)),

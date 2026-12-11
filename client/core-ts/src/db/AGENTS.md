@@ -22,7 +22,7 @@
 
 ## Cold-open database work (`client/core-ts/test/cold-open.test.ts`)
 
-- Opening a settings page first (with Home shown) must not read or decorate full station overviews: read only needed `station_part` columns (`schema.ts` `PART_COLUMNS`) with statement counts constant at 5x chat logs.
+- Opening a settings page first (with Home shown) must not read or decorate full station overviews: read only needed `station_part` columns (`schema.ts` `PART_COLUMNS`) with statement counts constant at 5x chat logs, but for `cache.usage`'s pages (`kept-cache.ts` `CacheUsageRead`: one statement of at most `CACHE_ROWS_STEP` rows a turn, their number growing with the rows counted).
 - The room (`data.ts` `TRANSCRIPTS_KEPT_PHONE`/`TRANSCRIPTS_KEPT_DESKTOP`) counts agents' transcripts alone, of `log_bytes` (`kept-cache.ts` `transcriptsUsed`, characters of their JSON as every `log_bytes` count is), never the file: messages, kept files and Markdown trees never take it. Letting a transcript go drops only its own cached items (`logs.ts` `evict`).
 - Read `cache.usage` from trigger-maintained `log_bytes` (`schema.ts` `ensureLogBytes`) and kept files from `part_bytes` (`client/core-ts/src/drive-kept.ts` `ensurePartBytes`), never summing raw rows. Let read-only calls yield to the page's first values (`store.ts` `turn`). Mutating calls never wait (rule 5).
 - Opening a chat first performs zero writes before its first values: buffer view notes, Markdown trees, and opened-log markers in `Data` and flush in one transaction afterward (`data.ts` `flushMd` at `store.ts` `turn` and on close). Preload reply trees in one query (`MdStore.preload`) with constant statements at 5x chats. Replies read ahead (`md-ahead.ts`) must not be re-read on open.

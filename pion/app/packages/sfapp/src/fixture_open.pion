@@ -199,6 +199,24 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
     }
     "chat-agent" | "chat-agent-working" | "chat-agent-unsaid" | "chat-agent-context" | "chat-agent-compacted" | "chat-agent-screens" => open_agent(src, r, "s-c1")
     "chat-jobs" => open_chat_jobs(src, r)
+    // (侧边问 over a passage of its agent's: the workspace's new chat beside it, its draft led by a mark to the chat and
+    // the passage quoted; on a phone in a sheet over it)
+    "chat-side-new" | "chat-side-sheet" => {
+      sf::set_words(sfbase::fill)
+      let by = sfbase::By::{ name: "Claude", agent: "claude", maker: "", runtime: "claude", picture: "", from: "" }
+      let m = sfbase::Message::{ ..sfbase::message_of(codec::Json::Object(collections::ordered_map_new())), ts: "m-side", author_kind: "agent", text: fix_side_passage, by }
+      sfpages::side_ask(src, r, Option::None, "", Some((fix_side_passage, m)), if mode == "chat-side-sheet" { 390.0 } else { 1280.0 })
+    }
+    // (sent: the chat it made shown in the new one's place beside it)
+    "chat-side-sent" => {
+      sf::set_words(sfbase::fill)
+      sfdesk::side_tab_open(src, r, sfpages::side_tab_of(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "Willow" }))
+    }
+    // (the same on a phone: in the sheet over it)
+    "chat-side-sheet-sent" => {
+      sf::set_words(sfbase::fill)
+      (sfbase::side_chat_open.v)(src, r, sfpages::side_tab_of(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "Willow" }), 390.0)
+    }
     "chat-subchats-pop" | "chat-subchats-many" | "chat-subchats-watch" | "chat-subchats-one" | "chat-subchats-one-note" | "chat-subchats-tall" | "chat-subchats-done-only" | "chat-subchats-done-many" | "chat-subchats-idle" =>
     open_subchats(src, r)
     "chat-job" => {
@@ -493,9 +511,9 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
   if mode == "files-add-folder" {
     sfpages::add_favorite_folder(src, "ws1", sfpages::favorite_stations(src, "ws1"))
   }
-  // (the workspaces' panel on a wide frame, as the rail's workspace opens it: its foot's ways out, the invite link's
-  // with them)
-  if mode == "workspaces-wide" {
+  // (the workspaces' panel on a wide frame, as the rail's workspace opens it (home-workspaces-*-list: over a dozen
+  // of them): its foot's ways out, the invite link's with them)
+  if mode == "workspaces-wide" || mode.ends_with("-list") && mode.starts_with("home-workspaces") {
     sf::set_words(sfbase::fill)
     sfpages::open_workspaces(src, sf::Anchor::Unanchored)
   }
@@ -1156,6 +1174,10 @@ fn open_web_fixture(mode : String) -> Unit {
   sfbase::web_session(at) |> ignore
   sfbase::app.nav.push(sfbase::Page::WebPage(at))
 }
+
+///|
+/// The passage of the chat's agent's asked aside in its fixture modes (chat-side-new, chat-side-sheet).
+let fix_side_passage : String = "先把 CI 里失败的两个用例修好，再打 beta 包。"
 
 ///|
 /// A message of rich Markdown, as the core's tree says it, and what of it is picked (its words a line a paragraph, the

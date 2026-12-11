@@ -1038,7 +1038,7 @@ test("cache.usage's chats and cache.clear's forgetting: the same rows, counts, t
     store.openMediaTables();
     return store;
   };
-  const dump = (sql) => Object.fromEntries(["entry", "letter", "transcript", "file_kept", "md_kept", "thread_member", "thread"].map((t) => [t, sql.all(`SELECT * FROM ${t} ORDER BY 1, 2, 3`).map((r) => r.map(num))]));
+  const dump = (sql) => Object.fromEntries(["entry", "letter", "transcript", "file_kept", "md_kept", "thread_member", "thread", "log_bytes", "log_bytes_done"].map((t) => [t, sql.all(`SELECT * FROM ${t} ORDER BY ${t === "log_bytes_done" ? "1, 2" : "1, 2, 3"}`).map((r) => r.map(num))]));
   const TITLES = [{}, { title: "名" }, { autoTitle: 3 }, { surface: "chat", firstText: "x", channelName: null }, { channel: "D1", channelName: "dev" }, null, { title: ["no"] }];
   for (let seed = 1; seed <= 12; seed++) {
     const rng = makeRng(0xcac4e + seed);

@@ -2096,7 +2096,7 @@ export interface RailView {
 
 /** One experimental feature shown in 设置 › 实验性功能. */
 export interface ExperimentalItem {
-	/** The feature's id in `FEATURES` (`board`, `selectionIntent`, …). */
+	/** The feature's id in `FEATURES` (`board`, `cmdQuote`, …). */
 	id: string;
 	/** Whether this feature is currently turned on on this device. */
 	enabled: boolean;
@@ -2253,6 +2253,8 @@ export interface PrefsView {
 	driveFavorites?: Record<string, string>;
 	/** Workspace IDs in the order chosen on this device. New memberships follow them. */
 	workspaceOrder?: string[];
+	/** Workspace IDs kept on the rail on this device, each pressed to switch to it at once; the rest are chosen from the list. */
+	workspacePinned?: string[];
 	/**
 	 * Workspace IDs shown each in a window of its own on this desktop (Open in New Window on the rail), opened
 	 * again as the app starts; one no longer a membership is left out.
@@ -2277,11 +2279,6 @@ export interface PrefsView {
 	rateOverlay?: string;
 	/** How files dragged into a chat go unless the chat says otherwise (`dropFiles`): file, or (none) path. */
 	dropAs?: string;
-	/**
-	 * The model Poke (the selection-intent helper) asks on this device: `<runtime> <model>` as the `pick` view names them (runtime `claude`,
-	 * `codex`, `agy` or `dsh`, one space, the model's id), or (none) a small one the station chooses.
-	 */
-	pokeModel?: string;
 	/**
 	 * How the composer sends on this device (快捷键): `mod`, ⌘Enter (Ctrl+Enter elsewhere), Enter and ⇧Enter a new
 	 * line; or (none) Enter, ⇧Enter a new line. A screen's keyboard's Enter is a new line whatever this says.

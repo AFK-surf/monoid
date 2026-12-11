@@ -683,8 +683,36 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     sess.rt.run_ready()
     return if feed.is_some() { budget_pending_wire(sess) } else { ok_resp(base_codec::json_bool(true)) }
   }
+  if op == "budget.close" {
+    sess.core.stop()
+    match sess.direct_sql {
+      Some(ds) => {
+        ds.close()
+        sess.direct_sql = None
+      }
+      None => ()
+    }
+    return ok_resp(base_codec::json_bool(true))
+  }
+  if op == "budget.sqlRun" {
+    return match sess.direct_sql {
+      Some(ds) =>
+      match ds.run_sql(j_s(args, "sql"), get_arr(args, "params")) {
+        Ok(n) => ok_resp(base_codec::json_int(n))
+        Err(e) => err_resp(e)
+      }
+      None => err_resp("budget.sqlRun requires direct sqlite")
+    }
+  }
   if op != "budget.open" { return err_resp("unknown budget operation") }
   sess.core.stop()
+  match sess.direct_sql {
+    Some(ds) => {
+      ds.close()
+      sess.direct_sql = None
+    }
+    None => ()
+  }
   sess.fixture_replies.clear()
   sess.fixture_unanswered.clear()
   sess.fixture_net.clear()
@@ -693,7 +721,17 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     Some(start) => sess.rt = effect::Runtime::new_at(None, start)
     None => ()
   }
-  let sh = make_real_sqlite_shell(sess.rt, world, random_seed=j_oi(args, "randomSeed"))
+  let sh = match j_os(args, "dbPath") {
+    Some(db_path) =>
+    match DirectSql::open(db_path, j_s(args, "pragma"), false) {
+      Ok(ds) => {
+        sess.direct_sql = Some(ds)
+        make_direct_sqlite_shell(sess.rt, ds, random_seed=j_oi(args, "randomSeed"))
+      }
+      Err(e) => return err_resp(e)
+    }
+    None => make_real_sqlite_shell(sess.rt, world, random_seed=j_oi(args, "randomSeed"))
+  }
   sess.db = if j_b(args, "openAccount") {
     match store::open_account_db(sh, "budget", slack_read=Some(sync::slack_read_item)) {
       sql::SqlResult::Ok(h) => h.db

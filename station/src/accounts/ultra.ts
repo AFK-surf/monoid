@@ -67,11 +67,18 @@ export type UltraHarness = {
   sessionModel: (model: string) => string;
 };
 
-/// Whether Pi said, failing, that it is from before 1.9.0: it knows no such provider (1.6 to 1.8), or no `auth login`
-/// or `auth check` at all (0.87 to 1.5: `Unknown auth command "login"`).
+/// Whether Pi said, failing, that it is from before 1.9.0: it knows no such provider (1.6 to 1.8), no `auth login`
+/// or `auth check` (0.87 to 1.5: `Unknown auth command "login"`), or no `auth` subcommand at all (before 0.87: treats
+/// `auth login` as a prompt with no API key, or refuses `--json` on `auth check`).
 const piTooOld = (output: string) => {
   const lower = output.toLowerCase();
-  return lower.includes("unknown provider") || lower.includes("unknown auth command") || (lower.includes("google-ai-ultra") && lower.includes("not found"));
+  return (
+    lower.includes("unknown provider") ||
+    lower.includes("unknown auth command") ||
+    lower.includes("unknown option: --json") ||
+    (lower.includes("no api key found") && lower.includes("/login")) ||
+    (lower.includes("google-ai-ultra") && lower.includes("not found"))
+  );
 };
 
 /// The harnesses, by runtime.

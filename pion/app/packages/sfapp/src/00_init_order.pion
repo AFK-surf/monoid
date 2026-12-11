@@ -1420,6 +1420,14 @@ let init_app : Unit = {
   sfbase::folder_pick_asked.v = sfpages::folder_pick
   // a page's own key made as nodes (sfpages' chat page: Space): the tape's page brought over first, as the old page's
   sfbase::page_for_key.v = sfdesk::tape_page_for_key
+  // (a side chat beside its chat: a sheet over it on a phone, a tab of its side panel elsewhere)
+  sfbase::side_chat_open.v = fn(src, r, tab, w) {
+    if sf::layout(w) is sf::Layout::Small {
+      open_side_sheet(src, r, tab)
+    } else {
+      sfdesk::side_tab_open(src, r, tab)
+    }
+  }
   // an agent's card's jobs (sfpages): the chat's services and jobs as the screen shows them
   sfbase::chat_jobs_open.v = fn(src, r, w) {
     if sf::layout(w) is sf::Layout::Small {
