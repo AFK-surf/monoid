@@ -2338,9 +2338,13 @@ export class Hub {
 
   /// After a restart: resume cut-off turns (those not taken up with their runtime), then deliver whatever is still
   /// pending. On a non-update restart (no handover.json), cut-off turns are ended cleanly and await manual resume
-  /// instead of auto-spawning every runtime process at once.
+  /// instead of auto-spawning every runtime process at once, unless the station is set to take them up after a crash
+  /// (`resumeAfterCrash`): then each turn under way that said no state and asks nothing is taken up, once: one cut off
+  /// again as it went on (a crash it may bring on itself) is left for a person, so a crash loop never runs on by itself
+  /// (store.ts `crashResumable`).
   recover() {
     const manualResume = this.nonUpdateRestart;
+    const resumeAfterCrash = manualResume && this.config().resumeAfterCrash;
     this.nonUpdateRestart = false;
     // Those a restart before cut off that nobody took up or let be since are offered again (a second restart lost
     // them while they were kept in memory alone).
@@ -2357,7 +2361,7 @@ export class Hub {
     for (const row of running) {
       // Taken up from the previous station: its turn runs on.
       if (this.adopted.has(row.key) || !this.online(row)) continue;
-      if (manualResume) {
+      if (manualResume && !(resumeAfterCrash && this.store.crashResumable(row.key))) {
         log.info("hub", "turn cut off by non-update restart; awaiting manual resume", { session: row.key });
         void this.actor(row).cutOffByRestart().then((interrupted) => {
           if (!interrupted) return;

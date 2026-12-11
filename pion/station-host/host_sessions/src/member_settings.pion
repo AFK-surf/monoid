@@ -259,12 +259,14 @@ fn agent_env_put(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_http::
   reply(200,base_codec::json_stringify(base_codec::json_obj([("env",agent_env_view(cfg))])))
 }
 
-// How a session goes on once its prompt cache is over (context.ts).
+// How a session goes on once its prompt cache is over, and whether a turn a crash cut off is taken up again by
+// itself, once (context.ts).
 fn context_view(cfg : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj([
     ("afreshWhenCold",base_codec::json_bool(prop(cfg,"afreshWhenCold") is Bool(true))),
     ("afreshAbove",match prop(cfg,"afreshAbove") { Num(n,r) if n >= 0.0 && n == n && n - n == 0.0 => base_codec::Json::Num(n,r); _ => base_codec::json_int(1) }),
     ("agyColdAfterHour",base_codec::json_bool(prop(cfg,"agyColdAfterHour") is Bool(true))),
+    ("resumeAfterCrash",base_codec::json_bool(prop(cfg,"resumeAfterCrash") is Bool(true))),
   ])
 }
 
@@ -275,14 +277,17 @@ fn context_settings(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_htt
   let on = base_codec::json_get(body,"afreshWhenCold")
   let above = base_codec::json_get(body,"afreshAbove")
   let agy = base_codec::json_get(body,"agyColdAfterHour")
-  if on.is_none() && above.is_none() && agy.is_none() { return said(400,"no context setting given") }
+  let resume = base_codec::json_get(body,"resumeAfterCrash")
+  if on.is_none() && above.is_none() && agy.is_none() && resume.is_none() { return said(400,"no context setting given") }
   match on { Some(Bool(_)) | None => (); _ => return said(400,"afreshWhenCold is true or false") }
   match agy { Some(Bool(_)) | None => (); _ => return said(400,"agyColdAfterHour is true or false") }
+  match resume { Some(Bool(_)) | None => (); _ => return said(400,"resumeAfterCrash is true or false") }
   match above { Some(Num(n,_)) if n >= 0.0 && n - n == 0.0 => (); None => (); _ => return said(400,"afreshAbove is a nonnegative amount in USD") }
   match save_config(w,owner,fn(fields : Array[(String,base_codec::Json)]) -> Unit {
     match on { Some(Bool(true)) => base_codec::json_obj_set(fields,"afreshWhenCold",base_codec::json_bool(true)); Some(_) => fields_drop(fields,"afreshWhenCold"); None => () }
     match above { Some(Num(n,r)) => if n == 1.0 { fields_drop(fields,"afreshAbove") } else { base_codec::json_obj_set(fields,"afreshAbove",base_codec::Json::Num(n,r)) }; _ => () }
     match agy { Some(Bool(true)) => base_codec::json_obj_set(fields,"agyColdAfterHour",base_codec::json_bool(true)); Some(_) => fields_drop(fields,"agyColdAfterHour"); None => () }
+    match resume { Some(Bool(true)) => base_codec::json_obj_set(fields,"resumeAfterCrash",base_codec::json_bool(true)); Some(_) => fields_drop(fields,"resumeAfterCrash"); None => () }
   }) { Err(e) => return said(400,e); Ok(_) => () }
   overview_changed(owner)
   reply(200,base_codec::json_stringify(context_view(config_now(w,owner.data))))

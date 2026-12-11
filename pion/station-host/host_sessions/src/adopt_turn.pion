@@ -59,8 +59,9 @@ fn login_of(w : World, data : String, profile : String) -> (String, Option[Strin
 
 // As the station starts, after the runners left were found (`take_up_left`): each turn left under way on one (a
 // session's, or a Codex app-server its profile's sessions share) is followed; every other turn left under way (one
-// `handed` names, or a running session's) is ended as cut off.
-fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false) -> Unit {
+// `handed` names, or a running session's) is ended as cut off. `crash_resume`: a restart no update made, the station
+// set to take up what it cut off (config.json `resumeAfterCrash`, hub.ts `recover`).
+fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false, crash_resume~ : Bool = false) -> Unit {
   register_adopted_served_sessions(w, db, owner)
   let runners = station_drivers::runners_dir(owner.data, "/")
   let ids : Array[String] = []
@@ -72,14 +73,14 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
         Ok(_) => ()
         Err(why) => {
           io_eprintln(w, "handover: a turn left under way not taken up (" + why + ")")
-          end_cut_off(w, e, db, owner, key, turn)
+          left_not_taken_up(crash_resume, key, turn, fn(k : String, t : String) -> Unit { end_cut_off(w, e, db, owner, k, t) })
         }
       }
       None => ()
     }
   }
   // (each Codex app-server left with turns under way on it: taken up as its profile's, those turns followed)
-  follow_codex_turns(w, s, e, db, owner, handed)
+  follow_codex_turns(w, s, e, db, owner, handed, crash_resume~)
   adopt_cut_off_turns_with(
     e,
     db,
@@ -90,8 +91,17 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     fn(key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, e, db, owner, key, turn, tid) },
     fn(key : String, turn : String) -> Unit { end_cut_off(w, e, db, owner, key, turn) },
     fn(msg : String) -> Unit { io_eprintln(w, msg) },
+    crash_resume~,
   )
   register_adopted_served_sessions(w, db, owner)
+}
+
+// A turn left under way whose runner was found but could not be followed (`follow_left_turn`, codex_runner.pion
+// `follow_codex_host`): after a crash with the station set to take such turns up, left under way for
+// `adopt_cut_off_turns_with` to judge as every other (hub.ts `takeUp` hands one it could not adopt to `recover`);
+// otherwise ended as cut off.
+fn left_not_taken_up(crash_resume : Bool, key : String, turn : String, end : (String, String) -> Unit) -> Unit {
+  if !crash_resume { end(key, turn) }
 }
 
 fn adopt_cut_off_turns_with(
@@ -104,6 +114,7 @@ fn adopt_cut_off_turns_with(
   on_auto_resume : (String, String, Int64) -> Unit,
   on_end_cut_off : (String, String) -> Unit,
   log_err : (String) -> Unit,
+  crash_resume~ : Bool = false,
 ) -> Unit {
   // (what no process here runs, whatever its runtime, a handover named or not: the store says what was under way, and
   // its runner, if any was left, is gone or ended by now, warm.pion `take_up_left_from`)
@@ -116,7 +127,9 @@ fn adopt_cut_off_turns_with(
   for key in rest.keys() {
     if owner.active.contains(key) { continue }
     match turn_left_under_way(db, key, handed.get(key)) {
-      Some(turn) if auto_resume_cut_off => {
+      // (after a crash, once: one cut off as it went on from one cut off is a crash it may bring on itself, left for a
+      // person so a crash loop never runs on by itself)
+      Some(turn) if auto_resume_cut_off || (crash_resume && crash_resumable(db, key)) => {
         let tid = match db.first("SELECT thread FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
           Ok(Some(r)) => int_column(r, "thread")
           _ => 0L
