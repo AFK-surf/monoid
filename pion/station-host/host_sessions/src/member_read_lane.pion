@@ -442,9 +442,12 @@ fn MemberReadLane::serve(self : MemberReadLane, w : World, queue : Channel[LaneJ
     match queue.recv() {
       None => break
       Some(job) => {
-        // (taken once the station began to stop, its reads cancelled: told so, never read to be cut short)
+        // (taken once the station began to stop, its reads cancelled: told so, never read to be cut short;
+        // `SharedOf` and `SessionsOf` carry their own per-job cancel token and are drained by
+        // `drain_shared_for_handover` before `stop_member_read_lane` sets `self.stopped`)
+        let handover_drain_job = match job { SharedOf(_) | SessionsOf(_) => true; _ => false }
         match conn {
-          Some(c) if self.stopped.load() == 0 && !host_runtime::cancelled(active_read_cancel()) => {
+          Some(c) if self.stopped.load() == 0 && (handover_drain_job || !host_runtime::cancelled(active_read_cancel())) => {
             self.before_next(c)
             let tok = job.asker()
             self.run(w, c, job)

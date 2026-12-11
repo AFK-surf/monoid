@@ -882,8 +882,11 @@ export class Copies {
 
   /// What a station answered to the `asked`th `replica.hello` says of its taking copies (`#hellosAsked`).
   #heardAccepts(peer: string, asked: number, accepts: boolean): void {
-    // (asked before the station last refused copies: its word of accepting is older than that refusal)
-    if (!accepts || asked > (this.#refusedAt.get(peer) ?? 0)) this.#peerAccepts.set(peer, accepts);
+    // (asked before the station's last accepted status update: ignore stale replies in either direction)
+    if (asked > (this.#refusedAt.get(peer) ?? 0)) {
+      this.#peerAccepts.set(peer, accepts);
+      this.#refusedAt.set(peer, asked);
+    }
   }
 
   #sayHello(ws: string, peer: string, formerly = this.#was, acceptCopies = this.#acceptingCopies()): Promise<"up" | "old" | "away"> {
@@ -943,6 +946,7 @@ export class Copies {
     if (heads !== undefined) this.#peerPatch.set(peer, heads.includes("patch"));
     const prev = this.#peerAccepts.get(peer);
     this.#peerAccepts.set(peer, acceptCopies);
+    this.#refusedAt.set(peer, this.#hellosAsked);
     if (prev !== acceptCopies) this.#changed(0);
     // (it is up: what it holds asked of it again, and brought level where it is one of those that keep this one's)
     const k = this.#keeping.get(`${ws}\n${peer}`);

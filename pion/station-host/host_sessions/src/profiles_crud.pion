@@ -150,7 +150,11 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
       // (accounts/index.ts `putProfile`: one turned on again is back from its login's cooldown, its allowance read anew)
       if !was_enabled && !(prop(next_prof, "enabled") is Bool(false)) {
         self.login_cooldown.clear(id)
-        let _ = self.submit_quota(id, next_prof, None)
+        if is_local_claude_setup_token(w, self.data, next_prof) {
+          let _ = self.token_quota(w, db, owner, id, false, None)
+        } else {
+          let _ = self.submit_quota(id, next_prof, None)
+        }
       }
       if field(next_prof,"runtime") == "acp" && (body_keys.contains("acp") || body_keys.contains("env") || body_keys.contains("home")) {
         match db.all("SELECT key FROM sessions WHERE profile=?1 AND runtime='acp' AND archived_at IS NULL", [base_codec::json_str(id)]) {
