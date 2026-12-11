@@ -120,7 +120,7 @@ rule Person_Approve:
 rule New_Keeps_Root:
     [ !OnPerson(root, ~a), !Signer(~k), !Shown(h(<pk(~k), wk>)) ]
   --[ SaidRoot(root, pk(~a), pk(~k)) ]->
-    [ !Waits(~k, root, root) ]
+    [ !KeptRoot(~k, root), !Waits(~k, root, root) ]
 
 rule New_Takes:
     [ !Waits(~k, root, pk(t)), In(<'pdevice', root, pkOn, wkOn, pk(t), sign(<'pdevice', root, pkOn, wkOn>, t)>) ]
@@ -128,7 +128,7 @@ rule New_Takes:
     [ !Waits(~k, root, pkOn) ]
 
 rule New_Joins_Late:
-    [ !Waits(~k, root, pk(~k)) ]
+    [ !KeptRoot(~k, root), !Waits(~k, root, pk(~k)) ]
   --[ JoinedLate(pk(~k), root) ]->
     [ ]
 
