@@ -37,6 +37,7 @@ case "$1 $2" in
 esac
 echo "$*" >> "$S/rest"
 case "$1 $2" in
+  "repo view") n=r$(($(cat "$S/rn" 2>/dev/null || echo 0) + 1)); echo "${n#r}" > "$S/rn"; serve repo ;;
   "api rate_limit") serve ratelimit ;;
   "api repos/"*)
     case "$2" in */check-runs*) serve checkruns ;; */status*) serve statuses ;; *) serve head ;; esac ;;
@@ -325,6 +326,26 @@ for i in 2 3 4 5; do put $i graphql 'Bad Gateway' 1; put $i sha '' 1; echo 'gh: 
 put 6 graphql "$GREEN"
 EVERY=30 ci 0 "REST's 429, then passed"; once "REST's 429" "GitHub's REST quota is spent until 2026-12-11T02:01:30Z (UTC)"
 slept "REST's 429" "30 60 60 60 60"
+# gh pr checks meeting GraphQL's limit says nothing: a limit, and no more calls in that look
+clocked; put 1 graphql "$PENDING"; put all ratelimit "4000 $((T0 + 300)) $((T0 + 900))"
+put 2 graphql 'Bad Gateway' 1; put 2 sha aaa; put 2 cross false; put 2 checks '' 1; put 2 checkruns 0; put 2 statuses 0
+put 2 runs "$RUNNING"; echo 'GraphQL: API rate limit already exceeded for user ID 1.' > "$S/2.checks.err"; put 3 graphql "$GREEN"
+EVERY=30 ci 0 "gh pr checks at a limit, then passed"; slept "gh pr checks at a limit" "30 870"
+once "gh pr checks at a limit" "GitHub's GraphQL quota is spent until 2026-12-11T02:15:00Z (UTC)"
+! grep -qE 'check-runs|/status|run list' "$S/rest" || fail "gh pr checks at a limit: asked on: $(cat "$S/rest")"
+# A check named after a secondary limit, in an answer that reads (more check runs than one query reads): no limit
+clocked; put all graphql "$(jq -c '.data.repository.pullRequest.commits.nodes[0].commit.checkSuites.pageInfo.hasNextPage = true' <<< "$(pr aaa 'secondary rate limit tests:COMPLETED:SUCCESS')")"
+put all sha aaa; put all cross false; put all checks '[{"name":"secondary rate limit tests","bucket":"pass","link":"l"}]'; put all runs "$DONE"
+EVERY=30 ci 0 "a check named after a secondary limit"; not_said "a check named after a secondary limit" "quota is spent"
+# The repository from gh (no clone here: GIT_DIR as a hook sets it would find one), which met a limit: waited out,
+# then asked again; another failure is 2 as before
+clocked; put all ratelimit "4000 $((T0 + 300)) $((T0 + 600))"; put r1 repo '' 1
+echo 'GraphQL: API rate limit already exceeded for user ID 1.' > "$S/r1.repo.err"; put all repo o/r; put all graphql "$GREEN"
+cd "$S"; GIT_DIR=$S/no-git EVERY=30 ends 0 "ci-wait: the repository at a limit" "$D/ci-wait.sh" 5; cd - > /dev/null
+once "the repository at a limit" "GitHub's GraphQL quota is spent until 2026-12-11T02:10:00Z (UTC)"; said "the repository at a limit" "PR #5 o/r at aaa"
+clocked; put all repo '' 1; echo 'gh: Not Found (HTTP 404)' > "$S/all.repo.err"
+cd "$S"; GIT_DIR=$S/no-git EVERY=30 ends 2 "ci-wait: the repository not found" "$D/ci-wait.sh" 5; cd - > /dev/null
+said "the repository not found" "Not Found (HTTP 404)"
 # A spent REST quota, where GraphQL failed otherwise: none counted unread either; it waits for REST's reset
 clocked; put 1 graphql "$PENDING"; put all ratelimit "0 $((T0 + 300))"
 for i in 2 3 4 5; do put $i graphql 'Bad Gateway' 1; put $i sha '' 1; echo 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' > "$S/$i.sha.err"; done
@@ -356,6 +377,12 @@ printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: %s\r\n
 put 3 graphql "$RGREEN"
 EVERY=30 rw 0 "a limit beside part of a run"; no_rest "run-wait: a limit beside part of a run" "^api repos/o/r/actions/runs/9 "
 once "run-wait: a limit beside part of a run" "GitHub's GraphQL quota is spent until 2026-12-11T02:10:00Z"
+# (two runs, the first meeting a limit: the second is not asked before the reset)
+TWO_G=$(jq -c --argjson s "$(suite 10 test:COMPLETED:SUCCESS | jq .data.repository.object.checkSuites.nodes[0])" \
+  '.data.repository.object.checkSuites.nodes += [$s]' <<< "$RGREEN")
+clocked; put all head aaa; spent 1 $((T0 + 600)); put all graphql "$TWO_G"
+EVERY=30 ends 0 "run-wait: two runs, a limit at the first" "$D/run-wait.sh" o/r 9 10
+said "run-wait: two runs, a limit at the first" "all runs succeeded: 9 10"; looks "run-wait: two runs, a limit at the first" 3
 # (a run whose first look met a limit, then unread too often: 2 as ever, saying so)
 clocked; put all head aaa; spent 1 $((T0 + 600))
 EVERY=30 rw 2 "a limit at first, then 3 unread"; said "run-wait: a limit at first, then 3 unread" "cannot read run 9 for 3 looks in a row"

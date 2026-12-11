@@ -24,10 +24,6 @@
 set -u
 pr=${1:?usage: ci-wait.sh <PR number> [owner/name]}
 repo=${2:-}
-if [ -z "$repo" ]; then
-  repo=$(git remote get-url origin 2>/dev/null | sed -nE 's#.*github\.com[:/]([^/]+/[^/]+)$#\1#p' | sed 's/\.git$//')
-  [ -n "$repo" ] || repo=$(gh repo view --json nameWithOwner -q .nameWithOwner) || exit 2
-fi
 every=${CI_WAIT_EVERY:-30}
 most=${CI_WAIT_UNREAD:-20}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ci-wait.XXXXXX") || exit 2
@@ -59,7 +55,8 @@ limited() {
   left=$(header x-ratelimit-remaining)
   reset=$(header x-ratelimit-reset)
   jq -se 'any(.[]; any(.errors[]?; .type == "RATE_LIMIT"))' <<< "$1" > /dev/null 2>&1 && rl=1 || rl=
-  [ -n "$ra$rl" ] || [ "$code" = 429 ] || [ "$left" = 0 ] || grep -qi 'secondary rate limit' <<< "$1" || return 1
+  [ -n "$ra$rl" ] || [ "$code" = 429 ] || [ "$left" = 0 ] || jq -se 'any(.[] | objects; [.message, .errors[]?.message] | any(strings | test("secondary rate limit"; "i")))' <<< "$1" > /dev/null 2>&1 ||
+    return 1
   case "$ra" in *[!0-9]*) ra= ;; esac
   case "$reset" in *[!0-9]*) reset= ;; esac
   if [ -n "$ra" ]; then
@@ -73,16 +70,36 @@ limited() {
   [ "$wake" -gt "$t" ] || wake=$((t + 1))
   echo "$wake"
 }
-# Where gh's own REST (or GraphQL) calls said a limit was reached (its words in $tmp/rest.err: a rate limit, or 429),
-# when to ask again: REST's reset where `gh api rate_limit` (free) says none of REST's quota is left, else a minute.
+# Where gh's own commands said a limit was reached (their words in $tmp/rest.err: a rate limit, or 429), when to ask
+# again and which quota: GraphQL's where they named it (gh repo view, pr view and pr checks ask GraphQL), else REST's.
+# The reset is what `gh api rate_limit` (free) says of that quota (REST's only where none of it is left), else a minute.
 rest_limited() {
-  local t core wake
+  local t core_left core_reset gq_reset kind wake=
   grep -Eqi 'rate limit|HTTP 429|too many requests' "$tmp/rest.err" 2>/dev/null || return 1
   t=$(now)
-  core=$(gh api rate_limit --jq '.resources.core | "\(.remaining) \(.reset)"' 2>/dev/null)
-  case "$core" in "0 "[0-9]*) wake=${core#0 } ;; *) wake=$((t + 60)) ;; esac
+  read -r core_left core_reset gq_reset <<< "$(gh api rate_limit \
+    --jq '"\(.resources.core.remaining) \(.resources.core.reset) \(.resources.graphql.reset)"' 2>/dev/null)"
+  if grep -qi graphql "$tmp/rest.err"; then
+    kind=GraphQL
+    wake=${gq_reset:-}
+  else
+    kind=REST
+    [ "${core_left:-}" != 0 ] || wake=${core_reset:-}
+  fi
+  case "$wake" in '' | *[!0-9]*) wake=$((t + 60)) ;; esac
   [ "$wake" -gt $((t + every)) ] || wake=$((t + every))
-  echo "$wake"
+  echo "$wake $kind"
+}
+# Waits out a limit until $1 (epoch) of quota $2, saying so once until a look reads again (waiting).
+waiting=
+wait_out() {
+  local t
+  if [ -z "$waiting" ]; then
+    echo "GitHub's $2 quota is spent until $(utc "$1") (UTC): waiting until then (this is not a failure)"
+    waiting=1
+  fi
+  t=$(now)
+  sleep $(($1 > t ? $1 - t : 1))
 }
 # How often to look, by the GraphQL quota the last look found left ($tmp/rate: remaining and reset, epoch): every
 # interval while 2500 (half) or more is left, twice it under 2500, four times under 1000, and under 300 not until the
@@ -121,6 +138,19 @@ gap() {
   esac
 }
 
+# The repository: the current directory's, else gh's; a limit gh met is waited out, any other failure is 2 as before.
+if [ -z "$repo" ]; then
+  repo=$(git remote get-url origin 2>/dev/null | sed -nE 's#.*github\.com[:/]([^/]+/[^/]+)$#\1#p' | sed 's/\.git$//')
+  while [ -z "$repo" ]; do
+    repo=$(gh repo view --json nameWithOwner -q .nameWithOwner 2> "$tmp/rest.err") && break
+    w=$(rest_limited) || { cat "$tmp/rest.err" >&2; exit 2; }
+    wait_out $w
+  done
+  waiting=
+fi
+
+# A look, as one JSON: {sha, cross, more, checks: [{name, bucket, link, id}], runs: [{name, status, conclusion, url}]},
+# status and conclusion as REST says them (lower case).
 query='query($owner: String!, $name: String!, $pr: Int!) { rateLimit { remaining resetAt }
   repository(owner: $owner, name: $name) { pullRequest(number: $pr) { isCrossRepository headRefOid
     commits(last: 1) { nodes { commit { oid
@@ -164,6 +194,8 @@ by_rest() {
   # (it says nothing, exiting 1, both where the commit has no check yet and where it could not read them: the
   # commit's check runs and statuses, counted, say which; only on this way, once a look at most)
   if [ -z "$c" ]; then
+    # (a limit it met says nothing too: no more calls, the look met a limit)
+    ! grep -Eqi 'rate limit|HTTP 429|too many requests' "$tmp/rest.err" 2>/dev/null || return 1
     [ "$(gh api "repos/$repo/commits/$sha/check-runs?per_page=1" --jq .total_count 2>>"$tmp/rest.err")/$(
       gh api "repos/$repo/commits/$sha/status?per_page=1" --jq .total_count 2>>"$tmp/rest.err")" = 0/0 ] || return 1
     c='[]'
@@ -196,27 +228,21 @@ look() {
   fi
   l=$(by_rest 2>>"$tmp/rest.err" | jq -sce "$whole" 2>/dev/null) && { printf '%s\n' "$l"; return 0; }
   if w=$(rest_limited); then
-    echo "$w REST" > "$tmp/wake"
+    echo "$w" > "$tmp/wake"
     return 3
   fi
   return 1
 }
 # A look read into $got: 0; 1 where it could not be read. A limit reached is waited out, said once until when, and is
 # no look unread.
-waiting=
 read_look() {
-  local rc w kind t
+  local rc w kind
   while :; do
     got=$(look)
     rc=$?
     [ "$rc" = 3 ] || break
     read -r w kind < "$tmp/wake"
-    if [ -z "$waiting" ]; then
-      echo "GitHub's $kind quota is spent until $(utc "$w") (UTC): waiting until then (this is not a failure)"
-      waiting=1
-    fi
-    t=$(now)
-    sleep $((w > t ? w - t : 1))
+    wait_out "$w" "$kind"
   done
   waiting=
   [ "$rc" = 0 ] && pace

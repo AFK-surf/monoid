@@ -50,7 +50,8 @@ limited() {
   left=$(header x-ratelimit-remaining)
   reset=$(header x-ratelimit-reset)
   jq -se 'any(.[]; any(.errors[]?; .type == "RATE_LIMIT"))' <<< "$1" > /dev/null 2>&1 && rl=1 || rl=
-  [ -n "$ra$rl" ] || [ "$code" = 429 ] || [ "$left" = 0 ] || grep -qi 'secondary rate limit' <<< "$1" || return 1
+  [ -n "$ra$rl" ] || [ "$code" = 429 ] || [ "$left" = 0 ] || jq -se 'any(.[] | objects; [.message, .errors[]?.message] | any(strings | test("secondary rate limit"; "i")))' <<< "$1" > /dev/null 2>&1 ||
+    return 1
   case "$ra" in *[!0-9]*) ra= ;; esac
   case "$reset" in *[!0-9]*) reset= ;; esac
   if [ -n "$ra" ]; then
@@ -64,16 +65,36 @@ limited() {
   [ "$wake" -gt "$t" ] || wake=$((t + 1))
   echo "$wake"
 }
-# Where gh's own REST (or GraphQL) calls said a limit was reached (its words in $tmp/rest.err: a rate limit, or 429),
-# when to ask again: REST's reset where `gh api rate_limit` (free) says none of REST's quota is left, else a minute.
+# Where gh's own commands said a limit was reached (their words in $tmp/rest.err: a rate limit, or 429), when to ask
+# again and which quota: GraphQL's where they named it (gh repo view, pr view and pr checks ask GraphQL), else REST's.
+# The reset is what `gh api rate_limit` (free) says of that quota (REST's only where none of it is left), else a minute.
 rest_limited() {
-  local t core wake
+  local t core_left core_reset gq_reset kind wake=
   grep -Eqi 'rate limit|HTTP 429|too many requests' "$tmp/rest.err" 2>/dev/null || return 1
   t=$(now)
-  core=$(gh api rate_limit --jq '.resources.core | "\(.remaining) \(.reset)"' 2>/dev/null)
-  case "$core" in "0 "[0-9]*) wake=${core#0 } ;; *) wake=$((t + 60)) ;; esac
+  read -r core_left core_reset gq_reset <<< "$(gh api rate_limit \
+    --jq '"\(.resources.core.remaining) \(.resources.core.reset) \(.resources.graphql.reset)"' 2>/dev/null)"
+  if grep -qi graphql "$tmp/rest.err"; then
+    kind=GraphQL
+    wake=${gq_reset:-}
+  else
+    kind=REST
+    [ "${core_left:-}" != 0 ] || wake=${core_reset:-}
+  fi
+  case "$wake" in '' | *[!0-9]*) wake=$((t + 60)) ;; esac
   [ "$wake" -gt $((t + every)) ] || wake=$((t + every))
-  echo "$wake"
+  echo "$wake $kind"
+}
+# Waits out a limit until $1 (epoch) of quota $2, saying so once until a look reads again (waiting).
+waiting=
+wait_out() {
+  local t
+  if [ -z "$waiting" ]; then
+    echo "GitHub's $2 quota is spent until $(utc "$1") (UTC): waiting until then (this is not a failure)"
+    waiting=1
+  fi
+  t=$(now)
+  sleep $(($1 > t ? $1 - t : 1))
 }
 # How often to look, by the GraphQL quota the last look found left ($tmp/rate: remaining and reset, epoch): every
 # interval while 2500 (half) or more is left, twice it under 2500, four times under 1000, and under 300 not until the
@@ -180,7 +201,7 @@ read_run() {
   fi
   gh run view "$1" -R "$repo" --json status,conclusion,jobs 2>>"$tmp/rest.err" | jq -sce "$whole" 2>/dev/null && return 0
   if w=$(rest_limited); then
-    echo "$w REST" > "$tmp/wake"
+    echo "$w" > "$tmp/wake"
     return 3
   fi
   return 1
@@ -205,19 +226,23 @@ notes() {
 unread=()
 read_at=()
 first=1
-waiting=
 while :; do
   pending=0
   wake=
   k=0
   for id in "$@"; do
     k=$((k + 1))
+    # (a quota found spent this round is asked nothing more before its reset)
+    if [ -n "$wake" ]; then
+      pending=1
+      continue
+    fi
     rc=0
     run=$(read_run "$id" $((k - 1))) || rc=$?
     if [ "$rc" = 3 ]; then
       # (a limit reached: no look unread; this round waits until it ends)
       read -r w kind < "$tmp/wake"
-      if [ -z "$wake" ] || [ "$w" -lt "$wake" ]; then wake=$w; fi
+      wake=$w
       pending=1
       continue
     fi
@@ -260,12 +285,7 @@ while :; do
   fi
   first=0
   if [ -n "$wake" ]; then
-    if [ -z "$waiting" ]; then
-      echo "GitHub's $kind quota is spent until $(utc "$wake") (UTC): waiting until then (this is not a failure)"
-      waiting=1
-    fi
-    t=$(now)
-    sleep $((wake > t ? wake - t : 1))
+    wait_out "$wake" "$kind"
   else
     waiting=
     sleep "$(gap)"
