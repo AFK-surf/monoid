@@ -52,6 +52,15 @@ pub fn switcher_toggle(blur : () -> Unit) -> Unit {
 }
 
 ///|
+/// The search's field over the lists pressed where the window has ⌘K's panel: open, empty (open already, as it is).
+fn switcher_summoned() -> Unit {
+  if !switching.untracked() {
+    switching.set(true)
+    switcher_closed()
+  }
+}
+
+///|
 /// Esc: words typed cleared first; in one kind's list, back to all of them; else closed (its field let go: the keyboard goes nowhere until another
 /// is pressed: `blur`). Whether it took it (open).
 pub fn switcher_escape(blur : () -> Unit) -> Bool {

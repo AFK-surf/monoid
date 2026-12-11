@@ -2143,6 +2143,7 @@ let menu_none : MenuItem = MenuItem::{
   heading: false,
   further: false,
   select: fn() { },
+  submenu: Option::None,
 }
 
 // origin: menu_node.mbt:1047:1:36:36
@@ -4294,7 +4295,7 @@ let pointer_halo : Double = 1.0
 let pointer_pngs : collections::OrderedMap[String, Bytes] = collections::ordered_map_new()
 
 // origin: popover_shell_node.mbt:54:1:52:52
-let pill_morph_lent : view::Lent[PillMorphState] = view::Lent::new()
+let pill_morph_lent : view::Lent[Option[PillMorphState]] = view::Lent::new()
 
 // origin: presented_node.mbt:13:1:33:52
 let tree_presented : collections::OrderedSet[Int] = collections::ordered_set_from_array([])

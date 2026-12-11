@@ -20,6 +20,8 @@ struct PendingInput {
   notices_upto : Int64
   choices : Array[Map[String,base_codec::Json]]
   widgets : Array[(String,String)]
+  // (a note of its chat having moved here was said in it: told once it is taken, store.ts `markMovedNoteTold`)
+  moved : Bool
   newest : String
 }
 
@@ -329,7 +331,7 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
 fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64) -> Result[Unit,sql_db::SqlError] {
   let now = sql_db::int64_to_json(at)
   let k = base_codec::json_str(key)
-  if pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 { db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+  if pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved { db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     for item in pending.deliveries {
       let table = if item.letter { "letter_deliveries" } else { "deliveries" }
       let _ = t.run("UPDATE "+table+" SET delivered_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n])?
@@ -338,6 +340,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
       let _ = t.run("UPDATE card_choices SET told_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND told_at IS NULL",[now,k,sql_db::row_val(choice,"thread"),sql_db::row_val(choice,"n")])?
     }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?
+    if pending.moved { station_store::mark_moved_note_told(t, key, at)? }
     Ok(())
   })? }
   notices.ack(key,pending.notices_upto)
@@ -717,8 +720,12 @@ fn deliver_pending_with(
     let notes_prefix = if notes_text == "" { "" } else { notes_text + "\n\n" }
     let body_text = batch.messages.join("\n")
     let choices_prefix = if prefix == "" { "" } else if body_text == "" { prefix } else { prefix + "\n\n" }
-    let prompt = user_line(notes_prefix + projects_prefix + choices_prefix + body_text + widget_suffix)
-    let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, newest: newest }
+    // (its chat moved here: said once, after the projects and before the rest, actor.ts `handedWithChoices`)
+    let after_moved = choices_prefix + body_text + widget_suffix
+    let moved = match station_store::untold_moved_note(db, key) { Ok(Some(m)) => m; _ => "" }
+    let moved_prefix = if moved == "" { "" } else if after_moved == "" { moved } else { moved + "\n\n" }
+    let prompt = user_line(notes_prefix + projects_prefix + moved_prefix + after_moved)
+    let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, moved: moved != "", newest: newest }
     match running {
       Some(r) => {
         cancel_waiting(owner, key)
@@ -766,9 +773,11 @@ fn preturn_prepare_turn(
         let listed = parse_session_profiles(row)
         match select_profile(w, db, owner, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false) {
           Ok(next_p) if next_p.id != prof_id => {
-            let _ = db.run("UPDATE sessions SET profile=?1,runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL", [base_codec::json_str(next_p.id), base_codec::json_str(key), base_codec::json_str(prof_id)])
-            row.set("profile", base_codec::json_str(next_p.id))
-            row.set("runtime_session_id", base_codec::json_null())
+            // (its slot let go and the turn started on the other account only once the row says it: else not started now)
+            match switch_session_profile(db, key, row, next_p.id, from=Some(prof_id)) {
+              Ok(1) => row_switched(db, key, row, rt, next_p.id)
+              _ => return false
+            }
             owner.borrow.release_slot(key)
             prof_id = next_p.id
           }
