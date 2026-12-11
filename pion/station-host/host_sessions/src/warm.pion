@@ -462,9 +462,10 @@ fn finalize_spawned_exit(outcome : SpawnedOutcome, child_waited : Bool, runners 
 }
 
 // A new runner for the session's agent, its turns run on it.
-fn spawned(w : World, runners : String, id : String, argv : Array[String], options : proc::SpawnOptions, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, box : host_runtime::Mailbox[WarmTurn], first : WarmTurn, told : Channel[String], agent_of : (RunnerSocket) -> Result[WarmAgent,String], retry_open~ : Bool = false) -> (WarmSessionResult, Bool) {
-  let child = match proc::child_spawn(w,move argv,move options) { Ok(c) => c; Err(e) => return (WarmSessionResult::Done(Err(e)), true) }
-  let (ran, outcome) = match runner_attach_ex(w,child,stop) {
+fn spawned(w : World, data : String, runners : String, id : String, argv : Array[String], options : proc::SpawnOptions, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, box : host_runtime::Mailbox[WarmTurn], first : WarmTurn, told : Channel[String], agent_of : (RunnerSocket) -> Result[WarmAgent,String], retry_open~ : Bool = false) -> (WarmSessionResult, Bool) {
+  // (in the agents' cgroup scope where there is one: runner_scope.pion)
+  let (child, attached) = match runner_spawn_attach(w,data,runners,id,move argv,move options,stop,fn() -> Bool { !host_runtime::cancelled(leave) }) { Ok(c) => c; Err(e) => return (WarmSessionResult::Done(Err(e)), true) }
+  let (ran, outcome) = match attached {
     Attached(link) => match agent_of(link) {
       Ok(agent) => {
         let (r, left, ex) = warm_session(w,link,stop,leave,box,first,agent,told,retry_open=retry_open)
@@ -937,7 +938,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
         },
         fn(_attempt : Int, turn : WarmTurn, attempt_spec : station_drivers::DriverLaunchSpec, can_retry : Bool) -> (WarmSessionResult, Bool) {
           let (argv, options) = warm_spawn_params(prepare_runner_binary(w, binary), runners, id, attempt_spec)
-          spawned(w,runners,id,move argv,move options,stop,leave,box,turn,told,fn(link : RunnerSocket) -> Result[WarmAgent,String] {
+          spawned(w,data,runners,id,move argv,move options,stop,leave,box,turn,told,fn(link : RunnerSocket) -> Result[WarmAgent,String] {
             match write_who(runners,id,link.pid,attempt_spec,signature) { Err(e) => io_eprintln(w,e); Ok(_) => () }
             warm_agent(w,attempt_spec,id,link,turn,stop,leave,false,"",[],true,retry_open=can_retry,profile_id=profile_id)
           },retry_open=can_retry)

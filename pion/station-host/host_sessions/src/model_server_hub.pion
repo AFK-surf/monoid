@@ -469,7 +469,7 @@ fn start_model_servers_actor(
         let args = prepared.args.to_imm()
         let env = prepared.env.to_imm()
         spawn(s, fn() -> Unit {
-          let res = run_prepared_model_server_runner(w, stop, assets, dir, id, prog, args, env)
+          let res = run_prepared_model_server_runner(w, data, stop, assets, dir, id, prog, args, env)
           let _ = box.send(ModelServerCmd::StartRunnerReady(rid, tok, res))
         })
         StartOutcome::Pending(tok)

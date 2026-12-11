@@ -1,0 +1,238 @@
+// agent_scope.pion's probe over a made-up machine (agent-scope.test.ts's cases): every pass line and every way out.
+
+let UM : String = "/user.slice/user-1000.slice/user@1000.service"
+
+fn um_station() -> String { UM + "/app.slice/stillfail-station.service" }
+
+fn um_scope() -> String { UM + "/stillfail.slice/stillfail-agents.slice/run-p9-i10.scope" }
+
+// A machine as the pool machines are: the station unit's pids.max its manager's DefaultTasksMax, nothing else limited.
+struct ScopeWorld {
+  files : Map[String, String]
+  probe : Map[String, String]
+  probe_path : Array[String]
+  station : Array[String]
+  default_tasks : Array[String]
+  unit_text : Array[String]
+  run_fails : Array[String]
+  env : Map[String, String]
+  without : Array[String]
+  asked : Array[Array[String]]
+}
+
+fn scope_world() -> ScopeWorld {
+  let files : Map[String, String] = Map::new()
+  files.set("/sys/fs/cgroup" + UM + "/cgroup.subtree_control", "cpu memory pids")
+  for f in ["memory.max", "memory.high", "pids.max"] {
+    files.set("/sys/fs/cgroup" + UM + "/app.slice/" + f, "max")
+  }
+  files.set("/sys/fs/cgroup" + UM + "/app.slice/cpu.max", "max 100000")
+  files.set("/sys/fs/cgroup" + um_station() + "/memory.max", "max")
+  files.set("/sys/fs/cgroup" + um_station() + "/memory.high", "max")
+  files.set("/sys/fs/cgroup" + um_station() + "/cpu.max", "max 100000")
+  files.set("/sys/fs/cgroup" + um_station() + "/pids.max", "34767")
+  let probe : Map[String, String] = Map::new()
+  for d in [UM + "/stillfail.slice", UM + "/stillfail.slice/stillfail-agents.slice"] {
+    probe.set(d + "\tmemory.max", "max")
+    probe.set(d + "\tmemory.high", "max")
+    probe.set(d + "\tpids.max", "max")
+  }
+  probe.set(um_scope() + "\tmemory.max", "max")
+  probe.set(um_scope() + "\tmemory.high", "max")
+  probe.set(um_scope() + "\tpids.max", "34767")
+  ScopeWorld::{
+    files: files,
+    probe: probe,
+    probe_path: [um_scope()],
+    station: [um_station()],
+    default_tasks: ["34767"],
+    unit_text: ["# /home/u/.config/systemd/user/stillfail-station.service\n[Service]\nExecStart=/x start\n# TasksMax=100\n; TasksMax=200\n"],
+    run_fails: [""],
+    env: Map::new(),
+    without: [""],
+    asked: [],
+  }
+}
+
+fn probe_said_of(w : ScopeWorld) -> String {
+  let sb = StringBuilder()
+  sb.write_string("path\t" + w.probe_path[0] + "\n")
+  for k in w.probe.keys() {
+    sb.write_string(k + "\t" + w.probe[k] + "\n")
+  }
+  sb.to_string()
+}
+
+fn scope_world_io(w : ScopeWorld) -> AgentScopeIo {
+  AgentScopeIo::{
+    os: "linux",
+    env: fn(name : String) -> String { w.env.get(name).unwrap_or("") },
+    find: fn(name : String) -> Option[String] { if name == w.without[0] { None } else { Some("/usr/bin/" + name) } },
+    run: fn(argv : Array[String]) -> Result[String, String] {
+      w.asked.push(argv)
+      if argv[0] == w.run_fails[0] { return Err("Failed to connect to user scope bus via local transport\nmore") }
+      if argv[0] == "/usr/bin/systemd-run" { return Ok(probe_said_of(w)) }
+      if argv.contains("DefaultTasksMax") { return Ok(w.default_tasks[0] + "\n") }
+      if argv.contains("cat") { return Ok(w.unit_text[0]) }
+      Err("unexpected " + argv.join(" "))
+    },
+    read: fn(path : String) -> Result[Option[String], String] {
+      if path == "/proc/self/cgroup" { return Ok(Some("0::" + w.station[0])) }
+      match w.files.get(path) {
+        Some("!") => Err("EACCES")
+        Some(v) => Ok(Some(v))
+        None => Ok(None)
+      }
+    },
+  }
+}
+
+fn moved(w : ScopeWorld) -> Bool {
+  let p = probe_agent_scope(scope_world_io(w))
+  p.systemd_run is Some(_)
+}
+
+fn why(w : ScopeWorld) -> String {
+  probe_agent_scope(scope_world_io(w)).why
+}
+
+fn expect_why(w : ScopeWorld, starts : String) -> Unit {
+  let said = why(w)
+  if !station_common::str_has_prefix(said, starts) { panic("want \"" + starts + "\", got \"" + said + "\"") }
+}
+
+test "agent scope: a pool machine's layout is moved, its station's pids.max the manager's default" {
+  let w = scope_world()
+  let p = probe_agent_scope(scope_world_io(w))
+  if p.systemd_run != Some("/usr/bin/systemd-run") || p.why != "" { panic("not moved: " + p.why) }
+  let probe = w.asked[0]
+  if probe[probe.length() - 1] != AGENT_SCOPE_PROBE_SCRIPT || !probe.contains("--slice=stillfail-agents.slice") || !probe.contains("OOMPolicy=continue") {
+    panic(probe.join(" "))
+  }
+  if w.asked[2].join(" ") != "/usr/bin/systemctl --user cat stillfail-station.service" { panic(w.asked[2].join(" ")) }
+}
+
+test "agent scope: the station's pids.max none needs no manager's default" {
+  let w = scope_world()
+  w.files.set("/sys/fs/cgroup" + um_station() + "/pids.max", "max")
+  w.probe.set(um_scope() + "\tpids.max", "max")
+  w.default_tasks[0] = "not asked"
+  if !moved(w) || w.asked.length() != 1 { panic(why(w)) }
+}
+
+test "agent scope: DefaultTasksMax infinity is pids.max max" {
+  let w = scope_world()
+  w.files.set("/sys/fs/cgroup" + um_station() + "/pids.max", "max")
+  w.probe.set(um_scope() + "\tpids.max", "max")
+  w.default_tasks[0] = "infinity"
+  if !moved(w) { panic(why(w)) }
+}
+
+test "agent scope: a pids.max equal to the default but written in the unit or a drop-in stays" {
+  let w = scope_world()
+  w.unit_text[0] = "# /etc/x.service\n[Service]\n# /home/u/.config/systemd/user/stillfail-station.service.d/t.conf\n[Service]\n  TasksMax = 34767\n"
+  expect_why(w, "stillfail-station.service sets TasksMax=")
+}
+
+test "agent scope: a pids.max that is not the manager's default stays" {
+  let w = scope_world()
+  w.default_tasks[0] = "4868"
+  expect_why(w, "the station's pids.max 34767 is not the user manager's DefaultTasksMax 4868")
+}
+
+test "agent scope: no cpu.max file is no limit" {
+  let w = scope_world()
+  w.files.remove("/sys/fs/cgroup" + um_station() + "/cpu.max")
+  w.files.remove("/sys/fs/cgroup" + UM + "/app.slice/cpu.max")
+  if !moved(w) { panic(why(w)) }
+}
+
+test "agent scope: a budget on the station's branch is not left behind" {
+  let w = scope_world()
+  w.files.set("/sys/fs/cgroup" + um_station() + "/memory.max", "8589934592")
+  expect_why(w, "memory.max 8589934592 on " + um_station())
+  let w2 = scope_world()
+  w2.files.set("/sys/fs/cgroup" + UM + "/app.slice/cpu.max", "200000 100000")
+  expect_why(w2, "cpu.max 200000 100000 on " + UM + "/app.slice")
+  let w3 = scope_world()
+  w3.files.set("/sys/fs/cgroup" + UM + "/app.slice/pids.max", "1000")
+  expect_why(w3, "pids.max 1000 on " + UM + "/app.slice")
+  let w4 = scope_world()
+  w4.files.set("/sys/fs/cgroup" + um_station() + "/memory.high", "!")
+  expect_why(w4, "the cgroups do not read")
+}
+
+test "agent scope: the agents' branch is never tighter" {
+  let w = scope_world()
+  w.probe.set(UM + "/stillfail.slice/stillfail-agents.slice\tmemory.max", "4294967296")
+  expect_why(w, "memory.max 4294967296 on " + UM + "/stillfail.slice/stillfail-agents.slice")
+  let w2 = scope_world()
+  w2.probe.set(um_scope() + "\tpids.max", "4868")
+  expect_why(w2, "the agents' pids.max 4868 is below the station's")
+  let w3 = scope_world()
+  w3.probe.set(um_scope() + "\tcpu.max", "?")
+  expect_why(w3, "cpu.max on " + um_scope() + " does not read")
+  let w4 = scope_world()
+  w4.probe.set(UM + "/stillfail.slice\tcpu.max", "50000 100000")
+  expect_why(w4, "cpu.max 50000 100000 on " + UM + "/stillfail.slice")
+}
+
+test "agent scope: no cpu controller at the common ancestor" {
+  let w = scope_world()
+  w.files.set("/sys/fs/cgroup" + UM + "/cgroup.subtree_control", "memory pids")
+  expect_why(w, "the cpu controller is not on below " + UM)
+}
+
+test "agent scope: a station in a system unit is not moved, a root user manager running or not" {
+  let w = scope_world()
+  w.station[0] = "/system.slice/monoid-station.service"
+  w.probe_path[0] = "/user.slice/user-0.slice/user@0.service/stillfail.slice/stillfail-agents.slice/run-p9-i10.scope"
+  expect_why(w, "the station is not under this user manager (/system.slice/monoid-station.service)")
+  let w2 = scope_world()
+  w2.station[0] = "/user.slice/user-1001.slice/user@1001.service/app.slice/stillfail-station.service"
+  expect_why(w2, "the station is not under this user manager")
+}
+
+test "agent scope: a probe scope under the station's cgroup" {
+  let w = scope_world()
+  w.probe_path[0] = um_station() + "/run-p9-i10.scope"
+  expect_why(w, "the probe scope is under the station's cgroup")
+}
+
+test "agent scope: off, not Linux, no systemd-run, no user scope" {
+  let w = scope_world()
+  w.env.set("STILLFAIL_AGENT_CGROUP", "0")
+  expect_why(w, "STILLFAIL_AGENT_CGROUP=0")
+  let w2 = scope_world()
+  w2.without[0] = "systemd-run"
+  expect_why(w2, "no systemd-run")
+  let w3 = scope_world()
+  w3.run_fails[0] = "/usr/bin/systemd-run"
+  expect_why(w3, "no user scope: Failed to connect to user scope bus via local transport")
+  let io = AgentScopeIo::{ ..scope_world_io(scope_world()), os: "darwin" }
+  if probe_agent_scope(io).why != "not Linux" { panic("not Linux") }
+}
+
+test "agent scope: argv as Node's, the target's own values as words" {
+  let argv = agent_scoped_argv("/usr/bin/systemd-run", "/d/run/runners/x.1.scope", ["XDG_RUNTIME_DIR"], Some(""), ["/bin/runner", "--id", "x"])
+  let want = "/usr/bin/systemd-run --user --scope --quiet --collect --description=still.fail agent process --slice=stillfail-agents.slice -p OOMPolicy=continue -- /bin/sh -c"
+  let head : Array[String] = []
+  let tail : Array[String] = []
+  for i in 0..<argv.length() { if i < 12 { head.push(argv[i]) } else if i >= 17 { tail.push(argv[i]) } }
+  if head.join(" ") != want { panic(argv.join(" ")) }
+  if argv[12] != AGENT_SCOPE_SCRIPT || argv[13] != "/d/run/runners/x.1.scope" || argv[14] != "XDG_RUNTIME_DIR" || argv[15] != "1" || argv[16] != "" || tail.join(" ") != "/bin/runner --id x" {
+    panic(argv.join("|"))
+  }
+  let none = agent_scoped_argv("/usr/bin/systemd-run", "/m", [], None, ["/bin/x"])
+  if none[14] != "" || none[15] != "0" || none[16] != "" || none[17] != "/bin/x" { panic(none.join("|")) }
+}
+
+test "agent scope: paths, the user manager and drop-in comments" {
+  if agent_user_manager_of(um_scope()) != Some(UM) { panic("manager") }
+  if agent_user_manager_of("/system.slice/x.service") is Some(_) { panic("no manager") }
+  if agent_user_manager_of("/user.slice/user@x.service/a") is Some(_) { panic("uid digits") }
+  if agent_common_ancestor(um_station(), um_scope()) != UM { panic("ancestor") }
+  if agent_cgroup_path_of("1:name=systemd:/\n0::/a/b/\n") != Some("/a/b") { panic("path") }
+  if agent_writes_tasks_max("#TasksMax=1\n;TasksMax=2\nTasksMaxX=3\n") { panic("comments") }
+  if !agent_writes_tasks_max("[Scope]\nTasksMax=4\n") { panic("written") }
+}

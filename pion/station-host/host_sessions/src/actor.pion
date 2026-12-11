@@ -117,6 +117,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
     }
     let _ = ready.send(true)
+    // (what it starts for its agents in cgroup scopes of their own where config.json says so: host_upkeep
+    // agent_scope.pion; probed now, off the way)
+    if host_upkeep::agent_cgroup_on(w, data) {
+      spawn(outer, fn() -> Unit { let _ = host_upkeep::agent_scope_probe(w, data, stop) })
+    }
     if jobs.fence_pending {
       spawn(outer, fn() -> Unit {
         let _ = fence_probe.resolve(w, stop)

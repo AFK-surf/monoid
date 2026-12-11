@@ -3,6 +3,7 @@ import "host_runtime"
 import "net"
 import "proc"
 import "station_common"
+import "host_upkeep"
 
 extern "C" fn hc_runner_start_win(argv : Ptr, argc : Int, cwd : Ptr, buf : Ptr, cap : Int, process : Ptr, pid : Ptr) -> Int
 extern "C" fn hc_runner_finish_win(process : Int64, keep : Int) -> Unit
@@ -374,7 +375,50 @@ fn spawn_term_runner(
     "STILLFAIL_LOCAL_ADMIN",
     "STILLFAIL_MB_READER",
   ]
-  let options = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_unset: move internal_unset }
+  // (in the agents' cgroup scope where there is one, its marker beside the runner's files: host_upkeep agent_scope.pion;
+  // started again as before, once, where its scope's shell never ran)
+  let scoped = if data_dir == "" { None } else {
+    host_upkeep::agent_scoped(w, data_dir, runners_dir, id, argv, fn(name : String) -> Option[String] {
+      if internal_unset.contains(name) { None } else { env_get(w, name) }
+    })
+  }
+  let plain = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_unset: internal_unset }
+  let (socket_path, runner_pid, pty_pgid) = match scoped {
+    None => read_term_runner_ready(w, argv, plain)?.0
+    Some(sc) => {
+      let env : Map[String, String] = Map::new()
+      for kv in sc.env_add { env.set(kv.0, kv.1) }
+      let in_scope = proc::SpawnOptions::{ ..plain, env_set: env }
+      let tried = read_term_runner_ready(w, sc.argv, in_scope)
+      let missing = host_upkeep::agent_scope_marker_missing(sc.marker)
+      host_upkeep::agent_scope_marker_drop(sc.marker)
+      match tried {
+        Ok(((sock, _, _), eof)) if sock == "" && eof && missing => {
+          host_upkeep::agent_scope_fell_back(w, "terminal " + id, "runner closed before ready")
+          read_term_runner_ready(w, argv, plain)?.0
+        }
+        Err(e) if missing => {
+          host_upkeep::agent_scope_fell_back(w, "terminal " + id, e)
+          read_term_runner_ready(w, argv, plain)?.0
+        }
+        Ok(r) => r.0
+        Err(e) => return Err(e)
+      }
+    }
+  }
+  if socket_path == "" {
+    return Err("stillfail-runner did not become ready")
+  }
+  match attach_term_runner(socket_path, runner_pid) {
+    Ok(fd) => Ok((fd, runner_pid, pty_pgid))
+    Err(e) => { kill_spawned_runner(runner_pid, pty_pgid); Err(e) }
+  }
+}
+
+// Spawns a terminal's runner and reads its ready line (its socket, its pid, its pty's group; "" where it gave none)
+// until TERM_RUNNER_READY_MS; whether its stdout ended first. The child is let go of either way: one not ready is
+// ended.
+fn read_term_runner_ready(w : World, argv : Array[String], options : proc::SpawnOptions) -> Result[((String, Int, Int), Bool), String] {
   let child = match proc::child_spawn(w, move argv, move options) {
     Ok(c) => c
     Err(e) => return Err("cannot spawn stillfail-runner: " + e)
@@ -383,6 +427,7 @@ fn spawn_term_runner(
   let mut socket_path = ""
   let mut runner_pid = 0
   let mut pty_pgid = 0
+  let mut eof = false
   let deadline = clock_monotonic_us() + TERM_RUNNER_READY_MS.to_int64() * 1000L
   while clock_monotonic_us() < deadline && socket_path == "" {
     match proc::child_read_stdout_timeout(w, child, 8192, 100) {
@@ -406,7 +451,8 @@ fn spawn_term_runner(
         if buf.length() > 1048576 { break }
       }
       Ok(Timeout) => ()
-      Ok(Eof) | Err(_) => break
+      Ok(Eof) => { eof = true; break }
+      Err(_) => break
     }
   }
   if socket_path == "" {
@@ -414,13 +460,7 @@ fn spawn_term_runner(
   }
   let _ = proc::child_wait(w, child)
   proc::child_close(w, child)
-  if socket_path == "" {
-    return Err("stillfail-runner did not become ready")
-  }
-  match attach_term_runner(socket_path, runner_pid) {
-    Ok(fd) => Ok((fd, runner_pid, pty_pgid))
-    Err(e) => { kill_spawned_runner(runner_pid, pty_pgid); Err(e) }
-  }
+  Ok(((socket_path, runner_pid, pty_pgid), eof))
 }
 
 // Ceiling-round remaining pacing delay to `[0, 3]` ms so a 3 ms chunk interval

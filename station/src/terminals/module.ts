@@ -70,6 +70,8 @@ export const TerminalsLive = Layer.effectDiscard(
         await mkdir(metaDir, { recursive: true, mode: 0o700 });
         await writeFile(metaFile(id), JSON.stringify(meta), { mode: 0o600 });
         const { program, args } = shell();
+        // (always wanted: an opening has no way to be called off, and its meta is written first, so a station stopping
+        // meanwhile leaves the runner to the next one, which takes it up)
         const info = await startRunner(data, id, program, args, shellEnv(), o.cwd, { cols: o.cols, rows: o.rows });
         return new TerminalLink(runnerWire(info));
       },

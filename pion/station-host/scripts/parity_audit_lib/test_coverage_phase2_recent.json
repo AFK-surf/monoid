@@ -417,6 +417,73 @@
       "bugs_fixed": [],
       "missing_assertions": [],
       "notes": "station/test/usage-cache.test.ts invokes stillfail-pion --builder usage-cache directly at lines :341, :479, and :789 (ALREADY_COVERED_ON_PION) and checks gen-usage-cache-pion.ts byte parity; complemented by Pion builders_usage_test.pion and profiles_residual_test.pion."
+    },
+    {
+      "ts_file": "station/test/agent-scope.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: a pool machine's layout is moved, its station's pids.max the manager's default"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: the station's pids.max none needs no manager's default"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: DefaultTasksMax infinity is pids.max max"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: a pids.max equal to the default but written in the unit or a drop-in stays"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: a pids.max that is not the manager's default stays"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: no cpu.max file is no limit"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: a budget on the station's branch is not left behind"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: the agents' branch is never tighter"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: no cpu controller at the common ancestor"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: a station in a system unit is not moved, a root user manager running or not"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: a probe scope under the station's cgroup"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: off, not Linux, no systemd-run, no user scope"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: argv as Node's, the target's own values as words"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: paths, the user manager and drop-in comments"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "the scope's shell run for real under a stand-in systemd-run, and a runner started in a scope falling back once (runner_scope.pion, terminal_runner.pion, chrome_process.pion, farview_process.pion have no real-process Pion test yet; the shell and description are Node's byte for byte, held by the Node test reading agent_scope.pion)"
+      ],
+      "notes": "The probe's pass lines and refusals, the argv, paths and drop-in parsing are verified case for case; the real-process start, fall back and single-flight probe are verified on the Node station alone (station/test/agent-scope.test.ts, station/side/agent-scope.test.ts)."
     }
   ]
 }
