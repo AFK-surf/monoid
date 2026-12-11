@@ -215,3 +215,21 @@ test("a traversal that lands on an unnumbered entry leaves its address for the a
   assert.equal(tab.here(), "/invite#token");
   assert.deepEqual(tab.moves, ["go -1"]);
 });
+
+test("a traversal that produces no popstate releases later address changes", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const tab = new Tab("/");
+  const { h, went } = page(tab);
+  h.place({ kind: "replace", path: "/o/ws/st/a", by: 0 });
+  h.place({ kind: "go", path: "/o/ws/st/missing", by: 1 });
+  h.place({ kind: "push", path: "/o/ws/st/b", by: 1 });
+  tab.land();
+  assert.equal(tab.here(), "/o/ws/st/a");
+
+  t.mock.timers.tick(1_000);
+  assert.deepEqual(tab.urls(), ["/o/ws/st/a", "/o/ws/st/b"]);
+  assert.deepEqual(went, []);
+
+  tab.person(-1);
+  assert.deepEqual(went, [{ go: -1, link: "https://app.example/o/ws/st/a" }]);
+});

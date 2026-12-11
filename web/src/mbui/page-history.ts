@@ -38,6 +38,8 @@ const numberOf = (state: unknown): number | null => {
   return typeof n === "number" && Number.isSafeInteger(n) ? n : null;
 };
 
+const LANDING_TIMEOUT_MS = 1_000;
+
 /** Whether an entry's state (history.state) is one the app numbered: the page loaded again on it, or come back to. */
 export const isNumbered = (state: unknown): boolean => numberOf(state) !== null;
 
@@ -59,7 +61,7 @@ export class PageHistory {
   /** The number of the entry the tab is at. */
   #at: number;
   /** Where a `go` the app asked for lands, till it has. */
-  #landing: { at: number; path: string } | null = null;
+  #landing: { at: number; path: string; timer: ReturnType<typeof setTimeout> } | null = null;
   /** Changes the app asked for while the browser is still moving to another entry. */
   readonly #queued: Place[] = [];
 
@@ -84,18 +86,24 @@ export class PageHistory {
 
   /** The app says where it is. */
   place(place: Place): void {
-    if (this.#landing !== null) {
-      this.#queued.push(place);
-      return;
-    }
-    this.#placeNow(place);
+    this.#queued.push(place);
+    this.#drain();
+  }
+
+  #drain(): void {
+    while (this.#landing === null && this.#queued.length > 0) this.#placeNow(this.#queued.shift()!);
   }
 
   #placeNow(place: Place): void {
     if (place.kind === "go" && place.by !== 0) {
       // The browser may resolve another history.go against the same entry until this one lands.
-      this.#landing = { at: this.#at + place.by, path: place.path };
       this.#port.go(place.by);
+      const timer = setTimeout(() => {
+        // A traversal the browser ignores, for example past the end, never sends popstate.
+        this.#landing = null;
+        this.#drain();
+      }, LANDING_TIMEOUT_MS);
+      this.#landing = { at: this.#at + place.by, path: place.path, timer };
       return;
     }
     if (place.kind === "push") {
@@ -109,12 +117,13 @@ export class PageHistory {
   /** The tab came to another entry (popstate). */
   popped(): void {
     const landing = this.#landing;
+    if (landing !== null) clearTimeout(landing.timer);
     this.#landing = null;
     const at = numberOf(this.#port.state());
     if (landing !== null && at === landing.at) {
       this.#at = at;
       this.#put(landing.path);
-      while (this.#landing === null && this.#queued.length > 0) this.#placeNow(this.#queued.shift()!);
+      this.#drain();
       return;
     }
     // A browser move to a different entry invalidates changes based on the expected landing.
