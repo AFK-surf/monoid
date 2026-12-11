@@ -369,7 +369,11 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         a.ground
       }
     }
-    band.fades(.Is((0.0, 0.0, 0.0, 14.0)), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+    if sf::comma_look_now() {
+      band.fades(.By(fn() { if sf::comma_look() { (0.0, 0.0, 0.0, 8.0) } else { (0.0, 0.0, 0.0, 14.0) } }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+    } else {
+      band.fades(.Is((0.0, 0.0, 0.0, 14.0)), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+    }
     // (its top row the window's title bar where the window's buttons are in the app's top row, under what is in it: as
     // tall as their row however short the band's own top is (no buttons at its left: a Windows window), not folded;
     // reuse this over-box for the pure progressive-blur scroll-edge fill so zero extra nodes are added)
@@ -408,9 +412,20 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
             workspace_glass_node(r, src, workspace)
           } else {
             sf::band_row_node(r, fn() { sfbase::app.nav.top() is .NewChat }, fn() { sf::t("web-main.sidebar.newChat") }, new_chat, list_at, fn(b) {
-              sf::icon_node(b, "compose", sf::theme().chat_list.band_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+              sf::icon_node(b, "compose", sf::theme().chat_list.band_icon, .By(fn() {
+                let t = sf::theme()
+                if sf::comma_look() {
+                  if sfbase::app.nav.top() is .NewChat { t.p.text } else { t.p.subtle }
+                } else {
+                  t.p.muted
+                }
+              }), loc="src/sfdesk/side_node.pion@stillfail")
+              |> ignore
               sf::nav_words_node(b, fn() { sf::t("web-main.sidebar.newChat") }, loc="src/sfdesk/side_node.pion@stillfail")
-            }, loc="src/sfdesk/side_node.pion@stillfail")
+              if sf::comma_look_now() {
+                sf::band_shortcut_chip_node(b, "chat.new", loc="src/sfdesk/side_node.pion@stillfail")
+              }
+            }, soft=true, loc="src/sfdesk/side_node.pion@stillfail")
           }
         }, loc="src/sfdesk/side_node.pion@stillfail")
       }, loc="src/sfdesk/side_node.pion@stillfail")
