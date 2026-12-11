@@ -59,8 +59,8 @@ fn ClientCore::vault_verified_roots(self : ClientCore, ws : String, sub : String
       continue
     }
     match vault_fold_of(x.1, sub, self.verified_person_crypto()) {
-      Some(p) => if p.recovery_pubs.get(tag) == Some(spub) {
-        match self.vault_personal_lock_on(ws, views::PersonalLockStanding::Member, x.1) {
+      Some(p) => if p.genesis_recovery_pub == Some(spub) || p.recovery_pubs.get(tag) == Some(spub) {
+        match self.vault_personal_lock_on(ws, views::PersonalLockStanding::Member, x.1, allow_retired_historical=true) {
           Ok(l) => out.push((x.0, l))
           Err(_) => ()
         }
@@ -746,7 +746,7 @@ fn ClientCore::vault_reanchor_put_k(
       match p {
         Ok(committed) => self.vault_reanchored_k(r, v, key, committed, new_key, failed, item_lock, v_cap, next, k)
         Err(e) => {
-          if e.code == "vault_invalid" && (e.message.contains("not an app device in the lock") || e.message.contains("signed by one of its owner's devices in the lock") || self.said_as(e, ["station.refused.vault.keyDeviceGone", "station.refused.vault.signerGone", "station.refused.vault.personalKeyDeviceGone", "station.refused.vault.personalSignerGone"])) {
+          if e.code == "vault_invalid" && (e.message.contains("not an app device in the lock") || e.message.contains("signed by one of its owner's devices in the lock") || e.message.contains("lock is retired") || e.message.contains("this personal lock has been retired") || self.said_as(e, ["station.refused.vault.keyDeviceGone", "station.refused.vault.signerGone", "station.refused.vault.personalKeyDeviceGone", "station.refused.vault.personalSignerGone", "station.refused.vault.personalLockRetired"])) {
             // (the station has not the root pinned yet: said once the others are gone over)
             vault_core::zero_bytes(key)
             vault_core::zero_bytes(new_key)

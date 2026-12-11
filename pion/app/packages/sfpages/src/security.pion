@@ -141,8 +141,6 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
       }, loc="src/sfpages/security.pion@stillfail")
       "own-step" => own_step_node(b, core, here)
       "root-reset" => root_reset_node(b, core, ws)
-      "elsewhere" => vault_elsewhere_node(b, core, here, vaults)
-      "elsewhere-undo" => vault_elsewhere_undo_node(b, core, here, vaults)
       "tofu-confirm" => vault_tofu_confirm_node(b, core, here, vaults)
       "off" => lock_off_node(b, core, ws, lock)
       "signing" => signing_node(b)
@@ -408,17 +406,9 @@ fn own_devices_keys(v : Option[codec::Json]) -> Array[String] {
     if !settings::flag(v, "locked") && settings::text(v, "confirmText") == "" && settings::text(v, "stateText") == "" {
       if settings::field(v, "tofuCandidate") is Some(_) {
         out.push("tofu-confirm")
-      } else if settings::text(v, "elsewhereUndoText") != "" {
-        out.push("elsewhere-undo")
       }
     }
     return out
-  }
-  if settings::text(v, "elsewhereText") != "" {
-    out.push("elsewhere")
-  }
-  if settings::text(v, "elsewhereUndoText") != "" {
-    out.push("elsewhere-undo")
   }
   out
 }

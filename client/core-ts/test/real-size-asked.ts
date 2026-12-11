@@ -216,9 +216,7 @@ function innerOf(parts: { host: FakeHost; store: Store; data: Data; views?: View
     root: () => null,
     chain: () => null,
     pinnedOf: () => OWN_LOCK,
-    // (their stations keeping as many other geneses as are told of at most, CANDIDATE_ROOTS_MAX: the vaults' notice
-    // and its `elsewhereRoots` at their largest)
-    elsewhereRoots: () => Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, "0").repeat(32)),
+    nonCasHead: () => null,
     signerUnsaid: () => false,
     pendingShown: () => ownPendingOf(parts.host.nowMs()).map((item) => ({ item, row: pendingRow(item, STATIONS.map((s) => s.name)) })),
   };

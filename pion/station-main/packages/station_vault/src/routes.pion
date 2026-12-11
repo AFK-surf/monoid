@@ -932,6 +932,10 @@ pub fn handle_put_box(
   if caller_dev != cert_dev || !has_str(cert_owners(lv, cert, verify_fn=ctx.verify_fn), viewer.sub) {
     return route_refuse(403, "vault_not_device", "a device publishes its own box certificate")
   }
+  // Reject far-future `cert.at` past 300s clock skew so an attacker cannot freeze `bestAt` with a future timestamp.
+  if now_ms > 0L && json_i64_f(cert, "at") > now_ms / 1000L + 300L {
+    return route_refuse(400, "vault_invalid", "a box certificate's timestamp is too far in the future")
+  }
   let signer_key = sig_key_of(cert)
   let dev_signers : Array[String] = []
   match l.devices.get(cert_dev) {
