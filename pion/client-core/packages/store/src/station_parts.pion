@@ -480,6 +480,63 @@ pub fn station_last_seen_gen_sync(db : sql::Sql) -> Int64 {
   cur_gen
 }
 
+/// Logical per-station generation of `station(kind='overview')` rows on `db`.
+/// Preserved across writes to other stations or non-overview kinds so N-station SSE traffic
+/// does not evict each station's `rd.kept`, and fails closed (rebuilds map at `cur_gen`) on
+/// any untracked `station` write, rollback, DDL, or read-only toggle.
+pub fn station_overview_row_gen_sync(db : sql::Sql, address : String) -> Int64 {
+  let cur_gen = db.table_generation("station")
+  if db.is_read_only() {
+    return cur_gen
+  }
+  match db.row_caches.get("station_overview_row_gen") {
+    Some((cached_gen, map)) if cached_gen == cur_gen => {
+      match map.get(address) {
+        Some((Some(row_gen), _)) => return row_gen
+        _ => {
+          map.set(address, (Some(cur_gen), ""))
+          return cur_gen
+        }
+      }
+    }
+    _ => ()
+  }
+  let map : Map[String, (Option[Int64], String)] = Map::new()
+  map.set(address, (Some(cur_gen), ""))
+  db.row_caches.set("station_overview_row_gen", (cur_gen, map))
+  cur_gen
+}
+
+/// Advance the per-connection `station_overview_row_gen` guard after writing `address`'s `overview` row,
+/// invalidating only `address` while keeping all other stations' cached generations intact.
+pub fn station_overview_row_written(db : sql::Sql, address : String, before_gen : Int64) -> Unit {
+  if db.is_read_only() {
+    return
+  }
+  match db.row_caches.get("station_overview_row_gen") {
+    Some((cached_gen, map)) if cached_gen == before_gen => {
+      let cur_gen = db.table_generation("station")
+      map.set(address, (Some(cur_gen), ""))
+      db.row_caches.set("station_overview_row_gen", (cur_gen, map))
+    }
+    _ => ()
+  }
+}
+
+/// Advance the per-connection `station_overview_row_gen` guard after a station write that does not modify
+/// any `overview` row (`kind != "overview"` or 0-row no-op), preserving every station's cached generation.
+pub fn station_overview_row_preserved(db : sql::Sql, before_gen : Int64) -> Unit {
+  if db.is_read_only() {
+    return
+  }
+  match db.row_caches.get("station_overview_row_gen") {
+    Some((cached_gen, map)) if cached_gen == before_gen => {
+      db.row_caches.set("station_overview_row_gen", (db.table_generation("station"), map))
+    }
+    _ => ()
+  }
+}
+
 /// Check whether `db`'s `station` table has had no untracked writes since the last sync.
 /// When false, caller must discard cached `kind='usage'` documents; arms the guard at current gen.
 pub fn station_usage_cache_sync(db : sql::Sql) -> Bool {
