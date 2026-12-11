@@ -467,10 +467,12 @@ fn station_overview_keys_by(s : Option[codec::Json], screens : Option[codec::Jso
       let can_open = settings::flag(v, "browser") && settings::flag(v, "control")
       // (its terminals there too, while it is up: 打开终端 at least)
       if !all.is_empty() || can_open || settings::text(v, "note") != "" || (terminals && online) {
-        // (its heading, then a block a row: all_screens_block)
+        // (its heading, then a block a row: all_screens_block; Comma look keeps one seamless bordered card)
         out.push("allScreens")
-        for row in all_screens_rows_by(s, v, terminals) {
-          out.push("allScreens/" + row)
+        if !sf::comma_look_now() {
+          for row in all_screens_rows_by(s, v, terminals) {
+            out.push("allScreens/" + row)
+          }
         }
       }
     }
@@ -643,6 +645,10 @@ fn station_head_node(h : view::View, core : settings::Core, here : () -> setting
     sf::waiting_node(h, fn(w) { station_head_node(w, core, here, s, whole, host, manager, false, stint, tips) }, loc="src/sfpages/station_node.pion@stillfail")
     return
   }
+  if st_comma_on(h) {
+    st_comma_head_node(h, core, here, s, whole, host, manager, stint, tips)
+    return
+  }
   let address = settings::text(signals::untracked(s), "station")
   let stopped = fn() { local_stopped_in(address, host.get()) }
   let online = fn() { settings::flag(s(), "online") }
@@ -778,6 +784,10 @@ fn station_parts_node(b : view::View, chosen : () -> String, press : (String) ->
 /// A section of the page (st_section's), titled `title`, `count` beside its title where it is one or more (wide),
 /// `note` what it holds said by it, `ends` what it does at its title's end.
 fn st_section_node(b : view::View, title : () -> String, body : (view::View) -> Unit, count? : () -> Int, note? : () -> String, ends? : (() -> Bool, (view::View) -> Unit)) -> Unit {
+  if st_comma_on(b) {
+    st_comma_section_node(b, title, body, count?=count, note?=note, ends?=ends)
+    return
+  }
   let count = match count { Some(v) => v, None => fn() { 0 } }
   let note = match note { Some(v) => v, None => fn() { "" } }
 
@@ -887,6 +897,10 @@ fn station_diag_node(b : view::View, core : settings::Core, address : String, st
 /// What is left of the machine (and what its agents take of it), this device's connection to it, what still.fail uses
 /// of it opening its 进程 (station_overview's 资源: `processes`, its choice's press).
 fn station_resources_node(b : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, s : () -> Option[codec::Json], processes : () -> Unit) -> Unit {
+  if st_comma_on(b) {
+    st_comma_resources_node(b, core, src, here, s, processes)
+    return
+  }
   st_section_node(b, fn() { sf::t("web-pages.stations.page.resources") }, note=fn() {
     if settings::flag(s(), "online") { "" } else { sf::t("web-pages.stations.resourcesSnapshot") }
   }, fn(sec) {
@@ -1108,6 +1122,14 @@ fn all_screens_row_node(row : view::View, core : settings::Core, here : () -> se
 /// ("allScreens/<row>", all_screens_rows'), a piece of its card each.
 fn all_screens_block(b : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[codec::Json], key : String) -> Unit {
   let address = settings::text(signals::untracked(s), "station")
+  if key == "allScreens" && sf::comma_look_now() {
+    if st_comma_on(b) {
+      st_comma_screens_node(b, core, here, s)
+    } else {
+      station_all_screens_node(b, core, here, s)
+    }
+    return
+  }
   if key == "allScreens" {
     sf::section_heading_node(b, fn() { all_screens_title(core, s()) }, title_after=fn(l) {
       l.show(fn() { all_screens_count(core, address, s) > 0 }, fn(n) {
@@ -1363,6 +1385,10 @@ fn station_connects_node(b : view::View, core : settings::Core, s : () -> Option
 /// Its drive (station_overview's): a station that offers its home opens there; older ones still show their configured
 /// folders, 打开文件 at its title's end.
 fn station_drive_node(b : view::View, s : () -> Option[codec::Json]) -> Unit {
+  if st_comma_on(b) {
+    st_comma_drive_node(b, s)
+    return
+  }
   let address = settings::text(signals::untracked(s), "station")
   let drive = fn() { settings::field(settings::field(s(), "overview"), "drive") }
   let roots = fn() { settings::items(drive(), "roots") }
@@ -1451,6 +1477,10 @@ fn station_processes_node(b : view::View, core : settings::Core, here : () -> se
 ///|
 /// Unified "运行设置" section: collapsible Agent 环境变量, Spotlight personal search switch, Windows admin elevation switch, Windows screen service switch, and diagnostic logs switch.
 fn station_system_node(b : view::View, core : settings::Core, address : String, s : () -> Option[codec::Json], manager : Bool, online : () -> Bool) -> Unit {
+  if st_comma_on(b) {
+    st_comma_system_node(b, core, address, s, manager, online)
+    return
+  }
   let env_list = fn() { settings::items(settings::field(s(), "overview"), "agentEnv") }
   let has_env = fn() { settings::field(settings::field(s(), "overview"), "agentEnv") is Some(codec::Json::Array(_)) && ((online() && manager) || env_list().length() > 0) }
   let env_open = signals::signal(station_env_open.get(address).unwrap_or(false))
@@ -1624,6 +1654,10 @@ fn login_try_row_node(row : view::View, l : () -> Option[codec::Json]) -> Unit {
 /// What macOS lets its still.fail Helper do (station_permissions'): a row each, what it is for, given or not; one not
 /// given asked for from here (`permissions.request`), its screen opened where it can be driven.
 fn station_permissions_node(b : view::View, core : settings::Core, address : String, p : () -> Option[codec::Json], online : () -> Bool) -> Unit {
+  if st_comma_on(b) {
+    st_comma_permissions_node(b, core, address, p, online)
+    return
+  }
   st_section_node(b, fn() { sf::t("web-pages.stations.permissions.section") }, note=fn() { settings::text(p(), "note") }, fn(sec) {
     sf::group_node(sec, fn(g) {
       g.each(fn() { settings::items(p(), "grants") }, fn(gr) { settings::text(Some(gr), "id") }, fn(row, gr) {
@@ -2004,6 +2038,10 @@ fn station_network_node(b : view::View, core : settings::Core, address : String,
 /// The workspaces this station (or rig) is in, for its managers: its home first, showing mode and each workspace's owner(s).
 fn station_workspaces_node(b : view::View, core : settings::Core, address : String, station_name? : () -> String) -> Unit {
   let station_name = match station_name { Some(v) => v, None => fn() { "" } }
+  if st_comma_on(b) {
+    st_comma_workspaces_node(b, core, address, station_name)
+    return
+  }
 
   let m = fn() { station_part_read(core, address, station_memberships_ask(address)).value }
   let ws = fn() { settings::items(m(), "workspaces") }
@@ -2090,6 +2128,10 @@ pub fn switch_station_monoid_dialog(core : settings::Core, address : String, sta
 /// Its software (station_machine's 软件与更新): its versions (updated by its home's managers), away a line saying they
 /// cannot be seen; its own version where it lists none.
 fn station_software_node(b : view::View, core : settings::Core, s : () -> Option[codec::Json], manager : Bool, online : () -> Bool, tips : sf::TipLayer) -> Unit {
+  if st_comma_on(b) {
+    st_comma_software_node(b, core, s, manager, online, tips)
+    return
+  }
   let station = settings::text(signals::untracked(s), "station")
   let updates = fn() { settings::items(settings::field(s(), "overview"), "updates") }
   let disabled_runtimes = fn() { settings::field(settings::field(s(), "overview"), "disabledRuntimes") }

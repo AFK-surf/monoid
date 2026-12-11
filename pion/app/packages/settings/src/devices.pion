@@ -110,6 +110,177 @@ pub fn station_devices_node(b : view::View, core : Core, here : () -> Here, stat
   let mine = fn() { listed.get() }
   let note = fn() { if rig { sf::t("web-pages.devices.rigNote") } else { "" } }
   let count = fn() { mine().length() }
+  if sf::comma_look_now() && sf::look_node(b) is .Wide {
+    let card_bg = fn() {
+      let t = sf::theme()
+      if t.dark { t.p.card } else { t.p.raised }
+    }
+    let tile_bg = fn() {
+      let t = sf::theme()
+      if t.dark { t.p.card2 } else { t.p.paper }
+    }
+    let rule = fn(p : view::View) {
+      p.box(fn(sep) {
+        sep
+        .height(.Is(Some(1.0)), loc="src/sfapp/settings/devices.pion@stillfail")
+        .ground(.By(fn() { sf::theme().p.line }), loc="src/sfapp/settings/devices.pion@stillfail")
+        |> ignore
+      }, loc="src/sfapp/settings/devices.pion@stillfail")
+      |> ignore
+    }
+    let tile = fn(p : view::View, icon : () -> String) {
+      p.box(fn(tl) {
+        tl
+        .width(.Is(Some(32.0)), loc="src/sfapp/settings/devices.pion@stillfail")
+        .height(.Is(Some(32.0)), loc="src/sfapp/settings/devices.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfapp/settings/devices.pion@stillfail")
+        .radius(.Is(sf::comma_control_corner), loc="src/sfapp/settings/devices.pion@stillfail")
+        .ground(.By(tile_bg), loc="src/sfapp/settings/devices.pion@stillfail")
+        .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfapp/settings/devices.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/devices.pion@stillfail")
+        .lies_along(.Is(.Middle), loc="src/sfapp/settings/devices.pion@stillfail")
+        |> ignore
+        sf::icon_node(tl, signals::untracked(icon), devices_row_glyph, .By(fn() { sf::theme().p.muted }), name_now=icon, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/devices.pion@stillfail")
+      |> ignore
+    }
+    let comma_row = fn(p : view::View, title : () -> String, sub : () -> String, icon : Option[() -> String], press : Option[(view::View) -> Unit], lacks : Bool) {
+      p.box(fn(row) {
+        row
+        .row(.Is(true), loc="src/sfapp/settings/devices.pion@stillfail")
+        .padding(.Is((16.0, 12.0, 16.0, 12.0)), loc="src/sfapp/settings/devices.pion@stillfail")
+        .gap(.Is(12.0), loc="src/sfapp/settings/devices.pion@stillfail")
+        .min_height(.Is(Some(56.0)), loc="src/sfapp/settings/devices.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/devices.pion@stillfail")
+        |> ignore
+        match press {
+          Some(act) => {
+            sf::hover_ground_node(row)
+            sf::presses_node(row, fn() { act(row) })
+            row.says(.By(fn() { Some(view::said(view::Role::Link, label=title())) }), loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
+          }
+          Option::None => ()
+        }
+        match icon {
+          Some(ic) => tile(row, ic)
+          Option::None => ()
+        }
+        row.box(fn(mid) {
+          mid
+          .grow(.Is(1.0), loc="src/sfapp/settings/devices.pion@stillfail")
+          .shrink(.Is(1.0), loc="src/sfapp/settings/devices.pion@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfapp/settings/devices.pion@stillfail")
+          .gap(.Is(2.0), loc="src/sfapp/settings/devices.pion@stillfail")
+          |> ignore
+          sf::words_node(mid, title, fn() {
+            ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=if lacks { .Subtle } else { .Fg }, w=ui::Len::Full)
+          }, loc="src/sfapp/settings/devices.pion@stillfail")
+          |> ignore
+          mid.show(fn() { sub() != "" }, fn(n) {
+            sf::words_node(n, sub, fn() {
+              ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, w=ui::Len::Full)
+            }, loc="src/sfapp/settings/devices.pion@stillfail")
+            |> ignore
+          }, loc="src/sfapp/settings/devices.pion@stillfail")
+        }, loc="src/sfapp/settings/devices.pion@stillfail")
+        |> ignore
+        if press is Some(_) {
+          sf::icon_node(row, "chevron-right", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfapp/settings/devices.pion@stillfail")
+          .shrink(.Is(0.0), loc="src/sfapp/settings/devices.pion@stillfail")
+          |> ignore
+        }
+      }, loc="src/sfapp/settings/devices.pion@stillfail")
+      |> ignore
+    }
+    b.box(fn(sec) {
+      sec.padding(.Is((0.0, 0.0, 0.0, 24.0)), loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
+      sec.box(fn(head) {
+        head
+        .row(.Is(true), loc="src/sfapp/settings/devices.pion@stillfail")
+        .padding(.Is((16.0, 0.0, 16.0, 8.0)), loc="src/sfapp/settings/devices.pion@stillfail")
+        .min_height(.Is(Some(24.0)), loc="src/sfapp/settings/devices.pion@stillfail")
+        .gap(.Is(12.0), loc="src/sfapp/settings/devices.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/devices.pion@stillfail")
+        .lies_along(.Is(.Between), loc="src/sfapp/settings/devices.pion@stillfail")
+        |> ignore
+        head.box(fn(left) {
+          left
+          .row(.Is(true), loc="src/sfapp/settings/devices.pion@stillfail")
+          .gap(.Is(6.0), loc="src/sfapp/settings/devices.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/devices.pion@stillfail")
+          |> ignore
+          sf::words_node(left, fn() { sf::t("web-pages.devices.title") }, fn() {
+            ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Subtle, wrap=false)
+          }, loc="src/sfapp/settings/devices.pion@stillfail")
+          |> ignore
+          left.show(fn() { count() > 0 }, fn(n) {
+            sf::words_node(n, fn() { count().to_string() }, fn() {
+              ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, tabular=true, wrap=false)
+            }, loc="src/sfapp/settings/devices.pion@stillfail")
+            |> ignore
+          }, loc="src/sfapp/settings/devices.pion@stillfail")
+        }, loc="src/sfapp/settings/devices.pion@stillfail")
+        |> ignore
+        head.show(fn() { can_add() && mine().length() > 0 }, fn(a) {
+          a.margin(.Is((0.0, -4.0, -10.0, -4.0)), loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
+          sf::action_node(a, fn() { sf::t("web-pages.devices.add") }, fn() {
+            let (x, y, w, h) = a.placed_window_now()
+            add_device(core, signals::untracked(here), station, rig, .At(x, y, w, h))
+          }, icon="plus", loc="src/sfapp/settings/devices.pion@stillfail")
+        }, loc="src/sfapp/settings/devices.pion@stillfail")
+      }, loc="src/sfapp/settings/devices.pion@stillfail")
+      |> ignore
+      sec.box(fn(card) {
+        card
+        .radius(.Is(sf::comma_card_corner), loc="src/sfapp/settings/devices.pion@stillfail")
+        .ground(.By(card_bg), loc="src/sfapp/settings/devices.pion@stillfail")
+        .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfapp/settings/devices.pion@stillfail")
+        .clips(.Is(true), loc="src/sfapp/settings/devices.pion@stillfail")
+        |> ignore
+        card.each(fn() { collections::arr_mapi(mine(), fn(i, d) { (i, d) }) }, fn(x) { "d/" + text(Some(x.1), "id") }, fn(row, x) {
+          let dv = fn() { Some(x.get().1) }
+          row.show(fn() { x.get().0 > 0 }, rule, loc="src/sfapp/settings/devices.pion@stillfail")
+          comma_row(
+            row,
+            fn() { text(dv(), "name") },
+            fn() { join([device_kind_words(dv()), text(dv(), "target"), device_whose(dv())], " · ") },
+            Some(fn() { device_icon(dv()) }),
+            Some(fn(holder) {
+              let (x0, y0, w0, h0) = holder.placed_window_now()
+              open_device(core, signals::untracked(here), station, text(signals::untracked(dv), "id"), sf::Beside::At(x0, y0, w0, h0).anchor())
+            }),
+            false,
+          )
+        }, loc="src/sfapp/settings/devices.pion@stillfail")
+        card.show(fn() { mine().length() == 0 && !can_add() }, fn(o) {
+          comma_row(o, fn() { sf::t("web-pages.devices.none") }, fn() { "" }, Option::None, Option::None, true)
+        }, loc="src/sfapp/settings/devices.pion@stillfail")
+        card.show(fn() { can_add() && mine().length() == 0 }, fn(o) {
+          comma_row(
+            o,
+            fn() { sf::t("web-pages.devices.add") },
+            fn() { sf::t("web-pages.devices.addNote") },
+            Some(fn() { "plus" }),
+            Some(fn(holder) {
+              let (x0, y0, w0, h0) = holder.placed_window_now()
+              add_device(core, signals::untracked(here), station, rig, .At(x0, y0, w0, h0))
+            }),
+            false,
+          )
+        }, loc="src/sfapp/settings/devices.pion@stillfail")
+      }, loc="src/sfapp/settings/devices.pion@stillfail")
+      |> ignore
+      sec.show(fn() { note() != "" }, fn(n) {
+        n.padding(.Is((16.0, 8.0, 16.0, 0.0)), loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
+        sf::words_node(n, note, fn() {
+          ui::text_style(size=.Meta, leading=.L5, weight=.Normal, color=.Subtle, w=ui::Len::Full)
+        }, loc="src/sfapp/settings/devices.pion@stillfail")
+        |> ignore
+      }, loc="src/sfapp/settings/devices.pion@stillfail")
+    }, loc="src/sfapp/settings/devices.pion@stillfail")
+    |> ignore
+    return
+  }
   sf::section_node(b, fn() { sf::t("web-pages.devices.title") }, note=note, title_after=fn(l) {
     l.show(fn() { count() > 0 }, fn(n) {
       sf::words_node(n, fn() { count().to_string() }, fn() { ui::text_style(size=.Meta, leading=.L7, weight=.Medium, color=.Subtle, wrap=false) }, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
