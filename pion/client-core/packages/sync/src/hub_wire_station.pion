@@ -50,6 +50,9 @@ pub struct HubWrappedStation {
   // the reads fallen back to the P2P link whose dial races the Hub coming back for the station (`hub_race_k`): each
   // told as the Hub serves it again (`sync_on_demand`, `hub-wire.ts` `#hubEdge`)
   regaining : Array[effect::Deferred[Unit]]
+  // told as the Hub serves the station again (`sync_on_demand`'s edge): its `/events` stream waiting to be tried again
+  // tries now (`ClientCore::hub_serves_again`, `hub-wire.ts` `onServesAgain`)
+  serves_again : Option[() -> Unit]
 }
 
 /// The first wait before a stream fallen back to the P2P link while the Hub still serves the station is handed to the
@@ -88,6 +91,7 @@ pub fn HubWrappedStation::new(
   trace_fence : (Array[(String, String)]) -> Option[(String) -> String] = fn(_) { None },
   on_path : Option[(Array[(String, String)], String) -> Unit] = None,
   lang : () -> String = fn() -> String { "en" },
+  serves_again : Option[() -> Unit] = None,
 ) -> HubWrappedStation {
   let wrapped = HubWrappedStation::{
     pool: pool, workspace: workspace, station: station, eligible: eligible, lang: lang,
@@ -98,7 +102,7 @@ pub fn HubWrappedStation::new(
     mesh_on_demand: mesh_on_demand, mesh_standby: mesh_standby, mesh_hold_k: mesh_hold_k,
     mesh_wrote_k: mesh_wrote_k,
     on_path: on_path, trace_fence, hub_serves: false, fallen_back: [], hub_return_attempt: 0, hub_return: None,
-    regaining: [],
+    regaining: [], serves_again,
   }
   // (told as the Hub's presence of it moves: its socket up or down, its roster, its routes)
   pool.watch(workspace + "/" + station, fn() -> Unit { wrapped.sync_on_demand() })
@@ -136,6 +140,13 @@ pub fn HubWrappedStation::sync_on_demand(self : HubWrappedStation) -> Unit {
     self.regaining.clear()
     for d in told {
       let _ = d.succeed(())
+    }
+  }
+  if back {
+    // (the Hub back: a stream waiting to be tried again tries now, as the cloud saying the station is back does)
+    match self.serves_again {
+      Some(f) => f()
+      None => ()
     }
   }
 }

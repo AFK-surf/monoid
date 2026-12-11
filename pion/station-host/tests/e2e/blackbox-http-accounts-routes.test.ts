@@ -713,18 +713,25 @@ const said = (r: [number, any]): [number, { error: unknown }] => [r[0], { error:
 function claudeSayingEnv(): string {
   const path = binOf("a-reply");
   renameSync(join(path, "claude"), join(path, "claude-real"));
-  writeFileSync(join(path, "claude"), `#!/bin/sh\n/usr/bin/env > "$FAKE_OUT/env-$$"\nexec "$(dirname "$0")/claude-real" "$@"\n`);
+  writeFileSync(join(path, "claude"), `#!/bin/sh\nprintf '%s\\n' "$*" > "$FAKE_OUT/args-$$"\n/usr/bin/env > "$FAKE_OUT/env-$$"\nexec "$(dirname "$0")/claude-real" "$@"\n`);
   chmodSync(join(path, "claude"), 0o755);
   return path;
 }
 
-/// The environment Claude Code is started with for a chat on `profile`.
-async function claudeEnvOf(s: Awaited<ReturnType<typeof station>>, profile: string): Promise<Record<string, string>> {
+/// Whether the Claude Code process that wrote `env-<pid>` was started as a text-only helper (a title's, a choice's).
+const helperRun = (out: string, envFile: string) => {
+  const args = join(out, envFile.replace(/^env-/, "args-"));
+  return existsSync(args) && readFileSync(args, "utf8").includes("--no-session-persistence");
+};
+
+/// The environment Claude Code is started with for a chat on `profile` (`key`: the chat's, given back).
+async function claudeEnvOf(s: Awaited<ReturnType<typeof station>>, profile: string, key?: { key: string; thread: number }): Promise<Record<string, string>> {
   const known = new Set(readdirSync(s.out).filter((f) => f.startsWith("env-")));
   const [st, made] = await s.owner("POST", "/sessions", { runtime: "claude", profile, title: `env ${profile}` });
   assert.equal(st, 200, JSON.stringify(made));
+  if (key) { key.key = made.key; key.thread = made.thread.id; }
   assert.ok((await s.owner("POST", `/threads/${made.thread.id}/messages`, { text: "hi" }))[0] < 300);
-  const file = await given(`claude started on ${profile}`, () => readdirSync(s.out).find((f) => f.startsWith("env-") && !known.has(f)), s.run().err);
+  const file = await given(`claude started on ${profile}`, () => readdirSync(s.out).find((f) => f.startsWith("env-") && !known.has(f) && !helperRun(s.out, f)), s.run().err);
   const text = await given(`claude's environment on ${profile}`, () => { const t = readFileSync(join(s.out, file), "utf8"); return t.includes("PATH=") ? t : null; }, s.run().err);
   const env: Record<string, string> = {};
   for (const line of text.split("\n")) { const i = line.indexOf("="); if (i > 0) env[line.slice(0, i)] = line.slice(i + 1); }
@@ -749,7 +756,9 @@ const case3 = lane(async () => {
       { id: "ak", runtime: "claude", home: "homes/ak", access: { kind: "anthropic-api", key: "sk-ant-ak" } },
       { id: "p1", runtime: "claude", home: "homes/p1", access: { kind: "anthropic-api", key: "sk-ant-p1" } },
       { id: "p2", runtime: "claude", home: "homes/p2", access: { kind: "anthropic-api", key: "sk-ant-p2" } },
+      { id: "rt", runtime: "claude", home: "homes/rt", access: { kind: "anthropic-api", key: "sk-ant-rt" }, env: { SESSION_ROUTE: "{route}" } },
     ],
+    agentEnv: { STILLFAIL_TEST_AGENT_VAR: "on" },
   }, { env: { STILLFAIL_ANTHROPIC_API: anthropic.base }, path: claudeSayingEnv() });
   try {
     const { owner, view, profile } = s;
@@ -884,6 +893,24 @@ const case3 = lane(async () => {
     await owner("PUT", "/profiles/ag-m", { agyFastReset: false });
     assert.equal(profile("ag-m").agyFastReset, undefined);
     assert.equal((await view("ag-m")).agyFastReset, false);
+
+    // What a chat's agent is opened with (actor.ts `openOptions`, claude.ts): its runtime's temporary files in its own
+    // room beside its workspace, its requests kept together by its key, the owners' variables, and IS_SANDBOX only as root.
+    const chat = { key: "", thread: 0 };
+    const openedEnv = await claudeEnvOf(s, "rt", chat);
+    const tmp = openedEnv.CLAUDE_CODE_TMPDIR ?? "";
+    assert.ok(tmp.startsWith(join(s.data, "sessions")) && tmp.endsWith("/tmp") && existsSync(tmp) && existsSync(join(tmp, "..", "workspace")), `its own tmp/: ${tmp}`);
+    assert.equal(openedEnv.SESSION_ROUTE, chat.key, "its requests kept together by its key");
+    assert.equal(openedEnv.STILLFAIL_TEST_AGENT_VAR, "on");
+    assert.equal(openedEnv.IS_SANDBOX, process.getuid?.() === 0 ? "1" : undefined);
+    // A text-only helper's (its title's, on the account a check found signed in) gets the owners' variables too
+    // (runtime.ts `cleanEnv`).
+    assert.equal((await owner("POST", "/profiles/rt/check"))[0], 200);
+    const helpers = new Set(readdirSync(s.out).filter((f) => f.startsWith("env-")));
+    await owner("POST", `/threads/${chat.thread}/regenerate-title`, {});
+    const helperFile = await given("a helper started", () => readdirSync(s.out).find((f) => f.startsWith("env-") && !helpers.has(f) && helperRun(s.out, f)), s.run().err);
+    const helperEnv = await given("the helper's environment", () => { const t = readFileSync(join(s.out, helperFile), "utf8"); return t.includes("PATH=") ? t : null; }, s.run().err);
+    assert.ok(helperEnv.split("\n").includes("STILLFAIL_TEST_AGENT_VAR=on"), "the helper's environment has the owners' variables");
   } finally {
     await s.close();
     await anthropic.close();

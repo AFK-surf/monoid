@@ -888,3 +888,66 @@ test "markdown_node(apart=true): blockquote bar aligns flush with first block in
     panic("multi-p quote bar bottom misaligned")
   }
 }
+
+///|
+test "a wide table in a list's item starts in the item's indent but scrolls across as far as a table outside the list, nested and with a task's box too" {
+  let (table_text, table) = tw_table(["列一", "列二", "列三", "列四", "列五", "列六"], [["较长单元格内容A1", "较长单元格内容B1", "较长单元格内容C1", "较长单元格内容D1", "较长单元格内容E1", "较长单元格内容F1"]])
+  let p = fn(s : String) { codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(s)])]) }
+  let item = fn(kids : Array[codec::Json], task : Bool) {
+    if task {
+      codec::Json::Array([codec::Json::String("li"), codec::Json::Array(kids), codec::Json::Object(collections::ordered_map_from_array([("checked", codec::Json::False)]))])
+    } else {
+      codec::Json::Array([codec::Json::String("li"), codec::Json::Array(kids)])
+    }
+  }
+  let list = fn(items : Array[codec::Json]) { codec::Json::Array([codec::Json::String("list"), codec::Json::Array(items)]) }
+  let table_block = match table {
+    codec::Json::Array(xs) => xs[0]
+    _ => panic("unreachable")
+  }
+  let pane_w = 390.0
+  let side = 16.0
+  // (the table alone, in an item, in an item of an item, in a task's item)
+  let trees = [
+    codec::Json::Array([table_block]),
+    codec::Json::Array([list([item([p("项"), table_block], false)])]),
+    codec::Json::Array([list([item([p("项"), list([item([p("子项"), table_block], false)])], false)])]),
+    codec::Json::Array([list([item([p("项"), table_block], true)])]),
+  ]
+  let indents = [0.0, md_marker_w, 2.0 * md_marker_w, md_marker_w + task_room]
+  let mut top_first = -1.0
+  for k, tree in trees {
+    let tt = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=pane_w, h=600.0, platform=2, loc="markdown_node_wbtest_test.pion@ui")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(ui_theme_now)
+      root.box(fn(col) {
+        col.fills_across(.Is(true)).padding(.Is((side, 0.0, side, 0.0))) |> ignore
+        markdown_node(col, fn() { table_text }, tree=fn() { Some(tree) }, bleed=fn() { side }, loc="markdown_node_wbtest_test.pion@ui") |> ignore
+      }) |> ignore
+    })
+    tt.draw()
+    let tr = collections::opt_unwrap(ui::view_tree())
+    let (first, first_y) = match collections::arr_filter(tr.drawn(), fn(d) { d.words == "列一" }) {
+      ds if ds.length() == 1 => (ds[0].x, ds[0].y)
+      ds => panic("case \{k}: 列一 drawn \{ds.length()} times")
+    }
+    // (the innermost box that clips it across, what it scrolls in: as wide as the pane, from its edge, wherever the
+    // table is)
+    let mut clip_x = -1.0
+    let mut clip_w = 1000000000.0
+    for d in tr.drawn() {
+      if d.clips && d.x <= first && first < d.x + d.w && d.y <= first_y && first_y < d.y + d.h && d.w < clip_w {
+        clip_x = d.x
+        clip_w = d.w
+      }
+    }
+    if clip_x.abs() > 0.5 || (clip_w - pane_w).abs() > 0.5 {
+      panic("case \{k}: the table scrolls in \{clip_x}..\{clip_x + clip_w}, expected 0..\{pane_w} (first column at \{first})")
+    }
+    if k == 0 {
+      top_first = first
+    } else if (first - (top_first + indents[k])).abs() > 0.5 {
+      panic("case \{k}: first column at \{first}, expected the item's indent \{top_first + indents[k]}")
+    }
+  }
+}

@@ -1320,6 +1320,8 @@ export class HubStationWire implements StationWire {
   /// without one established there (`hub_wire_station.pion` `hub_return_attempt`).
   readonly #hubReturnAttempt = new Map<string, number>();
   #demandMesh: Mesh | null = null;
+  /// Told of each station the Hub serves again (`onServesAgain`).
+  #servesAgain: (address: string) => void = () => {};
   readonly #warmingP2p = new Set<string>();
   #pqKey: ClientHubPqKey | null;
   #pqLoading: Deferred.Deferred<ClientHubPqKey, CoreError> | null = null;
@@ -1574,7 +1576,15 @@ export class HubStationWire implements StationWire {
       const changed = this.#rosterChanged;
       this.#rosterChanged = Deferred.makeUnsafe<void>();
       Deferred.doneUnsafe(changed, Effect.void);
+      // (the Hub back for each: its stream waiting to be tried again tries now, as the cloud saying it is back does)
+      for (const addr of added) this.#servesAgain(addr);
     }
+  }
+
+  /// `told` each station the Hub serves again, as `syncOnDemand` finds it: not served, then served (its life back
+  /// online, or the Hub's socket back with it on the roster). `hub_wire_station.pion` `serves_again`.
+  onServesAgain(told: (address: string) => void): void {
+    this.#servesAgain = told;
   }
 
   hubConfigured(workspace: string): boolean {

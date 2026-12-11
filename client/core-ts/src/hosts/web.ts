@@ -360,6 +360,10 @@ export class WebHost implements Host {
   }
 
   /// An account's database: `/<name>.sqlite3` in the pool of OPFS files (room made for it and its journal).
+  /// The worker sees no page message while SQLite runs: a budget that gives way runs to its time (host-of.ts
+  /// `sqlYields`).
+  readonly sqlYields = false;
+
   sqlMeter(take = false): SqlMeterTable {
     return WEB_METER.table(take);
   }

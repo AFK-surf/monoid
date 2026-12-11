@@ -363,6 +363,8 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
           with_need(rich_chat(f.older))
         } else if f.mode == "chat-working" {
           with_working(rich_chat(f.older))
+        } else if f.mode == "chat-working-long" || f.mode == "chat-working-stuck" || f.mode == "chat-working-offline" {
+          with_working_as(rich_chat(f.older), f.mode)
         } else if f.mode == "chat-update" {
           with_station_update(rich_chat(f.older))
         } else if f.mode == "chat-station-screen" || f.mode == "chat-station-screens" || f.mode == "chat-agent-screens" {
@@ -560,6 +562,13 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
     Some(codec::Json::Object(collections::ordered_map_from_array([("supported", codec::Json::True), ("loaded", codec::Json::True), ("canLogin", codec::Json::False), ("canRelay", codec::Json::False), ("logins", codec::Json::Array([])), ("tools", codec::Json::Array([]))])))
     // chat-working: its agent's step, said in more words than a phone's line has room for
     // chat-working: its agent's step, said in more words than a phone's line has room for
+    // chat-working-long / -stuck / -offline: a step begun well into its turn; one with nothing new for 12 minutes; its
+    // station gone offline as it last moved on 12 minutes ago
+    "live" if (f.mode == "chat-working-long" || f.mode == "chat-working-stuck" || f.mode == "chat-working-offline") && settings::text(Some(codec::Json::Object(params)), "key") == "s-c1" => {
+      let m = 60000.0
+      let (key, text, since, moved) = if f.mode == "chat-working-long" { ("requesting", "正在请求", -2.0 * m, -0.5 * m) } else { ("requesting", "正在请求", -12.0 * m, -12.0 * m) }
+      Some(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::True), ("activity", codec::Json::Object(collections::ordered_map_from_array([("now", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key)), ("text", codec::Json::String(text)), ("since", codec::Json::Number(since, Option::None)), ("lastProgressAt", codec::Json::Number(moved, Option::None)), ("lastProgressClock", codec::Json::String("14:20"))])))])))])))
+    }
     "live" if f.mode == "chat-working" && settings::text(Some(codec::Json::Object(params)), "key") == "s-c1" =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::True), ("activity", codec::Json::Object(collections::ordered_map_from_array([("now", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(fix_working_now.v.0)), ("text", codec::Json::String(fix_working_now.v.1)), ("important", (if fix_working_important.v { codec::Json::True } else { codec::Json::False }))])))])))])))
     // chat-feedback: the still.fail team replied on a bug report sent from the chat (sfpages feedback_replies.mbt);
@@ -2654,6 +2663,30 @@ pub fn with_need(v : codec::Json) -> codec::Json {
 
 ///|
 /// The first row's chat with its agent at work on that step, three minutes in: there as the chat opens.
+/// `with_working`'s, its turn begun 100 minutes ago, and for `chat-working-offline` its station gone offline.
+pub fn with_working_as(v : codec::Json, mode : String) -> codec::Json {
+  match with_working(v) {
+    codec::Json::Object(m) => {
+      let o = m.copy()
+      o.set("agents", codec::Json::Array(collections::arr_map(settings::items(Some(codec::Json::Object(m)), "agents"), fn(a) {
+        match a {
+          codec::Json::Object(am) => {
+            let w = am.copy()
+            w.set("since", codec::Json::Number(-100.0 * 60000.0, Option::None))
+            codec::Json::Object(w)
+          }
+          other => other
+        }
+      })))
+      if mode == "chat-working-offline" {
+        o.set("offline", codec::Json::True)
+      }
+      codec::Json::Object(o)
+    }
+    other => other
+  }
+}
+
 pub fn with_working(v : codec::Json) -> codec::Json {
   match v {
     codec::Json::Object(m) => {

@@ -72,6 +72,8 @@ pub enum Request {
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
   CardPostsPrepared(Int64, Result[Unit, String])
   SubagentsCarried(SubagentsCarried)
+  // What a turn's login renewal came to, by its lend key (claude_handed.pion).
+  ClaudeHanded(String, Int64, Result[(Option[String], Bool, Int64), String])
   DeleteSessionDone(Int64, String, host_http::Reply)
   PostProgress(String, String, Bool)
   StateWriteDone(String, String, String, Int64, Bool, Bool, Int64, Int64, Option[(host_http::Pending, host_http::Reply)])

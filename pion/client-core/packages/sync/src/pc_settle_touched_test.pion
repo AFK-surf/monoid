@@ -142,6 +142,9 @@ fn pcs_asked(s : sqlite_shell::SqliteShell, from : Int, to : Int, head : String)
 /// again.
 fn pcs_same_as_whole(core : ClientCore, rt : effect::Runtime, what : String) -> Unit {
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, what + ": no station left marked")
+  // (its view counts the accounts kept now, and those that need a look)
+  pcs_must(pcs_int(core, "SELECT accounts FROM pc_view_gen") == pcs_int(core, "SELECT count(*) FROM pc_account"), what + ": its view counts the accounts kept")
+  pcs_must(pcs_int(core, "SELECT looks FROM pc_view_gen") == pcs_int(core, "SELECT count(*) FROM pc_account WHERE look = 1"), what + ": and those that need a look")
   let kept = pcs_kept(core)
   match core.db.run("DELETE FROM pc_view_gen", params=[]) {
     sql::SqlResult::Err(e) => panic("pc settle touched: " + e.message)
@@ -160,12 +163,17 @@ test "an overview written with nothing of its accounts moved places no account a
     let rt = effect::Runtime::new()
     let (core, s) = pcs_open(rt, n)
     let kept = pcs_kept(core)
+    let made = core.pc.made
+    let gen = pcs_int(core, "SELECT gen FROM pc_view_gen")
     pcs_write(core, 2, pcs_overview(pcs_profiles(2), 7))
     let from = s.ran.length()
     pcs_turns(rt)
     let to = s.ran.length()
     pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "read again: marked no more")
+    // (nothing kept changed: its view not written again, no making counted, so the list whole made of it stands)
+    pcs_must(core.pc.made == made && pcs_int(core, "SELECT gen FROM pc_view_gen") == gen, n.to_string() + " stations: no making counted, its view as it was")
     for head in [
+      "INSERT OR REPLACE INTO pc_view_gen",
       "INSERT OR REPLACE INTO pc_account_member", "DELETE FROM pc_account_member", "INSERT OR REPLACE INTO pc_account ", "DELETE FROM pc_account ",
       "INSERT OR REPLACE INTO pc_profile", "INSERT OR REPLACE INTO pc_station_head", "SELECT raw FROM pc_profile", "SELECT key FROM pc_account_member",
       "SELECT address, pid, ord, owns, twin FROM pc_account_member",
@@ -174,6 +182,12 @@ test "an overview written with nothing of its accounts moved places no account a
     }
     pcs_must(pcs_kept(core) == kept, n.to_string() + " stations: kept as it was")
     asked.push(to - from)
+    // (read meanwhile, it is not fresh: not said of what is kept till its station is read again, then fresh again)
+    pcs_write(core, 2, pcs_overview(pcs_profiles(2), 8))
+    pcs_must(core.pw_profiles_whole(0L, OPS_WS) is None, "written: the list whole not said of what is kept till it is read again")
+    pcs_turns(rt)
+    pcs_must(core.pw_profiles_whole(0L, OPS_WS) is Some(_), "read again: fresh")
+    pcs_must(core.pc.made == made && pcs_kept(core) == kept, n.to_string() + " stations: still no making counted")
     core.stop()
   }
   pcs_must(asked[0] == asked[1], "as many statements at twelve stations as at three: " + asked[0].to_string() + ", " + asked[1].to_string())
@@ -193,6 +207,7 @@ test "a profile written places its own account again alone, and what is kept is 
   let mut to = s.ran.length()
   pcs_must(pcs_asked(s, from, to, member_put) == 0 && pcs_asked(s, from, to, member_drop) == 0, "named anew: no member written")
   pcs_must(pcs_asked(s, from, to, raw_read) == 1, "named anew: its own account's one member read, asked " + pcs_asked(s, from, to, raw_read).to_string())
+  pcs_must(pcs_asked(s, from, to, "INSERT OR REPLACE INTO pc_view_gen") == 1, "named anew: a making counted, its view written")
   pcs_same_as_whole(core, rt, "named anew")
   // (the account every station has, turned off on one: that account counted again, each member read once, none
   // written)
@@ -327,5 +342,30 @@ test "a share's host and copies, a station read no more and two of an account on
   pcs_turns(rt)
   pcs_must(pcs_int(core, "SELECT max(twin) FROM pc_account_member WHERE key = 'sub:claude:twin@example.com'") == 1, "the other gone: the one left alone on its station")
   pcs_same_as_whole(core, rt, "the other gone")
+  core.stop()
+}
+
+test "stations read again over two turns, the first changing an account and the last nothing: the view counts what is kept" {
+  let rt = effect::Runtime::new()
+  let n = 34
+  let (core, _s) = pcs_open(rt, n)
+  // (every station marked, more than a turn reads again; station 1, read in the first turn, has a profile more; the
+  // stations the last turn reads say what they said)
+  match core.db.run("UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(pcs_overview([pcs_own(1), pcs_sub("team", "Team", "team@example.com", true), pcs_sub("x-1", "Extra", "x@example.com", true)], 0)), base_codec::json_str(pcs_address(1))]) {
+    sql::SqlResult::Err(e) => panic("pc settle touched: " + e.message)
+    _ => ()
+  }
+  match core.db.run("INSERT OR IGNORE INTO pc_dirty (address) SELECT address FROM station WHERE kind = 'overview'", params=[]) {
+    sql::SqlResult::Err(e) => panic("pc settle touched: " + e.message)
+    _ => ()
+  }
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == n, "every station marked")
+  core.pc_station_written(OPS_WS)
+  rt.advance(10)
+  let _ = rt.run_ready()
+  pcs_turns(rt)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account") == n + 2, "its account kept")
+  pcs_must(core.pw_profiles_whole(0L, OPS_WS) is Some(_), "fresh again")
+  pcs_same_as_whole(core, rt, "over two turns")
   core.stop()
 }

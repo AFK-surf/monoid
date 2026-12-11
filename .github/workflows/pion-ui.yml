@@ -3535,7 +3535,8 @@ jobs:
       # is whole; refreshed, the pool takes it (a probe needs the file, not its index row) and indexes it as it ends.
       # Each generation is refreshed once: only what is newer than the marker (what the last cut round published), and
       # the marker then set after it, so a streak of cut rounds does not keep superseded products alive; a round that
-      # restores anything but a cut round's save (`<prefix>-<run>-<attempt>`) drops the marker and refreshes nothing.
+      # restores anything but a cut round's save (`<prefix>-<run>-<attempt>`) by a prefix drops the marker and refreshes
+      # nothing. An exact hit of the full key skips this step and keeps the marker as that save left it.
       # The marker is a dotfile in the CAS: saved and restored with it, and pionc's sweep and the save's trim never
       # remove dotfiles.
       - name: Keep a cut round's finished test objects from the orphan sweep
@@ -3619,7 +3620,25 @@ jobs:
             exit "$rc"
           fi
           T0="$(date +%s)"
-          echo "Available CPUs: $(nproc)"
+          echo "Available CPUs: $(nproc), $(lscpu 2>/dev/null | sed -n 's/^Model name: *//p' | head -n 1)"
+          # (each part writes when it starts and ends, its status and the CPU its programs took, to a file of the run's
+          # (lanes.txt, appended: a part's own log is written from its start by a shell that would write over it), never
+          # to this step's output, which no part may block on at the deadline; "Show what each client-core part ran", the
+          # job's last step, prints it. Nothing here changes a part's status: taken first, every write allowed to fail,
+          # the part then exits with it)
+          lane_end() {
+            set +e
+            { times > "$RUNNER_TEMP/lane-$1.times"; } 2>/dev/null
+            { printf '[lane %s] end %s %s, cpu (user sys) %s\n' "$1" "$(date -u +%T)" "$3" "$(tail -n 1 "$RUNNER_TEMP/lane-$1.times")" >> "$RUNNER_TEMP/lanes.txt"; } 2>/dev/null
+            exit "$2"
+          }
+          lane_begin() {
+            { printf '[lane %s] start %s\n' "$1" "$(date -u +%T)" >> "$RUNNER_TEMP/lanes.txt"; } 2>/dev/null || true
+            # shellcheck disable=SC2064 # the part's name now, its status as it ends
+            trap "lane_end $1 \$? rc=\$?" EXIT
+            # shellcheck disable=SC2064
+            trap "trap - EXIT; lane_end $1 143 stopped" TERM
+          }
           # (to find why under pion 57380b7a no CAS key carries from one run to the next: what pionc's fingerprint reads,
           # compared between two runs. Delete once two consecutive main runs show the same pionc sha256 and warm hits. By name alone:
           # no other variable is printed, this log is public. Nothing here can fail the step)
@@ -3662,6 +3681,7 @@ jobs:
           ' pion/client-core/pion.toml > "$test_root/pion/client-core/pion.toml"
           (
             set -euo pipefail
+            lane_begin native
             node pion/client-core/scripts/check-structure.mjs --self-test
             node pion/client-core/scripts/check-structure.mjs
             # (a mermaid chart's words measured by the TypeScript core's table of Inter's advances)
@@ -3723,6 +3743,7 @@ jobs:
           # waited on below: one tested by `||` would run with `set -e` off and go on past a failure)
           (
             set -euo pipefail
+            lane_begin rules
             "$PIONC" fmt --check pion/rules
             # (release alone: the rules' tests check with a panic of each file's own (`<file>_must`), kept in every build;
             # check-structure.mjs refuses a `debug_assert` under pion/rules/packages/, which `--release` would leave out)
@@ -3797,6 +3818,7 @@ jobs:
           # plugin-conformance emit compared with amd64's below, byte for byte)
           (
             set -euo pipefail
+            lane_begin arm64
             zdir="$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0"
             if [ ! -x "$zdir/zig" ]; then
               mkdir -p "$RUNNER_TEMP/zig"
@@ -3822,6 +3844,7 @@ jobs:
           PID_ARM64=$!
           (
             set -euo pipefail
+            lane_begin core
             TIMEFORMAT="client-core format: %3R s"
             time "$PIONC" fmt --check pion/client-core
             cd "$test_root"
@@ -3947,6 +3970,16 @@ jobs:
             echo "::warning title=CI duration > 60s::pion-client-core-test took ${ELAPSED}s (> 60s budget)"
           fi
 
+      # (what each part of the test step ran, and on a run cut at its deadline what was still running, read from the
+      # files they wrote: last, after every step with a deadline, so it takes none of their time)
+      - name: Show what each client-core part ran
+        if: always()
+        timeout-minutes: 1
+        continue-on-error: true
+        run: |
+          cat "$RUNNER_TEMP/lanes.txt" 2>/dev/null || echo "(no part started)"
+          grep -E '^(✔|✖) ' "$RUNNER_TEMP/native.log" 2>/dev/null | tail -n 300 | sed 's/^/[native] /' || true
+
   # The live contract gate (`pion/client-core/test/live-contract-cloud-station.test.mjs`): the native `core_runtime`
   # with the real Rust shell (main's prebuilt `libstillfail_shell.so` of `scripts/native.ts`) signing in, reading
   # `/v1/me`, refreshing, opening `/v1/events`, signing out and talking to a station against loopback servers that
@@ -3998,6 +4031,7 @@ jobs:
             client/core-ts/src
             client/core-ts/test/station-fixture.ts
             client/core-ts/test/helpers.ts
+            client/core-ts/test/run.ts
             client/core-ts/package.json
             client/core-ts/pnpm-lock.yaml
             client/core-ts/pnpm-workspace.yaml
@@ -4106,6 +4140,10 @@ jobs:
             T1="$(date +%s)"
             node --test --test-timeout=90000 pion/client-core/test/parity-stateful.test.mjs
             echo "Stateful parity: $(( $(date +%s) - T1 ))s"
+            # (both cores' registers of what a database keeps up on one database: it runs that core itself too)
+            T2="$(date +%s)"
+            node --test --test-timeout=90000 pion/client-core/test/parity-maint.test.mjs
+            echo "Maintenance parity: $(( $(date +%s) - T2 ))s"
           ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
           PID_STATEFUL=$!
           node --test --test-timeout=60000 pion/client-core/test/live-contract-cloud-station.test.mjs
