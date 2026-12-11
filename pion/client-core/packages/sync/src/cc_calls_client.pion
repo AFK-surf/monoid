@@ -22,6 +22,9 @@ struct ClientReports {
   mut generation : Int64
   mut random_fallback : Int64
   mut current : Option[ClientSpan]
+  // the station request whose answer is being told now, as its route (`take_answering`): what a step of the core's
+  // thread was
+  mut answering : String
   calls : Map[Int64, ClientSpan]
   file_spans : Map[String, Bool]
   span_paths : Map[String, Option[String]]
@@ -45,7 +48,7 @@ struct ClientReports {
 }
 
 fn ClientReports::new(clock : effect::Runtime, sh : shell::Shell) -> ClientReports {
-  ClientReports::{ on: None, shell: sh, generation: 0L, random_fallback: 0L, current: None, calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), station_traces: Map::new(), enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), first_rounds: Map::new(), started_at: clock.now() }
+  ClientReports::{ on: None, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), station_traces: Map::new(), enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), first_rounds: Map::new(), started_at: clock.now() }
 }
 
 pub fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(String, base_codec::Json)]) -> Unit {

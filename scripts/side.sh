@@ -108,6 +108,10 @@ for part in $parts; do
       E2E_RELAY=28909 bash scripts/e2e-local.sh rigs-all) || status=1 ;;
     rigs-as-moved-pion) (STILLFAIL_CORE=pion E2E_LOCKS_MOVED=1 E2E_WORK=${RUNNER_TEMP:-/tmp}/side-rigs-as-moved-pion E2E_STATION=/tmp/side-rigsmoved-pion-$(id -u) \
       E2E_PORT=28920 E2E_RELAY=28929 bash scripts/e2e-local.sh rigs-all) || status=1 ;;
+    # The Pion core's thread replayed at real size, each step it takes held to CORE_STEP_BUDGET_MS (8 by default): a
+    # machine's CPU time, so here and never in CI (pion/client-core/packages/core_runtime/src/runtime_step_replay_test.pion).
+    core-steps) (CORE_STEP_BUDGET_MS=${CORE_STEP_BUDGET_MS:-8} "${PIONC:-pionc}" test --release --filter "step replay" \
+      pion/client-core/packages/core_runtime) || status=1 ;;
     # A self-hosted cloud on workerd (cloud/side): built, signing people in through an SMTP relay and an OpenID provider of
     # the test's own, over real sockets with a CA of its own.
     cloud) (cd cloud && pnpm side) || status=1 ;;

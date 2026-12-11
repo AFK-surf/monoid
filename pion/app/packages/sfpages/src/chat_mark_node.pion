@@ -40,6 +40,7 @@ pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : B
       match tone() {
         "busy" | "done" | "alert" | "wait" => Some(view::said(.Image, label=sf::t("web-main.chatMark." + tone())))
         "waiting" => if echoed() { Option::None } else { Some(view::said(.Image, label=sf::t("web-main.status.waiting"))) }
+        "stalled" => Some(view::said(.Image, label=sf::t("web-main.activity.offline")))
         _ => Option::None
       }
     }), loc="src/sfpages/chat_mark_node.pion@stillfail")
@@ -51,6 +52,7 @@ pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : B
         "alert" => 2
         "busy" => 3
         "waiting" => if echoed() { 6 } else { 5 }
+        "stalled" => 7
         _ => 0
       }
     }, fn(k, which) {
@@ -75,6 +77,14 @@ pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : B
         // (waiting on work it started or a colleague: a yellow ring, distinct from active spokes; breathing unless its
         // line beside it breathes already)
         5 | 6 => waiting_ring_node(k, chat_mark_dot, chat_mark_ring, breathes=which == 5)
+        // (at work on a station gone offline: still, a grey ring, nothing turning that no longer runs as far as is known)
+        7 =>
+        k
+        .width(.Is(Some(chat_mark_dot)), loc="src/sfpages/chat_mark_node.pion@stillfail")
+        .height(.Is(Some(chat_mark_dot)), loc="src/sfpages/chat_mark_node.pion@stillfail")
+        .radius(.Is(1.0e6), loc="src/sfpages/chat_mark_node.pion@stillfail")
+        .edge(.By(fn() { (chat_mark_ring, sf::theme().p.muted) }), loc="src/sfpages/chat_mark_node.pion@stillfail")
+        |> ignore
         _ => ()
       }
     }, loc="src/sfpages/chat_mark_node.pion@stillfail")

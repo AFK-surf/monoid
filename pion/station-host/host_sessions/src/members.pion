@@ -121,6 +121,10 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   match plugin_identity_route(w,db,owner,jobs,ask,path) { Some(r) => return Some(r); None => () }
   match remoting.plugins_route(ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
   if (path == "/board/files" && (ask.method == "GET" || ask.method == "POST")) || (path == "/board/stage" && ask.method == "POST") { return remoting.board_route(pool,ask,path,query) }
+  // (those a restart cut off, all of them, read while their card is open: routes/hub.ts)
+  if path == "/interrupted" && ask.method == "GET" {
+    return Some(reply(200,base_codec::json_stringify(interrupted_all(db,owner,ask.viewer.workspace,ask.viewer.home))))
+  }
   // (moving, for the viewer's own workspace: its owners and admins move, every member reads; move/routes.ts)
   if path == "/move" || path == "/move/back" || path == "/move/stop" || path == "/moved" || path == "/retire" || path == "/retire/preview" || path == "/retire/again" {
     let m = match moves { Some(m) => m; None => return Some(said(404,"moving chats is not available on this station")) }
@@ -308,7 +312,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       reply(200,"{\"ok\":true,\"resumed\":" + resumed.to_string() + "}")
     }
     ("POST",3) if parts[1] == "sessions" && parts[2] == "dismiss-interrupted" => {
-      let dismissed = dismiss_interrupted(db,owner,ask.body,viewer.workspace,viewer.home)
+      let dismissed = dismiss_interrupted(w,db,owner,ask.body,viewer.workspace,viewer.home)
       reply(200,"{\"ok\":true,\"dismissed\":" + dismissed.to_string() + "}")
     }
     // (any other action of a chat there is none: sessions.ts, its read said first where it is not one)

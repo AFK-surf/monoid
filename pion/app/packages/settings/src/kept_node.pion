@@ -180,14 +180,7 @@ fn kept_block(b : view::View, core : Core, key : String) -> Unit {
       let last : signals::Ref[Option[(Int, codec::Json)]] = signals::ref_new(Option::None)
       let now = fn() {
         let all = chats()
-        let mut at = None
-        for i in 0..<all.length() {
-          if kept_chat_key(all[i]) == k {
-            at = Some(i)
-            break
-          }
-        }
-        match at {
+        match kept_sums(all).at.get(k) {
           Some(i) => {
             last.v = Some((i, all[i]))
             last.v
@@ -220,8 +213,9 @@ fn kept_block(b : view::View, core : Core, key : String) -> Unit {
 fn kept_parts_node(b : view::View, core : Core) -> Unit {
   let parts = fn() {
     let chats = kept.chats.get().unwrap_or([])
-    let messages = collections::arr_fold(chats, 0.0, fn(s, x) { s + number(Some(x), "bytes") })
-    let opened = collections::arr_fold(chats, 0.0, fn(s, x) { s + files_bytes(items(Some(x), "files")) })
+    let sums = kept_sums(chats)
+    let messages = sums.messages
+    let opened = sums.opened
     collections::arr_filter(collections::arr_mapi([
       ("messages", "android-settings.files.messages", messages),
       ("opened", "android-settings.files.chatFiles", opened),
@@ -441,16 +435,7 @@ pub fn kept_chat_node(v : view::View, core : Core, station : String, thread : In
   let loose = station == ""
   let chat = fn() {
     match kept.chats.get() {
-      Some(a) if !loose => {
-        let mut found = None
-        for i in 0..<a.length() {
-          if text(Some(a[i]), "station") == station && count(Some(a[i]), "thread") == thread {
-            found = Some(a[i])
-            break
-          }
-        }
-        found
-      }
+      Some(a) if !loose => collections::opt_map(kept_sums(a).at.get("chat/" + station + "/" + thread.to_string()), fn(i) { a[i] })
       _ => None
     }
   }

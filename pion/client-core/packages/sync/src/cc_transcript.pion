@@ -111,6 +111,8 @@ pub struct TranscriptState {
   slack_names_read : Map[String, Array[(String, String)]]
   slack_said_cache : Map[String, SlackSaidCacheEntry]
   slack_said_order : Array[String]
+  // how far this core's puts moved how many items each holds this run (`#page`'s `brought`, `transcript_put_db`)
+  grown : Map[String, Int]
 }
 
 pub fn TranscriptState::new() -> TranscriptState {
@@ -147,6 +149,7 @@ pub fn TranscriptState::new() -> TranscriptState {
     slack_names_read: Map::new(),
     slack_said_cache: Map::new(),
     slack_said_order: [],
+    grown: Map::new(),
   }
 }
 
@@ -192,6 +195,7 @@ pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
   self.slack_names_read.clear()
   self.slack_said_cache.clear()
   self.slack_said_order.clear()
+  self.grown.clear()
   self.epoch += 1L
 }
 
@@ -210,6 +214,7 @@ pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[S
   for k in self.again.keys() { if of(k) { self.again.remove(k) } }
   for k in self.misses.keys() { if of(k) { self.misses.remove(k) } }
   for k in self.waiting_again.keys() { if of(k) { self.waiting_again.remove(k) } }
+  for k in self.grown.keys() { if of(k) { self.grown.remove(k) } }
   for k in self.detail_turns.keys() { if of(k) { self.detail_turns.remove(k) } }
   for k in self.detail_reading.keys() { if of(k) { self.detail_reading.remove(k) } }
   for k in self.detail_refused.keys() { if of(k) { self.detail_refused.remove(k) } }
@@ -456,8 +461,8 @@ pub fn ClientCore::transcript_next(self : ClientCore, st : String, key : String)
 /// `channels.ts` `#window` of what is held of a transcript's latest page, and how far it goes (`head`); none where
 /// nothing is held. Its numbers read from its latest page on alone (`log_numbers_between`), never all it holds.
 fn ClientCore::transcript_latest_window(self : ClientCore, st : String, key : String) -> Option[(Array[Int], Int)] {
-  let (lo, hi, _) = match store::transcript_span(self.db, st, key) {
-    Some(span) => span
+  let (lo, hi) = match store::transcript_ends(self.db, st, key) {
+    Some(ends) => ends
     None => return None
   }
   let h = self.transcript_head(st, key)
@@ -478,7 +483,9 @@ fn ClientCore::transcript_latest_window(self : ClientCore, st : String, key : St
 
 /// The lowest of the stretch held unbroken down from a transcript's highest item held: from its span where it has no
 /// hole, else its numbers read a page at a time down from its highest, never those below the hole (a device that
-/// brought a router's whole transcript before holds hundreds of thousands there). None held, or none read: 0.
+/// brought a router's whole transcript before holds hundreds of thousands there). None held, or none read: 0. Whether
+/// it has a hole is its count, which reads every number it holds: asked only by `transcript_next` of a transcript read
+/// whole (`transcript_whole`, while a chat reads what its agent said in Slack from it), once a bring.
 fn ClientCore::transcript_unbroken_low(self : ClientCore, st : String, key : String) -> Int {
   let (lo, hi, held_n) = match store::transcript_span(self.db, st, key) {
     Some(span) => span
@@ -510,10 +517,12 @@ fn ClientCore::transcript_unbroken_low(self : ClientCore, st : String, key : Str
   low
 }
 
-/// How many items of a transcript are held (`span.count`, `channels.ts` `#page`).
-fn ClientCore::transcript_held_count(self : ClientCore, st : String, key : String) -> Int {
-  match store::transcript_span(self.db, st, key) {
-    Some((_, _, held_n)) => held_n
+/// How far this core's puts moved how many items a transcript holds this run (`transcript_put_db`: what each added
+/// less what its cut took): a read brought some where it grew (`#page`'s `span.count` grown), never a count of what is
+/// held, which reads every number of it.
+fn ClientCore::transcript_grown(self : ClientCore, st : String, key : String) -> Int {
+  match self.transcripts.grown.get(tk(st, key)) {
+    Some(n) => n
     None => 0
   }
 }
@@ -584,7 +593,7 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
   let tkey = tk(st, key)
   let revision = match self.transcripts.skipped.get(tkey) { Some(n) => n; None => 0 }
   let fence = self.tr_fence(st)
-  let nothing = store::transcript_span(self.db, st, key).is_none()
+  let nothing = store::transcript_ends(self.db, st, key).is_none()
   let sent = self.station_get_k(st, transcript_path(key, read), "transcript", fn(got : StationGot) -> Unit {
     if !self.tr_stands(st, fence) {
       k(Err(terr("auth_stale", "")))
@@ -669,7 +678,8 @@ pub fn ClientCore::transcript_bring(self : ClientCore, st : String, key : String
     return
   }
   self.transcripts.running.set(tkey, true)
-  let before = self.transcript_held_count(st, key)
+  // (`#page`: the read brought some where what is held grew, told by the puts it made, never counted again)
+  let before = self.transcript_grown(st, key)
   let fence = self.tr_fence(st)
   self.transcript_read_k(st, key, read, false, fn(r : Result[Int, protocol::CoreError]) -> Unit {
     if !self.tr_stands(st, fence) {
@@ -680,7 +690,7 @@ pub fn ClientCore::transcript_bring(self : ClientCore, st : String, key : String
     self.transcripts.again.remove(tkey)
     match r {
       Ok(_) => {
-        let brought = self.transcript_held_count(st, key) > before
+        let brought = self.transcript_grown(st, key) > before
         let more = if whole { self.transcript_next(st, key).is_some() } else { self.transcript_behind(st, key) }
         if brought && more {
           self.transcript_bring(st, key, whole || asked == Some(true))
@@ -722,7 +732,7 @@ fn ClientCore::transcript_known(self : ClientCore, st : String, key : String, en
   self.transcripts.misses.remove(tkey)
   let goes = match end {
     Some(e) => {
-      let top = match store::transcript_span(self.db, st, key) { Some((_, max, _)) => max + 1; None => 0 }
+      let top = match store::transcript_ends(self.db, st, key) { Some((_, max)) => max + 1; None => 0 }
       Some(if e > top { e } else { top })
     }
     None => None
@@ -838,7 +848,7 @@ pub fn ClientCore::transcript_live_told(self : ClientCore, st : String, data : b
       // (written anew from `start` while nothing showed it: what is held past it goes, and is read as it is shown)
       self.transcript_skip(st, key, start, told)
     } else {
-      let top = match store::transcript_span(self.db, st, key) { Some((_, max, _)) => max + 1; None => 0 }
+      let top = match store::transcript_ends(self.db, st, key) { Some((_, max)) => max + 1; None => 0 }
       let items : Array[(Int, base_codec::Json)] = []
       for i in 0..<entries.length() {
         items.push((start + i, entries[i]))
@@ -865,7 +875,7 @@ pub fn ClientCore::transcript_live_told(self : ClientCore, st : String, data : b
   } else if kind == "step" {
     match base_codec::json_get(data, "event") {
       Some(event) => {
-        let held = match store::transcript_span(self.db, st, key) { Some((_, max, _)) => max + 1; None => 0 }
+        let held = match store::transcript_ends(self.db, st, key) { Some((_, max)) => max + 1; None => 0 }
         let told = view.told.unwrap_or(0)
         present::apply_step(view, event, now, if held > told { held } else { told })
         let let_go = self.transcript_let_go(st, key)
@@ -915,8 +925,14 @@ fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, i
   let before = self.db.write_generation()
   let before_tr = self.station_searches.transcript_table_gen.gen
   let said = [false]
-  match store::transcript_put(self.db, st, key, items, cut_after, slack=self.transcript_slack(st, key, said)) {
+  let fresh : Array[Int] = []
+  let cut : Array[Int] = []
+  match store::transcript_put(self.db, st, key, items, cut_after, slack=self.transcript_slack(st, key, said), added=fresh, cut=cut) {
     sql::SqlResult::Ok(_) if !self.db.is_read_only() => {
+      let moved = fresh.length() - (if cut.length() > 0 { cut[0] } else { 0 })
+      if moved != 0 {
+        self.transcripts.grown.set(tk(st, key), self.transcript_grown(st, key) + moved)
+      }
       let added : Array[Int] = []
       for item in items { added.push(item.0) }
       self.log_indices.committed(cached, before, self.db.write_generation(), added, cut_after)

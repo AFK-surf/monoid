@@ -150,6 +150,14 @@ fn rr_db(h : Harness) -> RrDb {
       }
       return Some(rows)
     }
+    if stmt == "SELECT (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i LIMIT 1), (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i DESC LIMIT 1)" {
+      let ns = nums()
+      return Some([if ns.length() == 0 {
+        base_codec::json_arr([base_codec::Json::Null, base_codec::Json::Null])
+      } else {
+        base_codec::json_arr([base_codec::json_int(ns[0]), base_codec::json_int(ns[ns.length() - 1])])
+      }])
+    }
     if stmt == "SELECT min(i), max(i), count(*) FROM transcript WHERE station = ? AND session = ?" {
       let ns = nums()
       return Some([if ns.length() == 0 {
