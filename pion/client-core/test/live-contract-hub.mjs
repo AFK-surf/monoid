@@ -565,22 +565,17 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
     const sockets = new Set();
     const waiters = [];
     const changed = () => { for (const w of waiters.splice(0)) w(); };
-    // The fault, as it goes: `swallowing` from the read asked on (every socket, those opened later too, swallows OPENs
-    // but answers probes), then `bad`, the socket the read's own OPEN came up, half-dead alone while every other socket
-    // answers as before.
-    let swallowing = false;
-    let bad = null;
-    // One drip down a socket: a station's life and a byte of its open /events stream (where it has one).
+    // One drip down a socket: a station's life and a byte of its open /events stream.
     let n = 0;
     const dripOnce = (c) => {
       n += 1;
       c.drips += 1;
       if (c.halfDead) c.deadDrips += 1;
       sendWsText(c.socket, JSON.stringify({ type: "client.life", workspace: WS, station, status: "online", mode: "resident", at: Date.now() }));
-      if (c.eventsSid > 0) sendWsBin(c.socket, encodeData(c.eventsSid, 6, zstdCompressSync(Buffer.from(`: drip ${n}\n\n`, "utf8"))));
+      sendWsBin(c.socket, encodeData(c.eventsSid, 6, zstdCompressSync(Buffer.from(`: drip ${n}\n\n`, "utf8"))));
     };
     const until = (pred, what, ms = 8000) => new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}: ${JSON.stringify({ swallowing, bad: bad?.no ?? null, conns: conns.map((c) => ({ no: c.no, halfDead: c.halfDead, closed: c.closed, opens: c.opens, swallowed: c.swallowed, pings: c.pings, deadPings: c.deadPings, drips: c.drips, deadDrips: c.deadDrips, peeks: c.peeks })) })}`)), ms);
+      const timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}: ${JSON.stringify(conns.map((c) => ({ no: c.no, swallowing: c.swallowing, halfDead: c.halfDead, closed: c.closed, opens: c.opens, swallowed: c.swallowed, pings: c.pings, deadPings: c.deadPings, drips: c.drips, deadDrips: c.deadDrips, peeks: c.peeks })))}`)), ms);
       const check = () => { if (pred()) { clearTimeout(timer); resolve(); } else waiters.push(check); };
       check();
     });
@@ -618,7 +613,7 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
       const protoLine = proto ? `Sec-WebSocket-Protocol: ${proto.split(",")[0].trim()}\r\n` : "";
       socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" + protoLine + `Sec-WebSocket-Accept: ${accept}\r\n\r\n`);
       if (req.url !== "/v1/hub/ws") return;
-      const conn = { no: conns.length + 1, socket, welcomed: false, rostered: false, halfDead: false, deadAt: 0, closed: false, closedAt: 0, opens: 0, swallowed: 0, pings: 0, deadPings: 0, drips: 0, deadDrips: 0, eventsSid: 0, peeks: 0, lastSid: 0 };
+      const conn = { no: conns.length + 1, socket, swallowing: false, halfDead: false, deadAt: 0, closed: false, closedAt: 0, opens: 0, swallowed: 0, pings: 0, deadPings: 0, drips: 0, deadDrips: 0, eventsSid: 0, peeks: 0, lastSid: 0 };
       conns.push(conn);
       socket.on("close", () => { sockets.delete(socket); conn.closed = true; conn.closedAt = Date.now(); changed(); });
       sendWsText(socket, JSON.stringify({ type: "challenge", nonce: `nonce-${conn.no}` }));
@@ -636,12 +631,9 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
           changed();
           return;
         }
-        if (frame.type === "hello") {
-          conn.welcomed = true;
-          sendWsText(socket, JSON.stringify({ type: "welcome", caps: ["streams-v1", "connectors"] }));
-        } else if (frame.type === "ping") sendWsText(socket, JSON.stringify({ type: "pong", id: frame.id }));
+        if (frame.type === "hello") sendWsText(socket, JSON.stringify({ type: "welcome", caps: ["streams-v1", "connectors"] }));
+        else if (frame.type === "ping") sendWsText(socket, JSON.stringify({ type: "pong", id: frame.id }));
         else if (frame.type === "client.stations") {
-          conn.rostered = true;
           sendWsText(socket, JSON.stringify({ type: "client.stations.ok", id: frame.id, workspace: frame.workspace, stations: [{ station, status: "online", mode: "resident", epoch: conn.no, at: Date.now() }] }));
         } else if (frame.type === "connect.list") {
           sendWsText(socket, JSON.stringify({ type: "connect.list.ok", id: frame.id, workspace: frame.workspace, connects: [] }));
@@ -658,21 +650,19 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
         const stLen = bin.readUInt16BE(at); at += 2 + stLen;
         const metaLen = bin.readUInt32BE(at); at += 4;
         const meta = JSON.parse(bin.subarray(at, at + metaLen).toString("utf8"));
-        assert.equal(sid, conn.lastSid + 1, `conn #${conn.no}: OPEN sid ${sid} after ${conn.lastSid}`);
-        conn.lastSid = sid;
-        if (swallowing || conn === bad) {
-          // (an OPEN swallowed: never answered. The read's own, by its path, picks the socket it came up as `bad`, whose
-          // upstream dies for its probes too from then on; every other socket answers again)
+        if (conn.swallowing) {
+          // (an OPEN swallowed: never answered. The read's own, by its path, is the moment the socket's upstream dies
+          // for its probes too: from then on nothing the client sends is answered)
           conn.swallowed += 1;
-          if (swallowing && String(meta.path || "").includes("/peek")) {
-            swallowing = false;
-            bad = conn;
+          if (!conn.halfDead && String(meta.path || "").includes("/peek")) {
             conn.halfDead = true;
             conn.deadAt = Date.now();
           }
           changed();
           return;
         }
+        assert.equal(sid, conn.lastSid + 1, `conn #${conn.no}: OPEN sid ${sid} after ${conn.lastSid}`);
+        conn.lastSid = sid;
         if (meta.sse) {
           conn.eventsSid = sid;
           sendWsBin(socket, encodeRes(sid, 4, 200, [["content-type", "text/event-stream"], ["stillfail-build", BUILD]], Buffer.alloc(0)));
@@ -720,27 +710,24 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
     // (healthy first: the keepalive's probes answered on conn #1 before its upstream dies)
     await until(() => conns[0].pings >= 1, "a probe answered on conn #1");
 
-    // Upstream dies in two steps, each waited on only once it must come. First every socket swallows OPENs while still
-    // answering probes, so the core keeps its socket and the read asked next must go up one, however slowly the core or
-    // this Hub runs (a socket the core gave up on meanwhile is replaced by one that swallows as well); the Hub drips
-    // frames down it (a station's life and its open /events stream's bytes) every 100 ms from here on, and at once
-    // after each probe it does not answer. Then the socket the read's own OPEN came up (`bad`, at `deadAt`) answers
-    // nothing more, its probes included: it is half-dead from that moment, its read already gone up into nothing.
+    // Upstream dies in two steps, each waited on only once it must come. First the Hub swallows every OPEN while still
+    // answering probes, so the core holds the socket healthy and the read asked next must go up it however slowly the
+    // core runs; the Hub keeps dripping frames down the socket (a station's life and its open /events stream's bytes)
+    // every 100 ms from here on, and at once after each probe it does not answer. Then, as the read's own OPEN arrives
+    // (`deadAt`), nothing the client sends is answered any more, its probes included: the socket is half-dead from that
+    // moment, its read already gone up into nothing.
     // (Dying at once instead races the read's OPEN against the keepalive closing the socket: a core a little slow sends
-    // it up the replacement socket, and the read's OPEN on the one picked beforehand never comes.)
-    swallowing = true;
+    // it up the replacement socket, and the read's OPEN on this one never comes.)
+    const bad = conns[0];
+    bad.swallowing = true;
     drip = setInterval(() => {
-      for (const c of conns) if (!c.closed && c.welcomed && (swallowing || c === bad)) dripOnce(c);
+      if (!bad.closed) dripOnce(bad);
     }, 100);
-    // (a socket up to ask on: one the core gave up on while this Hub was slow is replaced first)
-    await until(() => conns.some((c) => !c.closed && c.rostered), "a Hub socket up with its roster");
 
-    // A read asked while the sockets swallow OPENs: its OPEN goes up into nothing, and its socket dies with it. Its time
-    // is taken as it settles, not after the socket closed.
+    // A read asked while the socket swallows OPENs: its OPEN goes up into nothing, and the socket dies with it.
     const asked = Date.now();
-    let settledAt = 0;
-    const peek = core.call(13, "file.peek", { station: `${WS}/${station}`, key: "s-half", path: "notes.md" }).then((m) => { settledAt = Date.now(); return m; });
-    await until(() => bad !== null, "the read's OPEN sent up a socket while its probes were still answered");
+    const peek = core.call(13, "file.peek", { station: `${WS}/${station}`, key: "s-half", path: "notes.md" });
+    await until(() => bad.halfDead, "the read's OPEN sent up the socket while its probes were still answered");
 
     // 1. The drips never stood in for an answer: the probes went on unanswered and the core closed the socket.
     await until(() => bad.closed, "the half-dead socket closed by the core", HALF_DEAD_FOUND_MS);
@@ -756,18 +743,16 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
     // the P2P link at once (`hub_can_fallback`), which this made-up station has none of, so it is refused there, never
     // with `hub_timeout`; on a real station that link answers it (pion/station-host/tests/e2e/core-station.test.ts).
     const answered = await peek;
-    const took = settledAt - asked;
+    const took = Date.now() - asked;
     assert.ok(took <= HALF_DEAD_FOUND_MS, `the read asked while half-dead settled in ${took} ms (bound ${HALF_DEAD_FOUND_MS} ms): ${JSON.stringify(answered)}`);
     assert.ok(answered.error && answered.error.code !== "hub_timeout", `the read went on past the Hub, not timed out on it: ${JSON.stringify(answered)}`);
     // 4. A replacement socket comes up on a fresh grant and carries the next read end to end, within its own bound.
-    // (the replacement: a socket opened after `bad`, answering as before)
-    const replacement = () => conns.find((c) => c.no > bad.no && !c.closed && c.eventsSid > 0);
-    await until(() => replacement() !== undefined, "a replacement socket with its /events stream", HALF_DEAD_RECOVERED_MS);
+    await until(() => conns.length >= 2 && conns[1].eventsSid > 0, "a replacement socket with its /events stream", HALF_DEAD_RECOVERED_MS);
     await core.waitFor(() => viewOf(core, 10)?.online === true);
     const again = await core.call(14, "file.peek", { station: `${WS}/${station}`, key: "s-half", path: "notes.md" });
     const recovered = Date.now() - bad.deadAt;
     t.diagnostic(`half-dead: found ${found} ms, read settled ${took} ms, recovered ${recovered} ms`);
-    assert.equal(again.ok?.text, `peek-from-conn-${replacement().no}`, `the next read served on the replacement socket: ${JSON.stringify(again)}`);
+    assert.equal(again.ok?.text, "peek-from-conn-2", `the next read served on the replacement socket: ${JSON.stringify(again)}`);
     assert.ok(recovered <= HALF_DEAD_RECOVERED_MS, `served end to end ${recovered} ms after the upstream died (bound ${HALF_DEAD_RECOVERED_MS} ms)`);
     assert.ok(tokenFetches >= 2, `the replacement socket took a fresh grant (${tokenFetches})`);
 

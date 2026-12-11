@@ -98,20 +98,17 @@ test("a half-dead Hub socket is found out and the read asked meanwhile is answer
   const before = await w.core.call(20, "file.peek", peek);
   await hub.until(() => hub.conns.some((c) => c.opens >= 1), "the read offered to the Hub first");
 
-  // (it dies in two steps, `Hub.halfDead`: every socket's OPENs swallowed while its probes are still answered, so the
-  // read's OPEN must go up one, whichever the core holds by then; then that socket (`bad`, from `deadAt`) leaves its
-  // probes unanswered too. Dying at once raced the read's OPEN against the keepalive closing a socket picked beforehand,
-  // which a slow core lost, its read sent up the replacement socket. Its time is taken as it settles)
-  hub.halfDead("/peek");
-  await hub.until(() => hub.conns.some((c) => !c.closed && c.rostered), "a Hub socket up with its roster", 5000);
+  // (it dies in two steps, `Hub.halfDead`: its OPENs swallowed while its probes are still answered, so the read's OPEN
+  // must go up it; then, from that OPEN on (`deadAt`), its probes unanswered too. Dying at once raced the read's OPEN
+  // against the keepalive closing the socket, which a slow core lost, its read sent up the replacement socket)
+  const bad = hub.conns.find((c) => !c.closed)!;
+  hub.halfDead(bad, "/peek");
   const asked = Date.now();
-  let settledAt = 0;
-  const read = w.core.call(21, "file.peek", peek).then((m) => { settledAt = Date.now(); return m; });
-  await hub.until(() => hub.bad !== null, "the read's OPEN sent up a socket while its probes were still answered", 5000);
-  const bad = hub.bad!;
+  const read = w.core.call(21, "file.peek", peek);
+  await hub.until(() => bad.halfDead, "the read's OPEN sent up the socket while its probes were still answered", 5000);
   await hub.until(() => bad.closed, "the half-dead socket closed by the core", 5000);
   const answered = await read;
-  const took = settledAt - asked;
+  const took = Date.now() - asked;
   // (at least one drip came after a probe that went unanswered, and the socket was still closed within the bound: the
   // drips did not stand in for an answer. Counted as caused, never by how often a timer fired)
   assert.ok(bad.deadDrips >= 1 && bad.deadPings >= 1, `probes went up unanswered while the Hub kept dripping: ${JSON.stringify({ deadDrips: bad.deadDrips, deadPings: bad.deadPings })}`);

@@ -256,25 +256,21 @@ function openPath(payload: Buffer): string {
 }
 
 /// One socket of the made-up Monoid Hub, as the core sees it.
-export type HubConn = { no: number; socket: import("node:net").Socket; welcomed: boolean; rostered: boolean; halfDead: boolean; deadAt: number; closed: boolean; closedAt: number; pings: number; deadPings: number; opens: number; swallowed: number; drips: number; deadDrips: number };
+export type HubConn = { no: number; socket: import("node:net").Socket; swallowing: boolean; halfDead: boolean; deadAt: number; closed: boolean; closedAt: number; pings: number; deadPings: number; opens: number; swallowed: number; drips: number; deadDrips: number };
 
 /// A made-up Monoid Hub (`streams-v1`) on the loopback cloud, carrying the station's presence but none of its streams:
 /// every OPEN it hears is reset `unsupported` (RST 6), which the core carries on the P2P link at once
-/// (`hub_can_fallback`), so what a page reads is the station's own over the mesh. `halfDead(path)` turns a socket's
+/// (`hub_can_fallback`), so what a page reads is the station's own over the mesh. `halfDead(conn, path)` turns a socket's
 /// upstream silent (nothing the core sends arrives: no pong, no reset) while its downstream keeps dripping the station's
 /// life every 100 ms and after each probe it does not answer, as a socket whose sending half died does. It dies in two
-/// steps: at once every socket, those opened later too, swallows every OPEN (no reset) but still answers probes, so the
-/// core keeps a socket and sends the read asked next up one however slowly it or this Hub runs; the socket the OPEN of
-/// a path containing `path` comes up (`bad`, at `deadAt`) answers nothing more, its probes included, while every other
-/// socket answers again.
+/// steps: at once it swallows every OPEN (no reset) but still answers probes, so the core keeps the socket and sends the
+/// read asked next up it however slowly it runs; as the OPEN of a path containing `path` arrives (`deadAt`), its probes
+/// go unanswered too.
 export class Hub {
   conns: HubConn[] = [];
   grants = 0;
   #drips: NodeJS.Timeout[] = [];
   #deadOn = "";
-  #swallowing = false;
-  /// The socket the read's OPEN came up, once it came.
-  bad: HubConn | null = null;
   #waiters: (() => void)[] = [];
   /// The station it says is online (set as the station is made).
   station = "";
@@ -284,13 +280,13 @@ export class Hub {
   /// Until `pred` holds of the Hub's sockets, or `ms` passed: then it fails saying what they are.
   until(pred: () => boolean, what: string, ms = 10_000): Promise<void> {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`${what}: ${JSON.stringify({ swallowing: this.#swallowing, bad: this.bad?.no ?? null, conns: this.conns.map(({ socket, ...c }) => c) })}`)), ms);
+      const timer = setTimeout(() => reject(new Error(`${what}: ${JSON.stringify(this.conns.map(({ socket, ...c }) => c))}`)), ms);
       const check = () => { if (pred()) { clearTimeout(timer); resolve(); } else this.#waiters.push(check); };
       check();
     });
   }
   take(socket: import("node:net").Socket) {
-    const conn: HubConn = { no: this.conns.length + 1, socket, welcomed: false, rostered: false, halfDead: false, deadAt: 0, closed: false, closedAt: 0, pings: 0, deadPings: 0, opens: 0, swallowed: 0, drips: 0, deadDrips: 0 };
+    const conn: HubConn = { no: this.conns.length + 1, socket, swallowing: false, halfDead: false, deadAt: 0, closed: false, closedAt: 0, pings: 0, deadPings: 0, opens: 0, swallowed: 0, drips: 0, deadDrips: 0 };
     this.conns.push(conn);
     socket.on("error", () => {});
     socket.on("close", () => { conn.closed = true; conn.closedAt = Date.now(); this.#changed(); });
@@ -321,17 +317,15 @@ export class Hub {
       if (frame.type === "ping") conn.pings += 1;
       // (a probe that goes unanswered is followed at once by a drip, so a drip always comes after it)
       if (conn.halfDead) { if (frame.type === "ping") { conn.deadPings += 1; this.#drip(conn); } }
-      else if (frame.type === "hello") { conn.welcomed = true; text({ type: "welcome", caps: ["streams-v1", "connectors"] }); }
+      else if (frame.type === "hello") text({ type: "welcome", caps: ["streams-v1", "connectors"] });
       else if (frame.type === "ping") text({ type: "pong", id: frame.id });
-      else if (frame.type === "client.stations") { conn.rostered = true; text({ type: "client.stations.ok", id: frame.id, workspace: frame.workspace, stations: [{ station: this.station, status: "online", mode: "resident", epoch: conn.no, at: Date.now() }] }); }
+      else if (frame.type === "client.stations") text({ type: "client.stations.ok", id: frame.id, workspace: frame.workspace, stations: [{ station: this.station, status: "online", mode: "resident", epoch: conn.no, at: Date.now() }] });
       else if (frame.type === "connect.list") text({ type: "connect.list.ok", id: frame.id, workspace: frame.workspace, connects: [] });
     } else if (opcode === 2 && payload[1] === 1) {
       conn.opens += 1;
-      if (this.#swallowing || conn === this.bad) {
+      if (conn.swallowing) {
         conn.swallowed += 1;
-        if (this.#swallowing && openPath(payload).includes(this.#deadOn)) {
-          this.#swallowing = false;
-          this.bad = conn;
+        if (!conn.halfDead && this.#deadOn !== "" && openPath(payload).includes(this.#deadOn)) {
           conn.halfDead = true;
           conn.deadAt = Date.now();
         }
@@ -344,14 +338,13 @@ export class Hub {
     }
     this.#changed();
   }
-  /// Every socket's upstream swallows OPENs from now; the one the OPEN of a path containing `path` comes up (`bad`) dies
-  /// for its probes too. The downstream drips the station's life every 100 ms from now, and at once after each probe it
-  /// does not answer.
-  halfDead(path: string) {
-    this.#swallowing = true;
+  /// The socket's upstream dies from now, its probes too once the OPEN of a path containing `path` came up it: its
+  /// downstream drips the station's life every 100 ms from now, and at once after each probe it does not answer.
+  halfDead(conn: HubConn, path: string) {
+    conn.swallowing = true;
     this.#deadOn = path;
     this.#drips.push(setInterval(() => {
-      for (const c of this.conns) if (!c.closed && c.welcomed && (this.#swallowing || c === this.bad)) this.#drip(c);
+      if (!conn.closed) this.#drip(conn);
     }, 100));
   }
   #drip(conn: HubConn) {
