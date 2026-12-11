@@ -416,6 +416,7 @@ export class Accounts {
   /// Which of `candidates` session `row` may use: its chosen subset while at least one of them is still configured and
   /// allowed here, else all of `candidates`.
   private poolFor(row: SessionRow, candidates: Profile[]): [Profile[], string[] | null] {
+    if (row.runtime === "acp") return [candidates.filter((p) => p.id === row.profile), [row.profile]];
     const kept = new Set(row.profiles ?? []);
     const subset = candidates.filter((p) => kept.has(p.id));
     // Its set, where one of it can take its model as `runOn` judges it (`fitsModel`: none here running it, any not
@@ -744,7 +745,7 @@ export class Accounts {
                 billedPerUse(p) &&
                 apiKeyPriority(p) < curPrio &&
                 runs(p, model) &&
-                p.runtimes.some((r) => r !== runtime && !config.disabledRuntimes.includes(r) && !this.liveCheckOmitsModel(p, r, model)) &&
+                p.runtimes.some((r) => r !== runtime && r !== "acp" && !config.disabledRuntimes.includes(r) && !this.liveCheckOmitsModel(p, r, model)) &&
                 this.allows(key, p) &&
                 this.can(p.id, model),
             );
@@ -1064,7 +1065,7 @@ export class Accounts {
       ofRuntime++;
       if (profile === id) own = true;
     }
-    return own || ofRuntime >= TOOLS_OUT_RUNTIME;
+    return own || (runtime !== "acp" && ofRuntime >= TOOLS_OUT_RUNTIME);
   }
 
   /// Session `key`'s processes of `runtime` on `ranOn` (null: the session's own profile) kept missing the station's tools:
@@ -1136,7 +1137,7 @@ export class Accounts {
   private takeAcross(key: string, row: SessionRow, left: string | null, said: string, quiet: boolean, onlyPaid = false, forceCap = false, returningFromBilled = false, excludeCapped?: ReadonlySet<string>, excludeProfiles?: ReadonlySet<string>, maxApiPriority?: number): Profile | null {
     const runtime = runtimeNamed(row.runtime);
     const model = row.model;
-    if (!runtime || model === null || row.speed === "ultrafast") return null;
+    if (!runtime || runtime === "acp" || model === null || row.speed === "ultrafast") return null;
     const config = this.deps.config();
     // (what the config says first, the workspace's allowance and the sessions' counts, which read the store, after: asked
     // before each turn, this reads nothing where no profile of another runtime runs the model)
@@ -1144,7 +1145,7 @@ export class Accounts {
     // missing the station's tools passed over, FB-66)
     const targetOf = (p: Profile) =>
       p.runtimes.find(
-        (r) => r !== runtime && !config.disabledRuntimes.includes(r) && !this.toolsOutOf(p.id, r) && !this.liveCheckOmitsModel(p, r, model),
+        (r) => r !== runtime && r !== "acp" && !config.disabledRuntimes.includes(r) && !this.toolsOutOf(p.id, r) && !this.liveCheckOmitsModel(p, r, model),
       );
     const tierOk = (p: Profile) => !onlyPaid || !billedPerUse(p) || (maxApiPriority !== undefined && apiKeyPriority(p) < maxApiPriority);
     const matching = config.profiles.filter(
@@ -1184,14 +1185,14 @@ export class Accounts {
   /// own: those allowed in its workspace that run its model (`takeAcross`).
   private acrossOthers(row: SessionRow): Profile[] {
     const runtime = runtimeNamed(row.runtime);
-    if (!runtime || row.profilePinned || row.model === null || row.speed === "ultrafast") return [];
+    if (!runtime || runtime === "acp" || row.profilePinned || row.model === null || row.speed === "ultrafast") return [];
     const config = this.deps.config();
     const workspaceAll = config.profiles.filter((p) => p.runtimes.includes(runtime) && this.allows(row.key, p));
     if (this.poolFor(row, workspaceAll)[1] !== null) return [];
     return config.profiles.filter(
       (p) =>
         !p.runtimes.includes(runtime) &&
-        p.runtimes.some((r) => r !== runtime && !config.disabledRuntimes.includes(r) && !this.liveCheckOmitsModel(p, r, row.model)) &&
+        p.runtimes.some((r) => r !== runtime && r !== "acp" && !config.disabledRuntimes.includes(r) && !this.liveCheckOmitsModel(p, r, row.model)) &&
         this.allows(row.key, p) &&
         runs(p, row.model!),
     );
@@ -1220,7 +1221,7 @@ export class Accounts {
     const acrossCanNow = (p: Profile) =>
       runtime !== null &&
       this.can(p.id, row.model) &&
-      p.runtimes.some((r) => r !== runtime && !config.disabledRuntimes.includes(r) && !this.toolsOutOf(p.id, r) && !this.liveCheckOmitsModel(p, r, row.model)) &&
+      p.runtimes.some((r) => r !== runtime && r !== "acp" && !config.disabledRuntimes.includes(r) && !this.toolsOutOf(p.id, r) && !this.liveCheckOmitsModel(p, r, row.model)) &&
       !capped(p) &&
       roomy(p);
     return Math.min(
@@ -1336,11 +1337,23 @@ export class Accounts {
     const wantedSingle = change.repick === true && (change.profile === undefined || change.profile === null) && normList === undefined
       ? (row.profilePinned || change.profile === null ? null : undefined)
       : nonEmpty(change.profile);
-    const wantedProfiles: string[] | null | undefined =
+    let wantedProfiles: string[] | null | undefined =
       normList !== undefined ? normList : wantedSingle !== undefined ? (wantedSingle === null ? null : [wantedSingle]) : undefined;
     const newModel = nonEmpty(change.model);
     const newEffort = nonEmpty(change.effort);
     const allowed = (p: Profile) => this.allows(key, p);
+    if ((change.runtime ?? runtime) === "acp") {
+      const model = newModel !== undefined ? newModel : runtime === "acp" ? row.model : null;
+      const options = config.profiles.filter((p) => p.runtimes.includes("acp") && p.enabled !== false && allowed(p) && serves(p, model));
+      if (wantedProfiles === undefined && runtime === "acp") wantedProfiles = [row.profile];
+      if (wantedProfiles == null && runtime !== "acp" && options.length === 1) wantedProfiles = [options[0]!.id];
+      if (change.repick || wantedProfiles?.length !== 1 || (Array.isArray(change.profiles) && change.profiles.length !== 1) ||
+          (change.profile && change.profile !== wantedProfiles[0])) {
+        throw new Error(t("station.profile.acpProfileRequired", { profiles: options.map((p) => `${p.name} (${p.id})`).join(", ") }));
+      }
+    } else if (runtime === "acp" && change.repick) {
+      throw new Error(t("station.profile.acpProfileRequired", { profiles: row.profile }));
+    }
     if (change.runtime !== undefined && change.runtime !== row.runtime) {
       const target = runtimeNamed(change.runtime);
       if (!target) throw new Error(`unknown runtime ${change.runtime}`);
@@ -1386,8 +1399,10 @@ export class Accounts {
     }
     if (change.fast !== undefined && change.fast !== null && !FAST_RUNTIMES.includes(runtime)) throw new Error(t("station.session.fastOpenAiOnly"));
     checkContext(runtime, change.context, lang);
+    const switchedAcp = runtime === "acp" && wantedProfiles?.length === 1 && wantedProfiles[0] !== row.profile;
+    const defaultModel = switchedAcp ? null : row.model;
     if (Array.isArray(wantedProfiles)) {
-      const model = newModel !== undefined ? newModel : row.model;
+      const model = newModel !== undefined ? newModel : defaultModel;
       for (const id of wantedProfiles) {
         const next = config.profiles.find((p) => p.id === id);
         if (!next) throw new Error(`unknown profile ${id}`);
@@ -1399,11 +1414,11 @@ export class Accounts {
         }
       }
     }
-    let model = newModel !== undefined ? newModel : row.model;
+    let model = newModel !== undefined ? newModel : defaultModel;
     // Another spelling of its model is its model.
-    const remodel = model !== null && row.model !== null ? !sameModel(model, row.model) : model !== row.model;
+    const remodel = runtime !== "acp" && model !== null && row.model !== null ? !sameModel(model, row.model) : model !== row.model;
     if (!remodel) model = row.model;
-    const effort = newEffort !== undefined ? newEffort : remodel ? null : row.effort;
+    const effort = newEffort !== undefined ? newEffort : remodel || switchedAcp ? null : row.effort;
     // What changes is checked; what stays is as it was.
     if (typeof newModel === "string" && model !== null && !config.profiles.some((p) => p.runtimes.includes(runtime) && allowed(p) && runs(p, model!))) {
       throw new Error(t("station.session.noProfileForModel", { model, runtime: name }));
@@ -1424,7 +1439,7 @@ export class Accounts {
     }
     const profile = nextProfiles === undefined ? undefined : nextProfiles !== null && nextProfiles.length === 1 ? nextProfiles[0]! : null;
     const canRepick = change.repick === true && (nextProfiles === undefined ? !row.profilePinned : nextProfiles === null || nextProfiles.length > 1);
-    return { row, runtime, model, effort, profile, profiles: nextProfiles, pinned: undefined, repick: canRepick };
+    return { row, runtime, model, effort, profile, profiles: nextProfiles, pinned: runtime === "acp" ? true : undefined, repick: canRepick };
   }
 }
 

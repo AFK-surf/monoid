@@ -406,7 +406,7 @@ test("projects, project, and tags topics paginate strictly within 32 KB byte bud
   }
 });
 
-test("legacy CHAT_MADE=2/-2 DB upgrades chat_unmade to (3, -3) and uses COVERING INDEX chat_unmade", () => {
+test("legacy CHAT_MADE=2/-2 DB upgrades chat_unmade to version-independent WHERE made IS NULL and uses COVERING INDEX chat_unmade", () => {
   const sql = new NodeSql(new DatabaseSync(":memory:"), true);
   migrate(sql);
   // Simulate legacy DB with CHAT_MADE=2/-2 partial index
@@ -417,8 +417,8 @@ test("legacy CHAT_MADE=2/-2 DB upgrades chat_unmade to (3, -3) and uses COVERING
   sql.exec("CREATE INDEX chat_unmade ON chat (made) WHERE made IS NULL OR made NOT IN (2, -2)");
   ensureChatColumns(sql, () => ({ state: null, watched: false }));
   const idxSql = String(sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_unmade'")[0]![0]);
-  assert.ok(idxSql.includes(`(${CHAT_MADE}, ${CHAT_MADE_ALT})`), `expected rebuilt chat_unmade, got: ${idxSql}`);
-  const plan = sql.all(`EXPLAIN QUERY PLAN SELECT 1 FROM chat WHERE made IS NULL OR made NOT IN (${CHAT_MADE}, ${CHAT_MADE_ALT}) LIMIT 1`).map((r) => String(r[3])).join("\n");
+  assert.ok(idxSql.endsWith("WHERE made IS NULL"), `expected version-independent chat_unmade, got: ${idxSql}`);
+  const plan = sql.all("EXPLAIN QUERY PLAN SELECT 1 FROM chat WHERE made IS NULL LIMIT 1").map((r) => String(r[3])).join("\n");
   assert.match(plan, /COVERING INDEX chat_unmade/, `expected COVERING INDEX chat_unmade, got: ${plan}`);
   assert.doesNotMatch(plan, /^SCAN chat$/m, `must not full-table SCAN chat: ${plan}`);
 });

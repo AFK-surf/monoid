@@ -63,7 +63,7 @@ pub fn profile_detail_said(whole : Option[codec::Json], page_of : (String) -> Op
     }
   }
   let head : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  for k in ["sharing", "shareAllowAuto", "claudeTokenSignIn", "profileDisabledModels", "profileModelDelta", "profileWithheld"] {
+  for k in ["sharing", "shareAllowAuto", "claudeTokenSignIn", "profileDisabledModels", "profileModelDelta", "profileWithheld", "canManageAcp"] {
     match rs_field(ov, k) {
       Some(v) => head.set(k, v)
       Option::None => ()
@@ -120,7 +120,7 @@ pub fn profile_detail_said(whole : Option[codec::Json], page_of : (String) -> Op
       if let Some(name) = rs_field(rs_field(profile, "names"), rs_text(profile, "model")) { summary.set("modelName", name) }
       summary.set("availableCount", codec::Json::Number(rs_items(profile, "available").length().to_double(), None))
       summary.set("modelsSavingNow", if rs_field(profile, "modelsSaving") is Some(codec::Json::Array(_)) { codec::Json::True } else { codec::Json::False })
-      for field in ["models", "available", "names", "makers", "series", "named", "added", "disabledModels", "modelsSaving"] {
+      for field in ["models", "available", "names", "makers", "series", "named", "added", "disabledModels", "modelsSaving", "acp"] {
         summary.remove(field) |> ignore
       }
       codec::Json::Object(summary)
@@ -128,6 +128,10 @@ pub fn profile_detail_said(whole : Option[codec::Json], page_of : (String) -> Op
     _ => codec::Json::Null
   }
   out.set("profile", detail)
+  match rs_field(profile, "acp") {
+    Some(codec::Json::Object(acp)) => out.set("acp", codec::Json::Object(acp))
+    _ => ()
+  }
   // (said only on the pages made for them, settings-profile-ultra and the like: the made-up core's other pages, and the
   // real size's, as they were)
   if fx_api_credits.v {

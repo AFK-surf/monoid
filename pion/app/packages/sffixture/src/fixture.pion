@@ -82,7 +82,7 @@ pub fn fixture_chat_tabs(mode : String) -> collections::OrderedMap[String, codec
     "chat-drive-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("drive:[\"ws1/st1\"]"))]; collections::ordered_map_from_array(pairs) })
     "chat-station-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("tabs", codec::Json::Array([codec::Json::String("files"), codec::Json::String("station:[\"ws1/st1\"]")])), ("active", codec::Json::String("station:[\"ws1/st1\"]"))])))]; collections::ordered_map_from_array(pairs) })
     "chat-service-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("service:j-web"))]; collections::ordered_map_from_array(pairs) })
-    "chat-history-side" | "chat-history-side-working" | "chat-model-pop" | "chat-model-accounts" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("s-c1"))]; collections::ordered_map_from_array(pairs) })
+    "chat-history-side" | "chat-history-side-working" | "chat-model-pop" | "chat-model-pop-acp" | "chat-model-accounts" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("s-c1"))]; collections::ordered_map_from_array(pairs) })
     "chat-tabs-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("tabs", codec::Json::Array([codec::Json::String("s-c1"), codec::Json::String("jobs")])), ("active", codec::Json::String("jobs"))])))]; collections::ordered_map_from_array(pairs) })
     "chat-terminal-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", codec::Json::Object(collections::ordered_map_from_array([("tabs", codec::Json::Array([codec::Json::String("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"), codec::Json::String("s-c1")])), ("active", codec::Json::String("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"))])))]; collections::ordered_map_from_array(pairs) })
     "chat-view-side" | "chat-view-side-md-long" | "chat-view-side-md-wide" | "chat-view-side-image" | "chat-view-side-video" | "chat-view-side-audio" | "chat-view-side-mbui" | "chat-view-side-memory-mbui" =>
@@ -1841,7 +1841,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "adbCard" if f.mode == "chat-screens-pc" =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("共享调试")), ("line", codec::Json::String("仅安卓 app 支持共享调试")), ("sharing", codec::Json::False), ("lendable", codec::Json::False)])))
     "screenCard" | "adbCard" | "terminalCard" => fixture_link_card(name, params)
-    "pick" if params.get("of") is Some(codec::Json::String(o)) && o.starts_with("session:") => Some(fix_session_pick())
+    "pick" if params.get("of") is Some(codec::Json::String(o)) && o.starts_with("session:") => Some(if f.mode == "chat-model-pop-acp" { fix_session_pick_acp() } else { fix_session_pick() })
     "pick" if params.get("of") is Some(codec::Json::String(o)) && o.starts_with("connect-worker:") =>
     Some(fix_worker_pick(settings::fixture_worker_model()))
     // a tier of connect k1's automatic run (settings-connect-auto): Opus for high, Sonnet for medium, GPT for low

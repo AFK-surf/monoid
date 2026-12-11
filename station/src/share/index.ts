@@ -344,6 +344,7 @@ const keyed = (kind: unknown) => kind === "opencode-go" || kind === "anthropic-a
 
 /// A profile as another station gets it: what it is, its key when it has one, never where its files are or a login.
 export function portable(p: Json, moving = false): Json {
+  if (p?.runtime === "acp" || p?.acp !== undefined) throw new Said(code("station.share.acpLocalOnly"));
   const out: Json = {};
   for (const k of ["name", "runtime", "access", "env", "model", "models", "disabledModels", "backgroundOnMessage", "claudeArtifacts", "fast", "enabled", "maxConcurrentSessions", "newAccountProtection", "directQuota", "agyFastReset", "priority", "contextDefault"]) if (p[k] !== undefined) out[k] = structuredClone(p[k]);
   if (isObject(out.access) && !keyed(out.access.kind)) delete out.access.key;
@@ -469,6 +470,7 @@ async function keptCodexExpiry(file: string): Promise<number> {
 /// share on, and what a move asks before sharing a login as it moves it (move/accounts.ts), so the two never differ. A
 /// copy of another station's is not this station's to share.
 export function shareRefusal(p: Json, services: ServiceRegistry = DEFAULT_SERVICES): string | null {
+  if (p?.runtime === "acp" || p?.acp !== undefined) return tr(stationLang(), "station.share.acpLocalOnly");
   if (isObject(p?.share) && p.share.borrowed === true) return "this profile is another station's";
   if (p?.access?.kind === "service") {
     const s = serviceOf(p);
@@ -1679,6 +1681,7 @@ export class Sharing {
   private async placeProfile(id: string, had: Borrowed, got: Json): Promise<string | null> {
     const given = isObject(got?.profile) ? got.profile : null;
     if (!given) throw new Error("the host sent no profile");
+    if (given.runtime === "acp" || given.acp !== undefined) throw new Said(code("station.share.acpLocalOnly"));
     this.borrowedCopilot.forget(id);
     await this.updateOwnConfig((raw) => {
       const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
@@ -3239,6 +3242,7 @@ export class Sharing {
     const p = this.profiles().find((x) => x.id === profileId);
     if (!p) throw new Error(`unknown profile ${profileId}`);
     if (isObject(p.share) && p.share.borrowed === true) throw new Error("this profile is another station's");
+    if (on && (p.runtime === "acp" || p.acp !== undefined)) throw new Said(code("station.share.acpLocalOnly"));
     const refused = on ? shareRefusal(p, this.services) : null;
     if (refused !== null) throw new Error(refused);
     // (one an account pool lends keeps the share it is lent as: its targets' copies stay the same share)
@@ -3328,6 +3332,7 @@ export class Sharing {
     const t = (key: string, args?: Record<string, unknown>) => tr(lang, key, args);
     const p = this.profiles().find((x) => x.id === profileId);
     if (!p) throw new Said(code("station.share.moveUnknown"), lang);
+    if (p.runtime === "acp" || p.acp !== undefined) throw new Said(code("station.share.acpLocalOnly"), lang);
     if (p.machine === true) throw new Said(code("station.share.moveMachine"), lang);
     if (isObject(p.share) && p.share.borrowed === true) throw new Said(code("station.share.moveBorrowed"), lang);
     if (to === this.me()) return { id: profileId };
@@ -3595,6 +3600,7 @@ export class Sharing {
   private async takeOwn(peer: string, request: Json): Promise<Json> {
     const given = isObject(request.profile) ? request.profile : null;
     if (!given || typeof given.runtime !== "string" && given.runtime !== undefined) throw new Error("nothing handed over");
+    if (given.runtime === "acp" || given.acp !== undefined) throw new Said(code("station.share.acpLocalOnly"));
     const state = this.readState();
     const asked = `${peer}/${String(request.profileId ?? "")}`;
     const before = state.taken?.[asked];
@@ -3653,6 +3659,7 @@ export class Sharing {
     if (this.shares().has(id)) return { taken: true, ...(mine ? { id: mine.id } : {}) };
     const given = isObject(request.profile) ? request.profile : null;
     if (!given) throw new Error("nothing handed over");
+    if (given.runtime === "acp" || given.acp !== undefined) throw new Said(code("station.share.acpLocalOnly"));
     // (the workspaces it served there, and no more, as it is this station's to share now)
     const withheld = this.withheldFor(request.served, request.lang);
     // (the copy here keeps its id; else the id it had there, where that is free here)

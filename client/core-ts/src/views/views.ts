@@ -6261,14 +6261,16 @@ export class Views implements Owner {
     const used = arr(get(profile, "usedBy")).slice(0, 8);
     const connects = arr(get(ov, "connects"));
     const head: Record<string, unknown> = {};
-    for (const k of ["sharing", "shareAllowAuto", "claudeTokenSignIn", "profileDisabledModels", "profileWithheld"]) {
+    for (const k of ["sharing", "shareAllowAuto", "claudeTokenSignIn", "canManageAcp", "profileDisabledModels", "profileModelDelta", "profileWithheld"]) {
       const v = get(ov, k);
       if (v !== undefined) head[k] = v;
     }
     head.connects = used.flatMap((u) => connects.filter((c) => get(c, "id") === u));
     // (of the station's overview as it said it, as the add-profile pages read it: its page's profile keeps no company mark)
     const said = this.ok({ topic: "overview", station: address });
-    const ultra = ultraEntries(arr(get(said, "profiles")).find((p) => get(p, "id") === pid) ?? profile, said);
+    const rawProfile = arr(get(said, "profiles")).find((p) => get(p, "id") === pid);
+    const ultra = ultraEntries(rawProfile ?? profile, said);
+    const rawAcp = get(rawProfile, "acp");
     if (ultra.length > 0) head.ultra = ultra;
     const station: Record<string, unknown> = { station: address, id: get(page.ok, "id"), name: get(page.ok, "name"), online: get(page.ok, "online") === true };
     if (get(page.ok, "unprotected") === true) station.unprotected = true;
@@ -6304,6 +6306,7 @@ export class Views implements Owner {
         availableCount: arr(get(profile, "available")).length,
         modelsSavingNow: Array.isArray(get(profile, "modelsSaving")),
       },
+      ...(isObject(rawAcp) ? { acp: rawAcp } : {}),
       ...(credits !== null ? { apiCredits: credits } : {}),
     });
     return { ok: isObject(detail) ? boundedProfileDetail(detail, from) : detail };

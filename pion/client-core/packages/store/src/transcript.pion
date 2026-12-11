@@ -24,17 +24,26 @@ pub fn transcript_numbers(db : sql::Sql, st : String, key : String) -> Array[Int
   out
 }
 
+/// Fallible `transcript_span` returning `SqlResult::Err` on transient SQL errors so callers caching spans do not
+/// poison the cache with a false `None`.
+pub fn transcript_span_try(db : sql::Sql, st : String, key : String) -> sql::SqlResult[Option[(Int, Int, Int)]] {
+  match db.all("SELECT min(i), max(i), count(*) FROM transcript WHERE station = ? AND session = ?", params=tr_params(st, key)) {
+    sql::SqlResult::Ok(rows) =>
+    if rows.length() > 0 && sql::col_int(rows[0], 2) > 0 {
+      sql::SqlResult::Ok(Some((sql::col_int(rows[0], 0), sql::col_int(rows[0], 1), sql::col_int(rows[0], 2))))
+    } else {
+      sql::SqlResult::Ok(None)
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
 /// The lowest and highest numbers held, and how many (`logSpan`); none where nothing is held. The count reads every
 /// number held (the TypeScript core keeps each span read in memory, `#logSpans`, so reads it once): only where a caller
 /// needs how many; the ends alone are `transcript_ends`.
 pub fn transcript_span(db : sql::Sql, st : String, key : String) -> Option[(Int, Int, Int)] {
-  match db.all("SELECT min(i), max(i), count(*) FROM transcript WHERE station = ? AND session = ?", params=tr_params(st, key)) {
-    sql::SqlResult::Ok(rows) =>
-    if rows.length() > 0 && sql::col_int(rows[0], 2) > 0 {
-      Some((sql::col_int(rows[0], 0), sql::col_int(rows[0], 1), sql::col_int(rows[0], 2)))
-    } else {
-      None
-    }
+  match transcript_span_try(db, st, key) {
+    sql::SqlResult::Ok(span) => span
     sql::SqlResult::Err(_) => None
   }
 }

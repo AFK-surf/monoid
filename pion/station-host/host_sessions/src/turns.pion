@@ -460,6 +460,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
     owner.borrow.sync_local_active(owner)
     return Ok(())
   }
+  if dl.spec.runtime is Acp { dl.steer.release(w); return Err("ACP needs the station runner") }
   let box = owner.box
   let key = dl.key
   let turn = dl.turn

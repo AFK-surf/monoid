@@ -105,6 +105,11 @@ export function boundedProfileDetail(value: Record<string, unknown>, memberStart
     }
   }
   if (!over(next)) return next;
+  if (isObject(next.acp)) {
+    delete next.acp;
+    next.cut = [...modelNames(next.cut), "acp"];
+    if (!over(next)) return next;
+  }
   let shaped: Record<string, unknown> & { cut: string[] } = { ...detailText(next, 256) as Record<string, unknown>, cut: [...modelNames(next.cut), "text"] };
   if (!over(shaped)) return shaped;
   shaped = detailText(shaped, 32) as typeof shaped;

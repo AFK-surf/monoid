@@ -285,13 +285,16 @@ fn is_disabled_model_entry(disabled : Map[String, Bool], model : String, agy : B
 fn project_profile_models(p : base_codec::Json, check : base_codec::Json) -> (Array[base_codec::Json], Array[base_codec::Json], String) {
   let runtimes = resolved_profile_runtimes(p)
   let agy = runtimes.contains("agy")
+  let acp = runtimes.contains("acp")
+  let key_of = fn(model : String) -> String { if acp { model } else { station_sessions::model_key(model) } }
+  let base_key_of = fn(model : String) -> String { if acp { model } else { station_sessions::base_model_key(model) } }
   let listed = string_items(prop(check, "models"))
   let closed = listed.length() > 0 && (field(prop(p, "access"), "kind") == "subscription" || (agy && runtimes.length() == 1))
   let offered : Map[String, Bool] = Map::new()
   let agy_bases : Map[String, Bool] = Map::new()
   if closed {
     for m in listed {
-      offered.set(station_sessions::base_model_key(m), true)
+      offered.set(base_key_of(m), true)
       if agy {
         let (base, _) = station_sessions::agy_base_model(m)
         agy_bases.set(station_sessions::base_model_key(base), true)
@@ -299,20 +302,24 @@ fn project_profile_models(p : base_codec::Json, check : base_codec::Json) -> (Ar
     }
   }
   let is_offered = fn(m : String) -> Bool {
-    if !closed || offered.contains(station_sessions::base_model_key(m)) { return true }
+    if !closed || offered.contains(base_key_of(m)) { return true }
     if !agy { return false }
     let (base, _) = station_sessions::agy_base_model(m)
     agy_bases.contains(station_sessions::base_model_key(base))
   }
-  let disabled = model_keys(string_items(prop(p, "disabledModels")))
+  let disabled : Map[String, Bool] = Map::new()
+  for m in string_items(prop(p, "disabledModels")) { disabled.set(key_of(m), true) }
+  let is_disabled = fn(model : String) -> Bool {
+    if acp { disabled.contains(model) } else { is_disabled_model_entry(disabled, model, agy) }
+  }
   let raw_default = js_json::trim_js(field(p, "model"))
-  let default = if raw_default != "" && is_offered(raw_default) && !is_disabled_model_entry(disabled, raw_default, agy) { raw_default } else { "" }
+  let default = if raw_default != "" && is_offered(raw_default) && !is_disabled(raw_default) { raw_default } else { "" }
   let models : Array[base_codec::Json] = []
   let named : Array[base_codec::Json] = []
   let seen : Map[String, Bool] = Map::new()
   let add = fn(m : String) -> Unit {
-    let key = station_sessions::model_key(m)
-    if m == "" || seen.contains(key) || is_disabled_model_entry(disabled, m, agy) { return }
+    let key = key_of(m)
+    if m == "" || seen.contains(key) || is_disabled(m) { return }
     seen.set(key, true)
     models.push(base_codec::json_str(m))
   }

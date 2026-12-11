@@ -18,6 +18,7 @@ import { ConfigFile } from "../src/ops/config.ts";
 import { tr } from "../src/ops/i18n.ts";
 import { profileEnv } from "../src/agents/profiles.ts";
 import { fingerprint } from "../src/sessions/decision.ts";
+import { allowedIn } from "../src/sessions/config.ts";
 import { defaultPolicy } from "../src/sessions/archive-policy.ts";
 import { Store } from "../src/store/store.ts";
 import { SessionChatPreparation, sessionChatReady } from "./reference/backfill/session-chat-index.ts";
@@ -31,7 +32,7 @@ const member = viewer("dev@example.com", "member");
 
 type Rig = Awaited<ReturnType<typeof rig>>;
 
-async function rig(o: { approval?: string; data?: string; store?: Store; quota?: { n: number }; readQuota?: AccountsDeps["quota"]; resetQuota?: AccountsDeps["resetQuota"]; codex?: AccountsDeps["codex"]; hub?: AccountsDeps["hub"]; hermes?: AccountsDeps["hermes"]; machine?: MachineLogins; check?: AccountsDeps["check"]; checkOnStart?: boolean; discover?: AccountsDeps["discover"]; review?: AccountsDeps["reviewUndecided"]; clock?: Clock.Clock; workspaces?: string[]; shared?: AccountsDeps["shared"]; urls?: AccountsDeps["urls"]; claudeVersion?: string; ownReset?: boolean; loginBack?: AccountsDeps["loginBack"] } = {}) {
+async function rig(o: { approval?: string; data?: string; store?: Store; quota?: { n: number }; readQuota?: AccountsDeps["quota"]; resetQuota?: AccountsDeps["resetQuota"]; codex?: AccountsDeps["codex"]; hub?: AccountsDeps["hub"]; hermes?: AccountsDeps["hermes"]; machine?: MachineLogins; check?: AccountsDeps["check"]; checkOnStart?: boolean; discover?: AccountsDeps["discover"]; review?: AccountsDeps["reviewUndecided"]; clock?: Clock.Clock; workspaces?: string[]; shared?: AccountsDeps["shared"]; urls?: AccountsDeps["urls"]; claudeVersion?: string; ownReset?: boolean; acp?: AccountsDeps["acp"]; loginBack?: AccountsDeps["loginBack"] } = {}) {
   const data = o.data ?? temp("routes");
   const path = join(data, "config.json");
   if (!existsSync(path)) {
@@ -71,6 +72,7 @@ async function rig(o: { approval?: string; data?: string; store?: Store; quota?:
     // (ownReset: the station's own way of resetting, a Claude subscription's here)
     ...(o.ownReset ? {} : { resetQuota: o.resetQuota ?? null }),
     codex: o.codex,
+    acp: o.acp,
     hub: o.hub,
     reviewUndecided: o.review,
     hermes: o.hermes,
@@ -2992,7 +2994,7 @@ test("profile model edits keep large lists and merge separate devices' intents",
       assert.deepEqual(raw().models, models);
       assert.deepEqual(raw().disabledModels, models);
     }
-    const before = structuredClone(raw());
+    const before = JSON.stringify(raw());
     for (const patch of [
       ...["models", "disabledModels", "enableModels", "disableModels", "addModels", "removeModels"].map((field) => ({ [field]: catalog })),
       { addModel: "x".repeat(201) }, { enableModels: ["  "] }, { models: [123] },
@@ -3001,7 +3003,7 @@ test("profile model edits keep large lists and merge separate devices' intents",
       { disableModels: ["provider/Ünicode"], enableModels: ["ünicode"] },
     ]) {
       assert.equal((await t.call("PUT", "/profiles/p1", { name: "must not be saved", ...patch }))[0], 400);
-      assert.deepEqual(raw(), before, "invalid model patch is atomic");
+      assert.equal(JSON.stringify(raw()), before, "invalid model patch is atomic");
     }
     assert.equal((await t.call("PUT", "/profiles/p1", { models: [], disabledModels: [] }))[0], 200);
     assert.equal(raw().models, undefined);
@@ -3025,4 +3027,45 @@ test("profile model edits keep large lists and merge separate devices' intents",
   } finally {
     await t.close();
   }
+});
+
+test("ACP profile routes keep mutations, probes and metadata in the home workspace", async () => {
+  const probes: unknown[] = [];
+  const t = await rig({
+    workspaces: ["W1", "W2"],
+    acp: (() => ({ probe: async (p: { env: unknown }) => {
+      probes.push(p.env);
+      return { name: "fixture ACP", models: [], efforts: {}, current: null };
+    } })) as unknown as AccountsDeps["acp"],
+  });
+  try {
+    const home = { ...owner, workspace: "W1", home: true };
+    const joined = { ...home, workspace: "W2", home: false };
+    const env = { ACP_TEST_INITIAL: "passed to first probe" };
+    const created = await t.call("POST", "/profiles", { runtime: "acp", acp: { command: "fixture" }, access: { kind: "env" }, env }, home);
+    assert.equal(created[0], 200, JSON.stringify(created));
+    const profile = t.accounts.profiles().find((p) => p.runtime === "acp")!;
+    assert.ok(profile);
+    assert.deepEqual(probes[0], env);
+    assert.equal(allowedIn(profile, null, "W1"), true);
+    assert.equal(allowedIn(profile, "W1", "W1"), true);
+    assert.equal(allowedIn(profile, "W2", "W1"), false);
+    assert.equal(allowedIn(profile, "W2", null), false);
+    assert.equal(allowedIn({ ...profile, withheld: ["W1"] }, null, "W1"), false);
+    assert.equal(t.accounts.profilesView(joined).some((p) => p.id === profile.id), false);
+    assert.ok(t.accounts.profilesView(home).some((p) => p.id === profile.id));
+    const path = "/profiles/" + profile.id;
+    for (const payload of [{ enabled: false }, { withheld: ["W1"] }, { name: "renamed" }, { model: "try" }]) {
+      const [status, body] = await t.call("PUT", path, payload, joined);
+      assert.equal(status, 403, JSON.stringify(body));
+      assert.equal(body.errorCode?.key, "station.profile.acpManagersOnly");
+    }
+    for (const byPerson of [false, true]) {
+      const [status, body] = await t.call("POST", path + "/check", { byPerson }, joined);
+      assert.equal(status, 403, JSON.stringify(body));
+      assert.equal(body.errorCode?.key, "station.profile.acpManagersOnly");
+    }
+    assert.equal(probes.length, 1);
+    assert.equal((await t.call("POST", path + "/check", { byPerson: true }, home))[0], 200);
+  } finally { await t.close(); }
 });

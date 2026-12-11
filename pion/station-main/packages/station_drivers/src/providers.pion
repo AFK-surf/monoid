@@ -466,6 +466,9 @@ pub fn served_at(p : Profile, address : String) -> Profile {
 }
 
 pub fn profile_runtimes(p : Profile) -> Array[RuntimeKind] {
+  if p.runtime is Some(RuntimeKind::Acp) {
+    return if p.acp.is_some() && p.access_kind is AccessKind::Env && !p.borrowed && !p.machine { [RuntimeKind::Acp] } else { [] }
+  }
   match p.access_kind {
     AccessKind::Service => []
     AccessKind::ApiProvider => {

@@ -103,6 +103,31 @@ test("every vault refusal of the main line has its code, by its legacy code and 
   assert.equal(vaultRefusalCode("vault_invalid", "a workspace vault is signed by a workspace owner or admin in the lock"), undefined, "the workspace vault's signer sentence has no key");
 });
 
+test("outside security mode the lock a refusal went by is the member's own: told so, never sent to approve in security mode", () => {
+  const personal: [string, string, NoticeCode][] = [
+    ["vault_invalid", "the box certificate's device is not an app device in the lock", k("vault.personalKeyDeviceGone")],
+    ["vault_invalid", "a vault is signed by one of its owner's devices in the lock", k("vault.personalSignerGone")],
+    ["vault_invalid", "the key ask's device is not an app device in the lock", k("vault.personalDeviceNotAdmitted")],
+    ["vault_invalid", "the join ask's device is not an app device of that member in the lock", k("vault.personalDeviceNotAdmitted")],
+    ["vault_invalid", "an item is signed by a vault member's device in the lock", k("vault.personalDeviceNotAdmitted")],
+    ["lock_unconfirmed", "this device is no longer admitted to the workspace", k("vault.personalDeviceNotAdmitted")],
+    ["vault_refused", "a grant is signed by a vault member's device in the lock", k("vault.personalDeviceNotAdmitted")],
+    ["vault_refused", "a cross-workspace grant is signed by its owner's device in the lock", k("vault.personalDeviceNotAdmitted")],
+  ];
+  for (const [legacy, text, want] of personal) {
+    assert.deepEqual(taken(vaultRefusalCode(legacy, text, { personal: true })), want, `personal ${legacy}: ${text}`);
+    // (in security mode, and where it is not said, as before)
+    const before = VAULT.find(([l, t]) => l === legacy && t === text)![3];
+    assert.deepEqual(vaultRefusalCode(legacy, text, { personal: false }), before, `security mode ${legacy}: ${text}`);
+    assert.deepEqual(vaultRefusalCode(legacy, text), before, `unsaid ${legacy}: ${text}`);
+  }
+  // (every other sentence the same either way)
+  for (const [legacy, text, , want] of VAULT) {
+    if (personal.some(([l, t]) => l === legacy && t === text)) continue;
+    assert.deepEqual(vaultRefusalCode(legacy, text, { personal: true }), want, `personal unchanged ${legacy}: ${text}`);
+  }
+});
+
 test("a password decision's refusal: its lock, and the request words", () => {
   assert.deepEqual(taken(passwordRefusalCode("password_needs_lock", "password grants require a lock pinned on this station; enable safe mode or set up your personal lock in Settings > Security")), k("password.needsLock"));
   assert.deepEqual(taken(passwordRefusalCode("password_refused", "no such password request")), k("request.gone"));

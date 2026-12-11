@@ -339,7 +339,10 @@ fn chosen_here(
   runtime : Option[String],
   now : Int64,
 ) -> Result[ModelCandidate, sql_db::SqlError] {
-  let cands = model_candidates(cfg, ws, home, statuses, runtime, leads=false)
+  let cands : Array[ModelCandidate] = []
+  for candidate in model_candidates(cfg, ws, home, statuses, runtime, leads=false) {
+    if candidate.runtime != "acp" || runtime == Some("acp") { cands.push(candidate) }
+  }
   if cands.length() == 0 {
     let msg = match runtime {
       Some(r) if r != "" => "no " + r + " profile on the station it is opened on"
@@ -348,7 +351,10 @@ fn chosen_here(
     return Err(reject(msg))
   }
   let used = models_used_by(db, created_by, now - MODEL_CHOICE_USED_WITHIN_MS)?
-  let leads = model_candidates(cfg, ws, home, statuses, runtime, leads=true)
+  let leads : Array[ModelCandidate] = []
+  for candidate in model_candidates(cfg, ws, home, statuses, runtime, leads=true) {
+    if candidate.runtime != "acp" || runtime == Some("acp") { leads.push(candidate) }
+  }
   match choose_model(cands, used, leads) {
     Pick(c) => Ok(c)
     Ask(ask) => Err(reject(ask_which_model(ask, "the station it is opened on")))

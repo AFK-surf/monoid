@@ -492,6 +492,12 @@ fn pd_bounded(v : base_codec::Json, places : Array[String]) -> base_codec::Json 
   if pd_bytes(out) <= PD_BYTES_MOST {
     return out
   }
+  if !(present::cj_at(out, "acp") is base_codec::Json::Null) {
+    out = pd_with_cut(present::cj_without(out, "acp"), "acp")
+    if pd_bytes(out) <= PD_BYTES_MOST {
+      return out
+    }
+  }
   // Shorten long text before dropping optional detail. The profile must still be present.
   out = pd_with_cut(pd_texts_cut(out, PD_TEXT_MOST), "text")
   if pd_bytes(out) <= PD_BYTES_MOST {
@@ -586,6 +592,10 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
       present::cj_with(present::cj_with(named, "availableCount", count), "modelsSavingNow", saving)
     }),
   ]
+  match present::cj_get(p, "acp") {
+    Some(a) if present::cj_is_obj(a) => fs.push(("acp", a))
+    _ => ()
+  }
   // (a subscription whose plan includes API credits: what its page offers to claim, and where)
   match present::api_credits(p, self.lang) {
     Some(c) => fs.push(("apiCredits", c))

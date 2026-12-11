@@ -5,7 +5,7 @@ import "station_drivers"
 import "station_sys"
 
 fn acp_run_for(runtime : String, home : String, asked : String, effort : String, instructions : String) -> AcpRun {
-  AcpRun::{runtime:runtime,label:runtime,home:home,asked:asked,effort:effort,instructions:instructions,meta:None,opening:[],header:[],keeps:runtime != "grok",secrets:["tok-secret","wk-secret"],agy_log:None,agy_consumer:false,agy_retry_experiments:false,devin_key:None,options:base_codec::json_null(),model:asked,context:[0,0],devin_run:"",calls:0,last_call:"",windows:Map::new(),fx_hash:station_drivers::fx_instructions_hash(instructions),fx_due:false,fx_sid:"",fx_said:false,data:home}
+  AcpRun::{runtime:runtime,label:runtime,home:home,asked:asked,effort:effort,instructions:instructions,meta:None,opening:[],header:[],keeps:runtime != "grok",secrets:["tok-secret","wk-secret"],agy_log:None,agy_consumer:false,agy_retry_experiments:false,devin_key:None,options:base_codec::json_null(),model:asked,context:[0,0],devin_run:"",calls:0,last_call:"",windows:Map::new(),fx_hash:station_drivers::fx_instructions_hash(instructions),fx_due:false,fx_sid:"",fx_said:false,generic_prompt:false,generic_mcp:base_codec::json_null(),data:home}
 }
 
 fn launch_of(kind : station_drivers::RuntimeKind, env : Array[(String,String)]) -> station_drivers::DriverLaunchSpec {

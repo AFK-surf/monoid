@@ -119,7 +119,7 @@ pub fn open_fixture(mode : String) -> Unit {
       sfdesk::letters_to_list(r)
       dui.letters_held.set(r.station + "\u{1}" + r.session, 7.0)
     }
-    "chat-model-pop" => sfpages::open_triple(r.station, "session:s-c1")
+    "chat-model-pop" | "chat-model-pop-acp" => sfpages::open_triple(r.station, "session:s-c1")
     "chat-model-accounts" => sfpages::open_triple_accounts(r.station, "session:s-c1")
     // (what is typed is looked for as the bar is first drawn)
     // (what is typed is looked for as the bar is first drawn)
@@ -786,7 +786,7 @@ pub fn open_mode(mode : String) -> Unit {
       // (its preset names a model Maple does not run: the stations offered; on Maple, said so)
       "newchat-preset-model-station" => sfpages::new_chat_ask("station")
       "newchat-borrow-model" => sfpages::new_chat_ask("model")
-      "newchat-station-models" | "newchat-station-empty" | "newchat-station-models-many" | "newchat-tui-model" | "newchat-ultrafast-model" | "newchat-model" | "newchat-crowded-model" | "newchat-tall-model" | "newchat-crowded-model-liked" | "newchat-providers-model" | "newchat-providers-model-liked" | "newchat-providers-model-many" | "newchat-providers-model-far" =>
+      "newchat-station-models" | "newchat-station-empty" | "newchat-station-models-many" | "newchat-tui-model" | "newchat-ultrafast-model" | "newchat-model" | "newchat-model-acp" | "newchat-crowded-model" | "newchat-tall-model" | "newchat-crowded-model-liked" | "newchat-providers-model" | "newchat-providers-model-liked" | "newchat-providers-model-many" | "newchat-providers-model-far" =>
       sfpages::new_chat_ask("model")
       _ => ()
     }

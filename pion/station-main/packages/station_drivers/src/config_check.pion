@@ -1,4 +1,5 @@
 import "base_codec"
+import "locate"
 import "station_common"
 import "station_tools"
 
@@ -238,7 +239,7 @@ fn cfg_opt_nonneg_int(obj : base_codec::Json, key : String, profile_id : String)
 }
 
 fn cfg_runtimes() -> Array[String] {
-  ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx"]
+  ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp"]
 }
 
 fn cfg_access_kinds() -> Array[String] {
@@ -257,7 +258,7 @@ fn cfg_runtime_access_allowed(rt : RuntimeKind, kind : String) -> Bool {
     RuntimeKind::Codex => kind == "subscription" || kind == "opencode-go" || kind == "env" || kind == "api-provider"
     RuntimeKind::Dsh | RuntimeKind::Pi => kind == "opencode-go" || kind == "anthropic-api" || kind == "env" || kind == "api-provider"
     RuntimeKind::Grok | RuntimeKind::Agy => kind == "subscription" || kind == "env" || kind == "api-provider"
-    RuntimeKind::Hermes | RuntimeKind::Fx => kind == "env"
+    RuntimeKind::Hermes | RuntimeKind::Fx | RuntimeKind::Acp => kind == "env"
     RuntimeKind::Cursor | RuntimeKind::Devin | RuntimeKind::Copilot | RuntimeKind::Kiro => kind == "subscription" || kind == "env"
   }
 }
@@ -671,7 +672,9 @@ pub fn check_config(raw : base_codec::Json, services : Array[String] = ["colab"]
       }
       Some(_) => return Err("invalid type: expected a sequence of strings")
     }
-    if !cfg_id_ok(id) {
+    if rt_opt is Some(RuntimeKind::Acp) {
+      if !locate::acp_profile_id(id) { return Err("invalid ACP profile id " + base_codec::json_stringify(base_codec::json_str(id))) }
+    } else if !cfg_id_ok(id) {
       return Err("profile id " + base_codec::json_stringify(base_codec::json_str(id)) + ": use lowercase letters, digits and dashes")
     }
     if home == "" {
@@ -679,8 +682,10 @@ pub fn check_config(raw : base_codec::Json, services : Array[String] = ["colab"]
     }
     let key = station_common::trim_ascii(key_raw)
     let ep_clean = match ep_raw { Some(s) => clean_endpoint(s); None => None }
+    match acp_profile_problem(p) { Some(key) => return Err(key); None => () }
     let prof = Profile::{
       ..Profile::default(id, rt_opt, home),
+      acp: acp_spec(base_codec::json_get(p,"acp").unwrap_or(base_codec::json_null())),
       access_kind: access_kind_from_str(kind),
       access_key: key,
       access_provider: provider_opt,

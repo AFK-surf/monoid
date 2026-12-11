@@ -418,6 +418,7 @@ export const CHAT_CREATE = {
         "enum": RUNTIME_KINDS,
         "description": "Its agent's runtime (dsh: DeepSeek Harness, grok: Grok Build, cursor: Cursor, devin: Devin, hermes: Hermes Agent, agy: Antigravity CLI, pi: Pi, copilot: GitHub Copilot, kiro: Kiro, fx: Vercel's fx). With a model and no runtime: the opener's runtime."
       },
+      "profile": { "type": "string", "description": "Profile ID or unique name." },
       "model": {
         "type": "string",
         "description": "Full model ID (e.g. gpt-6.2-astra). If omitted, the station picks the person's clearly most-used model, limited to runtime if given."
@@ -462,7 +463,7 @@ export const CHAT_CREATE = {
 
 export const CHAT_ARCHIVE = {
   name: "chat_archive",
-  description: "Archive another still.fail chat on this station or another station of your workspace. As when a person archives it in the app, its own session goes with it: its running turn can finish, and its jobs and services stop. The chat and its messages remain, but its workspace files may later be cleaned up. Calling again on an already manually archived chat leaves it as it was.",
+  description: "Archive a chat in your workspace. Its turn can finish, and its jobs and services stop. Its workspace files may be cleaned up.",
   inputSchema: {
     type: "object",
     properties: {
@@ -476,12 +477,13 @@ export const CHAT_ARCHIVE = {
 export const CHAT_CONFIGURE = {
   name: "chat_configure",
   description:
-    "Read or change a session's runtime, model, effort, speed, context, preset, ownership (for), or project/tags, on this station or another workspace station. Omit change fields to inspect; omit chat (or \"self\") for your own. Model/for changes apply next turn and post a notice; project/tags are silent. Skill stillfail-chats says more.",
+    "Read or configure a chat here or on another workspace station. Omit changes to inspect. Model and ownership changes apply next turn. See stillfail-chats.",
   inputSchema: {
     type: "object",
     properties: {
       chat: { type: "string", description: "Target chat: its link (…/chats/<key>, …/o/…/<key>), session key, or local thread address CHANNEL/THREAD_TS. Omit or \"self\" for this session." },
       runtime: { type: "string", enum: RUNTIME_KINDS, description: "New runtime. Default: current, or inferred from model." },
+      profile: { type: "string", description: "Profile ID or unique name." },
       model: { type: "string", description: "New model id (e.g. gemini-4-neon, claude-opus-5-5), or empty string for the runtime's default." },
       effort: { type: "string", description: "New reasoning effort, or empty string for the model's default." },
       speed: { type: "string", enum: ["standard", "fast", "ultrafast"], description: "Generation speed." },

@@ -282,6 +282,7 @@ fn ClientCore::call_cache_clear(self : ClientCore, id : Int64, params : base_cod
     self.forget_drawn_file(station, session, None)
     let sk = tk(station, session)
     self.transcripts.timelines.remove(sk)
+    self.transcripts.spans.remove(sk)
     self.transcripts.histories.remove(sk)
   }
   let th = thread.to_int()

@@ -211,7 +211,7 @@ fn pp_strs(v : base_codec::Json) -> Array[String] {
 }
 
 /// `format.RUNTIMES`, in the order they are offered.
-let PP_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx"]
+let PP_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp"]
 
 /// `uses`: what a profile can do (each runtime it runs, and `decision`), and its provider's name and mark.
 fn pp_uses(p : base_codec::Json) -> (Array[String], Option[(String, Option[String])]) {
@@ -607,6 +607,9 @@ pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json 
 fn pp_kind_text(o : base_codec::Json, kind : Option[String], lang : String) -> base_codec::Json {
   if cj_true(o, "machine") {
     return base_codec::json_str(i18n::tr(lang, "core-views.present.profile.machine"))
+  }
+  if cj_string(o, "runtime") == Some("acp") {
+    return base_codec::json_str(i18n::tr(lang, "core-views.flow.acp"))
   }
   match cj_get(o, "providerName") {
     Some(base_codec::Json::Null) | None => base_codec::json_str(pp_access_label(match kind { Some(k) => k; None => "" }, lang))

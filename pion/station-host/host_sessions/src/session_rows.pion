@@ -37,6 +37,9 @@ fn row_profiles(v : base_codec::Json) -> Option[Array[String]] {
 /// (`run`: its account, those it keeps to and whether to one, model, effort), of `of_scope` ("thread", or "all" for a
 /// single-session connect), begun by `author`, no title of its own (its chat's is its platform's), in `ws`.
 fn inbound_session_made(t : sql_db::Db, key : String, connect_id : String, of_scope : String, author : String, run : InboundRun, workspace : String, token : String, now : Int64, ws : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
+  if run.runtime == "acp" && (!run.pinned || run.profile == "" || row_profiles(run.profiles) != Some([run.profile])) {
+    return Err(reject("The ACP connect must bind one enabled profile that serves its model in the home workspace"))
+  }
   station_store::insert_session_in(t, station_store::NewSession::{
     ..station_store::new_session(key, connect_id, of_scope, run.runtime, run.profile, workspace, token, now, told_now()),
     created_by: Some(author), model: run.model, effort: row_text(run.effort), ws: row_text(ws),

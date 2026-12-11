@@ -270,6 +270,8 @@ test "accounts-config parity: check_config refusals, passthrough, pre-providers,
   debug_assert(check_cfg_err("{\"maxConcurrentTurns\":1}") == "accepted", "legacy maxConcurrentTurns accepted")
   debug_assert(check_cfg_err("{\"admin\":{\"access\":{\"teamDomain\":\"afk\",\"aud\":\"a\"}},\"connects\":[],\"future\":{\"x\":1}}") == "accepted", "cloudflare access and unknown top-level keys pass")
   debug_assert(check_cfg_err("{}") == "accepted", "empty config accepted")
+  debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"VF_Local.1\",\"home\":\"homes/VF_Local.1\",\"runtime\":\"acp\",\"access\":{\"kind\":\"env\"},\"acp\":{\"command\":\"harness\"}}]}") == "accepted", "ACP accepts a path-safe profile ID")
+  debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"..\",\"home\":\"h\",\"runtime\":\"acp\",\"access\":{\"kind\":\"env\"},\"acp\":{\"command\":\"harness\"}}]}") == "invalid ACP profile id \"..\"", "ACP refuses a parent-directory ID")
 
   // Refusal messages matching station/src/accounts/check.ts (TS lines 55-74).
   debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"A\",\"home\":\"h\"}]}") == "profile id \"A\": use lowercase letters, digits and dashes", "bad profile id")

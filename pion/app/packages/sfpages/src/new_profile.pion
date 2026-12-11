@@ -563,8 +563,8 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
   // draft's own `error`; a key's form says its draft's under the key)
   let wrong = fn() {
     match refused.get() {
-      "" => if settings::flag(d(), "showKey") { "" } else { settings::text(d(), "error") }
-      r => if settings::flag(d(), "showKey") && r == settings::text(d(), "error") { "" } else { r }
+      "" => if settings::flag(d(), "showKey") || settings::flag(d(), "showAcp") { "" } else { settings::text(d(), "error") }
+      r => if (settings::flag(d(), "showKey") || settings::flag(d(), "showAcp")) && r == settings::text(d(), "error") { "" } else { r }
     }
   }
   // (what is typed told to the core as it is typed, where it is not what the draft says already)
@@ -578,8 +578,16 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
   }
   let endpoint = ui::Field::new(text=settings::text(signals::untracked(d), "endpoint"))
   let key = ui::Field::new(text=settings::text(signals::untracked(d), "key"))
+  let acp_name = ui::Field::new(text=settings::text(signals::untracked(d), "acpName"))
+  let acp_command = ui::Field::new(text=settings::text(signals::untracked(d), "acpCommand"))
+  let acp_args = ui::Field::new(text=settings::text(signals::untracked(d), "acpArgs"))
+  let acp_env = ui::Field::new(text=settings::text(signals::untracked(d), "acpEnv"))
   typed(endpoint, "endpoint")
   typed(key, "key")
+  typed(acp_name, "acpName")
+  typed(acp_command, "acpCommand")
+  typed(acp_args, "acpArgs")
+  typed(acp_env, "acpEnv")
   b.box(fn(f) {
     sf::style_node(f, fn() { ap_form() }, loc="src/sfpages/new_profile.pion@stillfail")
     f.show(fn() { settings::flag(d(), "showEndpoint") }, fn(x) {
@@ -645,10 +653,29 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
         |> ignore
       }, loc="src/sfpages/new_profile.pion@stillfail")
     }, loc="src/sfpages/new_profile.pion@stillfail")
+    f.show(fn() { settings::flag(d(), "showAcp") }, fn(x) {
+      sf::style_node(x, fn() { ap_form() }, loc="src/sfpages/new_profile.pion@stillfail")
+      sf::field_node(x, fn() { sf::t("core-views.flow.acp_name") }, fn(c) {
+        sf::input_node(c, acp_name, placeholder=sf::t("core-views.flow.acp_name_placeholder"), disabled=pending, submitted=fn(_) { submit() })
+        |> ignore
+      }, loc="src/sfpages/new_profile.pion@stillfail")
+      sf::field_node(x, fn() { sf::t("core-views.flow.acp_command") }, hint=fn() { settings::text(d(), "acpHint") }, error=fn() { settings::text(d(), "error") }, fn(c) {
+        sf::input_node(c, acp_command, placeholder=sf::t("core-views.flow.acp_command_placeholder"), disabled=pending, submitted=fn(_) { submit() })
+        |> ignore
+      }, loc="src/sfpages/new_profile.pion@stillfail")
+      sf::field_node(x, fn() { sf::t("core-views.flow.acp_args") }, fn(c) {
+        sf::textarea_node(c, acp_args, rows=3, placeholder=sf::t("core-views.flow.acp_args_placeholder"), disabled=pending)
+        |> ignore
+      }, loc="src/sfpages/new_profile.pion@stillfail")
+      sf::field_node(x, fn() { sf::t("core-views.flow.acp_env") }, fn(c) {
+        sf::textarea_node(c, acp_env, rows=3, placeholder=sf::t("core-views.flow.acp_env_placeholder"), disabled=pending)
+        |> ignore
+      }, loc="src/sfpages/new_profile.pion@stillfail")
+    }, loc="src/sfpages/new_profile.pion@stillfail")
     f.show(fn() { wrong() != "" }, fn(x) { sf::words_node(x, wrong, fn() { ap_submit_wrong }, loc="src/sfpages/new_profile.pion@stillfail") |> ignore }, loc="src/sfpages/new_profile.pion@stillfail")
     f.box(fn(r) {
       sf::style_node(r, fn() { ap_submit() }, loc="src/sfpages/new_profile.pion@stillfail")
-      r.pick(fn() { settings::flag(d(), "showKey") }, fn(y, keyed) {
+      r.pick(fn() { settings::flag(d(), "showKey") || settings::flag(d(), "showAcp") }, fn(y, keyed) {
         sf::button_node(y, fn() { settings::text(d(), "submitLabel") }, submit, tone=.Primary, icon=if keyed { "" } else { "plus" }, busy=fn() { submitting() || pending() }, disabled=fn() { !settings::flag(d(), "canSubmit") }, loc="src/sfpages/new_profile.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/new_profile.pion@stillfail")

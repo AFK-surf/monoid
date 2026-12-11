@@ -441,6 +441,9 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
       Some(self.later(GiveToken(id,home_of_profile(self.data,p),field(body,"token")),ask))
     }
     "check" => {
+      if field(p,"runtime") == "acp" && !(ask.viewer.manages() && ask.viewer.home) {
+        return Some(Some(acp_profile_refusal(words,403,"station.profile.acpManagersOnly")))
+      }
       // (accounts/index.ts `check`: a profile turned off is checked neither by hand nor in the background)
       if prop(p,"enabled") is Bool(false) {
         let name = { let n = field(p,"name"); if n != "" { n } else { id } }

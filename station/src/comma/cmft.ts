@@ -1617,7 +1617,7 @@ export class CmftConnectRuntime {
     for (const p of enabled) {
       if (!serves(p, model)) continue;
       const rt = p.runtimes[0];
-      if (rt !== undefined) return rt;
+      if (rt !== undefined && rt !== "acp") return rt;
     }
     return preferredRuntime;
   }
@@ -1658,6 +1658,12 @@ export class CmftConnectRuntime {
       };
     };
     const wantedRt = wantRuntime !== "" ? runtimeNamed(wantRuntime) : null;
+    if (wantedRt === "acp") {
+      const id = boundProfileIds?.length === 1 ? boundProfileIds[0] : undefined;
+      const profile = enabled.find((p) => p.id === id && p.runtime === "acp" && serves(p, wantModel));
+      if (profile === undefined) throw new Error("The ACP connect must bind one enabled profile that serves its model in the home workspace");
+      return { runtime: wantedRt, profileId: profile.id, model: wantModel, profilePinned: true, profiles: [profile.id] };
+    }
     if (wantedRt !== null) {
       const fitsModel = enabled.filter((p) => p.runtimes.includes(wantedRt) && serves(p, wantModel));
       if (fitsModel.length > 0) {
@@ -1672,7 +1678,7 @@ export class CmftConnectRuntime {
     }
     for (const p of enabled) {
       const rt = p.runtimes[0];
-      if (rt !== undefined) {
+      if (rt !== undefined && rt !== "acp") {
         const fits = enabled.filter((cand) => cand.runtimes.includes(rt));
         const chosen = pickFrom(fits, null);
         return { runtime: rt, model: null, ...chosen };

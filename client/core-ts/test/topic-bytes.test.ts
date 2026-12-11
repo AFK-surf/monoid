@@ -149,6 +149,7 @@ const NEVER = "the core never makes it, whatever the workspace";
 /// A Google Colab account's machines running now (present.ts presentMachine): no account of the fixture's is one, none
 /// a chat's agent runs on, nor a machine's own login.
 const COLAB = "a Google Colab account's machines, and the workspace of real size has no Colab account";
+const ACP = "a custom ACP harness profile's launch args, and the workspace of real size has no custom ACP profile";
 const KIND = "another kind's: of a pull request (labels, its time), a text file (lines), a folder (entries)";
 /// A chat's paths EMPTY lists, as each way of asking it has them: the chat at its last page (`older`), compact.
 const chatEmpty = (older: boolean, compact: boolean): Record<string, string> => ({
@@ -191,7 +192,7 @@ const EMPTY: Record<string, Record<string, string>> = {
   // (no module open: its items are the open one's alone, move.ts)
   "stationMove station": { "modules[].items": ASKED_SO },
   "stationMove": { "modules[].items": ASKED_SO },
-  "stationPart profiles": { "[].modelsSaving": SAVING, "[].quota.windows[].time": NEVER, "[].decisionModels": NONE, "[].workspaces": NONE, "[].quota.machines": COLAB },
+  "stationPart profiles": { "[].modelsSaving": SAVING, "[].quota.windows[].time": NEVER, "[].decisionModels": NONE, "[].workspaces": NONE, "[].quota.machines": COLAB, "[].acp.args": ACP },
   "stationPart machineLogins": { "[].quota.machines": COLAB },
   // (a sign-in under way: Willow's)
   "stationPart logins": { "(whole)": STATE },
