@@ -1,6 +1,6 @@
 // Run the launcher protocol without mesh or an agent runtime.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { once } from "node:events";
 import { watch } from "node:fs";
@@ -30,6 +30,35 @@ function launch(command, args, options = {}) {
   return proc;
 }
 const killGroup = (child) => { try { process.kill(-child.pid, "SIGKILL"); } catch {} };
+/// The processes in the sessions of the run's processes, but zombies: one `pgrep -s` and one `ps` for all of them
+/// (Linux and macOS alike), never a look per process, which a run of many costs seconds on a loaded machine. Its error
+/// thrown: none only where none matched.
+function inSessions() {
+  const sids = [...owned.procs].map(({ child }) => child.pid).filter((pid) => pid > 1);
+  if (sids.length === 0) return [];
+  const found = spawnSync("pgrep", ["-s", sids.join(",")], { encoding: "utf8" });
+  if (found.error) throw found.error;
+  if (found.status === 1 && found.stdout.trim() === "" && found.stderr.trim() === "") return [];
+  if (found.status !== 0) throw new Error(`pgrep -s ended ${found.status ?? found.signal}: ${found.stderr.trim()}`);
+  const pids = found.stdout.split(/\s+/).filter(Boolean).map(Number).filter((pid) => pid > 1 && pid !== process.pid);
+  if (pids.length === 0) return [];
+  // (one gone since is not listed: ps then exits 1 with what it found)
+  const listed = spawnSync("ps", ["-o", "pid=,stat=", "-p", pids.join(",")], { encoding: "utf8" });
+  if (listed.error) throw listed.error;
+  if (listed.status !== 0 && listed.status !== 1) throw new Error(`ps -p ended ${listed.status ?? listed.signal}: ${listed.stderr.trim()}`);
+  return listed.stdout.split("\n").map((line) => /^\s*(\d+)\s+(\S+)/.exec(line))
+    .filter((m) => m !== null && !m[2].startsWith("Z")).map((m) => Number(m[1]));
+}
+/// Kills every process the run started and every process in its session: each is started detached, so it leads a
+/// session of its own, which what it starts stays in (its builders leading groups of their own too) after its own end
+/// left them to init. What could not be looked at, by error.
+function killAll() {
+  for (const { child } of owned.procs) killGroup(child);
+  try {
+    for (const pid of inSessions()) { try { process.kill(pid, "SIGKILL"); } catch {} }
+    return [];
+  } catch (error) { return [error]; }
+}
 /// A command's output, refused on an exit other than 0 or past `timeout` ms (its group killed then).
 async function run(command, args, { timeout, env } = {}) {
   const { child } = launch(command, args, { stdio: ["ignore", "pipe", "pipe"], env });
@@ -54,18 +83,51 @@ async function listening(server) {
   await once(server, "listening");
   return server;
 }
-/// The end of the run: every process group killed and gone (its leader's exit waited for, then the group's last
-/// member, at most 5 s), every listener closed, every directory removed.
+/// The end of the run: every process the run started and every process in its session killed and gone (none but
+/// zombies left in its session, its own exit waited for, at most 5 s each), every listener closed, every directory
+/// removed. Whatever of it fails is said and the rest done, then thrown.
+// (once, however many ask: the end of the run and a signal both wait for the same reaping)
+let reaping;
+const reapOnce = () => (reaping ??= reapAll());
 async function reapAll() {
-  for (const { child } of owned.procs) killGroup(child);
-  for (const { child, ended } of owned.procs) {
-    await ended;
-    for (const until = Date.now() + 5000; Date.now() < until; await delay(10)) {
-      try { process.kill(-child.pid, 0); } catch { break; }
-    }
+  // (a step that fails is told and the rest still done: what one step leaves, the next may still end)
+  const errors = [];
+  const step = async (what) => { try { await what(); } catch (error) { errors.push(error); } };
+  // (killed again until no session has a process left, at most 5 s: one forked as the first kill was sent is ended too)
+  for (const until = Date.now() + 5000; ; await delay(10)) {
+    errors.push(...killAll());
+    const left = [];
+    await step(() => { left.push(...inSessions()); });
+    if (left.length === 0) break;
+    if (Date.now() >= until) { errors.push(new Error(`still running 5 s after their kill: ${left.join(" ")}`)); break; }
   }
-  for (const server of owned.servers) server.close();
-  for (const dir of owned.dirs) await rm(dir, { recursive: true, force: true });
+  for (const { child, ended } of owned.procs) {
+    await step(() => Promise.race([ended, delay(5000, undefined, { ref: false }).then(() => { throw new Error(`${child.pid} not ended 5 s after its kill`); })]));
+  }
+  for (const server of owned.servers) await step(() => server.close());
+  for (const dir of owned.dirs) await step(() => rm(dir, { recursive: true, force: true }));
+  for (const error of errors) process.stderr.write(`reaping: ${error?.stack ?? error}\n`);
+  if (errors.length > 0) throw new Error(`reaping left ${errors.length} error(s), said above`);
+}
+
+// Stopped from outside (the step's `timeout`, Ctrl-C): the process groups it started are its own, apart from its group,
+// so they are reaped here before it exits, as at its end.
+let stoppedBy;
+// (once stopped, what the halt makes fail on its own is let go: the process ends once the reaping is done)
+process.on("unhandledRejection", (error) => { if (stoppedBy === undefined) throw error; });
+process.on("uncaughtException", (error) => {
+  if (stoppedBy !== undefined) return;
+  process.stderr.write(`${error?.stack ?? error}\n`);
+  process.exit(1);
+});
+for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130]]) {
+  // (on, not once: `timeout` signals the process and then its group, and a second signal with no listener left kills
+  // it mid-reaping)
+  process.on(signal, () => {
+    halted = true;
+    stoppedBy ??= code;
+    reapOnce().finally(() => process.exit(stoppedBy));
+  });
 }
 
 const data = await tempDir("host-life-");
@@ -539,7 +601,7 @@ exit 7
     } catch (error) {
       if (!halted) firstFailure = error;
       halted = true;
-      for (const { child } of owned.procs) killGroup(child);
+      killAll();
       throw error;
     }
   };
@@ -553,7 +615,8 @@ exit 7
     await farviewFixture?.close();
     if (chromeFixture) await chromeFixture.closeFixtureChrome(chrome);
   } finally {
-    await reapAll();
+    await reapOnce();
   }
 }
+if (stoppedBy !== undefined) process.exit(stoppedBy);
 if (halted) throw firstFailure;
