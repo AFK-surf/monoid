@@ -199,11 +199,11 @@ test "pool logins: a cancel ends it and removes a new account's home; a config d
   plt_put(door, w, q, 1L, "{\"id\":\"plg_5\",\"action\":\"run\",\"runtime\":\"claude\"}")
   let off = door.logins.pool_said_now().unwrap_or(base_codec::json_null())
   debug_assert(field(off, "id") == "plg_5" && field(off, "state") == "failed" && field(off, "error") == host_upkeep::POOL_NOT_POOL, base_codec::json_stringify(off))
-  // One that cannot start is said failed, why, in place of one that ended.
+  // One that cannot start is said failed in POOL_LOGIN_WORDS alone, in place of one that ended.
   q.set_pool(true)
   plt_put(door, w, q, 1L, "{\"id\":\"plg_6\",\"action\":\"run\",\"profile_id\":\"keyed\"}")
   let keyed = door.logins.pool_said_now().unwrap_or(base_codec::json_null())
-  debug_assert(field(keyed, "id") == "plg_6" && field(keyed, "error") == "only a subscription is signed in for the pool", base_codec::json_stringify(keyed))
+  debug_assert(field(keyed, "id") == "plg_6" && field(keyed, "error") == host_upkeep::POOL_WORD_NOT_STARTED, base_codec::json_stringify(keyed))
   match p.child { Some(ch) => { let _ = ch.kill(station_sys::SIG_KILL, false) }; None => () }
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
@@ -629,5 +629,45 @@ test "pool logins: ended ones not JSON that cannot be set aside are not read: ne
   let _ = (station_jobs::sys_fs().remove_dir_all)(file + ".corrupt")
   debug_assert(door.pool_login_route(w, q, "get", "plg_x", "", false).status == 404, "taken as none")
   match station_sys::read_file_strict(file + ".corrupt") { Ok(b) => debug_assert(b.to_string() == "not json", "set aside"); Err(_) => panic("not set aside") }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "pool logins: a queued start or code from before a role leave is 409; recovered and refused snapshot errors stay in POOL_LOGIN_WORDS" {
+  let root = plt_root("queued-gen-words")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let (gen0, is_p0) = q.pool_role_state()
+  debug_assert(is_p0 && gen0 == 0L, "initially pool gen 0")
+  // Role leaves and comes back while requests from gen0 sit in the sessions mailbox.
+  q.set_pool(false)
+  q.set_pool(true)
+  let (gen1, is_p1) = q.pool_role_state()
+  debug_assert(is_p1 && gen1 == 1L, "pool gen 1 after leave and rejoin")
+  let events = door.logins.next_event
+  let stale_start = door.pool_login_route(w, q, "start", "", "{\"id\":\"plg_stale\",\"runtime\":\"codex\"}", false, req_left=gen0)
+  debug_assert(stale_start.status == 409 && field(plt_body(stale_start), "error") == host_upkeep::POOL_NOT_POOL, "stale start refused: " + stale_start.body)
+  debug_assert(door.logins.next_event == events && door.logins.pending.length() == 0, "stale start never began")
+  // Active login under gen1: a stale code queued under gen0 is refused 409 and never typed in.
+  let p = plt_login("login-g1", true, root + "/homes/login-g1", "needs_code", 9801L)
+  door.logins.pending.set("login-g1", p)
+  door.logins.pool_login = Some(plt_entry("plg_g1", p))
+  let stale_code = door.pool_login_route(w, q, "code", "plg_g1", "{\"code\":\"ok#good_state\",\"seq\":1}", false, req_left=gen0)
+  debug_assert(stale_code.status == 409 && field(plt_body(stale_code), "error") == host_upkeep::POOL_NOT_POOL, "stale code refused: " + stale_code.body)
+  debug_assert(door.logins.pool_login.unwrap().applied == 0L, "stale code never applied")
+  // Persisted arbitrary error and config refusal error both normalize to POOL_LOGIN_WORDS.
+  let file = root + "/share/" + host_upkeep::POOL_LOGINS_FILE
+  let now = host_shim::wall_ms().to_string()
+  let bad_recent = "{\"recent\":[{\"id\":\"plg_raw\",\"runtime\":\"codex\",\"profile_id\":null,\"state\":\"failed\",\"error\":\"arbitrary leaked string\",\"started_at\":" + now + ",\"expires_at\":" + now + ",\"code_seq_applied\":0,\"ended_at\":" + now + "}]}\n"
+  debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::write_file_atomic(file, bad_recent.to_bytes(), mode=384), "write bad recent")
+  let door2 = plt_door(root)
+  let got = door2.pool_login_route(w, q, "get", "plg_raw", "", false, req_left=gen1)
+  debug_assert(got.status == 200 && field(plt_body(got), "error") == host_upkeep::POOL_WORD_FAILED, "recovered error normalized: " + got.body)
+  debug_assert(field(door2.logins.pool_said_now().unwrap_or(base_codec::json_null()), "error") == host_upkeep::POOL_WORD_FAILED, "said normalized too")
+  plt_put(door2, w, q, gen1, "{\"id\":\"plg_ref\",\"action\":\"run\",\"profile_id\":\"nobody-secret\"}")
+  let refused = door2.logins.pool_said_now().unwrap_or(base_codec::json_null())
+  debug_assert(field(refused, "id") == "plg_ref" && field(refused, "state") == "failed" && field(refused, "error") == host_upkeep::POOL_WORD_NOT_STARTED, "config refusal normalized: " + base_codec::json_stringify(refused))
+  match p.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }

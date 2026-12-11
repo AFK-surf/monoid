@@ -382,7 +382,7 @@ export type AccountsDeps = {
 /// subscription). `kiro`: how a Kiro one signs in.
 /// `plan`: a subscription's plan where it names one (ultra.ts: the Google AI Ultra plan's), kept in the profile made.
 /// `committing`: its profile being made (its home moved, the profile saved): not to be dropped then.
-type Pending = { runtime?: Runtime; service?: string; access?: "opencode-go" | "kimi-code" | "agy-enterprise"; kiro?: KiroMethod; plan?: string; home: string; by: Viewer; created: string | null; error: string | null; committing?: boolean };
+type Pending = { runtime?: Runtime; service?: string; access?: "opencode-go" | "kimi-code" | "agy-enterprise"; kiro?: KiroMethod; plan?: string; home: string; by: Viewer; created: string | null; error: string | null; committing?: boolean; pool?: boolean };
 
 /// `login.new`'s `access` for each way a Kiro account is signed in to.
 const KIRO_ACCESS: Record<string, KiroMethod> = { "kiro-google": "google", "kiro-github": "github", "kiro-builder-id": "builder-id" };
@@ -1530,7 +1530,7 @@ export class Accounts {
       return { id, job: await this.logins.startKimi({ id, home }, lang) };
     }
     if (input.access === "agy-enterprise") {
-      this.pending.set(id, { runtime: "agy", access: "agy-enterprise", home, by: viewer, created: null, error: null });
+      this.pending.set(id, { runtime: "agy", access: "agy-enterprise", home, by: viewer, created: null, error: null, ...(pool === true ? { pool: true } : {}) });
       log.info("accounts", "company Google sign-in for a new profile started", { login: id, by: viewer.email });
       return { id, job: await this.logins.start({ id, runtime: "agy", home, enterprise: true, pool }, lang) };
     }
@@ -1546,7 +1546,7 @@ export class Accounts {
     const ultra = ultraOf(runtime, { kind: "subscription", plan: given });
     if (given !== undefined && ultra === undefined) throw new Refusal(400, `unknown plan ${text(given)} for ${runtime}`);
     const plan = ultra !== undefined ? ULTRA_PLAN : undefined;
-    this.pending.set(id, { runtime, home, by: viewer, created: null, error: null, ...(plan !== undefined ? { plan } : {}) });
+    this.pending.set(id, { runtime, home, by: viewer, created: null, error: null, ...(plan !== undefined ? { plan } : {}), ...(pool === true ? { pool: true } : {}) });
     log.info("accounts", "sign-in for a new profile started", { login: id, runtime, by: viewer.email, ...(plan !== undefined ? { plan } : {}) });
     const job = runtime === "cursor" ? await this.logins.startCursor({ id, home }, lang) : runtime === "copilot" ? await this.logins.startCopilot({ id, home, pool }, lang) : await this.logins.start({ id, runtime, home, pool, ...(plan !== undefined ? { plan } : {}) }, lang);
     return { id, job };
@@ -1555,6 +1555,7 @@ export class Accounts {
   /// The sign-in under `id` as a member is shown it (the profile's page, `GET /profiles/:id/login`): none where the
   /// pool's console runs it (share/pool-login.ts), which a member never sees, cancels or gives a code.
   memberJob(id: string): LoginJob | null {
+    if (this.pending.get(id)?.pool === true) return null;
     const job = this.logins.get(id);
     return job?.pool === true ? null : job;
   }
@@ -3994,7 +3995,7 @@ export class Accounts {
 
   /// The overview's `logins`: sign-ins for new profiles.
   loginsView(viewer?: Viewer): Json[] {
-    return [...this.pending.entries()].filter(([id]) => viewer === undefined || this.logins.get(id)?.pool !== true).map(([id, p]) => ({ id, runtime: p.runtime ?? null, ...(p.service !== undefined ? { service: p.service } : {}), job: this.logins.get(id), created: p.created, error: p.error }));
+    return [...this.pending.entries()].filter(([id, p]) => viewer === undefined || (p.pool !== true && this.logins.get(id)?.pool !== true)).map(([id, p]) => ({ id, runtime: p.runtime ?? null, ...(p.service !== undefined ? { service: p.service } : {}), job: this.logins.get(id), created: p.created, error: p.error }));
   }
 
   /// The overview's `machineLogins`.

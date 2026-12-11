@@ -497,6 +497,10 @@
         {
           "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
           "test": "pool logins: ended ones not JSON that cannot be set aside are not read: never written over, read once they can be"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool logins: a queued start or code from before a role leave is 409; recovered and refused snapshot errors stay in POOL_LOGIN_WORDS"
         }
       ],
       "bugs_fixed": [],

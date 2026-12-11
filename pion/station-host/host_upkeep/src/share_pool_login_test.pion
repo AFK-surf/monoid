@@ -159,6 +159,8 @@ test "the share actor says whether it is a pool, hands each config's login on, a
   match q.drain()[0] {
     PoolConfigured(ops) => {
       debug_assert(ops.length() == 3 && q.pool_left_gen() == 1L, "three in order, left once")
+      debug_assert(sharing.slots_view.lock().get("pool:left_gen") == Some("1"), "left_gen mirrored for status socket")
+      sharing.slots_view.unlock()
       debug_assert(ops[0].login.contains("cancel") && ops[0].left_gen == 0L && ops[0].is_pool, ops[0].login)
       debug_assert(ops[1].login == "" && ops[1].left_gen == 1L && !ops[1].is_pool, "the role left")
       debug_assert(ops[2].login.contains("plg_2") && ops[2].left_gen == 1L && ops[2].is_pool, ops[2].login)

@@ -33,6 +33,19 @@ pub let POOL_WORD_REPLACED : String = "sign-in was replaced on this station"
 pub let POOL_WORD_GONE : String = "sign-in is no longer on this station"
 pub let POOL_WORD_NOT_STARTED : String = "sign-in could not start"
 
+// A snapshot's `error`, normalized to the fixed `POOL_WORD_*` / `POOL_NOT_POOL` set alone (pool-login.ts `poolLoginWord`).
+pub fn pool_login_word(v : Option[String], fallback~ : String = POOL_WORD_FAILED) -> Option[String] {
+  match v {
+    Some(s) if s != "" =>
+      if s == POOL_WORD_TIMED_OUT || s == POOL_WORD_INVALID_CODE || s == POOL_WORD_SAVE_FAILED || s == POOL_WORD_FAILED || s == POOL_WORD_REPLACED || s == POOL_WORD_GONE || s == POOL_WORD_NOT_STARTED || s == POOL_NOT_POOL {
+        Some(s)
+      } else {
+        Some(fallback)
+      }
+    _ => None
+  }
+}
+
 // The runtimes a pool lends and so signs in (pool-login.ts `POOL_LOGIN_RUNTIMES`).
 pub fn pool_login_runtime(r : String) -> Bool { r == "claude" || r == "codex" || r == "agy" || r == "copilot" }
 
@@ -474,11 +487,24 @@ fn ShareEventQueue::push_pool_op(self : ShareEventQueue, login : String, state :
   self.inner.unlock()
 }
 
-// (said too where the status socket reads it before a request's body: `ShareHandle::pool_is`)
+// (said too where the status socket reads it before a request's body: `ShareHandle::pool_role_state`)
 fn Sharing::pool_said_role(self : Sharing) -> Unit {
   let pool = self.pool_role() == "pool"
-  match self.lending.events { Some(q) => q.set_pool(pool); None => () }
-  self.view_set("pool:role", if pool { Some("pool") } else { None })
+  let left = match self.lending.events {
+    Some(q) => {
+      q.set_pool(pool)
+      q.pool_left_gen()
+    }
+    None => 0L
+  }
+  let want : Option[String] = if pool { Some("pool") } else { None }
+  let view = self.slots_view.lock()
+  let changed = view.get("pool:role") != want
+  if pool { view.set("pool:role", "pool") } else { let _ = view.remove("pool:role") }
+  view.set("pool:left_gen", left.to_string())
+  if changed { view.set(SLOTS_CHANGED, "1") }
+  self.slots_view.unlock()
+  if changed { self.wake_sessions() }
 }
 
 // Whether this station is a pool now, as the share actor said it last (`pool_said_role`).
@@ -487,6 +513,16 @@ pub fn ShareHandle::pool_is(self : ShareHandle) -> Bool {
   let pool = view.get("pool:role") == Some("pool")
   self.slots_view.unlock()
   pool
+}
+
+// How often this station has left the pool's role and whether it is a pool now, read atomically under one lock
+// (`pool_said_role` keeps `slots_view` level with `ShareEventQueue::pool_role_state`).
+pub fn ShareHandle::pool_role_state(self : ShareHandle) -> (Int64, Bool) {
+  let view = self.slots_view.lock()
+  let pool = view.get("pool:role") == Some("pool")
+  let left = match view.get("pool:left_gen") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L); None => 0L }
+  self.slots_view.unlock()
+  (left, pool)
 }
 
 // Whether a config put may be taken now (pool-login.ts has no bound: its puts wait their turn): the sessions actor
@@ -501,7 +537,7 @@ fn Sharing::pool_puts_room(self : Sharing) -> Bool {
 fn Sharing::pool_configured(self : Sharing, login : String, state : String, answer : Option[host_http::Pending]) -> Bool {
   match self.lending.events {
     Some(q) => {
-      q.set_pool(self.pool_role() == "pool")
+      self.pool_said_role()
       q.push_pool_op(login, state, answer)
       self.wake_sessions()
       answer.is_some()

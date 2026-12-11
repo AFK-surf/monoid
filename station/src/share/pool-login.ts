@@ -73,6 +73,13 @@ export const POOL_LOGIN_WORDS = {
   notStarted: "sign-in could not start",
   notPool: POOL_NOT_POOL,
 } as const;
+const POOL_LOGIN_WORD_SET: ReadonlySet<string> = new Set(Object.values(POOL_LOGIN_WORDS));
+
+/// A snapshot's `error`, normalized to `POOL_LOGIN_WORDS` alone (never arbitrary persisted or refusal text).
+export function poolLoginWord(v: unknown, fallback: string = POOL_LOGIN_WORDS.failed): string | null {
+  if (typeof v !== "string" || v === "") return null;
+  return POOL_LOGIN_WORD_SET.has(v) ? v : fallback;
+}
 
 /// What a parameter of a sign-in page may be: anything of PARAM_VALUE (`any`), one of some values, a callback of the
 /// runtime's sign-in (`redirect`: POOL_LOGIN_CALLBACKS or this machine's loopback), or a device code (`user_code`).
@@ -337,7 +344,7 @@ export function readRecent(raw: unknown, now: number): Recent[] {
     if (!isObject(r) || typeof r.id !== "string" || !ID.test(r.id) || !isPoolLoginRuntime(r.runtime) || !terminal(r.state)) continue;
     if (typeof r.ended_at !== "number" || now - r.ended_at > POOL_LOGIN_KEPT_MS) continue;
     const num = (v: unknown) => (typeof v === "number" && Number.isSafeInteger(v) ? v : 0);
-    const error = typeof r.error === "string" ? r.error.slice(0, 300) : null;
+    const error = poolLoginWord(r.error, POOL_LOGIN_WORDS.failed);
     out.push({ id: r.id, runtime: r.runtime, profile_id: typeof r.profile_id === "string" ? r.profile_id : null, state: r.state, error, started_at: num(r.started_at), expires_at: num(r.expires_at), ended_at: r.ended_at, code_seq_applied: num(r.code_seq_applied) });
   }
   return out;
@@ -702,8 +709,10 @@ export class PoolLogins {
     const runtime: PoolLoginRuntime = login.runtime ?? (isPoolLoginRuntime(p?.runtime) ? p.runtime : "claude");
     const entry: Entry = { id: login.id, runtime, key: "", run: undefined, profile: login.profile_id ?? null, fresh: false, startedAt: now, expiresAt: now, applied: 0, codeError: null, ended: null, endedAt: null, kept: false };
     this.#entry = entry;
+    const word = poolLoginWord(why, POOL_LOGIN_WORDS.notStarted) ?? POOL_LOGIN_WORDS.notStarted;
+    if (word !== why) log.warn("share", "a pool config sign-in was refused", { id: login.id, error: why });
     // (said, never kept with the sign-ins that ended: a refusal takes no room of theirs)
-    this.#end(entry, false, { id: login.id, runtime, profile_id: login.profile_id ?? null, state: "failed", url: null, user_code: null, error: why, started_at: now, expires_at: now, code_seq_applied: 0 });
+    this.#end(entry, false, { id: login.id, runtime, profile_id: login.profile_id ?? null, state: "failed", url: null, user_code: null, error: word, started_at: now, expires_at: now, code_seq_applied: 0 });
   }
 
   /// `e` ended as `s`: said as it is from now, and kept for its id asked again (written beside pool.json).

@@ -409,9 +409,9 @@ test("a config's login drives the same sign-in; a station leaving the pool's rol
   // A cancel put: ended.
   await logins.configured({ id: "plg_1", action: "cancel" });
   assert.equal(logins.said()!.state, "cancelled");
-  // One that cannot start is said failed, why, in place of the one ended.
+  // One that cannot start is said failed in POOL_LOGIN_WORDS alone, in place of the one ended.
   await logins.configured({ id: "plg_3", action: "run", profile_id: "keyed" });
-  assert.deepEqual([logins.said()!.id, logins.said()!.state, logins.said()!.error], ["plg_3", "failed", "only a subscription is signed in for the pool"]);
+  assert.deepEqual([logins.said()!.id, logins.said()!.state, logins.said()!.error], ["plg_3", "failed", POOL_LOGIN_WORDS.notStarted]);
   // Out of the pool's role: the one under way ended; a login put meanwhile said failed.
   await logins.configured({ id: "plg_4", action: "run", runtime: "claude" });
   a.jobs.get("login-2")!.state = "needs_code";
@@ -1335,4 +1335,55 @@ test("a config's run waiting on the ended ones while the role was left and taken
   await put;
   assert.equal(a.started.length, 0, "not started");
   assert.deepEqual([logins.said()!.id, logins.said()!.state, logins.said()!.error], ["plg_1", "failed", POOL_NOT_POOL]);
+});
+
+test("snapshot errors on recovery and config refusal stay strictly within POOL_LOGIN_WORDS", async () => {
+  const dir = temp("pool-login-words");
+  const file = join(dir, POOL_LOGINS_FILE);
+  const now = 10_000;
+  writeFileSync(file, JSON.stringify({
+    recent: [{ id: "plg_old", runtime: "codex", profile_id: null, state: "failed", error: "arbitrary persisted text refresh_token=leak", started_at: 1000, expires_at: 2000, code_seq_applied: 0, ended_at: now }],
+  }) + "\n");
+  const a = new FakeAccounts();
+  a.file = file;
+  a.at = now + 1000;
+  const logins = new PoolLogins(a.deps());
+  const got = await logins.get("plg_old");
+  assert.equal(got.error, POOL_LOGIN_WORDS.failed, "recovered arbitrary error normalized to fixed word");
+  assert.equal(logins.said()!.error, POOL_LOGIN_WORDS.failed, "said normalized too");
+  await logins.configured({ id: "plg_bad", action: "run", profile_id: "missing-secret-name" }, 0, true);
+  assert.deepEqual([logins.said()!.id, logins.said()!.state, logins.said()!.error], ["plg_bad", "failed", POOL_LOGIN_WORDS.notStarted]);
+});
+
+test("a console newLogin is hidden from member loginsView and memberJob even before the login job exists", async () => {
+  const dir = temp("pool-login-pending-hidden");
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ profiles: [] }));
+  const config = new ConfigFile(dir);
+  const { Store } = await import("../src/store/store.ts");
+  const store = Store.open(":memory:", null);
+  const accounts = new Accounts({
+    data: dir, store, config, machine: null, checkOnStart: false,
+    check: async () => ({ state: "ok", detail: "ok", models: null, checkedAt: 0 }),
+    quota: async () => ({ state: "ok", windows: [], detail: null, checkedAt: 0 }),
+  });
+  const hold = Promise.withResolvers<any>();
+  const started = Promise.withResolvers<string>();
+  const origStart = accounts.logins.start.bind(accounts.logins);
+  (accounts.logins as any).start = async (opts: any) => {
+    started.resolve(opts.id);
+    return hold.promise;
+  };
+  const viewer = { sub: "monoid-machine", email: "monoid-machine@localhost", name: "Monoid Machine", role: "owner" as const, workspace: "", device: "status.sock" };
+  const member = { sub: "u-1", email: "lin@example.com", name: "Lin", role: "owner" as const, workspace: "pool-ws", device: "d-1" };
+  const opening = accounts.newLogin({ runtime: "agy" }, viewer, undefined, true);
+  const id = await started.promise;
+  assert.equal(accounts.logins.get(id), null, "job does not exist yet during preparation");
+  assert.equal(accounts.loginsView(member).length, 0, "hidden from member loginsView before job creation");
+  assert.equal(accounts.memberJob(id), null, "hidden from memberJob before job creation");
+  assert.equal(accounts.loginsView().length, 1, "still visible internally");
+  hold.resolve({ id, state: "starting", pool: true });
+  await opening;
+  (accounts.logins as any).start = origStart;
+  await accounts.dropLogin(id);
+  store.close();
 });
