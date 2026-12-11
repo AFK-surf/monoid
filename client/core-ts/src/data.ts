@@ -39,7 +39,13 @@ import { worded, type SharedSidecar, type Words } from "./chat-row.ts";
 import { rowWords, type Marks as StationMarks } from "./station/rows-made.ts";
 import { ofAddress } from "./workspace.ts";
 import { connectPlatforms } from "./present.ts";
+import { VERIFIED_KEPT_MOST } from "./vault/verified.ts";
 import { glanced } from "./work.ts";
+
+function trimVerified(t: Record<string, unknown>): void {
+  const keys = Object.keys(t);
+  for (let i = 0; i < keys.length - VERIFIED_KEPT_MOST; i++) delete t[keys[i]!];
+}
 
 export { frozen };
 export type { ChatWindowFilter, ListKind, RowChange };
@@ -232,6 +238,7 @@ class Device {
           merged[key] = cur[key];
         }
       }
+      if (table === "verified" && this.#dirty.has("verified")) trimVerified(merged);
       this.#tables.set(table, merged);
     }
     if (this.#dirty.has(table)) Queue.offerUnsafe(this.#writes, table);
@@ -321,6 +328,10 @@ class Device {
             this.#tables.set("auth", merged);
           }
         }
+      }
+      if (table === "verified") {
+        const t = this.#tables.get("verified");
+        if (t) trimVerified(t);
       }
       const seq = this.#tableSeq.get(table) ?? 0;
       const bytes = toJsonBytes(this.#tables.get(table) ?? {});

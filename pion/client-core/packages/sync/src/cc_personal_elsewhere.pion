@@ -20,7 +20,7 @@ fn personal_head_of(ch : Array[form::Json]) -> String {
 /// What the read numbered `no` heard (`#heardOf`), put in place where no newer read began; a change of the locks
 /// elsewhere is told.
 /// Roots in `chains` whose fork-choice merged winning branch is validly retired (fast-pathed when no chain ends with `chain.retire`).
-fn personal_retired_roots_of(sub : String, chains : Array[Array[form::Json]]) -> Map[String, Bool] {
+fn personal_retired_roots_of(sub : String, chains : Array[Array[form::Json]], pc : lock::Crypto) -> Map[String, Bool] {
   let maybe : Map[String, Bool] = Map::new()
   for i in 0..<chains.length() {
     if personal_is_retired(chains[i]) {
@@ -38,18 +38,18 @@ fn personal_retired_roots_of(sub : String, chains : Array[Array[form::Json]]) ->
       continue
     }
     let r = personal_root_of(ch)
-    if !maybe.contains(r) || personal_check(ch, sub).is_none() {
+    if !maybe.contains(r) || personal_check(ch, sub, pc).is_none() {
       continue
     }
     match by_root.get(r) {
       None => by_root.set(r, ch)
-      Some(cur) => by_root.set(r, personal_merge_same_root(sub, r, cur, ch))
+      Some(cur) => by_root.set(r, personal_merge_same_root(sub, r, cur, ch, pc))
     }
   }
   let ks = by_root.keys()
   for i in 0..<ks.length() {
     match by_root.get(ks[i]) {
-      Some(merged) => if personal_valid_retired(merged, sub) { retired.set(ks[i], true) }
+      Some(merged) => if personal_valid_retired(merged, sub, pc) { retired.set(ks[i], true) }
       None => ()
     }
   }
@@ -68,7 +68,7 @@ fn ClientCore::personal_heard_of(
 ) -> LockRead {
   let sub = self.membership.effective_sub()
   let rd = self.lock_writes.personal.read
-  let retired_roots = personal_retired_roots_of(sub, chains)
+  let retired_roots = personal_retired_roots_of(sub, chains, self.verified_person_crypto())
   let roots : Array[String] = []
   for i in 0..<chains.length() {
     if chains[i].length() == 0 || self.personal_is_left(chains[i]) {
@@ -211,8 +211,8 @@ fn ClientCore::personal_others_in(self : ClientCore, chains : Array[Array[form::
     let key = hs.join(",")
     let mut chain : Option[Array[form::Json]] = None
     match rd.others_folded.get(g) {
-      Some((k, c)) => if k == key { chain = c } else { chain = personal_fold_others(sub, g, cs) }
-      None => chain = personal_fold_others(sub, g, cs)
+      Some((k, c)) => if k == key { chain = c } else { chain = personal_fold_others(sub, g, cs, self.verified_person_crypto()) }
+      None => chain = personal_fold_others(sub, g, cs, self.verified_person_crypto())
     }
     now.set(g, (key, chain))
     match chain {
@@ -232,7 +232,7 @@ fn ClientCore::personal_others_in(self : ClientCore, chains : Array[Array[form::
 }
 
 /// The chains of genesis `g` that hold, folded together by fork choice, each head once.
-fn personal_fold_others(sub : String, g : String, cs : Array[Array[form::Json]]) -> Option[Array[form::Json]] {
+fn personal_fold_others(sub : String, g : String, cs : Array[Array[form::Json]], pc : lock::Crypto) -> Option[Array[form::Json]] {
   let seen : Map[String, Bool] = Map::new()
   let mut chain : Option[Array[form::Json]] = None
   for i in 0..<cs.length() {
@@ -241,12 +241,12 @@ fn personal_fold_others(sub : String, g : String, cs : Array[Array[form::Json]])
       continue
     }
     seen.set(h, true)
-    if personal_check(cs[i], sub).is_none() {
+    if personal_check(cs[i], sub, pc).is_none() {
       continue
     }
     chain = match chain {
       None => Some(cs[i])
-      Some(c) => Some(personal_merge_same_root(sub, g, c, cs[i]))
+      Some(c) => Some(personal_merge_same_root(sub, g, c, cs[i], pc))
     }
   }
   chain
@@ -299,7 +299,7 @@ fn ClientCore::personal_elsewhere_devices(self : ClientCore, read : Option[LockR
   match self.personal_elsewhere(read) {
     Some(cs) => {
       for i in 0..<cs.length() {
-        match personal_check_active(cs[i], sub) {
+        match personal_check_active(cs[i], sub, self.verified_person_crypto()) {
           Some(devs) => {
             let vs = devs.values()
             for j in 0..<vs.length() {
@@ -347,7 +347,7 @@ fn ClientCore::personal_approvers(self : ClientCore) -> Array[lock::PersonDevice
     Some(several) => {
       let ids : Map[String, Bool] = Map::new()
       for i in 0..<several.length() {
-        match personal_check_active(several[i], sub) {
+        match personal_check_active(several[i], sub, self.verified_person_crypto()) {
           Some(devs) => {
             let vs = devs.values()
             for j in 0..<vs.length() {
@@ -370,7 +370,7 @@ fn ClientCore::personal_approvers(self : ClientCore) -> Array[lock::PersonDevice
     seen.push(codec_to_form(st.seen[i]))
   }
   let entries = if seen.length() > 0 && !st.read.not_mine.contains(personal_root_of(seen)) { seen } else { self.personal_pinned() }
-  match personal_check_active(entries, sub) {
+  match personal_check_active(entries, sub, self.verified_person_crypto()) {
     Some(devs) => {
       let vs = devs.values()
       for j in 0..<vs.length() {
@@ -502,7 +502,7 @@ fn ClientCore::personal_corroborate_cloud_k(
             k(Ok(Some(self.personal_heard_of(no, cs, true, reached, elsewhere, unanswered=unanswered, store_fresh=Some(false)))))
             return
           }
-          let verified = personal_check(entries, sub)
+          let verified = personal_check(entries, sub, self.verified_person_crypto())
           let valid = verified.is_some()
           let st = self.lock_writes.personal
           let own_genesis = if valid && entries.length() == 1 {

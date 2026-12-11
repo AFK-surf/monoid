@@ -107,6 +107,7 @@ pub fn keep_entries(
   is_person : Bool,
   now : Option[Double],
   c : lock::Crypto,
+  pc : lock::Crypto,
 ) -> Result[KeepOutcome, String] {
   let kept_hashes : Map[String, Bool] = Map::new()
   for i in 0..<was.entries.length() {
@@ -148,7 +149,7 @@ pub fn keep_entries(
   }
 
   let ch = if is_person {
-    match lock::person_chain(all, root_hash, views_person_crypto()) {
+    match lock::person_chain(all, root_hash, pc) {
       Ok(x) => x
       Err(e) => return Err(lock::error_msg(e))
     }
@@ -309,6 +310,7 @@ pub fn append_entry(
   is_person : Bool,
   now : Option[Double],
   c : lock::Crypto,
+  pc : lock::Crypto,
 ) -> Result[KeptLog, String] {
   if was.entries.length() == 0 {
     return Err("cannot append to empty chain without genesis")
@@ -355,7 +357,7 @@ pub fn append_entry(
       Some(w) => if w.starts_with("person:") { w.slice(7, w.length()) } else { "" }
       None => ""
     }
-    match lock::fold_person(next_entries, sub, views_person_crypto()) {
+    match lock::fold_person(next_entries, sub, pc) {
       Ok(_) => ()
       Err(e) => return Err(lock::error_msg(e))
     }
@@ -524,6 +526,7 @@ pub fn effective_state(
   bodies : Array[form::Json],
   now_secs : Double,
   c : lock::Crypto,
+  pc : lock::Crypto,
 ) -> Result[EffectiveLockState, String] {
   if chain.length() == 0 {
     return Err("no lock chain")
@@ -540,8 +543,8 @@ pub fn effective_state(
   }
   match st.moved {
     Some(root) => {
-      let moved = lock::moved_of(chain, views_person_crypto())
-      Ok(moved_effective_state(ws, root, moved, person_chains, bodies, now_secs))
+      let moved = lock::moved_of(chain, pc)
+      Ok(moved_effective_state(ws, root, moved, person_chains, bodies, now_secs, pc))
     }
     None => {
       let safe = !st.disabled
@@ -568,7 +571,7 @@ pub fn moved_effective_state(
   person_chains : Array[Array[form::Json]],
   bodies : Array[form::Json],
   now_secs : Double,
-  c : lock::Crypto = views_person_crypto(),
+  c : lock::Crypto,
 ) -> EffectiveLockState {
   moved_effective_with_off(ws, root, moved, person_chains, bodies, now_secs, c).0
 }
