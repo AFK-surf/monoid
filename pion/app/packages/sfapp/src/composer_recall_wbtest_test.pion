@@ -121,6 +121,28 @@ test "composer history: a second Up before the reply still recalls the message" 
   }
 }
 
+test "composer history: Escape cancels the first pending recall" {
+  for failed in [false, true] {
+    let calls : Array[Made] = []
+    let (t, src) = recall_tester(calls, hold_history=true)
+    let f = recall_field(src)
+    t.type_text("草稿")
+    recall_up(t)
+    let pending = named(calls, "chat.said.mine")
+    if pending.length() != 1 { panic("expected the first history read to be pending") }
+
+    t.key(ui::key_escape)
+    if failed {
+      (pending[0].done)(Err(codec::Json::String("station unavailable")))
+    } else {
+      answer_recall(pending[0], "历史消息")
+    }
+    t.run_for(motion::pop_ms)
+    if f.text() != "草稿" { panic("the canceled recall should leave the draft in the field") }
+    if t.find("连接后再按 ↑ 继续") is Some(_) { panic("a canceled recall should not show an offline hint") }
+  }
+}
+
 test "composer history: reopening after Escape does not wait for the old history read" {
   for old_failed in [false, true] {
     let calls : Array[Made] = []

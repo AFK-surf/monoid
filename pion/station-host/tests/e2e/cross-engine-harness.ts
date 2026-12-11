@@ -61,6 +61,7 @@ export const fresh = (what: string) => {
 export const children: ChildProcess[] = [];
 export const closers: (() => void)[] = [];
 export const alive = (pid: number) => {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
@@ -75,6 +76,7 @@ export function endAll(data: string) {
     try {
       const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       for (const { pgid } of db.prepare("SELECT pgid FROM jobs WHERE pgid IS NOT NULL").all() as { pgid: number }[]) {
+        if (!Number.isSafeInteger(pgid) || pgid <= 0) continue;
         try { process.kill(-pgid, "SIGKILL"); } catch {}
       }
       db.close();
@@ -92,8 +94,12 @@ export function endAll(data: string) {
     for (const f of readdirSync(runners).filter((n) => n.endsWith(".json"))) {
       try {
         const info = JSON.parse(readFileSync(join(runners, f), "utf8"));
-        try { process.kill(-info.pgid, "SIGKILL"); } catch {}
-        try { process.kill(info.runner, "SIGKILL"); } catch {}
+        if (Number.isSafeInteger(info.pgid) && info.pgid > 0) {
+          try { process.kill(-info.pgid, "SIGKILL"); } catch {}
+        }
+        if (Number.isSafeInteger(info.runner) && info.runner > 0) {
+          try { process.kill(info.runner, "SIGKILL"); } catch {}
+        }
       } catch {}
     }
   }

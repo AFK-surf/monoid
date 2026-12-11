@@ -8,7 +8,7 @@ Narrower rules:
 - `station/src/mesh/AGENTS.md`: mesh base, ways and relays, station name and icon
 - `station/src/rig/AGENTS.md`: task-only stations, ownership, signed grants, mode switch, devices
 - `station/src/share/AGENTS.md`: shared agent memory, team skills, presets, starred models, profiles following the whitelist
-- `station/src/ops/AGENTS.md`: storage manifest, logs, background yielding, bounded walks, self-memory, stdin backpressure
+- `station/src/ops/AGENTS.md`: storage manifest, logs, background yielding, bounded walks, self-memory, stdin backpressure, agents' cgroup scopes
 - `station/src/move/AGENTS.md`, `station/src/replica/AGENTS.md`: migration, chat handovers, backups, retirement (off)
 - `station/docker/AGENTS.md`: Docker
 - `station/src/screens/AGENTS.md`: clipboard privacy marks, pointer lock, gamepads

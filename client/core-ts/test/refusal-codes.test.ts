@@ -250,6 +250,8 @@ test("every matcher of a station's English refusal takes the code first", () => 
     { name: "memberNotInLock", match: memberNotInLock, status: 400, code: "vault_invalid", english: "member user-kai is not in the lock", key: "station.refused.vault.memberNotInLock", other: "station.refused.vault.keyDeviceGone" },
     { name: "rootMissingRefusal key device", match: rootMissingRefusal, status: 400, code: "vault_invalid", english: "the box certificate's device is not an app device in the lock", key: "station.refused.vault.keyDeviceGone", other: "station.refused.vault.memberNotInLock" },
     { name: "rootMissingRefusal signer", match: rootMissingRefusal, status: 400, code: "vault_invalid", english: "a vault is signed by one of its owner's devices in the lock", key: "station.refused.vault.signerGone", other: "station.refused.vault.memberNotInLock" },
+    { name: "rootMissingRefusal key device, own lock", match: rootMissingRefusal, status: 400, code: "vault_invalid", english: "the box certificate's device is not an app device in the lock", key: "station.refused.vault.personalKeyDeviceGone", other: "station.refused.vault.personalDeviceNotAdmitted" },
+    { name: "rootMissingRefusal signer, own lock", match: rootMissingRefusal, status: 400, code: "vault_invalid", english: "a vault is signed by one of its owner's devices in the lock", key: "station.refused.vault.personalSignerGone", other: "station.refused.vault.memberNotInLock" },
     { name: "xshare otherShared", match: otherShared, status: 409, code: "http_409", english: "another chat of this agent is shared: stop sharing that one first", key: "station.refused.xshare.otherShared", other: "station.refused.xshare.notItself" },
   ];
   for (const c of cases) {

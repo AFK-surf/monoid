@@ -131,6 +131,9 @@ pub fn drawable_node(parent : view::View, name : String, w : Double, tint? : () 
 
 pub fn maker_mark_node(parent : view::View, maker : String, runtime : String, size : Double, loc~ : String = "") -> view::View {
   let id = maker_of(maker, runtime)
+  if id == "acp" && !has_drawable("maker_acp") {
+    return icon_node(parent, "terminal", size, .By(fn() { theme().p.text }), loc="src/controls/marks_node.pion@ui")
+  }
   let mono = mono_makers.contains(id)
   drawable_node(loc=loc, parent, "maker_" + id.replace("-", "_"), size, tint=fn() {
     if mono {
@@ -211,6 +214,7 @@ fn maker_of(maker : String, runtime : String) -> String {
       "copilot" => "github"
       "kiro" => "kiro"
       "fx" => "fx"
+      "acp" => "acp"
       _ => "anthropic"
     }
   }
@@ -346,6 +350,7 @@ fn provider_maker(runtime : String, kind : String, mark : String) -> String {
       "copilot" => "github"
       "kiro" => "kiro"
       "fx" => "fx"
+      "acp" => "acp"
       _ => ""
     }
   }
@@ -367,6 +372,9 @@ pub fn provider_logo_node(parent : view::View, runtime : String, kind : String, 
       }, loc="src/controls/marks_node.pion@ui")
       |> ignore
     }, loc="src/controls/marks_node.pion@ui")
+  }
+  if runtime == "acp" || mark == "acp" {
+    return icon_node(parent, "terminal", size, .By(fn() { theme().p.text }), loc="src/controls/marks_node.pion@ui")
   }
   if kind == "env" {
     return icon_node(parent, "sliders", size, .By(fn() { theme().p.text }), loc="src/controls/marks_node.pion@ui")

@@ -5,6 +5,7 @@
 // account and runtime it is recorded to have run on.
 
 import "base_codec"
+import "locate"
 import "sql_db"
 import "station_store"
 
@@ -106,6 +107,12 @@ fn json_profiles(v : base_codec::Json) -> Option[Array[String]] {
 // A runtime session of session `key` opened on account `profile` (`Request::RuntimeId`): recorded with that account
 // first (actor.ts `ranIn(key, agent.id(), profile.id)`), then made the one it goes on with.
 fn runtime_session_opened(db : sql_db::Db, e : SessionEngine, owner : TurnOwner, key : String, id : String, profile : String, at : Int64) -> Unit {
+  if let Some(acp) = locate::parse_acp_session_id(id) {
+    match db.first("SELECT runtime,profile FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
+      Ok(Some(r)) if text_column(r,"runtime") == "acp" && text_column(r,"profile") == acp.profile => ()
+      _ => return
+    }
+  }
   let _ = station_store::ran_in(db, key, id, if profile == "" { None } else { Some(profile) }, at)
   if profile != "" { owner.failover.opened_on.set(key, profile) }
   let _ = e.store("setRuntimeSessionId", [base_codec::json_str(key), base_codec::json_str(id)])

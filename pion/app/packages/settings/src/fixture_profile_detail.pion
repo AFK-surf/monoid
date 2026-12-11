@@ -63,7 +63,7 @@ pub fn profile_detail_said(whole : Option[codec::Json], page_of : (String) -> Op
     }
   }
   let head : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  for k in ["sharing", "shareAllowAuto", "claudeTokenSignIn", "profileDisabledModels", "profileWithheld"] {
+  for k in ["sharing", "shareAllowAuto", "claudeTokenSignIn", "profileDisabledModels", "profileWithheld", "canManageAcp"] {
     match rs_field(ov, k) {
       Some(v) => head.set(k, v)
       Option::None => ()

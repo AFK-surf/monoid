@@ -115,6 +115,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
     }
     let _ = ready.send(true)
+    // (what it starts for its agents in cgroup scopes of their own where config.json says so, read at each start:
+    // host_upkeep agent_scope.pion; probed on its own thread, now and as starts ask, off their way)
+    if station_sys::os_name() == "linux" {
+      spawn(outer, fn() -> Unit { host_upkeep::agent_scope_prober(w, data, stop) })
+    }
     if jobs.fence_pending {
       spawn(outer, fn() -> Unit {
         let _ = fence_probe.resolve(w, stop)
@@ -204,7 +209,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let auto_resume_cut_off = handed.found || match launcher_handed_over { Some(flag) => flag.load() != 0; None => false }
       seed_handed_tools_unheard(owner,handed)
       seed_cut_off_kept(db,owner,owner.wall_ms(w))
-      adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=auto_resume_cut_off)
+      // (a restart no update made: what it cut off taken up by itself where the station is set to, once: hub.ts `recover`)
+      let crash_resume = !auto_resume_cut_off && prop(config_now(w,data),"resumeAfterCrash") is Bool(true)
+      adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=auto_resume_cut_off,crash_resume=crash_resume)
       settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms())
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty) }
       let _ = start_runner_copies(w,s,data,assets,station_sys::os_name() == "win32")
@@ -1124,7 +1131,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(SiteSigninPostFailed(id)) => signin_external_post_failed(w,db,owner,id)
               Some(Titled(done)) => keep_title(w,db,owner,remoting.events,done)
               Some(LoginRelayed(id,by)) => { remoting.logins.mark_relayed(id,by); remoting.logins_said() }
-              Some(ProfileCreated(id,ask,reserved)) => { let live = if reserved { profiles.pending_overviews.finish_reserved(ask.token()) } else { true }; if id != "" { profiles.pending_overviews.answer_or_detach(ask, WithField("id", id), overview_for(Some(ask.viewer)), live); profiles.after_machine_made(w,id); publish() } }
+              Some(ProfileCreated(id,ask,reserved,initial_check)) => {
+                let live = if reserved { profiles.pending_overviews.finish_reserved(ask.token()) } else { true }
+                if id != "" {
+                  match base_codec::json_parse(initial_check) { Ok(check) => { let _ = keep_profile_check_at(db,id,check,clock_now_ms(w)) }; Err(_) => () }
+                  profiles.pending_overviews.answer_or_detach(ask, WithField("id", id), overview_for(Some(ask.viewer)), live)
+                  if initial_check == "" { profiles.after_machine_made(w,id) }
+                  publish()
+                }
+              }
               Some(HandoffOpen(raw,back)) => {
                 let _ = back.send(handoff_open(w,db,owner,remoting.events,raw))
                 publish()
@@ -1233,6 +1248,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       post_blocks.stop()
       prep_ready.close()
       host_runtime::cancel(stop)
+      host_upkeep::agent_scope_prober_stop()
       connect_inbound.close()
       comma_bridge.rpc_in.close()
       comma_bridge.index_in.close()
