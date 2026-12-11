@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cpSync, existsSync, lutimesSync, realpathSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lutimesSync, realpathSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -461,12 +461,20 @@ describe("shared clone packs", () => {
     const before = objectsByPack(repo);
     const removed: string[] = [];
     const remove = async (path: string) => {
-      if (path.endsWith(`${busy}.idx`)) return false; // in use (Windows)
       removed.push(path);
       return rmSync(path, { force: true }) === undefined;
     };
+    const renameFile = async (from: string, to: string) => {
+      if (from.endsWith(`${busy}.idx`)) return false; // in use (Windows)
+      try {
+        renameSync(from, to);
+        return true;
+      } catch {
+        return false;
+      }
+    };
 
-    const done = await rollUpPacks(repo, runRepoGit, 60_000, remove);
+    const done = await rollUpPacks(repo, runRepoGit, 60_000, remove, undefined, renameFile);
 
     assert.equal(done.ok, true, `a pack left in use within the limit is no failure: ${done.stderr}`);
     assert.ok(existsSync(join(pd, `${kept}.pack`)) && existsSync(join(pd, `${cruft}.pack`)), "a kept pack and a cruft one untouched");
@@ -487,7 +495,7 @@ describe("shared clone packs", () => {
       git(repo, ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "commit", "-q", "-m", `s${i}`]);
       packLoose(repo);
     }
-    const done = await rollUpPacks(repo, runRepoGit, 60_000, async () => false);
+    const done = await rollUpPacks(repo, runRepoGit, 60_000, async () => false, undefined, async () => false);
     assert.equal(done.ok, false);
     assert.match(done.stderr ?? "", /still \d+ packs/);
   });
@@ -625,6 +633,27 @@ describe("shared clone packs", () => {
       await keepAllSharedClonePacks(data, { daily: true, git: spyGit, failures: new Map() });
       assert.deepEqual(verbs, ["pack-objects"], "config error must fail closed and never invoke plain git gc");
     }
+
+    // 5. stdoutTruncated on any config lookup -> fail-closed as partial clone, never plain git gc
+    for (const pattern of ["^remote\\..*\\.promisor$", "^extensions\\.partialclone$", "^remote\\..*\\.partialclonefilter$"]) {
+      const data = makeTemp("sf-p1-trunc-");
+      const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), Date.UTC(2026, 10, 26));
+      for (let i = 0; i < 51; i++) {
+        writeFileSync(join(repo, ".git", "objects", "pack", `pack-${String(i).padStart(40, "0")}.pack`), "x");
+        writeFileSync(join(repo, ".git", "objects", "pack", `pack-${String(i).padStart(40, "0")}.idx`), "x");
+      }
+      const verbs: string[] = [];
+      const spyGit: typeof runRepoGit = async (dir, args, timeoutMs, background, input) => {
+        if (args.includes("--get-regexp") && args.includes(pattern)) {
+          return { ok: true, stdout: "remote.noop.promisor false\n", stdoutTruncated: true };
+        }
+        if (args.includes("gc")) { verbs.push("gc"); return { ok: true, stdout: "" }; }
+        if (args.includes("pack-objects")) { verbs.push("pack-objects"); return { ok: false, stdout: "", stderr: "stop" }; }
+        return runRepoGit(dir, args, timeoutMs, background, input);
+      };
+      await keepAllSharedClonePacks(data, { daily: true, git: spyGit, failures: new Map() });
+      assert.deepEqual(verbs, ["pack-objects"], `stdoutTruncated on ${pattern} must fail closed and never invoke plain git gc`);
+    }
   });
 
   test("P2: single-round deadline budget is shared across gc and roll-up subcommands without reuse", async () => {
@@ -688,7 +717,7 @@ describe("shared clone packs", () => {
     assert.deepEqual(subVerbs, ["pack-objects"], "prune-packed must not run once deadline is exhausted");
   });
 
-  test("P0 (R2): partial old-pack removal (.idx removed, .pack fails) renames remnant to .sf-stale-pack-* and daily sweep reclaims it", async () => {
+  test("P2 (R3): atomic .sf-stale-pack-<base>.idx marker survives partial unlink, lets daily sweep reclaim remnants, and skips live reappeared packs", async () => {
     const data = makeTemp("sf-p2-orphan-");
     const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), Date.UTC(2026, 10, 26));
     for (let i = 0; i < 3; i++) {
@@ -699,36 +728,47 @@ describe("shared clone packs", () => {
     }
     const pd = packDirOf(repo);
     const victim = packNames(repo)[0]!;
-    writeFileSync(join(pd, `${victim}.bitmap`), "bmp");
+    if (!existsSync(join(pd, `${victim}.rev`))) writeFileSync(join(pd, `${victim}.rev`), "rev");
     const remove = async (path: string) => {
-      if (path.endsWith(`${victim}.pack`) || path.endsWith(`${victim}.bitmap`)) return false;
+      if (path.endsWith(`${victim}.pack`) || path.endsWith(`${victim}.rev`)) return false;
       rmSync(path, { force: true });
       return true;
     };
     const done = await rollUpPacks(repo, runRepoGit, 60_000, remove);
-    assert.equal(done.ok, false, "must not misreport success when .idx removed but .pack failed");
+    assert.equal(done.ok, false, "must report failure when .pack/.rev unlink fails after .idx rename");
     assert.equal(done.stderr, "fatal: could not remove an old pack");
-    assert.ok(!existsSync(join(pd, `${victim}.idx`)), "victim .idx was removed");
-    assert.ok(!existsSync(join(pd, `${victim}.pack`)), "victim .pack renamed out of pack-*.pack");
-    const stalePack = `.sf-stale-pack-${victim}.pack`;
-    const staleBitmap = `.sf-stale-pack-${victim}.bitmap`;
-    assert.ok(existsSync(join(pd, stalePack)), "victim .pack renamed to .sf-stale-pack-*");
-    assert.ok(existsSync(join(pd, staleBitmap)), "victim .bitmap renamed to .sf-stale-pack-*");
+    const marker = `.sf-stale-pack-${victim}.idx`;
+    assert.ok(!existsSync(join(pd, `${victim}.idx`)), "victim .idx was atomically renamed to marker");
+    assert.ok(existsSync(join(pd, marker)), "durable deletion marker kept on disk");
+    assert.ok(existsSync(join(pd, `${victim}.pack`)), "victim .pack left in place for retry");
+    assert.ok(existsSync(join(pd, `${victim}.rev`)), "victim .rev left in place for retry");
 
-    // Next-day sweep reclaims day-old .sf-stale-pack-* files, keeping fresh .sf-stale-pack-* and ordinary packs untouched.
+    // Next-day sweep reclaims victim's .pack/.rev and marker, keeps fresh markers untouched, and when a same-named
+    // live `.idx` has reappeared only deletes the obsolete marker while preserving `.pack` and `.idx`.
     const now = Date.now();
-    setMtime(join(pd, stalePack), now - 2 * DAY);
-    setMtime(join(pd, staleBitmap), now - 2 * DAY);
-    const freshStale = `.sf-stale-pack-pack-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.pack`;
-    writeFileSync(join(pd, freshStale), "fresh");
-    setMtime(join(pd, freshStale), now - HOUR);
+    setMtime(join(pd, marker), now - 2 * DAY);
+    const freshBase = "pack-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const freshMarker = `.sf-stale-pack-${freshBase}.idx`;
+    writeFileSync(join(pd, freshMarker), "fresh");
+    writeFileSync(join(pd, `${freshBase}.pack`), "fresh-pack");
+    setMtime(join(pd, freshMarker), now - HOUR);
+
+    const reborn = packNames(repo).find((b) => b !== victim)!;
+    assert.ok(reborn && existsSync(join(pd, `${reborn}.idx`)), "live reborn pack exists with .idx");
+    const rebornMarker = `.sf-stale-pack-${reborn}.idx`;
+    writeFileSync(join(pd, rebornMarker), "stale-marker");
+    setMtime(join(pd, rebornMarker), now - 2 * DAY);
 
     const gone = await pruneStaleTempPacksIn(repo, now);
-    assert.ok(gone.includes(stalePack), `stale .pack swept: ${gone.join(", ")}`);
-    assert.ok(gone.includes(staleBitmap), `stale .bitmap swept: ${gone.join(", ")}`);
-    assert.ok(!existsSync(join(pd, stalePack)), "stale .pack removed");
-    assert.ok(!existsSync(join(pd, staleBitmap)), "stale .bitmap removed");
-    assert.ok(existsSync(join(pd, freshStale)), "fresh .sf-stale-pack-* (<1d) preserved");
+    assert.ok(gone.includes(`${victim}.pack`), `remnant .pack swept: ${gone.join(", ")}`);
+    assert.ok(gone.includes(`${victim}.rev`), `remnant .rev swept: ${gone.join(", ")}`);
+    assert.ok(gone.includes(marker), `marker swept after remnants: ${gone.join(", ")}`);
+    assert.ok(gone.includes(rebornMarker), `obsolete marker for reappeared pack swept: ${gone.join(", ")}`);
+    assert.ok(!gone.includes(`${reborn}.pack`) && !gone.includes(`${reborn}.idx`), "reappeared live pack untouched");
+    assert.ok(!existsSync(join(pd, `${victim}.pack`)) && !existsSync(join(pd, `${victim}.rev`)) && !existsSync(join(pd, marker)), "victim remnants and marker gone");
+    assert.ok(existsSync(join(pd, `${reborn}.pack`)) && existsSync(join(pd, `${reborn}.idx`)), "reappeared live pack preserved on disk");
+    assert.ok(!existsSync(join(pd, rebornMarker)), "obsolete marker removed");
+    assert.ok(existsSync(join(pd, freshMarker)) && existsSync(join(pd, `${freshBase}.pack`)), "fresh marker (<1d) and its pack preserved");
   });
 
   test("P1 (R2): rollUpPacks fails without deleting any old pack when pack-objects stdout is truncated", async () => {

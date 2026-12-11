@@ -152,9 +152,10 @@ const SHARED_REPO_CONFIG = [["maintenance.auto", "false"], ["gc.auto", "0"], ["g
 /// `.tmp-<pid>-pack-*` (pack-objects) and `tmp_*` (index-pack's `tmp_pack_`, `tmp_idx_`, `tmp_rev_`, `tmp_mtimes_`,
 /// `tmp_bitmap_`) files a repack or fetch killed midway leaves in `objects/pack`.
 const TEMP_PACK_RE = /^(\.tmp-\d+-pack|tmp_)/;
-/// Prefix given by `removePack` to redundant old-pack files whose `.idx` was already removed but whose `.pack` or
-/// sidecar could not be unlinked immediately, so daily cleanup only reclaims files explicitly marked by this station.
+/// Prefix given by `removePack` to an atomically renamed `.idx` (`.sf-stale-pack-<base>.idx`) as a durable deletion
+/// marker before unlinking the pack and sidecars, so daily cleanup can retry partial removals or crashes safely.
 const STALE_PACK_PREFIX = ".sf-stale-pack-";
+const STALE_PACK_MARKER_RE = /^\.sf-stale-pack-(pack-[0-9a-f]+)\.idx$/;
 
 /// Process-file paths created by agents rather than project deliverables (per requester:
 /// 「agent自己的历史报告/临时记录/交接账本之类的」). Never includes `.claude`, `.codex`, `docs/`, etc.
@@ -573,7 +574,8 @@ async function looseEstimated(repoPath: string): Promise<number> {
   return names.filter((n) => /^(?:[0-9a-f]{38}|[0-9a-f]{62})$/.test(n)).length * 256;
 }
 
-function isConfigLookupError(got: { ok: boolean; stderr?: string; code?: number | null }): boolean {
+function isConfigLookupError(got: { ok: boolean; stderr?: string; code?: number | null; stdoutTruncated?: boolean }): boolean {
+  if (got.stdoutTruncated) return true;
   if (got.ok) return false;
   if ((got.stderr ?? "").trim() !== "") return true;
   return got.code !== undefined && got.code !== 1;
@@ -649,26 +651,36 @@ const nonEmptyFile = (path: string) => stat(path).then((st) => st.isFile() && st
 /// Removes a pack a roll-up has in another, as git's `repack -d` does (builtin/repack.c `remove_redundant_pack`): a
 /// multi-pack-index naming it goes first (midx.c `clear_midx_file`: the index, its `.bitmap` and `.rev`, an incremental
 /// chain). Not reading which packs one names, the station removes it whenever it removes a pack: git reads the packs
-/// without it. Whether all of the pack went (one left, being in use, is a duplicate the next roll-up takes again).
-async function removePack(packDir: string, base: string, remove: (path: string) => Promise<boolean>): Promise<"removed" | "whole" | "partial"> {
+/// without it. Its index is atomically renamed to `.sf-stale-pack-<base>.idx` first as a durable deletion marker: if
+/// the rename fails while `.idx` stays, the pack is left whole (`"kept"`); if unlinking the pack or sidecars fails or
+/// crashes, the marker stays on disk so daily cleanup retries reclamation.
+async function removePack(
+  packDir: string,
+  base: string,
+  remove: (path: string) => Promise<boolean>,
+  renameFile: (from: string, to: string) => Promise<boolean> = renamePath,
+): Promise<"removed" | "kept" | "partial"> {
   for (const name of await readdir(packDir).catch(() => [] as string[])) {
     if (name === "multi-pack-index" || /^multi-pack-index-[0-9a-f]+\.(bitmap|rev)$/.test(name)) await remove(join(packDir, name));
     if (name === "multi-pack-index.d") await rm(join(packDir, name), { recursive: true, force: true }).catch(() => undefined);
   }
-  // (its index first: a pack whose index stays is left whole, a duplicate)
-  if (!(await remove(join(packDir, `${base}.idx`)))) return "whole";
+  const idxPath = join(packDir, `${base}.idx`);
+  const markerPath = join(packDir, `${STALE_PACK_PREFIX}${base}.idx`);
+  if (!(await renameFile(idxPath, markerPath))) {
+    const idxExists = await lstat(idxPath).then(() => true, (err: NodeJS.ErrnoException) => err?.code !== "ENOENT");
+    const markerExists = await lstat(markerPath).then(() => true, () => false);
+    if (idxExists || !markerExists) return "kept";
+  }
   let all = true;
   for (const ext of PACK_EXTS.slice(1)) {
-    const full = join(packDir, base + ext);
-    if (!(await remove(full))) {
-      all = false;
-      await rename(full, join(packDir, `${STALE_PACK_PREFIX}${base}${ext}`)).catch(() => undefined);
-    }
+    if (!(await remove(join(packDir, base + ext)))) all = false;
   }
-  return all ? "removed" : "partial";
+  if (!all) return "partial";
+  return (await remove(markerPath)) ? "removed" : "partial";
 }
 
 const removeFile = (path: string) => rm(path, { force: true }).then(() => true, () => false);
+const renamePath = (from: string, to: string) => rename(from, to).then(() => true, () => false);
 
 /// Rolls a clone's packs up, walking nothing and deleting no object: the promisor packs into one promisor pack, the
 /// others with the loose objects into one more (`pack-objects --stdin-packs [--unpacked]`, as git's geometric repack
@@ -684,6 +696,7 @@ export async function rollUpPacks(
   timeoutMs: number,
   remove: (path: string) => Promise<boolean> = removeFile,
   readClock: () => number = () => wall.now(),
+  renameFile: (from: string, to: string) => Promise<boolean> = renamePath,
 ): Promise<{ ok: boolean; stderr?: string }> {
   const deadlineMs = readClock() + timeoutMs;
   const remainingMs = () => deadlineMs - readClock();
@@ -745,7 +758,7 @@ export async function rollUpPacks(
     for (const base of newBases) published.add(base);
     for (const old of packs) {
       if (newBases.has(old) || published.has(old)) continue;
-      if ((await removePack(packDir, old, remove)) === "partial") {
+      if ((await removePack(packDir, old, remove, renameFile)) === "partial") {
         failed = "fatal: could not remove an old pack";
       }
     }
@@ -934,9 +947,10 @@ async function packsCounted(repoPath: string): Promise<number> {
 }
 
 /// Removes temporary pack files (`.tmp-<pid>-pack*` / `tmp_*`) and station-marked redundant pack remnants
-/// (`.sf-stale-pack-*`) in the clone's `.git/objects/pack` untouched for `maxAgeMs` (a day: a repack or fetch still
-/// running writes its own every few seconds), never deleting ordinary `pack-*.pack` files (even if `.idx` is missing)
-/// and never through a `.git` or `objects` linked outside the clone. The names removed.
+/// (`.sf-stale-pack-<base>.idx` markers and their remaining `<base>.*` files when neither `<base>.idx` nor
+/// `<base>.keep` has reappeared) in the clone's `.git/objects/pack` untouched for `maxAgeMs` (a day: a repack or fetch
+/// still running writes its own every few seconds), never deleting unmarked `pack-*.pack` files (even if `.idx` is
+/// missing) and never through a `.git` or `objects` linked outside the clone. The names removed.
 export async function pruneStaleTempPacksIn(repoPath: string, now: number, maxAgeMs = DAY): Promise<string[]> {
   const dirSt = await lstat(join(repoPath, ".git", "objects", "pack")).catch(() => null);
   if (dirSt === null || !dirSt.isDirectory() || dirSt.isSymbolicLink()) return [];
@@ -945,12 +959,42 @@ export async function pruneStaleTempPacksIn(repoPath: string, now: number, maxAg
   if (realRepo === null || packDir === null || !inside(packDir, realRepo)) return [];
   const entries = await readdir(packDir).catch(() => [] as string[]);
   const gone: string[] = [];
+  const pathPresent = (p: string) => lstat(p).then(() => true, (err: NodeJS.ErrnoException) => err?.code !== "ENOENT");
   for (const name of entries) {
-    if (!TEMP_PACK_RE.test(name) && !name.startsWith(STALE_PACK_PREFIX)) continue;
-    const st = await lstat(join(packDir, name)).catch(() => null);
+    const markerMatch = STALE_PACK_MARKER_RE.exec(name);
+    if (!TEMP_PACK_RE.test(name) && markerMatch === null) continue;
+    const full = join(packDir, name);
+    const st = await lstat(full).catch(() => null);
     if (st === null || !st.isFile() || st.isSymbolicLink()) continue;
     if (now - st.mtimeMs < maxAgeMs) continue;
-    if (await rm(join(packDir, name), { force: true }).then(() => true, () => false)) gone.push(name);
+    if (markerMatch === null) {
+      if (await rm(full, { force: true }).then(() => true, () => false)) gone.push(name);
+      continue;
+    }
+    const base = markerMatch[1]!;
+    if ((await pathPresent(join(packDir, `${base}.idx`))) || (await pathPresent(join(packDir, `${base}.keep`)))) {
+      if (await rm(full, { force: true }).then(() => true, () => false)) gone.push(name);
+      continue;
+    }
+    let allRemnantsGone = true;
+    for (const ext of PACK_EXTS.slice(1)) {
+      const remName = base + ext;
+      const remPath = join(packDir, remName);
+      const remSt = await lstat(remPath).catch((err: NodeJS.ErrnoException) => (err?.code === "ENOENT" ? null : ("error" as const)));
+      if (remSt === null) continue;
+      if (remSt === "error" || !remSt.isFile() || remSt.isSymbolicLink()) {
+        allRemnantsGone = false;
+        continue;
+      }
+      if (await rm(remPath, { force: true }).then(() => true, () => false)) {
+        gone.push(remName);
+      } else {
+        allRemnantsGone = false;
+      }
+    }
+    if (allRemnantsGone && (await rm(full, { force: true }).then(() => true, () => false))) {
+      gone.push(name);
+    }
   }
   gone.sort();
   return gone;

@@ -246,8 +246,11 @@ test "a roll-up takes only whole packs with no .keep and not cruft, removes a mu
   let base = station_jobs::sys_fs()
   let fs = station_jobs::FsPort::{
     ..base,
+    rename: fn(from : String, to : String) -> Bool {
+      if from.ends_with(busy + ".idx") { return false } // in use (Windows)
+      (base.rename)(from, to)
+    },
     remove_file: fn(p : String) -> Bool {
-      if p.ends_with(busy + ".idx") { return false } // in use (Windows)
       removed.push(p)
       (base.remove_file)(p)
     },
@@ -269,7 +272,11 @@ test "a roll-up takes only whole packs with no .keep and not cruft, removes a mu
 test "a roll-up past the pack limit still, its packs in use, is a failure" {
   let home = wqu_tmp_dir("gc-stuck")
   let repo = rgp_whole_clone(home, 52)
-  let fs = station_jobs::FsPort::{ ..station_jobs::sys_fs(), remove_file: fn(_p : String) -> Bool { false } }
+  let fs = station_jobs::FsPort::{
+    ..station_jobs::sys_fs(),
+    rename: fn(_a : String, _b : String) -> Bool { false },
+    remove_file: fn(_p : String) -> Bool { false },
+  }
   let (ok, err) = station_jobs::roll_up_packs(fs, repo, rgp_station_git(home), 60000L)
   debug_assert(!ok && err.contains("packs after rolling them up"), err)
   rgp_done(home)
@@ -405,29 +412,43 @@ test "P1: command_with_stdin and run_repo_git_captured pass non-empty stdin clea
   rgp_done(home)
 }
 
-test "P0 (R2): partial old-pack removal (.idx removed, .pack fails) renames remnant to .sf-stale-pack-* and daily sweep reclaims it" {
+test "P2 (R3): atomic .sf-stale-pack-<base>.idx marker survives partial unlink, lets daily sweep reclaim remnants, and skips live reappeared packs" {
   let home = wqu_tmp_dir("gc-orphan")
   let repo = rgp_whole_clone(home, 3)
   let victim = rgp_packs(repo)[0]
-  debug_assert(station_sys::write_file_atomic(rgp_pack_dir(repo) + "/" + victim + ".bitmap", "bmp".to_bytes()), "bitmap")
+  debug_assert(station_sys::write_file_atomic(rgp_pack_dir(repo) + "/" + victim + ".rev", "rev".to_bytes()), "rev")
   let base = station_jobs::sys_fs()
   let fs = station_jobs::FsPort::{
     ..base,
     remove_file: fn(p : String) -> Bool {
-      if p.ends_with(victim + ".pack") || p.ends_with(victim + ".bitmap") { return false }
+      if p.ends_with(victim + ".pack") || p.ends_with(victim + ".rev") { return false }
       (base.remove_file)(p)
     },
   }
   let (ok, err) = station_jobs::roll_up_packs(fs, repo, rgp_station_git(home), 60000L)
   debug_assert(!ok && err == "fatal: could not remove an old pack", "expected partial removal failure, got: " + err)
-  let stale_pack = ".sf-stale-pack-" + victim + ".pack"
-  let stale_bmp = ".sf-stale-pack-" + victim + ".bitmap"
-  debug_assert(!rgp_has(repo, victim + ".idx") && !rgp_has(repo, victim + ".pack"), "victim .idx and .pack gone from live names")
-  debug_assert(rgp_has(repo, stale_pack) && rgp_has(repo, stale_bmp), "remnants renamed to .sf-stale-pack-*")
+  let marker = ".sf-stale-pack-" + victim + ".idx"
+  debug_assert(!rgp_has(repo, victim + ".idx") && rgp_has(repo, marker), "victim .idx atomically renamed to marker")
+  debug_assert(rgp_has(repo, victim + ".pack") && rgp_has(repo, victim + ".rev"), "remnants left in place for retry")
+
+  // Simulate a live reappeared pack with a stale marker beside it: sweep must only remove the obsolete marker.
+  let mut reborn = ""
+  for p in rgp_packs(repo) {
+    if p != victim && rgp_has(repo, p + ".idx") {
+      reborn = p
+      break
+    }
+  }
+  debug_assert(reborn != "", "found live pack for reborn check")
+  let reborn_marker = ".sf-stale-pack-" + reborn + ".idx"
+  debug_assert(station_sys::write_file_atomic(rgp_pack_dir(repo) + "/" + reborn_marker, "old".to_bytes()), "reborn marker")
+
   let future_now = host_shim::wall_ms() + 2L * 86400000L
   let gone = station_jobs::prune_stale_temp_packs_in(station_jobs::sys_fs(), repo, future_now, 86400000L)
-  debug_assert(gone.contains(stale_pack) && gone.contains(stale_bmp), "daily sweep reclaims .sf-stale-pack-*: " + gone.join(","))
-  debug_assert(!rgp_has(repo, stale_pack) && !rgp_has(repo, stale_bmp), "stale pack remnants removed on disk")
+  debug_assert(gone.contains(victim + ".pack") && gone.contains(victim + ".rev") && gone.contains(marker), "daily sweep reclaims remnants and marker: " + gone.join(","))
+  debug_assert(gone.contains(reborn_marker) && !gone.contains(reborn + ".pack") && !gone.contains(reborn + ".idx"), "obsolete marker removed without touching live pack: " + gone.join(","))
+  debug_assert(!rgp_has(repo, victim + ".pack") && !rgp_has(repo, victim + ".rev") && !rgp_has(repo, marker), "victim remnants and marker removed on disk")
+  debug_assert(rgp_has(repo, reborn + ".pack") && rgp_has(repo, reborn + ".idx") && !rgp_has(repo, reborn_marker), "reappeared pack preserved on disk")
   rgp_done(home)
 }
 

@@ -583,9 +583,34 @@ fn path_within_root(path : String, root : String, sep : String) -> Bool {
 
 let STALE_PACK_PREFIX : String = ".sf-stale-pack-"
 
+/// Matches `.sf-stale-pack-(pack-[0-9a-f]+).idx` and returns `Some(base)`.
+fn stale_pack_marker_base(name : String) -> Option[String] {
+  let prefix = STALE_PACK_PREFIX + "pack-"
+  if !name.starts_with(prefix) || !name.ends_with(".idx") {
+    return None
+  }
+  let hex = name.slice(prefix.length(), name.length() - 4)
+  if hex.length() == 0 || !is_lower_hex(hex) {
+    return None
+  }
+  Some("pack-" + hex)
+}
+
+fn path_confirmed_missing(fs : FsPort, path : String) -> Bool {
+  match fs.lstat_err {
+    Some(le) => match le(path) {
+      Ok(_) => false
+      Err(-2) => true
+      Err(_) => false
+    }
+    None => (fs.lstat)(path) is None
+  }
+}
+
 /// Removes temporary pack files (`.tmp-<digits>-pack*` / `tmp_*`) and station-marked redundant pack remnants
-/// (`.sf-stale-pack-*`) in `<repo>/.git/objects/pack` untouched for `max_age_ms` (`#8901`), never deleting ordinary
-/// `pack-*.pack` files (even if `.idx` is missing) and never following a symlink or a `.git/objects` resolving
+/// (`.sf-stale-pack-<base>.idx` markers and their remaining `<base>.*` files when neither `<base>.idx` nor
+/// `<base>.keep` has reappeared) in `<repo>/.git/objects/pack` untouched for `max_age_ms` (`#8901`), never deleting
+/// unmarked `pack-*.pack` files (even if `.idx` is missing) and never following a symlink or a `.git/objects` resolving
 /// outside `repo_path`.
 pub fn prune_stale_temp_packs_in(
   fs : FsPort,
@@ -616,17 +641,67 @@ pub fn prune_stale_temp_packs_in(
   let gone : Array[String] = []
   for i in 0..<names.length() {
     let name = names[i]
-    if !is_temp_pack_name(name) && !name.starts_with(STALE_PACK_PREFIX) {
+    let marker_base = stale_pack_marker_base(name)
+    if !is_temp_pack_name(name) && marker_base is None {
       continue
     }
     let full = nodepath::join(fs.sep, [real_pack, name])
-    match (fs.lstat)(full) {
-      Some(st) => {
-        if !st.is_file() || st.is_symlink() { continue }
-        if now_ms - st.mtime_ms < max_age_ms { continue }
+    let st = match (fs.lstat)(full) {
+      Some(s) => s
+      None => continue
+    }
+    if !st.is_file() || st.is_symlink() { continue }
+    if now_ms - st.mtime_ms < max_age_ms { continue }
+    match marker_base {
+      None => {
         if (fs.remove_file)(full) { gone.push(name) }
       }
-      None => ()
+      Some(base) => {
+        let live_idx = nodepath::join(fs.sep, [real_pack, base + ".idx"])
+        let live_keep = nodepath::join(fs.sep, [real_pack, base + ".keep"])
+        if !path_confirmed_missing(fs, live_idx) || !path_confirmed_missing(fs, live_keep) {
+          if (fs.remove_file)(full) { gone.push(name) }
+          continue
+        }
+        let mut all_gone = true
+        for ei in 1..<PACK_EXTS.length() {
+          let rem_name = base + PACK_EXTS[ei]
+          let rem_path = nodepath::join(fs.sep, [real_pack, rem_name])
+          let rem_probe : (Int, Option[FsStat]) = match fs.lstat_err {
+            Some(le) => match le(rem_path) {
+              Ok(rst) => (1, Some(rst))
+              Err(-2) => (0, None)
+              Err(_) => (-1, None)
+            }
+            None => match (fs.lstat)(rem_path) {
+              Some(rst) => (1, Some(rst))
+              None => (0, None)
+            }
+          }
+          if rem_probe.0 == 0 { continue }
+          if rem_probe.0 < 0 {
+            all_gone = false
+            continue
+          }
+          match rem_probe.1 {
+            Some(rst) => {
+              if !rst.is_file() || rst.is_symlink() {
+                all_gone = false
+                continue
+              }
+              if (fs.remove_file)(rem_path) {
+                gone.push(rem_name)
+              } else {
+                all_gone = false
+              }
+            }
+            None => all_gone = false
+          }
+        }
+        if all_gone && (fs.remove_file)(full) {
+          gone.push(name)
+        }
+      }
     }
   }
   // Sort ascending
@@ -854,32 +929,37 @@ fn non_empty_file(fs : FsPort, path : String) -> Bool {
 
 enum PackRemoveResult {
   Removed
-  Whole
+  Kept
   Partial
 }
 
 /// Removes a pack a roll-up has in another, as git's `repack -d` does (builtin/repack.c `remove_redundant_pack`): a
 /// multi-pack-index naming it goes first (midx.c `clear_midx_file`: the index, its `.bitmap` and `.rev`, an incremental
 /// chain). Not reading which packs one names, the station removes it whenever it removes a pack: git reads the packs
-/// without it. Its index first: a pack whose index stays is left whole, a duplicate the next roll-up takes again.
+/// without it. Its index is atomically renamed to `.sf-stale-pack-<base>.idx` first as a durable deletion marker: if
+/// the rename fails while `.idx` stays, the pack is left whole (`Kept`); if unlinking the pack or sidecars fails or
+/// crashes, the marker stays on disk so daily cleanup retries reclamation.
 fn remove_pack(fs : FsPort, pack_dir : String, base : String) -> PackRemoveResult {
   for name in (fs.read_dir)(pack_dir).unwrap_or([]) {
     let midx_ext = name.starts_with("multi-pack-index-") && (name.ends_with(".bitmap") || name.ends_with(".rev"))
     if name == "multi-pack-index" || midx_ext { let _ = (fs.remove_file)(nodepath::join(fs.sep, [pack_dir, name])) }
     if name == "multi-pack-index.d" { let _ = (fs.remove_dir_all)(nodepath::join(fs.sep, [pack_dir, name])) }
   }
-  let removed = fn(path : String) -> Bool { (fs.remove_file)(path) || !(fs.exists)(path) }
-  if !removed(nodepath::join(fs.sep, [pack_dir, base + ".idx"])) { return PackRemoveResult::Whole }
-  let mut all = true
-  for i in 1..<PACK_EXTS.length() {
-    let ext = PACK_EXTS[i]
-    let full = nodepath::join(fs.sep, [pack_dir, base + ext])
-    if !removed(full) {
-      all = false
-      let _ = (fs.rename)(full, nodepath::join(fs.sep, [pack_dir, STALE_PACK_PREFIX + base + ext]))
+  let idx_path = nodepath::join(fs.sep, [pack_dir, base + ".idx"])
+  let marker_path = nodepath::join(fs.sep, [pack_dir, STALE_PACK_PREFIX + base + ".idx"])
+  if !(fs.rename)(idx_path, marker_path) {
+    if !path_confirmed_missing(fs, idx_path) || (fs.lstat)(marker_path).is_none() {
+      return PackRemoveResult::Kept
     }
   }
-  if all { PackRemoveResult::Removed } else { PackRemoveResult::Partial }
+  let removed = fn(path : String) -> Bool { (fs.remove_file)(path) || path_confirmed_missing(fs, path) }
+  let mut all = true
+  for i in 1..<PACK_EXTS.length() {
+    let full = nodepath::join(fs.sep, [pack_dir, base + PACK_EXTS[i]])
+    if !removed(full) { all = false }
+  }
+  if !all { return PackRemoveResult::Partial }
+  if removed(marker_path) { PackRemoveResult::Removed } else { PackRemoveResult::Partial }
 }
 
 /// Rolls a clone's packs up, walking nothing and deleting no object (`repo-branches.ts` `rollUpPacks`): the promisor

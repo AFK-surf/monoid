@@ -225,7 +225,7 @@ test "P2: single-round deadline budget is shared across gc and roll-up without r
   expect(verbs.length() == 1 && verbs[0] == "gc" && timeouts[0] == 1000L, "exhausted budget must not start fallback roll-up")
 }
 
-test "P0 (R2): prune_stale_temp_packs_in sweeps day-old .sf-stale-pack-* without ever deleting ordinary pack-*.pack missing .idx" {
+test "P2 (R3): prune_stale_temp_packs_in sweeps marked remnants via .sf-stale-pack-<base>.idx, preserves reappeared live packs, and never deletes unmarked packs missing .idx" {
   let now = 10L * DAY_MS
   let mem = MemFs::new(now)
   let fs = mem.to_port()
@@ -237,17 +237,30 @@ test "P0 (R2): prune_stale_temp_packs_in sweeps day-old .sf-stale-pack-* without
   mem.put_file(pd + "/" + noidx + ".pack", "x", old_at)
   mem.put_file(pd + "/" + noidx + ".promisor", "", old_at)
   mem.put_file(pd + "/" + noidx + ".rev", "r", old_at)
-  let stale_pack = ".sf-stale-pack-pack-2222222222222222222222222222222222222222.pack"
-  let stale_bmp = ".sf-stale-pack-pack-2222222222222222222222222222222222222222.bitmap"
-  mem.put_file(pd + "/" + stale_pack, "x", old_at)
-  mem.put_file(pd + "/" + stale_bmp, "b", old_at)
-  let fresh_stale = ".sf-stale-pack-pack-4444444444444444444444444444444444444444.pack"
-  mem.put_file(pd + "/" + fresh_stale, "x", fresh_at)
+
+  let marked = "pack-2222222222222222222222222222222222222222"
+  let marked_idx = ".sf-stale-pack-" + marked + ".idx"
+  mem.put_file(pd + "/" + marked_idx, "idx", old_at)
+  mem.put_file(pd + "/" + marked + ".pack", "x", old_at)
+  mem.put_file(pd + "/" + marked + ".rev", "r", old_at)
+
+  let reborn = "pack-3333333333333333333333333333333333333333"
+  let reborn_marker = ".sf-stale-pack-" + reborn + ".idx"
+  mem.put_file(pd + "/" + reborn_marker, "old-idx", old_at)
+  mem.put_file(pd + "/" + reborn + ".idx", "new-idx", old_at)
+  mem.put_file(pd + "/" + reborn + ".pack", "live-pack", old_at)
+
+  let fresh = "pack-4444444444444444444444444444444444444444"
+  let fresh_marker = ".sf-stale-pack-" + fresh + ".idx"
+  mem.put_file(pd + "/" + fresh_marker, "idx", fresh_at)
+  mem.put_file(pd + "/" + fresh + ".pack", "x", fresh_at)
 
   let gone = prune_stale_temp_packs_in(fs, "/data/repos/r1", now, DAY_MS)
-  expect(gone.contains(stale_pack) && gone.contains(stale_bmp), "station-marked stale packs swept: " + gone.join(","))
+  expect(gone.contains(marked + ".pack") && gone.contains(marked + ".rev") && gone.contains(marked_idx), "marked remnants and marker swept: " + gone.join(","))
+  expect(gone.contains(reborn_marker) && !gone.contains(reborn + ".pack") && !gone.contains(reborn + ".idx"), "reappeared pack untouched, only obsolete marker removed: " + gone.join(","))
+  expect((fs.lstat)(pd + "/" + reborn + ".pack").is_some() && (fs.lstat)(pd + "/" + reborn + ".idx").is_some(), "reappeared pack still on disk")
   expect(!gone.contains(noidx + ".pack") && !gone.contains(noidx + ".promisor") && !gone.contains(noidx + ".rev"), "ordinary pack without .idx must never be deleted")
-  expect(!gone.contains(fresh_stale), "fresh .sf-stale-pack-* preserved")
+  expect(!gone.contains(fresh_marker) && !gone.contains(fresh + ".pack"), "fresh marker and its pack preserved")
 }
 
 test "P2: SHA-256 62-hex loose objects in objects/17 are counted by loose_estimated" {
