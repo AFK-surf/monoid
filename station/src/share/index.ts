@@ -83,6 +83,7 @@ import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
 import { CodedRefusal, code } from "../ops/notice-code.ts";
 import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_GONE_SETTLED, POOL_HEARD_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
 import { ultraOf } from "../accounts/ultra.ts";
+import { POOL_LOGINS_FILE, type PoolLoginDeps, PoolLogins } from "./pool-login.ts";
 import { verifyMembership } from "../mesh/credential.ts";
 
 type Json = any;
@@ -225,6 +226,8 @@ export type SharingDeps = {
   /// A profile's check and allowance as the accounts last found them, never asked anew (the account pool's state,
   /// share/pool.ts).
   poolHealth?: (profileId: string) => { check: Json; quota: Json };
+  /// The accounts' sign-ins a pool station's console drives (pool-login.ts; none: no pool sign-in here).
+  poolLogins?: Omit<PoolLoginDeps, "isPool" | "now" | "profile" | "file">;
 };
 
 /// `dir`: of a skill, its directory's device and inode (`dev:ino`), by which it is found again once renamed.
@@ -341,6 +344,7 @@ const keyed = (kind: unknown) => kind === "opencode-go" || kind === "anthropic-a
 
 /// A profile as another station gets it: what it is, its key when it has one, never where its files are or a login.
 export function portable(p: Json, moving = false): Json {
+  if (p?.runtime === "acp" || p?.acp !== undefined) throw new Said(code("station.share.acpLocalOnly"));
   const out: Json = {};
   for (const k of ["name", "runtime", "access", "env", "model", "models", "disabledModels", "backgroundOnMessage", "claudeArtifacts", "fast", "enabled", "maxConcurrentSessions", "newAccountProtection", "directQuota", "agyFastReset", "priority", "contextDefault"]) if (p[k] !== undefined) out[k] = structuredClone(p[k]);
   if (isObject(out.access) && !keyed(out.access.kind)) delete out.access.key;
@@ -466,6 +470,7 @@ async function keptCodexExpiry(file: string): Promise<number> {
 /// share on, and what a move asks before sharing a login as it moves it (move/accounts.ts), so the two never differ. A
 /// copy of another station's is not this station's to share.
 export function shareRefusal(p: Json, services: ServiceRegistry = DEFAULT_SERVICES): string | null {
+  if (p?.runtime === "acp" || p?.acp !== undefined) return tr(stationLang(), "station.share.acpLocalOnly");
   if (isObject(p?.share) && p.share.borrowed === true) return "this profile is another station's";
   if (p?.access?.kind === "service") {
     const s = serviceOf(p);
@@ -596,9 +601,15 @@ export class Sharing {
   /// Each account pool copy's lease generation here, raised as the copy is taken away (`poolStands`).
   private poolGen = new Map<string, number>();
 
+  /// The console's sign-ins on this pool station (pool-login.ts), none where the accounts are not given; and how often
+  /// this station left the pool's role, which a sign-in started across ends by.
+  readonly poolLogins: PoolLogins | null;
+  private poolLeftGen = 0;
+
   constructor(deps: SharingDeps) {
     this.deps = deps;
     this.time = new Fibers("share", deps.clock);
+    this.poolLogins = deps.poolLogins === undefined ? null : new PoolLogins({ ...deps.poolLogins, file: join(this.root, POOL_LOGINS_FILE), leftGen: () => this.poolLeftGen, isPool: () => this.pool.role === "pool", now: () => this.time.now(), profile: (id) => this.profiles().find((p) => p?.id === id) });
     this.program = new MemoryProgram(this.root, {
       ...(deps.binary === undefined ? {} : { binary: deps.binary }),
     });
@@ -1107,6 +1118,7 @@ export class Sharing {
     this.poolKeepStop = null;
     this.poolListRetryStop?.();
     this.poolListRetryStop = null;
+    await this.poolLogins?.close();
     await this.time.close();
     await this.program.close();
     // (the links' turn, files alone, done; a pass still asking other stations is not waited for, its watches refused)
@@ -1669,6 +1681,7 @@ export class Sharing {
   private async placeProfile(id: string, had: Borrowed, got: Json): Promise<string | null> {
     const given = isObject(got?.profile) ? got.profile : null;
     if (!given) throw new Error("the host sent no profile");
+    if (given.runtime === "acp" || given.acp !== undefined) throw new Said(code("station.share.acpLocalOnly"));
     this.borrowedCopilot.forget(id);
     await this.updateOwnConfig((raw) => {
       const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
@@ -3229,6 +3242,7 @@ export class Sharing {
     const p = this.profiles().find((x) => x.id === profileId);
     if (!p) throw new Error(`unknown profile ${profileId}`);
     if (isObject(p.share) && p.share.borrowed === true) throw new Error("this profile is another station's");
+    if (on && (p.runtime === "acp" || p.acp !== undefined)) throw new Said(code("station.share.acpLocalOnly"));
     const refused = on ? shareRefusal(p, this.services) : null;
     if (refused !== null) throw new Error(refused);
     // (one an account pool lends keeps the share it is lent as: its targets' copies stay the same share)
@@ -3318,6 +3332,7 @@ export class Sharing {
     const t = (key: string, args?: Record<string, unknown>) => tr(lang, key, args);
     const p = this.profiles().find((x) => x.id === profileId);
     if (!p) throw new Said(code("station.share.moveUnknown"), lang);
+    if (p.runtime === "acp" || p.acp !== undefined) throw new Said(code("station.share.acpLocalOnly"), lang);
     if (p.machine === true) throw new Said(code("station.share.moveMachine"), lang);
     if (isObject(p.share) && p.share.borrowed === true) throw new Said(code("station.share.moveBorrowed"), lang);
     if (to === this.me()) return { id: profileId };
@@ -3585,6 +3600,7 @@ export class Sharing {
   private async takeOwn(peer: string, request: Json): Promise<Json> {
     const given = isObject(request.profile) ? request.profile : null;
     if (!given || typeof given.runtime !== "string" && given.runtime !== undefined) throw new Error("nothing handed over");
+    if (given.runtime === "acp" || given.acp !== undefined) throw new Said(code("station.share.acpLocalOnly"));
     const state = this.readState();
     const asked = `${peer}/${String(request.profileId ?? "")}`;
     const before = state.taken?.[asked];
@@ -3643,6 +3659,7 @@ export class Sharing {
     if (this.shares().has(id)) return { taken: true, ...(mine ? { id: mine.id } : {}) };
     const given = isObject(request.profile) ? request.profile : null;
     if (!given) throw new Error("nothing handed over");
+    if (given.runtime === "acp" || given.acp !== undefined) throw new Said(code("station.share.acpLocalOnly"));
     // (the workspaces it served there, and no more, as it is this station's to share now)
     const withheld = this.withheldFor(request.served, request.lang);
     // (the copy here keeps its id; else the id it had there, where that is free here)
@@ -4327,10 +4344,31 @@ export class Sharing {
   /// PUT /v1/pool/config on the local status socket (api/status.ts): the desired state the machine's agent puts, taken
   /// whole (one of an older revision is not: what stands is answered), its effects at once: a target taken off a lease
   /// refused from now and told it is gone, a pool host no longer trusted dropped with what it lent.
+  /// Its `login` then (pool-login.ts `configured`), unless the put was of an older revision; the station out of the
+  /// pool's role ends a sign-in under way whatever came of the put.
   async putPoolConfig(given: PoolConfig): Promise<Json> {
     if (given.role === "pool") await this.notePoolLogins();
     // (one at a time: a put of an older revision that waited never goes over one taken meanwhile)
-    await this.poolSerial(() => this.putPoolConfigNow(given));
+    let login: PoolConfig["login"];
+    let gen: number | undefined;
+    let pool: boolean | undefined;
+    try {
+      await this.poolSerial(async () => {
+        const stale = given.revision < this.pool.revision;
+        const was = this.pool.role;
+        try {
+          await this.putPoolConfigNow(given);
+        } finally {
+          // (counted as the role is taken, whatever came of the rest: what is kept is what stands)
+          if (was === "pool" && this.pool.role !== "pool") this.poolLeftGen++;
+        }
+        if (!stale) login = given.login;
+        gen = this.poolLeftGen;
+        pool = this.pool.role === "pool";
+      });
+    } finally {
+      await this.poolLogins?.configured(login, gen, pool);
+    }
     return this.poolState();
   }
 
@@ -4573,6 +4611,8 @@ export class Sharing {
       trusted_hosts: this.pool.local.map((h) => ({ station: h.station, workspace: h.workspace, name: h.name })),
       borrowed_leases: poolCapped(borrowed, () => 0),
       error: null,
+      // (the console's sign-in on this pool station, as pool-login.ts says it: never a credential)
+      login: this.poolLogins?.said() ?? null,
     };
     // (within POOL_STATE_BUDGET, every account and count kept: pool.ts `poolStateWithin`)
     poolStateWithin(out, zoneSaid);

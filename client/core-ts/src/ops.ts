@@ -115,7 +115,6 @@ export const PARAMS: Record<string, string> = {
   "chat.mute": "muted:boolean thread:number",
   "chat.rename": "session?:string title?:string thread?:number",
   "chat.regenerateTitle": "thread:number",
-  "chat.selectionIntent": "thread:number selection:string messageTs?:string author?:string model?:string runtime?:string",
   "chat.pin": "pinned?:boolean session:string",
   "chat.relayPlaces": "thread:number",
   "chat.relay": "thread:number connect?:string channel?:string link?:string note?:string join?:boolean",
@@ -184,7 +183,7 @@ export const PARAMS: Record<string, string> = {
   "slack.people": "",
   "slack.createAppUrl": "name:string",
   "slack.identity": "bound?:boolean user:string",
-  "profile.add": "runtime?:string access?:json",
+  "profile.add": "runtime?:string name?:string access?:json acp?:json env?:json",
   "profile.useMachineLogin": "runtime?:string",
   "profile.put": "id:string input?:json",
   "profile.setPriorities": "priorities:json",
@@ -657,10 +656,6 @@ function stationOp(name: string, params: unknown): Request | null {
       const thread = p.u64("thread");
       return op("POST", () => `/threads/${thread}/regenerate-title`, null, { kind: "thread", archived: false });
     }
-    case "chat.selectionIntent": {
-      const thread = p.u64("thread");
-      return op("POST", () => `/threads/${thread}/selection-intent`, p.pick(["selection", "messageTs", "author", "model", "runtime"]), NONE);
-    }
     case "chat.pin":
       return op(p.bool("pinned") ? "PUT" : "DELETE", () => `/sessions/${p.at("session")}/pin`, null, session("session"));
     // Where a chat can be relayed: each connect's channels and groups its bot is in, read as asked.
@@ -840,7 +835,7 @@ function stationOp(name: string, params: unknown): Request | null {
     case "slack.identity":
       return op(p.bool("bound") ? "PUT" : "DELETE", () => `/me/slack/${p.at("user")}`, null, { kind: "identity" });
     case "profile.add":
-      return op("POST", () => "/profiles", p.pick(["runtime", "access"]), OVERVIEW);
+      return op("POST", () => "/profiles", p.pick(["runtime", "name", "access", "acp", "env"]), OVERVIEW);
     case "profile.useMachineLogin":
       return op("POST", () => "/profiles/machine", p.pick(["runtime"]), OVERVIEW);
     case "profile.put":

@@ -101,6 +101,58 @@ test("the microphone's samples go as 20 ms packets of 48 kHz mono s16le, clipped
   assert.equal(resample(new Float32Array(441), 44_100).length, 480);
 });
 
+test("an active microphone epoch change drops the partial packet and sends new samples without waiting", async (t) => {
+  type Processor = { connect(): void; onaudioprocess?: (e: { inputBuffer: { getChannelData(): Float32Array } }) => void };
+  let processor: Processor | undefined;
+  const globals = {
+    navigator: {
+      mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) },
+    },
+    AudioContext: class {
+      sampleRate = 48_000;
+      destination = {};
+      createMediaStreamSource() {
+        return { connect: (node: { connect(): void }) => node };
+      }
+      createScriptProcessor() {
+        processor = { connect: () => undefined };
+        return processor;
+      }
+      async close() {}
+    },
+  };
+  for (const [name, value] of Object.entries(globals)) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, name, previous);
+      else Reflect.deleteProperty(globalThis, name);
+    });
+  }
+  const packets: { withBytes: { params: { epoch: number } }; bytes: Uint8Array }[] = [];
+  const page = new ScreenPeripherals({ post: (m) => packets.push(m as typeof packets[number]), canvas: () => null });
+  const say = (epoch: number) => page.fromCore({ id: 7, value: { state: { phase: "live", control: true, mic: mic(true, epoch) } } });
+  const audio = (length: number, sample: number) => {
+    const samples = new Float32Array(length).fill(sample);
+    processor!.onaudioprocess!({ inputBuffer: { getChannelData: () => samples } });
+  };
+  opened(page.views);
+  page.fromApp({ id: 8, call: "screen.micOn", params: { view: "mbui-1", on: true } });
+  say(3);
+  await Promise.resolve();
+  audio(MIC_SAMPLES - 1, 0.5);
+  assert.equal(packets.length, 0);
+  say(4);
+  audio(1, -0.5);
+  assert.equal(packets.length, 0, "samples from the previous epoch must not complete this packet");
+  audio(MIC_SAMPLES - 1, -0.25);
+  assert.deepEqual(packets.map((p) => p.withBytes.params.epoch), [4]);
+  const pcm = new DataView(packets[0]!.bytes.buffer);
+  assert.equal(pcm.getInt16(0, true), -0x4000, "the first sample after the change is kept");
+  for (let at = 2; at < pcm.byteLength; at += 2) assert.equal(pcm.getInt16(at, true), -0x2000);
+  page.stop();
+});
+
 for (const failure of ["context", "fallback", null] as const) {
   const title = failure === null
     ? "a rejected microphone worklet releases its URL and uses the fallback"
@@ -286,7 +338,8 @@ function lockedPage(t: TestContext, twoViews = false) {
   return {
     inputs, page,
     held: () => doc.pointerLockElement === canvas,
-    pointer: (type: string, buttons: number) => target.dispatchEvent(Object.assign(new Event(type), { buttons, movementX: 0, movementY: 0 })),
+    pointer: (type: string, buttons: number, button = -1, movementX = 0) =>
+      target.dispatchEvent(Object.assign(new Event(type), { button, buttons, movementX, movementY: 0 })),
     /// the browser lets the lock go by itself (Esc, the window out of focus)
     lost: () => {
       doc.pointerLockElement = null;
@@ -313,14 +366,32 @@ test("the pointer stays with the screen that acquired it while another screen al
 test("buttons pressed while the pointer is held are sent up as the browser lets the lock go before their up", (t) => {
   const p = lockedPage(t);
   p.pointer("pointerdown", 2);
-  p.pointer("pointerdown", 6);
+  p.pointer("pointermove", 6, 1);
   assert.deepEqual(p.inputs.map((i) => [i.input.kind, i.input.buttons]), [["down", 2], ["down", 6]]);
   p.lost();
-  assert.deepEqual(p.inputs.at(-1), { view: "mbui-1", input: { t: "pointer", kind: "up", x: 0.5, y: 0.5, buttons: 0, relative: true } });
+  assert.deepEqual(p.inputs.slice(2), [4, 0].map((buttons) => ({
+    view: "mbui-1", input: { t: "pointer", kind: "up", x: 0.5, y: 0.5, buttons, relative: true },
+  })));
   // (their own up come after, the lock gone: the app's, nothing of #held's sent; lost again, nothing)
   p.pointer("pointerup", 0);
   p.lost();
-  assert.equal(p.inputs.length, 3);
+  assert.equal(p.inputs.length, 4);
+});
+
+test("the locked pointer sends chorded button changes and relative movement", (t) => {
+  const p = lockedPage(t);
+  p.pointer("pointerdown", 1);
+  p.pointer("pointermove", 3, 2);
+  p.pointer("pointermove", 1, 2, 5);
+  p.pointer("pointermove", 1);
+  p.pointer("pointerup", 0);
+  assert.deepEqual(p.inputs.map(({ input }) => [input.kind, input.buttons, input.dx]), [
+    ["down", 1, undefined],
+    ["down", 3, undefined],
+    ["up", 1, undefined],
+    ["move", 1, 5],
+    ["up", 0, undefined],
+  ]);
 });
 
 test("buttons pressed and let go while the pointer is held: nothing more sent as the lock goes", (t) => {

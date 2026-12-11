@@ -8,6 +8,70 @@ import "crypto"
 
 pub let verified_here_most : Int = 4096
 
+/// The most verdicts the device's storage keeps (`verified.ts` `VERIFIED_KEPT_MOST`): what is checked comes from the cloud
+/// and stations, so the table is bounded by this and not by what they send. A verdict let go of is only checked again.
+pub let verified_kept_most : Int = 4096
+
+/// The order the device's kept verdicts were first written in (`verified.ts` `boundedKept`, the order a JavaScript
+/// object keeps its keys in): a key written again keeps its place, and past `most` the oldest are let go of as one more
+/// is written. A table read over `most` stays whole until its next write.
+pub struct KeptOrder {
+  at : Map[String, Bool]
+  mut keys : Array[String]
+  mut head : Int
+  most : Int
+}
+
+pub fn KeptOrder::new(most : Int) -> KeptOrder {
+  KeptOrder::{ at: Map::new(), keys: [], head: 0, most }
+}
+
+/// Notes `key` read from storage, in the order read; lets nothing go.
+pub fn KeptOrder::read(self : KeptOrder, key : String) -> Unit {
+  if !self.at.contains(key) {
+    self.at.set(key, true)
+    self.keys.push(key)
+  }
+}
+
+/// Notes `key` written; the keys let go of to keep at most `most`, oldest first.
+pub fn KeptOrder::written(self : KeptOrder, key : String) -> Array[String] {
+  self.read(key)
+  let over = self.keys.length() - self.head - self.most
+  if over <= 0 {
+    return []
+  }
+  let gone : Array[String] = []
+  let stop = self.head + over
+  for i in self.head..<stop {
+    let k = self.keys[i]
+    gone.push(k)
+    self.at.remove(k)
+  }
+  self.head = stop
+  if self.head >= self.most && self.head * 2 >= self.keys.length() {
+    let rest : Array[String] = []
+    for i in self.head..<self.keys.length() {
+      rest.push(self.keys[i])
+    }
+    self.keys = rest
+    self.head = 0
+  }
+  gone
+}
+
+/// The keys kept, oldest first.
+pub fn KeptOrder::kept(self : KeptOrder) -> Array[String] {
+  if self.head == 0 {
+    return self.keys
+  }
+  let out : Array[String] = []
+  for i in self.head..<self.keys.length() {
+    out.push(self.keys[i])
+  }
+  out
+}
+
 /// Where what was found is kept past this run (`Kept`): `get` none for nothing kept (or not a boolean).
 pub struct VerifiedKept {
   get : (String) -> Option[Bool]
@@ -108,8 +172,9 @@ fn put_here(self : VerifiedCache, key : String, ok : Bool, persisted : Bool) -> 
   self.here.set(key, (ok, persisted))
 }
 
-/// Whether `check` holds, checked once for that signature over those bytes (`once`).
-fn once(self : VerifiedCache, alg : String, pub_key : Bytes, sig : Bytes, msg : Bytes, check : () -> Bool) -> Bool {
+/// Whether `check` holds, checked once for that signature over those bytes (`once`): `None` refuses without caching
+/// or writing storage (used when a host verifier is temporarily unavailable).
+fn once_opt(self : VerifiedCache, alg : String, pub_key : Bytes, sig : Bytes, msg : Bytes, check : () -> Option[Bool]) -> Bool {
   let key = verified_key(alg, pub_key, sig, msg)
   match self.here.get(key) {
     Some((b, persisted)) => {
@@ -141,7 +206,10 @@ fn once(self : VerifiedCache, alg : String, pub_key : Bytes, sig : Bytes, msg : 
     }
     None => ()
   }
-  let ok = check()
+  let ok = match check() {
+    Some(b) => b
+    None => return false
+  }
   self.count += 1
   let persisted = match self.kept {
     Some(k) => {
@@ -152,6 +220,11 @@ fn once(self : VerifiedCache, alg : String, pub_key : Bytes, sig : Bytes, msg : 
   }
   put_here(self, key, ok, persisted)
   ok
+}
+
+/// Whether `check` holds, checked once for that signature over those bytes (`once`).
+fn once(self : VerifiedCache, alg : String, pub_key : Bytes, sig : Bytes, msg : Bytes, check : () -> Bool) -> Bool {
+  once_opt(self, alg, pub_key, sig, msg, fn() { Some(check()) })
 }
 
 fn host_or(self : VerifiedCache, alg : String, key : Bytes, sig : Bytes, msg : Bytes, own : () -> Bool) -> Bool {
@@ -192,15 +265,13 @@ pub fn VerifiedCache::p256_ok(self : VerifiedCache, sig : Bytes, msg : Bytes, pu
 }
 
 /// A FIPS 204 ML-DSA-87 signature (4627 bytes) by a 2592-byte public key over `msg`.
-/// Fails closed (`false`) when no host verifier answers for `"ML-DSA-87"`.
+/// Fails closed (`false`) without caching or persisting when no host verifier answers for `"ML-DSA-87"`.
+/// Uses cache namespace `"ML-DSA-87-v2"` so upgraded devices ignore legacy false negatives persisted under `"ML-DSA-87"`.
 pub fn VerifiedCache::mldsa87_ok(self : VerifiedCache, sig : Bytes, msg : Bytes, pub_key : Bytes) -> Bool {
   if pub_key.length() != 2592 || sig.length() != 4627 {
     return false
   }
-  once(self, "ML-DSA-87", pub_key, sig, msg, fn() {
-    match self.verify_host("ML-DSA-87", pub_key, sig, msg) {
-      Some(ok) => ok
-      None => false
-    }
+  once_opt(self, "ML-DSA-87-v2", pub_key, sig, msg, fn() {
+    self.verify_host("ML-DSA-87", pub_key, sig, msg)
   })
 }

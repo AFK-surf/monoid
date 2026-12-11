@@ -293,6 +293,7 @@
   "core-misc.lock.pairOff": "相手のデバイスではセキュリティモードがオフと表示されています。station に確認中です。再度オンにしたばかりの場合は、しばらくしてから再試行するか、更新済みの別デバイスで承認してください",
   "core-misc.lock.pairUntil": "{time} まで有効",
   "core-misc.lock.pairGone": "セキュリティコードを表示しているデバイスに接続できませんでした。承認リクエストを再送信してください",
+  "core-misc.lock.pairSignLater": "セキュリティコードを確認しました。そのデバイスで確認を完了すると、このデバイスは自動的に追加されます。コードを再入力する必要はありません",
   "core-misc.lock.pairUnsigned": "セキュリティコードを表示しているデバイスでこのデバイスを承認できませんでした：{error}",
   "core-misc.lock.pairConfirming": "セキュリティコードを表示しているデバイスで本人確認を完了してください",
   "core-misc.lock.pairRetryCancelled": "セキュリティコードを表示しているデバイスで本人確認がキャンセルされました。そのデバイスで {brand} を開いてから、ここにもう一度同じコードを入力してください",
@@ -376,6 +377,8 @@
   "core-misc.vault.unknownItem": "項目が見つかりません",
   "core-misc.vault.scopeTooLong": "このシークレットにはそこまで長い期間の許可を与えられません",
   "core-misc.vault.mineShared": "自分の会話間で承認を共有できるのは個人のキー保管庫のシークレットだけです。このシークレットは会話ごとに承認するか、個人のキー保管庫に保存してください",
+  "core-misc.vault.mineUntaken": "申請した station がこのシークレットの共有設定をまだ受け取っていないため、承認は送られていません。接続されてからもう一度承認してください",
+  "core-misc.vault.itemChanged": "承認中にこのシークレットが更新されました。最新バージョンを使うにはもう一度承認してください",
   "core-misc.vault.untrusted": "この項目はキー保管庫のメンバーによって署名されていません",
   "core-misc.vault.waiting": "「{name}」からデバイスが削除され、station「{station}」でオーナーのデバイスによるキー更新を待っています。完了するまで変更できません",
   "core-misc.vault.noRequest": "このリクエストは処理済みです",
@@ -507,5 +510,7 @@
   "core-misc.cloud.hub_not_configured": "このクラウドにはサーバーレス Station を起動する Monoid Hub が設定されていません。運用者に連絡してください。",
   "core-misc.cloud.station_image_unavailable": "サーバーレス Station のシステムイメージはまだ公開されていません。しばらくしてからもう一度お試しください。",
   "core-misc.cloud.l4es_images_full": "L4ES ワークスペースのカスタムイメージが上限（5 個）に達しています。L4ES で使わないイメージを削除してから、もう一度お試しください。",
-  "core-misc.cloud.l4es_unreachable": "L4ES はこのワークスペースの接続を受け付けなくなりました（トークンが取り消されたか、接続したメンバーが L4ES ワークスペースを離れました）。L4ES にもう一度接続してください。サーバーレス Station を削除するには、Monoid からのみ削除できます。"
+  "core-misc.cloud.l4es_unreachable": "L4ES はこのワークスペースの接続を受け付けなくなりました（トークンが取り消されたか、接続したメンバーが L4ES ワークスペースを離れました）。L4ES にもう一度接続してください。サーバーレス Station を削除するには、Monoid からのみ削除できます。",
+  "core-misc.cloud.l4es_not_configured": "このクラウドには L4ES 接続がまだ設定されていないため、L4ES に接続できません。運用者に連絡してください。",
+  "core-misc.cloud.l4es_misconfigured": "L4ES の認証情報が無効です。管理者に連絡してください。"
 }

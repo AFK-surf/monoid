@@ -245,8 +245,9 @@ fn VaultRuns::elsewhere(self : VaultRuns, w : World, ws : String, session : Stri
       Ok(a) => if !(base_codec::json_get(a.json(),"timeouts") is Some(Bool(true))) { return Err(on + " needs an update before a timed grant can run there") }
     }
   }
-  // (the grant as it is now, after the wait for that station's answer: archived, revoked or run out, not sent)
-  if self.door.used(w,remote).is_none() { return Err("this grant ran out or was taken back: ask again") }
+  // (the grant as it is now, after the wait for that station's answer: archived, revoked or run out, not sent; its use
+  // renews it, so that station is told the second it lasts to as kept here now, not as it was claimed)
+  let until = match self.door.used(w,remote) { Some(t) => t; None => return Err("this grant ran out or was taken back: ask again") }
   let id = "x_" + host_vault::ulid(host_shim::wall_ms())
   let done : Channel[String] = Channel::new(1)
   let away = self.away.lock()
@@ -255,7 +256,7 @@ fn VaultRuns::elsewhere(self : VaultRuns, w : World, ws : String, session : Stri
   self.away.unlock()
   if stopping { return Err("the station is stopping: run it again once it is back") }
   let request = match base_codec::json_parse(remote.request) { Ok(Obj(fields)) => fields; _ => { self.forget(id); return Err("the grant's command could not be sent") } }
-  for kv in [("method",base_codec::json_str("vault.run")),("workspace",base_codec::json_str(ws)),("session",base_codec::json_str(session)),("id",base_codec::json_str(id))] {
+  for kv in [("method",base_codec::json_str("vault.run")),("workspace",base_codec::json_str(ws)),("session",base_codec::json_str(session)),("id",base_codec::json_str(id)),("expires",base_codec::json_int64(until))] {
     let (k,v) = kv
     base_codec::json_obj_set(request,k,v)
   }

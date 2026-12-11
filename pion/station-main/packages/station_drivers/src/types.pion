@@ -19,6 +19,7 @@ pub enum RuntimeKind {
   Copilot
   Kiro
   Fx
+  Acp
 }
 
 pub fn runtime_kinds() -> Array[RuntimeKind] {
@@ -35,6 +36,7 @@ pub fn runtime_kinds() -> Array[RuntimeKind] {
     RuntimeKind::Copilot,
     RuntimeKind::Kiro,
     RuntimeKind::Fx,
+    RuntimeKind::Acp,
   ]
 }
 
@@ -52,6 +54,7 @@ pub fn runtime_kind_to_str(r : RuntimeKind) -> String {
     RuntimeKind::Copilot => "copilot"
     RuntimeKind::Kiro => "kiro"
     RuntimeKind::Fx => "fx"
+    RuntimeKind::Acp => "acp"
   }
 }
 
@@ -80,6 +83,8 @@ pub fn runtime_kind_from_str(s : String) -> Option[RuntimeKind] {
     Some(RuntimeKind::Kiro)
   } else if s == "fx" {
     Some(RuntimeKind::Fx)
+  } else if s == "acp" {
+    Some(RuntimeKind::Acp)
   } else {
     None
   }
@@ -103,6 +108,7 @@ pub fn runtime_label(r : RuntimeKind) -> String {
     RuntimeKind::Copilot => "GitHub Copilot"
     RuntimeKind::Kiro => "Kiro"
     RuntimeKind::Fx => "fx"
+    RuntimeKind::Acp => "ACP"
   }
 }
 
@@ -191,9 +197,15 @@ pub struct Via {
   pub protocol : Option[String]
 }
 
+pub struct AcpSpec {
+  pub command : String
+  pub args : Array[String]
+}
+
 pub struct Profile {
   pub id : String
   pub runtime : Option[RuntimeKind]
+  pub acp : Option[AcpSpec]
   pub home : String
   pub enabled : Bool
   pub machine : Bool
@@ -235,6 +247,7 @@ pub fn Profile::default(id : String, runtime : Option[RuntimeKind], home : Strin
   Profile::{
     id: id,
     runtime: runtime,
+    acp: None,
     home: home,
     enabled: true,
     machine: false,
@@ -447,7 +460,7 @@ pub fn OpenOptions::new(
   }
 }
 
-/// Complete launch specification produced by any of the 12 runtime driver builders.
+/// Complete launch specification produced by any of the 13 runtime driver builders.
 pub struct DriverLaunchSpec {
   pub runtime : RuntimeKind
   pub program : String
@@ -564,7 +577,7 @@ pub struct DriverCapabilities {
   pub notice_failure : Bool
 }
 
-/// Explicit capability table across all 12 runtime kinds (1:1 with `DRIVER_CAPABILITIES` in `station/src/agents/runtime.ts`).
+/// Explicit capability table across all 13 runtime kinds (1:1 with `DRIVER_CAPABILITIES` in `station/src/agents/runtime.ts`).
 /// Note: `opening_meta` denotes runtime protocol `_meta` sent on session open/load (`agy` `_meta.antigravity.systemPrompt.append`,
 /// `grok` `_meta.rules`); `pi`'s `DriverLaunchSpec.opening_meta_json` carries host-side session file paths only, so `pi.opening_meta` is `false`.
 pub fn driver_capabilities(runtime : RuntimeKind) -> DriverCapabilities {
@@ -650,6 +663,13 @@ pub fn driver_capabilities(runtime : RuntimeKind) -> DriverCapabilities {
       outlived: false,
       sign_in_expired: false,
       set_model: true,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Acp => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: false,
       opening_meta: false,
       notice_failure: false,
     }

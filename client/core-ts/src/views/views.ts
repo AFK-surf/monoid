@@ -11,6 +11,17 @@ import { wholeFile } from "../station/whole-file.ts";
 import type { Inner } from "../core.ts";
 import { inWords, type Data } from "../data.ts";
 import type { ChatFound, Derive, HeadRow } from "../db/account.ts";
+import {
+  CHAT_FIND_HIDDEN,
+  CHAT_FIND_LED,
+  CHAT_FIND_ORIGIN,
+  CHAT_FIND_OUTSIDE,
+  CHAT_FIND_PENDING,
+  CHAT_FIND_UNTITLED,
+  type ChatFindHit,
+  type ChatFindMade,
+  type ChatFindRecord,
+} from "../db/chat-find.ts";
 import type { PersonMeta } from "../db/logs.ts";
 import { KEPT, type ListRow } from "../db/kept.ts";
 import { CHAT_READS } from "../db/chat-reads.ts";
@@ -523,6 +534,66 @@ function sameTimesOverlay(base: J, prev: J, next: J): boolean {
 /// Where a row's chat came from, for one from a connect (`connect`): its mark's kind and its words (Slack · team ·
 /// #channel; 飞书 · tenant · group; Comma · Group). Null for one that came from none. (Both makers of a row: #chatRow,
 /// #listRow.)
+function makeChatFindRow(r: ChatFindRecord): ChatFindMade {
+  let doc: J = null;
+  if (r.json !== null) {
+    try {
+      doc = JSON.parse(r.json);
+    } catch {
+      doc = null;
+    }
+  }
+  const rawTitle = str(get(doc, "title"));
+  const title = rawTitle && rawTitle !== "" ? rawTitle : t("core-views.new_chat");
+  const origin = originOf(get(doc, "connect"), get(doc, "origin"));
+  const parts: string[] = [origin?.originText ?? ""];
+  const last = get(doc, "last");
+  if (isObject(last)) {
+    const text = format.cleanText(format.plainText(str(last.text) ?? ""));
+    parts.push(text === "" ? t("core-views.file") : text);
+  }
+  const keys: string[] = [""];
+  for (const agent of arr(get(doc, "agents"))) {
+    const la = present.listedAgent(agent);
+    if (typeof la.agentText === "string") parts.push(la.agentText);
+    keys.push(str(get(agent, "key")) ?? "");
+  }
+  keys.push("");
+  const project = str(get(doc, "project"));
+  if (project !== null) parts.push(project);
+  for (const tag of arr(get(doc, "tags"))) {
+    if (typeof tag === "string") parts.push(tag);
+  }
+  const shared: string[] = [""];
+  for (const w of arr(get(get(doc, "xshare"), "to"))) {
+    if (typeof w === "string") shared.push(w);
+  }
+  shared.push("");
+  const pending = get(doc, "pending") === true || get(doc, "pending") === 1;
+  const untitled = typeof get(doc, "title") !== "string";
+  const hasOrigin = get(doc, "origin") !== undefined && get(doc, "origin") !== null;
+  const hasOutside = typeof get(doc, "outside") === "string" && get(doc, "outside") !== "";
+  const flags =
+    (pending ? CHAT_FIND_PENDING : 0) |
+    (decisions.led(doc) ? CHAT_FIND_LED : 0) |
+    (get(doc, "hidden") === true ? CHAT_FIND_HIDDEN : 0) |
+    (untitled ? CHAT_FIND_UNTITLED : 0) |
+    (hasOrigin ? CHAT_FIND_ORIGIN : 0) |
+    (hasOutside ? CHAT_FIND_OUTSIDE : 0);
+  return {
+    station: r.station,
+    id: r.id,
+    thread: r.thread,
+    lastActive: r.lastActive,
+    flags,
+    session: str(get(doc, "session")) ?? r.id,
+    agents: keys.join("\n"),
+    shared: shared.join("\n"),
+    title: title.toLowerCase(),
+    rest: parts.join("\n").toLowerCase(),
+  };
+}
+
 function originOf(connect: J, origin: J): { originKind: string; originText: string; originThread?: number } | null {
   if (connect === undefined || connect === null) return null;
   const o = origin ?? null;
@@ -1802,6 +1873,18 @@ export class Views implements Owner {
       make: ([station], profiled) => untracked(() => this.#profileRowsMade(station, profiled)),
       taken: deepFreeze,
     });
+    core.data.setChatFindMaker(
+      () => `ts/1/${lang()}/`,
+      (r) => untracked(() => makeChatFindRow(r)),
+      () => {
+        for (const v of this.#views.values()) {
+          if (v.topic.topic === "search" || v.topic.topic === "chatSearch") {
+            this.#core.store.invalidate(v.topic);
+          }
+        }
+        this.#core.store.invalidateAll((t) => t.topic === "shareIn");
+      },
+    );
   }
 
   owns(topic: Topic): boolean {
@@ -2864,15 +2947,21 @@ export class Views implements Owner {
   /// naming no station, `…/chats/<key>`, one of `here`'s), as its station's lists have it (data.ts chatLinked: its row's
   /// columns alone); undefined for one no list has. A chat named but never titled is 新对话, as its row says it.
   chatTitleOfLink(link: string, here?: string): string | undefined {
-    const of = chatOfLink(link) ?? (here === undefined ? undefined : this.#chatsLinked(link, here)[0]) ?? null;
-    if (of === null) return undefined;
-    return this.#chatTitleAt(this.stationNow(of.station), of.id);
+    const hit = this.#core.data.chatFindByLinks(
+      [link],
+      (l) => {
+        const of = chatOfLink(l) ?? (here === undefined ? undefined : this.#chatsLinked(l, here)[0]) ?? null;
+        return of === null ? null : { station: this.stationNow(of.station), id: of.id };
+      },
+      { columnsOnly: true },
+    ).get(link);
+    return hit === undefined ? undefined : hit.title || t("core-views.new_chat");
   }
 
-  /// The title of chat `id` of station `station` as its lists have it (data.ts chatLinked: its row's columns alone);
+  /// The title of chat `id` of station `station` as its lists have it (data.ts chatFindByIds: its row's columns alone);
   /// undefined for one no list has, 新对话 for one never titled.
   #chatTitleAt(station: string, id: string): string | undefined {
-    const found = this.#core.data.chatLinked(station, id);
+    const found = this.#core.data.chatFindByIds([[station, id]], { columnsOnly: true }).get(`${station}\u0001${id}`);
     return found === undefined ? undefined : found.title || t("core-views.new_chat");
   }
 
@@ -3220,31 +3309,50 @@ export class Views implements Owner {
       case "chatWatch":
         return this.#chatWatch(view.station as string, view.session as string);
       case "search": {
-        const chats = this.#chatsWhole(view.scope as string, false, false, String(view.query ?? "").trim() ? "found" : "visible");
-        if (chats === undefined || !("ok" in chats)) return chats;
-        // With something typed, the chats of the viewer's other workspaces whose title has it too, as the `@` menu has
-        // them (chatSearch), unless it says not to (`elsewhere: false`): of what this device keeps alone, no station
-        // asked (rule 4).
-        const outside = view.elsewhere !== false && (typeof view.kind !== "string" || view.kind === "chat") && refs.terms(String(view.query ?? "")).length > 0 ? this.#outsideFound(view.scope as string, view.query as string) : [];
-        return searchView(this.#searchSource, stationsOn(wholeRows(chats.ok)), view, outside);
+        const scope = view.scope as string;
+        const stations = this.#stationsOr(scope);
+        if (stations === undefined || !Array.isArray(stations)) return stations;
+        const list = stations;
+        const query = String(view.query ?? "");
+        const words = refs.terms(query);
+        const kind = typeof view.kind === "string" ? view.kind : null;
+        const limit = typeof view.limit === "number" && view.limit > 0 ? view.limit : kind ? 50 : 5;
+        const wantChats = words.length === 0 ? 30 : kind === "chat" ? limit + 1 : 9;
+        const found = words.length === 0
+          ? this.#core.data.chatFindRecent(list.map((s) => s.address), "", CHAT_FIND_PENDING | CHAT_FIND_LED | CHAT_FIND_HIDDEN, wantChats, [])
+          : this.#core.data.chatFindRanked(list, words, "", wantChats, false, []);
+        const localRows = this.#hitsToRows(list, found.hits);
+        const outside = view.elsewhere !== false && (kind === null || kind === "chat") && words.length > 0 ? this.#outsideFound(scope, query) : [];
+        return searchView(this.#searchSource, localRows, view, outside, found.reading);
       }
       case "chatSearch": {
-        const listed = this.#chatsWhole(view.scope as string, false, false, String(view.query ?? "").trim() ? "all" : "visible");
-        if (listed === undefined || !("ok" in listed)) return listed;
-        // (each row as its station's state makes it, of those it finds alone: stationsOn, foundOn)
-        const rows = wholeRows(listed.ok);
-        const elsewhere = view.elsewhere === true && String(view.query ?? "").trim() !== "";
-        // The chats opened on this device first, the latest first, then the rest by when they were last active (refs.ts).
-        const opened = refs.openedIn(this.#core.data, view.scope as string);
-        const found = foundOn(rows, refs.search(rows, view.query as string, view.station as string | undefined, view.exclude as string | undefined, elsewhere ? undefined : (view.limit as number | undefined), opened));
-        // With something typed (`elsewhere`, the `@` menu), those of the viewer's other workspaces whose title has it
-        // too, each saying whose, ranked so as not to crowd this workspace's (refs.ts withOutside).
-        if (elsewhere) found.items = refs.withOutside(arr(found.items), this.#outsideFound(view.scope as string, view.query as string), view.query as string, view.scope as string, view.limit as number | undefined);
-        // (what it lists whole, as its rows were before the list's were what a row draws: wholeFor)
-        found.items = arr(found.items).map((i) => this.wholeFor(i));
+        const scope = view.scope as string;
+        const stations = this.#stationsOr(scope);
+        if (stations === undefined || !Array.isArray(stations)) return stations;
+        const list = stations;
+        const query = String(view.query ?? "");
+        const words = refs.terms(query);
+        const elsewhere = view.elsewhere === true && words.length > 0;
+        const exclude = typeof view.exclude === "string" ? view.exclude : "";
+        const lim = typeof view.limit === "number" && view.limit > 0 ? view.limit : 20;
+        const opened = refs.openedIn(this.#core.data, scope);
+        const foundHits = words.length === 0
+          ? this.#core.data.chatFindRecent(list.map((s) => s.address), exclude, CHAT_FIND_PENDING | CHAT_FIND_LED | CHAT_FIND_HIDDEN, lim, opened)
+          : this.#core.data.chatFindRanked(list, words, exclude, lim, true, opened);
+        let items = this.#hitsToRows(list, foundHits.hits);
+        const onStation = typeof view.station === "string" ? view.station : null;
+        if (onStation !== null) {
+          items = items.map((i) => (i.station !== onStation ? { ...i, otherStation: true } : i));
+        }
+        let reading = foundHits.reading;
+        if (elsewhere) {
+          const out = this.#outsideFound(scope, query);
+          items = refs.withOutside(items, out, query, scope, lim);
+        }
+        const found: J = reading ? { items, reading: true } : { items };
         if (typeof view.messages === "number" && view.messages > 0) {
-          found.messages = this.#foundMessages(stationsOn(rows), view);
-          found.words = refs.terms(view.query as string);
+          found.messages = this.#foundMessages(list.map((s) => s.address), view);
+          found.words = words;
         }
         return { ok: found };
       }
@@ -3725,50 +3833,116 @@ export class Views implements Owner {
     return this.#chatsOf(scope, mine, watching, visibility, first, true, filter).value;
   }
 
+  /// Convert bounded `chat_find` hits into decorated `ChatItem` rows (only the returned hits are parsed/projected).
+  #hitsToRows(stations: readonly StationInfo[], hits: readonly ChatFindHit[]): J[] {
+    if (hits.length === 0) return [];
+    const byStation = new Map<string, StationInfo>();
+    const wordsBy = new Map<string, J>();
+    const ctxByScope = new Map<string, { me: J; members_: J[]; menu: { role: string | null; places: (readonly [string, string | null])[] }; hint: ArchiveHint }>();
+    const stCtxBy = new Map<string, { me: J; members_: J[]; menu: { role: string | null; places: (readonly [string, string | null])[] }; hint: ArchiveHint; slackUsers: string[]; connects: J[]; mark: { emoji: string | null; icon: string | null } | null; sig: string }>();
+    for (const s of stations) byStation.set(s.address, s);
+    const several = stations.length > 1;
+    const out: J[] = [];
+    for (const h of hits) {
+      const s = byStation.get(h.station);
+      if (s === undefined) continue;
+      let raw: J = h.raw !== undefined ? h.raw : undefined;
+      if (raw === undefined) {
+        let parsed: J;
+        try {
+          parsed = JSON.parse(h.json);
+        } catch {
+          continue;
+        }
+        if (isObject(parsed)) {
+          const needThread = h.thread !== null && parsed.thread === undefined;
+          const needUnread = parsed.unread === undefined;
+          raw =
+            needThread || needUnread
+              ? {
+                  ...parsed,
+                  ...(needThread ? { thread: h.thread } : {}),
+                  ...(needUnread ? { unread: h.unread } : {}),
+                }
+              : parsed;
+          deepFreeze(raw);
+        } else {
+          raw = parsed;
+        }
+      }
+      if (!isObject(raw) || this.local.beingArchived(h.station, raw)) continue;
+      const shown = this.local.asChanging(h.station, raw);
+      let stCtx = stCtxBy.get(h.station);
+      if (stCtx === undefined) {
+        const scope = ofAddress(s.address);
+        let scopeCtx = ctxByScope.get(scope);
+        if (scopeCtx === undefined) {
+          scopeCtx = this.#wholeScopeCtx(scope);
+          ctxByScope.set(scope, scopeCtx);
+        }
+        stCtx = this.#wholeStationCtx(s, several, scopeCtx);
+        stCtxBy.set(h.station, stCtx);
+      }
+      const row = this.#wholeOfWith(s, shown, stCtx);
+      if (row === null) continue;
+      let words = wordsBy.get(h.station);
+      if (words === undefined) {
+        words = rowWords(s, linkValue(this.value({ topic: "link", station: h.station })));
+        wordsBy.set(h.station, words);
+      }
+      out.push(stationOn(row, words));
+    }
+    return out;
+  }
+
+  /// One listed chat row by `(station, thread)`, for `searchView` / `#foundMessages` (no whole-list read).
+  #chatOfThreadRow(station: string, thread: number): J | undefined {
+    const raw: J = this.#core.data.chatOfThread(station, thread);
+    if (!isObject(raw) || this.local.beingArchived(station, raw)) return undefined;
+    const around = this.#aroundOf(station);
+    if (around === null) return undefined;
+    const shown = this.local.asChanging(station, raw);
+    const row = this.#wholeOf(around.s, around.mark !== null, shown);
+    if (row === null) return undefined;
+    const words = rowWords(around.s, linkValue(this.value({ topic: "link", station })));
+    return stationOn(row, words);
+  }
+
   /// The chats of the viewer's other workspaces than `scope` that `query` finds (`elsewhere`: chatSearch's `@` menu and
-  /// the search's ⌘K), each saying whose (`outside`, its mark, `outsideWorkspace` to switch to before it is opened), of
-  /// their lists as this device keeps them: a workspace whose stations are not dialed (`prefs.otherWorkspaces` off)
-  /// gives what was kept of it, none asked (rule 4). Only title-matching rows enter bounded ranking (at most
-  /// `OUTSIDE_SHOWN` shared + unshared in workspace order), and only the final chosen rows are decorated/copied.
+  /// the search's ⌘K), each saying whose (`outside`, its mark, `outsideWorkspace` to switch to before it is opened),
+  /// read through `chat_find` (`chatFindOutside`, bounded by `OUTSIDE_SHOWN`).
   #outsideFound(scope: string, query: string): J[] {
-    if (refs.terms(query).length === 0) return [];
-    type Picked = { row: J; place: xshare.Place; theirRows: J };
+    const words = refs.terms(query);
+    if (words.length === 0) return [];
+    type Picked = { hit: ChatFindHit; place: xshare.Place; stations: StationInfo[] };
     const sharedOut: Picked[] = [];
     const restOut: Picked[] = [];
     for (const place of this.#core.places?.() ?? []) {
       if (place.id === scope) continue;
       const needShared = refs.OUTSIDE_SHOWN - sharedOut.length;
       if (needShared <= 0) break;
-      const needRest = Math.max(0, refs.OUTSIDE_SHOWN - sharedOut.length - restOut.length);
-      const theirs = this.#chatsWhole(place.id, false, false, "all");
-      if (theirs === undefined || !("ok" in theirs)) continue;
-      const theirRows = wholeRows(theirs.ok);
-      const { shared, rest } = refs.searchOutside(theirRows, query, scope, () => refs.openedIn(this.#core.data, place.id), needShared, needRest);
-      for (const row of shared) sharedOut.push({ row, place, theirRows });
+      const theirs = this.#stationsOr(place.id);
+      if (!Array.isArray(theirs)) continue;
+      const stations = theirs;
+      const opened = refs.openedIn(this.#core.data, place.id);
+      const { shared, rest } = this.#core.data.chatFindOutside(stations, words, refs.OUTSIDE_SHOWN, scope, opened);
+      for (const hit of shared) {
+        if (sharedOut.length < refs.OUTSIDE_SHOWN) sharedOut.push({ hit, place, stations });
+      }
       const takeRest = Math.max(0, refs.OUTSIDE_SHOWN - sharedOut.length - restOut.length);
-      for (let i = 0; i < rest.length && i < takeRest; i++) restOut.push({ row: rest[i]!, place, theirRows });
+      for (let i = 0; i < rest.length && i < takeRest; i++) restOut.push({ hit: rest[i]!, place, stations });
       if (sharedOut.length >= refs.OUTSIDE_SHOWN) break;
     }
     const chosen = [...sharedOut, ...restOut].slice(0, refs.OUTSIDE_SHOWN);
     if (chosen.length === 0) return [];
-    const wordsBy = new Map<J, Map<string, J> | null>();
-    return chosen.map(({ row, place, theirRows }) => {
-      let words = wordsBy.get(theirRows);
-      if (words === undefined) {
-        words = stationStateMap(theirRows);
-        wordsBy.set(theirRows, words);
-      }
-      const item = words === null ? row : stationOn(row, words.get(str(get(row, "station")) ?? ""));
+    const out: J[] = [];
+    for (const { hit, place, stations } of chosen) {
+      const row = this.#hitsToRows(stations, [hit])[0];
+      if (row === undefined) continue;
       work.outsideCopied++;
-      return { ...item, outside: place.name, outsideWorkspace: place.id, ...xshare.markOf(place, "outside") };
-    });
-  }
-
-  /// A scope's chat list whole, every row of it: what search, chatSearch and a share's choice read till each chat has
-  /// what finds it kept beside it (scripts/whole-lists.ts). `first`: how many rows a page shows of it first, what is read
-  /// of its stations' records for its first screen while they are not loaded (#head).
-  #chatsWhole(scope: string, mine: boolean, watching: boolean, visibility: Visibility = "visible", first = WINDOW_UNTOLD): Value | undefined {
-    return this.#chatsOf(scope, mine, watching, visibility, first, false, {}).value;
+      out.push({ ...row, outside: place.name, outsideWorkspace: place.id, ...xshare.markOf(place, "outside") });
+    }
+    return out;
   }
 
   /// `windowed`: its first `first` rows alone, read as the list's order has them through the index (data.ts chatFound,
@@ -3991,39 +4165,17 @@ export class Views implements Owner {
     // (its window, and one more to know it has more), those are read by one query, and the rest are loaded after, a
     // station at a time.
     const known = stations.filter((s) => data.listed(s.address, "chats")).map((s) => s.address);
-    const unloaded = known.filter((s) => !data.loaded({ topic: "chatRows", station: s }));
-    const heads = first + 1;
-    // Whether the list shows a record, as `make` below decides it of each before its row is made: what the first
-    // screen's records are read by (#head), so a list of some of its stations' chats (the viewer's own, the hidden,
-    // the watched, none of those being archived here) opens on its window of them, not on those of them among the
-    // first of all.
-    const shows = (station: string, raw: J): boolean => {
-      // (a row kept beside its record: the viewer's own, where only those were read)
-      if (mine && !keptWholes.has(raw) && get(raw, "mine") !== true) return false;
-      if (this.local.beingArchived(station, raw)) return false;
-      const shown = this.local.asChanging(station, raw);
-      if ((visibility === "visible" || visibility === "hidden") && (get(shown, "hidden") === true) !== (visibility === "hidden")) return false;
-      // (a chat an agent leads is in no list but a search: its opener's info leads to it, the user 2026-11-17)
-      if (visibility !== "found" && decisions.led(shown)) return false;
-      if (!matchesClassification(shown, filter)) return false;
-      return !watching || present.watches(arr(get(shown, "agents")));
-    };
     // (the key each station's rows are kept by beside their records, where they are read so: listRowKey)
     const keyOf = (s: StationInfo): string => this.#listKeyOf(s, stations.length > 1, me, members_, hint);
-    const head = !windowed && unloaded.length > 0 && data.chatCount(unloaded) > heads
-      ? this.#head(scope, known, heads, mine, shows, watching ? new Map() : new Map(stations.filter((s) => known.includes(s.address)).map((s) => [s.address, keyOf(s)])))
-      : null;
     // The window: what it reads of each station, its rows in the list's order (a row kept beside its record, else its
     // record) then those overlaid here; each station's count and whether one of its rows runs, but those overlaid.
-    const win = windowed ? this.#window(stations.filter((s) => known.includes(s.address)), mine, watching, visibility, first, watching ? new Map() : new Map(stations.filter((s) => known.includes(s.address)).map((s) => [s.address, keyOf(s)])), filter) : null;
+    const win = this.#window(stations.filter((s) => known.includes(s.address)), mine, watching, visibility, first, watching ? new Map() : new Map(stations.filter((s) => known.includes(s.address)).map((s) => [s.address, keyOf(s)])), filter);
     // (what the window shows of each station, and which stations' rows run: those overlaid and asked here added below)
     let total = 0;
     const running = new Set<string>();
-    const groupTotals = filter.groupBy === "project" && win !== null ? new Map<string, GroupCounts>(win.groupTotals) : null;
+    const groupTotals = filter.groupBy === "project" ? new Map<string, GroupCounts>(win.groupTotals) : null;
     for (const s of stations) {
-      const read = win !== null
-        ? (data.listed(s.address, "chats") ? ({ ok: win.items.get(s.address) ?? [] } as Value) : this.listKnown(s.address, "chats"))
-        : head !== null && data.listed(s.address, "chats") ? ({ ok: head.get(s.address) ?? [] } as Value) : this.value({ topic: "chatRows", station: s.address }); // whole-lists: #chatsWhole
+      const read = data.listed(s.address, "chats") ? ({ ok: win.items.get(s.address) ?? [] } as Value) : this.listKnown(s.address, "chats");
       if (!(read && "ok" in read)) unread.push(s.address);
       if (read && "ok" in read) reads.set(s.address, "ok");
       else if (read && "err" in read) reads.set(s.address, { err: read.err.message });
@@ -4194,7 +4346,7 @@ export class Views implements Owner {
           moveFailedKey = [moveFailedList, relevantMoving, relevantDismissed];
         }
         const failedKey = JSON.stringify([[...failed].map(([thread, m]) => [thread, get(m, "id"), get(m, "text")]), [...going], moveFailedKey]);
-        const quiet = head === null && asked.length === 0 && this.local.rowsQuiet(s.address);
+        const quiet = asked.length === 0 && this.local.rowsQuiet(s.address);
         let made: (J | null)[];
         if (quiet && was !== undefined && was.sig === sig && was.failedKey === failedKey) {
           if (was.listed === listed) made = was.made;
@@ -4451,7 +4603,8 @@ export class Views implements Owner {
     value: (topic) => this.value(topic),
     ok: (topic) => this.ok(topic),
     stations: (scope) => this.stations(scope),
-    foundMessages: (chats, view) => this.#foundMessages(chats, view),
+    foundMessages: (stations, view) => this.#foundMessages(stations, view),
+    chatOfThread: (station, thread) => this.#chatOfThreadRow(station, thread),
     whole: (row) => this.wholeFor(row),
     me: (scope) => this.me(scope),
     clock: () => this.#clock(),
@@ -4486,23 +4639,19 @@ export class Views implements Owner {
     );
   }
 
-  #foundMessages(chats: J, view: Topic): J[] {
+  #foundMessages(scopeStations: readonly string[], view: Topic): J[] {
     const words = refs.terms(view.query as string);
     if (words.length === 0) return [];
     const scope = view.scope as string;
-    const rows = new Map<string, J>();
-    for (const item of arr(get(chats, "days")).flatMap((d) => arr(get(d, "items")))) {
-      if (get(item, "pending") === true || typeof item.thread !== "number") continue;
-      if (typeof view.station === "string" && item.station !== view.station) continue;
-      if (typeof view.exclude === "string" && (item.id === view.exclude || item.session === view.exclude)) continue;
-      rows.set(`${item.station}\u0001${item.thread}`, item);
-    }
-    const stations = [...new Set([...rows.values()].map((i) => i.station as string))];
+    const stations = typeof view.station === "string" ? scopeStations.filter((s) => s === view.station) : [...scopeStations];
+    if (stations.length === 0) return [];
     const wanted = view.messages as number;
     const data = this.#core.data;
     const me = this.me(scope);
     const members_ = arr(get(this.ok({ topic: "workspace", workspace: scope }), "members"));
     const clock = this.#clock();
+    const exclude = typeof view.exclude === "string" ? view.exclude : null;
+    const picker = view.topic === "chatSearch";
     const out: J[] = [];
     // Those of chats not listed (archived) are passed over: some more are asked for. What was said is looked through
     // only once the value without it has gone out: the scan reads every message the device keeps (150,000 of them: 160
@@ -4510,9 +4659,18 @@ export class Views implements Owner {
     // Said since it was looked through: what it found shown meanwhile.
     const kept = data.saidFoundKept(stations, words, wanted * 3);
     if (kept === null || !kept.now) this.#saidLater(view, stations, words, wanted * 3);
+    const threadCache = new Map<string, J | undefined>();
     for (const hit of kept?.found ?? []) {
-      const chat = rows.get(`${hit.station}\u0001${hit.thread}`);
-      if (!chat) continue;
+      const tk = `${hit.station}\u0001${hit.thread}`;
+      let chat: J | undefined;
+      if (threadCache.has(tk)) chat = threadCache.get(tk);
+      else {
+        chat = this.#chatOfThreadRow(hit.station, hit.thread);
+        threadCache.set(tk, chat);
+      }
+      if (chat === undefined || get(chat, "pending") === true) continue;
+      if (exclude !== null && (chat.id === exclude || chat.session === exclude || arr(chat.agents).some((a) => get(a, "key") === exclude))) continue;
+      if (picker && decisions.led(chat)) continue;
       const entry = data.logRange("entry", hit.station, String(hit.thread), hit.seq, hit.seq).get(hit.seq);
       const slackUsers = arr(get(this.ok({ topic: "overview", station: hit.station }), "slackUsers")).filter((u): u is string => typeof u === "string");
       const by = isObject(entry) ? present.lastBy({ last: entry, agents: chat.agents }, me, slackUsers, members_) : null;
@@ -4657,55 +4815,6 @@ export class Views implements Owner {
 
   /// The rows a scope's list shows on top (`n` of them: its window and one more, to know it has more; 2026-11-11, 80
   /// whatever it showed, 9.5 ms of a list's 12.5 in Hermes making and putting out 50 rows of them on a first open), by
-  /// station, while its stations' rows load: one is loaded after another, the list computed again after each. They are
-  /// the first records the list shows (`shows`; `mine`, read of the viewer's own alone): where fewer than `n` of those
-  /// read are, twice as many are read, until `n` show or there are no more.
-  /// Each read its row kept beside its record under its station's key (`keys`, listRowKey) where there is one: then its
-  /// record is not read (db/account.ts listHead), and the list takes the row as it is (#chats `keptRow`).
-  #head(scope: string, stations: string[], n: number, mine: boolean, shows: (station: string, raw: J) => boolean, keys: Map<string, string>): Map<string, J[]> {
-    const data = this.#core.data;
-    const out = new Map<string, J[]>();
-    let limit = n;
-    const item = (h: HeadRow): J => {
-      if (h.row === null) {
-        // (one not kept under its key: kept after the list's first value, made then where the list did not make it)
-        const key = keys.get(h.station);
-        if (key !== undefined && this.#keepable(h.station, h.record)) this.#keepMade(h.station, h.record, key, null);
-        return h.record;
-      }
-      headKept.set(h, h);
-      keptWholes.add(h.row.whole);
-      return h;
-    };
-    const shown = (h: HeadRow): boolean => shows(h.station, h.row === null ? h.record : h.row.whole);
-    let read = data.listHead(stations, limit, mine, keys);
-    while (read.length >= limit && read.reduce((k, h) => k + (shown(h) ? 1 : 0), 0) < n) {
-      limit *= 2;
-      read = data.listHead(stations, limit, mine, keys);
-    }
-    for (const h of read) out.set(h.station, [...(out.get(h.station) ?? []), item(h)]);
-    // (its stations' rows loaded behind the first screen: what shows them is made again then)
-    this.#seen.read(`loaded ${scope}`);
-    if (!this.#loading.has(scope)) {
-      this.#loading.add(scope);
-      const store = this.#core.store;
-      this.#core.runner.fork(
-        Effect.gen({ self: this }, function* () {
-          for (const station of stations) {
-            yield* Effect.yieldNow;
-            // (after what pages wait for: made as a switch of workspace answers its first screen, a station's rows a
-            // turn went ahead of each answer after the list's, 2.3-3.5 ms each in Hermes, 2026-11-11)
-            yield* store.answered();
-            data.shared({ topic: "chatRows", station });
-          }
-          this.#loading.delete(scope);
-          this.#seen.touch(`loaded ${scope}`);
-        }),
-      );
-    }
-    return out;
-  }
-
   /// A station's row as the list shows it (null: not in this list; made by #listRow); `whole`, as its own `chatRow` gives
   /// it, its record cloned and worked out whole, with what a press, a hold, a swipe or a pointer reads of it besides (its
   /// watch, its swipe's question, its card: the menu's are #rowMenu's), which the list's rows are made without.
@@ -5041,34 +5150,61 @@ export class Views implements Owner {
     return out;
   }
 
+  #wholeScopeCtx(scope: string): { me: J; members_: J[]; menu: { role: string | null; places: (readonly [string, string | null])[] }; hint: ArchiveHint } {
+    const me = this.me(scope);
+    const workspace = this.ok({ topic: "workspace", workspace: scope });
+    const members_ = arr(get(workspace, "members"));
+    const menu = { role: str(get(workspace, "role")), places: (this.#core.places?.() ?? []).map((p) => [p.id, p.role] as const) };
+    const hint = this.#core.store.select({ topic: "prefs" }, archiveHintIn);
+    return { me, members_, menu, hint };
+  }
+
+  #wholeStationCtx(
+    s: StationInfo,
+    several: boolean,
+    scopeCtx: { me: J; members_: J[]; menu: { role: string | null; places: (readonly [string, string | null])[] }; hint: ArchiveHint },
+  ): { me: J; members_: J[]; menu: { role: string | null; places: (readonly [string, string | null])[] }; hint: ArchiveHint; slackUsers: string[]; connects: J[]; mark: { emoji: string | null; icon: string | null } | null; sig: string } {
+    const part = this.#core.data.overviewPart(s.address);
+    const slackUsers = arr(get(part, "slackUsers")).filter((u): u is string => typeof u === "string");
+    const connects = arr(get(part, "connects"));
+    const mark = several ? { emoji: s.emoji, icon: s.icon } : null;
+    const sig = JSON.stringify([
+      s.address,
+      s.name,
+      mark,
+      scopeCtx.me,
+      slackUsers,
+      scopeCtx.members_,
+      scopeCtx.hint,
+      scopeCtx.menu,
+      connects.map((c) => [c.id, c.kind, get(get(c, "connection"), "state"), get(get(c, "connection"), "workspace"), get(get(c, "feishu"), "domain")]),
+    ]);
+    return { ...scopeCtx, slackUsers, connects, mark, sig };
+  }
+
+  #wholeOfWith(
+    s: StationInfo,
+    shown: J,
+    ctx: { me: J; members_: J[]; menu: { role: string | null; places: (readonly [string, string | null])[] }; hint: ArchiveHint; slackUsers: string[]; connects: J[]; mark: { emoji: string | null; icon: string | null } | null; sig: string },
+  ): J | null {
+    const keepable = isObject(shown) && Object.isFrozen(shown);
+    const kept = keepable ? this.#wholeMade.get(shown) : undefined;
+    if (kept !== undefined && kept.sig === ctx.sig) return kept.row;
+    const made = this.#chatRow(s, shown, ctx.me, ctx.slackUsers, ctx.members_, false, ctx.mark, ctx.hint, true, this.#goneOf(s.address));
+    if (made !== null) {
+      Object.assign(made, this.#rowMenu(s.address, shown, ctx.me, ctx.menu, ctx.connects));
+      deepFreeze(made);
+    }
+    if (keepable) this.#wholeMade.set(shown, { sig: ctx.sig, row: made });
+    return made;
+  }
+
   /// A record's row whole (#wholeRow), made with what the list's are (#chats) and what only it reads besides: the menu's
   /// (the viewer's role here, their workspaces, its station's connects, #rowMenu). Kept with its record while those are
   /// as they were.
   #wholeOf(s: StationInfo, several: boolean, shown: J): J | null {
-    const scope = ofAddress(s.address);
-    const me = this.me(scope);
-    const workspace = this.ok({ topic: "workspace", workspace: scope });
-    const members_ = arr(get(workspace, "members"));
-    // What a row's menu offers besides the list's own (#rowMenu): the viewer's role here, their workspaces (with their role
-    // in each, as sharing reads it: xshare.ts shown).
-    const menu = { role: str(get(workspace, "role")), places: (this.#core.places?.() ?? []).map((p) => [p.id, p.role] as const) };
-    const hint = this.#core.store.select({ topic: "prefs" }, archiveHintIn);
-    const part = this.#core.data.overviewPart(s.address);
-    const slackUsers = arr(get(part, "slackUsers")).filter((u): u is string => typeof u === "string");
-    // (its connects: a Slack or Feishu row's link there, #rowMenu)
-    const connects = arr(get(part, "connects"));
-    const mark = several ? { emoji: s.emoji, icon: s.icon } : null;
-    const sig = JSON.stringify([s.address, s.name, mark, me, slackUsers, members_, hint, menu, connects.map((c) => [c.id, c.kind, get(get(c, "connection"), "state"), get(get(c, "connection"), "workspace"), get(get(c, "feishu"), "domain")])]);
-    const keepable = isObject(shown) && Object.isFrozen(shown);
-    const kept = keepable ? this.#wholeMade.get(shown) : undefined;
-    if (kept !== undefined && kept.sig === sig) return kept.row;
-    const made = this.#chatRow(s, shown, me, slackUsers, members_, false, mark, hint, true, this.#goneOf(s.address));
-    if (made !== null) {
-      Object.assign(made, this.#rowMenu(s.address, shown, me, menu, connects));
-      deepFreeze(made);
-    }
-    if (keepable) this.#wholeMade.set(shown, { sig, row: made });
-    return made;
+    const scopeCtx = this.#wholeScopeCtx(ofAddress(s.address));
+    return this.#wholeOfWith(s, shown, this.#wholeStationCtx(s, several, scopeCtx));
   }
 
   /// A list's row (as a list or a search has it, what they put on it kept) with what only its whole row says besides
@@ -6122,14 +6258,16 @@ export class Views implements Owner {
     const used = arr(get(profile, "usedBy")).slice(0, 8);
     const connects = arr(get(ov, "connects"));
     const head: Record<string, unknown> = {};
-    for (const k of ["sharing", "shareAllowAuto", "claudeTokenSignIn", "profileDisabledModels", "profileWithheld"]) {
+    for (const k of ["sharing", "shareAllowAuto", "claudeTokenSignIn", "canManageAcp", "profileDisabledModels", "profileWithheld"]) {
       const v = get(ov, k);
       if (v !== undefined) head[k] = v;
     }
     head.connects = used.flatMap((u) => connects.filter((c) => get(c, "id") === u));
     // (of the station's overview as it said it, as the add-profile pages read it: its page's profile keeps no company mark)
     const said = this.ok({ topic: "overview", station: address });
-    const ultra = ultraEntries(arr(get(said, "profiles")).find((p) => get(p, "id") === pid) ?? profile, said);
+    const rawProfile = arr(get(said, "profiles")).find((p) => get(p, "id") === pid);
+    const ultra = ultraEntries(rawProfile ?? profile, said);
+    const rawAcp = get(rawProfile, "acp");
     if (ultra.length > 0) head.ultra = ultra;
     const station: Record<string, unknown> = { station: address, id: get(page.ok, "id"), name: get(page.ok, "name"), online: get(page.ok, "online") === true };
     if (get(page.ok, "unprotected") === true) station.unprotected = true;
@@ -6156,7 +6294,7 @@ export class Views implements Owner {
     }
     // (a subscription whose plan includes API credits: what its page offers to claim, and where)
     const credits = present.apiCredits(profile);
-    return { ok: { v: 1, state: "fresh", key: isObject(e) ? (get(e, "key")) : null, station, profile: this.#machinesChats(profile, address), ...(credits !== null ? { apiCredits: credits } : {}), account } };
+    return { ok: { v: 1, state: "fresh", key: isObject(e) ? (get(e, "key")) : null, station, profile: this.#machinesChats(profile, address), ...(isObject(rawAcp) ? { acp: rawAcp } : {}), ...(credits !== null ? { apiCredits: credits } : {}), account } };
   }
 
   /// A page of the workspace's stations an account may be used on (`profilePlaces`, shapes ProfilePlacesView): its
@@ -7148,12 +7286,38 @@ export class Views implements Owner {
     this.#seen.touch(`window ${key}`);
   }
 
-  /// A scope's chats as its list `chats {scope}` has them, every row made (not its window: what reads the list besides
-  /// a page, a share's choice of a chat).
-  chatsWhole(scope: string): Value | undefined {
-    const chats = this.#chatsWhole(scope, false, false);
-    if (chats === undefined || !("ok" in chats)) return chats;
-    return { ok: wholeRows(chats.ok) };
+  /// A scope's open chats for `shareIn`, read through `chat_find` (bounded by `limit`, zero whole-list read).
+  shareInRows(scope: string, query: string, limit: number): J[] | null {
+    const stations = this.#stationsOr(scope);
+    if (!Array.isArray(stations)) return null;
+    const list = stations;
+    const words = refs.terms(query);
+    const leaveOut = CHAT_FIND_PENDING | CHAT_FIND_LED | CHAT_FIND_HIDDEN | CHAT_FIND_ORIGIN | CHAT_FIND_OUTSIDE;
+    const found = words.length === 0
+      ? this.#core.data.chatFindRecent(list.map((s) => s.address), "", leaveOut, limit, [])
+      : this.#core.data.chatFindRanked(list, words, "", limit, false, [], CHAT_FIND_LED | CHAT_FIND_HIDDEN | CHAT_FIND_ORIGIN | CHAT_FIND_OUTSIDE);
+    const rows = this.#hitsToRows(list, found.hits).filter((r) => (r.origin === undefined || r.origin === null) && r.pending !== true && (typeof r.outside !== "string" || r.outside === ""));
+    if (rows.length === 0 && found.reading) return null;
+    return rows;
+  }
+
+  /// One open chat for `shareIn` (`kept` or `shareIn.open`), resolved by `(station, id)` via `chatFindByIds`.
+  shareInTarget(scope: string, station: string, id: string): J | null {
+    const stations = this.#stationsOr(scope);
+    if (!Array.isArray(stations)) return null;
+    const list = stations;
+    const s = list.find((x) => x.address === station);
+    if (s === undefined) return null;
+    const hit = this.#core.data.chatFindByIds([[station, id]]).get(`${station}\u0001${id}`);
+    if (hit === undefined || hit.archived || !isObject(hit.row)) return null;
+    const raw = hit.row as J;
+    if (get(raw, "hidden") === true || decisions.led(raw)) return null;
+    if (this.local.beingArchived(station, raw)) return null;
+    const shown = this.local.asChanging(station, raw);
+    const row = this.#wholeOf(s, list.length > 1, shown);
+    if (row === null || (row.origin !== undefined && row.origin !== null) || row.pending === true || (typeof row.outside === "string" && row.outside !== "")) return null;
+    const words = rowWords(s, linkValue(this.value({ topic: "link", station })));
+    return stationOn(row, words);
   }
 
   /// Copying to a chat's thread `to` ticked or not: its pages show it.

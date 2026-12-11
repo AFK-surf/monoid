@@ -534,7 +534,7 @@ test "station_http_error: a code said in the reader's words, noRoute keeping the
 
 test "station wire headers & /events query: runtime-compat agy/hermes/service parity and /preview/ exclusion" {
   let runtimes = present::supported_runtimes_header()
-  for rt_name in ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx"] {
+  for rt_name in ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp"] {
     rq_must(runtimes.contains(rt_name), "supported_runtimes_header missing " + rt_name)
   }
   // 1. Non-preview routes carry build, lang, runtimes, and profile-services; /preview/ omits runtimes & profile-services.

@@ -23,6 +23,9 @@ export const DEAD_ZONE = 0.06;
 /// The most a controller's state is sent a second while it does not change (a stick held over).
 export const PAD_MS = 1000 / 60;
 
+// PointerEvent.button indexes left, middle, right. PointerEvent.buttons uses these bits.
+const POINTER_BUTTON_BITS = [1, 4, 2] as const;
+
 /// A view of a screen as the app and its core said it.
 export type ViewSaid = {
   view: string;
@@ -133,6 +136,10 @@ export class PcmChunker {
     this.#out = out;
   }
 
+  reset(): void {
+    this.#n = 0;
+  }
+
   push(samples: Float32Array): void {
     for (let i = 0; i < samples.length; i++) {
       const s = samples[i]!;
@@ -187,14 +194,14 @@ export type Reach = {
 export class ScreenPeripherals {
   readonly views = new ScreenViews();
   #next = PERIPHERAL_FIRST;
-  /// the microphone open: its stream, its context, the view and epoch it goes to (read as each packet goes)
+  /// The microphone open for a view, with the buffer for its current recording.
   #mic: MicOpen | null = null;
   #padsSent = new Map<number, { view: string; input: string; at: number }>();
   #padLoop = 0;
   #keysLocked = false;
   #locked: string | null = null;
   /// the buttons #held sent down and not up yet, the view and place they went to: sent up as the lock ends
-  #heldDown: { view: string; x: unknown; y: unknown } | null = null;
+  #heldDown: { view: string; x: number; y: number; buttons: number } | null = null;
   #heard = false;
 
   readonly #reach: Reach;
@@ -236,8 +243,12 @@ export class ScreenPeripherals {
   sync(): void {
     this.#listen();
     const mic = this.views.micFor();
-    if (!mic || (this.#mic && this.#mic.view !== mic.view)) this.#micOff();
-    if (mic && !this.#mic) this.#micOn(mic.view);
+    if (this.#mic && (!mic || this.#mic.view !== mic.view)) this.#micOff();
+    if (mic && !this.#mic) this.#micOn(mic.view, mic.epoch);
+    else if (mic && this.#mic && this.#mic.epoch !== mic.epoch) {
+      this.#mic.chunker.reset();
+      this.#mic.epoch = mic.epoch;
+    }
     // the pointer: let go of where the view it was held for no longer holds it
     if (this.#locked !== null && !this.views.wantsPointerLock(this.#locked)) this.#unlockPointer();
     this.#keys();
@@ -246,16 +257,16 @@ export class ScreenPeripherals {
 
   // ---- microphone
 
-  #micOn(view: string): void {
+  #micOn(view: string, epoch: number): void {
     const md = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
     if (!md?.getUserMedia) return;
-    const open: MicOpen = { stream: null, ctx: null, view, gone: false };
-    this.#mic = open;
     const chunker = new PcmChunker((pcm) => {
       const now = this.views.micFor();
-      if (open.gone || !now || now.view !== view) return;
-      this.#call("screen.mic", { view, epoch: now.epoch }, pcm);
+      if (open.gone || now?.view !== view || now.epoch !== open.epoch) return;
+      this.#call("screen.mic", { view, epoch: open.epoch }, pcm);
     });
+    const open: MicOpen = { stream: null, ctx: null, view, epoch, gone: false, chunker };
+    this.#mic = open;
     void md.getUserMedia({ audio: { sampleRate: MIC_RATE, channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }).then(async (stream) => {
       open.stream = stream;
       // (let go of meanwhile: closed as it came)
@@ -263,7 +274,9 @@ export class ScreenPeripherals {
       const ctx = new AudioContext({ sampleRate: MIC_RATE });
       open.ctx = ctx;
       const source = ctx.createMediaStreamSource(stream);
-      const take = (samples: Float32Array) => chunker.push(ctx.sampleRate === MIC_RATE ? samples : resample(samples, ctx.sampleRate));
+      const take = (samples: Float32Array) => {
+        if (!open.gone) chunker.push(ctx.sampleRate === MIC_RATE ? samples : resample(samples, ctx.sampleRate));
+      };
       try {
         if (!ctx.audioWorklet) throw new Error("no worklet");
         const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
@@ -330,16 +343,20 @@ export class ScreenPeripherals {
     if (!v || !driving(v)) return;
     e.stopImmediatePropagation();
     e.preventDefault();
-    const kind = e.type === "pointerdown" ? "down" : e.type === "pointerup" ? "up" : "move";
-    const input: Record<string, unknown> = { t: "pointer", kind, x: v.at.x, y: v.at.y, buttons: e.buttons & 7, relative: true };
-    if (kind === "move") {
-      // (a move of nothing: none sent)
-      if (e.movementX === 0 && e.movementY === 0) return;
-      input.dx = e.movementX;
-      input.dy = e.movementY;
+    const { view, at: { x, y } } = v;
+    const buttons = e.buttons & 7;
+    const input = { t: "pointer", x, y, buttons, relative: true };
+    if (e.type === "pointermove") {
+      // With another button held, the browser reports presses and releases as pointermove, even without movement.
+      const bit = POINTER_BUTTON_BITS[e.button] ?? 0;
+      const { movementX: dx, movementY: dy } = e;
+      if (bit !== 0) this.#call("screen.input", { view, input: { ...input, kind: (buttons & bit) !== 0 ? "down" : "up" } });
+      if (dx !== 0 || dy !== 0) this.#call("screen.input", { view, input: { ...input, kind: "move", dx, dy } });
+      else if (bit === 0) return;
+    } else {
+      this.#call("screen.input", { view, input: { ...input, kind: e.type === "pointerdown" ? "down" : "up" } });
     }
-    this.#call("screen.input", { view: v.view, input });
-    this.#heldDown = (e.buttons & 7) === 0 ? null : { view: v.view, x: v.at.x, y: v.at.y };
+    this.#heldDown = buttons === 0 ? null : { view, x, y, buttons };
   };
 
   /// The lock ended (the browser's Esc, the window out of focus, the app's own let go) with buttons #held sent down: the
@@ -347,7 +364,13 @@ export class ScreenPeripherals {
   #heldLetGo(): void {
     const down = this.#heldDown;
     this.#heldDown = null;
-    if (down) this.#call("screen.input", { view: down.view, input: { t: "pointer", kind: "up", x: down.x, y: down.y, buttons: 0, relative: true } });
+    if (!down) return;
+    let { buttons } = down;
+    // The screen's input handlers release one button per event.
+    while (buttons !== 0) {
+      buttons &= buttons - 1;
+      this.#call("screen.input", { view: down.view, input: { t: "pointer", kind: "up", x: down.x, y: down.y, buttons, relative: true } });
+    }
   }
 
   // ---- keyboard lock in full screen
@@ -446,8 +469,8 @@ export class ScreenPeripherals {
   }
 }
 
-/// The microphone open (or on its way): its stream, its context, the view it goes to, and whether it was let go of.
-type MicOpen = { stream: MediaStream | null; ctx: AudioContext | null; view: string; gone: boolean };
+/// The microphone open (or on its way) for a view's recording.
+type MicOpen = { stream: MediaStream | null; ctx: AudioContext | null; view: string; epoch: number; gone: boolean; chunker: PcmChunker };
 
 /// The controllers connected now.
 function padsNow(): PadRead[] {

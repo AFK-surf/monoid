@@ -6,6 +6,7 @@ import "station_store"
 import "station_ops"
 import "footprint"
 import "station_sys"
+import "station_jobs"
 
 // Session leases exclude live agents, jobs with a cwd in the workspace,
 // unarchive and restore. The session owner also owns transcript references.
@@ -446,8 +447,18 @@ pub fn ArchiveCadence::drop_left_packed_tmp(
       if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
       self.left_after_key = r.key
       self.left_after_id = r.id
+      if r.current.is_none() || r.current == Some(r.id) { continue }
+      // (an Antigravity conversation a session went on from goes archived or not: `drop_left_agy`, cold.ts `dropLeftAgy`)
+      if r.runtime == "agy" {
+        if now_ms > 0L && packed_left < hit_cap && drop_left_agy(db, data, r.key, r.id, now_ms) > 0 { packed_left += 1 }
+        if packed_left >= hit_cap {
+          hit_stopped = true
+          break
+        }
+        continue
+      }
       // Only unarchived sessions with a live current segment and superseded (non-current) segments are eligible.
-      if r.archived_at.is_some() || r.current.is_none() || r.current == Some(r.id) { continue }
+      if r.archived_at.is_some() { continue }
       if r.key != "" && r.id != "" && !r.id.contains("/") && !r.id.contains("..") {
         let tmp = data + "/sessions/" + r.key + "/history/" + r.id + ".zst.tmp"
         if stat(tmp).kind == 2 && station_sys::unlink(tmp) {
@@ -503,6 +514,9 @@ fn ArchiveCadence::run_archive_upkeep_post_steps(
   now_ms : Int64 = 0L,
 ) -> Result[Int, String] {
   let _ = self.drop_left_packed_tmp(t, db, data, now_ms=now_ms)
+  // (Antigravity conversations no session names, a few a round: `relieve_agy_orphans`, lifecycle.ts
+  // `runArchiveUpkeepIfDue`)
+  if now_ms > 0L { let _ = relieve_agy_orphans(db, data, now_ms, AGY_ORPHANS_PER_ROUND, fn() -> Bool { host_runtime::cancelled(t) }) }
   if now_ms > 0L { cloud_archive_kick(now_ms) }
   segment_histories(
     t,
@@ -566,7 +580,7 @@ pub fn clean_idle_custom(w : World,t : host_runtime::CancelToken,db : sql_db::Db
   lock.unlock()
   let state = base_codec::json_obj(initial_fields?)
   let memo = match (station_common::json_int64_field(state,"idleMeasuredVersion"),base_codec::json_get(state,"idleMeasured")) {
-    (Some(v),Some(Obj(fields))) => if v == 2L { fields } else { [] }
+    (Some(v),Some(Obj(fields))) => if v == station_jobs::IDLE_MEASURED_VERSION.to_int64() { fields } else { [] }
     _ => []
   }
   let added : Array[(String,Int64)] = []
@@ -612,7 +626,7 @@ pub fn clean_idle_custom(w : World,t : host_runtime::CancelToken,db : sql_db::Db
     let fields = state_fields(w,data)?
     let fresh_state = base_codec::json_obj(fields)
     let merged = match (station_common::json_int64_field(fresh_state,"idleMeasuredVersion"),base_codec::json_get(fresh_state,"idleMeasured")) {
-      (Some(v),Some(Obj(fs))) => if v == 2L { fs } else { [] }
+      (Some(v),Some(Obj(fs))) => if v == station_jobs::IDLE_MEASURED_VERSION.to_int64() { fs } else { [] }
       _ => []
     }
     for pair in added {
@@ -621,7 +635,7 @@ pub fn clean_idle_custom(w : World,t : host_runtime::CancelToken,db : sql_db::Db
     }
     let retained : Array[(String,base_codec::Json)] = []
     for i in 0..<merged.length() { if i >= merged.length()-4096 { retained.push(merged[i]) } }
-    base_codec::json_obj_set(fields,"idleMeasuredVersion",base_codec::json_int(2))
+    base_codec::json_obj_set(fields,"idleMeasuredVersion",base_codec::json_int(station_jobs::IDLE_MEASURED_VERSION))
     base_codec::json_obj_set(fields,"idleMeasured",base_codec::json_obj(retained))
     fs_write_atomic_bytes(data + "/upkeep-state.json",base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes())
   }()

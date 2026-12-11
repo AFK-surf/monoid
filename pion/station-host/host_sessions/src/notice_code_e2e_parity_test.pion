@@ -55,7 +55,7 @@ test "parity(notice-code-e2e): failed turn writes station.notice.modelWhy into e
 
   // Read back via top-level reader `answer_read_at_with_cancel(..., "entries", ...)` and verify `noticeCode` wire JSON.
   let tok = host_runtime::CancelToken::new()
-  let rep = answer_read_at_with_cancel(db, dir, Map::new(), "en", "entries", [("thread", base_codec::json_int(1)), ("params", base_codec::json_arr([]))], 300L, tok)
+  let rep = answer_read_at_with_cancel(ReadConn::of(db), dir, Map::new(), "en", "entries", [("thread", base_codec::json_int(1)), ("params", base_codec::json_arr([]))], 300L, tok)
   debug_assert(rep.status == 200, "entries read status 200: " + rep.body.to_string())
   let body = rep.body.to_string()
   debug_assert(body.contains("\"noticeCode\""), "reader output must contain noticeCode: " + body)
@@ -105,7 +105,7 @@ test "parity(notice-code): station notice emission sites preserve valid noticeCo
   let raw = text_column(row, "notice")
   debug_assert(raw.contains("station.notice.cleared"), "clear_context_in_tx stores station.notice.cleared: " + raw)
   let tok = host_runtime::CancelToken::new()
-  let rep = answer_read_at_with_cancel(db, dir, Map::new(), "en", "entries", [("thread", base_codec::json_int(1)), ("params", base_codec::json_arr([]))], 200L, tok)
+  let rep = answer_read_at_with_cancel(ReadConn::of(db), dir, Map::new(), "en", "entries", [("thread", base_codec::json_int(1)), ("params", base_codec::json_arr([]))], 200L, tok)
   debug_assert(rep.status == 200 && rep.body.to_string().contains("\"station.notice.cleared\""), "reader returns cleared noticeCode")
   db.close()
   nce_rm(dir)
@@ -164,7 +164,7 @@ test "parity(notice-code): entries.notice column upgrade, invalid JSON drop, fai
   // Hand-edited invalid JSON in entries.notice is read as no noticeCode.
   debug_assert(st3.db.run("UPDATE entries SET notice='{\"words\":1}' WHERE thread=1", []).is_ok(), "corrupt notice")
   let tok = host_runtime::CancelToken::new()
-  let rep_bad = answer_read_at_with_cancel(st3.db, dir, Map::new(), "en", "entries", [("thread", base_codec::json_int(1)), ("params", base_codec::json_arr([]))], 100L, tok)
+  let rep_bad = answer_read_at_with_cancel(ReadConn::of(st3.db), dir, Map::new(), "en", "entries", [("thread", base_codec::json_int(1)), ("params", base_codec::json_arr([]))], 100L, tok)
   debug_assert(rep_bad.status == 200 && !rep_bad.body.to_string().contains("\"noticeCode\""), "invalid entries.notice must not emit noticeCode: " + rep_bad.body.to_string())
 
   // `failed` is kept iff text begins with "⚠️ ", and >4000-unit value is stored as NULL.

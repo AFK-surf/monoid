@@ -14,38 +14,37 @@ import "utf16"
 // over the whole app and the settings' fixture (a profile's own page: src/sfpages accounts_wbtest.mbt).
 
 ///|
-test "wide: the profile list's rows say an account's name, its plan and its allowance; the plan leaves before the name is cut" {
-  // (its plan right after its name, 8 apart, on its line; the plan the first to leave where the sidebar has not the room
-  // for both, the name never cut short for it: the user, 2026-11-14 and 2026-11-17 「侧栏加回套餐，窄了先收起」; where
-  // it can be used and who uses it are the account's page's)
+test "wide: an account's card says its name and its tightest window on one line, its plan in the card over it" {
+  // (the plan, the station and every window off the card, into the card over it)
   let t = wide_tester([], mode="settings", w=1440.0)
   sfbase::app.nav.replace(.Place("profiles"))
   t.draw()
   let side = collections::arr_filter(t.text_runs(), fn(r) { r.x0 < 300.0 })
+  let said = repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))
   let names = collections::arr_filter(side, fn(r) { r.text == "Claude 主账号" })
-  let plans = collections::arr_filter(side, fn(r) { r.text == "Ultra" })
-  if !(names.length() == 1) { panic("assert_eq failed at desk_profile_wbtest.mbt:15: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
-  if !(plans.length() == 1) { panic("assert_eq failed at desk_profile_wbtest.mbt:16: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
-  let (name, plan) = (names[0], plans[0])
-  if !(plan.x0 > name.x1 && plan.x0 - name.x1 < 12.0) { panic("assertion failed at desk_profile_wbtest.mbt:18: name \{invar_dbg_text_run(name)}, plan \{invar_dbg_text_run(plan)}") }
-  if !(plan.top < name.bottom && plan.bottom > name.top) { panic("assertion failed at desk_profile_wbtest.mbt:19: on the name's line: \{invar_dbg_text_run(name)}, \{invar_dbg_text_run(plan)}") }
-  if !(collections::arr_iter(side).all(fn(r) { !r.text.contains("可用") })) { panic("assertion failed at desk_profile_wbtest.mbt:20: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
-  // (a station's own login offered under them: its plan after its runtime the same way)
+  if !(names.length() == 1) { panic("assert_eq failed at desk_profile_wbtest.mbt:15: \{said}") }
+  if collections::arr_iter(side).any(fn(r) { r.text == "Ultra" }) { panic("assertion failed at desk_profile_wbtest.mbt:16: the plan on the card: \{said}") }
+  let name = names[0]
+  let bar = collections::arr_filter(side, fn(r) { r.text.ends_with("%") && r.top < name.bottom && r.bottom > name.top })
+  if !(bar.length() == 1 && bar[0].x0 > name.x1) { panic("assertion failed at desk_profile_wbtest.mbt:19: on the name's line: \{invar_dbg_text_run(name)}, \{said}") }
+  if !(collections::arr_iter(side).all(fn(r) { !r.text.contains("可用") })) { panic("assertion failed at desk_profile_wbtest.mbt:20: \{said}") }
+  // (a station's own login offered under them: its plan after its runtime)
   let codex = collections::arr_filter(side, fn(r) { r.text == "Codex" })
   let plus = collections::arr_filter(side, fn(r) { r.text == "Plus" })
-  if !(codex.length() == 1 && plus.length() == 1) { panic("assertion failed at desk_profile_wbtest.mbt:24: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
+  if !(codex.length() == 1 && plus.length() == 1) { panic("assertion failed at desk_profile_wbtest.mbt:24: \{said}") }
   if !(plus[0].x0 > codex[0].x1 && plus[0].x0 - codex[0].x1 < 12.0) { panic("assertion failed at desk_profile_wbtest.mbt:25: \{repr_array(collections::arr_map(codex, fn(x) { invar_dbg_text_run(x) }))}, \{repr_array(collections::arr_map(plus, fn(x) { invar_dbg_text_run(x) }))}") }
-  // (what the rules find of its name and its plan: none)
-  let faults = collections::arr_filter(t.audit(), fn(f) { f.contains("Ultra") || f.contains("Claude 主账号") })
+  // (the pointer resting on it: the card over it says its plan)
+  t.move_to((name.x0 + name.x1) / 2.0, (name.top + name.bottom) / 2.0)
+  t.run_for(1500.0)
+  if !(collections::arr_iter(t.text_runs()).any(fn(r) { r.text.starts_with("Ultra") })) { panic("assertion failed at desk_profile_wbtest.mbt:32: no plan in the card over it: \{repr_array(collections::arr_map(t.text_runs(), fn(r) { utf16::debug_quote(r.text) }))}") }
+  let faults = collections::arr_filter(t.audit(), fn(f) { f.contains("Claude 主账号") })
   if !(faults.is_empty()) { panic("assertion failed at desk_profile_wbtest.mbt:28: \{repr_array(collections::arr_map(faults, fn(x) { utf16::debug_quote(x) }))}") }
-  // Each profile row in the sidebar displays its attached station name without returning the old wordy "可用" line.
-  if !(collections::arr_iter(side).any(fn(r) { r.text == "Willow" })) { panic("assertion failed at desk_profile_wbtest.mbt:30: sidebar shows profile station: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
 }
 
 ///|
-test "wide: an account's plan leaves the sidebar's row before its name is cut short" {
-  // (a name as long as an account's email in a sidebar with not the room for it and its plan: the plan goes, the name
-  // keeps what room there is)
+test "wide: an account's long name keeps the room its card has, no plan beside it" {
+  // (a name as long as an account's email in a sidebar with not the room for it: the plan is in the card over it, the
+  // name keeps what room there is)
   let t = wide_tester([], mode="settings", w=1440.0, before=fn(_) {
     settings::fixture_page("settings-profiles-long-name") |> ignore
   })
@@ -830,7 +829,7 @@ test "wide & phone: API key sorting toggles sort mode, moves keys via arrows, pe
 }
 
 ///|
-test "wide: profile sidebar shows station name beyond 120pt when the meta line has room" {
+test "wide: an account's card over it names its station whole, however long" {
   new_run()
   let base = sffixture::fixture("settings")
   let rename_willow = fn(v : codec::Json) -> codec::Json {
@@ -860,8 +859,13 @@ test "wide: profile sidebar shows station name beyond 120pt when the meta line h
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, platform=0, loc="src/sfapp/desk_profile_wbtest.mbt:853:11-853:101@stillfail")
   sfbase::app.nav.replace(.Place("profiles"))
   t.draw()
+  // (its station off the card, in the card over it as the pointer rests on it)
   let side = collections::arr_filter(t.text_runs(), fn(r) { r.x0 < 320.0 })
-  if !(collections::arr_iter(side).any(fn(r) { r.text == "mac-studio-east-01" })) { panic("assertion failed at desk_profile_wbtest.mbt:857: wide sidebar must show full station name: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(e) { utf16::debug_quote(e) }))}") }
+  if collections::arr_iter(side).any(fn(r) { r.text.contains("mac-studio") }) { panic("assertion failed at desk_profile_wbtest.mbt:856: the station on the card") }
+  let name = collections::arr_filter(side, fn(r) { r.text == "Claude 主账号" })[0]
+  t.move_to((name.x0 + name.x1) / 2.0, (name.top + name.bottom) / 2.0)
+  t.run_for(1500.0)
+  if !(collections::arr_iter(t.text_runs()).any(fn(r) { r.text.contains("mac-studio-east-01") })) { panic("assertion failed at desk_profile_wbtest.mbt:857: the card over it must name its station whole: \{repr_array(collections::arr_map(collections::arr_map(t.text_runs(), fn(r) { r.text }), fn(e) { utf16::debug_quote(e) }))}") }
   let faults = collections::arr_filter(t.audit(), fn(f) { f.contains("mac-studio-east-01") })
   if !(faults == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:859: wide sidebar station faults: \{repr_array(collections::arr_map(faults, fn(e) { utf16::debug_quote(e) }))}") }
   if !(t.room_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:860: wide sidebar room faults") }

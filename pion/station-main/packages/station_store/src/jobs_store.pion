@@ -684,6 +684,17 @@ pub fn has_session_active_watch(db : sql_db::Db, session_key : String) -> Result
   }
 }
 
+// Whether an agent in thread `thread` has a watch running (store.ts `hasActiveWatch`, watch-jobs.ts `HAS_ACTIVE_WATCH`,
+// `HAS_ACTIVE_WATCH_BEFORE_UPGRADE` before its index is there), never reading its sessions' ended jobs.
+pub fn has_thread_active_watch(db : sql_db::Db, thread : Int64) -> Result[Bool, sql_db::SqlError] {
+  let sql = if db.has_schema("table", "active_watch_jobs")? {
+    "SELECT 1 FROM thread_sessions t CROSS JOIN active_watch_jobs w INDEXED BY active_watch_jobs_session ON w.session = t.session WHERE t.thread = ?1 LIMIT 1"
+  } else {
+    "SELECT 1 FROM thread_sessions t CROSS JOIN jobs j INDEXED BY jobs_by_session ON j.session_key = t.session WHERE t.thread = ?1 AND j.state = 'running' AND j.watch <> 0 LIMIT 1"
+  }
+  Ok(db.first(sql, [sql_db::int64_to_json(thread)])?.is_some())
+}
+
 pub fn list_remote_queue_jobs(db : sql_db::Db) -> Result[Array[RemoteQueueJob], sql_db::SqlError] {
   let has_watch = match db.has_schema("table", "active_watch_jobs") { Ok(v) => v, Err(e) => return Err(e) }
   let has_other_idx = match db.has_schema("index", "active_other_remote_jobs") { Ok(v) => v, Err(e) => return Err(e) }

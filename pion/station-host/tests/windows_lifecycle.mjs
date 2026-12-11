@@ -125,11 +125,13 @@ try {
       rawSecretJunk: "must-be-stripped",
     },
   };
+  // (where the transcripts' readings stood as it took over is no word of where they stand now: handed none, the next
+  // station asks its readers)
   const expectedCarry = {
-    "live.plans": [["a", 3]],
-    "live.tails": [1],
+    "live.plans": [],
+    "live.tails": [],
     vault: {
-      keeper: { boxes: [carriedBox], held: [] },
+      keeper: { boxes: [carriedBox], held: [], pool: [] },
       unsaved: [],
     },
   };
@@ -154,13 +156,15 @@ try {
   await c.next("serving");
   step("handed over again: what it was given handed on as it came");
 
-  // Stopped by its launcher: exit 0, nothing of its own left in run/ but the launcher's ports.json.
+  // Stopped by its launcher: exit 0, nothing of its own left in run/ but the launcher's ports.json and mcp.json (the
+  // port the agents left running know, which the next launcher takes again).
   c.send({ op: "stop" });
   assert.deepEqual(await c.ended, [0, null]);
-  for (const name of ["status.sock", "mcp.json", "hub.json", "health.json"]) {
+  for (const name of ["status.sock", "hub.json", "health.json"]) {
     await assert.rejects(access(join(runDir, name)), `${name} left behind`);
   }
   assert.ok((await stat(join(runDir, "ports.json"))).isFile(), "the launcher's ports.json taken away");
+  assert.ok((await stat(join(runDir, "mcp.json"))).isFile(), "the launcher's mcp.json taken away");
   step("stopped: exit 0, run/ left clean");
 } finally {
   for (const { child, ended } of active) {

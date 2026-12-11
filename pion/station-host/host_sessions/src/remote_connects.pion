@@ -537,7 +537,25 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   let home = home_workspace(w, self.data)
   // (kept to the runtime, model and accounts its connect binds, as the connect's station said them)
   let account = fn(ev : host_connects::ConnectInboundEvent, bind : base_codec::Json) -> (Option[InboundRun], String) {
-    connect_run(Some(w), self.db, owner, if ev.workspace != "" { Some(ev.workspace) } else { home }, None, fn() -> InboundRun { inbound_run(self.data, ev, bind, None) }, owner.wall_ms(w), bound=connect_bound(ev, bind))
+    let ws = if ev.workspace != "" { Some(ev.workspace) } else { home }
+    let runtime = if ev.explicit_runtime != "" { ev.explicit_runtime } else { ev.bind_runtime }
+    if runtime == "acp" {
+      if field(bind,"runtime") != "acp" { return (None,"The ACP connect must bind one enabled profile") }
+      let id = match acp_connect_profile(bind) { Some(id) => id; None => return (None,"The ACP connect must bind one enabled profile") }
+      let chosen_bind = if ev.explicit_model == "" { bind } else {
+        base_codec::json_obj([("profile",base_codec::json_str(id)),("model",base_codec::json_str(ev.explicit_model))])
+      }
+      let cfg = base_codec::json_obj(read_config_obj(w,self.data))
+      let run = match acp_connect_run(self.db,cfg,self.data,ws,home,chosen_bind) {
+        Some(r) => r
+        None => return (None,"The bound ACP profile is not available")
+      }
+      return match connect_account(Some(w),self.db,owner,ws,run,owner.wall_ms(w),bound=[id]) {
+        Ok(picked) => (Some(picked),"")
+        Err(e) => (Some(run),e)
+      }
+    }
+    connect_run(Some(w), self.db, owner, ws, None, fn() -> InboundRun { inbound_run(self.data, ev, bind, None) }, owner.wall_ms(w), bound=connect_bound(ev, bind))
   }
   let made : Array[String] = []
   let now = clock_now_ms(w)

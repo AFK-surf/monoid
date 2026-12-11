@@ -873,6 +873,7 @@ test("what_was_said_is_found_by_its_words_as_its_entries_change", async () => {
   // A database from before (none of it) has it filled from the entries held when opened.
   db().exec("DROP TRIGGER said_put; DROP TRIGGER said_drop; DROP TABLE said;");
   const d = await again();
+  await run(d.maintained);
   assert.deepEqual(found(d, "说法"), ["w/b 10 4 新的说法"]);
   assert.deepEqual(found(d, "排查"), ["w/a 7 1 排查登录很慢"]);
   runner.shutdown();
@@ -1433,12 +1434,14 @@ test("what_agents_said_in_slack_is_read_as_their_transcripts_are_written_kept_pa
   // A core before it held the transcript only: the table is made and filled as the database opens.
   db().run("DROP TABLE slack_said", []);
   let d = await again();
+  await run(d.maintained);
   assert.deepEqual(d.slackSaid("w/a", "k1").map((s) => [s.i, s.failed]), [[1, true]]);
   // One whose table had no `refused` yet: it is added and the table filled again, so what it kept says which it was.
   db().run("DROP TABLE slack_said", []);
   db().run("CREATE TABLE slack_said (station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT, user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, session, i, k))", []);
   db().run("INSERT INTO slack_said VALUES ('w/a', 'k1', 1, 0, 1, 'c1', NULL, NULL, 2000, 'C0OPS/1.2', '**好了**', 1)", []);
   d = await again();
+  await run(d.maintained);
   assert.deepEqual(d.slackSaid("w/a", "k1").map((s) => [s.i, s.failed, s.refused]), [[1, true, true]]);
   // Its transcript cut before it: it goes.
   d.putItems("transcript", "w/a", "k1", [], 0);
@@ -1465,6 +1468,7 @@ test("what_agents_said_in_slack_is_read_as_their_transcripts_are_written_kept_pa
   db().reads = [];
   d = await again();
   assert.equal(db().reads.some((q) => /FROM transcript/i.test(q)), false, "agent_identity upgrade must not read transcript rows into JS");
+  await run(d.maintained);
   assert.deepEqual(d.slackSaid("w/a", "k1").map((s) => [s.i, s.agentIdentity]), [[1, opus], [2, null], [3, null], [4, null]]);
   assert.deepEqual(d.slackNames("w/a"), [["U_KEPT", "Kept"]], "slack_who stays untouched during agent_identity upgrade");
   runner.shutdown();
@@ -2553,4 +2557,71 @@ test("an_outbox_aside_key_is_the_pion_cores", () => {
   // (`dirty_db_test.pion` holds the same two)
   assert.equal(outboxAsideKey("w/a", 102, "{"), "outbox-aside:w/a:102:021fb596db81e6d0");
   assert.equal(outboxAsideKey("ws/st", 7, "中文"), "outbox-aside:ws/st:7:72726d8818f69306");
+});
+
+test("a_patch_of_a_station's_readings_alone_writes_and_reads_nothing_and_shows_them_over_the_overview_kept", async () => {
+  const readings = (cpu: number, freeGb: number, formerly: string[] = []) => ({
+    machine: { cpu, memory: cpu * 3 },
+    disk: { freeBytes: freeGb * 1024 ** 3, totalBytes: 1000 * 1024 ** 3 },
+    processes: [{ name: "node", rssMb: cpu * 7 }],
+    copies: { to: cpu, formerly },
+  });
+  for (const size of [50, 500]) {
+    const { data, open, db, told, runner } = fresh();
+    await open();
+    try {
+      const notes = Array.from({ length: size }, (_, i) => `note ${i} of what a station says of itself, long enough to weigh`);
+      data.set(overview("w/a"), { id: "a", name: "Station A", notes, ...readings(1, 500) });
+      await run(data.written);
+      const kept = () => JSON.parse(String(db().all("SELECT json FROM station WHERE address = 'w/a' AND kind = 'overview'")[0]![0]));
+      const before = db().statements.length;
+      const reads = db().reads.length;
+      told.length = 0;
+      assert.equal(data.patchOverview("w/a", readings(2, 501), null), true);
+      assert.equal(data.patchOverview("w/a", readings(3, 502), null), true);
+      await run(data.written);
+      assert.equal(db().statements.length, before, "nothing written");
+      assert.equal(db().reads.length, reads, "nothing read: the overview kept is in memory");
+      assert.ok(told.some((t) => t.topic === "overview" && t.station === "w/a"), "its overview told");
+      assert.ok(!told.some((t) => t.topic.startsWith("$overview-")), "nothing made of the overview kept told");
+      assert.deepEqual((data.get(overview("w/a")) as J).machine, { cpu: 3, memory: 9 }, "shown: the latest");
+      assert.deepEqual(kept().machine, { cpu: 1, memory: 3 }, "kept: the readings of its last write");
+      for (const k of ["machine", "disk", "processes", "copies"]) assert.ok(k in kept(), `an older core reads ${k} of what is kept`);
+      // (anything else: written whole with the readings it says now)
+      assert.equal(data.patchOverview("w/a", { ...readings(4, 502), name: "Station A, renamed" }, null), true);
+      await run(data.written);
+      assert.deepEqual(kept().machine, { cpu: 4, memory: 12 });
+      assert.equal(kept().name, "Station A, renamed");
+      // (a disk across its step, 50 GiB of 1000 under a tenth, is written; within it, not)
+      const w1 = db().writes().length;
+      data.patchOverview("w/a", readings(4, 50), null);
+      await run(data.written);
+      assert.ok(db().writes().length > w1, "a disk across its step is written");
+      const w2 = db().writes().length;
+      data.patchOverview("w/a", readings(4, 51), null);
+      await run(data.written);
+      assert.equal(db().writes().length, w2, "a disk within its step is not written");
+      // (the stations a copy took the place of)
+      data.patchOverview("w/a", readings(4, 51, ["w/old"]), null);
+      await run(data.written);
+      assert.deepEqual(kept().copies.formerly, ["w/old"]);
+    } finally { runner.shutdown(); }
+  }
+});
+
+test("a_reading_the_overview_kept_never_had_taken_off_again_is_not_shown", async () => {
+  const { data, open, db, runner } = fresh();
+  await open();
+  try {
+    data.set(overview("w/a"), { id: "a", name: "Station A", machine: { cpu: 1 } });
+    await run(data.written);
+    const writes = db().writes().length;
+    data.patchOverview("w/a", { machine: { cpu: 2 }, copies: { to: 1 } }, null);
+    assert.deepEqual((data.get(overview("w/a")) as J).copies, { to: 1 }, "shown: its copies");
+    data.patchOverview("w/a", null, ["copies"]);
+    await run(data.written);
+    assert.equal("copies" in (data.get(overview("w/a")) as J), false, "taken off: not shown");
+    assert.deepEqual((data.get(overview("w/a")) as J).machine, { cpu: 2 });
+    assert.deepEqual(db().writes().slice(writes).filter((w) => /station/.test(w)), [], "nothing written of the station");
+  } finally { runner.shutdown(); }
 });

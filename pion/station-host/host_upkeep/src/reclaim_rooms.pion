@@ -390,6 +390,15 @@ pub fn relieve_orphan_transcripts_now(w : World, t : host_runtime::CancelToken, 
     }
   }
 
+  // Antigravity conversations no session names (`relieve_agy_orphans`, storage.ts `relieveAgyOrphans`).
+  if gone.length() < limit && !host_runtime::cancelled(t) {
+    for p in relieve_agy_orphans(db, data, now, limit - gone.length(), fn() -> Bool {
+      host_runtime::cancelled(t) || (!full && match disk_space(data) { Some((free, _)) => free >= low_bytes; None => false })
+    }) {
+      gone.push(p)
+    }
+  }
+
   Ok(gone)
 }
 

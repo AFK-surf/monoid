@@ -68,6 +68,9 @@ pub struct TranscriptState {
   mut timeline_clock : Int64
   pub mut timeline_reads : Int
   pub mut activity_scans : Int
+  spans : Map[String, TranscriptSpanCache]
+  mut span_clock : Int64
+  pub mut span_reads : Int
   // each session's live view (`link.lives`)
   views : Map[String, present::LiveView]
   // how far each goes as streams and reads said, past its summary (`#transcriptHeads`' `last`)
@@ -122,6 +125,9 @@ pub fn TranscriptState::new() -> TranscriptState {
     timeline_clock: 0L,
     timeline_reads: 0,
     activity_scans: 0,
+    spans: Map::new(),
+    span_clock: 0L,
+    span_reads: 0,
     views: Map::new(),
     heads: Map::new(),
     skipped: Map::new(),
@@ -170,6 +176,7 @@ fn tk_station_of(k : String) -> String {
 pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
   self.histories.clear()
   self.timelines.clear()
+  self.spans.clear()
   self.views.clear()
   self.heads.clear()
   self.skipped.clear()
@@ -205,6 +212,7 @@ pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[S
   let of = fn(k : String) -> Bool { stations.contains(tk_station_of(k)) }
   for k in self.histories.keys() { if of(k) { self.histories.remove(k) } }
   for k in self.timelines.keys() { if of(k) { self.timelines.remove(k) } }
+  for k in self.spans.keys() { if of(k) { self.spans.remove(k) } }
   for k in self.views.keys() { if of(k) { self.views.remove(k) } }
   for k in self.heads.keys() { if of(k) { self.heads.remove(k) } }
   for k in self.skipped.keys() { if of(k) { self.skipped.remove(k) } }
@@ -280,6 +288,7 @@ fn ClientCore::tr_stands(self : ClientCore, st : String, fence : (Int64, Int64))
 pub fn ClientCore::transcript_session_removed(self : ClientCore, st : String, key : String) -> Unit {
   let k = tk(st, key)
   self.transcripts.timelines.remove(k)
+  self.transcripts.spans.remove(k)
   self.transcripts.views.remove(k)
   self.transcripts.heads.remove(k)
   self.transcripts.skipped.remove(k)
@@ -483,11 +492,12 @@ fn ClientCore::transcript_latest_window(self : ClientCore, st : String, key : St
 
 /// The lowest of the stretch held unbroken down from a transcript's highest item held: from its span where it has no
 /// hole, else its numbers read a page at a time down from its highest, never those below the hole (a device that
-/// brought a router's whole transcript before holds hundreds of thousands there). None held, or none read: 0. Whether
-/// it has a hole is its count, which reads every number it holds: asked only by `transcript_next` of a transcript read
-/// whole (`transcript_whole`, while a chat reads what its agent said in Slack from it), once a bring.
+/// brought a router's whole transcript before holds hundreds of thousands there). None held, or none read: 0. The span
+/// is cached in memory through `transcript_span_cached` and maintained incrementally on `transcript_put_db` (1:1 with
+/// `client/core-ts/src/db/logs.ts` `#logSpans`), so SQLite is scanned at most once per `(station, session)` unless a
+/// cut, forget, eviction, or external write invalidates it.
 fn ClientCore::transcript_unbroken_low(self : ClientCore, st : String, key : String) -> Int {
-  let (lo, hi, held_n) = match store::transcript_span(self.db, st, key) {
+  let (lo, hi, held_n) = match self.transcript_span_cached(st, key) {
     Some(span) => span
     None => return 0
   }
@@ -936,7 +946,9 @@ fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, i
       let added : Array[Int] = []
       for item in items { added.push(item.0) }
       self.log_indices.committed(cached, before, self.db.write_generation(), added, cut_after)
-      self.transcript_timeline_committed(st, key, before_tr, self.station_searches.transcript_table_gen.gen, items, cut_after)
+      let after_tr = self.station_searches.transcript_table_gen.gen
+      self.transcript_timeline_committed(st, key, before_tr, after_tr, items, cut_after)
+      self.transcript_span_committed(st, key, before_tr, after_tr, fresh, cut_after)
       if said[0] {
         self.transcripts.slack_touched.set(tk(st, key), (st, key))
         self.transcripts.drop_slack_said_cache(tk(st, key))
@@ -945,6 +957,7 @@ fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, i
     _ => {
       self.log_indices.drop(cached)
       self.transcripts.timelines.remove(tk(st, key))
+      self.transcripts.spans.remove(tk(st, key))
       self.transcripts.drop_slack_said_cache(tk(st, key))
     }
   }
@@ -953,6 +966,7 @@ fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, i
 /// `forgetLog` of a transcript: its items and what they said in Slack gone.
 fn ClientCore::transcript_forget_db(self : ClientCore, st : String, key : String) -> Unit {
   self.transcripts.timelines.remove(tk(st, key))
+  self.transcripts.spans.remove(tk(st, key))
   store::transcript_forget(self.db, st, key)
   self.slack_forget_session(st, key)
 }

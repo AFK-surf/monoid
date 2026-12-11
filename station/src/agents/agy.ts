@@ -12,7 +12,7 @@ import { constants, watch, type FSWatcher, type Stats } from "node:fs";
 import { access, copyFile, cp, link as hardLink, lstat, mkdir, mkdtemp, open as openFile, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { devNull, tmpdir } from "node:os";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Duration, Effect, type Clock } from "effect";
@@ -20,9 +20,12 @@ import { liveClock, wall } from "../ops/fibers.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { link as linkPath } from "../ops/links.ts";
 import { log } from "../ops/log.ts";
+import { samePath, within } from "../ops/paths.ts";
+import { walkBounded } from "../ops/walk.ts";
 import { platform } from "../platform/index.ts";
 import { findStationPionBinary } from "../read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, peerHttpBase } from "../tools/http.ts";
+import { AGY_BRAIN_WALK, AGY_SCRATCH, type AgyKept, agyKept, agyLetGo, agyRemoveOneFs, withAgyLock } from "./agy-kept.ts";
 import { ACP_STALL_MS, AcpDriver, AcpSession, KeptTranscript, errorText, type AcpStart } from "./acp.ts";
 import { chars } from "./live.ts";
 import type { Events, Replayed } from "./own-process.ts";
@@ -76,61 +79,297 @@ export const agyConversations = (home: string) => join(geminiDir(home), "antigra
 let bringSeq = 0;
 
 /// Conversation `id` brought into the CLI's store of profile home `home` from another home beside it (the station's
-/// `homes/`) that kept it last: its database (and `-wal`), `annotations/<id>.pbtxt` and `brain/<id>/`
-/// (replica/carry.ts `cliKept`). A chat moved from another station comes with what its CLI kept under the id of the
-/// profile it ran on there, which may be known here by another (a login lent: `sh-…`); `session/load` finds the
-/// conversation only in the profile's own `--gemini-dir`. One that went from this profile to another and back (a
-/// quota's switch, a move there and back on another login) finds an older copy here: the home whose database or its
-/// `-wal` was written last is the one taken, here kept where none is later. What comes is that home's whole, never
-/// joined with what was here: its `-wal` with its database, or none (a `-wal` left beside a database it is not of is
-/// replayed into it, which the CLI then finds malformed, 2026-11-16), the `-shm` made again, `annotations` and `brain`
-/// as there. In the order that leaves a database here whole at every step: what was here of it out, the database put,
-/// then its `-wal`. The name of the home it came from; null where nothing was brought.
-export async function agyBringIn(home: string, id: string): Promise<string | null> {
+/// `homes/`) that kept it last: what the CLI keeps of it there (agy-kept.ts `agyKept`: its database and `-wal`,
+/// `annotations/<id>.pbtxt` and `brain/<id>/`, replica/carry.ts `cliKept`). A chat moved from another station comes with
+/// what its CLI kept under the id of the profile it ran on there, which may be known here by another (a login lent:
+/// `sh-…`); `session/load` finds the conversation only in the profile's own `--gemini-dir`. One that went from this
+/// profile to another and back (a quota's switch, a move there and back on another login) finds an older copy here: the
+/// home whose database or its `-wal` was written last is the one taken, here kept where none is later. What comes is
+/// that home's whole, never joined with what was here: its `-wal` with its database, or none (a `-wal` left beside a
+/// database it is not of is replayed into it, which the CLI then finds malformed, 2026-11-16), its `-journal` with it
+/// (a write that never ended, rolled back as SQLite first opens it here), the `-shm` made again, `annotations` and
+/// `brain` as there. In the order that leaves a database here whole at every step: what was here of it out, the database
+/// put, then its `-wal` or `-journal`. Once it is here as it was there, it goes from there where that is a home of the
+/// station's own (`<data>/homes` of the station's data directory `data`, taken from the caller, never guessed from a
+/// path): a conversation is kept in one home of the station, never a stale copy per account it ran on. A home elsewhere
+/// is only copied from. It stays there too where what came cannot be shown to be all of it: a `-journal` there (a write
+/// that never ended), its database or `-wal` written as it was copied, or here not as large as there. Under the
+/// station's lock of its conversations (`withAgyLock`) where the homes are its own. The name of the home it came from;
+/// null where nothing was brought.
+/// One another home writes (its database, brain or annotations) all the while it is copied (`AGY_BRING_TRIES`) is not
+/// brought: what was here stays as it was, and the opening fails, to be tried again (`copied`: between each copy and its
+/// check, where tests write the source).
+export async function agyBringIn(home: string, id: string, data: string | null = null, seams: { copied?: () => Promise<void> } = {}): Promise<string | null> {
   if (!SESSION_ID.test(id)) return null;
-  const cliOf = (h: string) => join(geminiDir(h), "antigravity-cli");
-  const here = cliOf(home);
   const homes = dirname(home);
-  let best: { name: string; cli: string; at: number } | null = null;
-  const mine = await lastWritten(here, id);
+  const realHomes = data === null ? null : await realpath(join(data, "homes")).catch(() => null);
+  const own = realHomes !== null && (await realpath(homes).catch(() => null)) === realHomes;
+  return own ? await withAgyLock(data!, () => bringIn(home, id, realHomes, seams)) : await bringIn(home, id, null, seams);
+}
+
+/// How many times a conversation is copied before it is given up on for being written meanwhile each time.
+export const AGY_BRING_TRIES = 3;
+
+/// Where a conversation's database, `-wal` and `-journal` are, each by size and time ("" where not): the same before and
+/// after it was copied, no writer was at it meanwhile.
+async function dbState(kept: AgyKept): Promise<string> {
+  const out: string[] = [];
+  for (const p of [kept.db[0]!, kept.db[1]!, kept.db[3]!]) {
+    const st = await stat(p).catch(() => null);
+    out.push(st === null ? "" : `${st.size}@${st.mtimeMs}`);
+  }
+  return out.join(" ");
+}
+
+/// Whether every destination path of a bringing (`db`, `annotations`, `brain`) stays owned by profile home `home`
+/// without traversing any symlink: returns the first offending path, or null when all are owned.
+async function unownedBringTarget(home: string, targets: readonly string[], realHomes: string | null): Promise<string | null> {
+  const root = dirname(join(home, "agy"));
+  let homeSt: Stats | null;
+  try {
+    homeSt = await lstat(root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return home;
+    homeSt = null;
+  }
+  if (homeSt === null) {
+    if (realHomes !== null) {
+      const realParent = await realpath(dirname(root)).catch(() => null);
+      if (realParent === null) return home;
+      const realHome = join(realParent, basename(root));
+      if (realHome === realHomes || !within(realHome, realHomes)) return home;
+    }
+    return null;
+  }
+  if (homeSt.isSymbolicLink() || !homeSt.isDirectory()) return home;
+  const realHome = await realpath(root).catch(() => null);
+  if (realHome === null) return home;
+  if (realHomes !== null && (realHome === realHomes || !within(realHome, realHomes))) return home;
+  for (const target of targets) {
+    let cur = target;
+    while (cur !== root) {
+      let st: Stats | null;
+      try {
+        st = await lstat(cur);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return target;
+        const parent = dirname(cur);
+        if (parent === cur) return target;
+        cur = parent;
+        continue;
+      }
+      if (st.isSymbolicLink()) return target;
+      const realCur = await realpath(cur).catch(() => null);
+      const rel = relative(root, cur);
+      if (realCur === null || rel === "" || rel.startsWith("..") || isAbsolute(rel) || !within(realCur, realHome) || !samePath(realCur, join(realHome, rel))) {
+        return target;
+      }
+      break;
+    }
+  }
+  return null;
+}
+
+/// Whether the brain a bringing would replace in `home` (all of it, or all but a scratch kept there) cannot be removed
+/// whole on the home's own file system: itself on another, or another mounted in it, or a part of it that could not be
+/// looked at (including when the bounded walk is truncated). Removing goes on the home's file system alone
+/// (`agyRemoveOneFs`), so refusing a truncated walk here aborts before any deletion and guarantees the destination
+/// brain is never half-deleted.
+async function brainNotReplaceable(home: string, here: AgyKept): Promise<boolean> {
+  const st = await lstat(here.brain, { bigint: true }).catch(() => null);
+  if (st === null || !st.isDirectory()) return false;
+  const homeSt = await lstat(dirname(join(home, "agy")), { bigint: true }).catch(() => null);
+  if (homeSt === null || st.dev !== homeSt.dev) return true;
+  const keepScratch = await lstat(here.scratch).then((s) => !s.isSymbolicLink(), () => false);
+  let failed = false;
+  const walked = await walkBounded(here.brain, (e) => (keepScratch && e.path === here.scratch ? "skip" : undefined), {
+    ...AGY_BRAIN_WALK,
+    onError: (_p, error) => void (error.code !== "ENOENT" && (failed = true)),
+  });
+  return walked.crossed > 0 || walked.truncated || failed;
+}
+
+async function bringIn(home: string, id: string, realHomes: string | null, seams: { copied?: () => Promise<void> }): Promise<string | null> {
+  const here = agyKept(home, id);
+  if (here === null) return null;
+  const homes = dirname(home);
+  let best: { name: string; home: string; at: number } | null = null;
+  const mine = await lastWritten(here);
   for (const name of (await readdir(homes).catch(() => [] as string[])).sort()) {
     const other = join(homes, name);
     if (other === home) continue;
-    const at = await lastWritten(cliOf(other), id);
-    if (at !== null && (mine === null || at > mine) && (best === null || at > best.at)) best = { name, cli: cliOf(other), at };
+    const kept = agyKept(other, id);
+    const at = kept === null ? null : await lastWritten(kept);
+    if (at !== null && (mine === null || at > mine) && (best === null || at > best.at)) best = { name, home: other, at };
   }
   if (best === null) return null;
-  const { name, cli } = best;
-  const db = join(here, "conversations", `${id}.db`);
-  await mkdir(join(here, "conversations"), { recursive: true });
-  const fromWal = (await there(join(cli, "conversations", `${id}.db-wal`))) ? join(cli, "conversations", `${id}.db-wal`) : null;
-  // (copied beside first, so that what was here goes only once all of it came; under names of its own, so that two
-  // bringing it at once, or one left by a failed one, are not each other's)
-  const n = ++bringSeq;
-  const dbBringing = `${db}.${process.pid}.${n}.bringing`;
-  const walBringing = `${db}-wal.${process.pid}.${n}.bringing`;
-  await cp(join(cli, "conversations", `${id}.db`), dbBringing, { preserveTimestamps: true });
-  if (fromWal !== null) await cp(fromWal, walBringing, { preserveTimestamps: true });
-  for (const [dir, entry] of [["annotations", `${id}.pbtxt`], ["brain", id]] as const) {
-    await rm(join(here, dir, entry), { recursive: true, force: true });
-    if (!(await there(join(cli, dir, entry)))) continue;
-    await mkdir(join(here, dir), { recursive: true });
-    await cp(join(cli, dir, entry), join(here, dir, entry), { recursive: true, preserveTimestamps: true });
+  const from = agyKept(best.home, id)!;
+  const [db, wal, shm, journal] = here.db as [string, string, string, string];
+  const unowned = await unownedBringTarget(home, [db, here.annotations, here.brain], realHomes);
+  if (unowned !== null) {
+    log.warn("agy", "a conversation was not brought in: a destination path is not owned by this profile home", { id, from: best.name, to: home, path: unowned });
+    throw new Error(`Antigravity conversation ${id} destination ${unowned} is not owned by this profile home`);
   }
-  await rm(`${db}-wal`, { force: true });
-  await rm(`${db}-shm`, { force: true });
-  await rename(dbBringing, db);
-  if (fromWal !== null) await rename(walBringing, `${db}-wal`);
-  log.info("agy", "a conversation brought into the profile's CLI from another home of the station", { id, from: name, to: home });
-  return name;
+  if (await brainNotReplaceable(home, here)) {
+    log.warn("agy", "a conversation was not brought in: its brain here has another file system in it", { id, from: best.name, to: home });
+    throw new Error(`Antigravity conversation ${id} brain in ${home} has another file system mounted in it, or a part that could not be looked at; nothing was brought in`);
+  }
+  await mkdir(dirname(db), { recursive: true });
+  const homeDev = (await lstat(dirname(join(home, "agy")), { bigint: true })).dev;
+  // (all of it copied beside first, under names of its own, so that two bringing it at once, or one left by a failed one,
+  // are not each other's; put in place only once the copy is shown to be what was there all the while: its database,
+  // -wal and -journal as large and as old after as before and the copy as large, and nothing of its brain or annotations
+  // written meanwhile, as an agent's background work may write its scratch, which nothing of SQLite tells. A brain too
+  // large to look through whole is not waited on: it is brought as copied, and never let go there)
+  const n = ++bringSeq;
+  const aside = (p: string) => `${p}.${process.pid}.${n}.bringing`;
+  const [dbBringing, walBringing, journalBringing, annotationsBringing, brainBringing] = [db, wal, journal, here.annotations, here.brain].map(aside) as [string, string, string, string, string];
+  const size = (p: string) => stat(p).then((s) => s.size, () => -1);
+  const dropBringing = () => Promise.all([dbBringing, walBringing, journalBringing, annotationsBringing, brainBringing].map((p) => agyRemoveOneFs(p, homeDev)));
+  let before = "";
+  let keptBefore: string | null = null;
+  let fromWal: string | null = null;
+  let fromJournal: string | null = null;
+  for (let tries = 1; ; tries++) {
+    await dropBringing();
+    before = await dbState(from);
+    keptBefore = await keptState(from);
+    fromWal = (await there(from.db[1]!)) ? from.db[1]! : null;
+    fromJournal = (await there(from.db[3]!)) ? from.db[3]! : null;
+    try {
+      await cp(from.db[0]!, dbBringing, { preserveTimestamps: true });
+      if (fromWal !== null) await cp(fromWal, walBringing, { preserveTimestamps: true });
+      if (fromJournal !== null) await cp(fromJournal, journalBringing, { preserveTimestamps: true });
+      for (const [to, of] of [[annotationsBringing, from.annotations], [brainBringing, from.brain]] as const) {
+        if (!(await there(of))) continue;
+        await mkdir(dirname(to), { recursive: true });
+        // (a link in it is copied as it says, so one relative to the brain still names its file here once it went there)
+        await cp(of, to, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+      }
+      await seams.copied?.();
+    } catch (error) {
+      await dropBringing();
+      throw error;
+    }
+    const pairs: [string, string][] = [[from.db[0]!, dbBringing], ...(fromWal === null ? [] : [[fromWal, walBringing] as [string, string]]), ...(fromJournal === null ? [] : [[fromJournal, journalBringing] as [string, string]])];
+    let steady = (await dbState(from)) === before && (keptBefore === null || (await keptState(from)) === keptBefore);
+    for (const [a, b] of pairs) steady = steady && (await size(a)) === (await size(b));
+    if (steady) break;
+    if (tries >= AGY_BRING_TRIES) {
+      await dropBringing();
+      log.warn("agy", "a conversation was not brought in: another home wrote it each time it was copied", { id, from: best.name, tries });
+      throw new Error(`Antigravity conversation ${id} was written in another home of the station while it was copied; try again`);
+    }
+  }
+  const brainSt = await lstat(here.brain).catch(() => null);
+  // (a scratch here stays as it is: one is here only where a bringing before did not let go of it, a copy of which may
+  // since have been taken back older; and then what is brought does not go from where it came either, so that neither
+  // home's scratch is lost)
+  const scratchHere = brainSt !== null && !brainSt.isSymbolicLink() && brainSt.isDirectory() && (await lstat(here.scratch).then((s) => !s.isSymbolicLink(), () => false));
+  // (swap all destination targets aside atomically before publishing the new conversation, rolling back in strict LIFO
+  // order on any failure so brain, annotations, and database are never torn; reclaim old targets best-effort on the
+  // home's file system only after the entire publish succeeds)
+  const replacing = (p: string) => `${p}.${process.pid}.${n}.replacing`;
+  const [dbOld, walOld, shmOld, journalOld, annotationsOld, brainOld] = [db, wal, shm, journal, here.annotations, here.brain].map(replacing) as [string, string, string, string, string, string];
+  const undo: Array<() => Promise<void>> = [];
+  const movedOlds: string[] = [];
+  const moveAside = async (live: string, old: string): Promise<boolean> => {
+    if (!(await lstat(live).then(() => true, () => false))) return false;
+    await rename(live, old);
+    movedOlds.push(old);
+    undo.push(() => rename(old, live));
+    return true;
+  };
+  const place = async (staged: string, live: string): Promise<void> => {
+    await rename(staged, live);
+    undo.push(() => rename(live, staged));
+  };
+  try {
+    if (brainSt !== null) await moveAside(here.brain, brainOld);
+    if (scratchHere) {
+      if (!(await there(brainBringing))) await mkdir(brainBringing, { recursive: true });
+      await agyRemoveOneFs(join(brainBringing, AGY_SCRATCH), homeDev);
+      await rename(join(brainOld, AGY_SCRATCH), join(brainBringing, AGY_SCRATCH));
+      undo.push(() => rename(join(brainBringing, AGY_SCRATCH), join(brainOld, AGY_SCRATCH)));
+      await place(brainBringing, here.brain);
+    } else if (await there(brainBringing)) {
+      await place(brainBringing, here.brain);
+    }
+    await moveAside(here.annotations, annotationsOld);
+    if (await there(annotationsBringing)) await place(annotationsBringing, here.annotations);
+    await moveAside(wal, walOld);
+    await moveAside(shm, shmOld);
+    await moveAside(journal, journalOld);
+    await moveAside(db, dbOld);
+    await place(dbBringing, db);
+    if (fromWal !== null) await place(walBringing, wal);
+    if (fromJournal !== null) await place(journalBringing, journal);
+  } catch (error) {
+    const rollbackErrors: string[] = [];
+    for (let i = undo.length - 1; i >= 0; i--) {
+      try {
+        await undo[i]!();
+      } catch (rollbackError) {
+        rollbackErrors.push(errorText(rollbackError));
+      }
+    }
+    if (rollbackErrors.length === 0) {
+      await dropBringing();
+      throw error;
+    }
+    log.error("agy", "failed to roll back bringing in a conversation; recovery files kept", {
+      id,
+      from: best.name,
+      to: home,
+      error: errorText(error),
+      rollbackErrors,
+    });
+    throw new Error(`Antigravity conversation ${id} bring-in failed (${errorText(error)}) and rollback failed (${rollbackErrors.join("; ")}); recovery files kept`);
+  }
+  await Promise.all(movedOlds.map((p) => agyRemoveOneFs(p, homeDev).catch(() => 0)));
+  if (movedOlds.includes(brainOld) && (await lstat(brainOld).then(() => true, () => false))) {
+    log.warn("agy", "old brain left behind after bringing in a conversation", { id, from: best.name, to: home, path: brainOld });
+  }
+  const brainSteady = keptBefore !== null && !scratchHere;
+  log.info("agy", "a conversation brought into the profile's CLI from another home of the station", { id, from: best.name, to: home });
+  // What was brought goes from where it came, where that is a home of the station's own, once nothing there wrote it as
+  // it was copied, no write of it there was left half done (a `-journal`), its database (and `-wal`) here are as large as
+  // there and its brain is here whole (looked through as it was copied, no scratch of here's kept instead): what is left
+  // there was only ever loaded again by another bringing in, which takes this one now. Else it stays there, a copy too
+  // many rather than a conversation lost.
+  if (realHomes === null) return best.name;
+  const same = async (a: string, b: string) => (await stat(a).then((s) => s.size, () => -1)) === (await stat(b).then((s) => s.size, () => -2));
+  const whole = brainSteady && fromJournal === null && (await dbState(from)) === before && (await same(db, from.db[0]!)) && (fromWal === null || (await same(wal, fromWal))) && (!(await there(from.brain)) || (await there(here.brain)));
+  if (!whole) log.warn("agy", "a conversation brought in stays where it came from too: what came is not shown to be all of it", { id, from: best.name, journal: fromJournal !== null, brainUnknown: keptBefore === null, scratchKept: scratchHere });
+  else {
+    const freed = await agyLetGo(from, realHomes).catch((error) => {
+      log.warn("agy", "a conversation brought in was not let go where it came from", { id, from: best.name, error: (error as Error).message });
+      return 0;
+    });
+    if (freed > 0) log.info("agy", "a conversation brought in let go where it came from", { id, from: best.name, freed });
+  }
+  return best.name;
 }
 
-/// When the CLI at `cli` last wrote conversation `id` (its database's time, or its `-wal`'s where later); null where it
-/// keeps none.
-async function lastWritten(cli: string, id: string): Promise<number | null> {
-  const db = await stat(join(cli, "conversations", `${id}.db`)).catch(() => null);
+/// What a conversation's brain and annotations are (every entry by its kind, size and time, as the walk reaches them),
+/// to tell whether any of it was written between two looks; null where its brain cannot be looked through whole.
+async function keptState(kept: AgyKept): Promise<string | null> {
+  const parts: string[] = [];
+  const ann = await lstat(kept.annotations).catch(() => null);
+  parts.push(ann === null ? "" : `${ann.size}@${ann.mtimeMs}`);
+  let failed = false;
+  const walked = await walkBounded(kept.brain, (e) => {
+    if (e.stats !== null) parts.push(`${e.rel}:${e.directory ? "d" : e.symlink ? "l" : "f"}:${e.stats.size}@${e.stats.mtimeNs}`);
+  }, { stat: true, ...AGY_BRAIN_WALK, onError: (_p, error) => void (error.code !== "ENOENT" && (failed = true)) });
+  return walked.truncated || walked.crossed > 0 || failed ? null : parts.join("\n");
+}
+
+/// When a home's CLI last wrote a conversation (its database's time, or its `-wal`'s where later); null where it keeps
+/// none.
+async function lastWritten(kept: AgyKept): Promise<number | null> {
+  const db = await stat(kept.db[0]!).catch(() => null);
   if (db === null) return null;
-  const wal = await stat(join(cli, "conversations", `${id}.db-wal`)).catch(() => null);
+  const wal = await stat(kept.db[1]!).catch(() => null);
   return Math.max(db.mtimeMs, wal?.mtimeMs ?? 0);
 }
 
@@ -700,7 +939,8 @@ export async function agyRenew(home: string, command = "agy"): Promise<void> {
     await mkdir(join(gemini, "antigravity-cli"), { recursive: true });
     const marked = agyTokenIn(gemini);
     await writePrivateSoon(marked, JSON.stringify({ ...parsed, token: { ...parsed.token, expiry: "1970-01-01T00:00:00Z" } }));
-    const env: Record<string, string> = { ...cleanEnv(SCRUBBED), HOME: dir, ANTIGRAVITY_GEMINI_DIR: gemini, AGY_CLI_DISABLE_AUTO_UPDATE: "1", ...AGY_FILE_TOKENS };
+    // (Windows: `agy models` takes no `--gemini-dir` and Go's `os.UserHomeDir()` reads `USERPROFILE`, ignoring `HOME`.)
+    const env: Record<string, string> = { ...cleanEnv(SCRUBBED), HOME: dir, USERPROFILE: dir, ANTIGRAVITY_GEMINI_DIR: gemini, AGY_CLI_DISABLE_AUTO_UPDATE: "1", ...AGY_FILE_TOKENS };
     await new Promise<void>((resolve, reject) => {
       execFile(command, ["models"], { env, cwd: dir, timeout: 30_000 }, (error) => (error ? reject(error) : resolve()));
     });
@@ -1312,15 +1552,20 @@ const AGY_NO_CATALOG_PROBE_MS = 5_000;
 async function probeAgyNoCatalog(command: string, options: OpenOptions, signal?: AbortSignal): Promise<string | null> {
   if (signal?.aborted) return null;
   if (!(await access(agyToken(options.profile.home)).then(() => true, () => false))) return null;
-  const baseEnv: Record<string, string> = keepLocal({
+  const lookupEnv: Record<string, string> = keepLocal({
     ...cleanEnv([...SCRUBBED, "SSH_CONNECTION"]),
     ...expandRoute(profileEnv(options.profile, "agy"), options.route),
   });
-  baseEnv.HOME = agyHome(options.profile.home);
-  baseEnv.ANTIGRAVITY_GEMINI_DIR = geminiDir(options.profile.home);
-  Object.assign(baseEnv, AGY_FILE_TOKENS);
-  baseEnv.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
-  const runEnv = await withShellCommand(command, baseEnv, baseEnv);
+  const baseEnv: Record<string, string> = {
+    ...lookupEnv,
+    HOME: agyHome(options.profile.home),
+    // (Windows: `agy -p /usage` takes no `--gemini-dir` and Go's `os.UserHomeDir()` reads `USERPROFILE`, ignoring `HOME`.)
+    USERPROFILE: agyHome(options.profile.home),
+    ANTIGRAVITY_GEMINI_DIR: geminiDir(options.profile.home),
+    ...AGY_FILE_TOKENS,
+    AGY_CLI_DISABLE_AUTO_UPDATE: "1",
+  };
+  const runEnv = await withShellCommand(command, baseEnv, lookupEnv);
   if (signal?.aborted) return null;
   const r = await platform.runnableSoon(command, ["--log-file", devNull, "-p", "/usage", "--output-format", "json"], runEnv as NodeJS.ProcessEnv);
   if (signal?.aborted) return null;
@@ -1456,7 +1701,7 @@ export class AgyDriver extends AcpDriver<AgySession> {
   private async ensureConversation(home: string, id: string): Promise<void> {
     if (!SESSION_ID.test(id)) return;
     if (this.lost.has(id)) throw new Error(`Antigravity conversation ${id} lost its trajectory in its CLI's store`);
-    await agyBringIn(home, id);
+    await agyBringIn(home, id, this.data);
     if (!(await there(join(agyConversations(home), `${id}.db`)))) throw new Error(`no Antigravity conversation ${id} in its CLI's store`);
   }
 
@@ -2182,16 +2427,10 @@ export class AgySession extends AcpSession {
     if (home === null && dir === null) return Promise.resolve();
     const targets: string[] = [];
     if (dir !== null) targets.push(dir);
-    if (home !== null && id !== "" && SESSION_ID.test(id)) {
-      const cli = join(geminiDir(home), "antigravity-cli");
-      targets.push(
-        join(cli, "conversations", `${id}.db`),
-        join(cli, "conversations", `${id}.db-wal`),
-        join(cli, "conversations", `${id}.db-shm`),
-        join(cli, "annotations", `${id}.pbtxt`),
-        join(cli, "brain", id),
-      );
-    }
+    // (what the CLI kept of it, agy-kept.ts `agyKept`; one ended before it got here is found by its station on a low
+    // disk instead, ops/storage.ts `relieveOrphanTranscripts`)
+    const kept = home !== null && id !== "" && SESSION_ID.test(id) ? agyKept(home, id) : null;
+    if (kept !== null) targets.push(...kept.db, kept.annotations, kept.brain);
     this.#textOnlyCleanup = Promise.all(targets.map((p) => rm(p, { recursive: true, force: true }).catch(() => {}))).then(() => undefined);
     return this.#textOnlyCleanup;
   }

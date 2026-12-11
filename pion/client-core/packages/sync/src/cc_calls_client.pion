@@ -139,7 +139,7 @@ fn ClientCore::call_client_metric(self : ClientCore, id : Int64, params : base_c
     Err(e) => return client_params_err(id, e)
   }
   let kind = param_str(p, "kind")
-  if kind != "bar_switch" && kind != "ui_hang_summary" && kind != "first_page" && kind != "first_page_ready" && kind != "chat_open" {
+  if kind != "bar_switch" && kind != "ui_hang_summary" && kind != "first_page" && kind != "first_page_ready" && kind != "chat_open" && kind != "interaction" {
     return client_params_err(id, invalid_params(i18n_params_invalid(self.lang, "invalid metric kind: " + kind)))
   }
   let ms = match p.get("duration_ms") {
@@ -181,6 +181,9 @@ fn ClientCore::call_client_metric(self : ClientCore, id : Int64, params : base_c
     if flag("cut") || flag("failed") || ms >= 250.0 || n % 5 == 0 {
       self.client_span("bar.switch", with_attrs([("stillfail.duration_ms", rounded)]))
     }
+  } else if kind == "interaction" {
+    // (each one: only those that waited are told, so its spread is the whole of theirs; `execute.ts` `clientMetric`)
+    self.client_span("ui.interaction", with_attrs([("stillfail.duration_ms", rounded)]))
   } else if kind == "first_page" || kind == "first_page_ready" || kind == "chat_open" {
     // (from the core's own first step to now, `stillfail.since_core_ms`, after the page's own attributes; the first
     // page's, what it shows come after it was let in, a chat opened: `execute.ts` `clientMetric`)
@@ -390,10 +393,7 @@ fn ClientCore::evaluate_connects_topic(self : ClientCore, id : Int64, topic : pr
     stations.push(present::ConnectsStation::{ station: s.address, name: s.name, online: s.online, overview, refused })
   }
   let me = if self.viewer_marks.me == "" { None } else { Some(self.viewer_marks.me) }
-  let members = match self.choose_workspace(ws) {
-    Some(view) => present::cj_arr(view, "members")
-    None => []
-  }
+  let members = self.live_members_index(ws)
   let mine = match topic.param("mine") { Some(base_codec::Json::Bool(b)) => b; _ => false }
   let held = present::connects_view(stations, me, members, mine, self.station_clock())
   Some(protocol::CoreEvent::Value(id, self.with_offline_connects(ws, infos, self.with_hub_connects(ws, held, mine), mine), None))

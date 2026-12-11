@@ -288,6 +288,16 @@ pub fn workspace_switch_node(v : view::View, src : Source, opens : (Source, Stri
   })
   |> ignore
   let cap : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  // (the moment of the switch whose wait is timed as a wait of the interaction that asked it: interaction_wait_began;
+  // none -1)
+  let timed : signals::Ref[Double] = signals::ref_new(-1.0)
+  let timed_end = fn(at : Double, cut : Bool, cancelled : Bool) {
+    if timed.v >= 0.0 && (at < 0.0 || timed.v == at) {
+      timed.v = -1.0
+      interaction_wait_ended(cut, cancelled, [])
+    }
+  }
+  v.owns(fn() { timed_end(-1.0, false, true) }) |> ignore
   v.reacts(fn() {
     let (ws, at) = switch_asked.v.get()
     switch_held_more.v.get() |> ignore
@@ -313,15 +323,28 @@ pub fn workspace_switch_node(v : view::View, src : Source, opens : (Source, Stri
           done
         }
         if done {
+          timed_end(at, false, false)
+          timed_end(-1.0, false, true)
           switch_pick(v)
         } else {
-          cap.v = v.at_moment(at + switch_wait_ms, fn() { switch_pick(v) }, loc="src/sfbase/workspace_switch.pion@stillfail")
+          // (another switch asked while this one waited: that one given up)
+          if timed.v != at {
+            timed_end(-1.0, false, true)
+            if interaction_wait_began("switch", app.nav.top()) {
+              timed.v = at
+            }
+          }
+          cap.v = v.at_moment(at + switch_wait_ms, fn() {
+            timed_end(at, true, false)
+            switch_pick(v)
+          }, loc="src/sfbase/workspace_switch.pion@stillfail")
           if more {
             switch_held_more.v.set(switch_held_more.v.untracked() + 1)
           }
         }
       }
-      None => ()
+      // (no switch waits any more, none picked by this node: what was timed given up)
+      None => timed_end(-1.0, false, true)
     }
   })
   let hand : signals::Ref[() -> Unit] = signals::ref_new(fn() { })

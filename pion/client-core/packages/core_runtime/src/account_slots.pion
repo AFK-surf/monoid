@@ -240,6 +240,7 @@ fn slots_mounted(sess : RuntimeSession) -> Bool {
 /// A new slot's session on `core` (signed out, its `:memory:` database `db`), sharing what the device has once with
 /// `dev`'s.
 fn new_slot_runtime_session(dev : RuntimeSession, db : sql::Sql, core : sync::ClientCore) -> RuntimeSession {
+  core.router.set_unseen_later(true)
   RuntimeSession::{
     ..dev,
     db: db,
@@ -290,6 +291,7 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
   let transport = if is_loopback_http_url(dev.origin) { sync::shell_http_transport(dev.sh, dev.origin) } else { offline_transport() }
   // (one connection, one generation space: what goes out of any account's core said under the same `authGen`s)
   let core = sync::ClientCore::new("", "", dev.core.rt, db, transport, fn() -> Unit {}, shared_auth=Some(dev.core.auth))
+  core.defer_station_wants()
   core.utc_offset_min = dev.core.utc_offset_min
   core.utc_offset_at = Some(fn(at : Int64) -> Int { pion_core_utc_offset_min(at) })
   core.set_spent_clock_us(Some(fn() -> Int64 { pion_core_mono_us() }))

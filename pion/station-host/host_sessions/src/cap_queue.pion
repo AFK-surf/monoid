@@ -99,6 +99,26 @@ fn CapQueue::force_jump(self : CapQueue, key : String) -> Unit {
   self.state.unlock()
 }
 
+// The chats a person started past their account's concurrency cap: one text each with Node store.ts
+// `CAP_ADMITTED` / `CAP_ADMIT`, read by its key.
+let CAP_ADMITTED_SQL : String = "SELECT profile FROM cap_admitted WHERE session = ?1"
+let CAP_ADMIT_SQL : String = "INSERT OR REPLACE INTO cap_admitted (session, profile, at) VALUES (?1, ?2, ?3)"
+
+/// The profile `key` was started on past its account's concurrency cap by a person, on which the cap never queues it
+/// again; "" for none (or a store from before without the table).
+fn cap_admitted(db : sql_db::Db, key : String) -> String {
+  match db.first(CAP_ADMITTED_SQL, [base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r, "profile")
+    _ => ""
+  }
+}
+
+/// `key` was started on `profile` past its account's concurrency cap, as a person asked (`cap_admitted`).
+fn cap_admit(db : sql_db::Db, key : String, profile : String, now_ms : Int64) -> Unit {
+  if profile == "" || cap_admitted(db, key) == profile { return }
+  let _ = db.run(CAP_ADMIT_SQL, [base_codec::json_str(key), base_codec::json_str(profile), base_codec::json_int64(now_ms)])
+}
+
 /// Formats the localized `accountCapPaused` / `accountCapProtectionPaused` notice text and code.
 fn cap_paused_notice_payload(words : host_upkeep::Words, info : CapPausedInfo) -> (String, base_codec::Json) {
   let key = if info.protection { "station.notice.accountCapProtectionPaused" } else { "station.notice.accountCapPaused" }
@@ -292,7 +312,15 @@ fn cap_check_and_enqueue(
     Some(prev) if person_ts != "" && person_ts != prev => owner.failover.cap_queue.force_jump(key)
     _ => ()
   }
-  if owner.failover.cap_queue.take_forced(key) { return Some(prof_id) }
+  // Started past the cap as a person asked: on that profile the cap never queues it again (Node `Store.capAdmitted`).
+  if owner.failover.cap_queue.take_forced(key) {
+    cap_admit(db, key, prof_id, now_ms)
+    return Some(prof_id)
+  }
+  if cap_admitted(db, key) == prof_id {
+    let _ = owner.failover.cap_queue.remove(key)
+    return Some(prof_id)
+  }
   let (prof, prof_name, cap_opt, active, protection, _acc_key) = match cap_account_state(w_opt, db, owner, cfg, prof_id, key) {
     Some(v) => v
     None => { let _ = owner.failover.cap_queue.remove(key); return Some(prof_id) }
@@ -313,11 +341,16 @@ fn cap_check_and_enqueue(
           None => true
         }
         if next_ok {
-          let _ = owner.failover.cap_queue.remove(key)
-          let _ = db.run("UPDATE sessions SET profile=?1,runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL", [base_codec::json_str(next_p.id), base_codec::json_str(key), base_codec::json_str(prof_id)])
-          row.set("profile", base_codec::json_str(next_p.id))
-          row.set("runtime_session_id", base_codec::json_null())
-          return Some(next_p.id)
+          // (let go on it only once its row says it: a switch that wrote nothing, another write having moved the session,
+          // or failed, leaves it on its account and its place in the queue, judged again as its next round reads it)
+          match switch_session_profile(db, key, row, next_p.id, from=Some(prof_id)) {
+            Ok(1) => {
+              row_switched(db, key, row, rt, next_p.id)
+              let _ = owner.failover.cap_queue.remove(key)
+              return Some(next_p.id)
+            }
+            _ => return None
+          }
         }
       }
       _ => ()

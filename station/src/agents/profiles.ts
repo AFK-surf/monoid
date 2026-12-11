@@ -3,6 +3,7 @@
 // needs there plus the profile's own variables, which win). A profile here is config.json's, its home made absolute.
 import { join } from "node:path";
 import { KIMI_TOKEN_FILE } from "../accounts/kimi.ts";
+import { acpLocal } from "./generic-acp-profile.ts";
 import { runtimeKind, type Profile, type RuntimeKind } from "./runtime.ts";
 import { cleanEndpoint, endpoints, find, runtimesOf, type Endpoints, type Source } from "./providers.ts";
 
@@ -251,6 +252,7 @@ export const servedAt = <P extends Profile>(p: P, address: string): P => ({ ...p
 /// Claude Code, DeepSeek Harness and Pi, a provider's what it speaks; a subscription (and custom variables) the runtime
 /// it was made for (Pi's: the Google AI Ultra plan).
 export function profileRuntimes(p: Profile): Runtime[] {
+  if (p.runtime === "acp") return acpLocal(p) ? ["acp"] : [];
   const kind = accessKind(p);
   if (kind === "service") return [];
   if (kind === "api-provider") {

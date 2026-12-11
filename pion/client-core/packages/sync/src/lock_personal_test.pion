@@ -730,8 +730,8 @@ test "chain.retire Phase 1 client reader (Refs #11352): standing outside, approv
   let r = lw_entry(pseed, "person:u-alice", 1, Some(gh), 100.0, "chain.retire", form::Json::Obj([("by", lw_s("device"))]))
   let retired = [g, r]
   lw_must(personal_is_retired(retired), "is_retired true")
-  lw_must(personal_valid_retired(retired, "u-alice"), "valid_retired true")
-  lw_must(personal_check_active(retired, "u-alice").is_none(), "check_active excludes retired")
+  lw_must(personal_valid_retired(retired, "u-alice", native_person_crypto()), "valid_retired true")
+  lw_must(personal_check_active(retired, "u-alice", native_person_crypto()).is_none(), "check_active excludes retired")
   // Unpinned device ignores retired chain from stations — including mixed stale prefix + retired in EITHER order (Astra P1-4)
   let (best, _) = core.personal_best([retired], native_person_crypto())
   lw_must(best.length() == 0, "unpinned ignores retired chain")
@@ -748,9 +748,9 @@ test "chain.retire Phase 1 client reader (Refs #11352): standing outside, approv
     ("label", lw_s("d2")),
   ]))
   let winning = [g, add_d2]
-  let rr1 = personal_retired_roots_of("u-alice", [retired, winning])
+  let rr1 = personal_retired_roots_of("u-alice", [retired, winning], native_person_crypto())
   lw_must(!rr1.contains(gh), "retire-first beside winning add_d2 must not mark root retired")
-  let rr2 = personal_retired_roots_of("u-alice", [winning, retired])
+  let rr2 = personal_retired_roots_of("u-alice", [winning, retired], native_person_crypto())
   lw_must(!rr2.contains(gh), "add-first beside losing device retire must not mark root retired")
   let (best_w1, _) = core.personal_best([retired, winning], native_person_crypto())
   lw_must(best_w1.length() == 2, "retire-first beside winning add_d2 selects winning branch")
@@ -784,8 +784,8 @@ test "chain.retire Phase 1 client reader (Refs #11352): standing outside, approv
   let rec_ret = lw_entry(rec_seed, "person:u-alice", 3, Some(a3h), 104.0, "chain.retire", form::Json::Obj([("by", lw_s("recovery"))]))
   let br_stolen = [g_rec, a2, stolen_rm1]
   let br_ret = [g_rec, a2, a3, rec_ret]
-  lw_must(personal_retired_roots_of("u-alice", [br_stolen, br_ret]).contains(grh), "stolen-first: genesis recovery retire marks root retired")
-  lw_must(personal_retired_roots_of("u-alice", [br_ret, br_stolen]).contains(grh), "retire-first: genesis recovery retire marks root retired")
+  lw_must(personal_retired_roots_of("u-alice", [br_stolen, br_ret], native_person_crypto()).contains(grh), "stolen-first: genesis recovery retire marks root retired")
+  lw_must(personal_retired_roots_of("u-alice", [br_ret, br_stolen], native_person_crypto()).contains(grh), "retire-first: genesis recovery retire marks root retired")
   let (b_dom1, _) = core.personal_best([br_stolen, br_ret], native_person_crypto())
   lw_must(b_dom1.length() == 0, "stolen-first: unpinned ignores root retired by higher-depth recovery")
   let (b_dom2, _) = core.personal_best([br_ret, br_stolen], native_person_crypto())

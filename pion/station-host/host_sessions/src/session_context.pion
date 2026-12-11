@@ -6,6 +6,7 @@ import "host_upkeep"
 import "readops_core"
 import "sql_db"
 import "station_drivers"
+import "station_store"
 import "station_sys"
 
 // A session's context cleared by a person (hub.ts `clear`, the actor's `clear_now`), and what its next conversation is
@@ -131,15 +132,17 @@ fn told_long_chat(db : sql_db::Db, key : String) -> Option[String] {
 // `long-chat.test.ts`: when context compacts in a long chat (> LONG_CHAT messages), steer the active
 // steerable turn immediately with a station notice; otherwise (or if steer is refused) queue a one-shot
 // note to prepend to the next prompt in `start_runner`, consumed only once `Request::Written` confirms delivery.
-fn handle_compacted(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Bool {
+fn handle_compacted(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms~ : Int64 = 0L) -> Bool {
   let long_note = match told_long_chat(db, key) {
     Some(n) => n
     None => return false
   }
   match owner.active.get(key) {
     Some(run) if (turn == "" || run.turn == turn) && run.steerable => {
-      let steer_text = "<message via=\"station\">\n" + long_note + "\n</message>"
-      if run.input.try_send(user_line(steer_text)) {
+      // (a station notice as every one is said: actor_run_events.pion `longChat`, `nextTs`)
+      owner.notices.serial += 1L
+      let steer_text = station_notice_message(InboxNotice::{ id: owner.notices.serial, at: now_ms, text: long_note })
+      if run.try_steer(user_line(steer_text), now_ms) {
         return true
       }
     }
@@ -182,20 +185,24 @@ fn starts_afresh_for(
   let told = match threads_told_of(db, key) { Ok(t) => t; Err(_) => (none, false) }
   let threads = told_addresses(told)
   let list = threads.join(", ")
-  Some(
-    "This is a new conversation: your earlier one in this session is no longer used. Before you act on what comes below, read back from it what you need: session_history with chat " +
-    key +
-    " (the latest entries first; older ones with before)" +
-    (if threads.length() == 0 { "" } else { ", and chat_history for " + list }) +
-    ".",
-  )
+  let note = "This is a new conversation: your earlier one in this session is no longer used. Before you act on what comes below, read back from it what you need: session_history with chat " +
+  key +
+  " (the latest entries first; older ones with before)" +
+  (if threads.length() == 0 { "" } else { ", and chat_history for " + list }) +
+  "."
+  // (a long chat's people's words read back too, as a chat gone on afresh is told: actor.ts `promptFor` `longChat`)
+  match told_long_chat(db, key) {
+    Some(long) => Some(note + "\n\n" + long)
+    None => Some(note)
+  }
 }
 
 // A prompt line (runner.pion `user_line`) with `note` before what it says (actor.ts `promptFor`).
 fn noted_prompt(prompt : String, note : String) -> String {
   let j = match base_codec::json_parse(prompt.trim()) { Ok(j) => j; Err(_) => return prompt }
   match prop(prop(j,"message"),"content") {
-    Arr(items) if items.length() > 0 => user_line(note + "\n\n" + field(items[0],"text"))
+    // (the prompt noted keeps its delivery line only before the note: inbound_timed_line puts one there)
+    Arr(items) if items.length() > 0 => user_line(note + "\n\n" + inbound_untimed(field(items[0],"text")))
     _ => prompt
   }
 }
@@ -361,10 +368,11 @@ fn recheck_cold_context_in_tx(db : sql_db::Db, key : String, left : String, now 
 fn clear_context_in_tx(db : sql_db::Db, key : String, left : String, notice : String, said : String, at : Int64) -> Result[Bool,sql_db::SqlError] {
   let k = base_codec::json_str(key)
   let id = base_codec::json_str(left)
-  let now = sql_db::int64_to_json(at)
   let changed = db.run("UPDATE sessions SET compactions=NULL,runtime_session_id=NULL WHERE key=?1 AND runtime_session_id=?2",[k,id])?
   if changed == 0 { return Ok(false) }
-  let _ = db.run("INSERT INTO runtime_sessions (session_key,id,profile,at,runtime) SELECT key,?2,profile,?3,runtime FROM sessions WHERE key=?1 ON CONFLICT (session_key,id) DO NOTHING",[k,id,now])?
+  // (its account not said, as Node's actor says none (sessions_actors `ranIn` with null): the runtime session keeps the
+  // account it ran on, which the session may have left since without running on the new one yet)
+  let _ = station_store::ran_in(db,key,left,None,at)?
   let _ = post_session_notice_in_tx(db,said,key,notice,false,at)?
   Ok(true)
 }
@@ -401,6 +409,10 @@ fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : Stri
     Ok(v) => v
     Err(e) => if e == CLAUDE_LOGIN_WAITING { return Ok(()) } else { return Err(e) }
   }
+  // (none warmed where its next start goes on afresh, on another account or runtime than its runtime session's: that
+  // start is told to read back, turns.pion `turn_afresh_plan`)
+  match turn_afresh_plan(db,owner,row,key,false) { (Some(_),_,_) => return Ok(()); _ => () }
+  runtime_session_opening(db,key,row,owner.wall_ms(w))
   let (spec,home,instructions) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,row,lent,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=claude_mcp_servers_for(w,db,owner,row),lent_renews=renews,plugin_tools=claude_plugins_mounted(db,owner,row))?
   let inbox : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }

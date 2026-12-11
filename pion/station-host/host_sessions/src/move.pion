@@ -479,10 +479,10 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
       let rest = strip_station_arg(args)
       let res = if action == "move" || action == "back" {
         let told = "tool:" + action + ":" + host_upkeep::random_hex(6)
-        let req = base_codec::json_obj([("method",base_codec::json_str("move.tool")),("workspace",base_codec::json_str(eff_ws)),("args",rest),("told",base_codec::json_str(told))])
+        let req = base_codec::json_obj([("method",base_codec::json_str("move.tool")),("workspace",base_codec::json_str(eff_ws)),("args",rest),("told",base_codec::json_str(told)),("wake",base_codec::json_bool(true))])
         self.ask_step(lang,plane,eff_ws,at_id,req,told)
       } else {
-        let req = base_codec::json_obj([("method",base_codec::json_str("move.tool")),("workspace",base_codec::json_str(eff_ws)),("args",rest)])
+        let req = base_codec::json_obj([("method",base_codec::json_str("move.tool")),("workspace",base_codec::json_str(eff_ws)),("args",rest),("wake",base_codec::json_bool(true))])
         ask_station(lang,plane,eff_ws,at_id,req,None)
       }
       return match res { Ok(ans) => Ok(base_codec::json_stringify(ans)); Err(e) => Err(e) }

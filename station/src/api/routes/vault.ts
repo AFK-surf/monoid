@@ -42,6 +42,11 @@ export type VaultDeps = {
 const refuse = (status: number, code: string, error: string, more: Record<string, unknown> = {}): Answer =>
   json(status, JSON.stringify(refusalFields(error, vaultRefusalCode(code, error), { code, ...more })));
 
+/// A refusal under lock `l`: outside security mode (`genesis` "", the members' own locks) its code says so
+/// (`vaultRefusalCode` `personal`), never sending the person to approve a device in security mode.
+const refuseIn = (l: LockState, status: number, code: string, error: string, more: Record<string, unknown> = {}): Answer =>
+  json(status, JSON.stringify(refusalFields(error, vaultRefusalCode(code, error, { personal: l.genesis === "" }), { code, ...more })));
+
 const NEEDS_LOCK = () => refuse(409, "vault_needs_lock", "the vault needs the workspace's security mode (its lock) pinned on this station");
 
 function body(r: Request): unknown {
@@ -262,7 +267,7 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
           const why = sibling
             ? vaultOk(checkLock, null, next, true) ?? (scopeChanged ? "a vault's scope does not change" : ownerChanged ? "a vault's owner does not change" : null)
             : vaultOk(checkLock, prev, next, copy);
-          if (why !== null) return refuse(400, "vault_invalid", why);
+          if (why !== null) return refuseIn(l, 400, "vault_invalid", why);
           const addedSubs = next.scope === "workspace" && !next.deleted
             ? next.members.filter((m) => !(prev?.members ?? []).includes(m))
             : [];
@@ -361,7 +366,7 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
             return refuse(409, "vault_conflict", `version ${prev === null ? 0 : prev.version + 1} is the one that follows`, { item: prev });
           }
           const why = itemOk(l, vault, sibling ? null : prev, next, copy);
-          if (why !== null) return refuse(400, "vault_invalid", why);
+          if (why !== null) return refuseIn(l, 400, "vault_invalid", why);
           try {
             if (!vaults.putItemIf(next, heldVault!.body, held?.body ?? null)) continue;
           } catch (error) {
@@ -416,7 +421,7 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
         if (isAnswer(l)) return l;
         const cert = body(r) as BoxCert;
         const why = certOk(l, cert);
-        if (why !== null) return refuse(400, "vault_invalid", why);
+        if (why !== null) return refuseIn(l, 400, "vault_invalid", why);
         if (!usableBoxKey(cert.box)) return refuse(400, "vault_invalid", "a box certificate's box is a canonical usable x25519 key");
         // Published by the device itself, as the lock admits it: a signing key alone (an admin's, who put a device in
         // under someone's name) does not publish a box that the person's secrets would be sealed to.
@@ -487,7 +492,7 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
         if (isAnswer(l)) return l;
         const next = body(r) as KeyAsk;
         const why = askOk(l, next);
-        if (why !== null) return refuse(400, "vault_invalid", why);
+        if (why !== null) return refuseIn(l, 400, "vault_invalid", why);
         if (deviceOf(l, r) !== next.device || !askOwners(l, next).includes(r.viewer.sub)) return refuse(403, "vault_not_device", "a device publishes its own key ask");
         const signerKey = typeof next.sig?.key === "string" ? next.sig.key : "";
         const devSigners: string[] = [];
@@ -616,7 +621,7 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
         if (isAnswer(l)) return l;
         const next = body(r) as JoinAsk;
         const why = joinAskOk(l, next);
-        if (why !== null) return refuse(400, "vault_invalid", why);
+        if (why !== null) return refuseIn(l, 400, "vault_invalid", why);
         if (deviceOf(l, r) !== next.device || next.sub !== r.viewer.sub) {
           return refuse(403, "vault_not_device", "a device publishes only its own member's join request");
         }
@@ -672,7 +677,7 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
             return refuse(404, "vault_unknown", "no such workspace vault here, or not one of yours");
           }
           const why = joinDismissOk(l, vault, next);
-          if (why !== null) return refuse(400, "vault_invalid", why);
+          if (why !== null) return refuseIn(l, 400, "vault_invalid", why);
           const snap = vaults.joinSnapshot(l.ws, next.vault, next.sub);
           const hadValid = snap !== null && snap.dismiss !== null && joinDismissOk(l, vault, snap.dismiss) === null;
           if (hadValid && snap.dismissUpTo >= next.upTo) {

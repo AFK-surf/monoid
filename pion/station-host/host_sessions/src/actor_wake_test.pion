@@ -1,0 +1,86 @@
+import "host_runtime"
+import "station_jobs"
+import "station_sys"
+import "host_shim"
+
+fn aw_test_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-sessions-aw-" + tag + "-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir actor wake test dir")
+  dir
+}
+
+// The sessions actor's loop as `actor.pion` runs it for `Sys(1)`: one request taken a wake.
+fn aw_take_all(owner : TurnOwner, box : host_runtime::Mailbox[Request], dir : String, wakes : Int, again : Bool) -> (Array[Request], Int) {
+  let taken : Array[Request] = []
+  let left = [wakes]
+  let woken = [0]
+  while left[0] > 0 {
+    left[0] = left[0] - 1
+    match take_actor_request(owner, box, dir, fn() -> Unit {}, again=fn() -> Unit { woken[0] = woken[0] + 1; if again { left[0] = left[0] + 1 } }) {
+      Some(r) => taken.push(r)
+      None => ()
+    }
+  }
+  (taken, woken[0])
+}
+
+test "requests sent with one wake between them are all taken, one a round, and an empty mailbox wakes nothing more" {
+  let dir = aw_test_dir("two")
+  let owner = wt_test_owner(dir)
+  let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match opened { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(box.try_send(Request::RostersChanged) && box.try_send(Request::ConnectsChanged), "two requests sent")
+  let (taken, woken) = aw_take_all(owner, box, dir, 1, true)
+  debug_assert(taken.length() == 2, "both requests taken after one wake")
+  debug_assert(taken[0] is RostersChanged && taken[1] is ConnectsChanged, "taken in the order sent")
+  debug_assert(woken == 1, "woken again only while one still waited")
+  debug_assert(!box.waiting(), "none left")
+  let (none, woken_empty) = aw_take_all(owner, box, dir, 1, true)
+  debug_assert(none.length() == 0 && woken_empty == 0, "an empty mailbox takes nothing and wakes nothing")
+  debug_assert(box.try_send(Request::RostersChanged), "one request sent")
+  let (one, woken_one) = aw_take_all(owner, box, dir, 1, true)
+  debug_assert(one.length() == 1 && woken_one == 0, "the last request taken wakes nothing more")
+}
+
+test "an index's archived sessions' job ends flushed with one wake are all taken" {
+  let dir = aw_test_dir("archived")
+  let path = dir + "/stillfail.db"
+  let owner = wt_test_owner(dir)
+  let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match opened { Ok(b) => b; Err(e) => panic(e) }
+  register_workspace_activity_sink(path, box)
+  let key = canonical_db_path(path)
+  let arch_n = 4
+  // What a full mailbox left undelivered, sent again by `flush_workspace_activity_ready` with a single wake.
+  let fill = fn() -> Unit {
+    let st = WORKSPACE_ACTIVITY_SINKS.lock()
+    st.undelivered.set(key, true)
+    let q : Array[(String, Int64, String)] = []
+    for i in 0..<arch_n { q.push(("s-arch-" + i.to_string(), 1000L + i.to_int64(), "")) }
+    st.undelivered_archived_stops.set(key, q)
+    WORKSPACE_ACTIVITY_SINKS.unlock()
+  }
+  // Without the actor waking itself again, that one wake takes the first request alone.
+  fill()
+  debug_assert(flush_workspace_activity_ready(path), "flushed")
+  let (first, _) = aw_take_all(owner, box, dir, 1, false)
+  debug_assert(first.length() == 1 && first[0] is WorkspaceActivityReady, "one wake, one request")
+  debug_assert(box.waiting(), "the archived sessions' job ends left behind")
+  while box.receive().is_some() {}
+  // Woken again while one waits, all are taken.
+  fill()
+  debug_assert(flush_workspace_activity_ready(path), "flushed again")
+  let (taken, woken) = aw_take_all(owner, box, dir, 1, true)
+  debug_assert(taken.length() == 1 + arch_n, "the activity and every archived session's job end taken")
+  debug_assert(taken[0] is WorkspaceActivityReady, "the activity first")
+  for i in 0..<arch_n {
+    match taken[1 + i] {
+      ArchivedSessionUpJobsDone(k, at, _) => debug_assert(k == "s-arch-" + i.to_string() && at == 1000L + i.to_int64(), "in order")
+      _ => panic("expected an archived session's job end")
+    }
+  }
+  debug_assert(woken == arch_n, "woken again once a request still waiting")
+  debug_assert(!box.waiting(), "none left")
+  unregister_workspace_activity_sink(path)
+}

@@ -9,7 +9,7 @@ import { Effect } from "effect";
 import { Data, dbName } from "../src/data.ts";
 import { IDLE_HIDDEN_MS, IDLE_MS, Maint, type MaintDb, type MaintEvent, OPENS, type Quiet, SPEC, Size, type StepCtx, type Stepped, TRIES, type Task, WHOLE_MS, budgetOf, nextOf, wholeMay } from "../src/db/maintenance.ts";
 import { type WasmDb, WasmSql, wasmCapiOf } from "../src/hosts/wasm-sql.ts";
-import { VACUUM_FREE_OF, vacuumWorth } from "../src/db/schema.ts";
+import { LOG_CURSOR_TABLES, LOG_RECOUNT, VACUUM_FREE_OF, ensureFilesKept, ensureMdKept, vacuumWorth } from "../src/db/schema.ts";
 import { SqlMeter } from "../src/hosts/sql-meter.ts";
 import type { SqlBudget } from "../src/host.ts";
 import { WakingHost, Wakes } from "../src/wake.ts";
@@ -548,5 +548,75 @@ test("A3_a_burst_waiting_on_its_commit_is_settled_before_a_step_and_the_step_out
   assert.deepEqual(step({ yield: true }, () => wasm.run("INSERT INTO meta (key, value) VALUES ('step', '1')")), { refused: "in_transaction" });
   assert.deepEqual(wasm.all("SELECT value FROM meta WHERE key = 'cursor w/a'"), [["10"]], "the burst's write as it was");
   db.settle();
+  runner.shutdown();
+});
+
+test("every table with a BEFORE INSERT trigger in an account's database made whole is one LOG_CURSOR_TABLES counts", async () => {
+  // (an insert into one that skips a row already there runs that trigger alone: scripts/counted-writes.ts holds the
+  // writes into those LOG_CURSOR_TABLES lists, so a table given one stays out of that check no more)
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  const sql = new NodeSql(new DatabaseSync(":memory:"), true);
+  host.openDbHook = () => sql;
+  const data = new Data(host, runner, { owner: () => "s1" });
+  await run(data.open(["s1"]));
+  data.putItems("entry", "w/a", "1", [[1, { text: "x" }]]);
+  await run(data.written);
+  await run(data.maintained);
+  // (the tables made as their first row comes too)
+  ensureMdKept(sql, true);
+  ensureFilesKept(sql);
+  const tables = sql.all("SELECT DISTINCT tbl_name FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%BEFORE INSERT%' ORDER BY tbl_name").map((r) => r[0]);
+  assert.deepEqual(tables, LOG_CURSOR_TABLES.map(([t]) => t).sort());
+  runner.shutdown();
+});
+
+test("the_logs_counts_are_made_again_once_as_they_are_first_read_where_former_records_were_put_and_only_marked_elsewhere", async () => {
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  const sql = new NodeSql(new DatabaseSync(":memory:"), true);
+  host.openDbHook = () => sql;
+  const data = new Data(host, runner, { owner: () => "s1" });
+  await run(data.open(["s1"]));
+  for (const st of ["w/a", "w/b"]) {
+    for (let t = 1; t <= 3; t++) data.putItems("entry", st, String(t), Array.from({ length: 4 }, (_, i) => [i + 1, { text: "x".repeat(10 * (i + t)) }]));
+    data.putItems("transcript", st, "k", Array.from({ length: 5 }, (_, i) => [i, { a: "y".repeat(7 * i) }]));
+    data.mdStore(st, "t:1")!.put("1.1.a", '{"b":1}');
+  }
+  data.flushMd();
+  await run(data.written);
+  await run(data.maintained);
+  const sums = () => [
+    ...sql.all("SELECT 'entry', station, thread, sum(length(json)) FROM entry GROUP BY station, thread"),
+    ...sql.all("SELECT 'transcript', station, session, sum(length(json)) FROM transcript GROUP BY station, session"),
+    ...sql.all("SELECT 'md_kept', station, of, sum(size) FROM md_kept GROUP BY station, of"),
+  ].map((r) => r.join(" ")).sort();
+  const kept = () => sql.all("SELECT tbl, station, id, bytes FROM log_bytes").map((r) => r.join(" ")).sort();
+  const marked = () => sql.all("SELECT value FROM meta WHERE key = ?", [LOG_RECOUNT]).map((r) => r[0]);
+  assert.deepEqual(marked(), [], "nothing looked at as the database opened or kept up");
+  // A database no former records were put in: marked, its counts as they were (here short, and kept so).
+  await run(data.logsCounted());
+  assert.deepEqual(kept(), sums());
+  assert.deepEqual(marked(), ["done"]);
+  sql.exec("UPDATE log_bytes SET bytes = bytes - 5 WHERE tbl = 'entry' AND station = 'w/a' AND id = '1'");
+  const short = kept();
+  sql.exec(`DELETE FROM meta WHERE key = '${LOG_RECOUNT}'`);
+  await run(data.logsCounted());
+  assert.deepEqual(kept(), short, "only marked: none of this core's writes keeps a count short");
+  // One an older pion core put its former records in (`formerRows`), the counts left short and below 0: let go of and
+  // counted anew, `cache.usage` answered only after.
+  sql.exec(`DELETE FROM meta WHERE key = '${LOG_RECOUNT}'`);
+  sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES ('formerRows', '1')");
+  sql.exec("UPDATE log_bytes SET bytes = -40 WHERE tbl = 'transcript' AND station = 'w/b'");
+  sql.exec("UPDATE log_bytes SET bytes = bytes - 10 WHERE tbl = 'md_kept' AND station = 'w/a'");
+  await run(data.logsCounted());
+  assert.deepEqual(kept(), sums(), "counted to their rows");
+  assert.deepEqual(sql.all("SELECT tbl FROM log_bytes_done WHERE station = '' ORDER BY tbl").map((r) => r[0]), ["entry", "md_kept", "transcript"]);
+  assert.deepEqual(marked(), ["done"]);
+  // Once: short again after, the mark kept, nothing counted again.
+  sql.exec("UPDATE log_bytes SET bytes = bytes - 5 WHERE tbl = 'entry' AND station = 'w/b' AND id = '2'");
+  const after = kept();
+  await run(data.logsCounted());
+  assert.deepEqual(kept(), after, "made again once alone");
   runner.shutdown();
 });

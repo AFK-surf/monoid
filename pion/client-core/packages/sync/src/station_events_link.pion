@@ -290,3 +290,12 @@ pub fn StreamLink::too_old(self : StreamLink) -> Option[String] {
 pub fn StationEvents::link_said(self : StationEvents) -> Option[StreamLink] {
   if self.link.said { Some(self.link) } else { None }
 }
+
+/// A stream over the Hub is established (its first event): the Hub's backoff of handing streams back to it begins anew
+/// (`HubWrappedStation::note_events_established`, `link.ts` `established`).
+fn StationEvents::note_hub_established(self : StationEvents) -> Unit {
+  match self.hub_established {
+    Some(tell) => tell()
+    None => ()
+  }
+}

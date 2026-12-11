@@ -541,28 +541,44 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
   });
 }
 
-/// The Hub's timers as this case scales them down (production: request 30 s, ping 25 s, probe grace 5 s, `hub_wire.pion`).
-const HALF_DEAD = { req: 600, ping: 400, grace: 400 };
+/// The Hub's timers as this case scales them down (production: ping 25 s, probe grace 5 s, `hub_wire.pion`). The request
+/// deadline stays the production 30 s: scaled down, it starts before the read's OPEN is written (`route_k`'s budget,
+/// `exchange_k`'s head deadline), so a slow core gives the read up before its OPEN goes up the socket, and the
+/// swallowed OPENs of other reads put the socket under suspicion, where no new read is handed to it. The head deadline's
+/// path (`suspect_on_timeout`) is held on a virtual clock by `timeout_budget_chain_test.pion`.
+const HALF_DEAD = { ping: 400, grace: 400 };
 /// The most wall clock from the socket's upstream dying to the core closing it, and to the read asked meanwhile settling
-/// on the P2P link: a keepalive's probe and its grace (about 800 ms) with room for a loaded runner; measured 810-925 ms.
-/// A socket found only after several probes, or a read left on the production 30 s deadline, goes past it; one ended
-/// by its scaled request deadline instead is told by its `hub_timeout`.
+/// on the P2P link: a probe unanswered for a whole ping, a second one and its grace (at most about 1.2 s) with room
+/// for a loaded runner; measured 0.9-1.3 s. A socket found only after several probes, or a read left on its 30 s
+/// deadline, goes past it.
 const HALF_DEAD_FOUND_MS = 2500;
 /// The most wall clock from the upstream dying to a read served end to end on a replacement socket: found, a fresh
 /// grant, a new socket's handshake and /events, and the read; measured 2.8-3.0 s.
 const HALF_DEAD_RECOVERED_MS = 5000;
 
 function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
-  test("live contract: with the Hub's timers scaled down (ping 400 ms, probe grace 400 ms, request 600 ms), an asymmetric half-dead Hub socket (upstream silent, downstream still dripping) is closed by the real shell's core when its probe goes unanswered, the read asked meanwhile handed to the P2P link as it closes (never a hub_timeout), and the socket replaced, binary and never duplex", { timeout: 20_000 }, async (t) => {
+  test("live contract: with the Hub's timers scaled down (ping 400 ms, probe grace 400 ms), an asymmetric half-dead Hub socket (upstream silent, downstream still dripping) is closed by the real shell's core when its probe goes unanswered, the read asked meanwhile handed to the P2P link as it closes (never a hub_timeout), and the socket replaced, binary and never duplex", { timeout: 20_000 }, async (t) => {
     const station = "a".repeat(64);
     let hubUrl = "";
     let tokenFetches = 0;
     const conns = [];
     const sockets = new Set();
+    let settleRead;
+    const readSettled = new Promise((resolve) => { settleRead = resolve; });
     const waiters = [];
     const changed = () => { for (const w of waiters.splice(0)) w(); };
+    // One drip down a socket: a station's life and a byte of its open /events stream.
+    let n = 0;
+    const dripOnce = (c) => {
+      n += 1;
+      c.drips += 1;
+      if (c.halfDead) c.deadDrips += 1;
+      sendWsText(c.socket, JSON.stringify({ type: "client.life", workspace: WS, station, status: "online", mode: "resident", at: Date.now() }));
+      sendWsBin(c.socket, encodeData(c.eventsSid, 6, zstdCompressSync(Buffer.from(`: drip ${n}\n\n`, "utf8"))));
+    };
+    const state = () => JSON.stringify(conns.map((c) => ({ no: c.no, swallowing: c.swallowing, halfDead: c.halfDead, closed: c.closed, opens: c.opens, swallowed: c.swallowed, pings: c.pings, deadPings: c.deadPings, drips: c.drips, deadDrips: c.deadDrips, peeks: c.peeks })));
     const until = (pred, what, ms = 8000) => new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}: ${JSON.stringify(conns.map((c) => ({ no: c.no, halfDead: c.halfDead, closed: c.closed, opens: c.opens, pings: c.pings, deadPings: c.deadPings, deadOpens: c.deadOpens, drips: c.drips, peeks: c.peeks })))}`)), ms);
+      const timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}: ${state()}`)), ms);
       const check = () => { if (pred()) { clearTimeout(timer); resolve(); } else waiters.push(check); };
       check();
     });
@@ -600,16 +616,31 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
       const protoLine = proto ? `Sec-WebSocket-Protocol: ${proto.split(",")[0].trim()}\r\n` : "";
       socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" + protoLine + `Sec-WebSocket-Accept: ${accept}\r\n\r\n`);
       if (req.url !== "/v1/hub/ws") return;
-      const conn = { no: conns.length + 1, socket, halfDead: false, deadAt: 0, closed: false, closedAt: 0, opens: 0, pings: 0, deadPings: 0, deadOpens: 0, drips: 0, eventsSid: 0, peeks: 0, lastSid: 0 };
+      const conn = { no: conns.length + 1, socket, swallowing: false, halfDead: false, deadAt: 0, closed: false, closedAt: 0, opens: 0, swallowed: 0, pings: 0, deadPings: 0, drips: 0, deadDrips: 0, eventsSid: 0, peeks: 0, lastSid: 0 };
       conns.push(conn);
       socket.on("close", () => { sockets.delete(socket); conn.closed = true; conn.closedAt = Date.now(); changed(); });
-      sendWsText(socket, JSON.stringify({ type: "challenge", nonce: `nonce-${conn.no}` }));
+      // (a replacement socket is let in only once the read asked while half-dead settled: a read fallen back to the P2P
+      // link races its dial against the Hub coming back, `hub_race_k`, and the Hub back first asks it again there, so
+      // the P2P path this case holds is taken only with the Hub kept out till then; the Hub first is
+      // `hub_wire_fallback_test.pion`'s)
+      const challenge = () => {
+        if (!conn.closed && !socket.destroyed && socket.writable) {
+          sendWsText(socket, JSON.stringify({ type: "challenge", nonce: `nonce-${conn.no}` }));
+        }
+      };
+      if (conn.no === 1) challenge();
+      else readSettled.then(challenge);
       attachWsReader(socket, (text) => {
         const frame = JSON.parse(text);
         if (frame.type === "ping") conn.pings += 1;
-        // (half-dead: whatever the client sends up never arrives, so nothing is answered)
+        // (half-dead: whatever the client sends up never arrives, so nothing is answered; while it only swallows OPENs,
+        // its probes are still answered)
         if (conn.halfDead) {
-          if (frame.type === "ping") conn.deadPings += 1;
+          // (a probe that goes unanswered is followed at once by a drip, so a drip always comes after it)
+          if (frame.type === "ping") {
+            conn.deadPings += 1;
+            dripOnce(conn);
+          }
           changed();
           return;
         }
@@ -627,18 +658,24 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
         const sid = bin.readUInt32BE(4);
         if (kind !== 1) return;
         conn.opens += 1;
-        if (conn.halfDead) {
-          conn.deadOpens += 1;
-          changed();
-          return;
-        }
-        assert.equal(sid, conn.lastSid + 1, `conn #${conn.no}: OPEN sid ${sid} after ${conn.lastSid}`);
-        conn.lastSid = sid;
         let at = 8;
         const wsLen = bin.readUInt16BE(at); at += 2 + wsLen;
         const stLen = bin.readUInt16BE(at); at += 2 + stLen;
         const metaLen = bin.readUInt32BE(at); at += 4;
         const meta = JSON.parse(bin.subarray(at, at + metaLen).toString("utf8"));
+        if (conn.swallowing) {
+          // (an OPEN swallowed: never answered. The read's own, by its path, is the moment the socket's upstream dies
+          // for its probes too: from then on nothing the client sends is answered)
+          conn.swallowed += 1;
+          if (!conn.halfDead && String(meta.path || "").includes("/peek")) {
+            conn.halfDead = true;
+            conn.deadAt = Date.now();
+          }
+          changed();
+          return;
+        }
+        assert.equal(sid, conn.lastSid + 1, `conn #${conn.no}: OPEN sid ${sid} after ${conn.lastSid}`);
+        conn.lastSid = sid;
         if (meta.sse) {
           conn.eventsSid = sid;
           sendWsBin(socket, encodeRes(sid, 4, 200, [["content-type", "text/event-stream"], ["stillfail-build", BUILD]], Buffer.alloc(0)));
@@ -665,7 +702,6 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
     seedHubAccount(dataDir);
     const core = new Core(dataDir, origin, {
       STILLFAIL_E2E_USE_MESH: "1",
-      STILLFAIL_E2E_HUB_REQ_MS: String(HALF_DEAD.req),
       STILLFAIL_E2E_HUB_PING_MS: String(HALF_DEAD.ping),
       STILLFAIL_E2E_HUB_GRACE_MS: String(HALF_DEAD.grace),
       LIVE_CONTRACT_SHELL_OPS: opsLog,
@@ -687,37 +723,46 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
     // (healthy first: the keepalive's probes answered on conn #1 before its upstream dies)
     await until(() => conns[0].pings >= 1, "a probe answered on conn #1");
 
-    // Upstream dies: nothing the client sends reaches the Hub any more, while the Hub keeps dripping frames down the
-    // socket (a station's life and its open /events stream's bytes) every 100 ms.
+    // Upstream dies in two steps, each waited on only once it must come. First the Hub swallows every OPEN while still
+    // answering probes, so the core holds the socket healthy and the read asked next must go up it however slowly the
+    // core runs; the Hub keeps dripping frames down the socket (a station's life and its open /events stream's bytes)
+    // every 100 ms from here on, and at once after each probe it does not answer. Then, as the read's own OPEN arrives
+    // (`deadAt`), nothing the client sends is answered any more, its probes included: the socket is half-dead from that
+    // moment, its read already gone up into nothing.
+    // (Dying at once instead races the read's OPEN against the keepalive closing the socket: a core a little slow sends
+    // it up the replacement socket, and the read's OPEN on this one never comes.)
     const bad = conns[0];
-    bad.halfDead = true;
-    bad.deadAt = Date.now();
-    let n = 0;
+    bad.swallowing = true;
     drip = setInterval(() => {
-      if (bad.closed) return;
-      n += 1;
-      bad.drips += 1;
-      sendWsText(bad.socket, JSON.stringify({ type: "client.life", workspace: WS, station, status: "online", mode: "resident", at: Date.now() }));
-      sendWsBin(bad.socket, encodeData(bad.eventsSid, 6, zstdCompressSync(Buffer.from(`: drip ${n}\n\n`, "utf8"))));
+      if (!bad.closed) dripOnce(bad);
     }, 100);
 
-    // A read asked while the socket is half-dead: its OPEN goes up into nothing.
+    // A read asked while the socket swallows OPENs: its OPEN goes up into nothing, and the socket dies with it. Its time
+    // is taken as it settles, not after the socket closed.
     const asked = Date.now();
-    const peek = core.call(13, "file.peek", { station: `${WS}/${station}`, key: "s-half", path: "notes.md" });
-    await until(() => bad.deadOpens >= 1, "the read's OPEN sent up the half-dead socket");
+    let settledAt = 0;
+    const peek = core.call(13, "file.peek", { station: `${WS}/${station}`, key: "s-half", path: "notes.md" }).then((m) => { settledAt = Date.now(); settleRead(); changed(); return m; });
+    // (told at once, never waited out, where the read's OPEN can no longer come up conn #1: conn #1 closed first, or
+    // the read settled first. Only what was seen is told: the cause may be this process stalling, or the core routing the
+    // read elsewhere)
+    await until(() => bad.halfDead || bad.closed || settledAt > 0, "the read's OPEN sent up the socket while its probes were still answered");
+    assert.ok(bad.halfDead, `the read's OPEN had not come up conn #1 when ${bad.closed ? "conn #1 closed" : "the read settled"}: ${state()}`);
 
     // 1. The drips never stood in for an answer: the probes went on unanswered and the core closed the socket.
     await until(() => bad.closed, "the half-dead socket closed by the core", HALF_DEAD_FOUND_MS);
     const found = bad.closedAt - bad.deadAt;
-    assert.ok(bad.drips >= 3, `the Hub kept dripping down the socket while it was half-dead (${bad.drips} drips)`);
+    // (at least one drip came after a probe that went unanswered, and the socket was still closed within the bound below:
+    // the drips did not stand in for an answer. Counted as caused, never by how often a timer fired: drips before
+    // `deadAt` came while probes were still answered)
+    assert.ok(bad.deadDrips >= 1, `the Hub kept dripping down the socket while it was half-dead (${bad.deadDrips} drips)`);
     assert.ok(bad.deadPings >= 1, `probes went up unanswered (${bad.deadPings}) and the drips did not clear them`);
     // 2. Found out by its probe and grace (scaled down here), within the bound.
     assert.ok(found <= HALF_DEAD_FOUND_MS, `the half-dead socket was closed ${found} ms after its upstream died (bound ${HALF_DEAD_FOUND_MS} ms)`);
-    // 3. The read asked meanwhile settles as the socket is closed, not at its own request deadline: it is handed to the
-    // P2P link at once (`hub_can_fallback`), which this made-up station has none of, so it is refused there, never
+    // 3. The read asked meanwhile settles as the socket is closed, not at its own 30 s request deadline: it is handed to
+    // the P2P link at once (`hub_can_fallback`), which this made-up station has none of, so it is refused there, never
     // with `hub_timeout`; on a real station that link answers it (pion/station-host/tests/e2e/core-station.test.ts).
     const answered = await peek;
-    const took = Date.now() - asked;
+    const took = settledAt - asked;
     assert.ok(took <= HALF_DEAD_FOUND_MS, `the read asked while half-dead settled in ${took} ms (bound ${HALF_DEAD_FOUND_MS} ms): ${JSON.stringify(answered)}`);
     assert.ok(answered.error && answered.error.code !== "hub_timeout", `the read went on past the Hub, not timed out on it: ${JSON.stringify(answered)}`);
     // 4. A replacement socket comes up on a fresh grant and carries the next read end to end, within its own bound.

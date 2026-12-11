@@ -11,7 +11,7 @@ import "i18n"
 import "views"
 
 /// The runtimes a chat can run on, in the order they are offered (`format.ts` `RUNTIMES`).
-let CHOOSE_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx"]
+let CHOOSE_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp"]
 
 /// Comma-separated runtime vocabulary advertised to stations (`stillfail-runtimes`, `requests.ts:237`).
 pub fn supported_runtimes_header() -> String {
@@ -337,6 +337,7 @@ pub fn runtime_short(runtime : String) -> String {
     "copilot" => "Copilot"
     "kiro" => "Kiro"
     "fx" => "fx"
+    "acp" => "ACP"
     _ => "CC"
   }
 }
@@ -1080,6 +1081,7 @@ pub fn runtime_label(runtime : String) -> String {
     "copilot" => "GitHub Copilot"
     "kiro" => "Kiro"
     "fx" => "fx"
+    "acp" => "ACP"
     _ => "Claude Code"
   }
 }

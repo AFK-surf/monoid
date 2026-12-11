@@ -95,6 +95,7 @@ jobs:
       launcher_windows: ${{ steps.plan.outputs.launcher_windows }}
       station_tests: ${{ steps.plan.outputs.station_tests }}
       core_tests: ${{ steps.plan.outputs.core_tests }}
+      pion_scale: ${{ steps.plan.outputs.pion_scale }}
       release_smoke: ${{ steps.plan.outputs.release_smoke }}
       check_mac: ${{ steps.plan.outputs.check_mac }}
       check_rust: ${{ steps.plan.outputs.check_rust }}
@@ -1472,10 +1473,76 @@ jobs:
       # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again)
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      # Keep full blobs locally so scripts/undone.sh diffs recent main commits offline without promisor fetches;
-      # workflow-level GIT_HTTP_LOW_SPEED_* bounds stalled checkout transfers.
+      # Fetch only HEAD + recent main (and deployed/beta on main) with full blobs so scripts/undone.sh
+      # and scripts/check.sh run offline without promisor fetches or pulling 200+ unrelated remote branches.
       - uses: actions/checkout@v5
-        with: { fetch-depth: 0 }
+        with: { fetch-depth: 1, fetch-tags: false }
+      - name: Fetch minimal git history
+        run: |
+          set -euo pipefail
+          head_sha=$(git rev-parse HEAD)
+          git_dir=$(git rev-parse --git-dir)
+          fetch_retry() {
+            for attempt in 1 2 3; do
+              if git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 fetch -q --no-tags "$@"; then
+                return 0
+              fi
+              [ "$attempt" -lt 3 ] || return 1
+              sleep $((attempt * 2))
+            done
+          }
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            refs=(+refs/heads/main:refs/remotes/origin/main)
+            range='${{ needs.plan.outputs.range }}'
+            base_sha=""
+            if [ "$range" != all ] && [ "${range#*..}" != "$range" ]; then
+              base_sha="${range%%..*}"
+            fi
+            fetch_retry --depth=450 origin "$head_sha" "${refs[@]}" +refs/tags/deployed/beta:refs/tags/deployed/beta || \
+              fetch_retry --depth=450 origin "$head_sha" "${refs[@]}"
+            if [ -n "$base_sha" ]; then
+              for _ in 1 2; do
+                if git merge-base --is-ancestor "$base_sha" HEAD 2>/dev/null; then break; fi
+                [ -f "$git_dir/shallow" ] || break
+                fetch_retry --deepen=250 origin "$head_sha" "${refs[@]}"
+              done
+              if ! git merge-base --is-ancestor "$base_sha" HEAD 2>/dev/null && [ -f "$git_dir/shallow" ]; then
+                fetch_retry --unshallow origin "$head_sha" "${refs[@]}"
+              fi
+            fi
+          else
+            refs=(+refs/heads/main:refs/remotes/origin/main)
+            fetch_retry --depth=450 origin "$head_sha" "${refs[@]}"
+            for _ in 1 2; do
+              if git merge-base origin/main HEAD >/dev/null 2>&1; then break; fi
+              [ -f "$git_dir/shallow" ] || break
+              fetch_retry --deepen=250 origin "$head_sha" "${refs[@]}"
+            done
+            if ! git merge-base origin/main HEAD >/dev/null 2>&1 && [ -f "$git_dir/shallow" ]; then
+              fetch_retry --unshallow origin "$head_sha" "${refs[@]}"
+            fi
+            # Prove undone.sh's full 2-day window before merge-base (plus each commit's parent $m^)
+            # is strictly newer than every shallow boundary reachable from $base.
+            base=$(git merge-base origin/main HEAD)
+            since_ts=$(( $(git log -1 --format=%ct "$base") - 2 * 86400 ))
+            shallow_covers_window() {
+              [ -f "$git_dir/shallow" ] || return 0
+              local ct
+              for ct in $(git log --max-parents=0 --format=%ct "$base"); do
+                if [ "$ct" -ge "$since_ts" ]; then
+                  return 1
+                fi
+              done
+              return 0
+            }
+            for _ in 1 2; do
+              if shallow_covers_window; then break; fi
+              fetch_retry --deepen=250 origin "$head_sha" "${refs[@]}"
+            done
+            if ! shallow_covers_window && [ -f "$git_dir/shallow" ]; then
+              fetch_retry --unshallow origin "$head_sha" "${refs[@]}"
+            fi
+          fi
       - uses: ./.github/actions/setup
       # Use the reader and station-pion built by natives so this test job does not repeat their cold builds.
       - uses: ./.github/actions/natives
@@ -1501,7 +1568,7 @@ jobs:
       - name: Full check (station, core)
         run: |
           range='${{ needs.plan.outputs.range }}'
-          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
+          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
           # Its guards beside it: the stable release's selection, and (a branch) nothing merged into main taken back by
           # a squash onto a main that moved (scripts/undone.sh), and the changelog's trailers (scripts/changelog.ts: no
           # `Changelog: none`, the parts said).
@@ -1629,7 +1696,7 @@ jobs:
         run: |
           range='${{ needs.plan.outputs.range }}'
           if [ "$range" = all ]; then changed=$(git ls-files); else changed=$(git diff --name-only "$range"); fi
-          if printf '%s\n' "$changed" | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then changed=$(git ls-files); fi
+          if printf '%s\n' "$changed" | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then changed=$(git ls-files); fi
           touches() { printf '%s\n' "$changed" | grep -qE "$1"; }
           status=0
           if touches '^(station/native/helper/|vendor/(PermissionFlow|serve-sim)/)'; then
@@ -1713,7 +1780,7 @@ jobs:
       - name: Full check (ts)
         run: |
           range='${{ needs.plan.outputs.range }}'
-          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
+          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
           # exec: the runner's signal when the job's time is up goes to this shell alone; so it reaches the check, which
           # says then which steps were still running and where each had got to.
           if [ "$range" = all ]; then exec sh scripts/check.sh all; else exec sh scripts/check.sh full "$range"; fi
@@ -1775,7 +1842,7 @@ jobs:
       - name: The station's tests, slice ${{ matrix.shard }} of 8
         run: |
           range='${{ needs.plan.outputs.range }}'
-          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
+          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
           # (exec: the runner's signal when the job's time is up reaches the check, which says what was still running)
           if [ "$range" = all ]; then exec sh scripts/check.sh all; else exec sh scripts/check.sh full "$range"; fi
 
@@ -1808,8 +1875,59 @@ jobs:
       - name: The core's tests, slice ${{ matrix.shard }} of 3
         run: |
           range='${{ needs.plan.outputs.range }}'
-          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
+          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
           if [ "$range" = all ]; then exec sh scripts/check.sh all; else exec sh scripts/check.sh full "$range"; fi
+
+  # The Pion core's scale gate (pion/client-core/test/pion-scale-gate.test.mjs), a branch's: one job, its corpus taken
+  # from the Actions cache main keeps by what it is made of (scale-corpus.yml), made here only where main kept none of
+  # it (each size by the TypeScript core's rig, two at a time). One job, not a corpus job before it: a second hop queues
+  # again on hosted runners at their busiest. Nothing deploys behind it. [timing]: the corpus, the build, the replay.
+  pion-scale-gate:
+    needs: [plan]
+    if: ${{ !cancelled() && github.ref != 'refs/heads/main' && needs.plan.outputs.pion_scale == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      # (the path scale-corpus.yml saves it at: a cache is found by its path as well as its key)
+      - id: key
+        run: |
+          echo "key=pion-scale-corpus-v1-$(node pion/client-core/test/pion-scale-corpus.mjs --key)" >> "$GITHUB_OUTPUT"
+          echo "PION_SCALE_CORPUS_DIR=$HOME/.cache/stillfail-scale-corpus" >> "$GITHUB_ENV"
+      # (main's corpus of the same key; a branch never saves one)
+      - id: kept
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/stillfail-scale-corpus
+          key: ${{ steps.key.outputs.key }}
+      # (a branch saves no CAS: pion-ui.yml's pion-client-core-test, building the same packages, seeds it)
+      - uses: ./.github/actions/pion-ui
+        with: { slot: pion-scale-gate, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
+      - name: The TypeScript core's packages (its lockfile alone, for the corpus rig and the WASM SQLite the gate counts on)
+        run: cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline
+      # (the build and, where main kept none of this key, the corpus, side by side: one is the Pion toolchain's, the
+      # other node's)
+      - name: The build, and the corpus where main kept none
+        run: |
+          t0=$(date +%s)
+          ( "$PIONC" build --release -o "$RUNNER_TEMP/parity_cli" pion/client-core/packages/parity_cli > "$RUNNER_TEMP/parity_cli.log" 2>&1; rc=$?; echo "[timing] pion-scale-gate build: $(( $(date +%s) - t0 )) s"; exit $rc ) &
+          build=$!
+          status=0
+          if [ '${{ steps.kept.outputs.cache-hit }}' != 'true' ]; then
+            node pion/client-core/test/pion-scale-corpus.mjs --make "$PION_SCALE_CORPUS_DIR" || status=1
+            echo "[timing] pion-scale-gate corpus: $(( $(date +%s) - t0 )) s"
+          else
+            echo "[timing] pion-scale-gate corpus: 0 s (main's, of this key)"
+          fi
+          wait $build || { cat "$RUNNER_TEMP/parity_cli.log"; status=1; }
+          exit $status
+      - name: The gate
+        run: |
+          t0=$(date +%s)
+          PION_PARITY_BIN="$RUNNER_TEMP/parity_cli" PION_SCALE_PRINT=1 node --test pion/client-core/test/pion-scale-corpus.test.mjs pion/client-core/test/pion-scale-gate.test.mjs
+          echo "[timing] pion-scale-gate replay: $(( $(date +%s) - t0 )) s"
 
   # A branch: what main would deploy, built and bundled beside the check (not after it: the build is most of the run);
   # nothing sent, no secrets.
@@ -2304,16 +2422,20 @@ jobs:
           t_p2=$(date +%s)
           echo "station-host-macos-build: phase1 build in $(( t_p2 - t_p1 ))s"
           # Phase 2: run all 6 contract/integration suites with zero compilers competing.
-          # Chain the 4 short suites (~20s combined, well inside hub_rig/upkeep's ~70-125s) so Phase 2
-          # starts 8 processes instead of 11 at t=0 and host_connects/tests runs after the initial SQLite burst.
+          # Chain the 3 short suites + --terminal-hub-tail alongside --terminal-hub-core, hub_rig, and upkeep
+          # (7 concurrent processes at t=0 instead of 8 on 3-core macos-26) with isolated TMPDIRs so
+          # host_connects neither tail-drags past hub_rig/upkeep nor contends with the t=0 burst.
+          hc_core_tmp=$(mktemp -d "$job_tmp/hc-core-XXXXXX")
+          hc_tail_tmp=$(mktemp -d "$job_tmp/hc-tail-XXXXXX")
           (
             rc_fast=0
             "$rt_bin" || { echo "FAILED: tests/runtime"; rc_fast=1; }
             "$st_bin" || { echo "FAILED: tests/streams"; rc_fast=1; }
             "$pt_bin" --presence-tools || { echo "FAILED: host_mesh presence tools"; rc_fast=1; }
-            "$hc_bin" --terminal-hub || { echo "FAILED: host_connects/tests"; rc_fast=1; }
+            TMPDIR="$hc_tail_tmp" "$hc_bin" --terminal-hub-tail || { echo "FAILED: host_connects/tests (--terminal-hub-tail)"; rc_fast=1; }
             exit "$rc_fast"
           ) & p_fast=$!
+          TMPDIR="$hc_core_tmp" "$hc_bin" --terminal-hub-core & p_hc_core=$!
           (
             set -o pipefail
             rc_hr=0
@@ -2330,20 +2452,32 @@ jobs:
           node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin" & p_up=$!
           rc=0
           wait "$p_fast" || { echo "FAILED: fast contract suites"; rc=1; }
+          wait "$p_hc_core" || { echo "FAILED: host_connects/tests (--terminal-hub-core)"; rc=1; }
           wait "$p_hr" || { echo "FAILED: tests/hub_rig"; rc=1; }
           wait "$p_up" || { echo "FAILED: host_upkeep contract/integration"; rc=1; }
           echo "station-host-macos-build: phase2 tests in $(( $(date +%s) - t_p2 ))s"
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-      - if: always() && !cancelled() && runner.environment != 'self-hosted'
+      - id: cas-save-budget
+        if: always() && !cancelled() && runner.environment != 'self-hosted'
+        run: |
+          left=$(( ${JOB_END:-0} - $(date +%s) ))
+          if [ "$left" -ge 75 ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "station-host-macos-build: skipping pion-cas save (${left}s before JOB_END, 75s needed)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: always() && !cancelled() && runner.environment != 'self-hosted' && steps.cas-save-budget.outputs.ok == 'true'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
-        with: { mode: save, slot: pipeline-station-host-macos-build, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+        continue-on-error: true
+        with: { mode: save, slot: pipeline-station-host-macos-build, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}", reserve: '25' }
 
   # A branch: the one check main's protection requires (2026-10-20, asked: "main 开保护"; an admin may merge past it,
   # 2026-10-22): every job a branch runs, one skipped as passing, one failed or cancelled failing it. Its list
   # is the branch's jobs: a job added to them goes here too, or the protection does not wait for it.
   gate:
-    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives, natives-win-reader, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, check-linux, check-station, check-core, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mbui-web, static, desktop-updater-mac, desktop-build, desktop, check-cold-start]
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives, natives-win-reader, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, check-linux, check-station, check-core, pion-scale-gate, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mbui-web, static, desktop-updater-mac, desktop-build, desktop, check-cold-start]
     if: always() && github.ref != 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -2647,6 +2781,7 @@ jobs:
           FCM_SERVICE_ACCOUNT_MORE_JSON: ${{ secrets.FCM_SERVICE_ACCOUNT_JSON }}
           APNS_MORE_JSON: ${{ secrets.APNS_JSON }}
           APPLE_JSON: ${{ secrets.APPLE_JSON }}
+          L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
           POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}

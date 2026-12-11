@@ -8,6 +8,11 @@ pub fn profile_all_models_disabled(p : Profile) -> Bool {
 
 pub fn profile_model_disabled_for(p : Profile, runtime : String, model : String) -> Bool {
   if p.disabled_models.length() == 0 { return false }
+  let is_acp = runtime == "acp" || match p.runtime { Some(RuntimeKind::Acp) => true, _ => false }
+  if is_acp {
+    for i in 0..<p.disabled_models.length() { if p.disabled_models[i] == model { return true } }
+    return false
+  }
   for i in 0..<p.disabled_models.length() { if station_sessions::same_model(p.disabled_models[i], model) { return true } }
   let k = station_sessions::model_key(model)
   if str_index_of(k, "[", 0) >= 0 {
@@ -52,6 +57,12 @@ pub fn profile_serves_model(p : Profile, model : Option[String]) -> Bool {
       if served_by(p) is Some(_) && (p.model is None || p.model == Some("")) { return false }
       return true
     }
+  }
+  let is_acp = match p.runtime { Some(RuntimeKind::Acp) => true, _ => false }
+  if is_acp {
+    match p.model { Some(pm) if pm == m => return true, _ => () }
+    for i in 0..<p.models.length() { if p.models[i] == m { return true } }
+    return false
   }
   match p.model { Some(pm) if station_sessions::same_model(pm, m) => return true, _ => () }
   for i in 0..<p.models.length() { if station_sessions::same_model(p.models[i], m) { return true } }

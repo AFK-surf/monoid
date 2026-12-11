@@ -385,8 +385,8 @@ export interface KeymapView {
 	send?: SendKeys;
 }
 
-/** A runtime: Claude Code, Codex, DeepSeek Harness, Grok Build, Cursor, Devin, Hermes Agent, Antigravity CLI, Pi, GitHub Copilot, Kiro or fx. */
-export type RuntimeKind = "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro" | "fx";
+/** A runtime: Claude Code, Codex, DeepSeek Harness, Grok Build, Cursor, Devin, Hermes Agent, Antigravity CLI, Pi, GitHub Copilot, Kiro, fx or ACP. */
+export type RuntimeKind = "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro" | "fx" | "acp";
 
 export interface LoginJob {
 	profile: string;
@@ -745,6 +745,12 @@ export interface Access {
 	login?: boolean;
 }
 
+/** Custom ACP harness command and arguments. */
+export interface AcpSpec {
+	command: string;
+	args: string[];
+}
+
 export interface EnvVar {
 	key: string;
 	secret: boolean;
@@ -953,6 +959,8 @@ export interface Profile {
 	service?: string;
 	runtimes: RuntimeKind[];
 	access: Access;
+	/** Custom ACP harness command and arguments (when runtime is `acp`). */
+	acp?: AcpSpec;
 	home: string;
 	homeExists: boolean;
 	model?: string;
@@ -1760,6 +1768,8 @@ export interface Overview {
 	 * than it: not offered.
 	 */
 	claudeTokenSignIn?: boolean;
+	/** Whether the viewer is a home workspace owner/admin and may register or edit custom ACP harnesses. */
+	canManageAcp?: boolean;
 	/**
 	 * A profile can enable or disable individual models (`profile.put` `disabledModels`). Absent from a station older
 	 * than it: checkboxes stay read-only with an update note.
@@ -2090,7 +2100,7 @@ export interface RailView {
 
 /** One experimental feature shown in 设置 › 实验性功能. */
 export interface ExperimentalItem {
-	/** The feature's id in `FEATURES` (`board`, `selectionIntent`, …). */
+	/** The feature's id in `FEATURES` (`board`, `cmdQuote`, …). */
 	id: string;
 	/** Whether this feature is currently turned on on this device. */
 	enabled: boolean;
@@ -2247,6 +2257,8 @@ export interface PrefsView {
 	driveFavorites?: Record<string, string>;
 	/** Workspace IDs in the order chosen on this device. New memberships follow them. */
 	workspaceOrder?: string[];
+	/** Workspace IDs kept on the rail on this device, each pressed to switch to it at once; the rest are chosen from the list. */
+	workspacePinned?: string[];
 	/**
 	 * Workspace IDs shown each in a window of its own on this desktop (Open in New Window on the rail), opened
 	 * again as the app starts; one no longer a membership is left out.
@@ -2271,11 +2283,6 @@ export interface PrefsView {
 	rateOverlay?: string;
 	/** How files dragged into a chat go unless the chat says otherwise (`dropFiles`): file, or (none) path. */
 	dropAs?: string;
-	/**
-	 * The model Poke (the selection-intent helper) asks on this device: `<runtime> <model>` as the `pick` view names them (runtime `claude`,
-	 * `codex`, `agy` or `dsh`, one space, the model's id), or (none) a small one the station chooses.
-	 */
-	pokeModel?: string;
 	/**
 	 * How the composer sends on this device (快捷键): `mod`, ⌘Enter (Ctrl+Enter elsewhere), Enter and ⇧Enter a new
 	 * line; or (none) Enter, ⇧Enter a new line. A screen's keyboard's Enter is a new line whatever this says.
@@ -2838,10 +2845,14 @@ export interface VaultAsk {
 	/** With answer approve, a use: the longest it may be given for (once | hour | chat). */
 	lasts?: string;
 	/**
-	 * The station offers sharing the grant with the chats its owner starts on that station (its card's `mine`): one
-	 * more choice, `vault.approve` with scope `chat`, the card's timeout and `mine: true`. Absent otherwise.
+	 * The station offers sharing the grant with the chats its owner starts on that station (its card's `mine`, or
+	 * `mineAsk` where the item is not shared so yet): one more choice, `vault.approve` with scope `chat`, a timeout the person
+	 * chooses (idle or fixed, at most 30 days) and `mine: true`, which shares the item first where it is not yet (its listing
+	 * written with `mine`). Absent otherwise.
 	 */
 	mine?: boolean;
+	/** With `mine`: its item is not shared so yet (the card's `mineAsk`), so the choice starts off. Absent otherwise. */
+	mineAsk?: boolean;
 	/** With answer approve, a save when more than one keyed vault exists: personal vaults first, workspace vaults after. */
 	saveTargets?: VaultTarget[];
 	/** With a secret_save card: true when the request is against a legacy plaintext vault without typed user input (client cannot unseal it for an external password manager). */
