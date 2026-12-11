@@ -2539,16 +2539,24 @@ export class Store {
   }
 
   /// The profile session `key` was started on past its account's concurrency cap by a person (a retry or a reply to it
-  /// queued), on which the cap never queues it again (accounts.ts `runOn`); null: none.
+  /// queued), on which the cap never queues it again (accounts.ts `runOn`); null: none. Asked as each turn starts, so
+  /// kept in memory once read (as `sessionWs`): only `admitOverCap` and deleting the session change it, and this
+  /// station's writer alone writes it; read inside a transaction, it is not kept.
   capAdmitted(key: string): string | null {
+    if (this.#capAdmittedOf.has(key)) return this.#capAdmittedOf.get(key)!;
     const row = this.#one(CAP_ADMITTED, key);
-    return row !== undefined && typeof row.profile === "string" && row.profile !== "" ? row.profile : null;
+    const profile = row !== undefined && typeof row.profile === "string" && row.profile !== "" ? row.profile : null;
+    if (!this.db.isTransaction) this.#capAdmittedOf.set(key, profile);
+    return profile;
   }
+  readonly #capAdmittedOf = new Map<string, string | null>();
 
   /// Session `key` was started on `profile` past its account's concurrency cap, as a person asked (`capAdmitted`).
   admitOverCap(key: string, profile: string): void {
     if (this.capAdmitted(key) === profile) return;
     this.#run(CAP_ADMIT, key, profile, this.now());
+    if (this.db.isTransaction) this.#capAdmittedOf.delete(key);
+    else this.#capAdmittedOf.set(key, profile);
   }
 
   /// Who opened session `child` of this station, if another agent did.
@@ -3118,6 +3126,7 @@ export class Store {
         this.#run("DELETE FROM pending_proposals WHERE author = ?", key);
         this.#run("DELETE FROM session_creators WHERE session_key = ?", key);
         this.#run("DELETE FROM cap_admitted WHERE session = ?", key);
+        this.#capAdmittedOf.delete(key);
         this.#run("DELETE FROM sessions WHERE key = ?", key);
         this.#wsOf.delete(key);
         for (const [token, of] of this.#tokenKey) if (of === key) this.#tokenKey.delete(token);
