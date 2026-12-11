@@ -404,6 +404,18 @@ test("asked ahead as the first words are put in: a station from before's answer 
   assert.equal(r.asked.length, 9);
 });
 
+test("what an ask ahead was asked with changed before the send: its answer is never taken, the send's own is", () => {
+  const r = rig(ALL, undefined, { profiles: { mm1: [{ id: "p1", runtimes: ["claude"], enabled: true, models: [OPUS, SONNET] }] } });
+  r.choose.pickNew("ws1", { autoStation: true });
+  r.answers(() => Effect.fail(new CoreError("station", "no route POST /scheduling/place", 404)));
+  r.ahead("ws1/mm1");
+  r.choose.pickNew("ws1", { model: SONNET });
+  r.answers(() => Effect.fail(new CoreError("station", "the station is busy; try again shortly", 503)));
+  assert.match(refused(r.place("ws1/mm1")).message, /the station is busy/);
+  assert.equal(r.choose.placedTaken("new:k1", "ws1/mm1", r.gen()), undefined, "nothing placed");
+  assert.equal(r.asked.length, 2);
+});
+
 test("a scheduler's answer to an ask ahead stands for the send under the hold its placement keeps, never past it", async () => {
   const r = rig();
   r.choose.pickNew("ws1", { autoStation: true });

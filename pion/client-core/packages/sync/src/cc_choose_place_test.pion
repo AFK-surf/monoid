@@ -419,6 +419,21 @@ test "asked ahead as the first words are put in: a station from before's answer 
   ch_must(oak.count("POST", "/scheduling/place") == 6, "asked: " + oak.count("POST", "/scheduling/place").to_string())
 }
 
+test "what an ask ahead was asked with changed before the send: its answer is never taken, the send's own is" {
+  let rt = effect::Runtime::new()
+  let (core, _, oak) = cp_core(rt, ChStation::new())
+  ch_overview(core, "st3", "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"]}]}")
+  ch_must(cp_ahead(core, 1, "st3", "new:k1").is_none(), "asked ahead")
+  let _ = rt.run_ready()
+  oak.answer("POST", "/scheduling/place", 404, CP_BEFORE)
+  let _ = rt.run_ready()
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"model\":\"claude-sonnet-5-5\"}")
+  let (_, words) = cp_refused(cp_place(rt, core, oak, 3, "st3", "new:k1", 503, "{\"error\":\"the station is busy; try again shortly\"}"))
+  ch_must(words == i18n::tr("zh", "core-logic.choose.error.place_failed", [("error", "the station is busy; try again shortly")]), "the send's own answer: " + words)
+  ch_must(core.choose_placed_taken("new:k1", ch_st("st3"), cp_gen(core)).is_none(), "nothing placed")
+  ch_must(oak.count("POST", "/scheduling/place") == 2, "asked: " + oak.count("POST", "/scheduling/place").to_string())
+}
+
 test "a scheduler's answer to an ask ahead stands for the send under the hold its placement keeps, never past it" {
   let rt = effect::Runtime::new()
   let (core, _, oak) = cp_core(rt, ChStation::new())
