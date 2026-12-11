@@ -1,7 +1,7 @@
 #!/bin/sh
-# Prints the path of rcodesign (indygreg/apple-platform-rs' apple-codesign, the release pinned below, its archive's
-# sha256 checked), fetched once into ~/.cache/rcodesign: .github/sign_rcodesign.py signs the station's darwin parts with
-# it off a Mac.
+# Prints the path of rcodesign (indygreg/apple-platform-rs' apple-codesign, the release pinned below), fetched afresh
+# into a directory of its own under $RUNNER_TEMP (or /tmp) and taken out of its archive only once the archive's sha256
+# is the pinned one: .github/sign_rcodesign.py signs the station's darwin parts with it off a Mac.
 #   rcodesign.sh
 set -eu
 version=0.29.0
@@ -12,15 +12,10 @@ case "$(uname -s)-$(uname -m)" in
   *) echo "rcodesign.sh: no rcodesign release for $(uname -sm)" >&2; exit 1 ;;
 esac
 name=apple-codesign-$version-$target
-dir="${XDG_CACHE_HOME:-$HOME/.cache}/rcodesign"
-bin="$dir/$name/rcodesign"
-if [ ! -x "$bin" ]; then
-  mkdir -p "$dir"
-  tmp=$(mktemp "$dir/$name.tar.gz.XXXXXX")
-  curl -fsSL --retry 3 -o "$tmp" "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/$version/$name.tar.gz"
-  got=$(sha256sum "$tmp" 2>/dev/null || shasum -a 256 "$tmp")
-  [ "${got%% *}" = "$sha" ] || { rm -f "$tmp"; echo "rcodesign.sh: $name.tar.gz is not the pinned one (sha256 ${got%% *})" >&2; exit 1; }
-  tar -xzf "$tmp" -C "$dir"; rm -f "$tmp"
-fi
-"$bin" --version >&2
-echo "$bin"
+dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/rcodesign.XXXXXX")
+curl -fsSL --retry 3 -o "$dir/$name.tar.gz" "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/$version/$name.tar.gz"
+got=$( (sha256sum "$dir/$name.tar.gz" 2>/dev/null || shasum -a 256 "$dir/$name.tar.gz") | cut -d' ' -f1)
+[ "$got" = "$sha" ] || { rm -rf "$dir"; echo "rcodesign.sh: $name.tar.gz is not the pinned one (sha256 $got)" >&2; exit 1; }
+tar -xzf "$dir/$name.tar.gz" -C "$dir"
+"$dir/$name/rcodesign" --version >&2
+echo "$dir/$name/rcodesign"

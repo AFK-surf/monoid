@@ -3,7 +3,6 @@
 # platforms) or test app (android), uploaded to the releases bucket. What it needs comes from the environment's secrets
 # and is removed after: POSTHOG_JSON (the key the station and the Android app report errors with), ANDROID_DEBUG_KEYSTORE_B64 (the key
 # every Android release is signed with: test station's ~/.android/debug.keystore; another would stop installed apps updating),
-# MACOS_DEVELOPER_ID_P12_BASE64 or the keychain's (the station's darwin parts' identity, below),
 # CLOUDFLARE_API_TOKEN (the bucket; without it, the machine's own `wrangler login`).
 #   sh .github/release.sh [--product monoid] [--stable] station|android
 # --product monoid: monoid's app (scripts/release.sh --product), for monoid's bucket.
@@ -29,18 +28,10 @@ case "${1:?usage: release.sh station|android}" in
     # the natives job before this one built and published those of this commit (all four platforms).
     (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
     # The native parts signed with the desktop app's identity (.github/sign-station.sh): macOS keeps the launcher's
-    # Local Network grant across releases. Without the signing keychain (.github/mac_signing.py) or, off a Mac, a .p12 of
-    # its identity (MACOS_DEVELOPER_ID_P12_BASE64, encrypted with the keychain's password: rcodesign,
-    # .github/sign_rcodesign.py) nothing is released: a warning let stable.yml's station job, never given it, put ad hoc
-    # parts out (2026-11-02).
-    if [ -n "${MACOS_DEVELOPER_ID_P12_BASE64:-}" ] && [ -n "${KEYCHAIN_PASSWORD_AFK:-}" ]; then
-      (umask 077 && printf '%s' "$MACOS_DEVELOPER_ID_P12_BASE64" | base64 -d > "$dir/developer-id.p12" &&
-        printf '%s' "$KEYCHAIN_PASSWORD_AFK" > "$dir/developer-id.password")
-      unset MACOS_DEVELOPER_ID_P12_BASE64 KEYCHAIN_PASSWORD_AFK
-      RCODESIGN=$(sh .github/rcodesign.sh)
-      export RCODESIGN STILLFAIL_SIGN_P12="$dir/developer-id.p12" STILLFAIL_SIGN_P12_PASSWORD_FILE="$dir/developer-id.password" STILLFAIL_SIGN_STATION=1
-    elif [ -n "${MACOS_DEVELOPER_ID_KEYCHAIN_B64_1:-}" ] && [ -n "${KEYCHAIN_PASSWORD_AFK:-}" ]; then export STILLFAIL_SIGN_STATION=1
-    else echo "no signing identity (MACOS_DEVELOPER_ID_P12_BASE64 or MACOS_DEVELOPER_ID_KEYCHAIN_B64_1, and KEYCHAIN_PASSWORD_AFK): not releasing a station with ad hoc native parts" >&2; exit 1; fi
+    # Local Network grant across releases. Without the signing keychain (.github/mac_signing.py) nothing is released: a
+    # warning let stable.yml's station job, never given it, put ad hoc parts out (2026-11-02).
+    if [ -n "${MACOS_DEVELOPER_ID_KEYCHAIN_B64_1:-}" ] && [ -n "${KEYCHAIN_PASSWORD_AFK:-}" ]; then export STILLFAIL_SIGN_STATION=1
+    else echo "no signing keychain (MACOS_DEVELOPER_ID_KEYCHAIN_B64_1, KEYCHAIN_PASSWORD_AFK): not releasing a station with ad hoc native parts" >&2; exit 1; fi
     sh scripts/release.sh ${beta:+$beta}
     ;;
   android)
