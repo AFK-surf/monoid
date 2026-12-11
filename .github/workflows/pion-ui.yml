@@ -3602,10 +3602,14 @@ jobs:
           # 4.99 s cut, 105.0 MB in 3.34 s green) and 1 s)
           if [ -z "${CORE_TEST_DEADLINE:-}" ] && { [ "$GITHUB_REF" = refs/heads/main ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; }; then
             export CORE_TEST_DEADLINE="@$((JOB_END - 14))"
+            # (the parts' lines go to this shell's output: it outlives a cut, which stops the run's own shell first)
+            export LANE_OUT="/proc/$$/fd/1"
             run="$$-$(date +%s%N)"
             rc=0
             CORE_TEST_RUN="$run" bash scripts/with-timeout.sh "$CORE_TEST_DEADLINE" bash -euo pipefail "$0" || rc=$?
             if [ "$rc" -eq 124 ]; then
+              # (the node files' tests that finished before the cut, from the log the part writes)
+              grep -E '^(✔|✖) ' "$RUNNER_TEMP/native.log" 2>/dev/null | sed 's/^/[native] /' || true
               # (a process the cut run left that with-timeout.sh's tree missed, given to init as its parent died, still
               # has CORE_TEST_RUN: stopped here, or it writes into the CAS the next steps save)
               for _ in 1 2 3 4 5 6 7 8; do
@@ -3622,18 +3626,24 @@ jobs:
           T0="$(date +%s)"
           echo "Available CPUs: $(nproc), $(lscpu 2>/dev/null | sed -n 's/^Model name: *//p' | head -n 1)"
           # (each part says on the step's own output, at once, as it starts and ends, with the CPU its programs took: a run
-          # cut at its deadline shows what was still running, and a passed one each part's seconds on this runner)
-          exec 3>&1
+          # cut at its deadline shows what was still running, and a passed one each part's seconds on this runner. Each
+          # line opens this shell's output for itself, so no process a part starts holds it, and the step's output ends
+          # when its work does; nothing here can change a part's status: taken first, every line allowed to fail, the
+          # part then exits with it)
+          lane_out="${LANE_OUT:-/proc/$$/fd/1}"
+          lane_say() { { printf '%s\n' "$1" >> "$lane_out"; } 2>/dev/null || true; }
           lane_end() {
-            times > "$RUNNER_TEMP/lane-$1.times"
-            printf '[lane %s] end %s %s, cpu (user sys) %s\n' "$1" "$(date -u +%T)" "$2" "$(tail -n 1 "$RUNNER_TEMP/lane-$1.times")" >&3
+            set +e
+            { times > "$RUNNER_TEMP/lane-$1.times"; } 2>/dev/null
+            lane_say "[lane $1] end $(date -u +%T) $3, cpu (user sys) $(tail -n 1 "$RUNNER_TEMP/lane-$1.times" 2>/dev/null)"
+            exit "$2"
           }
           lane_begin() {
-            printf '[lane %s] start %s\n' "$1" "$(date -u +%T)" >&3
-            # shellcheck disable=SC2064 # the lane's name now, its status as it ends
-            trap "lane_end $1 \"rc=\$?\"" EXIT
+            lane_say "[lane $1] start $(date -u +%T)"
+            # shellcheck disable=SC2064 # the part's name now, its status as it ends
+            trap "lane_end $1 \$? rc=\$?" EXIT
             # shellcheck disable=SC2064
-            trap "trap - EXIT; lane_end $1 stopped; exit 143" TERM
+            trap "trap - EXIT; lane_end $1 143 stopped" TERM
           }
           # (to find why under pion 57380b7a no CAS key carries from one run to the next: what pionc's fingerprint reads,
           # compared between two runs. Delete once two consecutive main runs show the same pionc sha256 and warm hits. By name alone:
@@ -3732,8 +3742,7 @@ jobs:
               pion/client-core/test/parity-usage-csv.test.mjs \
               pion/client-core/test/parity-view-work-3scale.test.mjs \
               pion/client-core/test/pc-scale-gate.test.mjs \
-              pion/client-core/test/schema-chat-tag.test.mjs \
-              2>&1 | tee >(grep --line-buffered -E '^(✔|✖) ' | sed -u 's/^/[native] /' >&3)
+              pion/client-core/test/schema-chat-tag.test.mjs
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
           PID_NATIVE=$!
           # (the rules' own tests go beside the client core's; each part is a subshell of its own in the background,
