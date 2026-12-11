@@ -166,8 +166,8 @@ pub fn monoid_hint_dialog() -> Unit {
 
 ///|
 /// List-top monoid migration card in `parent` (Small, Medium, and Large, legacy clients only): clicking opens
-/// `monoid_hint_dialog`. When `mixed` is false (`"workspace"`), offers a dismiss `×` backed by `prefs.set`
-/// (`monoidHintDismissed`); when `mixed` is true (`"mixed"`), stays visible without `×` until the user stops mixing.
+/// `monoid_hint_dialog`; its `×` lets it go on this device by `prefs.set` (`monoidHintDismissed` when `mixed` is false,
+/// `"workspace"`; `monoidMixedDismissed` when true, `"mixed"`, which 设置 › 安全 goes on saying).
 pub fn monoid_hint_card_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, mixed : Bool) -> Unit {
   let legacy = [("legacy", "still.fail")]
   let title = fn() {
@@ -185,20 +185,18 @@ pub fn monoid_hint_card_node(parent : view::View, src : sfbase::Source, tips : s
     }
   }
   let icon = if mixed { "info" } else { "arrow-up-right" }
-  if mixed {
-    sf::news_card_node(parent, icon, title, title, monoid_hint_dialog, fn(words) {
-      sf::words_node(words, body, fn() { sf::news_card_note }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
-    }, loc="src/sfpages/news_node.pion@stillfail")
-    |> ignore
-  } else {
-    sf::news_card_node(parent, icon, title, title, monoid_hint_dialog, fn(words) {
-      sf::words_node(words, body, fn() { sf::news_card_note }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
-    }, close=(tips, fn() { sf::t("web-main.monoidHint.dismiss") }, fn() {
+  sf::news_card_node(parent, icon, title, title, monoid_hint_dialog, fn(words) {
+    sf::words_node(words, body, fn() { sf::news_card_note }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
+  }, close=(tips, fn() { sf::t("web-main.monoidHint.dismiss") }, fn() {
+    if mixed {
+      monoid_mixed_gone.set(true)
+      (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("monoidMixedDismissed", codec::Json::True)])), sfbase::answer_unread)
+    } else {
       monoid_hint_gone.set(true)
       (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("monoidHintDismissed", codec::Json::True)])), sfbase::answer_unread)
-    }), loc="src/sfpages/news_node.pion@stillfail")
-    |> ignore
-  }
+    }
+  }), loc="src/sfpages/news_node.pion@stillfail")
+  |> ignore
 }
 
 ///|

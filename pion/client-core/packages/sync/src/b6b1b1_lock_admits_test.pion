@@ -816,6 +816,11 @@ test "b6b1b1 lock-admits [43],[45],[47]: Bug #9 switchToMonoid & legacyOrigin, S
     sql::SqlResult::Ok(p) => ho_must(base_codec::json_get(p, "monoidHintDismissed") is Some(base_codec::Json::Bool(true)), "monoidHintDismissed round-tripped")
     _ => panic("prefs read failed")
   }
+  let _ = lw_call(w43.core, 4, "prefs.set", "{\"monoidMixedDismissed\":true}")
+  match store::get_device_prefs(w43.core.db) {
+    sql::SqlResult::Ok(p) => ho_must(base_codec::json_get(p, "monoidMixedDismissed") is Some(base_codec::Json::Bool(true)), "monoidMixedDismissed round-tripped")
+    _ => panic("prefs read failed")
+  }
 
   // [45] All 6 subcases of carried unbound member (`s2`) first-device admission!
   let s2_view = "[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"},{\"sub\":\"s2\",\"email\":\"b@example.com\",\"role\":\"member\"}]"

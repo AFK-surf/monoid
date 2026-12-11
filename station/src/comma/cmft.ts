@@ -38,6 +38,7 @@ import {
   checkServerName,
   exportedToolNames,
   localToolNames,
+  mountDisplayName,
 } from "../tools/managed-mcp-config.ts";
 import { HOST_CHAT_TOOL_SET, type SessionToolsSnapshot, type Tool, type ToolReply } from "../tools/mcp.ts";
 
@@ -774,6 +775,8 @@ export function isSessionServerTool(tool: string, servers: Iterable<string>): bo
       tool.startsWith(exported) ||
       tool.includes(`__${exported}`) ||
       tool.includes(`__sf-${exported}`) ||
+      // (its Claude mount's name, `sf-<display>`, a long name's display shortened)
+      tool.includes(`__sf-${mountDisplayName(server)}__`) ||
       tool.includes(`.${exported}`)
     ) {
       return true;
@@ -1329,7 +1332,8 @@ export class CmftConnectRuntime {
       if (!entry.client || entry.tools.length === 0) continue;
       const rawToolNames = entry.tools.map((t) => t.name);
       const exported = exportedToolNames(srvName, rawToolNames);
-      const localNames = localToolNames(srvName, rawToolNames);
+      // (named for its mount, `sf-<display>`: a long server name's display is shortened, mcp.ts `externalServersFor`)
+      const localNames = localToolNames(mountDisplayName(srvName), rawToolNames);
       for (const upstream of entry.tools) {
         const expName = exported.get(upstream.name);
         const localName = localNames.get(upstream.name);

@@ -74,6 +74,7 @@ import {
   computeMeshReachable,
   loopLagFromHistogram,
   pickProbeTargets,
+  takingOver,
   writeHealth,
   type LoopLag,
   type PeerProbe,
@@ -446,6 +447,7 @@ function run() {
       }
     });
     control.ready(version());
+    takingOver((yield* Previous).gone, sayHealth);
     log.info("station", asRig ? "rig up" : "station up", { version: version(), data });
     // What the launcher did to recover while none was up (lifecycle.rs `record`): said in this log, once.
     void reportLauncherEvents(data).catch(() => {});

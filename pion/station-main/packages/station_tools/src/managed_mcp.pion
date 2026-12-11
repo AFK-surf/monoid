@@ -1087,13 +1087,14 @@ pub fn mount_display_name(name : String) -> String {
   name.slice(0, MAX_MOUNT_DISPLAY_LEN - 7) + "_" + crypto::sha256_hex(name.to_bytes()).slice(0, 6)
 }
 
-/// A mount a Claude process is given (`/mcp/x/<mount>`, shown as `sf-<display>`, `mountOf`): this station's
-/// `[<display>=]<server>` (`<display>=` only where it is shown otherwise), another station's always
-/// `<display>=<server>@<station>`, so only a pinned mount from before has no `=`.
+/// A mount a Claude process is given (`/mcp/x/<mount>`, shown as `sf-<display>`, `mountOf`): `<display>=<server>`,
+/// this station's (a session's or a managed one) and strictly that, or `<display>=<server>@<station>`, another
+/// station's pinned to it. Every new mount carries `=`: a bare one is only ever a process's from before, resolved as it
+/// was.
 pub fn mount_of(display : String, server : String, station : Option[String]) -> String {
   match station {
     Some(s) => display + "=" + server + "@" + s
-    None => if display == server { server } else { display + "=" + server }
+    None => display + "=" + server
   }
 }
 

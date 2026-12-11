@@ -115,6 +115,7 @@ fn make_opts(
     mcp_token: mcp_token,
     mcp_url: mcp_url,
     mcp_servers: [],
+    plugin_tools: false,
     route: "route-1",
     text_only: false,
     no_local_tools: false,
@@ -1801,6 +1802,25 @@ test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal r
     !agy_experiments_failed("E1206 14:10:52.849 39 errorreport.go:282] Failed to poll ListExperiments: EOF\nI1206 14:11:53.858 86 http_helpers.go:109] UseAICodeMendel routing switch changed: false -> true\n"),
     "recovered Mendel switch clears ListExperiments failure",
   )
+  // agy_unreached / agy_unopened_lines: one rule with agy.ts `agyUnreached` / `agyUnopenedLines`.
+  let boot = "I1210 17:31:30.818812      51 boot.go:65] Booting backend (overlay=false)"
+  let signed_out = "E1210 17:31:30.834655      98 errorreport.go:282] error getting token source: You are not logged into Antigravity."
+  let lookup = "E1210 17:16:40.437252     176 errorreport.go:282] failed to get load code assist response: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist\": dial tcp: lookup daily-cloudcode-pa.googleapis.com: i/o timeout"
+  let own_tools = "E1210 17:31:31.000000      51 mcp.go:90] failed to connect: dial tcp 127.0.0.1:40565: connect: connection refused"
+  let created = "I1210 17:31:34.274596      51 server.go:1269] Created conversation fc7b1a64-1107-4e87-a62e-eb3d78bfbfc0 (backend=BACKEND_TYPE_UNSPECIFIED)"
+  expect(agy_unreached(boot + "\n" + signed_out).is_none(), "not signed in yet is no dial")
+  expect(
+    match agy_unreached(boot + "\n" + signed_out + "\n" + lookup) {
+      Some(said) => said.starts_with("failed to get load code assist response: ") && said.ends_with("i/o timeout")
+      None => false
+    },
+    "a lookup that timed out as it opened is its backend not reached",
+  )
+  expect(agy_unreached(boot + "\n" + own_tools).is_none(), "the station's own tools are not its backend")
+  expect(agy_unreached(boot + "\n" + lookup + "\n" + created).is_none(), "once a conversation is made it opened")
+  expect(agy_unreached("I" + lookup.slice(1, lookup.length())).is_none(), "an error or a warning only")
+  let unopened = agy_unopened_lines(boot + "\n" + signed_out + "\n" + lookup + "\n")
+  expect(unopened.length() == 2 && unopened[0] == signed_out && unopened[1] == lookup, "its last errors")
 
   // 2. agy_stillfail_hooks_json matches Node JSON.stringify(next.stillfail) byte-for-byte (flat PostInvocation & Stop),
   //    and merge_agy_hooks_json preserves unrelated top-level keys in hooks.json.
@@ -3617,6 +3637,20 @@ test "claude MCP server split mounts stillfail on /mcp/core and each external se
   expect(url_of("sf-open-loop") == "http://127.0.0.1:9000/mcp/x/open-loop", "sf-open-loop points to /mcp/x/open-loop")
   expect(url_of("sf-cft") == "http://127.0.0.1:9000/mcp/x/cft", "sf-cft points to /mcp/x/cft")
   expect(peer_http_base("http://127.0.0.1:9000/mcp/core") == "http://127.0.0.1:9000/peer", "peer_http_base strips /mcp/core")
+  // (the workspace's plugins on their own mount, never `stillfail`'s, only where asked)
+  expect(url_of(CLAUDE_PLUGINS_MOUNT) == "", "no plugins mount unless asked: " + cfg_raw)
+  // (its key leaves a plugin tool's longest name, host_plugins `MAX_TOOL_NAME` 47, within Claude's 64)
+  expect(("mcp__" + CLAUDE_PLUGINS_MOUNT + "__").length() + 47 <= 64, "sf_plugins fits")
+  let with_plugins = match build_driver_launch(RuntimeKind::Claude, OpenOptions::{ ..opts, plugin_tools: true }) { Ok(s) => s; Err(e) => panic(e) }
+  let mut plugins_cfg = ""
+  for i in 0..<with_plugins.args.length() {
+    if with_plugins.args[i] == "--mcp-config" && i + 1 < with_plugins.args.length() { plugins_cfg = with_plugins.args[i + 1] }
+  }
+  let plugins_srvs = match base_codec::json_parse(plugins_cfg) { Ok(v) => base_codec::json_get(v, "mcpServers").unwrap_or(base_codec::json_obj([])); Err(e) => panic(e) }
+  match base_codec::json_get(plugins_srvs, "sf_plugins") {
+    Some(o) => expect(base_codec::json_get(o, "url") is Some(Str("http://127.0.0.1:9000/mcp/plugins")), "plugins -> /mcp/plugins: " + plugins_cfg)
+    None => panic("plugins mounted: " + plugins_cfg)
+  }
   // External user (no_local_tools) and text_only never mount sf-* servers.
   let ext = match build_driver_launch(RuntimeKind::Claude, OpenOptions::{ ..opts, no_local_tools: true }) { Ok(s) => s; Err(e) => panic(e) }
   let mut ext_cfg = ""

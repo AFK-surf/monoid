@@ -126,7 +126,8 @@ test("what_each_chat_keeps_is_counted_as_its_rows_are_written_and_go_byte_for_by
   data.putItems("transcript", "w/a", "k2", [[0, { a: "k2" }]]);
   data.putItems("transcript", "w/b", "k1", [[0, { a: "其他 station" }]]);
   await flush();
-  // Counted whole as first asked.
+  // Counted as first asked.
+  await run(data.logsCounted());
   assert.deepEqual(counted(data), summed(sql()), "first asked");
   sameAsRows(sql(), "first asked");
   const steps: [string, () => void][] = [
@@ -181,10 +182,11 @@ test("a_database_from_before_the_counts_is_counted_once_as_it_is_first_asked_and
   data = await open();
   assert.deepEqual(sql().statements.filter((s) => /length\(json\)\)|\bFROM (entry|transcript)\b/.test(s) && !/CREATE TRIGGER/.test(s)), [], "nothing of the logs read as it opens");
   assert.equal(raw.all("SELECT count(*) FROM log_bytes")[0]![0], 0);
-  // First asked: counted a station at a time (what is written meanwhile counted by the triggers).
-  assert.equal(data.countLogs(), true);
+  // First asked: counted a part of a station at a time (what is written meanwhile counted by the triggers).
+  const counting = run(data.logsCounted());
+  await new Promise<void>((r) => setImmediate(r));
   data.putItems("entry", "w/c", "1", [[99, { text: "between the steps" }]]);
-  while (data.countLogs());
+  await counting;
   await flush();
   sameAsRows(sql(), "counted");
   assert.deepEqual(counted(data), summed(sql()));
@@ -200,6 +202,7 @@ test("a_database_from_before_the_counts_is_counted_once_as_it_is_first_asked_and
   raw.run("INSERT INTO entry (station, thread, n, json) VALUES ('w/b', 1, 500, ?)", [JSON.stringify({ text: "uncounted" })]);
   data = await open();
   assert.equal(raw.all("SELECT count(*) FROM log_bytes_done")[0]![0], 0);
+  await run(data.logsCounted());
   assert.deepEqual(counted(data), summed(sql()));
   sameAsRows(sql(), "counted anew");
   runner.shutdown();
@@ -222,6 +225,7 @@ test("each_chat_is_called_as_its_whole_record_calls_it_read_of_its_titles_fields
   for (const r of records) data.putThread("w/a", r);
   for (const r of [...records, { id: 10 }]) data.putItems("entry", "w/a", String(r.id), [[1, { text: "x" }]]);
   await flush();
+  await run(data.logsCounted());
   const before = sql().statements.length;
   assert.deepEqual(counted(data), summed(sql()));
   const titled = sql().statements.slice(before).filter((s) => /\bFROM json_each\(\?\) AS k JOIN thread\b/.test(s));
@@ -251,10 +255,11 @@ test("what_goes_before_a_database_from_before_is_counted_and_what_comes_while_it
   await flush();
   assert.equal(raw.all("SELECT count(*) FROM log_bytes")[0]![0], 0, "nothing counted of what was not counted");
   // Counted a step at a time; a station first written meanwhile, and one counted already written again.
-  assert.equal(data.countLogs(), true);
+  const again = run(data.logsCounted());
+  await new Promise<void>((r) => setImmediate(r));
   data.putItems("entry", "w/new", "3", [[1, { text: "第一次" }]]);
   data.putItems("entry", "w/a", "1", [[1, { text: text(900) }]]);
-  while (data.countLogs());
+  await again;
   await flush();
   sameAsRows(sql(), "counted");
   // Written again after: from nothing.
@@ -267,7 +272,7 @@ test("what_goes_before_a_database_from_before_is_counted_and_what_comes_while_it
   runner.shutdown();
 });
 
-test("a_database_from_before_counted_with_the_disk_full_is_read_of_its_rows_and_its_counting_ends", async () => {
+test("a_database_from_before_counted_with_the_disk_full_is_read_of_what_is_counted_never_of_its_rows_and_its_counting_ends", async () => {
   const { open, sql, runner } = fresh();
   let data = await open();
   for (const st of ["w/a", "w/b"]) {
@@ -282,34 +287,37 @@ test("a_database_from_before_counted_with_the_disk_full_is_read_of_its_rows_and_
     for (const r of raw.all("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'log_bytes_%'")) raw.exec(`DROP TRIGGER ${r[0]}`);
     raw.exec("DROP TABLE log_bytes; DROP TABLE log_bytes_done");
   };
-  // (a step that went round more than every station and table could ask would never end)
-  const steps = () => {
-    let n = 0;
-    while (data.countLogs()) assert.ok(++n < 20, "counting ends");
-    return n;
+  const counted0 = () => Number(raw.all("SELECT count(*) FROM log_bytes_done")[0]![0]);
+  // (what is not counted is read as nothing, never of its rows: a log's rows summed read every page of it)
+  const uncounted = () => {
+    const from = sql().statements.length;
+    const usage = counted(data);
+    assert.deepEqual(sql().statements.slice(from).filter((s) => /\bFROM (entry|transcript)\b/.test(s)), [], "no log read of its rows");
+    assert.deepEqual(usage.filter((r) => r.bytes !== 0), [], "nothing counted");
   };
-  // No room for a count as it is written: no step goes on, and each chat is read of its rows.
+  // No room for a count as it is written: the step fails, its task let go of, and each chat is read of what is counted.
   before();
   data = await open();
   sql().full = /^INSERT INTO log_bytes\b/;
-  assert.equal(steps(), 0);
-  assert.deepEqual(counted(data), summed(sql()));
+  await run(data.logsCounted());
+  assert.equal(counted0(), 0);
+  uncounted();
   await flush();
-  // Every step written, no room as they are committed: none of it is counted, and each chat is still read of its rows.
+  // A step written, no room as it is committed: none of it is counted, the task let go of, and each chat is still read
+  // of its rows.
   sql().full = null;
   before();
   data = await open();
-  assert.ok(steps() > 0);
   sql().full = /^COMMIT\b/;
+  await run(data.logsCounted());
   await flush();
-  assert.equal(raw.all("SELECT count(*) FROM log_bytes_done")[0]![0], 0, "nothing committed");
-  assert.equal(steps(), 0);
-  assert.deepEqual(counted(data), summed(sql()));
-  // Room again: counted, and read of the counts.
+  assert.equal(counted0(), 0, "nothing committed");
+  uncounted();
+  // Room again: counted as asked again, and read of the counts.
   sql().full = null;
   data.putItems("entry", "w/a", "1", [[9, { text: "又有空间" }]]);
   await flush();
-  assert.ok(steps() > 0);
+  await run(data.logsCounted());
   await flush();
   sameAsRows(sql(), "counted with room again");
   assert.deepEqual(counted(data), summed(sql()));

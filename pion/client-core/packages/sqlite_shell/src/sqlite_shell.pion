@@ -36,6 +36,9 @@ pub struct SqliteShell {
   pub ran : Array[String]
   /// Asks to fail with `message` while `Some`, by op (`sql.run`): a disk that refuses writes, say.
   pub refuse : Map[String, String]
+  /// The next this many `COMMIT`s fail as a full disk fails them, the transaction left open for its `ROLLBACK`
+  /// (a test of a burst whose commit failed: the device's own writes written again, the cursors held).
+  pub mut fail_commits : Int
   // (where its shell's asks find it: itself, let go of as it is disposed, the one loop of it)
   holder : Array[SqliteShell]
   /// The test's own waiting word (`sql.meter {waiting}`), as a core's host keeps one (sql.rs `Waiting`).
@@ -81,7 +84,7 @@ pub fn SqliteShell::new(
   )
   let waiting = sqlite_ffi::alloc_len_buf()
   sqlite_ffi::set_waiting(waiting)
-  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], refuse: Map::new(), holder, waiting }
+  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], refuse: Map::new(), fail_commits: 0, holder, waiting }
   holder.push(s)
   s
 }
@@ -169,6 +172,15 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
   match self.refuse.get(op) {
     Some(m) => return shell_err(m)
     None => ()
+  }
+  if self.fail_commits > 0 && op == "sql.exec" {
+    match str_arg(args, "sql") {
+      Some(q) if q.trim() == "COMMIT" => {
+        self.fail_commits -= 1
+        return shell_err("database or disk is full")
+      }
+      _ => ()
+    }
   }
   if op == "sql.open" {
     let name = match str_arg(args, "name") {

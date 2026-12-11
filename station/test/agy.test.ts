@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
-import { AGY_SKILL_BUDGET, AGY_STALL_MS, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_TERMINAL_NOTICE_GRACE_MS, agyExperimentsFailed, agyLogFile, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, AgyNoExperiments, SESSIONS, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyRunnerIsProxied, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, probeAgyProxyVersion, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile, type AgyVersionProbeChild } from "../src/agents/agy.ts";
+import { AGY_SKILL_BUDGET, AGY_STALL_MS, AgyUnreached, agyUnreached, agyUnopenedLines, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_TERMINAL_NOTICE_GRACE_MS, agyExperimentsFailed, agyLogFile, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, AgyNoExperiments, SESSIONS, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyRunnerIsProxied, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, probeAgyProxyVersion, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile, type AgyVersionProbeChild } from "../src/agents/agy.ts";
 import { stationPionBinary } from "../src/read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, openAgentsDoor } from "../src/tools/http.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
@@ -36,6 +36,7 @@ import { transcriptPath, readTimeline, isPosting } from "./reference/transcript.
 import { callsOf } from "./usage-counter-reference.ts";
 import { CHAT_CREATE } from "../src/tools/chat.ts";
 import { failureOf, ModelUnsupportedError } from "../src/agents/runtime.ts";
+import { hearLines } from "../src/ops/log.ts";
 import { cannotStartWords, isNonSessionOpenError } from "../src/sessions/actor.ts";
 import { settle, testClock } from "./hub-fakes.ts";
 import { CORE, HIDDEN, INDIRECT, McpEndpoint } from "../src/tools/mcp.ts";
@@ -386,6 +387,108 @@ test("a process that never reaches its backend fails as the network after its wa
   // As any failure of the network is said ("connection failed"): the station's words for it, then what was said.
   assert.equal(words.split("\n")[0], cannotStartWords(new Error("connection failed")).split("\n")[0]);
   assert.notEqual(words.split("\n")[0], cannotStartWords(new Error("Unknown model ID: gemini-3.1-pro")).split("\n")[0]);
+});
+
+test("an opening that offers no models, its log naming no dial to its model service that failed, is not said as that service not reached: its start goes to a person after its tries", async () => {
+  const { options, events } = setup({ FAKE_AGY_OFFLINE: "100" });
+  const time = testClock();
+  const driver = new AgyDriver({ data, clock: time.clock });
+  drivers.push(driver);
+  let failed: unknown = null;
+  const opening = driver.open({ ...options, model: "gemini-3.1-pro" }, (e) => events.push(e)).then(() => assert.fail("opened"), (e) => (failed = e));
+  for (const [i, wait] of AGY_CATALOG_RETRY_MS.entries()) {
+    await Promise.race([time.begun(i + 1), opening]);
+    await time.adjust(wait);
+  }
+  await opening;
+  assert.ok(failed instanceof AgyNoCatalog, String(failed));
+  assert.notEqual((failed as { unreached?: boolean }).unreached, true, "a key or an endpoint set wrong gives an empty catalog too");
+  assert.equal(failureOf((failed as Error).message), "network", "still said in the network's words");
+});
+
+test("a process whose log says it could not dial its backend as it opens fails its opening at once as the network, never waiting for the station's deadline nor opening again", async () => {
+  const { options, dump } = setup({ FAKE_AGY_UNREACHED: "1" });
+  const profile = { ...options.profile, access: { kind: "subscription" as const } };
+  mkdirSync(dirname(agyToken(profile.home)), { recursive: true });
+  writeFileSync(agyToken(profile.home), JSON.stringify({ token: { access_token: "ya29.consumer" }, auth_method: "consumer" }));
+  const time = testClock();
+  const driver = new AgyDriver({ data, clock: time.clock });
+  drivers.push(driver);
+  const heard: { message: string; fields: Record<string, unknown> }[] = [];
+  hearLines((line) => void heard.push({ message: line.message, fields: line.fields as Record<string, unknown> }));
+  let failed: unknown = null;
+  try {
+    await driver.open({ ...options, profile, model: "gemini-3.1-pro" }, () => {}).then(() => assert.fail("opened"), (e) => (failed = e));
+  } finally {
+    hearLines(null);
+  }
+  assert.ok(failed instanceof AgyUnreached, String(failed));
+  assert.equal((failed as { unreached?: boolean }).unreached, true, "said to the program as its model service not reached");
+  assert.match((failed as Error).message, /dial tcp: lookup daily-cloudcode-pa\.googleapis\.com: i\/o timeout/);
+  assert.equal(failureOf((failed as Error).message), "network");
+  assert.equal(isNonSessionOpenError(failed), true, "the conversation it resumes is kept");
+  assert.equal(time.asked(), 0, "no wait to open again: a process opened again would wait on the same lookups");
+  const starts = readFileSync(dump, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(starts.length, 1, "one process");
+  assert.equal(existsSync(starts[0].stateDir), false, "its state directory gone with it");
+  // Its log's last errors were said as it went (never a prompt: none was sent).
+  const told = heard.find((h) => h.message === "a process ended before it opened; its log's last errors");
+  assert.ok(told, JSON.stringify(heard.map((h) => h.message)));
+  assert.deepEqual((told!.fields.lines as string[]).map((l) => l.slice(0, 5)), ["E1210", "E1210"]);
+});
+
+test("what an Antigravity CLI log says of its backend as it opens: only a dial that failed before a conversation was made, never one to this machine", () => {
+  const head = "I1210 17:31:30.818812      51 boot.go:65] Booting backend (overlay=false)";
+  const notSignedIn = "E1210 17:31:30.834655      98 errorreport.go:282] error getting token source: You are not logged into Antigravity.";
+  const lookup = 'E1210 17:16:40.437252     176 errorreport.go:282] failed to get load code assist response: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": dial tcp: lookup daily-cloudcode-pa.googleapis.com: i/o timeout';
+  const refused = 'W1210 17:16:40.437265     176 cache.go:201] Failed to refresh cache in background: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": dial tcp 142.250.66.10:443: connect: connection refused';
+  const ownTools = "E1210 17:31:31.000000      51 mcp.go:90] failed to connect: dial tcp 127.0.0.1:40565: connect: connection refused";
+  const created = "I1210 17:31:34.274596      51 server.go:1269] Created conversation fc7b1a64-1107-4e87-a62e-eb3d78bfbfc0 (backend=BACKEND_TYPE_UNSPECIFIED)";
+  assert.equal(agyUnreached([head, notSignedIn].join("\n")), null, "not signed in yet is no dial");
+  assert.match(agyUnreached([head, notSignedIn, lookup].join("\n"))!, /^failed to get load code assist response: .*i\/o timeout$/);
+  assert.match(agyUnreached([head, refused].join("\n"))!, /connection refused$/);
+  assert.equal(agyUnreached([head, ownTools].join("\n")), null, "the station's own tools are not its backend");
+  assert.equal(agyUnreached([head, lookup, created].join("\n")), null, "once a conversation is made it opened");
+  assert.equal(agyUnreached(lookup.replace(/^E/, "I")), null, "an error or a warning only");
+  assert.deepEqual(agyUnopenedLines([head, notSignedIn, lookup, ""].join("\n")), [notSignedIn, lookup]);
+});
+
+test("a dial that failed is its model service not reached only where it names a googleapis.com host: one to a person's MCP server or a proxy never gives an opening up", () => {
+  const head = "I1210 17:31:30.818812      51 boot.go:65] Booting backend (overlay=false)";
+  const mcp = 'W1210 17:31:31.000000      51 mcp.go:90] failed to connect to MCP server "tracker": Post "https://mcp.example.net/sse": dial tcp 203.0.113.7:443: connect: connection refused';
+  const proxy = "E1210 17:31:31.100000      51 transport.go:44] proxyconnect tcp: dial tcp: lookup proxy.example.net: i/o timeout";
+  const code = 'E1210 17:16:40.437252     176 errorreport.go:282] failed to get load code assist response: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": dial tcp: lookup daily-cloudcode-pa.googleapis.com: i/o timeout';
+  const key = 'W1210 17:16:41.000000     176 client.go:120] Post "https://generativelanguage.googleapis.com/v1beta/models": dial tcp 142.250.66.10:443: connect: connection refused';
+  assert.equal(agyUnreached([head, mcp].join("\n")), null, "a person's own MCP server is not its model service");
+  assert.equal(agyUnreached([head, proxy].join("\n")), null, "nor a proxy named alone");
+  assert.match(agyUnreached([head, mcp, code].join("\n"))!, /daily-cloudcode-pa\.googleapis\.com: i\/o timeout$/);
+  assert.match(agyUnreached([head, key].join("\n"))!, /connection refused$/, "an API key's model service too");
+});
+
+test("a process that ends by itself before it opened, its log saying it could not dial its model service, fails its opening as such, its log's errors said before its state directory goes", async () => {
+  const { options, dump } = setup({ FAKE_AGY_UNREACHED: "exit" });
+  const profile = { ...options.profile, access: { kind: "subscription" as const } };
+  mkdirSync(dirname(agyToken(profile.home)), { recursive: true });
+  writeFileSync(agyToken(profile.home), JSON.stringify({ token: { access_token: "ya29.consumer" }, auth_method: "consumer" }));
+  const time = testClock();
+  const driver = new AgyDriver({ data, clock: time.clock });
+  drivers.push(driver);
+  const heard: { message: string; fields: Record<string, unknown> }[] = [];
+  hearLines((line) => void heard.push({ message: line.message, fields: line.fields as Record<string, unknown> }));
+  let failed: unknown = null;
+  try {
+    await driver.open({ ...options, profile, model: "gemini-3.1-pro" }, () => {}).then(() => assert.fail("opened"), (e) => (failed = e));
+  } finally {
+    hearLines(null);
+  }
+  assert.ok(failed instanceof AgyUnreached, String(failed));
+  assert.equal((failed as { unreached?: boolean }).unreached, true, "said to the program as its model service not reached");
+  const starts = readFileSync(dump, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(starts.length, 1, "one process");
+  assert.equal(existsSync(starts[0].stateDir), false, "its state directory gone with it");
+  const told = heard.filter((h) => h.message === "a process ended before it opened; its log's last errors");
+  assert.equal(told.length, 1, JSON.stringify(heard.map((h) => h.message)));
+  assert.deepEqual((told[0]!.fields.lines as string[]).map((l) => l.slice(0, 5)), ["E1210", "E1210"]);
 });
 
 test("an opening given up (node.cancelOpen: timed out, stopped, closed) during its wait to open again ends there at once: no clock moved, no process started again", async () => {
@@ -1502,6 +1605,35 @@ test("a borrowed Google account: a process opens on a sign-in lent anew once the
   await session.dispose();
   writeFileSync(agyToken(profile.home), signIn(3));
   await assert.rejects(away.open({ ...options, profile }, () => {}), /未能借出/);
+});
+
+test("a borrowed Google account whose host cannot be asked yet (the mesh not attached) opens at once on a sign-in that lasts long enough, lent anew behind it; one about to run out still waits", async () => {
+  const { options } = setup();
+  const profile = { ...options.profile, access: { kind: "subscription" }, share: { borrowed: true, host: "h", id: "sh" } };
+  const signIn = (minutes: number) => JSON.stringify({ token: { access_token: `a${minutes}`, expiry: new Date(Date.now() + minutes * 60_000).toISOString() }, auth_method: "consumer" });
+  // (the host's answer never comes while the mesh is not there)
+  let asked = 0;
+  let answer: ((ms: number) => void) | null = null;
+  const driver = new AgyDriver({ data, lent: { borrowed: () => true, reachable: () => false, write: (p) => {
+    asked++;
+    return new Promise<number>((resolve) => (answer = (ms) => { writeFileSync(agyToken(p.home), signIn(55)); resolve(ms); }));
+  } } });
+  drivers.push(driver);
+  mkdirSync(join(geminiDir(profile.home), "antigravity-cli"), { recursive: true });
+  writeFileSync(agyToken(profile.home), signIn(20));
+  const session = await driver.open({ ...options, profile }, () => {});
+  assert.equal(asked, 1, "lent anew behind it");
+  assert.equal(JSON.parse(readFileSync(agyToken(profile.home), "utf8")).token.access_token, "a20", "opened on the one it had");
+  await session.dispose();
+  answer!(Date.now() + 55 * 60_000);
+  // 3 minutes left: too little to start on, so its opening waits on the host as before.
+  writeFileSync(agyToken(profile.home), signIn(3));
+  let opened = false;
+  const opening = driver.open({ ...options, profile }, () => {}).then((s) => { opened = true; return s; });
+  await until(() => asked === 2);
+  assert.equal(opened, false, "waits on its host");
+  answer!(Date.now() + 55 * 60_000);
+  await (await opening).dispose();
 });
 
 test("steering mid-turn injects a prompt, completes once on the steered prompt, and keeps both prompts' usage", async () => {

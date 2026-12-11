@@ -319,17 +319,17 @@ pub fn open_slack(db : sql::Sql, read : Option[(Int, base_codec::Json) -> SlackR
 /// Processes one `(station, session)` of the resumable background `slack_said` `bot`/`group`/`comma` backfill
 /// tracked by `meta['slack_said_bot_backfill']`. Returns `Some((station, session, changed))` while more sessions may
 /// remain, or `None` once finished (deleting the marker) or when no backfill is pending.
-pub fn slack_said_backfill_step(db : sql::Sql, read : (Int, base_codec::Json) -> SlackRead) -> Option[(String, String, Bool)] {
+pub fn slack_said_backfill_part(db : sql::Sql, read : (Int, base_codec::Json) -> SlackRead) -> sql::SqlResult[Option[(String, String, Bool)]] {
   if !has_slack_said(db) || !ss_has_meta(db) {
-    return None
+    return sql::SqlResult::Ok(None)
   }
   let raw_cursor = match db.all("SELECT value FROM meta WHERE key = ? LIMIT 1", params=[ss_str(SLACK_SAID_BOT_BACKFILL_KEY)]) {
     sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::col_text(rows[0], 0)
     sql::SqlResult::Ok(_) => ""
-    sql::SqlResult::Err(_) => return None
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
   if raw_cursor == SLACK_SAID_BOT_BACKFILL_DONE {
-    return None
+    return sql::SqlResult::Ok(None)
   }
   let next_row : Option[Array[base_codec::Json]] = if raw_cursor == "" {
     match db.all("SELECT station, session FROM transcript WHERE station >= '' ORDER BY station, session LIMIT 1") {
@@ -362,51 +362,54 @@ pub fn slack_said_backfill_step(db : sql::Sql, read : (Int, base_codec::Json) ->
       }
     }
   }
+  // (in a step of the caller's own: its writes in that step's transaction)
+  let b = sql::Burst::in_step(db)
   match next_row {
-    None => {
-      let b = sql::Burst::new(db)
-      let _ = b.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-        ss_mark_bot_backfill_done(b, true)
-      })
-      None
+    None =>
+    match ss_mark_bot_backfill_done(b, true) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
     }
     Some(r) => {
       let st = sql::col_text(r, 0)
       let key = sql::col_text(r, 1)
       let keep_who = has_slack_who(db)
-      let b = sql::Burst::new(db)
       let cursor_json = base_codec::json_stringify(base_codec::json_arr([ss_str(st), ss_str(key)]))
-      match b.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
-        let rows = match b.all("SELECT i, json FROM transcript WHERE station = ? AND session = ? AND instr(json, '<message ') > 0 AND json_valid(json) AND json_extract(json, '$.kind') = 'user' ORDER BY i", params=[ss_str(st), ss_str(key)]) {
-          sql::SqlResult::Ok(rows) => rows
+      let rows = match b.all("SELECT i, json FROM transcript WHERE station = ? AND session = ? AND instr(json, '<message ') > 0 AND json_valid(json) AND json_extract(json, '$.kind') = 'user' ORDER BY i", params=[ss_str(st), ss_str(key)]) {
+        sql::SqlResult::Ok(rows) => rows
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      let changed = if rows.length() > 0 {
+        let items : Array[(Int, SlackRead)] = []
+        for row in rows {
+          let v = match base_codec::json_parse(sql::col_text(row, 1)) {
+            base_codec::JsonParseResult::Ok(j) => j
+            base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
+          }
+          let n = sql::col_int(row, 0)
+          items.push((n, read(n, v)))
+        }
+        match read_slack_said(b, st, key, items, keep_who) {
+          sql::SqlResult::Ok(c) => c
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         }
-        let changed = if rows.length() > 0 {
-          let items : Array[(Int, SlackRead)] = []
-          for row in rows {
-            let v = match base_codec::json_parse(sql::col_text(row, 1)) {
-              base_codec::JsonParseResult::Ok(j) => j
-              base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
-            }
-            let n = sql::col_int(row, 0)
-            items.push((n, read(n, v)))
-          }
-          match read_slack_said(b, st, key, items, keep_who) {
-            sql::SqlResult::Ok(c) => c
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          }
-        } else {
-          false
-        }
-        match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[ss_str(SLACK_SAID_BOT_BACKFILL_KEY), ss_str(cursor_json)]) {
-          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => sql::SqlResult::Ok(changed)
-        }
-      }) {
-        sql::SqlResult::Ok(changed) => Some((st, key, changed))
-        sql::SqlResult::Err(_) => None
+      } else {
+        false
+      }
+      match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[ss_str(SLACK_SAID_BOT_BACKFILL_KEY), ss_str(cursor_json)]) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(Some((st, key, changed)))
       }
     }
+  }
+}
+
+/// `slack_said_backfill_part` in a transaction of its own (what a test or the parity driver steps by hand): the
+/// session processed, none once done or where it could not be written.
+pub fn slack_said_backfill_step(db : sql::Sql, read : (Int, base_codec::Json) -> SlackRead) -> Option[(String, String, Bool)] {
+  match maint_within(db, None, fn(d : sql::Sql) -> sql::SqlResult[Option[(String, String, Bool)]] { slack_said_backfill_part(d, read) }) {
+    sql::Within::Done(v) => v
+    _ => None
   }
 }
 
@@ -990,4 +993,15 @@ pub fn forget_station_slack(b : sql::Burst, st : String, who_made : Bool) -> sql
     }
   }
   sql::SqlResult::Ok(sessions)
+}
+
+/// Whether the `slack_said` `bot` backfill is left to do (`meta`'s cursor not `done`): `slack.bot` registered at open.
+pub fn slack_said_backfill_pending(db : sql::Sql) -> Bool {
+  if !has_slack_said(db) || !ss_has_meta(db) {
+    return false
+  }
+  match db.all("SELECT value FROM meta WHERE key = ? LIMIT 1", params=[ss_str(SLACK_SAID_BOT_BACKFILL_KEY)]) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::col_text(rows[0], 0) != SLACK_SAID_BOT_BACKFILL_DONE
+    _ => false
+  }
 }

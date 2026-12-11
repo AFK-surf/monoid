@@ -4,12 +4,12 @@ Rules only; the root `pion/client-core/AGENTS.md` holds the rest.
 
 ## The accounts kept apart
 
-- `pc_*` (this core's alone) keeps no language, station name or clock. Either core's overview write marks its station (`pc_dirty`), `stale`/`notReady` till rebuilt in a later turn's one transaction, pages told after commit; a page reads by key or index alone (`pion/client-core/test/pc-scale-gate.test.mjs`).
+- `pc_*` (this core's alone) keeps no language, station name or clock. Either core's overview write marks its station (`pc_dirty`), `stale`/`notReady` till rebuilt in a later turn's one transaction, pages told after commit; a page reads by key or index alone (`pion/client-core/test/pc-scale-gate.test.mjs`). A rebuild places and counts again only what moved (a profile written or gone, its shares' profiles; a station whose head moved): an overview written with those as kept, as its processes and counts write it every few seconds, reads and writes no member or account (`pc_settle_touched_test.pion`).
 - The accounts' list (`profiles`, whole or a window) is read of what is kept wherever it is `fresh` (`pw_*`), never of every station's overview; what only the list whole says (the logins stations offer, those not read) is kept apart as it is settled. A link coming up or down as its kept head says marks nothing (`pc_link_differs`), so a run's start makes nothing again. `pion/client-core/scripts/check-structure.mjs` (rule 6) holds the app to ask every read the gate holds and the list's topic to read what is kept first.
 
 ## The core's thread
 
-- Work that grows with what the account keeps goes a bounded step a turn, after the app's messages (`app_waits`; `core_pion.c` runs queued messages first, a wake after `CORE_MSG_FIRST_CAP`): the logs counted `COUNT_ROWS_STEP` rows of one station a step (`count_logs_step` from `cache_usage_turn`; its cursor `pc_log_count` and triggers stand only while a station is counted in parts, so `log_bytes*` stay as the TypeScript core makes them), the topics a frame says again one a step (`core_runtime`'s `drain.pion` `FrameRefreshes`).
+- Work that grows with what the account keeps goes a bounded step a turn, after the app's messages (`app_waits`; `core_pion.c` runs queued messages first, a wake after `CORE_MSG_FIRST_CAP`): what the database keeps up (indexes left to after the first views, tables made again, backfills, the logs counted, jobs let go of, the room given back, trees read again) is a task of the register (`cc_maint.pion`, `store`'s maint.pion and `maint_gen.pion`, 1:1 with `client/core-ts/src/db/maintenance.ts`), run a step a wake by `core_runtime`'s `maint_wake` under a budget, never a fiber or loop of its own; the topics a frame says again one a step (`core_runtime`'s `drain.pion` `FrameRefreshes`).
 
 ## What is read of a station
 
