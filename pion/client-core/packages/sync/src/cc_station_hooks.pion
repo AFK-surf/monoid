@@ -467,6 +467,10 @@ fn ClientCore::wire_station_hooks(
     let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
     let delta = self.station_overview_delta(st)
     self.invalidate_overview_cache(st)
+    for p in events.burst_rows_writes {
+      self.rows_account_step(p.0, p.1)
+    }
+    events.burst_rows_writes.clear()
     self.forget_drawn_stations(ws)
     self.choose_overview_came(st, changed=Some(changed), delta=delta)
     self.forms_station_changed(st)

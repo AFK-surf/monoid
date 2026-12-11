@@ -916,6 +916,7 @@ fn StationEvents::write_overview(
     }
   } else { "" }
   let st_gen_before = b.db.table_generation("station")
+  let rows_before = rows_tables_of(b.db)
   match b.run(sql_station_overview_upsert(), params=[base_codec::json_str(self.station), base_codec::json_str(base_codec::json_stringify(value))]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => {
@@ -924,6 +925,8 @@ fn StationEvents::write_overview(
         sql::SqlResult::Ok(_) => ()
       }
       if n == 0 {
+        store::station_brief_cache_preserved(b.db, st_gen_before)
+        store::station_usage_cache_preserved(b.db, st_gen_before)
         return sql::SqlResult::Ok(0)
       }
       store::station_brief_committed(b.db, self.station, value, st_gen_before)
@@ -942,6 +945,7 @@ fn StationEvents::write_overview(
           }
         }
       }
+      self.burst_rows_writes.push((rows_before, rows_tables_of(b.db)))
       if prior != "" && before.get("profiled") != after.get("profiled") {
         let parts = prior.split("/")
         if parts.length() == 4 {
@@ -1394,6 +1398,7 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
   let burst = sql::Burst::new(self.db)
   let events : Array[CoreEvent] = []
   self.burst_overview_delta = None
+  self.burst_rows_writes.clear()
   self.readings_batch_begun()
   match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     self.write_overview(b, base_codec::Json::Obj(fs), events, overview_tag=overview_tag)

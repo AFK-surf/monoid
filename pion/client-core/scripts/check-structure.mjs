@@ -87,13 +87,15 @@
 //    the definitions of `native_person_crypto`, `views_person_crypto` and `person_lock_crypto` themselves, so each
 //    signature is checked once a core, not again each time a chain is folded.
 //
-// 13. Every place in `packages/sync/src` and `packages/core_runtime/src` that writes a station's overview, what is kept
-//    beside it (`station_part`, `station_part_profiles`) or whether it fits (`station_fit`) is listed in
+// 13. Every place in `packages/store/src`, `packages/sync/src` and `packages/core_runtime/src` that writes a station's
+//    overview, what is kept beside it (`station_part`, `station_part_profiles`) or whether it fits (`station_fit`), or
+//    calls `sql_station_doc_put()` / `sql_station_doc_delete*()` or `(upsert|delete)_station_doc` /
+//    `delete_workspace_station_docs` with a kind that is not explicitly non-overview, is listed in
 //    `STATION_ROW_WRITERS`, by its file and how many such writes it holds, each with what lets its station's overview go
-//    as it is written (`invalidate_overview_cache`, by the `overview` it tells): the stations' rows kept as last made
-//    (`cc_station_rows_memo.pion`) are made again by that alone. A write added, moved or taken away fails until its
-//    file's entry says it; one no overview let go of follows still makes every row again (`rows_accounted`), but a
-//    write that must is never left to that.
+//    as it is written (`invalidate_overview_cache`, by the `overview` it tells) or why it preserves `station_ov_gen`.
+//    The stations' rows kept as last made (`cc_station_rows_memo.pion`) are made again by that alone. A write added,
+//    moved or taken away fails until its file's entry says it; one no overview let go of follows still makes every row
+//    again (`rows_accounted`), but a write that must is never left to that.
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
@@ -140,22 +142,32 @@ const LIST_TOPIC = { file: "packages/sync/src/cc_topics_workspace.pion", fn: "ev
 /// Rule 13: what writes a station's overview, what is kept beside it, or whether it fits.
 const STATION_ROW_WRITE = [
   /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_overview_upsert\s*\(\s*\)/g,
-  /(?<![A-Za-z0-9_])(upsert|delete)_station_doc\s*\([^)]*"overview"/g,
   /\b(INSERT(\s+OR\s+REPLACE)?\s+INTO|DELETE\s+FROM|UPDATE)\s+station(_fit|_part(_profiles)?)?(?![A-Za-z0-9_])/gi,
 ];
-/// Rule 13: each file's writes of rule 13, and what lets the station's overview go as each is written.
+const STATION_DOC_SQL_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_doc_(put|delete[a-z_]*)\s*\(\s*\)/g;
+const STATION_DOC_HELPER_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)(upsert_station_doc|delete_station_doc|delete_workspace_station_docs)\s*\(/g;
+const STATION_DOC_NON_OVERVIEW_KIND = /^("usage"|"memory\\n[^"]*"(\s*\+\s*[A-Za-z0-9_.]+)?|drive_doc\([^)]*\)|memory_doc_kind\([^)]*\))$/;
+/// Rule 13: each file's writes of rule 13, and what lets the station's overview go (or preserves `station_ov_gen`).
 const STATION_ROW_WRITERS = {
-  // (an `overview` or `overview-patch` written: `OverviewChanged` told, its tally lets it go)
+  // (store SQL definitions for `station`: non-overview callers preserve `station_ov_gen` via `station_brief_cache_preserved`)
+  "packages/store/src/chat_list.pion": 4,
+  // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes)
+  "packages/store/src/station_parts.pion": 2,
+  // (store `prune_station_memory_kind`: deletes non-overview `memory\n*` rows and calls `station_brief_cache_preserved`)
+  "packages/store/src/station_link_previews.pion": 1,
+  // (an `overview` or `overview-patch` written: `OverviewChanged` told, its tally lets it go + `rows_account_step`)
   "packages/sync/src/station_events_sse.pion": 1,
   // (what that write says)
   "packages/sync/src/station_events.pion": 1,
   // (whether it fits, written with the overview above, or where none was kept: `station_rows_of` makes every row
   // again where that wrote)
   "packages/sync/src/overview_fit.pion": 2,
-  // (a station's updates kept: `overview_changed` told, its tally lets it go)
+  // (a station's updates kept: `overview_changed` told, its tally lets it go + `rows_account_step`)
   "packages/sync/src/cc_calls_software.pion": 1,
-  // (an overview a call answered with: `OverlayApplied(…, "overview", "overview")` told, its tally lets it go)
+  // (an overview a call answered with: `OverlayApplied(…, "overview", "overview")` told, its tally lets it go + `rows_account_step`)
   "packages/sync/src/cc_calls_choose.pion": 1,
+  // (writes only `CONTACT_DOC` (`memory\nlastSeen`) via `run_soon` and calls `station_brief_cache_preserved`)
+  "packages/sync/src/cc_station_contact.pion": 1,
   // (a workspace, or a station of it, let go of: `forget_stations` lets their overviews go)
   "packages/sync/src/membership_drop.pion": 2,
 };
@@ -583,17 +595,61 @@ function checkAsserts(files, read) {
   return errors;
 }
 
+/// Count `(upsert|delete)_station_doc` / `delete_workspace_station_docs` calls whose `kind` arg is not explicitly non-overview.
+function countStationDocHelperWrites(code) {
+  let n = 0;
+  for (const m of code.matchAll(STATION_DOC_HELPER_CALL)) {
+    let i = m.index + m[0].length;
+    let depth = 1;
+    let inStr = false;
+    let esc = false;
+    let argIdx = 0;
+    let argStart = i;
+    let kindArg = null;
+    for (; i < code.length && depth > 0; i++) {
+      const ch = code[i];
+      if (inStr) {
+        if (esc) { esc = false; continue; }
+        if (ch === "\\") { esc = true; continue; }
+        if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') { inStr = true; continue; }
+      if (ch === "(" || ch === "[" || ch === "{") { depth++; continue; }
+      if (ch === ")" || ch === "]" || ch === "}") {
+        depth--;
+        if (depth === 0) {
+          if (argIdx === 2) kindArg = code.slice(argStart, i).trim();
+          break;
+        }
+        continue;
+      }
+      if (ch === "," && depth === 1) {
+        if (argIdx === 2) kindArg = code.slice(argStart, i).trim();
+        argIdx++;
+        argStart = i + 1;
+      }
+    }
+    if (kindArg === null || !STATION_DOC_NON_OVERVIEW_KIND.test(kindArg)) n++;
+  }
+  return n;
+}
+
 /// Rule 13: where `files` (read by `read`) write a station's overview, what is kept beside it, or whether it fits, other
 /// than `writers` says.
 function checkStationRowWriters(files, read, writers = STATION_ROW_WRITERS) {
   const errors = [];
   const seen = {};
   for (const rel of files) {
-    if (!/^packages\/(sync|core_runtime)\/src\//.test(rel)) continue;
+    if (!/^packages\/(store|sync|core_runtime)\/src\//.test(rel)) continue;
     // (its comments left out: a `//` after a space or at a line's start, never one in an address)
     const code = read(rel).replace(/(^|\s)\/\/[^\n]*/g, "$1");
     let n = 0;
     for (const re of STATION_ROW_WRITE) n += [...code.matchAll(re)].length;
+    if (/^packages\/(sync|core_runtime)\/src\//.test(rel)) {
+      n += [...code.matchAll(STATION_DOC_SQL_CALL)].length;
+      n += countStationDocHelperWrites(code);
+    }
     if (n > 0 || writers[rel] !== undefined) seen[rel] = n;
   }
   for (const [rel, n] of Object.entries(seen)) {
@@ -1456,11 +1512,18 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkPersonCrypto(["packages/views/src/lock_view.pion"], () => "keep(x, views_person_crypto())").length === 1, "rule 12: a view calling it fails");
   // Rule 13: a write of a station's overview no entry says fails, as does an entry no longer true.
   {
-    const src = { "packages/sync/src/a.pion": 'fn f() {\n  db.run("INSERT OR REPLACE INTO station_fit(address) VALUES (?)")\n}\n', "packages/sync/src/b.pion": "fn g() {\n  // sql_station_overview_upsert()\n}\n" };
+    const src = {
+      "packages/sync/src/a.pion": 'fn f() {\n  db.run("INSERT OR REPLACE INTO station_fit(address) VALUES (?)")\n}\n',
+      "packages/sync/src/b.pion": 'fn g() {\n  // sql_station_overview_upsert()\n  store::upsert_station_doc(db, st, "usage", "{}")\n  store::upsert_station_doc(db, st, "memory\\nfoo", "{}")\n}\n',
+      "packages/sync/src/c.pion": "fn h(kindVar : String) {\n  store::upsert_station_doc(db, st, kindVar, \"{}\")\n}\n",
+      "packages/sync/src/d.pion": "fn k() {\n  db.run_soon(store::sql_station_doc_put(), [])\n}\n",
+    };
     const r = (rel) => src[rel];
-    assert(checkStationRowWriters(Object.keys(src), r, { "packages/sync/src/a.pion": 1 }).length === 0, "rule 13: a listed write passes, a comment is no write");
-    assert(checkStationRowWriters(Object.keys(src), r, {}).length === 1, "rule 13: a write not listed fails");
-    assert(checkStationRowWriters(Object.keys(src), r, { "packages/sync/src/a.pion": 1, "packages/sync/src/b.pion": 1 }).length === 1, "rule 13: an entry no longer true fails");
+    assert(checkStationRowWriters(["packages/sync/src/a.pion", "packages/sync/src/b.pion"], r, { "packages/sync/src/a.pion": 1 }).length === 0, "rule 13: a listed write passes, comments and explicit non-overview kinds do not count");
+    assert(checkStationRowWriters(["packages/sync/src/a.pion"], r, {}).length === 1, "rule 13: a write not listed fails");
+    assert(checkStationRowWriters(["packages/sync/src/a.pion", "packages/sync/src/b.pion"], r, { "packages/sync/src/a.pion": 1, "packages/sync/src/b.pion": 1 }).length === 1, "rule 13: an entry no longer true fails");
+    assert(checkStationRowWriters(["packages/sync/src/c.pion"], r, {}).length === 1, "rule 13: upsert_station_doc with variable kindVar fails unless listed");
+    assert(checkStationRowWriters(["packages/sync/src/d.pion"], r, {}).length === 1, "rule 13: run_soon(store::sql_station_doc_put(), ...) fails unless listed");
   }
   console.log("check-structure self-test: ok");
 }

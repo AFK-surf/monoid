@@ -154,8 +154,10 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
             }
             match inline_ov {
               Some(ov) => {
+                let rows_before = self.rows_tables()
                 let _ = store::upsert_station_doc(self.db, canon, "overview", base_codec::json_stringify(ov), confirmed=Some(self.rt.now()))
                 self.clear_station_overview_baselines(canon)
+                self.rows_account_step(rows_before, self.rows_tables())
                 self.choose_overview_came(canon)
                 self.read_profile_pace_if_shown(canon)
                 self.outbox.tell(CoreEvent::OverlayApplied(canon, "overview", "overview"))

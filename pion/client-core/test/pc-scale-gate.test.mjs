@@ -378,6 +378,9 @@ describe("pc-scale-gate", { concurrency: true }, () => {
     const wrote = structuredClone(b);
     wrote[1].writes = 1;
     assert.ok(stationsFaults(a, wrote).length > 0, "zero-write event writing must fail");
+    const unacc = structuredClone(b);
+    unacc[0].unaccounted = 1;
+    assert.ok(stationsFaults(a, unacc).length > 0, "unaccounted station row reset must fail");
   });
 
   // (the dimensions measured as the tests above ran: begun in `before`)

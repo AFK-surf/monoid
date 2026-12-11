@@ -10,6 +10,8 @@
 
 import "base_codec"
 import "present"
+import "sql"
+import "store"
 import "views"
 
 /// One making of the rows in this many holds the first row it keeps to it made again.
@@ -38,6 +40,7 @@ struct StationRowMade {
 /// with links of their own).
 pub struct StationRowsMemo {
   rows : Map[String, StationRowMade]
+  homes : Map[String, (String, Map[String, String])]
   // the stations' tables as last accounted for by an overview let go of (`rows_tables`)
   mut accounted : String
   mut kept : Int
@@ -49,18 +52,54 @@ pub struct StationRowsMemo {
 }
 
 pub fn StationRowsMemo::new() -> StationRowsMemo {
-  StationRowsMemo::{ rows: Map::new(), accounted: "", kept: 0, made: 0, reused: 0, unaccounted: 0, mismatched: 0, shadow: false }
+  StationRowsMemo::{ rows: Map::new(), homes: Map::new(), accounted: "", kept: 0, made: 0, reused: 0, unaccounted: 0, mismatched: 0, shadow: false }
 }
 
-/// What the rows read of the stations' tables: their write generations.
+/// What the rows read of the stations' tables: their write generations (non-overview `station` docs preserve `station_ov_gen`).
+fn rows_tables_of(db : sql::Sql) -> String {
+  db.id.to_string() + "/" + store::station_overview_gen_sync(db).to_string() + "/" +
+  db.table_generation("station_part").to_string() + "/" + db.table_generation("station_fit").to_string()
+}
+
+/// What the rows read of the stations' tables on this core.
 fn ClientCore::rows_tables(self : ClientCore) -> String {
-  self.db.id.to_string() + "/" + self.db.table_generation("station").to_string() + "/" +
-  self.db.table_generation("station_part").to_string() + "/" + self.db.table_generation("station_fit").to_string()
+  rows_tables_of(self.db)
 }
 
-/// Every write to the stations' tables up to now said by an overview let go of (`invalidate_overview_cache`).
+/// Every write to the stations' tables up to now said by a full reset (`invalidate_overview_cache("")`).
 fn ClientCore::rows_accounted_now(self : ClientCore) -> Unit {
   self.overview_cache.station_rows.accounted = self.rows_tables()
+}
+
+/// Conditionally advance `accounted` across a single accounted overview write (`before` -> `after`), so an earlier
+/// unaccounted write on another station is never swallowed.
+fn ClientCore::rows_account_step(self : ClientCore, before : String, after : String) -> Unit {
+  if self.overview_cache.station_rows.accounted == before {
+    self.overview_cache.station_rows.accounted = after
+  }
+}
+
+/// `station_homes(ws)` memoized by peer workspace order, names, and `(db.id, workspace table_generation)`.
+fn ClientCore::station_homes_cached(self : ClientCore, ws : String) -> Map[String, String] {
+  let places = self.xshare_places()
+  let mut sig = ws
+  for i in 0..<places.length() {
+    let p = places[i]
+    if p.id == ws {
+      continue
+    }
+    let peer = self.core_of_workspace(p.id)
+    sig = sig + "\u{1}" + p.id + "\u{2}" + p.name + "\u{2}" + peer.db.id.to_string() + "\u{2}" +
+    peer.db.table_generation("workspace").to_string() + "\u{2}" +
+    peer.can_read_confirmed_key(p.id, "workspace:" + p.id).to_string()
+  }
+  match self.overview_cache.station_rows.homes.get(ws) {
+    Some((prev_sig, cached)) => if prev_sig == sig { return cached }
+    None => ()
+  }
+  let computed = self.station_homes(ws)
+  self.overview_cache.station_rows.homes.set(ws, (sig, computed))
+  computed
 }
 
 /// What every row of `ws` is made of alike.
@@ -100,7 +139,7 @@ fn ClientCore::rows_checked(self : ClientCore, ws : String, kept : base_codec::J
     panic("a station's row kept differs from it made again: " + base_codec::json_stringify(kept) + " / " + base_codec::json_stringify(made))
   }
   self.overview_cache.station_rows.mismatched += 1
-  let prefix = ws + "/"
+  let prefix = ws + "\u{1}"
   for key in self.overview_cache.station_rows.rows.keys() {
     if key.starts_with(prefix) {
       self.overview_cache.station_rows.rows.remove(key)

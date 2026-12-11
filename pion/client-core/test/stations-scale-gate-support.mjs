@@ -60,6 +60,7 @@ export const EVENTS = [
   ["host reading, its meters moved", "other", true, true, (_o, t) => ["memoryTold", { event: "host", body: readingAt(t, 0.47) }]],
   ["overview: agents at work", "other", true, false, (o) => ["stationEvent", { event: "overview", body: counts(o, (x) => { x.counts = { ...(x.counts ?? {}), running: 7 }; }) }]],
   ["overview: agents at work", "picked", true, false, (o) => ["stationEvent", { event: "overview", body: counts(o, (x) => { x.counts = { ...(x.counts ?? {}), running: 5 }; }) }]],
+  ["non-overview station doc + host reading, its meters moved", "other", true, false, (_o, t) => ["steps", [["stationDocPut", { kind: "usage", body: { updatedAt: t } }], ["memoryTold", { event: "host", body: readingAt(t, 0.61) }]]]],
 ];
 
 const writes = (by) => Object.entries(by ?? {}).reduce((s, [q, k]) => s + (/^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(q) ? k : 0), 0);
@@ -92,17 +93,29 @@ export async function eventsAt(bin, dir, n) {
       t += 1;
       const station = on === "picked" ? picked : other;
       const [op, args] = make(held.get(station), t);
-      if (op === "stationEvent" && args.event === "overview") held.set(station, args.body);
-      const r = await call(`viewwork.${op}`, { station, ...args });
+      const steps = op === "steps" ? args : [[op, args]];
+      let statements = 0;
+      let writeCount = 0;
+      let said = 0;
+      let by;
+      for (const [subOp, subArgs] of steps) {
+        if (subOp === "stationEvent" && subArgs.event === "overview") held.set(station, subArgs.body);
+        const r = await call(`viewwork.${subOp}`, { station, ...subArgs });
+        statements += r.count.statements;
+        writeCount += writes(r.count.by);
+        said += r.ok.filter((f) => f.id === 900 || f.id === 901).length;
+        if (process.env.STATIONS_GATE_BY) by = { ...(by ?? {}), ...r.count.by };
+      }
       // (a page said on a later turn too)
       const r2 = await call("viewwork.advance", { ms: 0 });
       const c = (await call("viewwork.counters", {})).ok;
       out.push({
         event: `${name} (${on})`, moves, noWrites, newChatRuns: c.newChatRuns, stationsRuns: c.stationsRuns, rowsMade: c.stationRowsMade,
-        statements: r.count.statements + r2.count.statements, writes: writes(r.count.by) + writes(r2.count.by),
+        unaccounted: c.stationRowsUnaccounted ?? 0,
+        statements: statements + r2.count.statements, writes: writeCount + writes(r2.count.by),
         overviewBytes: c.overviewBytesRead,
-        said: [...r.ok, ...r2.ok].filter((f) => f.id === 900 || f.id === 901).length,
-        by: process.env.STATIONS_GATE_BY ? { ...r.count.by } : undefined,
+        said: said + r2.ok.filter((f) => f.id === 900 || f.id === 901).length,
+        by,
       });
     }
   } finally {
@@ -127,6 +140,7 @@ export function stationsFaults(small, big) {
       if (b[k] > Math.max(a[k] * RATIO, a[k])) faults.push(`${a.event} ${k}: ${a[k]} at ${SIZES[0]} → ${b[k]} at ${SIZES[1]}`);
     }
     for (const r of [a, b]) {
+      if ((r.unaccounted ?? 0) !== 0) faults.push(`${r.event}: unaccounted=${r.unaccounted}, expected 0`);
       if (r.noWrites && r.writes !== 0) faults.push(`${r.event}: wrote ${r.writes} times, where it must write nothing`);
       if (!r.moves && (r.newChatRuns !== 0 || r.stationsRuns !== 0)) faults.push(`${r.event}: made newChat ${r.newChatRuns}, stations ${r.stationsRuns} times, changing neither`);
       if (!r.moves && r.rowsMade !== 0) faults.push(`${r.event}: made ${r.rowsMade} stations' rows, changing none`);

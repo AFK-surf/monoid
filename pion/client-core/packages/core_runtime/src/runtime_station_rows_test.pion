@@ -5,6 +5,8 @@
 import "base_codec"
 import "present"
 import "protocol"
+import "sql"
+import "store"
 import "sync"
 import "views"
 
@@ -179,4 +181,97 @@ test "runtime: the stations' list updates an offline station's relative time acr
   rsr_must(ago_1m != ago_now, "45s boundary flipped relative time text")
   rsr_must(sum_50 != sum_40 && sum_50.contains(ago_1m), "at +50s summary flipped to " + ago_1m + ": " + base_codec::json_stringify(row_50))
   rsr_must(state_50 != state_40 && state_50.contains(ago_1m), "at +50s stateText flipped to " + ago_1m + ": " + base_codec::json_stringify(row_50))
+}
+
+test "runtime: non-overview station docs keep StationRowsMemo warm without unaccounted clears" {
+  let (h, sess, stations) = rpi_setup_four_stations()
+  let st0 = stations[0]
+  let st1 = stations[1]
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":50,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+  rpi_flush(h, sess)
+  rsr_must(present::cj_is_obj(rsr_row(50L, st1)), "warm stations row present")
+  // Turn off shadow to measure exact rebuilt row count (not shadow's verification rebuilds).
+  sess.core.overview_cache.station_rows.shadow = false
+  sess.core.overview_cache.reset_counters()
+  let _ = store::upsert_station_doc(sess.core.db, st0, "usage", "{\"updatedAt\":1}", confirmed=Some(h.rt.now()))
+  let _ = store::upsert_station_doc(sess.core.db, st0, "memory\nlastSeen", "{\"at\":1}", confirmed=Some(h.rt.now()))
+  rpi_push_overview(sess, st1, rsr_overview(4, []))
+  rpi_flush(h, sess)
+  rsr_must(sess.core.overview_cache.station_rows.unaccounted == 0, "non-overview writes must not trigger unaccounted clear")
+  rsr_must(sess.core.overview_cache.station_rows_made == 1, "only the 1 changed station row rebuilt, got " + sess.core.overview_cache.station_rows_made.to_string())
+  rsr_must(present::cj_text(rsr_row(50L, st1), "face") == Some("working"), "changed station row reflects new running count")
+}
+
+test "runtime: unaccounted overview write on one station is not swallowed by another station's invalidate" {
+  let (h, sess, stations) = rpi_setup_four_stations()
+  let st0 = stations[0]
+  let st1 = stations[1]
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":60,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+  rpi_flush(h, sess)
+  rsr_must(present::cj_text(rsr_row(60L, st0), "face") == Some("idle"), "st0 starts idle")
+  sess.core.overview_cache.station_rows.shadow = false
+  let unacc_before = sess.core.overview_cache.station_rows.unaccounted
+  // Simulate a writer that mutates st0's overview directly in SQLite without calling invalidate_overview_cache(st0).
+  let ov0 = rpi_overview("st-1", "gpt-6.2-astra", "codex", true, 9, 0, "", true, false, false, true)
+  match sess.db.run(sync::sql_station_overview_upsert(), params=[base_codec::json_str(st0), base_codec::json_str(base_codec::json_stringify(ov0))]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("direct overview upsert failed: " + e.to_string())
+  }
+  // Then a normal overview update arrives for st1 (calling invalidate_overview_cache(st1) + rows_account_step).
+  rpi_push_overview(sess, st1, rsr_overview(2, []))
+  rpi_flush(h, sess)
+  rsr_must(sess.core.overview_cache.station_rows.unaccounted == unacc_before + 1, "st1 invalidate must not swallow st0's unaccounted write")
+  let row0 = rsr_row(60L, st0)
+  rsr_must(present::cj_text(row0, "face") == Some("working") && present::cj_true(row0, "stateBusy"), "st0 row rebuilt from DB with running=9: " + base_codec::json_stringify(row0))
+}
+
+test "runtime: joined station home workspace is cached and keyed per workspace" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.live_sync_enabled = true
+  sess.db.verified_tables.set("station_fit", true)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  let ws1_v1 = "{\"id\":\"" + IT_WS1 + "\",\"name\":\"HomeOne\",\"rev\":1,\"members\":[{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-j\",\"name\":\"Shared\",\"online\":true,\"joined\":false}]}"
+  let ws2_v1 = "{\"id\":\"" + IT_WS2 + "\",\"name\":\"GuestTwo\",\"rev\":1,\"members\":[{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-j\",\"name\":\"Shared\",\"online\":true,\"joined\":true}]}"
+  match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) { Some(c) => h.reply(c, 200, ws1_v1); None => panic("no ws1 fetch") }
+  match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS2) { Some(c) => h.reply(c, 200, ws2_v1); None => panic("no ws2 fetch") }
+  sess.core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  let host = sync::TopicHost::{
+    now_ms: h.rt.now(),
+    utc_offset_min: 0,
+    lang: sess.core.lang,
+    viewer_email: sess.core.viewer_marks.me,
+    is_online: Some(fn(_ : String) -> Bool { true }),
+  }
+  let find_st = fn(ev : Option[protocol::CoreEvent], id : String) -> base_codec::Json {
+    match ev {
+      Some(protocol::CoreEvent::Value(_, v, _)) => {
+        for r in present::cj_arr_of(v) {
+          if present::cj_text(r, "id") == Some(id) { return r }
+        }
+        base_codec::Json::Null
+      }
+      _ => base_codec::Json::Null
+    }
+  }
+  let t1 = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(IT_WS1))] }
+  let t2 = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(IT_WS2))] }
+  let r1 = find_st(sess.core.answer_stations_topic(70L, t1, host), "st-j")
+  let r2 = find_st(sess.core.answer_stations_topic(71L, t2, host), "st-j")
+  rsr_must(present::cj_text(r1, "home").is_none(), "home workspace row has no home label: " + base_codec::json_stringify(r1))
+  rsr_must(present::cj_text(r2, "home") == Some("HomeOne"), "joined workspace row shows home HomeOne: " + base_codec::json_stringify(r2))
+  // Second evaluation hits homes memo and shadow checks pass.
+  let r2_again = find_st(sess.core.answer_stations_topic(72L, t2, host), "st-j")
+  rsr_must(present::cj_text(r2_again, "home") == Some("HomeOne"), "cached joined row still says HomeOne")
+  // Updating home workspace stations invalidates homes memo via workspace table_generation.
+  let ws1_v2 = "{\"id\":\"" + IT_WS1 + "\",\"name\":\"HomeOne\",\"rev\":2,\"members\":[{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"stations\":[]}"
+  let _ = store::upsert_workspace(sess.db, IT_WS1, ws1_v2, confirmed=Some(h.rt.now()))
+  let r2_gone = find_st(sess.core.answer_stations_topic(73L, t2, host), "st-j")
+  rsr_must(present::cj_text(r2_gone, "home").is_none(), "removed home station reflected at once: " + base_codec::json_stringify(r2_gone))
+  let _ = store::upsert_workspace(sess.db, IT_WS1, ws1_v1, confirmed=Some(h.rt.now()))
+  let r2_back = find_st(sess.core.answer_stations_topic(74L, t2, host), "st-j")
+  rsr_must(present::cj_text(r2_back, "home") == Some("HomeOne"), "restored home station reflected at once: " + base_codec::json_stringify(r2_back))
 }

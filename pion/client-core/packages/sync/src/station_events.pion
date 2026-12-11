@@ -816,6 +816,7 @@ pub struct StationEvents {
   mut last_fit_readable : Option[Bool]
   mut burst_overview_delta : Option[OverviewDelta]
   mut pending_overview_delta : Option[OverviewDelta]
+  pub burst_rows_writes : Array[(String, String)]
 }
 
 pub fn StationEvents::new(
@@ -952,6 +953,7 @@ pub fn StationEvents::new(
     last_fit_readable: None,
     burst_overview_delta: None,
     pending_overview_delta: None,
+    burst_rows_writes: [],
   }
 }
 
@@ -972,6 +974,7 @@ pub fn StationEvents::clear_overview_baselines(self : StationEvents) -> Unit {
   self.last_fit_readable = None
   self.burst_overview_delta = None
   self.pending_overview_delta = None
+  self.burst_rows_writes.clear()
 }
 
 pub fn StationEvents::set_on_admission_needed(self : StationEvents, cb : (String) -> Unit) -> Unit {

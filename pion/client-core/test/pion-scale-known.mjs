@@ -77,27 +77,20 @@ export const KNOWN_RUN = {
   "history | stations | 0ef1b4a4a0feb376 | calls": 7,
   "live | stations | 0ef1b4a4a0feb376 | calls": 3,
   "lock | stations | 0ef1b4a4a0feb376 | calls": 30,
-  "modelCache | stations | * | perOutCalls": 72,
   "modelCache | stations | * | perOutSteps": 11121,
   "modelCache | stations | 52d7e567bb4eb7e2 | stepsPerG": 9747,
   "modelCache | stations | 8ec0159dd427b8c7 | stepsPerG": 333,
   "modelCache/h6 | stations | 0ef1b4a4a0feb376 | calls": 6,
-  "modelCache/h6 | stations | 12e98cc9dd610dfc | calls": 15,
-  "modelCache/h6 | stations | 183936e5fd467a1b | calls": 15,
   "modelCache/h6 | stations | 52d7e567bb4eb7e2 | steps": 9747,
   "modelCache/h6 | stations | 52d7e567bb4eb7e2 | stepsMax": 9747,
   "modelCache/h6 | stations | 8ec0159dd427b8c7 | steps": 333,
   "modelCache/h6 | stations | 8ec0159dd427b8c7 | stepsMax": 333,
-  "modelCache/h6 | stations | 9d10c05ed93a7a74 | calls": 29,
   "otherPresets | stations | 0ef1b4a4a0feb376 | calls": 78,
-  "otherPresets | stations | 12e98cc9dd610dfc | calls": 390,
-  "otherPresets | stations | 183936e5fd467a1b | calls": 390,
   "otherPresets | stations | 208b8ef6726d7642 | calls": 77,
   "otherPresets | stations | 2dea77afe10acc54 | calls": 63,
   "otherPresets | stations | 8ec0159dd427b8c7 | calls": 26,
   "otherPresets | stations | 8ec0159dd427b8c7 | steps": 333,
   "otherPresets | stations | 8ec0159dd427b8c7 | stepsMax": 333,
-  "otherPresets | stations | 9d10c05ed93a7a74 | calls": 754,
   "otherPresets | stations | eabbc02f97af4ddb | calls": 26,
   "profilesOverview | stations | * | perOutCalls": 28,
   "profilesOverview | stations | * | perOutSteps": 10122,
@@ -181,10 +174,6 @@ export const WHY = {
     "The journey's steps for each byte it sends grow with the chats or stations: led by 50dada2a314aba94 (the chat list's counts read over every chat of each station), not a defect of its own. Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "0ef1b4a4a0feb376":
     "Run once a station or a row more as the data grows (station). Mender: none yet; the database performance line orders it by what core.held shows in use.",
-  "12e98cc9dd610dfc":
-    "Run once a station or a row more as the data grows (station_part). Mender: none yet; the database performance line orders it by what core.held shows in use.",
-  "183936e5fd467a1b":
-    "Run once a station or a row more as the data grows (station_fit). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "208b8ef6726d7642":
     "Run once a station or a row more as the data grows (workspace_pref). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "20b17f23098d5937":
@@ -225,8 +214,6 @@ export const WHY = {
     "Its steps a run grow with the data (station, station_fit); run once a station or a row more as the data grows (station, station_fit). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "96628a0d82c2dcf6":
     "The chat list's counts (count, state) of every station in one statement, over every listed chat of each by chat_listed. Counted as read: linear in the chats; to become a count kept as rows are written. Mender: none yet; the database performance line orders it by what core.held shows in use.",
-  "9d10c05ed93a7a74":
-    "Run once a station or a row more as the data grows (station_part). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "a6a7f40aed108e97":
     "Its steps a run grow with the data (chat); run once a station or a row more as the data grows (chat). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "bbab11d12e271074":
