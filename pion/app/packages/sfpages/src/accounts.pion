@@ -404,11 +404,15 @@ fn has_quota(p : Option[codec::Json]) -> Bool {
 }
 
 ///|
-/// Whether the profile page should show the quota card (including unchecked, unavailable, or unsupported states).
+/// Whether the profile page should show the quota card (including unchecked, unavailable, or unsupported states with a note).
 fn shows_quota(p : Option[codec::Json]) -> Bool {
+  let q = settings::field(p, "quota")
+  if q is Some(codec::Json::Object(_)) && settings::text(q, "state") == "unsupported" && settings::text(q, "detail") == "" && !has_quota(p) {
+    return false
+  }
   !plain_key(p) ||
   has_quota(p) ||
-  (settings::field(p, "quota") is Some(codec::Json::Object(_)) && settings::text(settings::field(p, "quota"), "state") != "unsupported")
+  (q is Some(codec::Json::Object(_)) && settings::text(q, "state") != "unsupported")
 }
 
 ///|
@@ -636,23 +640,26 @@ fn profile_state_node(st : view::View, core : settings::Core, address : String, 
     } else {
       ""
     }
-    let line = if settings::text(pv, "checkTone") == "green" && !checking() {
+    let ok_idle = settings::text(pv, "checkTone") == "green" && !checking()
+    let line = if ok_idle {
+      let email = settings::text(pv, "email")
+      let raw = settings::text(pv, "checkLine")
+      let clean_check = if email != "" {
+        raw.replace("，" + email, "").replace(", " + email, "").replace("、" + email, "")
+      } else {
+        raw
+      }
       if !shows_quota(pv) {
         let detail = settings::opt_text(settings::field(pv, "quota"), "detail").unwrap_or("")
-        if detail != "" { detail } else { settings::text(pv, "checkText") }
+        if detail != "" { detail } else if clean_check != "" { clean_check } else { settings::text(pv, "checkText") }
       } else {
-        let email = settings::text(pv, "email")
-        let raw = settings::text(pv, "checkLine")
-        if email != "" {
-          raw.replace("，" + email, "").replace(", " + email, "")
-        } else {
-          raw
-        }
+        clean_check
       }
     } else {
       ""
     }
-    settings::join([line, when], " · ")
+    let reauth = if ok_idle { settings::text(pv, "reauthText") } else { "" }
+    settings::join([line, reauth, when], " · ")
   }
   let summary_key = fn() {
     (settings::text(p(), "checkTone"), settings::text(p(), "checkText"), disabled_here(), check_words())

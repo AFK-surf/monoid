@@ -407,7 +407,7 @@ export function profileRowKey(): string {
 /// station's decorated profile: what a station's rows keep of each (#profileRowsMade).
 const PROFILE_ROW_FIELDS = [
   "id", "name", "email", "runtime", "access", "enabled", "share", "trouble", "checkText", "checkTone", "usedBy", "serves", "workspaces", "machine",
-  "providerMark", "usesText", "kindText", "planText", "priority", "quota", "shareable",
+  "providerMark", "usesText", "kindText", "planText", "priority", "reauthAt", "quota", "shareable",
 ] as const;
 /// Of an allowance, what a row draws (RowQuota), its windows' `resetsAt` beside (what its refills are said of at read),
 /// and their `minutes` and `kind` as the station said them (what the overview's pools tell a week from a few hours by,
@@ -6089,7 +6089,9 @@ export class Views implements Owner {
       const rowKey = String(get(e, "key") ?? "");
       const prev = prevRows.get(rowKey);
       const q = get(get(e, "profile"), "quota");
-      if (!isObject(q) || !Array.isArray(q.windows) || q.windows.length === 0) {
+      const reauthAt = get(get(e, "profile"), "reauthAt");
+      const hasReauth = typeof reauthAt === "number" && Number.isFinite(reauthAt) && reauthAt > 0;
+      if ((!isObject(q) || !Array.isArray(q.windows) || q.windows.length === 0) && !hasReauth) {
         if (prev !== undefined && prev.src === e && prev.refills.length === 0) {
           items[idx] = prev.out;
           shapedItems[idx] = prev.shaped ?? prev.out;
@@ -6102,9 +6104,12 @@ export class Views implements Owner {
         }
         continue;
       }
-      const ws = q.windows as J[];
-      const refills: (string | null | undefined)[] = new Array(ws.length * 2);
-      let same = prev !== undefined && prev.src === e && prev.refills.length === ws.length * 2;
+      const ws = isObject(q) && Array.isArray(q.windows) ? (q.windows as J[]) : [];
+      const reauthText = hasReauth ? present.rowReauthText(reauthAt, c) : undefined;
+      const reauthShort = hasReauth ? present.rowReauthShort(reauthAt, c) : undefined;
+      const sigLen = ws.length * 2 + (hasReauth ? 2 : 0);
+      const refills: (string | null | undefined)[] = new Array(sigLen);
+      let same = prev !== undefined && prev.src === e && prev.refills.length === sigLen;
       for (let wi = 0; wi < ws.length; wi++) {
         const w = ws[wi]!;
         const r = present.rowRefillsOf(w.resetsAt, w.left, c.now);
@@ -6112,16 +6117,28 @@ export class Views implements Owner {
         refills[wi * 2 + 1] = r.refillShort;
         if (same && (prev!.refills[wi * 2] !== r.refills || prev!.refills[wi * 2 + 1] !== r.refillShort)) same = false;
       }
+      if (hasReauth) {
+        refills[ws.length * 2] = reauthText;
+        refills[ws.length * 2 + 1] = reauthShort;
+        if (same && (prev!.refills[ws.length * 2] !== reauthText || prev!.refills[ws.length * 2 + 1] !== reauthShort)) same = false;
+      }
       if (same) {
         items[idx] = prev!.out;
         shapedItems[idx] = prev!.shaped ?? prev!.out;
         nextRows.set(rowKey, prev!);
       } else {
-        const nextWs: J[] = new Array(ws.length);
-        for (let wi = 0; wi < ws.length; wi++) {
-          nextWs[wi] = windowShown(ws[wi]!, (refills[wi * 2] ?? null) as string | null, refills[wi * 2 + 1] as string | undefined);
+        let nextProfile = e.profile;
+        if (ws.length > 0) {
+          const nextWs: J[] = new Array(ws.length);
+          for (let wi = 0; wi < ws.length; wi++) {
+            nextWs[wi] = windowShown(ws[wi]!, (refills[wi * 2] ?? null) as string | null, refills[wi * 2 + 1] as string | undefined);
+          }
+          nextProfile = { ...nextProfile, quota: { ...q, windows: nextWs } };
         }
-        const out = { ...e, profile: { ...e.profile, quota: { ...q, windows: nextWs } } };
+        if (reauthText !== undefined) {
+          nextProfile = { ...nextProfile, reauthText, reauthShort };
+        }
+        const out = { ...e, profile: nextProfile };
         const shapedRow = asShaped("ProfileRow", out);
         items[idx] = out;
         shapedItems[idx] = shapedRow ?? out;
