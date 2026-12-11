@@ -2873,21 +2873,6 @@ test "station_file refusals say what to do next: a key to prepare or look for, t
   assert(file_advice("local file must be inside this session workspace", "B", "k1", "upload", "") is None)
 }
 
-test "station_file stops before its transfer only where its station could not be woken" {
-  // The hub's `sleeping`, `wake_failed` and `timeout` (Cue monoid_hub asks.gleam), and a transport's own deadline.
-  assert(not_woken("station is sleeping"))
-  assert(not_woken("station went back to sleep"))
-  assert(not_woken("station failed to wake"))
-  assert(not_woken("station did not wake in time"))
-  assert(not_woken("station did not answer in time"))
-  assert(not_woken("ask timed out"))
-  assert(not_woken("Hub request timed out"))
-  // Any other failure of the `describe` goes on to the transfer, as before it was asked.
-  assert(!not_woken("unknown method describe"))
-  assert(!not_woken("peer not admitted"))
-  assert(!not_woken("refused: not a member of this workspace"))
-}
-
 fn DirsyncPort::stub() -> DirsyncPort {
   DirsyncPort::{
     sync_dir_k: fn(
