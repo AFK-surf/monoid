@@ -478,7 +478,7 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
 
 ///|
 /// A row as its station's state makes it (the `chats` list's `stations`: said once for a station, not on each of its
-/// rows; client/core-ts views.ts `stationOn`, which this follows): offline, it is not swiped away; gone for its update,
+/// rows; client/core-ts views.ts `stationOn`, which this follows): gone for its update,
 /// its second line says so unless it needs the viewer. The row as it is while its station says nothing of it.
 fn station_on(item : ChatItem, station : Option[codec::Json]) -> ChatItem {
   let offline = settings::opt_text(station, "offline")
@@ -487,7 +487,7 @@ fn station_on(item : ChatItem, station : Option[codec::Json]) -> ChatItem {
     return item
   }
   let item = match offline {
-    Some(_) => ChatItem::{ ..item, offline, swipe_archive: false, swipe_ask: Option::None }
+    Some(_) => ChatItem::{ ..item, offline }
     Option::None => item
   }
   let item = match reconnecting {

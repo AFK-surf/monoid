@@ -1310,7 +1310,7 @@ test("a_done_chat_is_offered_to_archive_as_the_archive_hint_says_and_archivable_
   }
 });
 
-test("any_made_chat_is_swiped_away_regardless_of_its_state_its_station_there", async () => {
+test("any_made_chat_can_be_swiped_to_archive_even_when_its_station_is_offline", async () => {
   const t = setup();
   const now = t.host.nowMs();
   const u = ui();
@@ -1358,10 +1358,15 @@ test("any_made_chat_is_swiped_away_regardless_of_its_state_its_station_there", a
     running: "此对话正在进行中。归档后，agent 完成当前回复即停止，等待中的任务也会停止。",
     watching: "「CI」仍在监控。归档会停止监控。",
   });
-  // Its station offline: nothing there to take it.
+  // An offline station still allows the swipe. Pending chats keep their own rules.
   t.set(link("ws/st"), { state: "offline" });
   await t.read(u, 1);
-  assert.equal(shownRows(u.value).some((i: J) => i.swipeArchive === true), false);
+  for (const row of shownRows(u.value)) {
+    assert.equal(typeof row.offline, "string");
+    assert.equal(row.swipeArchive === true, row.id !== "pending");
+  }
+  const offlineAsks = Object.fromEntries(Object.entries(await wholeOf(t, u.value, 920)).filter(([, w]) => w?.swipeAsk !== undefined).map(([id, w]) => [id, w.swipeAsk]));
+  assert.deepEqual(offlineAsks, asks);
 });
 
 test("a_chat_someone_else_started_asks_before_its_swipe_archives_it_for_the_whole_workspace", async () => {

@@ -1276,10 +1276,7 @@ fn ClientCore::chat_whole_row_shown(
   match made {
     sql::SqlResult::Ok((base_codec::Json::Null, _)) => sql::SqlResult::Ok(base_codec::Json::Null)
     sql::SqlResult::Ok((row, raw)) => {
-      let mut shown = if self.station_down(final_st) {
-        present::cj_without(present::cj_without(row, "swipeArchive"), "swipeAsk")
-      } else { row }
-      shown = with_row_origin_links(shown, raw, part)
+      let mut shown = with_row_origin_links(row, raw, part)
       if from_record {
         let mv = present::cj_get(part, "move").unwrap_or(base_codec::Json::Null)
         if present::cj_arr(mv, "failed").length() > 0 {

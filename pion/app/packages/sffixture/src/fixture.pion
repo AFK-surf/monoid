@@ -288,8 +288,8 @@ pub fn row(id : String, title : String, station : String, ago : String, more : c
   { let it = collections::ordered_map_iter_lazy(more); while true { match (it.next)() { Some((k, v)) => {
     r.set(k, v)
   }, None => break } } }
-  // The core lets any made chat on an online station be swiped to archive, regardless of its state.
-  if !more.contains("offline") && more.get("pending") != Some(codec::Json::True) {
+  // The core lets any made chat be swiped to archive, including chats on offline stations.
+  if more.get("pending") != Some(codec::Json::True) {
     r.set("swipeArchive", codec::Json::True)
     // its swipe asks first (the core's swipeAsk): started by someone else, that it goes off everyone's list; keeping
     // watch, in its watch's words; at work, that it is

@@ -549,7 +549,7 @@ pub fn listed_chat_row(
   row
 }
 
-/// `views.ts` `stationOn`: a row as its station's state makes it (`rowWords`): offline, not swiped away; gone for its
+/// `views.ts` `stationOn`: a row as its station's state makes it (`rowWords`): gone for its
 /// update, its second line saying so in place of where its agents were (what one needs of the viewer kept).
 pub fn row_station_on(row : base_codec::Json, brief : StationBrief) -> base_codec::Json {
   let offline = if brief.online { None } else { brief.offline_text }
@@ -559,7 +559,7 @@ pub fn row_station_on(row : base_codec::Json, brief : StationBrief) -> base_code
   let updating = !brief.online && brief.updating
   let out : Array[(String, base_codec::Json)] = []
   for f in fields {
-    if offline.is_some() && (f.0 == "swipeArchive" || f.0 == "swipeAsk" || f.0 == "offline") { continue }
+    if offline.is_some() && f.0 == "offline" { continue }
     if reconnecting.is_some() && f.0 == "reconnecting" { continue }
     out.push(f)
   }

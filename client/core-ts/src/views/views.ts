@@ -246,7 +246,7 @@ export function rowWords(s: StationInfo, link: J): J {
   return {};
 }
 
-/// A row as its station's state (rowWords) makes it: offline, it is not swiped away; gone for its update, its second line
+/// A row as its station's state (rowWords) makes it: gone for its update, its second line
 /// says so in place of where its agents were (what one needs of the viewer kept), as it is back by itself in a while.
 /// The app does the same with the list's rows (apps/mbui sfbase `station_on`); the core for those it lists elsewhere.
 export function stationOn(row: J, words: J): J {
@@ -254,11 +254,7 @@ export function stationOn(row: J, words: J): J {
   const reconnecting = str(get(words, "reconnecting"));
   if (offline === null && reconnecting === null) return row;
   const out: J = { ...row };
-  if (offline !== null) {
-    out.offline = offline;
-    delete out.swipeArchive;
-    delete out.swipeAsk;
-  }
+  if (offline !== null) out.offline = offline;
   if (reconnecting !== null) out.reconnecting = reconnecting;
   if (get(words, "updating") === true) {
     out.updating = true;
@@ -4856,8 +4852,7 @@ export class Views implements Owner {
     if (askSeq !== null && askSeq !== undefined) row.askSeq = askSeq;
     else delete row.askSeq;
     Object.assign(row, archivingOf(row, hint));
-    // A swipe is the viewer's own choice: every made chat can be archived this way while its station is there (its
-    // station's state, `stationOn`), regardless of the chat's state or whether it is recommended for archiving.
+    // Every made chat can be archived by swiping. The core holds the archive if its station is offline.
     if (swipe && row.pending !== true) {
       row.swipeArchive = true;
       // (one someone else started: archiving it archives it for everyone in the workspace)
