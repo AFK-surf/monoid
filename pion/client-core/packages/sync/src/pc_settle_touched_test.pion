@@ -160,12 +160,17 @@ test "an overview written with nothing of its accounts moved places no account a
     let rt = effect::Runtime::new()
     let (core, s) = pcs_open(rt, n)
     let kept = pcs_kept(core)
+    let made = core.pc.made
+    let gen = pcs_int(core, "SELECT gen FROM pc_view_gen")
     pcs_write(core, 2, pcs_overview(pcs_profiles(2), 7))
     let from = s.ran.length()
     pcs_turns(rt)
     let to = s.ran.length()
     pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "read again: marked no more")
+    // (nothing kept changed: its view not written again, no making counted, so the list whole made of it stands)
+    pcs_must(core.pc.made == made && pcs_int(core, "SELECT gen FROM pc_view_gen") == gen, n.to_string() + " stations: no making counted, its view as it was")
     for head in [
+      "INSERT OR REPLACE INTO pc_view_gen",
       "INSERT OR REPLACE INTO pc_account_member", "DELETE FROM pc_account_member", "INSERT OR REPLACE INTO pc_account ", "DELETE FROM pc_account ",
       "INSERT OR REPLACE INTO pc_profile", "INSERT OR REPLACE INTO pc_station_head", "SELECT raw FROM pc_profile", "SELECT key FROM pc_account_member",
       "SELECT address, pid, ord, owns, twin FROM pc_account_member",
@@ -174,6 +179,13 @@ test "an overview written with nothing of its accounts moved places no account a
     }
     pcs_must(pcs_kept(core) == kept, n.to_string() + " stations: kept as it was")
     asked.push(to - from)
+    // (a page that read it meanwhile was told it is not fresh: told again once made, what is kept still as it was)
+    pcs_write(core, 2, pcs_overview(pcs_profiles(2), 8))
+    pcs_must(core.pw_profiles_whole(0L, OPS_WS) is None, "written: the list whole not said of what is kept till it is read again")
+    pcs_must(core.pc.told.get(OPS_WS).is_some(), "said not fresh: noted to be told again")
+    pcs_turns(rt)
+    pcs_must(core.pc.told.get(OPS_WS).is_none() && core.pw_profiles_whole(0L, OPS_WS) is Some(_), "made: fresh again, and told")
+    pcs_must(core.pc.made == made && pcs_kept(core) == kept, n.to_string() + " stations: still no making counted")
     core.stop()
   }
   pcs_must(asked[0] == asked[1], "as many statements at twelve stations as at three: " + asked[0].to_string() + ", " + asked[1].to_string())
@@ -193,6 +205,7 @@ test "a profile written places its own account again alone, and what is kept is 
   let mut to = s.ran.length()
   pcs_must(pcs_asked(s, from, to, member_put) == 0 && pcs_asked(s, from, to, member_drop) == 0, "named anew: no member written")
   pcs_must(pcs_asked(s, from, to, raw_read) == 1, "named anew: its own account's one member read, asked " + pcs_asked(s, from, to, raw_read).to_string())
+  pcs_must(pcs_asked(s, from, to, "INSERT OR REPLACE INTO pc_view_gen") == 1, "named anew: a making counted, its view written")
   pcs_same_as_whole(core, rt, "named anew")
   // (the account every station has, turned off on one: that account counted again, each member read once, none
   // written)
