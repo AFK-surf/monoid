@@ -89,6 +89,15 @@ export class Pion {
       if (op === "sql.open") return reply({ ok: { id: 1 } });
       if (op === "sql.close") return reply({ ok: null });
       if (op === "sql.inTransaction") return reply({ ok: this.sql.raw.isTransaction });
+      if (op === "sql.begin") {
+        if (this.sql.raw.isTransaction) return reply({ err: "refused: in_transaction" });
+        this.sql.raw.exec("BEGIN IMMEDIATE");
+        return reply({ ok: null });
+      }
+      if (op === "sql.end") {
+        if (this.sql.raw.isTransaction) this.sql.raw.exec(args.commit ? "COMMIT" : "ROLLBACK");
+        return reply({ ok: null });
+      }
       const c = this.count;
       const sql = args.sql;
       // (every statement asked, in order, with what it was given: for a test that runs them again, `log` set)

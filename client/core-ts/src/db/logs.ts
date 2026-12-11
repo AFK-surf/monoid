@@ -5,7 +5,7 @@ import { get } from "../util.ts";
 import { work } from "../work.ts";
 import { Cache, type DbEnv, type J, K, type LogTable, frozen, like, logColumns, logId, parse } from "./collection.ts";
 import { LogIndex, LogIndices } from "./log-index.ts";
-import { type SchemaSnapshot, ensureKept, ensureSaidOnOpen } from "./schema.ts";
+import { type SchemaSnapshot, asBuilt, ensureKept, ensureSaidOnOpen } from "./schema.ts";
 import type { SlackSaidStore } from "./slack-said.ts";
 
 /// How many items of a log a read takes from SQLite one by one, beside those parsed already; more, it reads the range.
@@ -670,7 +670,10 @@ export class LogsStore {
     for (let i = 0; i < personSeqs.length; i += PEOPLE_READ_AT_ONCE) {
       const some = personSeqs.slice(i, i + PEOPLE_READ_AT_ONCE);
       const rows = this.#env.sql.all(
-        "SELECT e.n, e.json FROM json_each(?) AS k CROSS JOIN entry AS e INDEXED BY entry_edit WHERE e.station = ? AND e.thread = ? AND json_extract(e.json, '$.kind') = 'edit' AND json_extract(e.json, '$.target') = k.value AND e.n BETWEEN 1 AND ?",
+        asBuilt(
+          "SELECT e.n, e.json FROM json_each(?) AS k CROSS JOIN entry AS e INDEXED BY entry_edit WHERE e.station = ? AND e.thread = ? AND json_extract(e.json, '$.kind') = 'edit' AND json_extract(e.json, '$.target') = k.value AND e.n BETWEEN 1 AND ?",
+          this.#env.unbuilt,
+        ),
         [JSON.stringify(some), station, thread, upTo],
       );
       work.logRows += rows.length;
@@ -703,7 +706,10 @@ export class LogsStore {
       [station, thread, upTo],
     ).map((r) => r[0] as number);
     const editRows = this.#env.sql.all(
-      "SELECT n, json_extract(json, '$.target') FROM entry INDEXED BY entry_edit WHERE station = ? AND thread = ? AND json_extract(json, '$.kind') = 'edit' AND n BETWEEN 1 AND ? ORDER BY n",
+      asBuilt(
+        "SELECT n, json_extract(json, '$.target') FROM entry INDEXED BY entry_edit WHERE station = ? AND thread = ? AND json_extract(json, '$.kind') = 'edit' AND n BETWEEN 1 AND ? ORDER BY n",
+        this.#env.unbuilt,
+      ),
       [station, thread, upTo],
     );
     work.logNumbers += people.length + editRows.length;

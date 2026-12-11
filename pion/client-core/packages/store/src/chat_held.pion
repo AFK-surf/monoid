@@ -303,7 +303,8 @@ pub fn people_entries_of(db : sql::Sql, station : String, thread : Int, up_to : 
   if person_seqs.length() == 0 {
     return sql::SqlResult::Ok(out)
   }
-  let edit_q = "SELECT e.n, e.json FROM json_each(?1) AS k CROSS JOIN entry AS e INDEXED BY entry_edit WHERE e.station = ?2 AND e.thread = ?3 AND json_extract(e.json, '$.kind') = 'edit' AND json_extract(e.json, '$.target') = k.value AND e.n BETWEEN 1 AND ?4"
+  let edit_idx = if db.indexes_later.contains("entry_edit") { "" } else { " INDEXED BY entry_edit" }
+  let edit_q = "SELECT e.n, e.json FROM json_each(?1) AS k CROSS JOIN entry AS e" + edit_idx + " WHERE e.station = ?2 AND e.thread = ?3 AND json_extract(e.json, '$.kind') = 'edit' AND json_extract(e.json, '$.target') = k.value AND e.n BETWEEN 1 AND ?4"
   let seen_edit : Map[Int, Bool] = Map::new()
   let mut k = 0
   while k < person_seqs.length() {
