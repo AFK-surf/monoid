@@ -25,6 +25,7 @@ import base64
 import contextlib
 import fcntl
 import json
+import re
 import os
 from pathlib import Path
 import shlex
@@ -125,12 +126,20 @@ def signing_env(opened, env=None):
 SUBMIT_AGAIN_AFTER = (5, 12)
 
 
-def submitted(args, wait=time.sleep, key='status', run_cmd=subprocess.run):
+def submitted(args, wait=time.sleep, key='status', run_cmd=subprocess.run, until=None, clock=time.time):
     """notarytool submit's answer (its JSON, holding `key`: the verdict's status with --wait, the submission's id
     without), the command run again where it failed without one, after each of SUBMIT_AGAIN_AFTER's seconds; a failure
-    with an answer, or the last, ends this process as `run` does."""
+    with an answer, or the last, ends this process as `run` does. With `until` (epoch seconds) every try and wait between
+    them ends by then: an upload not answered by then is reported as not finished and never sent again (Apple may have
+    taken it; a second submission would be another)."""
     for again in (*SUBMIT_AGAIN_AFTER, None):
-        result = run_cmd(args, capture_output=True, text=True)
+        left = None if until is None else until - clock()
+        if left is not None and left < 1:
+            raise SystemExit("mac_signing: the upload to Apple's notary did not finish in time (no submission id): the Mac beta is left for the next round")
+        try:
+            result = run_cmd(args, capture_output=True, text=True, timeout=left)
+        except subprocess.TimeoutExpired:
+            raise SystemExit(f"mac_signing: the upload to Apple's notary did not finish in time (no submission id after {int(left)} s): the Mac beta is left for the next round")
         try:
             verdict = json.loads(result.stdout)
         except ValueError:
@@ -144,6 +153,8 @@ def submitted(args, wait=time.sleep, key='status', run_cmd=subprocess.run):
                 print(said, file=sys.stderr, flush=True)
         if again is None:
             raise SystemExit(f'mac_signing: failed: {" ".join(args[:3])} (exit {result.returncode}), {len(SUBMIT_AGAIN_AFTER) + 1} tries')
+        if until is not None and clock() + again >= until:
+            raise SystemExit(f"mac_signing: the upload to Apple's notary failed (exit {result.returncode}) with no time left to try again: the Mac beta is left for the next round")
         print(f'mac_signing: notarytool submit failed with no verdict (exit {result.returncode}): again in {again} s', file=sys.stderr, flush=True)
         wait(again)
 
@@ -151,36 +162,79 @@ def submitted(args, wait=time.sleep, key='status', run_cmd=subprocess.run):
 # What Apple's notary says when it has decided; any other status (In Progress) is no verdict yet.
 VERDICTS = ('Accepted', 'Invalid', 'Rejected')
 
+# notarytool's words for a failure asking again cannot mend: our credentials or our account, not Apple's service.
+PERMANENT = re.compile(r'\b(401|403)\b|unauthori[sz]ed|authenticat|credential|not authorized|forbidden|agreement', re.I)
 
-def verdict_of(path, auth, until=None, run_cmd=subprocess.run, clock=time.time):
+# Between two asks for a verdict that failed (Apple's 5xx, a dropped connection), and how many such asks without a
+# deadline (stable.yml's, which waits as long as Apple takes).
+WAIT_AGAIN_AFTER = 10
+WAIT_TRIES_UNBOUNDED = 6
+
+
+def verdict_of(path, auth, until=None, run_cmd=subprocess.run, clock=time.time, wait=time.sleep):
     """Apple's verdict on `path`: submitted once (its id printed at once), then waited for, until `until` (epoch
-    seconds; STILLFAIL_NOTARY_UNTIL, the job's end less what follows the verdict) at most. Not decided by then: this
-    process ends saying it was still waiting, and on which submission, never submitting again (the submission stays
-    Apple's, its verdict asked for later by its id). Without `until`, waited for as long as Apple takes."""
-    sent = submitted(['xcrun', 'notarytool', 'submit', path, *auth, '--output-format', 'json'], key='id', run_cmd=run_cmd)
+    seconds; STILLFAIL_NOTARY_UNTIL, the job's end less what follows the verdict) at most. A wait that failed for
+    Apple's or the network's sake is asked again for the same id while time is left; one refused for our credentials
+    is said as that. Not decided by then: this process ends saying it was still waiting, and on which submission, never
+    submitting again (the submission stays Apple's, its verdict asked for later by its id). Without `until`, waited for
+    as long as Apple takes."""
+    left_word = '' if until is None else ': the Mac beta is left for the next round'
+    sent = submitted(['xcrun', 'notarytool', 'submit', path, *auth, '--output-format', 'json'], key='id',
+                     run_cmd=run_cmd, until=until, clock=clock, wait=wait)
     sid = sent['id']
     began = clock()
     print(f'notarytool: submitted {sid} for {Path(path).name}', flush=True)
-    wait = ['xcrun', 'notarytool', 'wait', sid, *auth, '--output-format', 'json']
-    left = None if until is None else int(until - began)
-    if left is not None and left < 1:
-        raise SystemExit(f"mac_signing: Apple's notary has not answered for {sid}: no time left to wait (the Mac beta is left for the next round)")
-    try:
-        result = run_cmd(wait + ([] if left is None else ['--timeout', f'{left}s']), capture_output=True, text=True,
-                         timeout=None if left is None else left + 15)
+    ask = ['xcrun', 'notarytool', 'wait', sid, *auth, '--output-format', 'json']
+    tries = 0
+    while True:
+        tries += 1
+        left = None if until is None else int(until - clock())
+        if left is not None and left < 1:
+            took = int(clock() - began)
+            print(f'notarytool: {sid} no verdict after {took} s', flush=True)
+            raise SystemExit(f"mac_signing: Apple's notary has not answered for {sid} after {took} s{left_word}")
         try:
-            verdict = json.loads(result.stdout)
-        except ValueError:
-            verdict = {}
-    except subprocess.TimeoutExpired:
+            result = run_cmd(ask + ([] if left is None else ['--timeout', f'{left}s']), capture_output=True, text=True,
+                             timeout=None if left is None else left + 15)
+        except subprocess.TimeoutExpired:
+            result = None
         verdict = {}
-    status = verdict.get('status') if isinstance(verdict, dict) else None
-    took = int(clock() - began)
-    if status not in VERDICTS:
+        if result is not None:
+            try:
+                verdict = json.loads(result.stdout)
+            except ValueError:
+                verdict = {}
+        status = verdict.get('status') if isinstance(verdict, dict) else None
+        if status in VERDICTS:
+            print(f'notarytool: {sid} {status} after {int(clock() - began)} s', flush=True)
+            return {**verdict, 'id': sid}
+        said = '' if result is None else ' '.join(x.strip() for x in (result.stdout, result.stderr) if x and x.strip())
+        if said:
+            print(said, file=sys.stderr, flush=True)
+        if result is not None and result.returncode and PERMANENT.search(said):
+            raise SystemExit(f"mac_signing: Apple's notary refused to say how {sid} went: {said[:300]}")
+        failed = result is not None and result.returncode != 0 and not status
+        more = (until is not None and until - clock() > WAIT_AGAIN_AFTER) or (until is None and tries < WAIT_TRIES_UNBOUNDED)
+        if failed and more:
+            print(f'notarytool: asking how {sid} went failed (exit {result.returncode}): again in {WAIT_AGAIN_AFTER} s', file=sys.stderr, flush=True)
+            wait(WAIT_AGAIN_AFTER)
+            continue
+        took = int(clock() - began)
         print(f'notarytool: {sid} {status or "no verdict"} after {took} s', flush=True)
-        raise SystemExit(f"mac_signing: Apple's notary has not answered for {sid} after {took} s: the Mac beta is left for the next round")
-    print(f'notarytool: {sid} {status} after {took} s', flush=True)
-    return {**verdict, 'id': sid}
+        raise SystemExit(f"mac_signing: Apple's notary has not answered for {sid} after {took} s{left_word}")
+
+
+def refusal_log(sid, auth, until=None, run_cmd=subprocess.run, clock=time.time):
+    """What Apple's notary says of a refused submission, printed, by the same deadline as the rest (none: as long as
+    it takes); not got in time, it is said where to read it."""
+    left = None if until is None else until - clock()
+    if left is not None and left < 1:
+        print(f'mac_signing: no time left to read the notary log: xcrun notarytool log {sid}', flush=True)
+        return
+    try:
+        run_cmd(['xcrun', 'notarytool', 'log', sid, *auth], timeout=left)
+    except subprocess.TimeoutExpired:
+        print(f'mac_signing: the notary log did not come in time: xcrun notarytool log {sid}', flush=True)
 
 
 def notarize(app, staple=True, best_effort_staple=False):
@@ -201,7 +255,7 @@ def notarize(app, staple=True, best_effort_staple=False):
             run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', app, archive])
             verdict = verdict_of(archive, auth, until)
     if verdict.get('status') != 'Accepted':
-        subprocess.run(['xcrun', 'notarytool', 'log', verdict.get('id', ''), *auth])
+        refusal_log(verdict.get('id', ''), auth, until)
         raise SystemExit(f'mac_signing: Apple said no to {app}: {verdict.get("status")} ({verdict.get("id")})')
     # (staple validates what it stapled: "The staple and validate action worked!". Validating again asked Apple's
     # CloudKit once more, and a connection it dropped failed main's beta with the app notarized and stapled, run

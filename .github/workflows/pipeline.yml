@@ -3499,10 +3499,12 @@ jobs:
       MBUI_CACHE: ${{ github.workspace }}/.ci/release
       MBUI_MAC_FROM: ${{ github.workspace }}/.ci/mac-unsigned/youdid.wtf.app
     steps:
-      # (Apple's notary waited for until STILLFAIL_NOTARY_UNTIL at most, the job's end less 90 s for the staple, the
-      # release's checks and the hand-over after the verdict (60 s at most, 2026-12-09/10): one not answered by then
-      # fails this job by its own exit, its submission's id said, never cut by the runner; put publishes the other
-      # parts either way and the next round plans the Mac's again)
+      # (Apple's notary is waited for until STILLFAIL_NOTARY_UNTIL at most: the job's end less 90 s for the staple, the
+      # release's checks and the hand-over after the verdict. The 90 s is a budget, not a measured bound: on main
+      # 2026-12-09/10 the last real step ended at most 37 s after the verdict, the job itself 88 s after (48351652821).
+      # Every notary command (the upload, the wait, the log of a refusal) shares that one deadline; one not answered by
+      # then fails this job by its own exit, its submission's id said, never cut by the runner; the other parts' puts
+      # go out either way and the next round plans the Mac's again)
       - run: |
           now=$(date +%s)
           echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"

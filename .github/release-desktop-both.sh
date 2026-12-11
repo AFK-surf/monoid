@@ -10,7 +10,8 @@
 # MBUI_MAC_OUT (mac-app.sh's bundle, entitlements, DMG background), never still.fail's PostHog key.
 # monoid's is waited for MONOID_BUDGET_S (210) from the start at most, and MONOID_GRACE_S (75) after still.fail's is
 # done: past that (Apple's notary slow for it) every process of it is stopped, so the job's 5 minutes still leave
-# still.fail's put and hand theirs.
+# still.fail's put and hand theirs. Its log (its notary submission's id among it, `notarytool: submitted <id>`) is in
+# the job's output only once it ended or was stopped, printed whole here then.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 out=${1:?usage: release-desktop-both.sh STILLFAIL_OUT MONOID_OUT}
@@ -45,9 +46,6 @@ if [ -n "$monoid" ]; then
   until=$((began + ${MONOID_BUDGET_S:-210}))
   grace=$(($(date +%s) + ${MONOID_GRACE_S:-75}))
   [ "$grace" -ge "$until" ] || until=$grace
-  # (and no later than its own wait on Apple may end, STILLFAIL_NOTARY_UNTIL, set by pipeline.yml's desktop)
-  notary=$((${STILLFAIL_NOTARY_UNTIL:-$until} + 10))
-  [ "$notary" -ge "$until" ] || until=$notary
   # (by its own status file, not kill -0: a child that ended stays a zombie until waited for)
   while [ ! -s "$ended" ] && [ "$(date +%s)" -lt "$until" ]; do sleep 1; done
   if [ ! -s "$ended" ]; then
