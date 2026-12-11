@@ -129,9 +129,12 @@ export function messageOf(event: Json, bot: string, appId = ""): FeishuMessage |
   const openId = text(sender?.sender_id?.open_id);
   const senderAppId = text(sender?.sender_id?.app_id);
   if (fromBot) {
-    // Fail closed if this bot's own identity is unknown so we never ingest our own echoes.
-    if (bot === "" && appId === "") return null;
     if ((bot !== "" && openId === bot) || (appId !== "" && (senderAppId === appId || openId === appId))) return null;
+    // Fail closed unless the sender's id can be told from this bot's: a live event names a bot by open_id alone, so
+    // with this bot's open_id not yet known its own echo would pass as a peer's (and the reverse for an app_id).
+    const canCheckOpen = bot !== "" && openId !== "";
+    const canCheckApp = appId !== "" && senderAppId !== "";
+    if (!canCheckOpen && !canCheckApp) return null;
   }
   const user = fromBot ? (openId || senderAppId) : openId;
   const id = text(m?.message_id);

@@ -469,6 +469,28 @@ test "Feishu: live bot events say sender_type bot; post @ placeholders resolve t
     }
     None => debug_assert(false, "a person's post must be taken")
   }
+  // Only this app's app_id known: a sender named by open_id alone cannot be told from this bot's own echo.
+  debug_assert(feishu_parse_message_for_app(live_bot_event("bot", "ou_bot", "post", content, mentions), "", "cli_mine") is None, "own echo, own open_id unknown")
+  debug_assert(feishu_parse_message_for_app(live_bot_event("bot", "ou_peer", "post", content, mentions), "", "cli_mine") is None, "peer by open_id, own open_id unknown")
+  // Only this bot's open_id known: a sender named by app_id alone cannot be told either.
+  let app_only = fn(app : String) -> base_codec::Json {
+    base_codec::json_obj([
+      (
+        "sender",
+        base_codec::json_obj([
+          ("sender_type", base_codec::json_str("app")),
+          ("sender_id", base_codec::json_obj([("app_id", base_codec::json_str(app))])),
+        ]),
+      ),
+      ("message", base_codec::json_get(live_bot_event("bot", "ou_peer", "post", content, mentions), "message").unwrap_or(base_codec::json_null())),
+    ])
+  }
+  debug_assert(feishu_parse_message_for_app(app_only("cli_mine"), "ou_bot", "") is None, "own app_id, own app_id unknown")
+  debug_assert(feishu_parse_message_for_app(app_only("cli_peer"), "ou_bot", "") is None, "peer app_id, own app_id unknown")
+  match feishu_parse_message_for_app(app_only("cli_peer"), "ou_bot", "cli_mine") {
+    Some(m) => debug_assert(m.user == "cli_peer", "peer app_id with own app_id known")
+    None => debug_assert(false, "a peer app named by app_id must be taken when this app's app_id is known")
+  }
   debug_assert(feishu_is_bot_sender("bot") && feishu_is_bot_sender("app") && !feishu_is_bot_sender("user"), "bot senders")
 }
 

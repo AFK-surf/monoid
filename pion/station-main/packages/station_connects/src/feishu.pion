@@ -890,11 +890,16 @@ pub fn feishu_parse_message_for_app(
   let open_id = json_str_or(sender_id, "open_id")
   let sender_app_id = json_str_or(sender_id, "app_id")
   if from_bot {
-    if bot_open_id == "" && app_id == "" {
-      return None
-    }
     if (bot_open_id != "" && open_id == bot_open_id) ||
     (app_id != "" && (sender_app_id == app_id || open_id == app_id)) {
+      return None
+    }
+    // Fail closed unless the sender's id can be told from this bot's: a live event names a bot
+    // by open_id alone, so with this bot's open_id not yet known its own echo would pass as a
+    // peer's (and the reverse for an app_id).
+    let can_check_open = bot_open_id != "" && open_id != ""
+    let can_check_app = app_id != "" && sender_app_id != ""
+    if !can_check_open && !can_check_app {
       return None
     }
   }

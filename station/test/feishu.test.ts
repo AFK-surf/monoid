@@ -110,6 +110,14 @@ test("messages: a peer bot's live event says sender_type \"bot\" (open_id only);
   assert.deepEqual([said.user, said.text, said.addressed, said.fromBot], ["ou_peer", "@Bot hi", true, true]);
   assert.equal(messageOf(live({ open_id: "ou_bot", union_id: "on_bot" }, mentions, content), "ou_bot", "cli_mine"), null, "its own echo");
   assert.equal(messageOf(live({ open_id: "ou_peer" }, mentions, content), "", ""), null, "fail closed when own identity unknown");
+  // Only this app's app_id known: a sender named by open_id alone cannot be told from this bot's own echo.
+  assert.equal(messageOf(live({ open_id: "ou_bot", union_id: "on_bot" }, mentions, content), "", "cli_mine"), null, "own echo, own open_id unknown");
+  assert.equal(messageOf(live({ open_id: "ou_peer", union_id: "on_peer" }, mentions, content), "", "cli_mine"), null, "peer by open_id, own open_id unknown");
+  // Only this bot's open_id known: a sender named by app_id alone cannot be told either.
+  const appOnly = (app_id: string) => ({ ...live({}, mentions, content), sender: { sender_type: "app", sender_id: { app_id } } });
+  assert.equal(messageOf(appOnly("cli_mine"), "ou_bot", ""), null, "own app_id, own app_id unknown");
+  assert.equal(messageOf(appOnly("cli_peer"), "ou_bot", ""), null, "peer app_id, own app_id unknown");
+  assert.equal(messageOf(appOnly("cli_peer"), "ou_bot", "cli_mine")!.user, "cli_peer", "peer app_id with own app_id known");
   assert.equal(messageOf({ ...live({ open_id: "ou_peer" }, mentions, content), sender: { sender_type: "system", sender_id: { open_id: "ou_peer" } } }, "ou_bot", "cli_mine"), null, "other sender types");
   // A person's post with the same placeholders resolves the same way.
   const person = messageOf({ ...live({}, mentions, content), sender: { sender_type: "user", sender_id: { open_id: "ou_ada" } } }, "ou_bot")!;
