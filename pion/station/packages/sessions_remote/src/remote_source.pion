@@ -1489,16 +1489,16 @@ pub fn RemoteCtx::tool_k(
                 ])
                 if tool != "station_task" {
                   let root = sessions_core::field_of(row, "workspace")
-                  // (its bytes go by iroh, which wakes nobody: a station asleep is woken first, and one that cannot be
-                  // reached answers with why before any transfer)
+                  // (its bytes go by iroh, which wakes nobody: a station asleep is woken first, and one that could not
+                  // be woken answers with why before any transfer; any other failure of the `describe` goes on to the
+                  // transfer as before, which says its own)
                   let req_obj = req_obj
                   let wake = base_codec::json_obj([("method", sessions_core::jstr("describe")), ("workspace", sessions_core::jstr(workspace))])
                   self.work_k(station, wake, fn(woke : effect::Exit[base_codec::Json]) -> Unit {
                     match woke {
                       effect::Exit::Interrupted => { k(effect::Exit::Interrupted); return }
-                      // (a station that could not be woken says why: `wake_failed`, `timeout`, `sleeping`)
-                      effect::Exit::Failed(e) => { k(effect::Exit::Failed(e)); return }
-                      effect::Exit::Succeeded(_) => ()
+                      effect::Exit::Failed(e) if not_woken(sessions_core::error_message(e)) => { k(effect::Exit::Failed(e)); return }
+                      _ => ()
                     }
                     self.rnode_k(
                       "stationFile",
@@ -2485,6 +2485,15 @@ pub fn RemoteCtx::close_round_k(self : RemoteCtx, path : String, k : (effect::Ex
       }
     }
   })
+}
+
+/// Whether an ask's failure says its station could not be woken for it: the hub's `sleeping`, `wake_failed` and
+/// `timeout` (Cue monoid_hub `asks.gleam`: "station is sleeping", "station went back to sleep", "station failed to
+/// wake", "station did not wake in time", "station did not answer in time", "ask timed out"), or a transport's own
+/// deadline. The hub's code does not reach here, only its words.
+pub fn not_woken(message : String) -> Bool {
+  message.contains("sleep") || message.contains("failed to wake") || message.contains("did not wake") ||
+  message.contains("in time") || message.contains("timed out")
 }
 
 /// What station_file's agent is told where the bare refusal leaves it guessing what to do next: a key not known there (a
