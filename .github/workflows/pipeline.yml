@@ -1839,7 +1839,7 @@ jobs:
       # (a branch saves no CAS: pion-ui.yml's pion-client-core-test, building the same packages, seeds it)
       - uses: ./.github/actions/pion-ui
         with: { slot: pion-scale-gate, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
-      - name: The TypeScript core's packages (its lockfile alone: the rig the corpus is made by, the WASM SQLite the gate counts on)
+      - name: The TypeScript core's packages (its lockfile alone, for the corpus rig and the WASM SQLite the gate counts on)
         run: cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline
       # (the build and, where main kept none of this key, the corpus, side by side: one is the Pion toolchain's, the
       # other node's)

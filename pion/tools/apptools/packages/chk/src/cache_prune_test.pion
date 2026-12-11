@@ -589,6 +589,7 @@ test "an old pin's toolchain saved back on main by an older commit's run leaves 
   let back = Cache::{ ..c, id: "old-2", key: pin_old, created: at("2026-12-10T14:45:00Z"), accessed: at("2026-12-10T14:45:00Z") }
   let second = select_prune_targets([current, back], main, heads, at("2026-12-10T14:52:00Z"), never_missing)
   cache_prune_must(ids_opt(second) == "Some([])", "14:52 " + ids_opt(second))
+}
 
 test "the scale gate's corpus keeps main's two newest, every other kind its newest" {
   let heads = heads_of(["refs/heads/main"])
