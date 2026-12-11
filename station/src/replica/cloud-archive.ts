@@ -498,9 +498,11 @@ export class CloudArchive {
         await yieldLoop();
       }
     }
-    const compressed = Readable.from(lines()).pipe(createZstdCompress());
+    // (composed, not piped: `pipe` leaves an error of the rows' stream (the station stopping, a read failing) with
+    // no listener, which ended the station; made as it is first read, so an upload failing before never leaves it
+    // flowing unheard, and its iterator, reading from its start, ends both streams with the error)
     async function* counted(): AsyncIterable<Buffer> {
-      for await (const c of compressed as AsyncIterable<Buffer>) {
+      for await (const c of Readable.from(lines()).compose(createZstdCompress()) as AsyncIterable<Buffer>) {
         compSize += c.length;
         yield c;
       }

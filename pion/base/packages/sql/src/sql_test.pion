@@ -463,16 +463,18 @@ test "table_generation isolates single-table DML, skips BEGIN/COMMIT, and fails 
     panic("multi-statement SQL must fail open across all tables")
   }
   db.row_caches.set("k", (1L, Map::new()))
+  db.list_caches.set("l", (1L, []))
   let before_ro = db.table_generation("alpha")
   db.set_read_only(true)
   db.set_read_only(false)
-  if db.table_generation("alpha") <= before_ro || db.row_caches.length() != 0 {
-    panic("read-only toggle must bump table_generation and clear row_caches")
+  if db.table_generation("alpha") <= before_ro || db.row_caches.length() != 0 || db.list_caches.length() != 0 {
+    panic("read-only toggle must bump table_generation and clear row_caches and list_caches")
   }
   db.row_caches.set("k", (1L, Map::new()))
+  db.list_caches.set("l", (1L, []))
   db.close()
-  if db.row_caches.length() != 0 {
-    panic("close() must clear row_caches")
+  if db.row_caches.length() != 0 || db.list_caches.length() != 0 {
+    panic("close() must clear row_caches and list_caches")
   }
 }
 

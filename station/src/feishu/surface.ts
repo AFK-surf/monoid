@@ -465,7 +465,9 @@ export class FeishuSurface extends ConnectedSurface {
     const sends: [string, string][] = question ? [["interactive", inline(questionCard(message, question, thread.threadTs, lang))]] : textPosts(message).map((p) => ["post", p]);
     if (sends.length === 0 && files.length === 0) throw new Error("nothing to post");
     const uploaded = await this.upload(files);
-    (this.lines.get(`${thread.channel}/${thread.threadTs}`) as FeishuStatus | undefined)?.spoke();
+    // (a station notice, its own words marked: a queue, a failure, a switch, is not the agent's answer, so its turn's card
+    // is taken back, never said done: FB-149)
+    if (!isNotice(message)) (this.lines.get(`${thread.channel}/${thread.threadTs}`) as FeishuStatus | undefined)?.spoke();
     let first: string | null = null;
     for (const [msgType, content] of sends) {
       const id = await this.send(thread, msgType, content);

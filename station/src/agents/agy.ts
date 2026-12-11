@@ -941,17 +941,50 @@ export async function agyRenew(home: string, command = "agy"): Promise<void> {
     await writePrivateSoon(marked, JSON.stringify({ ...parsed, token: { ...parsed.token, expiry: "1970-01-01T00:00:00Z" } }));
     // (Windows: `agy models` takes no `--gemini-dir` and Go's `os.UserHomeDir()` reads `USERPROFILE`, ignoring `HOME`.)
     const env: Record<string, string> = { ...cleanEnv(SCRUBBED), HOME: dir, USERPROFILE: dir, ANTIGRAVITY_GEMINI_DIR: gemini, AGY_CLI_DISABLE_AUTO_UPDATE: "1", ...AGY_FILE_TOKENS };
-    await new Promise<void>((resolve, reject) => {
-      execFile(command, ["models"], { env, cwd: dir, timeout: 30_000 }, (error) => (error ? reject(error) : resolve()));
+    const ran = await new Promise<Error | null>((resolve) => {
+      execFile(command, ["models"], { env, cwd: dir, timeout: 30_000 }, (error) => resolve(error));
     });
-    const renewed = await readFile(marked, "utf8");
-    if (agyExpiryIn(renewed) <= wall.now()) throw new Error("agy did not renew the sign-in");
+    const renewed = ran === null ? await readFile(marked, "utf8") : "";
+    if (ran !== null || agyExpiryIn(renewed) <= wall.now()) {
+      // (`agy models` says "Please sign in" alike for a refresh token Google refused and for a network it could not
+      // reach; only its log tells them apart, so the login over here is known as such: `agyRefusalIn`)
+      const refused = agyRefusalIn(await agyLogsIn(gemini));
+      if (refused !== null) throw new Error(`${AGY_RENEW_REFUSED}${refused}`);
+      throw ran ?? new Error("agy did not renew the sign-in");
+    }
     // What else the sign-in held (a company's project, region and tier) kept where the renewed one leaves it out.
     const fresh = JSON.parse(renewed);
     await writePrivateSoon(agyToken(home), JSON.stringify({ ...parsed, ...fresh, token: fresh.token }));
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+/// What a renewal `agy` was refused says (share/index.ts `overHere`, Pion share_agy.pion `agy_renew_in`): its login
+/// over here, signed in again to go on.
+export const AGY_RENEW_REFUSED = "the Antigravity CLI sign-in's renewal was refused: ";
+/// How much of a renewal's log is read: one `agy models` writes some 50 lines.
+const AGY_RENEW_LOG_MOST = 256 * 1024;
+
+/// What `agy` logged of a refresh token its provider refused (1.5.18: `keyringAuth: saved token invalid: oauth2:
+/// "invalid_grant" "Bad Request"`), the last said, or null where it said none: one it could not ask for a network
+/// (`token validation failed due to network error`) is not that.
+export function agyRefusalIn(log: string): string | null {
+  let said: string | null = null;
+  for (const m of log.matchAll(/saved token invalid: ([^\r\n]*)/g)) said = m[1]!.trim() || "invalid";
+  return said;
+}
+
+/// The logs `agy` wrote under a `--gemini-dir` (its `antigravity-cli/log/cli-*.log`), together, AGY_RENEW_LOG_MOST of
+/// each at most.
+async function agyLogsIn(gemini: string): Promise<string> {
+  const dir = join(gemini, "antigravity-cli", "log");
+  const names = await readdir(dir).catch(() => [] as string[]);
+  const texts = await Promise.all(names.filter((n) => n.endsWith(".log")).sort().map(async (n) => {
+    const text = await readFile(join(dir, n), "utf8").catch(() => "");
+    return text.length > AGY_RENEW_LOG_MOST ? text.slice(-AGY_RENEW_LOG_MOST) : text;
+  }));
+  return texts.join("\n");
 }
 
 /// A sign-in as a borrower keeps it: the access token its host lent, no refresh token (so `agy` never renews it here,

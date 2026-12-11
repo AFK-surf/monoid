@@ -371,10 +371,10 @@ fn ProfileDoor::drain_share_events_at(
   let mut changed = false
   for ev in owner.borrow.drain_events() {
     match ev {
-      host_upkeep::ShareEvent::BorrowUnavailable(id) => {
+      host_upkeep::ShareEvent::BorrowUnavailable(id, not_renewed) => {
         let host_name = borrowed_host_name(w_opt, self.data, id)
         let words = failover_words_for(w_opt, self.data)
-        self.mark_borrow_unavailable(db, id, host_name, words, now_ms)
+        self.mark_borrow_unavailable(db, id, host_name, words, now_ms, not_renewed~)
         changed = true
       }
       host_upkeep::ShareEvent::HostRecovered(host) => {

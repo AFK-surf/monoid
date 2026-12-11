@@ -15,7 +15,7 @@ import { routes } from "../src/api/routes/accounts.ts";
 import { overview } from "../src/api/overview.ts";
 import type { Request } from "../src/api/request.ts";
 import { ConfigFile } from "../src/ops/config.ts";
-import { tr } from "../src/ops/i18n.ts";
+import { stationLang, tr } from "../src/ops/i18n.ts";
 import { profileEnv } from "../src/agents/profiles.ts";
 import { fingerprint } from "../src/sessions/decision.ts";
 import { allowedIn } from "../src/sessions/config.ts";
@@ -2583,6 +2583,11 @@ test("borrowed subscription keeps previous ok check during transient host outage
     assert.deepEqual(failed?.models, ["gemini-4-neon", "gemini-4-pro"], "preserves models when marked failed");
     assert.deepEqual(failed?.modelEfforts, hostCheck.modelEfforts);
     assert.deepEqual(failed?.modelEffortDefaults, hostCheck.modelEffortDefaults);
+    // Its host answered that its login runs out soon and could not be renewed for now (FB-146): said as that, not offline.
+    t.accounts.markBorrowUnavailable("ba", true);
+    assert.equal(t.accounts.health("ba").check?.detail, tr(stationLang(), "station.share.notRenewed"));
+    assert.equal(t.accounts.health("ba").check?.state, "failed");
+    assert.deepEqual(t.accounts.health("ba").check?.models, ["gemini-4-neon", "gemini-4-pro"]);
 
     // Recover back to ok, then go offline and trigger explicit manual POST /profiles/ba/check: fails immediately.
     hostUp = true;

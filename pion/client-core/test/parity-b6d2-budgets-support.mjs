@@ -27,10 +27,12 @@ export const spaced = (s) => s.replace(/\s+/g, " ").trim();
 
 export function nodeSql(file) {
   const db = new DatabaseSync(file);
+  const extState = { dirty: false };
   return {
     raw: db,
-    exec: (sql) => db.exec(sql),
-    run: (sql, params = []) => Number(db.prepare(sql).run(...params).changes ?? 0),
+    extState,
+    exec: (sql) => { extState.dirty = true; return db.exec(sql); },
+    run: (sql, params = []) => { extState.dirty = true; return Number(db.prepare(sql).run(...params).changes ?? 0); },
     all: (sql, params = []) => {
       const s = db.prepare(sql);
       s.setReturnArrays(true);
@@ -113,8 +115,18 @@ export class Pion {
         const k = spaced(sql).slice(0, 90);
         c.by[k] = (c.by[k] ?? 0) + 1;
       }
-      if (op === "sql.exec") return reply({ ok: (this.sql.exec(sql), null) });
-      if (op === "sql.run") return reply({ ok: this.sql.run(sql, args.params ?? []) });
+      if (op === "sql.exec") {
+        const prev = this.sql.extState?.dirty;
+        this.sql.exec(sql);
+        if (this.sql.extState) this.sql.extState.dirty = prev;
+        return reply({ ok: null });
+      }
+      if (op === "sql.run") {
+        const prev = this.sql.extState?.dirty;
+        const n = this.sql.run(sql, args.params ?? []);
+        if (this.sql.extState) this.sql.extState.dirty = prev;
+        return reply({ ok: n });
+      }
       if (op === "sql.all") {
         const rows = this.sql.all(sql, args.params ?? []);
         if (c) {
@@ -131,6 +143,12 @@ export class Pion {
 
   /// `op` on `sql`, counted: its answer and what it asked of the database.
   async call(sql, op, args, counted = true) {
+    if (sql && sql.extState && sql.extState.dirty) {
+      sql.extState.dirty = false;
+      if (op !== "budget.open" && op !== "budget.clearRowCaches" && op !== "viewwork.open") {
+        await this.call(sql, "budget.clearRowCaches", {}, false);
+      }
+    }
     this.sql = sql;
     this.count = counted ? { op, statements: 0, rows: 0, bytes: 0, writes: 0, writtenBytes: 0, transactions: 0, by: {} } : null;
     const resp = await new Promise((resolve, reject) => {
