@@ -32,10 +32,10 @@ export type KeptDraft = DraftRecord | GoneDraft;
 
 export const isGoneDraft = (r: KeptDraft): r is GoneDraft => (r as GoneDraft).gone === true;
 
-/// A person keeps so many drafts in a workspace at most (the newest by `at`), as 待派发 kept on a device before; so many
-/// deletions (the latest), so long a title, so many files a draft.
-export const DRAFTS_MOST = 200;
-export const GONE_DRAFTS_MOST = 200;
+/// A person keeps so many live drafts in a workspace at most, and so many deletions (the latest) in a separate pool;
+/// so long a title, so many files a draft.
+export const DRAFTS_MOST = 2000;
+export const GONE_DRAFTS_MOST = 500;
 export const TITLE_MOST = 4000;
 export const DRAFT_FILES_MOST = 20;
 /// A draft's id and a file's (`new:board-…` as the app makes them), a name, an address: so long at most.
@@ -110,9 +110,10 @@ export function draftsOf(raw: unknown): KeptDraft[] {
   });
 }
 
-/// `given` merged into `kept` (by id), the newer of each kept; then past DRAFTS_MOST the oldest drafts by `at` go (as
-/// a deletion of their own each, so that they are not brought back), and past GONE_DRAFTS_MOST the deletions longest
-/// gone (the same whatever order they came in); `kept` itself where nothing changed.
+/// `given` merged into `kept` (by id), the newer of each kept. Active drafts (DRAFTS_MOST) and deletion tombstones
+/// (GONE_DRAFTS_MOST) are bounded in separate pools: exceeding DRAFTS_MOST throws DraftRefusal instead of silently
+/// marking live drafts gone; past GONE_DRAFTS_MOST the deletions longest gone are evicted (the same whatever order
+/// they came in); `kept` itself where nothing changed.
 export function mergeDrafts(kept: Record<string, KeptDraft>, given: readonly KeptDraft[]): Record<string, KeptDraft> {
   let all: Record<string, KeptDraft> | null = null;
   for (const r of given) {
@@ -123,22 +124,18 @@ export function mergeDrafts(kept: Record<string, KeptDraft>, given: readonly Kep
   }
   const now = all ?? kept;
   const ids = Object.keys(now);
-  const live = ids.filter((id) => !isGoneDraft(now[id]!)) as string[];
-  let out: Record<string, KeptDraft> | null = all;
-  if (live.length > DRAFTS_MOST) {
-    const order = (a: string, b: string) => (now[b] as DraftRecord).at - (now[a] as DraftRecord).at || (a < b ? -1 : a > b ? 1 : 0);
-    out ??= { ...now };
-    for (const id of [...live].sort(order).slice(DRAFTS_MOST)) {
-      const d = now[id] as DraftRecord;
-      out[id] = { id, owner: d.owner, rev: d.rev + 1, gone: true, updatedAt: d.updatedAt };
-    }
+  let liveCount = 0;
+  const gone: string[] = [];
+  for (const id of ids) {
+    if (isGoneDraft(now[id]!)) gone.push(id);
+    else liveCount++;
   }
-  const held = out ?? now;
-  const gone = Object.keys(held).filter((id) => isGoneDraft(held[id]!));
+  if (liveCount > DRAFTS_MOST) throw new DraftRefusal(`drafts: ${DRAFTS_MOST} active drafts at most`);
+  let out: Record<string, KeptDraft> | null = all;
   if (gone.length > GONE_DRAFTS_MOST) {
-    const order = (a: string, b: string) => held[b]!.updatedAt - held[a]!.updatedAt || held[b]!.rev - held[a]!.rev || (a < b ? -1 : a > b ? 1 : 0);
+    const order = (a: string, b: string) => now[b]!.updatedAt - now[a]!.updatedAt || now[b]!.rev - now[a]!.rev || (a < b ? -1 : a > b ? 1 : 0);
     const going = new Set([...gone].sort(order).slice(GONE_DRAFTS_MOST));
-    out = Object.fromEntries(Object.entries(held).filter(([id]) => !going.has(id)));
+    out = Object.fromEntries(Object.entries(now).filter(([id]) => !going.has(id)));
   }
   return out ?? kept;
 }

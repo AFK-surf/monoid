@@ -346,13 +346,22 @@ test "preset project preferences validate inputs and merge equal-version entries
   let alpha = pp_find(parsed("{\"p\":{\"project\":\"alpha\",\"rev\":2,\"at\":200}}"), "p").unwrap_or(base_codec::Json::Null)
   let beta = pp_find(parsed("{\"p\":{\"project\":\"beta\",\"rev\":2,\"at\":200}}"), "p").unwrap_or(base_codec::Json::Null)
   ch_must(base_codec::json_eq(pp_newer(alpha, beta), pp_newer(beta, alpha)), "equal rev and time agree in either order")
-  let kept : Array[(String, base_codec::Json)] = [("auto", pp_find(valid, "automatic").unwrap_or(base_codec::Json::Null))]
-  for i in 1..<PRESET_PROJECTS_MOST { kept.push(("p-" + i.to_string(), alpha)) }
+  let kept : Array[(String, base_codec::Json)] = []
+  for i in 0..<PRESET_PROJECTS_MOST { kept.push(("p-" + i.to_string(), alpha)) }
+  for i in 0..<GONE_PRESET_PROJECTS_MOST {
+    kept.push(("g-" + i.to_string(), base_codec::json_obj([("project", base_codec::Json::Null), ("rev", base_codec::json_int(2)), ("at", base_codec::json_int(100 + i))])))
+  }
+  ch_must(presets_projects_of(base_codec::json_obj(kept)).is_ok(), "2000 active + 500 cleared tombstones accepted")
   let oversized = kept.copy()
   oversized.push(("new", beta))
-  ch_must(presets_projects_of(base_codec::json_obj(oversized)).is_err(), "input rejects an oversized map")
-  let merged = pp_merge(kept, [("new", beta)])
-  ch_must(merged.length() == PRESET_PROJECTS_MOST && pp_find(merged, "new").is_some() && pp_find(merged, "auto").is_none(), "evict a null preference first")
+  ch_must(presets_projects_of(base_codec::json_obj(oversized)).is_err(), "input rejects >2000 active")
+  ch_must(pp_merge(kept, [("new", beta)]).is_err(), "merge refuses >2000 active")
+  let new_null = base_codec::json_obj([("project", base_codec::Json::Null), ("rev", base_codec::json_int(2)), ("at", base_codec::json_int(9999))])
+  let merged = match pp_merge(kept, [("g-new", new_null)]) {
+    Ok(m) => m
+    Err(e) => panic("pp_merge tombstone trim failed: " + e)
+  }
+  ch_must(merged.length() == PRESET_PROJECTS_MOST + GONE_PRESET_PROJECTS_MOST && pp_find(merged, "g-new").is_some() && pp_find(merged, "g-0").is_none() && pp_find(merged, "p-0").is_some(), "evict oldest null tombstone only")
 }
 
 test "two classification writes show independently and a refusal rolls back only its own row" {

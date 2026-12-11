@@ -18,7 +18,7 @@ import { handlers } from "../core/execute.ts";
 import type { Owner } from "../core/routing.ts";
 import { CoreError } from "../error.ts";
 import { t } from "../i18n.ts";
-import { type DraftFile, type DraftRecord, type KeptDraft, draftOf, draftsLacking, draftsOf, isGoneDraft, liveDrafts, mergeDrafts } from "../board-drafts.ts";
+import { type DraftFile, type DraftRecord, type KeptDraft, DraftRefusal, draftOf, draftsLacking, draftsOf, isGoneDraft, liveDrafts, mergeDrafts } from "../board-drafts.ts";
 import { canonical } from "../preset-records.ts";
 import type { Topic } from "../protocol.ts";
 import { Marks } from "../reactive.ts";
@@ -139,7 +139,13 @@ export class BoardDraftViews implements Owner {
         return [];
       }
     });
-    this.#write(ws, { ...held, drafts: mergeDrafts(held.drafts, given), took: true });
+    let merged = held.drafts;
+    try {
+      merged = mergeDrafts(held.drafts, given);
+    } catch (e) {
+      if (!(e instanceof DraftRefusal)) throw e;
+    }
+    this.#write(ws, { ...held, drafts: merged, took: true });
     if (before.length > 0 && isObject(prefs) && isObject(prefs.boardDrafts)) {
       const { [ws]: _, ...rest } = prefs.boardDrafts as Record<string, unknown>;
       inner.data.set({ topic: "prefs" }, { ...prefs, boardDrafts: rest }, false);
@@ -150,7 +156,13 @@ export class BoardDraftViews implements Owner {
   /// `given` (a station's, each checked) taken where newer: kept, and what it made gone here let go of.
   #take(ws: string, given: readonly KeptDraft[], sub: string): boolean {
     const held = heldOf(this.#inner.data, ws);
-    const drafts = mergeDrafts(held.drafts, given.filter((r) => r.owner === sub));
+    let drafts: Record<string, KeptDraft>;
+    try {
+      drafts = mergeDrafts(held.drafts, given.filter((r) => r.owner === sub));
+    } catch (e) {
+      if (e instanceof DraftRefusal) return false;
+      throw e;
+    }
     if (drafts === held.drafts) return false;
     this.#write(ws, { ...held, drafts });
     // (started or deleted on another device: what this one held of it let go of)
@@ -297,7 +309,14 @@ export class BoardDraftViews implements Owner {
       made.push({ id, owner: who.sub, rev: was.rev + 1, gone: true, updatedAt: now });
     }
     if (made.length === 0) return;
-    this.#write(ws, { ...held, drafts: mergeDrafts(held.drafts, made) });
+    let drafts: Record<string, KeptDraft>;
+    try {
+      drafts = mergeDrafts(held.drafts, made);
+    } catch (e) {
+      if (e instanceof DraftRefusal) throw CoreError.invalid(e.message);
+      throw e;
+    }
+    this.#write(ws, { ...held, drafts });
     this.carryAll(ws);
   }
 

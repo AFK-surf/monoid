@@ -257,7 +257,13 @@ function keepStars(inner: Inner, ws: string, given: Stars): void {
   const held = starsHeld(inner.data.record("choice", likedKey(ws)));
   if (held === null && Object.keys(given).length === 0) return;
   const raw = inner.data.record("choice", likedKey(ws));
-  const merged = mergeStars(held ?? {}, given);
+  let merged: Stars;
+  try {
+    merged = mergeStars(held ?? {}, given);
+  } catch (e) {
+    if (e instanceof RecordRefusal) return;
+    throw e;
+  }
   if (held !== null && !Array.isArray(raw) && canonical(merged) === canonical(held)) return;
   inner.data.put("choice", likedKey(ws), merged, false);
 }
@@ -356,7 +362,13 @@ const presetProjectsSaid = (raw: unknown): PresetProjects => {
 function keepPresetProjects(inner: Inner, ws: string, given: PresetProjects): boolean {
   const held = presetProjectsHeld(inner.data.record("choice", presetProjectsKey(ws)));
   if (held === null && Object.keys(given).length === 0) return false;
-  const merged = mergePresetProjects(held ?? {}, given);
+  let merged: PresetProjects;
+  try {
+    merged = mergePresetProjects(held ?? {}, given);
+  } catch (e) {
+    if (e instanceof RecordRefusal) return false;
+    throw e;
+  }
   if (held !== null && canonical(merged) === canonical(held)) return false;
   inner.data.put("choice", presetProjectsKey(ws), merged, false);
   return true;
@@ -835,7 +847,12 @@ function run(inner: Inner, views: PresetViews, c: Of, progress: Parameters<Handl
           return yield* Effect.fail(CoreError.invalid(e instanceof Error ? e.message : String(e)));
         }
         const entry = checked[presetIdVal]!;
-        const merged = mergePresetProjects(current, { [presetIdVal]: entry });
+        let merged: PresetProjects;
+        try {
+          merged = mergePresetProjects(current, { [presetIdVal]: entry });
+        } catch (e) {
+          return yield* Effect.fail(CoreError.invalid(e instanceof Error ? e.message : String(e)));
+        }
         inner.data.put("choice", presetProjectsKey(ws), merged, false);
         views.changed(ws);
         carryAll(inner, ws, "presetProjects");

@@ -940,7 +940,11 @@ fn ClientCore::choose_like(self : ClientCore, station : String, m : String, like
     let (k, on, rev, kat) = next[i]
     fields.push((k, base_codec::json_obj([("on", base_codec::json_bool(on)), ("rev", present::cj_opt_num(Some(rev))), ("at", present::cj_opt_num(Some(kat)))])))
   }
-  self.choose_put("ws:" + scope_ws + ":liked", Some(base_codec::json_obj(fields)))
+  let merged = match views::merge_stars_json(base_codec::json_obj([]), base_codec::json_obj(fields)) {
+    Ok(m) => m
+    Err(msg) => return Err(invalid_params(msg))
+  }
+  self.choose_put("ws:" + scope_ws + ":liked", Some(merged))
   match self.on_stars_changed {
     Some(f) => f(scope_ws)
     None => ()

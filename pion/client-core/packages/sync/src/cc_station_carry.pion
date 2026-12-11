@@ -285,7 +285,10 @@ fn ClientCore::stars_keep(self : ClientCore, ws : String, given : base_codec::Js
     Some(h) => h
     None => base_codec::json_obj([])
   }
-  let merged = views::merge_stars_json(base, given)
+  let merged = match views::merge_stars_json(base, given) {
+    Ok(m) => m
+    Err(_) => return
+  }
   let list_before = match raw {
     Some(base_codec::Json::Arr(_)) => true
     _ => false

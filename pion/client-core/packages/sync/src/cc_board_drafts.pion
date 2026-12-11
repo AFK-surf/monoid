@@ -371,8 +371,11 @@ fn ClientCore::board_take_kept(self : ClientCore, ws : String) -> Result[Unit, S
       Err(_) => ()
     }
   }
-  let merged = views::merge_board_drafts(h.drafts, given, sub)
-  self.board_write(ws, BoardHeld::{ ..h, drafts: merged.drafts, took: true })?
+  let merged_drafts = match views::merge_board_drafts(h.drafts, given, sub) {
+    Ok(m) => m.drafts
+    Err(_) => h.drafts
+  }
+  self.board_write(ws, BoardHeld::{ ..h, drafts: merged_drafts, took: true })?
   if before.length() > 0 {
     match kept_map {
       base_codec::Json::Obj(_) => {
@@ -395,7 +398,10 @@ fn ClientCore::board_take(self : ClientCore, ws : String, given : Array[views::B
     Ok(h) => h
     Err(_) => return false
   }
-  let merged = views::merge_board_drafts(h.drafts, given, sub)
+  let merged = match views::merge_board_drafts(h.drafts, given, sub) {
+    Ok(m) => m
+    Err(_) => return false
+  }
   if !merged.changed {
     return false
   }
@@ -763,7 +769,10 @@ fn ClientCore::call_board_drafts(self : ClientCore, id : Int64, params : base_co
     made.push(views::BoardDraftRecord::tombstone(was.id, sub, was.rev + 1, now))
   }
   if made.length() > 0 {
-    let merged = views::merge_board_drafts(h.drafts, made, sub)
+    let merged = match views::merge_board_drafts(h.drafts, made, sub) {
+      Ok(m) => m
+      Err(why) => return invalid(why)
+    }
     match self.board_write(ws, BoardHeld::{ ..h, drafts: merged.drafts }) {
       Ok(_) => ()
       Err(why) => return stored(why)

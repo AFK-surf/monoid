@@ -19,7 +19,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { cloneFile } from "../ops/clone.ts";
 import { type CarriedFile, type CarriedHome, safePlaceUnder, safeSingleFileIn, validSingleFilename } from "./carry.ts";
 import { HASH } from "./format.ts";
-import { type KeptRecord, canonical, newerRecord } from "../../../client/core-ts/src/preset-records.ts";
+import { type KeptRecord, PRESETS_MOST, RecordRefusal, canonical, goneKept, newerRecord } from "../../../client/core-ts/src/preset-records.ts";
 
 /// What an agent home is made with (sessions/agent-home.ts `workspaceAgentHome`): as good as none.
 const MADE_EMPTY = "# still.fail memory";
@@ -177,5 +177,11 @@ export function mergePresets(ours: { presets: any[]; gone?: any[] }, theirs: { p
   let taken = 0;
   for (const x of [...theirs.presets, ...(Array.isArray(theirs.gone) ? theirs.gone : [])]) if (put(x)) taken++;
   const kept = order.map((id) => all.get(id));
-  return { file: { ...ours, presets: kept.filter((x) => x?.gone !== true), gone: kept.filter((x) => x?.gone === true) }, taken };
+  const live = kept.filter((x) => x?.gone !== true);
+  if (live.length > PRESETS_MOST) throw new RecordRefusal(`presets: ${PRESETS_MOST} active presets at most`);
+  const rawGone = kept.filter((x) => x?.gone === true);
+  const keptGoneIds = new Set(
+    goneKept(rawGone.map((x) => ({ ...weighed(x), owner: typeof x?.owner === "string" ? x.owner : "", gone: true as const }))).map((g) => g.id),
+  );
+  return { file: { ...ours, presets: live, gone: rawGone.filter((x) => keptGoneIds.has(x.id)) }, taken };
 }
