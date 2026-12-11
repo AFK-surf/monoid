@@ -12,7 +12,14 @@
 //                           credential
 //   PUT /v1/pool/config     the pool's desired state, as the machine's agent puts it: taken whole and idempotent by
 //                           its `revision`, answered with the state; 400 for one not of its shape (no field the
-//                           contract does not name, so no credential is ever taken in)
+//                           contract does not name, so no credential is ever taken in); its `login`, the console's
+//                           sign-in on a pool station as it wants it now (share/pool-login.ts)
+//   POST   /v1/pool/logins          a pool station's subscription signed in from its console (share/pool-login.ts): a
+//                                   new account of a runtime or a profile again, by the console's id, answered with
+//                                   what a person needs of it in their browser (never a credential); 409 off a pool
+//   GET    /v1/pool/logins/:id      that sign-in now
+//   POST   /v1/pool/logins/:id/code a code or project the person pasted, typed in once by its `seq`
+//   DELETE /v1/pool/logins/:id      that sign-in ended, its home removed
 //
 // `curl --unix-socket "$STILLFAIL_DATA/run/status.sock" http://station/v1/status` reads it.
 import { chmod, mkdir, rename, rm } from "node:fs/promises";
@@ -26,6 +33,7 @@ import { version } from "../ops/version.ts";
 import type { FrontLink } from "../ops/health.ts";
 import { AgentsSide, ControlPlane, MeshNative, Paths, Store } from "../services.ts";
 import { parsePoolConfig, type PoolConfig, PoolConfigError, PoolNotKept } from "../share/pool.ts";
+import { parsePoolLoginCode, parsePoolLoginStart, POOL_NOT_POOL, PoolLoginRefused, type PoolLogins } from "../share/pool-login.ts";
 
 /// Where the socket is.
 export const statusSocket = (data: string) => join(data, "run", "status.sock");
@@ -122,10 +130,11 @@ export function statusOf(i: StatusInput): LocalStatus {
 
 /// What a request on the socket is answered: the status, a stream of it, the account pool's state or config, or
 /// nothing.
-export type StatusRoute = "status" | "watch" | "health" | "poolState" | "poolConfig" | null;
+export type StatusRoute = "status" | "watch" | "health" | "poolState" | "poolConfig" | "poolLogin" | null;
 export function routeOf(method: string | undefined, url: string | undefined): StatusRoute {
   const u = new URL(url ?? "/", "http://station");
   if (method === "PUT" && u.pathname === "/v1/pool/config") return "poolConfig";
+  if (poolLoginOf(method, u.pathname) !== null) return "poolLogin";
   if (method !== "GET") return null;
   if (u.pathname === "/v1/pool/state") return "poolState";
   if (u.pathname === "/healthz") return "health";
@@ -134,27 +143,44 @@ export function routeOf(method: string | undefined, url: string | undefined): St
   return watch !== null && watch !== "0" && watch !== "false" ? "watch" : "status";
 }
 
-/// The account pool's side of the socket (share/index.ts `poolState`, `putPoolConfig`); none while the station starts
-/// (503).
-export type PoolSide = { state(): Promise<unknown>; put(config: PoolConfig): Promise<unknown> };
+/// A pool sign-in's request: which, and of which id (none: a new one).
+export type PoolLoginAsk = { kind: "start" } | { kind: "get" | "code" | "cancel"; id: string };
+export function poolLoginOf(method: string | undefined, pathname: string): PoolLoginAsk | null {
+  if (pathname === "/v1/pool/logins") return method === "POST" ? { kind: "start" } : null;
+  if (!pathname.startsWith("/v1/pool/logins/")) return null;
+  const parts = pathname.slice("/v1/pool/logins/".length).split("/");
+  let id: string;
+  try {
+    id = decodeURIComponent(parts[0]!);
+  } catch {
+    return null;
+  }
+  if (id === "") return null;
+  if (parts.length === 1 && method === "GET") return { kind: "get", id };
+  if (parts.length === 1 && method === "DELETE") return { kind: "cancel", id };
+  if (parts.length === 2 && parts[1] === "code" && method === "POST") return { kind: "code", id };
+  return null;
+}
 
-/// The most a pool config put may be.
+/// The account pool's side of the socket (share/index.ts `poolState`, `putPoolConfig`, `poolLogins`); none while the
+/// station starts (503).
+export type PoolSide = { state(): Promise<unknown>; put(config: PoolConfig): Promise<unknown>; logins?: PoolLogins | null };
+
+/// The most a pool config put may be, and a pool sign-in's request.
 const POOL_CONFIG_MOST = 512 << 10;
+const POOL_LOGIN_MOST = 16 << 10;
 
+/// The body, or null past `most` bytes: the rest read and let go, so the answer (413) reaches the asker.
 function readBody(req: IncomingMessage, most: number): Promise<Buffer | null> {
   return new Promise((resolve, reject) => {
     const parts: Buffer[] = [];
     let size = 0;
     req.on("data", (b: Buffer) => {
       size += b.length;
-      if (size > most) {
-        resolve(null);
-        req.destroy();
-        return;
-      }
-      parts.push(b);
+      if (size <= most) parts.push(b);
+      else parts.length = 0;
     });
-    req.on("end", () => resolve(Buffer.concat(parts)));
+    req.on("end", () => resolve(size > most ? null : Buffer.concat(parts)));
     req.on("error", reject);
   });
 }
@@ -179,6 +205,7 @@ async function answerPool(route: "poolState" | "poolConfig", req: IncomingMessag
     } catch (e) {
       if (e instanceof PoolConfigError) return answerJson(res, 400, { error: e.message });
       if (e instanceof PoolNotKept) return answerJson(res, 500, { error: e.message });
+      if (e instanceof PoolLoginRefused) return answerJson(res, e.status, e.body());
       log.warn("status", "the pool config was not taken", { error: (e as Error).message });
       return answerJson(res, 500, { error: "the pool config was not taken" });
     }
@@ -189,6 +216,39 @@ async function answerPool(route: "poolState" | "poolConfig", req: IncomingMessag
   } catch (e) {
     log.warn("status", "the pool state was not made", { error: (e as Error).message });
     return answerJson(res, 503, { error: "the station is starting; ask again" });
+  }
+}
+
+async function answerPoolLogin(req: IncomingMessage, res: ServerResponse, pool: () => PoolSide | null) {
+  const ask = poolLoginOf(req.method, new URL(req.url ?? "/", "http://station").pathname)!;
+  const logins = pool()?.logins;
+  if (logins === undefined || logins === null) return answerJson(res, 503, { error: "the station is starting; ask again" });
+  // (off a pool every request is refused alike, before its body is read; capture role generation here so a leave while
+  // the body arrives invalidates the request, matching Pion's `pool_login_before_body`)
+  if (!logins.isPool()) return answerJson(res, 409, { error: POOL_NOT_POOL });
+  const gen = logins.leftGen();
+  let body: unknown = null;
+  if (ask.kind === "start" || ask.kind === "code") {
+    const raw = await readBody(req, POOL_LOGIN_MOST);
+    if (raw === null) return answerJson(res, 413, { error: "the pool login request is too large" });
+    try {
+      body = JSON.parse(raw.toString("utf8") || "null");
+    } catch {
+      return answerJson(res, 400, { error: "the pool login request is not JSON" });
+    }
+  }
+  try {
+    if (ask.kind === "start") return answerJson(res, 200, await logins.start(parsePoolLoginStart(body), gen));
+    if (ask.kind === "get") return answerJson(res, 200, await logins.get(ask.id));
+    if (ask.kind === "code") {
+      const { code, seq } = parsePoolLoginCode(body);
+      return answerJson(res, 200, await logins.code(ask.id, code, seq, gen));
+    }
+    return answerJson(res, 200, { ok: true, login: await logins.cancel(ask.id) });
+  } catch (e) {
+    if (e instanceof PoolLoginRefused) return answerJson(res, e.status, e.body());
+    log.warn("status", "a pool login request failed", { error: (e as Error).message });
+    return answerJson(res, 500, { error: "the pool login request failed" });
   }
 }
 
@@ -218,6 +278,12 @@ export function statusServer(now: () => LocalStatus, changed: (f: () => void) =>
     if (route === "poolState" || route === "poolConfig") {
       void answerPool(route, req, res, pool).catch(() => {
         if (!res.headersSent) answerJson(res, 500, { error: "the pool request failed" });
+      });
+      return;
+    }
+    if (route === "poolLogin") {
+      void answerPoolLogin(req, res, pool).catch(() => {
+        if (!res.headersSent) answerJson(res, 500, { error: "the pool login request failed" });
       });
       return;
     }
@@ -410,7 +476,7 @@ export const StatusLive = Layer.effectDiscard(
       Effect.promise(async () => {
         const s = statusServer(now, changed, time, () => {
           const sharing = side.current?.sharing;
-          return sharing ? { state: () => sharing.poolState(), put: (c) => sharing.putPoolConfig(c) } : null;
+          return sharing ? { state: () => sharing.poolState(), put: (c) => sharing.putPoolConfig(c), logins: sharing.poolLogins } : null;
         });
         // Any step that fails (a full disk refuses the rename: ENOSPC) leaves the station without its local status,
         // as a listen that fails does, never ends it: a defect here failed the whole layer and the station.
