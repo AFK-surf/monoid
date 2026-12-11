@@ -561,11 +561,51 @@ fn ClientCore::call_direct_profile_login_op(
   if ops_request(call_name, enriched) is OpResult::Unknown {
     return self.router.handle(req)
   }
-  self.choose_perform_k(call_name, enriched, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  self.perform_asked(id, call_name, params, enriched)
+  None
+}
+
+/// A station write a person asked (`call_name` with `params` as asked, `sent` as it goes), answered to call `id` as its
+/// station answers it: on the `doing` topic from now until then, as every write the TypeScript core is asked is
+/// (`core.ts` `#call`, `calls.ts` `counts`): what pages show as under way (a spinner, 正在查询额度) and, refused, why,
+/// for `FAILED_SHOWN_MS`. A read or a quiet write (`doing_quiet`) is not on it.
+fn ClientCore::perform_asked(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json, sent : base_codec::Json) -> Unit {
+  let counted = !doing_quiet(call_name) &&
+    (match ops_request(call_name, sent) {
+      OpResult::Ok(r) => r.method != "GET"
+      _ => false
+    })
+  let epoch = self.account_epoch
+  let doing = if counted {
+    let started = self.doing.start(call_name, params, self.choose_now())
+    self.push_topic_changes("doing")
+    Some(started)
+  } else {
+    None
+  }
+  self.choose_perform_k(call_name, sent, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match doing {
+      Some(entry) => if self.account_epoch == epoch {
+        match r {
+          Ok(_) => self.doing.end(entry)
+          Err(e) => {
+            self.doing.fail(entry, e.message)
+            // timer: a failed write stays on the doing topic for FAILED_SHOWN_MS.
+            self.rt.after(doing_failed_shown_ms(), fn() -> Unit {
+              if self.account_epoch == epoch && self.doing.get(entry).is_some() {
+                self.doing.end(entry)
+                self.push_topic_changes("doing")
+              }
+            })
+          }
+        }
+        self.push_topic_changes("doing")
+      }
+      None => ()
+    }
     match r {
       Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None))
       Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
     }
   })
-  None
 }
