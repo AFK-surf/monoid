@@ -106,13 +106,17 @@ test("newChat.place asks the station shown once with the draft's key; a station 
   assert.deepEqual(r.asked, [{ station: "ws1/mm1", path: "POST /scheduling/place", body: { request: { kind: "chat", workspace: "ws1", key: "new:k1", runtime: "claude", model: OPUS } } }]);
   for (const status of [404, 405, 501]) {
     r.answers(() => Effect.fail(new CoreError("station", "no route POST /scheduling/place", status)));
-    // (each by a key of its own: an answer to the same ask stands for it, choose-place.ts `askedOf`)
+    // (each by a key of its own on a link of its own: what a station from before answered stands for its link,
+    // choose-place.ts `placeRoutes`)
+    placeStationBack(r.choose, "ws1/mm1");
     assert.equal(placed(r.place("ws1/mm1", `new:k1-${status}`)), "ws1/mm1", `a station from before (${status})`);
   }
+  placeStationBack(r.choose, "ws1/mm1");
   r.answers(() => Effect.succeed({ ok: true, mode: "shadow", epoch: 2, policyHash: "h", decision: { action: "admit_now", selected: { targetId: "mm2" } } }));
   assert.equal(placed(r.place("ws1/mm1", "new:k1-shadow")), "ws1/mm1", "shadow: decided, not followed");
   r.answers(enforce({ action: "admit_now", selected: { targetId: "mm1", accountId: "p1" } }));
   assert.equal(placed(r.place("ws1/mm1", "new:k1-enforce")), "ws1/mm1", "enforce on the station shown");
+  assert.equal(r.asked.length, 6, "each asked");
   // (a chat made by automatic assignment: the next asks to stay with it, `prefer.stickyStation`)
   r.choose.create("ws1/mm1");
   r.place("ws1/mm2", "new:k2");

@@ -90,10 +90,13 @@ test "newChat.place asks the station shown once with the draft's key; a station 
   ch_must(asked == "{\"request\":{\"kind\":\"chat\",\"workspace\":\"" + CH_WS + "\",\"key\":\"new:k1\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}}", "what it asked: " + asked)
   let mut id = 3
   for status in [404, 405, 501] {
-    // (each by a key of its own: an answer to the same ask stands for it, cc_choose_place.pion `choose_place_asked`)
+    // (each by a key of its own on a stream of its own: what a station from before answered stands for its stream,
+    // cc_choose_place.pion `place_routes`)
+    core.choose_place_station_back(ch_st("st3"))
     ch_must(cp_at(cp_place(rt, core, oak, id, "st3", "new:k1-" + status.to_string(), status, "{\"error\":\"no route POST /scheduling/place\"}")) == ch_st("st3"), "a station from before: " + status.to_string())
     id += 1
   }
+  core.choose_place_station_back(ch_st("st3"))
   let shadow = cp_place(rt, core, oak, id, "st3", "new:k1-shadow", 200, "{\"ok\":true,\"mode\":\"shadow\",\"epoch\":2,\"policyHash\":\"h\",\"decision\":{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st2\"}}}")
   ch_must(cp_at(shadow) == ch_st("st3"), "shadow: decided, not followed")
   let same = cp_place(rt, core, oak, id + 1, "st3", "new:k1-enforce", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st3\",\"accountId\":\"q2\"}}"))
