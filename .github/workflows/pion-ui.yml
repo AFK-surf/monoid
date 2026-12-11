@@ -3594,6 +3594,27 @@ jobs:
           set -euo pipefail
           # (a run that fails saves its CAS only when it wrote entries newer than this mark)
           [ -n "${CORE_TEST_DEADLINE:-}" ] || : > "$RUNNER_TEMP/cas-test-start"
+          # The node tests' scratch files (SQLite databases each test makes and deletes) in memory: on a disk each
+          # commit's fsyncs wait on it (some 20,000 a file; schema-chat-tag 52 s and parity-b6d2-budgets 61 s on a
+          # colab-l4's disk, 10.5 s and 23.5 s on a tmpfs, the CPU the same). Taken once, by the step's first shell, only
+          # where /dev/shm has 1 GiB free (the most these files held in its first hosted run, sampled once a second:
+          # 269 MiB), a directory of its own is made there and a program runs from it (a test starts parity_cli from its
+          # TMPDIR); else TMPDIR stays as it was. The shell that made it, and only that one, removes it at the end
+          if [ -z "${CORE_TEST_NODE_TMP+set}" ]; then
+            node_tmp_made=""
+            if [ -d /dev/shm ] && [ "$(df -Pk /dev/shm 2>/dev/null | awk 'NR == 2 { print $4 }')" -ge 1048576 ] 2>/dev/null &&
+              node_tmp_made="$(mktemp -d /dev/shm/pion-client-core-node.XXXXXX 2>/dev/null)"; then
+              if cp /bin/true "$node_tmp_made/exec-probe" 2>/dev/null && "$node_tmp_made/exec-probe" 2>/dev/null; then
+                rm -f "$node_tmp_made/exec-probe" 2>/dev/null || true
+              else
+                rm -rf "$node_tmp_made" 2>/dev/null || true
+                node_tmp_made=""
+              fi
+            else
+              node_tmp_made=""
+            fi
+            export CORE_TEST_NODE_TMP="$node_tmp_made"
+          fi
           # (on main and dispatch, under a deadline of its own: a run that cannot finish fails here, 14 s before JOB_END,
           # and the steps after it save what it compiled for the next commit. A job cut at its 3 minutes runs none of
           # them, and every later run starts as cold and is cut again. On branches the job cuts it as before. The 14 s:
@@ -3617,6 +3638,7 @@ jobs:
               done
               echo "::error::pion-client-core-test ran out of its time (${CORE_TEST_DEADLINE#@}); what it compiled is saved for the next run"
             fi
+            [ -z "${node_tmp_made:-}" ] || rm -rf "$node_tmp_made" 2>/dev/null || true
             exit "$rc"
           fi
           T0="$(date +%s)"
@@ -3725,6 +3747,8 @@ jobs:
             # split into separate files so the real-size replay, wire budgets, and 3-scale view-work run in parallel;
             # what the hot steps allocate over the real-size pages, counted by the profiling runtime: ALLOC_BUDGET only falls;
             # an account's bounded pages read and allocate the same as the workspace grows 10×: pc-scale-gate)
+            [ -z "${CORE_TEST_NODE_TMP:-}" ] || export TMPDIR="$CORE_TEST_NODE_TMP"
+            echo "node tests' TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp} ($(df -Pk "${TMPDIR:-/tmp}" 2>/dev/null | awk 'NR == 2 { print $4 }') KB free)"
             PIONC="$RUNNER_TEMP/pionc-parity" \
               PION_COLD_RUNTIME_FIXTURE_ROOT="$test_root/cold-runtime-fixture" \
               node --test --test-concurrency=3 \
@@ -3865,6 +3889,7 @@ jobs:
           T3="$(date +%s)"
           RC_ARM64=0
           wait "$PID_ARM64" || RC_ARM64=$?
+          [ -z "${node_tmp_made:-}" ] || rm -rf "$node_tmp_made" 2>/dev/null || true
           T4="$(date +%s)"
           if [ "$RC_ARM64" -eq 0 ] && [ "$RC_RULES" -eq 0 ]; then
             "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json --emit > "$RUNNER_TEMP/sched-arm64/amd64.jsonl"
@@ -3977,7 +4002,7 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         run: |
-          cat "$RUNNER_TEMP/lanes.txt" 2>/dev/null || echo "(no part started)"
+          cat "$RUNNER_TEMP/lanes.txt" 2>/dev/null || echo "(no lanes.txt to read: the test step wrote none, or it cannot be read)"
           grep -E '^(✔|✖) ' "$RUNNER_TEMP/native.log" 2>/dev/null | tail -n 300 | sed 's/^/[native] /' || true
 
   # The live contract gate (`pion/client-core/test/live-contract-cloud-station.test.mjs`): the native `core_runtime`

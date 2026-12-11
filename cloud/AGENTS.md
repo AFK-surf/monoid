@@ -62,7 +62,8 @@
   Hub and client metrics each coalesce notifications for a minute, with independent due times on RelayLoad's shared alarm.
   A workspace's connected compute provider (L4ES, `src/l4es.ts`, `src/directory/l4es.ts`) is granted by a manager over
   standard OAuth 2.0 (authorization code with PKCE S256, RFC 8414 discovery, RFC 7009 revocation on disconnect, through
-  `oauth4webapi`), never by a pasted token: still.fail is a client of L4ES, never its identity provider. The callback
+  `oauth4webapi`), never by a pasted token: still.fail is a confidential client of L4ES (`client_secret_basic`, the id and
+  secret a deploy's secrets), never its identity provider. The callback
   exchanges nothing: the browser's own core finishes the code as the account that began (`/l4es/finish`, RFC 9700
   §4.7), and the token is kept sealed (`src/sealed.ts`). A serverless
   station is one record (station, provider, the provider's sandbox id) that creating, deleting and waking all read;
