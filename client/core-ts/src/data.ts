@@ -4442,16 +4442,20 @@ export class Data {
   closing(): void {
     this.#closed = true;
     this.flushSoon();
-    this.flushMd();
+    this.flushMd(false);
     for (const db of this.#dbs.values()) db.commitNow();
   }
 
   /// Writes what is pending of the trees (`mdStore`), a transaction a station's database, and what showing a page noted.
-  flushMd(): void {
+  /// When `allowEvict` is true, evicts at most one bounded page per database and schedules another turn via `#mdLater`
+  /// while any database still has hysteresis eviction work remaining.
+  flushMd(allowEvict = true): void {
     this.#mdFlushing = false;
     const writes = [...this.#shownWrites.values()];
     this.#shownWrites.clear();
     for (const write of writes) write();
+    const evictedDbs = new Set<AccountDb>();
+    let more = false;
     // (each station's pending kept as the same object, emptied: a store made before goes on putting in it)
     for (const [station, p] of this.#mdPending) {
       if (p.puts.size === 0 && p.touches.size === 0) continue;
@@ -4459,8 +4463,20 @@ export class Data {
       const touches = [...p.touches].map(([key, at]) => ({ key, at }));
       p.puts.clear();
       p.touches.clear();
-      this.of(station)?.flushMd(station, puts, touches);
+      const db = this.of(station);
+      const canEvict = allowEvict && db !== undefined && !evictedDbs.has(db);
+      if (canEvict && db !== undefined) evictedDbs.add(db);
+      if (db?.flushMd(station, puts, touches, canEvict)) more = true;
     }
+    if (allowEvict) {
+      for (const db of this.#dbs.values()) {
+        if (!evictedDbs.has(db) && db.mdEvicting()) {
+          evictedDbs.add(db);
+          if (db.flushMd("", [], [], true)) more = true;
+        }
+      }
+    }
+    if (allowEvict && more && !this.#closed) this.#mdLater();
   }
 
   /// The chats `station`'s agents last spoke in (AccountDb.recentThreads).
