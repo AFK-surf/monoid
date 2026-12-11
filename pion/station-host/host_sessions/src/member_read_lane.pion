@@ -594,7 +594,10 @@ fn names_of(pairs : ImmArray[(String, String)]) -> Map[String, String] {
 fn LaneRead::run(self : LaneRead, w : World, conn : ReadConn, now_ms : Int64) -> Unit {
   let names = names_of(self.names)
   let etags : Array[String] = []
-  let bring = BringBudget::lane(w, self.wait.is_shown())
+  let bring = match self.to {
+    Chan(_) => BringBudget::whole()
+    Member(_, _) => BringBudget::lane(w, self.wait.is_shown())
+  }
   let raw = match (self.what, self.to) {
     (Route(path, query, changed), Member(ask, _)) => match member_read_view_at(conn, self.data, names, ask.viewer, ask.headers, path, query, now_ms, changed=changed, cancel=Some(self.cancel), bring=Some(bring), etag_out=Some(etags)) {
       Some(r) => r
@@ -872,4 +875,22 @@ pub fn read_as_actor_did(db : sql_db::Db, data : String, names : Array[(String, 
 /// Tests only (as `read_as_actor_did`): one of the reader's reads by its op, as the actor answered it before.
 pub fn read_op_as_actor_did(db : sql_db::Db, data : String, names : Array[(String, String)], lang : String, op : String, fields : Array[(String, base_codec::Json)], now_ms : Int64) -> host_http::Reply {
   answer_read_at(ReadConn::of(db), data, names_of(names.to_imm()), lang, op, fields, now_ms)
+}
+
+/// Tests only (tests/hub_rig; `scripts/check.sh` refuses a call elsewhere): `answer_read_at_with_cancel` on a test's
+/// own `sql_db::Db` connection (unbounded `BringBudget::whole()` when `bring_cancel` is `Some(_)`, as before the lane).
+pub fn answer_read_at_with_cancel_for_test(
+  db : sql_db::Db,
+  data : String,
+  names : Map[String, String],
+  lang : String,
+  op : String,
+  fields : Array[(String, base_codec::Json)],
+  now_ms : Int64,
+  cancel : host_runtime::CancelToken,
+  bring_cancel~ : Option[host_runtime::CancelToken] = None,
+) -> host_http::Reply {
+  let tok = match bring_cancel { Some(c) => c; None => cancel }
+  let bring = if bring_cancel is Some(_) { Some(BringBudget::whole()) } else { None }
+  answer_read_at_with_cancel(ReadConn::of(db), data, names, lang, op, fields, now_ms, tok, bring=bring)
 }

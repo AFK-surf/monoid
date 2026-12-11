@@ -166,6 +166,15 @@ fn RemoteJobsEndsJob::run_on(self : RemoteJobsEndsJob, conn : ReadConn) -> Unit 
   let with_notices = self.with_notices
   self.run_with(fn(ids : Array[String]) -> Result[base_codec::Json, String] {
     if ids.length() == 0 { return Ok(base_codec::json_obj([])) }
+    if READ_INDEXES_MADE.load() == 0 {
+      match active_read_index_builder_for(conn.file()) {
+        Some(b) => match b.prepare_read_indexes(host_runtime::CancelToken::new()) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+        None => ()
+      }
+    }
     query_remote_jobs_ends_db(conn.db, ids, with_notices=with_notices)
   })
 }

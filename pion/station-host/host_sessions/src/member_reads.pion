@@ -200,6 +200,16 @@ pub fn answer_read_at_with_cancel(
   let mut got : Result[reader_data::ReadResult, readops_core::ReadError] = Err(readops_core::ReadError::App("not read"))
   let mut signals = readops_core::ReadSignals::new()
   let path = conn.file()
+  if READ_INDEXES_MADE.load() == 0 {
+    match active_read_index_builder_for(path) {
+      Some(b) => match b.prepare_read_indexes(cancel) {
+        Ok(_) => ()
+        Err(e) if e == "read cancelled" => return generic(503, "read cancelled")
+        Err(e) => return said(500, e)
+      }
+      None => ()
+    }
+  }
   // (a step this read takes itself, bounded by `bring` where given)
   let take = fn() -> Bool { match bring { Some(b) => b.take(); None => true } }
   let over = fn(m : String) -> readops_core::ReadError { readops_core::ReadError::Refused(503, if bring is Some(_) { BRING_OVER } else { m }) }

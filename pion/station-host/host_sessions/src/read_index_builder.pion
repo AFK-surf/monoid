@@ -528,7 +528,9 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
     self.pending.unlock()
     return ReadIndexWork::NoneWork
   }
-  let work = if p.contains(KEY_SESSION_LIST) {
+  let work = if p.contains(KEY_READ_INDEXES) {
+    ReadIndexWork::ReadIndexes
+  } else if p.contains(KEY_SESSION_LIST) {
     ReadIndexWork::SessionList
   } else if p.contains(KEY_ARCHIVE_MARKS) {
     ReadIndexWork::ArchiveMarks
@@ -536,8 +538,6 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
     ReadIndexWork::SessionBindings
   } else if p.contains(KEY_WORKSPACE_UP) {
     ReadIndexWork::WorkspaceUp
-  } else if p.contains(KEY_READ_INDEXES) {
-    ReadIndexWork::ReadIndexes
   } else if let Some(pk) = pick_rr_key(p, q, KEY_CC_SESSION_PREFIX) {
     ReadIndexWork::CcSession(pk.slice(KEY_CC_SESSION_PREFIX.length(), pk.length()))
   } else if let Some(pk) = pick_rr_key(p, q, KEY_JOB_NAME_FIRST_PREFIX) {

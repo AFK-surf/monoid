@@ -217,9 +217,17 @@ fn bring_on(conn : ReadConn, refused : String, cancel : host_runtime::CancelToke
     None => ()
   }
   match listed(readops_views::CC_SESSIONS_PENDING) {
-    Some(ks) => {
-      let cc = builders_requested::Cc::new()
-      return steps(ks, fn(d : sql_db::Db, k : base_codec::Json) -> Result[Bool, builders_core::StepError] { match k { Str(key) => cc.step(d, key, existing=true, limit=64); _ => Ok(true) } }, fn(k : base_codec::Json) -> Option[String] { match k { Str(key) => Some(KEY_CC_SESSION_PREFIX + key); _ => None } })
+    Some(ks) => match active_read_index_builder_for(path) {
+      Some(b) => {
+        let sessions : Array[String] = []
+        for k in ks { match k { Str(key) => sessions.push(key); _ => () } }
+        b.prepare_cc_sessions(sessions, cancel)?
+        return Ok(true)
+      }
+      None => {
+        let cc = builders_requested::Cc::new()
+        return steps(ks, fn(d : sql_db::Db, k : base_codec::Json) -> Result[Bool, builders_core::StepError] { match k { Str(key) => cc.step(d, key, existing=true, limit=64); _ => Ok(true) } }, fn(k : base_codec::Json) -> Option[String] { match k { Str(key) => Some(KEY_CC_SESSION_PREFIX + key); _ => None } })
+      }
     }
     None => ()
   }
@@ -233,7 +241,10 @@ fn bring_on(conn : ReadConn, refused : String, cancel : host_runtime::CancelToke
     Some(pair) if pair.length() == 2 => {
       let origin = match pair[0] { Str(o) => o; _ => "" }
       let tid = thread(pair[1])
-      return steps([base_codec::json_null()], fn(d : sql_db::Db, _ : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_index::job_name_first_step(d, origin, tid, limit=64) }, fn(_ : base_codec::Json) -> Option[String] { Some(job_name_first_key(origin, tid)) })
+      match active_read_index_builder_for(path) {
+        Some(b) => { b.prepare_job_name_first(origin, tid, cancel)?; return Ok(true) }
+        None => return steps([base_codec::json_null()], fn(d : sql_db::Db, _ : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_index::job_name_first_step(d, origin, tid, limit=64) }, fn(_ : base_codec::Json) -> Option[String] { Some(job_name_first_key(origin, tid)) })
+      }
     }
     _ => ()
   }
@@ -266,6 +277,6 @@ fn step_read_indexes(db : sql_db::Db) -> Result[Bool, builders_core::StepError] 
   if READ_INDEXES_MADE.load() != 0 { return Ok(true) }
   match read_indexes(db) {
     Ok(_) => Ok(true)
-    Err(e) => Err(builders_core::StepError::Sql(sql_db::sql_error(if e.contains("locked") { 5 } else { 1 }, e)))
+    Err(e) => Err(builders_core::StepError::Sql(sql_db::sql_error(if e.contains("locked") || e.contains("busy") { 5 } else { 1 }, e)))
   }
 }
