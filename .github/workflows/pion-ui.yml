@@ -59,6 +59,7 @@ on:
       - ".github/win-warm.py"
       - ".github/test_win_warm.py"
   pull_request:
+    branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "pion/ui/**"
@@ -123,7 +124,7 @@ on:
 # its own: in main's group a push's run, waiting, would cancel the release's waiting tests. Called, github.workflow
 # is the caller's name)
 concurrency:
-  group: ${{ github.workflow == 'pion-ui' && format('pion-ui-{0}', github.head_ref || github.ref) || format('pion-ui-call-{0}-{1}', github.run_id, github.run_attempt) }}
+  group: ${{ github.workflow == 'pion-ui' && (github.event_name == 'pull_request' && format('pion-ui-pr-{0}', github.event.pull_request.number) || format('pion-ui-{0}', github.ref)) || format('pion-ui-call-{0}-{1}', github.run_id, github.run_attempt) }}
   cancel-in-progress: ${{ github.workflow == 'pion-ui' && github.ref != 'refs/heads/main' }}
 
 permissions:

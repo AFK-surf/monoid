@@ -70,6 +70,7 @@ on:
       - ".github/actions/pion-cas/**"
       - ".github/actions/ensure-sqlite-dev/**"
   pull_request:
+    branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "pion/station-main/**"
@@ -142,7 +143,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: pion-station-main-${{ github.head_ref || github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('pion-station-main-pr-{0}', github.event.pull_request.number) || format('pion-station-main-{0}', github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:

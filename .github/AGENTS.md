@@ -1,13 +1,13 @@
 # Working on CI (for agents)
 
-- `workflows/pipeline.yml` runs on `main` pushes, manual dispatch, and ready same-repo PRs: `scripts/plan.sh` picks
-  checks and main beta deploys (`scripts/plan-covers.ts` verifies inputs). `contributions` runs fork PRs with no
-  secrets; never give pipeline a fork's trigger.
+- `workflows/pipeline.yml` is the one for pushes (`branches: ["**"]`): `scripts/plan.sh` picks checks and main beta
+  deploys (`scripts/plan-covers.ts` verifies inputs). `contributions` runs fork PRs with no secrets; never give
+  pipeline a fork's trigger.
 - A PR merges once its checks pass (`gh pr merge --squash`). Red on main blocks no one and is fixed forward.
-- Workflows use `push: branches: [main]` (no `deployed/beta` tag or WIP branch runs); PR-gating ones add `pull_request`
-  (`opened, synchronize, reopened, ready_for_review`, same `paths`), root-job guard
-  `github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)`,
-  and `concurrency.group` on `${{ github.head_ref || github.ref }}`. `workflows/preview.yml` is `main`/dispatch only.
+- `workflows/preview.yml` runs on `main` pushes/dispatch only; the other 9 PR workflows use `push: branches: [main]`
+  plus `pull_request` (`branches: [main]`, `opened, synchronize, reopened, ready_for_review`, same `paths`), guarded by
+  `github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)`
+  and `concurrency.group` keyed on `github.event.pull_request.number` (no `deployed/beta` tag or WIP branch runs).
   `workflows/cache-prune.yml` runs on schedule/dispatch (no `workflow_run` fan-out). Stay under `GITHUB_TOKEN`'s
   1,000 req/hr REST limit: prefer git/GraphQL, poll at 15 s (skip `/artifacts` while queued), save caches on change only.
 - Every job declares `timeout-minutes` <= 5 except `scripts/ci-timeouts.py`'s `LONGER` (10m; 15m: `prebuild.yml` `build`,

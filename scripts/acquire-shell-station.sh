@@ -35,11 +35,6 @@ if [ -n "$missing_shell" ]; then
     echo "acquire-shell-station: invalid ACQUIRE_POLL_SLEEP: $poll_sleep" >&2
     exit 2
   fi
-  run_head_sha="$GITHUB_SHA"
-  if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "$GITHUB_EVENT_PATH" ]; then
-    pr_head_sha="$(jq -r '.pull_request.head.sha // empty' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-    [ -n "$pr_head_sha" ] && run_head_sha="$pr_head_sha"
-  fi
   tick=0
   while :; do
     if [ "$GITHUB_REF" = refs/heads/main ] && [ "$tick" -gt 0 ]; then
@@ -47,7 +42,7 @@ if [ -n "$missing_shell" ]; then
       [ -z "$missing_shell" ] && break
     fi
     [ "$(date +%s)" -ge "$deadline" ] && break
-    [ -n "$run" ] || run="$(api "actions/workflows/pipeline.yml/runs?head_sha=$run_head_sha&per_page=1" '.workflow_runs[0].id // empty' || true)"
+    [ -n "$run" ] || run="$(api "actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&per_page=1" '.workflow_runs[0].id // empty' || true)"
     if [ -n "$run" ]; then
       natives_state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '[.jobs[] | select(.name == "natives-build-linux ('"$target"' · shell)" or .name == "natives-build-linux ('"$target"')" or .name == "natives-build ('"$target"' · shell)" or .name == "natives-build ('"$target"')" or .name == "natives") | "\(.status) \(.conclusion // "")"] | (map(select(. == "completed success"))[0] // map(select(startswith("completed ") and . != "completed skipped"))[0] // .[0] // empty)' || true)"
       if [ "$GITHUB_REF" != refs/heads/main ]; then

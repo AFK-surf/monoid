@@ -10,7 +10,7 @@
 # longer (2026-10-22: mbui-ios hung 25 minutes on a PR). Only those in LONGER may exceed 5, up to their listed limits:
 # runs of the day's or by hand, which hold no push back, and two not yet made faster. A job whose own runs differ says
 # `${{ github.event_name == 'push' && A || B }}`: A for a push (5 at most), B for the others (its LONGER); or
-# `!= 'schedule'` / `!= 'workflow_dispatch'`: A for all but the day's or manual run (pushes and PRs stay at most A). A job that calls a workflow (`uses:`) is
+# `!= 'schedule'`: A for all but the day's run (a push's, the merge queue's). A job that calls a workflow (`uses:`) is
 # that workflow's jobs, checked there. Prints each violation and fails.
 from __future__ import annotations
 import glob, os, re, sys, tempfile
@@ -483,7 +483,7 @@ def check_workflow_file(path: str, root_dir: str) -> list[str]:
         t = j["timeout"]
         base_limit = PION_LIMIT if wf in PION_WORKFLOWS else LIMIT
         most = LONGER.get((wf, j["name"]), base_limit)
-        m = re.match(r"^\$\{\{ *github\.event_name *(?:== *'push'|!= *'schedule'|!= *'workflow_dispatch') *&& *(\d+) *\|\| *(\d+) *\}\}$", t or "")
+        m = re.match(r"^\$\{\{ *github\.event_name *(?:== *'push'|!= *'schedule') *&& *(\d+) *\|\| *(\d+) *\}\}$", t or "")
         if t is None:
             bad.append(f"{name}: {j['name']}: no timeout-minutes")
         elif m:

@@ -16,6 +16,7 @@ on:
       - "pion/station/scripts/ensure-pionc.sh"
       - ".github/workflows/apptools.yml"
   pull_request:
+    branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "pion/tools/apptools/**"
@@ -28,7 +29,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: apptools-${{ github.head_ref || github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('apptools-pr-{0}', github.event.pull_request.number) || format('apptools-{0}', github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:

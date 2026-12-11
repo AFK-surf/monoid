@@ -16,15 +16,13 @@
 name: pipeline
 on:
   push:
-    branches: [main]
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    branches: ["**"]
   workflow_dispatch:
-# A branch/PR: only its newest commit matters, a push stops the run before it. main: a run going on finishes (stopped
+# A branch: only its newest commit matters, a push stops the run before it. main: a run going on finishes (stopped
 # halfway, with a merge every few minutes, nothing went out for an hour on 2026-10-02); pushes meanwhile wait as one
 # run of the newest, which the tag deployed/beta makes carry what the ones skipped brought.
 concurrency:
-  group: pipeline-${{ github.head_ref || github.ref }}
+  group: pipeline-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 permissions:
   contents: read
@@ -54,9 +52,9 @@ env:
   BRANCH_HARNESS: pion-harness:linux-x64
 jobs:
   plan:
-    # Trusted repository main pushes, manual dispatches, and ready same-repo PRs only.
-    # Never allow fork PRs here: deployment jobs use production secrets; forks run contributions.yml.
-    if: github.repository_owner == 'AFK-surf' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository))
+    # Trusted repository pushes only. Never add pull_request or pull_request_target here:
+    # deployment jobs use production secrets; local signing stays isolated.
+    if: github.repository_owner == 'AFK-surf' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -2398,7 +2396,7 @@ jobs:
   # is the branch's jobs: a job added to them goes here too, or the protection does not wait for it.
   gate:
     needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives, natives-win-reader, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check-mac, check-linux, check-station, check-core, pion-scale-gate, station-host-sessions, station-host-macos, station-host-macos-sessions, station-host-macos-build, bundle, mac-build, mbui-web, static, desktop-updater-mac, desktop-build, desktop, check-cold-start]
-    if: always() && github.ref != 'refs/heads/main' && (github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository))
+    if: always() && github.ref != 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:
@@ -3177,14 +3175,14 @@ jobs:
       hand: ${{ steps.hand.outputs.key }}
       hand_sha256: ${{ steps.hand.outputs.sha256 }}
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
-    timeout-minutes: ${{ github.event_name != 'workflow_dispatch' && 5 || 10 }}
+    timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
     steps:
       # (when the job is cut, its timeout-minutes above, for its build's own limit to the second, scripts/with-timeout.sh;
       # less the 1-5 s of "Set up job" before this step)
       - run: |
-          echo "JOB_END=$(( $(date +%s) + ${{ github.event_name != 'workflow_dispatch' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
           if [ "${{ runner.environment }}" = "self-hosted" ]; then
             echo "HBC_CACHE=$HOME/stillfail-ci/mbui-mac-beta/hbc" >> "$GITHUB_ENV"
             echo "HBC_CACHE_KEEP=8" >> "$GITHUB_ENV"

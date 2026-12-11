@@ -9,6 +9,7 @@ on:
       - ".github/workflows/rules.yml"
       - ".github/actions/moonbit/**"
   pull_request:
+    branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "rules/**"
@@ -16,7 +17,7 @@ on:
       - ".github/actions/moonbit/**"
   workflow_dispatch:
 concurrency:
-  group: rules-${{ github.head_ref || github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('rules-pr-{0}', github.event.pull_request.number) || format('rules-{0}', github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 permissions:
   contents: read
