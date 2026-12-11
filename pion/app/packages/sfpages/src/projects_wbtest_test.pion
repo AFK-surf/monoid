@@ -1498,7 +1498,7 @@ test "grouped list load_more stays reachable when expanded group has >=8 rows an
 }
 
 ///|
-test "a tag's change the list's filter followed is put back where it changed nothing, only while the filter is still what it set" {
+test "a tag's change the list's filter followed is put back where it changed nothing, only while its tag filter is what it set" {
   let ws = "ws-tag-follow"
   let filter = fn() { signals::untracked(fn() { sfbase::tag_filter_of(ws) }) }
   let must = fn(ok : Bool, what : String) { if !ok { panic(what) } }
@@ -1529,14 +1529,14 @@ test "a tag's change the list's filter followed is put back where it changed not
   sfbase::set_tag_filter(ws, Some("delta"))
   tag_filter_back(ws, "alpha", set)
   must(filter() == Some("delta"), "a filter chosen meanwhile stands as the delete fails")
-  // (the filters moved away and back meanwhile (A, all, C, all): what stands is chosen since, not this change's, and
-  // stays as it fails)
+  // (the filters moved away and back meanwhile (A, all, C, all): the tag filter is what this change set, so it is put
+  // back as it fails)
   sfbase::set_tag_filter(ws, Some("alpha"))
   let set = tag_filter_follow(ws, "alpha", Option::None)
   sfbase::set_tag_filter(ws, Some("gamma"))
   sfbase::set_tag_filter(ws, Option::None)
   tag_filter_back(ws, "alpha", set)
-  must(filter() == Option::None, "a filter chosen away and back meanwhile stands as the change fails")
+  must(filter() == Some("alpha"), "a filter chosen away and back to what the change set is put back as it fails")
   // (a list not filtered by the tag: nothing set, nothing put back)
   sfbase::set_tag_filter(ws, Some("other"))
   let set = tag_filter_follow(ws, "alpha", Some("beta"))
@@ -1544,4 +1544,54 @@ test "a tag's change the list's filter followed is put back where it changed not
   tag_filter_back(ws, "alpha", set)
   must(filter() == Some("other"), "nor put back")
   sfbase::set_tag_filter(ws, Option::None)
+}
+
+///|
+test "a tag's rename that changed nothing puts the list's tag back over what else of its filters was chosen meanwhile" {
+  let ws = "ws-tag-follow-scope"
+  let filter = fn() { signals::untracked(fn() { (sfbase::tag_filter_of(ws), sfbase::unread_filter_of(ws)) }) }
+  let must = fn(ok : Bool, what : String) { if !ok { panic(what) } }
+  // (what the device keeps of the list's filters: the last listScope written for ws)
+  let kept : signals::Ref[String] = signals::ref_new("")
+  sfbase::list_scope_source(sfbase::made_source(call=fn(name, params, done) {
+    if name == "prefs.set" {
+      kept.v = settings::text(settings::field(Some(params), "listScope"), ws)
+    }
+    done(Ok(codec::Json::Null))
+  }))
+  // (unread alone turned on while the rename went: the tag put back, unread kept, and kept so on the device)
+  sfbase::set_tag_filter(ws, Some("alpha"))
+  let set = tag_filter_follow(ws, "alpha", Some("beta"))
+  sfbase::set_unread_filter(ws, true)
+  tag_filter_back(ws, "alpha", set)
+  must(filter() == (Some("alpha"), true), "unread turned on meanwhile keeps the rename from being put back")
+  must(kept.v.contains("\"t\":\"alpha\"") && kept.v.contains("\"r\":true"), "the device keeps the tag put back with unread: " + kept.v)
+  // (another tag chosen meanwhile: it stands)
+  sfbase::set_unread_filter(ws, false)
+  let set = tag_filter_follow(ws, "alpha", Some("beta"))
+  sfbase::set_tag_filter(ws, Some("gamma"))
+  tag_filter_back(ws, "alpha", set)
+  must(filter() == (Some("gamma"), false), "a tag chosen meanwhile stands as the rename fails")
+  // (a rename that did change: nothing put back, the filter on the new name)
+  sfbase::set_tag_filter(ws, Some("alpha"))
+  let _ = tag_filter_follow(ws, "alpha", Some("beta"))
+  must(filter() == (Some("beta"), false), "a rename that changed chats leaves the filter on its new name")
+  sfbase::projects_reset()
+}
+
+///|
+test "a tag's rename that changed nothing puts back the tag of the window that asked it, another window's chosen meanwhile kept" {
+  let ws = "ws-tag-follow-windows"
+  let filter = fn() { signals::untracked(fn() { (sfbase::tag_filter_of(ws), sfbase::unread_filter_of(ws)) }) }
+  let must = fn(ok : Bool, what : String) { if !ok { panic(what) } }
+  sfbase::window_shells_reset()
+  sfbase::set_tag_filter(ws, Some("alpha"))
+  let set = tag_filter_follow(ws, "alpha", Some("beta"))
+  sfbase::window_shell_begin(1)
+  sfbase::set_tag_filter(ws, Some("gamma"))
+  sfbase::in_shell(0, fn() { tag_filter_back(ws, "alpha", set) })
+  must(filter() == (Some("gamma"), false), "the other window keeps the tag it chose")
+  sfbase::in_shell(0, fn() { must(filter() == (Some("alpha"), false), "the window that asked the rename has its tag put back") })
+  sfbase::window_shells_reset()
+  sfbase::projects_reset()
 }

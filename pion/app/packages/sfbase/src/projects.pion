@@ -171,7 +171,6 @@ pub fn projects_reset() -> Unit {
   tag_filters.clear()
   unread_filters.clear()
   scope_chosen.clear()
-  scope_versions.clear()
   scope_src.v = Option::None
   group_collapse_overrides.clear()
   group_collapse_inflight.clear()
@@ -378,7 +377,6 @@ fn scope_choose(ws : String, chosen : (ProjectFilter, Option[String], Bool)) -> 
   let was = signals::untracked(fn() { scope_of(ws) })
   let (project, tag, unread) = chosen
   scope_chosen.set(ws, true)
-  scope_versions.set(ws, collections::ordered_map_get_mapkey(scope_versions, ws).unwrap_or(0) + 1)
   match project {
     ProjectFilter::All => project_filters.remove(ws)
     f => project_filters.set(ws, f)
@@ -435,13 +433,6 @@ pub fn set_project_filter(ws : String, f : ProjectFilter) -> Unit {
 pub fn tag_filter_of(ws : String) -> Option[String] {
   let (_, t, _) = scope_of(ws)
   t
-}
-
-///|
-/// How many times workspace `ws`'s list filters were chosen in this window this run: what one set is still what stands
-/// while this has not moved since.
-pub fn scope_version(ws : String) -> Int {
-  collections::ordered_map_get_mapkey(scope_versions, ws).unwrap_or(0)
 }
 
 ///|
