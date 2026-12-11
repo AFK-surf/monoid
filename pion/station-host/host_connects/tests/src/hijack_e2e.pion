@@ -20,7 +20,7 @@ fn http_req_all(w : World, port : Int, raw_req : String) -> Result[String, Strin
 
 fn test_http_hijack_terminal_e2e(w : World, base : String) -> Result[Unit, String] {
   let mut err_msg : Option[String] = None
-  let _ = host_connects::with_connects(w, base + "/hijack_actor", "", fn(h : host_connects::ConnectsHandle) -> Unit {
+  let ran_connects_13 = host_connects::with_connects(w, base + "/hijack_actor", "", fn(h : host_connects::ConnectsHandle) -> Unit {
     let listener = tcp_listen(w, "127.0.0.1", 0)
     if listener < 0 { err_msg = Some("tcp_listen failed"); return }
     let port = tcp_local_port(w, listener)
@@ -436,5 +436,9 @@ fn test_http_hijack_terminal_e2e(w : World, base : String) -> Result[Unit, Strin
     h.end_all_terminals()
     tcp_close(w, listener)
   })
+  match ran_connects_13 {
+    Err(e) => return Err("with_connects failed: " + e)
+    Ok(_) => ()
+  }
   match err_msg { Some(e) => Err(e); None => Ok(()) }
 }

@@ -875,6 +875,11 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
     }
     _ => panic("expected StateWriteDone with pending reply on actor mailbox (legacy)")
   }
+  // What it posted is told after, as the store's thread change with its entry (`thread` to the devices).
+  match owner.box.receive() {
+    Some(Request::SharesChanged(raw)) => debug_assert(raw.contains("\"type\":\"thread\"") && raw.contains("\"entries\":[{") && raw.contains("\"authorKind\":\"agent\""), "retry post told as a thread change with its entry: " + raw)
+    _ => panic("expected the retried post's thread change after StateWriteDone")
+  }
   let rep = match reply_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("missing retry reply") }
   debug_assert(!rep.body.contains("isError") && rep.body.contains("recorded state all_done"), "StateWriteRetryJob migrated & committed: " + rep.body)
   let seq_row = match db.first("SELECT declared, state_seq, progress_seq FROM turns WHERE id='turn-legacy-retry'", []) { Ok(Some(r)) => r; _ => panic("turn-legacy-retry missing") }

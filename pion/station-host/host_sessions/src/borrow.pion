@@ -398,8 +398,8 @@ fn Borrowing::renewed(self : Borrowing, profile : String, why : String) -> Unit 
   match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Renewed(profile,why)) }; None => () }
 }
 
-// Whether a borrowed copy serves workspace `ws`: only those its host named (sessions/config.ts `allowedIn`); one
-// whose host named none serves none here. A profile config.json no longer has (or that cannot be read) serves none.
+// Whether a borrowed copy serves workspace `ws`: those its host named, every one where it named none
+// (sessions/config.ts `allowedIn`). A profile config.json no longer has (or that cannot be read) serves none.
 fn borrowed_serves(w : World, data : String, id : String, ws : Option[String], home : Option[String]) -> Bool {
   let cfg = match disk_json(w,data + "/config.json") { Ok(c) => c; Err(_) => return false }
   let entries = match prop(cfg,"profiles") { Arr(e) => e; _ => return id == "default" }
@@ -412,11 +412,9 @@ fn borrowed_serves(w : World, data : String, id : String, ws : Option[String], h
 fn copy_serves(p : base_codec::Json, ws : Option[String], home : Option[String]) -> Bool {
   let share = prop(p,"share")
   if !(prop(share,"borrowed") is Bool(true)) { return true }
+  let at = match ws { Some(v) => v; None => home.unwrap_or("") }
   match prop(share,"workspaces") {
-    Arr(_) => {
-      let at = match ws { Some(v) => v; None => home.unwrap_or("") }
-      at != "" && has_name(string_items(prop(share,"workspaces")),at)
-    }
-    _ => false
+    Arr(_) => at == "" || has_name(string_items(prop(share,"workspaces")),at)
+    _ => true
   }
 }

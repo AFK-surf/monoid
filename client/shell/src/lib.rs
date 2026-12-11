@@ -577,8 +577,9 @@ impl Shell {
         // A fetch, a dial's handshake (iroh.connect), a WebSocket's opening (ws.open) and a stream's head or next piece
         // (stream.open, stream.read): given up when the core cancels the call, its connection dropped, which closes it (a
         // dial left going retransmitted its Initial for the connection's whole idle timeout: the station addon's `dial`,
-        // station/native/mesh/src/lib.rs; a WebSocket's handshake left going held its socket until the other side spoke).
-        let cancelled = if matches!(op.as_str(), "fetch" | "iroh.connect" | "ws.open" | "stream.open" | "stream.read" | "tcp.dial" | "tls.connect" | "tls.upgrade_server") {
+        // station/native/mesh/src/lib.rs; a WebSocket's handshake left going held its socket until the other side spoke), and
+        // an Android TV's TLS connection (atv.tls), whose only deadline is the station's.
+        let cancelled = if matches!(op.as_str(), "fetch" | "iroh.connect" | "ws.open" | "stream.open" | "stream.read" | "tcp.dial" | "tls.connect" | "tls.upgrade_server" | "atv.tls") {
             let (cancel, cancelled) = tokio::sync::oneshot::channel();
             inner.fetches.lock().unwrap().insert(id, cancel);
             Some(cancelled)

@@ -358,6 +358,7 @@ pub struct Client {
   priv said_calls : collections::OrderedMap[Int, Bool]
   priv mut next_id : Int
   priv mut epoch : Int
+  priv retire_due : Array[(Int, Int)]
   priv mut generation : Int
   priv mut beside : Option[Bytes]
   mut version : Int
@@ -431,6 +432,7 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     said_calls: collections::ordered_map_new(),
     next_id: 1,
     epoch: 0,
+    retire_due: [],
     generation: 0,
     beside: Option::None,
     version: 0,
@@ -1237,17 +1239,33 @@ fn Client::watch_retirement(self : Client, s : Sub) -> Unit {
   let epoch = self.epoch
   let id = s.id
   s.changes.on_unwatched(fn() {
-    signals::after_flush(fn() {
-      if self.epoch == epoch {
-        match collections::ordered_map_get_mapkey(self.subs, id) {
-          Some(current) => {
-            current.clear_retirement_watch()
-            self.retire_if_unused(current)
+    // (those let go of in one flush retired after it together, by the order they were asked in: which of them lost its
+    // last reader first is the readers' graph's as its last rebuild left it, a frame's slicing's, never the app's)
+    // (each with the client's epoch it was watched in: one from before a reset is no subscription of this one, whose
+    // ids begin at 1 again; Client::reset lets go of those still due)
+    let first = self.retire_due.is_empty()
+    if !self.retire_due.contains((id, epoch)) {
+      self.retire_due.push((id, epoch))
+    }
+    // (after_flush runs at once outside a flush: the id is in before it is asked)
+    if first {
+      signals::after_flush(fn() {
+        let due = self.retire_due.copy()
+        self.retire_due.clear()
+        collections::arr_sort_by_key(due, fn(d) { d.0 })
+        for d in due {
+          if d.1 == self.epoch {
+            match collections::ordered_map_get_mapkey(self.subs, d.0) {
+              Some(current) => {
+                current.clear_retirement_watch()
+                self.retire_if_unused(current)
+              }
+              Option::None => ()
+            }
           }
-          Option::None => ()
         }
-      }
-    })
+      })
+    }
   })
 }
 
@@ -3297,6 +3315,8 @@ pub fn Client::reset(self : Client) -> Unit {
   signals::start_batch()
   self.epoch += 1
   self.generation += 1
+  // (what was due to be let go of is the old client's: its subscriptions go with it, unsent)
+  self.retire_due.clear()
   self.subs.clear()
   self.by_key.clear()
   self.calls.clear()

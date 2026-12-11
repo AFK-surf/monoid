@@ -458,6 +458,7 @@ fn present_sample_of(jank : Int, gpu_over_8 : Int, gpu_worst : Double, miss : Do
     worst_miss_ms: miss,
     top_hz: 119.6,
     stages: hostapi::PresentStages::unknown(),
+    gpu: hostapi::GpuStages::unknown(),
   }
 }
 
@@ -699,15 +700,123 @@ test "hang_summary_metric_params says Apple's presenting stages and the system, 
 }
 
 ///|
-test "hang_summary_metric_params says Android's window as it did before Apple's stages, to the byte" {
-  // (what main said of this window before the stages were added: Android fills no stage, and its host says no system)
+test "hang_summary_metric_params says Android's window as it did before Apple's stages, to the byte, but for its worst frame's glyph time" {
+  // (what main said of this window before the stages were added: Android fills no stage, and its host says no system;
+  // since: the worst frame's glyph time, `worst_glyph_ms`, its CPU time unknown here and left out, and no GPU stage
+  // timed by this window's host, so none of them)
   let s = sealed_summary(3, 41.256, [
     present_sample_of(2, 3, 12.345, 25.004),
     present_sample_of(1, 1, 30.0, 8.0),
   ])
   let j = codec::Json::Object(attrs_of(hang_summary_metric_params(s, 10.0, decode_ms=Some(3.456), wire=(37, 41_250, 12, 9_004), scale=(20, 230)))).stringify()
-  let before = "{\"shown_s\":0,\"hangs\":0,\"stalls\":0,\"frames\":6,\"late\":0,\"blocking\":0,\"moved_over_8\":0,\"moved_laid_over_8\":0,\"gpu_frames\":0,\"gpu_over_8\":0,\"gpu_over_16\":0,\"gpu_over_24\":0,\"gpu_dropped\":0,\"core_msgs\":37,\"core_bytes\":41250,\"moved_core_msgs\":12,\"moved_core_bytes\":9004,\"stations_bucket\":\"16+\",\"chats_bucket\":\"101-500\",\"max_ms\":10,\"gpu_max_ms\":0,\"core_decode_ms\":3.46,\"moved_frames\":0,\"moved_laid_frames\":0,\"late_vsync\":3,\"late_vsync_max_ms\":41.26,\"present_frames\":480,\"present_jank\":3,\"present_missed_beats\":6,\"active_frames\":360,\"active_jank\":3,\"active_low_hz\":24,\"true_gpu_frames\":480,\"true_gpu_over_8\":4,\"true_gpu_over_16\":1,\"true_gpu_max_ms\":30,\"present_miss_max_ms\":25,\"top_hz\":120,\"worst_frame_ms\":0,\"worst_tree_ms\":0,\"worst_msgs_ms\":0,\"worst_paint_ms\":0}"
+  let before = "{\"shown_s\":0,\"hangs\":0,\"stalls\":0,\"frames\":6,\"late\":0,\"blocking\":0,\"moved_over_8\":0,\"moved_laid_over_8\":0,\"gpu_frames\":0,\"gpu_over_8\":0,\"gpu_over_16\":0,\"gpu_over_24\":0,\"gpu_dropped\":0,\"core_msgs\":37,\"core_bytes\":41250,\"moved_core_msgs\":12,\"moved_core_bytes\":9004,\"stations_bucket\":\"16+\",\"chats_bucket\":\"101-500\",\"max_ms\":10,\"gpu_max_ms\":0,\"core_decode_ms\":3.46,\"moved_frames\":0,\"moved_laid_frames\":0,\"late_vsync\":3,\"late_vsync_max_ms\":41.26,\"present_frames\":480,\"present_jank\":3,\"present_missed_beats\":6,\"active_frames\":360,\"active_jank\":3,\"active_low_hz\":24,\"true_gpu_frames\":480,\"true_gpu_over_8\":4,\"true_gpu_over_16\":1,\"true_gpu_max_ms\":30,\"present_miss_max_ms\":25,\"top_hz\":120,\"worst_frame_ms\":0,\"worst_tree_ms\":0,\"worst_msgs_ms\":0,\"worst_paint_ms\":0,\"worst_glyph_ms\":0}"
   if j != before {
     panic("Android's attributes changed: " + j)
+  }
+}
+
+///|
+/// Android's GPU stages by render pass for a sample (one frame timed in 16; `swap` not said: -1).
+fn gpu_stages_of(frames : Int, main_ms : Double, main_worst : Double, total_ms : Double, total_worst : Double) -> hostapi::GpuStages {
+  hostapi::GpuStages::{
+    frames,
+    every: 16,
+    main_ms,
+    main_worst_ms: main_worst,
+    capture_ms: 1.5,
+    capture_worst_ms: 0.5,
+    blur_ms: 4.0,
+    blur_worst_ms: 1.25,
+    adaptive_ms: 0.75,
+    adaptive_worst_ms: 0.25,
+    layer_ms: 0.0,
+    layer_worst_ms: 0.0,
+    other_ms: 0.5,
+    other_worst_ms: 0.125,
+    swap_ms: -1.0,
+    swap_worst_ms: -1.0,
+    total_ms,
+    total_worst_ms: total_worst,
+    passes: frames * 8,
+    passes_worst: 9,
+    glass_mpx: 7.1,
+    other_mpx: 15.8,
+  }
+}
+
+///|
+test "hang_summary_metric_params says Android's GPU stages as sums over the frames timed, each only where said" {
+  let s = sealed_summary(0, 0.0, [
+    { ..present_sample_of(1, 2, 12.0, 16.7), gpu: gpu_stages_of(6, 30.25, 7.25, 40.0, 9.5) },
+    { ..present_sample_of(0, 0, 9.0, 8.4), gpu: gpu_stages_of(6, 30.25, 6.0, 44.5, 10.5) },
+  ])
+  guard s.present_stats() is Some(p) else { panic("present_stats must be Some") }
+  if !p.gpu.known() { panic("gpu stages said") }
+  let attrs = attrs_of(hang_summary_metric_params(s, 10.0))
+  // (sums over the 12 frames timed, a frame's most the larger)
+  attr_is(attrs, "gpu_stage_frames", 12.0)
+  attr_is(attrs, "gpu_stage_every", 16.0)
+  attr_is(attrs, "gpu_main_ms", 60.5)
+  attr_is(attrs, "gpu_main_max_ms", 7.25)
+  attr_is(attrs, "gpu_capture_ms", 3.0)
+  attr_is(attrs, "gpu_capture_max_ms", 0.5)
+  attr_is(attrs, "gpu_blur_ms", 8.0)
+  attr_is(attrs, "gpu_blur_max_ms", 1.25)
+  attr_is(attrs, "gpu_adaptive_ms", 1.5)
+  attr_is(attrs, "gpu_layer_ms", 0.0)
+  attr_is(attrs, "gpu_other_ms", 1.0)
+  attr_is(attrs, "gpu_other_max_ms", 0.13)
+  attr_is(attrs, "gpu_stage_total_ms", 84.5)
+  attr_is(attrs, "gpu_stage_total_max_ms", 10.5)
+  attr_is(attrs, "gpu_passes", 96.0)
+  attr_is(attrs, "gpu_passes_max", 9.0)
+  attr_is(attrs, "gpu_glass_mpx", 14.2)
+  attr_is(attrs, "gpu_other_mpx", 31.6)
+  // (the swap not said: left out, both)
+  for k in ["gpu_swap_ms", "gpu_swap_max_ms"] {
+    if collections::ordered_map_get_mapkey(attrs, k) is Some(_) {
+      panic(k + " not said: left out")
+    }
+  }
+  // the screen's present stats as before beside them
+  attr_is(attrs, "present_frames", 480.0)
+
+  // a host that times no stage (no GL_EXT_disjoint_timer_query, any host but Android's): none of them
+  let n = sealed_summary(0, 0.0, [present_sample_of(1, 2, 12.0, 16.7)])
+  let nattrs = attrs_of(hang_summary_metric_params(n, 10.0))
+  for k in ["gpu_stage_frames", "gpu_stage_every", "gpu_main_ms", "gpu_stage_total_ms", "gpu_passes", "gpu_glass_mpx"] {
+    if collections::ordered_map_get_mapkey(nattrs, k) is Some(_) {
+      panic(k + " with no stage timed: left out")
+    }
+  }
+}
+
+///|
+test "hang_summary_metric_params says the worst frame's CPU time, its longest part by the code's name, and its glyphs" {
+  let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_worst_why_params(attrs, ui::WorstFrameWhy::{ cpu_ms: 11.504, note: "paint glyphs", note_ms: 6.25, glyph_ms: 6.25 })
+  attr_is(attrs, "worst_cpu_ms", 11.5)
+  if !(collections::ordered_map_get_mapkey(attrs, "worst_note") == Some(codec::Json::String("paint glyphs"))) {
+    panic("worst_note: the code's name")
+  }
+  attr_is(attrs, "worst_note_ms", 6.25)
+  attr_is(attrs, "worst_glyph_ms", 6.25)
+  // a host that says no CPU time (-1) and a frame with no part told (""): left out; the glyphs' 0 said
+  let none : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_worst_why_params(none, ui::WorstFrameWhy::{ cpu_ms: -1.0, note: "", note_ms: 0.0, glyph_ms: 0.0 })
+  for k in ["worst_cpu_ms", "worst_note", "worst_note_ms"] {
+    if collections::ordered_map_get_mapkey(none, k) is Some(_) {
+      panic(k + " not said: left out")
+    }
+  }
+  attr_is(none, "worst_glyph_ms", 0.0)
+  // a sleep's outlier (> 60 s) left out, as the other times
+  let far : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_worst_why_params(far, ui::WorstFrameWhy::{ cpu_ms: 90_000.0, note: "tree layout", note_ms: 90_000.0, glyph_ms: 0.0 })
+  if collections::ordered_map_get_mapkey(far, "worst_cpu_ms") is Some(_) || collections::ordered_map_get_mapkey(far, "worst_note_ms") is Some(_) {
+    panic("outliers left out")
+  }
+  if !(collections::ordered_map_get_mapkey(far, "worst_note") == Some(codec::Json::String("tree layout"))) {
+    panic("the name kept beside an outlier's ms")
   }
 }

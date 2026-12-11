@@ -778,6 +778,8 @@ let news_gone : signals::Signal[Option[codec::Json]] = signals::signal(Option::N
 // origin: changelog.mbt:13:1:48:48
 let monoid_hint_gone : signals::Signal[Bool] = signals::signal(false)
 
+let monoid_mixed_gone : signals::Signal[Bool] = signals::signal(false)
+
 // origin: changelog.mbt:40:1:29:29
 let news_lines_most : Int = 3
 

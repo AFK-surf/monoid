@@ -344,7 +344,10 @@ pub fn ActorsGen::rpc_open_k(
         }
         match sessions_core::jget(answer, "error") {
           Some(err) => {
-            if is_opt_json_true(sessions_core::jget(err, "openTimeout")) {
+            let timed_out = is_opt_json_true(sessions_core::jget(err, "openTimeout"))
+            // (its process did not reach its model service as it opened: Node's `unreached`, agy.ts `AgyUnreached`)
+            let unreached = !timed_out && is_opt_json_true(sessions_core::jget(err, "unreached"))
+            if timed_out || unreached {
               sessions_core::try_k(
                 fn(tk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
                   self.store_k(a, "getSession", [sessions_core::jstr(a.key)], tk)
@@ -371,12 +374,30 @@ pub fn ActorsGen::rpc_open_k(
                         }
                         Err(_) => ()
                       }
-                      self.log(a, "warn", "agent startup timed out", [
-                        ("ms", sessions_core::jnum(OPEN_TIMEOUT_MS)),
-                      ])
-                      // (tried again by itself while it has tries left: actor_run_transient.pion `after_open_timeout`)
-                      let open_retry = transient_step("open_timeout", false, false, false, false, a.open_retries) is TransientStep::TryStartAgain(_)
-                      let said_key = if open_retry { "station.notice.openTimedOutRetrying" } else { "station.notice.openTimedOut" }
+                      if timed_out {
+                        self.log(a, "warn", "agent startup timed out", [
+                          ("ms", sessions_core::jnum(OPEN_TIMEOUT_MS)),
+                        ])
+                      } else {
+                        self.log(a, "warn", "agent startup did not reach its model service", [
+                          ("error", sessions_core::jstr(str_or(sessions_core::str_of(sessions_core::jget(err, "message")), ""))),
+                        ])
+                      }
+                      // (tried again by itself while it has tries left: actor_run_transient.pion `after_open_timeout`;
+                      // one whose model is not reached, or that timed out while a session of its runtime waits on that
+                      // model now, waits on it as a turn that could not reach it does, `net_failures`)
+                      let net_wait = unreached || self.model_waited_on(a)
+                      let open_retry = if net_wait {
+                        transient_step("unreached", false, false, false, false, a.net_failures) is TransientStep::TryStartAgain(_)
+                      } else {
+                        transient_step("open_timeout", false, false, false, false, a.open_retries) is TransientStep::TryStartAgain(_)
+                      }
+                      let said_key = match (timed_out, open_retry) {
+                        (true, true) => "station.notice.openTimedOutRetrying"
+                        (true, false) => "station.notice.openTimedOut"
+                        (false, true) => "station.notice.networkRetrying"
+                        (false, false) => "station.notice.network"
+                      }
                       self.t_k(
                         a,
                         said_key,
@@ -391,7 +412,9 @@ pub fn ActorsGen::rpc_open_k(
                                 ("said", sessions_core::jbool(true)),
                                 // (its code, as Node's `Said` errors carry theirs: `cannotStartWords` nests it)
                                 ("code", notice_code(said_key, base_codec::json_null())),
-                                ("openTimeout", sessions_core::jbool(true)),
+                                ("openTimeout", sessions_core::jbool(timed_out)),
+                                ("unreached", sessions_core::jbool(unreached)),
+                                ("netWait", sessions_core::jbool(net_wait)),
                                 ("openRetry", sessions_core::jbool(open_retry)),
                               ])
                               k(effect::Exit::Failed(sessions_core::AskedError::new(cause).to_effect_error()))

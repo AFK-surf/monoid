@@ -2409,6 +2409,8 @@ export interface PrefsView {
 	staleBuild?: boolean;
 	/** Dismissed the workspace-migrated monoid suggestion card on this still.fail device (does not suppress active cross-brand mixing warnings). */
 	monoidHintDismissed?: boolean;
+	/** Dismissed the warning against mixing still.fail and monoid clients on this still.fail device (security still says it). */
+	monoidMixedDismissed?: boolean;
 	/** The product's name on this app's channel: still.fail or youdid.wtf (monoid or monoid.zone on monoid's cloud). */
 	productName?: string;
 	/**

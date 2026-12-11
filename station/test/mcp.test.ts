@@ -7,6 +7,7 @@ import { listingFor } from "../src/sessions/agents.ts";
 import { CORE, EVERY_TURN, fitted, HIDDEN, INDIRECT, indirectTool, type Listing, McpEndpoint, type McpScope, OUTWARD, PRIORITY, type Tool, UNBOUND_REFUSAL, weight } from "../src/tools/mcp.ts";
 import { parseMcpScope, peerHttpBase } from "../src/tools/http.ts";
 import { isSessionServerTool } from "../src/comma/cmft.ts";
+import { localToolNames, mountDisplayName } from "../src/tools/managed-mcp-config.ts";
 
 const echo: Tool = {
   name: "echo",
@@ -381,6 +382,7 @@ test("scoped MCP endpoints (/mcp, /mcp/core, /mcp/x/<server>) isolate core tools
   assert.deepEqual(parseMcpScope("/mcp/core"), { kind: "core" });
   assert.deepEqual(parseMcpScope("/mcp/x/winnow"), { kind: "server", server: "winnow" });
   assert.deepEqual(parseMcpScope("/mcp/x/open-loop%20v2"), { kind: "server", server: "open-loop v2" });
+  assert.deepEqual(parseMcpScope("/mcp/x/aaaa11_winnow%3Dwinnow%40aaaa1111"), { kind: "server", server: "aaaa11_winnow=winnow@aaaa1111" });
   assert.equal(parseMcpScope("/mcp/x/"), null);
   assert.equal(parseMcpScope("/mcp/x/a/b"), null);
   assert.equal(peerHttpBase("http://127.0.0.1:4750/mcp"), "http://127.0.0.1:4750/peer");
@@ -465,4 +467,48 @@ test("scoped MCP endpoints (/mcp, /mcp/core, /mcp/x/<server>) isolate core tools
   const cReply: any = (await callScope({ kind: "server", server: "cft" }, { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "reply", arguments: {} } })).body;
   assert.equal(cReply.result.content[0].text, "session-cft");
   assert.deepEqual(calls, ["winnow:query", "session-cft:reply"]);
+});
+
+test("/mcp/core reads only what a session is withheld, never waiting on its session servers' handshake", async () => {
+  let asked = 0;
+  const e = new McpEndpoint((token) => (token === "good" ? "session-1" : undefined), tools(["chat_post", "chat_state", "job_start"]), undefined, undefined, {
+    sessionTools: () => {
+      asked++;
+      return new Promise(() => {}); // (a session server's handshake that never ends)
+    },
+    withheldFor: (session) => (session === "session-1" ? new Set(["chat_post"]) : undefined),
+  });
+  const list = await e.handle("POST", "Bearer good", JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }), undefined, { kind: "core" });
+  assert.deepEqual((list.body as any).result.tools.map((t: any) => t.name).sort(), ["chat_state", "job_start"]);
+  const call = await e.handle("POST", "Bearer good", JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "job_start", arguments: {} } }), undefined, { kind: "core" });
+  assert.equal((call.body as any).result.content[0].text, "job_start ran");
+  const refused = await e.handle("POST", "Bearer good", JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "chat_post", arguments: {} } }), undefined, { kind: "core" });
+  assert.match((refused.body as any).error.message, /unknown tool chat_post/);
+  assert.equal(asked, 0, "the session servers were never asked");
+});
+
+test("a Claude process's mounts come from one source, each name shortened once; a long session server's tools fit its display", async () => {
+  const long = "customer-feedback-triage-and-routing-service-v2";
+  const display = mountDisplayName(long);
+  assert.ok(display.length <= 38 && display !== long);
+  const upstream = "summarize_all_open_customer_feedback_threads";
+  const named = localToolNames(display, [upstream]).get(upstream)!;
+  const sessionTool: Tool = { name: `${long}__x`, mcpServer: long, mcpTool: named, description: "", inputSchema: { type: "object" }, run: async () => "session ran" };
+  const managed: Tool = { name: "winnow__q", mcpServer: "winnow", mcpTool: "q", description: "", inputSchema: { type: "object" }, run: async () => "managed ran" };
+  const e = new McpEndpoint((token) => (token === "good" ? "session-1" : undefined), [managed], undefined, undefined, {
+    dynamicTools: async () => [],
+    dynamicMounts: () => ["winnow=winnow", "cft=cft"],
+    sessionTools: () => ({ tools: [sessionTool], shadowedServers: new Set([long, "cft"]) }),
+  });
+  // (the global `winnow` once, as its mount; the session's `cft` shadowing the station's)
+  assert.deepEqual(await e.externalServersFor("session-1"), [`${display}=${long}`, "cft=cft", "winnow=winnow"].sort());
+  const scope = { kind: "server" as const, server: `${display}=${long}` };
+  const list = await e.handle("POST", "Bearer good", JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }), undefined, scope);
+  const listed = (list.body as any).result.tools.map((t: any) => t.name);
+  assert.deepEqual(listed, [named]);
+  assert.ok(`mcp__sf-${display}__${named}`.length <= 64);
+  const call = await e.handle("POST", "Bearer good", JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: named, arguments: {} } }), undefined, scope);
+  assert.equal((call.body as any).result.content[0].text, "session ran");
+  // (Cue's contract still knows the session server's tool under its shortened mount)
+  assert.equal(isSessionServerTool(`mcp__sf-${display}__${named}`, [long]), true);
 });

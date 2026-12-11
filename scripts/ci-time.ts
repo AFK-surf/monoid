@@ -97,10 +97,11 @@ export function timing(id: string, attempt?: number) {
   };
 }
 
-/** Whether a pipeline attempt put a release out (its `put` or `tui-put` succeeded): what pipeline-after's
- * release-prune waits for, as release-prune did inside the pipeline (`needs: [put, tui-put]`). */
+/** Whether a pipeline attempt put a release out (one of its parts' `put-*`, or `tui-put`, succeeded; `put`, all
+ * parts' at once, before them): what pipeline-after's release-prune waits for, as release-prune did inside the
+ * pipeline (`needs: [put, tui-put]`). */
 export function released(jobs: Pick<Job, "name" | "conclusion">[]) {
-  return jobs.some((j) => (j.name === "put" || j.name === "tui-put") && j.conclusion === "success");
+  return jobs.some((j) => (j.name === "put" || j.name.startsWith("put-") || j.name === "tui-put") && j.conclusion === "success");
 }
 
 /** Every job of a run's attempt, a page of 100 at a time (one call for the pipeline's ~70). */

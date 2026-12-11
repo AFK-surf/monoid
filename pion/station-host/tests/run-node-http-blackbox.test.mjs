@@ -10,6 +10,7 @@ import {
   BLACKBOX_HEAVY_WEIGHTS_MS,
   buildBlackboxChildEnv,
   casesOf,
+  parseArgs,
   selectBlackboxShard,
   verifyBlackboxManifestResults,
 } from "./run-node-http-blackbox.mjs";
@@ -299,4 +300,13 @@ test("casesOf maps each passed case to the Node test files (and cases) the manif
     { test: "bb: two", node_tests: [{ ts_file: "station/test/b.test.ts", status: "partial", node_cases: [] }] },
     { test: "bb: three", node_tests: [] },
   ]);
+});
+
+test("--json alone prints the run on stdout; --json <path> writes it there and keeps the summary", () => {
+  assert.deepEqual([parseArgs(["--json"]).jsonOut, parseArgs(["--json"]).jsonPath], [true, ""]);
+  const p = parseArgs(["--json", "/tmp/r.json", "--shard", "1/2"]);
+  assert.deepEqual([p.jsonOut, p.jsonPath, p.shard], [false, "/tmp/r.json", { index: 1, total: 2 }]);
+  assert.equal(parseArgs(["--json=/tmp/x.json"]).jsonPath, "/tmp/x.json");
+  const q = parseArgs(["--json", "--shard", "0/2"]);
+  assert.deepEqual([q.jsonOut, q.jsonPath], [true, ""]);
 });

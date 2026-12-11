@@ -108,7 +108,7 @@ fn test_terminal_hub_r4_vt_evict_order_and_cleanup(w : World, base : String) -> 
     },
   }.to_json()
 
-  let _ = host_connects::with_connects(w, data_dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
+  let ran_connects_4 = host_connects::with_connects(w, data_dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
     let listener = tcp_listen(w, "127.0.0.1", 0)
     if listener < 0 { err_msg = Some("r4 tcp_listen failed"); return }
     let port = tcp_local_port(w, listener)
@@ -414,10 +414,14 @@ fn test_terminal_hub_r4_vt_evict_order_and_cleanup(w : World, base : String) -> 
     inbox.release(w)
     tcp_close(w, listener)
   })
+  match ran_connects_4 {
+    Err(e) => return Err("with_connects failed: " + e)
+    Ok(_) => ()
+  }
   if err_msg.is_some() { return Err(err_msg.unwrap_or("unknown")) }
 
   // ── (5) P1-3: Fresh hub after restart MUST return 404 for previous ended term_id ──
-  let _ = host_connects::with_connects(w, data_dir, "", fn(h2 : host_connects::ConnectsHandle) -> Unit {
+  let ran_connects_5 = host_connects::with_connects(w, data_dir, "", fn(h2 : host_connects::ConnectsHandle) -> Unit {
     let listener = tcp_listen(w, "127.0.0.1", 0)
     if listener < 0 { err_msg = Some("r4 restart tcp_listen failed"); return }
     let port = tcp_local_port(w, listener)
@@ -454,6 +458,10 @@ fn test_terminal_hub_r4_vt_evict_order_and_cleanup(w : World, base : String) -> 
     h2.end_all_terminals()
     tcp_close(w, listener)
   })
+  match ran_connects_5 {
+    Err(e) => return Err("with_connects failed: " + e)
+    Ok(_) => ()
+  }
   match err_msg { Some(m) => Err(m); None => Ok(()) }
 }
 
@@ -469,7 +477,7 @@ fn test_terminal_hub_typist_behind_is_given_the_screen(w : World, base : String)
       cols: 80, rows: 24, control: Some(true), taken: Some(true), cwd: Some("/tmp"), chat: None,
     },
   }.to_json()
-  let _ = host_connects::with_connects(w, base + "/hub_typist_behind", "", fn(h : host_connects::ConnectsHandle) -> Unit {
+  let ran_connects_6 = host_connects::with_connects(w, base + "/hub_typist_behind", "", fn(h : host_connects::ConnectsHandle) -> Unit {
     let (cli, srv) = match host_runtime::socketpair(true) {
       Ok(p) => p
       Err(e) => { err_msg = Some("typist socketpair failed: " + e); return }
@@ -527,6 +535,10 @@ fn test_terminal_hub_typist_behind_is_given_the_screen(w : World, base : String)
     tcp_close(w, cli)
     h.end_all_terminals()
   })
+  match ran_connects_6 {
+    Err(e) => return Err("with_connects failed: " + e)
+    Ok(_) => ()
+  }
   match err_msg { Some(m) => Err(m); None => Ok(()) }
 }
 
@@ -556,7 +568,7 @@ fn test_terminal_hub_big_screen_and_taken_while_behind(w : World, base : String)
       },
     }.to_json()
   }
-  let _ = host_connects::with_connects(w, base + "/hub_big_screen", "", fn(h : host_connects::ConnectsHandle) -> Unit {
+  let ran_connects_7 = host_connects::with_connects(w, base + "/hub_big_screen", "", fn(h : host_connects::ConnectsHandle) -> Unit {
     let (cli_a, srv_a) = match host_runtime::socketpair(true) {
       Ok(p) => p
       Err(e) => { err_msg = Some("socketpair A failed: " + e); return }
@@ -637,6 +649,10 @@ fn test_terminal_hub_big_screen_and_taken_while_behind(w : World, base : String)
     tcp_close(w, cli_a)
     h.end_all_terminals()
   })
+  match ran_connects_7 {
+    Err(e) => return Err("with_connects failed: " + e)
+    Ok(_) => ()
+  }
   match err_msg { Some(m) => Err(m); None => Ok(()) }
 }
 
@@ -650,7 +666,7 @@ fn test_terminal_hub_typist_behind_told_the_end(w : World, base : String) -> Res
       cols: 80, rows: 24, control: Some(true), taken: Some(true), cwd: Some("/tmp"), chat: None,
     },
   }.to_json()
-  let _ = host_connects::with_connects(w, base + "/hub_behind_end", "", fn(h : host_connects::ConnectsHandle) -> Unit {
+  let ran_connects_8 = host_connects::with_connects(w, base + "/hub_behind_end", "", fn(h : host_connects::ConnectsHandle) -> Unit {
     let (cli, srv) = match host_runtime::socketpair(true) {
       Ok(p) => p
       Err(e) => { err_msg = Some("socketpair failed: " + e); return }
@@ -697,5 +713,9 @@ fn test_terminal_hub_typist_behind_told_the_end(w : World, base : String) -> Res
     tcp_close(w, cli)
     h.end_all_terminals()
   })
+  match ran_connects_8 {
+    Err(e) => return Err("with_connects failed: " + e)
+    Ok(_) => ()
+  }
   match err_msg { Some(m) => Err(m); None => Ok(()) }
 }
