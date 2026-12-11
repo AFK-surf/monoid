@@ -142,23 +142,24 @@ if [ "${GITHUB_REF:-}" = refs/heads/main ]; then
   exit 0
 fi
 echo "not published: $(echo $missing); restoring from the same-SHA pipeline's natives-build artifacts"
+PIPELINE_HEAD_SHA="${PIPELINE_HEAD_SHA:-${GITHUB_SHA:-}}"
 deadline=$(( JOB_END - reserve ))
 t0=$SECONDS
 run=""
 taken=" "
 while lacking && [ "$(date +%s)" -lt "$deadline" ]; do
-  [ -n "$run" ] || run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].id // empty' || true)"
+  [ -n "$run" ] || run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?head_sha=$PIPELINE_HEAD_SHA&event=push&per_page=5" --jq '[.workflow_runs[] | select(.conclusion != "cancelled")][0].id // .workflow_runs[0].id // empty' || true)"
   if [ -n "$run" ]; then
     arts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" --jq '.artifacts[] | select(.expired | not) | .name' || true)"
     for slot in mesh other default rescue; do
       lacking || break
-      if [ "$slot" = default ]; then art="natives-$target-$GITHUB_SHA"; else art="natives-$target-$slot-$GITHUB_SHA"; fi
+      if [ "$slot" = default ]; then art="natives-$target-$PIPELINE_HEAD_SHA"; else art="natives-$target-$slot-$PIPELINE_HEAD_SHA"; fi
       case "$taken" in *" $art "*) continue ;; esac
       printf '%s\n' "$arts" | grep -qx "$art" || continue
       dir="$out/.$slot"
       rm -rf "$dir" && mkdir -p "$dir"
       if gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$art" -D "$dir" && \
-         node scripts/native-handoff.mjs get "$dir" "$GITHUB_SHA" --targets "$target"; then
+         node scripts/native-handoff.mjs get "$dir" "$PIPELINE_HEAD_SHA" --targets "$target"; then
         taken+="$art "
         for f in "$dir"/*.tar.gz; do
           if [ -e "$f" ] && [ ! -e "$out/${f##*/}" ]; then cp "$f" "$out/"; fi
