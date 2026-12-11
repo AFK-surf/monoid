@@ -52,7 +52,7 @@ fn cx_make_turn(
     events: events,
     stop: stop,
   }
-  (CodexTurn::{ input: input, options: options, prompt: prompt, stop: stop }, inbox, stop)
+  (CodexTurn::{ input: input, options: options, prompt: prompt, stop: stop, service_tier: "" }, inbox, stop)
 }
 
 fn cx_wrap_frames(

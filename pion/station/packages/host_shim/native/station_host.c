@@ -107,9 +107,16 @@ typedef struct sth_event {
     uint8_t kind;
     uint8_t bounded;
     uint64_t id;
+    /// When the host had it (`sth_now_ms`, `event_alloc`): what `sth_last_event_at_ms` says of it once taken.
+    int64_t at;
     size_t len;
     uint8_t data[];
 } sth_event_t;
+
+/// The clock events are stamped by (`sth_now_ms`; a test's own: `sth_set_event_clock_for_test`).
+static int64_t (*g_event_clock)(void) = NULL;
+/// When the host had the event this thread took last (`wait_lane`): each lane's taker reads its own.
+static _Thread_local int64_t g_last_event_at = -1;
 
 static sth_lock_t g_life = STH_LOCK_INIT;
 static sth_lock_t g_lock = STH_LOCK_INIT;
@@ -177,6 +184,7 @@ static sth_event_t *event_alloc(uint8_t kind, uint64_t id, size_t len) {
     e->kind = kind;
     e->bounded = 0;
     e->id = id;
+    e->at = g_event_clock != NULL ? g_event_clock() : sth_now_ms();
     e->len = len;
     return e;
 }
@@ -792,6 +800,7 @@ static void *wait_lane(int side, int64_t ms, int64_t *out_len) {
     }
     out[0] = e->kind;
     put_u64_le(out + 1, e->id);
+    g_last_event_at = e->at;
     if (e->len > 0) {
         memcpy(out + 9, e->data, e->len);
     }
@@ -1238,6 +1247,18 @@ int32_t sth_pid(void) {
 
 void sth_exit(int32_t code) {
     exit((int)code);
+}
+
+int64_t sth_last_event_at_ms(void) {
+    return g_last_event_at;
+}
+
+void sth_restore_event_at_ms(int64_t at) {
+    g_last_event_at = at;
+}
+
+void sth_set_event_clock_for_test(int64_t (*clock)(void)) {
+    g_event_clock = clock;
 }
 
 int64_t sth_now_ms(void) {

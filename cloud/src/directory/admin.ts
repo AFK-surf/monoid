@@ -194,7 +194,8 @@ export class DirectoryAdmin {
         sub, email: row.email as string, name: row.name as string, picture: row.picture as string,
         created_at: row.created_at as number, last_seen: row.last_seen as number | null, admission, workspaces, beta: Boolean(row.beta),
         // creator: no longer keeps the standard plan by itself (#standard); false so the console lets it be taken back.
-        may_create: mayCreate, plan: admin ? "admin" : mayCreate ? "standard" : "free", creator: false, blocked: Boolean(row.blocked),
+        // plan: as accountCaps has it (caps.ts capsOf), the test channel's above the standard plan.
+        may_create: mayCreate, plan: admin ? "admin" : row.beta ? "beta" : mayCreate ? "standard" : "free", creator: false, blocked: Boolean(row.blocked),
       };
     });
   }
@@ -281,7 +282,8 @@ export class DirectoryAdmin {
     this.betaTold(sub);
     // Its `/v1/me` says so: its devices read it again (the 测试版 switch of its stations comes or goes at once).
     this.#host.tell([sub], LIST);
-    this.adminChanged("users");
+    // (its plan is the test channel's while it is let in: what the workspaces it made may hold changes with it)
+    this.adminChanged("users", "workspaces");
     return { sub, beta: on };
   }
 
@@ -436,9 +438,9 @@ export class DirectoryAdmin {
       if (w.sub === null) return workspaceCapsOf(w, null);
       const admin = isAdmin(this.#db.env, w.email as string, w.sub as string);
       const standard = !admin && standardOf(w.admitted, Boolean(w.member));
-      return workspaceCapsOf(w, capsOf(admin, standard, steps.get(w.sub as string) ?? 0));
+      return workspaceCapsOf(w, capsOf(admin, !admin && Boolean(w.beta), standard, steps.get(w.sub as string) ?? 0));
     };
-    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.hub_enabled, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted,
+    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.hub_enabled, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
       EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member FROM workspaces w
       LEFT JOIN users u ON u.sub = w.created_by ORDER BY w.created_at DESC`).map((w) => ({
       id: w.id as string,

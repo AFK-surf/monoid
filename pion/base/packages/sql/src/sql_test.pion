@@ -491,3 +491,21 @@ test "a read naming an index left to make later by INDEXED BY runs without it, o
     panic("t_ab left out, t_ab_c kept: " + stand.statements().join(" | "))
   }
 }
+
+test "a handle counts the statements it asks and, given a clock, the time they take, its answers read back included" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let _ = db.all("SELECT 1")
+  if db.statements != 1L || db.statement_us != 0L { panic("counted with no clock: " + db.statements.to_string() + " " + db.statement_us.to_string()) }
+  // (a clock that moves 5 µs each time it is read: each statement read twice, before and after)
+  let at = [0L]
+  db.clock_us = Some(fn() -> Int64 { at[0] = at[0] + 5L; at[0] })
+  let _ = db.run("INSERT INTO t VALUES (1)")
+  let _ = db.exec("CREATE TABLE u (a)")
+  let _ = db.all("SELECT 2")
+  if db.statements != 4L || db.statement_us != 15L { panic("counted and timed: " + db.statements.to_string() + " " + db.statement_us.to_string()) }
+  // (a statement refused is asked all the same: counted, never taken back)
+  stand.fails = fn(sql : String) -> Bool { sql.contains("nope") }
+  let _ = db.all("SELECT nope")
+  if db.statements != 5L || db.statement_us != 20L { panic("a refused one counted: " + db.statements.to_string()) }
+}

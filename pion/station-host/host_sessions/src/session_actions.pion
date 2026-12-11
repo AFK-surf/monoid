@@ -147,7 +147,7 @@ fn stop_session_at(
       let again = match owner.stopping.get(key) { Some(t) => t == run.turn; None => false }
       owner.stopping.set(key, run.turn)
       host_runtime::cancel(run.stop)
-      if owner.failover.deferred_runner_launches.contains(key) {
+      if owner.failover.deferred_runner_launches.contains(key) || owner.failover.login_starts.contains(key) || owner.failover.login_holds.contains(key) {
         wake()
       }
       // (asked again, or still opening its process before the prompt was written: abort the runner's open immediately)
@@ -550,29 +550,26 @@ fn clear_ended_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, events : M
   Ok(ids)
 }
 
-// The sessions a restart cut off that a viewer of workspace `ws` (`home`: the station's own) sees, newest active first
-// (hub.ts `interruptedIn`): none once each is running, archived, handed away or gone. None while there are none.
+// The sessions a restart cut off that a viewer of workspace `ws` (`home`: the station's own) sees, those no agent leads
+// first, then newest active (hub.ts `interruptedIn`): how many, and the first `INTERRUPTED_SHOWN` of them with when
+// each was cut off and its agent's last words (`cut_off_detail`): none once each is running, archived, handed away or
+// gone. None while there are none.
 fn interrupted_in(db : sql_db::Db, owner : TurnOwner, ws : String, home : Bool) -> Option[base_codec::Json] {
-  let rows : Array[(Int64,base_codec::Json)] = []
-  for key in owner.interrupted.keys() {
-    match interrupted_row(db,key) {
-      Some(row) if sees_ws_of(sql_db::row_val(row,"ws"),ws,home) => {
-        let thread = sql_db::row_val(row,"thread")
-        let title = text_column(row,"title")
-        rows.push((int_column(row,"last_active_at"),base_codec::json_obj([("key",base_codec::json_str(key)),("thread",thread),("title",base_codec::json_str(title))])))
-      }
-      _ => ()
-    }
+  let rows = interrupted_rows(db, owner, ws, home)
+  if rows.length() == 0 { None } else { Some(interrupted_said(db, rows, INTERRUPTED_SHOWN)) }
+}
+
+// Those cut off in the order they are offered and taken up (hub.ts `#interruptedRows`): those no agent leads first (a
+// leader is taken up before the chats it leads, which it may steer), then newest active, then by key. Insertion: they
+// are few.
+fn sort_cut_off[T](rows : Array[(Bool,Int64,String,T,String)]) -> Unit {
+  let before = fn(a : (Bool,Int64,String,T,String), b : (Bool,Int64,String,T,String)) -> Bool {
+    cut_off_order((a.0,a.1,a.2),(b.0,b.1,b.2)) < 0
   }
-  if rows.length() == 0 { return None }
-  // (newest active first: insertion, they are few)
   for i in 1..<rows.length() {
     let mut j = i
-    while j > 0 && rows[j-1].0 < rows[j].0 { let t = rows[j-1]; rows[j-1] = rows[j]; rows[j] = t; j = j - 1 }
+    while j > 0 && before(rows[j],rows[j-1]) { let t = rows[j-1]; rows[j-1] = rows[j]; rows[j] = t; j = j - 1 }
   }
-  let items : Array[base_codec::Json] = []
-  for i in 0..<rows.length() { if i < 20 { items.push(rows[i].1) } }
-  Some(base_codec::json_obj([("count",base_codec::json_int(rows.length())),("items",base_codec::json_arr(items))]))
 }
 
 // A session cut off that may still be taken up: here, idle, not archived nor handed away; its chat and name as the
@@ -594,29 +591,26 @@ fn interrupted_asked(db : sql_db::Db, owner : TurnOwner, body : String, ws : Str
     Ok(j) => match prop(j,"keys") { Arr(items) => { for x in items { match x { Str(k) if k != "" => wanted.push(k); _ => () } }; true }; _ => false }
     Err(_) => false
   }
-  let found : Array[(Int64,String)] = []
+  let found : Array[(Bool,Int64,String,Unit,String)] = []
   for key in owner.interrupted.keys() {
     if named && !wanted.contains(key) { continue }
     match interrupted_row(db,key) {
-      Some(row) => if sees_ws_of(sql_db::row_val(row,"ws"),ws,home) { found.push((int_column(row,"last_active_at"),key)) }
+      Some(row) => if sees_ws_of(sql_db::row_val(row,"ws"),ws,home) { found.push((cut_off_led(db,key),int_column(row,"last_active_at"),key,(),"")) }
       // (one that can no longer be taken up is let go: by a resume whoever asks; a dismissal lets go and counts one of
       // the asker's workspace or gone from here, hub.ts `dismissInterrupted`)
       None => if !gone_too { let _ = owner.interrupted.remove(key) } else {
         match db.first("SELECT ws FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
           Ok(Some(row)) if !sees_ws_of(sql_db::row_val(row,"ws"),ws,home) => ()
           Err(_) => ()
-          _ => found.push((0L,key))
+          _ => found.push((false,0L,key,(),""))
         }
       }
     }
   }
-  // (newest active first, as hub.ts `resumeInterrupted` sorts them: insertion, they are few)
-  for i in 1..<found.length() {
-    let mut j = i
-    while j > 0 && found[j-1].0 < found[j].0 { let t = found[j-1]; found[j-1] = found[j]; found[j] = t; j = j - 1 }
-  }
+  // (in the order hub.ts `resumeInterrupted` takes them up)
+  sort_cut_off(found)
   let out : Array[String] = []
-  for f in found { out.push(f.1) }
+  for f in found { out.push(f.2) }
   out
 }
 
@@ -640,9 +634,11 @@ fn resume_interrupted(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
 }
 
 // Those cut off let be (hub.ts `dismissInterrupted`). How many.
-fn dismiss_interrupted(db : sql_db::Db, owner : TurnOwner, body : String, ws : String, home : Bool) -> Int {
+fn dismiss_interrupted(w : World, db : sql_db::Db, owner : TurnOwner, body : String, ws : String, home : Bool) -> Int {
   let keys = interrupted_asked(db,owner,body,ws,home,gone_too=true)
   for key in keys { let _ = owner.interrupted.remove(key) }
+  // (let be for good: a restart after does not offer it again, `seed_cut_off_kept`)
+  let_cut_off_be(db,keys,clock_now_ms(w))
   if keys.length() > 0 && owner.box.try_send(Request::PublishOverview) { wake() }
   keys.length()
 }

@@ -3535,7 +3535,8 @@ jobs:
       # is whole; refreshed, the pool takes it (a probe needs the file, not its index row) and indexes it as it ends.
       # Each generation is refreshed once: only what is newer than the marker (what the last cut round published), and
       # the marker then set after it, so a streak of cut rounds does not keep superseded products alive; a round that
-      # restores anything but a cut round's save (`<prefix>-<run>-<attempt>`) drops the marker and refreshes nothing.
+      # restores anything but a cut round's save (`<prefix>-<run>-<attempt>`) by a prefix drops the marker and refreshes
+      # nothing. An exact hit of the full key skips this step and keeps the marker as that save left it.
       # The marker is a dotfile in the CAS: saved and restored with it, and pionc's sweep and the save's trim never
       # remove dotfiles.
       - name: Keep a cut round's finished test objects from the orphan sweep
@@ -3593,6 +3594,27 @@ jobs:
           set -euo pipefail
           # (a run that fails saves its CAS only when it wrote entries newer than this mark)
           [ -n "${CORE_TEST_DEADLINE:-}" ] || : > "$RUNNER_TEMP/cas-test-start"
+          # The node tests' scratch files (SQLite databases each test makes and deletes) in memory: on a disk each
+          # commit's fsyncs wait on it (some 20,000 a file; schema-chat-tag 52 s and parity-b6d2-budgets 61 s on a
+          # colab-l4's disk, 10.5 s and 23.5 s on a tmpfs, the CPU the same). Taken once, by the step's first shell, only
+          # where /dev/shm has 1 GiB free (the most these files held in its first hosted run, sampled once a second:
+          # 269 MiB), a directory of its own is made there and a program runs from it (a test starts parity_cli from its
+          # TMPDIR); else TMPDIR stays as it was. The shell that made it, and only that one, removes it at the end
+          if [ -z "${CORE_TEST_NODE_TMP+set}" ]; then
+            node_tmp_made=""
+            if [ -d /dev/shm ] && [ "$(df -Pk /dev/shm 2>/dev/null | awk 'NR == 2 { print $4 }')" -ge 1048576 ] 2>/dev/null &&
+              node_tmp_made="$(mktemp -d /dev/shm/pion-client-core-node.XXXXXX 2>/dev/null)"; then
+              if cp /bin/true "$node_tmp_made/exec-probe" 2>/dev/null && "$node_tmp_made/exec-probe" 2>/dev/null; then
+                rm -f "$node_tmp_made/exec-probe" 2>/dev/null || true
+              else
+                rm -rf "$node_tmp_made" 2>/dev/null || true
+                node_tmp_made=""
+              fi
+            else
+              node_tmp_made=""
+            fi
+            export CORE_TEST_NODE_TMP="$node_tmp_made"
+          fi
           # (on main and dispatch, under a deadline of its own: a run that cannot finish fails here, 14 s before JOB_END,
           # and the steps after it save what it compiled for the next commit. A job cut at its 3 minutes runs none of
           # them, and every later run starts as cold and is cut again. On branches the job cuts it as before. The 14 s:
@@ -3616,10 +3638,29 @@ jobs:
               done
               echo "::error::pion-client-core-test ran out of its time (${CORE_TEST_DEADLINE#@}); what it compiled is saved for the next run"
             fi
+            [ -z "${node_tmp_made:-}" ] || rm -rf "$node_tmp_made" 2>/dev/null || true
             exit "$rc"
           fi
           T0="$(date +%s)"
-          echo "Available CPUs: $(nproc)"
+          echo "Available CPUs: $(nproc), $(lscpu 2>/dev/null | sed -n 's/^Model name: *//p' | head -n 1)"
+          # (each part writes when it starts and ends, its status and the CPU its programs took, to a file of the run's
+          # (lanes.txt, appended: a part's own log is written from its start by a shell that would write over it), never
+          # to this step's output, which no part may block on at the deadline; "Show what each client-core part ran", the
+          # job's last step, prints it. Nothing here changes a part's status: taken first, every write allowed to fail,
+          # the part then exits with it)
+          lane_end() {
+            set +e
+            { times > "$RUNNER_TEMP/lane-$1.times"; } 2>/dev/null
+            { printf '[lane %s] end %s %s, cpu (user sys) %s\n' "$1" "$(date -u +%T)" "$3" "$(tail -n 1 "$RUNNER_TEMP/lane-$1.times")" >> "$RUNNER_TEMP/lanes.txt"; } 2>/dev/null
+            exit "$2"
+          }
+          lane_begin() {
+            { printf '[lane %s] start %s\n' "$1" "$(date -u +%T)" >> "$RUNNER_TEMP/lanes.txt"; } 2>/dev/null || true
+            # shellcheck disable=SC2064 # the part's name now, its status as it ends
+            trap "lane_end $1 \$? rc=\$?" EXIT
+            # shellcheck disable=SC2064
+            trap "trap - EXIT; lane_end $1 143 stopped" TERM
+          }
           # (to find why under pion 57380b7a no CAS key carries from one run to the next: what pionc's fingerprint reads,
           # compared between two runs. Delete once two consecutive main runs show the same pionc sha256 and warm hits. By name alone:
           # no other variable is printed, this log is public. Nothing here can fail the step)
@@ -3662,6 +3703,7 @@ jobs:
           ' pion/client-core/pion.toml > "$test_root/pion/client-core/pion.toml"
           (
             set -euo pipefail
+            lane_begin native
             node pion/client-core/scripts/check-structure.mjs --self-test
             node pion/client-core/scripts/check-structure.mjs
             # (a mermaid chart's words measured by the TypeScript core's table of Inter's advances)
@@ -3705,6 +3747,8 @@ jobs:
             # split into separate files so the real-size replay, wire budgets, and 3-scale view-work run in parallel;
             # what the hot steps allocate over the real-size pages, counted by the profiling runtime: ALLOC_BUDGET only falls;
             # an account's bounded pages read and allocate the same as the workspace grows 10×: pc-scale-gate)
+            [ -z "${CORE_TEST_NODE_TMP:-}" ] || export TMPDIR="$CORE_TEST_NODE_TMP"
+            echo "node tests' TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp} ($(df -Pk "${TMPDIR:-/tmp}" 2>/dev/null | awk 'NR == 2 { print $4 }') KB free)"
             PIONC="$RUNNER_TEMP/pionc-parity" \
               PION_COLD_RUNTIME_FIXTURE_ROOT="$test_root/cold-runtime-fixture" \
               node --test --test-concurrency=3 \
@@ -3723,6 +3767,7 @@ jobs:
           # waited on below: one tested by `||` would run with `set -e` off and go on past a failure)
           (
             set -euo pipefail
+            lane_begin rules
             "$PIONC" fmt --check pion/rules
             # (release alone: the rules' tests check with a panic of each file's own (`<file>_must`), kept in every build;
             # check-structure.mjs refuses a `debug_assert` under pion/rules/packages/, which `--release` would leave out)
@@ -3797,6 +3842,7 @@ jobs:
           # plugin-conformance emit compared with amd64's below, byte for byte)
           (
             set -euo pipefail
+            lane_begin arm64
             zdir="$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0"
             if [ ! -x "$zdir/zig" ]; then
               mkdir -p "$RUNNER_TEMP/zig"
@@ -3822,6 +3868,7 @@ jobs:
           PID_ARM64=$!
           (
             set -euo pipefail
+            lane_begin core
             TIMEFORMAT="client-core format: %3R s"
             time "$PIONC" fmt --check pion/client-core
             cd "$test_root"
@@ -3842,6 +3889,7 @@ jobs:
           T3="$(date +%s)"
           RC_ARM64=0
           wait "$PID_ARM64" || RC_ARM64=$?
+          [ -z "${node_tmp_made:-}" ] || rm -rf "$node_tmp_made" 2>/dev/null || true
           T4="$(date +%s)"
           if [ "$RC_ARM64" -eq 0 ] && [ "$RC_RULES" -eq 0 ]; then
             "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json --emit > "$RUNNER_TEMP/sched-arm64/amd64.jsonl"
@@ -3946,6 +3994,16 @@ jobs:
           if [ "$ELAPSED" -gt 60 ]; then
             echo "::warning title=CI duration > 60s::pion-client-core-test took ${ELAPSED}s (> 60s budget)"
           fi
+
+      # (what each part of the test step ran, and on a run cut at its deadline what was still running, read from the
+      # files they wrote: last, after every step with a deadline, so it takes none of their time)
+      - name: Show what each client-core part ran
+        if: always()
+        timeout-minutes: 1
+        continue-on-error: true
+        run: |
+          cat "$RUNNER_TEMP/lanes.txt" 2>/dev/null || echo "(no lanes.txt to read: the test step wrote none, or it cannot be read)"
+          grep -E '^(✔|✖) ' "$RUNNER_TEMP/native.log" 2>/dev/null | tail -n 300 | sed 's/^/[native] /' || true
 
   # The live contract gate (`pion/client-core/test/live-contract-cloud-station.test.mjs`): the native `core_runtime`
   # with the real Rust shell (main's prebuilt `libstillfail_shell.so` of `scripts/native.ts`) signing in, reading
