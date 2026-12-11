@@ -172,8 +172,9 @@ async function unownedBringTarget(home: string, targets: readonly string[], real
 
 /// Whether the brain a bringing would replace in `home` (all of it, or all but a scratch kept there) cannot be removed
 /// whole on the home's own file system: itself on another, or another mounted in it, or a part of it that could not be
-/// looked at. Removing goes on the home's file system alone (`agyRemoveOneFs`), so what it could not remove would be left
-/// under what is brought (a brain too large to look through whole is not refused here: what removing it leaves is).
+/// looked at (including when the bounded walk is truncated). Removing goes on the home's file system alone
+/// (`agyRemoveOneFs`), so refusing a truncated walk here aborts before any deletion and guarantees the destination
+/// brain is never half-deleted.
 async function brainNotReplaceable(home: string, here: AgyKept): Promise<boolean> {
   const st = await lstat(here.brain, { bigint: true }).catch(() => null);
   if (st === null || !st.isDirectory()) return false;
@@ -185,7 +186,7 @@ async function brainNotReplaceable(home: string, here: AgyKept): Promise<boolean
     ...AGY_BRAIN_WALK,
     onError: (_p, error) => void (error.code !== "ENOENT" && (failed = true)),
   });
-  return walked.crossed > 0 || failed;
+  return walked.crossed > 0 || walked.truncated || failed;
 }
 
 async function bringIn(home: string, id: string, realHomes: string | null, seams: { copied?: () => Promise<void> }): Promise<string | null> {

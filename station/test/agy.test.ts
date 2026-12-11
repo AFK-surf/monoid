@@ -544,6 +544,40 @@ test("bringing a conversation refuses where another file system is mounted in th
   }
 });
 
+test("bringing a conversation refuses when the destination brain is too deep to look through whole, leaving existing brain files, db, annotations, scratch, and source untouched with no .bringing leftovers", async () => {
+  const station = mkdtempSync(join(data, "bring-deep-"));
+  const homes = join(station, "homes");
+  const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+  const id = "conv-deep";
+  const put = (name: string, rel: string, text: string, at: number) => {
+    const path = join(cli(name), rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    utimesSync(path, at, at);
+  };
+  put("P1", `conversations/${id}.db`, "old db", 1_700_000_000);
+  put("P1", `annotations/${id}.pbtxt`, "old ann", 1_700_000_000);
+  put("P1", `brain/${id}/scratch/note.md`, "mine", 1_700_000_000);
+  put("P1", `brain/${id}/plan.md`, "old plan", 1_700_000_000);
+  const deepDir = join(cli("P1"), "brain", id, ...Array.from({ length: 260 }, () => "d"));
+  mkdirSync(deepDir, { recursive: true });
+  put("P2", `conversations/${id}.db`, "new db", 1_700_000_100);
+  put("P2", `annotations/${id}.pbtxt`, "new ann", 1_700_000_100);
+  put("P2", `brain/${id}/new.md`, "new plan", 1_700_000_100);
+  await assert.rejects(agyBringIn(join(homes, "P1"), id, station), /file system|truncated|looked at/i);
+  assert.equal(readFileSync(join(cli("P1"), "brain", id, "plan.md"), "utf8"), "old plan", "P1 plan.md untouched");
+  assert.ok(!existsSync(join(cli("P1"), "brain", id, "new.md")), "nothing brought into P1 brain");
+  assert.equal(readFileSync(join(cli("P1"), "brain", id, "scratch", "note.md"), "utf8"), "mine", "P1 scratch untouched");
+  assert.equal(readFileSync(join(cli("P1"), "conversations", `${id}.db`), "utf8"), "old db", "P1 db untouched");
+  assert.equal(readFileSync(join(cli("P1"), "annotations", `${id}.pbtxt`), "utf8"), "old ann", "P1 annotations untouched");
+  assert.deepEqual(readdirSync(join(cli("P1"), "conversations")), [`${id}.db`], "no .bringing left beside db");
+  assert.deepEqual(readdirSync(join(cli("P1"), "annotations")), [`${id}.pbtxt`], "no .bringing left beside annotations");
+  assert.deepEqual(readdirSync(join(cli("P1"), "brain")), [id], "no .bringing left beside brain");
+  assert.equal(readFileSync(join(cli("P2"), "conversations", `${id}.db`), "utf8"), "new db", "source db untouched");
+  assert.equal(readFileSync(join(cli("P2"), "annotations", `${id}.pbtxt`), "utf8"), "new ann", "source annotations untouched");
+  assert.equal(readFileSync(join(cli("P2"), "brain", id, "new.md"), "utf8"), "new plan", "source brain untouched");
+});
+
 test("bringing a conversation for the first time refuses when the destination brain parent directory is a symlink to an outside directory, creating no conversations directory or .bringing files", { skip: process.platform === "win32" && "links need privileges on Windows" }, async () => {
   const station = mkdtempSync(join(data, "bring-parent-symlink-"));
   const homes = join(station, "homes");
