@@ -237,7 +237,7 @@ test "stream churn: a stream taken over with no event heard before tells each ev
   core.stop()
 }
 
-test "stream churn: asked for more again while a new stream opens, only the latest opens and none is left behind" {
+test "stream churn: asked for more again while a new stream opens, it is not let go of: the latest taken over after it, once" {
   let rt = effect::Runtime::new()
   let (core, st, told) = churn_open(rt, "acct-churn-third")
   let s0 = st.streams[0]
@@ -247,15 +247,16 @@ test "stream churn: asked for more again while a new stream opens, only the late
   let _ = rt.run_ready()
   core.events.set_wants_open(rt, Some(["k3"]))
   let _ = rt.run_ready()
-  churn_must(st.streams.length() == 3, "the latest asked: " + st.streams.length().to_string())
+  churn_must(st.streams.length() == 2, "the one opening not let go of: " + st.streams.length().to_string())
+  // it opens: taken over by the latest as it is answered, from where it is
   let s1 = st.streams[1]
+  (s1.on_headers)([("stillfail-resumed", "1")])
+  let _ = rt.run_ready()
+  churn_must(st.streams.length() == 3, "the latest asked as it opened: " + st.streams.length().to_string())
   let s2 = st.streams[2]
   churn_must(s2.path.contains("open=k1") && s2.path.contains("open=k3") && s2.path.contains("since=abcdef.2"), "k1 kept, from where the one open is: " + s2.path)
-  // the one let go of opening late changes nothing
-  (s1.on_headers)([("stillfail-resumed", "1")])
   (s1.on_chunk)("id: abcdef.3\nevent: presets\ndata: {\"n\":3}\n\n".to_bytes())
   let _ = rt.run_ready()
-  churn_must(churn_told(told, "presets {\"n\":3}") == 0, "nothing told by the one let go of: " + told.join(" | "))
   (s2.on_headers)([("stillfail-resumed", "1")])
   (s2.on_chunk)("id: abcdef.3\nevent: presets\ndata: {\"n\":3}\n\n".to_bytes())
   let _ = rt.run_ready()

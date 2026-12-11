@@ -172,7 +172,7 @@ fn on_wake_now() -> Int64 {
       // (what each station's stream asks for, as the app's messages before this wake left it, all of them as one: a
       // page left and one shown ask nothing anew; what a stream opening is asked meanwhile waits for it to open)
       for s in all_slots(sess) {
-        if !s.stopped {
+        if !s.stopped && s.core.station_wants_dirty() {
           s.core.settle_station_wants()
         }
       }

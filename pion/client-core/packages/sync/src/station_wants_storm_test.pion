@@ -1,5 +1,5 @@
 // What a station's stream asks for changing while the app moves between pages (`station_events_reconnect.pion`
-// `settle_wants`): a stream still opening is never begun again for it, a change and its undoing in one turn open
+// `reconcile_wants`): a stream still opening is never begun again for it, a change and its undoing in one turn open
 // nothing, and a stream taken over reads nothing again; over stand-in stations on a virtual clock.
 
 import "effect"
@@ -113,5 +113,111 @@ test "wants storm: a page left and one shown in one turn open no stream; each ch
   }
   storm_must(st.streams.length() <= 1 + k, "at most one a change: " + st.streams.length().to_string())
   storm_must(st.seen.length() == read, "taken over, reading nothing again: " + st.seen.join(" | "))
+  core.stop()
+}
+
+// ── each order of a change and what the stream is doing, the station answering by hand ──
+
+fn storm_head(st : ResumedStation, i : Int) -> Unit {
+  (st.streams[i].on_headers)([("content-type", "text/event-stream")])
+}
+
+fn storm_chunk(rt : effect::Runtime, st : ResumedStation, i : Int, id : String) -> Unit {
+  (st.streams[i].on_chunk)(("id: " + id + "\nevent: overview\ndata: {}\n\n").to_bytes())
+  let _ = rt.run_ready()
+}
+
+test "wants storm: a change while a stream opens: not begun again, taken over once as it is answered, by its head" {
+  let rt = effect::Runtime::new()
+  let (core, st) = storm_core(rt, "acct-storm-ev-opening")
+  core.start()
+  let _ = rt.run_ready()
+  core.events.set_wants_host(rt, true)
+  let _ = rt.run_ready()
+  storm_must(st.streams.length() == 1, "not begun again while it opens: " + storm_paths(st))
+  // its head come, its body not yet: taken over at once by one asking for the host
+  storm_head(st, 0)
+  let _ = rt.run_ready()
+  storm_must(st.streams.length() == 2 && st.streams[1].path.contains("host=1"), "taken over as it is answered: " + storm_paths(st))
+  let read = st.seen.length()
+  storm_head(st, 1)
+  storm_chunk(rt, st, 1, "abcdef.1")
+  rt.advance(1000)
+  let _ = rt.run_ready()
+  storm_must(st.streams.length() == 2, "once: " + storm_paths(st))
+  // (the one taken over told nothing: the new one is the first to, and its first round read as it would have been)
+  let connected = match core.events.state { ConnectionState::Connected => true; _ => false }
+  storm_must(connected, "connected on the new one")
+  storm_must(st.seen.length() > read, "its first round read: " + st.seen.join(" | "))
+  core.stop()
+}
+
+test "wants storm: a change once a stream is answered and before it says anything takes it over at once" {
+  let rt = effect::Runtime::new()
+  let (core, st) = storm_core(rt, "acct-storm-ev-head")
+  core.start()
+  let _ = rt.run_ready()
+  storm_head(st, 0)
+  let _ = rt.run_ready()
+  core.events.set_wants_host(rt, true)
+  let _ = rt.run_ready()
+  storm_must(st.streams.length() == 2 && st.streams[1].path.contains("host=1"), "taken over: " + storm_paths(st))
+  core.stop()
+}
+
+test "wants storm: a change while its link is in doubt is asked as the link comes back" {
+  let rt = effect::Runtime::new()
+  let (core, st) = storm_core(rt, "acct-storm-ev-doubt")
+  core.start()
+  let _ = rt.run_ready()
+  storm_open(rt, st, 0)
+  // (its pings unanswered: the link in doubt, the stream still open)
+  core.events.link.ended(true, true, false, None)
+  core.events.set_state(ConnectionState::Reconnecting(0))
+  core.events.set_wants_host(rt, true)
+  let _ = rt.run_ready()
+  storm_must(st.streams.length() == 1, "nothing asked while in doubt: " + storm_paths(st))
+  // something comes on it: the link back, and what it is wanted for asked now
+  storm_chunk(rt, st, 0, "abcdef.2")
+  storm_must(st.streams.length() == 2 && st.streams[1].path.contains("host=1"), "asked as the link came back: " + storm_paths(st))
+  core.stop()
+}
+
+test "wants storm: a change while a new stream takes over is not let go of: one more takes over after it, at most" {
+  let rt = effect::Runtime::new()
+  let (core, st) = storm_core(rt, "acct-storm-ev-handover")
+  core.start()
+  let _ = rt.run_ready()
+  storm_open(rt, st, 0)
+  core.events.set_wants_host(rt, true)
+  let _ = rt.run_ready()
+  storm_must(st.streams.length() == 2, "a new one for the host: " + storm_paths(st))
+  core.events.set_wants_logins(rt, ["login-1"])
+  let _ = rt.run_ready()
+  storm_must(st.streams.length() == 2, "the one taking over not let go of: " + storm_paths(st))
+  storm_head(st, 1)
+  storm_chunk(rt, st, 1, "abcdef.2")
+  storm_must(st.streams.length() == 3 && st.streams[2].path.contains("host=1") && st.streams[2].path.contains("login=login-1"), "one more, asking for both: " + storm_paths(st))
+  storm_head(st, 2)
+  storm_chunk(rt, st, 2, "abcdef.3")
+  storm_must(st.streams.length() == 3, "and no more: " + storm_paths(st))
+  core.stop()
+}
+
+test "wants storm: a stream that could not open is tried again asking as it is wanted now" {
+  let rt = effect::Runtime::new()
+  let (core, st) = storm_core(rt, "acct-storm-ev-failed")
+  core.start()
+  let _ = rt.run_ready()
+  core.events.set_wants_host(rt, true)
+  let _ = rt.run_ready()
+  (st.streams[0].k)(effect::Exit::Failed(effect::EffectError::Custom("connection refused")))
+  let _ = rt.run_ready()
+  rt.advance(30000)
+  let _ = rt.run_ready()
+  storm_must(st.streams.length() == 2 && st.streams[1].path.contains("host=1"), "tried again for the host: " + storm_paths(st))
+  storm_head(st, 1)
+  storm_chunk(rt, st, 1, "abcdef.1")
+  storm_must(st.streams.length() == 2, "nothing more as it opens: " + storm_paths(st))
   core.stop()
 }

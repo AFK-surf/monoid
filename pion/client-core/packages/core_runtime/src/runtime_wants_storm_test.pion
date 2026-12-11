@@ -63,7 +63,9 @@ fn ws_send(json : String) -> Unit {
   pion_core_runtime_send(bytes_data_ptr(b), b.length().to_int64(), bytes_data_ptr(none), 0L)
 }
 
-test "wants storm: eleven streams still opening as the bar switches four times are begun once each" {
+/// Eleven stations' streams opening, the bar switched `switches` times meanwhile (each station's machine shown, left,
+/// shown, ...), then each stream answered, and whatever took it over answered: the stations as the replay left them.
+fn ws_run(switches : Int) -> Array[WsStation] {
   let h = Harness::new()
   let sess = signed_in_session(h)
   sess.core.defer_station_wants()
@@ -92,11 +94,7 @@ test "wants storm: eleven streams still opening as the bar switches four times a
     stations.push(st)
   }
   let _ = pion_core_runtime_on_wake()
-  for st in stations {
-    ws_must(st.streams.length() == 1, "each stream asked: " + st.streams.length().to_string())
-  }
-  // the bar switched four times while they open: each station's machine shown, left, shown, left
-  for j in 0..<4 {
+  for j in 0..<switches {
     for i in 0..<ids.length() {
       let id = 300 + i
       if j % 2 == 0 {
@@ -107,41 +105,42 @@ test "wants storm: eleven streams still opening as the bar switches four times a
     }
     let _ = pion_core_runtime_on_wake()
   }
-  let mut asked_while = 0
   for st in stations {
-    asked_while += st.streams.length()
+    ws_must(st.streams.length() == 1, "none begun again while opening (" + switches.to_string() + " switches): " + st.streams.join(" ; "))
   }
-  // each opens, then whatever took it over opens
-  for st in stations {
-    (st.heads[0])([("content-type", "text/event-stream")])
-    (st.chunks[0])("id: abcdef.1\nevent: overview\ndata: {}\n\n".to_bytes())
-  }
-  let _ = pion_core_runtime_on_wake()
-  h.rt.advance(1000)
-  let _ = pion_core_runtime_on_wake()
-  for st in stations {
-    let at = st.streams.length() - 1
-    if at > 0 {
-      (st.heads[at])([("content-type", "text/event-stream")])
-      (st.chunks[at])("id: abcdef.2\nevent: overview\ndata: {}\n\n".to_bytes())
+  // each answered, then whatever took it over answered
+  for round in 0..<2 {
+    for st in stations {
+      let at = st.streams.length() - 1
+      if at == round {
+        (st.heads[at])([("content-type", "text/event-stream")])
+        (st.chunks[at])(("id: abcdef." + (round + 1).to_string() + "\nevent: overview\ndata: {}\n\n").to_bytes())
+      }
     }
+    let _ = pion_core_runtime_on_wake()
+    h.rt.advance(1000)
+    let _ = pion_core_runtime_on_wake()
   }
-  let _ = pion_core_runtime_on_wake()
-  h.rt.advance(1000)
-  let _ = pion_core_runtime_on_wake()
+  stop_runtime_session(sess)
+  stations
+}
+
+test "wants storm: eleven streams opening as the bar switches are begun once each, read as many as with no switch" {
+  let base = ws_run(0)
+  // four switches end where they began: one stream each, nothing taken over
+  let back = ws_run(4)
+  // five end showing the machine: taken over once each, asking for it
+  let shown = ws_run(5)
   let mut events = 0
   let mut reads = 0
-  let mut most = 0
-  for st in stations {
-    events += st.streams.length()
-    reads += ws_first_reads(st)
-    if st.streams.length() > most {
-      most = st.streams.length()
-    }
+  for i in 0..<WANTS_STORM_STATIONS {
+    ws_must(back[i].streams.length() == 1, "back where it began, one stream: " + back[i].streams.join(" ; "))
+    ws_must(shown[i].streams.length() == 2 && shown[i].streams[1].contains("host=1"), "taken over once, for the host: " + shown[i].streams.join(" ; "))
+    ws_must(ws_first_reads(back[i]) == ws_first_reads(base[i]), "read as with no switch: " + ws_first_reads(back[i]).to_string() + " against " + ws_first_reads(base[i]).to_string())
+    ws_must(ws_first_reads(shown[i]) == ws_first_reads(base[i]), "taken over, read no more: " + ws_first_reads(shown[i]).to_string() + " against " + ws_first_reads(base[i]).to_string())
+    events += back[i].streams.length()
+    reads += ws_first_reads(back[i])
   }
-  let b = ("WANTS-STORM stations=" + WANTS_STORM_STATIONS.to_string() + " switches=4 events_while_opening=" + asked_while.to_string() + " events=" + events.to_string() + " first_round_reads=" + reads.to_string()).to_bytes()
+  let b = ("WANTS-STORM stations=" + WANTS_STORM_STATIONS.to_string() + " switches=4 events=" + events.to_string() + " first_round_reads=" + reads.to_string()).to_bytes()
   pion_rt_test_say(bytes_data_ptr(b), b.length().to_int64())
-  ws_must(asked_while == WANTS_STORM_STATIONS, "none begun again while opening: " + asked_while.to_string())
-  ws_must(most <= 2, "each taken over at most once: " + stations[0].streams.join(" ; "))
-  stop_runtime_session(sess)
 }

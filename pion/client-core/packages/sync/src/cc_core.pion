@@ -181,9 +181,9 @@ pub struct ClientCore {
   jobs_kept : JobsKeptState
   /// What the database keeps up after its first views (cc_maint.pion).
   maint : MaintState
-  /// Changes to what each station's stream asks for are settled at the end of a turn of the core's thread
-  /// (`settle_station_wants`), where a host takes turns (`core_runtime`); else at once.
-  mut station_wants_deferred : Bool
+  /// Where a host takes turns (`core_runtime`): the stations whose streams' wants changed this turn, each looked at
+  /// once at its end (`settle_station_wants`); none: each looked at at once.
+  mut station_wants : Option[Array[String]]
   // a station's history brought in the background and its catching up (cc_history.pion): the account's
   history : HistoryState
   // read-position reconciliation & focus-driven read recovery (cc_read_recovery.pion): the account's
@@ -599,7 +599,7 @@ pub fn ClientCore::new(
     transcripts: TranscriptState::new(),
     jobs_kept: JobsKeptState::new(),
     maint: MaintState::new(),
-    station_wants_deferred: false,
+    station_wants: None,
     history: HistoryState::new(),
     read_recovery: ReadRecoveryState::new(),
     chat_open_sync: ChatOpenSyncState::new(),

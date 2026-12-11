@@ -613,3 +613,27 @@ test("what_a_stream_is_wanted_for_changing_while_it_opens_begins_it_never_again_
     s.core.close();
   }
 });
+
+test("a_stream_that_could_not_open_is_tried_again_asking_as_it_is_wanted_now", async () => {
+  // A change made while a stream opened was kept for when it opened: one that could not open was tried again asking
+  // for what it was wanted for before the change.
+  const s = await started(threeSessions(), 0, undefined, (f) => {
+    f.gate.marks = true;
+    f.gate.resumes = true;
+    f.gate.stream = "held";
+  });
+  const ui = s.core.connect();
+  try {
+    subscribe(s.core, ui, 1, { topic: "live", station: S, key: "k1" });
+    await s.host.time.pass(100, 5);
+    const asked = s.gate.asked;
+    s.gate.stream = "fail";
+    await s.host.time.pass(200, 5);
+    s.gate.stream = "open";
+    await s.host.time.pass(30_000, 60);
+    assert.ok(s.gate.asked > asked, "tried again");
+    assert.ok(s.streams.length > 0 && s.streams[0].path.includes("open=k1"), "the try asked for k1: " + s.streams.map((x) => x.path).join(" ; "));
+  } finally {
+    s.core.close();
+  }
+});

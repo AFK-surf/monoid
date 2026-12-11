@@ -225,6 +225,8 @@ export class Link {
   /// so looked at again as it opens (`openEvents`), never begun again for it.
   openedGeneration = -1;
   again = false;
+  /// What it was wanted for as of the last change made while it opened: the next try asks for it.
+  wantsNext: EventsFor | null = null;
   replaced: Fiber.Fiber<void, never> | null = null;
   /// The sessions shown, the latest first (`OPEN_MOST`): those a stream opened asks again (`openWithKept`).
   recentOpen: string[] = [];
@@ -901,8 +903,10 @@ export class Links {
     // Still opening: it goes on opening, and is looked at again once it has (as many changes meanwhile as one).
     if (!anew && link.events && link.openedGeneration !== link.generation) {
       link.again = true;
+      link.wantsNext = wants;
       return;
     }
+    link.wantsNext = null;
     if (wants.spare) wants.spare = openWithKept(wants.spare, link.recentOpen);
     // Handed over from a stream that is open and alive (wanted for more or less now): it kept the records current until
     // the new one opens, so the new one reads nothing again (it goes on from the old one's last event, `since`; a
@@ -1003,6 +1007,14 @@ export class Links {
             // Asked anew each time: a session is followed from what is held of it by then. From the last event heard
             // (taking over from a stream still open, or coming back after one went): what came after it comes first.
             const since = link.cursor.since;
+            // (a try asks as it is wanted now: a change made while the one before opened, or failed)
+            if (link.wantsNext && link.events) {
+              wants = link.wantsNext;
+              if (wants.spare) wants.spare = openWithKept(wants.spare, link.recentOpen);
+              link.events.wants = wants;
+              link.wantsNext = null;
+              link.again = false;
+            }
             const path = self.#path(address, wants, since);
             const sent = core.host.nowMs();
             const races = self.#requests.wire.races?.() ?? false;
@@ -1356,6 +1368,8 @@ export class Links {
           }),
         );
         if ("done" in ended) return;
+        // (ended: the next try is one opening, a change meanwhile kept for it)
+        if (link.generation === generation) link.openedGeneration = -1;
         if ("again" in ended) {
           previous = "lasted" in ended
             ? { why: ended.why ?? "", lasted: ended.lasted ?? 0, bytes: ended.bytes ?? 0, read: ended.read ?? 0, events: ended.events ?? 0 }

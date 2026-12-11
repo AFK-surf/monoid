@@ -185,11 +185,11 @@ export function stationHost(answers: Answers) {
         return { status: 200, headers: [["content-type", "text/event-stream"]] as [string, string][], body: { take: Queue.take(queue) } };
       }
       if (asked.startsWith("/events")) gate.asked++;
+      // `held`: opening till the test says otherwise (then as it says)
+      while (gate.stream === "held") yield* Effect.sleep("50 millis");
       if (gate.stream === "fail") return yield* Effect.fail(new HostError("connection refused"));
       if (gate.stream instanceof CoreError) return yield* Effect.fail(gate.stream);
       if (gate.stream === "hang") return yield* Effect.never;
-      // `held`: opening till the test says otherwise
-      while (gate.stream === "held") yield* Effect.sleep("50 millis");
       const build: [string, string][] = gate.build !== undefined ? [["stillfail-build", gate.build]] : [];
       if (typeof gate.stream === "number" || gate.stream instanceof Status) {
         const code = typeof gate.stream === "number" ? gate.stream : gate.stream.code;
