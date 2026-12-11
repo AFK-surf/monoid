@@ -123,7 +123,8 @@ export const presence = ({ cloud, key, up, spec, said, every = wall.every, after
     }
     const s = cloud.state;
     s.reload();
-    if (s.removed()) {
+    // (a removal not written yet: the socket is asked again, which the cloud refuses, and it is written then)
+    if (s.removed() && !s.removalUnwritten()) {
       // The cloud forgot the station as it removed it: only enrolling it again (by the station, which changes
       // cloud.json) brings it back, and nothing else is asked until then.
       writePresence(false, "removed from its workspace; enroll it again to bring it back");
@@ -495,23 +496,21 @@ function tool(s: CloudState, plane: ProviderSpec, socket: WebSocket, body: any) 
   else run(body.request).then(reply, (e) => reply({ ok: false, error: { code: "invalid_request", message: (e as Error).message } }));
 }
 
-/// The cloud says the station is out of its workspace: marked in cloud.json, kept through restarts.
-function removed(s: CloudState, code: number) {
-  if (s.removed()) return;
-  log.warn("presence", "this station was removed from its workspace; it stops its work and refuses connections", { code });
-  s.update((st) => {
-    st.removed_at = nowSecs();
-    st.removed_code = code;
-  });
-}
-
-/// `removed`, its write failing said and not thrown (the socket's callbacks): the cloud refuses the next socket again,
-/// and it is written then.
+/// The cloud says the station is out of its workspace: marked in cloud.json, kept through restarts. Its write failing
+/// (a full disk) is said and not thrown (the socket's callbacks): the removal is in force in this process all the same
+/// (`Cloud.holdRemoval`: stricter than the disk, never looser), and written as the cloud refuses the next socket again.
 function removedKept(s: CloudState, code: number) {
+  if (s.removed() && !s.removalUnwritten()) return;
+  if (!s.removed()) log.warn("presence", "this station was removed from its workspace; it stops its work and refuses connections", { code });
+  const at = s.state?.removed_at ?? nowSecs();
   try {
-    removed(s, code);
+    s.update((st) => {
+      st.removed_at = at;
+      st.removed_code = code;
+    });
   } catch (error) {
-    log.error("presence", "this station's removal from its workspace was not written", writeFailure(error as NodeJS.ErrnoException));
+    log.error("presence", "this station's removal from its workspace was not written; it is in force all the same, and written as the cloud refuses it again", writeFailure(error as NodeJS.ErrnoException));
+    s.holdRemoval(at, code);
   }
 }
 
@@ -585,168 +584,180 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
     const moved = was !== null && typeof body.workspace === "string" && body.workspace !== was.workspace;
     const oldHomeStillIn = moved && incomingJoined.some((j) => j.workspace === was.workspace);
     const keptThere = moved && s.chain() === null && (s.chain(body.workspace) !== null || s.pendingLock(body.workspace) !== null);
-    const took = moved && (oldHomeStillIn
+    // What this process holds that the frame changes before cloud.json is written, and the lock files the handover
+    // moved: put back where it is not written (a full disk), as if the frame never came; the handover's files removed
+    // only once it is (cloud/state.ts `succeed`).
+    const back = s.heldBack();
+    const handover = !moved ? null : oldHomeStillIn
       ? s.succeed(body.workspace, true)
-      : (keptThere || (was.joined ?? []).some((j) => j.workspace === body.workspace)) && s.succeed(body.workspace, false));
-    const locked = s.chain() !== null;
-    const wrongHome = locked && s.state !== null && typeof body.workspace === "string" && body.workspace !== s.state.workspace && !took;
-    if (locked && s.state && ((typeof body.workspace === "string" && body.workspace !== s.state.workspace && !took) || (typeof body.origin === "string" && body.origin !== s.state.origin))) {
-      log.warn("lock", "the control plane moves this station; the workspace lock keeps it where it is", { workspace: body.workspace, origin: body.origin });
-    }
-    const wasRigByWs = new Map<string, RigSelf>();
-    if (was !== null) {
-      if (was.workspace && was.rig !== undefined) wasRigByWs.set(was.workspace, was.rig);
-      for (const j of was.joined ?? []) if (j.rig !== undefined) wasRigByWs.set(j.workspace, j.rig);
-    }
-    if (!wrongHome) {
-      s.setPlaneLists(Array.isArray(body.peers) ? body.peers : [], Array.isArray(body.gateway_keys) ? body.gateway_keys.filter((k: unknown): k is string => typeof k === "string") : undefined);
-      // Current before it is told, so whoever hears of the new roster reads it as current.
-      s.peersCurrent = Array.isArray(body.peers);
-      s.reached = s.peersCurrent;
-    } else {
-      s.reached = Array.isArray(body.peers);
-      if (!Array.isArray(body.peers)) s.peersCurrent = false;
-    }
-    s.rostersSaid = (s.rostersSaid ?? 0) + 1;
+      : (keptThere || (was.joined ?? []).some((j) => j.workspace === body.workspace)) ? s.succeed(body.workspace, false) : null;
+    const took = handover !== null;
     const clearedRigWorkspaces: string[] = [];
     const skippedRigWs = new Set<string>();
-    s.update((st) => {
-      for (const k of ["workspace", "workspace_name", "name", "origin", "relay_url"] as const) {
-        if (locked && (k === "origin" || (k === "workspace" && !took))) continue;
-        if (wrongHome && (k === "workspace_name" || k === "name")) continue;
-        if (typeof body[k] === "string") st[k] = body[k];
+    const locked = s.chain() !== null;
+    const wrongHome = locked && s.state !== null && typeof body.workspace === "string" && body.workspace !== s.state.workspace && !took;
+    try {
+      if (locked && s.state && ((typeof body.workspace === "string" && body.workspace !== s.state.workspace && !took) || (typeof body.origin === "string" && body.origin !== s.state.origin))) {
+        log.warn("lock", "the control plane moves this station; the workspace lock keeps it where it is", { workspace: body.workspace, origin: body.origin });
+      }
+      const wasRigByWs = new Map<string, RigSelf>();
+      if (was !== null) {
+        if (was.workspace && was.rig !== undefined) wasRigByWs.set(was.workspace, was.rig);
+        for (const j of was.joined ?? []) if (j.rig !== undefined) wasRigByWs.set(j.workspace, j.rig);
       }
       if (!wrongHome) {
-        if (typeof body.workspace_emoji === "string" && body.workspace_emoji !== "") st.workspace_emoji = body.workspace_emoji;
-        else delete st.workspace_emoji;
-        if (typeof body.workspace_icon === "string" && body.workspace_icon !== "") st.workspace_icon = body.workspace_icon;
-        else delete st.workspace_icon;
+        s.setPlaneLists(Array.isArray(body.peers) ? body.peers : [], Array.isArray(body.gateway_keys) ? body.gateway_keys.filter((k: unknown): k is string => typeof k === "string") : undefined);
+        // Current before it is told, so whoever hears of the new roster reads it as current.
+        s.peersCurrent = Array.isArray(body.peers);
+        s.reached = s.peersCurrent;
+      } else {
+        s.reached = Array.isArray(body.peers);
+        if (!Array.isArray(body.peers)) s.peersCurrent = false;
       }
-      if (Array.isArray(body.relay_urls)) st.relay_urls = body.relay_urls.filter((u: unknown) => typeof u === "string");
-      st.mesh_relays = meshRelays;
-      if (Array.isArray(body.stillfail_relays)) st.stillfail_relays = body.stillfail_relays.filter((u: unknown): u is string => typeof u === "string");
-      else delete st.stillfail_relays;
-      if (Array.isArray(body.relay_entries)) st.relay_entries = body.relay_entries.filter((u: unknown): u is string => typeof u === "string");
-      else delete st.relay_entries;
-      if (body.relay_entry_targets && typeof body.relay_entry_targets === "object" && !Array.isArray(body.relay_entry_targets)) {
-        const targets: Record<string, string> = {};
-        for (const [k, v] of Object.entries(body.relay_entry_targets)) if (typeof v === "string") targets[k] = v;
-        st.relay_entry_targets = targets;
-      } else delete st.relay_entry_targets;
-      const cloudHub = cloudHubOf(body.hub);
-      if (cloudHub !== null) st.hub = cloudHub;
-      else delete st.hub;
-      // The home workspace's own relays and ways turned off as the plane kept them: what mesh/ways.ts takes first.
-      if (!wrongHome) {
-        const ways = waysSaidOf(body.ways);
-        if (ways !== null) st.ways = ways;
-        else delete st.ways;
-      }
-      // Kept as said; once locked, credentials are checked with the lock's keys instead (cloud/state.ts `grantKeys`).
-      if (body.grant_keys && typeof body.grant_keys === "object" && !Array.isArray(body.grant_keys)) st.grant_keys = body.grant_keys;
-      if (!wrongHome && Array.isArray(body.revocations) && body.revocations.every(isRevocation)) st.revocations = body.revocations;
-      // Prune stale pending mode requests first so we know which workspaces are authorised to transition.
-      const listedRigOf = (raw: any): string | null => (raw !== null && typeof raw === "object" && typeof raw.owner === "string" ? (raw.owner as string) : null);
-      const fresh = (at: number) => nowSecs() - at <= MODE_PENDING_S;
-      if (st.rig_pending !== undefined) {
-        for (const [ws, entry] of Object.entries(st.rig_pending)) if (!fresh(entry.at)) delete st.rig_pending[ws];
-        if (Object.keys(st.rig_pending).length === 0) delete st.rig_pending;
-      }
-      if (st.rig_due !== undefined) {
-        st.rig_due = st.rig_due.filter((ws) => st.rig_pending?.[ws] !== undefined);
-        if (st.rig_due.length === 0) delete st.rig_due;
-      }
-      if (st.full_pending !== undefined) {
-        for (const [ws, entry] of Object.entries(st.full_pending)) if (!fresh(entry.at)) delete st.full_pending[ws];
-        if (Object.keys(st.full_pending).length === 0) delete st.full_pending;
-      }
-      const listedByWs = new Map<string, string | null>();
-      const rawRigsByWs = new Map<string, ReturnType<typeof rigsOf>>();
-      if (!wrongHome && st.workspace) {
-        listedByWs.set(st.workspace, listedRigOf(body.rig));
-        rawRigsByWs.set(st.workspace, rigsOf(body.rigs));
-      }
-      if (Array.isArray(body.workspaces)) {
-        for (const j of body.workspaces) {
-          if (typeof j?.workspace === "string" && j.workspace !== "" && (!wrongHome || j.workspace !== st.workspace)) {
-            listedByWs.set(j.workspace, listedRigOf(j.rig));
-            rawRigsByWs.set(j.workspace, rigsOf(j.rigs));
+      s.rostersSaid = (s.rostersSaid ?? 0) + 1;
+      s.update((st) => {
+        for (const k of ["workspace", "workspace_name", "name", "origin", "relay_url"] as const) {
+          if (locked && (k === "origin" || (k === "workspace" && !took))) continue;
+          if (wrongHome && (k === "workspace_name" || k === "name")) continue;
+          if (typeof body[k] === "string") st[k] = body[k];
+        }
+        if (!wrongHome) {
+          if (typeof body.workspace_emoji === "string" && body.workspace_emoji !== "") st.workspace_emoji = body.workspace_emoji;
+          else delete st.workspace_emoji;
+          if (typeof body.workspace_icon === "string" && body.workspace_icon !== "") st.workspace_icon = body.workspace_icon;
+          else delete st.workspace_icon;
+        }
+        if (Array.isArray(body.relay_urls)) st.relay_urls = body.relay_urls.filter((u: unknown) => typeof u === "string");
+        st.mesh_relays = meshRelays;
+        if (Array.isArray(body.stillfail_relays)) st.stillfail_relays = body.stillfail_relays.filter((u: unknown): u is string => typeof u === "string");
+        else delete st.stillfail_relays;
+        if (Array.isArray(body.relay_entries)) st.relay_entries = body.relay_entries.filter((u: unknown): u is string => typeof u === "string");
+        else delete st.relay_entries;
+        if (body.relay_entry_targets && typeof body.relay_entry_targets === "object" && !Array.isArray(body.relay_entry_targets)) {
+          const targets: Record<string, string> = {};
+          for (const [k, v] of Object.entries(body.relay_entry_targets)) if (typeof v === "string") targets[k] = v;
+          st.relay_entry_targets = targets;
+        } else delete st.relay_entry_targets;
+        const cloudHub = cloudHubOf(body.hub);
+        if (cloudHub !== null) st.hub = cloudHub;
+        else delete st.hub;
+        // The home workspace's own relays and ways turned off as the plane kept them: what mesh/ways.ts takes first.
+        if (!wrongHome) {
+          const ways = waysSaidOf(body.ways);
+          if (ways !== null) st.ways = ways;
+          else delete st.ways;
+        }
+        // Kept as said; once locked, credentials are checked with the lock's keys instead (cloud/state.ts `grantKeys`).
+        if (body.grant_keys && typeof body.grant_keys === "object" && !Array.isArray(body.grant_keys)) st.grant_keys = body.grant_keys;
+        if (!wrongHome && Array.isArray(body.revocations) && body.revocations.every(isRevocation)) st.revocations = body.revocations;
+        // Prune stale pending mode requests first so we know which workspaces are authorised to transition.
+        const listedRigOf = (raw: any): string | null => (raw !== null && typeof raw === "object" && typeof raw.owner === "string" ? (raw.owner as string) : null);
+        const fresh = (at: number) => nowSecs() - at <= MODE_PENDING_S;
+        if (st.rig_pending !== undefined) {
+          for (const [ws, entry] of Object.entries(st.rig_pending)) if (!fresh(entry.at)) delete st.rig_pending[ws];
+          if (Object.keys(st.rig_pending).length === 0) delete st.rig_pending;
+        }
+        if (st.rig_due !== undefined) {
+          st.rig_due = st.rig_due.filter((ws) => st.rig_pending?.[ws] !== undefined);
+          if (st.rig_due.length === 0) delete st.rig_due;
+        }
+        if (st.full_pending !== undefined) {
+          for (const [ws, entry] of Object.entries(st.full_pending)) if (!fresh(entry.at)) delete st.full_pending[ws];
+          if (Object.keys(st.full_pending).length === 0) delete st.full_pending;
+        }
+        const listedByWs = new Map<string, string | null>();
+        const rawRigsByWs = new Map<string, ReturnType<typeof rigsOf>>();
+        if (!wrongHome && st.workspace) {
+          listedByWs.set(st.workspace, listedRigOf(body.rig));
+          rawRigsByWs.set(st.workspace, rigsOf(body.rigs));
+        }
+        if (Array.isArray(body.workspaces)) {
+          for (const j of body.workspaces) {
+            if (typeof j?.workspace === "string" && j.workspace !== "" && (!wrongHome || j.workspace !== st.workspace)) {
+              listedByWs.set(j.workspace, listedRigOf(j.rig));
+              rawRigsByWs.set(j.workspace, rigsOf(j.rigs));
+            }
           }
         }
-      }
-      // Preserve local RigSelf per workspace ID (never changed by control-plane frames alone, nor lost when home/joined swap).
-      const homeRig = wasRigByWs.get(st.workspace);
-      if (homeRig !== undefined) st.rig = homeRig;
-      else delete st.rig;
-      // The workspaces it joined besides its home one: never duplicate `st.workspace`, and never admit a rig-listed
-      // workspace as a full workspace before local `RigSelf` (or matching `rig_pending`) is recorded on disk.
-      const joined: typeof incomingJoined = [];
-      for (const j of incomingJoined) {
-        if (j.workspace === st.workspace) continue;
-        const jRig = wasRigByWs.get(j.workspace);
-        const listedRig = listedByWs.get(j.workspace) ?? null;
-        if (jRig !== undefined) {
-          const { rigs: _, ...rest } = j;
-          joined.push({ ...rest, rig: jRig });
-        } else if (listedRig !== null) {
-          if (st.rig_pending?.[j.workspace]?.owner === listedRig) {
+        // Preserve local RigSelf per workspace ID (never changed by control-plane frames alone, nor lost when home/joined swap).
+        const homeRig = wasRigByWs.get(st.workspace);
+        if (homeRig !== undefined) st.rig = homeRig;
+        else delete st.rig;
+        // The workspaces it joined besides its home one: never duplicate `st.workspace`, and never admit a rig-listed
+        // workspace as a full workspace before local `RigSelf` (or matching `rig_pending`) is recorded on disk.
+        const joined: typeof incomingJoined = [];
+        for (const j of incomingJoined) {
+          if (j.workspace === st.workspace) continue;
+          const jRig = wasRigByWs.get(j.workspace);
+          const listedRig = listedByWs.get(j.workspace) ?? null;
+          if (jRig !== undefined) {
+            const { rigs: _, ...rest } = j;
+            joined.push({ ...rest, rig: jRig });
+          } else if (listedRig !== null) {
+            if (st.rig_pending?.[j.workspace]?.owner === listedRig) {
+              const { rig: _, ...rest } = j;
+              joined.push(rest);
+            } else {
+              skippedRigWs.add(j.workspace);
+            }
+          } else {
             const { rig: _, ...rest } = j;
             joined.push(rest);
+          }
+        }
+        for (const prev of st.joined ?? []) if (!joined.some((j) => j.workspace === prev.workspace)) s.leftJoined(prev.workspace);
+        if (joined.length > 0) st.joined = joined;
+        else delete st.joined;
+        // Missing roster means an old cloud: never keep peers from another binding. Who may call the device tools
+        // (Comma's gateways): only from a control plane that names them.
+        const { peers, gateways } = s.filtered(st);
+        if (!wrongHome) {
+          st.peers = Array.isArray(body.peers) ? peers : [];
+          if (Array.isArray(body.gateway_keys)) st.gateway_keys = gateways;
+        } else {
+          st.peers = peers;
+          if (Array.isArray(body.gateway_keys)) st.gateway_keys = gateways ?? [];
+        }
+        // Mode transitions per workspace, run BEFORE assigning `rigs` so a `rig -> full` frame keeps that frame's `rigs`.
+        const checkMode = (ws: string, hasRig: boolean, clearRig: () => void) => {
+          if (!listedByWs.has(ws)) return;
+          const listedRig = listedByWs.get(ws)!;
+          if (!hasRig) {
+            const pend = st.rig_pending?.[ws];
+            if (pend !== undefined && listedRig === pend.owner) {
+              st.rig_due = [...(st.rig_due ?? []).filter((w) => w !== ws), ws];
+            }
           } else {
-            skippedRigWs.add(j.workspace);
+            const fullPend = st.full_pending?.[ws];
+            if (fullPend !== undefined && listedRig === null) {
+              log.warn("presence", "this rig is listed as a whole station, as its person signed: it becomes one", { workspace: ws });
+              clearRig();
+              delete st.full_pending![ws];
+              if (Object.keys(st.full_pending!).length === 0) delete st.full_pending;
+              clearedRigWorkspaces.push(ws);
+            }
           }
-        } else {
-          const { rig: _, ...rest } = j;
-          joined.push(rest);
+        };
+        if (!wrongHome && st.workspace) checkMode(st.workspace, st.rig !== undefined, () => { delete st.rig; });
+        for (const j of st.joined ?? []) checkMode(j.workspace, j.rig !== undefined, () => { delete j.rig; });
+        // Assign `rigs` per workspace after mode transitions so `rig -> full` retains this frame's `rigs`.
+        if (!wrongHome) {
+          const homeRigs = rawRigsByWs.get(st.workspace) ?? rigsOf(body.rigs);
+          if (homeRigs.length > 0 && st.rig === undefined) st.rigs = homeRigs;
+          else delete st.rigs;
         }
-      }
-      for (const prev of st.joined ?? []) if (!joined.some((j) => j.workspace === prev.workspace)) s.leftJoined(prev.workspace);
-      if (joined.length > 0) st.joined = joined;
-      else delete st.joined;
-      // Missing roster means an old cloud: never keep peers from another binding. Who may call the device tools
-      // (Comma's gateways): only from a control plane that names them.
-      const { peers, gateways } = s.filtered(st);
-      if (!wrongHome) {
-        st.peers = Array.isArray(body.peers) ? peers : [];
-        if (Array.isArray(body.gateway_keys)) st.gateway_keys = gateways;
-      } else {
-        st.peers = peers;
-        if (Array.isArray(body.gateway_keys)) st.gateway_keys = gateways ?? [];
-      }
-      // Mode transitions per workspace, run BEFORE assigning `rigs` so a `rig -> full` frame keeps that frame's `rigs`.
-      const checkMode = (ws: string, hasRig: boolean, clearRig: () => void) => {
-        if (!listedByWs.has(ws)) return;
-        const listedRig = listedByWs.get(ws)!;
-        if (!hasRig) {
-          const pend = st.rig_pending?.[ws];
-          if (pend !== undefined && listedRig === pend.owner) {
-            st.rig_due = [...(st.rig_due ?? []).filter((w) => w !== ws), ws];
-          }
-        } else {
-          const fullPend = st.full_pending?.[ws];
-          if (fullPend !== undefined && listedRig === null) {
-            log.warn("presence", "this rig is listed as a whole station, as its person signed: it becomes one", { workspace: ws });
-            clearRig();
-            delete st.full_pending![ws];
-            if (Object.keys(st.full_pending!).length === 0) delete st.full_pending;
-            clearedRigWorkspaces.push(ws);
-          }
+        for (const j of st.joined ?? []) {
+          const jr = rawRigsByWs.get(j.workspace) ?? [];
+          if (jr.length > 0 && j.rig === undefined) j.rigs = jr;
+          else delete j.rigs;
         }
-      };
-      if (!wrongHome && st.workspace) checkMode(st.workspace, st.rig !== undefined, () => { delete st.rig; });
-      for (const j of st.joined ?? []) checkMode(j.workspace, j.rig !== undefined, () => { delete j.rig; });
-      // Assign `rigs` per workspace after mode transitions so `rig -> full` retains this frame's `rigs`.
-      if (!wrongHome) {
-        const homeRigs = rawRigsByWs.get(st.workspace) ?? rigsOf(body.rigs);
-        if (homeRigs.length > 0 && st.rig === undefined) st.rigs = homeRigs;
-        else delete st.rigs;
-      }
-      for (const j of st.joined ?? []) {
-        const jr = rawRigsByWs.get(j.workspace) ?? [];
-        if (jr.length > 0 && j.rig === undefined) j.rigs = jr;
-        else delete j.rigs;
-      }
-    });
+      });
+    } catch (error) {
+      handover?.undo();
+      back();
+      throw error;
+    }
+    handover?.commit();
     if (skippedRigWs.size > 0) skippedRigState.set(s, { skipped: skippedRigWs, frame: body });
     else skippedRigState.delete(s);
     // When no rig workspaces remain at all, remove grants.json; otherwise Rig's cloud listener clears each workspace's grants individually.
@@ -921,13 +932,19 @@ function takeFromPlane(s: CloudState, raw: unknown[], ws: string | null = null, 
       if (ws !== null) s.pendingTaken(ws);
       void rm(ws === null ? pendingLockPath(s.data) : joinedPendingPath(s.data, ws), { force: true }).catch(() => {});
     } else {
+      // (the rules' refusal, or none: whether its chain parted is looked at either way; one not written, never, as
+      // what is kept here is what it was and the plane is asked again)
+      let refused: unknown = null;
       try {
         s.takeLock(entries as Entry[], ws);
-      } finally {
-        // What it brought did not bring its head here: its chain parted below the one gone by here.
-        const hash = s.planeLockHashes?.get(ws ?? "");
-        if (hash !== undefined && s.chain(ws) !== null && !s.lockKept(ws).some((e) => hashOf(e) === hash)) planeParted(s, ws, send);
+      } catch (e) {
+        if (typeof (e as NodeJS.ErrnoException).syscall === "string") throw e;
+        refused = e;
       }
+      // What it brought did not bring its head here: its chain parted below the one gone by here.
+      const hash = s.planeLockHashes?.get(ws ?? "");
+      if (hash !== undefined && s.chain(ws) !== null && !s.lockKept(ws).some((e) => hashOf(e) === hash)) planeParted(s, ws, send);
+      if (refused !== null) throw refused;
     }
   } catch (e) {
     // Not written (a full disk): not the rules' refusal; the socket's handler says it and asks for it again.

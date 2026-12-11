@@ -22,7 +22,7 @@ import { PEER_ALPN, PEER_BYTES_ALPN, STOPPING, peerCall, servePeer } from "../me
 import { DeviceRefused, PEER_HTTP_ALPN, rigAllowed, serveHttp } from "../mesh/peer-http.ts";
 import { fileRecoverStore, keepRelays, wantedRelays } from "../mesh/relays.ts";
 import { backupTimingOf, congestionOf } from "../mesh/settings.ts";
-import { Fibers } from "../ops/fibers.ts";
+import { Fibers, eachHeard } from "../ops/fibers.ts";
 import { DISK_EVERY_MS, diskEvery, diskLow, diskSoft, diskTier } from "../ops/disk.ts";
 import { Upkeep, diskOf } from "../ops/storage.ts";
 import { sweepRunners } from "../agents/runner.ts";
@@ -210,7 +210,7 @@ export const RigLive = (control: Control) =>
         if (now) jobs.relaunch();
         else await jobs.stopAll(cloud.removed() ? "the rig was removed from its workspace" : "the rig is in no workspace");
       };
-      yield* plane.changes.pipe(Stream.runForEach(() => Effect.promise(follow)), Effect.forkScoped);
+      yield* eachHeard(plane.changes, "rig", "what cloud.json said was not all done; the next change of it is followed as ever", follow).pipe(Effect.forkScoped);
 
       // The door its jobs reach it by (`stillfail-job notify`, `screen`): this machine's own, with no tool behind it.
       let door: AgentsDoor | null = null;

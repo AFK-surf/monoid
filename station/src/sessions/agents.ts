@@ -13,7 +13,7 @@ import { COLAB_REAP_MS, allColabAccounts, colabAccountsFor, effectiveSandboxes, 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Context, Effect, Layer, Schedule, Stream, SubscriptionRef } from "effect";
-import { Fibers, wall } from "../ops/fibers.ts";
+import { Fibers, eachHeard, wall } from "../ops/fibers.ts";
 import { CLAUDE_TOOL_LOADED, CLAUDE_TURN_ENDED, ClaudeDriver } from "../agents/claude.ts";
 import { readSiteInstructions } from "../agents/instructions.ts";
 import { CodexDriver } from "../agents/codex.ts";
@@ -1200,10 +1200,8 @@ export const AgentsLive = (control: Control) =>
           await jobs.stopAll(why);
         }
       };
-      yield* plane.changes.pipe(
-        Stream.runForEach(() => Effect.promise(follow)),
-        Effect.forkScoped,
-      );
+      // (what a change could not do, a write of cloud.json a full disk refused, said: the next change heard as ever)
+      yield* eachHeard(plane.changes, "station", "what cloud.json said was not all done; the next change of it is followed as ever", follow).pipe(Effect.forkScoped);
 
       // Its Colab sandboxes' VMs no task holds, stopped once kept warm long enough (agents/sandbox.ts).
       yield* Effect.promise(() => reapColab(data, allColabAccounts(accounts.profiles())).catch(() => {})).pipe(

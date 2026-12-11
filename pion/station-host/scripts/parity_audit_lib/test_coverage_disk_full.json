@@ -16,9 +16,12 @@
     "host_main/src/{main,rig}.pion: a status.sock that cannot be bound is logged as a warning and the station runs without its local status door; it ended the station with \"cannot open status socket\""
    ],
    "missing_assertions": [
-    "a presence frame whose cloud.json write fails: Pion's CloudStore::save_state error is dropped (`let _ =`) and the frame stays in memory, where Node puts the state back and ends the socket; no Pion case holds either",
-    "a joined lock taking over as the home one with a rename refused half way: no Pion case for the put-back",
-    "mcp.sock refused by a full disk and run/ files an event writes: no Pion case"
+    "a presence frame whose cloud.json write fails: Pion's CloudStore::save_state error is dropped (`let _ =`) and the frame stays in memory, where Node puts the state back, puts back what the frame changed in memory (`heldBack`: the roster, reached, rostersSaid, the plane's lock seqs) and ends the socket; no Pion case holds either",
+    "a joined lock taking over as the home one is one step with cloud.json (Node `succeed` gives a handover committed once cloud.json is written, undone otherwise; a lock file in a target's place renamed aside, never overwritten): Pion `CloudStore::succeed` renames file by file with no undo and swallows errors; no Pion case for a cloud.json refusal after the handover, a second rename refused, a put-back refused too, or files of the old home left among the joined",
+    "a removal the cloud says (404, 4004) that cloud.json cannot be made to say is in force in memory and written as the cloud refuses the next socket, let go as the cloud takes the station again: no Pion case",
+    "lock entries the plane brings that a full disk refuses to write are not taken for its chain parting (no lock.put keep, no planeParted): no Pion case",
+    "a long-lived fiber following cloud.json changes goes on after a change whose write failed (`eachHeard`): no Pion case",
+    "mcp.sock refused by a full disk, and run/ files an event writes keeping what they said before when refused (written beside and renamed): no Pion case"
    ],
    "notes": "The Node station's ENOSPC cases. Pion returns errors as values, so none of these ends its process; only the status socket ended it, and that has its black-box case."
   }

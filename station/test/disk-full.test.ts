@@ -4,12 +4,12 @@
 // failure is made here by the file system's own functions, swapped for ones that refuse as a full disk does (the
 // station imports them by name; `syncBuiltinESMExports` passes the swap on).
 import assert from "node:assert/strict";
-import fsModule, { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import fsModule, { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync as writeFileSyncOf } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
-import { Clock, Duration, Effect, Exit, Fiber, Layer, Scope, Stream, SubscriptionRef } from "effect";
+import { Clock, Duration, Effect, Exit, Fiber, Layer, Queue, Scope, Stream, SubscriptionRef } from "effect";
 import { TestClock } from "effect/testing";
 import { entryHash, type Entry } from "../../shared/lock.ts";
 import { StatusLive, statusSocket } from "../src/api/status.ts";
@@ -18,7 +18,10 @@ import { loadKey } from "../src/cloud/key.ts";
 import { makeControlPlane } from "../src/cloud/plane.ts";
 import * as presenceTs from "../src/cloud/presence.ts";
 import { Cloud, joinedLockPath, lockPath, meshDir, writeState } from "../src/cloud/state.ts";
-import { mcpPortFile, rememberedMcpPort, tellInRun } from "../src/ops/files.ts";
+// (by namespace: a function the station before lacked fails its own case alone, the rest run as they did there)
+import * as fibersTs from "../src/ops/fibers.ts";
+import * as filesTs from "../src/ops/files.ts";
+import { mcpPortFile, rememberedMcpPort } from "../src/ops/files.ts";
 import { hearLines, type Line } from "../src/ops/log.ts";
 import { platform } from "../src/platform/index.ts";
 import { AgentsSide, ControlPlane, MeshNative, Paths, Store } from "../src/services.ts";
@@ -182,47 +185,18 @@ function testClock() {
     heardSleep = null;
     assert.equal(begun[seen++], ms, what);
   };
-  return { clock: wrapped, asleep, adjust: (ms: number) => Effect.runPromise(clock.adjust(ms)), close: () => Effect.runPromise(Scope.close(scope, Exit.void)) };
+  /// The next sleep the station begins, passed at once.
+  const next = async () => {
+    while (seen === begun.length) await new Promise<void>((r) => (heardSleep = r));
+    heardSleep = null;
+    await Effect.runPromise(clock.adjust(begun[seen++]!));
+  };
+  return { clock: wrapped, asleep, next, adjust: (ms: number) => Effect.runPromise(clock.adjust(ms)), close: () => Effect.runPromise(Scope.close(scope, Exit.void)) };
 }
 
 test("a presence frame whose cloud.json a full disk refuses is not taken, ends nothing, and is taken as the plane says it again on the next socket", async (t) => {
-  const fake = new FakeControlPlane({ provider: "stillfail" });
-  const origin = await fake.start();
-  const data = mkdtempSync(join(tmpdir(), "sf-presence-full-"));
-  const quiet = console.log;
-  console.log = () => {};
-  try {
-    await enroll(data, origin, "tok", "stillfail");
-  } finally {
-    console.log = quiet;
-  }
-  const state = new Cloud(data);
-  const key = loadKey(data);
-  const up = Effect.runSync(SubscriptionRef.make(true));
-  const { spec } = makeControlPlane({ state, changes: Stream.never, key, up });
-  const time = testClock();
-  // Whatever escapes a socket's event: the process would end on it (main.ts says it as `uncaught exception`).
-  const escaped: unknown[] = [];
-  const monitor = (error: unknown) => void escaped.push(error);
-  process.on("uncaughtExceptionMonitor", monitor);
-  const lines: Line[] = [];
-  hearLines((l) => void lines.push(l));
-  const fiber = Effect.runFork(presenceTs.presence({ cloud: { state, changes: Stream.never }, key, up, spec, every: () => () => {} }).pipe(Effect.provideService(Clock.Clock, time.clock)));
-  let restore = () => {};
-  t.after(async () => {
-    restore();
-    hearLines(null);
-    process.off("uncaughtExceptionMonitor", monitor);
-    await Effect.runPromise(Fiber.interrupt(fiber));
-    await time.close();
-    state.close();
-    await fake.close();
-    rmSync(data, { recursive: true, force: true });
-  });
-  const onDisk = () => JSON.parse(readFileSync(statePath(data), "utf8"));
-  // The first socket's state frame, taken and written.
-  await fake.when(() => fake.sockets.length === 1);
-  await whenCloud(state, () => state.state?.peers?.length === 1);
+  const w = await presenceAt(t, "sf-presence-full-");
+  const { fake, state, key, data } = w;
   const keysBefore = structuredClone(state.state!.grant_keys);
   const revocationsBefore = structuredClone(state.state!.revocations);
 
@@ -231,15 +205,15 @@ test("a presence frame whose cloud.json a full disk refuses is not taken, ends n
   const revoked = [{ kind: "device", id: "d1", at: 1 }];
   const base = fake.state.bind(fake);
   fake.state = (station: string) => ({ ...base(station), grant_keys: rotated, revocations: revoked });
-  restore = full("renameSync", (_from, dest) => dest === statePath(data));
+  w.restore = full("renameSync", (_from, dest) => dest === statePath(data));
   fake.push(key.id);
   // The station ends the socket that brought what it could not write.
-  await fake.when(() => fake.sockets[0]!.readyState === fake.sockets[0]!.CLOSED);
-  assert.deepEqual(escaped, [], "nothing thrown out of the socket's events");
+  await w.until(fake.when(() => fake.sockets[0]!.readyState === fake.sockets[0]!.CLOSED));
+  assert.deepEqual(w.escaped, [], "nothing thrown out of the socket's events");
   assert.deepEqual(state.state!.grant_keys, keysBefore, "the grant keys are those on disk, not the frame's");
   assert.deepEqual(state.state!.revocations, revocationsBefore, "the revocations are those on disk, not the frame's");
-  assert.deepEqual(onDisk().grant_keys, keysBefore);
-  const said = lines.find((l) => l.level === "ERROR" && l.at === "presence");
+  assert.deepEqual(w.onDisk().grant_keys, keysBefore);
+  const said = w.lines.find((l) => l.level === "ERROR" && l.at === "presence");
   assert.ok(said, "said as an error");
   assert.equal(said!.fields?.code, "ENOSPC");
   assert.equal(said!.fields?.dest, statePath(data));
@@ -247,16 +221,16 @@ test("a presence frame whose cloud.json a full disk refuses is not taken, ends n
   assert.deepEqual(readdirOf(meshDir(data)).filter((n) => n.endsWith(".tmp")), [], "no half-written file left");
 
   // The disk has room again; the next socket after the backoff: the plane's state frame again, taken and written.
-  restore();
-  restore = () => {};
-  await time.asleep(1000, "the backoff after the socket ended");
-  await time.adjust(1000);
-  await fake.when(() => fake.sockets.length === 2);
-  await whenCloud(state, () => state.state?.grant_keys?.keys?.[0]?.kid === "k2");
+  w.restore();
+  w.restore = () => {};
+  await w.until(w.time.asleep(1000, "the backoff after the socket ended"));
+  await w.time.adjust(1000);
+  await w.until(fake.when(() => fake.sockets.length === 2));
+  await w.until(whenCloud(state, () => state.state?.grant_keys?.keys?.[0]?.kid === "k2"));
   assert.deepEqual(state.state!.revocations, revoked);
-  assert.deepEqual(onDisk().grant_keys, rotated);
-  assert.deepEqual(onDisk().revocations, revoked);
-  assert.deepEqual(escaped, []);
+  assert.deepEqual(w.onDisk().grant_keys, rotated);
+  assert.deepEqual(w.onDisk().revocations, revoked);
+  assert.deepEqual(w.escaped, []);
 });
 
 function genesis(ws: string, station: string, n: number): Entry {
@@ -272,40 +246,313 @@ function genesis(ws: string, station: string, n: number): Entry {
   }, k);
 }
 
-test("a joined workspace's lock taking over as the home one, a rename refused half way, is put back whole", () => {
-  const data = mkdtempSync(join(tmpdir(), "sf-succeed-full-"));
+/// A station enrolled at a fake still.fail cloud, its presence socket kept on a TestClock: what escapes a socket's
+/// events (which would end the process) kept in `escaped`.
+async function presenceAt(t: { after(f: () => Promise<void>): void }, prefix: string) {
+  const fake = new FakeControlPlane({ provider: "stillfail" });
+  const origin = await fake.start();
+  const data = mkdtempSync(join(tmpdir(), prefix));
+  const quiet = console.log;
+  console.log = () => {};
   try {
-    mkdirSync(meshDir(data), { recursive: true });
-    const station = loadKey(data).id;
-    writeState(data, {
-      origin: "https://stillfail.test", station, workspace: "ws_home", workspace_name: "Home", name: "box", relay_url: "",
-      relay_urls: [], grant_keys: null, peers: [], revocations: [],
-      joined: [{ workspace: "ws_join", workspace_name: "Join", name: "box", peers: [], revocations: [] }],
-    } as any);
-    const cloud = new Cloud(data, false);
-    const home = genesis("ws_home", station, 9201);
-    const join_ = genesis("ws_join", station, 9202);
-    cloud.takeLock([home], null);
-    cloud.takeLock([join_], "ws_join");
-    const before = { home: readFileSync(lockPath(data), "utf8"), joined: readFileSync(joinedLockPath(data, "ws_join"), "utf8") };
-    // The home lock moves aside; the joined one, renamed into its place, is refused.
-    const restore = full("renameSync", (from) => from === joinedLockPath(data, "ws_join"));
+    await enroll(data, origin, "tok", "stillfail");
+  } finally {
+    console.log = quiet;
+  }
+  const state = new Cloud(data);
+  const key = loadKey(data);
+  const up = Effect.runSync(SubscriptionRef.make(true));
+  const { spec } = makeControlPlane({ state, changes: Stream.never, key, up });
+  const time = testClock();
+  const escaped: unknown[] = [];
+  // (what escapes fails the wait on what would never come after it, at once: `until`)
+  let escape: (error: unknown) => void = () => {};
+  const escapes = new Promise<never>((_, reject) => (escape = reject));
+  escapes.catch(() => {});
+  const monitor = (error: unknown) => {
+    escaped.push(error);
+    escape(new Error(`thrown out of the socket's events, which ends the process: ${(error as Error)?.message ?? String(error)}`));
+  };
+  process.on("uncaughtExceptionMonitor", monitor);
+  const lines: Line[] = [];
+  const hearing: (() => void)[] = [];
+  hearLines((l) => {
+    lines.push(l);
+    for (const f of [...hearing]) f();
+  });
+  /// Once a line of the log says `what` (no timer).
+  const said = (what: RegExp) => new Promise<Line>((resolve) => {
+    const look = () => {
+      const l = lines.find((x) => what.test(x.message));
+      if (l === undefined) return false;
+      const at = hearing.indexOf(look as () => void);
+      if (at >= 0) hearing.splice(at, 1);
+      resolve(l);
+      return true;
+    };
+    if (!look()) hearing.push(look as () => void);
+  });
+  const fiber = Effect.runFork(presenceTs.presence({ cloud: { state, changes: Stream.never }, key, up, spec, every: () => () => {} }).pipe(Effect.provideService(Clock.Clock, time.clock)));
+  const until = <T,>(p: Promise<T>): Promise<T> => Promise.race([p, escapes]);
+  const w = { fake, data, state, key, time, escaped, lines, until, said, restore: () => {}, onDisk: () => JSON.parse(readFileSync(statePath(data), "utf8")) };
+  t.after(async () => {
+    w.restore();
+    hearLines(null);
+    process.off("uncaughtExceptionMonitor", monitor);
+    await Effect.runPromise(Fiber.interrupt(fiber));
+    await time.close();
+    state.close();
+    await fake.close();
+    rmSync(data, { recursive: true, force: true });
+  });
+  await fake.when(() => fake.sockets.length === 1);
+  await whenCloud(state, () => state.state?.peers?.length === 1);
+  return w;
+}
+
+for (const how of ["refused 404", "closed 4004"] as const) {
+  test(`a removal the cloud says (${how}) that a full disk keeps out of cloud.json is in force all the same, and written as the cloud says it again`, async (t) => {
+    const w = await presenceAt(t, "sf-removed-full-");
+    w.fake.removing = true;
+    w.restore = full("renameSync", (_from, dest) => dest === statePath(w.data));
+    if (how === "closed 4004") w.fake.sockets[0]!.close(4004, "station_removed");
+    else {
+      w.fake.sockets[0]!.close(1012, "restart");
+      await w.until(w.time.next());
+    }
+    // (said as it was not written; removed in this process at once, or never)
+    await w.until(w.said(/removal from its workspace was not written/));
+    assert.equal(w.state.removed(), true, "removed in this process, though not on disk");
+    assert.deepEqual(w.escaped, [], "nothing thrown out of the socket's events");
+    assert.equal(w.state.removalUnwritten(), true);
+    assert.notEqual(w.state.state?.removed_at, undefined, "what reads the state reads it removed");
+    assert.equal(w.onDisk().removed_at, undefined, "not on disk");
+    w.state.reload();
+    assert.equal(w.state.removed(), true, "read again from cloud.json, still removed");
+    assert.ok(w.lines.some((l) => l.level === "ERROR" && l.at === "presence" && l.fields?.code === "ENOSPC"), "said as an error");
+    // The disk has room again: the cloud refuses the next socket, and the removal is written then.
+    w.restore();
+    w.restore = () => {};
+    const refused = w.fake.refused;
+    await w.until(w.time.next());
+    await w.until(w.fake.when(() => w.fake.refused > refused));
+    await w.until(whenCloud(w.state, () => !w.state.removalUnwritten()));
+    assert.equal(w.state.removed(), true);
+    assert.notEqual(w.onDisk().removed_at, undefined, "on disk now");
+  });
+}
+
+test("a removal kept out of cloud.json by a full disk is let go as the cloud takes the station again", async (t) => {
+  const w = await presenceAt(t, "sf-removed-back-");
+  w.fake.removing = true;
+  w.restore = full("renameSync", (_from, dest) => dest === statePath(w.data));
+  w.fake.sockets[0]!.close(1012, "restart");
+  await w.until(w.time.next());
+  await w.until(w.said(/removal from its workspace was not written/));
+  assert.equal(w.state.removed(), true, "removed in this process, though not on disk");
+  // Added again before the disk had room: the next socket is taken.
+  w.fake.removing = false;
+  w.restore();
+  w.restore = () => {};
+  await w.until(w.time.next());
+  await w.until(w.fake.when(() => w.fake.sockets.length === 2));
+  await w.until(whenCloud(w.state, () => !w.state.removed()));
+  assert.equal(w.state.removalUnwritten(), false);
+  assert.equal(w.onDisk().removed_at, undefined);
+  w.state.reload();
+  assert.equal(w.state.removed(), false, "nothing of the removal read again");
+});
+
+/// A station of two workspaces, each lock pinned (`home` the home one's, `joined` the joined one's): the files of its
+/// mesh directory as `files` reads them.
+function twoLocks(prefix: string) {
+  const data = mkdtempSync(join(tmpdir(), prefix));
+  mkdirSync(meshDir(data), { recursive: true });
+  const station = loadKey(data).id;
+  writeState(data, {
+    origin: "https://stillfail.test", station, workspace: "ws_home", workspace_name: "Home", name: "box", relay_url: "",
+    relay_urls: [], grant_keys: null, peers: [], revocations: [],
+    joined: [{ workspace: "ws_join", workspace_name: "Join", name: "box", peers: [], revocations: [] }],
+  } as any);
+  const cloud = new Cloud(data, false);
+  const home = genesis("ws_home", station, 9201);
+  const joined = genesis("ws_join", station, 9202);
+  cloud.takeLock([home], null);
+  cloud.takeLock([joined], "ws_join");
+  return { data, cloud, station, home, joined, close: () => { cloud.close(); rmSync(data, { recursive: true, force: true }); } };
+}
+
+/// Every file of the lock's places (the mesh directory and its locks/), by name, with its bytes; cloud.json left out.
+function lockFiles(data: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const dir of [meshDir(data), join(meshDir(data), "locks")]) {
+    for (const n of readdirOf(dir)) {
+      const p = join(dir, n);
+      if (n === "cloud.json" || !lstatSync(p).isFile()) continue;
+      out[p.slice(meshDir(data).length + 1)] = readFileSync(p, "utf8");
+    }
+  }
+  return out;
+}
+
+/// The plane's state frame that makes the joined workspace the home one (`demote`: the home one listed as joined now).
+const takeOver = (station: string, demote: boolean) => JSON.stringify({
+  type: "state", workspace: "ws_join", workspace_name: "Join", name: "box", origin: "https://stillfail.test", relay_urls: [],
+  peers: [{ id: station, name: "box" }], grant_keys: null, revocations: [],
+  workspaces: demote ? [{ workspace: "ws_home", workspace_name: "Home", name: "box", peers: [], revocations: [] }] : [],
+});
+
+for (const left of [false, true]) {
+  test(`a state frame handing the home lock over to a joined workspace, its cloud.json refused by a full disk, leaves every lock file as it was${left ? " (files of the old home left among the joined before)" : ""}, and the same frame again hands it over whole`, () => {
+    const w = twoLocks("sf-handover-full-");
     try {
-      assert.throws(() => cloud.succeed("ws_join", true), /ENOSPC/);
+      if (left) {
+        writeFileSyncOf(joinedLockPath(w.data, "ws_home"), "left before\n");
+        writeFileSyncOf(`${joinedLockPath(w.data, "ws_home")}.off`, "{}\n");
+      }
+      const before = lockFiles(w.data);
+      const homeBytes = readFileSync(lockPath(w.data), "utf8");
+      const restore = full("renameSync", (_from, dest) => dest === statePath(w.data));
+      try {
+        assert.throws(() => presenceTs.applyState(w.cloud, takeOver(w.station, true)), /ENOSPC/);
+      } finally {
+        restore();
+      }
+      assert.deepEqual(lockFiles(w.data), before, "every lock file byte for byte as it was");
+      assert.equal(w.cloud.chain()?.state?.genesis, entryHash(w.home), "this process goes by the home lock still");
+      assert.equal(w.cloud.chain("ws_join")?.state?.genesis, entryHash(w.joined));
+      assert.equal(w.cloud.state?.workspace, "ws_home");
+      assert.deepEqual(w.cloud.handoverLeft(), []);
+      // The disk has room again: the plane says the same frame again, and it is handed over whole.
+      presenceTs.applyState(w.cloud, takeOver(w.station, true));
+      assert.equal(w.cloud.state?.workspace, "ws_join");
+      assert.equal(w.cloud.chain()?.state?.genesis, entryHash(w.joined));
+      assert.equal(readFileSync(joinedLockPath(w.data, "ws_home"), "utf8"), homeBytes, "the old home's lock kept among the joined");
+      assert.deepEqual(w.cloud.handoverLeft(), [], "nothing left aside once cloud.json said it");
+      w.cloud.reload();
+      assert.equal(w.cloud.chain()?.state?.genesis, entryHash(w.joined), "the files say it too");
+    } finally {
+      w.close();
+    }
+  });
+}
+
+test("a handover whose second rename a full disk refuses leaves the home lock in its place; taken again, it is done whole", () => {
+  const w = twoLocks("sf-handover-second-");
+  try {
+    // (a lock the joined workspace's owner turned off before: a second file to move)
+    const off = `${joinedLockPath(w.data, "ws_join")}.off`;
+    writeFileSyncOf(off, "{}\n");
+    const before = lockFiles(w.data);
+    const restore = full("renameSync", (from) => from === off);
+    try {
+      assert.throws(() => w.cloud.succeed("ws_join", false), /ENOSPC/);
     } finally {
       restore();
     }
-    assert.equal(readFileSync(lockPath(data), "utf8"), before.home, "the home lock is in its place again");
-    assert.equal(readFileSync(joinedLockPath(data, "ws_join"), "utf8"), before.joined, "the joined lock is where it was");
-    assert.equal(existsSync(joinedLockPath(data, "ws_home")), false, "nothing of the home lock left among the joined");
-    assert.equal(cloud.chain()?.state?.genesis, entryHash(home), "this process goes by the home lock still");
-    // Taken again once the disk has room: done whole.
-    assert.equal(cloud.succeed("ws_join", true), true);
-    assert.equal(cloud.chain()?.state?.genesis, entryHash(join_));
-    assert.equal(readFileSync(joinedLockPath(data, "ws_home"), "utf8"), before.home, "the old home's lock kept among the joined");
-    cloud.close();
+    assert.deepEqual(lockFiles(w.data), before, "every lock file byte for byte as it was");
+    w.cloud.reload();
+    assert.equal(w.cloud.chain()?.state?.genesis, entryHash(w.home), "the home lock pinned still, read again from its file");
+    const handover = w.cloud.succeed("ws_join", false);
+    assert.ok(handover, "taken again once the disk has room");
+    handover.commit();
+    assert.equal(w.cloud.chain()?.state?.genesis, entryHash(w.joined));
+    assert.equal(existsSync(joinedLockPath(w.data, "ws_join")), false);
+    assert.deepEqual(w.cloud.handoverLeft(), [], "the home lock it replaced removed once done");
   } finally {
-    rmSync(data, { recursive: true, force: true });
+    w.close();
+  }
+});
+
+test("a handover whose putting back fails too keeps the files aside, removes none, and no handover is made after it", () => {
+  const w = twoLocks("sf-handover-twice-");
+  try {
+    const off = `${joinedLockPath(w.data, "ws_join")}.off`;
+    writeFileSyncOf(off, "{}\n");
+    const homeBytes = readFileSync(lockPath(w.data), "utf8");
+    const joinedBytes = readFileSync(joinedLockPath(w.data, "ws_join"), "utf8");
+    // The second rename refused, and so is putting the first back (lock.json to where it came from).
+    const restore = full("renameSync", (from) => from === off || from === lockPath(w.data) && existsSync(`${lockPath(w.data)}.handover-before`));
+    const lines: Line[] = [];
+    hearLines((l) => void lines.push(l));
+    try {
+      assert.throws(() => w.cloud.succeed("ws_join", false), /ENOSPC/);
+    } finally {
+      restore();
+      hearLines(null);
+    }
+    assert.ok(lines.some((l) => l.level === "ERROR" && l.at === "lock"), "said as an error");
+    const after = lockFiles(w.data);
+    assert.equal(after["lock.json.handover-before"], homeBytes, "the home lock kept aside");
+    assert.ok(Object.values(after).includes(joinedBytes), "the joined lock kept somewhere");
+    const left = lockFiles(w.data);
+    assert.equal(w.cloud.succeed("ws_join", false), null, "no handover over what was left aside");
+    assert.deepEqual(lockFiles(w.data), left, "nothing moved or removed by it");
+  } finally {
+    w.close();
+  }
+});
+
+test("a state frame whose cloud.json a full disk refuses changes nothing this process holds of the roster or the locks", () => {
+  const w = twoLocks("sf-frame-memory-");
+  try {
+    presenceTs.applyState(w.cloud, JSON.stringify({
+      type: "state", workspace: "ws_home", workspace_name: "Home", name: "box", origin: "https://stillfail.test", relay_urls: [],
+      peers: [{ id: w.station, name: "box" }], grant_keys: null, revocations: [], lock: null,
+      workspaces: [{ workspace: "ws_join", workspace_name: "Join", name: "box", peers: [], revocations: [], lock: { seq: 0, hash: entryHash(w.joined) } }],
+    }));
+    w.cloud.lapsed();
+    const was = {
+      reached: w.cloud.reached, peersCurrent: w.cloud.peersCurrent, rostersSaid: w.cloud.rostersSaid,
+      peers: structuredClone(w.cloud.filtered(w.cloud.state!).peers), seqs: [...w.cloud.planeLockSeqs], seq: w.cloud.planeLockSeq,
+    };
+    assert.ok(w.cloud.planeLockSeqs.has("ws_join"));
+    const restore = full("renameSync", (_from, dest) => dest === statePath(w.data));
+    try {
+      // A new roster, and the joined workspace no longer listed.
+      assert.throws(() => presenceTs.applyState(w.cloud, JSON.stringify({
+        type: "state", workspace: "ws_home", workspace_name: "Home", name: "box", origin: "https://stillfail.test", relay_urls: [],
+        peers: [{ id: w.station, name: "box" }, { id: "ab".repeat(32), name: "other" }], grant_keys: null, revocations: [], workspaces: [],
+      })), /ENOSPC/);
+    } finally {
+      restore();
+    }
+    assert.equal(w.cloud.reached, was.reached);
+    assert.equal(w.cloud.peersCurrent, was.peersCurrent);
+    assert.equal(w.cloud.rostersSaid, was.rostersSaid, "no new roster counted");
+    assert.deepEqual(w.cloud.filtered(w.cloud.state!).peers, was.peers, "the roster gone by is the one written");
+    assert.deepEqual([...w.cloud.planeLockSeqs], was.seqs, "the joined workspace's lock as the plane said it before");
+    assert.equal(w.cloud.planeLockSeq, was.seq);
+  } finally {
+    w.close();
+  }
+});
+
+test("lock entries the plane brings that a full disk refuses to write are not taken for its chain parting", () => {
+  const w = twoLocks("sf-take-full-");
+  try {
+    // The plane's head is one this station does not keep yet: the entry it brings now.
+    const next = simSigned({ v: 1, ws: "ws_home", seq: 1, prev: entryHash(w.home), at: 1_800_000_001, kind: "member", body: { sub: "s2", email: "b@example.test", role: "member" } }, simKey(9201));
+    w.cloud.planeLockHashes.set("", entryHash(next));
+    const sent: any[] = [];
+    const lines: Line[] = [];
+    hearLines((l) => void lines.push(l));
+    const restore = full("renameSync", (_from, dest) => dest === lockPath(w.data));
+    try {
+      assert.throws(() => presenceTs.applyState(w.cloud, JSON.stringify({ type: "lock", entries: [next] }), (f) => void sent.push(f)), /ENOSPC/);
+    } finally {
+      restore();
+      hearLines(null);
+    }
+    assert.equal(sent.length, 0, `no lock.put given the plane: ${JSON.stringify(sent)}`);
+    assert.equal(w.cloud.planeParted.size, 0, "no parting kept");
+    assert.equal(lines.filter((l) => /parted/.test(l.message)).length, 0, "no parting said");
+    // Written once the disk has room: the plane's head is kept, nothing parted.
+    presenceTs.applyState(w.cloud, JSON.stringify({ type: "lock", entries: [next] }), (f) => void sent.push(f));
+    assert.equal(w.cloud.chain()?.state?.seq, 1);
+    assert.equal(sent.length, 0, JSON.stringify(sent));
+  } finally {
+    w.close();
   }
 });
 
@@ -313,35 +560,91 @@ test("a file under run/ an event writes, refused by a full disk, is given back a
   const data = mkdtempSync(join(tmpdir(), "sf-run-full-"));
   try {
     const path = join(data, "run", "ports.json");
-    const refused = tellInRun(path, "{}\n", (p) => {
+    const refused = filesTs.tellInRun(path, "{}\n", (p) => {
       throw enospc("open", p);
     });
     assert.equal((refused as NodeJS.ErrnoException | null)?.code, "ENOSPC");
-    assert.equal(tellInRun(path, `{"admin":4760}\n`), null);
+    assert.equal(filesTs.tellInRun(path, `{"admin":4760}\n`), null);
     assert.equal(readFileSync(path, "utf8"), `{"admin":4760}\n`);
   } finally {
     rmSync(data, { recursive: true, force: true });
   }
 });
 
-test("the agents' door's port, refused by a full disk as run/mcp.json is written, is given back; the port remembered before stays whole", () => {
-  const data = mkdtempSync(join(tmpdir(), "sf-mcpjson-full-"));
-  try {
-    assert.equal(tellInRun(mcpPortFile(data), `{"port":4750}\n`), null);
-    // (refused as it opens, as a full disk refuses a new block: what was there is read as before; one cut after the
-    // truncate leaves none remembered, and the next start takes the usual port: portsToTry)
-    const restore = full("writeFileSync", (p) => p === mcpPortFile(data));
-    let refused: Error | null;
+/// A full disk as it refuses `path` written: written in place, the file is cut to nothing and then the write refused;
+/// written beside it, the file beside is refused as it opens. Given back: what puts the disk back.
+function fullAt(path: string): () => void {
+  const real = { writeFileSync: fsModule.writeFileSync, openSync: fsModule.openSync };
+  (fsModule as any).writeFileSync = (p: any, ...rest: any[]) => {
+    if (p !== path) return (real.writeFileSync as any)(p, ...rest);
+    real.writeFileSync(p, "");
+    throw enospc("write", p);
+  };
+  (fsModule as any).openSync = (p: any, ...rest: any[]) => {
+    if (typeof p === "string" && p.startsWith(`${path}.`)) throw enospc("open", p);
+    return (real.openSync as any)(p, ...rest);
+  };
+  syncBuiltinESMExports();
+  return () => {
+    Object.assign(fsModule, real);
+    syncBuiltinESMExports();
+  };
+}
+
+for (const name of ["ports.json", "mcp.json"]) {
+  test(`run/${name}, refused by a full disk as it is written again, is given back and keeps what it said before`, () => {
+    const data = mkdtempSync(join(tmpdir(), "sf-run-kept-"));
     try {
-      refused = tellInRun(mcpPortFile(data), `{"port":4751}\n`);
+      const path = name === "mcp.json" ? mcpPortFile(data) : join(data, "run", name);
+      const before = name === "mcp.json" ? `{"port":4750}\n` : `{"admin":4760}\n`;
+      assert.equal(filesTs.tellInRun(path, before), null);
+      const restore = fullAt(path);
+      let refused: Error | null;
+      try {
+        refused = filesTs.tellInRun(path, name === "mcp.json" ? `{"port":4751}\n` : `{"admin":4761}\n`);
+      } finally {
+        restore();
+      }
+      assert.equal((refused as NodeJS.ErrnoException | null)?.code, "ENOSPC");
+      assert.equal(readFileSync(path, "utf8"), before, "what it said before, whole");
+      if (name === "mcp.json") assert.equal(rememberedMcpPort(data), 4750, "the port written before is still the one remembered");
+      assert.deepEqual(readdirOf(join(data, "run")).filter((n) => n.endsWith(".tmp")), [], "nothing left beside it");
+      assert.equal(filesTs.tellInRun(path, `{"port":4751}\n`), null, "written once the disk has room");
     } finally {
-      restore();
+      rmSync(data, { recursive: true, force: true });
     }
-    assert.equal((refused as NodeJS.ErrnoException | null)?.code, "ENOSPC");
-    assert.equal(rememberedMcpPort(data), 4750, "the port written before is still the one remembered");
-    assert.equal(tellInRun(mcpPortFile(data), `{"port":4751}\n`), null, "written once the disk has room");
-    assert.equal(rememberedMcpPort(data), 4751);
+  });
+}
+
+test("what follows each change of cloud.json goes on after one whose write a full disk refused", async () => {
+  const changes = Effect.runSync(Queue.unbounded<void>());
+  const seen: number[] = [];
+  const lines: Line[] = [];
+  hearLines((l) => void lines.push(l));
+  let heard: (() => void) | null = null;
+  const fiber = Effect.runFork(fibersTs.eachHeard(Stream.fromQueue(changes), "station", "not all done", async () => {
+    seen.push(seen.length + 1);
+    heard?.();
+    if (seen.length === 1) throw enospc("rename", "cloud.json.1.1.tmp", "cloud.json");
+  }));
+  // (the fiber ending fails the wait at once: no change after it would ever be heard)
+  const ended = Effect.runPromise(Fiber.await(fiber)).then(() => {
+    throw new Error("what follows the changes ended");
+  });
+  ended.catch(() => {});
+  const change = (n: number) => Promise.race([ended, new Promise<void>((resolve) => {
+    heard = () => seen.length >= n && resolve();
+    Effect.runSync(Queue.offer(changes, undefined));
+  })]);
+  try {
+    await change(1);
+    await change(2);
+    await change(3);
+    assert.deepEqual(seen, [1, 2, 3], "each change after the refused one followed");
+    const said = lines.find((l) => l.level === "ERROR" && l.at === "station");
+    assert.equal(said?.fields?.code, "ENOSPC");
   } finally {
-    rmSync(data, { recursive: true, force: true });
+    hearLines(null);
+    await Effect.runPromise(Fiber.interrupt(fiber));
   }
 });
