@@ -266,7 +266,7 @@ test "密钥 with no safe mode: 开启, what is left to encrypt, this device app
     ("settings-vault-own-off", ["密钥库未开启", "开启密钥库"], ["去安全设置", "这不是我的", "撤销"]),
     ("settings-vault-own-on", ["2 条密钥尚未加密", "加密"], ["去安全设置", "这不是我的"]),
     ("settings-vault-own-outside", ["解锁密钥库", "在其他设备上批准", "输入恢复密钥解锁", "重置密钥库"], ["去安全设置", "这不是我的", "是我做的，继续"]),
-    ("settings-vault-own-non-cas-head", ["有未批准的设备开启了你的密钥库，请检查账号安全", "解锁密钥库", "在其他设备上批准", "输入恢复密钥解锁", "重置密钥库"], ["去安全设置", "这不是我的", "是我做的，继续"]),
+    ("settings-vault-own-non-cas-head", ["另一台设备重置并新建了空密钥库（它无法读取你原有的密钥）。如非本人操作，请检查账号安全。", "解锁密钥库", "在其他设备上批准", "输入恢复密钥解锁", "重置密钥库"], ["去安全设置", "这不是我的", "是我做的，继续"]),
   ]
   for size in sizes {
     let (w, h, platform, scale) = size
