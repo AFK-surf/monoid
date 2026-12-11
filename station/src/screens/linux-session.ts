@@ -24,7 +24,7 @@ export function graphicalSession(id: string, uid: number, text: string): Session
   return { id, uid, type: properties.Type, active: properties.Active === "yes", remote: properties.Remote === "yes", display: properties.Display || undefined };
 }
 
-/// One `--property=` per name: systemd 257 prints nothing for the comma-separated form.
+/// One `--property=` per name: loginctl prints nothing for the comma-separated form (seen on systemd 257).
 const LOGIN_PROPERTIES = ["User", "Type", "Class", "Active", "Remote", "Display"];
 
 /// The program environment selected by logind. The caller can still use an explicitly started Xvfb or a host without
