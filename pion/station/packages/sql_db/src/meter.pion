@@ -241,6 +241,11 @@ pub fn take_meter_top(most : Int = 8) -> Array[String] {
   meter_lines(sqlite_ffi::take_meter_json(), "entries", most)
 }
 
+/// The calling thread's CPU time (ns): a read's is what it adds (reader_serve's slow line).
+pub fn thread_cpu_ns() -> Int64 {
+  sqlite_ffi::thread_cpu_ns()
+}
+
 /// This connection's statements of the most steps among those that ended in the last `within_us`, by fingerprint, as
 /// one line (`<fp> <steps>st×<calls> <ms>ms <text>; …`): a slow read's (reader_data).
 pub fn Db::turn_line(self : Db, within_us : Int64) -> String {

@@ -159,6 +159,31 @@ test("the real message bridge streams once, reuses immutable bytes, revalidates 
   } finally { stop(); port2.close(); }
 });
 
+test("explicit preconditions on a preview resource are checked against the service's current version", async (t) => {
+  const lastModified = "Tue, 01 Dec 2026 10:00:00 GMT";
+  const { port1, port2 } = new MessageChannel();
+  let changed = false;
+  let calls = 0;
+  const stop = bridge(port1, { station: "s", service: 1234, streams: true, call: async (_name, params, _bytes, progress) => {
+    calls++;
+    const headers = new Headers((params as { headers: [string, string][] }).headers);
+    assert.ok(headers.get("if-match") === '"v1"' || headers.get("if-unmodified-since") === lastModified);
+    const response = answer();
+    progress!({ head: { status: changed ? 412 : 200, headers: response.headers } });
+    if (!changed) progress!({ chunk: true }, response.body);
+    return { value: null };
+  } });
+  t.after(() => { stop(); port2.close(); });
+  const preconditions: [string, string][] = [["If-Match", '"v1"'], ["If-Unmodified-Since", lastModified]];
+  for (const [i, header] of preconditions.entries()) {
+    changed = false;
+    assert.equal((await requestPreview(port2, asked({ id: i * 2 + 1, headers: [header] }))).status, 200);
+    changed = true;
+    assert.deepEqual(await requestPreview(port2, asked({ id: i * 2 + 2, headers: [header] })), { status: 412, body: "" });
+  }
+  assert.equal(calls, 4);
+});
+
 test("a slow preview response cannot replace the asset from a newer reload", async () => {
   const { port1, port2 } = new MessageChannel();
   const started = Promise.withResolvers<void>();

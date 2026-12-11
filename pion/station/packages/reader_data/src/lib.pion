@@ -464,7 +464,7 @@ pub fn Reader::answer(self : Reader, line : String) -> Answer {
 /// for text responses (`bytes` last, MB-aligned numeric `id` formatting, header U+2028/U+2029 escaped,
 /// raw UTF-8 body bytes untouched) and `client.say_line` for error responses (`main.mbt:106-116`).
 /// A read that took this long says the statements of the most steps in it (`sql`, logged with it: station/src/read/pool.ts).
-let READ_SLOW_US : Int64 = 200000L
+pub let READ_SLOW_US : Int64 = 200000L
 
 pub fn say_answer(client : builders_core::ShellClient, ans : Answer, sql : String = "") -> Bool {
   let with_sql = fn(fields : Array[(String, base_codec::Json)]) -> Unit {
