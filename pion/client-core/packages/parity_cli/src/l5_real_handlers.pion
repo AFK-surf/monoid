@@ -790,6 +790,11 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
       sql::SqlResult::Ok(d) => d
       sql::SqlResult::Err(e) => return Some(err_resp("open failed: " + e.to_string()))
     }
+    // (the counts' tables and triggers made as an open makes them, `md_kept`'s with them: kept-cache.ts `openLogBytes`)
+    match store::ensure_log_bytes(db) {
+      sql::SqlResult::Err(e) => return Some(err_resp("log bytes: " + e.to_string()))
+      sql::SqlResult::Ok(_) => ()
+    }
     if j_s(args, "what") == "usage" {
       while store::count_logs_step(db) { }
       let out : Array[base_codec::Json] = []

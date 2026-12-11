@@ -1027,10 +1027,20 @@ pub fn MdStore::flush_in_burst(self : MdStore, b : sql::Burst) -> sql::SqlResult
   if !self.kept_there {
     match b.exec(sql_md_make()) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => {
-        self.kept_there = true
+      sql::SqlResult::Ok(_) => ()
+    }
+    // (its counts kept with it where the logs' are: `ensureMdKept(sql, counted)`)
+    let had = match b.all(sql_md_kept_triggers_had()) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => rs
+    }
+    for st in md_kept_bytes_of(had) {
+      match b.exec(st) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
       }
     }
+    self.kept_there = true
   }
   for i in 0..<touches.length() {
     let (tk, tat) = touches[i]
@@ -1046,10 +1056,24 @@ pub fn MdStore::flush_in_burst(self : MdStore, b : sql::Burst) -> sql::SqlResult
   }
   let mut size = match self.budget.size {
     Some(s) => s
-    None =>
-    match b.all(sql_md_total()) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => if rows.length() > 0 { sql::col_int(rows[0], 0) } else { 0 }
+    None => {
+      // (of their counts where every station's are kept, `log_bytes`: a row a chat or agent, not every tree read whole)
+      let counted = match b.all(sql_md_counted()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) =>
+        if rows.length() > 0 && sql::col_int(rows[0], 0) > 0 {
+          match b.all(sql_md_counted_done()) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(done) => done.length() > 0
+          }
+        } else {
+          false
+        }
+      }
+      match b.all(if counted { sql_md_total_counted() } else { sql_md_total() }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => if rows.length() > 0 { sql::col_int(rows[0], 0) } else { 0 }
+      }
     }
   }
   for i in 0..<puts.length() {

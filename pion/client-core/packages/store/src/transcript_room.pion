@@ -118,9 +118,20 @@ pub fn ensure_log_bytes(db : sql::Sql, tables_present : Option[Bool] = None) -> 
     Some(ready) => ready
     None => room_rows(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('log_bytes', 'log_bytes_done')", []).length() == 2
   }
+  // (the logs' triggers and the trees', and whether the trees are kept at all, in one read: an open's statements are few)
   let had : Map[String, String] = Map::new()
-  for r in room_rows(db, "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN ('entry', 'transcript')", []) {
-    had.set(sql::col_text(r, 0), sql::col_text(r, 1))
+  let mut md = false
+  for r in room_rows(db, "SELECT type, name, sql FROM sqlite_master WHERE (type = 'trigger' AND tbl_name IN ('entry', 'transcript', 'md_kept')) OR (type = 'table' AND name = 'md_kept')", []) {
+    if sql::col_text(r, 0) == "table" {
+      md = true
+    } else {
+      had.set(sql::col_text(r, 1), sql::col_text(r, 2))
+    }
+  }
+  let checked : Array[(String, String)] = []
+  for t in triggers { checked.push(t) }
+  if md {
+    for t in md_kept_triggers() { checked.push(t) }
   }
   let same = fn(name : String, statement : String) -> Bool {
     match had.get(name) {
@@ -128,7 +139,7 @@ pub fn ensure_log_bytes(db : sql::Sql, tables_present : Option[Bool] = None) -> 
       None => false
     }
   }
-  for t in triggers {
+  for t in checked {
     if !same(t.0, t.1) {
       all_same = false
     }
@@ -179,6 +190,13 @@ pub fn ensure_log_bytes(db : sql::Sql, tables_present : Option[Bool] = None) -> 
       return fail(shell::ShellError::{ message: "log count cursor" })
     }
   }
+  // (the trees' counts, where they are kept: let go of with the logs' above, or alone with a trigger of theirs made again)
+  if md {
+    match md_kept_bytes_made(db, had) {
+      sql::SqlResult::Err(e) => return fail(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
   match db.exec("COMMIT") {
     sql::SqlResult::Err(e) => fail(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
@@ -189,9 +207,15 @@ pub fn ensure_log_bytes(db : sql::Sql, tables_present : Option[Bool] = None) -> 
 /// core's thread) however many a station keeps; the TypeScript core's `countLogs` counts a station whole in one step.
 pub let COUNT_ROWS_STEP : Int = 256
 
-/// Each log table, the column its logs are kept by and the column numbering its items: its primary key's order.
+/// Each table counted in `log_bytes`, the column its logs are kept by and the column numbering its items within one: the
+/// logs' primary key's order, `md_kept`'s of its index `md_kept_of` (its trees by what they were read for, then by key).
 fn log_cursor_tables() -> Array[(String, String, String)] {
-  [("entry", "thread", "n"), ("transcript", "session", "i")]
+  [("entry", "thread", "n"), ("transcript", "session", "i"), ("md_kept", "of", "key")]
+}
+
+/// `logSize`: what a row of a table counted in `log_bytes` takes: the logs' characters of their JSON, a tree's `size`.
+fn log_size(table : String) -> String {
+  if table == "md_kept" { "size" } else { "length(json)" }
 }
 
 /// The station whose logs of `table` are being counted a part at a time here, with the last row counted (this core's
@@ -206,6 +230,7 @@ pub fn log_count_cursor_ddl() -> String {
 /// only while a station is counted in parts (`log_count_cursor_drop`): made by this core alone and never one
 /// `ensureLogBytes` looks at (`client/core-ts/src/db/schema.ts`), so the shared triggers stay byte for byte the same.
 pub fn log_count_cursor_triggers(table : String) -> Array[(String, String)] {
+  if table == "md_kept" { return md_count_cursor_triggers() }
   let mut key = ""
   let mut num = ""
   for t in log_cursor_tables() {
@@ -294,6 +319,8 @@ pub fn count_logs_part(db : sql::Sql, rows : Int = COUNT_ROWS_STEP) -> sql::SqlR
   if db.is_read_only() { return sql::SqlResult::Ok(false) }
   for tk in log_cursor_tables() {
     let (table, key, num) = tk
+    // (the trees where none is kept yet: none to count, and those kept from now on counted as they are kept)
+    if table == "md_kept" && room_rows(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'md_kept'", []).length() == 0 { continue }
     let params = [base_codec::json_str(table)]
     match db.all("SELECT 1 FROM log_bytes_done WHERE tbl = ? AND station = ''", params=params) {
       sql::SqlResult::Ok(rs) => if rs.length() > 0 { continue }
@@ -361,10 +388,10 @@ pub fn count_logs_part(db : sql::Sql, rows : Int = COUNT_ROWS_STEP) -> sql::SqlR
     let limit = base_codec::json_int(if rows < 1 { 1 } else { rows })
     let read = match at {
       None =>
-      db.all("SELECT " + key + ", " + num + ", length(json) FROM " + table + " WHERE station = ? ORDER BY " + key + ", " + num + " LIMIT ?", params=[s, limit])
+      db.all("SELECT " + key + ", " + num + ", " + log_size(table) + " FROM " + table + " WHERE station = ? ORDER BY " + key + ", " + num + " LIMIT ?", params=[s, limit])
       Some(a) =>
       db.all(
-        "SELECT " + key + ", " + num + ", length(json) FROM " + table + " WHERE station = ? AND (" + key + ", " + num + ") > (?, ?) ORDER BY " + key + ", " +
+        "SELECT " + key + ", " + num + ", " + log_size(table) + " FROM " + table + " WHERE station = ? AND (" + key + ", " + num + ") > (?, ?) ORDER BY " + key + ", " +
         num + " LIMIT ?",
         params=[s, a.1, a.2, limit],
       )
