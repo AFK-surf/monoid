@@ -88,13 +88,10 @@ pub struct PcState {
   /// The workspaces whose view, written whole, did not read back as written (a database that does not keep what this
   /// core writes of them): never made again in this run, so no making and the pages it tells drive each other round.
   unkept : Map[String, Bool]
-  /// The workspaces a page was told are not fresh (`pc_standing`) since they were last made: told again once made,
-  /// whether or not the making changed what is kept.
-  told : Map[String, Bool]
 }
 
 pub fn PcState::new() -> PcState {
-  PcState::{ rosters: Map::new(), scheduled: Map::new(), building: Map::new(), built: Map::new(), moved: Map::new(), gen: 0L, made: 0L, whole: Map::new(), unkept: Map::new(), told: Map::new() }
+  PcState::{ rosters: Map::new(), scheduled: Map::new(), building: Map::new(), built: Map::new(), moved: Map::new(), gen: 0L, made: 0L, whole: Map::new(), unkept: Map::new() }
 }
 
 fn PcState::clear(self : PcState) -> Unit {
@@ -106,7 +103,6 @@ fn PcState::clear(self : PcState) -> Unit {
   self.building.clear()
   self.built.clear()
   self.moved.clear()
-  self.told.clear()
 }
 
 fn ClientCore::pc_stamp(self : ClientCore, ws : String) -> String {
@@ -937,8 +933,6 @@ fn ClientCore::pc_standing(self : ClientCore, ws : String, roster : PcRoster) ->
     self.pc.built.set(ws, true)
   }
   if state != "fresh" {
-    // (said not fresh: told again once it is made, `pc_settle`)
-    self.pc.told.set(ws, true)
     self.pc_settle_soon(ws)
   }
   state
@@ -1122,8 +1116,10 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
       return
     }
   }
-  // (an overview written with nothing kept of it changed, the view whole already: no view written, no making counted)
-  let write_view = !more && (t.changed || !view_whole)
+  // (its view, the accounts counted in it: where it is whole of this roster already, written again by each turn that
+  // changed what is kept, more stations left marked or not, so what it counts is never behind what is committed, and
+  // not at all by a turn that changed nothing; where it is being made whole, written once none is left marked)
+  let write_view = if view_whole { t.changed } else { !more }
   if write_view {
     self.pc.gen = self.pc.gen + 1L
     match store::pc_put_view(b, ws, self.pc.gen, roster.sig) {
@@ -1138,34 +1134,29 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
     sql::SqlResult::Err(_) => return
     _ => ()
   }
+  // (a making that changed nothing is not counted: the list whole made of what is kept stands, `PwWhole.stamp`)
   if t.changed || write_view {
     self.pc.made = self.pc.made + 1L
   }
-  let told = self.pc.told.get(ws).is_some()
   if !more {
-    self.pc.told.remove(ws)
     self.pc.building.remove(ws)
     self.pc.built.set(ws, true)
-    if write_view {
-      // (the view written whole read back as written, or this run makes it no more: the pages that read it read the
-      // list made as before, and are told nothing more of it)
-      match store::pc_view_of(self.db, ws) {
-        sql::SqlResult::Ok(Some((gen, _))) if gen == self.pc.gen => ()
-        _ => {
-          self.pc.unkept.set(ws, true)
-          return
-        }
+  }
+  if write_view {
+    // (the view written read back as written, or this run makes it no more: the pages that read it read the list
+    // made as before, and are told nothing more of it)
+    match store::pc_view_of(self.db, ws) {
+      sql::SqlResult::Ok(Some((gen, _))) if gen == self.pc.gen => ()
+      _ => {
+        self.pc.unkept.set(ws, true)
+        return
       }
     }
   }
-  // (told only once committed: a transaction rolled back says nothing it did not keep; and only where what is kept
-  // changed or a page was told it was not fresh: a making that changed nothing says nothing to a page that read it
-  // fresh)
-  if t.changed || write_view || told {
-    self.push_subs_where(fn(tp : protocol::Topic) -> Bool {
-      (tp.name == "profileDetail" || tp.name == "profilePlaces" || tp.name == "profiles") && topic_scope(self, tp) == ws
-    })
-  }
+  // (told only once committed: a transaction rolled back says nothing it did not keep)
+  self.push_subs_where(fn(tp : protocol::Topic) -> Bool {
+    (tp.name == "profileDetail" || tp.name == "profilePlaces" || tp.name == "profiles") && topic_scope(self, tp) == ws
+  })
   if more {
     self.pc_settle_soon(ws)
   }
