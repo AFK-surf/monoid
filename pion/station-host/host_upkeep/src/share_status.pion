@@ -48,8 +48,9 @@ fn Sharing::keep_seen(self : Sharing) -> Unit {
 // Async events emitted by the Sharing actor to the sessions actor (`host_sessions`),
 // keeping SQLite strictly single-writer while avoiding any blocking on Sharing's thread.
 pub enum ShareEvent {
-  // Borrowed profile whose host could not lend (`share_lend.pion` `not_lent_for`): profile id.
-  BorrowUnavailable(String)
+  // Borrowed profile whose host could not lend (`share_lend.pion` `not_lent_for`): profile id, and whether its host
+  // answered that its login could not be renewed for now (`not_renewed_for`).
+  BorrowUnavailable(String, Bool)
   // Previously unreachable host answered a share RPC again (`note_host_reachability_seq`): host station id.
   HostRecovered(String)
   // Incoming peer `share.status` for a hosted profile: (profile_id, recheck, restricted_reason, peer_request).
@@ -111,10 +112,10 @@ pub fn ShareEventQueue::new() -> ShareEventQueue {
   }
 }
 
-pub fn ShareEventQueue::push_borrow_unavailable(self : ShareEventQueue, id : String) -> Unit {
+pub fn ShareEventQueue::push_borrow_unavailable(self : ShareEventQueue, id : String, not_renewed~ : Bool = false) -> Unit {
   if id == "" { return }
   let st = self.inner.lock()
-  st.borrow_unavailable.set(id, true)
+  st.borrow_unavailable.set(id, not_renewed)
   self.inner.unlock()
 }
 
@@ -145,7 +146,7 @@ pub fn ShareEventQueue::try_push_status_ask(
 pub fn ShareEventQueue::drain(self : ShareEventQueue) -> Array[ShareEvent] {
   let out : Array[ShareEvent] = []
   let st = self.inner.lock()
-  for id in st.borrow_unavailable.keys() { out.push(ShareEvent::BorrowUnavailable(id)) }
+  for id in st.borrow_unavailable.keys() { out.push(ShareEvent::BorrowUnavailable(id, st.borrow_unavailable.get(id).unwrap_or(false))) }
   st.borrow_unavailable.clear()
   for h in st.host_recovered.keys() { out.push(ShareEvent::HostRecovered(h)) }
   st.host_recovered.clear()
@@ -164,10 +165,10 @@ pub fn ShareEventQueue::drain(self : ShareEventQueue) -> Array[ShareEvent] {
   out
 }
 
-fn Sharing::emit_borrow_unavailable(self : Sharing, id : String) -> Unit {
+fn Sharing::emit_borrow_unavailable(self : Sharing, id : String, not_renewed~ : Bool = false) -> Unit {
   match self.lending.events {
     Some(q) => {
-      q.push_borrow_unavailable(id)
+      q.push_borrow_unavailable(id, not_renewed=not_renewed)
       self.wake_sessions()
     }
     None => ()

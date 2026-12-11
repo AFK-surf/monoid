@@ -393,6 +393,8 @@ fn pp_decision_reason(reason : String, n : Int, lang : String) -> Option[String]
 }
 
 /// `profile`: a profile with its last check in words, its models' makers and series, what it can do, and its trouble.
+pub fn exact_model_key(model : String) -> String { views::js_lower(views::js_trim(model)) }
+
 pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json {
   if !cj_is_obj(p) {
     return p
@@ -434,16 +436,18 @@ pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json 
   let group = profile_group(o)
   o = cj_with(o, "group", base_codec::json_str(group))
   o = cj_with(o, "groupTitle", base_codec::json_str(profile_group_title(group, lang)))
+  let allowlist = cj_string(o, "modelPolicy") == Some("allowlist")
+  let key_of = if allowlist { exact_model_key } else { model_key }
   let enabled = pp_strs(cj_at(o, "models"))
   let disabled = pp_strs(cj_at(o, "disabledModels"))
   let seen : Array[String] = []
   let all : Array[String] = []
   for i in 0..<enabled.length() {
-    seen.push(model_key(enabled[i]))
+    seen.push(key_of(enabled[i]))
     all.push(enabled[i])
   }
   for i in 0..<disabled.length() {
-    let k = model_key(disabled[i])
+    let k = key_of(disabled[i])
     if disabled[i] == "" || ch_has(seen, k) {
       continue
     }
@@ -453,13 +457,15 @@ pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json 
   let found_list = pp_strs(cj_at(check, "models"))
   let found : Array[String] = []
   for i in 0..<found_list.length() {
-    found.push(model_key(found_list[i]))
+    found.push(key_of(found_list[i]))
   }
   let makers : Array[(String, base_codec::Json)] = []
   for i in 0..<all.length() {
     base_codec::json_obj_set(makers, all[i], model_maker_said(Some(all[i]), base_codec::Json::Null, lang))
   }
-  let models_text = if all.length() == 0 {
+  let models_text = if allowlist {
+    i18n::tr(lang, "core-views.present.profile.models_allowlist", args=[("enabled", enabled.length().to_string()), ("total", all.length().to_string())])
+  } else if all.length() == 0 {
     i18n::tr(lang, "core-views.present.profile.no_models")
   } else if enabled.length() == all.length() {
     i18n::tr(lang, "core-views.present.profile.models", args=[("n", all.length().to_string())])
@@ -470,7 +476,7 @@ pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json 
   let added : Array[String] = []
   let named = pp_strs(cj_at(o, "named"))
   for i in 0..<named.length() {
-    if !ch_has(found, model_key(named[i])) {
+    if !ch_has(found, key_of(named[i])) {
       added.push(named[i])
     }
   }

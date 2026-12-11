@@ -496,7 +496,7 @@ pub fn pick_profile(
       return Err(missing())
     }
     for i in 0..<candidates.length() {
-      if !profile_refuses_model(candidates[i], model) {
+      if (candidates[i].allowed_models is None) && !profile_refuses_model(candidates[i], model) {
         serving.push(i)
       }
     }

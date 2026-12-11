@@ -208,7 +208,7 @@ fn client_trace_route(path : String) -> String {
     }
     let id = segment != "" && (after_collection || !word || !letters)
     after_collection = !id && match segment {
-      "sessions" | "threads" | "connects" | "profiles" | "logins" | "workspaces" | "stations" | "members" | "enrollments" | "accounts" => true
+      "sessions" | "threads" | "connects" | "profiles" | "logins" | "workspaces" | "stations" | "members" | "enrollments" | "accounts" | "asks" => true
       _ => false
     }
     if i > 0 {

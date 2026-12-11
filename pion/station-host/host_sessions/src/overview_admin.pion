@@ -285,6 +285,7 @@ fn build_overview_fields(
     ("shareAllowAuto", base_codec::json_bool(true)),
     ("profileDisabledModels", base_codec::json_bool(true)),
     ("profileModelDelta", base_codec::json_bool(true)),
+    ("profileModelPolicy", base_codec::json_bool(true)),
     ("profileWithheld", base_codec::json_bool(true)),
     ("agentEnv", agent_env_view(cfg)),
     ("modelMakers", catalog_model_makers(data, profiles_arr)),

@@ -165,7 +165,7 @@ decide() {
   # Run the station's Windows tests (ui-windows, station-win-arm64, station-win-arm64-tests) when only those tests change,
   # which plan no station (and release none on main).
   station_windows_test=false
-  if has '^test/stillfail-admin-wrapper\.test\.ts$|^station/test/(runner-windows|terminals|job-cli|windows-handoff|remote-windows-paths|ui-live)\.test\.ts$|^pion/station-host/(tests/windows_lifecycle\.mjs|host_upkeep/native/command_win_test\.c|host_runtime/native/tree_win_test\.c|host_main/native/identity_win_test\.c)$'; then station_windows_test=true; fi
+  if has '^test/stillfail-admin-wrapper\.test\.ts$|^station/test/(runner-windows|terminals|job-cli|windows-handoff|remote-windows-paths|ui-live)\.test\.ts$|^pion/station-host/(tests/windows_lifecycle\.mjs|host_upkeep/native/command_win_test\.c|host_upkeep/native/memory_watch_win_test\.c|host_runtime/native/tree_win_test\.c|host_main/native/identity_win_test\.c)$'; then station_windows_test=true; fi
   # Branch PR non-blocking signal: run side rigs + locks-moved suites when core-ts auth/host/protocol/lock/vault paths, station lock paths, or e2e harnesses change.
   # (a branch: the real core cold started under the pure-Pion web app, to its sign-in page: pipeline.yml's check-cold-start)
   cold_start=false

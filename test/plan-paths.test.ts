@@ -52,6 +52,7 @@ test("the station host's Windows tests alone run them on Windows, releasing no s
     "station/test/ui-live.test.ts",
     "pion/station-host/tests/windows_lifecycle.mjs",
     "pion/station-host/host_upkeep/native/command_win_test.c",
+    "pion/station-host/host_upkeep/native/memory_watch_win_test.c",
     "pion/station-host/host_runtime/native/tree_win_test.c",
     "pion/station-host/host_main/native/identity_win_test.c",
   ]) {

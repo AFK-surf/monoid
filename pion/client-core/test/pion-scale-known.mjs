@@ -54,8 +54,6 @@ export const KNOWN_RUN = {
   "chats | stations | cbf769503e95152e | calls": 15,
   "connect | chats | f8a1423f2dbf18c0 | steps": 1522,
   "connect | chats | f8a1423f2dbf18c0 | stepsMax": 1522,
-  "devices | stations | * | perOutCalls": 26,
-  "devices | stations | * | perOutSteps": 390,
   "fleet | chats | 27b20984e9467050 | steps": 529,
   "fleet | chats | 27b20984e9467050 | stepsMax": 632,
   "fleet | chats | 483854e5a678ceb7 | steps": 155,
@@ -72,10 +70,6 @@ export const KNOWN_RUN = {
   "modelCache | stations | 52d7e567bb4eb7e2 | stepsPerG": 9747,
   "modelCache/h6 | stations | 52d7e567bb4eb7e2 | steps": 9747,
   "modelCache/h6 | stations | 52d7e567bb4eb7e2 | stepsMax": 9747,
-  "otherPresets | stations | 208b8ef6726d7642 | calls": 77,
-  "otherPresets | stations | 2dea77afe10acc54 | calls": 63,
-  "otherPresets | stations | eabbc02f97af4ddb | calls": 26,
-  "profilesOverview | stations | * | perOutCalls": 28,
   "profilesOverview | stations | * | perOutSteps": 10122,
   "profilesOverview | stations | 52d7e567bb4eb7e2 | stepsPerG": 9747,
   "project | chats | a6a7f40aed108e97 | steps": 10449,
@@ -86,12 +80,10 @@ export const KNOWN_RUN = {
   "projects | stations | a6a7f40aed108e97 | calls": 15,
   "search | messages | 20b17f23098d5937 | calls": 8,
   "search | stations | 20b17f23098d5937 | calls": 15,
-  "search | stations | 57e14a71fabb2204 | calls": 27,
   "search | stations | 73f69479692acd80 | calls": 27,
   "search | stations | 7c4f6c846217003a | calls": 27,
   "search | stations | bbab11d12e271074 | calls": 27,
   "search | stations | c98d03fcc610badc | calls": 24,
-  "search | stations | eabbc02f97af4ddb | calls": 31,
   "settings | stations | 42302604cbbbd0eb | steps": 481,
   "settings | stations | 42302604cbbbd0eb | stepsMax": 481,
   "stationMove chats most | stations | 0ef1b4a4a0feb376 | calls": 17,
@@ -113,33 +105,7 @@ export const KNOWN_RUN = {
 
 export const GROWS_RUN = {};
 
-export const FULLSCAN = {
-  "chatPeek | chats | 57e14a71fabb2204 | fullscan": 2,
-  "chatPeek | messages | 57e14a71fabb2204 | fullscan": 2,
-  "chatPeek | people | 57e14a71fabb2204 | fullscan": 2,
-  "chatPeek | profiles | 57e14a71fabb2204 | fullscan": 2,
-  "chatPeek | stations | 57e14a71fabb2204 | fullscan": 2,
-  "chatRow | chats | 57e14a71fabb2204 | fullscan": 2,
-  "chatRow | messages | 57e14a71fabb2204 | fullscan": 2,
-  "chatRow | people | 57e14a71fabb2204 | fullscan": 2,
-  "chatRow | profiles | 57e14a71fabb2204 | fullscan": 2,
-  "chatRow | stations | 57e14a71fabb2204 | fullscan": 2,
-  "chatSearch | chats | 57e14a71fabb2204 | fullscan": 16,
-  "chatSearch | messages | 57e14a71fabb2204 | fullscan": 16,
-  "chatSearch | people | 57e14a71fabb2204 | fullscan": 16,
-  "chatSearch | profiles | 57e14a71fabb2204 | fullscan": 16,
-  "chatSearch | stations | 57e14a71fabb2204 | fullscan": 16,
-  "search | chats | 57e14a71fabb2204 | fullscan": 38,
-  "search | messages | 57e14a71fabb2204 | fullscan": 38,
-  "search | people | 57e14a71fabb2204 | fullscan": 38,
-  "search | profiles | 57e14a71fabb2204 | fullscan": 38,
-  "search | stations | 57e14a71fabb2204 | fullscan": 54,
-  "workspaceMarks | chats | 57e14a71fabb2204 | fullscan": 2,
-  "workspaceMarks | messages | 57e14a71fabb2204 | fullscan": 2,
-  "workspaceMarks | people | 57e14a71fabb2204 | fullscan": 2,
-  "workspaceMarks | profiles | 57e14a71fabb2204 | fullscan": 2,
-  "workspaceMarks | stations | 57e14a71fabb2204 | fullscan": 2,
-};
+export const FULLSCAN = {};
 
 /// What each statement the tables name is (its fingerprint; `*` a whole way's), and who mends it.
 export const WHY = {
@@ -147,14 +113,10 @@ export const WHY = {
     "The journey's steps for each byte it sends grow with the chats or stations: led by 50dada2a314aba94 (the chat list's counts read over every chat of each station), not a defect of its own. Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "0ef1b4a4a0feb376":
     "Run once a station or a row more as the data grows (station). Mender: none yet; the database performance line orders it by what core.held shows in use.",
-  "208b8ef6726d7642":
-    "Run once a station or a row more as the data grows (workspace_pref). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "20b17f23098d5937":
     "Run once a station or a row more as the data grows (chat). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "27b20984e9467050":
     "Its steps a run grow with the data (chat); run once a station or a row more as the data grows (chat). Mender: none yet; the database performance line orders it by what core.held shows in use.",
-  "2dea77afe10acc54":
-    "Run once a station or a row more as the data grows (workspace). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "2e148402689f5913":
     "Run only at the larger size (chat). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "35618379633fe8d7":
@@ -167,8 +129,6 @@ export const WHY = {
     "Its steps a run grow with the data (chat); run once a station or a row more as the data grows (chat). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "52d7e567bb4eb7e2":
     "Its steps a run grow with the data (json_each, station). Mender: none yet; the database performance line orders it by what core.held shows in use.",
-  "57e14a71fabb2204":
-    "Reads workspace whole (a full scan) as the way is answered; run once a station or a row more as the data grows (workspace). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "67fabeb8c86340ff":
     "Its steps a run grow with the data (draft, json_each). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "73f69479692acd80":
@@ -201,8 +161,6 @@ export const WHY = {
     "Its steps a run grow with the data (station). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "e05f06de6ed2962b":
     "The chat list's counts (count, state) of every station in one statement, over every listed chat of each by chat_listed. Counted as read: linear in the chats; to become a count kept as rows are written. Mender: none yet; the database performance line orders it by what core.held shows in use.",
-  "eabbc02f97af4ddb":
-    "Run once a station or a row more as the data grows (account_doc). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "f8a1423f2dbf18c0":
     "Its steps a run grow with the data (session). Mender: none yet; the database performance line orders it by what core.held shows in use.",
 };

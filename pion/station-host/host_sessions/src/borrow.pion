@@ -63,10 +63,10 @@ fn Borrowing::drain_events(self : Borrowing) -> Array[host_upkeep::ShareEvent] {
 
 // Whether profile `id` is a copy of another station's subscription, whose login its host lends each process (a copy
 // of a profile with a key runs on that key).
-fn borrowed_profile(w : World, data : String, id : String) -> Bool {
+fn borrowed_profile(w : World, data : String, id : String, for_slot~ : Bool = false) -> Bool {
   match disk_json(w,data + "/config.json") {
     Ok(cfg) => match prop(cfg,"profiles") {
-      Arr(entries) => { for j in entries { if field(j,"id") == id { return prop(prop(j,"share"),"borrowed") is Bool(true) && field(prop(j,"access"),"kind") == "subscription" } }; false }
+      Arr(entries) => { for j in entries { if field(j,"id") == id { return prop(prop(j,"share"),"borrowed") is Bool(true) && (field(prop(j,"access"),"kind") == "subscription" || (for_slot && field(j,"modelPolicy") == "allowlist")) } }; false }
       _ => false
     }
     Err(_) => false
@@ -121,7 +121,7 @@ fn Borrowing::waits(self : Borrowing, w : World, owner : TurnOwner, profile : St
 // Claims a cross-station concurrency slot for a borrowed subscription before starting a turn.
 // Returns true while the claim is in flight or the account is capped (waits until slot_freed or SLOT_CAPPED_TTL_MS).
 fn Borrowing::waits_slot(self : Borrowing, w : World, owner : TurnOwner, session : String, profile : String, force : Bool) -> Bool {
-  if !borrowed_profile(w,owner.data,profile) { return false }
+  if !borrowed_profile(w,owner.data,profile,for_slot=true) { return false }
   if self.slot_held.get(session) == Some(profile) { return false }
   let now = clock_now_ms(w)
   if !force {
