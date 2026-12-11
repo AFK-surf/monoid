@@ -485,6 +485,23 @@ test "fresh schema: template pool is bounded at 16 entries and closes evicted ha
   fsp_assert(kept > 0 && kept <= 16, "template pool bounded at 16, got " + kept.to_string())
 }
 
+test "fresh schema: anonymous temp db (empty path) takes fast path without locking_mode error" {
+  let now_ms = 1796955000011L
+  let db = match sql_db::Db::create("") {
+    Ok(d) => d
+    Err(e) => panic("open anonymous temp db: " + e.message)
+  }
+  let ran = fsp_init(db, now_ms)
+  fsp_assert(fsp_given(ran), "anonymous temp db took backup fast path (" + ran.to_string() + " statements)")
+  fsp_assert(db.has_schema("table", "sessions").unwrap_or(false), "anonymous temp db has sessions table")
+  let lm = db.all_rows("PRAGMA locking_mode", []).unwrap_or([])
+  fsp_assert(
+    lm.length() > 0 && sql_db::stringify_json(lm[0][0]) == "\"normal\"",
+    "anonymous temp db stayed in normal locking mode",
+  )
+  db.close()
+}
+
 /// Every `.pion` file of a package's sources under `dir` (not a `*_test.pion` one, nor a test program's under a
 /// `tests` directory) that names `word`, as `root`-relative paths.
 fn fsp_naming(root : String, dir : String, word : String, out : Array[String]) -> Unit {

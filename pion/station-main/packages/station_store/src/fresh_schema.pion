@@ -70,6 +70,27 @@ fn fresh_pragma_str(db : sql_db::Db, sql : String) -> Result[String, sql_db::Sql
   }
 }
 
+/// Whether the `main` database is backed by a named file path (non-empty `file` column in `PRAGMA database_list`).
+/// Both `:memory:` and anonymous temp databases (`Db::create("")`) report `""` and cannot be opened by another
+/// connection, so they do not need `PRAGMA locking_mode = EXCLUSIVE` (and SQLite ignores `NORMAL` after `EXCLUSIVE`
+/// on anonymous temp databases).
+fn fresh_is_named_file_db(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  let rows = db.all_rows("PRAGMA database_list", [])?
+  for i in 0..<rows.length() {
+    if rows[i].length() >= 3 {
+      match (rows[i][1], rows[i][2]) {
+        (base_codec::Json::Str(name), base_codec::Json::Str(file)) => {
+          if name == "main" {
+            return Ok(file.length() > 0)
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  Ok(false)
+}
+
 /// What a copy of a store carries besides its rows and schema, as a key beside `now_ms`.
 fn fresh_schema_key(db : sql_db::Db, now_ms : Int64) -> Result[String, sql_db::SqlError] {
   let parts = [now_ms.to_string()]
@@ -198,7 +219,7 @@ fn fresh_schema_given(db : sql_db::Db, now_ms : Int64, cur_ver : Int) -> Result[
   }
   let orig_lm = fresh_pragma_str(db, "PRAGMA locking_mode")?
   let orig_jm = fresh_pragma_str(db, "PRAGMA journal_mode")?
-  let took_exclusive = (orig_lm == "normal" || orig_lm == "NORMAL") && orig_jm != "memory" && orig_jm != "MEMORY"
+  let took_exclusive = (orig_lm == "normal" || orig_lm == "NORMAL") && fresh_is_named_file_db(db)?
   if took_exclusive {
     match db.all_rows("PRAGMA locking_mode = EXCLUSIVE", []) {
       Ok(_) => ()
