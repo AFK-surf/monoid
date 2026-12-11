@@ -329,13 +329,23 @@ pub fn receive(text : String, bytes : Option[Bytes]) -> Unit {
 /// a call's answer and what that does). What runs of its effects as the signals' batch ends is in neither: a message
 /// handed to `receive` is taken in a batch of its own (invar's messages.pion `hand_on`), ended as `receive` returns; one
 /// taken by `receive_said` is in none, so its effects run as it is taken, in `apply`.
-fn work_noted(step : String, what : String, began : Double) -> Unit {
+fn work_noted(step : String, what : String, ms : Double) -> Unit {
+  hostapi::work_took(note_name(step, what), ms)
+}
+
+///|
+/// How long a part begun at `began` (@hostapi.work_began's) took, where it is long enough to be told (work_noted); -1
+/// else, and where nobody listens. Its caller names the part only then, as @hostapi.work_part does: a message as short
+/// as most is named by nobody, nothing made for it.
+fn work_long(began : Double) -> Double {
   if began < 0.0 {
-    return
+    return -1.0
   }
   let ms = hostapi::work_began() - began
   if ms >= work_named_ms {
-    hostapi::work_took(note_name(step, what), ms)
+    ms
+  } else {
+    -1.0
   }
 }
 
@@ -521,8 +531,9 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double) -> Unit {
     _ => {
       let began = hostapi::work_began()
       let parsed = parse_wire_json(text)
-      if began >= 0.0 {
-        work_noted("decode", match parsed { Some(m) => client.perf_name_seen(m), Option::None => "?" }, began)
+      let ms = work_long(began)
+      if ms >= 0.0 {
+        work_noted("decode", match parsed { Some(m) => client.perf_name_seen(m), Option::None => "?" }, ms)
       }
       match parsed { Some(x) => x, Option::None => return }
     }
@@ -530,7 +541,10 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double) -> Unit {
   let began = hostapi::work_began()
   let what = client.perf_name(msg)
   take(msg, bytes)
-  work_noted("apply", what, began)
+  let ms = work_long(began)
+  if ms >= 0.0 {
+    work_noted("apply", what, ms)
+  }
   if t0 >= 0.0 {
     perf_in(what, text, bytes, ffi_now() - t0)
   }
@@ -732,19 +746,26 @@ fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
   let msg = match parse_wire_json(text) {
     Some(x) => x
     Option::None => {
-      work_noted("decode", "?", began)
+      let ms = work_long(began)
+      if ms >= 0.0 {
+        work_noted("decode", "?", ms)
+      }
       return false
     }
   }
-  if began >= 0.0 {
-    work_noted("decode", client.perf_name_seen(msg), began)
+  let ms = work_long(began)
+  if ms >= 0.0 {
+    work_noted("decode", client.perf_name_seen(msg), ms)
   }
   match msg {
     codec::Json::Object(m) if !collections::ordered_map_contains_mapkey(m, "mbui_auth") && !collections::ordered_map_contains_mapkey(m, "clocked") && (client.topic_said(m) || client.call_said(m)) => {
       let began = hostapi::work_began()
       let what = client.perf_name(msg)
       take(msg, bytes)
-      work_noted("apply", what, began)
+      let ms = work_long(began)
+      if ms >= 0.0 {
+        work_noted("apply", what, ms)
+      }
       if t0 >= 0.0 {
         perf_in(what, text, bytes, ffi_now() - t0)
       }

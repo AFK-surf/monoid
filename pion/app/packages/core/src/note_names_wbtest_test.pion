@@ -1,5 +1,7 @@
 import "codec"
 import "collections"
+import "hostapi"
+import "signals"
 
 ///|
 fn nn_must(ok : Bool, what : String) -> Unit {
@@ -105,4 +107,38 @@ test "perf_name_seen names an answer and keeps its call's name for perf_name aft
   nn_must(c.perf_name_seen(answer) == "answer chat.read", "seen again: kept")
   nn_must(c.perf_name(answer) == "answer chat.read", "taken")
   nn_must(c.perf_name(answer) == "answer ?", "taken: let go of")
+}
+
+///|
+test "receive_said_now and receive name each step by its message: a topic's value taken as it comes, a call's answer left for receive" {
+  // (the journal's clock, a ms on at each reading: each step 1 ms long, told with the name it is said by)
+  let clock = signals::ref_new(0.0)
+  let notes : Array[(String, Double)] = []
+  hostapi::work_noted_by(Some((fn() {
+    clock.v = clock.v + 1.0
+    clock.v
+  }, fn(what, ms) { notes.push((what, ms)) })))
+  serve(fn(_) { () }) |> ignore
+  // a topic's value: taken as it comes (topic_said), both steps said by it
+  let sub = subscribe("newChat")
+  let value = "{\"id\":\{sub.id},\"value\":{\"rows\":[]}}"
+  nn_must(receive_said_now(value, Option::None), "a topic's value is taken as it comes")
+  nn_must(notes.length() == 2, "two steps: \{notes.length()}")
+  nn_must(notes[0].0 == "core decode topic newChat value" && notes[0].1 >= 1.0, "decode: \{notes[0].0} \{notes[0].1}")
+  nn_must(notes[1].0 == "core apply topic newChat value" && notes[1].1 >= 1.0, "apply: \{notes[1].0} \{notes[1].1}")
+  // a call's answer no `said` names: parsed as it comes, left for `receive`, which takes it unparsed again
+  notes.clear()
+  let id = client.next_id
+  call("chat.read", on_done=fn(_) { () })
+  let answer = "{\"id\":\{id},\"ok\":null}"
+  nn_must(!receive_said_now(answer, Option::None), "an answer no `said` names is left for receive")
+  nn_must(parsed_left.v is Some(_), "left parsed")
+  nn_must(notes.length() == 1 && notes[0].0 == "core decode answer chat.read", "decode by its call: \{notes.length()}")
+  receive(answer, Option::None)
+  nn_must(parsed_left.v is Option::None, "taken unparsed again")
+  nn_must(notes.length() == 2 && notes[1].0 == "core apply answer chat.read" && notes[1].1 >= 1.0, "apply by its call, not answer ?: \{notes.length()}")
+  let taken = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(id.to_double(), Option::None)), ("ok", codec::Json::Null)]))
+  nn_must(client.perf_name(taken) == "answer ?", "its call's name let go of once taken")
+  hostapi::work_noted_by(Option::None)
+  serve_end()
 }
