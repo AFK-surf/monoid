@@ -804,6 +804,8 @@ pub fn ClientCore::new(
   router.set_gen_of(fn(topic : protocol::Topic) -> (Int64, Int64) {
     (auth.auth_gen_of(topic).to_int64(), auth.vault_gen_of(topic).to_int64())
   })
+  // (a new chat's page asked again answered what it was sent last, where it holds: `cc_new_chat_retained.pion`)
+  core.install_new_chat_retained()
   if shared_auth.is_none() {
     auth.set_station_ws_resolver(fn(st : String) -> String {
       core.membership.station_workspace(st, fallback_ws=core.workspace)

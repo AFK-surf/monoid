@@ -57,8 +57,14 @@ test "runtime store: shared heavy projections coalesce, open immediately and cat
   runtime_integration_must(reads[0] == idle, "the idle heavy page performs no projection within 60 seconds")
   pion_rt_test_emitted_clear()
   refresh_test_sub(h, sess, 203, choose)
-  runtime_integration_must(reads[0] == idle + one, "reopen makes the idle page again")
+  // (the page let go of last, 202's, was made with the station picked then, the one picked again since: it is
+  // answered at once, what it was made of read once, and made again after as a background step:
+  // `cc_new_chat_retained.pion`)
+  runtime_integration_must(reads[0] == idle + 1, "reopen answers the kept page, checked once, made in no projection")
   runtime_integration_must(emitted("\"id\":203,\"value\"") == 1 && emitted("\"kept\":\"" + IT_ST2 + "\"") == 1, "reopen immediately sees the committed choice")
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(reads[0] == idle + 1 + one, "the reopened page is made again after, once: idle " + idle.to_string() + " one " + one.to_string() + " now " + reads[0].to_string())
 }
 
 fn read_other_workspace_during_me_change(observed : Bool) -> Int {
