@@ -553,8 +553,8 @@ fn MemberReadLane::run(self : MemberReadLane, w : World, conn : ReadConn, job : 
     Read(r) => r.run(w, conn, clock_now_ms(w))
     Line(l) => l.run(w, conn, clock_now_ms(w))
     Whole(b) => b.run(w, conn, clock_now_ms(w))
-    SharedOf(j) => j.execute(conn, clock_now_ms(w), bring=Some(BringBudget::lane(w, false, waits=true)))
-    SessionsOf(j) => j.execute(conn, clock_now_ms(w), bring=Some(BringBudget::lane(w, false, waits=true)))
+    SharedOf(j) => j.execute(conn, clock_now_ms(w), bring=Some(lane_events_bring_budget()))
+    SessionsOf(j) => j.execute(conn, clock_now_ms(w), bring=Some(lane_events_bring_budget()))
     JobsEnds(j) => j.run_on(conn)
   }
   // (a read that left its snapshot open, or a step its write, as `builder_loop` guards: the next read starts afresh)
@@ -833,9 +833,9 @@ struct BringBudget {
   said_ms : Int64
 }
 
-/// A member's read on the lane (`waits` the events' reads, which waited on the wait pool before).
-fn BringBudget::lane(w : World, shown : Bool, waits~ : Bool = false) -> BringBudget {
-  BringBudget::with_clock(fn() -> Int64 { clock_now_ms(w) }, shown, waits=waits)
+/// A member's read on the lane.
+fn BringBudget::lane(w : World, shown : Bool) -> BringBudget {
+  BringBudget::with_clock(fn() -> Int64 { clock_now_ms(w) }, shown)
 }
 
 fn BringBudget::with_clock(now : () -> Int64, shown : Bool, waits~ : Bool = false) -> BringBudget {
@@ -845,6 +845,13 @@ fn BringBudget::with_clock(now : () -> Int64, shown : Bool, waits~ : Bool = fals
 /// What a wait pool's read brings on: all of it, waiting as long as it takes (comma_outflow_job.pion).
 fn BringBudget::whole() -> BringBudget {
   BringBudget::{ steps: 2147483647, until: 9223372036854775807L, now: fn() -> Int64 { 0L }, shown: false, waits: true, said_ms: 0L }
+}
+
+/// The bring budget `MemberReadLane::run` gives `SharedOf` and `SessionsOf` event reads: unbounded steps and wall
+/// time (still bounded by each job's `CancelToken` and handover drain deadline) so heavy load never triggers
+/// `BRING_OVER` 503 and `fail_shared()`.
+fn lane_events_bring_budget() -> BringBudget {
+  BringBudget::whole()
 }
 
 /// Whether one more step may be taken (counted as it is).
