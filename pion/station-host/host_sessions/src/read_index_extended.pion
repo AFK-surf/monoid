@@ -252,6 +252,16 @@ fn ReadIndexBuilder::prepare_outflow_chats(self : ReadIndexBuilder, scopes : Arr
   self.prepare_keys(keys, cancel)
 }
 
+fn ReadIndexBuilder::prepare_cc_sessions(self : ReadIndexBuilder, sessions : Array[String], cancel : host_runtime::CancelToken) -> Result[Unit, String] {
+  let keys : Array[String] = []
+  for s in sessions { keys.push(KEY_CC_SESSION_PREFIX + s) }
+  self.prepare_keys(keys, cancel)
+}
+
+fn ReadIndexBuilder::prepare_job_name_first(self : ReadIndexBuilder, origin : String, thread : Int64, cancel : host_runtime::CancelToken) -> Result[Unit, String] {
+  self.wait_key(job_name_first_key(origin, thread), cancel)
+}
+
 fn step_recent_chat_key(db : sql_db::Db, raw : String) -> Result[Bool, builders_core::StepError] {
   let (ws, home) = parse_recent_chat_scope_key(raw)
   let prep = builders_recent::Preparation::new(db, limit=64)?
