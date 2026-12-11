@@ -129,8 +129,9 @@ fresh() { case "$level" in 0) echo "$every" ;; 1) echo $((every * 2)) ;; *) echo
 # cannot be written changes nothing but that each waiter asks itself.
 store=${XDG_CACHE_HOME:-$HOME/.cache}/stillfail-github-ci
 mkdir -p "$store" 2> /dev/null || store=
-# (a PR's or a commit's look a day old is no one's any more)
-[ -z "$store" ] || find "$store" -maxdepth 1 -name '*.json*' -mtime +1 -exec rm -f {} + 2> /dev/null || :
+# (a PR's or a commit's look a day old, or a lock an hour old, is no one's any more)
+[ -z "$store" ] || find "$store" -mindepth 1 -maxdepth 1 \( -name '*.json*' -mtime +1 -o -name '*.lock' -mmin +60 \) \
+  -exec rm -rf {} + 2> /dev/null || :
 key=$store/pr-${repo%%/*}@${repo#*/}-$pr
 
 # A look, as one JSON: {sha, cross, more, checks: [{name, bucket, link, id}], runs: [{name, status, conclusion, url}]},

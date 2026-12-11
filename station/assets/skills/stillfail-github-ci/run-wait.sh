@@ -118,8 +118,9 @@ fresh() { case "$level" in 0) echo "$every" ;; 1) echo $((every * 2)) ;; *) echo
 # or the limit reached; a directory not written changes nothing) ----
 store=${XDG_CACHE_HOME:-$HOME/.cache}/stillfail-github-ci
 mkdir -p "$store" 2> /dev/null || store=
-# (a PR's or a commit's look a day old is no one's any more)
-[ -z "$store" ] || find "$store" -maxdepth 1 -name '*.json*' -mtime +1 -exec rm -f {} + 2> /dev/null || :
+# (a PR's or a commit's look a day old, or a lock an hour old, is no one's any more)
+[ -z "$store" ] || find "$store" -mindepth 1 -maxdepth 1 \( -name '*.json*' -mtime +1 -o -name '*.lock' -mmin +60 \) \
+  -exec rm -rf {} + 2> /dev/null || :
 
 # (each run's commit by its place among the arguments: macOS's bash 3.2 has no associative array)
 shas=()
