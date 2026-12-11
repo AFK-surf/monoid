@@ -62,7 +62,8 @@
 //    answer), `holds` (held, not gone on or not closed until it comes) or `none` (its callback reads nothing of it:
 //    `answer_unread` or one written empty, nothing else; saying `why`). A callback is whatever is given in its place,
 //    `call_bytes`' too: one written there, one named, one handed on. Which of `fails` and `holds` a callback is is
-//    judged by hand as it is said, never checked here. Rule 8 finds the calls by how they are written (the call forms
+//    judged by hand as it is said, but for a site given only worded `done` (no callback of its own), which only says
+//    and so is `fails` alone (`doneOnly`). Rule 8 finds the calls by how they are written (the call forms
 //    `waitSites` lists, the carriers `WAIT_CARRIERS` names): a call made another way is not held.
 //    The holds are counted by what they wait on (the station's answer; what could be shown at once but whose page its
 //    answer decides, saying `why`; the core's on the device; what could be shown at once), each count at most
@@ -921,7 +922,7 @@ function checkWriteClasses(classes, names, putOps, todoMost = TODO_MOST) {
 // (what the core answers on the device with no station or cloud asked: `local`, `outbox`, `carried`, a Core thread's
 // round trip a person still waits through when the core is busy); `unshown` (what could be shown at once).
 const HOLDS_ON = { server: "server", local: "device", outbox: "device", carried: "device" };
-const HOLDS_MOST = { server: 158, excepted: 3, device: 45, unshown: 19 };
+const HOLDS_MOST = { server: 120, excepted: 3, device: 45, unshown: 5 };
 const WAITS_FILE = "answer-waits.json";
 // A callback that reads nothing of its answer.
 const UNREAD_CB = /^(?:(?:sfbase::)?answer_unread|fn\s*\([^()]*\)\s*\{\s*\})$/;
@@ -939,7 +940,8 @@ const WAIT_CARRIERS = [
 /// given that runs on its answer: `(x.call)("<name>", params, fn…)`, `core::call(…, on_done=…)`, `settings::act(…,
 /// then=…)` or `done=…` (its words said only once through; `act(` in `settings`), `sfbase::act(…, ok=…)` (`act(` in `sfbase`), or one with `done`/`done_run` but not
 /// `at_once=true`; a callback is whatever is given in its place (one written there, one named, one handed on). Each
-/// `{ key, rel, line, name, cb }`, `name` the literal called or the expression naming it, `cb` the callback's text; `key` is
+/// `{ key, rel, line, name, cb, doneOnly }`, `name` the literal called or the expression naming it, `cb` the callback's text,
+/// `doneOnly` where all it waits for is a worded `done` (no `then`, `ok` or `done_run`); `key` is
 /// `<file> <function> <name>` (`#2`… for the same again in one function).
 function waitSites(files, read) {
   const sites = [];
@@ -960,6 +962,7 @@ function waitSites(files, read) {
       let name;
       let waits;
       let cb = "";
+      let doneOnly = false;
       // (a callback is whatever is given in its place: a function written there, one named, one handed on)
       const given = (i) => args.length > i && args[i] !== "";
       if (m[1]) {
@@ -975,11 +978,13 @@ function waitSites(files, read) {
         // (`done` worded: its words and haptic come only once it went through, read with `then` whatever their order)
         waits = arg("then") !== undefined || worded("done");
         cb = [arg("then"), worded("done") ? arg("done") : undefined].filter((a) => a !== undefined).join(" ; ");
+        doneOnly = arg("then") === undefined && worded("done");
       } else if (m[3] === "sfbase::act" || (!m[3] && rel.startsWith("sfbase/"))) {
         name = args[3];
         const later = !args.some((a) => /^at_once\s*=\s*true$/.test(a));
         waits = arg("ok") !== undefined || (later && (worded("done") || arg("done_run") !== undefined));
         cb = [arg("ok"), later && worded("done") ? arg("done") : undefined, later ? arg("done_run") : undefined].filter((a) => a !== undefined).join(" ; ");
+        doneOnly = arg("ok") === undefined && arg("done_run") === undefined && later && worded("done");
       } else continue;
       if (!waits || name === undefined) continue;
       const fn = [...code.slice(0, m.index).matchAll(/^(?:pub\s+)?fn\s+(?:\w+::)?(\w+)/gm)].pop()?.[1] ?? "";
@@ -989,7 +994,7 @@ function waitSites(files, read) {
       const base = `${rel} ${fn} ${said}`;
       const n = (seen.get(base) ?? 0) + 1;
       seen.set(base, n);
-      sites.push({ key: n > 1 ? `${base} #${n}` : base, rel, line: text.slice(0, m.index).split("\n").length, name: lit ? lit[1] : null, args, cb: cb.replace(/^\w+\s*=\s*/, "").replace(/\s+/g, " ").trim() });
+      sites.push({ key: n > 1 ? `${base} #${n}` : base, rel, line: text.slice(0, m.index).split("\n").length, name: lit ? lit[1] : null, args, cb: cb.replace(/^\w+\s*=\s*/, "").replace(/\s+/g, " ").trim(), doneOnly });
     }
   }
   return sites;
@@ -1027,6 +1032,11 @@ function checkWaits(waits, sites, classes, most = HOLDS_MOST) {
       continue;
     }
     const why = typeof w.why === "string" && w.why.trim() !== "";
+    // (given only worded `done`: what its answer brings is only said, its words and haptic once it went through)
+    if (s.doneOnly && w.wait !== "fails") {
+      errors.push(`${WAITS_FILE}: \`${s.key}\` (pion/app/packages/${s.rel}:${s.line}) is given only a worded \`done\` (no \`then\`, \`ok\` or \`done_run\`): its answer is only said, so it \`fails\``);
+      continue;
+    }
     if (w.wait === "none") {
       // (only a callback seen to read nothing: \`answer_unread\` or one written empty; one named or handed on is judged
       // \`fails\` or \`holds\` by what it does)
@@ -1283,7 +1293,7 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert([...putOpsOf('let PUT_OPS : Array[String] = [\n  "a.set", "b.go",\n]')].join() === "a.set,b.go", "PUT_OPS read");
   // Rule 8.
   const app = {
-    "p/src/a.pion": 'fn go(src : Source) -> Unit {\n  (src.call)("w.put", p, fn(r) { shut() })\n  (src.call)("w.put", p, fn(r) { () })\n  (src.call)("r.get", p, fn(r) { show(r) })\n  (src.call)("w.put", p)\n  (src.call)(name, p, fn(r) { () })\n  sfbase::act(src, "x", "", "w.over", p, done="ok", at_once=true)\n  sfbase::act(src, "x", "", "w.over", p, done="ok")\n  settings::act(core, "x", "s.do", p, then=fn(_) { shut() })\n  core::call("l.set", params=p, on_done=fn(_) { shut() })\n}\n',
+    "p/src/a.pion": 'fn go(src : Source) -> Unit {\n  (src.call)("w.put", p, fn(r) { shut() })\n  (src.call)("w.put", p, fn(r) { () })\n  (src.call)("r.get", p, fn(r) { show(r) })\n  (src.call)("w.put", p)\n  (src.call)(name, p, fn(r) { () })\n  sfbase::act(src, "x", "", "w.over", p, done="ok", at_once=true)\n  sfbase::act(src, "x", "", "w.over", p, done="ok", ok=fn(r) { shut() })\n  settings::act(core, "x", "s.do", p, then=fn(_) { shut() })\n  core::call("l.set", params=p, on_done=fn(_) { shut() })\n}\n',
   };
   const wsites = waitSites(Object.keys(app), (rel) => app[rel]);
   assert(wsites.map((x) => x.key).join("|") === "p/src/a.pion go w.put|p/src/a.pion go w.put #2|p/src/a.pion go r.get|p/src/a.pion go name|p/src/a.pion go w.over|p/src/a.pion go s.do|p/src/a.pion go l.set", "rule 8 finds each call given a callback on its answer, never one said at once: " + wsites.map((x) => x.key).join("|"));
@@ -1311,6 +1321,20 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkWaits(good8c, wsites3, wcls, { server: 0, excepted: 0, device: 0, unshown: 0 }).errors.length === 0, "rule 8: a `settings::act` given `done` alone, said, passes: " + checkWaits(good8c, wsites3, wcls, { server: 0, excepted: 0, device: 0, unshown: 0 }).errors.join());
   const { ["p/src/c.pion go s.do"]: _d, ...doneUnsaid } = good8c;
   assert(checkWaits(doneUnsaid, wsites3, wcls, { server: 0, excepted: 0, device: 0, unshown: 0 }).errors.join().includes("p/src/c.pion go s.do"), "rule 8: a `settings::act` given `done` alone, said nowhere, fails");
+  // (given only a worded `done`, its answer only said: `fails` alone, never `holds` or `none`; one with a callback of its
+  // own as well is judged by hand)
+  const app5 = {
+    "p/src/h.pion": 'fn go(src : Source, core : Core) -> Unit {\n  sfbase::act(src, "x", "k", "s.do", p, done="ok")\n  settings::act(core, "x", "s.do", p, done="ok", failed=undo)\n  settings::act(core, "x", "s.do", p, done="ok", then=fn(r) { shut(r) })\n  sfbase::act(src, "x", "k", "s.do", p, done="ok", ok=fn(r) { shut(r) })\n}\n',
+  };
+  const wsites5 = waitSites(Object.keys(app5), (rel) => app5[rel]);
+  assert(wsites5.map((x) => x.doneOnly).join() === "true,true,false,false", "rule 8 marks the sites given only a worded `done`: " + wsites5.map((x) => x.doneOnly).join());
+  const said5 = (w1, w3) => ({ "p/src/h.pion go s.do": { wait: w1 }, "p/src/h.pion go s.do #2": { wait: w1 }, "p/src/h.pion go s.do #3": { wait: w3 }, "p/src/h.pion go s.do #4": { wait: w3 } });
+  const one5 = { server: 0, excepted: 0, device: 0, unshown: 0 };
+  assert(checkWaits(said5("fails", "holds"), wsites5, wcls, { ...one5, server: 2 }).errors.length === 0, "rule 8: given only a worded `done`, said `fails`, passes; a callback of its own may hold: " + checkWaits(said5("fails", "holds"), wsites5, wcls, { ...one5, server: 2 }).errors.join());
+  const held5 = checkWaits(said5("holds", "fails"), wsites5, wcls, one5).errors;
+  assert(held5.length === 2 && held5.every((e) => e.includes("only a worded `done`")), "rule 8: given only a worded `done`, said `holds`, fails: " + held5.join(" | "));
+  const none5 = checkWaits({ ...said5("fails", "fails"), "p/src/h.pion go s.do": { wait: "none", why: "nothing" } }, wsites5, wcls, one5).errors;
+  assert(none5.length === 1 && none5[0].includes("only a worded `done`"), "rule 8: given only a worded `done`, said `none`, fails: " + none5.join(" | "));
   // (`then` and `done` read together whatever their order: a worded `done` is never read as nothing; `done=""` is none)
   const app4 = {
     "p/src/e.pion": 'fn go(core : Core) -> Unit {\n  settings::act(core, "x", "s.do", p, then=fn(_) { }, done="ok")\n}\n',
