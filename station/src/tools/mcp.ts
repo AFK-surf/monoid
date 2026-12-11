@@ -3,6 +3,7 @@
 // and gives its status and body; the HTTP wiring is the server's.
 import { log } from "../ops/log.ts";
 import type { Traces } from "../mesh/traces.ts";
+import { mountDisplayName, mountOf, parseMount } from "./mcp-mounts.ts";
 
 /// The tools that reach out of the station, refused while it is in no workspace (`gated`): what posts or sends to
 /// people (chat_post, into still.fail chats and Slack, with its files), slack_api (as the workspace's Slack bot) and
@@ -422,37 +423,46 @@ export class McpEndpoint {
     return (indirect.length === 0 ? fit : [...fit, indirectTool(indirect, room)]).map(say);
   }
 
-  /// Returns sorted, deduplicated effective external + session MCP server names visible to `session`
-  /// (snapshot-backed, zero RPCs). Used by Claude Code to mount `sf-<server>` -> `/mcp/x/<server>`.
+  /// What a Claude process of `session` mounts besides `stillfail` (each `sf-<display>` -> `/mcp/x/<mount>`; snapshot
+  /// backed, zero RPCs), sorted: its session servers (`<display>=<server>`, its display `mountDisplayName`'s), then the
+  /// station's (`dynamicMounts`, `ManagedMcp.mountsFor`) but those whose display a session server shows. One source,
+  /// each name shortened once. Without `dynamicMounts` (tests), the names of every server the tools give.
   async externalServersFor(session: string): Promise<string[]> {
     const [extra, scoped] = await Promise.all([
       this.dynamicTools && !this.dynamicMounts ? this.dynamicTools(session).catch(() => []) : Promise.resolve([]),
       this.readSessionTools(session),
     ]);
-    const names = new Set<string>();
-    const shadowed = scoped.shadowedServers;
-    for (const t of scoped.tools) {
-      if (t.mcpServer) names.add(t.mcpServer);
-    }
-    if (shadowed) {
-      for (const s of shadowed) {
-        if (s) names.add(s);
+    const sessionServers = new Set<string>(scoped.shadowedServers ?? []);
+    for (const t of scoped.tools) if (t.mcpServer) sessionServers.add(t.mcpServer);
+    sessionServers.delete("");
+    if (this.dynamicMounts) {
+      const names = new Set<string>();
+      const shown = new Set<string>();
+      for (const s of sessionServers) {
+        const display = mountDisplayName(s);
+        shown.add(display);
+        names.add(mountOf(display, s));
       }
+      for (const m of this.dynamicMounts(session)) if (!shown.has(parseMount(m).display)) names.add(m);
+      return [...names].sort();
     }
+    const names = new Set<string>(sessionServers);
     for (const t of [...this.tools(), ...extra]) {
-      if (!t.mcpServer) continue;
-      if (shadowed?.has(t.mcpServer)) continue;
+      if (!t.mcpServer || sessionServers.has(t.mcpServer)) continue;
       names.add(t.mcpServer);
     }
-    // (a mount's display name, `[<display>=]<server>[@<station>]`, is what a session server of that name shadows)
-    for (const m of this.dynamicMounts?.(session) ?? []) if (!shadowed?.has(m.split("@")[0]!.split("=")[0]!)) names.add(m);
     return [...names].sort();
   }
 
+  /// The session server a mount names (`<display>=<server>`, or a bare name of a process from before), if one is.
+  private sessionServerOf(scoped: SessionToolsSnapshot, mount: string): string | undefined {
+    const m = parseMount(mount);
+    return m.station === undefined && scoped.shadowedServers?.has(m.server) ? m.server : undefined;
+  }
+
   private async toolsForServer(session: string, server: string, scoped: SessionToolsSnapshot): Promise<Tool[]> {
-    if (scoped.shadowedServers?.has(server)) {
-      return scoped.tools.filter((t) => t.mcpServer === server);
-    }
+    const own = this.sessionServerOf(scoped, server);
+    if (own !== undefined) return scoped.tools.filter((t) => t.mcpServer === own);
     const extra = this.dynamicTools ? await this.dynamicTools(session, server).catch(() => []) : [];
     const seen = new Set<string>();
     const out: Tool[] = [];
@@ -542,9 +552,10 @@ export class McpEndpoint {
         let tool: Tool | undefined;
         if (scope.kind === "server") {
           const full = `${scope.server}__${name}`;
-          if (scoped.shadowedServers?.has(scope.server)) {
-            const sessServerTools = scoped.tools.filter((t) => t.mcpServer === scope.server);
-            tool = sessServerTools.find((t) => serverLocalName(t, scope.server) === name || t.name === full || t.name === name);
+          const own = this.sessionServerOf(scoped, scope.server);
+          if (own !== undefined) {
+            const sessServerTools = scoped.tools.filter((t) => t.mcpServer === own);
+            tool = sessServerTools.find((t) => serverLocalName(t, own) === name || t.name === `${own}__${name}` || t.name === name);
           } else {
             const direct = [...scoped.tools, ...this.tools()].filter((t) => t.mcpServer === scope.server);
             tool = direct.find((t) => serverLocalName(t, scope.server) === name || t.name === full || t.name === name);

@@ -3,6 +3,17 @@
 import { createHash } from "node:crypto";
 import { ENV_NAME, MOST_VALUE, maskValue } from "../ops/agent-env.ts";
 import { type Content, INDIRECT, SPEAKS, SPEAKS_WRITING } from "./mcp.ts";
+import { CLAUDE_MAX_FULL_TOOL_NAME_LEN, CLAUDE_MCP_SERVER_PREFIX } from "./mcp-mounts.ts";
+
+export {
+  CLAUDE_MAX_FULL_TOOL_NAME_LEN,
+  CLAUDE_MCP_SERVER_PREFIX,
+  MAX_MOUNT_DISPLAY_LEN,
+  MIN_LOCAL_TOOL_NAME_LEN,
+  mountDisplayName,
+  mountOf,
+  parseMount,
+} from "./mcp-mounts.ts";
 
 /// Maximum number of managed MCP servers configured on one station.
 export const MOST_SERVERS = 32;
@@ -14,8 +25,6 @@ export const MOST_ARGS = 64;
 export const MOST_TOOLS_PER_SERVER = 128;
 /// Maximum length of an exported tool name (leaves room for runtime prefixes like `mcp__stillfail__`, 16 chars, under Claude's 64-char limit).
 export const MAX_TOOL_NAME_LEN = 48;
-/// Claude Code / Anthropic API hard limit on full tool name length (`mcp__<server>__<tool>`).
-export const CLAUDE_MAX_FULL_TOOL_NAME_LEN = 64;
 /// Maximum serialized bytes of a single tool call result before truncation.
 export const MAX_RESULT_BYTES = 256 * 1024;
 export const MAX_IMAGE_RESULT_BYTES = 8 * 1024 * 1024;
@@ -319,7 +328,6 @@ export function canonicalJson(value: unknown): string {
 /// Deterministic, order-independent, runtime-safe exported tool names (`^[a-zA-Z0-9_-]{1,48}$`) for one server.
 /// Any tool whose sanitized name exceeds `MAX_TOOL_NAME_LEN` or collides with another tool on the same server receives
 /// a hash suffix derived solely from `(server, originalToolName)`, so reordering upstream tools never swaps names.
-export const CLAUDE_MCP_SERVER_PREFIX = "sf-";
 
 function mapToolNames(server: string, tools: readonly string[], prefix: string, maxLen: number): Map<string, string> {
   const cap = Math.max(1, maxLen);
@@ -356,40 +364,6 @@ export function localToolNames(server: string, tools: readonly string[]): Map<st
   const runtimePrefixLen = `mcp__${CLAUDE_MCP_SERVER_PREFIX}${server}__`.length;
   const budget = Math.max(1, Math.min(MAX_TOOL_NAME_LEN, CLAUDE_MAX_FULL_TOOL_NAME_LEN - runtimePrefixLen));
   return mapToolNames(server, tools, "", budget);
-}
-
-/// The fewest characters a tool's own part of `mcp__sf-<display>__<tool>` is left: a longer display is shortened.
-export const MIN_LOCAL_TOOL_NAME_LEN = 16;
-/// The longest display name `sf-<display>` carries (38): `mcp__sf-` + display + `__` + 16 = 64.
-export const MAX_MOUNT_DISPLAY_LEN = CLAUDE_MAX_FULL_TOOL_NAME_LEN - `mcp__${CLAUDE_MCP_SERVER_PREFIX}__`.length - MIN_LOCAL_TOOL_NAME_LEN;
-
-/// What Claude is shown as `sf-<display>` for a server shown as `name`: itself, or one too long for its tools' names
-/// shortened to `<head>_<hash6>` (sha256 of the whole name), the same bytes on the Pion station.
-export function mountDisplayName(name: string): string {
-  if (name.length <= MAX_MOUNT_DISPLAY_LEN) return name;
-  return `${name.slice(0, MAX_MOUNT_DISPLAY_LEN - 7)}_${createHash("sha256").update(name).digest("hex").slice(0, 6)}`;
-}
-
-/// A mount a Claude process is given (`/mcp/x/<mount>`, shown as `sf-<display>`): this station's `[<display>=]<server>`
-/// (`<display>=` only where it is shown otherwise), another station's always `<display>=<server>@<station>`, so only a
-/// pinned mount from before has no `=`. Read back by `parseMount`.
-export function mountOf(display: string, server: string, station?: string): string {
-  if (station !== undefined) return `${display}=${server}@${station}`;
-  return display === server ? server : `${display}=${server}`;
-}
-
-/// A mount's parts. `named` says the server was given by its real name after `<display>=`; without it a pinned
-/// `<name>@<station>` of a process from before may name the server with its station's tag (`<peerTag>_<server>`).
-export function parseMount(mount: string): { display: string; server: string; station?: string; named: boolean } {
-  // (split as Pion `parse_mount` splits: neither a name nor a station id holds `@` or `=`)
-  const at = mount.split("@");
-  const pinned = at.length === 2 && at[0] !== "";
-  const left = pinned ? at[0]! : mount;
-  const eq = left.split("=");
-  const named = eq.length === 2 && eq[0] !== "";
-  const display = named ? eq[0]! : left;
-  const server = named ? eq[1]! : left;
-  return pinned ? { display, server, station: at[1]!, named } : { display, server, named };
 }
 
 export function exportedToolNames(server: string, tools: readonly string[]): Map<string, string> {
