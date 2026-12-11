@@ -38,6 +38,7 @@ import { cc } from "../../sessions/cc.ts";
 import { shown } from "../../jobs/jobs.ts";
 import { withLock, workspaceFile } from "../../sessions/archive.ts";
 import { roomOfSoon } from "../../sessions/footprint.ts";
+import { resolveSessionUploadsDir, sessionUploadSearchDirs } from "../../sessions/uploads-dir.ts";
 import { dir as thumbsDir, keep } from "../../drive/thumbs.ts";
 import { shownFactsSoon } from "../../sessions/image-size.ts";
 import { wall } from "../../ops/fibers.ts";
@@ -357,11 +358,19 @@ export const routes = (tools: Tools): Route[] => {
   /// directory of the chat's first session, where its agents read them), or ones already in the upload directory of
   /// one of its sessions (taken out of its archive when it was packed).
   const attachments = async (r: Request, s: Store, a: AgentsParts, id: number, given: unknown): Promise<Attachment[]> => {
-    const dirs = s
-      .threadSessions(id)
-      .map((m) => s.getSession(m.session))
-      .filter((row) => row !== null)
-      .map((row) => ({ key: row.key, dir: clean(join(row.workspace, "uploads")) }));
+    const dataDir = a.hub.config().dataDir;
+    const dirs = await Promise.all(
+      s
+        .threadSessions(id)
+        .map((m) => s.getSession(m.session))
+        .filter((row) => row !== null)
+        .map(async (row) => ({
+          key: row.key,
+          workspace: row.workspace,
+          dir: await resolveSessionUploadsDir(dataDir, row.key, row.workspace),
+          searchDirs: sessionUploadSearchDirs(dataDir, row.key, row.workspace),
+        })),
+    );
     const stagedDir = clean(staged(a));
     const out: Attachment[] = [];
     for (const item of Array.isArray(given) ? given.slice(0, 20) : []) {
@@ -379,13 +388,12 @@ export const routes = (tools: Tools): Route[] => {
         }
         path = into;
       }
-      const owner = dirs.find((d) => inside(path, d.dir));
+      const owner = dirs.find((d) => d.searchDirs.some((sd) => inside(path, sd)));
       if (owner !== undefined && !(await exists(path))) {
         // Packed with its archived workspace: read back out of its archive, under its lock.
-        const workspace = dirname(owner.dir);
-        const room = await roomOfSoon(a.hub.config().dataDir, workspace);
-        if (room !== null) {
-          const bytes = await withLock(room, () => workspaceFile(room, path.slice(workspace.length + 1), { program: tools.packed }));
+        const room = await roomOfSoon(dataDir, owner.workspace);
+        if (room !== null && inside(path, clean(join(owner.workspace, "uploads")))) {
+          const bytes = await withLock(room, () => workspaceFile(room, path.slice(clean(owner.workspace).length + 1), { program: tools.packed }));
           if (bytes !== null) {
             await mkdir(dirname(path), { recursive: true });
             await writeFile(path, bytes);

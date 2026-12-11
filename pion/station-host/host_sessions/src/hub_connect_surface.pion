@@ -142,7 +142,10 @@ fn hub_connect_api(job : ConnectApiJob, plane : host_mesh::PlaneInbox, params : 
   if !(prop(meta,"feishuFile") is Obj(_)) { return Ok(base_codec::json_stringify(prop(meta,"answer"))) }
   let bytes = response.raw.unwrap_or("").to_bytes()
   let root = if job.workspace_dir != "" { job.workspace_dir } else { job.data + "/sessions/" + job.session + "/workspace" }
-  let dir = root + "/uploads"
+  let dir = match uploads_of_session(job.data, job.session, root) {
+    Some(u) => u
+    None => return Err("cannot open the chat's uploads")
+  }
   let _ = station_sys::mkdir_p(dir)
   let path = write_unique_upload_excl(dir,"feishu-file",bytes)?
   Ok(base_codec::json_stringify(base_codec::json_obj([("path",base_codec::json_str(path)),("size",base_codec::json_int(bytes.length())),("contentType",prop(prop(meta,"feishuFile"),"contentType"))])))

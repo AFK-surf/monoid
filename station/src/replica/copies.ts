@@ -179,6 +179,9 @@ export type CopiesDeps = {
   traces?: () => Traces | null;
   /// Optional startup disk-tier probe so a station starting under low disk refuses copies immediately.
   diskTier?: () => Promise<DiskTier>;
+  /// Persistent privacy-delete watermark per `(ws, targetId)`: when > 0, retire old S3 generations once synced.
+  retireOldGensNeeded?: (ws: string, targetId: string) => number;
+  clearRetireOldGens?: (ws: string, targetId: string, retiredAt: number) => void;
   chatBinary?: string;
 };
 
@@ -1438,8 +1441,10 @@ export class Copies {
       const span = traces?.startRoot() ?? null;
       try {
         const place = this.#s3Place(target);
+        const retireWatermark = this.#d.retireOldGensNeeded?.(ws, target.id) ?? 0;
         const opts = {
           includeTranscripts: target.includeTranscripts,
+          retireOlderGens: retireWatermark > 0,
           onPruneError: (err: unknown) => {
             log.warn("copies", "S3 orphan cleanup failed", { ws, target: target.id, error: err instanceof Error ? err.message : String(err) });
           },
@@ -1450,7 +1455,9 @@ export class Copies {
           (cur) => this.#newestHead(ws, cur),
           (h, known, onProgress) => level(place, ws, this.#own(h), known, { ...opts, onProgress }),
         );
+        let rolledBack = false;
         if (done.behind) {
+          rolledBack = true;
           let begun = this.#begun.get(ws);
           if (begun === undefined || begun.from !== syncedHead.gen) {
             const fromGen = syncedHead.gen;
@@ -1472,9 +1479,12 @@ export class Copies {
             next,
             null,
             (cur) => this.#newestHead(ws, cur),
-            (h, known, onProgress) => level(place, ws, this.#own(h), known, { ...opts, onProgress }),
+            (h, known, onProgress) => level(place, ws, this.#own(h), known, { ...opts, retireOlderGens: false, onProgress }),
           ));
           if (done.behind) throw new Error("that S3 target keeps more of this station's than it has");
+        }
+        if (!rolledBack && retireWatermark > 0 && done.missing === 0 && !done.known.hasUnverifiedHead) {
+          this.#d.clearRetireOldGens?.(ws, target.id, retireWatermark);
         }
         if (this.#configSeq === startConfigSeq) {
           keeping.known = done.known;

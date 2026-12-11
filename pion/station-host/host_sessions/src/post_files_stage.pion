@@ -45,13 +45,15 @@ fn stage_connect_files(
   ws_dir : String,
   files : Array[String],
   drive_state : Option[host_connects::DriveHttpState],
+  session_key : String = "",
 ) -> Result[(Array[String], Array[(String, String)]), String] {
   if files.length() == 0 { return Ok(([], [])) }
-  let stage_root = match uploads_of(data, ws_dir) {
-    Some(_) => {
-      let up = ws_dir + "/uploads"
+  let upload_opt = if session_key != "" { uploads_of_session(data, session_key, ws_dir) } else { uploads_of(data, ws_dir) }
+  let stage_root = match upload_opt {
+    Some(up) => {
       if station_sys::lstat_raw(up) is None && !station_sys::mkdir_p(up) { return Err("cannot open the chat's uploads") }
-      match uploads_of(data, ws_dir) { Some(r) => r; None => return Err("cannot open the chat's uploads") }
+      let verified = if session_key != "" { uploads_of_session(data, session_key, ws_dir) } else { uploads_of(data, ws_dir) }
+      match verified { Some(r) => r; None => return Err("cannot open the chat's uploads") }
     }
     None => station_sys::tmpdir() + "/sf-connect-stage"
   }
@@ -114,14 +116,17 @@ pub struct PostFiled {
   done : host_http::Pending
 }
 
-fn ensure_post_uploads(data : String, ws_dir : String, cached : Array[String]) -> Result[String, String] {
+fn ensure_post_uploads(data : String, session_key : String, ws_dir : String, cached : Array[String]) -> Result[String, String] {
   if cached.length() > 0 { return Ok(cached[0]) }
-  if uploads_of(data, ws_dir) is None { return Err("cannot use chat uploads directory") }
-  let up = ws_dir + "/uploads"
+  let up = match (if session_key != "" { uploads_of_session(data, session_key, ws_dir) } else { uploads_of(data, ws_dir) }) {
+    Some(u) => u
+    None => return Err("cannot use chat uploads directory")
+  }
   if station_sys::lstat_raw(up) is None && !station_sys::mkdir_p(up) {
     return Err("cannot use chat uploads directory")
   }
-  match uploads_of(data, ws_dir) {
+  let verified = if session_key != "" { uploads_of_session(data, session_key, ws_dir) } else { uploads_of(data, ws_dir) }
+  match verified {
     Some(real) => { cached.push(real); Ok(real) }
     None => Err("cannot use chat uploads directory")
   }
@@ -166,13 +171,14 @@ fn prepare_post_payload_with(
   raw_paths : Array[String],
   text : String,
   places : host_connects::Places,
+  session_key : String = "",
 ) -> Result[(String, String), String] {
   let sep = peer_path_sep()
   let cached_up : Array[String] = []
   let staged_cleanup : Array[(String, String)] = []
   let staged_by_orig : Map[String, String] = Map::new()
   let staged_raw : Array[String] = if raw_paths.length() > 0 && places.mac {
-    let real = match ensure_post_uploads(data, ws_dir, cached_up) { Ok(r) => r; Err(e) => return Err(e) }
+    let real = match ensure_post_uploads(data, session_key, ws_dir, cached_up) { Ok(r) => r; Err(e) => return Err(e) }
     match stage_connect_files_with(ws_dir, real, raw_paths, places) {
       Ok((ps, cl)) => {
         for pair in cl { staged_cleanup.push(pair) }
@@ -196,7 +202,7 @@ fn prepare_post_payload_with(
     let staged_copy : Result[String, String] = match staged_by_orig.get(path) {
       Some(p) => Ok(p)
       None => {
-        let real = match ensure_post_uploads(data, ws_dir, cached_up) {
+        let real = match ensure_post_uploads(data, session_key, ws_dir, cached_up) {
           Ok(r) => r
           Err(e) => { cleanup_connect_staged(staged_cleanup); return Err(e) }
         }
@@ -266,7 +272,7 @@ fn prepare_post_payload_with(
       } else if final_paths.length() == 0 {
         Ok((final_text, ""))
       } else {
-        match ensure_post_uploads(data, ws_dir, cached_up) {
+        match ensure_post_uploads(data, session_key, ws_dir, cached_up) {
           Err(e) => Err(e)
           Ok(real) => match copy_attachments(ws_dir, real, final_paths, host_shim::wall_ms(), places) {
             Ok(made) => Ok((final_text, base_codec::json_stringify(base_codec::json_arr(made))))
@@ -292,7 +298,7 @@ fn PostFilesJob::run(self : PostFilesJob, w : World, stop : host_runtime::Cancel
   }
   let res : Result[(String, String), String] = match letter_paths(args) {
     Err(e) => Err(e)
-    Ok(raw_paths) => prepare_post_payload_with(self.data, self.ws_dir, raw_paths, field(args, "text"), places)
+    Ok(raw_paths) => prepare_post_payload_with(self.data, self.ws_dir, raw_paths, field(args, "text"), places, session_key=self.session)
   }
   let (staged_text, staged_json, why) = match res {
     Ok((t, m)) => (t, m, "")

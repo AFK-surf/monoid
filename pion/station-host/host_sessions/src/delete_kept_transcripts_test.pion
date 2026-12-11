@@ -9,7 +9,7 @@ test "a deleted session's kept transcript goes with it from the runtime's shared
     debug_assert(station_sys::write_file_atomic(data + "/transcripts/" + f, "{}\n".to_bytes()), "planted " + f)
   }
   let sources = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str("fx\ns-1"), base_codec::json_str("kiro\nk-1"), base_codec::json_str("fx\n../s-2")]))
-  let plan = DeleteSessionCleanup::{data:real,key:"chat:c-1",limit_file:data + "/none",places_json:"[]",exclusive_sources_json:sources,room_exclusive:false,ws:"",cwd:"",other_job_cwds_json:"[]"}
+  let plan = DeleteSessionCleanup::{data:real,key:"chat:c-1",limit_file:data + "/none",places_json:"[]",exclusive_sources_json:sources,room_exclusive:false,ws:"",cwd:"",other_job_cwds_json:"[]",removed_attachments_json:"[]"}
   // (what fx keeps of the session itself, in a profile's FX_HOME under <data>/homes: fx.ts `fxForget`)
   debug_assert(station_sys::mkdir_p(data + "/homes/fx/fx/home/sessions/v2/s-1/blobs") && station_sys::mkdir_p(data + "/homes/fx/fx/home/sessions/v2/s-3"), "fx's own")
   debug_assert(station_sys::write_file_atomic(data + "/homes/fx/fx/home/sessions/v2/s-1/log.jsonl", "{}\n".to_bytes()), "planted fx's log")
@@ -39,7 +39,7 @@ test "a deleted session's Antigravity conversation goes from every home under th
     }
   }
   let sources = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str("agy\n" + id)]))
-  let plan = DeleteSessionCleanup::{data:real,key:"chat:c-1",limit_file:data + "/none",places_json:"[]",exclusive_sources_json:sources,room_exclusive:false,ws:"",cwd:"",other_job_cwds_json:"[]"}
+  let plan = DeleteSessionCleanup::{data:real,key:"chat:c-1",limit_file:data + "/none",places_json:"[]",exclusive_sources_json:sources,room_exclusive:false,ws:"",cwd:"",other_job_cwds_json:"[]",removed_attachments_json:"[]"}
   let _ = plan.run_fs()
   for k in kept {
     for p in [k.db[0], k.db[1], k.annotations, k.brain] {

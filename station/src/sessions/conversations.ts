@@ -38,6 +38,7 @@ import type { Hub } from "./hub.ts";
 import { shownFactsSoon } from "./image-size.ts";
 import { dir as thumbsDir, keep } from "../drive/thumbs.ts";
 import { INTERNAL_CONNECT } from "./internal.ts";
+import { resolveSessionUploadsDir, sessionUploadsDir } from "./uploads-dir.ts";
 import { namedLocalPaths, prepare } from "./local-links.ts";
 import { suggestArchive } from "./review.ts";
 import { cleanTitle, nameChat } from "./titles.ts";
@@ -252,7 +253,8 @@ export async function staged(hub: Hub, key: string, args: Args, links: boolean):
     await Promise.all(copies.map((c) => rm(dirname(c), { recursive: true, force: true })));
   };
   if (!row || (!Array.isArray(args.files) && !(links && typeof args.text === "string"))) return { args, done };
-  const into = join(row.workspace, "uploads");
+  const dataDir = typeof hub.config === "function" ? hub.config().dataDir : "";
+  const into = sessionUploadsDir(dataDir, key, row.workspace);
   const asker = { lang: "en" as const, agent: true };
   const take = async (path: string): Promise<string> => {
     const copy = await places.file(path, into, asker, MOST_ATTACHED);
@@ -303,7 +305,8 @@ export async function attach(hub: Hub, key: string, paths: string[], into: strin
   const target = into === key ? row : hub.store.getSession(into);
   if (!row || !target) throw new Error("unknown session");
   if (paths.length > 10) throw new Error("at most 10 files per message");
-  const dir = join(target.workspace, "uploads");
+  const dataDir = typeof hub.config === "function" ? hub.config().dataDir : "";
+  const dir = await resolveSessionUploadsDir(dataDir, target.key ?? into, target.workspace);
   await mkdir(dir, { recursive: true });
   // Copied off the station's thread: a large file, or one read back from disk on a machine short of memory, held it
   // for up to 10 seconds a post (a station, 2026-10-28).

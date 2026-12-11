@@ -225,6 +225,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "transcripts", class: "authoritative", what: "the agents' transcripts", reclaim: "sessions/lifecycle.ts deleteSession (exclusive), ops/storage.ts relieveOrphanTranscripts (low disk only)" },
   { name: "transcripts-segmented", class: "authoritative", what: "transcripts put away in segments (sessions/cold.ts)" },
   { name: "sessions", class: "session-bound", what: "each chat's workspace", reclaim: "sessions/lifecycle.ts expireArchived, packUnfinishedArchived, cleanIdleRebuildable, relieveIdleRebuildable, relieveArchived; Upkeep pruneOrphanRooms" },
+  { name: "session-uploads", class: "session-bound", what: "attachments for sessions whose workspace lies outside <data>/sessions", reclaim: "sessions/lifecycle.ts deleteSession" },
   { name: "archive", class: "authoritative", what: "chats put away (store/archive.ts)" },
   { name: "uploads", class: "authoritative", what: "files sent in chats" },
   { name: "board-files", class: "authoritative", what: "the files of people's drafts of 待派发 (sessions/board-drafts.ts; those of a draft started or deleted, .gone, a day more, held by Upkeep)", maxAgeMs: BOARD_FILES_GONE_MS, reclaim: "Upkeep goneBoardFiles" },

@@ -1691,9 +1691,19 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       None => return Ok(())
       Some(_) => ()
     }
+    let before_lines = match outs.get(ws) { Some(o) => o.lines.length(); None => 0 }
     match changed(ws, "sessions", sess) {
       Ok(()) => ()
       Err(e) => return Err(e)
+    }
+    let after_lines = match outs.get(ws) { Some(o) => o.lines.length(); None => 0 }
+    if after_lines > before_lines {
+      match jval_get(sess, "cloud_evicted_at") {
+        Some(js_json::JValue::Num(_)) => {
+          match outs.get(ws) { Some(o) => o.gone = true; None => () }
+        }
+        _ => ()
+      }
     }
     let tss = match all("SELECT * FROM thread_sessions WHERE session = ?", [base_codec::json_str(key)]) {
       Ok(rs) => rs
@@ -3386,8 +3396,10 @@ fn Exporter::export_transcripts(
             break
           }
         }
+        let already_zst = path.ends_with(".zst")
         let plain_hash = host_shim::sha256_hex(plain)
-        let cached_ch = match self.state.all("SELECT chunk_hash FROM transcript_chunks WHERE plain_hash = ?", [base_codec::json_str(plain_hash)]) {
+        let cache_key = if already_zst { "raw:" + plain_hash } else { plain_hash }
+        let cached_ch = match self.state.all("SELECT chunk_hash FROM transcript_chunks WHERE plain_hash = ?", [base_codec::json_str(cache_key)]) {
           Ok(rows) => {
             if rows.length() > 0 {
               let ch = field_text(rows[0], "chunk_hash")
@@ -3405,27 +3417,31 @@ fn Exporter::export_transcripts(
         let ch = match cached_ch {
           Some(c) => c
           None => {
-            let zst_args = base_codec::json_obj([
-              ("level", base_codec::json_int(3)),
-              ("window", base_codec::json_int(20)),
-            ])
-            let zst = match self.files.client.shell_call_wait("zstd.compress", zst_args, Some(plain)) {
-              Ok((_, Some(b))) => b
-              Ok((_, None)) => return Err("zstd.compress returned no bytes")
-              Err(e) => return Err(e.message)
+            let stored = if already_zst {
+              plain
+            } else {
+              let zst_args = base_codec::json_obj([
+                ("level", base_codec::json_int(3)),
+                ("window", base_codec::json_int(20)),
+              ])
+              match self.files.client.shell_call_wait("zstd.compress", zst_args, Some(plain)) {
+                Ok((_, Some(b))) => b
+                Ok((_, None)) => return Err("zstd.compress returned no bytes")
+                Err(e) => return Err(e.message)
+              }
             }
-            let h = host_shim::sha256_hex(zst)
-            let comp_size = zst.length().to_double()
+            let h = if already_zst { plain_hash } else { host_shim::sha256_hex(stored) }
+            let comp_size = stored.length().to_double()
             let chunk_path = self.files.join([self.replica, "chunks", h])
             if !opt_str_is(self.files.kind(chunk_path), "file") {
-              match self.files.client.write_atomic(chunk_path, zst, mode=420, sync=false, mkdir=true, sep=self.files.sep) {
+              match self.files.client.write_atomic(chunk_path, stored, mode=420, sync=false, mkdir=true, sep=self.files.sep) {
                 Ok(()) => ()
                 Err(e) => return Err(e.message)
               }
             }
             match self.state.run(
               "INSERT OR REPLACE INTO transcript_chunks (plain_hash, chunk_hash, comp_size) VALUES (?, ?, ?)",
-              [base_codec::json_str(plain_hash), base_codec::json_str(h), sql_db::double_to_json(comp_size)],
+              [base_codec::json_str(cache_key), base_codec::json_str(h), sql_db::double_to_json(comp_size)],
             ) {
               Ok(_) => ()
               Err(e) => return Err(e.message)
@@ -3473,17 +3489,18 @@ fn Exporter::export_transcripts(
       self.row_chunks_now(ws, old_chunks, chunks)
       let _ = self.tf_cache.remove(ws)
       let _ = self.manifest_cache.remove(ws)
-      say(
-        ws,
-        jval_obj([
-          ("tr", jval_str(path)),
-          ("room", jval_opt_str(room)),
-          ("size", jval_num(size)),
-          ("mtime", jval_num(mtime_ms)),
-          ("mode", jval_num(m.to_double())),
-          ("chunks", strs_jval(chunks)),
-        ]),
-      )
+      let tr_fields : Array[(String, js_json::JValue)] = [
+        ("tr", jval_str(path)),
+        ("room", jval_opt_str(room)),
+        ("size", jval_num(size)),
+        ("mtime", jval_num(mtime_ms)),
+        ("mode", jval_num(m.to_double())),
+        ("chunks", strs_jval(chunks)),
+      ]
+      if path.ends_with(".zst") {
+        tr_fields.push(("raw", jval_bool(true)))
+      }
+      say(ws, jval_obj(tr_fields))
       done_files = done_files + 1
       done_bytes = done_bytes + offset
     }

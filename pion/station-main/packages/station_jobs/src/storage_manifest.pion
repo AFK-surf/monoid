@@ -76,6 +76,7 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry("transcripts", StorageClass::Authoritative, "the agents' transcripts", reclaim=Some("deleteSession / relieveOrphanTranscripts")),
     manifest_entry("transcripts-segmented", StorageClass::Authoritative, "transcripts put away in segments"),
     manifest_entry("sessions", StorageClass::SessionBound, "each chat's workspace", reclaim=Some("expireArchived / Upkeep pruneOrphanRooms")),
+    manifest_entry("session-uploads", StorageClass::SessionBound, "attachments for sessions whose workspace lies outside <data>/sessions", reclaim=Some("deleteSession")),
     manifest_entry("archive", StorageClass::Authoritative, "chats put away"),
     manifest_entry("uploads", StorageClass::Authoritative, "files sent in chats"),
     manifest_entry("board-files", StorageClass::Authoritative, "the files of people's drafts", max_age_ms=Some(BOARD_FILES_GONE_MS), reclaim=Some("Upkeep goneBoardFiles")),

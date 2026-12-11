@@ -24,7 +24,9 @@ export class Bucket {
   /// Objects whose `HEAD` says they are not there (the manifest's answered as `head` says).
   missing = new Set<string>();
   failGets = false;
+  failDeletes = false;
   puts = 0;
+  deletes = 0;
   /// Listings asked of it.
   lists = 0;
 
@@ -68,6 +70,21 @@ export class Bucket {
         return (async function* () {
           for (let i = 0; i < o.length; i += 1000) yield o.subarray(i, i + 1000);
         })();
+      },
+      async deleteObject(key: string) {
+        if (self.failDeletes) throw new S3HttpError(503, `S3 DELETE ${key} failed (503)`);
+        self.deletes++;
+        self.objects.delete(key);
+      },
+      async deleteObjects(keys: string[]) {
+        if (self.failDeletes) throw new S3HttpError(503, "S3 DeleteObjects failed (503)");
+        const deleted: string[] = [];
+        for (const k of keys) {
+          self.deletes++;
+          self.objects.delete(k);
+          deleted.push(k);
+        }
+        return { deleted, errors: [] };
       },
     } as ArchiveClient;
   }

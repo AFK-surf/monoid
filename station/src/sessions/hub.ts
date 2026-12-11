@@ -23,7 +23,8 @@ import { pluginAskWaits, SystemCards } from "./system-cards.ts";
 import type { CloudArchive } from "../replica/cloud-archive.ts";
 
 /// What the hub asks of the cloud archive (replica/cloud-archive.ts `CloudArchive`).
-export type HubCloudArchive = Pick<CloudArchive, "kick" | "bringBack" | "evicted" | "chats" | "transcripts" | "attachment">;
+export type HubCloudArchive = Pick<CloudArchive, "kick" | "bringBack" | "evicted" | "chats" | "transcripts" | "attachment" | "cancelConversation" | "releaseConversation">;
+import { resolveSessionUploadsDir } from "./uploads-dir.ts";
 import { CONTEXT_RUNTIMES } from "./context-cap.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
@@ -2137,7 +2138,7 @@ export class Hub {
     const row = this.store.getSession(key);
     if (!row) throw new Error("unknown session");
     await this.waitRestore(key);
-    const dir = join(row.workspace, "uploads");
+    const dir = await resolveSessionUploadsDir(this.config().dataDir, key, row.workspace);
     const fileId = deferredFileId(file);
     const destPath = join(dir, safeUploadName(fileId, file.name));
     const secret = isEphemeralSecret(file);

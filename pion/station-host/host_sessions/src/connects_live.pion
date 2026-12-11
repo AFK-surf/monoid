@@ -763,6 +763,7 @@ fn weixin_post_job_message(
   files : Array[String],
   session_workspace : String,
   drive_state : Option[host_connects::DriveHttpState] = None,
+  session_key : String = "",
 ) -> host_connects::WeixinSendOutcome {
   if files.length() > LETTER_FILES_MOST {
     return wx_session_failed_outcome("at most 10 files per message")
@@ -793,12 +794,13 @@ fn weixin_post_job_message(
   let specs : Array[host_connects::WeixinSendFileSpec] = []
   let copied_paths : Array[String] = []
   if files.length() > 0 {
-    let uploads_real = match uploads_of(data, session_workspace) {
+    let upload_opt = if session_key != "" { uploads_of_session(data, session_key, session_workspace) } else { uploads_of(data, session_workspace) }
+    let uploads_real = match upload_opt {
       None => return wx_session_failed_outcome("cannot open the chat's uploads")
-      Some(_) => {
-        let up = session_workspace + "/uploads"
+      Some(up) => {
         if station_sys::lstat_raw(up) is None && !station_sys::mkdir_p(up) { return wx_session_failed_outcome("cannot open the chat's uploads") }
-        match uploads_of(data, session_workspace) { Some(real) => real; None => return wx_session_failed_outcome("cannot open the chat's uploads") }
+        let verified = if session_key != "" { uploads_of_session(data, session_key, session_workspace) } else { uploads_of(data, session_workspace) }
+        match verified { Some(real) => real; None => return wx_session_failed_outcome("cannot open the chat's uploads") }
       }
     }
     let copied = match copy_attachments(session_workspace, uploads_real, files, clock_now_ms(w), places_for_session(w, stop, data, drive_state)) {
@@ -911,7 +913,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
             Ok(eff_saw_card) => {
               let mut staged_cleanup : Array[(String, String)] = []
               let mut posted_attachments : Option[String] = None
-              let post_res : Result[String, String] = match stage_connect_files(w, job.stop, job.data, job.session_workspace, job.files.to_array(), job.drive_state) {
+              let post_res : Result[String, String] = match stage_connect_files(w, job.stop, job.data, job.session_workspace, job.files.to_array(), job.drive_state, session_key=job.session) {
                 Err(e) => Err(e)
                 Ok((staged_files, cleanup)) => {
                   staged_cleanup = cleanup
@@ -928,7 +930,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                     }
                     comma_post_message(w, job.comma_bridge, job.data, job.connect_id, job.want_ws, job.reply_ts_opt.unwrap_or(""), job.session, job.text, card_opt, staged_files)
                   } else if job.is_weixin {
-                    let outcome = weixin_post_job_message(w, job.stop, job.data, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, staged_files, job.session_workspace, drive_state=job.drive_state)
+                    let outcome = weixin_post_job_message(w, job.stop, job.data, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, staged_files, job.session_workspace, drive_state=job.drive_state, session_key=job.session)
                     if outcome.ok {
                       posted_attachments = outcome.delivered_attachments_json
                       Ok(outcome.last_id)
