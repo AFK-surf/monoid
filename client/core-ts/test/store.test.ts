@@ -10,7 +10,7 @@ import { Output } from "../src/output.ts";
 import type { Topic } from "../src/protocol.ts";
 import { Runner } from "../src/runtime.ts";
 import { COALESCE_MS, EVICT_AFTER_MS, KEPT_PER_CLIENT, OPENINGS_IN_ROW, Store, type Source, type Value } from "../src/store.ts";
-import { spent, spentClock } from "../src/spent.ts";
+import { spent, spentClock, sqliteTotalBy, sqlTimed, sqlTotals, timed, turnBegin, turnEnd, turnSql, turnSqliteUs, turnTop } from "../src/spent.ts";
 import { minute } from "../src/clock.ts";
 import { observe, signal } from "../src/reactive.ts";
 import { FakeHost, flush } from "../src/testing.ts";
@@ -1975,4 +1975,68 @@ test("a_turn_that_held_the_core_says_its_holder_and_the_statements_of_the_most_s
   host.advance(200);
   store.heldTurn(holder, t0);
   assert.equal(spans.length, 1);
+});
+
+test("a_turn_that_held_the_core_says_where_its_time_went_its_parts_and_its_statements", () => {
+  // (`core.held`'s steps, statements and their ms, 1:1 with pion/client-core core_runtime's held.pion)
+  const host = new FakeHost();
+  spentClock(() => host.monotonicMs());
+  // (what the host ran so far: each statement asked below takes 4 ms of SQLite)
+  let sqliteUs = 500_000;
+  sqliteTotalBy(() => sqliteUs);
+  const spans: { name: string; attrs: Record<string, unknown> }[] = [];
+  const tracer = { root: (name: string) => { const s = { name, attrs: {} as Record<string, unknown> }; spans.push(s); return { set: (k: string, v: unknown) => void (s.attrs[k] = v), end: () => {} }; } };
+  Object.assign(host, { sqlTurn: () => ({ top: [], lost: false }), sqlMeter: () => ({ entries: [], other: {} }) });
+  const store = new Store(new WakingHost(host, new Wakes()) as never, new Runner(host.time.clock), tracer as never);
+  // a turn drawn out: a part with one inside it, another twice, statements asked of the host
+  const writes0 = sqlTotals.writeCalls;
+  turnBegin();
+  const t0 = host.monotonicMs();
+  timed("chats.rows", () => {
+    host.advance(10);
+    timed("chat.links", () => host.advance(20));
+  });
+  timed("chat.draw", () => host.advance(80));
+  timed("chat.draw", () => host.advance(40));
+  for (let i = 0; i < 3; i++) sqlTimed(() => (host.advance(10), (sqliteUs += 4000)), i === 0);
+  host.advance(5);
+  store.heldTurn(() => "call:cache.usage", t0);
+  turnEnd();
+  assert.equal(spans.length, 1);
+  const a = spans[0]!.attrs;
+  assert.equal(a["stillfail.held_ms"], 185);
+  // (chats.rows by its own time: the 20 ms of chat.links inside it are chat.links' alone)
+  assert.deepEqual(JSON.parse(a["stillfail.steps"] as string), [{ step: "chat.draw", ms: 120 }, { step: "chat.links", ms: 20 }, { step: "chats.rows", ms: 10 }, { step: "rest", ms: 35 }]);
+  assert.equal(a["stillfail.sql.calls"], 3);
+  assert.equal(a["stillfail.sql.ms"], 30);
+  assert.equal(a["stillfail.sql.sqlite_ms"], 12);
+  // (the statements only ever grow, the writes apart: here one of the three)
+  assert.equal(sqlTotals.writeCalls - writes0, 1);
+  // parts past the five longest are said as `other`
+  turnBegin();
+  for (let i = 1; i <= 7; i++) timed(`p${i}`, () => host.advance(i * 10));
+  assert.deepEqual(turnTop(310, 5), [{ step: "p7", ms: 70 }, { step: "p6", ms: 60 }, { step: "p5", ms: 50 }, { step: "p4", ms: 40 }, { step: "p3", ms: 30 }, { step: "other", ms: 30 }, { step: "rest", ms: 30 }]);
+  turnEnd();
+  // the next turn counts from nothing, and one that asked no statement says no SQLite time
+  turnBegin();
+  assert.deepEqual(turnTop(0, 5), []);
+  assert.equal(turnSql().calls, 0);
+  assert.equal(turnSqliteUs(), null);
+  turnEnd();
+  // outside a turn (background work between turns) nothing is kept and the host is never asked
+  let asked = 0;
+  sqliteTotalBy(() => (asked++, 0));
+  for (let i = 0; i < 1000; i++) {
+    timed("reply.parse", () => host.advance(1));
+    sqlTimed(() => host.advance(1), true);
+  }
+  assert.equal(asked, 0);
+  turnBegin();
+  assert.deepEqual(turnTop(0, 5), []);
+  // a part under a millisecond is no top one
+  timed("tiny", () => host.advance(0.5));
+  timed("big", () => host.advance(3));
+  assert.deepEqual(turnTop(5, 5), [{ step: "big", ms: 3 }, { step: "rest", ms: 1 }]);
+  turnEnd();
+  sqliteTotalBy(() => null);
 });

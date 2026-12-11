@@ -280,15 +280,12 @@ pub fn ClientCore::chat_tally_refresh(
     }
     out.push(ChatRefresh::Made(self.router.refresh_chat_reads(covered)))
   }
-  // (an agent's card reads its chat's row: `views.ts` `agentCard`; a chat's control, `pick`; a new chat's page, the
-  // chats where which changed is not known: `choose.ts`; the workspace's marks: `marks.ts`)
+  // (an agent's card reads its chat's row: `views.ts` `agentCard`; a chat's control, `pick`; the workspace's marks:
+  // `marks.ts`. A new chat's page reads no chat: a chat made under its key is told it by `choose_used`)
   if t.chats {
     out.push(ChatRefresh::Topic("agentCard", fn(_topic : protocol::Topic) -> Bool { true }))
     // (an account's page names the chats its Colab machines' tasks are of by their rows: `views.ts` `#machinesChatsRows`)
     out.push(ChatRefresh::Topic("profileDetail", fn(_topic : protocol::Topic) -> Bool { true }))
-  }
-  if t.all_dirty {
-    out.push(ChatRefresh::Topic("newChat", fn(_topic : protocol::Topic) -> Bool { true }))
   }
   if t.chats {
     out.push(ChatRefresh::Topic("pick", fn(_topic : protocol::Topic) -> Bool { true }))
