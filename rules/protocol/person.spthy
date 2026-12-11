@@ -123,9 +123,9 @@ rule New_Keeps_Root:
     [ !Waits(~k, root, root) ]
 
 rule New_Takes:
-    [ !Waits(~k, root, pk(s)), In(<'pdevice', root, pkNew, wk, pk(s), sign(<'pdevice', root, pkNew, wk>, s)>) ]
-  --[ NewTakes(pk(~k), root, pkNew, pk(s)) ]->
-    [ !Waits(~k, root, pkNew) ]
+    [ !Waits(~k, root, pk(t)), In(<'pdevice', root, pkOn, wkOn, pk(t), sign(<'pdevice', root, pkOn, wkOn>, t)>) ]
+  --[ NewTakes(pk(~k), root, pkOn, pk(t)) ]->
+    [ !Waits(~k, root, pkOn) ]
 
 rule New_Joins_Late:
     [ !Waits(~k, root, pk(~k)) ]

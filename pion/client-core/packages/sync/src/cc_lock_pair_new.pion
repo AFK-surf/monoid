@@ -111,6 +111,8 @@ struct PairMet {
   mut confirmed : Bool
   // the roots of the person's own locks it said once it proved it knows the code (`Met`'s `roots`), by account
   mut roots : Option[base_codec::Json]
+  // whether a root it said was kept here before the confirmation went (`Met`'s `rootsKept`, `noteJoinRoot`)
+  mut roots_kept : Bool
 }
 
 /// What one trusted device answered a code typed (`tryOne`'s).
@@ -719,6 +721,7 @@ fn ClientCore::pair_keep(
     until: self.rt.now() + PAIR_WAIT_MS.to_int64(),
     confirmed: false,
     roots: None,
+    roots_kept: false,
   }
   y.met.set(id, m)
   if !y.met_order.contains(id) {
@@ -1002,14 +1005,14 @@ fn ClientCore::pair_try_one_k(
         }
         // (the roots of the person's own locks it said, kept before the confirmation goes: that device may sign this one
         // on after this try ends, `cc_personal_join_roots.pion`; one not kept, no confirmation sent)
-        self.pair_note_roots_k(y, m, personal_roots_said(base_codec::json_get(reply, "roots")), fn(noted : Result[Unit, protocol::CoreError]) -> Unit {
+        self.pair_note_roots_k(y, m, personal_roots_said(base_codec::json_get(reply, "roots")), fn(noted : Result[Bool, protocol::CoreError]) -> Unit {
           match noted {
             Err(e) => {
               m.line.close()
               k(PairTried::Ended(e))
               return
             }
-            Ok(_) => ()
+            Ok(kept) => if kept { m.roots_kept = true }
           }
           let sent_confirm = [false]
           m.line.send_checked(base_codec::json_obj(confirm), fn() -> Bool {
@@ -1261,7 +1264,7 @@ fn ClientCore::pair_conclude_k(
         for i in 0..<results.length() {
           let (m, r) = results[i]
           match r {
-            PairTried::Ended(e) => if m.confirmed && m.roots.is_some() && e.code == "pair_gone" { sign_later = true }
+            PairTried::Ended(e) => if m.confirmed && m.roots_kept && e.code == "pair_gone" { sign_later = true }
             _ => ()
           }
         }

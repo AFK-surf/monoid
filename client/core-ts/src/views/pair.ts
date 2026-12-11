@@ -1237,7 +1237,7 @@ function hide(inner: Inner, device: string): void {
 /// device in); `roots`: asked into its person's own locks, the root of each as it said it once it proved the code
 /// (`rootsOf`), by which a lock read elsewhere is taken where its answer is lost (`recoverJoined`).
 /// The first field names the workspace of a checked first admission, through its final reply.
-export type Met = { id: string; d: Duplex; workspaces: string[]; first?: string; until?: number; confirmed?: boolean; roots?: Record<string, string> };
+export type Met = { id: string; d: Duplex; workspaces: string[]; first?: string; until?: number; confirmed?: boolean; roots?: Record<string, string>; rootsKept?: boolean };
 /// This device's try: how far it got, the trusted devices showing a code.
 /// `lost`: a trusted device that showed a code ended since, others still showing theirs (the code typed may be its).
 /// `approvedIn`, once `done`: the workspaces it was signed in to (of those it waited in, the others still wait).
@@ -2147,7 +2147,7 @@ function prove(inner: Inner, typed: string): Effect.Effect<unknown, CoreError> {
     // (not found yet, a device that took the code having said the root of the person's own lock it is asked into and
     // gone after the confirmation: that device may sign this one on still, its person not through their prompt there,
     // and this device takes it as it comes, personal-lock.ts `noteJoinRoot`; said so, not to ask again)
-    const signLater = approved === null && results.some(([m, r]) => m.confirmed === true && m.roots !== undefined && r._tag === "Failure" && r.failure.code === "pair_gone");
+    const signLater = approved === null && results.some(([m, r]) => m.confirmed === true && m.rootsKept === true && r._tag === "Failure" && r.failure.code === "pair_gone");
     if (approved !== null) {
       const approvedWs = arr(get(approved, "workspaces")).filter((w): w is string => typeof w === "string");
       const applied = yield* Effect.result(approvedNow(inner, y, approvedBy, approvedWs, get(approved, "chains"), get(approved, "vaults"), get(approved, "wsRoots")));
@@ -2385,7 +2385,7 @@ export function tryOne(inner: Inner, m: Met, base: string, code: string, proveUn
       const roots = m.first === undefined ? rootsSaid(r.roots) : null;
       if (roots !== null) {
         const personal = inner.adb.personal();
-        for (const [sub, root] of Object.entries(roots)) if (m.workspaces.includes(personOf(sub))) yield* personal.noteJoinRoot(sub, root, m.id);
+        for (const [sub, root] of Object.entries(roots)) if (m.workspaces.includes(personOf(sub)) && (yield* personal.noteJoinRoot(sub, root, m.id))) m.rootsKept = true;
       }
       yield* m.d.send({ t: "confirm", mac: hex(keys.mine), waitAsk: true, ...(later !== undefined ? { later } : {}) });
       if (roots !== null) m.roots = roots;

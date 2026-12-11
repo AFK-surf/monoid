@@ -241,3 +241,54 @@ test("the root said not kept (the disk refusing it): the note fails, so the conf
     n.runner.shutdown();
   }
 });
+
+test("the stations serving the root said beside another root read after it: the one said is taken, not the one read order picks", async () => {
+  const st = stations();
+  const w = await begun({ at: st });
+  try {
+    const a2 = await w.x.runner.run(w.x.lock.addDevice(SUB, { key: w.nKey, id: w.n.id, label: "n" }, "why"));
+    const y = device("y");
+    await y.runner.run(y.lock.signGrant(SUB, body, "why"));
+    st.kept.push(a2, y.lock.pinnedOf(SUB) as Entry[]);
+    await w.n.runner.run(w.n.lock.refresh(SUB));
+    assert.equal(w.n.lock.root(SUB), w.rootA);
+    assert.equal(w.n.lock.standing(SUB), "member");
+    y.runner.shutdown();
+  } finally {
+    w.done();
+  }
+});
+
+test("a station telling the root said retired, another serving it from before: neither taken, the root said let go", async () => {
+  const mkEd = () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const h = (publicKey.export({ format: "der", type: "spki" }) as Buffer).subarray(-32).toString("hex");
+    return {
+      hex: h,
+      key: `ed25519:${h}`,
+      sign: (e: Omit<Entry, "sig">): Entry => ({ ...e, sig: { key: `ed25519:${h}`, alg: "Ed25519", sig: nodeSign(null, Buffer.from(signedBytes(entryHash(e as Entry))), privateKey).toString("hex") } }) as Entry,
+      signTagged: (tag: string, digest: string) => nodeSign(null, Buffer.concat([Buffer.from(`${tag}\0`), Buffer.from(digest, "hex")]), privateKey).toString("hex"),
+    };
+  };
+  const d1 = mkEd();
+  const rec = mkEd();
+  const st = stations();
+  const n = device("n", { at: st });
+  try {
+    const nKey = await n.runner.run(n.lock.makeKey());
+    await n.runner.run(n.lock.refresh(SUB));
+    const g = d1.sign({
+      v: 1, ws: `person:${SUB}`, seq: 0, prev: null, at: 3000, kind: "genesis",
+      body: { sub: SUB, device: { key: d1.key, id: d1.hex, label: "d1", sign_key: d1.key }, recovery_pub: { pub: rec.key, sig: rec.signTagged(PERSON_RECOVERY_GENESIS_TAG, personRecoveryGenesisDigest(SUB, d1.key, rec.key)) } },
+    });
+    const add = d1.sign({ v: 1, ws: `person:${SUB}`, seq: 1, prev: entryHash(g), at: 3001, kind: "device", body: { key: nKey, id: n.id, label: "n", sign_key: nKey } });
+    const ret = rec.sign({ v: 1, ws: `person:${SUB}`, seq: 2, prev: entryHash(add), at: 3002, kind: "chain.retire", body: { by: "recovery" } });
+    await n.runner.run(n.lock.noteJoinRoot(SUB, entryHash(g), d1.hex));
+    st.kept.push([g, add, ret], [g, add]);
+    await n.runner.run(n.lock.refresh(SUB));
+    assert.equal(n.lock.root(SUB), null, "retired by one station: the copy from before another serves is not taken");
+    assert.equal(await keptOf(n), null, "the root said let go");
+  } finally {
+    n.runner.shutdown();
+  }
+});

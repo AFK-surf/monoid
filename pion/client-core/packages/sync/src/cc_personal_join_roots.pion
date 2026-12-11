@@ -93,7 +93,7 @@ fn ClientCore::personal_join_roots_drop(self : ClientCore, sub : String) -> Unit
 /// `root`, said of the person's own lock by device `by` on a connection where it proved it knows the code it showed
 /// (`noteJoinRoot`), kept before this device's confirmation goes: only where nothing is pinned and this device has its
 /// key; a write that fails fails, so the confirmation is not sent on what is not kept.
-fn ClientCore::personal_note_join_root_k(self : ClientCore, fence : PersonalFence, root : String, by : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::personal_note_join_root_k(self : ClientCore, fence : PersonalFence, root : String, by : String, k : (Result[Bool, protocol::CoreError]) -> Unit) -> Unit {
   match self.personal_fence_broken(fence) {
     Some(e) => {
       k(Err(e))
@@ -101,13 +101,14 @@ fn ClientCore::personal_note_join_root_k(self : ClientCore, fence : PersonalFenc
     }
     None => ()
   }
-  if !is_hex64(root) || self.person_lock_entries.length() > 0 || self.device_id.length() == 0 {
-    k(Ok(()))
+  // (what is kept beside the lock not read yet: whether one is pinned is not known, so nothing is kept)
+  if !self.lock_writes.personal.loaded || !is_hex64(root) || self.person_lock_entries.length() > 0 || self.device_id.length() == 0 {
+    k(Ok(false))
     return
   }
   let mys = self.personal_my_keys()
   if mys.length() == 0 {
-    k(Ok(()))
+    k(Ok(false))
     return
   }
   let key = mys[0]
@@ -139,7 +140,7 @@ fn ClientCore::personal_note_join_root_k(self : ClientCore, fence : PersonalFenc
         if self.personal_fence_broken(fence).is_none() {
           self.lock_writes.personal.join_roots = Some(next)
         }
-        k(Ok(()))
+        k(Ok(true))
       }
     }
   })
@@ -217,65 +218,118 @@ fn ClientCore::personal_joinable(self : ClientCore, sub : String, entries : Arra
 
 /// The cloud told the person's lock moved, nothing pinned here and a root said waited for (`cloudNotified` reading it
 /// for `#syncFromCloud`): its chain read and heard as the cloud's (`#heard`), which pins it where it is the one waited
-/// for. Nothing else is read for a device with none pinned.
+/// for; one read at a time, and once more for what was told meanwhile (`#cloudPulling`'s `again`).
 fn ClientCore::personal_join_pull(self : ClientCore, sub : String) -> Unit {
-  if self.lock_writes.personal.join_roots.is_none() || self.lock_writes.personal.join_pulling {
+  let st = self.lock_writes.personal
+  if st.join_roots.is_none() {
+    return
+  }
+  if st.join_pulling {
+    st.join_again = true
     return
   }
   let fence = self.personal_fence()
-  self.lock_writes.personal.join_pulling = true
+  st.join_pulling = true
+  st.join_again = false
+  let end = fn() -> Unit {
+    st.join_pulling = false
+    if st.join_again && self.personal_fence_broken(fence).is_none() && self.person_lock_entries.length() == 0 {
+      self.personal_join_pull(sub)
+    }
+  }
   self.cloud_lock_req_k(sub, "GET", PERSONAL_LOCK_PATH, None, LOCK_ASKED_MS, fn() -> Bool { self.personal_fence_broken(fence).is_none() }, fn(step : CloudLockStep) -> Unit {
-    self.lock_writes.personal.join_pulling = false
     if self.personal_fence_broken(fence).is_some() || self.person_lock_entries.length() > 0 {
+      end()
       return
     }
     let entries = match step {
       CloudLockStep::Done(j) => match cloud_lock_entries_of(j) {
         Some(xs) => xs
-        None => return
+        None => []
       }
-      _ => return
+      _ => []
     }
-    if !self.personal_joinable(sub, entries) {
+    if entries.length() == 0 || !self.personal_joinable(sub, entries) {
+      end()
       return
     }
-    self.personal_heard_k(fence, entries, [], PersonalHeardFrom::{ chains: None, n: self.personal_next_heard(), no: None }, fn() -> Unit { () })
+    self.personal_heard_k(fence, entries, [], PersonalHeardFrom::{ chains: None, n: self.personal_next_heard(), no: None }, end)
   })
+}
+
+/// Of `chains` (a read's), the one a root said waits for (`#joinCandidate`): each such root's chains put together by the
+/// rules' fork choice, so a retirement one of them tells lets that root go whatever another serves; None where none is.
+fn ClientCore::personal_join_candidate(self : ClientCore, sub : String, chains : Array[Array[form::Json]]) -> Option[Array[form::Json]] {
+  let said = match self.lock_writes.personal.join_roots {
+    Some(s) => s
+    None => return None
+  }
+  let roots : Array[String] = []
+  for r in said.roots {
+    if !roots.contains(r.0) {
+      roots.push(r.0)
+    }
+  }
+  let order : Array[String] = []
+  let by_root : Map[String, Array[form::Json]] = Map::new()
+  for c in chains {
+    if c.length() == 0 || self.personal_is_left(c) || personal_check(c, sub).is_none() {
+      continue
+    }
+    let r = personal_root_of(c)
+    if !roots.contains(r) {
+      continue
+    }
+    match by_root.get(r) {
+      Some(had) => by_root.set(r, personal_merge_same_root(sub, r, had, c))
+      None => {
+        order.push(r)
+        by_root.set(r, c)
+      }
+    }
+  }
+  for r in order {
+    match by_root.get(r) {
+      Some(c) => if self.personal_joinable(sub, c) { return Some(c) }
+      None => ()
+    }
+  }
+  None
 }
 
 /// The root of the person's own lock a device that took the code said (`roots`, `personal_roots_said`'s), kept before
 /// the confirmation goes to it (`tryOne`'s `noteJoinRoot`): only of a try into that lock, a device showing the code for
 /// it, and the root the try is bound to where it is; `k` Err where it could not be kept.
-fn ClientCore::pair_note_roots_k(self : ClientCore, y : PairTry, m : PairMet, roots : Option[base_codec::Json], k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::pair_note_roots_k(self : ClientCore, y : PairTry, m : PairMet, roots : Option[base_codec::Json], k : (Result[Bool, protocol::CoreError]) -> Unit) -> Unit {
   let rs = match roots {
     Some(r) => r
     None => {
-      k(Ok(()))
+      k(Ok(false))
       return
     }
   }
   if !pair_personal_allowed(y, Some(m.workspaces)) {
-    k(Ok(()))
+    k(Ok(false))
     return
   }
   let sub = if y.sub.length() > 0 { y.sub } else { self.membership.effective_sub() }
   let root = match base_codec::json_get(rs, sub) {
     Some(base_codec::Json::Str(r)) => r
     _ => {
-      k(Ok(()))
+      k(Ok(false))
       return
     }
   }
   match y.bound_personal {
     Some(approval) => if root != approval.root.unwrap_or(root) {
-      k(Ok(()))
+      k(Ok(false))
       return
     }
     None => ()
   }
   let fence = self.personal_fence()
   if fence.sub != sub {
-    k(Ok(()))
+    k(Ok(false))
     return
   }
   self.personal_note_join_root_k(fence, root, m.id, k)

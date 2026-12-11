@@ -86,11 +86,11 @@ plantp "a station accepts a pdevice entry across roots (cross-root replay by mal
 plantp "a new device joins a chain of any root naming its key (no root said kept)" joined_late_root_was_said \
   "[ !OnPerson(root, ~a), !Signer(~k), !Shown(h(<pk(~k), wk>)) ]
   --[ SaidRoot(root, pk(~a), pk(~k)) ]->" \
-  "[ !Signer(~k), In(root), In(a) ]
-  --[ SaidRoot(root, a, pk(~k)) ]->"
+  "[ !Signer(~k), In(root) ]
+  -->"
 plantp "a new device goes along a chain unsigned" joined_late_each_key_as_its_signer_approved \
-  "[ !Waits(~k, root, pk(s)), In(<'pdevice', root, pkNew, wk, pk(s), sign(<'pdevice', root, pkNew, wk>, s)>) ]" \
-  "[ !Waits(~k, root, pk(s)), In(<'pdevice', root, pkNew, wk, pk(s)>) ]"
+  "In(<'pdevice', root, pkOn, wkOn, pk(t), sign(<'pdevice', root, pkOn, wkOn>, t)>)" \
+  "In(<'pdevice', root, pkOn, wkOn, pk(t)>)"
 for l in $(grep -oE '^lemma [a-z_]+' retire.spthy | cut -d' ' -f2); do
   r=$(said retire.spthy "$l")
   if [ "$r" = verified ]; then echo "protocol: retire: $l: verified"; else echo "protocol: retire: $l: ${r:-not ended in a minute}" >&2; bad=1; fi

@@ -27,15 +27,24 @@ fn jr_case(name : String) -> JrCase {
   let add = lw_entry(xseed, "person:u-alice", 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
     ("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Phone")),
   ]))
+  // (what is kept beside the lock read, nothing pinned: the stations and the cloud keep none of it yet)
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([])))
+  let _ = w.read()
+  while w.cloud.next < w.cloud.held.length() {
+    w.cloud.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([]))]))
+    let _ = w.rt.run_ready()
+  }
+  pr_must(w.core.lock_writes.personal.loaded, "what is kept beside the lock read")
   JrCase::{ w: w, x_id: x_id, g: g, joined: [g, add] }
 }
 
 fn jr_note(c : JrCase) -> Unit {
-  let out : Array[Option[Result[Unit, protocol::CoreError]]] = [None]
+  let out : Array[Option[Result[Bool, protocol::CoreError]]] = [None]
   c.w.core.personal_note_join_root_k(c.w.core.personal_fence(), lw_hash(c.g), c.x_id, fn(r) { out[0] = Some(r) })
   let _ = c.w.rt.run_ready()
   match out[0] {
-    Some(Ok(_)) => ()
+    Some(Ok(true)) => ()
     _ => panic("the root said not kept")
   }
 }
@@ -43,10 +52,9 @@ fn jr_note(c : JrCase) -> Unit {
 /// The cloud tells the lock moved and answers its read with `entries`.
 fn jr_told(c : JrCase, entries : Array[form::Json]) -> Unit {
   let head = base_codec::json_obj([("seq", base_codec::json_int(entries.length() - 1)), ("hash", base_codec::json_str(lw_hash(entries[entries.length() - 1]))), ("genesis", base_codec::json_str(lw_hash(entries[0])))])
-  let before = c.w.cloud.asked.length()
   c.w.core.personal_lock_notified("u-alice", head)
   let _ = c.w.rt.run_ready()
-  if c.w.cloud.asked.length() > before {
+  while c.w.cloud.next < c.w.cloud.held.length() {
     c.w.cloud.reply(200, base_codec::json_obj([("entries", lw_codec(entries))]))
     let _ = c.w.rt.run_ready()
   }
@@ -101,7 +109,7 @@ test "join roots: past JOIN_ROOT_SECS the chain that comes is not taken" {
 test "join roots: the root said not kept fails the note, so no confirmation goes on it" {
   let c = jr_case("jr-fail")
   c.w.h.fail_writes.push(personal_join_roots_key("u-alice"))
-  let out : Array[Option[Result[Unit, protocol::CoreError]]] = [None]
+  let out : Array[Option[Result[Bool, protocol::CoreError]]] = [None]
   c.w.core.personal_note_join_root_k(c.w.core.personal_fence(), lw_hash(c.g), c.x_id, fn(r) { out[0] = Some(r) })
   let _ = c.w.rt.run_ready()
   match out[0] {

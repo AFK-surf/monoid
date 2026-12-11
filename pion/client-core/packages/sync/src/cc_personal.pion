@@ -140,6 +140,7 @@ struct PersonalState {
   /// whether the cloud is read for them now.
   mut join_roots : Option[PersonalJoinRoots]
   mut join_pulling : Bool
+  mut join_again : Bool
 }
 
 fn PersonalState::new() -> PersonalState {
@@ -184,6 +185,7 @@ fn PersonalState::new() -> PersonalState {
     read: PersonalRead::new(),
     join_roots: None,
     join_pulling: false,
+    join_again: false,
   }
 }
 

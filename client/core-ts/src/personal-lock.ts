@@ -1008,7 +1008,9 @@ export class PersonalLock {
       if (this.#cloudHintsChecked.has(sub)) return Effect.void;
       this.#cloudHintsChecked.add(sub);
       const again = Effect.sync(() => void this.#cloudHintsChecked.delete(sub));
-      if ((this.#pinned.get(sub)?.length ?? 0) > 0) return Effect.catch(this.#syncFromCloud(sub), () => again);
+      // (a root said on a proved connection waits for that lock: the cloud's chain read and taken where it is that one,
+      // `#syncFromCloud`, not only noted)
+      if ((this.#pinned.get(sub)?.length ?? 0) > 0 || this.#joinRoots.has(sub)) return Effect.catch(this.#syncFromCloud(sub), () => again);
       return Effect.gen({ self: this }, function* () {
         const got = yield* this.#env.cloud(sub, "GET", PATH, null) as Effect.Effect<{ entries?: unknown[] } | null, CoreError>;
         // (a lock pinned or heard meanwhile: the cloud's word is behind what is known)
@@ -1679,6 +1681,9 @@ export class PersonalLock {
       // elsewhere: taken for one, the person was warned their devices had been set anew, by one station's being late.
       const behind = entries.length > 0 && entries.length < pinned.length && entries.every((e, i) => entryHash(e) === entryHash(pinned[i]!));
       const ofPinned = pinned.length > 0 && entries.length > 0 && entryHash(entries[0]!) === entryHash(pinned[0]!);
+      // (nothing pinned, a root said on a proved connection waited for: looked for among every chain heard, each root's
+      // put together, not the one `#best` picked alone, so a retirement told or a root read beside another counts)
+      const joinChain = pinned.length === 0 && this.#joinRoots.has(sub) ? yield* this.#joinCandidate(sub, [entries, ...stationChains]) : null;
       if ((ofPinned && !grows && !behind) || (pinned.length > 0 && more.length > 0)) {
         const t = this.#chosen(sub, [...(ofPinned ? entries : []), ...more]);
         if (t !== null && t.changed) yield* this.#pin(sub, t.kept.entries, t.kept.aside);
@@ -1812,11 +1817,11 @@ export class PersonalLock {
           this.#putSeen(sub, null);
           this.#candidates.delete(sub);
         }
-      } else if (holds && entries.length > 0 && (yield* this.#joinable(sub, entries))) {
+      } else if (joinChain !== null) {
         // (a device whose code was typed here said this root, and put this device on it after the try had ended: the
         // stations' word or the cloud's alike, as `recoverJoined` takes it, neither forging the signatures that decide)
         if ((this.#pinned.get(sub)?.length ?? 0) === 0 && !this.#beginning.has(sub)) {
-          yield* this.#pin(sub, entries);
+          yield* this.#pin(sub, joinChain);
           this.#putSeen(sub, null);
           this.#candidates.delete(sub);
         }
@@ -4142,13 +4147,16 @@ export class PersonalLock {
   /// `root`, said of `sub`'s own lock by device `by` on a connection where it proved it knows the code it showed (views/
   /// pair.ts `tryOne`), kept before this device's confirmation goes: that device may sign this one on after the try ends,
   /// and the lock is then taken as it is told (`#joinable`). Kept only where nothing is pinned here and this device has
-  /// its key; a write that fails fails, so the confirmation is not sent on what is not kept.
-  noteJoinRoot(sub: string, root: string, by: string): Effect.Effect<void, CoreError> {
+  /// its key; a write that fails fails, so the confirmation is not sent on what is not kept. Whether it was kept: only
+  /// then is the person told the device joins by itself (views/pair.ts `signLater`).
+  noteJoinRoot(sub: string, root: string, by: string): Effect.Effect<boolean, CoreError> {
     return Effect.gen({ self: this }, function* () {
-      if (!HASH_HEX.test(root) || (this.#pinned.get(sub)?.length ?? 0) > 0) return;
+      // (what is kept beside the lock not read yet: whether one is pinned is not known, so nothing is kept)
+      if (!this.#loaded.has(sub)) return false;
+      if (!HASH_HEX.test(root) || (this.#pinned.get(sub)?.length ?? 0) > 0) return false;
       const slot = this.#prereg.get(sub);
       const key = this.#myKey ?? (slot?.claimed === true ? slot.key : null);
-      if (key === null) return;
+      if (key === null) return false;
       const device = yield* this.#env.device();
       const now = Math.floor(this.#env.host.nowMs() / 1000);
       const had = this.#joinRoots.get(sub);
@@ -4156,6 +4164,7 @@ export class PersonalLock {
       const next: JoinRoots = { v: 1, key, device, roots: [...kept, { root, by, at: now }].slice(-JOIN_ROOTS_MOST) };
       yield* Effect.mapError(this.#write(joinRootsAs(sub), utf8(JSON.stringify(next))), asCoreError);
       this.#joinRoots.set(sub, next);
+      return true;
     });
   }
 
@@ -4187,6 +4196,27 @@ export class PersonalLock {
       const id = yield* Effect.orElseSucceed(this.#env.device(), () => null);
       if (id === null || id !== said.device || !keys.some((k) => c.devices.get(k)?.id === id)) return false;
       return [...c.devices.values()].some((d) => by.has(d.id));
+    });
+  }
+
+  /// Of `chains` (a read's, each a station's or the cloud's), the one a root said on a proved connection waits for
+  /// (`#joinable`): each such root's chains put together by the rules' fork choice (`#mergeSameRoot`), so a retirement
+  /// one of them tells lets that root go whatever another serves; null where none is.
+  #joinCandidate(sub: string, chains: readonly Entry[][]): Effect.Effect<Entry[] | null> {
+    return Effect.gen({ self: this }, function* () {
+      const said = this.#joinRoots.get(sub);
+      if (said === undefined) return null;
+      const roots = new Set(said.roots.map((r) => r.root));
+      const byRoot = new Map<string, Entry[]>();
+      for (const c of chains) {
+        if (c.length === 0 || this.#isLeft(sub, c) || checkChain(c, sub) === null) continue;
+        const r = entryHash(c[0]!);
+        if (!roots.has(r)) continue;
+        const had = byRoot.get(r);
+        byRoot.set(r, had === undefined ? [...c] : this.#mergeSameRoot(sub, r, had, c));
+      }
+      for (const c of byRoot.values()) if (yield* this.#joinable(sub, c)) return c;
+      return null;
     });
   }
 

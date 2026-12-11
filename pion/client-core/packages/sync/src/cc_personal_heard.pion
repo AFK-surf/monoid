@@ -339,6 +339,18 @@ fn ClientCore::personal_heard_now_k(
   let grows = pinned.length() > 0 && holds && entries.length() >= pinned.length() && personal_same_prefix(entries, pinned, pinned.length())
   let behind = entries.length() > 0 && entries.length() < pinned.length() && personal_same_prefix(entries, pinned, entries.length())
   let of_pinned = pinned.length() > 0 && entries.length() > 0 && personal_root_of(entries) == personal_root_of(pinned)
+  // (nothing pinned, a root said on a proved connection waited for: looked for among every chain heard, each root's put
+  // together, not the one `#best` picked alone, `#joinCandidate`)
+  let join_chain = if pinned.length() == 0 && st.join_roots.is_some() {
+    let all : Array[Array[form::Json]] = [entries]
+    match from.chains {
+      Some(cs) => for c in cs { all.push(c) }
+      None => ()
+    }
+    self.personal_join_candidate(sub, all)
+  } else {
+    None
+  }
   let end = fn() -> Unit {
     if self.personal_fence_broken(fence).is_none() {
       // (told only where it changed: what is told asks the stations refusing this device again)
@@ -445,11 +457,11 @@ fn ClientCore::personal_heard_now_k(
     } else {
       end()
     }
-  } else if holds && entries.length() > 0 && self.personal_joinable(sub, entries) {
+  } else if join_chain.is_some() {
     // (a device whose code was typed here said this root, and put this device on it after the try had ended: the
     // stations' word or the cloud's alike, as `recoverJoined` takes it, neither forging the signatures that decide)
     if self.person_lock_entries.length() == 0 && st.beginning.is_none() {
-      self.personal_pin_k(fence, entries, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+      self.personal_pin_k(fence, join_chain.unwrap_or([]), None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
         match r {
           Ok(_) => {
             self.personal_put_seen([], None)
