@@ -1125,3 +1125,35 @@ test "multi-account P1-11: cold-start SlotRoute::Wait queues until local mount (
   sl_must(s2.slots.failed.contains(c.sub) && s2.slots.waiting_calls.length() == 0, "failed slot mount drains waiting_calls")
   sl_must(emitted("\"id\":5205,\"ok\":") == 1, "failed slot mount falls back to primary immediately: " + emitted_text())
 }
+
+test "multi-account coalesced ask: 256-entry note_call pruning keeps secondary coalesced id, and Cancel falls back to secondary slot" {
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let sess = sl_session(h, p, [p, c])
+  let cs = sl_open(h, sess, c.sub)
+  sl_me_came(h, sess, p, [SL_WP], [SL_STP])
+  sl_me_came(h, cs, c, [SL_WC], [SL_STC])
+  pion_rt_test_emitted_clear()
+  let st_addr = SL_WC + "/" + SL_STC
+  send(h, sess, "{\"id\":6001,\"call\":\"profile.quota\",\"params\":{\"station\":\"" + st_addr + "\",\"id\":\"p1\"}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(cs)
+  let _ = drain_and_emit(sess)
+  sl_must(cs.core.has_coalesced_call(6001L) && !cs.core.has_open_call(6001L), "secondary slot holds 6001 in coalesced_asks alone")
+  sl_must(sess.slots.calls.get(6001L) == Some(c.sub), "primary recorded 6001 for company slot")
+  // Exceed CALLS_KEPT (256) with finished call ids: 6001 must NOT be pruned.
+  for i in 0..<260 {
+    note_call(sess, 6100L + i.to_int64(), c.sub)
+  }
+  sl_must(sess.slots.calls.get(6001L) == Some(c.sub), "note_call pruning preserves active coalesced call id")
+  // Even if the routing map entry is absent, Cancel falls back to scanning secondary slots via has_coalesced_call.
+  sess.slots.calls.remove(6001L)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":6001,\"cancel\":true}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(cs)
+  let _ = drain_and_emit(sess)
+  sl_must(emitted("\"id\":6001,\"error\":{\"code\":\"cancelled\"") == 1, "Cancel routes to secondary slot and emits cancelled: " + emitted_text())
+  sl_must(!cs.core.has_coalesced_call(6001L), "secondary slot cleared coalesced call 6001 after Cancel")
+}

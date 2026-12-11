@@ -111,8 +111,9 @@ fn emit_fatal(reason : String) -> Unit {
 }
 
 /// Emit one answer to a call (`ok` / `error`), outside any subscription envelope, stamped with the
-/// call's captured `WireOutGen` on `sess.core` when the connection is handshaked.
+/// call's captured `WireOutGen` on `sess.core` when the connection is handshaked; its row on `doing` settled.
 fn emit_reply(sess : RuntimeSession, ev : protocol::CoreEvent) -> Unit {
+  sess.core.finish_call_doing(ev)
   let (out_j, out_b) = sess.core.encode_call_event(ev)
   emit_wire(out_j, payload=out_b)
 }

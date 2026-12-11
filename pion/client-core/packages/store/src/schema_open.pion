@@ -56,6 +56,16 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     }
   }
   if missing(["entry_n", "letter_n", "transcript_n"]) { let _ = ensure_log_numbers_on_open(db, names) }
+  // (`thread_unread` made now where `thread` is empty, else after the first views: schema.ts
+  // `ensureThreadUnreadOnOpen`; one that cannot be made now leaves the first threads found by FIRST this time)
+  if names.contains(THREAD_UNREAD_NAME) {
+    thread_unread_seen(db)
+  } else if table_is_empty(db, "SELECT 1 FROM thread WHERE station >= '' LIMIT 1") {
+    match db.exec(THREAD_UNREAD) {
+      sql::SqlResult::Ok(_) => thread_unread_seen(db)
+      sql::SqlResult::Err(_) => ()
+    }
+  }
   if missing(["shared_sidecar", "shared_mark", "shared_meta"]) {
     match ensure_shared_sidecar(db) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -69,6 +79,9 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     }
   } else {
     db.verified_tables.set("sync_tag", true)
+  }
+  if !names.contains("chat_recent") {
+    db.indexes_later.set("chat_recent", true)
   }
   match ensure_chat_tag(db, later=true) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
