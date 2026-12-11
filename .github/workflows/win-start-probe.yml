@@ -4,7 +4,7 @@ on:
   push:
     branches: ["tmp/win-start-probe"]
 permissions:
-  contents: read
+  contents: write
 jobs:
   probe:
     runs-on: windows-2025
@@ -12,11 +12,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ["file-pion", "env-pion", "env-ts"]
+        mode: ["file-pion", "env-pion", "env-ts", "file-fallback"]
     steps:
       - name: run under cdb
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\out" | Out-Null
+          Start-Transcript -Path "$env:RUNNER_TEMP\out\probe.txt" -Force | Out-Null
           $ErrorActionPreference = 'Continue'
           $b = '14231'
           $dir = "$env:LOCALAPPDATA\Programs\stillfail-beta"
@@ -30,6 +32,7 @@ jobs:
           Remove-Item "$cd\core_mode" -ErrorAction SilentlyContinue
           $mode = '${{ matrix.mode }}'
           if ($mode -eq 'file-pion') { Set-Content -NoNewline -Encoding ascii -Path "$cd\core_mode" -Value "want=pion`n" }
+          if ($mode -eq 'file-fallback') { Set-Content -NoNewline -Encoding ascii -Path "$cd\core_mode" -Value "want=pion`npending=1`npending_ver=14231`nfallback_ver=`nfallback_reason=none`nnotice_shown=0`n" }
           if ($mode -eq 'env-pion') { $env:STILLFAIL_CORE_RUNTIME = 'pion' }
           if ($mode -eq 'env-ts') { $env:STILLFAIL_CORE_RUNTIME = 'ts' }
           $exe = Get-ChildItem -Recurse "$dir\releases" -Filter 'youdid.wtf.exe' | Select-Object -First 1
@@ -46,3 +49,10 @@ jobs:
           "===== cdb"; Receive-Job $j | Out-String -Width 400
           "===== core_mode"; Get-Content "$cd\core_mode" -ErrorAction SilentlyContinue
           foreach ($f in Get-ChildItem -Recurse "$env:LOCALAPPDATA\fail.still.desktop.beta\logs" -ErrorAction SilentlyContinue) { "===== $($f.FullName)"; Get-Content $f.FullName -Tail 200 }
+          Stop-Transcript | Out-Null
+      - name: publish output
+        if: always()
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/out" && git init -q && git add -A && git -c user.name=probe -c user.email=probe@example.com commit -q -m out
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/AFK-surf/monoid.git" HEAD:refs/heads/tmp/win-probe-out-${{ matrix.mode }}
