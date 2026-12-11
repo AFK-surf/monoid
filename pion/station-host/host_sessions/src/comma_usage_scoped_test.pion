@@ -147,3 +147,36 @@ test "comma-usage: this station's spending is said beside what moved, and again 
   debug_assert(!notify_told_usage(false, true, 3, 2), "the last said it and every station took it")
   debug_assert(!notify_told_usage(false, false, 3, 1), "nothing spent")
 }
+
+test "comma-usage: this station's spending does not begin again the whole build's tries spent on a station not answering" {
+  let x = us_index()
+  x.has_unread = true
+  x.unread_needs_usage = true
+  let mut tries = 0
+  while keeper_retry_delay(x) is Some(_) { tries = tries + 1 }
+  debug_assert(tries == UNREAD_RETRY_MAX_ATTEMPTS, "the whole build tried again until its tries were spent")
+  keeper_spent_here(x)
+  debug_assert(x.spent.contains("") && x.attempts == UNREAD_RETRY_MAX_ATTEMPTS, "its spending, the tries left spent")
+  debug_assert(keeper_retry_delay(x) is None, "no whole build tried again")
+  // With nothing left unread by a whole build, its own tries begin anew.
+  let y = us_index()
+  y.attempts = UNREAD_RETRY_MAX_ATTEMPTS
+  keeper_spent_here(y)
+  debug_assert(y.attempts == 0 && (match keeper_retry_delay(y) { Some(d) => d == UNREAD_RETRY_MS; None => false }), "begun anew")
+}
+
+test "comma-usage: a telling of spending alone whose tries were spent is said again as spending, never any chat" {
+  let mk = fn(ts : Array[Int]) -> ChatsMoved {
+    let m = ChatsMoved::new()
+    for t in ts { m.threads.set(t.to_string(), base_codec::json_int(t)) }
+    m
+  }
+  let a = notify_told_keys(mk([5]), mk([]), 2, 0, 1)
+  debug_assert(!a.whole && a.threads.length() == 1 && a.threads.get("5") is Some(_), "what moved since alone")
+  debug_assert(notify_told_usage(false, true, 2, 0), "and its spending")
+  let b = notify_told_keys(mk([7]), mk([6]), 2, 0, 1)
+  debug_assert(b.whole, "one that said a chat: any chat")
+  let s = ChatsMoved::new()
+  s.sessions.set("k", true)
+  debug_assert(notify_told_keys(mk([7]), s, 2, 0, 1).whole, "one that said a session: any chat")
+}

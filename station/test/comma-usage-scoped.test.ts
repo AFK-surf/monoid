@@ -273,13 +273,23 @@ test("the notifier tells spending a minute after it changed, with what moved, an
     assert.deepEqual(sent, [["p1", { ws: "ws", threads: [3], sessions: [], usage: true }]], "spending and what moved, told once");
     assert.deepEqual(timers, [], "the chats' settle is taken with it");
     sent.length = 0;
-    // Refused, and its one retry too: the next telling says spending again, and any chat.
+    // Spending alone refused, and its one retry too: the next telling says spending again, beside what moved since.
     failing = new Set(["p1"]);
     n.usage();
     await run();
     failing = new Set();
     sent.length = 0;
     n.nudge({ threads: [5] });
+    await run();
+    assert.deepEqual(sent, [["p1", { ws: "ws", threads: [5], sessions: [], usage: true }]], "spending again, never any chat");
+    // A chat and spending refused, its tries spent: the next says spending again, and any chat.
+    failing = new Set(["p1"]);
+    n.usage();
+    n.nudge({ threads: [6] });
+    await run();
+    failing = new Set();
+    sent.length = 0;
+    n.nudge({ threads: [7] });
     await run();
     assert.deepEqual(sent, [["p1", { ws: "ws", usage: true }]]);
   } finally { n.close(); }
@@ -312,5 +322,28 @@ test("a build of spending that could not read its station is tried again as one 
     live.stats.rebuildIfUnread();
     await live.stats.settled();
     assert.deepEqual([here.ops(), there.ops()], [["outflowUsage"], []], "rebuilt on reconnect: its spending alone");
+  } finally { live.stats.close(); }
+});
+
+test("this station's spending does not begin again the whole build's tries spent on a station not answering", async () => {
+  const here = new FakeStation();
+  const there = new FakeStation();
+  there.down = true;
+  const live = rig(here, new Map([["st2", there]]));
+  try {
+    await live.start();
+    let tries = 0;
+    while (await live.step()) tries++;
+    assert.equal(tries, 6, "the whole build tried again until its tries were spent");
+    live.clear();
+    live.spent();
+    assert.equal(await live.step(), true, "the minute's settle");
+    // (the station not answering: its chats, kept from the whole build, are asked again; never its spending)
+    assert.deepEqual([here.ops(), there.ops()], [["outflowUsage"], ["outflowChats"]], "this station's spending");
+    assert.equal(await live.step(), false, "no whole build tried again");
+    live.clear();
+    live.spent();
+    await live.settle();
+    assert.deepEqual([here.ops(), there.ops()], [["outflowUsage"], ["outflowChats"]], "nor a minute later");
   } finally { live.stats.close(); }
 });

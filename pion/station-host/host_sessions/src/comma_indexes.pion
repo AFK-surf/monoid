@@ -771,12 +771,27 @@ fn IndexKeeper::build(self : IndexKeeper, ws : String, x : WsIndex, usage : Bool
 }
 
 fn IndexKeeper::retry_unread(self : IndexKeeper, x : WsIndex, now : Int64) -> Unit {
-  if !x.started || x.again || x.attempts >= UNREAD_RETRY_MAX_ATTEMPTS { return }
+  match keeper_retry_delay(x) { Some(delay) => x.retry_at = now + delay; None => () } // timer: retry unread peer read with backoff
+}
+
+// How long until the next try of a build that left a station unread, that try counted; none once they are spent
+// (stats.ts `#scheduleUnreadRetry`).
+fn keeper_retry_delay(x : WsIndex) -> Option[Int64] {
+  if !x.started || x.again || x.attempts >= UNREAD_RETRY_MAX_ATTEMPTS { return None }
   let mut delay = UNREAD_RETRY_MS
   for _ in 0..<x.attempts { delay = delay * 2L }
   if delay > UNREAD_RETRY_MAX_MS { delay = UNREAD_RETRY_MAX_MS }
   x.attempts = x.attempts + 1
-  x.retry_at = now + delay // timer: retry unread peer read with backoff
+  Some(delay)
+}
+
+// This station's spending, a minute after it changed: its usage alone, with the chats that moved by then. A whole
+// build's tries, spent on a station not answering, are not begun again by it (stats.ts `start`'s `usageSettle`).
+fn keeper_spent_here(x : WsIndex) -> Unit {
+  x.usage_at = 0L
+  x.chats_at = 0L
+  if !x.unread_needs_usage { x.attempts = 0 }
+  x.spent.set("", true)
 }
 
 fn IndexKeeper::built(self : IndexKeeper, ws : String, usage : Bool, unread : Int, sc : Int, tc : Int, ids : String, now : Int64) -> Unit {
@@ -822,8 +837,7 @@ fn IndexKeeper::due(self : IndexKeeper, now : Int64) -> Int64 {
   let soon = fn(at : Int64) -> Unit { if at > 0L && (next < 0L || at - now < next) { next = if at - now < 0L { 0L } else { at - now } } }
   for ws in self.all.keys() {
     let x = self.all[ws]
-    // (this station's spending: its usage alone, with the chats that moved by then)
-    if x.usage_at > 0L && now >= x.usage_at { x.usage_at = 0L; x.chats_at = 0L; x.attempts = 0; x.spent.set("", true); self.build(ws, x, false) }
+    if x.usage_at > 0L && now >= x.usage_at { keeper_spent_here(x); self.build(ws, x, false) }
     if x.chats_at > 0L && now >= x.chats_at { x.chats_at = 0L; if !x.unread_needs_usage { x.attempts = 0 }; self.build(ws, x, false) }
     if x.hourly_at > 0L && now >= x.hourly_at { x.chats_at = 0L; x.usage_at = 0L; x.attempts = 0; x.hourly_at = now + EVERY_MS; self.build(ws, x, true) } // timer: fallback periodic sync
     if x.retry_at > 0L && now >= x.retry_at { x.retry_at = 0L; self.build(ws, x, x.unread_needs_usage) }
@@ -909,13 +923,15 @@ fn comma_told_keys(db : Option[sql_db::Db], ws : String, home : String, keys : C
 // A second after a chat here moved or was read: each workspace's other stations told (`peerChangeNotifier`), those that
 // did not take it told again with a backoff; a newer telling stops an older one.
 // What telling `gen` says: what moved since the last, and what that one said when not every station took it (still
-// in flight when this one took over, or failed); its tries spent, any chat (peer.ts `trying`, `scheduleRetry`).
+// in flight when this one took over, or failed); its tries spent, any chat when it said chats (peer.ts `trying`,
+// `scheduleRetry`).
 fn notify_told_keys(moved : ChatsMoved, last : ChatsMoved, gen : Int, took : Int, spent : Int) -> ChatsMoved {
   if gen > 1 && took != gen - 1 {
     let before : Map[String, ChatsMoved] = Map::new()
     before.set("", last)
     moved_merge_one(moved, before)
-    if spent == gen - 1 { moved.whole = true }
+    // (one that said only spending: its spending alone, never any chat)
+    if spent == gen - 1 && (last.whole || last.threads.length() > 0 || last.sessions.length() > 0) { moved.whole = true }
   }
   moved
 }

@@ -232,9 +232,9 @@ export function peerChangeNotifier(options: {
     if (closed || gen !== generation) return;
     if (delay === undefined) {
       // Its tries spent: the next telling says any chat moved, so the peers that did not take it read this one whole,
-      // and its spending again.
+      // and its spending again; one that said only spending, its spending alone.
       trying.delete(ws);
-      pending.whole = true;
+      if (told.keys === null || told.keys.threads.length > 0 || told.keys.sessions.length > 0) pending.whole = true;
       if (told.usage) pending.usage = true;
       return;
     }

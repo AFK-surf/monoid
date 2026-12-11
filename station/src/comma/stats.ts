@@ -812,7 +812,8 @@ export class CommaStats {
         usageSettle = null;
         chatsSettle?.();
         chatsSettle = null;
-        this.#unreadRetryAttempts = 0;
+        // (a whole build's retries, spent on a station not answering, are not begun again by this one's spending)
+        if (!this.#unreadNeedsUsage) this.#unreadRetryAttempts = 0;
         this.#spent.add("");
         this.build(false);
       });
