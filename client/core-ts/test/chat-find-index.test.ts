@@ -10,7 +10,10 @@ import {
   CHAT_FIND_ORIGIN,
   CHAT_FIND_OUTSIDE,
   CHAT_FIND_PENDING,
+  type ChatFindMaker,
   ChatFindState,
+  chatFindRankedFallback,
+  chatFindRecentFallback,
   chatFindAllMade,
   chatFindDrive,
   chatFindFillAt,
@@ -20,6 +23,8 @@ import {
   ensureChatFind,
 } from "../src/db/chat-find.ts";
 import { NodeSql } from "../src/hosts/node-sql.ts";
+import { SqlMeter } from "../src/hosts/sql-meter.ts";
+import { type WasmDb, WasmSql, wasmCapiOf } from "../src/hosts/wasm-sql.ts";
 import { AccountDb } from "../src/db/account.ts";
 import { ensureChatColumns, migrate } from "../src/db/schema.ts";
 import { holdLanguage } from "../src/i18n.ts";
@@ -423,4 +428,85 @@ test("chat_find gram: Views fallback after SQLITE_FULL rollback reads chat by pa
     assert.ok(one[k].rows <= 64, `${k}: at most one page (${one[k].rows})`);
   }
   console.log(`fallback zebra (one hit, the oldest): 1x rows=${one.zebra.rows}; 3x rows=${three.zebra.rows}`);
+});
+
+// The `chat` fallback's VM steps on SQLite's WASM build (the statement kernel's meter): each page is sought in
+// `chat_recent` from where the last ended, so a walk over chats sharing one `last_active` reads each row once (steps
+// linear in the rows walked, never a page's worth again for each page), and the opened are read by `chat`'s key.
+const sqlite3 = await (await import("@sqlite.org/sqlite-wasm")).default();
+const wasmCapi = wasmCapiOf(sqlite3);
+
+const fallbackMaker: ChatFindMaker = (r) => {
+  const doc = JSON.parse(r.json ?? "{}") as { title?: string; session?: string };
+  return {
+    station: r.station,
+    id: r.id,
+    thread: r.thread,
+    lastActive: r.lastActive,
+    flags: 0,
+    session: doc.session ?? "",
+    agents: "",
+    shared: "",
+    title: String(doc.title ?? "").toLowerCase(),
+    rest: "",
+  };
+};
+
+function fallbackDb(n: number, at: (i: number) => number): { sql: WasmSql; meter: SqlMeter } {
+  const meter = new SqlMeter();
+  const sql = new WasmSql(new sqlite3.oo1.DB(":memory:") as unknown as WasmDb, wasmCapi, meter);
+  migrate(sql);
+  ensureChatColumns(sql, () => ({ state: null, watched: false }));
+  sql.exec("BEGIN");
+  for (let i = 0; i < n; i++) {
+    const id = `c-${String(i).padStart(5, "0")}`;
+    sql.run("INSERT INTO chat (station, archived, id, ord, thread, session, last_active, json) VALUES ('ws/st', 0, ?, ?, NULL, ?, ?, ?)", [
+      id,
+      i,
+      `s-${id}`,
+      at(i),
+      JSON.stringify({ id, session: `s-${id}`, title: `Deploy release ${i}` }),
+    ]);
+  }
+  sql.exec("COMMIT");
+  meter.table(true);
+  return { sql, meter };
+}
+
+const stepsOf = (meter: SqlMeter, only?: (text: string) => boolean) =>
+  meter.table(true).entries.filter((e) => only === undefined || only(e.text)).reduce((sum, e) => sum + e.steps, 0);
+
+test("chat_find fallback: chats sharing one last_active are walked once each (steps linear, 1x vs 3x)", () => {
+  const run = (n: number) => {
+    const { sql, meter } = fallbackDb(n, () => 5000);
+    // (no chat titled so: the walk goes to the end)
+    const none = chatFindRankedFallback(sql, fallbackMaker, [{ address: "ws/st", name: "Studio" }], ["zebra"], "", 8, true, []);
+    assert.equal(none.length, 0);
+    const walked = stepsOf(meter);
+    // (every one tied: the eight first by station, ord, id)
+    const recent = chatFindRecentFallback(sql, fallbackMaker, ["ws/st"], "", 0, 8);
+    assert.deepEqual(recent.map((h) => h.id), Array.from({ length: 8 }, (_, i) => `c-${String(i).padStart(5, "0")}`));
+    return walked;
+  };
+  const one = run(1000);
+  const three = run(3000);
+  console.log(`fallback tie walk: 1x steps=${one}; 3x steps=${three} (${(three / one).toFixed(2)}x)`);
+  assert.ok(three < one * 4, `steps grow linearly with the rows walked, not by their square (${one} -> ${three})`);
+});
+
+test("chat_find fallback: the opened are read by chat's primary key (steps the same at 1x and 3x)", () => {
+  const run = (n: number) => {
+    const { sql, meter } = fallbackDb(n, (i) => 1000 + i);
+    // (the opened: one by id, one by session; the oldest two)
+    const opened: [string, string][] = [["ws/st", "c-00000"], ["ws/st", "s-c-00001"]];
+    const hits = chatFindRecentFallback(sql, fallbackMaker, ["ws/st"], "", 0, 8, opened);
+    assert.deepEqual(hits.slice(0, 2).map((h) => h.id), ["c-00000", "c-00001"]);
+    assert.equal(hits.length, 8);
+    const pk = stepsOf(meter, (t) => t.includes("json_each"));
+    return pk;
+  };
+  const one = run(1000);
+  const three = run(3000);
+  console.log(`fallback opened: 1x steps=${one}; 3x steps=${three}`);
+  assert.equal(three, one, "the opened read by key: the same steps at 3x");
 });

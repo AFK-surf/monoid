@@ -882,7 +882,8 @@ function fallbackItem(r: readonly unknown[], maker: ChatFindMaker): { found: Cha
 }
 
 /// The rows of `chat` of the chats `opened` names (`[station, key]`, matching id, session, or agent key), by their
-/// keys: what `chatFindOpened` finds of `chat_find`, read where that table is not to be read.
+/// keys: what `chatFindOpened` finds of `chat_find`, read where that table is not to be read. The keys found come
+/// first (`k`), each row then read by `chat`'s primary key.
 function chatFallbackOpened(
   sql: Sql,
   stations: readonly string[],
@@ -892,19 +893,42 @@ function chatFallbackOpened(
   const theirs = opened.filter(([st]) => stations.includes(st));
   if (theirs.length === 0) return [];
   const rows = sql.all(
-    `SELECT ${FALLBACK_COLUMNS} FROM chat AS c WHERE c.archived = 0 AND (c.station, c.id) IN (` +
-      "SELECT json_extract(o.value, '$[0]'), json_extract(o.value, '$[1]') FROM json_each(?1) AS o " +
+    `SELECT ${FALLBACK_COLUMNS} FROM (` +
+      "SELECT json_extract(o.value, '$[0]') AS station, json_extract(o.value, '$[1]') AS id FROM json_each(?1) AS o " +
       "UNION SELECT s.station, s.id FROM json_each(?1) AS o CROSS JOIN chat AS s ON s.station = json_extract(o.value, '$[0]') AND s.session = json_extract(o.value, '$[1]') AND s.archived = 0 " +
-      "UNION SELECT a.station, a.id FROM json_each(?1) AS o CROSS JOIN chat_agent AS a ON a.station = json_extract(o.value, '$[0]') AND a.session = json_extract(o.value, '$[1]') AND a.archived = 0)",
+      "UNION SELECT a.station, a.id FROM json_each(?1) AS o CROSS JOIN chat_agent AS a ON a.station = json_extract(o.value, '$[0]') AND a.session = json_extract(o.value, '$[1]') AND a.archived = 0" +
+      ") AS k CROSS JOIN chat AS c ON c.station = k.station AND c.archived = 0 AND c.id = k.id",
     [JSON.stringify(theirs)],
   );
   return rows.map((r) => fallbackItem(r, maker));
 }
 
+/// One part of a walk of `chat_recent`: what follows the row last read (`after`, its columns as `FALLBACK_COLUMNS`
+/// then `pinned_at`) at one level of its order, as a condition and its parameters.
+type FallbackStep = { readonly cond: string; readonly order: string; readonly params: (after: readonly SqlValue[]) => SqlValue[] };
+
+const TIE_ORDER = "c.station, c.ord, c.id";
+const ACTIVE_ORDER = `c.last_active DESC, ${TIE_ORDER}`;
+const PINNED_ORDER = `c.pinned_at DESC, ${ACTIVE_ORDER}`;
+
+/// The pinned, after a row: of its `pinned_at` and `last_active` the rest of the tie, then of its `pinned_at` the
+/// less active, then the pinned before.
+const PINNED_STEPS: readonly FallbackStep[] = [
+  { cond: "c.pinned_at = ?2 AND c.last_active = ?3 AND (c.station, c.ord, c.id) > (?4, ?5, ?6)", order: TIE_ORDER, params: (a) => [a[7]!, a[3]!, a[0]!, a[6]!, a[1]!] },
+  { cond: "c.pinned_at = ?2 AND c.last_active < ?3", order: ACTIVE_ORDER, params: (a) => [a[7]!, a[3]!] },
+  { cond: "c.pinned_at < ?2", order: PINNED_ORDER, params: (a) => [a[7]!] },
+];
+/// The rest, after a row: of its `last_active` the rest of the tie, then the less active.
+const ACTIVE_STEPS: readonly FallbackStep[] = [
+  { cond: "c.pinned_at IS NULL AND c.last_active = ?2 AND (c.station, c.ord, c.id) > (?3, ?4, ?5)", order: TIE_ORDER, params: (a) => [a[3]!, a[0]!, a[6]!, a[1]!] },
+  { cond: "c.pinned_at IS NULL AND c.last_active < ?2", order: ACTIVE_ORDER, params: (a) => [a[3]!] },
+];
+
 /// Walks the unarchived chats of `stations` in `chat_recent`'s order a page (`CHAT_FALLBACK_PAGE`) at a time, each
-/// page from where the last ended: the pinned first (`pinned_at IS NOT NULL`, all of them: as few as people pin), then
-/// the rest by `last_active DESC`. After each full page of the rest, `enough(below)` is asked, `below` the
-/// `last_active` no row still to come is above; the walk stops when it answers true.
+/// page sought in the index from the row the last ended at, a level of the order after another (`PINNED_STEPS`,
+/// `ACTIVE_STEPS`), so that no row is read twice however many share a time: the pinned first (all of them: as few as
+/// people pin), then the rest by `last_active DESC`. After each full page of the rest, `enough(below)` is asked,
+/// `below` the `last_active` no row still to come is above; the walk stops when it answers true.
 function walkChatFallback(
   sql: Sql,
   stations: readonly string[],
@@ -914,40 +938,33 @@ function walkChatFallback(
 ): void {
   const inOrder = `\u0001${stations.join("\u0001")}\u0001`;
   const where = "c.archived = 0 AND instr(?1, char(1) || c.station || char(1)) > 0";
-  let after: readonly SqlValue[] | null = null;
-  for (;;) {
-    const rows = sql.all(
-      `SELECT ${FALLBACK_COLUMNS}, c.pinned_at FROM chat AS c WHERE ${where} AND c.pinned_at IS NOT NULL` +
-        (after === null
-          ? ""
-          : " AND c.pinned_at <= ?2 AND NOT (c.pinned_at = ?2 AND (c.last_active > ?3 OR (c.last_active = ?3 AND (c.station < ?4 OR (c.station = ?4 AND (c.ord < ?5 OR (c.ord = ?5 AND c.id <= ?6)))))))") +
-        ` ORDER BY c.pinned_at DESC, c.last_active DESC, c.station, c.ord, c.id LIMIT ${CHAT_FALLBACK_PAGE}`,
-      after === null ? [inOrder] : [inOrder, after[7], after[3], after[0], after[6], after[1]],
-    );
-    for (const r of rows) {
-      const { found, hit } = fallbackItem(r, maker);
-      visit(found, hit);
+  const select = `SELECT ${FALLBACK_COLUMNS}, c.pinned_at FROM chat AS c WHERE ${where}`;
+  const segments: readonly [first: string, order: string, steps: readonly FallbackStep[], asks: boolean][] = [
+    ["c.pinned_at IS NOT NULL", PINNED_ORDER, PINNED_STEPS, false],
+    ["c.pinned_at IS NULL", ACTIVE_ORDER, ACTIVE_STEPS, true],
+  ];
+  for (const [first, firstOrder, steps, asks] of segments) {
+    let after: readonly SqlValue[] | null = null;
+    for (;;) {
+      let page: SqlValue[][] = [];
+      if (after === null) {
+        page = sql.all(`${select} AND ${first} ORDER BY ${firstOrder} LIMIT ${CHAT_FALLBACK_PAGE}`, [inOrder]) as SqlValue[][];
+      } else {
+        for (const step of steps) {
+          const left = CHAT_FALLBACK_PAGE - page.length;
+          const rows = sql.all(`${select} AND ${step.cond} ORDER BY ${step.order} LIMIT ${left}`, [inOrder, ...step.params(after)]);
+          for (const r of rows) page.push(r as SqlValue[]);
+          if (page.length === CHAT_FALLBACK_PAGE) break;
+        }
+      }
+      for (const r of page) {
+        const { found, hit } = fallbackItem(r, maker);
+        visit(found, hit);
+      }
+      if (page.length < CHAT_FALLBACK_PAGE) break;
+      after = page[page.length - 1]!;
+      if (asks && enough(Number(after[3] ?? 0))) return;
     }
-    if (rows.length < CHAT_FALLBACK_PAGE) break;
-    after = rows[rows.length - 1]!;
-  }
-  after = null;
-  for (;;) {
-    const rows = sql.all(
-      `SELECT ${FALLBACK_COLUMNS} FROM chat AS c WHERE ${where} AND c.pinned_at IS NULL` +
-        (after === null
-          ? ""
-          : " AND c.last_active <= ?2 AND NOT (c.last_active = ?2 AND (c.station < ?3 OR (c.station = ?3 AND (c.ord < ?4 OR (c.ord = ?4 AND c.id <= ?5)))))") +
-        ` ORDER BY c.last_active DESC, c.station, c.ord, c.id LIMIT ${CHAT_FALLBACK_PAGE}`,
-      after === null ? [inOrder] : [inOrder, after[3], after[0], after[6], after[1]],
-    );
-    for (const r of rows) {
-      const { found, hit } = fallbackItem(r, maker);
-      visit(found, hit);
-    }
-    if (rows.length < CHAT_FALLBACK_PAGE) return;
-    after = rows[rows.length - 1]!;
-    if (enough(Number(after[3] ?? 0))) return;
   }
 }
 
@@ -956,19 +973,13 @@ function walkChatFallback(
 /// `below`) going before any of them.
 class FallbackPool {
   readonly #items: FallbackItem[] = [];
-  readonly #seen = new Set<string>();
   readonly #most: number;
   readonly #maxOpen: number;
   constructor(most: number, maxOpen: number) {
     this.#most = most;
     this.#maxOpen = maxOpen;
   }
-  /// Whether `station`/`id` came before (an opened row met again on the walk).
-  seen(station: string, id: string): boolean {
-    return this.#seen.has(`${station}\u0001${id}`);
-  }
   add(item: FallbackItem): void {
-    this.#seen.add(`${item.row.station}\u0001${item.row.id}`);
     this.#items.push(item);
     if (this.#items.length >= this.#most * 2) this.#trim();
   }
@@ -987,6 +998,33 @@ class FallbackPool {
     this.#trim();
     return this.#items;
   }
+}
+
+/// The opened rows, each given to `take`, and the walk after them, each row of it given to `take` but those opened
+/// (the walk meets each row once: the opened are the only rows it can meet twice). What is held is the pool's and
+/// the opened keys alone.
+function fallbackWalk(
+  sql: Sql,
+  stations: readonly string[],
+  opened: readonly (readonly [string, string])[],
+  maker: ChatFindMaker,
+  take: (found: ChatFound, hit: ChatFindHit) => void,
+  enough: (below: number) => boolean,
+): void {
+  const openedSeen = new Set<string>();
+  for (const { found, hit } of chatFallbackOpened(sql, stations, opened, maker)) {
+    openedSeen.add(`${found.station}\u0001${found.id}`);
+    take(found, hit);
+  }
+  walkChatFallback(
+    sql,
+    stations,
+    maker,
+    (found, hit) => {
+      if (openedSeen.size === 0 || !openedSeen.has(`${found.station}\u0001${found.id}`)) take(found, hit);
+    },
+    enough,
+  );
 }
 
 function hydrateFallbackHits(
@@ -1027,13 +1065,11 @@ export function chatFindRankedFallback(
   const maxOpen = opened.length;
   const pool = new FallbackPool(limit, maxOpen);
   const take = (f: ChatFound, hit: ChatFindHit) => {
-    if (pool.seen(f.station, f.id)) return;
     if ((f.flags & leaveOut) !== 0 || foundExcluded(f.id, f.session, f.agents, exclude)) return;
     const rank = foundRank(f.title, f.rest, nameOf.get(f.station) ?? "", words);
     if (rank > 0) pool.add({ rank, open: foundOpenedRank(places, maxOpen, f), row: f, hit });
   };
-  for (const { found, hit } of chatFallbackOpened(sql, stations, opened, maker)) take(found, hit);
-  walkChatFallback(sql, stations, maker, take, (below) => pool.full(words.length === 0 ? 1 : 2, below));
+  fallbackWalk(sql, stations, opened, maker, take, (below) => pool.full(words.length === 0 ? 1 : 2, below));
   return hydrateFallbackHits(pool.taken(), cached, parseRaw);
 }
 
@@ -1058,15 +1094,13 @@ export function chatFindOutsideFallback(
   const sharedPool = new FallbackPool(limit, maxOpen);
   const restPool = new FallbackPool(limit, maxOpen);
   const take = (f: ChatFound, hit: ChatFindHit) => {
-    if (sharedPool.seen(f.station, f.id) || restPool.seen(f.station, f.id)) return;
     if ((f.flags & leaveOut) !== 0) return;
     if (foundRank(f.title, f.rest, "", words) !== 2) return;
     const item = { rank: 2, open: foundOpenedRank(places, maxOpen, f), row: f, hit };
     if (f.shared.includes(`\n${wsScope}\n`)) sharedPool.add(item);
     else restPool.add(item);
   };
-  for (const { found, hit } of chatFallbackOpened(sql, stations, opened, maker)) take(found, hit);
-  walkChatFallback(sql, stations, maker, take, (below) => sharedPool.full(2, below) && restPool.full(2, below));
+  fallbackWalk(sql, stations, opened, maker, take, (below) => sharedPool.full(2, below) && restPool.full(2, below));
   return {
     shared: hydrateFallbackHits(sharedPool.taken(), cached, parseRaw),
     rest: hydrateFallbackHits(restPool.taken(), cached, parseRaw),
@@ -1090,11 +1124,9 @@ export function chatFindRecentFallback(
   const maxOpen = opened.length;
   const pool = new FallbackPool(limit, maxOpen);
   const take = (f: ChatFound, hit: ChatFindHit) => {
-    if (pool.seen(f.station, f.id)) return;
     if ((f.flags & leaveOut) !== 0 || foundExcluded(f.id, f.session, f.agents, exclude)) return;
     pool.add({ rank: 1, open: foundOpenedRank(places, maxOpen, f), row: f, hit });
   };
-  for (const { found, hit } of chatFallbackOpened(sql, stations, opened, maker)) take(found, hit);
-  walkChatFallback(sql, stations, maker, take, (below) => pool.full(1, below));
+  fallbackWalk(sql, stations, opened, maker, take, (below) => pool.full(1, below));
   return hydrateFallbackHits(pool.taken(), cached, parseRaw);
 }
