@@ -332,6 +332,10 @@ export function http(port: number, path: string, o: { method?: string; body?: un
         try { json = text === "" ? null : JSON.parse(text); } catch {}
         resolve({ status: res.statusCode!, text, json });
       });
+      // (an answer cut short ends its request at once, saying how much came, not when the test's own time is out)
+      res.on("close", () => {
+        if (!res.complete) reject(new Error(`${path}: answer cut after ${Buffer.concat(chunks).length} of ${res.headers["content-length"] ?? "?"} bytes`));
+      });
     });
     req.on("error", reject);
     req.end(o.raw ?? (o.body === undefined ? undefined : JSON.stringify(o.body)));

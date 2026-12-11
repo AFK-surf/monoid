@@ -320,6 +320,12 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
           worst_note: "paint glyphs",
           worst_note_ms: 6.25,
           worst_glyph_ms: 6.25,
+          true_gpu_ms: 2881.01,
+          timed_true_gpu_ms: 192.5,
+          timed_true_gpu_frames: 30,
+          worst_vol_switches: 3,
+          worst_invol_switches: 12,
+          worst_major_faults: 0,
           chat_title: "must-be-dropped",
         },
       },
@@ -415,6 +421,11 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     assert.deepEqual(
       ["gpu_stage_frames", "gpu_stage_every", "gpu_main_ms", "gpu_main_max_ms", "gpu_capture_ms", "gpu_capture_max_ms", "gpu_blur_ms", "gpu_blur_max_ms", "gpu_adaptive_ms", "gpu_adaptive_max_ms", "gpu_layer_ms", "gpu_layer_max_ms", "gpu_other_ms", "gpu_other_max_ms", "gpu_swap_ms", "gpu_swap_max_ms", "gpu_stage_total_ms", "gpu_stage_total_max_ms", "gpu_passes", "gpu_passes_max", "gpu_glass_mpx", "gpu_other_mpx", "worst_cpu_ms", "worst_note", "worst_note_ms", "worst_glyph_ms"].map((k) => hang0[`stillfail.${k}`]),
       [12, 16, 60.5, 7.25, 3.5, 0.5, 9.75, 1.25, 1.5, 0.25, 0, 0, 0.75, 0.125, 12.5, 2.5, 88.5, 10.5, 96, 9, 14.2, 31.6, 11.5, "paint glyphs", 6.25, 6.25],
+    );
+    // the true GPU time summed (and of the frames timed by stage apart) and the worst frame's thread's switches and faults, allowed
+    assert.deepEqual(
+      ["true_gpu_ms", "timed_true_gpu_ms", "timed_true_gpu_frames", "worst_vol_switches", "worst_invol_switches", "worst_major_faults"].map((k) => hang0[`stillfail.${k}`]),
+      [2881.01, 192.5, 30, 3, 12, 0],
     );
     assert.equal(hang0["stillfail.chat_title"], undefined, "disallowed hang attr stripped");
     assert.equal(attrsOf(hangSpans[1]!)["stillfail.hangs"], 3);

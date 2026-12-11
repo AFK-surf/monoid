@@ -385,9 +385,10 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   match moved {
     Some((next_rt, id)) => {
       let upd = if next_rt != old_rt {
-        db.run("UPDATE sessions SET runtime=?1, profile=?2, runtime_session_id=NULL WHERE key=?3",[base_codec::json_str(next_rt),base_codec::json_str(id),k])
+        let cfg = match failover_disk_json(Some(w), owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+        switch_session_runtime(db, cfg, key, srow, next_rt, id, owner.wall_ms(w))
       } else {
-        db.run("UPDATE sessions SET profile=?1 WHERE key=?2",[base_codec::json_str(id),k])
+        switch_session_profile(db, key, srow, id)
       }
       match upd { Err(err) => return Err((500,err.message)); Ok(_) => () }
       // (its process ran on the account left: the next starts on the one taken)

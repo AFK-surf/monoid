@@ -459,6 +459,9 @@ fn present_sample_of(jank : Int, gpu_over_8 : Int, gpu_worst : Double, miss : Do
     top_hz: 119.6,
     stages: hostapi::PresentStages::unknown(),
     gpu: hostapi::GpuStages::unknown(),
+    true_gpu_ms: -1.0,
+    timed_true_gpu_ms: -1.0,
+    timed_true_gpu_frames: -1,
   }
 }
 
@@ -747,8 +750,8 @@ fn gpu_stages_of(frames : Int, main_ms : Double, main_worst : Double, total_ms :
 ///|
 test "hang_summary_metric_params says Android's GPU stages as sums over the frames timed, each only where said" {
   let s = sealed_summary(0, 0.0, [
-    { ..present_sample_of(1, 2, 12.0, 16.7), gpu: gpu_stages_of(6, 30.25, 7.25, 40.0, 9.5) },
-    { ..present_sample_of(0, 0, 9.0, 8.4), gpu: gpu_stages_of(6, 30.25, 6.0, 44.5, 10.5) },
+    { ..present_sample_of(1, 2, 12.0, 16.7), gpu: gpu_stages_of(6, 30.25, 7.25, 40.0, 9.5), true_gpu_ms: 1440.504, timed_true_gpu_ms: 96.25, timed_true_gpu_frames: 15 },
+    { ..present_sample_of(0, 0, 9.0, 8.4), gpu: gpu_stages_of(6, 30.25, 6.0, 44.5, 10.5), true_gpu_ms: 1440.504, timed_true_gpu_ms: 96.25, timed_true_gpu_frames: 15 },
   ])
   guard s.present_stats() is Some(p) else { panic("present_stats must be Some") }
   if !p.gpu.known() { panic("gpu stages said") }
@@ -780,11 +783,15 @@ test "hang_summary_metric_params says Android's GPU stages as sums over the fram
   }
   // the screen's present stats as before beside them
   attr_is(attrs, "present_frames", 480.0)
+  // (the true GPU time of the frames settled, summed, and of those timed by stage apart, and how many: two samples)
+  attr_is(attrs, "true_gpu_ms", 2881.01)
+  attr_is(attrs, "timed_true_gpu_ms", 192.5)
+  attr_is(attrs, "timed_true_gpu_frames", 30.0)
 
   // a host that times no stage (no GL_EXT_disjoint_timer_query, any host but Android's): none of them
   let n = sealed_summary(0, 0.0, [present_sample_of(1, 2, 12.0, 16.7)])
   let nattrs = attrs_of(hang_summary_metric_params(n, 10.0))
-  for k in ["gpu_stage_frames", "gpu_stage_every", "gpu_main_ms", "gpu_stage_total_ms", "gpu_passes", "gpu_glass_mpx"] {
+  for k in ["gpu_stage_frames", "gpu_stage_every", "gpu_main_ms", "gpu_stage_total_ms", "gpu_passes", "gpu_glass_mpx", "true_gpu_ms", "timed_true_gpu_ms", "timed_true_gpu_frames"] {
     if collections::ordered_map_get_mapkey(nattrs, k) is Some(_) {
       panic(k + " with no stage timed: left out")
     }
@@ -794,17 +801,21 @@ test "hang_summary_metric_params says Android's GPU stages as sums over the fram
 ///|
 test "hang_summary_metric_params says the worst frame's CPU time, its longest part by the code's name, and its glyphs" {
   let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  hang_summary_worst_why_params(attrs, ui::WorstFrameWhy::{ cpu_ms: 11.504, note: "paint glyphs", note_ms: 6.25, glyph_ms: 6.25 })
+  hang_summary_worst_why_params(attrs, ui::WorstFrameWhy::{ cpu_ms: 11.504, note: "paint glyphs", note_ms: 6.25, glyph_ms: 6.25, vol_switches: 3, invol_switches: 12, major_faults: 0 })
   attr_is(attrs, "worst_cpu_ms", 11.5)
   if !(collections::ordered_map_get_mapkey(attrs, "worst_note") == Some(codec::Json::String("paint glyphs"))) {
     panic("worst_note: the code's name")
   }
   attr_is(attrs, "worst_note_ms", 6.25)
   attr_is(attrs, "worst_glyph_ms", 6.25)
+  // (the worst frame's thread: its context switches, given up and taken, and its major faults; a 0 said)
+  attr_is(attrs, "worst_vol_switches", 3.0)
+  attr_is(attrs, "worst_invol_switches", 12.0)
+  attr_is(attrs, "worst_major_faults", 0.0)
   // a host that says no CPU time (-1) and a frame with no part told (""): left out; the glyphs' 0 said
   let none : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  hang_summary_worst_why_params(none, ui::WorstFrameWhy::{ cpu_ms: -1.0, note: "", note_ms: 0.0, glyph_ms: 0.0 })
-  for k in ["worst_cpu_ms", "worst_note", "worst_note_ms"] {
+  hang_summary_worst_why_params(none, ui::WorstFrameWhy::{ cpu_ms: -1.0, note: "", note_ms: 0.0, glyph_ms: 0.0, vol_switches: -1, invol_switches: -1, major_faults: -1 })
+  for k in ["worst_cpu_ms", "worst_note", "worst_note_ms", "worst_vol_switches", "worst_invol_switches", "worst_major_faults"] {
     if collections::ordered_map_get_mapkey(none, k) is Some(_) {
       panic(k + " not said: left out")
     }
@@ -812,7 +823,7 @@ test "hang_summary_metric_params says the worst frame's CPU time, its longest pa
   attr_is(none, "worst_glyph_ms", 0.0)
   // a sleep's outlier (> 60 s) left out, as the other times
   let far : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  hang_summary_worst_why_params(far, ui::WorstFrameWhy::{ cpu_ms: 90_000.0, note: "tree layout", note_ms: 90_000.0, glyph_ms: 0.0 })
+  hang_summary_worst_why_params(far, ui::WorstFrameWhy::{ cpu_ms: 90_000.0, note: "tree layout", note_ms: 90_000.0, glyph_ms: 0.0, vol_switches: 0, invol_switches: 0, major_faults: 0 })
   if collections::ordered_map_get_mapkey(far, "worst_cpu_ms") is Some(_) || collections::ordered_map_get_mapkey(far, "worst_note_ms") is Some(_) {
     panic("outliers left out")
   }

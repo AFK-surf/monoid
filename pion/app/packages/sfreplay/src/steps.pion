@@ -164,7 +164,7 @@ fn Flow::split_seen(self : Flow, at : String) -> Unit {
 
 ///|
 /// Whether the pass that began last is one of orders' pace passes (pace_between), and whether it failed yet: a failure
-/// in it said (`PACE-FAIL`), not ended on, while what fails at a rate is counted.
+/// in it said (`PACE-FAIL`) and the pass split there (pace_split), never judged the same for what it says after.
 // kept across runs: written as each pass begins
 // moved to 00_init_order.pion: pace_pass
 
@@ -724,10 +724,15 @@ fn Flow::fail(self : Flow, why : String) -> Unit {
       return
     }
   }
+  // (a pace pass that fails is split there: it stops, never judged the same for what it says after it)
   if pace_pass.v {
     if !pace_failed.v {
       pace_failed.v = true
       halt::println(("PACE-FAIL \{pass_trace.v}: " + why + " (at \{dmath::format_double_shortest(self.t.time())} ms)").to_string())
+    }
+    if pace_split.v == "" {
+      pace_split.v = "step \{pace_steps.v}: failed: " + why
+      halt::println(("PACE-SPLIT \{pass_trace.v}: " + pace_split.v).to_string())
     }
     return
   }
@@ -1010,10 +1015,50 @@ pub fn Flow::tap(self : Flow, what : String, top? : Bool, loc~ : String = "") ->
     Some(if top { at[at.length() - 1] } else { at[0] })
   })
   guard p is Some((x, y)) else { return }
+  if keeping.v == 2 && !self.reached(what, top, x, y) {
+    return
+  }
 
   self.t.tap(x, y)
   self.input_framed()
   self.core()
+}
+
+///|
+/// Whether a pace pass may press `what` at (x, y), where and when the strict pass pressed it: whether at the recorded
+/// moment (with the view tree brought to `self.t.time()`) the same selected target (`top`: highest, else lowest) still
+/// receives the press at (x, y) — by exact `ui::view_presses_at` node equality (which places hosted old views and
+/// checks legacy root overlays first, matching real pointer dispatch) whenever either point resolves to a tree node,
+/// falling back to `<= 1 px` only when neither point resolves to a tree node (e.g. an old view's control or no view
+/// tree). If not, the pass fails there (a split) without advancing frames or dispatching the press.
+fn Flow::reached(self : Flow, what : String, top : Bool, x : Double, y : Double) -> Bool {
+  match ui::view_tree() {
+    Some(tree) => tree.bring_to(self.t.time())
+    Option::None => ()
+  }
+  let spots = self.reach_spots(what)
+  if spots.length() > 0 {
+    let q = if top { spots[spots.length() - 1] } else { spots[0] }
+    match (ui::view_presses_at(x, y), ui::view_presses_at(q.0, q.1)) {
+      (Some(at), Some(want)) =>
+      if at == want {
+        return true
+      }
+      (Option::None, Option::None) =>
+      if (q.0 - x) * (q.0 - x) + (q.1 - y) * (q.1 - y) <= 1.0 {
+        return true
+      }
+      _ => ()
+    }
+  }
+  self.fail(
+    "\{what} not where the strict pass pressed it (\{dmath::format_double_shortest(x)}, \{dmath::format_double_shortest(y)}) at \{dmath::format_double_shortest(self.t.time())} ms (drawn at " +
+    collections::arr_map(spots, fn(q) {
+      "(\{dmath::format_double_shortest(q.0)}, \{dmath::format_double_shortest(q.1)})"
+    }).join(" ") +
+    "): the press would land elsewhere",
+  )
+  false
 }
 
 ///|
@@ -1052,10 +1097,16 @@ pub fn Flow::hold(self : Flow, what : String, ms : Double, loc~ : String = "") -
   let site = loc.to_string()
   // (a host's long press is held past its threshold: as long again, not to the frame)
   emit("hold \{(ms * 2.0).to_int()} " + what)
-  // (as a scripted run's tap waits for what it taps to show: what came for it given first, Flow::until)
-  self.until_at(site, fn() { self.spots(what).length() > 0 })
+  // (as a scripted run's tap waits for what it taps to show, where a finger reaches it: what came for it given first, Flow::until)
+  self.until_at(site, fn() { self.reach_spots(what).length() > 0 })
   let p = self.kept_point(site, fn() {
-    let at = self.spots(what)
+    if keeping.v == 1 {
+      match ui::view_tree() {
+        Some(tree) => tree.bring_to(self.t.time())
+        Option::None => ()
+      }
+    }
+    let at = self.reach_spots(what)
     if at.length() == 0 {
       self.fail("nothing to hold: " + what)
       return Option::None
@@ -1063,6 +1114,9 @@ pub fn Flow::hold(self : Flow, what : String, ms : Double, loc~ : String = "") -
     Some(at[0])
   })
   guard p is Some((x, y)) else { return }
+  if keeping.v == 2 && !self.reached(what, false, x, y) {
+    return
+  }
   // (held as the run's host held it, past the threshold: not released on its very moment)
   self.t.press_at(x, y)
   self.t.run_for(ms * 2.0)
@@ -1450,30 +1504,60 @@ pub fn orders(flow : (UInt) -> String) -> Unit {
   // what the app tells the core the same however the frames fall: the strict pass again with run_for's frames at 7
   // a second and at 120, each held to the strict pass message by message and stopped where it first tells it
   // otherwise (PACE-SPLIT); which flows split at which rate is known (pace_splits_known) and only falls
-  let split_at : Array[Int] = []
+  let splits : Array[(Int, String)] = []
   let said : Array[String] = []
   for p in [(10U, 7), (11U, 120)] {
     let (seed, rate) = p
     flow(seed) |> ignore
     if pace_split.v != "" {
-      split_at.push(rate)
+      splits.push((rate, pace_split.v))
       said.push("at \{rate} a second " + pace_split.v)
     } else {
       said.push("at \{rate} a second the same (\{strict.length()})")
     }
   }
   halt::println(("PACE \{pass_trace.v}: " + said.join(" || ")).to_string())
-  let known = collections::arr_concat(pace_splits_known.get(pass_trace.v).unwrap_or([]), pace_splits_untraced.get(pass_trace.v).unwrap_or([]))
+  match pace_splits_error(pass_trace.v, splits, said) {
+    Some(msg) => halt::saying(msg, loc="src/sfreplay/steps.mbt:1468:5-1476:6@stillfail")
+    Option::None => ()
+  }
+}
+
+///|
+/// Check a flow's pace splits against `pace_splits_known`, `pace_splits_untraced`, and `pace_split_pins`.
+fn pace_splits_error(trace : String, splits : Array[(Int, String)], said : Array[String]) -> Option[String] {
+  let split_at = collections::arr_map(splits, fn(s) { s.0 })
+  let known = collections::arr_concat(pace_splits_known.get(trace).unwrap_or([]), pace_splits_untraced.get(trace).unwrap_or([]))
+  let pins = pace_split_pins.get(trace).unwrap_or([])
 
   let unknown = collections::arr_filter(split_at, fn(r) { !known.contains(r) })
   let healed = collections::arr_filter(known, fn(r) { !split_at.contains(r) })
   if unknown.length() > 0 {
-    halt::saying("flow \{pass_trace.v}: its pace pass splits from the strict pass at \{"[" + collections::arr_map(unknown, fn(x) { (x).to_string() }).join(", ") + "]"} a second, not known (pace_known.mbt): " +
-      said.join(" || "), loc="src/sfreplay/steps.mbt:1468:5-1471:6@stillfail")
+    return Some(
+      "flow \{trace}: its pace pass splits from the strict pass at \{"[" + collections::arr_map(unknown, fn(x) { (x).to_string() }).join(", ") + "]"} a second, not known (pace_known.mbt): " +
+      said.join(" || "),
+    )
+  }
+  for s in splits {
+    let (rate, actual) = s
+    for pin in pins {
+      if pin.0 == rate && !actual.starts_with(pin.1) {
+        return Some(
+          "flow \{trace}: its pace pass at \{rate} a second splits otherwise than pace_split_pins says (00_init_order.pion): " +
+          actual +
+          " (expected prefix: " +
+          pin.1 +
+          ")",
+        )
+      }
+    }
   }
   if healed.length() > 0 {
-    halt::saying("flow \{pass_trace.v}: its pace pass at \{"[" + collections::arr_map(healed, fn(x) { (x).to_string() }).join(", ") + "]"} a second no longer splits: take it out of pace_splits_known (pace_known.mbt)", loc="src/sfreplay/steps.mbt:1474:5-1476:6@stillfail")
+    return Some(
+      "flow \{trace}: its pace pass at \{"[" + collections::arr_map(healed, fn(x) { (x).to_string() }).join(", ") + "]"} a second no longer splits: take it out of pace_splits_known (pace_known.mbt)",
+    )
   }
+  Option::None
 }
 
 ///|
@@ -1568,9 +1652,16 @@ pub fn Flow::run_to_rest(self : Flow, name : String, loc~ : String = "") -> Unit
     return
   }
   let site = loc.to_string()
+  if keeping.v == 2 {
+    self.run_to_at(site, fn() { self.t.rest_of(name) })
+    return
+  }
   let end = self.t.rest_of(name)
   if end <= self.t.time() && self.rest_passed(name) {
     self.core()
+    if keeping.v == 1 {
+      kept_push(site, .Waited(self.t.time()))
+    }
     return
   }
   // (one so named over before the last step that acted: its end as it said it (Tester::rest_of), run_to there)
@@ -2079,10 +2170,16 @@ pub fn Flow::tap_now(self : Flow, what : String, top? : Bool, loc~ : String = ""
   }
   let site = loc.to_string()
   emit((if top { "tap1 " } else { "tap " }) + what)
-  // (as a scripted run's tap waits for what it taps to show: what came for it given first, Flow::until)
-  self.until_at(site, fn() { self.spots(what).length() > 0 })
+  // (as a scripted run's tap waits for what it taps to show, where a finger reaches it: what came for it given first, Flow::until)
+  self.until_at(site, fn() { self.reach_spots(what).length() > 0 })
   let p = self.kept_point(site, fn() {
-    let at = self.spots(what)
+    if keeping.v == 1 {
+      match ui::view_tree() {
+        Some(tree) => tree.bring_to(self.t.time())
+        Option::None => ()
+      }
+    }
+    let at = self.reach_spots(what)
     if at.length() == 0 {
       self.fail("nothing to tap: " + what)
       return Option::None
@@ -2090,6 +2187,9 @@ pub fn Flow::tap_now(self : Flow, what : String, top? : Bool, loc~ : String = ""
     Some(if top { at[at.length() - 1] } else { at[0] })
   })
   guard p is Some((x, y)) else { return -1.0 }
+  if keeping.v == 2 && !self.reached(what, top, x, y) {
+    return self.t.time()
+  }
   // (down and up, taken by a frame; then the frame that one left owed, where what the tap sets off starts: at the
   // tap's moment, or a host's run's next two frames)
   self.t.touch(0, x, y)
@@ -2243,7 +2343,7 @@ fn strict_diverged_said(flow : String, asked : Array[(Double, String)]) -> Optio
     Some(known) => {
       let mut same = known.length() == asked.length()
       for i, k in known {
-        if same && ((k.0 - asked[i].0).abs() >= 1.0e-6 || k.1 != asked[i].1) {
+        if same && ((!pace_pass.v && (k.0 - asked[i].0).abs() >= 1.0e-6) || k.1 != asked[i].1) {
           same = false
         }
       }

@@ -13,12 +13,18 @@ pub struct VaultHandover {
   unscoped_saves : Mutex[Map[String, Bool]]
   previous_gone : AtomicInt
   previous_gone_ch : Channel[Bool]
+  // Whether what the process before handed over has been taken in (or is known never to come): the browser takes up
+  // an inherited Chrome's vault sign-ins only after it, as Node's `reconcileBrowsers` waits for its `carry`.
+  settled : AtomicInt
+  settled_ch : Channel[Bool]
   frozen : AtomicInt
 }
 
-fn VaultHandover::new(previous_gone : Bool = true) -> VaultHandover {
+fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true) -> VaultHandover {
   let ch : Channel[Bool] = Channel::new(1)
   if previous_gone { ch.close() }
+  let settled_ch : Channel[Bool] = Channel::new(1)
+  if settled { settled_ch.close() }
   VaultHandover::{
     held_order: Mutex::new(Map::new()),
     next_order: AtomicInt::new(0),
@@ -27,6 +33,8 @@ fn VaultHandover::new(previous_gone : Bool = true) -> VaultHandover {
     unscoped_saves: Mutex::new(Map::new()),
     previous_gone: AtomicInt::new(if previous_gone { 1 } else { 0 }),
     previous_gone_ch: ch,
+    settled: AtomicInt::new(if settled { 1 } else { 0 }),
+    settled_ch: settled_ch,
     frozen: AtomicInt::new(0),
   }
 }
@@ -428,7 +436,7 @@ fn reader(w : World, path : String, box : host_runtime::Mailbox[Read], done_box 
 
 // The workers open their own SQLite connections. Closing the scope joins them
 // before the mailbox descriptor is released.
-pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit, previous_gone : Bool = true) -> Result[Unit, String] {
+pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit, previous_gone : Bool = true, settled : Bool = true) -> Result[Unit, String] {
   let opened : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(32)
   let box = opened?
   let done_opened : Result[host_runtime::Mailbox[PrepareDone], String] = host_runtime::Mailbox::new(32)
@@ -456,7 +464,7 @@ pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit, previous
             held: Mutex::new(Map::new()),
             unsaved: Mutex::new(Map::new()),
             browser_changes: Mutex::new(Map::new()),
-            handover: VaultHandover::new(previous_gone=previous_gone),
+            handover: VaultHandover::new(previous_gone=previous_gone, settled=settled),
           }
           spawn(rs, fn() -> Unit { recover_grants(w, actor, stop) })
           started.store(1)

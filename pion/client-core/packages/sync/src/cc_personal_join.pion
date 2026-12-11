@@ -679,10 +679,27 @@ fn ClientCore::personal_recover_joined_k(
       }
     })
   }
+  let took = [false]
+  let on_taking = fn() -> Unit {
+    took[0] = true
+    taking()
+  }
   self.personal_refresh_k(fence, None, fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
     if self.personal_fence_broken(fence).is_some() {
       k(None)
       return
+    }
+    if took[0] {
+      match r {
+        Err(_) => {
+          k(None)
+          return
+        }
+        Ok(_) => {
+          k(verified(self.personal_pinned()))
+          return
+        }
+      }
     }
     let seen : Array[form::Json] = []
     let st = self.lock_writes.personal
@@ -732,7 +749,7 @@ fn ClientCore::personal_recover_joined_k(
         }
       })
     }
-  })
+  }, on_taking=on_taking)
 }
 
 /// The roots of the person's own lock the trusted devices that went without a word after the confirmation said

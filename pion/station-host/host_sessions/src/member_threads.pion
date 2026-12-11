@@ -74,7 +74,7 @@ fn open_conversation_chat(w : World, db : sql_db::Db, owner : TurnOwner, events 
 // A session in a chat, hearing what is said from then on (store.ts `joinThread`, MEMBER_JOIN_IF_NEEDED): false where it
 // is in it already.
 fn join_chat(t : sql_db::Db, thread : Int64, session : String, now : Int64) -> Result[Bool,sql_db::SqlError] {
-  station_store::join_thread(t, thread, session, "ember", now)
+  station_store::join_thread(t, thread, session, station_store::STILLFAIL_CONNECT, now)
 }
 
 // `{session}` brought into chat `raw` of the station's pages (lifecycle.ts `addToThread`): one of the chat's workspace.

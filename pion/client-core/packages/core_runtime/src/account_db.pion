@@ -292,7 +292,7 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::
     }
   }
   if !objects.get("md_kept").is_some() || !objects.get("md_kept_used").is_some() || !objects.get("md_kept_of").is_some() {
-    match store::ensure_md_kept(acct.db) {
+    match store::ensure_md_kept_counted(acct.db) {
       sql::SqlResult::Err(e) => {
         acct.db.close()
         return Err("ensure_md_kept failed: " + e.to_string())

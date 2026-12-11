@@ -285,6 +285,17 @@ fn hang_summary_present_params(attrs : collections::OrderedMap[String, codec::Js
     if p.top_hz > 0.0 {
       attrs.set("top_hz", codec::Json::Number(dmath::round_half_up(p.top_hz), Option::None))
     }
+    // (the true GPU time of the frames settled, summed, and of those timed by stage, summed, and how many: Android's
+    // alone, -1 where the host does not say; sums of many frames, so held to no single frame's outlier bound)
+    if p.true_gpu_ms >= 0.0 {
+      attrs.set("true_gpu_ms", codec::Json::Number(bar_round2(p.true_gpu_ms), Option::None))
+    }
+    if p.timed_true_gpu_ms >= 0.0 {
+      attrs.set("timed_true_gpu_ms", codec::Json::Number(bar_round2(p.timed_true_gpu_ms), Option::None))
+    }
+    if p.timed_true_gpu_frames >= 0 {
+      n("timed_true_gpu_frames", p.timed_true_gpu_frames)
+    }
   }
   hang_summary_gpu_params(attrs, p.gpu)
   let g = p.stages
@@ -378,8 +389,9 @@ fn hang_summary_gpu_params(attrs : collections::OrderedMap[String, codec::Json],
 ///|
 /// More of the window's worst frame (`w`): its thread's CPU time (left out where the host does not say it, -1), the
 /// part of it that took longest by the code's own name for it (invar's frame_note_name: a constant of the code, or the
-/// kind alone of one that carries a place or a key; none, "", left out with its ms) and that part's ms, and the time
-/// its text's glyphs took to draw.
+/// kind alone of one that carries a place or a key; none, "", left out with its ms) and that part's ms, the time
+/// its text's glyphs took to draw, and its thread's context switches (given up, taken) and major faults over the frame
+/// (counts; each left out where the host does not say them, -1: every host but Linux's and Android's).
 fn hang_summary_worst_why_params(attrs : collections::OrderedMap[String, codec::Json], w : ui::WorstFrameWhy) -> Unit {
   if w.cpu_ms >= 0.0 && w.cpu_ms <= hang_outlier_ms {
     attrs.set("worst_cpu_ms", codec::Json::Number(bar_round2(w.cpu_ms), Option::None))
@@ -393,6 +405,14 @@ fn hang_summary_worst_why_params(attrs : collections::OrderedMap[String, codec::
   if w.glyph_ms >= 0.0 && w.glyph_ms <= hang_outlier_ms {
     attrs.set("worst_glyph_ms", codec::Json::Number(bar_round2(w.glyph_ms), Option::None))
   }
+  let c = fn(k : String, v : Int) {
+    if v >= 0 {
+      attrs.set(k, codec::Json::Number(v.to_double(), Option::None))
+    }
+  }
+  c("worst_vol_switches", w.vol_switches)
+  c("worst_invol_switches", w.invol_switches)
+  c("worst_major_faults", w.major_faults)
 }
 
 ///|

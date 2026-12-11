@@ -101,6 +101,8 @@ pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
         } else {
           s0
         }
+        // (MBUI_CALL_MS: the calls it names answered that late, `name=ms,name=ms`)
+        let s1 = if arg("MBUI_CALL_MS") != "" { sffixture::calls_late(s1, arg("MBUI_CALL_MS")) } else { s1 }
         let s2 = if arg("MBUI_OPEN_WHOLE") == "1" {
           sfbase::Source::{ ..s1, gates_opens: fn() -> Bool { true } }
         } else {
