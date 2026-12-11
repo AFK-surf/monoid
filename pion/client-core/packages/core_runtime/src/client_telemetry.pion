@@ -72,7 +72,10 @@ fn otlp_span(span : base_codec::Json) -> base_codec::Json {
 
 fn client_otlp_batch(sess : RuntimeSession, spans : Array[base_codec::Json]) -> (Bytes, Int) {
   let web = sess.core.device_app == "web"
-  let attrs = [otlp_attribute("service.name", base_codec::json_str(if web { "stillfail-web" } else { "stillfail-native" }))]
+  let attrs = [
+    otlp_attribute("service.name", base_codec::json_str(if web { "stillfail-web" } else { "stillfail-native" })),
+    otlp_attribute("stillfail.core_kind", base_codec::json_str("pion")),
+  ]
   let os = if web { "browser" } else { sess.core.device_os }
   if os != "" {
     attrs.push(otlp_attribute("os.type", base_codec::json_str(os)))
