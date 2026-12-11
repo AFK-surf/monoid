@@ -39,7 +39,8 @@ export const CLIENT_CORE_OUT: string;
 export const CLIENT_CORE_PACKAGES: string;
 /// Where the client core's catalog files part (file `n` from `CLIENT_CORE_SPLITS[n - 2]`).
 export const CLIENT_CORE_SPLITS: string[];
-export const CLIENT_CORE_KEYS_PER_FILE: number;
+/// The most lines one client-core catalog file has (check-structure.mjs's `MAX_LINES`).
+export const CLIENT_CORE_MAX_LINES: number;
 /// Which client-core catalog file (from 1) holds `key`, by `splits` (`CLIENT_CORE_SPLITS`).
 export function clientCoreFileOf(key: string, splits?: string[]): number;
 /// The path of client-core catalog file `n` (from 1).

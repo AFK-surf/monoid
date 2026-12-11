@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import {
-  CLIENT_CORE_KEYS_PER_FILE,
+  CLIENT_CORE_MAX_LINES,
   CLIENT_CORE_OUT,
   CLIENT_CORE_SPLITS,
   CLIENT_CORE_STATION_CODES_OUT,
@@ -310,7 +310,6 @@ test("a key's file is chosen by the key alone: adding one adds its line to its f
     assert.ok(at > 0);
     assert.deepEqual([...now.slice(0, at), ...now.slice(at + 1)], was);
   }
-  for (const f of before) assert.ok(f.text.split("\n").length < 1500, `${f.out} under check-structure.mjs's limit`);
 });
 
 test("a split is a key's range: a file holds the keys from its split, in order, and none of the next file's", () => {
@@ -340,6 +339,36 @@ test("two changes that each add a key, either side of a split or in one file, me
   }
 });
 
-test("a file that would hold more than its most keys fails, naming the splits to add to", () => {
-  assert.throws(() => many(CLIENT_CORE_KEYS_PER_FILE + 1, [], []), /would hold \d+ keys, more than 1400: add a split inside its keys to CLIENT_CORE_SPLITS/);
+test("two changes that add keys next to each other (one gap of the base) conflict where they meet, and --check fails on it", () => {
+  // Each file is its keys in order, one a line, so two keys in one gap are two lines at one place: git cannot tell their
+  // order and conflicts (the catalog's JSON does too where both are added beside the same key). The merge stops rather
+  // than writing a file the generator would not.
+  const base = many(3000);
+  const [a, b] = ["core-views.k01500a", "core-views.k01500b"];
+  const [ours, theirs, both] = [many(3000, [a]), many(3000, [b]), many(3000, [a, b])];
+  const at = clientCorePartOut(clientCoreFileOf(a, SPLITS));
+  for (const [i, f] of both.entries()) {
+    const [text, conflicted] = merge3(ours[i]!.text, base[i]!.text, theirs[i]!.text);
+    assert.equal(conflicted, f.out === at, `${f.out}: ${conflicted ? "conflicts" : "merges"}`);
+    if (!conflicted) assert.equal(text, f.text);
+    else assert.notEqual(text, f.text, "--check compares the file with what the generator writes, so it fails on this");
+  }
+});
+
+test("a file is held to check-structure.mjs's line limit as written, its brand's lines counted, naming the splits to add to", () => {
+  const structure = readFileSync(join(ROOT, "pion/client-core/scripts/check-structure.mjs"), "utf8");
+  assert.equal(CLIENT_CORE_MAX_LINES, Number(/^const MAX_LINES = (\d+);$/m.exec(structure)?.[1]));
+  // file 1 also says the brand (one more product in brand.ts is more lines): count what it has besides its keys
+  const lines = (text: string) => text.split("\n").length - 1;
+  const besides = lines(many(1, [], [])[0]!.text) - 1;
+  const most = CLIENT_CORE_MAX_LINES - besides;
+  assert.equal(lines(many(most, [], [])[0]!.text), CLIENT_CORE_MAX_LINES);
+  assert.throws(() => many(most + 1, [], []), /catalog_gen\.pion would have 1501 lines, more than 1500: add a split inside its keys to CLIENT_CORE_SPLITS/);
+});
+
+test("splits out of order or said twice fail rather than write files under the wrong headings", () => {
+  for (const splits of [["core-views.k02000", "core-views.k01000"], ["core-views.k01000", "core-views.k01000"]]) {
+    assert.throws(() => many(10, [], splits), /CLIENT_CORE_SPLITS is not strictly increasing/);
+  }
+  for (const [i, s] of CLIENT_CORE_SPLITS.entries()) if (i > 0) assert.ok(CLIENT_CORE_SPLITS[i - 1]! < s, "the repository's splits are in order");
 });

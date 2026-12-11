@@ -379,6 +379,40 @@ test("two changes that each add keys (at a table's start, its end, and one key a
   }
 });
 
+test("two changes that add keys next to each other (one gap of the base) conflict, and --check fails on what git leaves", () => {
+  // A table is its keys in order, one a line, so two keys in one gap are two lines at one place: git cannot tell their
+  // order and conflicts, as it does in words_keys, the source the keys are added to. Neither side's words are lost or
+  // put out of line with the keys: the merge stops, and the table git leaves is refused until it is written again.
+  const dirs: string[] = [];
+  try {
+    const probe = copy();
+    dirs.push(probe);
+    const named = [SOURCE, SETTINGS_SOURCE, UI_SOURCE].map((rel) => readFileSync(join(root, rel), "utf8")).join("\n");
+    const sf = keysOf(probe);
+    const at = sf.findIndex((k, i) => i > sf.length >> 1 && ![k, sf[i + 1]].some((x) => named.includes(`"${x}"`)));
+    const [ours, theirs] = [sf[at]!, sf[at + 1]!];
+    const made = (gone: string[]) => {
+      const dir = copy();
+      dirs.push(dir);
+      without(dir, gone);
+      const r = run(dir);
+      assert.equal(r.status, 0, r.stderr);
+      return dir;
+    };
+    const base = readFileSync(join(made([ours, theirs]), TABLES[0]!), "utf8");
+    const a = readFileSync(join(made([theirs]), TABLES[0]!), "utf8");
+    const merged = made([ours]);
+    const [text, conflicted] = merge3(a, base, readFileSync(join(merged, TABLES[0]!), "utf8"));
+    assert.ok(conflicted, `${ours} + ${theirs} merged with no conflict`);
+    writeFileSync(join(merged, TABLES[0]!), text);
+    const r = run(merged, "--check");
+    assert.notEqual(r.status, 0, "--check passes what git left");
+    assert.match(r.stderr, /words_keys is not one entry a line/);
+  } finally {
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  }
+});
+
 // (git's three-way merge of one file: [its text, whether it conflicted])
 function merge3(ours: string, base: string, theirs: string): [string, boolean] {
   const dir = mkdtempSync(join(tmpdir(), "gen-carried-merge-"));
