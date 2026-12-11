@@ -380,3 +380,93 @@ test "coalesce_key isolates workspace auth_gen: a bumped auth_gen sends a second
   let b = sp_answers(core)
   ch_must(ddt_said(b, 2) == "ok" && ddt_said(b, 1) == "none", "second reply succeeds for call 2: " + ddt_said(b, 2) + " / " + ddt_said(b, 1))
 }
+
+test "doing_public_params: preserves UI locator keys and call-scoped option/title while dropping them on other calls" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let mut view = match core.handle_wire("{\"id\":92,\"subscribe\":{\"topic\":\"doing\"}}") {
+    Some((txt, _)) => match base_codec::json_get(ddt_obj(txt), "value") {
+      Some(v) => v
+      None => base_codec::Json::Null
+    }
+    None => base_codec::Json::Null
+  }
+  let drain_doing = fn() -> base_codec::Json {
+    for pair in core.drain_pending_wire_events() {
+      let f = ddt_obj(pair.0)
+      match base_codec::json_get(f, "id") {
+        Some(base_codec::Json::Num(n, _)) if n.to_int() == 92 =>
+        match base_codec::json_get(f, "value") {
+          Some(v) => view = v
+          None =>
+          match base_codec::json_get(f, "delta") {
+            Some(base_codec::Json::Arr(ops)) => view = protocol::apply(view, ops)
+            _ => ()
+          }
+        }
+        _ => ()
+      }
+    }
+    view
+  }
+  let matches_row = fn(v : base_codec::Json, call : String, stage : String, on : Array[(String, String)]) -> Bool {
+    match base_codec::json_get(v, "doing") {
+      Some(base_codec::Json::Arr(rows)) => {
+        for r in rows {
+          let rc = match base_codec::json_get(r, "call") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+          let rs = match base_codec::json_get(r, "stage") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+          if rc != call || rs != stage {
+            continue
+          }
+          let p = match base_codec::json_get(r, "params") { Some(x) => x; None => base_codec::Json::Null }
+          let mut ok = true
+          for kv in on {
+            let got = match base_codec::json_get(p, kv.0) { Some(base_codec::Json::Str(s)) => s; _ => "" }
+            if got != kv.1 {
+              ok = false
+              break
+            }
+          }
+          if ok {
+            return true
+          }
+        }
+        false
+      }
+      _ => false
+    }
+  }
+  // move.start: station/module/item match target c1 alone, both running and failed, never matching c2.
+  let mv_params = ddt_obj("{\"station\":\"ws1/st1\",\"module\":\"chats\",\"item\":\"c1\",\"secret\":\"drop-me\"}")
+  core.begin_call_doing(801L, "move.start", mv_params)
+  core.call_doing_said(801L)
+  let mv_run = drain_doing()
+  ch_must(matches_row(mv_run, "move.start", "running", [("station", "ws1/st1"), ("module", "chats"), ("item", "c1")]), "move.start running matches c1: " + base_codec::json_stringify(mv_run))
+  ch_must(!matches_row(mv_run, "move.start", "running", [("station", "ws1/st1"), ("module", "chats"), ("item", "c2")]), "move.start running does not match c2")
+  ch_must(!base_codec::json_stringify(mv_run).contains("drop-me"), "move.start running drops non-allowlisted fields")
+  core.finish_call_doing(protocol::CoreEvent::Err(801L, protocol::CoreError::{ code: "move_failed", message: "boom" }))
+  let mv_fail = drain_doing()
+  ch_must(matches_row(mv_fail, "move.start", "failed", [("station", "ws1/st1"), ("module", "chats"), ("item", "c1")]), "move.start failed matches c1: " + base_codec::json_stringify(mv_fail))
+  ch_must(!matches_row(mv_fail, "move.start", "failed", [("station", "ws1/st1"), ("module", "chats"), ("item", "c2")]), "move.start failed does not match c2")
+  // General locator keys: appId, view, terminal, box, email, invitation.
+  let loc_filtered = base_codec::json_stringify(doing_public_params("workspace.revokeInvitation", ddt_obj("{\"appId\":\"A1\",\"view\":\"v1\",\"terminal\":\"t1\",\"box\":\"b1\",\"email\":\"lin@example.com\",\"invitation\":\"inv1\",\"title\":\"drop-title\",\"option\":\"drop-opt\",\"words\":\"drop-words\"}")))
+  ch_must(
+    loc_filtered.contains("\"appId\":\"A1\"") &&
+    loc_filtered.contains("\"view\":\"v1\"") &&
+    loc_filtered.contains("\"terminal\":\"t1\"") &&
+    loc_filtered.contains("\"box\":\"b1\"") &&
+    loc_filtered.contains("\"email\":\"lin@example.com\"") &&
+    loc_filtered.contains("\"invitation\":\"inv1\""),
+    "general locator keys kept: " + loc_filtered,
+  )
+  ch_must(
+    !loc_filtered.contains("drop-title") && !loc_filtered.contains("drop-opt") && !loc_filtered.contains("drop-words"),
+    "other calls drop title, option, and words: " + loc_filtered,
+  )
+  // Call-scoped keys: decision.answer keeps option (drops title); chat.rename keeps title (drops option).
+  let dec_filtered = base_codec::json_stringify(doing_public_params("decision.answer", ddt_obj("{\"station\":\"ws1/st1\",\"id\":\"d1\",\"option\":\"approve\",\"title\":\"drop-title\"}")))
+  ch_must(dec_filtered.contains("\"option\":\"approve\"") && !dec_filtered.contains("drop-title"), "decision.answer keeps option alone: " + dec_filtered)
+  let ren_filtered = base_codec::json_stringify(doing_public_params("chat.rename", ddt_obj("{\"station\":\"ws1/st1\",\"session\":\"s1\",\"title\":\"New Name\",\"option\":\"drop-opt\"}")))
+  ch_must(ren_filtered.contains("\"title\":\"New Name\"") && !ren_filtered.contains("drop-opt"), "chat.rename keeps title alone: " + ren_filtered)
+}

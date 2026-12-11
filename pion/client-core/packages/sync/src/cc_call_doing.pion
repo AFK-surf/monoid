@@ -171,25 +171,29 @@ pub fn ClientCore::begin_call_doing(self : ClientCore, id : Int64, name : String
 }
 
 /// Non-sensitive locator keys kept on the `doing` topic for UI matching (`core_doing` / `core_failed`).
-/// Credentials, recovery phrases (`words`), tokens, secrets, and free-text fields are excluded by default.
-fn is_doing_public_param(k : String) -> Bool {
+/// Credentials, recovery phrases (`words`), tokens, secrets, and free-text fields are excluded by default;
+/// `option` and `title` are allowed only for the specific calls whose UI matches or displays them.
+fn is_doing_public_param(call : String, k : String) -> Bool {
   match k {
-    "account" | "ask" | "base" | "connect" | "device" | "form" | "grant" | "id" | "key" | "member" |
-    "mode" | "name" | "of" | "path" | "plugin" | "profile" | "project" | "provider" | "request" | "rig" |
-    "runtime" | "scope" | "screen" | "seq" | "session" | "station" | "sub" | "tag" | "target" | "thread" |
-    "user" | "vault" | "way" | "workspace" => true
+    "account" | "appId" | "ask" | "base" | "box" | "connect" | "device" | "email" | "form" | "grant" |
+    "id" | "invitation" | "item" | "key" | "member" | "mode" | "module" | "name" | "of" | "path" |
+    "plugin" | "profile" | "project" | "provider" | "request" | "rig" | "runtime" | "scope" | "screen" | "seq" |
+    "session" | "station" | "sub" | "tag" | "target" | "terminal" | "thread" | "user" | "vault" | "view" |
+    "way" | "workspace" => true
+    "option" => call == "decision.answer"
+    "title" => call == "chat.rename"
     _ => false
   }
 }
 
 /// Filter `params` to non-sensitive locator fields before handing them to `self.doing.start`.
-fn doing_public_params(params : base_codec::Json) -> base_codec::Json {
+fn doing_public_params(call : String, params : base_codec::Json) -> base_codec::Json {
   match params {
     base_codec::Json::Obj(fs) => {
       let kept : Array[(String, base_codec::Json)] = []
       for i in 0..<fs.length() {
         let (k, v) = fs[i]
-        if is_doing_public_param(k) {
+        if is_doing_public_param(call, k) {
           kept.push((k, v))
         }
       }
@@ -204,7 +208,7 @@ fn ClientCore::doing_track(self : ClientCore, id : Int64, name : String, params 
     Some(was) => self.doing.end(was.entry)
     None => ()
   }
-  let entry = self.doing.start(name, doing_public_params(params), self.choose_now())
+  let entry = self.doing.start(name, doing_public_params(name, params), self.choose_now())
   self.doing_calls.set(id, CallDoing::{ entry, epoch: self.account_epoch, said: false })
 }
 
@@ -279,7 +283,7 @@ fn ClientCore::doing_failed_a_moment(self : ClientCore, entry : Int, why : Strin
 /// A write refused after its call was answered (an optimistic write its station refused, an archive held for its
 /// station refused as it was reached): said failed where it was asked for a moment, as a call's failure is.
 fn ClientCore::doing_fail_brief(self : ClientCore, name : String, params : base_codec::Json, why : String) -> Unit {
-  let entry = self.doing.start(name, doing_public_params(params), self.choose_now())
+  let entry = self.doing.start(name, doing_public_params(name, params), self.choose_now())
   self.doing_failed_a_moment(entry, why)
 }
 
