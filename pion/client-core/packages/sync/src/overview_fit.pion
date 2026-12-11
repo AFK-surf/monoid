@@ -1021,11 +1021,15 @@ fn OverviewCache::kept_doc(self : OverviewCache, station : String) -> Option[bas
 }
 
 /// Keep what `station`'s overview row, as `read` of database `db_id`, parsed to; a row gone lets go of what was kept,
-/// and a read that failed keeps nothing new. Past `kept_budget`, the others read least lately are let go of.
+/// and a read that failed keeps nothing new. Past `kept_budget`, the others read least lately are let go of; a row
+/// longer than the budget alone is not kept (it is answered as parsed, and parsed again as it is read again).
 fn OverviewCache::keep(self : OverviewCache, db_id : Int, station : String, read : sql::SqlResult[Option[store::StationDocRow]], parsed : Option[base_codec::Json]) -> Unit {
   match read {
     sql::SqlResult::Ok(Some(row)) => {
       self.kept_let_go(station)
+      if row.json.length() > self.kept_budget {
+        return
+      }
       self.kept_tick += 1L
       self.kept.set(station, KeptOverview::{ db_id, text: row.json, doc: parsed, used: self.kept_tick })
       self.kept_text += row.json.length()

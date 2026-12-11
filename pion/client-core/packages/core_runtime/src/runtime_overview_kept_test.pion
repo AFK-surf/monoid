@@ -1,7 +1,8 @@
 // A station's overview is parsed again only as its own row moves (`OverviewCache::kept`): a new chat's page made again
 // over twelve stations parses the one whose overview was written, none for a write of another table or a profile's
 // models shown as asked, and never answers what was parsed of a row that moved behind the handle, was deleted, or is
-// another workspace's. What is kept stays within its budget, letting go of the overviews read least lately.
+// another workspace's. What is kept stays within its budget, letting go of the overviews read least lately;
+// a row longer than the budget alone is not kept, and lets go of none of the others.
 
 import "base_codec"
 import "effect"
@@ -163,4 +164,34 @@ test "runtime: a profile's models shown as asked parse no overview again" {
   let _ = rok_new_chat(h, sess, 3)
   rok_must(sess.core.overview_cache.new_chat_runs >= 1, "the page is made again")
   rok_must(sess.core.overview_cache.overviews_read == 0, "no overview is parsed again (got " + sess.core.overview_cache.overviews_read.to_string() + ")")
+}
+
+test "runtime: an overview longer than the whole budget is read but not kept, the others kept as they were" {
+  let (h, sess, _stations) = rok_setup(2)
+  let _ = rok_new_chat(h, sess, 2)
+  let two = sess.core.overview_cache.kept_text
+  rok_must(two > 0, "the two overviews are kept")
+  let budget = two + 16
+  sess.core.overview_cache.kept_budget = budget
+
+  // A third station's overview longer than the budget alone.
+  let big = IT_WS2 + "/st-big"
+  let mut pad = ""
+  while pad.length() <= budget {
+    pad = pad + "0123456789abcdef"
+  }
+  let o = present::cj_with(rpi_overview("st-big", "claude-opus-5-5", "claude", true, 0, 0, "", false, false, false, true), "pad", base_codec::json_str(pad))
+  h.overviews.set(big, base_codec::json_stringify(o))
+  sess.core.overview_cache.reset_counters()
+  match sess.core.overview_raw_cached(big) {
+    Some(j) => rok_must(present::cj_string(j, "pad") == Some(pad), "the long overview reads as written")
+    None => rok_must(false, "the long overview is read")
+  }
+  rok_must(sess.core.overview_cache.kept_text <= budget, "what is kept stays within the budget (" + sess.core.overview_cache.kept_text.to_string() + " > " + budget.to_string() + ")")
+  rok_must(sess.core.overview_cache.kept_text == two, "the two kept before are kept still (" + sess.core.overview_cache.kept_text.to_string() + ")")
+
+  // The two read again parse nothing again.
+  sess.core.overview_cache.reset_counters()
+  let _ = rok_new_chat(h, sess, 3)
+  rok_must(sess.core.overview_cache.overviews_read == 0, "the two kept parse nothing again (got " + sess.core.overview_cache.overviews_read.to_string() + ")")
 }
