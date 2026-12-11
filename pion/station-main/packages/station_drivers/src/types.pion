@@ -329,6 +329,8 @@ pub struct OpenOptions {
   pub agy_upstream_proxy : Bool
   /// Executable path to `stillfail-station-pion` used as the pure-Pion `agy-upstream-proxy` wrapper.
   pub agy_upstream_proxy_bin : Option[String]
+  /// The host's own skills a Codex thread is opened with turned off (codex.ts `hostSkillsOff`), their SKILL.md paths.
+  pub host_skills_off : Array[String]
 }
 
 /// Format 16 bytes as an RFC 4122 UUID v4 (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`).
@@ -441,6 +443,7 @@ pub fn OpenOptions::new(
     git_identity: None,
     agy_upstream_proxy: false,
     agy_upstream_proxy_bin: None,
+    host_skills_off: [],
   }
 }
 
@@ -462,6 +465,8 @@ pub struct DriverLaunchSpec {
   pub pty_mode : Bool
   /// Started with no shell or file tool (`OpenOptions.no_local_tools`).
   pub no_local_tools : Bool
+  /// The service tier a Codex session's turns ask, as JSON (`codex_service_tier`; `None`: none asked).
+  pub codex_turn_tier : Option[String]
 }
 
 // ---------------------------------------------------------------------------

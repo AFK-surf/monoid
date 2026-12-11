@@ -147,7 +147,7 @@ fn stop_session_at(
       let again = match owner.stopping.get(key) { Some(t) => t == run.turn; None => false }
       owner.stopping.set(key, run.turn)
       host_runtime::cancel(run.stop)
-      if owner.failover.deferred_runner_launches.contains(key) {
+      if owner.failover.deferred_runner_launches.contains(key) || owner.failover.login_starts.contains(key) || owner.failover.login_holds.contains(key) {
         wake()
       }
       // (asked again, or still opening its process before the prompt was written: abort the runner's open immediately)
