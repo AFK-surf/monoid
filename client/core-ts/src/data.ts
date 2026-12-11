@@ -4019,6 +4019,11 @@ export class Data {
     return this.dbs().flatMap((db) => db.cacheUsage());
   }
 
+  /// Every account's database's `cacheUsage` read a step at a time (`cache.usage`), each with what reads its titles.
+  cacheUsageReads(): { read: ReturnType<AccountDb["cacheUsageRead"]>; titles: AccountDb["cacheTitles"] }[] {
+    return this.dbs().map((db) => ({ read: db.cacheUsageRead(), titles: (chats, from, most) => db.cacheTitles(chats, from, most) }));
+  }
+
   /// Forgets what is kept of a chat (AccountDb.forgetChat).
   forgetChat(station: string, thread: number): void {
     this.of(station)?.forgetChat(station, thread);
