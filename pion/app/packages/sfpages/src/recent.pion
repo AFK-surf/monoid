@@ -169,6 +169,7 @@ fn recent_read() -> Unit {
     hostapi::GalleryAccess::Whole | .Chosen => ui::gallery_read()
     _ => {
       recent.photos.replace([], loc="src/sfpages/recent.pion@stillfail")
+      recent.chosen.clear(loc="src/sfpages/recent.pion@stillfail")
       Option::None
     }
   }
