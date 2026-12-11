@@ -381,6 +381,13 @@ describe("pc-scale-gate", { concurrency: true }, () => {
     const unacc = structuredClone(b);
     unacc[0].unaccounted = 1;
     assert.ok(stationsFaults(a, unacc).length > 0, "unaccounted station row reset must fail");
+    const missingUnacc = structuredClone(b);
+    missingUnacc[0].unaccounted = undefined;
+    assert.ok(stationsFaults(a, missingUnacc).length > 0, "missing unaccounted counter must fail");
+    const silentMove = structuredClone(b);
+    const moveIdx = silentMove.findIndex((r) => r.moves);
+    silentMove[moveIdx].said = 0;
+    assert.ok(stationsFaults(a, silentMove).length > 0, "moving event saying nothing must fail");
   });
 
   // (the dimensions measured as the tests above ran: begun in `before`)

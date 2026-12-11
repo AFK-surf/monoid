@@ -275,3 +275,27 @@ test "runtime: joined station home workspace is cached and keyed per workspace" 
   let r2_back = find_st(sess.core.answer_stations_topic(74L, t2, host), "st-j")
   rsr_must(present::cj_text(r2_back, "home") == Some("HomeOne"), "restored home station reflected at once: " + base_codec::json_stringify(r2_back))
 }
+
+test "runtime: irrelevant overview ticks on other stations do not invalidate their cached rows" {
+  let (h, sess, stations) = rpi_setup_four_stations()
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":80,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+  rpi_flush(h, sess)
+  rsr_must(present::cj_is_obj(rsr_row(80L, stations[0])), "warm stations row present")
+  sess.core.overview_cache.station_rows.shadow = false
+  // Send an irrelevant overview tick (interrupted += 1) to stations[0], stations[2], stations[3].
+  for idx in [0, 2, 3] {
+    let st = stations[idx]
+    let id_part = "st-" + (idx + 1).to_string()
+    let ov = present::cj_with(rpi_overview(id_part, "gpt-6.2-astra", "codex", true, 0, 0, "", true, false, false, true), "interrupted", base_codec::json_int(42))
+    rpi_push_overview(sess, st, ov)
+  }
+  rpi_flush(h, sess)
+  sess.core.overview_cache.reset_counters()
+  // Now move only stations[1]'s running count: must rebuild only 1 row, not 4.
+  rpi_push_overview(sess, stations[1], rsr_overview(6, []))
+  rpi_flush(h, sess)
+  rsr_must(sess.core.overview_cache.station_rows.unaccounted == 0, "irrelevant ticks must keep memo accounted")
+  rsr_must(sess.core.overview_cache.station_rows_made == 1, "only 1 row rebuilt after irrelevant ticks on others, got " + sess.core.overview_cache.station_rows_made.to_string())
+  rsr_must(present::cj_text(rsr_row(80L, stations[1]), "face") == Some("working"), "moved station row updated")
+}

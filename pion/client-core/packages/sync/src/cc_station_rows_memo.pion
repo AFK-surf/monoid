@@ -41,9 +41,10 @@ struct StationRowMade {
 pub struct StationRowsMemo {
   rows : Map[String, StationRowMade]
   homes : Map[String, (String, Map[String, String])]
+  fits_checked : Map[String, Bool]
   // the stations' tables as last accounted for by an overview let go of (`rows_tables`)
   mut accounted : String
-  mut kept : Int
+  kept_by_ws : Map[String, Int]
   pub mut made : Int
   pub mut reused : Int
   pub mut unaccounted : Int
@@ -52,7 +53,18 @@ pub struct StationRowsMemo {
 }
 
 pub fn StationRowsMemo::new() -> StationRowsMemo {
-  StationRowsMemo::{ rows: Map::new(), homes: Map::new(), accounted: "", kept: 0, made: 0, reused: 0, unaccounted: 0, mismatched: 0, shadow: false }
+  StationRowsMemo::{
+    rows: Map::new(),
+    homes: Map::new(),
+    fits_checked: Map::new(),
+    accounted: "",
+    kept_by_ws: Map::new(),
+    made: 0,
+    reused: 0,
+    unaccounted: 0,
+    mismatched: 0,
+    shadow: false,
+  }
 }
 
 /// What the rows read of the stations' tables: their write generations (non-overview `station` docs preserve `station_ov_gen`).
@@ -79,7 +91,7 @@ fn ClientCore::rows_account_step(self : ClientCore, before : String, after : Str
   }
 }
 
-/// `station_homes(ws)` memoized by peer workspace order, names, and `(db.id, workspace table_generation)`.
+/// `station_homes(ws)` memoized by peer workspace order, names, `(db.id, workspace_kept rev)`, and `can_read_confirmed_key`.
 fn ClientCore::station_homes_cached(self : ClientCore, ws : String) -> Map[String, String] {
   let places = self.xshare_places()
   let mut sig = ws
@@ -89,8 +101,15 @@ fn ClientCore::station_homes_cached(self : ClientCore, ws : String) -> Map[Strin
       continue
     }
     let peer = self.core_of_workspace(p.id)
+    if !workspace_db_trusted(peer.db) {
+      return self.station_homes(ws)
+    }
+    let rev = match peer.workspace_kept(p.id) {
+      sql::SqlResult::Ok(k) => k.rev
+      sql::SqlResult::Err(_) => return self.station_homes(ws)
+    }
     sig = sig + "\u{1}" + p.id + "\u{2}" + p.name + "\u{2}" + peer.db.id.to_string() + "\u{2}" +
-    peer.db.table_generation("workspace").to_string() + "\u{2}" +
+    rev.to_string() + "\u{2}" +
     peer.can_read_confirmed_key(p.id, "workspace:" + p.id).to_string()
   }
   match self.overview_cache.station_rows.homes.get(ws) {

@@ -6,7 +6,7 @@
 // statements asked of SQLite in all and those that wrote, the overviews' bytes read whole, and the stations' rows made.
 
 import { Pion } from "./parity-b6d2-budgets-support.mjs";
-import { WS, byId, clone, dbOf, fx, opened } from "./pc-scale-gate-support.mjs";
+import { WS, byId, clone, dbOf, fx, opened, vmStepsOf } from "./pc-scale-gate-support.mjs";
 
 /// A station like `cedar` (`n`th of its kind), its profiles and connects its own.
 function grown(i) {
@@ -61,6 +61,7 @@ export const EVENTS = [
   ["overview: agents at work", "other", true, false, (o) => ["stationEvent", { event: "overview", body: counts(o, (x) => { x.counts = { ...(x.counts ?? {}), running: 7 }; }) }]],
   ["overview: agents at work", "picked", true, false, (o) => ["stationEvent", { event: "overview", body: counts(o, (x) => { x.counts = { ...(x.counts ?? {}), running: 5 }; }) }]],
   ["non-overview station doc + host reading, its meters moved", "other", true, false, (_o, t) => ["steps", [["stationDocPut", { kind: "usage", body: { updatedAt: t } }], ["memoryTold", { event: "host", body: readingAt(t, 0.61) }]]]],
+  ["host reading, its meters moved after all other stations ticked", "other", true, true, (_o, t) => ["afterAllOtherTicks", ["memoryTold", { event: "host", body: readingAt(t, 0.73) }]]],
 ];
 
 const writes = (by) => Object.entries(by ?? {}).reduce((s, [q, k]) => s + (/^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(q) ? k : 0), 0);
@@ -93,11 +94,24 @@ export async function eventsAt(bin, dir, n) {
       t += 1;
       const station = on === "picked" ? picked : other;
       const [op, args] = make(held.get(station), t);
-      const steps = op === "steps" ? args : [[op, args]];
+      if (op === "afterAllOtherTicks") {
+        // Send an irrelevant overview tick to every non-picked station first, then measure the single visible move.
+        for (const s of stations) {
+          const addr = `${WS}/${s.id}`;
+          if (addr === picked) continue;
+          const nextOv = counts(held.get(addr), (x) => { x.interrupted = (x.interrupted ?? 0) + 1; });
+          held.set(addr, nextOv);
+          await call("viewwork.stationEvent", { station: addr, event: "overview", body: nextOv });
+        }
+        await call("viewwork.advance", { ms: 0 });
+        await call("viewwork.counters", {});
+      }
+      const steps = op === "steps" ? args : op === "afterAllOtherTicks" ? [args] : [[op, args]];
       let statements = 0;
       let writeCount = 0;
       let said = 0;
       let by;
+      pion.log = [];
       for (const [subOp, subArgs] of steps) {
         if (subOp === "stationEvent" && subArgs.event === "overview") held.set(station, subArgs.body);
         const r = await call(`viewwork.${subOp}`, { station, ...subArgs });
@@ -108,11 +122,18 @@ export async function eventsAt(bin, dir, n) {
       }
       // (a page said on a later turn too)
       const r2 = await call("viewwork.advance", { ms: 0 });
+      const log = pion.log;
+      pion.log = null;
+      const [vm] = await vmStepsOf(dir, db, [log]);
       const c = (await call("viewwork.counters", {})).ok;
+      if (typeof c.stationRowsUnaccounted !== "number") {
+        throw new Error(`viewwork.counters missing numeric stationRowsUnaccounted: ${JSON.stringify(c)}`);
+      }
       out.push({
         event: `${name} (${on})`, moves, noWrites, newChatRuns: c.newChatRuns, stationsRuns: c.stationsRuns, rowsMade: c.stationRowsMade,
-        unaccounted: c.stationRowsUnaccounted ?? 0,
+        unaccounted: c.stationRowsUnaccounted,
         statements: statements + r2.count.statements, writes: writeCount + writes(r2.count.by),
+        vm,
         overviewBytes: c.overviewBytesRead,
         said: said + r2.ok.filter((f) => f.id === 900 || f.id === 901).length,
         by,
@@ -136,15 +157,17 @@ export function stationsFaults(small, big) {
   for (let i = 0; i < small.length; i++) {
     const a = small[i];
     const b = big[i];
-    for (const k of ["statements", "writes", "overviewBytes", "rowsMade"]) {
+    for (const k of ["statements", "writes", "vm", "overviewBytes", "rowsMade"]) {
       if (b[k] > Math.max(a[k] * RATIO, a[k])) faults.push(`${a.event} ${k}: ${a[k]} at ${SIZES[0]} → ${b[k]} at ${SIZES[1]}`);
     }
     for (const r of [a, b]) {
-      if ((r.unaccounted ?? 0) !== 0) faults.push(`${r.event}: unaccounted=${r.unaccounted}, expected 0`);
+      if (typeof r.unaccounted !== "number" || r.unaccounted !== 0) faults.push(`${r.event}: unaccounted=${r.unaccounted}, expected 0`);
       if (r.noWrites && r.writes !== 0) faults.push(`${r.event}: wrote ${r.writes} times, where it must write nothing`);
       if (!r.moves && (r.newChatRuns !== 0 || r.stationsRuns !== 0)) faults.push(`${r.event}: made newChat ${r.newChatRuns}, stations ${r.stationsRuns} times, changing neither`);
       if (!r.moves && r.rowsMade !== 0) faults.push(`${r.event}: made ${r.rowsMade} stations' rows, changing none`);
-      if (r.moves && r.rowsMade > 2) faults.push(`${r.event}: made ${r.rowsMade} stations' rows for one station's`);
+      if (!r.moves && r.said !== 0) faults.push(`${r.event}: said ${r.said} frames, changing neither`);
+      if (r.moves && r.said < 1) faults.push(`${r.event}: said ${r.said} frames for a moving event`);
+      if (r.moves && (r.rowsMade < 1 || r.rowsMade > 2)) faults.push(`${r.event}: made ${r.rowsMade} stations' rows for one station's`);
     }
   }
   return faults;

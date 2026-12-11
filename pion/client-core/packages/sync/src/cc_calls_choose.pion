@@ -156,6 +156,9 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
               Some(ov) => {
                 let rows_before = self.rows_tables()
                 let _ = store::upsert_station_doc(self.db, canon, "overview", base_codec::json_stringify(ov), confirmed=Some(self.rt.now()))
+                if self.db.verified_tables.contains("station_fit") {
+                  let _ = keep_overview_fit(self.db, canon, ov)
+                }
                 self.clear_station_overview_baselines(canon)
                 self.rows_account_step(rows_before, self.rows_tables())
                 self.choose_overview_came(canon)

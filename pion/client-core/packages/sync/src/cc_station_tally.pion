@@ -84,7 +84,6 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
       true
     }
     CoreEvent::OverviewChanged(st, changed) => {
-      self.invalidate_overview_cache(st)
       let delta = match s.deltas.get(st) {
         Some(d) => d
         None => {
@@ -93,6 +92,7 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
           d
         }
       }
+      self.invalidate_overview_cache(st, bump_row=overview_changes_station_row(changed, delta=delta))
       s.overviews.push((st, changed, delta))
       s.stations = true
       if changed.contains("connects") {

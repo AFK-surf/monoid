@@ -79,18 +79,12 @@ export const KNOWN_RUN = {
   "lock | stations | 0ef1b4a4a0feb376 | calls": 30,
   "modelCache | stations | * | perOutSteps": 11121,
   "modelCache | stations | 52d7e567bb4eb7e2 | stepsPerG": 9747,
-  "modelCache | stations | 8ec0159dd427b8c7 | stepsPerG": 333,
   "modelCache/h6 | stations | 0ef1b4a4a0feb376 | calls": 6,
   "modelCache/h6 | stations | 52d7e567bb4eb7e2 | steps": 9747,
   "modelCache/h6 | stations | 52d7e567bb4eb7e2 | stepsMax": 9747,
-  "modelCache/h6 | stations | 8ec0159dd427b8c7 | steps": 333,
-  "modelCache/h6 | stations | 8ec0159dd427b8c7 | stepsMax": 333,
   "otherPresets | stations | 0ef1b4a4a0feb376 | calls": 78,
   "otherPresets | stations | 208b8ef6726d7642 | calls": 77,
   "otherPresets | stations | 2dea77afe10acc54 | calls": 63,
-  "otherPresets | stations | 8ec0159dd427b8c7 | calls": 26,
-  "otherPresets | stations | 8ec0159dd427b8c7 | steps": 333,
-  "otherPresets | stations | 8ec0159dd427b8c7 | stepsMax": 333,
   "otherPresets | stations | eabbc02f97af4ddb | calls": 26,
   "profilesOverview | stations | * | perOutCalls": 28,
   "profilesOverview | stations | * | perOutSteps": 10122,
@@ -210,8 +204,6 @@ export const WHY = {
     "Run once a station or a row more as the data grows (changing). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "826a532035b5ae8c":
     "Its steps a run grow with the data (entry). Mender: none yet; the database performance line orders it by what core.held shows in use.",
-  "8ec0159dd427b8c7":
-    "Its steps a run grow with the data (station, station_fit); run once a station or a row more as the data grows (station, station_fit). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "96628a0d82c2dcf6":
     "The chat list's counts (count, state) of every station in one statement, over every listed chat of each by chat_listed. Counted as read: linear in the chats; to become a count kept as rows are written. Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "a6a7f40aed108e97":

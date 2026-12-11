@@ -389,8 +389,11 @@ pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
   self.fit_readable.clear()
   self.new_chat_reads.clear()
   self.row_epoch += 1L
+  self.row_versions.clear()
   self.station_rows.rows.clear()
   self.station_rows.homes.clear()
+  self.station_rows.fits_checked.clear()
+  self.station_rows.kept_by_ws.clear()
 }
 
 pub fn OverviewCache::reset_counters(self : OverviewCache) -> Unit {
@@ -407,7 +410,7 @@ pub fn OverviewCache::reset_counters(self : OverviewCache) -> Unit {
   self.station_rows.unaccounted = 0
 }
 
-pub fn OverviewCache::drop_station(self : OverviewCache, station : String) -> Unit {
+pub fn OverviewCache::drop_station(self : OverviewCache, station : String, bump_row : Bool = true) -> Unit {
   self.full.remove(station)
   self.profiled.remove(station)
   self.model.remove(station)
@@ -416,13 +419,9 @@ pub fn OverviewCache::drop_station(self : OverviewCache, station : String) -> Un
   self.profiled_shown.remove(station)
   self.borrow_overviews.remove(station)
   self.fit_readable.remove(station)
-  // (its row made again: `cc_station_rows_memo.pion`)
-  self.row_versions.set(station, self.row_versions.get(station).unwrap_or(0L) + 1L)
-  let needle = "\u{1}" + station + "\u{1}"
-  for k in self.station_rows.rows.keys() {
-    if k.contains(needle) {
-      self.station_rows.rows.remove(k)
-    }
+  // (its row made again only when a row-visible part moved: `cc_station_rows_memo.pion`)
+  if bump_row {
+    self.row_versions.set(station, self.row_versions.get(station).unwrap_or(0L) + 1L)
   }
   // (what a new chat's page read stands: a station's overview let go of as it is told again is one it may read again,
   // and one gone from the workspace makes the page again whole, `stations_broad`)
@@ -438,9 +437,12 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   for st in self.profiled_shown.keys() { if owns(st) { self.profiled_shown.remove(st) } }
   for st in self.borrow_overviews.keys() { if owns(st) { self.borrow_overviews.remove(st) } }
   for st in self.fit_readable.keys() { if owns(st) { self.fit_readable.remove(st) } }
+  for st in self.row_versions.keys() { if owns(st) { self.row_versions.remove(st) } }
   self.row_epoch += 1L
   self.station_rows.rows.clear()
   self.station_rows.homes.clear()
+  self.station_rows.fits_checked.clear()
+  self.station_rows.kept_by_ws.clear()
   for ws in self.new_chat_reads.keys() {
     match self.new_chat_reads.get(ws) {
       Some(m) => {
@@ -478,13 +480,13 @@ pub fn ClientCore::with_overview_read_scope[T](self : ClientCore, f : () -> T) -
   out
 }
 
-pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String) -> Unit {
+pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String, bump_row : Bool = true) -> Unit {
   if station.length() == 0 {
     self.overview_cache.clear_entries()
     self.clear_profile_rows_memos()
     self.rows_accounted_now()
   } else {
-    self.overview_cache.drop_station(station)
+    self.overview_cache.drop_station(station, bump_row=bump_row)
     self.forget_profile_rows_workspace(choose_scope_of(station))
     let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
     if ws.length() > 0 {
@@ -1075,6 +1077,17 @@ pub fn overview_changes_fit(cols : Array[String], delta : Option[OverviewDelta] 
   match delta {
     Some(d) => d.fit_changed
     None => cols.length() == 0 || cols.contains("fit")
+  }
+}
+
+/// Whether `OverviewChanged` can change a station's row (`row`, `software`, or `fit`).
+pub fn overview_changes_station_row(cols : Array[String], delta : Option[OverviewDelta] = None) -> Bool {
+  if overview_changes_fit(cols, delta=delta) || cols.contains("software") {
+    return true
+  }
+  match delta {
+    Some(d) => d.row_changed
+    None => cols.length() == 0 || cols.contains("row")
   }
 }
 
