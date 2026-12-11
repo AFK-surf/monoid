@@ -1,0 +1,122 @@
+
+************* Preparing the environment for Debugger Extensions Gallery repositories **************
+   ExtensionRepository : Implicit
+   UseExperimentalFeatureForNugetShare : true
+   AllowNugetExeUpdate : true
+   NonInteractiveNuget : true
+   AllowNugetMSCredentialProviderInstall : true
+   AllowParallelInitializationOfLocalRepositories : true
+
+   EnableRedirectToV8JsProvider : false
+
+   -- Configuring repositories
+      ----> Repository : LocalInstalled, Enabled: true
+      ----> Repository : UserExtensions, Enabled: true
+
+>>>>>>>>>>>>> Preparing the environment for Debugger Extensions Gallery repositories completed, duration 0.000 seconds
+
+************* Waiting for Debugger Extensions Gallery to Initialize **************
+
+>>>>>>>>>>>>> Waiting for Debugger Extensions Gallery to Initialize completed, duration 0.016 seconds
+   ----> Repository : UserExtensions, Enabled: true, Packages count: 0
+   ----> Repository : LocalInstalled, Enabled: true, Packages count: 30
+
+Microsoft (R) Windows Debugger Version 10.0.26100.9457 AMD64
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+CommandLine: D:\a\monoid\monoid\pion\app\out\pion-ui\windows\stillfail.exe
+
+************* Path validation summary **************
+Response                         Time (ms)     Location
+Deferred                                       srv*
+Symbol search path is: srv*
+Executable search path is: 
+
++------------------------------------------------------------------------+
+| This target supports Hardware-enforced Stack Protection. A HW based    |
+| "Shadow Stack" may be available to assist in debugging and analysis.   |
+| See aka.ms/userhsp for more info.                                      |
+|                                                                        |
+| dps @ssp                                                               |
+|                                                                        |
++------------------------------------------------------------------------+
+
+ModLoad: 00007ff7`ab2a0000 00007ff7`ae990000   stillfail.exe
+ModLoad: 00007fff`24a20000 00007fff`24c84000   ntdll.dll
+ModLoad: 00007fff`23620000 00007fff`236e9000   C:\Windows\System32\KERNEL32.DLL
+ModLoad: 00007fff`21b20000 00007fff`21f0c000   C:\Windows\System32\KERNELBASE.dll
+ModLoad: 00007fff`238e0000 00007fff`2395e000   C:\Windows\System32\WS2_32.dll
+ModLoad: 00007ffe`e74a0000 00007ffe`e771f000   D:\a\monoid\monoid\pion\app\out\pion-ui\windows\ghostty-vt.dll
+ModLoad: 00007fff`221e0000 00007fff`2232b000   C:\Windows\System32\ucrtbase.dll
+ModLoad: 00007fff`23b60000 00007fff`23c78000   C:\Windows\System32\RPCRT4.dll
+ModLoad: 00007fff`22820000 00007fff`229b7000   C:\Windows\System32\ole32.dll
+ModLoad: 00007fff`21a00000 00007fff`21a2a000   C:\Windows\SYSTEM32\bcrypt.dll
+ModLoad: 00007fff`226f0000 00007fff`22793000   C:\Windows\System32\msvcp_win.dll
+ModLoad: 00007fff`22ea0000 00007fff`22f47000   C:\Windows\System32\sechost.dll
+ModLoad: 00007fff`249b0000 00007fff`249db000   C:\Windows\System32\GDI32.dll
+ModLoad: 00007fff`221b0000 00007fff`221d7000   C:\Windows\System32\win32u.dll
+ModLoad: 00007fff`21f20000 00007fff`2204d000   C:\Windows\System32\gdi32full.dll
+ModLoad: 00007fff`22f50000 00007fff`23115000   C:\Windows\System32\USER32.dll
+ModLoad: 00007fff`23290000 00007fff`23617000   C:\Windows\System32\combase.dll
+ModLoad: 00007fff`24180000 00007fff`248d2000   C:\Windows\System32\SHELL32.dll
+ModLoad: 00007fff`224c0000 00007fff`2262a000   C:\Windows\System32\wintypes.dll
+ModLoad: 00007fff`22330000 00007fff`224ad000   C:\Windows\System32\CRYPT32.dll
+ModLoad: 00007fff`23970000 00007fff`23a25000   C:\Windows\System32\ADVAPI32.dll
+ModLoad: 00007fff`1fb70000 00007fff`1fba0000   C:\Windows\SYSTEM32\dwmapi.dll
+ModLoad: 00007fff`23a70000 00007fff`23b19000   C:\Windows\System32\msvcrt.dll
+ModLoad: 00007fff`24110000 00007fff`24177000   C:\Windows\System32\SHLWAPI.dll
+ModLoad: 00007fff`1dfc0000 00007fff`1e0e6000   C:\Windows\SYSTEM32\WINHTTP.dll
+ModLoad: 00007ffe`e7110000 00007ffe`e7491000   D:\a\monoid\monoid\pion\app\out\pion-ui\windows\stillfail_engine.dll
+ModLoad: 00007ffe`e5c10000 00007ffe`e7108000   D:\a\monoid\monoid\pion\app\out\pion-ui\windows\stillfail_shell.dll
+ModLoad: 00007fff`23770000 00007fff`23849000   C:\Windows\System32\OLEAUT32.dll
+ModLoad: 00007fff`22630000 00007fff`226dc000   C:\Windows\System32\bcryptprimitives.dll
+ModLoad: 00007ffe`d8990000 00007ffe`d8baa000   C:\Windows\SYSTEM32\MFPlat.DLL
+ModLoad: 00007fff`23b20000 00007fff`23b51000   C:\Windows\System32\IMM32.dll
+ModLoad: 00007fff`20380000 00007fff`203b4000   C:\Windows\SYSTEM32\iphlpapi.dll
+ModLoad: 00007ffe`fca00000 00007ffe`fcad5000   C:\Windows\SYSTEM32\MFReadWrite.dll
+ModLoad: 00007fff`22d50000 00007fff`22e43000   C:\Windows\System32\shcore.dll
+ModLoad: 00007fff`1c3f0000 00007fff`1c61f000   C:\Windows\SYSTEM32\WindowsCodecs.dll
+ModLoad: 00007fff`1ca00000 00007fff`1cc62000   C:\Windows\SYSTEM32\d3d11.dll
+ModLoad: 00007fff`1bee0000 00007fff`1c35f000   C:\Windows\SYSTEM32\D3DCOMPILER_47.dll
+ModLoad: 00007fff`1c630000 00007fff`1c89a000   C:\Windows\SYSTEM32\DWrite.dll
+ModLoad: 00007fff`1cc70000 00007fff`1d2ab000   C:\Windows\SYSTEM32\d2d1.dll
+ModLoad: 000001e3`40510000 000001e3`40519000   C:\Windows\SYSTEM32\icuuc.dll
+ModLoad: 00007fff`034d0000 00007fff`038f2000   C:\Windows\SYSTEM32\UIAutomationCore.DLL
+ModLoad: 000001e3`40520000 000001e3`40528000   C:\Windows\SYSTEM32\icuin.dll
+ModLoad: 00007fff`08970000 00007fff`089a5000   C:\Windows\SYSTEM32\WINMM.dll
+ModLoad: 00007fff`21990000 00007fff`219ee000   C:\Windows\SYSTEM32\POWRPROF.dll
+ModLoad: 00007fff`1a9d0000 00007fff`1abb1000   C:\Windows\SYSTEM32\urlmon.dll
+ModLoad: 00007ffe`e8c20000 00007ffe`e8dfa000   C:\Windows\WinSxS\amd64_microsoft.windows.gdiplus_6595b64144ccf1df_1.1.26100.33822_none_83c4c10d1e906d9b\gdiplus.dll
+ModLoad: 00007fff`162a0000 00007fff`162ab000   C:\Windows\SYSTEM32\VERSION.dll
+ModLoad: 00007fff`1dbc0000 00007fff`1dde3000   C:\Windows\SYSTEM32\dcomp.dll
+ModLoad: 00007fff`21660000 00007fff`216b7000   C:\Windows\SYSTEM32\cfgmgr32.dll
+ModLoad: 00007fff`21190000 00007fff`211ab000   C:\Windows\SYSTEM32\cryptsp.dll
+ModLoad: 00007fff`1fa10000 00007fff`1fb4b000   C:\Windows\SYSTEM32\dxgi.dll
+ModLoad: 00007fff`19d50000 00007fff`1a5b1000   C:\Windows\SYSTEM32\windows.storage.dll
+ModLoad: 00007fff`20fd0000 00007fff`20fdc000   C:\Windows\SYSTEM32\CRYPTBASE.DLL
+ModLoad: 00007fff`1a5e0000 00007fff`1a8a4000   C:\Windows\SYSTEM32\iertutil.dll
+ModLoad: 00007fff`1fd20000 00007fff`1fd3b000   C:\Windows\SYSTEM32\kernel.appcore.dll
+ModLoad: 00007fff`1e130000 00007fff`1e149000   C:\Windows\SYSTEM32\Microsoft.Internal.WarpPal.dll
+ModLoad: 00007ffe`f9d10000 00007ffe`f9d4c000   C:\Windows\SYSTEM32\RTWorkQ.DLL
+ModLoad: 00007fff`1c370000 00007fff`1c399000   C:\Windows\SYSTEM32\srvcli.dll
+ModLoad: 00007fff`20360000 00007fff`2036d000   C:\Windows\SYSTEM32\netutils.dll
+ModLoad: 000001e3`40510000 000001e3`40519000   C:\Windows\SYSTEM32\icuuc.dll
+ModLoad: 000001e3`40520000 000001e3`40528000   C:\Windows\SYSTEM32\icuin.dll
+ModLoad: 00007fff`14d60000 00007fff`14ffe000   C:\Windows\SYSTEM32\icu.DLL
+(810.260c): Break instruction exception - code 80000003 (first chance)
+ntdll!LdrpDoDebuggerBreak+0x35:
+00007fff`24b3edfd cc              int     3
+0:000> cdb: Reading initial command 'sxe -c "r; .echo ==STACK==; kv 100; .echo ==THREADS==; ~*kv 80; q" av; sxi ld; g'
+[core] this process runs the Hermes core
+[core] started in Hermes (16594862 bytes of bytecode, D:\a\monoid\monoid\pion\app\out\pion-ui\windows\core.hbc), its files in C:\Users\runneradmin\AppData\Local\fail.still.mbui\core, cloud https://app.still.fail (beta)
+onecoreuap\base\diagnosis\platform\notifications\developer\toast.cpp(845)\wpnapps.dll!00007FFF13919BDD: (caller: 00007FF7AB30E116) ReturnHr(1) tid(aa4) 80070490 Element not found.
+    CallContext:[\GetAppSettingActivity] 
+(810.260c): C++ EH exception - code e06d7363 (first chance)
+win: streams: no video device (frames made on the CPU, drawn by the app)
+[core info] started in Hermes: shell 355.4 ms, script 3282.1 ms, start 4.0 ms
+HANG trigger=stall sealed=presented phase=startup page=Starting arranged=Large window=1028x780 active=2218.4ms stall=2118.9ms work=2124.4ms busy=96% pieces=2 small=1/0.1ms lost=0 by: present 2118.9ms on present/host 2118.9ms, cpu 125ms
+theme: light
+HANG trigger=stall sealed=presented phase=steady page=Sign in arranged=Large window=1028x780 active=815.3ms stall=616.6ms work=814.8ms busy=100% pieces=2 small=3/0.6ms lost=0 by: frame 616.6ms (tree=0.1 msgs=603 build=0.2 layout=6.6 paint=6.8 nodes=1 insts=194 passes=2 built) on tree structures 602.2ms, core apply topic prefs value 385.9ms, tree words measured 173.5ms, paint glyphs 6.4ms, cpu 265.6ms, late_ms 2149.9ms, gpu_ms 280.5ms | present 197.6ms on present/host 197.6ms, cpu 78.1ms
+HANG trigger=late_frame sealed=presented phase=steady page=Sign in arranged=Large window=1028x780 active=23.5ms stall=0.4ms work=0.7ms busy=3% pieces=2 small=2/0.2ms lost=0 by: frame 0.4ms (tree=0 msgs=0 build=0.1 layout=0.1 paint=0.2 nodes=1 insts=194) on late_ms 821.7ms, gpu_ms 110.6ms | present 0.1ms
+
+===== core_mode files
