@@ -2678,7 +2678,7 @@ jobs:
           PDF_WASM_PATH=web/public/mbui/pdf-worker.wasm node --test pion/app/scripts/test-pdf-web.mjs
           wasm=web/public/mbui/stillfail_web.wasm
           size=$(stat -c %s "$wasm")
-          ( cd web/public/mbui && for f in stillfail_web.wasm *.js *.mjs; do
+          ( cd web/public/mbui && for f in *.wasm *.js *.mjs; do
               printf '%-24s raw %10d  gz9 %10d\n' "$f" "$(wc -c < "$f")" "$(gzip -9 -c "$f" | wc -c)"
             done )
           if [ "$size" -gt $((20 * 1024 * 1024)) ]; then
