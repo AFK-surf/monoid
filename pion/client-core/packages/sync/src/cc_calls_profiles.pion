@@ -571,10 +571,10 @@ fn ClientCore::call_direct_profile_login_op(
 /// for `FAILED_SHOWN_MS`. A read or a quiet write (`doing_quiet`) is not on it.
 fn ClientCore::perform_asked(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json, sent : base_codec::Json) -> Unit {
   let counted = !doing_quiet(call_name) &&
-    (match ops_request(call_name, sent) {
-      OpResult::Ok(r) => r.method != "GET"
-      _ => false
-    })
+  (match ops_request(call_name, sent) {
+    OpResult::Ok(r) => r.method != "GET"
+    _ => false
+  })
   let epoch = self.account_epoch
   let doing = if counted {
     let started = self.doing.start(call_name, params, self.choose_now())
