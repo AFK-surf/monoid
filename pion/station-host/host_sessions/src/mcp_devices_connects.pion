@@ -687,7 +687,18 @@ fn save_slack_api_files(w : World, job : ConnectApiJob, resp : String) -> String
   let saved : Array[base_codec::Json] = []
   let not_saved : Array[String] = []
   let ws_base = if job.workspace_dir != "" { job.workspace_dir } else { job.data + "/sessions/" + job.session + "/workspace" }
-  let dir = ws_base + "/uploads"
+  let dir = match uploads_of_session(job.data, job.session, ws_base) {
+    Some(u) => u
+    None => {
+      if files_raw.length() == 0 { return resp }
+      let out : Array[(String, base_codec::Json)] = [
+        ("saved_files", base_codec::json_arr([])),
+        ("not_saved", base_codec::json_str("cannot open the chat's uploads")),
+      ]
+      for kv in parsed { out.push(kv) }
+      return base_codec::json_stringify(base_codec::json_obj(out))
+    }
+  }
   if files_raw.length() > 0 { let _ = station_sys::mkdir_p(dir) }
   for f in files_raw {
     let raw_name = { let n = field(f, "name").trim(); if n != "" { n } else { field(f, "id").trim() } }

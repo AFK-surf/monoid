@@ -174,14 +174,14 @@ fn restore_filter_imported_data(
     Ok(xs) => xs
     Err(e) => return Err(e)
   }
-  match tx_db.exec("CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID") {
+  match tx_db.exec("CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, raw INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID") {
     Ok(()) => ()
     Err(e) => return Err(e.message)
   }
   let mut tr_after = ""
   while true {
     let tr_batch = match tx_db.all(
-      "SELECT path, room, mode, chunks_json FROM temp.restore_transcripts WHERE path > ? ORDER BY path LIMIT 500",
+      "SELECT path, room, mode, chunks_json, raw FROM temp.restore_transcripts WHERE path > ? ORDER BY path LIMIT 500",
       [base_codec::json_str(tr_after)],
     ) {
       Ok(rs) => rs
@@ -202,8 +202,8 @@ fn restore_filter_imported_data(
           None => base_codec::Json::Null
         }
         match tx_db.run(
-          "INSERT OR REPLACE INTO replica_restore_transcripts (path, room, mode, chunks_json) VALUES (?, ?, ?, ?)",
-          [base_codec::json_str(orig_p), room_p, sql_db::double_to_json(field_num(tr_row, "mode")), base_codec::json_str(field_text(tr_row, "chunks_json"))],
+          "INSERT OR REPLACE INTO replica_restore_transcripts (path, room, mode, chunks_json, raw) VALUES (?, ?, ?, ?, ?)",
+          [base_codec::json_str(orig_p), room_p, sql_db::double_to_json(field_num(tr_row, "mode")), base_codec::json_str(field_text(tr_row, "chunks_json")), base_codec::json_int(field_num(tr_row, "raw").to_int())],
         ) {
           Ok(_) => ()
           Err(ie) => return Err(ie.message)
@@ -482,6 +482,7 @@ fn materialize_transcript_to_tmp(
   chunks : Array[String],
   tmp : String,
   mode : Int,
+  raw : Bool = false,
 ) -> Result[Bool, String] {
   let fd = c_open_excl(tmp, mode)
   if fd < 0 {
@@ -538,16 +539,20 @@ fn materialize_transcript_to_tmp(
         return Ok(false)
       }
     }
-    let unpack_args = base_codec::json_obj([("most", base_codec::json_num(67108864.0))])
-    let plain = match files.client.shell_call_wait("zstd.unpack", unpack_args, Some(raw_bytes)) {
-      Ok((_, Some(b))) => b
-      Ok((_, None)) => {
-        let _ = c_close(fd)
-        return Err("zstd.unpack returned no bytes")
-      }
-      Err(e) => {
-        let _ = c_close(fd)
-        return Err(e.message)
+    let plain = if raw {
+      raw_bytes
+    } else {
+      let unpack_args = base_codec::json_obj([("most", base_codec::json_num(67108864.0))])
+      match files.client.shell_call_wait("zstd.unpack", unpack_args, Some(raw_bytes)) {
+        Ok((_, Some(b))) => b
+        Ok((_, None)) => {
+          let _ = c_close(fd)
+          return Err("zstd.unpack returned no bytes")
+        }
+        Err(e) => {
+          let _ = c_close(fd)
+          return Err(e.message)
+        }
       }
     }
     if plain.length() > 0 && c_write(fd, plain) != 0 {
@@ -617,6 +622,7 @@ fn verify_existing_transcript(
   chunks : Array[String],
   safe_dest : String,
   rand : String,
+  raw : Bool = false,
 ) -> Bool {
   let stage = files.join([files.dirname(safe_dest), ".sf-tr-" + rand])
   if c_mkdir_excl(stage) != 0 {
@@ -624,7 +630,7 @@ fn verify_existing_transcript(
     return false
   }
   let tmp_chk = files.join([stage, "tr"])
-  let matched = match materialize_transcript_to_tmp(files, from_files, chunks, tmp_chk, 384) {
+  let matched = match materialize_transcript_to_tmp(files, from_files, chunks, tmp_chk, 384, raw=raw) {
     Ok(true) => {
       match (files.hash(tmp_chk), files.hash(safe_dest)) {
         (Ok(Some(h1)), Ok(Some(h2))) => h1 == h2
@@ -644,6 +650,7 @@ fn place_one_transcript(
   dest : String,
   rand : String,
   raw_mode : Int,
+  raw : Bool = false,
 ) -> Result[Bool, String] {
   let stage = files.join([files.dirname(dest), ".sf-tr-" + rand])
   if c_mkdir_excl(stage) != 0 {
@@ -652,7 +659,7 @@ fn place_one_transcript(
   }
   let tmp = files.join([stage, "tr"])
   let safe_mode = if raw_mode > 0 { (raw_mode & 420) | 384 } else { 420 } // (raw & 0o644) | 0o600 else 0o644
-  match materialize_transcript_to_tmp(files, from_files, chunks, tmp, safe_mode) {
+  match materialize_transcript_to_tmp(files, from_files, chunks, tmp, safe_mode, raw=raw) {
     Ok(true) => ()
     Ok(false) => {
       let _ = files.remove(stage, recursive=true)

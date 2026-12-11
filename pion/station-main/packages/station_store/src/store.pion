@@ -489,11 +489,36 @@ fn delete_orphan_thread_in_tx(t : sql_db::Db, tid : Int64) -> Result[Unit, sql_d
 }
 
 fn delete_session_in_tx(t : sql_db::Db, key : String) -> Result[Bool, sql_db::SqlError] {
-  match reanchor_on_delete_in_tx(t, key) {
-    Ok(_) => ()
+  let key_j = base_codec::json_str(key)
+  let anchor = match t.first("SELECT conv FROM sessions WHERE key = ?1", [key_j])? {
+    Some(r) => {
+      let c = row_str(r, "conv", "")
+      if c != "" { c } else { key }
+    }
+    None => key
+  }
+  let (reanchored_sessions, _) = match reanchor_on_delete_in_tx(t, key) {
+    Ok(v) => v
     Err(e) => return Err(e)
   }
-  let key_j = base_codec::json_str(key)
+  let new_anchor : Option[String] = if reanchored_sessions.length() > 0 { Some(reanchored_sessions[0]) } else { None }
+  let has_remaining = if reanchored_sessions.length() > 0 {
+    true
+  } else if anchor != key {
+    match t.first("SELECT 1 FROM sessions WHERE (conv = ?1 OR key = ?1) AND key != ?2 LIMIT 1", [base_codec::json_str(anchor), key_j])? {
+      Some(_) => true
+      None => false
+    }
+  } else {
+    false
+  }
+  let ws_row = t.first("SELECT ws FROM sessions WHERE key = ?1", [key_j])?
+  let session_ws = match ws_row {
+    Some(r) => match r.get("ws") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    None => ""
+  }
+  let _ = enqueue_cloud_deletes_on_delete_in_tx(t, anchor, !has_remaining, new_anchor, host_shim::wall_ms())?
+  mark_retire_old_gens_in_tx(t, session_ws, host_shim::wall_ms())?
   let trows = match t.all("SELECT thread FROM thread_sessions WHERE session = ?1", [key_j]) {
     Ok(r) => r
     Err(e) => return Err(e)
@@ -520,6 +545,9 @@ fn delete_session_in_tx(t : sql_db::Db, key : String) -> Result[Bool, sql_db::Sq
     ("pending_proposals", "DELETE FROM pending_proposals WHERE author = ?1"),
     ("session_creators", "DELETE FROM session_creators WHERE session_key = ?1"),
     ("cap_admitted", "DELETE FROM cap_admitted WHERE session = ?1"),
+    ("cloud_channel_sessions", "DELETE FROM cloud_channel_sessions WHERE chat_key = ?1"),
+    ("cloud_channel_inbound", "DELETE FROM cloud_channel_inbound WHERE chat_key = ?1"),
+    ("cloud_channel_outbox", "DELETE FROM cloud_channel_outbox WHERE chat_key = ?1"),
   ]
   delete_session_pins_in_tx(t, key_j)?
   delete_session_bindings_in_tx(t, key_j)?

@@ -25,6 +25,65 @@ let CLOUD_RECOVER_MOST : Int = 20000
 let CLOUD_RECOVER_AGAIN_MS : Int64 = 600000L
 let CLOUD_MANIFESTS_KEPT : Int = 32
 
+/// Conversations currently being deleted (blocks/cancels in-flight `#seal`/`#evict`).
+let CLOUD_DELETING : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+/// Refcounted CAS object keys currently pinned by an in-flight `seal()`.
+let CLOUD_INFLIGHT_CAS_PINS : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+
+pub fn cloud_deleting_begin(anchor : String) -> Unit {
+  let m = CLOUD_DELETING.lock()
+  m.set(anchor, true)
+  CLOUD_DELETING.unlock()
+}
+
+pub fn cloud_deleting_end(anchor : String) -> Unit {
+  let m = CLOUD_DELETING.lock()
+  let _ = m.remove(anchor)
+  CLOUD_DELETING.unlock()
+}
+
+fn cloud_is_deleting(anchor : String) -> Bool {
+  let m = CLOUD_DELETING.lock()
+  let v = m.contains(anchor)
+  CLOUD_DELETING.unlock()
+  v
+}
+
+fn cloud_pin_cas(key : String) -> Unit {
+  let m = CLOUD_INFLIGHT_CAS_PINS.lock()
+  m.set(key, m.get(key).unwrap_or(0) + 1)
+  CLOUD_INFLIGHT_CAS_PINS.unlock()
+}
+
+fn cloud_unpin_cas(key : String) -> Unit {
+  let m = CLOUD_INFLIGHT_CAS_PINS.lock()
+  let n = m.get(key).unwrap_or(0) - 1
+  if n <= 0 { let _ = m.remove(key) } else { m.set(key, n) }
+  CLOUD_INFLIGHT_CAS_PINS.unlock()
+}
+
+fn cloud_snapshot_cas_pins() -> Array[String] {
+  let m = CLOUD_INFLIGHT_CAS_PINS.lock()
+  let ks = m.keys()
+  CLOUD_INFLIGHT_CAS_PINS.unlock()
+  ks
+}
+
+/// Checks whether `real_path` inside `real_ws` is tracked by git (`git ls-files --error-unmatch`).
+/// Fails closed (returns `true`) on unexpected errors so user repository files are never deleted.
+pub fn is_git_tracked_or_unsafe(real_ws : String, real_path : String) -> Bool {
+  let prefix = if real_ws.ends_with("/") { real_ws } else { real_ws + "/" }
+  if !real_path.starts_with(prefix) { return true }
+  let rel = real_path.slice(prefix.length(), real_path.length())
+  if rel == "" { return true }
+  match command_with_fd(["git", "-C", real_ws, "ls-files", "--error-unmatch", "--", rel], -1, 15000) {
+    Ok(_) => true
+    Err(e) if e == "exit 1" => false
+    Err(e) if e == "exit 128" => station_sys::lstat_raw(real_ws + "/.git").is_some()
+    Err(_) => true
+  }
+}
+
 struct CloudUpkeepResult {
   mut sealed : Int
   mut evicted : Int
@@ -59,6 +118,7 @@ struct CloudArchive {
   cfg : CloudArchiveConfig
   mut cursor : Option[station_store::CloudCursor]
   searched : Map[String, Int64]
+  verified_recovery_scopes : Map[String, Bool]
   manifests : Map[String, station_replica::CloudManifest]
   stopping : AtomicInt
   mut active_anchor : String
@@ -70,6 +130,7 @@ fn CloudArchive::new(cfg : CloudArchiveConfig) -> CloudArchive {
     cfg: cfg,
     cursor: None,
     searched: Map::new(),
+    verified_recovery_scopes: Map::new(),
     manifests: Map::new(),
     stopping: AtomicInt::new(0),
     active_anchor: "",
@@ -234,15 +295,15 @@ fn ca_files_under(dir : String, real_root : String, skip : Array[String] = [], m
   Ok(out)
 }
 
-/// Top-level regular files in `<workspace>/uploads/` when `workspace` is strictly under `real_data`.
-fn ca_uploads_of(workspace : String, real_data : String) -> Result[Array[String], String] {
-  let real_ws = match station_sys::realpath_err(workspace) {
-    Ok(r) => r
-    Err(-2) => return Ok([])
-    Err(rc) => return Err("realpath failed (" + rc.to_string() + ") for " + workspace)
+/// Top-level regular files in `<workspace>/uploads/` (for managed rooms) or
+/// `<real_data>/session-uploads/<sha256(key).slice(0,24)>/` (for external workspaces), strictly under `real_data`.
+fn ca_uploads_of(data_dir : String, session_key : String, workspace : String, real_data : String) -> Result[Array[String], String] {
+  let dir = match station_sys::realpath_err(workspace) {
+    Ok(real_ws) if within(real_ws, real_data + "/sessions") => real_ws + "/uploads"
+    _ => real_data + "/session-uploads/" + crypto::sha256_hex(session_key.to_bytes()).slice(0, 24)
   }
-  if !within(real_ws, real_data) { return Ok([]) }
-  let dir = real_ws + "/uploads"
+  let _ = data_dir
+  if !within(dir, real_data) { return Ok([]) }
   match ca_lstat_kind(dir)? {
     Some("dir") => ()
     _ => return Ok([])
@@ -416,7 +477,10 @@ fn CloudArchive::put_file(
   real_data : String,
   session : String,
   real_path : String,
+  anchor : String,
+  pinned : Array[String],
 ) -> Result[station_replica::CloudTranscript, String] {
+  let already_zst = real_path.ends_with(".zst")
   let h = match station_sys::file_open_ro(real_path) {
     Ok(f) => f
     Err(rc) => return Err("cannot open " + real_path + " (" + rc.to_string() + ")")
@@ -428,7 +492,7 @@ fn CloudArchive::put_file(
   let mut err = ""
   while true {
     (self.cfg.yield_asks)()
-    if self.is_stopping() { err = "the station is stopping"; break }
+    if self.is_stopping() || cloud_is_deleting(anchor) { err = "the station is stopping or conversation is being deleted"; break }
     match h.pread(off, CLOUD_CHUNK_BYTES) {
       Ok(piece) => {
         if piece.length() == 0 { break }
@@ -436,16 +500,23 @@ fn CloudArchive::put_file(
         let raw_len = piece.length().to_int64()
         off = off + raw_len
         let sha = crypto::sha256_hex(piece)
-        let obj_key = station_replica::cloud_chunk_key(base, key_bytes, sha)
+        let obj_key = if already_zst {
+          station_replica::cloud_chunk_raw_key(base, key_bytes, sha)
+        } else {
+          station_replica::cloud_chunk_key(base, key_bytes, sha)
+        }
+        cloud_pin_cas(obj_key)
+        pinned.push(obj_key)
         let comp_size = match station_store::cloud_object_held(db, target_scope, obj_key) {
           Ok(Some(sz)) => sz
           Ok(None) => {
-            let comp = match ca_zstd_all(piece) { Ok(c) => c; Err(e) => { err = e; break } }
+            let payload = if already_zst { piece } else { match ca_zstd_all(piece) { Ok(c) => c; Err(e) => { err = e; break } } }
             let nonce = match ca_nonce() { Ok(n) => n; Err(e) => { err = e; break } }
-            let ctx = station_replica::Sfb1Context::{ ws: ws, origin: self.cfg.origin, logical_path: station_replica::cloud_chunk_logical(sha) }
-            let sealed = match station_replica::sfb1_seal(key_bytes, ctx, comp, nonce) { Ok(b) => b; Err(e) => { err = e; break } }
+            let logical = if already_zst { station_replica::cloud_chunk_raw_logical(sha) } else { station_replica::cloud_chunk_logical(sha) }
+            let ctx = station_replica::Sfb1Context::{ ws: ws, origin: self.cfg.origin, logical_path: logical }
+            let sealed = match station_replica::sfb1_seal(key_bytes, ctx, payload, nonce) { Ok(b) => b; Err(e) => { err = e; break } }
             match ca_s3_put(client, obj_key, sealed) { Ok(_) => (); Err(e) => { err = e; break } }
-            let csz = comp.length().to_int64()
+            let csz = payload.length().to_int64()
             match station_store::cloud_object_put(db, target_scope, obj_key, sha, csz, (self.cfg.now)()) {
               Ok(_) => csz
               Err(e) => { err = e.message; break }
@@ -453,7 +524,7 @@ fn CloudArchive::put_file(
           }
           Err(e) => { err = e.message; break }
         }
-        chunks.push(station_replica::CloudChunk::{ sha256: sha, raw_size: raw_len, comp_size: comp_size, key: obj_key })
+        chunks.push(station_replica::CloudChunk::{ sha256: sha, raw_size: raw_len, comp_size: comp_size, key: obj_key, raw: already_zst })
         if raw_len < CLOUD_CHUNK_BYTES { break }
       }
       Err(rc) => { err = "read failed (" + rc.to_string() + ") for " + real_path; break }
@@ -476,10 +547,14 @@ fn CloudArchive::put_blob(
   base : String,
   session : String,
   file : String,
+  anchor : String,
+  pinned : Array[String],
 ) -> Result[station_replica::CloudAttachment, String] {
   let (sha, size) = ca_file_sha256(file)?
   if size > CLOUD_BLOB_MOST { return Err("attachment exceeds 1 GiB cloud archive bound: " + file) }
   let obj_key = station_replica::cloud_blob_key(base, key_bytes, sha)
+  cloud_pin_cas(obj_key)
+  pinned.push(obj_key)
   let target_scope = station_replica::cloud_target_scope(t)
   match station_store::cloud_object_held(db, target_scope, obj_key) {
     Ok(Some(_)) => ()
@@ -494,7 +569,7 @@ fn CloudArchive::put_blob(
       let mut err = ""
       while true {
         (self.cfg.yield_asks)()
-        if self.is_stopping() { err = "the station is stopping"; break }
+        if self.is_stopping() || cloud_is_deleting(anchor) { err = "the station is stopping or conversation is being deleted"; break }
         match h.pread(off, CLOUD_STREAM_SLICE) {
           Ok(piece) => {
             if piece.length() == 0 { break }
@@ -572,13 +647,16 @@ fn CloudArchive::put_chat(
 
 /// Seals conversation `anchor` into transcript-keeping target `target_id` and writes its receipt atomically.
 fn CloudArchive::seal(self : CloudArchive, db : sql_db::Db, anchor : String, target_id : String) -> Result[station_store::CloudReceipt, String] {
+  if cloud_is_deleting(anchor) { return Err("conversation " + anchor + " is being deleted") }
   self.active_anchor = anchor
-  let res = self.seal_inner(db, anchor, target_id)
+  let pinned : Array[String] = []
+  let res = self.seal_inner(db, anchor, target_id, pinned)
+  for k in pinned { cloud_unpin_cas(k) }
   self.active_anchor = ""
   res
 }
 
-fn CloudArchive::seal_inner(self : CloudArchive, db : sql_db::Db, anchor : String, target_id : String) -> Result[station_store::CloudReceipt, String] {
+fn CloudArchive::seal_inner(self : CloudArchive, db : sql_db::Db, anchor : String, target_id : String, pinned : Array[String]) -> Result[station_store::CloudReceipt, String] {
   let mut target_opt : Option[station_replica::NormalizedS3Target] = None
   for t in self.targets(true) { if t.id == target_id { target_opt = Some(t); break } }
   let target = match target_opt { Some(t) => t; None => return Err("no S3/R2 target " + target_id + " that keeps transcripts") }
@@ -593,31 +671,107 @@ fn CloudArchive::seal_inner(self : CloudArchive, db : sql_db::Db, anchor : Strin
   let client = self.client_of(target)
   let base = station_replica::cloud_archive_base(key_bytes, target.prefix, ws, self.cfg.origin)
   let archive_id = station_sys::random_hex(16)?
+  let chat_key = station_replica::cloud_chat_key(base, archive_id)
+  let manifest_key = station_replica::cloud_manifest_key(base, archive_id)
+  let cleanup_orphan = fn(has_chat : Bool, has_manifest : Bool, m_sha : String, ts_now : Int64) -> Unit {
+    let orphan_keys : Array[String] = []
+    if has_manifest { orphan_keys.push(manifest_key) }
+    if has_chat { orphan_keys.push(chat_key) }
+    let mut direct_deleted = false
+    if orphan_keys.length() > 0 {
+      match ca_delete_objects_strict(client, orphan_keys) {
+        Ok(_) => direct_deleted = true
+        Err(_) => direct_deleted = false
+      }
+    }
+    let need_queue = pinned.length() > 0 || (orphan_keys.length() > 0 && !direct_deleted)
+    if need_queue {
+      let seen : Map[String, Bool] = Map::new()
+      let cand_arr : Array[base_codec::Json] = []
+      for k in pinned {
+        if !seen.contains(k) {
+          seen.set(k, true)
+          cand_arr.push(base_codec::json_str(k))
+        }
+      }
+      let cands_json = base_codec::json_stringify(base_codec::json_arr(cand_arr))
+      let mk = if !direct_deleted && has_manifest { manifest_key } else { "" }
+      let ck = if !direct_deleted && has_chat { chat_key } else { "" }
+      match station_store::cloud_delete_queue_enqueue_one(
+        db, target.id, ws, self.cfg.origin, anchor, archive_id, mk, m_sha, ck, cands_json, ts_now,
+      ) {
+        Ok(_) => ()
+        Err(e) => (self.cfg.log_warn)("cloud-archive: failed to enqueue orphan seal cleanup: " + e.message)
+      }
+    }
+  }
   let (real_data, files) = self.exclusive_files(db, conv)?
   let transcripts : Array[station_replica::CloudTranscript] = []
   let mut bytes_transcripts = 0L
   for f in files {
     (self.cfg.yield_asks)()
-    if self.is_stopping() { return Err("the station is stopping") }
-    let tr = self.put_file(db, target, client, key_bytes, ws, base, real_data, f.0, f.1)?
+    if self.is_stopping() || cloud_is_deleting(anchor) {
+      cleanup_orphan(false, false, "", (self.cfg.now)())
+      return Err("the station is stopping or conversation is being deleted")
+    }
+    let tr = match self.put_file(db, target, client, key_bytes, ws, base, real_data, f.0, f.1, anchor, pinned) {
+      Ok(v) => v
+      Err(e) => {
+        cleanup_orphan(false, false, "", (self.cfg.now)())
+        return Err(e)
+      }
+    }
     bytes_transcripts = bytes_transcripts + tr.size
     transcripts.push(tr)
   }
   let attachments : Array[station_replica::CloudAttachment] = []
   let mut bytes_uploads = 0L
   for m in conv.members {
-    for file in ca_uploads_of(m.workspace, real_data)? {
+    let up_files = match ca_uploads_of(self.cfg.data, m.key, m.workspace, real_data) {
+      Ok(xs) => xs
+      Err(e) => {
+        cleanup_orphan(false, false, "", (self.cfg.now)())
+        return Err(e)
+      }
+    }
+    for file in up_files {
       (self.cfg.yield_asks)()
-      if self.is_stopping() { return Err("the station is stopping") }
-      let att = self.put_blob(db, target, client, key_bytes, ws, base, m.key, file)?
+      if self.is_stopping() || cloud_is_deleting(anchor) {
+        cleanup_orphan(false, false, "", (self.cfg.now)())
+        return Err("the station is stopping or conversation is being deleted")
+      }
+      let att = match self.put_blob(db, target, client, key_bytes, ws, base, m.key, file, anchor, pinned) {
+        Ok(v) => v
+        Err(e) => {
+          cleanup_orphan(false, false, "", (self.cfg.now)())
+          return Err(e)
+        }
+      }
       bytes_uploads = bytes_uploads + att.size
       attachments.push(att)
     }
   }
-  let chat_key = station_replica::cloud_chat_key(base, archive_id)
-  let (chat_sha, chat_raw_size, chat_comp_size, row_count) = self.put_chat(db, client, key_bytes, ws, chat_key, archive_id, conv)?
-  let after = match station_store::cloud_conversation(db, anchor) { Ok(c) => c; Err(e) => return Err(e.message) }
+  let (chat_sha, chat_raw_size, chat_comp_size, row_count) = match self.put_chat(db, client, key_bytes, ws, chat_key, archive_id, conv) {
+    Ok(v) => v
+    Err(e) => {
+      // Mark chat attempted BEFORE S3 PUT so a timeout/error after server-side write still cleans up chat_key.
+      cleanup_orphan(true, false, "", (self.cfg.now)())
+      return Err(e)
+    }
+  }
+  if cloud_is_deleting(anchor) {
+    cleanup_orphan(true, false, "", (self.cfg.now)())
+    return Err("conversation " + anchor + " is being deleted")
+  }
+  let after = match station_store::cloud_conversation(db, anchor) {
+    Ok(c) => c
+    Err(e) => {
+      cleanup_orphan(true, false, "", (self.cfg.now)())
+      return Err(e.message)
+    }
+  }
   if after.blocked.is_some() || !ca_same_state(conv, after) {
+    cleanup_orphan(true, false, "", (self.cfg.now)())
     return Err("conversation " + anchor + " changed while it was sealed")
   }
   let member_keys : Array[String] = []
@@ -641,13 +795,37 @@ fn CloudArchive::seal_inner(self : CloudArchive, db : sql_db::Db, anchor : Strin
     transcripts: transcripts,
     attachments: attachments,
   }
-  let manifest_key = station_replica::cloud_manifest_key(base, archive_id)
   let manifest_plain = station_replica::cloud_manifest_to_json(manifest).to_bytes()
+  let manifest_sha = crypto::sha256_hex(manifest_plain)
   let manifest_ctx = station_replica::Sfb1Context::{ ws: ws, origin: self.cfg.origin, logical_path: station_replica::cloud_manifest_logical(archive_id) }
-  ca_s3_put(client, manifest_key, station_replica::sfb1_seal(key_bytes, manifest_ctx, manifest_plain, ca_nonce()?)?)?
+  let manifest_nonce = match ca_nonce() {
+    Ok(n) => n
+    Err(e) => {
+      cleanup_orphan(true, false, "", now)
+      return Err(e)
+    }
+  }
+  let manifest_sealed = match station_replica::sfb1_seal(key_bytes, manifest_ctx, manifest_plain, manifest_nonce) {
+    Ok(b) => b
+    Err(e) => {
+      cleanup_orphan(true, false, "", now)
+      return Err(e)
+    }
+  }
+  match ca_s3_put(client, manifest_key, manifest_sealed) {
+    Ok(_) => ()
+    Err(e) => {
+      // Mark manifest attempted BEFORE S3 PUT so a timeout/error after server-side write still cleans up manifest_key.
+      cleanup_orphan(true, true, manifest_sha, now)
+      return Err(e)
+    }
+  }
   match station_replica::s3_head_object(client, manifest_key) {
     Ok(Some(sz)) if sz > 0L => ()
-    _ => return Err("the manifest of " + anchor + "'s archive is not there after it was written")
+    _ => {
+      cleanup_orphan(true, true, manifest_sha, now)
+      return Err("the manifest of " + anchor + "'s archive is not there after it was written")
+    }
   }
   let receipt = station_store::CloudReceipt::{
     conversation_key: anchor,
@@ -655,7 +833,7 @@ fn CloudArchive::seal_inner(self : CloudArchive, db : sql_db::Db, anchor : Strin
     ws: ws,
     archive_id: archive_id,
     manifest_key: manifest_key,
-    manifest_sha256: crypto::sha256_hex(manifest_plain),
+    manifest_sha256: manifest_sha,
     max_archived_at: conv.max_archived_at,
     max_n: conv.max_n,
     has_chat: true,
@@ -668,13 +846,23 @@ fn CloudArchive::seal_inner(self : CloudArchive, db : sql_db::Db, anchor : Strin
     bytes_uploads: bytes_uploads,
     origin: self.cfg.origin,
   }
-  let wrote = match station_store::put_cloud_receipt_if(db, receipt, fn(cur : station_store::CloudConversation) -> Bool {
-    cur.blocked.is_none() && !cur.evicted && ca_same_state(conv, cur)
-  }) {
-    Ok(v) => v
-    Err(e) => return Err(e.message)
+  let wrote = if cloud_is_deleting(anchor) {
+    false
+  } else {
+    match station_store::put_cloud_receipt_if(db, receipt, fn(cur : station_store::CloudConversation) -> Bool {
+      cur.blocked.is_none() && !cur.evicted && ca_same_state(conv, cur)
+    }) {
+      Ok(v) => v
+      Err(e) => {
+        cleanup_orphan(true, true, manifest_sha, now)
+        return Err(e.message)
+      }
+    }
   }
-  if !wrote { return Err("conversation " + anchor + " changed before its archive's receipt was written") }
+  if !wrote {
+    cleanup_orphan(true, true, manifest_sha, now)
+    return Err("conversation " + anchor + " changed before its archive's receipt was written")
+  }
   self.manifests.set(manifest_key, manifest)
   (self.cfg.log_info)("cloud-archive: sealed " + anchor + " to target " + target.id + " (transcripts=" + transcripts.length().to_string() + ", attachments=" + attachments.length().to_string() + ")")
   Ok(receipt)

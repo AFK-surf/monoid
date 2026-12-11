@@ -39,6 +39,9 @@ import { collectWorktreeRegistrations, jsonlFilesSoon, packed, removeWorktreeReg
 import { agentHomes } from "./agent-home.ts";
 import { safeUrl } from "./clones.ts";
 import { roomOfSoon } from "./footprint.ts";
+import { isExternalWorkspace, isStationUploadName, sessionUploadsDir } from "./uploads-dir.ts";
+import { dir as thumbsDir, idOf as thumbIdOf } from "../drive/thumbs.ts";
+import { hash as remoteHash } from "../jobs/remote.ts";
 import { noProfileHereCode, type Profile, type Runtime, runtimeNamed, runtimeTitle } from "./config.ts";
 import { serves } from "./pool.ts";
 import { billedPerUse, FAST_RUNTIMES } from "../agents/profiles.ts";
@@ -1610,7 +1613,15 @@ export async function deleteSession(hub: Hub, key: string) {
     }
   }
   hub.clearProjectsTold(key);
-  hub.store.deleteSession(key);
+  const anchor = hub.store.conversationOf(key);
+  const removedAttachments = hub.store.exclusiveThreadAttachmentPaths(key);
+  await hub.cloudArchive?.cancelConversation(anchor);
+  try {
+    hub.store.deleteSession(key);
+  } finally {
+    hub.cloudArchive?.releaseConversation(anchor);
+  }
+  hub.cloudArchive?.kick(hub.now());
   hub.closed(key);
   await rm(transcriptCopy(hub, key), { force: true });
   await forgetMarksSoon(marksDir(dataDir), transcripts);
@@ -1677,7 +1688,126 @@ export async function deleteSession(hub: Hub, key: string) {
       log.warn("hub", "not removing session workspace outside station sessions directory", { session: key, workspace: row.workspace });
     }
   }
+  // External workspaces store new uploads under `<data>/session-uploads/<hash24>/`, and may have legacy
+  // station-generated files under `<repo>/uploads/` referenced by removedThreads. Clean both safely plus caches.
+  if (realData !== null) {
+    if (await isExternalWorkspace(dataDir, row.workspace)) {
+      const managedDir = sessionUploadsDir(dataDir, key, row.workspace);
+      const st = await lstat(managedDir).catch(() => null);
+      if (st !== null && st.isDirectory() && !st.isSymbolicLink()) {
+        const realManaged = await realpath(managedDir).catch(() => null);
+        if (realManaged !== null && within(realManaged, realData) && !samePath(realManaged, realData)) {
+          await rm(realManaged, { recursive: true, force: true }).catch((error) =>
+            log.warn("hub", "external session uploads dir not removed", { session: key, path: realManaged, error: (error as Error).message }),
+          );
+        }
+      }
+      await cleanLegacyExternalUploads(hub, dataDir, key, row.workspace, removedAttachments);
+    }
+    await cleanAttachmentDerivativeCaches(realData, removedAttachments);
+  }
   log.info("hub", "session deleted", { session: key });
+}
+
+/// Checks whether `realPath` inside `realWs` is tracked by git (`git ls-files --error-unmatch`).
+/// Fails closed (returns `true`) on unexpected errors inside a git repository so user files are never deleted.
+async function isGitTrackedOrUnsafe(realWs: string, realPath: string): Promise<boolean> {
+  const rel = relative(realWs, realPath);
+  if (rel === "" || rel.startsWith("..")) return true;
+  const res = await runRepoGit(realWs, ["ls-files", "--error-unmatch", "--", rel], REPO_GIT_TIMEOUT_MS);
+  if (res.code === 0) return true; // tracked by git
+  if (res.code === 1) return false; // untracked in git repo
+  if (res.code === 128 && (res.stderr ?? "").toLowerCase().includes("not a git repository")) return false;
+  return true; // fail closed on timeout, missing git, or unexpected error
+}
+
+async function workspaceAttachmentReferencedAsync(
+  hub: Hub,
+  dataDir: string,
+  realData: string,
+  realWs: string,
+  realFile: string,
+  exceptKey: string,
+): Promise<boolean> {
+  const { sessions, truncated } = hub.store.externalSiblingSessions(dataDir, exceptKey, realData);
+  if (truncated) return true;
+  if (sessions.length === 0) return false;
+  const wsRealCache = new Map<string, string | null>();
+  const matchingKeys: string[] = [];
+  for (const s of sessions) {
+    let candReal = wsRealCache.get(s.workspace);
+    if (candReal === undefined) {
+      candReal = await realpath(s.workspace).catch(() => null);
+      wsRealCache.set(s.workspace, candReal);
+    }
+    if (candReal !== null && samePath(candReal, realWs)) {
+      if (s.cloudEvictedAt !== null) return true;
+      matchingKeys.push(s.key);
+      if (matchingKeys.length > 64) return true;
+    }
+  }
+  if (matchingKeys.length === 0) return false;
+  const { paths, truncated: threadsTruncated } = hub.store.attachmentPathsForSessions(matchingKeys);
+  if (threadsTruncated) return true;
+  for (const p of paths) {
+    const resolved = await realpath(p).catch(() => clean(p));
+    if (samePath(resolved, realFile)) return true;
+  }
+  return false;
+}
+
+/// Removes legacy station-generated attachment files from an external repository's `<repo>/uploads/`
+/// ONLY when all 4 safety gates pass:
+///   1. `lstat` regular file (not symlink) and `realpath` strictly within `realpath(<repo>/uploads/)` (not symlinked dir)
+///   2. No other surviving session sharing the workspace (including via symlink aliases) references the file
+///   3. Not tracked by `git ls-files`
+///   4. Basename matches station-generated upload naming (`isStationUploadName`)
+async function cleanLegacyExternalUploads(hub: Hub, dataDir: string, key: string, workspace: string, attachmentPaths: readonly string[]): Promise<void> {
+  if (attachmentPaths.length === 0) return;
+  const rawUploads = clean(join(workspace, "uploads"));
+  const upSt = await lstat(rawUploads).catch(() => null);
+  if (upSt === null || !upSt.isDirectory() || upSt.isSymbolicLink()) return;
+  const realUploads = await realpath(rawUploads).catch(() => null);
+  const realWs = await realpath(workspace).catch(() => null);
+  const realData = await realpath(dataDir).catch(() => null);
+  if (realUploads === null || realWs === null || realData === null) return;
+  if (within(realWs, realData) || samePath(realWs, realData)) return;
+  for (const rawPath of new Set(attachmentPaths)) {
+    const st = await lstat(rawPath).catch(() => null);
+    if (st === null || !st.isFile() || st.isSymbolicLink()) continue;
+    const realFile = await realpath(rawPath).catch(() => null);
+    if (realFile === null || !within(realFile, realUploads) || samePath(realFile, realUploads)) continue;
+    const base = basename(realFile);
+    if (!isStationUploadName(base)) continue;
+    if (await workspaceAttachmentReferencedAsync(hub, dataDir, realData, realWs, realFile, key)) continue;
+    if (await isGitTrackedOrUnsafe(realWs, realFile)) continue;
+    await rm(realFile, { force: true }).catch((error) =>
+      log.warn("hub", "legacy external upload not removed", { session: key, path: realFile, error: (error as Error).message }),
+    );
+  }
+}
+
+/// Removes derived thumbnail (`<data>/thumbs/`) and remote-served (`<data>/remote/served/`) cache entries
+/// for deleted attachment paths.
+async function cleanAttachmentDerivativeCaches(realData: string, attachmentPaths: readonly string[]): Promise<void> {
+  if (attachmentPaths.length === 0) return;
+  const thumbsRoot = await realpath(thumbsDir(realData)).catch(() => null);
+  const servedRoot = await realpath(join(realData, "remote", "served")).catch(() => null);
+  const thumbExts = [".jpg", ".png", ".webp", ".p.jpg", ".p.png", ".p.webp", ".b.jpg", ".b.png", ".b.webp"];
+  for (const rawPath of new Set(attachmentPaths)) {
+    const variants = rawPath === clean(rawPath) ? [rawPath] : [rawPath, clean(rawPath)];
+    for (const p of variants) {
+      if (thumbsRoot !== null && within(thumbsRoot, realData)) {
+        const id = thumbIdOf(p);
+        for (const ext of thumbExts) {
+          await rm(join(thumbsRoot, `${id}${ext}`), { force: true }).catch(() => undefined);
+        }
+      }
+      if (servedRoot !== null && within(servedRoot, realData)) {
+        await rm(join(servedRoot, remoteHash([p])), { force: true }).catch(() => undefined);
+      }
+    }
+  }
 }
 
 /// Copies a machine session's transcript to where the station's runtimes keep theirs (`shared`:

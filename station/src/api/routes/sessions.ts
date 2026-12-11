@@ -15,6 +15,7 @@ import { poster, wanted as wantedPoster } from "../../drive/posters.ts";
 import { withLock, workspaceFile } from "../../sessions/archive.ts";
 import { roomOfSoon } from "../../sessions/footprint.ts";
 import { clean, samePath, within } from "../../ops/paths.ts";
+import { sessionUploadSearchDirs } from "../../sessions/uploads-dir.ts";
 import { readAt } from "../../drive/fs.ts";
 import { runtimeKind } from "../../agents/runtime.ts";
 import { skillsForRuntime, skillsForSession } from "../../sessions/skills.ts";
@@ -46,11 +47,17 @@ async function uploaded(tools: Tools, r: Request, key: string, name: string): Pr
   const row = tools.store?.getSession(key) ?? null;
   if (row === null) return unknownSession(key);
   const notFound = () => fileNotFound();
-  const uploads = clean(join(row.workspace, "uploads"));
   const base = name.split(/[/\\]/).at(-1) ?? "";
+  if (base === "") return notFound();
+  const searchDirs = tools.data !== undefined ? sessionUploadSearchDirs(tools.data, key, row.workspace) : [clean(join(row.workspace, "uploads"))];
+  for (const uploads of searchDirs) {
+    const path = clean(`${uploads}/${base}`);
+    if (!within(path, uploads) || samePath(path, uploads)) continue;
+    if ((await stat(path).catch(() => null))?.isFile()) return { contentType: mime(path), file: path };
+  }
+  const uploads = clean(join(row.workspace, "uploads"));
   const path = clean(`${uploads}/${base}`);
-  if (base === "" || !within(path, uploads) || samePath(path, uploads)) return notFound();
-  if ((await stat(path).catch(() => null))?.isFile()) return { contentType: mime(path), file: path };
+  if (!within(path, uploads) || samePath(path, uploads)) return notFound();
   // Packed with its archived workspace: the route reads it out of the archive (sessions/archive.ts), under its lock.
   const room = tools.data === undefined ? null : await roomOfSoon(tools.data, row.workspace);
   if (room === null || !(await stat(join(room, "workspace.tar.zst")).then(() => true, () => false))) return notFound();

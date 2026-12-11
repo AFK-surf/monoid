@@ -254,6 +254,16 @@ fn folded_apply_fast(db : sql_db::Db, seq : Int64, line : String) -> Result[Bool
     Ok(_) => ()
     Err(e) => return Err(e.message)
   }
+  if table == "threads" {
+    match ordered_col_json(cols, "cloud_evicted_at") {
+      base_codec::Json::Num(_, _) => {
+        let _ = db.run("INSERT OR IGNORE INTO evicted_threads (thread) VALUES (?)", [thread])
+      }
+      _ => {
+        let _ = db.run("DELETE FROM evicted_threads WHERE thread = ?", [thread])
+      }
+    }
+  }
   if table == "entries" || table == "letters" {
     let paths = ordered_attached_paths(cols)
     for i in 0..<paths.length() {
