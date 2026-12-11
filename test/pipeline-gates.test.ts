@@ -239,6 +239,17 @@ test("put-*: a part whose own chain succeeded is put though another part is stil
   }
 });
 
+test("static: the web out, the clouds told, as every put may have told them before web-beta.json said its version", () => {
+  const block = jobBlock(pipeline, "static");
+  assert.match(block, /^      id-token: write/m, "static may tell the clouds (release-told.sh's OIDC token)");
+  const deploy = block.indexOf("run: sh .github/deploy.sh ${{ needs.plan.outputs.parts }}");
+  const told = block.indexOf("run: sh scripts/release-told.sh https://app.still.fail");
+  assert.ok(deploy > 0 && told > deploy, "static tells the clouds after its deploy");
+  const step = block.slice(block.lastIndexOf("      - name:", told), told);
+  assert.match(step, /if: github\.ref == 'refs\/heads\/main' && contains\(needs\.plan\.outputs\.parts, 'web-beta'\)/, "on main, when the web went out");
+  for (const name of Object.keys(PUTS)) assert.ok(!needsOf(jobBlock(pipeline, name)).includes("static"), `${name} waits for static`);
+});
+
 test("put-*: its part failed, cut or not built, its API not out, a branch or a cancelled run: not put", () => {
   for (const [name, p] of Object.entries(PUTS)) {
     for (const part of p.parts) for (const r of ["failure", "cancelled", "skipped"]) assert.equal(evalJob(name, { [part]: r }), false, `${name}: ${part} ${r}`);
