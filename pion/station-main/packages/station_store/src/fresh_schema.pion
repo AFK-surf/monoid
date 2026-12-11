@@ -45,10 +45,7 @@ fn fresh_schemas_kept_here() -> Bool {
 
 /// Number of `:memory:` templates currently kept in this process (bounded by `FRESH_SCHEMA_MAX`).
 pub fn fresh_schema_kept_count() -> Int {
-  let pool = FRESH_SCHEMAS.lock()
-  let n = pool.order.length()
-  FRESH_SCHEMAS.unlock()
-  n
+  FRESH_SCHEMAS.with_lock(fn(pool : FreshSchemaPool) -> Int { pool.order.length() })
 }
 
 fn fresh_pragma_i64(db : sql_db::Db, sql : String) -> Result[Int64, sql_db::SqlError] {
@@ -139,15 +136,14 @@ fn fresh_pool_evict_if_full(pool : FreshSchemaPool) -> Unit {
 /// Copy a cached or freshly built private `:memory:` template matching `key` into `db` (already verified empty and
 /// exclusively locked for file-backed DBs).
 fn fresh_schema_copy_locked(db : sql_db::Db, now_ms : Int64, key : String) -> Result[Bool, sql_db::SqlError] {
-  let pool = FRESH_SCHEMAS.lock()
-  let hit = match pool.by_key.get(key) {
-    Some(kept) => Some(db.backup_from(kept))
-    None => None
-  }
-  FRESH_SCHEMAS.unlock()
+  let hit = FRESH_SCHEMAS.with_lock(fn(pool : FreshSchemaPool) -> Option[Bool] {
+    match pool.by_key.get(key) {
+      Some(kept) => Some(db.backup_from(kept).is_ok())
+      None => None
+    }
+  })
   match hit {
-    Some(Ok(_)) => return Ok(true)
-    Some(Err(_)) => return Ok(false)
+    Some(ok) => return Ok(ok)
     None => ()
   }
   // Cache miss: build the template inside a private `:memory:` database that no other connection can touch.
@@ -173,24 +169,21 @@ fn fresh_schema_copy_locked(db : sql_db::Db, now_ms : Int64, key : String) -> Re
       return Ok(false)
     }
   }
-  let pool2 = FRESH_SCHEMAS.lock()
-  let copied = match pool2.by_key.get(key) {
-    Some(existing) => {
-      tpl.close()
-      db.backup_from(existing)
+  let copied = FRESH_SCHEMAS.with_lock(fn(pool2 : FreshSchemaPool) -> Bool {
+    match pool2.by_key.get(key) {
+      Some(existing) => {
+        tpl.close()
+        db.backup_from(existing).is_ok()
+      }
+      None => {
+        fresh_pool_evict_if_full(pool2)
+        pool2.by_key.set(key, tpl)
+        pool2.order.push(key)
+        db.backup_from(tpl).is_ok()
+      }
     }
-    None => {
-      fresh_pool_evict_if_full(pool2)
-      pool2.by_key.set(key, tpl)
-      pool2.order.push(key)
-      db.backup_from(tpl)
-    }
-  }
-  FRESH_SCHEMAS.unlock()
-  match copied {
-    Ok(_) => Ok(true)
-    Err(_) => Ok(false)
-  }
+  })
+  Ok(copied)
 }
 
 /// A fresh empty store made, in one step, a copy of what the steps made in a private `:memory:` template with the same
