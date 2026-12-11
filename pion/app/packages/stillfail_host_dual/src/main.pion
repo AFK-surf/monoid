@@ -4,10 +4,13 @@
 // elsewhere, `pion/app/native/core_mode_switch.h`).
 //
 // Startup sequence (as `stillfail_host`'s):
+//   0. Pre-`main` constructor `stillfail_host_pre_init` does a read-only peek of `core_mode`
+//      and enters Pion MT mode before `init_consts()` only when Pion will run (Hermes stays ST).
 //   1. `host::install()` installs `invar/packages/host`.
 //   2. `sf_assets_native` + `sfapp_assets_native` register embedded icons & fonts.
-//   3. `pion_stillfail_host_attach()` binds `pion/app/packages/core` to the chosen core (MT mode only over Pion's),
-//      marks `stillfail`'s `core_linked() == 1`, and wires the reports, the core's switch and routed media/acks.
+//   3. `pion_stillfail_host_attach()` commits the core choice, binds `pion/app/packages/core`
+//      to the chosen core (MT mode only over Pion's), marks `stillfail`'s `core_linked() == 1`,
+//      and wires the reports, the core's switch and routed media/acks.
 //   4. `stillfail::run_app()` opens the window and starts the core.
 
 import "core_runtime"

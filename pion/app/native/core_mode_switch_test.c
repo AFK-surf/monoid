@@ -689,6 +689,48 @@ static void test_prewarm(void) {
   assert(!file_exists(d));
 }
 
+/* Read-only preview (`core_mode_peek`): matches `core_mode_decide` without writing or mutating `<dir>/core_mode`. */
+static void test_peek(void) {
+  /* env overrides without touching disk */
+  const char *d = fresh_dir();
+  assert(core_mode_peek(NULL, NULL, 1, "pion") == CORE_ENGINE_PION);
+  assert(core_mode_peek(NULL, NULL, 1, "ts") == CORE_ENGINE_TS);
+  /* missing file: default Hermes, nothing created */
+  assert(core_mode_peek(d, "8123", 1, NULL) == CORE_ENGINE_TS);
+  assert(!file_exists(d));
+  /* corrupt file: Hermes, corrupt file left untouched */
+  put_raw(d, "not-a-valid-file\n");
+  assert(core_mode_peek(d, "8123", 1, NULL) == CORE_ENGINE_TS);
+  core_mode_state tmp;
+  assert(core_mode_load(d, &tmp) == -1);
+  /* want=pion, pending=0: Pion, pending remains 0 on disk */
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
+  assert(core_mode_peek(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+  assert(kept(d).pending == 0);
+  /* want=pion, pending=1 for same build: Hermes, pending=1 and want=pion untouched (no fallback written) */
+  core_mode_state p;
+  core_mode_state_default(&p);
+  p.want = CORE_WANT_PION;
+  p.pending = 1;
+  snprintf(p.pending_ver, sizeof p.pending_ver, "8123");
+  assert(core_mode_store(d, &p) == 0);
+  assert(core_mode_peek(d, "8123", 1, NULL) == CORE_ENGINE_TS);
+  core_mode_state after = kept(d);
+  assert(after.want == CORE_WANT_PION && after.pending == 1 && strcmp(after.pending_ver, "8123") == 0 &&
+         after.fallback_reason == CORE_REASON_NONE && after.fallback_ver[0] == '\0');
+  /* stale pending from an older build: Pion, file untouched */
+  assert(core_mode_peek(d, "8124", 1, NULL) == CORE_ENGINE_PION);
+  assert(strcmp(kept(d).pending_ver, "8123") == 0);
+  /* want=pion, fallback_ver matches build: Hermes */
+  put(d, CORE_WANT_PION, 0, "8123", CORE_REASON_FATAL, 0);
+  assert(core_mode_peek(d, "8123", 1, NULL) == CORE_ENGINE_TS);
+  assert(core_mode_peek(d, "8124", 1, NULL) == CORE_ENGINE_PION);
+  /* want=ts with leftover pending=1: Hermes, pending left untouched */
+  put(d, CORE_WANT_TS, 1, "", CORE_REASON_NONE, 0);
+  assert(core_mode_peek(d, "8123", 1, NULL) == CORE_ENGINE_TS);
+  assert(kept(d).pending == 1);
+}
+
 /* The watchdog's own thread: started as the app's core starts, stopped and joined (no test clock). */
 static void test_thread(void) {
   core_mode_rt_reset();
@@ -738,6 +780,7 @@ int main(void) {
   test_switch();
   test_off_killed_on();
   test_prewarm();
+  test_peek();
   test_thread();
   core_mode_rt_reset();
   char rm[400];
