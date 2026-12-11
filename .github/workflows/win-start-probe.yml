@@ -1,4 +1,4 @@
-# Temporary: does the beta's Windows app stay up after it starts (a person's 14225/14231 exited within 2-4 s). Deleted after.
+# Temporary: does an in-place update (trial launch) of the beta's Windows app stay up (a person's 14225/14231 trials exited within 2-4 s). Deleted after.
 name: win-start-probe
 on:
   push:
@@ -8,35 +8,38 @@ permissions:
 jobs:
   probe:
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        build: ["14231", "14217"]
+        pair: ["14217-14231", "14217-14225"]
     steps:
-      - name: install and start
+      - name: install old, update to new
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $b = '${{ matrix.build }}'
-          $exe = "$env:RUNNER_TEMP\setup-$b.exe"
-          Invoke-WebRequest -Uri "https://app.still.fail/releases/desktop/stillfail-beta-0.1.$b-x64-win.exe" -OutFile $exe
-          (Get-Item $exe).Length
-          $p = Start-Process -FilePath $exe -ArgumentList '/S' -PassThru -Wait
-          "setup exit $($p.ExitCode)"
+          $old, $new = '${{ matrix.pair }}'.Split('-')
           $dir = "$env:LOCALAPPDATA\Programs\stillfail-beta"
-          Get-ChildItem -Recurse $dir | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
-          Get-Content "$env:TEMP\stillfail-beta-setup.log" -ErrorAction SilentlyContinue
-          $app = Get-ChildItem -Recurse $dir -Filter 'youdid.wtf.exe' | Select-Object -First 1
-          "app: $($app.FullName)"
-          $start = Get-Date
-          $a = Start-Process -FilePath $app.FullName -PassThru
-          for ($i = 0; $i -lt 30; $i++) { Start-Sleep -Seconds 1; if ($a.HasExited) { break } }
-          "after $([int]((Get-Date) - $start).TotalSeconds) s: exited=$($a.HasExited) code=$(if ($a.HasExited) { '0x{0:X8}' -f $a.ExitCode })"
-          Get-Process | Where-Object { $_.Name -like 'youdid*' -or $_.Name -like 'stillfail*' } | Format-Table Id, Name, StartTime -AutoSize
           $data = "$env:LOCALAPPDATA\fail.still.desktop.beta"
-          Get-ChildItem -Recurse $data -ErrorAction SilentlyContinue | Where-Object { -not $_.PSIsContainer } | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
-          foreach ($f in Get-ChildItem -Recurse $data -Include '*.log','*.json','*.txt','crash*' -ErrorAction SilentlyContinue) { "===== $($f.FullName)"; Get-Content $f.FullName -Tail 200 }
+          foreach ($b in @($old, $new)) { Invoke-WebRequest -Uri "https://app.still.fail/releases/desktop/stillfail-beta-0.1.$b-x64-win.exe" -OutFile "$env:RUNNER_TEMP\setup-$b.exe" }
+          $p = Start-Process -FilePath "$env:RUNNER_TEMP\setup-$old.exe" -ArgumentList '/S' -PassThru -Wait
+          "setup $old exit $($p.ExitCode)"
+          Start-Process -FilePath "$dir\youdid.wtf.exe"
+          Start-Sleep -Seconds 8
+          $app = Get-Process | Where-Object { $_.Name -eq 'youdid.wtf' } | Select-Object -First 1
+          "old app pid $($app.Id) path $($app.Path)"
+          $s = Start-Process -FilePath "$env:RUNNER_TEMP\setup-$new.exe" -ArgumentList @('--updated','/S','--force-run','--wait-pid',"$($app.Id)","/D=$dir") -PassThru
+          Start-Sleep -Seconds 6
+          "closing old app"
+          $app.CloseMainWindow() | Out-Null
+          Start-Sleep -Seconds 4
+          if (-not $app.HasExited) { "old app still up, stopping"; Stop-Process -Id $app.Id -Force }
+          Start-Sleep -Seconds 30
+          "setup $new exited=$($s.HasExited)"
+          Get-Process | Where-Object { $_.Name -like 'youdid*' -or $_.Name -like 'stillfail*' } | Format-Table Id, Name, Path, StartTime -AutoSize | Out-String -Width 300
+          Get-ChildItem -Recurse $data -ErrorAction SilentlyContinue | Where-Object { -not $_.PSIsContainer } | Select-Object FullName, Length, LastWriteTime | Format-Table -AutoSize | Out-String -Width 300
+          foreach ($f in Get-ChildItem -Recurse $data -Include '*.log','*.json','*.txt','crash*' -ErrorAction SilentlyContinue) { "===== $($f.FullName)"; Get-Content $f.FullName -Tail 300 }
+          Get-Content "$env:TEMP\stillfail-beta-setup.log" -ErrorAction SilentlyContinue
           "===== Application event log"
-          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $start.AddMinutes(-1) } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -in 'Application Error','Windows Error Reporting','.NET Runtime','Application Hang' } | Format-List TimeCreated, ProviderName, Id, Message | Out-String -Width 300
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -in 'Application Error','Windows Error Reporting','.NET Runtime' } | Format-List TimeCreated, ProviderName, Message | Out-String -Width 400
           Get-Process | Where-Object { $_.Name -like 'youdid*' } | Stop-Process -Force -ErrorAction SilentlyContinue
