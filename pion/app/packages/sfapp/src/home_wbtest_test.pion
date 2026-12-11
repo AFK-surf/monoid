@@ -812,6 +812,23 @@ test "a finger swipes a waiting, failed or unread chat to archive it on both sma
 }
 
 ///|
+test "a finger can swipe to archive a chat on an offline station" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, w=390.0, h=844.0, platform=2)
+  list_down(t, 12)
+  t.draw()
+  let (_, y) = collections::opt_unwrap(t.find("迁移数据库的演练"))
+  t.drag(340.0, y, 100.0, y)
+  t.run_for(ui::move_most_ms)
+  let asked = named(calls, "chat.archive")
+  if asked.length() != 1 { panic("the swipe asks to archive once") }
+  let params = Some(asked[0].params)
+  if settings::text(params, "station") != "ws1/st2" { panic("the archive targets the offline station") }
+  if settings::text(params, "session") != "s-c9" { panic("the archive targets the swiped chat") }
+  if !settings::flag(params, "archived") { panic("the swipe archives the chat") }
+}
+
+///|
 test "a finger swiping a chat at work asks before archiving it, in the core's words; its menu's 归档 does not ask" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, w=390.0, h=844.0, platform=2)

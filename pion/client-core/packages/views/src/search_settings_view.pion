@@ -837,7 +837,7 @@ pub fn project_chat_search(
       Some(brief) => {
         match brief.offline_text {
           Some(words) => {
-            row = nv_set(nv_del(nv_del(row, "swipeArchive"), "swipeAsk"), "offline", base_codec::json_str(words))
+            row = nv_set(row, "offline", base_codec::json_str(words))
             if brief.updating {
               row = nv_set(row, "updating", base_codec::json_bool(true))
               if j_opt_str(row, "stateLead") != Some("need") {

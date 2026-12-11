@@ -8,11 +8,11 @@ test "the list's rows take their station's state from the station, said once" {
   }
   let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("w/a")), ("offline", codec::Json::String("a 正在更新")), ("updating", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("w/b")), ("reconnecting", codec::Json::String("正在重新连接 b"))])), codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("w/c"))]))])), ("days", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("今天")), ("items", codec::Json::Array([row("w/a", "1", "done"), row("w/a", "2", "need"), row("w/b", "3", "done"), row("w/c", "4", "done")]))]))]))]))
   let items = chats_view_made(v).days[0].items
-  // gone for its update: its line says so, not swiped away
+  // An update changes the status line but keeps the archive gesture and confirmation.
   if !(items[0].offline == Some("a 正在更新")) { panic("assert_eq failed at station_on_wbtest.mbt:26") }
   if !(items[0].updating == true) { panic("assert_eq failed at station_on_wbtest.mbt:27") }
-  if !(items[0].swipe_archive == false) { panic("assert_eq failed at station_on_wbtest.mbt:28") }
-  if !(items[0].swipe_ask == Option::None) { panic("assert_eq failed at station_on_wbtest.mbt:29") }
+  if !items[0].swipe_archive { panic("an updating station keeps the archive gesture") }
+  if items[0].swipe_ask != Some("ask") { panic("an updating station keeps the archive confirmation") }
   if !(items[0].state_text == Some("a 正在更新")) { panic("assert_eq failed at station_on_wbtest.mbt:30") }
   if !(items[0].state_lead == "") { panic("assert_eq failed at station_on_wbtest.mbt:31") }
   // what needs the viewer still says so

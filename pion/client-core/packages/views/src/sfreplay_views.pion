@@ -263,25 +263,15 @@ pub fn project_chat_row_of_record(
   let watch = row_watch(j_arr(raw, "agents"), lang)
   let is_pending = j_bool(raw, "pending") || j_bool(row_j, "pending")
   let extra : Array[(String, base_codec::Json)] = match row_j {
-    base_codec::Json::Obj(fs) => {
-      let copy : Array[(String, base_codec::Json)] = []
-      for i in 0..<fs.length() {
-        if fs[i].0 != "swipeArchive" || brief.offline_text.is_none() {
-          copy.push(fs[i])
-        }
-      }
-      copy
-    }
+    base_codec::Json::Obj(fs) => fs.copy()
     _ => []
   }
   if j_bool(raw, "archiveReminderDismissed") {
     extra.push(("kept", base_codec::json_bool(true)))
   }
   if !is_pending {
-    if brief.offline_text.is_none() {
-      let starter_name = if starter { None } else { archive_starter_name(creator, members, lang) }
-      push_opt_str(extra, "swipeAsk", swipe_archive_ask(raw, watch, starter_name, lang))
-    }
+    let starter_name = if starter { None } else { archive_starter_name(creator, members, lang) }
+    push_opt_str(extra, "swipeAsk", swipe_archive_ask(raw, watch, starter_name, lang))
     // (its starter as `#rowMenu` takes one: its creator's id the viewer's email, never an email alone)
     let menu_starter = marks.me.length() > 0 && j_str(creator, "id") == marks.me
     if has_other_workspace && (menu_starter || is_admin) {
