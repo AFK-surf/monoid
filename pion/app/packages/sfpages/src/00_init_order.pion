@@ -9114,6 +9114,12 @@ let init_screen_view : Unit = {
 // origin: screen_view.mbt:1905:1:50:69
 let screens_perf_was : collections::OrderedMap[String, (Int, Int)] = collections::ordered_map_new()
 
+///|
+/// The search's field at a list's top pressed (`f`): whether the frame took it, its own search opened in place of the
+/// search's page (⌘K's panel, pressed with a mouse where the window has one: sfdesk's frame_actions). None takes it
+/// until a frame says so.
+pub let search_field_taken : signals::Ref[(view::View) -> Bool] = signals::ref_new(fn(_) { false })
+
 // origin: search.mbt:32:1:23:23
 let search : Search = Search::{
   open: false,
