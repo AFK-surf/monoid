@@ -35,30 +35,24 @@ pub struct SessionsOfDone {
 struct SessionsOfJob {
   data : String
   db_path : String
-  names : Array[(String, String)]
-  keys : Array[String]
+  names : ImmArray[(String, String)]
+  keys : ImmArray[String]
   seq : Int64
   box : host_runtime::Mailbox[Request]
   cancel : host_runtime::CancelToken
 }
 
-fn SessionsOfJob::run(self : SessionsOfJob, w : World) -> Unit {
-  self.execute(clock_now_ms(w))
-}
-
-fn SessionsOfJob::execute(self : SessionsOfJob, now_ms : Int64) -> Unit {
+// On the members' read lane's connection (`LaneJob::SessionsOf`).
+fn SessionsOfJob::execute(self : SessionsOfJob, conn : ReadConn, now_ms : Int64, bring : Option[BringBudget] = Some(BringBudget::whole())) -> Unit {
   let told : Array[base_codec::Json] = []
-  match sql_db::Db::attach(self.db_path, wait_ms=5000) {
-    Ok(db) => {
-      if READ_INDEXES_MADE.load() == 0 {
-        let _ = read_indexes(db)
-      }
+  match Some(conn) {
+    Some(_) => {
       let names : Map[String, String] = Map::new()
       for pair in self.names {
         names.set(pair.0, pair.1)
       }
       for key in self.keys {
-        let rep = answer_read_at(db, self.data, names, "zh", "summary", [("key", base_codec::json_str(key))], now_ms, cancel=Some(self.cancel))
+        let rep = answer_read_at_with_cancel(conn, self.data, names, "zh", "summary", [("key", base_codec::json_str(key))], now_ms, self.cancel, bring=bring)
         if rep.status == 200 {
           match base_codec::json_parse(rep.body) {
             Ok(summary) => told.push(base_codec::json_arr([base_codec::json_str(key), summary]))
@@ -66,9 +60,8 @@ fn SessionsOfJob::execute(self : SessionsOfJob, now_ms : Int64) -> Unit {
           }
         }
       }
-      db.close()
     }
-    Err(_) => ()
+    None => ()
   }
   self.deliver(own_str(base_codec::json_stringify(base_codec::json_arr(told))))
 }
@@ -144,7 +137,7 @@ fn MemberEvents::flush_sessions(self : MemberEvents) -> Unit {
   if st.reading || st.pending.length() == 0 {
     return
   }
-  let (pool, box) = match (self.shared.pool, self.shared.box) {
+  let (_, box) = match (self.shared.pool, self.shared.box) {
     (Some(p), Some(b)) => (p, b)
     _ => {
       st.pending.clear()
@@ -165,16 +158,17 @@ fn MemberEvents::flush_sessions(self : MemberEvents) -> Unit {
   }
   st.seq += 1L
   let cancel = host_runtime::CancelToken::new()
-  let job = Job::SessionsOf(SessionsOfJob::{
+  let job = SessionsOfJob::{
     data: own_str(self.data),
     db_path: own_str(self.data + "/stillfail.db"),
-    names,
-    keys,
+    names: names.to_imm(),
+    keys: keys.to_imm(),
     seq: st.seq,
     box,
     cancel,
-  })
-  if pool.submit(job) {
+  }
+  let taken = match member_read_lane_for(self.data) { Some(l) => l.submit(LaneJob::SessionsOf(job), quiet=true); None => false }
+  if taken {
     st.reading = true
     st.inflight_cancel = Some(cancel)
   } else {

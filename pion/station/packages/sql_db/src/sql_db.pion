@@ -93,6 +93,12 @@ pub struct Db {
   /// (`preempted_error`) and only what closes a transaction runs, so a read that swallowed the error makes no answer
   /// of what it did not read.
   mut sticky : Bool
+  /// How many prepared statements this connection keeps (`KEPT_MOST` unless `set_kept_most` said fewer): every kept
+  /// one holds a slot of `sqlite_ffi`'s process-wide statement table.
+  mut kept_most : Int
+  /// The word this connection was stopped on (`stop_on`): once said, no new statement starts here (only what closes a
+  /// transaction), and SQLite gives up the one running at its next look.
+  mut stop_word : Option[Ptr]
 }
 
 pub fn Db::set_query_observer(
@@ -524,6 +530,8 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     exec_prints: Map::new(),
     ended_us: -1L,
     sticky: false,
+    kept_most: KEPT_MOST,
+    stop_word: None,
   }
   match db.exec("PRAGMA synchronous = NORMAL;") {
     Ok(_) => Ok(db)
@@ -566,6 +574,8 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     exec_prints: Map::new(),
     ended_us: -1L,
     sticky: false,
+    kept_most: KEPT_MOST,
+    stop_word: None,
   }
 }
 
@@ -587,6 +597,50 @@ pub fn Db::close(self : Db) -> Unit {
   let _ = self.raw.close()
 }
 
+/// Keeps at most `most` prepared statements on this connection (1 at least, `KEPT_MOST` at most): a connection that
+/// lives as long as the process and is one of several (the members' read lane's) takes fewer of the statement table.
+pub fn Db::set_kept_most(self : Db, most : Int) -> Unit {
+  self.kept_most = if most < 1 { 1 } else if most > KEPT_MOST { KEPT_MOST } else { most }
+}
+
+/// A stop word for `Db::stop_on`, not said yet: never freed, as a connection may read it till it closes.
+pub fn stop_word() -> Ptr {
+  sqlite_ffi::alloc_len_buf()
+}
+
+/// `word` said (any thread): every connection stopped on it gives up what it runs and waits for.
+pub fn stop_word_say(word : Ptr) -> Unit {
+  sqlite_ffi::word_store(word, 1L)
+}
+
+/// Whether `word` was said.
+pub fn stop_word_said(word : Ptr) -> Bool {
+  sqlite_ffi::word_load(word) > 0L
+}
+
+/// `sqlite_ffi::Db::stop_on`: while `word` is above 0 every statement here fails and every wait for a lock gives up (a
+/// `*_within` call ends `Out`, `by` "stop"). Called by the connection's thread outside any `*_within` call.
+pub fn Db::stop_on(self : Db, word : Ptr) -> Bool {
+  if self.raw.stop_on(word) != 0 { return false }
+  self.stop_word = Some(word)
+  true
+}
+
+/// Whether the word this connection was stopped on was said: a statement is not begun then (`exec`, `prepared`).
+fn Db::stop_said(self : Db) -> Bool {
+  match self.stop_word { Some(w) => stop_word_said(w); None => false }
+}
+
+/// The connection's handle in `sqlite_ffi`'s table: which connection this is, for counting what ran on whose.
+pub fn Db::id(self : Db) -> Int64 {
+  self.raw.handle
+}
+
+/// `sqlite_ffi::table_use`: connections now, most at once, statements now, most at once.
+pub fn table_use() -> (Int64, Int64, Int64, Int64) {
+  sqlite_ffi::table_use()
+}
+
 pub fn Db::kept_len(self : Db) -> Int {
   self.kept_list.length()
 }
@@ -600,7 +654,7 @@ pub fn Db::total_changes(self : Db) -> Int64 {
 }
 
 pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
-  if self.sticky && !closes_tx(sql) {
+  if (self.sticky || self.stop_said()) && !closes_tx(sql) {
     return Err(preempted_error())
   }
   self.changed = self.changed + 1
@@ -685,7 +739,7 @@ fn bind_number(stmt : sqlite_ffi::Stmt, at : Int, d : Double, repr : String) -> 
 // un-normalized `base_codec::json_parse` output, which keeps `repr` on `1.0` and
 // would bind it as REAL).
 fn Db::prepared(self : Db, sql : String, params : Array[base_codec::Json]) -> Result[KeptStmt, SqlError] {
-  if self.sticky {
+  if self.sticky || self.stop_said() {
     return Err(preempted_error())
   }
   let kept = match self.kept.get(sql) {
@@ -702,7 +756,7 @@ fn Db::prepared(self : Db, sql : String, params : Array[base_codec::Json]) -> Re
       }
       // Defer cache eviction while a streaming cursor (`each_row` / `each_ordered`) is actively stepping
       // so nested queries inside the callback never finalize the in-flight statement.
-      if self.iter_depth == 0 && self.kept_list.length() >= KEPT_MOST {
+      if self.iter_depth == 0 && self.kept_list.length() >= self.kept_most {
         for i in 0..<self.kept_list.length() {
           let _ = self.kept_list[i].stmt.finalize()
         }
