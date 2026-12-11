@@ -238,6 +238,10 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     self.db_log.push("open:" + name)
     return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(id))]))
   }
+  // (what a held turn asks of the shell, no statement: answered as a shell that ran none)
+  if op == "sql.total" {
+    return shell::AskResult::Ok(base_codec::json_obj([("calls", base_codec::json_int(0)), ("us", base_codec::json_int(0))]))
+  }
   if op == "sql.close" {
     self.closes.push(self.db_name_of(args))
     self.db_log.push("close:" + self.db_name_of(args))
