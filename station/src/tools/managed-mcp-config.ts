@@ -3,6 +3,17 @@
 import { createHash } from "node:crypto";
 import { ENV_NAME, MOST_VALUE, maskValue } from "../ops/agent-env.ts";
 import { type Content, INDIRECT, SPEAKS, SPEAKS_WRITING } from "./mcp.ts";
+import { CLAUDE_MAX_FULL_TOOL_NAME_LEN, CLAUDE_MCP_SERVER_PREFIX } from "./mcp-mounts.ts";
+
+export {
+  CLAUDE_MAX_FULL_TOOL_NAME_LEN,
+  CLAUDE_MCP_SERVER_PREFIX,
+  MAX_MOUNT_DISPLAY_LEN,
+  MIN_LOCAL_TOOL_NAME_LEN,
+  mountDisplayName,
+  mountOf,
+  parseMount,
+} from "./mcp-mounts.ts";
 
 /// Maximum number of managed MCP servers configured on one station.
 export const MOST_SERVERS = 32;
@@ -317,28 +328,46 @@ export function canonicalJson(value: unknown): string {
 /// Deterministic, order-independent, runtime-safe exported tool names (`^[a-zA-Z0-9_-]{1,48}$`) for one server.
 /// Any tool whose sanitized name exceeds `MAX_TOOL_NAME_LEN` or collides with another tool on the same server receives
 /// a hash suffix derived solely from `(server, originalToolName)`, so reordering upstream tools never swaps names.
-export function exportedToolNames(server: string, tools: readonly string[]): Map<string, string> {
+
+function mapToolNames(server: string, tools: readonly string[], prefix: string, maxLen: number): Map<string, string> {
+  const cap = Math.max(1, maxLen);
   const rawByTool = new Map<string, string>();
   const counts = new Map<string, number>();
   for (const tool of tools) {
     const sanitized = tool.replace(/[^a-zA-Z0-9_-]/g, "_").replace(/^_+|_+$/g, "") || "tool";
-    const candidate = `${server}__${sanitized}`;
+    const candidate = `${prefix}${sanitized}`;
     rawByTool.set(tool, candidate);
     counts.set(candidate, (counts.get(candidate) ?? 0) + 1);
   }
   const out = new Map<string, string>();
   for (const tool of tools) {
     const candidate = rawByTool.get(tool)!;
-    if (candidate.length <= MAX_TOOL_NAME_LEN && (counts.get(candidate) ?? 0) === 1) {
+    if (candidate.length <= cap && (counts.get(candidate) ?? 0) === 1) {
       out.set(tool, candidate);
     } else {
       const hash = createHash("sha256").update(`${server}\0${tool}`).digest("hex").slice(0, 8);
       const suffix = `_${hash}`;
-      const prefixMax = MAX_TOOL_NAME_LEN - suffix.length;
-      out.set(tool, `${candidate.slice(0, prefixMax)}${suffix}`);
+      if (cap <= suffix.length) {
+        out.set(tool, hash.slice(0, cap));
+      } else {
+        const prefixMax = cap - suffix.length;
+        out.set(tool, `${candidate.slice(0, prefixMax)}${suffix}`);
+      }
     }
   }
   return out;
+}
+
+/// Computes deterministic per-server bare tool names for `/mcp/x/<server>`, keeping the full Claude name
+/// `mcp__sf-<server>__<tool>` within `CLAUDE_MAX_FULL_TOOL_NAME_LEN` (64 chars) and `<= MAX_TOOL_NAME_LEN`.
+export function localToolNames(server: string, tools: readonly string[]): Map<string, string> {
+  const runtimePrefixLen = `mcp__${CLAUDE_MCP_SERVER_PREFIX}${server}__`.length;
+  const budget = Math.max(1, Math.min(MAX_TOOL_NAME_LEN, CLAUDE_MAX_FULL_TOOL_NAME_LEN - runtimePrefixLen));
+  return mapToolNames(server, tools, "", budget);
+}
+
+export function exportedToolNames(server: string, tools: readonly string[]): Map<string, string> {
+  return mapToolNames(server, tools, `${server}__`, MAX_TOOL_NAME_LEN);
 }
 
 function truncateUtf8(str: string, maxBytes: number): string {

@@ -30,9 +30,9 @@ test("desktop signs still.fail's and monoid's beta Mac apps on one macos-26 Mac 
   assert.equal(workflow.match(/^\s+runs-on: macos-26\n[\s\S]*?release-desktop/gm)?.length ?? 0, 1,
     "one macos-26 job signs the beta Mac apps");
   assert.equal(/needs\.monoid-desktop\b(?!-)/.test(workflow), false, "nothing waits on a monoid-desktop job");
-  const timing = workflow.match(/^  timing:\n\s+needs: \[([^\]]*)\]/m)?.[1] ?? "";
-  assert.ok(timing.split(/,\s*/).includes("monoid-desktop-put") && !timing.split(/,\s*/).includes("monoid-desktop"),
-    "timing waits on monoid-desktop-put, not the removed monoid-desktop");
+  // The run's timing is measured after it ends, of every job it ran, monoid-desktop-put's too (pipeline-after.yml).
+  assert.equal(/^  timing:\n/m.test(workflow), false, "timing is not a job of the pipeline");
+  assert.equal(/^  monoid-desktop:\n/m.test(workflow), false, "the removed monoid-desktop stays removed");
 
   // desktop depends on desktop-build alone, on macos-26, and consumes mac-unsigned-<sha>.
   assert.match(desktop, /needs: \[plan, desktop-build\]/);
@@ -288,8 +288,9 @@ test("desktop-build routes main to Mini1 with R2 --hand and desktop supports --u
   const workflow = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
   const desktopBuild = workflow.match(/^  desktop-build:\n([\s\S]*?)(?=^  desktop:\n)/m)?.[1];
   const desktop = workflow.match(/^  desktop:\n([\s\S]*?)(?=^  [\w-]+:\n)/m)?.[1];
-  const put = workflow.match(/^  put:\n([\s\S]*?)(?=^  release-prune:\n)/m)?.[1];
-  assert.ok(desktopBuild && desktop && put, "desktop-build, desktop, put jobs present");
+  const put = workflow.match(/^  put-mac:\n([\s\S]*?)(?=^  [\w-]+:\n)/m)?.[1];
+  const putSteps = workflow.match(/^    steps: &put-steps\n([\s\S]*?)(?=^  [\w-]+:\n)/m)?.[1];
+  assert.ok(desktopBuild && desktop && put && putSteps, "desktop-build, desktop, put-mac jobs and put-steps present");
 
   assert.match(desktopBuild, /runs-on: \$\{\{ github\.ref == 'refs\/heads\/main' && vars\.MINI1 != 'off' && fromJSON\('\["self-hosted","macos-ci"\]'\) \|\| 'macos-26' \}\}/);
   assert.match(desktopBuild, /outputs:\n\s+hand: \$\{\{ steps\.hand\.outputs\.key \}\}\n\s+hand_sha256: \$\{\{ steps\.hand\.outputs\.sha256 \}\}/);
@@ -317,14 +318,14 @@ test("desktop-build routes main to Mini1 with R2 --hand and desktop supports --u
   assert.match(pionUpdater, /\[ "\$minos" = "12\.0" \]/);
   assert.match(pionUpdater, /pion\/app\/out\/mac\/stillfail-updater-darwin-arm64/);
 
-  const putUnhand = put.match(/name: What macos-ci's jobs handed over[\s\S]*?(?=\n      - )/)?.[0] ?? "";
-  const putDrop = put.match(/name: Drop staged handovers[\s\S]*$/)?.[0] ?? "";
-  assert.ok(putUnhand && putDrop, "put unhand and drop steps present");
-  assert.equal(putUnhand.includes("desktop-build.outputs.hand"), false, "put must never unhand desktop-build bundle.zip into releases");
-  // desktop, which signs both apps from it, is desktop-build's handoff's one reader: dropped once it is done, whatever MONOID_CI.
-  assert.match(putDrop, /HANDED: [^\n]*\$\{\{ needs\.desktop-build\.outputs\.hand \}\}\n/, "put drops desktop-build's handoff unconditionally");
-  assert.equal(putDrop.includes("MONOID_CI"), false, "no MONOID_CI condition left on the drop");
-  assert.match(putDrop, /contains\(fromJSON\('\["success","skipped"\]'\), needs\.desktop\.result\)/, "dropped only once desktop is done");
+  const putUnhand = putSteps.match(/name: What macos-ci's job handed over[\s\S]*?(?=\n      - )/)?.[0] ?? "";
+  assert.ok(putUnhand, "put-steps' unhand step present");
+  assert.match(putUnhand, /--unhand "\$RUNNER_TEMP\/release" \$HANDED/);
+  // put-mac unhands desktop's feed alone: desktop-build's bundle.zip never goes into the releases
+  assert.match(put, /^      HANDED: \$\{\{ needs\.desktop\.outputs\.hand \}\}$/m, "put-mac unhands desktop's handover");
+  assert.equal(put.includes("desktop-build.outputs.hand"), false, "put-mac must never unhand desktop-build bundle.zip into releases");
+  // nothing drops it: a `--failed` rerun of desktop reads it again; scripts/release-prune.ts deletes it after two days
+  assert.equal(/release-put\.sh --drop/.test(putSteps), false, "no put drops a handover");
 
   // Round-trip bundle.zip via release-put.sh --hand -> --unhand with SHA-256 verification and tamper refusal.
   const tmp = mkdtempSync(join(tmpdir(), "release-mac-hand-roundtrip-"));

@@ -582,6 +582,9 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
     kind: (error as Error)?.constructor?.name ?? "Error",
     // (given up, and why: the program's own `openAbort` `open_abort_reason`)
     ...(error instanceof OpenAborted ? { openAbort: error.why } : {}),
+    // (its process did not reach its model service as it opened, agy.ts `AgyUnreached`: the program waits on that
+    // service as for a turn that could not reach it, `rpc_open_k` `unreached`)
+    ...((error as { unreached?: unknown } | null)?.unreached === true ? { unreached: true } : {}),
     // (a login over, and on which profile where known: the program goes on on another profile, as after a turn
     // refused `open_over`)
     ...(error instanceof RenewRefused || error instanceof ShareNotLent ? { auth: true, ...(error.profileId ? { authProfile: error.profileId } : {}) } : {}),
@@ -790,7 +793,8 @@ export class MbActor {
     try { await this.#call("warm"); }
     finally { this.#warming--; }
   }
-  changed(restart = false) { return this.#call("changed", [restart]).then(() => undefined); }
+  /// `now`: a person changed its run while a turn ran, which is stopped and taken up again on the new run.
+  changed(restart = false, now = false) { return this.#call("changed", now ? [restart, true] : [restart]).then(() => undefined); }
   /// Ends its process if idle; `force` (its session archived) even with work left in its background (`holding`).
   evict(force = false) { return this.#call("evict", [force]).then(() => undefined); }
   async compact(say = false): Promise<string | null> {
@@ -1310,7 +1314,7 @@ export class MbActor {
   #words(name: string, args: Json[]): Json | Promise<Json> {
     switch (name) {
       case "GO_ON_AFTER_AUTH": case "GO_ON_AFTER_CODEX_UPDATE": case "GO_ON_AFTER_FAILED": case "GO_ON_AFTER_CONTINUE": case "GO_ON_AFTER_OVERLOADED": case "GO_ON_AFTER_NETWORK":
-      case "GO_ON_AFTER_UNANSWERED": case "GO_ON_AFTER_REFILL": case "GO_ON_AFTER_SPENT": case "GO_ON_AFTER_STALL": case "NUDGE": case "RESUME_AFTER_RESTART":
+      case "GO_ON_AFTER_UNANSWERED": case "GO_ON_AFTER_REFILL": case "GO_ON_AFTER_SPENT": case "GO_ON_AFTER_STALL": case "GO_ON_AFTER_SWITCH": case "NUDGE": case "RESUME_AFTER_RESTART":
       case "TOOLS_LOST": case "BACKGROUND_STOPPED_WAITING":
         return (instructions as Json)[name];
       case "nameUntitled": return instructions.nameUntitled(args[0]);

@@ -1091,6 +1091,12 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       None => ()
     }
   })
+  // (signed in into a workspace there was already: no landing to make one on, ever after in the run)
+  root.reacts(fn() { sfbase::workspace_in_view(src).0 is Some(_) }, fn(on) {
+    if on {
+      sfpages::landing_signed_in_done()
+    }
+  })
   // Clear cached workspace and list query whenever the account enters Landing (signed in with 0 workspaces).
   root.reacts(fn() { landing_now(src) }, fn(on) {
     if on {
@@ -2973,7 +2979,10 @@ fn wide_reset() -> Unit {
 /// desktop's give a finger no way to its menu (粘贴 on a field held, its caret's handle tapped), as a finger has none to
 /// right-click.
 pub fn host_setup() -> Unit {
-  hostapi::window_setup(360.0, 560.0, 1280.0, 820.0, inset=true)
+  // (a desktop playing a phone's system, MBUI_PLATFORM=android or ios (a trace recorded again: scripts/rerecord.sh),
+  // has a phone's window: no buttons of its own in the app's top row, its whole area the page's)
+  let phone = ui::platform() == 1 || ui::platform() == 2
+  hostapi::window_setup(360.0, 560.0, 1280.0, 820.0, inset=!phone)
   // out of sight till it has more than its ground to show (view_in): the first page as it is shown, else the splash
   // once it says that it waits (splash_label_ms), not an empty window for the page's first moments
   hostapi::window_hold()

@@ -154,9 +154,10 @@ fn chats_band(n : Int) -> String {
 /// What a hang summary `s` says to the core's `client.metric`: `peak_ms` its longest hang, `decode_ms` the core's
 /// messages' parsing meanwhile; `wire` those messages counted (core::parsed_said: how many and their bytes, then those
 /// of them parsed while a finger dragged, `moved_core_*`) beside the frames a finger moved in (`moved_frames`, below); `scale`
-/// the stations and chats the workspace in view has (sfbase's chats_scale_seen), said in bands alone. So a scroll that
-/// stalls can be set against what the core said as it scrolled and how large the workspace is.
-fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms : Option[Double] = Option::None, wire : (Int, Int, Int, Int) = (0, 0, 0, 0), scale : (Int, Int) = (0, 0)) -> codec::Json {
+/// the stations and chats the workspace in view has (sfbase's chats_scale_seen), said in bands alone; `system` what the
+/// host says of the system (hang_summary_system: its major version, Low Power Mode 2 on, 1 off; 0 not said). So a
+/// scroll that stalls can be set against what the core said as it scrolled and how large the workspace is.
+fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms : Option[Double] = Option::None, wire : (Int, Int, Int, Int) = (0, 0, 0, 0), scale : (Int, Int) = (0, 0), system : (Int, Int) = (0, 0)) -> codec::Json {
   let hangs = s.stalls + s.late + s.blocking
   let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
     ("shown_s", codec::Json::Number(dmath::round_half_up(s.shown_ms / 1000.0), Option::None)),
@@ -200,6 +201,12 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
   if hz > 0.0 {
     attrs.set("display_hz", codec::Json::Number(dmath::round_half_up(hz), Option::None))
   }
+  if system.0 > 0 {
+    attrs.set("os_major", codec::Json::Number(system.0.to_double(), Option::None))
+  }
+  if system.1 == 1 || system.1 == 2 {
+    attrs.set("low_power", if system.1 == 2 { codec::Json::True } else { codec::Json::False })
+  }
   let worst_page = hang_summary_worst_page(s.by_page)
   if worst_page != "" {
     attrs.set("worst_page", codec::Json::String(worst_page))
@@ -223,27 +230,7 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
     }
   }
   match s.present_stats() {
-    Some(p) if p.frames > 0 || p.true_gpu_frames > 0 => {
-      let n = fn(k : String, v : Int) { attrs.set(k, codec::Json::Number(v.to_double(), Option::None)) }
-      n("present_frames", p.frames)
-      n("present_jank", p.jank)
-      n("present_missed_beats", p.missed_beats)
-      n("active_frames", p.active_frames)
-      n("active_jank", p.active_jank)
-      n("active_low_hz", p.active_low_hz)
-      n("true_gpu_frames", p.true_gpu_frames)
-      n("true_gpu_over_8", p.true_gpu_over_8)
-      n("true_gpu_over_16", p.true_gpu_over_16)
-      if p.true_gpu_worst_ms > 0.0 && p.true_gpu_worst_ms <= hang_outlier_ms {
-        attrs.set("true_gpu_max_ms", codec::Json::Number(bar_round2(p.true_gpu_worst_ms), Option::None))
-      }
-      if p.worst_miss_ms > 0.0 && p.worst_miss_ms <= hang_outlier_ms {
-        attrs.set("present_miss_max_ms", codec::Json::Number(bar_round2(p.worst_miss_ms), Option::None))
-      }
-      if p.top_hz > 0.0 {
-        attrs.set("top_hz", codec::Json::Number(dmath::round_half_up(p.top_hz), Option::None))
-      }
-    }
+    Some(p) => hang_summary_present_params(attrs, p)
     _ => ()
   }
   match s.worst_frame() {
@@ -252,6 +239,10 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
       attrs.set("worst_tree_ms", codec::Json::Number(bar_round2(wf.tree_ms), Option::None))
       attrs.set("worst_msgs_ms", codec::Json::Number(bar_round2(wf.msgs_ms), Option::None))
       attrs.set("worst_paint_ms", codec::Json::Number(bar_round2(wf.paint_ms), Option::None))
+      match s.worst_frame_why() {
+        Some(w) => hang_summary_worst_why_params(attrs, w)
+        Option::None => ()
+      }
     }
     _ => ()
   }
@@ -260,6 +251,148 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
     ("duration_ms", codec::Json::Number(dmath::round_half_up(s.shown_ms), Option::None)),
     ("attrs", codec::Json::Object(attrs)),
   ]))
+}
+
+///|
+/// What the host says of the system for a hang summary: its major version (0 not said) and Low Power Mode (2 on, 1 off,
+/// 0 not said). Apple's host says both; every other answers 0, as to any name it does not take.
+fn hang_summary_system() -> (Int, Int) {
+  (host_tell("os_major", "", "", 0, 0), host_tell("low_power", "", "", 0, 0))
+}
+
+///|
+/// What a summary's `present` stats `p` add to its attributes: what the screen did with the frames (where the host
+/// says it: Android, Apple above 60 Hz), and where the presenting queue's time went (`stages`: Apple's; each read the
+/// host did not say, -1, left out, as is the whole where it said none, so Android's attributes are as they were).
+fn hang_summary_present_params(attrs : collections::OrderedMap[String, codec::Json], p : ui::PresentStats) -> Unit {
+  let n = fn(k : String, v : Int) { attrs.set(k, codec::Json::Number(v.to_double(), Option::None)) }
+  if p.frames > 0 || p.true_gpu_frames > 0 {
+    n("present_frames", p.frames)
+    n("present_jank", p.jank)
+    n("present_missed_beats", p.missed_beats)
+    n("active_frames", p.active_frames)
+    n("active_jank", p.active_jank)
+    n("active_low_hz", p.active_low_hz)
+    n("true_gpu_frames", p.true_gpu_frames)
+    n("true_gpu_over_8", p.true_gpu_over_8)
+    n("true_gpu_over_16", p.true_gpu_over_16)
+    if p.true_gpu_worst_ms > 0.0 && p.true_gpu_worst_ms <= hang_outlier_ms {
+      attrs.set("true_gpu_max_ms", codec::Json::Number(bar_round2(p.true_gpu_worst_ms), Option::None))
+    }
+    if p.worst_miss_ms > 0.0 && p.worst_miss_ms <= hang_outlier_ms {
+      attrs.set("present_miss_max_ms", codec::Json::Number(bar_round2(p.worst_miss_ms), Option::None))
+    }
+    if p.top_hz > 0.0 {
+      attrs.set("top_hz", codec::Json::Number(dmath::round_half_up(p.top_hz), Option::None))
+    }
+  }
+  hang_summary_gpu_params(attrs, p.gpu)
+  let g = p.stages
+  if !g.known() {
+    return
+  }
+  // (a count the host said, -1 not; a time the host said within reason, as the summary's other times)
+  let c = fn(k : String, v : Int) {
+    if v >= 0 {
+      n(k, v)
+    }
+  }
+  let ms = fn(k : String, v : Double) {
+    if v >= 0.0 && v <= hang_outlier_ms {
+      attrs.set(k, codec::Json::Number(bar_round2(v), Option::None))
+    }
+  }
+  c("stage_frames", g.frames)
+  c("queue_over", g.queue_over)
+  ms("queue_max_ms", g.queue_worst_ms)
+  c("ring_over", g.ring_over)
+  ms("ring_max_ms", g.ring_worst_ms)
+  c("drawable_over", g.drawable_over)
+  ms("drawable_max_ms", g.drawable_worst_ms)
+  c("encode_over", g.encode_over)
+  ms("encode_max_ms", g.encode_worst_ms)
+  c("job_over", g.job_over)
+  ms("job_max_ms", g.job_worst_ms)
+  // (the display link's frame: never 0 where said)
+  if g.link_min_ms > 0.0 {
+    ms("link_ms_min", g.link_min_ms)
+  }
+  if g.link_max_ms > 0.0 {
+    ms("link_ms_max", g.link_max_ms)
+  }
+  c("fallback_link", g.fallback_frames)
+  c("windows", g.windows)
+  c("screens", g.screens)
+}
+
+///|
+/// Where the GPU's time went by render pass with the frames timed in the window (`gpu`: Android's GLES, one frame timed
+/// in `every`; unknown elsewhere, then none of it is said): each `gpu_<stage>_ms` is the SUM over the
+/// `gpu_stage_frames` timed frames, never a mean (a mean is `gpu_<stage>_ms / gpu_stage_frames`), each
+/// `gpu_<stage>_max_ms` one frame's most; the passes summed and a frame's most; the megapixels drawn, summed. A read
+/// the host did not say (-1) is left out.
+fn hang_summary_gpu_params(attrs : collections::OrderedMap[String, codec::Json], g : hostapi::GpuStages) -> Unit {
+  if !g.known() {
+    return
+  }
+  let c = fn(k : String, v : Int) {
+    if v >= 0 {
+      attrs.set(k, codec::Json::Number(v.to_double(), Option::None))
+    }
+  }
+  // (a sum of many frames may pass a single frame's outlier bound: only a frame's most is held to it)
+  let sum = fn(k : String, v : Double) {
+    if v >= 0.0 {
+      attrs.set(k, codec::Json::Number(bar_round2(v), Option::None))
+    }
+  }
+  let most = fn(k : String, v : Double) {
+    if v >= 0.0 && v <= hang_outlier_ms {
+      attrs.set(k, codec::Json::Number(bar_round2(v), Option::None))
+    }
+  }
+  c("gpu_stage_frames", g.frames)
+  c("gpu_stage_every", g.every)
+  sum("gpu_main_ms", g.main_ms)
+  most("gpu_main_max_ms", g.main_worst_ms)
+  sum("gpu_capture_ms", g.capture_ms)
+  most("gpu_capture_max_ms", g.capture_worst_ms)
+  sum("gpu_blur_ms", g.blur_ms)
+  most("gpu_blur_max_ms", g.blur_worst_ms)
+  sum("gpu_adaptive_ms", g.adaptive_ms)
+  most("gpu_adaptive_max_ms", g.adaptive_worst_ms)
+  sum("gpu_layer_ms", g.layer_ms)
+  most("gpu_layer_max_ms", g.layer_worst_ms)
+  sum("gpu_other_ms", g.other_ms)
+  most("gpu_other_max_ms", g.other_worst_ms)
+  sum("gpu_swap_ms", g.swap_ms)
+  most("gpu_swap_max_ms", g.swap_worst_ms)
+  sum("gpu_stage_total_ms", g.total_ms)
+  most("gpu_stage_total_max_ms", g.total_worst_ms)
+  c("gpu_passes", g.passes)
+  c("gpu_passes_max", g.passes_worst)
+  sum("gpu_glass_mpx", g.glass_mpx)
+  sum("gpu_other_mpx", g.other_mpx)
+}
+
+///|
+/// More of the window's worst frame (`w`): its thread's CPU time (left out where the host does not say it, -1), the
+/// part of it that took longest by the code's own name for it (invar's frame_note_name: a constant of the code, or the
+/// kind alone of one that carries a place or a key; none, "", left out with its ms) and that part's ms, and the time
+/// its text's glyphs took to draw.
+fn hang_summary_worst_why_params(attrs : collections::OrderedMap[String, codec::Json], w : ui::WorstFrameWhy) -> Unit {
+  if w.cpu_ms >= 0.0 && w.cpu_ms <= hang_outlier_ms {
+    attrs.set("worst_cpu_ms", codec::Json::Number(bar_round2(w.cpu_ms), Option::None))
+  }
+  if w.note != "" {
+    attrs.set("worst_note", codec::Json::String(w.note))
+    if w.note_ms >= 0.0 && w.note_ms <= hang_outlier_ms {
+      attrs.set("worst_note_ms", codec::Json::Number(bar_round2(w.note_ms), Option::None))
+    }
+  }
+  if w.glyph_ms >= 0.0 && w.glyph_ms <= hang_outlier_ms {
+    attrs.set("worst_glyph_ms", codec::Json::Number(bar_round2(w.glyph_ms), Option::None))
+  }
 }
 
 ///|
@@ -636,7 +769,7 @@ fn reports_start() -> Unit {
       // (taken whether sent or not: each summary says what came while it was shown, never what an earlier one did)
       let wire = core::parsed_said()
       if hang_summary_should_send(s) && reporting_allowed() {
-        core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v))
+        core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system()))
       }
     }))
     // (no host's error report: what the UI could not do as asked goes as the core's `client.error` span, to Cloud Trace
@@ -733,7 +866,7 @@ fn reports_start() -> Unit {
     }
     host_tell("hang_summary", json.stringify(), "", 0, 0) |> ignore
     if hang_summary_should_send(s) && reporting_allowed() {
-      core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v))
+      core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system()))
     }
   }))
   use_mb_bar.v = host_tell("bar_switch_ready", "", "", 0, 0) != 0

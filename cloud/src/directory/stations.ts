@@ -232,6 +232,7 @@ export class DirectoryStations {
       if (!known) this.#db.run("INSERT INTO enrolled_stations (station, at) VALUES (?, ?)", station, nowSeconds());
       if (!rig) this.#db.run("UPDATE users SET first_station_at = COALESCE(first_station_at, ?) WHERE sub = ?", nowSeconds(), row!.created_by);
       this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", hash);
+      if (!rig) this.#host.managedEnrolled(hash, station);
       this.#db.run("INSERT INTO stations (id, last_seen, version) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET last_seen = excluded.last_seen, version = excluded.version", station, nowSeconds(), version);
       for (const other of left) this.#db.run("DELETE FROM station_members WHERE workspace = ? AND station = ?", other, station);
       if (join && member) this.#db.run("UPDATE station_members SET name = ? WHERE workspace = ? AND station = ?", row!.name, workspace, station);

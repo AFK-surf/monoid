@@ -18,6 +18,7 @@ pub enum RuntimeKind {
   Pi
   Copilot
   Kiro
+  Fx
 }
 
 pub fn runtime_kinds() -> Array[RuntimeKind] {
@@ -33,6 +34,7 @@ pub fn runtime_kinds() -> Array[RuntimeKind] {
     RuntimeKind::Pi,
     RuntimeKind::Copilot,
     RuntimeKind::Kiro,
+    RuntimeKind::Fx,
   ]
 }
 
@@ -49,6 +51,7 @@ pub fn runtime_kind_to_str(r : RuntimeKind) -> String {
     RuntimeKind::Pi => "pi"
     RuntimeKind::Copilot => "copilot"
     RuntimeKind::Kiro => "kiro"
+    RuntimeKind::Fx => "fx"
   }
 }
 
@@ -75,6 +78,8 @@ pub fn runtime_kind_from_str(s : String) -> Option[RuntimeKind] {
     Some(RuntimeKind::Copilot)
   } else if s == "kiro" {
     Some(RuntimeKind::Kiro)
+  } else if s == "fx" {
+    Some(RuntimeKind::Fx)
   } else {
     None
   }
@@ -97,6 +102,7 @@ pub fn runtime_label(r : RuntimeKind) -> String {
     RuntimeKind::Pi => "Pi"
     RuntimeKind::Copilot => "GitHub Copilot"
     RuntimeKind::Kiro => "Kiro"
+    RuntimeKind::Fx => "fx"
   }
 }
 
@@ -259,6 +265,12 @@ pub fn Profile::default(id : String, runtime : Option[RuntimeKind], home : Strin
   }
 }
 
+/// Claude Code's key of the workspace's plugin tools' mount (`mcp__sf_plugins__<tool>`): never an `sf-<display>` key,
+/// nor a server of that name a person keeps in `~/.claude.json` or `.mcp.json` (only a bare or text-only process is
+/// started with `--strict-mcp-config`), and with a plugin tool's longest name (host_plugins `MAX_TOOL_NAME`, 47) it
+/// comes to Claude's 64 exactly.
+pub let CLAUDE_PLUGINS_MOUNT : String = "sf_plugins"
+
 pub struct OpenOptions {
   pub key : String
   pub profile : Profile
@@ -277,6 +289,12 @@ pub struct OpenOptions {
   pub tmp_dir : Option[String]
   pub mcp_token : String
   pub mcp_url : String
+  /// External/session MCP server mounts, each a separate `sf-<display>` -> `/mcp/x/<mount>` entry (Claude Code):
+  /// `<display>=<server>[@<station>]` (`station_tools::mount_of`), or a bare name.
+  pub mcp_servers : Array[String]
+  /// Mount the workspace's plugin tools apart (Claude Code `CLAUDE_PLUGINS_MOUNT` -> `/mcp/plugins`), so `stillfail`
+  /// holds the station's own tools alone and changes only with its version.
+  pub plugin_tools : Bool
   pub route : String
   pub text_only : Bool
   /// An external user's chat through a plugin's connect: no shell or file tool, no permission skipped, the station's
@@ -392,6 +410,8 @@ pub fn OpenOptions::new(
     tmp_dir: None,
     mcp_token: mcp_token,
     mcp_url: mcp_url,
+    mcp_servers: [],
+    plugin_tools: false,
     route: "route-1",
     text_only: false,
     no_local_tools: false,
@@ -424,7 +444,7 @@ pub fn OpenOptions::new(
   }
 }
 
-/// Complete launch specification produced by any of the 11 runtime driver builders.
+/// Complete launch specification produced by any of the 12 runtime driver builders.
 pub struct DriverLaunchSpec {
   pub runtime : RuntimeKind
   pub program : String
@@ -539,7 +559,7 @@ pub struct DriverCapabilities {
   pub notice_failure : Bool
 }
 
-/// Explicit capability table across all 11 runtime kinds (1:1 with `DRIVER_CAPABILITIES` in `station/src/agents/runtime.ts`).
+/// Explicit capability table across all 12 runtime kinds (1:1 with `DRIVER_CAPABILITIES` in `station/src/agents/runtime.ts`).
 /// Note: `opening_meta` denotes runtime protocol `_meta` sent on session open/load (`agy` `_meta.antigravity.systemPrompt.append`,
 /// `grok` `_meta.rules`); `pi`'s `DriverLaunchSpec.opening_meta_json` carries host-side session file paths only, so `pi.opening_meta` is `false`.
 pub fn driver_capabilities(runtime : RuntimeKind) -> DriverCapabilities {
@@ -615,6 +635,13 @@ pub fn driver_capabilities(runtime : RuntimeKind) -> DriverCapabilities {
       notice_failure: false,
     }
     RuntimeKind::Kiro => DriverCapabilities::{
+      outlived: false,
+      sign_in_expired: false,
+      set_model: true,
+      opening_meta: false,
+      notice_failure: false,
+    }
+    RuntimeKind::Fx => DriverCapabilities::{
       outlived: false,
       sign_in_expired: false,
       set_model: true,
@@ -998,9 +1025,11 @@ pub fn is_local_mcp_url(url : String) -> Bool {
   }
 }
 
-/// Derive `$STILLFAIL_PEER_HTTP` from `mcp_url` by replacing trailing `/mcp` with `/peer`.
+/// Derive `$STILLFAIL_PEER_HTTP` from `mcp_url` by replacing trailing `/mcp` or `/mcp/core` with `/peer`.
 pub fn peer_http_base(mcp_url : String) -> String {
-  if station_common::str_has_suffix(mcp_url, "/mcp") {
+  if station_common::str_has_suffix(mcp_url, "/mcp/core") {
+    str_slice_bytes(mcp_url, 0, mcp_url.to_bytes().length() - 9) + "/peer"
+  } else if station_common::str_has_suffix(mcp_url, "/mcp") {
     str_slice_bytes(mcp_url, 0, mcp_url.to_bytes().length() - 4) + "/peer"
   } else {
     mcp_url

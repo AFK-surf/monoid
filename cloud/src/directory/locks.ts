@@ -138,6 +138,28 @@ export class DirectoryLocks {
     return last !== undefined && (JSON.parse(last.entry as string) as LockEntry).kind !== "disable";
   }
 
+  /** The stations the kept chain holds, by the head it was read at (`lockAllowsStation`). */
+  #lockStations = new Map<string, { hash: string; stations: Set<string> }>();
+
+  /**
+   * Whether the workspace's lock lets station `station` in, as a station of it takes the lock: any where none is on;
+   * where one is, only one its chain holds; never where the chain moved to its people's logs, which the cloud does not
+   * read (a station's membership token names no such workspace: grants.ts `membershipFrame`).
+   */
+  lockAllowsStation(workspace: string, station: string): boolean {
+    if (!this.locked(workspace)) return true;
+    if (this.moved(workspace)) return false;
+    const head = this.lockHead(workspace);
+    if (head === null) return true;
+    let kept = this.#lockStations.get(workspace);
+    if (kept?.hash !== head.hash) {
+      const state = this.#lockState(workspace);
+      kept = { hash: head.hash, stations: new Set(state === null ? [] : state.stations.keys()) };
+      this.#lockStations.set(workspace, kept);
+    }
+    return kept.stations.has(station);
+  }
+
   /** Whether a workspace's chain moved to its people's logs (`moved {root}`, its last entry for good): whether it is on
    * is said there, never here, and `#locked` stays true. */
   moved(workspace: string): boolean {

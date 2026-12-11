@@ -32,7 +32,8 @@ function hub(t: import("node:test").TestContext, opts: { overviewOpenAckMs?: num
   const runner = new Runner(host.time.clock);
   t.after(() => runner.shutdown());
   const state = {
-    pongs: true, welcome: opts.welcome !== false, dials: 0, released: 0, fallbacks: 0, opens: 0, sent: [] as Record<string, unknown>[],
+    // `down`: every dial is refused at once, as a Hub out of reach is
+    pongs: true, welcome: opts.welcome !== false, down: false, dials: 0, released: 0, fallbacks: 0, opens: 0, sent: [] as Record<string, unknown>[],
     inbox: null as Queue.Queue<WsFrame | null> | null,
     // each OPEN the Hub was sent, and each `/events` stream on the P2P link: why the Hub handed it there, its end to give
     openFrames: [] as Extract<HubStreamFrame, { kind: "OPEN" }>[],
@@ -41,6 +42,7 @@ function hub(t: import("node:test").TestContext, opts: { overviewOpenAckMs?: num
   const tell = (frame: object) => { if (state.inbox !== null) Queue.offerUnsafe(state.inbox, JSON.stringify(frame)); };
   (host as unknown as { websocketDuplex: unknown }).websocketDuplex = () => Effect.gen(function* () {
     state.dials++;
+    if (state.down) return yield* Effect.fail(new HostError("connection refused"));
     if (opts.firstOpenStalls && state.dials === 1) yield* Effect.never;
     if (opts.openMs) yield* Effect.sleep(opts.openMs);
     yield* Effect.addFinalizer(() => Effect.sync(() => { state.released++; }));
@@ -453,6 +455,184 @@ test("noteWake(suspect) with an active fallback stream stops retry after close s
   assert.equal(h.state.dials, dialsBefore + 1, "only one direct redial ran while handshake was in flight");
 });
 
+test("noteWake(checks) with the Hub down dials at once instead of waiting out a backoff grown while away, the backoff begun anew", async (t) => {
+  const h = hub(t, { fallback: true });
+  h.state.down = true;
+  const stream = h.runner.fork(Effect.scoped(Effect.andThen(h.wire.request(ST, { method: "GET", path: "/events", headers: [] }, new Uint8Array(0)), Effect.never)));
+  t.after(() => h.runner.interrupt(stream));
+  // Away: the retry's backoff grows to HUB_REQ_TIMEOUT_MS (dials at 1, 3, 7, 15, 31, 61 s; the next at 91 s).
+  await h.host.time.pass(76_000);
+  const away = h.state.dials;
+  assert.ok(away >= 6, `the retry dialled ${away} times while away`);
+  // Back in front, the Hub still down: one dial at once, the next 1 s after, not 15 s.
+  h.wire.noteWake(false, true);
+  await flush();
+  assert.equal(h.state.dials, away + 1, "the wake dials at once");
+  await h.host.time.pass(999);
+  assert.equal(h.state.dials, away + 1);
+  await h.host.time.pass(1);
+  assert.equal(h.state.dials, away + 2, "the backoff begins anew at 1 s");
+  // The Hub back: a wake reaches it within one round trip.
+  h.state.down = false;
+  h.wire.noteWake(false, true);
+  assert.ok(await h.host.time.passUntil(100, h.online), "online without waiting the backoff");
+});
+
+test("noteWake(checks) gives up a handshake begun before the device went away and dials again at once", async (t) => {
+  const h = hub(t, { welcome: false });
+  h.runner.fork(Effect.ignore(h.wire.hubOnline(ST)));
+  await h.host.time.pass(3_000);
+  assert.equal(h.state.dials, 1, "a dial, its welcome not come");
+  h.state.welcome = true;
+  // Away 5 s: the dial began 3 s ago, after the device went away, and is left to its own deadline.
+  h.wire.noteWake(false, true, 5_000);
+  await flush();
+  assert.equal(h.state.dials, 1, "a handshake begun since is kept");
+  // Away 1 s: the dial began before, so it is given up and dialled again at once.
+  h.wire.noteWake(false, true, 1_000);
+  assert.ok(await h.host.time.passUntil(100, h.online), "online without waiting HUB_HANDSHAKE_MS");
+  assert.equal(h.state.dials, 2);
+});
+
+test("a socket a wake's probe finds dead is dialled again at once, not after a backoff", async (t) => {
+  const h = hub(t, { fallback: true });
+  await connected(h);
+  openEvents(h, "/events?since=5");
+  await flush();
+  h.state.pongs = false;
+  h.wire.noteWake(false, true);
+  await flush();
+  await h.host.time.pass(HUB_PROBE_GRACE_MS - 1);
+  assert.equal(h.state.dials, 1, "kept inside the probe's grace");
+  // The unanswered probe lets the socket go at the grace's end, and the same instant dials again (not 1 s on).
+  await h.host.time.pass(1);
+  assert.equal(h.state.dials, 2, "dialled again at once");
+  assert.ok(await h.host.time.passUntil(100, h.online));
+});
+
+// ── A probe's grace while a burst comes down (`#keepalive` `HUB_PROBE_BUSY_BYTES`, hub_keepalive_test.pion) ──
+//
+// A socket busy carrying a burst can hold its `pong` behind it. While each HUB_PROBE_GRACE_MS brings
+// HUB_PROBE_BUSY_BYTES, a probe under suspicion waits one grace more, never past HUB_PING_MS from it; drips alone and
+// a burst that stopped give the socket up as before.
+
+/// A second at a time for `ms`: `bytes` come down (a frame no one reads), the probe's `pong` at `pong.after`; when the
+/// socket closed (ms from the start), or -1.
+async function busy(h: ReturnType<typeof hub>, ms: number, bytes: number, pong?: { after: number; id: unknown }): Promise<number> {
+  const from = h.host.monotonicMs();
+  for (let at = 0; at < ms; at += 1_000) {
+    if (pong !== undefined && at === pong.after) h.tell({ type: "pong", id: pong.id });
+    if (bytes > 0) h.tell({ type: "replayed", pad: "x".repeat(bytes) });
+    await h.host.time.pass(1_000, 250);
+    if (!h.online()) return h.host.monotonicMs() - from;
+  }
+  return -1;
+}
+
+const BURST = 100_000; // a second's worth of a burst: 500 KB a grace, as sockets given up 2026-12-10 carried
+const DRIP = 214; // a `client.life` a second
+
+function lastPingId(h: ReturnType<typeof hub>): unknown {
+  return h.state.sent.filter((m) => m.type === "ping").at(-1)?.id;
+}
+
+/// Connected, its first probe unanswered a whole wake: under suspicion, the second probe just sent.
+async function suspected(h: ReturnType<typeof hub>, bytes: number): Promise<void> {
+  h.state.pongs = false;
+  await connected(h);
+  assert.equal(await busy(h, 2 * HUB_PING_MS, bytes), -1);
+  assert.equal(h.pings(), 2);
+  assert.equal(h.wire.hubAlive(ST), false, "under suspicion");
+}
+
+for (const delay of [8_000, 20_000]) {
+  test(`a probe under suspicion answered ${delay / 1000}s late behind a burst keeps the socket`, async (t) => {
+    const h = hub(t);
+    await suspected(h, BURST);
+    const closed = await busy(h, delay + 2_000, BURST, { after: delay, id: lastPingId(h) });
+    assert.equal(closed, -1, `let go of ${closed} ms after its probe, its pong on the way`);
+    assert.equal(h.wire.hubAlive(ST), true, "the round trip clears the suspicion");
+    assert.equal(h.state.dials, 1);
+  });
+
+  test(`a missed head's probe answered ${delay / 1000}s late behind a burst keeps the socket`, async (t) => {
+    const h = hub(t);
+    await connected(h);
+    h.state.pongs = false;
+    h.runner.fork(Effect.ignore(Effect.scoped(h.wire.request(ST, { method: "GET", path: "/overview", headers: [] }, new Uint8Array(0)))));
+    assert.equal(await busy(h, HUB_REQ_TIMEOUT_MS, BURST), -1);
+    assert.equal(h.wire.hubAlive(ST), false, "the missed head put the socket under suspicion");
+    const closed = await busy(h, delay + 2_000, BURST, { after: delay - 1_000, id: lastPingId(h) });
+    assert.equal(closed, -1, `let go of ${closed} ms after the head's deadline, its pong on the way`);
+    assert.equal(h.wire.hubAlive(ST), true);
+    assert.equal(h.state.dials, 1);
+  });
+
+  test(`a wake's probe answered ${delay / 1000}s late behind a burst keeps the socket`, async (t) => {
+    const h = hub(t);
+    h.state.pongs = false;
+    await connected(h);
+    h.wire.noteWake(false, true);
+    await flush();
+    const closed = await busy(h, delay + 2_000, BURST, { after: delay, id: lastPingId(h) });
+    assert.equal(closed, -1, `let go of ${closed} ms after its probe, its pong on the way`);
+    assert.equal(h.wire.hubAlive(ST), true);
+  });
+}
+
+test("a probe under suspicion with only drips coming down gives the socket up after HUB_PROBE_GRACE_MS, as before", async (t) => {
+  const h = hub(t);
+  await suspected(h, DRIP);
+  const closed = await busy(h, HUB_PING_MS, DRIP);
+  assert.ok(closed > 0 && closed <= HUB_PROBE_GRACE_MS + 250, `let go of ${closed} ms after its probe`);
+});
+
+test("a burst that never brings the round trip holds a probe HUB_PING_MS at most", async (t) => {
+  const h = hub(t);
+  await suspected(h, BURST);
+  const closed = await busy(h, 2 * HUB_PING_MS, BURST);
+  assert.ok(closed > HUB_PING_MS - HUB_PROBE_GRACE_MS && closed <= HUB_PING_MS + 250, `let go of ${closed} ms after its probe`);
+});
+
+test("a socket a burst held its probe for, let go of at last, is dialled again at once, as one given up after its grace alone", async (t) => {
+  const h = hub(t, { fallback: true });
+  await connected(h);
+  openEvents(h, "/events?since=5");
+  await flush();
+  h.state.pongs = false;
+  h.wire.noteWake(false, true);
+  await flush();
+  // (the redial comes in the same turn as the socket is let go of: what is seen is the second dial)
+  const from = h.host.monotonicMs();
+  for (let at = 0; at < 2 * HUB_PING_MS && h.state.dials === 1; at += 1_000) {
+    h.tell({ type: "replayed", pad: "x".repeat(BURST) });
+    await h.host.time.pass(1_000, 250);
+  }
+  const redialed = h.host.monotonicMs() - from;
+  assert.equal(h.state.dials, 2, "dialled again");
+  assert.ok(redialed > HUB_PING_MS - HUB_PROBE_GRACE_MS && redialed <= HUB_PING_MS + 1_000, `dialled again ${redialed} ms after its probe, at its bound`);
+});
+
+for (const stop of [10_000, 12_000]) test(`a burst that stops ${stop / 1000}s after the probe gives the socket up at the end of the grace it stopped in or the next`, async (t) => {
+  const h = hub(t);
+  await suspected(h, BURST);
+  assert.equal(await busy(h, stop, BURST), -1, "held while the burst comes");
+  const closed = await busy(h, HUB_PING_MS, 0);
+  // (judged a grace at a time: a grace the burst still filled holds it one grace more)
+  const most = stop % HUB_PROBE_GRACE_MS === 0 ? HUB_PROBE_GRACE_MS : 2 * HUB_PROBE_GRACE_MS - stop % HUB_PROBE_GRACE_MS;
+  assert.ok(closed > 0 && closed <= most + 250 && stop + closed < HUB_PING_MS, `let go of ${closed} ms after the burst stopped`);
+});
+
+test("a half-dead socket whose downstream still bursts is let go of within its missed head's deadline and one keepalive", async (t) => {
+  const h = hub(t);
+  await connected(h);
+  h.state.pongs = false;
+  const asked = h.host.monotonicMs();
+  h.runner.fork(Effect.ignore(Effect.scoped(h.wire.request(ST, { method: "GET", path: "/overview", headers: [] }, new Uint8Array(0)))));
+  const closed = await busy(h, 2 * HUB_REQ_TIMEOUT_MS + HUB_PING_MS, BURST);
+  assert.ok(closed > 0 && h.host.monotonicMs() - asked <= HUB_REQ_TIMEOUT_MS + HUB_PING_MS + 1_000, `let go of ${h.host.monotonicMs() - asked} ms after the read`);
+});
+
 // ── The first head a socket misses (hub_wire.pion `suspect_on_timeout`, timeout_budget_chain_test.pion) ──
 
 test("the first head a half-dead socket misses puts it under suspicion at once and lets it go within that head's deadline and one probe's grace", async (t) => {
@@ -724,4 +904,32 @@ test("hub return R9: the P2P stream ending by itself lets its backoff go", async
 test("hub return: the backoff's waits", () => {
   [30_000, 60_000, 120_000, 240_000, 480_000, 600_000, 600_000].forEach((want, i) => assert.equal(hubReturnDelayMs(i), want));
   assert.equal(hubReturnDelayMs(1000), HUB_RETURN_MOST_MS);
+});
+
+/// Under suspicion, `bytes` each second and a wake (`noteWake(false, true)`) every `gap` ms of the probe's grace and
+/// after; when the socket closed (ms from the start), or -1.
+async function busyWoken(h: ReturnType<typeof hub>, ms: number, bytes: number, gap: number): Promise<number> {
+  const from = h.host.monotonicMs();
+  for (let at = 0; at < ms; at += 1_000) {
+    if (at > 0 && at % gap === 0) h.wire.noteWake(false, true);
+    h.tell({ type: "replayed", pad: "x".repeat(bytes) });
+    await h.host.time.pass(1_000, 250);
+    if (!h.online()) return h.host.monotonicMs() - from;
+  }
+  return -1;
+}
+
+for (const gap of [4_000, 2_000, 1_000]) test(`a wake every ${gap / 1000}s while a probe under suspicion waits never lengthens its grace`, async (t) => {
+  // (only a new probe begins a window: `hub_wire.pion` `start_probe`)
+  const h = hub(t);
+  await suspected(h, DRIP);
+  const closed = await busyWoken(h, HUB_PING_MS, DRIP, gap);
+  assert.ok(closed > 0 && closed <= HUB_PROBE_GRACE_MS + 250, `let go of ${closed} ms after its probe`);
+});
+
+for (const gap of [4_000, 1_000]) test(`a wake every ${gap / 1000}s while a burst holds a probe under suspicion holds it as before, HUB_PING_MS at most`, async (t) => {
+  const h = hub(t);
+  await suspected(h, BURST);
+  const closed = await busyWoken(h, 2 * HUB_PING_MS, BURST, gap);
+  assert.ok(closed > HUB_PING_MS - HUB_PROBE_GRACE_MS && closed <= HUB_PING_MS + 250, `let go of ${closed} ms after its probe`);
 });

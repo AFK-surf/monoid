@@ -39,6 +39,7 @@ import * as format from "../format.ts";
 import * as prefs from "../prefs.ts";
 import type { Topic } from "../protocol.ts";
 import { StationAddr } from "../station/addr.ts";
+import { LIMITED_MS } from "../sync/limited.ts";
 import { Priority } from "../sync/scheduler.ts";
 import type { SpanContext } from "../trace.ts";
 import { equal, get, hex, isObject, sha256, utf8 } from "../util.ts";
@@ -853,8 +854,14 @@ export function install(inner: Inner): void {
   const loaded = Deferred.makeUnsafe<void>();
   signerLoads.set(inner, loaded);
   inner.runner.fork(Effect.ensuring(
-    // (one that could not be read is none this run, not kept as none for the next: `signerShown`)
-    Effect.map(Effect.result(Signer.load(inner.host)), (r) => (r._tag === "Success" ? signerKnown(inner, r.success?.id ?? null) : signerKnown(inner, null, false))),
+    // (one that could not be read is none this run, not kept as none for the next: `signerShown`; one made, recovered
+    // or read meanwhile (`lock.open`, pairing, the vault on a slow start) is newer than what this read, begun before
+    // it, found, and stays)
+    Effect.map(Effect.result(Signer.load(inner.host)), (r) => {
+      if (signers.has(inner)) return;
+      if (r._tag === "Success") signerKnown(inner, r.success?.id ?? null);
+      else signerKnown(inner, null, false);
+    }),
     Effect.sync(() => {
       Deferred.doneUnsafe(loaded, Effect.void);
       inner.startRead("signer");
@@ -1003,8 +1010,10 @@ function readOfStationStands(inner: Inner, address: string): boolean {
 }
 
 /// The lock read as the workspace view says it moved on (`says`, how far): once for each. One the cloud turned away for
-/// too many asks is not taken as read: it is read again a little later, else it stayed behind until the lock moved on
-/// again (a device put in the lock while its person's devices asked a lot was not let in for minutes).
+/// too many asks is not taken as read: it is read again as the account's gate of the locks' minute opens
+/// (`cloudSync.lockLimits`, sync/limited.ts), else it stayed behind until the lock moved on again (a device put in the
+/// lock while its person's devices asked a lot was not let in for minutes); while that gate is closed none is read,
+/// each waiting for it. The account system's own minute (`cloudSync.limits`) is another: used up, it holds back none.
 function readSaid(inner: Inner, ws: string, says: string): void {
   let at = readAt.get(inner);
   if (!at) readAt.set(inner, (at = new Map()));
@@ -1016,10 +1025,27 @@ function readSaid(inner: Inner, ws: string, says: string): void {
   // but of one turned off: nothing to verify (`offSettled`, the one judgement `readAt` goes by too).
   if (says === "" && !held(inner, ws)?.head && inner.stations?.wire?.hubConfigured?.(ws) === true) return;
   if (offSettled(inner, ws, says)) return;
+  const sub = inner.workspaces.owner(ws);
+  const limits = inner.cloudSync?.lockLimits;
+  const again = () => {
+    const now = cloudSays(view(inner, ws));
+    if (now !== undefined) readSaid(inner, ws, now);
+  };
+  if (sub !== null && limits !== undefined && limits.closed(sub)) {
+    limits.later(sub, `lock/${ws}`, again);
+    return;
+  }
   at.set(ws, says);
   const forget = () => Effect.sync(() => void (at.get(ws) === says && at.delete(ws)));
-  const again = Effect.andThen(Effect.sleep(LIMITED_WAIT), Effect.sync(() => { const now = cloudSays(view(inner, ws)); if (now !== undefined) readSaid(inner, ws, now); })); // timer: a retry after a failure (429)
-  const enqueue = () => inner.scheduler.enqueue("cloud", `lock/${ws}`, Priority.background, Effect.tapError(read(inner, ws), (e) => Effect.andThen(forget(), e.code === "rate_limited" ? Effect.sync(() => void inner.runner.fork(again)) : Effect.void)));
+  // (a refusal of the locks' own minute, cloud/src/api.ts `LOCK_ROUTE`, closes their gate alone, for an unsaid wait, as
+  // `pion/client-core/packages/sync/src/cc_lock_read_cloud.pion` closes it)
+  const limited = () =>
+    Effect.sync(() => {
+      if (sub === null || limits === undefined || inner.workspaces.owner(ws) !== sub) return;
+      limits.closeFor(sub, LIMITED_MS);
+      limits.later(sub, `lock/${ws}`, again);
+    });
+  const enqueue = () => inner.scheduler.enqueue("cloud", `lock/${ws}`, Priority.background, Effect.tapError(read(inner, ws), (e) => Effect.andThen(forget(), e.code === "rate_limited" ? limited() : Effect.void)));
   // Of a workspace not in view whose stations wait to be dialed behind the one in view (link.ts `reconcile`): read once
   // they are, not dialing them itself first (as the app started, every workspace's view came and each read dialed all
   // its stations at once, those of the one in view waiting behind them, 2026-12-04). Their waits are bounded

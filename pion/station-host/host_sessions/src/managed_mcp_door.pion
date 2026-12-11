@@ -63,6 +63,9 @@ struct McpListJob {
   plugins : Option[host_plugins::PluginTools]
   ws : String
   runtime : String
+  // "" = merged `/mcp`, "core" = `/mcp/core` (native only), "plugins" = `/mcp/plugins` (workspace plugins only),
+  // "x:<server>" = `/mcp/x/<server>`.
+  mcp_scope : String
   // The station's own tools, as `decl_wire`s.
   visible : String
   // Session-scoped CMFT MCP server names (JSON array) whose `<server>__*` global tools are shadowed.
@@ -72,6 +75,15 @@ struct McpListJob {
 }
 
 fn McpListJob::run(self : McpListJob, w : World) -> Unit {
+  if self.mcp_scope.starts_with("x:") {
+    let srv = self.mcp_scope.slice(2, self.mcp_scope.length())
+    let decls = self.managed.exposed_server_tools_for(w, self.ws, srv)
+    let tools : Array[base_codec::Json] = []
+    for d in decls { tools.push(station_tools::declared_json(d, None)) }
+    let rpc = RpcResult::{ jsonrpc: "2.0", id: match base_codec::json_parse(self.rid) { Ok(v) => v; Err(_) => base_codec::json_null() }, result: base_codec::json_obj([("tools", base_codec::json_arr(tools))]) }
+    let _ = self.done.send(reply(200, rpc.to_json()))
+    return
+  }
   let visible : Array[station_tools::ToolDecl] = []
   match base_codec::json_parse(self.visible) { Ok(Arr(xs)) => { for x in xs { visible.push(decl_of_wire(x)) } }; _ => () }
   let shadowed : Array[String] = if self.shadowed != "" {
@@ -79,18 +91,26 @@ fn McpListJob::run(self : McpListJob, w : World) -> Unit {
   } else { [] }
   let seen : Map[String, Bool] = Map::new()
   for d in visible { seen.set(d.name, true) }
-  for d in self.managed.exposed_for(w, self.ws) {
-    if !seen.contains(d.name) && !cmft_tool_shadowed(d.name, shadowed) { seen.set(d.name, true); visible.push(d) }
+  if self.mcp_scope != "core" && self.mcp_scope != "plugins" {
+    for d in self.managed.exposed_for(w, self.ws) {
+      if !seen.contains(d.name) && !cmft_tool_shadowed(d.name, shadowed) { seen.set(d.name, true); visible.push(d) }
+    }
   }
-  match self.plugins { Some(t) => { match plugin_install_listed(w, t, self.ws, seen) { Some(d) => visible.push(d); None => () }; for d in plugin_decls(w, t, self.ws, seen) { visible.push(d) } }; None => () }
+  match self.plugins { Some(t) if plugin_tools_listed(self.mcp_scope) => { match plugin_install_listed(w, t, self.ws, seen) { Some(d) => visible.push(d); None => () }; for d in plugin_decls(w, t, self.ws, seen) { visible.push(d) } }; _ => () }
   let rpc = RpcResult::{ jsonrpc: "2.0", id: match base_codec::json_parse(self.rid) { Ok(v) => v; Err(_) => base_codec::json_null() }, result: listed_tools(visible, self.runtime) }
   let _ = self.done.send(reply(200, rpc.to_json()))
 }
+
+// Where the workspace's plugin tools are listed: merged `/mcp` (every runtime but Claude Code) and their own mount
+// `/mcp/plugins` (Claude Code), never `/mcp/core`, whose `stillfail` set changes only with the station's version.
+fn plugin_tools_listed(mcp_scope : String) -> Bool { mcp_scope == "" || mcp_scope == "plugins" }
 
 // A managed server's tool called (this station's own, or one another station shares).
 struct McpCallJob {
   managed : host_upkeep::ManagedMcp
   ws : String
+  // "" = merged `/mcp` (`exported` name), non-empty = `/mcp/x/<server>` (bare tool name within `server`).
+  server : String
   name : String
   args : String
   rid : String
@@ -99,7 +119,12 @@ struct McpCallJob {
 
 fn McpCallJob::run(self : McpCallJob, w : World) -> Unit {
   let args = match base_codec::json_parse(self.args) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
-  let result = match self.managed.call(w, self.ws, self.name, args) {
+  let call_res = if self.server != "" {
+    self.managed.call_server(w, self.ws, self.server, self.name, args, caller=self.done.cancel_token())
+  } else {
+    self.managed.call(w, self.ws, self.name, args, caller=self.done.cancel_token())
+  }
+  let result = match call_res {
     Some(r) => r
     None => text_result("unknown tool: " + self.name, true)
   }
@@ -107,15 +132,15 @@ fn McpCallJob::run(self : McpCallJob, w : World) -> Unit {
   let _ = self.done.send(reply(200, rpc.to_json()))
 }
 
-fn McpServers::list_later(self : McpServers, waits : WaitPool, ws : String, runtime : String, visible : Array[station_tools::ToolDecl], id : base_codec::Json, done : host_http::Pending, plugins_too : Bool = true, shadowed : Array[String] = []) -> Bool {
+fn McpServers::list_later(self : McpServers, waits : WaitPool, ws : String, runtime : String, visible : Array[station_tools::ToolDecl], id : base_codec::Json, done : host_http::Pending, plugins_too : Bool = true, shadowed : Array[String] = [], mcp_scope : String = "") -> Bool {
   let wire : Array[base_codec::Json] = []
   for d in visible { wire.push(decl_wire(d)) }
   let shad = if shadowed.length() > 0 { base_codec::json_stringify(strs_json(shadowed)) } else { "" }
-  waits.submit(Job::McpList(McpListJob::{ managed: self.managed, plugins: if plugins_too { self.plugins } else { None }, ws: ws, runtime: runtime, visible: base_codec::json_stringify(base_codec::json_arr(wire)), shadowed: shad, rid: base_codec::json_stringify(id), done: done }))
+  waits.submit(Job::McpList(McpListJob::{ managed: self.managed, plugins: if plugins_too { self.plugins } else { None }, ws: ws, runtime: runtime, mcp_scope: mcp_scope, visible: base_codec::json_stringify(base_codec::json_arr(wire)), shadowed: shad, rid: base_codec::json_stringify(id), done: done }))
 }
 
-fn McpServers::call_later(self : McpServers, grants : WaitPool, ws : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending) -> Bool {
-  grants.submit(Job::McpCall(McpCallJob::{ managed: self.managed, ws: ws, name: name, args: base_codec::json_stringify(args), rid: base_codec::json_stringify(id), done: done }))
+fn McpServers::call_later(self : McpServers, grants : WaitPool, ws : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending, server : String = "") -> Bool {
+  grants.submit(Job::McpCall(McpCallJob::{ managed: self.managed, ws: ws, server: server, name: name, args: base_codec::json_stringify(args), rid: base_codec::json_stringify(id), done: done }))
 }
 
 // The session's latest thread of the station's own chats, where an `mcp_servers` card goes (agents.ts: a still.fail

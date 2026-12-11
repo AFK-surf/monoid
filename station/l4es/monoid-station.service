@@ -1,0 +1,23 @@
+# A Monoid station that sleeps when idle, in an L4ES sandbox (README.md). Its home, data and identity live on the
+# sandbox's persistent volume at /var/lib/stillfail, which L4ES's sbx-persist mounts before this starts.
+[Unit]
+Description=Monoid serverless station
+BindsTo=sbx-persist-mount.service
+Wants=network-online.target
+After=sbx-persist-mount.service sbx-persist-lease.service network-online.target
+ConditionPathIsMountPoint=/var/lib/stillfail
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/sbx/env
+Environment=PATH=/var/lib/stillfail/home/.local/bin:/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/local/bin/monoid-station-start
+# 42: the station went to sleep; the guest powers off cleanly and Hub wakes it again through L4ES's wake API.
+SuccessExitStatus=0 42
+Restart=on-failure
+RestartPreventExitStatus=2 42
+RestartSec=10
+ExecStopPost=+/bin/sh -c 'if [ "$$SERVICE_RESULT" = success ] && [ "$$EXIT_STATUS" = 42 ]; then systemctl poweroff --no-block; fi'
+
+[Install]
+WantedBy=multi-user.target

@@ -58,6 +58,18 @@ and directory watching, Screens enumeration, and member PTY Terminals.
 - Interactive member PTY sessions are served via `serve_terminal_duplex` (taking
   an already-authenticated `TerminalViewer` and duplex fd, entering a cancellable
   `Reactor` before the first byte for async PTY stdout push and idle cancel).
+- A terminal view never holds the hub, nor more than its bound beside the last screen given it and one frame (a screen
+  is the whole picture anew, never a backlog: one larger than the bound still reaches a view, which then takes output).
+  The typing view falling behind is never let go (that would end its typing for output it was too slow to want): its
+  backlog is dropped and it is given the state and screen anew once its thread caught up (`lag_view`). A view only
+  looking, one behind that lost its typing too, is let go and its client opens it again. Nothing a view waits for may
+  depend on an event that might not come: a terminal over tells every view at once (`tell_over`), and a view's
+  catching up is answered, false where the hub no longer has it.
+- A runner's line past `TERM_RUNNER_LINE_MAX` (only a screen is that long) is dropped to its newline and answered as
+  that screen's failure; the link is never cut for it, which would take the terminal off the list while its runner
+  lives on.
+- A test waiting for a new terminal's first state waits `HUB_OPEN_MS` (`TERM_RUNNER_READY_MS`, which the host gives
+  its runner before refusing, plus the hub's round trip), never a literal of its own, shorter or longer.
 
 ## Checks
 

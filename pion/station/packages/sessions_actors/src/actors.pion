@@ -158,6 +158,9 @@ pub struct Actor {
   pub mut phase : String
   pub mut turn : Option[Turn]
   pub mut clear_after : Option[ClearAfter]
+  /// The turn a person's change of its run stopped (`changed` with `now`): taken up again on the new run as it ends
+  /// stopped (`on_turn_ended_notices_k`).
+  pub mut switch_after : Option[String]
   pub mut turn_epoch : Int
   pub mut warm : Bool
   pub mut deferred_end : Option[DeferredEnd]
@@ -186,6 +189,12 @@ pub struct Actor {
   pub mut open_retries : Int
   /// When the startup that timed out is tried again (`open_retry` armed), for a handover's snapshot.
   pub mut open_retry_at : Double
+  /// Startups that failed and were left to be tried again by themselves, counted for good: a kick heard before the
+  /// last of them (one queued while it opened) waits on that try rather than starting it again at once.
+  pub mut open_fails : Int
+  /// It tries its runtime's model again now, as the startup it waited to try again (`fire_open_retry_k`): until that
+  /// startup is under way or ended, the others waiting on that model wait on it (`net_probe_busy`).
+  pub mut net_trying : Bool
   pub mut tools_lost : Option[String]
   pub mut tools_lost_heard : Option[Double]
   pub mut tools_restarts : Int
@@ -735,6 +744,7 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         phase: "idle",
         turn: None,
         clear_after: None,
+        switch_after: None,
         turn_epoch: 0,
         warm: false,
         deferred_end: None,
@@ -757,6 +767,8 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         net_words: "",
         open_retries: 0,
         open_retry_at: 0.0,
+        open_fails: 0,
+        net_trying: false,
         tools_lost: None,
         tools_lost_heard: None,
         tools_restarts: 0,
@@ -1199,6 +1211,7 @@ pub fn ActorsGen::close(self : ActorsGen, a : Actor) -> Unit {
   }
   a.turn = None
   a.clear_after = None
+  a.switch_after = None
   a.turn_epoch = a.turn_epoch + 1
   a.warm = false
   a.deferred_end = None

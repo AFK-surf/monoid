@@ -288,7 +288,7 @@ test "parity(jobs-main-thread): read_log_file spans rotated .log.1 and clear_end
   debug_assert(jobs.read_log_file(log1, lines=4) == Ok("zero\none\ntwo\nthree"), "tail 4 spans into .log.1")
   debug_assert(jobs.read_log_file(dir + "/none.log", lines=4) == Ok(""), "missing log returns empty")
 
-  let events = MemberEvents::{ data: dir, db: db, log: host_http::EventLog::new("run-1"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), status_sink: None, status_procs: None, last_rows_made_with: None, shared: SharedEventsState::new() }
+  let events = MemberEvents::{ data: dir, db: db, log: host_http::EventLog::new("run-1"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), overviews: OverviewsTold::new(), status_sink: None, status_procs: None, last_rows_made_with: None, on_rows: None, shared: SharedEventsState::new() }
   let cleared = match clear_ended_jobs(db, jobs, events, "s1") {
     Ok(xs) => xs
     Err(e) => panic("clear_ended_jobs failed: " + e.1)
@@ -395,7 +395,7 @@ test "parity(jobs-main-thread): job_log, admin_job_log_async, and clear_ended_jo
   }
 
   // 3) P1-6: clear_ended_jobs_async under saturated WaitPool returns retryable 503 WITHOUT deleting DB rows or unlinking files.
-  let events = MemberEvents::{ data: dir, db: db, log: host_http::EventLog::new("run-1"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), status_sink: None, status_procs: None, last_rows_made_with: None, shared: SharedEventsState::new() }
+  let events = MemberEvents::{ data: dir, db: db, log: host_http::EventLog::new("run-1"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), overviews: OverviewsTold::new(), status_sink: None, status_procs: None, last_rows_made_with: None, on_rows: None, shared: SharedEventsState::new() }
   let wp_full = WaitPool::new(1, 0)
   match clear_ended_jobs_async(db, jobs, events, "s1", wp_full, fn(_ : Int, _ : String) -> Unit { panic("saturated pool must not invoke async reply_fn") }) {
     Some(rep) => debug_assert(rep.status == 503, "saturated WaitPool returns 503 retryable error")

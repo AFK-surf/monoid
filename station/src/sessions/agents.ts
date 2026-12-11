@@ -28,6 +28,7 @@ import { DevinDriver } from "../agents/devin.ts";
 import { copilotDoor } from "../share/copilot-door.ts";
 import { CopilotDriver } from "../agents/copilot.ts";
 import { KiroDriver } from "../agents/kiro.ts";
+import { FxDriver } from "../agents/fx.ts";
 import { Jobs, liveMachine, notifyEndpoint, screenEndpoint } from "../jobs/jobs.ts";
 import { candidates as modelsRun } from "./model-choice.ts";
 import { liveMemory } from "../jobs/memory.ts";
@@ -320,8 +321,11 @@ export const AgentsLive = (control: Control) =>
       const borrowed = (p: unknown) => sharing?.borrowedSubscription(p) === true;
       const copilot = new CopilotDriver({ data, lend: (p, rejected) => sharing!.lendCopilot(p, rejected) });
       const hermes = new HermesDriver({ data });
-      const agy = new AgyDriver({ data, upstreamProxy: true, lent: { borrowed: (p) => borrowed(p), write: (p) => sharing!.lendAgy(p) } });
+      // (whether another station can be asked now: the mesh's, once it is made below)
+      let meshAttached = () => true;
+      const agy = new AgyDriver({ data, upstreamProxy: true, lent: { borrowed: (p) => borrowed(p), write: (p) => sharing!.lendAgy(p), reachable: () => meshAttached() } });
       const kiro = new KiroDriver({ data, restoreSignIn: (home) => accounts.logins.restoreKiro(home) });
+      const fx = new FxDriver({ data });
       // What the station before this one left, taken up (`start`): until then the codex app-servers its runners keep are
       // the sessions' that ran on them (agents/codex.ts `takenUp`).
       const takenUp = Promise.withResolvers<void>();
@@ -397,8 +401,10 @@ export const AgentsLive = (control: Control) =>
           agy,
           new PiDriver({ data }),
           kiro,
+          fx,
         ],
         mcpUrl: () => door?.url ?? "",
+        mcpServersFor: (session) => mcp.externalServersFor(session),
         toolsHeard: (session) => mcp.heard(session),
         internal: new InternalChat(),
         link: pageOf,
@@ -475,6 +481,7 @@ export const AgentsLive = (control: Control) =>
         },
       });
       const meshBus = yield* Peers;
+      meshAttached = () => meshBus.isAttached();
       const rigSide = yield* RigSide;
       const rescuePeerCache = new RescuePeerCache(data);
       const remote = new Remote({
@@ -828,7 +835,12 @@ export const AgentsLive = (control: Control) =>
         {
           traces: () => meshSide.traces ?? null,
           runtimeOf: (session) => store.getSession(session)?.runtime ?? undefined,
-          dynamicTools: (session) => managedMcp.exposedFor(store.sessionWs(session) ?? cloud.home()),
+          dynamicTools: async (session, server) => {
+            const ws = store.sessionWs(session) ?? cloud.home();
+            return server === undefined ? managedMcp.exposedFor(ws) : managedMcp.serverToolsFor(ws, server);
+          },
+          dynamicMounts: (session) => managedMcp.mountsFor(store.sessionWs(session) ?? cloud.home()),
+          resolveDynamicTool: (session, name, server) => managedMcp.resolveToolFor(store.sessionWs(session) ?? cloud.home(), name, server),
         },
       );
 
@@ -844,7 +856,7 @@ export const AgentsLive = (control: Control) =>
       let loginLost: ((lost: LoginLost) => void) | null = null;
       let loginBack: ((id: string) => void) | null = null;
       const accounts: Accounts = makeAccounts({
-        data, store, config, hub, modelServers, readProfileHours: (req, signal) => readers.profileHours(req, signal), reviewUndecided: () => startReview(hub), codex: () => codex as any, hermes: () => hermes, agy: () => agy, copilot: () => copilot, kiro: () => kiro, following: () => events.inUse() || hub.anyRunning(), checkOnStart: true,
+        data, store, config, hub, modelServers, readProfileHours: (req, signal) => readers.profileHours(req, signal), reviewUndecided: () => startReview(hub), codex: () => codex as any, hermes: () => hermes, agy: () => agy, copilot: () => copilot, kiro: () => kiro, fx: () => fx, following: () => events.inUse() || hub.anyRunning(), checkOnStart: true,
         workspaces: () => hub.workspaces(),
         claudeVersion: () => updates.get().find((v) => v.id === "claude")?.version ?? null,
         loginLost: (lost) => loginLost?.(lost),
@@ -863,6 +875,7 @@ export const AgentsLive = (control: Control) =>
       jobs.setSandboxes((name, workspace) => sandboxesFor(workspace).find((s) => s.name === name) ?? null);
       sharing = new Sharing({
         data, config, cloud,
+        sign: (message) => key.sign(message),
         ask: (station, workspace, request) => remote.ask(station, workspace === null ? request : { workspace, ...request }),
         agentHome: () => settings().agentHome,
         env: process.env as Record<string, string | undefined>,

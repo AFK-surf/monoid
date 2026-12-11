@@ -246,7 +246,7 @@ test("final 13 member door routes + R2 regressions: SSE, 9 MiB Git blob, preset 
     assert.equal(putConn.status, 200, putConn.text);
     const delConn = await ask(owner, "DELETE", "/connects/c-home");
     assert.equal(delConn.status, 200, delConn.text);
-    assert.equal((await ask(owner, "DELETE", "/connects/c-home")).status, 404, "second DELETE 404");
+    assert.equal((await ask(owner, "DELETE", "/connects/c-home")).status, 400, "second DELETE refused 400 as Node's config edit (connects.ts save)");
 
     // Seed a bound single-session row for c-single and verify:
     // (a) DB write failure surfaces 500 (never silent 200) and rolls back config.json;

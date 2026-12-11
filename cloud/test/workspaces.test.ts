@@ -244,6 +244,30 @@ test("an account over its requests a minute is told to wait (429), not that it i
   }
 });
 
+test("an account over its requests a minute is told to wait until the minute ends, as its devices retry by it", async () => {
+  // (2026-12-10: every refusal said 60 s while the minute's window ended sooner, and the devices, reading none of it,
+  // asked again every 10 s, 41 workspaces' views a time, until the minute turned)
+  const h = await harness();
+  try {
+    const alice = h.as(await h.login("alice"));
+    const ws = (await (await alice("POST", "/v1/workspaces", { name: "Home" })).json() as any).id as string;
+    const later = (seconds: number) => h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds }) });
+    // NOW_MS is 30 s into its minute.
+    let n = 0;
+    let last = await alice("GET", `/v1/workspaces/${ws}`);
+    while (last.status === 200 && n++ < 130) last = await alice("GET", `/v1/workspaces/${ws}`);
+    assert.deepEqual([n, last.status, last.headers.get("retry-after")], [119, 429, "30"], "the 121st of the minute (the workspace made took one)");
+    assert.equal((await alice("GET", "/v1/me")).headers.get("retry-after"), "30", "the account's own object says the same");
+    assert.equal((await later(29)).status, 200);
+    const end = await alice("GET", `/v1/workspaces/${ws}`);
+    assert.deepEqual([end.status, end.headers.get("retry-after")], [429, "1"], "the minute's last second");
+    assert.equal((await later(1)).status, 200);
+    assert.deepEqual([(await alice("GET", `/v1/workspaces/${ws}`)).status, (await alice("GET", "/v1/me")).status], [200, 200], "the next minute");
+  } finally {
+    await h.close();
+  }
+});
+
 test("the locks kept for the stations from before use up none of an account's requests a minute, and have a minute of their own", async () => {
   // (the locks' end to end, 2026-11-10: what a person's devices signed was sent here too, not waited on, 44 requests
   // of the account's 123 that minute, and the owner's next change, a member added, was refused, 429)

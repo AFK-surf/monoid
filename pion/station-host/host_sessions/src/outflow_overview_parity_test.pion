@@ -119,7 +119,7 @@ test "parity(overview-count-maintained): new station reads maintained session co
   debug_assert(loc_total == 1536 && loc_by.get("a") == Some(768) && loc_by.keys().length() == 1, "local overview only looks up visible connects via PK")
 
   // P1-2 / P2-2: Member SSE reconnect uses typed Option[String] (None skips overview, Some emits even if a connect is legally named "__overview_error").
-  let me = MemberEvents::{ data: "", db: db, log: host_http::EventLog::new("run-1"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), status_sink: None, status_procs: None, last_rows_made_with: None, shared: SharedEventsState::{ ..SharedEventsState::new(), told: Some(Map::new()) } }
+  let me = MemberEvents::{ data: "", db: db, log: host_http::EventLog::new("run-1"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), overviews: OverviewsTold::new(), status_sink: None, status_procs: None, last_rows_made_with: None, on_rows: None, shared: SharedEventsState::{ ..SharedEventsState::new(), told: Some(Map::new()) } }
   let v = viewer_of("mine", false, "member")
   let (none_sse, _) = me.first_told_ready(v, "en", Some(me.log.at()), true, fn(_ : host_mesh::Viewer) -> Option[String] { None })
   debug_assert(!none_sse.contains("event: overview"), "SSE reconnect skips overview when OverviewBuild is NotReady/Err (None)")

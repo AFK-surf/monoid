@@ -339,16 +339,16 @@ fn claude_subscription_check_core(
   if machine {
     match oauth_token("") {
       Ok(t) => token = t
-      Err(RenewRefused(_, msg)) => return make_check_json(now, "login", msg, None, None)
-      Err(RenewFailed(msg)) => return make_check_json(now, "failed", words.tr("station.profile.checkError", [("error", msg)]), None, None)
+      Err(RenewRefused(_, msg)) => return make_check_json(now, "login", claude_renew_words(words, msg), None, None)
+      Err(RenewFailed(msg)) => return make_check_json(now, "failed", words.tr("station.profile.checkError", [("error", claude_renew_words(words, msg))]), None, None)
     }
   } else {
     match oauth_token("") {
       Ok(t) => token = t
-      Err(RenewRefused(_, msg)) => return make_check_json(now, "login", msg, None, None)
+      Err(RenewRefused(_, msg)) => return make_check_json(now, "login", claude_renew_words(words, msg), None, None)
       Err(RenewFailed(msg)) => {
         token = stored_token()
-        renew_err = Some(msg)
+        renew_err = Some(claude_renew_words(words, msg))
       }
     }
   }
@@ -372,8 +372,8 @@ fn claude_subscription_check_core(
             }
             models = if retry_status == 200 { Some(retry_models) } else { None }
           }
-          Err(RenewRefused(_, msg)) => return make_check_json(now, "login", msg, None, None)
-          Err(RenewFailed(msg)) => return make_check_json(now, "failed", msg, None, None)
+          Err(RenewRefused(_, msg)) => return make_check_json(now, "login", claude_renew_words(words, msg), None, None)
+          Err(RenewFailed(msg)) => return make_check_json(now, "failed", claude_renew_words(words, msg), None, None)
         }
       }
     }
@@ -400,7 +400,7 @@ fn claude_subscription_check_core(
         }
       }
       Err(RenewFailed(msg)) => {
-        if models_status != 200 { return make_check_json(now, "failed", msg, None, None) }
+        if models_status != 200 { return make_check_json(now, "failed", claude_renew_words(words, msg), None, None) }
       }
     }
   }
@@ -417,20 +417,21 @@ fn claude_subscription_check_core(
   make_check_json(now, "ok", parts.join(words.tr("station.list.comma", [])), models, plan)
 }
 
+// The installed Claude Code's version (`claude --version`, run in `home`), "" where it says none.
+fn installed_claude_version(w : World, stop : host_runtime::CancelToken, home : String) -> String {
+  match run_status_cmd(w, stop, ["claude", "--version"], Map::new(), [], home) {
+    Some((0, out, _)) => parse_claude_version(out).unwrap_or("")
+    _ => ""
+  }
+}
+
 // A Claude subscription's check (profiles.ts `checkInner`, its Claude subscription's part): signed in as
 // `claude auth status` says, its OAuth token renewed when due, on 401/403 refusal, or on `recheck` (FB-44),
 // and the models Anthropic lists for its token. `{state, detail, models, checkedAt, plan?}`.
 fn claude_subscription_check(w : World, stop : host_runtime::CancelToken, data : String, home : String, machine : Bool = false, recheck : Bool = false, claude_version : String = "") -> base_codec::Json {
   let words = host_upkeep::config_lang(w,data)
   let url = claude_token_url(w)
-  let ver = if claude_version != "" {
-    claude_version
-  } else {
-    match run_status_cmd(w, stop, ["claude", "--version"], Map::new(), [], home) {
-      Some((0, out, _)) => parse_claude_version(out).unwrap_or("")
-      _ => ""
-    }
-  }
+  let ver = if claude_version != "" { claude_version } else { installed_claude_version(w, stop, home) }
   claude_subscription_check_core(
     words,
     clock_now_ms(w),

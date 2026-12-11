@@ -702,7 +702,14 @@ pub fn Flow::check_by(self : Flow, so : () -> Bool, why : String) -> Unit {
 fn Flow::fail(self : Flow, why : String) -> Unit {
   // (and where the conversation stood: what the app asked that the run did not, what the next message waits for)
   let r = self.r
-  let talk = "replay: \{r.left()} messages in not given, waiting for \{r.waiting().unwrap_or("-")}; diverged: \{r.diverged().join(", ")}; fuzzy: \{r.fuzzy().join(", ")}"
+  // (and the run's asks not made again, reports aside: what the next message in waits for when the first is a report)
+  let unmade : Array[String] = []
+  for u in r.unmade() {
+    if unmade.length() < 3 {
+      unmade.push(u)
+    }
+  }
+  let talk = "replay: \{r.left()} messages in not given, waiting for \{r.waiting().unwrap_or("-")}; not made again: \{unmade.join(", ")}; diverged: \{r.diverged().join(", ")}; fuzzy: \{r.fuzzy().join(", ")}"
   let pass = if self.strict { "as the run had it" } else { "in another timing" }
   // (one traced to its line, said as it is known: noted, the flow going on to its next step, its checks after it judged
   // as ever: judged_traced_known)
@@ -2157,7 +2164,7 @@ pub fn Flow::share_files(self : Flow, names : Array[String]) -> Unit {
     }
     match handed {
       Some(b) => files.push((n, b))
-      Option::None => halt::saying("flow: the trace has none of " + n + "'s bytes (over scripts/trace make's MAX_BYTES?)", loc="src/sfreplay/steps.mbt:2177:15-2177:115@stillfail")
+      Option::None => halt::saying("flow: the trace has none of " + n + "'s bytes (over scripts/trace.mjs make's MAX_BYTES?)", loc="src/sfreplay/steps.mbt:2177:15-2177:115@stillfail")
     }
   }
   self.t.share_in("", files=files)

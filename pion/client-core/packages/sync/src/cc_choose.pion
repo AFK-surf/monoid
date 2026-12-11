@@ -583,14 +583,7 @@ fn ClientCore::choose_workspace(self : ClientCore, ws : String) -> Option[base_c
   if ws.length() == 0 || !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return None
   }
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => Some(j)
-      base_codec::JsonParseResult::Err(_) => None
-    }
-    _ => None
-  }
+  self.workspace_doc_or_none(ws)
 }
 
 /// The workspace's stations as its record lists them (`ws.ok.stations`).

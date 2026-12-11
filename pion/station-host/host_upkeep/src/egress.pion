@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "host_runtime"
+import "net"
 import "station_common"
 
 pub let EGRESS_TRACE_URL : String = "https://www.cloudflare.com/cdn-cgi/trace"
@@ -96,7 +97,9 @@ pub fn EgressLook::trace_at(url : String) -> EgressLook {
     let out = ptr_alloc(8L)
     ptr_write_i32(out, 0L, 0)
     ptr_write_i32(out, 4L, 0)
-    let raw = hn_http_bytes("GET".as_cstr(), url.as_cstr(), "".as_cstr(), bytes_data_ptr(empty), 0, wake, EGRESS_WAIT_MS, 65536, out, ptr_offset(out, 4L))
+    // (through the proxy agentEnv names, as the agents' requests go out: egress.ts `profileFetch`)
+    let (mode, proxy) = egress_now(AGENT_EGRESS, url)
+    let raw = hn_http_bytes_via("GET".as_cstr(), url.as_cstr(), "".as_cstr(), bytes_data_ptr(empty), 0, wake, EGRESS_WAIT_MS, 65536, mode, proxy.as_cstr(), out, ptr_offset(out, 4L))
     let status = ptr_read_i32(out, 0L)
     let n = ptr_read_i32(out, 4L)
     ptr_free(out)
@@ -190,6 +193,20 @@ pub let STATION_EGRESS : EgressLook = EgressLook::default_cloudflare()
 
 /// Looks now and every `EGRESS_EVERY_MS` after until `stop` (egress.ts `follow`), on the caller's thread.
 pub fn follow_egress(w : World, stop : host_runtime::CancelToken) -> Unit {
+  // (the first look goes out as the agents' requests do, so it waits for agentEnv's proxy to be told)
+  let told : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, AGENT_EGRESS_TOLD)
+  match told {
+    Ok(r) => {
+      let stopping = host_runtime::subscribe(stop)
+      if stopping >= 0 { let _ = r.add(w, stopping, 0, net::EV_READ) }
+      while !host_runtime::cancelled(AGENT_EGRESS_TOLD) && !host_runtime::cancelled(stop) {
+        if r.wait(w, -1) is Err(_) { break }
+      }
+      if stopping >= 0 { r.remove(w, stopping); host_runtime::unsubscribe(w, stop, stopping) }
+      r.close(w)
+    }
+    Err(_) => ()
+  }
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
   let poll = match opened { Ok(p) => p; Err(_) => return }
   while !host_runtime::cancelled(stop) {

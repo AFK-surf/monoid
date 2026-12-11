@@ -25,11 +25,21 @@ export const HUB_PING_MS = 25_000;
 /// How long a probe sent as the socket fell under suspicion waits for anything to come back before the socket is given up
 /// (`hub_wire.pion` `HUB_PROBE_GRACE_MS`).
 export const HUB_PROBE_GRACE_MS = 5_000;
+/// Bytes that must come down a socket under suspicion within each HUB_PROBE_GRACE_MS for its probe to wait one grace
+/// more (never past HUB_PING_MS from the probe): a socket busy carrying a burst, whose `pong` waits behind it
+/// (`hub_wire.pion` `HUB_PROBE_BUSY_BYTES`). Far above what keeps a half-dead socket's downstream talking (a
+/// `client.life` is about 214 bytes; quiet sockets carry about 2.3 KB a grace: the 10th percentile of long-lived
+/// client sockets' downstream at the Hub's load balancer, 2026-12-10), far below a burst that hid a `pong` (about
+/// 580 KB a grace: 3.8 MB in the 33 s before such sockets were given up, median).
+export const HUB_PROBE_BUSY_BYTES = 64 * 1024;
 /// How long the challenge, hello, welcome and first rosters may take before the socket is given up (`hub_wire.pion`
 /// `HUB_HANDSHAKE_MS`).
 export const HUB_HANDSHAKE_MS = 10_000;
 /// Default RPC deadline over the Hub.
 export const HUB_REQ_TIMEOUT_MS = 30_000;
+/// A handshake a wake finds this old, when how long the device was away is not known, was begun before it went away
+/// (`hub_wire.pion` `HUB_WAKE_STALE_DIAL_MS`).
+export const HUB_WAKE_STALE_DIAL_MS = 2_000;
 export type HubConnectorMethod =
   | "connect.list" | "connect.upsert" | "connect.delete" | "connect.verify"
   | "connect.reconnect" | "connect.admin" | "connect.route";
@@ -417,10 +427,15 @@ class SharedHubLink {
   /// or post-probe `RES`), and whether the socket is under suspicion (`HUB_PROBE_GRACE_MS` grace).
   #pingFiber: Fiber.Fiber<void, never> | null = null;
   #aborted: Deferred.Deferred<never, CoreError> | null = null;
-  #probe: { id: string; sentAt: number; heardSeq: number } | null = null;
+  #probe: { id: string; sentAt: number; heardSeq: number; rx: number; rxAt: number } | null = null;
   #suspect = false;
   readonly #streamOpenedAt = new Map<number, number>();
   #wakeProbe = false;
+  /// The next retry dials at once (`hub_wire.pion` `probe_lost`, `note_wake`): the socket was judged dead by an unanswered
+  /// probe, or a wake back from the background found it down. Cleared as a dial starts.
+  #redialNow = false;
+  /// When the dial under way began (`monotonicMs`).
+  #dialAt = 0;
   #keepaliveWake = Deferred.makeUnsafe<void>();
   readonly #stationsReq = new Map<string, string>();
   readonly #connectorCalls = new Map<string, { method: HubConnectorMethod; reply: Deferred.Deferred<J, CoreError> }>();
@@ -521,18 +536,28 @@ class SharedHubLink {
 
   #startRetry(): void {
     if (this.#retired || this.connected() || this.#retry !== null) return;
+    let now = this.#redialNow;
+    this.#redialNow = false;
     // (a fiber forked on a runner already shut down ends before `fork` returns: its `ensuring` sees no `retry` yet)
     let ended = false;
     const retry: Fiber.Fiber<void, never> = this.#runner.fork(Effect.gen({ self: this }, function* () {
       let delay = 1000;
+      // A first attempt made at once leaves the backoff at its start: the next waits 1s.
+      const next = () => {
+        if (now) now = false;
+        else delay = Math.min(delay * 2, HUB_REQ_TIMEOUT_MS);
+      };
       while (!this.#retired && !this.connected()) {
-        yield* laterSleep(delay); // timer: reconnect a failed Hub WebSocket with backoff
+        // (at once still yields first: `fork` runs the fiber until it waits, and a dial refused before `#retry` is set
+        // would start a second retry from `#closed`)
+        if (now) yield* Effect.yieldNow;
+        else yield* laterSleep(delay); // timer: reconnect a failed Hub WebSocket with backoff
         if (this.#retired || this.connected()) break;
         if (this.#beforeRetry !== undefined) {
           const prep = yield* Effect.result(this.#beforeRetry());
           if (this.#retired || this.connected()) break;
           if (prep._tag === "Failure") {
-            delay = Math.min(delay * 2, HUB_REQ_TIMEOUT_MS);
+            next();
             continue;
           }
           if (prep.success !== null) {
@@ -554,7 +579,7 @@ class SharedHubLink {
         yield* Effect.ignore(this.probe().pipe(
           Effect.timeoutOption(HUB_REQ_TIMEOUT_MS), // timer: bound each failed WebSocket reconnect
         ));
-        delay = Math.min(delay * 2, HUB_REQ_TIMEOUT_MS);
+        next();
       }
     }).pipe(Effect.ensuring(Effect.sync(() => {
       ended = true;
@@ -804,6 +829,8 @@ class SharedHubLink {
       if (duplex === undefined) return Effect.fail(new CoreError("unsupported", "host has no bidirectional websocket"));
       const ready = Deferred.makeUnsafe<void, CoreError>();
       const generation = ++self.#generation;
+      self.#redialNow = false;
+      self.#dialAt = self.#host.monotonicMs();
       self.#ready = ready;
       self.counts.dials++;
       self.#fiber = self.#runner.fork(Effect.scoped(Effect.gen(function* () {
@@ -862,13 +889,14 @@ class SharedHubLink {
   /// One wake of the keepalive (`hub_wire.pion` `heartbeat_k`): silence alone never closes the socket, since a timer
   /// held back (a tab in the background, the machine asleep) wakes long after anything could have been heard. A probe
   /// is sent instead; one still unanswered at the next wake puts the socket under suspicion and sends another, given
-  /// HUB_PROBE_GRACE_MS; that one unanswered as well (two wakes in a row with nothing heard) the Hub is down.
+  /// HUB_PROBE_GRACE_MS; that one unanswered as well (two wakes in a row with nothing heard) the Hub is down. A burst
+  /// still coming down holds that grace open a grace at a time, never past HUB_PING_MS from the probe (`#keepalive`).
   #sendProbe(sock: DuplexSocket, now: number): void {
     const prev = this.#pingFiber;
     this.#pingFiber = null;
     if (prev !== null) this.#runner.fork(Fiber.interrupt(prev));
     const id = `p${++this.#control}`;
-    this.#probe = { id, sentAt: now, heardSeq: this.#heardSeq };
+    this.#probe = { id, sentAt: now, heardSeq: this.#heardSeq, rx: this.#rxBytes, rxAt: now };
     this.#ping = { id, at: now };
     const self = this;
     let fiber: Fiber.Fiber<void, never> | null = null;
@@ -916,7 +944,25 @@ class SharedHubLink {
         // An early probe is still inside its pong grace window: keep its id and wake when its grace expires.
         return Effect.succeed(Math.max(1, HUB_PROBE_GRACE_MS - age));
       }
-      if (this.#suspect) return Effect.fail(new CoreError("hub_down", "hub ping timeout"));
+      if (this.#suspect) {
+        // A burst still coming down: its `pong` may wait behind what the socket carries (events replayed down a slow
+        // link), so the probe waits one grace more while each grace brings HUB_PROBE_BUSY_BYTES, never past
+        // HUB_PING_MS from its sending. A half-dead socket's drips (`client.life`, a stream's keepalive) never hold
+        // it, and a burst that stops is given up one grace after. Only a round trip clears the suspicion
+        // (`hub_wire.pion` `heartbeat_k`).
+        const window = now - probe.rxAt;
+        if (age < HUB_PING_MS && window < HUB_PROBE_GRACE_MS) {
+          return Effect.succeed(Math.max(1, Math.min(HUB_PROBE_GRACE_MS - window, HUB_PING_MS - age)));
+        }
+        if (age < HUB_PING_MS && this.#rxBytes - probe.rx >= HUB_PROBE_BUSY_BYTES) {
+          probe.rx = this.#rxBytes;
+          probe.rxAt = now;
+          return Effect.succeed(Math.max(1, Math.min(HUB_PROBE_GRACE_MS, HUB_PING_MS - age)));
+        }
+        // Judged dead by a probe: the Hub is dialled again at once, not after a backoff.
+        this.#redialNow = true;
+        return Effect.fail(new CoreError("hub_down", "hub ping timeout"));
+      }
       this.#suspect = true;
     } else {
       this.#suspect = wakeProbe;
@@ -927,8 +973,12 @@ class SharedHubLink {
 
   /// Tells an active Hub socket about a device wake or network switch (`hub_wire.pion` `note_wake`).
   /// Only explicit network changes or user-requested retries (`suspect`) tear down the socket immediately;
-  /// returning after being away (`checks`) sends an immediate liveness probe instead of closing on silence alone.
-  noteWake(suspect: boolean, checks: boolean): void {
+  /// returning after being away (`checks`) sends an immediate liveness probe instead of closing on silence alone,
+  /// and where the socket is already gone and a retry waits its backoff (grown while away), dials at once with the
+  /// backoff started over. A handshake begun before the device went away (`away` ms before the wake, or
+  /// HUB_WAKE_STALE_DIAL_MS when `away` is not known) is given up and dialled again at once; one begun since is left
+  /// to its own deadline.
+  noteWake(suspect: boolean, checks: boolean, away = 0): void {
     if (this.#retired) return;
     if (suspect) {
       const wasActive = this.#socket !== null || this.#ready !== null || this.#fiber !== null || this.#retry !== null;
@@ -944,6 +994,22 @@ class SharedHubLink {
     } else if (checks && this.#negotiated && this.#socket !== null) {
       this.#wakeProbe = true;
       Deferred.doneUnsafe(this.#keepaliveWake, Effect.void);
+    } else if (checks && !this.connected()) {
+      const now = this.#host.monotonicMs();
+      const stale = this.#ready !== null && this.#dialAt <= now - (away > 0 ? away : HUB_WAKE_STALE_DIAL_MS);
+      if (!stale && this.#retry === null) return;
+      // (a dial no fallback stream waits on is made once, as `suspect` makes it)
+      const retrying = this.#retry !== null || this.#fallbacks > 0;
+      this.#stopRetry();
+      this.#redialNow = true;
+      if (stale) {
+        const fiber = this.#fiber;
+        // (with a fallback stream waiting, `#closed` starts the retry itself, at once)
+        this.#closed(new CoreError("hub_down", "hub handshake from before the wake given up"));
+        if (fiber !== null) this.#runner.fork(Fiber.interrupt(fiber));
+      }
+      if (retrying) this.#startRetry();
+      else this.#runner.fork(Effect.ignore(this.#connect()));
     }
   }
 
@@ -2242,9 +2308,9 @@ export class HubStationWire implements StationWire {
   reset(station: StationAddr): void {
     this.#inner.reset?.(station);
   }
-  noteWake(suspect: boolean, checks: boolean): void {
-    for (const link of this.#links.values()) link.noteWake(suspect, checks);
-    this.#inner.noteWake?.(suspect, checks);
+  noteWake(suspect: boolean, checks: boolean, away = 0): void {
+    for (const link of this.#links.values()) link.noteWake(suspect, checks, away);
+    this.#inner.noteWake?.(suspect, checks, away);
   }
   races(): boolean {
     return this.#inner.races?.() ?? false;

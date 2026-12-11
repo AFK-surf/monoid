@@ -29,7 +29,7 @@ import { LAST_SEEN } from "../src/station/link.ts";
 import { CHANGES_RETRY_MS, EVENTS_COALESCE_MS, LINK_KEY, LONG_MISSES, OFFLINE_RETRY_MS, READ_RETRY_MS, RECONNECT_MAX_MS, RECONNECT_MS, STREAM_IDLE_MS, retryAfter } from "../src/station/sync.ts";
 import { digest } from "../src/digest.ts";
 import { Priority } from "../src/sync/scheduler.ts";
-import { LIMITED_MS } from "../src/sync/cloud.ts";
+import { LIMITED_MS } from "../src/sync/limited.ts";
 import { card } from "../src/views/brief.ts";
 import * as present from "../src/present.ts";
 import { holdLanguage, t } from "../src/i18n.ts";

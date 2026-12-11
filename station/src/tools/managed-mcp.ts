@@ -9,6 +9,9 @@ import { dirname, join } from "node:path";
 import type { Clock } from "effect";
 import { Fibers, wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
+import { NoBytes, Refused } from "../mesh/bus.ts";
+import { LocalStreamHandoffError } from "../mesh/front.ts";
+import { PeerStopped } from "../mesh/peer.ts";
 import type { Content, Tool, ToolReply } from "./mcp.ts";
 import { type FetchLike, type McpClient, type McpClientEvents, type UpstreamTool, createMcpClient } from "./managed-mcp-client.ts";
 import {
@@ -18,8 +21,13 @@ import {
   type RemoteMcpServerConfig,
   canonicalJson,
   exportedToolNames,
+  localToolNames,
+  MAX_MOUNT_DISPLAY_LEN,
   managedMcpConfig,
   maskServerView,
+  mountDisplayName,
+  mountOf,
+  parseMount,
   truncateContent,
 } from "./managed-mcp-config.ts";
 
@@ -28,9 +36,9 @@ const MAX_CONSECUTIVE_FAILURES = 5;
 const STABLE_RUN_MS = 60_000;
 const SHORT_CRASH_MS = 10_000;
 const PEER_LIST_TIMEOUT_MS = 2_000;
-const DYNAMIC_WARMUP_MS = 15_000;
 const RESYNC_COOLDOWN_MS = 10_000;
 const SYNCED_REVALIDATE_MS = 60_000;
+export const PEER_OFFLINE_GRACE_MS = 15 * 60 * 1000;
 const MAX_CATALOG_TOOLS_PER_SERVER = 256;
 const MAX_CATALOG_BYTES = 12 * 1024 * 1024;
 
@@ -57,6 +65,8 @@ export type ManagedMcpDeps = {
   peers?: (workspace: string) => readonly ManagedMcpPeer[] | null;
   /// Send a mesh peer RPC (`mcp.digest` / `mcp.list` / `mcp.changed` / `mcp.call`) to another station in the workspace.
   ask?: (station: string, request: Record<string, unknown>) => Promise<unknown>;
+  /// Grace period before an unreachable peer's cached tools are omitted from new session tool lists (default 15 min).
+  peerGraceMs?: number;
   /// Injectable client factory for deterministic tests.
   makeClient?: (name: string, cfg: ManagedMcpServerConfig, events: McpClientEvents) => McpClient;
   /// Injectable fetch for remote HTTP/SSE clients.
@@ -88,6 +98,8 @@ type ExposedEntry = {
 type DynamicSnapshotEntry = {
   shared: boolean;
   tools: UpstreamTool[];
+  /// The connect that registered it (`setDynamicServer`'s key), kept so its explicit clear removes it after a restart.
+  source?: string;
 };
 
 type CachedServerCatalog = {
@@ -98,6 +110,8 @@ type CachedServerCatalog = {
 type PeerCatalogEntry = {
   peerName: string;
   servers: Map<string, CachedServerCatalog>;
+  /// Timestamp (ms) of the first consecutive failed contact/call to this peer; cleared on any success.
+  unreachableSince?: number;
 };
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -151,7 +165,6 @@ export class ManagedMcp {
   private readonly peerSynced = new Set<string>();
   /// Last background re-sync attempt timestamp per unsynced peer (`${ws}\0${peerId}`).
   private readonly peerLastAttemptAt = new Map<string, number>();
-  private startedAt = 0;
   private peersSyncRunning = false;
   private peersSyncPending = false;
   private syncQueue: Promise<void> = Promise.resolve();
@@ -168,7 +181,6 @@ export class ManagedMcp {
   async start(): Promise<void> {
     if (this.closed) return;
     this.running = true;
-    this.startedAt = this.fibers.now();
     await this.loadCatalog();
     await this.syncConfig();
     this.schedulePeerSyncAll();
@@ -224,12 +236,15 @@ export class ManagedMcp {
     await this.flushPersist();
   }
 
-  /// Reconciles running servers against current `config.json` and active dynamic connect MCPs.
+  /// Reconciles running servers against current `config.json` and active dynamic connect MCPs, and drops the kept
+  /// snapshots of connects it no longer has (at start too: a connect deleted while the station was down).
   /// Never restarts active agent sessions; chats discover updated tools on demand via `tools/list` or `station_tool`.
   async syncConfig(): Promise<void> {
     let connects: Promise<void>[] = [];
     await this.enqueue(async () => {
-      connects = await this.reconcile(this.effectiveEntries(this.deps.config.raw()));
+      const raw = this.deps.config.raw();
+      if (this.pruneUnconfiguredSnapshots(raw)) this.persistSoon();
+      connects = await this.reconcile(this.effectiveEntries(raw));
       this.rebuildExposed();
       this.broadcastChanged();
       this.deps.onStatusChanged?.();
@@ -254,12 +269,21 @@ export class ManagedMcp {
   }
 
   /// Removes an ephemeral connect-owned MCP server and tears down its upstream client immediately.
+  /// A connect that says it has no MCP clears its server even when it has not registered since this station started:
+  /// its snapshot, kept with its `source`, is declared until then.
   async clearDynamicServer(sourceKey: string): Promise<void> {
-    if (!this.dynamicServers.has(sourceKey)) return;
     let connects: Promise<void>[] = [];
     await this.enqueue(async () => {
       const removed = this.dynamicServers.get(sourceKey);
-      if (!removed) return;
+      if (!removed) {
+        if (this.pruneSnapshotsOf(sourceKey)) {
+          this.persistSoon();
+          this.rebuildExposed();
+          this.broadcastChanged();
+          this.deps.onStatusChanged?.();
+        }
+        return;
+      }
       const beforeNames = new Map<string, string | null>();
       for (const [n, e] of this.servers) beforeNames.set(n, e.workspace);
       this.dynamicServers.delete(sourceKey);
@@ -274,6 +298,7 @@ export class ManagedMcp {
           }
         }
       }
+      if (this.pruneSnapshotsOf(sourceKey)) snapPruned = true;
       connects = await this.reconcile(next);
       if (snapPruned) this.persistSoon();
       this.rebuildExposed();
@@ -363,9 +388,10 @@ export class ManagedMcp {
     return this.exposedList.filter((e) => e.workspace === null).map((e) => e.tool);
   }
 
-  /// Returns local + cached peer-shared tools for `workspace` directly from the in-memory/disk snapshot:
-  /// zero mesh RPCs, zero blocking waits. Schedules a non-blocking single-flight background refresh for any peers in
-  /// `workspace` whose sync has not yet succeeded (stale-while-revalidate). Local servers always take precedence.
+  /// The merged `/mcp` view: local + cached peer-shared tools for `workspace` from the in-memory/disk snapshot (zero
+  /// mesh RPCs, zero blocking waits), named as it always was (`<peerTag>_<server>` wherever two stations or this one
+  /// share a name) and never thinned by the offline grace, which is for new Claude processes' mounts alone
+  /// (`mountsFor`). Schedules a non-blocking single-flight background refresh for peers due one.
   async exposedFor(workspace: string | null | undefined): Promise<readonly Tool[]> {
     const ws = typeof workspace === "string" && workspace !== "" ? workspace : null;
     const local = this.exposedList
@@ -373,85 +399,333 @@ export class ManagedMcp {
       .map((e) => e.tool);
     if (!ws) return local;
     this.resyncUnsyncedPeers(ws);
-    const wsMap = this.peerCatalog.get(ws);
-    if (!wsMap || wsMap.size === 0) return local;
-
-    const rawPeers = this.deps.peers ? this.deps.peers(ws) : null;
-    const currentPeers = rawPeers !== null ? new Map(rawPeers.map((p) => [p.id, p.name])) : null;
-    const localServers = new Set<string>();
-    for (const [name, entry] of this.servers) {
-      if (entry.cfg.enabled !== false && (entry.workspace === null || entry.workspace === ws)) {
-        localServers.add(name);
-      }
-    }
-
-    const activePeers: Array<{ peerId: string; peerName: string; servers: Map<string, CachedServerCatalog> }> = [];
-    for (const peerId of [...wsMap.keys()].sort()) {
-      if (currentPeers !== null && !currentPeers.has(peerId)) continue;
-      const entry = wsMap.get(peerId)!;
-      if (entry.servers.size === 0) continue;
-      activePeers.push({ peerId, peerName: currentPeers?.get(peerId) ?? entry.peerName, servers: entry.servers });
-    }
-    if (activePeers.length === 0) return local;
-
-    // Count how many peers advertise each server name so collisions get deterministic peer-prefixed names.
-    const serverCounts = new Map<string, number>();
-    for (const { servers } of activePeers) {
-      for (const [srvName, srv] of servers) {
-        if (srv.tools.length > 0) serverCounts.set(srvName, (serverCounts.get(srvName) ?? 0) + 1);
-      }
-    }
-
+    const peers = this.activePeers(ws, false);
+    const localServers = this.localServersIn(ws);
+    const counts = new Map<string, number>();
+    for (const { servers } of peers) for (const [n, srv] of servers) if (srv.tools.length > 0) counts.set(n, (counts.get(n) ?? 0) + 1);
     const remoteTools: Tool[] = [];
-    for (const { peerId, peerName, servers } of activePeers) {
-      const peerTag = peerId.slice(0, 6);
+    for (const { peerId, peerName, servers } of peers) {
       for (const srvName of [...servers.keys()].sort()) {
         const srv = servers.get(srvName)!;
         if (srv.tools.length === 0) continue;
-        const prefix = localServers.has(srvName) || (serverCounts.get(srvName) ?? 0) > 1 ? `${peerTag}_${srvName}` : srvName;
-        const mapped = exportedToolNames(prefix, srv.tools.map((t) => t.name));
+        const prefix = localServers.has(srvName) || (counts.get(srvName) ?? 0) > 1 ? `${peerId.slice(0, 6)}_${srvName}` : srvName;
+        const toolNames = srv.tools.map((t) => t.name);
+        const mapped = exportedToolNames(prefix, toolNames);
+        const localMapped = localToolNames(prefix, toolNames);
         for (const upstream of srv.tools) {
-          const exported = mapped.get(upstream.name)!;
-          const origName = upstream.name;
-          remoteTools.push({
-            name: exported,
-            description: upstream.description
-              ? `[${srvName} @ ${peerName}] ${upstream.description}`
-              : `[${srvName} @ ${peerName}] ${origName}`,
-            inputSchema: upstream.inputSchema,
-            outward: true,
-            run: async () => {
-              throw new Error("remote managed MCP tools run via content()");
-            },
-            content: async (_session, args): Promise<ToolReply> => {
-              if (!this.deps.ask) {
-                return {
-                  content: [{ type: "text", text: `Remote MCP call to ${srvName} on ${peerName} failed: mesh unavailable` }],
-                  isError: true,
-                };
-              }
-              try {
-                const res = (await this.deps.ask(peerId, {
-                  method: "mcp.call",
-                  workspace: ws,
-                  server: srvName,
-                  tool: origName,
-                  arguments: args,
-                })) as { content?: Content[]; isError?: boolean } | null;
-                const content = Array.isArray(res?.content) ? truncateContent(res!.content) : [{ type: "text" as const, text: "" }];
-                return { content, ...(res?.isError === true ? { isError: true } : {}) };
-              } catch (err) {
-                return {
-                  content: [{ type: "text", text: `Remote MCP call to ${srvName} on ${peerName} failed: ${(err as Error).message}` }],
-                  isError: true,
-                };
-              }
-            },
-          });
+          remoteTools.push(this.makeRemoteTool(ws, peerId, peerName, srvName, prefix, upstream, mapped.get(upstream.name)!, localMapped.get(upstream.name)!));
         }
       }
     }
     return [...local, ...remoteTools];
+  }
+
+  /// What a new Claude process mounts for `workspace` (`parseMount`: `sf-<display>` -> `/mcp/x/<mount>`): this
+  /// station's servers as `<display>=<server>`, strictly local, and each peer's by its real name pinned to that station
+  /// (`<display>=<server>@<peerId>`) for the process's life whoever comes online later. Only here is the offline grace applied (a peer unreachable for
+  /// `peerGraceMs` is left out) and an online peer preferred for the bare display name, a degraded one in its grace
+  /// shown `<peerTag>_<server>`. A display too long for its tools' names is shortened (`mountDisplayName`), and one
+  /// another mount shows already is told apart by the hash of its server and station: no two mounts share a path or
+  /// a display name.
+  mountsFor(workspace: string | null | undefined): string[] {
+    const ws = typeof workspace === "string" && workspace !== "" ? workspace : null;
+    const shown = new Set<string>();
+    const out = new Set<string>();
+    const add = (wanted: string, server: string, station?: string) => {
+      let display = mountDisplayName(wanted);
+      if (shown.has(display)) display = `${wanted.slice(0, MAX_MOUNT_DISPLAY_LEN - 7)}_${createHash("sha256").update(`${server}@${station ?? ""}`).digest("hex").slice(0, 6)}`;
+      if (shown.has(display)) return;
+      shown.add(display);
+      out.add(mountOf(display, server, station));
+    };
+    const locals = new Set<string>();
+    for (const e of this.exposedList) if (e.workspace === null || (ws !== null && e.workspace === ws)) locals.add(e.server);
+    for (const n of [...locals].sort()) add(n, n);
+    if (!ws) return [...out].sort();
+    const peers = this.activePeers(ws, true);
+    const localServers = this.localServersIn(ws);
+    const onlineCounts = new Map<string, number>();
+    const totalCounts = new Map<string, number>();
+    for (const { online, servers } of peers) {
+      for (const [n, srv] of servers) {
+        if (srv.tools.length === 0) continue;
+        totalCounts.set(n, (totalCounts.get(n) ?? 0) + 1);
+        if (online) onlineCounts.set(n, (onlineCounts.get(n) ?? 0) + 1);
+      }
+    }
+    for (const { peerId, online, servers } of peers) {
+      for (const n of [...servers.keys()].sort()) {
+        if (servers.get(n)!.tools.length === 0) continue;
+        const oc = onlineCounts.get(n) ?? 0;
+        const collides = localServers.has(n) || (online ? oc > 1 : oc > 0 || (totalCounts.get(n) ?? 0) > 1);
+        add(collides ? `${peerId.slice(0, 6)}_${n}` : n, n, peerId);
+      }
+    }
+    return [...out].sort();
+  }
+
+  /// The tools `/mcp/x/<mount>` lists for `workspace` (a `mountsFor` mount, or a bare name an older process mounted),
+  /// from the full catalog: a pinned peer's stay while it is offline. Their names fit `sf-<display>`.
+  serverToolsFor(workspace: string | null | undefined, server: string): readonly Tool[] {
+    const ws = typeof workspace === "string" && workspace !== "" ? workspace : null;
+    const mount = parseMount(server);
+    if (mount.station === undefined) {
+      const local = this.localEntriesOf(ws, mount.server);
+      if (local.length > 0 || !ws || mount.named) return this.asMounted(local, mount.display, server);
+    }
+    if (!ws) return [];
+    this.resyncUnsyncedPeers(ws);
+    const hit = this.peerServerFor(ws, server);
+    if (!hit) return [];
+    const toolNames = hit.tools.map((t) => t.name);
+    const mapped = exportedToolNames(hit.prefix, toolNames);
+    const localMapped = localToolNames(hit.prefix, toolNames);
+    return hit.tools.map((u) => ({
+      ...this.makeRemoteTool(ws, hit.peerId, hit.peerName, hit.srvName, hit.prefix, u, mapped.get(u.name)!, localMapped.get(u.name)!),
+      mcpServer: server,
+    }));
+  }
+
+  private localEntriesOf(ws: string | null, server: string): ExposedEntry[] {
+    return this.exposedList.filter((e) => e.server === server && (e.workspace === null || (ws !== null && e.workspace === ws)));
+  }
+
+  /// This station's tools of one server as mounted at `mount`, shown as `sf-<display>`: their bare names fit it (a bare
+  /// mount of a process from before keeps the tools as they were).
+  private asMounted(local: readonly ExposedEntry[], display: string, mount: string): Tool[] {
+    if (local.length === 0 || mount === local[0]!.server) return local.map((e) => e.tool);
+    const named = localToolNames(display, local.map((e) => e.originalName));
+    return local.map((e) => ({ ...e.tool, mcpServer: mount, mcpTool: named.get(e.originalName)! }));
+  }
+
+  /// Peers of `ws` with cached servers, still in its roster; with `graced`, those unreachable past the grace left out.
+  private activePeers(ws: string, graced: boolean): Array<{ peerId: string; peerName: string; online: boolean; servers: Map<string, CachedServerCatalog> }> {
+    const wsMap = this.peerCatalog.get(ws);
+    if (!wsMap) return [];
+    const rawPeers = this.deps.peers ? this.deps.peers(ws) : null;
+    const currentPeers = rawPeers !== null ? new Map(rawPeers.map((p) => [p.id, p.name])) : null;
+    const now = this.fibers.now();
+    const graceMs = this.deps.peerGraceMs ?? PEER_OFFLINE_GRACE_MS;
+    const out: Array<{ peerId: string; peerName: string; online: boolean; servers: Map<string, CachedServerCatalog> }> = [];
+    for (const peerId of [...wsMap.keys()].sort()) {
+      if (currentPeers !== null && !currentPeers.has(peerId)) continue;
+      const entry = wsMap.get(peerId)!;
+      if (entry.servers.size === 0) continue;
+      if (graced && entry.unreachableSince !== undefined && graceMs >= 0 && now - entry.unreachableSince >= graceMs) continue;
+      out.push({ peerId, peerName: currentPeers?.get(peerId) ?? entry.peerName, online: entry.unreachableSince === undefined, servers: entry.servers });
+    }
+    return out;
+  }
+
+  /// The servers this station lists as its own in `ws`: those it runs, and its persisted connect servers not back yet.
+  private localServersIn(ws: string): Set<string> {
+    const out = new Set<string>(this.pendingSnapshotsIn(ws));
+    for (const [name, entry] of this.servers) {
+      if (entry.cfg.enabled !== false && (entry.workspace === null || entry.workspace === ws)) out.add(name);
+    }
+    return out;
+  }
+
+  /// The peer server `/mcp/x/<mount>` reaches in `ws`, with the prefix its tools are named under (its display). A
+  /// pinned `<display>=<server>@<peerId>` (or `<server>@<peerId>`) is that peer's server of that real name alone; a
+  /// pinned `<name>@<peerId>` of a process from before that names no such server is `<peerTag>_<server>` there. A
+  /// bare `<prefix>` (mounted before mounts were pinned) is the exact `<peerTag>_<server>`, else the one online holder
+  /// of `<server>` (or the one holder) unless this station has it.
+  private peerServerFor(ws: string, server: string): { peerId: string; peerName: string; srvName: string; prefix: string; tools: UpstreamTool[] } | undefined {
+    const peers = this.activePeers(ws, false);
+    const holder = (peerId: string, srvName: string, prefix: string) => {
+      const p = peers.find((x) => x.peerId === peerId);
+      const tools = p?.servers.get(srvName)?.tools;
+      return p && tools && tools.length > 0 ? { peerId, peerName: p.peerName, online: p.online, srvName, prefix, tools } : undefined;
+    };
+    const mount = parseMount(server);
+    if (mount.station !== undefined) {
+      const peerId = mount.station;
+      const exact = holder(peerId, mount.server, mount.display);
+      if (exact || mount.named) return exact;
+      const tag = `${peerId.slice(0, 6)}_`;
+      return mount.server.startsWith(tag) ? holder(peerId, mount.server.slice(tag.length), mount.display) : undefined;
+    }
+    if (mount.named) return undefined;
+    for (const { peerId } of peers) {
+      const tag = `${peerId.slice(0, 6)}_`;
+      const hit = server.startsWith(tag) ? holder(peerId, server.slice(tag.length), server) : undefined;
+      if (hit) return hit;
+    }
+    if (this.localServersIn(ws).has(server)) return undefined;
+    const all = peers.map((p) => holder(p.peerId, server, server)).filter((h) => h !== undefined);
+    const online = all.filter((h) => h.online);
+    return online.length === 1 ? online[0] : online.length === 0 && all.length === 1 ? all[0] : undefined;
+  }
+
+  /// Resolves a managed/peer tool for `tools/call` against the FULL persisted catalog (never evicted by the offline
+  /// grace and never broken when a listing renames a peer between `<peerTag>_<server>` and bare `<server>`).
+  /// - With `server` (`/mcp/x/<server>`): this station's `server` first, else `peerServerFor`.
+  /// - Without (merged `/mcp`): local exported name first, then exact `<peerTag>_<srv>__*`, then a bare `<srv>__*` only
+  ///   where the merged view (`exposedFor`) lists it so now: one holder of `<srv>`, online or not, and none here. No
+  ///   online-first choice (that is `mountsFor`'s alone), as before #11493 a call took the name the list showed.
+  resolveToolFor(workspace: string | null | undefined, name: string, server?: string): Tool | undefined {
+    const ws = typeof workspace === "string" && workspace !== "" ? workspace : null;
+    if (server !== undefined) {
+      const mount = parseMount(server);
+      if (mount.station === undefined) {
+        const full = `${server}__${name}`;
+        for (const t of this.asMounted(this.localEntriesOf(ws, mount.server), mount.display, server)) {
+          if (t.mcpTool === name || t.name === full || t.name === name) return t;
+        }
+      }
+      if (!ws) return undefined;
+      const hit = this.peerServerFor(ws, server);
+      return hit && this.matchRemoteServerTool(ws, hit.peerId, hit.peerName, hit.srvName, hit.prefix, hit.tools, name);
+    }
+
+    // Merged `/mcp` call by exported tool name.
+    for (const e of this.exposedList) {
+      if (e.workspace !== null && (ws === null || e.workspace !== ws)) continue;
+      if (e.tool.name === name) return e.tool;
+    }
+    if (!ws) return undefined;
+    const wsMap = this.peerCatalog.get(ws);
+    if (!wsMap || wsMap.size === 0) return undefined;
+    const rawPeers = this.deps.peers ? this.deps.peers(ws) : null;
+    const currentPeers = rawPeers !== null ? new Map(rawPeers.map((p) => [p.id, p.name])) : null;
+    const peerIds = [...wsMap.keys()].sort();
+
+    // 1. Exact `<peerTag>_<srvName>` exported name always routes to that peer.
+    for (const peerId of peerIds) {
+      if (currentPeers !== null && !currentPeers.has(peerId)) continue;
+      const entry = wsMap.get(peerId)!;
+      const peerTag = peerId.slice(0, 6);
+      if (!name.startsWith(`${peerTag}_`)) continue;
+      const peerName = currentPeers?.get(peerId) ?? entry.peerName;
+      for (const srvName of [...entry.servers.keys()].sort()) {
+        const srv = entry.servers.get(srvName)!;
+        if (srv.tools.length === 0) continue;
+        const prefix = `${peerTag}_${srvName}`;
+        const toolNames = srv.tools.map((t) => t.name);
+        const mapped = exportedToolNames(prefix, toolNames);
+        const localMapped = localToolNames(prefix, toolNames);
+        for (const upstream of srv.tools) {
+          if (mapped.get(upstream.name) === name) {
+            return this.makeRemoteTool(ws, peerId, peerName, srvName, prefix, upstream, name, localMapped.get(upstream.name)!);
+          }
+        }
+      }
+    }
+
+    // 2. A bare `<srvName>` exported name, only where the merged view names it so: its one holder, none here.
+    const localServers = this.localServersIn(ws);
+    const totalCounts = new Map<string, number>();
+    for (const { servers } of this.activePeers(ws, false)) {
+      for (const [srvName, srv] of servers) if (srv.tools.length > 0) totalCounts.set(srvName, (totalCounts.get(srvName) ?? 0) + 1);
+    }
+    for (const { peerId, peerName, servers } of this.activePeers(ws, false)) {
+      for (const srvName of [...servers.keys()].sort()) {
+        const srv = servers.get(srvName)!;
+        if (srv.tools.length === 0 || localServers.has(srvName) || totalCounts.get(srvName) !== 1) continue;
+        const toolNames = srv.tools.map((t) => t.name);
+        const mapped = exportedToolNames(srvName, toolNames);
+        const localMapped = localToolNames(srvName, toolNames);
+        for (const upstream of srv.tools) {
+          if (mapped.get(upstream.name) === name) {
+            return this.makeRemoteTool(ws, peerId, peerName, srvName, srvName, upstream, name, localMapped.get(upstream.name)!);
+          }
+        }
+      }
+    }
+    return undefined;
+  }
+
+  private matchRemoteServerTool(
+    ws: string,
+    peerId: string,
+    peerName: string,
+    srvName: string,
+    prefix: string,
+    tools: UpstreamTool[],
+    toolName: string,
+  ): Tool | undefined {
+    const toolNames = tools.map((t) => t.name);
+    const localMapped = localToolNames(prefix, toolNames);
+    const fullMapped = exportedToolNames(prefix, toolNames);
+    const full = `${prefix}__${toolName}`;
+    for (const upstream of tools) {
+      const localName = localMapped.get(upstream.name)!;
+      const exported = fullMapped.get(upstream.name)!;
+      if (localName === toolName || exported === full || exported === toolName) {
+        return this.makeRemoteTool(ws, peerId, peerName, srvName, prefix, upstream, exported, localName);
+      }
+    }
+    return undefined;
+  }
+
+  private makeRemoteTool(
+    ws: string,
+    peerId: string,
+    peerName: string,
+    srvName: string,
+    prefix: string,
+    upstream: UpstreamTool,
+    exported: string,
+    localName: string,
+  ): Tool {
+    const origName = upstream.name;
+    return {
+      name: exported,
+      mcpServer: prefix,
+      mcpTool: localName,
+      description: upstream.description
+        ? `[${srvName} @ ${peerName}] ${upstream.description}`
+        : `[${srvName} @ ${peerName}] ${origName}`,
+      inputSchema: upstream.inputSchema,
+      outward: true,
+      run: async () => {
+        throw new Error("remote managed MCP tools run via content()");
+      },
+      content: async (_session, args): Promise<ToolReply> => {
+        if (!this.deps.ask) {
+          return {
+            content: [{ type: "text", text: `Remote MCP call to ${srvName} on ${peerName} failed: mesh unavailable` }],
+            isError: true,
+          };
+        }
+        try {
+          const res = (await this.deps.ask(peerId, {
+            method: "mcp.call",
+            workspace: ws,
+            server: srvName,
+            tool: origName,
+            arguments: args,
+          })) as { content?: Content[]; isError?: boolean } | null;
+          this.markPeerReachable(ws, peerId);
+          const content = Array.isArray(res?.content) ? truncateContent(res!.content) : [{ type: "text" as const, text: "" }];
+          return { content, ...(res?.isError === true ? { isError: true } : {}) };
+        } catch (err) {
+          if (this.isPeerUnreachableError(err, false)) {
+            this.markPeerUnreachable(ws, peerId);
+          }
+          return {
+            content: [{ type: "text", text: `Remote MCP call to ${srvName} on ${peerName} failed: ${(err as Error).message}` }],
+            isError: true,
+          };
+        }
+      },
+    };
+  }
+
+  /// Classifies whether a peer RPC error reflects genuine transport unreachability (never local shutdown/abort,
+  /// peer-replied Refused/409/busy/unknown-method, local front handoff saturation, or slow upstream `mcp.call` timeouts).
+  private isPeerUnreachableError(err: unknown, allowTimeout: boolean): boolean {
+    if (this.closed || !this.running) return false;
+    if (err instanceof Refused || err instanceof NoBytes || err instanceof LocalStreamHandoffError || err instanceof PeerStopped) {
+      return false;
+    }
+    if (err instanceof Error && err.name === "AbortError") return false;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/\b(busy|409|stopped|aborted|unknown mcp peer method)\b/i.test(msg)) return false;
+    if (msg === "peer transport busy") return false;
+    if (!allowTimeout && /timed?\s*out/i.test(msg)) return false;
+    return true;
   }
 
   /// Handles inbound mesh peer RPCs (`mcp.digest`, `mcp.list`, `mcp.changed`, `mcp.call`) from other stations in the
@@ -473,41 +747,19 @@ export class ManagedMcp {
       }
     }
     const visibleInWs = (entry: ServerEntry): boolean => entry.workspace === null || (authedWs !== null && entry.workspace === authedWs);
-    const sharedEntries = (includeEmpty = false): ServerEntry[] => {
-      const out: ServerEntry[] = [];
-      for (const name of [...this.servers.keys()].sort()) {
-        const entry = this.servers.get(name)!;
-        if (visibleInWs(entry) && entry.cfg.enabled !== false && entry.cfg.shared === true && (includeEmpty || entry.tools.length > 0)) {
-          out.push(entry);
-        }
-      }
-      return out;
-    };
 
     if (method === "mcp.digest") {
       const servers: Record<string, string> = {};
-      for (const entry of sharedEntries(true)) {
-        servers[entry.name] = entry.tools.length > 0 ? toolsCatalogHash(entry.tools) : "";
-      }
-      // During startup warmup before dynamic connects finish registering, keep persisted shared dynamic servers
-      // declared as unknown (`""`) so peers do not prune them during a station handover/restart.
-      if (authedWs !== null && this.inDynamicWarmup()) {
-        const wsDyn = this.dynamicSnapshots.get(authedWs);
-        if (wsDyn) {
-          for (const [name, snap] of wsDyn) {
-            if (snap.shared && !(name in servers)) servers[name] = "";
-          }
-        }
-      }
+      for (const d of this.sharedDeclared(authedWs)) servers[d.name] = d.tools.length > 0 ? toolsCatalogHash(d.tools) : "";
       return { servers };
     }
 
     if (method === "mcp.list") {
       const only = typeof request.server === "string" && request.server !== "" ? request.server : null;
       const servers: { name: string; hash: string; status: ManagedMcpStatus; tools: UpstreamTool[] }[] = [];
-      for (const entry of sharedEntries(false)) {
-        if (only !== null && entry.name !== only) continue;
-        servers.push({ name: entry.name, hash: toolsCatalogHash(entry.tools), status: entry.status, tools: entry.tools });
+      for (const d of this.sharedDeclared(authedWs)) {
+        if (only !== null && d.name !== only) continue;
+        servers.push({ name: d.name, hash: d.tools.length > 0 ? toolsCatalogHash(d.tools) : "", status: d.status, tools: d.tools });
       }
       return { servers };
     }
@@ -521,6 +773,7 @@ export class ManagedMcp {
       }
       const peerList = this.deps.peers?.(ws) ?? null;
       const peerName = peerList?.find((p) => p.id === peer)?.name ?? peer;
+      this.markPeerReachable(ws, peer);
       const toFetch = this.reconcilePeerDigest(ws, peer, peerName, digest);
       if (toFetch.length > 0 && !this.closed && this.deps.ask) {
         this.fibers.spawn(async () => {
@@ -606,7 +859,7 @@ export class ManagedMcp {
         for (const [name, entry] of Object.entries(wsEntries)) {
           if (!name || !isRecord(entry)) continue;
           const tools = parseUpstreamTools(entry.tools);
-          if (tools.length > 0) wsMap.set(name, { shared: entry.shared === true, tools });
+          if (tools.length > 0) wsMap.set(name, { shared: entry.shared === true, tools, ...(typeof entry.source === "string" && entry.source ? { source: entry.source } : {}) });
         }
         if (wsMap.size > 0) this.dynamicSnapshots.set(ws, wsMap);
       }
@@ -626,7 +879,11 @@ export class ManagedMcp {
             const hash = typeof sEntry.hash === "string" && sEntry.hash !== "" ? sEntry.hash : toolsCatalogHash(tools);
             srvMap.set(srvName, { hash, tools });
           }
-          if (srvMap.size > 0) peerMap.set(peerId, { peerName, servers: srvMap });
+          const unreachableSince =
+            typeof pEntry.unreachableSince === "number" && Number.isFinite(pEntry.unreachableSince) && pEntry.unreachableSince > 0
+              ? pEntry.unreachableSince
+              : undefined;
+          if (srvMap.size > 0) peerMap.set(peerId, { peerName, servers: srvMap, ...(unreachableSince !== undefined ? { unreachableSince } : {}) });
         }
         if (peerMap.size > 0) this.peerCatalog.set(ws, peerMap);
       }
@@ -645,15 +902,15 @@ export class ManagedMcp {
       const wsOut: Record<string, DynamicSnapshotEntry> = {};
       for (const name of [...wsMap.keys()].sort()) {
         const s = wsMap.get(name)!;
-        if (s.tools.length > 0) wsOut[name] = { shared: s.shared, tools: s.tools.slice(0, MAX_CATALOG_TOOLS_PER_SERVER) };
+        if (s.tools.length > 0) wsOut[name] = { shared: s.shared, tools: s.tools.slice(0, MAX_CATALOG_TOOLS_PER_SERVER), ...(s.source ? { source: s.source } : {}) };
       }
       if (Object.keys(wsOut).length > 0) dynamic[ws] = wsOut;
     }
-    const peers: Record<string, Record<string, { peerName: string; servers: Record<string, CachedServerCatalog> }>> = {};
+    const peers: Record<string, Record<string, { peerName: string; unreachableSince?: number; servers: Record<string, CachedServerCatalog> }>> = {};
     let peerBytes = 0;
     for (const ws of [...this.peerCatalog.keys()].sort()) {
       const wsMap = this.peerCatalog.get(ws)!;
-      const wsOut: Record<string, { peerName: string; servers: Record<string, CachedServerCatalog> }> = {};
+      const wsOut: Record<string, { peerName: string; unreachableSince?: number; servers: Record<string, CachedServerCatalog> }> = {};
       for (const peerId of [...wsMap.keys()].sort()) {
         const pEntry = wsMap.get(peerId)!;
         const srvOut: Record<string, CachedServerCatalog> = {};
@@ -666,7 +923,13 @@ export class ManagedMcp {
           peerBytes += sz;
           srvOut[srvName] = capped;
         }
-        if (Object.keys(srvOut).length > 0) wsOut[peerId] = { peerName: pEntry.peerName, servers: srvOut };
+        if (Object.keys(srvOut).length > 0) {
+          wsOut[peerId] = {
+            peerName: pEntry.peerName,
+            ...(pEntry.unreachableSince !== undefined ? { unreachableSince: pEntry.unreachableSince } : {}),
+            servers: srvOut,
+          };
+        }
       }
       if (Object.keys(wsOut).length > 0) peers[ws] = wsOut;
     }
@@ -701,10 +964,6 @@ export class ManagedMcp {
   }
 
   // ── Background mesh peer sync ──────────────────────────────────────────────
-
-  private inDynamicWarmup(): boolean {
-    return this.running && this.startedAt > 0 && this.fibers.now() - this.startedAt < DYNAMIC_WARMUP_MS;
-  }
 
   private resyncUnsyncedPeers(ws: string): void {
     if (this.closed || !this.running || !this.deps.peers || !this.deps.ask) return;
@@ -752,7 +1011,10 @@ export class ManagedMcp {
               pruned = true;
             }
           }
-          if (pruned) this.persistSoon();
+          if (pruned) {
+            this.persistSoon();
+            this.rebuildExposed();
+          }
           await Promise.all(workspaces.map((ws) => this.syncWorkspace(ws)));
         } while (this.peersSyncPending && !this.closed && this.running);
       } finally {
@@ -763,21 +1025,26 @@ export class ManagedMcp {
 
   private sharedDigestFor(ws: string): Record<string, string> {
     const digest: Record<string, string> = {};
-    for (const name of [...this.servers.keys()].sort()) {
-      const entry = this.servers.get(name)!;
-      if ((entry.workspace === null || entry.workspace === ws) && entry.cfg.enabled !== false && entry.cfg.shared === true) {
-        digest[name] = entry.tools.length > 0 ? toolsCatalogHash(entry.tools) : "";
-      }
-    }
-    if (this.inDynamicWarmup()) {
-      const wsDyn = this.dynamicSnapshots.get(ws);
-      if (wsDyn) {
-        for (const [name, snap] of wsDyn) {
-          if (snap.shared && !(name in digest)) digest[name] = "";
-        }
-      }
-    }
+    for (const d of this.sharedDeclared(ws)) digest[d.name] = d.tools.length > 0 ? toolsCatalogHash(d.tools) : "";
     return digest;
+  }
+
+  /// Every shared server this station declares to workspace `ws`'s peers (`mcp.digest`, `mcp.list`), tools known or
+  /// not: its running ones, and the persisted shared connect servers its connects have not registered again since it
+  /// started. A persisted one goes only as it is cleared, unshared or its workspace left, so a peer reads a server
+  /// missing from a digest as removed, never as late (however long a connect takes to come back).
+  private sharedDeclared(ws: string | null): Array<{ name: string; status: ManagedMcpStatus; tools: UpstreamTool[] }> {
+    const out = new Map<string, { name: string; status: ManagedMcpStatus; tools: UpstreamTool[] }>();
+    for (const [name, entry] of this.servers) {
+      if ((entry.workspace === null || entry.workspace === ws) && entry.cfg.enabled !== false && entry.cfg.shared === true) {
+        out.set(name, { name, status: entry.status, tools: entry.tools });
+      }
+    }
+    for (const name of ws !== null ? this.pendingSnapshotsIn(ws) : []) {
+      const snap = this.dynamicSnapshots.get(ws!)!.get(name)!;
+      if (snap.shared) out.set(name, { name, status: "stopped", tools: snap.tools });
+    }
+    return [...out.keys()].sort().map((n) => out.get(n)!);
   }
 
   private broadcastChanged(): void {
@@ -812,7 +1079,10 @@ export class ManagedMcp {
                 ask(peer.id, { method: "mcp.changed", workspace: ws, servers: digest }),
                 `mcp.changed timed out for ${peer.name}`,
               );
-            } catch {
+              this.markPeerReachable(ws, peer.id);
+            } catch (err) {
+              // A transport failure starts the grace clock like any other first failure (Pion `broadcast_changed`).
+              if (this.isPeerUnreachableError(err, true)) this.markPeerUnreachable(ws, peer.id);
               // Mark with a non-empty retry sentinel so even an empty-digest removal retries on next trigger,
               // isolated per peer so one offline station never forces re-broadcasts to healthy peers.
               if (this.lastBroadcastDigest.get(pk) === key) {
@@ -822,6 +1092,24 @@ export class ManagedMcp {
           }),
         );
       });
+    }
+  }
+
+  /// A peer answered at the transport (a digest, a per-server or legacy list however empty, an `mcp.changed` taken, a
+  /// call, or its own `mcp.changed` heard): the offline grace it was in ends at once (Pion `mark_peer_reachable`).
+  private markPeerReachable(ws: string, peerId: string): void {
+    const pEntry = this.peerCatalog.get(ws)?.get(peerId);
+    if (pEntry && pEntry.unreachableSince !== undefined) {
+      delete pEntry.unreachableSince;
+      this.persistSoon();
+    }
+  }
+
+  private markPeerUnreachable(ws: string, peerId: string): void {
+    const pEntry = this.peerCatalog.get(ws)?.get(peerId);
+    if (pEntry && pEntry.unreachableSince === undefined) {
+      pEntry.unreachableSince = this.fibers.now();
+      this.persistSoon();
     }
   }
 
@@ -869,6 +1157,7 @@ export class ManagedMcp {
           this.deps.ask(peerId, { method: "mcp.list", workspace: ws, server }),
           `mcp.list(${server}) timed out for ${peerName}`,
         )) as { servers?: Array<{ name?: unknown; hash?: unknown; tools?: unknown }> } | null;
+        this.markPeerReachable(ws, peerId);
         if (!ans || !Array.isArray(ans.servers)) {
           allOk = false;
           continue;
@@ -892,9 +1181,10 @@ export class ManagedMcp {
         const effectiveHash = typeof matched?.hash === "string" && matched.hash !== "" ? matched.hash : hash || toolsCatalogHash(tools);
         pEntry.servers.set(server, { hash: effectiveHash, tools });
         changed = true;
-      } catch {
-        // Transient fetch failure: keep any prior cached entry for this server intact.
+      } catch (err) {
+        // Keep any prior cached entry for this server; a transport failure starts the grace clock like any other.
         allOk = false;
+        if (this.isPeerUnreachableError(err, true)) this.markPeerUnreachable(ws, peerId);
       }
     }
     if (changed) this.persistSoon();
@@ -915,6 +1205,7 @@ export class ManagedMcp {
           this.deps.ask(peer.id, { method: "mcp.digest", workspace: ws }),
           `mcp.digest timed out for ${peer.name}`,
         )) as { servers?: unknown } | null;
+        this.markPeerReachable(ws, peer.id);
         if (ans && isRecord(ans.servers)) {
           const digest: Record<string, string> = {};
           for (const [k, v] of Object.entries(ans.servers)) {
@@ -926,7 +1217,12 @@ export class ManagedMcp {
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (!/unknown mcp peer method/i.test(msg)) return;
+        if (!/unknown mcp peer method/i.test(msg)) {
+          if (this.isPeerUnreachableError(err, true)) {
+            this.markPeerUnreachable(ws, peer.id);
+          }
+          return;
+        }
         // Legacy peer that predates `mcp.digest`: fall back to full `mcp.list` once.
         try {
           const ans = (await wall.within(
@@ -934,6 +1230,7 @@ export class ManagedMcp {
             this.deps.ask(peer.id, { method: "mcp.list", workspace: ws }),
             `mcp.list timed out for ${peer.name}`,
           )) as { servers?: Array<{ name?: unknown; hash?: unknown; tools?: unknown }> } | null;
+          this.markPeerReachable(ws, peer.id);
           if (!ans || !Array.isArray(ans.servers)) return;
           const nextServers = new Map<string, CachedServerCatalog>();
           for (const s of ans.servers) {
@@ -944,19 +1241,29 @@ export class ManagedMcp {
             const hash = typeof s.hash === "string" && s.hash !== "" ? s.hash : toolsCatalogHash(tools);
             nextServers.set(srvName, { hash, tools });
           }
-          // Legacy peers omit non-ready servers from `mcp.list`; never wipe an existing cache on an empty reply.
+          // Legacy peers send no digest and omit servers not ready, so their list says nothing of removals: merged
+          // into what was known, never replacing it.
           if (nextServers.size > 0) {
             let wsMap = this.peerCatalog.get(ws);
             if (!wsMap) {
               wsMap = new Map();
               this.peerCatalog.set(ws, wsMap);
             }
-            wsMap.set(peer.id, { peerName: peer.name, servers: nextServers });
+            const pEntry = wsMap.get(peer.id);
+            if (pEntry) {
+              pEntry.peerName = peer.name;
+              for (const [n, c] of nextServers) pEntry.servers.set(n, c);
+            } else {
+              wsMap.set(peer.id, { peerName: peer.name, servers: nextServers });
+            }
             this.persistSoon();
           }
           this.peerSynced.add(syncKey);
-        } catch {
-          // Transient legacy fallback failure: keep existing cached snapshot intact.
+        } catch (err2) {
+          // Transient legacy fallback failure: keep existing cached snapshot intact and start grace clock if transport failed.
+          if (this.isPeerUnreachableError(err2, true)) {
+            this.markPeerUnreachable(ws, peer.id);
+          }
         }
       }
     })().finally(() => {
@@ -1109,9 +1416,31 @@ export class ManagedMcp {
         wsMap = new Map();
         this.dynamicSnapshots.set(entry.workspace, wsMap);
       }
-      wsMap.set(entry.name, { shared: entry.cfg.shared === true, tools });
+      const source = this.sourceOf(entry.workspace, entry.name);
+      wsMap.set(entry.name, { shared: entry.cfg.shared === true, tools, ...(source ? { source } : {}) });
     }
     this.persistSoon();
+  }
+
+  /// The connect whose dynamic server `effectiveEntries` names `name` in `ws` (its own name, or its name with its
+  /// source's tag where another took the name).
+  private sourceOf(ws: string, name: string): string | undefined {
+    // (in `effectiveEntries`' order, so the bare name is the first of its connects')
+    for (const [sourceKey, spec] of [...this.dynamicServers.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      if (spec.workspace !== ws) continue;
+      if (spec.name === name || name === `${spec.name.slice(0, 57)}_${createHash("sha256").update(sourceKey).digest("hex").slice(0, 6)}`) return sourceKey;
+    }
+    return undefined;
+  }
+
+  /// Drops every kept snapshot the connect `sourceKey` registered; true when one was dropped.
+  private pruneSnapshotsOf(sourceKey: string): boolean {
+    let pruned = false;
+    for (const [ws, wsMap] of [...this.dynamicSnapshots]) {
+      for (const [name, snap] of [...wsMap]) if (snap.source === sourceKey) { wsMap.delete(name); pruned = true; }
+      if (wsMap.size === 0) this.dynamicSnapshots.delete(ws);
+    }
+    return pruned;
   }
 
   private async restartEntry(entry: ServerEntry): Promise<void> {
@@ -1233,28 +1562,75 @@ export class ManagedMcp {
 
   private rebuildExposed(): void {
     const list: ExposedEntry[] = [];
-    const sortedNames = [...this.servers.keys()].sort();
-    for (const serverName of sortedNames) {
-      const entry = this.servers.get(serverName)!;
-      if (entry.cfg.enabled === false || entry.tools.length === 0) continue;
-      const mapped = exportedToolNames(serverName, entry.tools.map((t) => t.name));
-      for (const upstream of entry.tools) {
-        const exported = mapped.get(upstream.name)!;
+    const push = (serverName: string, workspace: string | null, tools: readonly UpstreamTool[], pending: boolean) => {
+      const toolNames = tools.map((t) => t.name);
+      const mapped = exportedToolNames(serverName, toolNames);
+      const localMapped = localToolNames(serverName, toolNames);
+      for (const upstream of tools) {
         const origName = upstream.name;
         const tool: Tool = {
-          name: exported,
+          name: mapped.get(origName)!,
+          mcpServer: serverName,
+          mcpTool: localMapped.get(origName)!,
           description: upstream.description ? `[${serverName}] ${upstream.description}` : `[${serverName}] ${origName}`,
           inputSchema: upstream.inputSchema,
           outward: true,
           run: async () => {
             throw new Error("managed MCP tools run via content()");
           },
-          content: (_session, args, signal): Promise<ToolReply> => this.callTool(serverName, origName, args, signal),
+          content: pending
+            ? async (): Promise<ToolReply> => ({
+                content: [{ type: "text", text: `MCP server ${serverName} is not connected yet: the connect that serves it has not come back since this station started. Try again shortly.` }],
+                isError: true,
+              })
+            : (_session, args, signal): Promise<ToolReply> => this.callTool(serverName, origName, args, signal),
         };
-        list.push({ server: serverName, originalName: origName, workspace: entry.workspace, tool });
+        list.push({ server: serverName, originalName: origName, workspace, tool });
       }
+    };
+    for (const serverName of [...this.servers.keys()].sort()) {
+      const entry = this.servers.get(serverName)!;
+      if (entry.cfg.enabled === false || entry.tools.length === 0) continue;
+      push(serverName, entry.workspace, entry.tools, false);
+    }
+    for (const ws of [...this.dynamicSnapshots.keys()].sort()) {
+      for (const name of this.pendingSnapshotsIn(ws)) push(name, ws, this.dynamicSnapshots.get(ws)!.get(name)!.tools, true);
     }
     this.exposedList = list;
+  }
+
+  /// The persisted connect servers of `ws` (kept with their `source`) whose connect has not registered since this
+  /// station started: no server here runs by that name in `ws` (Pion `pending_snapshots`). The shared ones are declared
+  /// to peers (`sharedDeclared`), tools known or none; those with tools are listed and mounted here too.
+  private pendingSnapshotsIn(ws: string): string[] {
+    const out: string[] = [];
+    for (const [name, snap] of this.dynamicSnapshots.get(ws) ?? []) {
+      const live = this.servers.get(name);
+      // (a snapshot no connect is known to have made, kept from before sources were kept, seeds tools alone: no clear
+      // could ever reach it)
+      if (snap.source && (!live || (live.workspace !== null && live.workspace !== ws))) out.push(name);
+    }
+    return out.sort();
+  }
+
+  /// Drops the kept snapshots of connects `config.json` no longer has (one deleted while this station was down says no
+  /// clear): a snapshot whose `source` is a Comma connect not configured and not registered here (Pion
+  /// `prune_unconfigured_snapshots`). True when one was dropped.
+  private pruneUnconfiguredSnapshots(raw: unknown): boolean {
+    const connects = isRecord(raw) && Array.isArray(raw.connects) ? raw.connects : [];
+    const configured = new Set<string>();
+    for (const c of connects) if (isRecord(c) && c.kind === "comma" && typeof c.id === "string" && c.id !== "") configured.add(`comma:${c.id}`);
+    let pruned = false;
+    for (const [ws, wsMap] of [...this.dynamicSnapshots]) {
+      for (const [name, snap] of [...wsMap]) {
+        if (snap.source?.startsWith("comma:") && !configured.has(snap.source) && !this.dynamicServers.has(snap.source)) {
+          wsMap.delete(name);
+          pruned = true;
+        }
+      }
+      if (wsMap.size === 0) this.dynamicSnapshots.delete(ws);
+    }
+    return pruned;
   }
 
   private async callTool(serverName: string, originalToolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolReply> {

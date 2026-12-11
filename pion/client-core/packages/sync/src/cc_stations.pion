@@ -689,6 +689,8 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.station_host.way_readers.remove(station)
   self.transcripts.drop_stations([station])
   self.history.drop_stations([station])
+  // (the rows a read asked of it showed read, never taken now: put back as it took it, before what is held is let go)
+  self.undo_read_asked_of(st=station)
   self.read_recovery.drop_stations([station])
   self.chat_open_sync.drop_stations([station])
   self.jobs_kept.drop_stations([station])
@@ -744,6 +746,8 @@ pub fn ClientCore::unregister_station_transport(self : ClientCore, station : Str
 pub fn ClientCore::start(self : ClientCore) -> Unit {
   self.live = true
   self.run_epoch += 1L
+  // (rows a read asked in a run that ended before its station took it showed read: put back as the station took it)
+  let _ = self.undo_read_asked(left_over=true)
   // (times in words kept fresh as every host's core keeps them: `core.ts` `keepTime`)
   self.keep_time()
   self.resume_station_contacts()
@@ -770,6 +774,8 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
   self.archive_forget_where(fn(_st : String) -> Bool { true })
   self.run_epoch += 1L
+  // (the account's gates and what waits for them: nothing read again on a core stopped)
+  self.limited_forget()
   self.restore_check_seqs.clear()
   self.status_reset()
   self.clear_client_spans()

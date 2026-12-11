@@ -1,5 +1,6 @@
 import { RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE } from "../../../client/limits.ts";
 import type { Env } from "../env";
+import type { MemberGiven, MemberWant } from "../membership";
 import type { Lang } from "../i18n.ts";
 import { isIconUrl } from "../icons";
 import type { Shows } from "../noticeText";
@@ -65,7 +66,7 @@ export const LIST: AccountEvent = { type: "workspaces" };
 export const OPERATOR_KEPT_S = 7 * 24 * 60 * 60;
 /** The picture an account is shown with, of its row in users: the one it put up for itself (setOwnPicture), else its sign-in's. */
 export const SHOWN_PICTURE = "COALESCE(own_picture, picture)";
-export type Attachment = { station: string; at: number; dropped?: boolean } | { sub: string; sid?: string };
+export type Attachment = { station: string; at: number; dropped?: boolean; member?: MemberGiven; memberWant?: MemberWant } | { sub: string; sid?: string };
 
 /**
  * Where devices' events sockets and stations' presence sockets open, and who says whether a station is enrolled: their
@@ -136,7 +137,7 @@ export const FAMILIES: Record<string, string> = {
 };
 for (const name of ["workspace", "createWorkspace", "updateWorkspace", "deleteWorkspace", "invite", "previewInvitation", "acceptInvitation", "acceptById", "declineById", "revokeInvitation",
   "feedbackOf", "memberFeedbackReply", "setRole", "removeMember", "addMembers", "mailFailed", "removeAdded", "setRelays", "setWay", "manages", "createEnrollment", "createRigEnrollment", "updateStation", "setStationMode", "removeStation", "memberRole", "recordDevice", "credentialDevice", "devices",
-  "lock", "appendLock", "clearLock", "requestLock", "lockRequests", "dropLockRequest", "readyLockRequest", "lockRequestNotify", "provisionKeys", "createProvisionKey", "revokeProvisionKey", "workspaceL4es", "setWorkspaceL4es", "deleteWorkspaceL4es"]) FAMILIES[name] = "workspaces";
+  "lock", "appendLock", "clearLock", "requestLock", "lockRequests", "dropLockRequest", "readyLockRequest", "lockRequestNotify", "provisionKeys", "createProvisionKey", "revokeProvisionKey", "workspaceL4es", "l4esBeginGrant", "l4esGrantWorkspace", "l4esTakeGrant", "l4esConnect", "l4esRetired", "l4esRevoked", "l4esDisconnect", "createManaged", "managedMade", "managedFailed", "managedDeleting", "managedDeleted"]) FAMILIES[name] = "workspaces";
 for (const name of ["adminUsers", "setMayCreate", "adminPending", "setPending", "removePending", "setBlocked", "setBeta", "adminDeleteWorkspace", "adminCreateWorkspace", "adminSetLimits",
   "adminEnrollment", "adminWorkspaces", "inviteCodes", "createInviteCode", "revokeInviteCode", "adminFeedback", "setFeedbackStatus", "replyToFeedback", "adminLoad", "noteOperator", "isAdminAccount",
   "adminFeedbackItem", "adminAddOwners", "adminRemoveAdded", "recordAudit", "adminAudit", "auditName",
@@ -150,7 +151,7 @@ FAMILIES.hubTokenContextForStation = "stations";
  * objects (made again as things change), its counts, the views as last told (`#told`: begun again by the next change,
  * at a version above any before), who opened its console (noteOperator: noted again as they open the other's), and
  * what its operators changed there (recordAudit: the console's own record, begun again in the other). */
-export const MOVE_SKIPPED = new Set(["outbox", "live", "hits", "told", "operators", "admin_audit", "hub_config", "workspace_l4es"]);
+export const MOVE_SKIPPED = new Set(["outbox", "live", "hits", "told", "operators", "admin_audit", "hub_config", "workspace_l4es", "l4es_grants", "managed_stations", "l4es_retired"]);
 for (const name of ["moveExport", "moveImport", "moveAccounts"]) FAMILIES[name] = "admin";
 // The relays' list: the operator's (a relay's counters and its enrolling are "other"); the cron's reading of it.
 for (const name of ["relayList", "relayPut", "relayRemove", "relayToken", "relayTokenRevoke"]) FAMILIES[name] = "admin";

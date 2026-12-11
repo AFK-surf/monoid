@@ -12,7 +12,7 @@ import { log } from "../ops/log.ts";
 import { ownPorts } from "../ops/own.ts";
 import { platform } from "../platform/index.ts";
 import type { Tunnels } from "../mesh/peer-forward.ts";
-import type { McpEndpoint } from "./mcp.ts";
+import type { McpEndpoint, McpScope } from "./mcp.ts";
 import type { DoorRoute } from "../parts.ts";
 import { wall } from "../ops/fibers.ts";
 
@@ -51,7 +51,22 @@ export type PeerRoute = Tunnels & {
 };
 
 /// Where programs reach the other stations' web services (`STILLFAIL_PEER_HTTP`), from the door's MCP URL.
-export const peerHttpBase = (mcpUrl: string) => mcpUrl.replace(/\/mcp$/, "/peer");
+export const peerHttpBase = (mcpUrl: string) => mcpUrl.replace(/\/mcp(?:\/core)?$/, "/peer");
+
+/// Parses `/mcp`, `/mcp/core`, or `/mcp/x/<server>` into an `McpScope`; `null` for any other path.
+export function parseMcpScope(path: string): McpScope | null {
+  if (path === "/mcp") return { kind: "all" };
+  if (path === "/mcp/core") return { kind: "core" };
+  if (!path.startsWith("/mcp/x/")) return null;
+  const raw = path.slice("/mcp/x/".length);
+  if (!raw || raw.includes("/")) return null;
+  try {
+    const server = decodeURIComponent(raw);
+    return server && !server.includes("/") ? { kind: "server", server } : null;
+  } catch {
+    return null;
+  }
+}
 /// Where the station serves `/mcp` on a private `0o600` Unix domain socket beside `status.sock` (`<data>/run/mcp.sock`).
 export const mcpSocket = (data: string) => join(data, "run", "mcp.sock");
 /// The `unix://` MCP URL for `mcpSocket(data)`, computed from the station's data directory alone.
@@ -133,6 +148,7 @@ export function openAgentsDoor(
     res: ServerResponse,
     entry: { res: ServerResponse; controller?: AbortController },
     send: (status: number, body: unknown) => void,
+    scope: McpScope,
   ) => {
     const stop = new AbortController();
     entry.controller = stop;
@@ -140,7 +156,7 @@ export function openAgentsDoor(
     res.once("close", disconnected);
     try {
       const body = (await bodyOf(req, Number.MAX_SAFE_INTEGER))!;
-      const reply = await mcp.handle(req.method ?? "GET", req.headers.authorization, body, stop.signal);
+      const reply = await mcp.handle(req.method ?? "GET", req.headers.authorization, body, stop.signal, scope);
       send(reply.status, reply.body);
     } finally {
       res.off("close", disconnected);
@@ -163,8 +179,9 @@ export function openAgentsDoor(
       };
       try {
         const path = new URL(req.url ?? "/", "http://agents").pathname;
-        if (path === "/mcp") {
-          await handleMcp(req, res, entry, send);
+        const mcpScope = parseMcpScope(path);
+        if (mcpScope !== null) {
+          await handleMcp(req, res, entry, send, mcpScope);
         } else if (!res.headersSent && !res.destroyed) {
           res.writeHead(404, { "content-type": "text/plain", ...(closing ? { connection: "close" } : {}) }).end();
         }
@@ -287,10 +304,13 @@ export function openAgentsDoor(
         const body = await bodyOf(req, SCREEN_LIMIT);
         const answer = body === null ? { status: 400, body: { error: "length limit exceeded" } } : await screened(req.headers.authorization, body);
         send(answer.status, answer.body);
-      } else if (path === "/mcp") {
-        await handleMcp(req, res, entry, send);
-      } else if (!res.headersSent && !res.destroyed) {
-        res.writeHead(404, { "content-type": "text/plain", ...(closing ? { connection: "close" } : {}) }).end();
+      } else {
+        const mcpScope = parseMcpScope(path);
+        if (mcpScope !== null) {
+          await handleMcp(req, res, entry, send, mcpScope);
+        } else if (!res.headersSent && !res.destroyed) {
+          res.writeHead(404, { "content-type": "text/plain", ...(closing ? { connection: "close" } : {}) }).end();
+        }
       }
     } catch (error) {
       log.warn("mcp", "a request to the agents' door failed", { error: (error as Error).message });

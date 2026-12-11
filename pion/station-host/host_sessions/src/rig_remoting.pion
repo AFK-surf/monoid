@@ -3,7 +3,6 @@
 // delegating `task.*`, `file.*`, `sync.*`, `session.*` to `RemoteHost` + `JobsHost` and `rig.*` to `DevicesService`.
 
 import "base_codec"
-import "host_connects"
 import "host_devices"
 import "host_http"
 import "host_mesh"
@@ -396,10 +395,9 @@ fn open_rig_remoting(
   plane : Option[host_mesh::PlaneInbox],
   requests : host_runtime::Mailbox[Request],
   dummy_admin : host_runtime::Mailbox[host_http::Publication],
-  comma_bridge : host_connects::CommaBridge,
   devices : Option[host_devices::DevicesService] = None,
 ) -> (Remoting, WaitPool) {
-  let remoting = open_remoting(w, engine, data, "", mcp_port, db, jobs, notices, plane, requests, dummy_admin, None, comma_bridge, devices=devices, rig_only=true)
+  let remoting = open_remoting(w, engine, data, "", mcp_port, db, jobs, notices, plane, requests, dummy_admin, None, devices=devices, rig_only=true)
   let waits = attach_rig_jobs_ends(remoting.jobs_ends)
   remoting.place_waits = Some(waits)
   (remoting, waits)
@@ -433,8 +431,7 @@ pub fn run_rig_remoting(
   let notices = InboxNotices::new()
   let fence_probe = JobFenceProbeTask::new()
   let jobs = open_jobs(w, data, mcp_port, db, schedule, notices, resolve_fence=Some(fn() -> Option[station_jobs::JobFence] { fence_probe.resolve(w, stop) }))
-  let comma_bridge = host_connects::CommaBridge::new()
-  let (remoting, waits) = open_rig_remoting(w, engine, data, mcp_port, db, jobs, notices, Some(plane), requests, dummy_admin, comma_bridge, devices=Some(devices.clone()))
+  let (remoting, waits) = open_rig_remoting(w, engine, data, mcp_port, db, jobs, notices, Some(plane), requests, dummy_admin, devices=Some(devices.clone()))
   jobs.fence_pending = !jobs.fence_resolved
   let dev_ev = host_devices::DeviceEventsQueue::new()
   devices.subscribe_device_events(dev_ev)

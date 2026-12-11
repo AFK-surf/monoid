@@ -138,9 +138,11 @@ pub struct ClientCore {
   mut feedback_me_seq : Int64
   mut feedback_me_fresh : Bool
   mut feedback_awaiting_me : Bool
-  mut feedback_retry_gen : Int
-  mut feedback_retry_active : Bool
-  feedback_retry_ids : Map[String, Bool]
+  // the account turned away for too many asks: a gate a cloud's minute its background reads wait behind, the account
+  // system's and the locks' (cc_account_limited.pion)
+  limited_gate : LimitGate
+  lock_limited_gate : LimitGate
+  mut on_limited_workspace : Option[(String) -> Unit]
   // links' cards of screens and terminals, jobs' logs, connections' figures, previews (cc_station_cards.pion)
   station_cards : StationCardsState
   // the faces' files, where a drive's files were left, and the topics they tell (cc_fonts.pion, cc_files_place.pion)
@@ -566,9 +568,9 @@ pub fn ClientCore::new(
     feedback_me_seq: 0L,
     feedback_me_fresh: false,
     feedback_awaiting_me: false,
-    feedback_retry_gen: 0,
-    feedback_retry_active: false,
-    feedback_retry_ids: Map::new(),
+    limited_gate: LimitGate::new(),
+    lock_limited_gate: LimitGate::new(),
+    on_limited_workspace: None,
     station_cards: StationCardsState::new(),
     device_pages: DevicePages::new(),
     browse_held: present::BrowseHeld::new(),
@@ -1027,12 +1029,43 @@ pub fn ClientCore::spent_part_us(self : ClientCore, part : String) -> Int64 {
   }
 }
 
-/// What was spent on each part so far, in µs (`spent.ts` `spent`, copied as an opening begins: `spentFrom`).
+/// What was spent on each part so far, in µs (`spent.ts` `spent`, copied as an opening begins: `spentFrom`), and on the
+/// Markdown it read: `md.kept_read`, `md.tree_parse`, `md.fresh` (the account's stores, `MdStore::work`) and
+/// `md.math` (formulas typeset, `views::math_drawn_work`).
 pub fn ClientCore::spent_now(self : ClientCore) -> Map[String, Int64] {
   let out : Map[String, Int64] = Map::new()
   for k in self.spent_us.keys() {
     out.set(k, self.spent_part_us(k))
   }
+  for w in self.md_stores.default_store.work() {
+    if w.0 == "md.kept_read" || w.0 == "md.tree_parse" || w.0 == "md.fresh" {
+      out.set(w.0, w.1)
+    }
+  }
+  out.set("md.math", views::math_drawn_work().1)
+  out
+}
+
+/// The largest single Markdown tree read since this was last asked (its JSON's bytes), counted anew from now.
+pub fn ClientCore::md_tree_max_from(self : ClientCore) -> Int64 {
+  self.md_stores.default_store.tree_max_from()
+}
+
+/// The largest single Markdown tree read since `md_tree_max_from`.
+pub fn ClientCore::md_tree_max(self : ClientCore) -> Int64 {
+  self.md_stores.default_store.tree_max()
+}
+
+/// How much of the Markdown spent on (`spent_now`) there was so far: rows of `md_kept` read and the bytes of their
+/// JSON (`md.kept_rows`, `md.kept_bytes`), trees read of them (`md.trees`), formulas typeset (`md.math`).
+pub fn ClientCore::spent_counts(self : ClientCore) -> Map[String, Int64] {
+  let out : Map[String, Int64] = Map::new()
+  for w in self.md_stores.default_store.work() {
+    if w.0 == "md.kept_rows" || w.0 == "md.kept_bytes" || w.0 == "md.trees" {
+      out.set(w.0, w.1)
+    }
+  }
+  out.set("md.math", views::math_drawn_work().0)
   out
 }
 

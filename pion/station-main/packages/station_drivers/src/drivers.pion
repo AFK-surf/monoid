@@ -1,6 +1,6 @@
 import "station_common"
-// Pure Pion CLI argv / environment / config / bridge builders for all 11 runtimes:
-//   claude, codex, agy, cursor, copilot, pi, acp, dsh, devin, grok, hermes.
+// Pure Pion CLI argv / environment / config / bridge builders for all 12 runtimes:
+//   claude, codex, agy, cursor, copilot, pi, acp, dsh, devin, grok, hermes, kiro, fx.
 //
 // Security invariant:
 // - Never writes third-party managed MCP configs or secrets into any runtime driver's
@@ -56,6 +56,24 @@ pub let NO_LOCAL_TOOLS_ALLOWED : Array[String] = ["mcp__stillfail__chat_post", "
 
 pub let NO_LOCAL_TOOLS_REFUSAL : String = "external plugin chats require a runtime that runs without local shell or file tools (claude)"
 
+fn encode_uri_component(s : String) -> String {
+  let bytes = s.to_bytes()
+  let hex = "0123456789ABCDEF".to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int() & 0xFF
+    let unreserved = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 126
+    if unreserved {
+      sb.write_byte(bytes[i])
+    } else {
+      sb.write_byte(37 as Byte)
+      sb.write_byte(hex[(b >> 4) & 0x0F])
+      sb.write_byte(hex[b & 0x0F])
+    }
+  }
+  sb.to_string()
+}
+
 pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   if !is_local_mcp_url(opts.mcp_url) {
     return Err("claude: mcp_url must be a local loopback address")
@@ -73,21 +91,59 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   let mcp_config = if opts.text_only {
     base_codec::json_obj([("mcpServers", base_codec::json_obj([]))])
   } else {
-    base_codec::json_obj([
+    let base_url = if station_common::str_has_suffix(opts.mcp_url, "/mcp/core") {
+      str_slice_bytes(opts.mcp_url, 0, opts.mcp_url.to_bytes().length() - 5)
+    } else {
+      opts.mcp_url
+    }
+    let auth_headers = base_codec::json_obj([("Authorization", base_codec::json_str("Bearer ${" + MCP_TOKEN_VAR + "}"))])
+    let srv_entries : Array[(String, base_codec::Json)] = [
       (
-        "mcpServers",
+        "stillfail",
         base_codec::json_obj([
-          (
-            "stillfail",
-            base_codec::json_obj([
-              ("type", base_codec::json_str("http")),
-              ("url", base_codec::json_str(opts.mcp_url)),
-              ("headers", base_codec::json_obj([("Authorization", base_codec::json_str("Bearer ${" + MCP_TOKEN_VAR + "}"))])),
-            ]),
-          ),
+          ("type", base_codec::json_str("http")),
+          ("url", base_codec::json_str(base_url + "/core")),
+          ("headers", auth_headers),
         ]),
       ),
-    ])
+    ]
+    if !opts.no_local_tools {
+      let seen : Array[String] = []
+      // (`[<display>=]<server>[@<station>]`: shown as `sf-<display>`; another station's server, its route pinned to
+      // that station for this process's life)
+      for i in 0..<opts.mcp_servers.length() {
+        let srv = opts.mcp_servers[i]
+        let name = srv.split("@")[0].split("=")[0]
+        if name == "" || name == "stillfail" || seen.contains(name) {
+          continue
+        }
+        seen.push(name)
+        srv_entries.push(
+          (
+            "sf-" + name,
+            base_codec::json_obj([
+              ("type", base_codec::json_str("http")),
+              ("url", base_codec::json_str(base_url + "/x/" + encode_uri_component(srv))),
+              ("headers", auth_headers),
+            ]),
+          ),
+        )
+      }
+      // (the workspace's plugins on a mount of their own, never `stillfail`'s: `CLAUDE_PLUGINS_MOUNT`)
+      if opts.plugin_tools {
+        srv_entries.push(
+          (
+            CLAUDE_PLUGINS_MOUNT,
+            base_codec::json_obj([
+              ("type", base_codec::json_str("http")),
+              ("url", base_codec::json_str(base_url + "/plugins")),
+              ("headers", auth_headers),
+            ]),
+          ),
+        )
+      }
+    }
+    base_codec::json_obj([("mcpServers", base_codec::json_obj(srv_entries))])
   }
   let mcp_config_str = base_codec::json_stringify(mcp_config)
   let model = match opts.model {
@@ -766,6 +822,72 @@ pub fn agy_experiments_failed(log_text : String) -> Bool {
     }
   }
   failed
+}
+
+/// Whether `line` of an Antigravity CLI log is an error or a warning (`E1210 …`, `W1210 …`; `F` too where `fatal`).
+fn agy_log_level_line(line : String, fatal : Bool) -> Bool {
+  if line.length() < 6 || line.code_unit_at(5) != 32 {
+    return false
+  }
+  let c = line.code_unit_at(0)
+  if c != 69 && c != 87 && !(fatal && c == 70) {
+    return false
+  }
+  for i in 1..<5 {
+    let d = line.code_unit_at(i)
+    if d < 48 || d > 57 {
+      return false
+    }
+  }
+  true
+}
+
+/// The line of an Antigravity CLI process's startup log (`--log-file`) saying it could not dial its model service,
+/// before it opened a conversation; None for any other (agy.ts `agyUnreached`, one rule for both stations): only an
+/// error or warning naming a dial that failed to its model service, a `googleapis.com` host (Code Assist for
+/// subscriptions, the Gemini API for keys). A dial that failed to any other host (a person's own MCP server, a proxy)
+/// or to this machine (the station's own tools) does not keep it from opening, so it never gives an opening up.
+pub fn agy_unreached(log_text : String) -> Option[String] {
+  let mut found : Option[String] = None
+  for line in log_text.split("\n") {
+    if line.contains("Created conversation") {
+      return None
+    }
+    if found.is_some() || !agy_log_level_line(line, false) {
+      continue
+    }
+    if !line.contains("dial tcp") && !line.contains("i/o timeout") && !line.contains("connection refused") {
+      continue
+    }
+    if !line.contains("googleapis.com") {
+      continue
+    }
+    if line.contains("127.0.0.1") || line.contains("localhost") || line.contains("[::1]") || line.contains("unix:") {
+      continue
+    }
+    let at = line.index_of("] ")
+    let rest = if at >= 0 { line.slice(at + 2, line.length()) } else { line }
+    let said = rest.trim()
+    found = Some(if said.length() > 300 { said.slice(0, 300) } else { said })
+  }
+  found
+}
+
+/// The error and warning lines an Antigravity CLI startup log ended on (at most 12, 300 characters each): what an
+/// opening given up before it opened is logged with (agy.ts `agyUnopenedLines`).
+pub fn agy_unopened_lines(log_text : String) -> Array[String] {
+  let all : Array[String] = []
+  for line in log_text.split("\n") {
+    if agy_log_level_line(line, true) {
+      all.push(if line.length() > 300 { line.slice(0, 300) } else { line })
+    }
+  }
+  let from = if all.length() > 12 { all.length() - 12 } else { 0 }
+  let out : Array[String] = []
+  for i in from..<all.length() {
+    out.push(all[i])
+  }
+  out
 }
 
 pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
@@ -1881,7 +2003,7 @@ pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   })
 }
 
-/// Unified dispatcher across all 11 concrete runtime kinds (+ shared ACP layer).
+/// Unified dispatcher across all 12 concrete runtime kinds (+ shared ACP layer).
 pub fn build_driver_launch(runtime : RuntimeKind, opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   // (an external user's chat runs only where no shell or file tool can be turned off for certain: Claude Code)
   if opts.no_local_tools && runtime != RuntimeKind::Claude {
@@ -1899,5 +2021,6 @@ pub fn build_driver_launch(runtime : RuntimeKind, opts : OpenOptions) -> Result[
     RuntimeKind::Grok => build_grok_launch(opts)
     RuntimeKind::Hermes => build_hermes_launch(opts)
     RuntimeKind::Kiro => build_kiro_launch(opts)
+    RuntimeKind::Fx => build_fx_launch(opts)
   }
 }

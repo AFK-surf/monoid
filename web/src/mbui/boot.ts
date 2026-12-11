@@ -121,6 +121,16 @@ export function fetchedAhead(src: string): Promise<void> {
   });
 }
 
+/** Read an optional app asset. Use the app's fallback if the fetch or the body read fails. */
+export async function fetchOptionalAsset(url: string): Promise<Uint8Array | null> {
+  try {
+    const response = await fetch(url);
+    return response.ok ? new Uint8Array(await response.arrayBuffer()) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The mark faded out on the bare ground before the app runs, so it is never drawn over what the app draws: the app's
  *  first screen then comes in by its own fade from that same ground. At once where it was not seen yet (a load from
  *  the cache, still in its first 240 ms), where motion is reduced or where the page is not shown. */

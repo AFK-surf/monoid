@@ -10,7 +10,9 @@ import { Core } from "../core.ts";
 import { HostError } from "../error.ts";
 import type { BindOptions, Iroh } from "../iroh.ts";
 import { type BoundEndpoint, wrapIroh } from "../iroh-bindings.ts";
-import { SOCKET_PING, SOCKET_PING_MS, type DbRange, type DuplexSocket, type Host, type HttpRequest, type HttpResponse, type Pull, type Sql, type SqlRow, type SqlValue, type StreamResponse, SqlError, sqlError } from "../host.ts";
+import { SOCKET_PING, SOCKET_PING_MS, type DbRange, type DuplexSocket, type Host, type HttpRequest, type HttpResponse, type Pull, type Sql, type SqlMeterTable, type SqlTurnTop, type StreamResponse, type SqlError } from "../host.ts";
+import { type WasmCapi, type WasmDb, WasmSql, WEB_METER, setWebSqlStrict, webSqlError } from "./wasm-sql.ts";
+export { type WasmCapi, type WasmDb, type WasmStmt, WasmSql, WEB_METER, setWebSqlStrict, wasmCapiOf } from "./wasm-sql.ts";
 import { t } from "../i18n.ts";
 import type { ClientId, CoreMessage } from "../protocol.ts";
 import { service } from "../trace.ts";
@@ -30,10 +32,6 @@ const RECORDS = "records";
 /// What client/iroh-wasm's module gives (web/src/core/iroh-pkg).
 export type IrohModule = { bind(options: { secretKey: Uint8Array; relayUrls: string[]; relayEntries?: { entry: string; relay: string }[]; relayAllowlist?: string[]; relayToken?: string; backupKeepAliveMs?: number; backupIdleMs?: number }): Promise<unknown> };
 
-/// What the core uses of SQLite's WASM build (`@sqlite.org/sqlite-wasm`, its oo1 API), as worker.ts loads it: a
-/// database on the pool of OPFS files (`opfs-sahpool`), and one in memory.
-export type WasmDb = { exec(sql: string): unknown; prepare(sql: string): WasmStmt; changes(): number; close(): void };
-export type WasmStmt = { bind(params: readonly SqlValue[]): WasmStmt; step(): boolean; get(into: unknown[]): unknown[]; reset(clearBindings?: boolean): WasmStmt; finalize(): void };
 export type WasmSqlite = {
   /// A database file in the pool by its path, made if it is not there.
   open(path: string): WasmDb;
@@ -42,122 +40,9 @@ export type WasmSqlite = {
   unlink(path: string): boolean;
   /// Room in the pool for this many files more than it holds.
   reserve(files: number): Promise<void>;
+  capi?: WasmCapi;
 };
 
-/// SQLite's error in the browser: a write OPFS refused (SQLITE_IOERR: the origin's quota is used up, as a rule) is
-/// taken for no room left.
-function webSqlError(e: unknown): SqlError {
-  const err = sqlError(e);
-  const code = (e as { resultCode?: unknown } | null)?.resultCode;
-  if (err.kind === "other" && typeof code === "number" && (code & 0xff) === 10) return new SqlError(err.message, "full");
-  return err;
-}
-
-/// Most prepared statements kept per database (LRU; oldest finalized when exceeded).
-const MAX_STATEMENTS = 256;
-
-/// An account's database in SQLite's WASM build: statements prepared once and kept (LRU-bounded).
-export class WasmSql implements Sql {
-  readonly #db: WasmDb;
-  readonly #statements = new Map<string, WasmStmt>();
-  #closed = false;
-
-  constructor(db: WasmDb) {
-    this.#db = db;
-  }
-
-  /// A statement prepared (reading the schema, so a damaged file fails here first): fails as SqlError.
-  #prepare(sql: string): WasmStmt {
-    let s = this.#statements.get(sql);
-    if (s) {
-      this.#statements.delete(sql);
-      this.#statements.set(sql, s);
-      return s;
-    }
-    try {
-      s = this.#db.prepare(sql);
-    } catch (e) {
-      throw webSqlError(e);
-    }
-    while (this.#statements.size >= MAX_STATEMENTS) {
-      const oldestKey = this.#statements.keys().next().value as string;
-      const oldest = this.#statements.get(oldestKey)!;
-      this.#statements.delete(oldestKey);
-      try {
-        oldest.finalize();
-      } catch {
-        // An errored statement can report its prior error on finalize; eviction must still finish.
-      }
-    }
-    this.#statements.set(sql, s);
-    return s;
-  }
-
-  exec(sql: string): void {
-    try {
-      this.#db.exec(sql);
-    } catch (e) {
-      throw webSqlError(e);
-    }
-  }
-
-  run(sql: string, params: readonly SqlValue[] = []): number {
-    const s = this.#prepare(sql);
-    let failed = false;
-    try {
-      if (params.length > 0) s.bind(params);
-      s.step();
-      return this.#db.changes();
-    } catch (e) {
-      failed = true;
-      throw webSqlError(e);
-    } finally {
-      try {
-        s.reset(true);
-      } catch (e) {
-        if (!failed) throw webSqlError(e);
-      }
-    }
-  }
-
-  all(sql: string, params: readonly SqlValue[] = []): SqlRow[] {
-    const s = this.#prepare(sql);
-    const rows: SqlRow[] = [];
-    let failed = false;
-    try {
-      if (params.length > 0) s.bind(params);
-      while (s.step()) rows.push(s.get([]) as SqlRow);
-      return rows;
-    } catch (e) {
-      failed = true;
-      throw webSqlError(e);
-    } finally {
-      try {
-        s.reset(true);
-      } catch (e) {
-        if (!failed) throw webSqlError(e);
-      }
-    }
-  }
-
-  close(): void {
-    if (this.#closed) return;
-    this.#closed = true;
-    for (const s of this.#statements.values()) {
-      try {
-        s.finalize();
-      } catch {
-        // Ignore finalize errors so remaining statements and the db handle are still closed.
-      }
-    }
-    this.#statements.clear();
-    try {
-      this.#db.close();
-    } catch {
-      // Closing a damaged or already-closed handle must not leak a raw SQLite3Error.
-    }
-  }
-}
 
 const failed = (e: unknown) => new HostError(e instanceof Error ? e.message : e instanceof DOMException ? e.message : String(e));
 
@@ -475,6 +360,18 @@ export class WebHost implements Host {
   }
 
   /// An account's database: `/<name>.sqlite3` in the pool of OPFS files (room made for it and its journal).
+  sqlMeter(take = false): SqlMeterTable {
+    return WEB_METER.table(take);
+  }
+
+  sqlTurn(ms: number): SqlTurnTop {
+    return WEB_METER.turn(performance.now() - ms);
+  }
+
+  sqlStrict(steps: number): void {
+    setWebSqlStrict(steps);
+  }
+
   openDb(name: string): Effect.Effect<Sql, HostError | SqlError> {
     return Effect.tryPromise({
       try: async () => {
@@ -491,7 +388,7 @@ export class WebHost implements Host {
           } catch {}
           throw e;
         }
-        const sql = new WasmSql(db);
+        const sql = new WasmSql(db, sqlite.capi);
         this.#open.get(name)?.close();
         this.#open.set(name, sql);
         return sql as Sql;
@@ -507,7 +404,7 @@ export class WebHost implements Host {
   }
 
   memoryDb(): Sql | undefined {
-    return this.#loaded ? new WasmSql(this.#loaded.memory()) : undefined;
+    return this.#loaded ? new WasmSql(this.#loaded.memory(), this.#loaded.capi) : undefined;
   }
 
   deleteDb(name: string): Effect.Effect<void, HostError> {

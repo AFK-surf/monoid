@@ -897,7 +897,7 @@ test "wide: a downloading update's ring sits in the middle of its key, as the fi
 }
 
 ///|
-test "wide: a newer build of the desktop app ready: 重启更新 sits in the rail above the ＋ key, stays in the closed rail when folded, and leaves the page bar unshifted" {
+test "wide: a newer build of the desktop app ready: 重启更新 sits in the rail above the workspace key, stays in the closed rail when folded, and leaves the page bar unshifted" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
   t.key(ui::key_of_char('\\'), mods=ui::mod_cmd)
@@ -911,20 +911,20 @@ test "wide: a newer build of the desktop app ready: 重启更新 sits in the rai
   t.frame()
   t.frame()
   let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="重启更新")).rect
-  let (px, py, pw, _) = collections::opt_unwrap(t.query(.Button, label="新建 workspace、添加账号")).rect
-  if !((x + w / 2.0 - (px + pw / 2.0)).abs() < 0.5) { panic("assertion failed at wide_rail_wbtest.mbt:977: 更新 mid \{dmath::format_double_shortest(x + w / 2.0)}, ＋ mid \{dmath::format_double_shortest(px + pw / 2.0)}") }
-  if !(y + h <= py && py - (y + h) <= 20.0) { panic("assertion failed at wide_rail_wbtest.mbt:978: 更新 bottom \{dmath::format_double_shortest(y + h)}, ＋ top \{dmath::format_double_shortest(py)}") }
-  // folded: stays in the closed rail above ＋, page bar title does not shift right for a floating update key
+  let (px, py, pw, _) = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
+  if !((x + w / 2.0 - (px + pw / 2.0)).abs() < 0.5) { panic("assertion failed at wide_rail_wbtest.mbt:977: 更新 mid \{dmath::format_double_shortest(x + w / 2.0)}, workspace mid \{dmath::format_double_shortest(px + pw / 2.0)}") }
+  if !(y + h <= py && py - (y + h) <= 20.0) { panic("assertion failed at wide_rail_wbtest.mbt:978: 更新 bottom \{dmath::format_double_shortest(y + h)}, workspace top \{dmath::format_double_shortest(py)}") }
+  // folded: stays in the closed rail above the workspace, page bar title does not shift right for a floating update key
   t.key(ui::key_of_char('\\'), mods=ui::mod_cmd)
   t.move_to(1000.0, 400.0)
   t.run_for(ui::move_most_ms)
   let (fx, fy, fw, fh) = collections::opt_unwrap(t.query(.Button, label="重启更新")).rect
-  let (fpx, fpy, fpw, _) = collections::opt_unwrap(t.query(.Button, label="新建 workspace、添加账号")).rect
-  if !((fx + fw / 2.0 - (fpx + fpw / 2.0)).abs() < 0.5) { panic("assertion failed at wide_rail_wbtest.mbt:985: folded 更新 mid \{dmath::format_double_shortest(fx + fw / 2.0)}, ＋ mid \{dmath::format_double_shortest(fpx + fpw / 2.0)}") }
-  if !(fy + fh <= fpy && fpy - (fy + fh) <= 20.0) { panic("assertion failed at wide_rail_wbtest.mbt:986: folded 更新 bottom \{dmath::format_double_shortest(fy + fh)}, ＋ top \{dmath::format_double_shortest(fpy)}") }
+  let (fpx, fpy, fpw, _) = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
+  if !((fx + fw / 2.0 - (fpx + fpw / 2.0)).abs() < 0.5) { panic("assertion failed at wide_rail_wbtest.mbt:985: folded 更新 mid \{dmath::format_double_shortest(fx + fw / 2.0)}, workspace mid \{dmath::format_double_shortest(fpx + fpw / 2.0)}") }
+  if !(fy + fh <= fpy && fpy - (fy + fh) <= 20.0) { panic("assertion failed at wide_rail_wbtest.mbt:986: folded 更新 bottom \{dmath::format_double_shortest(fy + fh)}, workspace top \{dmath::format_double_shortest(fpy)}") }
   let folded_title = collections::opt_unwrap(t.rect_of("整理发布清单"))
   if !(folded_title.0 == base_folded_title.0) { panic("assert_eq failed at wide_rail_wbtest.mbt:988: folded title shifted: \{repr_tuple([dmath::format_double_shortest(folded_title.0), dmath::format_double_shortest(folded_title.1), dmath::format_double_shortest(folded_title.2), dmath::format_double_shortest(folded_title.3)])} vs \{repr_tuple([dmath::format_double_shortest(base_folded_title.0), dmath::format_double_shortest(base_folded_title.1), dmath::format_double_shortest(base_folded_title.2), dmath::format_double_shortest(base_folded_title.3)])}") }
-  // shown a while: 更新 remains in the rail above ＋, the bar starting past the peeking sidebar with its own 12
+  // shown a while: 更新 remains in the rail above the workspace, the bar starting past the peeking sidebar with its own 12
   let (rx, ry, rw, rh) = collections::opt_unwrap(t.query(.Button, label="文件")).rect
   t.move_to(rx + rw / 2.0, ry + rh / 2.0)
   t.run_for(sfdesk::peek_enter_ms)
@@ -972,7 +972,7 @@ test "wide: 重启更新 a mark alone, its tip as the pointer rests on it says w
 }
 
 ///|
-test "wide: under a phone's status bar, 重启更新 sits in the rail above the ＋ key and applies on press" {
+test "wide: under a phone's status bar, 重启更新 sits in the rail above the workspace key and applies on press" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":32,\"bottom\":0,\"left\":0,\"right\":0}}")
@@ -982,9 +982,9 @@ test "wide: under a phone's status bar, 重启更新 sits in the rail above the 
   t.run_for(ui::move_most_ms)
   let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="重启更新")).rect
   if !(y >= 32.0) { panic("assertion failed at wide_rail_wbtest.mbt:1046: \{dmath::format_double_shortest(y)}") }
-  let (px, py, pw, _) = collections::opt_unwrap(t.query(.Button, label="新建 workspace、添加账号")).rect
-  if !((x + w / 2.0 - (px + pw / 2.0)).abs() < 0.5) { panic("assertion failed at wide_rail_wbtest.mbt:1048: 更新 mid \{dmath::format_double_shortest(x + w / 2.0)}, ＋ mid \{dmath::format_double_shortest(px + pw / 2.0)}") }
-  if !(y + h <= py && py - (y + h) <= 20.0) { panic("assertion failed at wide_rail_wbtest.mbt:1049: 更新 bottom \{dmath::format_double_shortest(y + h)}, ＋ top \{dmath::format_double_shortest(py)}") }
+  let (px, py, pw, _) = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
+  if !((x + w / 2.0 - (px + pw / 2.0)).abs() < 0.5) { panic("assertion failed at wide_rail_wbtest.mbt:1048: 更新 mid \{dmath::format_double_shortest(x + w / 2.0)}, workspace mid \{dmath::format_double_shortest(px + pw / 2.0)}") }
+  if !(y + h <= py && py - (y + h) <= 20.0) { panic("assertion failed at wide_rail_wbtest.mbt:1049: 更新 bottom \{dmath::format_double_shortest(y + h)}, workspace top \{dmath::format_double_shortest(py)}") }
   // pressed: still.fail cloud asked now (none newer than the one ready), then it is put in place (update_go)
   t.tap(x + w / 2.0, y + h / 2.0)
   if !(t.update_asked() == ["fetch stillfail-beta-0.1.9999.apk false", "apply"]) { panic("assert_eq failed at wide_rail_wbtest.mbt:1052") }
@@ -1180,9 +1180,9 @@ test "wide: the sidebar folded, 更新 in the closed rail says what it offers as
   t.move_to(1000.0, 400.0)
   t.run_for(ui::move_most_ms)
   let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label=update_said_now())).rect
-  let (px, py, pw, _) = collections::opt_unwrap(t.query(.Button, label="新建 workspace、添加账号")).rect
-  if !((x + w / 2.0 - (px + pw / 2.0)).abs() < 0.5) { panic("assertion failed at wide_rail_wbtest.mbt:1249: folded 更新 mid \{dmath::format_double_shortest(x + w / 2.0)}, ＋ mid \{dmath::format_double_shortest(px + pw / 2.0)}") }
-  if !(y + h <= py && py - (y + h) <= 20.0) { panic("assertion failed at wide_rail_wbtest.mbt:1250: folded 更新 bottom \{dmath::format_double_shortest(y + h)}, ＋ top \{dmath::format_double_shortest(py)}") }
+  let (px, py, pw, _) = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
+  if !((x + w / 2.0 - (px + pw / 2.0)).abs() < 0.5) { panic("assertion failed at wide_rail_wbtest.mbt:1249: folded 更新 mid \{dmath::format_double_shortest(x + w / 2.0)}, workspace mid \{dmath::format_double_shortest(px + pw / 2.0)}") }
+  if !(y + h <= py && py - (y + h) <= 20.0) { panic("assertion failed at wide_rail_wbtest.mbt:1250: folded 更新 bottom \{dmath::format_double_shortest(y + h)}, workspace top \{dmath::format_double_shortest(py)}") }
   let tip = fn() { collections::arr_iter(t.words()).any(fn(s) { s.0 == update_tip_now() }) }
   t.move_to(x + w / 2.0, y + h / 2.0)
   t.run_for(sf::tip_delay_ms + ui::move_most_ms)
@@ -1193,8 +1193,8 @@ test "wide: the sidebar folded, 更新 in the closed rail says what it offers as
 }
 
 ///|
-test "wide: update key stacks cleanly with transfers in the rail above ＋, and station updates stay in the rail across sidebars and when folded" {
-  // 1) Transfers + app update both active: stacked cleanly above ＋ without overlap
+test "wide: update key stacks cleanly with transfers in the rail above the workspace, and station updates stay in the rail across sidebars and when folded" {
+  // 1) Transfers + app update both active: stacked cleanly above the workspace without overlap
   let t = wide_tester([], mode="chat", before=fn(_) {
     sffixture::fix_every_transfer("ws1/st1", "s-c1", sffixture::fix_docs)
   })
@@ -1202,14 +1202,14 @@ test "wide: update key stacks cleanly with transfers in the rail above ＋, and 
   sffixture::fixture_update_goes("0.1.9999", "ready", away=false)
   t.run_for(ui::move_most_ms)
   let (ux, uy, uw, uh) = collections::opt_unwrap(t.query(.Button, label="重启更新")).rect
-  let (px, py, pw, _) = collections::opt_unwrap(t.query(.Button, label="新建 workspace、添加账号")).rect
+  let (px, py, pw, _) = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
   let transfer_btn = collections::opt_unwrap(t.query(.Button, has="个传输"))
   let (tx, ty, tw, th) = transfer_btn.rect
-  if !((ux + uw / 2.0 - (px + pw / 2.0)).abs() < 0.5) { panic("assertion failed at wide_rail_wbtest.mbt:1273: update aligned with ＋") }
-  if !((tx + tw / 2.0 - (px + pw / 2.0)).abs() < 0.5) { panic("assertion failed at wide_rail_wbtest.mbt:1274: transfers aligned with ＋") }
+  if !((ux + uw / 2.0 - (px + pw / 2.0)).abs() < 0.5) { panic("assertion failed at wide_rail_wbtest.mbt:1273: update aligned with the workspace") }
+  if !((tx + tw / 2.0 - (px + pw / 2.0)).abs() < 0.5) { panic("assertion failed at wide_rail_wbtest.mbt:1274: transfers aligned with the workspace") }
   if !(ty + th <= uy && uy + uh <= py) { panic("assertion failed at wide_rail_wbtest.mbt:1275: transfers \{dmath::format_double_shortest(ty + th)} <= update \{dmath::format_double_shortest(uy)}..\{dmath::format_double_shortest(uy + uh)} <= ＋ \{dmath::format_double_shortest(py)}") }
 
-  // 2) Station updates alone: in the rail above ＋, stays visible on files sidebar and when folded
+  // 2) Station updates alone: in the rail above the workspace, stays visible on files sidebar and when folded
   let ts = wide_tester([], mode="home-station-updates")
   ts.run_for(ui::move_most_ms)
   let station_icons = match ui::view_tree() {
@@ -1220,9 +1220,9 @@ test "wide: update key stacks cleanly with transfers in the rail above ＋, and 
   if !(collections::arr_iter(station_icons).any(fn(m) { m.contains("icon/update") })) { panic("assertion failed at wide_rail_wbtest.mbt:1285: rail station update uses update icon: \{repr_array(collections::arr_map(station_icons, fn(x) { utf16::debug_quote(x) }))}") }
   if !(!collections::arr_iter(station_icons).any(fn(m) { m.contains("icon/download") })) { panic("assertion failed at wide_rail_wbtest.mbt:1286: rail station update must not use download icon: \{repr_array(collections::arr_map(station_icons, fn(x) { utf16::debug_quote(x) }))}") }
   let (sx, sy, sw, sh) = collections::opt_unwrap(ts.query(.Button, has="台 station 有新版本")).rect
-  let (spx, spy, spw, _) = collections::opt_unwrap(ts.query(.Button, label="新建 workspace、添加账号")).rect
-  if !((sx + sw / 2.0 - (spx + spw / 2.0)).abs() < 0.5) { panic("assertion failed at wide_rail_wbtest.mbt:1289: station update aligned with ＋") }
-  if !(sy + sh <= spy && spy - (sy + sh) <= 20.0) { panic("assertion failed at wide_rail_wbtest.mbt:1290: station update above ＋") }
+  let (spx, spy, spw, _) = collections::opt_unwrap(ts.query(.Button, label="星火工作室")).rect
+  if !((sx + sw / 2.0 - (spx + spw / 2.0)).abs() < 0.5) { panic("assertion failed at wide_rail_wbtest.mbt:1289: station update aligned with the workspace") }
+  if !(sy + sh <= spy && spy - (sy + sh) <= 20.0) { panic("assertion failed at wide_rail_wbtest.mbt:1290: station update above the workspace") }
   ts.click(.Button, label="文件")
   ts.run_for(ui::move_most_ms)
   if !(ts.query(.Button, has="台 station 有新版本") is Some(_)) { panic("assertion failed at wide_rail_wbtest.mbt:1293: station update stays in rail on files sidebar") }
@@ -1261,14 +1261,14 @@ test "wide: stale build card suppresses duplicate rail app-update button while o
   // Open chats sidebar: only the stale-build card button (no duplicate rail key)
   let open_btn = collections::opt_unwrap(t.query(.Button, label="重启更新")).rect
   if !(open_btn.0 > 48.0) { panic("assertion failed at wide_rail_wbtest.mbt:1339: open: card button sits in sidebar, not rail: \{repr_tuple([dmath::format_double_shortest(open_btn.0), dmath::format_double_shortest(open_btn.1), dmath::format_double_shortest(open_btn.2), dmath::format_double_shortest(open_btn.3)])}") }
-  // Folded (not peeking): stale-build card hidden, rail update key appears above ＋
+  // Folded (not peeking): stale-build card hidden, rail update key appears above the workspace
   t.key(ui::key_of_char('\\'), mods=ui::mod_cmd)
   t.move_to(1000.0, 400.0)
   t.run_for(ui::move_most_ms)
   let folded_btn = collections::opt_unwrap(t.query(.Button, label="重启更新")).rect
-  let (px, py, pw, _) = collections::opt_unwrap(t.query(.Button, label="新建 workspace、添加账号")).rect
-  if !((folded_btn.0 + folded_btn.2 / 2.0 - (px + pw / 2.0)).abs() < 0.5) { panic("assertion failed at wide_rail_wbtest.mbt:1346: folded: rail key aligned with ＋") }
-  if !(folded_btn.1 + folded_btn.3 <= py) { panic("assertion failed at wide_rail_wbtest.mbt:1347: folded: rail key above ＋") }
+  let (px, py, pw, _) = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
+  if !((folded_btn.0 + folded_btn.2 / 2.0 - (px + pw / 2.0)).abs() < 0.5) { panic("assertion failed at wide_rail_wbtest.mbt:1346: folded: rail key aligned with the workspace") }
+  if !(folded_btn.1 + folded_btn.3 <= py) { panic("assertion failed at wide_rail_wbtest.mbt:1347: folded: rail key above the workspace") }
   // Peeking while folded: card is visible in peeking sidebar again, so rail app-update key suppresses to avoid duplicates
   let (rx, ry, rw, rh) = collections::opt_unwrap(t.query(.Button, label="文件")).rect
   t.move_to(rx + rw / 2.0, ry + rh / 2.0)

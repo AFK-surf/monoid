@@ -131,12 +131,34 @@ test("blackbox HTTP: the machine's sessions are listed with the station session 
     // What the second chat ran before under Codex (another account's runtime session of it, runtime_sessions).
     const codexId = "22222222-aaaa-bbbb-cccc-000000000002";
     const w = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 10000 });
-    try { w.prepare("INSERT INTO runtime_sessions (session_key, id, at, runtime) VALUES (?, ?, ?, ?)").run(other.key, codexId, 1, "codex"); } finally { w.close(); }
+    // Beside them (as machine-sessions.test.ts has them): two older chats that ran the first's runtime session too (the
+    // newest one owns it), one now on Codex whose Claude Code session (its runtime history saying no runtime, its
+    // original runtime Claude Code) owns a transcript, and 200 chats of other sessions.
+    const inherited = "55555555-aaaa-bbbb-cccc-000000000005";
+    try {
+      w.prepare("INSERT INTO runtime_sessions (session_key, id, at, runtime) VALUES (?, ?, ?, ?)").run(other.key, codexId, 1, "codex");
+      const cols = w.prepare("PRAGMA table_info(sessions)").all() as { name: string; notnull: number; dflt_value: unknown }[];
+      const required = cols.filter((c) => c.notnull && c.dflt_value === null).map((c) => c.name);
+      const put = (key: string, runtime: string, id: string | null, at: number) => {
+        const row: Record<string, unknown> = { key, connect: "ds", runtime, profile: "cc", runtime_session_id: id, workspace: home, token: key, created_at: at, last_active_at: at };
+        for (const c of required) if (!(c in row)) row[c] = "";
+        const names = Object.keys(row);
+        w.prepare(`INSERT INTO sessions (${names.join(",")}) VALUES (${names.map(() => "?").join(",")})`).run(...(names.map((n) => row[n]) as any[]));
+      };
+      w.exec("BEGIN IMMEDIATE");
+      put("earlier-first", "claude", owned.id, 10);
+      put("earlier-last", "claude", owned.id, 10);
+      put("inherited-runtime", "codex", inherited, 40);
+      w.prepare("UPDATE sessions SET original_runtime = 'claude' WHERE key = ?").run("inherited-runtime");
+      w.prepare("INSERT INTO runtime_sessions (session_key, id, at, runtime) VALUES (?, ?, ?, NULL)").run("inherited-runtime", inherited, 1);
+      for (let i = 0; i < 200; i++) put(`unrelated-${i}`, "claude", `other-${i}`, 100 + i);
+      w.exec("COMMIT");
+    } finally { w.close(); }
     const unowned = "44444444-aaaa-bbbb-cccc-000000000004";
     const huge = "33333333-aaaa-bbbb-cccc-000000000003";
     const project = join(home, ".claude", "projects", "proj");
     mkdirSync(project, { recursive: true });
-    for (const id of [owned.id, unowned]) writeFileSync(join(project, `${id}.jsonl`), `${JSON.stringify({ type: "user", cwd: home, message: { content: "hello" } })}\n`);
+    for (const id of [owned.id, unowned, inherited]) writeFileSync(join(project, `${id}.jsonl`), `${JSON.stringify({ type: "user", cwd: home, message: { content: "hello" } })}\n`);
     const day = join(home, ".codex", "sessions", "2026", "09", "02");
     mkdirSync(day, { recursive: true });
     writeFileSync(join(day, `rollout-2026-09-02T00-00-00-${codexId}.jsonl`), [
@@ -155,6 +177,7 @@ test("blackbox HTTP: the machine's sessions are listed with the station session 
     assert.deepEqual(owners, {
       [`claude:${owned.id}`]: owned.key,
       [`claude:${unowned}`]: null,
+      [`claude:${inherited}`]: "inherited-runtime",
       [`codex:${codexId}`]: other.key,
       [`codex:${huge}`]: null,
     });

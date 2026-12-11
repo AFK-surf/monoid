@@ -41,6 +41,9 @@ mod net;
 mod screen_dgram;
 mod screen_tap;
 mod sql;
+mod sql_meter;
+#[cfg(test)]
+mod sql_tests;
 mod tar;
 mod tls;
 mod zstd_ops;
@@ -186,8 +189,15 @@ pub(crate) struct Inner {
     pub(crate) fetches: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<()>>>,
     pub(crate) handles: Mutex<HashMap<u64, Handle>>,
     pub(crate) next: AtomicU64,
-    /// The accounts' databases open, by id, with their files.
-    pub(crate) sqls: Mutex<HashMap<u64, (Option<PathBuf>, rusqlite::Connection)>>,
+    /// The accounts' databases open, by id, with their files: each with a lock of its own (sql.rs `Sqls`).
+    pub(crate) sqls: sql::Sqls,
+    /// What the statements of the connections closed since the last take cost, by fingerprint (`sql.meter`): each
+    /// open connection keeps its own (sql.rs `Conn`), merged in as it closes.
+    pub(crate) closed: Mutex<sql_meter::Sums>,
+    /// Whether the core's app has messages waiting (`sf_shell_set_waiting`), for a budget that gives way to them.
+    pub(crate) waiting: Arc<sql_meter::Waiting>,
+    /// A test's ceiling on every statement's steps outside a step (`sql.meter {strict}`); 0 none.
+    pub(crate) strict: AtomicU64,
     /// Open SQLite connection count (`sqls.len()`), read lock-free by `stats_json` so stats never wait on SQLite I/O.
     pub(crate) sqls_count: AtomicUsize,
     /// Files being read a part at a time (`text.open`), by id.
@@ -556,7 +566,7 @@ impl Shell {
         let http_follow = Mutex::new(http_client(&tls, true));
         let db = Arc::new(Mutex::new(DbHandle { path: dir.join("core.db"), conn: None }));
         let adb = adb::Adb::new(dir.clone());
-        let inner = Arc::new(Inner { complete, ctx: Ctx(ctx), dir, disk: Mutex::new(jobs), db, tls, tls_h1, http, http_follow, entries: Mutex::default(), fetches: Mutex::default(), handles: Mutex::default(), next: AtomicU64::new(1), sqls: Mutex::default(), sqls_count: AtomicUsize::new(0), texts: Mutex::default(), open_wait, say: Mutex::default(), media: Mutex::default(), adb, demuxes: Mutex::default(), inputs: Mutex::default(), routed: Mutex::default() });
+        let inner = Arc::new(Inner { complete, ctx: Ctx(ctx), dir, disk: Mutex::new(jobs), db, tls, tls_h1, http, http_follow, entries: Mutex::default(), fetches: Mutex::default(), handles: Mutex::default(), next: AtomicU64::new(1), sqls: Mutex::default(), closed: Mutex::default(), waiting: Arc::default(), strict: AtomicU64::new(0), sqls_count: AtomicUsize::new(0), texts: Mutex::default(), open_wait, say: Mutex::default(), media: Mutex::default(), adb, demuxes: Mutex::default(), inputs: Mutex::default(), routed: Mutex::default() });
         STATS.lock().unwrap().shells.push(Arc::downgrade(&inner));
         Ok(Shell { runtime, inner })
     }
@@ -567,8 +577,9 @@ impl Shell {
         // A fetch, a dial's handshake (iroh.connect), a WebSocket's opening (ws.open) and a stream's head or next piece
         // (stream.open, stream.read): given up when the core cancels the call, its connection dropped, which closes it (a
         // dial left going retransmitted its Initial for the connection's whole idle timeout: the station addon's `dial`,
-        // station/native/mesh/src/lib.rs; a WebSocket's handshake left going held its socket until the other side spoke).
-        let cancelled = if matches!(op.as_str(), "fetch" | "iroh.connect" | "ws.open" | "stream.open" | "stream.read" | "tcp.dial" | "tls.connect" | "tls.upgrade_server") {
+        // station/native/mesh/src/lib.rs; a WebSocket's handshake left going held its socket until the other side spoke), and
+        // an Android TV's TLS connection (atv.tls), whose only deadline is the station's.
+        let cancelled = if matches!(op.as_str(), "fetch" | "iroh.connect" | "ws.open" | "stream.open" | "stream.read" | "tcp.dial" | "tls.connect" | "tls.upgrade_server" | "atv.tls") {
             let (cancel, cancelled) = tokio::sync::oneshot::channel();
             inner.fetches.lock().unwrap().insert(id, cancel);
             Some(cancelled)
@@ -624,10 +635,13 @@ impl Shell {
         let args: Value = serde_json::from_slice(json).unwrap_or(Value::Null);
         counted(op, true);
         counted(op, false);
-        let done = if op.starts_with("sql.") { self.inner.sql(op, &args) } else { self.inner.run_sync(op, &args) };
+        // `preempted` and `refused` only for a call that gave a budget or opened a step (sql.rs `SqlFail`).
+        let done = if op.starts_with("sql.") { self.inner.sql(op, &args) } else { self.inner.run_sync(op, &args).map_err(sql::SqlFail::Error) };
         let out = match done {
             Ok(value) => json!({ "value": value }),
-            Err(error) => json!({ "error": error }),
+            Err(sql::SqlFail::Error(error)) => json!({ "error": error }),
+            Err(sql::SqlFail::Preempted(p)) => json!({ "preempted": p }),
+            Err(sql::SqlFail::Refused(why)) => json!({ "refused": why }),
         };
         serde_json::to_vec(&out).unwrap_or_default()
     }

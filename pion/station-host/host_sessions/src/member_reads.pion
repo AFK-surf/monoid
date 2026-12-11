@@ -207,6 +207,8 @@ pub fn answer_read_at_with_cancel(
     ("names", base_codec::json_arr(named)), ("processes", base_codec::json_arr([])), ("clientKeys", base_codec::json_arr([])),
   ])
   let reader = reader_data::Reader::new(builders_core::ShellClient::new(), data, "/")
+  // (the reads that price calls price them as the catalog says too, as read/pool.ts hands each reader `catalog`)
+  if op == "usage" || op == "outflowUsage" { load_catalog_into_reader_state(reader.state, data) }
   let mut got : Result[reader_data::ReadResult, readops_core::ReadError] = Err(readops_core::ReadError::App("not read"))
   let mut signals = readops_core::ReadSignals::new()
   // (a read refused for what it needs is asked again once that is brought on, as read/pool.ts `saidRead` does)
@@ -859,6 +861,7 @@ pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
   match station_store::install_usage_compactions(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_remote_runs(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_job_ends(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_job_workload_ended(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_session_up_jobs(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_workspace_up_jobs(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_workspace_activity(db) { Err(e) => return Err(e.message); Ok(_) => () }

@@ -9,26 +9,21 @@
 const ORIGIN = "https://app.still.fail";
 const WIDTH = 420;
 const HEIGHT = 640;
-const POPUPS_KEY = "sharePopups";
+// Give each share window its own key so opening or closing one cannot change another's record.
+const popupKey = (id) => `sharePopup:${id}`;
 
-async function readPopups() {
-  try {
-    const data = await chrome.storage.session.get({ [POPUPS_KEY]: [] });
-    return new Set(Array.isArray(data[POPUPS_KEY]) ? data[POPUPS_KEY].filter((id) => typeof id === "number") : []);
-  } catch {
-    return new Set();
-  }
+async function ownsPopup(id) {
+  const key = popupKey(id);
+  const data = await chrome.storage.session.get({ [key]: false }).catch(() => ({}));
+  return data[key] === true;
 }
 
-async function writePopups(set) {
-  await chrome.storage.session.set({ [POPUPS_KEY]: [...set] }).catch(() => {});
+function forgetPopup(id) {
+  return chrome.storage.session.remove(popupKey(id)).catch(() => {});
 }
 
 chrome.windows.onRemoved.addListener((id) => {
-  void readPopups().then((set) => {
-    if (!set.delete(id)) return;
-    return writePopups(set);
-  });
+  void forgetPopup(id);
 });
 
 /** Where still.fail is: the options page's (a dev cloud), else the app's. */
@@ -56,9 +51,7 @@ async function share({ url, title, text }) {
     : {};
   const created = await chrome.windows.create({ url: at, type: "popup", width: WIDTH, height: HEIGHT, focused: true, ...place });
   if (created?.id !== undefined) {
-    const set = await readPopups();
-    set.add(created.id);
-    await writePopups(set);
+    await chrome.storage.session.set({ [popupKey(created.id)]: true }).catch(() => {});
   }
 }
 
@@ -122,6 +115,11 @@ async function askTab(tabId, at, searchEnd) {
   }
 }
 
+/** The chat already opened. Refusal to focus its window must not send the popup through its fallback. */
+async function focusWindow(id) {
+  if (id !== undefined) await chrome.windows.update(id, { focused: true }).catch(() => {});
+}
+
 /**
  * Open the chat in the most recent tab that accepts it. If none accepts, use a discarded tab or open a new tab.
  * Then close the share window.
@@ -142,32 +140,31 @@ async function openInApp(open, senderUrl, popup) {
     if (Date.now() >= searchEnd) break;
     if (tab.id === undefined || tab.discarded) continue;
     if (!await askTab(tab.id, at, searchEnd)) continue;
-    await chrome.tabs.update(tab.id, { active: true });
-    await chrome.windows.update(tab.windowId, { focused: true });
+    // The tab took the chat. A refusal to activate it (a tab being dragged) is not a failed share either.
     opened = true;
+    const active = await chrome.tabs.update(tab.id, { active: true }).catch(() => undefined);
+    await focusWindow(active?.windowId ?? tab.windowId);
     break;
   }
   if (!opened && discarded) {
-    opened = await chrome.tabs.update(discarded.id, { active: true, url: at.href }).then(() => true, () => false);
-    if (opened) await chrome.windows.update(discarded.windowId, { focused: true });
+    opened = await chrome.tabs.update(discarded.id, { active: true, url: at.href }).then(async (active) => {
+      await focusWindow(active?.windowId ?? discarded.windowId);
+      return true;
+    }, () => false);
   }
   if (!opened) {
     const front = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
-    await chrome.tabs.create({ url: at.href, active: true, ...(front?.id !== undefined ? { windowId: front.id } : {}) });
-    if (front?.id !== undefined) await chrome.windows.update(front.id, { focused: true });
+    const active = await chrome.tabs.create({ url: at.href, active: true, ...(front?.id !== undefined ? { windowId: front.id } : {}) });
+    await focusWindow(active?.windowId ?? front?.id);
   }
-  if (popup !== undefined) {
-    const set = await readPopups();
-    if (set.has(popup)) {
-      set.delete(popup);
-      await writePopups(set);
-      const win = await chrome.windows.get(popup).catch(() => null);
-      if (win?.type === "popup") setTimeout(() => { chrome.windows.remove(popup).catch(() => {}); }, STAYS_MS);
-    }
+  if (popup !== undefined && await ownsPopup(popup)) {
+    await forgetPopup(popup);
+    const win = await chrome.windows.get(popup).catch(() => null);
+    if (win?.type === "popup") setTimeout(() => { chrome.windows.remove(popup).catch(() => {}); }, STAYS_MS);
   }
 }
 
-// The small window's page, a chat picked (web/src/shareIn.ts openFromPopup).
+// The small window's page, a chat picked (web/src/mbui/share.ts openFromPopup).
 chrome.runtime.onMessageExternal.addListener((message, sender, reply) => {
   if (typeof message?.open !== "string") return false;
   openInApp(message.open, sender.url ?? sender.tab?.url, sender.tab?.windowId).then(() => reply({ ok: true }), (e) => reply({ ok: false, error: String(e) }));

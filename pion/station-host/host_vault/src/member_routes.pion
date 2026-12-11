@@ -43,12 +43,18 @@ fn routed(r : station_vault::VaultRouteResponse) -> (Int, String) {
   (r.status, coded_route_body(body, base_codec::json_stringify(body)))
 }
 
+// The query's pairs as Node's request gives them (`URLSearchParams`): each name and value decoded.
 fn query_pairs(query : String) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   if query == "" { return out }
   for part in query.split("&") {
+    if part == "" { continue }
     let at = part.index_of("=")
-    if at < 0 { out.push((part, "")) } else { out.push((part.slice(0, at), part.slice(at + 1, part.length()))) }
+    if at < 0 {
+      out.push((http_param(part), ""))
+    } else {
+      out.push((http_param(part.slice(0, at)), http_param(part.slice(at + 1, part.length()))))
+    }
   }
   out
 }
@@ -140,7 +146,7 @@ fn VaultDoor::route_with(
     ("GET", "/uses") => {
       // (a vault's uses its members alone read while its lock is pinned; the plain library's, its owner's own)
       let mut vault = ""
-      for kv in query { if kv.0 == "vault" { vault = http_param(kv.1); break } }
+      for kv in query { if kv.0 == "vault" { vault = kv.1; break } }
       let member_allowed = fn() -> Bool {
         if vault == "plain" { return true }
         if lock_fn(m.workspace).is_none() { return false }

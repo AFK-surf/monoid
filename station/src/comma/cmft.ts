@@ -37,6 +37,8 @@ import {
   type RemoteMcpServerConfig,
   checkServerName,
   exportedToolNames,
+  localToolNames,
+  mountDisplayName,
 } from "../tools/managed-mcp-config.ts";
 import { HOST_CHAT_TOOL_SET, type SessionToolsSnapshot, type Tool, type ToolReply } from "../tools/mcp.ts";
 
@@ -764,12 +766,21 @@ export function buildCmftDraftPayload(d: CmftDraftUpdate): Record<string, unknow
   };
 }
 
-/// Whether runtime tool `tool` (`mcp__stillfail__cft__reply`, `stillfail.cft__reply`, `cft__reply`) is one of the
-/// session's own MCP servers' (`exportedToolNames`: `<server>__<tool>`).
+/// Whether runtime tool `tool` (`mcp__stillfail__cft__reply`, `mcp__sf-cft__reply`, `stillfail.cft__reply`, `cft__reply`)
+/// is one of the session's own MCP servers' (`exportedToolNames`: `<server>__<tool>` or split `sf-<server>`).
 export function isSessionServerTool(tool: string, servers: Iterable<string>): boolean {
   for (const server of servers) {
     const exported = `${server}__`;
-    if (tool.startsWith(exported) || tool.includes(`__${exported}`) || tool.includes(`.${exported}`)) return true;
+    if (
+      tool.startsWith(exported) ||
+      tool.includes(`__${exported}`) ||
+      tool.includes(`__sf-${exported}`) ||
+      // (its Claude mount's name, `sf-<display>`, a long name's display shortened)
+      tool.includes(`__sf-${mountDisplayName(server)}__`) ||
+      tool.includes(`.${exported}`)
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -1302,10 +1313,16 @@ export class CmftConnectRuntime {
     return snapshot;
   }
 
+  /// The station's own tools a session is withheld, at once and with no session server's handshake waited on (what
+  /// `/mcp/core` reads): `HOST_CHAT_TOOLS` for a host-isolated one.
+  withheldFor(sessionKey: string): ReadonlySet<string> | undefined {
+    return this.hostIsolated(sessionKey) ? HOST_CHAT_TOOL_SET : undefined;
+  }
+
   /// Per-session isolated MCP tools (synchronous in-memory snapshot); a host-isolated session's withholds
   /// `HOST_CHAT_TOOLS`.
   sessionToolsFor(sessionKey: string): SessionToolsSnapshot {
-    const withheld = this.hostIsolated(sessionKey) ? HOST_CHAT_TOOL_SET : undefined;
+    const withheld = this.withheldFor(sessionKey);
     const servers = this.sessionServers.get(sessionKey);
     if (!servers || servers.size === 0) return withheld === undefined ? { tools: [] } : { tools: [], withheld };
     const shadowedServers = new Set<string>();
@@ -1313,16 +1330,19 @@ export class CmftConnectRuntime {
     for (const [srvName, entry] of servers) {
       shadowedServers.add(srvName);
       if (!entry.client || entry.tools.length === 0) continue;
-      const exported = exportedToolNames(
-        srvName,
-        entry.tools.map((t) => t.name),
-      );
+      const rawToolNames = entry.tools.map((t) => t.name);
+      const exported = exportedToolNames(srvName, rawToolNames);
+      // (named for its mount, `sf-<display>`: a long server name's display is shortened, mcp.ts `externalServersFor`)
+      const localNames = localToolNames(mountDisplayName(srvName), rawToolNames);
       for (const upstream of entry.tools) {
         const expName = exported.get(upstream.name);
-        if (!expName || expName.length > MAX_TOOL_NAME_LEN) continue;
+        const localName = localNames.get(upstream.name);
+        if (!expName || !localName || expName.length > MAX_TOOL_NAME_LEN) continue;
         const origName = upstream.name;
         tools.push({
           name: expName,
+          mcpServer: srvName,
+          mcpTool: localName,
           description: upstream.description ? `[${srvName}] ${upstream.description}` : `[${srvName}] ${origName}`,
           inputSchema: upstream.inputSchema,
           outward: true,

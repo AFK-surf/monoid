@@ -500,8 +500,12 @@
   "core-misc.connect.weixin.expired": "QR コードの有効期限が切れました",
   "core-misc.connect.weixin.failed": "WeChat と連携できませんでした",
   "core-misc.connect.weixin.failed_because": "WeChat と連携できませんでした：{error}",
-  "core-misc.cloud.l4es_invalid_url": "許可されている HTTPS の L4ES サービス URL を入力してください。",
-  "core-misc.cloud.l4es_token_rejected": "L4ES がトークンを拒否しました。権限とサービス URL を確認してください。",
-  "core-misc.cloud.l4es_token_required": "新しい L4ES 起動トークンを入力してください。",
-  "core-misc.cloud.l4es_unavailable": "L4ES でトークンを確認できませんでした。サービス URL を確認して再試行してください。"
+  "core-misc.cloud.l4es_unavailable": "L4ES に接続できませんでした。しばらくしてからもう一度お試しください。",
+  "core-misc.cloud.l4es_refused": "L4ES がリクエストを拒否しました。もう一度お試しください。失敗が続く場合は L4ES ワークスペースのクォータを確認してください。",
+  "core-misc.cloud.l4es_in_use": "ワークスペースにはまだサーバーレス Station があります。先に削除してください。",
+  "core-misc.cloud.l4es_not_connected": "先にワークスペース設定の L4ES コンピューティングで L4ES に接続してください。",
+  "core-misc.cloud.hub_not_configured": "このクラウドにはサーバーレス Station を起動する Monoid Hub が設定されていません。運用者に連絡してください。",
+  "core-misc.cloud.station_image_unavailable": "サーバーレス Station のシステムイメージはまだ公開されていません。しばらくしてからもう一度お試しください。",
+  "core-misc.cloud.l4es_images_full": "L4ES ワークスペースのカスタムイメージが上限（5 個）に達しています。L4ES で使わないイメージを削除してから、もう一度お試しください。",
+  "core-misc.cloud.l4es_unreachable": "L4ES はこのワークスペースの接続を受け付けなくなりました（トークンが取り消されたか、接続したメンバーが L4ES ワークスペースを離れました）。L4ES にもう一度接続してください。サーバーレス Station を削除するには、Monoid からのみ削除できます。"
 }

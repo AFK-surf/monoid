@@ -9,7 +9,9 @@
   each works only while its maker manages the workspace and is not blocked, and opens `/v1/provision/*` alone),
   still.fail's relays: its own (`RELAY_URL`) and a list its operator keeps as it runs, never a deploy's config (the
   user, 2026-11-17: 「env 不保留，外部要用让他们自己配」), a relay putting itself on it only with a token the operator
-  made for it (`src/relay-registry.ts`), so deploying a relay puts it on no cloud's list. A workspace's own relays and the ways it turned off are its stations'
+  made for it (`src/relay-registry.ts`), so deploying a relay puts it on no cloud's list. An enrolled IPv4 relay whose row
+  has an operator-configured `move_to` allowlist may move its own URL to an allowed target IPv4 (or IPv4:port) via
+  `x-stillfail-relay-now` on `POST /v1/relays/load` when the request comes from that IP and the previous URL has been quiet. A workspace's own relays and the ways it turned off are its stations'
   (`station/src/mesh/ways.ts`): what is kept of them here is for the stations and devices from before, and for a
   browser or a device that reaches no station yet (its relays only `/v1/me` names), told to stations once as their
   first. The stations say theirs on their presence sockets (`ways.put`), the newest record kept (`#waysPut`). A
@@ -37,6 +39,11 @@
   offline with the key the presence socket's `state` frame gives, so a signed-in device works with the cloud down.
   A relay token (`src/grants.ts` `signRelayToken`, its own `typ`, bound to an endpoint id) rides with each credential
   and on each station's presence socket (`relay_token`): still.fail's relays check it offline (`docs/operations.md`).
+  A station's membership token (`membershipFrame`, its own `typ`, `aud` the origin it is told on) names its whole
+  workspaces whose lock lets it in (`lockAllowsStation`; never a rig's, never a moved lock's), so a station of another
+  workspace checks it offline with the same keys. It lasts ten minutes, the most a station taken out and cut off can
+  show an old one: given (`src/membership.ts`) for the state as it is now, as the socket opens, as that state changes
+  and at half its life, a signing that finished after a newer one was asked never sent.
   Monoid Hub configuration (URL, `off` / `allowlist` / `all` rollout mode, per-workspace `hub_enabled`) and its
   dynamically generated ML-DSA-87 signing seed (with 24 h overlap key rotation) live in `Directory` SQLite
   (`src/directory/hub.ts`), never in Workers env vars; public verification keys are published at
@@ -53,9 +60,22 @@
   RelayLoad also keeps eight days of client performance and network aggregates from accepted client trace batches.
   The network dimension uses only the Worker's country and carrier. Aggregate rows carry no trace or account IDs.
   Hub and client metrics each coalesce notifications for a minute, with independent due times on RelayLoad's shared alarm.
-  Workspace managers can bind an L4ES organization and its scoped wake credential. The Directory stores the binding,
-  returns its summary to managers, and authorizes wake lookups against the Hub rollout and full station membership.
-  The API Worker alone verifies the organization and forwards wakes to L4ES.
+  A workspace's connected compute provider (L4ES, `src/l4es.ts`, `src/directory/l4es.ts`) is granted by a manager over
+  standard OAuth 2.0 (authorization code with PKCE S256, RFC 8414 discovery, RFC 7009 revocation on disconnect, through
+  `oauth4webapi`), never by a pasted token: still.fail is a client of L4ES, never its identity provider. The callback
+  exchanges nothing: the browser's own core finishes the code as the account that began (`/l4es/finish`, RFC 9700
+  §4.7), and the token is kept sealed (`src/sealed.ts`). A serverless
+  station is one record (station, provider, the provider's sandbox id) that creating, deleting and waking all read;
+  its system image is Monoid's (`station/l4es`, published to the releases bucket), added to the L4ES workspace as a
+  custom image as a station is made, never an image L4ES builds for Monoid;
+  a wake goes by that record, never by what a station advertises. Every way a binding goes (replaced, disconnected,
+  its workspace deleted by anyone) retires its token by a trigger into `l4es_retired`, which the API Worker revokes at
+  L4ES as the binding goes and by the cron's minute: L4ES never revokes a client's earlier tokens itself. Only the API
+  Worker calls L4ES; the Directory keeps the token and never returns it to a client. A create whose outcome is not
+  known keeps its record `failed`, deleted by name at L4ES only as its managers delete it. Removing what Monoid keeps
+  never depends on L4ES: a station L4ES cannot be reached for (`l4es_unreachable`) is removed from Monoid alone with
+  an explicit `force` on its own delete; disconnecting, deleting a workspace or an account is refused while any is
+  left, and only the operator's delete goes past them (`src/directory/l4es.ts` `managedGuard`).
   Personal locks (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`) and workspace locks
   (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked here by `rules/` (`shared/lock.ts`)
   without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Once a personal
