@@ -494,12 +494,13 @@ test "B6e-2a drive-kept: unfinished cache hits with 0 SQL on monotonic since, mi
   dl_must(reads[0] > before_post_rename && r_renamed.length() == 0, "rename_k alone invalidates cache and reflects complete replacement")
 }
 
-/// A `DriveKept` over `disk` with injectable transient SQLite read faults on `KEPT_UNFINISHED_ROWS` or `sum_parts`.
-fn b6e2a_fault_kept(
+/// A `DriveKept` over `disk` with injectable transient SQLite read faults on `KEPT_UNFINISHED_ROWS`, `sum_parts`, or `KEPT_ORIGIN_OF`.
+fn b6e2a_fault_kept_ex(
   rt : effect::Runtime,
   disk : KeptSim,
   fail_rows : Array[Bool],
   fail_sum : Array[Bool],
+  fail_origin : Array[Bool],
 ) -> (DriveKept, Array[Int]) {
   let reads = [0]
   let sh = shell::Shell::stood_in(
@@ -515,6 +516,9 @@ fn b6e2a_fault_kept(
         if fail_sum[0] && q.starts_with("SELECT coalesce(sum(") {
           return shell::AskResult::Err(shell::ShellError::{ message: "sqlite busy" })
         }
+        if fail_origin[0] && q == KEPT_ORIGIN_OF {
+          return shell::AskResult::Err(shell::ShellError::{ message: "sqlite busy" })
+        }
       }
       disk.answer(op, args)
     },
@@ -527,6 +531,15 @@ fn b6e2a_fault_kept(
   let base = disk.drive_kept(rt)
   let kept = DriveKept::new(Some(db), base.host, fn() -> Int64 { rt.now() })
   (kept, reads)
+}
+
+fn b6e2a_fault_kept(
+  rt : effect::Runtime,
+  disk : KeptSim,
+  fail_rows : Array[Bool],
+  fail_sum : Array[Bool],
+) -> (DriveKept, Array[Int]) {
+  b6e2a_fault_kept_ex(rt, disk, fail_rows, fail_sum, [false])
 }
 
 test "B6e-2a drive-kept: transient SQL read error on unfinished or sum_parts never caches empty and recovers without writes" {
