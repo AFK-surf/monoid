@@ -218,11 +218,12 @@ fn pane_top() -> Double {
 }
 
 ///|
-/// How far up from the window's foot the frame off the tape stops (the system's bottom bar / taskbar / soft keyboard):
-/// the page's stack, the sidebar's drag edge, and the full-height sidebar's inner content each clear it, while the
-/// window and sidebar grounds extend edge to edge behind it (the pane's room's `foot`).
+/// How far up from the window's foot the frame off the tape stops (the system's bottom bar / taskbar, as much of it as
+/// the soft keyboard leaves under the window: sf::bars_foot): the page's stack, the sidebar's drag edge, and the
+/// full-height sidebar's inner content each clear it, while the window and sidebar grounds extend edge to edge behind
+/// it (the pane's room's `foot`).
 fn pane_foot() -> Double {
-  if sf::native_side() { cards_foot } else { ui::system_bars().bottom }
+  if sf::native_side() { cards_foot } else { sf::bars_foot() }
 }
 
 ///|

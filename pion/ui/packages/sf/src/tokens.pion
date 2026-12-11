@@ -1003,6 +1003,28 @@ pub fn native_input() -> ui::Pointing {
 }
 
 ///|
+/// How much of the system's bar at the window's foot (the navigation bar, the home indicator's line) is still under
+/// the window, the soft keyboard `keyboard` up over its foot (by default the one up now, followed). Edge to edge the
+/// host measures the keyboard from the window's foot and lays the window out above it (`frame_h + ime_inset == full_h`):
+/// as the keyboard comes over the bar, the window ends on the keyboard and the bar is under it, so what keeps clear of
+/// the bar keeps clear of what is left of it alone, never of the whole bar over the keyboard. Where the host lays the
+/// view out inside its bars (they are 0), none.
+pub fn bars_foot(keyboard? : Double) -> Double {
+  let kb = match keyboard {
+    Some(k) => k
+    None => ui::current().ime_inset()
+  }
+  dmax(0.0, ui::system_bars().bottom - dmax(0.0, kb))
+}
+
+///|
+/// How far the soft keyboard `keyboard` is up past the system's bar at the window's foot: what a room laid out over
+/// that bar (bars_foot's) gives up to it, the keyboard measured from the window's foot (bars_foot).
+pub fn keyboard_past_bars(keyboard : Double) -> Double {
+  dmax(0.0, keyboard - dmax(0.0, ui::system_bars().bottom))
+}
+
+///|
 /// How the app's panes are laid out, by the screen alone: how much room its window has and what kind of screen it is.
 /// Never by what it is pointed with (@ui.pointing): each is pointed at with a mouse or a finger alike.
 
