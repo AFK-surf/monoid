@@ -133,7 +133,7 @@ export type Call =
   /// station is this machine (`here`).
   | { kind: "machineLoginOpen"; station: string; id: string; here: boolean }
   | { kind: "drivePlace"; station: string; root: string; path: string; at: number; of: number | null }
-  | { kind: "cacheUsage" }
+  | { kind: "cacheUsage"; first: number | null }
   /// Local read-only untruncated CSV export of usage data matching the current usage filter.
   | { kind: "usageCsv"; scope: string; days: number; day?: string; only?: unknown; autoToOwner: boolean }
   /// The colours of code a client holds itself (highlight.ts): code in Markdown it read, a tool's, a file's.
@@ -511,6 +511,12 @@ const METRIC_ATTR_ALLOWLIST = new Set([
   "worst_note",
   "worst_note_ms",
   "worst_glyph_ms",
+  "true_gpu_ms",
+  "timed_true_gpu_ms",
+  "timed_true_gpu_frames",
+  "worst_vol_switches",
+  "worst_invol_switches",
+  "worst_major_faults",
 ]);
 
 function form(name: string, params: unknown, prefix: string, actions: string[]): { topic: Topic; action: string; patch: unknown } | null {
@@ -1528,8 +1534,10 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       ]);
       return { kind: "stationPoster", station: p.station as string, key: p.key as string, name: p.name as string };
     }
-    case "cache.usage":
-      return { kind: "cacheUsage" };
+    case "cache.usage": {
+      const p = read(params, [["first", "u32", "opt"]]);
+      return { kind: "cacheUsage", first: (p.first as number | null) ?? null };
+    }
     case "usage.csv": {
       const p = parseUsageCsvParams(params);
       return { kind: "usageCsv", ...p };

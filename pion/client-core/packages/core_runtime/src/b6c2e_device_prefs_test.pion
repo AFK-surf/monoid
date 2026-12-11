@@ -17,7 +17,7 @@ test "B6c-2e device preferences persist, merge per workspace and reject malforme
   let patches = [
     "{\"driveFavoritesHidden\":{\"w1\":\"[]\",\"w2\":\"[]\"},\"previewSizes\":{\"a\":\"390x844\",\"b\":\"1280\"},\"sidebars\":{\"a\":\"closed\"}}",
     "{\"driveFavoritesHidden\":{\"w2\":null},\"previewSizes\":{\"b\":null},\"jobsSeen\":{\"w1\":[\"w1/s/job\"]},\"badgeKinds\":{\"services\":false}}",
-    "{\"failsGone\":{\"w1\":[\"w1/s/a@1\"]},\"workspaceOrder\":[\"w2\",\"w1\"],\"workspaceWindows\":[\"w2\"],\"appearance\":\"dark\"}",
+    "{\"failsGone\":{\"w1\":[\"w1/s/a@1\"]},\"workspaceOrder\":[\"w2\",\"w1\"],\"workspacePinned\":[\"w1\"],\"workspaceWindows\":[\"w2\"],\"appearance\":\"dark\"}",
     "{\"failsGone\":{\"w1\":[\"w1/s/b@2\",\"w1/s/a@1\"]},\"screenQuality\":\"original\",\"screenBitrate\":35,\"screenFps\":30,\"screenCodec\":\"h264\"," +
     "\"screenChroma444\":\"on\",\"screenGamepadMouse\":\"on\",\"screenMouse\":\"off\",\"screenKeyMap\":\"off\",\"screenKeepCtrl\":\"off\"}",
     "{\"screenQuality\":\"qhd\"}",
@@ -37,6 +37,7 @@ test "B6c-2e device preferences persist, merge per workspace and reject malforme
     "{\"failsGone\":{\"w1\":[1]}}",
     "{\"previewSizes\":{\"a\":\"wide\"}}",
     "{\"workspaceOrder\":[1]}",
+    "{\"workspacePinned\":[1]}",
     "{\"workspaceWindows\":\"w1\"}",
     "{\"screenQuality\":\"8k\"}",
     "{\"screenBitrate\":42}",
@@ -94,7 +95,7 @@ test "B6c-2e device preferences persist, merge per workspace and reject malforme
   for fragment in [
     "\"driveFavoritesHidden\":{\"w1\":\"[]\"}", "\"previewSizes\":{\"a\":\"390x844\"}", "\"sidebars\":{\"a\":\"closed\"}",
     "\"jobsSeen\":{\"w1\":[\"w1/s/job\"]}", "\"services\":false",
-    "\"failsGone\":{\"w1\":[\"w1/s/a@1\",\"w1/s/b@2\"]}", "\"workspaceOrder\":[\"w2\",\"w1\"]", "\"appearance\":\"dark\"",
+    "\"failsGone\":{\"w1\":[\"w1/s/a@1\",\"w1/s/b@2\"]}", "\"workspaceOrder\":[\"w2\",\"w1\"]", "\"workspacePinned\":[\"w1\"]", "\"appearance\":\"dark\"",
     "\"screenQuality\":\"uhd\"", "\"screenBitrate\":35", "\"screenFps\":30", "\"screenCodec\":\"h264\"",
     "\"screenChroma444\":\"on\"", "\"screenGamepadMouse\":\"on\"", "\"screenMouse\":\"off\"", "\"screenKeyMap\":\"off\"", "\"screenKeepCtrl\":\"off\"",
     "\"pokeModel\":\"codex openai/gpt-6-astra\"",

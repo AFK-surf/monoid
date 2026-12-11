@@ -643,6 +643,16 @@ pub fn parse_caches(lines : Array[String]) -> Array[Cache] {
   dedup_caches(raw)
 }
 
+/// How many of a kind are kept on a ref, the newest first: one, but for the scale gate's corpus (scale-corpus.yml), of
+/// which main keeps two: a branch made before main's newest still finds the one of its own key.
+pub fn kept_of(kind : String) -> Int {
+  if kind == "pion-scale-corpus-v1" {
+    2
+  } else {
+    1
+  }
+}
+
 /// A part's kind (gradle-transforms-v1, …) and ref
 fn part_slot(c : Cache) -> String {
   let parts = c.key.split("-")
@@ -685,6 +695,8 @@ pub fn select_prune_targets(
     }
   }
   let newest : Map[String, String] = Map::new()
+  // (of a kind `kept_of` keeps more of, how many kept besides its newest)
+  let more_kept : Map[String, Int] = Map::new()
   let missing_heads : Map[String, Bool] = Map::new()
   let gone : Array[Cache] = []
   for c in caches {
@@ -733,7 +745,12 @@ pub fn select_prune_targets(
         match newest.get(slot) {
           Some(kept_id) =>
           if kept_id != c.id && (c.size >= 1000000L || is_run_attempt_key(c.key)) {
-            gone.push(c)
+            let held = more_kept.get(slot).unwrap_or(0)
+            if held + 1 < kept_of(k) {
+              more_kept[slot] = held + 1
+            } else {
+              gone.push(c)
+            }
           }
           None => newest[slot] = c.id
         }
