@@ -473,7 +473,7 @@ fn Plane::sock_give(self : Plane, sid : Int64, s : Sock) -> Unit {
   let draining = match self.front { Some(f) => f.draining.contains(sid); None => false }
   if draining {
     s.chunks.clear()
-    if s.over || s.failed != "" {
+    if (s.over || s.failed != "") && s.end_flushed {
       self.sock_close(sid)
       return
     }
@@ -754,6 +754,7 @@ fn Plane::front_completed(self : Plane, d : host_shim::ShellDone) -> Bool {
           Some(s) => {
             s.end_flushed=true
             if self.front_response_ended(serial,sid) { self.front_drain_response(sid,s,clock_monotonic_us()/1000L) }
+            else if f.draining.contains(sid) { self.sock_give(sid,s) }
             else { self.sock_maybe_done(sid,s) }
           }
           None => ()

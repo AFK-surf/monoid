@@ -88,7 +88,6 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["shareLook", opt("String"), { doc: "The look the card shared of the agents at work is drawn in, as last chosen under it on this device: the app's\nkey for it (`night`, `poster`, …; none or one the app does not know: its first)." }],
     ["cpuDial", opt("String"), { doc: "How a machine's CPU dial says it on this device (its page's 资源, the dial pressed to turn it): `busy`, how much\nof it is used; or (none) how much is idle." }],
     ["dropAs", opt("String"), { doc: "How files dragged into a chat go unless the chat says otherwise (`dropFiles`): file, or (none) path." }],
-    ["pokeModel", opt("String"), { doc: "The model Poke (the selection-intent helper) asks on this device: `<runtime> <model>` as the `pick` view names them (runtime `claude`,\n`codex`, `agy` or `dsh`, one space, the model's id), or (none) a small one the station chooses." }],
     ["sendKey", opt("String"), { doc: "How the composer sends on this device (快捷键): `mod`, ⌘Enter (Ctrl+Enter elsewhere), Enter and ⇧Enter a new\nline; or (none) Enter, ⇧Enter a new line. A screen's keyboard's Enter is a new line whatever this says." }],
     ["reports", opt("String"), { doc: "Whether what people use is counted and sent from this device, and its traces, where its host keeps no\nswitch of its own (设置 → 关于 → 发送使用统计和错误报告: macOS, Windows, Linux, the web; use-counts.ts, trace.ts): `off`,\nor none for on." }],
     ["archiveHint", opt("String"), { doc: "When a done chat is offered to archive (drawn faded): `off`, never;\n`reviewed`, only once its station's archive review recommended it; (none) `done`, whenever nothing is left in it\n(where its station's review is on, once it recommended it). Archiving with one tap is there whatever this says." }],
@@ -141,7 +140,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["experimentalItems", vec("ExperimentalItem"), { default: true, doc: "Experimental features visible in 设置 › 实验性功能 on this channel, in registry order." }],
   ], { doc: "What this device keeps of how its person likes it (the `prefs` topic, `prefs.set`), and what it is." }),
   ExperimentalItem: struct([
-    ["id", "String", { doc: "The feature's id in `FEATURES` (`board`, `selectionIntent`, …)." }],
+    ["id", "String", { doc: "The feature's id in `FEATURES` (`board`, `cmdQuote`, …)." }],
     ["enabled", "bool", { doc: "Whether this feature is currently turned on on this device." }],
   ], { doc: "One experimental feature shown in 设置 › 实验性功能." }),
   KeymapView: struct([

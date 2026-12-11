@@ -166,11 +166,6 @@ pub fn chat_page_kind() -> String {
 // moved to 00_init_order.pion: board_feature
 
 ///|
-/// Whether selecting text in a chat offers the experimental intent-inference action (实验性功能 › 选中文本自动推测意图).
-// kept across runs: false as a run begins (reset)
-// moved to 00_init_order.pion: selection_intent_feature
-
-///|
 /// Whether holding ⌘ (Ctrl on Windows/Linux) highlights and underlines message text on hover so clicking quotes it
 /// directly into the composer (实验性功能 › 按住 ⌘ 点击引用文本).
 // kept across runs: false as a run begins (reset)
@@ -259,6 +254,8 @@ pub fn column_sets_off(chat : String, over? : Double, resize? : Bool) -> Unit {
 /// `f` done as any chat's column sets off on the page's way (column_sets_off), till node `n` goes: what a row's room over
 /// it, worked out of the width the column is laid out at, says then (its height's change made on its list's way).
 pub fn column_set_off_each(n : view::View, f : () -> Unit) -> Unit {
+  // (a side chat's (in_side_pane): its column never the page's that sets off)
+  guard !in_side_pane(n) else { return }
   let k = columns_set_off_next.v
   columns_set_off_next.v = k + 1
   columns_set_off_each.set(k, f)
@@ -278,8 +275,11 @@ pub fn column_set_off_count() -> Int {
 }
 
 ///|
-/// What chat `chat`'s list in node `n` does as its column sets off on the page's way (column_sets_off), till `n` goes.
+/// What chat `chat`'s list in node `n` does as its column sets off on the page's way (column_sets_off), till `n` goes;
+/// never a side chat's list (in_side_pane), which would take the main pane's place for the same chat and, let go of,
+/// leave it none.
 pub fn column_set_off_by(chat : String, n : view::View, f : () -> Unit) -> Unit {
+  guard !in_side_pane(n) else { return }
   columns_set_off.set(chat, f)
   n.owns(fn() { if collections::ordered_map_get_mapkey(columns_set_off, chat) is Some(g) && physical_equal(g, f) { columns_set_off.remove(chat) } })
   |> ignore
@@ -291,13 +291,26 @@ pub fn column_set_off_by(chat : String, n : view::View, f : () -> Unit) -> Unit 
 /// composer, the rail at its right) is laid out where its column is laid out, at the narrower end of its way, and drawn
 /// moved by as much more as it would stand further right at the width the column is drawn at: past `across`, the rest
 /// of how much wider it is drawn (`by`), so that it goes with the page's right edge as the words at its left go with
-/// its left, none of it stepping where the column is laid out anew (the panel opened, shut).
+/// its left, none of it stepping where the column is laid out anew (the panel opened, shut). A side chat's (`n` in a
+/// side pane: in_side_pane) is none of the main pane's column, the same chat shown there or not: none.
 pub fn column_laid(chat : String, n : view::View) -> ColumnLaid {
   match collections::ordered_map_get_mapkey(columns_laid, chat) {
-    Some(f) => f(n)
-    Option::None => ColumnLaid::{ by: 0.0, across: 0.0, laid: 0.0, toward: 0.0, toward_by: 0.0 }
+    Some(f) if !in_side_pane(n) => f(n)
+    _ => ColumnLaid::{ by: 0.0, across: 0.0, laid: 0.0, toward: 0.0, toward_by: 0.0 }
   }
 }
+
+///|
+/// Whether node `n` is made in a side chat's pane (its tab beside the chat or its sheet, sent or not: sfpages'
+/// side_pane): what is kept of a chat by its key for the main pane's page (its column's way, where its foot dropped)
+/// is never its.
+pub fn in_side_pane(n : view::View) -> Bool {
+  n.lent(side_pane_lent) is Some(_)
+}
+
+///|
+/// What marks a side chat's pane (in_side_pane).
+// moved to 00_init_order.pion: side_pane_lent
 
 ///|
 /// A chat's page made once in node `v` of a stack's (entry `serial`'s: nav_view's and nav_flat_view's `made`), and the
@@ -1822,12 +1835,8 @@ pub fn reset() -> Unit {
   fresh_reset()
   // how times are said (message_words.mbt)
   absolute_times.set(false)
-  // whether the board, selection intent or Cmd-click quote is enabled
+  // whether the board or Cmd-click quote is enabled
   board_feature.set(false)
-  selection_intent_feature.set(false)
-  selection_intent_reset()
-  selection_intent_pins_reset()
-  intent_notes_reset()
   cmd_quote_feature.set(false)
   plugins_feature.set(false)
   // a chat's messages out of avatars (emit.mbt)

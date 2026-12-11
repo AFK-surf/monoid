@@ -70,7 +70,9 @@ test("the_graduated_chat_page_switch_is_no_feature", () => {
   // 试用新对话页 graduated: neither its older prefs field nor its switch turns anything on
   assert.deepEqual(experimentalOf({ chatPage: "nodes" }), {});
   assert.deepEqual(experimentalOf({ chatPage: "nodes", experimental: { chatPage: true, board: true } }), { board: true });
-  assert.deepEqual(Object.keys(FEATURES), ["board", "selectionIntent", "cmdQuote", "plugins", "commaLook", "winTextPolish", "backupSlowTiming", "stationBackupSlowTiming"]);
+  // 戳一下 retired: its switch, kept by an older build, turns nothing on
+  assert.deepEqual(experimentalOf({ experimental: { selectionIntent: true, board: true } }), { board: true });
+  assert.deepEqual(Object.keys(FEATURES), ["board", "cmdQuote", "plugins", "commaLook", "winTextPolish", "backupSlowTiming", "stationBackupSlowTiming"]);
   assert.deepEqual(stationFeatureIds(), ["stationBackupSlowTiming"]);
   assert.equal(stationHasCapability({ features: ["terminal", "projects", "stationMove"] }, "terminal"), true);
   assert.equal(stationHasCapability({ features: ["terminal", "projects", "stationMove"] }, "projects"), true);
@@ -92,14 +94,14 @@ test("the_switches_are_kept_on_the_device_and_shown_with_the_prefs", async () =>
   assert.equal(v(values, 1).features.board, false);
   // a station's own are its overview's to say, never the prefs'
   assert.equal("terminal" in v(values, 1).features, false);
-  assert.deepEqual(v(values, 1).experimentalItems.map((i: J) => i.id), ["board", "selectionIntent", "cmdQuote", "plugins", "commaLook", "winTextPolish"]);
+  assert.deepEqual(v(values, 1).experimentalItems.map((i: J) => i.id), ["board", "cmdQuote", "plugins", "commaLook", "winTextPolish"]);
 
-  assert.ok((await ask(host, core, ui, 2, "prefs.set", { experimental: { board: true, selectionIntent: true } })).ok !== undefined);
+  assert.ok((await ask(host, core, ui, 2, "prefs.set", { experimental: { board: true, cmdQuote: true } })).ok !== undefined);
   apply(host, values);
-  assert.deepEqual(v(values, 1).experimental, { board: true, selectionIntent: true });
+  assert.deepEqual(v(values, 1).experimental, { board: true, cmdQuote: true });
   assert.equal(v(values, 1).features.board, true);
-  assert.equal(v(values, 1).features.selectionIntent, true);
-  assert.deepEqual(v(values, 1).experimentalItems.filter((i: J) => i.enabled).map((i: J) => i.id), ["board", "selectionIntent"]);
+  assert.equal(v(values, 1).features.cmdQuote, true);
+  assert.deepEqual(v(values, 1).experimentalItems.filter((i: J) => i.enabled).map((i: J) => i.id), ["board", "cmdQuote"]);
 
   // refused: an id not registered, a beta one, a value not a switch
   assert.equal((await ask(host, core, ui, 3, "prefs.set", { experimental: { gone: true } })).error.code, "invalid_params");
@@ -112,11 +114,11 @@ test("the_switches_are_kept_on_the_device_and_shown_with_the_prefs", async () =>
 
   // off: let go of (null or false), the map gone with its last
   await ask(host, core, ui, 6, "prefs.set", { experimental: { board: null } });
-  await ask(host, core, ui, 7, "prefs.set", { experimental: { selectionIntent: false } });
+  await ask(host, core, ui, 7, "prefs.set", { experimental: { cmdQuote: false } });
   apply(host, values);
   assert.deepEqual(v(values, 1).experimental, {});
   assert.equal(v(values, 1).features.board, false);
-  assert.equal(v(values, 1).features.selectionIntent, false);
+  assert.equal(v(values, 1).features.cmdQuote, false);
   core.close();
 });
 
