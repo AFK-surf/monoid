@@ -326,7 +326,9 @@ fn ClientCore::view_round_take(self : ClientCore) -> Bool {
     queue.waits.clear()
     queue.epoch = self.account_epoch
   }
-  queue.spent = ViewRoundSpent::new(fn() -> Int64 { self.rt.now() })
+  // (the runtime alone, as cc_core.pion's `drive_kept`: a closure holding `self` kept in what `self` keeps is a cycle)
+  let rt = self.rt
+  queue.spent = ViewRoundSpent::new(fn() -> Int64 { rt.now() })
   for key in order {
     match pending.get(key) {
       Some(gens) => {
