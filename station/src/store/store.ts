@@ -792,6 +792,8 @@ export const CUT_OFF_AT =
   "SELECT ended_at FROM turns WHERE session_key = ?1 AND detail = 'other: cut off by restart' ORDER BY started_at DESC LIMIT 1";
 export const CUT_OFF_LAST =
   "SELECT trim(replace(replace(substr(text, 1, 140), char(13), ' '), char(10), ' ')) AS text FROM entries WHERE thread = ?1 AND kind = 'message' AND author_kind = 'agent' AND author = ?2 AND at <= ?3 AND text IS NOT NULL ORDER BY n DESC LIMIT 1";
+/// A session's latest turn and the one before (`crashResumable`).
+export const CRASH_RESUMABLE = "SELECT kind, detail, declared, about_n, ended_at FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 2";
 export const CUT_OFF_LED = "SELECT 1 AS led FROM opened_chats WHERE child_station = '' AND child = ?1 AND led = 1";
 export const CUT_OFF_LET_BE =
   "INSERT OR REPLACE INTO cut_off_let_be (session, turn, at) SELECT session_key, id, ?2 FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1";
@@ -2521,6 +2523,18 @@ export class Store {
       at,
       last: last !== undefined && typeof last.text === "string" && last.text !== "" ? last.text : null,
     };
+  }
+
+  /// Whether a crash's cut off of `key` is taken up again by itself where the station is set to (hub.ts `recover`;
+  /// host_sessions `crash_resumable`, the same statement): its latest turn is under way, has said no state it ends in
+  /// but a wait (about a post or not) and asks nothing (a turn retried, as `endCutOff` binds its notice), and is not the resume of one a
+  /// restart cut off (a crash it brings on itself: left for a person, so a crash loop never runs on by itself).
+  crashResumable(key: string): boolean {
+    const [last, before] = this.#all(CRASH_RESUMABLE, key);
+    if (last === undefined || last.ended_at !== null) return false;
+    // (a wait may say which progress post it is about; a turn that said nothing must ask nothing)
+    if (!(last.declared === "waiting" || (last.declared === null && last.about_n === null))) return false;
+    return !(last.kind === "resume" && before?.detail === "other: cut off by restart");
   }
 
   /// Whether an agent leads session `key` (chat_create for me): a chat cut off taken up after its leader
