@@ -100,8 +100,7 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   if turn == "" { return false }
   match finish(w,e,db,key,run.turn,None,keep_running=true,owner=Some(owner)) { Err(err) => { io_eprintln(w,err); return false }; _ => () }
   let by = nudge_by(srow,row)
-  e.app.gen().counters.now = owner.wall_ms(w).to_double()
-  match e.store("startTurnFor",[base_codec::json_str(turn),k,base_codec::json_str(kind),by]) {
+  match e.start_turn_for(owner.wall_ms(w),turn,k,kind,by) {
     Err(err) => { io_eprintln(w,err); let _ = owner.nudging.remove(key); let _ = e.store("setRunning",[k,base_codec::json_bool(false)]); return false }
     _ => ()
   }

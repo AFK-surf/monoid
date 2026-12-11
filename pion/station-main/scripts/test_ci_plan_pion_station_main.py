@@ -158,6 +158,10 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertFalse(r_tok["host_engines"])
         self.assertFalse(r_tok["host_e2e"])
 
+        # (rows_parity's comparer's own tests run in station-host-token alone)
+        r_cmp = planner.plan_paths(["pion/station-host/tests/e2e/rows-parity-compare.test.ts"])
+        self.assertEqual([k for k, v in r_cmp.items() if v], ["host_token"])
+
         for path in (
             "pion/station-host/tests/peers.mjs",
             "pion/station-host/tests/rig_tunnel.mjs",
@@ -412,6 +416,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "station-host-e2e": "host_e2e",
             "station-host-token": "host_token",
             "station-host-engines": "host_engines",
+            "station-host-rows-parity": "host_engines",
         }
         path_re = re.compile(
             r"(?:pion/station-host/(?:tests|host_upkeep/tests)/[A-Za-z0-9_./-]+\.(?:test\.ts|mjs)"
@@ -550,7 +555,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         routed_linux = {
             "station-host", "station-host-sessions", "station-host-portable",
             "station-host-e2e", "station-host-token", "station-host-upkeep",
-            "station-host-engines", "pion-main-unit", "wait-shell",
+            "station-host-engines", "station-host-rows-parity", "pion-main-unit", "wait-shell",
             "launcher-guards-and-harness",
         }
         non_linux = {
@@ -565,6 +570,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         sqlite_jobs = {
             "station-host", "station-host-sessions", "station-host-e2e",
             "station-host-token", "station-host-upkeep", "station-host-engines",
+            "station-host-rows-parity",
         }
         forbidden_minimal_image_tokens = ("JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "javac")
         for name, expected_runner in non_linux.items():
@@ -606,6 +612,38 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         fixture_plan = planner.plan_paths(["station/test/fixtures/refusal-routes.json"])
         self.assertTrue(fixture_plan["host_e2e"])
         self.assertFalse(fixture_plan["main_unit"])
+
+    def test_rows_parity_workflow_trigger_to_job_selection(self) -> None:
+        wf = (REPO_ROOT / ".github/workflows/pion-station-main.yml").read_text(encoding="utf-8")
+        m = re.search(r"(?ms)^on:\n  push:\n    branches:[^\n]*\n    paths:\n(.*?)\n  schedule:", wf)
+        self.assertIsNotNone(m, "missing on.push.paths block in pion-station-main.yml")
+        patterns = [
+            line.strip().removeprefix("- ").strip().strip('"').strip("'")
+            for line in m.group(1).splitlines()
+            if line.strip().startswith("- ")
+        ]
+
+        def matches_workflow(path: str) -> bool:
+            for pat in patterns:
+                if pat.endswith("/**"):
+                    if path.startswith(pat[:-3] + "/"):
+                        return True
+                elif path == pat:
+                    return True
+            return False
+
+        for p in (
+            "pion/station-host/host_sessions/src/pending_turns.pion",
+            "pion/station-host/tests/e2e/rows-parity.test.ts",
+            "pion/station-host/tests/e2e/rows-parity-handover.test.ts",
+            "pion/station-host/tests/e2e/rows-parity-baseline.json",
+        ):
+            self.assertTrue(matches_workflow(p), f"{p} must match pion-station-main.yml on.push.paths")
+            self.assertTrue(planner.plan_paths([p])["host_engines"], f"{p} must schedule host_engines / rows-parity")
+        # Documented #10484 boundary: Node-only station/src/** edits do not trigger pion-station-main.yml alone,
+        # while companion station/src/** edits alongside a trigger path still enable host_engines.
+        self.assertFalse(matches_workflow("station/src/sessions/hub.ts"))
+        self.assertTrue(planner.plan_paths(["station/src/sessions/hub.ts"])["host_engines"])
 
 
 if __name__ == "__main__":

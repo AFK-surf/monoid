@@ -676,6 +676,14 @@ CREATE TABLE IF NOT EXISTS handover_in (
   id TEXT PRIMARY KEY,
   ctx TEXT NOT NULL
 );
+-- The chats a person started past their account's concurrency cap (a retry or a reply to one queued by it: accounts.ts
+-- runOn forceCap), by session, the profile it was let on: on that profile the cap never queues it again (host_sessions
+-- cap_queue.pion, the same statements). Gone with its session.
+CREATE TABLE IF NOT EXISTS cap_admitted (
+  session TEXT PRIMARY KEY,
+  profile TEXT NOT NULL,
+  at INTEGER NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS host_15m (
   quarter INTEGER PRIMARY KEY,
   cpu_last_at INTEGER NOT NULL,

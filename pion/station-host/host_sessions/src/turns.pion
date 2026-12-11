@@ -105,6 +105,8 @@ struct TurnOwner {
   port : Int
   // The turns each session ended without a state since its last message (nudge.pion).
   nudging : Map[String,Nudging]
+  // The chats each session was asked to name (name_untitled.pion; actor_run_turn.pion `asked_to_name`): once a chat.
+  asked_to_name : Map[String,Array[String]]
   // The turns a person stopped (hub.ts `stop`), by session: each ends as stopped, not failed.
   stopping : Map[String,String]
   // The clears a person asked while a turn waited (session_context.pion `clear_session`), by session: that turn and
@@ -163,6 +165,8 @@ struct TurnOwner {
   told : Option[(Array[base_codec::Json]) -> Unit]
   // Cached connect bot identities (id -> (botName, botUserId)) refreshed on startup / overview updates (no per-turn disk reads).
   connect_bots : Map[String, (String, String)]
+  // What the connects here learned their people are called, read as messages are handed (host_connects people_names.pion).
+  people : Option[host_connects::PeopleNames]
   // Per-session delivered `<workspace-projects>` state (projects_header.pion).
   projects_told : Map[String, ProjectsToldState]
   // In-turn failover state: 402 credit strike debounce, spent cooldowns, model_unsupported negative cache.
@@ -181,6 +185,14 @@ fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_c
     Ok(None) => Err("sessions store unavailable")
     Err(e) => Err(e.message)
   }
+}
+
+// Opens turn `id` of session `key` (its JSON string) of `kind` at `now_ms` (store.ts `startTurnFor`): the one way a turn
+// begins here, so its `started_at` is that moment, never the last one another step set the clock to; the latest turn is
+// the one started last (`ORDER BY started_at DESC`).
+fn SessionEngine::start_turn_for(self : SessionEngine, now_ms : Int64, id : String, key : base_codec::Json, kind : String, by : base_codec::Json) -> Result[Unit,String] {
+  self.app.gen().counters.now = now_ms.to_double()
+  self.store("startTurnFor",[base_codec::json_str(id),key,base_codec::json_str(kind),by])
 }
 
 fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] = None) -> (String, station_store::EntryNotice) {
@@ -532,11 +544,24 @@ fn claude_mounts(session_servers : Array[String], managed : Array[String]) -> Ar
   out
 }
 
+// A turn's prompt as its runtime is handed it, whatever began the turn (a message, a nudge, a resume, a wait over, a
+// stall, tools lost, a name asked): with when, once (actor.ts `prepareTurn` `timed`); `/compact` is a command.
+fn turn_prompt_handed(noted : String, compact : Bool, now_ms : Int64) -> String {
+  if compact { noted } else { inbound_timed_line(noted, now_ms) }
+}
+
+// What is handed to a turn under way, said with when (actor.ts `timed`, every steer): the one way into `input`.
+fn Running::steer(self : Running, line : String, now_ms : Int64) -> Bool { self.input.send(inbound_timed_line(line, now_ms)) }
+
+fn Running::try_steer(self : Running, line : String, now_ms : Int64) -> Bool { self.input.try_send(inbound_timed_line(line, now_ms)) }
+
 fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, given : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String)] = None, cmft_prepared : Option[CmftPrepared] = None, login~ : Option[ClaudeLogin] = None) -> Result[Unit,String] {
   let profile_id = text_column(row,"profile")
   cancel_waiting(owner,key)
   // (a conversation begun anew after its context was cleared or its runtime/profile changed is told so first: session_context.pion)
-  let (afresh_note, resume_id, plan_row, prompt) = build_turn_prompt(db, owner, row, key, given, compact, turn=turn)
+  let (afresh_note, resume_id, plan_row, noted) = build_turn_prompt(db, owner, row, key, given, compact, turn=turn)
+  // (every turn's prompt said with when it is handed, once: actor.ts `prepareTurn` `timed`; `/compact` is a command)
+  let prompt = turn_prompt_handed(noted, compact, owner.wall_ms(w))
   // Do NOT clear `long_chat_pending` until `Request::Written(key, turn)` confirms delivery (and never consume it on explicit `/compact`).
   let pending_long = !compact && afresh_note.is_none() && owner.long_chat_pending.contains(key)
   owner.borrow.take_slot(key,profile_id)?
@@ -672,35 +697,71 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   finish_runner_launch(w, s, owner, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, pending_long, bin: resolved_bin })
 }
 
-fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[(Map[String,base_codec::Json], Option[CmftPrepared]),String] {
-  if owner.rooms.held(key) || owner.active.get(key).is_some() || has_auth_recheck_waiter(owner, key) || owner.cmft.has_settling(key) { return Err("session is busy") }
+// Why a compact is not done now: said over HTTP as it always was (`text`), and in its chat by its words (`notice`) where
+// a thread asks it (`-compact`: mb-actor.ts `compact(true)`).
+enum CompactRefusal {
+  // (a turn under way, a recheck of its login waited on, its usage settling)
+  Busy
+  // (held by a lease: archiving, a copy)
+  Held
+  NoConversation
+  // (said in the station's words already)
+  Empty(String)
+  CannotCompact(String)
+  Other(String)
+}
+
+fn CompactRefusal::text(self : CompactRefusal) -> String {
+  match self {
+    Busy | Held => "session is busy"
+    NoConversation => "no conversation to compact"
+    Empty(said) => said
+    CannotCompact(title) => title + " cannot compact its context"
+    Other(why) => why
+  }
+}
+
+// The station notice saying it (its words' key and their values), None for one no notice says.
+fn CompactRefusal::notice(self : CompactRefusal) -> Option[(String, Array[(String, String)])] {
+  match self {
+    Busy => Some(("station.context.busy", []))
+    Held => Some(("station.context.held", []))
+    NoConversation | Empty(_) => Some(("station.context.empty", []))
+    CannotCompact(title) => Some(("station.context.cannotCompact", [("name", title)]))
+    Other(_) => None
+  }
+}
+
+fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[(Map[String,base_codec::Json], Option[CmftPrepared]),CompactRefusal] {
+  if owner.rooms.held(key) { return Err(Held) }
+  if owner.active.get(key).is_some() || has_auth_recheck_waiter(owner, key) || owner.cmft.has_settling(key) { return Err(Busy) }
   let target = base_codec::json_str(key)
   let row = match db.first("SELECT s.*,t.id AS thread FROM sessions s JOIN thread_sessions ts ON ts.session=s.key AND ts.left_at IS NULL JOIN threads t ON t.id=ts.thread WHERE s.key=? AND s.archived_at IS NULL ORDER BY (t.home=s.key) DESC,t.id LIMIT 1",[target]) {
     Ok(Some(r)) => r
-    _ => return Err("no conversation to compact")
+    _ => return Err(NoConversation)
   }
   let rt = text_column(row,"runtime")
-  if rt != "claude" && rt != "codex" { return Err(runtime_title_of(rt) + " cannot compact its context") }
-  let cmft_prep = cmft_prepare_turn(db, owner.cmft, key)?
+  if rt != "claude" && rt != "codex" { return Err(CannotCompact(runtime_title_of(rt))) }
+  let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) { Ok(p) => p; Err(e) => return Err(Other(e)) }
   Ok((row, cmft_prep))
 }
 
-fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, auto~ : Bool = false) -> Result[Unit,String] {
+fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, auto~ : Bool = false) -> Result[Unit,CompactRefusal] {
   let (row, cmft_prep) = compact_chat_preflight(db, owner, key)?
   let target = base_codec::json_str(key)
   let rsid = text_column(row,"runtime_session_id")
-  if rsid == "" { return Err(host_upkeep::config_lang(w,owner.data).tr("station.context.empty",[])) }
+  if rsid == "" { return Err(Empty(host_upkeep::config_lang(w,owner.data).tr("station.context.empty",[]))) }
   let rt = text_column(row,"runtime")
   // (a local Claude login being read: compacted as it is read, claude_handed.pion; a borrowed login is lent first:
   // asked now, compacted on the next press once it came)
   // (its place not held, it is not kept: refused below as a login not at hand)
   if local_claude_reading(w,owner,text_column(row,"profile"),rt) && park_for_login(owner,text_column(row,"profile"),key,"",ParkedCompact(key,auto)) { return Ok(()) }
-  if owner.borrow.waits(w,owner,text_column(row,"profile"),rt,text_column(row,"ws")) { return Err("the account's login is being lent by its station; compact again in a moment") }
+  if owner.borrow.waits(w,owner,text_column(row,"profile"),rt,text_column(row,"ws")) { return Err(Other("the account's login is being lent by its station; compact again in a moment")) }
   let id = new_id(w)
   let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",sql_db::row_val(row,"thread"))])
-  e.store("startTurnFor",[base_codec::json_str(id),target,base_codec::json_str("compact"),by])?
+  match e.start_turn_for(owner.wall_ms(w),id,target,"compact",by) { Ok(_) => (); Err(err) => return Err(Other(err)) }
   match start_runner(w,s,e,db,owner,row,key,id,user_line("/compact"),true,cmft_prepared=cmft_prep) {
-    Err(err) => { finish(w,e,db,key,id,Some(err),data=owner.data,opener=owner.opener,owner=Some(owner))?; Err(err) }
+    Err(err) => { match finish(w,e,db,key,id,Some(err),data=owner.data,opener=owner.opener,owner=Some(owner)) { Ok(_) => (); Err(f) => return Err(Other(f)) }; Err(Other(err)) }
     Ok(_) => Ok(())
   }
 }
@@ -813,6 +874,8 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
     }
   } else if cap_paused {
     let _ = owner.failover.cap_queue.remove(key)
+    // (started past the cap as a person asked, with nothing waiting: let on its profile for good, as `cap_check_and_enqueue`)
+    cap_admit(db, key, text_column(srow, "profile"), owner.wall_ms(w))
   }
   let words = if cap_paused { station_drivers::GO_ON_AFTER_FAILED } else { retry_prompt_words(outcome, declared, detail) }
   resume_turn(w, s, e, db, owner, srow, key, thread, words, cmft_prepared=cmft_prep)
@@ -847,8 +910,7 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
   // Persist the `resume` turn in SQLite STRICTLY BEFORE launching the runner/prompt so a DB write failure
   // returns 500 without ever executing the prompt a second time.
   let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::int64_to_json(thread))])
-  e.app.gen().counters.now = owner.wall_ms(w).to_double()
-  match e.store("startTurnFor", [base_codec::json_str(turn_id), target, base_codec::json_str("resume"), by]) {
+  match e.start_turn_for(owner.wall_ms(w), turn_id, target, "resume", by) {
     Ok(_) => ()
     Err(err) => return Err((500, err))
   }

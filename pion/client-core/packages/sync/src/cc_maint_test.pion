@@ -288,3 +288,156 @@ test "a burst whose commit failed is held: no step begins on it, and the next tu
   mt_must(mt_has_index(core.db, "entry_n"), "the next turn's step once nothing is held")
   s.dispose()
 }
+
+test "former records put over a counted station's logs, some of their keys there, leave each log counted to its rows" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, s)
+  let db = core.db
+  let st = base_codec::json_str("w/a")
+  for i in 0..<20 {
+    mt_run(db, "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[st, base_codec::json_int(7), base_codec::json_int(i), base_codec::json_str("{\"kept\":" + i.to_string() + "}")])
+    mt_run(db, "INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)", params=[st, base_codec::json_str("k1"), base_codec::json_int(i), base_codec::json_str("{\"kept\":" + i.to_string() + "}")])
+  }
+  while store::count_logs_step(db) {
+    continue
+  }
+  mt_must(mt_rows(db, "SELECT 1 FROM log_bytes WHERE station = 'w/a'").length() == 2, "counted")
+  // (the former records as former_history.pion puts them: its station and log's key as text, half of them kept here)
+  for i in 10..<30 {
+    let older = base_codec::json_str("{\"former\":\"" + i.to_string() + "\"}")
+    mt_run(db, store::kept_log_insert("entry"), params=[st, base_codec::json_str("7"), base_codec::json_int(i), older])
+    mt_run(db, store::kept_log_insert("transcript"), params=[st, base_codec::json_str("k1"), base_codec::json_int(i), older])
+  }
+  mt_must(mt_rows(db, "SELECT 1 FROM entry WHERE json LIKE '%former%' AND n < 20").length() == 0, "what was kept stays")
+  mt_must(mt_rows(db, "SELECT 1 FROM entry WHERE n >= 20").length() == 10 && mt_rows(db, "SELECT 1 FROM transcript WHERE i >= 20").length() == 10, "the rest put")
+  for q in [
+    ("entry", "SELECT coalesce(sum(length(json)), 0) FROM entry WHERE station = 'w/a' AND thread = 7", "7"),
+    ("transcript", "SELECT coalesce(sum(length(json)), 0) FROM transcript WHERE station = 'w/a' AND session = 'k1'", "'k1'"),
+  ] {
+    let rows = sql::col_int64(mt_rows(db, q.1)[0], 0)
+    let kept = mt_rows(db, "SELECT bytes FROM log_bytes WHERE tbl = '" + q.0 + "' AND station = 'w/a' AND id = " + q.2)
+    mt_must(kept.length() == 1 && sql::col_int64(kept[0], 0) == rows, q.0 + ": counted " + (if kept.length() == 1 { sql::col_int64(kept[0], 0).to_string() } else { "none" }) + ", its rows " + rows.to_string())
+  }
+  s.dispose()
+}
+
+test "every table with a BEFORE INSERT trigger in an account's database made whole is one store's log_cursor_tables counts" {
+  // (an insert into one that skips a row already there runs that trigger alone: check-structure.mjs rule 11 holds the
+  // writes into those `log_cursor_tables` lists, so a table given one stays out of that check no more)
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, s)
+  let db = core.db
+  mt_run(db, "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES ('w/a', 1, 1, '{}')")
+  while store::count_logs_step(db) {
+    continue
+  }
+  // (the tables made as their first row comes too)
+  match store::ensure_md_kept_counted(db) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("maint: md_kept: " + e.message)
+  }
+  match db.exec(FILE_KEPT_DDL) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("maint: file_kept: " + e.message)
+  }
+  let got : Array[String] = []
+  for r in mt_rows(db, "SELECT DISTINCT tbl_name FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%BEFORE INSERT%' ORDER BY tbl_name") {
+    got.push(sql::col_text(r, 0))
+  }
+  let listed : Array[String] = []
+  for t in store::log_cursor_tables() {
+    listed.push(t.0)
+  }
+  listed.sort()
+  mt_must(got.join(",") == listed.join(","), "every one in store's log_cursor_tables [" + listed.join(",") + "]: " + got.join(","))
+  s.dispose()
+}
+
+fn mt_counts(db : sql::Sql) -> String {
+  let out : Array[String] = []
+  for r in mt_rows(db, "SELECT tbl, station, CAST(id AS TEXT), bytes FROM log_bytes ORDER BY tbl, station, CAST(id AS TEXT)") {
+    out.push(sql::col_text(r, 0) + " " + sql::col_text(r, 1) + " " + sql::col_text(r, 2) + " " + sql::col_int64(r, 3).to_string())
+  }
+  out.join(";")
+}
+
+fn mt_sums(db : sql::Sql) -> String {
+  let out : Array[String] = []
+  for r in mt_rows(db, "SELECT tbl, station, id, b FROM (SELECT 'entry' AS tbl, station, CAST(thread AS TEXT) AS id, sum(length(json)) AS b FROM entry GROUP BY station, thread UNION ALL SELECT 'transcript', station, CAST(session AS TEXT), sum(length(json)) FROM transcript GROUP BY station, session UNION ALL SELECT 'md_kept', station, CAST(of AS TEXT), sum(size) FROM md_kept GROUP BY station, of) ORDER BY tbl, station, id") {
+    out.push(sql::col_text(r, 0) + " " + sql::col_text(r, 1) + " " + sql::col_text(r, 2) + " " + sql::col_int64(r, 3).to_string())
+  }
+  out.join(";")
+}
+
+test "the logs' counts are made again once as they are first read where former records were put, and only marked elsewhere" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, s)
+  let db = core.db
+  match store::ensure_md_kept_counted(db) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("maint: md_kept: " + e.message)
+  }
+  for st in ["w/a", "w/b"] {
+    for i in 0..<12 {
+      mt_run(db, "INSERT INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[base_codec::json_str(st), base_codec::json_int(i % 3), base_codec::json_int(i), base_codec::json_str("{\"t\":\"" + i.to_string() + "xxxxxxxx".slice(0, i % 8) + "\"}")])
+      mt_run(db, "INSERT INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)", params=[base_codec::json_str(st), base_codec::json_str("k"), base_codec::json_int(i), base_codec::json_str("{\"a\":" + i.to_string() + "}")])
+    }
+    mt_run(db, "INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES (?, '1.1.a', '1', 42, 0, '{\"b\":1}')", params=[base_codec::json_str(st)])
+  }
+  let marked = fn() -> Bool { mt_rows(db, "SELECT 1 FROM meta WHERE key = '" + store::LOG_RECOUNT + "'").length() > 0 }
+  // (as `cache.usage` and the room first read them)
+  let read_counts = fn() -> Unit {
+    core.maint_recount_logs()
+    core.maint_count_logs()
+    let _ = core.maint_run()
+    mt_must(!core.maint_has("log.bytes"), "nothing of log.bytes left")
+  }
+  mt_must(!marked(), "nothing looked at as the database opened")
+  read_counts()
+  mt_must(mt_counts(db) == mt_sums(db) && marked(), "counted, marked")
+  // A database no former records were put in: only marked, its counts as they were.
+  mt_run(db, "UPDATE log_bytes SET bytes = bytes - 5 WHERE tbl = 'entry' AND station = 'w/a' AND id = 1")
+  let short = mt_counts(db)
+  mt_run(db, "DELETE FROM meta WHERE key = '" + store::LOG_RECOUNT + "'")
+  read_counts()
+  mt_must(mt_counts(db) == short && marked(), "only marked")
+  // One an older core put its former records in (`formerRows`), its counts short and below 0: counted anew.
+  mt_run(db, "DELETE FROM meta WHERE key = '" + store::LOG_RECOUNT + "'")
+  mt_run(db, "INSERT OR REPLACE INTO meta (key, value) VALUES ('formerRows', '1')")
+  mt_run(db, "UPDATE log_bytes SET bytes = -40 WHERE tbl = 'transcript' AND station = 'w/b'")
+  mt_run(db, "UPDATE log_bytes SET bytes = bytes - 10 WHERE tbl = 'md_kept' AND station = 'w/a'")
+  core.maint_recount_logs()
+  mt_must(core.maint_has("log.bytes"), "what waits on log.bytes waits on it")
+  read_counts()
+  mt_must(mt_counts(db) == mt_sums(db), "counted to their rows: " + mt_counts(db))
+  mt_must(mt_rows(db, "SELECT 1 FROM log_bytes_done WHERE station = ''").length() == 3 && marked(), "counted whole, marked")
+  // Once: short again after, nothing counted again.
+  mt_run(db, "UPDATE log_bytes SET bytes = bytes - 5 WHERE tbl = 'entry' AND station = 'w/b' AND id = 2")
+  let after = mt_counts(db)
+  read_counts()
+  mt_must(mt_counts(db) == after, "made again once alone")
+  s.dispose()
+}
+
+test "the counts let go of whole in one step within the web's budget, 50,000 of them" {
+  // (both tables emptied with no `WHERE`, by their pages: `store::reset_log_counts`, schema.ts `resetLogCounts`)
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, s)
+  let db = core.db
+  mt_run(db, "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 49999) INSERT INTO log_bytes (tbl, station, id, bytes) SELECT CASE i % 2 WHEN 0 THEN 'entry' ELSE 'transcript' END, 'w/' || (i % 50), 'k' || i, 100 FROM n")
+  mt_run(db, "INSERT OR REPLACE INTO log_bytes_done (tbl, station) VALUES ('entry', ''), ('transcript', '')")
+  mt_run(db, "INSERT OR REPLACE INTO meta (key, value) VALUES ('formerRows', '1')")
+  let b = sql::budget(steps=Some(store::MAINT_STEP_STEPS), ms=Some(store::MAINT_STEP_MS_WEB))
+  match store::maint_log_recount(db, Some(b)) {
+    store::MaintStepped::More(false) => ()
+    store::MaintStepped::Out => mt_must(false, "out of the web's budget")
+    _ => mt_must(false, "not done")
+  }
+  mt_must(mt_rows(db, "SELECT 1 FROM log_bytes LIMIT 1").length() == 0 && mt_rows(db, "SELECT 1 FROM log_bytes_done LIMIT 1").length() == 0, "every count let go of")
+  mt_must(mt_rows(db, "SELECT 1 FROM meta WHERE key = '" + store::LOG_RECOUNT + "'").length() == 1, "marked")
+  s.dispose()
+}

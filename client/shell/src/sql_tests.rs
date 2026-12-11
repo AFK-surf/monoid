@@ -44,7 +44,7 @@ extern "C" fn complete(_: *mut std::ffi::c_void, _: u64, _: *const u8, _: usize,
 impl Fixture {
     /// `op` on the fixture's database, as a core asks it (`call_sync`'s envelope).
     fn ask(&self, op: &str, mut a: Value) -> Value {
-        if a.get("id").is_none() && !matches!(op, "sql.meter" | "sql.turn") {
+        if a.get("id").is_none() && !matches!(op, "sql.meter" | "sql.turn" | "sql.total") {
             a["id"] = json!(self.id);
         }
         serde_json::from_slice(&self.shell.call_sync(op, a.to_string().as_bytes())).unwrap()
@@ -271,6 +271,20 @@ fn sql_turn_tells_the_statements_of_the_most_steps() {
     let top = f.ask("sql.turn", json!({ "ms": 60_000 }))["value"].clone();
     let many = top["top"].as_array().unwrap().iter().find(|e| e["text"] == "SELECT k FROM t WHERE k = ?").cloned().unwrap();
     assert_eq!(many["calls"], 50, "{top}");
+}
+
+#[test]
+fn sql_total_only_grows_by_every_statement_run() {
+    // (the process's: other tests' statements count too, so what this one ran is at least what it adds)
+    let f = fixture();
+    let before = f.ask("sql.total", json!({}))["value"].clone();
+    for i in 0..2_000 {
+        f.ask("sql.all", json!({ "sql": "SELECT k FROM t WHERE k = ?", "params": [i.to_string()] }));
+    }
+    let after = f.ask("sql.total", json!({}))["value"].clone();
+    let calls = after["calls"].as_u64().unwrap() - before["calls"].as_u64().unwrap();
+    assert!(calls >= 2_000, "{before} {after}");
+    assert!(after["us"].as_u64().unwrap() >= before["us"].as_u64().unwrap(), "{before} {after}");
 }
 
 #[test]

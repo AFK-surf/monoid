@@ -817,6 +817,20 @@ export class AccountDb {
     };
   }
 
+  /// The logs' counts made again once where they may have been kept short (kept-cache.ts `recountLogs`): one step,
+  /// `log.bytes:again`, before `log.bytes` counts them (data.ts `#recount`).
+  logRecountTask(): Task | null {
+    if (this.readOnly || this.#closed || !this.#keptCache.logsToRecount()) return null;
+    return {
+      name: "log.bytes:again",
+      step: (ctx) => {
+        const w = ctx.within(() => this.#keptCache.recountLogs());
+        if (!("done" in w)) return w;
+        return { more: false };
+      },
+    };
+  }
+
   /// The jobs over past what is kept let go of, `n` a step from the `rowid` the last reached (jobs.ts `pruneClosed`),
   /// those `spared` kept; counted again from its first step on (`closedJobsWritten`).
   pruneTask(spared: (station: string, id: string) => boolean): Task | null {

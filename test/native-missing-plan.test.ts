@@ -1535,9 +1535,9 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
   assert.equal(smokeBranch.linux_matrix, '{"include":[]}');
 });
 
-test("pion-station-main token and engines jobs reuse multi-call stillfail-pion symlink instead of ensuring standalone pion-reader", () => {
+test("pion-station-main token, engines, and rows-parity jobs reuse multi-call stillfail-pion symlink instead of ensuring standalone pion-reader", () => {
   const mainPion = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
-  for (const job of ["station-host-token", "station-host-engines"]) {
+  for (const job of ["station-host-token", "station-host-engines", "station-host-rows-parity"]) {
     const start = mainPion.indexOf(`\n  ${job}:\n`);
     assert.ok(start >= 0, `missing ${job} job`);
     const rest = mainPion.slice(start + job.length + 5);

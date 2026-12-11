@@ -925,13 +925,15 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       let of_name = if field("of").length() > 0 { field("of") } else { "new" }
       let now : Array[protocol::CoreEvent] = []
       let later = [false]
-      self.choose_place_new(field("scope"), station, field("key"), of_name, fn(got : Result[(String, Option[String]), protocol::CoreError]) -> Unit {
+      // (`ahead`: as the page's first words or files are put in, before they are sent: answered null)
+      self.choose_place_new(field("scope"), station, field("key"), of_name, fn(got : Result[Option[(String, Option[String])], protocol::CoreError]) -> Unit {
         let ev = match got {
-          Ok((at, name)) => protocol::CoreEvent::Ok(id, base_codec::json_obj([("station", base_codec::json_str(at)), ("name", present::cj_opt_str(name))]), None)
+          Ok(Some((at, name))) => protocol::CoreEvent::Ok(id, base_codec::json_obj([("station", base_codec::json_str(at)), ("name", present::cj_opt_str(name))]), None)
+          Ok(None) => protocol::CoreEvent::Ok(id, base_codec::Json::Null, None)
           Err(e) => protocol::CoreEvent::Err(id, e)
         }
         if later[0] { self.reply_later(ev) } else { now.push(ev) }
-      })
+      }, ahead=present::cj_true(params, "ahead"))
       later[0] = true
       if now.length() > 0 { Some(now[0]) } else { None }
     }

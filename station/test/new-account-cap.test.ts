@@ -277,6 +277,58 @@ test("manual jump-the-queue via retryFailed and via direct user reply bypasses q
   }
 });
 
+test("a chat a person started past the concurrency cap is not queued by it again on that account", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock });
+  try {
+    r.edit((raw) => {
+      raw.profiles[0].access = { kind: "subscription" };
+      raw.profiles[0].maxConcurrentSessions = 2;
+    });
+    // Fill 2/2 slots, queue a third.
+    await r.accept(message({ ts: "1.0", threadTs: "1000.1", text: "s1" }));
+    await settle();
+    await r.accept(message({ ts: "2.0", threadTs: "2000.1", text: "s2" }));
+    await settle();
+    await r.accept(message({ ts: "3.0", threadTs: "3000.1", text: "s3 original" }));
+    await settle();
+    assert.equal(r.claude.sessions.length, 2);
+    const k3 = r.store.listSessions().find((s) => s.key.endsWith("3000.1"))!.key;
+    const profile = r.store.getSession(k3)!.profile;
+    assert.equal(r.store.capAdmitted(k3), null);
+
+    // The person taps Retry: it starts past the cap, and is kept let on that profile.
+    const queued = r.store.lastTurn(k3)!;
+    await r.hub.retryFailed(k3, queued.about!.thread, queued.about!.seq);
+    await settle();
+    assert.equal(r.claude.sessions.length, 3);
+    const a3 = r.claude.sessions[2]!;
+    assert.equal(a3.options.route, k3);
+    assert.equal(r.store.capAdmitted(k3), profile);
+    await r.call(k3, "chat_post", { to: "C1/3000.1", text: "ok", kind: "all_done", done: "answered s3 in its thread" });
+    a3.complete();
+    await settle();
+
+    // Its next message, with both other turns still running (2/2), starts at once on its process: no queue, no notice.
+    const posts = r.chat.posts.length;
+    await r.accept(message({ ts: "3.1", threadTs: "3000.1", text: "s3 again" }));
+    await settle();
+    assert.equal(r.claude.sessions.length, 3, "no new process");
+    assert.equal(a3.prompts.length, 2, "its second message must start a turn past the cap");
+    assert.ok(a3.prompts[1]!.includes("s3 again"), a3.prompts[1]);
+    assert.notEqual(r.store.lastTurn(k3)?.detail, "other: session_cap");
+    assert.ok(!r.chat.posts.slice(posts).some((p) => String(p[1]).includes("排队中")), "no queued notice");
+    // Another chat still queues: the cap holds for those not let past it.
+    await r.accept(message({ ts: "4.0", threadTs: "4000.1", text: "s4" }));
+    await settle();
+    const k4 = r.store.listSessions().find((s) => s.key.endsWith("4000.1"))!.key;
+    assert.equal(r.store.lastTurn(k4)?.detail, "other: session_cap");
+    assert.equal(r.store.capAdmitted(k4), null);
+  } finally {
+    await r.close();
+  }
+});
+
 test("raising or clearing maxConcurrentSessions auto-drains queued sessions", async () => {
   const time = testClock();
   const r = new Rig({ clock: time.clock });

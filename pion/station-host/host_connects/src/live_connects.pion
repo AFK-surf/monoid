@@ -133,7 +133,7 @@ fn run_slack_worker(w : World, s : Scope, data : String, cfg : LiveConnectConfig
     let writer = SlackWsWriter::new(ws)
     let live = SlackSocketLiveness::new(clock_monotonic_us() / 1000L)
     scope(w, fn(ws_scope : Scope) -> Unit {
-      let pool = SlackAsyncPool::start(w, ws_scope, stop, writer, base, data, cfg, team_id, bot_uid, bot_id, inbound)
+      let pool = SlackAsyncPool::start(w, ws_scope, stop, writer, base, data, cfg, team_id, bot_uid, bot_id, inbound, handle.people)
       while !host_runtime::cancelled(stop) {
         let (op, frame) = slack_ws_read_live(writer, cancel_fd, stop, live)
         if op != 1 { break }
@@ -302,6 +302,7 @@ fn run_feishu_worker(
                           Some(pid) if pid != "" => feishu_record_inbound_parent(cfg.id, parsed.message_id, pid)
                           _ => ()
                         }
+                        feishu_learn_person(w, stop, handle.people, base, tenant_token, cfg.id, ev_item.author)
                         let _ = inbound.send(move ev_item)
                       }
                     }

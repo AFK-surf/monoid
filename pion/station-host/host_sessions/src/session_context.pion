@@ -132,15 +132,17 @@ fn told_long_chat(db : sql_db::Db, key : String) -> Option[String] {
 // `long-chat.test.ts`: when context compacts in a long chat (> LONG_CHAT messages), steer the active
 // steerable turn immediately with a station notice; otherwise (or if steer is refused) queue a one-shot
 // note to prepend to the next prompt in `start_runner`, consumed only once `Request::Written` confirms delivery.
-fn handle_compacted(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Bool {
+fn handle_compacted(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms~ : Int64 = 0L) -> Bool {
   let long_note = match told_long_chat(db, key) {
     Some(n) => n
     None => return false
   }
   match owner.active.get(key) {
     Some(run) if (turn == "" || run.turn == turn) && run.steerable => {
-      let steer_text = "<message via=\"station\">\n" + long_note + "\n</message>"
-      if run.input.try_send(user_line(steer_text)) {
+      // (a station notice as every one is said: actor_run_events.pion `longChat`, `nextTs`)
+      owner.notices.serial += 1L
+      let steer_text = station_notice_message(InboxNotice::{ id: owner.notices.serial, at: now_ms, text: long_note })
+      if run.try_steer(user_line(steer_text), now_ms) {
         return true
       }
     }
@@ -199,7 +201,8 @@ fn starts_afresh_for(
 fn noted_prompt(prompt : String, note : String) -> String {
   let j = match base_codec::json_parse(prompt.trim()) { Ok(j) => j; Err(_) => return prompt }
   match prop(prop(j,"message"),"content") {
-    Arr(items) if items.length() > 0 => user_line(note + "\n\n" + field(items[0],"text"))
+    // (the prompt noted keeps its delivery line only before the note: inbound_timed_line puts one there)
+    Arr(items) if items.length() > 0 => user_line(note + "\n\n" + inbound_untimed(field(items[0],"text")))
     _ => prompt
   }
 }
