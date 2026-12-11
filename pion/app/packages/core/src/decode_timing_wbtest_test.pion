@@ -74,8 +74,7 @@ test "deferred kept JSON materialization (Later::now) advances decode_ms_total, 
   let handled = receive_said_now(text, Option::None)
   if handled { panic("clocked frame should be left for receive") }
   if decode_ms_total() != before_left + 2.0 { panic("receive_said_now must bill parse once") }
-  let name = signals::ref_new("?")
-  receive_taken(text, Option::None, -1.0, name)
+  receive_taken(text, Option::None, -1.0)
   if decode_ms_total() != before_left + 2.0 { panic("parsed_left reuse must NOT double-count decode_ms_total") }
 
   // 5. Handshake text_wire_check fallback path (when tail_wire_gen returns None) also bills parse_wire_json.
