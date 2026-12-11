@@ -197,7 +197,7 @@ test("blackbox HTTP: the catalog prices the usage page and names the overview's 
   // A stand-in Pi saying what provider the station gave it (STILLFAIL_PI_SETUP), its model by `--model`.
   const piOut = fresh("pi");
   const piBin = fresh("pibin");
-  writeFileSync(join(piBin, "pi"), `#!/bin/sh\nm=""; while [ $# -gt 0 ]; do [ "$1" = --model ] && m="$2"; shift; done\nprintf '%s\\n' "$STILLFAIL_PI_SETUP" > "${piOut}/$(echo "$m" | tr '/' '_')"\nexit 3\n`, { mode: 0o755 });
+  writeFileSync(join(piBin, "pi"), `#!/bin/sh\nm=""; while [ $# -gt 0 ]; do [ "$1" = --model ] && m="$2"; shift; done\nf="${piOut}/$(echo "$m" | tr '/' '_')"\nprintf '%s\\n' "$STILLFAIL_PI_SETUP" > "$f.$$.tmp" && mv "$f.$$.tmp" "$f"\nexit 3\n`, { mode: 0o755 });
   const env = { PATH: `${piBin}:${binOf("a-reply")}`, FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" };
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const station = await launch(a.data, a.app, env);
