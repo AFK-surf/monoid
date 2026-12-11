@@ -1340,11 +1340,13 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         // no tick)
         sf::tip_node(tips, press, pointed_day, side=.Left, gap=rail_day_tip_gap, at_pointer=true) |> ignore
         let closer_id = rail_hover_register(hand.close)
+        let foot_key = composer_node_key(press, r.station + ":" + r.session)
         press
         // (as the old composer's foot came down at once at words sent, drawn from where it stood down to where it is
         // placed on the composer's ground's way, never stepped by half of that in a frame, the user 2026-11-17:
         // @sfbase.chat_foot_dropped)
-        .moved_by(fn(_, _, t) { (0.0, sfbase::chat_foot_dropped_off(r.station + ":" + r.session, t).0) }, fn(_, _) { sfbase::chat_foot_dropped_off(r.station + ":" + r.session, 0.0).1 }, loc="src/sfpages/chat_jump_node.pion@stillfail")
+        // (its composer's by the key it is kept by: a side chat's its own, composer_node_key)
+        .moved_by(fn(_, _, t) { (0.0, sfbase::chat_foot_dropped_off(foot_key, t).0) }, fn(_, _) { sfbase::chat_foot_dropped_off(foot_key, 0.0).1 }, loc="src/sfpages/chat_jump_node.pion@stillfail")
         .cursor(.Is(Some(.Hand)), loc="src/sfpages/chat_jump_node.pion@stillfail")
         // (the hand's, a finger's or the pointer's: the message of the tick it went down on; touch long-press opens the
         // hover panel)

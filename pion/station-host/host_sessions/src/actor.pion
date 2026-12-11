@@ -16,11 +16,9 @@ import "parse_claude"
 fn actor_member_stream_note(
   note : host_mesh::MemberNote,
   batches : Map[Int64, MemberBatch],
-  db : sql_db::Db,
   data : String,
   names : Map[String, String],
-  now_ms : Int64,
-  moved_text : () -> String,
+  hand : (LaneJob) -> Unit,
   on_gone : (Int64) -> Unit,
   on_ready : (Int64) -> Unit,
 ) -> Bool {
@@ -32,7 +30,7 @@ fn actor_member_stream_note(
     }
     Ready(token) => {
       on_ready(token)
-      batch_next_at(batches, db, data, names, token, now_ms, moved_text)
+      batch_next_at(batches, data, names, token, hand)
       true
     }
     _ => false
@@ -211,6 +209,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty) }
       let _ = start_runner_copies(w,s,data,assets,station_sys::os_name() == "win32")
       waits.start(w,s,runs,devices=devices,with_put_fwd=true)
+      match start_member_read_lane(w,s,data,station_sys::available_parallelism()) { Ok(_) => (); Err(e) => io_eprintln(w,"the members' read lane did not start: " + e) }
       remoting.place_waits = Some(waits)
       remote_meta_bind_runtime(data,waits,plane)
       grants.start(w,s,runs)
@@ -593,11 +592,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   let _ = actor_member_stream_note(
                     host_mesh::MemberNote::Gone(token),
                     remoting.batches,
-                    db,
                     owner.data,
                     owner.names,
-                    clock_now_ms(w),
-                    fn() -> String { host_upkeep::config_lang(w, owner.data).tr("station.move.movedThere", []) },
+                    lane_hand(owner.data),
                     fn(tok : Int64) -> Unit {
                       remoting.events.gone(tok)
                       profiles.gone(tok)
@@ -612,15 +609,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   continue
                 }
                 Some(Ready(token)) => {
-                  if READ_INDEXES_MADE.load() == 0 { match read_indexes(db) { Err(e) => io_eprintln(w, "the store's read indexes are not made yet: " + e); Ok(_) => () } }
                   let _ = actor_member_stream_note(
                     host_mesh::MemberNote::Ready(token),
                     remoting.batches,
-                    db,
                     owner.data,
                     owner.names,
-                    clock_now_ms(w),
-                    fn() -> String { host_upkeep::config_lang(w, owner.data).tr("station.move.movedThere", []) },
+                    lane_hand(owner.data),
                     fn(_ : Int64) -> Unit { () },
                     fn(tok : Int64) -> Unit { previews.ready(tok) },
                   )
@@ -645,7 +639,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               // (who asks is remembered by name, as admin.ts `handle`: what chats show of people who wrote)
               if ask.viewer.name != "" { owner.names.set(ask.viewer.email,ask.viewer.name) }
-              match member_refused(w,owner.data,db,ask,app=app) { Some(r) => { ask.answer(r.status,"application/json",r.body); continue }; None => () }
+              // (what this connection runs serving a member's read, told by the meter: member_actor_meter.pion)
+              let read_mark = actor_read_mark(db, ask)
+              match member_refused(w,owner.data,db,ask,app=app) { Some(r) => { ask.answer(r.status,"application/json",r.body); actor_read_done(owner.data, db, read_mark); continue }; None => () }
               if ask.method == "POST" && path_of(ask) == "/batch" {
                 match remoting.batch_open(w, owner.names, ask) {
                   Some(raw) => {
@@ -654,10 +650,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                   None => ()
                 }
+                actor_read_done(owner.data, db, read_mark)
                 continue
               }
               // (a keyed write answered once, after it was checked theirs: admin.ts `handle`)
-              let ask = match owner.once.take(ask, path_of(ask), project=Some(once_compat_project)) { Some(a) => a; None => continue }
+              let ask = match owner.once.take(ask, path_of(ask), project=Some(once_compat_project)) { Some(a) => a; None => { actor_read_done(owner.data, db, read_mark); continue } }
               let view = fn() -> OverviewBuild { overview_for(Some(ask.viewer)) }
               run_member_fg_guarded(data + "/stillfail.db", ask.method, fn() -> Unit {
                 if answered_now(ask,profiles.route(w,db,owner,ask,view,publish=publish,pool=Some(waits),machine_logins=machine_logins,connects=connects)) { if owner.inbox_changed { owner.inbox_changed = false; let _ = deliver_pending(w,s,engine,db,owner) }; return }
@@ -671,6 +668,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 answer_member_s1a_or_projected(ask, raw_r, if shared_etags.length() > 0 { Some(shared_etags[0]) } else { None })
                 if raw_r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               })
+              actor_read_done(owner.data, db, read_mark)
             }
           }
           Some(Sys(id, bytes)) if id != 1L && remoting.on_sys(id,bytes) => ()
@@ -731,6 +729,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(SharedOfRead(done)) => remoting.shared_events_done(done,fn(v : host_mesh::Viewer) -> Option[String] { match overview_for(Some(v)) { Ready(ov) => Some(base_codec::json_stringify(ov)); NotReady | Err(_) => None } })
               Some(SessionsOfRead(done)) => remoting.events.sessions_read_done(done)
+              Some(TimelineEnd(key, n)) => {
+                lengths.note(db, key, n, owner.mono_ms(), w=Some(w))
+                note_timeline_end_taken(owner.data)
+              }
               Some(LiveEvent(session, payload)) => {
                 let now_wall = owner.wall_ms(w)
                 let now_m = owner.mono_ms()
@@ -1212,6 +1214,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       previews.stop()
       remote_meta_unbind_runtime(data)
       waits.stop()
+      stop_member_read_lane(data)
       upkeep_gate.close()
       machine.stop()
       machine_read.close()

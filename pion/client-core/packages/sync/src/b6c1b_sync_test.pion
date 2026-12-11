@@ -257,6 +257,9 @@ test "b6c1b pace: subscribe, use v2 revisions, refetch a foreign base and reread
   rt.advance(5000)
   rt.advance(10)
   ch_must(station.count("GET", path + "&sinceRev=r%3A3") >= 1, "a reconnect refreshes the subscribed station using its revision")
+  // (written as a link's memory writes a key it wrote within the minute: its latest, once the minute is over)
+  rt.advance(60000)
+  let _ = core.drain_frame()
   match store::get_station_doc(core.db, st, kind="memory\nprofilePace") {
     sql::SqlResult::Ok(Some(row)) => ch_must(j_int(shape_parse(row.json), "nowAt") == 50, "the newest pace can be read back from SQLite")
     _ => panic("updated pace document absent")

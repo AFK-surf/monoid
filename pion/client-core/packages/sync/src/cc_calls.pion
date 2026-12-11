@@ -29,6 +29,15 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       let previous = self.router.active_sub_topic(id)
       if topic.name == "archive" { self.archive_topics_moved(topic, opening=true) }
       let ev = self.router.handle(asked)
+      // (answered what was kept of the page let go of last: made again after, a background step of its own, never
+      // on this message: `router_retained.pion`)
+      match self.router.take_answered_retained() {
+        Some(_) => {
+          let key = protocol::topic_key(topic)
+          self.queue_view_refresh(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
+        }
+        None => ()
+      }
       match previous {
         Some(was) if protocol::topic_key(was) != protocol::topic_key(topic) => self.topic_hidden(was)
         _ => ()

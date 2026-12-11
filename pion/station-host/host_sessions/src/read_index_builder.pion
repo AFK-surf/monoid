@@ -58,6 +58,7 @@ pub struct ReadIndexBuilder {
   fg_writes : AtomicInt
   bg_busy : AtomicInt
   woken : AtomicInt
+  started : AtomicInt
   wake : Channel[Bool]
   stop : host_runtime::CancelToken
   parent_stop : host_runtime::CancelToken
@@ -177,6 +178,7 @@ pub fn ReadIndexBuilder::new(
     fg_writes: AtomicInt::new(0),
     bg_busy: AtomicInt::new(0),
     woken: AtomicInt::new(0),
+    started: AtomicInt::new(0),
     wake: Channel::new(1),
     stop: host_runtime::CancelToken::new(),
     parent_stop: parent_stop,
@@ -254,6 +256,8 @@ fn ReadIndexBuilder::activate(self : ReadIndexBuilder) -> Unit {
   register_search_index_enqueuer_for(self)
   let _ = follow_latest_thread_requests(enqueue_latest_thread)
   self.enqueue_keys(startup_preenqueue_keys())
+  // (the store's read indexes, not made as it opened while another writer held it: made here, never on the actor)
+  if READ_INDEXES_MADE.load() == 0 { self.enqueue_keys([KEY_READ_INDEXES]) }
 }
 
 pub fn ReadIndexBuilder::start_with_gate(
@@ -264,45 +268,10 @@ pub fn ReadIndexBuilder::start_with_gate(
   handover_open : Bool,
 ) -> ReadIndexBuilder {
   let b = ReadIndexBuilder::new(db_path, parent_stop, handover_open=handover_open)
+  b.started.store(1)
   b.activate()
   spawn(owners, fn() -> Unit { b.run(w) })
   b
-}
-
-pub fn ReadIndexBuilder::stop(self : ReadIndexBuilder) -> Unit {
-  self.clear_active_if_self()
-  unregister_search_index_enqueuer_for(self.db_path)
-  host_runtime::cancel(self.stop)
-  let p = self.pending.lock()
-  let bg = self.bg_keys.lock()
-  let ws_map = self.waiters.lock()
-  let q = self.session_up_queue.lock()
-  let sq = self.said_queue.lock()
-  let sc = self.said_cancelled.lock()
-  p.clear()
-  bg.clear()
-  q.clear()
-  sq.clear()
-  sc.clear()
-  for k in ws_map.keys() {
-    match ws_map.get(k) {
-      Some(ws) => {
-        for waiter in ws {
-          let _ = waiter.done.send(Err("station stopping"))
-        }
-      }
-      None => ()
-    }
-  }
-  ws_map.clear()
-  self.said_cancelled.unlock()
-  self.said_queue.unlock()
-  self.session_up_queue.unlock()
-  self.waiters.unlock()
-  self.bg_keys.unlock()
-  self.pending.unlock()
-  self.wake.close()
-  flush_archived_job_stops_on_stop(self.db_path)
 }
 
 /// Registers a coalesced waiter for `key` if neither `cancel` nor the builder is stopped.
@@ -498,6 +467,10 @@ enum ReadIndexWork {
   DecisionTime
   DecisionSession
   ChatShare
+  // (member_read_bring.pion: what a read's budget left, and the store's read indexes not made as it opened)
+  ReadIndexes
+  CcSession(String)
+  JobNameFirst(String, Int64)
 }
 
 fn pick_rr_key(p : Map[String, Bool], q : Array[String], prefix : String) -> Option[String] {
@@ -558,7 +531,9 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
     self.pending.unlock()
     return ReadIndexWork::NoneWork
   }
-  let work = if p.contains(KEY_SESSION_LIST) {
+  let work = if p.contains(KEY_READ_INDEXES) {
+    ReadIndexWork::ReadIndexes
+  } else if p.contains(KEY_SESSION_LIST) {
     ReadIndexWork::SessionList
   } else if p.contains(KEY_ARCHIVE_MARKS) {
     ReadIndexWork::ArchiveMarks
@@ -566,6 +541,10 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
     ReadIndexWork::SessionBindings
   } else if p.contains(KEY_WORKSPACE_UP) {
     ReadIndexWork::WorkspaceUp
+  } else if let Some(pk) = pick_rr_key(p, q, KEY_CC_SESSION_PREFIX) {
+    ReadIndexWork::CcSession(pk.slice(KEY_CC_SESSION_PREFIX.length(), pk.length()))
+  } else if let Some(pk) = pick_rr_key(p, q, KEY_JOB_NAME_FIRST_PREFIX) {
+    job_name_first_work(pk)
   } else {
     match pick_rr_key(p, q, KEY_SESSION_PREFIX) {
       Some(pk) => ReadIndexWork::SessionUp(pk.slice(KEY_SESSION_PREFIX.length(), pk.length()))
@@ -829,6 +808,9 @@ fn ReadIndexBuilder::run_work_with(
     DecisionTime => step_decision_time(db)
     DecisionSession => step_decision_session(db)
     ChatShare => step_chat_share(db)
+    ReadIndexes => step_read_indexes(db)
+    CcSession(k) => cc.step(db, k, existing=true, limit=64)
+    JobNameFirst(o, t) => builders_index::job_name_first_step(db, o, t, limit=64)
     NoneWork => Ok(true)
   }
   if is_bg_lane {

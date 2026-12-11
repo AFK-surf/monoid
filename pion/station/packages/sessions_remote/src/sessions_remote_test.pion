@@ -1917,8 +1917,8 @@ test "sessions_remote: clean_request_k pending/expiry and sync_of_k coalescing +
   let mut dirsync = DirsyncPort::stub()
   dirsync = DirsyncPort::{
     sync_dir_k: fn(
-      _h : RemoteHost,
-      _st : String,
+      h : RemoteHost,
+      st : String,
       _ws : String,
       _sess : String,
       key : String,
@@ -1926,6 +1926,8 @@ test "sessions_remote: clean_request_k pending/expiry and sync_of_k coalescing +
       k : (effect::Exit[base_codec::Json]) -> Unit,
     ) -> Unit {
       sync_keys.push(key)
+      // (a sync's first ask of the station, as dirsync's `sync.begin`)
+      (h.ask_k)(st, base_codec::json_obj([("method", sessions_core::jstr("sync.begin"))]), fn(_ex) { () })
       let g : effect::Deferred[base_codec::Json] = effect::Deferred::new()
       sync_gates.push(g)
       g.wait_k(k)
@@ -1947,6 +1949,7 @@ test "sessions_remote: clean_request_k pending/expiry and sync_of_k coalescing +
   let ctx = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), dirsync)
 
   let mut now_ms = 50000.0
+  let asked : Array[base_codec::Json] = []
   let rpc_handler = fn(f : String, args : Array[base_codec::Json]) -> base_codec::Json {
     if f == "store.now" {
       return sessions_core::jnum(now_ms)
@@ -1966,6 +1969,7 @@ test "sessions_remote: clean_request_k pending/expiry and sync_of_k coalescing +
     }
     if f == "node.ask" {
       let req = args[1]
+      asked.push(req)
       let m = sessions_core::text_of(req, "method")
       if m == "peers" {
         return base_codec::json_obj([("stations", base_codec::json_arr([]))])
@@ -2099,6 +2103,54 @@ test "sessions_remote: clean_request_k pending/expiry and sync_of_k coalescing +
     None => panic("expected completed start answer")
   }
   assert(state.syncs.length() == 0)
+
+  // 2b. Work a tool asks of a station by name is marked `wake` in every ask it makes of it, a first step that alone
+  // would not wake a sleeping station too: start's dir sync (`sync.begin`), prepare's `describe` before
+  // `task.prepare`, station_file's `describe` before its iroh transfer.
+  let asked_wakes = fn(method : String) -> Bool {
+    let mut seen = false
+    for r in asked {
+      if sessions_core::text_of(r, "method") == method {
+        seen = true
+        match sessions_core::field_of(r, "wake") { base_codec::Json::Bool(true) => (); _ => return false }
+      }
+    }
+    seen
+  }
+  assert(asked_wakes("sync.begin"))
+  assert(asked_wakes("task.start"))
+  asked.clear()
+  fork_test(host, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctx.tool_k(
+      "station_task",
+      "s1",
+      base_codec::json_obj([
+        ("station", sessions_core::jstr("st1")),
+        ("key", sessions_core::jstr("kp")),
+        ("action", sessions_core::jstr("prepare")),
+        ("dir", sessions_core::jstr("/repo")),
+      ]),
+      fn(_ex : effect::Exit[base_codec::Json]) -> Unit { tk(effect::Exit::Succeeded(())) },
+    )
+  })
+  pump_all(host, gen, mem, fs, cur, rpc_handler)
+  assert(asked_wakes("describe"))
+  asked.clear()
+  fork_test(host, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctx.tool_k(
+      "station_file",
+      "s1",
+      base_codec::json_obj([
+        ("station", sessions_core::jstr("st1")),
+        ("key", sessions_core::jstr("kt")),
+        ("direction", sessions_core::jstr("get")),
+        ("path", sessions_core::jstr("out.txt")),
+      ]),
+      fn(_ex : effect::Exit[base_codec::Json]) -> Unit { tk(effect::Exit::Succeeded(())) },
+    )
+  })
+  pump_all(host, gen, mem, fs, cur, rpc_handler)
+  assert(asked_wakes("describe"))
 
   // 3. clean_request_k pending path: hold lane -> timeout -> {mirror, pending: true}, retry joins same SyncRun
   let lane_gate : effect::Deferred[Unit] = effect::Deferred::new()

@@ -23,7 +23,6 @@ export interface FeatureSpec {
 
 export const FEATURES = {
   board: { stage: "experimental" },
-  selectionIntent: { stage: "experimental" },
   cmdQuote: { stage: "experimental" },
   plugins: { stage: "experimental" },
   rateOverlay: { stage: "experimental" },

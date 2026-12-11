@@ -11,8 +11,9 @@ import "station_store"
 // `POST /threads/:id/sessions`, sessions/lifecycle.ts `ensureConversationChat`, `addToThread`): answered with the chat as
 // `GET /threads/:id` reads it.
 
+// (read on the members' read lane: `view_later`)
 fn thread_view(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, id : Int64) -> host_http::Reply {
-  member_read_view(w,db,owner.data,owner.names,ask.viewer,ask.headers,"/threads/" + id.to_string(),"").unwrap_or(coded(404,"unknown thread " + id.to_string(),"station.refused.chat.gone"))
+  view_later(owner,ask,"/threads/" + id.to_string())
 }
 
 // `{session, title}`: the conversation's own chat, made where it has none (lifecycle.ts `ensureConversationChat`): named

@@ -241,9 +241,8 @@ int core_mode_store(const char *dir, const core_mode_state *s) {
 #endif
 
 static int core_mode_desired(const core_mode_state *s, int is_beta) {
-  /* Both channels default to Hermes until pion/client-core runs all signed-in accounts concurrently. */
-  (void)is_beta;
-  return s->want == CORE_WANT_PION;
+  /* A beta's default is the Pion core; stable's stays Hermes until opened to it. */
+  return s->want == CORE_WANT_PION || (s->want == CORE_WANT_DEFAULT && is_beta);
 }
 
 static void core_mode_pend(core_mode_state *s, const char *build) {
@@ -309,6 +308,17 @@ core_engine core_mode_decide_ex(const char *dir, const char *build, int is_beta,
   if (defer_pending) return CORE_ENGINE_PION;
   core_mode_pend(&s, build);
   return core_mode_store(dir, &s) == 0 ? CORE_ENGINE_PION : CORE_ENGINE_TS;
+}
+
+core_engine core_mode_peek(const char *dir, const char *build, int is_beta, const char *env_override) {
+  if (env_override && strcmp(env_override, "ts") == 0) return CORE_ENGINE_TS;
+  if (env_override && strcmp(env_override, "pion") == 0) return CORE_ENGINE_PION;
+  if (!dir || !build || !core_mode_ver_ok(build, strlen(build)) || !*build) return CORE_ENGINE_TS;
+  core_mode_state s;
+  if (core_mode_load(dir, &s) < 0) return CORE_ENGINE_TS;
+  if (!core_mode_desired(&s, is_beta) || strcmp(s.fallback_ver, build) == 0) return CORE_ENGINE_TS;
+  if (s.pending && (s.pending_ver[0] == '\0' || strcmp(s.pending_ver, build) == 0)) return CORE_ENGINE_TS;
+  return CORE_ENGINE_PION;
 }
 
 /* ── The process's choice and watchdog: one lock and one condition, a thread of its own; POSIX's (pthreads,
