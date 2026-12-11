@@ -265,6 +265,12 @@ pub fn subchats_counts_node(parent : view::View, opened : () -> Array[sfbase::Op
   let need_count = fn() { subchats_need_count(subchats()) }
   parent.box(fn(counts) {
     sf::style_node(counts, fn() { subchats_counts() }, in_row=true, loc="src/sfpages/subchats_node.pion@stillfail")
+    // (how many it leads in all, first: what the counts after it are of)
+    counts.show(at_once=true, fn() { subchats().length() > 1 }, fn(all) {
+      sf::words_node(all, fn() { sf::t("web-pages.chat.subchatsTotal", args=[("n", subchats().length().to_string())]) }, fn() { subchats_count_words }, loc="src/sfpages/subchats_node.pion@stillfail")
+      .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/subchats_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/subchats_node.pion@stillfail")
     counts.show(at_once=true, fn() { running_count() > 0 }, fn(rn) {
       sf::words_node(rn, fn() { sf::t("web-pages.chat.subchatsRunning", args=[("n", running_count().to_string())]) }, fn() { subchats_count_words }, loc="src/sfpages/subchats_node.pion@stillfail")
       .ink(.By(fn() { sf::theme().p.warn_ink }), loc="src/sfpages/subchats_node.pion@stillfail")
@@ -672,7 +678,7 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
     last: "",
     station_emoji: "",
     station_icon: "",
-    agents: [],
+    agents: [], since: Option::None
   }
   let o = fn() { item().unwrap_or(none) }
   let tone = fn() { sfbase::opened_tone(o()) }
@@ -766,9 +772,31 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
           }, loc="src/sfpages/subchats_node.pion@stillfail")
         }, loc="src/sfpages/subchats_node.pion@stillfail")
         |> ignore
+        // (at work: how long its turn has run, at its line's end, going on each minute while shown. When it last moved
+        // on is not said: its record knows only when a turn began or ended, so a long one at work would read as stuck)
+        m.show(at_once=true, fn() { tone() == "busy" && o().since is Some(_) }, fn(c) {
+          sf::style_node(c, fn() { subchat_clock_box() }, in_row=true, loc="src/sfpages/subchats_node.pion@stillfail")
+          let minutes = signals::signal(0)
+          let shown_at = c.cause_at()
+          let minute_past = sf::waited_past_node(c, fn() { shown_at + minutes.get().to_double() * 60000.0 }, 60000.0)
+          c.reacts(minute_past, fn(past) { if past { minutes.set(minutes.untracked() + 1) } })
+          let words = fn() {
+            minutes.get() |> ignore
+            subchat_clock_words(o().since, (sfbase::src_now.v)())
+          }
+          sf::words_node(c, words, fn() { subchat_clock }, loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/subchats_node.pion@stillfail")
       }, loc="src/sfpages/subchats_node.pion@stillfail")
     }, loc="src/sfpages/subchats_node.pion@stillfail")
   }, loc="src/sfpages/subchats_node.pion@stillfail")
+}
+
+///|
+/// What a sub-chat at work's row says at its line's end at the core's moment `now`, its turn running since `since`: how
+/// long it has run ("" where it is not known).
+fn subchat_clock_words(since : Option[Double], now : Double) -> String {
+  guard since is Some(st) else { return "" }
+  sf::t("web-pages.chat.subchatRunFor", args=[("time", sfbase::elapsed(sf::dmax(now - st, 0.0)))])
 }
 
 ///|

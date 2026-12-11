@@ -364,6 +364,9 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["text", "String", { said: true }],
     ["mono", opt("bool"), { doc: "A tool call, shown in a monospaced font like its execution history summary." }],
     ["important", opt("bool"), { doc: "A consequential step: show it even if it finishes quickly, ahead of routine work." }],
+    ["since", opt("i64"), { client: opt("I54"), doc: "When what it does now began (ms): its call's, its step's or where the turn stands' start, for how long this\nstep has taken apart from the turn. Absent where not known." }],
+    ["lastProgressAt", opt("i64"), { client: opt("I54"), doc: "When the turn last moved on (ms, to the minute): its transcript's last item, a step's start or the turn's\nplace, for a step that may be stuck. Absent where not known." }],
+    ["lastProgressClock", opt("String"), { doc: "`lastProgressAt` as its time of day, local (14:20), for a line whose station is offline. Absent with it." }],
   ], { doc: "What an agent at work does now (activity.ts): `key` names the thing (a step, or where the turn stands), `text` says\nit; the same thing keeps its key while its words change.", keepNone: true }),
   Activity: struct([
     ["now", "ActivityNow"],

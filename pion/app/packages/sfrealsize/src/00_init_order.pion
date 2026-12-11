@@ -565,7 +565,7 @@ let init_c_live__step : Unit = {
   let asked =
   #|{"topic":"live","station":"ws/maple","key":"k-maple-0"}
   let messages =
-  #|[{"value":{"activity":{"now":{"key":"call-160","text":"运行","mono":true,"important":null}}}}]
+  #|[{"value":{"activity":{"now":{"key":"call-160","text":"运行","mono":true,"important":null,"since":1791277200650,"lastProgressAt":1791277200000,"lastProgressClock":"09:00"}}}}]
   put_changes(asked, "step", messages)
 }
 
@@ -1597,7 +1597,7 @@ let init_v_live : Unit = {
   let asked =
   #|{"topic":"live","station":"ws/maple","key":"k-maple-0"}
   let value =
-  #|{"activity":{"now":{"key":"think","text":"思考中","mono":null,"important":null}}}
+  #|{"activity":{"now":{"key":"think","text":"思考中","mono":null,"important":null,"since":1791277180000,"lastProgressAt":1791277140000,"lastProgressClock":"08:59"}}}
   put(asked, value)
 }
 
