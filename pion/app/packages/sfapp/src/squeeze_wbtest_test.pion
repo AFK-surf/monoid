@@ -134,3 +134,13 @@ test "squeeze: every window it measures is among the corner test's" {
     panic("abort: fail at squeeze_wbtest.mbt:152: not in corner_windows (corners_wbtest.mbt), so never measured: \{missing.join(", ")}")
   }
 }
+
+///|
+test "phone remote screen reconnect notice fits at large system text sizes" {
+  let phone = ("phone", 360.0, 740.0, 2, "")
+  let t = screen_in("screen-reconnecting", phone, "zh", font_scale=1.6, loc="src/sfapp/squeeze_wbtest_test.pion@stillfail")
+  let message = "和 station 的连接断了，正在重新连接…"
+  if t.find(message) is Option::None { panic("reconnect notice is missing") }
+  let clipped = collections::arr_filter(t.squeeze_faults(), fn(f) { f.contains(message) && f.contains("cut off") })
+  if !clipped.is_empty() { panic("reconnect notice goes outside the screen: " + clipped.join("\n")) }
+}

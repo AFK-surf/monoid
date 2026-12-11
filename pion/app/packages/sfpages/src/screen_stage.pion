@@ -736,6 +736,8 @@ fn screen_stage_said(stage : view::View, pg : ScreenPage, phase : () -> String, 
     c.over(.Is(true), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
     guard said is Some(w) else { return }
     sf::style_node(c, fn() { stage_center() }, loc="src/sfpages/screen_stage.pion@stillfail")
+    let inset = ui::Space::S2.px()
+    c.padding(.Is((inset, 0.0, inset, 0.0)), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
     // (said once it has been a moment: its room kept till then)
     let later = signals::signal(false)
     c.at_moment_active(c.cause_at() + sf::later_ms, fn() { later.set(true) }, later=true, while_covered=true, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
@@ -744,7 +746,9 @@ fn screen_stage_said(stage : view::View, pg : ScreenPage, phase : () -> String, 
       floats_capsule_node(pill, active=fn() { later.get() })
       pill.alpha(.By(fn() { if later.get() { 1.0 } else { 0.0 } }), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
       sf::spinner_node(pill, size=wait_spinner, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
-      sf::words_node(pill, fn() { w }, fn() { wait_pill_words }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+      sf::words_node(pill, fn() { w }, fn() { wait_pill_words }, loc="src/sfpages/screen_stage.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/screen_stage.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
     }, loc="src/sfpages/screen_stage.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/screen_stage.pion@stillfail")
