@@ -427,3 +427,11 @@ test "perf57: update_on_release_node activates reactively when set_update_source
   t.frame()
   if !(asked == ["1 false"]) { panic("assert_eq failed at updates_test.mbt:465") }
 }
+
+///|
+test "update_error: a build the updater quarantined (the hosts' \"quarantined\", said at the person's press) is told why and what to wait for" {
+  sfapp::new_run()
+  let said = sfbase::update_error("quarantined")
+  if said == "quarantined" || said == "android-misc.updates.quarantined" { panic("quarantined said in words, not its code: \{said}") }
+  if !said.contains("下一个版本") { panic("what to wait for: \{said}") }
+}

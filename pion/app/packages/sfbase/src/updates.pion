@@ -482,12 +482,16 @@ pub fn update_go(src : Source) -> Unit {
 ///|
 /// What went wrong with an update as the host said it, in the words Android's Updates.kt says it in: a download cut
 /// short, bytes that are not the feed's file (every host's "mismatch": another size or SHA-256 than the feed's, asked
-/// again whole past caches and still so, FB-138; a Windows host from before said its SHA-256 so), the download's answer
+/// again whole past caches and still so, FB-138; a Windows host from before said its SHA-256 so), a build quarantined
+/// after it did not start (the hosts' "quarantined", said only at the person's press), the download's answer
 /// ("status 404", as Updates.java says it: 下载返回 404), else as said.
 pub fn update_error(e : String) -> String {
   match e {
     "incomplete" => sf::t("android-misc.updates.incomplete")
     "mismatch" | "not the signed one (SHA-256)" => sf::t("android-misc.updates.mismatch")
+    // (a build the updater took back after it did not start, which the host no longer fetches: the person's press
+    // told so, and what to wait for)
+    "quarantined" => sf::t("android-misc.updates.quarantined")
     e if e.starts_with("status ") =>
     sf::t("android-misc.updates.httpStatus", args=[("status", utf16::exact_view(e, start=7))])
     e => e
