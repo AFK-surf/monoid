@@ -69,8 +69,9 @@ export interface Env {
   RELAY_URL?: string;
   /** The L4ES service workspaces connect their compute from (l4es.ts): its OAuth issuer, https://l4es.afk.surf by default. */
   L4ES_ORIGIN?: string;
-  /** Monoid's OAuth client id there (`monoid` by default). */
+  /** Monoid's OAuth client there, a confidential one (l4es.ts): its id and secret, secrets a deploy gives (deploy.py `l4es`). */
   L4ES_CLIENT_ID?: string;
+  L4ES_CLIENT_SECRET?: string;
   /** "globalping": the relays are probed from China's networks every half hour (probes.ts). */
   RELAY_PROBES?: string;
   /** How loaded the relays are, for the console (relay-load.ts). */
