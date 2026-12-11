@@ -3535,7 +3535,8 @@ jobs:
       # is whole; refreshed, the pool takes it (a probe needs the file, not its index row) and indexes it as it ends.
       # Each generation is refreshed once: only what is newer than the marker (what the last cut round published), and
       # the marker then set after it, so a streak of cut rounds does not keep superseded products alive; a round that
-      # restores anything but a cut round's save (`<prefix>-<run>-<attempt>`) drops the marker and refreshes nothing.
+      # restores anything but a cut round's save (`<prefix>-<run>-<attempt>`) by a prefix drops the marker and refreshes
+      # nothing. An exact hit of the full key skips this step and keeps the marker as that save left it.
       # The marker is a dotfile in the CAS: saved and restored with it, and pionc's sweep and the save's trim never
       # remove dotfiles.
       - name: Keep a cut round's finished test objects from the orphan sweep
@@ -3619,7 +3620,21 @@ jobs:
             exit "$rc"
           fi
           T0="$(date +%s)"
-          echo "Available CPUs: $(nproc)"
+          echo "Available CPUs: $(nproc), $(lscpu 2>/dev/null | sed -n 's/^Model name: *//p' | head -n 1)"
+          # (each part says on the step's own output, at once, as it starts and ends, with the CPU its programs took: a run
+          # cut at its deadline shows what was still running, and a passed one each part's seconds on this runner)
+          exec 3>&1
+          lane_end() {
+            times > "$RUNNER_TEMP/lane-$1.times"
+            printf '[lane %s] end %s %s, cpu (user sys) %s\n' "$1" "$(date -u +%T)" "$2" "$(tail -n 1 "$RUNNER_TEMP/lane-$1.times")" >&3
+          }
+          lane_begin() {
+            printf '[lane %s] start %s\n' "$1" "$(date -u +%T)" >&3
+            # shellcheck disable=SC2064 # the lane's name now, its status as it ends
+            trap "lane_end $1 \"rc=\$?\"" EXIT
+            # shellcheck disable=SC2064
+            trap "trap - EXIT; lane_end $1 stopped; exit 143" TERM
+          }
           # (to find why under pion 57380b7a no CAS key carries from one run to the next: what pionc's fingerprint reads,
           # compared between two runs. Delete once two consecutive main runs show the same pionc sha256 and warm hits. By name alone:
           # no other variable is printed, this log is public. Nothing here can fail the step)
@@ -3662,6 +3677,7 @@ jobs:
           ' pion/client-core/pion.toml > "$test_root/pion/client-core/pion.toml"
           (
             set -euo pipefail
+            lane_begin native
             node pion/client-core/scripts/check-structure.mjs --self-test
             node pion/client-core/scripts/check-structure.mjs
             # (a mermaid chart's words measured by the TypeScript core's table of Inter's advances)
@@ -3716,13 +3732,15 @@ jobs:
               pion/client-core/test/parity-usage-csv.test.mjs \
               pion/client-core/test/parity-view-work-3scale.test.mjs \
               pion/client-core/test/pc-scale-gate.test.mjs \
-              pion/client-core/test/schema-chat-tag.test.mjs
+              pion/client-core/test/schema-chat-tag.test.mjs \
+              2>&1 | tee >(grep --line-buffered -E '^(✔|✖) ' | sed -u 's/^/[native] /' >&3)
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
           PID_NATIVE=$!
           # (the rules' own tests go beside the client core's; each part is a subshell of its own in the background,
           # waited on below: one tested by `||` would run with `set -e` off and go on past a failure)
           (
             set -euo pipefail
+            lane_begin rules
             "$PIONC" fmt --check pion/rules
             # (release alone: the rules' tests check with a panic of each file's own (`<file>_must`), kept in every build;
             # check-structure.mjs refuses a `debug_assert` under pion/rules/packages/, which `--release` would leave out)
@@ -3797,6 +3815,7 @@ jobs:
           # plugin-conformance emit compared with amd64's below, byte for byte)
           (
             set -euo pipefail
+            lane_begin arm64
             zdir="$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0"
             if [ ! -x "$zdir/zig" ]; then
               mkdir -p "$RUNNER_TEMP/zig"
@@ -3822,6 +3841,7 @@ jobs:
           PID_ARM64=$!
           (
             set -euo pipefail
+            lane_begin core
             TIMEFORMAT="client-core format: %3R s"
             time "$PIONC" fmt --check pion/client-core
             cd "$test_root"
