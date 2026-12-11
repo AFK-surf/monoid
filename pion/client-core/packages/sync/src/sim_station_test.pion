@@ -1538,6 +1538,29 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       None => ()
     }
+  } else if stmt == store::sql_station_doc_by_ws_kind() {
+    let lo = p_str(p, 0)
+    let hi = p_str(p, 1)
+    let want_kind = p_str(p, 2)
+    for i in 0..<self.station_doc_order.length() {
+      match self.station_docs.get(self.station_doc_order[i]) {
+        Some((addr, kind, j, conf)) => {
+          if kind == want_kind && addr >= lo && addr < hi {
+            let cj = match conf {
+              Some(ts) => base_codec::json_int64(ts)
+              None => base_codec::json_null()
+            }
+            rows.push(base_codec::json_arr([
+              base_codec::json_str(addr),
+              base_codec::json_str(kind),
+              base_codec::json_str(j),
+              cj,
+            ]))
+          }
+        }
+        None => ()
+      }
+    }
   } else if stmt == store::sql_station_doc_by_kind() {
     let want_kind = p_str(p, 0)
     for i in 0..<self.station_doc_order.length() {
@@ -2838,7 +2861,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     for k in self.chat_order { if k != key { kept.push(k) } }
     self.chat_order.clear()
     for k in kept { self.chat_order.push(k) }
-  } else if stmt.starts_with("SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json FROM chat") || stmt.contains("FROM moved") {
+  } else if stmt.starts_with("SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json") || stmt.contains("FROM moved") {
     ()
   } else if stmt == store::sql_chat_by_thread() || stmt == store::sql_search_chat_thread() {
     let st = p_str(p, 0)

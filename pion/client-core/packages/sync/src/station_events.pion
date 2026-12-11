@@ -649,6 +649,8 @@ struct MergedJobRow {
 }
 
 pub struct StationEvents {
+  /// The core's one keeping of its workspaces' records (`workspace_kept`): what its rows' kept keys are made again with.
+  pub mut kept_docs : StationSearches
   pub workspace : String
   pub station : String
   pub mut db : sql::Sql
@@ -824,6 +826,7 @@ pub fn StationEvents::new(
   transport : StationTransport,
 ) -> StationEvents {
   StationEvents::{
+    kept_docs: StationSearches::new(fn() -> Unit { }),
     on_entry_written: fn(_ : Int, _ : Int) -> Unit { },
     log_indices: None,
     workspace: workspace,
@@ -1487,14 +1490,5 @@ fn sse_event_establishes_stream(
       ev.name != "login-screen" &&
       ev.name != "log"
     }
-  }
-}
-
-/// A stream over the Hub is established (its first event): the Hub's backoff of handing streams back to it begins anew
-/// (`HubWrappedStation::note_events_established`, `link.ts` `established`).
-fn StationEvents::note_hub_established(self : StationEvents) -> Unit {
-  match self.hub_established {
-    Some(tell) => tell()
-    None => ()
   }
 }
