@@ -917,6 +917,7 @@ pub fn merge_board_drafts(
   live_limit : Int = 2000,
   gone_limit : Int = 500,
 ) -> Result[DraftMergeOutcome, String] {
+  let held_by_id : Map[String, BoardDraftRecord] = Map::new()
   let by_id : Map[String, BoardDraftRecord] = Map::new()
   let order : Array[String] = []
   for i in 0..<held.length() {
@@ -924,11 +925,11 @@ pub fn merge_board_drafts(
     if by_id.get(d.id).is_none() {
       order.push(d.id)
     }
+    held_by_id.set(d.id, d)
     by_id.set(d.id, d)
   }
 
-  let mut changed = false
-  let forward : Array[BoardDraftRecord] = []
+  let forward_raw : Array[BoardDraftRecord] = []
   for i in 0..<given.length() {
     let d = given[i]
     if d.owner != who_sub {
@@ -943,8 +944,7 @@ pub fn merge_board_drafts(
         order.push(d.id)
       }
       by_id.set(d.id, d)
-      forward.push(d)
-      changed = true
+      forward_raw.push(d)
     }
   }
 
@@ -980,7 +980,6 @@ pub fn merge_board_drafts(
     }
     for i in gone_limit..<gone_list.length() {
       dropped.set(gone_list[i].id, true)
-      changed = true
     }
   }
 
@@ -995,7 +994,28 @@ pub fn merge_board_drafts(
       None => ()
     }
   }
-  Ok(DraftMergeOutcome::{ drafts: out, changed: changed, forward_to_others: forward })
+
+  // Only report changed when final state actually differs from `held` (evicted incoming tombstones must not ping-pong).
+  let mut same_as_held = out.length() == held_by_id.length()
+  if same_as_held {
+    for i in 0..<out.length() {
+      let d = out[i]
+      match held_by_id.get(d.id) {
+        Some(prev) => if draft_canonical(prev) != draft_canonical(d) { same_as_held = false; break }
+        None => { same_as_held = false; break }
+      }
+    }
+  }
+  let forward : Array[BoardDraftRecord] = []
+  if !same_as_held {
+    for i in 0..<forward_raw.length() {
+      let d = forward_raw[i]
+      if dropped.get(d.id).is_none() {
+        forward.push(d)
+      }
+    }
+  }
+  Ok(DraftMergeOutcome::{ drafts: out, changed: !same_as_held, forward_to_others: forward })
 }
 
 /// Draft attachments targeting `station_addr` that are not yet present in `station_kept_file_ids`.

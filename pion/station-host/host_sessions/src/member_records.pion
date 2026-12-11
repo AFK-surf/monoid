@@ -142,10 +142,16 @@ fn Remoting::personal_records(self : Remoting, pool : WaitPool, ask : host_mesh:
     Err(_) => return Some(Some(said(500,"cannot read personal settings")))
   }
   let stored = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return Some(Some(said(500,"cannot read personal settings"))) }
+  let body_json = if ask.method == "PUT" {
+    match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) {
+      Ok(j) => j
+      Err(_) => return Some(Some(generic(400,"invalid JSON")))
+    }
+  } else { base_codec::json_null() }
   let (kept, response) = if column == "stars" {
     let before = match member_stars(stored) { Ok(m) => m; Err(_) => Map::new() }
     let after = if ask.method == "PUT" {
-      match member_stars(prop(ask.json(),"stars")) {
+      match member_stars(prop(body_json,"stars")) {
         Ok(given) => match station_replica::merge_stars(before,given) {
           Ok(m) => m
           Err(msg) => return Some(Some(said(400,msg)))
@@ -162,7 +168,7 @@ fn Remoting::personal_records(self : Remoting, pool : WaitPool, ask : host_mesh:
       _ => ()
     }
     let after = if ask.method == "PUT" {
-      let input = match prop(ask.json(),"drafts") { Arr(xs) => xs; _ => return Some(Some(generic(400,"drafts must be a list"))) }
+      let input = match prop(body_json,"drafts") { Arr(xs) => xs; _ => return Some(Some(generic(400,"drafts must be a list"))) }
       let given : Array[station_replica::DraftRecord] = []
       for j in input {
         match member_draft(j,viewer.sub) { Some(d) => given.push(d); None => return Some(Some(said(400,"invalid draft for this account"))) }

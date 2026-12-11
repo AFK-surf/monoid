@@ -274,10 +274,34 @@ test("a retired station's presets are merged here by the newer, a deletion among
   assert.equal(capped.file.gone.length, GONE_KEPT);
   assert.equal(capped.file.gone.some((g: any) => g.id === "p-gone-0"), false);
   assert.equal(capped.file.gone.some((g: any) => g.id === `p-gone-${GONE_KEPT + 2}`), true);
-  assert.throws(
-    () => mergePresets(capped.file, { presets: [{ ...base, id: "p-overflow", rev: 1, updatedAt: 9999 }], gone: [] }),
-    RecordRefusal,
-  );
+  // Retirement merge must not throw on active overflow: skip excess new active presets while keeping updates/deletions.
+  const skipped = mergePresets(capped.file, {
+    presets: [
+      { ...base, id: "p-overflow", rev: 1, updatedAt: 9999 },
+      { ...base, id: "p-live-0", name: "Updated", rev: 2, updatedAt: 9999 },
+    ],
+    gone: [{ id: "p-live-1", owner: ME.sub, rev: 2, gone: true, updatedAt: 9999 }],
+  });
+  assert.equal(skipped.taken, 2);
+  assert.equal(skipped.file.presets.some((p: any) => p.id === "p-overflow"), false);
+  assert.equal(skipped.file.presets.find((p: any) => p.id === "p-live-0")?.name, "Updated");
+  assert.equal(skipped.file.presets.some((p: any) => p.id === "p-live-1"), false);
+});
+
+test("POST /presets refuses with 400 once LIVE_MOST (2000) live presets exist", async () => {
+  const s = station("sc", { now: 1000 });
+  const records = Array.from({ length: PRESETS_MOST }, (_, i) => ({
+    ...base,
+    id: `p-cap-${i}`,
+    rev: 1,
+    updatedAt: i + 1,
+  }));
+  for (let i = 0; i < records.length; i += 100) {
+    const put = await s.ask("PUT", "/presets/kept", ME, { records: records.slice(i, i + 100) });
+    assert.equal(put.status, 200);
+  }
+  const over = await s.ask("POST", "/presets", ME, { name: "One Too Many", dirs: [] });
+  assert.equal(over.status, 400);
 });
 
 test("starred models: each person's own, merged model by model, told to their devices alone", async () => {

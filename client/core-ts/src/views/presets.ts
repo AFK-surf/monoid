@@ -35,6 +35,7 @@ import { noRoute } from "../notice-code.ts";
 import * as ops from "../ops.ts";
 import {
   type KeptRecord,
+  PRESETS_MOST,
   type PresetProjects,
   type PresetRecord,
   RecordRefusal,
@@ -773,11 +774,19 @@ function run(inner: Inner, views: PresetViews, c: Of, progress: Parameters<Handl
     const now = inner.host.nowMs();
     const p = c.params;
     const held = heldOf(inner.data, ws);
-    const keep = (r: KeptRecord) => {
+    const keep = (r: KeptRecord): CoreError | null => {
       const now_ = heldOf(inner.data, ws);
+      if (!isGone(r)) {
+        const prev = now_.records[r.id];
+        const addingLive = prev === undefined || isGone(prev);
+        if (addingLive && Object.values(now_.records).filter((x) => !isGone(x)).length >= PRESETS_MOST) {
+          return CoreError.invalid(`presets: ${PRESETS_MOST} active presets at most`);
+        }
+      }
       write(inner, ws, { ...now_, records: recordsKept({ ...now_.records, [r.id]: r }) });
       views.changed(ws);
       carryAll(inner, ws, "presets");
+      return null;
     };
     switch (c.name) {
       case "add": {
@@ -789,7 +798,8 @@ function run(inner: Inner, views: PresetViews, c: Of, progress: Parameters<Handl
           return yield* handlers.op!(inner, { kind: "op", op }, progress, at, ctx);
         }
         const r = made({ id: presetId(), createdBy: who.email, createdAt: now, updatedAt: now, owner: who.sub, rev: 1, home: stationId(address) }, p, dirsGiven(inner, address, p.dirs, null));
-        keep(r);
+        const err = keep(r);
+        if (err !== null) return yield* Effect.fail(err);
         return answered(r);
       }
       case "put": {
@@ -798,7 +808,8 @@ function run(inner: Inner, views: PresetViews, c: Of, progress: Parameters<Handl
         if (own === null) return yield* Effect.fail(views.othersFound(ws, id) !== undefined ? new CoreError("http_403", t("core-misc.presets.notYours"), 403) : new CoreError("http_404", t("core-misc.presets.none"), 404));
         const base = adopted(own.r, who) as PresetRecord;
         const r = made({ ...base, updatedAt: now, owner: who.sub, rev: own.r.rev + 1 }, p, dirsGiven(inner, address, p.dirs, own.r));
-        keep(r);
+        const err = keep(r);
+        if (err !== null) return yield* Effect.fail(err);
         writeBefore(inner, ws, held, r);
         return answered(r);
       }
@@ -822,7 +833,8 @@ function run(inner: Inner, views: PresetViews, c: Of, progress: Parameters<Handl
           { ...from, name, ...(from.station ? { stations: [from.station] } : {}) },
           from.dirs,
         );
-        keep(r);
+        const err = keep(r);
+        if (err !== null) return yield* Effect.fail(err);
         return answered(r);
       }
       case "setProject": {

@@ -7,7 +7,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { type KeptDraft, DRAFTS_MOST, DraftRefusal, GONE_DRAFTS_MOST, draftOf, isGoneDraft, mergeDrafts, newerDraft } from "../../client/core-ts/src/board-drafts.ts";
+import { type KeptDraft, DRAFTS_MOST, DraftRefusal, GONE_DRAFTS_MOST, draftOf, draftTurns, isGoneDraft, mergeDrafts, newerDraft } from "../../client/core-ts/src/board-drafts.ts";
 import { BoardDrafts, GONE_FILES_MS } from "../src/sessions/board-drafts.ts";
 import { routes } from "../src/api/routes/board.ts";
 
@@ -94,6 +94,16 @@ test("active drafts (2000) and gone tombstones (500) use separate pools; exceedi
   assert.equal(trimmed["new:board-g-2"], undefined);
   assert.equal(trimmed["new:board-g-3"], undefined);
   assert.ok(trimmed["new:board-g-new-2"] && isGoneDraft(trimmed["new:board-g-new-2"]!));
+
+  // An incoming older tombstone evicted immediately by a full tombstone pool must return the original kept reference (changed = false).
+  const olderGone: KeptDraft = { id: "new:board-g-ancient", owner: ME.sub, rev: 1, gone: true, updatedAt: 1 };
+  assert.equal(mergeDrafts(trimmed, [olderGone]), trimmed);
+
+  // draftTurns splits large lists into bounded PUT batches (<= 200 items and <= 3.5 MB UTF-8).
+  const batches = draftTurns(fullLive);
+  assert.equal(batches.length, 10);
+  assert.equal(batches.reduce((n, b) => n + b.length, 0), DRAFTS_MOST);
+  assert.ok(batches.every((b) => b.length <= 200));
 
   // Station PUT /board/drafts returns HTTP 400 when active cap is exceeded.
   const s = station({ now: 1_800_000_000_000 });

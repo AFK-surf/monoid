@@ -2810,7 +2810,7 @@ export class Choose implements Owner {
       const split = model.splitAgyTier(k);
       if (k !== key && model.key(k) !== key && (split === null || model.key(split.model) !== key)) continue;
       if (k === key && liked) continue;
-      if (was[k]!.on || k === key) next[k] = { on: false, rev: was[k]!.rev + 1, at: was[k]!.at };
+      if (was[k]!.on || k === key) next[k] = { on: false, rev: was[k]!.rev + 1, at };
     }
     if (liked) next[key] = { on: true, rev: (was[key]?.rev ?? 0) + 1, at };
     else if (was[key] === undefined) next[key] = { on: false, rev: 1, at };

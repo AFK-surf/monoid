@@ -399,6 +399,7 @@ export class Presets {
     const given = await presetInput(input);
     return this.#serial(ws, async () => {
       const file = await this.#file(ws);
+      if (file.presets.length >= LIVE_MOST) throw new Error(`this station keeps ${LIVE_MOST} presets of a workspace at most`);
       const now = this.now();
       const preset: Preset = { id: `p-${randomBytes(5).toString("hex")}`, ...given, createdBy: by, createdAt: now, updatedAt: now, owner, rev: 1, home: this.me() };
       await writePresets(this.home(ws), [...file.presets, preset], file.gone);

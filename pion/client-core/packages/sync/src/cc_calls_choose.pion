@@ -921,7 +921,7 @@ fn ClientCore::choose_like(self : ClientCore, station : String, m : String, like
       continue
     }
     if on || k == key {
-      put(k, (k, false, rev + 1.0, kat))
+      put(k, (k, false, rev + 1.0, at))
     }
   }
   let mut was_key : Option[(String, Bool, Double, Double)] = None

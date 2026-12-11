@@ -454,6 +454,15 @@ test "presets_view: strictly newer merge, forward, gone_kept trim, ownerless cla
   }
   b2_assert(dm.changed)
   b2_assert(merge_board_drafts(dm.drafts, [BoardDraftRecord::live("draft-3", "alice", 1, 3000.to_int64(), 3000.to_int64(), "Over", "ws/st-1", "Studio")], "alice", live_limit=2, gone_limit=1).is_err())
+  // Full tombstone pool evicting an incoming older tombstone must report changed == false and forward_to_others empty.
+  let g_keep = BoardDraftRecord::tombstone("g-keep", "alice", 2, 5000L)
+  let g_old = BoardDraftRecord::tombstone("g-old", "alice", 1, 10L)
+  let no_ping = match merge_board_drafts([d1, g_keep], [g_old], "alice", live_limit=2, gone_limit=1) {
+    Ok(x) => x
+    Err(e) => panic("merge_board_drafts tombstone check failed: " + e)
+  }
+  b2_assert(!no_ping.changed)
+  b2_assert_eq(no_ping.forward_to_others.length(), 0)
   let uploads = pending_draft_uploads(dm.drafts, "ws/st-1", [])
   b2_assert_eq(uploads.length(), 1)
   b2_assert_eq(uploads[0].1.id, "f-1")

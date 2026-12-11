@@ -137,7 +137,46 @@ export function mergeDrafts(kept: Record<string, KeptDraft>, given: readonly Kep
     const going = new Set([...gone].sort(order).slice(GONE_DRAFTS_MOST));
     out = Object.fromEntries(Object.entries(now).filter(([id]) => !going.has(id)));
   }
-  return out ?? kept;
+  if (out === null) return kept;
+  const outKeys = Object.keys(out);
+  if (outKeys.length === Object.keys(kept).length && outKeys.every((id) => kept[id] !== undefined && canonical(kept[id]) === canonical(out[id]))) {
+    return kept;
+  }
+  return out;
+}
+
+/// UTF-8 byte length of `s` (pure, Hermes-safe).
+function utf8Bytes(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      n += 4;
+      i++;
+    } else n += 3;
+  }
+  return n;
+}
+
+/// `drafts` split into PUT /board/drafts batches (at most `most` drafts and `bytes` UTF-8 bytes per request).
+export function draftTurns(drafts: readonly KeptDraft[], most = 200, bytes = 3_500_000): KeptDraft[][] {
+  const out: KeptDraft[][] = [];
+  let now: KeptDraft[] = [];
+  let size = 0;
+  for (const r of drafts) {
+    const n = utf8Bytes(JSON.stringify(r)) + 1;
+    if (now.length > 0 && (now.length >= most || size + n > bytes)) {
+      out.push(now);
+      now = [];
+      size = 0;
+    }
+    now.push(r);
+    size += n;
+  }
+  if (now.length > 0) out.push(now);
+  return out;
 }
 
 /// Of `drafts`, those a station holding `said` (by id) lacks or holds older: what it is brought, and only that.

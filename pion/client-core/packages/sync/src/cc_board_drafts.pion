@@ -371,21 +371,52 @@ fn ClientCore::board_take_kept(self : ClientCore, ws : String) -> Result[Unit, S
       Err(_) => ()
     }
   }
-  let merged_drafts = match views::merge_board_drafts(h.drafts, given, sub) {
-    Ok(m) => m.drafts
-    Err(_) => h.drafts
+  let mut live_count = 0
+  for d in h.drafts {
+    if !d.gone {
+      live_count += 1
+    }
   }
-  self.board_write(ws, BoardHeld::{ ..h, drafts: merged_drafts, took: true })?
+  let room = if views::drafts_most() > live_count { views::drafts_most() - live_count } else { 0 }
+  let fit : Array[views::BoardDraftRecord] = []
+  let take_n = if given.length() < room { given.length() } else { room }
+  for i in 0..<take_n {
+    fit.push(given[i])
+  }
+  let all_fit = fit.length() == given.length()
+  let merged_drafts = if fit.length() > 0 {
+    match views::merge_board_drafts(h.drafts, fit, sub) {
+      Ok(m) => m.drafts
+      Err(_) => h.drafts
+    }
+  } else {
+    h.drafts
+  }
+  self.board_write(ws, BoardHeld::{ ..h, drafts: merged_drafts, took: all_fit })?
   if before.length() > 0 {
     match kept_map {
-      base_codec::Json::Obj(_) => {
+      base_codec::Json::Obj(_) =>
+      if all_fit {
         // (a map's key set to null is let go of: the prefs' others kept as they are)
         let _ = self.patch_prefs_doc(base_codec::json_obj([("boardDrafts", base_codec::json_obj([(ws, base_codec::json_null())]))]), false)
+      } else if fit.length() > 0 {
+        let taken_ids : Map[String, Bool] = Map::new()
+        for d in fit {
+          taken_ids.set(d.id, true)
+        }
+        let left : Array[base_codec::Json] = []
+        for i in 0..<before.length() {
+          let bid = cj_string(before[i], "id").unwrap_or("")
+          if taken_ids.get(bid).is_none() {
+            left.push(before[i])
+          }
+        }
+        let _ = self.patch_prefs_doc(base_codec::json_obj([("boardDrafts", base_codec::json_obj([(ws, base_codec::json_arr(left))]))]), false)
       }
       _ => ()
     }
   }
-  if given.length() > 0 {
+  if fit.length() > 0 {
     self.board_carry_all(ws, None)
   }
   Ok(())
@@ -501,27 +532,70 @@ fn ClientCore::board_carry(self : ClientCore, address : String) -> Unit {
           self.board_put_up(ws, address)
           return
         }
-        let body = base_codec::json_obj([("drafts", board_drafts_json(bring))])
-        let sent = self.station_send_k(address, "PUT", "/board/drafts", body, "board-drafts-put", fn(put : StationGot) -> Unit {
-          match put {
-            StationGot::Answered(s2, back) =>
-            if s2 >= 200 && s2 < 300 {
-              let _ = self.board_take(ws, board_drafts_of(base_codec::json_get(back, "drafts")), sub)
-              self.board_files(ws, id, base_codec::json_get(back, "files"))
-              self.board_mark(ws, true, id, false)
-              self.board_put_up(ws, address)
-            } else {
-              self.board_mark(ws, true, id, true)
-            }
-            StationGot::NotAnswered(_) => self.board_mark(ws, true, id, true)
-          }
-        })
-        if !sent {
-          self.board_mark(ws, true, id, true)
-        }
+        self.carry_board_put_turns(ws, id, sub, address, board_draft_turns(bring), 0)
       }
     }
   })
+}
+
+/// `board-drafts.ts` `draftTurns`: split drafts into PUT /board/drafts batches of at most `most` records and `bytes` UTF-8 bytes.
+fn board_draft_turns(
+  drafts : Array[views::BoardDraftRecord],
+  most : Int = 200,
+  bytes : Int = 3500000,
+) -> Array[Array[views::BoardDraftRecord]] {
+  let out : Array[Array[views::BoardDraftRecord]] = []
+  let mut now : Array[views::BoardDraftRecord] = []
+  let mut size = 0
+  for i in 0..<drafts.length() {
+    let d = drafts[i]
+    let n = base_codec::json_stringify(board_draft_json(d)).to_bytes().length() + 1
+    if now.length() > 0 && (now.length() >= most || size + n > bytes) {
+      out.push(now)
+      now = []
+      size = 0
+    }
+    now.push(d)
+    size += n
+  }
+  if now.length() > 0 {
+    out.push(now)
+  }
+  out
+}
+
+/// Send batched `PUT /board/drafts` turns sequentially (zero RC cycles), then upload pending attachments.
+fn ClientCore::carry_board_put_turns(
+  self : ClientCore,
+  ws : String,
+  id : String,
+  sub : String,
+  address : String,
+  chunks : Array[Array[views::BoardDraftRecord]],
+  idx : Int,
+) -> Unit {
+  if idx >= chunks.length() {
+    self.board_mark(ws, true, id, false)
+    self.board_put_up(ws, address)
+    return
+  }
+  let body = base_codec::json_obj([("drafts", board_drafts_json(chunks[idx]))])
+  let sent = self.station_send_k(address, "PUT", "/board/drafts", body, "board-drafts-put", fn(put : StationGot) -> Unit {
+    match put {
+      StationGot::Answered(s2, back) =>
+      if s2 >= 200 && s2 < 300 {
+        let _ = self.board_take(ws, board_drafts_of(base_codec::json_get(back, "drafts")), sub)
+        self.board_files(ws, id, base_codec::json_get(back, "files"))
+        self.carry_board_put_turns(ws, id, sub, address, chunks, idx + 1)
+      } else {
+        self.board_mark(ws, true, id, true)
+      }
+      StationGot::NotAnswered(_) => self.board_mark(ws, true, id, true)
+    }
+  })
+  if !sent {
+    self.board_mark(ws, true, id, true)
+  }
 }
 
 /// `#putUp`: the files of the person's drafts to run on `address` that it does not keep and this device holds, put up

@@ -65,4 +65,15 @@ test "presets: made here by an app from before, carried by their person's device
   let (live,gone) = read_presets(at)
   debug_assert(live.length() == 0 && gone.length() == 1 && record_rev(gone[0]) == 4L && field(gone[0],"owner") == "sub-lin","kept deleted")
   match presets_delete(at,id,"","",50L) { Err((s,_)) => debug_assert(s == 404,"none"); Ok(_) => panic("deleted twice") }
+  // POST /presets (`presets_add`) refuses once PRESETS_LIVE_MOST (2000) live presets are kept.
+  let full_at = test_at("presets-full")
+  let full_live : Array[base_codec::Json] = []
+  for i in 0..<PRESETS_LIVE_MOST {
+    full_live.push(base_codec::json_obj([("id",base_codec::json_str("p-" + i.to_string())),("name",base_codec::json_str("n")),("dirs",base_codec::json_arr([])),("instructions",base_codec::json_str("")),("createdBy",base_codec::json_str("")),("createdAt",base_codec::json_int(0)),("updatedAt",base_codec::json_int(0)),("owner",base_codec::json_str("sub-lin")),("rev",base_codec::json_int(1)),("home",base_codec::json_str("st1"))]))
+  }
+  match write_presets(full_at,full_live,[]) { Ok(_) => (); Err(e) => panic(e) }
+  match presets_add(full_at,pj("{\"name\":\"Over\",\"dirs\":[]}"),"lin@example.com","sub-lin",60L,"/") {
+    Err(e) => debug_assert(e.contains("2000"),e)
+    Ok(_) => panic("presets_add should refuse past PRESETS_LIVE_MOST")
+  }
 }

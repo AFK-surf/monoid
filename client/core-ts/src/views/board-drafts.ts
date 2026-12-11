@@ -18,7 +18,7 @@ import { handlers } from "../core/execute.ts";
 import type { Owner } from "../core/routing.ts";
 import { CoreError } from "../error.ts";
 import { t } from "../i18n.ts";
-import { type DraftFile, type DraftRecord, type KeptDraft, DraftRefusal, draftOf, draftsLacking, draftsOf, isGoneDraft, liveDrafts, mergeDrafts } from "../board-drafts.ts";
+import { type DraftFile, type DraftRecord, type KeptDraft, DRAFTS_MOST, DraftRefusal, draftOf, draftTurns, draftsLacking, draftsOf, isGoneDraft, liveDrafts, mergeDrafts } from "../board-drafts.ts";
 import { canonical } from "../preset-records.ts";
 import type { Topic } from "../protocol.ts";
 import { Marks } from "../reactive.ts";
@@ -139,18 +139,30 @@ export class BoardDraftViews implements Owner {
         return [];
       }
     });
+    const liveCount = Object.values(held.drafts).filter((d) => !isGoneDraft(d)).length;
+    const room = Math.max(0, DRAFTS_MOST - liveCount);
+    const fit = given.slice(0, room);
+    const allFit = fit.length === given.length;
     let merged = held.drafts;
-    try {
-      merged = mergeDrafts(held.drafts, given);
-    } catch (e) {
-      if (!(e instanceof DraftRefusal)) throw e;
+    if (fit.length > 0) {
+      try {
+        merged = mergeDrafts(held.drafts, fit);
+      } catch (e) {
+        if (!(e instanceof DraftRefusal)) throw e;
+      }
     }
-    this.#write(ws, { ...held, drafts: merged, took: true });
+    this.#write(ws, { ...held, drafts: merged, took: allFit });
     if (before.length > 0 && isObject(prefs) && isObject(prefs.boardDrafts)) {
-      const { [ws]: _, ...rest } = prefs.boardDrafts as Record<string, unknown>;
-      inner.data.set({ topic: "prefs" }, { ...prefs, boardDrafts: rest }, false);
+      if (allFit) {
+        const { [ws]: _, ...rest } = prefs.boardDrafts as Record<string, unknown>;
+        inner.data.set({ topic: "prefs" }, { ...prefs, boardDrafts: rest }, false);
+      } else if (fit.length > 0) {
+        const takenIds = new Set(fit.map((d) => d.id));
+        const left = before.filter((d: J) => !takenIds.has(String(get(d, "id") ?? "")));
+        inner.data.set({ topic: "prefs" }, { ...prefs, boardDrafts: { ...(prefs.boardDrafts as Record<string, unknown>), [ws]: left } }, false);
+      }
     }
-    if (given.length > 0) this.carryAll(ws);
+    if (fit.length > 0) this.carryAll(ws);
   }
 
   /// `given` (a station's, each checked) taken where newer: kept, and what it made gone here let go of.
@@ -200,8 +212,8 @@ export class BoardDraftViews implements Owner {
       const byId: Record<string, KeptDraft> = {};
       for (const r of there) byId[r.id] = r;
       const bring = draftsLacking(heldOf(inner.data, ws).drafts, byId).filter((r) => r.owner === who.sub);
-      if (bring.length > 0) {
-        const put = yield* Effect.result(ask(inner, address, "PUT", "/board/drafts", { drafts: bring }));
+      for (const part of draftTurns(bring)) {
+        const put = yield* Effect.result(ask(inner, address, "PUT", "/board/drafts", { drafts: part }));
         if (put._tag === "Failure") return self.#mark(ws, "owed", id, true);
         self.#take(ws, draftsOf(get(put.success, "drafts")), who.sub);
         self.#files(ws, id, get(put.success, "files"));
