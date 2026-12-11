@@ -19,6 +19,19 @@ signed in (else use the login tool) and `jq`.
   minutes in a row (`RUN_WAIT_UNREAD` looks).
 - Each look is one GraphQL query (REST only where GraphQL fails or cannot say it whole): the REST quota a token's
   sessions share is what the other `gh` commands need. Do not poll with `gh pr checks` or `gh run view` yourself.
+- Every session of the workspace shares the token's GraphQL quota (5000 points an hour) and REST quota (5000 calls an
+  hour). The quota left is what GraphQL's own `rateLimit { remaining resetAt }` field (or the `X-RateLimit-Remaining`
+  header of its answer) says. Do not trust the `graphql` figure of `gh api rate_limit`: it said 4798 left while
+  GraphQL refused every query with 0 left.
+- When a quota is spent, a waiter does not fail and does not ask REST in its place. It says once on stdout
+  `GitHub's GraphQL quota is spent until <time> (UTC): waiting until then (this is not a failure)` (or REST's), waits
+  until then, and goes on. These looks do not count toward the unread limit, so they never end it with 2. Do not
+  start more waiters or your own polling then: that spends what is left.
+- As the quota falls, a waiter looks less often: twice the interval under 2500 left, four times under 1000, and under
+  300 not until the reset. Its first line after it slowed says so.
+- The waiters of one PR (or one commit) on a machine share one look a period through
+  `${XDG_CACHE_HOME:-~/.cache}/stillfail-github-ci/`: a second waiter of the same PR costs nothing, but it is still
+  not needed.
 - Do not wait for workflows by name: the runs of one push are created together, and one that has not appeared was
   not triggered. A wrong name waits until a timeout.
 
