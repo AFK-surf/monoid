@@ -452,6 +452,8 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
   let slack = if !writable {
     SlackTables::{ said: has_slack_said(db), who: has_slack_who(db) }
   } else if names.contains("slack_said") && names.contains("slack_who") && names.contains("slack_said_user") && names.contains("slack_said_at") && ss_slack_said_current(db) {
+    db.verified_tables.set("slack_said", true)
+    db.verified_tables.set("slack_who", true)
     SlackTables::{ said: true, who: true }
   } else {
     open_slack(db, slack_read)
