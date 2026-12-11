@@ -40,8 +40,11 @@ import {
   REPO_GIT_TIMEOUT_MS,
   SHARED_REPO_CLONE_CONFIG_ARGS,
   STALE_BRANCH_MS,
+  REPACK_MEMORY_ARGS,
+  REPO_GC_FAILURES_TOLD,
   type DiscoveredClone,
   type RepoBranchCleanupSummary,
+  type RepoGcFailure,
   type RepoGitRun,
   isProcessFile,
   keepAllSharedClonePacks,
@@ -97,12 +100,15 @@ export {
   type FlockAttempt,
   type NoGainState,
   type RepoBranchCleanupSummary,
+  type RepoGcFailure,
   type RepoGitRun,
   type TryFlockFn,
   cleanDedicatedCaches,
   isProcessFile,
   keepAllSharedClonePacks,
   keepSharedClonePacks,
+  REPACK_MEMORY_ARGS,
+  REPO_GC_FAILURES_TOLD,
   listSharedClones,
   pruneAllRepoBranches,
   pruneExpiredRepoBundles,
@@ -973,8 +979,9 @@ export class Upkeep {
   #currentRole: MachineRole = "personal";
   readonly #dailySeedPending = { value: false };
   readonly #pendingDailyRepos = new Set<string>();
-  /// The shared clones whose last gc failed or was stopped (keepAllSharedClonePacks `failed`).
-  readonly #gcFailed = new Set<string>();
+  /// The shared clones whose maintenance keeps failing (keepAllSharedClonePacks `failures`), kept in upkeep-state.json
+  /// so a restart does not run again what failed: loaded with the rest of it.
+  readonly #gcFailures = new Map<string, RepoGcFailure>();
 
   constructor(parts: UpkeepParts) {
     this.#parts = parts;
@@ -987,6 +994,7 @@ export class Upkeep {
     if (this.#lastRepoBranchesAt === null) this.#lastRepoBranchesAt = saved.lastRepoBranchesAt;
     if (this.#lastOrphanRoomsAt === null) this.#lastOrphanRoomsAt = saved.lastOrphanRoomsAt;
     if (this.#lastExternalCachesAt === null) this.#lastExternalCachesAt = saved.lastExternalCachesAt;
+    for (const [path, failure] of Object.entries(saved.repoGcFailures)) this.#gcFailures.set(path, failure);
     this.#stateLoaded = true;
   }
 
@@ -1088,18 +1096,22 @@ export class Upkeep {
       const store = this.#parts.orphans;
       await this.#step("orphan session rooms", () => pruneOrphanRooms(data, now, store));
     }
+    const failuresBefore = JSON.stringify([...this.#gcFailures]);
     await this.#step("repo packs", () =>
       keepAllSharedClonePacks(data, {
         daily,
         dailySeedPending: this.#dailySeedPending,
         dailyPending: this.#pendingDailyRepos,
         now,
-        failed: this.#gcFailed,
+        failures: this.#gcFailures,
         clonesActive: this.#parts.clonesActive,
         git: this.#parts.repoGit,
         cursor: this.#gcCursor,
       }),
     );
+    if (JSON.stringify([...this.#gcFailures]) !== failuresBefore) {
+      await patchUpkeepState(data, { repoGcFailures: Object.fromEntries(this.#gcFailures) });
+    }
     const liveRole = await this.#resolveRole();
     if (liveRole === "dedicated" && (this.#lastExternalCachesAt === null || now - this.#lastExternalCachesAt >= EXTERNAL_CACHES_EVERY_MS)) {
       this.#lastExternalCachesAt = now;

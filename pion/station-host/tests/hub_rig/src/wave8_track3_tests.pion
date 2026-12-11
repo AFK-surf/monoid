@@ -375,13 +375,18 @@ fn suite_wave8_repo_branch_cleanup(w : World) -> Unit {
   rig_assert(station_sys::write_file_atomic(d120_wt + "/local.txt", "local\n".to_bytes()), "write local.txt")
   let _ = w8_git(w, stop, d120_wt, ["add", "local.txt"])
   let _ = w8_git(w, stop, d120_wt, ["commit", "-q", "-m", "local"])
-  let real_git = fn(dir : String, args : Array[String], timeout_ms : Int64, _bg : Bool) -> (Bool, String) {
-    let argv = ["git", "-C", dir]
+  let real_git = fn(dir : String, args : Array[String], timeout_ms : Int64, _bg : Bool, input : String) -> (Bool, String) {
+    // (its standard input, the roll-up's pack list, from a file)
+    let in_file = data + "/.git-in-" + clock_monotonic_us().to_string()
+    rig_assert(station_sys::write_file_atomic(in_file, input.to_bytes()), "git input")
+    let argv = ["sh", "-c", "f=\"$1\"; shift; exec git \"$@\" <\"$f\"", "_", in_file, "-C", dir]
     for a in args { argv.push(a) }
-    match host_upkeep::command(w, stop, argv, timeout_ms.to_int()) {
+    let res = match host_upkeep::command(w, stop, argv, timeout_ms.to_int()) {
       Ok(s) => (true, s)
       Err(e) => (false, e)
     }
+    let _ = station_sys::unlink(in_file)
+    res
   }
   rig_assert(station_jobs::keep_shared_clone_packs(station_jobs::sys_fs(), "d120", d120_repo, true, real_git, now), "D120 partial clone keep_shared_clone_packs succeeds")
   rig_assert(w8_git(w, stop, d120_repo, ["config", "--local", "--get", "repack.writeBitmaps"]).trim() == "false", "D120 repack.writeBitmaps=false set")
