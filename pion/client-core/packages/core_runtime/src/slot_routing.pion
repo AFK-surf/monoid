@@ -326,7 +326,7 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
         None => {
           let mut target = dev
           for other in dev.slots.others {
-            if other.core.has_open_call(id) {
+            if other.core.has_open_call(id) || other.core.has_coalesced_call(id) {
               target = other
               break
             }
@@ -439,7 +439,7 @@ fn note_call(dev : RuntimeSession, id : Int64, sub : String) -> Unit {
       let live_open = match dev.slots.calls.get(cid) {
         Some(owner) =>
         match slot_of(dev, owner) {
-          Some(s) => s.core.has_open_call(cid)
+          Some(s) => s.core.has_open_call(cid) || s.core.has_coalesced_call(cid)
           None => false
         }
         None => false

@@ -308,3 +308,75 @@ test "the account let go of: its rows, the asks on their way and their failures'
   let _ = rt.run_ready()
   ch_must(core.doing.count() == 0, "the new one's own time ends it")
 }
+
+test "doing_public_params: vault.recover keeps workspace locator and never leaks recovery words while running or failed" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let canary = "canary-recovery-phrase-never-leak"
+  let mut view = match core.handle_wire("{\"id\":91,\"subscribe\":{\"topic\":\"doing\"}}") {
+    Some((txt, _)) => match base_codec::json_get(ddt_obj(txt), "value") {
+      Some(v) => v
+      None => base_codec::Json::Null
+    }
+    None => base_codec::Json::Null
+  }
+  let drain_doing = fn() -> String {
+    let mut raw = ""
+    for pair in core.drain_pending_wire_events() {
+      let f = ddt_obj(pair.0)
+      match base_codec::json_get(f, "id") {
+        Some(base_codec::Json::Num(n, _)) if n.to_int() == 91 => {
+          raw = raw + pair.0
+          match base_codec::json_get(f, "value") {
+            Some(v) => view = v
+            None =>
+            match base_codec::json_get(f, "delta") {
+              Some(base_codec::Json::Arr(ops)) => view = protocol::apply(view, ops)
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    raw + "\n" + base_codec::json_stringify(view)
+  }
+  let params = ddt_obj("{\"workspace\":\"ws1\",\"words\":\"" + canary + "\"}")
+  core.begin_call_doing(701L, "vault.recover", params)
+  core.call_doing_said(701L)
+  let running_out = drain_doing()
+  ch_must(running_out.contains("\"ws1\"") && running_out.contains("\"running\""), "running doing frame includes workspace locator: " + running_out)
+  ch_must(!running_out.contains(canary) && !running_out.contains("\"words\""), "running doing frame never leaks words: " + running_out)
+  core.finish_call_doing(protocol::CoreEvent::Err(701L, protocol::CoreError::{ code: "vault_bad_words", message: "bad words" }))
+  let failed_out = drain_doing()
+  ch_must(failed_out.contains("\"ws1\"") && failed_out.contains("\"failed\""), "failed doing frame includes workspace locator: " + failed_out)
+  ch_must(!failed_out.contains(canary) && !failed_out.contains("\"words\""), "failed doing frame never leaks words: " + failed_out)
+  rt.advance(doing_failed_shown_ms() + 1)
+  let _ = rt.run_ready()
+  let _ = drain_doing()
+  // Also verify end-to-end wire call to vault.recover never leaks words into doing.
+  let _ = ch_call(core, 702, "vault.recover", "{\"workspace\":\"ws1\",\"words\":\"" + canary + "\"}")
+  let _ = rt.run_ready()
+  let wire_out = drain_doing()
+  ch_must(!wire_out.contains(canary) && !wire_out.contains("\"words\""), "wire vault.recover never leaks words: " + wire_out)
+}
+
+test "coalesce_key isolates workspace auth_gen: a bumped auth_gen sends a second request and does not poison it with the stale reply" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ddt_quota(core, 1, "profile.quota", "p1")
+  ch_must(st1.count("POST", "/profiles/p1/quota") == 1, "first request sent")
+  let _ = core.auth.bump_workspace(CH_WS)
+  ddt_quota(core, 2, "profile.quota", "p1")
+  ch_must(st1.count("POST", "/profiles/p1/quota") == 2, "bumped auth_gen sends a second request instead of coalescing: " + st1.count("POST", "/profiles/p1/quota").to_string())
+  st1.answer("POST", "/profiles/p1/quota", 200, "{\"state\":\"ok\",\"windows\":[]}")
+  let _ = rt.run_ready()
+  let a = sp_answers(core)
+  ch_must(ddt_said(a, 1) == "access_revoked" && ddt_said(a, 2) == "none", "first stale reply fails only call 1: " + ddt_said(a, 1) + " / " + ddt_said(a, 2))
+  st1.answer("POST", "/profiles/p1/quota", 200, "{\"state\":\"ok\",\"windows\":[]}")
+  let _ = rt.run_ready()
+  let b = sp_answers(core)
+  ch_must(ddt_said(b, 2) == "ok" && ddt_said(b, 1) == "none", "second reply succeeds for call 2: " + ddt_said(b, 2) + " / " + ddt_said(b, 1))
+}

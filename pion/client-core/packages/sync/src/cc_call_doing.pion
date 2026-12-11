@@ -170,12 +170,41 @@ pub fn ClientCore::begin_call_doing(self : ClientCore, id : Int64, name : String
   }
 }
 
+/// Non-sensitive locator keys kept on the `doing` topic for UI matching (`core_doing` / `core_failed`).
+/// Credentials, recovery phrases (`words`), tokens, secrets, and free-text fields are excluded by default.
+fn is_doing_public_param(k : String) -> Bool {
+  match k {
+    "account" | "ask" | "base" | "connect" | "device" | "form" | "grant" | "id" | "key" | "member" |
+    "mode" | "name" | "of" | "path" | "plugin" | "profile" | "project" | "provider" | "request" | "rig" |
+    "runtime" | "scope" | "screen" | "seq" | "session" | "station" | "sub" | "tag" | "target" | "thread" |
+    "user" | "vault" | "way" | "workspace" => true
+    _ => false
+  }
+}
+
+/// Filter `params` to non-sensitive locator fields before handing them to `self.doing.start`.
+fn doing_public_params(params : base_codec::Json) -> base_codec::Json {
+  match params {
+    base_codec::Json::Obj(fs) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for i in 0..<fs.length() {
+        let (k, v) = fs[i]
+        if is_doing_public_param(k) {
+          kept.push((k, v))
+        }
+      }
+      base_codec::json_obj(kept)
+    }
+    _ => base_codec::json_obj([])
+  }
+}
+
 fn ClientCore::doing_track(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Unit {
   match self.doing_calls.get(id) {
     Some(was) => self.doing.end(was.entry)
     None => ()
   }
-  let entry = self.doing.start(name, params, self.choose_now())
+  let entry = self.doing.start(name, doing_public_params(params), self.choose_now())
   self.doing_calls.set(id, CallDoing::{ entry, epoch: self.account_epoch, said: false })
 }
 
@@ -250,7 +279,7 @@ fn ClientCore::doing_failed_a_moment(self : ClientCore, entry : Int, why : Strin
 /// A write refused after its call was answered (an optimistic write its station refused, an archive held for its
 /// station refused as it was reached): said failed where it was asked for a moment, as a call's failure is.
 fn ClientCore::doing_fail_brief(self : ClientCore, name : String, params : base_codec::Json, why : String) -> Unit {
-  let entry = self.doing.start(name, params, self.choose_now())
+  let entry = self.doing.start(name, doing_public_params(params), self.choose_now())
   self.doing_failed_a_moment(entry, why)
 }
 
@@ -276,11 +305,30 @@ fn ClientCore::call_doing_let_go(self : ClientCore) -> Unit {
   self.coalesced_asks.clear()
 }
 
-/// What makes two asks the same: the call, its station and the account it names.
+/// What makes two asks the same: the call, its station, the account it names, and its workspace's auth generation.
 fn ClientCore::coalesce_key(self : ClientCore, name : String, sent : base_codec::Json) -> String {
   let st = proto_str(sent, "station").unwrap_or(self.station)
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
-  name + "\u{1}" + canon + "\u{1}" + proto_str(sent, "id").unwrap_or("")
+  let gen = self.auth.workspace_auth_gen(ws)
+  name + "\u{1}" + canon + "\u{1}" + proto_str(sent, "id").unwrap_or("") + "\u{1}" + gen.to_string()
+}
+
+/// Whether call `id` is currently waiting on a coalesced in-flight ask.
+pub fn ClientCore::has_coalesced_call(self : ClientCore, id : Int64) -> Bool {
+  for key in self.coalesced_asks.keys() {
+    match self.coalesced_asks.get(key) {
+      Some(run) => {
+        for x in run.ids {
+          if x == id {
+            return true
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  false
 }
 
 /// Call `id` asks what `key` names: while the same is on its way, it waits on it (true) and its own row gives way to
