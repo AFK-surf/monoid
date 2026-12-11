@@ -491,6 +491,11 @@ pub fn ClientCore::personal_lock_notified(self : ClientCore, sub : String, head 
   // cloud's word alone (`#hinted`), no station dialed for it: read as a decision wants it, `personal_verify_hint_k`)
   if self.person_lock_entries.length() == 0 {
     self.retry_person_write(sub)
+    // (a root said on a proved connection waits for that lock: read as told, `cc_personal_join_roots.pion`)
+    if self.lock_writes.personal.join_roots.is_some() {
+      self.personal_join_pull(sub)
+      return
+    }
     let positive_head = match head {
       base_codec::Json::Obj(_) => true
       _ => false
