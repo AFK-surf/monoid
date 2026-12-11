@@ -32,6 +32,16 @@ int main(int argc, const char **argv) {
     if (mb_share_link_said(@"https://web.archive.org/web/2026/https://example.org/a", a)) return 13;
     if (mb_share_link_said(@"https://proxy.example/?next=https://example.org/a", a)) return 14;
     if (!mb_share_link_said(@"\"https://example.org/a\"", a)) return 15;
+    NSURL *link = [NSURL URLWithString:a];
+    // The providers answered 4, 2, then 1. The shared words still follow input order.
+    NSMutableDictionary<NSNumber *, id> *parts = [NSMutableDictionary new];
+    parts[@4] = @"last words";
+    parts[@2] = link;
+    parts[@1] = @"first words";
+    if (![mb_share_text(parts) isEqualToString:@"first words\nhttps://example.org/a\nlast words"]) return 16;
+    // Text that arrives late and already includes the whole URL suppresses the standalone URL.
+    parts[@4] = @"details (https://example.org/a).";
+    if (![mb_share_text(parts) isEqualToString:@"first words\ndetails (https://example.org/a)."]) return 17;
   }
   puts("iOS bundle product environment: passed");
   return 0;

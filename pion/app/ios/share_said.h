@@ -2,3 +2,4 @@
 #import <Foundation/Foundation.h>
 
 BOOL mb_share_link_said(NSString *text, NSString *url);
+NSString *mb_share_text(NSDictionary<NSNumber *, id> *parts);
