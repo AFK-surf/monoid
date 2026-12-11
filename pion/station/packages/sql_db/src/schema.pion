@@ -236,6 +236,12 @@ pub fn Db::schema_statements(self : Db) -> Result[Array[(String, String, String)
   Ok(out)
 }
 
+/// Whether `sqlite_master` holds zero rows (unfiltered, including `sqlite_*` internal objects). Read as it is now, never kept.
+pub fn Db::schema_is_empty(self : Db) -> Result[Bool, SqlError] {
+  let rows = self.all_rows("SELECT count(*) FROM sqlite_master", [])?
+  Ok(rows.length() > 0 && rows[0].length() > 0 && row_i64(rows[0][0]) == 0L)
+}
+
 fn row_i64(v : base_codec::Json) -> Int64 {
   match v {
     base_codec::Json::Num(d, repr) => parse_int64_strict(repr).unwrap_or(d.to_int64())

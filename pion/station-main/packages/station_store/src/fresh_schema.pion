@@ -120,13 +120,13 @@ fn fresh_release_exclusive(db : sql_db::Db, orig_jm : String) -> Result[Unit, sq
         return Err(sql_db::sql_error(1, "fresh_schema: failed to restore journal_mode = WAL (got " + wal + ")"))
       }
     } else {
-      let _ = db.all_rows("SELECT 1 FROM sqlite_master LIMIT 1", [])?
+      let _ = fresh_pragma_i64(db, "PRAGMA user_version")?
     }
   } else {
     if mode != "normal" && mode != "NORMAL" {
       return Err(sql_db::sql_error(1, "fresh_schema: failed to restore locking_mode = NORMAL (got " + mode + ")"))
     }
-    let _ = db.all_rows("SELECT 1 FROM sqlite_master LIMIT 1", [])?
+    let _ = fresh_pragma_i64(db, "PRAGMA user_version")?
     if want_wal {
       let cur_jm = fresh_pragma_str(db, "PRAGMA journal_mode")?
       if cur_jm != "wal" && cur_jm != "WAL" {
@@ -232,7 +232,7 @@ fn fresh_schema_given(db : sql_db::Db, now_ms : Int64, cur_ver : Int) -> Result[
     if user_version(t)? != 0 {
       return Ok(None)
     }
-    if fresh_pragma_i64(t, "SELECT count(*) FROM sqlite_master")? != 0L {
+    if !t.schema_is_empty()? {
       return Ok(None)
     }
     if fresh_pragma_i64(t, "PRAGMA application_id")? != 0L {
