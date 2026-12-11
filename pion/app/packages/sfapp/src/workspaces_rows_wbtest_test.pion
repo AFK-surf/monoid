@@ -431,13 +431,13 @@ test "the workspaces, thirteen on a phone: more than the list's share, a line at
   for win in [(390.0, 844.0), (393.0, 852.0)] {
     let at = "\{dmath::format_double_shortest(win.0)}x\{dmath::format_double_shortest(win.1)}"
     let t = ws_many_over(win.0, win.1, platform=2)
-    // two lines: between the list and 新建 workspace, and between workspace actions and 登录其他账号
+    // one line, between the list and 新建 workspace
     let rules = ws_rules(t)
-    if !(rules.length() == 2) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:427: \{at}: lines \{repr_array(collections::arr_map(rules, fn(x) { dmath::format_double_shortest(x) }))}") }
+    if !(rules.length() == 1) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:427: \{at}: lines \{repr_array(collections::arr_map(rules, fn(x) { dmath::format_double_shortest(x) }))}") }
     let rule = rules[0]
     let (_, new_ws_y) = ws_at(t, "新建 workspace", at)
     let (_, add) = ws_at(t, "登录其他账号", at)
-    if !(rule < new_ws_y && new_ws_y < rules[1] && rules[1] < add) { panic("assertion failed at workspaces_rows_wbtest.mbt:430: \{at}: lines \{repr_array(collections::arr_map(rules, fn(x) { dmath::format_double_shortest(x) }))}, 新建 workspace \{dmath::format_double_shortest(new_ws_y)}, 登录其他账号 \{dmath::format_double_shortest(add)}") }
+    if !(rule < new_ws_y && new_ws_y < add) { panic("assertion failed at workspaces_rows_wbtest.mbt:430: \{at}: line \{dmath::format_double_shortest(rule)}, 新建 workspace \{dmath::format_double_shortest(new_ws_y)}, 登录其他账号 \{dmath::format_double_shortest(add)}") }
     // the fourth other's words and mark show over it: there is more
     let (_, fourth) = ws_at(t, ws_many_others[3], at)
     if !(fourth < rule) { panic("assertion failed at workspaces_rows_wbtest.mbt:433: \{at}: \{ws_many_others[3]} at \{dmath::format_double_shortest(fourth)}, the line at \{dmath::format_double_shortest(rule)}") }
@@ -461,7 +461,7 @@ test "the workspaces, thirteen on a phone: more than the list's share, a line at
     let last_name = ws_many_others[ws_many_others.length() - 1]
     let (_, last) = ws_at(t, last_name, at)
     if !(last < rule - 24.0) { panic("assertion failed at workspaces_rows_wbtest.mbt:447: \{at}: \{last_name} at \{dmath::format_double_shortest(last)}, the line at \{dmath::format_double_shortest(rule)}") }
-    if !(ws_rules(t) == rules) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:448: \{at}: at its end") }
+    if !(ws_rules(t) == [rule]) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:448: \{at}: at its end") }
   }
 }
 
@@ -509,7 +509,7 @@ fn ws_kept(t : ui::Tester, at : String) -> Unit {
         }
       }
       if !(ws_in_panel(t, ws_many_others[0]) is Some(_)) { panic("assertion failed at workspaces_rows_wbtest.mbt:484: " + at) }
-      if !(ws_rules(t).length() == 2) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:485: \{at}: lines") }
+      if !(ws_rules(t).length() == 1) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:485: \{at}: lines") }
       // (beside a name and the line under it, its mark or icon on the name's line)
       ws_on_first_line(t, "星火工作室", at)
       ws_on_first_line(t, sf::t("android-misc.workspace.addAccount"), at)

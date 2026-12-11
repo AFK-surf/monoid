@@ -329,18 +329,16 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
     }, loc="src/sfpages/workspace.pion@stillfail")
     |> ignore
   }
-  let foot_rule = fn(parent : view::View) {
-    parent.box(fn(r) {
+  // (down the panel's column: making its way in as a workspace comes into view, closing it as none is)
+  v.show(fn() { in_view().0 is Some(_) }, fn(foot) {
+    sf::style_node(foot, fn() { if sf::in_small_panel_node(foot) { ws_list_row() } else { ws_foot() } }, loc="src/sfpages/workspace.pion@stillfail")
+    // (a line between the list and what follows it, where the list's rows' grounds reach: there is always the one in
+    // use over it and these under it, so it is never one of two side by side nor at an end)
+    foot.box(fn(r) {
       sf::style_node(r, fn() { ws_rule_in().then(sf::panel_card_out_node(r)) }, loc="src/sfpages/workspace.pion@stillfail")
       sf::panel_rule_node(r, loc="src/sfpages/workspace.pion@stillfail")
     }, loc="src/sfpages/workspace.pion@stillfail")
     |> ignore
-  }
-  // (down the panel's column: making its way in as a workspace comes into view, closing it as none is)
-  v.show(fn() { in_view().0 is Some(_) }, fn(foot) {
-    sf::style_node(foot, fn() { if sf::in_small_panel_node(foot) { ws_list_row() } else { ws_foot() } }, loc="src/sfpages/workspace.pion@stillfail")
-    // (a line between the workspace list and workspace actions, then another separating account sign-in)
-    foot_rule(foot)
     // (in place of the list: one over another is not stacked)
     sfbase::workspace_row_node(foot, fn() { sf::t("android-misc.workspace.new") }, fn() { "" }, icon="plus", fn() {
       close()
@@ -355,8 +353,7 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
         (invite_link_said.v)()
       }, loc="src/sfpages/workspace.pion@stillfail")
     }, loc="src/sfpages/workspace.pion@stillfail")
-    foot_rule(foot)
-    sfbase::workspace_row_node(foot, fn() { sf::t("android-misc.workspace.addAccount") }, fn() { "" }, icon="log-in", fn() {
+    sfbase::workspace_row_node(foot, fn() { sf::t("android-misc.workspace.addAccount") }, fn() { "" }, icon="user-plus", fn() {
       close()
       (src.sign_in)()
     }, loc="src/sfpages/workspace.pion@stillfail")
