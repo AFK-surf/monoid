@@ -48,3 +48,31 @@ test "agent scope: a start finds a probe due only with none kept, none under way
   let kept = AgentScopeState::{ probed_at: 1000L, probing: false, systemd_run: "/usr/bin/systemd-run" }
   if agent_scope_now(kept, 1000L + 10L * station_jobs::AGENT_SCOPE_PROBE_AGAIN_MS) != ("/usr/bin/systemd-run", false) { panic("kept: in it, none asked") }
 }
+
+test "agent scope: a prober whose station stopped before it ran ends at once, before any probe" {
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  agent_scope_prober_stop()
+  let mut probes = 0
+  agent_scope_prober_run(agent_scope_asks_open(), stop, fn() -> Unit { probes = probes + 1 })
+  if probes != 0 { panic("stopped before: no probe") }
+  agent_scope_ask()
+}
+
+test "agent scope: an end told to an earlier prober is not the next one's, and a stop ends its wait" {
+  let before = agent_scope_asks_open()
+  agent_scope_prober_stop()
+  if before.try_send(1) { panic("told to end: closed") }
+  let stop = host_runtime::CancelToken::new()
+  let asks = agent_scope_asks_open()
+  agent_scope_ask()
+  agent_scope_ask()
+  let mut probes = 0
+  agent_scope_prober_run(asks, stop, fn() -> Unit {
+    probes = probes + 1
+    // (the station stops during the probe a start asked: the wait after it ends)
+    if probes == 2 { host_runtime::cancel(stop); agent_scope_prober_stop() }
+  })
+  if probes != 2 { panic("one as it starts, one asked (the second ask dropped): " + probes.to_string()) }
+  if asks.try_send(1) { panic("ended: its asks closed") }
+}
