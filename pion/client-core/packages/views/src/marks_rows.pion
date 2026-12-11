@@ -13,6 +13,8 @@ struct MarkedRow {
   thread : Option[Int]
   decision_seq : Option[Int]
   login : Option[String]
+  /// Its card's answers where 待处理 answers it in its row (`decisions.ts` `quickOptions`).
+  quick : Option[Array[String]]
   last_seq : Option[Int]
   waits : Bool
   mine : Bool
@@ -27,6 +29,52 @@ struct MarkedRow {
   block : Bool
   /// They silenced it (`chat.mute`): only what asks them by name counts (`marks.ts` `muted`).
   muted : Bool
+}
+
+/// The most answers, and the longest one, a card may have to be answered in 待处理's row (`decisions.ts` `QUICK_MOST`,
+/// `QUICK_LONGEST`).
+let quick_most : Int = 4
+let quick_longest : Int = 24
+
+/// How many of a workspace's 待处理 carry their answers, the first as it lists them (`decisions.ts` `QUICK_ITEMS`).
+let quick_items : Int = 8
+
+/// A card's answers as 待处理 offers them in its row, or `None` where it is answered in its chat (`decisions.ts`
+/// `quickOptions`): an agent's own options card (none of a station's approvals, nor an ask of a vault item, a password,
+/// a sign-in, a phone, a rig or a plugin) of 1 to `quick_most` labelled answers each at most `quick_longest` UTF-16
+/// units long and none saying more of itself (a `detail`), as its chat shows them (the recommended last).
+pub fn quick_options(card : base_codec::Json) -> Option[Array[String]] {
+  if j_str(card, "type") != "options" || system_card_kind(card) is Some(_) {
+    return None
+  }
+  for ask in ["vault", "password", "signin", "adb", "rig", "plugin"] {
+    if is_obj_at(card, ask) {
+      return None
+    }
+  }
+  let normal : Array[String] = []
+  let recommended : Array[String] = []
+  for o in j_arr(card, "options") {
+    let label = match trimmed_str(o, "label") {
+      Some(l) => l
+      None => continue
+    }
+    if utf16_len(label) > quick_longest || trimmed_str(o, "detail") is Some(_) {
+      return None
+    }
+    if j_bool(o, "recommended") {
+      recommended.push(label)
+    } else {
+      normal.push(label)
+    }
+  }
+  for l in recommended {
+    normal.push(l)
+  }
+  if normal.length() == 0 || normal.length() > quick_most {
+    return None
+  }
+  Some(normal)
 }
 
 fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_codec::Json,
@@ -55,13 +103,13 @@ fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_code
   for a in agents { stated.push(agent_stated(a, lang)) }
   let line = row_state_line(nv_set(nv_set(raw, "agents", base_codec::json_arr(stated)), "unread", base_codec::json_bool(unread)), lang)
   let (text, said) = match line { Some(l) => (l.text, l.what); None => ("", "") }
-  let (login, marked_text, what) = match decision {
+  let (login, quick, marked_text, what) = match decision {
     Some(d) => {
       let card = base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null)
       let login_id = if j_str(card, "type") == "login" { j_opt_str_any(card, "login") } else { None }
-      (login_id, text, said)
+      (login_id, quick_options(card), text, said)
     }
-    None => (None, text, said)
+    None => (None, None, text, said)
   }
   let id = sql::col_text(r, 0)
   let thread = j_opt_int(raw, "thread")
@@ -69,7 +117,7 @@ fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_code
     id, session: j_opt_str(raw, "session").unwrap_or(id), change_thread: marks_change_thread(raw, thread), title: j_opt_str_any(raw, "title").unwrap_or(""),
     at: j_opt_int64(raw, "lastActiveAt").unwrap_or(sql::col_int64(r, 1)), thread,
     decision_seq: j_opt_int(decision.unwrap_or(base_codec::Json::Null), "seq"), last_seq: j_opt_int(last, "seq"),
-    login, waits: decision.is_some(), mine, watch: has_active_watch(agents), unread,
+    login, quick, waits: decision.is_some(), mine, watch: has_active_watch(agents), unread,
     by_person: unread && marks_said_by_person(raw), tone,
     failure: if failed { Some(failure_key_of(station, raw)) } else { None }, text: marked_text, what,
     block: mine && state == Some("block"), muted: j_bool(raw, "muted"),
