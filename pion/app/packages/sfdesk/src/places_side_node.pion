@@ -215,6 +215,13 @@ struct ProfileStationInfo {
 }
 
 ///|
+/// The prefs' key where workspace `ws`'s profiles' sidebar keeps whether the spent accounts are folded away
+/// (`sidebars`, as 看板's place in the rail is: board_rail_key): "closed" folded, none shown.
+fn profiles_spent_key(ws : String) -> String {
+  ws + "\nprofilesSpent"
+}
+
+///|
 /// The profiles' sidebar (ProfilesNav) in node `s` as wide as the sidebar, where `at` says the block has it:
 /// three-tier layout — 1. Collection (概览 + 批量管理), 2. 新建动作 (＋ 添加 Profile), 3. Individual accounts grouped by
 /// kind and machine logins offered.
@@ -325,8 +332,48 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       collections::ordered_map_get_mapkey(quota_groups.get(), kind).unwrap_or(sfbase::QuotaCompactGroup::empty())
     }
     let quota_room_w = profiles_side_quota_room_w(fn() { at().laid_w }, list_at)
-    // (those spent whole shown, or folded away: the switch over the accounts)
-    let show_spent : signals::Signal[Bool] = signals::signal(true)
+    // (those spent whole shown, or folded away: the switch over the accounts, kept for the workspace on this device
+    // (profiles_spent_key); a press shows at once and holds until the prefs say it too, then the prefs again: prefs
+    // come late, another window's switch)
+    let spent_kept = signals::computed(fn(_) {
+      settings::text(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "sidebars"), profiles_spent_key(w.id)) != "closed"
+    }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    // (the press held, and which press it was: an answer lets go of its own press alone)
+    let spent_pressed : signals::Signal[Option[(Bool, Int)]] = signals::signal(Option::None)
+    let spent_presses : signals::Ref[Int] = signals::ref_new(0)
+    let show_spent = signals::computed(fn(_) {
+      match spent_pressed.get() {
+        Some((on, _)) => on
+        Option::None => spent_kept.get()
+      }
+    }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    // (prefs said what was pressed: theirs from now on)
+    q.reacts(fn() { spent_kept.get() }, fn(kept) {
+      if spent_pressed.untracked() is Some((on, _)) && on == kept {
+        spent_pressed.set(Option::None)
+      }
+    })
+    let set_show_spent = fn(on : Bool) {
+      spent_presses.v += 1
+      let press = spent_presses.v
+      spent_pressed.set(Some((on, press)))
+      let said = if on { codec::Json::Null } else { codec::Json::String("closed") }
+      (src.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("sidebars", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [(profiles_spent_key(w.id), said)]; collections::ordered_map_from_array(pairs) })))]; collections::ordered_map_from_array(pairs) })), fn(res) {
+        guard spent_pressed.untracked() is Some((_, at)) && at == press else { return }
+        match res {
+          // (written: let go where the prefs say it already, else held until they do)
+          Ok(_) =>
+          if signals::untracked(fn() { spent_kept.get() }) == on {
+            spent_pressed.set(Option::None)
+          }
+          // (refused: back to what the prefs say, and why)
+          Err(e) => {
+            spent_pressed.set(Option::None)
+            sfbase::toast_later(settings::error_text(e))
+          }
+        }
+      })
+    }
     // (each account's place in its group, worked out once as the list changes: sfbase's pool_order; a group of keys
     // keeps the order its owner gave it)
     let pooled = signals::computed(fn(_) {
@@ -458,7 +505,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           .shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail")
           .min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail")
           |> ignore
-          sf::switch_node(h, fn() { show_spent.get() }, fn(on) { show_spent.set(on) }, words, size=sf::small_switch, loc="src/sfdesk/places_side_node.pion@stillfail")
+          sf::switch_node(h, fn() { show_spent.get() }, set_show_spent, words, size=sf::small_switch, loc="src/sfdesk/places_side_node.pion@stillfail")
         }, loc="src/sfdesk/places_side_node.pion@stillfail")
         |> ignore
       } else if made_as == 7 {
