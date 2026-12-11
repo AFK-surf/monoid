@@ -11,35 +11,58 @@ typedef struct {
     uint16_t flags;
     void *drop_fn;
     uint16_t nframes;
-    void *bt[12];
+    uintptr_t bt[16];
 } ProbeFreeRec;
 static _Thread_local ProbeFreeRec g_probe_ring[512];
 static _Thread_local uint32_t g_probe_idx = 0;
 
+static PION_NOINLINE uint16_t probe_scan_stack(uintptr_t *out, uint16_t max_out) {
+#ifdef _WIN32
+    uintptr_t base = (uintptr_t)GetModuleHandleA(NULL);
+    uintptr_t end = base + 0x2a00000ULL;
+    volatile uintptr_t anchor = 0;
+    uintptr_t *sp = (uintptr_t *)&anchor;
+    uint16_t n = 0;
+    for (int i = 0; i < 160 && n < max_out; i++) {
+        uintptr_t w = sp[i];
+        if (w >= base + 0x1000ULL && w < end) {
+            out[n++] = w - base;
+        }
+    }
+    return n;
+#else
+    (void)out; (void)max_out;
+    return 0;
+#endif
+}
+
 static PION_NOINLINE void probe_trap(const char *msg, uint32_t cls, void *p1, void *p2) {
     PionHeader *h = (PionHeader *)p1;
-    fprintf(stderr, "PROBE_TRAP: %s cls=%u p1=%p p2=%p probe_trap=%p\n",
-            msg, cls, p1, p2, (void *)&probe_trap);
+    fprintf(stderr, "PROBE_TRAP: %s cls=%u p1=%p p2=%p\n", msg, cls, p1, p2);
     if (p1 && (uintptr_t)p1 >= 0x10000ULL) {
+        uint64_t *pay = (uint64_t *)(h + 1);
         fprintf(stderr, "PROBE_HDR: owner_tid=%u local_rc=%u type_tag=%u flags=0x%x drop_fn=%p\n",
                 h->owner_tid, h->local_rc, (unsigned)h->type_tag, (unsigned)h->flags, (void *)h->drop_fn);
+        fprintf(stderr, "PROBE_PAY: %016llx %016llx %016llx %016llx %016llx %016llx %016llx %016llx\n",
+                (unsigned long long)pay[0], (unsigned long long)pay[1],
+                (unsigned long long)pay[2], (unsigned long long)pay[3],
+                (unsigned long long)pay[4], (unsigned long long)pay[5],
+                (unsigned long long)pay[6], (unsigned long long)pay[7]);
     }
-#ifdef _WIN32
-    void *cur_bt[24];
-    USHORT n = CaptureStackBackTrace(0, 24, cur_bt, NULL);
-    fprintf(stderr, "PROBE_SECOND_BT (%u frames):", (unsigned)n);
-    for (USHORT i = 0; i < n; i++) fprintf(stderr, " %p", cur_bt[i]);
+    uintptr_t cur_bt[24];
+    uint16_t n = probe_scan_stack(cur_bt, 24);
+    fprintf(stderr, "PROBE_SECOND_RVAS (%u):", (unsigned)n);
+    for (uint16_t i = 0; i < n; i++) fprintf(stderr, " 0x%llx", (unsigned long long)cur_bt[i]);
     fprintf(stderr, "\n");
-#endif
     for (uint32_t k = 0; k < 512; k++) {
         uint32_t idx = (g_probe_idx - 1u - k) & 511u;
         if (g_probe_ring[idx].ptr == p1) {
-            fprintf(stderr, "PROBE_FIRST_FREE[%u]: where=%s type_tag=%u flags=0x%x drop_fn=%p bt(%u):",
+            fprintf(stderr, "PROBE_FIRST_FREE[%u]: where=%s type_tag=%u flags=0x%x drop_fn=%p rvas(%u):",
                     k, g_probe_ring[idx].where ? g_probe_ring[idx].where : "?",
                     (unsigned)g_probe_ring[idx].type_tag, (unsigned)g_probe_ring[idx].flags,
                     g_probe_ring[idx].drop_fn, (unsigned)g_probe_ring[idx].nframes);
             for (uint16_t j = 0; j < g_probe_ring[idx].nframes; j++) {
-                fprintf(stderr, " %p", g_probe_ring[idx].bt[j]);
+                fprintf(stderr, " 0x%llx", (unsigned long long)g_probe_ring[idx].bt[j]);
             }
             fprintf(stderr, "\n");
             break;
@@ -68,11 +91,7 @@ static inline void probe_check_push(PionSlabTLS *s, uint32_t cls, void *ptr, con
     rec->type_tag = h->type_tag;
     rec->flags = h->flags;
     rec->drop_fn = (void *)h->drop_fn;
-#ifdef _WIN32
-    rec->nframes = (uint16_t)CaptureStackBackTrace(0, 12, rec->bt, NULL);
-#else
-    rec->nframes = 0;
-#endif
+    rec->nframes = probe_scan_stack(rec->bt, 16);
 }
 static inline void probe_check_pop(PionSlabTLS *s, uint32_t cls, void *hdr, const char *where) {
     if (cls != 5u) return;
