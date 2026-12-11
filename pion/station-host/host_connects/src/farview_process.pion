@@ -158,14 +158,25 @@ fn farview_scoped(w : World, data : String, tab_dir : String, plain : station_sy
     Err(_) => ()
   }
   if marker == "" { return }
-  let again = published.load() == 0 && host_upkeep::agent_scope_marker_missing(marker)
+  farview_again(marker,published.load() != 0,stop_at,stopping,tok,
+    fn() -> Unit { host_upkeep::agent_scope_fell_back(w,"farview",match spawned { Err(e) => e; Ok(_) => "ended before it ran" }) },
+    fn() -> Unit {
+      if let Ok(child) = station_sys::proc_spawn(0L,plain) {
+        actual_pid.store(child.pid)
+        wait_farview_child(w,child,tok,retain)
+      }
+  })
+}
+
+// After a start in a scope (its marker `marker`) ended: the marker dropped, and only where it was not published, its
+// scope's shell never ran, and its start was neither given up nor past `stop_at` (asked last, right before the spawn),
+// the station's scope is let go (`fell_back`) and it is spawned again as before (`again`). One given up or run out is
+// neither: its marker missing says nothing of the scope.
+fn farview_again(marker : String, published : Bool, stop_at : Int64, stopping : host_runtime::CancelToken, tok : host_runtime::CancelToken, fell_back : () -> Unit, again : () -> Unit) -> Unit {
+  let missing = !published && host_upkeep::agent_scope_marker_missing(marker)
   host_upkeep::agent_scope_marker_drop(marker)
-  if !again { return }
-  host_upkeep::agent_scope_fell_back(w,"farview",match spawned { Err(e) => e; Ok(_) => "ended before it ran" })
-  // (asked last, right before the spawn: one whose start was given up or ran out meanwhile is not spawned again)
+  if !missing { return }
   if clock_monotonic_us() >= stop_at || host_runtime::cancelled(stopping) || host_runtime::cancelled(tok) { return }
-  if let Ok(child) = station_sys::proc_spawn(0L,plain) {
-    actual_pid.store(child.pid)
-    wait_farview_child(w,child,tok,retain)
-  }
+  fell_back()
+  again()
 }
