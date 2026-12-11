@@ -2642,7 +2642,14 @@ fn ServeRunner::prepare_say(
     Some(v) => jscase::trim(js_json::stringify(v))
   }
   let given_quotes = jval_get(js, "quotes")
-  let quotes = quotes_for_say(given_quotes, words, lang)
+  let quotes = match quotes_for_say(given_quotes, words, lang) {
+    Ok(qs) => qs
+    Err(_) => {
+      let msg = word("tooManyQuotes")
+      let fallback = if lang == "en" { "Too many quotes (at most 20)" } else { "引用数量过多（最多 20 条）" }
+      return Ok(SayPrep::Immediate(400, worded_json(if msg != "" { msg } else { fallback }, "station.admin.tooManyQuotes")))
+    }
+  }
   if said == "" && quotes.length() == 0 {
     return Ok(SayPrep::Immediate(400, worded_json(word("emptyMessage"), "station.admin.emptyMessage")))
   }

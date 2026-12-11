@@ -606,6 +606,21 @@ if part ts; then
     added 'station/src/*.ts' | grep -nE 'exec\(["`](BEGIN( DEFERRED)?["`;]|SAVEPOINT )' | grep -v 'deferred:' >> "$tmp/sqlite" || true
     step "a starting process waits its turn for the database (in what this adds)" sh -c "! grep . '$tmp/sqlite'"
   fi
+  # Route handlers never silently drop caller-supplied items via `.slice(`: reject oversized inputs with 400 instead.
+  # Any legitimate `.slice(` added or modified in a route file (display cap, string/path prefix strip, ISO timestamp)
+  # must explain why on the same line with `cap:` (e.g. `// cap: ...`).
+  if touches '^station/src/api/routes/|^pion/station-host/host_sessions/src/'; then
+    added 'station/src/api/routes/*.ts' \
+      'pion/station-host/host_sessions/src/*route*.pion' \
+      'pion/station-host/host_sessions/src/members.pion' \
+      'pion/station-host/host_sessions/src/member_*.pion' \
+      'pion/station-host/host_sessions/src/delivery.pion' \
+      'pion/station-host/host_sessions/src/uploads.pion' \
+      'pion/station-host/host_sessions/src/message_quotes.pion' \
+      ':(exclude,glob)pion/station-host/host_sessions/src/*_test.pion' \
+      | grep -vE '^\+[[:space:]]*//' | grep -nE '\.slice\(' | grep -v 'cap:' > "$tmp/route_slices" || true
+    step "route handlers mark any added .slice( with cap: (in what this adds)" sh -c "if grep . '$tmp/route_slices'; then echo 'route .slice( requires a same-line cap: comment explaining the bound or why truncation is intended (or return 400 instead of silently dropping items)'; exit 1; fi"
+  fi
   # Every part speaks every language its people do: no Chinese string literal in station/src, client/core-ts/src,
   # web/src, pion/client-core/packages or pion/station-main/packages beyond its list
   # (scripts/{station,core,web,pion-core,pion-station}-words.allow), which only falls; a person's words go through the
