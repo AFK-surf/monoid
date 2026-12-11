@@ -93,18 +93,38 @@ static void app_said(const char *json, size_t len, const uint8_t *bytes, size_t 
 static int g_mt_before_main = -1;
 static int g_lock_requested = 0;
 static int g_lock_ok = 0;
+static char g_lock_before[CORE_MODE_FILE_MAX + 1];
+static size_t g_lock_before_len = 0;
+
+static int read_core_mode_raw(char *buf, size_t cap, size_t *out_len) {
+  char path[1024];
+  snprintf(path, sizeof path, "%s/%s", hermes_mb_core_data_dir(), CORE_MODE_FILE);
+  wchar_t *wp = core_mode_wide(path);
+  if (!wp) return 0;
+  HANDLE h = CreateFileW(wp, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  free(wp);
+  if (h == INVALID_HANDLE_VALUE) return 0;
+  DWORD got = 0;
+  BOOL ok = ReadFile(h, buf, (DWORD)cap, &got, NULL);
+  CloseHandle(h);
+  if (!ok) return 0;
+  *out_len = (size_t)got;
+  return 1;
+}
+
 __attribute__((constructor)) static void test_pre_main(void) {
   HANDLE lock_h = INVALID_HANDLE_VALUE;
   const char *lock_env = getenv("STILLFAIL_DUAL_WIN_LOCK");
   if (lock_env && strcmp(lock_env, "1") == 0) {
     g_lock_requested = 1;
+    int read_ok = read_core_mode_raw(g_lock_before, sizeof g_lock_before, &g_lock_before_len);
     char path[1024];
     snprintf(path, sizeof path, "%s/%s", hermes_mb_core_data_dir(), CORE_MODE_FILE);
     wchar_t *wp = core_mode_wide(path);
     if (wp) {
       lock_h = CreateFileW(wp, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
       free(wp);
-      if (lock_h != INVALID_HANDLE_VALUE) g_lock_ok = 1;
+      if (read_ok && lock_h != INVALID_HANDLE_VALUE) g_lock_ok = 1;
     }
   }
   stillfail_host_dual_pre_init();
@@ -149,11 +169,12 @@ int main(int argc, char **argv) {
     int st = (int)stillfail_host_dual_tell("core_mode_status", 16, "", 0, "", 0, 0, 0);
     CHECK((st & CORE_MODE_FORCED) == 0 && (st & CORE_MODE_ACTIVE_PION) == 0,
           "locked pre_init keeps Hermes without forcing switch: status=0x%x", st);
-    core_mode_state disk;
-    CHECK(core_mode_load(hermes_mb_core_data_dir(), &disk) == 1 && disk.want == CORE_WANT_DEFAULT && disk.pending == 0 &&
-              disk.fallback_ver[0] == '\0' && disk.fallback_reason == CORE_REASON_NONE,
-          "locked pre_init leaves core_mode on disk untouched: want=%d pending=%d reason=%s", (int)disk.want,
-          disk.pending, core_mode_reason_name(disk.fallback_reason));
+    char after[CORE_MODE_FILE_MAX + 1];
+    size_t after_len = 0;
+    CHECK(read_core_mode_raw(after, sizeof after, &after_len) && after_len == g_lock_before_len &&
+              memcmp(after, g_lock_before, after_len) == 0,
+          "locked pre_init leaves core_mode on disk byte-for-byte untouched: before=%zu after=%zu", g_lock_before_len,
+          after_len);
   }
 
   char *why = stillfail_host_dual_detail("core_mode_fallback", 18);

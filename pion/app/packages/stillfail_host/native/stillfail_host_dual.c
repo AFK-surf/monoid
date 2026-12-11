@@ -278,19 +278,15 @@ core_engine stillfail_host_dual_engine(void) {
   core_mode_rt_front(dual_platform_front());
   int beta = dual_platform_pion_default();
   dual_lock();
-  int late_mt = g_dual_pre_init_ran && !g_dual_mt_entered;
+  int allow_pion = !(g_dual_pre_init_ran && !g_dual_mt_entered);
   dual_unlock();
-  if (late_mt) {
-    char *build = dual_platform_build();
-    core_engine chosen = core_mode_rt_keep_ts(dual_platform_dir(), build, beta);
-    free(build);
-    if (chosen == CORE_ENGINE_TS) fprintf(stderr, "[core] this process runs the Hermes core\n");
-    return chosen;
-  }
   const char *over = getenv("STILLFAIL_CORE_RUNTIME");
-  if (over && (strcmp(over, "ts") == 0 || strcmp(over, "pion") == 0)) return core_mode_rt_choose(NULL, NULL, beta, over);
+  if (over && (strcmp(over, "ts") == 0 || (allow_pion && strcmp(over, "pion") == 0))) {
+    return core_mode_rt_choose(NULL, NULL, beta, over);
+  }
   char *build = dual_platform_build();
-  core_engine chosen = core_mode_rt_choose_ex(dual_platform_dir(), build, beta, over, dual_platform_prewarm());
+  core_engine chosen =
+      core_mode_rt_choose_opts(dual_platform_dir(), build, beta, over, dual_platform_prewarm(), allow_pion);
   free(build);
   if (chosen == CORE_ENGINE_TS) fprintf(stderr, "[core] this process runs the Hermes core\n");
   return chosen;

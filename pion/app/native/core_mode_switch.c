@@ -270,12 +270,18 @@ core_engine core_mode_decide(const char *dir, const char *build, int is_beta, co
 
 core_engine core_mode_decide_ex(const char *dir, const char *build, int is_beta, const char *env_override, int *forced,
                                 int defer_pending) {
+  return core_mode_decide_opts(dir, build, is_beta, env_override, forced, defer_pending, 1);
+}
+
+core_engine core_mode_decide_opts(const char *dir, const char *build, int is_beta, const char *env_override,
+                                  int *forced, int defer_pending, int allow_pion) {
   if (forced) *forced = 0;
   if (env_override && strcmp(env_override, "ts") == 0) {
     if (forced) *forced = 1;
     return CORE_ENGINE_TS;
   }
   if (env_override && strcmp(env_override, "pion") == 0) {
+    if (!allow_pion) return CORE_ENGINE_TS;
     if (forced) *forced = 1;
     return CORE_ENGINE_PION;
   }
@@ -303,6 +309,9 @@ core_engine core_mode_decide_ex(const char *dir, const char *build, int is_beta,
     (void)core_mode_store(dir, &s);
     return CORE_ENGINE_TS;
   }
+  /* (`pre_init` skipped `pion_enter_mt()` before `init_consts()`, e.g. transient lock or `want=ts` at pre-init:
+   * keep Hermes without writing `pending=1` or recording a bogus fallback) */
+  if (!allow_pion) return CORE_ENGINE_TS;
   /* (none left, or another build's, which says nothing of this one: this build tries; deferred, its `pending` is written
    * as its core first starts) */
   if (defer_pending) return CORE_ENGINE_PION;
@@ -436,6 +445,8 @@ static int core_mode_rt_commit(void) {
   s.fallback_ver[0] = '\0';
   s.fallback_reason = CORE_REASON_NONE;
   if (core_mode_store(R.dir, &s) != 0) return -1;
+  fprintf(stderr, "[core] pion core healthy\n");
+  fflush(stderr);
   R.done = 1;
   if (R.thread_up) core_mode_signal();
   R.armed = 0;
@@ -557,30 +568,20 @@ core_engine core_mode_rt_choose(const char *dir, const char *build, int is_beta,
 
 core_engine core_mode_rt_choose_ex(const char *dir, const char *build, int is_beta, const char *env_override,
                                    int defer_pending) {
+  return core_mode_rt_choose_opts(dir, build, is_beta, env_override, defer_pending, 1);
+}
+
+core_engine core_mode_rt_choose_opts(const char *dir, const char *build, int is_beta, const char *env_override,
+                                     int defer_pending, int allow_pion) {
   core_mode_lock();
   if (R.chosen < 0) {
     snprintf(R.dir, sizeof R.dir, "%s", dir ? dir : "");
     snprintf(R.build, sizeof R.build, "%s", build ? build : "");
     R.is_beta = is_beta;
     int forced = 0;
-    R.chosen = (int)core_mode_decide_ex(dir, build, is_beta, env_override, &forced, defer_pending);
+    R.chosen = (int)core_mode_decide_opts(dir, build, is_beta, env_override, &forced, defer_pending, allow_pion);
     R.forced = forced;
     R.pending_on = R.chosen == CORE_ENGINE_PION && !forced && !defer_pending;
-  }
-  core_engine e = (core_engine)R.chosen;
-  core_mode_unlock();
-  return e;
-}
-
-core_engine core_mode_rt_keep_ts(const char *dir, const char *build, int is_beta) {
-  core_mode_lock();
-  if (R.chosen < 0) {
-    snprintf(R.dir, sizeof R.dir, "%s", dir ? dir : "");
-    snprintf(R.build, sizeof R.build, "%s", build ? build : "");
-    R.is_beta = is_beta;
-    R.chosen = CORE_ENGINE_TS;
-    R.forced = 0;
-    R.pending_on = 0;
   }
   core_engine e = (core_engine)R.chosen;
   core_mode_unlock();

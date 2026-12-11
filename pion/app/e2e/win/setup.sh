@@ -375,7 +375,7 @@ fi
   fi
 } >> "$PION_LOG"
 check "real Windows dual beta $EXE.exe booted Pion core from PE RCDATA and committed healthy (pending=0)" \
-  '[ $pion_cm_rc = 0 ] && [ $pion_ok_rc = 0 ] && [ $pion_alive = 1 ] && ! grep -Fq "this process runs the Hermes core" "$PION_LOG" && ! [ -e "$PION_DATA/crash_pending" ]'
+  '[ $pion_cm_rc = 0 ] && [ $pion_ok_rc = 0 ] && [ $pion_alive = 1 ] && grep -Fq "[core] pion core healthy" "$PION_LOG" && ! grep -Fq "this process runs the Hermes core" "$PION_LOG"'
 rm -rf "$PION_DATA"
 
 cp "$INTO/Uninstall $NAME.exe" "$RUNNER_TEMP/setup-uninstall.exe"
