@@ -441,3 +441,40 @@ test "wants storm: a change after a stream opened again at once is answered and 
   }
   core.stop()
 }
+
+test "wants storm: a healthy replacement carries pending demand after the previous transport lost health" {
+  let rt = effect::Runtime::new()
+  let (core, st) = storm_core(rt, "review-health-handover")
+  let health : Array[(effect::Exit[Bool]) -> Unit] = []
+  core.events.woke.mesh_health_k = Some(fn(_up, k) { health.push(k) })
+  let ordinary = st.event_stream()
+  core.events.set_event_stream(Some(StationEventStream::{
+    open_k: ordinary.open_k,
+    open_live_k: Some(fn(path, h, head, chunk, hub, done) {
+      if st.streams.length() > 0 { hub() }
+      (ordinary.open_k)(path, h, head, chunk, done)
+    }),
+  }))
+  core.start()
+  let _ = rt.run_ready()
+  storm_open(rt, st, 0)
+  core.events.set_wants_logins(rt, ["old-terminal"])
+  let _ = rt.run_ready()
+  storm_must(st.streams.length() == 2 && health.length() == 1, "probe in flight and health observed")
+  core.events.set_wants_logins(rt, ["new-terminal"])
+  let _ = rt.run_ready()
+  (health[0])(effect::Exit::Succeeded(false))
+  let _ = rt.run_ready()
+  storm_must(core.events.link.state == "reconnecting", "old transport lost health")
+  core.events.hub_alive = Some(fn() -> Bool { true })
+  (st.streams[1].on_headers)([("stillfail-resumed", "1")])
+  storm_chunk(rt, st, 1, "abcdef.2")
+  storm_must(core.events.link.state == "online", "replacement restored online state; got " + core.events.link.state)
+  storm_must(st.streams.length() == 3 && st.streams[2].path.contains("new-terminal"), "latest demand expected 3 streams with new-terminal; got " + st.streams.length().to_string() + ", state=" + core.events.link.state + ", paths=" + storm_paths(st))
+  (st.streams[2].on_headers)([("stillfail-resumed", "1")])
+  storm_chunk(rt, st, 2, "abcdef.3")
+  rt.advance(90000)
+  let _ = rt.run_ready()
+  storm_must(st.streams.length() == 3 && core.events.link.state == "online", "replacement stays settled on stream 3; got " + st.streams.length().to_string() + ", state=" + core.events.link.state)
+  core.stop()
+}

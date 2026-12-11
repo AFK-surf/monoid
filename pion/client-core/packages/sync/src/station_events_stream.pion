@@ -1073,6 +1073,10 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           // (taken over from a stream open and heard: the records are current, its link stays as it was)
           self.handing_over = false
           self.last_stream_resumed = false
+          if self.link.state == "reconnecting" {
+            self.link.opened()
+            self.set_state(ConnectionState::Connected)
+          }
         } else {
           snapshotted[0] = !stream_resumed[0]
           self.last_stream_resumed = stream_resumed[0]
