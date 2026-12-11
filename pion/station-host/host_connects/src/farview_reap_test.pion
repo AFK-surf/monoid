@@ -2,9 +2,13 @@
 // HOST_GONE (0) and succeed in InheritedFarview::end() rather than failing with HOST_UNCERTAIN (-1),
 // while a live unverified process in the same directory must still return HOST_UNCERTAIN (-1).
 
+extern "C" fn hc_farview_child_is_zombie(pid : Int, block : Int) -> Int
+
 test "farview_reap: zombie child reports HOST_GONE and live unverified child stays HOST_UNCERTAIN" {
   if station_sys::os_name() == "win32" { return }
-  let dir = station_sys::tmpdir() + "/sf-fv-reap-zombie-" + station_sys::random_hex(6).unwrap_or("0")
+  let tmp = station_sys::tmpdir()
+  let name = "sf-fv-reap-zombie-" + station_sys::random_hex(6).unwrap_or("0")
+  let dir = tmp + "/" + name
   debug_assert(station_sys::mkdir_p(dir), "mkdir test dir")
 
   let zombie_opts = station_sys::SpawnOptions::{
@@ -20,20 +24,31 @@ test "farview_reap: zombie child reports HOST_GONE and live unverified child sta
   }
   let zombie = match station_sys::proc_spawn(0L, zombie_opts) {
     Ok(c) => c
-    Err(e) => panic("proc_spawn zombie failed: " + e)
+    Err(e) => {
+      let _ = station_sys::rmdir_under_nofollow(tmp, name)
+      panic("proc_spawn zombie failed: " + e)
+    }
   }
-  if hc_farview_child_exited(zombie.pid, 1) == 0 {
+  if hc_farview_child_is_zombie(zombie.pid, 1) != 1 {
     let _ = zombie.close()
-    panic("zombie child did not exit")
+    let _ = station_sys::rmdir_under_nofollow(tmp, name)
+    panic("zombie child is not in un-reaped zombie state before check")
   }
   let zombie_host = InheritedFarview::{ pid: zombie.pid, directory: dir, executable: "/bin/sh" }
   let zombie_state = zombie_host.state()
   let zombie_end = zombie_host.end()
+  let still_zombie = hc_farview_child_is_zombie(zombie.pid, 0)
   let _ = zombie.close()
+  if still_zombie != 1 {
+    let _ = station_sys::rmdir_under_nofollow(tmp, name)
+    panic("zombie child was reaped unexpectedly during check")
+  }
   if zombie_state != 0 {
+    let _ = station_sys::rmdir_under_nofollow(tmp, name)
     panic("expected HOST_GONE (0) for zombie child, got " + zombie_state.to_string())
   }
   if zombie_end is Err(e) {
+    let _ = station_sys::rmdir_under_nofollow(tmp, name)
     panic("expected InheritedFarview::end Ok(()) for zombie child, got Err: " + e)
   }
 
@@ -50,7 +65,10 @@ test "farview_reap: zombie child reports HOST_GONE and live unverified child sta
   }
   let live = match station_sys::proc_spawn(0L, live_opts) {
     Ok(c) => c
-    Err(e) => panic("proc_spawn live failed: " + e)
+    Err(e) => {
+      let _ = station_sys::rmdir_under_nofollow(tmp, name)
+      panic("proc_spawn live failed: " + e)
+    }
   }
   let live_host = InheritedFarview::{ pid: live.pid, directory: dir, executable: "/nonexistent-farview-exe" }
   let live_state = live_host.state()
@@ -58,6 +76,7 @@ test "farview_reap: zombie child reports HOST_GONE and live unverified child sta
   let _ = live.kill(9, false)
   let _ = hc_farview_child_exited(live.pid, 1)
   let _ = live.close()
+  let _ = station_sys::rmdir_under_nofollow(tmp, name)
   if live_state != -1 {
     panic("expected HOST_UNCERTAIN (-1) for live unverified child, got " + live_state.to_string())
   }

@@ -35,6 +35,14 @@ int32_t hc_farview_child_exited(int32_t pid, int32_t block) {
     return rc < 0 || info.si_pid != 0;
 }
 
+int32_t hc_farview_child_is_zombie(int32_t pid, int32_t block) {
+    siginfo_t info = {0};
+    int rc;
+    do { rc = waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT | (block ? 0 : WNOHANG)); }
+    while (rc < 0 && errno == EINTR);
+    return rc == 0 && info.si_pid == (pid_t)pid;
+}
+
 static int same_inode(const struct stat *a, const struct stat *b) {
     return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
 }
@@ -177,15 +185,11 @@ int32_t hc_end_inherited_farview(int32_t pid, const char *cwd, const char *exe) 
         if (state != HOST_VERIFIED) { result = state; break; }
 #if defined(__APPLE__)
         const struct timespec no_wait = { 0, 0 };
-        int gone = kevent(fd, NULL, 0, &ev, 1, &no_wait);
-        if (gone != 0) {
-            if (gone > 0) { result = 0; break; }
-            if (errno != EINTR) {
-                result = is_exited_or_zombie((pid_t)pid) ? 0 : -1;
-                break;
-            }
-            if (is_exited_or_zombie((pid_t)pid)) { result = 0; break; }
-        }
+        int gone;
+        do { gone = kevent(fd, NULL, 0, &ev, 1, &no_wait); }
+        while (gone < 0 && errno == EINTR);
+        if (gone > 0) { result = 0; break; }
+        if (gone < 0) { close(fd); return -1; }
         if (kill(pid, signals[i]) < 0) { result = errno == ESRCH ? 0 : -1; break; }
         int ready = wait_kqueue_exit(fd, (pid_t)pid, 1000);
 #else
@@ -210,6 +214,12 @@ int32_t hc_farview_child_exited(int32_t pid, int32_t block) {
     (void)pid;
     (void)block;
     return 1;
+}
+
+int32_t hc_farview_child_is_zombie(int32_t pid, int32_t block) {
+    (void)pid;
+    (void)block;
+    return 0;
 }
 
 int32_t hc_farview_window_id(int32_t pid, char *id, int32_t cap) {
