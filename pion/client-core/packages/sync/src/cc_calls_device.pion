@@ -52,6 +52,31 @@ fn ClientCore::prefs_workspace_ownership(self : ClientCore, ws : String) -> Pref
 /// Persist `next_prefs` to host `device/prefs` FIRST (fail-closed before mutating SQLite or in-memory override),
 /// then mirror into SQLite only when ownership and prior account workspace are readable (never clobbering or
 /// polluting SQLite on transient read errors, while keeping `prefs_override` authoritative in memory).
+fn j_remove_field(j : base_codec::Json, k : String) -> base_codec::Json {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let mut found = false
+      for i in 0..<fs.length() {
+        if fs[i].0 == k {
+          found = true
+          break
+        }
+      }
+      if !found {
+        return j
+      }
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fs.length() {
+        if fs[i].0 != k {
+          out.push(fs[i])
+        }
+      }
+      base_codec::json_obj(out)
+    }
+    _ => j
+  }
+}
+
 fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json, ws_explicit : Bool = false) -> Result[base_codec::Json, String] {
   let mut applied_lang : Option[String] = None
   let next_prefs = match self.pending_device_meta {
@@ -69,6 +94,7 @@ fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json
     }
     None => next_prefs
   }
+  let next_prefs = j_remove_field(next_prefs, "hiddenWorkspaces")
   match self.on_prefs_saved {
     Some(hook) => match hook(next_prefs, ws_explicit) {
       Err(msg) => return Err(msg)

@@ -85,7 +85,6 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
       settings::act(core, sf::t("web-pages.settings.account.deleteAction"), "auth.deleteAccount", settings::obj([("account", settings::str(h.sub))]), done=sf::t("web-pages.settings.account.deleted", args=[("email", h.email)]), failed=undo)
     })
   }
-  let memberships = fn() { sfbase::workspaces_of((core.topic)("workspaces", collections::ordered_map_new()).get().value).0 }
   // the account in view's referrals (`account.referral`: its link, what they came to), asked as the page shows it, as
   // it comes on top again (`stint`: a friend may have counted meanwhile, what was shown kept until the answer) and as
   // another account comes into view (its bones until its answer): (whose, 0 being read, 1 answered, 2 none, the
@@ -114,9 +113,6 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
     let shown : Array[String] = ["accounts"]
     if referral.get().1 != 2 {
       shown.push("referral")
-    }
-    if !memberships().is_empty() {
-      shown.push("workspaces")
     }
     shown.push("sessions")
     shown.push("delete")
@@ -164,31 +160,6 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
       sf::section_node(b, fn() { sf::t("web-pages.settings.account.referral.title") }, note=fn() { sf::t("web-pages.settings.account.referral.lead") }, fn(sec) {
         referral_node(sec, core, fn() { referral.get().2 })
       }, loc="src/sfpages/account.pion@stillfail")
-      "workspaces" => {
-        sf::section_heading_node(b, fn() { sf::t("android-misc.workspace.show") }, note=fn() { sf::t("android-misc.workspace.visibilityNote") }, loc="src/sfpages/account.pion@stillfail")
-        let switches = fn(g : view::View) {
-          g.each(memberships, fn(w) { w.id }, fn(row, workspace) {
-            let id = workspace.untracked().id
-            let name = fn() { workspace.get().name }
-            let current = fn() { here().workspace == id }
-            sf::switch_row_node(row, name, fn() { current() || !settings::flag(settings::field((core.topic)("prefs", collections::ordered_map_new()).get().value, "hiddenWorkspaces"), id) }, fn(show) {
-              if !show && signals::untracked(current) { return }
-              let entries = ({ let pairs = [(id, if show { codec::Json::Null } else { codec::Json::True })]; collections::ordered_map_from_array(pairs) })
-              settings::act(core, sf::t("android-misc.workspace.show"), "prefs.set", codec::Json::Object(collections::ordered_map_from_array([("hiddenWorkspaces", codec::Json::Object(entries))])))
-            }, disabled=current, loc="src/sfpages/account.pion@stillfail")
-          }, loc="src/sfpages/account.pion@stillfail")
-        }
-        if b.lent(sf::pane_lent).unwrap_or(false) {
-          sf::list_card_node(b, fn(card) {
-            // Use the pane card's inset on all four sides.
-            let inset = sf::corner_inset
-            card.padding(.Is((inset, inset, inset, inset)), loc="src/sfpages/account.pion@stillfail") |> ignore
-            switches(card)
-          }, loc="src/sfpages/account.pion@stillfail")
-        } else {
-          sf::group_node(b, switches, loc="src/sfpages/account.pion@stillfail")
-        }
-      }
       "sessions" =>
       sf::section_node(b, fn() { sf::t("web-pages.settings.account.sessions") }, note=fn() { sf::t("web-pages.settings.account.sessionsLead", args=[("name", sf::product())]) }, fn(sec) { acc_devices_node(sec, core, here) }, loc="src/sfpages/account.pion@stillfail")
       // deleting the account in view, at the foot under its danger zone heading, in red

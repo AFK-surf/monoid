@@ -176,18 +176,18 @@ test "workspace badges follow badge preferences while keeping their unread count
   ch_must(ch_text(off, ["workspaces", CH_WS, "unread"]) == "1" && ch_s(off, "badge") == "0", "badges off, unread stays")
 }
 
-test "a saved workspace order and hidden and collapsed states round-trip through prefs" {
+test "a saved workspace order and collapsed states round-trip through prefs" {
   let core = ch_core(effect::Runtime::new(), ChStation::new())
   let read = fn(id : Int) -> base_codec::Json { ch_topic(core, id, "{\"topic\":\"prefs\"}") }
-  let set = #|{"workspaceOrder":["w2","w1"],"hiddenWorkspaces":{"w1":true},"listGroups":{"w2":"project"},"groupCollapsed":{"w2":"{\"d\":false,\"x\":[\"p:Docs\"]}"}}
+  let set = #|{"workspaceOrder":["w2","w1"],"listGroups":{"w2":"project"},"groupCollapsed":{"w2":"{\"d\":false,\"x\":[\"p:Docs\"]}"}}
   let _ = ch_ok(core, 1, "prefs.set", set)
   let prefs = read(2)
   ch_must(ch_s(prefs, "workspaceOrder") == "[\"w2\",\"w1\"]", "workspace order saved")
-  ch_must(ch_text(prefs, ["hiddenWorkspaces", "w1"]) == "true" && ch_text(prefs, ["listGroups", "w2"]) == "project", "workspace visibility and grouping saved")
+  ch_must(ch_text(prefs, ["listGroups", "w2"]) == "project", "workspace grouping saved")
   ch_must(ch_text(prefs, ["groupCollapsed", "w2"]) == "{\"d\":false,\"x\":[\"p:Docs\"]}", "group collapsed")
-  let _ = ch_ok(core, 3, "prefs.set", "{\"hiddenWorkspaces\":{\"w1\":null},\"groupCollapsed\":{\"w2\":null}}")
+  let _ = ch_ok(core, 3, "prefs.set", "{\"groupCollapsed\":{\"w2\":null}}")
   let restored = read(4)
-  ch_must(ch_s(restored, "hiddenWorkspaces") == "{}" && ch_s(restored, "groupCollapsed") == "{}", "workspace shown and project group expanded")
+  ch_must(ch_s(restored, "groupCollapsed") == "{}", "project group expanded")
 }
 
 test "newChat and its pick panel offer only profiles that serve the workspace" {

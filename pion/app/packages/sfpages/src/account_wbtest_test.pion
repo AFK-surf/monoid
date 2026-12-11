@@ -4,6 +4,7 @@ import "dmath"
 import "settings"
 import "sf"
 import "sfbase"
+import "sffixture"
 import "ui"
 import "view"
 
@@ -234,19 +235,38 @@ test "账号's 退出登录 in its first row's end keeps the corner rule at each
 }
 
 ///|
-test "the account page shows workspaces and can hide or restore another one" {
-  for pair in [(390.0, 2), (1200.0, 0)] { let (width, platform) = pair;
+test "the account page does not show per-device workspace visibility switches, and legacy hiddenWorkspaces leaves every workspace visible" {
+  for pair in [(390.0, 2), (1200.0, 0)] {
+    let (width, platform) = pair
     let t = setting_tester(.Me, width, platform=platform, h=1500.0)
-    if !(t.get(.Switch, label="星火工作室").disabled) { panic("assertion failed at account_wbtest.mbt:257: expected true") }
-    if !(t.get(.Switch, label="星火工作室").check == Some(view::Check::On)) { panic("assert_eq failed at account_wbtest.mbt:258") }
-    if !(t.get(.Switch, label="个人").check == Some(view::Check::On)) { panic("assert_eq failed at account_wbtest.mbt:259") }
-    t.click(.Switch, label="个人")
-    t.frame()
-    if !(t.get(.Switch, label="个人").check == Some(.Off)) { panic("assert_eq failed at account_wbtest.mbt:262") }
-    t.click(.Switch, label="个人")
-    t.frame()
-    if !(t.get(.Switch, label="个人").check == Some(view::Check::On)) { panic("assert_eq failed at account_wbtest.mbt:265") }
-    if !(t.find("隐藏的 workspace 仍会发送通知") is Some(_)) { panic("assertion failed at account_wbtest.mbt:266: expected true") }
+    if !(t.query(.Switch, label="星火工作室") is Option::None) { panic("assertion failed: workspace visibility switch still shown") }
+    if !(t.query(.Switch, label="个人") is Option::None) { panic("assertion failed: workspace visibility switch still shown") }
+    if !(t.find("在此设备上显示") is Option::None) { panic("assertion failed: workspace visibility heading still shown") }
+  }
+  sfbase::reset()
+  sffixture::fixture_reset()
+  let base = sffixture::fixture("home")
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let got = base.topic(name, params).get().snapshot()
+      if name == "prefs" {
+        match got.value {
+          Some(codec::Json::Object(m)) => {
+            let o = m.copy()
+            o.set("hiddenWorkspaces", codec::Json::Object(collections::ordered_map_from_array([("ws2", codec::Json::True)])))
+            sfbase::Topic::{ ..got, value: Some(codec::Json::Object(o)) }
+          }
+          _ => got
+        }
+      } else {
+        got
+      }
+    },
+  }
+  let (_, all, _, _) = sfbase::workspace_in_view(src)
+  if !(collections::arr_iter(all).any(fn(w) { w.id == "ws2" })) {
+    panic("assertion failed: legacy hiddenWorkspaces must not hide ws2")
   }
 }
 

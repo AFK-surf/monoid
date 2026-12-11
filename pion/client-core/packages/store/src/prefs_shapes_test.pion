@@ -126,6 +126,10 @@ test "prefs.set: groundTint, glass and the screen's bitrate, 4:4:4 and gamepad m
   ps_must(ps_err(empty, "{\"openLinks\":\"system\"}") == "unknown_field:openLinks", "openLinks retired")
   let legacy_open_links = ps_parse("{\"openLinks\":\"system\"}")
   ps_must(ps_field(ps_ok(legacy_open_links, "{\"haptics\":\"off\"}"), "openLinks") == "absent", "openLinks stripped")
+  // hiddenWorkspaces is retired: rejected as an unknown field and stripped from legacy stored prefs on set
+  ps_must(ps_err(empty, "{\"hiddenWorkspaces\":{\"ws\":true}}") == "unknown_field:hiddenWorkspaces", "hiddenWorkspaces retired")
+  let legacy_hidden_ws = ps_parse("{\"hiddenWorkspaces\":{\"ws\":true}}")
+  ps_must(ps_field(ps_ok(legacy_hidden_ws, "{\"haptics\":\"off\"}"), "hiddenWorkspaces") == "absent", "hiddenWorkspaces stripped")
   // meshDscp: canonical "1".."63" or null, rejects 0 / 64 / leading zero / non-strings
   let md = ps_ok(empty, "{\"meshDscp\":\"43\"}")
   ps_must(ps_field(md, "meshDscp") == "\"43\"", "meshDscp 43")
