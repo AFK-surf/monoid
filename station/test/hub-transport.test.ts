@@ -318,8 +318,10 @@ test("only explicitly listed requests, or work marked wake, can wake a peer", as
   const a = station(hub, A);
   const b = station(hub, B);
   const said = new Map<string, boolean>();
+  const inner: unknown[] = [];
   hub.drop = (frame) => {
     if (frame.type === "ask") said.set(frame.request.method, frame.wake === true);
+    if (frame.type === "ask") inner.push(frame.request.wake);
     return false;
   };
   a.client.start();
@@ -339,6 +341,8 @@ test("only explicitly listed requests, or work marked wake, can wake a peer", as
   said.clear();
   assert.equal(await a.bus.ask(B, { method: "describe", workspace: WS, wake: true }), true);
   assert.deepEqual([...said], [["describe", true]]);
+  // (`wake` is the frame's own: the request the station asked gets carries none)
+  assert.deepEqual(inner.filter((w) => w !== undefined), []);
   a.client.stop();
   b.client.stop();
 });

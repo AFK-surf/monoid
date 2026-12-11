@@ -52,7 +52,9 @@ export function wrapPeerCallWithHub<C extends PeerCall & Extras>(hub: HubClient,
       throw new NoLink("the hub is not connected");
     }
     const method = typeof request?.method === "string" ? request.method : "";
-    const body = { ...request, ...(typeof request?.workspace === "string" || workspace === null ? {} : { workspace }) };
+    // (`wake` is the hub frame's own, never a parameter of the method: the station asked never sees it)
+    const { wake: _wake, ...unmarked } = request ?? {};
+    const body = { ...unmarked, ...(typeof request?.workspace === "string" || workspace === null ? {} : { workspace }) };
     try {
       viaHub.asked++;
       return await hub.ask(ws, station, body, { wake: askWakes(request) });

@@ -768,6 +768,11 @@ test "parity(hub-transport): work asked of a station by name wakes it, though it
     hp_must(a.hub_ask(Some(ws), id_b, decoded(request), None, Reply::{ queue: rq, token: 1L, wake: 0L }, 100L, 100L), "asked through the hub")
     let out = hp_drain_outbox(a)
     hp_must(out.length() == 1 && hub_text(out[0], "type") == "ask", "one ask frame")
+    // (`wake` is the frame's own: the request the station asked gets carries none)
+    match base_codec::json_get(out[0], "request") {
+      Some(inner) => hp_must(base_codec::json_get(inner, "wake").is_none(), "the inner request carries no wake")
+      None => panic("ask frame has no request")
+    }
     match base_codec::json_get(out[0], "wake") { Some(Bool(w)) => w; _ => panic("ask frame says no wake") }
   }
   // station_task prepare with a dir or small asks `describe` first: alone it never wakes a sleeping station

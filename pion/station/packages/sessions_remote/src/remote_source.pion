@@ -1136,7 +1136,7 @@ pub fn RemoteCtx::sync_of_k(
       self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
         let start_sync = fn() -> Unit {
           (self.dirsync.sync_dir_k)(
-            self.remote_host(),
+            self.work_host(),
             station,
             workspace,
             session,
@@ -1489,12 +1489,17 @@ pub fn RemoteCtx::tool_k(
                 ])
                 if tool != "station_task" {
                   let root = sessions_core::field_of(row, "workspace")
-                  // (its bytes go by iroh, which wakes nobody: a station asleep is woken first, its answer left to the
-                  // transfer to say)
+                  // (its bytes go by iroh, which wakes nobody: a station asleep is woken first, and one that cannot be
+                  // reached answers with why before any transfer)
                   let req_obj = req_obj
                   let wake = base_codec::json_obj([("method", sessions_core::jstr("describe")), ("workspace", sessions_core::jstr(workspace))])
                   self.work_k(station, wake, fn(woke : effect::Exit[base_codec::Json]) -> Unit {
-                    if woke is effect::Exit::Interrupted { k(effect::Exit::Interrupted); return }
+                    match woke {
+                      effect::Exit::Interrupted => { k(effect::Exit::Interrupted); return }
+                      // (a station that could not be woken says why: `wake_failed`, `timeout`, `sleeping`)
+                      effect::Exit::Failed(e) => { k(effect::Exit::Failed(e)); return }
+                      effect::Exit::Succeeded(_) => ()
+                    }
                     self.rnode_k(
                       "stationFile",
                       [sessions_core::jstr(station), req_obj, args, root],

@@ -443,6 +443,18 @@ pub fn RemoteCtx::work_k(
   self.ask_k(station, with_field(request, "wake", sessions_core::jbool(true)), k)
 }
 
+/// `remote_host` for a sync a tool call asks of `station` by name (station_task start with a dir): its asks
+/// (`sync.begin`, `sync.have`, `sync.commit`) go through `work_k`, so a station that fell asleep after prepare is
+/// woken for them.
+pub fn RemoteCtx::work_host(self : RemoteCtx) -> RemoteHost {
+  RemoteHost::{
+    ..self.remote_host(),
+    ask_k: fn(station : String, req : base_codec::Json, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+      self.work_k(station, req, k)
+    },
+  }
+}
+
 /// Schedule a pure-value Node timer on `#remote`'s clock stored in `state.timers` tagged
 /// by `epoch` (zero `SessionHost`/`HubGen`/`RemoteCtx` capture in pending timer table).
 /// Returns a leaf cancel closure capturing only `state.timers`, `counters`, `id`, `epoch`.
