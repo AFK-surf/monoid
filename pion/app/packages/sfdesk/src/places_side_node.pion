@@ -449,15 +449,18 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       } else if made_as == 9 {
         // (the switch folding away those spent whole, at the list's end over the accounts, how many it folds in its words)
         let words = fn() { sf::t("web-pages.profiles.pool.showSpent", args=[("n", spent_count().to_string())]) }
-        // (its words at the start, the switch at the end; its words cut short where the sidebar is narrow)
-        sf::list_heading_with_ends_node(line, fn() { "" }, list_at, fn(e) {
-          e.grow(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail").lies_along(.Is(.Between), loc="src/sfdesk/places_side_node.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
-          sf::words_node(e, words, fn() { ui::text_style(size=.Meta, weight=.Normal, color=.Muted, w=.Cut, wrap=false) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        // (its words at the start, as far in as the groups' headings under it, and a small switch at the end; its words
+        // cut short where the sidebar is narrow)
+        line.box(fn(h) {
+          sf::style_node(h, fn() { sf::theme().chat_list.heading.then(sf::list_heading_in(list_at)) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+          h.row(.Is(true), loc="src/sfdesk/places_side_node.pion@stillfail").lies_along(.Is(.Between), loc="src/sfdesk/places_side_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/places_side_node.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+          sf::words_node(h, words, fn() { ui::text_style(size=.Meta, weight=.Normal, color=.Muted, w=.Cut, wrap=false) }, loc="src/sfdesk/places_side_node.pion@stillfail")
           .shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail")
           .min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail")
           |> ignore
-          sf::switch_node(e, fn() { show_spent.get() }, fn(on) { show_spent.set(on) }, words, loc="src/sfdesk/places_side_node.pion@stillfail")
+          sf::switch_node(h, fn() { show_spent.get() }, fn(on) { show_spent.set(on) }, words, size=sf::small_switch, loc="src/sfdesk/places_side_node.pion@stillfail")
         }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        |> ignore
       } else if made_as == 7 {
         sf::list_heading_with_ends_node(line, fn() { heading_words(data()) }, list_at, fn(e) {
           e.show(at_once=true, can_sort_keys, fn(b) {
