@@ -12,7 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pair: ["14217-14231", "14217-14225"]
+        pair: ["14217-14231"]
+        want: ["pion"]
     steps:
       - name: install old, update to new
         shell: pwsh
@@ -24,6 +25,8 @@ jobs:
           foreach ($b in @($old, $new)) { Invoke-WebRequest -Uri "https://app.still.fail/releases/desktop/stillfail-beta-0.1.$b-x64-win.exe" -OutFile "$env:RUNNER_TEMP\setup-$b.exe" }
           $p = Start-Process -FilePath "$env:RUNNER_TEMP\setup-$old.exe" -ArgumentList '/S' -PassThru -Wait
           "setup $old exit $($p.ExitCode)"
+          $cd = "$env:APPDATA\youdid.wtf\core"; New-Item -ItemType Directory -Force $cd | Out-Null
+          Set-Content -NoNewline -Encoding ascii -Path "$cd\core_mode" -Value "want=${{ matrix.want }}`n"
           Start-Process -FilePath "$dir\youdid.wtf.exe"
           Start-Sleep -Seconds 8
           $app = Get-Process | Where-Object { $_.Name -eq 'youdid.wtf' } | Select-Object -First 1
@@ -38,6 +41,7 @@ jobs:
           "setup $new exited=$($s.HasExited)"
           Get-Process | Where-Object { $_.Name -like 'youdid*' -or $_.Name -like 'stillfail*' } | Format-Table Id, Name, Path, StartTime -AutoSize | Out-String -Width 300
           Get-ChildItem -Recurse $data -ErrorAction SilentlyContinue | Where-Object { -not $_.PSIsContainer } | Select-Object FullName, Length, LastWriteTime | Format-Table -AutoSize | Out-String -Width 300
+          "===== core_mode"; Get-Content "$env:APPDATA\youdid.wtf\core\core_mode" -ErrorAction SilentlyContinue
           foreach ($f in Get-ChildItem -Recurse $data -Include '*.log','*.json','*.txt','crash*' -ErrorAction SilentlyContinue) { "===== $($f.FullName)"; Get-Content $f.FullName -Tail 300 }
           Get-Content "$env:TEMP\stillfail-beta-setup.log" -ErrorAction SilentlyContinue
           "===== Application event log"
