@@ -1,4 +1,4 @@
-# Temporary: does an in-place update (trial launch) of the beta's Windows app stay up (a person's 14225/14231 trials exited within 2-4 s). Deleted after.
+# Temporary: why the beta's Windows app crashes at start with the Pion core chosen (a person's 14225/14231 trials). Deleted after.
 name: win-start-probe
 on:
   push:
@@ -8,42 +8,41 @@ permissions:
 jobs:
   probe:
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        pair: ["14217-14231"]
-        want: ["pion"]
+        mode: ["file-pion", "env-pion", "env-ts"]
     steps:
-      - name: install old, update to new
+      - name: run under cdb
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          $old, $new = '${{ matrix.pair }}'.Split('-')
+          $b = '14231'
           $dir = "$env:LOCALAPPDATA\Programs\stillfail-beta"
-          $data = "$env:LOCALAPPDATA\fail.still.desktop.beta"
-          foreach ($b in @($old, $new)) { Invoke-WebRequest -Uri "https://app.still.fail/releases/desktop/stillfail-beta-0.1.$b-x64-win.exe" -OutFile "$env:RUNNER_TEMP\setup-$b.exe" }
-          $p = Start-Process -FilePath "$env:RUNNER_TEMP\setup-$old.exe" -ArgumentList '/S' -PassThru -Wait
-          "setup $old exit $($p.ExitCode)"
-          $cd = "$env:APPDATA\youdid.wtf\core"; New-Item -ItemType Directory -Force $cd | Out-Null
-          Set-Content -NoNewline -Encoding ascii -Path "$cd\core_mode" -Value "want=${{ matrix.want }}`n"
-          Start-Process -FilePath "$dir\youdid.wtf.exe"
-          Start-Sleep -Seconds 8
-          $app = Get-Process | Where-Object { $_.Name -eq 'youdid.wtf' } | Select-Object -First 1
-          "old app pid $($app.Id) path $($app.Path)"
-          $s = Start-Process -FilePath "$env:RUNNER_TEMP\setup-$new.exe" -ArgumentList @('--updated','/S','--force-run','--wait-pid',"$($app.Id)","/D=$dir") -PassThru
-          Start-Sleep -Seconds 6
-          "closing old app"
-          $app.CloseMainWindow() | Out-Null
-          Start-Sleep -Seconds 4
-          if (-not $app.HasExited) { "old app still up, stopping"; Stop-Process -Id $app.Id -Force }
-          Start-Sleep -Seconds 30
-          "setup $new exited=$($s.HasExited)"
-          Get-Process | Where-Object { $_.Name -like 'youdid*' -or $_.Name -like 'stillfail*' } | Format-Table Id, Name, Path, StartTime -AutoSize | Out-String -Width 300
-          Get-ChildItem -Recurse $data -ErrorAction SilentlyContinue | Where-Object { -not $_.PSIsContainer } | Select-Object FullName, Length, LastWriteTime | Format-Table -AutoSize | Out-String -Width 300
-          "===== core_mode"; Get-Content "$env:APPDATA\youdid.wtf\core\core_mode" -ErrorAction SilentlyContinue
-          foreach ($f in Get-ChildItem -Recurse $data -Include '*.log','*.json','*.txt','crash*' -ErrorAction SilentlyContinue) { "===== $($f.FullName)"; Get-Content $f.FullName -Tail 300 }
-          Get-Content "$env:TEMP\stillfail-beta-setup.log" -ErrorAction SilentlyContinue
-          "===== Application event log"
-          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -in 'Application Error','Windows Error Reporting','.NET Runtime' } | Format-List TimeCreated, ProviderName, Message | Out-String -Width 400
+          Invoke-WebRequest -Uri "https://app.still.fail/releases/desktop/stillfail-beta-0.1.$b-x64-win.exe" -OutFile "$env:RUNNER_TEMP\setup.exe"
+          $p = Start-Process -FilePath "$env:RUNNER_TEMP\setup.exe" -ArgumentList '/S' -PassThru -Wait
+          "setup exit $($p.ExitCode)"
+          Start-Sleep -Seconds 3
           Get-Process | Where-Object { $_.Name -like 'youdid*' } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          $cd = "$env:APPDATA\youdid.wtf\core"; New-Item -ItemType Directory -Force $cd | Out-Null
+          Remove-Item "$cd\core_mode" -ErrorAction SilentlyContinue
+          $mode = '${{ matrix.mode }}'
+          if ($mode -eq 'file-pion') { Set-Content -NoNewline -Encoding ascii -Path "$cd\core_mode" -Value "want=pion`n" }
+          if ($mode -eq 'env-pion') { $env:STILLFAIL_CORE_RUNTIME = 'pion' }
+          if ($mode -eq 'env-ts') { $env:STILLFAIL_CORE_RUNTIME = 'ts' }
+          $exe = Get-ChildItem -Recurse "$dir\releases" -Filter 'youdid.wtf.exe' | Select-Object -First 1
+          "exe $($exe.FullName)"
+          $cdb = Get-ChildItem -Recurse 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64' -Filter cdb.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          "cdb $($cdb.FullName)"
+          $cmd = 'sxe -c "r; .echo ==STACK==; kv 80; .echo ==THREADS==; ~*kv 60; .echo ==MODS==; lm; .echo ==CODE==; u @rip-0x40 L30; q" av; sxi ld; g'
+          $j = Start-Job -ScriptBlock { param($c, $e, $k, $wd) Set-Location $wd; & $c -G -o -c $k $e 2>&1 } -ArgumentList $cdb.FullName, $exe.FullName, $cmd, $exe.DirectoryName
+          Wait-Job $j -Timeout 60 | Out-Null
+          "job state $($j.State)"
+          Get-Process | Where-Object { $_.Name -like 'youdid*' } | Format-Table Id, Name, StartTime -AutoSize | Out-String -Width 300
+          Get-Process | Where-Object { $_.Name -like 'youdid*' -or $_.Name -eq 'cdb' } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          "===== cdb"; Receive-Job $j | Out-String -Width 400
+          "===== core_mode"; Get-Content "$cd\core_mode" -ErrorAction SilentlyContinue
+          foreach ($f in Get-ChildItem -Recurse "$env:LOCALAPPDATA\fail.still.desktop.beta\logs" -ErrorAction SilentlyContinue) { "===== $($f.FullName)"; Get-Content $f.FullName -Tail 200 }
