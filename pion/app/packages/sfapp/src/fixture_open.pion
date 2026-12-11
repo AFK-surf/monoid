@@ -811,6 +811,10 @@ pub fn open_mode(mode : String) -> Unit {
     // the profiles' place with Willow's own Codex login offered with its allowance (settings-profiles-offer's)
     settings::fixture_page("settings-profiles-offer") |> ignore
     sfbase::app.nav.replace(.Place("profiles"))
+  } else if mode == "place-profiles-cards" {
+    // the profiles' place as an account pool, each state an account's card takes (settings-profiles-cards')
+    settings::fixture_page("settings-profiles-cards") |> ignore
+    sfbase::app.nav.replace(.Place("profiles"))
   } else if mode == "place-profiles-keys" {
     settings::fixture_page("settings-profiles-keys") |> ignore
     sfbase::app.nav.replace(.Place("profiles"))

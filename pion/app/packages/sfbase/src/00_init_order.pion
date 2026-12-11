@@ -8999,6 +8999,13 @@ let words_keys : String =
 "web-pages.profiles.pasteAddress\u{1e}" +
 "web-pages.profiles.pasteCode\u{1e}" +
 "web-pages.profiles.pasteKey\u{1e}" +
+"web-pages.profiles.pool.host\u{1e}" +
+"web-pages.profiles.pool.left\u{1e}" +
+"web-pages.profiles.pool.model\u{1e}" +
+"web-pages.profiles.pool.noApi\u{1e}" +
+"web-pages.profiles.pool.noApiNote\u{1e}" +
+"web-pages.profiles.pool.showSpent\u{1e}" +
+"web-pages.profiles.pool.signIn\u{1e}" +
 "web-pages.profiles.priority.done\u{1e}" +
 "web-pages.profiles.priority.hint\u{1e}" +
 "web-pages.profiles.priority.moveDown\u{1e}" +
@@ -13856,6 +13863,13 @@ let en_packed : String =
 "Paste the address\u{1e}" +
 "Paste code\u{1e}" +
 "Paste key\u{1e}" +
+"on {station}\u{1e}" +
+"{left}% left\u{1e}" +
+"{model} (model)\u{1e}" +
+"No quota API\u{1e}" +
+"This account's provider has no API to read its allowance, so what is left cannot be shown.\u{1e}" +
+"Show {n} used up\u{1e}" +
+"Sign in\u{1e}" +
 "Done\u{1e}" +
 "Matched in this order when multiple providers offer a model; retries briefly on 402 or low credits before moving to the next key\u{1e}" +
 "Move down\u{1e}" +
@@ -18701,6 +18715,13 @@ let ja_packed : String =
 "アドレスを貼り付け\u{1e}" +
 "認証コードを貼り付け\u{1e}" +
 "キーを貼り付け\u{1e}" +
+"ホスト {station}\u{1e}" +
+"残り {left}%\u{1e}" +
+"{model}（モデル）\u{1e}" +
+"残量 API なし\u{1e}" +
+"このアカウントのプロバイダーには残量を取得する API がないため、残量を表示できません。\u{1e}" +
+"使い切った {n} 件を表示\u{1e}" +
+"ログイン\u{1e}" +
 "完了\u{1e}" +
 "複数のプロバイダが同じモデルを提供している場合、この順序で優先的に使用されます。402 エラーや残高不足の際は短時間リトライした後、次のキーに切り替えます\u{1e}" +
 "下へ移動\u{1e}" +
@@ -23546,6 +23567,13 @@ let ko_packed : String =
 "주소 붙여넣기\u{1e}" +
 "인증 코드 붙여넣기\u{1e}" +
 "키 붙여넣기\u{1e}" +
+"호스트 {station}\u{1e}" +
+"{left}% 남음\u{1e}" +
+"{model} (모델)\u{1e}" +
+"한도 API 없음\u{1e}" +
+"이 계정의 제공업체는 한도 조회 API가 없어 남은 한도를 표시할 수 없습니다.\u{1e}" +
+"소진된 {n}개 표시\u{1e}" +
+"로그인\u{1e}" +
 "완료\u{1e}" +
 "여러 제공자가 같은 모델을 제공할 때 이 순서대로 우선 사용하며, 402 오류나 잔액 부족 시 잠시 재시도한 후 다음 키로 넘어갑니다\u{1e}" +
 "아래로 이동\u{1e}" +
@@ -28391,6 +28419,13 @@ let zh_packed : String =
 "粘贴网址\u{1e}" +
 "粘贴授权码\u{1e}" +
 "粘贴 key\u{1e}" +
+"主机 {station}\u{1e}" +
+"剩 {left}%\u{1e}" +
+"{model}（模型）\u{1e}" +
+"无额度接口\u{1e}" +
+"这个账号的服务商没有提供额度查询接口，所以无法显示剩余额度。\u{1e}" +
+"显示 {n} 个已耗尽的\u{1e}" +
+"去登录\u{1e}" +
 "完成\u{1e}" +
 "多服务商提供同一模型时按此顺序优先命中；遇到 402 或余额不足会短暂重试后再顺延下一个\u{1e}" +
 "下移\u{1e}" +
@@ -33236,6 +33271,13 @@ let zh_tw_packed : String =
 "貼上網址\u{1e}" +
 "貼上授權碼\u{1e}" +
 "貼上 key\u{1e}" +
+"主機 {station}\u{1e}" +
+"剩 {left}%\u{1e}" +
+"{model}（模型）\u{1e}" +
+"無額度介面\u{1e}" +
+"這個帳號的服務商沒有提供額度查詢介面，所以無法顯示剩餘額度。\u{1e}" +
+"顯示 {n} 個已耗盡的\u{1e}" +
+"去登入\u{1e}" +
 "完成\u{1e}" +
 "多服務商提供同一模型時依此順序優先命中；遇到 402 或餘額不足會短暫重試後再順延下一個\u{1e}" +
 "下移\u{1e}" +
