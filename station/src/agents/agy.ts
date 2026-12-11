@@ -700,7 +700,8 @@ export async function agyRenew(home: string, command = "agy"): Promise<void> {
     await mkdir(join(gemini, "antigravity-cli"), { recursive: true });
     const marked = agyTokenIn(gemini);
     await writePrivateSoon(marked, JSON.stringify({ ...parsed, token: { ...parsed.token, expiry: "1970-01-01T00:00:00Z" } }));
-    const env: Record<string, string> = { ...cleanEnv(SCRUBBED), HOME: dir, ANTIGRAVITY_GEMINI_DIR: gemini, AGY_CLI_DISABLE_AUTO_UPDATE: "1", ...AGY_FILE_TOKENS };
+    // (Windows: `agy models` takes no `--gemini-dir` and Go's `os.UserHomeDir()` reads `USERPROFILE`, ignoring `HOME`.)
+    const env: Record<string, string> = { ...cleanEnv(SCRUBBED), HOME: dir, USERPROFILE: dir, ANTIGRAVITY_GEMINI_DIR: gemini, AGY_CLI_DISABLE_AUTO_UPDATE: "1", ...AGY_FILE_TOKENS };
     await new Promise<void>((resolve, reject) => {
       execFile(command, ["models"], { env, cwd: dir, timeout: 30_000 }, (error) => (error ? reject(error) : resolve()));
     });
@@ -1312,15 +1313,20 @@ const AGY_NO_CATALOG_PROBE_MS = 5_000;
 async function probeAgyNoCatalog(command: string, options: OpenOptions, signal?: AbortSignal): Promise<string | null> {
   if (signal?.aborted) return null;
   if (!(await access(agyToken(options.profile.home)).then(() => true, () => false))) return null;
-  const baseEnv: Record<string, string> = keepLocal({
+  const lookupEnv: Record<string, string> = keepLocal({
     ...cleanEnv([...SCRUBBED, "SSH_CONNECTION"]),
     ...expandRoute(profileEnv(options.profile, "agy"), options.route),
   });
-  baseEnv.HOME = agyHome(options.profile.home);
-  baseEnv.ANTIGRAVITY_GEMINI_DIR = geminiDir(options.profile.home);
-  Object.assign(baseEnv, AGY_FILE_TOKENS);
-  baseEnv.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
-  const runEnv = await withShellCommand(command, baseEnv, baseEnv);
+  const baseEnv: Record<string, string> = {
+    ...lookupEnv,
+    HOME: agyHome(options.profile.home),
+    // (Windows: `agy -p /usage` takes no `--gemini-dir` and Go's `os.UserHomeDir()` reads `USERPROFILE`, ignoring `HOME`.)
+    USERPROFILE: agyHome(options.profile.home),
+    ANTIGRAVITY_GEMINI_DIR: geminiDir(options.profile.home),
+    ...AGY_FILE_TOKENS,
+    AGY_CLI_DISABLE_AUTO_UPDATE: "1",
+  };
+  const runEnv = await withShellCommand(command, baseEnv, lookupEnv);
   if (signal?.aborted) return null;
   const r = await platform.runnableSoon(command, ["--log-file", devNull, "-p", "/usage", "--output-format", "json"], runEnv as NodeJS.ProcessEnv);
   if (signal?.aborted) return null;
