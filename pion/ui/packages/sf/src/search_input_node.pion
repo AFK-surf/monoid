@@ -77,13 +77,13 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
     made.v = Some(typed)
     match kind {
       .ListTop(at) => {
-        // (its end's room the clear key's while it holds words, a circle as tall as the ground in its round end: its cross
-        // as far in from the end as the search mark from the start, the circle moved in by what that takes (none where the
-        // circle's own room already holds it))
+        // (its end the clear key's while it holds words: a capsule as tall as the ground at the ground's very end, so
+        // the two round ends are one (a circle moved in by less than its own corner stands off the end's curve), wide
+        // enough that its cross stands as far in from the end as the search mark from the start)
         style_node(g, fn() {
           let l = theme().chat_list
           let pad = band_pad_in(at)
-          let end_room = if held() { room_of(dmax(0.0, pad - (l.band_h - l.band_icon) / 2.0)) } else { room_of(pad) }
+          let end_room = if held() { room_of(0.0) } else { room_of(pad) }
           search_input_ground().then(ui::style(h=ui::Len::Fixed(l.band_h), pl=room_of(pad), pr=end_room))
         }, loc="src/controls/search_input_node.pion@ui")
         if comma_look_set.untracked() {
@@ -96,6 +96,9 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
           // (its sizes the native input's, the same all the run (@sf.native_input): read once, as icon_button_node takes
           // them)
           let l = signals::untracked(fn() { theme().chat_list })
+          let pad = signals::untracked(fn() { band_pad_in(at) })
+          let side = dmax((l.band_h - l.band_icon) / 2.0, pad)
+          let up = (l.band_h - l.band_icon) / 2.0
           icon_button_node(k, "close", fn() { t("android-misc.drive.pick.filterClear") }, fn() {
             field.set("")
             cleared()
@@ -105,6 +108,8 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
             }
             typed.ask_focus() |> ignore
           }, size=l.band_h, icon_size=l.band_icon, loc="src/controls/search_input_node.pion@ui")
+          .width(.Is(Some(l.band_icon + 2.0 * side)), loc="src/controls/search_input_node.pion@ui")
+          .padding(.Is((side, up, side, up)), loc="src/controls/search_input_node.pion@ui")
           |> ignore
         }, loc="src/controls/search_input_node.pion@ui")
       }
@@ -179,8 +184,8 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
 ///|
 /// A field to look through a list by in `parent`, standing where its list stands (`at`): its round ground (search_ground,
 /// a capsule as tall as the theme's band), the search mark and its words as far in from its ends as `at` has them
-/// (band_pad_in), and while it holds words the clear key at its end in the ground's end room, a circle as tall as the
-/// ground, its cross as far in from the end as the mark from the start: pressed, `field` emptied (`cleared` told) and
+/// (band_pad_in), and while it holds words the clear key at its end, a capsule as tall as the ground and its round end
+/// itself, its cross as far in from the end as the mark from the start: pressed, `field` emptied (`cleared` told) and
 /// the focus back in it.
 /// `placeholder_by`: what it says while empty (`shorter` ways where it has less room); `edited`: its words as the
 /// person changes them; `submitted`: its words at Enter or the keyboard's search key, once (none: Enter as the layer
