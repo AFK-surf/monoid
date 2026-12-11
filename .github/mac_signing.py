@@ -162,11 +162,21 @@ def submitted(args, wait=time.sleep, key='status', run_cmd=subprocess.run, until
 # What Apple's notary says when it has decided; any other status (In Progress) is no verdict yet.
 VERDICTS = ('Accepted', 'Invalid', 'Rejected')
 
-# notarytool's words for a failure asking again cannot mend: our credentials or our account, not Apple's service.
-PERMANENT = re.compile(r'\b(401|403)\b|unauthori[sz]ed|authenticat|credential|not authorized|forbidden|agreement', re.I)
+# A failed ask's HTTP status, where notarytool says one: 5xx is Apple's service, asked again; 401 and 403 are our
+# credentials or account, said at once. Only where it says none do its words for those decide (PERMANENT_WORDS).
+HTTP_STATUS = re.compile(r'(?:HTTP status code|HTTP)[:\s]+(\d{3})\b', re.I)
+PERMANENT_WORDS = re.compile(r'unable to authenticate|invalid credentials|unauthori[sz]ed|not authorized|forbidden|agreement', re.I)
 
-# Between two asks for a verdict that failed (Apple's 5xx, a dropped connection), and how many such asks without a
-# deadline (stable.yml's, which waits as long as Apple takes).
+
+def permanent(said):
+    """Whether what a failed `notarytool wait` said is a refusal asking again cannot mend."""
+    status = HTTP_STATUS.search(said)
+    if status:
+        return status.group(1) in ('401', '403')
+    return bool(PERMANENT_WORDS.search(said))
+
+# Between two asks for a verdict that failed (Apple's 5xx, a dropped connection), and how many asks in all without a
+# deadline (stable.yml's, which waits as long as Apple takes: the first and five more after failures).
 WAIT_AGAIN_AFTER = 10
 WAIT_TRIES_UNBOUNDED = 6
 
@@ -195,7 +205,7 @@ def verdict_of(path, auth, until=None, run_cmd=subprocess.run, clock=time.time, 
             raise SystemExit(f"mac_signing: Apple's notary has not answered for {sid} after {took} s{left_word}")
         try:
             result = run_cmd(ask + ([] if left is None else ['--timeout', f'{left}s']), capture_output=True, text=True,
-                             timeout=None if left is None else left + 15)
+                             timeout=left)
         except subprocess.TimeoutExpired:
             result = None
         verdict = {}
@@ -205,13 +215,18 @@ def verdict_of(path, auth, until=None, run_cmd=subprocess.run, clock=time.time, 
             except ValueError:
                 verdict = {}
         status = verdict.get('status') if isinstance(verdict, dict) else None
+        # (an answer come after the deadline is no answer in time: what is left was the staple's and the hand-over's)
+        if until is not None and clock() > until:
+            took = int(clock() - began)
+            print(f'notarytool: {sid} {status or "no verdict"} after {took} s, past the deadline', flush=True)
+            raise SystemExit(f"mac_signing: Apple's notary has not answered for {sid} in time ({took} s){left_word}")
         if status in VERDICTS:
             print(f'notarytool: {sid} {status} after {int(clock() - began)} s', flush=True)
             return {**verdict, 'id': sid}
         said = '' if result is None else ' '.join(x.strip() for x in (result.stdout, result.stderr) if x and x.strip())
         if said:
             print(said, file=sys.stderr, flush=True)
-        if result is not None and result.returncode and PERMANENT.search(said):
+        if result is not None and result.returncode and permanent(said):
             raise SystemExit(f"mac_signing: Apple's notary refused to say how {sid} went: {said[:300]}")
         failed = result is not None and result.returncode != 0 and not status
         more = (until is not None and until - clock() > WAIT_AGAIN_AFTER) or (until is None and tries < WAIT_TRIES_UNBOUNDED)

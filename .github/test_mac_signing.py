@@ -79,7 +79,7 @@ class VerdictOf(unittest.TestCase):
         wait_args, wait_kwargs = notary.calls[1]
         self.assertEqual(wait_args[3], 'abc-1')
         self.assertEqual(wait_args[-2:], ['--timeout', '120s'])
-        self.assertEqual(wait_kwargs['timeout'], 135)
+        self.assertEqual(wait_kwargs['timeout'], 120, 'the process given no more than what is left')
         self.assertEqual(said.splitlines(), ['notarytool: submitted abc-1 for app.dmg', 'notarytool: abc-1 Accepted after 0 s'])
 
     def test_the_bound_reached_ends_this_with_the_id_and_no_second_submit(self):
@@ -122,6 +122,30 @@ class VerdictOf(unittest.TestCase):
         notary = Notary([(0, {'id': 'abc-9'})], [(1, '', 'Error: HTTP status code: 503.', 112)], clock=clock)
         verdict, ended, said = run(notary, until=1120, clock=clock)
         self.assertIn("has not answered for abc-9 after 112 s", ended)
+        self.assertEqual(notary.verbs(), ['submit', 'wait'])
+
+    def test_an_answer_past_the_deadline_is_no_answer_in_time(self):
+        # a notarytool wait ignoring its own --timeout, Accepted 4 s after a deadline 3 s out: not a success
+        clock = Clock()
+        notary = Notary([(0, {'id': 'abc-13'})], [(0, {'id': 'abc-13', 'status': 'Accepted'}, '', 4)], clock=clock)
+        verdict, ended, said = run(notary, until=1003, clock=clock)
+        self.assertIsNone(verdict)
+        self.assertIn("has not answered for abc-13 in time (4 s)", ended)
+        self.assertEqual(notary.calls[1][1]['timeout'], 3)
+
+    def test_a_5xx_is_asked_again_whatever_its_words(self):
+        clock = Clock()
+        notary = Notary([(0, {'id': 'abc-14'})],
+                        [(1, '', 'Error: HTTP status code: 503. authentication service temporarily unavailable', 1),
+                         (0, {'id': 'abc-14', 'status': 'Accepted'})], clock=clock)
+        verdict, ended, said = run(notary, until=1120, clock=clock)
+        self.assertIsNone(ended)
+        self.assertEqual(verdict['status'], 'Accepted')
+        self.assertEqual(notary.verbs(), ['submit', 'wait', 'wait'])
+        # no status said: the specific words for a refusal decide
+        notary = Notary([(0, {'id': 'abc-15'})], [(1, '', 'Error: Unable to authenticate. Invalid credentials.')])
+        verdict, ended, said = run(notary, until=1120)
+        self.assertIn("refused to say how abc-15 went", ended)
         self.assertEqual(notary.verbs(), ['submit', 'wait'])
 
     def test_a_refusal_of_our_credentials_is_said_as_that(self):
