@@ -28,6 +28,7 @@ import { LIVE_RATES, HEAD, REPLAY_END, RESUMED, type Requests } from "./requests
 import { BUILD_HEADER } from "./oldest.ts";
 import { SseParser } from "../sse.ts";
 import { replyHeader } from "./wire.ts";
+import { placeStationBack } from "../choose-place.ts";
 
 /// How long a failed or ended stream waits before it is opened again; a station not reached is tried again at
 /// RECONNECT_MS, doubling up to RECONNECT_MAX_MS.
@@ -858,6 +859,8 @@ export class Links {
       this.#core.downloads?.stationBack(address);
       this.#core.fill?.stationBack(address);
       this.#core.membershipsBack?.(address);
+      // (and what a station from before answered of where a new chat goes asked of it again: choose-place.ts)
+      if (this.#core.choose !== undefined) placeStationBack(this.#core.choose, address);
     }
   }
 

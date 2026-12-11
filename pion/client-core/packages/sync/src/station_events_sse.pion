@@ -531,13 +531,24 @@ fn StationEvents::apply_sse_job(
       sql::SqlResult::Ok(_) => ()
     }
   }
-  staged_job_ops.push(StagedJobOp::Upsert(
-    jid,
-    open,
-    payload,
-    JobStatus::{ id: jid, session: Some(sess), open: open, chat: chat },
-  ))
-  pending_events.push(CoreEvent::JobChanged(self.station, jid, open))
+  let in_mem_same = match self.jobs.get(jid) {
+    Some(j) => {
+      let auth_same = !self.authoritative_jobs_loaded || (if open { self.authoritative_jobs_by_id.get(jid).is_some() } else { self.authoritative_jobs_by_id.get(jid).is_none() })
+      j.open == open && j.session == Some(sess) && j.chat == chat && auth_same
+    }
+    None => false
+  }
+  // (one the station says again as it is held and already in memory tells nothing, and skips overwriting any
+  // old-station embedded `chat` object in `authoritative_jobs_by_id`: `jobs.ts` `putJob` returns before its row and `tell`)
+  if !(unchanged && in_mem_same) {
+    staged_job_ops.push(StagedJobOp::Upsert(
+      jid,
+      open,
+      payload,
+      JobStatus::{ id: jid, session: Some(sess), open: open, chat: chat },
+    ))
+    pending_events.push(CoreEvent::JobChanged(self.station, jid, open))
+  }
   sql::SqlResult::Ok(1)
 }
 

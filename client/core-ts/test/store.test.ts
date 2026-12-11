@@ -10,7 +10,7 @@ import { Output } from "../src/output.ts";
 import type { Topic } from "../src/protocol.ts";
 import { Runner } from "../src/runtime.ts";
 import { COALESCE_MS, EVICT_AFTER_MS, KEPT_PER_CLIENT, OPENINGS_IN_ROW, Store, type Source, type Value } from "../src/store.ts";
-import { spent, spentClock, sqliteTotalBy, sqlTimed, sqlTotals, timed, turnBegin, turnEnd, turnSql, turnSqliteUs, turnTop } from "../src/spent.ts";
+import { spent, spentClock, sqliteTotalBy, sqlTimed, sqlTotals, threadCpuBy, timed, turnBegin, turnEnd, turnSql, turnSqliteUs, turnTop } from "../src/spent.ts";
 import { minute } from "../src/clock.ts";
 import { observe, signal } from "../src/reactive.ts";
 import { FakeHost, flush } from "../src/testing.ts";
@@ -2039,4 +2039,60 @@ test("a_turn_that_held_the_core_says_where_its_time_went_its_parts_and_its_state
   assert.deepEqual(turnTop(5, 5), [{ step: "big", ms: 3 }, { step: "rest", ms: 1 }]);
   turnEnd();
   sqliteTotalBy(() => null);
+});
+
+test("a_held_turn_says_its_thread_cpu_time_when_known_and_omits_it_when_unavailable", () => {
+  const host = new FakeHost();
+  spentClock(() => host.monotonicMs());
+  let cpuUs: number | null = 100_000;
+  threadCpuBy(() => cpuUs);
+  const spans: { name: string; attrs: Record<string, unknown> }[] = [];
+  const tracer = { root: (name: string) => { const s = { name, attrs: {} as Record<string, unknown> }; spans.push(s); return { set: (k: string, v: unknown) => void (s.attrs[k] = v), end: () => {} }; } };
+  Object.assign(host, { sqlTurn: () => ({ top: [], lost: false }), sqlMeter: () => ({ entries: [], other: {} }) });
+  const store = new Store(new WakingHost(host, new Wakes()) as never, new Runner(host.time.clock), tracer as never);
+  try {
+    // (1) known CPU: 200 ms wall / 15 ms CPU suspended turn
+    turnBegin();
+    let t0 = host.monotonicMs();
+    host.advance(200);
+    cpuUs! += 15_000;
+    store.heldTurn(() => "wake", t0);
+    turnEnd();
+    assert.equal(spans.length, 1);
+    assert.equal(spans[0]!.attrs["stillfail.held_ms"], 200);
+    assert.equal(spans[0]!.attrs["stillfail.cpu_ms"], 15);
+    assert.equal(spans[0]!.attrs["stillfail.rounds_cpu_ms"], 15);
+    // multi-round accumulation within the next minute window
+    turnBegin();
+    t0 = host.monotonicMs();
+    host.advance(120);
+    cpuUs! += 10_600;
+    store.heldTurn(() => "wake", t0);
+    turnEnd();
+    assert.equal(spans.length, 1);
+    host.advance(60_000);
+    turnBegin();
+    t0 = host.monotonicMs();
+    host.advance(250);
+    cpuUs! += 14_600;
+    store.heldTurn(() => "call:chat", t0);
+    turnEnd();
+    assert.equal(spans.length, 2);
+    assert.equal(spans[1]!.attrs["stillfail.rounds"], 2);
+    assert.equal(spans[1]!.attrs["stillfail.cpu_ms"], 15);
+    assert.equal(spans[1]!.attrs["stillfail.rounds_cpu_ms"], 25);
+    // (2) unknown CPU (null): omit both cpu_ms and rounds_cpu_ms
+    cpuUs = null;
+    host.advance(60_000);
+    turnBegin();
+    t0 = host.monotonicMs();
+    host.advance(180);
+    store.heldTurn(() => "wake", t0);
+    turnEnd();
+    assert.equal(spans.length, 3);
+    assert.equal("stillfail.cpu_ms" in spans[2]!.attrs, false);
+    assert.equal("stillfail.rounds_cpu_ms" in spans[2]!.attrs, false);
+  } finally {
+    threadCpuBy(() => null);
+  }
 });

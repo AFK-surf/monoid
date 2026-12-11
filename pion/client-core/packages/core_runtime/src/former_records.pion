@@ -81,7 +81,7 @@ fn FormerRecords::take(self : FormerRecords) -> Unit {
   self.copy_rows(head + "SELECT a,b,v FROM scoped WHERE tbl='job' AND ?2 IS NOT NULL", "INSERT OR IGNORE INTO job(station,id,json,open) VALUES (?,?,?,0)")
   for d in [("draft","chat"),("outbox","thread"),("pending","key"),("first","session"),("changing","id")] {
     let v = if d.0 == "changing" { "CASE WHEN json_type(v,'$.done')='object' THEN json_set(v,'$.done',json_object('rev',-1)) ELSE v END" } else { "v" }
-    self.copy_rows(head + "SELECT a,b," + v + " FROM scoped WHERE tbl='" + d.0 + "' AND ?2 IS NOT NULL", "INSERT OR IGNORE INTO " + d.0 + "(station," + d.1 + ",json) VALUES (?,?,?)")
+    self.copy_rows(head + "SELECT a,b," + v + " FROM scoped WHERE tbl='" + d.0 + "' AND ?2 IS NOT NULL", "INSERT OR IGNORE INTO " + d.0 + "(station," + d.1 + ",json) VALUES (?,?,?)") // uncounted: none of these five is a log_bytes table
   }
   self.copy_rows(head + "SELECT ws,'choice:'||substr(key,length(ws)+5),v FROM rec JOIN owned ON substr(key,1,length(ws)+4)='ws:'||ws||':' WHERE tbl='choice' AND ?2 IS NOT NULL UNION ALL SELECT ws,'links',v FROM rec JOIN owned ON key='links:'||ws WHERE tbl='chat_ref'", "INSERT OR IGNORE INTO workspace_pref(workspace,key,json) VALUES (?,?,?)")
 }
