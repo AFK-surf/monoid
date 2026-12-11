@@ -4479,8 +4479,8 @@ jobs:
       PART: desktop-win-arm64
     steps: *deltas-steps
 
-  # Each part's release goes out as soon as its own chain is done: put-station, put-android, put-mac and put-win (both
-  # Windows architectures), one definition (put-steps) told its part by PART. None waits for another part: one put for all of them
+  # Each part's release goes out as soon as its own chain is done: put-station, put-android, put-mac, put-win and
+  # put-win-arm64, one definition (put-steps) told its part by PART. None waits for another part: one put for all of them
   # waited for the slowest, each part's feed out only when the last part's was (an APK done at minute 10 put at minute
   # 30, main 48665761281). A part failed, cut or still running holds no other's back, as before: the Mac's on Apple's
   # notary (its five minutes four runs in a row from 12:29 UTC on 2026-11-12, every part's release skipped with one put),
@@ -4492,9 +4492,6 @@ jobs:
   # concurrency group (pipeline-refs/heads/main, never cancelled in progress), so the next main run starts only once this
   # run's last put ended, and its put of a part is the later one. Nothing else guards it (release-put.sh puts what it is
   # given), so no put-* takes a concurrency of its own nor moves to pipeline-after.yml (test/pipeline-gates.test.ts).
-  # Windows' two architectures go out together: the clouds read `released.windows` from win/beta/latest.json alone and
-  # the apps take it for both (cloud/src/changelog.ts), so put one after the other an ARM64 device was told of a version
-  # its own feed did not have yet. One failed architecture holds the other back that round.
   # Handovers and staged station archives are never dropped here: a `--failed` rerun of this run reruns a put after a
   # job it needs (monoid-api) failed, while the builds, not rerun, keep their hand keys and would find them gone. What
   # stays (~310 MB a round: the station's 271 MB of archives, desktop-build's 39 MB bundle, a few KB of feeds) is
@@ -4527,9 +4524,10 @@ jobs:
       # (Node alone: release-put.sh and changelog-put.sh go through Cloudflare's API with CLOUDFLARE_API_TOKEN, no packages)
       - uses: ./.github/actions/node
       # (Windows' releases come as their jobs' run artifacts; the others' were handed through the bucket)
+      # (by its exact name: a missing artifact fails the put, never puts the feed as it was)
       - if: env.RELEASES != ''
         uses: actions/download-artifact@v4
-        with: { pattern: "${{ env.RELEASES }}", path: "${{ runner.temp }}/release", merge-multiple: true }
+        with: { name: "${{ env.RELEASES }}", path: "${{ runner.temp }}/release" }
       - name: What macos-ci's job handed over
         if: env.HANDED != ''
         env:
@@ -4603,8 +4601,8 @@ jobs:
       DELTAS: deltas-desktop-${{ github.sha }}
     steps: *put-steps
   put-win:
-    needs: [plan, api, static, monoid-api, desktop-win, desktop-win-arm64, deltas-desktop-win, deltas-desktop-win-arm64]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.desktop-win.result == 'success' && needs.desktop-win-arm64.result == 'success'
+    needs: [plan, api, static, monoid-api, desktop-win, deltas-desktop-win]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.desktop-win.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -4614,9 +4612,26 @@ jobs:
     env:
       PART: win
       HANDED: ''
-      # x64's and ARM64's, side by side (their files and feeds are apart: win/…, win-arm64/…)
-      RELEASES: release-desktop-win*-${{ github.sha }}
-      DELTAS: deltas-desktop-win*-${{ github.sha }}
+      RELEASES: release-desktop-win-${{ github.sha }}
+      DELTAS: deltas-desktop-win-${{ github.sha }}
+    steps: *put-steps
+  # (the clouds derive `released.windows` from win/beta/latest.json alone, cloud/src/changelog.ts, so between put-win and
+  # this put, and for a whole round when one architecture fails, the changelog can say a version is out for Windows on an
+  # ARM64 device whose feed does not have it yet; its installer always follows its own feed, win-arm64/…)
+  put-win-arm64:
+    needs: [plan, api, static, monoid-api, desktop-win-arm64, deltas-desktop-win-arm64]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.desktop-win-arm64.result == 'success'
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PART: win-arm64
+      HANDED: ''
+      RELEASES: release-desktop-win-arm64-${{ github.sha }}
+      DELTAS: deltas-desktop-win-arm64-${{ github.sha }}
     steps: *put-steps
 
   # (on Mini1, quick: vars.MINI1 == 'off' leaves it out, as check-mac's and natives-mac's place there)
@@ -4648,8 +4663,8 @@ jobs:
   # The changelog, when nothing was released (no put-*, each of which puts it after its release, ran): a fix in still.fail
   # cloud counts as out as soon as it is listed, not before the API carrying it is deployed.
   changelog:
-    needs: [plan, api, static, put-station, put-android, put-mac, put-win]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.put-station.result == 'skipped' && needs.put-android.result == 'skipped' && needs.put-mac.result == 'skipped' && needs.put-win.result == 'skipped' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result)
+    needs: [plan, api, static, put-station, put-android, put-mac, put-win, put-win-arm64]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.put-station.result == 'skipped' && needs.put-android.result == 'skipped' && needs.put-mac.result == 'skipped' && needs.put-win.result == 'skipped' && needs.put-win-arm64.result == 'skipped' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result)
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -4675,8 +4690,8 @@ jobs:
   # check passed: the tag the next run's range starts from, so a red check or a part not out holds deployed/beta back
   # and the next run re-plans and re-runs it until forward-fixed.
   done:
-    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check-base, check-rust, check-mac, check-linux, check-station, check-core, api, static, monoid-api, monoid-static, station, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, put-station, put-android, put-mac, put-win, tui-put]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && needs.check-base.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.check-rust.result) && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.station.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && (needs.plan.outputs.station != 'true' || needs.put-station.result == 'success') && (needs.plan.outputs.android_beta != 'true' || needs.put-android.result == 'success') && (needs.plan.outputs.mac_beta != 'true' || needs.put-mac.result == 'success') && (needs.plan.outputs.win_beta != 'true' || needs.put-win.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) && (needs.plan.outputs.tui != 'true' || needs.tui-put.result == 'success')
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check-base, check-rust, check-mac, check-linux, check-station, check-core, api, static, monoid-api, monoid-static, station, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, put-station, put-android, put-mac, put-win, put-win-arm64, tui-put]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && needs.check-base.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.check-rust.result) && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.station.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && (needs.plan.outputs.station != 'true' || needs.put-station.result == 'success') && (needs.plan.outputs.android_beta != 'true' || needs.put-android.result == 'success') && (needs.plan.outputs.mac_beta != 'true' || needs.put-mac.result == 'success') && (needs.plan.outputs.win_beta != 'true' || (needs.put-win.result == 'success' && needs.put-win-arm64.result == 'success')) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) && (needs.plan.outputs.tui != 'true' || needs.tui-put.result == 'success')
     runs-on: [self-hosted, quick]
     timeout-minutes: 5
     permissions:

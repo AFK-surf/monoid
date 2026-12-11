@@ -184,15 +184,16 @@ test("planned-out: a branch or a failed plan never runs it; a cancelled run stil
 });
 
 // --- each part's put ----------------------------------------------------------------------------------------------
-// Each part's release goes out as its own chain ends (put-station, put-android, put-mac, put-win: both Windows
-// architectures together), never waiting for another part; deployed/beta (done) moves only once every part the plan
+// Each part's release goes out as its own chain ends (put-station, put-android, put-mac, put-win, put-win-arm64), never
+// waiting for another part; deployed/beta (done) moves only once every part the plan
 // said to release is out.
 const COMMON = ["plan", "api", "static", "monoid-api"];
 const PUTS: Record<string, { parts: string[]; chain: string[]; deltas: string[]; planned: string }> = {
   "put-station": { parts: ["station"], chain: ["station"], deltas: ["deltas-station"], planned: "station" },
   "put-android": { parts: ["android"], chain: ["android"], deltas: ["deltas-android"], planned: "android_beta" },
   "put-mac": { parts: ["desktop"], chain: ["desktop-build", "desktop"], deltas: ["deltas-desktop"], planned: "mac_beta" },
-  "put-win": { parts: ["desktop-win", "desktop-win-arm64"], chain: ["desktop-win", "desktop-win-arm64"], deltas: ["deltas-desktop-win", "deltas-desktop-win-arm64"], planned: "win_beta" },
+  "put-win": { parts: ["desktop-win"], chain: ["desktop-win"], deltas: ["deltas-desktop-win"], planned: "win_beta" },
+  "put-win-arm64": { parts: ["desktop-win-arm64"], chain: ["desktop-win-arm64"], deltas: ["deltas-desktop-win-arm64"], planned: "win_beta" },
 };
 const PART_JOBS = Object.values(PUTS).flatMap((p) => [...p.chain, ...p.deltas]);
 const needsOf = (block: string) => block.match(/^    needs: \[([^\]]*)\]/m)![1]!.split(",").map((s) => s.trim());
@@ -248,12 +249,6 @@ test("put-*: its part failed, cut or not built, its API not out, a branch or a c
   }
 });
 
-test("put-win: both Windows architectures go out together, or neither (released.windows is one feed's)", () => {
-  assert.equal(evalJob("put-win", {}), true);
-  assert.equal(evalJob("put-win", { "desktop-win-arm64": "failure" }), false, "ARM64 failed: x64 waits too");
-  assert.equal(evalJob("put-win", { "desktop-win": "cancelled" }), false, "x64 cut: ARM64 waits too");
-});
-
 test("put-*: one definition, told its part; what it downloads is its part's alone, and it drops nothing", () => {
   const steps = [...pipeline.matchAll(/^  (put-[\w-]+):\n[\s\S]*?^    steps: (&put-steps|\*put-steps)$/gm)].map((m) => [m[1], m[2]]);
   assert.deepEqual(steps.map(([n]) => n).sort(), Object.keys(PUTS).sort(), "every put-* takes put-steps");
@@ -261,8 +256,8 @@ test("put-*: one definition, told its part; what it downloads is its part's alon
   // the run artifacts the part jobs upload, and which put-* takes each
   const artifacts: Record<string, string> = {
     "deltas-station-darwin-linux-x64-SHA": "put-station", "deltas-station-linux-win-arm64-SHA": "put-station", "deltas-station-win32-x64-SHA": "put-station",
-    "deltas-android-SHA": "put-android", "deltas-desktop-SHA": "put-mac", "deltas-desktop-win-SHA": "put-win", "deltas-desktop-win-arm64-SHA": "put-win",
-    "release-desktop-win-SHA": "put-win", "release-desktop-win-arm64-SHA": "put-win",
+    "deltas-android-SHA": "put-android", "deltas-desktop-SHA": "put-mac", "deltas-desktop-win-SHA": "put-win", "deltas-desktop-win-arm64-SHA": "put-win-arm64",
+    "release-desktop-win-SHA": "put-win", "release-desktop-win-arm64-SHA": "put-win-arm64",
   };
   for (const m of pipeline.matchAll(/upload-artifact@v4\n\s+with: \{ name: "((?:release|deltas)-[^"]+)"/g)) {
     const name = m[1]!.replace("${{ github.sha }}", "SHA");
@@ -285,6 +280,8 @@ test("put-*: one definition, told its part; what it downloads is its part's alon
     assert.doesNotMatch(block, /release-put\.sh --drop|DROP:/, `${name} drops a handover`);
   }
   const putSteps = jobBlock(pipeline, "put-station");
+  // its release artifact by exact name: one missing fails the put (a pattern matching none passed, its feed left as it was)
+  assert.match(putSteps, /uses: actions\/download-artifact@v4\n\s+with: \{ name: "\$\{\{ env\.RELEASES \}\}", path:/);
   assert.match(putSteps, /- name: The station's deltas in its feed\n\s+if: env\.PART == 'station'\n/);
   // (without the list release-put.sh deletes the staged copies it took back, inline)
   assert.match(putSteps, /run: STILLFAIL_STAGED_LIST="\$RUNNER_TEMP\/staged-keys" sh scripts\/release-put\.sh "\$RUNNER_TEMP\/release"\n/);
@@ -325,11 +322,15 @@ test("done: deployed/beta moves only once every part the plan said to release is
   for (const [name, p] of Object.entries(PUTS)) {
     for (const r of ["failure", "cancelled", "skipped"]) assert.equal(evalJob("done", { [name]: r }, { outputs: all }), false, `${p.planned} planned, ${name} ${r}`);
     // a part the plan left alone: neither it nor its put ran
-    const skipped = Object.fromEntries([...p.chain, name].map((j) => [j, "skipped"]));
+    const others = Object.entries(PUTS).filter(([, q]) => q.planned === p.planned);
+    const skipped = Object.fromEntries(others.flatMap(([n, q]) => [...q.chain, n]).map((j) => [j, "skipped"]));
     assert.equal(evalJob("done", skipped, { outputs: { ...all, [p.planned]: "false" } }), true, `${p.planned} not planned`);
   }
+  // Windows means both: one architecture out, the other failed, holds the tag
+  assert.equal(evalJob("done", { "desktop-win-arm64": "failure", "put-win-arm64": "skipped" }, { outputs: all }), false, "only x64 out");
+  assert.equal(evalJob("done", { "desktop-win": "failure", "put-win": "skipped" }, { outputs: all }), false, "only ARM64 out");
   // the reviewer's case: Windows planned, its updater failed, both builds and the put skipped, planned-out skipped too
-  assert.equal(evalJob("done", { "desktop-win": "skipped", "desktop-win-arm64": "skipped", "put-win": "skipped" }, { outputs: { ...none, win_beta: "true" } }), false,
+  assert.equal(evalJob("done", { "desktop-win": "skipped", "desktop-win-arm64": "skipped", "put-win": "skipped", "put-win-arm64": "skipped" }, { outputs: { ...none, win_beta: "true" } }), false,
     "a planned Windows release skipped behind its updater holds the tag");
 });
 
