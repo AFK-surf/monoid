@@ -372,7 +372,7 @@ fn turn_afresh_plan(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_c
   if compact { return (None, rsid, row) }
   let afresh_note = match cleared_note(db, owner, key) {
     Some(note) => Some(note)
-    None => if rsid == "" { None } else { starts_afresh_for(db, key, rsid, text_column(row, "runtime"), profile_id, None) }
+    None => if rsid == "" { None } else { starts_afresh_for(db, key, rsid, text_column(row, "runtime"), profile_id, owner.failover.opened_on.get(key)) }
   }
   match afresh_note {
     Some(note) => {
@@ -580,6 +580,8 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
       plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,plan_row,lent,in_process_runner=has_in_proc,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=claude_mcp_servers_for(w,db,owner,plan_row),lent_renews=renews,plugin_tools=claude_plugins_mounted(db,owner,plan_row))?
     }
   }
+  // (the runtime session it is in recorded before a process opens on it: actor.ts `ranIn`)
+  runtime_session_opening(db, key, row, owner.wall_ms(w))
   let keyarg = base_codec::json_str(key)
   e.store("setRunning",[keyarg,base_codec::json_bool(true)])?
   cmft_turn_started(w,db,owner,key,row,cmft_prepared)

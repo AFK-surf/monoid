@@ -3901,7 +3901,7 @@ test("opened chats order failures, needs, running, ended and archived, then newe
   } finally { sql.close(); }
 });
 
-test("workspace attention keeps hidden decisions and filters failed and unread rows with the badge", async () => {
+test("workspace attention keeps hidden decisions and failures whatever the badge counts, and filters unread rows with the badge", async () => {
   const { sql, row, call } = await listFixture("attention-badge", ["maple"], 0, 20);
   try {
     const make = (id, i, fields = {}) => {
@@ -3970,8 +3970,9 @@ test("workspace attention keeps hidden decisions and filters failed and unread r
     await update([first, make("old", 0, { mine: true }), ...base]);
     state = await read();
     assert.deepEqual(attention(state).map(i => i[1]), ["login", "new", "hidden", "person"]);
+    // (the badge not counting what went wrong: the app icon's number alone; the failure still listed, marks.ts)
     await prefs(498, { badgeKinds: { on: true, wait: true, failed: false, done: false, message: false, services: true } });
-    assert.deepEqual(attention(state).map(i => i[1]), ["login", "hidden"]);
+    assert.deepEqual(attention(state).map(i => i[1]), ["login", "new", "hidden"]);
     assert.equal(state.badge, 2);
 
     const blocked = { ...decision("blocked", 0, "options"), mine: true, unread: true };

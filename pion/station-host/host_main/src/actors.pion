@@ -39,7 +39,7 @@ fn colab_reap_patrol(data : String, assets : String, error : (String) -> Unit) -
   }
 }
 
-fn with_actors(w : World, data : String, app : String, assets : String, id : String, stop : host_runtime::CancelToken, handover : AtomicInt, use : (Actors) -> Unit, previous_gone : Bool = true) -> Result[Unit,String] {
+fn with_actors(w : World, data : String, app : String, assets : String, id : String, stop : host_runtime::CancelToken, handover : AtomicInt, use : (Actors) -> Unit, previous_gone : Bool = true, vault_settled : Bool = true) -> Result[Unit,String] {
   let path = data + "/stillfail.db"
   let home_ws = home_workspace_id(w, data)
   let farview = env_get(w, "STILLFAIL_FARVIEW_BIN").unwrap_or("")
@@ -75,7 +75,7 @@ fn with_actors(w : World, data : String, app : String, assets : String, id : Str
                 served = host_connects::with_connects(w,data,farview,fn(connects : host_connects::ConnectsHandle) -> Unit {
                   use(Actors::{mesh:mesh,vault:v,upkeep:h,devices:devices,connects:connects})
                 },stop=stop,app=app,vault=Some(vault),handover=handover)
-              },previous_gone=previous_gone)
+              },previous_gone=previous_gone,settled=vault_settled)
               devices.stop()
               h.stop()
               match kept { Ok(_) => served; Err(e) => Err(e) }
