@@ -49,7 +49,7 @@ static char *test_dup(const char *s) {
 static int test_front(void) { return g_front; }
 static const char *dual_platform_dir(void) { return g_dir; }
 static char *dual_platform_build(void) { return g_build ? test_dup(g_build) : NULL; }
-static int dual_platform_beta(void) { return g_beta; }
+static int dual_platform_pion_default(void) { return g_beta; }
 static core_mode_front_fn dual_platform_front(void) { return test_front; }
 static int dual_platform_prewarm(void) { return g_prewarm; }
 
