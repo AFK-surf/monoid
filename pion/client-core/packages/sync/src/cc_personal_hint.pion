@@ -110,6 +110,7 @@ fn ClientCore::personal_cloud_hint(self : ClientCore, fence : PersonalFence) -> 
   // `cc_personal_join_roots.pion`, not only noted)
   if st.join_roots.is_some() {
     self.personal_join_pull(fence.sub)
+    return
   }
   let may = fn() -> Bool { self.personal_fence_broken(fence).is_none() }
   self.cloud_lock_req_k(fence.sub, "GET", PERSONAL_LOCK_PATH, None, LOCK_ASKED_MS, may, fn(step : CloudLockStep) -> Unit {
