@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { Deferred, Effect, Exit } from "effect";
 import { Choose } from "../src/choose.ts";
 import { installChoose } from "../src/choose-calls.ts";
-import { ASKED_FOR_MS, placeNew, placeStationBack } from "../src/choose-place.ts";
+import { placeNew, placeStationBack } from "../src/choose-place.ts";
 import { handlers } from "../src/core/execute.ts";
 import { Data } from "../src/data.ts";
 import { CoreError } from "../src/error.ts";
@@ -369,96 +369,121 @@ test("cross-station placement carries Codex ultrafast without false ultrafast_un
   assert.equal(ask2.tui, true);
 });
 
-test("asked ahead as the first words are put in: a station from before's answer stands for the send, which asks nothing, till its link comes up again or what it was asked with changes", () => {
+const NO_ROUTE = () => Effect.fail(new CoreError("station", "no route POST /scheduling/place", 404));
+
+test("asked ahead as the first words are put in, of a station whose route is not known: a station from before, the send asks nothing and is answered at once where shown, whatever is picked after", () => {
   const r = rig(ALL, undefined, { profiles: { mm1: [{ id: "p1", runtimes: ["claude"], enabled: true, models: [OPUS, SONNET] }] } });
   r.choose.pickNew("ws1", { autoStation: true });
-  r.answers(() => Effect.fail(new CoreError("station", "no route POST /scheduling/place", 404)));
+  r.answers(NO_ROUTE);
   const ahead = r.ahead("ws1/mm1");
   assert.ok(Exit.isSuccess(ahead) && ahead.value === null, "asked ahead: answered null");
   assert.equal(r.asked.length, 1);
+  assert.equal((r.asked[0].body as J).request.key, "new:k1");
+  r.ahead("ws1/mm1");
+  assert.equal(r.asked.length, 1, "known: not asked ahead again");
   assert.equal(placed(r.place("ws1/mm1")), "ws1/mm1");
-  assert.equal(r.asked.length, 1, "the send asks nothing: answered in the same turn");
-  // (asked again: what is picked changed meanwhile)
+  // (what is picked after changes nothing of it: a station from before's answer never read it)
   r.choose.pickNew("ws1", { model: SONNET });
-  r.place("ws1/mm1");
-  assert.equal(r.asked.length, 2, "another model: asked again");
-  assert.equal((r.asked[1].body as J).request.model, SONNET);
-  // (another station shown)
-  r.place("ws1/mm2");
-  assert.equal(r.asked.length, 3, "another station shown: asked again");
-  // (the workspace's permissions changed)
-  r.ahead("ws1/mm1", "new:k2");
-  r.store.authGen.bumpWorkspace("ws1");
-  r.said();
   assert.equal(placed(r.place("ws1/mm1", "new:k2")), "ws1/mm1");
-  assert.equal(r.asked.length, 5, "other permissions: asked again");
-  assert.equal((r.asked[4].body as J).request.model, SONNET, "asked with all else the same");
-  // (the station's link came up again: what it said before is asked again, an upgrade maybe)
-  r.ahead("ws1/mm1", "new:k3");
+  assert.equal(r.asked.length, 1, "the sends asked nothing");
+  // (another station's route is its own)
+  r.place("ws1/mm2", "new:k3");
+  assert.equal(r.asked.length, 2, "another station shown: asked");
+});
+
+test("sent while its ask ahead goes: the send asks itself, and both answers coming in either order are taken", async () => {
+  for (const order of ["ahead first", "send first"]) {
+    const r = rig();
+    r.choose.pickNew("ws1", { autoStation: true });
+    const answers = [Effect.runSync(Deferred.make<unknown, CoreError>()), Effect.runSync(Deferred.make<unknown, CoreError>())];
+    let n = 0;
+    r.answers(() => Deferred.await(answers[n++]));
+    const ahead = Effect.runPromiseExit(placeNew(r.inner, r.choose, "ws1", "ws1/mm1", "new:k1", "new", true));
+    const sent = Effect.runPromiseExit(placeNew(r.inner, r.choose, "ws1", "ws1/mm1", "new:k1", "new"));
+    assert.equal(r.asked.length, 2, `${order}: the send asked itself`);
+    const off = { ok: true, mode: "off", epoch: 0, policyHash: "" };
+    const ends = order === "ahead first" ? [0, 1] : [1, 0];
+    for (const i of ends) Effect.runSync(i === 0 ? Deferred.fail(answers[0], new CoreError("station", "no route POST /scheduling/place", 404)) : Deferred.succeed(answers[1], off));
+    assert.ok(Exit.isSuccess(await ahead), order);
+    assert.equal(placed(await sent), "ws1/mm1", order);
+  }
+});
+
+test("a station that answers with the route (off, shadow, a refusal of the policy in force): never asked ahead again, every send asks it", () => {
+  const cases: [string, () => Effect.Effect<unknown, CoreError>][] = [
+    ["off", () => Effect.succeed({ ok: true, mode: "off", epoch: 0, policyHash: "" })],
+    ["shadow", () => Effect.succeed({ ok: true, mode: "shadow", epoch: 2, policyHash: "h", decision: { action: "admit_now", selected: { targetId: "mm2" } } })],
+    ["enforce refused", () => Effect.succeed({ ok: true, mode: "enforce", epoch: 2, policyHash: "h", decision: { action: "reject", selected: null, why: "capacity" } })],
+  ];
+  for (const [name, answer] of cases) {
+    const r = rig();
+    r.choose.pickNew("ws1", { autoStation: true });
+    r.answers(answer);
+    r.ahead("ws1/mm1");
+    r.ahead("ws1/mm1", "new:k2");
+    assert.equal(r.asked.length, 1, `${name}: asked ahead once`);
+    r.place("ws1/mm1");
+    r.place("ws1/mm1");
+    assert.equal(r.asked.length, 3, `${name}: each send asked`);
+    // (the policy turned to enforce meanwhile: the send asks, and what it answers places the chat)
+    r.answers(() => Effect.succeed({ ok: true, mode: "enforce", epoch: 3, policyHash: "h2", decision: { action: "admit_now", selected: { targetId: "mm2" } } }));
+    assert.equal(placed(r.place("ws1/mm1", "new:k4")), "ws1/mm2", `${name}: placed as the policy in force says`);
+  }
+});
+
+test("a station's link come up again: its route not known again, and a station from before's answer to what was asked on the link before is never taken for it", async () => {
+  const r = rig();
+  r.choose.pickNew("ws1", { autoStation: true });
+  r.answers(NO_ROUTE);
+  r.ahead("ws1/mm1");
   placeStationBack(r.choose, "ws1/mm1");
-  r.place("ws1/mm1", "new:k3");
-  assert.equal(r.asked.length, 7, "its link up again: asked again");
-  // (another key's answer is never this one's)
-  r.ahead("ws1/mm1", "new:k4");
-  r.place("ws1/mm1", "new:k5");
-  assert.equal(r.asked.length, 9);
-});
-
-test("what an ask ahead was asked with changed before the send: its answer is never taken, the send's own is", () => {
-  const r = rig(ALL, undefined, { profiles: { mm1: [{ id: "p1", runtimes: ["claude"], enabled: true, models: [OPUS, SONNET] }] } });
-  r.choose.pickNew("ws1", { autoStation: true });
-  r.answers(() => Effect.fail(new CoreError("station", "no route POST /scheduling/place", 404)));
+  // (an upgrade maybe: asked ahead again, the scheduler now there)
+  r.answers(() => Effect.succeed({ ok: true, mode: "enforce", epoch: 1, policyHash: "h", decision: { action: "admit_now", selected: { targetId: "mm2" } } }));
   r.ahead("ws1/mm1");
-  r.choose.pickNew("ws1", { model: SONNET });
-  r.answers(() => Effect.fail(new CoreError("station", "the station is busy; try again shortly", 503)));
-  assert.match(refused(r.place("ws1/mm1")).message, /the station is busy/);
-  assert.equal(r.choose.placedTaken("new:k1", "ws1/mm1", r.gen()), undefined, "nothing placed");
-  assert.equal(r.asked.length, 2);
-});
-
-test("a scheduler's answer to an ask ahead stands for the send under the hold its placement keeps, never past it", async () => {
-  const r = rig();
-  r.choose.pickNew("ws1", { autoStation: true });
-  r.answers(() => Effect.succeed({ ok: true, mode: "shadow", epoch: 2, policyHash: "h", decision: { action: "admit_now", selected: { targetId: "mm2" } } }));
-  r.ahead("ws1/mm1");
-  await r.inner.host.time.pass(ASKED_FOR_MS - 1);
-  assert.equal(placed(r.place("ws1/mm1")), "ws1/mm1");
-  assert.equal(r.asked.length, 1, "within its time: not asked again");
-  r.ahead("ws1/mm1", "new:k2");
-  await r.inner.host.time.pass(ASKED_FOR_MS);
-  r.place("ws1/mm1", "new:k2");
-  assert.equal(r.asked.length, 3, "past it: asked again");
-  // (a failure stands for nothing: the send asks again)
-  r.answers(() => Effect.fail(new CoreError("station", "the station is busy; try again shortly", 503)));
-  r.ahead("ws1/mm1", "new:k3");
-  r.answers(() => Effect.succeed({ ok: true, mode: "off", epoch: 0, policyHash: "" }));
-  assert.equal(placed(r.place("ws1/mm1", "new:k3")), "ws1/mm1");
-  assert.equal(r.asked.length, 5);
-});
-
-test("sent while its ask ahead goes: the one ask answers both", async () => {
-  const r = rig();
-  r.choose.pickNew("ws1", { autoStation: true });
-  const answer = Effect.runSync(Deferred.make<unknown, CoreError>());
-  r.answers(() => Deferred.await(answer));
-  const ahead = Effect.runPromiseExit(placeNew(r.inner, r.choose, "ws1", "ws1/mm1", "new:k1", "new", true));
-  const sent = Effect.runPromiseExit(placeNew(r.inner, r.choose, "ws1", "ws1/mm1", "new:k1", "new"));
-  Effect.runSync(Deferred.fail(answer, new CoreError("station", "no route POST /scheduling/place", 404)));
-  assert.ok(Exit.isSuccess(await ahead));
-  assert.equal(placed(await sent), "ws1/mm1");
-  assert.equal(r.asked.length, 1, "asked once");
+  assert.equal(r.asked.length, 2, "asked ahead again");
+  assert.equal(placed(r.place("ws1/mm1")), "ws1/mm2", "the send asked it");
+  // (asked on the link before, answered 404 after it came up again: not taken)
+  const r2 = rig();
+  r2.choose.pickNew("ws1", { autoStation: true });
+  const late = Effect.runSync(Deferred.make<unknown, CoreError>());
+  r2.answers(() => Deferred.await(late));
+  const ahead = Effect.runPromiseExit(placeNew(r2.inner, r2.choose, "ws1", "ws1/mm1", "new:k1", "new", true));
+  placeStationBack(r2.choose, "ws1/mm1");
+  Effect.runSync(Deferred.fail(late, new CoreError("station", "no route POST /scheduling/place", 404)));
+  await ahead;
+  r2.answers(() => Effect.succeed({ ok: true, mode: "off", epoch: 0, policyHash: "" }));
+  r2.place("ws1/mm1");
+  assert.equal(r2.asked.length, 2, "the send asked: the late 404 was of the link before");
 });
 
 test("a station saying the policy is in force is never asked ahead: its placement would hold room for a chat not sent", () => {
   const r = rig(ALL, undefined, { overview: { mm1: { schedulingEnforced: true } } });
   r.choose.pickNew("ws1", { autoStation: true });
-  r.answers(enforce({ action: "admit_now", selected: { targetId: "mm1" } }));
-  assert.ok(Exit.isSuccess(r.ahead("ws1/mm1")));
-  assert.equal(r.asked.length, 0, "nothing asked ahead");
-  assert.equal(placed(r.place("ws1/mm1")), "ws1/mm1");
-  assert.equal(r.asked.length, 1, "asked as it is sent, as before");
-  // (picked by hand: nothing asked ahead either)
-  r.choose.pickNew("ws1", { station: "mm2" });
-  assert.ok(Exit.isSuccess(r.ahead("ws1/mm2", "new:k2")));
+  const ahead = r.ahead("ws1/mm1");
+  assert.ok(Exit.isSuccess(ahead) && ahead.value === null);
+  assert.equal(r.asked.length, 0);
+});
+
+test("asked ahead under other permissions: what it learned is the station's link's, and the send under the new ones is answered as before", () => {
+  const r = rig();
+  r.choose.pickNew("ws1", { autoStation: true });
+  r.answers(NO_ROUTE);
+  r.ahead("ws1/mm1");
+  r.store.authGen.bumpWorkspace("ws1");
+  r.said();
+  const p = r.place("ws1/mm1");
+  assert.equal(placed(p), "ws1/mm1");
+  assert.ok(Exit.isSuccess(p) && r.choose.placedTaken("new:k1", "ws1/mm1", r.gen()) !== undefined, "placed under the permissions now");
   assert.equal(r.asked.length, 1);
+});
+
+test("a station from before that says the policy is in force since, its link never down between: asked as it is sent, never taken for one from before", () => {
+  const r = rig();
+  r.choose.pickNew("ws1", { autoStation: true });
+  r.answers(NO_ROUTE);
+  r.ahead("ws1/mm1");
+  r.store.set({ topic: "overview", station: "ws1/mm1" }, { ok: { profiles: PROFILE, schedulingEnforced: true } });
+  r.answers(() => Effect.succeed({ ok: true, mode: "enforce", epoch: 1, policyHash: "h", decision: { action: "admit_now", selected: { targetId: "mm2" } } }));
+  assert.equal(placed(r.place("ws1/mm1")), "ws1/mm2");
+  assert.equal(r.asked.length, 2, "the send asked it");
 });
