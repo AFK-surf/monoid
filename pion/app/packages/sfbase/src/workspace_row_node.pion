@@ -49,19 +49,13 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
       let small = sf::in_small_panel_node(r)
       let pill_row = small && !sf::theme().touch
       sf::style_node(r, fn() {
-        let base = if sf::theme().touch {
-          ws_row()
-        } else if is_action {
-          ws_row().then(ws_action_row_mouse)
-        } else {
-          ws_row().then(ws_row_mouse)
-        }
         if pill_row {
+          let base = if is_action { ws_row().then(ws_action_row_mouse) } else { ws_row().then(ws_row_mouse) }
           base.then(ui::style(px=sf::room_of(sf::corner_inset)))
         } else if small {
-          base.then(ui::style(min_h=.Fixed(sf::dmax(ws_row_small, ui::room_least())), px=sf::room_of(sf::panel_title_at_node(r))))
+          ws_row().then(ui::style(min_h=.Fixed(sf::dmax(ws_row_small, ui::room_least())), px=sf::room_of(sf::panel_title_at_node(r))))
         } else {
-          base
+          ws_row()
         }
       }, loc="src/sfbase/workspace_row_node.pion@stillfail")
       // (what stands beside its words on their first line, under a line under it as well: from its top, each on that

@@ -331,7 +331,9 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
   }
   // (down the panel's column: making its way in as a workspace comes into view, closing it as none is)
   v.show(fn() { in_view().0 is Some(_) }, fn(foot) {
-    sf::style_node(foot, fn() { if sf::in_small_panel_node(foot) { ws_list_row() } else { ws_foot() } }, loc="src/sfpages/workspace.pion@stillfail")
+    // (8 over the sheet's foot; in a floating popover beside what opened it—even on a narrow desktop window—no extra 8
+    // under the last row so its bottom pill stays concentric with the popover's 24pt corner at 6pt inset)
+    sf::style_node(foot, fn() { if sf::in_small_panel_node(foot) { ws_foot_beside } else { ws_foot() } }, loc="src/sfpages/workspace.pion@stillfail")
     // (a line between the list and what follows it, where the list's rows' grounds reach: there is always the one in
     // use over it and these under it, so it is never one of two side by side nor at an end)
     foot.box(fn(r) {
@@ -450,9 +452,13 @@ fn ws_pin_node(parent : view::View, src : sfbase::Source, id : String, switching
 
 ///|
 /// Signing in another account and a new one: under a line from the list (@sf.panel_rule_node: its own room over and under
-/// it), 8 over the foot.
+/// it), 8 over a sheet's foot.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: ws_foot
+
+///|
+/// What ws_foot is beside what opened it: nothing under it but the panel's own room.
+// moved to 00_init_order.pion: ws_foot_beside
 
 ///|
 /// The line over the foot: as far as the list's rows' grounds reach.

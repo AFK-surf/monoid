@@ -1945,6 +1945,31 @@ pub fn round_trip(base : sfbase::Source, ms : Double) -> sfbase::Source {
 }
 
 ///|
+/// `base` with the calls `spec` names answered late, each its own (`name=ms,name=ms`, src/sffilm's MBUI_CALL_MS: a
+/// station's round trip on what a page might wait for), every other as it was.
+pub fn calls_late(base : sfbase::Source, spec : String) -> sfbase::Source {
+  let late : collections::OrderedMap[String, Double] = collections::ordered_map_new()
+  for part in spec.split(",") {
+    let kv = part.split("=")
+    if kv.length() == 2 {
+      let digits = kv[1].trim()
+      let mut ms = 0
+      for i in 0..<digits.length() {
+        let b = digits[i].to_int()
+        if b >= 48 && b <= 57 { ms = ms * 10 + (b - 48) }
+      }
+      late.set(kv[0].trim(), ms.to_double())
+    }
+  }
+  sfbase::Source::{ ..base, call: fn(name, params, done) {
+    match late.get(name) {
+      Some(ms) => (base.call)(name, params, fn(r) { ui::later_between_frames(ms, "made core", fn() { done(r) }) })
+      Option::None => (base.call)(name, params, done)
+    }
+  } }
+}
+
+///|
 /// `base` answering as round_trip does, each ask `ms()` late as it is asked: a test's own setup answered at once, what
 /// it watches late (a chat opened once the first is shown: its view on its way while the test looks).
 pub fn round_trip_by(base : sfbase::Source, ms : () -> Double) -> sfbase::Source {
