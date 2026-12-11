@@ -120,6 +120,10 @@ test "output after a screen past the bound, the screen not yet taken, keeps a lo
   debug_assert(given.length() == 2 && given[0] == TERM_KIND_SCREEN && given[1] == TERM_KIND_OUT, "screen then output, both given")
 }
 
+// The bound a view is held to, as clients count on it (1 MiB unsent besides its last screen), written out here apart
+// from `TERM_VIEW_MAX_BYTES` so a change to that constant is a change these tests see.
+let HUB_TEST_VIEW_BOUND : Int = 1048576
+
 // Frames a view's mailbox holds, past the wake a lag sends (`TERM_VIEW_LAG_WAKE`).
 fn hub_test_held(v : TermView) -> (Int, Bool) {
   let mut n = 0
@@ -148,7 +152,7 @@ test "a typing view not taking its frames falls behind at its first frame once p
     debug_assert(v.queued_bytes.load() == given * frame.length(), "each frame within the bound given")
   }
   // past the bound now (by less than a frame): the next frame is not given, the view is behind and kept
-  debug_assert(given == TERM_VIEW_MAX_BYTES / frame.length() + 1, "given up to the first frame past the bound")
+  debug_assert(given == HUB_TEST_VIEW_BOUND / frame.length() + 1, "given up to the first frame past 1 MiB")
   debug_assert(given < TERM_VIEW_MAILBOX_CAP, "the mailbox's own room is not what stops it")
   v.pending.push((1L, "meanwhile"))
   send_view_nb(t, v, frame)
@@ -173,7 +177,7 @@ test "a looking view not taking its frames is let go at its first frame once pas
     debug_assert(!host_runtime::cancelled(v.evict_tok), "kept while within the bound")
     given += 1
   }
-  debug_assert(given == TERM_VIEW_MAX_BYTES / frame.length() + 1, "given up to the first frame past the bound")
+  debug_assert(given == HUB_TEST_VIEW_BOUND / frame.length() + 1, "given up to the first frame past 1 MiB")
   send_view_nb(t, v, frame)
   debug_assert(host_runtime::cancelled(v.evict_tok) && !v.lagging, "let go, not kept behind")
 }
