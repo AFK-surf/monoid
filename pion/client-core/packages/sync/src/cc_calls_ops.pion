@@ -24,8 +24,9 @@ pub fn ClientCore::set_cloud_op_executor(
   self.cloud_op_exec = Some(exec)
 }
 
+/// A call answered later: its span and its row on `doing` settled (`finish_call`), its answer sent.
 fn ClientCore::reply_later(self : ClientCore, ev : protocol::CoreEvent) -> Unit {
-  self.client_reports.finish_call_span(ev)
+  self.finish_call(ev)
   let (j, b) = self.encode_call_event(ev)
   self.emit_wire_out(j, bytes=b)
 }
@@ -80,7 +81,7 @@ pub fn ClientCore::roster_change_refused(self : ClientCore, sub : String, ws : S
 /// executor is wired (headless tests). A roster change `roster_change_refused` does not let through (the
 /// workspace in safe mode, or not known out of it) is signed into the lock first (`call_cloud_op_signed`,
 /// `execute.ts` `hooks.roster` / `added` / `enrolled`), or refused where this device does not sign it there.
-fn ClientCore::call_cloud_op(self : ClientCore, id : Int64, call_name : String, req : OpRequest, sub : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+fn ClientCore::call_cloud_op(self : ClientCore, id : Int64, call_name : String, req : OpRequest, sub : String) -> Option[protocol::CoreEvent] {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return Some(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
   }
@@ -115,35 +116,11 @@ fn ClientCore::call_cloud_op(self : ClientCore, id : Int64, call_name : String, 
     }))
   }
   let epoch = self.account_epoch
-  let doing = if req.method == "GET" { None } else {
-    let started = self.doing.start(call_name, params, self.choose_now())
-    self.push_topic_changes("doing")
-    Some(started)
-  }
   let answer = fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     // An answer for an account the core has since let go of goes nowhere a later account sees.
     if self.account_epoch != epoch {
       self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
       return
-    }
-    match doing {
-      Some(entry) => {
-        match res {
-          Ok(_) => self.doing.end(entry)
-          Err(error) => {
-            self.doing.fail(entry, error.message)
-            // timer: a failed write stays on the doing topic for FAILED_SHOWN_MS.
-            self.rt.after(doing_failed_shown_ms(), fn() -> Unit {
-              if self.account_epoch == epoch && self.doing.get(entry).is_some() {
-                self.doing.end(entry)
-                self.push_topic_changes("doing")
-              }
-            })
-          }
-        }
-        self.push_topic_changes("doing")
-      }
-      None => ()
     }
     match res {
       Ok(v) => {
@@ -383,7 +360,6 @@ fn ClientCore::call_station_read(
   call_name : String,
   req : OpRequest,
   st : String,
-  params : Option[base_codec::Json] = None,
 ) -> Option[protocol::CoreEvent] {
   let is_write = req.method != "GET"
   if is_write {
@@ -412,38 +388,6 @@ fn ClientCore::call_station_read(
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
   let lang = self.lang
-  let doing = if is_write {
-    let started = self.doing.start(call_name, params.unwrap_or(base_codec::json_obj([])), self.choose_now())
-    self.push_topic_changes("doing")
-    Some(started)
-  } else {
-    None
-  }
-  let settle_doing = fn(ev : protocol::CoreEvent) -> Unit {
-    if self.account_epoch != epoch {
-      return
-    }
-    match doing {
-      Some(entry) => {
-        match ev {
-          protocol::CoreEvent::Ok(_, _, _) => self.doing.end(entry)
-          protocol::CoreEvent::Err(_, error) => {
-            self.doing.fail(entry, error.message)
-            // timer: a failed write stays on the doing topic for FAILED_SHOWN_MS.
-            self.rt.after(doing_failed_shown_ms(), fn() -> Unit {
-              if self.account_epoch == epoch && self.doing.get(entry).is_some() {
-                self.doing.end(entry)
-                self.push_topic_changes("doing")
-              }
-            })
-          }
-          _ => self.doing.end(entry)
-        }
-        self.push_topic_changes("doing")
-      }
-      None => ()
-    }
-  }
   let still_readable = fn() -> Bool { self.station_op_readable(st, ws, gen, epoch, is_write) }
   let fence_err = fn() -> protocol::CoreError { self.station_op_fence_err(st, ws, is_write) }
   // (waited on until it is answered: what is brought after everything else yields to it)
@@ -452,9 +396,7 @@ fn ClientCore::call_station_read(
   let finish = fn(ex : effect::Exit[HttpReply], fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     self.status_end(waiting, 0L)
     if !still_readable() {
-      let ev = protocol::CoreEvent::Err(id, fence_err())
-      settle_doing(ev)
-      self.reply_later(ev)
+      self.reply_later(protocol::CoreEvent::Err(id, fence_err()))
       fk(effect::Exit::Succeeded(()))
       return
     }
@@ -487,7 +429,6 @@ fn ClientCore::call_station_read(
         protocol::CoreEvent::Err(id, station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin))
       }
     }
-    settle_doing(ev)
     match (req.effect, ev) {
       (OpEffect::Drive(root, paths), protocol::CoreEvent::Ok(_, _, _)) => {
         self.drive_read_changed(canon, root, paths, DriveReadReply::{
@@ -537,9 +478,7 @@ fn ClientCore::call_station_read(
   let _ = self.rt.fork_quiet_named("station-read:" + st + ":" + call_name, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     if !still_readable() {
       self.status_end(waiting, 0L)
-      let ev = protocol::CoreEvent::Err(id, fence_err())
-      settle_doing(ev)
-      self.reply_later(ev)
+      self.reply_later(protocol::CoreEvent::Err(id, fence_err()))
       fk(effect::Exit::Succeeded(()))
       return
     }
@@ -558,14 +497,12 @@ fn ClientCore::call_station_read(
 
 /// Execute an optimistic chat/decision overlay operation (`chat.rename`, `chat.pin`, `chat.archive`,
 /// `chat.unarchive`, `chat.keep`, `chat.hide`, `chat.mute`, `decision.dismiss`, `decision.close`):
-/// applies the local SQLite `changing` overlay immediately for instant UI response, tracks `doing`,
-/// and answers the caller with the real station result (or `{ waiting: true }` when an offline archive is held).
+/// applies the local SQLite `changing` overlay immediately for instant UI response (under way on `doing` as its call
+/// is, `cc_call_doing.pion`), and answers the caller with the real station result (or `{ waiting: true }` when an offline archive is held).
 fn ClientCore::call_overlay_op(
   self : ClientCore,
   id : Int64,
   op_kind : String,
-  doing_name : String,
-  params : base_codec::Json,
   req : OpRequest,
   st_target : String,
   chat_id : String,
@@ -575,27 +512,9 @@ fn ClientCore::call_overlay_op(
     None => ()
   }
   let epoch = self.account_epoch
-  let entry = self.doing.start(doing_name, params, self.choose_now())
-  self.push_topic_changes("doing")
   let replied : Array[Option[protocol::CoreEvent]] = [None]
   let async_mode : Array[Bool] = [false]
   let on_done = fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    if self.account_epoch == epoch {
-      match res {
-        Ok(_) => self.doing.end(entry)
-        Err(error) => {
-          self.doing.fail(entry, error.message)
-          // timer: a failed write stays on the doing topic for FAILED_SHOWN_MS.
-          self.rt.after(doing_failed_shown_ms(), fn() -> Unit {
-            if self.account_epoch == epoch && self.doing.get(entry).is_some() {
-              self.doing.end(entry)
-              self.push_topic_changes("doing")
-            }
-          })
-        }
-      }
-      self.push_topic_changes("doing")
-    }
     let ev = if self.account_epoch != epoch {
       protocol::CoreEvent::Err(id, signed_out_error(self.lang))
     } else {
@@ -619,12 +538,6 @@ fn ClientCore::call_overlay_op(
         None
       }
     }
-    sql::SqlResult::Err(e) => {
-      if self.account_epoch == epoch {
-        self.doing.fail(entry, e.to_string())
-        self.push_topic_changes("doing")
-      }
-      Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
-    }
+    sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
