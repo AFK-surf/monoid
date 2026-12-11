@@ -38,8 +38,10 @@ struct StreamHandoff {
   mut skip_through : Option[String]
   // what the stream opening or open asks for (`events_path` without its `since`): a change back to it is none
   mut wants_said : String
-  // the stream opening has been answered (its head, or its first bytes where no head is told): it may be taken over
-  mut head_ok : Bool
+  // this try of the stream did its first round (it opened and `on_connected` ran, or it took over from one open, or
+  // it went on from where it was): only then may it be taken over for a change of what it is wanted for; set false as
+  // each try begins (`stream_loop_k`, a quick reopen too, whose outward state stays `Connected`)
+  mut first_done : Bool
   // where a host takes turns, the stations whose wants changed this turn (`ClientCore`'s, shared): each looked at once
   // at the end of it (`ClientCore::settle_station_wants`); none: looked at at once
   mut wants_queue : Option[Array[String]]
@@ -56,7 +58,7 @@ fn StreamHandoff::new() -> StreamHandoff {
     previous: None,
     skip_through: None,
     wants_said: "",
-    head_ok: false,
+    first_done: false,
     wants_queue: None,
     wants_queued: false,
   }
@@ -274,12 +276,7 @@ fn StationEvents::probe_opened(self : StationEvents, rt : effect::Runtime, p : S
     None => ()
   }
   self.attempts = 0
-  // (from one that told its first round, the records current; one answered but not yet told anything is read as it
-  // would have been)
-  self.handing_over = match self.state {
-    ConnectionState::Connected => true
-    _ => false
-  }
+  self.handing_over = true
   self.reopening = false
   self.handoff.first = true
   self.start(rt)

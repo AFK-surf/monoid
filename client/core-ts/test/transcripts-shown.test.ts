@@ -637,3 +637,78 @@ test("a_stream_that_could_not_open_is_tried_again_asking_as_it_is_wanted_now", a
     s.core.close();
   }
 });
+
+const alive = (s: { streams: { path: string; closed?: boolean }[] }) => s.streams.filter((x) => !x.closed).map((x) => x.path);
+// (a host reading held: a meter let go of asks for none, `topics.ts` `needInitialHost`)
+const HOST = { hostname: "studio", os: "macOS 26", arch: "arm64", cpus: 8, cpuModel: "M4", load: 0.2, uptimeSec: 100, memory: { totalBytes: 1024, usedBytes: 512, swapUsedBytes: null }, disk: { path: "/", totalBytes: 1024, freeBytes: 512 }, stationRssBytes: 10, checkedAt: 1 };
+
+test("a_try_after_a_failed_open_asks_as_it_is_wanted_at_the_try_after_a_change_undone_while_it_opened", async () => {
+  // What a change made while a stream opened was kept as a snapshot (`wantsNext`): a change undone meanwhile left it
+  // standing, and the try after a failed open asked for it. A stream taking over for the host meter shown (`host=1`):
+  // the meter left and shown again while it opened, then the open failed: the try asked without `host=1`, and nothing
+  // looked again as it opened.
+  const s = await started(threeSessions(), 0, undefined, (f) => {
+    f.gate.marks = true;
+    f.gate.resumes = true;
+  });
+  const ui = s.core.connect();
+  try {
+    await s.host.time.pass(1000, 20);
+    s.push("host", HOST);
+    await s.host.time.pass(100, 5);
+    assert.ok(!streamOf(s).includes("host=1"), streamOf(s));
+    s.gate.stream = "held";
+    subscribe(s.core, ui, 9, { topic: "host", station: S });
+    await s.host.time.pass(100, 5);
+    const asked = s.gate.asked;
+    s.core.receive(ui, { kind: "unsubscribe", id: 9, unsubscribe: true });
+    await s.host.time.pass(100, 5);
+    subscribe(s.core, ui, 10, { topic: "host", station: S });
+    await s.host.time.pass(100, 5);
+    s.gate.stream = "fail";
+    await s.host.time.pass(200, 5);
+    s.gate.stream = "open";
+    await s.host.time.pass(30_000, 60);
+    const open = alive(s);
+    assert.equal(open.length, 1, open.join(" ; "));
+    assert.ok(open[0].includes("host=1"), "the host meter shown has its samples: " + open[0]);
+    assert.equal(s.gate.asked, asked + 1, "one try after the failed one, asking as it is wanted then");
+  } finally {
+    s.core.close();
+  }
+});
+
+test("a_try_after_a_failed_open_asks_for_nothing_no_longer_wanted_after_a_change_undone_while_it_opened", async () => {
+  // The other way: a stream taking over for the meter let go of; the meter shown and let go of again while it opened,
+  // then the open failed: the try asked `host=1`, and the stream kept it with no one looking.
+  const s = await started(threeSessions(), 0, undefined, (f) => {
+    f.gate.marks = true;
+    f.gate.resumes = true;
+  });
+  const ui = s.core.connect();
+  try {
+    subscribe(s.core, ui, 9, { topic: "host", station: S });
+    await s.host.time.pass(1000, 20);
+    s.push("host", HOST);
+    await s.host.time.pass(100, 5);
+    assert.ok(streamOf(s).includes("host=1"), streamOf(s));
+    s.gate.stream = "held";
+    s.core.receive(ui, { kind: "unsubscribe", id: 9, unsubscribe: true });
+    await s.host.time.pass(100, 5);
+    const asked = s.gate.asked;
+    subscribe(s.core, ui, 10, { topic: "host", station: S });
+    await s.host.time.pass(100, 5);
+    s.core.receive(ui, { kind: "unsubscribe", id: 10, unsubscribe: true });
+    await s.host.time.pass(100, 5);
+    s.gate.stream = "fail";
+    await s.host.time.pass(200, 5);
+    s.gate.stream = "open";
+    await s.host.time.pass(30_000, 60);
+    const open = alive(s);
+    assert.equal(open.length, 1, open.join(" ; "));
+    assert.ok(!open[0].includes("host=1"), "no host samples asked with no one looking: " + open[0]);
+    assert.equal(s.gate.asked, asked + 1, "one try after the failed one, asking as it is wanted then");
+  } finally {
+    s.core.close();
+  }
+});

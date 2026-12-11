@@ -531,23 +531,19 @@ fn StationEvents::wants_moved(self : StationEvents, rt : effect::Runtime) -> Uni
 }
 
 /// What the stream asks for and what it is wanted for now, made one where nothing is on its way that will look again:
-/// a stream opening, or a new one opening in its place, is left to open, each looking at it again as it opens (never
-/// begun again for a change); one open that asks for it already is left as it is (a retry of a new one for something
-/// else let go of); one open and alive is taken over by a new one asking for it (quietly: heard within
-/// `STREAM_QUIET_MS`, or by the Hub the Hub's socket heard, or answered and not yet sent anything); one open but not
-/// alive is opened again; one not open (waiting to dial, or its link in doubt) asks as it is now as it dials or comes
-/// back. Looked at as often as anything may have moved: a turn's end, a stream answered, its link come back; each look
+/// a try that has not done its first round (opening, or opened again at once after one ended) is left to it, looking
+/// again as it does (never begun again for a change); so is one with a new one opening in its place; one that asks for
+/// it already is left as it is (a retry of a new one for something else let go of); one open and alive is taken over
+/// by a new one asking for it (quietly: heard within `STREAM_QUIET_MS`, or by the Hub the Hub's socket heard); one
+/// open but not alive is opened again; one not open (waiting to dial, or its link in doubt) asks as it is now as it
+/// dials or comes back. Looked at as a turn ends, as a try does its first round, and as its link comes back; each look
 /// a comparison of two strings where nothing is to be done.
 pub fn StationEvents::reconcile_wants(self : StationEvents, rt : effect::Runtime) -> Unit {
   self.handoff.wants_queued = false
   if self.stopped || self.paused_for_admission || self.stream_fiber.is_none() {
     return
   }
-  let opening = match self.state {
-    ConnectionState::Connecting => !self.handoff.head_ok
-    _ => false
-  }
-  if opening || self.handoff.probe.is_some() {
+  if !self.handoff.first_done || self.handoff.probe.is_some() {
     return
   }
   if self.wants_now() == self.handoff.wants_said {
@@ -557,20 +553,17 @@ pub fn StationEvents::reconcile_wants(self : StationEvents, rt : effect::Runtime
   if self.handoff.retry.is_some() {
     return
   }
-  let answered = match self.state {
-    ConnectionState::Connected => true
-    ConnectionState::Connecting => self.handoff.head_ok
-    _ => false
-  }
-  if !answered {
-    return
+  match self.state {
+    ConnectionState::Connected => ()
+    // (waiting to open again, or its link in doubt: its next try, or its coming back, asks as it is now)
+    _ => return
   }
   // (taken over quietly only from a stream alive: one quiet longer than `STREAM_QUIET_MS` may have died unnoticed, and
   // what it missed is read as a stream opened anew reads it; one the Hub carries asks no pings of the station
   // (`noping=1`) and is quiet as long as nothing changes, the Hub's socket heard and not under suspicion saying it
   // lives, `link.ts` `openEvents`. The new one goes on from the last event, `last_event_id`; a station that cannot tell
   // all after it says `missed`, and is read afresh)
-  let heard = self.heard_at < 0L || (if self.hub_live {
+  let heard = self.heard_at >= 0L && (if self.hub_live {
     match self.hub_alive {
       Some(alive) => alive()
       None => false

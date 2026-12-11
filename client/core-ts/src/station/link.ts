@@ -221,12 +221,9 @@ export class Link {
   generation = 0;
   /// The stream open now (or opening), and what it was opened for; the one it replaces, until it is open.
   events: { fiber: Fiber.Fiber<void, never>; wants: EventsFor } | null = null;
-  /// The generation of the stream that opened last; `again`: asked for something else while the one asked for opened,
-  /// so looked at again as it opens (`openEvents`), never begun again for it.
+  /// The generation of the stream that opened last: one opening (or waiting to try again) is never begun again for a
+  /// change; each try asks as it is wanted then, and it is looked at again as it opens (`openEvents`).
   openedGeneration = -1;
-  again = false;
-  /// What it was wanted for as of the last change made while it opened: the next try asks for it.
-  wantsNext: EventsFor | null = null;
   replaced: Fiber.Fiber<void, never> | null = null;
   /// The sessions shown, the latest first (`OPEN_MOST`): those a stream opened asks again (`openWithKept`).
   recentOpen: string[] = [];
@@ -901,12 +898,7 @@ export class Links {
     if (wants.spare) link.recentOpen = [...new Set([...wants.spare, ...link.recentOpen])].slice(0, OPEN_MOST);
     if (!anew && link.events && covers(link.events.wants, wants)) return;
     // Still opening: it goes on opening, and is looked at again once it has (as many changes meanwhile as one).
-    if (!anew && link.events && link.openedGeneration !== link.generation) {
-      link.again = true;
-      link.wantsNext = wants;
-      return;
-    }
-    link.wantsNext = null;
+    if (!anew && link.events && link.openedGeneration !== link.generation) return;
     if (wants.spare) wants.spare = openWithKept(wants.spare, link.recentOpen);
     // Handed over from a stream that is open and alive (wanted for more or less now): it kept the records current until
     // the new one opens, so the new one reads nothing again (it goes on from the old one's last event, `since`; a
@@ -1007,13 +999,11 @@ export class Links {
             // Asked anew each time: a session is followed from what is held of it by then. From the last event heard
             // (taking over from a stream still open, or coming back after one went): what came after it comes first.
             const since = link.cursor.since;
-            // (a try asks as it is wanted now: a change made while the one before opened, or failed)
-            if (link.wantsNext && link.events) {
-              wants = link.wantsNext;
+            // (each try asks as it is wanted now: a change made while the one before opened, or failed)
+            if (link.events && link.generation === generation) {
+              wants = self.#wants(address);
               if (wants.spare) wants.spare = openWithKept(wants.spare, link.recentOpen);
               link.events.wants = wants;
-              link.wantsNext = null;
-              link.again = false;
             }
             const path = self.#path(address, wants, since);
             const sent = core.host.nowMs();
@@ -1104,8 +1094,7 @@ export class Links {
             self.setLink(address, { state: "online" });
             // What it is wanted for changed while it opened: taken over once by one asking as it is wanted now.
             link.openedGeneration = generation;
-            if (link.again) {
-              link.again = false;
+            if (link.events && link.generation === generation && !covers(link.events.wants, self.#wants(address))) {
               self.openEvents(address, false);
             }
             // Told what came after the last event heard (RESUMED): nothing is read again. Otherwise (the first stream,
@@ -1368,7 +1357,7 @@ export class Links {
           }),
         );
         if ("done" in ended) return;
-        // (ended: the next try is one opening, a change meanwhile kept for it)
+        // (ended: the next try is one opening, asking as it is wanted then)
         if (link.generation === generation) link.openedGeneration = -1;
         if ("again" in ended) {
           previous = "lasted" in ended

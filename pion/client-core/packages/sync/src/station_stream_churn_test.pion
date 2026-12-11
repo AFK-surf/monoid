@@ -248,15 +248,16 @@ test "stream churn: asked for more again while a new stream opens, it is not let
   core.events.set_wants_open(rt, Some(["k3"]))
   let _ = rt.run_ready()
   churn_must(st.streams.length() == 2, "the one opening not let go of: " + st.streams.length().to_string())
-  // it opens: taken over by the latest as it is answered, from where it is
+  // it opens: taken over by the latest once it has done its first round, from where it is
   let s1 = st.streams[1]
   (s1.on_headers)([("stillfail-resumed", "1")])
   let _ = rt.run_ready()
-  churn_must(st.streams.length() == 3, "the latest asked as it opened: " + st.streams.length().to_string())
-  let s2 = st.streams[2]
-  churn_must(s2.path.contains("open=k1") && s2.path.contains("open=k3") && s2.path.contains("since=abcdef.2"), "k1 kept, from where the one open is: " + s2.path)
+  churn_must(st.streams.length() == 2, "nothing asked before its first round: " + st.streams.length().to_string())
   (s1.on_chunk)("id: abcdef.3\nevent: presets\ndata: {\"n\":3}\n\n".to_bytes())
   let _ = rt.run_ready()
+  churn_must(st.streams.length() == 3, "the latest asked as it opened: " + st.streams.length().to_string())
+  let s2 = st.streams[2]
+  churn_must(s2.path.contains("open=k1") && s2.path.contains("open=k3") && s2.path.contains("since=abcdef.2"), "k1 kept, from where the one open was as it did its first round: " + s2.path)
   (s2.on_headers)([("stillfail-resumed", "1")])
   (s2.on_chunk)("id: abcdef.3\nevent: presets\ndata: {\"n\":3}\n\n".to_bytes())
   let _ = rt.run_ready()

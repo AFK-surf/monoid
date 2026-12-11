@@ -2,6 +2,9 @@
 // `reconcile_wants`): a stream still opening is never begun again for it, a change and its undoing in one turn open
 // nothing, and a stream taken over reads nothing again; over stand-in stations on a virtual clock.
 
+import "base_codec"
+import "sql"
+import "store"
 import "effect"
 
 fn storm_paths(st : ResumedStation) -> String {
@@ -127,7 +130,7 @@ fn storm_chunk(rt : effect::Runtime, st : ResumedStation, i : Int, id : String) 
   let _ = rt.run_ready()
 }
 
-test "wants storm: a change while a stream opens: not begun again, taken over once as it is answered, by its head" {
+test "wants storm: a change while a stream opens: not begun again, taken over once as it has done its first round" {
   let rt = effect::Runtime::new()
   let (core, st) = storm_core(rt, "acct-storm-ev-opening")
   core.start()
@@ -135,24 +138,26 @@ test "wants storm: a change while a stream opens: not begun again, taken over on
   core.events.set_wants_host(rt, true)
   let _ = rt.run_ready()
   storm_must(st.streams.length() == 1, "not begun again while it opens: " + storm_paths(st))
-  // its head come, its body not yet: taken over at once by one asking for the host
+  // its head come, its body not yet: its first round not done, nothing asked
   storm_head(st, 0)
   let _ = rt.run_ready()
-  storm_must(st.streams.length() == 2 && st.streams[1].path.contains("host=1"), "taken over as it is answered: " + storm_paths(st))
+  storm_must(st.streams.length() == 1, "nothing asked before its first round: " + storm_paths(st))
+  // its first bytes: its first round read, then taken over once by one asking for the host
+  storm_chunk(rt, st, 0, "abcdef.1")
+  storm_must(st.streams.length() == 2 && st.streams[1].path.contains("host=1"), "taken over as it did its first round: " + storm_paths(st))
   let read = st.seen.length()
   storm_head(st, 1)
-  storm_chunk(rt, st, 1, "abcdef.1")
+  storm_chunk(rt, st, 1, "abcdef.2")
   rt.advance(1000)
   let _ = rt.run_ready()
   storm_must(st.streams.length() == 2, "once: " + storm_paths(st))
-  // (the one taken over told nothing: the new one is the first to, and its first round read as it would have been)
   let connected = match core.events.state { ConnectionState::Connected => true; _ => false }
   storm_must(connected, "connected on the new one")
-  storm_must(st.seen.length() > read, "its first round read: " + st.seen.join(" | "))
+  storm_must(st.seen.length() == read, "the one taking over reads nothing again: " + st.seen.join(" | "))
   core.stop()
 }
 
-test "wants storm: a change once a stream is answered and before it says anything takes it over at once" {
+test "wants storm: a change once a stream is answered and before it says anything waits for its first round" {
   let rt = effect::Runtime::new()
   let (core, st) = storm_core(rt, "acct-storm-ev-head")
   core.start()
@@ -161,6 +166,8 @@ test "wants storm: a change once a stream is answered and before it says anythin
   let _ = rt.run_ready()
   core.events.set_wants_host(rt, true)
   let _ = rt.run_ready()
+  storm_must(st.streams.length() == 1, "nothing asked before its first round: " + storm_paths(st))
+  storm_chunk(rt, st, 0, "abcdef.1")
   storm_must(st.streams.length() == 2 && st.streams[1].path.contains("host=1"), "taken over: " + storm_paths(st))
   core.stop()
 }
@@ -219,5 +226,218 @@ test "wants storm: a stream that could not open is tried again asking as it is w
   storm_head(st, 1)
   storm_chunk(rt, st, 1, "abcdef.1")
   storm_must(st.streams.length() == 2, "nothing more as it opens: " + storm_paths(st))
+  core.stop()
+}
+
+// A stream opened again at once (its outward state kept `Connected`, so the page does not flicker,
+// `b6c2a_burst_lock_syncing_test.pion`) has not done its first round: a change meanwhile opens nothing more.
+test "wants storm: a change while a stream is opened again at once opens nothing more till its first round" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, "sse-authgen-reopen") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open db: " + e.to_string())
+  }
+  let st = "ws/s1"
+  let dial_count : Array[Int] = [0]
+  let on_chunk_box : Array[Option[(Bytes) -> Unit]] = [None]
+  let on_headers_box : Array[Option[(Array[(String, String)]) -> Unit]] = [None]
+  let tr = StationTransport::{
+    request_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      ()
+    },
+  }
+  let core = ClientCore::new("ws", st, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let ws_json = "{\"id\":\"ws\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"s1\",\"name\":\"studio\",\"online\":true}]}"
+  let _ = store::upsert_workspace(db, "ws", ws_json, confirmed=Some(1000L))
+  core.attach_station_transport(st, tr, workspace="ws")
+  // Async stream that does NOT synchronously emit `: ok` on dial: proves link.state stays `"online"`
+  // and connection state stays `Connected` even across the in-flight RTT before the new stream answers!
+  core.events.set_event_stream(Some(StationEventStream::{
+    open_k: fn(_p : String, _h : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit, on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      dial_count[0] += 1
+      on_headers_box[0] = Some(on_headers)
+      on_chunk_box[0] = Some(on_chunk)
+    },
+    open_live_k: None,
+  }))
+  let answer_open = fn(resumed : Bool) -> Unit {
+    match on_headers_box[0] {
+      Some(oh) => oh(if resumed { [("stillfail-resumed", "1")] } else { [] })
+      None => panic("missing on_headers")
+    }
+    match on_chunk_box[0] {
+      Some(oc) => oc(": ok\n\n".to_bytes())
+      None => panic("missing on_chunk")
+    }
+  }
+
+  let lock_events : Array[Int] = [0]
+  core.events.set_lock_apply_hook(fn(_j : base_codec::Json) -> Result[Unit, String] {
+    lock_events[0] += 1
+    Ok(())
+  })
+
+  core.start()
+  let _ = rt.run_ready()
+  b6c2a_bls_must(dial_count[0] == 1, "initial stream dialed")
+  answer_open(false)
+  let _ = rt.run_ready()
+  b6c2a_bls_must(core.events.link.state == "online", "initial stream connected")
+  // Advance cursor once so subsequent streams send `since` and resume cleanly.
+  match on_chunk_box[0] {
+    Some(oc) => oc("id: abcdef.0\nevent: overview\ndata: {\"workspace\":\"ws\"}\n\n".to_bytes())
+    None => panic("missing initial on_chunk")
+  }
+  let _ = rt.run_ready()
+
+  // Simulate 4 rapid teammate lock changes (each bumping authGen while this device stays admitted & < STREAM_HELD_MS).
+  // Previously, each stale-cap abort incremented `brief_streak` and entered 2s -> 4s -> 8s reconnect backoff!
+  for round in 1..<5 {
+    let _ = core.auth.bump_workspace("ws")
+    let send_chunk = match on_chunk_box[0] {
+      Some(f) => f
+      None => panic("missing live stream chunk handler at round " + round.to_string())
+    }
+    let chunk = "id: abcdef." + round.to_string() + "\nevent: overview\ndata: {\"workspace\":\"ws\"}\n\n"
+    send_chunk(chunk.to_bytes())
+    // Pump only ready tasks (0 ms clock advance) BEFORE the reopened stream delivers headers or `: ok`!
+    let _ = rt.run_ready()
+    b6c2a_bls_must(
+      dial_count[0] == round + 1,
+      "round " + round.to_string() + " must reopen immediately without reconnect backoff (dials=" + dial_count[0].to_string() + ")",
+    )
+    b6c2a_bls_must(
+      core.events.woke.brief_streak == 0,
+      "authGen capability rotation must not accumulate brief_streak (got " + core.events.woke.brief_streak.to_string() + ")",
+    )
+    b6c2a_bls_must(
+      core.events.link.state == "online",
+      "authGen rotation must NOT flicker link state to reconnecting even before new stream answers (got " + core.events.link.state + ")",
+    )
+    let is_conn = match core.events.state { ConnectionState::Connected => true; _ => false }
+    b6c2a_bls_must(is_conn, "authGen rotation must keep connection state Connected while reopening")
+    core.events.set_wants_host(rt, true)
+    let _ = rt.run_ready()
+    b6c2a_bls_must(dial_count[0] == round + 1, "expected 2 dials before headers, observed " + dial_count[0].to_string())
+    break
+  }
+  core.stop()
+}
+
+// A stream opened again at once and answered, with nothing said yet: a change meanwhile waits for its first round,
+// and that round is read (`on_connected` once) before one takes over from it.
+test "wants storm: a change after a stream opened again at once is answered and before it speaks keeps its first round" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, "sse-authgen-reopen") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open db: " + e.to_string())
+  }
+  let st = "ws/s1"
+  let dial_count : Array[Int] = [0]
+  let on_chunk_box : Array[Option[(Bytes) -> Unit]] = [None]
+  let on_headers_box : Array[Option[(Array[(String, String)]) -> Unit]] = [None]
+  let tr = StationTransport::{
+    request_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      ()
+    },
+  }
+  let core = ClientCore::new("ws", st, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  let ws_json = "{\"id\":\"ws\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"s1\",\"name\":\"studio\",\"online\":true}]}"
+  let _ = store::upsert_workspace(db, "ws", ws_json, confirmed=Some(1000L))
+  core.attach_station_transport(st, tr, workspace="ws")
+  // Async stream that does NOT synchronously emit `: ok` on dial: proves link.state stays `"online"`
+  // and connection state stays `Connected` even across the in-flight RTT before the new stream answers!
+  core.events.set_event_stream(Some(StationEventStream::{
+    open_k: fn(_p : String, _h : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit, on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      dial_count[0] += 1
+      on_headers_box[0] = Some(on_headers)
+      on_chunk_box[0] = Some(on_chunk)
+    },
+    open_live_k: None,
+  }))
+  let answer_open = fn(resumed : Bool) -> Unit {
+    match on_headers_box[0] {
+      Some(oh) => oh(if resumed { [("stillfail-resumed", "1")] } else { [] })
+      None => panic("missing on_headers")
+    }
+    match on_chunk_box[0] {
+      Some(oc) => oc(": ok\n\n".to_bytes())
+      None => panic("missing on_chunk")
+    }
+  }
+
+  let lock_events : Array[Int] = [0]
+  core.events.set_lock_apply_hook(fn(_j : base_codec::Json) -> Result[Unit, String] {
+    lock_events[0] += 1
+    Ok(())
+  })
+
+  core.start()
+  let _ = rt.run_ready()
+  b6c2a_bls_must(dial_count[0] == 1, "initial stream dialed")
+  answer_open(false)
+  let _ = rt.run_ready()
+  b6c2a_bls_must(core.events.link.state == "online", "initial stream connected")
+  // Advance cursor once so subsequent streams send `since` and resume cleanly.
+  match on_chunk_box[0] {
+    Some(oc) => oc("id: abcdef.0\nevent: overview\ndata: {\"workspace\":\"ws\"}\n\n".to_bytes())
+    None => panic("missing initial on_chunk")
+  }
+  let _ = rt.run_ready()
+
+  // Simulate 4 rapid teammate lock changes (each bumping authGen while this device stays admitted & < STREAM_HELD_MS).
+  // Previously, each stale-cap abort incremented `brief_streak` and entered 2s -> 4s -> 8s reconnect backoff!
+  for round in 1..<5 {
+    let _ = core.auth.bump_workspace("ws")
+    let send_chunk = match on_chunk_box[0] {
+      Some(f) => f
+      None => panic("missing live stream chunk handler at round " + round.to_string())
+    }
+    let chunk = "id: abcdef." + round.to_string() + "\nevent: overview\ndata: {\"workspace\":\"ws\"}\n\n"
+    send_chunk(chunk.to_bytes())
+    // Pump only ready tasks (0 ms clock advance) BEFORE the reopened stream delivers headers or `: ok`!
+    let _ = rt.run_ready()
+    b6c2a_bls_must(
+      dial_count[0] == round + 1,
+      "round " + round.to_string() + " must reopen immediately without reconnect backoff (dials=" + dial_count[0].to_string() + ")",
+    )
+    b6c2a_bls_must(
+      core.events.woke.brief_streak == 0,
+      "authGen capability rotation must not accumulate brief_streak (got " + core.events.woke.brief_streak.to_string() + ")",
+    )
+    b6c2a_bls_must(
+      core.events.link.state == "online",
+      "authGen rotation must NOT flicker link state to reconnecting even before new stream answers (got " + core.events.link.state + ")",
+    )
+    let is_conn = match core.events.state { ConnectionState::Connected => true; _ => false }
+    b6c2a_bls_must(is_conn, "authGen rotation must keep connection state Connected while reopening")
+    let real = core.events.on_connected
+    let calls : Array[Int] = [0]
+    core.events.on_connected = fn() -> Unit { calls[0] += 1; real() }
+    match on_headers_box[0] { Some(oh) => oh([]); None => panic("missing new stream headers") }
+    let _ = rt.run_ready()
+    core.events.set_wants_host(rt, true)
+    let _ = rt.run_ready()
+    b6c2a_bls_must(dial_count[0] == 2, "no probe before its first round, observed " + dial_count[0].to_string())
+    answer_open(false)
+    let _ = rt.run_ready()
+    b6c2a_bls_must(calls[0] == 1, "non-resumed replacement expected 1 first-read callback; observed " + calls[0].to_string())
+    b6c2a_bls_must(dial_count[0] == 3, "one taking over after its first round, observed " + dial_count[0].to_string())
+    break
+  }
   core.stop()
 }

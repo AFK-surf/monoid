@@ -881,7 +881,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     None => events_path(self.wants_host, self.wants_open, self.last_event_id, logins=self.wants_logins, logs=self.wants_logs)
   }
   self.handoff.wants_said = wants_of_path(path)
-  self.handoff.head_ok = false
+  self.handoff.first_done = false
   let stream_account_epoch = self.current_account_epoch()
   let stream_link_uid_box : Array[Int] = [self.current_serving_link_uid()]
   let stream_cap : Option[WorkspaceCapability] = match self.auth {
@@ -983,7 +983,6 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       // 2xx response headers mean the stream open succeeded (`requests.ts:473`): end open span immediately!
       opened_box[0] = true
-      self.handoff.head_ok = true
       if opened_at[0] < 0L {
         opened_at[0] = rt.now()
       }
@@ -1015,8 +1014,6 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       // (by the Hub or not, as it opened: `link.ts` `link.viaHub`)
       self.hub_live = hub_watched[0]
       self.back_opened(rt.now(), stream_resumed[0], hub_watched[0])
-      // (answered: what it was wanted for meanwhile asked now)
-      self.reconcile_wants(rt)
     }
     let on_chunk = fn(chunk : Bytes) -> Unit {
       if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
@@ -1089,8 +1086,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           on_conn()
           match self.woke.reports { Some(r) => r.fresh.opening.remove(self.station); None => () }
         }
-        // (answered: what it asks for looked at again, a stream told no head answered by its first bytes)
-        self.handoff.head_ok = true
+        // (its first round done: what it was wanted for meanwhile asked now, `reconcile_wants`)
+        self.handoff.first_done = true
         self.reconcile_wants(rt)
         let memory = self.on_memory_event
         memory("live-rates-opened", base_codec::Json::Null)
