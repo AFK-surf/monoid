@@ -45,8 +45,9 @@ const ALLOC_BUDGET = {
   // real-size pages that carry them)
   json: { count: 1356540, bytes: 67638936, backing: 27384660, rc: 7918670 },
   // (rc +2 with `WorkspaceWaysView.gitIdentity` declared: the one workspaceWays page puts its git identity through
-  // `GitIdentityShown` too, which it had sent unshaped; +188 with `mineAsk` on `VaultUseRequest` / `AskItem`)
-  shape: { count: 278180, bytes: 11237912, backing: 813496, rc: 3365371 },
+  // `GitIdentityShown` too, which it had sent unshaped; +188 with `mineAsk` on `VaultUseRequest` / `AskItem`;
+  // backing +1520, rc +1440 with optional `reauthAt` / `reauthText` on `ProfileCheck` / `Profile` / `ListedProfile` / `RowProfile`)
+  shape: { count: 278180, bytes: 11237912, backing: 815016, rc: 3366811 },
   // (backing up with pion 57380b7a (#556): a StringBuilder begins 64 bytes, not 32: 8,725 and 19,387 of them here,
   // +256 and +612 KB, made in no more allocations; never more held)
   share: { count: 177638, bytes: 8255880, backing: 2821512, rc: 6416023 },

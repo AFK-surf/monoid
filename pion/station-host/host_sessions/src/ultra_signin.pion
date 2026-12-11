@@ -66,6 +66,7 @@ fn ultra_note_account(
   match signed_in_at { Some(at) => fields.push(("signedInAt", base_codec::json_int64(at))); None => () }
   if fields.length() > 0 {
     let path = station_drivers::ultra_account_file(h, home)
+    let _ = station_sys::mkdir_p(agy_dirname(path))
     let _ = host_upkeep::write_private(path, base_codec::json_stringify(base_codec::json_obj(fields)) + "\n")
   }
   (email, signed_in_at)
@@ -78,18 +79,12 @@ fn ultra_userinfo_url(w : World) -> String {
 
 fn ultra_stat_signed_in_ms(path : String) -> Option[Int64] {
   let raw = match station_sys::stat_raw(path) { Some(s) => s; None => return None }
-  let doc = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return None }
-  let mtime = match prop(doc, "mtimeMs") { Num(n, _) if n > 0.0 => Some(n.to_int64()); _ => None }
-  match prop(doc, "birthtimeMs") {
-    Num(b, _) if b > 0.0 => {
-      let bt = b.to_int64()
-      match mtime {
-        Some(mt) if bt <= mt => Some(bt)
-        None => Some(bt)
-        _ => mtime
-      }
-    }
-    _ => mtime
+  // sts_stat format: kind|size|exec|mtime_ms|dev|ino|mode_07777|uid
+  let parts = raw.split("|")
+  if parts.length() < 4 { return None }
+  match parse_strict_nonneg_i64(parts[3]) {
+    Some(ms) if ms > 0L => Some(ms)
+    _ => None
   }
 }
 

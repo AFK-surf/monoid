@@ -283,6 +283,11 @@ pub fn conform_profile_row(raw : base_codec::Json, lang : String = "zh", times :
   push_opt_str(out, "runtime", j_opt_str(raw, "runtime"))
   push_opt_str(out, "service", j_opt_str(raw, "service"))
   push_opt_str(out, "providerMark", j_opt_str(raw, "providerMark"))
+  match base_codec::json_get(raw, "reauthAt") {
+    Some(base_codec::Json::Num(n, _)) if n > 0.0 => out.push(("reauthAt", base_codec::json_int64(n.to_int64())))
+    _ => ()
+  }
+  push_opt_str(out, "reauthText", j_opt_str(raw, "reauthText"))
   match base_codec::json_get(raw, "quota") {
     Some(q) =>
     match q {

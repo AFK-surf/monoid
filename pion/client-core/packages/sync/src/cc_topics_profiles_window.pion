@@ -113,11 +113,15 @@ fn ClientCore::pw_item(self : ClientCore, ws : String, roster : PcRoster, key : 
   Some(present::account_row_of_seed(key, seed, s, p0, q, name, self.lang, self.cloud_origin))
 }
 
-/// A row as said (`ProfileRow`), each window's refill said of now; where `kept` has it shaped of the same refills, that.
+/// A row as said (`ProfileRow`), each window's refill and any `reauthText` said of now; where `kept` has it shaped of the same refills, that.
 fn pw_shaped(key : String, item : base_codec::Json, clock : present::PresentClock, kept : Map[String, (Array[String], base_codec::Json)]) -> base_codec::Json {
   let profile = present::cj_at(item, "profile")
   let quota = present::cj_at(profile, "quota")
   let windows = present::cj_arr(quota, "windows")
+  let reauth_at = match present::cj_num(profile, "reauthAt") {
+    Some(n) if n > 0.0 => Some(n)
+    _ => None
+  }
   let shown : Array[base_codec::Json] = []
   let refill_sig : Array[String] = []
   for w in windows {
@@ -126,12 +130,28 @@ fn pw_shaped(key : String, item : base_codec::Json, clock : present::PresentCloc
     refill_sig.push(present::cj_string(sw, "refills").unwrap_or(""))
     refill_sig.push(present::cj_string(sw, "refillShort").unwrap_or(""))
   }
+  let reauth_str = match reauth_at {
+    Some(at) => {
+      let rt = present::reauth_text(at, clock)
+      refill_sig.push(rt)
+      Some(rt)
+    }
+    None => None
+  }
   match kept.get(key) {
     Some((was, row)) if pr_same_strings(was, refill_sig) => return row
     _ => ()
   }
-  let with_ws = if windows.length() > 0 {
-    present::cj_with(item, "profile", present::cj_with(profile, "quota", present::cj_with(quota, "windows", base_codec::json_arr(shown))))
+  let with_ws = if windows.length() > 0 || reauth_str.is_some() {
+    let mut next_profile = profile
+    if windows.length() > 0 {
+      next_profile = present::cj_with(next_profile, "quota", present::cj_with(quota, "windows", base_codec::json_arr(shown)))
+    }
+    match reauth_str {
+      Some(rt) => next_profile = present::cj_with(next_profile, "reauthText", base_codec::json_str(rt))
+      None => ()
+    }
+    present::cj_with(item, "profile", next_profile)
   } else {
     item
   }

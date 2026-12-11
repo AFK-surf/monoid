@@ -446,18 +446,28 @@ test "parity(accounts-login): Pi's Google AI Ultra sign-in in a terminal, its pa
   }
   // Email resolution from pi/auth.json + 7-day reauthAt in account.json and check result.
   let _ = host_upkeep::write_private(phome + "/pi/auth.json", "{\"google-ai-ultra\":{\"access\":\"tok-pi\"}}\n")
+  // Real stat_raw parsing on an actual temp file + missing path.
+  let real_stat = ultra_stat_signed_in_ms(phome + "/pi/auth.json")
+  debug_assert(match real_stat { Some(ms) if ms > 0L => true; _ => false }, "ultra_stat_signed_in_ms reads real file mtime_ms")
+  debug_assert(ultra_stat_signed_in_ms(phome + "/pi/missing.json").is_none(), "ultra_stat_signed_in_ms returns None for missing file")
   let mut got_tok = ""
   let (resolved_email, resolved_reauth) = ultra_resolve_account_with(
     pi,
     phome,
     fn(tok : String) -> Option[String] { got_tok = tok; Some("user@example.com") },
-    fn(_path : String) -> Option[Int64] { Some(now - 3600000L) },
+    ultra_stat_signed_in_ms,
   )
   debug_assert(got_tok == "tok-pi" && resolved_email == Some("user@example.com"), "ultra email resolved")
-  debug_assert(resolved_reauth == Some(now - 3600000L + station_drivers::ULTRA_REAUTH_MS), "ultra 7-day reauthAt")
+  let expected_reauth = match real_stat { Some(ms) => Some(ms + station_drivers::ULTRA_REAUTH_MS); None => None }
+  debug_assert(resolved_reauth == expected_reauth, "ultra 7-day reauthAt seeded from real auth.json mtime")
   let ready_with_acct = ultra_check_with(now, pi, fn(_args : Array[String]) -> Option[(Int, String, String)] { Some((0, "{\"status\":\"ready\",\"provider\":\"google-ai-ultra\"}\n", "")) }, words, account=Some((resolved_email, resolved_reauth)))
   debug_assert(field(ready_with_acct, "detail") == words.tr("station.profile.signedIn", []) + words.tr("station.list.comma", []) + "user@example.com", "check detail carries email")
-  debug_assert(prop(ready_with_acct, "reauthAt") == base_codec::json_int64(now - 3600000L + station_drivers::ULTRA_REAUTH_MS), "check carries reauthAt")
+  debug_assert(match prop(ready_with_acct, "reauthAt") { Num(n, _) => Some(n.to_int64()) == expected_reauth; _ => false }, "check carries reauthAt")
+  // ultra_note_account creates parent dir before writing account.json.
+  let fresh_home = root + "/fresh-ultra-home"
+  let (noted_email, noted_at) = ultra_note_account(pi, fresh_home, Some("lin@example.com"), Some(now))
+  debug_assert(noted_email == Some("lin@example.com") && noted_at == Some(now), "ultra_note_account creates missing parent dir")
+  debug_assert(ultra_read_account(pi, fresh_home) == (Some("lin@example.com"), Some(now)), "ultra_read_account reads newly created account.json")
   match base_codec::json_parse("{\"id\":\"u\",\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\"}}") {
     Ok(j) => debug_assert(host_upkeep::share_refusal(j).is_some(), "a pi subscription with no plan is not shared")
     Err(e) => panic(e)

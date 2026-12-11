@@ -140,7 +140,8 @@ fn pm_status_of(ev : Option[codec::Json]) -> (String, String) {
   if grp != "" && !((match grp { "key" | "local" => true, _ => false })) {
     let reauth = settings::text(settings::field(ev, "profile"), "reauthText")
     if reauth != "" {
-      return (reauth, "ok")
+      let tone = if reauth == sf::t("core-views.present.profile.reauth_due") { "amber" } else { "ok" }
+      return (reauth, tone)
     } else if (match quota { Option::None | Some(codec::Json::Null) => true, _ => false }) {
       return (sf::t("web-main.quota.unchecked"), "ok")
     } else if settings::text(quota, "detail") != "" {

@@ -787,6 +787,8 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
   let note = held(fn() {
     if trouble() != "" {
       trouble()
+    } else if usable() && settings::text(p(), "reauthText") != "" && !((match settings::text(e(), "group") { "key" | "local" => true, _ => false })) {
+      settings::text(p(), "reauthText")
     } else if no_api() {
       let d = settings::text(quota(), "detail")
       if d != "" { d } else { sf::t("web-pages.profiles.pool.noApiNote") }

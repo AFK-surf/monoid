@@ -679,7 +679,7 @@ fn profile_state_node(st : view::View, core : settings::Core, address : String, 
       let email = settings::text(pv, "email")
       let raw = settings::text(pv, "checkLine")
       let clean_check = if email != "" {
-        raw.replace("，" + email, "").replace(", " + email, "")
+        raw.replace("，" + email, "").replace(", " + email, "").replace("、" + email, "")
       } else {
         raw
       }
