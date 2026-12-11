@@ -329,10 +329,21 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
 
 ///|
 /// A settled post's options read again (card_history's, as nodes): the original card read-only in a panel (a sheet
-/// on a small screen) opened from `from`, the one chosen checked.
+/// on a small screen) opened from `from`, the one chosen checked in its disc (or the outcome text at the top of the
+/// panel when settled without choosing an option, e.g. a free-text reply or dismiss).
 fn decision_history(m : () -> sfbase::Message, from : view::View) -> Unit {
   sf::panel_nodes(sf::t("web-main.history.details"), fn(p, _) {
     let list = fn() { decision_choices(m()) }
+    let note = fn() {
+      match m().decision {
+        Some(d) if d.chosen is Option::None => d.text.unwrap_or("")
+        _ => ""
+      }
+    }
+    p.show(at_once=true, fn() { note() != "" }, fn(n) {
+      n.padding(.Is((8.0, 0.0, 8.0, 4.0)), loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+      sf::words_node(n, note, fn() { settled_line }, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/message_decision_node.pion@stillfail")
     sf::options_card_node(p, fn() { collections::arr_map(list(), fn(o) { (o.label, o.detail, o.recommended) }) }, fn() { false }, fn() { Option::None }, chosen=fn() {
       let chosen = match m().decision {
         Some(d) => d.chosen

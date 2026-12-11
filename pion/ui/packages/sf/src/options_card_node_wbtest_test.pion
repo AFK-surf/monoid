@@ -1,0 +1,102 @@
+import "collections"
+import "ui"
+
+// Options card visual separation between `recommended` (trailing badge) and `chosen` (accent disc with check) across
+// pending cards and read-only history panels, in both default and Comma looks, light and dark.
+
+fn opt_test_render(opts : Array[(String, String, Bool)], enabled : Bool, chosen : Option[Int], history : Bool, comma : Bool, dark : Bool) -> ui::Tester {
+  set_comma_look(comma)
+  set_dark(Some(dark))
+  let t = ui::Tester::new(fn(_c) { }, w=420.0, h=480.0, dark=dark, platform=0, loc="src/controls/options_card_node_wbtest_test.pion:1@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    set_comma_look(comma)
+    set_dark(Some(dark))
+    root.ground(.By(fn() { theme().p.bg }), loc="src/controls/options_card_node_wbtest_test.pion@ui") |> ignore
+    options_card_node(root, fn() { opts }, fn() { enabled }, fn() { Option::None }, chosen=fn() { chosen }, wide=true, history=history, on_pick=fn(_) { }, loc="src/controls/options_card_node_wbtest_test.pion@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  t
+}
+
+///|
+/// Number discs drawn by `options_card_node`: circular boxes sized to `option_type().disc`, sorted top-to-bottom.
+fn opt_test_discs(t : ui::Tester) -> Array[ui::Laid] {
+  let d = option_type().disc
+  let discs = collections::arr_filter(t.boxes_held(), fn(b) {
+    (b.w - d).abs() < 0.5 && (b.h - d).abs() < 0.5 && (b.radius - d / 2.0).abs() < 0.5
+  })
+  for i in 0..<discs.length() {
+    for j in (i + 1)..<discs.length() {
+      if discs[j].y < discs[i].y {
+        let tmp = discs[i]
+        discs[i] = discs[j]
+        discs[j] = tmp
+      }
+    }
+  }
+  discs
+}
+
+///|
+test "options_card_node separates recommended badge from chosen accent disc across pending and history states" {
+  let opts : Array[(String, String, Bool)] = [
+    ("先合并当前分支", "不等后续更新先在测试环境生效", false),
+    ("暂缓处理", "保持现状，无需继续操作", false),
+    ("等检查通过后再合并", "保持原有配置不变", true),
+  ]
+  let fails : Array[String] = []
+  let check = fn(ok : Bool, msg : String) { if !ok { fails.push(msg) } }
+  for look in [(false, false), (true, false), (true, true)] {
+    let (comma, dark) = look
+    let tag = "comma=\{comma},dark=\{dark}"
+    // 1. Pending: all discs neutral gray (never accent), recommended option shows 推荐 badge.
+    let pending = opt_test_render(opts, true, Option::None, false, comma, dark)
+    let p_theme = theme().p
+    let neutral = alpha(p_theme.text, 0.09)
+    let p_discs = opt_test_discs(pending)
+    check(p_discs.length() == 3, "\{tag} pending: expected 3 discs, got \{p_discs.length()}")
+    for idx in 0..<p_discs.length() {
+      check(p_discs[idx].bg == neutral, "\{tag} pending disc \{idx}: expected neutral \{neutral}, got \{p_discs[idx].bg}")
+    }
+    check(pending.find("推荐") is Some(_), "\{tag} pending: expected 推荐 badge")
+
+    // 2. History settled by free-text reply (chosen = None): no accent disc at all, 推荐 badge still shown.
+    let replied = opt_test_render(opts, false, Option::None, true, comma, dark)
+    let r_discs = opt_test_discs(replied)
+    check(r_discs.length() == 3, "\{tag} history replied: expected 3 discs, got \{r_discs.length()}")
+    for idx in 0..<r_discs.length() {
+      check(r_discs[idx].bg == neutral, "\{tag} history replied disc \{idx}: expected neutral \{neutral}, got \{r_discs[idx].bg}")
+    }
+    check(replied.find("推荐") is Some(_), "\{tag} history replied: expected 推荐 badge")
+
+    // 3. History with non-recommended option chosen (index 0): only disc 0 is accent; recommended disc 2 stays neutral.
+    let picked_other = opt_test_render(opts, false, Some(0), true, comma, dark)
+    let o_discs = opt_test_discs(picked_other)
+    check(o_discs.length() == 3, "\{tag} history picked 0: expected 3 discs, got \{o_discs.length()}")
+    if o_discs.length() == 3 {
+      check(o_discs[0].bg == p_theme.accent, "\{tag} history picked 0: disc 0 expected accent")
+      check(o_discs[1].bg == neutral, "\{tag} history picked 0: disc 1 expected neutral")
+      check(o_discs[2].bg == neutral, "\{tag} history picked 0: recommended disc 2 expected neutral")
+    }
+    check(picked_other.find("推荐") is Some(_), "\{tag} history picked 0: expected 推荐 badge")
+
+    // 4. History with recommended option chosen (index 2): only disc 2 is accent.
+    let picked_rec = opt_test_render(opts, false, Some(2), true, comma, dark)
+    let c_discs = opt_test_discs(picked_rec)
+    check(c_discs.length() == 3, "\{tag} history picked 2: expected 3 discs, got \{c_discs.length()}")
+    if c_discs.length() == 3 {
+      check(c_discs[0].bg == neutral, "\{tag} history picked 2: disc 0 expected neutral")
+      check(c_discs[1].bg == neutral, "\{tag} history picked 2: disc 1 expected neutral")
+      check(c_discs[2].bg == p_theme.accent, "\{tag} history picked 2: disc 2 expected accent")
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+  if fails.length() > 0 {
+    panic("options_card_node_wbtest: " + fails.join("; "))
+  }
+}

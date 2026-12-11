@@ -41,6 +41,7 @@ fn dec_msg(state : String) -> sfbase::Message {
   }
   let decision : codec::Json = match state {
     "answered" => codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::True), ("chosen", codec::Json::String("一起换")), ("text", codec::Json::String("你 选择了「一起换」"))]))
+    "options_replied" => codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::True), ("text", codec::Json::String("你 回复了"))]))
     "replied" => codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::True), ("text", codec::Json::String("你 已回复"))]))
     "dismissed" => codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False), ("dismissed", codec::Json::True), ("text", codec::Json::String("已忽略"))]))
     _ => codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))
@@ -511,4 +512,27 @@ test "a text card commits an Android underlined composing word when 回复 is ta
   if !(replies().length() == 1) { panic("assert_eq failed at message_decision_node_wbtest.mbt:551") }
   if !(settings::text(Some(replies()[0].1), "text") == "stillfail") { panic("assert_eq failed at message_decision_node_wbtest.mbt:552") }
   if !(t.ime_let_go() == 1) { panic("assert_eq failed at message_decision_node_wbtest.mbt:553") }
+}
+
+///|
+test "an options card settled by free-text reply shows its outcome description in its history details panel" {
+  sf::presenters_reset()
+  rows_reset()
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let calls : Array[(String, codec::Json)] = []
+  let m = signals::signal(dec_msg("options_replied"))
+  let t = dec_new_row(760.0, dec_src(doing, calls), fn() { m.get() })
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="你 回复了 · " + sf::t("web-main.history.details"))
+  t.run_for(ui::move_most_ms)
+  if !(sf::presenting()) { panic("expected details panel open for replied options card") }
+  if !(t.find("这次只改列表，截图下次再说") is Some(_)) { panic("expected option 1 detail in history panel") }
+  if !(t.find("把首页和聊天页的截图都更新") is Some(_)) { panic("expected option 2 detail in history panel") }
+  if !(t.find("推荐") is Some(_)) { panic("expected 推荐 badge in history panel") }
+  // Outcome text appears both on the trigger beneath the post and as the history panel's description.
+  let replied_hits = collections::arr_filter(t.words(), fn(x) { x.0 == "你 回复了" })
+  if !(replied_hits.length() >= 2) { panic("expected 你 回复了 in history panel description, got \{replied_hits.length()}") }
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  (match dec_audit(t, "options replied history") { Ok(v) => v, Err(e) => panic((e).to_string()) })
 }

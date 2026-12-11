@@ -986,7 +986,11 @@ fn options_most(options : Array[(String, String, Bool)], ot : OptionType, wide :
   }
   let mut words = 0.0
   for o in options {
-    words = dmax(words, ui::text_advance(o.0, size=ot.label, weight=500))
+    let mut label_w = ui::text_advance(o.0, size=ot.label, weight=500)
+    if o.2 {
+      label_w += 6.0 + ui::text_advance(option_recommended_word(), size=theme().t.caption, weight=500) + 10.0
+    }
+    words = dmax(words, label_w)
     words = dmax(words, ui::text_advance(o.1, size=ot.detail, weight=400))
   }
   // (the card's inset each side, the row's number in by 8 and 12 after it, the row's 12 at its end)

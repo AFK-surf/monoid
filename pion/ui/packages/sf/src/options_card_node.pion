@@ -6,18 +6,31 @@ import "ui"
 import "view"
 
 // A card of options (options_card's) as a node of the window's tree, made once: each option a row to be pressed, its
-// number in a disc, its label and what it leads to; the one being sent turning at its row's end, the one picked a
-// check in its disc, the rest half there once none may be pressed, each over dur_ms from the moment that changed
-// (a control answering); read-only with a check beside the one chosen where it is a card's history. Its measures,
-// grounds and corners options_card's (parts.mbt), the same on every screen as there.
+// number in a neutral disc, its label (with a compact 推荐 badge when recommended) and what it leads to; the one being
+// sent turning at its row's end, the one picked a check in its accent disc, the rest half there once an option is picked
+// or none may be pressed, each over dur_ms from the moment that changed (a control answering); read-only with the same
+// accent check disc on the one chosen (and neutral discs everywhere when settled without picking an option) where it is
+// a card's history. Its measures, grounds and corners options_card's (parts.mbt), the same on every screen as there.
+
+///|
+/// Built-in/translated word for a recommended option badge ("推荐" / "Recommended").
+fn option_recommended_word() -> String {
+  let s = t("common.recommended")
+  if s == "common.recommended" {
+    default_words("common.recommended", [])
+  } else {
+    s
+  }
+}
 
 ///|
 /// A card of options in `parent` (options_card's, as nodes): `options` each its label, its detail, whether recommended,
 /// as they are said; pressed while `enabled` and none is `busy` (the one being answered: a spinner at its row's end),
-/// `on_pick` told its place as it is; `chosen` a check in its disc where its number was (answered). `wide`: under a
-/// post, as wide as what it says (460 at least) and no wider than where it is; else as wide as where it is. Unless
+/// `on_pick` told its place as it is; `chosen` a check in its accent disc where its number was (answered). `wide`: under
+/// a post, as wide as what it says (460 at least) and no wider than where it is; else as wide as where it is. Unless
 /// `history`, sits on the unified iOS 27 Liquid Glass card surface (`ask_glass_surface_decorate`); `history`: the
-/// original choices read-only and whole, a check beside the one chosen, no ground or padding of its own (its presenter's). The node.
+/// original choices read-only, the chosen option checked in its accent disc with unchosen rows dimmed, or all neutral
+/// when settled without choosing an option, no ground or padding of its own (its presenter's). The node.
 
 pub fn options_card_node(parent : view::View, options : () -> Array[(String, String, Bool)], enabled : () -> Bool, busy : () -> Option[Int], chosen? : () -> Option[Int], wide? : Bool, history? : Bool, on_pick? : (Int) -> Unit, loc~ : String = "") -> view::View {
   let chosen = match chosen { Some(x) => x, None => fn() { Option::None } }
@@ -51,10 +64,11 @@ pub fn options_card_node(parent : view::View, options : () -> Array[(String, Str
 }
 
 ///|
-/// Option `i` of options_card_node's (`i` its place and `o` what it says, as they are) in `r`: a row pressed while `free` (its ground under a mouse,
-/// its ripple), its number's disc (the accent where recommended; a check over the number once it is `chosen`, the
-/// disc going to the accent with it), its label and detail; turning at its end while it is `busy`; half there once
-/// none may be pressed but it; read-only with its check after it in a history.
+/// Option `i` of options_card_node's (`i` its place and `o` what it says, as they are) in `r`: a row pressed while `free`
+/// (its ground under a mouse, its ripple), its number's neutral disc (turning accent with a check once it is `chosen`, in
+/// both live cards and read-only history), its label with a trailing 推荐 badge when recommended (accented while pending,
+/// neutral in history), and detail; turning at its end while it is `busy`; half there once another option is chosen or
+/// none may be pressed.
 
 fn option_row_node(r : view::View, i : () -> Int, o : () -> (String, String, Bool), enabled : () -> Bool, busy : () -> Option[Int], chosen : () -> Option[Int], free : () -> Bool, history : Bool, on_pick : Option[(Int) -> Unit], loc~ : String = "") -> Unit {
   let fill = fn(row : view::View) {
@@ -65,9 +79,10 @@ fn option_row_node(r : view::View, i : () -> Int, o : () -> (String, String, Boo
     // (under a mouse's pointer its row's ground, in any layout)
     let hot = fn() { ui::pointing() is .Mouse && free() && lit_node(row) }
     row.radius(.Is(look_corner(option_row_corner)), loc="src/controls/options_card_node.pion@ui").ground(.By(fn() { if hot() { theme().p.hover } else { 0L } }), loc="src/controls/options_card_node.pion@ui") |> ignore
-    // (the one picked, answered: a check in its disc where its number was, on the accent; the rest half there, the
-    // one being sent turning at its end: each over dur_ms from the moment it changed, as a control answers)
-    let picked_here = fn() { !history && chosen() == Some(i()) }
+    // (the one picked, answered: a check in its disc where its number was, on the accent; the rest half there once an
+    // option is picked or none may be pressed, the one being sent turning at its end: each over dur_ms from the moment
+    // it changed, as a control answers)
+    let picked_here = fn() { chosen() == Some(i()) }
     let there_of = fn() { if history || enabled() || chosen() == Some(i()) { 1.0 } else { 0.5 } }
     let there = motion::NodeWay::new(signals::untracked(there_of))
     let ticked = motion::NodeWay::new(if signals::untracked(picked_here) { 1.0 } else { 0.0 })
@@ -76,7 +91,7 @@ fn option_row_node(r : view::View, i : () -> Int, o : () -> (String, String, Boo
     row.reacts(picked_here, fn(on) { ticked.go_ms(row, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/options_card_node.pion@ui") })
     row.reacts(fn() { busy() == Some(i()) }, fn(on) { turning.go_ms(row, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/options_card_node.pion@ui") })
     row.alpha(.By(fn() { there.shown(row) }), loc="src/controls/options_card_node.pion@ui") |> ignore
-    // its number's disc
+    // its number's disc (neutral until chosen, accent with white check when chosen)
     row.box(fn(disc) {
       style_node(disc, fn() {
         let d = option_type().disc
@@ -86,14 +101,10 @@ fn option_row_node(r : view::View, i : () -> Int, o : () -> (String, String, Boo
       .radius(.By(fn() { option_type().disc / 2.0 }), loc="src/controls/options_card_node.pion@ui")
       .ground(.By(fn() {
         let t = theme()
-        if o().2 {
-          t.p.accent
-        } else {
-          mix_seen(t.p.accent, ticked.shown(disc), alpha(t.p.text, 0.09))
-        }
+        mix_seen(t.p.accent, ticked.shown(disc), alpha(t.p.text, 0.09))
       }), loc="src/controls/options_card_node.pion@ui")
       |> ignore
-      let color = fn() { if o().2 { 0xFFFFFFFFL } else { theme().p.muted } }
+      let color = fn() { theme().p.muted }
       // (its number: an icon's for the first six, its words after)
       let number = disc.box(fn(n) {
         n.pick(fn() { i() < 6 }, fn(k, drawn) {
@@ -122,18 +133,40 @@ fn option_row_node(r : view::View, i : () -> Int, o : () -> (String, String, Boo
       }, loc="src/controls/options_card_node.pion@ui")
     }, loc="src/controls/options_card_node.pion@ui")
     |> ignore
-    // its label and what it leads to
+    // its label (with trailing 推荐 badge when recommended) and what it leads to
     row.box(fn(col) {
       style_node(col, fn() { option_words_room() }, in_row=true, loc="src/controls/options_card_node.pion@ui")
-      col.box(fn(w) {
-        w
-        .words(.By(fn() { o().0 }), loc="src/controls/options_card_node.pion@ui")
-        .words_look(.By(fn() {
-          let ot = option_type()
-          view::WordsLook::{ ..view::words_plain, size: ot.label, weight: 500, line: ot.label_line }
-        }), loc="src/controls/options_card_node.pion@ui")
-        .ink(.By(fn() { theme().p.text }), loc="src/controls/options_card_node.pion@ui")
+      col.box(fn(head) {
+        head
+        .row(.Is(true), loc="src/controls/options_card_node.pion@ui")
+        .wraps(.Is(Some(4.0)), loc="src/controls/options_card_node.pion@ui")
+        .gap(.Is(6.0), loc="src/controls/options_card_node.pion@ui")
+        .lines_up(.Is(Some(.Middle)), loc="src/controls/options_card_node.pion@ui")
         |> ignore
+        head.box(fn(w) {
+          w
+          .shrink(.Is(1.0), loc="src/controls/options_card_node.pion@ui")
+          .min_width(.Is(Some(0.0)), loc="src/controls/options_card_node.pion@ui")
+          .words(.By(fn() { o().0 }), loc="src/controls/options_card_node.pion@ui")
+          .words_look(.By(fn() {
+            let ot = option_type()
+            let weight = if history && picked_here() { 600 } else { 500 }
+            view::WordsLook::{ ..view::words_plain, size: ot.label, weight: weight, line: ot.label_line }
+          }), loc="src/controls/options_card_node.pion@ui")
+          .ink(.By(fn() {
+            let p = theme().p
+            if history && chosen() is Some(_) && !picked_here() {
+              p.muted
+            } else {
+              p.text
+            }
+          }), loc="src/controls/options_card_node.pion@ui")
+          |> ignore
+        }, loc="src/controls/options_card_node.pion@ui")
+        |> ignore
+        head.show(at_once=true, fn() { o().2 }, fn(b) {
+          badge_node(b, option_recommended_word, tone=if history { .Neutral } else { .Accented }, loc="src/controls/options_card_node.pion@ui") |> ignore
+        }, loc="src/controls/options_card_node.pion@ui")
       }, loc="src/controls/options_card_node.pion@ui")
       |> ignore
       col.show(fn() { o().1 != "" }, fn(w) {
@@ -161,13 +194,6 @@ fn option_row_node(r : view::View, i : () -> Int, o : () -> (String, String, Boo
       }, loc="src/controls/options_card_node.pion@ui")
       |> ignore
     }, loc="src/controls/options_card_node.pion@ui")
-    // (read-only: the one chosen checked after its words)
-    if history {
-      row.show(fn() { chosen() == Some(i()) }, fn(c) {
-        style_node(c, fn() { ui::style(h=.Fixed(option_type().label_line), justify=.JCenter) }, loc="src/controls/options_card_node.pion@ui")
-        icon_node(c, "check", 14.0, .By(fn() { theme().p.accent }), loc="src/controls/options_card_node.pion@ui") |> ignore
-      }, loc="src/controls/options_card_node.pion@ui")
-    }
   }
   match on_pick {
     Some(f) if !history =>
