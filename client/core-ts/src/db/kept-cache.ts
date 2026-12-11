@@ -17,6 +17,8 @@ const FILE_SHOWN_EVERY = 86_400_000;
 /// to MD_KEPT_TO of it past that, when one was shown noted at most once in MD_SHOWN_EVERY.
 const MD_KEPT = 32 * 1024 * 1024;
 const MD_KEPT_TO = 0.8;
+/// Maximum rows evicted from `md_kept` per cooperative flush turn.
+const MD_EVICT_PAGE = 128;
 /// How many trees one statement reads (`keptMdMany`): under SQLite's bound on a statement's parameters.
 const MD_MANY = 200;
 
@@ -41,6 +43,7 @@ export class KeptCacheStore {
   #mdKept = false;
   #mdKeptEver = false;
   #mdSize: number | null = null;
+  #mdEvicting = false;
   /// Whether `log_bytes` is kept (schema.ts ensureLogBytes).
   #logBytes = false;
   /// The tables whose every station's logs are counted in `log_bytes` (`countLogsStep`), as far as this core knows.
@@ -73,6 +76,8 @@ export class KeptCacheStore {
     this.#keptOf.clear();
     // (what was counted in it is not either)
     this.#logsCounted.clear();
+    this.#mdSize = null;
+    this.#mdEvicting = false;
   }
 
   forgetStation(station: string): void {
@@ -83,6 +88,7 @@ export class KeptCacheStore {
     if (this.#mdKept) {
       this.#env.sql.run("DELETE FROM md_kept WHERE station = ?", [station]);
       this.#mdSize = null;
+      this.#mdEvicting = false;
     }
   }
 
@@ -255,20 +261,35 @@ export class KeptCacheStore {
     this.flushMd(station, [{ of, key, json, at, ...(replaces === undefined ? {} : { replaces }) }], []);
   }
 
+  /// Whether `md_kept` still has cooperative eviction pages left to run in subsequent turns.
+  mdEvicting(): boolean {
+    return this.#mdEvicting;
+  }
+
   /// What was read and shown of a station's trees since the last flush, written in one transaction: the trees read
   /// (`puts`, each in place of the one it `replaces`), those shown again (`touches`: when, for MD_SHOWN_EVERY's
-  /// order of what goes past MD_KEPT); past MD_KEPT, the least lately shown go, once at its end.
-  flushMd(station: string, puts: readonly MdPut[], touches: readonly { key: string; at: number }[]): void {
-    if (this.#env.readOnly || (puts.length === 0 && touches.length === 0)) return;
+  /// order of what goes past MD_KEPT); past MD_KEPT, evicts at most one bounded page (`MD_EVICT_PAGE`) per turn
+  /// when `allowEvict` is true and returns whether further cooperative eviction turns remain.
+  flushMd(station: string, puts: readonly MdPut[], touches: readonly { key: string; at: number }[], allowEvict = true): boolean {
+    if (this.#env.readOnly || this.#env.full() || this.#env.failed()) {
+      this.#mdEvicting = false;
+      return false;
+    }
+    const doEvict = allowEvict && this.#mdEvicting;
+    if (puts.length === 0 && touches.length === 0 && !doEvict) return false;
+    let completed = false;
     this.#env.write(() => {
-      if (!this.#mdKept) {
+      if (!this.#mdKept && (puts.length > 0 || touches.length > 0)) {
         ensureMdKept(this.#env.sql, this.#logBytes, !this.#mdKeptEver);
         this.#mdKept = true;
         this.#mdKeptEver = true;
       }
       const put = new Set(puts.map((p) => p.key));
       for (const t of touches) if (!put.has(t.key)) this.#env.sql.run("UPDATE md_kept SET used = ? WHERE station = ? AND key = ?", [t.at, station, t.key]);
-      if (puts.length === 0) return;
+      if (puts.length === 0 && !doEvict) {
+        completed = true;
+        return;
+      }
       // (what all of them take, counted once and then kept count of: a tree is kept with each reply read)
       // (of their counts where every station's are kept, `log_bytes`: a row a chat or agent, not every tree read whole)
       this.#mdSize ??= Number(this.#env.sql.all(this.#mdCounted() ? "SELECT coalesce(sum(bytes), 0) FROM log_bytes WHERE tbl = 'md_kept'" : "SELECT coalesce(sum(size), 0) FROM md_kept")[0]?.[0] ?? 0);
@@ -282,13 +303,48 @@ export class KeptCacheStore {
         this.#env.sql.run("INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, ?, ?, ?, ?)", [station, p.key, p.of, p.json.length, p.at, p.json]);
         this.#mdSize += p.json.length - was;
       }
-      if (this.#mdSize <= MD_KEPT) return;
-      for (const r of this.#env.sql.all("SELECT station, key, size FROM md_kept ORDER BY used")) {
-        if (this.#mdSize <= MD_KEPT * MD_KEPT_TO) break;
-        this.#env.sql.run("DELETE FROM md_kept WHERE station = ? AND key = ?", [r[0], r[1]]);
-        this.#mdSize -= Number(r[2] ?? 0);
+      if (this.#mdSize > MD_KEPT) this.#mdEvicting = true;
+      if (allowEvict && this.#mdEvicting) {
+        const target = MD_KEPT * MD_KEPT_TO;
+        if (this.#mdSize <= target) {
+          this.#mdEvicting = false;
+        } else {
+          const rows = this.#env.sql.all("SELECT station, key, size FROM md_kept WHERE used >= -9007199254740991 ORDER BY used LIMIT ?", [MD_EVICT_PAGE]);
+          const byStation = new Map<string, string[]>();
+          let evicted = 0;
+          for (const r of rows) {
+            if (this.#mdSize <= target) break;
+            const evSt = String(r[0]);
+            const evKey = String(r[1]);
+            this.#mdSize -= Number(r[2] ?? 0);
+            evicted += 1;
+            let ks = byStation.get(evSt);
+            if (ks === undefined) {
+              ks = [];
+              byStation.set(evSt, ks);
+            }
+            ks.push(evKey);
+          }
+          for (const [evSt, keys] of byStation) {
+            for (let off = 0; off < keys.length; off += 200) {
+              const chunk = keys.slice(off, off + 200);
+              const ph = chunk.map(() => "?").join(", ");
+              this.#env.sql.run(`DELETE FROM md_kept WHERE station = ? AND key IN (${ph})`, [evSt, ...chunk]);
+            }
+          }
+          if (this.#mdSize <= target || rows.length < MD_EVICT_PAGE || evicted === 0) {
+            this.#mdEvicting = false;
+          }
+        }
       }
+      completed = true;
     });
+    if (!completed || this.#env.full() || this.#env.failed()) {
+      this.#mdSize = null;
+      this.#mdEvicting = false;
+      return false;
+    }
+    return this.#mdEvicting;
   }
 
   // ── cache usage and per-chat eviction ──
@@ -466,6 +522,7 @@ export class KeptCacheStore {
       if (this.#mdKept) {
         for (const of of [`t:${thread}`, ...sessions.map((s) => `s:${s}`)]) this.#env.sql.run("DELETE FROM md_kept WHERE station = ? AND of = ?", [station, of]);
         this.#mdSize = null;
+        this.#mdEvicting = false;
       }
     });
   }

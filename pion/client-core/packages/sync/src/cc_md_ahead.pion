@@ -91,8 +91,13 @@ pub fn ClientCore::md_fresh_chars(self : ClientCore) -> Int64 {
 }
 
 /// Flush all pending `md_kept` and `log_use` writes across every station's `MdStore`.
-pub fn ClientCore::flush_all_md_stores(self : ClientCore) -> Unit {
-  self.md_stores.flush_all()
+pub fn ClientCore::flush_all_md_stores(self : ClientCore, allow_evict : Bool = true) -> Unit {
+  self.md_stores.flush_all(allow_evict=allow_evict)
+}
+
+/// Whether `md_kept` still has cooperative eviction pages left to run in subsequent turns.
+pub fn ClientCore::md_evicting(self : ClientCore) -> Bool {
+  self.md_stores.evicting()
 }
 
 /// Whether `MdAhead` has queued Markdown items waiting to be pre-parsed.
@@ -376,7 +381,7 @@ pub fn ClientCore::md_ahead_thread(
 /// Synchronously pre-parse and flush at most one batch (`MD_AHEAD_STEP = 8`, `MD_STEP_CHARS` read afresh) of queued
 /// Markdown items, giving way before each while `yield_now` says the app's messages wait (none read then). Returns
 /// `true` if more items remain in the queue for a subsequent host turn.
-pub fn ClientCore::md_ahead_step(self : ClientCore, yield_now : () -> Bool = fn() { false }) -> Bool {
+pub fn ClientCore::md_ahead_step(self : ClientCore, yield_now : () -> Bool = fn() { false }, allow_evict : Bool = true) -> Bool {
   let rem = self.md_ahead.remaining()
   if rem == 0 {
     if self.md_ahead.queue.length() > 0 {
@@ -439,7 +444,7 @@ pub fn ClientCore::md_ahead_step(self : ClientCore, yield_now : () -> Bool = fn(
   }
   let st_keys = touched_stations.keys()
   if st_keys.length() > 0 {
-    match self.md_stores.flush_stations(st_keys) {
+    match self.md_stores.flush_stations(st_keys, allow_evict=allow_evict) {
       sql::SqlResult::Err(_) => self.md_ahead.upgrade = None
       _ => ()
     }
