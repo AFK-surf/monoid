@@ -541,19 +541,23 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
   });
 }
 
-/// The Hub's timers as this case scales them down (production: request 30 s, ping 25 s, probe grace 5 s, `hub_wire.pion`).
-const HALF_DEAD = { req: 600, ping: 400, grace: 400 };
+/// The Hub's timers as this case scales them down (production: ping 25 s, probe grace 5 s, `hub_wire.pion`). The request
+/// deadline stays the production 30 s: scaled down, it starts before the read's OPEN is written (`route_k`'s budget,
+/// `exchange_k`'s head deadline), so a slow core gives the read up before its OPEN goes up the socket, and the
+/// swallowed OPENs of other reads put the socket under suspicion, where no new read is handed to it. The head deadline's
+/// path (`suspect_on_timeout`) is held on a virtual clock by `timeout_budget_chain_test.pion`.
+const HALF_DEAD = { ping: 400, grace: 400 };
 /// The most wall clock from the socket's upstream dying to the core closing it, and to the read asked meanwhile settling
-/// on the P2P link: a keepalive's probe and its grace (about 800 ms) with room for a loaded runner; measured 810-925 ms.
-/// A socket found only after several probes, or a read left on the production 30 s deadline, goes past it; one ended
-/// by its scaled request deadline instead is told by its `hub_timeout`.
+/// on the P2P link: a probe unanswered for a whole ping, a second one and its grace (at most about 1.2 s) with room
+/// for a loaded runner; measured 0.9-1.3 s. A socket found only after several probes, or a read left on its 30 s
+/// deadline, goes past it.
 const HALF_DEAD_FOUND_MS = 2500;
 /// The most wall clock from the upstream dying to a read served end to end on a replacement socket: found, a fresh
 /// grant, a new socket's handshake and /events, and the read; measured 2.8-3.0 s.
 const HALF_DEAD_RECOVERED_MS = 5000;
 
 function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
-  test("live contract: with the Hub's timers scaled down (ping 400 ms, probe grace 400 ms, request 600 ms), an asymmetric half-dead Hub socket (upstream silent, downstream still dripping) is closed by the real shell's core when its probe goes unanswered, the read asked meanwhile handed to the P2P link as it closes (never a hub_timeout), and the socket replaced, binary and never duplex", { timeout: 20_000 }, async (t) => {
+  test("live contract: with the Hub's timers scaled down (ping 400 ms, probe grace 400 ms), an asymmetric half-dead Hub socket (upstream silent, downstream still dripping) is closed by the real shell's core when its probe goes unanswered, the read asked meanwhile handed to the P2P link as it closes (never a hub_timeout), and the socket replaced, binary and never duplex", { timeout: 20_000 }, async (t) => {
     const station = "a".repeat(64);
     let hubUrl = "";
     let tokenFetches = 0;
@@ -685,7 +689,6 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
     seedHubAccount(dataDir);
     const core = new Core(dataDir, origin, {
       STILLFAIL_E2E_USE_MESH: "1",
-      STILLFAIL_E2E_HUB_REQ_MS: String(HALF_DEAD.req),
       STILLFAIL_E2E_HUB_PING_MS: String(HALF_DEAD.ping),
       STILLFAIL_E2E_HUB_GRACE_MS: String(HALF_DEAD.grace),
       LIVE_CONTRACT_SHELL_OPS: opsLog,
@@ -736,8 +739,8 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
     assert.ok(bad.deadPings >= 1, `probes went up unanswered (${bad.deadPings}) and the drips did not clear them`);
     // 2. Found out by its probe and grace (scaled down here), within the bound.
     assert.ok(found <= HALF_DEAD_FOUND_MS, `the half-dead socket was closed ${found} ms after its upstream died (bound ${HALF_DEAD_FOUND_MS} ms)`);
-    // 3. The read asked meanwhile settles as the socket is closed, not at its own request deadline: it is handed to the
-    // P2P link at once (`hub_can_fallback`), which this made-up station has none of, so it is refused there, never
+    // 3. The read asked meanwhile settles as the socket is closed, not at its own 30 s request deadline: it is handed to
+    // the P2P link at once (`hub_can_fallback`), which this made-up station has none of, so it is refused there, never
     // with `hub_timeout`; on a real station that link answers it (pion/station-host/tests/e2e/core-station.test.ts).
     const answered = await peek;
     const took = Date.now() - asked;

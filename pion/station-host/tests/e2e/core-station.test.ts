@@ -82,12 +82,14 @@ test("a chat open while its turn runs is told as the turn ends", { skip: off, ti
 });
 
 // A Hub socket whose upstream died while its downstream still drips (asymmetric half-dead): what the core asks meanwhile
-// goes up into nothing. The core, its Hub timers shortened as `HubClientPool::set_timeouts` takes them from the build,
-// must find the socket out by its unanswered probes (the drips never standing in for an answer) and carry the read on
-// the real P2P link to this host, answered as the station answers it, well inside a bound, never its 30 s deadline.
+// goes up into nothing. The core, its Hub probes shortened as `HubClientPool::set_timeouts` takes them from the build
+// (its request deadline left at 30 s, so a slow core still sends the read up the socket: live-contract-hub.mjs
+// `HALF_DEAD`), must find the socket out by its unanswered probes (the drips never standing in for an answer) and
+// carry the read on the real P2P link to this host, answered as the station answers it, well inside a bound, never its
+// 30 s deadline.
 test("a half-dead Hub socket is found out and the read asked meanwhile is answered by the station over P2P within a bounded wall clock", { skip: off, timeout: 120_000 }, async () => {
   const hub = new Hub();
-  const w = await coreAndStation(coreBin, undefined, { hub, env: { STILLFAIL_E2E_HUB_REQ_MS: "600", STILLFAIL_E2E_HUB_PING_MS: "400", STILLFAIL_E2E_HUB_GRACE_MS: "400" } });
+  const w = await coreAndStation(coreBin, undefined, { hub, env: { STILLFAIL_E2E_HUB_PING_MS: "400", STILLFAIL_E2E_HUB_GRACE_MS: "400" } });
   w.core.send({ id: 11, subscribe: { topic: "stations", scope: WS } });
   await w.core.until(11, (v) => Array.isArray(v) && v[0]?.online === true, "the station up");
   await hub.until(() => hub.conns.some((c) => c.pings >= 1 && !c.closed), "a Hub socket up, its probes answered");
