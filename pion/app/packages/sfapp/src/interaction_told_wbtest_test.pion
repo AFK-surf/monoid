@@ -1,0 +1,132 @@
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+// An interaction that waited for the core, told once every wait it began was over (sfbase's interaction_timing,
+// client.metric `interaction`): a press opening a station's page that waits for what it shows (press_wait), a page
+// pushed that waits for what it reads before it slides in (the narrow shell's stack), each how long from its moment,
+// through which waits, whether one was cut by its most and the topics it still waited for; nothing told of one that
+// waited for nothing.
+
+///|
+/// A window (`wide`: 1280 × 800, else 390 × 844, over the stations' place) at rest over the settings' fixture answered
+/// through the app's client, what `late` names that late (each else at once), as the app opens (gates_opens); and what
+/// is told of each interaction from then on.
+fn interaction_tester(wide : Bool, late : (String) -> Double) -> (ui::Tester, sfbase::Source, Array[sfbase::InteractionTiming]) {
+  new_run()
+  if !wide {
+    sfbase::app.nav.replace(.Place("stations"))
+  }
+  let src : sfbase::Source = sfbase::Source::{ ..sffixture::round_trip_again(sffixture::fixture("settings"), 0.0, late=fn(name, _) { late(name) }), reads_ahead: fn() { true }, gates_opens: fn() { true } }
+  let (w, h) = if wide { (1280.0, 800.0) } else { (390.0, 844.0) }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, loc="src/sfapp/interaction_told_wbtest_test.pion:22@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  let told : Array[sfbase::InteractionTiming] = []
+  // (after the Tester: it starts the app as at the start, reset)
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  (t, src, told)
+}
+
+///|
+/// The station Willow's page opened by a press on `t`'s window, then run till long past any wait.
+fn interaction_station_pressed(t : ui::Tester, src : sfbase::Source) -> Unit {
+  let ws = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { (sfbase::settings_core(src, ws).push)(settings::Route::Station("ws1/st1")) })
+  t.run_for(page_local_ms * 2.0)
+}
+
+///|
+/// A page pushed on `t`'s stack, then run till long past any wait.
+fn interaction_pushed(t : ui::Tester, p : sfbase::Page) -> Unit {
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::app.nav.push(p) })
+  t.run_for(page_local_ms * 2.0)
+}
+
+///|
+/// What a station's page reads as it opens, 40 ms late (its screens asked once the station is answered: two in a row).
+fn interaction_station_late(name : String) -> Double {
+  if (match name { "station" | "screens" | "terminals" | "resources" | "stationNet" => true, _ => false }) {
+    open_late_ms
+  } else {
+    0.0
+  }
+}
+
+///|
+test "a press opening a station's page over a core 40 ms late is told once, as long as its wait, not cut, on 小屏 and 大屏" {
+  for wide in [false, true] {
+    let at = if wide { "大屏" } else { "小屏" }
+    let (t, src, told) = interaction_tester(wide, interaction_station_late)
+    interaction_station_pressed(t, src)
+    sfbase::interaction_timing.v = Option::None
+    if told.length() != 1 {
+      panic("\{at}: one interaction told: \{told.length()}")
+    }
+    let i = told[0]
+    if !i.via.starts_with("press") || i.cut || i.cancelled || i.untold != "" {
+      panic("\{at}: a press answered: \{i.via} cut \{i.cut} cancelled \{i.cancelled} untold \{i.untold}")
+    }
+    if i.ready_ms < open_late_ms || i.ready_ms >= sf::open_hold_ms {
+      panic("\{at}: as long as the core was late, within its most: \{i.ready_ms}")
+    }
+    if !wide && i.page != "Place stations" {
+      panic("\{at}: the page pressed in: \{i.page}")
+    }
+  }
+}
+
+///|
+test "a press whose station's screens the core never answers is told cut, as long as its most" {
+  for wide in [false, true] {
+    let at = if wide { "大屏" } else { "小屏" }
+    let (t, src, told) = interaction_tester(wide, fn(name) { if name == "screens" { station_never_ms } else { interaction_station_late(name) } })
+    interaction_station_pressed(t, src)
+    sfbase::interaction_timing.v = Option::None
+    if told.length() != 1 {
+      panic("\{at}: one interaction told: \{told.length()}")
+    }
+    let i = told[0]
+    if !i.via.starts_with("press") || !i.cut || i.cancelled {
+      panic("\{at}: cut by its most: \{i.via} cut \{i.cut} cancelled \{i.cancelled}")
+    }
+    if i.ready_ms < sf::open_hold_ms - 1.0 {
+      panic("\{at}: as long as its most: \{i.ready_ms}")
+    }
+  }
+}
+
+///|
+test "a page pushed on 小屏 that waits for what it reads is told as the stack's wait, and cut with what it still waited for where the core never answers" {
+  let (t, _, told) = interaction_tester(false, fn(name) { if name == "usage" { open_late_ms } else { 0.0 } })
+  interaction_pushed(t, sfbase::Page::Setting(settings::Route::Usage))
+  sfbase::interaction_timing.v = Option::None
+  if told.length() != 1 || told[0].via != "stack" || told[0].cut || told[0].page != "Setting Usage" {
+    panic("one, the stack's, not cut: \{told.length()}")
+  }
+  if told[0].ready_ms < open_late_ms || told[0].ready_ms >= page_local_ms {
+    panic("as long as the core was late: \{told[0].ready_ms}")
+  }
+  let (t, _, told) = interaction_tester(false, fn(name) { if name == "usage" { station_never_ms } else { 0.0 } })
+  interaction_pushed(t, sfbase::Page::Setting(settings::Route::Usage))
+  sfbase::interaction_timing.v = Option::None
+  if told.length() != 1 || told[0].via != "stack" || !told[0].cut || told[0].untold != "usage" {
+    panic("one, the stack's, cut, still waiting for usage: \{told.length()}")
+  }
+  if told[0].ready_ms < page_local_ms - 1.0 {
+    panic("as long as a page opening waits at most: \{told[0].ready_ms}")
+  }
+}
+
+///|
+test "a page pushed whose reads the core has answered waits for nothing and tells nothing" {
+  let (t, _, told) = interaction_tester(false, fn(_) { 0.0 })
+  interaction_pushed(t, sfbase::Page::Setting(settings::Route::Usage))
+  sfbase::interaction_timing.v = Option::None
+  if told.length() != 0 {
+    panic("nothing told: \{told.length()}")
+  }
+}

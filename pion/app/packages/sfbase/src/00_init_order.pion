@@ -8217,6 +8217,12 @@ fn provider_badge() -> ui::Style {
 // origin: workspace_switch.mbt:22:5:35:35
 pub let switch_wait_ms : Double = 300.0
 
+pub let interaction_timing : signals::Ref[Option[(InteractionTiming) -> Unit]] = signals::ref_new(Option::None)
+
+let interaction_now : signals::Ref[Option[Interaction]] = signals::ref_new(Option::None)
+
+let interaction_most_ms : Double = 60000.0
+
 // origin: workspace_switch.mbt:41:1:48:60
 let opening_pictures : signals::Ref[(String) -> Bool] = signals::ref_new(fn(_) { false })
 

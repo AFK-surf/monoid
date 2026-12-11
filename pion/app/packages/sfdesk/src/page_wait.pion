@@ -11,16 +11,29 @@ import "view"
 struct PageWait {
   mut shown : signals::Signal[(Int, Int)]
   mut due : () -> Unit
+  // (the stay whose wait is timed as a wait of the interaction under way, sfbase's interaction_wait_began; none (-1, -1))
+  mut timed : (Int, Int)
 }
 
 ///|
 fn page_wait() -> PageWait {
-  PageWait::{ shown: signals::signal((-1, -1), same=fn(a, b) { a == b }), due: fn() { } }
+  PageWait::{ shown: signals::signal((-1, -1), same=fn(a, b) { a == b }), due: fn() { }, timed: (-1, -1) }
+}
+
+///|
+/// The timed wait of `stay` over (sfbase's interaction_wait_ended): `cut` shown as it was by its most, `cancelled` left
+/// for another or let go; nothing where that stay's wait is not timed.
+fn PageWait::timed_end(self : PageWait, stay : (Int, Int), cut : Bool, cancelled : Bool) -> Unit {
+  if self.timed.0 >= 0 && self.timed == stay {
+    self.timed = (-1, -1)
+    sfbase::interaction_wait_ended(cut, cancelled, [])
+  }
 }
 
 ///|
 /// Its wait called off, nothing shown yet (a run begun, its node let go).
 fn PageWait::reset(self : PageWait) -> Unit {
+  self.timed_end(self.timed, false, true)
   (self.due)()
   self.due = fn() { }
   self.shown.set((-1, -1))
@@ -36,10 +49,11 @@ fn PageWait::shows_top(self : PageWait) -> Bool {
 ///|
 /// The page on top shown (stay `stay`, still the one on top), at the moment of what said so: what was kept in its place
 /// let go, its wait called off. Once.
-fn PageWait::shows(self : PageWait, stay : (Int, Int)) -> Unit {
+fn PageWait::shows(self : PageWait, stay : (Int, Int), cut? : Bool) -> Unit {
   if sfbase::app.nav.top_stay() != stay || self.shown.get() == stay {
     return
   }
+  self.timed_end(stay, cut.unwrap_or(false), false)
   (self.due)()
   self.due = fn() { }
   self.shown.set(stay)
@@ -64,6 +78,8 @@ fn PageWait::follow(self : PageWait, v : view::View, ready : (sfbase::Page) -> B
   v.reacts(fn() { current.get().0 }, fn(stay) {
     (self.due)()
     self.due = fn() { }
+    // (another come on top while one waited: that one's wait given up)
+    self.timed_end(self.timed, false, true)
     let before = self.shown.get()
     if before == stay {
       return
@@ -76,7 +92,10 @@ fn PageWait::follow(self : PageWait, v : view::View, ready : (sfbase::Page) -> B
       return
     }
     sfbase::app.nav.flat_keep(if before.0 >= 0 { Some(before) } else { Option::None })
-    self.due = v.at_moment(v.cause_at() + most(), fn() { self.shows(stay) }, loc="src/sfdesk/page_wait.pion@stillfail")
+    if sfbase::interaction_wait_began("pane", sfbase::app.nav.top()) {
+      self.timed = stay
+    }
+    self.due = v.at_moment(v.cause_at() + most(), fn() { self.shows(stay, cut=true) }, loc="src/sfdesk/page_wait.pion@stillfail")
   })
   // (what the core gives the page on top, at that answer's moment)
   v.reacts(fn() { current.get() }, fn(told) {
@@ -88,6 +107,7 @@ fn PageWait::follow(self : PageWait, v : view::View, ready : (sfbase::Page) -> B
   v.owns(fn() {
     (self.due)()
     self.due = fn() { }
+    self.timed_end(self.timed, false, true)
     sfbase::app.nav.flat_owned(false)
   })
   |> ignore

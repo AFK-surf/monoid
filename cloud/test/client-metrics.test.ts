@@ -78,6 +78,17 @@ test("extraction counts reported events and takes latency only from successful s
   assert.equal(extractClientMetrics(resources([span("bar.switch", { duration_ms: 40 })]), null), null);
 });
 
+test("an interaction that waited is timed whole, one cut by its most counted as such, one given up counted alone", () => {
+  const delta = extractClientMetrics(resources([
+    span("ui.interaction", { duration_ms: 90, page: "Setting Usage", via: "stack" }),
+    span("ui.interaction", { duration_ms: 1000, page: "Place stations", via: "press+stack", cut: true, untold: "usage" }),
+    span("ui.interaction", { duration_ms: 300, cancelled: true }),
+    span("ui.interaction", { duration_ms: 4_000_000 }),
+  ]), null)!;
+  assert.deepEqual(delta.metrics.counts, { interaction_cut: 1, interaction_cancelled: 1 });
+  assert.deepEqual(delta.metrics.histograms, { interaction: [0, 0, 0, 1, 0, 0, 0, 0, 1] });
+});
+
 test("a station's first round is summed: whole rounds, those resumed, their answers, unchanged ones and bytes both ways; cut ones apart", () => {
   const delta = extractClientMetrics(resources([
     span("station.first_round", { resumed: false, "round.requests": 9, "round.bytes": 48_000, "round.sent_bytes": 400, "round.unchanged": 0, "round.events_bytes": 1200, "round.overview.bytes": 900 }),

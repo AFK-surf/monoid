@@ -130,6 +130,7 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
     }
   }, most=page_local_ms, made=fn(page) { covered_parked(narrow_made(src, page)) }, keeps_made=true, keeps_left=sfbase::chat_page_left_key, transition=ui::NavTransition::layered(), tab_moves_slot=false)
   |> ignore
+  narrow_waits_timed(v, src)
   // (none kept of another workspace: those put by left for good only when switching between two distinct workspaces,
   // never on initial mount or transient None during unrelated workspace invalidation)
   let last_ws : signals::Ref[Option[String]] = signals::ref_new(Option::None)
@@ -1051,4 +1052,35 @@ fn place_top_bar_glass(v : view::View, place : () -> String, actions : () -> Opt
 fn next_place_actions_gen() -> Int {
   place_actions_made.v += 1
   place_actions_made.v
+}
+
+///|
+/// A page pushed that waits for what it shows before it slides in (Nav::top_waits) timed as a wait of the interaction
+/// that pushed it (sfbase's interaction_wait_began): over as it slides in, cut where its wait ran out
+/// (`page_local_ms`, the topics it still waited for said), given up where another came on top meanwhile.
+fn narrow_waits_timed(v : view::View, src : sfbase::Source) -> Unit {
+  let waiting : signals::Ref[Option[(sfbase::Page, (Int, Int), Double)]] = signals::ref_new(Option::None)
+  let ended = fn(cancelled : Bool) {
+    match waiting.v {
+      Some((p, stay, from)) => {
+        waiting.v = Option::None
+        let gone = cancelled || sfbase::app.nav.top_stay() != stay
+        let cut = !gone && v.cause_at() - from >= page_local_ms - 1.0
+        let untold = match (cut, sfbase::workspace_in_view(src).0) {
+          (true, Some(w)) => sfbase::reads_untold(sfbase::page_reads(src, w.id, p, false), sfbase::read_now(src))
+          _ => []
+        }
+        sfbase::interaction_wait_ended(cut, gone, untold)
+      }
+      Option::None => ()
+    }
+  }
+  // (by the page on top too: one pushed over another still waiting ends that one's wait, given up)
+  v.reacts(fn() { (sfbase::app.nav.top_waits(), sfbase::app.nav.top_stay()) }, fn(now) {
+    ended(false)
+    if now.0 && sfbase::interaction_wait_began("stack", sfbase::app.nav.top()) {
+      waiting.v = Some((sfbase::app.nav.top(), now.1, v.cause_at()))
+    }
+  })
+  v.owns(fn() { ended(true) }) |> ignore
 }

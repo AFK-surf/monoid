@@ -1,0 +1,170 @@
+import "codec"
+import "collections"
+import "signals"
+import "ui"
+
+// What a press, a key or a page pushed set going, timed from its moment (the event's: View::cause_at) till every wait
+// for the core it began is over: the one place the app says how long an interaction took to be ready (Time to Full
+// Display, a RUM action's loading time), whatever waits. Each way the app waits for the core before it moves begins a
+// wait here and ends it: a press (press_wait), a page pushed on the stack (sfapp's narrow shell, Nav::top_waits), a
+// page put in the pane (sfdesk's PageWait). Waits begun while one is under way, or set going as one ends (a press's
+// answer pushing a page that waits in turn), are one interaction, told once the last is over (client.metric
+// `interaction`, the cores' `ui.interaction`): with the kind of page it began on (page_kind, never an id or a name),
+// the waits it went through, whether one was cut short by its most or given up, and the topics still unanswered
+// where one was cut.
+
+///|
+/// What interaction_timing is told of an interaction.
+pub struct InteractionTiming {
+  // page_kind of the page it began on (a press's: the page pressed in; a push's: the page pushed)
+  page : String
+  // the waits it went through, in order, each kind once: `press`, `stack`, `pane`
+  via : String
+  // from its moment till the last wait was over
+  ready_ms : Double
+  // a wait cut short by its most (shown as it was, not answered)
+  cut : Bool
+  // a wait given up (left, another put up)
+  cancelled : Bool
+  // the topics a cut wait still waited for, by name alone
+  untold : String
+}
+
+///|
+struct Interaction {
+  from : Double
+  page : String
+  via : Array[String]
+  untold : Array[String]
+  mut open : Int
+  mut cut : Bool
+  mut cancelled : Bool
+  mut ended_at : Double
+}
+
+///|
+/// What is told of each interaction, its host's (stillfail's reports): none, nothing timed.
+// moved to 00_init_order.pion: interaction_timing
+
+///|
+/// The interaction under way.
+// moved to 00_init_order.pion: interaction_now
+
+///|
+/// An interaction under way longer than this is told given up as another begins: a wait that never ended (one with
+/// no most whose press was never given up) never holds every later wait in it.
+// moved to 00_init_order.pion: interaction_most_ms
+
+///|
+/// Nothing told and none under way, between test runs (called from `sfbase`'s `reset`).
+pub fn interaction_reset() -> Unit {
+  interaction_timing.v = Option::None
+  interaction_now.v = Option::None
+}
+
+///|
+/// The moment of what is being done now, on the window's tree's timeline (View::cause_at); none without a tree.
+fn interaction_now_at() -> Option[Double] {
+  match ui::view_tree() {
+    Some(t) => Some(t.root().cause_at())
+    Option::None => Option::None
+  }
+}
+
+///|
+/// A wait for the core begun now (`via`: `press`, `stack`, `pane`) on page `p`: joins the interaction under way, else
+/// begins one at this moment. Whether it is timed (none told without interaction_timing or a tree): only a timed wait
+/// is ended (interaction_wait_ended).
+pub fn interaction_wait_began(via : String, p : Page) -> Bool {
+  if interaction_timing.v is Option::None {
+    return false
+  }
+  let at = match interaction_now_at() {
+    Some(t) => t
+    Option::None => return false
+  }
+  match interaction_now.v {
+    Some(i) if at - i.from < interaction_most_ms => {
+      i.open += 1
+      if !i.via.contains(via) {
+        i.via.push(via)
+      }
+    }
+    was => {
+      match was {
+        Some(i) => {
+          i.cancelled = true
+          interaction_tell(i, i.from + interaction_most_ms)
+        }
+        Option::None => ()
+      }
+      interaction_now.v = Some(Interaction::{ from: at, page: page_kind(p), via: [via], untold: [], open: 1, cut: false, cancelled: false, ended_at: -1.0 })
+    }
+  }
+  true
+}
+
+///|
+/// A timed wait over: `cut` shown as it was by its most, `cancelled` given up, `untold` the topics it still waited
+/// for. The last over, the interaction is told at the end of what runs now, so a wait its end sets going joins it.
+pub fn interaction_wait_ended(cut : Bool, cancelled : Bool, untold : Array[String]) -> Unit {
+  match interaction_now.v {
+    Some(i) => {
+      i.open -= 1
+      if cut {
+        i.cut = true
+      }
+      if cancelled {
+        i.cancelled = true
+      }
+      for t in untold {
+        if !i.untold.contains(t) {
+          i.untold.push(t)
+        }
+      }
+      if i.open <= 0 {
+        i.ended_at = match interaction_now_at() {
+          Some(t) => t
+          Option::None => i.from
+        }
+        ui::after_frame(fn() {
+          match interaction_now.v {
+            Some(j) if physical_equal(i, j) && j.open <= 0 => interaction_tell(j, j.ended_at)
+            _ => ()
+          }
+        })
+      }
+    }
+    Option::None => ()
+  }
+}
+
+///|
+/// Interaction `i` told, ended at `at`, and no longer under way.
+fn interaction_tell(i : Interaction, at : Double) -> Unit {
+  interaction_now.v = Option::None
+  match interaction_timing.v {
+    Some(tell) =>
+    tell(InteractionTiming::{
+      page: i.page,
+      via: i.via.join("+"),
+      ready_ms: if at > i.from { at - i.from } else { 0.0 },
+      cut: i.cut,
+      cancelled: i.cancelled,
+      untold: i.untold.join(","),
+    })
+    Option::None => ()
+  }
+}
+
+///|
+/// The topics of `reads` not told as `ask` has them now (open_told), each name once: what a cut wait still waited for.
+pub fn reads_untold(reads : OpenReads, ask : (String, collections::OrderedMap[String, codec::Json]) -> TopicState) -> Array[String] {
+  let out : Array[String] = []
+  for a in reads.asks {
+    if !open_told(ask(a.0, a.1)) && !out.contains(a.0) {
+      out.push(a.0)
+    }
+  }
+  out
+}
