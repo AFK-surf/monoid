@@ -313,9 +313,26 @@ fn slow_fields(j : base_codec::Json) -> Array[String] {
   out
 }
 
-test "slow_read: said at READ_SLOW_US with all five fields, waitedMs from the whole request to the read, none for a fast read" {
-  // A fast read says nothing.
+test "slow_read: said at READ_SLOW_US total latency (queue wait plus execution) with all five fields, none for a fast read" {
+  // Queued 0 ms, executed 5 ms (and 199.999 ms): fast reads say nothing.
+  debug_assert(slow_read("thread", 5000L, 1L, 1000L, 1000L, "") is None, "0ms wait + 5ms exec is not said")
   debug_assert(slow_read("thread", 199999L, 5L, 1000L, 1000L, "") is None, "a fast read is not said")
+  // Queued 300 ms, executed 5 ms: total latency exceeds READ_SLOW_US, so slow_read reports waitedMs=300.
+  match slow_read("thread", 5000L, 2L, 1000L, 1300L, "q1 12st 5ms SELECT 1") {
+    Some(j) => {
+      let got = slow_fields(j).join(",")
+      debug_assert(got == "op=thread,ms=5,cpuMs=2,waitedMs=300,sql=q1 12st 5ms SELECT 1", "pure queue wait slow line: " + got)
+    }
+    None => panic("a read queued 300ms with 5ms execution must be said")
+  }
+  // Queued 0 ms, executed 250 ms: execution alone exceeds READ_SLOW_US.
+  match slow_read("threads", 250000L, 40L, 1000L, 1000L, "abc 900st 250ms SELECT 1") {
+    Some(j) => {
+      let got = slow_fields(j).join(",")
+      debug_assert(got == "op=threads,ms=250,cpuMs=40,waitedMs=0,sql=abc 900st 250ms SELECT 1", "0ms wait slow line: " + got)
+    }
+    None => panic("a 0ms wait 250ms exec read is said")
+  }
   // A read queued behind another: the host had it whole at 1000, its read began at 3500 and ran 250 ms.
   match slow_read("threads", 250000L, 40L, 1000L, 3500L, "abc 900st 250ms SELECT 1") {
     Some(j) => {

@@ -3673,6 +3673,7 @@ export class Data {
     const maint = this.#maints.get(db);
     if (db.readOnly || maint === undefined || maint.has("room.keep") || db.used() <= this.#cap()) return;
     // (the transcripts' counts made first where they are not yet: what the room reads)
+    this.#recount(db, maint);
     if (!db.transcriptsCounted()) maint.add(db.logBytesTask());
     let left: number | null | undefined;
     const gone = new Set<string>();
@@ -3765,9 +3766,22 @@ export class Data {
   /// Resolves once every open database's logs are counted (`log.bytes`: `cache.usage`).
   logsCounted(): Effect.Effect<void> {
     return Effect.suspend(() => {
-      for (const db of this.#dbs.values()) this.#maints.get(db)?.add(db.logBytesTask());
+      for (const db of this.#dbs.values()) {
+        const maint = this.#maints.get(db);
+        if (maint === undefined) continue;
+        this.#recount(db, maint);
+        maint.add(db.logBytesTask());
+      }
       return this.#maintUntil(["log.bytes"]);
     });
+  }
+
+  /// The logs' counts made again once first where they may have been kept short (`log.bytes:again`: schema.ts
+  /// `recountLogs`), looked at only as they are first read (`cache.usage`, the room), never as the database opens;
+  /// counted anew after (`log.bytes`), registered as it ends, so that what waits on `log.bytes` waits on both.
+  #recount(db: AccountDb, maint: Maint): void {
+    const task = db.logRecountTask();
+    if (task !== null) maint.add({ ...task, ended: () => maint.add(db.logBytesTask()) });
   }
 
   putSummary(station: string, summary: unknown): boolean {

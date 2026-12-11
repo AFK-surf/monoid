@@ -341,8 +341,7 @@ fn start_tools_resume_turn(
     }
   }
   let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", thread_val)])
-  engine.app.gen().counters.now = now_ms.to_double()
-  match engine.store("startTurnFor", [base_codec::json_str(turn), k, base_codec::json_str(kind), by]) {
+  match engine.start_turn_for(now_ms, turn, k, kind, by) {
     Err(_) => {
       let _ = engine.store("setRunning", [k, base_codec::json_bool(false)])
       return false

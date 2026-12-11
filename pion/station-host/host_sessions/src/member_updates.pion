@@ -101,7 +101,7 @@ fn updates_parse_ask(
 /// What a member asked of the updates, asked and waited for on the wait pool; the lines after it, else its refusal.
 fn updates_asked(w : World, data : String, door : host_upkeep::UpdatesDoor, ask : host_mesh::MemberAsk, path : String) -> host_http::Reply {
   let words = member_words(w, data, ask.headers)
-  let lang = match base_codec::json_parse(ask.headers) { Ok(h) => match field(h, "stillfail-lang") { "" => "zh"; l => l }; Err(_) => "zh" }
+  let lang = station_ops::core_lang_of(ask.headers)
   let body = input_of(ask.body).unwrap_or(base_codec::json_obj([]))
   let make = match updates_parse_ask(path, body, lang, words) {
     Ok(m) => m

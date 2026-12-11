@@ -150,7 +150,7 @@ fn active_progress_live(db : sql_db::Db, owner : TurnOwner, key : String, home :
     _ => ()
   }
   match active_progress(db,key,home(),now_wall,owner.progress_reminded.get(key).unwrap_or(0L)) {
-    Some(words) => if run.input.send(user_line(words)) { owner.progress_reminded.set(key,now_wall) }
+    Some(words) => if run.steer(user_line(words), now_wall) { owner.progress_reminded.set(key,now_wall) }
     None => ()
   }
 }
