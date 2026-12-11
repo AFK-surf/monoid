@@ -348,8 +348,11 @@ fn CloudArchive::exclusive_files(self : CloudArchive, db : sql_db::Db, conv : st
     for src in exclusive_sources {
       if src.runtime == "agy" && ca_is_uuid(src.id) {
         for h in homes {
-          // (its files as station_drivers `agy_kept` says them, agy-kept.ts: its brain without what is made again)
-          let k = match station_drivers::agy_kept(h.1, src.id, "/") { Some(k) => k; None => continue }
+          // (its files as station_drivers `agy_kept` says them, agy-kept.ts: its brain without what is made again; of the
+          // home's real path, as `ca_files_under` says its files, so a link above the data directory, as macOS' `/var`
+          // and `/tmp`, still tells what is made again apart)
+          let real_h = match station_sys::realpath(h.1) { Some(r) if within(r, real_data) => r; _ => continue }
+          let k = match station_drivers::agy_kept(real_h, src.id, "/") { Some(k) => k; None => continue }
           for p in k.db { add(m.key, p)? }
           for f in ca_files_under(k.brain, real_data)? {
             let mut is_derived = false

@@ -86,3 +86,35 @@ test "agy: what Antigravity makes again, reached through a link to another direc
 }
 
 fn cloud_drop(rig : CaRig) -> Result[Int, String] { rig.cloud().drop_derived_caches(rig.db, "s1") }
+
+test "agy: an archived conversation's scratch stays where a link above the data directory leads to it" {
+  // (as macOS' `/var` and `/tmp` lead to `/private/...`: the station names its data and homes by the link, and what it
+  // archives by their real paths)
+  if station_sys::os_name() == "win32" { return }
+  let rig = CaRig::new()
+  let link = rig.root + "-link"
+  debug_assert(station_sys::symlink(rig.root, link, is_dir=true), "link the data directory")
+  let linked = CaRig::{ root: link, db: rig.db, bucket: rig.bucket, now_ref: rig.now_ref, home_dir: link + "/homes/cc" }
+  let (tr, _, _) = linked.add_archived("s1", 1L, 1000L, "rt-1")
+  let agy_id = "bbbbbbbb-0000-4000-8000-000000000007"
+  cb_run(rig.db, "INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES ('s1', '" + agy_id + "', 'cc', 0, 'agy')")
+  let k = match station_drivers::agy_kept(linked.home_dir, agy_id, "/") { Some(k) => k; None => panic("kept") }
+  for d in k.derived {
+    debug_assert(station_sys::mkdir_p(d), "mkdir " + d)
+    debug_assert(station_sys::write_file_atomic(d + "/cache.bin", "derived".to_bytes()), "write " + d)
+  }
+  debug_assert(station_sys::write_file_atomic(k.brain + "/plan.md", "kept".to_bytes()), "write plan")
+  let scratch = k.scratch + "/cache.bin"
+  let cloud = linked.cloud()
+  rig.now_ref[0] = 1000L + 3L * CLOUD_DAY_MS
+  let sealed = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(sealed.sealed == 1 && sealed.evicted == 0, "sealed")
+  rig.now_ref[0] = 1000L + 30L * CLOUD_DAY_MS
+  let evicted = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(evicted.evicted == 1 && station_sys::lstat_raw(tr).is_none(), "let go")
+  debug_assert(station_sys::lstat_raw(k.brain + "/plan.md").is_none(), "let go: what its archive holds")
+  debug_assert(station_sys::lstat_raw(scratch).is_some(), "let go: its scratch stays all the same, through the link")
+  rig.db.close()
+  let _ = station_sys::unlink(link)
+  ca_cleanup(rig.root)
+}
