@@ -1428,6 +1428,8 @@ test("ten arriving messages read only their entries at 1000 or 2000 held and 50 
         { id: 200, call: "station.connect", params: { workspace, station } },
         { stationEvent: { station } },
         { id: 201, subscribe: { topic: "chat", ...target, compact: true }, keyed: true },
+        // (what the subscription left to the wake after it done before the window, at every size alike)
+        "wake",
       ];
       for (let i = 0; i < back; i++) requests.push({ id: 220 + i, call: "chat.older", params: target }, "wake");
       const start = requests.length;

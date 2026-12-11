@@ -142,9 +142,9 @@ void sf_shell_call(const void *s, uint64_t id, const char *op, const uint8_t *j,
     free(payload);
 }
 
-/// A wake as the host runs it (`core_pion.c`): again while it says work is left (`0`), as many times as it takes, so
-/// what a step set going is done within that step's window, never in the next one's. A message is left alone: what
-/// it leaves to the host's wake after it is what a `--wake` after it measures.
+/// A `--wake` as the host runs one (`core_pion.c`): again while it says work is left (`0`), as many times as it takes,
+/// so what was left before it is done within its own window, never in the next one's. A message and a station event
+/// are left alone: what they leave to the host's wake is what a `--wake` after them measures.
 static void wake_till_done(void) {
     for (int i = 0; i < 100 && pion_core_runtime_on_wake() == 0; ++i) {}
 }
@@ -167,7 +167,6 @@ int main(int argc, char **argv) {
             int made = budget_station_event(data, (int64_t)strlen(data));
             printf("{\"messagesMade\":%d}\n", made);
             fflush(stdout);
-            wake_till_done();
         } else pion_core_runtime_send(argv[i], (int64_t)strlen(argv[i]), NULL, 0);
         fputs(pion_rt_test_emitted_data(), stdout);
         pion_rt_test_emitted_clear();
