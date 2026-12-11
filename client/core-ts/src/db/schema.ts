@@ -1396,13 +1396,14 @@ export function ensureFilesKept(sql: Sql): void {
 /// core that reads otherwise reads afresh); `of`, the chat (`t:<thread>`) or agent (`s:<session>`) it was read for,
 /// let go with it; `size` and `used` as file_kept's (the least lately shown let go first past MD_KEPT, account.ts).
 /// Made as the first is kept.
-export function ensureMdKept(sql: Sql, counted = false): void {
+export function ensureMdKept(sql: Sql, counted = false, fresh = false): void {
   sql.exec(`CREATE TABLE IF NOT EXISTS md_kept (
     station TEXT NOT NULL, key TEXT NOT NULL, of TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL,
     json TEXT NOT NULL, PRIMARY KEY (station, key)
   ) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS md_kept_used ON md_kept (used); CREATE INDEX IF NOT EXISTS md_kept_of ON md_kept (station, of);`);
-  // (its counts kept with it where the logs' are: `counted`, `log_bytes` there)
-  if (counted) ensureMdKeptBytes(sql, new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'md_kept'").map((r) => [String(r[0]), String(r[1])])));
+  // (its counts kept with it where the logs' are: `counted`, `log_bytes` there; when `fresh`, `md_kept` did not exist
+  // before this call so it cannot have stale triggers, skipping a full scan of `sqlite_master`)
+  if (counted) ensureMdKeptBytes(sql, fresh ? new Map<string, string>() : new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'md_kept'").map((r) => [String(r[0]), String(r[1])])));
 }
 
 /// What agents said in Slack and heard from it, read from their transcripts as they are written (elsewhere.ts): kept
