@@ -161,19 +161,34 @@ pub fn ClientCore::drain_station_observations(self : ClientCore) -> Unit {
     return
   }
   let now = self.choose_now()
+  let mut wrote = false
+  let remaining : Array[(StationObservation, Int64)] = []
   for item in observations {
     let (rec, turn) = item
-    if rec.pending && rec.turn == turn {
-      if self.station_read_open(rec.station) {
-        rec.write(self.db, now)
-        match card_of_disk_name(rec.name) {
-          Some(kept) => self.trim_cards(rec.station, kept)
-          None => ()
-        }
-      } else {
-        rec.discard(false)
-      }
+    if !rec.pending || rec.turn != turn {
+      continue
     }
+    if wrote {
+      remaining.push(item)
+      continue
+    }
+    if self.station_read_open(rec.station) {
+      rec.write(self.db, now)
+      match card_of_disk_name(rec.name) {
+        Some(kept) => self.trim_cards(rec.station, kept)
+        None => ()
+      }
+      wrote = true
+    } else {
+      rec.discard(false)
+    }
+  }
+  if remaining.length() > 0 {
+    for item in remaining {
+      self.station_observation_due.push(item)
+    }
+    // timer: yield between due station observation writes so app messages run between them.
+    self.rt.after(0, fn() { () })
   }
   for due in contacts {
     if due.active {
