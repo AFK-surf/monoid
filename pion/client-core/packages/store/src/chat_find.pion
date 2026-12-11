@@ -11,14 +11,23 @@
 import "base_codec"
 import "sql"
 
-/// The table (owner `station`, `id`; `key` the core and language it was made under, '' while marked).
+/// The table (owner `station`, `id`; `key` the core and language it was made under, '' while marked; compact integer
+/// `rowid` used as `cid` in `chat_find_gram`; `gram_made` whether this row's grams are currently indexed).
 pub fn sql_chat_find_table() -> String {
-  "CREATE TABLE chat_find (station TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, last_active INTEGER NOT NULL, thread INTEGER, flags INTEGER NOT NULL DEFAULT 0, session TEXT, agents TEXT, shared TEXT, title TEXT, rest TEXT, PRIMARY KEY (station, id)) WITHOUT ROWID"
+  "CREATE TABLE chat_find (station TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, last_active INTEGER NOT NULL, gram_made INTEGER NOT NULL DEFAULT 0, thread INTEGER, flags INTEGER NOT NULL DEFAULT 0, session TEXT, agents TEXT, shared TEXT, title TEXT, rest TEXT, PRIMARY KEY (station, id))"
 }
 
 /// Its order of last activity under one key: what a search walks, and what finds the rows marked (`key` '').
 pub fn sql_chat_find_index() -> String {
   "CREATE INDEX chat_find_recent ON chat_find (key, last_active DESC, station, id)"
+}
+
+/// Compact inverted 1-gram and 2-gram table (`kind = 0`: `title`; `kind = 1`: `title` ∪ `rest`), keyed by
+/// `(kind, gram, cid)` where `cid` is `chat_find.rowid`. Omitting `last_active` eliminates gram write amplification
+/// when only `last_active` changes (new messages with unchanged title/rest) and shrinks on-disk size; scarce grams
+/// (`<= CHAT_FIND_GRAM_CAP`) sort at most `CHAT_FIND_GRAM_CAP` joined rows by `(f.last_active DESC, f.station, f.id)`.
+pub fn sql_chat_find_gram_table() -> String {
+  "CREATE TABLE chat_find_gram (kind INTEGER NOT NULL, gram TEXT NOT NULL, cid INTEGER NOT NULL, PRIMARY KEY (kind, gram, cid)) WITHOUT ROWID"
 }
 
 /// The triggers marking a row as its record is put, changed (what a search reads of it: its JSON, its last activity,
@@ -42,11 +51,11 @@ pub fn chat_find_triggers() -> Array[(String, String)] {
 pub let CHAT_FIND_FILL : String = "chat_find fill"
 
 /// Its version (`meta` `kept chat_find`): another drops what was kept and marks every record again.
-pub let CHAT_FIND_MAKING : String = "1"
+pub let CHAT_FIND_MAKING : String = "2"
 
 /// The names `ensure_chat_find` checks (schema_open's snapshot reads their statements).
 pub fn chat_find_names() -> Array[String] {
-  ["chat_find", "chat_find_recent", "chat_find_put", "chat_find_set", "chat_find_drop"]
+  ["chat_find", "chat_find_recent", "chat_find_gram", "chat_find_put", "chat_find_set", "chat_find_drop"]
 }
 
 /// The table, its index and triggers made where missing or not these (a version before: made again, every record
@@ -59,9 +68,12 @@ pub fn ensure_chat_find(db : sql::Sql, snapshot : Map[String, String]) -> Unit {
   }
   let table = sql_chat_find_table()
   let index = sql_chat_find_index()
+  let gram_table = sql_chat_find_gram_table()
   let triggers = chat_find_triggers()
   let same = fn(name : String, stmt : String) -> Bool { spaced(snapshot.get(name).unwrap_or("")) == stmt }
-  let mut ok = same("chat_find", table) && same("chat_find_recent", index) && snapshot.get("kept chat_find") == Some(CHAT_FIND_MAKING)
+  let mut ok = same("chat_find", table) && same("chat_find_recent", index) &&
+  same("chat_find_gram", gram_table) &&
+  snapshot.get("kept chat_find") == Some(CHAT_FIND_MAKING)
   for t in triggers {
     if !same(t.0, t.1) { ok = false }
   }
@@ -73,7 +85,7 @@ pub fn ensure_chat_find(db : sql::Sql, snapshot : Map[String, String]) -> Unit {
     for t in triggers {
       match b.exec("DROP TRIGGER IF EXISTS " + t.0) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
     }
-    for s in ["DROP TABLE IF EXISTS chat_find", table, index] {
+    for s in ["DROP TABLE IF EXISTS chat_find_gram", "DROP TABLE IF EXISTS chat_find", table, index, gram_table] {
       match b.exec(s) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
     }
     for t in triggers {
@@ -132,19 +144,29 @@ pub fn chat_find_fill_part(db : sql::Sql, at : Int64, most : Int) -> sql::SqlRes
   }
 }
 
-/// A row to make: its owner and its record (None: the record is not listed any more).
+/// Prior indexed gram metadata of a `chat_find` row, read in the same batched `chat_find_unmade` statement so
+/// `chat_find_put` / `chat_find_put_part` performs zero per-row `SELECT`s.
+pub struct ChatFindPrev {
+  pub cid : Int64
+  pub gram_made : Bool
+  pub title : String
+  pub rest : String
+}
+
+/// A row to make: its owner, its record (None: the record is not listed any more), and its prior gram state.
 pub struct ChatFindRecord {
   pub station : String
   pub id : String
   pub thread : Option[Int]
   pub last_active : Int64
   pub json : Option[String]
+  pub prev : ChatFindPrev
 }
 
-/// At most `most` rows not made under `key` (marked, or made under another), with their records.
+/// At most `most` rows not made under `key` (marked, or made under another), with their records and prior gram state.
 pub fn chat_find_unmade(db : sql::Sql, key : String, most : Int) -> sql::SqlResult[Array[ChatFindRecord]] {
   match db.all(
-    "SELECT f.station, f.id, c.thread, c.last_active, c.json FROM chat_find AS f LEFT JOIN chat AS c ON c.station = f.station AND c.archived = 0 AND c.id = f.id WHERE (f.key < ?1 OR f.key > ?1) LIMIT ?2",
+    "SELECT f.station, f.id, c.thread, c.last_active, c.json, f.rowid, f.gram_made, f.title, f.rest FROM chat_find AS f LEFT JOIN chat AS c ON c.station = f.station AND c.archived = 0 AND c.id = f.id WHERE (f.key < ?1 OR f.key > ?1) LIMIT ?2",
     params=[base_codec::json_str(key), base_codec::json_int(most)],
   ) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -155,6 +177,12 @@ pub fn chat_find_unmade(db : sql::Sql, key : String, most : Int) -> sql::SqlResu
         out.push(ChatFindRecord::{
           station: sql::col_text(r, 0), id: sql::col_text(r, 1), thread, last_active: sql::col_opt_int64(r, 3).unwrap_or(0L),
           json: sql::col_opt_text(r, 4),
+          prev: ChatFindPrev::{
+            cid: sql::col_int64(r, 5),
+            gram_made: sql::col_int(r, 6) != 0,
+            title: sql::col_opt_text(r, 7).unwrap_or(""),
+            rest: sql::col_opt_text(r, 8).unwrap_or(""),
+          },
         })
       }
       sql::SqlResult::Ok(out)
@@ -176,25 +204,249 @@ pub struct ChatFindMade {
   pub rest : String
 }
 
-/// `made` written under `key` and `gone` dropped by `run`.
-fn chat_find_put_by(run : (String, Array[base_codec::Json]) -> sql::SqlResult[Int], key : String, made : Array[ChatFindMade], gone : Array[(String, String)]) -> sql::SqlResult[Unit] {
+/// Extract deduplicated 1-grams and adjacent 2-grams over Unicode scalar values (whitespace resets `prev`),
+/// 1:1 with `client/core-ts/src/db/chat-find.ts` `chatFindGrams`.
+pub fn chat_find_grams_into(s : String, out : Map[String, Bool]) -> Unit {
+  let mut prev_start = -1
+  let mut i = 0
+  let n = s.length()
+  while i < n {
+    let b = s.code_unit_at(i)
+    let mut j = i + 1
+    while j < n {
+      let u = s.code_unit_at(j)
+      if u < 128 || u >= 192 {
+        break
+      }
+      j += 1
+    }
+    if b == 32 || b == 9 || b == 10 || b == 13 {
+      prev_start = -1
+    } else {
+      out.set(s.slice(i, j), true)
+      if prev_start >= 0 {
+        out.set(s.slice(prev_start, j), true)
+      }
+      prev_start = i
+    }
+    i = j
+  }
+}
+
+/// Extract required query grams for a folded word (1 scalar -> `[c0]`, >=2 scalars -> deduplicated adjacent 2-grams),
+/// 1:1 with `client/core-ts/src/db/chat-find.ts` `chatFindQueryGrams`.
+pub fn chat_find_query_grams(word : String) -> Array[String] {
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[String] = []
+  let add = fn(g : String) -> Unit {
+    if !seen.contains(g) {
+      seen.set(g, true)
+      out.push(g)
+    }
+  }
+  let run : Array[String] = []
+  let flush = fn() -> Unit {
+    if run.length() == 1 {
+      add(run[0])
+    } else if run.length() >= 2 {
+      for k in 0..<(run.length() - 1) {
+        add(run[k] + run[k + 1])
+      }
+    }
+    run.clear()
+  }
+  let mut i = 0
+  let n = word.length()
+  while i < n {
+    let b = word.code_unit_at(i)
+    let mut j = i + 1
+    while j < n {
+      let u = word.code_unit_at(j)
+      if u < 128 || u >= 192 {
+        break
+      }
+      j += 1
+    }
+    if b == 32 || b == 9 || b == 10 || b == 13 {
+      flush()
+    } else {
+      run.push(word.slice(i, j))
+    }
+    i = j
+  }
+  flush()
+  out
+}
+
+fn chat_find_grams_arr_json(grams : Array[String]) -> base_codec::Json {
+  let arr : Array[base_codec::Json] = []
+  for g in grams {
+    arr.push(base_codec::json_str(g))
+  }
+  base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr)))
+}
+
+fn chat_find_grams_diff(a : Map[String, Bool], b : Map[String, Bool]) -> Array[String] {
+  let out : Array[String] = []
+  for g in a.keys() {
+    if !b.contains(g) {
+      out.push(g)
+    }
+  }
+  out
+}
+
+fn chat_find_gram_delete(
+  run : (String, Array[base_codec::Json]) -> sql::SqlResult[Int],
+  kind : Int, cid : Int64, grams : Array[String],
+) -> sql::SqlResult[Unit] {
+  if grams.length() == 0 {
+    return sql::SqlResult::Ok(())
+  }
+  match run(
+    "DELETE FROM chat_find_gram WHERE kind = ?1 AND gram IN (SELECT value FROM json_each(?3)) AND cid = ?2",
+    [base_codec::json_int(kind), base_codec::json_int64(cid), chat_find_grams_arr_json(grams)],
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => sql::SqlResult::Ok(())
+  }
+}
+
+fn chat_find_gram_insert(
+  run : (String, Array[base_codec::Json]) -> sql::SqlResult[Int],
+  kind : Int, cid : Int64, grams : Array[String],
+) -> sql::SqlResult[Unit] {
+  if grams.length() == 0 {
+    return sql::SqlResult::Ok(())
+  }
+  match run(
+    "INSERT OR IGNORE INTO chat_find_gram (kind, gram, cid) SELECT ?1, g.value, ?2 FROM json_each(?3) AS g",
+    [base_codec::json_int(kind), base_codec::json_int64(cid), chat_find_grams_arr_json(grams)],
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => sql::SqlResult::Ok(())
+  }
+}
+
+/// `made` written under `key` and `gone` dropped by `all` / `run`, maintaining `chat_find_gram` with exact primary-key
+/// diff point-deletes and zero-change skip when `(gram_made, title, rest)` is unchanged (including `last_active`-only
+/// updates). When `prev` carries the prior state from `chat_find_unmade`, zero per-row `SELECT`s are executed.
+fn chat_find_put_by(
+  all : (String, Array[base_codec::Json]) -> sql::SqlResult[Array[Array[base_codec::Json]]],
+  run : (String, Array[base_codec::Json]) -> sql::SqlResult[Int],
+  key : String, made : Array[ChatFindMade], gone : Array[(String, String)], prev : Map[String, ChatFindPrev],
+) -> sql::SqlResult[Unit] {
+  let lookup = fn(st : String, id : String) -> sql::SqlResult[Option[ChatFindPrev]] {
+    match prev.get(st + "\u{1}" + id) {
+      Some(p) => sql::SqlResult::Ok(Some(p))
+      None => match all(
+        "SELECT rowid, gram_made, title, rest FROM chat_find WHERE station = ? AND id = ?",
+        [base_codec::json_str(st), base_codec::json_str(id)],
+      ) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rs) =>
+        if rs.length() == 0 {
+          sql::SqlResult::Ok(None)
+        } else {
+          sql::SqlResult::Ok(Some(ChatFindPrev::{
+            cid: sql::col_int64(rs[0], 0),
+            gram_made: sql::col_int(rs[0], 1) != 0,
+            title: sql::col_opt_text(rs[0], 2).unwrap_or(""),
+            rest: sql::col_opt_text(rs[0], 3).unwrap_or(""),
+          }))
+        }
+      }
+    }
+  }
   for m in made {
+    let p = match lookup(m.station, m.id) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(None) => continue
+      sql::SqlResult::Ok(Some(p)) => p
+    }
+    let cid = p.cid
+    let old_gram_made = p.gram_made
+    let old_title = p.title
+    let old_rest = p.rest
+    let same_grams = old_gram_made && old_title == m.title && old_rest == m.rest
     match run(
-      "UPDATE chat_find SET key = ?, last_active = ?, thread = ?, flags = ?, session = ?, agents = ?, shared = ?, title = ?, rest = ? WHERE station = ? AND id = ?",
+      "UPDATE chat_find SET key = ?, last_active = ?, gram_made = 1, thread = ?, flags = ?, session = ?, agents = ?, shared = ?, title = ?, rest = ? WHERE rowid = ?",
       [
         base_codec::json_str(key), base_codec::json_int64(m.last_active),
         match m.thread { Some(t) => base_codec::json_int(t); None => base_codec::json_null() },
         base_codec::json_int(m.flags), base_codec::json_str(m.session), base_codec::json_str(m.agents),
         base_codec::json_str(m.shared), base_codec::json_str(m.title), base_codec::json_str(m.rest),
-        base_codec::json_str(m.station), base_codec::json_str(m.id),
+        base_codec::json_int64(cid),
       ],
     ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
+    if same_grams {
+      continue
+    }
+    let new_k0 : Map[String, Bool] = Map::new()
+    chat_find_grams_into(m.title, new_k0)
+    let new_k1 : Map[String, Bool] = Map::new()
+    for g in new_k0.keys() { new_k1.set(g, true) }
+    chat_find_grams_into(m.rest, new_k1)
+    if old_gram_made {
+      let old_k0 : Map[String, Bool] = Map::new()
+      if old_title != m.title {
+        chat_find_grams_into(old_title, old_k0)
+        match chat_find_gram_delete(run, 0, cid, chat_find_grams_diff(old_k0, new_k0)) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+        match chat_find_gram_insert(run, 0, cid, chat_find_grams_diff(new_k0, old_k0)) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      } else {
+        for g in new_k0.keys() { old_k0.set(g, true) }
+      }
+      let old_k1 : Map[String, Bool] = Map::new()
+      for g in old_k0.keys() { old_k1.set(g, true) }
+      chat_find_grams_into(old_rest, old_k1)
+      match chat_find_gram_delete(run, 1, cid, chat_find_grams_diff(old_k1, new_k1)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      match chat_find_gram_insert(run, 1, cid, chat_find_grams_diff(new_k1, old_k1)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    } else {
+      match chat_find_gram_insert(run, 0, cid, new_k0.keys()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      match chat_find_gram_insert(run, 1, cid, new_k1.keys()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
   }
   for g in gone {
-    match run("DELETE FROM chat_find WHERE station = ? AND id = ?", [base_codec::json_str(g.0), base_codec::json_str(g.1)]) {
+    let p = match lookup(g.0, g.1) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(None) => continue
+      sql::SqlResult::Ok(Some(p)) => p
+    }
+    if p.gram_made {
+      let old_k0 : Map[String, Bool] = Map::new()
+      chat_find_grams_into(p.title, old_k0)
+      match chat_find_gram_delete(run, 0, p.cid, old_k0.keys()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      chat_find_grams_into(p.rest, old_k0)
+      match chat_find_gram_delete(run, 1, p.cid, old_k0.keys()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    match run("DELETE FROM chat_find WHERE rowid = ?", [base_codec::json_int64(p.cid)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
@@ -203,9 +455,16 @@ fn chat_find_put_by(run : (String, Array[base_codec::Json]) -> sql::SqlResult[In
 }
 
 /// `made` written under `key` and `gone` dropped, in one transaction of its own.
-pub fn chat_find_put(db : sql::Sql, key : String, made : Array[ChatFindMade], gone : Array[(String, String)]) -> sql::SqlResult[Unit] {
+pub fn chat_find_put(
+  db : sql::Sql, key : String, made : Array[ChatFindMade], gone : Array[(String, String)],
+  prev : Map[String, ChatFindPrev] = Map::new(),
+) -> sql::SqlResult[Unit] {
   let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    match chat_find_put_by(fn(q : String, p : Array[base_codec::Json]) -> sql::SqlResult[Int] { b.run(q, params=p) }, key, made, gone) {
+    match chat_find_put_by(
+      fn(q : String, p : Array[base_codec::Json]) -> sql::SqlResult[Array[Array[base_codec::Json]]] { b.all(q, params=p) },
+      fn(q : String, p : Array[base_codec::Json]) -> sql::SqlResult[Int] { b.run(q, params=p) },
+      key, made, gone, prev,
+    ) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => sql::SqlResult::Ok(0)
     }
@@ -217,8 +476,15 @@ pub fn chat_find_put(db : sql::Sql, key : String, made : Array[ChatFindMade], go
 }
 
 /// `made` written under `key` and `gone` dropped, in the caller's transaction (a step of the register's).
-pub fn chat_find_put_part(db : sql::Sql, key : String, made : Array[ChatFindMade], gone : Array[(String, String)]) -> sql::SqlResult[Unit] {
-  chat_find_put_by(fn(q : String, p : Array[base_codec::Json]) -> sql::SqlResult[Int] { db.run(q, params=p) }, key, made, gone)
+pub fn chat_find_put_part(
+  db : sql::Sql, key : String, made : Array[ChatFindMade], gone : Array[(String, String)],
+  prev : Map[String, ChatFindPrev] = Map::new(),
+) -> sql::SqlResult[Unit] {
+  chat_find_put_by(
+    fn(q : String, p : Array[base_codec::Json]) -> sql::SqlResult[Array[Array[base_codec::Json]]] { db.all(q, params=p) },
+    fn(q : String, p : Array[base_codec::Json]) -> sql::SqlResult[Int] { db.run(q, params=p) },
+    key, made, gone, prev,
+  )
 }
 
 /// Flags of a row: excluded where any a search asks to leave out is set.
@@ -275,26 +541,26 @@ pub struct ChatFindSpan {
 /// Every row.
 pub let CHAT_FIND_ALL : ChatFindSpan = ChatFindSpan::{ same: None, after: None, upto: None, below: None, above: None }
 
-fn chat_find_span_sql(p : (base_codec::Json) -> String, span : ChatFindSpan) -> String {
+fn chat_find_span_sql(p : (base_codec::Json) -> String, span : ChatFindSpan, alias : String = "f") -> String {
   let sb = StringBuilder::new()
   match span.same {
-    Some(la) => sb.write_string(" AND f.last_active = " + p(base_codec::json_int64(la)))
+    Some(la) => sb.write_string(" AND " + alias + ".last_active = " + p(base_codec::json_int64(la)))
     None => ()
   }
   match span.after {
-    Some((st, id)) => sb.write_string(" AND (f.station, f.id) > (" + p(base_codec::json_str(st)) + ", " + p(base_codec::json_str(id)) + ")")
+    Some((st, id)) => sb.write_string(" AND (" + alias + ".station, " + alias + ".id) > (" + p(base_codec::json_str(st)) + ", " + p(base_codec::json_str(id)) + ")")
     None => ()
   }
   match span.upto {
-    Some((st, id)) => sb.write_string(" AND (f.station, f.id) <= (" + p(base_codec::json_str(st)) + ", " + p(base_codec::json_str(id)) + ")")
+    Some((st, id)) => sb.write_string(" AND (" + alias + ".station, " + alias + ".id) <= (" + p(base_codec::json_str(st)) + ", " + p(base_codec::json_str(id)) + ")")
     None => ()
   }
   match span.below {
-    Some(la) => sb.write_string(" AND f.last_active < " + p(base_codec::json_int64(la)))
+    Some(la) => sb.write_string(" AND " + alias + ".last_active < " + p(base_codec::json_int64(la)))
     None => ()
   }
   match span.above {
-    Some(la) => sb.write_string(" AND f.last_active > " + p(base_codec::json_int64(la)))
+    Some(la) => sb.write_string(" AND " + alias + ".last_active > " + p(base_codec::json_int64(la)))
     None => ()
   }
   sb.to_string()
@@ -318,16 +584,95 @@ pub fn chat_find_has_any(db : sql::Sql, stations : Array[String]) -> sql::SqlRes
   }
 }
 
+/// Maximum global posting count for a gram to drive `chat_find_gram` (above this, fall back to `chat_find_recent`).
+pub let CHAT_FIND_GRAM_CAP : Int = 40
+
+/// How a walk is driven: `chat_find_recent` (no required grams or all high-frequency), O(1) empty short-circuit, or
+/// `chat_find_gram` `(kind, gram)` (strictly `<= CHAT_FIND_GRAM_CAP` postings).
+pub enum ChatFindDrive {
+  Recent
+  Empty
+  Gram(Int, String)
+}
+
+/// Pick the driving gram (or O(1) empty short-circuit / `chat_find_recent` fallback) for a walk,
+/// 1:1 with `client/core-ts/src/db/chat-find.ts` `chatFindDrive`.
+pub fn chat_find_drive(
+  db : sql::Sql, which : ChatFindWhich, key : String, words : Array[String], names : Array[(String, String)] = [],
+) -> sql::SqlResult[ChatFindDrive] {
+  if words.length() == 0 {
+    return sql::SqlResult::Ok(ChatFindDrive::Recent)
+  }
+  let gram_kind = match which {
+    Rest => 1
+    _ => 0
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let required : Array[String] = []
+  for w in words {
+    match which {
+      Rest => {
+        let mut matched_station = false
+        for n in names {
+          if n.1.contains(w) {
+            matched_station = true
+            break
+          }
+        }
+        if matched_station {
+          continue
+        }
+      }
+      _ => ()
+    }
+    for g in chat_find_query_grams(w) {
+      if !seen.contains(g) {
+        seen.set(g, true)
+        required.push(g)
+      }
+    }
+  }
+  if required.length() == 0 {
+    return sql::SqlResult::Ok(ChatFindDrive::Recent)
+  }
+  let mut best_gram = ""
+  let mut best_count = 1000000
+  for g in required {
+    match db.all(
+      "SELECT count(*) FROM (SELECT 1 FROM chat_find_gram WHERE kind = ?1 AND gram = ?2 LIMIT 41)",
+      params=[base_codec::json_int(gram_kind), base_codec::json_str(g)],
+    ) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => {
+        let count = if rs.length() == 0 { 0 } else { sql::col_int(rs[0], 0) }
+        if count == 0 {
+          return sql::SqlResult::Ok(ChatFindDrive::Empty)
+        }
+        if count < best_count {
+          best_count = count
+          best_gram = g
+        }
+      }
+    }
+  }
+  if best_count > CHAT_FIND_GRAM_CAP {
+    return sql::SqlResult::Ok(ChatFindDrive::Recent)
+  }
+  sql::SqlResult::Ok(ChatFindDrive::Gram(gram_kind, best_gram))
+}
+
 /// The `rows`th row under `key` of `span` in a walk's order, read of the index alone: where a part of a walk ends.
 /// None where fewer are there.
-pub fn chat_find_part_end(db : sql::Sql, key : String, span : ChatFindSpan, rows : Int) -> sql::SqlResult[Option[ChatFindAt]] {
+pub fn chat_find_part_end(
+  db : sql::Sql, key : String, span : ChatFindSpan, rows : Int,
+) -> sql::SqlResult[Option[ChatFindAt]] {
   let params : Array[base_codec::Json] = []
   let p = fn(v : base_codec::Json) -> String {
     params.push(v)
     "?" + params.length().to_string()
   }
   let k = p(base_codec::json_str(key))
-  let between = chat_find_span_sql(p, span)
+  let between = chat_find_span_sql(p, span, alias="f")
   let off = p(base_codec::json_int(rows - 1))
   match db.all(
     "SELECT f.last_active, f.station, f.id FROM chat_find AS f INDEXED BY chat_find_recent WHERE f.key = " + k + between +
@@ -354,30 +699,41 @@ pub enum ChatFindWhich {
 
 /// The statement walking the rows made under `key` of `stations` in the order of their last activity (then station,
 /// id), leaving out those with any flag of `leave_out` set and those `exclude` excludes (its id, session or an agent's
-/// key), taking those `which` says of `words` (each folded), at most `most`; and its parameters. Each word is a
-/// parameter of its own and each station's name is matched here (`names`, folded): what a row is checked by is fixed
-/// before the walk, nothing parsed again for each row it passes.
+/// key), taking those `which` says of `words` (each folded), at most `most`; and its parameters.
+/// When `drive` is `Gram(kind, gram)`, `chat_find_drive` has already bounded the posting list to
+/// `<= CHAT_FIND_GRAM_CAP` rows globally, so sorting by `(f.last_active DESC, f.station, f.id)` is O(1) and matches
+/// `chat_find_recent` 1:1.
 pub fn sql_chat_find_walk(
   which : ChatFindWhich, key : String, stations : Array[String], words : Array[String], exclude : String,
   leave_out : Int, most : Int, names : Array[(String, String)] = [], shared_with : String = "",
-  span : ChatFindSpan = CHAT_FIND_ALL,
+  span : ChatFindSpan = CHAT_FIND_ALL, drive : ChatFindDrive = ChatFindDrive::Recent,
 ) -> (String, Array[base_codec::Json]) {
   let params : Array[base_codec::Json] = []
   let p = fn(v : base_codec::Json) -> String {
     params.push(v)
     "?" + params.length().to_string()
   }
-  let sb = StringBuilder::new()
-  sb.write_string("SELECT " + CHAT_FOUND_COLUMNS + " FROM chat_find AS f INDEXED BY chat_find_recent WHERE f.key = ")
-  sb.write_string(p(base_codec::json_str(key)))
   let in_list = fn(xs : Array[String]) -> String {
     let parts : Array[String] = []
     for x in xs { parts.push(p(base_codec::json_str(x))) }
     "(" + parts.join(", ") + ")"
   }
-  sb.write_string(chat_find_span_sql(p, span))
-  // (unary `+` keeps `station IN (…)` from taking `chat_find_recent` over `(f.station, f.id)` when `span.same` pins `last_active`)
-  sb.write_string(" AND +f.station IN " + in_list(stations))
+  let sb = StringBuilder::new()
+  let k_param = p(base_codec::json_str(key))
+  match drive {
+    ChatFindDrive::Gram(kind, gram) => {
+      sb.write_string("SELECT " + CHAT_FOUND_COLUMNS + " FROM chat_find_gram AS g CROSS JOIN chat_find AS f ON f.rowid = g.cid WHERE g.kind = ")
+      sb.write_string(p(base_codec::json_int(kind)) + " AND g.gram = " + p(base_codec::json_str(gram)))
+      sb.write_string(" AND f.key = " + k_param)
+      sb.write_string(" AND +f.station IN " + in_list(stations))
+    }
+    _ => {
+      sb.write_string("SELECT " + CHAT_FOUND_COLUMNS + " FROM chat_find AS f INDEXED BY chat_find_recent WHERE f.key = " + k_param)
+      sb.write_string(chat_find_span_sql(p, span, alias="f"))
+      // (unary `+` keeps `station IN (…)` from taking `chat_find_recent` over `(f.station, f.id)` when `span.same` pins `last_active`)
+      sb.write_string(" AND +f.station IN " + in_list(stations))
+    }
+  }
   sb.write_string(" AND (f.flags & " + p(base_codec::json_int(leave_out)) + ") = 0")
   if exclude.length() > 0 {
     let e = p(base_codec::json_str(exclude))
@@ -415,9 +771,20 @@ pub fn sql_chat_find_walk(
 pub fn chat_find_walk(
   db : sql::Sql, which : ChatFindWhich, key : String, stations : Array[String], words : Array[String], exclude : String,
   leave_out : Int, most : Int, names : Array[(String, String)] = [], shared_with : String = "",
-  span : ChatFindSpan = CHAT_FIND_ALL,
+  span : ChatFindSpan = CHAT_FIND_ALL, drive : Option[ChatFindDrive] = None,
 ) -> sql::SqlResult[Array[ChatFound]] {
-  let (stmt, params) = sql_chat_find_walk(which, key, stations, words, exclude, leave_out, most, names=names, shared_with=shared_with, span=span)
+  let d = match drive {
+    Some(d) => d
+    None => match chat_find_drive(db, which, key, words, names=names) {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  match d {
+    ChatFindDrive::Empty => return sql::SqlResult::Ok([])
+    _ => ()
+  }
+  let (stmt, params) = sql_chat_find_walk(which, key, stations, words, exclude, leave_out, most, names=names, shared_with=shared_with, span=span, drive=d)
   match db.all(stmt, params=params) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {

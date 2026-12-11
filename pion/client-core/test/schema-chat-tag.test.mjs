@@ -374,7 +374,7 @@ test("a populated database of an older schema: both cores leave the same to afte
 // `logs.ts`): `log_bytes`, `log_bytes_done` and their eight triggers the same whichever core made them (neither makes
 // the other's again, so neither lets the other's counts go), each station's logs counted once, the triggers keeping the
 // counts as rows come, change and go, the least recently used first, and one let go of alone.
-const FIND = ["chat_find", "chat_find_recent", "chat_find_put", "chat_find_set", "chat_find_drop"];
+const FIND = ["chat_find", "chat_find_recent", "chat_find_gram", "chat_find_put", "chat_find_set", "chat_find_drop"];
 const findOf = (sql) =>
   Object.fromEntries(sql.all(`SELECT name, sql FROM sqlite_master WHERE name IN (${FIND.map(() => "?").join(", ")})`, FIND).map(([n, s]) => [n, spaced(String(s))]));
 const marked = (sql) => sql.all("SELECT station, id, key FROM chat_find ORDER BY station, id").map((r) => r.map(num));
