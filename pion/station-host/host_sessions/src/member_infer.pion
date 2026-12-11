@@ -182,8 +182,9 @@ fn keep_title(w : World, db : sql_db::Db, owner : TurnOwner, events : MemberEven
     Ok(true) => ()
   }
   events.changed([base_codec::json_obj([("type",base_codec::json_str("thread")),("id",sql_db::int64_to_json(done.thread))])])
-  let r = answer_read(w,db,owner.data,owner.names,done.lang,"thread",[("id",base_codec::json_str(done.thread.to_string())),("viewer",viewer_json(done.viewer)),("lang",base_codec::json_str(done.lang))])
-  let _ = done.reply.send(r)
+  // (answered with the chat as GET /threads/:id has it, read on the members' read lane)
+  let _ = keep_read(owner.data, LaneRead::{ what: op_asked("thread", [("id",base_codec::json_str(done.thread.to_string())),("viewer",viewer_json(done.viewer)),("lang",base_codec::json_str(done.lang))], done.lang), to: LaneTo::Chan(done.reply), data: own_str(owner.data), names: names_copy(owner.names), wait: ReadWait::WaitShown, cancel: active_read_cancel() })
+  hand_reads(owner.data)
 }
 
 fn said_body(e : String) -> String { base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))])) }
@@ -202,20 +203,8 @@ fn InferProfile::checked(self : InferProfile) -> Array[String] {
 
 fn InferProfile::runs(self : InferProfile, rt : String) -> Bool { self.runtimes.contains(rt) }
 
-// config.ts `spelling`: the profile's own spelling of a model, none for one it has turned off.
-fn InferProfile::spelling(self : InferProfile, model : String) -> Option[String] {
-  if station_drivers::profile_model_disabled_for(self.p,"",model) { return None }
-  for m in self.p.models { if m == model { return Some(m) } }
-  for m in self.p.models { if station_sessions::same_model(m,model) { return Some(m) } }
-  if self.runs("agy") {
-    let (base,_) = station_sessions::agy_base_model(model)
-    for m in self.p.models {
-      let (mb,_) = station_sessions::agy_base_model(m)
-      if m == base || station_sessions::same_model(m,base) || mb == base { return Some(m) }
-    }
-  }
-  None
-}
+// config.ts `spelling`: the profile's own spelling of a model, none for one it has turned off (launch_open.pion).
+fn InferProfile::spelling(self : InferProfile, model : String) -> Option[String] { profile_spelling(self.p, model) }
 
 fn InferProfile::refuses(self : InferProfile, model : Option[String]) -> Bool { station_drivers::profile_refuses_model(self.p,model) }
 

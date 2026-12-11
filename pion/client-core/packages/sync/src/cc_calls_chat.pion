@@ -258,7 +258,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     let close_params = base_codec::json_obj(close_fields)
     match ops_request("decision.close", close_params) {
       OpResult::Ok(close_req) =>
-      return self.call_overlay_op(id, "decision.close", "decision.answer", params, close_req, target_st, "thread:" + th.to_string())
+      return self.call_overlay_op(id, "decision.close", close_req, target_st, "thread:" + th.to_string())
       OpResult::Invalid(msg) => return Some(protocol::CoreEvent::Err(id, invalid_params(msg)))
       OpResult::Unknown => return Some(protocol::CoreEvent::Err(id, invalid_params("unknown op: decision.close")))
     }

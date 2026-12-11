@@ -111,6 +111,8 @@ struct PairMet {
   mut confirmed : Bool
   // the roots of the person's own locks it said once it proved it knows the code (`Met`'s `roots`), by account
   mut roots : Option[base_codec::Json]
+  // whether a root it said was kept here before the confirmation went (`Met`'s `rootsKept`, `noteJoinRoot`)
+  mut roots_kept : Bool
 }
 
 /// What one trusted device answered a code typed (`tryOne`'s).
@@ -719,6 +721,7 @@ fn ClientCore::pair_keep(
     until: self.rt.now() + PAIR_WAIT_MS.to_int64(),
     confirmed: false,
     roots: None,
+    roots_kept: false,
   }
   y.met.set(id, m)
   if !y.met_order.contains(id) {
@@ -1000,56 +1003,68 @@ fn ClientCore::pair_try_one_k(
           }
           None => ()
         }
-        let sent_confirm = [false]
-        m.line.send_checked(base_codec::json_obj(confirm), fn() -> Bool {
-          let ok = self.pair_confirm_peer_current(y, m)
-          if ok {
-            sent_confirm[0] = true
-          }
-          ok
-        })
-        // (the roots of the person's own locks it said: taken only now, from a device that proved it knows the code)
-        m.roots = personal_roots_said(base_codec::json_get(reply, "roots"))
-        m.confirmed = true
-        self.pair_next_k(m.line, within(PAIR_PROVE_MS), fn(a0 : Option[base_codec::Json]) -> Unit {
-          if !sent_confirm[0] {
-            m.confirmed = false
-            m.roots = None
-            k(PairTried::Ended(lock_err("pair_ended", pair_ended_text(self.lang, []))))
-            return
-          }
-          let asked_until = self.rt.now() + PAIR_ASK_MS.to_int64()
-          self.pair_after_asking_k(m, a0, asked_until, on_asking, fn(a : Option[base_codec::Json]) -> Unit {
-            let t = match a {
-              Some(j) => pair_jstr(j, "t")
-              None => None
-            }
-            if t == Some("approved") {
-              let (sanitized, inn) = pair_sanitize_approved(y, Some(m), pair_or_null(a))
-              if inn.length() > 0 {
-                k(PairTried::Approved(sanitized))
-              } else {
-                k(PairTried::Ended(pair_unsigned(self.lang, pair_or_null(a))))
-              }
+        // (the roots of the person's own locks it said, kept before the confirmation goes: that device may sign this one
+        // on after this try ends, `cc_personal_join_roots.pion`; one not kept, no confirmation sent)
+        self.pair_note_roots_k(y, m, personal_roots_said(base_codec::json_get(reply, "roots")), fn(noted : Result[Bool, protocol::CoreError]) -> Unit {
+          match noted {
+            Err(e) => {
+              m.line.close()
+              k(PairTried::Ended(e))
               return
             }
-            if t == Some("retry") {
-              match base_codec::json_get(pair_or_null(a), "left") {
-                Some(base_codec::Json::Num(left, _)) => if left > 0.0 {
-                  // (nothing signed there: its confirmation is not taken for one it may have signed)
-                  m.confirmed = false
-                  m.roots = None
-                  let said = match pair_jstr(pair_or_null(a), "error") {
-                    Some(e) => if e.length() > 0 { Some(e) } else { None }
-                    None => None
-                  }
-                  k(PairTried::Left(left.to_int(), said))
-                  return
-                }
-                _ => ()
-              }
+            Ok(kept) => if kept { m.roots_kept = true }
+          }
+          let sent_confirm = [false]
+          m.line.send_checked(base_codec::json_obj(confirm), fn() -> Bool {
+            let ok = self.pair_confirm_peer_current(y, m)
+            if ok {
+              sent_confirm[0] = true
             }
-            k(PairTried::Ended(pair_ended(a)))
+            ok
+          })
+          // (the roots of the person's own locks it said: taken only now, from a device that proved it knows the code)
+          m.roots = personal_roots_said(base_codec::json_get(reply, "roots"))
+          m.confirmed = true
+          self.pair_next_k(m.line, within(PAIR_PROVE_MS), fn(a0 : Option[base_codec::Json]) -> Unit {
+            if !sent_confirm[0] {
+              m.confirmed = false
+              m.roots = None
+              k(PairTried::Ended(lock_err("pair_ended", pair_ended_text(self.lang, []))))
+              return
+            }
+            let asked_until = self.rt.now() + PAIR_ASK_MS.to_int64()
+            self.pair_after_asking_k(m, a0, asked_until, on_asking, fn(a : Option[base_codec::Json]) -> Unit {
+              let t = match a {
+                Some(j) => pair_jstr(j, "t")
+                None => None
+              }
+              if t == Some("approved") {
+                let (sanitized, inn) = pair_sanitize_approved(y, Some(m), pair_or_null(a))
+                if inn.length() > 0 {
+                  k(PairTried::Approved(sanitized))
+                } else {
+                  k(PairTried::Ended(pair_unsigned(self.lang, pair_or_null(a))))
+                }
+                return
+              }
+              if t == Some("retry") {
+                match base_codec::json_get(pair_or_null(a), "left") {
+                  Some(base_codec::Json::Num(left, _)) => if left > 0.0 {
+                    // (nothing signed there: its confirmation is not taken for one it may have signed)
+                    m.confirmed = false
+                    m.roots = None
+                    let said = match pair_jstr(pair_or_null(a), "error") {
+                      Some(e) => if e.length() > 0 { Some(e) } else { None }
+                      None => None
+                    }
+                    k(PairTried::Left(left.to_int(), said))
+                    return
+                  }
+                  _ => ()
+                }
+              }
+              k(PairTried::Ended(pair_ended(a)))
+            })
           })
         })
       }
@@ -1243,6 +1258,17 @@ fn ClientCore::pair_conclude_k(
         })
       }
       None => {
+        // (a device that took the code having said the root of the person's own lock and gone after the confirmation:
+        // it may sign this one on still, taken as it comes, `cc_personal_join_roots.pion`; said so, not to ask again)
+        let mut sign_later = false
+        for i in 0..<results.length() {
+          let (m, r) = results[i]
+          match r {
+            PairTried::Ended(e) => if m.confirmed && m.roots_kept && e.code == "pair_gone" { sign_later = true }
+            _ => ()
+          }
+        }
+        let ended_text = if sign_later { i18n::tr(self.lang, "core-misc.lock.pairSignLater") } else { pair_ended_text(self.lang, ends) }
         let mut still = false
         for i in 0..<checked.length() {
           match y.met.get(checked[i].id) {
@@ -1281,10 +1307,10 @@ fn ClientCore::pair_conclude_k(
           y.error = None
         } else {
           y.state = "failed"
-          y.error = Some(pair_ended_text(self.lang, ends))
+          y.error = Some(ended_text)
         }
         self.pair_changed()
-        k(Err(protocol::CoreError::{ code: "pair_ended", message: pair_ended_text(self.lang, ends) }))
+        k(Err(protocol::CoreError::{ code: "pair_ended", message: ended_text }))
       }
     }
   }

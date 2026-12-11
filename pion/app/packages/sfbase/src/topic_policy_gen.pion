@@ -253,6 +253,8 @@ pub fn topic_policy_keep_by(name : String, params : codec::Json, views : Bool, p
     "jobLog" => if policy { 8 } else { 0 }
     "chat" => if views { 8 } else { 4 }
     "chatFeedback" => if policy { 8 } else { 0 }
+    "status" => 8
+    "doing" => 1
     "workspace" | "chats" | "stations" | "profiles" | "connects" | "stationNet" | "hub" | "archive" | "longJobs" | "usage" | "stationUpdates" | "changelog" | "screens" | "terminals" =>
     if topic_policy_typed(params) {
       0

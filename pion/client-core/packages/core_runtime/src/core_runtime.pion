@@ -111,8 +111,9 @@ fn emit_fatal(reason : String) -> Unit {
 }
 
 /// Emit one answer to a call (`ok` / `error`), outside any subscription envelope, stamped with the
-/// call's captured `WireOutGen` on `sess.core` when the connection is handshaked.
+/// call's captured `WireOutGen` on `sess.core` when the connection is handshaked; its row on `doing` settled.
 fn emit_reply(sess : RuntimeSession, ev : protocol::CoreEvent) -> Unit {
+  sess.core.finish_call_doing(ev)
   let (out_j, out_b) = sess.core.encode_call_event(ev)
   emit_wire(out_j, payload=out_b)
 }
@@ -154,7 +155,12 @@ fn admit_call(sess : RuntimeSession, raw : base_codec::Json, id : Int64, call_na
 /// non-blockingly drains `shell_native` completions, advances `effect::Runtime` ready fibers/timers,
 /// emits live `FrameOutbox` deltas, and returns the relative delay in ms until the next timer (`-1` if none).
 pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
-  let t0 = clock_monotonic_us()
+  // (the steps' clock: what a held turn says of its steps is on it, held.pion)
+  let t0 = pion_core_mono_us()
+  match current_session() {
+    Some(sess) => held_begin(sess)
+    None => ()
+  }
   let next = on_wake_now()
   match current_session() {
     Some(sess) => held_turn(sess, None, t0, wake=true)
@@ -356,13 +362,14 @@ pub extern "C" fn pion_core_runtime_send(
   bytes : Ptr,
   blen : Int64,
 ) -> Unit {
-  let t0 = clock_monotonic_us()
+  let t0 = pion_core_mono_us()
   // (when the app last asked anything: what a database keeps up of one statement waits for a quiet, `cc_maint.pion`)
   match current_session() {
     Some(sess) => {
       for s in all_slots(sess) {
         s.core.maint_asked_now()
       }
+      held_begin(sess)
     }
     None => ()
   }

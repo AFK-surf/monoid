@@ -78,6 +78,10 @@ pub struct ClientCore {
   pub auth : AuthGenTracker
   pub membership : MembershipAuthority
   pub doing : DoingTracker
+  // the calls under way on `doing` by id, and the idempotent asks on their way each with the calls waiting on it
+  // (cc_call_doing.pion)
+  doing_calls : Map[Int64, CallDoing]
+  coalesced_asks : Map[String, CoalescedAsk]
   hub_connects : HubConnectState
   // The orders the `projects` and `tags` topics' first pages were made in (`views/projects.ts` `pageSnapshots`).
   pub project_pages : views::ProjectPages
@@ -205,6 +209,8 @@ pub struct ClientCore {
   profiles_overview : present::ProfilesOverviewMemo
   profile_rows_memo : Map[String, ProfileRowsKept]
   profiles_overview_rows_memo : Map[String, ProfileRowsKept]
+  /// What the accounts' lists were last made of, station by station (`views::ProfilePartsMemo`).
+  profile_parts : views::ProfilePartsMemo
   /// A chat's agents' attention as last made (`views.ts` `agent`'s computed): by the agent, what it was made of and
   /// when; the minute alone does not make it again (`cc_topics_chat.pion` `attention_made_at`).
   attention_made : Map[String, (AttentionOf, Int64)]
@@ -310,7 +316,10 @@ pub struct ClientCore {
   /// Where a star changed in a workspace is carried to its stations (`views/presets.ts` `carryAll(…, "stars")`).
   mut on_stars_changed : Option[(String) -> Unit]
   /// Files of stations kept on this device (`drive_kept.pion`; nothing kept until the host gives its database).
-  cache_usage_requests : Array[(Int64, Int64)]
+  /// `cache.usage` calls waiting (their id, the account's turn they were asked in, how many chats they answer) and the
+  /// read of what is kept going on for them (`cc_calls_cache.pion`).
+  cache_usage_requests : Array[(Int64, Int64, Int)]
+  mut cache_usage_read : Option[CacheUsageGoing]
   pub mut drive_kept : DriveKept
   /// The composer's files going up or waiting to (`composer_upload.pion`).
   composer_uploads : ComposerUploads
@@ -447,6 +456,8 @@ pub struct ClientCore {
   xshare : XshareAsking
   /// In-memory overview & projection cache + work counters (`overview_fit.pion`).
   pub overview_cache : OverviewCache
+  // each station's readings held over its overview kept, shared with its events (`overview_readings.pion`)
+  overview_readings : OverviewReadings
   /// Memoized `chat #opened` sub-chat lists (`cc_chat_opened.pion`, LRU max 16).
   opened_kept : OpenedKeptState
   /// Cumulative per-part durations in µs (`spent.ts` `timed`, e.g. `"pick.make"`), read in ms (`spent_part_ms`).
@@ -455,6 +466,12 @@ pub struct ClientCore {
   spent_sql : Map[String, Int64]
   /// The Markdown's µs within the parts of a chat's projection (`spent_end`).
   mut md_in_parts_us : Int64
+  /// Each station's overview parts as read last, by station and part, their text and what it parses to
+  /// (`overview_part`), and how many were parsed.
+  overview_parts : Map[String, (String, base_codec::Json)]
+  /// The stations whose parts are kept, the one read last last (`overview_parts_used`).
+  overview_parts_order : Array[String]
+  pub mut overview_parses : Int64
   /// Optional clock override for `timed_part` in ms (tests; defaults to `self.rt.now()`).
   mut spent_clock : Option[() -> Int64]
   /// The host's monotonic clock in µs (`core_runtime`'s `pion_core_mono_us`), over `spent_clock`: what lasts less than a
@@ -490,6 +507,8 @@ pub fn ClientCore::new(
   let reports = ClientReports::new(rt, db.shell)
   let transport = transport.with_build(build_said).with_reported_replies(station, reports, db.shell)
   let events = StationEvents::new(workspace, station, db, frame_outbox, transport)
+  let station_searches = StationSearches::new(on_frame_wake)
+  events.kept_docs = station_searches
   events.woke.reports = Some(reports)
   let local_outbox = LocalOutbox::new(station, db, frame_outbox, transport)
   local_outbox.send_reports = Some(reports)
@@ -536,6 +555,8 @@ pub fn ClientCore::new(
     auth: auth,
     membership: membership,
     doing: DoingTracker::new(),
+    doing_calls: Map::new(),
+    coalesced_asks: Map::new(),
     hub_connects: HubConnectState::new(),
     project_pages: views::ProjectPages::new(),
     composers,
@@ -545,7 +566,7 @@ pub fn ClientCore::new(
     station_admitted_epochs: Map::new(),
     inflight_confirm_refresh: Map::new(),
     chat_peeks: ChatPeekStore::new(),
-    station_searches: StationSearches::new(on_frame_wake),
+    station_searches: station_searches,
     cloud_me_changes: CloudMeChanges::{ account: false, workspaces: [] },
     links_recaused: [],
     archives: Map::new(),
@@ -616,6 +637,7 @@ pub fn ClientCore::new(
     profiles_overview: present::ProfilesOverviewMemo::new(),
     profile_rows_memo: Map::new(),
     profiles_overview_rows_memo: Map::new(),
+    profile_parts: views::ProfilePartsMemo::new(),
     attention_made: Map::new(),
     made: MadeKept::new(),
     attention_asked: Map::new(),
@@ -685,6 +707,7 @@ pub fn ClientCore::new(
     in_view: InViewWaits::new(),
     on_stars_changed: None,
     cache_usage_requests: [],
+    cache_usage_read: None,
     drive_kept: DriveKept::none(fn() -> Int64 { rt.now() }),
     composer_uploads: ComposerUploads::new(),
     station_files: StationFiles::new(),
@@ -784,10 +807,14 @@ pub fn ClientCore::new(
     vaults_set_up: false,
     xshare: XshareAsking::new(),
     overview_cache: OverviewCache::new(),
+    overview_readings: OverviewReadings::new(),
     opened_kept: OpenedKeptState::new(),
     spent_us: Map::new(),
     spent_sql: Map::new(),
     md_in_parts_us: 0L,
+    overview_parts: Map::new(),
+    overview_parts_order: [],
+    overview_parses: 0L,
     spent_clock: None,
     spent_clock_us: None,
   }
@@ -808,6 +835,8 @@ pub fn ClientCore::new(
   router.set_gen_of(fn(topic : protocol::Topic) -> (Int64, Int64) {
     (auth.auth_gen_of(topic).to_int64(), auth.vault_gen_of(topic).to_int64())
   })
+  // (a new chat's page asked again answered what it was sent last, where it holds: `cc_new_chat_retained.pion`)
+  core.install_new_chat_retained()
   if shared_auth.is_none() {
     auth.set_station_ws_resolver(fn(st : String) -> String {
       core.membership.station_workspace(st, fallback_ws=core.workspace)
@@ -893,18 +922,8 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
   }
   // (an archive held for its station, refused as it was reached: told as a failed call is, `#archiveAgain`'s doing)
   self.local_outbox.on_held_refused = fn(st : String, session : String, why : String) -> Unit {
-    let epoch = self.account_epoch
     let params = base_codec::json_obj([("station", base_codec::json_str(st)), ("session", base_codec::json_str(session)), ("archived", base_codec::json_bool(true))])
-    let entry = self.doing.start("chat.archive", params, self.choose_now())
-    self.doing.fail(entry, why)
-    self.push_topic_changes("doing")
-    // timer: a failed archive stays on the doing topic for FAILED_SHOWN_MS, as a call's.
-    self.rt.after(doing_failed_shown_ms(), fn() -> Unit {
-      if self.account_epoch == epoch && self.doing.get(entry).is_some() {
-        self.doing.end(entry)
-        self.push_topic_changes("doing")
-      }
-    })
+    self.doing_fail_brief("chat.archive", params, why)
   }
   self.local_outbox.on_overlay_changed = fn(st : String) -> Unit {
     self.rows_memo.invalidate_station(st)
@@ -1025,10 +1044,18 @@ pub fn ClientCore::set_spent_clock(self : ClientCore, clock : Option[() -> Int64
 }
 
 /// The host's monotonic clock in µs `timed_part` reads before any other (`None`: the ms ones), which also times the
-/// account database's statements (`sql::Sql`'s `statement_us`; given to each database it switches to).
+/// account database's statements (`sql::statements`, its shell's; given to each database it switches to).
 pub fn ClientCore::set_spent_clock_us(self : ClientCore, clock : Option[() -> Int64]) -> Unit {
   self.spent_clock_us = clock
-  self.db.clock_us = clock
+  self.spent_clock_on_db()
+}
+
+/// The statements of the account's database timed by the clock the core's parts are (none set: left as it is).
+fn ClientCore::spent_clock_on_db(self : ClientCore) -> Unit {
+  match self.spent_clock_us {
+    Some(c) => sql::statements(self.db.shell).clock = c
+    None => ()
+  }
 }
 
 /// Cumulative duration recorded for `part` in milliseconds (`spent.ts` `spent[part]`).
@@ -1115,7 +1142,7 @@ pub struct SpentFrom {
 }
 
 pub fn ClientCore::spent_begin(self : ClientCore) -> SpentFrom {
-  SpentFrom::{ us: self.spent_from(), sql: self.db.statements, md: self.md_stores.default_store.work_us() }
+  SpentFrom::{ us: self.spent_from(), sql: sql::statements(self.db.shell).calls, md: self.md_stores.default_store.work_us() }
 }
 
 /// What was spent on `part` since `from` (`spent_begin`): its time (`spent_to`) and the statements it asked. The
@@ -1123,7 +1150,7 @@ pub fn ClientCore::spent_begin(self : ClientCore) -> SpentFrom {
 /// projection's own Markdown (`chat.project.md`) is told without it.
 pub fn ClientCore::spent_end(self : ClientCore, part : String, from : SpentFrom) -> Unit {
   self.spent_to(part, from.us)
-  let n = self.db.statements - from.sql
+  let n = sql::statements(self.db.shell).calls - from.sql
   if n > 0L {
     self.spent_sql.set(part, self.spent_part_sql(part) + n)
   }

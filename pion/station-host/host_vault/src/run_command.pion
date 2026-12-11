@@ -190,7 +190,7 @@ pub fn VaultDoor::run(self : VaultDoor,w : World,caller : Caller,home : String,i
     let timeout = match base_codec::json_parse(grant.timeout_json) { Ok(v) => v; Err(_) => base_codec::Json::Null }
     let secret = match base_codec::json_parse(grant.secret_json) { Ok(v) => v; Err(_) => return Err("vault storage unavailable") }
     let fields : Array[(String,base_codec::Json)] = [("grant",base_codec::json_str(id)),("command",base_codec::json_str(command)),("under",base_codec::json_str(under)),
-      ("timeoutMs",base_codec::json_int64(seconds*1000L)),("mode",base_codec::json_str(grant.mode)),("hosts",strings(grant.hosts.to_array())),("secret",secret),("expires",base_codec::json_int64(grant.until))]
+      ("timeoutMs",base_codec::json_int64(seconds*1000L)),("mode",base_codec::json_str(grant.mode)),("hosts",strings(grant.hosts.to_array())),("secret",secret)]
     if variable != "" { fields.push(("env",base_codec::json_str(variable))) }
     let timed = !(timeout is Null)
     if timed { fields.push(("grantTimeout",timeout)) }

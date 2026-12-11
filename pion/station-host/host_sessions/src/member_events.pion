@@ -192,7 +192,7 @@ fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk, overview_
 
 fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had_shared : Bool, overview_of : (host_mesh::Viewer) -> Option[String], live_host : Option[station_sessions_host::LiveHost] = None) -> Bool {
   let headers_in = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_null() }
-  let lang = query_param(ask.path,"lang").unwrap_or(station_common::json_str_field(headers_in,"stillfail-lang").unwrap_or("zh"))
+  let lang = query_param(ask.path,"lang").unwrap_or(station_ops::core_lang(headers_in))
   let since = query_param(ask.path,"since")
   let (first,resumes) = self.first_told_ready(ask.viewer,lang,since,had_shared,overview_of)
   let headers = [("content-type","text/event-stream"),("cache-control","no-store")]
@@ -713,11 +713,14 @@ fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
   self.clients.clear()
   self.local_clients.clear()
   let fields : Array[(String,base_codec::Json)] = [("pid",base_codec::json_int(host_shim::pid())),("at",base_codec::json_int64(now)),("log",self.log.kept_json()),("local_listened",base_codec::json_bool(self.local_listened))]
+  // (but what overviews the process before had told, the next takes as told as of now: none, so it tells every
+  // device its overview whole, never holding one back as the same as before the overviews this host told since)
   for k in self.handed.keys() {
+    if k == "overviews" || k == "overviewSeqs" { continue }
     let v = self.handed[k]
     fields.push((k,v))
   }
-  if !self.handed.contains("overviews") { fields.push(("overviews",base_codec::json_arr([]))) }
+  fields.push(("overviews",base_codec::json_arr([])))
   if !self.handed.contains("last") { fields.push(("last",base_codec::json_null())) }
   match self.shared.told {
     Some(told) => fields.push(("shared", encode_handed_shared(told, now + host_http::EVENTS_KEPT_MS)))

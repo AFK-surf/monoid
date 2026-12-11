@@ -116,7 +116,7 @@ fn seg(s : String) -> String { http::url_decode(s.replace("+","%2B")) }
 
 fn said_error(status : Int, words : String) -> host_http::Reply { reply(status,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(words))]))) }
 
-fn header_lang(headers : String) -> String { match base_codec::json_parse(headers) { Ok(h) => field(h,"stillfail-lang"); Err(_) => "" } }
+fn header_lang(headers : String) -> String { station_ops::core_lang_of(headers) }
 
 // The words of whoever asks: their language, else the station's.
 fn words_in(w : World, data : String, lang : String) -> host_upkeep::Words {
@@ -497,11 +497,12 @@ fn sync_single_session_bind(w : World, db : sql_db::Db, owner : TurnOwner, data 
 
 // Single-session connect `id` pointed at session `target` ("": a new one, titled `title`): the session it delivers into.
 fn bind_single(w : World, db : sql_db::Db, owner : TurnOwner, data : String, id : String, target : String, title : String, by : String) -> Result[String,String] {
-  bind_single_in(db,owner,data,base_codec::json_obj(read_config_obj(w,data)),home_workspace(w,data).unwrap_or(""),clock_now_ms(w),id,target,title,by)
+  bind_single_in(db,owner,data,base_codec::json_obj(read_config_obj(w,data)),home_workspace(w,data).unwrap_or(""),clock_now_ms(w),id,target,title,by,w=Some(w))
 }
 
-// `bind_single` of config.json as `cfg` says, the home workspace `home` and the time `now`.
-fn bind_single_in(db : sql_db::Db, owner : TurnOwner, data : String, cfg : base_codec::Json, home : String, now_ms : Int64, id : String, target : String, title : String, by : String) -> Result[String,String] {
+// `bind_single` of config.json as `cfg` says, the home workspace `home` and the time `now` (`w`: to pick among its
+// accounts by their load, else the first).
+fn bind_single_in(db : sql_db::Db, owner : TurnOwner, data : String, cfg : base_codec::Json, home : String, now_ms : Int64, id : String, target : String, title : String, by : String, w~ : Option[World] = None) -> Result[String,String] {
   let mut connect = base_codec::json_null()
   for c in connects_of(cfg) { if field(c,"id") == id { connect = c } }
   if connect is Null { return Err("unknown connect " + id) }
@@ -512,23 +513,30 @@ fn bind_single_in(db : sql_db::Db, owner : TurnOwner, data : String, cfg : base_
   if target == "" {
     let key = id + ":s-" + host_upkeep::random_hex(4)
     if key.ends_with(":s-") { return Err("no randomness for a session key") }
-    // (the profile it keeps to: its one, else the first of those it may run on)
-    let named = if field(bind,"profile") != "" { field(bind,"profile") } else { match prop(bind,"profiles") { Arr(ps) if ps.length() > 0 => jtext(ps[0]); _ => "" } }
-    let (rt,prof,resolved) = resolve_connect_profile(data,runtime,named)
-    // (the connect's model, else its account's; pool.ts `pickProfile`: refused where no account it may run on serves it)
-    let model = match prop(bind,"model") { Str(m) if m != "" => Some(m); _ => resolved }
-    match single_serves(data,cfg,rt,bind,model) { Some(e) => return Err(e); None => () }
+    // (hub.ts:3100-3113 `createSession`: the accounts its bind keeps to that run its model here, kept as its `profiles`
+    // and pinned where one, one of them run on; with none of the station's to run its runtime, the profile it names,
+    // else the first that may, on the connect's model, else its account's)
+    let run = match local_bind_pick(w,db,owner,cfg,optional(ws),optional(home),bind,runtime) {
+      Some(r) => r
+      None => {
+        let named = if field(bind,"profile") != "" { field(bind,"profile") } else { match prop(bind,"profiles") { Arr(ps) if ps.length() > 0 => jtext(ps[0]); _ => "" } }
+        let (rt,prof,resolved) = resolve_connect_profile(data,runtime,named)
+        let model = match prop(bind,"model") { Str(m) if m != "" => Some(m); _ => resolved }
+        InboundRun::{ runtime: rt, profile: prof, profiles: base_codec::json_null(), pinned: false, model, effort: prop(bind,"effort") }
+      }
+    }
+    // (pool.ts `pickProfile`: refused where no account it may run on serves its model)
+    match single_serves(data,cfg,run.runtime,bind,run.model) { Some(e) => return Err(e); None => () }
     let wd = data + "/sessions/" + sanitize_path_segment(id) + "/" + sanitize_path_segment(key) + "/workspace"
     if !station_sys::mkdir_p(wd) { return Err("could not create the session's workspace") }
     let token = match station_sys::random_hex(32) { Ok(t) => t; Err(e) => return Err(e) }
-    let now = sql_db::int64_to_json(now_ms)
     let made = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-      let _ = t.run("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws) VALUES(?1,?2,'all',?3,?4,?5,?6,?7,?8,?9,?10,?11,?11,?12)",[
-        base_codec::json_str(key),base_codec::json_str(id),if title.trim() == "" { base_codec::json_null() } else { base_codec::json_str(title.trim()) },
-        if by == "" { base_codec::json_null() } else { base_codec::json_str(by) },base_codec::json_str(rt),base_codec::json_str(prof),
-        match model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() },match prop(bind,"effort") { Str(e) => base_codec::json_str(e); _ => base_codec::json_null() },
-        base_codec::json_str(wd),base_codec::json_str(token),now,if ws == "" { base_codec::json_null() } else { base_codec::json_str(ws) },
-      ])?
+      // (lifecycle.ts `bindSingle` making one: hub.ts `createSession`, of every thread)
+      station_store::insert_session_in(t, station_store::NewSession::{
+        ..station_store::new_session(key, id, "all", run.runtime, run.profile, wd, token, now_ms, told_now()),
+        title: optional(title.trim()), created_by: optional(by), model: run.model, effort: row_text(run.effort), ws: optional(ws),
+        profiles: row_profiles(run.profiles), profile_pinned: Some(run.pinned),
+      })?
       let _ = t.run("INSERT OR REPLACE INTO bindings (connect, session_key) VALUES (?1, ?2)",[base_codec::json_str(id),base_codec::json_str(key)])?
       Ok(())
     })
@@ -642,6 +650,11 @@ fn ConnectsDoor::start_registrar(self : ConnectsDoor, w : World, s : Scope) -> U
 // Whether a member's request was taken by a door (`route`'s answer): answered now, or later by its job.
 fn answered_now(ask : host_mesh::MemberAsk, taken : Option[Option[host_http::Reply]]) -> Bool {
   match taken {
+    // (a read kept for the members' read lane, which answers it: `read_later`)
+    Some(Some(raw)) if is_later(raw) => {
+      hand_reads(raw.body)
+      true
+    }
     Some(Some(raw)) => {
       ask.answer_projected(raw.status, "application/json", raw.body, once_compat_project)
       true

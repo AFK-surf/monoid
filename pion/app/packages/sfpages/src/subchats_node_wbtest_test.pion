@@ -29,7 +29,7 @@ fn subchat_of(session : String, mark? : String, lead? : String, state_text? : St
     last: "",
     station_emoji: "",
     station_icon: "",
-    agents: [],
+    agents: [], since: Option::None
   }
 }
 
@@ -434,4 +434,13 @@ test "opened_summary_tone and subchats_summary_mark_node match top-level chat ma
   t.run_for(ui::move_most_ms)
   if !(collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == blue || r.4 == red }).length() == 0) { panic("assert_eq failed at subchats_node_wbtest.mbt:445") }
   if !(collections::arr_filter(t.drawn_lines(), fn(l) { l.5 == sf::mark_yellow() }).length() == 0) { panic("assert_eq failed at subchats_node_wbtest.mbt:446") }
+}
+
+///|
+test "a sub-chat at work's clock: how long its turn has run, nothing where that is not known" {
+  let m = 60000.0
+  let now = 500.0 * m
+  if subchat_clock_words(Option::None, now) != "" { panic("none at work: nothing") }
+  let w = subchat_clock_words(Some(now - 130.0 * m), now)
+  if w != sf::t("web-pages.chat.subchatRunFor", args=[("time", sfbase::elapsed(130.0 * m))]) { panic("ran: " + w) }
 }

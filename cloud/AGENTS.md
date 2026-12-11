@@ -51,6 +51,7 @@
   sockets, and stations/clients mint short-lived `monoid-hub+jwt` tokens via `POST /v1/stations/hub/token` and
   `POST /v1/hub/token`.
   Hub pods send operational counters to `POST /v1/hub/load` and serverless wake requests to `POST /v1/hub/wake`.
+  Hub's last wake attempt reads the sandbox once more (3 s, within Hub's 15 s) to say why, never the token or target.
   Both routes authenticate Hub pods with zero static secrets: Hub signs short-lived, request-bound ML-DSA-87 JWTs
   (`monoid-hub-service+jwt`, bound to `aud`, `htm`, `htu`, `bsh`, and `jti`), and Directory fetches and caches Hub's
   ML-DSA-87 public keys from `<hub_config.url origin>/.well-known/monoid-hub-identity` behind a config-version fence
@@ -62,7 +63,8 @@
   Hub and client metrics each coalesce notifications for a minute, with independent due times on RelayLoad's shared alarm.
   A workspace's connected compute provider (L4ES, `src/l4es.ts`, `src/directory/l4es.ts`) is granted by a manager over
   standard OAuth 2.0 (authorization code with PKCE S256, RFC 8414 discovery, RFC 7009 revocation on disconnect, through
-  `oauth4webapi`), never by a pasted token: still.fail is a client of L4ES, never its identity provider. The callback
+  `oauth4webapi`), never by a pasted token: still.fail is a confidential client of L4ES (`client_secret_basic`, the id and
+  secret a deploy's secrets), never its identity provider. The callback
   exchanges nothing: the browser's own core finishes the code as the account that began (`/l4es/finish`, RFC 9700
   §4.7), and the token is kept sealed (`src/sealed.ts`). A serverless
   station is one record (station, provider, the provider's sandbox id) that creating, deleting and waking all read;

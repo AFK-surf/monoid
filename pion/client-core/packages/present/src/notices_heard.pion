@@ -37,7 +37,7 @@ pub struct NoticeRow {
 /// (`ids.ts` `localId("n")`).
 pub struct NoticesLook {
   email : Option[String]
-  members : Array[base_codec::Json]
+  members : views::Members
   slack_users : Array[String]
   now : Int64
   lang : String
@@ -385,21 +385,15 @@ pub fn notice_is_viewer(me : base_codec::Json, person : String, slack_users : Ar
   slack_users.contains(person)
 }
 
-/// `present.ts` `memberOf`'s name: the first member whose e-mail is `email`, whatever its case.
-fn nh_member_name(members : Array[base_codec::Json], email : String) -> Option[String] {
-  let key = nh_lower(email)
-  for m in members {
-    match nh_str(base_codec::json_get(m, "email")) {
-      Some(e) => if nh_lower(e) == key {
-        return match nh_str(base_codec::json_get(m, "name")) {
-          Some(n) => if n.length() > 0 { Some(n) } else { None }
-          None => None
-        }
-      }
-      None => ()
+/// `present.ts` `memberOf`'s name: the first member whose e-mail is `email`, whatever its case (ASCII alone).
+fn nh_member_name(members : views::Members, email : String) -> Option[String] {
+  match members.of_email_ascii(email) {
+    Some(m) => match nh_str(base_codec::json_get(m, "name")) {
+      Some(n) => if n.length() > 0 { Some(n) } else { None }
+      None => None
     }
+    None => None
   }
-  None
 }
 
 /// The row's agent whose key is `author`.
@@ -420,7 +414,7 @@ fn nh_agent_of(row : base_codec::Json, author : String) -> Option[base_codec::Js
 
 /// `present.ts` `lastBy`, as much of it as a notice reads: who said the row's last message (`kind`), by name, and
 /// whether it was the viewer. None where it has no last message.
-fn nh_last_by(row : base_codec::Json, me : base_codec::Json, slack_users : Array[String], members : Array[base_codec::Json], lang : String) -> Option[(String, String, Bool)] {
+fn nh_last_by(row : base_codec::Json, me : base_codec::Json, slack_users : Array[String], members : views::Members, lang : String) -> Option[(String, String, Bool)] {
   let last = match base_codec::json_get(row, "last") {
     Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
     _ => return None
@@ -504,7 +498,7 @@ fn nh_last_by(row : base_codec::Json, me : base_codec::Json, slack_users : Array
 }
 
 /// The displayed author of a search hit, as the last message of its chat would name them.
-pub fn search_author_name(entry : base_codec::Json, chat : base_codec::Json, me : base_codec::Json, slack_users : Array[String], members : Array[base_codec::Json], lang : String, brand : String) -> String {
+pub fn search_author_name(entry : base_codec::Json, chat : base_codec::Json, me : base_codec::Json, slack_users : Array[String], members : views::Members, lang : String, brand : String) -> String {
   let row = base_codec::json_obj([("last", entry), ("agents", cj_at(chat, "agents"))])
   match nh_last_by(row, me, slack_users, members, lang) {
     Some(("station", _, _)) => brand
@@ -516,7 +510,7 @@ pub fn search_author_name(entry : base_codec::Json, chat : base_codec::Json, me 
 /// `noticed`: what a row's change is worth telling its person, and in what words. A chat that is not the viewer's
 /// (`mine`) tells them only what is put to them by name, and while one of its agents keeps watch what it asks of them or
 /// what went wrong where they started it (notices.ts `noticed`).
-pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base_codec::Json, slack_users : Array[String], members : Array[base_codec::Json], lang : String) -> Option[(String, String)] {
+pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base_codec::Json, slack_users : Array[String], members : views::Members, lang : String) -> Option[(String, String)] {
   let mine_row = match base_codec::json_get(row, "mine") {
     Some(base_codec::Json::Bool(true)) => true
     _ => false

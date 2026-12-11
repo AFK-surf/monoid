@@ -6,6 +6,7 @@
 // characters; what counts characters (`Array.from`) counts code points here too.
 
 import "base_codec"
+import "views"
 import "i18n"
 import "regex"
 
@@ -774,21 +775,11 @@ pub fn clean_thought_text(raw : String) -> String {
 // ── who said it ──
 
 /// `present.ts` `memberName`: a member's name by their email (any case), the first listed of it.
-pub fn member_name(members : Array[base_codec::Json], email : String) -> Option[String] {
-  let key = mn_lower(email)
-  for m in members {
-    match hw_str(m, "email") {
-      Some(e) =>
-      if mn_lower(e) == key {
-        return match hw_str(m, "name") {
-          Some(n) => if n.length() > 0 { Some(n) } else { None }
-          None => None
-        }
-      }
-      None => ()
-    }
+pub fn member_name(members : views::Members, email : String) -> Option[String] {
+  match hw_str(members.of_email(email), "name") {
+    Some(n) => if n.length() > 0 { Some(n) } else { None }
+    None => None
   }
-  None
 }
 
 fn hw_is_upper_digit(c : Int) -> Bool {
@@ -796,7 +787,7 @@ fn hw_is_upper_digit(c : Int) -> Bool {
 }
 
 /// `present.ts` `mentions`: Slack's `<@U…>` mentions by name, the names known by Slack id first, else a member's.
-pub fn mentions(text : String, named : Array[(String, String)], members : Array[base_codec::Json]) -> String {
+pub fn mentions(text : String, named : Array[(String, String)], members : views::Members) -> String {
   let out = StringBuilder::new()
   let mut rest = text
   while true {

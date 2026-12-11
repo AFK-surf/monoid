@@ -1,0 +1,76 @@
+import "codec"
+import "collections"
+
+// The account pool's cards (pool_meter.pion): which window each bar shows, when a card is spent whole, and the order of
+// cards in a group.
+
+///|
+fn pool_q(s : String) -> Option[codec::Json] {
+  match codec::parse_json(s) {
+    Ok(v) => Some(v)
+    Err(_) => panic()
+  }
+}
+
+///|
+fn pool_want(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("pool: " + what)
+  }
+}
+
+///|
+test "pool: refill figures read in minutes" {
+  pool_want(pool_refill_minutes("42m") == 42, "42m")
+  pool_want(pool_refill_minutes("1h33m") == 93, "1h33m")
+  pool_want(pool_refill_minutes("3d7h") == 3 * 1440 + 7 * 60, "3d7h")
+  pool_want(pool_refill_minutes("2d") == 2880, "2d")
+  pool_want(pool_refill_minutes("") == -1, "none")
+  pool_want(pool_refill_minutes("soon") == -1, "words")
+  pool_want(pool_refill_minutes("12") == -1, "no unit")
+}
+
+///|
+test "pool: a bar shows its tightest window, a spent one the one that refills last" {
+  // (5h short: 5h shown)
+  let b = pool_bars(pool_q("{\"state\":\"ok\",\"windows\":[{\"mark\":\"5H\",\"left\":12},{\"mark\":\"W\",\"left\":80}]}"))
+  pool_want(b.length() == 1 && b[0].mark == "5h" && b[0].left == 12 && !b[0].spent, "5h short")
+  // (5h plenty: the week shown)
+  let b = pool_bars(pool_q("{\"state\":\"ok\",\"windows\":[{\"mark\":\"5H\",\"left\":90},{\"mark\":\"W\",\"left\":35}]}"))
+  pool_want(b[0].mark == "W" && b[0].left == 35, "week short")
+  // (both spent: the later refill holds it back)
+  let b = pool_bars(pool_q("{\"state\":\"ok\",\"windows\":[{\"mark\":\"5H\",\"left\":0,\"refillShort\":\"1h33m\"},{\"mark\":\"W\",\"left\":0,\"refillShort\":\"3d7h\"}]}"))
+  pool_want(b[0].spent && b[0].refill == "3d7h" && pool_all_spent(b), "both spent")
+  // (one spent beside one with room: the card is spent, the spent one shown)
+  let b = pool_bars(pool_q("{\"state\":\"ok\",\"windows\":[{\"mark\":\"5H\",\"left\":0,\"refillShort\":\"1h33m\"},{\"mark\":\"W\",\"left\":30}]}"))
+  pool_want(b[0].spent && b[0].refill == "1h33m", "5h spent")
+  // (a model's own window only in the card over it)
+  let b = pool_bars(pool_q("{\"state\":\"ok\",\"windows\":[{\"mark\":\"5H\",\"left\":48},{\"mark\":\"W\",\"left\":85},{\"mark\":\"Fable\",\"scope\":\"Fable\",\"left\":3}]}"))
+  pool_want(b.length() == 1 && b[0].left == 48, "Fable left out")
+  // (none where its allowance is not read)
+  pool_want(pool_bars(pool_q("{\"state\":\"unsupported\",\"windows\":[]}")).length() == 0, "unsupported")
+}
+
+///|
+test "pool: a pooled allowance has a bar each pool, spent whole only when every pool is" {
+  let q = pool_q("{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时 · Gemini\",\"mark\":\"Gemini 5H\",\"scope\":\"Gemini\",\"left\":0,\"refillShort\":\"30m\"},{\"label\":\"每周 · Gemini\",\"mark\":\"Gemini W\",\"scope\":\"Gemini\",\"left\":40},{\"label\":\"5 小时 · Claude / GPT\",\"mark\":\"Claude / GPT 5H\",\"scope\":\"Claude / GPT\",\"left\":78},{\"label\":\"每周 · Claude / GPT\",\"mark\":\"Claude / GPT W\",\"scope\":\"Claude / GPT\",\"left\":90}]}")
+  let b = pool_bars(q)
+  pool_want(b.length() == 2, "two pools")
+  pool_want(b[0].name == "Gemini" && b[0].spent && b[0].refill == "30m", "Gemini spent")
+  pool_want(b[1].name == "Claude / GPT" && b[1].left == 78 && pool_short_name(b[1].name) == "C/G", "C/G")
+  pool_want(!pool_all_spent(b), "partly spent")
+  pool_want(pool_stand(false, b) == PoolStand::Usable(78), "usable by its pool with room")
+  let spent = [PoolBar::{ name: "Gemini", mark: "5H", left: 0, spent: true, refill: "1d6h", minutes: 1800 }, PoolBar::{ name: "Claude / GPT", mark: "5H", left: 0, spent: true, refill: "1d4h", minutes: 1680 }]
+  pool_want(pool_back_words(spent) == "1d4h" && pool_stand(false, spent) == PoolStand::Spent(1680), "back with its first pool")
+}
+
+///|
+test "pool: cards to sign in, then by most left, then unread, then by soonest back" {
+  let order = pool_order(
+    [("spent-late", PoolStand::Spent(3000)), ("low", PoolStand::Usable(9)), ("pi", PoolStand::Unread), ("login", PoolStand::SignIn), ("spent-soon", PoolStand::Spent(90)), ("high", PoolStand::Usable(96)), ("mid", PoolStand::Usable(34)), ("high-too", PoolStand::Usable(96))],
+    fn(x) { x.1 },
+  )
+  let names = collections::arr_map(order, fn(x) { x.0 }).join(",")
+  pool_want(names == "login,high,high-too,mid,low,pi,spent-soon,spent-late", names)
+  pool_want(pool_tone(40) == "green" && pool_tone(39) == "amber" && pool_tone(15) == "amber" && pool_tone(14) == "red", "tones")
+}

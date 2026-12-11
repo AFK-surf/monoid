@@ -531,13 +531,24 @@ fn StationEvents::apply_sse_job(
       sql::SqlResult::Ok(_) => ()
     }
   }
-  staged_job_ops.push(StagedJobOp::Upsert(
-    jid,
-    open,
-    payload,
-    JobStatus::{ id: jid, session: Some(sess), open: open, chat: chat },
-  ))
-  pending_events.push(CoreEvent::JobChanged(self.station, jid, open))
+  let in_mem_same = match self.jobs.get(jid) {
+    Some(j) => {
+      let auth_same = !self.authoritative_jobs_loaded || (if open { self.authoritative_jobs_by_id.get(jid).is_some() } else { self.authoritative_jobs_by_id.get(jid).is_none() })
+      j.open == open && j.session == Some(sess) && j.chat == chat && auth_same
+    }
+    None => false
+  }
+  // (one the station says again as it is held and already in memory tells nothing, and skips overwriting any
+  // old-station embedded `chat` object in `authoritative_jobs_by_id`: `jobs.ts` `putJob` returns before its row and `tell`)
+  if !(unchanged && in_mem_same) {
+    staged_job_ops.push(StagedJobOp::Upsert(
+      jid,
+      open,
+      payload,
+      JobStatus::{ id: jid, session: Some(sess), open: open, chat: chat },
+    ))
+    pending_events.push(CoreEvent::JobChanged(self.station, jid, open))
+  }
   sql::SqlResult::Ok(1)
 }
 
@@ -886,6 +897,8 @@ fn StationEvents::write_overview(
   prev_fields : Option[Array[(String, base_codec::Json)]] = None,
   overview_tag : Option[(String, String)] = None,
 ) -> sql::SqlResult[Int] {
+  // (written whole, it says its readings as they are now: none held over it after)
+  self.readings_let_go()
   let (before, chats_before) = store::station_part_revisions(b, self.station)
   let db_fit_prior = if b.db.verified_tables.contains("station_fit") {
     read_overview_fit_db(b.db, self.station)
@@ -1056,19 +1069,11 @@ fn StationEvents::write_overview(
 /// the overview held, its `del` ones taken off it, and its `profilesPatch.set` entries replaced in place by `id`; none
 /// held or unapplicable `profilesPatch` falls back to reading the overview whole once the batch is in.
 fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, payload : base_codec::Json, events : Array[CoreEvent]) -> sql::SqlResult[Int] {
-  let prev = match b.all(store::sql_station_doc_one(), params=[base_codec::json_str(self.station), base_codec::json_str("overview")]) {
+  let prev = match self.overview_kept_fields(b) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) =>
-    if rows.length() > 0 {
-      match base_codec::json_parse(sql::col_text(rows[0], 2)) {
-        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => Some(fs)
-        _ => None
-      }
-    } else {
-      None
-    }
+    sql::SqlResult::Ok(p) => p
   }
-  let fields = match prev {
+  let kept = match prev {
     Some(fs) => fs
     None => {
       match self.overview_fetch {
@@ -1078,6 +1083,9 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
       return sql::SqlResult::Ok(0)
     }
   }
+  // (what is shown: the overview kept, its readings held over it)
+  let readings = self.rd.held.of(self.db.id, self.station)
+  let fields = overview_with_readings(kept, readings)
   let edits : Map[String, Option[base_codec::Json]] = Map::new()
   overview_patch_edits(edits, payload)
   let pp_items = match extract_profiles_patch_items(payload) {
@@ -1117,6 +1125,20 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
   if overview_edits_same(fields, edits) {
     return sql::SqlResult::Ok(0)
   }
+  // (none but its readings moved: held over the overview kept, nothing written, `overview_readings.pion`)
+  match overview_readings_of(kept, edits) {
+    Some(moved) => {
+      let next : Array[(String, base_codec::Json)] = []
+      for r in readings {
+        if !edits.contains(r.0) { next.push(r) }
+      }
+      for m in moved { next.push(m) }
+      self.rd.held.put(self.db.id, self.station, next)
+      self.rd.told = true
+      return sql::SqlResult::Ok(0)
+    }
+    None => ()
+  }
   if self.last_model_overview.is_none() {
     let prev_obj = base_codec::json_obj(fields)
     self.last_model_overview = Some(project_model_overview(prev_obj))
@@ -1128,7 +1150,41 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
     self.last_connects_overview = Some(project_connects_overview(prev_obj))
   }
   self.woke.overview_dirty_gen += 1
-  self.write_overview(b, base_codec::json_obj(overview_with_edits(fields, edits)), events, edited=Some(edits), prev_fields=Some(fields))
+  // (written whole with the readings it says now: none held over it after)
+  let next = overview_with_edits(fields, edits)
+  let wrote = self.write_overview(b, base_codec::json_obj(next), events, edited=Some(edits), prev_fields=Some(fields))
+  match wrote {
+    sql::SqlResult::Ok(_) => self.rd.kept = Some((self.db.id, self.db.table_generation("station"), next))
+    sql::SqlResult::Err(_) => self.rd.kept = None
+  }
+  wrote
+}
+
+/// The overview kept, as last written or read here while the `station` table is as it was then (nothing else wrote it
+/// since, nothing rolled back): no row read, nothing parsed; else read and parsed once. None: none kept, or not an
+/// object.
+fn StationEvents::overview_kept_fields(self : StationEvents, b : sql::Burst) -> sql::SqlResult[Option[Array[(String, base_codec::Json)]]] {
+  let gen = self.db.table_generation("station")
+  match self.rd.kept {
+    Some((db_id, at, fs)) if db_id == self.db.id && at == gen => return sql::SqlResult::Ok(Some(fs))
+    _ => ()
+  }
+  self.rd.kept = None
+  match b.all(store::sql_station_doc_one(), params=[base_codec::json_str(self.station), base_codec::json_str("overview")]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) =>
+    if rows.length() > 0 {
+      match base_codec::json_parse(sql::col_text(rows[0], 2)) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
+          self.rd.kept = Some((self.db.id, gen, fs))
+          sql::SqlResult::Ok(Some(fs))
+        }
+        _ => sql::SqlResult::Ok(None)
+      }
+    } else {
+      sql::SqlResult::Ok(None)
+    }
+  }
 }
 
 fn overview_edits_same(held : Array[(String, base_codec::Json)], edits : Map[String, Option[base_codec::Json]]) -> Bool {
@@ -1338,11 +1394,14 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
   let burst = sql::Burst::new(self.db)
   let events : Array[CoreEvent] = []
   self.burst_overview_delta = None
+  self.readings_batch_begun()
   match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     self.write_overview(b, base_codec::Json::Obj(fs), events, overview_tag=overview_tag)
   }) {
     sql::SqlResult::Ok(n) => {
       let was_refused = self.overview_refused.is_some()
+      self.readings_batch_ended(true)
+      self.tell_readings(n > 0 || was_refused)
       self.overview_refused = None
       if was_refused {
         self.burst_overview_delta = None
@@ -1378,6 +1437,10 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
       }
       self.burst_overview_delta = None
     }
-    sql::SqlResult::Err(_) => self.clear_overview_baselines()
+    sql::SqlResult::Err(_) => {
+      self.readings_batch_ended(false)
+      self.tell_readings(false)
+      self.clear_overview_baselines()
+    }
   }
 }

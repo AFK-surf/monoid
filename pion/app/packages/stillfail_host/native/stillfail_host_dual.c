@@ -8,9 +8,12 @@
  *
  *   - over Hermes, Pion stays single-threaded (`pion_enter_mt` never called, `core_runtime` never attached), as
  *     `STILLFAIL_CORE=ts` keeps it, and every call goes to `hermes_mb_core_*`;
- *   - over Pion, `pion_enter_mt` and `mb_core_attach_pion_runtime` run once, on the thread that attaches the app
- *     (`stillfail_host_glue.c`, before the core starts), and what happens to the core is told to the switch: started
- *     by the app (a `boot_ready` or 8 s in front is a hang), `fatal`, a clean stop. iOS's start and stop go through
+ *   - over Pion, `pion_enter_mt` runs once before `main()` and any package's `init_consts()`
+ *     (`stillfail_host_glue.c`'s constructor via a read-only `stillfail_host_dual_pre_init` peek, with
+ *     `stillfail_host_dual_pion_ready` idempotent for MT and binding `mb_core_attach_pion_runtime` at attach), so
+ *     mutable `!Send` package globals read by the core worker thread are immortalized (Pion SPEC §4.2 contract (5)),
+ *     and what happens to the core is told to the switch: started by the app (a `boot_ready` or 8 s in front is a
+ *     hang), `fatal`, a clean stop. iOS's start and stop go through
  *     `stillfail_host_pushed_apple.m`, which takes a silent push's core and tells the switch itself.
  *
  * Both cores keep their files in one directory (Apple's `stillfail_host_apple_data_dir`, the Hermes core's own
@@ -95,8 +98,8 @@ extern void stillfail_host_ios_core_stop(void);
 static const char *dual_platform_dir(void);
 /* This build's name (malloc'd; NULL none): what the switch keeps a fallback for. */
 static char *dual_platform_build(void);
-/* The test channel's (MBUI_BETA=1). */
-static int dual_platform_beta(void);
+/* Whether the Pion core is this app's default (`core_mode_switch.h`'s `is_beta`): the test channel's (MBUI_BETA=1). */
+static int dual_platform_pion_default(void);
 /* Whether the app is in front (a hang is counted only then), for the watchdog's thread; NULL: always. */
 static core_mode_front_fn dual_platform_front(void);
 /* Whether this process was started ahead of the person (iOS's prewarm, `ActivePrewarm=1`): it may be taken away before
@@ -159,7 +162,7 @@ static char *dual_platform_build(void) {
   free(said);
   return out;
 }
-static int dual_platform_beta(void) { return dual_env_beta(); }
+static int dual_platform_pion_default(void) { return dual_env_beta(); }
 static core_mode_front_fn dual_platform_front(void) { return stillfail_host_apple_front; }
 #if TARGET_OS_IPHONE
 static int dual_platform_prewarm(void) {
@@ -182,10 +185,9 @@ static char *dual_platform_build(void) {
   int n = w ? WideCharToMultiByte(CP_UTF8, 0, w, -1, said, (int)sizeof said, NULL, NULL) : 0;
   return dual_build_or(said, n > 0 ? (size_t)n - 1 : 0);
 }
-static int dual_platform_beta(void) {
-  const wchar_t *b = mb_win_env(L"MBUI_BETA");
-  return b && wcscmp(b, L"1") == 0;
-}
+/* (no channel's: the Pion core faults in its heap as it first starts here, and that start, the updater's trial of a new
+ * build, marks the build bad before the switch can fall back to Hermes; on by hand only until it starts) */
+static int dual_platform_pion_default(void) { return 0; }
 /* (the window in front this process's: asked of the system, from any thread) */
 static int dual_win_front(void) {
   HWND w = GetForegroundWindow();
@@ -219,7 +221,7 @@ static char *dual_platform_build(void) {
   }
   return dual_build_or(said, got);
 }
-static int dual_platform_beta(void) { return dual_env_beta(); }
+static int dual_platform_pion_default(void) { return dual_env_beta(); }
 static core_mode_front_fn dual_platform_front(void) { return NULL; }
 static int dual_platform_prewarm(void) { return 0; }
 #endif
@@ -256,6 +258,7 @@ static void dual_lock(void) { pthread_mutex_lock(&g_dual_lock); }
 static void dual_unlock(void) { pthread_mutex_unlock(&g_dual_lock); }
 #endif
 
+static int g_dual_mt_entered = 0;  /* under g_dual_lock */
 static int g_dual_pion_ready = 0;  /* under g_dual_lock */
 
 /* The engine this process runs: chosen as it is first asked, the first choice kept for the process.
@@ -264,7 +267,7 @@ core_engine stillfail_host_dual_engine(void) {
   int e = core_mode_rt_engine();
   if (e >= 0) return (core_engine)e;
   core_mode_rt_front(dual_platform_front());
-  int beta = dual_platform_beta();
+  int beta = dual_platform_pion_default();
   const char *over = getenv("STILLFAIL_CORE_RUNTIME");
   if (over && (strcmp(over, "ts") == 0 || strcmp(over, "pion") == 0)) return core_mode_rt_choose(NULL, NULL, beta, over);
   char *build = dual_platform_build();
@@ -279,16 +282,45 @@ int stillfail_host_dual_runs_pion(void) { return stillfail_host_dual_engine() ==
 /* Whether this process was chosen to run Hermes (undecided: not, the Pion path's own answers stand). */
 static int dual_hermes(void) { return core_mode_rt_engine() == CORE_ENGINE_TS; }
 
-/* Over Pion: its MT mode and its driver bound, once, whichever thread comes first (the app's, as it attaches; on iOS a
- * silent push's after it). Never over Hermes. */
+/* Over Pion: its MT mode and its driver bound, once, whichever thread comes first (MT already entered before
+ * `init_consts` by `stillfail_host_dual_pre_init` when constructors are supported, attach as fallback and driver
+ * binding, or on iOS a silent push's). Never over Hermes. */
 void stillfail_host_dual_pion_ready(void) {
   if (!stillfail_host_dual_runs_pion()) return;
   dual_lock();
-  if (!g_dual_pion_ready) {
+  if (!g_dual_mt_entered) {
     /* (before any object is made: a core thread and the app's share them) */
     pion_enter_mt();
+    g_dual_mt_entered = 1;
+  }
+  if (!g_dual_pion_ready) {
     mb_core_attach_pion_runtime();
     g_dual_pion_ready = 1;
+  }
+  dual_unlock();
+}
+
+/* Called before `main()` (`stillfail_host_glue.c`'s constructor) so `pion_enter_mt()` runs before any Pion package's
+ * `init_consts()` when this process will run the Pion core. Strictly read-only: peeks `core_mode` without writing
+ * `pending=1`, recording fallbacks, or committing `core_mode_rt` state, so early-exit handoffs (Linux/Windows
+ * single-instance handoff constructors, macOS move-to-Applications) never mutate `<data_dir>/core_mode`. The real
+ * `core_mode_rt_choose_ex` runs later at `pion_stillfail_host_attach()`. */
+void stillfail_host_dual_pre_init(void) {
+  int beta = dual_platform_pion_default();
+  const char *over = getenv("STILLFAIL_CORE_RUNTIME");
+  core_engine peeked;
+  if (over && (strcmp(over, "ts") == 0 || strcmp(over, "pion") == 0)) {
+    peeked = core_mode_peek(NULL, NULL, beta, over);
+  } else {
+    char *build = dual_platform_build();
+    peeked = core_mode_peek(dual_platform_dir(), build, beta, over);
+    free(build);
+  }
+  if (peeked != CORE_ENGINE_PION) return;
+  dual_lock();
+  if (!g_dual_mt_entered) {
+    pion_enter_mt();
+    g_dual_mt_entered = 1;
   }
   dual_unlock();
 }

@@ -258,8 +258,7 @@ fn refresh_via_kiro_cli(w : World, stop : host_runtime::CancelToken, home : Stri
   match run_status_cmd(w, stop, [cmd, "whoami", "--format", "json"], env_set, [], home, deadline_ms=deadline_ms) {
     None => (false, false)
     Some((code, stdout, stderr)) => {
-      let combined = station_common::ascii_lower(stdout + stderr)
-      let says_signed_out = combined.contains("not logged in") || combined.contains("not authenticated") || combined.contains("sign in")
+      let says_signed_out = status_signed_out("kiro", stdout, stderr)
       if code == 0 {
         let (logged, email) = kiro_whoami_in(stdout)
         if !logged && (says_signed_out || stdout.contains("\"account\":null") || stdout.contains("\"account\": null")) {

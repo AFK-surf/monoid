@@ -261,6 +261,9 @@ export interface HostOf<Message> extends BaseHost {
   /// The fingerprints of the most steps among the statements that ended in the last `ms` (a turn that held the core
   /// long, asked as it ends: store.ts `heldTurn`).
   sqlTurn?(ms: number): SqlTurnTop | null;
+  /// Every statement the host's databases ran so far and the µs SQLite took for them, only ever growing (`sql.total`):
+  /// what a turn's statements took is what they grew by (store.ts `heldTurn`).
+  sqlTotal?(): { calls: number; us: number } | null;
   /// A test's ceiling on every statement's steps outside a step, on each of the host's databases (0 lets it go): a
   /// statement over it fails, naming its fingerprint. Tests alone set it.
   sqlStrict?(steps: number): void;

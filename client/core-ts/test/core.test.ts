@@ -731,15 +731,18 @@ async function stationCore() {
   return { host, core };
 }
 
-test("workspace order survives a restart and a malformed patch leaves it intact", async () => {
+test("workspace order and those kept on the rail survive a restart and a malformed patch leaves them intact", async () => {
   const { host, core } = await stationCore();
   const ui = core.connect();
   const order = ["w2", "w1"];
-  call(core, ui, 1, "prefs.set", { workspaceOrder: order });
+  const pinned = ["w1"];
+  call(core, ui, 1, "prefs.set", { workspaceOrder: order, workspacePinned: pinned });
   await host.settle();
   call(core, ui, 2, "prefs.set", { workspaceOrder: ["w1", 1] });
+  call(core, ui, 4, "prefs.set", { workspacePinned: ["w2", 1] });
   await host.settle();
   assert.ok(host.emitted.some(([, m]) => "id" in m && m.id === 2 && "error" in m));
+  assert.ok(host.emitted.some(([, m]) => "id" in m && m.id === 4 && "error" in m));
   await run(core.inner.data.written);
   core.close();
   const reopened = await Core.create(host, { clock: host.time.clock, sample: 0 });
@@ -749,6 +752,7 @@ test("workspace order survives a restart and a malformed patch leaves it intact"
   const values = new Map();
   apply(host, values);
   assert.deepEqual(v(values, 3).workspaceOrder, order);
+  assert.deepEqual(v(values, 3).workspacePinned, pinned);
   reopened.close();
 });
 
@@ -1099,27 +1103,10 @@ test("a_screen_s_picture_size_is_kept_on_the_device", async () => {
   await host.settle();
   apply(host, values);
   assert.equal(v(values, 1).screenCodec, undefined);
-  // The model Poke asks: `<runtime> <model>`, a runtime of four, one space, a model of 1 to 200 ASCII characters that
-  // begins with a letter or digit; or none (the station chooses).
-  const goodPoke = ["claude claude-opus-5-5[1m]", "codex openai/gpt-6-astra", "dsh gpt-6:latest", `agy a${"m".repeat(199)}`];
-  for (const [i, pokeModel] of goodPoke.entries()) {
-    call(core, ui, 9101 + i, "prefs.set", { pokeModel });
-    await host.settle();
-    apply(host, values);
-    assert.equal(v(values, 1).pokeModel, pokeModel);
-  }
-  const badPoke = ["claude --foo", "claude -x", "claude a b", "claude \u6a21\u578bx", "claude a&b", 'claude a"b', `claude ${"m".repeat(201)}`, "claude ", "devin x", "claude  x", "claude", 7, true, {}];
-  for (const [i, pokeModel] of badPoke.entries()) {
-    call(core, ui, 9110 + i, "prefs.set", { pokeModel });
-    await host.settle();
-    assert.equal(host.takeEmitted().filter(([, m]) => "error" in m && m.id === 9110 + i).length, 1, JSON.stringify(pokeModel));
-  }
-  apply(host, values);
-  assert.equal(v(values, 1).pokeModel, goodPoke[3]);
-  call(core, ui, 9130, "prefs.set", { pokeModel: null });
+  // `pokeModel`, the model the retired 戳一下 asked, is no field any more.
+  call(core, ui, 9101, "prefs.set", { pokeModel: "claude claude-haiku-5" });
   await host.settle();
-  apply(host, values);
-  assert.equal(v(values, 1).pokeModel, undefined);
+  assert.equal(host.takeEmitted().filter(([, m]) => "error" in m && m.id === 9101).length, 1);
   // The mouse's buttons over it: off, or none (shown); nothing else.
   call(core, ui, 8, "prefs.set", { screenMouse: "off" });
   await host.settle();

@@ -382,7 +382,12 @@ export function followLock(cloud: Cloud, call: PeerCall, after: (ms: number, f: 
     const retry = retries.get(key);
     if (going.has(key) || (retry !== undefined && !retry.due) || cloud.leftOut(workspace) !== "unpinned") return;
     going.add(key);
-    void pinMoved(cloud, call, workspace, peers, cloud.state?.station ?? "").then((done) => {
+    // (one that threw, a lock or body a full disk refused to write, tried again as one not done: never left unhandled,
+    // which ended the process)
+    void pinMoved(cloud, call, workspace, peers, cloud.state?.station ?? "").catch((error: unknown) => {
+      log.error("lock", "a moved workspace's lock was not pinned; tried again", { workspace, error: error instanceof Error ? error.message : String(error), ...(typeof (error as NodeJS.ErrnoException)?.code === "string" ? { code: (error as NodeJS.ErrnoException).code } : {}) });
+      return false;
+    }).then((done) => {
       going.delete(key);
       if (done) {
         retries.delete(key);

@@ -19,7 +19,7 @@ import { ensureSaid } from "../src/db/schema.ts";
 import { current as currentLang, holdLanguage, setCurrent as setLanguage, t as words } from "../src/i18n.ts";
 import { forgetMarkdownHere, markdown, mdKey, olderMdKeys, refreshMarkdown } from "../src/markdown.ts";
 import { spent, spentClock } from "../src/spent.ts";
-import { ed25519Ok, forgetVerifiedHere, keepVerified } from "../src/vault/verified.ts";
+import { boundedKept, ed25519Ok, forgetVerifiedHere, keepVerified, VERIFIED_KEPT_MOST } from "../src/vault/verified.ts";
 import { work } from "../src/work.ts";
 import { link, overview, rows, sessions, setup, threads, ui, workspace } from "./views-rig.ts";
 
@@ -765,6 +765,28 @@ test("verified_cache_hot_hit_skips_kept_get_and_persists_once_per_store", () => 
     assert.equal(ed25519Ok(sig, msg, pub), true);
     assert.equal(gets2, 1, "new backing store is checked once then skipped on hot hits");
     assert.equal(puts2, 1);
+  } finally {
+    keepVerified(null);
+    forgetVerifiedHere();
+  }
+});
+
+test("verified_kept_table_is_bounded_and_a_table_read_over_it_is_cut_at_its_next_write", () => {
+  // the device's table as `Data` keeps it (keys in the order first written), read over the bound
+  const table: Record<string, boolean> = {};
+  for (let i = 0; i < VERIFIED_KEPT_MOST + 2; i++) table[`k${i}`] = i % 2 === 0;
+  const kept = boundedKept({ get: (k) => table[k], put: (k, ok) => void (ok === undefined ? delete table[k] : (table[k] = ok)), keys: () => Object.keys(table) });
+  assert.equal(kept.get("k0"), true, "read whole until written");
+  forgetVerifiedHere();
+  keepVerified(kept);
+  try {
+    const priv = new Uint8Array(32).fill(9);
+    const msg = new TextEncoder().encode("verified-bounded-test");
+    assert.equal(ed25519Ok(ed25519.sign(msg, priv), msg, ed25519.getPublicKey(priv)), true);
+    const keys = Object.keys(table);
+    assert.equal(keys.length, VERIFIED_KEPT_MOST, "cut to the bound as one more is written");
+    assert.equal(keys[0], "k3", "the oldest written let go first");
+    assert.equal(table[keys[keys.length - 1]], true, "the new verdict last");
   } finally {
     keepVerified(null);
     forgetVerifiedHere();

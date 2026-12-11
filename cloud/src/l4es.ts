@@ -1,8 +1,10 @@
 // The API Worker's side of a workspace's L4ES compute (directory/l4es.ts keeps the records): connecting an L4ES
 // workspace by OAuth 2.0 (RFC 6749 authorization code with RFC 7636 PKCE S256, endpoints found by RFC 8414 metadata,
 // the token given back by RFC 7009 revocation), its sandboxes made and deleted for managed stations, and Hub's wakes
-// forwarded, each call to L4ES an RFC 6750 bearer request with the granted token. Monoid is a public client there
-// (`L4ES_CLIENT_ID`), whose redirect URI, this cloud's `/v1/l4es/callback`, L4ES's operator registers. The station's
+// forwarded, each call to L4ES an RFC 6750 bearer request with the granted token. Monoid is a confidential client there
+// (RFC 6749 §2.1: `L4ES_CLIENT_ID` and `L4ES_CLIENT_SECRET`, both secrets a deploy gives, `client_secret_basic` at the
+// token and revocation endpoints, PKCE kept), whose redirect URI, this cloud's `/v1/l4es/callback`, L4ES registers
+// with the client. A cloud given neither connects no L4ES (`l4es_not_configured`). The station's
 // system image is Monoid's own (station/l4es), added to the workspace as a custom image (L4ES §27) as a station is made.
 import * as oauth from "oauth4webapi";
 import { readText, reply } from "./auth";
@@ -16,7 +18,6 @@ import { validKeyHex } from "./grants";
 import { hubBearerToken, readRequestBytes, sha256B64Url } from "./hub-identity";
 
 const DEFAULT_L4ES = "https://l4es.afk.surf";
-const DEFAULT_CLIENT_ID = "monoid";
 /** What Monoid asks of an L4ES workspace: waking its stations, making and deleting their sandboxes, adding their image. */
 const SCOPES = ["wake", "sandboxes", "images"];
 const MAX_RESPONSE_BYTES = 16 * 1024;
@@ -31,7 +32,12 @@ function l4esOrigin(env: Env): URL {
   return new URL(url.origin);
 }
 
-const client = (env: Env): oauth.Client => ({ client_id: env.L4ES_CLIENT_ID ?? DEFAULT_CLIENT_ID });
+/** Monoid's client at L4ES and how it authenticates there; null where this cloud was given none. */
+function clientOf(env: Env): { client: oauth.Client; auth: oauth.ClientAuth } | null {
+  const id = env.L4ES_CLIENT_ID?.trim();
+  const secret = env.L4ES_CLIENT_SECRET?.trim();
+  return id && secret ? { client: { client_id: id }, auth: oauth.ClientSecretBasic(secret) } : null;
+}
 const callbackOf = (env: Env) => `${env.PUBLIC_ORIGIN}/v1/l4es/callback`;
 // timer: bound each call to L4ES, its answer's body included.
 const options = (issuer: URL) => ({ signal: AbortSignal.timeout(10_000), ...(issuer.protocol === "http:" ? { [oauth.allowInsecureRequests]: true } : {}) });
@@ -42,6 +48,13 @@ async function authorizationServer(issuer: URL): Promise<oauth.AuthorizationServ
 }
 
 const unavailable = () => reply({ error: "l4es_unavailable" }, 502);
+/** This cloud has no client at L4ES (`L4ES_CLIENT_ID`, `L4ES_CLIENT_SECRET`): its operator sets them up. */
+const notConfigured = () => reply({ error: "l4es_not_configured" }, 503);
+/** L4ES does not take this cloud's client (`invalid_client`: its secret wrong or the client gone): its operator mends it. */
+const misconfigured = () => reply({ error: "l4es_misconfigured" }, 503);
+/** The token endpoint refusing the client itself (RFC 6749 §5.2 `invalid_client`, its 401 with a challenge or without). */
+const clientRefused = (error: unknown) =>
+  (error instanceof oauth.ResponseBodyError && error.error === "invalid_client") || (error instanceof oauth.WWWAuthenticateChallengeError && error.status === 401);
 /**
  * L4ES no longer takes the workspace's connection (RFC 6750 `invalid_token`, 401; `insufficient_scope`, 403; the
  * member who connected it gone from the L4ES workspace): connect again, or remove what Monoid keeps of a station
@@ -52,6 +65,8 @@ const unreachable = () => reply({ error: "l4es_unreachable" }, 409);
 /** `POST /v1/workspaces/:id/l4es/connect`: an authorization begun, the URL the manager's browser opens to grant it. */
 export async function beginL4esConnect(dir: DurableObjectStub<Directory>, sub: string, workspace: string, env: Env): Promise<Response | { authorize_url: string }> {
   await dir.manages(sub, workspace);
+  const ours = clientOf(env);
+  if (!ours) return notConfigured();
   const issuer = l4esOrigin(env);
   let as: oauth.AuthorizationServer;
   try {
@@ -65,7 +80,7 @@ export async function beginL4esConnect(dir: DurableObjectStub<Directory>, sub: s
   await dir.l4esBeginGrant(sub, workspace, issuer.origin, state, verifier);
   const url = new URL(as.authorization_endpoint);
   for (const [key, value] of [
-    ["response_type", "code"], ["client_id", client(env).client_id], ["redirect_uri", callbackOf(env)], ["scope", SCOPES.join(" ")],
+    ["response_type", "code"], ["client_id", ours.client.client_id], ["redirect_uri", callbackOf(env)], ["scope", SCOPES.join(" ")],
     ["state", state], ["code_challenge", await oauth.calculatePKCECodeChallenge(verifier)], ["code_challenge_method", "S256"],
   ]) url.searchParams.set(key, value!);
   return { authorize_url: url.href };
@@ -104,15 +119,18 @@ export async function finishL4esConnect(dir: DurableObjectStub<Directory>, sub: 
   const state = typeof input.state === "string" ? input.state : "";
   const iss = typeof input.iss === "string" && input.iss ? input.iss : null;
   if (!code || !state || code.length > 2048 || state.length > 512 || (iss !== null && iss.length > 256)) return reply({ error: "invalid_request" }, 400);
+  const ours = clientOf(env);
+  if (!ours) return notConfigured();
   const grant = await dir.l4esTakeGrant(sub, workspace, state);
   const issuer = new URL(grant.url);
   let token: oauth.TokenEndpointResponse;
   try {
     const as = await authorizationServer(issuer);
-    const params = oauth.validateAuthResponse(as, client(env), new URLSearchParams({ code, state, ...(iss ? { iss } : {}) }), state);
-    const response = await oauth.authorizationCodeGrantRequest(as, client(env), oauth.None(), params, callbackOf(env), grant.verifier, options(issuer));
-    token = await oauth.processAuthorizationCodeResponse(as, client(env), response);
+    const params = oauth.validateAuthResponse(as, ours.client, new URLSearchParams({ code, state, ...(iss ? { iss } : {}) }), state);
+    const response = await oauth.authorizationCodeGrantRequest(as, ours.client, ours.auth, params, callbackOf(env), grant.verifier, options(issuer));
+    token = await oauth.processAuthorizationCodeResponse(as, ours.client, response);
   } catch (error) {
+    if (clientRefused(error)) return misconfigured();
     return error instanceof oauth.ResponseBodyError || error instanceof oauth.AuthorizationResponseError ? reply({ error: "l4es_refused" }, 502) : unavailable();
   }
   const granted = typeof token.scope === "string" ? token.scope.split(" ") : [];
@@ -144,15 +162,19 @@ export async function disconnectL4es(dir: DurableObjectStub<Directory>, sub: str
 
 /** One token given back to the L4ES at `url` (RFC 7009): true once L4ES answered for it. */
 async function revoke(url: string, token: string, env: Env): Promise<boolean> {
+  // (no client now: kept retired, given back once one is set up)
+  const ours = clientOf(env);
+  if (!ours) return false;
   try {
     const issuer = new URL(url);
     const as = await authorizationServer(issuer);
     if (!as.revocation_endpoint) return false;
-    await oauth.processRevocationResponse(await oauth.revocationRequest(as, client(env), oauth.None(), token, options(issuer)));
+    await oauth.processRevocationResponse(await oauth.revocationRequest(as, ours.client, ours.auth, token, options(issuer)));
     return true;
   } catch (error) {
-    // (an error L4ES answers with, RFC 7009 §2.2.1, is its last word on that token: asking again changes nothing)
-    return error instanceof oauth.ResponseBodyError;
+    // (an error L4ES answers with, RFC 7009 §2.2.1, is its last word on that token, asking again changing nothing; but
+    // a client it does not take is this cloud's to mend, the token kept retired till then)
+    return error instanceof oauth.ResponseBodyError && !clientRefused(error);
   }
 }
 
@@ -170,16 +192,16 @@ export async function revokeRetired(env: Env): Promise<void> {
 }
 
 /** One bearer request to L4ES with the binding's token: its status and JSON object answer (`{}` with none). */
-async function l4esCall(access: Pick<L4esAccess, "url" | "token">, method: string, path: string, body?: object): Promise<{ status: number; data: Record<string, unknown> }> {
+async function l4esCall(access: Pick<L4esAccess, "url" | "token">, method: string, path: string, body?: object, { maximum = MAX_RESPONSE_BYTES, timeoutMs = 10_000 } = {}): Promise<{ status: number; data: Record<string, unknown> }> {
   const headers = new Headers({ authorization: `Bearer ${access.token}` });
   if (body) headers.set("content-type", "application/json");
-  const response = await fetch(access.url + path, { method, headers, body: body ? JSON.stringify(body) : undefined, redirect: "manual", signal: options(new URL(access.url)).signal });
+  const response = await fetch(access.url + path, { method, headers, body: body ? JSON.stringify(body) : undefined, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
   if (!response.headers.get("content-type")?.split(";")[0]?.trim().match(/^application\/json$/i)) {
     void response.body?.cancel();
     if (response.status >= 300 && response.status < 400) throw new Error("l4es_response");
     return { status: response.status, data: {} };
   }
-  const data: unknown = JSON.parse(await readText(response, MAX_RESPONSE_BYTES));
+  const data: unknown = JSON.parse(await readText(response, maximum));
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("l4es_response");
   return { status: response.status, data: data as Record<string, unknown> };
 }
@@ -337,6 +359,53 @@ function positiveId(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
+const SANDBOX_RESPONSE_BYTES = 256 * 1024;
+/** The sandbox read's own deadline: with `/v1/wake`'s 10 s it stays within Hub's 15 s for a wake's answer. */
+const SANDBOX_READ_MS = 3_000;
+const WHY_BYTES = 1024;
+
+/**
+ * Hub's last wake attempt found the sandbox up or still starting at L4ES while its station never connected: why, from
+ * the sandbox as L4ES keeps it (its state, failure and last stop's diagnostics), in one line of at most `WHY_BYTES`
+ * holding neither the binding's token nor the wake's target (Hub `cloud_wake.safe_detail` keeps such a line
+ * out of the workspace's records); null when L4ES does not say.
+ */
+async function sandboxWhy(found: L4esAccess & { managed: string }, target: string): Promise<string | null> {
+  let data: Record<string, unknown>;
+  try {
+    const got = await l4esCall(found, "GET", `/api/workspaces/${found.org_id}/sandboxes/${encodeURIComponent(sandboxName(found.managed))}`, undefined, { maximum: SANDBOX_RESPONSE_BYTES, timeoutMs: SANDBOX_READ_MS });
+    if (got.status !== 200 || typeof got.data.state !== "string") return null;
+    data = got.data;
+  } catch {
+    return null;
+  }
+  // (a line naming the token or the target is left out, the rest kept)
+  const leaks = (value: string) => value.includes(found.token) || (target !== "" && value.includes(target));
+  const flat = (value: string) => value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  // (its lifecycle revision and data status tell a sandbox stopping and starting again, its volume not mounting, from
+  // one that runs a station that does not connect: its diagnostics are fixed labels, and none after a clean stop)
+  const about = [
+    ...(typeof data.lifecycle_revision === "number" && Number.isSafeInteger(data.lifecycle_revision) ? [`rev ${data.lifecycle_revision}`] : []),
+    ...(typeof data.data_status === "string" && flat(data.data_status) && !leaks(data.data_status) ? [`data ${flat(data.data_status)}`] : []),
+  ];
+  const said = [`L4ES sandbox state ${flat(data.state as string)}${about.length > 0 ? ` (${about.join(", ")})` : ""}`];
+  if (typeof data.failure === "string" && flat(data.failure) && !leaks(data.failure)) said.push(`failure: ${flat(data.failure)}`);
+  const lines = Array.isArray(data.last_stop_diagnostics) ? data.last_stop_diagnostics.filter((l): l is string => typeof l === "string").map(flat).filter((l) => l && !leaks(l)) : [];
+  // (the last lines that fit, newest last)
+  const head = said.join("; ");
+  const tail: string[] = [];
+  const bytes = (value: string) => new TextEncoder().encode(value).length;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const next = `${head}; last stop: ${[lines[i]!, ...tail].join(" | ")}`;
+    if (bytes(next) > WHY_BYTES || tail.length === 5) break;
+    tail.unshift(lines[i]!);
+  }
+  const whole = new TextEncoder().encode(tail.length > 0 ? `${head}; last stop: ${tail.join(" | ")}` : head);
+  // (cut at `WHY_BYTES`, a character cut in two dropped)
+  const why = new TextDecoder().decode(whole.subarray(0, WHY_BYTES)).replace(/\uFFFD$/, "");
+  return leaks(why) ? null : why;
+}
+
 const refuse = (status: number, code: string, error: string) => reply({ status: "failed", code, error }, status);
 const unauthorized = () => refuse(401, "unauthorized", "Hub wake credential is invalid");
 const upstreamError = () => reply({ status: "retry", code: "upstream_error", retry_after_ms: 10_000 }, 502);
@@ -368,6 +437,8 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
   const workspace = typeof input?.workspace === "string" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(input.workspace) ? input.workspace : "";
   const rawStation = input?.station;
   const station = validKeyHex(rawStation) ? rawStation : "";
+  const last = positiveId(input?.attempt) && positiveId(input?.maxAttempts) && input.attempt >= input.maxAttempts;
+  const target = typeof input?.target === "string" ? input.target : "";
   const found = await env.DIRECTORY.getByName("primary").hubWakeTarget(token, bsh, workspace, station);
   if ("error" in found) {
     if (found.error === "identity_unavailable") return reply({ status: "retry", code: "hub_identity_unavailable", retry_after_ms: 5_000 }, 503);
@@ -386,6 +457,10 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
     const safeWord = (value: unknown): value is string =>
       typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value) && !value.includes(found.token);
     if (status < 200 || status === 204 || status === 205 || status > 599 || !safeWord(state)) return upstreamError();
+    if (last && (state === "running" || state === "waking" || state === "pending")) {
+      const why = await sandboxWhy(found, target);
+      if (why) return refuse(409, state === "running" ? "station_not_connecting" : "wake_timeout", why);
+    }
     return reply({
       status: state,
       ...(safeWord(data.code) ? { code: data.code } : {}),

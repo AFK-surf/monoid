@@ -217,7 +217,7 @@ test "R2 top-level: actor_handle_ended_with 402 15s->30s->failover, auth recheck
     stop: host_runtime::CancelToken::new(),
   }
   cx_state.turns.set("s-cx", ThreadTurn::{
-    request: CodexTurn::{ input: cx_input, options: "{}", prompt: "hello", stop: host_runtime::CancelToken::new() },
+    request: CodexTurn::{ input: cx_input, options: "{}", prompt: "hello", stop: host_runtime::CancelToken::new(), service_tier: "" },
     turn_id: "ct-1", cancel_at: 0L, interrupt_sent: false, thread_id: "thr-1", restarting: false, fresh: false,
   })
   let raw_provider_msg = "The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account."
@@ -852,7 +852,7 @@ test "Written and Read re-trigger deliver_pending for queued user steer messages
   let n0 = enqueue("STEER_WAIT_TURN", 1000L)
   let p0 = PendingInput::{
     deliveries: [InputMark::{ thread: sql_db::int64_to_json(tid), n: sql_db::int64_to_json(n0), letter: false }],
-    notices_upto: 0L, choices: [], widgets: [], newest: "1000",
+    notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1000",
   }
   let base_run = r2_make_run("cc1", "t1", ["cc1"])
   let run = Running::{ ..base_run, steerable: true, pending: Some(p0), unread: false }

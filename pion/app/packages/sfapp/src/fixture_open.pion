@@ -106,7 +106,7 @@ pub fn open_fixture(mode : String) -> Unit {
     // the wide frame's (wide_panel.mbt): the chat's "…" open, its services' popover, what is opened beside it
     // the wide frame's (wide_panel.mbt): the chat's "…" open, its services' popover, what is opened beside it
     "chat-letters-pop" | "chat-opener-pop" | "chat-opened-pop" => sfdesk::open_info_pop()
-    "chat-subchats-pop" | "chat-subchats-many" | "chat-subchats-one" | "chat-subchats-one-note" | "chat-subchats-tall" | "chat-subchats-done-only" | "chat-subchats-done-many" | "chat-subchats-idle" =>
+    "chat-subchats-pop" | "chat-subchats-many" | "chat-subchats-watch" | "chat-subchats-one" | "chat-subchats-one-note" | "chat-subchats-tall" | "chat-subchats-done-only" | "chat-subchats-done-many" | "chat-subchats-idle" =>
     sfdesk::open_subchats_pop()
     "chat-jobs-pop" => {
       sfdesk::open_jobs_pop()
@@ -199,7 +199,25 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
     }
     "chat-agent" | "chat-agent-working" | "chat-agent-unsaid" | "chat-agent-context" | "chat-agent-compacted" | "chat-agent-screens" => open_agent(src, r, "s-c1")
     "chat-jobs" => open_chat_jobs(src, r)
-    "chat-subchats-pop" | "chat-subchats-many" | "chat-subchats-one" | "chat-subchats-one-note" | "chat-subchats-tall" | "chat-subchats-done-only" | "chat-subchats-done-many" | "chat-subchats-idle" =>
+    // (侧边问 over a passage of its agent's: the workspace's new chat beside it, its draft led by a mark to the chat and
+    // the passage quoted; on a phone in a sheet over it)
+    "chat-side-new" | "chat-side-sheet" => {
+      sf::set_words(sfbase::fill)
+      let by = sfbase::By::{ name: "Claude", agent: "claude", maker: "", runtime: "claude", picture: "", from: "" }
+      let m = sfbase::Message::{ ..sfbase::message_of(codec::Json::Object(collections::ordered_map_new())), ts: "m-side", author_kind: "agent", text: fix_side_passage, by }
+      sfpages::side_ask(src, r, Option::None, "", Some((fix_side_passage, m)), if mode == "chat-side-sheet" { 390.0 } else { 1280.0 })
+    }
+    // (sent: the chat it made shown in the new one's place beside it)
+    "chat-side-sent" => {
+      sf::set_words(sfbase::fill)
+      sfdesk::side_tab_open(src, r, sfpages::side_tab_of(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "Willow" }))
+    }
+    // (the same on a phone: in the sheet over it)
+    "chat-side-sheet-sent" => {
+      sf::set_words(sfbase::fill)
+      (sfbase::side_chat_open.v)(src, r, sfpages::side_tab_of(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "Willow" }), 390.0)
+    }
+    "chat-subchats-pop" | "chat-subchats-many" | "chat-subchats-watch" | "chat-subchats-one" | "chat-subchats-one-note" | "chat-subchats-tall" | "chat-subchats-done-only" | "chat-subchats-done-many" | "chat-subchats-idle" =>
     open_subchats(src, r)
     "chat-job" => {
       dui.job_tab = 0
@@ -493,9 +511,9 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
   if mode == "files-add-folder" {
     sfpages::add_favorite_folder(src, "ws1", sfpages::favorite_stations(src, "ws1"))
   }
-  // (the workspaces' panel on a wide frame, as the rail's workspace opens it: its foot's ways out, the invite link's
-  // with them)
-  if mode == "workspaces-wide" {
+  // (the workspaces' panel on a wide frame, as the rail's workspace opens it (home-workspaces-*-list: over a dozen
+  // of them): its foot's ways out, the invite link's with them)
+  if mode == "workspaces-wide" || mode.ends_with("-list") && mode.starts_with("home-workspaces") {
     sf::set_words(sfbase::fill)
     sfpages::open_workspaces(src, sf::Anchor::Unanchored)
   }
@@ -811,6 +829,10 @@ pub fn open_mode(mode : String) -> Unit {
     // the profiles' place with Willow's own Codex login offered with its allowance (settings-profiles-offer's)
     settings::fixture_page("settings-profiles-offer") |> ignore
     sfbase::app.nav.replace(.Place("profiles"))
+  } else if mode == "place-profiles-cards" {
+    // the profiles' place as an account pool, each state an account's card takes (settings-profiles-cards')
+    settings::fixture_page("settings-profiles-cards") |> ignore
+    sfbase::app.nav.replace(.Place("profiles"))
   } else if mode == "place-profiles-keys" {
     settings::fixture_page("settings-profiles-keys") |> ignore
     sfbase::app.nav.replace(.Place("profiles"))
@@ -849,6 +871,18 @@ pub fn open_mode(mode : String) -> Unit {
     }
     sfbase::open_setting("station:ws1/st1")
     sfbase::app.nav.push(.Terminal({ station: "ws1/st1", terminal: tid, watch: false, cwd: "" }))
+  } else if mode == "triage-place" {
+    // (待处理 as a phone's place, the bar's)
+    sfbase::app.nav.replace(.Place("attention"))
+  } else if mode == "triage-review" {
+    // (its card's chat opened from 待处理's place, the second of its four gone through)
+    sfbase::app.nav.replace(.Place("attention"))
+    let stop = fn(session : String, station : String, title : String, seq : Option[Double]) {
+      sfbase::ReviewStop::{ chat: sfbase::ChatRef::{ station, session, title, station_name: "" }, seq }
+    }
+    let stops = [stop("thread:21", "ws1/st2", "夜里的备份", Option::None), stop("s-c1", "ws1/st1", "整理发布清单", Some(8.0)), stop("s-c1", "ws1/st1", "整理发布清单", Some(12.0)), stop("s-c4", "ws1/st1", "给设置页加一个深色模式开关", Option::None)]
+    sfbase::app.nav.push(.Chat(stops[1].chat))
+    sfbase::review_begin(stops, 1)
   } else if mode == "place-remote-tabs" {
     sfbase::app.nav.replace(.Place("remote"))
   } else if mode == "place-remote-home" {
@@ -1144,6 +1178,10 @@ fn open_web_fixture(mode : String) -> Unit {
   sfbase::web_session(at) |> ignore
   sfbase::app.nav.push(sfbase::Page::WebPage(at))
 }
+
+///|
+/// The passage of the chat's agent's asked aside in its fixture modes (chat-side-new, chat-side-sheet).
+let fix_side_passage : String = "先把 CI 里失败的两个用例修好，再打 beta 包。"
 
 ///|
 /// A message of rich Markdown, as the core's tree says it, and what of it is picked (its words a line a paragraph, the

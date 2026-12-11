@@ -339,6 +339,8 @@ fn ClientCore::station_stream_opened(
   self.downloads_station_back(st)
   if resumed { self.archive_tune(st) } else { self.archive_changed(st) }
   self.fill_station_back(st)
+  // (and what a station from before answered of where a new chat goes asked of it again: cc_choose_place.pion)
+  self.choose_place_station_back(st)
   self.read_profile_pace_if_shown(st)
   if !resumed {
     self.read_chat_moves(st)

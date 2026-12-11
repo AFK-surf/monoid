@@ -626,11 +626,76 @@ test("the history's reads: the same threads, sessions and details whichever core
   putChat(sql, "c32", { id: "c32", thread: 32 });
   sql.run("UPDATE chat SET station = ?, thread = 32, pinned_at = 3 WHERE id = 'c32'", [st]);
   sql.run("INSERT INTO entry (station, thread, n, json) VALUES (?, 30, 4, '{}'), (?, 27, 2, '{}')", [st, st]);
+  // (latest ones alike in what they are ordered by, but their ids; one unread and one pinned with all of them held: of
+  // the first, never behind)
+  thread(34, 1030, 3, 0);
+  thread(35, 1030, 3, 0);
+  thread(36, 12, 2, 1);
+  thread(37, 13, 1, 0);
+  putChat(sql, "c37", { id: "c37", thread: 37 });
+  sql.run("UPDATE chat SET station = ?, thread = 37, pinned_at = 4 WHERE id = 'c37'", [st]);
+  sql.run("INSERT INTO entry (station, thread, n, json) VALUES (?, 34, 3, '{}'), (?, 36, 1, '{}'), (?, 36, 2, '{}'), (?, 37, 1, '{}')", [st, st, st, st]);
   const h = (what, args) => pion.call(sql, "l5real.history", { what, station: st, ...args });
-  for (const first of [0, 5, 20, 40]) {
-    assert.deepEqual(await h("threadIds", { first, older: false }), ts.threadIds(st, first), `first ${first}`);
+  // The Pion core finds the first by `thread_unread` (made as it opened the empty database); the TypeScript core by
+  // FIRST, then, `thread_unread` seen, by FIRST_FOUND (`threadsBehind` alone: `threadIds` reads FIRST either way): the
+  // same threads every way, and those behind.
+  assert.ok(sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'thread_unread'").length === 1, "made on open");
+  const tsFound = new SessionsThreadsStore({ sql }, {});
+  tsFound.firstFound();
+  for (const first of [0, 1, 5, 20, 40]) {
+    const ids = await h("threadIds", { first, older: false });
+    assert.deepEqual(ids, ts.threadIds(st, first), `first ${first}`);
     assert.deepEqual(await h("threadIds", { first, older: true }), ts.threadIds(st, first, true), `older ${first}`);
-    assert.deepEqual((await h("threadsBehind", { first })).sort((a, b) => a - b), ts.threadsBehind(st, first).sort((a, b) => a - b), `behind ${first}`);
+    const behind = (await h("threadsBehind", { first })).sort((a, b) => a - b);
+    assert.deepEqual(behind, ts.threadsBehind(st, first).sort((a, b) => a - b), `behind ${first}`);
+    assert.deepEqual(tsFound.threadsBehind(st, first).sort((a, b) => a - b), behind, `behind ${first}, found`);
+  }
+  // `chat_recent` left to after the first views (dropped as not covering, `ensureChatColumns`' `later`): FIRST read till
+  // it is made, never FIRST_FOUND without it (whose pinned would be found by `chat_thread`, every chat of the station
+  // walked: `hr_first_found` alike), its answer the same.
+  const recentSql = String(sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_recent'")[0][0]);
+  sql.exec("DROP INDEX chat_recent");
+  const asked = [];
+  const told = new Proxy(sql, { get: (t, k) => (k === "all" ? (q, p) => (asked.push(q), t.all(q, p)) : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
+  const tsUnbuilt = new SessionsThreadsStore({ sql: told, unbuilt: new Set(["chat_recent"]) }, {});
+  tsUnbuilt.firstFound();
+  const prevVersion = Number(sql.all("PRAGMA user_version")[0][0]);
+  for (const first of [0, 1, 5, 20, 40]) {
+    const want = ts.threadsBehind(st, first).sort((a, b) => a - b);
+    assert.deepEqual(tsUnbuilt.threadsBehind(st, first).sort((a, b) => a - b), want, `behind ${first}, chat_recent not made`);
+    assert.deepEqual((await h("threadsBehind", { first })).sort((a, b) => a - b), want, `behind ${first}, pion direct without chat_recent`);
+    assert.deepEqual((await h("threadsBehind", { first, open: true })).sort((a, b) => a - b), want, `behind ${first}, pion writable open without chat_recent`);
+  }
+  sql.exec("PRAGMA user_version = 9999");
+  try {
+    for (const first of [0, 1, 5, 20, 40]) {
+      const want = ts.threadsBehind(st, first).sort((a, b) => a - b);
+      assert.deepEqual((await h("threadsBehind", { first, open: true })).sort((a, b) => a - b), want, `behind ${first}, pion read-only open without chat_recent`);
+    }
+  } finally {
+    sql.exec(`PRAGMA user_version = ${prevVersion}`);
+  }
+  assert.ok(asked.length > 0 && asked.every((q) => !q.includes("sqlite_autoindex_thread_1")), "FIRST while chat_recent is not made");
+  sql.exec(recentSql);
+  // Non-empty `thread` defers `thread_unread` on open (FIRST), then `index:thread_unread` makes it and switches to FIRST_FOUND.
+  sql.exec("DROP INDEX thread_unread");
+  const switched = await h("threadsBehindDeferred", { first: 20, open: true });
+  const want20 = ts.threadsBehind(st, 20).sort((a, b) => a - b);
+  assert.equal(switched.beforeSeen, false, "non-empty open defers thread_unread");
+  assert.equal(switched.stepped, "done", "maint_log_index builds thread_unread");
+  assert.equal(switched.afterSeen, true, "maint_log_index marks thread_unread seen");
+  assert.deepEqual(switched.beforeBehind.sort((a, b) => a - b), want20, "FIRST before index:thread_unread");
+  assert.deepEqual(switched.afterBehind.sort((a, b) => a - b), want20, "FIRST_FOUND after index:thread_unread");
+  assert.equal(sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'thread_unread'").length, 1, "thread_unread created by maint");
+  assert.deepEqual((await h("threadIds", { first: 2, older: false })).slice(0, 2), [35, 34], "alike but their ids: the higher first");
+  assert.ok(!(await h("threadsBehind", { first: 40 })).includes(36) && !(await h("threadsBehind", { first: 40 })).includes(37), "first, all held: not behind");
+  // (a station of one thread, and one of none)
+  sql.run("INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, json) VALUES ('w/one', 1, 1, 2, 0, 0, 1, 1, '{}')");
+  for (const [station, want] of [["w/one", [1]], ["w/none", []]]) {
+    assert.deepEqual(await pion.call(sql, "l5real.history", { what: "threadIds", station, first: 20, older: false }), want, station);
+    assert.deepEqual(ts.threadIds(station, 20), want, `${station}, FIRST`);
+    assert.deepEqual(tsFound.threadsBehind(station, 20), want, `${station}, behind, found`);
+    assert.deepEqual(await pion.call(sql, "l5real.history", { what: "threadsBehind", station, first: 20 }), want, `${station}, behind`);
   }
   assert.ok((await h("threadIds", { first: 20, older: false })).includes(31), "an unread one first");
   assert.ok((await h("threadIds", { first: 20, older: false })).includes(32), "a pinned one first");
@@ -1038,7 +1103,7 @@ test("cache.usage's chats and cache.clear's forgetting: the same rows, counts, t
     store.openMediaTables();
     return store;
   };
-  const dump = (sql) => Object.fromEntries(["entry", "letter", "transcript", "file_kept", "md_kept", "thread_member", "thread"].map((t) => [t, sql.all(`SELECT * FROM ${t} ORDER BY 1, 2, 3`).map((r) => r.map(num))]));
+  const dump = (sql) => Object.fromEntries(["entry", "letter", "transcript", "file_kept", "md_kept", "thread_member", "thread", "log_bytes", "log_bytes_done"].map((t) => [t, sql.all(`SELECT * FROM ${t} ORDER BY ${t === "log_bytes_done" ? "1, 2" : "1, 2, 3"}`).map((r) => r.map(num))]));
   const TITLES = [{}, { title: "名" }, { autoTitle: 3 }, { surface: "chat", firstText: "x", channelName: null }, { channel: "D1", channelName: "dev" }, null, { title: ["no"] }];
   for (let seed = 1; seed <= 12; seed++) {
     const rng = makeRng(0xcac4e + seed);

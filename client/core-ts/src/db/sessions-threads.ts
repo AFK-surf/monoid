@@ -2,12 +2,21 @@
 import type { SqlRow, SqlValue } from "../host.ts";
 import { equal, isObject } from "../util.ts";
 import { type DbEnv, type J, K, OWN_IN, frozen, get, membersOf, num, parse, placesFor, str, u64 } from "./collection.ts";
-import { type SchemaSnapshot, ensureSessionDetail } from "./schema.ts";
+import { type SchemaSnapshot, asBuilt, ensureSessionDetail } from "./schema.ts";
 
 /// A thread the sync brings first (`threadIds`; `?`: the station, then how many): one of the station's latest listed
 /// threads, one with something unread, or one pinned to the top of the list (its chat's `pinned_at`). Every other is
 /// brought while its station's lane is idle (station/sync.ts `#history`).
 const FIRST = "(COALESCE(unread, 0) > 0 OR id IN (SELECT id FROM thread WHERE station = ? AND listed = 1 ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT ?) OR EXISTS (SELECT 1 FROM chat c WHERE c.station = thread.station AND c.thread = thread.id AND c.archived = 0 AND c.pinned_at IS NOT NULL))";
+/// The same threads found from the three small sets FIRST names, each by an index of its own (`?1`: the station, `?2`:
+/// how many), never by every listed thread of the station walked to test each (a reconnect's `threadsBehind` walked
+/// them all, some 32 VM steps a thread): those with something unread (`thread_unread`), its `?2` latest
+/// (`thread_listed`, as FIRST), those pinned (from `chat` by `chat_recent`, named: without it SQLite 3.53 walks
+/// `chat_thread`, every chat of the station), each looked up by the thread's key (named: without it SQLite walks
+/// `thread_listed`, every listed thread, testing each against them). `IN` makes them one set, so nothing is sorted to
+/// put them together. Read so by `threadsBehind` alone (a reconnect's tally), only once `thread_unread` was seen made
+/// (`firstFound`, schema.ts `THREAD_UNREAD`) and `chat_recent` is (not left to later); FIRST till then, its answer the same.
+const FIRST_FOUND = "SELECT t.id FROM thread AS t INDEXED BY sqlite_autoindex_thread_1 WHERE t.station = ?1 AND t.listed = 1 AND t.id IN (SELECT id FROM thread INDEXED BY thread_unread WHERE station = ?1 AND listed = 1 AND unread > 0 UNION ALL SELECT id FROM (SELECT id FROM thread WHERE station = ?1 AND listed = 1 ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT ?2) UNION ALL SELECT thread FROM chat INDEXED BY chat_recent WHERE archived = 0 AND pinned_at IS NOT NULL AND station = ?1 AND thread IS NOT NULL)";
 
 export type SessionsThreadsHooks = {
   summaryCame(station: string, key: string, summary: J): void;
@@ -21,6 +30,8 @@ export class SessionsThreadsStore {
   readonly #hooks: SessionsThreadsHooks;
   /// Whether `session_detail` is kept apart from `session` so summary updates never rewrite large detail overflow pages.
   #detailTable = false;
+  /// Whether `thread_unread` was seen made (`firstFound`): FIRST_FOUND reads by it.
+  #firstFoundReady = false;
 
   constructor(env: DbEnv, hooks: SessionsThreadsHooks) {
     this.#env = env;
@@ -410,7 +421,15 @@ export class SessionsThreadsStore {
   /// Of those, the ones whose summary goes further than the entries held of them (none held, or fewer at the end): what
   /// the device has yet to bring of each one's latest.
   threadsBehind(station: string, first: number): number[] {
+    // (and `chat_recent` made: without it the pinned are found by `chat_thread`, every chat of the station walked)
+    if (this.#firstFoundReady && !this.#env.unbuilt?.has("chat_recent")) return this.#env.sql.all(asBuilt(`${FIRST_FOUND} AND t.last > COALESCE((SELECT max(n) FROM entry WHERE entry.station = t.station AND entry.thread = t.id), 0)`, this.#env.unbuilt), [station, first]).map((r) => r[0] as number);
     return this.#env.sql.all(`SELECT id FROM thread WHERE station = ? AND listed = 1 AND ${FIRST} AND last > COALESCE((SELECT max(n) FROM entry WHERE entry.station = thread.station AND entry.thread = thread.id), 0)`, [station, station, first]).map((r) => r[0] as number);
+  }
+
+  /// `thread_unread` seen made (as the database opened, or once the register made it: account.ts `#indexStep`): the
+  /// first threads found by FIRST_FOUND from now on. Never said of one not seen: `INDEXED BY` an index not there fails.
+  firstFound(): void {
+    this.#firstFoundReady = true;
   }
 
   /// Whether a listed thread is one the sync brings first (`threadIds`).

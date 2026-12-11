@@ -268,6 +268,12 @@ pub fn core_schema_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS handed_over (" +
   "  session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, thread INTEGER, there INTEGER, at INTEGER NOT NULL" +
   ");" +
+  "CREATE TABLE IF NOT EXISTS cut_off_let_be (" +
+  "  session TEXT PRIMARY KEY, turn TEXT NOT NULL, at INTEGER NOT NULL" +
+  ");" +
+  "CREATE TABLE IF NOT EXISTS cap_admitted (" +
+  "  session TEXT PRIMARY KEY, profile TEXT NOT NULL, at INTEGER NOT NULL" +
+  ") WITHOUT ROWID;" +
   "CREATE TABLE IF NOT EXISTS moved_in_sessions (" +
   "  session TEXT PRIMARY KEY" +
   ") WITHOUT ROWID;" +

@@ -783,6 +783,22 @@ UNION ALL SELECT n, ts FROM (
 
 export * from "./rows.ts";
 export { SCHEMA_VERSION } from "./schema.ts";
+
+// The chats a restart cut off, kept across restarts (cutOffKept, cutOffDetail, letCutOffBe): one text each with
+// host_sessions `cut_off_sql.pion`. Each read by an index (turns_ended, turns_by_session, entries' key, opened_chats').
+export const CUT_OFF_KEPT =
+  "SELECT t.session_key FROM turns t WHERE t.ended_at >= ?1 AND t.detail = 'other: cut off by restart' AND NOT EXISTS (SELECT 1 FROM turns u WHERE u.session_key = t.session_key AND u.started_at > t.started_at) AND NOT EXISTS (SELECT 1 FROM cut_off_let_be l WHERE l.session = t.session_key AND l.turn = t.id) ORDER BY t.ended_at DESC LIMIT ?2";
+export const CUT_OFF_AT =
+  "SELECT ended_at FROM turns WHERE session_key = ?1 AND detail = 'other: cut off by restart' ORDER BY started_at DESC LIMIT 1";
+export const CUT_OFF_LAST =
+  "SELECT trim(replace(replace(substr(text, 1, 140), char(13), ' '), char(10), ' ')) AS text FROM entries WHERE thread = ?1 AND kind = 'message' AND author_kind = 'agent' AND author = ?2 AND at <= ?3 AND text IS NOT NULL ORDER BY n DESC LIMIT 1";
+export const CUT_OFF_LED = "SELECT 1 AS led FROM opened_chats WHERE child_station = '' AND child = ?1 AND led = 1";
+export const CUT_OFF_LET_BE =
+  "INSERT OR REPLACE INTO cut_off_let_be (session, turn, at) SELECT session_key, id, ?2 FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1";
+// The chats a person started past their account's concurrency cap (capAdmitted, admitOverCap): one text each with
+// host_sessions `cap_queue.pion`. Read by its key.
+export const CAP_ADMITTED = "SELECT profile FROM cap_admitted WHERE session = ?1";
+export const CAP_ADMIT = "INSERT OR REPLACE INTO cap_admitted (session, profile, at) VALUES (?1, ?2, ?3)";
 export { writeCompressed } from "./archive.ts";
 export type { UsageCall, UsageFile, UsageFor, UsageGroup, UsageTurn } from "./usage.ts";
 
@@ -2485,6 +2501,64 @@ export class Store {
       .map((r) => ({ effort: r.effort as string, n: Number(r.n) }));
   }
 
+  /// The sessions whose latest turn a restart cut off (`detail` 'other: cut off by restart', ended since `since`) and
+  /// that no person let be since (`cut_off_let_be`), newest cut off first, `most` at most: what hub.ts offers to take up
+  /// again after a restart, so a second restart still offers them (host_sessions `cut_off_kept`, the same statement).
+  cutOffKept(since: number, most: number): string[] {
+    return this.#all(CUT_OFF_KEPT, since, most).map((r) => String(r.session_key));
+  }
+
+  /// What a chat cut off by a restart was doing, for its line in the list of them (host_sessions `cut_off_detail`, the
+  /// same statements): when it was cut off (its latest turn's end), its own agent's last words in `thread` by then (the first 140
+  /// characters, on one line).
+  cutOffDetail(key: string, thread: number | null): { at: number | null; last: string | null } {
+    const row = this.#one(CUT_OFF_AT, key);
+    const at = row !== undefined && typeof row.ended_at === "number" ? row.ended_at : null;
+    // (its own agent's words, said by the time it was cut off: a chat several agents share has others' too)
+    const last = thread === null ? undefined : this.#one(CUT_OFF_LAST, thread, key, at ?? Number.MAX_SAFE_INTEGER);
+    return {
+      at,
+      last: last !== undefined && typeof last.text === "string" && last.text !== "" ? last.text : null,
+    };
+  }
+
+  /// Whether an agent leads session `key` (chat_create for me): a chat cut off taken up after its leader
+  /// (host_sessions `cut_off_led`, the same statement).
+  cutOffLed(key: string): boolean {
+    return this.#one(CUT_OFF_LED, key) !== undefined;
+  }
+
+  /// Chats cut off by a restart a person let be (hub.ts `dismissInterrupted`): each by its latest turn, so a later turn
+  /// cut off is offered again.
+  letCutOffBe(keys: readonly string[]): void {
+    if (keys.length === 0) return;
+    const at = this.now();
+    this.#with(() => {
+      for (const key of keys) this.#run(CUT_OFF_LET_BE, key, at);
+    });
+  }
+
+  /// The profile session `key` was started on past its account's concurrency cap by a person (a retry or a reply to it
+  /// queued), on which the cap never queues it again (accounts.ts `runOn`); null: none. Asked as each turn starts, so
+  /// kept in memory once read (as `sessionWs`): only `admitOverCap` and deleting the session change it, and this
+  /// station's writer alone writes it; read inside a transaction, it is not kept.
+  capAdmitted(key: string): string | null {
+    if (this.#capAdmittedOf.has(key)) return this.#capAdmittedOf.get(key)!;
+    const row = this.#one(CAP_ADMITTED, key);
+    const profile = row !== undefined && typeof row.profile === "string" && row.profile !== "" ? row.profile : null;
+    if (!this.db.isTransaction) this.#capAdmittedOf.set(key, profile);
+    return profile;
+  }
+  readonly #capAdmittedOf = new Map<string, string | null>();
+
+  /// Session `key` was started on `profile` past its account's concurrency cap, as a person asked (`capAdmitted`).
+  admitOverCap(key: string, profile: string): void {
+    if (this.capAdmitted(key) === profile) return;
+    this.#run(CAP_ADMIT, key, profile, this.now());
+    if (this.db.isTransaction) this.#capAdmittedOf.delete(key);
+    else this.#capAdmittedOf.set(key, profile);
+  }
+
   /// Who opened session `child` of this station, if another agent did.
   openerOf(child: string): Opened | null {
     const r = this.#one("SELECT * FROM opened_chats WHERE child_station = '' AND child = ?", child);
@@ -3051,6 +3125,8 @@ export class Store {
         this.#run("DELETE FROM session_usage WHERE session = ?", key);
         this.#run("DELETE FROM pending_proposals WHERE author = ?", key);
         this.#run("DELETE FROM session_creators WHERE session_key = ?", key);
+        this.#run("DELETE FROM cap_admitted WHERE session = ?", key);
+        this.#capAdmittedOf.delete(key);
         this.#run("DELETE FROM sessions WHERE key = ?", key);
         this.#wsOf.delete(key);
         for (const [token, of] of this.#tokenKey) if (of === key) this.#tokenKey.delete(token);

@@ -175,6 +175,8 @@ fn ClientCore::ensure_search_chat_observer(self : ClientCore) -> Unit {
   searches.entry_table_gen.gen += 1L
   self.opened_kept.clear()
   searches.workspace_docs.clear()
+  self.overview_parts.clear()
+  self.overview_parts_order.clear()
   self.transcripts.timelines.clear()
   self.chat_page_reads.outline_people.clear()
   for key in searches.local.keys() {
@@ -569,7 +571,7 @@ fn ClientCore::search_message_author(self : ClientCore, entry : base_codec::Json
     viewer.push(("email", base_codec::json_str(self.viewer_marks.me)))
   }
   let me = base_codec::json_obj(viewer)
-  present::search_author_name(entry, chat, me, slack_users, self.live_members(ws), self.lang, self.brand_name_now())
+  present::search_author_name(entry, chat, me, slack_users, self.live_members_index(ws), self.lang, self.brand_name_now())
 }
 
 fn ClientCore::with_local_search_messages(

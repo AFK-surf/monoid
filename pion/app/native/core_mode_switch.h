@@ -5,8 +5,8 @@
  * What is kept is one small file, `<data_dir>/core_mode`, ASCII `key=value` lines, replaced whole (a temporary file
  * written, synced and renamed over it, then its directory synced; on Windows `MoveFileExW` write-through):
  *
- *   want=default|pion|ts     the person's switch (设置 › 实验性功能): default is Hermes on both channels until multi-account
- *                            Pion core lands (pion opts in)
+ *   want=default|pion|ts     the person's switch (设置 › 实验性功能): default follows the channel (a beta's runs Pion,
+ *                            stable's Hermes)
  *   pending=0|1              a Pion core started and not yet healthy: found set as a process starts, the last one died
  *   pending_ver=<build>      the build that started it ("" from before it was kept): another build's is stale, never
  *                            this build's crash
@@ -90,6 +90,10 @@ core_engine core_mode_decide(const char *dir, const char *build, int is_beta, co
  * takes away before the app ever comes up and which is no crash. */
 core_engine core_mode_decide_ex(const char *dir, const char *build, int is_beta, const char *env_override, int *forced,
                                 int defer_pending);
+/* Read-only preview of what `core_mode_decide` would choose: reads `<dir>/core_mode` without writing it or changing
+ * process state. Used before `main()` to enter Pion MT mode before `init_consts()` without racing early-exit handoffs
+ * (single-instance handoff, move-to-Applications). */
+core_engine core_mode_peek(const char *dir, const char *build, int is_beta, const char *env_override);
 
 /* ── The process's choice and watchdog (one a process; every call takes one lock, every write is under it) ── */
 

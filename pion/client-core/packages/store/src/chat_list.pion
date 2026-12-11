@@ -205,6 +205,10 @@ pub fn sql_station_doc_by_kind() -> String {
   "SELECT address, kind, json, confirmed FROM station WHERE kind = ? ORDER BY address"
 }
 
+pub fn sql_station_doc_by_ws_kind() -> String {
+  "SELECT address, kind, json, confirmed FROM station WHERE address >= ? AND address < ? AND kind = ? ORDER BY address"
+}
+
 pub fn sql_station_doc_one() -> String {
   "SELECT address, kind, json, confirmed FROM station WHERE address = ? AND kind = ?"
 }
@@ -898,20 +902,39 @@ pub fn upsert_station_doc(
 pub fn list_stations(db : sql::Sql, kind : String = "overview") -> sql::SqlResult[Array[StationDocRow]] {
   match db.all(sql_station_doc_by_kind(), params=[base_codec::json_str(kind)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[StationDocRow] = []
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        out.push(StationDocRow::{
-          address: sql::col_text(r, 0),
-          kind: sql::col_text(r, 1),
-          json: sql::col_text(r, 2),
-          confirmed: sql::col_opt_int64(r, 3),
-        })
-      }
-      sql::SqlResult::Ok(out)
-    }
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(station_doc_rows_of(rows))
   }
+}
+
+/// List station documents of `kind` for workspace `ws`'s stations (by primary key prefix), ordered by `address`.
+pub fn list_workspace_station_docs(
+  db : sql::Sql,
+  ws : String,
+  kind : String = "overview",
+) -> sql::SqlResult[Array[StationDocRow]] {
+  match db.all(sql_station_doc_by_ws_kind(), params=[
+    base_codec::json_str(ws + "/"),
+    // BINARY collation. "0" is the next byte after the "/" suffix.
+    base_codec::json_str(ws + "0"),
+    base_codec::json_str(kind),
+  ]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(station_doc_rows_of(rows))
+  }
+}
+
+fn station_doc_rows_of(rows : Array[Array[base_codec::Json]]) -> Array[StationDocRow] {
+  let out : Array[StationDocRow] = []
+  for i in 0..<rows.length() {
+    let r = rows[i]
+    out.push(StationDocRow::{
+      address: sql::col_text(r, 0),
+      kind: sql::col_text(r, 1),
+      json: sql::col_text(r, 2),
+      confirmed: sql::col_opt_int64(r, 3),
+    })
+  }
+  out
 }
 
 /// One station document let go of (`docs.ts` `dropStationDoc`).

@@ -441,6 +441,12 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     io_println(w, "PASS: platform_places_perms_e2e")
     return 0
   }
+  if args.length() >= 2 && (args[1] == "--read-lane" || args[1] == "--read-lane-only") {
+    if let Err(e) = run_e2e_step(w, "member_read_lane_e2e", test_member_read_lane_e2e(w, base)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "member_read_lane_acceptance", test_member_read_lane_acceptance(w, base)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "member_read_lane_equivalence", test_member_read_lane_equivalence(w, base)) { return fail(w, e) }
+    return 0
+  }
   if args.length() >= 2 && args[1] == "--agy-version-probe" {
     if let Err(e) = test_agy_version_probe_deadline(w, base) { return fail(w, e) }
     io_println(w, "PASS: agy_version_probe_deadline")
@@ -614,6 +620,10 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     Ok(_) => io_println(w, "PASS: terminal_hub_big_screen_and_taken_while_behind")
     Err(e) => return fail(w, e)
   }
+  match test_terminal_hub_stream_end_whole_or_cut(w) {
+    Ok(_) => io_println(w, "PASS: terminal_hub_stream_end_whole_or_cut")
+    Err(e) => return fail(w, e)
+  }
   match test_terminal_hub_typist_behind_told_the_end(w, base) {
     Ok(_) => io_println(w, "PASS: terminal_hub_typist_behind_told_the_end")
     Err(e) => return fail(w, e)
@@ -695,6 +705,9 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   if let Err(e) = run_e2e_step(w, "colab_closed_key_e2e", test_colab_closed_key_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "connect_fence_foreground_and_coalesce_e2e", test_connect_fence_foreground_and_coalesce_e2e(w, base)) { return fail(w, e) }
   if core_only { return 0 }
+  if let Err(e) = run_e2e_step(w, "member_read_lane_e2e", test_member_read_lane_e2e(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "member_read_lane_acceptance", test_member_read_lane_acceptance(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "member_read_lane_equivalence", test_member_read_lane_equivalence(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "linux_desktop_media_e2e_all", test_linux_desktop_media_e2e_all(w, base)) { return fail(w, e) }
   run_tail_e2e_suite(w, base)
 }

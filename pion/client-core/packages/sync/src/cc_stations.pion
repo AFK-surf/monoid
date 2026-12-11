@@ -187,6 +187,7 @@ pub fn ClientCore::attach_station_transport(
     }
     if !reuse_existing {
       let ev = StationEvents::new(target_ws, station, self.db, self.outbox, transport)
+      ev.kept_docs = self.station_searches
       ev.handoff.wants_queue = self.station_wants
       ev.woke.reports = Some(self.client_reports)
       ev.set_event_stream(event_stream, mesh_lock_retry_at=mesh_lock_retry_at)
@@ -703,8 +704,9 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.client_reports.station_traces.remove(station)
   self.forget_station_contact(station)
   let st_ws = self.resolve_station_workspace(station)
-  self.profiles_overview.forget_workspace(st_ws)
+  self.profiles_overview.forget_station(st_ws, station)
   self.forget_profile_rows_workspace(st_ws)
+  self.profile_parts.forget_station(station)
   self.search_stamps.clear()
   self.workspace_marks.changed(station, [])
   self.chat_move_reads.remove(station)
@@ -850,6 +852,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.link_cards.clear_shown()
   self.workspace_marks.clear()
   self.cache_usage_requests.clear()
+  self.cache_usage_read = None
   self.chat_pages.clear()
   self.opened_kept.clear()
   self.transcripts.histories.clear()

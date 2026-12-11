@@ -49,6 +49,25 @@ pub struct NewSession {
   pub last_active_at : Int64
   pub ws : Option[String]
   pub told_notes : Int64
+  // (None: not said, as store.ts `NewSession`'s optional fields left out)
+  pub profile_pinned : Option[Bool]
+  pub profiles : Option[Array[String]]
+  pub runtime_session_id : Option[String]
+  pub fast : Option[Bool]
+  pub context : Option[Int64]
+  pub speed : Option[String]
+  pub tui : Bool
+}
+
+/// A new session of `key` on `connect` with nothing said beyond what every one has (its `sess_scope`, `runtime`, `profile`,
+/// `workspace`, `token`, made `now`, told the notes up to `told_notes`): fields set over it as its maker says them.
+pub fn new_session(key : String, connect : String, sess_scope : String, runtime : String, profile : String, workspace : String, token : String, now : Int64, told_notes : Int64) -> NewSession {
+  NewSession::{
+    key: key, connect: connect, sess_scope: sess_scope, title: None, created_by: None, created_by_sub: None, runtime: runtime,
+    profile: profile, model: None, effort: None, workspace: workspace, cwd: None, token: token, created_at: now,
+    last_active_at: now, ws: None, told_notes: told_notes,
+    profile_pinned: None, profiles: None, runtime_session_id: None, fast: None, context: None, speed: None, tui: false,
+  }
 }
 
 pub struct SessionRow {
@@ -311,59 +330,98 @@ fn delete_if_table(
   }
 }
 
+/// store.ts `insertSession` in a write of its own.
 pub fn Store::insert_session(self : Store, s : NewSession) -> Result[Unit, sql_db::SqlError] {
-  with_write_tx(self.db, "st_insert_session", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    match t.run(
-      "INSERT INTO sessions (key, connect, scope, title, created_by, runtime, profile, model, effort, workspace, cwd, token, running, created_at, last_active_at, ws, told_notes)" +
-      " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15, ?16)",
-      [
-        base_codec::json_str(s.key),
-        base_codec::json_str(own_name(s.connect)),
-        base_codec::json_str(s.sess_scope),
-        opt_str_to_json(s.title),
-        opt_str_to_json(s.created_by),
-        base_codec::json_str(s.runtime),
-        base_codec::json_str(s.profile),
-        opt_str_to_json(s.model),
-        opt_str_to_json(s.effort),
-        base_codec::json_str(s.workspace),
-        opt_str_to_json(s.cwd),
-        base_codec::json_str(s.token),
-        sql_db::int64_to_json(s.created_at),
-        sql_db::int64_to_json(s.last_active_at),
-        opt_str_to_json(s.ws),
-        sql_db::int64_to_json(s.told_notes),
-      ],
-    ) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
+  with_write_tx(self.db, "st_insert_session", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { insert_session_in(t, s) })
+}
+
+/// store.ts `insertSession` on `t` (a transaction under way, or a write of its own): the one way a session's row is made,
+/// so both engines make the same row of the same session. Its own chats' `connect` is `chat` (`own_name`); its accounts
+/// those it keeps to (`profiles`, none for an empty list), else its own one where it is kept to it; kept to them where
+/// that is one not said otherwise; `told_notes` the notes it was made after.
+pub fn insert_session_in(t : sql_db::Db, s : NewSession) -> Result[Unit, sql_db::SqlError] {
+  let list : Option[Array[String]] = match s.profiles {
+    Some(ps) => if ps.length() > 0 { Some(ps) } else { None }
+    None => if s.profile_pinned == Some(true) { Some([s.profile]) } else { None }
+  }
+  let pinned = match list {
+    Some(ps) => ps.length() == 1 && s.profile_pinned != Some(false)
+    None => s.profile_pinned == Some(true)
+  }
+  let list_json = match list {
+    Some(ps) => {
+      let items : Array[base_codec::Json] = []
+      for p in ps { items.push(base_codec::json_str(p)) }
+      base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(items)))
     }
-    match s.created_by_sub {
-      Some(sub) => {
-        if sub.length() > 0 {
-          let email_lower = match s.created_by {
-            Some(cb) => if cb.length() > 0 { Some(jscase::lower(cb)) } else { None }
-            None => None
-          }
-          match t.run(
-            "INSERT INTO session_creators (session_key, email_lower, sub) VALUES (?1, ?2, ?3) ON CONFLICT (session_key) DO UPDATE SET email_lower = excluded.email_lower, sub = excluded.sub",
-            [base_codec::json_str(s.key), opt_str_to_json(email_lower), base_codec::json_str(sub)],
-          ) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
+    None => base_codec::json_null()
+  }
+  match t.run(
+    "INSERT INTO sessions (key, connect, scope, title, created_by, runtime, profile, profile_pinned, profiles, model, effort, workspace, cwd, runtime_session_id, token, created_at, last_active_at, told_notes, fast, ws, context, speed, tui)" +
+    " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+    [
+      base_codec::json_str(s.key),
+      base_codec::json_str(own_name(s.connect)),
+      base_codec::json_str(s.sess_scope),
+      opt_str_to_json(s.title),
+      opt_str_to_json(s.created_by),
+      base_codec::json_str(s.runtime),
+      base_codec::json_str(s.profile),
+      base_codec::json_int(if pinned { 1 } else { 0 }),
+      list_json,
+      opt_str_to_json(s.model),
+      opt_str_to_json(s.effort),
+      base_codec::json_str(s.workspace),
+      opt_str_to_json(s.cwd),
+      opt_str_to_json(s.runtime_session_id),
+      base_codec::json_str(s.token),
+      sql_db::int64_to_json(s.created_at),
+      sql_db::int64_to_json(s.last_active_at),
+      sql_db::int64_to_json(s.told_notes),
+      opt_bool_to_json(s.fast),
+      opt_str_to_json(s.ws),
+      opt_i64_to_json(s.context),
+      opt_str_to_json(s.speed),
+      base_codec::json_int(if s.tui { 1 } else { 0 }),
+    ],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  match s.created_by_sub {
+    Some(sub) => {
+      let sub = sub.trim()
+      if sub.length() > 0 {
+        let email_lower = match s.created_by {
+          Some(cb) => if cb.trim().length() > 0 { Some(jscase::lower(cb.trim())) } else { None }
+          None => None
+        }
+        match t.run(
+          "INSERT INTO session_creators (session_key, email_lower, sub) VALUES (?1, ?2, ?3) ON CONFLICT (session_key) DO UPDATE SET email_lower = excluded.email_lower, sub = excluded.sub",
+          [base_codec::json_str(s.key), opt_str_to_json(email_lower), base_codec::json_str(sub)],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
         }
       }
-      None => ()
     }
-    Ok(())
-  })
+    None => ()
+  }
+  Ok(())
 }
 
 pub fn Store::get_session(self : Store, key : String) -> Result[Option[SessionRow], sql_db::SqlError] {
   match self.db.with_timing_label("get_session", fn() -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] { self.db.first("SELECT * FROM sessions WHERE key = ?1", [base_codec::json_str(key)]) }) {
     Ok(Some(r)) => Ok(Some(decode_session_row(r)))
     Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+// Marks session `key` active at `now` (store.ts `touch`): its chat comes up in the lists as a message reaches it.
+pub fn touch_session(db : sql_db::Db, key : String, now : Int64) -> Result[Unit, sql_db::SqlError] {
+  match db.run("UPDATE sessions SET last_active_at = ?1 WHERE key = ?2", [sql_db::int64_to_json(now), base_codec::json_str(key)]) {
+    Ok(_) => Ok(())
     Err(e) => Err(e)
   }
 }
@@ -461,6 +519,7 @@ fn delete_session_in_tx(t : sql_db::Db, key : String) -> Result[Bool, sql_db::Sq
     ("session_usage", "DELETE FROM session_usage WHERE session = ?1"),
     ("pending_proposals", "DELETE FROM pending_proposals WHERE author = ?1"),
     ("session_creators", "DELETE FROM session_creators WHERE session_key = ?1"),
+    ("cap_admitted", "DELETE FROM cap_admitted WHERE session = ?1"),
   ]
   delete_session_pins_in_tx(t, key_j)?
   delete_session_bindings_in_tx(t, key_j)?
@@ -1461,17 +1520,39 @@ pub fn Store::has_pending(self : Store, session : String) -> Result[Bool, sql_db
   has_pending_db(self.db, session)
 }
 
+/// A bound on what `pending_handed_db` takes: what came no later than the message `(at, thread, n)` (a thread's
+/// `-stop`: what waited as it came, never what came after it).
+pub struct HandedBound {
+  pub at : Int64
+  pub thread : Int64
+  pub n : Int64
+}
+
+fn handed_within(row : Map[String, base_codec::Json], upto : Option[HandedBound]) -> Bool {
+  match upto {
+    None => true
+    Some(b) => {
+      let at = row_i64(row, "at")
+      let thread = row_i64(row, "thread")
+      at < b.at || (at == b.at && (thread < b.thread || (thread == b.thread && row_i64(row, "n") <= b.n)))
+    }
+  }
+}
+
 /// Mirrors `station/src/store/store.ts` `pendingHanded`: merges pending message and apart-letter
-/// deliveries by timestamp (`at`), breaking ties in favor of messages, bounded to `limit`.
+/// deliveries by timestamp (`at`), breaking ties in favor of messages, bounded to `limit` (and to `upto` where given).
 pub fn pending_handed_db(
   db : sql_db::Db,
   session : String,
   limit : Int = 1000,
+  upto : Option[HandedBound] = None,
 ) -> Result[Array[HandedToken], sql_db::SqlError] {
   if limit <= 0 { return Ok([]) }
   let params = [base_codec::json_str(session), base_codec::json_int(limit)]
-  let said = db.all(PENDING_HANDED_MESSAGES_SQL, params)?
-  let letters = db.all(PENDING_HANDED_LETTERS_SQL, params)?
+  let said : Array[Map[String, base_codec::Json]] = []
+  for r in db.all(PENDING_HANDED_MESSAGES_SQL, params)? { if handed_within(r, upto) { said.push(r) } }
+  let letters : Array[Map[String, base_codec::Json]] = []
+  for r in db.all(PENDING_HANDED_LETTERS_SQL, params)? { if handed_within(r, upto) { letters.push(r) } }
   let out : Array[HandedToken] = []
   let mut i = 0
   let mut j = 0

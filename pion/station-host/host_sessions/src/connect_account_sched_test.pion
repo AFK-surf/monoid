@@ -334,14 +334,14 @@ test "a chat of this station's own connect keeps the model its connect binds, an
   sched_must(group_account(None, db, owner, cfg, "group-west", Some("w1"), "claude", "acct-west", None, 1800000000000L) is Err(e) && e.starts_with(SCHED_REFUSED), "bound to an account the policy refuses: refused, not moved")
   // As the session is kept (group_live.pion): the accounts it keeps to and the pin are in its row.
   let made = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    group_session_made(t, "group-two:s-1", "group-two", "thread", "space-1", "member-1", two, dir + "/s-1", "token-1", 1800000000001L, base_codec::json_str("w1"))?
-    group_session_made(t, "group-one:s-2", "group-one", "thread", "space-1", "member-1", one, dir + "/s-2", "token-2", 1800000000002L, base_codec::json_str("w1"))
+    inbound_session_made(t, "group-two:s-1", "group-two", "thread", "member-1", two, dir + "/s-1", "token-1", 1800000000001L, base_codec::json_str("w1"))?
+    inbound_session_made(t, "group-one:s-2", "group-one", "thread", "member-1", one, dir + "/s-2", "token-2", 1800000000002L, base_codec::json_str("w1"))
   })
   sched_must(made is Ok(_), "kept")
   sched_must(cas_runs(db) == ["acct-east model-y  0", "acct-east-2  [\"acct-west\",\"acct-east-2\"] 0", "acct-east  [\"acct-east\"] 1"], "the rows: " + cas_runs(db).join(" | "))
   // With no policy in force a group chat is kept as before: no accounts, not pinned.
   let plain = InboundRun::{ runtime: "claude", profile: "acct-west", profiles: base_codec::json_null(), pinned: false, model: None, effort: base_codec::json_null() }
-  sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { group_session_made(t, "group-two:s-3", "group-two", "thread", "space-1", "member-1", plain, dir + "/s-3", "token-3", 1800000000003L, base_codec::json_str("w1")) }) is Ok(_), "kept")
+  sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { inbound_session_made(t, "group-two:s-3", "group-two", "thread", "member-1", plain, dir + "/s-3", "token-3", 1800000000003L, base_codec::json_str("w1")) }) is Ok(_), "kept")
   sched_must(cas_runs(db)[3] == "acct-west   0", "as before: " + cas_runs(db)[3])
   db.close()
 }
@@ -416,7 +416,7 @@ test "a group connect's chat made here keeps the model and effort its connect bi
   }
   let made = fn(connect : String, key : String, at : Int64) -> Unit {
     let run = match group_account(None, db, owner, cfg, connect, Some("w1"), usual.0, usual.1, usual.2, 1800000000000L) { Ok(r) => r; Err(e) => panic(e) }
-    sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { group_session_made(t, connect + ":" + key, connect, "thread", "space-1", "member-1", run, dir + "/" + key, "token-" + key, at, base_codec::json_str("w1")) }) is Ok(_), "kept")
+    sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { inbound_session_made(t, connect + ":" + key, connect, "thread", "member-1", run, dir + "/" + key, "token-" + key, at, base_codec::json_str("w1")) }) is Ok(_), "kept")
   }
   // With no policy in force: the connect's model and effort, on the account as before.
   made("group-bound", "s-1", 1800000000001L)

@@ -58,7 +58,7 @@ fn ClientCore::vault_verified_roots(self : ClientCore, ws : String, sub : String
     if x.0 == root || vault_root_of(x.1) != x.0 {
       continue
     }
-    match vault_fold_of(x.1, sub, pc=self.verified_person_crypto()) {
+    match vault_fold_of(x.1, sub, self.verified_person_crypto()) {
       Some(p) => if p.recovery_pubs.get(tag) == Some(spub) {
         match self.vault_personal_lock_on(ws, views::PersonalLockStanding::Member, x.1) {
           Ok(l) => out.push((x.0, l))
@@ -378,7 +378,7 @@ fn ClientCore::vault_record_succession_k(self : ClientCore, r : VaultRecovering,
     Err(_) => ()
   }
   let said : Array[String] = []
-  match vault_fold_of(self.vault_pinned_of(r.sub), r.sub, pc=self.verified_person_crypto()) {
+  match vault_fold_of(self.vault_pinned_of(r.sub), r.sub, self.verified_person_crypto()) {
     Some(p) => {
       for s in vault_fold_succeeds(p, r.tag) {
         if !said.contains(s.root) {

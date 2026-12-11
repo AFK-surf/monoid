@@ -245,7 +245,7 @@ pub fn ClientCore::live_value(self : ClientCore, st : String, key : String) -> b
     }
     None => None
   }
-  present::live_topic_value(cached.from, cached.timeline, cached.end, view, older, self.live_online(st), stations, self.lang, activity_base=activity_base)
+  present::live_topic_value(cached.from, cached.timeline, cached.end, view, older, self.live_online(st), stations, self.lang, activity_base=activity_base, offset_min=self.utc_offset_min)
 }
 
 /// The `live` topic.
@@ -409,12 +409,13 @@ fn tl_own_chat(href : String) -> Option[String] {
   None
 }
 
-/// The workspace's members as its record lists them (`workspace` `members`).
-fn ClientCore::live_members(self : ClientCore, ws : String) -> Array[base_codec::Json] {
-  match self.choose_workspace(ws) {
-    Some(w) => present::hw_arr(w, "members")
-    None => []
+/// The workspace's members as its record lists them (`workspace` `members`), found by e-mail (`views::Members`, kept
+/// with the record: `workspace_members`); none where the workspace may not be read.
+fn ClientCore::live_members_index(self : ClientCore, ws : String) -> views::Members {
+  if ws.length() == 0 || !self.can_read_confirmed_key(ws, "workspace:" + ws) {
+    return views::Members::none()
   }
+  self.workspace_members(ws)
 }
 
 /// The `history` topic (`views.ts` `#history`): the agent's history made of its `live` topic's value, with what its
@@ -449,7 +450,7 @@ pub fn ClientCore::history_value(self : ClientCore, st : String, key : String) -
     self.live_value(st, key),
     detail,
     self.choose_overview_or_null(st),
-    self.live_members(present::choose_scope_of(st)),
+    self.live_members_index(present::choose_scope_of(st)),
     self.station_names(present::choose_scope_of(st)),
     self.choose_now().to_double(),
     self.utc_offset_min,

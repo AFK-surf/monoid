@@ -26,7 +26,7 @@ fn mbw_make_owner(data : String) -> TurnOwner {
     cmft: CmftState::new(),
     tiers: TierWaits::new(),
     told: None,
-    connect_bots: Map::new(),
+    connect_bots: Map::new(), people: None,
     projects_told: Map::new(),
     failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(),
     site_instructions: "",
@@ -46,7 +46,7 @@ fn mbw_make_owner(data : String) -> TurnOwner {
     box: req_box,
     data: data,
     port: 0,
-    nudging: Map::new(),
+    nudging: Map::new(), asked_to_name: Map::new(),
     stopping: Map::new(),clearing: Map::new(),switching: Map::new(),waited: Map::new(), suspending: Map::new(),
     progress_reminded: Map::new(),
     active_progress: Map::new(),
@@ -91,6 +91,7 @@ fn mbw_spawn_runner_script(bin : String, data : String, rt : station_drivers::Ru
     silent_subagents_enabled: false,
     pty_mode: false,
     no_local_tools: false,
+    codex_turn_tier: None
   }
   let id = station_drivers::runner_id(rt, key)
   let (argv, _) = warm_spawn_params(bin, runners, id, spec)
