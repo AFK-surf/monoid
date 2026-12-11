@@ -22,7 +22,7 @@ test("the total covers every connected supported station and every active sessio
   assert.equal(view.totalRate, 285);
   assert.equal(view.activeCount, RATE_ROWS + 4);
   assert.equal(view.rows.length, RATE_ROWS);
-  assert.equal(view.rows[0]?.title, "a22");
+  assert.equal(view.rows[0]?.title, "a0");
   assert.equal(view.more, "另有 4 个会话计入合计");
   assert.equal(view.notes.length, 2);
 });
@@ -38,7 +38,7 @@ test("an unsupported or disconnected fleet does not present stale data as zero",
   assert.deepEqual(agentRates([stale, old]).rows, []);
 });
 
-test("invalid speeds are ignored and ties have a stable station and session order", () => {
+test("invalid speeds are ignored and rows go by title, whatever their speed", () => {
   const view = agentRates([
     source("b", true, true, [{ key: "z", rate: 1 }, { key: "bad", rate: NaN }, { key: "negative", rate: -1 }]),
     source("a", true, true, [{ key: "y", rate: 1 }, { key: "x", rate: 1 }, { key: "infinite", rate: Infinity }]),
@@ -46,4 +46,15 @@ test("invalid speeds are ignored and ties have a stable station and session orde
   assert.equal(view.total, "≈ 3 token/s");
   assert.equal(view.totalRate, 3);
   assert.deepEqual(view.rows.map((row) => row.title), ["x", "y", "z"]);
+});
+
+test("rows keep their places as speeds change, one title by station and session", () => {
+  const named = (key: string) => ({ title: key.startsWith("same") ? "同名" : key, model: null, chat: key });
+  const at = (rates: number[]) => agentRates([
+    { address: "b", name: "b", value: { online: true, supported: true, items: [{ key: "same", rate: rates[0] }, { key: "部署", rate: rates[1] }] }, named },
+    { address: "a", name: "a", value: { online: true, supported: true, items: [{ key: "same", rate: rates[2] }, { key: "Alpha", rate: rates[3] }] }, named },
+  ]).rows.map((row) => row.key);
+  const first = at([1, 50, 9, 3]);
+  assert.deepEqual(first, ["a\nAlpha", "a\nsame", "b\nsame", "b\n部署"]);
+  assert.deepEqual(at([90, 2, 1, 40]), first);
 });

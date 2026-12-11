@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "dmath"
 import "headless"
+import "motion"
 import "paint"
 import "settings"
 import "sf"
@@ -13,7 +14,9 @@ import "view"
 // Opt-in floating live rate & running-agent overlay (`experimental.rateOverlay`, `prefs.rateOverlay`).
 // Subscribes to `agentRates` only while turned on (off leaves `stationRates` unsubscribed so station streams stay
 // `spare=1`). Supports three user-switchable sizes (`mini`, `compact` with sparkline, `expanded` session list),
-// drag-to-corner snapping across the four window corners (`tl`, `tr`, `bl`, `br`), and click-to-open chat.
+// drag-to-corner snapping across the four window corners (`tl`, `tr`, `bl`, `br`), and click-to-open chat. The card's
+// rows go by title (the core's order): a session that stops writing keeps its place `ro_stopped_ms`, then fades out
+// over `ro_fade_ms` and goes; one writing again before then is shown as it was, never having left its place.
 
 let ro_loc : String = "src/sfdesk/rate_overlay_node.pion@stillfail"
 let ro_margin_x : Double = 18.0
@@ -30,6 +33,66 @@ let ro_seg_pill_w : Double = 24.0
 let ro_seg_pill_h : Double = 18.0
 let ro_seg_in : Double = 4.0
 let ro_seg_between : Double = 1.0
+let ro_stopped_ms : Double = 5000.0
+let ro_fade_ms : Double = 320.0
+
+///|
+/// A row of the card: the core's (`phase` 0), one that stopped writing kept where it was (1), or fading out (2).
+#derive(Eq)
+struct RoShown {
+  row : codec::Json
+  phase : Int
+}
+
+fn ro_key(r : codec::Json) -> String {
+  settings::text(Some(r), "key")
+}
+
+///|
+/// Whether row `a` goes before `b`: by title, then by key, as the core orders them (`agent-rates.ts`).
+fn ro_before(a : codec::Json, b : codec::Json) -> Bool {
+  let ta = settings::text(Some(a), "title")
+  let tb = settings::text(Some(b), "title")
+  ta < tb || (ta == tb && ro_key(a) < ro_key(b))
+}
+
+///|
+/// The core's rows `live` with the stopped ones `stopped` each put in where it goes among them (before the first that
+/// goes after it): the core's order kept as it is, a stopped row where it was.
+fn ro_merged(live : Array[codec::Json], stopped : Array[RoShown]) -> Array[RoShown] {
+  // (the stopped ones in their own order first, so two put before one row are in order there)
+  let sorted : Array[RoShown] = []
+  for s in stopped {
+    let mut at = sorted.length()
+    while at > 0 && ro_before(s.row, sorted[at - 1].row) {
+      at -= 1
+    }
+    sorted.push(s)
+    let mut i = sorted.length() - 1
+    while i > at {
+      sorted[i] = sorted[i - 1]
+      i -= 1
+    }
+    sorted[at] = s
+  }
+  let mut out : Array[RoShown] = collections::arr_map(live, fn(r) { RoShown::{ row: r, phase: 0 } })
+  for s in sorted {
+    let next : Array[RoShown] = []
+    let mut put = false
+    for o in out {
+      if !put && o.phase == 0 && ro_before(s.row, o.row) {
+        next.push(s)
+        put = true
+      }
+      next.push(o)
+    }
+    if !put {
+      next.push(s)
+    }
+    out = next
+  }
+  out
+}
 
 /// Parse persisted `prefs.rateOverlay` (`"<mini|compact|expanded>,<tl|tr|bl|br>"`); defaults to `("mini", "br")`.
 fn ro_parse_pref(raw : String) -> (String, String) {
@@ -230,6 +293,75 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
     }
 
     let rate_rows = fn() { settings::items(rates(), "rows") }
+
+    // Rows that stopped writing, kept (then faded) where they were, and what each waits for (called off as it comes
+    // back, as the workspace changes, as the overlay goes).
+    let stopped : signals::Signal[Array[RoShown]] = signals::signal([])
+    let stopped_due : signals::Ref[Array[(String, () -> Unit)]] = signals::ref_new([])
+    let live_was : signals::Ref[(String, Array[codec::Json])] = signals::ref_new(("", []))
+    let call_off = fn(key : String) {
+      let keep : Array[(String, () -> Unit)] = []
+      for e in stopped_due.v {
+        if e.0 == key {
+          (e.1)()
+        } else {
+          keep.push(e)
+        }
+      }
+      stopped_due.v = keep
+    }
+    let call_off_all = fn() {
+      let all = stopped_due.v
+      stopped_due.v = []
+      for e in all {
+        (e.1)()
+      }
+    }
+    layer.owns(fn() { call_off_all() }) |> ignore
+    // (`key` let go after its fade)
+    let fade_out = fn(key : String) {
+      stopped.set(collections::arr_map(stopped.untracked(), fn(s) { if ro_key(s.row) == key { RoShown::{ ..s, phase: 2 } } else { s } }))
+      call_off(key)
+      let off = layer.at_moment(layer.cause_at() + ro_fade_ms, fn() {
+        call_off(key)
+        // (in a transition, as the core's changes come: its room closes on its way, the rows after it never jump up)
+        view::transition(within=layer, fn() { stopped.set(collections::arr_filter(stopped.untracked(), fn(s) { ro_key(s.row) != key })) })
+      }, loc=ro_loc)
+      stopped_due.v.push((key, off))
+    }
+    layer.reacts(fn() { (ws_id(), rate_rows()) }, fn(now) {
+      let (ws, live) = now
+      let (ws_was, was) = live_was.v
+      live_was.v = (ws, live)
+      if ws != ws_was {
+        call_off_all()
+        stopped.set([])
+        return
+      }
+      let live_keys = collections::arr_map(live, ro_key)
+      let next : Array[RoShown] = []
+      // (back before it went: the core's row again, where it was)
+      for s in stopped.untracked() {
+        let k = ro_key(s.row)
+        if live_keys.contains(k) {
+          call_off(k)
+        } else {
+          next.push(s)
+        }
+      }
+      for r in was {
+        let k = ro_key(r)
+        if !live_keys.contains(k) && !collections::arr_map(next, fn(s) { ro_key(s.row) }).contains(k) {
+          next.push(RoShown::{ row: r, phase: 1 })
+          let off = layer.at_moment(layer.cause_at() + ro_stopped_ms, fn() { fade_out(k) }, loc=ro_loc)
+          stopped_due.v.push((k, off))
+        }
+      }
+      if next != stopped.untracked() {
+        stopped.set(next)
+      }
+    })
+    let shown_rows = fn() { ro_merged(rate_rows(), stopped.get()) }
 
     let total_rate = fn() -> Option[Double] {
       match settings::field(rates(), "totalRate") {
@@ -560,16 +692,18 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
           card.box(fn(list) {
             list.gap(.Is(2.0), loc=ro_loc) |> ignore
             list.each(fn() {
-              let all = rate_rows()
+              let all = shown_rows()
               let cap = if all.length() < ro_max_rows { all.length() } else { ro_max_rows }
               collections::arr_iter(all).take(cap).collect()
-            }, fn(r) { settings::text(Some(r), "key") }, fn(row_slot, item) {
-              let station = fn() { settings::text(Some(item.get()), "station") }
-              let chat = fn() { settings::text(Some(item.get()), "chat") }
-              let title = fn() { settings::text(Some(item.get()), "title") }
-              let sub = fn() { settings::text(Some(item.get()), "sub") }
-              let rate_txt = fn() { settings::text(Some(item.get()), "rate") }
-              let can_open = fn() { station() != "" && chat() != "" }
+            }, fn(r) { ro_key(r.row) }, fn(row_slot, item) {
+              let station = fn() { settings::text(Some(item.get().row), "station") }
+              let chat = fn() { settings::text(Some(item.get().row), "chat") }
+              let title = fn() { settings::text(Some(item.get().row), "title") }
+              let sub = fn() { settings::text(Some(item.get().row), "sub") }
+              // (one that stopped says it writes nothing now, quieter, until it writes again or goes)
+              let writing = fn() { item.get().phase == 0 }
+              let rate_txt = fn() { if writing() { settings::text(Some(item.get().row), "rate") } else { ro_format_rate(Some(0.0)) } }
+              let can_open = fn() { station() != "" && chat() != "" && item.get().phase != 2 }
               sf::action_box_node(row_slot, title, fn(_) {
                 if signals::untracked(can_open) {
                   let st = signals::untracked(station)
@@ -580,15 +714,17 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
                 }
               }, disabled=fn() { !can_open() }, fn(r) {
                 // (the dot and the rate on the title's line, whatever is under it)
+                let fade = motion::eased_on(r, fn() { item.get().phase == 2 }, motion::tween(ro_fade_ms, ease=.Out))
                 r
                 .row(.Is(true), loc=ro_loc)
                 .lines_up(.Is(Some(.Start)), loc=ro_loc)
                 .gap(.Is(8.0), loc=ro_loc)
                 .padding(.Is((6.0, 5.0, 6.0, 5.0)), loc=ro_loc)
                 .radius(.Is(10.0), loc=ro_loc)
+                .alpha(.By(fn() { 1.0 - fade.shown(r) }), loc=ro_loc)
                 |> ignore
                 sf::hover_ground_node(r, on=can_open)
-                sf::first_line_node(r, .Meta, fn(l) { ro_dot_node(l, fn() { sf::theme().p.online }) }, loc=ro_loc) |> ignore
+                sf::first_line_node(r, .Meta, fn(l) { ro_dot_node(l, fn() { if writing() { sf::theme().p.online } else { sf::theme().p.muted } }) }, loc=ro_loc) |> ignore
                 r.box(fn(meta) {
                   meta
                   .grow(.Is(1.0), loc=ro_loc)
@@ -610,7 +746,8 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
                 |> ignore
                 sf::first_line_node(r, .Meta, fn(l) {
                   sf::words_node(l, rate_txt, fn() {
-                    ui::text_style(size=.Caption, weight=.Semibold, color=.Data(sf::theme().p.green_ink), wrap=false, tabular=true)
+                    let ink = if writing() { sf::theme().p.green_ink } else { sf::theme().p.muted }
+                    ui::text_style(size=.Caption, weight=.Semibold, color=.Data(ink), wrap=false, tabular=true)
                   }, loc=ro_loc)
                   |> ignore
                 }, loc=ro_loc)
@@ -620,7 +757,7 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
             }, loc=ro_loc)
 
             // Quiet note when no sessions are currently generating tokens.
-            list.show(at_once=true, fn() { rate_rows().is_empty() }, fn(empty) {
+            list.show(at_once=true, fn() { shown_rows().is_empty() }, fn(empty) {
               empty.padding(.Is((6.0, 4.0, 6.0, 4.0)), loc=ro_loc) |> ignore
               sf::words_node(empty, fn() {
                 let status = settings::text(rates(), "status")
@@ -641,8 +778,13 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
             |> ignore
             sf::words_node(foot, fn() {
               // (the sessions writing that the card has no row for: of all of them, not of the core's 20 rows)
-              let shown = rate_rows().length()
-              let shown = if shown < ro_max_rows { shown } else { ro_max_rows }
+              // (of the rows drawn, those writing: one stopped is not one of them)
+              let mut shown = 0
+              for i, s in shown_rows() {
+                if i < ro_max_rows && s.phase == 0 {
+                  shown += 1
+                }
+              }
               let active = match settings::field(rates(), "activeCount") {
                 Some(codec::Json::Number(n, _)) => n.to_int()
                 _ => rate_rows().length()
@@ -655,7 +797,7 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
             }, fn() { ui::text_style(size=.Caption, color=.Muted, wrap=false, w=.Cut) }, loc=ro_loc)
             |> ignore
             foot.box(fn(sp) { sp.grow(.Is(1.0), loc=ro_loc) |> ignore }, loc=ro_loc) |> ignore
-            foot.show(at_once=true, fn() { !rate_rows().is_empty() }, fn(h) {
+            foot.show(at_once=true, fn() { !shown_rows().is_empty() }, fn(h) {
               sf::words_node(h, fn() { sf::t("web-pages.rateOverlay.hint") }, fn() {
                 ui::text_style(size=.Caption, weight=.Medium, color=.Data(sf::theme().p.accent_text), wrap=false)
               }, loc=ro_loc)

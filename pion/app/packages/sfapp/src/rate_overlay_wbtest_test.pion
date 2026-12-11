@@ -462,3 +462,131 @@ test "rateOverlay: S/M/L are each at least 24 high and wide and share the whole 
     }
   }
 }
+
+///|
+/// A row of `agentRates` as the core says it (views/agent-rates.ts).
+fn ro_row(key : String, title : String, rate : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key)), ("title", codec::Json::String(title)), ("sub", codec::Json::String("Studio · GPT-6")), ("rate", codec::Json::String(rate)), ("station", codec::Json::String("studio")), ("chat", codec::Json::String(key))]))
+}
+
+///|
+/// The app over the chats with the rate overlay's card pinned (`expanded,br`), `agentRates`' rows what `rows` holds.
+fn ro_live_at(rows : signals::Signal[Array[codec::Json]]) -> ui::Tester {
+  new_run()
+  let base = sffixture::fixture("chats")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let t = (base.topic_read)(name, params)
+    guard name == "agentRates" else { return t }
+    let now = rows.get()
+    match t.value {
+      Some(codec::Json::Object(o)) => {
+        let copy = o.copy()
+        copy.set("rows", codec::Json::Array(now))
+        copy.set("activeCount", codec::Json::Number(now.length().to_double(), Option::None))
+        sfbase::Topic::{ ..t, value: Some(codec::Json::Object(copy)) }
+      }
+      _ => t
+    }
+  } }
+  open_fixture_over("chats", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/rate_overlay_wbtest.mbt:1:1@stillfail")
+  t.run_for(ui::move_most_ms)
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("rateOverlay", codec::Json::String("expanded,br")), ("experimental", codec::Json::Object(collections::ordered_map_from_array([("rateOverlay", codec::Json::True)])))])), fn(_) { })
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// The card's rows from the top down, by the titles drawn.
+fn ro_order(t : ui::Tester, titles : Array[String]) -> String {
+  let drawn : Array[(Double, String)] = []
+  for w in titles {
+    match t.rect_of(w) {
+      Some((_, y, _, _)) => drawn.push((y, w))
+      None => ()
+    }
+  }
+  collections::arr_sort_by(drawn, fn(a, b) { a.0.compare(b.0) })
+  collections::arr_map(drawn, fn(d) { d.1 }).join(" / ")
+}
+
+test "rateOverlay: a session that stops keeps its place 5 s, then fades out and goes; back within 5 s it never left" {
+  let a = ro_row("1", "准备发布说明", "≈ 72 token/s")
+  let b = ro_row("2", "排查构建失败", "≈ 49 token/s")
+  let c = ro_row("3", "改进工作区搜索", "≈ 33 token/s")
+  let titles = ["准备发布说明", "排查构建失败", "改进工作区搜索"]
+  let rows : signals::Signal[Array[codec::Json]] = signals::signal([a, b, c])
+  let t = ro_live_at(rows)
+  let all = "准备发布说明 / 排查构建失败 / 改进工作区搜索"
+  if !(ro_order(t, titles) == all) { panic("abort: the card's rows: " + ro_order(t, titles)) }
+  let (_, y_b, _, _) = collections::opt_unwrap(t.rect_of("排查构建失败"))
+
+  // Stopped: kept where it was, saying it writes nothing, for 5 s.
+  rows.set([a, c])
+  t.run_for(16.0)
+  if !(ro_order(t, titles) == all && t.find("≈ 49 token/s") is Option::None && t.find("0 tok/s") is Some(_)) {
+    panic("a session that stops keeps its place, writing nothing: " + ro_order(t, titles) + " | " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|"))
+  }
+  t.run_for(4000.0)
+  let (_, y_b2, _, _) = collections::opt_unwrap(t.rect_of("排查构建失败"))
+  if !(ro_order(t, titles) == all && y_b2 == y_b) { panic("4 s after it stopped it is still where it was: \{y_b2} for \{y_b}") }
+
+  // Back within 5 s: the core's row again, where it was, and nothing about it goes later.
+  rows.set([a, b, c])
+  t.run_for(16.0)
+  if !(t.find("≈ 49 token/s") is Some(_) && t.find("0 tok/s") is Option::None && ro_order(t, titles) == all) {
+    panic("back within 5 s, shown as it was where it was: " + ro_order(t, titles))
+  }
+  t.run_for(6000.0)
+  if !(ro_order(t, titles) == all && t.find("≈ 49 token/s") is Some(_)) { panic("back, it stays: " + ro_order(t, titles)) }
+
+  // Stopped again, for good: there 5 s, then fading out (drawn still), then gone; the rows after it close up.
+  rows.set([a, c])
+  t.run_for(4900.0)
+  if !(ro_order(t, titles) == all) { panic("4.9 s after it stopped it is still there: " + ro_order(t, titles)) }
+  t.run_for(200.0)
+  if !(t.find("排查构建失败") is Some(_)) { panic("5.1 s after it stopped it fades out, drawn still") }
+  // (its room closes on its way: the card's other rows move a frame at a time, never in one step)
+  let ys : Array[Double] = []
+  for _ in 0..<60 {
+    match t.rect_of("准备发布说明") {
+      Some((_, y, _, _)) => ys.push(y)
+      None => ()
+    }
+    t.run_for(16.0)
+  }
+  let mut most_step = 0.0
+  for i in 1..<ys.length() {
+    let d = (ys[i] - ys[i - 1]).abs()
+    if d > most_step { most_step = d }
+  }
+  let moved = (ys[ys.length() - 1] - ys[0]).abs()
+  if !(moved > 20.0 && most_step < moved / 2.0) {
+    panic("the stopped row's room closes on its way: moved \{moved} with a step of \{most_step} in one frame")
+  }
+  t.run_for(ui::move_most_ms)
+  if !(t.find("排查构建失败") is Option::None && ro_order(t, titles) == "准备发布说明 / 改进工作区搜索") {
+    panic("faded out, it is gone: " + ro_order(t, titles))
+  }
+  let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })
+  if !faults.is_empty() { panic("after the stopped row went: " + faults.join("\n")) }
+}
+
+test "rateOverlay: a stopped session is kept in its title's place among the rows still writing" {
+  let a = ro_row("1", "A 部署", "≈ 10 token/s")
+  let b = ro_row("2", "B 评审", "≈ 20 token/s")
+  let c = ro_row("3", "C 测试", "≈ 30 token/s")
+  let titles = ["A 部署", "B 评审", "C 测试"]
+  let rows : signals::Signal[Array[codec::Json]] = signals::signal([a, b])
+  let t = ro_live_at(rows)
+  // (the first stops as the third comes: kept first, the third after the second)
+  rows.set([b, c])
+  t.run_for(ui::move_most_ms)
+  if !(ro_order(t, titles) == "A 部署 / B 评审 / C 测试") { panic("kept in its place: " + ro_order(t, titles)) }
+  // (the two last stop too: all three kept, in order)
+  rows.set([])
+  t.run_for(ui::move_most_ms)
+  if !(ro_order(t, titles) == "A 部署 / B 评审 / C 测试") { panic("all stopped, in order: " + ro_order(t, titles)) }
+  t.run_for(5000.0 + 320.0 + ui::move_most_ms)
+  if !(ro_order(t, titles) == "") { panic("all gone: " + ro_order(t, titles)) }
+}
