@@ -2053,8 +2053,8 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
     }
   }, edited=fn(now) {
     if !recall_edited(src, w, now) &&
-      (now != signals::untracked(fn() { w.text.get() }) || sfbase::writing_waiting(src, w)) &&
-      !signals::untracked(fn() { w.starting.get() }) {
+    (now != signals::untracked(fn() { w.text.get() }) || sfbase::writing_waiting(src, w)) &&
+    !signals::untracked(fn() { w.starting.get() }) {
       sfbase::writing_text(src, w, now)
       if spec.chat {
         composer_warm(src, r, words.cause_at())
