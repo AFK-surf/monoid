@@ -63,7 +63,11 @@ export class SlackSaidStore {
         }
       }
       if (this.#slackWhoMade && (fillNow || who)) {
-        if (fillSaid || sql.all("SELECT 1 FROM slack_said WHERE station >= '' LIMIT 1").length > 0) {
+        if (
+          fillSaid ||
+          sql.all("SELECT 1 FROM slack_said WHERE station >= '' LIMIT 1").length > 0 ||
+          (fillNow && !who && sql.all("SELECT 1 FROM slack_who WHERE station >= '' LIMIT 1").length > 0)
+        ) {
           sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", [SLACK_WHO_FILL_KEY]);
           fillWho = true;
         }
@@ -163,6 +167,10 @@ export class SlackSaidStore {
       } catch {
         cursor = null;
       }
+    }
+    if (raw === "1") {
+      sql.run("DELETE FROM slack_who");
+      this.#slackNames.clear();
     }
     const page = cursor === null
       ? sql.all("SELECT station, session, i, k, out, user, who, at FROM slack_said WHERE station >= '' ORDER BY station, session, i, k LIMIT ?", [n])

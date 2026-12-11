@@ -395,7 +395,10 @@ pub fn open_slack(db : sql::Sql, read : Option[(Int, base_codec::Json) -> SlackR
       let s_non_empty = fill_said || (match db.all("SELECT 1 FROM slack_said WHERE station >= '' LIMIT 1") {
         sql::SqlResult::Ok(rows) => rows.length() > 0
         _ => false
-      })
+      }) || (said && !who && (match db.all("SELECT 1 FROM slack_who WHERE station >= '' LIMIT 1") {
+        sql::SqlResult::Ok(rows) => rows.length() > 0
+        _ => false
+      }))
       if s_non_empty {
         let _ = db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[ss_str(SLACK_WHO_FILL_KEY)])
       }
@@ -532,6 +535,12 @@ pub fn slack_who_fill_step_in(db : sql::Sql, limit : Int) -> sql::SqlResult[Bool
     sql::SqlResult::Ok(_) => return sql::SqlResult::Ok(false)
   }
   let cursor = if raw == "1" { None } else { parse_slack_s_cursor(raw) }
+  if raw == "1" {
+    match db.run("DELETE FROM slack_who", params=[]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
   let page = match cursor {
     None =>
     match db.all("SELECT station, session, i, k, out, user, who, at FROM slack_said WHERE station >= '' ORDER BY station, session, i, k LIMIT ?", params=[base_codec::json_int(n)]) {

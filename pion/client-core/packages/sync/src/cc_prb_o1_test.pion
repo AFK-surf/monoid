@@ -162,5 +162,27 @@ test "prb paginated chat.remake, chat.derive, said.fill, and slack.identity conv
   }
   prb_must(id_steps >= 2, "multi-page slack.identity")
   prb_must(prb_count(db, "SELECT count(*) FROM slack_said WHERE agent_identity IS NOT NULL") == 7, "all 7 agent_identity filled")
+
+  // Test slack.who pagination clears stale slack_who rows on fresh start ("1") and fills across pages.
+  let _ = store::ensure_slack_who(db)
+  let _ = db.run("INSERT OR REPLACE INTO slack_who (station, user, first, who, at) VALUES ('s1', 'U_STALE', 1, 'Ghost', 999999)", params=[])
+  for i in 1..<6 {
+    let _ = db.run(
+      "INSERT OR REPLACE INTO slack_said (station, session, i, k, out, user, who, at, dest, text) VALUES ('s1', 'sess-w', ?, 0, 0, ?, ?, ?, 'C1', 'hi')",
+      params=[base_codec::json_int(i), base_codec::json_str("U" + i.to_string()), base_codec::json_str("Name" + i.to_string()), base_codec::json_int(i * 100)],
+    )
+  }
+  let _ = db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[base_codec::json_str(store::SLACK_WHO_FILL_KEY)])
+  let mut who_steps = 0
+  while true {
+    match store::slack_who_fill_step_in(db, 2) {
+      sql::SqlResult::Ok(true) => who_steps += 1
+      sql::SqlResult::Ok(false) => break
+      sql::SqlResult::Err(e) => panic("slack_who step: " + e.message)
+    }
+  }
+  prb_must(who_steps >= 2, "multi-page slack.who")
+  prb_must(prb_count(db, "SELECT count(*) FROM slack_who WHERE user = 'U_STALE'") == 0, "stale slack_who cleared")
+  prb_must(prb_count(db, "SELECT count(*) FROM slack_who WHERE station = 's1'") == 5, "all 5 fresh slack_who filled")
   sh.dispose()
 }
