@@ -58,7 +58,7 @@ cat > "$T/bin/sleep" <<EOF
 #!/bin/bash
 [ -f "\$S/clock" ] || exec $real_sleep "\$@"
 echo "\$1" >> "\$S/slept"
-echo \$((\$(cat "\$S/clock") + \$1)) > "\$S/clock"
+echo \$((\$(cat "\$S/clock") + \${1%%.*})) > "\$S/clock"
 EOF
 cat > "$T/bin/date" <<EOF
 #!/bin/bash
@@ -383,6 +383,12 @@ TWO_G=$(jq -c --argjson s "$(suite 10 test:COMPLETED:SUCCESS | jq .data.reposito
 clocked; put all head aaa; spent 1 $((T0 + 600)); put all graphql "$TWO_G"
 EVERY=30 ends 0 "run-wait: two runs, a limit at the first" "$D/run-wait.sh" o/r 9 10
 said "run-wait: two runs, a limit at the first" "all runs succeeded: 9 10"; looks "run-wait: two runs, a limit at the first" 3
+# (an interval of 1.5 s, as sleep takes it, and a limit at the first look: waited out, in whole seconds)
+clocked; spent 1 $((T0 + 600)); put all graphql "$GREEN"
+EVERY=1.5 ci 0 "an interval of 1.5 s and a limit"; once "an interval of 1.5 s and a limit" "GitHub's GraphQL quota is spent until"
+slept "an interval of 1.5 s and a limit" "600"
+clocked; put all head aaa; spent 1 $((T0 + 600)); put all graphql "$RGREEN"
+EVERY=1.5 rw 0 "an interval of 1.5 s and a limit"; slept "run-wait: an interval of 1.5 s and a limit" "600"
 # (a run whose first look met a limit, then unread too often: 2 as ever, saying so)
 clocked; put all head aaa; spent 1 $((T0 + 600))
 EVERY=30 rw 2 "a limit at first, then 3 unread"; said "run-wait: a limit at first, then 3 unread" "cannot read run 9 for 3 looks in a row"

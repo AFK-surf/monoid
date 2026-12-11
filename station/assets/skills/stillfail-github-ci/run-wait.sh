@@ -20,6 +20,11 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 every=${RUN_WAIT_EVERY:-20}
+# (the interval in whole seconds, rounded up and at least 1, for arithmetic; sleep takes it as given, 1.5 too)
+secs=${every%%.*}
+case "$secs" in '' | *[!0-9]*) secs=0 ;; esac
+case "$every" in *.*[1-9]*) secs=$((secs + 1)) ;; esac
+[ "$secs" -ge 1 ] || secs=1
 most=${RUN_WAIT_UNREAD:-30}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/run-wait.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
@@ -61,7 +66,7 @@ limited() {
   else
     wake=$((t + 60))
   fi
-  [ "$wake" -gt $((t + every)) ] || wake=$((t + every))
+  [ "$wake" -gt $((t + secs)) ] || wake=$((t + secs))
   [ "$wake" -gt "$t" ] || wake=$((t + 1))
   echo "$wake"
 }
@@ -82,7 +87,7 @@ rest_limited() {
     [ "${core_left:-}" != 0 ] || wake=${core_reset:-}
   fi
   case "$wake" in '' | *[!0-9]*) wake=$((t + 60)) ;; esac
-  [ "$wake" -gt $((t + every)) ] || wake=$((t + every))
+  [ "$wake" -gt $((t + secs)) ] || wake=$((t + secs))
   echo "$wake $kind"
 }
 # Waits out a limit until $1 (epoch) of quota $2, saying so once until a look reads again (waiting).
@@ -125,10 +130,10 @@ gap() {
   local g
   case "$level" in
     0) echo "$every" ;;
-    1) echo $((every * 2)) ;;
-    2) echo $((every * 4)) ;;
+    1) echo $((secs * 2)) ;;
+    2) echo $((secs * 4)) ;;
     *) g=$((low_reset - $(now)))
-      [ "$g" -gt $((every * 4)) ] || g=$((every * 4))
+      [ "$g" -gt $((secs * 4)) ] || g=$((secs * 4))
       echo "$g" ;;
   esac
 }
