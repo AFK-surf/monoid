@@ -214,13 +214,10 @@ fn recall_put(w : sfbase::Writing, r : Recall, i : Int, dir : Int) -> Unit {
     sfbase::writing_recalled.insert(w.key)
   }
   let words = collections::ordered_map_get_mapkey(r.edits, item.key).unwrap_or(item.text)
-  let (caret, up) = if dir < 0 { w.field.first_line_end(words) } else { (utf16::len(words), false) }
-  let undos = if words != item.text { [(item.text, utf16::len(item.text), utf16::len(item.text))] } else { [] }
   signals::start_batch()
-  sfbase::refs_put(w.key, w.field, words, caret=caret)
-  sfbase::skills_put(w.key)
-  w.field.put(words, caret, upstream=up, undos=undos)
   r.at = i
+  sfbase::refs_recall_put(w.key, w.field, words, item.text, dir < 0)
+  sfbase::skills_put(w.key)
   signals::end_batch()
 }
 
@@ -233,13 +230,11 @@ fn recall_back(w : sfbase::Writing, r : Recall) -> Unit {
   let now = signals::untracked(fn() { w.text.get() })
   signals::start_batch()
   match r.kept {
-    Some(k) if k.text == now => {
-      sfbase::refs_put(w.key, w.field, k.text, caret=k.caret)
+    Some(k) if r.kept_words == now => {
       w.field.put_kept(k)
     }
     _ => {
-      sfbase::refs_put(w.key, w.field, now)
-      w.field.put(now, utf16::len(now))
+      sfbase::refs_put(w.key, w.field, now, caret=sfbase::refs_editor_len(now))
     }
   }
   sfbase::skills_put(w.key)
