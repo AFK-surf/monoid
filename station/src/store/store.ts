@@ -795,6 +795,10 @@ export const CUT_OFF_LAST =
 export const CUT_OFF_LED = "SELECT 1 AS led FROM opened_chats WHERE child_station = '' AND child = ?1 AND led = 1";
 export const CUT_OFF_LET_BE =
   "INSERT OR REPLACE INTO cut_off_let_be (session, turn, at) SELECT session_key, id, ?2 FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1";
+// The chats a person started past their account's concurrency cap (capAdmitted, admitOverCap): one text each with
+// host_sessions `cap_queue.pion`. Read by its key.
+export const CAP_ADMITTED = "SELECT profile FROM cap_admitted WHERE session = ?1";
+export const CAP_ADMIT = "INSERT OR REPLACE INTO cap_admitted (session, profile, at) VALUES (?1, ?2, ?3)";
 export { writeCompressed } from "./archive.ts";
 export type { UsageCall, UsageFile, UsageFor, UsageGroup, UsageTurn } from "./usage.ts";
 
@@ -2534,6 +2538,27 @@ export class Store {
     });
   }
 
+  /// The profile session `key` was started on past its account's concurrency cap by a person (a retry or a reply to it
+  /// queued), on which the cap never queues it again (accounts.ts `runOn`); null: none. Asked as each turn starts, so
+  /// kept in memory once read (as `sessionWs`): only `admitOverCap` and deleting the session change it, and this
+  /// station's writer alone writes it; read inside a transaction, it is not kept.
+  capAdmitted(key: string): string | null {
+    if (this.#capAdmittedOf.has(key)) return this.#capAdmittedOf.get(key)!;
+    const row = this.#one(CAP_ADMITTED, key);
+    const profile = row !== undefined && typeof row.profile === "string" && row.profile !== "" ? row.profile : null;
+    if (!this.db.isTransaction) this.#capAdmittedOf.set(key, profile);
+    return profile;
+  }
+  readonly #capAdmittedOf = new Map<string, string | null>();
+
+  /// Session `key` was started on `profile` past its account's concurrency cap, as a person asked (`capAdmitted`).
+  admitOverCap(key: string, profile: string): void {
+    if (this.capAdmitted(key) === profile) return;
+    this.#run(CAP_ADMIT, key, profile, this.now());
+    if (this.db.isTransaction) this.#capAdmittedOf.delete(key);
+    else this.#capAdmittedOf.set(key, profile);
+  }
+
   /// Who opened session `child` of this station, if another agent did.
   openerOf(child: string): Opened | null {
     const r = this.#one("SELECT * FROM opened_chats WHERE child_station = '' AND child = ?", child);
@@ -3100,6 +3125,8 @@ export class Store {
         this.#run("DELETE FROM session_usage WHERE session = ?", key);
         this.#run("DELETE FROM pending_proposals WHERE author = ?", key);
         this.#run("DELETE FROM session_creators WHERE session_key = ?", key);
+        this.#run("DELETE FROM cap_admitted WHERE session = ?", key);
+        this.#capAdmittedOf.delete(key);
         this.#run("DELETE FROM sessions WHERE key = ?", key);
         this.#wsOf.delete(key);
         for (const [token, of] of this.#tokenKey) if (of === key) this.#tokenKey.delete(token);

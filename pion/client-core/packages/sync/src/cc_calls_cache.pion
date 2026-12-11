@@ -211,6 +211,7 @@ pub fn ClientCore::cache_usage_turn(self : ClientCore) -> Bool {
     return told
   }
   for req in current { self.cache_usage_requests.push(req) }
+  self.maint_recount_logs()
   self.maint_count_logs()
   if self.maint_has("log.bytes") {
     // (a call waits on it: the person asked, so it goes without waiting for a page's first value, `until`)

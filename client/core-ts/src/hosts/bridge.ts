@@ -67,6 +67,7 @@ import { createAccessCache } from "../iroh-access.ts";
 import { SOCKET_PING, SOCKET_PING_MS, type DbRange, type DuplexSocket, type Host, type HttpRequest, type HttpResponse, type LoopbackRequest, type Pull, type Sql, type SqlRow, type SqlValue, type StreamResponse, type TcpConnection, type SqlError, type Unzstd, sqlError, type SqlBudget, type SqlPreempted, type SqlWithin, type SqlMeterTable, type SqlTurnTop, SqlOutOfBudget } from "../host.ts";
 import type { ClientId, CoreMessage } from "../protocol.ts";
 import { t } from "../i18n.ts";
+import { sqlTimed } from "../spent.ts";
 import { service } from "../trace.ts";
 import { laterSleep } from "../runtime.ts";
 
@@ -583,6 +584,14 @@ export class BridgeHost implements Host {
     }
   }
 
+  sqlTotal(): { calls: number; us: number } | null {
+    try {
+      return this.#bridge.sync("sql.total", {}) as { calls: number; us: number };
+    } catch {
+      return null;
+    }
+  }
+
   sqlTurn(ms: number): SqlTurnTop | null {
     try {
       return this.#bridge.sync("sql.turn", { ms }) as SqlTurnTop;
@@ -664,7 +673,9 @@ export class BridgeSql implements Sql {
 
   #ask(op: string, json: unknown): unknown {
     try {
-      return this.#bridge.sync(op, json);
+      // (a statement counted, a write apart: opening, a step's ends and closing are none)
+      const write = op === "sql.run" || op === "sql.exec";
+      return write || op === "sql.all" ? sqlTimed(() => this.#bridge.sync(op, json), write) : this.#bridge.sync(op, json);
     } catch (e) {
       // (a statement out of its budget and one refused pass as they are: `within` and the step tell them apart)
       if (e instanceof SqlOutOfBudget || e instanceof SqlRefused) throw e;

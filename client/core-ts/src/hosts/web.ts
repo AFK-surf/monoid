@@ -368,6 +368,10 @@ export class WebHost implements Host {
     return WEB_METER.table(take);
   }
 
+  sqlTotal(): { calls: number; us: number } {
+    return { calls: WEB_METER.totalCalls, us: WEB_METER.totalUs };
+  }
+
   sqlTurn(ms: number): SqlTurnTop {
     return WEB_METER.turn(performance.now() - ms);
   }

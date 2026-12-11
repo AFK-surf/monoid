@@ -47,6 +47,9 @@ const AUTO_STATION = "__auto__";
 /// Where `newChat.place` put a new chat (choose-place.ts): the station's address, whether the workspace's scheduler
 /// chose it, and what was picked for it on the station the page showed.
 export type Placement = { station: string; policy: boolean; gen: number; carry?: J };
+/// What a station said of `/scheduling/place` on its link now (choose-place.ts): its link's count (`link`, one more each
+/// time it comes up again), whether it has the route (`route`; undefined: not known) and whether it was asked ahead.
+export type PlaceRoute = { link: number; route?: boolean; ahead?: boolean };
 /// Relative glyph advance widths for printable ASCII (32..126) measured in SF Pro 11pt, scaled to CJK = 100.
 const ASCII_WIDTHS = [
   29, 32, 49, 64, 64, 94, 72, 30, 39, 39, 48, 64, 30, 48, 30, 31,
@@ -799,6 +802,8 @@ export class Choose implements Owner {
   /// whether the workspace's scheduler chose it (`policy`) and what was picked for it on the station shown (`carry`).
   /// Taken by `newChat.create` of that key on that station alone.
   readonly #placements = new Map<string, Placement>();
+  /// What each station said of `/scheduling/place` on its link now, by its address (choose-place.ts): one a station.
+  readonly placeRoutes = new Map<string, PlaceRoute>();
   /// Per-station borrow-relevant overview projections (`computed` with `equal` reference preservation, LRU-capped):
   /// shields `pick` from normal quota/pace/checkedAt ticks on other stations in the workspace.
   readonly #borrowOverviews = new Map<string, Derived<J>>();
