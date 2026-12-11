@@ -1,6 +1,6 @@
 // Run the launcher protocol without mesh or an agent runtime.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { once } from "node:events";
 import { watch } from "node:fs";
@@ -26,36 +26,53 @@ function launch(command, args, options = {}) {
   if (halted) throw new Error("halted: another case failed");
   const child = spawn(command, args, { ...options, detached: true });
   const proc = { child, ended: once(child, "exit") };
+  // (its session looked at once it ended: dropped there if none is left in it)
+  if (child.pid > 1) {
+    liveSessions.add(child.pid);
+    proc.looked = proc.ended.then(() => inSessions([child.pid])).catch(() => {});
+  }
   owned.procs.add(proc);
   return proc;
 }
-const killGroup = (child) => { try { process.kill(-child.pid, "SIGKILL"); } catch {} };
-/// The processes in the sessions of the run's processes, but zombies: one `pgrep -s` and one `ps` for all of them
-/// (Linux and macOS alike), never a look per process, which a run of many costs seconds on a loaded machine. Its error
-/// thrown: none only where none matched.
-function inSessions() {
-  const sids = [...owned.procs].map(({ child }) => child.pid).filter((pid) => pid > 1);
-  if (sids.length === 0) return [];
-  const found = spawnSync("pgrep", ["-s", sids.join(",")], { encoding: "utf8" });
-  if (found.error) throw found.error;
-  if (found.status === 1 && found.stdout.trim() === "" && found.stderr.trim() === "") return [];
-  if (found.status !== 0) throw new Error(`pgrep -s ended ${found.status ?? found.signal}: ${found.stderr.trim()}`);
-  const pids = found.stdout.split(/\s+/).filter(Boolean).map(Number).filter((pid) => pid > 1 && pid !== process.pid);
+const killGroup = (child) => { if (child.pid > 1) try { process.kill(-child.pid, "SIGKILL"); } catch {} };
+// The sessions the run's processes lead (each is started detached, so it leads one, and what it starts stays in it after
+// its own end left them to init) that may still have a process in them. Only these are ever looked at: a session's
+// number is its leader's pid, which an unrelated process may get and lead a session by once the session is empty, so a
+// session is dropped as soon as a look finds it empty (its leader's end, a round of reaping) and never looked at again.
+const liveSessions = new Set();
+const pgrep = (sid) => new Promise((resolve, reject) => {
+  execFile("pgrep", ["-s", String(sid)], { encoding: "utf8" }, (error, stdout, stderr) => {
+    // (none matched: exit 1 with nothing written; any other end is a failed look)
+    if (error && !(error.code === 1 && stdout.trim() === "" && stderr.trim() === "")) reject(error);
+    else resolve(stdout.split(/\s+/).filter(Boolean).map(Number).filter((pid) => pid > 1 && pid !== process.pid));
+  });
+});
+/// The processes in `sids` (those of them still live), but zombies, each session found empty dropped from
+/// `liveSessions`. Its error thrown: none only where none matched.
+async function inSessions(sids = [...liveSessions]) {
+  const pids = [];
+  for (const sid of sids.filter((sid) => liveSessions.has(sid))) {
+    const found = await pgrep(sid);
+    // (a zombie still holds the session's number: only a session with nothing in it is dropped)
+    if (found.length === 0) liveSessions.delete(sid);
+    pids.push(...found);
+  }
   if (pids.length === 0) return [];
   // (one gone since is not listed: ps then exits 1 with what it found)
-  const listed = spawnSync("ps", ["-o", "pid=,stat=", "-p", pids.join(",")], { encoding: "utf8" });
-  if (listed.error) throw listed.error;
-  if (listed.status !== 0 && listed.status !== 1) throw new Error(`ps -p ended ${listed.status ?? listed.signal}: ${listed.stderr.trim()}`);
-  return listed.stdout.split("\n").map((line) => /^\s*(\d+)\s+(\S+)/.exec(line))
+  const listed = await new Promise((resolve, reject) => {
+    execFile("ps", ["-o", "pid=,stat=", "-p", pids.join(",")], { encoding: "utf8" }, (error, stdout) => {
+      if (error && error.code !== 1) reject(error); else resolve(stdout);
+    });
+  });
+  return listed.split("\n").map((line) => /^\s*(\d+)\s+(\S+)/.exec(line))
     .filter((m) => m !== null && !m[2].startsWith("Z")).map((m) => Number(m[1]));
 }
-/// Kills every process the run started and every process in its session: each is started detached, so it leads a
-/// session of its own, which what it starts stays in (its builders leading groups of their own too) after its own end
-/// left them to init. What could not be looked at, by error.
-function killAll() {
+/// Kills every process the run started and every process in the sessions it leads. What could not be looked at, by
+/// error.
+async function killAll() {
   for (const { child } of owned.procs) killGroup(child);
   try {
-    for (const pid of inSessions()) { try { process.kill(pid, "SIGKILL"); } catch {} }
+    for (const pid of await inSessions()) { try { process.kill(pid, "SIGKILL"); } catch {} }
     return [];
   } catch (error) { return [error]; }
 }
@@ -95,9 +112,9 @@ async function reapAll() {
   const step = async (what) => { try { await what(); } catch (error) { errors.push(error); } };
   // (killed again until no session has a process left, at most 5 s: one forked as the first kill was sent is ended too)
   for (const until = Date.now() + 5000; ; await delay(10)) {
-    errors.push(...killAll());
+    errors.push(...await killAll());
     const left = [];
-    await step(() => { left.push(...inSessions()); });
+    await step(async () => { left.push(...await inSessions()); });
     if (left.length === 0) break;
     if (Date.now() >= until) { errors.push(new Error(`still running 5 s after their kill: ${left.join(" ")}`)); break; }
   }
@@ -128,6 +145,24 @@ for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130]]) {
     stoppedBy ??= code;
     reapOnce().finally(() => process.exit(stoppedBy));
   });
+}
+
+// The reaper looks only at sessions that may still have a process in them: one whose leader ended with none left is
+// dropped then, and a session the run does not lead is never killed.
+{
+  const quick = launch("true", []);
+  await quick.looked;
+  assert.ok(!liveSessions.has(quick.child.pid), "an ended session with nothing in it is no longer looked at");
+  const stranger = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+  try {
+    assert.ok(!liveSessions.has(stranger.pid));
+    assert.deepEqual(await killAll(), []);
+    assert.equal(stranger.exitCode, null);
+    assert.equal(stranger.signalCode, null);
+    process.kill(stranger.pid, 0);
+  } finally {
+    stranger.kill("SIGKILL");
+  }
 }
 
 const data = await tempDir("host-life-");
@@ -601,7 +636,7 @@ exit 7
     } catch (error) {
       if (!halted) firstFailure = error;
       halted = true;
-      killAll();
+      void killAll();
       throw error;
     }
   };
