@@ -7,9 +7,15 @@
 // refusal, a station not up or task-only, an answer that is not one, a station failing, the workspace's permissions
 // changed meanwhile) places nothing: nothing is made, never the policy got round. `newChat.create` of a key never
 // placed asks once itself and makes the chat only where it was to be made (choose-calls.ts).
+// The page asks it ahead too (`ahead`), as its first words or files are put in: what that ask answers stands for the
+// ask as they are sent where nothing it was asked with changed, so sending waits on no station. Only an answer that
+// costs the station nothing stands so (`asked`): a station from before (404, 405, 501) till its link comes up again;
+// a scheduler's (`off`, `shadow`) for `ASKED_FOR_MS`, under the hold an `enforce` placement keeps
+// (`scheduling_observe.pion` `CHAT_HOLD_MS`); a station saying the policy is in force is never asked ahead.
+// (to go with the new chat's remaking: its chat addressed by its key, its station settled after it is sent)
 // pion/client-core cc_choose_place.pion is 1:1 with it.
 import { Effect } from "effect";
-import type { Choose, Placement } from "./choose.ts";
+import type { Choose, PlaceAsked, PlaceGot, Placement } from "./choose.ts";
 import type { Inner } from "./core.ts";
 import { CoreError } from "./error.ts";
 import { t } from "./i18n.ts";
@@ -24,17 +30,23 @@ const text = (v: J): string | null => (typeof v === "string" && v !== "" ? v : n
 
 /// What a station from before `/scheduling/place` answers it.
 const BEFORE = [404, 405, 501];
+/// How long a scheduler's answer to an ask ahead stands for the same ask: under the hold its placement keeps.
+export const ASKED_FOR_MS = 10_000;
 /// What was picked on the station shown that the chat takes where the scheduler puts it.
 const CARRIED = ["runtime", "model", "effort", "fast", "speed", "tui", "context"];
 
 /// Where a new chat of scope `scope` by key `key` goes, shown on `station` ("": no station up was shown): the station it
 /// is to be made on and its name. Not automatic assignment: `station` as it is, nothing asked.
-export function placeNew(inner: Inner, choose: Choose, scope: string, station: string, key: string, oName: string): Effect.Effect<{ station: string; name: string | null }, CoreError> {
+/// `ahead`: asked as the page's first words or files are put in, before they are sent: nothing asked of a station that
+/// says the policy is in force, and null answered.
+export function placeNew(inner: Inner, choose: Choose, scope: string, station: string, key: string, oName: string, ahead = false): Effect.Effect<{ station: string; name: string | null } | null, CoreError> {
   return Effect.suspend(() => {
     if (oName !== "new" || !choose.autoMode(scope)) {
+      if (ahead) return Effect.succeed(null);
       if (station === "") return Effect.fail(CoreError.invalid(t("core-logic.choose.error.auto_empty")));
       return Effect.succeed({ station, name: null });
     }
+    if (ahead) return Effect.as(Effect.ignore(decide(inner, choose, scope, station, key, oName, true)), null);
     return Effect.map(decide(inner, choose, scope, station, key, oName), (p) => {
       choose.place(key, p);
       return { station: p.station, name: nameOf(choose, scope, p.station) };
@@ -60,7 +72,42 @@ function nameOf(choose: Choose, scope: string, station: string): string | null {
   return typeof s?.name === "string" && s.name !== "" ? s.name : null;
 }
 
-function decide(inner: Inner, choose: Choose, scope: string, station: string, key: string, oName: string): Effect.Effect<Placement, CoreError> {
+/// Its station's link come up again: what a station from before answered of it asked again (`asked`).
+export function placeStationBack(choose: Choose, station: string): void {
+  for (const [key, a] of choose.placeAsked) if (a.at === station && a.got !== null) choose.placeAsked.delete(key);
+}
+
+/// `/scheduling/place` asked of `at` with `request` for the new chat of key `key`: the answer of the ask by that key
+/// with all the same (`ask`) where one stands (`ASKED_FOR_MS`, `placeStationBack`), joined where one goes, else asked
+/// now (`asked`). An answer that is neither a station from before's nor a scheduler's stands for none.
+function askedOf(inner: Inner, choose: Choose, key: string, at: string, ask: string, request: J): Effect.Effect<PlaceGot> {
+  return Effect.suspend(() => {
+    const was = key === "" ? undefined : choose.placeAsked.get(key);
+    if (was !== undefined && was.ask === ask) {
+      if (was.got === null) return Effect.callback<PlaceGot>((resume) => void was.waiting.push((got) => resume(Effect.succeed(got))));
+      if ("e" in was.got || inner.host.nowMs() - was.heard < ASKED_FOR_MS) return Effect.succeed(was.got);
+    }
+    const a: PlaceAsked = { ask, at, got: null, heard: 0, waiting: [] };
+    if (key !== "") choose.placeAsked.set(key, a);
+    const call = Effect.flatMap(
+      Effect.try({ try: () => inner.stations.link(at)?.addr ?? StationAddr.parse(at), catch: (e) => (e instanceof CoreError ? e : CoreError.invalid(t("core-logic.choose.error.place_failed", { error: String(e) }))) }),
+      (addr) => inner.stations.requests.call(addr, "POST", "/scheduling/place", { request }, { quiet: true }),
+    );
+    return Effect.map(Effect.match(call, { onFailure: (e): PlaceGot => ({ e }), onSuccess: (answer): PlaceGot => ({ answer }) }), (got) => {
+      // (kept where it costs the station nothing to answer it so again: a station from before's, till its link comes up
+      // again, kept as its failure; a scheduler's for ASKED_FOR_MS)
+      const stands = "e" in got ? got.e.status !== undefined && BEFORE.includes(got.e.status) : true;
+      if (choose.placeAsked.get(key) === a) {
+        if (stands) Object.assign(a, { got, heard: inner.host.nowMs() });
+        else choose.placeAsked.delete(key);
+      }
+      for (const w of a.waiting.splice(0)) w(got);
+      return got;
+    });
+  });
+}
+
+function decide(inner: Inner, choose: Choose, scope: string, station: string, key: string, oName: string, ahead = false): Effect.Effect<Placement, CoreError> {
   return Effect.suspend(() => {
     // (asked of the station shown where it says the policy is in force, else of one up that says so, else of the one
     // shown, else of any up; what is picked read as on the station shown)
@@ -68,6 +115,8 @@ function decide(inner: Inner, choose: Choose, scope: string, station: string, ke
     const shown = shownId !== null ? choose.upIn(scope, shownId) : undefined;
     const asked = (shown !== undefined && choose.enforcing(shown) ? shown : undefined) ?? choose.upIn(scope, null, true) ?? shown ?? choose.upIn(scope, null);
     if (asked === undefined) return Effect.fail(CoreError.invalid(t("core-logic.choose.error.auto_empty")));
+    // (never asked ahead of a station saying the policy is in force: its placement holds room for a chat not sent)
+    if (ahead && choose.enforcing(asked)) return Effect.fail(CoreError.invalid(t("core-logic.choose.error.auto_empty")));
     const at: string = asked.station;
     const preview = choose.preview(typeof shown?.station === "string" ? shown.station : at, oName);
     const picked = choose.pickedNow(scope);
@@ -79,12 +128,10 @@ function decide(inner: Inner, choose: Choose, scope: string, station: string, ke
     if (sticky !== undefined) request.stickyStation = sticky;
     const gen = inner.store.authGen.workspaceAuthGen(scope);
     const failed = (error: string) => CoreError.invalid(t("core-logic.choose.error.place_failed", { error }));
-    const call = Effect.flatMap(
-      Effect.try({ try: () => inner.stations.link(at)?.addr ?? StationAddr.parse(at), catch: (e) => (e instanceof CoreError ? e : failed(String(e))) }),
-      (addr) => inner.stations.requests.call(addr, "POST", "/scheduling/place", { request }, { quiet: true }),
-    );
+    // (all the ask is made of: the request, the station asked, the one shown, the permissions it is asked under)
+    const ask = JSON.stringify([at, station, gen, request]);
     return Effect.flatMap(
-      Effect.match(call, { onFailure: (e): { e: CoreError } => ({ e }), onSuccess: (answer): { answer: J } => ({ answer }) }),
+      askedOf(inner, choose, key, at, ask, request),
       (got): Effect.Effect<Placement, CoreError> => {
         // (what it was asked under gone meanwhile: its answer dropped, nothing made)
         if (inner.store.authGen.workspaceAuthGen(scope) !== gen) return Effect.fail(new CoreError("auth_stale", t("core-misc.auth.stale")));

@@ -764,7 +764,27 @@ fn new_composer_place_node(c : view::View, on : NewOn, roomy : () -> Bool) -> Un
       runtime: fn() { settings::text((on.view)(), "runtime") },
       preset: fn() { settings::text((on.view)(), "preset") },
     }, shows=fn() { !(on.going)() }, tips=on.tips, apart=on.frame.apart, pane=on.frame.pane, over=0.0)
+    new_place_ahead(p, on, address)
   }, loc="src/sfpages/new_chat_node.pion@stillfail")
+}
+
+///|
+/// By automatic assignment, where the workspace's scheduler puts the chat asked ahead (`newChat.place` `ahead`) as its
+/// first words or files are put in, of the station shown at `address` and the key it will be sent under: the core answers
+/// the ask as they are sent from that one where nothing it was asked with changed, so sending waits on no station
+/// (cc_choose_place.pion). Nothing here waits on it or reads its answer. (To go once the new chat is addressed by its
+/// key and its station settled after it is sent: nothing is asked before the send then.)
+fn new_place_ahead(n : view::View, on : NewOn, address : String) -> Unit {
+  let w = sfbase::writing(on.src, "new:" + on.w.id)
+  n.reacts(fn() {
+    let v = (on.view)()
+    let some = w.text.get().trim() != "" || !w.files.get().is_empty() || !w.quotes.get().is_empty()
+    if some && settings::flag(v, "autoStation") && !(on.going)() { settings::text(v, "next") } else { "" }
+  }, fn(key) {
+    if key != "" && !on.src.read_only {
+      (on.src.call)("newChat.place", settings::obj([("scope", settings::str(on.w.id)), ("station", settings::str(address)), ("key", settings::str(key)), ("ahead", codec::Json::True)]), fn(_) { })
+    }
+  })
 }
 
 ///|

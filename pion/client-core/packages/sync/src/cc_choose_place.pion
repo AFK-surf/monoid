@@ -7,6 +7,12 @@
 // it (404, 405, 501) and a policy `off` or `shadow` leave the chat where it was to be made; anything else but a
 // policy's station that is up places nothing. `newChat.create` of a key never placed asks once itself and makes the
 // chat only where it was to be made.
+// The page asks it ahead too (`ahead`), as its first words or files are put in: what that ask answers stands for the ask
+// as they are sent where nothing it was asked with changed, so sending waits on no station. Only an answer that costs
+// the station nothing stands so (`choose_place_asked`): a station from before (404, 405, 501) till its stream opens
+// again; a scheduler's (`off`, `shadow`) for `CHOOSE_ASKED_FOR_MS`, under the hold an `enforce` placement keeps
+// (`scheduling_observe.pion` `CHAT_HOLD_MS`); a station saying the policy is in force is never asked ahead.
+// (to go with the new chat's remaking: its chat addressed by its key, its station settled after it is sent)
 
 import "base_codec"
 import "i18n"
@@ -22,6 +28,20 @@ struct ChoosePlacement {
   gen : Int
   carry : Option[base_codec::Json]
 }
+
+/// One ask of `/scheduling/place` for a new chat (`choose_place_asked`): what it was asked with (`ask`: the request, the
+/// station asked and the one shown, the permissions), of which station (`at`), its answer (`got`, None while it goes)
+/// and when it came (`heard`), and those waiting on it meanwhile.
+struct ChooseAsked {
+  ask : String
+  at : String
+  mut got : Option[StationGot]
+  mut heard : Int64
+  waiting : Array[((StationGot) -> Unit, () -> Unit)]
+}
+
+/// How long a scheduler's answer to an ask ahead stands for the same ask: under the hold its placement keeps.
+let CHOOSE_ASKED_FOR_MS : Int64 = 10000L
 
 /// What was picked on the station shown that the chat takes where the scheduler puts it.
 let CHOOSE_CARRIED : Array[String] = ["runtime", "model", "effort", "fast", "speed", "tui", "context"]
@@ -106,6 +126,7 @@ fn ClientCore::choose_has_profile(self : ClientCore, station : String, id : Stri
 /// `placedTaken`: where `newChat.place` put the new chat of key `key`, taken, where that is `station` under the
 /// workspace's permissions it was placed under (`gen`).
 fn ClientCore::choose_placed_taken(self : ClientCore, key : String, station : String, gen : Int) -> Option[ChoosePlacement] {
+  self.choose.place_asked.remove(key)
   let p = match self.choose.placements.get(key) {
     Some(x) => x
     None => return None
@@ -123,24 +144,99 @@ fn ClientCore::choose_place_name(self : ClientCore, scope_ws : String, station :
 
 /// `placeNew` (`newChat.place`): where a new chat of `scope_ws` by key `key`, shown on `station` ("": none), goes:
 /// `k` told the station it is to be made on and its name. Not automatic assignment: `station` as it is, nothing asked.
-fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[(String, Option[String]), protocol::CoreError]) -> Unit) -> Unit {
+/// `ahead`: asked as the page's first words or files are put in, before they are sent: nothing asked of a station that
+/// says the policy is in force, and None told.
+fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[Option[(String, Option[String])], protocol::CoreError]) -> Unit, ahead? : Bool) -> Unit {
+  let ahead = ahead.unwrap_or(false)
   if of_name != "new" || !self.choose_auto_mode(scope_ws) {
-    if station.length() == 0 {
+    if ahead {
+      k(Ok(None))
+    } else if station.length() == 0 {
       k(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.auto_empty"))))
     } else {
-      k(Ok((station, None)))
+      k(Ok(Some((station, None))))
     }
+    return
+  }
+  if ahead {
+    self.choose_place_decide(scope_ws, station, key, of_name, fn(_) -> Unit { k(Ok(None)) }, ahead=true)
     return
   }
   self.choose_place_decide(scope_ws, station, key, of_name, fn(got : Result[ChoosePlacement, protocol::CoreError]) -> Unit {
     match got {
       Ok(p) => {
         self.choose.placements.set(key, p)
-        k(Ok((p.station, self.choose_place_name(scope_ws, p.station))))
+        k(Ok(Some((p.station, self.choose_place_name(scope_ws, p.station)))))
       }
       Err(e) => k(Err(e))
     }
   })
+}
+
+/// `placeStationBack`: station `st`'s stream opened again: what a station from before answered of it asked again.
+fn ClientCore::choose_place_station_back(self : ClientCore, st : String) -> Unit {
+  let ks = choose_keys_where(self.choose.place_asked, fn(k : String) -> Bool { match self.choose.place_asked.get(k) { Some(a) => a.at == st && a.got.is_some(); None => false } })
+  for i in 0..<ks.length() {
+    self.choose.place_asked.remove(ks[i])
+  }
+}
+
+/// `askedOf`: `/scheduling/place` asked of `at` with `request` for the new chat of key `key`: `k` told the answer of
+/// the ask by that key with all the same (`ask`) where one stands (`CHOOSE_ASKED_FOR_MS`, `choose_place_station_back`),
+/// joined where one goes, else asked now. An answer that is neither a station from before's nor a scheduler's stands
+/// for none. False where nothing could be asked (the station not reached), as `station_send_k`.
+fn ClientCore::choose_place_asked(self : ClientCore, key : String, at : String, ask : String, request : base_codec::Json, k : (StationGot) -> Unit, on_drop : () -> Unit) -> Bool {
+  match self.choose.place_asked.get(key) {
+    Some(was) if was.ask == ask => match was.got {
+      None => {
+        was.waiting.push((k, on_drop))
+        return true
+      }
+      Some(got) => {
+        let before = match got { StationGot::Answered(status, _) => status == 404 || status == 405 || status == 501; _ => false }
+        if before || self.choose_now() - was.heard < CHOOSE_ASKED_FOR_MS {
+          k(got)
+          return true
+        }
+      }
+    }
+    _ => ()
+  }
+  let a = ChooseAsked::{ ask, at, got: None, heard: 0L, waiting: [(k, on_drop)] }
+  if key.length() > 0 {
+    self.choose.place_asked.set(key, a)
+  }
+  let sent = self.station_send_k(at, "POST", "/scheduling/place", base_codec::json_obj([("request", request)]), "scheduling-place", fn(got : StationGot) -> Unit {
+    // (kept where it costs the station nothing to answer it so again: a station from before's, till its stream opens
+    // again; a scheduler's for CHOOSE_ASKED_FOR_MS)
+    let stands = match got { StationGot::Answered(status, _) => status == 404 || status == 405 || status == 501 || (status >= 200 && status < 300); _ => false }
+    match self.choose.place_asked.get(key) {
+      Some(now) if physical_equal(now, a) => if stands {
+        a.got = Some(got)
+        a.heard = self.choose_now()
+      } else {
+        self.choose.place_asked.remove(key)
+      }
+      _ => ()
+    }
+    let waiting = a.waiting.copy()
+    a.waiting.clear()
+    for w in waiting {
+      (w.0)(got)
+    }
+  }, on_drop=fn() -> Unit {
+    match self.choose.place_asked.get(key) { Some(now) if physical_equal(now, a) => self.choose.place_asked.remove(key); _ => () }
+    let waiting = a.waiting.copy()
+    a.waiting.clear()
+    for w in waiting {
+      (w.1)()
+    }
+  })
+  if !sent {
+    match self.choose.place_asked.get(key) { Some(now) if physical_equal(now, a) => self.choose.place_asked.remove(key); _ => () }
+    a.waiting.clear()
+  }
+  sent
 }
 
 /// `placeHere`: `newChat.create` of a key `newChat.place` did not place: asked once, made only where it was to be made,
@@ -166,7 +262,7 @@ fn ClientCore::choose_place_here(self : ClientCore, station : String, key : Stri
 
 /// `decide`: `POST /scheduling/place` asked of the station shown, else of any of the workspace's up (an empty
 /// allowlist leaves the policy its say), and its answer read strictly.
-fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[ChoosePlacement, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[ChoosePlacement, protocol::CoreError]) -> Unit, ahead? : Bool) -> Unit {
   let lang = self.lang
   // (asked of the station shown where it says the policy is in force, else of one up that says so, else of the one
   // shown, else of any up; what is picked read as on the station shown)
@@ -185,6 +281,11 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
       k(Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.auto_empty"))))
       return
     }
+  }
+  // (never asked ahead of a station saying the policy is in force: its placement holds room for a chat not sent)
+  if ahead.unwrap_or(false) && self.choose_enforcing(asked) {
+    k(Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.auto_empty"))))
+    return
   }
   let at = match cj_string(asked, "station") { Some(x) => x; None => "" }
   let read_on = match shown { Some(s) => match cj_string(s, "station") { Some(x) => x; None => at }; None => at }
@@ -214,7 +315,10 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
       Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.auto_empty")))
     }
   }
-  let sent = self.station_send_k(at, "POST", "/scheduling/place", base_codec::json_obj([("request", base_codec::json_obj(fields))]), "scheduling-place", fn(got : StationGot) -> Unit {
+  let request = base_codec::json_obj(fields)
+  // (all the ask is made of: the request, the station asked, the one shown, the permissions it is asked under)
+  let ask = base_codec::json_stringify(base_codec::Json::Arr([base_codec::json_str(at), base_codec::json_str(station), base_codec::json_int(gen), request]))
+  let sent = self.choose_place_asked(key, at, ask, request, fn(got : StationGot) -> Unit {
     match got {
       StationGot::NotAnswered(why) => k(Err(failed(why)))
       StationGot::Answered(status, said) =>
@@ -226,7 +330,7 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
         k(self.choose_placed(scope_ws, station, said, preview, before, unread, gen, picked))
       }
     }
-  }, on_drop=fn() -> Unit {
+  }, fn() -> Unit {
     // (what it was asked under gone meanwhile: its answer dropped, nothing made)
     k(Err(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(lang, "core-misc.auth.stale") }))
   })

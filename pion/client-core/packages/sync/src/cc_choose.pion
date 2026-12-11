@@ -47,6 +47,8 @@ struct ChooseState {
   /// Where `newChat.place` put a new chat (cc_choose_place.pion), by the key it is to be made under; taken by
   /// `newChat.create` of that key on that station alone.
   placements : Map[String, ChoosePlacement]
+  /// What `/scheduling/place` was asked for a new chat, by its key (cc_choose_place.pion `choose_place_asked`).
+  place_asked : Map[String, ChooseAsked]
   /// The profiles asked to be checked this run (`profile.check`), by `<station>\u{1}<id>` (`choose-calls.ts` `checked`).
   checked : Map[String, Bool]
   /// The models each station runs for a workspace's chats as last made (`models.ts` `servingIn` / `stationModels`), by
@@ -113,6 +115,7 @@ fn ChooseState::new() -> ChooseState {
     auto_recent: Map::new(),
     auto_shown: Map::new(),
     placements: Map::new(),
+    place_asked: Map::new(),
     checked: Map::new(),
     models_made: Map::new(),
     lent_made: Map::new(),
@@ -151,6 +154,7 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.auto_recent.clear()
   self.auto_shown.clear()
   self.placements.clear()
+  self.place_asked.clear()
   self.checked.clear()
   self.models_made.clear()
   self.lent_made.clear()
@@ -210,6 +214,7 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   self.auto_recent.remove(ws)
   self.auto_shown.remove(ws)
   maps_drop(choose_keys_where(self.placements, fn(k : String) -> Bool { match self.placements.get(k) { Some(p) => of_ws(p.station); None => false } }), fn(k : String) -> Unit { self.placements.remove(k) })
+  maps_drop(choose_keys_where(self.place_asked, fn(k : String) -> Bool { match self.place_asked.get(k) { Some(a) => of_ws(a.at); None => false } }), fn(k : String) -> Unit { self.place_asked.remove(k) })
   self.touched = true
 }
 
