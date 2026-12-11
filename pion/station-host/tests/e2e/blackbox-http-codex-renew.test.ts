@@ -65,11 +65,12 @@ process.stdin.on("data", (d) => {
       continue;
     }
     const next = issued + 1;
-    fs.writeFileSync(book, String(next));
     const renewed = JSON.stringify({ ...auth, tokens: { ...auth.tokens, access_token: "access-" + next, refresh_token: "refresh-" + next } });
     if (now === "rename") { const target = fs.realpathSync(file); fs.writeFileSync(target + ".tmp", renewed); fs.renameSync(target + ".tmp", target); }
     else if (now === "replace") { fs.writeFileSync(file + ".tmp", renewed); fs.renameSync(file + ".tmp", file); }
     else fs.writeFileSync(file, renewed);
+    // (counted once it is written: a test waiting on the count reads what it renewed)
+    fs.writeFileSync(book, String(next));
     say({ id: m.id, result: { account: { type: "chatgpt", email: "lin@example.com", planType: "plus" }, requiresOpenaiAuth: true } });
   }
 });
