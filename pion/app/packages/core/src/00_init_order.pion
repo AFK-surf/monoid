@@ -49,6 +49,23 @@ let transport : signals::Ref[(String, Option[Bytes]) -> Unit] = signals::ref_new
 // origin: core.mbt:45:1:41:58
 let receive_hook : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
 
+// core.pion: note_names_to
+let note_names_told : signals::Ref[Option[(Array[String]) -> Unit]] = signals::ref_new(Option::None)
+
+// core.pion: note_name, the names told (each `true`)
+let note_names_said : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+
+// core.pion: note_name, the most told, and whether that was said on the log
+let note_names_most : Int = 256
+
+let note_names_full : signals::Ref[Bool] = signals::ref_new(false)
+
+// core.pion: note_kind, how a topic's message may be (Client::perf_name)
+let note_hows : Array[String] = ["value", "delta", "error", "waiting", "same", "kept"]
+
+// core.pion: work_noted, the shortest part timed (invar's hostapi work_noted_ms)
+let work_named_ms : Double = 0.1
+
 // origin: core.mbt:49:1:44:61
 let wall_override : signals::Ref[Option[() -> Double]] = signals::ref_new(Option::None)
 
