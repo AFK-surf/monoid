@@ -325,7 +325,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
             Option::None => ()
           }
         }
-        if p.lent(pill_morph_lent) is Some(_) {
+        if pill_morph_of(p) is Some(_) {
           p.box(fn(content) {
             let hugs_here = x.tall > 0.0 && x.nodes.hugs && (x.nodes.hugs_wide || layout(layer.window_w()) is Layout::Small)
             if x.tall > 0.0 && !hugs_here {

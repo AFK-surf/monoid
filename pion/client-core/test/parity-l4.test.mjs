@@ -1341,7 +1341,18 @@ test("L4 Suite 4b: LocalOutbox optimistic write, exact clientKey SSE reconciliat
   assert.equal(fifoRes.snapshots[0].pendingCount, 3);
   assert.deepEqual(fifoRes.sentOrder, ["m-1", "m-2", "m-3"]);
   assert.equal(fifoRes.finalPendingCount, 0);
-  assert.deepEqual(fifoRes.snapshots[1].dbOutbox, []);
+  // Known divergence, held exactly as it is until the Pion core decides it: for a chat no page shows, the TypeScript
+  // core lets a message its station took go at once (`views/local.ts` `outboxSent`), the Pion core keeps each as `sent`
+  // with its entry's number till that entry comes (`local_outbox.pion` `keep_message_ack`, since #10349). Both are
+  // asserted: TS's from its own path, the same three messages to a chat no page shows, taken as 101, 102 and 103. The
+  // one that settles it takes this out.
+  const { setup: viewsRig } = await import("../../../client/core-ts/test/views-rig.ts");
+  const ts = viewsRig();
+  const tsIds = ["first", "second", "third"].map((text) => ts.views.outboxAdd("ws1/s1", 20, { text, attachments: [], quotes: [] }));
+  assert.deepEqual(ts.views.local.outbox("ws1/s1", 20).map((m) => [m.text, m.state]), [["first", "sending"], ["second", "sending"], ["third", "sending"]]);
+  tsIds.forEach((id, i) => ts.views.outboxSent("ws1/s1", 20, id, 101 + i));
+  assert.deepEqual(ts.views.local.outbox("ws1/s1", 20), [], "TS lets a taken message of a chat no page shows go");
+  assert.deepEqual(fifoRes.snapshots[1].dbOutbox.map((m) => [m.clientKey, m.text, m.state, m.seq]), [["m-1", "first", "sent", 101], ["m-2", "second", "sent", 102], ["m-3", "third", "sent", 103]], "Pion keeps them sent");
   const resolvedOrder = fifoRes.events.filter((e) => e.kind === "resolved").map((e) => [e.clientKey, e.n]);
   assert.deepEqual(resolvedOrder, [["m-1", 101], ["m-2", 102], ["m-3", 103]]);
   counts.suite4Outbox += 3;

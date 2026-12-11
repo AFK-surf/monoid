@@ -702,6 +702,19 @@ export function openedState(row: J): OpenedState {
 
 /// What a chat's agent needs a person for, let go by the viewer (忽略): its words, kept at the end of its messages,
 /// said as let go. Null where nothing it needs is let go.
+/// Since when a chat a chat's agent opened has had a turn under way (views.ts #openedItem `since`): the earliest start of
+/// its agents' turns not ended; null where none is under way (opened_state.pion `opened_since`).
+export function openedSince(row: J): number | null {
+  let since: number | null = null;
+  for (const a of arr(get(row, "agents")) ?? []) {
+    const turn = get(a, "lastTurn");
+    if (!isObject(turn) || turn.endedAt !== undefined && turn.endedAt !== null) continue;
+    const at = typeof turn.startedAt === "number" ? (turn.startedAt as number) : null;
+    if (at !== null && (since === null || at < since)) since = at;
+  }
+  return since;
+}
+
 export function rowLetGoNeed(row: J): string | null {
   if (!decisions.letGo(row)) return null;
   const agents: J[] = arr(get(row, "agents")) ?? [];

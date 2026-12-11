@@ -66,7 +66,8 @@ test("in_a_workspace_of_one_all_of_it_is_the_viewers_and_nothing_is_folded", asy
   assert.ok(!("otherGroups" in v) && !("otherCount" in v) && !("otherText" in v), JSON.stringify(Object.keys(v)));
 });
 
-// The 后台任务 page's (`every`): each running job and watch whatever its age, the watches their own group; the bell's
+// The 后台任务 page's (`every`): each running job and watch whatever its age, the watches their own group, those queued
+// their own first; the bell's
 // not these (no `lit`, no `ids`). What 待处理 lists (no `every`) stays those up an hour, no watch among them.
 test("every_lists_each_running_job_and_watch_whatever_its_age_and_lights_nothing", async () => {
   const t = setup();
@@ -85,8 +86,9 @@ test("every_lists_each_running_job_and_watch_whatever_its_age_and_lights_nothing
   const every = ui();
   t.subscribe(1, { topic: "longJobs", scope: "ws", every: true });
   await t.read(every, 1);
-  assert.deepEqual(ids(every.value.groups), [["services", ["web"]], ["watches", ["cron"]], ["jobs", ["old", "fresh"]]]);
-  assert.deepEqual(every.value.groups.map((g: J) => g.head), ["网页服务 · 1", "定时监控 · 1", "后台任务 · 2"]);
+  // (one waiting for room is there too, apart and first: a job that has not begun, seen and why)
+  assert.deepEqual(ids(every.value.groups), [["queued", ["waiting"]], ["services", ["web"]], ["watches", ["cron"]], ["jobs", ["old", "fresh"]]]);
+  assert.deepEqual(every.value.groups.map((g: J) => g.head), ["排队中 · 1", "网页服务 · 1", "定时监控 · 1", "后台任务 · 2"]);
   assert.equal(every.value.lit, false);
   assert.deepEqual(every.value.ids, []);
   const bell = ui();
