@@ -703,8 +703,8 @@ fn test_terminal_hub_typist_behind_told_the_end(w : World, base : String) -> Res
         let st = HubStream::new(cli)
         let _ = st.pump_until(w, 10000, 512, fn() -> Bool { false })
         // (its stream ends: told the exit where the end fitted its mailbox, else let go once it caught up, the terminal
-        // being gone by then; never left open)
-        if !st.eof || !r4_wait_flag(w, view_done, 10000) {
+        // being gone by then; never left open, nor cut mid-frame by a view leaving with what it held unwritten)
+        if !hub_stream_ended_whole(st) || !r4_wait_flag(w, view_done, 10000) {
           err_msg = Some("view behind was not told the end (done=" + view_done.load().to_string() + ", " + st.diag() + ")")
         }
       }
