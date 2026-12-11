@@ -50,6 +50,13 @@ fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : 
         rows.push(base_codec::json_arr([base_codec::json_int(r.0)]))
       }
     }
+  } else if stmt == "SELECT (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i LIMIT 1), (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i DESC LIMIT 1)" {
+    let held = tr_rows_of(self, p_str(p, 0), p_str(p, 1))
+    if held.length() == 0 {
+      rows.push(base_codec::json_arr([base_codec::Json::Null, base_codec::Json::Null]))
+    } else {
+      rows.push(base_codec::json_arr([base_codec::json_int(held[0].0), base_codec::json_int(held[held.length() - 1].0)]))
+    }
   } else if stmt == "SELECT min(i), max(i), count(*) FROM transcript WHERE station = ? AND session = ?" {
     let held = tr_rows_of(self, p_str(p, 0), p_str(p, 1))
     if held.length() == 0 {
