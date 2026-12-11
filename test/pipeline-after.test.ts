@@ -2,14 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { jobsOf, released } from "../scripts/ci-time.ts";
 
-// pipeline-after.yml's release-prune runs as release-prune did inside the pipeline: once put or tui-put succeeded.
-test("released: a succeeded put or tui-put, nothing else", () => {
+// pipeline-after.yml's release-prune runs as release-prune did inside the pipeline: once a put or tui-put succeeded.
+test("released: a succeeded put, put-* or tui-put, nothing else", () => {
   const job = (name: string, conclusion: string | null) => ({ name, conclusion });
   assert.equal(released([job("put", "success"), job("tui-put", "skipped")]), true);
   assert.equal(released([job("put", "skipped"), job("tui-put", "success")]), true);
   assert.equal(released([job("put", "failure"), job("tui-put", "skipped"), job("static", "success")]), false);
   assert.equal(released([job("put", "cancelled")]), false);
   assert.equal(released([job("output", "success"), job("puts", "success")]), false);
+  // each part's own put (pipeline.yml's put-*): one succeeded is a release out, whatever the others did
+  assert.equal(released([job("put-station", "failure"), job("put-android", "success"), job("put-mac", "skipped")]), true);
+  assert.equal(released([job("put-win", "cancelled"), job("put-win-arm64", "skipped"), job("tui-put", "skipped")]), false);
   assert.equal(released([]), false);
 });
 
