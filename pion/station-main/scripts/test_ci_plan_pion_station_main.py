@@ -535,7 +535,8 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         ubuntu-24.04 fallback, every job is explicitly classified, no routed job depends on JDK/Android SDK,
         and all station-host building jobs invoke ./.github/actions/ensure-sqlite-dev."""
         expected_expr = (
-            "${{ github.repository == 'AFK-surf/monoid' "
+            "${{ github.event_name != 'pull_request' "
+            "&& github.repository == 'AFK-surf/monoid' "
             "&& (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' "
             "&& (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' "
             "&& (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}"

@@ -1633,3 +1633,83 @@ test("pion-station gate jobs skip when build-linux was skipped due to wait-shell
     );
   }
 });
+
+test("wait-shell.sh and acquire-pipeline-natives.sh prefer PIPELINE_HEAD_SHA and query event=push&per_page=5", { skip: process.platform === "win32" }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pipeline-head-sha-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "bin"), out = join(dir, "out"), calls = join(dir, "calls.log");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(calls, "");
+  const realNode = process.execPath;
+  writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
+if [ "$1" = "scripts/native.ts" ] && [ "$2" = "key" ]; then echo "0123456789abcdef01234567"; exit 0; fi
+if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then echo "mesh:linux-x64"; exit 0; fi
+if [ "$1" = "scripts/native-handoff.mjs" ]; then
+  printf 'handoff:%s\\n' "$*" >> "${calls}"
+  touch "$3/mesh-linux-x64-0123456789abcdef01234567.tar.gz"
+  exit 0
+fi
+exec "${realNode}" "$@"
+`);
+  writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
+printf 'gh:%s\\n' "$*" >> "${calls}"
+if [ "$1" = "api" ]; then
+  case "$2" in
+    *pipeline.yml/runs*) printf '555\\n' ;;
+    *actions/runs/555/artifacts*) printf 'natives-linux-x64-mesh-prhead111\\n' ;;
+    *actions/runs/555/jobs*) printf '{"jobs":[{"name":"natives-build-linux (linux-x64 · mesh)","status":"completed","conclusion":"success"}]}' ;;
+  esac
+  exit 0
+fi
+if [ "$1" = "run" ] && [ "$2" = "download" ]; then exit 0; fi
+exit 1
+`);
+  chmodSync(join(bin, "node"), 0o755);
+  chmodSync(join(bin, "gh"), 0o755);
+
+  const env = {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH}`,
+    JOB_END: String(Math.floor(Date.now() / 1000) + 180),
+    GITHUB_REPOSITORY: "AFK-surf/monoid",
+    GITHUB_REF: "refs/pull/42/merge",
+    GITHUB_SHA: "mergecommit999",
+    PIPELINE_HEAD_SHA: "prhead111",
+    GH_TOKEN: "test-token",
+  };
+  const acq = spawnSync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "10", out, "mesh"], {
+    cwd: root,
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(acq.status, 0, acq.stderr + acq.stdout);
+  const acqLog = readFileSync(calls, "utf8");
+  assert.match(acqLog, /pipeline\.yml\/runs\?head_sha=prhead111&event=push&per_page=5/);
+  assert.match(acqLog, /natives-linux-x64-mesh-prhead111/);
+  assert.match(acqLog, /handoff:scripts\/native-handoff\.mjs get .* prhead111 --targets linux-x64/);
+  assert.doesNotMatch(acqLog, /mergecommit999/);
+
+  writeFileSync(calls, "");
+  writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
+printf 'gh:%s\\n' "$*" >> "${calls}"
+if [ "$1" = "api" ]; then
+  case "$2" in
+    *pipeline.yml/runs*) printf '555 in_progress \\n' ;;
+    *actions/runs/555/jobs*) printf '{"jobs":[{"name":"natives-build-linux (linux-x64 · mesh)","status":"completed","conclusion":"success"}]}' ;;
+    *actions/runs/555/artifacts*) printf '{"artifacts":[{"name":"natives-linux-x64-mesh-prhead111","expired":false}]}' ;;
+  esac
+  exit 0
+fi
+exit 1
+`);
+  chmodSync(join(bin, "gh"), 0o755);
+  const wait = spawnSync("bash", [join(root, "scripts/wait-shell.sh"), "mesh:linux-x64"], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...env, WAIT_SHELL_POLL_SLEEP: "1", WAIT_SHELL_NO_RUN_GRACE: "0" },
+  });
+  assert.equal(wait.status, 0, wait.stderr + wait.stdout);
+  const waitLog = readFileSync(calls, "utf8");
+  assert.match(waitLog, /pipeline\.yml\/runs\?head_sha=prhead111&event=push&per_page=5/);
+  assert.doesNotMatch(waitLog, /mergecommit999/);
+});

@@ -2,7 +2,76 @@ name: pion-station-main
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
+    paths:
+      - "pion/station-main/**"
+      - "pion/station-host/**"
+      - "pion/cli/**"
+      - "pion/station/packages/**"
+      - "pion/station-test-harness/**"
+      - "pion/tools/codecgen/**"
+      - "pion/station/TOOLCHAIN"
+      - "pion/station/scripts/ensure-pionc.sh"
+      - "pion/rules/packages/**"
+      - "pion/sched/packages/sched_core/**"
+      - "pion/base/packages/**"
+      # (the real client core tests/e2e/core-station.test.ts builds and runs against the host: its sources and natives)
+      - "pion/client-core/pion.toml"
+      - "pion/client-core/pion.lock"
+      - "pion/client-core/packages/**"
+      - "client/hermes-host/core_api.h"
+      - "pion/plugin_registry/packages/plugin_registry/**"
+      - "pion/plugin_sdk/packages/plugin_proto/**"
+      - "pion/sched/packages/sched_plugin/**"
+      - "pion/station/pion.toml"
+      - "pion/base/pion.toml"
+      - "pion/sched/pion.toml"
+      - "pion/plugin_registry/pion.toml"
+      - "shared/lock.ts"
+      - "station/test/fixtures/refusal-routes.json"
+      - "pion/plugin_sdk/examples/tool_linear_demo/manifest.json"
+      - "client/shell/**"
+      - "client/Cargo.toml"
+      - "client/Cargo.lock"
+      - "libs/mesh-transport/**"
+      - "vendor/**"
+      - "client/i18n/catalog/zh/station.json"
+      - "client/i18n/catalog/zh-TW/station.json"
+      - "client/i18n/catalog/en/station.json"
+      - "client/i18n/catalog/ja/station.json"
+      - "client/i18n/catalog/ko/station.json"
+      - "client/i18n/catalog/zh/station.refused.json"
+      - "client/i18n/catalog/zh-TW/station.refused.json"
+      - "client/i18n/catalog/en/station.refused.json"
+      - "client/i18n/catalog/ja/station.refused.json"
+      - "client/i18n/catalog/ko/station.refused.json"
+      - "client/i18n/brand.ts"
+      - "station/native/launcher/**"
+      - "station/test/sessions-host-ops.json"
+      - "station/test/w10-0-station-pion-guards.test.ts"
+      - "station/test/mb-harness.ts"
+      - "station/test/mb-admin-cli.test.ts"
+      - "station/test/mb-station-e2e.test.ts"
+      - "station/test/mb-fault-lock-and-mesh.test.ts"
+      - "station/test/mb-fault-net-and-backpressure.test.ts"
+      - "pion/client-core/test/fixtures/hub-open.json"
+      - "station/side/login-peer-e2e.ts"
+      - "station/side/claude-token-e2e.ts"
+      - "station/side/multi-workspace-lock-e2e.ts"
+      - "scripts/native.ts"
+      - "scripts/acquire-shell-station.sh"
+      - "scripts/acquire-pipeline-natives.sh"
+      - "scripts/wait-shell.sh"
+      - "scripts/check.sh"
+      - "scripts/mesh-base.ts"
+      - "scripts/ci-timeouts.py"
+      - "scripts/pion-station-e2e-gate.mjs"
+      - ".github/workflows/pion-station-main.yml"
+      - ".github/actions/pion-cas/**"
+      - ".github/actions/ensure-sqlite-dev/**"
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "pion/station-main/**"
       - "pion/station-host/**"
@@ -74,20 +143,23 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: pion-station-main-${{ github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('pion-station-main-pr-{0}', github.event.pull_request.number) || format('pion-station-main-{0}', github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
   actions: read
 
+env:
+  PIPELINE_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
 jobs:
   station-host:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_unit == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.outputs.host_unit == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     # Optional L4ES routing (see .github/AGENTS.md for >=4 vCPU pool, org Runner Group
     # selected-workflows restriction, and TSan canary prerequisites; this expression is not a fork boundary).
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -308,8 +380,8 @@ jobs:
   # branch touching them, on its own runner): beside hub_rig on these 4 vCPUs they cannot end within 3 minutes.
   station-host-sessions:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_upkeep == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.outputs.host_upkeep == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -440,8 +512,8 @@ jobs:
   # shell; the script refuses a binary that needs any library glibc does not ship, or a symbol newer than GLIBC_2.28.
   station-host-portable:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.portable_targets != '' && needs.pion-main-unit.outputs.portable_targets != '[]' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.outputs.portable_targets != '' && needs.pion-main-unit.outputs.portable_targets != '[]' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     strategy:
       fail-fast: false
@@ -574,8 +646,8 @@ jobs:
   # has saved it). What the host does not do yet is named and skipped: Comma's and Feishu's sockets.
   station-host-e2e:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_e2e == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.outputs.host_e2e == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     strategy:
       fail-fast: false
@@ -801,8 +873,8 @@ jobs:
   # shards, which take their 3 minutes.
   station-host-token:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_token == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.outputs.host_token == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -908,8 +980,8 @@ jobs:
 
   station-host-upkeep:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_upkeep == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.outputs.host_upkeep == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -1073,8 +1145,8 @@ jobs:
   # side by side in one step (the host's headers, Node's packages, the natives), the cases in three processes.
   station-host-engines:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_engines == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.outputs.host_engines == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -1209,7 +1281,8 @@ jobs:
           if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host-engines took ${elapsed}s"; fi
 
   pion-main-unit:
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     outputs:
       shell_missing: ${{ steps.shell-check.outputs.missing }}
@@ -1239,7 +1312,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 pion/station-main/scripts/test_ci_plan_pion_station_main.py
-          if [ "$GITHUB_EVENT_NAME" != push ]; then
+          if [ "$GITHUB_EVENT_NAME" != push ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
             printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
             echo "Plan mode: all (event=$GITHUB_EVENT_NAME): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
@@ -1247,7 +1320,7 @@ jobs:
           fi
           base=""
           mode_args=()
-          if [ "$GITHUB_REF" = refs/heads/main ]; then
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
             mode_args=(--main)
             before="${{ github.event.before }}"
             if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] \
@@ -1266,7 +1339,7 @@ jobs:
             exit 0
           fi
           changed_file="$RUNNER_TEMP/changed.z"
-          if ! git diff --no-renames --name-only -z "$base" "$GITHUB_SHA" > "$changed_file" 2>/dev/null; then
+          if ! git diff --no-renames --name-only -z "$base" HEAD > "$changed_file" 2>/dev/null; then
             plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
             printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
             echo "Plan mode: fallback all (git diff failed): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
@@ -1274,7 +1347,7 @@ jobs:
           fi
           plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py "${mode_args[@]}" --nul < "$changed_file")"
           printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
-          echo "Plan mode: ${mode_args[*]:-branch} ($base..$GITHUB_SHA): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
+          echo "Plan mode: ${mode_args[*]:-branch} ($base..HEAD): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
 
       - uses: ./.github/actions/node
 
@@ -1403,7 +1476,7 @@ jobs:
 
   c-sys-shims-macos:
     needs: [pion-main-unit]
-    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.c_shims_changed == 'true' }}
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.outputs.c_shims_changed == 'true' }}
     runs-on: macos-26
     timeout-minutes: 3
     steps:
@@ -1442,7 +1515,7 @@ jobs:
 
   c-sys-shims-windows:
     needs: [pion-main-unit]
-    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.c_shims_changed == 'true' }}
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.outputs.c_shims_changed == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 3
     steps:
@@ -1477,8 +1550,8 @@ jobs:
 
   wait-shell:
     needs: [pion-main-unit]
-    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.shell_missing == 'true' }}
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.outputs.shell_missing == 'true' }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
       - name: Record job start time
@@ -1524,8 +1597,8 @@ jobs:
   # job's end, the job red if either fails. Only the harness's half has the private packages' token.
   launcher-guards-and-harness:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ always() && !cancelled() }}
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
       RUN_HARNESS: ${{ needs.pion-main-unit.outputs.test_harness == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
@@ -1607,9 +1680,9 @@ jobs:
           launcher() {
             pnpm --dir station install --frozen-lockfile --prefer-offline
             need_rust_test=true
-            if [ "${GITHUB_EVENT_NAME:-}" = push ]; then
+            if [ "${GITHUB_EVENT_NAME:-}" = push ] || [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
               base=""
-              if [ "$GITHUB_REF" = refs/heads/main ]; then
+              if [ "${GITHUB_EVENT_NAME:-}" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
                 before="${{ github.event.before }}"
                 if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] \
                   && git fetch --no-tags --depth=1 origin "$before" >/dev/null 2>&1; then
@@ -1618,7 +1691,7 @@ jobs:
               elif bash scripts/git-history.sh main >/dev/null 2>&1; then
                 base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
               fi
-              if [ -n "$base" ] && changed="$(git diff --no-renames --name-only "$base" "$GITHUB_SHA" 2>/dev/null)"; then
+              if [ -n "$base" ] && changed="$(git diff --no-renames --name-only "$base" HEAD 2>/dev/null)"; then
                 if ! printf '%s\n' "$changed" | grep -Eq '^(station/native/launcher/|station/src/ops/launcher\.ts$|\.node-version$)'; then
                   need_rust_test=false
                 fi
