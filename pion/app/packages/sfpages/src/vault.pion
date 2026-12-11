@@ -503,6 +503,7 @@ fn vault_request_asked(rv : Option[codec::Json]) -> settings::Asked {
     hosts: settings::strings(rv, "hosts"),
     save_plain: settings::text(rv, "vault") == "plain",
     mine: settings::flag(rv, "mine"),
+    mine_ask: settings::flag(rv, "mineAsk"),
   }
 }
 

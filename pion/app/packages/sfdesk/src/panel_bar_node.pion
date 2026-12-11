@@ -78,6 +78,8 @@ fn side_mark_of(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
     "photo"
   } else if tab == "subchats" {
     "spawned"
+  } else if sfpages::side_tab(tab) {
+    "chat"
   } else {
     "chats"
   })

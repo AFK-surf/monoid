@@ -91,6 +91,28 @@ fn vault_rule_refused(code : String) -> Bool {
   }
 }
 
+/// Whether a targeted `mine` item write failure means the requesting station could not take it right now
+/// (`mineUntaken`): connectivity, hub/mesh/sleep/timeout, handover, lock pending, 5xx/408/429, or no-status transport
+/// error, as opposed to a deterministic refusal (`vault_invalid`, `vault_conflict`, `vault_unknown`, `auth_stale`,
+/// other 4xx) that passes through.
+fn vault_mine_untaken(e : protocol::CoreError) -> Bool {
+  if e.code == "vault_needs_lock" || e.code == "vault_handover" {
+    return true
+  }
+  if e.code == "auth_stale" || e.code == "vault_conflict" || e.code == "vault_invalid" ||
+  e.code == "vault_unknown" || e.code == "vault_unwritten" || e.code == "vault_mine_shared" ||
+  e.code == "vault_not_admin" || e.code == "vault_not_owner" || e.code == "vault_not_device" ||
+  e.code == "vault_locked" || e.code == "vault_read_only" || e.code == "lock_unconfirmed" ||
+  e.code == "pending_auth_confirm" || e.code == "invalid_params" || e.code == "signed_out" ||
+  e.code == "forbidden" || e.code == "unauthorized" || e.code == "unsupported" {
+    return false
+  }
+  match e.status() {
+    Some(st) => !(st >= 400 && st < 500 && st != 408 && st != 429)
+    None => true
+  }
+}
+
 fn ClientCore::vault_station_of(self : ClientCore, address : String) -> (String, String) {
   let ws = self.membership.station_workspace(address, fallback_ws=self.workspace)
   let station = if address.length() > ws.length() { address.slice(ws.length() + 1, address.length()) } else { address }

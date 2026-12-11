@@ -48,7 +48,7 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
       let ch_kp : Channel[host_http::Reply] = Channel::new(1)
       spawn(s, fn() -> Unit {
         let rdb = match sql_db::Db::attach(path, 5000) { Ok(d) => d; Err(e) => panic("sq rdb1: " + e.message) }
-        let rep = host_sessions::answer_read_at_with_cancel(
+        let rep = host_sessions::answer_read_at_with_cancel_for_test(
           rdb, dir, Map::new(), "en", "stateQuestion",
           [("key", base_codec::json_str("worker")), ("threads", base_codec::json_arr([base_codec::json_int(1)])), ("ts", base_codec::json_str("1.1"))],
           1700000000000L, c_ab, bring_cancel=Some(c_ab),
@@ -58,7 +58,7 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
       })
       spawn(s, fn() -> Unit {
         let rdb = match sql_db::Db::attach(path, 5000) { Ok(d) => d; Err(e) => panic("sq rdb2: " + e.message) }
-        let rep = host_sessions::answer_read_at_with_cancel(
+        let rep = host_sessions::answer_read_at_with_cancel_for_test(
           rdb, dir, Map::new(), "en", "stateQuestion",
           [("key", base_codec::json_str("worker")), ("threads", base_codec::json_arr([base_codec::json_int(1)])), ("ts", base_codec::json_str("1.1"))],
           1700000000000L, c_kp, bring_cancel=Some(c_kp),
@@ -528,7 +528,7 @@ fn suite_wave3_review_pending_card_reader(w : World) -> Unit {
       "insert card edit",
     )
     let tid_i64 = match sql_db::parse_int64_strict(tid) { Some(v) => v; None => 0L }
-    let rep = host_sessions::answer_read_at_with_cancel(
+    let rep = host_sessions::answer_read_at_with_cancel_for_test(
       db, rig.data, Map::new(), "en", "reviewPendingCard",
       [("thread", sql_db::int64_to_json(tid_i64))],
       1700000003000L, host_runtime::CancelToken::new(),

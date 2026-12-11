@@ -2090,7 +2090,7 @@ export interface RailView {
 
 /** One experimental feature shown in 设置 › 实验性功能. */
 export interface ExperimentalItem {
-	/** The feature's id in `FEATURES` (`board`, `selectionIntent`, …). */
+	/** The feature's id in `FEATURES` (`board`, `cmdQuote`, …). */
 	id: string;
 	/** Whether this feature is currently turned on on this device. */
 	enabled: boolean;
@@ -2273,11 +2273,6 @@ export interface PrefsView {
 	rateOverlay?: string;
 	/** How files dragged into a chat go unless the chat says otherwise (`dropFiles`): file, or (none) path. */
 	dropAs?: string;
-	/**
-	 * The model Poke (the selection-intent helper) asks on this device: `<runtime> <model>` as the `pick` view names them (runtime `claude`,
-	 * `codex`, `agy` or `dsh`, one space, the model's id), or (none) a small one the station chooses.
-	 */
-	pokeModel?: string;
 	/**
 	 * How the composer sends on this device (快捷键): `mod`, ⌘Enter (Ctrl+Enter elsewhere), Enter and ⇧Enter a new
 	 * line; or (none) Enter, ⇧Enter a new line. A screen's keyboard's Enter is a new line whatever this says.
@@ -2840,10 +2835,14 @@ export interface VaultAsk {
 	/** With answer approve, a use: the longest it may be given for (once | hour | chat). */
 	lasts?: string;
 	/**
-	 * The station offers sharing the grant with the chats its owner starts on that station (its card's `mine`): one
-	 * more choice, `vault.approve` with scope `chat`, the card's timeout and `mine: true`. Absent otherwise.
+	 * The station offers sharing the grant with the chats its owner starts on that station (its card's `mine`, or
+	 * `mineAsk` where the item is not shared so yet): one more choice, `vault.approve` with scope `chat`, a timeout the person
+	 * chooses (idle or fixed, at most 30 days) and `mine: true`, which shares the item first where it is not yet (its listing
+	 * written with `mine`). Absent otherwise.
 	 */
 	mine?: boolean;
+	/** With `mine`: its item is not shared so yet (the card's `mineAsk`), so the choice starts off. Absent otherwise. */
+	mineAsk?: boolean;
 	/** With answer approve, a save when more than one keyed vault exists: personal vaults first, workspace vaults after. */
 	saveTargets?: VaultTarget[];
 	/** With a secret_save card: true when the request is against a legacy plaintext vault without typed user input (client cannot unseal it for an external password manager). */

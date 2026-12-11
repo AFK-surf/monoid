@@ -31,6 +31,8 @@ pub struct ParityCoreSession {
   fixture_net : Map[String, Array[base_codec::Json]]
   /// Started as the runtime starts it (`budget.open` `live`): each frame's events drained and told as its drain does.
   mut live : Bool
+  /// Optional in-process SQLite connection when `budget.open` is given `dbPath`.
+  mut direct_sql : Option[DirectSql]
 }
 
 pub fn ParityCoreSession::new(workspace : String, station : String, start : Option[Int64] = None) -> ParityCoreSession {
@@ -44,7 +46,7 @@ pub fn ParityCoreSession::new(workspace : String, station : String, start : Opti
     sql::SqlResult::Err(_) => panic("failed to open ParitySimDb")
   }
   let core = sync::ClientCore::new(workspace, station, rt, db, make_noop_transport(), fn() -> Unit {})
-  ParityCoreSession::{ rt: rt, sim: sim, db: db, core: core, fixture_replies: Map::new(), fixture_unanswered: Map::new(), fixture_down: Map::new(), fixture_ends: Map::new(), fixture_streams: Map::new(), fixture_net: Map::new(), live: false }
+  ParityCoreSession::{ rt: rt, sim: sim, db: db, core: core, fixture_replies: Map::new(), fixture_unanswered: Map::new(), fixture_down: Map::new(), fixture_ends: Map::new(), fixture_streams: Map::new(), fixture_net: Map::new(), live: false, direct_sql: None }
 }
 
 fn j_s(j : base_codec::Json, k : String) -> String {

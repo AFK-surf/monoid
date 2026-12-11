@@ -22,7 +22,7 @@ test "parity(vault-mine): a use granted at once by its owner's approval says one
   let box = vcw_new_box()
   let asked = host_vault::UseAsked::{
     request: "r_2", name: "GitHub", reason: "deploy", command: "gh release list", mode: "proxy", hosts: ["api.github.com"],
-    owner: "", scopes: ["chat"], timeout: ("idle", 3600), cross: None, mine: true, reused: "r_1", run_on: "", reply: "Granted at once",
+    owner: "", scopes: ["chat"], timeout: ("idle", 3600), cross: None, mine: true, mine_ask: false, reused: "r_1", run_on: "", reply: "Granted at once",
   }
   say_vault_reused(db, box, host_vault::Caller::{ token: "tok-s2", workspace: "ws1" }, asked, vsp_words())
   let rows = match db.all("SELECT author_kind, card, notice FROM entries WHERE thread=1", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
