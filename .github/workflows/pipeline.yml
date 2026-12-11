@@ -62,6 +62,9 @@ jobs:
       parts: ${{ steps.plan.outputs.parts }}
       api: ${{ steps.plan.outputs.api }}
       static: ${{ steps.plan.outputs.static }}
+      web_beta: ${{ steps.plan.outputs.web_beta }}
+      static_fast: ${{ steps.plan.outputs.static_fast }}
+      static_fast_parts: ${{ steps.plan.outputs.static_fast_parts }}
       relay: ${{ steps.plan.outputs.relay }}
       station: ${{ steps.plan.outputs.station }}
       tui: ${{ steps.plan.outputs.tui }}
@@ -2432,7 +2435,7 @@ jobs:
   # Pion asset packages; zero MoonBit/pnpm).
   mbui-web:
     needs: [plan, natives-build-linux]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true') || needs.plan.outputs.release_smoke == 'true') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true') || needs.plan.outputs.release_smoke == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -2570,10 +2573,35 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: "mbui-web-${{ github.sha }}", path: web/public/mbui, retention-days: 7 }
 
+  # Non-web-beta static parts (admin, preview, site-beta, status): none need mbui-web, so platform puts wait on them
+  # (and monoid-static-fast) without waiting on the slow web app build. Needs natives-build-linux because deploy.py runs
+  # `pnpm run build:cloud` (which invokes `scripts/native.ts iroh-pkg`, wasm32) whenever admin or preview is in parts.
+  static-fast:
+    needs: [plan, natives-build-linux, api]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.static_fast == 'true' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) }}
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v5
+      - run: bash scripts/git-history.sh main # __BUILD__/build.json count and website/build.mjs origin/main release notes without full blob history
+      - uses: ./.github/actions/setup
+      - uses: ./.github/actions/natives
+        with: { targets: wasm32 }
+      - name: Deploy ${{ needs.plan.outputs.static_fast_parts }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
+        run: sh .github/deploy.sh ${{ needs.plan.outputs.static_fast_parts }}
+
   static:
     needs: [plan, natives-build-linux, api, mbui-web]
-    # After the API (a page may need what it adds), or without it when it did not change.
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && needs.mbui-web.result == 'success' && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true' && contains(fromJSON('["success","skipped"]'), needs.api.result)) || needs.plan.outputs.release_smoke == 'true') }}
+    # After the API (a page may need what it adds), or without it when it did not change. Deploys web-beta alone;
+    # non-web-beta static parts (admin, preview, site-beta, status) deploy in static-fast without waiting on mbui-web.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && needs.mbui-web.result == 'success' && ((github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true' && contains(fromJSON('["success","skipped"]'), needs.api.result)) || needs.plan.outputs.release_smoke == 'true') }}
     runs-on: ubuntu-24.04
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
     timeout-minutes: 5
@@ -2600,25 +2628,25 @@ jobs:
       - if: steps.page.outcome == 'failure'
         uses: actions/download-artifact@v4
         with: { name: "mbui-web-${{ github.sha }}", path: web/public/mbui }
-      - name: Deploy ${{ needs.plan.outputs.parts }}
+      - name: Deploy web-beta
         if: github.ref == 'refs/heads/main'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
-        run: sh .github/deploy.sh ${{ needs.plan.outputs.parts }}
-      # (the platforms' puts no longer wait for this job, so they may all have told the clouds before web-beta.json, which
-      # this deploy writes, said the web's version: a web fix counts as out only once it does (cloud/src/changelog.ts
-      # `out`), and stations ask which of their reports are fixed and out as they are told, station/src/feedback. Told
-      # again here, as every put tells: harmless, cloud/src/status.ts receiveReleased only reads the feeds again)
-      - name: Tell the clouds the web is out (their stations read which fixes are out then)
-        if: github.ref == 'refs/heads/main' && contains(needs.plan.outputs.parts, 'web-beta')
-        run: sh scripts/release-told.sh https://app.still.fail
+        run: sh .github/deploy.sh web-beta
       - name: Build the web deployment without publishing
         if: github.ref != 'refs/heads/main'
         run: sh .github/deploy.sh --dry-run web-beta
-      - if: github.ref == 'refs/heads/main' && contains(needs.plan.outputs.parts, 'web-beta')
+      - if: github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with: { name: "cloud-web-pion-${{ github.sha }}", path: dist/cloud-web, include-hidden-files: true, retention-days: 90 }
+      # (the platforms' puts no longer wait for this job, so they may all have told the clouds before web-beta.json, which
+      # this deploy writes, said the web's version: a web fix counts as out only once it does (cloud/src/changelog.ts
+      # `out`), and stations ask which of their reports are fixed and out as they are told, station/src/feedback. Told
+      # again here, after the artifact upload, as every put tells: harmless, cloud/src/status.ts receiveReleased only reads the feeds again)
+      - name: Tell the clouds the web is out (their stations read which fixes are out then)
+        if: github.ref == 'refs/heads/main'
+        run: sh scripts/release-told.sh https://app.still.fail
 
   # monoid's cloud (deploy.py CLOUDS: monoid.build, its test channel monoid.zone), in the company's Cloudflare account:
   # the same API and static parts, after still.fail's, as their own jobs (each fits its 5 minutes on its own). Its
@@ -2664,9 +2692,9 @@ jobs:
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
         run: sh .github/deploy.sh api
 
-  monoid-static:
-    needs: [plan, static, monoid-api]
-    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.static.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) }}
+  monoid-static-fast:
+    needs: [plan, static-fast, monoid-api]
+    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.static_fast == 'true' && needs.plan.outputs.static_fast_parts != 'status' && needs.static-fast.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) }}
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -2675,8 +2703,8 @@ jobs:
     steps:
       - id: parts
         run: |
-          # (its site's stable one with the stable release, stable.yml; its test channel's, monoid.zone, here)
-          parts=$(printf '%s\n' ${{ needs.plan.outputs.parts }} | { grep -vE '^(site|status)$' || true; } | tr '\n' ' ')
+          # (its site's stable one with the stable release, stable.yml; its test channel's, monoid.zone, here; no status page)
+          parts=$(printf '%s\n' ${{ needs.plan.outputs.static_fast_parts }} | { grep -vE '^(site|status)$' || true; } | tr '\n' ' ')
           echo "parts=$parts" >> "$GITHUB_OUTPUT"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - if: steps.parts.outputs.parts != ''
@@ -2687,14 +2715,7 @@ jobs:
         uses: ./.github/actions/setup
       - if: steps.parts.outputs.parts != ''
         uses: ./.github/actions/natives
-      - if: steps.parts.outputs.parts != ''
-        id: page
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with: { name: "mbui-web-${{ github.sha }}", path: web/public/mbui }
-      - if: steps.parts.outputs.parts != '' && steps.page.outcome == 'failure'
-        uses: actions/download-artifact@v4
-        with: { name: "mbui-web-${{ github.sha }}", path: web/public/mbui }
+        with: { targets: wasm32 }
       - name: Deploy ${{ steps.parts.outputs.parts }} to monoid
         if: steps.parts.outputs.parts != ''
         env:
@@ -2702,9 +2723,44 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
         run: sh .github/deploy.sh ${{ steps.parts.outputs.parts }}
-      - if: contains(steps.parts.outputs.parts, 'web-beta')
-        uses: actions/upload-artifact@v4
+
+  monoid-static:
+    needs: [plan, static, monoid-api]
+    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true' && needs.static.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) }}
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write # the clouds believe it as it tells them monoid's web is out (scripts/release-told.sh)
+    env:
+      GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v5
+      - run: bash scripts/git-history.sh main
+      - uses: ./.github/actions/setup
+      - uses: ./.github/actions/natives
+        with: { targets: wasm32 }
+      - id: page
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { name: "mbui-web-${{ github.sha }}", path: web/public/mbui }
+      - if: steps.page.outcome == 'failure'
+        uses: actions/download-artifact@v4
+        with: { name: "mbui-web-${{ github.sha }}", path: web/public/mbui }
+      - name: Deploy web-beta to monoid
+        env:
+          STILLFAIL_CLOUD: monoid
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
+        run: sh .github/deploy.sh web-beta
+      - uses: actions/upload-artifact@v4
         with: { name: "monoid-cloud-web-pion-${{ github.sha }}", path: dist/cloud-web, include-hidden-files: true, retention-days: 90 }
+      # (with CLOUD_MOVED=on, guests.ts asOrigin reads monoid's RELEASES bucket for web-beta.json, so monoid-static's
+      # deploy is what makes a web fix count as out; tell both its own origin and app.still.fail while CLOUD_MOVED is on)
+      - name: Tell the clouds monoid's web is out (their stations read which fixes are out then)
+        run: sh scripts/release-told.sh https://app.monoid.build ${{ vars.CLOUD_MOVED == 'on' && 'https://app.still.fail' || '' }}
 
   # The station's (darwin-arm64, linux-x64, linux-arm64, win32-x64, win32-arm64): what a station on the test channel
   # updates to.
@@ -4522,12 +4578,14 @@ jobs:
   # a part only where the part's feed has their version, client/core-ts/src/changelog.ts), and the clouds told
   # /v1/releases/out more than once (cloud/src/status.ts receiveReleased) only read the feeds and the changelog again.
   # Wait for monoid-api: release-told.sh forwards /v1/releases/out to monoid-cloud, so waiting shortens the Cloudflare
-  # DO RPC rollout skew window when release broadcasts wake stations. Not for static: no native client reads the web's
-  # Workers to update (feeds and /v1/changelog are the API's), and the changelog each put puts tells a web fix out only
-  # once web-beta.json, which static's deploy writes, has its version (cloud/src/changelog.ts `out`, the core's alike).
+  # DO RPC rollout skew window when release broadcasts wake stations. Wait for static-fast and monoid-static-fast too:
+  # preview (partsOf -> cloud) deploys there and cloud fixes count as out as soon as changelog.json is up. Not for
+  # static or monoid-static (web-beta): no native client reads the web's Workers to update (feeds and /v1/changelog are
+  # the API's), and the changelog each put puts tells a web fix out only once web-beta.json, which static/monoid-static
+  # write, has its version (cloud/src/changelog.ts `out`, the core's alike).
   put-station:
-    needs: [plan, api, monoid-api, station, deltas-station]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && needs.station.result == 'success'
+    needs: [plan, api, monoid-api, static-fast, monoid-static-fast, station, deltas-station]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static-fast.result) && needs.station.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -4595,8 +4653,8 @@ jobs:
         if: ${{ !cancelled() && steps.put-release.outcome == 'success' }}
         run: sh scripts/release-told.sh https://app.still.fail
   put-android:
-    needs: [plan, api, monoid-api, android, deltas-android]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && needs.android.result == 'success'
+    needs: [plan, api, monoid-api, static-fast, monoid-static-fast, android, deltas-android]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static-fast.result) && needs.android.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -4610,8 +4668,8 @@ jobs:
       DELTAS: deltas-android-${{ github.sha }}
     steps: *put-steps
   put-mac:
-    needs: [plan, api, monoid-api, desktop-build, desktop, deltas-desktop]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && needs.desktop.result == 'success'
+    needs: [plan, api, monoid-api, static-fast, monoid-static-fast, desktop-build, desktop, deltas-desktop]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static-fast.result) && needs.desktop.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -4625,8 +4683,8 @@ jobs:
       DELTAS: deltas-desktop-${{ github.sha }}
     steps: *put-steps
   put-win:
-    needs: [plan, api, monoid-api, desktop-win, deltas-desktop-win]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && needs.desktop-win.result == 'success'
+    needs: [plan, api, monoid-api, static-fast, monoid-static-fast, desktop-win, deltas-desktop-win]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static-fast.result) && needs.desktop-win.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -4643,8 +4701,8 @@ jobs:
   # this put, and for a whole round when one architecture fails, the changelog can say a version is out for Windows on an
   # ARM64 device whose feed does not have it yet; its installer always follows its own feed, win-arm64/…)
   put-win-arm64:
-    needs: [plan, api, monoid-api, desktop-win-arm64, deltas-desktop-win-arm64]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && needs.desktop-win-arm64.result == 'success'
+    needs: [plan, api, monoid-api, static-fast, monoid-static-fast, desktop-win-arm64, deltas-desktop-win-arm64]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static-fast.result) && needs.desktop-win-arm64.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -4687,8 +4745,8 @@ jobs:
   # The changelog, when nothing was released (no put-*, each of which puts it after its release, ran): a fix in still.fail
   # cloud counts as out as soon as it is listed, not before the API carrying it is deployed.
   changelog:
-    needs: [plan, api, static, put-station, put-android, put-mac, put-win, put-win-arm64]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.put-station.result == 'skipped' && needs.put-android.result == 'skipped' && needs.put-mac.result == 'skipped' && needs.put-win.result == 'skipped' && needs.put-win-arm64.result == 'skipped' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result)
+    needs: [plan, api, monoid-api, static-fast, monoid-static-fast, static, monoid-static, put-station, put-android, put-mac, put-win, put-win-arm64]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.put-station.result == 'skipped' && needs.put-android.result == 'skipped' && needs.put-mac.result == 'skipped' && needs.put-win.result == 'skipped' && needs.put-win-arm64.result == 'skipped' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static-fast.result) && contains(fromJSON('["success","skipped"]'), needs.static.result)
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -4721,8 +4779,8 @@ jobs:
   # check passed: the tag the next run's range starts from, so a red check or a part not out holds deployed/beta back
   # and the next run re-plans and re-runs it until forward-fixed.
   done:
-    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check-base, check-rust, check-mac, check-linux, check-station, check-core, api, static, monoid-api, monoid-static, station, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, put-station, put-android, put-mac, put-win, put-win-arm64, tui-put]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && needs.check-base.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.check-rust.result) && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.station.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && (needs.plan.outputs.station != 'true' || needs.put-station.result == 'success') && (needs.plan.outputs.android_beta != 'true' || needs.put-android.result == 'success') && (needs.plan.outputs.mac_beta != 'true' || needs.put-mac.result == 'success') && (needs.plan.outputs.win_beta != 'true' || (needs.put-win.result == 'success' && needs.put-win-arm64.result == 'success')) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) && (needs.plan.outputs.tui != 'true' || needs.tui-put.result == 'success')
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check-base, check-rust, check-mac, check-linux, check-station, check-core, api, static-fast, static, monoid-api, monoid-static-fast, monoid-static, station, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, put-station, put-android, put-mac, put-win, put-win-arm64, tui-put]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && needs.check-base.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.check-rust.result) && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static-fast.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static-fast.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.station.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && (needs.plan.outputs.station != 'true' || needs.put-station.result == 'success') && (needs.plan.outputs.android_beta != 'true' || needs.put-android.result == 'success') && (needs.plan.outputs.mac_beta != 'true' || needs.put-mac.result == 'success') && (needs.plan.outputs.win_beta != 'true' || (needs.put-win.result == 'success' && needs.put-win-arm64.result == 'success')) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) && (needs.plan.outputs.tui != 'true' || needs.tui-put.result == 'success')
     runs-on: [self-hosted, quick]
     timeout-minutes: 5
     permissions:
@@ -4787,7 +4845,7 @@ jobs:
   # runs after the run in pipeline-after.yml; on its own it waits only for what it reads (all ended before put in the
   # runs measured), on Mini1's quick runner as done, with nothing to check out. Independent of done and the tag.
   planned-out:
-    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, natives-win-reader, natives-win-reader-main, mbui-web, api, desktop-updater-mac, desktop-build, desktop-updater-win, static, station, android, desktop, desktop-win, desktop-win-arm64]
+    needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, natives-win-reader, natives-win-reader-main, mbui-web, api, desktop-updater-mac, desktop-build, desktop-updater-win, static-fast, static, station, android, desktop, desktop-win, desktop-win-arm64]
     if: always() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.mbui-web.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result)
     runs-on: [self-hosted, quick]
     timeout-minutes: 2
@@ -4796,7 +4854,8 @@ jobs:
           missed=""
           planned() { [ "$1" = true ] && [ "$2" = skipped ] && missed="$missed $3"; return 0; }
           planned '${{ needs.plan.outputs.api }}' '${{ needs.api.result }}' api
-          planned '${{ needs.plan.outputs.static }}' '${{ needs.static.result }}' static
+          planned '${{ needs.plan.outputs.static_fast }}' '${{ needs.static-fast.result }}' static-fast
+          planned '${{ needs.plan.outputs.web_beta }}' '${{ needs.static.result }}' static
           planned '${{ needs.plan.outputs.station }}' '${{ needs.station.result }}' station
           planned '${{ needs.plan.outputs.android_beta }}' '${{ needs.android.result }}' android
           planned '${{ needs.plan.outputs.mac_beta }}' '${{ needs.desktop.result }}' desktop
