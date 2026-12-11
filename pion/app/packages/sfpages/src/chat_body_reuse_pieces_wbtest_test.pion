@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "dmath"
+import "halt"
 import "sf"
 import "sfbase"
 import "signals"
@@ -308,4 +309,232 @@ test "a chat's history of long tables scrolled through: a block of a table's pie
     }
   }
   if !(wrong == []) { panic("assert_eq failed at chat_body_reuse_pieces_wbtest_test.pion: " + wrong.join("\n")) }
+}
+
+///|
+/// A multi-block agent message covering all single-block markdown kinds (p, h, quote, short list, code, math, hr,
+/// short table, p), optionally carrying an unplaced attachment or a decision card.
+fn rpc_mixed_message(i : Int, with_attachment : Bool, with_card : Bool) -> codec::Json {
+  let s = fn(x : String) { codec::Json::String(x) }
+  let el = fn(name : String, kids : Array[codec::Json]) { codec::Json::Array([s(name), codec::Json::Array(kids)]) }
+  let h = codec::Json::Array([s("h"), codec::Json::Array([s("第 \{i} 节标题")]), codec::Json::Object(collections::ordered_map_from_array([("depth", codec::Json::Number(2.0, Option::None))]))])
+  let quote = el("quote", [el("p", [s("第 \{i} 条引用正文")])])
+  let short_list = codec::Json::Array([s("list"), codec::Json::Array([el("li", [s("第 \{i} 条要点一")]), el("li", [s("第 \{i} 条要点二")])]), codec::Json::Object(collections::ordered_map_from_array([("ordered", codec::Json::False)]))])
+  let code = codec::Json::Array([s("pre"), codec::Json::Array([]), codec::Json::Object(collections::ordered_map_from_array([("code", s("let x = \{i}\nprintln(x)")), ("lang", s("ts")), ("ink", s(""))]))])
+  let hr = codec::Json::Array([s("hr")])
+  let line = fn(cs : Array[String]) { el("tr", collections::arr_map(cs, fn(c) { el("td", [s(c)]) })) }
+  let short_table = el("table", [line(["项", "值"]), line(["k\{i}", "v\{i}"])])
+  let md = codec::Json::Array([el("p", [s("第 \{i} 条开篇段落")]), h, quote, short_list, code, hr, short_table, el("p", [s("第 \{i} 条结尾段落")])])
+  let pairs : Array[(String, codec::Json)] = [("seq", codec::Json::Number(i.to_double(), Option::None)), ("thread", codec::Json::Number(7.0, Option::None)), ("ts", s("mx" + i.to_string())), ("createdAt", codec::Json::Number(1.7e12 + i.to_double() * 60000.0, Option::None)), ("authorKind", s("agent")), ("author", s("Claude")), ("text", s("第 \{i} 条混合块")), ("md", md), ("by", codec::Json::Object(collections::ordered_map_from_array([("name", s("Claude")), ("agent", s("s-c1"))])))]
+  if with_attachment {
+    pairs.push(("attachments", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("name", s("report-\{i}.pdf")), ("path", s(".stillfail/uploads/report-\{i}.pdf")), ("size", codec::Json::Number(1024.0, Option::None))]))])))
+  }
+  if with_card {
+    pairs.push(("card", codec::Json::Object(collections::ordered_map_from_array([("type", s("options")), ("options", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", s("继续"))])), codec::Json::Object(collections::ordered_map_from_array([("label", s("取消"))]))]))]))))
+  }
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+///|
+test "chat_body_shape encodes MdPiece.kind for single-block slices and allows non-last slices with attachments or asks" {
+  sfbase::reset()
+  reset()
+  let s = fn(x : String) { codec::Json::String(x) }
+  let el = fn(name : String, kids : Array[codec::Json]) { codec::Json::Array([s(name), codec::Json::Array(kids)]) }
+  let math_block = codec::Json::Array([s("pre"), codec::Json::Array([]), codec::Json::Object(collections::ordered_map_from_array([("code", s("x^2")), ("math", codec::Json::True)]))])
+  let base_msg = sfbase::message_of(rpc_mixed_message(1, false, false))
+  let md_all = match base_msg.md {
+    Some(codec::Json::Array(xs)) => {
+      let all = xs.copy()
+      collections::arr_insert(all, 5, math_block)
+      collections::arr_insert(all, 1, el("p", [s("中间段落")]))
+      codec::Json::Array(all)
+    }
+    _ => panic("expected array md")
+  }
+  let m0 = sfbase::Message::{ ..base_msg, md: Some(md_all) }
+  let v_on = sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", s("混合块")), ("messages", codec::Json::Array([])), ("projects", codec::Json::True)])))
+  let here = MessageNodeHere::{ station: "st", session: "s", view: fn() { v_on }, width: fn() { 390.0 }, tips: sf::TipLayer::new(fn() { Option::None }), stint: fn() { 0 }, jump: Option::None, picture: Option::None }
+  let r0 = ChatBodyRow::{ entry: sfbase::Entry::Said(m0), gap: .Apart, slices: 1 }
+  let pieces = collections::opt_unwrap(chat_body_pieces(r0.entry))
+  // [p(0), p(0), h(1), quote(2), list(3), pre(4), math(5), hr(6), table(7), p(0)]
+  if !(pieces.length() == 10) { panic("assert_eq failed: expected 10 pieces, got \{pieces.length()}") }
+  let kinds = collections::arr_map(pieces, fn(pc) { pc.kind })
+  if !(kinds == [0, 0, 1, 2, 3, 4, 5, 6, 7, 0]) { panic("assert_eq failed: kinds") }
+  // All 8 middle single-block kinds (indices 1..8) must map to 8 distinct shape keys
+  let mid_shapes : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  for b in 1..<9 {
+    match chat_body_shape(here, r0, Some(pieces[b])) {
+      Some(k) => mid_shapes.set(k, true)
+      Option::None => panic("expected reusable shape for middle piece \{b}")
+    }
+  }
+  if !(mid_shapes.length() == 8) { panic("assert_eq failed: expected 8 distinct middle shapes, got \{mid_shapes.length()}") }
+  // Multi-slice agent message with unplaced attachment: non-last slices reusable, last slice None
+  let m_att = sfbase::message_of(rpc_mixed_message(2, true, false))
+  let r_att = ChatBodyRow::{ entry: sfbase::Entry::Said(m_att), gap: .Apart, slices: 1 }
+  let ps_att = collections::opt_unwrap(chat_body_pieces(r_att.entry))
+  if !(chat_body_shape(here, r_att, Some(ps_att[0])) is Some(_)) { panic("expected first slice with unplaced attachment reusable") }
+  if !(chat_body_shape(here, r_att, Some(ps_att[2])) is Some(_)) { panic("expected middle slice with unplaced attachment reusable") }
+  if !(chat_body_shape(here, r_att, Some(ps_att[ps_att.length() - 1])) is Option::None) { panic("expected last slice with attachment None") }
+  // With placed inline file: all slices None
+  let m_placed = sfbase::Message::{ ..m_att, placed: ["report-2.pdf"] }
+  let r_placed = ChatBodyRow::{ entry: sfbase::Entry::Said(m_placed), gap: .Apart, slices: 1 }
+  if !(chat_body_shape(here, r_placed, Some(ps_att[0])) is Option::None) { panic("expected placed first slice None") }
+  if !(chat_body_shape(here, r_placed, Some(ps_att[2])) is Option::None) { panic("expected placed middle slice None") }
+  // With attachment AND quote: first slice None (quote may draw attachment), middle slice reusable
+  let m_quote_att = sfbase::Message::{ ..m_att, quotes: [sfbase::Quote::{ author: "A", text: "hi", comment: "", ts: "q1", role: "user", file: "" }] }
+  let r_quote_att = ChatBodyRow::{ entry: sfbase::Entry::Said(m_quote_att), gap: .Apart, slices: 1 }
+  if !(chat_body_shape(here, r_quote_att, Some(ps_att[0])) is Option::None) { panic("expected first slice with quote+attachment None") }
+  if !(chat_body_shape(here, r_quote_att, Some(ps_att[2])) is Some(_)) { panic("expected middle slice with quote+attachment reusable") }
+  // Multi-slice agent message with card/options/asked/proposal: non-last slices reusable, last slice None
+  let m_card = sfbase::message_of(rpc_mixed_message(3, false, true))
+  let r_card = ChatBodyRow::{ entry: sfbase::Entry::Said(m_card), gap: .Apart, slices: 1 }
+  let ps_card = collections::opt_unwrap(chat_body_pieces(r_card.entry))
+  if !(chat_body_shape(here, r_card, Some(ps_card[0])) is Some(_)) { panic("expected first slice with card reusable") }
+  if !(chat_body_shape(here, r_card, Some(ps_card[2])) is Some(_)) { panic("expected middle slice with card reusable") }
+  if !(chat_body_shape(here, r_card, Some(ps_card[ps_card.length() - 1])) is Option::None) { panic("expected last slice with card None") }
+}
+
+///|
+test "mixed block kinds and multi-slice attachments/cards scroll cleanly under check_looks(true) with low hot-pool made" {
+  let (w, h, platform) = (390.0, 844.0, 2)
+  let open_mixed = fn(wh : Double) {
+    sfbase::reset()
+    reset()
+    let v0 = sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("混合块与附件")), ("messages", codec::Json::Array([])), ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(7.0, Option::None))])))])))
+    let v = sfbase::ChatView::{ ..v0, messages: collections::arr_makei(12, fn(i) { sfbase::message_of(rpc_mixed_message(i, i % 3 == 1, i % 3 == 2)) }) }
+    let view = signals::signal(v)
+    let entries = signals::signal(sfbase::entries_of(v))
+    let holds : Array[(view::View, String, Int)] = []
+    let t = body_new(src_of_reuse(), w, wh, platform, view, entries, made=fn(k, p) {
+      match collections::arr_search_by(holds, fn(e) { e.0.id() == p.id() }) {
+        Some(idx) => holds[idx] = (p, k, holds[idx].2 + 1)
+        None => holds.push((p, k, 1))
+      }
+    })
+    t.check_looks(true)
+    t.set_frame_period(1000.0 / 60.0)
+    t.run_for(ui::move_most_ms)
+    (t, holds)
+  }
+  let (t, holds) = open_mixed(h)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  // Pass 1: warm up the reuse pool by scrolling up and back down
+  for _ in 0..<12 {
+    t.wheel(w / 2.0, h / 2.0, -300.0)
+    t.run_for(reuse_notch_ms)
+  }
+  for _ in 0..<12 {
+    t.wheel(w / 2.0, h / 2.0, 300.0)
+    t.run_for(reuse_notch_ms)
+  }
+  t.run_for(ui::move_most_ms)
+  // Pass 2: hot-pool scroll up over the same mixed-block + attachment/card messages
+  let before = tree.work()
+  for _ in 0..<12 {
+    t.wheel(w / 2.0, h / 2.0, -300.0)
+    t.run_for(reuse_notch_ms)
+  }
+  t.run_for(ui::move_most_ms)
+  let after = tree.work()
+  let hot_made = after.made - before.made
+  let hot_laid = after.laid - before.laid
+  halt::println("MIXED_HOT_POOL made=\{hot_made} laid=\{hot_laid}")
+  // Visual equivalence: every row wholly in sight must draw identically to a fresh whole-chat render
+  if !(t.audit() == []) { panic("audit failed after mixed-block reuse scroll") }
+  let foot = body_foot(sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_new())))
+  let shown = reuse_rows_shown(t, holds, h, bar_foot + list_room, foot)
+  if !(shown.length() >= 4) { panic("expected at least 4 rows wholly in sight, got \{shown.length()}") }
+  let (whole_t, whole_holds) = open_mixed(14000.0)
+  let fresh = reuse_rows_shown(whole_t, whole_holds, 14000.0, 0.0, 0.0)
+  let wrong : Array[String] = []
+  { let it = collections::ordered_map_iter_lazy(shown); while true { match (it.next)() { Some((k, rows)) => {
+    match collections::ordered_map_get_mapkey(fresh, k) {
+      Some(f) if f == rows => ()
+      Some(f) => wrong.push("\{k}: \{rows.join(" | ")}\n  made for it: \{f.join(" | ")}")
+      Option::None => wrong.push("\{k}: not drawn whole")
+    }
+  }, None => break } } }
+  if !(wrong == []) { panic("visual diff under check_looks(true): " + wrong.join("\n")) }
+  // With MdPiece.kind + non-last attachment/card reuse, only the non-reusable last slices of attachment/card messages create nodes
+  if !(hot_made <= 350) { panic("hot-pool made too high: \{hot_made} (expected <= 350)") }
+}
+
+///|
+test "agent_screens rebinds live screen Peek to new m().ts when a block is reused for another message with the same screen link" {
+  sfbase::reset()
+  reset()
+  let href = "https://still.fail/o/ws/st1/screen/sc1"
+  let s = fn(x : String) { codec::Json::String(x) }
+  let card_json = codec::Json::Object(collections::ordered_map_from_array([("kind", s("browser")), ("title", s("Chrome")), ("line", s("st1")), ("gone", codec::Json::False), ("peek", codec::Json::True), ("width", codec::Json::Number(1280.0, Option::None)), ("height", codec::Json::Number(800.0, Option::None))]))
+  let card_topic = sfbase::Topic::{ value: Some(card_json), error: Option::None, version: 1 }
+  let base_src = src_of_reuse()
+  let next_call = signals::ref_new(0)
+  let src = sfbase::Source::{
+    ..base_src,
+    topic_read: fn(name, params) {
+      if name == "screenCard" {
+        card_topic
+      } else {
+        (base_src.topic_read)(name, params)
+      }
+    },
+    stream: fn(_name, _params, _bytes, _on_msg, _done) {
+      next_call.v = next_call.v + 1
+      next_call.v
+    },
+    cancel: fn(_id) { },
+  }
+  let make_screen_msg = fn(seq : Int, ts : String) {
+    let to_obj = codec::Json::Object(collections::ordered_map_from_array([("card", s("screen")), ("station", s("st1")), ("screen", s("sc1")), ("bare", codec::Json::True)]))
+    let link = codec::Json::Array([s("a"), codec::Json::Array([s(href)]), codec::Json::Object(collections::ordered_map_from_array([("href", s(href)), ("to", to_obj), ("bare", codec::Json::True)]))])
+    let md = codec::Json::Array([codec::Json::Array([s("p"), codec::Json::Array([link])]), codec::Json::Array([s("p"), codec::Json::Array([s("结尾 \{ts}")])])])
+    sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(seq.to_double(), Option::None)), ("thread", codec::Json::Number(7.0, Option::None)), ("ts", s(ts)), ("createdAt", codec::Json::Number(1.7e12 + seq.to_double() * 60000.0, Option::None)), ("authorKind", s("agent")), ("author", s("Claude")), ("text", s(href + "\n\n结尾 " + ts)), ("md", md), ("by", codec::Json::Object(collections::ordered_map_from_array([("name", s("Claude")), ("agent", s("s-c1"))])))])))
+  }
+  let msg_a = make_screen_msg(1, "ts-a")
+  let msg_b = make_screen_msg(2, "ts-b")
+  let piece_0 = collections::opt_unwrap(chat_body_piece(sfbase::Entry::Said(msg_a), 0))
+  let v = sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", s("屏幕复用")), ("messages", codec::Json::Array([]))])))
+  let here = MessageNodeHere::{ station: "st", session: "s", view: fn() { v }, width: fn() { 390.0 }, tips: sf::TipLayer::new(fn() { Option::None }), stint: fn() { 0 }, jump: Option::None, picture: Option::None }
+  let active_msg = signals::signal(msg_a)
+  let show_a_again = signals::signal(false)
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      agent_prose_node(b, src, here, fn() { active_msg.get() }, screens=agent_screens(src, here, fn() { active_msg.get() }), piece=Some(piece_0), piece_by=fn() { Some(piece_0) }, files_too=false)
+    }) |> ignore
+    root.show(fn() { show_a_again.get() }, fn(b) {
+      agent_prose_node(b, src, here, fn() { msg_a }, screens=agent_screens(src, here, fn() { msg_a }), piece=Some(piece_0), piece_by=fn() { Some(piece_0) }, files_too=false)
+    })
+  }, w=390.0, h=844.0, loc="src/sfpages/chat_body_reuse_pieces_wbtest_test.pion:1:1-1:1@stillfail")
+  t.run_for(ui::move_most_ms)
+  let key_a = "st/s/ts-a\n" + href
+  let key_b = "st/s/ts-b\n" + href
+  // Initially mounted for A: Peek is registered under A's key
+  if !(collections::ordered_map_contains_mapkey(sfbase::peeks, key_a)) { panic("expected Peek registered for A before reuse") }
+  if collections::ordered_map_contains_mapkey(sfbase::peeks, key_b) { panic("unexpected Peek for B before reuse") }
+  // Reuse the same block for B (same screen link, different ts): Peek must migrate to B's key
+  active_msg.set(msg_b)
+  t.run_for(ui::move_most_ms)
+  if collections::ordered_map_contains_mapkey(sfbase::peeks, key_a) { panic("stale Peek for A remained after rebinding block to B") }
+  match collections::ordered_map_get_mapkey(sfbase::peeks, key_b) {
+    Some(p) if p.run != .PeekOff => ()
+    _ => panic("expected active Peek registered for B after rebinding")
+  }
+  // Mount A again in another slot, then unmount A: B's Peek must remain registered and active
+  show_a_again.set(true)
+  t.run_for(ui::move_most_ms)
+  if !(collections::ordered_map_contains_mapkey(sfbase::peeks, key_a)) { panic("expected Peek for remounted A") }
+  if !(collections::ordered_map_contains_mapkey(sfbase::peeks, key_b)) { panic("expected Peek for B while A remounted") }
+  show_a_again.set(false)
+  t.run_for(ui::move_most_ms)
+  if collections::ordered_map_contains_mapkey(sfbase::peeks, key_a) { panic("expected Peek for A removed after unmount") }
+  match collections::ordered_map_get_mapkey(sfbase::peeks, key_b) {
+    Some(p) if p.run != .PeekOff => ()
+    _ => panic("B's Peek was stopped or destroyed when A unmounted")
+  }
 }
