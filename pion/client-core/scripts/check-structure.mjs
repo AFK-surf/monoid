@@ -1348,11 +1348,11 @@ if (process.argv.includes("--self-test")) {
   }));
   const coreTs = (rel) => path.resolve(root, "..", "..", "client", "core-ts", "src", rel);
   const readTs = (rel) => (fs.existsSync(coreTs(rel)) ? fs.readFileSync(coreTs(rel), "utf8") : null);
-  // (rule 7 reads the TypeScript core's calls whole: a file of them not here would leave names unclassed, so it stops)
-  const needTs = (rel) => {
+  // (rules 7 and 11 read TypeScript core sources: a file not here would leave names unclassed or tables unchecked, so stop)
+  const needTs = (rel, rule = 7) => {
     const text = readTs(rel);
     if (text === null) {
-      console.error(`check-structure: rule 7 reads client/core-ts/src/${rel} and it is not here (check it out)`);
+      console.error(`check-structure: rule ${rule} reads client/core-ts/src/${rel} and it is not here (check it out)`);
       process.exit(1);
     }
     return text;
@@ -1369,7 +1369,7 @@ if (process.argv.includes("--self-test")) {
     ...checkReached(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8")), ...checkListTopic(read(LIST_TOPIC.file)),
     ...checkRuntimes(fs.readFileSync(path.resolve(root, "..", "..", "client", "core-ts", "src", "format.ts"), "utf8"), read("packages/present/src/present_profile.pion")),
     ...checkDoingRows(files, read), ...checkCallDoing(classes, read(CALL_DOING)),
-    ...checkCountedWrites(files, read, countedTablesOf(read("packages/store/src/transcript_room.pion")), tsLogTablesOf(fs.readFileSync(path.resolve(root, "..", "..", "client", "core-ts", "src", "db", "schema.ts"), "utf8"))),
+    ...checkCountedWrites(files, read, countedTablesOf(read("packages/store/src/transcript_room.pion")), tsLogTablesOf(needTs("db/schema.ts", 11))),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
