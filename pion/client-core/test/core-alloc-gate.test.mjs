@@ -12,12 +12,14 @@
 //   share   each page's values one after another, held as a subscription holds them, and what changed said
 //   present every page's values put through `present::present_times` and structural `protocol::json_equal`
 //
-// `ALLOC_BUDGET` holds each at most: a count over it fails, and so does one `SLACK` or more under it (take it down to
-// what is counted: the budget only falls). The counts are the same every run, on every machine of one target; a new
-// toolchain (`pion/app/TOOLCHAIN`) may move them, and its PR sets them again.
+// `ALLOC_BUDGET` (`core-alloc-budget.txt`) holds each at most: a count over it fails, and so does one `SLACK` or more
+// under it (take it down to what is counted). The counts are the same every run, on every machine of one target; a new
+// toolchain (`pion/app/TOOLCHAIN`) or corpus may move them, and its PR sets them again.
 //
 //   PIONC=<pionc> node --test pion/client-core/test/core-alloc-gate.test.mjs
-//   ALLOC_GATE_PRINT=1 ... (prints what was counted, as `ALLOC_BUDGET` would hold it)
+//   ALLOC_GATE_PRINT=1 ... (prints what was counted)
+//   ALLOC_GATE_WRITE=<key,...|all> ... (writes what was counted over those budgets instead of judging them:
+//     `scripts/alloc-budget.mjs --write`)
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -27,24 +29,14 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { BUDGET_FILE, formatBudget, parseBudget, readBudget, writeBudget } from "./core-alloc-budget.mjs";
 import { loadRealSize } from "./real-size-replay.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
 /// Each work's managed objects made (`count`) and their bytes, the bytes of buffers grown (`backing`), and references
-/// counted up and down (`rc`), at most.
-const ALLOC_BUDGET = {
-  // (json +32 objects, shape +5 and present, share rc up with the corpus made again after #11551: the workspaceWays
-  // page's git identity is the one the rig keeps, one station outdated, not the empty one read of seeds from before it)
-  json: { count: 1356188, bytes: 67624376, backing: 27384660, rc: 7916454 },
-  // (rc +2 with `WorkspaceWaysView.gitIdentity` declared: the one workspaceWays page puts its git identity through
-  // `GitIdentityShown` too, which it had sent unshaped; nothing more made)
-  shape: { count: 278162, bytes: 11237192, backing: 813448, rc: 3363761 },
-  // (backing up with pion 57380b7a (#556): a StringBuilder begins 64 bytes, not 32: 8,725 and 19,387 of them here,
-  // +256 and +612 KB, made in no more allocations; never more held)
-  share: { count: 177563, bytes: 8252272, backing: 2820576, rc: 6413313 },
-  present: { count: 249186, bytes: 11154344, backing: 2745506, rc: 2957011 },
-};
+/// counted up and down (`rc`), at most: `core-alloc-budget.txt`, one line a budget (`core-alloc-budget.mjs`).
+const ALLOC_BUDGET = readBudget();
 /// The shape a topic's value is sent through (`client/core-ts/src/shapes` `TOPIC_SHAPES`, its struct alone where it is
 /// an option of one); a topic not here is not shaped.
 const TOPIC_SHAPE = {
@@ -155,6 +147,11 @@ test("the core's hot steps over the real-size workspace's pages allocate no more
   const none = counted("none");
   assert.ok(none.count < 16, `the count begins once the pages are read: ${JSON.stringify(none)}`);
   if (process.env.ALLOC_GATE_PRINT) console.log(JSON.stringify(seen, null, 2));
+  const write = process.env.ALLOC_GATE_WRITE;
+  if (write) {
+    writeBudget(seen, write === "all" ? undefined : write.split(","));
+    return;
+  }
   const faults = [];
   for (const [work, got] of Object.entries(seen)) {
     for (const k of ["count", "bytes", "backing", "rc"]) {
@@ -165,6 +162,13 @@ test("the core's hot steps over the real-size workspace's pages allocate no more
     }
   }
   assert.deepEqual(faults, []);
+});
+
+test("the budgets file is one sorted line a budget, as `scripts/alloc-budget.mjs --write` makes it", () => {
+  const text = fs.readFileSync(BUDGET_FILE, "utf8");
+  assert.equal(formatBudget(parseBudget(text)), text);
+  assert.throws(() => parseBudget(text.replace("json.rc", "json.rcx")), /keys must be/);
+  assert.throws(() => parseBudget(text.replace(/^(json\.rc) \d+$/m, "$1 -1")), /not a/);
 });
 
 test("every page is read, and every topic shaped is one the corpus asks", () => {
