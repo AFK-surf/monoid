@@ -852,7 +852,7 @@ test "Written and Read re-trigger deliver_pending for queued user steer messages
   let n0 = enqueue("STEER_WAIT_TURN", 1000L)
   let p0 = PendingInput::{
     deliveries: [InputMark::{ thread: sql_db::int64_to_json(tid), n: sql_db::int64_to_json(n0), letter: false }],
-    notices_upto: 0L, choices: [], widgets: [], newest: "1000",
+    notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1000",
   }
   let base_run = r2_make_run("cc1", "t1", ["cc1"])
   let run = Running::{ ..base_run, steerable: true, pending: Some(p0), unread: false }

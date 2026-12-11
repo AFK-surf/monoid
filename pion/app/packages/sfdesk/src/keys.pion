@@ -33,6 +33,17 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
     })
     |> ignore
   }
+  // (the search's field over the lists pressed with a mouse: ⌘K's panel where its window has it, as the key there,
+  // one search to a window, not the finger's page in the side column and the panel over it both; a finger's, and
+  // laid out Small, the search's page from the field. By the window the field is in, whichever shell's keys said it)
+  sfpages::search_field_taken.v = fn(f) {
+    let panel = sf::pointer_rests() && (!(sf::layout(f.window_w()) is sf::Layout::Small) || sf::native_able())
+    if panel {
+      switcher_summoned()
+      attention_set(false)
+    }
+    panel
+  }
   // ⌘K: laid out Medium or Large its panel over the page (switcher.mbt); Small, the search's page in the lists' box,
   // over the page open when it is not the lists (sfpages' search.mbt), what the panel offers in it
   act("chat.switch", fn(w) {

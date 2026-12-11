@@ -24,6 +24,8 @@ struct FrameRefresh {
   touched_threads : Option[Map[String, Bool]]
   unresolved_chat_ids : Option[Map[Int64, Bool]]
   focus_targets : Option[Array[(String, Option[Int], Option[String])]]
+  /// Only the subscriptions a hidden app left behind (`flush_unseen_runtime_topics`).
+  deferred_only : Bool
 }
 
 /// The topics the frames drained said again, in the order they were said, under the account they were said of: each
@@ -70,6 +72,7 @@ fn refresh_later(
   touched_threads : Option[Map[String, Bool]] = None,
   unresolved_chat_ids : Option[Map[Int64, Bool]] = None,
   focus_targets : Option[Array[(String, Option[Int], Option[String])]] = None,
+  deferred_only : Bool = false,
 ) -> Unit {
   let q = sess.refreshes
   if q.epoch != sess.core.account_epoch {
@@ -77,7 +80,16 @@ fn refresh_later(
     q.let_go()
     q.epoch = sess.core.account_epoch
   }
-  q.waiting.push(FrameRefresh::{ name, only, changed_keys, header_only, touched_threads, unresolved_chat_ids, focus_targets })
+  q.waiting.push(FrameRefresh::{
+    name,
+    only,
+    changed_keys,
+    header_only,
+    touched_threads,
+    unresolved_chat_ids,
+    focus_targets,
+    deferred_only,
+  })
 }
 
 /// Every topic `cause` reads again (`sync::topics_for_refresh`), in its order, each in its turn.
@@ -117,6 +129,7 @@ fn run_frame_refreshes(sess : RuntimeSession) -> Bool {
       focus_targets=r.focus_targets,
       unresolved_chat_ids=r.unresolved_chat_ids,
       only=r.only,
+      deferred_only=r.deferred_only,
     )
     sess.telemetry.steps.note_part("refresh", r.name, from, pion_core_mono_us())
     // (its account moved on while it was made: what waits is of the one before)
@@ -168,6 +181,7 @@ fn run_own_refreshes(sess : RuntimeSession) -> Bool {
       focus_targets=r.focus_targets,
       unresolved_chat_ids=r.unresolved_chat_ids,
       only=r.only,
+      deferred_only=r.deferred_only,
     )
     sess.telemetry.steps.note_part("refresh", r.name, from, pion_core_mono_us())
     if q.epoch != sess.core.account_epoch {
@@ -375,6 +389,11 @@ fn earlier_due(a : Option[Int64], b : Option[Int64]) -> Option[Int64] {
 /// One slot's frame after the shell's turn: its core's events forwarded and the topics they touch told again. False
 /// where its account moved on (or is signed out) since `captured_epoch`: its frame let go of unsent.
 fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
+  // (the pages the app left behind as it was hidden, shown again by a message other than `client.focus`, which says
+  // them itself as it ends: each in its turn, or at once where no frame says anything, `refresh_unseen_later`)
+  if sess.refreshes.own_from < 0 {
+    refresh_unseen_later(sess)
+  }
   if sess.core.account_epoch != captured_epoch || sess.core.membership.is_unauthenticated() || sess.core.membership.is_session_invalidated() {
     sess.core.outbox.clear()
     // (and what its earlier frames left to say: none of it is said now, nor waited for)

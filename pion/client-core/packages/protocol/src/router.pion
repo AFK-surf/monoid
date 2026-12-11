@@ -37,6 +37,10 @@ pub struct Slice1Router {
   mut topic_evaluator : Option[(Int64, Topic) -> Option[CoreEvent]]
   /// A topic's `authGen` and `vaultGen` now (`AuthGenTracker::auth_gen_of` / `vault_gen_of`); none: both 0.
   mut gen_of : Option[(Topic) -> (Int64, Int64)]
+  /// Set by a host that says again what a hidden page left behind a topic a step (`core_runtime`'s `FrameRefreshes`):
+  /// shown again, the topics are only noted here (`take_unseen_shown`), each made in its turn (`refresh_unseen_of`).
+  mut unseen_later : Bool
+  unseen_shown : Array[String]
 }
 
 pub fn Slice1Router::new(
@@ -60,6 +64,8 @@ pub fn Slice1Router::new(
     kept: KeptValues::new(db.shell),
     topic_evaluator: None,
     gen_of: None,
+    unseen_later: false,
+    unseen_shown: [],
   }
 }
 
@@ -907,6 +913,15 @@ pub fn Slice1Router::set_in_view(self : Slice1Router, in_view : Bool) -> Array[(
   if in_view == self.in_view { return [] }
   self.in_view = in_view
   if !in_view { return [] }
+  if self.unseen_later {
+    for sid in self.sub_ids {
+      match self.subs.get(sid) {
+        Some(sub) if sub.unseen_change && !self.unseen_shown.contains(sub.topic.name) => self.unseen_shown.push(sub.topic.name)
+        _ => ()
+      }
+    }
+    return []
+  }
   self.refresh_topics_matching(fn(_topic) { true }, deferred_only=true)
 }
 
