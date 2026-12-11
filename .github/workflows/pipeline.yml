@@ -4510,10 +4510,12 @@ jobs:
   # a part only where the part's feed has their version, client/core-ts/src/changelog.ts), and the clouds told
   # /v1/releases/out more than once (cloud/src/status.ts receiveReleased) only read the feeds and the changelog again.
   # Wait for monoid-api: release-told.sh forwards /v1/releases/out to monoid-cloud, so waiting shortens the Cloudflare
-  # DO RPC rollout skew window when release broadcasts wake stations.
+  # DO RPC rollout skew window when release broadcasts wake stations. Not for static: no native client reads the web's
+  # Workers to update (feeds and /v1/changelog are the API's), and the changelog each put puts tells a web fix out only
+  # once web-beta.json, which static's deploy writes, has its version (cloud/src/changelog.ts `out`, the core's alike).
   put-station:
-    needs: [plan, api, static, monoid-api, station, deltas-station]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.station.result == 'success'
+    needs: [plan, api, monoid-api, station, deltas-station]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && needs.station.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -4581,8 +4583,8 @@ jobs:
         if: ${{ !cancelled() && steps.put-release.outcome == 'success' }}
         run: sh scripts/release-told.sh https://app.still.fail
   put-android:
-    needs: [plan, api, static, monoid-api, android, deltas-android]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.android.result == 'success'
+    needs: [plan, api, monoid-api, android, deltas-android]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && needs.android.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -4596,8 +4598,8 @@ jobs:
       DELTAS: deltas-android-${{ github.sha }}
     steps: *put-steps
   put-mac:
-    needs: [plan, api, static, monoid-api, desktop-build, desktop, deltas-desktop]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.desktop.result == 'success'
+    needs: [plan, api, monoid-api, desktop-build, desktop, deltas-desktop]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && needs.desktop.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -4611,8 +4613,8 @@ jobs:
       DELTAS: deltas-desktop-${{ github.sha }}
     steps: *put-steps
   put-win:
-    needs: [plan, api, static, monoid-api, desktop-win, deltas-desktop-win]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.desktop-win.result == 'success'
+    needs: [plan, api, monoid-api, desktop-win, deltas-desktop-win]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && needs.desktop-win.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -4629,8 +4631,8 @@ jobs:
   # this put, and for a whole round when one architecture fails, the changelog can say a version is out for Windows on an
   # ARM64 device whose feed does not have it yet; its installer always follows its own feed, win-arm64/…)
   put-win-arm64:
-    needs: [plan, api, static, monoid-api, desktop-win-arm64, deltas-desktop-win-arm64]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && needs.desktop-win-arm64.result == 'success'
+    needs: [plan, api, monoid-api, desktop-win-arm64, deltas-desktop-win-arm64]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && needs.desktop-win-arm64.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
