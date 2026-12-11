@@ -452,7 +452,13 @@ fn tip_look_node(t : view::View, anchor : view::NodeId, side : view::Side, label
   let theme = fn() { ui::tree_theme() }
   let px = ui::Space::px(.S3)
   let py = tip_py
-  let tip_r = fn() { (node_sp(t, theme().text_size(.Meta).1) + 2.0 * py) / 2.0 }
+  let tip_r = fn() {
+    if comma_look_set.untracked() {
+      comma_control_corner
+    } else {
+      (node_sp(t, theme().text_size(.Meta).1) + 2.0 * py) / 2.0
+    }
+  }
   // (whether it says keys, as it is shown: a keyboard come or gone while it shows, so the next time it is)
   let keys = signals::untracked(fn() { key_caps(shortcut_keys(shortcut)) })
   t
@@ -545,7 +551,13 @@ fn tip_cap_node(parent : view::View, cap : String, loc~ : String = "") -> Unit {
     k
     .height(.By(fn() { Some(side()) }), loc="src/controls/tip_node.mbt:594:5-595:39@ui")
     .min_width(.By(fn() { Some(side()) }), loc="src/controls/tip_node.mbt:594:5-596:42@ui")
-    .radius(.By(fn() { side() / 2.0 }), loc="src/controls/tip_node.mbt:594:5-597:39@ui")
+    .radius(.By(fn() {
+      if comma_look_set.untracked() {
+        comma_control_corner - tip_key_in
+      } else {
+        side() / 2.0
+      }
+    }), loc="src/controls/tip_node.mbt:594:5-597:39@ui")
     .ground(.By(fn() { mix(library_theme().p.text, tip_cap_ground, panel_ground()) }), loc="src/controls/tip_node.mbt:594:5-598:86@ui")
     |> ignore
     k.box(fn(w) {

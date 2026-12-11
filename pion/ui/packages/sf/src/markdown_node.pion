@@ -1646,17 +1646,18 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
   // (its copy key: copies the code and says so copied_ms)
   let copy_key = fn(b : view::View) {
     b.box(fn(k) {
+      let key_r = small_control_corner(code_key_h / 2.0)
       k
       .row(.Is(true), loc="src/controls/markdown_node.pion@ui")
       .min_height(.Is(Some(code_key_h)), loc="src/controls/markdown_node.pion@ui")
       .padding(.Is((7.0, 1.0, 7.0, 1.0)), loc="src/controls/markdown_node.pion@ui")
       .gap(.Is(4.0), loc="src/controls/markdown_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/markdown_node.pion@ui")
-      .radius(.Is(code_key_h / 2.0), loc="src/controls/markdown_node.pion@ui")
+      .radius(.Is(key_r), loc="src/controls/markdown_node.pion@ui")
       .ground(.By(fn() { alpha(theme().p.canvas, 0.8) }), loc="src/controls/markdown_node.pion@ui")
       |> ignore
       // (pressed again while it says so: from then)
-      pressed_node(k, fn() { copy_code(k) }, .Is(code_key_h / 2.0), .Button, fn() { md_copy_words(copied.get()) }, loc="src/controls/markdown_node.pion@ui")
+      pressed_node(k, fn() { copy_code(k) }, .Is(key_r), .Button, fn() { md_copy_words(copied.get()) }, loc="src/controls/markdown_node.pion@ui")
       icon_node(k, "copy", 12.0, .By(fn() { web().muted }), name_now=fn() { if copied.get() { "check" } else { "copy" } }, loc="src/controls/markdown_node.pion@ui") |> ignore
       k.box(fn(n) {
         let look = signals::untracked(fn() { md_plain_look(theme().t.caption, 0.0) })
@@ -1711,15 +1712,16 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
     |> ignore
     // (wrapped at the block's width, or on its lines as written, scrolled across: a press each way)
     b.box(fn(k) {
+      let key_r = small_control_corner(code_key_h / 2.0)
       k
       .row(.Is(true), loc="src/controls/markdown_node.pion@ui")
       .min_height(.Is(Some(code_key_h)), loc="src/controls/markdown_node.pion@ui")
       .padding(.Is((7.0, 1.0, 7.0, 1.0)), loc="src/controls/markdown_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/markdown_node.pion@ui")
-      .radius(.Is(code_key_h / 2.0), loc="src/controls/markdown_node.pion@ui")
+      .radius(.Is(key_r), loc="src/controls/markdown_node.pion@ui")
       .ground(.By(fn() { alpha(theme().p.canvas, 0.8) }), loc="src/controls/markdown_node.pion@ui")
       |> ignore
-      pressed_node(k, fn() { wrapped.set(!wrapped.get()) }, .Is(code_key_h / 2.0), .Button, fn() {
+      pressed_node(k, fn() { wrapped.set(!wrapped.get()) }, .Is(key_r), .Button, fn() {
         md_wrap_words(wrapped.get())
       }, loc="src/controls/markdown_node.pion@ui")
       k.box(fn(n) {

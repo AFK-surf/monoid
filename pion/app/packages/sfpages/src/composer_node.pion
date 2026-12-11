@@ -2208,7 +2208,7 @@ fn attach_node(parent : view::View, src : sfbase::Source, w : sfbase::Writing, t
     b
     .width(.Is(Some(side)), loc="src/sfpages/composer_node.pion@stillfail")
     .height(.Is(Some(side)), loc="src/sfpages/composer_node.pion@stillfail")
-    .radius(.Is(side / 2.0), loc="src/sfpages/composer_node.pion@stillfail")
+    .radius(.Is(sf::small_control_corner(side / 2.0)), loc="src/sfpages/composer_node.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/composer_node.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/composer_node.pion@stillfail")
     |> ignore

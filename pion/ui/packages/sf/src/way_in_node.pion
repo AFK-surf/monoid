@@ -211,7 +211,7 @@ pub fn way_in_button_node(body : view::View, label : () -> String, press : () ->
     .padding(.Is((sign_in_button_padx, sign_in_button_pady, sign_in_button_padx, sign_in_button_pady)), loc="src/controls/way_in_node.pion@ui")
     // (a pill: as round as one line's height, as the old one's radius=Full and its press's ripple (press_look below);
     // grown to two lines, its corners keep that round, never rounder than its words' corners leave room for)
-    .radius(.Is(sign_in_button_h / 2.0), loc="src/controls/way_in_node.pion@ui")
+    .radius(.Is(control_corner(sign_in_button_h / 2.0)), loc="src/controls/way_in_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/way_in_node.pion@ui")
     .ground(.By(ground), loc="src/controls/way_in_node.pion@ui")
     |> ignore
@@ -252,7 +252,7 @@ pub fn way_in_button_node(body : view::View, label : () -> String, press : () ->
     }, loc="src/controls/way_in_node.pion@ui")
     // (a press's ripple from where it went down, the pill sinking under it: SignIn.kt's clip(CircleShape).clickable)
     // (handed it by the headless button's hold: ripple_hold)
-    rippled.v = Some(press_look(v, .Is(sign_in_button_h / 2.0), fn() { true }, loc="src/controls/way_in_node.pion@ui"))
+    rippled.v = Some(press_look(v, .Is(control_corner(sign_in_button_h / 2.0)), fn() { true }, loc="src/controls/way_in_node.pion@ui"))
     // (its words changed, 登录或注册 to 正在登录: spinner and words gone to their new place together, not at once)
     button_moves_for(v, label).moves_with(lead, centered=true)
   }, loc="src/controls/way_in_node.pion@ui")

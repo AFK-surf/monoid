@@ -1496,6 +1496,32 @@ pub fn look_corner(own : Double) -> Double {
 }
 
 ///|
+/// Corner radius of an interactive control that is a full pill/circle (`own`) in still.fail's own look and a rounded
+/// rectangle (`comma_control_corner`, 8 pt) in Comma's look. Read once as the node is made (zero extra bindings).
+pub fn control_corner(own : Double) -> Double {
+  if comma_look_set.untracked() { comma_control_corner } else { own }
+}
+
+///|
+/// Corner radius of a compact interactive control or icon button (row action, bar key, code-block button, chip,
+/// <= 32 pt) that is a full pill/circle (`own`) in still.fail's own look and a small rounded square
+/// (`comma_menu_row_corner`, 6 pt) in Comma's look. Read once as the node is made (zero extra bindings).
+pub fn small_control_corner(own : Double) -> Double {
+  if comma_look_set.untracked() { comma_menu_row_corner } else { own }
+}
+
+///|
+/// Style `ui::Radius` for an interactive control (`style_kept` definitions): `own` in still.fail's own look, or
+/// Comma's control corner (`6 pt` when `compact`, `8 pt` otherwise) when Comma's look is on.
+pub fn control_radius(own : ui::Radius, compact? : Bool) -> ui::Radius {
+  if comma_look_set.untracked() {
+    .Exact(if compact.unwrap_or(false) { comma_menu_row_corner } else { comma_control_corner })
+  } else {
+    own
+  }
+}
+
+///|
 /// Comma's palette, light or dark: its own accent and grounds, whatever colour theme is chosen.
 fn comma_palette(dark : Bool) -> Palette {
   if dark { comma_dark_palette } else { comma_light_palette }

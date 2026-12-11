@@ -1298,9 +1298,11 @@ pub let float_button_reach : Double = 6.0
 
 // origin: float_button_node.mbt:137:1:37:37
 fn float_button_look() -> ui::Style {
-  css_kept(92, (
-    #|row h=S8 min_w=S8 px=S2 gap=S1 radius=Full align=ACenter justify=JCenter
-  ))
+  style_kept(92, fn() {
+    ui::css(
+      #|row h=S8 min_w=S8 px=S2 gap=S1 radius=Full align=ACenter justify=JCenter
+    ).then(ui::style(radius=control_radius(.Full)))
+  })
 }
 
 // origin: float_button_node.mbt:145:5:40:40
@@ -3754,9 +3756,11 @@ fn panel_text_box() -> ui::Style {
 
 // origin: parts.mbt:887:1:36:36
 fn panel_button_box() -> ui::Style {
-  css_kept(223, (
-    #|row h=S6 px=S2_5 gap=S1 radius=Full align=ACenter justify=JCenter hovered{bg=Hover} disabled{opacity=O50}
-  ))
+  style_kept(223, fn() {
+    ui::css(
+      #|row h=S6 px=S2_5 gap=S1 radius=Full align=ACenter justify=JCenter hovered{bg=Hover} disabled{opacity=O50}
+    ).then(ui::style(radius=control_radius(.Full, compact=true)))
+  })
 }
 
 // origin: parts.mbt:893:1:39:39
@@ -4587,7 +4591,9 @@ fn narrow_top_end() -> ui::Style {
 
 // origin: reader.mbt:760:1:35:35
 fn narrow_back_box() -> ui::Style {
-  css_kept(259, "row min_w=S9 h=S9 pl=S1 pr=S2_5 align=ACenter radius=Full hovered{bg=Tint}")
+  style_kept(259, fn() {
+    ui::css("row min_w=S9 h=S9 pl=S1 pr=S2_5 align=ACenter radius=Full hovered{bg=Tint}").then(ui::style(radius=control_radius(.Full)))
+  })
 }
 
 // origin: reader.mbt:764:1:32:32
@@ -4595,9 +4601,11 @@ let narrow_key_side : Double = 36.0
 
 // origin: reader.mbt:768:1:37:37
 fn narrow_top_button() -> ui::Style {
-  css_kept(260, (
-    #|w=S9 h=S9 align=ACenter justify=JCenter radius=Full hovered{bg=Tint} selected{bg=Tint}
-  ))
+  style_kept(260, fn() {
+    ui::css(
+      #|w=S9 h=S9 align=ACenter justify=JCenter radius=Full hovered{bg=Tint} selected{bg=Tint}
+    ).then(ui::style(radius=control_radius(.Full)))
+  })
 }
 
 // origin: reader.mbt:779:1:42:42
@@ -5215,7 +5223,7 @@ let record_when : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=
 
 // origin: seg.mbt:35:1:31:31
 fn stops_track() -> ui::Style {
-  css_kept(301, "row w=Full p=S1 radius=Full bg=Tint")
+  style_kept(301, fn() { ui::css("row w=Full p=S1 radius=Full bg=Tint").then(ui::style(radius=control_radius(.Full))) })
 }
 
 // origin: seg.mbt:52:1:26:26
@@ -5852,7 +5860,7 @@ fn tab_list_capsules() -> ui::Style {
 
 // origin: tab_bar_node.mbt:431:1:30:30
 fn tab_groove() -> ui::Style {
-  css_kept(324, "row min_w=S0 h=S7 px=S1_5 gap=S1 radius=Full align=ACenter")
+  style_kept(324, fn() { ui::css("row min_w=S0 h=S7 px=S1_5 gap=S1 radius=Full align=ACenter").then(ui::style(radius=control_radius(.Full, compact=true))) })
 }
 
 // origin: tab_bar_node.mbt:435:1:34:34
@@ -5862,7 +5870,7 @@ fn tab_groove_lit() -> ui::Style {
 
 // origin: tab_bar_node.mbt:452:1:33:33
 fn tab_chip_body() -> ui::Style {
-  css_kept(326, "row h=Full px=S3 gap=S1_5 align=ACenter radius=Full")
+  style_kept(326, fn() { ui::css("row h=Full px=S3 gap=S1_5 align=ACenter radius=Full").then(ui::style(radius=control_radius(.Full))) })
 }
 
 // origin: tab_bar_node.mbt:457:1:33:33
@@ -5972,7 +5980,7 @@ fn tabs_list_line() -> ui::Style {
 
 // origin: tabs_node.mbt:642:1:34:34
 fn tabs_list_pill() -> ui::Style {
-  css_kept(330, "row p=S1 radius=Full bg=A(Fg,O5)")
+  style_kept(330, fn() { ui::css("row p=S1 radius=Full bg=A(Fg,O5)").then(ui::style(radius=control_radius(.Full))) })
 }
 
 // origin: tabs_node.mbt:646:1:30:30
@@ -6798,7 +6806,7 @@ fn sheet_title_line_center() -> ui::Style {
 
 // origin: tab_bar_node.mbt:388:1:35:35
 fn tab_list_groove() -> ui::Style {
-  style_kept(368, fn() { ui::style(row=true, w=grow, min_w=.S0, p=.S0_5, gap=.S0_5, radius=.Full, bg=.Tint) })
+  style_kept(368, fn() { ui::style(row=true, w=grow, min_w=.S0, p=.S0_5, gap=.S0_5, radius=control_radius(.Full), bg=.Tint) })
 }
 
 // origin: tab_bar_node.mbt:392:1:34:34
@@ -7370,7 +7378,7 @@ pub let side_tab_h : ui::Len = .Fixed(side_tab_side)
 
 // origin: tab_bar_node.mbt:398:1:31:31
 fn tab_capsule() -> ui::Style {
-  style_kept(390, fn() { ui::style(row=true, h=side_tab_h, min_w=.S0, px=room_of(tab_close_in), gap=.S1_5, align=.ACenter, radius=.Full) })
+  style_kept(390, fn() { ui::style(row=true, h=side_tab_h, min_w=.S0, px=room_of(tab_close_in), gap=.S1_5, align=.ACenter, radius=control_radius(.Full)) })
 }
 
 // origin: tab_bar_node.mbt:402:1:35:35
@@ -7380,7 +7388,7 @@ fn tab_capsule_lit() -> ui::Style {
 
 // origin: tab_bar_node.mbt:444:1:28:28
 fn tab_chip() -> ui::Style {
-  style_kept(392, fn() { ui::style(h=side_tab_h).then(ui::css("row radius=Full bg=Card align=ACenter")) })
+  style_kept(392, fn() { ui::style(h=side_tab_h).then(ui::css("row radius=Full bg=Card align=ACenter")).then(ui::style(radius=control_radius(.Full))) })
 }
 
 // origin: tab_bar_node.mbt:448:1:34:34
@@ -7390,7 +7398,7 @@ fn tab_chip_front() -> ui::Style {
 
 // origin: tab_strip_node.mbt:41:1:37:37
 fn tab_strip_capsule() -> ui::Style {
-  style_kept(394, fn() { ui::style(row=true, h=side_tab_h, min_w=.S0, px=room_of(tab_strip_close_in), gap=.S1_5, align=.ACenter, radius=.Full) })
+  style_kept(394, fn() { ui::style(row=true, h=side_tab_h, min_w=.S0, px=room_of(tab_strip_close_in), gap=.S1_5, align=.ACenter, radius=control_radius(.Full)) })
 }
 
 // origin: tab_strip_node.mbt:53:1:41:41
@@ -8104,7 +8112,7 @@ pub let menu_row_end : ui::Style = ui::style(mr=room(paint::capsule_in(menu_row_
 
 // origin: menu_node.mbt:1541:1:32:32
 fn menu_end_box() -> ui::Style {
-  style_kept(433, fn() { ui::css("w=S6 h=S6 radius=Full align=ACenter justify=JCenter").then(menu_row_end) })
+  style_kept(433, fn() { ui::css("w=S6 h=S6 radius=Full align=ACenter justify=JCenter").then(ui::style(radius=control_radius(.Full, compact=true))).then(menu_row_end) })
 }
 
 // origin: tokens.mbt:2997:5:33:33

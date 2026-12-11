@@ -104,13 +104,14 @@ pub fn update_key_node(parent : view::View, tips : TipLayer, side : Double, mark
     let key : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     headless::button(o, label, fn(_) { press() }, disabled=busy, fn(k, b) {
       key.v = Some(k)
+      let corner = small_control_corner(side / 2.0)
       k
       .width(.Is(Some(side)), loc="src/controls/side_rows_node.pion@ui")
       .height(.Is(Some(side)), loc="src/controls/side_rows_node.pion@ui")
       // (round as its ground is while there is one, as an old view's key's hovered{} look; round at rest too, its
       // ground none: in a sidebar's corner (the settings', where it is last on its band) concentric with it, as the
       // corner rule takes it whatever it shows)
-      .radius(.Is(side / 2.0), loc="src/controls/side_rows_node.pion@ui")
+      .radius(.Is(corner), loc="src/controls/side_rows_node.pion@ui")
       // (its mark in its middle both ways, as update_key_box's: a box lays what it holds down from its top)
       .lines_up(.Is(Some(.Middle)), loc="src/controls/side_rows_node.pion@ui")
       .lies_along(.Is(.Middle), loc="src/controls/side_rows_node.pion@ui")
@@ -119,7 +120,7 @@ pub fn update_key_node(parent : view::View, tips : TipLayer, side : Double, mark
       hover_ground_node(k, on=fn() { !b.disabled() })
       // (pressed while it is not busy: a press's ripple on it, its press then; read out unable to be pressed while busy)
       // (a pointer's press lights its ground: press_ripple's)
-      let rippled = press_look(k, .Is(side / 2.0), fn() { false }, pointer=false, loc="src/controls/side_rows_node.pion@ui")
+      let rippled = press_look(k, .Is(corner), fn() { false }, pointer=false, loc="src/controls/side_rows_node.pion@ui")
       let on_it = fn(d : view::Drag) { k.finger_target(d.wx, d.wy) }
       k.gesture(ui::touch_slop(), press=fn(d) { if !b.disabled() { (rippled.down)(d) } }, tap=fn(d) {
         (rippled.tapped)(d)
@@ -296,17 +297,18 @@ pub fn progress_key_node(parent : view::View, tips : TipLayer, side : Double, ma
       made.v = Some(k)
       let progress = motion::NodeWay::new(if signals::untracked(coming) is Some(_) { 1.0 } else { 0.0 })
       k.reacts(fn() { coming() is Some(_) }, fn(on) { progress.go_ms(k, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/side_rows_node.pion@ui") })
+      let corner = small_control_corner(side / 2.0)
       k
       .width(.Is(Some(side)), loc="src/controls/side_rows_node.pion@ui")
       .height(.Is(Some(side)), loc="src/controls/side_rows_node.pion@ui")
-      .radius(.Is(side / 2.0), loc="src/controls/side_rows_node.pion@ui")
+      .radius(.Is(corner), loc="src/controls/side_rows_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/side_rows_node.pion@ui")
       .lies_along(.Is(.Middle), loc="src/controls/side_rows_node.pion@ui")
       .focus_ring_theme(loc="src/controls/side_rows_node.pion@ui")
       |> ignore
       hover_ground_node(k, on=fn() { !b.disabled() })
       // (a finger's press ripples on it; a pointer's lights its ground)
-      let rippled = press_look(k, .Is(side / 2.0), fn() { false }, pointer=false, loc="src/controls/side_rows_node.pion@ui")
+      let rippled = press_look(k, .Is(corner), fn() { false }, pointer=false, loc="src/controls/side_rows_node.pion@ui")
       let on_it = fn(d : view::Drag) { k.finger_target(d.wx, d.wy) }
       k.gesture(ui::touch_slop(), press=rippled.down, tap=fn(d) {
         (rippled.tapped)(d)

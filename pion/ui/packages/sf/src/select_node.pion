@@ -67,7 +67,7 @@ pub fn select_node(parent : view::View, value : () -> String, options : () -> Ar
     .gap(.Is(select_gap), loc="src/controls/select_node.pion@ui")
     .padding(.Is((select_x, select_y, select_x, select_y)), loc="src/controls/select_node.pion@ui")
     .min_height(.By(fn() { Some(theme().control_h) }), loc="src/controls/select_node.pion@ui")
-    .radius(.Is(1.0e6), loc="src/controls/select_node.pion@ui")
+    .radius(.Is(control_corner(1.0e6)), loc="src/controls/select_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/select_node.pion@ui")
     .ground(.By(fn() { ui::tree_theme().color(.Surface) }), loc="src/controls/select_node.pion@ui")
     .edge(.By(fn() {

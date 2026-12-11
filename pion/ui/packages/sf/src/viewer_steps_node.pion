@@ -85,7 +85,7 @@ fn step_disc(slot : view::View, dir : Int, icon : String, label : String, awake 
     b
     .width(.By(fn() { Some(disc()) }), loc="src/controls/viewer_steps_node.pion@ui")
     .height(.By(fn() { Some(disc()) }), loc="src/controls/viewer_steps_node.pion@ui")
-    .radius(.By(fn() { disc() / 2.0 }), loc="src/controls/viewer_steps_node.pion@ui")
+    .radius(.By(fn() { control_corner(disc() / 2.0) }), loc="src/controls/viewer_steps_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/viewer_steps_node.pion@ui")
     |> ignore
     glass::liquid_capsule_decorate(b, tone=.ViewerClear, sharing=false, interactive=true, solid=fn() { theme().p.canvas }, shadow=glass_control_shadow, solid_edge=glass::liquid_solid_edge, clips=false)

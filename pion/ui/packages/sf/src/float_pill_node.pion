@@ -22,11 +22,14 @@ pub fn float_pill_group_node(parent : view::View, body : (view::View) -> Unit, w
   let width = match width { Some(v) => v, None => 36.0 }
   let pad = match pad { Some(v) => v, None => 2.0 }
 
-  let r = width / 2.0
+  let comma_made = comma_look_set.untracked()
+  let eff_solid = if comma_made { fn() { if comma_look() { theme().p.raised } else { glass_floating().solid } } } else { fn() { glass_floating().solid } }
+  let eff_edge = if comma_made { fn() { if comma_look() { (1.0, theme().p.line) } else { (control_edge_w, theme().p.line) } } } else { fn() { (control_edge_w, theme().p.line) } }
+  let eff_shadow = if comma_made { fn() { if comma_look() { comma_shadow_xs() } else { glass_control_shadow() } } } else { glass_control_shadow }
   glass::liquid_pill_group_node(loc=loc, parent, fn(g) {
-    corner_card_node(g, fn() { r }, inset=fn() { pad })
+    comma_group_round(g, width, pad)
     body(g)
-  }, height=width, pad=pad, pad_y=dmax(0.0, pad - float_pill_gap / 2.0), gap=0.0, direction=.Vertical, floating=true, solid=fn() { glass_floating().solid }, shadow=glass_control_shadow, solid_edge=fn() { (control_edge_w, theme().p.line) })
+  }, height=width, pad=pad, pad_y=dmax(0.0, pad - float_pill_gap / 2.0), gap=0.0, direction=.Vertical, floating=true, solid=eff_solid, shadow=eff_shadow, solid_edge=eff_edge)
 }
 
 ///|
@@ -42,7 +45,7 @@ pub fn float_pill_item_node(parent : view::View, icon : String, label : () -> St
     b
     .width(.Is(Some(float_button_side)), loc="src/controls/float_pill_node.pion@ui")
     .height(.Is(Some(float_button_side)), loc="src/controls/float_pill_node.pion@ui")
-    .radius(.Is(float_button_side / 2.0), loc="src/controls/float_pill_node.pion@ui")
+    .radius(.Is(small_control_corner(float_button_side / 2.0)), loc="src/controls/float_pill_node.pion@ui")
     .margin(.Is((0.0, float_pill_gap / 2.0, 0.0, float_pill_gap / 2.0)), loc="src/controls/float_pill_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/float_pill_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/float_pill_node.pion@ui")

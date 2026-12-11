@@ -1574,7 +1574,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
           .row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
           .min_height(.Is(Some(36.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
           .padding(.Is((14.0, 6.0, 14.0, 6.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
-          .radius(.By(fn() { ui::tree_theme().corner(ui::Radius::Full) }), loc="src/sfpages/terminal_view_node.pion@stillfail")
+          .radius(.By(fn() { sf::control_corner(ui::tree_theme().corner(ui::Radius::Full)) }), loc="src/sfpages/terminal_view_node.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail")
           .lies_along(.Is(.Middle), loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
@@ -1766,7 +1766,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             .basis(.Is(Some(0.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
             .height(.Is(Some(h)), loc="src/sfpages/terminal_view_node.pion@stillfail")
             .padding(.Is((16.0, 0.0, 16.0, 0.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
-            .radius(.Is(h / 2.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
+            .radius(.Is(sf::control_corner(h / 2.0)), loc="src/sfpages/terminal_view_node.pion@stillfail")
             .row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
             .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail")
             .lies_along(.Is(.Middle), loc="src/sfpages/terminal_view_node.pion@stillfail")
