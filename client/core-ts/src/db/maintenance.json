@@ -1,0 +1,15 @@
+{
+  "budget": { "steps": 2000000, "ms": 50, "msWeb": 16, "wholeMs": 200 },
+  "vacuumWorth": { "freeBytes": 67108864, "freeOf": 4 },
+  "tasks": [
+    { "name": "jobs.prune", "tier": "steps", "force": "never", "kind": "recurring", "after": [], "n": 512, "min": 8 },
+    { "name": "index", "tier": "whole", "force": "afterFirstValues", "kind": "once", "after": [], "n": 1, "min": 1 },
+    { "name": "chat.remake", "tier": "whole", "force": "afterFirstValues", "kind": "once", "after": ["index"], "n": 1, "min": 1 },
+    { "name": "slack.bot", "tier": "steps", "force": "never", "kind": "once", "after": ["index", "chat.remake"], "n": 1, "min": 1 },
+    { "name": "log.bytes", "tier": "steps", "force": "never", "kind": "once", "after": [], "n": 256, "min": 8 },
+    { "name": "room.keep", "tier": "steps", "force": "never", "kind": "recurring", "after": ["log.bytes"], "n": 1, "min": 1 },
+    { "name": "md.upgrade", "tier": "steps", "force": "never", "kind": "once", "after": [], "n": 1, "min": 1 },
+    { "name": "room.vacuum", "tier": "whole", "force": "never", "kind": "once", "after": ["jobs.prune", "room.keep"], "n": 1, "min": 1 },
+    { "name": "room.trim", "tier": "steps", "force": "never", "kind": "recurring", "after": ["jobs.prune", "room.keep", "room.vacuum"], "n": 256, "min": 8 }
+  ]
+}

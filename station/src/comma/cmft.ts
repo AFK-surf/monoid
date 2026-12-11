@@ -38,6 +38,7 @@ import {
   checkServerName,
   exportedToolNames,
   localToolNames,
+  mountDisplayName,
 } from "../tools/managed-mcp-config.ts";
 import { HOST_CHAT_TOOL_SET, type SessionToolsSnapshot, type Tool, type ToolReply } from "../tools/mcp.ts";
 
@@ -774,6 +775,8 @@ export function isSessionServerTool(tool: string, servers: Iterable<string>): bo
       tool.startsWith(exported) ||
       tool.includes(`__${exported}`) ||
       tool.includes(`__sf-${exported}`) ||
+      // (its Claude mount's name, `sf-<display>`, a long name's display shortened)
+      tool.includes(`__sf-${mountDisplayName(server)}__`) ||
       tool.includes(`.${exported}`)
     ) {
       return true;
@@ -1310,10 +1313,16 @@ export class CmftConnectRuntime {
     return snapshot;
   }
 
+  /// The station's own tools a session is withheld, at once and with no session server's handshake waited on (what
+  /// `/mcp/core` reads): `HOST_CHAT_TOOLS` for a host-isolated one.
+  withheldFor(sessionKey: string): ReadonlySet<string> | undefined {
+    return this.hostIsolated(sessionKey) ? HOST_CHAT_TOOL_SET : undefined;
+  }
+
   /// Per-session isolated MCP tools (synchronous in-memory snapshot); a host-isolated session's withholds
   /// `HOST_CHAT_TOOLS`.
   sessionToolsFor(sessionKey: string): SessionToolsSnapshot {
-    const withheld = this.hostIsolated(sessionKey) ? HOST_CHAT_TOOL_SET : undefined;
+    const withheld = this.withheldFor(sessionKey);
     const servers = this.sessionServers.get(sessionKey);
     if (!servers || servers.size === 0) return withheld === undefined ? { tools: [] } : { tools: [], withheld };
     const shadowedServers = new Set<string>();
@@ -1323,7 +1332,8 @@ export class CmftConnectRuntime {
       if (!entry.client || entry.tools.length === 0) continue;
       const rawToolNames = entry.tools.map((t) => t.name);
       const exported = exportedToolNames(srvName, rawToolNames);
-      const localNames = localToolNames(srvName, rawToolNames);
+      // (named for its mount, `sf-<display>`: a long server name's display is shortened, mcp.ts `externalServersFor`)
+      const localNames = localToolNames(mountDisplayName(srvName), rawToolNames);
       for (const upstream of entry.tools) {
         const expName = exported.get(upstream.name);
         const localName = localNames.get(upstream.name);

@@ -14,6 +14,8 @@ struct MdUpgrade {
 pub fn ClientCore::start_md_upgrade(self : ClientCore) -> Unit {
   if !self.db.is_read_only() {
     self.md_ahead.upgrade = Some(MdUpgrade::{ due: self.rt.now() + 3000L, station: "", owner: "", before: None, started: false })
+    // (a page of the trees a step of the register: `md.upgrade`, cc_maint.pion)
+    self.maint_md_upgrade()
   }
 }
 

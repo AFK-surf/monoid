@@ -23,6 +23,7 @@ import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
 import { loadMesh, type Connection, type Stream as MeshStream } from "../../../../station/src/mesh/native.ts";
 import { Reader } from "../../../../station/src/mesh/wire.ts";
 import { GrantKey } from "../../../../station/test/fake-control-plane.ts";
+import { psField } from "../../../../station/test/child-processes.ts";
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
 
 // (the reader Node runs, stillfail-pion; the Pion station itself, this host)
@@ -225,7 +226,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-url=$(printf '%s' "$cfg" | /usr/bin/sed -n 's/.*"url":"\\([^"]*\\)".*/\\1/p')
+url=$(printf '%s' "$cfg" | /usr/bin/sed -n 's/.*"stillfail":{[^}]*"url":"\\([^"]*\\)".*/\\1/p')
 say() { printf '%s\\n' "$1"; }
 n=0
 while IFS= read -r line; do
@@ -605,7 +606,7 @@ export async function events(s: Station, since?: string) {
 }
 
 /// The process serving a station now, as `ps` names its command.
-export const commandOf = (pid: number) => spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+export const commandOf = (pid: number) => psField(pid, "command");
 
 /// Simple HTTP GET helper for verifying admin/MCP loopback ports bound on inherited launcher fds 3 & 4.
 export function httpGet(port: number, path: string): Promise<{ status: number; body: string }> {

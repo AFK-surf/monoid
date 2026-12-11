@@ -138,7 +138,7 @@ fn LwCloud::wire(self : LwCloud, core : ClientCore) -> Unit {
 fn LwCloud::reply(self : LwCloud, status : Int, body : base_codec::Json) -> Unit {
   let k = self.held[self.next]
   self.next += 1
-  k(Ok(CloudReply::{ status: status, body: body }))
+  k(Ok(CloudReply::{ status: status, body: body, retry_after_ms: None }))
   let _ = self.rt.run_ready()
 }
 

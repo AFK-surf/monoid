@@ -1,4 +1,6 @@
 import "base_codec"
+import "host_http"
+import "host_mesh"
 import "host_runtime"
 import "sql_db"
 import "station_common"
@@ -135,18 +137,16 @@ fn ProfileDoor::on_quota_checked_followups(
   if is_borrowed(prof) {
     return self.submit_ask_host(id, true, None)
   }
-  let (ticket, before) = self.tokens.begin_check(id)
-  if self.submit(CheckAny(id, base_codec::json_stringify(prof), false, ticket, "", prev_check_opt_json(prev_check)), None) {
-    return true
-  }
-  self.tokens.undo_check(id, before)
-  false
+  self.submit_check_any(id, base_codec::json_stringify(prof), false, "", prev_check_opt_json(prev_check), from="profile_routes_parity:141")
 }
 
 // Ticks pending logins (including Agy staged-token completion), settling newly signed-in profiles and
 // advancing logical login generations on `self.tokens`.
 fn ProfileDoor::tick_logins(self : ProfileDoor, w : World, logins : ProfileLogins, now : Int64) -> Bool {
-  self.tick_logins_with(logins, fn(p : ProfileLogin) -> Unit { logins.settle_done(w, p) }, now)
+  let done : Array[ProfileLogin] = []
+  let changed = self.tick_logins_with(logins, fn(p : ProfileLogin) -> Unit { done.push(p); logins.settle_done(w, p) }, now)
+  for p in done { self.signed_in_here(w, p) }
+  changed
 }
 
 fn ProfileDoor::tick_logins_with(self : ProfileDoor, logins : ProfileLogins, settle : (ProfileLogin) -> Unit, now : Int64) -> Bool {
@@ -297,14 +297,9 @@ fn project_profile_models(p : base_codec::Json, check : base_codec::Json) -> (Ar
     if model_in_list(disabled, m) || model_in_list(eff_models, m) { return }
     eff_models.push(m)
   }
-  if eff_named.length() > 0 {
-    for m in eff_named { push_unique(m) }
-    if is_sub && listed.length() > 0 {
-      for m in listed { push_unique(m) }
-    }
-  } else {
-    for m in listed { push_unique(m) }
-  }
+  // (sessions/config.ts: those named by hand first, then the rest its check found, each once: a key's list too)
+  for m in eff_named { push_unique(m) }
+  for m in listed { push_unique(m) }
   let out_models : Array[base_codec::Json] = []
   for m in eff_models { out_models.push(base_codec::json_str(m)) }
   let out_named : Array[base_codec::Json] = []
@@ -335,4 +330,27 @@ fn parse_disabled_models_patch(v : base_codec::Json) -> Result[Option[Array[Stri
     }
     _ => Err("disabledModels must be an array of strings")
   }
+}
+
+// A device's check of profile `id` (its config entry `p`, the ask's body): None, answered later. Devices asking the same
+// check of it at once share the one under way (accounts/index.ts `askedCheck`), told its answer as it comes
+// (`check_followers`); one asked after it was answered is checked again.
+fn ProfileDoor::ask_check(self : ProfileDoor, db : sql_db::Db, id : String, p : base_codec::Json, body : base_codec::Json, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
+  let asked_key = id + "\u{0}" + base_codec::json_stringify(p) + "\u{0}" + base_codec::json_stringify(body)
+  match self.tokens.check_asked.get(asked_key) {
+    Some(t) if self.asks.contains(t) => {
+      let ws = self.tokens.check_waiters.get(t).unwrap_or([])
+      ws.push(ask)
+      self.tokens.check_waiters.set(t,ws)
+      return None
+    }
+    _ => ()
+  }
+  let (ticket,before) = self.tokens.begin_check(id)
+  if self.submit(profile_check_work_from_body(id,p,body,ticket,prev_check_json=prev_check_json_of(db,id)),Some(ask)) {
+    self.tokens.check_asked.set(asked_key,self.next)
+    return None
+  }
+  self.tokens.undo_check(id,before)
+  Some(said_json(503,"the station is busy; try again shortly"))
 }

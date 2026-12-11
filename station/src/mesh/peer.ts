@@ -234,16 +234,18 @@ const LAN_ASK_MS = 250;
 
 /// Whether `conn` goes direct on the local network (mesh/lan.ts), asked of it as `pathNow` is, again every LAN_ASK_MS
 /// for `waitMs`. Its paths not given, the connection gone meanwhile, or no path chosen by then (a connection gone or
-/// dead), throws as that (`PeerGone`), never NotLan: only a path chosen off the local network is.
-async function lanWithin(conn: Connection, waitMs: number): Promise<boolean> {
+/// dead), throws as that (`PeerGone`), never NotLan: only a path chosen off the local network is, said as what it goes
+/// by (its relay, or its address).
+async function lanWithin(conn: Connection, waitMs: number): Promise<true | string> {
   const until = wall.now() + waitMs;
   for (;;) {
     const paths = conn.pathsNow !== undefined ? await conn.pathsNow() : (conn.paths?.() ?? []);
     if (onLan(paths)) return true;
     if (conn.isClosed()) throw new PeerGone();
     if (wall.now() >= until) {
-      if (!paths.some((p) => p.selected)) throw new PeerGone();
-      return false;
+      const chosen = paths.find((p) => p.selected);
+      if (chosen === undefined) throw new PeerGone();
+      return chosen.relay ? `relay ${chosen.relay}` : chosen.ip ? chosen.ip : JSON.stringify(paths);
     }
     await wall.sleep(LAN_ASK_MS); // timer: a deadline (a new connection's path turning direct, asked again till then)
   }
@@ -557,7 +559,9 @@ export function peerCall(
         const stream = body === null ? await c.openBi() : await within(answerMs, c.openBi(), late);
         opened = stream;
         // (a request that may go only on the local network: its connection's path asked before anything is written)
-        if (lanOnly && !(await lanWithin(c, lanWaitMs))) {
+        const lan = lanOnly ? await lanWithin(c, lanWaitMs) : true;
+        if (lan !== true) {
+          log.info("mesh", `a copy not sent: its connection goes by ${lan}, not direct on the local network`, { peer: target });
           void stream.reset(STOPPED).catch(() => {});
           throw new NotLan("that station is not reached directly on this station's local network");
         }
@@ -778,7 +782,15 @@ export async function answerPeerRequest(
   const there = ours && inPeers;
   if (asRig !== null) {
     const method = request?.method;
-    if (method !== "task.changed" && !(typeof method === "string" && RIG_TELLS.has(method))) throw new Error("a rig asks nothing of a station");
+    if (method !== "task.changed" && !(typeof method === "string" && RIG_TELLS.has(method))) {
+      // A rig of `workspace` that is a whole station of another workspace (`as`) is heard as that workspace's station
+      // for the chats shared with it, as any other outsider is: what it asks for the one it is a rig of stays refused.
+      const as = request?.as;
+      if (!localIsRig && remote.hearsOutside?.() === true && typeof as === "string" && as !== "" && as !== workspace) {
+        return await remote.handleOutside(peer, request ?? null, workspace);
+      }
+      throw new Error("a rig asks nothing of a station");
+    }
     return await remote.handle(workspace, peer, request ?? null);
   } else if (bootstrap !== null) {
     const method = request?.method;

@@ -34,12 +34,21 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 /// Each work's managed objects made (`count`) and their bytes, the bytes of buffers grown (`backing`), and references
 /// counted up and down (`rc`), at most.
 const ALLOC_BUDGET = {
-  json: { count: 1356156, bytes: 67623096, backing: 27384660, rc: 8072791 },
-  shape: { count: 278157, bytes: 11236992, backing: 813448, rc: 3363690 },
+  // (json +32 objects, shape +5 and present, share rc up with the corpus made again after #11551: the workspaceWays
+  // page's git identity is the one the rig keeps, one station outdated, not the empty one read of seeds from before it)
+  // (json +34 objects, +1,728 bytes, rc +218; shape +12, +480 bytes, backing +48, rc +180; share +23, +1,016 bytes,
+  // backing +296, rc +478; present rc +36, nothing more made: what a restart cut off says when and what it was doing
+  // (`InterruptedChat.{at,last,led}`), a sub-chat since when its turn runs (`OpenedChat.since`), and an agent's step
+  // since when and when it last moved on (`live.activity.now.{since,lastProgressAt,lastProgressClock}`), on the
+  // real-size pages that carry them)
+  json: { count: 1356222, bytes: 67626104, backing: 27384660, rc: 7916672 },
+  // (rc +2 with `WorkspaceWaysView.gitIdentity` declared: the one workspaceWays page puts its git identity through
+  // `GitIdentityShown` too, which it had sent unshaped; nothing more made)
+  shape: { count: 278174, bytes: 11237672, backing: 813496, rc: 3363941 },
   // (backing up with pion 57380b7a (#556): a StringBuilder begins 64 bytes, not 32: 8,725 and 19,387 of them here,
   // +256 and +612 KB, made in no more allocations; never more held)
-  share: { count: 177563, bytes: 8252272, backing: 2820576, rc: 6459982 },
-  present: { count: 249186, bytes: 11154344, backing: 2745506, rc: 3061278 },
+  share: { count: 177586, bytes: 8253288, backing: 2820872, rc: 6413791 },
+  present: { count: 249186, bytes: 11154344, backing: 2745506, rc: 2957047 },
 };
 /// The shape a topic's value is sent through (`client/core-ts/src/shapes` `TOPIC_SHAPES`, its struct alone where it is
 /// an option of one); a topic not here is not shaped.

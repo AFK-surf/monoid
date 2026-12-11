@@ -13,7 +13,7 @@ import { COLAB_REAP_MS, allColabAccounts, colabAccountsFor, effectiveSandboxes, 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Context, Effect, Layer, Schedule, Stream, SubscriptionRef } from "effect";
-import { Fibers, wall } from "../ops/fibers.ts";
+import { Fibers, eachHeard, wall } from "../ops/fibers.ts";
 import { CLAUDE_TOOL_LOADED, CLAUDE_TURN_ENDED, ClaudeDriver } from "../agents/claude.ts";
 import { readSiteInstructions } from "../agents/instructions.ts";
 import { CodexDriver } from "../agents/codex.ts";
@@ -41,7 +41,7 @@ import { ModelServers, modelRunnersDir } from "../agents/model-servers.ts";
 import { sweepRunners } from "../agents/runner.ts";
 import type { Control } from "../ops/launcher.ts";
 import { log } from "../ops/log.ts";
-import { mcpPortFile, ownData, portsToTry, rememberedMcpPort } from "../ops/files.ts";
+import { mcpPortFile, ownData, portsToTry, rememberedMcpPort, tellInRun } from "../ops/files.ts";
 import { AdminHost, ControlPlane, Events, Grants, HelperFolders, Key, Own, Parts, Paths, Peers, Previous, Readers, RigSide, ScreenRegistry, StationConfig, StationPacked, Store, Up, AgentsSide, MeshSide, type HubNow } from "../services.ts";
 import { claudeCredentialsFile, codexAuthFile } from "../agents/machine-logins.ts";
 import { permissionsView } from "../api/routes/permissions.ts";
@@ -321,7 +321,9 @@ export const AgentsLive = (control: Control) =>
       const borrowed = (p: unknown) => sharing?.borrowedSubscription(p) === true;
       const copilot = new CopilotDriver({ data, lend: (p, rejected) => sharing!.lendCopilot(p, rejected) });
       const hermes = new HermesDriver({ data });
-      const agy = new AgyDriver({ data, upstreamProxy: true, lent: { borrowed: (p) => borrowed(p), write: (p) => sharing!.lendAgy(p) } });
+      // (whether another station can be asked now: the mesh's, once it is made below)
+      let meshAttached = () => true;
+      const agy = new AgyDriver({ data, upstreamProxy: true, lent: { borrowed: (p) => borrowed(p), write: (p) => sharing!.lendAgy(p), reachable: () => meshAttached() } });
       const kiro = new KiroDriver({ data, restoreSignIn: (home) => accounts.logins.restoreKiro(home) });
       const fx = new FxDriver({ data });
       // What the station before this one left, taken up (`start`): until then the codex app-servers its runners keep are
@@ -479,6 +481,7 @@ export const AgentsLive = (control: Control) =>
         },
       });
       const meshBus = yield* Peers;
+      meshAttached = () => meshBus.isAttached();
       const rigSide = yield* RigSide;
       const rescuePeerCache = new RescuePeerCache(data);
       const remote = new Remote({
@@ -832,7 +835,11 @@ export const AgentsLive = (control: Control) =>
         {
           traces: () => meshSide.traces ?? null,
           runtimeOf: (session) => store.getSession(session)?.runtime ?? undefined,
-          dynamicTools: (session) => managedMcp.exposedFor(store.sessionWs(session) ?? cloud.home()),
+          dynamicTools: async (session, server) => {
+            const ws = store.sessionWs(session) ?? cloud.home();
+            return server === undefined ? managedMcp.exposedFor(ws) : managedMcp.serverToolsFor(ws, server);
+          },
+          dynamicMounts: (session) => managedMcp.mountsFor(store.sessionWs(session) ?? cloud.home()),
           resolveDynamicTool: (session, name, server) => managedMcp.resolveToolFor(store.sessionWs(session) ?? cloud.home(), name, server),
         },
       );
@@ -1193,10 +1200,8 @@ export const AgentsLive = (control: Control) =>
           await jobs.stopAll(why);
         }
       };
-      yield* plane.changes.pipe(
-        Stream.runForEach(() => Effect.promise(follow)),
-        Effect.forkScoped,
-      );
+      // (what a change could not do, a write of cloud.json a full disk refused, said: the next change heard as ever)
+      yield* eachHeard(plane.changes, "station", "what cloud.json said was not all done; the next change of it is followed as ever", follow).pipe(Effect.forkScoped);
 
       // Its Colab sandboxes' VMs no task holds, stopped once kept warm long enough (agents/sandbox.ts).
       yield* Effect.promise(() => reapColab(data, allColabAccounts(accounts.profiles())).catch(() => {})).pipe(
@@ -1269,7 +1274,9 @@ export const AgentsLive = (control: Control) =>
               if (!passed || i === tries.length - 1) throw error;
             }
           }
-          writeFileSync(mcpPortFile(data), `{"port":${door!.port}}\n`);
+          // (not written, on a full disk: said, and the door serves all the same; the next start may take another port)
+          const unsaid = tellInRun(mcpPortFile(data), `{"port":${door!.port}}\n`);
+          if (unsaid !== null) log.warn("station", "the agents' door's port was not written to run/mcp.json", { error: unsaid.message });
         }
         const opened = door!;
         jobs.setNotifyUrl(opened.url.replace(/\/mcp$/, "/jobs/notify"));
@@ -1438,7 +1445,8 @@ export const AgentsLive = (control: Control) =>
       // people's messages waiting for up to 10 minutes.
       control.on("drain", () => {
         log.info("station", "drained: running turns are handed over to the next start");
-        writeFileSync(join(run, "drained"), "idle\n");
+        const unsaid = tellInRun(join(run, "drained"), "idle\n");
+        if (unsaid !== null) log.warn("station", "the drain was not written to run/drained", { error: unsaid.message });
         control.drained("idle");
       });
 

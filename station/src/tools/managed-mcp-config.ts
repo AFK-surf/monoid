@@ -3,6 +3,17 @@
 import { createHash } from "node:crypto";
 import { ENV_NAME, MOST_VALUE, maskValue } from "../ops/agent-env.ts";
 import { type Content, INDIRECT, SPEAKS, SPEAKS_WRITING } from "./mcp.ts";
+import { CLAUDE_MAX_FULL_TOOL_NAME_LEN, CLAUDE_MCP_SERVER_PREFIX } from "./mcp-mounts.ts";
+
+export {
+  CLAUDE_MAX_FULL_TOOL_NAME_LEN,
+  CLAUDE_MCP_SERVER_PREFIX,
+  MAX_MOUNT_DISPLAY_LEN,
+  MIN_LOCAL_TOOL_NAME_LEN,
+  mountDisplayName,
+  mountOf,
+  parseMount,
+} from "./mcp-mounts.ts";
 
 /// Maximum number of managed MCP servers configured on one station.
 export const MOST_SERVERS = 32;
@@ -14,8 +25,6 @@ export const MOST_ARGS = 64;
 export const MOST_TOOLS_PER_SERVER = 128;
 /// Maximum length of an exported tool name (leaves room for runtime prefixes like `mcp__stillfail__`, 16 chars, under Claude's 64-char limit).
 export const MAX_TOOL_NAME_LEN = 48;
-/// Claude Code / Anthropic API hard limit on full tool name length (`mcp__<server>__<tool>`).
-export const CLAUDE_MAX_FULL_TOOL_NAME_LEN = 64;
 /// Maximum serialized bytes of a single tool call result before truncation.
 export const MAX_RESULT_BYTES = 256 * 1024;
 export const MAX_IMAGE_RESULT_BYTES = 8 * 1024 * 1024;
@@ -319,7 +328,6 @@ export function canonicalJson(value: unknown): string {
 /// Deterministic, order-independent, runtime-safe exported tool names (`^[a-zA-Z0-9_-]{1,48}$`) for one server.
 /// Any tool whose sanitized name exceeds `MAX_TOOL_NAME_LEN` or collides with another tool on the same server receives
 /// a hash suffix derived solely from `(server, originalToolName)`, so reordering upstream tools never swaps names.
-export const CLAUDE_MCP_SERVER_PREFIX = "sf-";
 
 function mapToolNames(server: string, tools: readonly string[], prefix: string, maxLen: number): Map<string, string> {
   const cap = Math.max(1, maxLen);

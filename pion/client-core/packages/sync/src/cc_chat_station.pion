@@ -811,6 +811,18 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
           None => ()
         }
         fields.push(("title", base_codec::json_str(cj_string(item, "title").unwrap_or(""))))
+        match present::pt_u64(base_codec::json_get(item, "at")) {
+          Some(at) => fields.push(("at", base_codec::json_num(at)))
+          None => ()
+        }
+        match cj_string(item, "last") {
+          Some(last) if last.length() > 0 => fields.push(("last", base_codec::json_str(last)))
+          _ => ()
+        }
+        match base_codec::json_get(item, "led") {
+          Some(base_codec::Json::Bool(true)) => fields.push(("led", base_codec::json_bool(true)))
+          _ => ()
+        }
         chats.push(base_codec::json_obj(fields))
       }
       interrupted.push(base_codec::json_obj([

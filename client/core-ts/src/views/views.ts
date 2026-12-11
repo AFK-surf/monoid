@@ -1433,15 +1433,24 @@ export function envOf(core: Inner): ViewsEnv {
     passwordAnswer: (workspace, ask) => passwordCardAnswer(core, workspace, ask),
     heard: (workspace) => core.attention?.attend.heard(workspace) ?? true,
     ways: (workspace) => {
+      // The first account whose `/v1/me` names relays of still.fail's; where none does (a cloud with no relay of its
+      // own, a Comma account), one whose `/v1/me` lists the workspace, with none of them: the workspace's own relays,
+      // the ways that are no relay and what the page says beside them (the Git identity) are still told. Waiting
+      // only until such a `/v1/me` is read; a workspace no account reaches stays waiting (unreached-topics.json).
+      const by = () => Object.fromEntries((keptWays(core, workspace)?.relays ?? []).flatMap((r) => (r.by ? [[r.url, r.by]] : [])));
+      let read = false;
       for (const account of core.accounts.list()) {
         const me = core.data.record("me", account.sub);
+        if (!isObject(me)) continue;
         const relays = arr(get(me, "relay_urls")).filter((u): u is string => typeof u === "string");
-        if (relays.length === 0) continue;
+        if (relays.length === 0) {
+          if (arr(get(me, "workspaces")).some((w) => get(w, "id") === workspace)) read = true;
+          continue;
+        }
         const names = get(me, "relay_names");
-        const by = Object.fromEntries((keptWays(core, workspace)?.relays ?? []).flatMap((r) => (r.by ? [[r.url, r.by]] : [])));
-        return waysView(relays, isObject(names) ? names : {}, core.cloudSync.workspaceRelays(workspace), core.cloudSync.workspaceOff(workspace), by);
+        return waysView(relays, isObject(names) ? names : {}, core.cloudSync.workspaceRelays(workspace), core.cloudSync.workspaceOff(workspace), by());
       }
-      return undefined;
+      return read ? waysView([], {}, core.cloudSync.workspaceRelays(workspace), core.cloudSync.workspaceOff(workspace), by()) : undefined;
     },
     relayName: (host) => {
       for (const account of core.accounts.list()) {
@@ -3904,7 +3913,10 @@ export class Views implements Owner {
         if (!key) return [];
         const thread = u64(get(item, "thread"));
         const title = str(get(item, "title")) ?? "";
-        return [{ key, ...(thread !== null ? { thread } : {}), title }];
+        const at = u64(get(item, "at"));
+        const last = str(get(item, "last"));
+        const led = get(item, "led") === true;
+        return [{ key, ...(thread !== null ? { thread } : {}), title, ...(at !== null ? { at } : {}), ...(last ? { last } : {}), ...(led ? { led: true } : {}) }];
       });
       interrupted.push({ station: s.address, stationName: s.name, count, chats });
     }
@@ -5186,6 +5198,9 @@ export class Views implements Owner {
       }
       if (state.last !== null) out.last = state.last;
       if (state.agents.length > 0) out.agents = state.agents;
+      // (for its leader to oversee it: since when its turn under way runs)
+      const since = present.openedSince(row);
+      if (since !== null) out.since = since;
     }
     if (archived) {
       out.archived = true;

@@ -155,11 +155,13 @@ fn build_overview_fields(
         let mut at = ""
         // (whether its new conversations show in the lists, default_hidden.pion: api/overview.ts `defaultVisibility`)
         let mut visibility = "show"
+        let mut entry = base_codec::json_null()
         for e in connects_of(cfg) {
           if field(e, "id") == field(c, "id") {
             at = field(e, "workspace")
             let v = field(e, "defaultVisibility")
             if v == "hide" || v == "auto" { visibility = v }
+            entry = e
             break
           }
         }
@@ -170,6 +172,7 @@ fn build_overview_fields(
         }
         match c {
           Obj(fs) => {
+            connect_shown_more(db, fs, entry)
             base_codec::json_obj_set(fs, "autoModels", base_codec::json_arr(auto_models.get(at).unwrap_or([])))
             base_codec::json_obj_set(fs, "defaultVisibility", base_codec::json_str(visibility))
             connects_arr.push(base_codec::json_obj(fs))
@@ -193,7 +196,7 @@ fn build_overview_fields(
   let (slack_apps, slack_teams) = slack_overview(cfg, by)
   let logins_arr = match profile_logins { Some(pl) => pl.overview_json(viewer=viewer); None => [] }
   let machine_arr = match machine_logins { Some(ml) => ml.overview_json(w); None => [] }
-  let profiles_arr = visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer), profile_logins, viewer)
+  let profiles_arr = visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer, machine_logins=machine_arr), profile_logins, viewer)
   let overview = [
     ("connects", base_codec::json_arr(connects_arr)),
     // (every connect of the workspace wherever it runs, up or not, none of its secrets: connects/directory.ts)
@@ -418,7 +421,7 @@ fn admin_post_machine_profile_validate(
     Some(Arr(ps)) => {
       for p in ps {
         if field(p, "id") == id {
-          return Err(reply(409, "{\"error\":\"machine login already used\"}"))
+          return Err(said_json(409, host_upkeep::config_lang(w, data).tr("station.machine.alreadyUsed", [])))
         }
       }
     }
@@ -451,7 +454,7 @@ fn admin_post_machine_profile_finish(
     Some(Arr(ps)) => {
       for p in ps {
         if field(p, "id") == id {
-          return reply(409, "{\"error\":\"machine login already used\"}")
+          return said_json(409, host_upkeep::config_lang(w, data).tr("station.machine.alreadyUsed", []))
         }
       }
     }
@@ -465,49 +468,22 @@ fn admin_post_machine_profile_finish(
   for item in list {
     if field(item, "runtime") == runtime { found = Some(item); break }
   }
-  let login = match found { Some(l) => l; None => return reply(400, "{\"error\":\"not signed in\"}") }
+  let words = host_upkeep::config_lang(w, data)
+  let not_in = words.tr("station.machine.notSignedIn", [("runtime", machine_runtime_label(runtime))])
+  let login = match found { Some(l) => l; None => return said_json(400, not_in) }
   let logged_in = match base_codec::json_get(login, "loggedIn") { Some(Bool(true)) => true; _ => false }
-  if !logged_in { return reply(400, "{\"error\":\"not signed in\"}") }
+  if !logged_in { return said_json(400, not_in) }
   let usable = match base_codec::json_get(login, "usable") { Some(Bool(true)) => true; _ => false }
-  if !usable { return reply(400, "{\"error\":\"machine login is in keychain\"}") }
+  if !usable { return said_json(400, words.tr("station.machine.keychain", [])) }
   match pending { Some(p) => match p.admit_write(db, false) { Some(r) => return r; None => () }; None => () }
-  let home = data + "/homes/" + id
-  let _ = station_sys::mkdir_p(home)
-  if runtime == "codex" {
-    let user_home = env_get(w, "HOME").unwrap_or(".")
-    let codex_home = match env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => user_home + "/.codex" }
-    let src = codex_home + "/auth.json"
-    let dst = home + "/auth.json"
-    let _ = station_sys::unlink(dst)
-    if !station_sys::symlink(src, dst) {
-      return reply(500, "{\"error\":\"cannot link Codex auth.json\"}")
-    }
-  }
   let name = match base_codec::json_get(login, "email") {
     Some(Str(e)) if e != "" => e
     _ => if runtime == "claude" { "Claude Code" } else { "Codex" }
   }
-  let made = base_codec::json_obj([
-    ("id", base_codec::json_str(id)),
-    ("name", base_codec::json_str(name)),
-    ("runtime", base_codec::json_str(runtime)),
-    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
-    ("home", base_codec::json_str("homes/" + id)),
-    ("env", base_codec::json_obj([])),
-    ("machine", base_codec::json_bool(true)),
-  ])
-  match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
-    let next : Array[base_codec::Json] = []
-    match base_codec::json_get(base_codec::json_obj(fields), "profiles") {
-      Some(Arr(ps)) => { for item in ps { next.push(item) } }
-      _ => ()
-    }
-    next.push(made)
-    base_codec::json_obj_set(fields, "profiles", base_codec::json_arr(next))
-    Ok(true)
-  }) {
+  // (made as a member's is: profiles_pace.pion `adopt_machine_profile`)
+  match adopt_machine_profile(w, data, id, runtime, name, base_codec::json_obj([])) {
     Ok(_) => ()
-    Err(e) => return reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+    Err((status, why)) => return said_json(status, why)
   }
   publish_overview(w, db, data, connects, owner, admin, events, member_events=member_events, profile_logins=profile_logins, machine_logins=machine_logins)
   match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins) {
@@ -516,142 +492,6 @@ fn admin_post_machine_profile_finish(
     NotReady => reply(503, "{\"error\":\"session counts backfill in progress\"}")
   }
 }
-
-fn admin_put_connect(
-  w : World,
-  db : sql_db::Db,
-  data : String,
-  connect_id : String,
-  body : String,
-  connects : Option[host_connects::ConnectsHandle],
-  owner : TurnOwner,
-  admin : host_runtime::Mailbox[host_http::Publication],
-  events : host_runtime::Mailbox[host_http::Publication],
-  member_events : Option[MemberEvents] = None,
-  profile_logins : Option[ProfileLogins] = None,
-  machine_logins : Option[host_upkeep::MachineLogins] = None,
-  pending : Option[PendingOverviews] = None,
-) -> host_http::Reply {
-  let patch = match base_codec::json_parse(body) {
-    Ok(Obj(fs)) => base_codec::json_obj(fs)
-    _ => return reply(400, "{\"error\":\"invalid JSON\"}")
-  }
-  // (moving to another station: edited once it is there, never a snapshot the move sends written over)
-  if host_upkeep::connect_busy(w, data, connect_id) { return reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("connect " + connect_id + " is moving to another station: edit it once it is there"))]))) }
-  match pending { Some(p) => match p.admit_write(db, false) { Some(r) => return r; None => () }; None => () }
-  let (prev_is_group, prev_group_enabled, prev_group_sig) = {
-    let mut is_g = false
-    let mut en = false
-    let mut s = ""
-    for c in host_connects::read_connects_config_path(data) {
-      if c.id == connect_id && c.kind == "group" {
-        is_g = true
-        en = c.enabled
-        s = host_connects::group_scope_signature(data, c)
-        break
-      }
-    }
-    (is_g, en, s)
-  }
-  match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
-    host_connects::apply_connect_config_patch(fields, connect_id, patch)
-  }) {
-    Err(e) => return reply(if e.starts_with("unknown") { 404 } else { 400 }, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
-    Ok(_) => ()
-  }
-  // P2-1: synchronously clear 401/403 latch on disable or credential/workspace change (no 100 ms supervisor race).
-  let clear_auth = match base_codec::json_get(patch, "enabled") { Some(Bool(false)) => true; _ => false }
-  || match base_codec::json_get(patch, "comma") {
-    Some(Obj(cfs)) => {
-      let co = base_codec::json_obj(cfs)
-      let has_s = match base_codec::json_get(co, "server") { Some(Str(s)) if s.trim() != "" => true; _ => false }
-      let has_t = match base_codec::json_get(co, "token") { Some(Str(s)) if s.trim() != "" => true; _ => false }
-      has_s || has_t
-    }
-    _ => false
-  }
-  || base_codec::json_get(patch, "workspace").is_some()
-  if clear_auth { owner.comma_bridge.clear_auth_failed(connect_id) }
-  let next_group_opt : Option[host_connects::LiveConnectConfig] = {
-    let mut found : Option[host_connects::LiveConnectConfig] = None
-    for c in host_connects::read_connects_config_path(data) {
-      if c.id == connect_id && c.kind == "group" { found = Some(c); break }
-    }
-    found
-  }
-  match next_group_opt {
-    Some(ng) => {
-      let next_group_sig = host_connects::group_scope_signature(data, ng)
-      let disabled_now = prev_is_group && prev_group_enabled && !ng.enabled
-      let enabled_now = prev_is_group && !prev_group_enabled && ng.enabled
-      let sig_changed = next_group_sig != prev_group_sig
-      if disabled_now || sig_changed {
-        owner.group_bridge.clear_auth_failed(connect_id)
-        let _ = owner.group_bridge.begin_disconnect(connect_id)
-      }
-      if disabled_now || enabled_now || sig_changed {
-        match connects { Some(h) => h.register_group_status(ng); None => () }
-      }
-    }
-    None => ()
-  }
-  publish_overview(w, db, data, connects, owner, admin, events, member_events=member_events, profile_logins=profile_logins, machine_logins=machine_logins)
-  admin_get_overview_full(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins)
-}
-
-fn admin_delete_connect_begin(
-  w : World,
-  db : sql_db::Db,
-  data : String,
-  connect_id : String,
-  connects : Option[host_connects::ConnectsHandle],
-  owner : TurnOwner,
-  pending : PendingOverviews,
-) -> Result[Option[Channel[Bool]], host_http::Reply] {
-  if host_upkeep::connect_busy(w, data, connect_id) { return Err(reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("connect " + connect_id + " is moving to another station: delete it once it is there"))])))) }
-  match pending.admit_write(db, false) { Some(r) => return Err(r); None => () }
-  let prev_weixin : Array[host_connects::LiveConnectConfig] = []
-  for c in host_connects::read_connects_config_path(data) {
-    if c.id == connect_id && c.kind == "weixin" {
-      prev_weixin.push(c)
-    }
-  }
-  match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
-    host_connects::delete_connect_config_fields(fields, connect_id)
-  }) {
-    Err(e) => return Err(reply(if e.starts_with("unknown") { 404 } else { 400 }, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
-    Ok(_) => ()
-  }
-  for wc in prev_weixin {
-    host_connects::cleanup_weixin_state(data, wc)
-  }
-  owner.comma_bridge.clear_auth_failed(connect_id)
-  owner.group_bridge.clear_auth_failed(connect_id)
-  owner.group_bridge.mark_pending_delete(connect_id)
-  let grp_ended = owner.group_bridge.begin_disconnect(connect_id)
-  match connects { Some(h) => h.unregister_channel(connect_id); None => () }
-  Ok(grp_ended)
-}
-
-// ── Presets on the station's own door (api/routes/presets.ts for the home workspace) ──
-
-fn find_preset_by_name_or_id(w : World, data : String, wanted : String, ws : Option[String] = None) -> Option[base_codec::Json] {
-  match presets_at(w,data,ws) { Ok(at) => preset_named(at,wanted); Err(_) => None }
-}
-
-fn admin_presets(w : World, data : String, events : MemberEvents, method : String, path : String, body : String) -> host_http::Reply {
-  let at = match presets_at(w,data,None) { Ok(a) => a; Err(e) => return presets_error(503,e) }
-  let home_dir = env_get(w,"HOME").unwrap_or("")
-  match presets_route(at,data,method,path,body,"","",false,clock_now_ms(w),home_dir) {
-    Some((r,changed)) => { if changed { tell_presets(events) }; r }
-    None => presets_error(404,"no route " + method + " " + path)
-  }
-}
-
-// The presets changed: every device reads them again (events.ts `presetsChanged`).
-fn tell_presets(events : MemberEvents) -> Unit { events.tell("presets",base_codec::json_obj([]),base_codec::json_obj([]),Some("presets")) }
-
-// ── Usage & Session Detail ──
 
 fn admin_get_usage(w : World, db : sql_db::Db, data : String) -> host_http::Reply {
   let grouped = match db.all(

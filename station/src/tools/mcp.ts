@@ -3,6 +3,7 @@
 // and gives its status and body; the HTTP wiring is the server's.
 import { log } from "../ops/log.ts";
 import type { Traces } from "../mesh/traces.ts";
+import { mountDisplayName, mountOf, parseMount } from "./mcp-mounts.ts";
 
 /// The tools that reach out of the station, refused while it is in no workspace (`gated`): what posts or sends to
 /// people (chat_post, into still.fail chats and Slack, with its files), slack_api (as the workspace's Slack bot) and
@@ -324,9 +325,16 @@ export class McpEndpoint {
   private heardBy = new Map<string, number>();
   private traces?: () => Traces | null;
   private runtimeOf?: (session: string) => string | undefined;
-  private dynamicTools?: (session: string) => Promise<readonly Tool[]>;
+  /// With `server`, those `/mcp/x/<server>` lists (each with `mcpServer` `server`).
+  private dynamicTools?: (session: string, server?: string) => Promise<readonly Tool[]>;
+  /// What a new Claude process mounts besides session servers (`ManagedMcp.mountsFor`); absent, the names of
+  /// `dynamicTools`' servers.
+  private dynamicMounts?: (session: string) => readonly string[];
   private resolveDynamicTool?: (session: string, name: string, server?: string) => Promise<Tool | undefined> | Tool | undefined;
   private sessionTools?: (session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
+  /// The station's own tools a session is withheld, read at once (comma/cmft.ts `withheldFor`): `/mcp/core` needs
+  /// nothing else of `sessionTools`, whose session servers' handshake it must not wait on.
+  private withheldFor?: (session: string) => ReadonlySet<string> | undefined;
 
   constructor(
     resolve: (token: string) => string | undefined,
@@ -336,9 +344,11 @@ export class McpEndpoint {
     options?: {
       traces?: () => Traces | null;
       runtimeOf?: (session: string) => string | undefined;
-      dynamicTools?: (session: string) => Promise<readonly Tool[]>;
+      dynamicTools?: (session: string, server?: string) => Promise<readonly Tool[]>;
+      dynamicMounts?: (session: string) => readonly string[];
       resolveDynamicTool?: (session: string, name: string, server?: string) => Promise<Tool | undefined> | Tool | undefined;
       sessionTools?: (session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
+      withheldFor?: (session: string) => ReadonlySet<string> | undefined;
     },
   ) {
     this.tools = typeof tools === "function" ? tools : () => tools;
@@ -348,13 +358,28 @@ export class McpEndpoint {
     this.traces = options?.traces;
     this.runtimeOf = options?.runtimeOf;
     this.dynamicTools = options?.dynamicTools;
+    this.dynamicMounts = options?.dynamicMounts;
     this.resolveDynamicTool = options?.resolveDynamicTool;
     this.sessionTools = options?.sessionTools;
+    this.withheldFor = options?.withheldFor;
   }
 
-  /// Installs or clears the per-session isolated MCP tool provider (e.g. CMFT v2 `session_mcp`).
-  setSessionTools(provider: ((session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot) | undefined): void {
+  /// Installs or clears the per-session isolated MCP tool provider (e.g. CMFT v2 `session_mcp`) and what it withholds.
+  setSessionTools(
+    provider: ((session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot) | undefined,
+    withheldFor?: (session: string) => ReadonlySet<string> | undefined,
+  ): void {
     this.sessionTools = provider;
+    this.withheldFor = provider === undefined ? undefined : withheldFor;
+  }
+
+  /// What `/mcp/core` reads of a session's own tools: only what it is withheld, at once where that is known apart.
+  private async coreScoped(session: string): Promise<SessionToolsSnapshot> {
+    if (this.withheldFor) {
+      const withheld = this.withheldFor(session);
+      return withheld === undefined ? { tools: [] } : { tools: [], withheld };
+    }
+    return { tools: [], withheld: (await this.readSessionTools(session)).withheld };
   }
 
   private async readSessionTools(session: string): Promise<SessionToolsSnapshot> {
@@ -398,36 +423,47 @@ export class McpEndpoint {
     return (indirect.length === 0 ? fit : [...fit, indirectTool(indirect, room)]).map(say);
   }
 
-  /// Returns sorted, deduplicated effective external + session MCP server names visible to `session`
-  /// (snapshot-backed, zero RPCs). Used by Claude Code to mount `sf-<server>` -> `/mcp/x/<server>`.
+  /// What a Claude process of `session` mounts besides `stillfail` (each `sf-<display>` -> `/mcp/x/<mount>`; snapshot
+  /// backed, zero RPCs), sorted: its session servers (`<display>=<server>`, its display `mountDisplayName`'s), then the
+  /// station's (`dynamicMounts`, `ManagedMcp.mountsFor`) but those whose display a session server shows. One source,
+  /// each name shortened once. Without `dynamicMounts` (tests), the names of every server the tools give.
   async externalServersFor(session: string): Promise<string[]> {
     const [extra, scoped] = await Promise.all([
-      this.dynamicTools ? this.dynamicTools(session).catch(() => []) : Promise.resolve([]),
+      this.dynamicTools && !this.dynamicMounts ? this.dynamicTools(session).catch(() => []) : Promise.resolve([]),
       this.readSessionTools(session),
     ]);
-    const names = new Set<string>();
-    const shadowed = scoped.shadowedServers;
-    for (const t of scoped.tools) {
-      if (t.mcpServer) names.add(t.mcpServer);
-    }
-    if (shadowed) {
-      for (const s of shadowed) {
-        if (s) names.add(s);
+    const sessionServers = new Set<string>(scoped.shadowedServers ?? []);
+    for (const t of scoped.tools) if (t.mcpServer) sessionServers.add(t.mcpServer);
+    sessionServers.delete("");
+    if (this.dynamicMounts) {
+      const names = new Set<string>();
+      const shown = new Set<string>();
+      for (const s of sessionServers) {
+        const display = mountDisplayName(s);
+        shown.add(display);
+        names.add(mountOf(display, s));
       }
+      for (const m of this.dynamicMounts(session)) if (!shown.has(parseMount(m).display)) names.add(m);
+      return [...names].sort();
     }
+    const names = new Set<string>(sessionServers);
     for (const t of [...this.tools(), ...extra]) {
-      if (!t.mcpServer) continue;
-      if (shadowed?.has(t.mcpServer)) continue;
+      if (!t.mcpServer || sessionServers.has(t.mcpServer)) continue;
       names.add(t.mcpServer);
     }
     return [...names].sort();
   }
 
+  /// The session server a mount names (`<display>=<server>`, or a bare name of a process from before), if one is.
+  private sessionServerOf(scoped: SessionToolsSnapshot, mount: string): string | undefined {
+    const m = parseMount(mount);
+    return m.station === undefined && scoped.shadowedServers?.has(m.server) ? m.server : undefined;
+  }
+
   private async toolsForServer(session: string, server: string, scoped: SessionToolsSnapshot): Promise<Tool[]> {
-    if (scoped.shadowedServers?.has(server)) {
-      return scoped.tools.filter((t) => t.mcpServer === server);
-    }
-    const extra = this.dynamicTools ? await this.dynamicTools(session).catch(() => []) : [];
+    const own = this.sessionServerOf(scoped, server);
+    if (own !== undefined) return scoped.tools.filter((t) => t.mcpServer === own);
+    const extra = this.dynamicTools ? await this.dynamicTools(session, server).catch(() => []) : [];
     const seen = new Set<string>();
     const out: Tool[] = [];
     for (const t of [...scoped.tools, ...this.tools(), ...extra]) {
@@ -480,11 +516,11 @@ export class McpEndpoint {
         if (scope.kind === "core") {
           const [extra, scoped] = await Promise.all([
             this.dynamicTools ? this.dynamicTools(session).catch(() => []) : Promise.resolve([]),
-            this.readSessionTools(session),
+            this.coreScoped(session),
           ]);
           const nativeExtra = extra.filter((t) => !t.mcpServer);
           const coreTools = this.tools().filter((t) => !t.mcpServer);
-          const merged = this.mergeTools(coreTools, nativeExtra, { tools: [], withheld: scoped.withheld });
+          const merged = this.mergeTools(coreTools, nativeExtra, scoped);
           const { loaded } = this.listing?.(session) ?? {};
           const say = (t: Tool): Declared => (loaded !== undefined && EVERY_TURN_SET.has(t.name) ? { ...declared(t), _meta: loaded } : declared(t));
           return reply({ result: { tools: merged.filter((t) => !HIDDEN_SET.has(t.name)).map(say) } });
@@ -509,16 +545,17 @@ export class McpEndpoint {
         this.heardBy.set(session, this.heard(session) + 1);
         let name = typeof params?.name === "string" ? params.name : "";
         let given = params?.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments : {};
-        const scoped = await this.readSessionTools(session);
+        const scoped = scope.kind === "core" ? await this.coreScoped(session) : await this.readSessionTools(session);
         // One left undeclared, called through INDIRECT: its description and parameters, or its run as any call's; no
         // name, the list of them (its declaration may name none, `indirectTool`).
         let reached: Tool | undefined;
         let tool: Tool | undefined;
         if (scope.kind === "server") {
           const full = `${scope.server}__${name}`;
-          if (scoped.shadowedServers?.has(scope.server)) {
-            const sessServerTools = scoped.tools.filter((t) => t.mcpServer === scope.server);
-            tool = sessServerTools.find((t) => serverLocalName(t, scope.server) === name || t.name === full || t.name === name);
+          const own = this.sessionServerOf(scoped, scope.server);
+          if (own !== undefined) {
+            const sessServerTools = scoped.tools.filter((t) => t.mcpServer === own);
+            tool = sessServerTools.find((t) => serverLocalName(t, own) === name || t.name === `${own}__${name}` || t.name === name);
           } else {
             const direct = [...scoped.tools, ...this.tools()].filter((t) => t.mcpServer === scope.server);
             tool = direct.find((t) => serverLocalName(t, scope.server) === name || t.name === full || t.name === name);

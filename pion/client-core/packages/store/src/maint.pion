@@ -1,0 +1,543 @@
+// What an account's database keeps up after its first views (1:1 with `client/core-ts/src/db/maintenance.ts`, its
+// steps with `client/core-ts/src/db/account.ts`'s `maintTasks`, `logBytesTask`, `pruneTask`, `vacuumTask`, `trimTask`):
+// every task whose work grows with what the database holds is one entry of its register (`maint_gen.pion`, made of
+// `client/core-ts/src/db/maintenance.json`), run by its one executor (`sync`'s cc_maint.pion) a step a turn, each under
+// a budget the shell interrupts it at (`sql`'s `within_step`), a step out of its budget rolled back and the next of its
+// task half the size (no less than its least), twice again after `MAINT_GROW_AFTER` that held. A task of one statement
+// (`whole`) goes only in a quiet (`maint_whole_may`), after `MAINT_TRIES` interruptions at the first short quiet, and
+// one whose readers wait (not `never`) at the third open it is left at, right after the first views (forced). What a
+// task did is the database's own; the register keeps only a whole task's interruptions and opens (`meta`
+// `task <name>`).
+
+import "base_codec"
+import "shell"
+import "sql"
+
+/// A task of the register (`maintenance.ts` `TaskSpec`): `whole` one statement, `never` never forced while a page is
+/// shown, `recurring` woken again by what it keeps up; what it runs after (names or a family's); its step's first
+/// size and least.
+pub struct MaintSpec {
+  pub name : String
+  pub whole : Bool
+  pub never : Bool
+  pub recurring : Bool
+  pub after : Array[String]
+  pub n : Int
+  pub least : Int
+}
+
+pub let MAINT_GROW_AFTER : Int = 4
+pub let MAINT_STUCK : Int = 3
+pub let MAINT_TRIES : Int = 3
+pub let MAINT_OPENS : Int = 3
+pub let MAINT_IDLE_MS : Int64 = 30000L
+pub let MAINT_IDLE_HIDDEN_MS : Int64 = 5000L
+
+/// A task's family: `index` of `index:chat_recent`.
+pub fn maint_family(name : String) -> String {
+  let at = name.index_of(":")
+  if at < 0 { name } else { name.slice(0, at) }
+}
+
+/// The spec of a task by its name (`specOf`).
+pub fn maint_spec_of(name : String) -> Option[MaintSpec] {
+  let f = maint_family(name)
+  for s in maint_specs() {
+    if s.name == f {
+      return Some(s)
+    }
+  }
+  None
+}
+
+/// Whether the device is idle for a whole task (`Quiet`): since when nothing was asked, whether no page is shown,
+/// whether a first value is still to be sent.
+pub struct MaintQuiet {
+  pub since : Int64
+  pub hidden : Bool
+  pub first_pending : Bool
+}
+
+/// What a whole task that is next needs to run now (`wholeMay`): 0 wait for a quiet, 1 in it under a budget, 2 with
+/// no budget.
+pub fn maint_whole_may(spec : MaintSpec, tries : Int, opens : Int, quiet : Option[MaintQuiet], now : Int64) -> Int {
+  let q = match quiet {
+    None => return 1
+    Some(q) => q
+  }
+  if !spec.never && opens >= MAINT_OPENS {
+    return 2
+  }
+  if q.first_pending {
+    return 0
+  }
+  let idle = now - q.since
+  if spec.never {
+    if q.hidden && idle >= MAINT_IDLE_HIDDEN_MS {
+      return 2
+    }
+    return if idle >= MAINT_IDLE_MS { 1 } else { 0 }
+  }
+  if tries >= MAINT_TRIES && idle >= MAINT_IDLE_HIDDEN_MS {
+    return 2
+  }
+  if idle >= (if q.hidden { MAINT_IDLE_HIDDEN_MS } else { MAINT_IDLE_MS }) { 1 } else { 0 }
+}
+
+/// When a whole task next may run where `maint_whole_may` said 0 (`wholeAt`).
+pub fn maint_whole_at(spec : MaintSpec, tries : Int, q : MaintQuiet) -> Int64 {
+  if spec.never {
+    return q.since + (if q.hidden { MAINT_IDLE_HIDDEN_MS } else { MAINT_IDLE_MS })
+  }
+  if tries >= MAINT_TRIES || q.hidden {
+    return q.since + MAINT_IDLE_HIDDEN_MS
+  }
+  q.since + MAINT_IDLE_MS
+}
+
+/// What the register keeps of a whole task (`meta` `task <name>`): its interruptions, the opens it was left at.
+pub fn maint_kept_of(value : Option[String]) -> (Int, Int) {
+  match value {
+    None => (0, 0)
+    Some(v) =>
+    match base_codec::json_parse(v) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let n = match base_codec::json_get(j, "n") { Some(base_codec::Json::Num(x, _)) => x.to_int(); _ => 0 }
+        let o = match base_codec::json_get(j, "o") { Some(base_codec::Json::Num(x, _)) => x.to_int(); _ => 0 }
+        (n, o)
+      }
+      base_codec::JsonParseResult::Err(_) => (0, 0)
+    }
+  }
+}
+
+pub fn maint_kept_json(n : Int, o : Int) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("n", base_codec::json_int(n)), ("o", base_codec::json_int(o))]))
+}
+
+pub fn maint_kept_key(name : String) -> String {
+  "task " + name
+}
+
+/// A step's size as it goes (`Size`): halved as it runs out (to its least), doubled after `MAINT_GROW_AFTER` that held.
+pub struct MaintSize {
+  first : Int
+  least : Int
+  pub mut n : Int
+  mut held_n : Int
+  mut stuck : Int
+}
+
+pub fn MaintSize::new(spec : MaintSpec) -> MaintSize {
+  MaintSize::{ first: spec.n, least: spec.least, n: spec.n, held_n: 0, stuck: 0 }
+}
+
+pub fn MaintSize::held(self : MaintSize) -> Unit {
+  self.stuck = 0
+  self.held_n += 1
+  if self.held_n >= MAINT_GROW_AFTER {
+    self.held_n = 0
+    self.n = if self.n * 2 > self.first { self.first } else { self.n * 2 }
+  }
+}
+
+/// Out of its budget: whether it is stuck at its least (its task goes to the back).
+pub fn MaintSize::ran_out(self : MaintSize) -> Bool {
+  self.held_n = 0
+  if self.n > self.least {
+    let half = self.n / 2
+    self.n = if half < self.least { self.least } else { half }
+    self.stuck = 0
+    return false
+  }
+  self.stuck += 1
+  self.stuck >= MAINT_STUCK
+}
+
+/// The task to run next of `names` (in order, `skip` passed over): the first whose `after` are none of those pending
+/// (`nextOf`); -1 for none.
+pub fn maint_next_of(names : Array[String], skip : Map[String, Bool]) -> Int {
+  let waiting : Map[String, Bool] = Map::new()
+  for n in names {
+    waiting.set(n, true)
+    waiting.set(maint_family(n), true)
+  }
+  for i in 0..<names.length() {
+    let n = names[i]
+    if skip.contains(n) {
+      continue
+    }
+    let spec = match maint_spec_of(n) {
+      Some(s) => s
+      None => continue
+    }
+    let mut blocked = false
+    for a in spec.after {
+      if a != n && a != maint_family(n) && waiting.contains(a) {
+        blocked = true
+      }
+    }
+    if !blocked {
+      return i
+    }
+  }
+  -1
+}
+
+/// A step's budget (`budgetOf`): none where forced.
+pub fn maint_budget_of(web : Bool, force : Bool, whole : Bool) -> Option[sql::Budget] {
+  if force {
+    return None
+  }
+  // (a whole task gives way alone on a host whose budget gives way: nobody asking, it runs to its end; the web's worker,
+  // whose does not, stops it by a time)
+  if whole {
+    return Some(if web { sql::budget(ms=Some(MAINT_WHOLE_MS)) } else { sql::budget(give_way=true) })
+  }
+  Some(sql::budget(steps=Some(MAINT_STEP_STEPS), ms=Some(if web { MAINT_STEP_MS_WEB } else { MAINT_STEP_MS }), give_way=!web))
+}
+
+/// What one step did (`Stepped`): more to do or done, out of its budget (rolled back), or not run.
+pub enum MaintStepped {
+  More(Bool)
+  Out
+  Refused(String)
+  /// The step failed (`thrown`): its kind alone (`errorKind`), never its words.
+  Failed(String)
+}
+
+/// What an error a step met is, without its words (host-of.ts `sqlError`'s kinds: `full`, `busy`, `corrupt`, `other`).
+pub fn maint_error_kind(message : String) -> String {
+  let m = maint_ascii_lower(message)
+  if m.contains("sqlite_full") || m.contains("database or disk is full") || m.contains("quota") {
+    return "full"
+  }
+  if m.contains("sqlite_busy") || m.contains("sqlite_locked") || m.contains("database is locked") {
+    return "busy"
+  }
+  if m.contains("sqlite_corrupt") || m.contains("sqlite_notadb") || m.contains("disk image is malformed") || m.contains("file is not a database") {
+    return "corrupt"
+  }
+  "other"
+}
+
+fn maint_ascii_lower(s : String) -> String {
+  // (only ASCII words are looked for: anything else is kept as `?`)
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() {
+    let u = s.code_unit_at(i)
+    sb.write_byte((if u >= 65 && u <= 90 { u + 32 } else if u < 128 { u } else { 63 }).to_byte())
+  }
+  sb.to_string()
+}
+
+fn maint_failed(e : shell::ShellError) -> MaintStepped {
+  MaintStepped::Failed(maint_error_kind(e.message))
+}
+
+/// A checkpoint answers a row: read (`sql.all`, as `giveBackRoom` reads it), never under a budget; one that cannot be
+/// made now is made at the next.
+fn maint_checkpoint(db : sql::Sql) -> Unit {
+  match db.all("PRAGMA wal_checkpoint(TRUNCATE)") {
+    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(_) => ()
+  }
+}
+
+/// `f` as a step of its own (`maintCtx`'s `within`): under `b` (`sql`'s `within_step`), or, where none (forced), begun
+/// and committed here with nothing of another's open.
+pub fn maint_within[T](db : sql::Sql, b : Option[sql::Budget], f : (sql::Sql) -> sql::SqlResult[T]) -> sql::Within[T] {
+  match b {
+    Some(budget) =>
+    match db.within_step(budget, f) {
+      // (a shell whose SQL runs no budget says so of each: run as with none, never let go of for it, `maintCtx`)
+      sql::Within::Refused(why) if why == MAINT_NO_BUDGETS => maint_within(db, None, f)
+      w => w
+    }
+    None => {
+      match db.exec("BEGIN IMMEDIATE") {
+        sql::SqlResult::Err(e) => return sql::Within::Failed(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      match f(db) {
+        sql::SqlResult::Err(e) => {
+          let _ = db.exec("ROLLBACK")
+          sql::Within::Failed(e)
+        }
+        sql::SqlResult::Ok(v) =>
+        match db.exec("COMMIT") {
+          sql::SqlResult::Err(e) => {
+            let _ = db.exec("ROLLBACK")
+            sql::Within::Failed(e)
+          }
+          sql::SqlResult::Ok(_) => sql::Within::Done(v)
+        }
+      }
+    }
+  }
+}
+
+/// How long the upkeep waits for what a frame is to take before it goes on regardless (store.ts `FIRST_WAIT_MOST_MS`):
+/// as long as a quiet is.
+pub let MAINT_FIRST_WAIT_MOST_MS : Int64 = MAINT_IDLE_MS
+
+/// What a shell whose SQL runs no budget answers a budgeted ask (`refused: "no_budgets"`).
+pub let MAINT_NO_BUDGETS : String = "no_budgets"
+
+/// One statement alone outside any transaction under `b` (`alone`: `VACUUM`, a checkpoint).
+pub fn maint_alone(db : sql::Sql, b : Option[sql::Budget], q : String) -> sql::Within[Int] {
+  match b {
+    Some(budget) =>
+    match db.run_within(budget, q) {
+      sql::Within::Refused(why) if why == MAINT_NO_BUDGETS => maint_alone(db, None, q)
+      w => w
+    }
+    None =>
+    match db.exec(q) {
+      sql::SqlResult::Err(e) => sql::Within::Failed(e)
+      sql::SqlResult::Ok(_) => sql::Within::Done(0)
+    }
+  }
+}
+
+/// What a step's `Within` says of its task: `More(more)` where done.
+pub fn maint_stepped_of[T](w : sql::Within[T], more : (T) -> Bool) -> MaintStepped {
+  match w {
+    sql::Within::Done(v) => MaintStepped::More(more(v))
+    sql::Within::Out(_) => MaintStepped::Out
+    sql::Within::Refused(why) => MaintStepped::Refused(why)
+    sql::Within::Failed(e) => maint_failed(e)
+  }
+}
+
+/// One index of `chat_indexes` made (account.ts `#indexStep`): its reads go by it from now on (`indexes_later`).
+pub fn maint_chat_index(db : sql::Sql, b : Option[sql::Budget], name : String) -> MaintStepped {
+  let mut stmt = ""
+  for c in chat_indexes() {
+    if c.0 == name {
+      stmt = c.2
+    }
+  }
+  if stmt == "" {
+    db.indexes_later.remove(name)
+    return MaintStepped::More(false)
+  }
+  let s = maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] { d.exec(stmt) }), fn(_ : Unit) -> Bool { false })
+  match s {
+    MaintStepped::More(_) => db.indexes_later.remove(name)
+    _ => ()
+  }
+  s
+}
+
+/// One large table's index made after the first views (`ensureLogNumberIndex` in a step): a log's numbers,
+/// `entry_person` made again, `said_station_at`, `said_at`, `slack_said_at`.
+pub fn maint_log_index(db : sql::Sql, b : Option[sql::Budget], name : String) -> MaintStepped {
+  maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] { maint_log_index_in(d, name) }), fn(_ : Unit) -> Bool { false })
+}
+
+fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
+  for l in log_numbers() {
+    if l.0 == name {
+      return db.exec(l.1)
+    }
+  }
+  if name == "entry_person" {
+    let was = match db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(sql::col_text(rows[0], 0)) } else { None }
+    }
+    match was {
+      Some(ddl) if sql_entry_person_current(ddl) => return sql::SqlResult::Ok(())
+      Some(_) =>
+      match db.exec("DROP INDEX entry_person") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      None => ()
+    }
+    return db.exec(sql_entry_person_index())
+  }
+  if name == "said_station_at" {
+    return db.exec(sql_said_station_at_index())
+  }
+  if name == "said_at" {
+    return db.exec(sql_said_at_index())
+  }
+  if name == "slack_said_at" {
+    return db.exec(SLACK_SAID_AT_DDL)
+  }
+  sql::SqlResult::Ok(())
+}
+
+/// The large tables' indexes an open left to after the first views (`ensure_log_numbers_on_open` made only those of
+/// empty tables, `ensure_open_schema` `entry_person` only of an empty `entry`): what `maint_log_index` makes, by name,
+/// in the order `ensure_log_number_step` took them.
+pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
+  let out : Array[String] = []
+  let has_index = fn(name : String) -> Bool {
+    match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", params=[base_codec::json_str(name)]) {
+      sql::SqlResult::Ok(rows) => rows.length() > 0
+      sql::SqlResult::Err(_) => true
+    }
+  }
+  let has_table = fn(name : String) -> Bool {
+    match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", params=[base_codec::json_str(name)]) {
+      sql::SqlResult::Ok(rows) => rows.length() > 0
+      sql::SqlResult::Err(_) => false
+    }
+  }
+  for l in log_numbers() {
+    if !has_index(l.0) {
+      out.push(l.0)
+    }
+  }
+  if has_table("entry") {
+    match db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'") {
+      sql::SqlResult::Ok(rows) => if rows.length() == 0 || !sql_entry_person_current(sql::col_text(rows[0], 0)) { out.push("entry_person") }
+      sql::SqlResult::Err(_) => ()
+    }
+  }
+  if has_table("said") {
+    if !has_index("said_station_at") { out.push("said_station_at") }
+    if !has_index("said_at") { out.push("said_at") }
+  }
+  if has_slack_said(db) && !has_index("slack_said_at") {
+    out.push("slack_said_at")
+  }
+  out
+}
+
+/// Whether `chat_agent` and `chat_tag` are marked to be made again (`CHAT_REMAKE` in `meta`).
+pub fn maint_remake_marked(db : sql::Sql) -> Bool {
+  match db.all("SELECT 1 FROM meta WHERE key = ?", params=[base_codec::json_str(CHAT_REMAKE)]) {
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+/// `chat_agent` and `chat_tag` made again whole, the `meta` mark gone with it (account.ts `#remakeStep`).
+pub fn maint_remake(db : sql::Sql, b : Option[sql::Budget]) -> MaintStepped {
+  maint_stepped_of(
+    maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] {
+      for stmt in ["DELETE FROM chat_agent", sql_chat_agent_refill(), "DELETE FROM chat_tag", sql_chat_tag_refill()] {
+        match d.exec(stmt) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      }
+      match d.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(CHAT_REMAKE)]) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      }
+    }),
+    fn(_ : Unit) -> Bool { false },
+  )
+}
+
+/// The jobs over past what is kept let go of, `n` from `after` (account.ts `pruneTask`): the `rowid` reached, none
+/// where none is left (nothing written then), or how the step ended.
+pub fn maint_prune(db : sql::Sql, b : Option[sql::Budget], after : Int64, n : Int, spared : (String, String) -> Bool) -> (MaintStepped, Int64) {
+  let found = match closed_past(db, after, n) {
+    sql::SqlResult::Err(e) => return (maint_failed(e), after)
+    sql::SqlResult::Ok(None) => return (MaintStepped::More(false), after)
+    sql::SqlResult::Ok(Some(rows)) => rows
+  }
+  match maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Int64] { prune_found(d, found, spared) }) {
+    sql::Within::Done(at) => (MaintStepped::More(true), at)
+    sql::Within::Out(_) => (MaintStepped::Out, after)
+    sql::Within::Refused(why) => (MaintStepped::Refused(why), after)
+    sql::Within::Failed(e) => (maint_failed(e), after)
+  }
+}
+
+/// Whether the database keeps its free pages at its file's end (`roomRewritten`: `auto_vacuum` INCREMENTAL).
+pub fn room_rewritten(db : sql::Sql) -> Bool {
+  room_one(db, "PRAGMA auto_vacuum") == 2L
+}
+
+/// Whether rewriting the database (`room.vacuum`) gives enough back to be worth its IO (schema.ts `vacuumWorth`).
+pub fn vacuum_worth(db : sql::Sql) -> Bool {
+  let free = room_one(db, "PRAGMA freelist_count")
+  if free == 0L {
+    return false
+  }
+  free * room_one(db, "PRAGMA page_size") >= MAINT_VACUUM_FREE_BYTES || free * MAINT_VACUUM_FREE_OF >= room_one(db, "PRAGMA page_count")
+}
+
+/// The database rewritten once to keep its free pages at its end (account.ts `vacuumTask`, `whole`).
+pub fn maint_vacuum(db : sql::Sql, b : Option[sql::Budget]) -> MaintStepped {
+  // (too little free to be worth rewriting the file: looked at again at the next open, after what that lets go of)
+  if db.is_read_only() || room_rewritten(db) || !vacuum_worth(db) {
+    return MaintStepped::More(false)
+  }
+  match db.exec("PRAGMA auto_vacuum = INCREMENTAL") {
+    sql::SqlResult::Err(e) => return maint_failed(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  match maint_alone(db, b, "VACUUM") {
+    sql::Within::Done(_) => {
+      maint_checkpoint(db)
+      MaintStepped::More(false)
+    }
+    sql::Within::Out(_) => MaintStepped::Out
+    sql::Within::Refused(why) => MaintStepped::Refused(why)
+    sql::Within::Failed(e) => maint_failed(e)
+  }
+}
+
+/// One step of cutting off the free pages at the file's end, `pages` of them, the log truncated once none is left
+/// (schema.ts `trimRoomStep`).
+pub fn maint_trim(db : sql::Sql, b : Option[sql::Budget], pages : Int) -> MaintStepped {
+  if db.is_read_only() || !room_rewritten(db) {
+    return MaintStepped::More(false)
+  }
+  let before = freelist_pages(db)
+  if before == 0L {
+    return MaintStepped::More(false)
+  }
+  let n = if pages < 1 { 1 } else { pages }
+  match maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] { d.exec("PRAGMA incremental_vacuum(" + n.to_string() + ")") }) {
+    sql::Within::Done(_) => {
+      let after = freelist_pages(db)
+      if after > 0L && after < before {
+        return MaintStepped::More(true)
+      }
+      if after < before {
+        maint_checkpoint(db)
+      }
+      MaintStepped::More(false)
+    }
+    sql::Within::Out(_) => MaintStepped::Out
+    sql::Within::Refused(why) => MaintStepped::Refused(why)
+    sql::Within::Failed(e) => maint_failed(e)
+  }
+}
+
+/// The logs not counted yet counted, `n` rows of one station's a step (account.ts `logBytesTask`, `count_logs_part`).
+pub fn maint_log_bytes(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { count_logs_part(d, n) }), fn(more : Bool) -> Bool { more })
+}
+
+/// Whether any log is left to count (`logsToCount`).
+pub fn logs_to_count(db : sql::Sql) -> Bool {
+  if db.is_read_only() {
+    return false
+  }
+  for t in log_cursor_tables() {
+    match db.all("SELECT 1 FROM log_bytes_done WHERE tbl = ? AND station = ''", params=[base_codec::json_str(t.0)]) {
+      sql::SqlResult::Ok(rows) => if rows.length() == 0 { return true }
+      sql::SqlResult::Err(_) => return false
+    }
+  }
+  false
+}
+
+/// One session of the `slack_said` `bot` backfill in a step (account.ts `#slackBotStep`): the session told where its
+/// rows changed; done once none is left.
+pub fn maint_slack_bot(db : sql::Sql, b : Option[sql::Budget], read : (Int, base_codec::Json) -> SlackRead) -> (MaintStepped, Option[(String, String)]) {
+  match maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Option[(String, String, Bool)]] { slack_said_backfill_part(d, read) }) {
+    sql::Within::Done(None) => (MaintStepped::More(false), None)
+    sql::Within::Done(Some((st, key, changed))) => (MaintStepped::More(true), if changed { Some((st, key)) } else { None })
+    sql::Within::Out(_) => (MaintStepped::Out, None)
+    sql::Within::Refused(why) => (MaintStepped::Refused(why), None)
+    sql::Within::Failed(e) => (maint_failed(e), None)
+  }
+}

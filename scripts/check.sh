@@ -412,6 +412,10 @@ if part ts; then
     prep station deps station
     step "what is deployed for each file" after station node scripts/plan-covers.ts
   fi
+  # The L4ES images' scripts (station/l4es, cloud/l4es): the relay's start script, units, load wrapper and builder.
+  if touches '^(cloud/l4es/|station/l4es/|scripts/l4es-image\.sh$|cloud/relay-load\.sh$)'; then
+    step "L4ES images: shell syntax, the relay's start script and units" sh -c 'bash -n scripts/l4es-image.sh station/l4es/mk-image.sh cloud/l4es/mk-relay.sh cloud/l4es/mk-entry.sh && python3 cloud/l4es/test_relay.py'
+  fi
   # Every CI job may take 5 minutes at most (only scripts/ci-timeouts.py's LONGER 10), and says so (timeout-minutes).
   if touches '^\.github/workflows/|^scripts/ci-(timeouts|needs)\.py$'; then
     step "CI jobs: 5 minutes at most" sh -c 'python3 scripts/ci-timeouts.py --self-test && python3 scripts/ci-timeouts.py'
@@ -449,6 +453,14 @@ if part ts; then
   if touches '^scripts/native(\.ts|-download-test\.mjs)$'; then
     step "natives: a download asked again after a 5xx" node scripts/native-download-test.mjs
   fi
+  # (a Pion part's key, and what plans its checks, against what its binary builds from: the manifests and build scripts)
+  if [ $tests_ran = 0 ] && touches '^scripts/(native\.ts|plan\.sh)$|^test/native-pion-closure\.test\.ts$|(^|/)pion\.toml$|^pion/station-test-harness/build\.sh$|^pion/(station|station-host|cli)/scripts/build\.sh$|^pion/station-main/scripts/ci_plan_pion_station_main\.py$'; then
+    step "natives: every Pion part's key holds what its binary builds from" node --test test/native-pion-closure.test.ts
+  fi
+  # (each station part's key held to the change's merge base with main: the root's tests run it too, when they run)
+  if [ $tests_ran = 0 ] && touches '^scripts/native\.ts$|^test/station-pion-bundle\.test\.ts$'; then
+    step "natives: the station parts' keys as at the merge base with main" node --test test/station-pion-bundle.test.ts
+  fi
   if [ $tests_ran = 0 ] && touches '^scripts/native\.ts$|^test/native-rustup-lock\.test\.ts$'; then
     step "natives: rustup toolchain and target setup serialized across workers" node --test test/native-rustup-lock.test.ts
   fi
@@ -463,6 +475,9 @@ if part ts; then
   fi
   if touches '^\.github/(actions/setup-mac/(disk-floor|upkeep)\.sh|actions/disk-mark/|test_setup_mac_disk_floor\.sh)'; then
     step "CI: macos-ci jobs stop in setup-mac on a full disk, and say its free space at start and end" sh .github/test_setup_mac_disk_floor.sh
+  fi
+  if touches '^\.github/(mac_signing|test_mac_signing)\.py$'; then
+    step "macOS notary: one submission, its verdict waited for until a bound" python3 -m unittest discover -s .github -p 'test_mac_signing.py'
   fi
   if touches '^\.github/(ensure-win-unzip\.sh|test_ensure_win_unzip\.sh)$'; then
     step "CI: Windows unzip shim extracts archives and fails closed" sh .github/test_ensure_win_unzip.sh
@@ -481,6 +496,10 @@ if part ts; then
   # Release included-changes manifests, signing verification, and pruning rules.
   if touches '^pion/app/scripts/mac-dmg(-layout\.py|\.sh|-bg\.swift)|^pion/app/scripts/mac_dmg_layout_test\.py$'; then
     step "macOS DMG layout generator" python3 pion/app/scripts/mac_dmg_layout_test.py
+  fi
+  # A replay trace made from a run's log: only the app's lines, nothing of the machine's (pion/app/scripts/rerecord.sh).
+  if touches '^pion/app/scripts/trace(_test)?\.mjs$'; then
+    step "replay traces: what a recording keeps and refuses" node --test pion/app/scripts/trace_test.mjs
   fi
   if touches '^pion/app/scripts/mac-dmg(-test)?\.sh$'; then
     step "macOS DMG: detach by device, hdiutil one image at a time" bash pion/app/scripts/mac-dmg-test.sh
@@ -699,6 +718,12 @@ if part ts; then
   if touches '^client/core-ts/src/passwords/|^pion/client-core/scripts/gen-passwords-parity\.mjs$|^pion/client-core/packages/passwords/'; then
     prep core deps client/core-ts
     step "pion client core passwords parity data from client/core-ts" after core node pion/client-core/scripts/gen-passwords-parity.mjs --check
+  fi
+  # A station's cards as the TypeScript core shows them (pion/client-core/scripts/gen-card-shown-parity.mjs, with
+  # client/core-ts's packages): what the Pion core's `project_card` is held to, so an ask one core leaves out fails.
+  if touches '^client/core-ts/src/decisions\.ts$|^client/core-ts/src/vault-words\.ts$|^client/core-ts/src/i18n\.ts$|^client/i18n/catalog/|^pion/client-core/scripts/gen-card-shown-parity\.mjs$|^pion/client-core/packages/views/src/card_shown_parity'; then
+    prep core deps client/core-ts
+    step "pion client core card parity data from client/core-ts" after core node pion/client-core/scripts/gen-card-shown-parity.mjs --check
   fi
   # A workspace's plugins as the TypeScript core reads and changes them (pion/client-core/scripts/gen-plugins-parity.mjs,
   # with client/core-ts's packages): what the Pion core and pion/plugin_registry are held to.
@@ -1035,12 +1060,12 @@ if [ $full = 1 ]; then
   # fail-stop, in seconds (none of them skipped: a skip fails it; each test held to 15 s). Part station: CI's
   # check-base, in gate.needs, runs it on every branch where what it runs changed (g3_paths; the binaries come from
   # this run's natives jobs when their keys changed, plan.sh's station).
-  g3_paths='^pion/station-main/|^pion/station-host/|^pion/plugin_registry/packages/plugin_registry/|^pion/plugin_sdk/packages/plugin_proto/|^pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$)|^pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/|packages/)|^pion/rules/packages/|^pion/sched/packages/sched_core/|^pion/base/packages/base_codec/|^station/side/pion-station-sessions-host-e2e\.test\.ts$|^station/native/(runner|mesh)/|^station/src/mesh/endpoint\.ts$|^station/test/(setup-env\.mjs|left-running\.ts|pion-pinned\.ts|sessions-host-ops\.json)$|^client/shell/|^client/Cargo\.(toml|lock)$|^libs/mesh-transport/|^client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|^vendor/|^scripts/(native\.ts|check\.sh)$'
-  g3_paths_but='^pion/.*(_test\.(pion|c)|/(README|AGENTS|CLAUDE)\.md)$|^pion/station-host/(.*/)?(tests|integration)/'
+  g3_paths='^pion/station-main/|^pion/station-host/|^pion/plugin_registry/(packages/plugin_registry/|pion\.toml$)|^pion/plugin_sdk/packages/plugin_proto/|^pion/tools/codecgen/(packages/codecgen_rt/|pion\.toml$)|^pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/|packages/)|^pion/rules/packages/|^pion/sched/(packages/(sched_core|sched_plugin)/|pion\.toml$)|^pion/base/(packages/(base_codec|wire)/|pion\.toml$)|^station/side/pion-station-sessions-host-e2e\.test\.ts$|^station/native/(runner|mesh)/|^station/src/mesh/endpoint\.ts$|^station/test/(setup-env\.mjs|left-running\.ts|pion-pinned\.ts|sessions-host-ops\.json)$|^client/shell/|^client/Cargo\.(toml|lock)$|^libs/mesh-transport/|^client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|^vendor/|^scripts/(native\.ts|check\.sh)$'
+  g3_paths_but='^pion/.*(_test\.(pion|c)|/(README|AGENTS|CLAUDE)\.md)$|^pion/station-host/(.*/)?(tests|integration)/|^pion/sched/packages/sched_plugin/testdata/'
   case "$(uname -s)-$(uname -m)" in Darwin-arm64|Linux-x86_64) g3_host=1 ;; *) g3_host="" ;; esac
   if part station && [ -n "$g3_host" ] && touches_but "$g3_paths" "$g3_paths_but"; then
     prep station deps station
-    remembered "tests: Pion station sessions host (G3)" "pion/station-main pion/station-host pion/plugin_registry/packages/plugin_registry pion/plugin_sdk/packages/plugin_proto pion/tools/codecgen/packages/codecgen_rt pion/tools/codecgen/pion.toml pion/station pion/rules/packages pion/sched/packages/sched_core pion/base/packages/base_codec station/side/pion-station-sessions-host-e2e.test.ts station/native/runner station/native/mesh station/src/mesh/endpoint.ts station/test/setup-env.mjs station/test/left-running.ts station/test/pion-pinned.ts station/test/sessions-host-ops.json client/shell client/Cargo.toml client/Cargo.lock libs/mesh-transport client/i18n vendor scripts/native.ts" after station sh -c 'cd station && tap=$(mktemp) && STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node ../scripts/native.ts run mesh runner pion-reader station-pion -- node --disable-warning=ExperimentalWarning --import ./test/setup-env.mjs --test --test-reporter=tap --test-timeout=15000 side/pion-station-sessions-host-e2e.test.ts > "$tap" 2>&1; rc=$?; cat "$tap"; grep -qx "# skipped 0" "$tap" || { echo "G3: a case was skipped, none may be"; rc=1; }; rm -f "$tap"; exit $rc'
+    remembered "tests: Pion station sessions host (G3)" "pion/station-main pion/station-host pion/plugin_registry/packages/plugin_registry pion/plugin_registry/pion.toml pion/sched/packages/sched_plugin pion/sched/pion.toml pion/base/packages/wire pion/base/pion.toml pion/plugin_sdk/packages/plugin_proto pion/tools/codecgen/packages/codecgen_rt pion/tools/codecgen/pion.toml pion/station pion/rules/packages pion/sched/packages/sched_core pion/base/packages/base_codec station/side/pion-station-sessions-host-e2e.test.ts station/native/runner station/native/mesh station/src/mesh/endpoint.ts station/test/setup-env.mjs station/test/left-running.ts station/test/pion-pinned.ts station/test/sessions-host-ops.json client/shell client/Cargo.toml client/Cargo.lock libs/mesh-transport client/i18n vendor scripts/native.ts" after station sh -c 'cd station && tap=$(mktemp) && STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node ../scripts/native.ts run mesh runner pion-reader station-pion -- node --disable-warning=ExperimentalWarning --import ./test/setup-env.mjs --test --test-reporter=tap --test-timeout=15000 side/pion-station-sessions-host-e2e.test.ts > "$tap" 2>&1; rc=$?; cat "$tap"; grep -qx "# skipped 0" "$tap" || { echo "G3: a case was skipped, none may be"; rc=1; }; rm -f "$tap"; exit $rc'
   fi
   # stillfail-cli (pion/cli): each job's stillfail-job, built for this machine and driven against a stand-in station, and
   # `stillfail` through bin/stillfail, held call by call to the sh it was.

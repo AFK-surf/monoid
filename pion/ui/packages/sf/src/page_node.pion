@@ -1078,7 +1078,7 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
     parent.box(made_for=loc, fn(k) {
       style_node(k, fn() { panel_card_group().then(panel_card_rows()).then(panel_card_out_node(k)) }, loc="src/controls/page_node.pion@ui")
       k.lends(on_card_lent, true).lends(part_at, PartAt::{ ..at, list: at.look is Look::Wide, card: false }) |> ignore
-      corner_card_node(k, fn() { dialog_card_corner }, inset=fn() { corner_inset })
+      corner_card_node(k, fn() { look_corner(dialog_card_corner) }, inset=fn() { corner_inset })
       rows(k)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -1107,7 +1107,7 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
         .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
         |> ignore
       }
-      corner_card_node(card, fn() { corner }, inset=fn() { pad })
+      corner_card_node(card, fn() { look_corner(corner) }, inset=fn() { pad })
       rows(card)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore

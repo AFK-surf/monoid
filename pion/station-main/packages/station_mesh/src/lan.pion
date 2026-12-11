@@ -133,32 +133,53 @@ pub fn is_lan_address(addr : String) -> Bool {
 // The chosen one of a connection's paths (a `conn.paths` answer: the shell's `{"value":[...]}`, the front's
 // `{"paths":[...]}`, or a bare array), if any.
 fn chosen_path(raw : base_codec::Json) -> Option[base_codec::Json] {
-  let paths = match raw {
-    Arr(xs) => xs
-    Obj(_) => match base_codec::json_get(raw, "paths") {
-      Some(Arr(xs)) => xs
-      _ => match base_codec::json_get(raw, "value") {
-        Some(Arr(xs)) => xs
-        _ => return None
-      }
-    }
-    _ => return None
-  }
-  for p in paths {
+  for p in paths_of(raw) {
     if station_common::json_bool_field(p, "selected").unwrap_or(false) { return Some(p) }
   }
   None
 }
 
+// A connection's paths in a `conn.paths` answer (the shell's `{"value":[...]}`, the front's `{"paths":[...]}`, or a
+// bare array).
+fn paths_of(raw : base_codec::Json) -> Array[base_codec::Json] {
+  match raw {
+    Arr(xs) => xs
+    Obj(_) => match base_codec::json_get(raw, "paths") {
+      Some(Arr(xs)) => xs
+      _ => match base_codec::json_get(raw, "value") { Some(Arr(xs)) => xs; _ => [] }
+    }
+    _ => []
+  }
+}
+
 /// Whether a connection's paths name one chosen (none: a connection gone, or not yet on any way).
 pub fn paths_chosen(raw : base_codec::Json) -> Bool { chosen_path(raw).is_some() }
 
+/// The chosen one of a connection's paths as said in a log line: its relay, else its address, else every path as given.
+pub fn chosen_path_said(raw : base_codec::Json) -> String {
+  let p = match chosen_path(raw) { Some(p) => p; None => return "" }
+  match base_codec::json_get(p, "relay") {
+    Some(Str(r)) if r != "" => "relay " + r
+    _ => match base_codec::json_get(p, "ip") { Some(Str(a)) if a != "" => a; _ => base_codec::json_stringify(base_codec::json_arr(paths_of(raw))) }
+  }
+}
+
 /// Whether the chosen one of a connection's paths goes direct, no relay, to an address of the local network
-/// (lan.ts `onLan`).
+/// (lan.ts `onLan`): one naming neither relay nor address (a mesh scope's own way, whose underlay may go through our
+/// relays) only where the same connection has a way direct to an address of the local network.
 pub fn paths_on_lan(raw : base_codec::Json) -> Bool {
   let p = match chosen_path(raw) { Some(p) => p; None => return false }
   match base_codec::json_get(p, "relay") { Some(Str(r)) if r != "" => return false; _ => () }
-  match base_codec::json_get(p, "ip") { Some(Str(a)) if a != "" => is_lan_address(a); _ => false }
+  match base_codec::json_get(p, "ip") {
+    Some(Str(a)) if a != "" => is_lan_address(a)
+    _ => {
+      for q in paths_of(raw) {
+        match base_codec::json_get(q, "relay") { Some(Str(r)) if r != "" => continue; _ => () }
+        match base_codec::json_get(q, "ip") { Some(Str(a)) if a != "" && is_lan_address(a) => return true; _ => () }
+      }
+      false
+    }
+  }
 }
 
 /// Strictly parse `<ipv4>:<port>` where `<port>` is an integer in `1..=65535`.

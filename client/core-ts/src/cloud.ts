@@ -4,7 +4,7 @@ import { Effect } from "effect";
 import { encodeComponent, type Accounts } from "./accounts.ts";
 import * as brand from "./brand.ts";
 import { CoreError, asCoreError } from "./error.ts";
-import type { Host } from "./host.ts";
+import { header, type Host } from "./host.ts";
 import { t } from "./i18n.ts";
 import { CLOUD, cloudWhat, type Status } from "./status.ts";
 import { route } from "./route.ts";
@@ -82,6 +82,10 @@ export class Cloud {
         const code = isObject(data) && typeof data.error === "string" ? data.error : `http_${response.status}`;
         const err = cloudError(code, response.status);
         if (response.status === 409 && isObject(data) && ("entries" in data || "head" in data)) err.data = data;
+        if (response.status === 429) {
+          const wait = retryAfterMs(header(response, "retry-after"));
+          if (wait !== undefined) err.retryAfterMs = wait;
+        }
         return yield* Effect.fail(err);
       }
       return data as unknown;
@@ -153,6 +157,15 @@ export function readCredential(v: unknown): Credential | string {
   return typeof v.relay_token === "string" && v.relay_token.length > 0 && typeof v.relay_token_expires_at === "number"
     ? { ...c, relay_token: v.relay_token, relay_token_expires_at: v.relay_token_expires_at }
     : c;
+}
+
+/// A `Retry-After` in whole seconds (what still.fail cloud says), ms; none for anything else, as
+/// `pion/client-core/packages/sync/src/cloud_api.pion` `parse_retry_after_ms` reads it.
+export function retryAfterMs(said: string | undefined): number | undefined {
+  const text = said?.trim() ?? "";
+  if (!/^[0-9]+$/.test(text)) return undefined;
+  const secs = Math.min(86_400, Number(text));
+  return secs > 0 ? secs * 1000 : undefined;
 }
 
 /// A beta app says so on its calls (`x-stillfail-channel: beta`). The released apps send nothing.

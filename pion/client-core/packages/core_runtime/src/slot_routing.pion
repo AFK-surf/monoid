@@ -1054,10 +1054,11 @@ fn take_up_waiting_now(dev : RuntimeSession) -> Unit {
 /// Subscribe `id` to `topic` on slot `s` as the app's message would (what it was asked with taken where it was asked
 /// under what holds there).
 fn deliver_subscribe(s : RuntimeSession, id : Int64, topic : protocol::Topic, keyed : Bool, have : Option[String], from_id : Option[Int64]) -> Unit {
-  if runtime_subscribe(s, id, topic, keyed, have, from_id) {
-    return
+  if !runtime_subscribe(s, id, topic, keyed, have, from_id) {
+    dispatch_to_core(s, protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have, protocol::SubGen::none()))
   }
-  dispatch_to_core(s, protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have, protocol::SubGen::none()))
+  // (answered in this turn: the first views may be out, `maint_wake`)
+  s.core.maint_viewed()
 }
 
 // ── `workspaces`: every account's ──

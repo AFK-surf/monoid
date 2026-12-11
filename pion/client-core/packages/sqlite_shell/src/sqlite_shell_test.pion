@@ -1,6 +1,7 @@
 import "base_codec"
 import "effect"
 import "sql"
+import "shell"
 import "store"
 
 fn must(cond : Bool, what : String) -> Unit {
@@ -55,5 +56,229 @@ test "a named database closed and opened again keeps what was written, until it 
   let h3 = match store::open_account_db(s.sh, "acct") { sql::SqlResult::Ok(h) => h; sql::SqlResult::Err(e) => panic(e.message) }
   must(h3.found_version == 0, "a deleted database opens empty")
   h3.db.close()
+  s.dispose()
+}
+
+// The budget and the meter, as client/shell's sql_tests.rs holds the native host to them.
+
+let ENDLESS : String = "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) SELECT count(*) FROM r"
+let ENDLESS_WRITE : String = "INSERT INTO t (k) WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) SELECT 'w' || x FROM r"
+
+fn kernel_db(s : SqliteShell) -> sql::Sql {
+  let db = match sql::Sql::open(s.sh, "kernel") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  match db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, n INTEGER)") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  db
+}
+
+fn count_t(db : sql::Sql) -> Int {
+  match db.all("SELECT count(*) FROM t") {
+    sql::SqlResult::Ok(rows) => sql::col_int(rows[0], 0)
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn out_by[T](w : sql::Within[T]) -> String {
+  match w {
+    sql::Within::Out(p) => match base_codec::json_get(p, "by") { Some(base_codec::Json::Str(b)) => b; _ => "?" }
+    sql::Within::Done(_) => "done"
+    sql::Within::Refused(why) => "refused:" + why
+    sql::Within::Failed(e) => "failed:" + e.message
+  }
+}
+
+test "a budget interrupts an endless read by steps, by time and to give way" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kernel_db(s)
+  must(out_by(db.all_within(sql::budget(steps=Some(50000L)), ENDLESS)) == "steps", "steps")
+  must(out_by(db.all_within(sql::budget(ms=Some(0L)), ENDLESS)) == "ms", "ms")
+  must(out_by(db.all_within(sql::budget(steps=Some(20000L), give_way=true), ENDLESS)) == "steps", "nothing waits: runs to its steps")
+  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(true))]))
+  must(out_by(db.all_within(sql::budget(give_way=true), ENDLESS)) == "yield", "gives way")
+  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(false))]))
+  match db.all_within(sql::budget(give_way=true), "SELECT 1") {
+    sql::Within::Done(rows) => must(rows.length() == 1, "a read that fits")
+    other => panic(out_by(other))
+  }
+  s.dispose()
+}
+
+test "an interrupted write rolls back, and a step out of its budget rolls back whole and holds till it ends" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kernel_db(s)
+  let _ = db.run("INSERT INTO t (k) VALUES ('a')")
+  must(out_by(db.run_within(sql::budget(steps=Some(30000L)), ENDLESS_WRITE)) == "steps", "write out")
+  must(count_t(db) == 1, "write rolled back")
+  let after : Array[String] = []
+  let w = db.within_step(sql::budget(steps=Some(30000L)), fn(d : sql::Sql) -> sql::SqlResult[Unit] {
+    let _ = d.run("INSERT INTO t (k) VALUES ('in-step')")
+    match d.run(ENDLESS_WRITE) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => after.push(e.message) }
+    match d.run("INSERT INTO t (k) VALUES ('after')") { sql::SqlResult::Ok(_) => after.push("ran after"); sql::SqlResult::Err(e) => after.push(e.message) }
+    sql::SqlResult::Ok(())
+  })
+  must(out_by(w) == "steps", "step out: " + out_by(w))
+  must(after.length() == 2 && after[1].starts_with(shell::ASK_PREEMPTED), "held after it ran out: " + after.join(" | "))
+  must(count_t(db) == 1, "the step rolled back whole")
+  match db.in_transaction() { sql::SqlResult::Ok(b) => must(!b, "no transaction left"); _ => panic("in_transaction") }
+  match db.within_step(sql::budget(steps=Some(1000000L)), fn(d : sql::Sql) -> sql::SqlResult[Int] { d.run("INSERT INTO t (k) VALUES ('fits')") }) {
+    sql::Within::Done(n) => must(n == 1, "fits")
+    other => panic(out_by(other))
+  }
+  must(count_t(db) == 2, "a step that fits commits")
+  s.dispose()
+}
+
+test "a budget never rolls back another transaction, and runs one statement alone" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kernel_db(s)
+  let _ = db.exec("BEGIN IMMEDIATE")
+  let _ = db.run("INSERT INTO t (k) VALUES ('pending')")
+  let b = sql::budget(steps=Some(30000L))
+  must(out_by(db.all_within(b, "PRAGMA user_version")) == "refused:in_transaction", "pragma")
+  must(out_by(db.all_within(b, "SAVEPOINT s")) == "refused:in_transaction", "savepoint")
+  for sql_text in ["COMMIT", "VACUUM"] {
+    let args = base_codec::json_obj([("id", base_codec::json_int(db.id)), ("sql", base_codec::json_str(sql_text)), ("budget", base_codec::json_obj([("steps", base_codec::json_int(30000))]))])
+    match s.sh.ask("sql.exec", args) {
+      shell::AskResult::Err(e) => must(e.message == shell::ASK_REFUSED + "in_transaction", sql_text + ": " + e.message)
+      shell::AskResult::Ok(_) => panic(sql_text + " ran")
+    }
+  }
+  // (`within_step` settles no transaction of another's: refused)
+  let args = base_codec::json_obj([("id", base_codec::json_int(db.id)), ("budget", base_codec::json_obj([]))])
+  match s.sh.ask("sql.begin", args) { shell::AskResult::Err(e) => must(e.message == shell::ASK_REFUSED + "in_transaction", e.message); _ => panic("begun") }
+  must(out_by(db.all_within(b, ENDLESS)) == "steps", "a read alone runs")
+  match db.in_transaction() { sql::SqlResult::Ok(t) => must(t, "the transaction was kept"); _ => panic("in_transaction") }
+  match db.all_within(b, "/* lead */ -- line\n WITH x(k) AS (SELECT k FROM t) SELECT k FROM x") {
+    sql::Within::Done(rows) => must(rows.length() == 1, "what it wrote is there")
+    other => panic(out_by(other))
+  }
+  let _ = db.exec("COMMIT")
+  must(count_t(db) == 1, "committed")
+  must(out_by(db.all_within(b, "SELECT 1; DELETE FROM t")) == "refused:multiple_statements", "multi")
+  s.dispose()
+}
+
+test "every statement is measured by its fingerprint as SQLite counts it, its values never told" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kernel_db(s)
+  let _ = sql::meter(s.sh, take=true)
+  let _ = db.run("INSERT INTO t VALUES (?, ?)", [base_codec::json_str("secret-param"), base_codec::json_int(1)])
+  let q = "SELECT k, n FROM t WHERE n >= ? OR k = 'secret-text' ORDER BY n"
+  let _ = db.all(q, [base_codec::json_int(0)])
+  let m = match sql::meter(s.sh, take=true) { sql::SqlResult::Ok(j) => j; sql::SqlResult::Err(e) => panic(e.message) }
+  let told = base_codec::json_stringify(m)
+  must(!told.contains("secret"), told)
+  must(told.contains("SELECT k, n FROM t WHERE n >= ? OR k = ? ORDER BY n"), told)
+  // the same statement on a connection of the test's own: the same steps and sorts
+  let beside = match s.open_beside("kernel") { Ok(d) => d; Err(e) => panic(e) }
+  let st = match beside.prepare(q) { Ok(x) => x; Err(e) => panic(e.message) }
+  let _ = st.bind_int64(1, 0L)
+  while st.step() == 100 { () }
+  let steps = st.status(4, false)
+  let sorts = st.status(2, false)
+  let _ = st.finalize()
+  let entries = match base_codec::json_get(m, "entries") { Some(base_codec::Json::Arr(a)) => a; _ => [] }
+  let mut found = false
+  for e in entries {
+    match base_codec::json_get(e, "text") {
+      Some(base_codec::Json::Str(t)) if t.starts_with("SELECT k, n FROM t") => {
+        found = true
+        must(base_codec::json_stringify(base_codec::json_get(e, "steps").unwrap_or(base_codec::json_null())) == steps.to_string(), "steps " + steps.to_string() + " " + told)
+        must(base_codec::json_stringify(base_codec::json_get(e, "sorts").unwrap_or(base_codec::json_null())) == sorts.to_string(), "sorts")
+      }
+      _ => ()
+    }
+  }
+  must(found, told)
+  s.dispose()
+}
+
+test "a test's ceiling fails a statement over it, and a turn sums its statements by fingerprint" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kernel_db(s)
+  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("strict", base_codec::json_int(10000))]))
+  match db.all(ENDLESS) {
+    sql::SqlResult::Err(e) => must(e.message.starts_with("over the test budget of 10000 steps"), e.message)
+    sql::SqlResult::Ok(_) => panic("ran over the ceiling")
+  }
+  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("strict", base_codec::json_int(0))]))
+  for i in 0..<50 {
+    let _ = db.all("SELECT k FROM t WHERE k = ?", [base_codec::json_str(i.to_string())])
+  }
+  let top = match sql::turn_top(s.sh, 60000L) { sql::SqlResult::Ok(j) => base_codec::json_stringify(j); sql::SqlResult::Err(e) => panic(e.message) }
+  must(top.contains("\"calls\":50"), top)
+  s.dispose()
+}
+
+test "a take begins the table again: past its 512 fingerprints, a new one has its own entry after" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kernel_db(s)
+  let _ = sql::meter(s.sh, take=true)
+  for i in 0..<520 {
+    let _ = db.all("SELECT 1 AS c_" + i.to_string())
+  }
+  let _ = sql::meter(s.sh, take=true)
+  let left = match sql::turn_top(s.sh, 60000L) { sql::SqlResult::Ok(j) => base_codec::json_stringify(j); sql::SqlResult::Err(e) => panic(e.message) }
+  must(left.contains("\"top\":[]"), "the last statements let go of with the take: " + left)
+  let _ = db.all("SELECT 2 AS fresh")
+  let m = match sql::meter(s.sh, take=true) { sql::SqlResult::Ok(j) => base_codec::json_stringify(j); sql::SqlResult::Err(e) => panic(e.message) }
+  must(m.contains("\"text\":\"SELECT ? AS fresh\"") && m.contains("\"other\":{\"calls\":0,"), m)
+  s.dispose()
+}
+
+test "a step whose budget is spent as it begins runs no BEGIN and is out, nothing written" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kernel_db(s)
+  let write = fn(d : sql::Sql) -> sql::SqlResult[Unit] {
+    match d.run("INSERT INTO t (k) VALUES ('spent')") { sql::SqlResult::Ok(_) => sql::SqlResult::Ok(()); sql::SqlResult::Err(e) => sql::SqlResult::Err(e) }
+  }
+  must(out_by(db.within_step(sql::budget(steps=Some(0L)), write)) == "steps", "steps 0")
+  must(out_by(db.within_step(sql::budget(ms=Some(0L)), write)) == "ms", "ms 0")
+  // (giving way, the app's messages already waiting)
+  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(true))]))
+  let w = db.within_step(sql::budget(give_way=true), write)
+  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(false))]))
+  must(out_by(w) == "yield", "give way: " + out_by(w))
+  must(count_t(db) == 0, "nothing written")
+  match db.within_step(sql::budget(steps=Some(1000000L)), write) {
+    sql::Within::Done(_) => ()
+    other => panic("a step goes on after: " + out_by(other))
+  }
+  must(count_t(db) == 1, "the connection goes on")
+  s.dispose()
+}
+
+test "a table full and never taken spills: a new fingerprint's turn says its own" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kernel_db(s)
+  let _ = sql::meter(s.sh, take=true)
+  for i in 0..<600 {
+    let _ = db.all("SELECT 1 AS c_" + i.to_string())
+  }
+  // (the last, a new fingerprint of more steps than any: first in the turn)
+  let _ = db.all("WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r WHERE x < 2000) SELECT count(*) AS spilled FROM r")
+  let top = match sql::turn_top(s.sh, 60000L) { sql::SqlResult::Ok(j) => base_codec::json_stringify(j); sql::SqlResult::Err(e) => panic(e.message) }
+  must(top.contains("SELECT count(*) AS spilled FROM r\"") && top.contains("\"text\":\"SELECT ? AS c_"), top)
+  s.dispose()
+}
+
+test "the next COMMIT fails as a full disk fails it when asked, its transaction left for its ROLLBACK" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kernel_db(s)
+  let _ = db.exec("CREATE TABLE c (k TEXT)")
+  let _ = db.exec("BEGIN IMMEDIATE")
+  let _ = db.run("INSERT INTO c (k) VALUES ('lost')")
+  s.fail_commits = 1
+  match db.exec("COMMIT") {
+    sql::SqlResult::Err(e) => must(e.message == "database or disk is full", "full: " + e.message)
+    sql::SqlResult::Ok(_) => panic("a COMMIT asked to fail")
+  }
+  match db.exec("ROLLBACK") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic("rolled back: " + e.message) }
+  match db.all("SELECT count(*) FROM c") {
+    sql::SqlResult::Ok(rows) => must(sql::col_int64(rows[0], 0) == 0L, "nothing of it kept")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let _ = db.exec("BEGIN IMMEDIATE")
+  let _ = db.run("INSERT INTO c (k) VALUES ('kept')")
+  match db.exec("COMMIT") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic("only the next: " + e.message) }
   s.dispose()
 }

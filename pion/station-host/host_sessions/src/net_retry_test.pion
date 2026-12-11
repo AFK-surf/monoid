@@ -97,6 +97,24 @@ test "net retry: a model not reached waits 30 s then 60 s, told once; another fa
   debug_assert(!start_fails("t9", now + 300_000L, mono + 300_000L), "its tries spent: left for a person")
   debug_assert(net_redeliver_delay_ms(owner, mono + 300_000L) < 0L, "nothing more to make again")
 
+  // A start whose process said it could not dial its model service (acp.pion `acp_agy_unopened`): tried again as such
+  // a turn is, past START_RETRY_MOST; NET_RETRY_MOST in a row left for a person.
+  fo_seed_session(db, "s6", "claude", "cc1", 0, "NULL", "opus")
+  let unreached_fails = fn(turn : String, at : Int64, mono_at : Int64) -> Bool {
+    r2_seed_turn(db, "s6", turn, "cc1", "message", at)
+    let opening = r2_make_run("cc1", turn, ["cc1"])
+    opening.opening = true
+    opening.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], newest: "m-6" })
+    owner.active.set("s6", opening)
+    let said = AGY_UNREACHED_ERR + " (failed to get load code assist response: dial tcp: lookup example.invalid: i/o timeout)"
+    actor_handle_ended_with(None, None, engine, db, owner, "s6", turn, Some(said), dir, at, mono_at)
+  }
+  NET_STARTS.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(carry_slot_key(owner.data, "s6"), sessions_actors::START_RETRY_MOST) })
+  debug_assert(unreached_fails("t11", now, mono), "its model service not reached: tried again past START_RETRY_MOST")
+  debug_assert(net_count_of(NET_STARTS, owner, "s6") == sessions_actors::START_RETRY_MOST + 1, "counted")
+  NET_STARTS.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(carry_slot_key(owner.data, "s6"), sessions_actors::NET_RETRY_MOST) })
+  debug_assert(!unreached_fails("t12", now + 1_000L, mono + 1_000L), "NET_RETRY_MOST in a row: left for a person")
+
   // A turn of its own holding no message (a try at its model) whose start failed so: tried again as a turn.
   fo_seed_session(db, "s5", "claude", "cc1", 0, "NULL", "opus")
   r2_seed_turn(db, "s5", "t10", "cc1", "resume", now)

@@ -143,6 +143,8 @@ export class Attention implements Owner {
     const self = this;
     attend.inView = (shown) => {
       store.inView(shown);
+      // (a page gone from view shortens the quiet a task of one statement waits for: db/maintenance.ts `Quiet`)
+      core.data.maintWake();
       core.meshNow()?.setBackground(!shown);
       core.stations.onShown(shown);
       if (shown) core.views.checkMoments();

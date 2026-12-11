@@ -65,6 +65,19 @@ fn ProfileDoor::revoke_login(
   }
   let msg = words.tr("station.quota.signInExpired", [])
   write_revoked_check_status(db, id, msg, now_ms)
+  // (accounts/index.ts `codexLogin`: a Codex subscription's refusal is kept with its check, `codexRevoked`, so it
+  // outlives `codex login status` and a restart until the provider takes the login again)
+  let runtime = match profile { Some(p) => field(p, "runtime"); None => match config_profile_local(self.data, id) { Some(p) => field(p, "runtime"); None => "" } }
+  if runtime == "codex" {
+    match status_of(db, id).0 {
+      Some(Obj(fs)) => {
+        let kept = fs.copy()
+        base_codec::json_obj_set(kept, "codexRevoked", base_codec::json_bool(true))
+        let _ = db.run("UPDATE profile_status SET check_json=?2 WHERE profile=?1", [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(kept)))])
+      }
+      _ => ()
+    }
+  }
   if !notify { return None }
   match (profile, cloud) {
     (Some(p), Some(c)) => match self.notify_profile_login_lost_with(id, p, c, words, now_ms, false) {
@@ -225,8 +238,8 @@ fn ProfileDoor::apply_local_recheck(
 // Guards a local `Checked` result against un-revoking a profile that was revoked after a quota refusal
 // (`station/test/fb44-accounts-revoked.test.ts:120-128`): a plain `check=ok` alone does not undo `auth_revoked`
 // until a confirmed `ok`/`unsupported` quota reading arrives.
-fn ProfileDoor::checked_preserves_revoked(self : ProfileDoor, id : String, borrowed : Bool, next_state : String, quota_text : String) -> Bool {
-  if borrowed || next_state != "ok" || !self.tokens.borrowed.auth_revoked.contains(id) { return false }
+fn ProfileDoor::checked_preserves_revoked(self : ProfileDoor, id : String, borrowed : Bool, next_state : String, quota_text : String, kept_revoked~ : Bool = false) -> Bool {
+  if borrowed || next_state != "ok" || !(self.tokens.borrowed.auth_revoked.contains(id) || kept_revoked) { return false }
   if quota_text != "" {
     match base_codec::json_parse(quota_text) {
       Ok(q) => {
@@ -267,7 +280,8 @@ fn ProfileDoor::apply_checked_fb44(
     // When local recheck recovers to `ok`, still run `on_checked_transition` (clears cooldown & broadcasts `LoginUpdated`).
     return (stored_c.unwrap_or(check), true, st != "ok")
   }
-  if self.checked_preserves_revoked(id, borrowed, field(check, "state"), quota_text) {
+  let kept_revoked = match prev_check { Some(c) => prop(c, "codexRevoked") is Bool(true); None => false }
+  if self.checked_preserves_revoked(id, borrowed, field(check, "state"), quota_text, kept_revoked=kept_revoked) {
     let kept = match prev_check {
       Some(c) if field(c, "state") == "login" => c
       _ => base_codec::json_obj([

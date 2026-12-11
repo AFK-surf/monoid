@@ -382,7 +382,7 @@ fn write_cursor(home : String, login : CursorLogin) -> Result[Unit, String] {
     ("keyName", base_codec::json_str(login.key_name)),
     ("createdAt", base_codec::json_int64(login.created_at)),
   ])) + "\n"
-  let path = dir + "/auth.json"
+  let path = home + "/cursor/auth.json"
   if !station_sys::write_file_atomic(path, body.to_bytes(), mode=384) {
     return Err("failed to write cursor auth.json")
   }

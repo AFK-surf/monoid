@@ -179,6 +179,9 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["key", "String"],
     ["thread", opt("i64"), { client: opt("I54") }],
     ["title", "String", { said: true }],
+    ["at", opt("i64"), { client: opt("I54"), doc: "When the restart cut it off (its turn's end, ms). Absent from a station before it." }],
+    ["last", opt("String"), { doc: "Its agent's last words in it before it was cut off, on one line (at most 140 characters), for what it was\ndoing. Absent where its agent said nothing yet, and from a station before it." }],
+    ["led", opt("bool"), { doc: "An agent leads it (chat_create for me): taken up after its leader, as the station orders them. Absent otherwise." }],
   ], { doc: "A chat whose turn was cut off by a non-update station restart." }),
   InterruptedStation: struct([
     ["station", "String"],
@@ -559,6 +562,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["archived", opt("bool"), { doc: "It is in its station's archive. Absent otherwise." }],
     ["note", opt("String"), { said: true, doc: "With `archived`: 已归档." }],
     ["led", opt("bool"), { doc: "This chat's agent leads it (chat_create for me): a sub-chat, shown in the bar's sub-chats entry. Absent for a chat opened for a person." }],
+    ["since", opt("i64"), { client: opt("I54"), doc: "Since when its turn under way runs (ms): the earliest start of its agents' turns not ended, for its leader's\noverseeing. Absent while none is under way, and where its record is not read." }],
   ], { doc: "A chat a chat's agent opened (chat_create), as the chat that opened it lists them (`ChatView.opened`)." }),
   NoticeShown: struct([
     ["failed", "bool", { doc: "It says something failed (the station began it with ⚠️): drawn in red." }],

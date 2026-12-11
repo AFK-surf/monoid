@@ -31,6 +31,7 @@ Narrower rules:
 - `station/src/main.ts` is the composition root: each part an Effect 4 `Layer` (`station/src/services.ts`), no self-registration or globals; scoped fibers, `Schedule` backoff, streams for pushes, plain functions.
 - Mesh wire and door (`station/src/mesh/AGENTS.md`) stay independent of still.fail admission and routes (`scripts/mesh-base.ts`).
 - The main thread waits on nothing: no synchronous `node:fs`, `child_process`, or `zlib` in `station/src/` unless marked `sync:` with a reason (startup or atomic step), except `*worker.ts`, off-main-thread `station/src/read/`, `station/src/cli.ts`, `station/src/updates/command.ts` (`scripts/check.sh`; `station/test/main-thread-waits.test.ts` counts only fall; `station/test/src-sync-calls.test.ts`, config writes via `updateSoon`, its list only shrinks).
+- A write that fails in an event (a socket's, a server's, the launcher's) or as a layer is made (a full disk: ENOSPC) is said and gone without, never thrown out of the event or left a defect, which ended the station (`station/src/api/status.ts`, `station/src/cloud/presence.ts` `notKept`, `station/src/ops/files.ts` `tellInRun`, `station/src/ops/fibers.ts` `eachHeard` for a long-lived fiber); the one exception is a lock handover failed half way, which ends the process (`station/src/cloud/AGENTS.md`).
 - Effect `Clock` (`TestClock` in tests). `Date.now`, `new Date()`, `setTimeout`, `setInterval` only in `station/src/ops/fibers.ts` (`wall`: external mtimes, expiries, deadlines); `scripts/check.sh` rejects them elsewhere.
 
 ## Its data
@@ -40,6 +41,7 @@ Narrower rules:
 - Station reads carry no UI words (the core's: `client/core-ts/src/chat-row.ts` `worded`, `entries.ts` `authorNameOf`, local pages, `station.files.*` refusals, `inScript`); only station notices and Comma messages do (`station/src/read/pool.ts` `SAID`).
 - Every read uses an index and a limit; a new read gets a bounded test (`station/test/*-bounded.test.ts`). New indexes come from background backfills sharing one permit (`station/src/read/*-builder.ts`, `station/src/store/backfill.ts`); bound reads another way until then.
 - Threads are append-only logs (edits append, Slack deletes ignored, readers merge); migrations go forward only; every change is pushed on `GET /events` (`station/src/api/events.ts`).
+- A Comma Task index's chats-only build reads only the chats the store's changes name (`station/src/comma/module.ts` `movedOf`, Pion `CommaBridge::nudge_rows`), so a write that changes what `outflowChats` says of a chat must tell a change naming its chat or session; one that tells none waits for the hourly whole build.
 - No per-person or per-chat permission inside a workspace: every member and agent reads every chat (private too); agents share one OS user and database. Only workspaces are isolated. Never propose or build per-chat visibility: it is by design unless the owner changes it.
 
 ## Core invariants

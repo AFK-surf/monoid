@@ -25,6 +25,13 @@ export const HUB_PING_MS = 25_000;
 /// How long a probe sent as the socket fell under suspicion waits for anything to come back before the socket is given up
 /// (`hub_wire.pion` `HUB_PROBE_GRACE_MS`).
 export const HUB_PROBE_GRACE_MS = 5_000;
+/// Bytes that must come down a socket under suspicion within each HUB_PROBE_GRACE_MS for its probe to wait one grace
+/// more (never past HUB_PING_MS from the probe): a socket busy carrying a burst, whose `pong` waits behind it
+/// (`hub_wire.pion` `HUB_PROBE_BUSY_BYTES`). Far above what keeps a half-dead socket's downstream talking (a
+/// `client.life` is about 214 bytes; quiet sockets carry about 2.3 KB a grace: the 10th percentile of long-lived
+/// client sockets' downstream at the Hub's load balancer, 2026-12-10), far below a burst that hid a `pong` (about
+/// 580 KB a grace: 3.8 MB in the 33 s before such sockets were given up, median).
+export const HUB_PROBE_BUSY_BYTES = 64 * 1024;
 /// How long the challenge, hello, welcome and first rosters may take before the socket is given up (`hub_wire.pion`
 /// `HUB_HANDSHAKE_MS`).
 export const HUB_HANDSHAKE_MS = 10_000;
@@ -420,7 +427,7 @@ class SharedHubLink {
   /// or post-probe `RES`), and whether the socket is under suspicion (`HUB_PROBE_GRACE_MS` grace).
   #pingFiber: Fiber.Fiber<void, never> | null = null;
   #aborted: Deferred.Deferred<never, CoreError> | null = null;
-  #probe: { id: string; sentAt: number; heardSeq: number } | null = null;
+  #probe: { id: string; sentAt: number; heardSeq: number; rx: number; rxAt: number } | null = null;
   #suspect = false;
   readonly #streamOpenedAt = new Map<number, number>();
   #wakeProbe = false;
@@ -882,13 +889,14 @@ class SharedHubLink {
   /// One wake of the keepalive (`hub_wire.pion` `heartbeat_k`): silence alone never closes the socket, since a timer
   /// held back (a tab in the background, the machine asleep) wakes long after anything could have been heard. A probe
   /// is sent instead; one still unanswered at the next wake puts the socket under suspicion and sends another, given
-  /// HUB_PROBE_GRACE_MS; that one unanswered as well (two wakes in a row with nothing heard) the Hub is down.
+  /// HUB_PROBE_GRACE_MS; that one unanswered as well (two wakes in a row with nothing heard) the Hub is down. A burst
+  /// still coming down holds that grace open a grace at a time, never past HUB_PING_MS from the probe (`#keepalive`).
   #sendProbe(sock: DuplexSocket, now: number): void {
     const prev = this.#pingFiber;
     this.#pingFiber = null;
     if (prev !== null) this.#runner.fork(Fiber.interrupt(prev));
     const id = `p${++this.#control}`;
-    this.#probe = { id, sentAt: now, heardSeq: this.#heardSeq };
+    this.#probe = { id, sentAt: now, heardSeq: this.#heardSeq, rx: this.#rxBytes, rxAt: now };
     this.#ping = { id, at: now };
     const self = this;
     let fiber: Fiber.Fiber<void, never> | null = null;
@@ -937,6 +945,20 @@ class SharedHubLink {
         return Effect.succeed(Math.max(1, HUB_PROBE_GRACE_MS - age));
       }
       if (this.#suspect) {
+        // A burst still coming down: its `pong` may wait behind what the socket carries (events replayed down a slow
+        // link), so the probe waits one grace more while each grace brings HUB_PROBE_BUSY_BYTES, never past
+        // HUB_PING_MS from its sending. A half-dead socket's drips (`client.life`, a stream's keepalive) never hold
+        // it, and a burst that stops is given up one grace after. Only a round trip clears the suspicion
+        // (`hub_wire.pion` `heartbeat_k`).
+        const window = now - probe.rxAt;
+        if (age < HUB_PING_MS && window < HUB_PROBE_GRACE_MS) {
+          return Effect.succeed(Math.max(1, Math.min(HUB_PROBE_GRACE_MS - window, HUB_PING_MS - age)));
+        }
+        if (age < HUB_PING_MS && this.#rxBytes - probe.rx >= HUB_PROBE_BUSY_BYTES) {
+          probe.rx = this.#rxBytes;
+          probe.rxAt = now;
+          return Effect.succeed(Math.max(1, Math.min(HUB_PROBE_GRACE_MS, HUB_PING_MS - age)));
+        }
         // Judged dead by a probe: the Hub is dialled again at once, not after a backoff.
         this.#redialNow = true;
         return Effect.fail(new CoreError("hub_down", "hub ping timeout"));
@@ -1298,6 +1320,8 @@ export class HubStationWire implements StationWire {
   /// without one established there (`hub_wire_station.pion` `hub_return_attempt`).
   readonly #hubReturnAttempt = new Map<string, number>();
   #demandMesh: Mesh | null = null;
+  /// Told of each station the Hub serves again (`onServesAgain`).
+  #servesAgain: (address: string) => void = () => {};
   readonly #warmingP2p = new Set<string>();
   #pqKey: ClientHubPqKey | null;
   #pqLoading: Deferred.Deferred<ClientHubPqKey, CoreError> | null = null;
@@ -1552,7 +1576,15 @@ export class HubStationWire implements StationWire {
       const changed = this.#rosterChanged;
       this.#rosterChanged = Deferred.makeUnsafe<void>();
       Deferred.doneUnsafe(changed, Effect.void);
+      // (the Hub back for each: its stream waiting to be tried again tries now, as the cloud saying it is back does)
+      for (const addr of added) this.#servesAgain(addr);
     }
+  }
+
+  /// `told` each station the Hub serves again, as `syncOnDemand` finds it: not served, then served (its life back
+  /// online, or the Hub's socket back with it on the roster). `hub_wire_station.pion` `serves_again`.
+  onServesAgain(told: (address: string) => void): void {
+    this.#servesAgain = told;
   }
 
   hubConfigured(workspace: string): boolean {

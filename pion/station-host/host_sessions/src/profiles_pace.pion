@@ -803,16 +803,8 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
   }
 }
 
-// P1-1 R6: Existing `homes/machine-codex/auth.json` may only be reused if it is a live symlink resolving to the exact probed `codex_src`.
-fn codex_auth_matches_source(dst : String, codex_src : String) -> Bool {
-  if station_sys::readlink(dst).is_none() { return false }
-  match (station_sys::realpath_err(dst), station_sys::realpath_err(codex_src)) {
-    (Ok(rp_dst), Ok(rp_src)) => rp_dst != "" && rp_dst == rp_src
-    _ => false
-  }
-}
-
-// P1-3, P1-4, P1-5, P1-1/P2 R6: Verify machine login, atomically check duplicate + verify/link Codex auth.json + persist manager fields inside update_config lock.
+// A member's ask for a profile on the machine's login: the login checked as accounts/index.ts `newMachineProfile` does,
+// then made (`adopt_machine_profile`).
 fn finish_adopt_machine_profile_id(w : World, data : String, runtime : String, list_json : String, body_raw : String = "{}") -> Result[String, (Int, String)] {
   let id = "machine-" + runtime
   let list : Array[base_codec::Json] = match base_codec::json_parse(list_json) { Ok(Arr(items)) => items; _ => [] }
@@ -820,68 +812,89 @@ fn finish_adopt_machine_profile_id(w : World, data : String, runtime : String, l
   for item in list {
     if field(item, "runtime") == runtime { found = Some(item); break }
   }
-  let login = match found { Some(l) => l; None => return Err((400, "not signed in")) }
-  if !(base_codec::json_get(login, "loggedIn") is Some(Bool(true))) { return Err((400, "not signed in")) }
-  if !(base_codec::json_get(login, "usable") is Some(Bool(true))) { return Err((400, "machine login is in keychain")) }
+  // (accounts/index.ts `machineProfile`: refused in the station's words)
+  let words = host_upkeep::config_lang(w, data)
+  let not_in = words.tr("station.machine.notSignedIn", [("runtime", machine_runtime_label(runtime))])
+  let login = match found { Some(l) => l; None => return Err((400, not_in)) }
+  if !(base_codec::json_get(login, "loggedIn") is Some(Bool(true))) { return Err((400, not_in)) }
+  if !(base_codec::json_get(login, "usable") is Some(Bool(true))) { return Err((400, words.tr("station.machine.keychain", []))) }
   let name = match base_codec::json_get(login, "email") {
     Some(Str(e)) if e != "" => e
     _ => if runtime == "claude" { "Claude Code" } else { "Codex" }
   }
   let body = match base_codec::json_parse(body_raw) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
-  let mut conflict = false
-  let mut placed_home = ""
-  let mut created_link = ""
-  // P1-1 & P2 R6: Exclusive staging via `mkdir_exclusive`, strict existing `auth.json` target check (409 on mismatch), in-lock rollback on write failure.
-  match host_upkeep::update_config(
-    w,
+  adopt_machine_profile(w, data, id, runtime, name, body)
+}
+
+// A profile on the machine's login (`id`, of `runtime`) made: its one way, for a member's ask and an admin's alike. Its
+// config.json entry written (`adopt_machine_profile_config`), and only then its home made, a Codex one's linked to the
+// machine's login where nothing is there (`codex_machine_login_kept`, as every start of its app-server does again:
+// launch.pion `codex_home_ready`); that failing is said in the log, the profile kept.
+fn adopt_machine_profile(w : World, data : String, id : String, runtime : String, name : String, body : base_codec::Json) -> Result[String, (Int, String)] {
+  let codex_src = if runtime == "codex" {
+    let user_home = env_get(w, "HOME").unwrap_or(".")
+    let codex_home = match env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => user_home + "/.codex" }
+    codex_home + "/auth.json"
+  } else {
+    ""
+  }
+  let made = adopt_machine_profile_config(
     data,
+    id,
+    runtime,
+    name,
+    body,
+    codex_src,
+    host_upkeep::config_lang(w, data).tr("station.machine.alreadyUsed", []),
+    fn(change : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] { host_upkeep::update_config(w, data, change) },
+  )?
+  let home = data + "/homes/" + id
+  // (the profile is made whether or not its home is linked now: one not linked is said in the log here, and linked
+  // again, where nothing is there, at every start of its app-server)
+  if runtime == "codex" {
+    if !codex_machine_login_kept(w, home) { io_eprintln(w, "machine profile " + id + " made; its home is not linked to the machine's Codex login yet (linked again as its app-server starts)") }
+  } else {
+    let _ = station_sys::mkdir_p(home)
+  }
+  Ok(made)
+}
+
+// The machine profile `id` written into config.json through `update` (host_upkeep's `update_config`, one at a time),
+// nothing made on disk before it, so a write that fails leaves nothing behind: a duplicate refused; a Codex one's home
+// only looked at (its auth.json the machine's `codex_src`, a link to it, or nothing there), anything else refused as
+// it is (codex_refresh.pion `codex_home_login_refusal`), left as it is; its manager fields kept.
+fn adopt_machine_profile_config(
+  data : String,
+  id : String,
+  runtime : String,
+  name : String,
+  body : base_codec::Json,
+  codex_src : String,
+  already_used : String,
+  update : ((Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String],
+  look~ : (String) -> Result[String, Int] = station_sys::lstat_raw_err,
+) -> Result[String, (Int, String)] {
+  let mut conflict = false
+  match update(
     fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
       let existing_list : Array[base_codec::Json] = []
       match base_codec::json_get(base_codec::json_obj(fs), "profiles") {
         Some(Arr(ps)) => {
           for p in ps {
-            if field(p, "id") == id { conflict = true; return Err("machine login already used") }
+            if field(p, "id") == id { conflict = true; return Err(already_used) }
             existing_list.push(p)
           }
         }
         _ => ()
       }
-      let homes_dir = data + "/homes"
-      let _ = station_sys::mkdir_p(homes_dir)
-      let home = homes_dir + "/" + id
-      let existed = station_sys::read_dir(home).is_some()
-      let codex_src = if runtime == "codex" {
-        let user_home = env_get(w, "HOME").unwrap_or(".")
-        let codex_home = match env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => user_home + "/.codex" }
-        codex_home + "/auth.json"
-      } else {
-        ""
-      }
-      if !existed {
-        let stage = homes_dir + "/.stage-" + id + "-" + station_sys::random_hex(6).unwrap_or("s")
-        if !station_sys::mkdir_exclusive(stage) { return Err("cannot prepare machine profile home") }
-        if runtime == "codex" && !station_sys::symlink(codex_src, stage + "/auth.json") {
-          let _ = (station_jobs::sys_fs().remove_dir_all)(stage)
-          return Err("cannot link Codex auth.json")
-        }
-        if !station_sys::rename(stage, home) {
-          let _ = (station_jobs::sys_fs().remove_dir_all)(stage)
-          return Err("cannot place machine profile home")
-        }
-        placed_home = home
-      } else if runtime == "codex" {
-        let dst = home + "/auth.json"
-        let has_dst = station_sys::readlink(dst).is_some() || !(station_sys::read_file_strict(dst) is Err(station_sys::StrictReadErr::NotFound))
-        if has_dst {
-          if !codex_auth_matches_source(dst, codex_src) {
-            conflict = true
-            return Err("existing machine-codex auth.json points elsewhere")
-          }
-        } else {
-          if !station_sys::symlink(codex_src, dst) {
-            return Err("cannot link Codex auth.json")
-          }
-          created_link = dst
+      if runtime == "codex" {
+        let dst = data + "/homes/" + id + "/auth.json"
+        // (nothing there is only what lstat says is not there: one it cannot look at is refused, never taken for none)
+        let machines = dst == codex_src || station_sys::readlink(dst) == Some(codex_src) || look(dst) == Err(STS_NOT_FOUND)
+        if !machines {
+          let (status, why) = codex_home_login_refusal_with(dst, look)
+          conflict = status == 409
+          return Err(why)
         }
       }
       let made_fields : Array[(String, base_codec::Json)] = [
@@ -898,13 +911,6 @@ fn finish_adopt_machine_profile_id(w : World, data : String, runtime : String, l
       base_codec::json_obj_set(fs, "profiles", base_codec::json_arr(existing_list))
       Ok(true)
     },
-    on_fail=Some(fn() {
-      if placed_home != "" {
-        let _ = (station_jobs::sys_fs().remove_dir_all)(placed_home)
-      } else if created_link != "" {
-        let _ = station_sys::unlink(created_link)
-      }
-    }),
   ) {
     Ok(_) => Ok(id)
     Err(e) => Err((if conflict { 409 } else { 500 }, e))

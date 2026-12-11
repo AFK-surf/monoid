@@ -32,6 +32,8 @@ struct ResumedStation {
   mut hold_delta : Bool
   mut delta_later : Option[() -> Unit]
   mut fail_once : String
+  // what `GET /lock?after=` answers
+  mut lock_json : String
 }
 
 fn ResumedStation::new() -> ResumedStation {
@@ -39,7 +41,7 @@ fn ResumedStation::new() -> ResumedStation {
     seen: [], streams: [], ways_status: 200, fail_threads: false, shared_json: "[]",
     marks_json: "{\"reads\":{},\"pins\":{}}", hold_shared: false, shared_reply: None,
     hold_passwords: false, password_reply: None,
-    delta_rows: None, hold_delta: false, delta_later: None, fail_once: "",
+    delta_rows: None, hold_delta: false, delta_later: None, fail_once: "", lock_json: "{}",
   }
 }
 
@@ -108,6 +110,8 @@ fn ResumedStation::transport(self : ResumedStation) -> StationTransport {
       }
       let body = if p.starts_with("/chats?marks=1") {
         self.marks_json
+      } else if p.starts_with("/lock?after=") {
+        self.lock_json
       } else if p == "/passwords/requests" {
         "{\"requests\":[{\"id\":\"before-cursor\",\"status\":\"pending\",\"at\":1}],\"history\":[]}"
       } else if p == "/chats?shared=1" {

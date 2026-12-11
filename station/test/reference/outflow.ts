@@ -295,6 +295,31 @@ function participantsOf(s: Store, thread: store.ThreadRow, connect: string | nul
 /// A page of chats: at most `limit`, those after `before` (the `next` of the page before).
 export type ChatsPage = { limit: number; before: string | null };
 
+/// The chats a read asks by key: these chats (`threads`) and those of these sessions (`sessions`), as a Task index's
+/// chats-only build asks after they moved (comma/stats.ts): each as a whole read gives it, and `gone` the asked ones a
+/// whole read would not give now (none such, out of the scope or the window, no session the asker sees).
+export type ChatKeys = { threads: number[]; sessions: string[] };
+
+/// A keyed read asks at most this many of each.
+export const OUTFLOW_KEYS_MOST = 1000;
+// The chats of the sessions asked that are of the scopes read (`?3`): a session of another workspace names no chat.
+const OUTFLOW_SESSION_CHATS = `SELECT m.thread FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.session IN (SELECT value FROM json_each(?2)) AND (CASE WHEN s.ws IS NULL THEN 'H' ELSE 'W' || s.ws END) IN (SELECT value FROM json_each(?3))`;
+const OUTFLOW_ASKED = `SELECT CAST(value AS INTEGER) AS thread FROM json_each(?1) UNION ${OUTFLOW_SESSION_CHATS} ORDER BY 1`;
+const OUTFLOW_CHAT_KEYED = `SELECT thread, at FROM outflow_chat_order WHERE scope = ?4 AND dirty = 0 AND at >= ?5 AND thread IN (SELECT CAST(value AS INTEGER) FROM json_each(?1) UNION ${OUTFLOW_SESSION_CHATS})`;
+
+/// The keys a read's args ask by; null when they name neither (a whole read). Throws as the reader refuses keys it
+/// cannot take.
+export function chatKeysOf(a: { threads?: unknown; sessions?: unknown }): ChatKeys | null {
+  if (a.threads === undefined && a.sessions === undefined) return null;
+  const bad = () => new Error("invalid outflow chat keys");
+  const threads = a.threads === undefined ? [] : a.threads;
+  const sessions = a.sessions === undefined ? [] : a.sessions;
+  if (!Array.isArray(threads) || !Array.isArray(sessions) || threads.length > OUTFLOW_KEYS_MOST || sessions.length > OUTFLOW_KEYS_MOST) throw bad();
+  if (threads.some((t) => typeof t !== "number" || !Number.isInteger(t) || t < 1)) throw bad();
+  if (sessions.some((k) => typeof k !== "string")) throw bad();
+  return { threads: threads as number[], sessions: sessions as string[] };
+}
+
 /// A scope's next chats: the compound seek starts at the cursor, including when many chats share a timestamp.
 export const OUTFLOW_CHAT_PAGE = `SELECT thread, at FROM outflow_chat_order INDEXED BY outflow_chat_scope_order
   WHERE scope = ?1 AND dirty = 0 AND at >= ?2 AND (at, thread) < (?3, ?4) ORDER BY at DESC, thread DESC LIMIT ?5`;
@@ -308,17 +333,22 @@ const OUTFLOW_CHAT_FIRST = `SELECT thread, at FROM outflow_chat_order INDEXED BY
 /// app (`url`, the page of its latest turn's session); `router: true` when a Comma Router ever wrote in it (routerWrote:
 /// absent when not). With `page`, at most its `limit`, `more` when there are more and `next` to ask for them with;
 /// without, all of them.
-export function outflowChats(s: Store, since: number, of: Of = HOME, page: ChatsPage | null = null, pages: PageBase | null = null): Json {
+export function outflowChats(s: Store, since: number, of: Of = HOME, page: ChatsPage | null = null, pages: PageBase | null = null, keys: ChatKeys | null = null): Json {
   // The read and this coverage check share the reader's snapshot. A concurrent write is settled before a retry.
   if (!outflowChatIndexReady(s.db, of)) throw new Error(OUTFLOW_CHATS_PENDING);
+  if (keys !== null) page = null;
   const [at, beforeThread] = (page?.before ?? "").split(".").map(Number);
   const cursor = page?.before != null && Number.isFinite(at) && Number.isFinite(beforeThread);
   const limit = page === null ? -1 : page.limit + 1;
   const candidates = new Map<number, { thread: number; at: number }>();
+  const scopes = JSON.stringify(outflowChatScopes(of));
+  const asked = keys === null ? [] : (s.db.prepare(OUTFLOW_ASKED).all(JSON.stringify(keys.threads.map(String)), JSON.stringify(keys.sessions), scopes) as { thread: number }[]).map((r) => r.thread);
   for (const scope of outflowChatScopes(of)) {
-    const rows = (cursor
-      ? s.db.prepare(OUTFLOW_CHAT_PAGE).all(scope, since, at!, beforeThread!, limit)
-      : s.db.prepare(OUTFLOW_CHAT_FIRST).all(scope, since, limit)) as { thread: number; at: number }[];
+    const rows = (keys !== null
+      ? s.db.prepare(OUTFLOW_CHAT_KEYED).all(JSON.stringify(keys.threads.map(String)), JSON.stringify(keys.sessions), scopes, scope, since)
+      : cursor
+        ? s.db.prepare(OUTFLOW_CHAT_PAGE).all(scope, since, at!, beforeThread!, limit)
+        : s.db.prepare(OUTFLOW_CHAT_FIRST).all(scope, since, limit)) as { thread: number; at: number }[];
     for (const row of rows) candidates.set(row.thread, row);
   }
   const ordered = [...candidates.values()].sort((a, b) => b.at - a.at || b.thread - a.thread);
@@ -382,6 +412,10 @@ export function outflowChats(s: Store, since: number, of: Of = HOME, page: Chats
       ...(connectParticipants !== null ? { connectParticipants } : {}),
       ...(participants.length > 0 ? { participants } : {}),
     });
+  }
+  if (keys !== null) {
+    const shown = new Set(chats.map((c) => c.thread as number));
+    return { since, chats, gone: asked.filter((t) => !shown.has(t)) };
   }
   if (page === null) return { since, chats };
   const last = chats.at(-1);

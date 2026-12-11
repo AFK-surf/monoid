@@ -1508,6 +1508,20 @@ export function records(now: number): [string, string, unknown][] {
     ["choice", "ws:ws:presetUsage", [{ id: "p-app", count: 5, last: now - 2 * HOUR }]],
     ["presetRecords", "ws", presetRecordsOf(now)],
     ["boardDrafts", "ws", boardDraftsOf(now)],
+    // The owner's Git commit identity (views/git-identity.ts): taken by the stations up, the one from before too old to keep it.
+    [
+      "gitIdentityPrefs",
+      "ws",
+      {
+        sub: "s1",
+        confirmed: { gitName: PEOPLE[0].name, gitEmail: PEOPLE[0].email, updatedAt: now - DAY },
+        pending: null,
+        owed: [],
+        met: STATIONS.slice(0, UP.length).map((s) => s.id),
+        held: STATIONS.slice(0, UP.length).map((s) => s.id),
+        outdated: STATIONS.slice(UP.length).map((s) => s.id),
+      },
+    ],
     ...UP.map((at, st): [string, string, unknown] => ["memberships", at, { workspaces: [{ workspace: "ws", workspaceName: "Acme", name: STATIONS[st]!.name, home: true }], canJoin: true }]),
     ["lock", "ws", lockOf(now)],
     ["lockPending", "ws", pendingOf(now)],

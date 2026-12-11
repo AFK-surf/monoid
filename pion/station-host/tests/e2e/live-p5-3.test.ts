@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { after, test } from "node:test";
+import { childProcesses } from "../../../../station/test/child-processes.ts";
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
 const mbHarnessBinary = (): string | null => null;
 import { Store, newMessage } from "../../../../station/src/store/store.ts";
@@ -1057,11 +1058,7 @@ test("search: GET /search & search.query keep options/asker isolation, prepare s
   try {
     const now = Date.now();
     const hasSearchBuilder = () => {
-      const out = spawnSync("ps", ["-axo", "ppid=,command="], { encoding: "utf8" }).stdout ?? "";
-      return out.split("\n").some((line) => {
-        const m = /^\s*(\d+)\s+(.*)$/.exec(line);
-        return m !== null && Number(m[1]) === a.child.pid && m[2]!.includes("--builder search");
-      });
+      return childProcesses(a.child.pid!).some((row) => row.command.includes("--builder search"));
     };
     // 1. only_files (`kinds: ["file"]`) must NOT spawn `--builder search` before any DB search runs.
     assert.equal(hasSearchBuilder(), false, "no --builder search before any query");

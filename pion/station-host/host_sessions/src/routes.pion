@@ -72,6 +72,8 @@ pub enum Request {
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
   CardPostsPrepared(Int64, Result[Unit, String])
   SubagentsCarried(SubagentsCarried)
+  // What a turn's login renewal came to, by its lend key (claude_handed.pion).
+  ClaudeHanded(String, Int64, Result[(Option[String], Bool, Int64), String])
   DeleteSessionDone(Int64, String, host_http::Reply)
   PostProgress(String, String, Bool)
   StateWriteDone(String, String, String, Int64, Bool, Bool, Int64, Int64, Option[(host_http::Pending, host_http::Reply)])
@@ -191,6 +193,8 @@ pub enum Request {
   // A session told something by the station from another thread (its inbox read again).
   Notified(String)
   MachineProfileFinish(String, String, host_http::Pending)
+  // The machine's own logins read again (host_upkeep `MachineLogins::on_read`).
+  MachineLoginsRead
   // What a profiles' job came to (profile_jobs.pion), kept and answered by the actor.
   Profiled(ProfileDone)
   SiteSigninFound(SiteSigninReady)
@@ -222,7 +226,8 @@ fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done 
   }
 }
 
-// Registers `POST /mcp`, `/mcp/core`, and `/mcp/x/:server` (shared by the TCP agents' door and `<data>/run/mcp.sock`).
+// Registers `POST /mcp`, `/mcp/core`, `/mcp/plugins` and `/mcp/x/:server` (shared by the TCP agents' door and
+// `<data>/run/mcp.sock`).
 pub fn register_mcp(routes : host_http::Routes, box : host_runtime::Mailbox[Request]) -> Unit {
   routes.add("POST","/mcp",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
@@ -235,6 +240,12 @@ pub fn register_mcp(routes : host_http::Routes, box : host_runtime::Mailbox[Requ
     let auth = req.head.header("authorization").unwrap_or("")
     host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
       dispatch_later(box, Command::McpScoped(auth,body,"core"), done)
+    })
+  }))
+  routes.add("POST","/mcp/plugins",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
+    let auth = req.head.header("authorization").unwrap_or("")
+    host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
+      dispatch_later(box, Command::McpScoped(auth,body,"plugins"), done)
     })
   }))
   routes.pattern("POST","/mcp/x/:server",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {

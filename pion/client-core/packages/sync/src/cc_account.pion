@@ -153,9 +153,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.feedback_me_seq = 0L
   self.feedback_me_fresh = false
   self.feedback_awaiting_me = false
-  self.feedback_retry_gen += 1
-  self.feedback_retry_active = false
-  self.feedback_retry_ids.clear()
+  self.limited_forget()
   self.ways_let_go()
   self.gi_let_go()
   self.station_host.clear()
@@ -516,6 +514,8 @@ pub fn ClientCore::switch_account_db(
   // Atomically switch every DB holder to `new_db`.
   self.adb_save_pending_grants()
   self.db = new_db
+  // (its statements timed by the clock the core's parts are: `set_spent_clock_us`)
+  self.db.clock_us = self.spent_clock_us
   self.prefs_override = None
   self.clear_all_md_stores()
   self.md_stores.switch_db(new_db)
@@ -541,8 +541,9 @@ pub fn ClientCore::switch_account_db(
     Ok(_) => ()
   }
   let _ = self.retry_pending_purges(emit_boundary=emit_auth_boundary)
-  // (a database of before may hold hundreds of thousands of jobs over: let go of past what is kept, `#pruneClosedJobs`)
-  self.jobs_prune()
+  // (what the database's open left to after the first views, the jobs over past what is kept let go of, the room given
+  // back: `#startMaint`, cc_maint.pion)
+  self.maint_open()
   let next_ws = match target_workspace {
     Some(w) => if w.length() > 0 { w } else { "ws-default" }
     None => self.workspace
@@ -599,6 +600,7 @@ pub fn ClientCore::switch_to_unauthenticated_db(self : ClientCore, new_mem_db : 
 
   self.adb_save_pending_grants()
   self.db = new_mem_db
+  self.db.clock_us = self.spent_clock_us
   self.clear_all_md_stores()
   self.md_stores.switch_db(new_mem_db)
   self.router.switch_db(new_mem_db)

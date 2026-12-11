@@ -3,7 +3,7 @@
 // change and told to whoever listens; the file is watched only for `enroll` writing it from another process.
 import { CloudTransport, type CloudEntry } from "./transport.ts";
 import type { Clock } from "effect";
-import { type FSWatcher, existsSync, mkdirSync, readFileSync, rmSync, watch } from "node:fs";
+import { type FSWatcher, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, watch } from "node:fs";
 import { dirname, join } from "node:path";
 import { nowSecs, renameSyncRetrying, writePrivate } from "../ops/files.ts";
 import { wall } from "../ops/fibers.ts";
@@ -765,6 +765,7 @@ export class Cloud {
     let next: CloudState | null;
     try {
       next = readState(this.data);
+      this.heldRemoval(next);
     } catch (error) {
       log.warn("cloud", "cloud.json could not be read; keeping the previous state", { error: (error as Error).message });
       return;
@@ -1288,7 +1289,7 @@ export class Cloud {
   /// forgotten. Refused (false) while the home one is locked and that workspace's lock is not pinned here: the station
   /// stays where its lock keeps it.
   succeed(ws: string, demoteOldHome = false): boolean {
-    if (this.chain() !== null && this.chain(ws) === null) return false;
+    if (!this.mayHandOver(ws)) return false;
     const oldHome = this.state?.workspace ?? null;
     this.writing = true;
     try {
@@ -1328,6 +1329,82 @@ export class Cloud {
     this.planeLockSeqs.delete(ws);
     log.info("lock", "a workspace this station joined took over as its home one; its lock is the home one's now", { workspace: ws, locked: this.lock !== null, demoted: demoteOldHome ? oldHome : undefined });
     return true;
+  }
+
+  /// Whether the lock's places take what a handover writes now, before it begins (presence.ts `applyFrame`): a file
+  /// as large as cloud.json twice over written whole beside it, renamed and removed, and a small one in locks/, where
+  /// the old home's lock goes. Throws the write's error (a full disk: ENOSPC), nothing moved: the frame is not taken.
+  /// A handover begun is not one step with cloud.json yet: one that fails half way ends the process (`HandoverFailed`).
+  handoverRoom(): void {
+    const dirs = [meshDir(this.data), join(meshDir(this.data), "locks")];
+    this.writing = true;
+    // (what a process that ended between writing and removing them left: gone first)
+    for (const dir of dirs) {
+      let names: string[] = [];
+      try {
+        names = readdirSync(dir); // sync: before a lock handover beside cloud.json
+      } catch {}
+      for (const n of names) {
+        if (!n.startsWith(".handover-room-")) continue;
+        try {
+          rmSync(join(dir, n), { force: true }); // sync: before a lock handover beside cloud.json
+        } catch {}
+      }
+    }
+    let size = 4096;
+    try {
+      size = Math.max(size, 2 * statSync(statePath(this.data)).size); // sync: before a lock handover beside cloud.json
+    } catch {}
+    const probes = dirs.map((dir) => join(dir, `.handover-room-${process.pid}`));
+    try {
+      writePrivate(probes[0]!, Buffer.alloc(size));
+      rmSync(probes[0]!); // sync: before a lock handover beside cloud.json
+      writePrivate(probes[1]!, "\n");
+      rmSync(probes[1]!); // sync: before a lock handover beside cloud.json
+    } catch (error) {
+      for (const probe of probes) {
+        try {
+          rmSync(probe, { force: true }); // sync: before a lock handover beside cloud.json
+        } catch {}
+      }
+      throw error;
+    } finally {
+      // (its own writes, seen by the watches a moment later)
+      wall.after(100, () => (this.writing = false)); // timer: a debounce of a burst (its own writes, which the watches see a moment later)
+    }
+  }
+
+  /// Whether a handover to `ws` (`succeed`) would be made: refused while the home lock is pinned and `ws`'s is not,
+  /// the station staying where its lock keeps it. Moves nothing (presence.ts asks room only for one that would).
+  mayHandOver(ws: string): boolean {
+    return !(this.chain() !== null && this.chain(ws) === null);
+  }
+
+  /// What a presence frame changes in this process before cloud.json is written (presence.ts `applyFrame`): the
+  /// roster and gateways the plane said, whether they are current and reached, how many rosters were said (what
+  /// `lapse` counts), how far the plane's copies of the locks go. Given back as what puts them back as they were, for
+  /// a frame not written: a roster never written is never gone by (`refilter`), nor counted as a new one.
+  heldBack(): () => void {
+    const was = {
+      planePeers: this.planePeers,
+      planeGateways: this.planeGateways,
+      peersCurrent: this.peersCurrent,
+      reached: this.reached,
+      rostersSaid: this.rostersSaid,
+      planeLockSeq: this.planeLockSeq,
+      planeLockSeqs: new Map(this.planeLockSeqs),
+      planeLockHashes: new Map(this.planeLockHashes),
+    };
+    return () => {
+      this.planePeers = was.planePeers;
+      this.planeGateways = was.planeGateways;
+      this.peersCurrent = was.peersCurrent;
+      this.reached = was.reached;
+      this.rostersSaid = was.rostersSaid;
+      this.planeLockSeq = was.planeLockSeq;
+      this.planeLockSeqs = was.planeLockSeqs;
+      this.planeLockHashes = was.planeLockHashes;
+    };
   }
 
   /// What the control plane says of the roster and gateways (a `state` frame), kept as the lock lets it: only stations
@@ -1581,20 +1658,30 @@ export class Cloud {
   update(change: (s: CloudState) => void) {
     if (!this.state) return;
     const prev = structuredClone(this.state);
-    change(this.state);
-    const text = stateText(this.state);
-    if (text !== this.written) {
-      this.writing = true;
-      try {
-        writePrivate(statePath(this.data), text);
-        this.written = text;
-      } catch (e) {
-        this.state = prev;
-        throw e;
-      } finally {
-        // Its own write, seen by the file's watch a moment later (the file system's time).
-        wall.after(100, () => (this.writing = false)); // timer: a debounce of a burst (its own write, which the watch of cloud.json sees a moment later)
+    const heldWas = this.removalHeld;
+    // (the change, its text and its write, one step: whatever throws in it, the change half made in place too, puts
+    // the state back as it was, and none is told)
+    try {
+      change(this.state);
+      // (the removal held taken back: cloud.json, which never said it, says so already)
+      if (this.state.removed_at === undefined) this.removalHeld = null;
+      const text = stateText(this.state);
+      if (text !== this.written) {
+        this.writing = true;
+        try {
+          writePrivate(statePath(this.data), text);
+          this.written = text;
+          // (the removal held, written with it now, or taken back: cloud.json says which)
+          this.removalHeld = null;
+        } finally {
+          // Its own write, seen by the file's watch a moment later (the file system's time).
+          wall.after(100, () => (this.writing = false)); // timer: a debounce of a burst (its own write, which the watch of cloud.json sees a moment later)
+        }
       }
+    } catch (e) {
+      this.state = prev;
+      this.removalHeld = heldWas;
+      throw e;
     }
     setStationCloud(this.state.origin);
     this.tell();
@@ -1607,6 +1694,40 @@ export class Cloud {
 
   removed(): boolean {
     return this.state?.removed_at !== undefined;
+  }
+
+  /// The removal the cloud said that cloud.json could not be made to say (a full disk), with the station and the
+  /// workspace it was said of: in force in this process all the same (`holdRemoval`), stricter than the disk, never
+  /// looser; written with the next write of cloud.json, or as the cloud refuses the next socket again.
+  private removalHeld: { at: number; code: number; station: string; workspace: string } | null = null;
+
+  /// The cloud removed this station, and cloud.json was not written: removed in this process all the same, as if it
+  /// were (`removed`, the state's `removed_at`), through each reading of cloud.json again, until a write of it says
+  /// otherwise (`update`).
+  holdRemoval(at: number, code: number) {
+    if (this.state === null) return;
+    this.removalHeld = { at, code, station: this.state.station, workspace: this.state.workspace };
+    this.heldRemoval(this.state);
+    this.tell();
+  }
+
+  /// Whether the removal in force is one cloud.json does not say yet (`holdRemoval`).
+  removalUnwritten(): boolean {
+    return this.removalHeld !== null;
+  }
+
+  /// `st` (read from cloud.json) with the removal held in this process, where it is of the same station and workspace.
+  private heldRemoval(st: CloudState | null) {
+    const h = this.removalHeld;
+    if (h === null || st === null) return;
+    // (another station's or workspace's cloud.json now, enrolled again at the machine: the removal held was of before)
+    if (st.station !== h.station || st.workspace !== h.workspace) {
+      this.removalHeld = null;
+      return;
+    }
+    if (st.removed_at !== undefined) return;
+    st.removed_at = h.at;
+    st.removed_code = h.code;
   }
 
   /// The workspace it was enrolled in first (cloud.json's top level), where its station-wide settings are managed;
@@ -1895,7 +2016,16 @@ export class Cloud {
     return () => this.listeners.delete(f);
   }
 
+  /// Each listener told, one apart from another: one that throws is said as an error and the rest are told all the
+  /// same, nothing thrown on. So what `update` throws is its write's alone (a frame not written, presence.ts), and a
+  /// listener never throws out of cloud.json's watch, which ended the process.
   private tell() {
-    for (const f of this.listeners) f(this.state);
+    for (const f of [...this.listeners]) {
+      try {
+        f(this.state);
+      } catch (error) {
+        log.error("cloud", "what follows cloud.json failed as it was told of a change", { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
   }
 }

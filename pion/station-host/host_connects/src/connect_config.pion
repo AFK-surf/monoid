@@ -557,6 +557,9 @@ pub fn build_connects_overview(
       "connected"
     } else if st == "Disabled" || st == "disabled" {
       "disabled"
+    } else if st == "NoTokens" || st == "no_tokens" {
+      // (slack/index.ts `state`: a connect with no tokens yet has none to connect)
+      "no_tokens"
     } else if st == "Error" || st == "error" || st == "AuthFailed" || st == "stopped_auth" {
       "error"
     } else if st == "Connecting" || st == "connecting" || st == "reconnecting" || st == "starting" {

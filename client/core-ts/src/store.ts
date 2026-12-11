@@ -65,6 +65,12 @@ const OPENED = new Set(["chat"]);
 /// for it. At most one a minute, saying how many there were and the worst of them: one a round was 1375 spans a phone
 /// sent in two hours, more than anything else it sent (2026-10-31).
 const FLUSH_HELD_MS = 50;
+/// A turn of the core's thread this long is told (`core.held`, at most one a minute as `core.flush` is): what it was
+/// doing and the statements of the most steps in it, so a wait for the core has a holder. 1:1 with
+/// pion/client-core core_runtime's held.pion.
+const HELD_MS = 100;
+/// The fingerprints of the most steps since the last one told, said beside it.
+const HELD_WINDOW_MOST = 8;
 const FLUSH_TOLD_EVERY_MS = 60_000;
 /// What an app acts on while none of its pages is in view (its notices, its icon's badge, a download ready saved, a
 /// copy between stations: the topics it watches whatever page shows): these go out then too. Derived from `topic-policy.ts`.
@@ -123,6 +129,10 @@ export class Watch {
   }
 }
 
+/// How long a page subscribed is waited on for its first value by work that waits for the first views (a database's
+/// upkeep, `firstWaits`): as long as a quiet is (db/maintenance.ts `IDLE_MS`). A value never made holds it no longer.
+export const FIRST_WAIT_MOST_MS = 30_000;
+
 type Entry = {
   topic: Topic;
   value?: Value;
@@ -156,6 +166,8 @@ type Entry = {
   openedTold?: boolean;
   /// Its subscribers told it waits on a station (Source.waits), while it has no value.
   waiting?: boolean;
+  /// When it was first seen subscribed with no first value sent (`firstWaits`): what waits on it waits so long at most.
+  askedAt?: number;
   /// Authoritative authorization and vault generations when `value`/`input`/`sent` were produced.
   authGen: number;
   vaultGen: number;
@@ -213,6 +225,13 @@ export class Store {
   #pumping = false;
   /// Background work waiting till no page waits on the store (`answered`).
   #whenAnswered: (() => void)[] = [];
+  /// A page subscribed had its first value sent, or was told it waits on a station (`firstViewsOut`).
+  #firstViewSent = false;
+  /// Work waiting for the first views (`firstViews`) or for no page waiting for its first value (`firstAnswered`): each
+  /// with what it waits for.
+  #whenFirstViews: { ready: () => boolean; go: () => void }[] = [];
+  /// When the deadline timer of those waiting goes off (`#firstWaitDeadline`), null where none is set.
+  #firstWaitTimer: number | null = null;
   #windowOpen = false;
   #soon = false;
   #held: ((topic: Topic, forUi?: boolean) => unknown) | null = null;
@@ -473,6 +492,8 @@ export class Store {
       entry.outputDirty = true;
       entry.stale = true;
       entry.waiting = false;
+      // (its first value asked anew under the new authorization: waited on its 30 s afresh, `firstWaits`)
+      entry.askedAt = undefined;
       entry.authGen = this.authGen.authGenOf(entry.topic);
       entry.vaultGen = this.authGen.vaultGenOf(entry.topic);
       entry.input.set({ mode: "derived" });
@@ -786,6 +807,9 @@ export class Store {
       entry.opening.span.cancel();
       entry.opening = undefined;
     }
+    // (a page that waited for its first gone: the first views may be out now; the next to ask waits anew)
+    if (entry.subscribers.length === 0) entry.askedAt = undefined;
+    this.#tellFirstViews();
     this.#release(topic);
   }
 
@@ -1042,6 +1066,88 @@ export class Store {
     return this.#firstPending.size > 0;
   }
 
+  /// Whether the first views are out: a page subscribed had its first value (or was told that it waits on a station,
+  /// not on this core), and no page subscribed waits for its first now. Not while nothing subscribes: a core whose
+  /// pages have not asked yet has shown nothing. A topic taken off `#firstPending` to be made, with nothing to show yet
+  /// (a database still opening), still waits for its first.
+  firstViewsOut(): boolean {
+    return this.#firstViewSent && !this.firstWaits();
+  }
+
+  /// Whether a page subscribed waits for its first value: one to be made, or one taken off `#firstPending` to be made
+  /// with nothing to show yet (a database still opening). Told it waits on a station, it waits on none of this core; one
+  /// waiting past `FIRST_WAIT_MOST_MS` is no longer waited on (a value that never comes holds nothing for good).
+  firstWaits(): boolean {
+    return this.#firstWaitEnds() !== null;
+  }
+
+  /// When the soonest of the pages subscribed and waiting for their first value stops being waited on, null where none
+  /// is (`firstWaits`).
+  #firstWaitEnds(): number | null {
+    const now = this.host.monotonicMs();
+    let soonest: number | null = null;
+    for (const entry of this.#topics.values()) {
+      if (entry.subscribers.length === 0 || entry.sent !== undefined || entry.waiting === true) continue;
+      entry.askedAt ??= now;
+      const ends = entry.askedAt + FIRST_WAIT_MOST_MS;
+      if (ends > now && (soonest === null || ends < soonest)) soonest = ends;
+    }
+    return soonest;
+  }
+
+  /// Work that waits for the first views (a database's upkeep: db/maintenance.ts `firstValues`): at once where they are
+  /// out (`firstViewsOut`), else once a first value is sent or a page waiting for one goes (told, never polled).
+  firstViews(): Effect.Effect<void> {
+    return this.#until(() => this.firstViewsOut());
+  }
+
+  /// A background step's turn where what it does may hold a page (a statement with no budget): `turn`, and then no page
+  /// subscribed waiting for its first value (`firstWaits`), told as one is sent or its page goes, never polled.
+  firstAnswered(): Effect.Effect<void> {
+    return Effect.andThen(this.turn(), this.#until(() => !this.firstWaits()));
+  }
+
+  #until(ready: () => boolean): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      if (ready()) return Effect.void;
+      return Effect.callback<void>((resume) => {
+        this.#whenFirstViews.push({ ready, go: () => resume(Effect.yieldNow) });
+        this.#firstWaitDeadline();
+      }).pipe(Effect.andThen(this.#until(ready)));
+    });
+  }
+
+  /// Those waiting for the first values told again as the soonest page waited on stops being waited on
+  /// (`FIRST_WAIT_MOST_MS`): one timer, at that time.
+  #firstWaitDeadline(): void {
+    const ends = this.#firstWaitEnds();
+    if (ends === null || (this.#firstWaitTimer !== null && this.#firstWaitTimer <= ends)) return;
+    this.#firstWaitTimer = ends;
+    // timer: deadline — a page's first value that never comes stops being waited on (nothing tells that it will not)
+    this.runner.fork(
+      laterSleep(Math.max(ends - this.host.monotonicMs(), 0)).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            if (this.#firstWaitTimer === ends) this.#firstWaitTimer = null;
+            this.#tellFirstViews();
+            if (this.#whenFirstViews.length > 0) this.#firstWaitDeadline();
+          }),
+        ),
+      ),
+    );
+  }
+
+  #tellFirstViews(): void {
+    if (this.#whenFirstViews.length === 0) return;
+    const waiting = this.#whenFirstViews;
+    this.#whenFirstViews = [];
+    for (const w of waiting) {
+      if (w.ready()) w.go();
+      else this.#whenFirstViews.push(w);
+    }
+  }
+
+
   /// Whether a page waits on the store: a first value to be made, or, while the pump runs, a change of a topic
   /// something subscribes to or watches (#nextUpdate) that it is to send in that run.
   #pagesWait(): boolean {
@@ -1071,6 +1177,7 @@ export class Store {
 
   /// No page waits on the store any more: the background work waiting for it (`answered`) goes on.
   #answered(): void {
+    this.#tellFirstViews();
     if (this.#whenAnswered.length === 0 || this.#pagesWait()) return;
     const waiting = this.#whenAnswered;
     this.#whenAnswered = [];
@@ -1172,7 +1279,35 @@ export class Store {
     return idle ? this.#updatesPending.entries().next().value : undefined;
   }
 
+  /// The turns that held the core since `core.held` was last told.
+  #heldTurns: { from: number; rounds: number; ms: number; worst: { ms: number; holder: string; top: unknown } | null } | null = null;
+
+  /// A turn that began at `t0` (`monotonicMs`) has ended, doing what `holder` names: counted when it held the core
+  /// HELD_MS or more, the statements of the most steps in it asked of the host then (a turn shorter makes nothing).
+  heldTurn(holder: () => string, t0: number): void {
+    const now = this.host.monotonicMs();
+    const held = now - t0;
+    if (held < HELD_MS || this.#tracer === null) return;
+    const first = this.#heldTurns === null;
+    const h = (this.#heldTurns ??= { from: now, rounds: 0, ms: 0, worst: null });
+    h.rounds++;
+    h.ms += held;
+    if (h.worst === null || held > h.worst.ms) h.worst = { ms: held, holder: holder(), top: this.host.sqlTurn?.(Math.ceil(held))?.top ?? [] };
+    if (!first && now - h.from < FLUSH_TOLD_EVERY_MS) return;
+    const window = (this.host.sqlMeter?.(true)?.entries ?? []).slice(0, HELD_WINDOW_MOST).map(({ fp, text, calls, steps, us }) => ({ fp, text, calls, steps, us }));
+    const span = this.#tracer.root("core.held", Kind.Internal);
+    span.set("stillfail.rounds", h.rounds);
+    span.set("stillfail.rounds_ms", Math.round(h.ms));
+    span.set("stillfail.held_ms", Math.round(h.worst!.ms));
+    span.set("stillfail.holder", h.worst!.holder);
+    span.set("stillfail.sql.turn", JSON.stringify(h.worst!.top));
+    span.set("stillfail.sql.window", JSON.stringify(window));
+    span.end();
+    this.#heldTurns = { from: now, rounds: 0, ms: 0, worst: null };
+  }
+
   #heldFor(topic: Topic, t0: number, spentFrom: Record<string, number> | null): void {
+    this.heldTurn(() => `flush:${topic.topic}`, t0);
     const now = this.host.monotonicMs();
     const held = now - t0;
     if (held < FLUSH_HELD_MS || this.#tracer === null) return;
@@ -1347,6 +1482,7 @@ export class Store {
           this.emitClient(client, gen ? { id, waiting: true, ...gen } : { id, waiting: true }, false, deviceGlobal);
         }
         now.opening?.span.set("stillfail.waiting", true);
+        this.#firstViewSent = true;
       }
       return;
     }
@@ -1398,6 +1534,8 @@ export class Store {
     } else if (sent !== undefined && sameValue(sent, value)) out = keyedOut = null;
     else out = keyedOut = whole(value);
     now.sent = value;
+    now.askedAt = undefined;
+    this.#firstViewSent = true;
     // (its first value's opening taken before it goes out: a client let go of it as it is sent ends no opening twice)
     const opening = now.opening;
     now.opening = undefined;

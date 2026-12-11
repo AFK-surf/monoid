@@ -38,6 +38,8 @@ fn watch_backup_config_fd(w : World, data : String, stop : host_runtime::CancelT
             }
             host_upkeep::refresh_station_log_config(data)
             // (config.json's managed MCP servers followed as it changes: managed-mcp.ts `syncConfig`, cheap when the same)
+            // (agentEnv's proxy too, which what the station asks for itself goes through)
+            host_upkeep::set_agent_egress(host_sessions::agent_env_egress(parts_read_json(w,data + "/config.json").unwrap_or(base_codec::json_null())))
             match mcp { Some(m) => m.config_changed(); None => () }
             let next = backup_config(w, data)
             if !base_codec::json_eq(previous, next) {

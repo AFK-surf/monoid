@@ -19,7 +19,7 @@
 // Zero PII: uses strictly fictional identities (`lin@example.com`, `ws-sessions-e2e`).
 // Safe PID hygiene: confirmed-exited PIDs are removed from cleanup sets before `after()`.
 import assert from "node:assert/strict";
-import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes, sign as cryptoSign } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -30,6 +30,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { loadAddon, type Connection, type Endpoint, type Stream } from "../src/mesh/endpoint.ts";
+import { childProcesses, psField } from "../test/child-processes.ts";
 
 const PEER_BYTES_ALPN = Buffer.from("stillfail/station/2");
 const ADMIN_ALPN = Buffer.from("stillfail/admin/1");
@@ -75,9 +76,7 @@ function readProcCmdline(pid: number): string | null {
       return null;
     }
   }
-  const r = spawnSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" });
-  if (r.status !== 0) return null;
-  const out = r.stdout.trim();
+  const out = psField(pid, "args");
   return out.length > 0 ? out : null;
 }
 
@@ -143,14 +142,8 @@ function findSessionsWorkerChildPid(parentPid: number): number | null {
     } catch {}
     return null;
   }
-  const r = spawnSync("ps", ["-eo", "pid=,ppid=,args="], { encoding: "utf8" });
-  if (r.status !== 0) return null;
-  for (const line of r.stdout.split("\n")) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
-    if (!m) continue;
-    if (Number(m[2]) === parentPid && m[3]!.includes("stillfail-pion") && m[3]!.includes("--sessions")) {
-      return Number(m[1]);
-    }
+  for (const row of childProcesses(parentPid)) {
+    if (row.command.includes("stillfail-pion") && row.command.includes("--sessions")) return row.pid;
   }
   return null;
 }

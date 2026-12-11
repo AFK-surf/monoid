@@ -113,6 +113,10 @@ export const work = {
 
 export type Work = typeof work;
 
+/// Whether a step of what a database keeps up (db/maintenance.ts `Maint`) runs now: its statements are of none of what a
+/// page asked, each bounded by its budget, so a test of what a page reads counts them apart (`maintStatements`).
+export const maintaining = { now: false, steps: 0 };
+
 /// What was only looked at, to find it as it was: one comparison an item, so it follows how much is held, as a change's
 /// `work` must not. Counted apart, for tests to hold: a change of one chat told by a station that makes its list looks
 /// at none of it (test/rows-changed.test.ts).

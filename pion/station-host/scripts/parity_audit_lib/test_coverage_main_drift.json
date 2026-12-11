@@ -1,7 +1,7 @@
 {
  "track": "Main-Drift-11300-11267-11349-11314",
- "scope": "station/test/{comma-auto-mcp,hub-stream-content-length,person-presence-fork,vault-mine,vault-mine-own,vault-mine-authors-bounded}.test.ts",
- "total": 6,
+ "scope": "station/test/{comma-auto-mcp,hub-stream-content-length,person-presence-fork,vault-mine,vault-mine-own,vault-mine-authors-bounded,cut-off-last}.test.ts",
+ "total": 7,
  "entries": [
   {
    "ts_file": "station/test/comma-auto-mcp.test.ts",
@@ -108,7 +108,7 @@
   },
   {
    "ts_file": "station/test/vault-mine.test.ts",
-   "status": "ported_new",
+   "status": "partial",
    "pion_tests": [
     {
      "file": "pion/station-host/host_vault/src/vault_mine_test.pion",
@@ -223,7 +223,9 @@
     "pion/station-host/host_vault/src/mine.pion, locked_use.pion, handover.pion: an approval for all its owner's chats whose item or vault stopped sharing so goes on as an ordinary grant of its own chat (mine cleared as it is used or rechecked, carried without it), as secrets.ts `current` deletes grant.mine; it had kept mine (no reuse followed from it, its mineRev already refused that).",
     "pion/station-host/host_vault/src/mine.pion: a reused grant whose item's listing no longer gives it for the chat, by its mode, to its hosts (secrets.ts #mineFits) is ended by the item write's recheck_locked at once, not only at its next use."
    ],
-   "missing_assertions": [],
+   "missing_assertions": [
+    "#11527 (cb7025c415), vault-mine.test.ts:626 'secret_list says mine only where this chat's request would be offered it': a chat moved here from another station, started by the same person, has secret_list list its GitHub item mine === false; vault_mine_more_parity_test passes no moved session to the listing, and vault_mine_test's moved case goes through a use, not the listing"
+   ],
    "notes": "Every Node case, assertion by assertion: mine true or absent; offered only when every condition holds (card.vault.mine: vault_signin_parity_test); approved only as offered; reuse at once with no card, the request reused and audited, one vaultReused line in the chat and the chat told (vault_reused_notice_test), secret_run's own grant by the same device; no reuse across members, people, modes or hosts; a reused grant a source once the first is archived; item/vault no longer shared or tightened: reused grants end, the approval its own chat's (mine cleared, carried so); sharing off and on by the store in one go or by plain SQL; handover carry; idle outliving its source and fixed capped; revocations table 8 objects made once, mineRev kept, unread or missing; moved/led/told chats, moved after reuse. The revocations DDL being both stations' words is the Node test reading schema.pion. Where Node and this host differ on purpose: after the item's lasts, modes or hosts are tightened, Node's keeper leaves the approving chat's own non-browser grant usable (vault-mine.test.ts 367); here every vault grant's use is checked against the listing as it is now (locked_use.pion current_listing, older than #11314), so that grant stays held and approved for all the owner's chats but is refused at use, as vault_mine_more_parity_test asserts."
   },
   {
@@ -287,6 +289,19 @@
    "bugs_fixed": [],
    "missing_assertions": [],
    "notes": "station_store::agent_writers_of on the station's own store: other sessions' agents in messages and letters (no notice, person or other chat), at most as asked, none for a session in more chats; AGENT_WRITER_NEXT_SQL a primary-key seek, AGENT_THREADS_SQL by thread_sessions_session, its seeks counted (sql_db query observer) the same for 30 and 2 030 messages and at most most + 2 past most; triggers keep it through added, changed, moved and deleted rows; an older store answers none until copied in steps, a write meanwhile kept. The statement identity with agent-writers.ts is the Node test reading agent_writers.pion."
+  },
+  {
+   "ts_file": "station/test/cut-off-last.test.ts",
+   "status": "ported_new",
+   "pion_tests": [
+    {
+     "file": "pion/station-host/host_sessions/src/cut_off_kept_test.pion",
+     "test": "cut_off_kept: offered after a second restart until let be, again for a later cut off, with what it was doing"
+    }
+   ],
+   "bugs_fixed": [],
+   "missing_assertions": [],
+   "notes": "store.ts CUT_OFF_LAST and host_sessions cut_off_kept.pion the same text: the cut-off session's own agent's last words by the time it was cut off (whitespace folded), never another agent's of the chat they share (s-other), nor what it said after."
   }
  ]
 }

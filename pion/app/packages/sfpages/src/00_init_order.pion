@@ -778,6 +778,8 @@ let news_gone : signals::Signal[Option[codec::Json]] = signals::signal(Option::N
 // origin: changelog.mbt:13:1:48:48
 let monoid_hint_gone : signals::Signal[Bool] = signals::signal(false)
 
+let monoid_mixed_gone : signals::Signal[Bool] = signals::signal(false)
+
 // origin: changelog.mbt:40:1:29:29
 let news_lines_most : Int = 3
 
@@ -1404,6 +1406,9 @@ let now_words_hot : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, wrap=f
 // origin: chat_rows.mbt:150:1:38:38
 let activity_clock : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, wrap=false)
 
+// The clock of an agent's line where its step may be stuck: amber, as a mark that waits on someone.
+let activity_clock_stuck : ui::TextStyle = ui::text_style(size=.Meta, color=.WarnInk, wrap=false)
+
 // origin: chat_rows.mbt:155:1:33:33
 fn activity_stop() -> ui::Style {
   css_kept(102, "w=S6 h=S6 radius=Full align=ACenter justify=JCenter")
@@ -1449,6 +1454,7 @@ let landing : LandingState = LandingState::{
   leaving: signals::signal(false, same=fn(a, b) { a == b }),
   leave_error: signals::signal("", same=fn(a, b) { a == b }),
   code: ui::Field::new(),
+  signed_in_here: signals::signal(false, same=fn(a, b) { a == b }),
 }
 
 // origin: composer.mbt:166:1:29:29
@@ -4593,6 +4599,26 @@ fn ls_bar() -> ui::Style {
 // origin: local_station.mbt:572:1:31:31
 let ls_warn : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Medium, color=.Danger, w=ui::Len::Full)
 
+// new_chat_node.pion: a new chat's one thing to do next and what is beside it, along a line in the middle
+fn new_first_acts() -> ui::Style {
+  css_kept(1639, "row gap=S2 align=ACenter justify=JCenter")
+}
+
+// new_chat_node.pion new_blocked_node: this machine's own logins offered across the column, 添加 Profile under them
+fn new_offers_column() -> ui::Style {
+  css_kept(1640, "w=Full gap=S3 align=ACenter")
+}
+
+// local_station.pion local_failed_node: 重试 and 打开日志 along a line under what went wrong
+fn ls_failed_acts() -> ui::Style {
+  css_kept(1637, "row w=Full pt=S1 gap=S2 align=ACenter")
+}
+
+// local_station.pion local_ready_node: what comes next under the card, its words over 开始对话
+fn ls_ready() -> ui::Style {
+  css_kept(1638, "w=Full pt=S6 gap=S3 align=AStart")
+}
+
 // origin: local_station.mbt:577:1:31:31
 fn ls_dot_room() -> ui::Style {
   style_kept(445, fn() { ui::style(w=sf::dot_size) })
@@ -6194,6 +6220,49 @@ let restart_card_item : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted,
 
 // origin: news_node.mbt:548:1:45:45
 let restart_card_item_lit : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading=.L5, wrap=false, max_lines=1, w=.Cut)
+
+// A chat cut off's own take-up and let-be, under its words, from its start.
+fn restart_card_item_head() -> ui::Style {
+  css_kept(1644, "row w=Full gap=S2 align=ACenter")
+}
+
+// A chat cut off's take-up or let-be: a quiet word, its press room round it.
+fn restart_card_item_act() -> ui::Style {
+  css_kept(1645, "py=S0_5")
+}
+
+// Under a chat cut off's card's acts: its chats, from the body's inset, below the acts.
+fn restart_card_list_room() -> ui::Style {
+  css_kept(1646, "w=Full px=S4 pb=S3")
+}
+
+// How high a card's list of chats cut off goes before it scrolls: some six of them.
+let restart_card_list_most : Double = 264.0
+
+let restart_card_act : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L5, wrap=false)
+
+let restart_card_act_lit : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading=.L5, wrap=false)
+
+// A sub-chat at work's clock at its line's end: kept whole, the line before it giving way.
+fn subchat_clock_box() -> ui::Style {
+  css_kept(1643, "row pl=S2 pr=S2 align=ACenter")
+}
+
+// A sub-chat at work's clock: quiet, as a row's time is.
+let subchat_clock : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, wrap=false)
+
+// A chat cut off's line in its card: what opens it, then its own take-up and let-be.
+fn restart_card_item_line() -> ui::Style {
+  css_kept(1641, "w=Full gap=S0")
+}
+
+// What opens a chat cut off: its name over what it was doing, taking what its own buttons leave.
+fn restart_card_item_text() -> ui::Style {
+  style_kept(1642, fn() { ui::css("py=S0_5").then(ui::style(w=sf::grow)) })
+}
+
+// What a chat cut off was doing and when, under its name.
+let restart_card_item_meta : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, leading=.L4_75, wrap=false, max_lines=1, w=.Cut)
 
 // origin: news_node.mbt:552:1:41:41
 let restart_card_more : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, leading=.L4_75, w=ui::Len::Full)

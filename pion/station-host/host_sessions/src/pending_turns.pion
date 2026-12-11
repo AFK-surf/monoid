@@ -651,6 +651,7 @@ fn deliver_pending_with(
   on_start_turn : (InputBatch, Map[String, base_codec::Json], String, base_codec::Json, Option[String], String, PendingInput, String) -> Result[Bool, String],
   now_ms : Int64,
   on_files_kick~ : Option[(Map[String, base_codec::Json]) -> Bool] = None,
+  on_login~ : Option[(Map[String, base_codec::Json]) -> Option[ClaudeLogin]] = None,
 ) -> Result[Unit, String] {
   let batches = cap_order_batches(db, owner, deliver_pending_prepare(db, owner, on_legacy_prep)?)
   for batch in batches {
@@ -670,6 +671,12 @@ fn deliver_pending_with(
     let prof_id = text_column(row, "profile")
     let pinned = sql_db::row_val(row, "profile_pinned") is Num(n, _) && n != 0.0
     if running.is_none() && !on_idle_ready(row, key, rt, prof_id, pinned) { continue }
+    // (a turn to start on a local Claude login being read is not made: its messages wait for the login, given as it is
+    // read, actor.pion `ClaudeHanded`; the login looked at here is the one its start is made with, deliver_pending)
+    match (running, on_login) {
+      (None, Some(look)) => match look(row) { Some(LoginWaiting) => continue; _ => () }
+      _ => ()
+    }
     let keyarg = base_codec::json_str(key)
     let row_connect = text_column(row, "connect")
     let row_ws = text_column(row, "ws")
@@ -778,6 +785,8 @@ fn preturn_prepare_turn(
 }
 
 fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None) -> Result[Unit,String] {
+  // (each session's local Claude login as `on_login` looked at it, the one its start is then made with: never read twice)
+  let looked : Map[String, ClaudeLogin] = Map::new()
   deliver_pending_with(
     db,
     owner,
@@ -815,7 +824,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       e.app.gen().counters.now = now
       e.store("startTurnFor", [base_codec::json_str(turn), keyarg, base_codec::json_str(kind), by])?
       if thawing.is_some() { consume_restore_error(key) }
-      match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep) }) {
+      match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep, login=looked.get(key)) }) {
         Err(err) => {
           let tid_live = match batch.live_thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
           if thawing.is_none() && handle_open_failure_failover(Some(w), Some(s), e, db, owner, row, key, turn, prompt, err, Some(pending), tid_live, batch.trigger_ts, owner.wall_ms(w)) { return Ok(true) }
@@ -838,5 +847,10 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     },
     owner.wall_ms(w),
     on_files_kick=Some(fn(row : Map[String, base_codec::Json]) -> Bool { files_kick(w, s, owner, row) }),
+    on_login=Some(fn(row : Map[String, base_codec::Json]) -> Option[ClaudeLogin] {
+      let got = local_claude_login_now(w, owner, row)
+      match got { Some(l) => looked.set(text_column(row, "key"), l); None => { let _ = looked.remove(text_column(row, "key")) } }
+      got
+    }),
   )
 }
