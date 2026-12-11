@@ -370,6 +370,7 @@ test "move-db parity: ember to chat normalization, idempotent duplicate ts, and 
     last_active_at: at,
     ws: Some("ws-home"),
     told_notes: 0L,
+    profile_pinned: None, profiles: None, runtime_session_id: None, fast: None, context: None, speed: None, tui: false,
   }) { Ok(_) => (); Err(e) => panic(e.message) }
 
   let tid1 = match writer.ensure_thread("ember", "CHAT", "1700000000.000000", Some("seeded test 0"), Some("alice@example.test"), at) {

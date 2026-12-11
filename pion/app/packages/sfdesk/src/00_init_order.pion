@@ -100,6 +100,24 @@ let att_dismiss_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted,
 // origin: attention.mbt:763:1:44:44
 let att_dismiss_on_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading=.L4_75, wrap=false)
 
+// origin: attention.pion (a card's answers in its row, under its line, from where its title starts)
+fn att_quick_row() -> ui::Style {
+  css_kept(130, "row gap=S2 pt=S2 pb=S0_5")
+}
+
+// origin: attention.pion (an answer: a pill as tall as a finger needs, on the tint; pressed, on the stronger tint)
+fn att_quick() -> ui::Style {
+  css_kept(131, "px=S3 py=S1_5 radius=Full bg=Tint align=ACenter justify=JCenter")
+}
+
+// origin: attention.pion
+fn att_quick_on() -> ui::Style {
+  style_kept(132, fn() { att_quick().then(ui::css("bg=TintStrong")) })
+}
+
+// origin: attention.pion
+let att_quick_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Fg, leading=.L4_75, wrap=false)
+
 // origin: attention.mbt:768:1:28:28
 fn att_foot() -> ui::Style {
   css_kept(9, "row w=Full gap=S3 px=S4 pt=S3 pb=S1")

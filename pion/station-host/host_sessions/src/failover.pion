@@ -569,15 +569,14 @@ fn maybe_failover_before_turn_with_config(
   }
   match next_res {
     Ok((next_rt, next_p)) if next_rt != rt || next_p.id != prof_id => {
-      let changed = db.run(
-        "UPDATE sessions SET runtime=?1, profile=?2, runtime_session_id=NULL WHERE key=?3 AND profile=?4 AND profile_pinned=0 AND archived_at IS NULL",
-        [base_codec::json_str(next_rt), base_codec::json_str(next_p.id), base_codec::json_str(key), base_codec::json_str(prof_id)],
-      )
+      let changed = if next_rt != rt {
+        switch_session_runtime(db, cfg, key, row, next_rt, next_p.id, now_ms, from=Some(prof_id))
+      } else {
+        switch_session_profile(db, key, row, next_p.id, from=Some(prof_id))
+      }
       match changed {
         Ok(1) => {
-          row.set("runtime", base_codec::json_str(next_rt))
-          row.set("profile", base_codec::json_str(next_p.id))
-          row.set("runtime_session_id", base_codec::json_null())
+          row_switched(db, key, row, next_rt, next_p.id)
           match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
           owner.borrow.release_slot(key); if station_drivers::billed_per_use(next_p) { cloud_notify_billed_fallback_for(w_opt, db, cfg, owner, key, ws, rt, prof_id, next_rt, next_p, now_ms) }
           post_run_switch_notice(w_opt, db, owner.data, key, rt, prof_id, profile_label_in_cfg(cfg, prof_id), next_rt, next_p.id, profile_label_in_cfg(cfg, next_p.id), now_ms)
@@ -860,34 +859,23 @@ fn commit_account_switch_tx(
       Some(r) => r
       None => return Err(sql_db::SqlError::{ code: 0, message: "not_eligible" })
     }
+    // (the runtime session it leaves kept, recorded with the account it ran on: its next start goes on afresh,
+    // told to read back, as `starts_afresh_for` reads that record, session_context.pion)
     let leaving_id = text_column(row, "runtime_session_id")
+    if leaving_id != "" { let _ = station_store::ran_in(t, key, leaving_id, Some(from_profile), now_ms)? }
     let row_runtime = text_column(row, "runtime")
-    let target_runtime = match next_runtime { Some(rt) if rt != "" => rt; _ => row_runtime }
-    let afresh_note = if leaving_id == "" {
-      None
-    } else {
-      let _ = t.run(
-        "INSERT INTO runtime_sessions (session_key,id,profile,at,runtime) VALUES (?1,?2,?3,?4,?5) ON CONFLICT (session_key,id) DO NOTHING",
-        [target, base_codec::json_str(leaving_id), base_codec::json_str(from_profile), sql_db::int64_to_json(now_ms), base_codec::json_str(row_runtime)],
-      )?
-      starts_afresh_for(t, key, leaving_id, target_runtime, next, Some(from_profile))
-    }
     let changed = match next_runtime {
-      Some(rt) if rt != "" && rt != row_runtime =>
-      t.run(
-        "UPDATE sessions SET runtime=?1,profile=?2,runtime_session_id=NULL WHERE key=?3 AND profile=?4 AND profile_pinned=0 AND archived_at IS NULL",
-        [base_codec::json_str(rt), base_codec::json_str(next), target, base_codec::json_str(from_profile)],
-      )?
-      _ =>
-      t.run(
-        "UPDATE sessions SET profile=?1,runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL",
-        [base_codec::json_str(next), target, base_codec::json_str(from_profile)],
-      )?
+      Some(rt) if rt != "" && rt != row_runtime => {
+        let cfg = match failover_disk_json(None, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+        switch_session_runtime(t, cfg, key, row, rt, next, now_ms, from=Some(from_profile))?
+      }
+      _ => switch_session_profile(t, key, row, next, from=Some(from_profile))?
     }
     if changed != 1 {
       return Err(sql_db::SqlError::{ code: 0, message: "not_changed" })
     }
-    Ok((row, afresh_note))
+    row_switched(t, key, row, match next_runtime { Some(rt) if rt != "" => rt; _ => row_runtime }, next)
+    Ok((row, None))
   })
   let (row, afresh_note) = match tx_res {
     Ok(v) => v
@@ -895,12 +883,6 @@ fn commit_account_switch_tx(
   }
   told_session(owner, key)
   owner.read_back.set(key, true)
-  match next_runtime {
-    Some(rt) if rt != "" => row.set("runtime", base_codec::json_str(rt))
-    _ => ()
-  }
-  row.set("profile", base_codec::json_str(next))
-  row.set("runtime_session_id", base_codec::json_null())
   Some((row, afresh_note))
 }
 

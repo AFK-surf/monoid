@@ -769,12 +769,16 @@ fn new_chat_with_mkdir(t : sql_db::Db, data : String, title_text : String, creat
   let keyarg = base_codec::json_str(key)
   let wd = data+"/sessions/chat/"+id+"/workspace"
   let title = base_codec::json_str(title_text)
-  let _ = t.run("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember',?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,?11)",[keyarg,title,creator,runtime,profile,model,effort,base_codec::json_str(wd),base_codec::json_str(token),at,workspace])?
+  // (lifecycle.ts `newSession`: one of the station's own chats, of every thread it is in)
+  station_store::insert_session_in(t, station_store::NewSession::{
+    ..station_store::new_session(key, station_store::STILLFAIL_CONNECT, "all", jtext(runtime), jtext(profile), wd, token, now, told_now()),
+    title: optional(title_text.trim()), created_by: row_text(creator), model: row_text(model), effort: row_text(effort), ws: row_text(workspace),
+  })?
   let seq = match t.first("SELECT COALESCE(MAX(id),0)+1 next FROM threads",[])? { Some(row) => row_id(row,"next")?; None => 1L }
   let ts = base_codec::json_str(station_store::format_message_ts(now,seq))
   let row = match t.first("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT',?1,?2,?3,?4,?5) RETURNING id",[ts,title,creator,at,keyarg])? { Some(r) => r; None => return Err(reject("could not open thread")) }
   let thread = row_id(row,"id")?
-  let _ = station_store::join_thread(t,thread,key,"ember",now)?
+  let _ = station_store::join_thread(t,thread,key,station_store::STILLFAIL_CONNECT,now)?
   if !mkdir_fn(wd) { return Err(reject("could not create chat workspace")) }
   Ok((key,thread))
 }
