@@ -1362,7 +1362,8 @@ export class Remote {
       }
       const workspace = text(request, "workspace");
       if (text(request, "method") === "describe") {
-        const described = await this.bus.ask(remote.hostId, { method: "describe", workspace });
+        // (work asked of the sandbox by name wakes its host: `wake` kept)
+        const described = await this.bus.ask(remote.hostId, { method: "describe", workspace, ...(request?.wake === true ? { wake: true } : {}) });
         const want = remote.name.toLowerCase();
         const found = this.advertisedSandboxes(remote.hostId, remote.hostId, described).find((s) => s.name.toLowerCase() === want);
         if (found === undefined) throw new Refused(`Colab sandbox ${remote.name} is not available on station ${remote.hostId}`);

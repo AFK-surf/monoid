@@ -1136,7 +1136,7 @@ pub fn RemoteCtx::sync_of_k(
       self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
         let start_sync = fn() -> Unit {
           (self.dirsync.sync_dir_k)(
-            self.remote_host(),
+            self.work_host(),
             station,
             workspace,
             session,
@@ -1489,32 +1489,44 @@ pub fn RemoteCtx::tool_k(
                 ])
                 if tool != "station_task" {
                   let root = sessions_core::field_of(row, "workspace")
-                  self.rnode_k(
-                    "stationFile",
-                    [sessions_core::jstr(station), req_obj, args, root],
-                    fn(fex : effect::Exit[base_codec::Json]) -> Unit {
-                      match fex {
-                        effect::Exit::Failed(e) => {
-                          let root_text = match root {
-                            base_codec::Json::Str(r) => r
-                            _ => ""
+                  // (its bytes go by iroh, which wakes nobody: a station asleep is woken first, and one that cannot be
+                  // reached answers with why before any transfer)
+                  let req_obj = req_obj
+                  let wake = base_codec::json_obj([("method", sessions_core::jstr("describe")), ("workspace", sessions_core::jstr(workspace))])
+                  self.work_k(station, wake, fn(woke : effect::Exit[base_codec::Json]) -> Unit {
+                    match woke {
+                      effect::Exit::Interrupted => { k(effect::Exit::Interrupted); return }
+                      // (a station that could not be woken says why: `wake_failed`, `timeout`, `sleeping`)
+                      effect::Exit::Failed(e) => { k(effect::Exit::Failed(e)); return }
+                      effect::Exit::Succeeded(_) => ()
+                    }
+                    self.rnode_k(
+                      "stationFile",
+                      [sessions_core::jstr(station), req_obj, args, root],
+                      fn(fex : effect::Exit[base_codec::Json]) -> Unit {
+                        match fex {
+                          effect::Exit::Failed(e) => {
+                            let root_text = match root {
+                              base_codec::Json::Str(r) => r
+                              _ => ""
+                            }
+                            let said = file_advice(
+                              sessions_core::error_message(e),
+                              sessions_core::text_of(args, "station"),
+                              key,
+                              sessions_core::text_of(args, "direction"),
+                              root_text,
+                            )
+                            match said {
+                              Some(m) => k(effect::Exit::Failed(with_message(e, m)))
+                              None => k(fex)
+                            }
                           }
-                          let said = file_advice(
-                            sessions_core::error_message(e),
-                            sessions_core::text_of(args, "station"),
-                            key,
-                            sessions_core::text_of(args, "direction"),
-                            root_text,
-                          )
-                          match said {
-                            Some(m) => k(effect::Exit::Failed(with_message(e, m)))
-                            None => k(fex)
-                          }
+                          _ => k(fex)
                         }
-                        _ => k(fex)
-                      }
-                    },
-                  )
+                      },
+                    )
+                  })
                   return
                 }
                 let valid_action = action == "prepare" ||
@@ -1535,7 +1547,7 @@ pub fn RemoteCtx::tool_k(
                   if action == "clean" {
                     req_obj = with_field(req_obj, "mirror", sessions_core::field_of(args, "mirror"))
                   }
-                  self.ask_k(station, req_obj, k)
+                  self.work_k(station, req_obj, k)
                   return
                 }
                 req_obj = with_field(req_obj, "lines", sessions_core::field_of(args, "lines"))
@@ -1569,7 +1581,7 @@ pub fn RemoteCtx::tool_k(
                   self.tool_start_k(workspace, session, station, key, req_obj, prepared, prepared_name, k)
                   return
                 }
-                self.ask_k(station, req_obj, k)
+                self.work_k(station, req_obj, k)
               }
               if !session_action {
                 self.record_use_k(workspace, session, station, fn(uex : effect::Exit[base_codec::Json]) -> Unit {
@@ -1644,7 +1656,7 @@ fn RemoteCtx::tool_prepare_k(
                     }
                     None => ()
                   }
-                  self.ask_k(station, req_obj, fn(aex) {
+                  self.work_k(station, req_obj, fn(aex) {
                     bind_k(aex, k, fn(answer) {
                       self.read_json_k(prepared, fn(rex) {
                         bind_k(rex, k, fn(cur) {
@@ -1706,7 +1718,7 @@ fn RemoteCtx::tool_prepare_k(
               }
               if has_dir || small {
                 let dreq = base_codec::json_obj([("method", sessions_core::jstr("describe")), ("workspace", sessions_core::jstr(workspace))])
-                self.ask_k(station, dreq, fn(dex) { bind_k(dex, k, after_describe) })
+                self.work_k(station, dreq, fn(dex) { bind_k(dex, k, after_describe) })
               } else { after_describe(base_codec::json_null()) }
             })
           })
@@ -1783,7 +1795,7 @@ fn RemoteCtx::tool_start_k(
                 let base = self.rbasename(path)
                 let push_ref = if base.length() >= 5 { base.slice(0, base.length() - 5) } else { base }
                 let start_req = with_field(req_obj, "push", sessions_core::jstr(push_ref))
-                self.ask_k(station, start_req, fn(aex : effect::Exit[base_codec::Json]) -> Unit {
+                self.work_k(station, start_req, fn(aex : effect::Exit[base_codec::Json]) -> Unit {
                   match aex {
                     effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                     effect::Exit::Succeeded(answer) => {
