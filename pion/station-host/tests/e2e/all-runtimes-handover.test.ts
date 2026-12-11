@@ -402,7 +402,7 @@ test("every runtime's turn under way handed Node → Pion → Pion → Node goes
         }));
         assert.equal((await s.ask("POST", "/sessions", { runtime: "acp" })).status, 400, "require a profile when two are available");
         assert.equal((await s.ask("POST", "/sessions", { runtime: "acp", profile: profile.id, profiles: ["pacp"] })).status, 400);
-        const started = await s.ask("POST", "/sessions", { runtime: "acp", profile: profile.id });
+        const started = await s.ask("POST", "/sessions", { runtime: "acp", profile: profile.id, title: "ACP stdio" });
         assert.equal(started.status, 200, started.text);
         const key = started.json.key;
         const thread = started.json.thread?.id ?? started.json.thread?.thread?.id;
