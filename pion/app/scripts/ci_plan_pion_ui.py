@@ -176,8 +176,9 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
             if p == "pion/client-core/test/shell-contract-parity.test.mjs":
                 out["ui_check"] = True
         elif p.startswith("pion/station/packages/sqlite_ffi/"):
-            # (linked by parity_cli/sqlite_shell in client_core_test and by pion/fullstack, not the app or hosts)
+            # (linked by parity_cli/sqlite_shell in client_core_test/client_core_contract and by pion/fullstack, not the app or hosts)
             out["client_core_test"] = True
+            out["client_core_contract"] = True
         elif p.startswith(CLIENT_CORE_PREFIXES):
             out["ui_check"] = True
             out["host"] = True

@@ -1713,3 +1713,22 @@ exit 1
   assert.match(waitLog, /pipeline\.yml\/runs\?head_sha=prhead111&event=push&per_page=5/);
   assert.doesNotMatch(waitLog, /mergecommit999/);
 });
+
+test("pion-station-main.yml and pion-station.yml pin pull_request actions/checkout@v5 ref to head.sha", () => {
+  const expectedRef = "ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}";
+  for (const [name, minCount] of [
+    ["pion-station-main.yml", 12],
+    ["pion-station.yml", 9],
+  ] as const) {
+    const wf = readFileSync(join(root, ".github/workflows", name), "utf8");
+    const lines = wf.split("\n");
+    let count = 0;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i]!.trim() !== "- uses: actions/checkout@v5") continue;
+      count++;
+      assert.equal(lines[i + 1]?.trim(), "with:", `${name}:${i + 1} actions/checkout@v5 must declare with:`);
+      assert.equal(lines[i + 2]?.trim(), expectedRef, `${name}:${i + 1} actions/checkout@v5 must pin PR ref to head.sha`);
+    }
+    assert.ok(count >= minCount, `${name}: expected >= ${minCount} actions/checkout@v5 steps, got ${count}`);
+  }
+});

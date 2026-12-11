@@ -115,11 +115,11 @@ class PlanPionUiTest(unittest.TestCase):
             {k: k in ("client_core_test", "client_core_contract", "ui_check") for k in ALL_KEYS},
         )
 
-    def test_sqlite_ffi_runs_client_core_test_and_fullstack_only(self) -> None:
+    def test_sqlite_ffi_runs_client_core_and_fullstack_only(self) -> None:
         res = plan_paths(["pion/station/packages/sqlite_ffi/native/station_sqlite.c"])
         self.assertEqual(
             res,
-            {k: k in ("client_core_test", "fullstack") for k in ALL_KEYS},
+            {k: k in ("client_core_test", "client_core_contract", "fullstack") for k in ALL_KEYS},
         )
 
     def test_plugin_protocol_and_registry_run_the_app_suites_too(self) -> None:
