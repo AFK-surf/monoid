@@ -1,0 +1,171 @@
+**********************
+PowerShell transcript start
+Start time: 20261211051411
+Username: runnervm97w80\runneradmin
+RunAs User: runnervm97w80\runneradmin
+Configuration Name: 
+Machine: runnervm97w80 (Microsoft Windows NT 10.0.26100.0)
+Host Application: C:\Program Files\PowerShell\7\pwsh.dll -command . 'D:\a\_temp\75ba4f20-620a-4889-bb74-c7222f4a38d2.ps1'
+Process ID: 4808
+PSVersion: 7.6.10
+PSEdition: Core
+GitCommitId: 7.6.10
+OS: Microsoft Windows 10.0.26100
+Platform: Win32NT
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1, 6.0, 7.0
+PSRemotingProtocolVersion: 2.4
+SerializationVersion: 1.1.0.1
+WSManStackVersion: 3.0
+**********************
+setup exit 0
+exe C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta\releases\14231\youdid.wtf.exe
+cdb C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe
+job state Running
+
+  Id Name       StartTime
+  -- ----       ---------
+5940 youdid.wtf 12/11/2026 5:14:21 AM
+===== cdb
+
+************* Preparing the environment for Debugger Extensions Gallery repositories **************
+   ExtensionRepository : Implicit
+   UseExperimentalFeatureForNugetShare : true
+   AllowNugetExeUpdate : true
+   NonInteractiveNuget : true
+   AllowNugetMSCredentialProviderInstall : true
+   AllowParallelInitializationOfLocalRepositories : true
+
+   EnableRedirectToV8JsProvider : false
+
+   -- Configuring repositories
+      ----> Repository : LocalInstalled, Enabled: true
+      ----> Repository : UserExtensions, Enabled: true
+
+>>>>>>>>>>>>> Preparing the environment for Debugger Extensions Gallery repositories completed, duration 0.015 seconds
+
+************* Waiting for Debugger Extensions Gallery to Initialize **************
+
+>>>>>>>>>>>>> Waiting for Debugger Extensions Gallery to Initialize completed, duration 0.235 seconds
+   ----> Repository : UserExtensions, Enabled: true, Packages count: 0
+   ----> Repository : LocalInstalled, Enabled: true, Packages count: 30
+
+Microsoft (R) Windows Debugger Version 10.0.26100.9457 AMD64
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+CommandLine: C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta\releases\14231\youdid.wtf.exe
+
+************* Path validation summary **************
+Response                         Time (ms)     Location
+Deferred                                       srv*
+Symbol search path is: srv*
+Executable search path is: 
+
++------------------------------------------------------------------------+
+| This target supports Hardware-enforced Stack Protection. A HW based    |
+| "Shadow Stack" may be available to assist in debugging and analysis.   |
+| See aka.ms/userhsp for more info.                                      |
+|                                                                        |
+| dps @ssp                                                               |
+|                                                                        |
++------------------------------------------------------------------------+
+
+ModLoad: 00007ff6`17fd0000 00007ff6`1b6aa000   stillfail.exe
+ModLoad: 00007ffd`06d40000 00007ffd`06fa4000   ntdll.dll
+ModLoad: 00007ffd`05040000 00007ffd`05109000   C:\Windows\System32\KERNEL32.DLL
+ModLoad: 00007ffd`04340000 00007ffd`0472c000   C:\Windows\System32\KERNELBASE.dll
+ModLoad: 00007ffd`00490000 00007ffd`0052e000   C:\Windows\SYSTEM32\apphelp.dll
+ModLoad: 00007ffd`05330000 00007ffd`053ae000   C:\Windows\System32\WS2_32.dll
+ModLoad: 00007ffd`03f90000 00007ffd`040db000   C:\Windows\System32\ucrtbase.dll
+ModLoad: 00007ffc`cf140000 00007ffc`cf3bf000   C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta\releases\14231\ghostty-vt.dll
+ModLoad: 00007ffd`053c0000 00007ffd`054d8000   C:\Windows\System32\RPCRT4.dll
+ModLoad: 00007ffd`063e0000 00007ffd`06577000   C:\Windows\System32\ole32.dll
+ModLoad: 00007ffd`03d20000 00007ffd`03d4a000   C:\Windows\SYSTEM32\bcrypt.dll
+ModLoad: 00007ffd`04740000 00007ffd`047e3000   C:\Windows\System32\msvcp_win.dll
+ModLoad: 00007ffd`05550000 00007ffd`055f7000   C:\Windows\System32\sechost.dll
+ModLoad: 00007ffd`06a60000 00007ffd`06a8b000   C:\Windows\System32\GDI32.dll
+ModLoad: 00007ffd`04310000 00007ffd`04337000   C:\Windows\System32\win32u.dll
+ModLoad: 00007ffd`047f0000 00007ffd`0491d000   C:\Windows\System32\gdi32full.dll
+ModLoad: 00007ffd`06080000 00007ffd`06245000   C:\Windows\System32\USER32.dll
+ModLoad: 00007ffd`04cb0000 00007ffd`05037000   C:\Windows\System32\combase.dll
+ModLoad: 00007ffd`057a0000 00007ffd`05ef2000   C:\Windows\System32\SHELL32.dll
+ModLoad: 00007ffd`041a0000 00007ffd`0430a000   C:\Windows\System32\wintypes.dll
+ModLoad: 00007ffd`04930000 00007ffd`04aad000   C:\Windows\System32\CRYPT32.dll
+ModLoad: 00007ffd`06b00000 00007ffd`06bb5000   C:\Windows\System32\ADVAPI32.dll
+ModLoad: 00007ffd`01e90000 00007ffd`01ec0000   C:\Windows\SYSTEM32\dwmapi.dll
+ModLoad: 00007ffd`06bc0000 00007ffd`06c69000   C:\Windows\System32\msvcrt.dll
+ModLoad: 00007ffd`06a90000 00007ffd`06af7000   C:\Windows\System32\SHLWAPI.dll
+ModLoad: 00007ffd`00300000 00007ffd`00426000   C:\Windows\SYSTEM32\WINHTTP.dll
+ModLoad: 00007ffd`056c0000 00007ffd`05799000   C:\Windows\System32\OLEAUT32.dll
+ModLoad: 00007ffc`c9070000 00007ffc`c93f1000   C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta\releases\14231\stillfail_engine.dll
+ModLoad: 00007ffd`06590000 00007ffd`065c1000   C:\Windows\System32\IMM32.dll
+ModLoad: 00007ffc`bcf60000 00007ffc`bd17a000   C:\Windows\SYSTEM32\MFPlat.DLL
+ModLoad: 00007ffd`051a0000 00007ffd`05293000   C:\Windows\System32\shcore.dll
+ModLoad: 00007ffc`c7b70000 00007ffc`c9068000   C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta\releases\14231\stillfail_shell.dll
+ModLoad: 00007ffd`040e0000 00007ffd`0418c000   C:\Windows\System32\bcryptprimitives.dll
+ModLoad: 00007ffc`fe340000 00007ffc`fe56f000   C:\Windows\SYSTEM32\WindowsCodecs.dll
+ModLoad: 00007ffc`fecc0000 00007ffc`fef22000   C:\Windows\SYSTEM32\d3d11.dll
+ModLoad: 00007ffc`fe580000 00007ffc`fe9ff000   C:\Windows\SYSTEM32\D3DCOMPILER_47.dll
+ModLoad: 00007ffc`fef30000 00007ffc`ff56b000   C:\Windows\SYSTEM32\d2d1.dll
+ModLoad: 00007ffc`deef0000 00007ffc`df312000   C:\Windows\SYSTEM32\UIAutomationCore.DLL
+ModLoad: 00007ffc`fea10000 00007ffc`fec7a000   C:\Windows\SYSTEM32\DWrite.dll
+ModLoad: 00007ffd`03cb0000 00007ffd`03d0e000   C:\Windows\SYSTEM32\POWRPROF.dll
+ModLoad: 00007ffd`026a0000 00007ffd`026d4000   C:\Windows\SYSTEM32\IPHLPAPI.DLL
+ModLoad: 00007ffc`f7dc0000 00007ffc`f7dcb000   C:\Windows\SYSTEM32\VERSION.dll
+ModLoad: 00007ffc`cd310000 00007ffc`cd4ea000   C:\Windows\WinSxS\amd64_microsoft.windows.gdiplus_6595b64144ccf1df_1.1.26100.33822_none_83c4c10d1e906d9b\gdiplus.dll
+ModLoad: 00007ffc`fd1f0000 00007ffc`fd3d1000   C:\Windows\SYSTEM32\urlmon.dll
+ModLoad: 00007ffc`ff570000 00007ffc`ff793000   C:\Windows\SYSTEM32\dcomp.dll
+ModLoad: 00007ffc`e0360000 00007ffc`e0395000   C:\Windows\SYSTEM32\WINMM.dll
+ModLoad: 000001de`873c0000 000001de`873c8000   C:\Windows\SYSTEM32\icuin.dll
+ModLoad: 000001de`873c0000 000001de`873c9000   C:\Windows\SYSTEM32\icuuc.dll
+ModLoad: 00007ffd`01d30000 00007ffd`01e6b000   C:\Windows\SYSTEM32\dxgi.dll
+ModLoad: 00007ffd`034b0000 00007ffd`034cb000   C:\Windows\SYSTEM32\cryptsp.dll
+ModLoad: 00007ffc`fc200000 00007ffc`fca61000   C:\Windows\SYSTEM32\windows.storage.dll
+ModLoad: 00007ffc`fcab0000 00007ffc`fcd74000   C:\Windows\SYSTEM32\iertutil.dll
+ModLoad: 00007ffd`02040000 00007ffd`0205b000   C:\Windows\SYSTEM32\kernel.appcore.dll
+ModLoad: 00007ffd`00100000 00007ffd`00119000   C:\Windows\SYSTEM32\Microsoft.Internal.WarpPal.dll
+ModLoad: 00007ffc`fded0000 00007ffc`fdef9000   C:\Windows\SYSTEM32\srvcli.dll
+ModLoad: 00007ffd`02680000 00007ffd`0268d000   C:\Windows\SYSTEM32\netutils.dll
+ModLoad: 00007ffd`032f0000 00007ffd`032fc000   C:\Windows\SYSTEM32\CRYPTBASE.DLL
+ModLoad: 00007ffc`cf060000 00007ffc`cf135000   C:\Windows\SYSTEM32\MFReadWrite.dll
+ModLoad: 00007ffc`de270000 00007ffc`de2ac000   C:\Windows\SYSTEM32\RTWorkQ.DLL
+ModLoad: 00007ffd`03960000 00007ffd`039b7000   C:\Windows\SYSTEM32\cfgmgr32.dll
+ModLoad: 000001de`873c0000 000001de`873c8000   C:\Windows\SYSTEM32\icuin.dll
+ModLoad: 000001de`873d0000 000001de`873d9000   C:\Windows\SYSTEM32\icuuc.dll
+ModLoad: 00007ffc`f6fc0000 00007ffc`f725e000   C:\Windows\SYSTEM32\icu.DLL
+(1734.ac0): Break instruction exception - code 80000003 (first chance)
+ntdll!LdrpDoDebuggerBreak+0x35:
+00007ffd`06e5edfd cc              int     3
+0:000> cdb: Reading initial command 'sxe -c "r; .echo ==STACK==; kv 80; .echo ==THREADS==; ~*kv 60; .echo ==MODS==; lm; .echo ==CODE==; u @rip-0x40 L30; q" av; sxi ld; g'
+[core] this process runs the Hermes core
+[core] started in Hermes (16620003 bytes of bytecode, C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta\releases\14231\core.hbc), its files in C:\Users\runneradmin\AppData\Roaming\youdid.wtf\core, cloud https://app.still.fail (beta)
+onecoreuap\base\diagnosis\platform\notifications\developer\toast.cpp(845)\wpnapps.dll!00007FFCE8419BDD: (caller: 00007FF61803DA56) ReturnHr(1) tid(1db4) 80070490 Element not found.
+    CallContext:[\GetAppSettingActivity] 
+(1734.ac0): C++ EH exception - code e06d7363 (first chance)
+win: streams: no video device (frames made on the CPU, drawn by the app)
+[core info] started in Hermes: shell 666.3 ms, script 3246.4 ms, start 68.7 ms
+HANG trigger=stall sealed=presented phase=startup page=Starting arranged=Large window=1028x780 active=1960.5ms stall=1544.5ms work=1558.2ms busy=79% pieces=3 small=0/0ms lost=0 by: present 1544.5ms on present/host 1544.4ms, cpu 140.6ms
+theme: light
+HANG trigger=stall sealed=presented phase=steady page=Sign in arranged=Large window=1028x780 active=998.9ms stall=273.1ms work=479.6ms busy=48% pieces=3 small=1/0.7ms lost=0 by: present 273.1ms on present/host 273.1ms, cpu 93.8ms | frame 202.4ms (tree=0.3 msgs=130.4 build=16.5 layout=9.6 paint=45.6 nodes=1 insts=194 passes=2 built) on tree structures 129.5ms, tree words measured 111.7ms, paint glyphs 45.1ms, core topic prefs value 17.5ms, cpu 78.1ms, late_ms 1843.2ms, gpu_ms 446ms
+HANG trigger=stall sealed=presented phase=steady page=Sign in arranged=Large window=1028x780 active=769ms stall=607.2ms work=743.7ms busy=97% pieces=2 small=2/0.7ms lost=0 by: present 607.2ms on present/host 607.2ms, cpu 156.3ms | frame 135.7ms (tree=54.3 msgs=0 build=0.2 layout=0.1 paint=81.2 nodes=1 insts=217 built) on paint glyphs 80.7ms, tree layout 54.1ms, tree words measured 54ms, cpu 31.3ms, late_ms 1003ms, gpu_ms 173.4ms
+HANG trigger=late_frame sealed=presented phase=steady page=Sign in arranged=Large window=1028x780 active=3.5ms stall=2.7ms work=3.5ms busy=100% pieces=2 small=0/0ms lost=0 by: present 2.7ms on present/host 2.7ms | frame 0.8ms (tree=0.2 msgs=0 build=0.1 layout=0 paint=0.4 nodes=1 insts=194) on gpu_ms 296.1ms
+===== core_mode
+want=ts
+pending=0
+pending_ver=
+fallback_ver=14231
+fallback_reason=crash
+notice_shown=1
+===== C:\Users\runneradmin\AppData\Local\fail.still.desktop.beta\logs\log-20261211-001.log
+2026-12-11 05:14:22.996 logs: begun, pid=5940
+2026-12-11 05:14:23.187 [core] this process runs the Hermes core
+2026-12-11 05:14:23.199 [core] started in Hermes (16620003 bytes of bytecode, C:\Users\<cut>\AppData\Local\Programs\stillfail-beta\releases\14231\core.hbc), its files in C:\Users\<cut>\AppData\Roaming\youdid.wtf\core, cloud https://app.still.fail (beta)
+2026-12-11 05:14:27.182 [core info] started in Hermes: shell 666.3 ms, script 3246.4 ms, start 68.7 ms
+2026-12-11 05:14:27.544 HANG trigger=stall sealed=presented phase=startup page=Starting arranged=Large window=1028x780 active=1960.5ms stall=1544.5ms work=1558.2ms busy=79% pieces=3 small=0/0ms lost=0 by: present 1544.5ms on present/host 1544.4ms, cpu 140.6ms
+2026-12-11 05:14:28.068 theme: light
+2026-12-11 05:14:28.543 HANG trigger=stall sealed=presented phase=steady page=Sign in arranged=Large window=1028x780 active=998.9ms stall=273.1ms work=479.6ms busy=48% pieces=3 small=1/0.7ms lost=0 by: present 273.1ms on present/host 273.1ms, cpu 93.8ms | frame 202.4ms (tree=0.3 msgs=130.4 build=16.5 layout=9.6 paint=45.6 nodes=1 insts=194 passes=2 built) on tree structures 129.5ms, tree words measured 111.7ms, paint glyphs 45.1ms, core topic prefs value 17.5ms, cpu 78.1ms, late_ms 1843.2ms, gpu_ms 446ms
+2026-12-11 05:14:29.313 HANG trigger=stall sealed=presented phase=steady page=Sign in arranged=Large window=1028x780 active=769ms stall=607.2ms work=743.7ms busy=97% pieces=2 small=2/0.7ms lost=0 by: present 607.2ms on present/host 607.2ms, cpu 156.3ms | frame 135.7ms (tree=54.3 msgs=0 build=0.2 layout=0.1 paint=81.2 nodes=1 insts=217 built) on paint glyphs 80.7ms, tree layout 54.1ms, tree words measured 54ms, cpu 31.3ms, late_ms 1003ms, gpu_ms 173.4ms
+2026-12-11 05:14:31.147 HANG trigger=late_frame sealed=presented phase=steady page=Sign in arranged=Large window=1028x780 active=3.5ms stall=2.7ms work=3.5ms busy=100% pieces=2 small=0/0ms lost=0 by: present 2.7ms on present/host 2.7ms | frame 0.8ms (tree=0.2 msgs=0 build=0.1 layout=0 paint=0.4 nodes=1 insts=194) on gpu_ms 296.1ms
+**********************
+PowerShell transcript end
+End time: 20261211051522
+**********************
