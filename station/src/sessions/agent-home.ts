@@ -8,6 +8,7 @@
 import { link as hardLink, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { RUNTIME_KINDS } from "../agents/runtime.ts";
+import { renameRetrying } from "../ops/files.ts";
 import { link } from "../ops/links.ts";
 import { log } from "../ops/log.ts";
 import { within } from "../ops/paths.ts";
@@ -132,14 +133,29 @@ export async function writeBuiltinSkills(agentHome: string, feedback: boolean, s
     await mkdir(dir, { recursive: true });
     const path = join(dir, "SKILL.md");
     const now = await readFile(path, "utf8").catch(() => null);
-    if (now !== text) await writeFile(path, text);
+    if (now !== text) await replaceFile(path, text, 0o644);
     for (const [file, body] of files) {
       const at = join(dir, file);
       const had = await readFile(at).catch(() => null);
-      if (had === null || !had.equals(body)) await writeFile(at, body, { mode: 0o755 });
+      if (had === null || !had.equals(body)) await replaceFile(at, body, 0o755);
     }
   }
 }
+
+/// `path` made `body` by a file of its own beside it, renamed over it: never written over in place. A script a session
+/// runs (a skill's ci-wait.sh, waiting for minutes) is read by bash as it goes, so bytes changed under it ran as
+/// whatever stood at its offset; a rename leaves it its old file whole. What is left beside where one fails goes.
+async function replaceFile(path: string, body: string | Buffer, mode: number): Promise<void> {
+  const tmp = `${path}.${process.pid}.${++replaceSeq}.tmp`;
+  try {
+    await writeFile(tmp, body, { mode });
+    await renameRetrying(tmp, path);
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+let replaceSeq = 0;
 
 /// Links each of the deployment's skills (the entries of directory `site`) into `skills`, an agent home's, where they
 /// change with the deployment: not copied, as the station's own are, since the deployment may write them after the

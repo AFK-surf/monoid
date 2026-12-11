@@ -1,8 +1,9 @@
 // The hub's parts that compute (ported with their Rust tests): splitting for Slack, commands, image sizes, local file
 // links, the live view, the agent home, the account pool, the decision protocol, references to other chats.
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync, openSync, writeSync } from "node:fs";
 import fs from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1148,6 +1149,40 @@ test("a transcript that went its own way in two homes keeps the shared place's a
   assert.equal(aside.length, 1);
   assert.equal(readFileSync(join(b, aside[0]!, "w", "s.jsonl"), "utf8"), line("theirs", "m"));
   rmSync(data, { recursive: true, force: true });
+});
+
+// The station's own skills are written by rename, never in place: a skill's script a session runs while the station
+// writes its skills again (every start) goes on with its own bytes. bash reads a script as it goes, at its offset.
+const fifos = process.platform !== "win32" && existsSync("/bin/bash") && spawnSync("mkfifo", ["--version"]).error === undefined;
+
+test("a skill's script that runs while the station writes its skills again goes on with its old bytes", { skip: fifos ? false : "no bash or mkfifo here" }, async () => {
+  const root = temp();
+  try {
+    const home = join(root, "agent");
+    await writeBuiltinSkills(home, false);
+    const script = join(home, "skills", "stillfail-github-ci", "ci-wait.sh");
+    const gate = join(root, "gate");
+    assert.equal(spawnSync("mkfifo", [gate]).status, 0);
+    // (a script of its own in the station's place: it says it began, waits at the gate in a subshell, then says it
+    // went on. Before a child, bash sets the file back to where it read up to, so the station's own ci-wait.sh written
+    // in place under it would be read on from there)
+    writeFileSync(script, `echo began\n(read -r _ < "${gate}")\necho went-on-old\nexit 0\n`);
+    const ran = spawn("/bin/bash", [script], { env: { PATH: "" }, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    ran.stdout.setEncoding("utf8").on("data", (s: string) => (out += s));
+    ran.stderr.setEncoding("utf8").on("data", (s: string) => (out += s));
+    const ended = new Promise<number | null>((done) => ran.on("close", done));
+    await new Promise<void>((began) => ran.stdout.on("data", () => out.includes("began\n") && began()));
+    await writeBuiltinSkills(home, false);
+    assert.equal(readFileSync(script, "utf8"), readFileSync(new URL("../assets/skills/stillfail-github-ci/ci-wait.sh", import.meta.url), "utf8"), "the station's script written");
+    const open = openSync(gate, "w");
+    writeSync(open, "go\n");
+    closeSync(open);
+    assert.equal(await ended, 0, out);
+    assert.equal(out, "began\nwent-on-old\n");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("the station's own skills are written and kept as the station has them; the feedback skill on the stable channel only; a retired one taken away", async () => {
