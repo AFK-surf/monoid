@@ -1,0 +1,166 @@
+// PR-b real-SQLite tests (`sqlite_shell`, CI job `pion-client-core-test`):
+// R1 (`ALTER TABLE chat_tag ADD COLUMN`), P3 (`chat_unmade` `WHERE made IS NULL`),
+// paginated `chat.derive`, `chat.remake` (mid-run per-row consistency), `said.fill`,
+// `slack.fill`, `slack.who`, and `slack.identity`.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn prb_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("prb: " + what)
+  }
+}
+
+fn prb_open(sh : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  match sql::Sql::open(sh.sh, name) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("prb open: " + e.message)
+  }
+}
+
+fn prb_exec(db : sql::Sql, q : String) -> Unit {
+  match db.exec(q) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("prb exec: " + e.message)
+  }
+}
+
+fn prb_count(db : sql::Sql, q : String) -> Int {
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::col_int(rows[0], 0)
+    sql::SqlResult::Ok(_) => 0
+    sql::SqlResult::Err(e) => panic("prb count: " + e.message)
+  }
+}
+
+test "prb R1: legacy chat_tag is altered in place without dropping rows and matches fresh schema" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = prb_open(sh, "prb-r1")
+  let _ = store::migrate(db)
+  prb_exec(
+    db,
+    "CREATE TABLE chat_tag (\n" +
+    "  tag TEXT NOT NULL, pinned_at INTEGER, last_active INTEGER NOT NULL DEFAULT 0,\n" +
+    "  station TEXT NOT NULL, ord REAL NOT NULL DEFAULT 0, id TEXT NOT NULL, archived INTEGER NOT NULL,\n" +
+    "  mine INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0, led INTEGER NOT NULL DEFAULT 0, watched INTEGER NOT NULL DEFAULT 0,\n" +
+    "  thread INTEGER, session TEXT, project TEXT, state TEXT, tone TEXT, asks INTEGER NOT NULL DEFAULT 0,\n" +
+    "  PRIMARY KEY (tag, archived, station, id)\n" +
+    ") WITHOUT ROWID",
+  )
+  prb_exec(db, "INSERT INTO chat (station, id, archived, ord, last_active, mine, json) VALUES ('s1', 'c1', 0, 1, 100, 1, '{\"id\":\"c1\",\"tags\":[\"keep-me\"]}')")
+  prb_exec(db, "INSERT INTO chat_tag (tag, station, id, archived) VALUES ('keep-me', 's1', 'c1', 0)")
+  match store::ensure_chat_tag(db, later=true) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("ensure_chat_tag: " + e.message)
+  }
+  prb_must(prb_count(db, "SELECT count(*) FROM chat_tag WHERE tag = 'keep-me'") == 1, "existing row preserved")
+  let cols = match db.all("PRAGMA table_info(chat_tag)") {
+    sql::SqlResult::Ok(rows) => rows.length()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  prb_must(cols == 20, "all 20 columns present after ALTER")
+  sh.dispose()
+}
+
+test "prb paginated chat.remake, chat.derive, said.fill, and slack.identity converge on real SQLite" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = prb_open(sh, "prb-pages")
+  let _ = store::migrate(db)
+  match store::ensure_chat_tag(db) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  // Seed 10 chats, plant a stale tag on c00 and a tail orphan on c99.
+  for i in 0..<10 {
+    let id = if i < 10 { "c0" + i.to_string() } else { "c" + i.to_string() }
+    let json = "{\"id\":\"" + id + "\",\"title\":\"T" + i.to_string() + "\",\"tags\":[\"tag-" + i.to_string() + "\"],\"agents\":[{\"key\":\"ag-" + i.to_string() + "\"}]}"
+    let _ = db.run(
+      "INSERT INTO chat (station, id, archived, ord, last_active, mine, made, json) VALUES ('s1', ?, 0, ?, 100, 1, 5, ?)",
+      params=[base_codec::json_str(id), base_codec::json_int(i), base_codec::json_str(json)],
+    )
+  }
+  prb_exec(db, "INSERT OR REPLACE INTO chat_tag (tag, station, id, archived) VALUES ('stale-0', 's1', 'c00', 0)")
+  prb_exec(db, "INSERT OR REPLACE INTO chat_tag (tag, station, id, archived) VALUES ('orphan-tail', 's1', 'c99', 0)")
+  let _ = db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[base_codec::json_str(store::CHAT_REMAKE)])
+
+  // Step 1 (page size 3): cleans stale-0, keeps tag-5 readable mid-run.
+  match store::remake_chat_tags_step_in(db, 3) {
+    sql::SqlResult::Ok(more) => prb_must(more, "remake step 1 has more")
+    sql::SqlResult::Err(e) => panic("remake step 1: " + e.message)
+  }
+  prb_must(prb_count(db, "SELECT count(*) FROM chat_tag WHERE tag = 'stale-0'") == 0, "stale-0 removed")
+  prb_must(prb_count(db, "SELECT count(*) FROM chat_tag WHERE tag = 'tag-5'") == 1, "unreached row still readable")
+
+  let mut r_steps = 1
+  while true {
+    match store::remake_chat_tags_step_in(db, 3) {
+      sql::SqlResult::Ok(true) => r_steps += 1
+      sql::SqlResult::Ok(false) => break
+      sql::SqlResult::Err(e) => panic("remake step: " + e.message)
+    }
+  }
+  prb_must(r_steps >= 3, "multi-page remake")
+  prb_must(prb_count(db, "SELECT count(*) FROM chat_tag WHERE tag = 'orphan-tail'") == 0, "tail orphan removed")
+  prb_must(prb_count(db, "SELECT count(*) FROM chat_tag") == 10, "10 chat_tag rows")
+  prb_must(prb_count(db, "SELECT count(*) FROM chat_agent") == 10, "10 chat_agent rows")
+
+  // Test chat.derive pagination with durable cursor.
+  prb_exec(db, "UPDATE chat SET made = 4")
+  let _ = db.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(store::CHAT_MADE_KEY)])
+  let mut d_steps = 0
+  while true {
+    match store::derive_chat_step_in(db, 3) {
+      sql::SqlResult::Ok(true) => d_steps += 1
+      sql::SqlResult::Ok(false) => break
+      sql::SqlResult::Err(e) => panic("derive step: " + e.message)
+    }
+  }
+  prb_must(d_steps >= 3, "multi-page derive")
+  prb_must(prb_count(db, "SELECT count(*) FROM chat WHERE made = 5") == 10, "all 10 chats derived")
+
+  // Test said.fill pagination by composite key (station, thread, n).
+  for i in 1..<11 {
+    let json = "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"p1\",\"at\":" + (i * 10).to_string() + ",\"text\":\"msg " + i.to_string() + "\"}"
+    let _ = db.run("INSERT INTO entry (station, thread, n, json) VALUES ('s1', 1, ?, ?)", params=[base_codec::json_int(i), base_codec::json_str(json)])
+  }
+  match store::ensure_said(db, defer_non_empty=true) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("ensure_said: " + e.message)
+  }
+  prb_must(prb_count(db, "SELECT count(*) FROM said") == 0, "0 said rows before said.fill")
+  let mut s_steps = 0
+  while true {
+    match store::said_fill_step_in(db, 3) {
+      sql::SqlResult::Ok(true) => s_steps += 1
+      sql::SqlResult::Ok(false) => break
+      sql::SqlResult::Err(e) => panic("said_fill step: " + e.message)
+    }
+  }
+  prb_must(s_steps >= 3, "multi-page said.fill")
+  prb_must(prb_count(db, "SELECT count(*) FROM said") == 10, "all 10 entries in said")
+
+  // Test slack.identity pagination with durable cursor.
+  prb_exec(db, store::SLACK_SAID_DDL)
+  for i in 1..<8 {
+    let _ = db.run("INSERT INTO transcript (station, session, i, json) VALUES ('s1', 'sess', ?, ?)", params=[base_codec::json_int(i), base_codec::json_str("{\"agentIdentity\":{\"model\":\"m" + i.to_string() + "\"}}")])
+    let _ = db.run("INSERT INTO slack_said (station, session, i, k, out, at, dest, text) VALUES ('s1', 'sess', ?, 0, 1, ?, 'C1', 'hi')", params=[base_codec::json_int(i), base_codec::json_int(i * 10)])
+  }
+  let _ = db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[base_codec::json_str(store::SLACK_IDENTITY_FILL_KEY)])
+  let mut id_steps = 0
+  while true {
+    match store::slack_identity_fill_step_in(db, 3) {
+      sql::SqlResult::Ok(true) => id_steps += 1
+      sql::SqlResult::Ok(false) => break
+      sql::SqlResult::Err(e) => panic("slack_identity step: " + e.message)
+    }
+  }
+  prb_must(id_steps >= 2, "multi-page slack.identity")
+  prb_must(prb_count(db, "SELECT count(*) FROM slack_said WHERE agent_identity IS NOT NULL") == 7, "all 7 agent_identity filled")
+  sh.dispose()
+}

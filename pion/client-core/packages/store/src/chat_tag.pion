@@ -313,7 +313,7 @@ pub fn ensure_chat_indexes_later(db : sql::Sql, include : (String) -> Bool, know
         }
       }
     }
-    if name == "chat_unmade" || is_empty {
+    if is_empty {
       match db.exec(stmt) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => db.indexes_later.remove(name)
@@ -370,12 +370,21 @@ pub fn ensure_chat_later_step(db : sql::Sql, from : Int) -> Option[(Int, Bool)] 
   }
 }
 
-/// The rows not derived by the TypeScript core (schema.ts `ensureChatColumns` `unmade`).
+/// `meta` key recording the `CHAT_MADE` version all rows have been derived to, or a JSON cursor
+/// `[station, archived, id]` while `chat.derive` is paging through rows after a version bump.
+pub let CHAT_MADE_KEY : String = "chat_made"
+
+/// The version-independent predicate of `chat_unmade` (P3, schema.ts `CHAT_UNMADE_PRED`).
 pub fn sql_chat_unmade() -> String {
-  "made IS NULL OR made NOT IN (5, -5)"
+  "made IS NULL"
 }
 
-/// Derive `chat_columns` of every row not derived yet (once, as the columns are added).
+/// Combined single-row UPDATE writing both SQL-derived `chat_columns` and core-derived `(state, watched, waiting, made)`.
+pub fn sql_chat_derive_row() -> String {
+  "UPDATE chat SET " + chat_columns_set("chat.json") + ", state = ?, watched = ?, waiting = ?, made = 5 WHERE rowid = ?"
+}
+
+/// Derive `chat_columns` of every row not derived yet (legacy helper; production uses `derive_chat_step_in`).
 pub fn sql_chat_columns_derive() -> String {
   "UPDATE chat SET " + chat_columns_set("chat.json") + " WHERE " + sql_chat_unmade()
 }
@@ -527,7 +536,7 @@ pub struct ChatTagMade {
 /// as schema.ts `ensureChatColumns` leaves it to `later`: each index missing of a table not empty (`indexes_later`), and
 /// `chat_agent` and `chat_tag` made again (`CHAT_REMAKE` marked in `meta` in this transaction): both made after the
 /// first views (`ensure_chat_later_step`).
-pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false) -> sql::SqlResult[ChatTagMade] {
+pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : Option[String] = None) -> sql::SqlResult[ChatTagMade] {
   let has = match db.all("PRAGMA table_info(chat)") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => column_names(rows)
@@ -565,7 +574,7 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false) -> sql::SqlResult[C
   // made again, as schema.ts does)
   let listed_old = match had.get("chat_listed") { Some(q) => !chat_listed_current(q); None => false }
   let group_old = had.get("chat_group").is_some() && !chat_index_covers(had.get("chat_group"), ["waiting"])
-  let unmade_old = match had.get("chat_unmade") { Some(q) => !spaced(q).contains(sql_chat_unmade()); None => false }
+  let unmade_old = match had.get("chat_unmade") { Some(q) => !spaced(q).ends_with("WHERE " + sql_chat_unmade()); None => false }
   // (`chat_session` and `chat_thread` as the first schema made them, of their keys alone: made again covering what a
   // link's chat found by them reads, `chat_named_id` beside the primary key, as schema.ts does)
   let session_old = had.get("chat_session").is_some() && !chat_index_covers(had.get("chat_session"), CHAT_SESSION_COVERS)
@@ -574,8 +583,18 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false) -> sql::SqlResult[C
   let mut idx_ok = !listed_old && !group_old && !unmade_old && !session_old && !thread_old && !tag_archive_old
   for name in chat_indexes_checked() { if had.get(name).is_none() { idx_ok = false } }
   for name in chat_indexes_legacy() { if had.get(name).is_some() { idx_ok = false } }
+  let read_chat_made = fn() -> Option[String] {
+    match chat_made_meta {
+      Some(v) => Some(v)
+      None =>
+      match db.all("SELECT value FROM meta WHERE key = ? LIMIT 1", params=[base_codec::json_str(CHAT_MADE_KEY)]) {
+        sql::SqlResult::Ok(rows) if rows.length() > 0 => Some(sql::col_text(rows[0], 0))
+        _ => None
+      }
+    }
+  }
   // (its triggers there, `chat_agent` is: both are made in one transaction)
-  if missing.length() == 0 && remake.length() == 0 && tag_ok && idx_ok {
+  if missing.length() == 0 && remake.length() == 0 && tag_ok && idx_ok && read_chat_made() == Some("5") {
     match db.all("SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => if rows.length() == 0 {
@@ -599,14 +618,32 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false) -> sql::SqlResult[C
         sql::SqlResult::Ok(_) => ()
       }
     }
-    // (a `chat_tag` from before `unread` was among its columns: made again, as schema.ts does)
-    let dropped = tag_cols.length() > 0 && !tag_ok
-    if dropped {
-      match b.exec("DROP TABLE chat_tag") {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
+    // R1: alter `chat_tag` in place (adding missing columns) rather than dropping it so existing rows remain readable.
+    let mut tag_altered = false
+    if tag_cols.length() > 0 && !tag_ok {
+      if !has_name(tag_cols, "unread") {
+        match b.exec("ALTER TABLE chat_tag ADD COLUMN unread INTEGER") {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+        tag_altered = true
       }
-    } else if tag_archive_old {
+      if !has_name(tag_cols, "archived_at") {
+        match b.exec("ALTER TABLE chat_tag ADD COLUMN archived_at INTEGER") {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+        tag_altered = true
+      }
+      if !has_name(tag_cols, "archived_mark") {
+        match b.exec("ALTER TABLE chat_tag ADD COLUMN archived_mark INTEGER NOT NULL DEFAULT 0") {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+        tag_altered = true
+      }
+    }
+    if tag_archive_old {
       match b.exec("DROP INDEX chat_tag_archive") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
@@ -614,6 +651,10 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false) -> sql::SqlResult[C
     }
     if unmade_old {
       match b.exec("DROP INDEX chat_unmade") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      match b.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(CHAT_MADE_KEY)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
     }
     if listed_old {
       match b.exec("DROP INDEX chat_listed") {
@@ -667,19 +708,46 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false) -> sql::SqlResult[C
         sql::SqlResult::Ok(_) => ()
       }
     }
-    let needs_derive = match b.all("SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1") {
+    let chat_empty = match chat_table_empty(db, "chat") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => rows.length() != 0
+      sql::SqlResult::Ok(empty) => empty
     }
-    let derived = if needs_derive {
-      match derive_chat_rows(b) {
+    let made_val = if unmade_old { None } else { read_chat_made() }
+    let derived = if chat_empty {
+      if made_val != Some("5") {
+        match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_MADE_KEY), base_codec::json_str("5")]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+      0
+    } else if !later {
+      match derive_chat_all(b) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(n) => n
       }
     } else {
-      0
+      // Cold open: derive at most one page (O(1)) before first views; `chat.derive` finishes any remainder.
+      if made_val != Some("5") {
+        match derive_chat_step_burst(b, 256) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok((n, _)) => n
+        }
+      } else if !db.indexes_later.contains("chat_unmade") {
+        match b.all("SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1") {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rows) if rows.length() != 0 =>
+          match derive_chat_step_burst(b, 256) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok((n, _)) => n
+          }
+          sql::SqlResult::Ok(_) => 0
+        }
+      } else {
+        0
+      }
     }
-    let refill = dropped || tag_cols.length() == 0 || remake.length() > 0 || derive
+    let refill = tag_altered || tag_cols.length() == 0 || remake.length() > 0 || derive
     // (made again after the first views, marked in this transaction so that an app stopped first makes them at its
     // next open: schema.ts `CHAT_REMAKE`)
     if waits && refill {
@@ -714,18 +782,50 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false) -> sql::SqlResult[C
   })
 }
 
-// SQLite derives its own columns in place. Only the stale rows' agents cross the host boundary.
-fn derive_chat_rows(b : sql::Burst) -> sql::SqlResult[Int] {
-  let changed = match b.run(sql_chat_columns_derive()) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(n) => n
+fn parse_chat_cursor(raw : String) -> Option[(String, Int, String)] {
+  if !raw.starts_with("[") { return None }
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) if items.length() == 3 =>
+    match (items[0], items[1], items[2]) {
+      (base_codec::Json::Str(st), base_codec::Json::Num(arch, _), base_codec::Json::Str(id)) => Some((st, arch.to_int(), id))
+      _ => None
+    }
+    _ => None
   }
+}
+
+fn chat_cursor_json(st : String, arch : Int, id : String) -> String {
+  base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(st), base_codec::json_int(arch), base_codec::json_str(id)]))
+}
+
+fn derive_chat_all(b : sql::Burst) -> sql::SqlResult[Int] {
+  let mut total = 0
   while true {
-    let rows = match b.all("SELECT rowid, json_extract(json, '$.agents') FROM chat WHERE " + sql_chat_unmade() + " LIMIT 256") {
+    match derive_chat_step_burst(b, 256) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok((n, more)) => {
+        total += n
+        if !more { break }
+      }
+    }
+  }
+  sql::SqlResult::Ok(total)
+}
+
+/// One paginated step of `chat.derive` inside an existing burst (1:1 with `schema.ts` `deriveChatStep`).
+fn derive_chat_step_burst(b : sql::Burst, limit : Int) -> sql::SqlResult[(Int, Bool)] {
+  let n = if limit < 1 { 1 } else { limit }
+  let made_val = match b.all("SELECT value FROM meta WHERE key = ? LIMIT 1", params=[base_codec::json_str(CHAT_MADE_KEY)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => Some(sql::col_text(rows[0], 0))
+    sql::SqlResult::Ok(_) => None
+  }
+  let update_sql = sql_chat_derive_row()
+  if made_val == Some("5") {
+    let rows = match b.all("SELECT rowid, json_extract(json, '$.agents') FROM chat WHERE " + sql_chat_unmade() + " LIMIT ?", params=[base_codec::json_int(n)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => rows
     }
-    if rows.length() == 0 { break }
     for row in rows {
       let agents = match base_codec::json_parse(sql::col_text(row, 1)) {
         base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
@@ -734,11 +834,139 @@ fn derive_chat_rows(b : sql::Burst) -> sql::SqlResult[Int] {
       let state = match row_state(agents) { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
       let watched = base_codec::json_int(if has_active_watch(agents) { 1 } else { 0 })
       let waiting = base_codec::json_int(if row_waiting(agents) { 1 } else { 0 })
-      match b.run("UPDATE chat SET state = ?, watched = ?, waiting = ?, made = 5 WHERE rowid = ?", params=[state, watched, waiting, row[0]]) {
+      match b.run(update_sql, params=[state, watched, waiting, row[0]]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
     }
+    return sql::SqlResult::Ok((rows.length(), rows.length() == n))
   }
-  sql::SqlResult::Ok(changed)
+  let cursor = match made_val { Some(raw) => parse_chat_cursor(raw); None => None }
+  let rows = match cursor {
+    None =>
+    match b.all("SELECT rowid, station, archived, id, made, json_extract(json, '$.agents') FROM chat WHERE station >= '' ORDER BY station, archived, id LIMIT ?", params=[base_codec::json_int(n)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => rows
+    }
+    Some((cs, ca, ci)) =>
+    match b.all("SELECT rowid, station, archived, id, made, json_extract(json, '$.agents') FROM chat WHERE (station, archived, id) > (?, ?, ?) ORDER BY station, archived, id LIMIT ?", params=[base_codec::json_str(cs), base_codec::json_int(ca), base_codec::json_str(ci), base_codec::json_int(n)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => rows
+    }
+  }
+  let mut updated = 0
+  for row in rows {
+    let made_ok = match row[4] {
+      base_codec::Json::Num(v, _) => v == 5.0 || v == -5.0
+      _ => false
+    }
+    if made_ok { continue }
+    let agents = match base_codec::json_parse(sql::col_text(row, 5)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+      _ => []
+    }
+    let state = match row_state(agents) { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+    let watched = base_codec::json_int(if has_active_watch(agents) { 1 } else { 0 })
+    let waiting = base_codec::json_int(if row_waiting(agents) { 1 } else { 0 })
+    match b.run(update_sql, params=[state, watched, waiting, row[0]]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    updated += 1
+  }
+  if rows.length() < n {
+    match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_MADE_KEY), base_codec::json_str("5")]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    return sql::SqlResult::Ok((updated, false))
+  }
+  let last = rows[rows.length() - 1]
+  let next_cur = chat_cursor_json(sql::col_text(last, 1), sql::col_int(last, 2), sql::col_text(last, 3))
+  match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_MADE_KEY), base_codec::json_str(next_cur)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  sql::SqlResult::Ok((updated, true))
+}
+
+/// One paginated step of `chat.derive` inside a caller-managed step transaction (`maint.pion`).
+pub fn derive_chat_step_in(db : sql::Sql, limit : Int) -> sql::SqlResult[Bool] {
+  let b = sql::Burst::in_step(db)
+  match derive_chat_step_burst(b, limit) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((_, more)) => sql::SqlResult::Ok(more)
+  }
+}
+
+/// One paginated step of `chat.remake` inside a caller-managed step transaction (1:1 with `schema.ts` `remakeChatTagsStep`).
+pub fn remake_chat_tags_step_in(db : sql::Sql, limit : Int) -> sql::SqlResult[Bool] {
+  let n = if limit < 1 { 1 } else { limit }
+  let raw = match db.all("SELECT value FROM meta WHERE key = ? LIMIT 1", params=[base_codec::json_str(CHAT_REMAKE)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::col_text(rows[0], 0)
+    sql::SqlResult::Ok(_) => return sql::SqlResult::Ok(false)
+  }
+  let cursor = if raw == "1" { None } else { parse_chat_cursor(raw) }
+  match cursor {
+    None => {
+      let page = match db.all("SELECT station, archived, id FROM chat WHERE station >= '' ORDER BY station, archived, id LIMIT ?", params=[base_codec::json_int(n)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => rows
+      }
+      if page.length() < n {
+        for stmt in ["DELETE FROM chat_agent", sql_chat_agent_refill(), "DELETE FROM chat_tag", sql_chat_tag_refill()] {
+          match db.exec(stmt) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+        }
+        match db.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(CHAT_REMAKE)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+        return sql::SqlResult::Ok(false)
+      }
+      let last = page[page.length() - 1]
+      let es = sql::col_text(last, 0)
+      let ea = sql::col_int(last, 1)
+      let ei = sql::col_text(last, 2)
+      let end_params = [base_codec::json_str(es), base_codec::json_int(ea), base_codec::json_str(ei)]
+      for stmt in maint_remake_first() {
+        match db.run(stmt, params=end_params) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      }
+      match db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_REMAKE), base_codec::json_str(chat_cursor_json(es, ea, ei))]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      sql::SqlResult::Ok(true)
+    }
+    Some((cs, ca, ci)) => {
+      let cur_params = [base_codec::json_str(cs), base_codec::json_int(ca), base_codec::json_str(ci)]
+      let page = match db.all("SELECT station, archived, id FROM chat WHERE (station, archived, id) > (?, ?, ?) ORDER BY station, archived, id LIMIT ?", params=[base_codec::json_str(cs), base_codec::json_int(ca), base_codec::json_str(ci), base_codec::json_int(n)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => rows
+      }
+      if page.length() < n {
+        for stmt in maint_remake_last() {
+          match db.run(stmt, params=cur_params) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+        }
+        match db.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(CHAT_REMAKE)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+        return sql::SqlResult::Ok(false)
+      }
+      let last = page[page.length() - 1]
+      let es = sql::col_text(last, 0)
+      let ea = sql::col_int(last, 1)
+      let ei = sql::col_text(last, 2)
+      let mid_params = [base_codec::json_str(cs), base_codec::json_int(ca), base_codec::json_str(ci), base_codec::json_str(es), base_codec::json_int(ea), base_codec::json_str(ei)]
+      for stmt in maint_remake_mid() {
+        match db.run(stmt, params=mid_params) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      }
+      match db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_REMAKE), base_codec::json_str(chat_cursor_json(es, ea, ei))]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      sql::SqlResult::Ok(true)
+    }
+  }
 }
