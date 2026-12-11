@@ -5029,3 +5029,17 @@ test("a job moving names twelve stations' jobs' chats in two statements at 1x an
   assert.deepEqual([once.again.named, once.again.agent, once.again.chatWhole], [0, 0, 0], JSON.stringify(once));
   assert.deepEqual([once.snapSame.named, once.snapSame.agent, once.snapSame.chatWhole], [0, 0, 0], JSON.stringify(once));
 });
+
+test("budget.sqlRun direct external writes invalidate warm hot-table row_caches and list_caches", async () => {
+  const dbPath = path.join(dir, "direct-sqlrun-cache.sqlite");
+  await pion.call(null, "budget.open", { workspace, station, email, sub: "s1", openAccount: true, dbPath });
+  const ws1 = JSON.stringify({ id: workspace, name: "W", role: "owner", stations: [{ id: "maple", name: "Maple-V1", online: true }] });
+  await pion.call(null, "budget.sqlRun", { sql: "INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", params: [workspace, ws1] });
+  const first = (await pion.call(null, "core.wire", { msg: { id: 910, subscribe: { topic: "stations", scope: workspace } } })).ok.value;
+  assert.equal(first.find((r) => r.id === "maple")?.name, "Maple-V1");
+
+  const ws2 = JSON.stringify({ id: workspace, name: "W", role: "owner", stations: [{ id: "maple", name: "Maple-V2", online: true }] });
+  await pion.call(null, "budget.sqlRun", { sql: "UPDATE workspace SET json=? WHERE id=?", params: [ws2, workspace] });
+  const second = (await pion.call(null, "core.wire", { msg: { id: 911, subscribe: { topic: "stations", scope: workspace } } })).ok.value;
+  assert.equal(second.find((r) => r.id === "maple")?.name, "Maple-V2");
+});

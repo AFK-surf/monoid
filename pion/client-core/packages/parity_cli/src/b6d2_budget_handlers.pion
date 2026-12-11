@@ -695,14 +695,17 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     return ok_resp(base_codec::json_bool(true))
   }
   if op == "budget.clearRowCaches" {
-    sess.db.row_caches.clear()
+    sess.db.invalidate_caches()
     return ok_resp(base_codec::json_bool(true))
   }
   if op == "budget.sqlRun" {
     return match sess.direct_sql {
       Some(ds) =>
       match ds.run_sql(j_s(args, "sql"), get_arr(args, "params")) {
-        Ok(n) => ok_resp(base_codec::json_int(n))
+        Ok(n) => {
+          sess.db.invalidate_caches()
+          ok_resp(base_codec::json_int(n))
+        }
         Err(e) => err_resp(e)
       }
       None => err_resp("budget.sqlRun requires direct sqlite")

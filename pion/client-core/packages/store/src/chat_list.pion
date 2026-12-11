@@ -870,7 +870,7 @@ pub fn list_workspaces(db : sql::Sql) -> sql::SqlResult[Array[WorkspaceRow]] {
           confirmed: sql::col_opt_int64(r, 2),
         })
       }
-      row_cache_put_workspace_all(db, read_gen, out)
+      row_cache_put_workspace_all(db, read_gen, rows, out)
       sql::SqlResult::Ok(out)
     }
   }

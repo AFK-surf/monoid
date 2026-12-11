@@ -1,14 +1,17 @@
-// Unified `db.row_caches` read cache for hot `store` tables (`account_doc`, `workspace`, `workspace_pref`).
-// Each cache entry is guarded by its table's generation (`db.table_generation(...)`) and only active on
-// verified, writable handles (`row_cache_trusted`). Raw SQL writes, `Burst::in_tx` rollbacks (`any_table_gen`),
-// `set_read_only`, and `close` invalidate automatically (fail-open). `SqlResult::Err` is never cached.
+// Unified `db.row_caches` / `db.list_caches` read cache for hot `store` tables (`account_doc`, `workspace`,
+// `workspace_pref`). Each cache entry is guarded by its table's generation (`db.table_generation(...)`) and only
+// active on verified, writable handles (`row_cache_trusted`). Raw SQL writes, `Burst::in_tx` rollbacks
+// (`any_table_gen`), `set_read_only`, and `close` invalidate automatically (fail-open). `SqlResult::Err` is never cached.
 
+import "base_codec"
 import "sql"
 
 let ROW_CACHE_MAX : Int = 1024
 let CACHE_ACCOUNT_DOC : String = "account_doc_row"
 let CACHE_WORKSPACE_ALL : String = "workspace_all"
+let CACHE_WORKSPACE_LIST : String = "workspace_list"
 let CACHE_WORKSPACE_ONE : String = "workspace_one"
+let CACHE_WORKSPACE_ONE_ABSENT : String = "workspace_one_absent"
 let CACHE_WORKSPACE_PREF : String = "workspace_pref_row"
 
 fn row_cache_trusted(db : sql::Sql) -> Bool {
@@ -119,19 +122,12 @@ fn row_cache_list_workspaces(db : sql::Sql) -> Option[Array[WorkspaceRow]] {
     return None
   }
   let cur_gen = db.table_generation("workspace")
-  match db.row_caches.get(CACHE_WORKSPACE_ALL) {
-    Some((cached_gen, map)) if cached_gen == cur_gen => {
-      let ids : Array[String] = []
-      for id in map.keys() {
-        ids.push(id)
-      }
-      ids.sort()
+  match db.list_caches.get(CACHE_WORKSPACE_LIST) {
+    Some((cached_gen, items)) if cached_gen == cur_gen => {
       let out : Array[WorkspaceRow] = []
-      for id in ids {
-        match map.get(id) {
-          Some((confirmed, json)) => out.push(WorkspaceRow::{ id, json, confirmed })
-          None => ()
-        }
+      for i in 0..<items.length() {
+        let (id, confirmed, json) = items[i]
+        out.push(WorkspaceRow::{ id, json, confirmed })
       }
       Some(out)
     }
@@ -139,16 +135,36 @@ fn row_cache_list_workspaces(db : sql::Sql) -> Option[Array[WorkspaceRow]] {
   }
 }
 
-fn row_cache_put_workspace_all(db : sql::Sql, read_gen : Int64, rows : Array[WorkspaceRow]) -> Unit {
+fn row_cache_put_workspace_all(
+  db : sql::Sql,
+  read_gen : Int64,
+  raw_rows : Array[Array[base_codec::Json]],
+  rows : Array[WorkspaceRow],
+) -> Unit {
   if !row_cache_trusted(db) || db.table_generation("workspace") != read_gen {
     return
   }
+  let list : Array[(String, Option[Int64], String)] = []
   let map : Map[String, (Option[Int64], String)] = Map::new()
+  let mut clean_keys = true
   for i in 0..<rows.length() {
     let r = rows[i]
-    map.set(r.id, (r.confirmed, r.json))
+    list.push((r.id, r.confirmed, r.json))
+    if clean_keys {
+      let is_text_id = i < raw_rows.length() && raw_rows[i].length() > 0 && (raw_rows[i][0] is base_codec::Json::Str(_))
+      if is_text_id && map.get(r.id).is_none() {
+        map.set(r.id, (r.confirmed, r.json))
+      } else {
+        clean_keys = false
+      }
+    }
   }
-  db.row_caches.set(CACHE_WORKSPACE_ALL, (read_gen, map))
+  db.list_caches.set(CACHE_WORKSPACE_LIST, (read_gen, list))
+  if clean_keys {
+    db.row_caches.set(CACHE_WORKSPACE_ALL, (read_gen, map))
+  } else {
+    db.row_caches.remove(CACHE_WORKSPACE_ALL)
+  }
 }
 
 fn row_cache_get_workspace(db : sql::Sql, id : String) -> Option[Option[WorkspaceRow]] {
@@ -156,7 +172,7 @@ fn row_cache_get_workspace(db : sql::Sql, id : String) -> Option[Option[Workspac
     return None
   }
   let cur_gen = db.table_generation("workspace")
-  // Check full-table `workspace_all` first: O(1) positive and negative hit with 0 SQL.
+  // 1) Check full-table `workspace_all` first: O(1) positive and negative hit with 0 SQL and zero string copy.
   match db.row_caches.get(CACHE_WORKSPACE_ALL) {
     Some((cached_gen, map)) if cached_gen == cur_gen =>
     return match map.get(id) {
@@ -165,17 +181,20 @@ fn row_cache_get_workspace(db : sql::Sql, id : String) -> Option[Option[Workspac
     }
     _ => ()
   }
-  // Fallback to point cache `workspace_one` (`"P" + json` for present, `""` for absent).
+  // 2) Point cache of present workspaces (`workspace_one`): raw json pointer, zero copy.
   match db.row_caches.get(CACHE_WORKSPACE_ONE) {
     Some((cached_gen, map)) if cached_gen == cur_gen =>
     match map.get(id) {
-      Some((confirmed, encoded)) =>
-      if encoded.starts_with("P") {
-        let json = encoded.slice(1, encoded.length())
-        Some(Some(WorkspaceRow::{ id, json, confirmed }))
-      } else {
-        Some(None)
-      }
+      Some((confirmed, json)) => return Some(Some(WorkspaceRow::{ id, json, confirmed }))
+      None => ()
+    }
+    _ => ()
+  }
+  // 3) Separate negative point cache (`workspace_one_absent`).
+  match db.row_caches.get(CACHE_WORKSPACE_ONE_ABSENT) {
+    Some((cached_gen, map)) if cached_gen == cur_gen =>
+    match map.get(id) {
+      Some(_) => Some(None)
       None => None
     }
     _ => None
@@ -186,16 +205,53 @@ fn row_cache_put_workspace_one(db : sql::Sql, read_gen : Int64, id : String, row
   if !row_cache_trusted(db) || db.table_generation("workspace") != read_gen {
     return
   }
-  let map = match db.row_caches.get(CACHE_WORKSPACE_ONE) {
-    Some((cached_gen, m)) if cached_gen == read_gen => m
-    _ => Map::new()
+  match row {
+    Some(r) => {
+      let map = match db.row_caches.get(CACHE_WORKSPACE_ONE) {
+        Some((cached_gen, m)) if cached_gen == read_gen => m
+        _ => Map::new()
+      }
+      row_cache_bounded_set(map, id, (r.confirmed, r.json))
+      db.row_caches.set(CACHE_WORKSPACE_ONE, (read_gen, map))
+    }
+    None => {
+      let map = match db.row_caches.get(CACHE_WORKSPACE_ONE_ABSENT) {
+        Some((cached_gen, m)) if cached_gen == read_gen => m
+        _ => Map::new()
+      }
+      row_cache_bounded_set(map, id, (None, ""))
+      db.row_caches.set(CACHE_WORKSPACE_ONE_ABSENT, (read_gen, map))
+    }
   }
-  let encoded = match row {
-    Some(r) => (r.confirmed, "P" + r.json)
-    None => (None, "")
+}
+
+fn row_cache_upsert_sorted_list(
+  items : Array[(String, Option[Int64], String)],
+  id : String,
+  confirmed : Option[Int64],
+  json : String,
+) -> Array[(String, Option[Int64], String)] {
+  let out : Array[(String, Option[Int64], String)] = []
+  let mut inserted = false
+  for i in 0..<items.length() {
+    let cur = items[i]
+    if !inserted {
+      if cur.0 == id {
+        out.push((id, confirmed, json))
+        inserted = true
+        continue
+      }
+      if id < cur.0 {
+        out.push((id, confirmed, json))
+        inserted = true
+      }
+    }
+    out.push(cur)
   }
-  row_cache_bounded_set(map, id, encoded)
-  db.row_caches.set(CACHE_WORKSPACE_ONE, (read_gen, map))
+  if !inserted {
+    out.push((id, confirmed, json))
+  }
+  out
 }
 
 fn row_cache_on_workspace_upsert(
@@ -209,17 +265,35 @@ fn row_cache_on_workspace_upsert(
     return
   }
   let after_gen = db.table_generation("workspace")
+  let mut has_clean_all = false
   match db.row_caches.get(CACHE_WORKSPACE_ALL) {
     Some((cached_gen, map)) if cached_gen == before_gen => {
       map.set(id, (confirmed, json))
       db.row_caches.set(CACHE_WORKSPACE_ALL, (after_gen, map))
+      has_clean_all = true
     }
     _ => ()
   }
+  if has_clean_all {
+    match db.list_caches.get(CACHE_WORKSPACE_LIST) {
+      Some((cached_gen, items)) if cached_gen == before_gen => {
+        let next = row_cache_upsert_sorted_list(items, id, confirmed, json)
+        db.list_caches.set(CACHE_WORKSPACE_LIST, (after_gen, next))
+      }
+      _ => ()
+    }
+  }
   match db.row_caches.get(CACHE_WORKSPACE_ONE) {
     Some((cached_gen, map)) if cached_gen == before_gen => {
-      row_cache_bounded_set(map, id, (confirmed, "P" + json))
+      row_cache_bounded_set(map, id, (confirmed, json))
       db.row_caches.set(CACHE_WORKSPACE_ONE, (after_gen, map))
+    }
+    _ => ()
+  }
+  match db.row_caches.get(CACHE_WORKSPACE_ONE_ABSENT) {
+    Some((cached_gen, map)) if cached_gen == before_gen => {
+      map.remove(id)
+      db.row_caches.set(CACHE_WORKSPACE_ONE_ABSENT, (after_gen, map))
     }
     _ => ()
   }

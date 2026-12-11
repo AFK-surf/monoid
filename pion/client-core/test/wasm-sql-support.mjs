@@ -25,17 +25,19 @@ export function wasmSql(file, meter = new SqlMeter()) {
     if (rc !== 0) throw new Error(`deserialize ${file}: ${rc}`);
   }
   const sql = new WasmSql(db, capi, meter);
-  return {
+  const handle = {
     meter,
+    extDirty: false,
     raw: {
       get isTransaction() {
         return !capi.autocommit(db.pointer);
       },
       serialize: () => sqlite3.capi.sqlite3_js_db_export(db.pointer),
     },
-    exec: (s) => sql.exec(s),
-    run: (s, params = []) => sql.run(s, params),
+    exec: (s) => { handle.extDirty = true; return sql.exec(s); },
+    run: (s, params = []) => { handle.extDirty = true; return sql.run(s, params); },
     all: (s, params = []) => sql.all(s, params),
     close: () => db.close(),
   };
+  return handle;
 }

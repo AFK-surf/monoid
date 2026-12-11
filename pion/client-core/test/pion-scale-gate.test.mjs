@@ -128,3 +128,28 @@ test("what the Pion core runs answering each way the app asks follows what it se
   if (print) console.log(`${violations.map((v) => said(v, (fp) => text[fp])).join("\n")}\nThe tables as they would be:\n${JSON.stringify(wouldBe(violations), null, 1)}\nEND TABLES`);
   assert.deepEqual(faults, []);
 });
+
+test("wasmSql external writes invalidate warm hot-table row_caches and list_caches", async () => {
+  const sql = wasmSql("");
+  const pion = new Pion(bin);
+  try {
+    const ws = "ws-wasm";
+    const st = "ws-wasm/maple";
+    await pion.call(sql, "budget.open", { workspace: ws, station: st, email: "lin@example.com", sub: "s1", openAccount: true });
+    sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", [
+      ws, JSON.stringify({ id: ws, name: "W", role: "owner", stations: [{ id: "maple", name: "Wasm-V1", online: true }] }),
+    ]);
+    const first = (await pion.call(sql, "core.wire", { msg: { id: 920, subscribe: { topic: "stations", scope: ws } } })).ok.value;
+    assert.equal(first.find((r) => r.id === "maple")?.name, "Wasm-V1");
+
+    sql.run("UPDATE workspace SET json=? WHERE id=?", [
+      JSON.stringify({ id: ws, name: "W", role: "owner", stations: [{ id: "maple", name: "Wasm-V2", online: true }] }),
+      ws,
+    ]);
+    const second = (await pion.call(sql, "core.wire", { msg: { id: 921, subscribe: { topic: "stations", scope: ws } } })).ok.value;
+    assert.equal(second.find((r) => r.id === "maple")?.name, "Wasm-V2");
+  } finally {
+    await pion.finished();
+    sql.close();
+  }
+});

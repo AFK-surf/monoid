@@ -19,6 +19,7 @@ struct RowCacheMockDb {
   shell : shell::Shell
   account_docs : Map[String, String]
   workspaces : Map[String, (Option[Int64], String)]
+  null_id_workspaces : Array[(Option[Int64], String)]
   prefs : Map[String, String]
   mut tx_account_docs : Option[Map[String, String]]
   mut tx_workspaces : Option[Map[String, (Option[Int64], String)]]
@@ -102,6 +103,7 @@ fn RowCacheMockDb::new() -> RowCacheMockDb {
     shell: sh,
     account_docs: Map::new(),
     workspaces: Map::new(),
+    null_id_workspaces: [],
     prefs: Map::new(),
     tx_account_docs: None,
     tx_workspaces: None,
@@ -168,12 +170,21 @@ fn RowCacheMockDb::answer(self : RowCacheMockDb, op : String, args : base_codec:
       })
     }
     if stmt == sql_workspace_all() {
+      let rows : Array[base_codec::Json] = []
+      // SQLite ORDER BY id places NULLs first, followed by TEXT in BINARY order.
+      for i in 0..<self.null_id_workspaces.length() {
+        let (conf, j) = self.null_id_workspaces[i]
+        rows.push(base_codec::json_arr([
+          base_codec::json_null(),
+          base_codec::json_str(j),
+          match conf { Some(c) => base_codec::json_int64(c); None => base_codec::json_null() },
+        ]))
+      }
       let ids : Array[String] = []
       for id in self.workspaces.keys() {
         ids.push(id)
       }
       ids.sort()
-      let rows : Array[base_codec::Json] = []
       for id in ids {
         match self.workspaces.get(id) {
           Some((conf, j)) =>
@@ -417,11 +428,17 @@ test "row_cache: fail-open on raw SQL, Burst::in_tx rollback, read-only, close, 
   rc_must(match v3 { sql::SqlResult::Ok(Some(s)) => s == "\"p2\""; _ => false }, "raw pref visible")
 
   // 2) Burst::in_tx rollback invalidates in-place cache updates made inside the aborted tx.
+  // First warm account_doc_row so put_account_doc updates it in place inside the tx.
+  let _ = get_account_doc(db, "me")
   let burst = sql::Burst::new(db)
   let tx_res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    // Open the tx via b.run so b.open == true, then update account_doc via store helper, then abort.
-    let _ = b.run("UPDATE account_doc SET json = ? WHERE name = ?", params=[base_codec::json_str("\"v3-mid\""), base_codec::json_str("me")])
+    // Open the tx via an unrelated table write (does not bump account_doc gen), then update via store helper.
+    let _ = b.run("UPDATE other_table SET v = 1")
     let _ = put_account_doc(b.db, "me", "\"v3-aborted\"")
+    // Confirm the uncommitted value is genuinely in cache (0 SQL hit) before aborting.
+    let (in_tx_n, in_tx_v) = rc_count_reads(b.db, fn() { get_account_doc(b.db, "me") })
+    rc_must(in_tx_n == 0, "in-tx put_account_doc must update cache in place (0 SQL)")
+    rc_must(match in_tx_v { sql::SqlResult::Ok(Some(s)) => s == "\"v3-aborted\""; _ => false }, "in-tx read returns uncommitted cached value")
     sql::SqlResult::Err(shell::ShellError::{ message: "abort tx" })
   })
   rc_must(tx_res is sql::SqlResult::Err(_), "tx aborted")
@@ -444,9 +461,9 @@ test "row_cache: fail-open on raw SQL, Burst::in_tx rollback, read-only, close, 
   let (after_err, ok_res) = rc_count_reads(db, fn() { get_account_doc(db, "me") })
   rc_must(after_err == 1 && match ok_res { sql::SqlResult::Ok(Some(s)) => s == "\"v2\""; _ => false }, "error not cached")
 
-  // 5) close() clears row_caches.
+  // 5) close() clears row_caches and list_caches.
   db.close()
-  rc_must(db.row_caches.length() == 0, "close clears row_caches")
+  rc_must(db.row_caches.length() == 0 && db.list_caches.length() == 0, "close clears row_caches and list_caches")
 
   // 6) Unverified handle (no station_fit) bypasses cache completely.
   let unverified = rc_open(m, trusted=false)
@@ -465,5 +482,104 @@ test "row_cache: point caches enforce ROW_CACHE_MAX bound" {
   match db.row_caches.get(CACHE_ACCOUNT_DOC) {
     Some((_, map)) => rc_must(map.length() <= ROW_CACHE_MAX && map.length() > 0, "account_doc_row stays bounded: " + map.length().to_string())
     None => panic("expected account_doc_row cache")
+  }
+}
+
+fn rc_repeat_str(unit : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(unit)
+  }
+  sb.to_string()
+}
+
+test "row_cache: warm get_workspace and list_workspaces share string pointers with zero copy (1 KB vs 10 KB)" {
+  let m = RowCacheMockDb::new()
+  let db = rc_open(m)
+  let small_json = "{\"pad\":\"" + rc_repeat_str("a", 1024) + "\"}"
+  let large_json = "{\"pad\":\"" + rc_repeat_str("b", 10240) + "\"}"
+  let _ = upsert_workspace(db, "ws-1k", small_json, confirmed=Some(1L))
+  let _ = upsert_workspace(db, "ws-10k", large_json, confirmed=Some(2L))
+
+  // Point cache (`workspace_one`): warm hit returns the exact same String pointer (physical_equal) with 0 SQL.
+  let (c1, r1) = rc_count_reads(db, fn() { get_workspace(db, "ws-1k") })
+  let (h1, hr1) = rc_count_reads(db, fn() { get_workspace(db, "ws-1k") })
+  let (c2, r2) = rc_count_reads(db, fn() { get_workspace(db, "ws-10k") })
+  let (h2, hr2) = rc_count_reads(db, fn() { get_workspace(db, "ws-10k") })
+  rc_must(c1 == 1 && h1 == 0 && c2 == 1 && h2 == 0, "1 KB and 10 KB workspace_one hits issue 0 SQL")
+  match (r1, hr1, r2, hr2) {
+    (sql::SqlResult::Ok(Some(a1)), sql::SqlResult::Ok(Some(b1)), sql::SqlResult::Ok(Some(a2)), sql::SqlResult::Ok(Some(b2))) => {
+      rc_must(physical_equal(a1.json, b1.json), "1 KB warm workspace_one must share json pointer without copy")
+      rc_must(physical_equal(a2.json, b2.json), "10 KB warm workspace_one must share json pointer without copy")
+    }
+    _ => panic("workspace_one read failed")
+  }
+
+  // `workspace_list`: consecutive warm reads keep exact order, 0 SQL, and share json pointers.
+  let (l1, lr1) = rc_count_reads(db, fn() { list_workspaces(db) })
+  let (l2, lr2) = rc_count_reads(db, fn() { list_workspaces(db) })
+  rc_must(l1 == 1 && l2 == 0, "list_workspaces warm hit issues 0 SQL")
+  match (lr1, lr2) {
+    (sql::SqlResult::Ok(a), sql::SqlResult::Ok(b)) => {
+      rc_must(a.length() == 2 && b.length() == 2, "two workspaces listed")
+      rc_must(a[0].id == "ws-10k" && a[1].id == "ws-1k", "BINARY order preserved")
+      rc_must(b[0].id == "ws-10k" && b[1].id == "ws-1k", "warm order preserved")
+      rc_must(physical_equal(a[0].json, b[0].json) && physical_equal(a[1].json, b[1].json), "list_workspaces warm hit shares json pointers")
+    }
+    _ => panic("list_workspaces failed")
+  }
+
+  // Absent point cache (`workspace_one_absent`) transitions cleanly on upsert.
+  let m2 = RowCacheMockDb::new()
+  let db2 = rc_open(m2)
+  let (a1, ar1) = rc_count_reads(db2, fn() { get_workspace(db2, "ws-new") })
+  let (a2, ar2) = rc_count_reads(db2, fn() { get_workspace(db2, "ws-new") })
+  rc_must(a1 == 1 && a2 == 0, "absent workspace cached in workspace_one_absent")
+  rc_must(match (ar1, ar2) { (sql::SqlResult::Ok(None), sql::SqlResult::Ok(None)) => true; _ => false }, "absent returns None")
+  let _ = upsert_workspace(db2, "ws-new", large_json, confirmed=Some(5L))
+  let (a3, ar3) = rc_count_reads(db2, fn() { get_workspace(db2, "ws-new") })
+  rc_must(a3 == 1, "upsert clears workspace_one_absent so next read fetches new row")
+  match ar3 {
+    sql::SqlResult::Ok(Some(w)) => rc_must(w.json == large_json, "upserted row visible")
+    _ => panic("expected upserted row")
+  }
+}
+
+test "row_cache: NULL primary-key rows preserve list_workspaces count/order and keep get_workspace(\"\") safe" {
+  let m = RowCacheMockDb::new()
+  m.null_id_workspaces.push((Some(1L), "{\"null\":1}"))
+  m.null_id_workspaces.push((Some(2L), "{\"null\":2}"))
+  let db = rc_open(m)
+
+  // Only NULL rows present: list_workspaces caches all 2 rows in workspace_list, skips workspace_all,
+  // and get_workspace(db, "") returns None (matching SQLite WHERE id = '').
+  let (n1, lr1) = rc_count_reads(db, fn() { list_workspaces(db) })
+  let (n2, lr2) = rc_count_reads(db, fn() { list_workspaces(db) })
+  rc_must(n1 == 1 && n2 == 0, "NULL-key workspace_list warm hit issues 0 SQL")
+  rc_must(db.row_caches.get(CACHE_WORKSPACE_ALL).is_none(), "workspace_all skipped when NULL id rows exist")
+  match (lr1, lr2) {
+    (sql::SqlResult::Ok(a), sql::SqlResult::Ok(b)) => {
+      rc_must(a.length() == 2 && b.length() == 2, "both NULL rows preserved")
+      rc_must(a[0].json == "{\"null\":1}" && a[1].json == "{\"null\":2}", "cold order preserved")
+      rc_must(b[0].json == "{\"null\":1}" && b[1].json == "{\"null\":2}", "warm order preserved")
+    }
+    _ => panic("list_workspaces with NULL rows failed")
+  }
+  let (g_empty, gr_empty) = rc_count_reads(db, fn() { get_workspace(db, "") })
+  rc_must(g_empty == 1 && match gr_empty { sql::SqlResult::Ok(None) => true; _ => false }, "get_workspace(\"\") must not match NULL id rows")
+
+  // Add "" and "ws-1": cold and warm list_workspaces return all 4 rows in exact order.
+  let _ = upsert_workspace(db, "", "{\"empty\":true}", confirmed=Some(3L))
+  let _ = upsert_workspace(db, "ws-1", "{\"id\":\"ws-1\"}", confirmed=Some(4L))
+  let (m1, mr1) = rc_count_reads(db, fn() { list_workspaces(db) })
+  let (m2, mr2) = rc_count_reads(db, fn() { list_workspaces(db) })
+  rc_must(m1 == 1 && m2 == 0, "4-row NULL+empty+text list_workspaces cached")
+  match (mr1, mr2) {
+    (sql::SqlResult::Ok(a), sql::SqlResult::Ok(b)) => {
+      rc_must(a.length() == 4 && b.length() == 4, "all 4 rows preserved")
+      rc_must(a[0].json == "{\"null\":1}" && a[1].json == "{\"null\":2}" && a[2].json == "{\"empty\":true}" && a[3].json == "{\"id\":\"ws-1\"}", "cold 4-row order matches SQLite")
+      rc_must(b[0].json == "{\"null\":1}" && b[1].json == "{\"null\":2}" && b[2].json == "{\"empty\":true}" && b[3].json == "{\"id\":\"ws-1\"}", "warm 4-row order matches SQLite")
+    }
+    _ => panic("4-row list_workspaces failed")
   }
 }
