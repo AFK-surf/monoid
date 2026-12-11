@@ -698,6 +698,37 @@ test("its upkeep is started on the archive's beat, never waited on there, and st
   await r.close();
 });
 
+test("a station stopping while a conversation's chat is sent: its seal refused, nothing thrown out of the station", async () => {
+  const { r, bucket, cloud, cloudOf } = rig();
+  const { key } = await archivedSession(r);
+  const anchor = r.store.conversationOf(key);
+  const client = bucket.client();
+  // (the station stops as the chat's upload begins: the rows' stream throws as it is first read)
+  bucket.client = () => ({ ...client, putStream: (k: string, s: AsyncIterable<Buffer>) => {
+    if (k.endsWith("/chat.jsonl.zst.enc")) void cloud.stop();
+    return client.putStream(k, s);
+  } }) as ArchiveClient;
+  // (an `error` with no listener: thrown out of an event, it ended the station)
+  const thrown: unknown[] = [];
+  const heard = (e: unknown) => thrown.push(e);
+  process.on("uncaughtException", heard);
+  process.on("unhandledRejection", heard);
+  try {
+    await assert.rejects(cloud.seal(anchor, "r2"), /the station is stopping/);
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    process.off("uncaughtException", heard);
+    process.off("unhandledRejection", heard);
+  }
+  assert.deepEqual(thrown, []);
+  assert.equal(receipts(r, key).length, 0);
+  assert.ok(![...bucket.objects.keys()].some((k) => k.endsWith("/chat.jsonl.zst.enc")), "no chat object left");
+  bucket.client = () => client;
+  await cloudOf().seal(anchor, "r2");
+  assert.equal(receipts(r, key).length, 1, "sealed whole by the next station");
+  await r.close();
+});
+
 test("a round that stops at its bound goes on next round from the first conversation it did not look at", async () => {
   const { r, cloudOf } = rig();
   const one = await archivedSession(r, "1700000000.000100");
