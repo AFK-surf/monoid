@@ -354,11 +354,12 @@ fn run(w : World, args : Array[String], data : String, dir : String, home : Stri
           let path = dir + "/status.sock"
           status = host_status_listener(path.as_cstr())
           status_id = if status >= 0 { file_id(path) } else { -1L }
+          // None had (a full disk refusing its file): the station runs on without its local status, as Node's
+          // status.ts does, and never stops for it.
+          if status < 0 { host_upkeep::station_log_warn(w, "status", "the local status's socket is not had", [("path", base_codec::json_str(path))]) }
           let app_dir = opt(args,"--app").unwrap_or(".")
           let reader = export_program(w,reader_of(w,app_dir),args[0])
-          served = if status < 0 {
-            Err("cannot open status socket")
-          } else if role == "rig" {
+          served = if role == "rig" {
             serve_rig(w, data, dir, ver, mcp, api, status, channel, signals, watch, assets=app_dir + "/station", app=app_dir)
           } else {
             if station_sys::os_name() != "win32" {
@@ -677,7 +678,10 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         let agents_token = host_runtime::CancelToken::new()
         let agents_done : Channel[Bool] = Channel::new(2)
         let agents_doors = if mcp_unix_box.is_some() { 2 } else { 1 }
+        // (the local status's door, the last, only where its socket was had)
+        let doors = if status >= 0 { 3 } else { 2 }
         for i in 0..<3 {
+          if i == 2 && doors < 3 { continue }
           let (fd, door) = if i == 0 { (mcp, host_http::Door::Agents) } else if i == 1 { (api, host_http::Door::Admin) } else { (status, host_http::Door::LocalStatus) }
           let box = boxes[i]
           let carry = if i == 1 { Some(dir + "/admin-events.json") } else { None }
@@ -741,7 +745,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           })
         }
         let mut ok = true
-        for i in 0..<3 { if ready.recv() != Some(true) { ok = false } }
+        for _i in 0..<doors { if ready.recv() != Some(true) { ok = false } }
         if mcp_unix_box.is_some() && mcp_unix_ready.recv() != Some(true) { ok = false }
         if ok {
           host_upkeep::station_log_info(w, "station", "station up", [("pid", base_codec::json_int(getpid()))])
