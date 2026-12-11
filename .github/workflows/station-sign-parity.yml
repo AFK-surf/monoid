@@ -1,0 +1,85 @@
+# Whether the station's darwin parts signed off a Mac (rcodesign from a .p12 of the Developer ID,
+# .github/sign_rcodesign.py) are signed as codesign signs them on macos-26 today (.github/sign-station.sh), before
+# pipeline.yml's station moves to ubuntu-24.04. Run by hand on main (the .p12 is production's). It builds the beta
+# station into a directory and puts nothing anywhere: no stage, no hand, no feed.
+#   sign:    the five platforms bundled on ubuntu-24.04, the darwin parts signed with rcodesign; its darwin package
+#            kept as this run's artifact (what every beta puts in the public bucket anyway)
+#   compare: on macos-26, each signed part against the released beta's (.github/station-sign-parity.sh)
+#   duo:     the Helper's stillfail-duo-hid, which rcodesign signs where codesign left it ad hoc, run in the iOS
+#            simulator as the Helper runs it (simctl spawn: vendor/serve-sim DuoHIDBridge)
+name: station-sign-parity
+on:
+  workflow_dispatch:
+concurrency:
+  group: station-sign-parity
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  sign:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v5
+      - run: bash scripts/git-history.sh # the release's number is the commits in the history
+      - uses: ./.github/actions/setup
+      - uses: ./.github/actions/natives
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/Library/Caches/stillfail-build/station-ts/node
+          key: station-node-dist-${{ hashFiles('.node-version') }}
+      - name: Build the station's release, its darwin parts signed with rcodesign
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+          KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
+          RELEASE_DIR: ${{ runner.temp }}/release
+        run: sh .github/release.sh station
+      - uses: actions/upload-artifact@v4
+        with:
+          name: station-sign-parity-${{ github.run_id }}
+          path: ${{ runner.temp }}/release/beta/stillfail-station-darwin-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  compare:
+    needs: sign
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with: { sparse-checkout: .github, sparse-checkout-cone-mode: false }
+      - uses: actions/download-artifact@v4
+        with: { name: 'station-sign-parity-${{ github.run_id }}', path: '${{ runner.temp }}/new' }
+      - name: The signed parts against the released beta's
+        run: |
+          set -euo pipefail
+          tar -xzf "$RUNNER_TEMP/new/stillfail-station-darwin-arm64.tar.gz" -C "$RUNNER_TEMP/new"
+          mkdir -p "$RUNNER_TEMP/shipped"
+          curl -fsSL --retry 3 https://app.still.fail/releases/beta/stillfail-station-darwin-arm64.tar.gz | tar -xzf - -C "$RUNNER_TEMP/shipped"
+          bash .github/station-sign-parity.sh "$RUNNER_TEMP/new/stillfail" "$RUNNER_TEMP/shipped/stillfail" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  duo:
+    needs: sign
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: 'station-sign-parity-${{ github.run_id }}', path: '${{ runner.temp }}/new' }
+      - name: stillfail-duo-hid in the iOS simulator
+        run: |
+          set -euo pipefail
+          tar -xzf "$RUNNER_TEMP/new/stillfail-station-darwin-arm64.tar.gz" -C "$RUNNER_TEMP/new"
+          duo="$RUNNER_TEMP/new/stillfail/station/still.fail Helper.app/Contents/Resources/stillfail-duo-hid"
+          codesign -dvvv "$duo" 2>&1 | grep -E '^(Identifier|Authority|TeamIdentifier)'
+          simctl=/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl
+          # (a fresh VM's own iPhone of its newest iOS)
+          udid=$("$simctl" list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; ios=sorted(k for k in d if ".iOS-" in k)[-1]; print([x["udid"] for x in d[ios] if x["name"].startswith("iPhone")][0])')
+          "$simctl" boot "$udid"
+          "$simctl" bootstatus "$udid" -b > /dev/null
+          said=$(printf 'angle 90\norientation 1\nangle 180\n' | perl -e 'alarm 60; exec @ARGV' "$simctl" spawn "$udid" "$duo")
+          echo "$said"
+          [ "$(echo "$said" | tr '\n' ' ')" = "READY OK OK OK " ]

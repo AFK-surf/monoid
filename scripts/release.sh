@@ -187,7 +187,10 @@ for platform in $platforms; do
     case "$(uname -s)" in MINGW* | MSYS*) continue ;; esac
     echo "the Windows app's release requires Windows (Git Bash, MSVC's environment: pion/app/scripts/win.sh)" >&2; exit 1
   fi
-  if [ "$platform" != android ] && [ "$(uname -s)-$(uname -m)" != Darwin-arm64 ]; then
+  # (the station's platforms are bundled anywhere: only their darwin parts' signing is Apple's, which rcodesign does off
+  # a Mac, .github/sign-station.sh)
+  case $platform in android | darwin-arm64 | linux-x64 | linux-arm64 | win32-x64 | win32-arm64) continue ;; esac
+  if [ "$(uname -s)-$(uname -m)" != Darwin-arm64 ]; then
     echo "$platform releases require a Mac with Apple silicon" >&2; exit 1
   fi
 done
