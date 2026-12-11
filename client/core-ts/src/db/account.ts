@@ -52,9 +52,9 @@ import {
   parse,
   placesFor,
 } from "./collection.ts";
-import { DocsStore, type SyncTagRecord } from "./docs.ts";
+import { DocsStore, type SyncTagRecord, type UsageDocMeta } from "./docs.ts";
 import { JobsStore } from "./jobs.ts";
-import { KEPT_ALL, KeptValues } from "./kept.ts";
+import { KEPT, KEPT_ALL, KeptValues } from "./kept.ts";
 import { ChatFindState, type ChatFindMaker, type ChatFindMade, chatFindFillAt, chatFindFillPart, ensureChatFind } from "./chat-find.ts";
 import { type CacheChat, type CacheUsageRead, cacheTitles, KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
@@ -193,11 +193,11 @@ export class AccountDb {
       write: (fn) => this.#write(fn),
       run: (q, params) => void this.#run(q, params),
       cache: this.#cache,
-      held: (source, owner) => {
-        const v = this.#cache.get(source === "chat" ? K("chat", owner[0], 0, owner[1]) : source === "station" ? K("st", owner[0], "overview") : K("profiled", owner[0]));
+      held: (d, owner) => {
+        const v = this.#cache.get(d.source.table === "chat" ? K("chat", owner[0], 0, owner[1]) : d.source.table === "station" ? K("st", owner[0], d.source.kind ?? "overview") : K("profiled", owner[0]));
         return v === null ? undefined : v;
       },
-      record: (source, owner) => (source === "chat" ? this.chat(owner[0], owner[1]) : source === "station" ? this.stationDoc(owner[0], "overview") : this.overviewProfiled(owner[0])),
+      record: (d, owner) => (d.source.table === "chat" ? this.chat(owner[0], owner[1]) : d.source.table === "station" ? this.stationDoc(owner[0], d.source.kind ?? "overview") : this.overviewProfiled(owner[0])),
     });
     this.readOnly = !timed("migrate", () => migrate(sql));
 
@@ -1000,6 +1000,42 @@ export class AccountDb {
     };
   }
 
+  /// Lightweight existence check for `station(kind = 'usage')` rows without reading any `json` bytes.
+  stationsWithUsage(addresses: readonly string[]): Set<string> {
+    const out = new Set<string>();
+    if (addresses.length === 0) return out;
+    const rows = this.sql.all(
+      "SELECT address FROM station WHERE kind = 'usage' AND address IN (SELECT value FROM json_each(?))",
+      [JSON.stringify(addresses)],
+    );
+    for (const r of rows) out.add(String(r[0]));
+    return out;
+  }
+
+  /// Background backfill of missing `usage_rollup` rows on upgraded or timezone-changed DBs, 1 station per step.
+  usageRollupTask(
+    onStationDone?: (address: string, fallback: boolean) => void,
+    validate?: (built: J) => boolean,
+  ): Task | null {
+    if (this.readOnly || this.#closed) return null;
+    let after = "";
+    let lastKey = "";
+    return {
+      name: "usage.rollup",
+      step: () => {
+        const curKey = this.kept.makerKeyOf(KEPT.usageRollup) ?? "";
+        if (curKey !== lastKey) {
+          lastKey = curKey;
+          after = "";
+        }
+        const res = this.kept.backfillOne(KEPT.usageRollup, ([addr]) => this.stationDoc(addr, "usage"), after, validate);
+        after = res.nextAfter;
+        if (res.addr !== undefined) onStationDone?.(res.addr, res.fallback === true);
+        return { more: res.more };
+      },
+    };
+  }
+
   /// The jobs over past what is kept let go of, `n` a step from the `rowid` the last reached (jobs.ts `pruneClosed`),
   /// those `spared` kept; counted again from its first step on (`closedJobsWritten`).
   pruneTask(spared: (station: string, id: string) => boolean): Task | null {
@@ -1097,8 +1133,22 @@ export class AccountDb {
   dropWorkspace(id: string): void { this.#docs.dropWorkspace(id); }
   workspaceIds(): string[] { return this.#docs.workspaceIds(); }
   stationDoc(station: string, kind: string): J { return this.#docs.stationDoc(station, kind); }
-  putStationDoc(station: string, kind: string, value: J, confirmed: number | null, topic: Topic | null, cache = true, tag?: SyncTagRecord | null): void { this.#docs.putStationDoc(station, kind, value, confirmed, topic, cache, tag); }
+  stationConfirmed(station: string, kind: string): number | null { return this.#docs.stationConfirmed(station, kind); }
+  allStationsWithUsage(): string[] {
+    const rows = this.sql.all("SELECT address FROM station WHERE kind = 'usage'", []);
+    const out: string[] = [];
+    for (let i = 0; i < rows.length; i++) out.push(String(rows[i]![0]));
+    return out;
+  }
+  stationUsageMeta(station: string): UsageDocMeta | null { return this.#docs.stationUsageMeta(station); }
+  usageDocRev(station: string): number { return this.#docs.usageDocRev(station); }
+  touchStationConfirmed(station: string, kind: "overview" | "usage", confirmed: number, tag?: SyncTagRecord | null): void { this.#docs.touchStationConfirmed(station, kind, confirmed, tag); }
+  touchStationConfirmedIfTagMatches(station: string, kind: "overview" | "usage", confirmed: number, sentEtag: string, sentScope: string) {
+    return this.#docs.touchStationConfirmedIfTagMatches(station, kind, confirmed, sentEtag, sentScope, this.readOnly);
+  }
+  putStationDoc(station: string, kind: string, value: J, confirmed: number | null, topic: Topic | null, cache = true, tag?: SyncTagRecord | null, reuseFrozen = false): void { this.#docs.putStationDoc(station, kind, value, confirmed, topic, cache, tag, reuseFrozen); }
   syncTag(station: string, kind: string): SyncTagRecord | null { return this.#docs.syncTag(station, kind); }
+  clearSyncTag(station: string, kind: string): void { this.#docs.clearSyncTag(station, kind); }
   dropStationDoc(station: string, kind: string, topic: Topic | null): void { this.#docs.dropStationDoc(station, kind, topic); }
   overviewPart(station: string): J { return this.#docs.overviewPart(station); }
   overviewRow(station: string): J { return this.#docs.overviewRow(station); }

@@ -1360,10 +1360,16 @@ export function ensureMoved(sql: Sql, snapshot?: SchemaSnapshot): void {
 /// marks (`shared_mark`) so cold-start mark diffs re-project only changed rows by index. Made where missing at every
 /// open, as `said` and `moved`.
 export function ensureSyncTag(sql: Sql, snapshot?: SchemaSnapshot): void {
-  const has = snapshot ? snapshot.tables.has("sync_tag") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_tag'").length > 0;
-  if (has) return;
+  const hasTable = snapshot ? snapshot.tables.has("sync_tag") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_tag'").length > 0;
+  const hasTriggers = snapshot
+    ? snapshot.triggers.has("sync_tag_usage_put") && snapshot.triggers.has("sync_tag_usage_set") && snapshot.triggers.has("sync_tag_usage_drop")
+    : sql.all("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name IN ('sync_tag_usage_put', 'sync_tag_usage_set', 'sync_tag_usage_drop')").length === 3;
+  if (hasTable && hasTriggers) return;
   sql.exec(
-    "CREATE TABLE IF NOT EXISTS sync_tag (station TEXT NOT NULL, kind TEXT NOT NULL, etag TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (station, kind)) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS sync_tag (station TEXT NOT NULL, kind TEXT NOT NULL, etag TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (station, kind)) WITHOUT ROWID;" +
+    "CREATE TRIGGER IF NOT EXISTS sync_tag_usage_put AFTER INSERT ON station WHEN new.kind = 'usage' BEGIN DELETE FROM sync_tag WHERE station = new.address AND kind = 'usage'; END;" +
+    "CREATE TRIGGER IF NOT EXISTS sync_tag_usage_set AFTER UPDATE OF json ON station WHEN new.kind = 'usage' AND old.json IS NOT new.json BEGIN DELETE FROM sync_tag WHERE station = new.address AND kind = 'usage'; END;" +
+    "CREATE TRIGGER IF NOT EXISTS sync_tag_usage_drop AFTER DELETE ON station WHEN old.kind = 'usage' BEGIN DELETE FROM sync_tag WHERE station = old.address AND kind = 'usage'; END;",
   );
 }
 

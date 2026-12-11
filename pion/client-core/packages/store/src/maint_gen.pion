@@ -16,6 +16,7 @@ pub fn maint_specs() -> Array[MaintSpec] {
     MaintSpec::{ name: "room.keep", whole: false, never: true, recurring: true, after: ["log.bytes"], n: 1, least: 1 },
     MaintSpec::{ name: "md.upgrade", whole: false, never: true, recurring: false, after: [], n: 1, least: 1 },
     MaintSpec::{ name: "chat.find", whole: false, never: true, recurring: true, after: [], n: 64, least: 8 },
+    MaintSpec::{ name: "usage.rollup", whole: false, never: true, recurring: true, after: [], n: 1, least: 1 },
     MaintSpec::{ name: "room.vacuum", whole: true, never: true, recurring: false, after: ["jobs.prune", "room.keep"], n: 1, least: 1 },
     MaintSpec::{ name: "room.trim", whole: false, never: true, recurring: true, after: ["jobs.prune", "room.keep", "room.vacuum"], n: 256, least: 8 },
   ]

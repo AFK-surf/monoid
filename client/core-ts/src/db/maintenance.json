@@ -15,6 +15,7 @@
     { "name": "room.keep", "tier": "steps", "force": "never", "kind": "recurring", "after": ["log.bytes"], "n": 1, "min": 1 },
     { "name": "md.upgrade", "tier": "steps", "force": "never", "kind": "once", "after": [], "n": 1, "min": 1 },
     { "name": "chat.find", "tier": "steps", "force": "never", "kind": "recurring", "after": [], "n": 64, "min": 8 },
+    { "name": "usage.rollup", "tier": "steps", "force": "never", "kind": "recurring", "after": [], "n": 1, "min": 1 },
     { "name": "room.vacuum", "tier": "whole", "force": "never", "kind": "once", "after": ["jobs.prune", "room.keep"], "n": 1, "min": 1 },
     { "name": "room.trim", "tier": "steps", "force": "never", "kind": "recurring", "after": ["jobs.prune", "room.keep", "room.vacuum"], "n": 256, "min": 8 }
   ],

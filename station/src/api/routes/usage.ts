@@ -1,8 +1,13 @@
 // What the agents spent, the machine's own sessions, the agents' memory and the machine itself
 // (admin/mod.rs: GET /usage, /machine-sessions, /machine-sessions/:runtime/:id, /memory, /host), and what
 // still.fail uses of the machine (GET /resources, POST /resources/processes/:pid/end).
+import { createHash } from "node:crypto";
+import { stat } from "node:fs/promises";
+import { join } from "node:path";
 import { agyMachineRoot } from "../../read/machine.ts";
+import { catalog } from "../../accounts/catalog.ts";
 import { type Request, type Answer, codedError, error, input, json, param, Refused, refusedAnswer, segment } from "../request.ts";
+import { matchesIfNoneMatch, s1aTag, viewerScopeOf } from "../s1a-tag.ts";
 import type { Route, Tools } from "../admin.ts";
 import { cpus, totalmem } from "node:os";
 import { NotEndable, type ResourceWatch } from "../../resources/watch.ts";
@@ -124,8 +129,48 @@ export const routes = (tools: Tools): Route[] => {
   ];
 };
 
+const USAGE_ETAG_CACHE_CAP = 32;
+
+async function fileSig(path: string): Promise<string> {
+  try {
+    const s = await stat(path);
+    return `${s.ino}:${s.mtimeMs}:${s.ctimeMs}:${s.size}`;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException)?.code === "ENOENT" ? "-" : "?";
+  }
+}
+
+function namesSigOf(names: ReadonlyMap<string, string> | undefined): string {
+  if (!names || names.size === 0) return "";
+  const pairs: string[] = [];
+  for (const [k, v] of names) pairs.push(`${k}=${v}`);
+  pairs.sort();
+  return createHash("sha256").update(pairs.join("\0")).digest("hex").slice(0, 12);
+}
+
+const USAGE_AUX_FILES = [
+  ["config.json"],
+  ["model-catalog.json"],
+  ["move", "accounts-known.json"],
+  ["remote-connects.json"],
+  ["slack-names.json"],
+  ["feishu-names.json"],
+  ["comma-names.json"],
+  ["group-names.json"],
+  ["weixin-names.json"],
+] as const;
+
+async function usageAuxSig(dataDir: string | undefined, names: ReadonlyMap<string, string> | undefined, isReading: boolean): Promise<string | null> {
+  if (!dataDir) return null;
+  const sigs = await Promise.all(USAGE_AUX_FILES.map((parts) => fileSig(join(dataDir, ...parts))));
+  if (sigs.some((s) => s === "?")) return null;
+  return `${isReading ? "1" : "0"}\0${sigs.join("\0")}\0${namesSigOf(names)}\0${catalog().version}`;
+}
+
 /// GET /usage and /usage/workload, the usage part's (usage/module.ts): `reading`, whether the counter is still reading what was spent.
-export const usageRoutes = ({ read, host }: Tools, reading: () => boolean): Route[] => [
+export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: () => boolean): Route[] => {
+  const etagCache = new Map<string, { etag: string; dbSig: string; auxSig: string }>();
+  return [
   // A bounded page of one session's original calls; aggregates remain a separate, statistics-only read.
   {
     method: "GET",
@@ -159,14 +204,53 @@ export const usageRoutes = ({ read, host }: Tools, reading: () => boolean): Rout
           || localEnd < -8_640_000_000_000_000n || localEnd > 8_640_000_000_000_000n) throw new Refused(400, "invalid history range");
       }
       const history = param(r, "history") === "1";
-      const args = { lang: r.lang, from: String(from), to: String(to), tz: String(clamped), reading: reading(), viewer: r.viewer, history,
+      const remoteRuns = param(r, "remoteRuns") !== "0";
+      const isReading = reading();
+      const args = { lang: r.lang, from: String(from), to: String(to), tz: String(clamped), reading: isReading, viewer: r.viewer, history, remoteRuns,
         ...(remoteFrom !== null ? { remoteFrom: String(remoteFrom) } : {}),
         ...(historyFrom !== null && historyTo !== null ? { historyRange: { from: String(historyFrom), to: String(historyTo) } } : {}) };
       const run = (request: Request) => read(request, "usage", args);
       // A client from before asks it as a stream (when a range was prepared a batch at a time): its one answer, told
       // as the event it waits for.
       if ((r.headers["accept"] ?? "").includes("text/event-stream")) return followedUsage(r, run);
-      return run(r);
+
+      const extra = `${r.lang}\0${String(from)}\0${String(to)}\0${String(clamped)}\0${history ? "1" : "0"}\0${historyFrom !== null ? String(historyFrom) : ""}\0${historyTo !== null ? String(historyTo) : ""}\0${remoteRuns ? "1" : "0"}\0${remoteFrom !== null ? String(remoteFrom) : ""}\0${isReading ? "1" : "0"}`;
+      const cacheKey = `${viewerScopeOf(r.viewer)}\0${extra}`;
+
+      // Pre-check 304 without calling reader when DB + aux file/names/catalog signatures are provably unchanged.
+      const beforeDbSig = store ? store.usageDbSig() : null;
+      const beforeAuxSig = beforeDbSig !== null ? await usageAuxSig(data, names, isReading) : null;
+      if (beforeDbSig !== null && beforeAuxSig !== null) {
+        const cached = etagCache.get(cacheKey);
+        if (
+          cached !== undefined &&
+          cached.dbSig === beforeDbSig &&
+          cached.auxSig === beforeAuxSig &&
+          matchesIfNoneMatch(r.headers, cached.etag)
+        ) {
+          return { status: 304, headers: { etag: cached.etag }, body: Buffer.alloc(0) };
+        }
+      }
+
+      const ans = await run(r);
+      if (ans.status === 200 && Buffer.isBuffer(ans.body)) {
+        const tag = s1aTag("usage", r.viewer, extra, ans.body);
+        if (beforeDbSig !== null && beforeAuxSig !== null && store) {
+          const afterDbSig = store.usageDbSig();
+          const afterAuxSig = afterDbSig === beforeDbSig ? await usageAuxSig(data, names, reading()) : null;
+          if (afterDbSig === beforeDbSig && afterAuxSig === beforeAuxSig) {
+            if (etagCache.has(cacheKey)) etagCache.delete(cacheKey);
+            else if (etagCache.size >= USAGE_ETAG_CACHE_CAP) {
+              const oldest = etagCache.keys().next().value;
+              if (oldest !== undefined) etagCache.delete(oldest);
+            }
+            etagCache.set(cacheKey, { etag: tag, dbSig: afterDbSig, auxSig: afterAuxSig });
+          }
+        }
+        if (matchesIfNoneMatch(r.headers, tag)) return { status: 304, headers: { etag: tag }, body: Buffer.alloc(0) };
+        return { ...ans, headers: { ...ans.headers, etag: tag } };
+      }
+      return ans;
     },
   },
   {
@@ -202,6 +286,7 @@ export const usageRoutes = ({ read, host }: Tools, reading: () => boolean): Rout
     },
   },
 ];
+};
 
 /// The usage as an event stream, for a client from before that asks it so: the answer as a `usage` event (an `error`
 /// one where it failed), then the end; its heartbeats while it is read.

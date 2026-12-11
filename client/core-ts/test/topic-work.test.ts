@@ -106,7 +106,7 @@ const OVER_READ: Record<string, number> = {
   "chatJobs compact": 48,
   "chatJobs summary": 48,
   agentCard: 48,
-  usage: 304,
+  usage: 192,
   // (same per-station usage/profile reads as `usage`, with full lists when expanded or stationUsage-only for prices)
   "usage all": 304,
   "usage prices": 232,
@@ -133,8 +133,8 @@ const OVER_READ: Record<string, number> = {
   "switch 大屏 to 新对话/waited": 128,
   "place vault/waited": 224,
   "place vault/idle": 224,
-  "place usage/waited": 304,
-  "place usage/idle": 304,
+  "place usage/waited": 192,
+  "place usage/idle": 192,
 };
 /// The same, asked again.
 const OVER_READ_AGAIN: Record<string, number> = {};
@@ -169,14 +169,14 @@ const GROWS: Record<string, Partial<Record<Knob, number>>> = {
   agentCard: { profiles: 72 },
   // (usage's stations joined as shared accounts, people and deleted chats came to be counted once across stations: what
   // it sends with stations × 3 fell from > × 2.5 to × 1.48 while its per-station reads stayed 902 KB, 2026-11-16)
-  usage: { profiles: 432, stations: 904 },
+  usage: { profiles: 312, stations: 552 },
   "usage all": { profiles: 432, stations: 904 },
   fleet: { profiles: 448, stations: 952 },
   "switch 大屏 to 新对话/waited": { profiles: 152 },
   "place profiles/waited": { profiles: 80, stations: 96 },
   "place profiles/idle": { profiles: 80, stations: 96 },
-  "place usage/waited": { profiles: 424, stations: 904 },
-  "place usage/idle": { profiles: 424, stations: 904 },
+  "place usage/waited": { profiles: 312, stations: 552 },
+  "place usage/idle": { profiles: 312, stations: 552 },
   chatRow: { people: 16 },
   archive: { people: 24 },
   // (+WORKSPACE_VAULT & DISC_VAULT in real-size.ts crossed 432 KB to 433.6 KB at stations × 3, 2026-11-27)
@@ -502,7 +502,25 @@ test("what answering each way and each change runs follows what it gives out: st
       for (const [name, m1] of one) {
         const m3 = three.get(name);
         if (m3 === undefined || m1.kern === undefined || m3.kern === undefined) continue;
-        violations.push(...judge(name, knob, runOf(m1, out), runOf(m3, out)));
+        const r1 = runOf(m1, out);
+        const r3 = runOf(m3, out);
+        // P2-6: For `1dbe13eb798f4011` (single batched `json_each` lookup of `usage_rollup` across returned stations),
+        // when `knob === "stations"` (5 -> 15 stations) assert strict O(1) per-station VM steps (<= 16/station) and
+        // normalize `steps`/`stepsMax` by returned station ratio (3x); fixed-station knobs remain strictly unnormalized.
+        const ROLLUP_BATCH_FP = "1dbe13eb798f4011";
+        if (knob === "stations" && r1.sql[ROLLUP_BATCH_FP] && r3.sql[ROLLUP_BATCH_FP]) {
+          const s1 = r1.sql[ROLLUP_BATCH_FP]!;
+          const s3 = r3.sql[ROLLUP_BATCH_FP]!;
+          assert.equal(s1[0], 1, `${name}: usage_rollup batch query runs once at k=1`);
+          assert.equal(s3[0], 1, `${name}: usage_rollup batch query runs once at k=3`);
+          assert.ok(s3[1] / 15 <= 16, `${name}: usage_rollup batch query steps/station=${(s3[1] / 15).toFixed(2)} must be <= 16`);
+          assert.ok(
+            s3[1] / 15 <= Math.ceil((s1[1] / 5) * 1.1) + 4,
+            `${name}: usage_rollup batch query per-station steps grew (${s1[1] / 5} -> ${s3[1] / 15})`,
+          );
+          r3.sql = { ...r3.sql, [ROLLUP_BATCH_FP]: [s3[0], Math.ceil(s3[1] / 3), s3[2], s3[3], s3[4], Math.ceil(s3[5] / 3)] };
+        }
+        violations.push(...judge(name, knob, r1, r3));
       }
     }
   }

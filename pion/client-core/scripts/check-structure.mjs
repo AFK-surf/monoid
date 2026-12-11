@@ -150,7 +150,9 @@ const STATION_DOC_NON_OVERVIEW_KIND = /^("usage"|"memory\\n[^"]*"(\s*\+\s*[A-Za-
 /// Rule 13: each file's writes of rule 13, and what lets the station's overview go (or preserves `station_ov_gen`).
 const STATION_ROW_WRITERS = {
   // (store SQL definitions + helper calls for `station`: non-overview callers preserve `station_ov_gen` via `station_brief_cache_preserved`)
-  "packages/store/src/chat_list.pion": 9,
+  "packages/store/src/chat_list.pion": 11,
+  // (store `upsert_station_usage_with_tag` / `trim_held_usage_with_tag`: write only `kind = 'usage'` and preserve `station_ov_gen` via `station_brief_cache_preserved`)
+  "packages/store/src/station_usage_store.pion": 2,
   // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes)
   "packages/store/src/station_parts.pion": 2,
   // (store `prune_station_memory_kind`: deletes non-overview `memory\n*` rows and calls `station_brief_cache_preserved`)

@@ -3,6 +3,7 @@ import "host_http"
 import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
+import "readops_core"
 import "sql_db"
 import "station_store"
 
@@ -167,8 +168,8 @@ enum LaneAfter {
   Probe(String, String)
   // a session's timeline: its end told back to the actor's transcript lengths (`TimelineEnd`)
   Timeline(String, host_runtime::Mailbox[Request])
-  // GET /usage: the dirty chats' upkeep asked for, answered as one event where the device follows (`get_usage`)
-  Usage(Bool)
+  // GET /usage: the dirty chats' upkeep asked for, answered as one event where the device follows (`get_usage`), or with exact ETag / 304
+  Usage(Bool, String)
   // a session made: `{key, thread}` with the chat as GET /threads/:id has it (machine_sessions `session_made`)
   Made(String)
   // a chat's process the asker sees ended (member_ops.pion `process_end`): its watch, pid (-1 none) and chat, ended
@@ -635,9 +636,22 @@ fn LaneRead::run(self : LaneRead, w : World, conn : ReadConn, now_ms : Int64) ->
         }
         answer_member_s1a_or_projected(ask, raw, None)
       }
-      Usage(sse) => {
+      Usage(sse, extra) => {
         if has_usage_chat_dirty(conn.db) { enqueue_usage_maintenance() }
-        if sse { answer_sse_once(ask, "usage", raw) } else { answer_member_s1a_or_projected(ask, raw, None) }
+        if sse {
+          answer_sse_once(ask, "usage", raw)
+        } else if raw.status == 200 {
+          let heads = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
+          let inm = header_ci_opt(heads, "if-none-match")
+          let tag = readops_core::s1a_etag("usage", viewer_json(ask.viewer), extra, raw.body)
+          if readops_core::if_none_match_hit(inm, tag) {
+            ask.answer_headers(304, [("etag", tag)], "")
+          } else {
+            ask.answer_headers(200, [("content-type", "application/json"), ("etag", tag)], raw.body)
+          }
+        } else {
+          answer_member_s1a_or_projected(ask, raw, None)
+        }
       }
       EndProcess(pool, watch, pid, key, stop) => {
         let r = if raw.status != 200 { raw } else {

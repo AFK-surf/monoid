@@ -1633,7 +1633,21 @@ export function addTellIndexes(db: DatabaseSync): void {
   db.exec("CREATE INDEX IF NOT EXISTS sessions_put_away ON sessions (archived_at, key) WHERE archived_at IS NOT NULL");
   db.exec("CREATE INDEX IF NOT EXISTS threads_put_away ON threads (hidden_at, id) WHERE hidden_at IS NOT NULL");
   db.exec("CREATE INDEX IF NOT EXISTS sessions_models ON sessions (created_by, created_at, runtime, model)");
+  addThreadSessionsJoinedIndex(db);
   addEffortIndex(db);
+}
+
+/// Bounded `thread_sessions_thread_joined` installation (as `addEffortIndex`): installs on new or small stores
+/// (<= 64 rows) inside `BEGIN IMMEDIATE`, skipping large older stores so opening never blocks on full-table index creation.
+function addThreadSessionsJoinedIndex(db: DatabaseSync): void {
+  const installed = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'thread_sessions_thread_joined'").get() !== undefined;
+  const small = () => db.prepare("SELECT 1 FROM thread_sessions LIMIT 1 OFFSET 64").get() === undefined;
+  if (installed() || !small()) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!installed() && small()) db.exec("CREATE INDEX IF NOT EXISTS thread_sessions_thread_joined ON thread_sessions (thread, joined_at) WHERE connect != 'chat'");
+    db.exec("COMMIT");
+  } catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
 }
 
 /// As for messages, a large older store cannot install a native time index without scanning it under a writer lock.
