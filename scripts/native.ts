@@ -1641,10 +1641,26 @@ function fresh(part: string): string {
 const complete = (dir: string, part: string, target: Target) =>
   existsSync(join(dir, "manifest.json")) && P(part).files(target).every((f) => existsSync(join(dir, f)));
 
+/// The AppleDouble files (`._name`) a Mac's tar wrote beside each file for its extended attributes (the runner's
+/// com.apple.provenance), taken out. A Mac's tar folds them back into attributes; another's leaves them as files, which
+/// in a bundle are sealed into its signature as resources ("non Mach-O file with a nested rule" to rcodesign) and
+/// gone again once a Mac unpacks the release (pipeline.yml's station, laid out on Linux).
+export function dropAppleDouble(dir: string): void {
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    const st = lstatSync(path);
+    if (st.isDirectory()) dropAppleDouble(path);
+    else if (st.isFile() && name.startsWith("._") && st.size >= 26) {
+      const head = readFileSync(path).subarray(0, 4);
+      if (head.readUInt32BE(0) === 0x00051607) rmSync(path);
+    }
+  }
+}
 function unpack(tgz: string, part: string, target: Target, k: string, from: string): string {
   const tmp = fresh(part);
   try {
     run(TAR, ["-xzf", tgz, "-C", tmp]);
+    if (osPlatform() !== "darwin") dropAppleDouble(tmp);
     if (!P(part).files(target).every((f) => existsSync(join(tmp, f)))) throw new Error(`${basename(tgz)} lacks ${P(part).files(target).join(", ")}`);
     const manifest = existsSync(join(tmp, "manifest.json")) ? JSON.parse(readFileSync(join(tmp, "manifest.json"), "utf8")) : {};
     for (const [field, expected] of Object.entries({ part, target, key: k })) {
@@ -2458,7 +2474,9 @@ const pigz = (): boolean =>
   (pigzHere ??= osPlatform() !== "win32" && process.env.STILLFAIL_NO_PIGZ !== "1" && spawnSync("pigz", ["--version"], { stdio: "ignore" }).status === 0);
 function pack(dir: string, name: string, into: string): string {
   const file = join(into, name);
-  run(TAR, pigz() ? ["--use-compress-program=pigz", "-cf", file, "-C", dir, "."] : ["-czf", file, "-C", dir, "."]);
+  // (a Mac's tar without its AppleDouble files: COPYFILE_DISABLE, dropAppleDouble)
+  run(TAR, pigz() ? ["--use-compress-program=pigz", "-cf", file, "-C", dir, "."] : ["-czf", file, "-C", dir, "."],
+    osPlatform() === "darwin" ? { env: { ...process.env, COPYFILE_DISABLE: "1" } } : {});
   return file;
 }
 
