@@ -350,7 +350,7 @@ export const OVERVIEW_CHAT = ["connects", "disk", "slackUsers", "updates", "feed
 /// the station's every profile (13 KB of the 17 of a chat's part, #5634, for its one or two agents); `{}` where it has
 /// none. A profile with no id is no agent's.
 export const overviewProfilesOf = (j: string) => `CASE WHEN json_type(${j}, '$.profiles') = 'array'
-    THEN json((SELECT json_group_object(p.value ->> '$.id', p.value) FROM json_each(${j}, '$.profiles') AS p
+    THEN json((SELECT json_group_object(p.value ->> '$.id', json(p.value)) FROM json_each(${j}, '$.profiles') AS p
       WHERE p.type = 'object' AND json_type(p.value, '$.id') = 'text'))
     ELSE json_object() END`;
 

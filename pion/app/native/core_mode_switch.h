@@ -90,6 +90,10 @@ core_engine core_mode_decide(const char *dir, const char *build, int is_beta, co
  * takes away before the app ever comes up and which is no crash. */
 core_engine core_mode_decide_ex(const char *dir, const char *build, int is_beta, const char *env_override, int *forced,
                                 int defer_pending);
+/* Read-only preview of what `core_mode_decide` would choose: reads `<dir>/core_mode` without writing it or changing
+ * process state. Used before `main()` to enter Pion MT mode before `init_consts()` without racing early-exit handoffs
+ * (single-instance handoff, move-to-Applications). */
+core_engine core_mode_peek(const char *dir, const char *build, int is_beta, const char *env_override);
 
 /* ── The process's choice and watchdog (one a process; every call takes one lock, every write is under it) ── */
 

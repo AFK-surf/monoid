@@ -113,15 +113,7 @@ fn get_usage(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::Mem
     Ok(fs) => fs
     Err(e) => return Some(said(400, e))
   }
-  let rep = answer_read(w, db, owner.data, owner.names, lang, "usage", fields)
-  if has_usage_chat_dirty(db) {
-    enqueue_usage_maintenance()
-  }
-  if wants_sse(ask.headers) {
-    answer_sse_once(ask, "usage", rep)
-    return None
-  }
-  Some(rep)
+  Some(op_later(owner, ask, lang, "usage", fields, after=LaneAfter::Usage(wants_sse(ask.headers))))
 }
 
 fn default_resources_snapshot() -> base_codec::Json {
@@ -179,7 +171,7 @@ fn format_resources_snapshot(w : World, data : String, names : Map[String, Strin
     Ok(d) => d
     Err(e) => return said(503, e.message)
   }
-  let named = answer_read(w, db, data, names, reader_lang(ask.headers), "resourceChats", [
+  let named = answer_read(w, pool_read_conn(db), data, names, reader_lang(ask.headers), "resourceChats", [
     ("sessions", base_codec::json_arr(sessions_arr)),
     ("viewer", viewer_json(ask.viewer)),
   ])

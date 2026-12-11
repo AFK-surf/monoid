@@ -206,6 +206,8 @@ pub struct ClientCore {
   profiles_overview : present::ProfilesOverviewMemo
   profile_rows_memo : Map[String, ProfileRowsKept]
   profiles_overview_rows_memo : Map[String, ProfileRowsKept]
+  /// What the accounts' lists were last made of, station by station (`views::ProfilePartsMemo`).
+  profile_parts : views::ProfilePartsMemo
   /// A chat's agents' attention as last made (`views.ts` `agent`'s computed): by the agent, what it was made of and
   /// when; the minute alone does not make it again (`cc_topics_chat.pion` `attention_made_at`).
   attention_made : Map[String, (AttentionOf, Int64)]
@@ -623,6 +625,7 @@ pub fn ClientCore::new(
     profiles_overview: present::ProfilesOverviewMemo::new(),
     profile_rows_memo: Map::new(),
     profiles_overview_rows_memo: Map::new(),
+    profile_parts: views::ProfilePartsMemo::new(),
     attention_made: Map::new(),
     made: MadeKept::new(),
     attention_asked: Map::new(),

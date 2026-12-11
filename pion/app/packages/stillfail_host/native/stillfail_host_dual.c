@@ -8,9 +8,12 @@
  *
  *   - over Hermes, Pion stays single-threaded (`pion_enter_mt` never called, `core_runtime` never attached), as
  *     `STILLFAIL_CORE=ts` keeps it, and every call goes to `hermes_mb_core_*`;
- *   - over Pion, `pion_enter_mt` and `mb_core_attach_pion_runtime` run once, on the thread that attaches the app
- *     (`stillfail_host_glue.c`, before the core starts), and what happens to the core is told to the switch: started
- *     by the app (a `boot_ready` or 8 s in front is a hang), `fatal`, a clean stop. iOS's start and stop go through
+ *   - over Pion, `pion_enter_mt` runs once before `main()` and any package's `init_consts()`
+ *     (`stillfail_host_glue.c`'s constructor via a read-only `stillfail_host_dual_pre_init` peek, with
+ *     `stillfail_host_dual_pion_ready` idempotent for MT and binding `mb_core_attach_pion_runtime` at attach), so
+ *     mutable `!Send` package globals read by the core worker thread are immortalized (Pion SPEC §4.2 contract (5)),
+ *     and what happens to the core is told to the switch: started by the app (a `boot_ready` or 8 s in front is a
+ *     hang), `fatal`, a clean stop. iOS's start and stop go through
  *     `stillfail_host_pushed_apple.m`, which takes a silent push's core and tells the switch itself.
  *
  * Both cores keep their files in one directory (Apple's `stillfail_host_apple_data_dir`, the Hermes core's own
@@ -255,6 +258,7 @@ static void dual_lock(void) { pthread_mutex_lock(&g_dual_lock); }
 static void dual_unlock(void) { pthread_mutex_unlock(&g_dual_lock); }
 #endif
 
+static int g_dual_mt_entered = 0;  /* under g_dual_lock */
 static int g_dual_pion_ready = 0;  /* under g_dual_lock */
 
 /* The engine this process runs: chosen as it is first asked, the first choice kept for the process.
@@ -278,16 +282,45 @@ int stillfail_host_dual_runs_pion(void) { return stillfail_host_dual_engine() ==
 /* Whether this process was chosen to run Hermes (undecided: not, the Pion path's own answers stand). */
 static int dual_hermes(void) { return core_mode_rt_engine() == CORE_ENGINE_TS; }
 
-/* Over Pion: its MT mode and its driver bound, once, whichever thread comes first (the app's, as it attaches; on iOS a
- * silent push's after it). Never over Hermes. */
+/* Over Pion: its MT mode and its driver bound, once, whichever thread comes first (MT already entered before
+ * `init_consts` by `stillfail_host_dual_pre_init` when constructors are supported, attach as fallback and driver
+ * binding, or on iOS a silent push's). Never over Hermes. */
 void stillfail_host_dual_pion_ready(void) {
   if (!stillfail_host_dual_runs_pion()) return;
   dual_lock();
-  if (!g_dual_pion_ready) {
+  if (!g_dual_mt_entered) {
     /* (before any object is made: a core thread and the app's share them) */
     pion_enter_mt();
+    g_dual_mt_entered = 1;
+  }
+  if (!g_dual_pion_ready) {
     mb_core_attach_pion_runtime();
     g_dual_pion_ready = 1;
+  }
+  dual_unlock();
+}
+
+/* Called before `main()` (`stillfail_host_glue.c`'s constructor) so `pion_enter_mt()` runs before any Pion package's
+ * `init_consts()` when this process will run the Pion core. Strictly read-only: peeks `core_mode` without writing
+ * `pending=1`, recording fallbacks, or committing `core_mode_rt` state, so early-exit handoffs (Linux/Windows
+ * single-instance handoff constructors, macOS move-to-Applications) never mutate `<data_dir>/core_mode`. The real
+ * `core_mode_rt_choose_ex` runs later at `pion_stillfail_host_attach()`. */
+void stillfail_host_dual_pre_init(void) {
+  int beta = dual_platform_pion_default();
+  const char *over = getenv("STILLFAIL_CORE_RUNTIME");
+  core_engine peeked;
+  if (over && (strcmp(over, "ts") == 0 || strcmp(over, "pion") == 0)) {
+    peeked = core_mode_peek(NULL, NULL, beta, over);
+  } else {
+    char *build = dual_platform_build();
+    peeked = core_mode_peek(dual_platform_dir(), build, beta, over);
+    free(build);
+  }
+  if (peeked != CORE_ENGINE_PION) return;
+  dual_lock();
+  if (!g_dual_mt_entered) {
+    pion_enter_mt();
+    g_dual_mt_entered = 1;
   }
   dual_unlock();
 }

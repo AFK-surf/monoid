@@ -1037,3 +1037,46 @@ test "comma look: under-bubble status row clears the hanging tail only when the 
     panic("expected tailed Comma failed row to add \{comma_tail_hang}pt over followed row (tailed=\{comma_failed_tailed_gap}, followed=\{comma_failed_followed_gap})")
   }
 }
+
+///|
+test "comma look: primary chat mention chip stays one pill across draft-to-linked takeover without extra gap after @" {
+  let page = "https://app.still.fail/w/ws1/s/st1/chats/s-c2"
+  let draft_words = Some(codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("发布清单")), ("ref", codec::Json::True)])),
+    codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("\n请核对这一步"))])),
+  ]))
+  let linked_words = Some(codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("text", codec::Json::String("发布清单")),
+      ("link", codec::Json::String(page)),
+      ("ref", codec::Json::True),
+      ("to", codec::Json::Object(collections::ordered_map_from_array([("chat", codec::Json::True)]))),
+    ])),
+    codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("\n请核对这一步"))])),
+  ]))
+  let msg = signals::signal(sfbase::Message::{ ..said_msg(mine=true), text: "@[发布清单]\n请核对这一步", words: draft_words })
+  let t = said_new(760.0, fn(v, src, here) {
+    sf::set_comma_look(true)
+    mine_said_node(v, src, here, fn() { "m:comma-chip-takeover" }, fn() { 0.0 }, fn() { 0.0 }, fn() { msg.get() }) |> ignore
+  })
+  t.draw()
+  let want_chip_bg = sf::alpha(sf::theme().p.on_primary, 0.20)
+  let draft_chips = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == want_chip_bg })
+  if draft_chips.length() != 1 {
+    sf::set_comma_look(false)
+    panic("expected 1 chip rect in draft state, got \{draft_chips.length()}")
+  }
+  let draft_w = draft_chips[0].2
+  msg.set(sfbase::Message::{ ..said_msg(mine=true), text: "[发布清单](\{page})\n请核对这一步", words: linked_words })
+  t.draw()
+  let linked_chips = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == want_chip_bg })
+  if linked_chips.length() != 1 {
+    sf::set_comma_look(false)
+    panic("expected 1 chip rect after link takeover, got \{linked_chips.length()}")
+  }
+  if (linked_chips[0].2 - draft_w).abs() > 0.5 {
+    sf::set_comma_look(false)
+    panic("chip width changed across draft-to-linked takeover: draft=\{draft_w} linked=\{linked_chips[0].2}")
+  }
+  sf::set_comma_look(false)
+}

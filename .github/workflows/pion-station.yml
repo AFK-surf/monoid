@@ -667,19 +667,19 @@ jobs:
 
       - name: C shims strict compile, ASan/UBSan, TSan, and win32-x64 cross-compile
         run: |
-          cc -std=c11 -O2 -Wall -Wextra -Werror -DNDEBUG \
+          cc -std=c11 -O2 -Wall -Wextra -Werror -DNDEBUG -DSTQ_OWNER_CHECK \
             pion/station/packages/sqlite_ffi/native/station_sqlite.c \
             pion/station/packages/sqlite_ffi/native/station_sqlite_test.c \
             -lpthread -o "$RUNNER_TEMP/station_sqlite_test"
           "$RUNNER_TEMP/station_sqlite_test"
 
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -DSTQ_OWNER_CHECK \
             pion/station/packages/sqlite_ffi/native/station_sqlite.c \
             pion/station/packages/sqlite_ffi/native/station_sqlite_test.c \
             -lpthread -o "$RUNNER_TEMP/station_sqlite_test_asan"
           "$RUNNER_TEMP/station_sqlite_test_asan"
 
-          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
+          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer -DSTQ_OWNER_CHECK \
             pion/station/packages/sqlite_ffi/native/station_sqlite.c \
             pion/station/packages/sqlite_ffi/native/station_sqlite_test.c \
             -lpthread -o "$RUNNER_TEMP/station_sqlite_test_tsan"
