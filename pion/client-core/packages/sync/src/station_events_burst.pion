@@ -230,12 +230,10 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let rows = self.rows_told.copy()
   self.rows_told_clear()
   let observed_writes = gen_after - gen_before
-  // Fail-closed window invariant: only advance search caches incrementally when no untracked write
-  // occurred AND the exact count of SQL `chat` write statements observed during the burst matches
+  // Fail-closed window invariant: only advance the opened chats' kept rows incrementally when no untracked
+  // write occurred AND the exact count of SQL `chat` write statements observed during the burst matches
   // the tracked writes registered through `note_chat_put` / `tell_rows_gone`.
   if !untracked && gen_before >= 0L && observed_writes > 0L && observed_writes == tracked_writes {
-    let scb = self.on_search_rows_committed
-    scb(self.station, rows, gen_before, gen_after)
     let ocb = self.on_opened_rows_committed
     ocb(self.station, rows, gen_before, gen_after, archived_touched)
   }
@@ -785,7 +783,7 @@ fn StationEvents::patch_chats_for_thread_bool_in_burst(
           base_codec::JsonParseResult::Ok(cj) => {
             if j_opt_bool(cj, field) == Some(flag_val) { continue }
             let updated = j_set_field(cj, field, base_codec::json_bool(flag_val))
-            match b.run("UPDATE chat SET json = ? WHERE station = ? AND archived = ? AND id = ?", params=[
+            match b.run(store::sql_chat_json_put("", "station = ?2 AND archived = ?3 AND id = ?4"), params=[
               base_codec::json_str(base_codec::json_stringify(updated)),
               base_codec::json_str(self.station),
               base_codec::json_int(arch),

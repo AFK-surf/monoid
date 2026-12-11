@@ -20,6 +20,7 @@ import { checkDeclaredReads } from "./declared-chat-reads.mjs";
 import { KEPT_ALL } from "../../../client/core-ts/src/db/kept.ts";
 import { CHAT_READS } from "../../../client/core-ts/src/db/chat-reads.ts";
 import { CLOSED_JOBS_KEPT, JobsStore } from "../../../client/core-ts/src/db/jobs.ts";
+import { CHAT_FIND_FILL, ensureChatFind } from "../../../client/core-ts/src/db/chat-find.ts";
 import { CHAT_REMAKE, PART_COLUMNS, PROFILE_PART_COLUMNS, ensureOverviewParts, LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureChatLater, remakeChatTagsMarked, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, LOG_COUNT_CURSOR, logCountCursorTriggers, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
 import { makeRng, slackItem } from "./slack-fuzz.mjs";
 
@@ -362,6 +363,57 @@ test("a populated database of an older schema: both cores leave the same to afte
 // `logs.ts`): `log_bytes`, `log_bytes_done` and their eight triggers the same whichever core made them (neither makes
 // the other's again, so neither lets the other's counts go), each station's logs counted once, the triggers keeping the
 // counts as rows come, change and go, the least recently used first, and one let go of alone.
+const FIND = ["chat_find", "chat_find_recent", "chat_find_put", "chat_find_set", "chat_find_drop"];
+const findOf = (sql) =>
+  Object.fromEntries(sql.all(`SELECT name, sql FROM sqlite_master WHERE name IN (${FIND.map(() => "?").join(", ")})`, FIND).map(([n, s]) => [n, spaced(String(s))]));
+const marked = (sql) => sql.all("SELECT station, id, key FROM chat_find ORDER BY station, id").map((r) => r.map(num));
+
+test("chat_find, its index and triggers are the same whichever core made them, neither makes the other's again, and any write marks its row", async () => {
+  const ts = nodeSql(path.join(dir, "find-ts.db"));
+  migrate(ts);
+  ensureChatColumns(ts, derive);
+  ensureChatFind(ts);
+  const tsMade = findOf(ts);
+  assert.deepEqual(Object.keys(tsMade).sort(), [...FIND].sort());
+  assert.equal(ts.all("SELECT value FROM meta WHERE key = ?", [CHAT_FIND_FILL])[0]?.[0], "done", "no record there: none to mark");
+  const pn = nodeSql(path.join(dir, "find-pion.db"));
+  await pion.open(pn);
+  assert.deepEqual(findOf(pn), tsMade, "Pion makes what chat-find.ts makes");
+  assert.deepEqual(writes(await pion.open(ts)).filter((q) => /chat_find/.test(q)), [], "Pion opening schema.ts's database makes nothing of it again");
+  ensureChatFind(pn);
+  assert.deepEqual(findOf(pn), tsMade);
+  // (whatever writes a record marks its row: put, changed in place, its last activity, archived, deleted)
+  const put = (sql, id, json, archived = 0) =>
+    sql.run("INSERT INTO chat (station, id, archived, ord, thread, session, last_active, json) VALUES ('ws/st', ?, ?, 0, 1, ?, 5, ?) ON CONFLICT (station, archived, id) DO UPDATE SET json = excluded.json", [id, archived, id, JSON.stringify(json)]);
+  for (const sql of [ts, pn]) {
+    put(sql, "a", { title: "one" });
+    put(sql, "b", { title: "two" });
+    put(sql, "z", { title: "archived" }, 1);
+    assert.deepEqual(marked(sql), [["ws/st", "a", ""], ["ws/st", "b", ""]], "put: marked, the archived not");
+    sql.run("UPDATE chat_find SET key = 'pion/1/zh/'");
+    put(sql, "a", { title: "one again" });
+    sql.run("UPDATE chat SET last_active = 9 WHERE id = 'b'");
+    assert.deepEqual(marked(sql), [["ws/st", "a", ""], ["ws/st", "b", ""]], "changed: marked again");
+    sql.run("UPDATE chat_find SET key = 'pion/1/zh/'");
+    sql.run("UPDATE chat SET unread = 1 WHERE id = 'a'");
+    assert.deepEqual(marked(sql), [["ws/st", "a", "pion/1/zh/"], ["ws/st", "b", "pion/1/zh/"]], "what a search reads not changed: left as made");
+    sql.run("UPDATE chat SET archived = 1 WHERE id = 'a'");
+    sql.run("DELETE FROM chat WHERE id = 'b'");
+    assert.deepEqual(marked(sql), [["ws/st", "a", ""], ["ws/st", "b", ""]], "archived and deleted: marked, to be dropped as made");
+  }
+  // (rows a core made stand as the other core opens the database and as the first opens it again: none made again)
+  pn.run("DELETE FROM chat");
+  pn.run("DELETE FROM chat_find");
+  for (const id of ["c", "d", "e"]) put(pn, id, { title: id });
+  pn.run("UPDATE chat_find SET key = 'pion/1/zh/'");
+  ensureChatFind(pn);
+  const again = writes(await pion.open(pn)).filter((q) => /chat_find/.test(q));
+  assert.deepEqual(again, [], "Pion opening it after schema.ts writes nothing of chat_find");
+  assert.deepEqual(marked(pn), [["ws/st", "c", "pion/1/zh/"], ["ws/st", "d", "pion/1/zh/"], ["ws/st", "e", "pion/1/zh/"]], "no row to make again");
+  ts.close();
+  pn.close();
+});
+
 const ROOM = ["log_bytes", "log_bytes_done", ...["entry", "transcript"].flatMap((t) => ["was", "put", "set", "drop"].map((w) => `log_bytes_${t}_${w}`))];
 const roomOf = (sql) =>
   Object.fromEntries(sql.all(`SELECT name, sql FROM sqlite_master WHERE name IN (${ROOM.map(() => "?").join(", ")})`, ROOM).map(([n, s]) => [n, spaced(String(s))]));

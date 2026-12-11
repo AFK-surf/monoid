@@ -21,6 +21,7 @@ pub enum MaintJob {
   Trim
   Keep
   MdUpgrade
+  ChatFind
 }
 
 /// A task registered: its name (its spec's, or a family's `index:<name>`), what it is, and what it carries: the `rowid`
@@ -169,6 +170,7 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
     Some(_) => self.maint_md_upgrade()
     None => ()
   }
+  self.maint_chat_find()
 }
 
 /// The jobs over past what is kept let go of (`jobs.prune`), counted again from now on (`jobs_prune` says so).
@@ -609,6 +611,7 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
     MaintJob::Vacuum => store::maint_vacuum(db, b)
     MaintJob::Trim => if store::freelist_pages(db) < t.least { store::MaintStepped::More(false) } else { store::maint_trim(db, b, n) }
     MaintJob::Keep => self.transcript_keep_part(b)
+    MaintJob::ChatFind => self.chat_find_maint_step(b, n)
     MaintJob::MdUpgrade =>
     match self.md_upgrade_turn() {
       None => store::MaintStepped::More(false)

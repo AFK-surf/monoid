@@ -112,8 +112,6 @@ const OVER_READ: Record<string, number> = {
   "usage prices": 232,
   fleet: 320,
   workspaceMarks: 344,
-  // (merged #7744 acceptAutoChats + #7730 startsOnStations on station 0's c-slack-1 crossed 176.0 KB, 2026-11-20)
-  search: 184,
   chatSearch: 128,
   // (covering index entry_person + #viewerOf: 672 -> 232 -> 16 KB, 2026-12-08)
   chatOutline: 16,
@@ -209,7 +207,7 @@ const OVER_WRITE: Record<string, number> = {
 /// 36.3 → 29.2 KB, profiles × 3: 62.2 → 55.1 KB (31 → 22 stmts), crossing the profiles growth ratio only because
 /// the non-profile base dropped.
 const GROWS_WRITE: Record<string, Partial<Record<Knob, number>>> = {
-  "message alone": { chats: 16, people: 16 },
+  "message alone": { people: 16 },
   "archived held": { chats: 280 },
   "quota alone": { profiles: 48 },
   "quota held": { profiles: 48 },

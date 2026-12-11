@@ -698,7 +698,7 @@ fn ClientCore::reword_shared_rows(self : ClientCore, lang : String) -> Unit {
       if !protocol::json_equal(row, worded) {
         let station = sql::col_text(chat, 0)
         let id = sql::col_text(chat, 1)
-        match b.run("UPDATE chat SET json = ? WHERE station = ? AND archived = 0 AND id = ?", params=[
+        match b.run(store::sql_chat_json_put("", "station = ?2 AND archived = 0 AND id = ?3"), params=[
           base_codec::json_str(base_codec::json_stringify(worded)), base_codec::json_str(station), base_codec::json_str(id),
         ]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

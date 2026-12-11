@@ -2195,7 +2195,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         None => ()
       }
     }
-  } else if stmt == "UPDATE chat SET json = ? WHERE station = ? AND archived = ? AND id = ?" {
+  } else if stmt == "UPDATE chat SET json = ? WHERE station = ? AND archived = ? AND id = ?" || stmt == store::sql_chat_json_put("", "station = ?2 AND archived = ?3 AND id = ?4") {
     let new_j = p_str(p, 0)
     let key = p_str(p, 1) + ":" + p_int(p, 2).to_string() + ":" + p_str(p, 3)
     match self.chats.get(key) {
@@ -2715,12 +2715,12 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         None => ()
       }
     }
-  } else if stmt == "UPDATE chat SET pinned_at = ?, json = ? WHERE station = ? AND archived = ? AND id = ?" {
-    let pinned_at : Option[Int64] = match p[0] {
+  } else if stmt == store::sql_chat_json_put(", pinned_at = ?2", "station = ?3 AND archived = ?4 AND id = ?5") {
+    let pinned_at : Option[Int64] = match p[1] {
       base_codec::Json::Num(n, _) => Some(n.to_int64())
       _ => None
     }
-    let next_json = p_str(p, 1)
+    let next_json = p_str(p, 0)
     let ck = p_str(p, 2) + ":" + p_int(p, 3).to_string() + ":" + p_str(p, 4)
     match self.chats.get(ck) {
       Some(c) => {

@@ -45,8 +45,9 @@ const ALLOC_BUDGET = {
   // real-size pages that carry them)
   json: { count: 1356540, bytes: 67638936, backing: 27384660, rc: 7918670 },
   // (rc +2 with `WorkspaceWaysView.gitIdentity` declared: the one workspaceWays page puts its git identity through
-  // `GitIdentityShown` too, which it had sent unshaped; nothing more made)
-  shape: { count: 278180, bytes: 11237912, backing: 813496, rc: 3365183 },
+  // `GitIdentityShown` too, which it had sent unshaped; nothing more made. +4 objects, +160 bytes, +32 backing, +20 rc
+  // with `ChatSearchView.reading` declared: the corpus's chatSearch pages each walk one more field of their shape)
+  shape: { count: 278184, bytes: 11238072, backing: 813528, rc: 3365203 },
   // (backing up with pion 57380b7a (#556): a StringBuilder begins 64 bytes, not 32: 8,725 and 19,387 of them here,
   // +256 and +612 KB, made in no more allocations; never more held)
   share: { count: 177638, bytes: 8255880, backing: 2821512, rc: 6416023 },
