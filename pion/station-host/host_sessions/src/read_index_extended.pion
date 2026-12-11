@@ -350,15 +350,13 @@ fn prepare_chat_share_index(data : String) -> Unit {
 }
 
 fn chat_share_needs_work_ro(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
-  let has_meta = match db.first("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_share_index_meta'", []) {
-    Ok(Some(_)) => true
-    Ok(None) => false
+  let has_meta = match db.has_schema("table", "chat_share_index_meta") {
+    Ok(b) => b
     Err(e) => return Err(builders_core::StepError::Sql(e))
   }
   if !has_meta {
-    let has_table = match db.first("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_shares'", []) {
-      Ok(Some(_)) => true
-      Ok(None) => false
+    let has_table = match db.has_schema("table", "chat_shares") {
+      Ok(b) => b
       Err(e) => return Err(builders_core::StepError::Sql(e))
     }
     if !has_table { return Ok(false) }

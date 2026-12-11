@@ -346,9 +346,9 @@ fn collect_restore_tr_allowlist(
       Some("SELECT irs.session_key, irs.id, irs.runtime, irs.profile, s.runtime AS s_runtime, s.profile AS s_profile, s.workspace FROM temp.imported_runtime_sessions irs JOIN sessions s ON s.key = irs.session_key")
     }
   } else {
-    match d.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'runtime_sessions'", []) {
-      Ok(rs) if rs.length() > 0 => Some("SELECT rs.session_key, rs.id, rs.runtime, rs.profile, s.runtime AS s_runtime, s.profile AS s_profile, s.workspace FROM runtime_sessions rs JOIN sessions s ON s.key = rs.session_key")
-      Ok(_) => None
+    match d.has_schema("table", "runtime_sessions") {
+      Ok(true) => Some("SELECT rs.session_key, rs.id, rs.runtime, rs.profile, s.runtime AS s_runtime, s.profile AS s_profile, s.workspace FROM runtime_sessions rs JOIN sessions s ON s.key = rs.session_key")
+      Ok(false) => None
       Err(e) => return Err(e.message)
     }
   }
