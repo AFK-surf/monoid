@@ -2424,6 +2424,9 @@ fn job_output_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
     // (the room its box has, whatever it holds: from none, not from how tall all its lines are, an old list's)
     b.grow(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail") |> ignore
     let scroll = view::Scroll::list()
+    // Line heights settle as the virtual list measures them. Reconnect a scroll that lands a few points short
+    // of its measured end, without moving someone who has scrolled back to read older output.
+    let place : view::ListPlace[Int] = view::ListPlace::new()
     // (its blocks are its lines by their numbers: a line more one block more, those there before as they were; where
     // it wrote nothing, one saying so, `job_output_none`)
     let keys = fn() {
@@ -2456,7 +2459,7 @@ fn job_output_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
         job_runs_node(row, fn() { runs.get() }, fn() { job_words(sf::theme().t.caption, line=job_code_line) }, fn() {
           sf::theme().p.text
         })
-      }, est=job_code_line, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), foot=fn(f) { f.height(.Is(Some(job_output_end)), loc="src/sfapp/sheets.pion@stillfail") |> ignore }, follows=fn() { true }, holds=fn(_) { false })
+      }, est=job_code_line, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), foot=fn(f) { f.height(.Is(Some(job_output_end)), loc="src/sfapp/sheets.pion@stillfail") |> ignore }, follows=fn() { true }, holds=fn(_) { false }, place=place, near_foot=(0.01, fn() { !scroll.follows_now() }, fn() { place.to_end(glide=false) }))
     |> ignore
   }, loc="src/sfapp/sheets.pion@stillfail")
 }
