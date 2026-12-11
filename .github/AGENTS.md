@@ -1,15 +1,15 @@
 # Working on CI (for agents)
 
-- `workflows/pipeline.yml` is the one for pushes (`branches: ["**"]`): `scripts/plan.sh` picks checks and main beta
-  deploys (`scripts/plan-covers.ts` verifies inputs). `contributions` runs fork PRs with no secrets; never give
-  pipeline a fork's trigger.
-- A PR merges once its checks pass (`gh pr merge --squash`). Red on main blocks no one and is fixed forward.
-- `workflows/preview.yml` runs on `main` pushes/dispatch only; the other 9 PR workflows use `push: branches: [main]`
-  plus `pull_request` (`branches: [main]`, `opened, synchronize, reopened, ready_for_review`, same `paths`), guarded by
-  `github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)`
-  and `concurrency.group` keyed on `github.event.pull_request.number` (no `deployed/beta` tag or WIP branch runs).
-  `workflows/cache-prune.yml` runs on schedule/dispatch (no `workflow_run` fan-out). Stay under `GITHUB_TOKEN`'s
-  1,000 req/hr REST limit: prefer git/GraphQL, poll at 15 s (skip `/artifacts` while queued), save caches on change only.
+- `workflows/pipeline.yml` runs on pushes (`branches: ["**"]`): `scripts/plan.sh` picks checks and main beta deploys
+  (`scripts/plan-covers.ts` checks inputs). `contributions` runs fork PRs with no secrets; never give pipeline a fork's
+  trigger.
+- A PR merges once checks pass (`gh pr merge --squash`). Red on main blocks no one and is fixed forward.
+- `workflows/preview.yml` is `main` push/dispatch only. Pure-hosted standalone workflows (`pion-updater`, `rules`,
+  `apptools`, `pion-plugin-registry`, `pion-plugin-sdk`, `station-docker`) use `push: branches: [main]` plus
+  `pull_request` (`branches: [main]`, same `paths`, PR-number concurrency, draft/fork root guard); `pion-ui` and
+  `pion-station*` stay `push: branches: ["**"]` (never `deployed/beta` tag). `workflows/cache-prune.yml` runs on
+  schedule/dispatch (no `workflow_run`). Stay under `GITHUB_TOKEN`'s 1,000 req/hr REST limit: prefer git/GraphQL, poll
+  at 15 s (skip `/artifacts` while queued), save caches on change only.
 - Every job declares `timeout-minutes` <= 5 except `scripts/ci-timeouts.py`'s `LONGER` (10m; 15m: `prebuild.yml` `build`,
   `security-checks.yml` `codeql`). Pion workflows (`pion-*.yml`, `PION_WORKFLOWS`) cap jobs at 3m (`PION_LIMIT`),
   total slots at `MAX_PION_WORKFLOW_SLOTS` (`DYNAMIC_SLOTS` for dynamic matrices; caps only fall), and warn `> 60s`
