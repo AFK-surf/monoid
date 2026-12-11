@@ -1516,8 +1516,8 @@ test("W24-v5 real Station chat-shared (mine:false, unread:false, mineOf+said) + 
   const result = await new Promise((resolve, reject) => {
     child.on("error", reject);
     child.stderr.on("data", (d) => reject(new Error(`driver stderr: ${d.toString()}`)));
-    child.stdout.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      buf += chunk;
       let nl;
       while ((nl = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, nl).trim();
@@ -1663,8 +1663,8 @@ for (const readMode of ["PUT alone", "SSE before PUT", "authoritative GET"]) tes
   const result = await new Promise((resolve, reject) => {
     child.on("error", reject);
     child.stderr.on("data", (d) => reject(new Error(`driver stderr: ${d.toString()}`)));
-    child.stdout.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      buf += chunk;
       let nl;
       while ((nl = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, nl).trim();

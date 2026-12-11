@@ -165,11 +165,13 @@ fn rail_menu_items(src : sfbase::Source, w : sfbase::Workspace, place : String, 
   // (a workspace's key right clicked: its own ways, where it has any here)
   match rail_workspace_of(place) {
     Some(ws) => {
+      // (then, everywhere, 常驻侧边条 or 取消常驻侧边条; where it has no ways of its own, over the rail's menu)
       let own = rail_workspace_items(src, ws)
+      let pin : (Option[sf::MenuItem], Option[sf::MenuEnd]) = (Some(rail_pin_item(src, ws)), Option::None)
       if !own.is_empty() {
-        return collections::arr_map(own, fn(m) { (Some(m), Option::None) })
+        return collections::arr_concat(collections::arr_map(own, fn(m) { (Some(m), Option::None) }), [pin])
       }
-      return rail_menu_items(src, w, "", replaced, close)
+      return collections::arr_concat([pin, (Option::None, Option::None)], rail_menu_items(src, w, "", replaced, close))
     }
     None => ()
   }
@@ -308,6 +310,13 @@ fn rail_workspace_place(ws : String) -> String {
 fn rail_workspace_of(place : String) -> Option[String] {
   guard place.starts_with("\u{5}") else { return None }
   Some(utf16::exact_view(place, start=1))
+}
+
+///|
+/// Workspace `ws` kept on the rail on this device or taken off it (sfbase's pin_workspace_told), as it is now.
+fn rail_pin_item(src : sfbase::Source, ws : String) -> sf::MenuItem {
+  let on = signals::untracked(fn() { sfbase::workspace_pinned(src, ws) })
+  sf::menu_item_of(sf::t(if on { "web-main.rail.unpinWorkspace" } else { "web-main.rail.pinWorkspace" }), fn() { sfbase::pin_workspace_told(src, ws, !on, fn(_) { }) }, icon="pin")
 }
 
 ///|
