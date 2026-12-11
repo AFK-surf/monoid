@@ -8,9 +8,11 @@
  *
  *   - over Hermes, Pion stays single-threaded (`pion_enter_mt` never called, `core_runtime` never attached), as
  *     `STILLFAIL_CORE=ts` keeps it, and every call goes to `hermes_mb_core_*`;
- *   - over Pion, `pion_enter_mt` and `mb_core_attach_pion_runtime` run once, on the thread that attaches the app
- *     (`stillfail_host_glue.c`, before the core starts), and what happens to the core is told to the switch: started
- *     by the app (a `boot_ready` or 8 s in front is a hang), `fatal`, a clean stop. iOS's start and stop go through
+ *   - over Pion, `pion_enter_mt` and `mb_core_attach_pion_runtime` run once, before `main()` and any package's
+ *     `init_consts()` (`stillfail_host_glue.c`'s constructor via `stillfail_host_dual_pre_init`, with `stillfail_host_dual_pion_ready`
+ *     idempotent at attach), so mutable `!Send` package globals read by the core worker thread are immortalized
+ *     (Pion SPEC §4.2 contract (5)), and what happens to the core is told to the switch: started by the app (a
+ *     `boot_ready` or 8 s in front is a hang), `fatal`, a clean stop. iOS's start and stop go through
  *     `stillfail_host_pushed_apple.m`, which takes a silent push's core and tells the switch itself.
  *
  * Both cores keep their files in one directory (Apple's `stillfail_host_apple_data_dir`, the Hermes core's own
@@ -258,9 +260,7 @@ static void dual_unlock(void) { pthread_mutex_unlock(&g_dual_lock); }
 
 static int g_dual_pion_ready = 0;  /* under g_dual_lock */
 
-/* The engine this process runs: chosen as it is first asked, the first choice kept for the process.
- * STILLFAIL_CORE_RUNTIME (ts, pion) chooses with nothing read. */
-core_engine stillfail_host_dual_engine(void) {
+static core_engine dual_choose_engine(int defer_pending) {
   int e = core_mode_rt_engine();
   if (e >= 0) return (core_engine)e;
   core_mode_rt_front(dual_platform_front());
@@ -268,19 +268,23 @@ core_engine stillfail_host_dual_engine(void) {
   const char *over = getenv("STILLFAIL_CORE_RUNTIME");
   if (over && (strcmp(over, "ts") == 0 || strcmp(over, "pion") == 0)) return core_mode_rt_choose(NULL, NULL, beta, over);
   char *build = dual_platform_build();
-  core_engine chosen = core_mode_rt_choose_ex(dual_platform_dir(), build, beta, over, dual_platform_prewarm());
+  core_engine chosen = core_mode_rt_choose_ex(dual_platform_dir(), build, beta, over, defer_pending);
   free(build);
   if (chosen == CORE_ENGINE_TS) fprintf(stderr, "[core] this process runs the Hermes core\n");
   return chosen;
 }
+
+/* The engine this process runs: chosen as it is first asked, the first choice kept for the process.
+ * STILLFAIL_CORE_RUNTIME (ts, pion) chooses with nothing read. */
+core_engine stillfail_host_dual_engine(void) { return dual_choose_engine(dual_platform_prewarm()); }
 
 int stillfail_host_dual_runs_pion(void) { return stillfail_host_dual_engine() == CORE_ENGINE_PION; }
 
 /* Whether this process was chosen to run Hermes (undecided: not, the Pion path's own answers stand). */
 static int dual_hermes(void) { return core_mode_rt_engine() == CORE_ENGINE_TS; }
 
-/* Over Pion: its MT mode and its driver bound, once, whichever thread comes first (the app's, as it attaches; on iOS a
- * silent push's after it). Never over Hermes. */
+/* Over Pion: its MT mode and its driver bound, once, whichever thread comes first (the app's constructor before
+ * `init_consts`, attach as fallback, or on iOS a silent push's). Never over Hermes. */
 void stillfail_host_dual_pion_ready(void) {
   if (!stillfail_host_dual_runs_pion()) return;
   dual_lock();
@@ -291,6 +295,27 @@ void stillfail_host_dual_pion_ready(void) {
     g_dual_pion_ready = 1;
   }
   dual_unlock();
+}
+
+static void dual_pre_init_with(int defer_pending) {
+  if (dual_choose_engine(defer_pending) != CORE_ENGINE_PION) return;
+  stillfail_host_dual_pion_ready();
+}
+
+/* Called before `main()` (`stillfail_host_glue.c`'s constructor) so `pion_enter_mt()` runs before any Pion package's
+ * `init_consts()` when this process runs the Pion core. On macOS, writing `pending=1` is deferred until after
+ * `stillfail_host_mac_maybe_move_to_applications()` (`stillfail_host_dual_foreground_enter`), so a move-and-relaunch
+ * `_exit(0)` never leaves a false crash marker on disk. */
+void stillfail_host_dual_pre_init(void) {
+  int defer = dual_platform_prewarm();
+#if defined(__APPLE__) && !TARGET_OS_IPHONE && !defined(STILLFAIL_HOST_DUAL_TEST)
+  defer = 1;
+#endif
+  dual_pre_init_with(defer);
+}
+
+void stillfail_host_dual_foreground_enter(void) {
+  if (stillfail_host_dual_runs_pion()) core_mode_rt_foreground_enter();
 }
 
 const char *stillfail_host_dual_data_dir(void) { return dual_platform_dir(); }

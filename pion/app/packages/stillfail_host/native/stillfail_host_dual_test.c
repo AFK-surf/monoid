@@ -468,6 +468,42 @@ static void test_prewarm(void) {
         "prewarmed after a crash: Hermes");
 }
 
+/* Pre-main constructor (`stillfail_host_dual_pre_init`): enters MT before `init_consts()` over Pion alone, stays ST
+ * over Hermes, and with deferred pending (macOS move-to-Applications) leaves `pending=0` until foreground attach. */
+static void test_pre_init(void) {
+  /* Over Hermes (default): no MT mode entered. */
+  new_process();
+  char path[600];
+  snprintf(path, sizeof path, "%s/%s", g_dir, CORE_MODE_FILE);
+  remove(path);
+  stillfail_host_dual_pre_init();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_TS && mt_entered == 0 && pion_attached == 0,
+        "pre_init over Hermes stays single-threaded: mt=%d attached=%d", mt_entered, pion_attached);
+  /* Over Pion: MT mode entered and driver bound before `init_consts()`, idempotent at attach. */
+  switch_on();
+  new_process();
+  stillfail_host_dual_pre_init();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION && mt_entered == 1 && pion_attached == 1 && kept().pending == 1,
+        "pre_init over Pion enters MT and binds driver: mt=%d attached=%d pending=%d", mt_entered, pion_attached,
+        kept().pending);
+  stillfail_host_dual_pion_ready();
+  CHECK(mt_entered == 1 && pion_attached == 1, "attach after pre_init is idempotent");
+  stillfail_host_dual_core_stop();
+  /* Deferred pending (macOS move-to-Applications): MT entered early, `pending=0` if exiting before attach,
+   * `pending=1` once `stillfail_host_dual_foreground_enter()` runs. */
+  new_process();
+  dual_pre_init_with(1);
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION && mt_entered == 1 && pion_attached == 1 && kept().pending == 0,
+        "deferred pre_init enters MT without writing pending: mt=%d pending=%d", mt_entered, kept().pending);
+  /* Exiting here (as move-to-Applications `_exit(0)`) leaves no crash marker for the relaunched app. */
+  new_process();
+  dual_pre_init_with(1);
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION && kept().pending == 0, "relaunch after deferred exit runs Pion");
+  stillfail_host_dual_foreground_enter();
+  CHECK(kept().pending == 1, "foreground_enter writes pending=1 once past move prompt");
+  stillfail_host_dual_core_stop();
+}
+
 int main(void) {
 #ifdef _WIN32
   char tmp[MAX_PATH];
@@ -488,6 +524,7 @@ int main(void) {
   test_runtime_override();
   test_data_dir_locked();
   test_prewarm();
+  test_pre_init();
   core_mode_rt_reset();
   char path[600];
   snprintf(path, sizeof path, "%s/%s", g_dir, CORE_MODE_FILE);

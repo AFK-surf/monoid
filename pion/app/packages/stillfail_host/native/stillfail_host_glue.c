@@ -227,7 +227,11 @@ extern void stillfail_host_android_core_stop(void);
 #if defined(STILLFAIL_CORE_DUAL) && !defined(__ANDROID__)
 /* `stillfail_host_dual.c`: the core this process runs (chosen once), every `core_api.h` call to it, and the switch's
  * `host_tell` / `host_detail` before the platform's own. */
+extern void stillfail_host_dual_pre_init(void);
 extern void stillfail_host_dual_pion_ready(void);
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+extern void stillfail_host_dual_foreground_enter(void);
+#endif
 extern const char *stillfail_host_dual_data_dir(void);
 extern void stillfail_host_dual_core_start(
     const char *data_dir, const char *cloud_origin, int beta, mb_core_message_fn on_message, void *ctx);
@@ -461,12 +465,22 @@ __attribute__((constructor)) static void stillfail_host_pre_init(void) {
 #elif !defined(__ANDROID__)
     host_posix_init_env();
 #endif
+#if defined(STILLFAIL_CORE_DUAL) && !defined(__ANDROID__)
+    /* Choose the core and, over Pion, enter MT mode before `main()` runs any `pion_pkg_*_init_consts()`,
+     * so mutable `!Send` package globals read by the core worker thread are immortalized instead of staying
+     * owned by tid 1 (Pion SPEC §4.2 contract (5)). Over Hermes, Pion stays single-threaded. */
+    stillfail_host_dual_pre_init();
+#elif !defined(STILLFAIL_CORE_TS) && !defined(__ANDROID__)
+    /* Enter MT mode before `main()` runs any `pion_pkg_*_init_consts()` so mutable `!Send` package globals
+     * read by the core worker thread are immortalized (Pion SPEC §4.2 contract (5)). */
+    pion_enter_mt();
+#endif
 }
 #endif
 
 void pion_stillfail_host_attach(void) {
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
-    /* Prompt to move into /Applications before entering MT mode, starting the core, or opening the window. */
+    /* Prompt to move into /Applications before recording pending=1, starting the core, or opening the window. */
     stillfail_host_mac_maybe_move_to_applications();
 #endif
 #if !defined(__GNUC__) && !defined(__clang__)
@@ -484,6 +498,10 @@ void pion_stillfail_host_attach(void) {
 #elif defined(STILLFAIL_CORE_DUAL)
 #if defined(__APPLE__)
     stillfail_host_apple_watch_front();
+#endif
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+    /* Record `pending=1` now that `stillfail_host_mac_maybe_move_to_applications()` did not relaunch and exit. */
+    stillfail_host_dual_foreground_enter();
 #endif
     /* The core chosen now, on the main thread, before either starts: over Pion its MT mode entered and its driver
      * bound here (before `mb_core_start()` spawns its worker); over Hermes, Pion stays single-threaded, as `ts` keeps
