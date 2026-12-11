@@ -394,10 +394,8 @@ fn test_low_disk_live_failover(w : World, root : String) -> Unit {
   let low_put_refusals : AtomicInt = AtomicInt::new(0)
   let hello_seen : AtomicInt = AtomicInt::new(0)
   let disk_low_armed : AtomicInt = AtomicInt::new(0)
-  // The low peer's `replica.hello`s asked before it is armed, answered only once the failover is seen (as it says
-  // then: no copies). The copies' thread takes a hello's answer after what it was told in the same wake, so one
-  // answered "accepting" before arming and taken after the refusal would mark the low peer accepting again, and
-  // phase 3 would ask it once more.
+  // The low peer's `replica.hello`s asked before it is armed, answered "accepting" (as it said then) only after its
+  // refusal and the failover: an answer to a hello asked before a refusal of copies must not take the peer back.
   let held_hellos : Mutex[Array[(String, host_mesh::Reply)]] = Mutex::new([])
   let plane = host_mesh::PlaneInbox::new()
   let exports : Channel[host_upkeep::ExportAsk] = Channel::new(16)
@@ -481,7 +479,7 @@ fn test_low_disk_live_failover(w : World, root : String) -> Unit {
     let held = held_hellos.lock()
     for x in held {
       let (req_str, reply) = x
-      reply.tell(cl_serve_kept(low_dir, CL_HOME, req_str, None, true))
+      reply.tell(cl_serve_kept(low_dir, CL_HOME, req_str, None, false))
     }
     held.clear()
     held_hellos.unlock()
