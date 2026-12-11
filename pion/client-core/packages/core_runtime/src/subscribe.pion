@@ -102,6 +102,7 @@ fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEv
       sub.asked = None
       sub.last_err = None
       let began = sess.sh.rt.now()
+      let mark = turn_mark(sess)
       match evaluate_runtime_topic(sess, sub.id, sub.topic) {
         Some(sev) => {
           match sev {
@@ -119,7 +120,7 @@ fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEv
           }
           let (j, b) = sess.core.encode_sub_event(sub.topic, sev)
           emit_event_wire(sev, j, b)
-          finish_runtime_chat_opening(opening, sess.sh.rt.now(), began, sev is protocol::CoreEvent::Err(_, _))
+          finish_runtime_chat_opening(sess, opening, sess.sh.rt.now(), began, mark, sev is protocol::CoreEvent::Err(_, _))
           if sub.last_val.is_some() { pool_chats_sent(sess, sub.topic) }
         }
         None => ()
@@ -206,8 +207,13 @@ fn runtime_chat_opening(sess : RuntimeSession, topic : protocol::Topic, began : 
     generation,
     computes: 0L,
     work_ms: 0L,
+    cpu_us: 0L,
+    cpu_known: true,
+    sql_n: 0L,
+    sql_us: 0L,
     core: sess.core,
     spent_from: sess.core.spent_now(),
+    sql_from: sess.core.spent_sql_now(),
     md_from: sess.core.md_fresh_chars(),
     counts_from: sess.core.spent_counts(),
   })
@@ -229,11 +235,10 @@ fn take_runtime_chat_opening(sess : RuntimeSession, sub : RuntimeSub) -> Option[
   opening
 }
 
-fn finish_runtime_chat_opening(opening : Option[ChatOpeningTrace], now : Int64, began : Int64, failed : Bool) -> Unit {
+fn finish_runtime_chat_opening(sess : RuntimeSession, opening : Option[ChatOpeningTrace], now : Int64, began : Int64, mark : TurnMark, failed : Bool) -> Unit {
   match opening {
     Some(t) => {
-      t.computes += 1L
-      t.work_ms += now - began
+      t.took(sess, now, began, mark)
       chat_open_trace_finish(opening, failed)
     }
     None => ()
@@ -256,6 +261,7 @@ fn runtime_subscribe(
   // `unsubscribe(client, id)`; a `from` naming another id is left as it is)
   release_sub_id(sess, id)
   let began = sess.sh.rt.now()
+  let mark = turn_mark(sess)
   let opening = runtime_chat_opening(sess, topic, began)
   sess.core.note_fresh_chat_subscribe(topic)
   match evaluate_runtime_topic(sess, id, topic, shown=true) {
@@ -327,14 +333,11 @@ fn runtime_subscribe(
       if timed_emit { sess.core.spent_to("chat.emit", emit_from) }
       if waiting {
         match opening {
-          Some(t) => {
-            t.computes += 1L
-            t.work_ms += sess.sh.rt.now() - began
-          }
+          Some(t) => t.took(sess, sess.sh.rt.now(), began, mark)
           None => ()
         }
       } else if !(out_ev is protocol::CoreEvent::Same(_)) {
-        finish_runtime_chat_opening(first_opening, sess.sh.rt.now(), began, err_opt.is_some())
+        finish_runtime_chat_opening(sess, first_opening, sess.sh.rt.now(), began, mark, err_opt.is_some())
       }
       if val_opt.is_some() { pool_chats_sent(sess, topic) }
       let _ = drain_and_emit(sess)

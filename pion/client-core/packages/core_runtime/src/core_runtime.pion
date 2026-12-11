@@ -19,6 +19,7 @@ extern "C" fn mb_core_emit(json : Ptr, len : Int64, bytes : Ptr, blen : Int64) -
 extern "C" fn pion_core_wall_now_ms() -> Int64
 /// A monotonic clock in µs (`core_runtime_bridge.c`): what the core times of its own work by (`sync` `timed_part`).
 extern "C" fn pion_core_mono_us() -> Int64
+extern "C" fn pion_core_thread_cpu_us() -> Int64
 extern "C" fn pion_core_utc_offset_min(ms : Int64) -> Int
 extern "C" fn pion_core_dscp_supported() -> Int
 extern "C" fn pion_core_log_warn(msg : Ptr, len : Int64) -> Unit
@@ -202,16 +203,19 @@ fn on_wake_now() -> Int64 {
           steps.note("md_ahead", "", from)
           if more || s.core.outbox.waiting() > 0 || app_waits() { return 0L }
         }
-        from = pion_core_mono_us()
-        let upgrade = s.core.md_upgrade_turn()
-        steps.note("maintenance", "md_upgrade", from)
-        match upgrade {
-          Some(delay) => {
-            let due = s.sh.rt.now() + delay
-            if due <= next_due.unwrap_or(due) { next_due = Some(due) }
-          }
-          None => ()
+      }
+      // (one step of what an account's database keeps up a wake, after the app's messages and the topics a frame says
+      // again: the slot that stepped least lately, `cc_maint.pion`)
+      from = pion_core_mono_us()
+      let upkeep = maint_wake(sess)
+      steps.note("maintenance", "register", from)
+      match upkeep {
+        Some(d) if d == 0L => ready = true
+        Some(delay) => {
+          let due = sess.sh.rt.now() + delay
+          if due <= next_due.unwrap_or(due) { next_due = Some(due) }
         }
+        None => ()
       }
       // (the former records of every account's database, one pool: once a wake)
       if !sess.stopped {
@@ -230,6 +234,75 @@ fn on_wake_now() -> Int64 {
       }
     }
   }
+}
+
+/// One step of the register of the slot that stepped least lately (`sync`'s `maint_turn`), never while the app's
+/// messages or a frame's topics wait; a whole task's end told (`core.maint`). `Some(0)` a step taken, `Some(ms)` the
+/// next due then, `None` nothing pending.
+fn maint_wake(sess : RuntimeSession) -> Option[Int64] {
+  let slots = all_slots(sess)
+  // (the slots with a task, the one that stepped least lately first: each account's database its own executor, as the
+  // TypeScript core's fiber each, none held behind another's task that waits for a quiet)
+  let order : Array[RuntimeSession] = []
+  for s in slots {
+    if s.stopped || s.core.maint_pending() == 0 {
+      continue
+    }
+    let mut i = order.length()
+    order.push(s)
+    while i > 0 && order[i - 1].core.maint_last() > s.core.maint_last() {
+      order[i] = order[i - 1]
+      i -= 1
+    }
+    order[i] = s
+  }
+  if order.length() == 0 {
+    return None
+  }
+  // (what waits goes first: this wake's step after it, the next wake at once)
+  if app_waits() || frame_refreshes_left(slots) {
+    return Some(0L)
+  }
+  // (never before the first views, `firstValues`: store.ts `firstViews`: a page of this core had its first value, and
+  // none waits for its first now; nor a step while one waits, `firstAnswered`. This core answers a subscription in the
+  // turn it is asked, so what waits is what an outbox holds, of any account's slot as the TypeScript core's one store.
+  // Nothing subscribed: nothing runs, woken by the wake after the first subscription's turn, not polled)
+  let mut viewed = false
+  let mut first_pending = false
+  for o in slots {
+    if o.core.maint_was_viewed() {
+      viewed = true
+    }
+    if o.core.outbox.waiting() > 0 {
+      first_pending = true
+    }
+  }
+  if !viewed {
+    return None
+  }
+  // (what waits is taken at the next wake's drain, which comes as it is told: due again only at the bound, never at once,
+  // so an outbox no frame takes (an account's live sync not on) never spins the thread, and holds the upkeep 30 s at most)
+  match slots[0].core.maint_first_waits(slots[0].sh.rt.now(), first_pending) {
+    Some(left) => return Some(left)
+    None => ()
+  }
+  // (one step of the first that takes one; else the soonest any is due)
+  let mut next : Option[Int64] = None
+  for s in order {
+    if !s.core.maint_begun() {
+      s.core.maint_begin()
+    }
+    let now = s.sh.rt.now()
+    let quiet = sync::maint_quiet_of(s.core.maint_asked(), !s.core.attend_shown(), false)
+    let stepped = s.core.maint_turn(now, Some(quiet), false)
+    s.core.maint_tell()
+    match stepped {
+      Some(d) if d == 0L => return Some(0L)
+      Some(d) => next = Some(match next { Some(n) => if n < d { n } else { d }; None => d })
+      None => ()
+    }
+  }
+  next
 }
 
 fn handle_runtime_subscribe(_sess : RuntimeSession, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
@@ -269,6 +342,15 @@ pub extern "C" fn pion_core_runtime_send(
   blen : Int64,
 ) -> Unit {
   let t0 = clock_monotonic_us()
+  // (when the app last asked anything: what a database keeps up of one statement waits for a quiet, `cc_maint.pion`)
+  match current_session() {
+    Some(sess) => {
+      for s in all_slots(sess) {
+        s.core.maint_asked_now()
+      }
+    }
+    None => ()
+  }
   let raw = send_now(json, len, bytes, blen)
   match current_session() {
     Some(sess) => held_turn(sess, raw, t0)
@@ -330,6 +412,8 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
       let have_now = if gen_ok { have } else { None }
       let from_now = if gen_ok { from_id } else { None }
       if runtime_subscribe(sess, id, topic, keyed, have_now, from_now) {
+        // (answered in this turn, its first value out before any later wake: `maint_wake`'s gate)
+        sess.core.maint_viewed()
         return
       }
     }
@@ -389,6 +473,7 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
   }
   dispatch_to_core(sess, req)
   match req {
+    protocol::CoreRequest::Subscribe(_, _, _, _, _, _) => sess.core.maint_viewed()
     protocol::CoreRequest::Call(_, "auth.begin", _, _) => {
       match sess.core.login_flow.pending_oauth() {
         Some((st, ver, redir, ret)) => persist_pending_login(sess, st, ver, redir, ret)

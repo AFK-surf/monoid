@@ -146,6 +146,15 @@ pub fn ClientCore::cloud_events_opened(self : ClientCore) -> Unit {
   }
 }
 
+/// The Hub serves `station` again (`HubWrappedStation`'s `serves_again`, `sync.ts`'s `onServesAgain` hook to
+/// `link.ts` `cameOnline`): its stream waiting to be tried again tries now.
+pub fn ClientCore::hub_serves_again(self : ClientCore, station : String) -> Unit {
+  match self.station_events(station) {
+    Some(ev) => ev.note_hub_serves_again()
+    None => ()
+  }
+}
+
 /// Sync `cloud_offline` on attached `StationEvents` from `ws.stations` (`link.ts` `#cloudSaysOffline` + `cameOnline`).
 pub fn ClientCore::sync_workspace_station_online(self : ClientCore, ws_id : String, stations : Array[CloudStation]) -> Unit {
   for i in 0..<stations.length() {

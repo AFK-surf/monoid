@@ -20,7 +20,7 @@ import { checkDeclaredReads } from "./declared-chat-reads.mjs";
 import { KEPT_ALL } from "../../../client/core-ts/src/db/kept.ts";
 import { CHAT_READS } from "../../../client/core-ts/src/db/chat-reads.ts";
 import { CLOSED_JOBS_KEPT, JobsStore } from "../../../client/core-ts/src/db/jobs.ts";
-import { CHAT_REMAKE, PART_COLUMNS, PROFILE_PART_COLUMNS, ensureOverviewParts, LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
+import { CHAT_REMAKE, PART_COLUMNS, PROFILE_PART_COLUMNS, ensureOverviewParts, LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureChatLater, remakeChatTagsMarked, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, LOG_COUNT_CURSOR, logCountCursorTriggers, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
 import { makeRng, slackItem } from "./slack-fuzz.mjs";
 
 // `slack-said.ts` reads transcript items with `elsewhere.ts`, which needs `client/core-ts`'s packages installed
@@ -346,7 +346,10 @@ test("a populated database of an older schema: both cores leave the same to afte
   assert.deepEqual(later, ["chat_group", CHAT_REMAKE]);
   assert.deepEqual(state(pn), state(ts), "the same left to later");
   assert.deepEqual(state(ts), { group: 0, mark: [["1"]], tags: [], agents: [] });
-  for (const name of later) ensureChatLater(ts, name);
+  for (const name of later) {
+    if (name === CHAT_REMAKE) remakeChatTagsMarked(ts);
+    else ensureChatLater(ts, name);
+  }
   await pion.call(pn, "l5real.runDeferredUpgrades", {});
   assert.deepEqual(state(pn), state(ts), "the same made after");
   assert.deepEqual(madeOf(pn), madeOf(ts), "and the same schema");
@@ -519,6 +522,26 @@ test("the logs counted a bounded part at a time: each step at most its rows, wri
   putT(sql, "w/a", "s1", 3, { after: true });
   assert.deepEqual(counts(sql).filter((r) => r[0] === "transcript"), summed(sql));
   sql.close();
+});
+
+test("the logs counted in parts: both cores make the same cursor and the same triggers (kept-cache.ts countLogsStep)", async () => {
+  const sql = nodeSql(path.join(dir, "room-parts-same.db"));
+  await pion.open(sql);
+  seedRows(sql, () => {
+    for (let i = 0; i < 9; i++) putT(sql, "w/a", "s1", i, { i, text: "t".repeat(i) });
+    for (let n = 1; n <= 9; n++) putE(sql, "w/a", 1, n, { n });
+  });
+  await pion.call(sql, "l5real.room", { what: "count", rows: 4, most: 1 });
+  const made = (db) => db.all("SELECT type, name, sql FROM sqlite_master WHERE name LIKE 'pc_log_count%' ORDER BY name").map((r) => r.map(String));
+  const ts = nodeSql(path.join(dir, "room-parts-same-ts.db"));
+  ts.exec("CREATE TABLE entry (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID");
+  ts.exec("CREATE TABLE transcript (station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, session, i)) WITHOUT ROWID");
+  ensureLogBytes(ts);
+  ts.exec(LOG_COUNT_CURSOR);
+  for (const [, statement] of logCountCursorTriggers("entry")) ts.exec(statement);
+  assert.deepEqual(made(ts), made(sql), "the same statements, whichever core counts in parts");
+  sql.close();
+  ts.close();
 });
 
 test("a station counted in parts that another core counted whole meanwhile is let go of, never counted twice", async () => {
@@ -848,7 +871,13 @@ function tsJobs(sql) {
     listed: () => true,
     loadedList: () => undefined,
   };
-  return new JobsStore(env);
+  const jobs = new JobsStore(env);
+  // (a step of letting go: what it looks at, then those let go of: account.ts `pruneTask`)
+  jobs.pruneStep = (after, most, spared) => {
+    const found = jobs.closedPast(after, most);
+    return found === null ? null : jobs.pruneClosed(found, spared);
+  };
+  return jobs;
 }
 
 const jobRows = (sql) => sql.all("SELECT rowid, station, id, open, json FROM job ORDER BY rowid").map((r) => r.map(num));
@@ -885,7 +914,7 @@ test("letting go of jobs over: the same rows left, those shown spared, a step at
   const ts = tsJobs(a);
   const tsSteps = [];
   for (let after = 0; ; ) {
-    const step = ts.pruneClosed(after, 500, (st, id) => spared.has(`${st}\n${id}`));
+    const step = ts.pruneStep(after, 500, (st, id) => spared.has(`${st}\n${id}`));
     tsSteps.push(step);
     if (step === null) break;
     after = step;
@@ -905,7 +934,7 @@ test("letting go of jobs over: the same rows left, those shown spared, a step at
   assert.ok(jobRows(b).some((r) => r[2] === "j3") && jobRows(b).some((r) => r[2] === "j10"), "those shown spared");
   assert.equal(jobRows(b).filter((r) => r[3] === 1).length, jobRows(a).filter((r) => r[3] === 1).length, "every open one kept");
   // again from the start: only those shown are left before the latest kept, the same step either way
-  assert.equal(await pion.call(b, "l5real.jobsKept", { what: "prune", after: 0, most: 500, spared: [...spared] }), ts.pruneClosed(0, 500, (st, id) => spared.has(`${st}\n${id}`)));
+  assert.equal(await pion.call(b, "l5real.jobsKept", { what: "prune", after: 0, most: 500, spared: [...spared] }), ts.pruneStep(0, 500, (st, id) => spared.has(`${st}\n${id}`)));
   assert.deepEqual(jobRows(b), jobRows(a), "nothing more let go of");
   // within what is kept: one short look, nothing let go of
   const c = await made("prune-few.db");
@@ -1042,7 +1071,12 @@ test("cache.usage's chats and cache.clear's forgetting: the same rows, counts, t
       seedRows(db, () => fill(db));
     }
     const ts = tsCache(a);
-    const want = ts.cacheUsage().map((c) => ({ station: c.station, thread: c.thread, view: c.view, sessions: c.sessions, bytes: c.bytes }));
+    // (counted first as `cache.usage` has it counted, a part of a station at a time: kept-cache.ts `countLogsStep`)
+    const counted = () => {
+      while (ts.countLogsStep(256));
+      return ts;
+    };
+    const want = counted().cacheUsage().map((c) => ({ station: c.station, thread: c.thread, view: c.view, sessions: c.sessions, bytes: c.bytes }));
     const got = await pion.call(b, "l5real.cache", { what: "usage" });
     assert.deepEqual(got, want, `usage ${seed}`);
     assert.deepEqual(dump(b), dump(a), `counting wrote alike ${seed}`);
@@ -1053,7 +1087,7 @@ test("cache.usage's chats and cache.clear's forgetting: the same rows, counts, t
       ts.forgetChat(station, thread);
       assert.deepEqual(await pion.call(b, "l5real.cache", { what: "forget", station, thread }), sessions, `sessions ${seed} ${station} ${thread}`);
       assert.deepEqual(dump(b), dump(a), `forgotten alike ${seed} ${station} ${thread}`);
-      assert.deepEqual(await pion.call(b, "l5real.cache", { what: "usage" }), ts.cacheUsage().map((c) => ({ station: c.station, thread: c.thread, view: c.view, sessions: c.sessions, bytes: c.bytes })), `usage after ${seed}`);
+      assert.deepEqual(await pion.call(b, "l5real.cache", { what: "usage" }), counted().cacheUsage().map((c) => ({ station: c.station, thread: c.thread, view: c.view, sessions: c.sessions, bytes: c.bytes })), `usage after ${seed}`);
     }
     a.close();
     b.close();
@@ -1125,7 +1159,7 @@ test("an old database counts logs on demand, including writes between count tran
   assert.deepEqual(pion.ran.filter((s) => /\bFROM (entry|transcript)\b/i.test(s)), []);
 });
 
-test("cache usage falls back to rows when a count write or its commit fails", async (t) => {
+test("cache usage reads only the counts, never the rows, when a count write or its commit fails, and counts once there is room", async (t) => {
   for (const fault of ["insert", "commit"]) {
     const db = await made(`full-count-${fault}.db`);
     t.after(() => db.close());
@@ -1141,14 +1175,15 @@ test("cache usage falls back to rows when a count write or its commit fails", as
       }
       return original(stmt, ...args);
     };
-    const chats = await pion.call(db, "l5real.cache", { what: "usage" });
-    assert.deepEqual(chats.map((c) => [c.station, c.thread, c.bytes]), [["w/a", 7, 2]]);
+    // (what is not counted is read as nothing: a log's rows summed read every page of it)
+    assert.deepEqual(await pion.call(db, "l5real.cache", { what: "usage" }), []);
     assert.equal(failures, 1);
     assert.equal(db.raw.isTransaction, false);
     assert.deepEqual(db.all("SELECT * FROM log_bytes_done"), []);
     assert.deepEqual(db.all("SELECT * FROM log_bytes"), []);
     db[method] = original;
-    assert.deepEqual(await pion.call(db, "l5real.cache", { what: "usage" }), chats);
+    const chats = await pion.call(db, "l5real.cache", { what: "usage" });
+    assert.deepEqual(chats.map((c) => [c.station, c.thread, c.bytes]), [["w/a", 7, 2]]);
     assert.deepEqual(db.all("SELECT bytes FROM log_bytes WHERE tbl='entry'"), [[2]]);
   }
 });

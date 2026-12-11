@@ -17,6 +17,8 @@ import "views"
 import "wire"
 
 fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Option[String] {
+  if op == "l5real.maint" { return Some(maint_parity(world, args)) }
+  if op == "l5real.maintPolicy" { return Some(maint_policy_parity(args)) }
   // ── Gate #3: Real ops.ts route mapping ──
   if op == "l5real.opsRequest" {
     let name = j_s(args, "name")

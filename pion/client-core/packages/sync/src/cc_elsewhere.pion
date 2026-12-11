@@ -679,7 +679,10 @@ pub fn ClientCore::elsewhere_reads(
   overview : base_codec::Json,
 ) -> (Array[base_codec::Json], Array[base_codec::Json], Option[String], Array[base_codec::Json], Bool, Bool) -> Array[base_codec::Json] {
   fn(shown : Array[base_codec::Json], raws : Array[base_codec::Json], own : Option[String], messages : Array[base_codec::Json], more : Bool, newer : Bool) -> Array[base_codec::Json] {
-    self.sent_elsewhere_of(st, ident, shown, raws, own, messages, more, newer, lang, overview)
+    let from = self.spent_begin()
+    let out = self.sent_elsewhere_of(st, ident, shown, raws, own, messages, more, newer, lang, overview)
+    self.spent_end("chat.project.elsewhere", from)
+    out
   }
 }
 

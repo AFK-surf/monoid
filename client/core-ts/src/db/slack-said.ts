@@ -57,9 +57,10 @@ export class SlackSaidStore {
     }
   }
 
-  /// Processes one `(station, session)` of the resumable background `slack_said` `bot` / `group` / `comma` upgrade
-  /// outside any active write transaction. Uses O(log N) PK seeks on `transcript` (never `SELECT DISTINCT`) and SQL
-  /// pre-filtering so unrelated tool outputs never cross SQLite into JS, persisting cursor progress in `meta`.
+  /// Processes one `(station, session)` of the resumable background `slack_said` `bot` / `group` / `comma` upgrade in a
+  /// step of the caller's own (account.ts `#slackBotStep`; rolled back whole, `onRollback`). Uses O(log N) PK seeks on
+  /// `transcript` (never `SELECT DISTINCT`) and SQL pre-filtering so unrelated tool outputs never cross SQLite into JS,
+  /// persisting cursor progress in `meta`.
   backfillBotStep(): { status: "done" | "more"; changed: [string, string] | null } {
     if (!this.hasSlackSaid()) return { status: "done", changed: null };
     const sql = this.#env.sql;
@@ -90,43 +91,20 @@ export class SlackSaidStore {
       }
     }
     if (nextRow === undefined) {
-      sql.exec("BEGIN IMMEDIATE");
-      try {
-        sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [SLACK_SAID_BOT_BACKFILL_KEY, SLACK_SAID_BOT_BACKFILL_DONE]);
-        sql.exec("COMMIT");
-      } catch (e) {
-        try {
-          sql.exec("ROLLBACK");
-        } catch {
-          // Rolled back already.
-        }
-        throw e;
-      }
+      sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [SLACK_SAID_BOT_BACKFILL_KEY, SLACK_SAID_BOT_BACKFILL_DONE]);
       return { status: "done", changed: null };
     }
     const station = String(nextRow[0]);
     const session = String(nextRow[1]);
     let changed = false;
-    sql.exec("BEGIN IMMEDIATE");
-    try {
-      const items = sql
-        .all(
-          "SELECT i, json FROM transcript WHERE station = ? AND session = ? AND instr(json, '<message ') > 0 AND json_valid(json) AND json_extract(json, '$.kind') = 'user' ORDER BY i",
-          [station, session],
-        )
-        .map((r) => [r[0] as number, parse(r[1])] as [number, J]);
-      if (items.length > 0) changed = this.readSlackSaid(station, session, items);
-      sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [SLACK_SAID_BOT_BACKFILL_KEY, JSON.stringify([station, session])]);
-      sql.exec("COMMIT");
-    } catch (e) {
-      try {
-        sql.exec("ROLLBACK");
-      } catch {
-        // Rolled back already.
-      }
-      this.onRollback();
-      throw e;
-    }
+    const items = sql
+      .all(
+        "SELECT i, json FROM transcript WHERE station = ? AND session = ? AND instr(json, '<message ') > 0 AND json_valid(json) AND json_extract(json, '$.kind') = 'user' ORDER BY i",
+        [station, session],
+      )
+      .map((r) => [r[0] as number, parse(r[1])] as [number, J]);
+    if (items.length > 0) changed = this.readSlackSaid(station, session, items);
+    sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [SLACK_SAID_BOT_BACKFILL_KEY, JSON.stringify([station, session])]);
     return { status: "more", changed: changed ? [station, session] : null };
   }
 

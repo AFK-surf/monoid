@@ -1833,8 +1833,10 @@ test("monoidHint and mixedBrands follow Scheme A (still.fail-only migration hint
 
   // 6. monoidHintDismissed pref round-trips cleanly.
   prefs.set(w.inner.data, { monoidHintDismissed: true }, false, 1000);
-  const shownPrefs = prefs.shown(w.inner.data.shared({ topic: "prefs" })) as { monoidHintDismissed?: boolean };
+  prefs.set(w.inner.data, { monoidMixedDismissed: true }, false, 1001);
+  const shownPrefs = prefs.shown(w.inner.data.shared({ topic: "prefs" })) as { monoidHintDismissed?: boolean; monoidMixedDismissed?: boolean };
   assert.equal(shownPrefs.monoidHintDismissed, true);
+  assert.equal(shownPrefs.monoidMixedDismissed, true);
 });
 
 test("a web page refused where the chain moved nowhere and binds its person: the person's own log the refusal brings is kept, and says the page in and out at once", async () => {
