@@ -23,6 +23,7 @@ every=${RUN_WAIT_EVERY:-20}
 # (the interval in whole seconds, rounded up and at least 1, for arithmetic; sleep takes it as given, 1.5 too)
 secs=${every%%.*}
 case "$secs" in '' | *[!0-9]*) secs=0 ;; esac
+secs=$((10#$secs))
 case "$every" in *.*[1-9]*) secs=$((secs + 1)) ;; esac
 [ "$secs" -ge 1 ] || secs=1
 most=${RUN_WAIT_UNREAD:-30}
