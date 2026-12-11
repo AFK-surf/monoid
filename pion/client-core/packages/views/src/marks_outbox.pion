@@ -34,6 +34,7 @@ struct MarksUnsentStation {
   mut prev_changing : MarksChanging
   mut chat_gen : Int64
   dirty_ids : Map[String, Bool]
+  dirty_summary_threads : Map[Int, Bool]
   raw_by_thread : Map[Int, MarksUnsentRaw]
   raw_by_chat_id : Map[String, Int]
   raw_by_session : Map[String, Array[Int]]
@@ -163,6 +164,7 @@ fn MarksUnsentStation::set_thread(self : MarksUnsentStation, th : Int, next : Op
     }
     None => { self.by_thread.remove(th) }
   }
+  self.dirty_summary_threads.set(th, true)
   true
 }
 
@@ -179,15 +181,14 @@ fn MarksMemo::unsent_chats_for(
   st : String,
   st_unsent : Array[(Int, base_codec::Json)],
   st_changing : MarksChanging,
-) -> sql::SqlResult[(Map[Int, MarksUnsentChat], Int, Array[Int])] {
+) -> sql::SqlResult[(Map[Int, MarksUnsentChat], Int)] {
   if st_unsent.length() == 0 {
     self.unsent_chats_by_station.remove(st)
-    return sql::SqlResult::Ok((self.empty_unsent_chats, 0, []))
+    return sql::SqlResult::Ok((self.empty_unsent_chats, 0))
   }
   let outbox_gen = db.table_generation("outbox")
   let changing_gen = db.table_generation("changing")
   let chat_gen = db.table_generation("chat")
-  let changed_threads : Array[Int] = []
   match self.unsent_chats_by_station.get(st) {
     Some(cached) => {
       let mut changed = false
@@ -215,7 +216,6 @@ fn MarksMemo::unsent_chats_for(
               Some(raw) => {
                 if cached.set_thread(th, marks_unsent_eval_raw(raw, st_changing)) {
                   changed = true
-                  changed_threads.push(th)
                 }
               }
               None => ()
@@ -236,7 +236,6 @@ fn MarksMemo::unsent_chats_for(
             cached.set_raw(th, None)
             if cached.set_thread(th, None) {
               changed = true
-              changed_threads.push(th)
             }
           }
         }
@@ -255,7 +254,6 @@ fn MarksMemo::unsent_chats_for(
             cached.set_raw(th, Some(raw))
             if cached.set_thread(th, marks_unsent_eval_raw(raw, st_changing)) {
               changed = true
-              changed_threads.push(th)
             }
           }
         }
@@ -286,7 +284,6 @@ fn MarksMemo::unsent_chats_for(
                         cached.set_raw(th, Some(raw))
                         if cached.set_thread(th, marks_unsent_eval_raw(raw, st_changing)) {
                           changed = true
-                          changed_threads.push(th)
                         }
                       }
                       _ => ()
@@ -311,7 +308,6 @@ fn MarksMemo::unsent_chats_for(
           cached.set_raw(th, Some(raw))
           if cached.set_thread(th, marks_unsent_eval_raw(raw, st_changing)) {
             changed = true
-            changed_threads.push(th)
           }
         }
         cached.dirty_ids.clear()
@@ -321,7 +317,7 @@ fn MarksMemo::unsent_chats_for(
         self.next_rev += 1
         cached.rev = self.next_rev
       }
-      sql::SqlResult::Ok((cached.by_thread, cached.rev, changed_threads))
+      sql::SqlResult::Ok((cached.by_thread, cached.rev))
     }
     None => {
       let fresh = MarksUnsentStation::{
@@ -331,6 +327,7 @@ fn MarksMemo::unsent_chats_for(
         prev_changing: st_changing,
         chat_gen,
         dirty_ids: Map::new(),
+        dirty_summary_threads: Map::new(),
         raw_by_thread: Map::new(),
         raw_by_chat_id: Map::new(),
         raw_by_session: Map::new(),
@@ -355,10 +352,12 @@ fn MarksMemo::unsent_chats_for(
         fresh.set_raw(th, Some(raw))
         let _ = fresh.set_thread(th, marks_unsent_eval_raw(raw, st_changing))
       }
+      fresh.dirty_summary_threads.clear()
       self.next_rev += 1
       fresh.rev = self.next_rev
       self.unsent_chats_by_station.set(st, fresh)
-      sql::SqlResult::Ok((fresh.by_thread, fresh.rev, []))
+      self.outbox_summary_by_station.remove(st)
+      sql::SqlResult::Ok((fresh.by_thread, fresh.rev))
     }
   }
 }
@@ -374,7 +373,6 @@ fn MarksMemo::outbox_summary_delta(
   unsent_chats : Map[Int, MarksUnsentChat],
   outbox_rev : Int,
   unsent_rev : Int,
-  changed_unsent_threads : Array[Int],
 ) -> (MarksStationBase, Map[Int, Bool]) {
   let fg_set : Map[String, Bool] = Map::new()
   for fk in st_fg { fg_set.set(fk, true) }
@@ -459,8 +457,14 @@ fn MarksMemo::outbox_summary_delta(
         cache.outbox_rev = outbox_rev
       }
       if cache.unsent_rev != unsent_rev {
-        for th in changed_unsent_threads {
-          if cache.outbox_threads.contains(th) { dirty.set(th, true) }
+        match self.unsent_chats_by_station.get(st_addr) {
+          Some(u) => {
+            for th in u.dirty_summary_threads.keys() {
+              if cache.outbox_threads.contains(th) { dirty.set(th, true) }
+            }
+            u.dirty_summary_threads.clear()
+          }
+          None => ()
         }
         cache.unsent_rev = unsent_rev
       }
@@ -569,6 +573,10 @@ fn MarksMemo::outbox_summary_delta(
         outbox_threads,
       }
       st.dirty_threads.clear()
+      match self.unsent_chats_by_station.get(st_addr) {
+        Some(u) => u.dirty_summary_threads.clear()
+        None => ()
+      }
       for th in cache.outbox_threads.keys() {
         refresh_thread(cache, th)
       }

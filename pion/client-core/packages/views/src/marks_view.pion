@@ -297,13 +297,12 @@ fn build_station_mark_summary(
   changing : MarksChanging,
   unsent_chats : Map[Int, MarksUnsentChat],
   unsent_rev : Int,
-  changed_unsent_threads : Array[Int],
   memo : MarksMemo,
 ) -> MarksStationSlice {
   let c = st.base.clone()
   let ob_threads : Map[Int, Bool] = if st_unsent.length() > 0 || st_active.length() > 0 {
     let (ob_delta, ob_ths) = memo.outbox_summary_delta(
-      st_addr, st, st_fg, st_unsent, st_active, changing, unsent_chats, outbox_rev, unsent_rev, changed_unsent_threads,
+      st_addr, st, st_fg, st_unsent, st_active, changing, unsent_chats, outbox_rev, unsent_rev,
     )
     c.add_scaled(ob_delta, 1)
     ob_ths
@@ -756,7 +755,7 @@ pub fn project_workspace_marks(
     let st_active_all : Array[Map[Int, Bool]] = []
     let st_outbox_revs : Array[Int] = []
     let st_changing_all : Array[MarksChanging] = []
-    let st_unsent_chats_all : Array[(Map[Int, MarksUnsentChat], Int, Array[Int])] = []
+    let st_unsent_chats_all : Array[(Map[Int, MarksUnsentChat], Int)] = []
     let dismissed : Array[base_codec::Json] = []
     let fg_keys = fails_gone.keys()
     fg_keys.sort()
@@ -855,7 +854,7 @@ pub fn project_workspace_marks(
       let st_ob_rev = st_outbox_revs[si]
       let st_logins = st_logins_all[si]
       let st_changing = st_changing_all[si]
-      let (unsent_chats, unsent_rev, changed_unsent_threads) = st_unsent_chats_all[si]
+      let (unsent_chats, unsent_rev) = st_unsent_chats_all[si]
       let prefix = st_addr + "/"
       let st_fg : Array[String] = []
       for fk in fg_keys {
@@ -870,7 +869,7 @@ pub fn project_workspace_marks(
         prev.changing_fp == st_changing.fp && prev.unsent_rev == unsent_rev => prev
         _ => {
           let built_slice = if summary {
-            build_station_mark_summary(st_addr, st_state, sname, bk, st_fg, st_unsent, st_active, st_ob_rev, st_changing, unsent_chats, unsent_rev, changed_unsent_threads, kept)
+            build_station_mark_summary(st_addr, st_state, sname, bk, st_fg, st_unsent, st_active, st_ob_rev, st_changing, unsent_chats, unsent_rev, kept)
           } else {
             build_station_mark_slice(ws_id, st_addr, sname, st_state.rev, st_state.ordered, bk, st_fg, st_unsent, st_active, st_ob_rev, st_logins, lang, st_changing, unsent_chats, unsent_rev)
           }
