@@ -936,9 +936,9 @@ fn bar_small_breadcrumb_node(s : view::View, openers : () -> Array[sfbase::Opene
 
 ///|
 /// Active controls strip directly above the composer on Small screens (36pt transparent floating liquid glass bar):
-/// - Left: frequent controls (Agent + Station capsule, or Station capsule when no agent)
-/// - Right: live/active controls (Active Jobs, Driven Screen, Led Sub-chats), grouped under a single `show` so
-///   ordinary chats with none pay at most one idle slot node.
+/// - Station + Agent capsule (or Station capsule when no agent)
+/// - Followed on the left by live/active controls (Active Jobs, Driven Screen, Led Sub-chats), grouped under a single
+///   `show` so ordinary chats with none pay at most one idle slot node.
 fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::ChatRef, shows : () -> Bool, stint : () -> Int) -> Unit {
   let view = fn() { sfbase::chat_view_now(src, r) }
   let station_held = sfbase::station_mark_held(src, r.station)
@@ -1141,10 +1141,10 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
       }
     }
   }, loc="src/sfapp/chat_bar_node.pion@stillfail")
-  // Right group: one 30pt liquid glass capsule holding the live/active controls as segments,
+  // Live/active controls beside the station/agent capsule: one 30pt liquid glass capsule holding the active segments,
   // a hairline between two shown segments only, each segment's own before it (as above the composer on 中屏/大屏)
   o.show(has_right, at_once=true, fn(right) {
-    right.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").grow(.Is(1.0), loc="src/sfapp/chat_bar_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+    right.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
     // (the segments by their places: services 0, the driven screen 1, sub-chats 2; a line gone while one beside it is lit)
     let segs = sf::Segments::new()
     let seg_sep = fn(before : () -> Int, after : Int) {
@@ -1180,7 +1180,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
         s_slot.show(has_jobs, at_once=true, seg_sep(fn() { 0 }, 1), loc="src/sfapp/chat_bar_node.pion@stillfail")
         sf::action_box_node(s_slot, fn() { sf::t("web-pages.chat.screen") }, fn(at) {
           match signals::untracked(view) {
-            Some(v) => sfbase::chat_remote_open(src, r, v, from=.Node(at), along=.End)
+            Some(v) => sfbase::chat_remote_open(src, r, v, from=.Node(at), along=.Start)
             Option::None => ()
           }
         }, fn(k) {

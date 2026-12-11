@@ -1587,6 +1587,30 @@ test "大屏窄窗(860)与中屏窄窗(600): 3 模型 + 服务按钮 + 子会话
 }
 
 ///|
+test "大屏(1280)与中屏(720): 服务与子会话胶囊紧挨左侧 station/agent 胶囊排列，点击子会话弹窗左对齐胶囊" {
+  for win in [("大屏", 1280.0), ("中屏", 720.0)] {
+    let calls : Array[Made] = []
+    let over = wide_bar_both(wide_bar_jobs(""), bar_leads_one())
+    let t = wide_bar_at(calls, w=win.1, over=over)
+    let ags = collections::arr_filter(t.all(.Button), fn(b) { b.label.ends_with("的执行历史") && b.rect.1 > 400.0 })
+    let services = collections::arr_filter(t.all(.Button), fn(b) { b.label == sf::t("web-main.jobs.services") && b.rect.1 > 400.0 })
+    let subchats = collections::arr_filter(t.all(.Button), fn(b) { b.label == sf::t("web-pages.chat.subchats") && b.rect.1 > 400.0 })
+    if !(ags.length() == 1) { panic("assertion failed: \{win.0}: expected 1 agent button") }
+    if !(services.length() == 1) { panic("assertion failed: \{win.0}: expected 1 services button") }
+    if !(subchats.length() == 1) { panic("assertion failed: \{win.0}: expected 1 subchats button") }
+    let ag_end = ags[0].rect.0 + ags[0].rect.2
+    let gap = services[0].rect.0 - ag_end
+    if !(gap >= 4.0 && gap <= 12.0) { panic("assertion failed: \{win.0}: expected active capsule beside agent capsule on left (gap=\{dmath::format_double_shortest(gap)}, ag_end=\{dmath::format_double_shortest(ag_end)}, services_x=\{dmath::format_double_shortest(services[0].rect.0)})") }
+    t.click(.Button, label=sf::t("web-pages.chat.subchats"))
+    t.run_for(ui::move_most_ms)
+    let dialogs = t.all(.Dialog)
+    if !(dialogs.length() > 0) { panic("assertion failed: \{win.0}: expected subchats popover dialog") }
+    let d = dialogs[dialogs.length() - 1].rect
+    if !((d.0 - subchats[0].rect.0).abs() <= 2.0) { panic("assertion failed: \{win.0}: subchats popover left edge must align with button: \{dmath::format_double_shortest(d.0)} vs \{dmath::format_double_shortest(subchats[0].rect.0)}") }
+  }
+}
+
+///|
 test "大屏/中屏输入框上方胶囊：Gemini 4 Neon · 高 宽屏完整展示，挤窄时逐级降级为 Neon · 高 与 Neon（始终保底短名不藏掉），无省略号无死留白，拉宽恢复" {
   let calls : Array[Made] = []
   let bar_texts = fn(t : ui::Tester) -> Array[String] {
