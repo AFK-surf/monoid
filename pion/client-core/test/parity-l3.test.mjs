@@ -2074,6 +2074,65 @@ function hSlackWorkspaces(overview) {
   return out;
 }
 
+test("live steps: a tool takes over from thinking even while the transcript stands still", async () => {
+  const { applyStep, stepShown } = await import("../../../client/core-ts/src/station/sync.ts");
+  const { presentHistoryUncached, activity } = await import("../../../client/core-ts/src/history.ts");
+  const timeline = [{ kind: "tool_call", callId: "prev", tool: "Bash", text: '{"command":"ls"}' }, { kind: "tool_result", callId: "prev", ok: true, text: "done" }];
+  const events = [];
+  for (let round = 1; round <= 5; round++) {
+    const thought = `thought-${round}`;
+    const tool = `tool-${round}`;
+    events.push(
+      { kind: "phase", phase: "responding" },
+      { kind: "start", id: thought, step: "thinking" },
+      { kind: "end", id: thought },
+      { kind: "phase", phase: "working" },
+      { kind: "start", id: tool, step: "tool", tool: "Bash" },
+    );
+    if (round < 5) events.push({ kind: "end", id: tool }, { kind: "phase", phase: "requesting" });
+  }
+  const stream = events.map((event, index) => [event, H_AT0 + index, timeline.length]);
+  const view = { steps: [], phase: null };
+  const frames = stream.map(([event, at, held]) => {
+    applyStep(view, event, at, held);
+    return { steps: structuredClone(view.steps), phase: view.phase, shown: view.steps.map((step) => stepShown(step, held)) };
+  });
+  assertExact(frames, await rpc.call("live.steps", { steps: [], events: stream }), "live steps without a transcript advance");
+  const cx = { threads: [], members: [], slackUsers: [], botUserId: null, botName: "", runtime: "codex", started: true, offsetMin: 0 };
+  setCurrent("zh");
+  const live = { ...view, timeline, loaded: true };
+  const history = presentHistoryUncached(live, { ...cx, workspaces: new Map() });
+  const pion = await rpc.call("history.present", { live, cx, lang: "zh", md: {} });
+  assertExact(history.live, pion.history.live, "live rows");
+  assert.equal(history.phase.phase, "working");
+  assert.deepEqual(history.live, []);
+  assert.equal(activity(live).now.key, "busy");
+  assert.equal(pion.activity.now.key, "busy");
+  for (const [index, event] of events.entries()) {
+    const model = frames[index].steps.filter((step) => step.step !== "tool");
+    if (event.kind === "start" && event.step === "thinking") assert.deepEqual(model.map((step) => step.id), [event.id]);
+    if (event.phase === "working") assert.deepEqual(model, []);
+  }
+});
+
+test("live steps: only a main step replaces an ended placeholder without a phase change", async () => {
+  const { applyStep } = await import("../../../client/core-ts/src/station/sync.ts");
+  const steps = [{ id: "parallel", step: "tool" }, { id: "writing", step: "text" }];
+  const events = [
+    [{ kind: "end", id: "writing" }, H_AT0, 2],
+    [{ kind: "start", id: "child", step: "thinking", subagent: true }, H_AT0 + 1, 2],
+    [{ kind: "start", id: "next", step: "thinking" }, H_AT0 + 2, 2],
+  ];
+  const view = { steps };
+  const ids = events.map(([event, at, held]) => {
+    applyStep(view, event, at, held);
+    return view.steps.map((step) => step.id);
+  });
+  const pion = await rpc.call("live.steps", { steps, events });
+  assert.deepEqual(pion.map((frame) => frame.steps.map((step) => step.id)), ids);
+  assert.deepEqual(ids, [["parallel", "writing"], ["parallel", "writing", "child"], ["parallel", "child", "next"]]);
+});
+
 test("Sub-suite 12: live steps, the history topic, an agent card with its detail and live transcript, a session's detail TS vs Pion", async () => {
   const historyTs = await import("../../../client/core-ts/src/history.ts");
   const syncTs = await import("../../../client/core-ts/src/station/sync.ts");
@@ -2687,8 +2746,16 @@ test("Sub-suite 16: fonts, files' tabs, share-in and a preset whole TS vs Pion (
       const last = rng.pick(["", "a", "b", "c", "z"]);
       const source = rng.pick(["", "plain words", "看 https://youtu.be/x?si=1", "https://www.bilibili.com/video/BV1", "https://example.com/x"]);
       const kept = rng.pick([undefined, null, { station: "ws1/a", id: "c1" }, { station: "ws1/b", id: "s2" }, { station: "ws1/a", clientKey: "ck1" }, { station: 3 }]);
+      const openRows = rows?.filter((r) => r.origin == null && r.pending !== true && !r.outside) ?? null;
       const inner = {
-        views: { chatsWhole: () => (rows === null ? undefined : { ok: { days: [{ items: rows }] } }), wholeFor: (r) => r },
+        views: {
+          shareInRows: (_scope, query, limit) => {
+            assert.equal(query, "");
+            return openRows?.slice(0, limit) ?? null;
+          },
+          shareInTarget: (_scope, station, id) => openRows?.find((r) => r.station === station && r.id === id) ?? null,
+          wholeFor: (r) => r,
+        },
         store: { value: () => ({ ok: stations }) },
         choose: { keptStation: () => last },
         data: { record: () => kept },
