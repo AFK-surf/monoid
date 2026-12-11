@@ -386,9 +386,11 @@ const isQueued = (job: J): boolean => get(job, "queued") === true;
 /// watches a group of their own (`watches`); the bell's are not these (`lit` false, no `ids`).
 export function longJobs(stations: [string, string | null, J[]][], c: Clock, from: (session: string) => From | null = () => null, bell: Bell = { on: true, seen: new Set() }, screens: HeldScreens[] = [], terminals: HeldTerminals[] = [], every = false): J {
   const long: J[] = [];
+  // (every job: those waiting for room too, apart, so a job that has not begun is seen and why: present_jobs.pion)
+  const queued: J[] = [];
   for (const [address, name, jobs] of stations) {
     for (const j of jobs) {
-      if (isQueued(j) || (!every && (isWatch(j) || c.now - (msOf(j, "startedAt") ?? c.now) < LONG))) continue;
+      if ((isQueued(j) && !every) || (!every && (isWatch(j) || c.now - (msOf(j, "startedAt") ?? c.now) < LONG))) continue;
       const job = shown(j, c);
       const chat = get(j, "chat");
       let chatObj = chat !== null && typeof chat === "object" && !Array.isArray(chat) ? chat : null;
@@ -402,11 +404,12 @@ export function longJobs(stations: [string, string | null, J[]][], c: Clock, fro
       job.stationName = name;
       job.whereText = [name, title, archived, origin].filter((x) => x !== null).join(" · ");
       if (elsewhere && elsewhere.mine !== undefined) job.mine = elsewhere.mine;
-      long.push(job);
+      (isQueued(j) ? queued : long).push(job);
     }
   }
   const oldest = (a: J, b: J) => (msOf(a, "startedAt") ?? 0) - (msOf(b, "startedAt") ?? 0);
   long.sort(oldest);
+  queued.sort(oldest);
   const { simulators, views } = longScreens(screens, c);
   const openTerminals = longTerminals(terminals, c);
   simulators.sort(oldest);
@@ -416,6 +419,7 @@ export function longJobs(stations: [string, string | null, J[]][], c: Clock, fro
   const split = (list: J[], mine: boolean): J[] => list.filter((j) => mineOf(j) === mine).map(({ mine: _, ...j }) => j);
   const grouped = (mine: boolean) => (
     [
+      ["queued", "core-logic.jobs.every.queued", split(queued, mine)],
       ["services", every ? "core-logic.jobs.every.services" : "core-logic.jobs.long.services", split(long.filter((j) => isService(j)), mine)],
       ["watches", "core-logic.jobs.every.watches", split(long.filter((j) => !isService(j) && isWatch(j)), mine)],
       ["jobs", every ? "core-logic.jobs.every.jobs" : "core-logic.jobs.long.jobs", split(long.filter((j) => !isService(j) && !isWatch(j)), mine)],
