@@ -109,6 +109,16 @@ fn job_lines_drawn(t : ui::Tester) -> Array[String] {
 
 ///|
 test "小屏: a job's output as nodes follows its end as the old one's did (Ctx::list's stick_end): made at its end, kept there as lines come; scrolled back off it, left where it was as more come; scrolled to its end again, followed again" {
+  job_follows_output(false)
+}
+
+///|
+test "phone job output follows new lines after a touch scroll back to the end" {
+  job_follows_output(true)
+}
+
+///|
+fn job_follows_output(touch : Bool) -> Unit {
   let t = (match screen_played("chat-job", ui::move_most_ms) { Ok(v2) => v2, Err(e) => panic((e).to_string()) })
   t.run_for(ui::move_most_ms)
   t.tap_text("输出")
@@ -124,7 +134,11 @@ test "小屏: a job's output as nodes follows its end as the old one's did (Ctx:
   if job_lines_drawn(t).contains("✓ build (1m 12s)") { panic("assertion failed at job_sheet_wbtest.mbt:136: its first gone up") }
   // (scrolled back off its end: more come, left where it was)
   let (x, y, w, h) = job_output_box_was
-  t.wheel(x + w / 2.0, y + h / 2.0, job_wheel_back)
+  if touch {
+    t.drag(x + w / 2.0, y + h * 0.2, x + w / 2.0, y + h * 0.8)
+  } else {
+    t.wheel(x + w / 2.0, y + h / 2.0, job_wheel_back)
+  }
   t.run_for(ui::move_most_ms)
   let seen = job_lines_drawn(t)
   if seen.contains(newest) { panic("assertion failed at job_sheet_wbtest.mbt:142: scrolled off its end: \{repr_array(collections::arr_map(seen, fn(el) { utf16::debug_quote(el) }))}") }
@@ -132,7 +146,11 @@ test "小屏: a job's output as nodes follows its end as the old one's did (Ctx:
   t.run_for(ui::move_most_ms)
   if !(job_lines_drawn(t) == seen) { panic("assert_eq failed at job_sheet_wbtest.mbt:145: left where it was") }
   // (scrolled to its end again: followed again)
-  t.wheel(x + w / 2.0, y + h / 2.0, job_wheel_end)
+  if touch {
+    t.drag(x + w / 2.0, y + h * 0.9, x + w / 2.0, y + h * 0.1)
+  } else {
+    t.wheel(x + w / 2.0, y + h / 2.0, job_wheel_end)
+  }
   t.run_for(ui::move_most_ms)
   sffixture::fix_now(fn() { sffixture::fix_job_more.v += job_lines_more })
   t.run_for(ui::move_most_ms)
