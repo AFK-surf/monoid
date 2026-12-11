@@ -79,6 +79,9 @@ import { lineForViewer, noTurnBegun, stageFields } from "../chat-stage.ts";
 import { localDay, usageAccountMetaSig, usageAllowances, usagePricesView, usageView, usageViewCore, type Source, type UsageViewCore } from "./usage.ts";
 import { usageCsv } from "./usage-csv.ts";
 import { usageSummary } from "./usage-summary.ts";
+import { buildUsageRollup, isUsageRollupTag, rollupCoversToday, usageRollupKey } from "./usage-rollup.ts";
+
+const ROLLUP_PENDING = Object.freeze({ _rollupPending: true });
 import { usageWorkloadView, workloadWindow } from "./usage-workload.ts";
 import { agentRates } from "./agent-rates.ts";
 import { fleetView } from "./fleet.ts";
@@ -1372,6 +1375,8 @@ export type ViewsEnv = {
   agyRead?: (station: string, key: string | null, name: string) => Effect.Effect<Uint8Array | null, CoreError>;
   /// An agent's history page shown: brings its transcript's latest page (station/topics.ts `historyShown`).
   historyShown?: (station: string, key: string) => void;
+  /// A usage/fleet page shown: brings station usage (with `remoteRuns` when `needRemoteRuns` is true).
+  usageShown?: (station: string, needRemoteRuns?: boolean) => void;
   /// A page let go of its agents' histories (`idle`): its station's stream follows their live events no more.
   historiesLetGo?: (station: string) => void;
   /// A page shown again watches an agent's history again (`resume`): brought up to date and followed, as a `live` topic
@@ -1455,6 +1460,7 @@ export function envOf(core: Inner): ViewsEnv {
     p2pWarmWanted: (station, wanted) => core.stationTopics.p2pWarmWanted(station, wanted),
     held: (station, thread) => core.stationTopics.held(station, thread),
     historyShown: (station, key) => core.stationTopics.historyShown(station, key),
+    usageShown: (station, needRemoteRuns) => core.stations.usageShown(station, needRemoteRuns),
     historiesLetGo: (station) => core.stations.openEvents(station, false),
     historyBack: (topic) => core.stationTopics.resume(topic),
     loginOf: (station, id) => {
@@ -1886,6 +1892,24 @@ export class Views implements Owner {
         this.#core.store.invalidateAll((t) => t.topic === "shareIn");
       },
     );
+    // Compact 7-day usage rollup kept beside each station's 60-day usage document (`usage_rollup`),
+    // built lazily on first 7-day read and refreshed on write so cold opens never read 60-day blobs.
+    core.data.makes(KEPT.usageRollup, {
+      key: () => {
+        const now = core.host.nowMs();
+        const offset = core.host.utcOffsetMin(now);
+        return usageRollupKey(offset);
+      },
+      make: (_owner, record) => {
+        const now = core.host.nowMs();
+        const offset = core.host.utcOffsetMin(now);
+        const built = buildUsageRollup(record, offset);
+        if (built === null) return undefined;
+        deepFreeze(built);
+        return built;
+      },
+      taken: deepFreeze,
+    });
   }
 
   owns(topic: Topic): boolean {
@@ -1908,6 +1932,13 @@ export class Views implements Owner {
     this.#historyShown(view);
     this.#p2pWarmChanged(view);
     if (view.topic === "archive" || view.topic === "chatSubchats") this.#archivedShown(view);
+    if (view.topic === "fleet") {
+      const scope = str(view.scope);
+      if (scope !== null) {
+        const stations = untracked(() => this.stations(scope));
+        if (stations) for (const s of stations) this.#core.usageShown?.(s.address, true);
+      }
+    }
     this.#core.store.invalidate(view);
   }
 
@@ -1960,6 +1991,13 @@ export class Views implements Owner {
     this.#historyShown(view);
     this.#p2pWarmChanged(view);
     if (view.topic === "archive" || view.topic === "chatSubchats" || view.topic === "fleet") this.#archivedShown(view);
+    if (view.topic === "fleet") {
+      const scope = str(view.scope);
+      if (scope !== null) {
+        const stations = untracked(() => this.stations(scope));
+        if (stations) for (const s of stations) this.#core.usageShown?.(s.address, true);
+      }
+    }
     if (view.topic !== "search" && view.topic !== "archive" && view.topic !== "chatSubchats") return;
     const live = this.#views.get(topicKey(view));
     for (const key of live?.watches.keys() ?? []) {
@@ -2743,6 +2781,73 @@ export class Views implements Owner {
   /// and $80k as its links came and went). The view says which are offline (views/usage.ts).
   #usageSources(stations: StationInfo[]): Source[] {
     return stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: this.value({ topic: "stationUsage", station: s.address }) }));
+  }
+
+  #usageRollupSources(stations: StationInfo[], today: string, offset: number): Source[] {
+    const key = usageRollupKey(offset);
+    const authIdx: number[] = [];
+    const owners: [string][] = [];
+    const keys: string[] = [];
+    for (let i = 0; i < stations.length; i++) {
+      const s = stations[i]!;
+      if (this.#core.store.isAuthorized({ topic: "stationUsage", station: s.address })) {
+        authIdx.push(i);
+        owners.push([s.address]);
+        keys.push(key);
+      }
+    }
+    const keptRows = owners.length > 0 ? this.#core.data.keptMany(KEPT.usageRollup, owners, keys) : [];
+    const keptByStation = new Map<number, J>();
+    const missingRow = new Set<number>();
+    const missCheckAddrs: string[] = [];
+    for (let j = 0; j < authIdx.length; j++) {
+      const idx = authIdx[j]!;
+      const v = keptRows[j];
+      if (isUsageRollupTag(v) && rollupCoversToday(v, today)) {
+        keptByStation.set(idx, v);
+      } else if (v === undefined) {
+        const addr = stations[idx]!.address;
+        if (!this.#core.data.isUsageRollupFallback(addr, offset, today) && this.#core.data.canBackfillUsageRollup(addr)) {
+          missingRow.add(idx);
+          missCheckAddrs.push(addr);
+        }
+      }
+    }
+    const hasLocalUsage = missCheckAddrs.length > 0 ? this.#core.data.stationsWithUsage(missCheckAddrs) : new Set<string>();
+    const pendingAddrs: string[] = [];
+    const sources = stations.map((s, i) => {
+      const topic: Topic = { topic: "stationUsage", station: s.address };
+      const kept = keptByStation.get(i);
+      if (kept !== undefined) {
+        const err = this.#core.store.watchHeld(topic);
+        if (err !== undefined) {
+          return { address: s.address, name: s.name, online: s.online, value: err };
+        }
+        return { address: s.address, name: s.name, online: s.online, value: { ok: kept } };
+      }
+      if (!this.#core.store.isAuthorized(topic) || !missingRow.has(i)) {
+        let value: ReturnType<typeof this.value>;
+        try {
+          value = this.value(topic);
+        } catch {
+          value = undefined;
+        }
+        return { address: s.address, name: s.name, online: s.online, value };
+      }
+      const err = this.#core.store.watchHeld(topic);
+      if (err !== undefined) {
+        return { address: s.address, name: s.name, online: s.online, value: err };
+      }
+      if (hasLocalUsage.has(s.address)) {
+        pendingAddrs.push(s.address);
+        return { address: s.address, name: s.name, online: s.online, value: { ok: ROLLUP_PENDING } };
+      }
+      return { address: s.address, name: s.name, online: s.online, value: undefined };
+    });
+    if (pendingAddrs.length > 0) {
+      untracked(() => this.#core.data.kickUsageRollup(pendingAddrs));
+    }
+    return sources;
   }
 
   #usageSummaryCached(scope: string, sources: Source[], now: number, today: string, offset: number, title: string, curLang: string): J | null {
@@ -3600,16 +3705,17 @@ export class Views implements Owner {
         const scope = view.scope as string;
         const stations = this.#stationsOr(scope);
         if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
-        const sources = this.#usageSources(stations);
         const now = this.#core.host.nowMs();
         const offset = this.#core.host.utcOffsetMin(now);
         const days = typeof view.days === "number" ? view.days : 7;
+        const today = localDay(now, offset);
+        const useRollup = view.prices !== true && days === 7 && view.only == null && (view.day == null || view.day === "") && view.all !== true;
+        const sources = useRollup ? this.#usageRollupSources(stations, today, offset) : this.#usageSources(stations);
         if (view.prices === true) return { ok: usagePricesView(sources, days, now, offset) };
         const wsOk = this.ok({ topic: "workspace", workspace: scope });
         const members_ = arr(get(wsOk, "members"));
         const listed = this.#profilesView(scope);
         const accounts = listed !== undefined && "ok" in listed ? arr(get(listed.ok, "items")) : [];
-        const today = localDay(now, offset);
         const curLang = lang();
         const title = String(get(wsOk, "name") ?? "");
         const summary = this.#usageSummaryCached(scope, sources, now, today, offset, title, curLang);

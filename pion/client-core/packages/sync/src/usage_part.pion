@@ -257,12 +257,100 @@ fn up_row_tokens(r : base_codec::Json) -> Double {
   up_num(r, "input") + up_num(r, "cacheRead") + up_num(r, "cacheWrite") + up_num(r, "output")
 }
 
+/// Trim a held usage document forward to a new 60-day start (`from`, ms) across midnight rollover
+/// (`usage-part.ts` `trimHeldUsage`).
+pub fn usage_trim_held(held : base_codec::Json, from : Int64, offset_min : Int) -> base_codec::Json {
+  if !up_is_obj(held) {
+    return held
+  }
+  let (first_day, _) = usage_day_of(from, offset_min)
+  let old_rows = up_obj_arr(up_get_opt(held, "rows"))
+  let rows : Array[base_codec::Json] = []
+  let keep_threads : Map[String, Bool] = Map::new()
+  let keep_sessions : Map[String, Bool] = Map::new()
+  let keep_people : Map[String, Bool] = Map::new()
+  for i in 0..<old_rows.length() {
+    let r = old_rows[i]
+    if up_str_as_js(r, "day") >= first_day {
+      rows.push(r)
+      match base_codec::json_get(r, "thread") {
+        Some(base_codec::Json::Num(tn, _)) if tn == tn.floor() => keep_threads.set(tn.to_int64().to_string(), true)
+        _ => ()
+      }
+      match base_codec::json_get(r, "session") {
+        Some(base_codec::Json::Str(sk)) if sk != "" => keep_sessions.set(sk, true)
+        _ => ()
+      }
+      match base_codec::json_get(r, "person") {
+        Some(base_codec::Json::Str(p)) => keep_people.set(p, true)
+        _ => ()
+      }
+    }
+  }
+  let threads_out : Array[(String, base_codec::Json)] = []
+  match up_get_opt(held, "threads") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for kv in fs {
+        if keep_threads.contains(kv.0) { threads_out.push(kv) }
+      }
+    }
+    _ => ()
+  }
+  let mut has_owners = false
+  let owners_out : Array[(String, base_codec::Json)] = []
+  match up_get_opt(held, "owners") {
+    Some(base_codec::Json::Obj(fs)) => {
+      has_owners = true
+      for kv in fs {
+        if keep_sessions.contains(kv.0) {
+          owners_out.push(kv)
+          match kv.1 {
+            base_codec::Json::Str(p) => keep_people.set(p, true)
+            _ => ()
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  let people_out : Array[(String, base_codec::Json)] = []
+  match up_get_opt(held, "people") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for kv in fs {
+        if keep_people.contains(kv.0) { people_out.push(kv) }
+      }
+    }
+    _ => ()
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  match held {
+    base_codec::Json::Obj(fs) => {
+      for kv in fs {
+        if kv.0 != "from" && kv.0 != "rows" && kv.0 != "threads" && kv.0 != "owners" && kv.0 != "people" {
+          out.push(kv)
+        }
+      }
+    }
+    _ => ()
+  }
+  out.push(("from", base_codec::json_int64(from)))
+  out.push(("rows", base_codec::json_arr(rows)))
+  out.push(("threads", base_codec::json_obj(threads_out)))
+  out.push(("people", base_codec::json_obj(people_out)))
+  if has_owners {
+    out.push(("owners", base_codec::json_obj(owners_out)))
+  }
+  base_codec::json_obj(out)
+}
+
 /// `usage-part.ts` `withPart`: splice refreshed `part` days (`>= day`, `since` ms) into `held`.
 pub fn usage_with_part(
   held : base_codec::Json,
   part : base_codec::Json,
   day : String,
   since : Int64,
+  remote_since : Option[Int64] = None,
+  remote_floor : Option[Int64] = None,
 ) -> base_codec::Json {
   if !up_is_obj(held) || !up_is_obj(part) {
     return held
@@ -279,149 +367,162 @@ pub fn usage_with_part(
     rows.push(part_rows[i])
   }
 
-  let change_keys : Array[String] = []
-  let change : Map[String, UpDayDelta] = Map::new()
-  let accum = fn(records : Array[base_codec::Json], sign : Double) -> Unit {
-    for i in 0..<records.length() {
-      let r = records[i]
-      let d = up_str_as_js(r, "day")
-      if d < day {
-        continue
-      }
-      let slot = match change.get(d) {
-        Some(s) => s
-        None => {
-          let s = UpDayDelta::{ tokens: 0.0, calls: 0.0 }
-          change_keys.push(d)
-          change.set(d, s)
-          s
+  let part_full_hist = up_get_opt(part, "history")
+  let part_has_full_hist = match part_full_hist { Some(h) => up_is_obj(h); None => false }
+  let part_hist_unavail = up_is_true(part, "historyUnavailable")
+
+  let mut has_full = false
+  let mut has_history = false
+  let mut history_j = base_codec::json_null()
+  let mut updated_days : Array[base_codec::Json] = []
+  let mut bounded_total : Option[Double] = None
+
+  // P2-10: Skip expensive history delta recomputation when `part` already carries authoritative `history` or `historyUnavailable`.
+  if !part_has_full_hist && !part_hist_unavail {
+    let change_keys : Array[String] = []
+    let change : Map[String, UpDayDelta] = Map::new()
+    let accum = fn(records : Array[base_codec::Json], sign : Double) -> Unit {
+      for i in 0..<records.length() {
+        let r = records[i]
+        let d = up_str_as_js(r, "day")
+        if d < day {
+          continue
         }
-      }
-      slot.tokens += sign * up_row_tokens(r)
-      slot.calls += sign * up_num(r, "calls")
-    }
-  }
-  accum(held_rows, -1.0)
-  accum(part_rows, 1.0)
-
-  let full_opt = up_get_opt(held, "history")
-  let has_full = match full_opt {
-    Some(f) => up_is_obj(f)
-    None => false
-  }
-  let history_opt = if has_full { full_opt } else { up_get_opt(held, "partialHistory") }
-  let has_history = match history_opt {
-    Some(h) => up_is_obj(h)
-    None => false
-  }
-  let history_j = match history_opt {
-    Some(h) => h
-    None => base_codec::json_null()
-  }
-
-  let by_day_keys : Array[String] = []
-  let by_day : Map[String, UpDayDelta] = Map::new()
-  let kept_days : Array[base_codec::Json] = []
-  let hist_days = up_obj_arr(up_get_opt(history_j, "days"))
-  for i in 0..<hist_days.length() {
-    let hd = hist_days[i]
-    let at = up_str_as_js(hd, "day")
-    if at < day {
-      kept_days.push(hd)
-      continue
-    }
-    let sum = match by_day.get(at) {
-      Some(s) => s
-      None => {
-        let s = UpDayDelta::{ tokens: 0.0, calls: 0.0 }
-        by_day_keys.push(at)
-        by_day.set(at, s)
-        s
-      }
-    }
-    sum.tokens += up_num(hd, "tokens")
-    sum.calls += up_num(hd, "calls")
-  }
-  for i in 0..<change_keys.length() {
-    let d = change_keys[i]
-    match change.get(d) {
-      Some(c) => {
-        let sum = match by_day.get(d) {
+        let slot = match change.get(d) {
           Some(s) => s
           None => {
             let s = UpDayDelta::{ tokens: 0.0, calls: 0.0 }
-            by_day_keys.push(d)
-            by_day.set(d, s)
+            change_keys.push(d)
+            change.set(d, s)
             s
           }
         }
-        sum.tokens += c.tokens
-        sum.calls += c.calls
+        slot.tokens += sign * up_row_tokens(r)
+        slot.calls += sign * up_num(r, "calls")
       }
-      None => ()
     }
-  }
+    accum(held_rows, -1.0)
+    accum(part_rows, 1.0)
 
-  let mut updated_days : Array[base_codec::Json] = []
-  for i in 0..<kept_days.length() {
-    updated_days.push(kept_days[i])
-  }
-  for i in 0..<by_day_keys.length() {
-    let d = by_day_keys[i]
-    match by_day.get(d) {
-      Some(sum) =>
-      if sum.tokens != 0.0 || sum.calls != 0.0 {
-        updated_days.push(base_codec::json_obj([
-          ("day", base_codec::json_str(d)),
-          ("runtime", base_codec::json_str("")),
-          ("model", base_codec::json_null()),
-          ("tokens", up_json_num_exact(sum.tokens)),
-          ("calls", up_json_num_exact(sum.calls)),
-        ]))
-      }
-      None => ()
+    let full_opt = up_get_opt(held, "history")
+    has_full = match full_opt {
+      Some(f) => up_is_obj(f)
+      None => false
     }
-  }
-  // Stable insertion sort ascending by `day`.
-  for i in 1..<updated_days.length() {
-    let cur = updated_days[i]
-    let cur_day = up_str_as_js(cur, "day")
-    let mut j = i - 1
-    while j >= 0 && up_str_as_js(updated_days[j], "day") > cur_day {
-      updated_days[j + 1] = updated_days[j]
-      j -= 1
+    let history_opt = if has_full { full_opt } else { up_get_opt(held, "partialHistory") }
+    has_history = match history_opt {
+      Some(h) => up_is_obj(h)
+      None => false
     }
-    updated_days[j + 1] = cur
-  }
+    history_j = match history_opt {
+      Some(h) => h
+      None => base_codec::json_null()
+    }
 
-  let mut bounded_total : Option[Double] = None
-  match (up_get_opt(history_j, "beforeDay"), up_get_opt(history_j, "tokens")) {
-    (Some(base_codec::Json::Str(before_day)), Some(base_codec::Json::Num(prev_tot, _))) =>
-    if prev_tot == prev_tot && prev_tot < 1.0e308 * 10.0 && prev_tot > -1.0e308 * 10.0 {
-      let mut old_tok = 0.0
-      for i in 0..<held_rows.length() {
-        let rd = up_str_as_js(held_rows[i], "day")
-        if rd >= day && rd < before_day {
-          old_tok += up_row_tokens(held_rows[i])
+    if has_history {
+      let by_day_keys : Array[String] = []
+      let by_day : Map[String, UpDayDelta] = Map::new()
+      let kept_days : Array[base_codec::Json] = []
+      let hist_days = up_obj_arr(up_get_opt(history_j, "days"))
+      for i in 0..<hist_days.length() {
+        let hd = hist_days[i]
+        let at = up_str_as_js(hd, "day")
+        if at < day {
+          kept_days.push(hd)
+          continue
+        }
+        let sum = match by_day.get(at) {
+          Some(s) => s
+          None => {
+            let s = UpDayDelta::{ tokens: 0.0, calls: 0.0 }
+            by_day_keys.push(at)
+            by_day.set(at, s)
+            s
+          }
+        }
+        sum.tokens += up_num(hd, "tokens")
+        sum.calls += up_num(hd, "calls")
+      }
+      for i in 0..<change_keys.length() {
+        let d = change_keys[i]
+        match change.get(d) {
+          Some(c) => {
+            let sum = match by_day.get(d) {
+              Some(s) => s
+              None => {
+                let s = UpDayDelta::{ tokens: 0.0, calls: 0.0 }
+                by_day_keys.push(d)
+                by_day.set(d, s)
+                s
+              }
+            }
+            sum.tokens += c.tokens
+            sum.calls += c.calls
+          }
+          None => ()
         }
       }
-      let mut new_tok = 0.0
-      for i in 0..<part_rows.length() {
-        let rd = up_str_as_js(part_rows[i], "day")
-        if rd >= day && rd < before_day {
-          new_tok += up_row_tokens(part_rows[i])
+
+      for i in 0..<kept_days.length() {
+        updated_days.push(kept_days[i])
+      }
+      for i in 0..<by_day_keys.length() {
+        let d = by_day_keys[i]
+        match by_day.get(d) {
+          Some(sum) =>
+          if sum.tokens != 0.0 || sum.calls != 0.0 {
+            updated_days.push(base_codec::json_obj([
+              ("day", base_codec::json_str(d)),
+              ("runtime", base_codec::json_str("")),
+              ("model", base_codec::json_null()),
+              ("tokens", up_json_num_exact(sum.tokens)),
+              ("calls", up_json_num_exact(sum.calls)),
+            ]))
+          }
+          None => ()
         }
       }
-      bounded_total = Some(prev_tot - old_tok + new_tok)
-      let filtered : Array[base_codec::Json] = []
-      for i in 0..<updated_days.length() {
-        if up_str_as_js(updated_days[i], "day") < before_day {
-          filtered.push(updated_days[i])
+      // Stable insertion sort ascending by `day`.
+      for i in 1..<updated_days.length() {
+        let cur = updated_days[i]
+        let cur_day = up_str_as_js(cur, "day")
+        let mut j = i - 1
+        while j >= 0 && up_str_as_js(updated_days[j], "day") > cur_day {
+          updated_days[j + 1] = updated_days[j]
+          j -= 1
         }
+        updated_days[j + 1] = cur
       }
-      updated_days = filtered
+
+      match (up_get_opt(history_j, "beforeDay"), up_get_opt(history_j, "tokens")) {
+        (Some(base_codec::Json::Str(before_day)), Some(base_codec::Json::Num(prev_tot, _))) =>
+        if prev_tot == prev_tot && prev_tot < 1.0e308 * 10.0 && prev_tot > -1.0e308 * 10.0 {
+          let mut old_tok = 0.0
+          for i in 0..<held_rows.length() {
+            let rd = up_str_as_js(held_rows[i], "day")
+            if rd >= day && rd < before_day {
+              old_tok += up_row_tokens(held_rows[i])
+            }
+          }
+          let mut new_tok = 0.0
+          for i in 0..<part_rows.length() {
+            let rd = up_str_as_js(part_rows[i], "day")
+            if rd >= day && rd < before_day {
+              new_tok += up_row_tokens(part_rows[i])
+            }
+          }
+          bounded_total = Some(prev_tot - old_tok + new_tok)
+          let filtered : Array[base_codec::Json] = []
+          for i in 0..<updated_days.length() {
+            if up_str_as_js(updated_days[i], "day") < before_day {
+              filtered.push(updated_days[i])
+            }
+          }
+          updated_days = filtered
+        }
+        _ => ()
+      }
     }
-    _ => ()
   }
 
   let held_prices = up_get_opt(held, "prices")
@@ -482,14 +583,19 @@ pub fn usage_with_part(
     Some(base_codec::Json::Num(d, raw)) => Some(base_codec::Json::Num(d, raw))
     _ => None
   }
+  let remote_cut = match remote_since { Some(v) => v; None => since }
+  let has_floor = remote_floor.is_some()
+  let remote_min = remote_floor.unwrap_or(0L)
   let remote_runs_opt : Option[base_codec::Json] = match (up_get_opt(held, "remoteRuns"), up_get_opt(part, "remoteRuns")) {
     (Some(base_codec::Json::Arr(_)), Some(base_codec::Json::Arr(_))) => {
       let hr = up_obj_arr(up_get_opt(held, "remoteRuns"))
       let pr = up_obj_arr(up_get_opt(part, "remoteRuns"))
       let rr : Array[base_codec::Json] = []
-      let since_f = since.to_double()
+      let cut_f = remote_cut.to_double()
+      let min_f = remote_min.to_double()
       for i in 0..<hr.length() {
-        if up_num(hr[i], "at") < since_f {
+        let at_f = up_num(hr[i], "at")
+        if (!has_floor || at_f >= min_f) && at_f < cut_f {
           rr.push(hr[i])
         }
       }
@@ -498,6 +604,7 @@ pub fn usage_with_part(
       }
       Some(base_codec::json_arr(rr))
     }
+    (_, Some(base_codec::Json::Arr(_))) => Some(base_codec::json_arr(up_obj_arr(up_get_opt(part, "remoteRuns"))))
     _ => None
   }
 
@@ -507,12 +614,70 @@ pub fn usage_with_part(
   }
   let reading_opt = up_coalesce(up_get_opt(part, "reading"), up_get_opt(held, "reading"))
   let profiles_opt = up_coalesce(up_get_opt(part, "profiles"), up_get_opt(held, "profiles"))
-  let threads_obj = up_merge_objs(up_get_opt(held, "threads"), up_get_opt(part, "threads"))
-  let people_obj = up_merge_objs(up_get_opt(held, "people"), up_get_opt(part, "people"))
+  let keep_threads : Map[String, Bool] = Map::new()
+  let keep_sessions : Map[String, Bool] = Map::new()
+  let keep_people : Map[String, Bool] = Map::new()
+  for i in 0..<rows.length() {
+    let r = rows[i]
+    match base_codec::json_get(r, "thread") {
+      Some(base_codec::Json::Num(tn, _)) if tn == tn.floor() => keep_threads.set(tn.to_int64().to_string(), true)
+      _ => ()
+    }
+    match base_codec::json_get(r, "session") {
+      Some(base_codec::Json::Str(sk)) if sk != "" => keep_sessions.set(sk, true)
+      _ => ()
+    }
+    match base_codec::json_get(r, "person") {
+      Some(base_codec::Json::Str(p)) => keep_people.set(p, true)
+      _ => ()
+    }
+  }
+  let merged_threads = up_merge_objs(up_get_opt(held, "threads"), up_get_opt(part, "threads"))
+  let threads_fields : Array[(String, base_codec::Json)] = []
+  match merged_threads {
+    base_codec::Json::Obj(fs) => {
+      for kv in fs {
+        if keep_threads.contains(kv.0) { threads_fields.push(kv) }
+      }
+    }
+    _ => ()
+  }
+  let threads_obj = base_codec::json_obj(threads_fields)
   let held_owners = up_get_opt(held, "owners")
   let part_owners = up_get_opt(part, "owners")
   let has_owners = (match held_owners { Some(v) => up_is_obj(v); None => false }) || (match part_owners { Some(v) => up_is_obj(v); None => false })
-  let owners_obj = if has_owners { up_merge_objs(held_owners, part_owners) } else { base_codec::Json::Null }
+  let owners_obj = if has_owners {
+    let merged_owners = up_merge_objs(held_owners, part_owners)
+    let owners_fields : Array[(String, base_codec::Json)] = []
+    match merged_owners {
+      base_codec::Json::Obj(fs) => {
+        for kv in fs {
+          if keep_sessions.contains(kv.0) {
+            owners_fields.push(kv)
+            match kv.1 {
+              base_codec::Json::Str(p) => keep_people.set(p, true)
+              _ => ()
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+    base_codec::json_obj(owners_fields)
+  } else {
+    base_codec::Json::Null
+  }
+  let merged_people = up_merge_objs(up_get_opt(held, "people"), up_get_opt(part, "people"))
+  let people_fields : Array[(String, base_codec::Json)] = []
+  match merged_people {
+    base_codec::Json::Obj(fs) => {
+      for kv in fs {
+        if keep_people.contains(kv.0) { people_fields.push(kv) }
+      }
+    }
+    _ => ()
+  }
+  let people_obj = base_codec::json_obj(people_fields)
 
   let out_keys : Array[String] = []
   let out_map : Map[String, base_codec::Json] = Map::new()
@@ -527,7 +692,7 @@ pub fn usage_with_part(
     base_codec::Json::Obj(fs) => {
       for i in 0..<fs.length() {
         let (k, v) = fs[i]
-        if k != "remoteRuns" && k != "history" && k != "partialHistory" && k != "detailSince" {
+        if k != "remoteRuns" && k != "history" && k != "partialHistory" && k != "historyUnavailable" && k != "detailSince" {
           set_out(k, v)
         }
       }
@@ -558,40 +723,49 @@ pub fn usage_with_part(
     Some(rr) => set_out("remoteRuns", rr)
     None => ()
   }
-  if has_history {
-    let h_fields : Array[(String, base_codec::Json)] = []
-    let mut put_tokens = false
-    let mut put_days = false
-    match history_j {
-      base_codec::Json::Obj(fs) => {
-        for i in 0..<fs.length() {
-          let (hk, hv) = fs[i]
-          if hk == "days" {
-            h_fields.push(("days", base_codec::json_arr(updated_days)))
-            put_days = true
-          } else if hk == "tokens" {
-            match bounded_total {
-              Some(tot) => {
-                h_fields.push(("tokens", up_json_num_exact(tot)))
-                put_tokens = true
+  if part_has_full_hist {
+    match part_full_hist { Some(h) => set_out("history", h); None => () }
+  } else if part_hist_unavail {
+    set_out("historyUnavailable", base_codec::json_bool(true))
+  } else {
+    if up_is_true(held, "historyUnavailable") {
+      set_out("historyUnavailable", base_codec::json_bool(true))
+    }
+    if has_history {
+      let h_fields : Array[(String, base_codec::Json)] = []
+      let mut put_tokens = false
+      let mut put_days = false
+      match history_j {
+        base_codec::Json::Obj(fs) => {
+          for i in 0..<fs.length() {
+            let (hk, hv) = fs[i]
+            if hk == "days" {
+              h_fields.push(("days", base_codec::json_arr(updated_days)))
+              put_days = true
+            } else if hk == "tokens" {
+              match bounded_total {
+                Some(tot) => {
+                  h_fields.push(("tokens", up_json_num_exact(tot)))
+                  put_tokens = true
+                }
+                None => h_fields.push((hk, hv))
               }
-              None => h_fields.push((hk, hv))
+            } else {
+              h_fields.push((hk, hv))
             }
-          } else {
-            h_fields.push((hk, hv))
           }
         }
+        _ => ()
       }
-      _ => ()
+      match bounded_total {
+        Some(tot) => if !put_tokens { h_fields.push(("tokens", up_json_num_exact(tot))) }
+        None => ()
+      }
+      if !put_days {
+        h_fields.push(("days", base_codec::json_arr(updated_days)))
+      }
+      set_out(if has_full { "history" } else { "partialHistory" }, base_codec::json_obj(h_fields))
     }
-    match bounded_total {
-      Some(tot) => if !put_tokens { h_fields.push(("tokens", up_json_num_exact(tot))) }
-      None => ()
-    }
-    if !put_days {
-      h_fields.push(("days", base_codec::json_arr(updated_days)))
-    }
-    set_out(if has_full { "history" } else { "partialHistory" }, base_codec::json_obj(h_fields))
   }
 
   let final_fields : Array[(String, base_codec::Json)] = []

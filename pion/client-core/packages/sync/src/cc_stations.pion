@@ -598,6 +598,7 @@ pub fn ClientCore::refresh_station_after_downgrade(self : ClientCore, station : 
     }
   }
   self.refresh_active_station_topic_keys(station)
+  self.usage_auth_refreshed(station)
 }
 
 /// Refresh all attached admitted stations of workspace `ws` (used e.g. when exiting Safe Mode while

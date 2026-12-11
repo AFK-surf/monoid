@@ -209,7 +209,10 @@ pub fn sql_ensure_moved() -> String {
 
 /// DDL for `sync_tag` table (schema.ts `ensureSyncTag`).
 pub fn sql_ensure_sync_tag() -> String {
-  "CREATE TABLE IF NOT EXISTS sync_tag (station TEXT NOT NULL, kind TEXT NOT NULL, etag TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (station, kind)) WITHOUT ROWID"
+  "CREATE TABLE IF NOT EXISTS sync_tag (station TEXT NOT NULL, kind TEXT NOT NULL, etag TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (station, kind)) WITHOUT ROWID;" +
+  "CREATE TRIGGER IF NOT EXISTS sync_tag_usage_put AFTER INSERT ON station WHEN new.kind = 'usage' BEGIN DELETE FROM sync_tag WHERE station = new.address AND kind = 'usage'; END;" +
+  "CREATE TRIGGER IF NOT EXISTS sync_tag_usage_set AFTER UPDATE OF json ON station WHEN new.kind = 'usage' AND old.json IS NOT new.json BEGIN DELETE FROM sync_tag WHERE station = new.address AND kind = 'usage'; END;" +
+  "CREATE TRIGGER IF NOT EXISTS sync_tag_usage_drop AFTER DELETE ON station WHEN old.kind = 'usage' BEGIN DELETE FROM sync_tag WHERE station = old.address AND kind = 'usage'; END;"
 }
 
 /// DDL for `shared_sidecar`, `shared_mark`, and `shared_meta` tables (1:1 with `schema.ts:570-596` `ensureSharedSidecar`).

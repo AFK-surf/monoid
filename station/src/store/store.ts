@@ -6533,6 +6533,18 @@ export class Store {
     this.#send([{ type: "usage", sessions, ...(from !== undefined ? { from } : {}), ...(statisticsOnly ? { statisticsOnly: true } : {}) }]);
   }
 
+  /// Lightweight SQLite change-counter signature for 304 pre-check (detects in-process and external writers).
+  usageDbSig(): string | null {
+    try {
+      const tc = this.db.prepare("SELECT total_changes() AS c").get() as { c?: unknown } | undefined;
+      const dv = this.db.prepare("PRAGMA data_version").get() as { data_version?: unknown } | undefined;
+      if (tc?.c === undefined || dv?.data_version === undefined) return null;
+      return `${tc.c}:${dv.data_version}`;
+    } catch {
+      return null;
+    }
+  }
+
   /// Sessions whose transcripts may have grown since `since`: a turn running, or ended since then.
   usageActiveSessions(since: number): string[] {
     return usage.usageActiveSessions(this.db, since);

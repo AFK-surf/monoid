@@ -6,6 +6,7 @@
 // an enum, never a closure kept in the core it would keep.
 
 import "base_codec"
+import "present"
 import "sql"
 import "store"
 
@@ -28,6 +29,7 @@ pub enum MaintJob {
   Keep
   MdUpgrade
   ChatFind
+  UsageRollup
 }
 
 /// A task registered: its name (its spec's, or a family's `index:<name>`), what it is, and what it carries: the `rowid`
@@ -79,6 +81,8 @@ pub struct MaintState {
   /// What each task's steps came to this open: steps, how often out of their budget, ms in all.
   spent : Map[String, (Int, Int, Int64)]
   told : Array[MaintTold]
+  mut rollup_after : String
+  mut rollup_key : String
 }
 
 /// A task ended this open (`core.maint`, `MaintEvent`).
@@ -94,7 +98,7 @@ pub struct MaintTold {
 }
 
 pub fn MaintState::new() -> MaintState {
-  MaintState::{ pending: [], sizes: Map::new(), kept: Map::new(), asked: 0L, last: 0L, keep: None, begun: false, first_since: None, viewed: false, saved: Map::new(), cooled: Map::new(), spent: Map::new(), told: [] }
+  MaintState::{ pending: [], sizes: Map::new(), kept: Map::new(), asked: 0L, last: 0L, keep: None, begun: false, first_since: None, viewed: false, saved: Map::new(), cooled: Map::new(), spent: Map::new(), told: [], rollup_after: "", rollup_key: "" }
 }
 
 fn maint_task(name : String, job : MaintJob, least : Int64 = 0L) -> MaintTask {
@@ -192,6 +196,7 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
     None => ()
   }
   self.maint_chat_find()
+  self.maint_add(maint_task("usage.rollup", MaintJob::UsageRollup))
 }
 
 /// The jobs over past what is kept let go of (`jobs.prune`), counted again from now on (`jobs_prune` says so).
@@ -284,6 +289,15 @@ pub fn ClientCore::maint_add_trim(self : ClientCore, least : Int64) -> Unit {
   self.maint_add(maint_task("room.trim", MaintJob::Trim, least=least))
 }
 
+/// Enqueue/reset `usage.rollup` recurring maintenance (e.g. upgraded DB or timezone change).
+pub fn ClientCore::maint_add_usage_rollup(self : ClientCore) -> Unit {
+  if self.db.is_read_only() || self.usage_memo.rollup_backfill_failed || self.maint_has("usage.rollup") {
+    return
+  }
+  self.maint.rollup_after = ""
+  self.maint_add(maint_task("usage.rollup", MaintJob::UsageRollup))
+}
+
 /// Every task pending let go of but `name` (a test's: one task looked at alone).
 pub fn ClientCore::maint_only(self : ClientCore, name : String) -> Unit {
   let left : Array[MaintTask] = []
@@ -370,6 +384,10 @@ fn ClientCore::maint_ended(self : ClientCore, t : MaintTask, spec : store::Maint
   // (one refused or failed keeps its interruptions and opens: the third open still forces it, `#ended`)
   if outcome == "done" && !spec.never {
     let _ = store::delete_meta(self.db, store::maint_kept_key(t.name))
+  }
+  if t.name == "usage.rollup" && (outcome == "failed" || outcome == "refused") {
+    self.usage_memo.rollup_backfill_failed = true
+    self.queue_view_refresh(fn(topic) { topic.name == "usage" || topic.name == "fleet" })
   }
   self.maint_told(t, forced, outcome, kind)
   self.maint.spent.remove(t.name)
@@ -700,6 +718,89 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
           t.not_before = self.rt.now() + d
         }
         store::MaintStepped::More(true)
+      }
+    }
+    MaintJob::UsageRollup => {
+      let offset = self.utc_offset_min
+      let rkey = present::usage_rollup_key(offset)
+      let today = present::usage_local_day(self.rt.now(), offset)
+      if self.maint.rollup_key != rkey {
+        self.maint.rollup_key = rkey
+        self.maint.rollup_after = ""
+      }
+      let mut corrupt_pick : Option[String] = None
+      for k in self.usage_memo.corrupt_rollups.keys() {
+        match corrupt_pick {
+          None => corrupt_pick = Some(k)
+          Some(cur) => if k < cur { corrupt_pick = Some(k) }
+        }
+      }
+      let (target_opt, is_corrupt) = match corrupt_pick {
+        Some(st) => (Some(st), true)
+        None => match store::list_stations_missing_usage_rollup(db, rkey, self.maint.rollup_after, 1) {
+          sql::SqlResult::Err(e) => return store::MaintStepped::Failed(store::maint_error_kind(e.message))
+          sql::SqlResult::Ok(addrs) if addrs.length() > 0 => (Some(addrs[0]), false)
+          sql::SqlResult::Ok(_) => (None, false)
+        }
+      }
+      match target_opt {
+        Some(st) => {
+          let fallback_station = fn() -> store::MaintStepped {
+            if is_corrupt {
+              self.usage_memo.corrupt_rollups.remove(st)
+            } else {
+              self.maint.rollup_after = st
+            }
+            self.usage_memo.mark_rollup_fallback(st, offset, today)
+            self.notify_usage_consumers(st)
+            store::MaintStepped::More(true)
+          }
+          match store::get_station_doc(db, st, kind="usage") {
+            sql::SqlResult::Err(e) => store::MaintStepped::Failed(store::maint_error_kind(e.message))
+            sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
+              base_codec::JsonParseResult::Ok(fdoc) => match present::build_usage_rollup(fdoc, offset) {
+                Some(rdoc) if present::rollup_covers_today(rdoc, today) => {
+                  let rjson = base_codec::json_stringify(rdoc)
+                  match store::put_usage_rollup(db, st, rkey, rjson) {
+                    sql::SqlResult::Err(e) => store::MaintStepped::Failed(store::maint_error_kind(e.message))
+                    sql::SqlResult::Ok(_) => {
+                      if !is_corrupt {
+                        self.maint.rollup_after = st
+                      }
+                      self.usage_memo.clear_rollup_fallback(st)
+                      let can_trust_gen = db.verified_tables.contains("station_fit") && !db.is_read_only()
+                      self.usage_memo.next_rev += 1L
+                      let rentry = UsageDocCached::{
+                        raw_json: if can_trust_gen { None } else { Some(rjson) },
+                        raw_doc: rdoc,
+                        read: present::UsageRead::Said(rdoc),
+                        index: None,
+                        rev: self.usage_memo.next_rev,
+                      }
+                      self.usage_memo.put_rollup(st, rkey, rentry)
+                      self.notify_usage_consumers(st)
+                      store::MaintStepped::More(true)
+                    }
+                  }
+                }
+                _ => fallback_station()
+              }
+              base_codec::JsonParseResult::Err(_) => fallback_station()
+            }
+            sql::SqlResult::Ok(None) => {
+              if is_corrupt {
+                self.usage_memo.corrupt_rollups.remove(st)
+              } else {
+                self.maint.rollup_after = st
+              }
+              store::MaintStepped::More(true)
+            }
+          }
+        }
+        None => {
+          self.maint.rollup_after = ""
+          store::MaintStepped::More(false)
+        }
       }
     }
   }

@@ -56,6 +56,9 @@ export const work = {
   profileRowKept: 0,
   profileRowWritten: 0,
   profileRowMade: 0,
+  usageRollupKept: 0,
+  usageRollupWritten: 0,
+  usageRollupMade: 0,
   /// Items of keyed lists put through their shape as they go out (output.ts), not taken as made beside them
   /// (conform.ts shapedBeside).
   conformed: 0,

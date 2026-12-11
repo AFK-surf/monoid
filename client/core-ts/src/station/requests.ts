@@ -538,12 +538,14 @@ export class Requests {
     );
   }
 
-  /// Opens an event stream (in the caller's scope); a non-2xx answer is an error. Its span ends once it is open.
-  stream(station: StationAddr, path: string, ctx: SpanContext | null): Effect.Effect<WireReply & { came?: { bytes: number } }, CoreError, Scope.Scope> {
+  /// Opens an event stream (in the caller's scope); a non-2xx answer is an error (304 allowed when `ifNoneMatch` is given). Its span ends once it is open.
+  stream(station: StationAddr, path: string, ctx: SpanContext | null, options?: { accept?: string; ifNoneMatch?: string | null }): Effect.Effect<WireReply & { came?: { bytes: number } }, CoreError, Scope.Scope> {
     return Effect.gen({ self: this }, function* () {
       const status = this.#status(station);
       const waiting = status.begin({ station: station.toString() }, stationWhat("GET", path), false);
-      const [span, head] = this.#head(station, "GET", path, [["accept", EVENT_STREAM]], 0, ctx);
+      const reqHeaders: [string, string][] = [["accept", options?.accept ?? EVENT_STREAM]];
+      if (options?.ifNoneMatch) reqHeaders.push(["if-none-match", options.ifNoneMatch]);
+      const [span, head] = this.#head(station, "GET", path, reqHeaders, 0, ctx);
       span.set("stillfail.stream", true);
       // Let go of before it opened (a link's `slow` or `dropped` won its race: link.ts `#follow`): its span ends too, said
       // so, or the trace kept nothing of where the wait went.
@@ -569,6 +571,9 @@ export class Requests {
       span.end();
       const tooOld = stationTooOld(reply.headers, path);
       if (tooOld !== null) return yield* Effect.fail(tooOld);
+      if (reply.status === 304 && options?.ifNoneMatch) {
+        return { ...reply, came: { bytes: 0 } };
+      }
       if (reply.status < 200 || reply.status >= 300) {
         const bytes = yield* Effect.orElseSucceed(readAll(yield* plain(this.#core.host, reply)), () => empty);
         const data = parseJson(bytes);

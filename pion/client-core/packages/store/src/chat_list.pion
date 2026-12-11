@@ -1056,6 +1056,134 @@ pub fn get_station_doc(db : sql::Sql, address : String, kind : String = "overvie
   }
 }
 
+/// Read only the `confirmed` timestamp column for `(address, kind)` without reading `json`.
+pub fn get_station_confirmed(db : sql::Sql, address : String, kind : String) -> sql::SqlResult[Option[Int64]] {
+  match db.all("SELECT confirmed FROM station WHERE address = ? AND kind = ?", params=[base_codec::json_str(address), base_codec::json_str(kind)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      if rows.length() > 0 {
+        sql::SqlResult::Ok(sql::col_opt_int64(rows[0], 0))
+      } else {
+        sql::SqlResult::Ok(None)
+      }
+    }
+  }
+}
+
+/// Lightweight scalar metadata for `station(address, 'usage')` (`docs.ts` `UsageDocMeta`).
+pub struct UsageDocMeta {
+  pub from : Option[Int64]
+  pub details_preparing : Bool
+  pub history_pending : Bool
+  pub has_history : Bool
+  pub history_unavailable : Bool
+  pub has_remote_runs : Bool
+  pub confirmed : Option[Int64]
+}
+
+/// Read scalar usage metadata via SQLite `json_extract` without parsing the 60-day JSON blob.
+pub fn get_station_usage_meta(db : sql::Sql, address : String) -> sql::SqlResult[Option[UsageDocMeta]] {
+  let stmt = "SELECT json_extract(json, '$.from'), json_extract(json, '$.detailsPreparing'), json_extract(json, '$.historyPending'), json_type(json, '$.history'), json_extract(json, '$.historyUnavailable'), json_type(json, '$.remoteRuns'), confirmed FROM station WHERE address = ? AND kind = 'usage'"
+  match db.all(stmt, params=[base_codec::json_str(address)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      if rows.length() == 0 {
+        return sql::SqlResult::Ok(None)
+      }
+      let r = rows[0]
+      let is_truthy = fn(col : Int) -> Bool {
+        match sql::col_opt_int64(r, col) {
+          Some(n) => n != 0L
+          None => sql::col_text(r, col) == "true"
+        }
+      }
+      sql::SqlResult::Ok(Some(UsageDocMeta::{
+        from: sql::col_opt_int64(r, 0),
+        details_preparing: is_truthy(1),
+        history_pending: is_truthy(2),
+        has_history: sql::col_text(r, 3) == "object",
+        history_unavailable: is_truthy(4),
+        has_remote_runs: sql::col_text(r, 5) == "array",
+        confirmed: sql::col_opt_int64(r, 6),
+      }))
+    }
+  }
+}
+
+/// Atomically upsert `station(address, kind)` and its `sync_tag` in one transaction (`docs.ts` `putStationDoc`).
+pub fn upsert_station_doc_with_tag(
+  db : sql::Sql,
+  address : String,
+  kind : String,
+  json : String,
+  confirmed : Option[Int64] = None,
+  tag : Option[(String, String)] = None,
+) -> sql::SqlResult[Unit] {
+  let before_gen = db.table_generation("station")
+  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    match b.run(sql_station_doc_put(), params=[
+      base_codec::json_str(address),
+      base_codec::json_str(kind),
+      base_codec::json_str(json),
+      opt_i64_param(confirmed),
+    ]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    if db.verified_tables.contains("sync_tag") {
+      match tag {
+        Some((etag, tag_scope)) => b.run("INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES (?, ?, ?, ?)", params=[
+          base_codec::json_str(address),
+          base_codec::json_str(kind),
+          base_codec::json_str(etag),
+          base_codec::json_str(tag_scope),
+        ])
+        None => b.run("DELETE FROM sync_tag WHERE station = ? AND kind = ?", params=[
+          base_codec::json_str(address),
+          base_codec::json_str(kind),
+        ])
+      }
+    } else {
+      sql::SqlResult::Ok(0)
+    }
+  })
+  match res {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      if kind != "overview" { station_brief_cache_preserved(db, before_gen) }
+      if kind != "usage" { station_usage_cache_preserved(db, before_gen) }
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// Atomically delete `station(address, kind)` and its `sync_tag` (`docs.ts` `dropStationDoc`).
+pub fn delete_station_doc_with_tag(db : sql::Sql, address : String, kind : String) -> sql::SqlResult[Unit] {
+  let before_gen = db.table_generation("station")
+  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    match b.run(sql_station_doc_delete(), params=[base_codec::json_str(address), base_codec::json_str(kind)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    if db.verified_tables.contains("sync_tag") {
+      b.run("DELETE FROM sync_tag WHERE station = ? AND kind = ?", params=[
+        base_codec::json_str(address),
+        base_codec::json_str(kind),
+      ])
+    } else {
+      sql::SqlResult::Ok(0)
+    }
+  })
+  match res {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      if kind != "overview" { station_brief_cache_preserved(db, before_gen) }
+      if kind != "usage" { station_usage_cache_preserved(db, before_gen) }
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
 fn merge_station_doc_json(ws_st : base_codec::Json, ov_opt : Option[base_codec::Json], sid : String, prefer_roster_name : Bool) -> String {
   let base_fields : Array[(String, base_codec::Json)] = match ws_st {
     base_codec::Json::Obj(fs) => fs

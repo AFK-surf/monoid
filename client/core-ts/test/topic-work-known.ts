@@ -162,9 +162,7 @@ export const KNOWN_RUN: Record<string, number> = {
   "place profiles/waited | stations | * | perOutCalls": 15,
   "place profiles/waited | stations | * | perOutSteps": 240,
   "place usage/idle | stations | 274597fd9be1a82a | calls": 15,
-  "place usage/idle | stations | a08443de1a03992d | calls": 15,
   "place usage/waited | stations | 274597fd9be1a82a | calls": 15,
-  "place usage/waited | stations | a08443de1a03992d | calls": 15,
   "profile | stations | * | perOutCalls": 17,
   "profiles | stations | * | perOutCalls": 17,
   "profiles | stations | * | perOutSteps": 265,
@@ -273,7 +271,6 @@ export const KNOWN_RUN: Record<string, number> = {
   "usage all | stations | 274597fd9be1a82a | calls": 15,
   "usage all | stations | a08443de1a03992d | calls": 15,
   "usage | stations | 274597fd9be1a82a | calls": 15,
-  "usage | stations | a08443de1a03992d | calls": 15,
 };
 
 export const GROWS_RUN: Record<string, number> = {};

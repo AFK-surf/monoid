@@ -13,7 +13,7 @@ export function viewerScopeOf(viewer: ViewerScope): string {
   return `${viewer.sub ?? ""}\0${viewer.email ?? ""}\0${viewer.role ?? ""}\0${viewer.workspace ?? ""}\0${viewer.home === false ? "0" : "1"}`;
 }
 
-export function s1aTag(kind: "overview" | "marks" | "shared", viewer: ViewerScope, extra: string, body: Buffer | string): string {
+export function s1aTag(kind: "overview" | "marks" | "shared" | "usage", viewer: ViewerScope, extra: string, body: Buffer | string): string {
   const h = createHash("sha256");
   h.update(`s1a:${kind}:v1\0${viewerScopeOf(viewer)}\0${extra}\0`);
   h.update(body);

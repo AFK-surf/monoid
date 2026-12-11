@@ -999,6 +999,17 @@ export class Store {
     return entry;
   }
 
+  /// Register interest (watch / `inUse` / `start` / `resume`) and reactive dependency on a held topic
+  /// without reading its underlying SQLite blob (`#heldValue`). Returns `{ err }` when the entry currently
+  /// holds an error; otherwise `undefined`.
+  watchHeld(topic: Topic): Value | undefined {
+    const entry = this.#entryForRead(topic);
+    if (entry) void entry.input.get();
+    const cur = entry?.value;
+    if (cur !== undefined && "err" in cur) return cur;
+    return undefined;
+  }
+
   /// The topic's value or error; undefined while it has neither or while unauthorized for positive data.
   /// A caller that needs only part of a held record can supply a narrower read under the same gate.
   value(topic: Topic, readHeld?: () => unknown): Value | undefined {

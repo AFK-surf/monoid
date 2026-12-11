@@ -141,7 +141,83 @@ test "usage memo skips SQLite usage reads on overview/quota updates, updates in-
   umc_must(usage_sql_reads[0] >= 1, "external raw usage write must fail-open and re-read SQLite, got " + usage_sql_reads[0].to_string())
   umc_must(present::cj_string(present::cj_arr(v3, "tiles")[0], "value") == Some("$88.00"), "external write must update cost to $88.00")
 
-  // 5) Unsubscribing the last usage topic evicts workspace usage memo caches.
+  // 5) Unsubscribing the last usage topic removes the unsubscribed view_cache entry while keeping
+  // bounded LRU `docs`/`rollups`/`summary_cache` warm across tab switches; workspace drop clears them.
   let _ = core.handle_wire("{\"id\":1,\"unsubscribe\":true}")
-  umc_must(core.usage_memo.docs.length() == 0 && core.usage_memo.view_cache.length() == 0 && core.usage_memo.summary_cache.length() == 0, "unsubscribe must evict usage_memo caches")
+  umc_must(core.usage_memo.view_cache.length() == 0, "unsubscribe removes unsubscribed view_cache entry")
+  umc_must(core.usage_memo.docs.length() >= 1, "unsubscribe keeps bounded LRU docs warm across tab switches, got " + core.usage_memo.docs.length().to_string())
+  core.usage_memo.drop_workspace(CH_WS, [])
+  umc_must(core.usage_memo.docs.length() == 0 && core.usage_memo.rollups.length() == 0 && core.usage_memo.summary_cache.length() == 0, "workspace drop clears usage_memo caches")
+}
+
+test "P2-9 & P2-12: read_station_usage_meta invalidates both caches on external write and UsageMemoState LRU promotes MRU on hit" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let sim = SimAccountDb::new(rt)
+  let core = ch_core(rt, st1, backing=Some(sim))
+  let now = 1790913600000L
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { now })
+  let st_addr = CH_WS + "/st1"
+  let (today, _) = usage_day_of(now, 0)
+  core.db.verified_tables.set("station_fit", true)
+
+  // Warm both docs and rollups via 30d usage topic read, then live write.
+  ch_overview(core, "st1", "{\"id\":\"st1\",\"name\":\"Station 1\",\"online\":true,\"profiles\":[]}")
+  let _ = store::upsert_station_doc(core.db, st_addr, "usage", base_codec::json_stringify(umc_usage_doc(today, 5.0, 1)), confirmed=Some(now))
+  let _ = ch_topic(core, 1, "{\"topic\":\"usage\",\"scope\":\"" + CH_WS + "\",\"days\":30}")
+  core.write_held_station_usage_json(st_addr, umc_usage_doc(today, 10.0, 1))
+  umc_must(core.usage_memo.docs.get(st_addr).is_some(), "docs warmed")
+  umc_must(core.usage_memo.rollups.get(st_addr).is_some(), "rollups warmed")
+
+  // P2-9: External raw SQLite write -> read_station_usage_meta detects generation change and clears BOTH docs and rollups!
+  let _ = store::upsert_station_doc(core.db, st_addr, "usage", base_codec::json_stringify(umc_usage_doc(today, 99.0, 9)), confirmed=Some(now + 1000L))
+  let _ = core.read_station_usage_meta(st_addr, 0)
+  umc_must(core.usage_memo.docs.length() == 0 && core.usage_memo.rollups.length() == 0, "P2-9: read_station_usage_meta cleared stale docs and rollups after external write")
+
+  // P2-12: True LRU MRU promotion across 65 stations (cap = 64).
+  let memo = UsageMemoState::new()
+  let mk_entry = fn(i : Int) -> UsageDocCached {
+    let j = base_codec::json_int(i)
+    UsageDocCached::{ raw_json: None, raw_doc: j, read: present::UsageRead::Said(j), index: None, rev: i.to_int64() }
+  }
+  for i in 0..<64 {
+    memo.put_doc("ws/s" + i.to_string(), mk_entry(i))
+  }
+  // Touch s0 so it is promoted to MRU; s1 becomes the oldest LRU entry.
+  umc_must(memo.get_doc("ws/s0").is_some(), "s0 present before promotion")
+  // Insert s64 -> must evict s1, NOT s0!
+  memo.put_doc("ws/s64", mk_entry(64))
+  umc_must(memo.docs.length() == 64, "LRU bounded at 64")
+  umc_must(memo.docs.get("ws/s0").is_some(), "P2-12: MRU-promoted s0 survived eviction")
+  umc_must(memo.docs.get("ws/s1").is_none(), "P2-12: oldest untouched s1 was evicted")
+  umc_must(memo.doc_lru.length() == memo.docs.length() && memo.doc_lru.length() == 64, "P2-2: doc_lru exact length")
+
+  // P2-2: Repeated writes + remove_rollup + clear_entries + 65th station keep both doc_lru and rollup_lru strictly in sync with zero duplicates.
+  let assert_lru_unique = fn(arr : Array[String], expected_len : Int, label : String) -> Unit {
+    umc_must(arr.length() == expected_len, label + " len=" + arr.length().to_string() + " expected=" + expected_len.to_string())
+    let seen : Map[String, Bool] = Map::new()
+    for k in arr {
+      umc_must(!seen.contains(k), label + " duplicate key: " + k)
+      seen.set(k, true)
+    }
+  }
+  for i in 0..<64 {
+    let k = "ws/r" + i.to_string()
+    memo.put_rollup(k, "7:0", mk_entry(i))
+    memo.put_rollup(k, "7:0", mk_entry(i + 100))
+  }
+  assert_lru_unique(memo.rollup_lru, 64, "rollup_lru after repeated writes")
+  memo.remove_rollup("ws/r5")
+  assert_lru_unique(memo.rollup_lru, 63, "rollup_lru after remove_rollup")
+  memo.clear_entries()
+  assert_lru_unique(memo.doc_lru, 0, "doc_lru after clear_entries")
+  assert_lru_unique(memo.rollup_lru, 0, "rollup_lru after clear_entries")
+  for i in 0..<64 {
+    memo.put_rollup("ws/r" + i.to_string(), "7:0", mk_entry(i))
+  }
+  let _ = memo.get_rollup("ws/r0")
+  memo.put_rollup("ws/r64", "7:0", mk_entry(64))
+  assert_lru_unique(memo.rollup_lru, 64, "rollup_lru after 65th insert")
+  umc_must(memo.rollups.get("ws/r0").is_some(), "P2-2: promoted r0 survived")
+  umc_must(memo.rollups.get("ws/r1").is_none(), "P2-2: oldest r1 evicted")
 }

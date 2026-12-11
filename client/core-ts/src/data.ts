@@ -2199,6 +2199,7 @@ export class Data {
         this.#readings.delete(station);
         return db.putStationDoc(station, "overview", value, at, topic);
       case "stationUsage":
+        this.#clearUsageRollupFallback(station);
         return db.putStationDoc(station, "usage", value, at, topic);
       case "drive":
         return db.putStationDoc(station, driveDoc(s("root"), s("path")), value, at, topic);
@@ -2547,8 +2548,127 @@ export class Data {
     this.of(station)?.dropChat(station, id);
   }
 
-  syncTag(station: string, kind: "overview" | "marks" | "shared"): SyncTagRecord | null {
+  syncTag(station: string, kind: "overview" | "marks" | "shared" | "usage"): SyncTagRecord | null {
     return this.of(station)?.syncTag(station, kind) ?? null;
+  }
+
+  stationConfirmed(station: string, kind: string): number | null {
+    return this.of(station)?.stationConfirmed(station, kind) ?? null;
+  }
+
+  stationUsageMeta(station: string): import("./db/docs.ts").UsageDocMeta | null {
+    return this.of(station)?.stationUsageMeta(station) ?? null;
+  }
+
+  usageDocRev(station: string): number {
+    return this.of(station)?.usageDocRev(station) ?? 0;
+  }
+
+  touchStationConfirmed(station: string, kind: "overview" | "usage", confirmed: number, tag?: SyncTagRecord | null): void {
+    this.of(station)?.touchStationConfirmed(station, kind, confirmed, tag);
+  }
+
+  touchStationConfirmedIfTagMatches(station: string, kind: "overview" | "usage", confirmed: number, sentEtag: string, sentScope: string): "matched" | "mismatch" | "error" {
+    return this.of(station)?.touchStationConfirmedIfTagMatches(station, kind, confirmed, sentEtag, sentScope) ?? "mismatch";
+  }
+
+  /// Stations whose local 60d usage doc could not produce a rollup covering `today` (keyed by `${station}\0${offset}\0${today}`).
+  readonly #usageRollupFallback = new Set<string>();
+
+  isUsageRollupFallback(station: string, offset: number, today: string): boolean {
+    return this.#usageRollupFallback.has(`${station}\0${offset}\0${today}`);
+  }
+
+  #clearUsageRollupFallback(station: string): void {
+    const prefix = `${station}\0`;
+    for (const k of this.#usageRollupFallback) {
+      if (k.startsWith(prefix)) this.#usageRollupFallback.delete(k);
+    }
+  }
+
+  /// Lightweight existence check for `station(kind = 'usage')` rows across `addresses` (reads 0 bytes of `json`).
+  stationsWithUsage(addresses: readonly string[]): Set<string> {
+    const out = new Set<string>();
+    const byDb = new Map<AccountDb, string[]>();
+    for (const addr of addresses) {
+      const db = this.of(addr);
+      if (!db) continue;
+      let list = byDb.get(db);
+      if (list === undefined) {
+        list = [];
+        byDb.set(db, list);
+      }
+      list.push(addr);
+    }
+    for (const [db, list] of byDb) {
+      for (const hit of db.stationsWithUsage(list)) out.add(hit);
+    }
+    return out;
+  }
+
+  #usageRollupTaskFor(db: AccountDb): Task | null {
+    return db.usageRollupTask(
+      (addr, fallback) => {
+        if (fallback) {
+          const now = this.#host.nowMs();
+          const off = this.#host.utcOffsetMin(now);
+          const local = Math.trunc(now) + off * 60_000;
+          const start = local - (((local % 86_400_000) + 86_400_000) % 86_400_000);
+          const today = new Date(start).toISOString().slice(0, 10);
+          this.#usageRollupFallback.add(`${addr}\0${off}\0${today}`);
+        } else {
+          this.#clearUsageRollupFallback(addr);
+        }
+        this.#tell({ topic: "stationUsage", station: addr });
+      },
+      (built) => {
+        const md = (built as { maxDay?: unknown } | null)?.maxDay;
+        if (typeof md !== "string" || md === "") return true;
+        const now = this.#host.nowMs();
+        const off = this.#host.utcOffsetMin(now);
+        const local = Math.trunc(now) + off * 60_000;
+        const start = local - (((local % 86_400_000) + 86_400_000) % 86_400_000);
+        const today = new Date(start).toISOString().slice(0, 10);
+        return today >= md;
+      },
+    );
+  }
+
+  /// Whether `station`'s account DB is writable and has an active maintainer that can backfill `usage.rollup`.
+  canBackfillUsageRollup(station: string): boolean {
+    const db = this.of(station);
+    return (
+      db !== undefined &&
+      !db.readOnly &&
+      !db.full &&
+      !db.failedWrite() &&
+      db.kept.keeps(BESIDE.usageRollup) &&
+      this.#maints.has(db) &&
+      !this.#usageRollupFailed.has(db)
+    );
+  }
+
+  /// Re-enqueue `usage.rollup` maintenance for the account(s) owning `addresses` (e.g. upgraded DB or timezone change).
+  kickUsageRollup(addresses: readonly string[]): void {
+    const seen = new Set<AccountDb>();
+    for (const addr of addresses) {
+      const db = this.of(addr);
+      if (!db || seen.has(db) || this.#usageRollupFailed.has(db)) continue;
+      seen.add(db);
+      const maint = this.#maints.get(db);
+      if (!maint) continue;
+      const task = this.#usageRollupTaskFor(db);
+      if (task !== null) maint.add(task);
+    }
+  }
+
+  putUsageWithTag(station: string, value: unknown, confirmed = true, tag?: SyncTagRecord | null, reuseFrozen = false): void {
+    const db = this.of(station);
+    if (!db) return;
+    this.#clearUsageRollupFallback(station);
+    const at = confirmed ? this.#host.nowMs() : null;
+    db.putStationDoc(station, "usage", value, at, { topic: "stationUsage", station }, true, tag, reuseFrozen);
+    this.#usageRollupFailed.delete(db);
   }
 
   hasOverviewDoc(station: string): boolean {
@@ -3610,6 +3730,9 @@ export class Data {
 
   /// The values of `owners` kept under their keys (`keys`), across their databases (db/kept.ts `many`).
   keptMany<V>(d: Kept<V>, owners: readonly Owner[], keys: readonly string[]): (V | undefined)[] {
+    if (d.told !== undefined) {
+      for (const owner of owners) this.#readQuery({ topic: d.told, station: owner[0] });
+    }
     const out: (V | undefined)[] = owners.map(() => undefined);
     const by = new Map<AccountDb, number[]>();
     for (let i = 0; i < owners.length; i++) {
@@ -3832,6 +3955,7 @@ export class Data {
 
   /// Each open database's executor of what it keeps up.
   readonly #maints = new Map<AccountDb, Maint>();
+  readonly #usageRollupFailed = new Set<AccountDb>();
   /// Whether the device is idle for a task of one statement (`Quiet`): none told, as for a database alone, nothing asks.
   maintQuiet: () => Quiet = () => null;
   /// The first views out (core.ts: store.ts `firstViews`); with no core, a background step's turn.
@@ -3864,7 +3988,15 @@ export class Data {
         quiet: () => this.maintQuiet(),
         now: () => this.#host.monotonicMs(),
         yields: this.#host.sqlYields === true,
-        told: (event) => this.maintTold(event),
+        told: (event) => {
+          if (event.task === "usage.rollup" && (event.outcome === "failed" || event.outcome === "refused")) {
+            this.#usageRollupFailed.add(db);
+            for (const addr of db.allStationsWithUsage()) {
+              this.#tell({ topic: "stationUsage", station: addr });
+            }
+          }
+          this.maintTold(event);
+        },
         // (its kind alone: an error's words may name what it was about)
         failed: (task, error) => this.#host.report?.(new Error(`a database's upkeep failed: ${task} (${errorKind(error)})`)),
       },
@@ -3878,6 +4010,8 @@ export class Data {
       maint.add(db.chatFindTask(this.#chatFind.key, this.#chatFind.maker, this.#chatFind.onSettled));
     }
     this.#prune(db, maint);
+    const rollupTask = this.#usageRollupTaskFor(db);
+    if (rollupTask !== null) maint.add(rollupTask);
     maint.add(db.vacuumTask());
     maint.add(db.trimTask(1));
     this.#runner.fork(Effect.ensuring(maint.run(), Effect.sync(() => this.#maints.get(db) === maint && this.#maints.delete(db))));
@@ -3894,6 +4028,7 @@ export class Data {
   #stopMaint(db: AccountDb): void {
     this.#maints.get(db)?.stop();
     this.#maints.delete(db);
+    this.#usageRollupFailed.delete(db);
   }
 
   /// Something an executor waits on may have changed (a page shown or not: `Quiet`).
