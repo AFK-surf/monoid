@@ -937,7 +937,7 @@ const WAIT_CARRIERS = [
 
 /// Rule 8's call sites in the app's shipped production sources (`files`, read by `read`): each call a callback is
 /// given that runs on its answer: `(x.call)("<name>", params, fn…)`, `core::call(…, on_done=…)`, `settings::act(…,
-/// then=…)` (`act(` in `settings`), `sfbase::act(…, ok=…)` (`act(` in `sfbase`), or one with `done`/`done_run` but not
+/// then=…)` or `done=…` (its words said only once through; `act(` in `settings`), `sfbase::act(…, ok=…)` (`act(` in `sfbase`), or one with `done`/`done_run` but not
 /// `at_once=true`; a callback is whatever is given in its place (one written there, one named, one handed on). Each
 /// `{ key, rel, line, name, cb }`, `name` the literal called or the expression naming it, `cb` the callback's text; `key` is
 /// `<file> <function> <name>` (`#2`… for the same again in one function).
@@ -969,8 +969,8 @@ function waitSites(files, read) {
         cb = args.find((a) => /^on_done\s*=/.test(a)) ?? "";
       } else if (m[3] === "settings::act" || (!m[3] && rel.startsWith("settings/"))) {
         name = args[2];
-        waits = named("then");
-        cb = args.find((a) => /^then\s*=/.test(a)) ?? "";
+        waits = named("then") || named("done");
+        cb = args.find((a) => /^(then|done)\s*=/.test(a)) ?? "";
       } else if (m[3] === "sfbase::act" || (!m[3] && rel.startsWith("sfbase/"))) {
         name = args[3];
         waits = named("ok") || ((named("done") || named("done_run")) && !args.some((a) => /^at_once\s*=\s*true$/.test(a)));
@@ -1294,6 +1294,18 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkWaits(good8, wsites, wcls, { ...most8, device: 2 }).errors.length === 1, "rule 8: HOLDS_MOST above the holds fails");
   assert(checkWaits({ ...good8, "p/src/a.pion go name": { wait: "fails" } }, wsites, wcls, most8).errors.length === 1, "rule 8: a call named by an expression with no names fails");
   assert(checkWaits({ ...good8, "p/src/a.pion gone x.y": { wait: "fails" } }, wsites, wcls, most8).errors.length === 1, "rule 8: a call site that is gone fails");
+  // (`settings::act`'s `done` is said only once the answer says it went through: a wait like `then`; `failed` alone
+  // runs only on a no, a rollback, as `sfbase::act`'s)
+  const app3 = {
+    "p/src/c.pion": 'fn go(core : Core) -> Unit {\n  settings::act(core, "x", "s.do", p, done="done")\n  settings::act(core, "x", "s.do", p)\n  settings::act(core, "x", "s.do", p, failed=undo)\n}\n',
+    "settings/src/d.pion": 'fn go(core : Core) -> Unit {\n  act(core, "x", "s.do", p, done=done)\n}\n',
+  };
+  const wsites3 = waitSites(Object.keys(app3), (rel) => app3[rel]);
+  assert(wsites3.map((x) => x.key).join("|") === "p/src/c.pion go s.do|settings/src/d.pion go s.do", "rule 8 takes `settings::act` given `done` alone (`act(` in `settings` too): " + wsites3.map((x) => x.key).join("|"));
+  const good8c = { "p/src/c.pion go s.do": { wait: "fails" }, "settings/src/d.pion go s.do": { wait: "fails" } };
+  assert(checkWaits(good8c, wsites3, wcls, { server: 0, excepted: 0, device: 0, unshown: 0 }).errors.length === 0, "rule 8: a `settings::act` given `done` alone, said, passes: " + checkWaits(good8c, wsites3, wcls, { server: 0, excepted: 0, device: 0, unshown: 0 }).errors.join());
+  const { ["p/src/c.pion go s.do"]: _d, ...doneUnsaid } = good8c;
+  assert(checkWaits(doneUnsaid, wsites3, wcls, { server: 0, excepted: 0, device: 0, unshown: 0 }).errors.join().includes("p/src/c.pion go s.do"), "rule 8: a `settings::act` given `done` alone, said nowhere, fails");
   const app2 = {
     "p/src/b.pion": 'fn go(src : Source, done : (R) -> Unit) -> Unit {\n  (src.call)("w.put", p, done)\n  (src.call_bytes)("w.put", p, b, sfbase::answer_unread)\n  (src.call_bytes)("w.put", p, b)\n  (src.call)("l.set", p, fn(_) { })\n  (src.call)("l.set", p, fn(r) { kept.set(r) })\n}\n',
   };

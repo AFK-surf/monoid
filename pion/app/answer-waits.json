@@ -19,6 +19,9 @@
   "settings/src/devices.pion add_android_tv_scan device.scan": {
    "wait": "holds"
   },
+  "settings/src/devices.pion add_device_named device.add": {
+   "wait": "fails"
+  },
   "settings/src/devices.pion ask_paired_device_name device.add": {
    "wait": "holds"
   },
@@ -39,6 +42,15 @@
   },
   "settings/src/devices.pion open_android_tv_pair_panel device.pairFinish": {
    "wait": "holds"
+  },
+  "settings/src/devices.pion open_device device.rebindPair": {
+   "wait": "fails"
+  },
+  "settings/src/devices.pion open_device device.rebindPair #2": {
+   "wait": "fails"
+  },
+  "settings/src/devices.pion open_device device.remove": {
+   "wait": "fails"
   },
   "settings/src/devices.pion start_airplay_pairing device.pairStart": {
    "wait": "holds"
@@ -92,6 +104,21 @@
   "settings/src/lock_prompts.pion pair_sheet lockPrompt.hide": {
    "wait": "none",
    "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "settings/src/lock_wait.pion lock_call \"lock.\" + name": {
+   "wait": "fails",
+   "names": [
+    "lock.adoptNewRoot",
+    "lock.confirmSigner",
+    "lock.forgetOwn",
+    "lock.joinStation",
+    "lock.open",
+    "lock.pair",
+    "lock.removeDevice",
+    "lock.renew",
+    "lock.restartOwn",
+    "lock.switchToMonoid"
+   ]
   },
   "settings/src/more_pages.pion kept_file_clear cache.file.clear": {
    "wait": "holds"
@@ -157,6 +184,9 @@
     "workspace.enroll"
    ]
   },
+  "settings/src/station_parts.pion adb_do adb.pair": {
+   "wait": "fails"
+  },
   "settings/src/vault_ask.pion vault_save_to_set prefs.set": {
    "wait": "fails"
   },
@@ -197,6 +227,9 @@
     "vault.setLasts",
     "vault.setup"
    ]
+  },
+  "settings/src/vault_prompts.pion key_ask_sheet vault.addDevice": {
+   "wait": "fails"
   },
   "settings/src/vault_prompts.pion key_ask_sheet vault.hidePrompt": {
    "wait": "none",
@@ -649,6 +682,27 @@
     "software.updateAll"
    ]
   },
+  "sfpages/src/account.pion devices_list_node loginSession.revoke": {
+   "wait": "fails"
+  },
+  "sfpages/src/account.pion me_node account.setPicture": {
+   "wait": "fails"
+  },
+  "sfpages/src/account.pion me_node auth.deleteAccount": {
+   "wait": "fails"
+  },
+  "sfpages/src/account.pion me_node auth.signOut": {
+   "wait": "fails"
+  },
+  "sfpages/src/account.pion own_face_node account.removePicture": {
+   "wait": "fails"
+  },
+  "sfpages/src/accounts.pion ask_key profile.put": {
+   "wait": "fails"
+  },
+  "sfpages/src/accounts.pion ask_max_sessions profile.put": {
+   "wait": "fails"
+  },
   "sfpages/src/accounts.pion dispatch profile.put": {
    "wait": "fails"
   },
@@ -656,6 +710,9 @@
    "wait": "fails"
   },
   "sfpages/src/accounts.pion dispatch profile.put #3": {
+   "wait": "fails"
+  },
+  "sfpages/src/accounts.pion env_editor_node profile.put": {
    "wait": "fails"
   },
   "sfpages/src/accounts.pion login_code_sent name": {
@@ -682,14 +739,60 @@
   "sfpages/src/accounts.pion profile_menu profile.delete": {
    "wait": "holds"
   },
+  "sfpages/src/accounts.pion profile_menu profile.put": {
+   "wait": "fails"
+  },
+  "sfpages/src/accounts.pion profile_protection_node profile.put": {
+   "wait": "fails"
+  },
+  "sfpages/src/accounts.pion profile_quota_node profile.resetQuota": {
+   "wait": "fails"
+  },
+  "sfpages/src/accounts.pion profile_rename profile.put": {
+   "wait": "fails"
+  },
   "sfpages/src/accounts.pion profile_settings_node profile.fusion": {
    "wait": "holds"
+  },
+  "sfpages/src/accounts.pion profile_settings_node profile.put": {
+   "wait": "fails"
+  },
+  "sfpages/src/accounts.pion profile_settings_node profile.put #2": {
+   "wait": "fails"
   },
   "sfpages/src/accounts.pion profile_sign_in_node profile.loginBrowser": {
    "wait": "holds"
   },
+  "sfpages/src/accounts.pion profile_station_rows_node profile.put": {
+   "wait": "fails"
+  },
+  "sfpages/src/accounts.pion profile_trouble_node profile.check": {
+   "wait": "fails"
+  },
+  "sfpages/src/accounts.pion profile_trouble_node profile.quota": {
+   "wait": "fails"
+  },
   "sfpages/src/agent_card_node.pion agent_card_stop_node session.stop": {
    "wait": "holds"
+  },
+  "sfpages/src/archive_node.pion archive_delete_from session.delete": {
+   "wait": "fails"
+  },
+  "sfpages/src/archive_node.pion archive_restore_from chat.archive": {
+   "wait": "fails"
+  },
+  "sfpages/src/automatic_decisions.pion completion_node automaticDecisions.refresh": {
+   "wait": "fails"
+  },
+  "sfpages/src/automatic_decisions.pion form_rows_node \"automaticDecisions.form.\" + action": {
+   "wait": "fails",
+   "names": [
+    "automaticDecisions.form.edit",
+    "automaticDecisions.form.save"
+   ]
+  },
+  "sfpages/src/automatic_decisions.pion form_rows_node automaticDecisions.review": {
+   "wait": "fails"
   },
   "sfpages/src/automatic_decisions.pion policy_body_node \"automaticDecisions.policy.\" + action": {
    "wait": "holds",
@@ -703,6 +806,9 @@
    "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfpages/src/automatic_decisions.pion policy_dialog automaticDecisions.policy.edit #2": {
+   "wait": "fails"
+  },
+  "sfpages/src/automatic_decisions.pion policy_dialog automaticDecisions.policy.save": {
    "wait": "fails"
   },
   "sfpages/src/changelog_node.pion changelog_node changelog.seen": {
@@ -752,6 +858,18 @@
   "sfpages/src/composer_send.pion send_taken chat.send": {
    "wait": "holds"
   },
+  "sfpages/src/connect.pion cd_act name": {
+   "wait": "fails",
+   "names": [
+    "connect.delete",
+    "connect.move",
+    "connect.put",
+    "connect.reconnect"
+   ]
+  },
+  "sfpages/src/connect.pion cd_choose_dialog connect.bindSession": {
+   "wait": "fails"
+  },
   "sfpages/src/connect.pion cd_rebind_dialog connect.put": {
    "wait": "holds",
    "why": "the code typed is checked by the group's provider through the station: a wrong one is said under the field it was typed in, never after the dialog is gone"
@@ -764,6 +882,9 @@
   },
   "sfpages/src/connect_takeover.pion takeover_dialog connect.takeover": {
    "wait": "holds"
+  },
+  "sfpages/src/connects.pion cn_waiting_app_node slack.dropApp": {
+   "wait": "fails"
   },
   "sfpages/src/drive_dialogs.pion picker_mkdir drive.mkdir": {
    "wait": "holds"
@@ -1184,6 +1305,12 @@
     "profile.put"
    ]
   },
+  "sfpages/src/share_pick.pion pick_stations profile.share": {
+   "wait": "fails"
+  },
+  "sfpages/src/share_pick.pion pick_stations profile.share #2": {
+   "wait": "fails"
+  },
   "sfpages/src/share_pick.pion share_pick_node lock.joinStation": {
    "wait": "holds"
   },
@@ -1273,7 +1400,19 @@
   "sfpages/src/station_copies_node.pion station_backup_node copies.setSettings #8": {
    "wait": "holds"
   },
+  "sfpages/src/station_mcp_node.pion mcp_station_card_node mcpServers.reload": {
+   "wait": "fails"
+  },
+  "sfpages/src/station_mcp_node.pion mcp_station_card_node mcpServers.save": {
+   "wait": "fails"
+  },
+  "sfpages/src/station_mcp_node.pion open_mcp_server_dialog mcpServers.reload": {
+   "wait": "fails"
+  },
   "sfpages/src/station_mcp_node.pion open_mcp_server_dialog mcpServers.save": {
+   "wait": "fails"
+  },
+  "sfpages/src/station_mcp_node.pion open_mcp_server_dialog mcpServers.save #2": {
    "wait": "holds"
   },
   "sfpages/src/station_move_node.pion station_move_node name": {
@@ -1284,14 +1423,35 @@
     "move.back"
    ]
   },
+  "sfpages/src/station_node.pion station_env_editor_node agentEnv.form.save": {
+   "wait": "fails"
+  },
   "sfpages/src/station_node.pion station_head_node workspace.renameStation": {
+   "wait": "fails"
+  },
+  "sfpages/src/station_node.pion station_network_node network.setCongestion": {
    "wait": "fails"
   },
   "sfpages/src/station_node.pion station_permissions_node permissions.request": {
    "wait": "holds"
   },
+  "sfpages/src/station_node.pion switch_station_monoid_dialog station.switchToMonoid": {
+   "wait": "fails"
+  },
+  "sfpages/src/station_page.pion station_menu_items rig.setMode": {
+   "wait": "fails"
+  },
+  "sfpages/src/station_page.pion station_menu_items station.restart": {
+   "wait": "fails"
+  },
   "sfpages/src/station_page.pion station_remove_ask workspace.removeStation": {
    "wait": "holds"
+  },
+  "sfpages/src/station_page.pion station_rename_ask workspace.renameStation": {
+   "wait": "fails"
+  },
+  "sfpages/src/station_rig.pion rig_mode_node rig.setMode": {
+   "wait": "fails"
   },
   "sfpages/src/terminal_view_node.pion terminal_pane_node prefs.set": {
    "wait": "none",
@@ -1317,6 +1477,12 @@
    "wait": "none",
    "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
+  "sfpages/src/vault.pion vault_kept_node vault.migrate": {
+   "wait": "fails"
+  },
+  "sfpages/src/vault.pion vault_workspace_create_confirm vault.create": {
+   "wait": "fails"
+  },
   "sfpages/src/vault_dialogs.pion vault_recover_dialog vault.recover": {
    "wait": "holds"
   },
@@ -1330,8 +1496,14 @@
   "sfpages/src/workspace.pion make_workspace workspace.create": {
    "wait": "holds"
   },
+  "sfpages/src/workspace_git_identity_node.pion open_workspace_git_identity_dialog gitIdentity.clearMine": {
+   "wait": "fails"
+  },
   "sfpages/src/workspace_git_identity_node.pion open_workspace_git_identity_dialog gitIdentity.setMine": {
    "wait": "holds"
+  },
+  "sfpages/src/workspace_git_identity_node.pion workspace_git_identity_node gitIdentity.clearMine": {
+   "wait": "fails"
   },
   "sfpages/src/workspace_l4es.pion l4es_connect workspace.connectL4es": {
    "wait": "holds"
@@ -1342,12 +1514,46 @@
   "sfpages/src/workspace_l4es.pion serverless_delete_ask workspace.deleteServerless": {
    "wait": "holds"
   },
+  "sfpages/src/workspace_l4es.pion serverless_remove_only_ask workspace.deleteServerless": {
+   "wait": "fails"
+  },
+  "sfpages/src/workspace_l4es.pion ws_l4es_panel workspace.deleteL4es": {
+   "wait": "fails"
+  },
   "sfpages/src/workspace_page.pion workspace_block_node workspace.rename": {
    "wait": "fails"
+  },
+  "sfpages/src/workspace_page.pion workspace_block_node workspace.rename #2": {
+   "wait": "fails"
+  },
+  "sfpages/src/workspace_page.pion ws_gone call": {
+   "wait": "fails",
+   "names": [
+    "workspace.delete",
+    "workspace.removeMember"
+   ]
   },
   "sfpages/src/workspace_page.pion ws_gone prefs.set": {
    "wait": "none",
    "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/workspace_page.pion ws_member_panel workspace.removeMember": {
+   "wait": "fails"
+  },
+  "sfpages/src/workspace_page.pion ws_member_panel workspace.setRole": {
+   "wait": "fails"
+  },
+  "sfpages/src/workspace_page.pion ws_people_row_node workspace.removeAdded": {
+   "wait": "fails"
+  },
+  "sfpages/src/workspace_page.pion ws_people_row_node workspace.revokeInvitation": {
+   "wait": "fails"
+  },
+  "sfpages/src/workspace_page.pion ws_ways_panel workspace.setRelays": {
+   "wait": "fails"
+  },
+  "sfpages/src/workspace_page.pion ws_ways_panel workspace.setRelays #2": {
+   "wait": "fails"
   },
   "sfpages/src/xshare.pion xshare_done chat.xshare": {
    "wait": "holds",
