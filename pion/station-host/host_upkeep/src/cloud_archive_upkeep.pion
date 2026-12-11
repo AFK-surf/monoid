@@ -436,16 +436,20 @@ fn CloudArchive::seal_if_stale(self : CloudArchive, db : sql_db::Db, anchor : St
 /// and evicts due conversations, yielding to interactive asks between steps and stopping immediately on cancel.
 fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Result[CloudUpkeepResult, String] {
   let done = CloudUpkeepResult::{ sealed: 0, evicted: 0 }
-  if self.targets(true).length() == 0 { return Ok(done) }
-  match station_sys::read_dir(self.cfg.data + "/replica") {
-    Some(ns) => {
-      for n in ns { if n.starts_with("cloud-chat-") { let _ = station_sys::unlink(self.cfg.data + "/replica/" + n) } }
+  // (no target to seal into: what Antigravity makes again of an archived conversation goes all the same, cloud-archive.ts
+  // `#derivedOnly`)
+  let derived_only = self.targets(true).length() == 0
+  if !derived_only {
+    match station_sys::read_dir(self.cfg.data + "/replica") {
+      Some(ns) => {
+        for n in ns { if n.starts_with("cloud-chat-") { let _ = station_sys::unlink(self.cfg.data + "/replica/" + n) } }
+      }
+      None => ()
     }
-    None => ()
-  }
-  match self.recover_receipts(db) {
-    Ok(_) => ()
-    Err(e) => (self.cfg.log_warn)("cloud-archive: recover_receipts failed: " + e)
+    match self.recover_receipts(db) {
+      Ok(_) => ()
+      Err(e) => (self.cfg.log_warn)("cloud-archive: recover_receipts failed: " + e)
+    }
   }
   let days = (self.cfg.backup)().evict_archived_after_days
   let seen : Map[String, Bool] = Map::new()
@@ -470,10 +474,10 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
         self.cursor = Some(s)
         continue
       }
-      if checked >= self.cfg.check_most || (done.sealed >= self.cfg.seal_most && done.evicted >= self.cfg.evict_most) {
+      if checked >= self.cfg.check_most || (!derived_only && done.sealed >= self.cfg.seal_most && done.evicted >= self.cfg.evict_most) {
         return Ok(done)
       }
-      if done.sealed >= self.cfg.seal_most && self.needs_seal(db, anchor) {
+      if !derived_only && done.sealed >= self.cfg.seal_most && self.needs_seal(db, anchor) {
         return Ok(done)
       }
       seen.set(anchor, true)
@@ -483,6 +487,7 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
         Ok(_) => ()
         Err(e) => (self.cfg.log_warn)("cloud-archive: drop_derived_caches failed for " + anchor + ": " + e)
       }
+      if derived_only { continue }
       if done.sealed < self.cfg.seal_most {
         match self.whole_if_stale(db, anchor, now, days) {
           Ok(true) => done.sealed = done.sealed + 1

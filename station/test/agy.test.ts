@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
-import { AGY_SKILL_BUDGET, AGY_STALL_MS, AgyUnreached, agyUnreached, agyUnopenedLines, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_TERMINAL_NOTICE_GRACE_MS, agyExperimentsFailed, agyLogFile, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, AgyNoExperiments, SESSIONS, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyRunnerIsProxied, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, probeAgyProxyVersion, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile, type AgyVersionProbeChild } from "../src/agents/agy.ts";
+import { AGY_SKILL_BUDGET, AGY_STALL_MS, AgyUnreached, agyUnreached, agyUnopenedLines, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_TERMINAL_NOTICE_GRACE_MS, agyExperimentsFailed, agyLogFile, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, AgyNoExperiments, SESSIONS, AGY_BRING_TRIES, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyRunnerIsProxied, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, probeAgyProxyVersion, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile, type AgyVersionProbeChild } from "../src/agents/agy.ts";
 import { stationPionBinary } from "../src/read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, openAgentsDoor } from "../src/tools/http.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
@@ -50,7 +50,9 @@ after(async () => {
 });
 const fake = `${fileURLToPath(new URL("./fake", import.meta.url))}${delimiter}${process.env.PATH}`;
 let n = 0;
-function setup(env: Record<string, string> = {}, extra: { agyFastReset?: boolean } = {}) {
+// (`homes`: the profile's home in the station's own `<data>/homes`, where a conversation brought in goes from the home
+// it came from, agy.ts `agyBringIn`)
+function setup(env: Record<string, string> = {}, extra: { agyFastReset?: boolean; homes?: boolean } = {}) {
   const id = ++n;
   const dump = join(data, `dump-${id}`);
   const options: OpenOptions = {
@@ -58,7 +60,7 @@ function setup(env: Record<string, string> = {}, extra: { agyFastReset?: boolean
     profile: {
       id: "ag",
       runtime: "agy",
-      home: join(data, `home-${id}`),
+      home: extra.homes ? join(data, "homes", `home-${id}`) : join(data, `home-${id}`),
       access: { kind: "api-provider", provider: "google", key: "gemini-key" },
       ...(extra.agyFastReset !== undefined ? { agyFastReset: extra.agyFastReset } : {}),
       env: { PATH: fake, FAKE_DUMP: dump, ...env },
@@ -153,7 +155,7 @@ test("a Gemini key runs the Antigravity CLI in its profile's files, with the sta
 });
 
 test("a conversation the station kept but its CLI does not is not taken up: failed before anything starts, so the session goes on afresh; one another home of the station keeps is brought in and taken up", async () => {
-  const { options, events, driver, dump } = setup();
+  const { options, events, driver, dump } = setup({}, { homes: true });
   const session = await driver.open(options, (e) => events.push(e));
   await session.prompt("hello");
   await until(() => ended(events).length === 1);
@@ -169,7 +171,7 @@ test("a conversation the station kept but its CLI does not is not taken up: fail
   const before = started();
   await assert.rejects(driver.open({ ...options, resume: id }, (e) => events.push(e)), /no Antigravity conversation .* in its CLI's store/);
   assert.equal(started(), before, "no process started for it");
-  const other = join(data, `moved-from-${id}`);
+  const other = join(data, "homes", `moved-from-${id}`);
   mkdirSync(agyConversations(other), { recursive: true });
   mkdirSync(join(cli(other), "brain", id, "notes"), { recursive: true });
   mkdirSync(join(cli(other), "annotations"), { recursive: true });
@@ -184,7 +186,7 @@ test("a conversation the station kept but its CLI does not is not taken up: fail
   assert.equal(readFileSync(`${own}-wal`, "utf8"), "wal");
   assert.equal(readFileSync(join(cli(options.profile.home), "brain", id, "notes", "plan.md"), "utf8"), "plan");
   assert.equal(readFileSync(join(cli(options.profile.home), "annotations", `${id}.pbtxt`), "utf8"), "seen");
-  assert.ok(existsSync(join(agyConversations(other), `${id}.db`)), "copied: the home it came from keeps its own");
+  assert.ok(!existsSync(join(agyConversations(other), `${id}.db`)) && !existsSync(join(cli(other), "brain", id)), "brought: kept in this home alone, none left where it came from");
   await resumed.prompt("again");
   await until(() => ended(events).length === 1);
   await resumed.dispose();
@@ -271,8 +273,9 @@ test("a conversation moved here from a station whose data directory is another (
   assert.deepEqual(read()[0], meta);
 });
 
-test("a conversation that went from one profile to another and back (P1, P2, P1): the home that wrote it last is brought in whole, what P1 kept of it before gone, its old -wal and -shm too; one P1 wrote last stays as it is", async () => {
-  const homes = mkdtempSync(join(data, "bring-"));
+test("a conversation that went from one profile to another and back (P1, P2, P1): the home that wrote it last is brought in whole and let go there, what P1 kept of it before gone, its old -wal and -shm too; one P1 wrote last stays as it is", async () => {
+  const station = mkdtempSync(join(data, "bring-"));
+  const homes = join(station, "homes");
   const id = "conv-1";
   const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
   const put = (name: string, rel: string, text: string, at: number) => {
@@ -292,7 +295,7 @@ test("a conversation that went from one profile to another and back (P1, P2, P1)
   put("P2", `brain/${id}/plan.md`, "plan", 1_700_000_100);
   // (another conversation of P1's is not touched)
   put("P1", "conversations/other.db-wal", "other wal", 1_700_000_000);
-  assert.equal(await agyBringIn(join(homes, "P1"), id), "P2");
+  assert.equal(await agyBringIn(join(homes, "P1"), id, station), "P2");
   const conv = join(cli("P1"), "conversations");
   assert.equal(readFileSync(join(conv, `${id}.db`), "utf8"), "new db");
   assert.ok(!existsSync(join(conv, `${id}.db-wal`)), "P1's old -wal is not left beside P2's database");
@@ -301,15 +304,498 @@ test("a conversation that went from one profile to another and back (P1, P2, P1)
   assert.deepEqual(readdirSync(join(cli("P1"), "brain", id)), ["plan.md"], "its brain as P2's, nothing P2 no longer has");
   assert.ok(!existsSync(join(cli("P1"), "annotations", `${id}.pbtxt`)), "nor an annotation P2 has none of");
   assert.equal(readFileSync(join(conv, "other.db-wal"), "utf8"), "other wal");
-  assert.equal(await agyBringIn(join(homes, "P1"), id), null, "brought: P1's is as late as P2's, nothing brought again");
-  // P2 writes on with its -wal: brought with it.
+  assert.ok(!existsSync(join(cli("P2"), "conversations", `${id}.db`)) && !existsSync(join(cli("P2"), "brain", id)), "brought: gone from P2, kept in one home alone");
+  assert.equal(await agyBringIn(join(homes, "P1"), id, station), null, "brought: nothing left to bring again");
+  // P2 takes it on again and writes on with its -wal: brought with it.
+  put("P2", `conversations/${id}.db`, "new db", 1_700_000_200);
   put("P2", `conversations/${id}.db-wal`, "new wal", 1_700_000_200);
-  assert.equal(await agyBringIn(join(homes, "P1"), id), "P2");
+  assert.equal(await agyBringIn(join(homes, "P1"), id, station), "P2");
   assert.equal(readFileSync(join(conv, `${id}.db-wal`), "utf8"), "new wal");
   // P1 writes it last: it stays as it is.
   put("P1", `conversations/${id}.db-wal`, "P1 wal", 1_700_000_300);
-  assert.equal(await agyBringIn(join(homes, "P1"), id), null);
+  assert.equal(await agyBringIn(join(homes, "P1"), id, station), null);
   assert.equal(readFileSync(join(conv, `${id}.db-wal`), "utf8"), "P1 wal");
+});
+
+test("a conversation brought in from homes not the station's own (another directory, or no data directory named) is copied and never let go there", async () => {
+  const station = mkdtempSync(join(data, "bring-station-"));
+  mkdirSync(join(station, "homes"));
+  const outside = mkdtempSync(join(data, "bring-outside-"));
+  const id = "conv-out";
+  const from = join(geminiDir(join(outside, "P2")), "antigravity-cli");
+  mkdirSync(join(from, "conversations"), { recursive: true });
+  mkdirSync(join(from, "brain", id), { recursive: true });
+  writeFileSync(join(from, "conversations", `${id}.db`), "theirs");
+  writeFileSync(join(from, "brain", id, "plan.md"), "plan");
+  for (const [to, named] of [["P1", station], ["P3", null]] as const) {
+    assert.equal(await agyBringIn(join(outside, to), id, named), "P2", `${to}: brought`);
+    assert.equal(readFileSync(join(geminiDir(join(outside, to)), "antigravity-cli", "conversations", `${id}.db`), "utf8"), "theirs");
+    assert.equal(readFileSync(join(from, "conversations", `${id}.db`), "utf8"), "theirs", `${to}: still where it came from`);
+    assert.ok(existsSync(join(from, "brain", id, "plan.md")), `${to}: its brain too`);
+    // (the copy goes, so that the next is brought from P2 again: a copy keeps P2's times, which on Linux tie to the
+    // nanosecond, and the first by name of homes written as last is taken)
+    rmSync(join(outside, to), { recursive: true, force: true });
+  }
+});
+
+test("a conversation another home's CLI writes while it is copied is put in place only from a copy taken while nothing wrote it; one written each time is not brought, and what was here stays as it was", async () => {
+  const station = mkdtempSync(join(data, "bring-busy-"));
+  const homes = join(station, "homes");
+  const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+  const put = (name: string, rel: string, text: string, at: number) => {
+    const path = join(cli(name), rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    utimesSync(path, at, at);
+  };
+  const id = "conv-busy";
+  put("P1", `conversations/${id}.db`, "mine", 1_700_000_000);
+  put("P1", `brain/${id}/plan.md`, "my plan", 1_700_000_000);
+  put("P2", `conversations/${id}.db`, "theirs", 1_700_000_100);
+  put("P2", `brain/${id}/plan.md`, "their plan", 1_700_000_100);
+  let writes = 0;
+  // P2's CLI writes on as each copy is taken.
+  const writing = async () => {
+    writes++;
+    appendFileSync(join(cli("P2"), "conversations", `${id}.db`), "+");
+  };
+  await assert.rejects(agyBringIn(join(homes, "P1"), id, station, { copied: writing }), /while it was copied/);
+  assert.equal(writes, AGY_BRING_TRIES, "copied again as many times as it may be");
+  const conv = join(cli("P1"), "conversations");
+  assert.equal(readFileSync(join(conv, `${id}.db`), "utf8"), "mine", "what was here stays as it was");
+  assert.equal(readFileSync(join(cli("P1"), "brain", id, "plan.md"), "utf8"), "my plan", "its brain too");
+  assert.deepEqual(readdirSync(conv), [`${id}.db`], "no copy left beside it");
+  assert.ok(existsSync(join(cli("P2"), "conversations", `${id}.db`)), "nor let go where it came from");
+  // Written as the first copy was taken alone: the next copy is put in place, all of what is there now.
+  writes = 0;
+  const once = async () => {
+    if (writes++ === 0) appendFileSync(join(cli("P2"), "conversations", `${id}.db`), "!");
+  };
+  assert.equal(await agyBringIn(join(homes, "P1"), id, station, { copied: once }), "P2");
+  assert.equal(writes, 2);
+  assert.equal(readFileSync(join(conv, `${id}.db`), "utf8"), `theirs${"+".repeat(AGY_BRING_TRIES)}!`);
+  assert.equal(readFileSync(join(cli("P1"), "brain", id, "plan.md"), "utf8"), "their plan");
+  assert.deepEqual(readdirSync(conv), [`${id}.db`]);
+});
+
+test("a conversation whose brain is written as it is copied (an agent's background work in its scratch) is copied again and brought in with what was written last; one written each time is not brought, what was here and there staying as it was", async () => {
+  const station = mkdtempSync(join(data, "bring-brain-"));
+  const homes = join(station, "homes");
+  const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+  const id = "conv-brain";
+  const dbOf = (name: string) => join(cli(name), "conversations", `${id}.db`);
+  const note = (name: string) => join(cli(name), "brain", id, "scratch", "note.md");
+  const put = (path: string, text: string, at: number) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    utimesSync(path, at, at);
+  };
+  put(dbOf("P2"), "theirs", 1_700_000_100);
+  put(note("P2"), "before", 1_700_000_100);
+  // Written once, as the first copy was taken: the next copy is brought, with what was written last, and P2 lets it go.
+  let writes = 0;
+  const once = async () => {
+    if (writes++ === 0) writeFileSync(note("P2"), "last-write");
+  };
+  assert.equal(await agyBringIn(join(homes, "P1"), id, station, { copied: once }), "P2");
+  assert.equal(writes, 2, "copied again");
+  assert.equal(readFileSync(note("P1"), "utf8"), "last-write", "brought with what was written last");
+  assert.ok(!existsSync(dbOf("P2")) && !existsSync(join(cli("P2"), "brain", id)), "let go where it came from");
+  // P1 writes on and P2 takes it back: what was written last is still there.
+  put(dbOf("P1"), "mine", 1_700_000_200);
+  assert.equal(await agyBringIn(join(homes, "P2"), id, station), "P1");
+  assert.equal(readFileSync(note("P2"), "utf8"), "last-write");
+  // Written each time it is copied: not brought, nothing here or there touched.
+  put(dbOf("P1"), "P1 again", 1_700_000_300);
+  put(note("P1"), "P1 note", 1_700_000_300);
+  writes = 0;
+  const always = async () => writeFileSync(note("P1"), `write ${++writes}`);
+  await assert.rejects(agyBringIn(join(homes, "P2"), id, station, { copied: always }), /while it was copied/);
+  assert.equal(writes, AGY_BRING_TRIES);
+  assert.equal(readFileSync(dbOf("P2"), "utf8"), "mine", "what was here stays as it was");
+  assert.equal(readFileSync(note("P2"), "utf8"), "last-write", "its brain too");
+  assert.deepEqual(readdirSync(join(cli("P2"), "conversations")), [`${id}.db`], "no copy left beside it");
+  assert.deepEqual(readdirSync(join(cli("P2"), "brain")), [id], "nor beside its brain");
+  assert.equal(readFileSync(note("P1"), "utf8"), `write ${AGY_BRING_TRIES}`, "kept where it came from, as written last");
+});
+
+test("a conversation taken there and back (P2, P1, P2), its scratch written as it went to P1, comes back with what was written last, its brain small or too large to look through whole", async () => {
+  for (const deep of [false, true]) {
+    const station = mkdtempSync(join(data, `bring-back-${deep ? "deep" : "small"}-`));
+    const homes = join(station, "homes");
+    const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+    const id = "conv-back";
+    const dbOf = (name: string) => join(cli(name), "conversations", `${id}.db`);
+    const scratch = (name: string) => join(cli(name), "brain", id, "scratch");
+    const put = (path: string, text: string, at: number) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+      utimesSync(path, at, at);
+    };
+    put(dbOf("P2"), "theirs", 1_700_000_100);
+    put(join(scratch("P2"), "note.md"), "before", 1_700_000_100);
+    // (a checkout deeper than the brain is looked through)
+    if (deep) put(join(scratch("P2"), ...Array.from({ length: 34 }, (_, i) => `d${i}`), "source.ts"), "deep", 1_700_000_100);
+    let writes = 0;
+    const once = async () => {
+      if (writes++ === 0) writeFileSync(join(scratch("P2"), "note.md"), "last-write");
+    };
+    assert.equal(await agyBringIn(join(homes, "P1"), id, station, { copied: once }), "P2", `${deep}: to P1`);
+    put(dbOf("P1"), "P1 wrote on", 1_700_000_200);
+    assert.equal(await agyBringIn(join(homes, "P2"), id, station), "P1", `${deep}: back to P2`);
+    assert.equal(readFileSync(dbOf("P2"), "utf8"), "P1 wrote on", `${deep}: what P1 wrote on`);
+    assert.equal(readFileSync(join(scratch("P2"), "note.md"), "utf8"), "last-write", `${deep}: and what was written last in its scratch`);
+  }
+});
+
+test("a conversation brought in keeps the links of its brain as they say: one relative to it still reads its file once the home it came from let it go", { skip: process.platform === "win32" && "links need privileges on Windows" }, async () => {
+  const station = mkdtempSync(join(data, "bring-links-"));
+  const homes = join(station, "homes");
+  const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+  const id = "conv-links";
+  const scratch = (name: string) => join(cli(name), "brain", id, "scratch");
+  mkdirSync(join(cli("P2"), "conversations"), { recursive: true });
+  writeFileSync(join(cli("P2"), "conversations", `${id}.db`), "theirs");
+  mkdirSync(scratch("P2"), { recursive: true });
+  writeFileSync(join(scratch("P2"), "plan.md"), "the plan");
+  symlinkSync("plan.md", join(scratch("P2"), "latest"));
+  assert.equal(await agyBringIn(join(homes, "P1"), id, station), "P2");
+  assert.ok(!existsSync(join(cli("P2"), "brain", id)), "let go where it came from");
+  assert.equal(readlinkSync(join(scratch("P1"), "latest")), "plan.md", "the link as it said");
+  assert.equal(readFileSync(join(scratch("P1"), "latest"), "utf8"), "the plan", "and it reads its file here");
+});
+
+test("bringing a conversation refuses when the destination brain is a symlink to an outside directory, leaving outside files, destination db/annotations, and source untouched with no .bringing leftovers", { skip: process.platform === "win32" && "links need privileges on Windows" }, async () => {
+  const station = mkdtempSync(join(data, "bring-dest-symlink-"));
+  const homes = join(station, "homes");
+  const outside = mkdtempSync(join(data, "bring-outside-brain-"));
+  const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+  const id = "conv-dest-link";
+  const put = (name: string, rel: string, text: string, at: number) => {
+    const path = join(cli(name), rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    utimesSync(path, at, at);
+  };
+  mkdirSync(join(outside, "scratch"), { recursive: true });
+  writeFileSync(join(outside, "outside.txt"), "keep");
+  put("P1", `conversations/${id}.db`, "old db", 1_700_000_000);
+  put("P1", `annotations/${id}.pbtxt`, "old ann", 1_700_000_000);
+  mkdirSync(join(cli("P1"), "brain"), { recursive: true });
+  symlinkSync(outside, join(cli("P1"), "brain", id));
+  put("P2", `conversations/${id}.db`, "new db", 1_700_000_100);
+  put("P2", `annotations/${id}.pbtxt`, "new ann", 1_700_000_100);
+  put("P2", `brain/${id}/plan.md`, "plan", 1_700_000_100);
+  await assert.rejects(agyBringIn(join(homes, "P1"), id, station), /brain/);
+  assert.equal(readFileSync(join(outside, "outside.txt"), "utf8"), "keep", "outside directory file stays untouched");
+  assert.ok(!existsSync(join(outside, "plan.md")), "nothing moved into symlink target");
+  assert.equal(readFileSync(join(cli("P1"), "conversations", `${id}.db`), "utf8"), "old db", "P1 db untouched");
+  assert.equal(readFileSync(join(cli("P1"), "annotations", `${id}.pbtxt`), "utf8"), "old ann", "P1 annotations untouched");
+  assert.ok(lstatSync(join(cli("P1"), "brain", id)).isSymbolicLink(), "P1 brain link untouched");
+  assert.deepEqual(readdirSync(join(cli("P1"), "conversations")), [`${id}.db`], "no .bringing left beside db");
+  assert.deepEqual(readdirSync(join(cli("P1"), "annotations")), [`${id}.pbtxt`], "no .bringing left beside annotations");
+  assert.deepEqual(readdirSync(join(cli("P1"), "brain")), [id], "no .bringing left beside brain");
+  assert.ok(existsSync(join(cli("P2"), "conversations", `${id}.db`)), "source untouched");
+});
+
+test("bringing a conversation refuses where another file system is mounted in the destination brain, or is that brain, leaving what is mounted, the destination's db, annotations and scratch, and the source as they were, with no .bringing left", { skip: (process.platform !== "linux" || process.getuid?.() !== 0) && "mounting a file system needs root on Linux" }, async (t) => {
+  for (const whole of [false, true]) {
+    const station = mkdtempSync(join(data, `bring-mounted-${whole ? "brain" : "in"}-`));
+    const homes = join(station, "homes");
+    const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+    const id = "conv-mounted";
+    const put = (name: string, rel: string, text: string, at: number) => {
+      const path = join(cli(name), rel);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+      utimesSync(path, at, at);
+    };
+    put("P1", `conversations/${id}.db`, "old db", 1_700_000_000);
+    put("P1", `annotations/${id}.pbtxt`, "old ann", 1_700_000_000);
+    const brain = join(cli("P1"), "brain", id);
+    const mounted = whole ? brain : join(brain, "logs");
+    mkdirSync(mounted, { recursive: true });
+    put("P2", `conversations/${id}.db`, "new db", 1_700_000_100);
+    put("P2", `annotations/${id}.pbtxt`, "new ann", 1_700_000_100);
+    put("P2", `brain/${id}/plan.md`, "plan", 1_700_000_100);
+    put("P2", `brain/${id}/logs/new.md`, "new log", 1_700_000_100);
+    if (spawnSync("mount", ["-t", "tmpfs", "-o", "size=1m", "tmpfs", mounted], { stdio: "ignore" }).status !== 0) {
+      t.skip("tmpfs cannot be mounted here");
+      return;
+    }
+    try {
+      writeFileSync(join(mounted, "theirs.md"), "theirs");
+      put("P1", `brain/${id}/scratch/note.md`, "mine", 1_700_000_000);
+      assert.notEqual(lstatSync(mounted).dev, lstatSync(join(cli("P1"), "conversations")).dev);
+      await assert.rejects(agyBringIn(join(homes, "P1"), id, station), /file system/);
+      assert.equal(readFileSync(join(mounted, "theirs.md"), "utf8"), "theirs", "what is mounted stays");
+      assert.ok(!existsSync(join(brain, "plan.md")), "nothing brought into the brain");
+      assert.equal(readFileSync(join(brain, "scratch", "note.md"), "utf8"), "mine", "P1 scratch stays");
+      assert.equal(readFileSync(join(cli("P1"), "conversations", `${id}.db`), "utf8"), "old db", "P1 db untouched");
+      assert.equal(readFileSync(join(cli("P1"), "annotations", `${id}.pbtxt`), "utf8"), "old ann", "P1 annotations untouched");
+      assert.deepEqual(readdirSync(join(cli("P1"), "conversations")), [`${id}.db`], "no .bringing left beside db");
+      assert.deepEqual(readdirSync(join(cli("P1"), "annotations")), [`${id}.pbtxt`], "no .bringing left beside annotations");
+      assert.deepEqual(readdirSync(join(cli("P1"), "brain")), [id], "no .bringing left beside brain");
+      assert.equal(readFileSync(join(cli("P2"), "conversations", `${id}.db`), "utf8"), "new db", "source untouched");
+      assert.equal(readFileSync(join(cli("P2"), "brain", id, "logs", "new.md"), "utf8"), "new log", "source brain untouched");
+    } finally {
+      spawnSync("umount", [mounted], { stdio: "ignore" });
+    }
+  }
+});
+
+test("bringing a conversation refuses when the destination brain is too deep to look through whole, leaving existing brain files, db, annotations, scratch, and source untouched with no .bringing leftovers", async () => {
+  const station = mkdtempSync(join(data, "bring-deep-"));
+  const homes = join(station, "homes");
+  const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+  const id = "conv-deep";
+  const put = (name: string, rel: string, text: string, at: number) => {
+    const path = join(cli(name), rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    utimesSync(path, at, at);
+  };
+  put("P1", `conversations/${id}.db`, "old db", 1_700_000_000);
+  put("P1", `annotations/${id}.pbtxt`, "old ann", 1_700_000_000);
+  put("P1", `brain/${id}/scratch/note.md`, "mine", 1_700_000_000);
+  put("P1", `brain/${id}/plan.md`, "old plan", 1_700_000_000);
+  const deepDir = join(cli("P1"), "brain", id, ...Array.from({ length: 260 }, () => "d"));
+  mkdirSync(deepDir, { recursive: true });
+  put("P2", `conversations/${id}.db`, "new db", 1_700_000_100);
+  put("P2", `annotations/${id}.pbtxt`, "new ann", 1_700_000_100);
+  put("P2", `brain/${id}/new.md`, "new plan", 1_700_000_100);
+  await assert.rejects(agyBringIn(join(homes, "P1"), id, station), /file system|truncated|looked at/i);
+  assert.equal(readFileSync(join(cli("P1"), "brain", id, "plan.md"), "utf8"), "old plan", "P1 plan.md untouched");
+  assert.ok(!existsSync(join(cli("P1"), "brain", id, "new.md")), "nothing brought into P1 brain");
+  assert.equal(readFileSync(join(cli("P1"), "brain", id, "scratch", "note.md"), "utf8"), "mine", "P1 scratch untouched");
+  assert.equal(readFileSync(join(cli("P1"), "conversations", `${id}.db`), "utf8"), "old db", "P1 db untouched");
+  assert.equal(readFileSync(join(cli("P1"), "annotations", `${id}.pbtxt`), "utf8"), "old ann", "P1 annotations untouched");
+  assert.deepEqual(readdirSync(join(cli("P1"), "conversations")), [`${id}.db`], "no .bringing left beside db");
+  assert.deepEqual(readdirSync(join(cli("P1"), "annotations")), [`${id}.pbtxt`], "no .bringing left beside annotations");
+  assert.deepEqual(readdirSync(join(cli("P1"), "brain")), [id], "no .bringing left beside brain");
+  assert.equal(readFileSync(join(cli("P2"), "conversations", `${id}.db`), "utf8"), "new db", "source db untouched");
+  assert.equal(readFileSync(join(cli("P2"), "annotations", `${id}.pbtxt`), "utf8"), "new ann", "source annotations untouched");
+  assert.equal(readFileSync(join(cli("P2"), "brain", id, "new.md"), "utf8"), "new plan", "source brain untouched");
+});
+
+test("bringing a conversation atomically replaces the destination brain even when an unwritable non-empty subdirectory lives inside it, keeping scratch and never half-deleting", { skip: (process.platform === "win32" || process.getuid?.() === 0) && "non-root POSIX directory permissions required" }, async () => {
+  const station = mkdtempSync(join(data, "bring-locked-subdir-"));
+  const homes = join(station, "homes");
+  const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+  const id = "conv-locked-subdir";
+  const put = (name: string, rel: string, text: string, at: number) => {
+    const path = join(cli(name), rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    utimesSync(path, at, at);
+  };
+  put("P1", `conversations/${id}.db`, "old db", 1_700_000_000);
+  put("P1", `annotations/${id}.pbtxt`, "old ann", 1_700_000_000);
+  put("P1", `brain/${id}/plan.md`, "old plan", 1_700_000_000);
+  put("P1", `brain/${id}/scratch/note.md`, "mine", 1_700_000_000);
+  put("P1", `brain/${id}/locked/file.txt`, "locked file", 1_700_000_000);
+  const lockedDir = join(cli("P1"), "brain", id, "locked");
+  put("P2", `conversations/${id}.db`, "new db", 1_700_000_100);
+  put("P2", `annotations/${id}.pbtxt`, "new ann", 1_700_000_100);
+  put("P2", `brain/${id}/new.md`, "new plan", 1_700_000_100);
+  chmodSync(lockedDir, 0o555);
+  try {
+    assert.equal(await agyBringIn(join(homes, "P1"), id, station), "P2");
+    assert.equal(readFileSync(join(cli("P1"), "conversations", `${id}.db`), "utf8"), "new db", "P1 db updated");
+    assert.equal(readFileSync(join(cli("P1"), "annotations", `${id}.pbtxt`), "utf8"), "new ann", "P1 annotations updated");
+    assert.equal(readFileSync(join(cli("P1"), "brain", id, "new.md"), "utf8"), "new plan", "P1 brain updated");
+    assert.equal(readFileSync(join(cli("P1"), "brain", id, "scratch", "note.md"), "utf8"), "mine", "P1 scratch preserved");
+    assert.ok(!readdirSync(join(cli("P1"), "conversations")).some((name) => name.includes(".bringing")), "no .bringing left beside db");
+    assert.ok(!readdirSync(join(cli("P1"), "annotations")).some((name) => name.includes(".bringing")), "no .bringing left beside annotations");
+    assert.ok(!readdirSync(join(cli("P1"), "brain")).some((name) => name.includes(".bringing")), "no .bringing left beside brain");
+  } finally {
+    const brainRoot = join(cli("P1"), "brain");
+    if (existsSync(brainRoot)) {
+      for (const entry of readdirSync(brainRoot)) {
+        const candidate = join(brainRoot, entry, "locked");
+        if (existsSync(candidate)) chmodSync(candidate, 0o700);
+      }
+    }
+  }
+});
+
+test("bringing a conversation rolls back completely when moving scratch out of an unwritable destination brain fails, leaving destination and source intact with no .bringing or .replacing leftovers", { skip: (process.platform === "win32" || process.getuid?.() === 0) && "non-root POSIX directory permissions required" }, async () => {
+  const station = mkdtempSync(join(data, "bring-locked-brain-"));
+  const homes = join(station, "homes");
+  const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+  const id = "conv-locked-brain";
+  const put = (name: string, rel: string, text: string, at: number) => {
+    const path = join(cli(name), rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    utimesSync(path, at, at);
+  };
+  put("P1", `conversations/${id}.db`, "old db", 1_700_000_000);
+  put("P1", `annotations/${id}.pbtxt`, "old ann", 1_700_000_000);
+  put("P1", `brain/${id}/plan.md`, "old plan", 1_700_000_000);
+  put("P1", `brain/${id}/scratch/note.md`, "mine", 1_700_000_000);
+  put("P2", `conversations/${id}.db`, "new db", 1_700_000_100);
+  put("P2", `annotations/${id}.pbtxt`, "new ann", 1_700_000_100);
+  put("P2", `brain/${id}/new.md`, "new plan", 1_700_000_100);
+  const brainDir = join(cli("P1"), "brain", id);
+  chmodSync(brainDir, 0o555);
+  try {
+    await assert.rejects(agyBringIn(join(homes, "P1"), id, station), /EACCES|EPERM|permission/i);
+    assert.equal(readFileSync(join(cli("P1"), "brain", id, "plan.md"), "utf8"), "old plan", "P1 plan.md intact");
+    assert.equal(readFileSync(join(cli("P1"), "brain", id, "scratch", "note.md"), "utf8"), "mine", "P1 scratch intact");
+    assert.equal(readFileSync(join(cli("P1"), "conversations", `${id}.db`), "utf8"), "old db", "P1 db intact");
+    assert.equal(readFileSync(join(cli("P1"), "annotations", `${id}.pbtxt`), "utf8"), "old ann", "P1 annotations intact");
+    assert.deepEqual(readdirSync(join(cli("P1"), "conversations")), [`${id}.db`], "no .bringing left beside db");
+    assert.deepEqual(readdirSync(join(cli("P1"), "annotations")), [`${id}.pbtxt`], "no .bringing left beside annotations");
+    assert.deepEqual(readdirSync(join(cli("P1"), "brain")), [id], "no .bringing or .replacing left beside brain");
+    assert.equal(readFileSync(join(cli("P2"), "conversations", `${id}.db`), "utf8"), "new db", "P2 db intact");
+    assert.equal(readFileSync(join(cli("P2"), "annotations", `${id}.pbtxt`), "utf8"), "new ann", "P2 annotations intact");
+    assert.equal(readFileSync(join(cli("P2"), "brain", id, "new.md"), "utf8"), "new plan", "P2 brain intact");
+  } finally {
+    const brainRoot = join(cli("P1"), "brain");
+    if (existsSync(brainRoot)) {
+      for (const entry of readdirSync(brainRoot)) {
+        chmodSync(join(brainRoot, entry), 0o700);
+      }
+    }
+  }
+});
+
+test("bringing a conversation rolls back brain, scratch, annotations, and db together when removing an old annotation fails on a read-only annotations directory", { skip: (process.platform === "win32" || process.getuid?.() === 0) && "non-root POSIX directory permissions required" }, async () => {
+  const station = mkdtempSync(join(data, "bring-locked-annotations-"));
+  const homes = join(station, "homes");
+  const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+  const id = "conv-locked-annotations";
+  const put = (name: string, rel: string, text: string, at: number) => {
+    const path = join(cli(name), rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    utimesSync(path, at, at);
+  };
+  put("P1", `conversations/${id}.db`, "old db", 1_700_000_000);
+  put("P1", `annotations/${id}.pbtxt`, "old ann", 1_700_000_000);
+  put("P1", `brain/${id}/plan.md`, "old plan", 1_700_000_000);
+  put("P1", `brain/${id}/scratch/note.md`, "mine", 1_700_000_000);
+  put("P2", `conversations/${id}.db`, "new db", 1_700_000_100);
+  put("P2", `brain/${id}/plan.md`, "new plan", 1_700_000_100);
+  const annDir = join(cli("P1"), "annotations");
+  chmodSync(annDir, 0o555);
+  try {
+    await assert.rejects(agyBringIn(join(homes, "P1"), id, station), /EACCES|EPERM|permission/i);
+    assert.equal(readFileSync(join(cli("P1"), "conversations", `${id}.db`), "utf8"), "old db", "P1 db intact");
+    assert.equal(readFileSync(join(cli("P1"), "annotations", `${id}.pbtxt`), "utf8"), "old ann", "P1 annotations intact");
+    assert.equal(readFileSync(join(cli("P1"), "brain", id, "plan.md"), "utf8"), "old plan", "P1 brain plan.md rolled back");
+    assert.equal(readFileSync(join(cli("P1"), "brain", id, "scratch", "note.md"), "utf8"), "mine", "P1 scratch intact");
+    assert.equal(readFileSync(join(cli("P2"), "conversations", `${id}.db`), "utf8"), "new db", "P2 db intact");
+    assert.equal(readFileSync(join(cli("P2"), "brain", id, "plan.md"), "utf8"), "new plan", "P2 brain intact");
+    assert.deepEqual(readdirSync(join(cli("P1"), "conversations")), [`${id}.db`], "no .bringing or .replacing left beside db");
+    assert.deepEqual(readdirSync(join(cli("P1"), "annotations")), [`${id}.pbtxt`], "no .bringing or .replacing left beside annotations");
+    assert.deepEqual(readdirSync(join(cli("P1"), "brain")), [id], "no .bringing or .replacing left beside brain");
+  } finally {
+    if (existsSync(annDir)) chmodSync(annDir, 0o700);
+  }
+});
+
+test("bringing a conversation for the first time refuses when the destination brain parent directory is a symlink to an outside directory, creating no conversations directory or .bringing files", { skip: process.platform === "win32" && "links need privileges on Windows" }, async () => {
+  const station = mkdtempSync(join(data, "bring-parent-symlink-"));
+  const homes = join(station, "homes");
+  const outside = mkdtempSync(join(data, "bring-outside-parent-"));
+  const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+  const id = "conv-parent-link";
+  const put = (name: string, rel: string, text: string, at: number) => {
+    const path = join(cli(name), rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    utimesSync(path, at, at);
+  };
+  writeFileSync(join(outside, "outside.txt"), "keep");
+  mkdirSync(cli("P1"), { recursive: true });
+  symlinkSync(outside, join(cli("P1"), "brain"));
+  put("P2", `conversations/${id}.db`, "new db", 1_700_000_100);
+  put("P2", `annotations/${id}.pbtxt`, "new ann", 1_700_000_100);
+  put("P2", `brain/${id}/plan.md`, "plan", 1_700_000_100);
+  await assert.rejects(agyBringIn(join(homes, "P1"), id, station), /brain/);
+  assert.deepEqual(readdirSync(outside), ["outside.txt"], "outside directory has no added files");
+  assert.equal(readFileSync(join(outside, "outside.txt"), "utf8"), "keep", "outside file untouched");
+  assert.ok(!existsSync(join(cli("P1"), "conversations")), "no conversations directory created in P1");
+  assert.deepEqual(readdirSync(cli("P1")), ["brain"], "no .bringing or other entries created in P1");
+  assert.ok(lstatSync(join(cli("P1"), "brain")).isSymbolicLink(), "P1 brain parent link untouched");
+  assert.equal(readFileSync(join(cli("P2"), "conversations", `${id}.db`), "utf8"), "new db", "source db untouched");
+  assert.equal(readFileSync(join(cli("P2"), "brain", id, "plan.md"), "utf8"), "plan", "source brain untouched");
+});
+
+test("bringing a conversation into a custom profile (data = null) refuses when the destination brain parent directory is a symlink to an outside directory, leaving outside files and custom profile untouched with no .bringing leftovers", { skip: process.platform === "win32" && "links need privileges on Windows" }, async () => {
+  const customRoot = mkdtempSync(join(data, "bring-custom-"));
+  const customHome = join(customRoot, "custom-home");
+  const sourceHome = join(customRoot, "source-home");
+  const outside = mkdtempSync(join(data, "bring-outside-custom-"));
+  const cli = (home: string) => join(geminiDir(home), "antigravity-cli");
+  const id = "conv-custom-link";
+  const put = (home: string, rel: string, text: string, at: number) => {
+    const path = join(cli(home), rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    utimesSync(path, at, at);
+  };
+  mkdirSync(join(outside, id), { recursive: true });
+  writeFileSync(join(outside, "outside.txt"), "keep");
+  writeFileSync(join(outside, id, "existing.txt"), "keep leaf");
+  put(customHome, `conversations/${id}.db`, "old custom db", 1_700_000_000);
+  put(customHome, `annotations/${id}.pbtxt`, "old custom ann", 1_700_000_000);
+  symlinkSync(outside, join(cli(customHome), "brain"));
+  put(sourceHome, `conversations/${id}.db`, "new source db", 1_700_000_100);
+  put(sourceHome, `annotations/${id}.pbtxt`, "new source ann", 1_700_000_100);
+  put(sourceHome, `brain/${id}/plan.md`, "plan", 1_700_000_100);
+  await assert.rejects(agyBringIn(customHome, id, null), /brain/);
+  assert.equal(readFileSync(join(outside, "outside.txt"), "utf8"), "keep", "outside file untouched");
+  assert.equal(readFileSync(join(outside, id, "existing.txt"), "utf8"), "keep leaf", "outside leaf untouched");
+  assert.ok(!existsSync(join(outside, id, "plan.md")), "nothing moved into outside target");
+  assert.equal(readFileSync(join(cli(customHome), "conversations", `${id}.db`), "utf8"), "old custom db", "custom db untouched");
+  assert.equal(readFileSync(join(cli(customHome), "annotations", `${id}.pbtxt`), "utf8"), "old custom ann", "custom annotations untouched");
+  assert.ok(lstatSync(join(cli(customHome), "brain")).isSymbolicLink(), "custom brain link untouched");
+  assert.deepEqual(readdirSync(join(cli(customHome), "conversations")), [`${id}.db`], "no .bringing left beside custom db");
+  assert.deepEqual(readdirSync(join(cli(customHome), "annotations")), [`${id}.pbtxt`], "no .bringing left beside custom annotations");
+  assert.deepEqual(readdirSync(outside).sort(), [id, "outside.txt"], "no .bringing left inside outside brain target");
+  assert.equal(readFileSync(join(cli(sourceHome), "conversations", `${id}.db`), "utf8"), "new source db", "source untouched");
+});
+
+test("brought in from SQLite as its CLI left it: a -wal not yet checkpointed opens here with its rows and goes from there; a write left half done (-journal) is rolled back here and stays there", async () => {
+  const station = mkdtempSync(join(data, "bring-sqlite-"));
+  const homes = join(station, "homes");
+  const conv = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli", "conversations");
+  const rows = (file: string) => {
+    const db = new DatabaseSync(file);
+    try {
+      return (db.prepare("SELECT v FROM t ORDER BY v").all() as { v: number }[]).map((r) => r.v);
+    } finally {
+      db.close();
+    }
+  };
+  const made = mkdtempSync(join(data, "sqlite-made-"));
+  // P2's CLI wrote its rows into its -wal and ended before a checkpoint: the database file has no table yet.
+  const walId = "conv-wal";
+  const w = new DatabaseSync(join(made, "w.db"));
+  w.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE t (v INTEGER); INSERT INTO t VALUES (1), (2), (3);");
+  mkdirSync(conv("P2"), { recursive: true });
+  for (const s of ["", "-wal"]) writeFileSync(join(conv("P2"), `${walId}.db${s}`), readFileSync(join(made, `w.db${s}`)));
+  w.close();
+  assert.ok(statSync(join(conv("P2"), `${walId}.db-wal`)).size > 0, "its rows are in its -wal");
+  assert.equal(await agyBringIn(join(homes, "P1"), walId, station), "P2");
+  assert.deepEqual(rows(join(conv("P1"), `${walId}.db`)), [1, 2, 3], "opened here: every row its -wal held");
+  assert.ok(!existsSync(join(conv("P2"), `${walId}.db`)) && !existsSync(join(conv("P2"), `${walId}.db-wal`)), "let go where it came from");
+  // P3's CLI was ended in the middle of a write: pages of it in the database, what was there before in its -journal.
+  const halfId = "conv-half";
+  const j = new DatabaseSync(join(made, "j.db"));
+  j.exec("PRAGMA journal_mode=DELETE; CREATE TABLE t (v INTEGER, pad BLOB); INSERT INTO t VALUES (1, NULL), (2, NULL), (3, NULL);");
+  j.exec("PRAGMA cache_size=1; BEGIN; WITH RECURSIVE c(x) AS (SELECT 100 UNION ALL SELECT x + 1 FROM c WHERE x < 2100) INSERT INTO t SELECT x, randomblob(1000) FROM c;");
+  mkdirSync(conv("P3"), { recursive: true });
+  for (const s of ["", "-journal"]) writeFileSync(join(conv("P3"), `${halfId}.db${s}`), readFileSync(join(made, `j.db${s}`)));
+  j.exec("ROLLBACK");
+  j.close();
+  assert.ok(statSync(join(conv("P3"), `${halfId}.db-journal`)).size > 0, "a -journal left by the write");
+  assert.equal(await agyBringIn(join(homes, "P1"), halfId, station), "P3");
+  assert.deepEqual(rows(join(conv("P1"), `${halfId}.db`)), [1, 2, 3], "opened here: the half-done write rolled back");
+  assert.ok(existsSync(join(conv("P3"), `${halfId}.db`)) && existsSync(join(conv("P3"), `${halfId}.db-journal`)), "not shown to be all of it: it stays where it came from");
 });
 
 test("a process that could not reach its backend as the machine came up (no models) is opened again after a wait on the clock; the conversation resumed with its model, never refused as an unknown model", async () => {
