@@ -41,7 +41,7 @@ fn jr_case(name : String) -> JrCase {
 
 fn jr_note(c : JrCase) -> Unit {
   let out : Array[Option[Result[Bool, protocol::CoreError]]] = [None]
-  c.w.core.personal_note_join_root_k(c.w.core.personal_fence(), lw_hash(c.g), c.x_id, fn(r) { out[0] = Some(r) })
+  c.w.core.personal_note_join_root_k(c.w.core.personal_fence(), lw_hash(c.g), c.x_id, fn(r : Result[Bool, protocol::CoreError]) -> Unit { out[0] = Some(r) })
   let _ = c.w.rt.run_ready()
   match out[0] {
     Some(Ok(true)) => ()
@@ -110,7 +110,7 @@ test "join roots: the root said not kept fails the note, so no confirmation goes
   let c = jr_case("jr-fail")
   c.w.h.fail_writes.push(personal_join_roots_key("u-alice"))
   let out : Array[Option[Result[Bool, protocol::CoreError]]] = [None]
-  c.w.core.personal_note_join_root_k(c.w.core.personal_fence(), lw_hash(c.g), c.x_id, fn(r) { out[0] = Some(r) })
+  c.w.core.personal_note_join_root_k(c.w.core.personal_fence(), lw_hash(c.g), c.x_id, fn(r : Result[Bool, protocol::CoreError]) -> Unit { out[0] = Some(r) })
   let _ = c.w.rt.run_ready()
   match out[0] {
     Some(Err(_)) => ()

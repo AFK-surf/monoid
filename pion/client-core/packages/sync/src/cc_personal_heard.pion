@@ -344,7 +344,11 @@ fn ClientCore::personal_heard_now_k(
   let join_chain = if pinned.length() == 0 && st.join_roots.is_some() {
     let all : Array[Array[form::Json]] = [entries]
     match from.chains {
-      Some(cs) => for c in cs { all.push(c) }
+      Some(cs) => {
+        for c in cs {
+          all.push(c)
+        }
+      }
       None => ()
     }
     self.personal_join_candidate(sub, all)
