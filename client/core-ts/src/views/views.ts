@@ -2819,13 +2819,9 @@ export class Views implements Owner {
       const topic: Topic = { topic: "stationUsage", station: s.address };
       const kept = keptByStation.get(i);
       if (kept !== undefined) {
-        const err = this.#core.store.watchHeld(topic);
-        if (err !== undefined) {
-          return { address: s.address, name: s.name, online: s.online, value: err };
-        }
-        return { address: s.address, name: s.name, online: s.online, value: { ok: kept } };
+        return { address: s.address, name: s.name, online: s.online, value: this.#core.store.value(topic, () => kept) };
       }
-      if (!this.#core.store.isAuthorized(topic) || !missingRow.has(i)) {
+      if (!missingRow.has(i)) {
         let value: ReturnType<typeof this.value>;
         try {
           value = this.value(topic);
@@ -2834,15 +2830,11 @@ export class Views implements Owner {
         }
         return { address: s.address, name: s.name, online: s.online, value };
       }
-      const err = this.#core.store.watchHeld(topic);
-      if (err !== undefined) {
-        return { address: s.address, name: s.name, online: s.online, value: err };
-      }
       if (hasLocalUsage.has(s.address)) {
         pendingAddrs.push(s.address);
-        return { address: s.address, name: s.name, online: s.online, value: { ok: ROLLUP_PENDING } };
+        return { address: s.address, name: s.name, online: s.online, value: this.#core.store.value(topic, () => ROLLUP_PENDING) };
       }
-      return { address: s.address, name: s.name, online: s.online, value: undefined };
+      return { address: s.address, name: s.name, online: s.online, value: this.#core.store.value(topic, () => undefined) };
     });
     if (pendingAddrs.length > 0) {
       untracked(() => this.#core.data.kickUsageRollup(pendingAddrs));

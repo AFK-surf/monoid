@@ -21,6 +21,33 @@ pub fn list_stations_missing_usage_rollup(db : sql::Sql, key : String, after : S
   }
 }
 
+/// Batch read conditional validators `(etag, scope)` from `sync_tag` for multiple stations in 1 statement.
+pub fn list_sync_tags_for_stations(db : sql::Sql, stations : Array[String], kind : String) -> sql::SqlResult[Map[String, (String, String)]] {
+  let out : Map[String, (String, String)] = Map::new()
+  if !db.verified_tables.contains("sync_tag") || stations.length() == 0 {
+    return sql::SqlResult::Ok(out)
+  }
+  let addrs_j : Array[base_codec::Json] = []
+  for s in stations {
+    addrs_j.push(base_codec::json_str(s))
+  }
+  let addrs_json = base_codec::json_stringify(base_codec::json_arr(addrs_j))
+  match db.all("SELECT station, etag, scope FROM sync_tag WHERE kind = ? AND station IN (SELECT value FROM json_each(?))", params=[base_codec::json_str(kind), base_codec::json_str(addrs_json)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for i in 0..<rows.length() {
+        let st = sql::col_text(rows[i], 0)
+        let etag = sql::col_text(rows[i], 1)
+        let tag_scope = sql::col_text(rows[i], 2)
+        if st.length() > 0 && etag.length() > 0 && tag_scope.length() > 0 {
+          out.set(st, (etag, tag_scope))
+        }
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
 /// Read a conditional validator `(etag, scope)` from `sync_tag` (`docs.ts` `syncTag`).
 pub fn get_sync_tag(db : sql::Sql, station : String, kind : String) -> sql::SqlResult[Option[(String, String)]] {
   if !db.verified_tables.contains("sync_tag") {

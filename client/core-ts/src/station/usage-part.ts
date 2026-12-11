@@ -181,7 +181,7 @@ export function withPart(held: J, part: unknown, day: string, since: number, rem
   const heldRemoteRuns = get(held, "remoteRuns");
   const partRemoteRuns = get(part, "remoteRuns");
   const remoteCut = remoteSince ?? since;
-  const remoteMin = remoteFloor ?? remoteCut;
+  const remoteMin = remoteFloor ?? -Infinity;
   const remoteRuns = Array.isArray(partRemoteRuns)
     ? Array.isArray(heldRemoteRuns)
       ? [...arr(heldRemoteRuns).filter((r) => { const at = n(get(r, "at")); return at >= remoteMin && at < remoteCut; }), ...arr(partRemoteRuns)]

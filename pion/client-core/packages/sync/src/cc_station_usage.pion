@@ -310,6 +310,7 @@ struct UsageMemoState {
   rollup_lru : Array[String]
   rollup_fallback : Map[String, Bool]
   corrupt_rollups : Map[String, Bool]
+  usage_tags : Map[String, Option[(String, String)]]
   mut rollup_backfill_failed : Bool
   mut ws_usage_doc : Option[(Int, Int64, String, UsageDocCached)]
   summary_cache : Map[String, UsageSummaryKept]
@@ -328,6 +329,7 @@ fn UsageMemoState::new() -> UsageMemoState {
     rollup_lru: [],
     rollup_fallback: Map::new(),
     corrupt_rollups: Map::new(),
+    usage_tags: Map::new(),
     rollup_backfill_failed: false,
     ws_usage_doc: None,
     summary_cache: Map::new(),
@@ -454,6 +456,7 @@ fn UsageMemoState::remove_doc(self : UsageMemoState, st : String) -> Unit {
   self.docs.remove(st)
   lru_remove(self.doc_lru, st)
   self.clear_rollup_fallback(st)
+  self.usage_tags.remove(st)
 }
 
 fn UsageMemoState::remove_rollup(self : UsageMemoState, st : String) -> Unit {
@@ -471,6 +474,7 @@ fn UsageMemoState::clear_entries(self : UsageMemoState) -> Unit {
   self.rollup_lru.clear()
   self.rollup_fallback.clear()
   self.corrupt_rollups.clear()
+  self.usage_tags.clear()
   self.summary_cache.clear()
   self.view_cache.clear()
   self.usage_revs.clear()
@@ -663,26 +667,14 @@ fn ClientCore::read_station_usage_meta(self : ClientCore, st : String, offset : 
   let rkey = present::usage_rollup_key(offset)
   if self.ensure_usage_memo_synced() {
     match self.usage_memo.get_rollup(st) {
-      Some((k, hit)) if k == rkey => {
-        let conf = match store::get_station_confirmed(self.db, st, "usage") {
-          sql::SqlResult::Ok(c) => c
-          sql::SqlResult::Err(_) => None
-        }
-        return usage_meta_from_doc(hit.raw_doc, conf)
-      }
+      Some((k, hit)) if k == rkey => return usage_meta_from_doc(hit.raw_doc, None)
       _ => ()
     }
   }
   match store::get_usage_rollup(self.db, st, rkey) {
     sql::SqlResult::Ok(Some(raw)) => {
       match base_codec::json_parse(raw) {
-        base_codec::JsonParseResult::Ok(rj) if present::is_usage_rollup(rj) => {
-          let conf = match store::get_station_confirmed(self.db, st, "usage") {
-            sql::SqlResult::Ok(c) => c
-            sql::SqlResult::Err(_) => None
-          }
-          return usage_meta_from_doc(rj, conf)
-        }
+        base_codec::JsonParseResult::Ok(rj) if present::is_usage_rollup(rj) => return usage_meta_from_doc(rj, None)
         _ => ()
       }
     }
@@ -713,6 +705,7 @@ fn ClientCore::write_held_station_usage_json(
   let before_gen = self.db.table_generation("station")
   match store::upsert_station_doc_with_tag(self.db, st, "usage", base_codec::json_stringify(doc), confirmed=Some(self.rt.now()), tag=tag) {
     sql::SqlResult::Ok(_) => {
+      self.usage_memo.usage_tags.set(st, tag)
       self.usage_memo_note_station_doc(st, Some(doc), before_gen)
       // P1-5: Write-through `usage_rollup` (`policy: "written"` parity with TS `KEPT.usageRollup`).
       let offset = self.utc_offset_min
@@ -827,17 +820,55 @@ pub fn ClientCore::usage_topic_shown(self : ClientCore, topic : protocol::Topic)
   }
   let need_rr = topic.name == "fleet"
   let offset = self.utc_offset_min
+  let can_trust_tags = self.ensure_usage_memo_synced()
   let briefs = self.confirmed_station_briefs(ws, is_online=self.choose.online)
+  let fetch_addrs : Array[String] = []
+  for i in 0..<briefs.length() {
+    let st = briefs[i].address
+    if !self.can_read_station(st) || !self.station_read_open(st) || self.station_transport_of(st).is_none() {
+      continue
+    }
+    let slot = self.usage_slot(st)
+    let inflight_same = slot.inflight_req_id != 0L && slot.inflight_gen == self.station_gen(st)
+    let stale_gen = slot.inflight_req_id != 0L && slot.inflight_gen != self.station_gen(st)
+    let may_fetch = (!slot.current || stale_gen) || (need_rr && !inflight_same)
+    if may_fetch && !(can_trust_tags && self.usage_memo.usage_tags.contains(st)) {
+      fetch_addrs.push(st)
+    }
+  }
+  let prefetched_tags : Option[Map[String, (String, String)]] = if fetch_addrs.length() > 0 {
+    match store::list_sync_tags_for_stations(self.db, fetch_addrs, "usage") {
+      sql::SqlResult::Ok(m) => {
+        if can_trust_tags {
+          for st in fetch_addrs {
+            self.usage_memo.usage_tags.set(st, m.get(st))
+          }
+        }
+        Some(m)
+      }
+      sql::SqlResult::Err(_) => None
+    }
+  } else {
+    None
+  }
   for i in 0..<briefs.length() {
     let st = briefs[i].address
     let slot = self.usage_slot(st)
     let inflight_same = slot.inflight_req_id != 0L && slot.inflight_gen == self.station_gen(st)
     let stale_gen = slot.inflight_req_id != 0L && slot.inflight_gen != self.station_gen(st)
+    let ptag : Option[Option[(String, String)]] = if can_trust_tags {
+      match self.usage_memo.usage_tags.get(st) {
+        Some(t) => Some(t)
+        None => match prefetched_tags { Some(m) => Some(m.get(st)); None => None }
+      }
+    } else {
+      match prefetched_tags { Some(m) => Some(m.get(st)); None => None }
+    }
     if (!slot.current || stale_gen) && self.station_transport_of(st).is_some() {
       if need_rr {
         slot.want_remote_runs = true
       }
-      self.fetch_station_usage(st)
+      self.fetch_station_usage(st, prefetched_tag=ptag)
     } else if need_rr && self.station_transport_of(st).is_some() {
       if inflight_same {
         if !slot.inflight_remote_runs {
@@ -853,7 +884,7 @@ pub fn ClientCore::usage_topic_shown(self : ClientCore, topic : protocol::Topic)
           slot.current = false
           slot.from_state = -1L
           slot.want_remote_runs = true
-          self.fetch_station_usage(st)
+          self.fetch_station_usage(st, prefetched_tag=ptag)
         }
       }
     }
@@ -867,6 +898,7 @@ pub fn ClientCore::usage_auth_refreshed(self : ClientCore, st : String) -> Unit 
   slot.current = false
   slot.from_state = -1L
   let _ = store::clear_sync_tag(self.db, st, "usage")
+  self.usage_memo.usage_tags.set(st, None)
   if self.usage_in_use_for_station(st) && (slot.inflight_req_id == 0L || slot.inflight_gen != self.station_gen(st)) {
     self.fetch_station_usage(st)
   }
@@ -910,7 +942,7 @@ pub fn ClientCore::usage_event_told(self : ClientCore, st : String, data : base_
 }
 
 /// Fetch full or incremental `/usage` for `st` (`sync.ts` `#usage`).
-pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String) -> Unit {
+pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String, prefetched_tag : Option[Option[(String, String)]] = None) -> Unit {
   if !self.can_read_station(st) || !self.station_read_open(st) || self.station_transport_of(st).is_none() {
     return
   }
@@ -1071,6 +1103,7 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String) -> Unit {
                   cur_slot.current = false
                   cur_slot.from_state = -1L
                   let _ = store::clear_sync_tag(self.db, st, "usage")
+                  self.usage_memo.usage_tags.set(st, None)
                   if self.usage_in_use_for_station(st) {
                     self.fetch_station_usage(st)
                   }
@@ -1094,8 +1127,15 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String) -> Unit {
   let path = "/usage?from=" + from_ms.to_string() + "&tz=" + offset.to_string() +
   "&history=1&historyFrom=" + hist_from.to_string() + "&historyTo=" + hist_to.to_string() + rr_param + "&allowPartial=1"
   let use_tag : Option[(String, String)] = if !force_whole {
-    match store::get_sync_tag(self.db, st, "usage") {
-      sql::SqlResult::Ok(Some((et, sc))) if sc == path => {
+    let held_tag : Option[(String, String)] = match prefetched_tag {
+      Some(t) => t
+      None => match store::get_sync_tag(self.db, st, "usage") {
+        sql::SqlResult::Ok(t) => t
+        _ => None
+      }
+    }
+    match held_tag {
+      Some((et, sc)) if sc == path => {
         let meta_opt = get_meta()
         if is_meta_complete(meta_opt) {
           match meta_opt {
