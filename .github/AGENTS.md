@@ -4,12 +4,12 @@
   (`scripts/plan-covers.ts` checks inputs). `contributions` runs fork PRs with no secrets; never give pipeline a fork's
   trigger.
 - A PR merges once checks pass (`gh pr merge --squash`). Red on main blocks no one and is fixed forward.
-- `workflows/preview.yml` is `main` push/dispatch only. Pure-hosted standalone workflows (`pion-updater`, `rules`,
-  `apptools`, `pion-plugin-registry`, `pion-plugin-sdk`, `station-docker`) use `push: branches: [main]` plus
-  `pull_request` (`branches: [main]`, same `paths`, PR-number concurrency, draft/fork root guard); `pion-ui` and
-  `pion-station*` stay `push: branches: ["**"]` (never `deployed/beta` tag). `workflows/cache-prune.yml` runs on
-  schedule/dispatch (no `workflow_run`). Stay under `GITHUB_TOKEN`'s 1,000 req/hr REST limit: prefer git/GraphQL, poll
-  at 15 s (skip `/artifacts` while queued), save caches on change only.
+- `workflows/preview.yml` is `main` push/dispatch only. Standalone workflows (`pion-updater`, `rules`, `apptools`,
+  `pion-plugin-registry`, `pion-plugin-sdk`, `station-docker`, `pion-ui`, `pion-station-main`, `pion-station`) use
+  `push: [main]` + `pull_request: [main]` (same `paths`, PR-number concurrency, draft/fork job guards; L4ES excludes
+  `pull_request`; `pion-station*` pass `PIPELINE_HEAD_SHA` for `pipeline.yml` natives). `workflows/cache-prune.yml`
+  uses schedule/dispatch. Stay under `GITHUB_TOKEN`'s 1,000 req/hr REST limit: prefer git/GraphQL, poll at 15 s (skip
+  `/artifacts` while queued), save caches on change only.
 - Every job declares `timeout-minutes` <= 5 except `scripts/ci-timeouts.py`'s `LONGER` (10m; 15m: `prebuild.yml` `build`,
   `security-checks.yml` `codeql`). Pion workflows (`pion-*.yml`, `PION_WORKFLOWS`) cap jobs at 3m (`PION_LIMIT`),
   total slots at `MAX_PION_WORKFLOW_SLOTS` (`DYNAMIC_SLOTS` for dynamic matrices; caps only fall), and warn `> 60s`
@@ -44,8 +44,8 @@
   `workflows/native-cargo-cache.yml`), deferring readers to `natives-readers-linux` / `natives-linux-readers` when
   `shell-station` rebuilds so cold builds stay under 5m. Linux check/bundle/web jobs depend on
   `natives-build-linux` (+ `natives-readers-linux`), bypassing cross-builds and `natives` (a status for
-  other workflows and `gate`; main's jobs need its four builds); branches scope `win32-*` to `station`/`station_windows_test`,
-  `pdf-wasm` to `release_smoke`, and skip `android-arm64`. On main, `workflows/main-natives-linux.yml` publishes
+  other workflows and `gate`; main's jobs need its four builds); branches scope `win32-*` to `station`/`station_windows_test`
+  and skip `android-arm64`. On main, `workflows/main-natives-linux.yml` publishes
   missing `--linux`/`--mac` archives behind blocked `pipeline.yml` (push + 15m schedule, <=2 fails/SHA; skips active
   `plan`). Main publishes by source key; branches stage in R2 with per-slot receipt artifacts.
   `natives-readers-linux`, `natives-linux-readers`, `natives-win-reader`, and `natives-harness` take their static shell

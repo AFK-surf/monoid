@@ -189,8 +189,17 @@ export class LiveFromDsh {
     const attempt = str(frame?.attemptId) ?? "";
     if (frame?.type === "start") return this.to("requesting", out);
     if (frame?.type === "end") {
-      // An attempt that did not commit (cancelled, failed, retried): what it said so far ends with it.
-      if (frame.outcome?.kind !== "committed") for (const [id, step] of [...this.open]) if (step !== "tool" && id.startsWith(`${attempt}#`)) this.end(id, out);
+      // An attempt that did not commit as an assistant message (cancelled, failed, or persisted as assistant/attempt
+      // before llm-retry retries the step): what it started so far ends with it, including tool calls of this attempt.
+      const prefix = `${attempt}#`;
+      const committed = frame.outcome?.kind === "committed" && frame.outcome?.eventType !== "assistant/attempt";
+      if (!committed) for (const [id, step] of [...this.open]) if (step !== "tool" && id.startsWith(prefix)) this.end(id, out);
+      for (const [block, call] of [...this.calls]) {
+        if (block.startsWith(prefix)) {
+          this.calls.delete(block);
+          if (!committed) this.end(call, out);
+        }
+      }
       return;
     }
     const chunk = frame?.chunk;
@@ -218,9 +227,8 @@ export class LiveFromDsh {
       const delta = str(chunk.argumentsDelta) ?? "";
       if (call !== undefined && delta !== "") out.push({ kind: "delta", id: call, field: "input", text: delta });
     } else if (kind === "block-end") {
-      // A call goes on until its result.
+      // A call goes on until its result (or until an uncommitted attempt ends).
       if (this.open.get(block) !== undefined) this.end(block, out);
-      this.calls.delete(block);
     }
   }
 

@@ -112,8 +112,6 @@ const OVER_READ: Record<string, number> = {
   "usage prices": 232,
   fleet: 320,
   workspaceMarks: 344,
-  // (merged #7744 acceptAutoChats + #7730 startsOnStations on station 0's c-slack-1 crossed 176.0 KB, 2026-11-20)
-  search: 184,
   chatSearch: 128,
   // (covering index entry_person + #viewerOf: 672 -> 232 -> 16 KB, 2026-12-08)
   chatOutline: 16,
@@ -202,22 +200,10 @@ const OVER_WRITE: Record<string, number> = {
 /// causes were told by key (real-size-asked.ts `listTold`) read less than they did at every size, past the ratio only as
 /// the lists read whole went (KB read at k = 1 and with the knob, before and after): `message alone` with the people
 /// 286.5, 292.5 → 10.4, 13.5; `message held` with the stations 321.3, 334.2 → 45.3, 58.2; `card held` with the stations
-/// 203.7, 216.6 → 15.9, 28.8; `session alone` with the profiles 117.6, 143.4 → 14.6, 40.4; `session held` with the
-/// profiles 144.1, 169.8 → 30.6, 56.3; `login held` with the profiles 25.1, 50.9 → 14.6, 40.4.
-/// Caching `listedThread` and `rowsRev` in `AccountDb` (2026-12-10) further lowered constant reads at every size:
-/// `quota held` k = 1: 26.4 → 18.7 KB, profiles × 3: 52.3 → 44.5 KB (45 → 20 stmts) and `session held` k = 1:
-/// 36.3 → 29.2 KB, profiles × 3: 62.2 → 55.1 KB (31 → 22 stmts), crossing the profiles growth ratio only because
-/// the non-profile base dropped.
+/// 203.7, 216.6 → 15.9, 28.8. Overview writes reuse their cached profile projection to rebuild kept rows.
 const GROWS_WRITE: Record<string, Partial<Record<Knob, number>>> = {
-  "message alone": { chats: 16, people: 16 },
+  "message alone": { people: 16 },
   "archived held": { chats: 280 },
-  "quota alone": { profiles: 48 },
-  "quota held": { profiles: 48 },
-  "session alone": { profiles: 48 },
-  "session held": { profiles: 56 },
-  "machine alone": { profiles: 48 },
-  "login alone": { profiles: 48 },
-  "login held": { profiles: 48 },
 };
 
 // ── measuring ──

@@ -13,7 +13,12 @@ import "store"
 pub enum MaintJob {
   ChatIndex(String)
   LogIndex(String)
+  ChatDerive
   Remake
+  SaidFill
+  SlackFill
+  SlackWho
+  SlackIdentity
   SlackBot
   LogRecount
   LogBytes
@@ -22,6 +27,7 @@ pub enum MaintJob {
   Trim
   Keep
   MdUpgrade
+  ChatFind
 }
 
 /// A task registered: its name (its spec's, or a family's `index:<name>`), what it is, and what it carries: the `rowid`
@@ -149,11 +155,26 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
       self.maint_add(maint_task("index:" + c.0, MaintJob::ChatIndex(c.0)))
     }
   }
+  if store::maint_chat_derive_needed(db) {
+    self.maint_add(maint_task("chat.derive", MaintJob::ChatDerive))
+  }
   if store::maint_remake_marked(db) {
     self.maint_add(maint_task("chat.remake", MaintJob::Remake))
   }
   for name in store::maint_log_indexes_left(db) {
     self.maint_add(maint_task("index:" + name, MaintJob::LogIndex(name)))
+  }
+  if store::maint_said_fill_pending(db) {
+    self.maint_add(maint_task("said.fill", MaintJob::SaidFill))
+  }
+  if store::maint_slack_fill_pending(db) {
+    self.maint_add(maint_task("slack.fill", MaintJob::SlackFill))
+  }
+  if store::maint_slack_who_pending(db) {
+    self.maint_add(maint_task("slack.who", MaintJob::SlackWho))
+  }
+  if store::maint_slack_identity_pending(db) {
+    self.maint_add(maint_task("slack.identity", MaintJob::SlackIdentity))
   }
   if store::slack_said_backfill_pending(db) {
     self.maint_add(maint_task("slack.bot", MaintJob::SlackBot))
@@ -170,6 +191,7 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
     Some(_) => self.maint_md_upgrade()
     None => ()
   }
+  self.maint_chat_find()
 }
 
 /// The jobs over past what is kept let go of (`jobs.prune`), counted again from now on (`jobs_prune` says so).
@@ -580,11 +602,52 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
   match t.job {
     MaintJob::ChatIndex(name) => store::maint_chat_index(db, b, name)
     MaintJob::LogIndex(name) => store::maint_log_index(db, b, name)
+    MaintJob::ChatDerive => {
+      let s = store::maint_chat_derive(db, b, n)
+      match s {
+        store::MaintStepped::More(false) => self.jobs_kept.chat_remade = true
+        _ => ()
+      }
+      s
+    }
     MaintJob::Remake => {
-      let s = store::maint_remake(db, b)
+      let s = store::maint_remake(db, b, n)
       match s {
         // (every read of `chat_agent` or `chat_tag` read again: told at the drain's next turn, `touched_refresh`)
-        store::MaintStepped::More(_) => self.jobs_kept.chat_remade = true
+        store::MaintStepped::More(false) => self.jobs_kept.chat_remade = true
+        _ => ()
+      }
+      s
+    }
+    MaintJob::SaidFill => {
+      let s = store::maint_said_fill(db, b, n)
+      match s {
+        store::MaintStepped::More(false) => self.jobs_kept.chat_remade = true
+        _ => ()
+      }
+      s
+    }
+    MaintJob::SlackFill => {
+      let (s, changed) = store::maint_slack_fill(db, b, n, slack_read_item)
+      for item in changed {
+        let (st, sess) = item
+        self.transcripts.slack_touched.set(tk(st, sess), (st, sess))
+        self.transcripts.drop_slack_said_cache(tk(st, sess))
+      }
+      s
+    }
+    MaintJob::SlackWho => {
+      let s = store::maint_slack_who(db, b, n)
+      match s {
+        store::MaintStepped::More(false) => self.jobs_kept.chat_remade = true
+        _ => ()
+      }
+      s
+    }
+    MaintJob::SlackIdentity => {
+      let s = store::maint_slack_identity(db, b, n)
+      match s {
+        store::MaintStepped::More(false) => self.jobs_kept.chat_remade = true
         _ => ()
       }
       s
@@ -628,6 +691,7 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
     MaintJob::Vacuum => store::maint_vacuum(db, b)
     MaintJob::Trim => if store::freelist_pages(db) < t.least { store::MaintStepped::More(false) } else { store::maint_trim(db, b, n) }
     MaintJob::Keep => self.transcript_keep_part(b)
+    MaintJob::ChatFind => self.chat_find_maint_step(b, n)
     MaintJob::MdUpgrade =>
     match self.md_upgrade_turn() {
       None => store::MaintStepped::More(false)
@@ -707,6 +771,7 @@ fn ClientCore::transcript_keep_part(self : ClientCore, b : Option[sql::Budget]) 
     None => None
   }
   self.transcripts.timelines.remove(k)
+  self.transcripts.spans.remove(k)
   self.transcript_room_evicted_loaded()
   self.transcripts.room.evicted.set(k, true)
   self.transcripts.room.gone.push(k)

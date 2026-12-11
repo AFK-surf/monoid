@@ -156,9 +156,6 @@ jobs:
             if grep -qE '^station_windows_test=true$' "$RUNNER_TEMP/plan"; then
               want="$want shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_READER $BRANCH_WIN_ARM64"
             fi
-            if grep -qE '^release_smoke=true$' "$RUNNER_TEMP/plan"; then
-              want="$want pdf-wasm:wasm32"
-            fi
             if grep -qE '^station_host_macos=true$' "$RUNNER_TEMP/plan"; then
               want="$want $BRANCH_MAC_SHELL_STATION"
             fi
@@ -194,9 +191,6 @@ jobs:
             if grep -qE '^station_windows_test=true$' "$RUNNER_TEMP/plan"; then
               missing_want="$missing_want shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_ARM64"
               [ -n "$missing_win" ] || missing_win=$(pick $BRANCH_WIN_READER)
-            fi
-            if grep -qE '^release_smoke=true$' "$RUNNER_TEMP/plan"; then
-              missing_want="$missing_want pdf-wasm:wasm32"
             fi
             if [ -z "$missing_mac_shell_station" ] && grep -qE '^station_host_macos=true$' "$RUNNER_TEMP/plan"; then
               missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
@@ -442,16 +436,7 @@ jobs:
           restore-keys: |
             native-cargo-reg-v2-rescue-
             check-rust-ubuntu-24.04-rescue-
-      - if: contains(matrix.parts, 'pdf-wasm:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: native-cargo-reg-v2-pdf-wasm-${{ hashFiles('client/pdf-wasm/Cargo.lock') }}
-          restore-keys: |
-            native-cargo-reg-v2-pdf-wasm-
-      - if: (contains(matrix.parts, 'launcher:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'screen:') || contains(matrix.parts, 'screen-linux:') || contains(matrix.parts, 'archive-rs:') || contains(matrix.parts, 'station-load:') || contains(matrix.parts, 'mesh-relay:')) && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'pdf-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')
+      - if: (contains(matrix.parts, 'launcher:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'screen:') || contains(matrix.parts, 'screen-linux:') || contains(matrix.parts, 'archive-rs:') || contains(matrix.parts, 'station-load:') || contains(matrix.parts, 'mesh-relay:')) && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')
         uses: actions/cache@v4
         with:
           path: |
@@ -1473,10 +1458,76 @@ jobs:
       # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again)
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      # Keep full blobs locally so scripts/undone.sh diffs recent main commits offline without promisor fetches;
-      # workflow-level GIT_HTTP_LOW_SPEED_* bounds stalled checkout transfers.
+      # Fetch only HEAD + recent main (and deployed/beta on main) with full blobs so scripts/undone.sh
+      # and scripts/check.sh run offline without promisor fetches or pulling 200+ unrelated remote branches.
       - uses: actions/checkout@v5
-        with: { fetch-depth: 0 }
+        with: { fetch-depth: 1, fetch-tags: false }
+      - name: Fetch minimal git history
+        run: |
+          set -euo pipefail
+          head_sha=$(git rev-parse HEAD)
+          git_dir=$(git rev-parse --git-dir)
+          fetch_retry() {
+            for attempt in 1 2 3; do
+              if git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 fetch -q --no-tags "$@"; then
+                return 0
+              fi
+              [ "$attempt" -lt 3 ] || return 1
+              sleep $((attempt * 2))
+            done
+          }
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            refs=(+refs/heads/main:refs/remotes/origin/main)
+            range='${{ needs.plan.outputs.range }}'
+            base_sha=""
+            if [ "$range" != all ] && [ "${range#*..}" != "$range" ]; then
+              base_sha="${range%%..*}"
+            fi
+            fetch_retry --depth=450 origin "$head_sha" "${refs[@]}" +refs/tags/deployed/beta:refs/tags/deployed/beta || \
+              fetch_retry --depth=450 origin "$head_sha" "${refs[@]}"
+            if [ -n "$base_sha" ]; then
+              for _ in 1 2; do
+                if git merge-base --is-ancestor "$base_sha" HEAD 2>/dev/null; then break; fi
+                [ -f "$git_dir/shallow" ] || break
+                fetch_retry --deepen=250 origin "$head_sha" "${refs[@]}"
+              done
+              if ! git merge-base --is-ancestor "$base_sha" HEAD 2>/dev/null && [ -f "$git_dir/shallow" ]; then
+                fetch_retry --unshallow origin "$head_sha" "${refs[@]}"
+              fi
+            fi
+          else
+            refs=(+refs/heads/main:refs/remotes/origin/main)
+            fetch_retry --depth=450 origin "$head_sha" "${refs[@]}"
+            for _ in 1 2; do
+              if git merge-base origin/main HEAD >/dev/null 2>&1; then break; fi
+              [ -f "$git_dir/shallow" ] || break
+              fetch_retry --deepen=250 origin "$head_sha" "${refs[@]}"
+            done
+            if ! git merge-base origin/main HEAD >/dev/null 2>&1 && [ -f "$git_dir/shallow" ]; then
+              fetch_retry --unshallow origin "$head_sha" "${refs[@]}"
+            fi
+            # Prove undone.sh's full 2-day window before merge-base (plus each commit's parent $m^)
+            # is strictly newer than every shallow boundary reachable from $base.
+            base=$(git merge-base origin/main HEAD)
+            since_ts=$(( $(git log -1 --format=%ct "$base") - 2 * 86400 ))
+            shallow_covers_window() {
+              [ -f "$git_dir/shallow" ] || return 0
+              local ct
+              for ct in $(git log --max-parents=0 --format=%ct "$base"); do
+                if [ "$ct" -ge "$since_ts" ]; then
+                  return 1
+                fi
+              done
+              return 0
+            }
+            for _ in 1 2; do
+              if shallow_covers_window; then break; fi
+              fetch_retry --deepen=250 origin "$head_sha" "${refs[@]}"
+            done
+            if ! shallow_covers_window && [ -f "$git_dir/shallow" ]; then
+              fetch_retry --unshallow origin "$head_sha" "${refs[@]}"
+            fi
+          fi
       - uses: ./.github/actions/setup
       # Use the reader and station-pion built by natives so this test job does not repeat their cold builds.
       - uses: ./.github/actions/natives
@@ -2356,16 +2407,20 @@ jobs:
           t_p2=$(date +%s)
           echo "station-host-macos-build: phase1 build in $(( t_p2 - t_p1 ))s"
           # Phase 2: run all 6 contract/integration suites with zero compilers competing.
-          # Chain the 4 short suites (~20s combined, well inside hub_rig/upkeep's ~70-125s) so Phase 2
-          # starts 8 processes instead of 11 at t=0 and host_connects/tests runs after the initial SQLite burst.
+          # Chain the 3 short suites + --terminal-hub-tail alongside --terminal-hub-core, hub_rig, and upkeep
+          # (7 concurrent processes at t=0 instead of 8 on 3-core macos-26) with isolated TMPDIRs so
+          # host_connects neither tail-drags past hub_rig/upkeep nor contends with the t=0 burst.
+          hc_core_tmp=$(mktemp -d "$job_tmp/hc-core-XXXXXX")
+          hc_tail_tmp=$(mktemp -d "$job_tmp/hc-tail-XXXXXX")
           (
             rc_fast=0
             "$rt_bin" || { echo "FAILED: tests/runtime"; rc_fast=1; }
             "$st_bin" || { echo "FAILED: tests/streams"; rc_fast=1; }
             "$pt_bin" --presence-tools || { echo "FAILED: host_mesh presence tools"; rc_fast=1; }
-            "$hc_bin" --terminal-hub || { echo "FAILED: host_connects/tests"; rc_fast=1; }
+            TMPDIR="$hc_tail_tmp" "$hc_bin" --terminal-hub-tail || { echo "FAILED: host_connects/tests (--terminal-hub-tail)"; rc_fast=1; }
             exit "$rc_fast"
           ) & p_fast=$!
+          TMPDIR="$hc_core_tmp" "$hc_bin" --terminal-hub-core & p_hc_core=$!
           (
             set -o pipefail
             rc_hr=0
@@ -2382,14 +2437,26 @@ jobs:
           node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin" & p_up=$!
           rc=0
           wait "$p_fast" || { echo "FAILED: fast contract suites"; rc=1; }
+          wait "$p_hc_core" || { echo "FAILED: host_connects/tests (--terminal-hub-core)"; rc=1; }
           wait "$p_hr" || { echo "FAILED: tests/hub_rig"; rc=1; }
           wait "$p_up" || { echo "FAILED: host_upkeep contract/integration"; rc=1; }
           echo "station-host-macos-build: phase2 tests in $(( $(date +%s) - t_p2 ))s"
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-      - if: always() && !cancelled() && runner.environment != 'self-hosted'
+      - id: cas-save-budget
+        if: always() && !cancelled() && runner.environment != 'self-hosted'
+        run: |
+          left=$(( ${JOB_END:-0} - $(date +%s) ))
+          if [ "$left" -ge 75 ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "station-host-macos-build: skipping pion-cas save (${left}s before JOB_END, 75s needed)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: always() && !cancelled() && runner.environment != 'self-hosted' && steps.cas-save-budget.outputs.ok == 'true'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
-        with: { mode: save, slot: pipeline-station-host-macos-build, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+        continue-on-error: true
+        with: { mode: save, slot: pipeline-station-host-macos-build, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}", reserve: '25' }
 
   # A branch: the one check main's protection requires (2026-10-20, asked: "main 开保护"; an admin may merge past it,
   # 2026-10-22): every job a branch runs, one skipped as passing, one failed or cancelled failing it. Its list
@@ -2498,7 +2565,6 @@ jobs:
             .github/actions/natives
             scripts/native.ts
             scripts/download-artifact.sh
-            client/pdf-wasm
             pion/ui
             pion/app
             pion/client-core

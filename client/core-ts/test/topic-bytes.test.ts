@@ -149,6 +149,7 @@ const NEVER = "the core never makes it, whatever the workspace";
 /// A Google Colab account's machines running now (present.ts presentMachine): no account of the fixture's is one, none
 /// a chat's agent runs on, nor a machine's own login.
 const COLAB = "a Google Colab account's machines, and the workspace of real size has no Colab account";
+const ACP = "a custom ACP harness profile's launch args, and the workspace of real size has no custom ACP profile";
 const KIND = "another kind's: of a pull request (labels, its time), a text file (lines), a folder (entries)";
 /// A chat's paths EMPTY lists, as each way of asking it has them: the chat at its last page (`older`), compact.
 const chatEmpty = (older: boolean, compact: boolean): Record<string, string> => ({
@@ -191,7 +192,7 @@ const EMPTY: Record<string, Record<string, string>> = {
   // (no module open: its items are the open one's alone, move.ts)
   "stationMove station": { "modules[].items": ASKED_SO },
   "stationMove": { "modules[].items": ASKED_SO },
-  "stationPart profiles": { "[].modelsSaving": SAVING, "[].quota.windows[].time": NEVER, "[].decisionModels": NONE, "[].workspaces": NONE, "[].quota.machines": COLAB },
+  "stationPart profiles": { "[].modelsSaving": SAVING, "[].quota.windows[].time": NEVER, "[].decisionModels": NONE, "[].workspaces": NONE, "[].quota.machines": COLAB, "[].acp.args": ACP },
   "stationPart machineLogins": { "[].quota.machines": COLAB },
   // (a sign-in under way: Willow's)
   "stationPart logins": { "(whole)": STATE },
@@ -557,7 +558,6 @@ const CARD = READ_ONCE("station/sync.ts #cardShown: a card's read each time it s
 /// Those of `ASKED` no cause sends a message, by the name `ASKED` gives them, and why.
 const STILL: Record<string, string> = {
   // (a model control's: what the station's accounts read, their allowances, a station down move none of it, choose.ts)
-  "pick": BY_PAGE("pick.set, pick.save, pick.like, pick.forget"),
   "joinable": BY_PAGE("station.join: the stations of the account's workspaces, one joining another"),
   "terminals": BY_PAGE("terminal.view, terminal.end: a member opening one or ending it; the workspace has none open"),
   "memberships": READ_ONCE("views/memberships.ts readSoon, and again by station.join"),

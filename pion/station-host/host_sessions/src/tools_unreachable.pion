@@ -129,7 +129,7 @@ fn ToolsReachState::is_tools_out(self : ToolsReachState, profile : String, runti
     }
   }
   for k in expired { let _ = self.tools_out.remove(k) }
-  own || of_runtime >= TOOLS_OUT_RUNTIME
+  own || (runtime != "acp" && of_runtime >= TOOLS_OUT_RUNTIME)
 }
 
 fn ToolsReachState::tools_reached(self : ToolsReachState, profile : String, runtime : String) -> Unit {

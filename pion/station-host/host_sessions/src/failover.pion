@@ -42,6 +42,7 @@ fn stored_account_key(db : sql_db::Db, id : String) -> Option[String] {
 }
 
 fn resolve_account_key(db : sql_db::Db, prof : station_drivers::Profile) -> String {
+  if prof.runtime is Some(station_drivers::RuntimeKind::Acp) { return prof.id }
   match stored_account_key(db, prof.id) {
     Some(a) => a
     None => {
@@ -57,6 +58,7 @@ fn resolve_account_key(db : sql_db::Db, prof : station_drivers::Profile) -> Stri
 }
 
 fn resolve_account_key_by_id(w : Option[World], db : sql_db::Db, cfg : base_codec::Json, data : String, id : String, runtime : String) -> String {
+  if runtime == "acp" { return id }
   match stored_account_key(db, id) {
     Some(a) => a
     None => match failover_profile_config(w, cfg, data, id, runtime) {
@@ -277,6 +279,7 @@ fn select_profile_with_config(
   // as accounts.ts `runOn`, `spend` and `takeAcross` ask it; none has: none, and it waits for its own refill)
   moving~ : Bool = false,
 ) -> Result[station_drivers::Profile, String] {
+  if runtime == "acp" && listed.length() != 1 { return Err("Choose one ACP profile by ID or unique name") }
   // (a runtime turned off on this station runs nothing: sessions/accounts.ts `runOn`)
   match w_opt {
     Some(world) => match runtime_refused(world, owner.data, cfg, runtime) { Some(e) => return Err(e); None => () }
@@ -478,7 +481,7 @@ fn select_profile_across_with_config(
   match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid, moving~) {
     Ok(p) => return Ok((runtime, p))
     Err(same_err) => {
-      if listed.length() > 0 || model.is_none() { return Err(same_err) }
+      if runtime == "acp" || listed.length() > 0 || model.is_none() { return Err(same_err) }
       let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => return Err(same_err) }
       let seen_rt : Array[String] = [runtime]
       for entry in raw {
@@ -488,7 +491,7 @@ fn select_profile_across_with_config(
           if r != "" { rts = [r] } else { rts = resolved_profile_runtimes(entry) }
         }
         for other_rt in rts {
-          if other_rt == "" || has_name(seen_rt, other_rt) { continue }
+          if other_rt == "" || other_rt == "acp" || has_name(seen_rt, other_rt) { continue }
           seen_rt.push(other_rt)
           match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, other_rt, model, ws, [], tried, true, only_paid=only_paid, moving~) {
             Ok(p) => return Ok((other_rt, p))
@@ -609,7 +612,7 @@ fn select_cross_runtime_profile(
   now_ms : Int64,
   moving~ : Bool = false,
 ) -> Option[(String, station_drivers::Profile)] {
-  if model == "" { return None }
+  if model == "" || own_runtime == "acp" { return None }
   let cfg = match failover_disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => return None }
   let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => return None }
   let seen_rts : Array[String] = []
@@ -620,7 +623,7 @@ fn select_cross_runtime_profile(
       if rt != "" { rts = [rt] }
     }
     for rt in rts {
-      if rt != "" && rt != own_runtime && !has_name(seen_rts, rt) {
+      if rt != "" && rt != "acp" && rt != own_runtime && !has_name(seen_rts, rt) {
         seen_rts.push(rt)
       }
     }

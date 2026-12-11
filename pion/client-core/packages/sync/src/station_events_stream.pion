@@ -887,6 +887,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     Some(p) => p.path
     None => events_path(self.wants_host, self.wants_open, self.last_event_id, logins=self.wants_logins, logs=self.wants_logs)
   }
+  self.handoff.wants_said = wants_of_path(path)
+  self.handoff.first_done = false
   let stream_account_epoch = self.current_account_epoch()
   let stream_link_uid_box : Array[Int] = [self.current_serving_link_uid()]
   let stream_cap : Option[WorkspaceCapability] = match self.auth {
@@ -1078,6 +1080,10 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           // (taken over from a stream open and heard: the records are current, its link stays as it was)
           self.handing_over = false
           self.last_stream_resumed = false
+          if self.link.state == "reconnecting" {
+            self.link.opened()
+            self.set_state(ConnectionState::Connected)
+          }
         } else {
           snapshotted[0] = !stream_resumed[0]
           self.last_stream_resumed = stream_resumed[0]
@@ -1091,6 +1097,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           on_conn()
           match self.woke.reports { Some(r) => r.fresh.opening.remove(self.station); None => () }
         }
+        // (its first round done: what it was wanted for meanwhile asked now, `reconcile_wants`)
+        self.handoff.first_done = true
+        self.reconcile_wants(rt)
         let memory = self.on_memory_event
         memory("live-rates-opened", base_codec::Json::Null)
         // Start mesh healthChange watcher only when NOT via Hub (`link.ts:1043-1058`, `#10279`).
@@ -1099,7 +1108,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           match self.woke.mesh_health_k {
             Some(hk) => {
               let hf = rt.fork_quiet_named("sse-health:" + self.station, fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                self.run_health_watch_k(hk, my_epoch, true, wk)
+                self.run_health_watch_k(rt, hk, my_epoch, true, wk)
               })
               local_health[0] = Some(hf)
               if self.stream_epoch == my_epoch {
@@ -1114,6 +1123,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         // restore Connected immediately without re-running initial snapshot / `on_connected`.
         self.link.opened()
         self.set_state(ConnectionState::Connected)
+        // (what it was wanted for meanwhile asked now)
+        self.reconcile_wants(rt)
       }
       match parser.feed(chunk) {
         wire::FeedResult::Ok(raw_evs) => {

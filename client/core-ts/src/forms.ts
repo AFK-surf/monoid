@@ -4,6 +4,7 @@
 // and tokens stay in memory), and goes as its UI does.
 import * as brand from "./brand.ts";
 import { conform } from "./conform.ts";
+import { readEnv } from "./agent-env.ts";
 import { CoreError } from "./error.ts";
 import * as format from "./format.ts";
 import { t } from "./i18n.ts";
@@ -1036,7 +1037,7 @@ const usesTextOf = present.usesText;
 const runtimeName = format.runtimeLabel;
 
 /// The runtimes a station runs only where its overview's `updates` lists them.
-const LISTED = ["dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx"];
+const LISTED = ["dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp"];
 
 /// The runtimes a station can run: Claude Code and Codex on any; DeepSeek Harness, Grok Build, Cursor, Devin, Hermes Agent,
 /// the Antigravity CLI and Pi each on one that lists its version (a station from before it does not, and is not offered it).
@@ -1169,7 +1170,7 @@ function planTile(runtime: string): J {
 /// the open platform's key beside it; Kimi Code has no tile of its own). xAI
 /// has a plan (SuperGrok) where the station runs Grok Build, Google one (its account signed in to) where it runs the
 /// Antigravity CLI; Cursor and Devin, last of the makers, where it runs them.
-export function groups(supported: string[] | null, runtimes: string[] = format.RUNTIMES, console = false, services: string[] = []): J[] {
+export function groups(supported: string[] | null, runtimes: string[] = format.RUNTIMES, console = false, services: string[] = [], canManageAcp = false): J[] {
   const listed = (id: string) => supported !== null && supported.includes(id);
   const out: J[] = [];
   for (const group of providers.GROUPS) {
@@ -1183,6 +1184,13 @@ export function groups(supported: string[] | null, runtimes: string[] = format.R
     if (group === "labs") for (const r of PLAN_ALONE) if (runtimes.includes(r)) tiles.push(planTile(r));
     if (group === "local") {
       for (const runtime of runtimes) {
+        if (runtime === "acp") {
+          if (canManageAcp) {
+            const uses = ["acp"];
+            tiles.push({ id: "acp-custom", name: t("core-views.flow.acp"), group: "local", mark: "acp", kind: "env", hasKey: false, hasPlan: false, runtime: "acp", endpointRequired: false, protocols: [], keyOptional: true, uses, usesText: usesTextOf(uses) });
+          }
+          continue;
+        }
         const uses = [runtime];
         tiles.push({ id: `env-${runtime}`, name: t("core-views.flow.env", { runtime: runtimeName(runtime) }), group: "local", kind: "env", hasKey: false, hasPlan: false, runtime, endpointRequired: false, protocols: [], keyOptional: true, uses, usesText: usesTextOf(uses) });
       }
@@ -1193,6 +1201,7 @@ export function groups(supported: string[] | null, runtimes: string[] = format.R
 }
 
 const consoleOf = (overview: J): boolean => get(overview, "consoleSignIn") === true;
+const canManageAcpOf = (overview: J): boolean => get(overview, "canManageAcp") === true;
 
 function servicesOf(overview: J): string[] {
   const list = get(overview, "profileServices");
@@ -1205,18 +1214,43 @@ function supportedOf(overview: J): string[] | null {
 }
 
 const findTile = (gs: J[], id: string): J => gs.flatMap((g) => arr(g.providers)).find((p) => p.id === id);
-const blank = () => ({ provider: "", method: "", endpoint: "", protocol: "", region: "", key: "", error: null, pending: false });
+const blank = () => ({ provider: "", method: "", endpoint: "", protocol: "", region: "", key: "", acpName: "", acpCommand: "", acpArgs: "", acpEnv: "", error: null, pending: false });
+
+function parseAcpEnv(raw: string): { env: Record<string, string>; error: string | null } {
+  if (raw.length > 8192) return { env: {}, error: t("station.profile.acpInvalidEnv") };
+  const { lines, errors } = readEnv(raw);
+  if (errors > 0) {
+    const bad = lines.find((l) => l.error);
+    return { env: {}, error: bad?.problem ?? t("core-misc.agentEnv.notPair") };
+  }
+  const env: Record<string, string> = {};
+  for (const line of raw.split("\n")) {
+    const clean = line.endsWith("\r") ? line.slice(0, -1) : line;
+    const rest = clean.trimStart();
+    if (rest === "" || rest.startsWith("#")) continue;
+    const pair = rest.replace(/^export\s+/, "");
+    const at = pair.indexOf("=");
+    if (at <= 0) continue;
+    const key = pair.slice(0, at).trim();
+    let val = pair.slice(at + 1).trim();
+    if (val.length >= 2 && (val[0] === '"' || val[0] === "'") && val.at(-1) === val[0]) val = val.slice(1, -1);
+    env[key] = val;
+  }
+  return { env, error: null };
+}
 
 function profileView(station: string, draft: J, overview: J, manages = false, rev = 1): J {
   const runtimes = stationRuntimes(overview);
-  const gs = groups(supportedOf(overview), runtimes, consoleOf(overview), servicesOf(overview));
+  const gs = groups(supportedOf(overview), runtimes, consoleOf(overview), servicesOf(overview), canManageAcpOf(overview));
   const tile = typeof draft.provider === "string" ? findTile(gs, draft.provider) : undefined;
   const chosen = typeof draft.method === "string" && draft.method !== "" ? draft.method : null;
   // (Kiro's plan alone says no way to sign in: its ways are asked)
   const method = tile !== undefined && kiroPlan(tile) && kiroWay(chosen) === undefined ? null : chosen;
   const out: J = {
     step: "pick", station, title: t("core-views.flow.pick"), hint: t("core-views.flow.pick_hint"), groups: gs, tile: tile ?? null, method, choices: [], showEndpoint: false,
-    endpoint: draft.endpoint ?? null, protocols: [], regions: [], region: null, showKey: false, key: draft.key ?? null, keyLabel: "", canSubmit: false, pending: draft.pending === true,
+    endpoint: draft.endpoint ?? null, protocols: [], regions: [], region: null, showKey: false, key: draft.key ?? null, keyLabel: "",
+    showAcp: false, acpName: str(draft.acpName), acpCommand: str(draft.acpCommand), acpArgs: str(draft.acpArgs), acpEnv: str(draft.acpEnv), acpHint: null,
+    canSubmit: false, pending: draft.pending === true,
     submitLabel: "", usesLine: "", error: draft.error ?? null, signIn: null, rev,
   };
   if (tile === undefined) return out;
@@ -1311,6 +1345,22 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
     else out.signIn = signInFor(runtime);
     return out;
   }
+  if (tile.id === "acp-custom") {
+    const cmd = str(draft.acpCommand);
+    const cmdOk = cmd.trim() !== "" && !/[\r\n\0]/.test(cmd);
+    const parsedEnv = parseAcpEnv(str(draft.acpEnv));
+    out.showAcp = true;
+    out.acpName = str(draft.acpName);
+    out.acpCommand = cmd;
+    out.acpArgs = str(draft.acpArgs);
+    out.acpEnv = str(draft.acpEnv);
+    out.acpHint = t("core-views.flow.acp_hint");
+    out.usesLine = t("core-views.flow.uses", { uses: runtimeName("acp") });
+    out.canSubmit = draft.pending !== true && cmdOk && parsedEnv.error === null;
+    if (out.error === null && parsedEnv.error !== null) out.error = parsedEnv.error;
+    out.submitLabel = t("core-views.flow.verify_add");
+    return out;
+  }
   if (kind === "env") {
     out.usesLine = t("core-views.flow.uses", { uses: runtimeName(runtime) });
     out.canSubmit = draft.pending !== true;
@@ -1401,7 +1451,7 @@ export class ProfileFlows {
       const o = overviewOf(this.#store, station);
       const runtimes = stationRuntimes(o);
       const ultra = stationUltraRuntimes(o, runtimes);
-      const gs = groups(supportedOf(o), runtimes, consoleOf(o), servicesOf(o));
+      const gs = groups(supportedOf(o), runtimes, consoleOf(o), servicesOf(o), canManageAcpOf(o));
       if (!isObject(patch)) return null;
       if (typeof patch.provider === "string") {
         if (patch.provider === "") d.value = blank();
@@ -1424,7 +1474,14 @@ export class ProfileFlows {
         if (both && typeof d.value.method === "string" && d.value.method !== "") d.value.method = "";
         else d.value = blank();
       }
-      for (const field of ["endpoint", "protocol", "region", "key"]) {
+      const acpUtf8 = new TextEncoder();
+      const acpLimits: Record<string, number> = { acpName: 256, acpCommand: 1024, acpArgs: 2048, acpEnv: 8192 };
+      for (const field of ["acpName", "acpCommand", "acpArgs", "acpEnv"]) {
+        if (typeof patch[field] === "string" && acpUtf8.encode(patch[field]).length > acpLimits[field]) {
+          throw CoreError.invalid(t("core-views.flow.incomplete"));
+        }
+      }
+      for (const field of ["endpoint", "protocol", "region", "key", "acpName", "acpCommand", "acpArgs", "acpEnv"]) {
         if (typeof patch[field] === "string") {
           d.value[field] = patch[field];
           d.value.error = null;
@@ -1451,6 +1508,20 @@ export class ProfileFlows {
     const kind = str(tile.kind, "api-provider");
     let input: J;
     if (shown.method === "vertex") input = { access: { kind: "api-provider", provider: "google-vertex", key: str(d.value.key).trim() } };
+    else if (tile.id === "acp-custom") {
+      const name = str(d.value.acpName).trim();
+      const command = str(d.value.acpCommand).trim();
+      const args = str(d.value.acpArgs).split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
+      const parsedEnv = parseAcpEnv(str(d.value.acpEnv));
+      if (parsedEnv.error !== null) throw CoreError.invalid(parsedEnv.error);
+      input = {
+        runtime: "acp",
+        ...(name !== "" ? { name } : {}),
+        access: { kind: "env" },
+        acp: { command, args },
+        ...(Object.keys(parsedEnv.env).length > 0 ? { env: parsedEnv.env } : {}),
+      };
+    }
     else if (kind === "env") input = { runtime: tile.runtime ?? null, access: { kind: "env" } };
     else {
       const access: J = { kind };

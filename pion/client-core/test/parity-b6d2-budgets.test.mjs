@@ -278,10 +278,10 @@ test("real-size first frames, subscribed changes, and kept subscriptions fit the
   assert.deepEqual([...new Set([...registry.matchAll(/name == "([^"]+)"/g)].map(m => m[1]))].sort(), [...corpus.topics].sort());
   const changing = new Set(["live", ...changed.map(c => c.name)]);
   assert.deepEqual(Object.keys(corpus.still).sort(), Object.keys(asked).filter(n => !changing.has(n)).sort());
-  assert.equal(Object.keys(asked).length, 92);
+  assert.equal(Object.keys(asked).length, 93);
   assert.deepEqual(Object.keys(first).sort(), Object.keys(asked).sort());
-  assert.equal(causes.length, 44);
-  assert.equal(changed.length, 146);
+  assert.equal(causes.length, 45);
+  assert.equal(changed.length, 147);
   const replay = (name, base, next = [], keep = false) =>
     rpc("budget.replay", { topic: asked[name], first: values[base], next: next.map(i => values[i]), keep });
   for (const [name, base] of Object.entries(first)) {
@@ -1388,11 +1388,18 @@ test("opening after legacy writes derives only their rows and keeps the next ope
     put("new", 0, null, { title: "New", tags: ["current"], agents: [{ key: "agent", process: "running", watch: { names: ["CI"] } }] });
     put("hidden", 0, 1, { title: "Hidden", hidden: true });
     put("archived", 1, null, { title: "Old", archived: { at: 9, by: "manual" } });
+    // An older `made = 1` core opening the database recreates `chat_unmade` with its version-bound predicate;
+    // reopening with the current core drops it, clears `meta['chat_made']` (P1-2), and converges all 3 rows.
+    sql.exec("DROP INDEX chat_unmade; CREATE INDEX chat_unmade ON chat (made) WHERE made IS NULL OR made NOT IN (1, -1)");
     assert.equal(sql.all("SELECT count(*) FROM chat WHERE " + unmade)[0][0], 3);
     const repaired = [];
     const observed = { ...sql, all(q, params) {
       const rows = sql.all(q, params);
-      if (/SELECT rowid, json_extract\(json, '\$\.agents'\)/.test(q)) repaired.push(...rows);
+      if (/SELECT rowid,.*json_extract\(json, '\$\.agents'\)/.test(q)) {
+        for (const r of rows) {
+          if (r.length === 2 || (r[4] !== 5 && r[4] !== -5)) repaired.push(r);
+        }
+      }
       return rows;
     } };
     await pion.call(observed, "l5real.initPionDb", {});
@@ -1403,7 +1410,8 @@ test("opening after legacy writes derives only their rows and keeps the next ope
     ]);
     assert.deepEqual(sql.all("SELECT session,id FROM chat_agent"), [["agent","new"]]);
     assert.deepEqual(sql.all("SELECT tag,state,watched FROM chat_tag"), [["current","run",1]]);
-    assert.match(sql.all("EXPLAIN QUERY PLAN SELECT 1 FROM chat WHERE " + unmade + " LIMIT 1")[0][3], /COVERING INDEX chat_unmade/);
+    await pion.call(sql, "l5real.maint", {});
+    assert.match(sql.all("EXPLAIN QUERY PLAN SELECT 1 FROM chat WHERE made IS NULL LIMIT 1")[0][3], /COVERING INDEX chat_unmade/);
     const next = await open();
     assert.equal(next.count.writes, 0);
     assert.equal(next.count.transactions, 0);

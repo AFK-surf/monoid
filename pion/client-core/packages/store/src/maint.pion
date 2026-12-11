@@ -231,7 +231,7 @@ fn maint_ascii_lower(s : String) -> String {
   sb.to_string()
 }
 
-fn maint_failed(e : shell::ShellError) -> MaintStepped {
+pub fn maint_failed(e : shell::ShellError) -> MaintStepped {
   MaintStepped::Failed(maint_error_kind(e.message))
 }
 
@@ -348,6 +348,11 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
       return db.exec(l.1)
     }
   }
+  if name == "entry_edit" {
+    let res = db.exec(sql_entry_edit_index())
+    match res { sql::SqlResult::Ok(_) => db.indexes_later.remove("entry_edit"); _ => () }
+    return res
+  }
   if name == "entry_person" {
     let was = match db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -376,6 +381,9 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
   if name == THREAD_UNREAD_NAME {
     return db.exec(THREAD_UNREAD)
   }
+  if name == "slack_said_user" {
+    return db.exec(SLACK_SAID_USER_DDL)
+  }
   sql::SqlResult::Ok(())
 }
 
@@ -402,6 +410,7 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
     }
   }
   if has_table("entry") {
+    if !has_index("entry_edit") { out.push("entry_edit") }
     match db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'") {
       sql::SqlResult::Ok(rows) => if rows.length() == 0 || !sql_entry_person_current(sql::col_text(rows[0], 0)) { out.push("entry_person") }
       sql::SqlResult::Err(_) => ()
@@ -411,13 +420,101 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
     if !has_index("said_station_at") { out.push("said_station_at") }
     if !has_index("said_at") { out.push("said_at") }
   }
-  if has_slack_said(db) && !has_index("slack_said_at") {
-    out.push("slack_said_at")
+  if has_slack_said(db) {
+    if !has_index("slack_said_at") { out.push("slack_said_at") }
+    if has_slack_who(db) && !has_index("slack_said_user") { out.push("slack_said_user") }
   }
   if has_table("thread") && !has_index(THREAD_UNREAD_NAME) {
     out.push(THREAD_UNREAD_NAME)
   }
   out
+}
+
+/// Whether `chat.derive` has work left (either `meta['chat_made'] != '5'` or unmade rows exist).
+pub fn maint_chat_derive_needed(db : sql::Sql) -> Bool {
+  let made = match db.all("SELECT value FROM meta WHERE key = ? LIMIT 1", params=[base_codec::json_str(CHAT_MADE_KEY)]) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => Some(sql::col_text(rows[0], 0))
+    _ => None
+  }
+  if made != Some("5") {
+    return true
+  }
+  if db.indexes_later.contains("chat_unmade") {
+    return true
+  }
+  match db.all("SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1") {
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+/// One paginated step of `chat.derive` (`schema.ts` `deriveChatStep`).
+pub fn maint_chat_derive(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  maint_stepped_of(
+    maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { derive_chat_step_in(d, n) }),
+    fn(more : Bool) -> Bool { more },
+  )
+}
+
+/// Whether `said.fill` is pending (`meta['said_fill']` present).
+pub fn maint_said_fill_pending(db : sql::Sql) -> Bool {
+  match db.all("SELECT 1 FROM meta WHERE key = ?", params=[base_codec::json_str(SAID_FILL_KEY)]) {
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+/// One paginated step of `said.fill` (`schema.ts` `saidFillStep`).
+pub fn maint_said_fill(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  maint_stepped_of(
+    maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { said_fill_step_in(d, n) }),
+    fn(more : Bool) -> Bool { more },
+  )
+}
+
+pub fn maint_slack_fill_pending(db : sql::Sql) -> Bool {
+  match db.all("SELECT 1 FROM meta WHERE key = ?", params=[base_codec::json_str(SLACK_FILL_KEY)]) {
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+pub fn maint_slack_who_pending(db : sql::Sql) -> Bool {
+  match db.all("SELECT 1 FROM meta WHERE key = ?", params=[base_codec::json_str(SLACK_WHO_FILL_KEY)]) {
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+pub fn maint_slack_identity_pending(db : sql::Sql) -> Bool {
+  match db.all("SELECT 1 FROM meta WHERE key = ?", params=[base_codec::json_str(SLACK_IDENTITY_FILL_KEY)]) {
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+pub fn maint_slack_fill(db : sql::Sql, b : Option[sql::Budget], n : Int, read : (Int, base_codec::Json) -> SlackRead) -> (MaintStepped, Array[(String, String)]) {
+  let w = maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[(Bool, Array[(String, String)])] { slack_fill_step_in(d, n, read) })
+  match w {
+    sql::Within::Done((more, changed)) => (MaintStepped::More(more), changed)
+    sql::Within::Out(_) => (MaintStepped::Out, [])
+    sql::Within::Refused(why) => (MaintStepped::Refused(why), [])
+    sql::Within::Failed(e) => (maint_failed(e), [])
+  }
+}
+
+pub fn maint_slack_who(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  maint_stepped_of(
+    maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { slack_who_fill_step_in(d, n) }),
+    fn(more : Bool) -> Bool { more },
+  )
+}
+
+pub fn maint_slack_identity(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  maint_stepped_of(
+    maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { slack_identity_fill_step_in(d, n) }),
+    fn(more : Bool) -> Bool { more },
+  )
 }
 
 /// Whether `chat_agent` and `chat_tag` are marked to be made again (`CHAT_REMAKE` in `meta`).
@@ -428,19 +525,11 @@ pub fn maint_remake_marked(db : sql::Sql) -> Bool {
   }
 }
 
-/// `chat_agent` and `chat_tag` made again whole, the `meta` mark gone with it (account.ts `#remakeStep`).
-pub fn maint_remake(db : sql::Sql, b : Option[sql::Budget]) -> MaintStepped {
+/// One paginated step of `chat.remake` (account.ts `#remakeStep`).
+pub fn maint_remake(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
   maint_stepped_of(
-    maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] {
-      for stmt in ["DELETE FROM chat_agent", sql_chat_agent_refill(), "DELETE FROM chat_tag", sql_chat_tag_refill()] {
-        match d.exec(stmt) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
-      }
-      match d.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(CHAT_REMAKE)]) {
-        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-      }
-    }),
-    fn(_ : Unit) -> Bool { false },
+    maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { remake_chat_tags_step_in(d, n) }),
+    fn(more : Bool) -> Bool { more },
   )
 }
 

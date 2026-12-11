@@ -10,6 +10,7 @@ import { OVERVIEW_CHAT, OVERVIEW_PROFILED, OVERVIEW_SETTINGS, ROOM_BACK_PAGES } 
 import { CLOSED_JOBS_KEPT } from "./db/jobs.ts";
 import { Maint, type MaintEvent, type Quiet, type Task, errorKind, keptKey, keptOf, specOf } from "./db/maintenance.ts";
 import { AccountDb, LIST_OF, MD_SHOWN_EVERY, foundOf, type ChatFound, type Changes, type Derive, type HeadRow, type ListKind, type LogTable, type MdPut, type MovedTo, type RowChange, frozen } from "./db/account.ts";
+import type { ChatFindHit, ChatFindMaker } from "./db/chat-find.ts";
 import type { SharedMarkKind, SharedMarksSnapshot, SharedMeta, SharedSyncTags } from "./db/chats.ts";
 import type { SyncTagRecord } from "./db/docs.ts";
 import { KEPT as BESIDE, type AnyKept, type Kept, type Maker, type Owner } from "./db/kept.ts";
@@ -35,6 +36,7 @@ import type { Runner } from "./runtime.ts";
 import { equal, get, isObject, parseJson, toJsonBytes, u64 } from "./util.ts";
 import { readingsOf } from "./overview-readings.ts";
 import * as model from "./shapes/model.ts";
+import { mergeModelPatches, modelReplacements, type ModelPatch } from "./profile-model-edits.ts";
 import { worded, type SharedSidecar, type Words } from "./chat-row.ts";
 import { rowWords, type Marks as StationMarks } from "./station/rows-made.ts";
 import { ofAddress } from "./workspace.ts";
@@ -760,7 +762,7 @@ export class Data {
   /// shown of them, made again only as either moves.
   readonly #readings = new Map<string, Readonly<Record<string, unknown>>>();
   readonly #readingsShown = new Map<string, { kept: unknown; readings: unknown; shown: unknown }>();
-  readonly #modelEdits = new Map<string, { models?: unknown; disabledModels?: unknown; changed: unknown[] }>();
+  readonly #modelEdits = new Map<string, readonly ModelPatch[]>();
   /// How the views make what is kept beside a record (makes; db/kept.ts).
   readonly #makers = new Map<AnyKept, Maker<unknown>>();
   /// Sign-ins for new profiles as their station answered a step of them (`login.new`, `login.code`), by station and
@@ -2009,42 +2011,8 @@ export class Data {
     if (topic.topic === "overview" && isObject(value) && Array.isArray(value.profiles)) {
       for (const p of value.profiles) {
         if (!isObject(p)) continue;
-        const edit = this.#modelEdits.get(join([String(topic.station), typeof p.id === "string" ? p.id : ""]));
-        if (edit) {
-          p.modelsSaving = edit.changed as never;
-          const wasNamed: unknown[] = Array.isArray(p.named) ? p.named : [];
-          const wasDisabled: unknown[] = Array.isArray(p.disabledModels) ? p.disabledModels : [];
-          const nextNamed: unknown[] = edit.models !== undefined ? (Array.isArray(edit.models) ? edit.models : []) : wasNamed;
-          const nextDisabled: unknown[] = edit.disabledModels !== undefined ? (Array.isArray(edit.disabledModels) ? edit.disabledModels : []) : wasDisabled;
-          if (edit.models !== undefined) p.named = nextNamed as never;
-          if (edit.disabledModels !== undefined) {
-            if (nextDisabled.length > 0) p.disabledModels = nextDisabled as never;
-            else delete p.disabledModels;
-          }
-          const baseRest = (Array.isArray(p.models) ? p.models : []).filter((m) => !wasNamed.some((x) => equal(x, m)));
-          const removedNamedKeys = new Set(
-            wasNamed
-              .filter((x): x is string => typeof x === "string" && !nextNamed.some((n) => typeof n === "string" && model.same(n, x)))
-              .map(model.key),
-          );
-          const keptWasDisabled = wasDisabled.filter((m) => !(typeof m === "string" && removedNamedKeys.has(model.key(m))));
-          const checkModels = isObject(p.check) && Array.isArray(p.check.models) ? p.check.models : [];
-          const pool = [...nextNamed, ...baseRest, ...keptWasDisabled, ...checkModels];
-          const seen = new Set<string>();
-          const disKeys = new Set(nextDisabled.filter((m): m is string => typeof m === "string").map(model.key));
-          const merged: unknown[] = [];
-          for (const m of pool) {
-            if (typeof m === "string") {
-              const k = model.key(m);
-              if (seen.has(k) || disKeys.has(k)) continue;
-              seen.add(k);
-              merged.push(m);
-            } else if (!merged.some((x) => equal(x, m))) {
-              merged.push(m);
-            }
-          }
-          p.models = merged as never;
-        }
+        this.#overlayProfileModels(String(topic.station), p);
+
       }
     }
     if (topic.topic === "overview" && isObject(value)) {
@@ -2058,6 +2026,63 @@ export class Data {
       }
     }
     return value;
+  }
+
+  #overlayProfileModels(station: string, p: Record<string, unknown>): void {
+    const patches = this.#modelEdits.get(join([station, typeof p.id === "string" ? p.id : ""]));
+    if (patches === undefined) return;
+    const edit: ModelPatch = {};
+    let profile: unknown = p;
+    for (const patch of patches) {
+      const next = modelReplacements(profile, patch);
+      Object.assign(edit, next);
+      profile = {
+        named: next.models ?? get(profile, "named"),
+        disabledModels: next.disabledModels ?? get(profile, "disabledModels"),
+      };
+    }
+    const changed = new Set<unknown>();
+    const wasNamed: unknown[] = Array.isArray(p.named) ? p.named : [];
+    const wasDisabled: unknown[] = Array.isArray(p.disabledModels) ? p.disabledModels : [];
+    const nextNamed: unknown[] = edit.models !== undefined ? (Array.isArray(edit.models) ? edit.models : []) : wasNamed;
+    const nextDisabled: unknown[] = edit.disabledModels !== undefined ? (Array.isArray(edit.disabledModels) ? edit.disabledModels : []) : wasDisabled;
+    const symmetric = (before: unknown[], after: unknown[]) => {
+      const was = new Set(before);
+      const next = new Set(after);
+      for (const m of was) if (!next.has(m)) changed.add(m);
+      for (const m of next) if (!was.has(m)) changed.add(m);
+    };
+    if (edit.models !== undefined) {
+      symmetric(wasNamed, nextNamed);
+      p.named = nextNamed as never;
+    }
+    if (edit.disabledModels !== undefined) {
+      symmetric(wasDisabled, nextDisabled);
+      if (nextDisabled.length > 0) p.disabledModels = nextDisabled as never;
+      else delete p.disabledModels;
+    }
+    p.modelsSaving = [...changed];
+    const wasNamedSet = new Set(wasNamed);
+    const baseRest = (Array.isArray(p.models) ? p.models : []).filter((m) => !wasNamedSet.has(m));
+    const namedKeys = new Set(nextNamed.filter((m): m is string => typeof m === "string").map(model.key));
+    const removedNamedKeys = new Set(wasNamed.filter((m): m is string => typeof m === "string").map(model.key).filter((k) => !namedKeys.has(k)));
+    const keptWasDisabled = wasDisabled.filter((m) => !(typeof m === "string" && removedNamedKeys.has(model.key(m))));
+    const checkModels = isObject(p.check) && Array.isArray(p.check.models) ? p.check.models : [];
+    const pool = [...nextNamed, ...baseRest, ...keptWasDisabled, ...checkModels];
+    const seen = new Set<string>();
+    const disKeys = new Set(nextDisabled.filter((m): m is string => typeof m === "string").map(model.key));
+    const merged: unknown[] = [];
+    for (const m of pool) {
+      if (typeof m === "string") {
+        const k = model.key(m);
+        if (seen.has(k) || disKeys.has(k)) continue;
+        seen.add(k);
+        merged.push(m);
+      } else if (!merged.some((x) => equal(x, m))) {
+        merged.push(m);
+      }
+    }
+    p.models = merged as never;
   }
 
   /// A step of a sign-in for a new profile as its station answered it (`job`), taken from the state `from` (one of them,
@@ -2084,24 +2109,14 @@ export class Data {
 
   beginModels(station: string, id: string, models?: unknown, disabledModels?: unknown): void {
     const key = join([station, id]);
-    const overview = this.#rawOverview({ topic: "overview", station });
-    const profile = isObject(overview) && Array.isArray(overview.profiles) ? overview.profiles.find((p) => isObject(p) && p.id === id) : undefined;
-    const prev = this.#modelEdits.get(key);
-    const nextModels = models !== undefined ? models : prev?.models;
-    const nextDisabled = disabledModels !== undefined ? disabledModels : prev?.disabledModels;
-    const has = (list: unknown[], m: unknown) => list.some((x) => equal(x, m));
-    const changed: unknown[] = [];
-    if (nextModels !== undefined) {
-      const before: unknown[] = isObject(profile) && Array.isArray(profile.named) ? profile.named : [];
-      const after: unknown[] = Array.isArray(nextModels) ? nextModels : [];
-      for (const m of [...before, ...after]) if (has(before, m) !== has(after, m) && !has(changed, m)) changed.push(m);
-    }
-    if (nextDisabled !== undefined) {
-      const before: unknown[] = isObject(profile) && Array.isArray(profile.disabledModels) ? profile.disabledModels : [];
-      const after: unknown[] = Array.isArray(nextDisabled) ? nextDisabled : [];
-      for (const m of [...before, ...after]) if (has(before, m) !== has(after, m) && !has(changed, m)) changed.push(m);
-    }
-    this.#modelEdits.set(key, { models: nextModels, disabledModels: nextDisabled, changed });
+    const patch = { ...(models === undefined ? {} : { models }), ...(disabledModels === undefined ? {} : { disabledModels }) };
+    this.showModelPatches(station, id, [mergeModelPatches(this.#modelEdits.get(key)?.[0] ?? {}, patch)]);
+  }
+
+  showModelPatches(station: string, id: string, patches: readonly ModelPatch[]): void {
+    const key = join([station, id]);
+    if (patches.length === 0) this.#modelEdits.delete(key);
+    else this.#modelEdits.set(key, patches);
     this.#tell({ topic: "overview", station });
     this.#tellQuery({ topic: "$overview-fit", station });
     this.#tellQuery({ topic: "$overview-chat", station });
@@ -2112,14 +2127,7 @@ export class Data {
   }
 
   endModels(station: string, id: string): void {
-    this.#modelEdits.delete(join([station, id]));
-    this.#tell({ topic: "overview", station });
-    this.#tellQuery({ topic: "$overview-fit", station });
-    this.#tellQuery({ topic: "$overview-chat", station });
-    this.#tellQuery({ topic: "$overview-profiles", station });
-    this.#tellQuery({ topic: "$overview-profiled", station });
-    this.#tellQuery({ topic: "$overview-connects", station });
-    this.#tellQuery({ topic: "$overview-settings", station });
+    this.showModelPatches(station, id, []);
   }
 
   /// A held topic's new value (read, or as an event left it). `confirmed`: it came from its source just now (else it
@@ -3153,6 +3161,236 @@ export class Data {
     return out;
   }
 
+  // ── generic chat-find engine (by words / recent, batch by id, batch by link) ──
+
+  #chatFind: { key: () => string; maker: ChatFindMaker; onSettled: () => void } | null = null;
+
+  /// Register the row maker and key for `chat_find` derivation; schedules `chat.find` on any already-open DB with rows left.
+  setChatFindMaker(key: () => string, maker: ChatFindMaker, onSettled: () => void): void {
+    this.#chatFind = { key, maker, onSettled };
+    const k = key();
+    for (const db of this.#dbs.values()) {
+      if (!db.readOnly && db.chatFind.hasLeft(db.sql, k)) {
+        this.maintain(db, db.chatFindTask(key, maker, onSettled));
+      }
+    }
+  }
+
+  #settleChatFind(db: AccountDb): { key: string; reading: boolean } | null {
+    const cf = this.#chatFind;
+    if (cf === null) return null;
+    const key = cf.key();
+    const left = db.chatFindSettle(key, cf.maker);
+    if (left) this.maintain(db, db.chatFindTask(cf.key, cf.maker, cf.onSettled));
+    return { key, reading: left };
+  }
+
+  /// Entry 1 (by words): ranked search over `chat_find` for `briefs`' stations, bounded by `limit`.
+  chatFindRanked(
+    briefs: readonly { address: string; name: string }[],
+    words: readonly string[],
+    exclude: string,
+    limit: number,
+    picker: boolean,
+    opened: readonly (readonly [string, string])[],
+    extraLeaveOut = 0,
+  ): { hits: ChatFindHit[]; reading: boolean } {
+    if (briefs.length === 0 || limit <= 0) return { hits: [], reading: false };
+    const byDb = new Map<AccountDb, { address: string; name: string }[]>();
+    for (const b of briefs) {
+      this.#readQuery({ topic: "chatRows", station: b.address });
+      const db = this.of(b.address);
+      if (db === undefined) continue;
+      let xs = byDb.get(db);
+      if (xs === undefined) {
+        xs = [];
+        byDb.set(db, xs);
+      }
+      xs.push(b);
+    }
+    let reading = false;
+    const hits: ChatFindHit[] = [];
+    for (const [db, dbBriefs] of byDb) {
+      const settled = this.#settleChatFind(db);
+      if (settled === null) continue;
+      if (settled.reading) reading = true;
+      for (const h of db.chatFind.ranked(
+        db.sql,
+        settled.key,
+        dbBriefs,
+        words,
+        exclude,
+        limit,
+        picker,
+        opened,
+        extraLeaveOut,
+        (st, id) => db.chatCached(st, id),
+        (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+      )) {
+        hits.push(h);
+      }
+    }
+    return { hits, reading };
+  }
+
+  /// Entry 1 (outside workspaces): bounded title-only search over `chat_find` for another workspace's stations.
+  chatFindOutside(
+    briefs: readonly { address: string; name: string }[],
+    words: readonly string[],
+    limit: number,
+    wsScope: string,
+    opened: readonly (readonly [string, string])[],
+  ): { shared: ChatFindHit[]; rest: ChatFindHit[]; reading: boolean } {
+    if (briefs.length === 0 || words.length === 0 || limit <= 0) return { shared: [], rest: [], reading: false };
+    const byDb = new Map<AccountDb, { address: string; name: string }[]>();
+    for (const b of briefs) {
+      this.#readQuery({ topic: "chatRows", station: b.address });
+      const db = this.of(b.address);
+      if (db === undefined) continue;
+      let xs = byDb.get(db);
+      if (xs === undefined) {
+        xs = [];
+        byDb.set(db, xs);
+      }
+      xs.push(b);
+    }
+    let reading = false;
+    const shared: ChatFindHit[] = [];
+    const rest: ChatFindHit[] = [];
+    for (const [db, dbBriefs] of byDb) {
+      const settled = this.#settleChatFind(db);
+      if (settled === null) continue;
+      if (settled.reading) reading = true;
+      const r = db.chatFind.outside(
+        db.sql,
+        settled.key,
+        dbBriefs,
+        words,
+        limit,
+        wsScope,
+        opened,
+        (st, id) => db.chatCached(st, id),
+        (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+      );
+      for (const h of r.shared) shared.push(h);
+      for (const h of r.rest) rest.push(h);
+    }
+    return { shared, rest, reading };
+  }
+
+  /// Entry 1 (recent / empty query): top `limit` chats in `last_active DESC` order leaving out `leaveOut` flags.
+  chatFindRecent(
+    stations: readonly string[],
+    exclude: string,
+    leaveOut: number,
+    limit: number,
+    opened: readonly (readonly [string, string])[] = [],
+  ): { hits: ChatFindHit[]; reading: boolean } {
+    if (stations.length === 0 || limit <= 0) return { hits: [], reading: false };
+    const byDb = new Map<AccountDb, string[]>();
+    for (const st of stations) {
+      this.#readQuery({ topic: "chatRows", station: st });
+      const db = this.of(st);
+      if (db === undefined) continue;
+      let xs = byDb.get(db);
+      if (xs === undefined) {
+        xs = [];
+        byDb.set(db, xs);
+      }
+      xs.push(st);
+    }
+    let reading = false;
+    const hits: ChatFindHit[] = [];
+    for (const [db, dbStations] of byDb) {
+      const settled = this.#settleChatFind(db);
+      if (settled === null) continue;
+      if (settled.reading) reading = true;
+      for (const h of db.chatFind.recent(
+        db.sql,
+        settled.key,
+        dbStations,
+        exclude,
+        leaveOut,
+        limit,
+        opened,
+        (st, id) => db.chatCached(st, id),
+        (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+      )) {
+        hits.push(h);
+      }
+    }
+    return { hits, reading };
+  }
+
+  /// Entry 2 (batch lookup by id): resolve many `(station, id)` pairs in one batched statement (`chatNamedMany`),
+  /// optionally falling back to `chatForSession` for secondary-agent session keys (`includeAgent`).
+  chatFindByIds(
+    targets: readonly (readonly [station: string, id: string])[],
+    opts?: { archivedRecords?: boolean; columnsOnly?: boolean; includeAgent?: boolean },
+  ): Map<string, { id: string; title: string | null; thread: number | undefined; archived: boolean; archivedMark: boolean; row?: unknown }> {
+    const out = new Map<string, { id: string; title: string | null; thread: number | undefined; archived: boolean; archivedMark: boolean; row?: unknown }>();
+    if (targets.length === 0) return out;
+    if (opts?.columnsOnly === true) {
+      const linked = this.chatLinkedMany(targets);
+      for (const [k, v] of linked) out.set(k, v);
+    } else {
+      const named = this.chatNamedMany(targets, { archivedRecords: opts?.archivedRecords ?? false });
+      for (const [k, v] of named) {
+        const raw = v.row as Record<string, unknown> | undefined;
+        out.set(k, {
+          id: v.id,
+          title: typeof raw?.title === "string" ? raw.title : v.title,
+          thread: typeof raw?.thread === "number" ? raw.thread : (v.thread ?? undefined),
+          archived: v.archived,
+          archivedMark: v.archived,
+          row: v.row,
+        });
+      }
+    }
+    if (opts?.includeAgent === true) {
+      for (const [st, id] of targets) {
+        const k = `${st}\u0001${id}`;
+        if (out.has(k)) continue;
+        const row = this.chatForSession(st, id) as Record<string, unknown> | undefined;
+        if (row !== undefined) {
+          out.set(k, {
+            id: typeof row.id === "string" ? row.id : id,
+            title: typeof row.title === "string" ? row.title : null,
+            thread: typeof row.thread === "number" ? row.thread : undefined,
+            archived: row.archived === true,
+            archivedMark: row.archived === true,
+            row,
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  /// Entry 3 (batch lookup by link): parse links via `parse`, batch-resolve via `chatFindByIds`, keyed by original link.
+  chatFindByLinks(
+    links: readonly string[],
+    parse: (link: string) => { station: string; id: string } | null,
+    opts?: { archivedRecords?: boolean; columnsOnly?: boolean; includeAgent?: boolean },
+  ): Map<string, { id: string; title: string | null; thread: number | undefined; archived: boolean; archivedMark: boolean; row?: unknown }> {
+    const out = new Map<string, { id: string; title: string | null; thread: number | undefined; archived: boolean; archivedMark: boolean; row?: unknown }>();
+    const parsed: [string, string, string][] = [];
+    const targets: [string, string][] = [];
+    for (const link of links) {
+      const p = parse(link);
+      if (p === null) continue;
+      parsed.push([link, p.station, p.id]);
+      targets.push([p.station, p.id]);
+    }
+    if (targets.length === 0) return out;
+    const found = this.chatFindByIds(targets, opts);
+    for (const [link, st, id] of parsed) {
+      const hit = found.get(`${st}\u0001${id}`);
+      if (hit !== undefined) out.set(link, hit);
+    }
+    return out;
+  }
+
   /// The chat a job's session is in (its job's row names none): the one its link names (as chatTitled finds it), else
   /// the first listed it is among the agents of (`chat_agent`: a chat's second agent's task); its id, its title,
   /// whether it is archived and the viewer's own, of their columns, no record read.
@@ -3278,15 +3516,24 @@ export class Data {
     return frozen(out);
   }
 
+  confirmedProfile(station: string, id: string): unknown {
+    return this.of(station)?.overviewProfile(station, id) ?? undefined;
+  }
+
+  overviewModelFields(station: string): unknown {
+    return this.of(station)?.overviewModelFields(station);
+  }
+
   /// Profile `id` of a station's overview (account.ts overviewProfile), alone: read in a computed, it is made again as
   /// the station's profiles change. Where the overview is shown with what is being done to it here (overlaid), that
   /// one of what is shown.
   overviewProfile(station: string, id: string): unknown {
     this.#readQuery({ topic: "$overview-profiles", station });
-    if (!this.#overlaid(station)) return this.of(station)?.overviewProfile(station, id);
-    const shown = this.shown({ topic: "overview", station });
-    const found = isObject(shown) && Array.isArray(shown.profiles) ? shown.profiles.find((p) => isObject(p) && p.id === id) : undefined;
-    return found === undefined ? undefined : frozen(found);
+    const profile = this.confirmedProfile(station, id);
+    if (!this.#modelEdits.has(join([station, id])) || !isObject(profile)) return profile;
+    const shown = { ...profile };
+    this.#overlayProfileModels(station, shown);
+    return frozen(shown);
   }
 
   /// What the workspace's profiles read of a station's overview (account.ts overviewProfiled, schema.ts
@@ -3623,7 +3870,13 @@ export class Data {
       },
     );
     this.#maints.set(db, maint);
-    for (const task of db.maintTasks()) maint.add(task);
+    for (const task of db.maintTasks()) {
+      if (task.name === "chat.find" && this.#chatFind !== null) continue;
+      maint.add(task);
+    }
+    if (this.#chatFind !== null && !db.readOnly && db.chatFind.hasLeft(db.sql, this.#chatFind.key())) {
+      maint.add(db.chatFindTask(this.#chatFind.key, this.#chatFind.maker, this.#chatFind.onSettled));
+    }
     this.#prune(db, maint);
     maint.add(db.vacuumTask());
     maint.add(db.trimTask(1));

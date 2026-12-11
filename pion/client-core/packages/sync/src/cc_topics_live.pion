@@ -327,22 +327,19 @@ fn ClientCore::evaluate_sessions_topic(self : ClientCore, id : Int64, topic : pr
 /// `views.ts` `chatTitleOfLink`: the title of a chat a link names (`here`: the history's station; none, `""`, for a
 /// link alone, as `history.tool` asks), as the device's lists have it (where it is now).
 pub fn ClientCore::chat_title_of_link(self : ClientCore, link : String, here : String) -> Option[String] {
-  let (station0, id) = match chat_link_target(link, here) { Some(x) => x; None => return None }
-  self.chat_title_at(views::resolve_station_now(self.db, station0), id)
+  match self.chat_find_by_links([link], here=here, columns_only=true, check_chats_key=true).get(link) {
+    Some(row) => match row.title {
+      Some(title) if title.length() > 0 => Some(title)
+      _ => Some(i18n::tr(self.lang, "core-views.new_chat"))
+    }
+    None => None
+  }
 }
 
 /// `views.ts` `#chatTitleAt`: the title of chat `id` of station `station` (where it is now) as its lists have it; none
 /// for one no list has, 新对话 for one never titled.
 pub fn ClientCore::chat_title_at(self : ClientCore, station : String, id : String) -> Option[String] {
-  // (the database holds every workspace's chats: one read only of a station the account may read now, confirmed)
-  if !self.can_read_workspace(present::choose_scope_of(station)) || !self.can_read_station(station) || !self.can_read_station_key(station, "chats:" + station) {
-    return None
-  }
-  let found = match store::chat_named_many(self.db, [(station, id)], false, columns_only=true) {
-    sql::SqlResult::Ok(rows) => rows.get(station + "\u{1}" + id)
-    sql::SqlResult::Err(_) => None
-  }
-  match found {
+  match self.chat_find_by_ids([(station, id)], columns_only=true, check_chats_key=true).get(station + "\u{1}" + id) {
     Some(row) => match row.title {
       Some(title) if title.length() > 0 => Some(title)
       _ => Some(i18n::tr(self.lang, "core-views.new_chat"))

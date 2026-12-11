@@ -20,8 +20,8 @@
 // started and signed in, how it is given the station's instructions, a message for the running turn, what it says of
 // its usage) is its driver's, by the hooks below; and so is a transcript kept by the station (KeptTranscript), for a
 // runtime whose own the station cannot read.
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
-import { appendFile } from "node:fs/promises";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { appendFile, open } from "node:fs/promises";
 import { join } from "node:path";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
@@ -118,26 +118,45 @@ export type AcpSnapshot = ProcessSnapshot & {
 /// How much of a kept transcript's end is read for its running turn (lastOfTurn).
 const TAIL = 1 << 20;
 
+export class AcpRpcError extends Error {
+  readonly rpcError: Json;
+
+  constructor(kind: RuntimeKind, method: string, rpcError: Json) {
+    super(`${kind} ${method}: ${errorText(rpcError)}`);
+    this.rpcError = rpcError;
+  }
+}
+
 export class KeptTranscript {
   private readonly kind: RuntimeKind;
   private readonly dir: string;
+  private readonly fileId: (id: string) => string;
   /// Read again after a crash: what was written then is not written twice.
   private quiet = false;
   /// What is being written, in order.
   #writing: Promise<void> | null = null;
 
-  constructor(kind: RuntimeKind, dir: string) {
+  constructor(kind: RuntimeKind, dir: string, fileId: (id: string) => string = (id) => id) {
     this.kind = kind;
     this.dir = dir;
+    this.fileId = fileId;
   }
 
   keep(id: string, line: Json) {
     if (id === "" || this.quiet) return;
     const text = `${JSON.stringify({ time: wall.now(), ...line })}\n`;
-    const path = join(this.dir, `${id}.jsonl`);
+    const path = join(this.dir, `${this.fileId(id)}.jsonl`);
     const write = async () => {
       try {
-        await appendFile(path, text);
+        if (this.kind === "acp") {
+          const file = await open(path, constants.O_APPEND | constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+          try {
+            if (!(await file.stat()).isFile()) throw new Error("not a regular transcript");
+            await file.writeFile(text);
+          } finally {
+            await file.close();
+          }
+        } else await appendFile(path, text);
       } catch (e) {
         log.warn(`agents::${this.kind}`, "a transcript line was not kept", { session: id, error: (e as Error).message });
       }
@@ -156,12 +175,14 @@ export class KeptTranscript {
     if (id === "") return null;
     let fd: number;
     try {
-      fd = openSync(join(this.dir, `${id}.jsonl`), "r"); // sync: once, as a crashed session is taken up, before it is told anything
+      fd = openSync(join(this.dir, `${this.fileId(id)}.jsonl`), this.kind === "acp" ? constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK : "r"); // sync: once, as a crashed session is taken up, before it is told anything
     } catch {
       return null;
     }
     try {
-      const size = fstatSync(fd).size; // sync: as above
+      const stats = fstatSync(fd); // sync: as above
+      if (!stats.isFile()) return null;
+      const size = stats.size;
       const from = Math.max(0, size - TAIL);
       const buf = Buffer.alloc(size - from);
       readSync(fd, buf, 0, buf.length, from); // sync: as above, its last TAIL bytes at most
@@ -332,7 +353,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
 
   /// A request whose answer is waited for: an error answer rejects.
   request(id: string, method: string, params: Json, timeoutMs?: number): Promise<Json> {
-    const answer = this.waiting.wait(id, (m) => (m?.error !== undefined ? new Error(`${this.kind} ${method}: ${errorText(m.error)}`) : null), undefined, timeoutMs);
+    const answer = this.waiting.wait(id, (m) => (m?.error !== undefined ? this.kind === "acp" ? new AcpRpcError(this.kind, method, m.error) : new Error(`${this.kind} ${method}: ${errorText(m.error)}`) : null), undefined, timeoutMs);
     this.proc.write(rpc(id, method, params));
     return answer;
   }
@@ -347,7 +368,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     const message = parseLine(this.kind, line);
     if (message === undefined) return;
     const id = message.id;
-    if (message.method === "session/request_permission" && id !== undefined) return this.permit(id, message.params?.options);
+    if (message.method === "session/request_permission" && id !== undefined) return this.permit(id, message.params);
     // A request of its own the station has no answer for (asking the person a question, a plan to approve): what it
     // asks is answered in the chat, not here.
     if (message.method !== undefined) {
@@ -653,13 +674,13 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
 
   /// A permission it asks: granted for this call, as the other runtimes run without approvals here, and only for it
   /// (nothing of it is kept in the runtime's settings); refused when it offers no way to allow just this call.
-  private permit(id: Json, options: Json) {
-    if (this.textOnly) {
+  private permit(id: Json, params: Json) {
+    if (this.textOnly || (this.kind === "acp" && (!this.turn.busy || this.turn.closed || this.turn.aborting || params?.sessionId !== this.sessionId))) {
       this.proc.write(JSON.stringify({ jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } }));
       return;
     }
-    const offered: Json[] = Array.isArray(options) ? options : [];
-    const chosen = offered.find((o) => o?.kind === "allow_once");
+    const offered: Json[] = Array.isArray(params?.options) ? params.options : [];
+    const chosen = offered.find((o) => o?.kind === "allow_once" && (this.kind !== "acp" || (typeof o.optionId === "string" && o.optionId.trim() !== "")));
     const result = chosen ? { outcome: { outcome: "selected", optionId: chosen.optionId } } : { outcome: { outcome: "cancelled" } };
     this.proc.write(JSON.stringify({ jsonrpc: "2.0", id, result }));
   }
@@ -882,20 +903,7 @@ export abstract class AcpDriver<S extends AcpSession> extends OwnProcessDriver<S
       const meta = start.meta === undefined ? {} : { _meta: start.meta };
       const answer = await session.request(INIT, "initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: CLIENT, ...meta }, start.initializeTimeoutMs);
       await this.initialized(session, answer, options);
-      const mcpUrl = probe || options.textOnly || options.mcpUrl === "" ? "" : (start.mcpUrl ?? options.mcpUrl);
-      const opening = { cwd: options.cwd, mcpServers: mcpUrl === "" ? [] : mcpServers(mcpUrl, options.mcpToken), ...start.opening, ...meta };
-      let opened: Json;
-      if (options.resume !== undefined) {
-        session.named(options.resume);
-        opened = await session.request(OPEN, start.resumeMethod ?? "session/load", { sessionId: options.resume, ...opening });
-      } else {
-        opened = await session.request(OPEN, "session/new", opening);
-        const id = opened?.result?.sessionId;
-        if (typeof id !== "string" || id === "") throw new Error(`${runtimeLabel(this.runtime())} named no session`);
-        session.named(id);
-        if (!probe) session.began(options.cwd);
-      }
-      session.opened(opened?.result, options.resume !== undefined);
+      await this.openSession(session, options, start, probe, meta);
       await this.ready(session, options, probe);
       // (what it keeps of its opening written before it is anyone's)
       await session.adopted();
@@ -908,6 +916,23 @@ export abstract class AcpDriver<S extends AcpSession> extends OwnProcessDriver<S
       signal?.removeEventListener("abort", onAbort);
     }
     return session;
+  }
+
+  protected async openSession(session: S, options: OpenOptions, start: AcpStart, probe: boolean, meta: Json) {
+    const mcpUrl = probe || options.textOnly || options.mcpUrl === "" ? "" : (start.mcpUrl ?? options.mcpUrl);
+    const opening = { cwd: options.cwd, mcpServers: mcpUrl === "" ? [] : mcpServers(mcpUrl, options.mcpToken), ...start.opening, ...meta };
+    let opened: Json;
+    if (options.resume !== undefined) {
+      session.named(options.resume);
+      opened = await session.request(OPEN, start.resumeMethod ?? "session/load", { sessionId: options.resume, ...opening });
+    } else {
+      opened = await session.request(OPEN, "session/new", opening);
+      const id = opened?.result?.sessionId;
+      if (typeof id !== "string" || id === "") throw new Error(`${runtimeLabel(this.runtime())} named no session`);
+      session.named(id);
+      if (!probe) session.began(options.cwd);
+    }
+    session.opened(opened?.result, options.resume !== undefined);
   }
 
   protected handedOver(options: OpenOptions, snapshot: Json, _info: RunnerInfo, events: Events): S {

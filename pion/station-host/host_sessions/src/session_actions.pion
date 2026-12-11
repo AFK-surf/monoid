@@ -255,7 +255,8 @@ fn finish_stopped(w : World, e : SessionEngine, db : sql_db::Db, data : String, 
 // model, effort or speed changed, that turn is stopped as by their stop, though what waits to be handed stays, and is
 // taken up again on the new run as it ends (`switched_go_on`). Whether one was.
 fn switch_now(db : sql_db::Db, owner : TurnOwner, key : String, before : base_codec::Json, after : base_codec::Json) -> Bool {
-  let mut changed = chosen_speed(before) != chosen_speed(after)
+  let mut changed = chosen_speed(before) != chosen_speed(after) ||
+  (field(after,"runtime") == "acp" && field(before,"profile") != field(after,"profile"))
   for name in ["runtime","model","effort"] {
     if base_codec::json_stringify(prop(before,name)) != base_codec::json_stringify(prop(after,name)) { changed = true }
   }

@@ -387,3 +387,85 @@ test("failed_profile_models_write_stops_showing_while_a_later_one_is_pending", a
     core.close();
   }
 });
+
+test("profile deltas coalesce independently behind a failed write and rebase on the latest overview", async () => {
+  const first = Deferred.makeUnsafe<void>();
+  let count = 0;
+  const sent: unknown[] = [];
+  const overviewOf = (named: string[], disabledModels: string[]) => ({
+    ...(base()["GET /overview"] as Record<string, unknown>), profileModelDelta: true, profileDisabledModels: true,
+    profiles: [{ id: "p1", runtime: "claude", models: ["m1", "m2", ...named].filter((m) => !disabledModels.includes(m)), named, disabledModels, check: { models: ["m1", "m2"] } }],
+  });
+  const { host, core } = await started({ ...base(), "GET /overview": overviewOf([], []) }, 0, (host) => {
+    const wire = new HostWire(host);
+    return {
+      request: (station, head, body) => head.method === "PUT" && head.path.endsWith("/profiles/p1") && count++ === 0
+        ? Effect.andThen(Deferred.await(first), wire.request(station, head, body))
+        : wire.request(station, head, body),
+    };
+  });
+  stationReplies(host, (req) => {
+    if (req.method !== "PUT" || !req.url.endsWith("/profiles/p1")) return undefined;
+    sent.push(JSON.parse(new TextDecoder().decode(req.body!)));
+    return sent.length === 1 ? status(500, { error: "first request refused" }) : overviewOf(["Custom/m3"], ["m2", "m3"]);
+  });
+  const ui = core.connect();
+  const put = (id: number, input: unknown) => call(core, ui, id, "profile.put", { station: "ws/st", id: "p1", input });
+  const shown = () => core.inner.data.overviewProfile("ws/st", "p1") as { named: string[]; disabledModels: string[] };
+  try {
+    put(10, { disableModels: ["m1"] });
+    await host.settle();
+    put(11, { addModels: ["Custom/m3"] });
+    put(12, { disableModels: ["m3", "m2"] });
+    put(13, { enableModels: ["MODEL/m2"] });
+    await host.settle();
+    core.inner.data.set({ topic: "overview", station: "ws/st" }, overviewOf([], ["m2"]));
+    // The pending enable of m2 wins over other devices until the station receives the second batch.
+    assert.deepEqual(shown().named, ["Custom/m3"]);
+    assert.deepEqual(shown().disabledModels, ["m1", "m3"]);
+    put(14, { disableModels: ["m2"] });
+    await host.settle();
+    assert.deepEqual(sent, []);
+    Deferred.doneUnsafe(first, Effect.void);
+    await host.settle();
+    assert.deepEqual(sent, [
+      { disableModels: ["m1"] },
+      { addModels: ["Custom/m3"], disableModels: ["m3", "m2"] },
+    ]);
+    assert.deepEqual(shown().named, ["Custom/m3"]);
+    assert.deepEqual(shown().disabledModels, ["m2", "m3"]);
+    const emitted = host.takeEmitted();
+    assert.ok("error" in answers(emitted, 10)!);
+    for (const id of [11, 12, 13, 14]) assert.ok("ok" in answers(emitted, id)!);
+  } finally {
+    Deferred.doneUnsafe(first, Effect.void);
+    await core.close();
+  }
+});
+
+test("an old station receives a compatible replacement up to 200 models and no oversized PUT", async () => {
+  const disabled = Array.from({ length: 199 }, (_, i) => "old-model-" + i);
+  const overviewOf = (disabledModels: string[]) => ({
+    ...(base()["GET /overview"] as Record<string, unknown>), profileDisabledModels: true,
+    profiles: [{ id: "p1", runtime: "claude", models: [], disabledModels }],
+  });
+  const { host, core } = await started({ ...base(), "GET /overview": overviewOf(disabled) });
+  const sent: unknown[] = [];
+  stationReplies(host, (req) => {
+    if (req.method !== "PUT" || !req.url.endsWith("/profiles/p1")) return undefined;
+    sent.push(JSON.parse(new TextDecoder().decode(req.body!)));
+    return overviewOf([...disabled, "new-model"]);
+  });
+  const ui = core.connect();
+  try {
+    call(core, ui, 1, "profile.put", { station: "ws/st", id: "p1", input: { disableModels: ["new-model"] } });
+    await host.settle();
+    assert.deepEqual(sent, [{ disabledModels: [...disabled, "new-model"].sort() }]);
+    call(core, ui, 2, "profile.put", { station: "ws/st", id: "p1", input: { disableModels: ["another-model"] } });
+    await host.settle();
+    assert.equal(sent.length, 1);
+    assert.ok("error" in answers(host.takeEmitted(), 2)!);
+  } finally {
+    await core.close();
+  }
+});

@@ -925,9 +925,17 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
   }
   let opened = if scope_ok && ws_scope.length() > 0 { self.refs_opened_in(ws_scope) } else { [] }
   let exclude = topic_text(topic, "exclude")
-  let state = self.search_chat_state(topic, ws_scope, briefs, messages > 0 && words.length() > 0, opened=opened, scope_ok=scope_ok)
-  let cached_hits = match self.search_picker_chat_matches(state, briefs, words, exclude, lim + 1, opened) {
-    sql::SqlResult::Ok(rows) => rows
+  let _ = self.search_chat_state(topic, ws_scope, messages > 0 && words.length() > 0)
+  let cached_hits = match self.search_picker_chat_matches(briefs, words, exclude, lim + 1, opened) {
+    sql::SqlResult::Ok(rows) => {
+      if self.station_searches.find_partial && self.station_searches.find_defer {
+        match self.router.active_sub_value(id) {
+          Some(prev) => return Some(protocol::CoreEvent::Value(id, prev, None))
+          None => ()
+        }
+      }
+      rows
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
   let active : Map[String, Int64] = Map::new()
@@ -971,9 +979,10 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
         found = present::cj_at(local, "messages")
         said = present::cj_at(j, "words")
       }
-      let value = base_codec::json_obj([
-        ("items", base_codec::json_arr(items)), ("words", said), ("messages", found),
-      ])
+      // (chats not ready to be found yet: what it lists may lack some, `cc_chat_find.pion`; always emitted as `ChatSearchView`'s default)
+      let reading = words.length() > 0 && self.chat_find_reading()
+      let fields = [("items", base_codec::json_arr(items)), ("words", said), ("messages", found), ("reading", base_codec::json_bool(reading))]
+      let value = base_codec::json_obj(fields)
       return Some(protocol::CoreEvent::Value(id, self.search_out(id, value, active), None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

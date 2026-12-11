@@ -62,6 +62,7 @@ const SPECS: Record<string, Spec> = {
   // (each account by its key: a station going down patches and moves only its rows, not the whole shifted tail)
   profiles: { fields: { items: items("key") } },
   // (a pool by its name: what one change of the accounts moves goes out as that pool's fields that moved)
+  profileModels: { fields: { items: items("id") } },
   profilesOverview: { fields: { pools: items("title") } },
   modelCache: { fields: { rows: items("key") } },
   // (each workspace's 待处理 by its chats: one coming, going or changing is that item alone, not the list again)

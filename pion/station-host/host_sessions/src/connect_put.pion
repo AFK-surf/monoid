@@ -475,6 +475,14 @@ fn model_efforts_for_connect(
   common_efforts_of(fallback_lists, runtime)
 }
 
+fn acp_connect_bindings_ok(bind : base_codec::Json) -> Bool {
+  let tiers = prop(prop(bind,"auto"),"tiers")
+  for run in [bind,prop(tiers,"low"),prop(tiers,"medium"),prop(tiers,"high")] {
+    if field(run,"runtime") == "acp" && acp_connect_profile(run).is_none() { return false }
+  }
+  true
+}
+
 // A connect's `bind` (or a Comma connect's `workerBind`) from what was given and what it had (`bindOf`): a runtime,
 // model, effort or profile(s) not given kept as they were (but what went with a runtime left), each checked against the
 // station's profiles. Never a `cwd`.
@@ -511,6 +519,15 @@ fn bind_of(cfg : base_codec::Json, words : host_upkeep::Words, bind : base_codec
   let profiles = match raw_profiles {
     Some(v) => list_of(v)
     None => match given_text(bind,"profile") { (true,Some(p)) => Some([p]); (true,None) => None; _ => if !moved { old_profiles } else { None } }
+  }
+  if runtime == "acp" {
+    match profiles {
+      Some(ids) if ids.length() == 1 => {
+        if raw_profiles is Some(Arr(xs)) && xs.length() != 1 { return Err(bad("An ACP connect must bind exactly one profile")) }
+        match given_text(bind,"profile") { (true,Some(id)) if id != ids[0] => return Err(bad("An ACP connect must bind exactly one profile")); _ => () }
+      }
+      _ => return Err(bad("An ACP connect must bind exactly one profile"))
+    }
   }
   let all = match prop(cfg,"profiles") { Arr(ps) => ps; _ => [] }
   if moved {
@@ -840,6 +857,8 @@ fn put_connect_entry(cfg : Array[(String,base_codec::Json)], asker : Asker, id :
     None => match old_worker { Some(ow) if kind == "comma" => next.push(("workerBind",ow)); _ => () }
   }
   match visibility_put(input,existing,asker)? { Some(v) => next.push(("defaultVisibility",base_codec::json_str(v))); None => () }
+  let next_json = base_codec::json_obj(next)
+  if !acp_connect_bindings_ok(bind) || !acp_connect_bindings_ok(prop(next_json,"workerBind")) { return Err(refusal(400,"An ACP connect must bind exactly one profile")) }
   let known : Array[String] = ["id","enabled","kind","mode","requireMention","createdBy","bind","workerBind","defaultVisibility","station","stations","autoStation",kind,old_kind]
   match existing {
     Obj(efs) => { for kv in efs { if !known.contains(kv.0) { next.push(kv) } } }

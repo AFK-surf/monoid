@@ -34,6 +34,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 /// Each work's managed objects made (`count`) and their bytes, the bytes of buffers grown (`backing`), and references
 /// counted up and down (`rc`), at most.
 const ALLOC_BUDGET = {
+  // The corpus now includes the model catalog and the pages refreshed after a model toggle.
   // (each +0.04% at most with `workspaceMarks`' items carrying a simple card's options, `MarkItem.options`, the first
   // eight of a workspace's (`QUICK_ITEMS`): what the attention page answers in its row with, sent, shaped and shown)
   // (json +32 objects, shape +5 and present, share rc up with the corpus made again after #11551: the workspaceWays
@@ -43,20 +44,24 @@ const ALLOC_BUDGET = {
   // (`InterruptedChat.{at,last,led}`), a sub-chat since when its turn runs (`OpenedChat.since`), and an agent's step
   // since when and when it last moved on (`live.activity.now.{since,lastProgressAt,lastProgressClock}`), on the
   // real-size pages that carry them)
-  json: { count: 1356540, bytes: 67638936, backing: 27384660, rc: 7918670 },
+  json: { count: 1367356, bytes: 68151192, backing: 27530370, rc: 7980785 },
   // (rc +2 with `WorkspaceWaysView.gitIdentity` declared: the one workspaceWays page puts its git identity through
-  // `GitIdentityShown` too, which it had sent unshaped; +188 with `mineAsk` on `VaultUseRequest` / `AskItem`)
-  shape: { count: 278180, bytes: 11237912, backing: 813496, rc: 3365371 },
+  // `GitIdentityShown` too, which it had sent unshaped; +188 with `mineAsk` on `VaultUseRequest` / `AskItem`;
+  // `ChatSearchView.reading` declared and emitted in the real-size corpus's chatSearch pages: each page
+  // parses/shapes/shares that one boolean field)
+  // (backing fell from 813,528 to 523,520 by sizing `sh_out_upto` to `min(fs.length() + 4, nf)` and skipping redundant
+  // `found[j]` writes in `shape_conform.pion`, keeping `shape` net-negative despite new optional ACP shape fields)
+  shape: { count: 279123, bytes: 11276000, backing: 526488, rc: 3380415 },
   // (backing up with pion 57380b7a (#556): a StringBuilder begins 64 bytes, not 32: 8,725 and 19,387 of them here,
   // +256 and +612 KB, made in no more allocations; never more held)
-  share: { count: 177638, bytes: 8255880, backing: 2821512, rc: 6416023 },
-  present: { count: 249186, bytes: 11154344, backing: 2745506, rc: 2957811 },
+  share: { count: 178671, bytes: 8304464, backing: 2831352, rc: 6479737 },
+  present: { count: 253056, bytes: 11328352, backing: 2796032, rc: 2994968 },
 };
 /// The shape a topic's value is sent through (`client/core-ts/src/shapes` `TOPIC_SHAPES`, its struct alone where it is
 /// an option of one); a topic not here is not shaped.
 const TOPIC_SHAPE = {
   station: "StationView", chats: "ChatsView", projects: "ProjectsView", project: "ProjectDetailView", tags: "TagsView",
-  chatRow: "ChatItem", profiles: "ProfilesView", profile: "WorkspaceProfile", profilesOverview: "ProfilesOverviewView",
+  chatRow: "ChatItem", profiles: "ProfilesView", profile: "WorkspaceProfile", profileModels: "ProfileModels", profilesOverview: "ProfilesOverviewView",
   modelCache: "ModelCacheView", connects: "ConnectsView", connect: "ConnectView", connectCandidates: "ConnectCandidates",
   newChat: "NewChatView", pick: "PickView", settings: "SettingsView", chat: "ChatView", chatJobs: "ChatJobsView",
   history: "HistoryView", agentCard: "AgentCardView", usage: "UsageView", usageWorkload: "UsageWorkloadView",
@@ -176,7 +181,7 @@ test("the core's hot steps over the real-size workspace's pages allocate no more
 
 test("every page is read, and every topic shaped is one the corpus asks", () => {
   const pages = pagesOf(loadRealSize());
-  assert.equal(pages.length, 94);
+  assert.equal(pages.length, 95);
   assert.ok(pages.reduce((n, p) => n + p.values.length, 0) > 250);
   const asked = new Set(pages.map((p) => p.topic));
   for (const topic of Object.keys(TOPIC_SHAPE)) assert.ok(asked.has(topic), `${topic} is never asked`);

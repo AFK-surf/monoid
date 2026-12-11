@@ -707,6 +707,17 @@ export class ChatsStore {
     return kept === null ? undefined : kept;
   }
 
+  /// A sidebar row by its id, from the in-memory cache alone (0 SQL reads).
+  chatCached(station: string, id: string): J {
+    const kept = this.#env.cache.get(K("chat", station, 0, id));
+    return kept !== undefined && kept !== null ? kept : undefined;
+  }
+
+  /// Parse and cache a sidebar row from its SQLite `json` + `unread` columns (0 extra SQL reads, stable object identity).
+  chatFromJson(station: string, id: string, json: string, unread: boolean): J {
+    return this.#chatRow(station, 0, id, json, unread ? 1 : 0);
+  }
+
   /// A sidebar row by its id.
   chat(station: string, id: string): J {
     // (a row kept by its key is the one in the database: written, it is kept anew; gone, let go)

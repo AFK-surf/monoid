@@ -564,6 +564,7 @@ fn fixture_reset() -> Unit {
   fx_api_credits.v = false
   fx_claude_max.v = false
   fx_colab_profiles.v = false
+  fx_acp_profile.v = false
   fx_colab_login.v = false
   fx_colab_chat.v = false
   fx_long_name.v = false
@@ -1145,6 +1146,8 @@ pub fn fixture_page(mode : String) -> String {
       fx.copy_shown = true
       up("", "settings/profile/ws1/st1/bx", 0)
     }
+    "settings-profile-model-catalog" => { fx_newest_models.v = "catalog" }
+    "settings-profile-model-catalog-large-series" => { fx_newest_models.v = "catalog-large-series" }
     "settings-profile-newest" | "settings-profile-newest-agy" => {
       fx_newest_models.v = if m == "settings-profile-newest-agy" { "agy" } else { "claude" }
       up("", "settings/profile/ws1/st1/cc", 0)
@@ -1253,6 +1256,7 @@ pub fn fixture_page(mode : String) -> String {
     }
     "settings-profile-codex-pro" => fx_api_credits.v = true
     "settings-profiles-colab" | "settings-profile-colab" => fx_colab_profiles.v = true
+    "settings-profile-acp" | "settings-new-profile-acp" => fx_acp_profile.v = true
     "settings-profile-colab-chat" => {
       fx_colab_profiles.v = true
       fx_colab_chat.v = true
@@ -1610,7 +1614,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-adb-second" => "adb:ws1/st2"
     "settings-profile-menu" | "settings-profile-lower" | "settings-profile-share" | "settings-profile-login" | "settings-profile-login-failed" | "settings-profile-login-station" | "settings-claude-token" | "settings-claude-token-seen" | "settings-claude-token-unread" | "settings-claude-token-login" =>
     "profile:ws1/st1#cc"
-    "settings-new-profile" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-offers" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways" | "settings-new-profile-google-code" | "settings-new-profile-google-plan" | "settings-new-profile-google-project" => "new-profile:ws1/st1"
+    "settings-new-profile" | "settings-new-profile-acp" | "settings-new-profile-acp-pick" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-offers" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways" | "settings-new-profile-google-code" | "settings-new-profile-google-plan" | "settings-new-profile-google-project" => "new-profile:ws1/st1"
     "settings-connect-menu" | "settings-connect-mode" => "connect:ws1/st1#k1"
     // (a down station's connect, as the stations up know it: its page, and taking it over)
     "settings-connect-offline" => "connect:ws1/st2#k-off"
@@ -1663,9 +1667,10 @@ pub fn fixture_page(mode : String) -> String {
     "settings-memory-copies" => "memory:ws1/st1"
     "settings-memories-copies" => "memories"
     "settings-memory-conflict" => "memory-doc:ws1/st1#"
-    "settings-profile" | "settings-profile-newest" | "settings-profile-newest-agy" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-workspaces-disabled" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
+    "settings-profile" | "settings-profile-model-catalog" | "settings-profile-model-catalog-large-series" | "settings-profile-newest" | "settings-profile-newest-agy" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-workspaces-disabled" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
     "profile:ws1/st1#cc"
     "settings-profile-key" | "settings-profile-move-key" => "profile:ws1/st1#k2"
+    "settings-profile-acp" => "profile:ws1/st1#acp1"
     "settings-profile-claude-max" => "profile:ws1/st1#cc"
     "settings-profile-codex-pro" => "profile:ws1/st1#cx"
     "settings-profile-colab" | "settings-profile-colab-chat" => "profile:ws1/st1#colab"
@@ -1770,6 +1775,9 @@ fn fx_profile(id : String, name : String, kind : String, tone : String, check : 
   // (settings-profile-newest…: its models a real account's, by series as the core lists them, for 只选最新)
   if id == "cc" && fx_newest_models.v != "" {
     let series = fx_newest_series(fx_newest_models.v)
+    if fx_newest_models.v.starts_with("catalog") {
+      p.set("name", str("OpenRouter"))
+    }
     let ids : Array[String] = []
     let names : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
     for s in series {
@@ -1867,6 +1875,9 @@ fn fx_profiles() -> Array[codec::Json] {
   if fx_colab_profiles.v {
     profiles.push(fx_profile("gp-colab", "lin@gmail.example", "subscription", "green", "可用", "agy", "Google", [("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str("lin@gmail.example")), ("planText", str("Ultra 5x")), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini")]))]))]))
     profiles.push(fx_profile("colab", "lin@colab.example", "service", "green", "可用", "colab", "Google Colab", [("runtime", codec::Json::Null), ("service", str("colab")), ("runtimes", codec::Json::Array([])), ("email", str("lin@colab.example")), ("access", obj([("kind", str("service")), ("key", str("")), ("service", str("colab")), ("login", codec::Json::True)])), ("providerName", str("Google Colab")), ("providerMark", str("colab")), ("signInProvider", str("Google Colab")), ("signInKind", str("colab")), ("kindText", str("Google Colab")), ("usesText", str("Google Colab GPU 算力")), ("planText", str("")), ("models", codec::Json::Array([])), ("available", codec::Json::Array([])), ("added", codec::Json::Array([])), ("series", codec::Json::Array([])), ("modelsText", str("")), ("canAddModel", codec::Json::False), ("decisionOnly", codec::Json::False), ("decisionModels", codec::Json::Array([])), ("usedBy", codec::Json::Array([])), ("share", codec::Json::Null), ("shareable", codec::Json::False), ("shareRefusal", str("Google Colab 算力账号仅保存在所属 station 上，不支持跨 station 分享")), ("check", obj([("state", str("ok")), ("detail", str("已登录，lin@colab.example")), ("models", codec::Json::Null), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))])), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([])), ("credits", obj([("hasCredits", codec::Json::True), ("unlimited", codec::Json::False), ("balance", str("2500.00 CU"))])), ("creditsText", str("2,500 CU")), ("detail", str("2 台运行中 · 24.70 CU/h")), ("machines", codec::Json::Array([fx_colab_first_machine(), obj([("id", str("gpu-g4-s-c3d4")), ("title", str("NVIDIA RTX PRO 6000 Blackwell")), ("note", str("G4 · 显存 96 GB · 不是这台 station 启动的")), ("usage", str("12.35 CU/h"))])])), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))]))]))
+  }
+  if fx_acp_profile.v {
+    profiles.push(fx_profile("acp1", "Internal ACP", "env", "green", "可用", "acp", "自定义 ACP Harness", [("runtime", str("acp")), ("runtimes", codec::Json::Array([str("acp")])), ("access", obj([("kind", str("env")), ("key", str("")), ("login", codec::Json::False)])), ("acp", obj([("command", str("/usr/local/bin/custom-acp")), ("args", codec::Json::Array([str("--acp"), str("--stdio")]))])), ("env", codec::Json::Array([obj([("key", str("ACP_API_KEY")), ("secret", codec::Json::True), ("value", str("••••"))]), obj([("key", str("ACP_ENDPOINT")), ("secret", codec::Json::False), ("value", str("••••"))])])), ("kindText", str("自定义 ACP Harness")), ("usesText", str("")), ("models", codec::Json::Array([])), ("available", codec::Json::Array([])), ("added", codec::Json::Array([])), ("series", codec::Json::Array([])), ("modelsText", str("")), ("canAddModel", codec::Json::True), ("share", codec::Json::Null), ("shareable", codec::Json::False), ("usedBy", codec::Json::Array([])), ("check", obj([("state", str("ok")), ("detail", str("已就绪 · Internal ACP v1.2")), ("models", codec::Json::Null), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))])), ("quota", obj([("state", str("unsupported")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]))
   }
   if fx.copy_shown {
     // Maple's Claude subscription borrowed here (share role user): its station pauses it (`enabled`), edits nothing else.
@@ -2521,7 +2532,7 @@ fn fx_station(address : String) -> codec::Json {
       obj([("path", str("东京中继")), ("via", str("relay")), ("rtt", obj([("text", str("42 ms")), ("level", str("ok"))])), ("rttHistory", codec::Json::Array([])), ("down", str("0 B/s")), ("up", str("0 B/s")), ("total", str("")), ("downTotal", str("212 MB")), ("upTotal", str("9.6 MB"))])
     } else {
       obj([("path", str("直连")), ("via", str("direct")), ("rtt", obj([("text", str("38 ms")), ("level", str("ok"))])), ("rttHistory", codec::Json::Array([])), ("down", str("1.4 MB/s")), ("up", str("96 KB/s")), ("total", str("")), ("downTotal", str("212 MB")), ("upTotal", str("9.6 MB"))])
-    })); out.push(("overview", obj(({ let joined : Array[(String, codec::Json)] = []; joined.push(("connects", codec::Json::Array([fx_connect("k1", "星火助手", "online", "在线", "multi-session")]))); joined.push(("profiles", codec::Json::Array(profiles))); joined.push(// a new profile's sign-in under way (settings-new-profile-login…)
+    })); out.push(("overview", obj(({ let joined : Array[(String, codec::Json)] = []; joined.push(("connects", codec::Json::Array([fx_connect("k1", "星火助手", "online", "在线", "multi-session")]))); joined.push(("profiles", codec::Json::Array(profiles))); if fx_acp_profile.v { joined.push(("canManageAcp", codec::Json::True)) }; joined.push(// a new profile's sign-in under way (settings-new-profile-login…)
       ("logins", if fx_colab_login.v {
         codec::Json::Array([obj([("id", str("login-new")), ("runtime", codec::Json::Null), ("service", str("colab")), ("job", obj([("profile", str("login-new")), ("runtime", codec::Json::Null), ("service", str("colab")), ("state", str("needs_code")), ("url", str("https://accounts.google.com/o/oauth2/v2/auth?client_id=1014160490159&scope=colaboratory")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None)), ("browser", codec::Json::True)]))])])
       } else if fx_google_login.v != "" {
@@ -3476,6 +3487,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       }
       Some(obj(({ let out : Array[(String, codec::Json)] = []; out.push(("manages", codec::Json::True)); out.push(("loading", codec::Json::False)); out.push(("canJoin", (if (!is_rig) { codec::Json::True } else { codec::Json::False }))); out.push(("workspaces", ws_items)); let src : Array[(String, codec::Json)] = station_ws_items; for item in src { out.push(item) }; out })),)
     }
+    "profileFlow" if mode == "settings-new-profile-acp" => Some(fx_profile_flow_acp())
     "profileFlow" if fx_colab_login.v => Some(fx_profile_flow_colab_login())
     "profileFlow" if mode == "settings-new-profile-google-colab-ways" => Some(fx_profile_flow_google_colab_ways())
     "profileFlow" if mode == "settings-new-profile-google-vertex-ways" => Some(fx_profile_flow_google_vertex_ways())
@@ -3485,7 +3497,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     Some(fx_profile_flow_anthropic_ways(fx.claude_token))
     "profileFlow" if fx.new_login => Some(fx_profile_flow_plan())
     "profileFlow" if fx.new_key => Some(fx_profile_flow_key())
-    "profileFlow" => Some(fx_profile_flow(hermes=mode == "settings-new-profile-hermes", colab=mode == "settings-new-profile-colab"))
+    "profileFlow" => Some(fx_profile_flow(hermes=mode == "settings-new-profile-hermes", colab=mode == "settings-new-profile-colab", acp=mode == "settings-new-profile-acp-pick"))
     "pick" if text(Some(codec::Json::Object(params)), "of").starts_with("session:") => Some(fx_session_pick())
     "connectFlow" if fx_connect_step.v == "commaBind" => Some(fx_comma_flow())
     "connectFlow" if fx_connect_step.v == "platformGroup" => Some(fx_group_flow("platform", mode))
@@ -4289,6 +4301,25 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       fx_changed()
       Some(Ok(obj([])))
     }
+    "profile.put" if collections::arr_iter(["enableModels", "disableModels", "addModels", "removeModels"]).any(fn(field_name) { has(field(p, "input"), field_name) }) => {
+      let pid = text(p, "id")
+      let input = field(p, "input")
+      let remove = strings(input, "removeModels")
+      let enable = strings(input, "enableModels")
+      let off = collections::arr_filter(fx.models_disabled.get(pid).unwrap_or([]), fn(m) { !enable.contains(m) && !remove.contains(m) })
+      for m in strings(input, "disableModels") {
+        if !off.contains(m) && !remove.contains(m) { off.push(m) }
+      }
+      fx.models_disabled.set(pid, off)
+      if pid == "cx" {
+        collections::arr_retain(fx.models_added, fn(m) { !remove.contains(m) })
+        for m in strings(input, "addModels") {
+          if !fx.models_added.contains(m) { fx.models_added.push(m) }
+        }
+      }
+      fx_changed()
+      Some(Ok(obj([])))
+    }
     "profile.put" if field(field(p, "input"), "disabledModels") is Some(codec::Json::Array(_)) || (text(p, "id") == "cx" && field(field(p, "input"), "models") is Some(codec::Json::Array(_))) => {
       let pid = text(p, "id")
       let input = field(p, "input")
@@ -4940,11 +4971,16 @@ fn fx_profile_flow_colab_login() -> codec::Json {
   obj([("step", str("connect")), ("station", str("ws1/st1")), ("title", str("连接 Google Colab")), ("hint", str("")), ("method", str("colab")), ("tile", obj([("id", str("google")), ("name", str("Google")), ("kind", str("api-provider")), ("runtime", str("agy")), ("service", str("colab")), ("mark", str("gemini"))])), ("signIn", obj([("service", str("colab")), ("provider", str("Google Colab")), ("kind", str("colab"))])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str("添加后可用于 Google Colab GPU 算力任务"))])
 }
 
+fn fx_profile_flow_acp() -> codec::Json {
+  obj([("step", str("connect")), ("station", str("ws1/st1")), ("title", str("连接 自定义 ACP Harness")), ("hint", str("")), ("method", str("key")), ("tile", obj([("id", str("acp-custom")), ("name", str("自定义 ACP Harness")), ("group", str("local")), ("kind", str("env")), ("runtime", str("acp")), ("mark", str("acp"))])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("showAcp", codec::Json::True), ("acpName", str("Internal ACP")), ("acpCommand", str("/usr/local/bin/custom-acp")), ("acpArgs", str("--acp\n--stdio")), ("acpEnv", str("ACP_API_KEY=sk-example-1234\nACP_ENDPOINT=https://acp.example.com")), ("acpHint", str("直接按参数数组启动（不经 Shell），仅本站主工作区管理员可配置。")), ("canSubmit", codec::Json::True), ("pending", codec::Json::False), ("submitLabel", str("验证并添加")), ("usesLine", str("添加后可用于：ACP"))])
+}
+
 ///|
 /// A new profile's draft at its first step (`profileFlow`): the providers by group.
-fn fx_profile_flow(hermes? : Bool, colab? : Bool) -> codec::Json {
+fn fx_profile_flow(hermes? : Bool, colab? : Bool, acp? : Bool) -> codec::Json {
   let hermes = match hermes { Some(v) => v, None => false }
   let colab = match colab { Some(v) => v, None => false }
+  let acp = match acp { Some(v) => v, None => false }
 
   let provider = fn(id : String, name : String, group : String, runtime : String, mark : String) {
     obj([("id", str(id)), ("name", str(name)), ("group", str(group)), ("kind", str("api-provider")), ("runtime", str(runtime)), ("mark", str(mark))])
@@ -4956,6 +4992,8 @@ fn fx_profile_flow(hermes? : Bool, colab? : Bool) -> codec::Json {
   let groups : Array[codec::Json] = [obj([("id", str("labs")), ("title", str("模型厂商")), ("providers", codec::Json::Array(labs_providers))]), obj([("id", str("gateways")), ("title", str("中转站")), ("providers", codec::Json::Array([provider("openrouter", "OpenRouter", "gateways", "", "openrouter"), provider("command-code", "Command Code", "gateways", "", "command-code"), provider("open-design", "Open Design", "gateways", "", "open-design")]))])]
   if hermes {
     groups.push(obj([("id", str("local")), ("title", str("自定义变量")), ("providers", codec::Json::Array([obj([("id", str("env-hermes")), ("name", str("Hermes Agent")), ("group", str("local")), ("kind", str("env")), ("runtime", str("hermes"))])]))]))
+  } else if acp {
+    groups.push(obj([("id", str("local")), ("title", str("本地")), ("providers", codec::Json::Array([obj([("id", str("acp-custom")), ("name", str("自定义 ACP Harness")), ("group", str("local")), ("kind", str("env")), ("runtime", str("acp")), ("mark", str("acp"))])]))]))
   }
   obj([("step", str("pick")), ("station", str("ws1/st1")), ("title", str("选择服务商")), ("hint", str("订阅和 API key 都在这里添加，选择服务商开始")), ("groups", codec::Json::Array(groups)), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
 }
@@ -5599,6 +5637,23 @@ fn fx_with_visibility(v : codec::Json, given : String) -> codec::Json {
 /// A real account's models by series, newest first, as the core's present.ts `series` lists them (each with the name
 /// the core gives it): `claude` a Claude subscription's fourteen, `agy` an Antigravity account's eleven.
 fn fx_newest_series(which : String) -> Array[(String, Array[(String, String)])] {
+  if which.starts_with("catalog") {
+    let groups : Array[(String, Array[(String, String)])] = []
+    let families = if which == "catalog-large-series" {
+      ["Atlas", "Cedar", "Lumen", "Maple"]
+    } else {
+      ["Atlas", "Birch", "Cedar", "Elm", "Lumen", "Maple", "Pine", "Willow"]
+    }
+    for family in families {
+      let series : Array[(String, String)] = []
+      let count = 334 / families.length() + (if groups.length() < 334 % families.length() { 1 } else { 0 })
+      for i in 1..<(count + 1) {
+        series.push(("openrouter/fixture-" + family + "-" + i.to_string(), family + " " + i.to_string()))
+      }
+      groups.push((family, series))
+    }
+    return groups
+  }
   if which == "agy" {
     [
       ("Opus", [("claude-opus-5-5", "Opus 5.5")]),

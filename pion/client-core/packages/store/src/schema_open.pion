@@ -3,7 +3,7 @@ import "sql"
 // Check names together. Data-derived tables still check the stored trigger definitions
 // and their backfill markers when all objects are present.
 fn schema_objects_sql() -> String {
-  "SELECT name, CASE WHEN (type = 'trigger' AND tbl_name = 'station') OR name IN ('entry_person','chat_row','station_fit','profile_row','chat_row_put','chat_row_set','chat_row_drop','profile_row_put','profile_row_set','profile_row_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') UNION ALL SELECT key, value FROM meta WHERE key IN ('kept chat_row','kept station_fit','kept profile_row','kept pc_accounts')"
+  "SELECT name, CASE WHEN (type = 'trigger' AND tbl_name = 'station') OR name IN ('entry_person','chat_row','station_fit','profile_row','chat_row_put','chat_row_set','chat_row_drop','profile_row_put','profile_row_set','profile_row_drop','chat_find','chat_find_recent','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') UNION ALL SELECT key, value FROM meta WHERE key IN ('kept chat_row','kept station_fit','kept profile_row','kept pc_accounts','kept chat_find','chat_made')"
 }
 
 fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResult[Unit] {
@@ -33,15 +33,24 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     Some(s) => sql_entry_person_current(s)
     None => false
   }
-  if missing(["said", "entry_edit", "said_put", "said_drop"]) ||
+  if missing(["said", "said_put", "said_drop"]) ||
   names.get("said_index").is_some() || names.get("said_index_put").is_some() ||
   names.get("said_index_drop").is_some() || names.get("said_index_set").is_some() {
-    match ensure_said(db) {
+    match ensure_said(db, defer_non_empty=true) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
-  } else if !entry_person_ok && table_is_empty(db, "SELECT 1 FROM entry WHERE station >= '' LIMIT 1") {
-    upgrade_entry_person(db)
+  } else {
+    if missing(["entry_edit"]) {
+      if table_is_empty(db, "SELECT 1 FROM entry WHERE station >= '' LIMIT 1") {
+        let _ = db.exec(sql_entry_edit_index())
+      } else {
+        db.indexes_later.set("entry_edit", true)
+      }
+    }
+    if !entry_person_ok && table_is_empty(db, "SELECT 1 FROM entry WHERE station >= '' LIMIT 1") {
+      upgrade_entry_person(db)
+    }
   }
   if missing(["moved"]) {
     match ensure_moved(db) {
@@ -83,7 +92,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   if !names.contains("chat_recent") {
     db.indexes_later.set("chat_recent", true)
   }
-  match ensure_chat_tag(db, later=true) {
+  match ensure_chat_tag(db, later=true, chat_made_meta=station_triggers.get(CHAT_MADE_KEY)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
@@ -104,6 +113,8 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     _ => ()
   }
   ensure_kept_rows(db, station_triggers)
+  // (what finds each chat, beside it: made in steps after the first views, `chat_find.pion`)
+  ensure_chat_find(db, station_triggers)
   // (this core's own kept accounts: a full disk still serves every page but an account's, which waits)
   let _ = ensure_pc_accounts(db, names, station_triggers.get("kept pc_accounts"))
   match ensure_log_bytes(db, tables_present=Some(!missing(["log_bytes", "log_bytes_done"]))) {

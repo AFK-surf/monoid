@@ -14,6 +14,7 @@ import "sql_db"
 struct SessionEventsState {
   mut seq : Int64
   mut reading : Bool
+  mut inflight_done : Option[Channel[SessionsOfDone]]
   mut inflight_cancel : Option[host_runtime::CancelToken]
   pending : Array[String]
   // Sessions removed while their read was out: what it brings back of them is dropped, or its `session` would take
@@ -22,7 +23,7 @@ struct SessionEventsState {
 }
 
 fn SessionEventsState::new() -> SessionEventsState {
-  SessionEventsState::{ seq: 0L, reading: false, inflight_cancel: None, pending: [], removed_inflight: [] }
+  SessionEventsState::{ seq: 0L, reading: false, inflight_done: None, inflight_cancel: None, pending: [], removed_inflight: [] }
 }
 
 pub struct SessionsOfDone {
@@ -30,6 +31,7 @@ pub struct SessionsOfDone {
   // Each session read and its summary, `[[key, summary], …]` (a session gone meanwhile left out: its
   // `session-removed` tells it); a string, as what crosses to the actor is.
   pub told : String
+  pub ok : Bool
 }
 
 struct SessionsOfJob {
@@ -39,40 +41,55 @@ struct SessionsOfJob {
   keys : ImmArray[String]
   seq : Int64
   box : host_runtime::Mailbox[Request]
+  reply : Channel[SessionsOfDone]
   cancel : host_runtime::CancelToken
 }
 
 // On the members' read lane's connection (`LaneJob::SessionsOf`).
 fn SessionsOfJob::execute(self : SessionsOfJob, conn : ReadConn, now_ms : Int64, bring : Option[BringBudget] = Some(BringBudget::whole())) -> Unit {
   let told : Array[base_codec::Json] = []
-  match Some(conn) {
-    Some(_) => {
-      let names : Map[String, String] = Map::new()
-      for pair in self.names {
-        names.set(pair.0, pair.1)
-      }
-      for key in self.keys {
-        let rep = answer_read_at_with_cancel(conn, self.data, names, "zh", "summary", [("key", base_codec::json_str(key))], now_ms, self.cancel, bring=bring)
-        if rep.status == 200 {
-          match base_codec::json_parse(rep.body) {
-            Ok(summary) => told.push(base_codec::json_arr([base_codec::json_str(key), summary]))
-            Err(_) => ()
-          }
+  let mut ok = true
+  let names : Map[String, String] = Map::new()
+  for pair in self.names {
+    names.set(pair.0, pair.1)
+  }
+  for key in self.keys {
+    if host_runtime::cancelled(self.cancel) {
+      ok = false
+      break
+    }
+    let rep = answer_read_at_with_cancel(conn, self.data, names, "zh", "summary", [("key", base_codec::json_str(key))], now_ms, self.cancel, bring=bring)
+    if host_runtime::cancelled(self.cancel) {
+      ok = false
+      break
+    }
+    if rep.status == 200 {
+      match base_codec::json_parse(rep.body) {
+        Ok(summary) => told.push(base_codec::json_arr([base_codec::json_str(key), summary]))
+        Err(_) => {
+          ok = false
+          break
         }
       }
+    } else if rep.status == 404 {
+      // Session deleted before summary read (`readops_views::summary_with` returns 404 `station.refused.chat.gone`).
+      continue
+    } else {
+      ok = false
+      break
     }
-    None => ()
   }
-  self.deliver(own_str(base_codec::json_stringify(base_codec::json_arr(told))))
+  self.deliver(own_str(base_codec::json_stringify(base_codec::json_arr(told))), ok)
 }
 
-fn SessionsOfJob::deliver(self : SessionsOfJob, told : String) -> Unit {
-  let _ = self.box.send(Request::SessionsOfRead(SessionsOfDone::{ seq: self.seq, told }))
+fn SessionsOfJob::deliver(self : SessionsOfJob, told : String, ok : Bool) -> Unit {
+  let _ = self.reply.send(SessionsOfDone::{ seq: self.seq, told: own_str(told), ok })
+  let _ = self.box.send(Request::SessionsOfRead(SessionsOfDone::{ seq: self.seq, told, ok }))
   wake()
 }
 
 fn SessionsOfJob::refuse(self : SessionsOfJob) -> Unit {
-  self.deliver("[]")
+  self.deliver("[]", false)
 }
 
 /// The sessions that changed, their summaries asked (one read in flight; what changes meanwhile waits for it).
@@ -109,6 +126,7 @@ fn MemberEvents::reset_sessions(self : MemberEvents) -> Unit {
     None => ()
   }
   st.inflight_cancel = None
+  st.inflight_done = None
   st.reading = false
   st.seq += 1L
   st.pending.clear()
@@ -157,6 +175,7 @@ fn MemberEvents::flush_sessions(self : MemberEvents) -> Unit {
     }
   }
   st.seq += 1L
+  let reply : Channel[SessionsOfDone] = Channel::new(1)
   let cancel = host_runtime::CancelToken::new()
   let job = SessionsOfJob::{
     data: own_str(self.data),
@@ -165,11 +184,13 @@ fn MemberEvents::flush_sessions(self : MemberEvents) -> Unit {
     keys: keys.to_imm(),
     seq: st.seq,
     box,
+    reply,
     cancel,
   }
   let taken = match member_read_lane_for(self.data) { Some(l) => l.submit(LaneJob::SessionsOf(job), quiet=true); None => false }
   if taken {
     st.reading = true
+    st.inflight_done = Some(reply)
     st.inflight_cancel = Some(cancel)
   } else {
     // (pool full or stopping: as a shared read refused, every stream told to read afresh, nothing let drift)
@@ -184,7 +205,12 @@ fn MemberEvents::sessions_read_done(self : MemberEvents, done : SessionsOfDone) 
     return
   }
   st.reading = false
+  st.inflight_done = None
   st.inflight_cancel = None
+  if !done.ok {
+    self.fail_shared()
+    return
+  }
   let rows = match base_codec::json_parse(done.told) {
     Ok(base_codec::Json::Arr(rows)) => rows
     _ => []

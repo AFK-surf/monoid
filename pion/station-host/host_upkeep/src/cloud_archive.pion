@@ -24,7 +24,6 @@ let CLOUD_EVICT_MOST : Int = 8
 let CLOUD_RECOVER_MOST : Int = 20000
 let CLOUD_RECOVER_AGAIN_MS : Int64 = 600000L
 let CLOUD_MANIFESTS_KEPT : Int = 32
-let CLOUD_AGY_DERIVED : Array[String] = [".system_generated/steps", ".system_generated/logs/chunks", "scratch"]
 
 struct CloudUpkeepResult {
   mut sealed : Int
@@ -203,22 +202,9 @@ fn ca_file_sha256(path : String) -> Result[(String, Int64), String] {
   Ok((hash.finalize_hex(), off))
 }
 
-fn ca_rm_tree_under(dir : String, real_root : String) -> Result[Unit, String] {
-  let kind = match ca_lstat_kind(dir)? { Some(k) => k; None => return Ok(()) }
-  let rdir = match station_sys::realpath(dir) { Some(r) => r; None => return Ok(()) }
-  if !within(rdir, real_root) { return Ok(()) }
-  if kind != "dir" {
-    let _ = station_sys::unlink(dir)
-    return Ok(())
-  }
-  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return Ok(()) }
-  for name in names { ca_rm_tree_under(dir + "/" + name, real_root)? }
-  let _ = station_sys::rmdir(dir)
-  Ok(())
-}
-
-/// Lists all regular files under `dir` confined to `real_root`; fail-closed on non-ENOENT errors or truncation.
-fn ca_files_under(dir : String, real_root : String) -> Result[Array[String], String] {
+/// Lists all regular files under `dir` confined to `real_root`, none under `skip`, which is not walked into nor counted;
+/// fail-closed on non-ENOENT errors or past `most` entries.
+fn ca_files_under(dir : String, real_root : String, skip : Array[String] = [], most : Int = 100000) -> Result[Array[String], String] {
   match ca_lstat_kind(dir)? {
     Some("dir") => ()
     _ => return Ok([])
@@ -234,9 +220,10 @@ fn ca_files_under(dir : String, real_root : String) -> Result[Array[String], Str
     let names = match station_sys::read_dir(here) { Some(ns) => ns; None => return Err("cannot read dir " + here) }
     names.sort()
     for name in names {
-      seen = seen + 1
-      if seen > 100000 { return Err("too many files to archive under " + dir) }
       let p = here + "/" + name
+      if skip.contains(p) { continue }
+      seen = seen + 1
+      if seen > most { return Err("too many files to archive under " + dir) }
       match ca_lstat_kind(p)? {
         Some("dir") => match station_sys::realpath(p) { Some(r) if within(r, real_root) => queue.push(r); _ => () }
         Some("file") => match station_sys::realpath(p) { Some(r) if within(r, real_root) => out.push(r); _ => () }
@@ -272,10 +259,6 @@ fn ca_uploads_of(workspace : String, real_data : String) -> Result[Array[String]
     }
   }
   Ok(out)
-}
-
-fn ca_agy_root(home : String) -> String {
-  home + "/.gemini/antigravity-cli"
 }
 
 fn ca_session_places(db : sql_db::Db, key : String) -> Array[String] {
@@ -353,21 +336,22 @@ fn CloudArchive::exclusive_files(self : CloudArchive, db : sql_db::Db, conv : st
     for src in exclusive_sources {
       if src.runtime == "agy" && ca_is_uuid(src.id) {
         for h in homes {
-          let root = ca_agy_root(h.1)
-          for suf in ["", "-wal", "-shm", "-journal"] { add(m.key, root + "/conversations/" + src.id + ".db" + suf)? }
-          let brain = root + "/brain/" + src.id
-          for f in ca_files_under(brain, real_data)? {
+          // (its files as station_drivers `agy_kept` says them, agy-kept.ts: its brain without what is made again; of the
+          // home's real path, as `ca_files_under` says its files, so a link above the data directory, as macOS' `/var`
+          // and `/tmp`, still tells what is made again apart)
+          let real_h = match station_sys::realpath(h.1) { Some(r) if within(r, real_data) => r; _ => continue }
+          let k = match station_drivers::agy_kept(real_h, src.id, "/") { Some(k) => k; None => continue }
+          for p in k.db { add(m.key, p)? }
+          // (what no archive holds not walked into, so a large scratch, a checkout in it, never cuts the walk short)
+          for f in ca_files_under(k.brain, real_data, skip=k.derived)? {
             let mut is_derived = false
-            for d in CLOUD_AGY_DERIVED {
-              let dp = brain + "/" + d
+            for dp in k.derived {
               if f == dp || f.starts_with(dp + "/") { is_derived = true }
             }
             if !is_derived { add(m.key, f)? }
           }
-          match station_sys::read_dir(root + "/annotations") {
-            Some(ns) => {
-              for n in ns { if n.starts_with(src.id) { add(m.key, root + "/annotations/" + n)? } }
-            }
+          match ca_lstat_kind(k.annotations)? {
+            Some(_) => add(m.key, k.annotations)?
             None => ()
           }
         }
@@ -377,14 +361,20 @@ fn CloudArchive::exclusive_files(self : CloudArchive, db : sql_db::Db, conv : st
   Ok((real_data, out))
 }
 
-/// Drops Antigravity derived caches for archived idle conversation `anchor` when unreferenced outside it.
+/// Drops Antigravity derived caches for archived idle conversation `anchor` when unreferenced outside it
+/// (cloud-archive.ts `dropDerivedCaches`): only what Antigravity makes again itself, sealed or not, never its scratch (an
+/// agent's own work no archive holds), nor through a link (`agy_own_real`).
 fn CloudArchive::drop_derived_caches(self : CloudArchive, db : sql_db::Db, anchor : String) -> Result[Int, String] {
   let conv = match station_store::cloud_conversation(db, anchor) { Ok(c) => c; Err(e) => return Err(e.message) }
   if conv.blocked.is_some() { return Ok(0) }
   let real_data = match station_sys::realpath(self.cfg.data) { Some(r) => r; None => return Ok(0) }
   let keys : Array[String] = []
   for m in conv.members { keys.push(m.key) }
-  let homes = (self.cfg.profiles)()
+  // (every home of the station that keeps it: the profiles', then those under `<data>/homes`, agy-kept.ts `agyHomes`)
+  let homes : Array[String] = []
+  for h in (self.cfg.profiles)() { homes.push(h.1) }
+  for h in agy_homes(real_data) { homes.push(h) }
+  let done_real : Map[String, Bool] = Map::new()
   let mut dropped = 0
   for m in conv.members {
     let sources = match locate::history_sources(db, base_codec::json_str(m.key)) { Ok(xs) => xs; Err(e) => return Err(e.message) }
@@ -394,13 +384,16 @@ fn CloudArchive::drop_derived_caches(self : CloudArchive, db : sql_db::Db, ancho
       let shared = match station_store::transcript_referenced_outside(db, src.runtime, src.id, keys) { Ok(v) => v; Err(e) => return Err(e.message) }
       if shared { continue }
       for h in homes {
-        let brain = ca_agy_root(h.1) + "/brain/" + src.id
-        for rel in CLOUD_AGY_DERIVED {
-          let dir = brain + "/" + rel
+        // (what Antigravity makes again alone, never its scratch: agy-kept.ts `AGY_REMADE`)
+        let remade = match station_drivers::agy_kept(h, src.id, "/") { Some(k) => k.remade; None => continue }
+        for dir in remade {
           match ca_lstat_kind(dir)? {
             Some("dir") => {
-              let r = match station_sys::realpath(dir) { Some(p) if within(p, real_data) => p; _ => continue }
-              ca_rm_tree_under(r, real_data)?
+              let r = match agy_own_real(h, dir, real_data) { Some(p) => p; None => continue }
+              if done_real.contains(r) { continue }
+              done_real.set(r, true)
+              // (on the data directory's own file system alone: one mounted in or as it stays, `upkeep_rm_rf_one_fs`)
+              let _ = remove_tree_under_root(real_data, r)
               dropped = dropped + 1
             }
             _ => ()

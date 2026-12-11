@@ -340,11 +340,11 @@ pub fn Store::insert_session(self : Store, s : NewSession) -> Result[Unit, sql_d
 /// those it keeps to (`profiles`, none for an empty list), else its own one where it is kept to it; kept to them where
 /// that is one not said otherwise; `told_notes` the notes it was made after.
 pub fn insert_session_in(t : sql_db::Db, s : NewSession) -> Result[Unit, sql_db::SqlError] {
-  let list : Option[Array[String]] = match s.profiles {
+  let list : Option[Array[String]] = if s.runtime == "acp" { Some([s.profile]) } else { match s.profiles {
     Some(ps) => if ps.length() > 0 { Some(ps) } else { None }
     None => if s.profile_pinned == Some(true) { Some([s.profile]) } else { None }
-  }
-  let pinned = match list {
+  } }
+  let pinned = s.runtime == "acp" || match list {
     Some(ps) => ps.length() == 1 && s.profile_pinned != Some(false)
     None => s.profile_pinned == Some(true)
   }

@@ -59,8 +59,6 @@ CLIENT_CORE_PREFIXES = (
     "pion/rules/",
     "pion/plugin_registry/packages/plugin_registry/",
     "pion/plugin_sdk/packages/plugin_proto/",
-    # (the station's SQLite bridge, which the tests' real-SQLite shell `sqlite_shell` links)
-    "pion/station/packages/sqlite_ffi/",
 )
 
 # (the app's recorded sessions: `pion/client-core/test/sfreplay-audit.test.mjs` replays them through both cores)
@@ -172,6 +170,15 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
             if p.startswith(APP_RECORDINGS):
                 # (the app's recordings, which `sfreplay-audit` replays through both cores in the contract job)
                 out["client_core_contract"] = True
+        elif p.startswith("pion/client-core/test/"):
+            out["client_core_test"] = True
+            out["client_core_contract"] = True
+            if p == "pion/client-core/test/shell-contract-parity.test.mjs":
+                out["ui_check"] = True
+        elif p.startswith("pion/station/packages/sqlite_ffi/"):
+            # (linked by parity_cli/sqlite_shell in client_core_test/client_core_contract and by pion/fullstack, not the app or hosts)
+            out["client_core_test"] = True
+            out["client_core_contract"] = True
         elif p.startswith(CLIENT_CORE_PREFIXES):
             out["ui_check"] = True
             out["host"] = True
@@ -213,7 +220,12 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
         elif p.startswith(("client/core-ts/src/", "client/i18n/")):
             out["client_core_test"] = True
 
-        if p.startswith(("pion/ui/packages/", "pion/app/packages/")) or p in ("pion/app/pion.toml", "pion/app/pion.lock") or p.startswith(CLIENT_CORE_PREFIXES) or p.startswith(FULLSTACK_PREFIXES):
+        if (
+            p.startswith(("pion/ui/packages/", "pion/app/packages/"))
+            or p in ("pion/app/pion.toml", "pion/app/pion.lock")
+            or (p.startswith(CLIENT_CORE_PREFIXES) and not p.startswith("pion/client-core/test/"))
+            or p.startswith(FULLSTACK_PREFIXES)
+        ):
             out["fullstack"] = True
 
         if p == ".node-version":

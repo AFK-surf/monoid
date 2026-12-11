@@ -148,6 +148,12 @@ fn vw_drain_frames(sess : ParityCoreSession) -> Array[base_codec::Json] {
   for item in sess.core.drain_pending_wire_events() {
     vw_push_wire(out, item.0)
   }
+  // (the turns after it, the app sending nothing: what finds each chat made, a step a turn, as `core_runtime` does)
+  while sess.core.chat_find_turn() {}
+  let _ = sess.rt.run_ready()
+  for item in sess.core.drain_pending_wire_events() {
+    vw_push_wire(out, item.0)
+  }
   out
 }
 

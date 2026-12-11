@@ -26,7 +26,7 @@ export type FeishuMessage = {
   files: InboundFile[];
   /// When it was said (ms), as Feishu says.
   at: number;
-  /// Sent by another bot/app (`sender_type === "app"`).
+  /// Sent by another bot/app (`sender_type` `"app"` from the OpenAPI, `"bot"` in live events).
   fromBot: boolean;
 };
 
@@ -41,6 +41,10 @@ export function resourceOf(url: string): { message: string; key: string; type: "
 }
 
 const NEW_SESSION = /^(新会话|新对话|new session|\/new)$/i;
+
+/// Whether a `sender_type` is a bot's: live `im.message.receive_v1` events say `"bot"`, the OpenAPI
+/// (`GET /im/v1/messages`, replies) says `"app"`.
+export const isBotSender = (senderType: string): boolean => senderType === "app" || senderType === "bot";
 
 /// Formats one non-self mention so the agent sees both display name and its `<at id=…></at>` tag.
 function mentionText(name: string, open: string, bot: string): string {
@@ -65,7 +69,9 @@ function withMentions(said: string, mentions: Json[], bot: string): [string, boo
 }
 
 /// A rich text (`post`) as Markdown, its images and videos as files.
-function postText(content: Json, message: string, bot: string): [string, InboundFile[], boolean] {
+/// Its `at` elements carry the placeholder (`user_id: "@_user_1"`) in live events: the open_id is the outer
+/// `mentions` entry of that `key`.
+function postText(content: Json, message: string, bot: string, mentions: Json[]): [string, InboundFile[], boolean] {
   // Received posts are `{title, content}`; ones of other shapes keep a language level (`{zh_cn: {title, content}}`).
   const body = Array.isArray(content?.content) ? content : (Object.values(content ?? {}).find((v: Json) => Array.isArray(v?.content)) ?? {});
   const files: InboundFile[] = [];
@@ -86,9 +92,15 @@ function postText(content: Json, message: string, bot: string): [string, Inbound
         line += t;
       } else if (tag === "a") line += `[${text(el.text) || text(el.href)}](${text(el.href)})`;
       else if (tag === "at") {
-        const id = text(el.user_id) || text(el.open_id);
+        let id = text(el.user_id) || text(el.open_id);
+        let name = text(el.user_name);
+        const mention = id !== "" ? mentions.find((x: Json) => text(x?.key) === id) : undefined;
+        if (mention !== undefined) {
+          id = text(mention?.id?.open_id);
+          if (name === "") name = text(mention?.name);
+        }
         if (id !== "" && id === bot) addressed = true;
-        line += mentionText(text(el.user_name), id, bot);
+        line += mentionText(name, id, bot);
       } else if (tag === "img") {
         const key = text(el.image_key);
         if (key !== "") files.push({ id: key, name: `${key}.png`, size: 0, url: resourceUrl(message, key, "image") });
@@ -112,14 +124,17 @@ export function messageOf(event: Json, bot: string, appId = ""): FeishuMessage |
   const sender = event?.sender ?? null;
   const m = event?.message ?? null;
   const senderType = text(sender?.sender_type);
-  if (senderType !== "user" && senderType !== "app") return null;
-  const fromBot = senderType === "app";
+  const fromBot = isBotSender(senderType);
+  if (senderType !== "user" && !fromBot) return null;
   const openId = text(sender?.sender_id?.open_id);
   const senderAppId = text(sender?.sender_id?.app_id);
   if (fromBot) {
-    // Fail closed if this bot's own identity is unknown so we never ingest our own echoes.
-    if (bot === "" && appId === "") return null;
     if ((bot !== "" && openId === bot) || (appId !== "" && (senderAppId === appId || openId === appId))) return null;
+    // Fail closed unless the sender's id can be told from this bot's: a live event names a bot by open_id alone, so
+    // with this bot's open_id not yet known its own echo would pass as a peer's (and the reverse for an app_id).
+    const canCheckOpen = bot !== "" && openId !== "";
+    const canCheckApp = appId !== "" && senderAppId !== "";
+    if (!canCheckOpen && !canCheckApp) return null;
   }
   const user = fromBot ? (openId || senderAppId) : openId;
   const id = text(m?.message_id);
@@ -136,7 +151,7 @@ export function messageOf(event: Json, bot: string, appId = ""): FeishuMessage |
   let addressed = false;
   if (kind === "text") [said, addressed] = withMentions(text(content?.text), mentions, bot);
   else if (kind === "post") {
-    const [t, f, a] = postText(content, id, bot);
+    const [t, f, a] = postText(content, id, bot, mentions);
     said = t;
     files.push(...f);
     addressed = a || mentions.some((x) => text(x?.id?.open_id) === bot);
@@ -181,12 +196,13 @@ export function messageOf(event: Json, bot: string, appId = ""): FeishuMessage |
 /// A message as the OpenAPI lists it (`GET /im/v1/messages`) in the shape its event has: what `messageOf` reads.
 export function listedAsEvent(item: Json): Json {
   const sender = item?.sender ?? {};
-  const isApp = text(sender.sender_type) === "app";
+  const senderType = text(sender.sender_type);
+  const isApp = isBotSender(senderType);
   const sid = text(sender.id);
   const idType = text(sender.id_type);
   const senderId = isApp && (idType === "app_id" || sid.startsWith("cli_")) ? { app_id: sid } : { open_id: sid };
   return {
-    sender: { sender_type: isApp ? "app" : "user", sender_id: senderId },
+    sender: { sender_type: isApp ? senderType : "user", sender_id: senderId },
     message: {
       ...item,
       content: item?.body?.content,

@@ -118,7 +118,6 @@ test("plan splits one missing by what its lists name, as each list asked alone d
     "BRANCH_WIN_READER",
   ]);
   assert.ok(!BRANCH.BRANCH_NATIVES!.some((a) => /:(android-arm64|win32-x64)$/.test(a)), "BRANCH_NATIVES excludes android-arm64 and win32-x64");
-  assert.ok(!BRANCH.BRANCH_NATIVES!.includes("pdf-wasm:wasm32"), "BRANCH_NATIVES excludes release_smoke-only pdf-wasm:wasm32");
   assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["pion-reader:darwin-arm64", "cli:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_SHELL_STATION, ["shell-apple-station:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_STATION_PION, ["station-pion:darwin-arm64"]);
@@ -1229,7 +1228,7 @@ test("main-natives-linux.yml push paths cover every watched native input file", 
   const watchedParts = [
     "shell-station", "shell-apple", "shell-apple-station", "shell", "engine",
     "mesh", "launcher", "runner", "rescue", "screen", "screen-linux",
-    "archive-rs", "station-load", "pdf-wasm", "iroh-wasm", "helper",
+    "archive-rs", "station-load", "iroh-wasm", "helper",
   ];
   const inputs = [...new Set(watchedParts.flatMap((part) => inputsByGit(inputsOf(part)).map(([file]) => file)))];
   assert.ok(inputs.length > 50, `${inputs.length} input files`);
@@ -1477,7 +1476,7 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
   assert.equal(mainPlanned.length, allParts.length, "no duplicate specs on main");
   assert.deepEqual([...mainPlanned].sort(), [...allParts].sort());
 
-  // 2. Non-station PR branch: zero cross-builds (no win32-*, linux-arm64, android-arm64), no pdf-wasm, no Apple jobs.
+  // 2. Non-station PR branch: zero cross-builds (no win32-*, linux-arm64, android-arm64), no Apple jobs.
   const quietBranch = runNativesPlan("refs/heads/feat/ui-only", {
     station: "false",
     station_windows_test: "false",
@@ -1491,7 +1490,6 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
   assert.equal(quietBranch.linux_readers_matrix, '{"include":[]}');
   assert.equal(quietBranch.missing_win_list, "");
   assert.equal(quietBranch.missing_mac_shell_station_list, "");
-  assert.ok(!quietBranch.linux_host_matrix!.includes("pdf-wasm:wasm32"), "non-release-smoke branch skips pdf-wasm");
 
   // 3. Branch with station_host_macos=true (and station=false): plans shell-apple-station without natives-mac-main.
   const macHostBranch = runNativesPlan("refs/heads/feat/host-test", {
@@ -1521,7 +1519,7 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
   assert.ok(!winTestBranch.linux_matrix!.includes("android-arm64"), "branch never builds android-arm64");
   assert.equal(winTestBranch.missing_win_list, "pion-reader:win32-x64 station-pion:win32-x64");
 
-  // 5. Branch with release_smoke=true: includes pdf-wasm:wasm32 in linux_host_matrix.
+  // 5. Branch with release_smoke=true: includes screen-linux:linux-x64 in linux_host_matrix without cross-builds.
   const smokeBranch = runNativesPlan("refs/heads/feat/ci-smoke", {
     station: "false",
     station_windows_test: "false",
@@ -1531,7 +1529,7 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
     station_host_macos: "false",
     core_tests: "false",
   });
-  assert.ok(smokeBranch.linux_host_matrix!.includes("pdf-wasm:wasm32"), smokeBranch.linux_host_matrix);
+  assert.ok(smokeBranch.linux_host_matrix!.includes("screen-linux:linux-x64"), smokeBranch.linux_host_matrix);
   assert.equal(smokeBranch.linux_matrix, '{"include":[]}');
 });
 
@@ -1631,5 +1629,104 @@ test("pion-station gate jobs skip when build-linux was skipped due to wait-shell
       /\bneeds\.build-linux\.result\b/,
       `${name} must not bypass the guarded build-linux result check elsewhere in if:`,
     );
+  }
+});
+
+test("wait-shell.sh and acquire-pipeline-natives.sh prefer PIPELINE_HEAD_SHA and query event=push&per_page=5", { skip: process.platform === "win32" }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pipeline-head-sha-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "bin"), out = join(dir, "out"), calls = join(dir, "calls.log");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(calls, "");
+  const realNode = process.execPath;
+  writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
+if [ "$1" = "scripts/native.ts" ] && [ "$2" = "key" ]; then echo "0123456789abcdef01234567"; exit 0; fi
+if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then echo "mesh:linux-x64"; exit 0; fi
+if [ "$1" = "scripts/native-handoff.mjs" ]; then
+  printf 'handoff:%s\\n' "$*" >> "${calls}"
+  touch "$3/mesh-linux-x64-0123456789abcdef01234567.tar.gz"
+  exit 0
+fi
+exec "${realNode}" "$@"
+`);
+  writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
+printf 'gh:%s\\n' "$*" >> "${calls}"
+if [ "$1" = "api" ]; then
+  case "$2" in
+    *pipeline.yml/runs*) printf '555\\n' ;;
+    *actions/runs/555/artifacts*) printf 'natives-linux-x64-mesh-prhead111\\n' ;;
+    *actions/runs/555/jobs*) printf '{"jobs":[{"name":"natives-build-linux (linux-x64 · mesh)","status":"completed","conclusion":"success"}]}' ;;
+  esac
+  exit 0
+fi
+if [ "$1" = "run" ] && [ "$2" = "download" ]; then exit 0; fi
+exit 1
+`);
+  chmodSync(join(bin, "node"), 0o755);
+  chmodSync(join(bin, "gh"), 0o755);
+
+  const env = {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH}`,
+    JOB_END: String(Math.floor(Date.now() / 1000) + 180),
+    GITHUB_REPOSITORY: "AFK-surf/monoid",
+    GITHUB_REF: "refs/pull/42/merge",
+    GITHUB_SHA: "mergecommit999",
+    PIPELINE_HEAD_SHA: "prhead111",
+    GH_TOKEN: "test-token",
+  };
+  const acq = spawnSync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "10", out, "mesh"], {
+    cwd: root,
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(acq.status, 0, acq.stderr + acq.stdout);
+  const acqLog = readFileSync(calls, "utf8");
+  assert.match(acqLog, /pipeline\.yml\/runs\?head_sha=prhead111&event=push&per_page=5/);
+  assert.match(acqLog, /natives-linux-x64-mesh-prhead111/);
+  assert.match(acqLog, /handoff:scripts\/native-handoff\.mjs get .* prhead111 --targets linux-x64/);
+  assert.doesNotMatch(acqLog, /mergecommit999/);
+
+  writeFileSync(calls, "");
+  writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
+printf 'gh:%s\\n' "$*" >> "${calls}"
+if [ "$1" = "api" ]; then
+  case "$2" in
+    *pipeline.yml/runs*) printf '555 in_progress \\n' ;;
+    *actions/runs/555/jobs*) printf '{"jobs":[{"name":"natives-build-linux (linux-x64 · mesh)","status":"completed","conclusion":"success"}]}' ;;
+    *actions/runs/555/artifacts*) printf '{"artifacts":[{"name":"natives-linux-x64-mesh-prhead111","expired":false}]}' ;;
+  esac
+  exit 0
+fi
+exit 1
+`);
+  chmodSync(join(bin, "gh"), 0o755);
+  const wait = spawnSync("bash", [join(root, "scripts/wait-shell.sh"), "mesh:linux-x64"], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...env, WAIT_SHELL_POLL_SLEEP: "1", WAIT_SHELL_NO_RUN_GRACE: "0" },
+  });
+  assert.equal(wait.status, 0, wait.stderr + wait.stdout);
+  const waitLog = readFileSync(calls, "utf8");
+  assert.match(waitLog, /pipeline\.yml\/runs\?head_sha=prhead111&event=push&per_page=5/);
+  assert.doesNotMatch(waitLog, /mergecommit999/);
+});
+
+test("pion-station-main.yml and pion-station.yml pin pull_request actions/checkout@v5 ref to head.sha", () => {
+  const expectedRef = "ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}";
+  for (const [name, minCount] of [
+    ["pion-station-main.yml", 12],
+    ["pion-station.yml", 9],
+  ] as const) {
+    const wf = readFileSync(join(root, ".github/workflows", name), "utf8");
+    const lines = wf.split("\n");
+    let count = 0;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i]!.trim() !== "- uses: actions/checkout@v5") continue;
+      count++;
+      assert.equal(lines[i + 1]?.trim(), "with:", `${name}:${i + 1} actions/checkout@v5 must declare with:`);
+      assert.equal(lines[i + 2]?.trim(), expectedRef, `${name}:${i + 1} actions/checkout@v5 must pin PR ref to head.sha`);
+    }
+    assert.ok(count >= minCount, `${name}: expected >= ${minCount} actions/checkout@v5 steps, got ${count}`);
   }
 });

@@ -1,3 +1,5 @@
+import { acpEnvValid, acpLocal, acpSpec } from "../agents/generic-acp-profile.ts";
+import { validAcpProfileId } from "../agents/generic-acp-id.ts";
 // What config.json must be before it is taken (the Rust station's config.rs `parse_config`'s refusals, and the shapes its
 // serde types insist on): `checkConfig` throws what is wrong, in the same words. Set as `ConfigFile.check`, so an edit
 // that does not pass is not written. What parse_config fills in is read elsewhere (sessions/config.ts `hubConfig`).
@@ -146,8 +148,15 @@ export function checkConfig(raw: any, _data: string, services: ServiceRegistry =
       throw new Error("invalid type: expected a sequence of strings");
     }
 
-    if (!idOk(p.id)) throw new Error(`profile id ${JSON.stringify(p.id)}: use lowercase letters, digits and dashes`);
+    if (p.runtime === "acp") {
+      if (!validAcpProfileId(p.id)) throw new Error(`invalid ACP profile id ${JSON.stringify(p.id)}`);
+    } else if (!idOk(p.id)) throw new Error(`profile id ${JSON.stringify(p.id)}: use lowercase letters, digits and dashes`);
     if (p.home === "") throw new Error(`profile ${p.id}: home is required`);
+    if (p.runtime === "acp") {
+      if (!acpEnvValid(p.env)) throw new Error("station.profile.acpInvalidEnv");
+      if (p.acp === undefined) throw new Error("station.profile.acpCommandRequired");
+      if (acpSpec(p.acp) === null || !acpLocal(p)) throw new Error("station.profile.acpInvalidCommand");
+    } else if (p.acp !== undefined) throw new Error("station.profile.acpInvalidCommand");
     const access = isObject(p.access) ? p.access : undefined;
     const kind: string = access?.kind ?? "env";
     const runtimes = runtimesFor(access, p.runtime);

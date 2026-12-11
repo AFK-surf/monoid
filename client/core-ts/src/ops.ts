@@ -183,7 +183,7 @@ export const PARAMS: Record<string, string> = {
   "slack.people": "",
   "slack.createAppUrl": "name:string",
   "slack.identity": "bound?:boolean user:string",
-  "profile.add": "runtime?:string access?:json",
+  "profile.add": "runtime?:string name?:string access?:json acp?:json env?:json",
   "profile.useMachineLogin": "runtime?:string",
   "profile.put": "id:string input?:json",
   "profile.setPriorities": "priorities:json",
@@ -835,7 +835,7 @@ function stationOp(name: string, params: unknown): Request | null {
     case "slack.identity":
       return op(p.bool("bound") ? "PUT" : "DELETE", () => `/me/slack/${p.at("user")}`, null, { kind: "identity" });
     case "profile.add":
-      return op("POST", () => "/profiles", p.pick(["runtime", "access"]), OVERVIEW);
+      return op("POST", () => "/profiles", p.pick(["runtime", "name", "access", "acp", "env"]), OVERVIEW);
     case "profile.useMachineLogin":
       return op("POST", () => "/profiles/machine", p.pick(["runtime"]), OVERVIEW);
     case "profile.put":
@@ -1228,8 +1228,7 @@ function cloudOp(name: string, params: unknown): Request | null {
   }
 }
 
-/// A profile's change as the station takes it: `models` and `disabledModels` each once, in order, however they were
-/// ticked.
+/// Legacy model replacements are deduplicated and sorted. Model intents keep their spelling and order.
 export function profileInput(input: unknown): unknown {
   if (input === null || typeof input !== "object") return input;
   const obj = input as { models?: unknown; disabledModels?: unknown };
