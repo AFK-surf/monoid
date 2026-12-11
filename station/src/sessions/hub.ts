@@ -1617,6 +1617,9 @@ export class Hub {
         const person = await personOf(row, { starterEmail: async (key) => this.#knownStarterEmail(key) });
         const memory = await this.deps.linkSkills(row, person);
         const on = this.accounts.profile(ranOn) ?? this.accounts.runOn(row.key);
+        if (snap.runtime === "acp" && (on.id !== row.profile || on.enabled === false || !allowedIn(on, row.ws, this.workspaces()[0] ?? null))) {
+          throw new Error("The ACP profile is unavailable to this session");
+        }
         // (one on a model server of this station's: its server was taken up before it, agents.ts, and is its still)
         const server = servedBy(on);
         if (server !== undefined) this.servedSessions.set(row.key, server);
@@ -1624,7 +1627,7 @@ export class Hub {
         // (a Codex thread by its id, for the driver taking it up with no snapshot: a station that crashed left none, and
         // only the store knows which thread of the app-server's it is. Not for the others: their own output says whether
         // their session was open, and an id given here would take one stuck before it opened as open, own-process.ts)
-        const resume = snap.agent === null && snap.runtime === "codex" && row.runtimeSessionId ? { resume: row.runtimeSessionId } : {};
+        const resume = snap.agent === null && (snap.runtime === "codex" || snap.runtime === "acp") && row.runtimeSessionId ? { resume: row.runtimeSessionId } : {};
         agent = await driver.adopt({ ...options, ...resume, router, taking: this.options.taking }, snap.agent, actor.listener(generation));
       } catch (error) {
         actor.cancelAdopt(generation);
@@ -2422,7 +2425,7 @@ export class Hub {
   }
 
   private copyProfileScopes(profiles: Profile[]): Profile[] {
-    return profiles.map((p) => ({ ...p, runtimes: [...p.runtimes], withheld: p.withheld?.slice(), share: structuredClone(p.share) }));
+    return profiles.map((p) => ({ ...p, runtimes: [...p.runtimes], withheld: p.withheld?.slice(), share: structuredClone(p.share), ...(p.runtime === "acp" ? { acp: structuredClone(p.acp), env: structuredClone(p.env) } : {}) }));
   }
 
   /// A profile newly became available to a workspace: retry its failed starts without a second message. A profile
@@ -2442,6 +2445,12 @@ export class Hub {
       if (prev && (prev.claudeArtifacts !== false) !== (p.claudeArtifacts !== false)) {
         for (const row of this.store.listSessions()) {
           if (row.profile !== p.id || row.runtime !== "claude" || this.handedOver(row.key)) continue;
+          void this.actors.get(row.key)?.changed(true).catch(() => {});
+        }
+      }
+      if (prev?.runtime === "acp" && JSON.stringify([prev.acp, prev.env, prev.home]) !== JSON.stringify([p.acp, p.env, p.home])) {
+        for (const row of this.store.listSessions()) {
+          if (row.profile !== p.id || row.runtime !== "acp" || this.handedOver(row.key)) continue;
           void this.actors.get(row.key)?.changed(true).catch(() => {});
         }
       }
@@ -3086,7 +3095,9 @@ export class Hub {
     const profiles = config.profiles.filter((p) => p.enabled !== false && allowedIn(p, connect.workspace ?? null, this.workspaces()[0] ?? null));
     const ownKey = own.model === null ? null : modelKey(own.model);
     const same = (c: ModelChoice) => c.runtime === own.runtime && (c.model === null || ownKey === null ? c.model === own.model : modelKey(c.model) === ownKey);
-    return [own, ...modelsRun(profiles, null).filter((c) => !same(c))];
+    const bound = connect.bind.profiles ?? (connect.bind.profile ? [connect.bind.profile] : []);
+    const defaults = own.runtime !== "acp" || (bound.length === 1 && profiles.some((p) => p.id === bound[0] && p.runtime === "acp")) ? [own] : [];
+    return [...defaults, ...modelsRun(profiles, null).filter((c) => c.runtime !== "acp" && !same(c))];
   }
 
   /// Of those, the few `user` (a person as the connect's platform names them) is offered before they type anything
@@ -3134,12 +3145,13 @@ export class Hub {
     const fits = chosen === null ? profilesFor(config, connect, home) : config.profiles.filter((p) => p.enabled !== false && p.runtimes.includes(runtime) && allowedIn(p, connect.workspace ?? null, home) && serves(p, model));
     if (fits.length === 0 && chosen !== null) throw new PermanentSessionError(tr(stationLang(), "station.session.noProfileForModel", { model: model ?? runtimeTitle(runtime), runtime: runtimeTitle(runtime) }));
     if (fits.length === 0 && profilesFor(config, connect).length > 0) throw new PermanentSessionError(tr(stationLang(), "station.session.noProfileHere", { runtime: runtimeTitle(connect.bind.runtime) }));
-    const boundIds = chosen === null && connect.bind.profiles && connect.bind.profiles.length > 0
-      ? connect.bind.profiles
-      : chosen === null && connect.bind.profile !== undefined
-        ? [connect.bind.profile]
-        : null;
+    const useBind = chosen === null || (runtime === "acp" && connect.bind.runtime === "acp");
+    const boundIds = !useBind ? null : connect.bind.profiles?.length ? connect.bind.profiles : connect.bind.profile === undefined ? null : [connect.bind.profile];
     const boundFits = boundIds !== null ? fits.filter((p) => boundIds.includes(p.id) && serves(p, model)) : [];
+    if (runtime === "acp" && (boundIds?.length !== 1 || boundFits.length !== 1 ||
+        (connect.bind.profile !== undefined && connect.bind.profile !== boundIds[0]))) {
+      throw new PermanentSessionError("The ACP connect must bind one enabled profile that serves its model in the home workspace");
+    }
     const savedProfiles = boundFits.length > 0 ? boundFits.map((p) => p.id) : null;
     const profile = boundFits.length === 1 ? boundFits[0]! : this.accounts.pick(boundFits.length > 0 ? boundFits : fits, model, false);
     const roomDir = sessionRoomDirOf(

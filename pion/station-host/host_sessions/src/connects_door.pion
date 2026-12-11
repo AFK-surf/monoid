@@ -518,6 +518,7 @@ fn bind_single_in(db : sql_db::Db, owner : TurnOwner, data : String, cfg : base_
     // else the first that may, on the connect's model, else its account's)
     let run = match local_bind_pick(w,db,owner,cfg,optional(ws),optional(home),bind,runtime) {
       Some(r) => r
+      None if runtime == "acp" => return Err("The ACP connect must bind one enabled profile that serves its model in the home workspace")
       None => {
         let named = if field(bind,"profile") != "" { field(bind,"profile") } else { match prop(bind,"profiles") { Arr(ps) if ps.length() > 0 => jtext(ps[0]); _ => "" } }
         let (rt,prof,resolved) = resolve_connect_profile(data,runtime,named)

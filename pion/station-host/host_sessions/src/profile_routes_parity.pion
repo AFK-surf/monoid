@@ -270,9 +270,20 @@ fn model_in_list(list : Array[String], model : String) -> Bool {
   false
 }
 
+fn model_in_list_exact(list : Array[String], model : String) -> Bool {
+  for item in list {
+    if item == model { return true }
+  }
+  false
+}
+
 // Projects `(models, named, model)` for `profile_view_with` (`station/src/sessions/config.ts` `tierModels` +
 // `disabledModels` filtering) without mutating `config.json`.
 fn project_profile_models(p : base_codec::Json, check : base_codec::Json) -> (Array[base_codec::Json], Array[base_codec::Json], String) {
+  let is_acp = field(p, "runtime") == "acp"
+  let has_model = fn(list : Array[String], m : String) -> Bool {
+    if is_acp { model_in_list_exact(list, m) } else { model_in_list(list, m) }
+  }
   let is_sub = field(prop(p, "access"), "kind") == "subscription"
   let raw_named = string_items(prop(p, "models"))
   let listed = string_items(prop(check, "models"))
@@ -283,10 +294,10 @@ fn project_profile_models(p : base_codec::Json, check : base_codec::Json) -> (Ar
   // so Pro->Free switches drop unavailable tier models while config.json keeps the original selection.
   let eff_named : Array[String] = []
   for m in raw_named {
-    if is_sub && listed.length() > 0 && !model_in_list(listed, m) { continue }
+    if is_sub && listed.length() > 0 && !has_model(listed, m) { continue }
     eff_named.push(m)
   }
-  let eff_default = if is_sub && listed.length() > 0 && raw_default != "" && !model_in_list(listed, raw_default) {
+  let eff_default = if is_sub && listed.length() > 0 && raw_default != "" && !has_model(listed, raw_default) {
     ""
   } else {
     raw_default
@@ -294,7 +305,7 @@ fn project_profile_models(p : base_codec::Json, check : base_codec::Json) -> (Ar
 
   let eff_models : Array[String] = []
   let push_unique = fn(m : String) -> Unit {
-    if model_in_list(disabled, m) || model_in_list(eff_models, m) { return }
+    if has_model(disabled, m) || has_model(eff_models, m) { return }
     eff_models.push(m)
   }
   // (sessions/config.ts: those named by hand first, then the rest its check found, each once: a key's list too)

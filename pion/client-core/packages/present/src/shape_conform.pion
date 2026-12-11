@@ -391,10 +391,10 @@ fn sh_walk_struct_of(v : base_codec::Json, fs : Array[(String, base_codec::Json)
       Some(x) =>
       match sh_walk(x, fields[j].ty, tolerant) {
         Walked::Fits(y) => {
-          if same && !physical_equal(y, x) {
+          if !physical_equal(y, x) {
             same = false
+            found[j] = Some(y)
           }
-          found[j] = Some(y)
         }
         other => {
           found[j] = None
@@ -491,7 +491,8 @@ fn sh_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::
         Walked::Fits(y) => {
           let left_out = f.skip_none && y is base_codec::Json::Null
           if out is None && (left_out || !physical_equal(y, x)) {
-            out = Some(sh_out_upto(fs, p, nf))
+            let cap = if fs.length() + 4 < nf { fs.length() + 4 } else { nf }
+            out = Some(sh_out_upto(fs, p, cap))
           }
           match out {
             Some(o) => if !left_out { o.push((f.name, y)) }
@@ -508,7 +509,8 @@ fn sh_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::
     } else {
       // (left out as it is: an option of no default; anything else absent puts a value in or refuses)
       if out is None && (f.dflt || all_default || !f.skip_none || !(f.ty is SchTy::Opt(_))) {
-        out = Some(sh_out_upto(fs, p, nf))
+        let cap = if fs.length() + 4 < nf { fs.length() + 4 } else { nf }
+        out = Some(sh_out_upto(fs, p, cap))
       }
       match out {
         Some(o) =>

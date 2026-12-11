@@ -1410,7 +1410,7 @@ export class Store {
   }
 
   insertSession(s: NewSession): void {
-    s = { ...s, connect: ownName(s.connect) };
+    s = { ...s, connect: ownName(s.connect), ...(s.runtime === "acp" ? { profilePinned: true, profiles: [s.profile] } : {}) };
     const list = s.profiles !== undefined ? (s.profiles && s.profiles.length > 0 ? s.profiles : null) : (s.profilePinned ? [s.profile] : null);
     // Pinned to a pool of one unless told it is not (a session on another account, borrowed while that one was off).
     const pinned = list !== null ? list.length === 1 && s.profilePinned !== false : (s.profilePinned ?? false);
@@ -1441,13 +1441,14 @@ export class Store {
   }
 
   /// A runtime change is one setting: readers must never see a runtime paired with another's profile or model.
-  setSessionRuntime(key: string, runtime: string, profile: string, pinned: boolean, model: string | null, effort: string | null, fast: boolean | null, context: number | null, profiles?: string[] | null): void {
+  setSessionRuntime(key: string, runtime: string, profile: string, pinned: boolean, model: string | null, effort: string | null, fast: boolean | null, context: number | null, profiles?: string[] | null, resetTranscript = false): void {
     const list = profiles !== undefined ? (profiles && profiles.length > 0 ? profiles : null) : (pinned ? [profile] : null);
     // Before this field existed a station with the ordered index could already have changed runtime. Its first
     // transcript recovers the original. Without the index no older station could have made such a change.
     const first = hasRuntimeOrderIndex(this.db)
       ? "(SELECT runtime FROM runtime_sessions INDEXED BY runtime_sessions_ordered WHERE session_key = ?9 ORDER BY at, rowid LIMIT 1), " : "";
-    this.#updateSession(key, `UPDATE sessions SET original_runtime = COALESCE(original_runtime, ${first}runtime), runtime = ?1, profile = ?2, profile_pinned = ?3, profiles = ?4, model = ?5, effort = ?6, fast = ?7, speed = NULL, tui = NULL, context = ?8 WHERE key = ?9`, runtime, profile, flag(pinned), list !== null ? JSON.stringify(list) : null, model, effort, optFlag(fast), context, key);
+    const reset = resetTranscript ? ", runtime_session_id = NULL, compactions = NULL, context_before = NULL" : "";
+    this.#updateSession(key, `UPDATE sessions SET original_runtime = COALESCE(original_runtime, ${first}runtime), runtime = ?1, profile = ?2, profile_pinned = ?3, profiles = ?4, model = ?5, effort = ?6, fast = ?7, speed = NULL, tui = NULL, context = ?8${reset} WHERE key = ?9`, runtime, profile, flag(pinned), list !== null ? JSON.stringify(list) : null, model, effort, optFlag(fast), context, key);
   }
 
   /// A session's model and effort from its next start on (null: the runtime's default).

@@ -40,7 +40,7 @@ fn session_open_fields(
     tmp_dir: session_tmp_dir(text_column(row, "cwd"), cwd, sep=sep),
     // (codex.ts `Host.start`: one app-server a profile, its requests kept together by the profile)
     route: if runtime == "codex" { profile.id } else { key },
-    model: match optional(text_column(row, "model")) { Some(m) => Some(profile_spelling(profile, m).unwrap_or(m)); None => None },
+    model: match optional(text_column(row, "model")) { Some(m) => Some(if runtime == "acp" { m } else { profile_spelling(profile, m).unwrap_or(m) }); None => None },
     context: context_of_run(runtime, own_context, context_default_of(context_default)),
   }
 }

@@ -21,6 +21,7 @@ fn sanitize_path_segment(s : String) -> String {
 
 fn resolve_connect_profile(data : String, want_runtime : String, want_profile : String) -> (String, String, Option[String]) {
   let rt = if want_runtime != "" { want_runtime } else { "claude" }
+  if rt == "acp" { return (rt,want_profile,None) }
   match station_sys::read_file_strict(data + "/config.json") {
     Ok(raw_bytes) => match base_codec::json_parse(raw_bytes.to_string()) {
       Ok(cfg) => match base_codec::json_get(cfg, "profiles") {
@@ -29,6 +30,7 @@ fn resolve_connect_profile(data : String, want_runtime : String, want_profile : 
             for p in ps {
               if field(p, "id") == want_profile {
                 let prt = field(p, "runtime")
+                if prt == "acp" { continue }
                 let m = optional(field(p, "model"))
                 return (if prt != "" { prt } else { rt }, want_profile, m)
               }
@@ -253,6 +255,9 @@ fn handle_connect_inbound_in_db(
         None => {
           if refused != "" { return Err(reject(CONNECT_REFUSED + refused)) }
           let run = inbound_run(data, ev, hub_bind, auto, picked=picked)
+          if run.runtime == "acp" && (picked.is_none() || !run.pinned || run.profile == "") {
+            return Err(reject("The ACP connect must bind one enabled profile that serves its model in the home workspace"))
+          }
           let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
           let wd = data + "/sessions/" + sanitize_path_segment(ev.connect_id) + "/" + sanitize_path_segment(key) + "/workspace"
           if !station_sys::mkdir_p(wd) { return Err(reject("could not create connect workspace")) }
@@ -445,6 +450,13 @@ fn connect_picked(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : b
   let has_explicit = ev.explicit_runtime != "" || ev.explicit_model != ""
   if has_explicit {
     let rt = if ev.explicit_runtime != "" { ev.explicit_runtime } else { ev.bind_runtime }
+    if rt == "acp" {
+      let from = local_connect_bind(cfg,ev.connect_id).unwrap_or(base_codec::json_null())
+      if field(from,"runtime") != "acp" { return None }
+      let id = match acp_connect_profile(from) { Some(id) => id; None => return None }
+      let bind = base_codec::json_obj([("runtime",base_codec::json_str(rt)),("profile",base_codec::json_str(id)),("model",base_codec::json_str(ev.explicit_model))])
+      return local_bind_pick(w,db,owner,cfg,ws,home,bind,"acp")
+    }
     let explicit_bind = base_codec::json_obj([
       ("runtime", base_codec::json_str(rt)),
       ("model", if ev.explicit_model != "" { base_codec::json_str(ev.explicit_model) } else { base_codec::json_null() }),
@@ -463,7 +475,7 @@ fn connect_picked(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : b
         None => None
       }
       None => match local_connect_bind(cfg, ev.connect_id) {
-        Some(bind) if bound_of(bind).length() > 0 => local_bind_pick(w, db, owner, cfg, ws, home, bind, ev.bind_runtime)
+        Some(bind) if bound_of(bind).length() > 0 || field(bind,"runtime") == "acp" => local_bind_pick(w, db, owner, cfg, ws, home, bind, ev.bind_runtime)
         _ => None
       }
     }

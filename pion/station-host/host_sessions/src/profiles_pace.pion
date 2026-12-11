@@ -31,6 +31,7 @@ let PACE_SPEED_QUARTER_HOURS : Int64 = 8L
 // Borrowed copies follow `share.workspaces`; owned profiles exclude `withheld` (and respect legacy `workspaces`).
 fn profile_allowed_in_pace(p : base_codec::Json, viewer : host_mesh::Viewer, home : String) -> Bool {
   let ws = if viewer.workspace != "" { viewer.workspace } else { home }
+  if field(p,"runtime") == "acp" && (!viewer.home || (ws != "" && ws != home)) { return false }
   if ws == "" { return true }
   let share = prop(p, "share")
   if prop(share, "borrowed") is Bool(true) {
@@ -596,6 +597,8 @@ fn driver_profile_of_json(p : base_codec::Json) -> station_drivers::Profile {
   let svc = field(p, "service").trim()
   station_drivers::Profile::{
     ..base,
+    acp: station_drivers::acp_spec(prop(p,"acp")),
+    borrowed: is_borrowed(p),
     access_kind: station_drivers::access_kind_from_str(kind),
     access_key: field(access, "key"),
     access_provider: opt_field("provider"),
@@ -716,7 +719,7 @@ struct ProfileCreateJob {
 }
 
 fn release_profile_slot(box : host_runtime::Mailbox[Request], ask : host_mesh::MemberAsk, reserved : Bool) -> Unit {
-  if reserved { if box.send(Request::ProfileCreated("", ask, true)) { wake() } }
+  if reserved { if box.send(Request::ProfileCreated("", ask, true, "")) { wake() } }
 }
 
 fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
@@ -734,13 +737,33 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
     self.ask.answer(500, "application/json", "{\"error\":\"cannot prepare profile home\"}")
     return
   }
-  let candidate = base_codec::json_obj([
+  let candidate_fields = [
     ("id", base_codec::json_str(trial_id)),
     ("name", base_codec::json_str(self.label)),
     ("runtime", base_codec::json_str(self.runtime)),
     ("home", base_codec::json_str("homes/" + trial_id)),
     ("access", access),
-  ])
+  ]
+  let mut label = self.label
+  let mut initial_check = ""
+  if self.runtime == "acp" {
+    candidate_fields.push(("acp",prop(body,"acp")))
+    match base_codec::json_get(body,"env") { Some(v) => candidate_fields.push(("env",v)); None => () }
+    match generic_probe(w,self.stop,self.data,base_codec::json_obj(candidate_fields)) {
+      Ok((agent,check)) => {
+        let asked = field(body,"name").trim()
+        label = if asked == "" { agent } else { asked }
+        initial_check = base_codec::json_stringify(check)
+      }
+      Err(detail) => {
+        let _ = (station_jobs::sys_fs().remove_dir_all)(trial_home)
+        release_profile_slot(self.box, self.ask, self.reserved)
+        self.ask.answer(400,"application/json",base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(detail))])))
+        return
+      }
+    }
+  }
+  let candidate = base_codec::json_obj(candidate_fields)
   let (stored_access, served_models) = match profile_create_preflight(w, self.stop, self.data, self.kind, candidate, access) {
     Ok(v) => v
     Err(detail) => {
@@ -752,7 +775,7 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
     }
   }
   let slug = slugify_profile_id(self.label, 40)
-  let base_id = if slug == "" { self.runtime } else { slug }
+  let base_id = if self.runtime == "acp" { "acp-env" } else if slug == "" { self.runtime } else { slug }
   let mut assigned_id = ""
   let mut moved_home = ""
   // P1-3 & P1-5: Reserve unique ID (avoiding config + disk homes/), rename trial -> final without swallowing errors, rollback on config failure.
@@ -769,10 +792,15 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
     moved_home = final_home
     let fields : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(id)),
-      ("name", base_codec::json_str(self.label)),
+      ("name", base_codec::json_str(label)),
       ("home", base_codec::json_str(home)),
-      ("access", stored_access),
+      ("access", if self.runtime == "acp" { base_codec::json_obj([("kind",base_codec::json_str("env"))]) } else { stored_access }),
     ]
+    if self.runtime == "acp" {
+      let spec = match station_drivers::acp_spec(prop(body,"acp")) { Some(s) => s; None => return Err("invalid ACP command") }
+      fields.push(("acp",station_drivers::acp_spec_json(spec)))
+      fields.push(("env",base_codec::json_get(body,"env").unwrap_or(base_codec::json_obj([]))))
+    }
     apply_served_create_fields(fields, served_models)
     if self.runtime != "" { fields.push(("runtime", base_codec::json_str(self.runtime))) }
     for k in ["models", "enabled", "priority", "workspaces", "withheld", "disabledModels", "maxConcurrentSessions"] {
@@ -785,7 +813,7 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
   }) {
     Ok(_) => {
       // P0: Answer via sessions actor with workspace-filtered, secret-scrubbed overview & publish!
-      if !self.box.send(Request::ProfileCreated(assigned_id, self.ask, self.reserved)) {
+      if !self.box.send(Request::ProfileCreated(assigned_id, self.ask, self.reserved, initial_check)) {
         self.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
       } else {
         wake()
@@ -945,7 +973,7 @@ fn MemberMachineProfileJob::run(self : MemberMachineProfileJob, w : World) -> Un
   match finish_adopt_machine_profile_id(w, self.data, self.runtime, list_json, body_raw=self.body_raw) {
     Ok(id) => {
       // P0: Answer via sessions actor with workspace-filtered, secret-scrubbed overview & publish!
-      if !self.box.send(Request::ProfileCreated(id, self.ask, self.reserved)) {
+      if !self.box.send(Request::ProfileCreated(id, self.ask, self.reserved, "")) {
         self.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
       } else {
         wake()

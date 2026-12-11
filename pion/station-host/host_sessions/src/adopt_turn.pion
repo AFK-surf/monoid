@@ -329,6 +329,10 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
       (h, None, Some(spec))
     }
   }
+  match planned {
+    Some(spec) if spec.runtime is Acp && !runs_as(runners,id,spec,"",profile_id=profile) => return Err("ACP runner no longer matches the profile command or environment")
+    _ => ()
+  }
   let said = match owner.left.get(id) { Some(l) => l.agent; None => "" }
   if !still_open(w, kind, home, text_column(row, "runtime_session_id")) { return Err("its conversation is gone from its runtime's store") }
   let (socket, pid) = match read_left_runner(runners, id, true)? { Some(found) => found; None => return Err("its runner is gone") }

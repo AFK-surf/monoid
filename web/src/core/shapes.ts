@@ -385,8 +385,8 @@ export interface KeymapView {
 	send?: SendKeys;
 }
 
-/** A runtime: Claude Code, Codex, DeepSeek Harness, Grok Build, Cursor, Devin, Hermes Agent, Antigravity CLI, Pi, GitHub Copilot, Kiro or fx. */
-export type RuntimeKind = "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro" | "fx";
+/** A runtime: Claude Code, Codex, DeepSeek Harness, Grok Build, Cursor, Devin, Hermes Agent, Antigravity CLI, Pi, GitHub Copilot, Kiro, fx or ACP. */
+export type RuntimeKind = "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro" | "fx" | "acp";
 
 export interface LoginJob {
 	profile: string;
@@ -745,6 +745,12 @@ export interface Access {
 	login?: boolean;
 }
 
+/** Custom ACP harness command and arguments. */
+export interface AcpSpec {
+	command: string;
+	args: string[];
+}
+
 export interface EnvVar {
 	key: string;
 	secret: boolean;
@@ -953,6 +959,8 @@ export interface Profile {
 	service?: string;
 	runtimes: RuntimeKind[];
 	access: Access;
+	/** Custom ACP harness command and arguments (when runtime is `acp`). */
+	acp?: AcpSpec;
 	home: string;
 	homeExists: boolean;
 	model?: string;
@@ -1760,6 +1768,8 @@ export interface Overview {
 	 * than it: not offered.
 	 */
 	claudeTokenSignIn?: boolean;
+	/** Whether the viewer is a home workspace owner/admin and may register or edit custom ACP harnesses. */
+	canManageAcp?: boolean;
 	/**
 	 * A profile can enable or disable individual models (`profile.put` `disabledModels`). Absent from a station older
 	 * than it: checkboxes stay read-only with an update note.

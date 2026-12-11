@@ -112,7 +112,7 @@ export interface OperationParams {
   "slack.people": {  };
   "slack.createAppUrl": { name: string };
   "slack.identity": { bound?: boolean | null | undefined; user: string };
-  "profile.add": { runtime?: string | null | undefined; access?: unknown };
+  "profile.add": { runtime?: string | null | undefined; name?: string | null | undefined; access?: unknown; acp?: unknown; env?: unknown };
   "profile.useMachineLogin": { runtime?: string | null | undefined };
   "profile.put": { id: string; input?: unknown };
   "profile.setPriorities": { priorities: unknown };
