@@ -3594,15 +3594,33 @@ jobs:
           set -euo pipefail
           # (a run that fails saves its CAS only when it wrote entries newer than this mark)
           [ -n "${CORE_TEST_DEADLINE:-}" ] || : > "$RUNNER_TEMP/cas-test-start"
+          # The node tests' scratch files (SQLite databases each test makes and deletes) in memory: on a disk each
+          # commit's fsyncs wait on it (some 20,000 a file; schema-chat-tag 52 s and parity-b6d2-budgets 61 s on a
+          # colab-l4's disk, 10.5 s and 23.5 s on a tmpfs, the CPU the same). Taken once, by the step's first shell, only
+          # where /dev/shm has 1 GiB free (the most these files held in its first hosted run, sampled once a second:
+          # 269 MiB), a directory of its own is made there and a program runs from it (a test starts parity_cli from its
+          # TMPDIR); else TMPDIR stays as it was. The shell that made it, and only that one, removes it at the end
+          if [ -z "${CORE_TEST_NODE_TMP+set}" ]; then
+            node_tmp_made=""
+            if [ -d /dev/shm ] && [ "$(df -Pk /dev/shm 2>/dev/null | awk 'NR == 2 { print $4 }')" -ge 1048576 ] 2>/dev/null &&
+              node_tmp_made="$(mktemp -d /dev/shm/pion-client-core-node.XXXXXX 2>/dev/null)"; then
+              if cp /bin/true "$node_tmp_made/exec-probe" 2>/dev/null && "$node_tmp_made/exec-probe" 2>/dev/null; then
+                rm -f "$node_tmp_made/exec-probe" 2>/dev/null || true
+              else
+                rm -rf "$node_tmp_made" 2>/dev/null || true
+                node_tmp_made=""
+              fi
+            else
+              node_tmp_made=""
+            fi
+            export CORE_TEST_NODE_TMP="$node_tmp_made"
+          fi
           # (on main and dispatch, under a deadline of its own: a run that cannot finish fails here, 14 s before JOB_END,
           # and the steps after it save what it compiled for the next commit. A job cut at its 3 minutes runs none of
           # them, and every later run starts as cold and is cut again. On branches the job cuts it as before. The 14 s:
           # with-timeout.sh's 5 s from TERM to KILL, 1 s to stop what is left and start the next steps, the 7 s the
           # save budget asks (saves on 2026-12-10, compressed upload in decimal MB: 273.2 MB in 5.00 s and 303.9 MB in
           # 4.99 s cut, 105.0 MB in 3.34 s green) and 1 s)
-          # (the node tests' scratch directory in memory, when it is chosen below: one name for this run, so the cut run's
-          # shell below removes it too)
-          NODE_SHM="/dev/shm/pion-client-core-node-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
           if [ -z "${CORE_TEST_DEADLINE:-}" ] && { [ "$GITHUB_REF" = refs/heads/main ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; }; then
             export CORE_TEST_DEADLINE="@$((JOB_END - 14))"
             run="$$-$(date +%s%N)"
@@ -3620,7 +3638,7 @@ jobs:
               done
               echo "::error::pion-client-core-test ran out of its time (${CORE_TEST_DEADLINE#@}); what it compiled is saved for the next run"
             fi
-            rm -rf "$NODE_SHM" 2>/dev/null || true
+            [ -z "${node_tmp_made:-}" ] || rm -rf "$node_tmp_made" 2>/dev/null || true
             exit "$rc"
           fi
           T0="$(date +%s)"
@@ -3683,20 +3701,6 @@ jobs:
             /^members = \[$/ { print "  \"packages/core_runtime\","; members++ }
             END { if (members != 1) exit 1 }
           ' pion/client-core/pion.toml > "$test_root/pion/client-core/pion.toml"
-          # The node tests' scratch files (SQLite databases each test makes and deletes) in memory: on a disk each
-          # commit's fsyncs wait on it (some 20,000 a file; schema-chat-tag 52 s and parity-b6d2-budgets 61 s on a
-          # colab-l4's disk, 10.5 s and 23.5 s on a tmpfs, the CPU the same). Chosen only where /dev/shm has 1 GiB
-          # free (the most these files held in its first hosted run, sampled once a second: 269 MiB), takes a new
-          # directory and runs a program from it (a test copies parity_cli to its TMPDIR and starts it there); else
-          # TMPDIR is left as it was
-          node_tmp=""
-          if [ -d /dev/shm ] && [ "$(df -Pk /dev/shm 2>/dev/null | awk 'NR == 2 { print $4 }')" -ge 1048576 ] 2>/dev/null &&
-            mkdir "$NODE_SHM" 2>/dev/null && cp /bin/true "$NODE_SHM/exec-probe" 2>/dev/null && "$NODE_SHM/exec-probe" 2>/dev/null; then
-            rm -f "$NODE_SHM/exec-probe" 2>/dev/null || true
-            node_tmp="$NODE_SHM"
-          else
-            rm -rf "$NODE_SHM" 2>/dev/null || true
-          fi
           (
             set -euo pipefail
             lane_begin native
@@ -3743,7 +3747,7 @@ jobs:
             # split into separate files so the real-size replay, wire budgets, and 3-scale view-work run in parallel;
             # what the hot steps allocate over the real-size pages, counted by the profiling runtime: ALLOC_BUDGET only falls;
             # an account's bounded pages read and allocate the same as the workspace grows 10×: pc-scale-gate)
-            [ -z "$node_tmp" ] || export TMPDIR="$node_tmp"
+            [ -z "${CORE_TEST_NODE_TMP:-}" ] || export TMPDIR="$CORE_TEST_NODE_TMP"
             echo "node tests' TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp} ($(df -Pk "${TMPDIR:-/tmp}" 2>/dev/null | awk 'NR == 2 { print $4 }') KB free)"
             PIONC="$RUNNER_TEMP/pionc-parity" \
               PION_COLD_RUNTIME_FIXTURE_ROOT="$test_root/cold-runtime-fixture" \
@@ -3885,7 +3889,7 @@ jobs:
           T3="$(date +%s)"
           RC_ARM64=0
           wait "$PID_ARM64" || RC_ARM64=$?
-          [ -z "$node_tmp" ] || rm -rf "$node_tmp" 2>/dev/null || true
+          [ -z "${node_tmp_made:-}" ] || rm -rf "$node_tmp_made" 2>/dev/null || true
           T4="$(date +%s)"
           if [ "$RC_ARM64" -eq 0 ] && [ "$RC_RULES" -eq 0 ]; then
             "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json --emit > "$RUNNER_TEMP/sched-arm64/amd64.jsonl"
