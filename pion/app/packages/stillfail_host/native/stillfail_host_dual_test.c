@@ -200,6 +200,7 @@ static void new_process(void) {
   memset(&P, 0, sizeof P);
   memset(&H, 0, sizeof H);
   mt_entered = pion_attached = 0;
+  g_dual_pre_init_ran = 0;
   g_dual_mt_entered = 0;
   g_dual_pion_ready = 0;
   dual_set_app(NULL, NULL);
@@ -581,6 +582,51 @@ static void test_pre_init(void) {
   stillfail_host_dual_pre_init();
   app_starts();
   CHECK(core_mode_rt_engine() == CORE_ENGINE_PION, "next launch after sync data_dir_locked still runs Pion");
+  stillfail_host_dual_core_stop();
+
+  /* TOCTOU between pre_init and attach: if pre_init saw core_mode unreadable (or want=ts) and skipped MT,
+   * restoring beta-default Pion (or even setting STILLFAIL_CORE_RUNTIME=pion) before attach must NOT enter Pion MT
+   * late after init_consts(); keep Hermes, leave disk untouched (no pending=1, no fallback), and leave CORE_MODE_FORCED
+   * clear so the settings switch stays usable. */
+  core_mode_state ts_state;
+  core_mode_state_default(&ts_state);
+  ts_state.want = CORE_WANT_TS;
+  CHECK(core_mode_store(g_dir, &ts_state) == 0, "seed want=ts before pre_init");
+  new_process();
+  g_beta = 1;
+  stillfail_host_dual_pre_init();
+  CHECK(core_mode_rt_engine() == -1 && mt_entered == 0 && pion_attached == 0,
+        "pre_init over want=ts skips MT");
+  core_mode_state def_state;
+  core_mode_state_default(&def_state);
+  CHECK(core_mode_store(g_dir, &def_state) == 0, "restore want=default before attach");
+  app_starts();
+  core_mode_state after_toctou = kept();
+  int st_toctou = (int)say("core_mode_status", 0);
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_TS && mt_entered == 0 && pion_attached == 0 && P.starts == 0 &&
+            H.starts == 1,
+        "attach after single-threaded pre_init keeps Hermes without late MT: engine=%d mt=%d attached=%d P=%d H=%d",
+        core_mode_rt_engine(), mt_entered, pion_attached, P.starts, H.starts);
+  CHECK(after_toctou.want == CORE_WANT_DEFAULT && after_toctou.pending == 0 && after_toctou.fallback_ver[0] == '\0' &&
+            after_toctou.fallback_reason == CORE_REASON_NONE,
+        "TOCTOU keep_ts leaves disk untouched: want=%d pending=%d reason=%s", (int)after_toctou.want,
+        after_toctou.pending, core_mode_reason_name(after_toctou.fallback_reason));
+  CHECK((st_toctou & CORE_MODE_FORCED) == 0 && (st_toctou & CORE_MODE_ACTIVE_PION) == 0,
+        "TOCTOU keep_ts leaves settings switch usable (not forced): status=0x%x", st_toctou);
+  stillfail_host_dual_core_stop();
+
+  /* Same guard even if STILLFAIL_CORE_RUNTIME=pion is set after pre_init skipped MT. */
+  CHECK(core_mode_store(g_dir, &ts_state) == 0, "seed want=ts before pre_init (env override)");
+  new_process();
+  g_beta = 1;
+  stillfail_host_dual_pre_init();
+  CHECK(mt_entered == 0, "pre_init skipped MT before late env override");
+  test_setenv("STILLFAIL_CORE_RUNTIME", "pion");
+  app_starts();
+  test_unsetenv("STILLFAIL_CORE_RUNTIME");
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_TS && mt_entered == 0 && pion_attached == 0 && P.starts == 0 &&
+            H.starts == 1,
+        "late STILLFAIL_CORE_RUNTIME=pion after single-threaded pre_init still keeps Hermes");
   stillfail_host_dual_core_stop();
 }
 

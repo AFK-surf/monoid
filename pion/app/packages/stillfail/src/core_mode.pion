@@ -46,7 +46,10 @@ fn core_mode_boot_ready() -> Unit {
 /// This build's fallback told where the switch (`tell`, `detail`: the host's `host_tell` and `host_detail`) says the
 /// person was not told yet, then told seen, so once: its reason and build (`core_mode_fallback`) to the host's reports
 /// (`core_pion_fallback`) and, where the person lets errors be reported (`reporting`), to the core's Cloud Trace as
-/// `client.error` (`source: "core_pion_fallback"`). True where there was one to tell (the toast's).
+/// `client.error` (`source: "core_pion_fallback"`). Cloud Trace mirroring is best-effort for signed-in sessions with
+/// reporting enabled (signed-out sessions drop telemetry batches in the core); because the fallback notice runs on
+/// Hermes, its OTLP resource carries `stillfail.core_kind="ts"`, so queries must aggregate across cores by
+/// `stillfail.source == "core_pion_fallback"`. True where there was one to tell (the toast's).
 fn core_mode_fallback_tell(
   tell : (String, String) -> Int,
   detail : (String) -> String,

@@ -572,6 +572,21 @@ core_engine core_mode_rt_choose_ex(const char *dir, const char *build, int is_be
   return e;
 }
 
+core_engine core_mode_rt_keep_ts(const char *dir, const char *build, int is_beta) {
+  core_mode_lock();
+  if (R.chosen < 0) {
+    snprintf(R.dir, sizeof R.dir, "%s", dir ? dir : "");
+    snprintf(R.build, sizeof R.build, "%s", build ? build : "");
+    R.is_beta = is_beta;
+    R.chosen = CORE_ENGINE_TS;
+    R.forced = 0;
+    R.pending_on = 0;
+  }
+  core_engine e = (core_engine)R.chosen;
+  core_mode_unlock();
+  return e;
+}
+
 void core_mode_rt_place(const char *dir, const char *build) {
   core_mode_lock();
   if (!R.dir[0] && dir) snprintf(R.dir, sizeof R.dir, "%s", dir);

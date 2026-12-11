@@ -2702,6 +2702,7 @@ jobs:
               MBUI_BETA=1 MBUI_BUILD=100 "$dual_win" pion crash
               MBUI_BETA=1 MBUI_BUILD=100 "$dual_win" ts stop fell
               MBUI_BETA=1 MBUI_BUILD=101 "$dual_win" pion stop
+              MBUI_BETA=1 MBUI_BUILD=101 STILLFAIL_DUAL_WIN_LOCK=1 "$dual_win" ts stop
               STILLFAIL_DUAL_WIN_DIR="$(cygpath -w "$RUNNER_TEMP/dual-win-stable")" MBUI_BUILD=101 "$dual_win" ts stop
             )
             for f in stillfail_host_glue stillfail_host_dual; do

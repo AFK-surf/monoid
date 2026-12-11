@@ -106,6 +106,10 @@ core_engine core_mode_rt_choose(const char *dir, const char *build, int is_beta,
 /* The same, with `core_mode_decide_ex`'s `defer_pending` (Pion's `pending` written as its core first starts). */
 core_engine core_mode_rt_choose_ex(const char *dir, const char *build, int is_beta, const char *env_override,
                                    int defer_pending);
+/* Keep Hermes for this process without reading or writing disk (`pre_init` skipped `pion_enter_mt()`, so
+ * `init_consts()` ran single-threaded and this process must never enter Pion MT late). Leaves `forced = 0` so the
+ * settings switch stays usable. */
+core_engine core_mode_rt_keep_ts(const char *dir, const char *build, int is_beta);
 /* -1 until chosen, else the engine. */
 int core_mode_rt_engine(void);
 /* Where the switch is kept and this build's name, for a process the environment chose for (chosen with neither, so

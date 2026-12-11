@@ -91,9 +91,25 @@ static void app_said(const char *json, size_t len, const uint8_t *bytes, size_t 
 /* ── before `main()`, as `stillfail_host_glue.c`'s constructor: MT entered there or not at all ── */
 
 static int g_mt_before_main = -1;
+static int g_lock_requested = 0;
+static int g_lock_ok = 0;
 __attribute__((constructor)) static void test_pre_main(void) {
+  HANDLE lock_h = INVALID_HANDLE_VALUE;
+  const char *lock_env = getenv("STILLFAIL_DUAL_WIN_LOCK");
+  if (lock_env && strcmp(lock_env, "1") == 0) {
+    g_lock_requested = 1;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s", hermes_mb_core_data_dir(), CORE_MODE_FILE);
+    wchar_t *wp = core_mode_wide(path);
+    if (wp) {
+      lock_h = CreateFileW(wp, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+      free(wp);
+      if (lock_h != INVALID_HANDLE_VALUE) g_lock_ok = 1;
+    }
+  }
   stillfail_host_dual_pre_init();
   g_mt_before_main = mt_entered;
+  if (lock_h != INVALID_HANDLE_VALUE) CloseHandle(lock_h);
 }
 
 static int bad;
@@ -116,6 +132,7 @@ int main(int argc, char **argv) {
   int pion = strcmp(argv[1], "pion") == 0;
   int fell = argc > 3 && strcmp(argv[3], "fell") == 0;
   CHECK(getenv("STILLFAIL_CORE_RUNTIME") == NULL, "the switch alone chooses here: STILLFAIL_CORE_RUNTIME unset");
+  if (g_lock_requested) CHECK(g_lock_ok == 1, "exclusive lock on core_mode held during pre_init");
   CHECK(g_mt_before_main == (pion ? 1 : 0), "MT before main(): %d (expected %d)", g_mt_before_main, pion);
   CHECK(core_mode_rt_engine() < 0, "the peek before main() chose nothing for the process");
 
@@ -128,6 +145,16 @@ int main(int argc, char **argv) {
   CHECK(pion_attached == (pion ? 1 : 0), "Pion's driver bound once over Pion, never over Hermes: %d", pion_attached);
   CHECK(pion_starts == (pion ? 1 : 0) && hermes_starts == (pion ? 0 : 1), "the core started: pion=%d hermes=%d",
         pion_starts, hermes_starts);
+  if (g_lock_requested) {
+    int st = (int)stillfail_host_dual_tell("core_mode_status", 16, "", 0, "", 0, 0, 0);
+    CHECK((st & CORE_MODE_FORCED) == 0 && (st & CORE_MODE_ACTIVE_PION) == 0,
+          "locked pre_init keeps Hermes without forcing switch: status=0x%x", st);
+    core_mode_state disk;
+    CHECK(core_mode_load(hermes_mb_core_data_dir(), &disk) == 1 && disk.want == CORE_WANT_DEFAULT && disk.pending == 0 &&
+              disk.fallback_ver[0] == '\0' && disk.fallback_reason == CORE_REASON_NONE,
+          "locked pre_init leaves core_mode on disk untouched: want=%d pending=%d reason=%s", (int)disk.want,
+          disk.pending, core_mode_reason_name(disk.fallback_reason));
+  }
 
   char *why = stillfail_host_dual_detail("core_mode_fallback", 18);
   CHECK((why != NULL) == fell, "this build's fallback kept: %s", why ? why : "(none)");

@@ -319,6 +319,65 @@ if [ $probe_rc = 0 ]; then
 fi
 fi
 
+# Real Windows dual-core beta startup smoke test: verify the installed binary reads MBUI_BETA=1 from its own PE
+# RCDATA (`MBUI_ENV`), selects the Pion core, reaches `boot_ready`, and commits healthy `pending=0` after 10 s.
+PION_DATA="$RUNNER_TEMP/setup-pion-smoke"
+rm -rf "$PION_DATA"
+mkdir -p "$PION_DATA"
+PION_LOG="$OUT/pion-smoke.log"
+: > "$PION_LOG"
+cat > "$PION_DATA/check.js" <<'JSEOF'
+const fs = require("node:fs");
+try {
+  const s = fs.readFileSync(process.argv[2], "utf8");
+  const ok = /^want=default$/m.test(s) && /^pending=0$/m.test(s) && /^fallback_ver=$/m.test(s) && /^fallback_reason=none$/m.test(s);
+  process.exit(ok ? 0 : 1);
+} catch {
+  process.exit(1);
+}
+JSEOF
+PION_PID=$(
+  unset STILLFAIL_CORE_RUNTIME MBUI_BETA
+  MBUI_NO_SINGLE_INSTANCE=1 MBUI_CORE_DATA="$(w "$PION_DATA")" \
+    node -e '
+      const fs = require("node:fs");
+      const { spawn } = require("node:child_process");
+      const out = fs.openSync(process.argv[2], "a");
+      const p = spawn(process.argv[1], [], { detached: true, stdio: ["ignore", out, out] });
+      p.unref();
+      process.stdout.write(String(p.pid));
+    ' "$(w "$SLOT/$EXE.exe")" "$(w "$PION_LOG")"
+)
+pion_cm_rc=1
+pion_ok_rc=1
+pion_alive=0
+if [ -n "$PION_PID" ] && [ "$PION_PID" -gt 0 ] 2>/dev/null; then
+  node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 15 --what "core_mode created by Pion core" \
+    --exists "$(w "$PION_DATA/core_mode")" > /dev/null
+  pion_cm_rc=$?
+  if [ $pion_cm_rc = 0 ]; then
+    node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 25 --what "Pion core healthy commit (pending=0)" \
+      --watch "$(w "$PION_DATA/core_mode")" \
+      --check "node \"$(w "$PION_DATA/check.js")\" \"$(w "$PION_DATA/core_mode")\"" > /dev/null
+    pion_ok_rc=$?
+  fi
+  if node -e 'try { process.kill(Number(process.argv[1]), 0); process.exit(0); } catch { process.exit(1); }' "$PION_PID"; then
+    pion_alive=1
+  fi
+  taskkill //F //T //PID "$PION_PID" > /dev/null 2>&1 || true
+fi
+{
+  echo "pion_smoke: pid=${PION_PID:-none} cm_rc=$pion_cm_rc ok_rc=$pion_ok_rc alive=$pion_alive"
+  if [ -f "$PION_DATA/core_mode" ]; then
+    echo "--- core_mode ---"
+    cat "$PION_DATA/core_mode"
+    echo "--- end core_mode ---"
+  fi
+} >> "$PION_LOG"
+check "real Windows dual beta $EXE.exe booted Pion core from PE RCDATA and committed healthy (pending=0)" \
+  '[ $pion_cm_rc = 0 ] && [ $pion_ok_rc = 0 ] && [ $pion_alive = 1 ] && ! grep -Fq "this process runs the Hermes core" "$PION_LOG" && ! [ -e "$PION_DATA/crash_pending" ]'
+rm -rf "$PION_DATA"
+
 cp "$INTO/Uninstall $NAME.exe" "$RUNNER_TEMP/setup-uninstall.exe"
 "$RUNNER_TEMP/setup-uninstall.exe" --uninstall-from "$(w "$INTO")" /S > "$OUT/uninstall.log" 2>&1
 check "taken away: the folder, its uninstall entry, its shortcut" '[ ! -d "$INTO" ] && [ -z "$(entry InstallLocation)" ] && [ ! -f "$(cygpath -u "$menu")/$NAME.lnk" ]'
@@ -368,6 +427,6 @@ if [ $probe_rc = 0 ] && [ -n "$B" ]; then
   rm -rf "$MIG" "$MIG_STATE"
 fi
 rm -rf "${SLOTE2E:-}"
-for f in install update held held-update uninstall; do echo "== $f.log"; tail -15 "$OUT/$f.log"; done
+for f in install update held held-update pion-smoke uninstall; do echo "== $f.log"; tail -15 "$OUT/$f.log"; done
 echo "setup: $fails failed" | tee -a "$OUT/result.txt"
 [ $fails = 0 ]

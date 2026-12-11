@@ -616,7 +616,7 @@ sim("a_mesh_to_stations_is_given_what_the_mesh_said_itself", async (s) => {
   const { relayHandOn, ...given } = STATION_MESH;
   assert.deepEqual({ ...given, alpn: text(STATION_MESH.alpn) }, { alpn: "stillfail/admin/1", says: { protocol: 2 }, lookup: true, addressesKey: "station-addresses" });
   assert.equal(text(relayHandOn("ab", "h.p.s")), "stillfail-relay-delegate/1:ab:h.p.s");
-  assert.deepEqual(TRACES, { scope: "stillfail-core", own: "stillfail.", service: { name: "stillfail-native", os: "macos" } });
+  assert.deepEqual(TRACES, { scope: "stillfail-core", own: "stillfail.", service: { name: "stillfail-native", os: "macos" }, resource: { "stillfail.core_kind": "ts" } });
   const binds: BindOptions[] = [];
   const relay = s.relay("https://a.relay.test/");
   const station = await s.station();
@@ -632,7 +632,7 @@ sim("a_mesh_to_stations_is_given_what_the_mesh_said_itself", async (s) => {
   await s.until(() => s.host.storage.has("station-addresses"));
   assert.equal(text(s.host.storage.get("station-addresses")!), JSON.stringify({ [station.id()]: { lan: ["10.1.2.3:4567"], tailnet: [] } }));
   await s.until(() => (e.tracer.flush(), said.length > 0));
-  assert.deepEqual(said[0], { resource: { "service.name": "stillfail-native", "os.type": "macos" }, scope: "stillfail-core" });
+  assert.deepEqual(said[0], { resource: { "service.name": "stillfail-native", "os.type": "macos", "stillfail.core_kind": "ts" }, scope: "stillfail-core" });
   await close(s, station, mesh);
 });
 

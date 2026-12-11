@@ -264,16 +264,29 @@ static void dual_lock(void) { pthread_mutex_lock(&g_dual_lock); }
 static void dual_unlock(void) { pthread_mutex_unlock(&g_dual_lock); }
 #endif
 
+static int g_dual_pre_init_ran = 0; /* under g_dual_lock */
 static int g_dual_mt_entered = 0;  /* under g_dual_lock */
 static int g_dual_pion_ready = 0;  /* under g_dual_lock */
 
 /* The engine this process runs: chosen as it is first asked, the first choice kept for the process.
- * STILLFAIL_CORE_RUNTIME (ts, pion) chooses with nothing read. */
+ * STILLFAIL_CORE_RUNTIME (ts, pion) chooses with nothing read. If `stillfail_host_dual_pre_init` already ran before
+ * `main()` and skipped `pion_enter_mt()` (e.g. transient lock or `want=ts` at pre-init), `init_consts()` ran
+ * single-threaded and this process must keep Hermes without entering Pion MT late or mutating disk state. */
 core_engine stillfail_host_dual_engine(void) {
   int e = core_mode_rt_engine();
   if (e >= 0) return (core_engine)e;
   core_mode_rt_front(dual_platform_front());
   int beta = dual_platform_pion_default();
+  dual_lock();
+  int late_mt = g_dual_pre_init_ran && !g_dual_mt_entered;
+  dual_unlock();
+  if (late_mt) {
+    char *build = dual_platform_build();
+    core_engine chosen = core_mode_rt_keep_ts(dual_platform_dir(), build, beta);
+    free(build);
+    if (chosen == CORE_ENGINE_TS) fprintf(stderr, "[core] this process runs the Hermes core\n");
+    return chosen;
+  }
   const char *over = getenv("STILLFAIL_CORE_RUNTIME");
   if (over && (strcmp(over, "ts") == 0 || strcmp(over, "pion") == 0)) return core_mode_rt_choose(NULL, NULL, beta, over);
   char *build = dual_platform_build();
@@ -312,6 +325,9 @@ void stillfail_host_dual_pion_ready(void) {
  * single-instance handoff constructors, macOS move-to-Applications) never mutate `<data_dir>/core_mode`. The real
  * `core_mode_rt_choose_ex` runs later at `pion_stillfail_host_attach()`. */
 void stillfail_host_dual_pre_init(void) {
+  dual_lock();
+  g_dual_pre_init_ran = 1;
+  dual_unlock();
   int beta = dual_platform_pion_default();
   const char *over = getenv("STILLFAIL_CORE_RUNTIME");
   core_engine peeked;
