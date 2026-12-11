@@ -321,7 +321,9 @@ export const AgentsLive = (control: Control) =>
       const borrowed = (p: unknown) => sharing?.borrowedSubscription(p) === true;
       const copilot = new CopilotDriver({ data, lend: (p, rejected) => sharing!.lendCopilot(p, rejected) });
       const hermes = new HermesDriver({ data });
-      const agy = new AgyDriver({ data, upstreamProxy: true, lent: { borrowed: (p) => borrowed(p), write: (p) => sharing!.lendAgy(p) } });
+      // (whether another station can be asked now: the mesh's, once it is made below)
+      let meshAttached = () => true;
+      const agy = new AgyDriver({ data, upstreamProxy: true, lent: { borrowed: (p) => borrowed(p), write: (p) => sharing!.lendAgy(p), reachable: () => meshAttached() } });
       const kiro = new KiroDriver({ data, restoreSignIn: (home) => accounts.logins.restoreKiro(home) });
       const fx = new FxDriver({ data });
       // What the station before this one left, taken up (`start`): until then the codex app-servers its runners keep are
@@ -479,6 +481,7 @@ export const AgentsLive = (control: Control) =>
         },
       });
       const meshBus = yield* Peers;
+      meshAttached = () => meshBus.isAttached();
       const rigSide = yield* RigSide;
       const rescuePeerCache = new RescuePeerCache(data);
       const remote = new Remote({

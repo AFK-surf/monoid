@@ -1016,6 +1016,11 @@ pub fn ActorsGen::release_k(
         tk(effect::Exit::Succeeded(()))
         return
       }
+      // (a startup that failed waits on its own retry: what waits on it is taken up then, `fire_open_retry_k`)
+      if a.open_retry_at > 0.0 {
+        tk(effect::Exit::Succeeded(()))
+        return
+      }
       if is_some(a.queued_retry) {
         self.wake_queued(a)
         self.drain_cap_queue()
@@ -2774,9 +2779,15 @@ pub fn ActorsGen::called_k(
   }
   if method == "kick" {
     let before = a.start_failures
+    let fails = a.open_fails
     self.enqueue_k(
       a,
       fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        // (heard before a startup failed and was left to try again by itself: what it was for waits on that try)
+        if a.open_retry_at > 0.0 && fails != a.open_fails {
+          tk(effect::Exit::Succeeded(()))
+          return
+        }
         a.open_kind = "kick"
         self.pump_k(a, before, tk)
       },
@@ -3441,11 +3452,7 @@ pub fn ActorsGen::called_k(
                       tk(effect::Exit::Succeeded(()))
                       return
                     }
-                    let is_open_timeout = match asked_cause(e) {
-                      Some(j) => is_opt_json_true(sessions_core::jget(j, "openTimeout"))
-                      None => false
-                    }
-                    if is_open_timeout {
+                    if open_timed_out(e) {
                       self.warm_waited_on_k(a, e, fn(ex_ww : effect::Exit[Bool]) -> Unit {
                         match ex_ww {
                           effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
