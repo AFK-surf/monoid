@@ -535,3 +535,44 @@ test "stale_build_action: past the interactive deadline, late answer neither app
   if sfbase::update_dialog_open() { panic("late stale_build answer must not pop update dialog") }
   if t.update_asked().contains("apply") { panic("late stale_build answer must not apply") }
 }
+
+///|
+test "update_go: the wide rail's 重启更新 pressed with the mouse applies once a later answer comes, the focus it let go as it checked no move of the person's" {
+  sfapp::new_run()
+  let src = sffixture::fixture("home")
+  let initial = release(["修复卡顿"])
+  let pending : Array[(Result[codec::Json, String]) -> Unit] = []
+  sfbase::update_version.v = 1
+  sfbase::set_update_source(Some(sfbase::UpdateSource::{
+    check: fn(_, now, done) {
+      if now {
+        pending.push(done)
+      } else {
+        done(Ok(initial))
+      }
+    },
+    url: fn(file) { "https://example.test/releases/" + file },
+  }))
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/updates_test.pion@stillfail")
+  t.frame()
+  t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-2.apk\",\"away\":false}")
+  t.run_for(ui::move_most_ms)
+  let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="重启更新")).rect
+  t.tap(x + w / 2.0, y + h / 2.0)
+  if !(pending.length() == 1) { panic("expected the press to ask still.fail cloud once: \{pending.length()}") }
+  if !sfbase::update.checking.get() { panic("checking while still.fail cloud is asked") }
+  // still.fail cloud answers a while later, as it does: the key, disabled while it asked, has let its focus go
+  t.run_for(300.0)
+  (pending[0])(Ok(initial))
+  t.frame()
+  if sfbase::update.checking.get() { panic("checking should clear as the answer comes") }
+  if !(t.update_asked().contains("apply")) { panic("the ready build is put in place at the press: \{t.update_asked().join("|")}") }
+}
+
+///|
+test "update_error: a build the updater quarantined (the hosts' \"quarantined\", said at the person's press) is told why and what to wait for" {
+  sfapp::new_run()
+  let said = sfbase::update_error("quarantined")
+  if said == "quarantined" || said == "android-misc.updates.quarantined" { panic("quarantined said in words, not its code: \{said}") }
+  if !said.contains("下一个版本") { panic("what to wait for: \{said}") }
+}
