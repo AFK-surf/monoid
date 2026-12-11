@@ -464,8 +464,13 @@ test "B6e-2a drive-kept: unfinished cache hits with 0 SQL on monotonic since, mi
   let r_forgot = kept.unfinished(["chat", "played"], 50000L)
   dl_must(r_forgot.length() == 1 && r_forgot[0].id == fresh, "forget_k invalidates cache")
 
-  // 6) P2-1: advancing since past all non-wanted items prunes cached rows to empty, subsequent larger since hits
-  //    empty fast-path with 0 SQL, and rolling since back misses cache and recovers fresh.
+  // 6) P2-2: advancing since without pruning any row keeps original c.since (small rollback still hits with 0 SQL);
+  //    advancing since past all non-wanted items prunes c.rows to empty and advances c.since so rollback misses.
+  let before_no_prune = reads[0]
+  let r_same_rows = kept.unfinished(["chat", "played"], 80000L)
+  dl_must(reads[0] == before_no_prune && r_same_rows.length() == 1 && r_same_rows[0].id == fresh, "no-prune advance hits with 0 SQL")
+  let r_small_back = kept.unfinished(["chat", "played"], 60000L)
+  dl_must(reads[0] == before_no_prune && r_small_back.length() == 1 && r_small_back[0].id == fresh, "rollback within unpruned c.since still hits with 0 SQL")
   let before_prune = reads[0]
   let r_expired = kept.unfinished(["chat", "played"], 150000L)
   dl_must(reads[0] == before_prune && r_expired.length() == 0, "advancing since expires fresh with 0 SQL")

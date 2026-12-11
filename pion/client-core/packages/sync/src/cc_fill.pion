@@ -74,6 +74,13 @@ struct Fill {
   mut dirty : Bool
   /// What is left to bring, as last looked at, in its order; where each was opened.
   list : Array[Unfinished]
+  /// O(1) index of stations present in `list` (real filtered pending queue only).
+  stations : Map[String, Bool]
+  /// Whether `stations` / `list` match the last successful `fill_look` snapshot.
+  mut look_valid : Bool
+  mut look_gens : Option[(Int, Int64, Int64, Int64, Int64, Int64)]
+  mut look_ws_gen : Int64
+  mut look_expires_at : Int64
   mut from : Map[String, base_codec::Json]
   mut going : Option[FillGoing]
   mut yielding : Bool
@@ -98,6 +105,11 @@ fn Fill::new() -> Fill {
     wake: None,
     dirty: false,
     list: [],
+    stations: Map::new(),
+    look_valid: false,
+    look_gens: None,
+    look_ws_gen: 0L,
+    look_expires_at: 9223372036854775807L,
     from: Map::new(),
     going: None,
     yielding: false,
@@ -218,6 +230,17 @@ pub fn ClientCore::fill_poke(self : ClientCore) -> Unit {
   }
 }
 
+fn fill_gens_eq(
+  a : Option[(Int, Int64, Int64, Int64, Int64, Int64)],
+  b : Option[(Int, Int64, Int64, Int64, Int64, Int64)],
+) -> Bool {
+  match (a, b) {
+    (Some((a0, a1, a2, a3, a4, a5)), Some((b0, b1, b2, b3, b4, b5))) =>
+    a0 == b0 && a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5
+    _ => false
+  }
+}
+
 /// Its station reached again (its stream opened, its workspace's permissions confirmed): its files go on.
 pub fn ClientCore::fill_station_back(self : ClientCore, st : String) -> Unit {
   let f = self.fill
@@ -234,31 +257,24 @@ pub fn ClientCore::fill_station_back(self : ClientCore, st : String) -> Unit {
     }
     return
   }
-  let mut in_list = false
-  for i in 0..<f.list.length() {
-    if fill_station_of(f.list[i].id) == st {
-      in_list = true
-      break
-    }
-  }
-  if was_away || in_list {
-    self.fill_poke()
+  let fresh = f.look_valid &&
+  f.look_ws_gen == self.db.table_generation("workspace") &&
+  self.rt.now() < f.look_expires_at &&
+  fill_gens_eq(f.look_gens, self.drive_kept.unfinished_snapshot_gens())
+  let relevant = was_away || f.stations.get(st).is_some()
+  if fresh && !relevant {
     return
   }
-  match self.drive_kept.unfinished_cached_has_station(["chat", "played"], self.rt.now() - FILL_RECENT_MS, st) {
-    Some(true) => self.fill_poke()
-    Some(false) => ()
-    None => {
-      // Cache cold/stale/error: coalesce into one background fill_step instead of scanning synchronously per station.
-      f.dirty = true
-      match f.poked {
-        Some(p) => {
-          f.poked = None
-          p()
-        }
-        None => ()
-      }
+  if was_away {
+    self.fill_changed()
+  }
+  f.dirty = true
+  match f.poked {
+    Some(p) => {
+      f.poked = None
+      p()
     }
+    None => ()
   }
 }
 
@@ -297,6 +313,11 @@ fn ClientCore::fill_look(self : ClientCore) -> Array[Unfinished] {
   }
   let all = self.drive_kept.unfinished(["chat", "played"], self.rt.now() - FILL_RECENT_MS)
   if all.length() == 0 && f.list.length() == 0 && f.from.length() == 0 && f.going.is_none() && f.flows.length() == 0 && f.told.length() == 0 {
+    f.stations.clear()
+    f.look_expires_at = 9223372036854775807L
+    f.look_gens = self.drive_kept.unfinished_snapshot_gens()
+    f.look_ws_gen = self.db.table_generation("workspace")
+    f.look_valid = f.look_gens.is_some()
     return []
   }
   // (of stations of a workspace this account holds: what this device keeps of another's is not looked at for it)
@@ -377,9 +398,23 @@ fn ClientCore::fill_look(self : ClientCore) -> Array[Unfinished] {
     }
   }
   f.list.clear()
+  f.stations.clear()
+  let mut expires_at = 9223372036854775807L
   for i in 0..<list.length() {
-    f.list.push(list[i])
+    let u = list[i]
+    f.list.push(u)
+    f.stations.set(fill_station_of(u.id), true)
+    if !u.wanted && u.used <= 9223372036854775807L - FILL_RECENT_MS {
+      let exp = u.used + FILL_RECENT_MS
+      if exp < expires_at {
+        expires_at = exp
+      }
+    }
   }
+  f.look_expires_at = expires_at
+  f.look_gens = self.drive_kept.unfinished_snapshot_gens()
+  f.look_ws_gen = self.db.table_generation("workspace")
+  f.look_valid = f.look_gens.is_some()
   // (how fast each came, and what was told of it, kept only while it is listed)
   let listed = fn(id : String) -> Bool {
     for i in 0..<list.length() {
@@ -794,6 +829,7 @@ pub fn ClientCore::fill_stop(self : ClientCore, ids : Option[Array[String]]) -> 
     }
   }
   f.told.clear()
+  f.look_valid = false
   self.fill_changed()
   self.fill_poke()
 }
@@ -825,8 +861,10 @@ pub fn ClientCore::fill_drop_stations(self : ClientCore, stations : Array[String
     }
     self.fill_changed()
   }
+  f.look_valid = false
   for i in 0..<stations.length() {
     f.away.remove(stations[i])
+    f.stations.remove(stations[i])
   }
 }
 
@@ -847,6 +885,11 @@ pub fn ClientCore::fill_let_go(self : ClientCore) -> Unit {
   f.wake = None
   f.dirty = false
   f.list.clear()
+  f.stations.clear()
+  f.look_valid = false
+  f.look_gens = None
+  f.look_ws_gen = 0L
+  f.look_expires_at = 9223372036854775807L
   f.from = Map::new()
   f.going = None
   f.yielding = false

@@ -81,18 +81,6 @@ pub fn DriveKept::unfinished(self : DriveKept, kinds : Array[String], since : In
     c.writing_gen == writing_gen &&
     since >= c.since {
       if c.rows.length() == 0 {
-        if since > c.since {
-          self.unfinished_cache = Some(UnfinishedCache::{
-            db_id: c.db_id,
-            kinds: c.kinds,
-            since: since,
-            kept_gen: c.kept_gen,
-            part_gen: c.part_gen,
-            wanted_gen: c.wanted_gen,
-            writing_gen: c.writing_gen,
-            rows: [],
-          })
-        }
         return []
       }
       let out : Array[Unfinished] = []
@@ -102,7 +90,7 @@ pub fn DriveKept::unfinished(self : DriveKept, kinds : Array[String], since : In
           out.push(u)
         }
       }
-      if since > c.since {
+      if out.length() < c.rows.length() {
         let pruned : Array[Unfinished] = []
         for i in 0..<out.length() {
           pruned.push(out[i])
@@ -287,38 +275,25 @@ pub fn DriveKept::unfinished(self : DriveKept, kinds : Array[String], since : In
   found
 }
 
-/// Lightweight read-only cache probe for `fill_station_back`: returns `Some(true)` if the fresh cache holds an
-/// unfinished file for `st`, `Some(false)` if it holds none, or `None` when the cache is cold, stale, or earlier
-/// than `since` (never issues SQL).
-pub fn DriveKept::unfinished_cached_has_station(self : DriveKept, kinds : Array[String], since : Int64, st : String) -> Option[Bool] {
-  let db = match self.sql {
-    Some(d) => d
-    None => return Some(false)
-  }
-  let kept_gen = db.table_generation("kept")
-  let part_gen = db.table_generation("part")
-  let wanted_gen = db.table_generation("wanted")
-  let writing_gen = self.writing_gen
-  match self.unfinished_cache {
-    Some(c) =>
-    if c.db_id == db.id &&
-    unfinished_kinds_eq(c.kinds, kinds) &&
-    c.kept_gen == kept_gen &&
-    c.part_gen == part_gen &&
-    c.wanted_gen == wanted_gen &&
-    c.writing_gen == writing_gen &&
-    since >= c.since {
-      for i in 0..<c.rows.length() {
-        let u = c.rows[i]
-        if (u.wanted || u.used >= since) && fill_station_of(u.id) == st {
-          return Some(true)
-        }
-      }
-      Some(false)
-    } else {
+/// O(1) snapshot generation tuple for `Fill` freshness checks: returns `Some((db_id, kept_gen, part_gen, wanted_gen,
+/// origin_gen, writing_gen))` when `unfinished_cache` holds a valid snapshot (or `Some((-1, 0, 0, 0, 0, 0))` when no
+/// database is open), and `None` when the cache is cold or the last `unfinished` SQL read failed.
+pub fn DriveKept::unfinished_snapshot_gens(self : DriveKept) -> Option[(Int, Int64, Int64, Int64, Int64, Int64)] {
+  match self.sql {
+    None => Some((-1, 0L, 0L, 0L, 0L, 0L))
+    Some(db) =>
+    if self.unfinished_cache.is_none() {
       None
+    } else {
+      Some((
+        db.id,
+        db.table_generation("kept"),
+        db.table_generation("part"),
+        db.table_generation("wanted"),
+        db.table_generation("origin"),
+        self.writing_gen,
+      ))
     }
-    None => None
   }
 }
 

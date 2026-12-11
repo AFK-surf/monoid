@@ -641,30 +641,121 @@ test "fill scale gate: 12 vs 120 unrelated fill_station_back calls are O(1) acro
     )
   }
 
-  // Mid-wave invalidation: 12 vs 120 unrelated stations after a kept write.
+  // Mid-wave invalidation: truly interleave kept writes DURING 12 vs 120 unrelated fill_station_back callbacks.
   let burst_sql : Array[Int] = []
   for n in [12, 120] {
-    let extra = chat_kept_id(DL_ST, "k2", "touch-" + n.to_string() + ".mp4")
-    core.drive_kept.keep_k(extra, "chat", 0L, 50L, "video/mp4", 0L, dl_bytes(0L, 50L), fn() -> Unit {})
     let bw = [0]
     fl_spy_poked(core, bw)
-    reads[0] = 0
+    let mut cb_reads = 0
     for i in 0..<n {
+      if i == 0 || i == 2 || i == 4 {
+        let extra = chat_kept_id(DL_ST, "k2", "interleaved-" + n.to_string() + "-" + i.to_string() + ".mp4")
+        core.drive_kept.keep_k(extra, "chat", 0L, 50L, "video/mp4", 0L, dl_bytes(0L, 50L), fn() -> Unit {})
+      }
+      let before_cb = reads[0]
       core.fill_station_back(OPS_WS + "/dirty-unrelated-" + i.to_string())
+      cb_reads += reads[0] - before_cb
     }
-    let sync_reads = reads[0]
     let sync_wakes = bw[0]
+    reads[0] = 0
     let _ = rt.run_ready()
-    let total_reads = reads[0]
-    fl_must(sync_reads == 0, "mid-wave " + n.to_string() + " unrelated stations: 0 synchronous SQL during callbacks")
-    fl_must(sync_wakes == 1, "mid-wave " + n.to_string() + " unrelated stations: coalesced to 1 wakeup, got " + sync_wakes.to_string())
-    fl_must(total_reads > 0 && core.fill.poked.is_some(), "background fill_step refreshed and re-parked")
-    burst_sql.push(total_reads)
+    let drain_reads = reads[0]
+    fl_must(cb_reads == 0, "interleaved mid-wave " + n.to_string() + " unrelated stations: 0 synchronous SQL inside fill_station_back")
+    fl_must(sync_wakes == 1, "interleaved mid-wave " + n.to_string() + " unrelated stations: coalesced to 1 wakeup, got " + sync_wakes.to_string())
+    fl_must(drain_reads > 0 && core.fill.poked.is_some(), "background fill_step refreshed and re-parked")
+    burst_sql.push(drain_reads)
   }
   fl_must(
     burst_sql[0] == burst_sql[1],
-    "mid-wave 12 vs 120 total sql.all must be 1.00x: 12=" + burst_sql[0].to_string() + " 120=" + burst_sql[1].to_string(),
+    "interleaved mid-wave 12 vs 120 post-callback sql.all must be 1.00x: 12=" + burst_sql[0].to_string() + " 120=" + burst_sql[1].to_string(),
   )
+}
+
+test "fill scale gate: 1x vs 10x unrelated candidates (10 vs 100) and 120 originless kept files stay O(1) with 0 SQL and 0 wakeups" {
+  // P1-1: 10 vs 100 pending items on DL_ST -> 120 unrelated fill_station_back calls hit O(1) f.stations with 0 SQL / 0 wakeups.
+  for count in [10, 100] {
+    let rt = effect::Runtime::new()
+    let st = FileStation::new()
+    let disk = KeptSim::new(rt)
+    let core = dl_core(rt, st, disk)
+    let (counted_kept, reads, _rows_q, _parts_q, _wanted_q) = b6e2a_counted_kept(rt, disk)
+    core.drive_kept = counted_kept
+    fl_hub_carried(core, [false])
+    for i in 0..<count {
+      let id = chat_kept_id(DL_ST, "k1", "item-" + i.to_string() + ".mp4")
+      core.drive_kept.keep_k(id, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
+      core.drive_kept.note_from(id, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
+    }
+    core.downloads_resume()
+    let _ = rt.run_ready()
+    fl_must(core.fill.list.length() == count && core.fill.stations.keys().length() == 1 && core.fill.poked.is_some(), "indexed single station for " + count.to_string() + " items")
+    let wakes = [0]
+    fl_spy_poked(core, wakes)
+    reads[0] = 0
+    for _ in 0..<120 {
+      core.fill_station_back(OPS_WS + "/unrelated-other")
+    }
+    let ran = rt.run_ready()
+    fl_must(reads[0] == 0 && wakes[0] == 0 && ran == 0 && core.fill.poked.is_some(), "120 calls with " + count.to_string() + " unrelated items: 0 SQL, 0 wakeups")
+  }
+
+  // P1-2: 120 stations each have a recent non-wanted kept chat file WITHOUT origin (not fillable) on one shared DB fixture.
+  let rt2 = effect::Runtime::new()
+  let st2 = FileStation::new()
+  let disk2 = KeptSim::new(rt2)
+  let core2 = dl_core(rt2, st2, disk2)
+  let (counted_kept2, reads2, rows2, parts2, wanted2) = b6e2a_counted_kept(rt2, disk2)
+  core2.drive_kept = counted_kept2
+  for i in 0..<120 {
+    let st_id = OPS_WS + "/no-origin-" + i.to_string()
+    let id = chat_kept_id(st_id, "k1", "still.jpg")
+    core2.drive_kept.keep_k(id, "chat", 0L, 80L, "image/jpeg", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
+  }
+  core2.downloads_resume()
+  let _ = rt2.run_ready()
+  fl_must(core2.fill.list.length() == 0 && core2.fill.stations.keys().length() == 0 && core2.fill.poked.is_some(), "originless files are not indexed in f.stations")
+  let wakes2 = [0]
+  fl_spy_poked(core2, wakes2)
+  for n in [12, 120] {
+    reads2[0] = 0
+    rows2[0] = 0
+    parts2[0] = 0
+    wanted2[0] = 0
+    wakes2[0] = 0
+    for i in 0..<n {
+      core2.fill_station_back(OPS_WS + "/no-origin-" + i.to_string())
+    }
+    let ran = rt2.run_ready()
+    fl_must(
+      reads2[0] == 0 && rows2[0] == 0 && parts2[0] == 0 && wanted2[0] == 0 && wakes2[0] == 0 && ran == 0 && core2.fill.poked.is_some(),
+      "originless " + n.to_string() + " stations: 0 SQL (incl. KEPT_ORIGIN_OF), 0 wakeups, 0 fill_step",
+    )
+  }
+}
+
+test "fill: virtual clock advancing past FILL_RECENT_MS evicts expired non-wanted candidate on next fill_station_back" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let disk = KeptSim::new(rt)
+  let core = dl_core(rt, st, disk)
+  let up = [false]
+  fl_hub_carried(core, up)
+  let id = chat_kept_id(DL_ST, "k1", "old-cold.mp4")
+  core.drive_kept.keep_k(id, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
+  core.drive_kept.note_from(id, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
+  core.downloads_resume()
+  let _ = rt.run_ready()
+  fl_must(core.fill.list.length() == 1 && core.fill.stations.get(DL_ST).is_some() && core.fill.poked.is_some(), "cold non-wanted item queued")
+
+  rt.advance((FILL_RECENT_MS + 1L).to_int())
+  core.fill_station_back(OPS_WS + "/unrelated-b")
+  let _ = rt.run_ready()
+  fl_must(core.fill.list.length() == 0 && core.fill.stations.keys().length() == 0, "expired candidate evicted from list and stations")
+  fl_must(dl_list(core, 90).contains("\"keeping\":[]"), "expired candidate removed from fill_shown")
+  up[0] = true
+  core.fill_station_back(DL_ST)
+  let _ = rt.run_ready()
+  fl_must(st.seen.length() == 0, "expired candidate is not fetched after link comes up")
 }
 
 test "fill: fill_station_back recovers after transient unfinished SQL error without writes" {
