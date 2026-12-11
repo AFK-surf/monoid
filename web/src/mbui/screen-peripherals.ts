@@ -116,9 +116,10 @@ export class ScreenViews {
     return driven.find((v) => v.view === this.last)?.view ?? driven[driven.length - 1]!.view;
   }
 
-  /// The view whose app holds the pointer now, driven.
-  lockView(): ViewSaid | null {
-    return this.driven().find((v) => v.pointerLock) ?? null;
+  /// Whether the named view drives its screen and the app there wants the pointer locked.
+  wantsPointerLock(view: string): boolean {
+    const v = this.of(view);
+    return v !== undefined && driving(v) && v.pointerLock;
   }
 }
 
@@ -206,8 +207,10 @@ export class ScreenPeripherals {
     // a press on the picture of a view whose app holds the pointer: held for it (a user's press, so the browser lets it)
     if (isObject(m) && m.call === "screen.input" && isObject(m.params) && isObject(m.params.input)) {
       const input = m.params.input;
-      const v = typeof m.params.view === "string" ? this.views.of(m.params.view) : undefined;
-      if (input.t === "pointer" && input.kind === "down" && v && driving(v) && v.pointerLock) this.#lockPointer(v.view);
+      const view = m.params.view;
+      if (input.t === "pointer" && input.kind === "down" && typeof view === "string" && this.views.wantsPointerLock(view)) {
+        this.#lockPointer(view);
+      }
     }
     if (changed) this.sync();
   }
@@ -236,8 +239,7 @@ export class ScreenPeripherals {
     if (!mic || (this.#mic && this.#mic.view !== mic.view)) this.#micOff();
     if (mic && !this.#mic) this.#micOn(mic.view);
     // the pointer: let go of where the view it was held for no longer holds it
-    const lock = this.views.lockView();
-    if (this.#locked !== null && lock?.view !== this.#locked) this.#unlockPointer();
+    if (this.#locked !== null && !this.views.wantsPointerLock(this.#locked)) this.#unlockPointer();
     this.#keys();
     this.#pads();
   }
