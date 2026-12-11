@@ -1,5 +1,5 @@
 test "a view is behind by what it holds apart from the screen it was last given" {
-  let max = TERM_VIEW_MAX_BYTES
+  let max = HUB_TEST_VIEW_BOUND
   // no screen given: past the bound is behind
   debug_assert(!view_behind(max, max.to_int64(), 0L, 0), "at the bound is not behind")
   debug_assert(view_behind(max + 1, (max + 1).to_int64(), 0L, 0), "past the bound is behind")
