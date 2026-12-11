@@ -257,16 +257,12 @@ test "大屏: the side NewChat asked after a chat was sent from the NewChat page
 }
 
 ///|
-test "大屏: the side NewChat is a pane: no picture nor heading, its choices whole in a line over its composer at the panel's foot, where the chat it becomes has its own" {
+test "大屏: the side NewChat's composer at the panel's foot, where the chat it becomes has its own" {
   let calls : Array[Made] = []
   let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0)
   sfpages::side_ask(src, side_parent(), Option::None, "截图放在哪个目录？", Option::None, 1280.0)
   t.run_for(ui::move_most_ms)
-  if side_seen(t, "想让 agent 做什么？", 900.0) is Some(_) { panic("the NewChat page's heading drawn in the side panel") }
-  guard side_seen(t, "预设", 900.0) is Some((_, py, _, ph, _)) else { panic("「预设」 left out of the side NewChat's choices") }
-  if !(t.lines_of("预设") == ["预设"]) { panic("「预设」 cut: \{t.lines_of("预设").join("|")}") }
   let (dx, dy, dw, dh) = side_send_rect(t, 900.0)
-  if py + ph > dy { panic("the choices over the composer's send: 预设 foot \{side_n(py + ph)}, send top \{side_n(dy)}") }
   if dy + dh < 800.0 - 64.0 { panic("the side NewChat's composer hangs over the panel's foot: its send's foot at \{side_n(dy + dh)}") }
   if !(t.corner_faults() == []) { panic("corner faults: \{t.corner_faults().join("; ")}") }
   // (sent: the chat it made in its place, its composer's send where the NewChat's was)
@@ -280,7 +276,7 @@ test "大屏: the side NewChat is a pane: no picture nor heading, its choices wh
 }
 
 ///|
-test "小屏: the side NewChat's sheet at 320 to 480: its choices whole over its composer at the sheet's foot, no picture, nothing cut nor faulted" {
+test "小屏: the side NewChat's sheet at 320 to 480: its composer at the sheet's foot, nothing cut nor faulted" {
   for w in [320.0, 360.0, 390.0, 480.0] {
     let calls : Array[Made] = []
     let (t, src) = btw_app_tester(calls, w, 844.0, 2)
@@ -288,13 +284,7 @@ test "小屏: the side NewChat's sheet at 320 to 480: its choices whole over its
     t.run_for(ui::move_most_ms)
     t.run_for(ui::move_most_ms)
     if !(t.find("侧边对话") is Some(_)) { panic("\{side_n(w)}: no side chat's sheet") }
-    if side_seen(t, "想让 agent 做什么？", 0.0) is Some(_) { panic("\{side_n(w)}: the NewChat page's heading drawn in the sheet") }
-    guard side_seen(t, "预设", 0.0) is Some((px, py, pw, ph, pa)) else { panic("\{side_n(w)}: 「预设」 left out of the sheet's choices") }
-    if pa != 1.0 { panic("\{side_n(w)}: 「预设」 at alpha \{side_n(pa)}") }
-    if px < 0.0 || px + pw > w { panic("\{side_n(w)}: 「预设」 out of the window: \{side_n(px)}..\{side_n(px + pw)}") }
-    if !(t.lines_of("预设") == ["预设"]) { panic("\{side_n(w)}: 「预设」 cut: \{t.lines_of("预设").join("|")}") }
     let (dx, dy, dw, dh) = side_send_rect(t, 0.0)
-    if py + ph > dy { panic("\{side_n(w)}: the choices over the composer's send: 预设 foot \{side_n(py + ph)}, send top \{side_n(dy)}") }
     if dx + dw > w || dy + dh < 844.0 - 96.0 { panic("\{side_n(w)}: the composer not at the sheet's foot: its send at (\{side_n(dx)}, \{side_n(dy)}) \{side_n(dw)}×\{side_n(dh)}") }
     if !(t.corner_faults() == []) { panic("\{side_n(w)}: corner faults: \{t.corner_faults().join("; ")}") }
     let faults = t.audit()
@@ -303,10 +293,10 @@ test "小屏: the side NewChat's sheet at 320 to 480: its choices whole over its
 }
 
 ///|
-/// The workspace's new chat page (its frame the pane's, 820 wide) and chat s-c1's side NewChat (430 wide) drawn side
-/// by side over the made-up core by automatic assignment, each call it makes kept in `calls`, those `hook` answers
+/// The workspace's new chat page (its frame the pane's, `page_w` wide) and chat s-c1's side NewChat (`side_w` wide) drawn
+/// side by side over the made-up core by automatic assignment, each call it makes kept in `calls`, those `hook` answers
 /// (true) never reaching the made-up core; the side NewChat's chat made given to `became`.
-fn side_beside_page(calls : Array[Made], hook : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Bool, became : Array[sfbase::ChatRef]) -> (ui::Tester, sfbase::Source) {
+fn side_beside_page(calls : Array[Made], hook : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Bool, became : Array[sfbase::ChatRef], page_w~ : Double = 820.0, side_w~ : Double = 430.0) -> (ui::Tester, sfbase::Source) {
   new_run()
   let base = sffixture::fixture("chat")
   let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
@@ -328,11 +318,11 @@ fn side_beside_page(calls : Array[Made], hook : (String, codec::Json, (Result[co
       }
     }
     root.box(fn(m) {
-      m.width(.Is(Some(820.0)), loc="src/sfapp/side_chat_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      m.width(.Is(Some(page_w)), loc="src/sfapp/side_chat_wbtest.mbt:1:1-1:1@stillfail") |> ignore
       sfpages::new_chat_node(m, src, w, sfpages::NewChatNodeFrame::{
         core: sfbase::settings_core(src, w),
         ground: fn(_) { sf::theme().p.bg },
-        width: fn() { 820.0 },
+        width: fn() { page_w },
         apart: fn() { false },
         pane: fn() { Option::None },
         bar: fn(_) { },
@@ -340,28 +330,29 @@ fn side_beside_page(calls : Array[Made], hook : (String, codec::Json, (Result[co
         foot: fn() { 0.0 },
         in_place: false,
         stays: Option::None,
-        beside: false,
         sent: fn(_) { },
       }, sf::window_tips())
     }, loc="src/sfapp/side_chat_wbtest.mbt:1:1-1:1@stillfail") |> ignore
     root.box(fn(s) {
-      s.width(.Is(Some(430.0)), loc="src/sfapp/side_chat_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      s.width(.Is(Some(side_w)), loc="src/sfapp/side_chat_wbtest.mbt:1:1-1:1@stillfail") |> ignore
       sfdesk::side_chat_node(s, src, side_parent(), sfpages::side_new_tab(), sf::window_tips(), fn(c) { became.push(c) }, fn(_) { })
     }, loc="src/sfapp/side_chat_wbtest.mbt:1:1-1:1@stillfail") |> ignore
     // (held to what Tester::new holds the app's own tree to: none of the tree-only audits)
-  }, w=1250.0, h=800.0, platform=0, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, loc="src/sfapp/side_chat_wbtest.mbt:1:1-1:1@stillfail")
+  }, w=page_w + side_w, h=800.0, platform=0, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, loc="src/sfapp/side_chat_wbtest.mbt:1:1-1:1@stillfail")
   t.run_for(ui::move_most_ms)
   (t, src)
 }
 
 ///|
 /// The send button of the page (`side` false: left of the side NewChat) or of the side NewChat, pressed.
-fn side_beside_send(t : ui::Tester, side : Bool) -> Unit {
-  let at = collections::arr_filter(t.semantics(), fn(s) { !s.hidden && s.label == "发送" && s.role is view::Role::Button && (s.rect.0 >= 820.0) == side })
+fn side_beside_send(t : ui::Tester, side : Bool, split~ : Double = 820.0, runs~ : Bool = true) -> Unit {
+  let at = collections::arr_filter(t.semantics(), fn(s) { !s.hidden && s.label == "发送" && s.role is view::Role::Button && (s.rect.0 >= split) == side })
   guard at.length() >= 1 else { panic("no send button of the " + (if side { "side NewChat" } else { "NewChat page" })) }
   let (x, y, w, h) = at[0].rect
   t.tap(x + w / 2.0, y + h / 2.0)
-  t.run_for(ui::move_most_ms)
+  if runs {
+    t.run_for(ui::move_most_ms)
+  }
 }
 
 ///|
@@ -511,4 +502,117 @@ test "大屏: the same chat in the main pane and its side tab, sent from the sid
   }
   t.run_for(ui::move_most_ms)
   if sfpages::composer_sent_holds_count() != 2 { panic("a composer's hold let go of by the other's send: \{sfpages::composer_sent_holds_count()}") }
+}
+
+///|
+/// What is read out of the column from `x0` to `x1` on screen `t` (not hidden, said with words), each as it is said and
+/// where, from the column's left, to the half point: in the order they are read.
+fn side_column_said(t : ui::Tester, x0 : Double, x1 : Double) -> Array[String] {
+  let out : Array[String] = []
+  let half = fn(v : Double) { side_n(dmath::round_half_up(v * 2.0) / 2.0) }
+  for s in t.semantics() {
+    let (x, y, w, h) = s.rect
+    if !s.hidden && s.label != "" && x >= x0 - 0.5 && x + w <= x1 + 0.5 && w > 0.0 && h > 0.0 {
+      out.push("\{s.label} @ \{half(x - x0)},\{half(y)} \{half(w)}×\{half(h)}")
+    }
+  }
+  out
+}
+
+///|
+test "the side NewChat is the NewChat page at its width: at 368 (narrow) and 720 (wide) what is read out of each, and where, the same" {
+  for w in [368.0, 720.0] {
+    let calls : Array[Made] = []
+    let became : Array[sfbase::ChatRef] = []
+    let (t, _) = side_beside_page(calls, fn(_, _, _) { false }, became, page_w=w, side_w=w)
+    t.run_for(ui::move_most_ms)
+    // (each as a person comes to it: the cursor in its composer, as the NewChat page has it as it opens; one field has
+    // the cursor at a time, so the page read first, then the side NewChat's field pressed)
+    let page = side_column_said(t, 0.0, w)
+    let fields = collections::arr_filter(t.semantics(), fn(s) { !s.hidden && s.role is view::Role::TextField && s.rect.0 >= w })
+    guard fields.length() >= 1 else { panic("\{side_n(w)}: no field in the side NewChat") }
+    let (fx, fy, fw, fh) = fields[0].rect
+    t.tap(fx + fw / 2.0, fy + fh / 2.0)
+    t.run_for(ui::move_most_ms)
+    t.run_for(ui::move_most_ms)
+    let side = side_column_said(t, w, w * 2.0)
+    if page.length() == 0 { panic("\{side_n(w)}: nothing read out of the NewChat page") }
+    if !(page == side) {
+      panic("\{side_n(w)}: the side NewChat not the NewChat page at its width:\n page: \{page.join(" | ")}\n side: \{side.join(" | ")}")
+    }
+  }
+}
+
+///|
+/// How seen the NewChat's heading is in the column from `x0` to `x1` on screen `t` (its alpha), none where it is not drawn.
+fn side_heading_alpha(t : ui::Tester, x0 : Double, x1 : Double) -> Option[Double] {
+  match collections::arr_filter(t.words(), fn(w) { w.0 == "想让 agent 做什么？" && w.1 >= x0 && w.1 < x1 }) {
+    xs if xs.length() >= 1 => Some(xs[0].5)
+    _ => Option::None
+  }
+}
+
+///|
+test "the side NewChat and the NewChat page sent alone, one after the other either way, or both at once: the page's way into its chat never fades the side NewChat, nor the side's send the page" {
+  // (0 the page alone, 1 the side alone, 2 the page then the side, 3 the side then the page, 4 both in one press)
+  for order in [0, 1, 2, 3, 4] {
+    let calls : Array[Made] = []
+    let became : Array[sfbase::ChatRef] = []
+    let (t, src) = side_beside_page(calls, fn(_, _, _) { false }, became, page_w=368.0, side_w=368.0)
+    sfbase::writing_set_text(src, sfpages::new_chat_drafts + "ws1", "新对话页上的问题")
+    sfbase::writing_set_text(src, sfpages::side_draft_key(side_parent()), "侧边的问题")
+    t.run_for(ui::move_most_ms)
+    let page_a = fn() { side_heading_alpha(t, 0.0, 368.0) }
+    let side_a = fn() { side_heading_alpha(t, 368.0, 736.0) }
+    let half = fn() { t.run_for(70.0) }
+    let fading = fn(a : Option[Double]) { a is Some(x) && x < 0.99 }
+    let whole = fn(a : Option[Double]) { a is Some(x) && x >= 0.999 }
+    let said = fn(a : Option[Double]) { side_n(a.unwrap_or(-1.0)) }
+    guard whole(page_a()) && whole(side_a()) else { panic("order \{order}: a heading not seen whole before anything is sent") }
+    let page_send = fn() { side_beside_send(t, false, split=368.0, runs=false) }
+    let side_send = fn() { side_beside_send(t, true, split=368.0, runs=false) }
+    match order {
+      0 => page_send()
+      1 => side_send()
+      2 => {
+        page_send()
+        half()
+        side_send()
+      }
+      3 => {
+        side_send()
+        half()
+        page_send()
+      }
+      _ => {
+        page_send()
+        side_send()
+      }
+    }
+    half()
+    if order != 1 && !fading(page_a()) { panic("order \{order}: the page's heading not leaving as it was sent: \{said(page_a())}") }
+    if order == 1 && !whole(page_a()) { panic("order 1: the page faded with the side's send: \{said(page_a())}") }
+    if !whole(side_a()) { panic("order \{order}: the side NewChat faded with the page's way: \{said(side_a())}") }
+  }
+}
+
+///|
+test "the side NewChat's first words set out at once, never as long after as the NewChat page's last way said" {
+  let calls : Array[Made] = []
+  let became : Array[sfbase::ChatRef] = []
+  let (t, src) = side_beside_page(calls, fn(_, _, _) { false }, became, page_w=368.0, side_w=368.0)
+  sfbase::writing_set_text(src, sfpages::side_draft_key(side_parent()), "侧边的问题")
+  t.run_for(ui::move_most_ms)
+  // (the page's way into its last chat said its words set out this long after: its own, never the side's)
+  sfbase::fresh_fly_after.set(500.0)
+  side_beside_send(t, true, split=368.0, runs=false)
+  t.run_for(ui::move_most_ms)
+  let mut most = 0.0
+  for k in 1..<400 {
+    let d = sfbase::sent_delay_take("o:local:\{k}")
+    if d > most {
+      most = d
+    }
+  }
+  if most > 0.0 { panic("the side NewChat's first words set out \{side_n(most)} after they were sent: the NewChat page's way's") }
 }

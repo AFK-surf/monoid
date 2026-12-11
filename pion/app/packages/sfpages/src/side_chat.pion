@@ -229,9 +229,9 @@ let side_sends : collections::OrderedMap[String, NewChatSends] = collections::or
 /// The side chat not sent yet beside chat `r`, made as nodes in `v`: the workspace's new chat as its page makes it
 /// (new_chat_node), laid out as wide as `v` is, nothing over it or under it, staying where it is as it is sent (`stays`):
 /// the chat made given to `became`, which shows it in its place; that chat not made after all, or its words not
-/// taken, given to `failed`, which shows this again (its draft back). Laid out as a pane beside the chat
-/// (NewChatNodeFrame's `beside`), as tall as what holds it, its composer at its foot where the chat it becomes has its
-/// own; on a phone's sheet on the sheet's own ground (side_in_sheet). Its workspace not known here, what to do next.
+/// taken, given to `failed`, which shows this again (its draft back). Laid out as the new chat page is at the pane's
+/// width (narrow or wide, nothing of its own), as tall as what holds it; on a phone's sheet on the sheet's own ground
+/// (side_in_sheet). Its workspace not known here, what to do next.
 pub fn side_new_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, became : (sfbase::ChatRef) -> Unit, failed : (sfbase::ChatRef) -> Unit) -> Unit {
   let ws = sf_workspace_of(r)
   let w = signals::untracked(fn() {
@@ -277,7 +277,6 @@ pub fn side_new_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
       foot: fn() { 0.0 },
       in_place: false,
       stays: Some(NewChatStays::{ draft, fresh, sends: side_sends_of(draft), failed }),
-      beside: true,
       sent: became,
     }, tips)
   }, loc="src/sfpages/side_chat.pion@stillfail")

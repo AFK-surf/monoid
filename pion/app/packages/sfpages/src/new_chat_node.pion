@@ -34,11 +34,9 @@ import "view"
 /// panel it stands in (`pane`: a tape's panel's, so what is in its corners is concentric with them), as a chat's
 /// composer is given them (chat_composer_node's). `stays`: the page stays where it is as its chat is made, `sent`
 /// showing that chat (a side chat's, sfpages' side_chat.pion), nothing navigated nor become in its place, with what
-/// it keeps apart from the new chat page's (NewChatStays); none for the new chat page itself. `beside`: laid out as a
-/// pane beside a chat (a side chat's tab or sheet), whatever its width: never the page's picture and heading, which the
-/// tab or sheet's own head stands for, its choices a line of their own over its composer (wrapping, never words left
-/// out), the composer at the foot as the chat it becomes has its own there, nothing kept under it for a phone's
-/// navigation bar; never the narrow page however narrow the pane is, nor the wide one however wide.
+/// it keeps apart from the new chat page's (NewChatStays); none for the new chat page itself. Laid out by its width
+/// alone wherever it is (a side chat's tab or sheet too): the same page, narrow or wide, as the new chat page is at that
+/// width, so that what a person does there is what they do on the page.
 pub struct NewChatNodeFrame {
   pub core : settings::Core
   pub ground : (view::View) -> Int64
@@ -50,7 +48,6 @@ pub struct NewChatNodeFrame {
   pub foot : () -> Double
   pub in_place : Bool
   pub stays : Option[NewChatStays]
-  pub beside : Bool
   pub sent : (sfbase::ChatRef) -> Unit
 }
 
@@ -288,10 +285,8 @@ fn new_on_node(v : view::View, page : view::View, src : sfbase::Source, w : sfba
 /// As it becomes its chat, the scene leaves where it is, what is under the composer sooner, the band, the choices and
 /// the composer at once (the chat's composer is where it was).
 fn new_on_tree(v : view::View, on : NewOn) -> Unit {
-  // (laid out wide where its width is the narrow page's most or more, as new_on: @sf.page_narrow_most; beside a chat,
-  // never: a pane of its own, neither page)
-  let beside = on.frame.beside
-  let wide = fn() { !beside && (on.frame.width)() >= sf::page_narrow_most }
+  // (laid out wide where its width is the narrow page's most or more, as new_on: @sf.page_narrow_most)
+  let wide = fn() { (on.frame.width)() >= sf::page_narrow_most }
   // (wide, a column new_column_w at most in its middle, new_column_in at least from its sides: as wide as it is laid
   // out, never a width worked out of the frame's, so it goes with the page as that goes another width)
   // (laid out anew at the width its frame says, at once, as that comes to cross page_narrow_most: narrow or wide as it
@@ -352,8 +347,7 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
         s
         .min_height(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail")
-        // (beside a chat, what it says at its foot by the composer, as a chat's messages stand by theirs)
-        .lies_along(.By(fn() { if wide() || beside { .End } else { .Start } }), loc="src/sfpages/new_chat_node.pion@stillfail")
+        .lies_along(.By(fn() { if wide() { .End } else { .Start } }), loc="src/sfpages/new_chat_node.pion@stillfail")
         .alpha(.By(fn() { 1.0 - new_out(on.frame, s, "scene_out") }), loc="src/sfpages/new_chat_node.pion@stillfail")
         .offset(.By(fn() { (0.0, -10.0 * new_out(on.frame, s, "scene_out")) }), loc="src/sfpages/new_chat_node.pion@stillfail")
         |> ignore
@@ -367,7 +361,7 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
       band
       // Transparent bottom safe area (eliminates glass-on-glass stacking behind the liquid glass composer & capsules)
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail")
-      .padding(.By(fn() { (0.0, if wide() || beside { 0.0 } else { composer_foot_at(room.width()) }, 0.0, 0.0) }), loc="src/sfpages/new_chat_node.pion@stillfail")
+      .padding(.By(fn() { (0.0, if wide() { 0.0 } else { composer_foot_at(room.width()) }, 0.0, 0.0) }), loc="src/sfpages/new_chat_node.pion@stillfail")
       |> ignore
       let width = fn() { composer_width(room.width()) }
       // (narrow alone: there at once as the page is laid out another way, no way in or out, #5767)
@@ -384,19 +378,6 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
         |> ignore
         new_notices_node(o, on, width)
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
-      // (beside a chat, its choices a line of their own over the composer, as wide as it and lined up with its edges:
-      // going on in another line where the pane has not the room, each whole, never a word of them left out)
-      if beside {
-        band.box(fn(row) {
-          row
-          .width(.By(fn() { Some(width()) }), loc="src/sfpages/new_chat_node.pion@stillfail")
-          .padding(.Is((0.0, ui::Space::px(.S1_5), 0.0, 0.0)), loc="src/sfpages/new_chat_node.pion@stillfail")
-          .points(.By(fn() { !(on.going)() }))
-          |> ignore
-          new_choosers_node(row, on, false)
-        }, loc="src/sfpages/new_chat_node.pion@stillfail")
-        |> ignore
-      }
       band.box(fn(c) {
         c.width(.By(fn() { Some(room.width()) }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
         new_composer_place_node(c, on, wide)
@@ -458,8 +439,6 @@ fn new_scene_node(s : view::View, on : NewOn, wide : () -> Bool) -> Unit {
     .padding(.By(fn() {
       if wide() {
         (0.0, 0.0, 0.0, 0.0)
-      } else if on.frame.beside {
-        (ui::Space::px(.S4), ui::Space::px(.S4), ui::Space::px(.S4), 0.0)
       } else {
         (ui::Space::px(.S8), ui::Space::px(.S8), ui::Space::px(.S8), ui::Space::px(.S2_5))
       }
@@ -467,11 +446,7 @@ fn new_scene_node(s : view::View, on : NewOn, wide : () -> Bool) -> Unit {
     .gap(.By(fn() { if wide() { ui::Space::px(.S2_5) } else { ui::Space::px(.S1_5) } }), loc="src/sfpages/new_chat_node.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail")
     |> ignore
-    // (beside a chat, no picture nor heading: the tab's or sheet's head says what it is, and where it starts is its
-    // station's choice over the composer)
-    if !on.frame.beside {
-      new_head_node(c, on, wide)
-    }
+    new_head_node(c, on, wide)
     let problem = fn() {
       if (on.held)() {
         (on.error)()
@@ -543,15 +518,9 @@ fn new_choosers_node(row : view::View, on : NewOn, floating : Bool) -> Unit {
     } else {
       r.row(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail").gap(.Is(ui::Space::px(.S1)), loc="src/sfpages/new_chat_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
     }
-    if on.frame.beside && !floating {
-      // (beside a chat, a line of their own: on in another line where it has not the room for each whole, none of
-      // their words left out)
-      r.min_width(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail").wraps(.Is(Some(ui::Space::px(.S1))), loc="src/sfpages/new_chat_node.pion@stillfail").wraps_at_least(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
-    } else {
-      // (short of room, what each choice may leave out leaves first, in the order they say (new_drop_station_name,
-      // preset_drop_words, the model's parts): View::fits)
-      r.min_width(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail").fits(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
-    }
+    // (short of room, what each choice may leave out leaves first, in the order they say (new_drop_station_name,
+    // preset_drop_words, the model's parts): View::fits)
+    r.min_width(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail").fits(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
     if held {
       // (a made-up station's and model's, in their bones)
       sf::waiting_node(r, fn(b) {
@@ -813,7 +782,7 @@ fn new_composer_place_node(c : view::View, on : NewOn, roomy : () -> Bool) -> Un
       // to fit as they fade)
       let (_, _, w, h) = c.placed_window_now()
       p.height(.Is(Some(h)), loc="src/sfpages/new_chat_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
-      if !signals::untracked(roomy) && !on.frame.beside {
+      if !signals::untracked(roomy) {
         p.box(fn(host) {
           host.width(.Is(Some(composer_width(w))), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
           over_choices(host)
@@ -845,9 +814,9 @@ fn new_composer_place_node(c : view::View, on : NewOn, roomy : () -> Bool) -> Un
       },
       send: fn(d) { new_send_node(on, address, name(), d) },
       starting: fn() { new_frame_fresh(on.frame).starting.get() },
-      // (narrow, its choices over it: over_choices; beside a chat, none: they are a line of their own over it)
-      over_it: if on.frame.beside { Option::None } else { Some(over_choices) },
-      over_tall: if on.frame.beside { 0.0 } else { sf::glass_chooser_h.points().unwrap_or(0.0) + ui::Space::px(.S1_5) },
+      // (narrow, its choices over it: over_choices)
+      over_it: Some(over_choices),
+      over_tall: sf::glass_chooser_h.points().unwrap_or(0.0) + ui::Space::px(.S1_5),
       away: away,
       runtime: fn() { settings::text((on.view)(), "runtime") },
       preset: fn() { settings::text((on.view)(), "preset") },
@@ -1270,9 +1239,12 @@ fn new_send_at(on : NewOn, station : String, name : String, d : sfbase::Writing)
   let row = sfbase::sent_local(rk, Option::None, words, up, going=going, quotes=quotes, runs=runs, from=from, now=(src.now)())
   // (start unified choreography for actual layout width: wide morphs the roomy composer from middle to foot; narrow
   // hands off any multi-line/attachment extra height so frame 0 never collapses; a side chat's, staying where it is,
-  // none: the page's choreography is the new chat page's alone)
+  // none: the page's choreography is the new chat page's alone, and its first words set out at once, never as the
+  // page's last way said (fresh_fly_after))
   let stays = on.frame.stays is Some(_)
-  if !stays {
+  if stays {
+    sfbase::sent_delay_own(row, 0.0)
+  } else {
     let wide = signals::untracked(fn() { (on.frame.width)() >= sf::page_narrow_most })
     let at = on.page.cause_at()
     sfbase::fresh_choreo_start(wide, at)
