@@ -690,21 +690,44 @@ fn ClientCore::choose_rows(self : ClientCore, rows : Array[base_codec::Json]) ->
       Some(st) =>
       // (a row whose overview it shows said already whether it takes chats automatically, of the same part)
       if !present::cj_is_obj(present::cj_at(r, "overview")) {
-        let row_ver = self.overview_cache.row_versions.get(st).unwrap_or(0L)
-        let part = if accounted_ok {
-          match memo.choose_row_parts.get(st) {
-            Some((v, cached)) if v == row_ver => cached
-            _ =>
-            match self.overview_part_result(st, "row") {
-              sql::SqlResult::Ok(opt) => {
-                memo.choose_row_parts.set(st, (row_ver, opt))
-                opt
+        let raw_part = if !self.can_read_station_key(st, "chats:" + st) {
+          None
+        } else {
+          let row_ver = self.overview_cache.row_versions.get(st).unwrap_or(0L)
+          if accounted_ok {
+            match memo.choose_row_parts.get(st) {
+              Some((v, cached)) if v == row_ver => cached
+              _ =>
+              match store::station_view_part_text_result(self.db, st, "row") {
+                sql::SqlResult::Ok(Some(text)) => {
+                  let opt = match store::station_part_parsed(text) {
+                    base_codec::Json::Null => None
+                    v => Some(v)
+                  }
+                  memo.choose_row_parts.set(st, (row_ver, opt))
+                  opt
+                }
+                sql::SqlResult::Ok(None) => {
+                  memo.choose_row_parts.set(st, (row_ver, None))
+                  None
+                }
+                sql::SqlResult::Err(_) => None
               }
-              sql::SqlResult::Err(_) => None
+            }
+          } else {
+            match store::station_view_part_text_result(self.db, st, "row") {
+              sql::SqlResult::Ok(Some(text)) =>
+              match store::station_part_parsed(text) {
+                base_codec::Json::Null => None
+                v => Some(v)
+              }
+              _ => None
             }
           }
-        } else {
-          self.overview_part(st, "row")
+        }
+        let part = match raw_part {
+          Some(v) => Some(self.puts_overview_shown(st, v, whole=true))
+          None => None
         }
         match part {
           Some(ov) => {

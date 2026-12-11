@@ -145,12 +145,12 @@ const STATION_ROW_WRITE = [
   /\b(INSERT(\s+OR\s+REPLACE)?\s+INTO|DELETE\s+FROM|UPDATE)\s+station(_fit|_part(_profiles)?)?(?![A-Za-z0-9_])/gi,
 ];
 const STATION_DOC_SQL_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_doc_(put|delete[a-z_]*)\s*\(\s*\)/g;
-const STATION_DOC_HELPER_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)(upsert_station_doc|delete_station_doc|delete_workspace_station_docs)\s*\(/g;
+const STATION_DOC_HELPER_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)(upsert_station_doc_in_burst|upsert_station_doc|delete_station_doc|delete_workspace_station_docs)\s*\(/g;
 const STATION_DOC_NON_OVERVIEW_KIND = /^("usage"|"memory\\n[^"]*"(\s*\+\s*[A-Za-z0-9_.]+)?|drive_doc\([^)]*\)|memory_doc_kind\([^)]*\))$/;
 /// Rule 13: each file's writes of rule 13, and what lets the station's overview go (or preserves `station_ov_gen`).
 const STATION_ROW_WRITERS = {
   // (store SQL definitions + helper calls for `station`: non-overview callers preserve `station_ov_gen` via `station_brief_cache_preserved`)
-  "packages/store/src/chat_list.pion": 8,
+  "packages/store/src/chat_list.pion": 9,
   // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes)
   "packages/store/src/station_parts.pion": 2,
   // (store `prune_station_memory_kind`: deletes non-overview `memory\n*` rows and calls `station_brief_cache_preserved`)
@@ -1516,6 +1516,7 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
       "packages/sync/src/c.pion": "fn h(kindVar : String) {\n  store::upsert_station_doc(db, st, kindVar, \"{}\")\n}\n",
       "packages/sync/src/d.pion": "fn k() {\n  db.run_soon(store::sql_station_doc_put(), [])\n}\n",
       "packages/store/src/x.pion": "fn m(kindVar : String) {\n  upsert_station_doc(db, st, kindVar, \"{}\")\n}\n",
+      "packages/sync/src/e.pion": "fn q(kindVar : String) {\n  store::upsert_station_doc_in_burst(b, st, kindVar, \"{}\")\n}\n",
     };
     const r = (rel) => src[rel];
     assert(checkStationRowWriters(["packages/sync/src/a.pion", "packages/sync/src/b.pion"], r, { "packages/sync/src/a.pion": 1 }).length === 0, "rule 13: a listed write passes, comments and explicit non-overview kinds do not count");
@@ -1524,6 +1525,7 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkStationRowWriters(["packages/sync/src/c.pion"], r, {}).length === 1, "rule 13: upsert_station_doc with variable kindVar fails unless listed");
     assert(checkStationRowWriters(["packages/sync/src/d.pion"], r, {}).length === 1, "rule 13: run_soon(store::sql_station_doc_put(), ...) fails unless listed");
     assert(checkStationRowWriters(["packages/store/src/x.pion"], r, {}).length === 1, "rule 13: store upsert_station_doc with variable kindVar fails unless listed");
+    assert(checkStationRowWriters(["packages/sync/src/e.pion"], r, {}).length === 1, "rule 13: upsert_station_doc_in_burst with variable kindVar fails unless listed");
   }
   console.log("check-structure self-test: ok");
 }

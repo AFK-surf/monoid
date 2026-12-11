@@ -144,9 +144,13 @@ fn ClientCore::keep_software_updates(self : ClientCore, st : String, updates : b
   let rows_before = self.rows_tables()
   let burst = sql::Burst::new(self.db)
   match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let st_gen_before = b.db.table_generation("station")
     match b.run(sql_station_overview_upsert(), params=[base_codec::json_str(st), base_codec::json_str(base_codec::json_stringify(next))]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Ok(_) => {
+        store::station_usage_cache_preserved(b.db, st_gen_before)
+        store::station_last_seen_cache_preserved(b.db, st_gen_before)
+      }
     }
     if b.db.verified_tables.contains("station_fit") {
       match keep_overview_fit(b.db, st, next) {

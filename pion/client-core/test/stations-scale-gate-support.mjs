@@ -146,13 +146,13 @@ export async function eventsAt(bin, dir, n) {
     await pion.finished();
     db.close();
   }
-  out.push(await degradedScenarioAt(bin, dir, n, "offline"));
-  out.push(await degradedScenarioAt(bin, dir, n, "missing-overview"));
+  out.push(...await degradedScenarioAt(bin, dir, n, "offline"));
+  out.push(...await degradedScenarioAt(bin, dir, n, "missing-overview"));
   return out;
 }
 
-/// Measure one moving host event at `n` stations when most stations are offline & never contacted (`offline`)
-/// or when half the stations have no overview in SQLite (`missing-overview`).
+/// Measure moving events at `n` stations when most stations are offline & never contacted (`offline`, both host
+/// reading and online overview write) or when half the stations have no overview in SQLite (`missing-overview`).
 async function degradedScenarioAt(bin, dir, n, mode) {
   const stations = stationsOf(n);
   if (mode === "offline") {
@@ -170,40 +170,52 @@ async function degradedScenarioAt(bin, dir, n, mode) {
     await opened(pion, db, stations);
     await pion.call(db, "viewwork.settled", { workspace: WS }, false);
     const call = (op, args) => pion.call(db, op, args);
+    const held = new Map();
     for (let i = 0; i < stations.length; i++) {
       if (mode === "offline" && i >= 2) continue;
       if (mode === "missing-overview" && i >= 2 && i % 2 === 0) continue;
       const s = stations[i];
+      const addr = `${WS}/${s.id}`;
       const ov = counts(s.overview, (x) => { x.interrupted = (x.interrupted ?? 0) + 1000; });
-      await call("viewwork.memoryTold", { station: `${WS}/${s.id}`, event: "host", body: readingAt(0, 0.1) });
-      await call("viewwork.stationEvent", { station: `${WS}/${s.id}`, event: "overview", body: ov });
+      held.set(addr, ov);
+      await call("viewwork.memoryTold", { station: addr, event: "host", body: readingAt(0, 0.1) });
+      await call("viewwork.stationEvent", { station: addr, event: "overview", body: ov });
     }
     const sub = await call("viewwork.wireBatch", { msgs: [{ id: 900, subscribe: { topic: "newChat", scope: WS }, keyed: true }, { id: 901, subscribe: { topic: "stations", scope: WS }, keyed: true }] });
     await call("viewwork.counters", {});
     const picked = sub.ok.find((f) => f.id === 900 && "value" in f)?.value?.station?.station ?? `${WS}/${stations[0].id}`;
     const other = [0, 1].map((i) => `${WS}/${stations[i].id}`).find((a) => a !== picked) ?? `${WS}/${stations[1].id}`;
-    pion.log = [];
-    const r = await call("viewwork.memoryTold", { station: other, event: "host", body: readingAt(1, 0.53) });
-    const r2 = await call("viewwork.advance", { ms: 0 });
-    const log = pion.log;
-    pion.log = null;
-    const [vm] = await vmStepsOf(dir, db, [log]);
-    const c = (await call("viewwork.counters", {})).ok;
-    if (typeof c.stationRowsUnaccounted !== "number") {
-      throw new Error(`viewwork.counters missing numeric stationRowsUnaccounted: ${JSON.stringify(c)}`);
-    }
+    const measureOne = async (label, noWrites, op, args) => {
+      pion.log = [];
+      const r = await call(op, args);
+      const r2 = await call("viewwork.advance", { ms: 0 });
+      const log = pion.log;
+      pion.log = null;
+      const [vm] = await vmStepsOf(dir, db, [log]);
+      const c = (await call("viewwork.counters", {})).ok;
+      if (typeof c.stationRowsUnaccounted !== "number") {
+        throw new Error(`viewwork.counters missing numeric stationRowsUnaccounted: ${JSON.stringify(c)}`);
+      }
+      return {
+        event: label, moves: true, noWrites, newChatRuns: c.newChatRuns, stationsRuns: c.stationsRuns, rowsMade: c.stationRowsMade,
+        unaccounted: c.stationRowsUnaccounted,
+        statements: r.count.statements + r2.count.statements, writes: writes(r.count.by) + writes(r2.count.by),
+        vm,
+        overviewBytes: c.overviewBytesRead,
+        saidNewChat: [...r.ok, ...r2.ok].filter((f) => f.id === 900).length,
+        saidStations: [...r.ok, ...r2.ok].filter((f) => f.id === 901).length,
+      };
+    };
+    const results = [];
     const label = mode === "offline"
       ? "host reading, its meters moved with most stations offline (other)"
       : "host reading, its meters moved with half stations missing overview (other)";
-    return {
-      event: label, moves: true, noWrites: true, newChatRuns: c.newChatRuns, stationsRuns: c.stationsRuns, rowsMade: c.stationRowsMade,
-      unaccounted: c.stationRowsUnaccounted,
-      statements: r.count.statements + r2.count.statements, writes: writes(r.count.by) + writes(r2.count.by),
-      vm,
-      overviewBytes: c.overviewBytesRead,
-      saidNewChat: [...r.ok, ...r2.ok].filter((f) => f.id === 900).length,
-      saidStations: [...r.ok, ...r2.ok].filter((f) => f.id === 901).length,
-    };
+    results.push(await measureOne(label, true, "viewwork.memoryTold", { station: other, event: "host", body: readingAt(1, 0.53) }));
+    if (mode === "offline") {
+      const ovNext = counts(held.get(other), (x) => { x.counts = { ...(x.counts ?? {}), running: 9 }; });
+      results.push(await measureOne("overview: agents at work with most stations offline (other)", false, "viewwork.stationEvent", { station: other, event: "overview", body: ovNext }));
+    }
+    return results;
   } finally {
     await pion.finished();
     db.close();

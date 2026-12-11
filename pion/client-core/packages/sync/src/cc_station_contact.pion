@@ -230,7 +230,7 @@ fn ClientCore::station_last_seen(self : ClientCore, st : String) -> Option[Doubl
   }
   let memo = self.overview_cache.station_rows
   let trusted = workspace_db_trusted(self.db)
-  let st_gen = self.db.table_generation("station")
+  let st_gen = store::station_last_seen_gen_sync(self.db)
   if !trusted {
     if memo.last_seen_kept.length() > 0 {
       memo.last_seen_kept.clear()
@@ -258,7 +258,7 @@ fn ClientCore::station_last_seen(self : ClientCore, st : String) -> Option[Doubl
         }
         None => None
       }
-      if trusted && memo.last_seen_db_id == self.db.id && memo.last_seen_gen == self.db.table_generation("station") {
+      if trusted && memo.last_seen_db_id == self.db.id && memo.last_seen_gen == store::station_last_seen_gen_sync(self.db) {
         memo.last_seen_kept.set(st, seen)
       }
       seen

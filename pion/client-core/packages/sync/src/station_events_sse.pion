@@ -927,6 +927,7 @@ fn StationEvents::write_overview(
       if n == 0 {
         store::station_brief_cache_preserved(b.db, st_gen_before)
         store::station_usage_cache_preserved(b.db, st_gen_before)
+        store::station_last_seen_cache_preserved(b.db, st_gen_before)
         return sql::SqlResult::Ok(0)
       }
       store::station_brief_committed(b.db, self.station, value, st_gen_before)
