@@ -84,6 +84,8 @@ struct ProfileLogins {
   mut pool_seen_left : Int64
   // Writes of the ended ones that fail before they are tried (tests: a disk that fails for a while, then mends).
   mut pool_write_fails : Int64
+  // One-shot hook run after a write of the ended ones (tests: role change while persisting an end).
+  mut pool_on_write : Option[() -> Unit]
 }
 
 fn open_profile_logins(
@@ -115,6 +117,7 @@ fn open_profile_logins(
     pool_unwritten: [],
     pool_seen_left: 0L,
     pool_write_fails: 0L,
+    pool_on_write: None,
   }
 }
 

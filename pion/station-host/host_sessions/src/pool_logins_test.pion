@@ -671,3 +671,34 @@ test "pool logins: a queued start or code from before a role leave is 409; recov
   match p.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
+
+test "pool logins: a config run whose role leaves while cancelling and persisting an older login never starts the engine" {
+  let root = plt_root("cfg-cancel-write-gen")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  door.logins.pool_recent_read = true
+  // Active login from gen 0; then share actor flipped pool->none->pool (gen 1) and queued a run op for gen 1.
+  let old = plt_login("login-old-g0", true, root + "/homes/login-old-g0", "needs_code", 9901L)
+  door.logins.pending.set("login-old-g0", old)
+  door.logins.pool_login = Some(plt_entry("plg_old_g0", old))
+  door.logins.pool_seen_left = 0L
+  q.set_pool(false)
+  q.set_pool(true)
+  let (gen1, is_p1) = q.pool_role_state()
+  debug_assert(is_p1 && gen1 == 1L, "pool gen 1 before configured")
+  // While pool_configured cancels plg_old_g0 and persists its end, the role leaves and rejoins (gen 2).
+  door.logins.pool_on_write = Some(fn() -> Unit {
+    q.set_pool(false)
+    q.set_pool(true)
+  })
+  let events = door.logins.next_event
+  door.pool_configured(w, q, [plt_op(q, gen1, "{\"id\":\"plg_new_g1\",\"action\":\"run\",\"runtime\":\"codex\"}", None)])
+  debug_assert(q.pool_left_gen() == 2L, "write hook flipped role to gen 2")
+  debug_assert(door.logins.next_event == events && door.logins.pending.length() == 0, "new login engine was never started")
+  let said = door.logins.pool_said_now().unwrap_or(base_codec::json_null())
+  debug_assert(field(said, "id") == "plg_new_g1" && field(said, "state") == "failed" && field(said, "error") == host_upkeep::POOL_NOT_POOL, base_codec::json_stringify(said))
+  match old.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

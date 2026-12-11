@@ -501,6 +501,10 @@
         {
           "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
           "test": "pool logins: a queued start or code from before a role leave is 409; recovered and refused snapshot errors stay in POOL_LOGIN_WORDS"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pool_logins_test.pion",
+          "test": "pool logins: a config run whose role leaves while cancelling and persisting an older login never starts the engine"
         }
       ],
       "bugs_fixed": [],

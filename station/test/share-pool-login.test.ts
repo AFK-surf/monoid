@@ -1387,3 +1387,53 @@ test("a console newLogin is hidden from member loginsView and memberJob even bef
   await accounts.dropLogin(id);
   store.close();
 });
+
+test("status socket captures role generation before reading the request body: a leave while body arrives is 409", async () => {
+  const a = new FakeAccounts();
+  let gen = 0;
+  let onArrival: (() => void) | null = null;
+  const logins = new PoolLogins({
+    ...a.deps(),
+    leftGen: () => {
+      onArrival?.();
+      onArrival = null;
+      return gen;
+    },
+  });
+  const fibers = new Fibers("pool-login-body-gen", testClock().clock);
+  const status = () => statusOf({ version: "0.1.9", cloud: null, reached: true, running: [], processes: new Map(), waiting: [] });
+  const s = statusServer(status, () => () => {}, fibers, () => ({ state: async () => ({}), put: async () => ({}), logins }));
+  await new Promise<void>((resolve) => s.server.listen(0, "127.0.0.1", resolve));
+  const addr = s.server.address() as { port: number };
+  const sendHeld = async (path: string, body: string) => {
+    const arrived = Promise.withResolvers<void>();
+    onArrival = () => arrived.resolve();
+    const reply = new Promise<{ status: number; json: any }>((resolve, reject) => {
+      const req = httpRequest({ host: "127.0.0.1", port: addr.port, method: "POST", path, headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) } }, (res) => {
+        let text = "";
+        res.on("data", (b) => (text += b));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, json: JSON.parse(text) }));
+      });
+      req.on("error", reject);
+      req.write(body.slice(0, 1));
+      void arrived.promise.then(() => {
+        gen++;
+        req.end(body.slice(1));
+      });
+    });
+    return reply;
+  };
+  try {
+    const rStart = await sendHeld("/v1/pool/logins", JSON.stringify({ id: "plg_held", runtime: "codex" }));
+    assert.deepEqual([rStart.status, rStart.json.error], [409, POOL_NOT_POOL], "start whose role left while body arrived is 409");
+    assert.equal(a.started.length, 0, "nothing started");
+    await logins.start({ id: "plg_live", runtime: "codex" });
+    a.jobs.get("login-1")!.state = "needs_code";
+    const rCode = await sendHeld("/v1/pool/logins/plg_live/code", JSON.stringify({ code: "abc#y", seq: 1 }));
+    assert.deepEqual([rCode.status, rCode.json.error], [409, POOL_NOT_POOL], "code whose role left while body arrived is 409");
+    assert.equal(a.submitted.length, 0, "no code typed in");
+  } finally {
+    await new Promise<void>((resolve) => s.server.close(() => resolve()));
+    await logins.close();
+  }
+});

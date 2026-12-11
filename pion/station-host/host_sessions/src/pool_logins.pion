@@ -180,6 +180,13 @@ fn ProfileLogins::pool_recent_write(self : ProfileLogins) -> Bool {
   let text = base_codec::json_stringify(base_codec::json_obj([("recent", base_codec::json_arr(self.pool_recent))])) + "\n"
   self.pool_recent_dirty = !station_sys::write_file_atomic(self.pool_recent_file(), text.to_bytes(), mode=384)
   if !self.pool_recent_dirty { self.pool_unwritten = [] }
+  match self.pool_on_write {
+    Some(cb) => {
+      self.pool_on_write = None
+      cb()
+    }
+    None => ()
+  }
   !self.pool_recent_dirty
 }
 
@@ -349,6 +356,9 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, q : h
   if logins.pool_again(ask.id) { return Ok(()) }
   // (every id that ended within POOL_LOGIN_KEPT_MS stays answerable: past as many, none is started)
   if logins.pool_recent_now().length() >= host_upkeep::POOL_LOGIN_RECENT_MOST { return Err(pool_refused(429, "too many pool sign-ins within ten minutes; ask again later", None)) }
+  // (common pre-launch role/generation check so no stale request ever starts a sign-in engine)
+  let (cur_left, cur_pool) = q.pool_role_state()
+  if !cur_pool || cur_left != left { return Err(pool_refused(409, host_upkeep::POOL_NOT_POOL, None)) }
   if ask.profile_id != "" {
     let p = match config_profile_local(self.data, ask.profile_id) { Some(p) => p; None => return Err(pool_refused(404, "unknown profile " + ask.profile_id, None)) }
     if is_borrowed(p) { return Err(pool_refused(409, "a profile borrowed from another station is signed in where it is kept", None)) }
@@ -482,21 +492,27 @@ fn ProfileDoor::pool_configured(self : ProfileDoor, words : host_upkeep::Words, 
       // (nothing started while an end is not written, or the ended ones not read: its answer 503)
       Some(_) if !logins.pool_recent_write() => { skipped_unwritten = true }
       Some(a) => {
-        let before = logins.pool_login
-        match self.pool_begin(words, q, op.left_gen, a) {
-          Err(r) if r.status == 503 => { skipped_unwritten = true }
-          Err(r) => {
-            let why = pool_error_of(r)
-            if why != host_upkeep::POOL_LOGIN_BUSY { self.pool_refused_login(a, why) }
-          }
-          Ok(_) => {
-            // (the role left while it started: what started dropped at once, said refused)
-            if self.pool_left_meanwhile(q, op.left_gen, before, a) {
-              self.pool_refused_login(a, host_upkeep::POOL_NOT_POOL)
-            } else {
-              match (a.code, a.code_seq) {
-                (Some(c), Some(n)) => { let _ = logins.pool_code(words, a.id, c, Some(n), false) }
-                _ => ()
+        // (re-check role and generation after cancel and persistence before launching a new sign-in)
+        let (after_left, after_pool) = q.pool_role_state()
+        if !after_pool || after_left != op.left_gen {
+          if !logins.pool_again(a.id) { self.pool_refused_login(a, host_upkeep::POOL_NOT_POOL) }
+        } else {
+          let before = logins.pool_login
+          match self.pool_begin(words, q, op.left_gen, a) {
+            Err(r) if r.status == 503 => { skipped_unwritten = true }
+            Err(r) => {
+              let why = pool_error_of(r)
+              if why != host_upkeep::POOL_LOGIN_BUSY { self.pool_refused_login(a, why) }
+            }
+            Ok(_) => {
+              // (the role left while it started: what started dropped at once, said refused)
+              if self.pool_left_meanwhile(q, op.left_gen, before, a) {
+                self.pool_refused_login(a, host_upkeep::POOL_NOT_POOL)
+              } else {
+                match (a.code, a.code_seq) {
+                  (Some(c), Some(n)) => { let _ = logins.pool_code(words, a.id, c, Some(n), false) }
+                  _ => ()
+                }
               }
             }
           }

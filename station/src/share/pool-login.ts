@@ -498,9 +498,9 @@ export class PoolLogins {
   }
 
   /// `POST /v1/pool/logins`.
-  start(asked: PoolLoginStart): Promise<PoolLoginSnapshot> {
+  start(asked: PoolLoginStart, reqGen?: number): Promise<PoolLoginSnapshot> {
     // (the role as the request came: left at any wait after it, nothing is started)
-    const gen = this.deps.leftGen?.() ?? 0;
+    const gen = reqGen ?? this.deps.leftGen?.() ?? 0;
     return this.#serial(async () => {
       this.#pool();
       // (nothing started while an end is not written, or the ended ones not read: 503 first)
@@ -512,8 +512,8 @@ export class PoolLogins {
   }
 
   /// `POST /v1/pool/logins/:id/code`.
-  code(id: string, code: string, seq?: number): Promise<PoolLoginSnapshot> {
-    const gen = this.deps.leftGen?.() ?? 0;
+  code(id: string, code: string, seq?: number, reqGen?: number): Promise<PoolLoginSnapshot> {
+    const gen = reqGen ?? this.deps.leftGen?.() ?? 0;
     return this.#serial(async () => {
       this.#pool();
       await this.#kept();
@@ -587,6 +587,11 @@ export class PoolLogins {
   /// Whether this station is a pool now: off one every request is refused (409).
   isPool(): boolean {
     return this.deps.isPool();
+  }
+
+  /// How often this station has left the pool's role, captured on arrival before reading the request body.
+  leftGen(): number {
+    return this.deps.leftGen?.() ?? 0;
   }
 
   #pool() {

@@ -223,8 +223,10 @@ async function answerPoolLogin(req: IncomingMessage, res: ServerResponse, pool: 
   const ask = poolLoginOf(req.method, new URL(req.url ?? "/", "http://station").pathname)!;
   const logins = pool()?.logins;
   if (logins === undefined || logins === null) return answerJson(res, 503, { error: "the station is starting; ask again" });
-  // (off a pool every request is refused alike, before its body is read)
+  // (off a pool every request is refused alike, before its body is read; capture role generation here so a leave while
+  // the body arrives invalidates the request, matching Pion's `pool_login_before_body`)
   if (!logins.isPool()) return answerJson(res, 409, { error: POOL_NOT_POOL });
+  const gen = logins.leftGen();
   let body: unknown = null;
   if (ask.kind === "start" || ask.kind === "code") {
     const raw = await readBody(req, POOL_LOGIN_MOST);
@@ -236,11 +238,11 @@ async function answerPoolLogin(req: IncomingMessage, res: ServerResponse, pool: 
     }
   }
   try {
-    if (ask.kind === "start") return answerJson(res, 200, await logins.start(parsePoolLoginStart(body)));
+    if (ask.kind === "start") return answerJson(res, 200, await logins.start(parsePoolLoginStart(body), gen));
     if (ask.kind === "get") return answerJson(res, 200, await logins.get(ask.id));
     if (ask.kind === "code") {
       const { code, seq } = parsePoolLoginCode(body);
-      return answerJson(res, 200, await logins.code(ask.id, code, seq));
+      return answerJson(res, 200, await logins.code(ask.id, code, seq, gen));
     }
     return answerJson(res, 200, { ok: true, login: await logins.cancel(ask.id) });
   } catch (e) {
