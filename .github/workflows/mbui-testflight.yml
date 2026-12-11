@@ -74,7 +74,9 @@ jobs:
   pion-tests:
     name: tests
     needs: guard
-    permissions: { contents: read }
+    # (actions: read for pion-ui.yml's plan, which reads main's earlier runs on a push to main alone: called, it is
+    # skipped, but a called workflow's job asking more than its caller gives fails the run as it starts)
+    permissions: { contents: read, actions: read }
     uses: ./.github/workflows/pion-ui.yml
     secrets: inherit
   # Queued tests can outlast the release's ten minutes. Start its build and signing only after the tests finish.
