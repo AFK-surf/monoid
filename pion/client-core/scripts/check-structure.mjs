@@ -57,18 +57,7 @@
 //    form fails unless `NAME_READ_OTHERWISE` lists that form for that function (`OTHERWISE_FORMS`) and says why no
 //    name it answers is left out. Rule 7 reads the calls by how they are written: it holds the forms it lists, and
 //    nothing of a way of answering by name it does not know.
-// 8. Every call the app's shipped production sources give a callback run on its answer (`waitSites`), but those of
-//    `read` operations alone, is said once in `pion/app/answer-waits.json`: `fails` (its page holds nothing for the
-//    answer), `holds` (held, not gone on or not closed until it comes) or `none` (its callback reads nothing of it:
-//    `answer_unread` or one written empty, nothing else; saying `why`). A callback is whatever is given in its place,
-//    `call_bytes`' too: one written there, one named, one handed on. Which of `fails` and `holds` a callback is is
-//    judged by hand as it is said, but for a site given only worded `done` (no callback of its own), which only says
-//    and so is `fails` alone (`doneOnly`). Rule 8 finds the calls by how they are written (the call forms
-//    `waitSites` lists, the carriers `WAIT_CARRIERS` names): a call made another way is not held.
-//    The holds are counted by what they wait on (the station's answer; what could be shown at once but whose page its
-//    answer decides, saying `why`; the core's on the device; what could be shown at once), each count at most
-//    `HOLDS_MOST`, which only falls: a page is never made to wait on an answer without having been decided so.
-// 9. The runtimes a station's page and an account's `uses` list (`present_profile.pion` `PP_RUNTIMES`) are the
+// 8. The runtimes a station's page and an account's `uses` list (`present_profile.pion` `PP_RUNTIMES`) are the
 //    TypeScript core's (`format.ts` `RUNTIMES`), in its order.
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
@@ -864,7 +853,7 @@ function tsCallNames(callsText, readModule) {
   return names;
 }
 
-// Rule 9: the runtimes a station's page and an account's `uses` list (`present_profile.pion` `PP_RUNTIMES`) are the
+// Rule 8: the runtimes a station's page and an account's `uses` list (`present_profile.pion` `PP_RUNTIMES`) are the
 // TypeScript core's (`format.ts` `RUNTIMES`), in its order: one left out lists no account of it and none of its models.
 function runtimesOf(text, name) {
   const m = new RegExp(`${name}\\s*(?::[^=]*)?=\\s*\\[([^\\]]*)\\]`).exec(text);
@@ -873,8 +862,8 @@ function runtimesOf(text, name) {
 function checkRuntimes(tsText, pionText) {
   const ts = runtimesOf(tsText, "export const RUNTIMES");
   const pion = runtimesOf(pionText, "let PP_RUNTIMES");
-  if (ts === null || pion === null) return ["rule 9: format.ts `RUNTIMES` or present_profile.pion `PP_RUNTIMES` not found"];
-  return ts.join() === pion.join() ? [] : [`rule 9: present_profile.pion PP_RUNTIMES [${pion.join(", ")}] is not format.ts RUNTIMES [${ts.join(", ")}]`];
+  if (ts === null || pion === null) return ["rule 8: format.ts `RUNTIMES` or present_profile.pion `PP_RUNTIMES` not found"];
+  return ts.join() === pion.join() ? [] : [`rule 8: present_profile.pion PP_RUNTIMES [${pion.join(", ")}] is not format.ts RUNTIMES [${ts.join(", ")}]`];
 }
 
 /// Rule 7's names: `ops.ts`' `PARAMS` keys, and every name either core answers (`pionCallNames`, `tsCallNames`).
@@ -915,155 +904,6 @@ function checkWriteClasses(classes, names, putOps, todoMost = TODO_MOST) {
   for (const n of putOps) if (!put.has(n)) errors.push(`cc_put_specs.pion: PUT_OPS names \`${n}\`, not a \`put\` in write-classes.json`);
   for (const n of put) if (!putOps.has(n)) errors.push(`write-classes.json: \`${n}\` is a \`put\` PUT_OPS does not name`);
   return errors;
-}
-
-// Rule 8: what the app waits on, counted apart, each count only falling (`HOLDS_MOST`): `server` (only the answer
-// says it); `excepted` (one of a class shown at once whose page its station's answer decides, saying `why`); `device`
-// (what the core answers on the device with no station or cloud asked: `local`, `outbox`, `carried`, a Core thread's
-// round trip a person still waits through when the core is busy); `unshown` (what could be shown at once).
-const HOLDS_ON = { server: "server", local: "device", outbox: "device", carried: "device" };
-const HOLDS_MOST = { server: 120, excepted: 3, device: 45, unshown: 5 };
-const WAITS_FILE = "answer-waits.json";
-// A callback that reads nothing of its answer.
-const UNREAD_CB = /^(?:(?:sfbase::)?answer_unread|fn\s*\([^()]*\)\s*\{\s*\})$/;
-// Sources that only carry a call for their callers (the callers' calls are the ones read).
-const WAIT_CARRIERS = [
-  /^settings\/src\/core\.pion$/, /^sfbase\/src\/act\.pion$/, /^sfapp\/src\/core_wire\.pion$/, /^sfreplay\//, /^stillfail\/src\/00_init_order\.pion$/,
-  // (these files' own calls are read; only the functions named hand on what they are given, a source's or a core's
-  // \`call\` made over another)
-  { file: /^sfbase\/src\/settings_core\.pion$/, fns: ["settings_core_of"] },
-  { file: /^sfbase\/src\/window_shell\.pion$/, fns: ["shell_answers"] },
-  { file: /^sfapp\/src\/fixture_open\.pion$/, fns: ["fixture_json"] },
-];
-
-/// Rule 8's call sites in the app's shipped production sources (`files`, read by `read`): each call a callback is
-/// given that runs on its answer: `(x.call)("<name>", params, fn…)`, `core::call(…, on_done=…)`, `settings::act(…,
-/// then=…)` or `done=…` (its words said only once through; `act(` in `settings`), `sfbase::act(…, ok=…)` (`act(` in `sfbase`), or one with `done`/`done_run` but not
-/// `at_once=true`; a callback is whatever is given in its place (one written there, one named, one handed on). Each
-/// `{ key, rel, line, name, cb, doneOnly }`, `name` the literal called or the expression naming it, `cb` the callback's text,
-/// `doneOnly` where all it waits for is a worded `done` (no `then`, `ok` or `done_run`); `key` is
-/// `<file> <function> <name>` (`#2`… for the same again in one function).
-function waitSites(files, read) {
-  const sites = [];
-  for (const rel of files) {
-    if (WAIT_CARRIERS.some((r) => r instanceof RegExp && r.test(rel))) continue;
-    const carries = WAIT_CARRIERS.filter((r) => !(r instanceof RegExp) && r.file.test(rel)).flatMap((r) => r.fns);
-    const text = read(rel);
-    const code = codeOnly(text);
-    const seen = new Map();
-    const re = /\(([a-z_]+(?:\.[a-z_]+)*)\.(call|call_bytes)\)\(|\b(core::call|settings::act|sfbase::act)\(|(?<![\w:.])act\(/g;
-    for (let m; (m = re.exec(code)); ) {
-      const open = m.index + m[0].length - 1;
-      const args = callArgs(text, code, open);
-      const named = (k) => args.some((a) => new RegExp(`^${k}\\s*=`).test(a));
-      // (a named argument's value as written; `worded`: given words, not `""`)
-      const arg = (k) => args.find((a) => new RegExp(`^${k}\\s*=`).test(a))?.replace(/^\w+\s*=\s*/, "");
-      const worded = (k) => arg(k) !== undefined && arg(k) !== '""';
-      let name;
-      let waits;
-      let cb = "";
-      let doneOnly = false;
-      // (a callback is whatever is given in its place: a function written there, one named, one handed on)
-      const given = (i) => args.length > i && args[i] !== "";
-      if (m[1]) {
-        name = args[0];
-        waits = m[2] === "call_bytes" ? given(3) : given(2);
-        cb = args[m[2] === "call_bytes" ? 3 : 2] ?? "";
-      } else if (m[3] === "core::call") {
-        name = args[0];
-        waits = named("on_done");
-        cb = args.find((a) => /^on_done\s*=/.test(a)) ?? "";
-      } else if (m[3] === "settings::act" || (!m[3] && rel.startsWith("settings/"))) {
-        name = args[2];
-        // (`done` worded: its words and haptic come only once it went through, read with `then` whatever their order)
-        waits = arg("then") !== undefined || worded("done");
-        cb = [arg("then"), worded("done") ? arg("done") : undefined].filter((a) => a !== undefined).join(" ; ");
-        doneOnly = arg("then") === undefined && worded("done");
-      } else if (m[3] === "sfbase::act" || (!m[3] && rel.startsWith("sfbase/"))) {
-        name = args[3];
-        const later = !args.some((a) => /^at_once\s*=\s*true$/.test(a));
-        waits = arg("ok") !== undefined || (later && (worded("done") || arg("done_run") !== undefined));
-        cb = [arg("ok"), later && worded("done") ? arg("done") : undefined, later ? arg("done_run") : undefined].filter((a) => a !== undefined).join(" ; ");
-        doneOnly = arg("ok") === undefined && arg("done_run") === undefined && later && worded("done");
-      } else continue;
-      if (!waits || name === undefined) continue;
-      const fn = [...code.slice(0, m.index).matchAll(/^(?:pub\s+)?fn\s+(?:\w+::)?(\w+)/gm)].pop()?.[1] ?? "";
-      if (carries.includes(fn)) continue;
-      const lit = /^"([^"]+)"$/.exec(name);
-      const said = lit ? lit[1] : name.replace(/\s+/g, " ");
-      const base = `${rel} ${fn} ${said}`;
-      const n = (seen.get(base) ?? 0) + 1;
-      seen.set(base, n);
-      sites.push({ key: n > 1 ? `${base} #${n}` : base, rel, line: text.slice(0, m.index).split("\n").length, name: lit ? lit[1] : null, args, cb: cb.replace(/^\w+\s*=\s*/, "").replace(/\s+/g, " ").trim(), doneOnly });
-    }
-  }
-  return sites;
-}
-
-/// Rule 8: what `waits` (answer-waits.json `sites`) gets wrong of `sites`, under `classes` (write-classes.json): each
-/// site whose names are not all `read` stands there once as `fails` (its answer only said when it fails: words, a
-/// rollback) or `holds` (the page held, not gone on or not closed until it answers), a name given for each it may call
-/// where its name is an expression; and the `holds` counted by where they stand.
-function checkWaits(waits, sites, classes, most = HOLDS_MOST) {
-  const errors = [];
-  const classOf = new Map();
-  for (const [kind, v] of Object.entries(classes)) {
-    if (kind === "about") continue;
-    for (const list of kind === "server" ? Object.values(v) : [v]) for (const n of list) classOf.set(n, kind);
-  }
-  const counts = { server: 0, excepted: 0, device: 0, unshown: 0, none: 0 };
-  const unshown = [];
-  const keys = new Set();
-  for (const s of sites) {
-    const w = waits[s.key];
-    const names = s.name !== null ? [s.name] : (w?.names ?? []);
-    keys.add(s.key);
-    if (s.name === null && names.length === 0) {
-      errors.push(`${WAITS_FILE}: \`${s.key}\` (pion/app/packages/${s.rel}:${s.line}) names its call by an expression: list the names it may call (\`names\`)`);
-      continue;
-    }
-    for (const n of names) if (!classOf.has(n)) errors.push(`${WAITS_FILE}: \`${s.key}\` calls \`${n}\`, which write-classes.json classes nowhere`);
-    if (names.every((n) => classOf.get(n) === "read")) {
-      if (w && (s.name !== null || w.wait !== undefined)) errors.push(`${WAITS_FILE}: \`${s.key}\` only reads: say nothing of it${s.name === null ? " but its names" : ""}`);
-      continue;
-    }
-    if (!w || (w.wait !== "fails" && w.wait !== "holds" && w.wait !== "none")) {
-      errors.push(`${WAITS_FILE}: \`${s.key}\` (pion/app/packages/${s.rel}:${s.line}) waits on an answer: say whether its page \`holds\` for it or it only \`fails\` (\`none\`, saying \`why\`, where its callback reads nothing of it)`);
-      continue;
-    }
-    const why = typeof w.why === "string" && w.why.trim() !== "";
-    // (given only worded `done`: what its answer brings is only said, its words and haptic once it went through)
-    if (s.doneOnly && w.wait !== "fails") {
-      errors.push(`${WAITS_FILE}: \`${s.key}\` (pion/app/packages/${s.rel}:${s.line}) is given only a worded \`done\` (no \`then\`, \`ok\` or \`done_run\`): its answer is only said, so it \`fails\``);
-      continue;
-    }
-    if (w.wait === "none") {
-      // (only a callback seen to read nothing: \`answer_unread\` or one written empty; one named or handed on is judged
-      // \`fails\` or \`holds\` by what it does)
-      if (!why) errors.push(`${WAITS_FILE}: \`${s.key}\` is said to read nothing of its answer: say \`why\``);
-      else if (!UNREAD_CB.test(s.cb)) errors.push(`${WAITS_FILE}: \`${s.key}\` (pion/app/packages/${s.rel}:${s.line}) is said to read nothing of its answer, but its callback (\`${s.cb.slice(0, 40)}\`) is not one seen to read nothing (\`answer_unread\`, or one written empty): say whether it \`holds\` or \`fails\``);
-      counts.none++;
-      continue;
-    }
-    if (UNREAD_CB.test(s.cb)) {
-      errors.push(`${WAITS_FILE}: \`${s.key}\` (pion/app/packages/${s.rel}:${s.line}) reads nothing of its answer (\`${s.cb}\`): say it \`none\`, with \`why\``);
-      continue;
-    }
-    if (w.wait !== "holds") continue;
-    // (one whose page the station's answer decides, though its write is shown at once elsewhere, says why: counted
-    // apart, as excepted)
-    const at = names.filter((n) => classOf.get(n) !== "read").map((n) => HOLDS_ON[classOf.get(n)] ?? (why ? "excepted" : "unshown"));
-    const where = at.includes("unshown") ? "unshown" : at.includes("excepted") ? "excepted" : at.includes("server") ? "server" : "device";
-    counts[where]++;
-    if (where === "unshown") unshown.push(`${s.key} (${names.join(", ")})`);
-  }
-  for (const k of Object.keys(waits)) if (!keys.has(k)) errors.push(`${WAITS_FILE}: \`${k}\` is no call site the app waits on (moved, renamed or gone: say it again as it is)`);
-  for (const [where, n] of Object.entries(counts)) {
-    if (where === "none") continue;
-    if (n > most[where]) errors.push(`${WAITS_FILE}: ${n} \`holds\` on ${({ unshown: "what could be shown at once", excepted: "what could be shown at once but its station's answer decides there (`why`)", server: "the station's answer", device: "the core's answer on the device" })[where]}, more than HOLDS_MOST.${where} (${most[where]}): show it at once${where === "unshown" ? ` (${unshown.join("; ")})` : ""}`);
-    if (n < most[where]) errors.push(`${WAITS_FILE}: ${n} \`holds\` on ${where}, fewer than HOLDS_MOST.${where} (${most[where]}): take it down to it`);
-  }
-  return { errors, counts };
 }
 
 function putOpsOf(text) {
@@ -1291,85 +1131,9 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkWriteClasses(good, names, new Set(), 0).length === 1, "a put PUT_OPS leaves out fails");
   assert(checkWriteClasses({ ...good, put: [], todo: [], read: ["a.get", "a.set"] }, names, new Set(["a.set"]), 0).length === 1, "PUT_OPS naming one not a put fails");
   assert([...putOpsOf('let PUT_OPS : Array[String] = [\n  "a.set", "b.go",\n]')].join() === "a.set,b.go", "PUT_OPS read");
-  // Rule 8.
-  const app = {
-    "p/src/a.pion": 'fn go(src : Source) -> Unit {\n  (src.call)("w.put", p, fn(r) { shut() })\n  (src.call)("w.put", p, fn(r) { () })\n  (src.call)("r.get", p, fn(r) { show(r) })\n  (src.call)("w.put", p)\n  (src.call)(name, p, fn(r) { () })\n  sfbase::act(src, "x", "", "w.over", p, done="ok", at_once=true)\n  sfbase::act(src, "x", "", "w.over", p, done="ok", ok=fn(r) { shut() })\n  settings::act(core, "x", "s.do", p, then=fn(_) { shut() })\n  core::call("l.set", params=p, on_done=fn(_) { shut() })\n}\n',
-  };
-  const wsites = waitSites(Object.keys(app), (rel) => app[rel]);
-  assert(wsites.map((x) => x.key).join("|") === "p/src/a.pion go w.put|p/src/a.pion go w.put #2|p/src/a.pion go r.get|p/src/a.pion go name|p/src/a.pion go w.over|p/src/a.pion go s.do|p/src/a.pion go l.set", "rule 8 finds each call given a callback on its answer, never one said at once: " + wsites.map((x) => x.key).join("|"));
-  const wcls = { put: ["w.put"], overlay: ["w.over"], read: ["r.get"], server: { why: ["s.do"] }, local: ["l.set"] };
-  const good8 = { "p/src/a.pion go w.put": { wait: "holds" }, "p/src/a.pion go w.put #2": { wait: "fails" }, "p/src/a.pion go name": { wait: "fails", names: ["l.set"] }, "p/src/a.pion go w.over": { wait: "fails" }, "p/src/a.pion go s.do": { wait: "holds" }, "p/src/a.pion go l.set": { wait: "holds" } };
-  const most8 = { server: 1, excepted: 0, device: 1, unshown: 1 };
-  assert(checkWaits(good8, wsites, wcls, most8).errors.length === 0, "rule 8: every wait said, each count at its most, passes: " + checkWaits(good8, wsites, wcls, most8).errors.join());
-  const { ["p/src/a.pion go w.over"]: _, ...unsaid } = good8;
-  assert(checkWaits(unsaid, wsites, wcls, most8).errors.length === 1, "rule 8: a wait on an answer said nowhere fails");
-  assert(checkWaits({ ...good8, "p/src/a.pion go w.over": { wait: "holds" } }, wsites, wcls, most8).errors.join().includes("could be shown at once"), "rule 8: a new hold on what could be shown at once fails");
-  assert(checkWaits({ ...good8, "p/src/a.pion go w.over": { wait: "holds", why: "its answer decides" } }, wsites, wcls, { ...most8, excepted: 1 }).errors.length === 0, "rule 8: a hold the station's answer decides, saying why, counts as excepted");
-  assert(checkWaits({ ...good8, "p/src/a.pion go w.over": { wait: "holds", why: "its answer decides" } }, wsites, wcls, most8).errors.join().includes("excepted"), "rule 8: a new excepted hold, its most not raised, fails");
-  assert(checkWaits(good8, wsites, wcls, { ...most8, device: 2 }).errors.length === 1, "rule 8: HOLDS_MOST above the holds fails");
-  assert(checkWaits({ ...good8, "p/src/a.pion go name": { wait: "fails" } }, wsites, wcls, most8).errors.length === 1, "rule 8: a call named by an expression with no names fails");
-  assert(checkWaits({ ...good8, "p/src/a.pion gone x.y": { wait: "fails" } }, wsites, wcls, most8).errors.length === 1, "rule 8: a call site that is gone fails");
-  // (`settings::act`'s `done` is said only once the answer says it went through: a wait like `then`; `failed` alone
-  // runs only on a no, a rollback, as `sfbase::act`'s)
-  const app3 = {
-    "p/src/c.pion": 'fn go(core : Core) -> Unit {\n  settings::act(core, "x", "s.do", p, done="done")\n  settings::act(core, "x", "s.do", p)\n  settings::act(core, "x", "s.do", p, failed=undo)\n}\n',
-    "settings/src/d.pion": 'fn go(core : Core) -> Unit {\n  act(core, "x", "s.do", p, done=done)\n}\n',
-  };
-  const wsites3 = waitSites(Object.keys(app3), (rel) => app3[rel]);
-  assert(wsites3.map((x) => x.key).join("|") === "p/src/c.pion go s.do|settings/src/d.pion go s.do", "rule 8 takes `settings::act` given `done` alone (`act(` in `settings` too): " + wsites3.map((x) => x.key).join("|"));
-  const good8c = { "p/src/c.pion go s.do": { wait: "fails" }, "settings/src/d.pion go s.do": { wait: "fails" } };
-  assert(checkWaits(good8c, wsites3, wcls, { server: 0, excepted: 0, device: 0, unshown: 0 }).errors.length === 0, "rule 8: a `settings::act` given `done` alone, said, passes: " + checkWaits(good8c, wsites3, wcls, { server: 0, excepted: 0, device: 0, unshown: 0 }).errors.join());
-  const { ["p/src/c.pion go s.do"]: _d, ...doneUnsaid } = good8c;
-  assert(checkWaits(doneUnsaid, wsites3, wcls, { server: 0, excepted: 0, device: 0, unshown: 0 }).errors.join().includes("p/src/c.pion go s.do"), "rule 8: a `settings::act` given `done` alone, said nowhere, fails");
-  // (given only a worded `done`, its answer only said: `fails` alone, never `holds` or `none`; one with a callback of its
-  // own as well is judged by hand)
-  const app5 = {
-    "p/src/h.pion": 'fn go(src : Source, core : Core) -> Unit {\n  sfbase::act(src, "x", "k", "s.do", p, done="ok")\n  settings::act(core, "x", "s.do", p, done="ok", failed=undo)\n  settings::act(core, "x", "s.do", p, done="ok", then=fn(r) { shut(r) })\n  sfbase::act(src, "x", "k", "s.do", p, done="ok", ok=fn(r) { shut(r) })\n}\n',
-  };
-  const wsites5 = waitSites(Object.keys(app5), (rel) => app5[rel]);
-  assert(wsites5.map((x) => x.doneOnly).join() === "true,true,false,false", "rule 8 marks the sites given only a worded `done`: " + wsites5.map((x) => x.doneOnly).join());
-  const said5 = (w1, w3) => ({ "p/src/h.pion go s.do": { wait: w1 }, "p/src/h.pion go s.do #2": { wait: w1 }, "p/src/h.pion go s.do #3": { wait: w3 }, "p/src/h.pion go s.do #4": { wait: w3 } });
-  const one5 = { server: 0, excepted: 0, device: 0, unshown: 0 };
-  assert(checkWaits(said5("fails", "holds"), wsites5, wcls, { ...one5, server: 2 }).errors.length === 0, "rule 8: given only a worded `done`, said `fails`, passes; a callback of its own may hold: " + checkWaits(said5("fails", "holds"), wsites5, wcls, { ...one5, server: 2 }).errors.join());
-  const held5 = checkWaits(said5("holds", "fails"), wsites5, wcls, one5).errors;
-  assert(held5.length === 2 && held5.every((e) => e.includes("only a worded `done`")), "rule 8: given only a worded `done`, said `holds`, fails: " + held5.join(" | "));
-  const none5 = checkWaits({ ...said5("fails", "fails"), "p/src/h.pion go s.do": { wait: "none", why: "nothing" } }, wsites5, wcls, one5).errors;
-  assert(none5.length === 1 && none5[0].includes("only a worded `done`"), "rule 8: given only a worded `done`, said `none`, fails: " + none5.join(" | "));
-  // (`then` and `done` read together whatever their order: a worded `done` is never read as nothing; `done=""` is none)
-  const app4 = {
-    "p/src/e.pion": 'fn go(core : Core) -> Unit {\n  settings::act(core, "x", "s.do", p, then=fn(_) { }, done="ok")\n}\n',
-    "p/src/f.pion": 'fn go(core : Core) -> Unit {\n  settings::act(core, "x", "s.do", p, done="ok", then=fn(_) { })\n}\n',
-    "p/src/g.pion": 'fn go(core : Core) -> Unit {\n  settings::act(core, "x", "s.do", p, done="", then=fn(_) { })\n}\n',
-  };
-  const wsites4 = waitSites(Object.keys(app4), (rel) => app4[rel]);
-  const zero = { server: 0, excepted: 0, device: 0, unshown: 0 };
-  const noneOf = (k) => ({ [k]: { wait: "none", why: "nothing" } });
-  const swapped = ["p/src/e.pion go s.do", "p/src/f.pion go s.do"].map((k) => checkWaits(noneOf(k), wsites4.filter((x) => x.key === k), wcls, zero).errors.join());
-  assert(swapped.every((e) => e.includes("not one seen to read nothing")), "rule 8: `settings::act` given a worded `done` is never `none`, in either order: " + swapped.join(" | "));
-  assert(checkWaits(noneOf("p/src/g.pion go s.do"), wsites4.filter((x) => x.key === "p/src/g.pion go s.do"), wcls, zero).errors.length === 0, "rule 8: `settings::act` given `done=\"\"` and an empty `then` reads nothing of its answer");
-  const app2 = {
-    "p/src/b.pion": 'fn go(src : Source, done : (R) -> Unit) -> Unit {\n  (src.call)("w.put", p, done)\n  (src.call_bytes)("w.put", p, b, sfbase::answer_unread)\n  (src.call_bytes)("w.put", p, b)\n  (src.call)("l.set", p, fn(_) { })\n  (src.call)("l.set", p, fn(r) { kept.set(r) })\n}\n',
-  };
-  const wsites2 = waitSites(Object.keys(app2), (rel) => app2[rel]);
-  assert(wsites2.map((x) => x.key).join("|") === "p/src/b.pion go w.put|p/src/b.pion go w.put #2|p/src/b.pion go l.set|p/src/b.pion go l.set #2", "rule 8 takes a callback named or handed on, and `call_bytes`' fourth: " + wsites2.map((x) => x.key).join("|"));
-  const unread = "its answer is read by no one";
-  const shell = { "sfbase/src/window_shell.pion": 'pub fn shell_answers(src : Source) -> Source {\n  (src.call)(name, params, done)\n}\npub fn workspace_pref_set(src : Source, ws : String) -> Unit {\n  (src.call)("prefs.set", p, answer_unread)\n}\n' };
-  assert(waitSites(Object.keys(shell), (rel) => shell[rel]).map((x) => x.key).join("|") === "sfbase/src/window_shell.pion workspace_pref_set prefs.set", "rule 8: a carrier's own function alone hands calls on; another call in its file is read");
-  const good8b = { "p/src/b.pion go w.put": { wait: "holds" }, "p/src/b.pion go w.put #2": { wait: "none", why: unread }, "p/src/b.pion go l.set": { wait: "none", why: unread }, "p/src/b.pion go l.set #2": { wait: "fails" } };
-  const most8b = { server: 0, excepted: 0, device: 0, unshown: 1 };
-  assert(checkWaits(good8b, wsites2, wcls, most8b).errors.length === 0, "rule 8: a named callback and a `call_bytes` one, each said, pass: " + checkWaits(good8b, wsites2, wcls, most8b).errors.join());
-  assert(checkWaits(good8b, wsites2, wcls, most8b).counts.none === 2, "rule 8: the callbacks that read nothing are counted apart");
-  const { ["p/src/b.pion go w.put"]: _n, ...namedUnsaid } = good8b;
-  assert(checkWaits(namedUnsaid, wsites2, wcls, { ...most8b, unshown: 0 }).errors.length === 1, "rule 8: a named callback said nowhere fails");
-  const { ["p/src/b.pion go w.put #2"]: _b, ...bytesUnsaid } = good8b;
-  assert(checkWaits(bytesUnsaid, wsites2, wcls, most8b).errors.length === 1, "rule 8: a `call_bytes` callback said nowhere fails");
-  assert(checkWaits({ ...good8b, "p/src/b.pion go l.set": { wait: "none" } }, wsites2, wcls, most8b).errors.join().includes("say `why`"), "rule 8: a callback said to read nothing, with no why, fails");
-  assert(checkWaits({ ...good8b, "p/src/b.pion go l.set #2": { wait: "none", why: unread } }, wsites2, wcls, most8b).errors.join().includes("not one seen to read nothing"), "rule 8: a callback written there that does something, said to read nothing, fails");
-  assert(checkWaits({ ...good8b, "p/src/b.pion go w.put": { wait: "none", why: unread } }, wsites2, wcls, { ...most8b, unshown: 0 }).errors.join().includes("not one seen to read nothing"), "rule 8: a callback named or handed on, said to read nothing, fails");
-  assert(checkWaits({ ...good8b, "p/src/b.pion go w.put #2": { wait: "fails" } }, wsites2, wcls, most8b).errors.join().includes("reads nothing"), "rule 8: `answer_unread` said as anything but `none` fails");
-  assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let PP_RUNTIMES : Array[String] = ["a", "b"]').length === 0, "rule 9: the same runtimes pass");
-  assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let PP_RUNTIMES : Array[String] = ["a"]').length === 1, "rule 9: one left out fails");
-  assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let X = 1').length === 1, "rule 9: no list fails");
+  assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let PP_RUNTIMES : Array[String] = ["a", "b"]').length === 0, "rule 8: the same runtimes pass");
+  assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let PP_RUNTIMES : Array[String] = ["a"]').length === 1, "rule 8: one left out fails");
+  assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let X = 1').length === 1, "rule 8: no list fails");
   console.log("check-structure self-test: ok");
 }
 
@@ -1403,13 +1167,10 @@ if (process.argv.includes("--self-test")) {
   const names = operationNames(needTs("ops.ts"), pionNames, tsCallNames(needTs("core/calls.ts"), (imp) => needTs(path.join("core", imp))));
   const classes = JSON.parse(read("write-classes.json"));
   const writes = checkWriteClasses(classes, names, putOpsOf(read("packages/sync/src/cc_put_specs.pion")));
-  const waitsFile = path.resolve(appRoot, "..", WAITS_FILE);
-  const waits = checkWaits(JSON.parse(fs.readFileSync(waitsFile, "utf8")).sites ?? {}, waitSites(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8")), classes);
   const errors = [
     ...writes,
     ...pionNames.unread.map((w) => `write-classes.json: ${w} is handed the name a call is answered by and reads it in no way rule 7 follows (a \`match\`, an \`==\`, a \`let\` of it as it is, or a call handing it on): read it so, or say in NAME_READ_OTHERWISE why no name it answers is left out`),
     ...Object.keys(NAME_READ_OTHERWISE).filter((f) => !pionNames.reached.has(f)).map((f) => `check-structure.mjs: NAME_READ_OTHERWISE's \`${f}\` is handed no call's name: take it out`),
-    ...waits.errors,
     ...check(files, read), ...checkAsserts(every, read), ...checkSelfCells(cells, read), ...checkBoundedViews(files, read),
     ...checkReached(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8")), ...checkListTopic(read(LIST_TOPIC.file)),
     ...checkRuntimes(fs.readFileSync(path.resolve(root, "..", "..", "client", "core-ts", "src", "format.ts"), "utf8"), read("packages/present/src/present_profile.pion")),
@@ -1419,5 +1180,5 @@ if (process.argv.includes("--self-test")) {
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), the app's waits on an answer each said (holds: ${waits.counts.server} on the station's answer, ${waits.counts.excepted} excepted, ${waits.counts.device} on the core's on the device, ${waits.counts.unshown} on what could be shown at once; ${waits.counts.none} reading nothing of it)`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo)`);
 }

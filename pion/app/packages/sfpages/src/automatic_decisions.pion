@@ -189,14 +189,8 @@ fn completion_station_node(v : view::View, core : settings::Core, station : Stri
 /// its end while asked and a mark while it failed, why said under the pointer; its archive policy, to its page);
 /// 保存修改 under them once changed, what went wrong under that. None of it changed while a change of it is on its way.
 fn form_rows_node(v : view::View, core : settings::Core, station : String, form : String, view : () -> Option[codec::Json], d : () -> Option[codec::Json], tips? : sf::TipLayer) -> Unit {
-  // (a change of the draft is the core's on the device; saving it is the station's, its words said once it took it)
   let call = fn(action : String, input : Array[(String, codec::Json)]) {
-    let params = settings::obj([("station", settings::str(station)), ("form", settings::str(form)), ("input", settings::obj(input))])
-    if action == "save" {
-      settings::act(core, sf::t("web-pages.automaticDecisions.configAction"), "automaticDecisions.form.save", params, done=sf::t("web-pages.automaticDecisions.saved"))
-    } else {
-      settings::act(core, sf::t("web-pages.automaticDecisions.configAction"), "automaticDecisions.form.edit", params)
-    }
+    settings::act(core, sf::t("web-pages.automaticDecisions.configAction"), "automaticDecisions.form." + action, settings::obj([("station", settings::str(station)), ("form", settings::str(form)), ("input", settings::obj(input))]), done=if action == "save" { sf::t("web-pages.automaticDecisions.saved") } else { "" })
   }
   let on_form = [("station", station), ("form", form)]
   let saving = fn() { settings::is_doing(core, ["automaticDecisions.form.save"], on_form) }
