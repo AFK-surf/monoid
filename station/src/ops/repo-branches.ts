@@ -152,10 +152,9 @@ const SHARED_REPO_CONFIG = [["maintenance.auto", "false"], ["gc.auto", "0"], ["g
 /// `.tmp-<pid>-pack-*` (pack-objects) and `tmp_*` (index-pack's `tmp_pack_`, `tmp_idx_`, `tmp_rev_`, `tmp_mtimes_`,
 /// `tmp_bitmap_`) files a repack or fetch killed midway leaves in `objects/pack`.
 const TEMP_PACK_RE = /^(\.tmp-\d+-pack|tmp_)/;
-/// Prefix given by `removePack` to an atomically renamed `.idx` (`.sf-stale-pack-<base>.idx`) as a durable deletion
-/// marker before unlinking the pack and sidecars, so daily cleanup can retry partial removals or crashes safely.
+/// Prefix given by `removePack` to quarantined pack files (`.sf-stale-pack-<base>.*`) before unlinking, so daily
+/// cleanup can reclaim any quarantined files left by a partial unlink or crash without touching Git's `pack-*.*` space.
 const STALE_PACK_PREFIX = ".sf-stale-pack-";
-const STALE_PACK_MARKER_RE = /^\.sf-stale-pack-(pack-[0-9a-f]+)\.idx$/;
 
 /// Process-file paths created by agents rather than project deliverables (per requester:
 /// 「agent自己的历史报告/临时记录/交接账本之类的」). Never includes `.claude`, `.codex`, `docs/`, etc.
@@ -651,9 +650,10 @@ const nonEmptyFile = (path: string) => stat(path).then((st) => st.isFile() && st
 /// Removes a pack a roll-up has in another, as git's `repack -d` does (builtin/repack.c `remove_redundant_pack`): a
 /// multi-pack-index naming it goes first (midx.c `clear_midx_file`: the index, its `.bitmap` and `.rev`, an incremental
 /// chain). Not reading which packs one names, the station removes it whenever it removes a pack: git reads the packs
-/// without it. Its index is atomically renamed to `.sf-stale-pack-<base>.idx` first as a durable deletion marker: if
-/// the rename fails while `.idx` stays, the pack is left whole (`"kept"`); if unlinking the pack or sidecars fails or
-/// crashes, the marker stays on disk so daily cleanup retries reclamation.
+/// without it. Its `.idx`, `.pack`, and any present sidecars are atomically renamed into `.sf-stale-pack-<base>.*`
+/// quarantine before unlinking: if `.idx` cannot be renamed, the pack stays whole (`"kept"`); if `.pack` cannot be
+/// renamed, `.idx` is immediately rolled back (`"kept"` if rollback succeeds, `"partial"` otherwise); if unlinking any
+/// quarantined file fails, it stays under `.sf-stale-pack-*` for daily cleanup (`"partial"`).
 async function removePack(
   packDir: string,
   base: string,
@@ -665,18 +665,29 @@ async function removePack(
     if (name === "multi-pack-index.d") await rm(join(packDir, name), { recursive: true, force: true }).catch(() => undefined);
   }
   const idxPath = join(packDir, `${base}.idx`);
-  const markerPath = join(packDir, `${STALE_PACK_PREFIX}${base}.idx`);
-  if (!(await renameFile(idxPath, markerPath))) {
-    const idxExists = await lstat(idxPath).then(() => true, (err: NodeJS.ErrnoException) => err?.code !== "ENOENT");
-    const markerExists = await lstat(markerPath).then(() => true, () => false);
-    if (idxExists || !markerExists) return "kept";
+  const staleIdx = join(packDir, `${STALE_PACK_PREFIX}${base}.idx`);
+  if (!(await renameFile(idxPath, staleIdx))) return "kept";
+  const packPath = join(packDir, `${base}.pack`);
+  const stalePack = join(packDir, `${STALE_PACK_PREFIX}${base}.pack`);
+  if (!(await renameFile(packPath, stalePack))) {
+    return (await renameFile(staleIdx, idxPath)) ? "kept" : "partial";
   }
+  const quarantined = [staleIdx, stalePack];
   let all = true;
-  for (const ext of PACK_EXTS.slice(1)) {
-    if (!(await remove(join(packDir, base + ext)))) all = false;
+  for (const ext of PACK_EXTS.slice(2)) {
+    const sidePath = join(packDir, base + ext);
+    const staleSide = join(packDir, `${STALE_PACK_PREFIX}${base}${ext}`);
+    if (await renameFile(sidePath, staleSide)) {
+      quarantined.push(staleSide);
+    } else if (await lstat(sidePath).then(() => true, (err: NodeJS.ErrnoException) => err?.code !== "ENOENT")) {
+      all = false;
+      await remove(sidePath);
+    }
   }
-  if (!all) return "partial";
-  return (await remove(markerPath)) ? "removed" : "partial";
+  for (const q of quarantined) {
+    if (!(await remove(q))) all = false;
+  }
+  return all ? "removed" : "partial";
 }
 
 const removeFile = (path: string) => rm(path, { force: true }).then(() => true, () => false);
@@ -946,11 +957,10 @@ async function packsCounted(repoPath: string): Promise<number> {
   return names.filter((n) => n.startsWith("pack-") && n.endsWith(".pack") && !kept.has(n.slice(0, -".pack".length))).length;
 }
 
-/// Removes temporary pack files (`.tmp-<pid>-pack*` / `tmp_*`) and station-marked redundant pack remnants
-/// (`.sf-stale-pack-<base>.idx` markers and their remaining `<base>.*` files when neither `<base>.idx` nor
-/// `<base>.keep` has reappeared) in the clone's `.git/objects/pack` untouched for `maxAgeMs` (a day: a repack or fetch
-/// still running writes its own every few seconds), never deleting unmarked `pack-*.pack` files (even if `.idx` is
-/// missing) and never through a `.git` or `objects` linked outside the clone. The names removed.
+/// Removes temporary pack files (`.tmp-<pid>-pack*` / `tmp_*`) and quarantined stale pack files (`.sf-stale-pack-*`
+/// left by an interrupted or partially failed `removePack`) in the clone's `.git/objects/pack` untouched for `maxAgeMs`
+/// (a day: a repack or fetch still running writes its own every few seconds), never touching any `pack-*.*` file in
+/// Git's public namespace and never through a `.git` or `objects` linked outside the clone. The names removed.
 export async function pruneStaleTempPacksIn(repoPath: string, now: number, maxAgeMs = DAY): Promise<string[]> {
   const dirSt = await lstat(join(repoPath, ".git", "objects", "pack")).catch(() => null);
   if (dirSt === null || !dirSt.isDirectory() || dirSt.isSymbolicLink()) return [];
@@ -959,42 +969,13 @@ export async function pruneStaleTempPacksIn(repoPath: string, now: number, maxAg
   if (realRepo === null || packDir === null || !inside(packDir, realRepo)) return [];
   const entries = await readdir(packDir).catch(() => [] as string[]);
   const gone: string[] = [];
-  const pathPresent = (p: string) => lstat(p).then(() => true, (err: NodeJS.ErrnoException) => err?.code !== "ENOENT");
   for (const name of entries) {
-    const markerMatch = STALE_PACK_MARKER_RE.exec(name);
-    if (!TEMP_PACK_RE.test(name) && markerMatch === null) continue;
+    if (!TEMP_PACK_RE.test(name) && !name.startsWith(STALE_PACK_PREFIX)) continue;
     const full = join(packDir, name);
     const st = await lstat(full).catch(() => null);
     if (st === null || !st.isFile() || st.isSymbolicLink()) continue;
     if (now - st.mtimeMs < maxAgeMs) continue;
-    if (markerMatch === null) {
-      if (await rm(full, { force: true }).then(() => true, () => false)) gone.push(name);
-      continue;
-    }
-    const base = markerMatch[1]!;
-    if ((await pathPresent(join(packDir, `${base}.idx`))) || (await pathPresent(join(packDir, `${base}.keep`)))) {
-      if (await rm(full, { force: true }).then(() => true, () => false)) gone.push(name);
-      continue;
-    }
-    let allRemnantsGone = true;
-    for (const ext of PACK_EXTS.slice(1)) {
-      const remName = base + ext;
-      const remPath = join(packDir, remName);
-      const remSt = await lstat(remPath).catch((err: NodeJS.ErrnoException) => (err?.code === "ENOENT" ? null : ("error" as const)));
-      if (remSt === null) continue;
-      if (remSt === "error" || !remSt.isFile() || remSt.isSymbolicLink()) {
-        allRemnantsGone = false;
-        continue;
-      }
-      if (await rm(remPath, { force: true }).then(() => true, () => false)) {
-        gone.push(remName);
-      } else {
-        allRemnantsGone = false;
-      }
-    }
-    if (allRemnantsGone && (await rm(full, { force: true }).then(() => true, () => false))) {
-      gone.push(name);
-    }
+    if (await rm(full, { force: true }).then(() => true, () => false)) gone.push(name);
   }
   gone.sort();
   return gone;

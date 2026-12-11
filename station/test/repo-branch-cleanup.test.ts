@@ -717,7 +717,72 @@ describe("shared clone packs", () => {
     assert.deepEqual(subVerbs, ["pack-objects"], "prune-packed must not run once deadline is exhausted");
   });
 
-  test("P2 (R3): atomic .sf-stale-pack-<base>.idx marker survives partial unlink, lets daily sweep reclaim remnants, and skips live reappeared packs", async () => {
+  test("P2 (R4): removePack rolls back .idx when .pack rename fails, keeping the old pack whole for retry (and reports partial if rollback fails)", async () => {
+    // 1. `.pack` rename fails, `.idx` rollback succeeds -> old pack stays whole (`.idx` + `.pack`), zero `.sf-stale-pack-*` left
+    {
+      const data = makeTemp("sf-r4-rollback-");
+      const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), Date.UTC(2026, 10, 26));
+      for (let i = 0; i < 3; i++) {
+        writeFileSync(join(repo, `rb${i}.txt`), `rb${i}\n`);
+        git(repo, ["add", "."]);
+        git(repo, ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "commit", "-q", "-m", `rb${i}`]);
+        packLoose(repo);
+      }
+      const pd = packDirOf(repo);
+      const victim = packNames(repo)[0]!;
+      const renames: [string, string][] = [];
+      const renameFile = async (from: string, to: string) => {
+        renames.push([from, to]);
+        if (from.endsWith(`${victim}.pack`)) return false;
+        try {
+          renameSync(from, to);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const done = await rollUpPacks(repo, runRepoGit, 60_000, undefined, undefined, renameFile);
+      assert.equal(done.ok, true, `kept pack within pack limit is left for retry: ${done.stderr}`);
+      assert.ok(existsSync(join(pd, `${victim}.idx`)), "victim .idx rolled back");
+      assert.ok(existsSync(join(pd, `${victim}.pack`)), "victim .pack kept intact");
+      assert.ok(!existsSync(join(pd, `.sf-stale-pack-${victim}.idx`)), "no quarantined .idx left after rollback");
+      assert.ok(!existsSync(join(pd, `.sf-stale-pack-${victim}.pack`)), "no quarantined .pack left");
+      assert.ok(
+        renames.some(([from, to]) => from.endsWith(`.sf-stale-pack-${victim}.idx`) && to.endsWith(`${victim}.idx`)),
+        "expected explicit rollback rename from .sf-stale-pack-<base>.idx back to <base>.idx",
+      );
+    }
+
+    // 2. `.pack` rename fails AND `.idx` rollback fails -> reports partial failure
+    {
+      const data = makeTemp("sf-r4-rollback-fail-");
+      const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), Date.UTC(2026, 10, 26));
+      for (let i = 0; i < 3; i++) {
+        writeFileSync(join(repo, `rbf${i}.txt`), `rbf${i}\n`);
+        git(repo, ["add", "."]);
+        git(repo, ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "commit", "-q", "-m", `rbf${i}`]);
+        packLoose(repo);
+      }
+      const pd = packDirOf(repo);
+      const victim = packNames(repo)[0]!;
+      const renameFile = async (from: string, to: string) => {
+        if (from.endsWith(`${victim}.pack`) || from.endsWith(`.sf-stale-pack-${victim}.idx`)) return false;
+        try {
+          renameSync(from, to);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const done = await rollUpPacks(repo, runRepoGit, 60_000, undefined, undefined, renameFile);
+      assert.equal(done.ok, false, "must fail when both .pack rename and .idx rollback fail");
+      assert.equal(done.stderr, "fatal: could not remove an old pack");
+      assert.ok(existsSync(join(pd, `.sf-stale-pack-${victim}.idx`)), "quarantined .idx left for daily sweep");
+      assert.ok(existsSync(join(pd, `${victim}.pack`)), "unmoved .pack stays untouched");
+    }
+  });
+
+  test("P2 (R4): quarantined .sf-stale-pack-* files survive unlink failure, daily sweep reclaims only .sf-stale-pack-* and never touches same-named public pack-*.*", async () => {
     const data = makeTemp("sf-p2-orphan-");
     const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), Date.UTC(2026, 10, 26));
     for (let i = 0; i < 3; i++) {
@@ -729,46 +794,54 @@ describe("shared clone packs", () => {
     const pd = packDirOf(repo);
     const victim = packNames(repo)[0]!;
     if (!existsSync(join(pd, `${victim}.rev`))) writeFileSync(join(pd, `${victim}.rev`), "rev");
+    const qIdx = `.sf-stale-pack-${victim}.idx`;
+    const qPack = `.sf-stale-pack-${victim}.pack`;
+    const qRev = `.sf-stale-pack-${victim}.rev`;
     const remove = async (path: string) => {
-      if (path.endsWith(`${victim}.pack`) || path.endsWith(`${victim}.rev`)) return false;
+      if (path.endsWith(qIdx) || path.endsWith(qPack) || path.endsWith(qRev)) return false;
       rmSync(path, { force: true });
       return true;
     };
     const done = await rollUpPacks(repo, runRepoGit, 60_000, remove);
-    assert.equal(done.ok, false, "must report failure when .pack/.rev unlink fails after .idx rename");
+    assert.equal(done.ok, false, "must report failure when quarantined file unlink fails");
     assert.equal(done.stderr, "fatal: could not remove an old pack");
-    const marker = `.sf-stale-pack-${victim}.idx`;
-    assert.ok(!existsSync(join(pd, `${victim}.idx`)), "victim .idx was atomically renamed to marker");
-    assert.ok(existsSync(join(pd, marker)), "durable deletion marker kept on disk");
-    assert.ok(existsSync(join(pd, `${victim}.pack`)), "victim .pack left in place for retry");
-    assert.ok(existsSync(join(pd, `${victim}.rev`)), "victim .rev left in place for retry");
+    assert.ok(!existsSync(join(pd, `${victim}.idx`)), "victim .idx moved out of public namespace");
+    assert.ok(!existsSync(join(pd, `${victim}.pack`)), "victim .pack moved out of public namespace");
+    assert.ok(!existsSync(join(pd, `${victim}.rev`)), "victim .rev moved out of public namespace");
+    assert.ok(existsSync(join(pd, qIdx)), "quarantined .idx kept on disk");
+    assert.ok(existsSync(join(pd, qPack)), "quarantined .pack kept on disk");
+    assert.ok(existsSync(join(pd, qRev)), "quarantined .rev kept on disk");
 
-    // Next-day sweep reclaims victim's .pack/.rev and marker, keeps fresh markers untouched, and when a same-named
-    // live `.idx` has reappeared only deletes the obsolete marker while preserving `.pack` and `.idx`.
+    // Simulate concurrent republication (e.g. git index-pack) of the exact same `pack-<hash>.*` in public namespace,
+    // plus a fresh (<1d) quarantined file: next-day sweep deletes ONLY day-old `.sf-stale-pack-*` and never touches
+    // any `pack-*.*` in Git's public namespace.
     const now = Date.now();
-    setMtime(join(pd, marker), now - 2 * DAY);
-    const freshBase = "pack-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    const freshMarker = `.sf-stale-pack-${freshBase}.idx`;
-    writeFileSync(join(pd, freshMarker), "fresh");
-    writeFileSync(join(pd, `${freshBase}.pack`), "fresh-pack");
-    setMtime(join(pd, freshMarker), now - HOUR);
+    setMtime(join(pd, qIdx), now - 2 * DAY);
+    setMtime(join(pd, qPack), now - 2 * DAY);
+    setMtime(join(pd, qRev), now - 2 * DAY);
+    writeFileSync(join(pd, `${victim}.idx`), "reborn-idx");
+    writeFileSync(join(pd, `${victim}.pack`), "reborn-pack");
+    writeFileSync(join(pd, `${victim}.rev`), "reborn-rev");
+    setMtime(join(pd, `${victim}.idx`), now - 2 * DAY);
+    setMtime(join(pd, `${victim}.pack`), now - 2 * DAY);
+    setMtime(join(pd, `${victim}.rev`), now - 2 * DAY);
 
-    const reborn = packNames(repo).find((b) => b !== victim)!;
-    assert.ok(reborn && existsSync(join(pd, `${reborn}.idx`)), "live reborn pack exists with .idx");
-    const rebornMarker = `.sf-stale-pack-${reborn}.idx`;
-    writeFileSync(join(pd, rebornMarker), "stale-marker");
-    setMtime(join(pd, rebornMarker), now - 2 * DAY);
+    const freshBase = "pack-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const freshQIdx = `.sf-stale-pack-${freshBase}.idx`;
+    const freshQPack = `.sf-stale-pack-${freshBase}.pack`;
+    writeFileSync(join(pd, freshQIdx), "fresh");
+    writeFileSync(join(pd, freshQPack), "fresh-pack");
+    setMtime(join(pd, freshQIdx), now - HOUR);
+    setMtime(join(pd, freshQPack), now - HOUR);
 
     const gone = await pruneStaleTempPacksIn(repo, now);
-    assert.ok(gone.includes(`${victim}.pack`), `remnant .pack swept: ${gone.join(", ")}`);
-    assert.ok(gone.includes(`${victim}.rev`), `remnant .rev swept: ${gone.join(", ")}`);
-    assert.ok(gone.includes(marker), `marker swept after remnants: ${gone.join(", ")}`);
-    assert.ok(gone.includes(rebornMarker), `obsolete marker for reappeared pack swept: ${gone.join(", ")}`);
-    assert.ok(!gone.includes(`${reborn}.pack`) && !gone.includes(`${reborn}.idx`), "reappeared live pack untouched");
-    assert.ok(!existsSync(join(pd, `${victim}.pack`)) && !existsSync(join(pd, `${victim}.rev`)) && !existsSync(join(pd, marker)), "victim remnants and marker gone");
-    assert.ok(existsSync(join(pd, `${reborn}.pack`)) && existsSync(join(pd, `${reborn}.idx`)), "reappeared live pack preserved on disk");
-    assert.ok(!existsSync(join(pd, rebornMarker)), "obsolete marker removed");
-    assert.ok(existsSync(join(pd, freshMarker)) && existsSync(join(pd, `${freshBase}.pack`)), "fresh marker (<1d) and its pack preserved");
+    assert.deepEqual(gone, [qIdx, qPack, qRev], `only day-old quarantined files swept: ${gone.join(", ")}`);
+    assert.ok(!existsSync(join(pd, qIdx)) && !existsSync(join(pd, qPack)) && !existsSync(join(pd, qRev)), "quarantined files removed");
+    assert.ok(
+      existsSync(join(pd, `${victim}.idx`)) && existsSync(join(pd, `${victim}.pack`)) && existsSync(join(pd, `${victim}.rev`)),
+      "same-named public pack-*.* never touched by sweep",
+    );
+    assert.ok(existsSync(join(pd, freshQIdx)) && existsSync(join(pd, freshQPack)), "fresh quarantined files (<1d) preserved");
   });
 
   test("P1 (R2): rollUpPacks fails without deleting any old pack when pack-objects stdout is truncated", async () => {

@@ -225,7 +225,7 @@ test "P2: single-round deadline budget is shared across gc and roll-up without r
   expect(verbs.length() == 1 && verbs[0] == "gc" && timeouts[0] == 1000L, "exhausted budget must not start fallback roll-up")
 }
 
-test "P2 (R3): prune_stale_temp_packs_in sweeps marked remnants via .sf-stale-pack-<base>.idx, preserves reappeared live packs, and never deletes unmarked packs missing .idx" {
+test "P2 (R4): prune_stale_temp_packs_in sweeps only day-old .sf-stale-pack-* files and never touches public pack-*.* even with same hash" {
   let now = 10L * DAY_MS
   let mem = MemFs::new(now)
   let fs = mem.to_port()
@@ -233,34 +233,54 @@ test "P2 (R3): prune_stale_temp_packs_in sweeps marked remnants via .sf-stale-pa
   mem.put_dir(pd)
   let old_at = now - 2L * DAY_MS
   let fresh_at = now - HOUR_MS
+
+  // Ordinary pack missing .idx: must never be deleted.
   let noidx = "pack-1111111111111111111111111111111111111111"
   mem.put_file(pd + "/" + noidx + ".pack", "x", old_at)
   mem.put_file(pd + "/" + noidx + ".promisor", "", old_at)
   mem.put_file(pd + "/" + noidx + ".rev", "r", old_at)
 
-  let marked = "pack-2222222222222222222222222222222222222222"
-  let marked_idx = ".sf-stale-pack-" + marked + ".idx"
-  mem.put_file(pd + "/" + marked_idx, "idx", old_at)
-  mem.put_file(pd + "/" + marked + ".pack", "x", old_at)
-  mem.put_file(pd + "/" + marked + ".rev", "r", old_at)
+  // Quarantined files older than 1 day + concurrently republished same-named public pack-*.*:
+  // sweep must delete only `.sf-stale-pack-*` and leave public `pack-*.*` intact.
+  let victim = "pack-2222222222222222222222222222222222222222"
+  let q_idx = ".sf-stale-pack-" + victim + ".idx"
+  let q_pack = ".sf-stale-pack-" + victim + ".pack"
+  let q_rev = ".sf-stale-pack-" + victim + ".rev"
+  mem.put_file(pd + "/" + q_idx, "old-idx", old_at)
+  mem.put_file(pd + "/" + q_pack, "old-pack", old_at)
+  mem.put_file(pd + "/" + q_rev, "old-rev", old_at)
+  mem.put_file(pd + "/" + victim + ".idx", "live-idx", old_at)
+  mem.put_file(pd + "/" + victim + ".pack", "live-pack", old_at)
+  mem.put_file(pd + "/" + victim + ".rev", "live-rev", old_at)
 
-  let reborn = "pack-3333333333333333333333333333333333333333"
-  let reborn_marker = ".sf-stale-pack-" + reborn + ".idx"
-  mem.put_file(pd + "/" + reborn_marker, "old-idx", old_at)
-  mem.put_file(pd + "/" + reborn + ".idx", "new-idx", old_at)
-  mem.put_file(pd + "/" + reborn + ".pack", "live-pack", old_at)
-
+  // Fresh quarantined files (<1d): must be preserved.
   let fresh = "pack-4444444444444444444444444444444444444444"
-  let fresh_marker = ".sf-stale-pack-" + fresh + ".idx"
-  mem.put_file(pd + "/" + fresh_marker, "idx", fresh_at)
-  mem.put_file(pd + "/" + fresh + ".pack", "x", fresh_at)
+  let fresh_q_idx = ".sf-stale-pack-" + fresh + ".idx"
+  let fresh_q_pack = ".sf-stale-pack-" + fresh + ".pack"
+  mem.put_file(pd + "/" + fresh_q_idx, "idx", fresh_at)
+  mem.put_file(pd + "/" + fresh_q_pack, "x", fresh_at)
 
   let gone = prune_stale_temp_packs_in(fs, "/data/repos/r1", now, DAY_MS)
-  expect(gone.contains(marked + ".pack") && gone.contains(marked + ".rev") && gone.contains(marked_idx), "marked remnants and marker swept: " + gone.join(","))
-  expect(gone.contains(reborn_marker) && !gone.contains(reborn + ".pack") && !gone.contains(reborn + ".idx"), "reappeared pack untouched, only obsolete marker removed: " + gone.join(","))
-  expect((fs.lstat)(pd + "/" + reborn + ".pack").is_some() && (fs.lstat)(pd + "/" + reborn + ".idx").is_some(), "reappeared pack still on disk")
-  expect(!gone.contains(noidx + ".pack") && !gone.contains(noidx + ".promisor") && !gone.contains(noidx + ".rev"), "ordinary pack without .idx must never be deleted")
-  expect(!gone.contains(fresh_marker) && !gone.contains(fresh + ".pack"), "fresh marker and its pack preserved")
+  expect(
+    gone.length() == 3 && gone[0] == q_idx && gone[1] == q_pack && gone[2] == q_rev,
+    "only day-old quarantined files swept: " + gone.join(","),
+  )
+  expect(
+    (fs.lstat)(pd + "/" + victim + ".idx").is_some() &&
+    (fs.lstat)(pd + "/" + victim + ".pack").is_some() &&
+    (fs.lstat)(pd + "/" + victim + ".rev").is_some(),
+    "same-named public pack-*.* preserved on disk",
+  )
+  expect(
+    (fs.lstat)(pd + "/" + noidx + ".pack").is_some() &&
+    (fs.lstat)(pd + "/" + noidx + ".promisor").is_some() &&
+    (fs.lstat)(pd + "/" + noidx + ".rev").is_some(),
+    "ordinary pack without .idx must never be deleted",
+  )
+  expect(
+    (fs.lstat)(pd + "/" + fresh_q_idx).is_some() && (fs.lstat)(pd + "/" + fresh_q_pack).is_some(),
+    "fresh quarantined files preserved",
+  )
 }
 
 test "P2: SHA-256 62-hex loose objects in objects/17 are counted by loose_estimated" {

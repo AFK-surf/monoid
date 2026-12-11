@@ -412,43 +412,80 @@ test "P1: command_with_stdin and run_repo_git_captured pass non-empty stdin clea
   rgp_done(home)
 }
 
-test "P2 (R3): atomic .sf-stale-pack-<base>.idx marker survives partial unlink, lets daily sweep reclaim remnants, and skips live reappeared packs" {
+test "P2 (R4): remove_pack rolls back .idx when .pack rename fails, keeping old pack whole for retry (and reports partial if rollback fails)" {
+  // 1. `.pack` rename fails, `.idx` rollback succeeds -> old pack kept whole, zero `.sf-stale-pack-*` left
+  let home1 = wqu_tmp_dir("gc-r4-rollback")
+  let repo1 = rgp_whole_clone(home1, 3)
+  let victim1 = rgp_packs(repo1)[0]
+  let base1 = station_jobs::sys_fs()
+  let mut saw_rollback = false
+  let fs1 = station_jobs::FsPort::{
+    ..base1,
+    rename: fn(from : String, to : String) -> Bool {
+      if from.ends_with(".sf-stale-pack-" + victim1 + ".idx") && to.ends_with(victim1 + ".idx") {
+        saw_rollback = true
+      }
+      if from.ends_with(victim1 + ".pack") { return false }
+      (base1.rename)(from, to)
+    },
+  }
+  let (ok1, err1) = station_jobs::roll_up_packs(fs1, repo1, rgp_station_git(home1), 60000L)
+  debug_assert(ok1, "kept pack within limit leaves roll_up_packs ok for retry, got: " + err1)
+  debug_assert(saw_rollback, "expected rollback rename from .sf-stale-pack-<base>.idx back to <base>.idx")
+  debug_assert(rgp_has(repo1, victim1 + ".idx") && rgp_has(repo1, victim1 + ".pack"), "victim pack stays whole")
+  debug_assert(!rgp_has(repo1, ".sf-stale-pack-" + victim1 + ".idx") && !rgp_has(repo1, ".sf-stale-pack-" + victim1 + ".pack"), "no quarantined files left after rollback")
+  rgp_done(home1)
+
+  // 2. `.pack` rename fails AND `.idx` rollback fails -> reports partial failure
+  let home2 = wqu_tmp_dir("gc-r4-rollback-fail")
+  let repo2 = rgp_whole_clone(home2, 3)
+  let victim2 = rgp_packs(repo2)[0]
+  let base2 = station_jobs::sys_fs()
+  let fs2 = station_jobs::FsPort::{
+    ..base2,
+    rename: fn(from : String, to : String) -> Bool {
+      if from.ends_with(victim2 + ".pack") || from.ends_with(".sf-stale-pack-" + victim2 + ".idx") { return false }
+      (base2.rename)(from, to)
+    },
+  }
+  let (ok2, err2) = station_jobs::roll_up_packs(fs2, repo2, rgp_station_git(home2), 60000L)
+  debug_assert(!ok2 && err2 == "fatal: could not remove an old pack", "expected partial failure when rollback fails, got: " + err2)
+  debug_assert(rgp_has(repo2, ".sf-stale-pack-" + victim2 + ".idx") && rgp_has(repo2, victim2 + ".pack"), "quarantined .idx kept for sweep and unmoved .pack untouched")
+  rgp_done(home2)
+}
+
+test "P2 (R4): quarantined .sf-stale-pack-* files survive unlink failure, daily sweep reclaims only .sf-stale-pack-* and never touches same-named public pack-*.*" {
   let home = wqu_tmp_dir("gc-orphan")
   let repo = rgp_whole_clone(home, 3)
   let victim = rgp_packs(repo)[0]
   debug_assert(station_sys::write_file_atomic(rgp_pack_dir(repo) + "/" + victim + ".rev", "rev".to_bytes()), "rev")
+  let q_idx = ".sf-stale-pack-" + victim + ".idx"
+  let q_pack = ".sf-stale-pack-" + victim + ".pack"
+  let q_rev = ".sf-stale-pack-" + victim + ".rev"
   let base = station_jobs::sys_fs()
   let fs = station_jobs::FsPort::{
     ..base,
     remove_file: fn(p : String) -> Bool {
-      if p.ends_with(victim + ".pack") || p.ends_with(victim + ".rev") { return false }
+      if p.ends_with(q_idx) || p.ends_with(q_pack) || p.ends_with(q_rev) { return false }
       (base.remove_file)(p)
     },
   }
   let (ok, err) = station_jobs::roll_up_packs(fs, repo, rgp_station_git(home), 60000L)
   debug_assert(!ok && err == "fatal: could not remove an old pack", "expected partial removal failure, got: " + err)
-  let marker = ".sf-stale-pack-" + victim + ".idx"
-  debug_assert(!rgp_has(repo, victim + ".idx") && rgp_has(repo, marker), "victim .idx atomically renamed to marker")
-  debug_assert(rgp_has(repo, victim + ".pack") && rgp_has(repo, victim + ".rev"), "remnants left in place for retry")
+  debug_assert(!rgp_has(repo, victim + ".idx") && !rgp_has(repo, victim + ".pack") && !rgp_has(repo, victim + ".rev"), "victim moved out of public namespace")
+  debug_assert(rgp_has(repo, q_idx) && rgp_has(repo, q_pack) && rgp_has(repo, q_rev), "quarantined files kept on disk")
 
-  // Simulate a live reappeared pack with a stale marker beside it: sweep must only remove the obsolete marker.
-  let mut reborn = ""
-  for p in rgp_packs(repo) {
-    if p != victim && rgp_has(repo, p + ".idx") {
-      reborn = p
-      break
-    }
-  }
-  debug_assert(reborn != "", "found live pack for reborn check")
-  let reborn_marker = ".sf-stale-pack-" + reborn + ".idx"
-  debug_assert(station_sys::write_file_atomic(rgp_pack_dir(repo) + "/" + reborn_marker, "old".to_bytes()), "reborn marker")
+  // Simulate concurrent republication of the exact same `pack-<hash>.*` in Git's public namespace:
+  // next-day sweep must delete only `.sf-stale-pack-*` and never touch public `pack-<hash>.*`.
+  debug_assert(station_sys::write_file_atomic(rgp_pack_dir(repo) + "/" + victim + ".idx", "reborn-idx".to_bytes()), "reborn idx")
+  debug_assert(station_sys::write_file_atomic(rgp_pack_dir(repo) + "/" + victim + ".pack", "reborn-pack".to_bytes()), "reborn pack")
+  debug_assert(station_sys::write_file_atomic(rgp_pack_dir(repo) + "/" + victim + ".rev", "reborn-rev".to_bytes()), "reborn rev")
 
   let future_now = host_shim::wall_ms() + 2L * 86400000L
   let gone = station_jobs::prune_stale_temp_packs_in(station_jobs::sys_fs(), repo, future_now, 86400000L)
-  debug_assert(gone.contains(victim + ".pack") && gone.contains(victim + ".rev") && gone.contains(marker), "daily sweep reclaims remnants and marker: " + gone.join(","))
-  debug_assert(gone.contains(reborn_marker) && !gone.contains(reborn + ".pack") && !gone.contains(reborn + ".idx"), "obsolete marker removed without touching live pack: " + gone.join(","))
-  debug_assert(!rgp_has(repo, victim + ".pack") && !rgp_has(repo, victim + ".rev") && !rgp_has(repo, marker), "victim remnants and marker removed on disk")
-  debug_assert(rgp_has(repo, reborn + ".pack") && rgp_has(repo, reborn + ".idx") && !rgp_has(repo, reborn_marker), "reappeared pack preserved on disk")
+  debug_assert(gone.length() == 3 && gone[0] == q_idx && gone[1] == q_pack && gone[2] == q_rev, "daily sweep reclaims only quarantined files: " + gone.join(","))
+  debug_assert(!rgp_has(repo, q_idx) && !rgp_has(repo, q_pack) && !rgp_has(repo, q_rev), "quarantined files removed on disk")
+  debug_assert(rgp_has(repo, victim + ".idx") && rgp_has(repo, victim + ".pack") && rgp_has(repo, victim + ".rev"), "same-named public pack-*.* preserved on disk")
   rgp_done(home)
 }
 
