@@ -14,9 +14,10 @@ export STILLFAIL_CONTAINER=1
 origin=${STILLFAIL_ORIGIN:-https://app.still.fail}
 app="$STILLFAIL_DATA/app/bin/stillfail"
 
+# 2: no station to start (monoid-station.service powers the guest off rather than keep it up without one).
 if [ -f "$STILLFAIL_DATA/uninstalled" ]; then
   echo "Remove $STILLFAIL_DATA/uninstalled to reinstall still.fail." >&2
-  exit 0
+  exit 2
 fi
 
 mkdir -p "$HOME" "$STILLFAIL_DATA"
