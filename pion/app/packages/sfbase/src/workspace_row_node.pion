@@ -149,7 +149,7 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
 
 ///|
 /// A workspace's mark in `parent`, as `emoji`, `icon` and `name` say it now, on a tile of its own as large as the square
-/// it stands in (24, its corner the ladder's small one, on the hover's grey): its mark (station_mark_node's) 16 across in
+/// it stands in (24, its corner the ladder's small one, no ground of its own: the row's hover and active ground shows through): its mark (station_mark_node's) 16 across in
 /// the words' ink, else its name's first letter (15 semibold, muted; part of the mark: at its size whatever the
 /// system's size of words, mark_words_node), one in the other's place (a pick: its way from as tall as the other was).
 /// A letter's and an emoji's the same tile: a column of them of one size and one weight, as the switchers' are.
