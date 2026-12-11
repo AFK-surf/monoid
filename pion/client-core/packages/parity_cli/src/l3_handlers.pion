@@ -685,7 +685,7 @@ pub fn handle_l3_op(
       head: was_head,
       genesis: was_gen,
     }
-    match views::keep_entries(was, brought, root_hash, is_person, now_opt, c) {
+    match views::keep_entries(was, brought, root_hash, is_person, now_opt, c, views::views_person_crypto()) {
       Err(e) => return Some(err_resp(e))
       Ok(out) => {
         let active_hashes : Array[base_codec::Json] = []
@@ -790,7 +790,7 @@ pub fn handle_l3_op(
     }
     let bodies = parse_form_entries(j_arr_l3(args, "bodies"))
     let now_s = match j_onum(args, "now") { Some(v) => v; None => 0.0 }
-    match views::effective_state(ws, chain, pcs, bodies, now_s, c) {
+    match views::effective_state(ws, chain, pcs, bodies, now_s, c, views::views_person_crypto()) {
       Err(e) => return Some(err_resp(e))
       Ok(ef) => {
         let member_subs = ef.state.members.keys()
@@ -1116,7 +1116,11 @@ pub fn handle_l3_op(
       Some(base_codec::Json::Str(s)) => s
       _ => base_codec::json_stringify(get_json(args, "msg"))
     }
-    match sess.core.handle_wire(raw_str) {
+    let answered = sess.core.handle_wire(raw_str)
+    // (the turns after it while the app sends nothing, as `core_runtime` runs them: what finds each chat made of the
+    // records this message or those before it wrote, `cc_chat_find.pion`)
+    while sess.core.chat_find_turn() {}
+    match answered {
       None => return Some(ok_resp(base_codec::json_null()))
       Some((resp_json, _bytes)) => {
         match base_codec::json_parse(resp_json) {

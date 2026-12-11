@@ -84,6 +84,46 @@ test("messages: mentions as names and whether the bot was among them, rich text 
   assert.equal(messageOf(ev({ message_type: "sticker", content: "{}" }), "ou_bot")!.text, "[sticker]");
 });
 
+test("messages: a peer bot's live event says sender_type \"bot\" (open_id only); a rich text's @ placeholders resolve through mentions; its own echo is dropped", () => {
+  // As `im.message.receive_v1` carries a bot's message: `sender_type: "bot"`, no app_id; a post's `at` elements name
+  // the `@_user_N` placeholder, the open_id only in the outer `mentions`.
+  const live = (sender_id: Json, mentions: Json[], content: Json) => ({
+    sender: { sender_type: "bot", sender_id, tenant_key: "tk1" },
+    message: { message_id: "om_live", chat_id: "oc_g", chat_type: "group", message_type: "post", content: JSON.stringify(content), mentions },
+  });
+  const mentions = [
+    { key: "@_user_1", id: { open_id: "ou_bot", union_id: "on_bot" }, name: "Bot" },
+    { key: "@_user_2", id: { open_id: "ou_other", union_id: "on_other" }, name: "Other" },
+  ];
+  const content = { title: "", content: [[{ tag: "at", user_id: "@_user_1", user_name: "Bot" }, { tag: "text", text: " 请和 " }, { tag: "at", user_id: "@_user_2", user_name: "" }, { tag: "text", text: " 一起看 /new" }]] };
+  const peer = messageOf(live({ open_id: "ou_peer", union_id: "on_peer" }, mentions, content), "ou_bot", "cli_mine")!;
+  assert.deepEqual([peer.user, peer.text, peer.addressed, peer.fresh, peer.fromBot], ["ou_peer", "@Bot 请和 @Other (<at id=ou_other></at>) 一起看 /new", true, false, true]);
+  // Only the other bot named: not addressed, the other still shown with its tag.
+  const elsewhere = messageOf(live({ open_id: "ou_peer" }, [{ ...mentions[1]!, key: "@_user_1" }], { title: "", content: [[{ tag: "at", user_id: "@_user_1", user_name: "Other" }, { tag: "text", text: " 你看" }]] }), "ou_bot", "cli_mine")!;
+  assert.deepEqual([elsewhere.text, elsewhere.addressed, elsewhere.fromBot], ["@Other (<at id=ou_other></at>) 你看", false, true]);
+  // A text event from a bot is taken as well.
+  const said = messageOf(
+    { sender: { sender_type: "bot", sender_id: { open_id: "ou_peer", union_id: "on_peer" } }, message: { message_id: "om_t", chat_id: "oc_g", chat_type: "group", message_type: "text", content: JSON.stringify({ text: "@_user_1 hi" }), mentions } },
+    "ou_bot",
+    "cli_mine",
+  )!;
+  assert.deepEqual([said.user, said.text, said.addressed, said.fromBot], ["ou_peer", "@Bot hi", true, true]);
+  assert.equal(messageOf(live({ open_id: "ou_bot", union_id: "on_bot" }, mentions, content), "ou_bot", "cli_mine"), null, "its own echo");
+  assert.equal(messageOf(live({ open_id: "ou_peer" }, mentions, content), "", ""), null, "fail closed when own identity unknown");
+  // Only this app's app_id known: a sender named by open_id alone cannot be told from this bot's own echo.
+  assert.equal(messageOf(live({ open_id: "ou_bot", union_id: "on_bot" }, mentions, content), "", "cli_mine"), null, "own echo, own open_id unknown");
+  assert.equal(messageOf(live({ open_id: "ou_peer", union_id: "on_peer" }, mentions, content), "", "cli_mine"), null, "peer by open_id, own open_id unknown");
+  // Only this bot's open_id known: a sender named by app_id alone cannot be told either.
+  const appOnly = (app_id: string) => ({ ...live({}, mentions, content), sender: { sender_type: "app", sender_id: { app_id } } });
+  assert.equal(messageOf(appOnly("cli_mine"), "ou_bot", ""), null, "own app_id, own app_id unknown");
+  assert.equal(messageOf(appOnly("cli_peer"), "ou_bot", ""), null, "peer app_id, own app_id unknown");
+  assert.equal(messageOf(appOnly("cli_peer"), "ou_bot", "cli_mine")!.user, "cli_peer", "peer app_id with own app_id known");
+  assert.equal(messageOf({ ...live({ open_id: "ou_peer" }, mentions, content), sender: { sender_type: "system", sender_id: { open_id: "ou_peer" } } }, "ou_bot", "cli_mine"), null, "other sender types");
+  // A person's post with the same placeholders resolves the same way.
+  const person = messageOf({ ...live({}, mentions, content), sender: { sender_type: "user", sender_id: { open_id: "ou_ada" } } }, "ou_bot")!;
+  assert.deepEqual([person.text, person.addressed, person.fresh, person.fromBot], ["@Bot 请和 @Other (<at id=ou_other></at>) 一起看 /new", true, false, false]);
+});
+
 test("cards: long text in several rich-text messages, mentions as md writes them; a question's buttons with the recommended one last and filled, a text card's field", () => {
   const long = textPosts(`${"字".repeat(5000)}\n\n${"字".repeat(5000)}`);
   assert.equal(long.length, 2);
@@ -257,6 +297,28 @@ test("surface: the first @ begins the chat's conversation, the rest of the chat 
     assert.equal(peerEv.type, "message");
     if (peerEv.type === "message") {
       assert.deepEqual([peerEv.message.ts, peerEv.message.user, peerEv.message.addressed, peerEv.message.fromBot], ["om_peer_bot", "ou_peer", true, true]);
+    }
+    // A live bot event says sender_type "bot" with only its open_id: taken; this bot's own such echo is dropped.
+    r.fake.event("im.message.receive_v1", {
+      sender: { sender_id: { open_id: "ou_bot", union_id: "on_bot" }, sender_type: "bot", tenant_key: "tk1" },
+      message: { message_id: "om_own_live", chat_id: "oc_g", chat_type: "group", message_type: "text", content: JSON.stringify({ text: "own" }) },
+    });
+    r.fake.event("im.message.receive_v1", {
+      sender: { sender_id: { open_id: "ou_peer", union_id: "on_peer" }, sender_type: "bot", tenant_key: "tk1" },
+      message: {
+        message_id: "om_peer_live",
+        chat_id: "oc_g",
+        chat_type: "group",
+        message_type: "post",
+        content: JSON.stringify({ title: "", content: [[{ tag: "at", user_id: "@_user_1", user_name: "Codex 机器人" }, { tag: "text", text: " 帮看下" }]] }),
+        mentions: [{ key: "@_user_1", id: { open_id: "ou_bot", union_id: "on_bot" }, name: "Codex 机器人" }],
+      },
+    });
+    await r.fake.until("live peer bot heard", () => r.events.length === 7);
+    const liveEv = r.events[6]!;
+    assert.equal(liveEv.type, "message");
+    if (liveEv.type === "message") {
+      assert.deepEqual([liveEv.message.ts, liveEv.message.user, liveEv.message.addressed, liveEv.message.fromBot], ["om_peer_live", "ou_peer", true, true]);
     }
   } finally {
     await r.close();

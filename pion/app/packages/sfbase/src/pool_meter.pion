@@ -1,0 +1,272 @@
+import "codec"
+import "collections"
+import "sf"
+import "utf16"
+
+// What an account's card in the profiles' sidebar says of its allowance (the account pool's): one bar each of its
+// pools, the tightest window of each (a spent one's that refills last, else the one with least left); its windows of one
+// model (Fable) only in its card over it. Whether the whole of it is spent, and where its card goes in its group.
+
+///|
+/// One bar of an account's card: its pool's name (`name`, "" for the account's own windows), the window it shows
+/// (`mark`, as the chips mark it), what is left of it (`left`, 0–100), and, where it is spent, when it refills
+/// (`refill`, the core's `refillShort`; `minutes`, that in minutes, -1 unknown).
+#derive(Eq)
+pub struct PoolBar {
+  name : String
+  mark : String
+  left : Int
+  spent : Bool
+  refill : String
+  minutes : Int
+}
+
+///|
+/// How an account's card stands in its group (pool_rank's): one to sign in again, one that can be used (`left`, its
+/// most left), one whose allowance is not read (no windows), one spent whole (`minutes` till a pool of it refills).
+#derive(Eq)
+pub enum PoolStand {
+  SignIn
+  Usable(Int)
+  Unread
+  Spent(Int)
+}
+
+///|
+/// `refillShort`'s figure (`3d7h`, `1h33m`, `42m`) in minutes; -1 where it is none of these.
+pub fn pool_refill_minutes(s : String) -> Int {
+  if s == "" {
+    return -1
+  }
+  let mut total = 0
+  let mut n = 0
+  let mut digits = false
+  let mut ok = true
+  { let str = s; let len = str.length(); let mut at = 0; while at < len { let (c, next) = utf16::cursor_step(str, at); at = next;
+    if c >= '0' && c <= '9' {
+      n = n * 10 + (c.to_int() - '0'.to_int())
+      digits = true
+    } else if digits && (c == 'd' || c == 'h' || c == 'm') {
+      total += n * (match c { 'd' => 1440, 'h' => 60, _ => 1 })
+      n = 0
+      digits = false
+    } else {
+      ok = false
+    }
+  } }
+  if ok && !digits { total } else { -1 }
+}
+
+///|
+/// A pool's name as its bar says it in the room it has: `Claude / GPT` as `C/G`, a one-word name whole.
+pub fn pool_short_name(name : String) -> String {
+  if !name.contains("/") {
+    return name
+  }
+  let out : Array[String] = []
+  for part in name.split("/") {
+    let p = part.to_string().trim(" ").to_string()
+    let cs = utf16::scalars(p)
+    if cs.length() > 0 {
+      out.push(utf16::from_chars([cs[0]]))
+    }
+  }
+  out.join("/")
+}
+
+///|
+/// The windows of an allowance `q` (ok, with windows), as its card splits them: its pools (the account's own windows,
+/// then each model pool of more than one window, by its name), and its windows of one model alone (Fable), shown only
+/// in the card over it. With no pool but those, those are its pool.
+pub fn pool_parts(q : Option[codec::Json]) -> (Array[(String, Array[codec::Json])], Array[codec::Json]) {
+  guard has_quota(q) && sf::chip_field(q, "windows") is Some(codec::Json::Array(windows)) else { return ([], []) }
+  let base : Array[codec::Json] = []
+  let order : Array[String] = []
+  let by : collections::OrderedMap[String, Array[codec::Json]] = collections::ordered_map_new()
+  for w in windows {
+    let s = sf::chip_str(Some(w), "scope")
+    if s == "" {
+      base.push(w)
+    } else {
+      match collections::ordered_map_get_mapkey(by, s) {
+        Some(a) => a.push(w)
+        Option::None => {
+          order.push(s)
+          by.set(s, [w])
+        }
+      }
+    }
+  }
+  let pools : Array[(String, Array[codec::Json])] = []
+  let models : Array[codec::Json] = []
+  if base.length() > 0 {
+    pools.push(("", base))
+  }
+  for s in order {
+    let ws = collections::ordered_map_get_mapkey(by, s).unwrap_or([])
+    if ws.length() > 1 {
+      pools.push((quota_group_name(ws[0]), ws))
+    } else {
+      for w in ws {
+        models.push(w)
+      }
+    }
+  }
+  if pools.length() == 0 {
+    return ([("", models)], [])
+  }
+  (pools, models)
+}
+
+///|
+/// The window a pool's bar shows: where one is spent, the spent one that refills last (what holds the pool back till
+/// then); else the one with least left.
+pub fn pool_tightest(windows : Array[codec::Json]) -> Option[codec::Json] {
+  let mut spent : Option[(codec::Json, Int)] = Option::None
+  let mut least : Option[(codec::Json, Int)] = Option::None
+  for w in windows {
+    let left = sf::chip_left(Some(w))
+    if left == 0 {
+      let m = pool_refill_minutes(sf::chip_str(Some(w), "refillShort"))
+      // (one whose refill is not said holds it back longest)
+      let m = if m < 0 { 1 << 30 } else { m }
+      match spent {
+        Some((_, at)) if at >= m => ()
+        _ => spent = Some((w, m))
+      }
+    } else {
+      match least {
+        Some((_, at)) if at <= left => ()
+        _ => least = Some((w, left))
+      }
+    }
+  }
+  match spent {
+    Some((w, _)) => Some(w)
+    Option::None => collections::opt_map(least, fn(x) { x.0 })
+  }
+}
+
+///|
+/// The bars of an allowance `q`'s card (pool_parts' pools, pool_tightest's window of each).
+pub fn pool_bars(q : Option[codec::Json]) -> Array[PoolBar] {
+  let out : Array[PoolBar] = []
+  for p in pool_parts(q).0 {
+    match pool_tightest(p.1) {
+      Some(w) => {
+        let left = sf::chip_left(Some(w))
+        let refill = if left == 0 { sf::chip_str(Some(w), "refillShort") } else { "" }
+        out.push(PoolBar::{ name: p.0, mark: quota_part_mark(p.0, Some(w)), left: left, spent: left == 0, refill: refill, minutes: pool_refill_minutes(refill) })
+      }
+      Option::None => ()
+    }
+  }
+  out
+}
+
+///|
+/// Whether every bar of a card is spent (none where it has none).
+pub fn pool_all_spent(bars : Array[PoolBar]) -> Bool {
+  bars.length() > 0 && collections::arr_iter(bars).all(fn(b) { b.spent })
+}
+
+///|
+/// When a card spent whole is first of use again: the soonest of its pools' refills (-1 unknown).
+pub fn pool_back_in(bars : Array[PoolBar]) -> Int {
+  let mut out = -1
+  for b in bars {
+    if b.minutes >= 0 && (out < 0 || b.minutes < out) {
+      out = b.minutes
+    }
+  }
+  out
+}
+
+///|
+/// `refillShort`'s words of a card spent whole: its soonest pool's.
+pub fn pool_back_words(bars : Array[PoolBar]) -> String {
+  let mut out = ""
+  let mut at = -1
+  for b in bars {
+    if b.refill != "" && (at < 0 || (b.minutes >= 0 && b.minutes < at)) {
+      out = b.refill
+      at = b.minutes
+    }
+  }
+  out
+}
+
+///|
+/// Where an account's card stands in its group (pool_order's): `sign_in`, its sign-in is to be made again; else by its
+/// bars.
+pub fn pool_stand(sign_in : Bool, bars : Array[PoolBar]) -> PoolStand {
+  if sign_in {
+    PoolStand::SignIn
+  } else if bars.length() == 0 {
+    PoolStand::Unread
+  } else if pool_all_spent(bars) {
+    let m = pool_back_in(bars)
+    PoolStand::Spent(if m < 0 { 1 << 30 } else { m })
+  } else {
+    let mut most = 0
+    for b in bars {
+      if !b.spent && b.left > most {
+        most = b.left
+      }
+    }
+    PoolStand::Usable(most)
+  }
+}
+
+///|
+/// Whether card `a` comes before card `b` in their group: to sign in again first, then those that can be used (most
+/// left first), then those whose allowance is not read, then those spent whole (soonest of use again first); else as
+/// they came.
+pub fn pool_before(a : PoolStand, b : PoolStand) -> Bool {
+  let rank = fn(s : PoolStand) -> Int {
+    match s {
+      SignIn => 0
+      Usable(_) => 1
+      Unread => 2
+      Spent(_) => 3
+    }
+  }
+  let ra = rank(a)
+  let rb = rank(b)
+  if ra != rb {
+    return ra < rb
+  }
+  match (a, b) {
+    (Usable(x), Usable(y)) => x > y
+    (Spent(x), Spent(y)) => x < y
+    _ => false
+  }
+}
+
+///|
+/// `items` in pool_before's order, stable: those that tie stay as they came.
+pub fn pool_order[T](items : Array[T], stand : (T) -> PoolStand) -> Array[T] {
+  let out : Array[(T, PoolStand)] = []
+  for x in items {
+    let s = stand(x)
+    // (an insertion: groups are a few dozen at most)
+    let mut at = out.length()
+    while at > 0 && pool_before(s, out[at - 1].1) {
+      at -= 1
+    }
+    collections::arr_insert(out, at, (x, s))
+  }
+  collections::arr_map(out, fn(e) { e.0 })
+}
+
+///|
+/// The tone of what is left of a window: green from 40 up, amber from 15, red under it.
+pub fn pool_tone(left : Int) -> String {
+  if left >= 40 {
+    "green"
+  } else if left >= 15 {
+    "amber"
+  } else {
+    "red"
+  }
+}

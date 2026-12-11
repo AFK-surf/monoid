@@ -25,6 +25,7 @@ fn profile_models_page(profile : base_codec::Json, makers : base_codec::Json, de
   let available = pm_topic_keys(p, "available")
   let seen : Map[String, Bool] = Map::new()
   let catalog : Array[String] = []
+  let mut enabled_count = 0
   for list in [present::cj_arr(present::cj_at(p, "check"), "models"), present::cj_arr(p, "named"), present::cj_arr(p, "available")] {
     for item in list {
       if item is base_codec::Json::Str(m) {
@@ -32,6 +33,7 @@ fn profile_models_page(profile : base_codec::Json, makers : base_codec::Json, de
         if !seen.contains(key) && (available.contains(key) || named.contains(key)) {
           seen.set(key, true)
           catalog.push(m)
+          if cursor == 0 && !disabled.contains(key) { enabled_count += 1 }
         }
       }
     }
@@ -85,6 +87,10 @@ fn profile_models_page(profile : base_codec::Json, makers : base_codec::Json, de
     ("modelsReading", base_codec::json_bool(present::cj_true(p, "modelsReading"))),
     ("modelsSaving", base_codec::json_bool(present::cj_at(p, "modelsSaving") is base_codec::Json::Arr(_))),
   ]
+  if cursor == 0 {
+    fields.push(("enabledCount", base_codec::json_int(enabled_count)))
+    fields.push(("totalCount", base_codec::json_int(catalog.length())))
+  }
   if next != "" { fields.push(("nextCursor", base_codec::json_str(next))) }
   base_codec::json_obj(fields)
 }

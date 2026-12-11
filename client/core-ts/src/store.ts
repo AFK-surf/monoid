@@ -29,7 +29,7 @@ import { DEVICE_GLOBAL_TOPIC_SET, evaluateTopicPolicy, isAdminTopic, isKnownTopi
 import { laterSleep, type Runner } from "./runtime.ts";
 import { Kind, type Span, type Tracer } from "./trace.ts";
 import { readAfresh } from "./markdown.ts";
-import { spent, spentSince, timed, turnBegin, turnEnd, turnSql, turnSqliteUs, turnTop } from "./spent.ts";
+import { spent, spentSince, timed, turnBegin, turnCpuUs, turnEnd, turnSql, turnSqliteUs, turnTop } from "./spent.ts";
 import { equal, sharedValue, toJsonBytes } from "./util.ts";
 import { holds } from "./data.ts";
 import { token } from "./digest.ts";
@@ -72,7 +72,7 @@ const HELD_MS = 100;
 /// The parts of the worst turn said, the longest first (the rest summed as `rest`).
 const HELD_STEPS_MOST = 5;
 /// The worst turn that held the core since `core.held` was last told: what it was doing and what of it went where.
-type HeldWorst = { ms: number; holder: string; top: unknown; steps: { step: string; ms: number }[]; calls: number; sqlMs: number; sqliteUs: number | null };
+type HeldWorst = { ms: number; holder: string; top: unknown; steps: { step: string; ms: number }[]; calls: number; sqlMs: number; sqliteUs: number | null; cpuUs: number | null };
 /// The fingerprints that took longest since the last one told (by µs: a statement of many steps may take little time),
 /// said beside it.
 const HELD_WINDOW_MOST = 8;
@@ -1295,7 +1295,7 @@ export class Store {
   }
 
   /// The turns that held the core since `core.held` was last told.
-  #heldTurns: { from: number; rounds: number; ms: number; worst: HeldWorst | null } | null = null;
+  #heldTurns: { from: number; rounds: number; ms: number; roundsCpuUs: number; roundsCpuKnown: boolean; worst: HeldWorst | null } | null = null;
 
   /// A turn that began at `t0` (`monotonicMs`, `turnBegin` with it) has ended, doing what `holder` names: counted when
   /// it held the core HELD_MS or more, where it is the worst yet the parts that took most of it, its statements (how
@@ -1305,15 +1305,18 @@ export class Store {
     const now = this.host.monotonicMs();
     const held = now - t0;
     if (held < HELD_MS || this.#tracer === null) return;
+    const cpuUs = turnCpuUs();
     const first = this.#heldTurns === null;
-    const h = (this.#heldTurns ??= { from: now, rounds: 0, ms: 0, worst: null });
+    const h = (this.#heldTurns ??= { from: now, rounds: 0, ms: 0, roundsCpuUs: 0, roundsCpuKnown: true, worst: null });
     h.rounds++;
     h.ms += held;
+    if (cpuUs !== null) h.roundsCpuUs += cpuUs;
+    else h.roundsCpuKnown = false;
     if (h.worst === null || held > h.worst.ms) {
       const steps = turnTop(held, HELD_STEPS_MOST);
       const { calls, ms } = turnSql();
       const sqliteUs = turnSqliteUs();
-      h.worst = { ms: held, holder: holder(), top: this.host.sqlTurn?.(Math.ceil(held))?.top ?? [], steps, calls, sqlMs: ms, sqliteUs };
+      h.worst = { ms: held, holder: holder(), top: this.host.sqlTurn?.(Math.ceil(held))?.top ?? [], steps, calls, sqlMs: ms, sqliteUs, cpuUs };
     }
     if (!first && now - h.from < FLUSH_TOLD_EVERY_MS) return;
     // (those that took longest: a statement of many steps may take little time; the meter gives them all by steps)
@@ -1327,10 +1330,12 @@ export class Store {
     span.set("stillfail.sql.calls", h.worst!.calls);
     span.set("stillfail.sql.ms", Math.floor(h.worst!.sqlMs));
     if (h.worst!.sqliteUs !== null) span.set("stillfail.sql.sqlite_ms", Math.floor(h.worst!.sqliteUs / 1000));
+    if (h.worst!.cpuUs !== null) span.set("stillfail.cpu_ms", Math.round(h.worst!.cpuUs / 1000));
+    if (h.roundsCpuKnown && h.rounds > 0) span.set("stillfail.rounds_cpu_ms", Math.round(h.roundsCpuUs / 1000));
     span.set("stillfail.sql.turn", JSON.stringify(h.worst!.top));
     span.set("stillfail.sql.window", JSON.stringify(window));
     span.end();
-    this.#heldTurns = { from: now, rounds: 0, ms: 0, worst: null };
+    this.#heldTurns = { from: now, rounds: 0, ms: 0, roundsCpuUs: 0, roundsCpuKnown: true, worst: null };
   }
 
   #heldFor(topic: Topic, t0: number, spentFrom: Record<string, number> | null): void {
@@ -1391,13 +1396,11 @@ export class Store {
   #flushOf(topic: Topic): void {
     const entry = this.#topics.get(topicKey(topic));
     if (!entry) return;
-    if (entry.idle !== null && entry.stale && (LAZY_WHEN_IDLE.has(topic.topic) || (ASKED_BY_WORDS.has(topic.topic) && this.#wordsLetGo.get(wordsKind(topic))?.key !== topicKey(topic)))) {
-      // Let go of, of words typed, other words let go of since (or lazy-when-idle topics such as `profilesOverview`):
-      // made again only as it is asked again (subscribe: outputDirty / watch: resumed), never meanwhile; the words let
-      // go of last are kept as any topic is, for the page that comes back to them. Each letter typed in the `@` menu
-      // left a `chatSearch` of every workspace's chats, made again at every change of any chat for a minute, one after
-      // another on the core's one thread (in Hermes, at a workspace of thousands of chats, seconds a change: a new chat's
-      // send waited behind them, 2026-11-17).
+    if (entry.idle !== null && entry.stale && (LAZY_WHEN_IDLE.has(topic.topic) || ASKED_BY_WORDS.has(topic.topic))) {
+      // Let go of, of words typed (including the last one let go of) or lazy-when-idle topics such as
+      // `profilesOverview`: made again only as it is asked again (subscribe: outputDirty / watch: resumed), never
+      // meanwhile. Each letter typed in the `@` menu left a `chatSearch` idle for a minute; skipping all idle
+      // recomputation keeps background chat updates from holding the core thread.
       entry.emitScheduled = false;
       entry.outputDirty = true;
       return;

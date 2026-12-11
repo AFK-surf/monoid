@@ -1,0 +1,657 @@
+// What finds each listed chat, kept beside its record (`chat_find`): its title and the rest of what a search reads of
+// it, folded, what makes it eligible, and when it was last active, as `pion/client-core/packages/store/src/chat_find.pion`
+// makes them. Both cores make the table, its index and its triggers by the same statements, so a database either
+// core made is the other's without remaking anything; the triggers mark a row (`key` '') as any writer puts, changes,
+// archives or deletes its record, and each core makes the rows marked under its own key (`ts/1/<lang>/` or
+// `pion/1/<lang>/`) in bounded steps. Alternating opens between the two cores never drop or recreate the table.
+import type { Sql, SqlValue } from "../host.ts";
+import type { SchemaSnapshot } from "./schema.ts";
+
+export const CHAT_FIND_TABLE =
+  "CREATE TABLE chat_find (station TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, last_active INTEGER NOT NULL, thread INTEGER, flags INTEGER NOT NULL DEFAULT 0, session TEXT, agents TEXT, shared TEXT, title TEXT, rest TEXT, PRIMARY KEY (station, id)) WITHOUT ROWID";
+
+export const CHAT_FIND_INDEX = "CREATE INDEX chat_find_recent ON chat_find (key, last_active DESC, station, id)";
+
+// (no conflict clause: a trigger's is overridden by its statement's, an upsert's of `chat` among them)
+const mark = (row: "new" | "old") =>
+  `UPDATE chat_find SET key = '', last_active = coalesce(${row}.last_active, 0) WHERE ${row}.archived = 0 AND station = ${row}.station AND id = ${row}.id; ` +
+  `INSERT INTO chat_find (station, id, key, last_active) SELECT ${row}.station, ${row}.id, '', coalesce(${row}.last_active, 0) WHERE ${row}.archived = 0 AND NOT EXISTS (SELECT 1 FROM chat_find WHERE station = ${row}.station AND id = ${row}.id);`;
+
+export const CHAT_FIND_TRIGGERS: [string, string][] = [
+  ["chat_find_put", `CREATE TRIGGER chat_find_put AFTER INSERT ON chat BEGIN ${mark("new")} END`],
+  ["chat_find_set", `CREATE TRIGGER chat_find_set AFTER UPDATE OF station, archived, id, json, last_active, thread ON chat BEGIN ${mark("old")} ${mark("new")} END`],
+  ["chat_find_drop", `CREATE TRIGGER chat_find_drop AFTER DELETE ON chat BEGIN ${mark("old")} END`],
+];
+
+/// `meta`'s key saying how far the records already there were marked: the `rowid` of the last, '' none yet, `done` all.
+export const CHAT_FIND_FILL = "chat_find fill";
+/// Its version (`meta` `kept chat_find`).
+export const CHAT_FIND_MAKING = "1";
+
+/// Flags of a row: excluded where any a search asks to leave out is set (1:1 with `store/chat_find.pion`).
+export const CHAT_FIND_PENDING = 1;
+export const CHAT_FIND_LED = 2;
+export const CHAT_FIND_HIDDEN = 4;
+export const CHAT_FIND_UNTITLED = 8;
+export const CHAT_FIND_ORIGIN = 16;
+export const CHAT_FIND_OUTSIDE = 32;
+
+const spaced = (s: string) => s.replace(/\s+/g, " ").trim();
+
+/// The table, its index and triggers made where missing or not these (made again, every record to be marked again
+/// from the start by the core that makes its rows), as `store::ensure_chat_find` makes them. Marks no record itself.
+export function ensureChatFind(sql: Sql, snapshot?: SchemaSnapshot): void {
+  const table = (name: string) => (snapshot ? snapshot.tables.get(name) : sql.all("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", [name])[0]?.[0]);
+  const index = (name: string) => (snapshot ? snapshot.indexes.get(name) : sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", [name])[0]?.[0]);
+  const trigger = (name: string) => (snapshot ? snapshot.triggers.get(name) : sql.all("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?", [name])[0]?.[0]);
+  const same = (was: unknown, stmt: string) => was !== undefined && spaced(String(was)) === stmt;
+  const making = sql.all("SELECT value FROM meta WHERE key = 'kept chat_find'")[0]?.[0];
+  if (same(table("chat_find"), CHAT_FIND_TABLE) && same(index("chat_find_recent"), CHAT_FIND_INDEX) && making === CHAT_FIND_MAKING && CHAT_FIND_TRIGGERS.every(([name, stmt]) => same(trigger(name), stmt))) return;
+  sql.exec("BEGIN IMMEDIATE");
+  try {
+    for (const [name] of CHAT_FIND_TRIGGERS) sql.exec(`DROP TRIGGER IF EXISTS ${name}`);
+    sql.exec("DROP TABLE IF EXISTS chat_find");
+    sql.exec(CHAT_FIND_TABLE);
+    sql.exec(CHAT_FIND_INDEX);
+    for (const [, stmt] of CHAT_FIND_TRIGGERS) sql.exec(stmt);
+    // (the records there to be marked from the start; none there, none to mark)
+    sql.run("INSERT OR REPLACE INTO meta (key, value) SELECT ?, CASE WHEN EXISTS (SELECT 1 FROM chat WHERE rowid > 0) THEN '' ELSE 'done' END", [CHAT_FIND_FILL]);
+    sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('kept chat_find', ?)", [CHAT_FIND_MAKING]);
+    sql.exec("COMMIT");
+  } catch (e) {
+    try {
+      sql.exec("ROLLBACK");
+    } catch {
+      // Rolled back already.
+    }
+    throw e;
+  }
+}
+
+/// Where marking the records already there stands (`CHAT_FIND_FILL`): the `rowid` it goes on after, null all marked
+/// (or none said: made before this marker was), as `store::chat_find_fill_at` reads it.
+export function chatFindFillAt(sql: Sql): number | null {
+  const v = sql.all("SELECT value FROM meta WHERE key = ?", [CHAT_FIND_FILL])[0]?.[0];
+  if (v === undefined || v === null || v === "done") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/// Mark the records of the next `most` rows of `chat` past `rowid` `at` (archived ones passed over) and where it stands
+/// now, in the caller's transaction (a step of the register's `chat.find`), as `store::chat_find_fill_part`; whether
+/// any are left.
+export function chatFindFillPart(sql: Sql, at: number, most: number): boolean {
+  const r = sql.all("SELECT max(rowid), count(*) FROM (SELECT rowid FROM chat WHERE rowid > ?1 ORDER BY rowid LIMIT ?2)", [at, most])[0];
+  const last = r === undefined || r[0] === null ? at : Number(r[0]);
+  const more = (r === undefined ? 0 : Number(r[1])) >= most;
+  sql.run("INSERT OR IGNORE INTO chat_find (station, id, key, last_active) SELECT station, id, '', coalesce(last_active, 0) FROM chat WHERE rowid > ?1 AND rowid <= ?2 AND archived = 0", [at, last]);
+  sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [CHAT_FIND_FILL, more ? String(last) : "done"]);
+  return more;
+}
+
+export type ChatFindRecord = {
+  station: string;
+  id: string;
+  thread: number | null;
+  lastActive: number;
+  json: string | null;
+};
+
+export type ChatFindMade = {
+  station: string;
+  id: string;
+  thread: number | null;
+  lastActive: number;
+  flags: number;
+  session: string;
+  agents: string;
+  shared: string;
+  title: string;
+  rest: string;
+};
+
+export type ChatFound = {
+  station: string;
+  id: string;
+  thread: number | null;
+  lastActive: number;
+  flags: number;
+  session: string;
+  agents: string;
+  shared: string;
+  title: string;
+  rest: string;
+};
+
+export type ChatFindHit = {
+  station: string;
+  id: string;
+  thread: number | null;
+  lastActive: number;
+  json: string;
+  unread: boolean;
+  raw?: unknown;
+};
+
+export type ChatFindWhich = "titled" | "rest" | "titledShared" | "titledUnshared";
+
+const CHAT_FOUND_COLUMNS = "f.station, f.id, f.thread, f.last_active, f.flags, f.session, f.agents, f.shared, f.title, f.rest";
+
+function rowToFound(r: unknown[]): ChatFound {
+  return {
+    station: String(r[0] ?? ""),
+    id: String(r[1] ?? ""),
+    thread: r[2] === null || r[2] === undefined ? null : Number(r[2]),
+    lastActive: Number(r[3] ?? 0),
+    flags: Number(r[4] ?? 0),
+    session: String(r[5] ?? ""),
+    agents: String(r[6] ?? ""),
+    shared: String(r[7] ?? ""),
+    title: String(r[8] ?? ""),
+    rest: String(r[9] ?? ""),
+  };
+}
+
+/// Whether any row is not made under `key` yet (none marked, none of another key): one index probe.
+export function chatFindAllMade(sql: Sql, key: string): boolean {
+  return sql.all("SELECT 1 FROM chat_find WHERE key < ?1 OR key > ?1 LIMIT 1", [key]).length === 0;
+}
+
+/// Whether any of `stations` has a row in `chat_find` at all (primary key probe: O(1) per station).
+export function chatFindHasAny(sql: Sql, stations: readonly string[]): boolean {
+  if (stations.length === 0) return false;
+  const slots = stations.map((_, i) => `?${i + 1}`).join(",");
+  return sql.all(`SELECT 1 FROM chat_find WHERE station IN (${slots}) LIMIT 1`, [...stations]).length > 0;
+}
+
+/// At most `most` rows not made under `key` (marked, or made under another), with their records.
+export function chatFindUnmade(sql: Sql, key: string, most: number): ChatFindRecord[] {
+  const rows = sql.all(
+    "SELECT f.station, f.id, c.thread, c.last_active, c.json FROM chat_find AS f LEFT JOIN chat AS c ON c.station = f.station AND c.archived = 0 AND c.id = f.id WHERE (f.key < ?1 OR f.key > ?1) LIMIT ?2",
+    [key, most],
+  );
+  return rows.map((r) => ({
+    station: String(r[0] ?? ""),
+    id: String(r[1] ?? ""),
+    thread: r[2] === null || r[2] === undefined ? null : Number(r[2]),
+    lastActive: Number(r[3] ?? 0),
+    json: typeof r[4] === "string" ? r[4] : null,
+  }));
+}
+
+/// Write `made` under `key` and delete `gone` in the caller's transaction.
+export function chatFindPutPart(sql: Sql, key: string, made: readonly ChatFindMade[], gone: readonly (readonly [string, string])[]): void {
+  for (const m of made) {
+    sql.run(
+      "UPDATE chat_find SET key = ?, last_active = ?, thread = ?, flags = ?, session = ?, agents = ?, shared = ?, title = ?, rest = ? WHERE station = ? AND id = ?",
+      [key, m.lastActive, m.thread, m.flags, m.session, m.agents, m.shared, m.title, m.rest, m.station, m.id],
+    );
+  }
+  for (const [st, id] of gone) {
+    sql.run("DELETE FROM chat_find WHERE station = ? AND id = ?", [st, id]);
+  }
+}
+
+/// Walk `chat_find` under `key` for `stations` in `last_active DESC, station, id` order, stopping at `most`.
+export function chatFindWalk(
+  sql: Sql,
+  which: ChatFindWhich,
+  key: string,
+  stations: readonly string[],
+  words: readonly string[],
+  exclude: string,
+  leaveOut: number,
+  most: number,
+  names: readonly (readonly [string, string])[] = [],
+  sharedWith = "",
+): ChatFound[] {
+  if (stations.length === 0 || most <= 0) return [];
+  const params: SqlValue[] = [];
+  const p = (v: SqlValue) => {
+    params.push(v);
+    return `?${params.length}`;
+  };
+  const inList = (xs: readonly string[]) => `(${xs.map((x) => p(x)).join(", ")})`;
+  let stmt = `SELECT ${CHAT_FOUND_COLUMNS} FROM chat_find AS f INDEXED BY chat_find_recent WHERE f.key = ${p(key)}`;
+  stmt += ` AND +f.station IN ${inList(stations)}`;
+  stmt += ` AND (f.flags & ${p(leaveOut)}) = 0`;
+  if (exclude !== "") {
+    const e = p(exclude);
+    stmt += ` AND f.id <> ${e} AND f.session <> ${e} AND instr(f.agents, char(10) || ${e} || char(10)) = 0`;
+  }
+  const wordAt = words.map((w) => p(w));
+  const titled = wordAt.length === 0 ? "1" : wordAt.map((at) => `instr(f.title, ${at}) > 0`).join(" AND ");
+  if (which === "titled") {
+    stmt += ` AND ${titled}`;
+  } else if (which === "rest") {
+    stmt += ` AND NOT (${titled})`;
+    for (let k = 0; k < words.length; k++) {
+      const w = words[k]!;
+      const named: string[] = [];
+      for (const [addr, folded] of names) {
+        if (folded.includes(w)) named.push(addr);
+      }
+      stmt += ` AND (instr(f.title, ${wordAt[k]}) > 0 OR instr(f.rest, ${wordAt[k]}) > 0`;
+      if (named.length > 0) stmt += ` OR f.station IN ${inList(named)}`;
+      stmt += ")";
+    }
+  } else {
+    const at = p(sharedWith);
+    stmt += ` AND ${titled} AND instr(f.shared, char(10) || ${at} || char(10)) ${which === "titledShared" ? "> 0" : "= 0"}`;
+  }
+  stmt += ` ORDER BY f.last_active DESC, f.station, f.id LIMIT ${p(most)}`;
+  return sql.all(stmt, params).map(rowToFound);
+}
+
+/// The rows made under `key` of the chats `opened` names (`[station, key]`, matching id, session, or agent key).
+export function chatFindOpened(sql: Sql, key: string, opened: readonly (readonly [string, string])[]): ChatFound[] {
+  if (opened.length === 0) return [];
+  const rows = sql.all(
+    `SELECT ${CHAT_FOUND_COLUMNS} FROM chat_find AS f WHERE f.key = ?1 AND (f.station, f.id) IN (` +
+      "SELECT json_extract(o.value, '$[0]'), json_extract(o.value, '$[1]') FROM json_each(?2) AS o " +
+      "UNION SELECT c.station, c.id FROM json_each(?2) AS o CROSS JOIN chat AS c ON c.station = json_extract(o.value, '$[0]') AND c.session = json_extract(o.value, '$[1]') AND c.archived = 0 " +
+      "UNION SELECT a.station, a.id FROM json_each(?2) AS o CROSS JOIN chat_agent AS a ON a.station = json_extract(o.value, '$[0]') AND a.session = json_extract(o.value, '$[1]') AND a.archived = 0)",
+    [key, JSON.stringify(opened)],
+  );
+  return rows.map(rowToFound);
+}
+
+/// The records of `owners` (`[station, id]`) in one statement by their primary keys.
+export function chatFindRecords(sql: Sql, owners: readonly (readonly [string, string])[]): ChatFindHit[] {
+  if (owners.length === 0) return [];
+  const rows = sql.all(
+    "SELECT c.station, c.id, c.thread, c.last_active, c.json, c.unread FROM json_each(?1) AS k CROSS JOIN chat AS c ON c.station = json_extract(k.value, '$[0]') AND c.archived = 0 AND c.id = json_extract(k.value, '$[1]')",
+    [JSON.stringify(owners)],
+  );
+  return rows.map((r) => ({
+    station: String(r[0] ?? ""),
+    id: String(r[1] ?? ""),
+    thread: r[2] === null || r[2] === undefined ? null : Number(r[2]),
+    lastActive: Number(r[3] ?? 0),
+    json: String(r[4] ?? ""),
+    unread: Number(r[5] ?? 0) !== 0,
+  }));
+}
+
+export type ChatFindMaker = (r: ChatFindRecord) => ChatFindMade;
+
+type ChatFindChange = { gen: number; station: string; id: string; made: ChatFindMade | null };
+type ChatFindKept = { gen: number; rows: ChatFound[]; hits: ChatFindHit[]; split: number };
+
+const CHAT_FIND_INLINE = 64;
+const CHAT_FIND_LOG = 512;
+const CHAT_FIND_KEPT_MOST = 32;
+
+function foundRank(title: string, rest: string, stationName: string, words: readonly string[]): number {
+  if (words.length === 0) return 1;
+  let titled = true;
+  for (const w of words) {
+    if (!title.includes(w)) {
+      titled = false;
+      break;
+    }
+  }
+  if (titled) return 2;
+  for (const w of words) {
+    if (!title.includes(w) && !stationName.includes(w) && !rest.includes(w)) return 0;
+  }
+  return 1;
+}
+
+function foundExcluded(id: string, session: string, agents: string, exclude: string): boolean {
+  return exclude !== "" && (id === exclude || session === exclude || agents.includes(`\n${exclude}\n`));
+}
+
+function openedPlaces(opened: readonly (readonly [string, string])[]): Map<string, number> {
+  const m = new Map<string, number>();
+  for (let i = 0; i < opened.length; i++) {
+    const [st, k] = opened[i]!;
+    const key = `${st}\u0001${k}`;
+    if (!m.has(key)) m.set(key, i);
+  }
+  return m;
+}
+
+function foundOpenedRank(places: Map<string, number>, maxOpen: number, f: ChatFound): number {
+  if (places.size === 0) return maxOpen;
+  let best = maxOpen;
+  const check = (k: string) => {
+    if (k === "") return;
+    const p = places.get(`${f.station}\u0001${k}`);
+    if (p !== undefined && p < best) best = p;
+  };
+  check(f.id);
+  check(f.session);
+  if (f.agents.length > 2) {
+    for (const k of f.agents.split("\n")) check(k);
+  }
+  return best;
+}
+
+function cmpRanked(a: { rank: number; open: number; row: ChatFound }, b: { rank: number; open: number; row: ChatFound }): number {
+  if (a.rank !== b.rank) return b.rank - a.rank;
+  if (a.open !== b.open) return a.open - b.open;
+  if (a.row.lastActive !== b.row.lastActive) return b.row.lastActive - a.row.lastActive;
+  if (a.row.station !== b.row.station) return a.row.station < b.row.station ? -1 : 1;
+  return a.row.id < b.row.id ? -1 : a.row.id > b.row.id ? 1 : 0;
+}
+
+/// Per-account `chat_find` state: incremental derivation log, bounded search result cache, and walk/settle helpers
+/// (1:1 with `pion/client-core/packages/sync/src/cc_chat_find.pion`).
+export class ChatFindState {
+  #gen = 0;
+  #log: ChatFindChange[] = [];
+  readonly #kept = new Map<string, ChatFindKept>();
+  readonly #keptOrder: string[] = [];
+  #filled = false;
+  owed = false;
+
+  reset(): void {
+    this.#filled = false;
+    this.#gen = 0;
+    this.#log = [];
+    this.#kept.clear();
+    this.#keptOrder.length = 0;
+    this.owed = false;
+  }
+
+  #note(station: string, id: string, made: ChatFindMade | null): void {
+    this.#gen++;
+    if (this.#log.length >= CHAT_FIND_LOG) {
+      this.#log = this.#log.slice(CHAT_FIND_LOG >> 1);
+    }
+    this.#log.push({ gen: this.#gen, station, id, made });
+  }
+
+  #moved(gen: number, rows: readonly ChatFound[], takes: (m: ChatFindMade) => boolean): boolean {
+    if (gen === this.#gen) return false;
+    if (this.#log.length === 0 || this.#log[0]!.gen > gen + 1) return true;
+    const held = new Set<string>();
+    for (const r of rows) held.add(`${r.station}\u0001${r.id}`);
+    for (const c of this.#log) {
+      if (c.gen <= gen) continue;
+      if (held.has(`${c.station}\u0001${c.id}`)) return true;
+      if (c.made !== null && takes(c.made)) return true;
+    }
+    return false;
+  }
+
+  #standing(asked: string, takes: (m: ChatFindMade) => boolean): ChatFindKept | null {
+    const k = this.#kept.get(asked);
+    if (k === undefined) return null;
+    if (this.#moved(k.gen, k.rows, takes)) return null;
+    k.gen = this.#gen;
+    return k;
+  }
+
+  #keep(asked: string, gen: number, rows: ChatFound[], hits: ChatFindHit[], split: number): void {
+    if (!this.#kept.has(asked)) {
+      while (this.#keptOrder.length >= CHAT_FIND_KEPT_MOST) {
+        const oldest = this.#keptOrder.shift()!;
+        this.#kept.delete(oldest);
+      }
+      this.#keptOrder.push(asked);
+    }
+    this.#kept.set(asked, { gen, rows, hits, split });
+  }
+
+  filling(sql: Sql): boolean {
+    if (this.#filled) return false;
+    const f = chatFindFillAt(sql) !== null;
+    if (!f) this.#filled = true;
+    return f;
+  }
+
+  hasLeft(sql: Sql, key: string): boolean {
+    return this.filling(sql) || !chatFindAllMade(sql, key);
+  }
+
+  /// Derive at most `most` unmade rows in the caller's transaction; returns `{ made, gone, more }` (caller calls
+  /// `noted` after commit).
+  makePart(sql: Sql, key: string, most: number, maker: ChatFindMaker): { made: ChatFindMade[]; gone: [string, string][]; more: boolean } {
+    const records = chatFindUnmade(sql, key, most);
+    const made: ChatFindMade[] = [];
+    const gone: [string, string][] = [];
+    for (const r of records) {
+      if (r.json === null) gone.push([r.station, r.id]);
+      else made.push(maker(r));
+    }
+    if (records.length > 0) chatFindPutPart(sql, key, made, gone);
+    return { made, gone, more: records.length >= most };
+  }
+
+  noted(made: readonly ChatFindMade[], gone: readonly (readonly [string, string])[]): void {
+    for (const m of made) this.#note(m.station, m.id, m);
+    for (const [st, id] of gone) this.#note(st, id, null);
+  }
+
+  /// Settle up to `CHAT_FIND_INLINE` dirty rows inline before a search; returns `true` if rows are still left
+  /// (caller should schedule `chat.find` maintenance and mark `reading: true`).
+  settle(sql: Sql, key: string, readOnly: boolean, maker: ChatFindMaker, inTx: (fn: () => void) => void): boolean {
+    if (readOnly) return false;
+    if (!this.hasLeft(sql, key)) return false;
+    if (!this.filling(sql)) {
+      let made: ChatFindMade[] = [];
+      let gone: [string, string][] = [];
+      inTx(() => {
+        const res = this.makePart(sql, key, CHAT_FIND_INLINE, maker);
+        made = res.made;
+        gone = res.gone;
+      });
+      this.noted(made, gone);
+    }
+    const left = this.hasLeft(sql, key);
+    if (left) this.owed = true;
+    return left;
+  }
+
+  /// Ranked word search over `chat_find` (`chatSearch`, `search`, `shareIn`), bounded by `limit`.
+  ranked(
+    sql: Sql,
+    key: string,
+    briefs: readonly { address: string; name: string }[],
+    words: readonly string[],
+    exclude: string,
+    limit: number,
+    picker: boolean,
+    opened: readonly (readonly [string, string])[],
+    extraLeaveOut = 0,
+    cached?: (station: string, id: string) => unknown,
+    parseRaw?: (station: string, id: string, json: string, unread: boolean) => unknown,
+  ): ChatFindHit[] {
+    if (limit <= 0 || briefs.length === 0) return [];
+    const stations: string[] = [];
+    const names: [string, string][] = [];
+    const nameOf = new Map<string, string>();
+    const parts: string[] = ["ranked", key, exclude, String(limit), picker ? "1" : "0", String(extraLeaveOut), ...words, ""];
+    for (const b of briefs) {
+      const folded = b.name.toLowerCase();
+      stations.push(b.address);
+      names.push([b.address, folded]);
+      nameOf.set(b.address, folded);
+      parts.push(b.address, folded);
+    }
+    parts.push("");
+    for (const [st, k] of opened) parts.push(st, k);
+    const asked = parts.join("\u0002");
+    const leaveOut = CHAT_FIND_PENDING | (picker ? CHAT_FIND_LED : 0) | extraLeaveOut;
+    const takes = (m: ChatFindMade) =>
+      nameOf.has(m.station) &&
+      (m.flags & leaveOut) === 0 &&
+      !foundExcluded(m.id, m.session, m.agents, exclude) &&
+      foundRank(m.title, m.rest, nameOf.get(m.station) ?? "", words) > 0;
+    const standing = this.#standing(asked, takes);
+    if (standing !== null) return standing.hits;
+    if (!chatFindHasAny(sql, stations)) return [];
+    const places = openedPlaces(opened);
+    const maxOpen = opened.length;
+    const pool: { rank: number; open: number; row: ChatFound }[] = [];
+    const seen = new Set<string>();
+    const add = (f: ChatFound) => {
+      const k = `${f.station}\u0001${f.id}`;
+      if (seen.has(k) || !nameOf.has(f.station) || (f.flags & leaveOut) !== 0 || foundExcluded(f.id, f.session, f.agents, exclude)) return;
+      const rank = foundRank(f.title, f.rest, nameOf.get(f.station) ?? "", words);
+      if (rank > 0) {
+        seen.add(k);
+        pool.push({ rank, open: foundOpenedRank(places, maxOpen, f), row: f });
+      }
+    };
+    const gen = this.#gen;
+    if (opened.length > 0) {
+      for (const f of chatFindOpened(sql, key, opened)) add(f);
+    }
+    const most = limit + pool.length;
+    const titled = chatFindWalk(sql, "titled", key, stations, words, exclude, leaveOut, most, names);
+    for (const f of titled) add(f);
+    if (words.length > 0 && titled.length < most) {
+      for (const f of chatFindWalk(sql, "rest", key, stations, words, exclude, leaveOut, most, names)) add(f);
+    }
+    pool.sort(cmpRanked);
+    const rows = pool.slice(0, limit).map((x) => x.row);
+    const hits = this.#hitsInOrder(sql, rows, cached, parseRaw);
+    this.#keep(asked, gen, rows, hits, hits.length);
+    return hits;
+  }
+
+  /// Bounded title-only search of another workspace's stations (`#outsideFound`).
+  outside(
+    sql: Sql,
+    key: string,
+    briefs: readonly { address: string; name: string }[],
+    words: readonly string[],
+    limit: number,
+    wsScope: string,
+    opened: readonly (readonly [string, string])[],
+    cached?: (station: string, id: string) => unknown,
+    parseRaw?: (station: string, id: string, json: string, unread: boolean) => unknown,
+  ): { shared: ChatFindHit[]; rest: ChatFindHit[] } {
+    if (words.length === 0 || limit <= 0 || briefs.length === 0) return { shared: [], rest: [] };
+    const stations = briefs.map((b) => b.address);
+    const stationSet = new Set(stations);
+    const parts: string[] = ["outside", key, wsScope, String(limit), ...words, "", ...stations, ""];
+    for (const [st, k] of opened) parts.push(st, k);
+    const asked = parts.join("\u0002");
+    const leaveOut = CHAT_FIND_PENDING | CHAT_FIND_LED | CHAT_FIND_UNTITLED;
+    const takes = (m: ChatFindMade) =>
+      stationSet.has(m.station) && (m.flags & leaveOut) === 0 && foundRank(m.title, m.rest, "", words) === 2;
+    const standing = this.#standing(asked, takes);
+    if (standing !== null) {
+      return { shared: standing.hits.slice(0, standing.split), rest: standing.hits.slice(standing.split) };
+    }
+    if (!chatFindHasAny(sql, stations)) return { shared: [], rest: [] };
+    const places = openedPlaces(opened);
+    const maxOpen = opened.length;
+    const gen = this.#gen;
+    const openedRows = opened.length > 0 ? chatFindOpened(sql, key, opened) : [];
+    const buildPool = (isShared: boolean, walked: readonly ChatFound[]) => {
+      const pool: { rank: number; open: number; row: ChatFound }[] = [];
+      const seen = new Set<string>();
+      const add = (f: ChatFound) => {
+        const k = `${f.station}\u0001${f.id}`;
+        if (seen.has(k) || !stationSet.has(f.station) || (f.flags & leaveOut) !== 0) return;
+        if (f.shared.includes(`\n${wsScope}\n`) !== isShared) return;
+        if (foundRank(f.title, f.rest, "", words) === 2) {
+          seen.add(k);
+          pool.push({ rank: 2, open: foundOpenedRank(places, maxOpen, f), row: f });
+        }
+      };
+      for (const f of openedRows) add(f);
+      for (const f of walked) add(f);
+      pool.sort(cmpRanked);
+      return pool.slice(0, limit).map((x) => x.row);
+    };
+    const sharedOpenCount = buildPool(true, []).length;
+    const restOpenCount = buildPool(false, []).length;
+    const sharedWalked = chatFindWalk(sql, "titledShared", key, stations, words, "", leaveOut, limit + sharedOpenCount, [], wsScope);
+    const restWalked = chatFindWalk(sql, "titledUnshared", key, stations, words, "", leaveOut, limit + restOpenCount, [], wsScope);
+    const sharedRows = buildPool(true, sharedWalked);
+    const restRows = buildPool(false, restWalked);
+    const rows = [...sharedRows, ...restRows];
+    const hits = this.#hitsInOrder(sql, rows, cached, parseRaw);
+    const sharedKeys = new Set(sharedRows.map((r) => `${r.station}\u0001${r.id}`));
+    let split = 0;
+    for (const h of hits) {
+      if (sharedKeys.has(`${h.station}\u0001${h.id}`)) split++;
+    }
+    this.#keep(asked, gen, rows, hits, split);
+    return { shared: hits.slice(0, split), rest: hits.slice(split) };
+  }
+
+  /// Most recent `limit` chats for `stations` leaving out `leaveOut` flags (empty-query `chatSearch` / `search` / `shareIn`).
+  recent(
+    sql: Sql,
+    key: string,
+    stations: readonly string[],
+    exclude: string,
+    leaveOut: number,
+    limit: number,
+    opened: readonly (readonly [string, string])[] = [],
+    cached?: (station: string, id: string) => unknown,
+    parseRaw?: (station: string, id: string, json: string, unread: boolean) => unknown,
+  ): ChatFindHit[] {
+    if (limit <= 0 || stations.length === 0) return [];
+    const stationSet = new Set(stations);
+    const parts: string[] = ["recent", key, exclude, String(leaveOut), String(limit), ...stations, ""];
+    for (const [st, k] of opened) parts.push(st, k);
+    const asked = parts.join("\u0002");
+    const takes = (m: ChatFindMade) =>
+      stationSet.has(m.station) && (m.flags & leaveOut) === 0 && !foundExcluded(m.id, m.session, m.agents, exclude);
+    const standing = this.#standing(asked, takes);
+    if (standing !== null) return standing.hits;
+    if (!chatFindHasAny(sql, stations)) return [];
+    const places = openedPlaces(opened);
+    const maxOpen = opened.length;
+    const pool: { rank: number; open: number; row: ChatFound }[] = [];
+    const seen = new Set<string>();
+    const add = (f: ChatFound) => {
+      const k = `${f.station}\u0001${f.id}`;
+      if (seen.has(k) || !stationSet.has(f.station) || (f.flags & leaveOut) !== 0 || foundExcluded(f.id, f.session, f.agents, exclude)) return;
+      seen.add(k);
+      pool.push({ rank: 1, open: foundOpenedRank(places, maxOpen, f), row: f });
+    };
+    const gen = this.#gen;
+    if (opened.length > 0) {
+      for (const f of chatFindOpened(sql, key, opened)) add(f);
+    }
+    const most = limit + pool.length;
+    for (const f of chatFindWalk(sql, "titled", key, stations, [], exclude, leaveOut, most)) add(f);
+    pool.sort(cmpRanked);
+    const rows = pool.slice(0, limit).map((x) => x.row);
+    const hits = this.#hitsInOrder(sql, rows, cached, parseRaw);
+    this.#keep(asked, gen, rows, hits, hits.length);
+    return hits;
+  }
+
+  #hitsInOrder(
+    sql: Sql,
+    rows: readonly ChatFound[],
+    cached?: (station: string, id: string) => unknown,
+    parseRaw?: (station: string, id: string, json: string, unread: boolean) => unknown,
+  ): ChatFindHit[] {
+    if (rows.length === 0) return [];
+    const byKey = new Map<string, ChatFindHit>();
+    const missing: [string, string][] = [];
+    for (const r of rows) {
+      const k = `${r.station}\u0001${r.id}`;
+      if (byKey.has(k)) continue;
+      const raw = cached?.(r.station, r.id);
+      if (raw !== undefined) {
+        byKey.set(k, { station: r.station, id: r.id, thread: r.thread, lastActive: r.lastActive, json: "", unread: false, raw });
+      } else {
+        missing.push([r.station, r.id]);
+      }
+    }
+    if (missing.length > 0) {
+      for (const r of chatFindRecords(sql, missing)) {
+        const raw = parseRaw?.(r.station, r.id, r.json, r.unread);
+        byKey.set(`${r.station}\u0001${r.id}`, raw !== undefined ? { ...r, raw } : r);
+      }
+    }
+    const out: ChatFindHit[] = [];
+    for (const r of rows) {
+      const hit = byKey.get(`${r.station}\u0001${r.id}`);
+      if (hit !== undefined) out.push(hit);
+    }
+    return out;
+  }
+}

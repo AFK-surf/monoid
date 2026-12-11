@@ -42,10 +42,11 @@ function http(port: number, path: string, o: { method?: string; body?: unknown; 
   });
 }
 
+// (asked in English as a core says its language, `stillfail-lang`; with none, Chinese: Node's langOfCore)
 async function askMember(conn: Connection, method: string, path: string, body?: unknown) {
   const stream = await conn.openBi();
   const bytes = body === undefined ? null : Buffer.from(JSON.stringify(body));
-  await writeLine(stream, { method, path: "/admin/api" + path, headers: bytes ? { "content-type": "application/json" } : {} });
+  await writeLine(stream, { method, path: "/admin/api" + path, headers: { "stillfail-lang": "en", ...(bytes ? { "content-type": "application/json" } : {}) } });
   if (bytes) await stream.write(bytes);
   await stream.finish();
   const reader = new LineReader(stream);

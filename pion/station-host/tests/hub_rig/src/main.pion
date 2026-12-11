@@ -1,6 +1,7 @@
 import "base_codec"
 import "sql_db"
 import "station_jobs"
+import "station_store"
 import "station_sys"
 
 fn setup_offline_shims(w : World) -> String {
@@ -124,6 +125,8 @@ fn parse_shard_spec(spec : String) -> Result[(Int, Int), String] {
 }
 
 pub fn main(w : World) -> Int {
+  // (every rig's fresh store after the first of a `now_ms` given what the steps made of it: station_store fresh_schema.pion)
+  let _ = station_store::keep_fresh_schemas_in_tests()
   let args = world_args(w)
   let mut filter = ""
   let mut shard_idx = 0
@@ -296,6 +299,10 @@ pub fn main(w : World) -> Int {
     ("wave8-reclaim-rebuildable-orphans", suite_wave8_reclaim_rebuildable_orphans),
     ("wave8-repo-branch-cleanup", suite_wave8_repo_branch_cleanup),
     ("hub-e2e-live", suite_hub_e2e_live),
+    ("name-untitled-live", suite_name_untitled_live),
+    ("name-untitled-off", suite_name_untitled_off),
+    ("name-untitled-waiting", suite_name_untitled_waiting),
+    ("card-chosen-live", suite_card_chosen_live),
     ("hub-tools-cards-live", suite_hub_tools_cards_live),
     ("hub-routes-gitpeek-live", suite_hub_routes_gitpeek_live),
     ("hub-routes-infer-exdev-timeline-live", suite_hub_routes_infer_exdev_timeline_live),

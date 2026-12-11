@@ -37,6 +37,7 @@ export const sqlTotals = { calls: 0, ms: 0, writeCalls: 0, writeMs: 0 };
 let turnFrom = { calls: 0, ms: 0 };
 let turnMarked = false;
 let sqliteFrom: number | null = null;
+let cpuFrom: number | null = null;
 
 /// The parts a turn counts apart (`TURN_NAMES_MOST` in core_steps.pion); parts of more names are counted together.
 const TURN_PARTS_MOST = 64;
@@ -44,10 +45,17 @@ let turnUnnamed = 0;
 
 /// What the host's databases ran so far, in µs (`Host.sqlTotal`), read as a turn's first statement goes.
 let sqliteSoFar: () => number | null = () => null;
+/// The core thread's CPU time so far, in µs (null or negative when unavailable).
+let threadCpuSoFar: () => number | null = () => null;
 
 /// How the host says what its databases ran so far, set as the core starts.
 export function sqliteTotalBy(f: () => number | null): void {
   sqliteSoFar = f;
+}
+
+/// How the host says the core thread's CPU time so far in µs, set as the core starts.
+export function threadCpuBy(f: () => number | null): void {
+  threadCpuSoFar = f;
 }
 
 function turnNote(part: string, from: number, to: number): void {
@@ -80,6 +88,7 @@ export function turnBegin(): void {
   turnFrom = { calls: sqlTotals.calls, ms: sqlTotals.ms };
   turnMarked = false;
   sqliteFrom = null;
+  cpuFrom = threadCpuSoFar();
 }
 
 /// A turn begun with `turnBegin` ended.
@@ -127,6 +136,13 @@ export function turnSqliteUs(): number | null {
   if (sqliteFrom === null) return null;
   const now = sqliteSoFar();
   return now === null ? null : now - sqliteFrom;
+}
+
+/// The µs of thread CPU time the turn under way took: null when unavailable or non-monotonic.
+export function turnCpuUs(): number | null {
+  if (cpuFrom === null || cpuFrom < 0) return null;
+  const now = threadCpuSoFar();
+  return now === null || now < cpuFrom ? null : now - cpuFrom;
 }
 
 /// The parts of the turn under way as `core.held` says them (`[{step, ms}]`): the `most` that took longest, then `other`

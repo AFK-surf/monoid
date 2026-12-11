@@ -381,6 +381,8 @@ describe("pc-scale-gate", { concurrency: true }, () => {
         const value = (await read(pion, db, { topic: "profileModels", ...target, ...(cursor ? { cursor } : {}) })).values.at(-1);
         assert.equal(value.state, "fresh");
         assert.equal(value.profileModelDelta, true);
+        assert.equal(value.totalCount, cursor ? undefined : models.length);
+        assert.equal(value.enabledCount, cursor ? undefined : models.length - 1);
         assert.ok(Buffer.byteLength(JSON.stringify(value)) <= 24 * 1024);
         rows.push(...value.items);
         assert.equal(value.hasMore, !!value.nextCursor);

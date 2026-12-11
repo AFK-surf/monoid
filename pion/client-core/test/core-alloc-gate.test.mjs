@@ -44,14 +44,16 @@ const ALLOC_BUDGET = {
   // (`InterruptedChat.{at,last,led}`), a sub-chat since when its turn runs (`OpenedChat.since`), and an agent's step
   // since when and when it last moved on (`live.activity.now.{since,lastProgressAt,lastProgressClock}`), on the
   // real-size pages that carry them)
-  json: { count: 1367320, bytes: 68149688, backing: 27530114, rc: 7980493 },
+  json: { count: 1367356, bytes: 68151192, backing: 27530370, rc: 7980785 },
   // (rc +2 with `WorkspaceWaysView.gitIdentity` declared: the one workspaceWays page puts its git identity through
-  // `GitIdentityShown` too, which it had sent unshaped; +188 with `mineAsk` on `VaultUseRequest` / `AskItem`)
-  shape: { count: 279111, bytes: 11275520, backing: 816576, rc: 3380753 },
+  // `GitIdentityShown` too, which it had sent unshaped; +188 with `mineAsk` on `VaultUseRequest` / `AskItem`;
+  // `ChatSearchView.reading` declared and emitted in the real-size corpus's chatSearch pages: each page
+  // parses/shapes/shares that one boolean field)
+  shape: { count: 279123, bytes: 11276000, backing: 816608, rc: 3380837 },
   // (backing up with pion 57380b7a (#556): a StringBuilder begins 64 bytes, not 32: 8,725 and 19,387 of them here,
   // +256 and +612 KB, made in no more allocations; never more held)
-  share: { count: 178659, bytes: 8303952, backing: 2831264, rc: 6479341 },
-  present: { count: 253056, bytes: 11328352, backing: 2796032, rc: 2994936 },
+  share: { count: 178671, bytes: 8304464, backing: 2831352, rc: 6479737 },
+  present: { count: 253056, bytes: 11328352, backing: 2796032, rc: 2994968 },
 };
 /// The shape a topic's value is sent through (`client/core-ts/src/shapes` `TOPIC_SHAPES`, its struct alone where it is
 /// an option of one); a topic not here is not shaped.

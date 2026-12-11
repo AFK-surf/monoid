@@ -2833,36 +2833,45 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
   // (what is named by hand and the models as far apart as the panel's body's parts are, on its words' line; giving
   // way, as tall as the panel leaves them, the models scrolling in that)
   v.box(fn(body) {
-    sf::style_node(body, fn() { pf_models_body().then(sf::panel_words_in_node(body)) }, loc="src/sfpages/accounts.pion@stillfail")
+    sf::style_node(body, fn() { pf_models_body() }, loc="src/sfpages/accounts.pion@stillfail")
     body.gap(.Is(sf::panel_parts_gap_node(body)), loc="src/sfpages/accounts.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/accounts.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/accounts.pion@stillfail") |> ignore
     if fills {
       body.grow(.Is(1.0), loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }
     body.show(at_once=true, fn() { settings::flag(p(), "canAddModel") && !copy() }, fn(b) {
-      sf::style_node(b, fn() { pf_models_add() }, loc="src/sfpages/accounts.pion@stillfail")
+      sf::style_node(b, fn() { pf_models_add().then(sf::panel_words_in_node(b)) }, loc="src/sfpages/accounts.pion@stillfail")
       add_model_node(b, core, address, id, busy)
     }, loc="src/sfpages/accounts.pion@stillfail")
     body.show(at_once=true, fn() { pages.get().complete && !copy() && !can_filter() }, fn(b) {
-      sf::style_node(b, fn() { pf_models_add() }, loc="src/sfpages/accounts.pion@stillfail")
+      sf::style_node(b, fn() { pf_models_add().then(sf::panel_words_in_node(b)) }, loc="src/sfpages/accounts.pion@stillfail")
       sf::words_node(b, fn() { sf::t("web-pages.profiles.modelsUpdateStation") }, fn() { pf_muted }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
-    body.show(at_once=true, fn() { !copy() && can_filter() && (settings::number(p(), "availableCount") > 0.0 || total_count() > 0) }, fn(bar) {
-      sf::style_node(bar, fn() { pf_models_bar() }, loc="src/sfpages/accounts.pion@stillfail")
-      // (where the count and the three presses have not the room on one line (390 wide, in English), the presses on
-      // under it, and each one whole)
-      bar.wraps(.Is(Some(4.0)), loc="src/sfpages/accounts.pion@stillfail").wraps_at_least(.Is(true), loc="src/sfpages/accounts.pion@stillfail") |> ignore
-      sf::words_node(bar, fn() { "\{enabled_count()} / \{total_count()}" }, fn() { pf_models_count }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
-      bar.box(fn(actions) {
-        sf::style_node(actions, fn() { pf_models_bar_actions() }, loc="src/sfpages/accounts.pion@stillfail")
-        actions.wraps(.Is(Some(4.0)), loc="src/sfpages/accounts.pion@stillfail").wraps_at_least(.Is(true), loc="src/sfpages/accounts.pion@stillfail") |> ignore
-        sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectNewestModels") }, fn() { set_newest() }, tone=.Ghost, disabled=fn() { !pages.get().complete || only_newest() }, loc="src/sfpages/accounts.pion@stillfail")
+    body.show(at_once=true, fn() { !copy() && can_filter() && (settings::number(p(), "availableCount") > 0.0 || total_count() > 0) }, fn(header) {
+      sf::style_node(header, fn() { sf::panel_words_in_node(header) }, loc="src/sfpages/accounts.pion@stillfail")
+      header.box(fn(bar) {
+        sf::style_node(bar, fn() { pf_models_bar() }, loc="src/sfpages/accounts.pion@stillfail")
+        // (where the count and the three presses have not the room on one line (390 wide, in English), the presses on
+        // under it, and each one whole)
+        bar.wraps(.Is(Some(4.0)), loc="src/sfpages/accounts.pion@stillfail").wraps_at_least(.Is(true), loc="src/sfpages/accounts.pion@stillfail") |> ignore
+        sf::words_node(bar, fn() {
+          let head = pages.get().head
+          match (settings::field(head, "enabledCount"), settings::field(head, "totalCount")) {
+            (Some(codec::Json::Number(enabled, _)), Some(codec::Json::Number(total, _))) => "\{enabled.to_int()} / \{total.to_int()}"
+            _ => "\{enabled_count()} / \{total_count()}"
+          }
+        }, fn() { pf_models_count }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+        bar.box(fn(actions) {
+          sf::style_node(actions, fn() { pf_models_bar_actions() }, loc="src/sfpages/accounts.pion@stillfail")
+          actions.wraps(.Is(Some(4.0)), loc="src/sfpages/accounts.pion@stillfail").wraps_at_least(.Is(true), loc="src/sfpages/accounts.pion@stillfail") |> ignore
+          sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectNewestModels") }, fn() { set_newest() }, tone=.Ghost, disabled=fn() { !pages.get().complete || only_newest() }, loc="src/sfpages/accounts.pion@stillfail")
+          |> ignore
+          sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectAllModels") }, fn() { set_all_enabled(true) }, tone=.Ghost, disabled=fn() { !pages.get().complete || all_enabled() }, loc="src/sfpages/accounts.pion@stillfail")
+          |> ignore
+          sf::button_node(actions, fn() { sf::t("web-pages.profiles.deselectAllModels") }, fn() { set_all_enabled(false) }, tone=.Ghost, disabled=fn() { !pages.get().complete || none_enabled() }, loc="src/sfpages/accounts.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/accounts.pion@stillfail")
         |> ignore
-        sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectAllModels") }, fn() { set_all_enabled(true) }, tone=.Ghost, disabled=fn() { !pages.get().complete || all_enabled() }, loc="src/sfpages/accounts.pion@stillfail")
-        |> ignore
-        sf::button_node(actions, fn() { sf::t("web-pages.profiles.deselectAllModels") }, fn() { set_all_enabled(false) }, tone=.Ghost, disabled=fn() { !pages.get().complete || none_enabled() }, loc="src/sfpages/accounts.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/accounts.pion@stillfail")
-      |> ignore
+      }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
     let catalog = sf::panel_list_node(body, fn() {
       let groups = shown_series()
@@ -2875,18 +2884,24 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
       if !keys.is_empty() { keys.push("foot") }
       keys
     }, fn(row, key) {
-      if key.starts_with("series:") {
-        row.box(fn(header) {
-          sf::style_node(header, pf_series_room, loc="src/sfpages/accounts.pion@stillfail")
-          sf::words_node(header, fn() { key.slice(7, key.length()) }, fn() { pf_series_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
-        }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
-      } else if key.starts_with("model:") {
-        let m = key.slice(6, key.length())
-        profile_model_row_node(row, core, address, id, p, m, name, fn() { model_row(m) }, copy, can_filter)
-      } else if key == "fusion" {
-        profile_fusion_node(row, core, address, id, p, fusion, fusion_lead, named, liked, busy)
-      } else {
+      if key == "foot" {
         sf::style_node(row, pf_models_foot, loc="src/sfpages/accounts.pion@stillfail")
+      } else {
+        // The list's outer row restores the panel inset lost to scroll bleed.
+        row.box(fn(content) {
+          sf::style_node(content, fn() { pf_model_series().then(sf::panel_words_in_node(content)) }, loc="src/sfpages/accounts.pion@stillfail")
+          if key.starts_with("series:") {
+            content.box(fn(header) {
+              sf::style_node(header, pf_series_room, loc="src/sfpages/accounts.pion@stillfail")
+              sf::words_node(header, fn() { key.slice(7, key.length()) }, fn() { pf_series_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+            }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+          } else if key.starts_with("model:") {
+            let m = key.slice(6, key.length())
+            profile_model_row_node(content, core, address, id, p, m, name, fn() { model_row(m) }, copy, can_filter)
+          } else {
+            profile_fusion_node(content, core, address, id, p, fusion, fusion_lead, named, liked, busy)
+          }
+        }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
       }
     }, est=sf::theme().items.least, fills=fills, loc="src/sfpages/accounts.pion@stillfail")
     sf::style_node(catalog, pf_model_rows, loc="src/sfpages/accounts.pion@stillfail")

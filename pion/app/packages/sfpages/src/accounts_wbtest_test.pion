@@ -4763,12 +4763,29 @@ test "available models panel keeps the bulk bar in place while the next pages lo
     t.run_for(ui::move_most_ms)
     let bulk = sf::t("web-pages.profiles.deselectAllModels")
     if !t.get(.Button, label=bulk).disabled { panic("bulk edits wait for all model pages") }
-    let row = t.get(.Checkbox, label="启用 Atlas 1").rect.1
+    let checkbox = t.get(.Checkbox, label="启用 Atlas 1").rect
+    let count = collections::opt_unwrap(t.rect_of("334 / 334"))
+    if width == 1280.0 {
+      let modal = t.get(.Dialog).rect
+      if (checkbox.0 - count.0).abs() > 0.1 { panic("the checkbox and count must align: \{checkbox.0} vs \{count.0}") }
+      let held = collections::opt_unwrap(ui::view_tree()).drawn_held()
+      let text_at = collections::opt_unwrap(collections::arr_search_by(held, fn(e) { e.0.words == "Atlas 1" }))
+      let holder = held[text_at].1
+      if holder < 0 || held[holder].0.w >= modal.2 { panic("the model row must be narrower than the dialog") }
+      let model = held[text_at].0
+      t.move_to(model.x + model.w / 2.0, model.y + model.h / 2.0)
+      t.run_for(sf::tip_delay_ms + motion::presence_in_ms)
+      let tip = t.get(.Tooltip, label="openrouter/fixture-Atlas-1").rect
+      if tip.0 < modal.0 || tip.0 + tip.2 > modal.0 + modal.2 || tip.1 < modal.1 || tip.1 + tip.3 > modal.1 + modal.3 {
+        panic("the tooltip must stay inside the model dialog")
+      }
+    }
     ready.set(true)
     t.run_for(ui::move_most_ms)
     if t.get(.Button, label=bulk).disabled { panic("bulk edits enabled after the final page") }
     let end = t.get(.Checkbox, label="启用 Atlas 1").rect.1
-    if end != row { panic("loading the remaining pages moved the first model row at \{width}: \{row} to \{end}") }
+    if end != checkbox.1 { panic("loading the remaining pages moved the first model row at \{width}: \{checkbox.1} to \{end}") }
+    if t.rect_of("334 / 334") != Some(count) { panic("the full catalog count must stay in place as pages load") }
     t.click(.Button, label=bulk)
     t.run_for(motion::presence_in_ms)
     if t.find("0 / 334") is None { panic("bulk edit must include all 334 models") }

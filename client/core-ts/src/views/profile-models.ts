@@ -17,10 +17,14 @@ export function profileModelsPage(raw: unknown, overview: unknown, cursor: numbe
   const saving = from(profile.modelsSaving);
   const catalog = new Map<string, string>();
   const available = from(profile.available);
+  let enabledCount = 0;
   // Prefer the spelling reported by discovery so a toggle cannot change a row's ID or move it to another page.
   for (const id of [...modelNames(get(profile.check, "models")), ...modelNames(profile.named), ...modelNames(profile.available)]) {
     const key = model.key(id);
-    if (!catalog.has(key) && (available.has(key) || named.has(key))) catalog.set(key, id);
+    if (!catalog.has(key) && (available.has(key) || named.has(key))) {
+      catalog.set(key, id);
+      if (cursor === 0 && !disabled.has(key)) enabledCount++;
+    }
   }
   const series: { name: string; models: string[] }[] = present.series([...catalog.values()].sort());
   const items: Row[] = [];
@@ -54,6 +58,7 @@ export function profileModelsPage(raw: unknown, overview: unknown, cursor: numbe
   return {
     state: "fresh",
     items,
+    ...(cursor === 0 ? { enabledCount, totalCount: catalog.size } : {}),
     ...(nextCursor === undefined ? {} : { nextCursor }),
     hasMore: nextCursor !== undefined,
     profileModelDelta: get(overview, "profileModelDelta") === true,

@@ -643,7 +643,7 @@ fn post_state_core(
             None => ()
           }
         }
-        if post { Ok("Posted to "+to+ (if kind == "" { "." } else { ", and recorded state "+kind+"." })) } else { Ok("Recorded state "+kind+".") }
+        if post { Ok("Posted to "+to+ (if kind == "" { "." } else { ", and recorded state "+kind+"." }) + post_titled(t, match owner_opt { Some(o) => Some(o.box); None => None }, post_num, args)) } else { Ok("Recorded state "+kind+".") }
       })
     }
     result = if try_now { station_store::try_now_db(db, run_tx) } else { run_tx() }

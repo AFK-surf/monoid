@@ -1156,7 +1156,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       ...(archived ? { archived: true, archivedAt: now - i * 1000 } : {}),
     });
     const isMovedSql = (q) => q.includes("WITH RECURSIVE opened_path(");
-    const isNamedManySql = (q) => q.includes("AS req_id, c.ord, c.title, c.thread, c.archived_mark FROM json_each(?1)");
+    const isNamedManySql = (q) => q.includes("AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1)");
     const isRecordsManySql = (q) => q.includes("SELECT c.station, c.archived, c.id, c.json FROM json_each(?1)");
     const isOpenedSql = (q) => isMovedSql(q) || isNamedManySql(q) || isRecordsManySql(q);
     try {

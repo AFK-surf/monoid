@@ -8,7 +8,7 @@ fn flow_decision_row(core : ClientCore, station : String, row : String) -> Unit 
     _ => panic("invalid chat row fixture")
   }
   match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[String] {
-    upsert_chat_in_burst(b, station, payload)
+    upsert_chat_in_burst(b, station, payload, core.station_searches)
   }) {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(error) => panic(error.to_string())

@@ -231,7 +231,7 @@ fn maint_ascii_lower(s : String) -> String {
   sb.to_string()
 }
 
-fn maint_failed(e : shell::ShellError) -> MaintStepped {
+pub fn maint_failed(e : shell::ShellError) -> MaintStepped {
   MaintStepped::Failed(maint_error_kind(e.message))
 }
 
@@ -526,6 +526,11 @@ pub fn maint_trim(db : sql::Sql, b : Option[sql::Budget], pages : Int) -> MaintS
 /// The logs not counted yet counted, `n` rows of one station's a step (account.ts `logBytesTask`, `count_logs_part`).
 pub fn maint_log_bytes(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
   maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { count_logs_part(d, n) }), fn(more : Bool) -> Bool { more })
+}
+
+/// The logs' counts made again once (account.ts `logRecountTask`, `recount_logs`): one step, done.
+pub fn maint_log_recount(db : sql::Sql, b : Option[sql::Budget]) -> MaintStepped {
+  maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] { recount_logs(d) }), fn(_u : Unit) -> Bool { false })
 }
 
 /// Whether any log is left to count (`logsToCount`).

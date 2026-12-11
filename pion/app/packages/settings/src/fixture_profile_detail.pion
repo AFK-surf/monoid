@@ -213,9 +213,11 @@ pub fn profile_models_said(page : Option[codec::Json], params : collections::Ord
   let names = rs_field(profile, "names")
   let makers = rs_field(profile, "makers")
   let rows : Array[codec::Json] = []
+  let mut enabled = 0
   for group in rs_items(profile, "series") {
     for m in strings(Some(group), "models") {
       let name = rs_text(names, m)
+      if !disabled.contains(m) { enabled += 1 }
       rows.push(obj([
         ("id", str(m)), ("name", str(if name == "" { m } else { name })),
         ("maker", str(rs_text(rs_field(makers, m), "id"))), ("series", str(rs_text(Some(group), "name"))),
@@ -244,6 +246,10 @@ pub fn profile_models_said(page : Option[codec::Json], params : collections::Ord
     ("modelsReading", rs_field(profile, "modelsReading").unwrap_or(codec::Json::False)),
     ("modelsSaving", if saving.length() > 0 { codec::Json::True } else { codec::Json::False }),
   ]
+  if start == 0 {
+    fields.push(("enabledCount", codec::Json::Number(enabled.to_double(), None)))
+    fields.push(("totalCount", codec::Json::Number(rows.length().to_double(), None)))
+  }
   if has_more { fields.push(("nextCursor", str(end.to_string()))) }
   Some(obj(fields))
 }

@@ -249,7 +249,7 @@ fn ClientCore::search_out(self : ClientCore, id : Int64, value : base_codec::Jso
   // (what `#foundMessages` reads beyond what it shows: the workspace's members, who said each; made again as they
   // change, its words then of now)
   let said = match self.router.active_sub_topic(id) {
-    Some(t) => base_codec::json_stringify(present::cj_at(self.workspace_doc_json(self.search_scope(t)), "members"))
+    Some(t) => self.workspace_members(self.search_scope(t)).key()
     None => ""
   }
   let mut out = value
@@ -359,7 +359,7 @@ fn ClientCore::search_listed_whole(
   let b = match brief { Some(b) => b; None => return None }
   let ws = self.resolve_station_workspace(station)
   let part = self.overview_part(station, "part").unwrap_or(base_codec::Json::Null)
-  let marks = self.viewer_marks.with_station_slack_users([(station, part)]).with_members(self.live_members(ws))
+  let marks = self.viewer_marks.with_station_slack_users([(station, part)]).with_member_index(self.live_members_index(ws))
   // (what the viewer read of it is kept beside its record: read where the hit did not say it)
   let read = match unread {
     Some(n) => Some(n)

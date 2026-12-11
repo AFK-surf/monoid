@@ -41,7 +41,7 @@ import { Kind, SAMPLE, Tracer, service } from "./trace.ts";
 import { UseCounts, builtSink, type UsageSink } from "./use-counts.ts";
 import { ownBuild } from "./station/oldest.ts";
 import { spent, spentClock, spentSince, sqliteTotalBy, turnBegin, turnEnd } from "./spent.ts";
-import { checkWith, keepVerified } from "./vault/verified.ts";
+import { boundedKept, checkWith, keepVerified } from "./vault/verified.ts";
 import { Wakes, WakingHost } from "./wake.ts";
 import { ofAddress, Workspaces } from "./workspace.ts";
 import { install as installStationCalls } from "./station/calls.ts";
@@ -498,7 +498,7 @@ export class Core {
         return true;
       });
       // (signatures checked once on this device, kept with its own values: vault/verified.ts)
-      keepVerified({ get: (k) => inner.data.device.get("verified", k), put: (k, ok) => void inner.data.device.put("verified", k, ok) });
+      keepVerified(boundedKept({ get: (k) => inner.data.device.get("verified", k), put: (k, ok) => void inner.data.device.put("verified", k, ok), keys: () => inner.data.device.keys("verified") }));
       // (checked by the host's own, where it has one: a native app's shell, libcrux)
       checkWith(inner.host.verify ? (alg, key, signature, message) => inner.host.verify!(alg, key, signature, message) : null);
       // (a device whose prefs say it sends nothing (the settings' switch where the host keeps none of its own: macOS,

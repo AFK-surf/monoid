@@ -1025,6 +1025,8 @@ test("the account detail stays small and the model panel exposes all 334 models 
     t.subscribe(number, topic);
     await t.read(page, number++);
     assert.equal(page.value.profileModelDelta, true, topicKey(topic));
+    assert.equal(page.value.totalCount, cursor === undefined ? catalog.length : undefined);
+    assert.equal(page.value.enabledCount, cursor === undefined ? catalog.length : undefined);
     assert.ok(Buffer.byteLength(JSON.stringify(page.value)) <= 24 * 1024, topicKey(topic));
     for (const item of page.value.items) {
       assert.ok(!seen.has(item.id), item.id);

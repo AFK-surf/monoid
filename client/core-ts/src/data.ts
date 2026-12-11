@@ -10,6 +10,7 @@ import { OVERVIEW_CHAT, OVERVIEW_PROFILED, OVERVIEW_SETTINGS, ROOM_BACK_PAGES } 
 import { CLOSED_JOBS_KEPT } from "./db/jobs.ts";
 import { Maint, type MaintEvent, type Quiet, type Task, errorKind, keptKey, keptOf, specOf } from "./db/maintenance.ts";
 import { AccountDb, LIST_OF, MD_SHOWN_EVERY, foundOf, type ChatFound, type Changes, type Derive, type HeadRow, type ListKind, type LogTable, type MdPut, type MovedTo, type RowChange, frozen } from "./db/account.ts";
+import type { ChatFindHit, ChatFindMaker } from "./db/chat-find.ts";
 import type { SharedMarkKind, SharedMarksSnapshot, SharedMeta, SharedSyncTags } from "./db/chats.ts";
 import type { SyncTagRecord } from "./db/docs.ts";
 import { KEPT as BESIDE, type AnyKept, type Kept, type Maker, type Owner } from "./db/kept.ts";
@@ -40,7 +41,13 @@ import { worded, type SharedSidecar, type Words } from "./chat-row.ts";
 import { rowWords, type Marks as StationMarks } from "./station/rows-made.ts";
 import { ofAddress } from "./workspace.ts";
 import { connectPlatforms } from "./present.ts";
+import { VERIFIED_KEPT_MOST } from "./vault/verified.ts";
 import { glanced } from "./work.ts";
+
+function trimVerified(t: Record<string, unknown>): void {
+  const keys = Object.keys(t);
+  for (let i = 0; i < keys.length - VERIFIED_KEPT_MOST; i++) delete t[keys[i]!];
+}
 
 export { frozen };
 export type { ChatWindowFilter, ListKind, RowChange };
@@ -233,6 +240,7 @@ class Device {
           merged[key] = cur[key];
         }
       }
+      if (table === "verified" && this.#dirty.has("verified")) trimVerified(merged);
       this.#tables.set(table, merged);
     }
     if (this.#dirty.has(table)) Queue.offerUnsafe(this.#writes, table);
@@ -322,6 +330,10 @@ class Device {
             this.#tables.set("auth", merged);
           }
         }
+      }
+      if (table === "verified") {
+        const t = this.#tables.get("verified");
+        if (t) trimVerified(t);
       }
       const seq = this.#tableSeq.get(table) ?? 0;
       const bytes = toJsonBytes(this.#tables.get(table) ?? {});
@@ -3149,6 +3161,236 @@ export class Data {
     return out;
   }
 
+  // ── generic chat-find engine (by words / recent, batch by id, batch by link) ──
+
+  #chatFind: { key: () => string; maker: ChatFindMaker; onSettled: () => void } | null = null;
+
+  /// Register the row maker and key for `chat_find` derivation; schedules `chat.find` on any already-open DB with rows left.
+  setChatFindMaker(key: () => string, maker: ChatFindMaker, onSettled: () => void): void {
+    this.#chatFind = { key, maker, onSettled };
+    const k = key();
+    for (const db of this.#dbs.values()) {
+      if (!db.readOnly && db.chatFind.hasLeft(db.sql, k)) {
+        this.maintain(db, db.chatFindTask(key, maker, onSettled));
+      }
+    }
+  }
+
+  #settleChatFind(db: AccountDb): { key: string; reading: boolean } | null {
+    const cf = this.#chatFind;
+    if (cf === null) return null;
+    const key = cf.key();
+    const left = db.chatFindSettle(key, cf.maker);
+    if (left) this.maintain(db, db.chatFindTask(cf.key, cf.maker, cf.onSettled));
+    return { key, reading: left };
+  }
+
+  /// Entry 1 (by words): ranked search over `chat_find` for `briefs`' stations, bounded by `limit`.
+  chatFindRanked(
+    briefs: readonly { address: string; name: string }[],
+    words: readonly string[],
+    exclude: string,
+    limit: number,
+    picker: boolean,
+    opened: readonly (readonly [string, string])[],
+    extraLeaveOut = 0,
+  ): { hits: ChatFindHit[]; reading: boolean } {
+    if (briefs.length === 0 || limit <= 0) return { hits: [], reading: false };
+    const byDb = new Map<AccountDb, { address: string; name: string }[]>();
+    for (const b of briefs) {
+      this.#readQuery({ topic: "chatRows", station: b.address });
+      const db = this.of(b.address);
+      if (db === undefined) continue;
+      let xs = byDb.get(db);
+      if (xs === undefined) {
+        xs = [];
+        byDb.set(db, xs);
+      }
+      xs.push(b);
+    }
+    let reading = false;
+    const hits: ChatFindHit[] = [];
+    for (const [db, dbBriefs] of byDb) {
+      const settled = this.#settleChatFind(db);
+      if (settled === null) continue;
+      if (settled.reading) reading = true;
+      for (const h of db.chatFind.ranked(
+        db.sql,
+        settled.key,
+        dbBriefs,
+        words,
+        exclude,
+        limit,
+        picker,
+        opened,
+        extraLeaveOut,
+        (st, id) => db.chatCached(st, id),
+        (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+      )) {
+        hits.push(h);
+      }
+    }
+    return { hits, reading };
+  }
+
+  /// Entry 1 (outside workspaces): bounded title-only search over `chat_find` for another workspace's stations.
+  chatFindOutside(
+    briefs: readonly { address: string; name: string }[],
+    words: readonly string[],
+    limit: number,
+    wsScope: string,
+    opened: readonly (readonly [string, string])[],
+  ): { shared: ChatFindHit[]; rest: ChatFindHit[]; reading: boolean } {
+    if (briefs.length === 0 || words.length === 0 || limit <= 0) return { shared: [], rest: [], reading: false };
+    const byDb = new Map<AccountDb, { address: string; name: string }[]>();
+    for (const b of briefs) {
+      this.#readQuery({ topic: "chatRows", station: b.address });
+      const db = this.of(b.address);
+      if (db === undefined) continue;
+      let xs = byDb.get(db);
+      if (xs === undefined) {
+        xs = [];
+        byDb.set(db, xs);
+      }
+      xs.push(b);
+    }
+    let reading = false;
+    const shared: ChatFindHit[] = [];
+    const rest: ChatFindHit[] = [];
+    for (const [db, dbBriefs] of byDb) {
+      const settled = this.#settleChatFind(db);
+      if (settled === null) continue;
+      if (settled.reading) reading = true;
+      const r = db.chatFind.outside(
+        db.sql,
+        settled.key,
+        dbBriefs,
+        words,
+        limit,
+        wsScope,
+        opened,
+        (st, id) => db.chatCached(st, id),
+        (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+      );
+      for (const h of r.shared) shared.push(h);
+      for (const h of r.rest) rest.push(h);
+    }
+    return { shared, rest, reading };
+  }
+
+  /// Entry 1 (recent / empty query): top `limit` chats in `last_active DESC` order leaving out `leaveOut` flags.
+  chatFindRecent(
+    stations: readonly string[],
+    exclude: string,
+    leaveOut: number,
+    limit: number,
+    opened: readonly (readonly [string, string])[] = [],
+  ): { hits: ChatFindHit[]; reading: boolean } {
+    if (stations.length === 0 || limit <= 0) return { hits: [], reading: false };
+    const byDb = new Map<AccountDb, string[]>();
+    for (const st of stations) {
+      this.#readQuery({ topic: "chatRows", station: st });
+      const db = this.of(st);
+      if (db === undefined) continue;
+      let xs = byDb.get(db);
+      if (xs === undefined) {
+        xs = [];
+        byDb.set(db, xs);
+      }
+      xs.push(st);
+    }
+    let reading = false;
+    const hits: ChatFindHit[] = [];
+    for (const [db, dbStations] of byDb) {
+      const settled = this.#settleChatFind(db);
+      if (settled === null) continue;
+      if (settled.reading) reading = true;
+      for (const h of db.chatFind.recent(
+        db.sql,
+        settled.key,
+        dbStations,
+        exclude,
+        leaveOut,
+        limit,
+        opened,
+        (st, id) => db.chatCached(st, id),
+        (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+      )) {
+        hits.push(h);
+      }
+    }
+    return { hits, reading };
+  }
+
+  /// Entry 2 (batch lookup by id): resolve many `(station, id)` pairs in one batched statement (`chatNamedMany`),
+  /// optionally falling back to `chatForSession` for secondary-agent session keys (`includeAgent`).
+  chatFindByIds(
+    targets: readonly (readonly [station: string, id: string])[],
+    opts?: { archivedRecords?: boolean; columnsOnly?: boolean; includeAgent?: boolean },
+  ): Map<string, { id: string; title: string | null; thread: number | undefined; archived: boolean; archivedMark: boolean; row?: unknown }> {
+    const out = new Map<string, { id: string; title: string | null; thread: number | undefined; archived: boolean; archivedMark: boolean; row?: unknown }>();
+    if (targets.length === 0) return out;
+    if (opts?.columnsOnly === true) {
+      const linked = this.chatLinkedMany(targets);
+      for (const [k, v] of linked) out.set(k, v);
+    } else {
+      const named = this.chatNamedMany(targets, { archivedRecords: opts?.archivedRecords ?? false });
+      for (const [k, v] of named) {
+        const raw = v.row as Record<string, unknown> | undefined;
+        out.set(k, {
+          id: v.id,
+          title: typeof raw?.title === "string" ? raw.title : v.title,
+          thread: typeof raw?.thread === "number" ? raw.thread : (v.thread ?? undefined),
+          archived: v.archived,
+          archivedMark: v.archived,
+          row: v.row,
+        });
+      }
+    }
+    if (opts?.includeAgent === true) {
+      for (const [st, id] of targets) {
+        const k = `${st}\u0001${id}`;
+        if (out.has(k)) continue;
+        const row = this.chatForSession(st, id) as Record<string, unknown> | undefined;
+        if (row !== undefined) {
+          out.set(k, {
+            id: typeof row.id === "string" ? row.id : id,
+            title: typeof row.title === "string" ? row.title : null,
+            thread: typeof row.thread === "number" ? row.thread : undefined,
+            archived: row.archived === true,
+            archivedMark: row.archived === true,
+            row,
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  /// Entry 3 (batch lookup by link): parse links via `parse`, batch-resolve via `chatFindByIds`, keyed by original link.
+  chatFindByLinks(
+    links: readonly string[],
+    parse: (link: string) => { station: string; id: string } | null,
+    opts?: { archivedRecords?: boolean; columnsOnly?: boolean; includeAgent?: boolean },
+  ): Map<string, { id: string; title: string | null; thread: number | undefined; archived: boolean; archivedMark: boolean; row?: unknown }> {
+    const out = new Map<string, { id: string; title: string | null; thread: number | undefined; archived: boolean; archivedMark: boolean; row?: unknown }>();
+    const parsed: [string, string, string][] = [];
+    const targets: [string, string][] = [];
+    for (const link of links) {
+      const p = parse(link);
+      if (p === null) continue;
+      parsed.push([link, p.station, p.id]);
+      targets.push([p.station, p.id]);
+    }
+    if (targets.length === 0) return out;
+    const found = this.chatFindByIds(targets, opts);
+    for (const [link, st, id] of parsed) {
+      const hit = found.get(`${st}\u0001${id}`);
+      if (hit !== undefined) out.set(link, hit);
+    }
+    return out;
+  }
+
   /// The chat a job's session is in (its job's row names none): the one its link names (as chatTitled finds it), else
   /// the first listed it is among the agents of (`chat_agent`: a chat's second agent's task); its id, its title,
   /// whether it is archived and the viewer's own, of their columns, no record read.
@@ -3624,7 +3866,13 @@ export class Data {
       },
     );
     this.#maints.set(db, maint);
-    for (const task of db.maintTasks()) maint.add(task);
+    for (const task of db.maintTasks()) {
+      if (task.name === "chat.find" && this.#chatFind !== null) continue;
+      maint.add(task);
+    }
+    if (this.#chatFind !== null && !db.readOnly && db.chatFind.hasLeft(db.sql, this.#chatFind.key())) {
+      maint.add(db.chatFindTask(this.#chatFind.key, this.#chatFind.maker, this.#chatFind.onSettled));
+    }
     this.#prune(db, maint);
     maint.add(db.vacuumTask());
     maint.add(db.trimTask(1));
@@ -3674,6 +3922,7 @@ export class Data {
     const maint = this.#maints.get(db);
     if (db.readOnly || maint === undefined || maint.has("room.keep") || db.used() <= this.#cap()) return;
     // (the transcripts' counts made first where they are not yet: what the room reads)
+    this.#recount(db, maint);
     if (!db.transcriptsCounted()) maint.add(db.logBytesTask());
     let left: number | null | undefined;
     const gone = new Set<string>();
@@ -3766,9 +4015,22 @@ export class Data {
   /// Resolves once every open database's logs are counted (`log.bytes`: `cache.usage`).
   logsCounted(): Effect.Effect<void> {
     return Effect.suspend(() => {
-      for (const db of this.#dbs.values()) this.#maints.get(db)?.add(db.logBytesTask());
+      for (const db of this.#dbs.values()) {
+        const maint = this.#maints.get(db);
+        if (maint === undefined) continue;
+        this.#recount(db, maint);
+        maint.add(db.logBytesTask());
+      }
       return this.#maintUntil(["log.bytes"]);
     });
+  }
+
+  /// The logs' counts made again once first where they may have been kept short (`log.bytes:again`: schema.ts
+  /// `recountLogs`), looked at only as they are first read (`cache.usage`, the room), never as the database opens;
+  /// counted anew after (`log.bytes`), registered as it ends, so that what waits on `log.bytes` waits on both.
+  #recount(db: AccountDb, maint: Maint): void {
+    const task = db.logRecountTask();
+    if (task !== null) maint.add({ ...task, ended: () => maint.add(db.logBytesTask()) });
   }
 
   putSummary(station: string, summary: unknown): boolean {

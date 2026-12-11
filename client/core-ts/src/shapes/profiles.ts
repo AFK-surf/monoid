@@ -505,6 +505,8 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
   ProfileModels: struct([
     ["state", "String"],
     ["items", vec("ProfileModel"), { default: true }],
+    ["enabledCount", opt("u32"), { doc: "Enabled models in the full catalog. Present on the first page." }],
+    ["totalCount", opt("u32"), { doc: "Models in the full catalog. Present on the first page." }],
     ["nextCursor", opt("String")],
     ["hasMore", "bool", { default: true }],
     ["profileModelDelta", "bool", { default: true }],
