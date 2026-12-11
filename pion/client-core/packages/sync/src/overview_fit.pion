@@ -1,4 +1,5 @@
 import "base_codec"
+import "protocol"
 import "sql"
 import "store"
 import "present"
@@ -279,6 +280,10 @@ pub struct OverviewCache {
   model : Map[String, Option[base_codec::Json]]
   agent : Map[String, Option[base_codec::Json]]
   connects : Map[String, Option[base_codec::Json]]
+  /// The `stations` topic as one evaluation reads it, by scope (`choose_stations_answer`): made once a scope.
+  stations_answers : Map[String, Option[protocol::CoreEvent]]
+  /// The account's `/v1/me` record as one evaluation reads it (`me_doc`): parsed once.
+  mut me_doc : Option[Option[base_codec::Json]]
   profiled_shown : Map[String, OverviewProfiledShown]
   mut borrow_db_id : Int
   mut borrow_st_gen : Int64
@@ -293,6 +298,9 @@ pub struct OverviewCache {
   pub mut new_chat_runs : Int
   pub mut station_part_runs : Int
   pub mut agent_card_runs : Int
+  pub mut overview_bytes_read : Int
+  pub mut station_rows_made : Int
+  pub mut stations_runs : Int
 }
 
 pub fn OverviewCache::new() -> OverviewCache {
@@ -308,6 +316,8 @@ pub fn OverviewCache::new() -> OverviewCache {
     model: Map::new(),
     agent: Map::new(),
     connects: Map::new(),
+    stations_answers: Map::new(),
+    me_doc: None,
     profiled_shown: Map::new(),
     borrow_db_id: -1,
     borrow_st_gen: -1L,
@@ -322,6 +332,9 @@ pub fn OverviewCache::new() -> OverviewCache {
     new_chat_runs: 0,
     station_part_runs: 0,
     agent_card_runs: 0,
+    overview_bytes_read: 0,
+    station_rows_made: 0,
+    stations_runs: 0,
   }
 }
 
@@ -331,6 +344,8 @@ pub fn OverviewCache::clear_transient(self : OverviewCache) -> Unit {
   self.model.clear()
   self.agent.clear()
   self.connects.clear()
+  self.stations_answers.clear()
+  self.me_doc = None
 }
 
 pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
@@ -348,6 +363,9 @@ pub fn OverviewCache::reset_counters(self : OverviewCache) -> Unit {
   self.new_chat_runs = 0
   self.station_part_runs = 0
   self.agent_card_runs = 0
+  self.overview_bytes_read = 0
+  self.station_rows_made = 0
+  self.stations_runs = 0
 }
 
 pub fn OverviewCache::drop_station(self : OverviewCache, station : String) -> Unit {
@@ -411,6 +429,48 @@ pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String
   }
 }
 
+/// The `stations` topic of `scope` as a model's choice reads it (`choose_rows`): made once within an active read scope
+/// (`newChat` reads it for the stations up, the one kept, the ones lending and the presets' station names: one making,
+/// not four).
+fn ClientCore::choose_stations_answer(self : ClientCore, scope_ws : String) -> Option[protocol::CoreEvent] {
+  self.sync_overview_cache()
+  let scoped = self.overview_cache.scope_depth > 0
+  if scoped {
+    match self.overview_cache.stations_answers.get(scope_ws) {
+      Some(cached) => return cached
+      None => ()
+    }
+  }
+  let topic = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(scope_ws))] }
+  let made = match self.answer_stations_topic(0L, topic, self.choose_host()) {
+    // (each row with what a model's choice reads of its overview where it does not say it: `choose_rows`)
+    Some(protocol::CoreEvent::Value(i, v, x)) => Some(protocol::CoreEvent::Value(i, base_codec::json_arr(self.choose_rows(present::cj_arr_of(v))), x))
+    other => other
+  }
+  // (making it may keep a station's missing fit, a write: what is held is of the database as it stands after)
+  self.sync_overview_cache()
+  if scoped {
+    self.overview_cache.stations_answers.set(scope_ws, made)
+  }
+  made
+}
+
+/// The account's `/v1/me` record (none where none is kept or it is not JSON), parsed once within an active read scope.
+fn ClientCore::me_doc(self : ClientCore) -> Option[base_codec::Json] {
+  self.sync_overview_cache()
+  if self.overview_cache.scope_depth > 0 {
+    match self.overview_cache.me_doc {
+      Some(cached) => return cached
+      None => ()
+    }
+  }
+  let doc = account_doc_json(self.db, "me")
+  if self.overview_cache.scope_depth > 0 {
+    self.overview_cache.me_doc = Some(doc)
+  }
+  doc
+}
+
 /// Raw persisted overview for `station`, cached in memory within an active read scope.
 pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> Option[base_codec::Json] {
   self.sync_overview_cache()
@@ -425,6 +485,7 @@ pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> O
     match base_codec::json_parse(row.json) {
       base_codec::JsonParseResult::Ok(j) => if present::cj_is_obj(j) {
         self.overview_cache.overviews_read += 1
+        self.overview_cache.overview_bytes_read += row.json.length()
         Some(j)
       } else {
         None

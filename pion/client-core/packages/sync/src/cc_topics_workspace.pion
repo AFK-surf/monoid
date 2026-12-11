@@ -110,7 +110,11 @@ fn ClientCore::evaluate_workspace_topic(self : ClientCore, id : Int64, topic : p
 
 /// The `stations` topic.
 fn ClientCore::evaluate_stations_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  self.answer_stations_topic(id, topic, self.own_topic_host())
+  self.overview_cache.stations_runs += 1
+  // (its workspace's record and the account's `/v1/me` parsed once for every row, not once a row)
+  self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
+    self.workspace_docs_while(fn() -> Option[protocol::CoreEvent] { self.answer_stations_topic(id, topic, self.own_topic_host()) })
+  })
 }
 
 /// The `stations` topic (`views.ts` `#stationsOf(scope, "row")`): the workspace's stations as the cloud lists them
@@ -161,6 +165,7 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
     if !self.can_read_station(address) {
       continue
     }
+    self.overview_cache.station_rows_made += 1
     let (state, _, cause) = self.station_link_of(address)
     let (host_shaped, host_unreadable, way) = self.host_page_parts(address)
     let host_none = present::cj_none(host_shaped)

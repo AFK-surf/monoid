@@ -823,7 +823,10 @@ fn ClientCore::evaluate_new_chat_topic(self : ClientCore, id : Int64, topic : pr
     return Some(protocol::CoreEvent::Waiting(id))
   }
   self.overview_cache.new_chat_runs += 1
+  // (its workspace's record parsed once, and its stations' rows made once, for the whole page)
   self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
-    Some(protocol::CoreEvent::Value(id, present::as_shaped("NewChatView", present::present_times(self.choose_new_chat(scope_ws), self.station_clock()), tolerant=true), None))
+    self.workspace_docs_while(fn() -> Option[protocol::CoreEvent] {
+      Some(protocol::CoreEvent::Value(id, present::as_shaped("NewChatView", present::present_times(self.choose_new_chat(scope_ws), self.station_clock()), tolerant=true), None))
+    })
   })
 }

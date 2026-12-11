@@ -484,7 +484,7 @@ pub fn ClientCore::host_silent(self : ClientCore, st : String, online : Bool, ho
 /// `views.ts` `relayName`: a relay's name as `/v1/me` names its address, by its host (of the account mounted: this
 /// core holds no other's records).
 fn ClientCore::relay_name(self : ClientCore, host : String) -> Option[String] {
-  let me = match account_doc_json(self.db, "me") {
+  let me = match self.me_doc() {
     Some(m) => m
     None => return None
   }
