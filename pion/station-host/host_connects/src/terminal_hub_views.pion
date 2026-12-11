@@ -132,10 +132,37 @@ fn let_go_behind_lookers(t : ManagedTerminal) -> Unit {
   }
 }
 
+// Whether a view holding `queued` bytes is behind: past the bound by what it holds apart from the last screen given
+// it, as much of that screen as it has not taken yet (it takes in order: what it has taken is `sent_total - queued`).
+// A screen larger than the bound alone, on a terminal printing on, would otherwise put the view behind at once.
+fn view_behind(queued : Int, sent_total : Int64, screen_end : Int64, screen_len : Int) -> Bool {
+  let taken = sent_total - queued.to_int64()
+  let screen_start = screen_end - screen_len.to_int64()
+  let screen_left = if taken >= screen_end {
+    0L
+  } else if taken <= screen_start {
+    screen_len.to_int64()
+  } else {
+    screen_end - taken
+  }
+  queued.to_int64() - screen_left > TERM_VIEW_MAX_BYTES.to_int64()
+}
+
+// Counts a frame given a view (its mailbox took it).
+fn count_given(v : TermView, frame : String) -> Unit {
+  let n = frame.length()
+  if n == 0 { return }
+  let _ = v.queued_bytes.fetch_add(n)
+  v.sent_total = v.sent_total + n.to_int64()
+  if frame.code_unit_at(0) == TERM_KIND_SCREEN {
+    v.screen_end = v.sent_total
+    v.screen_len = n
+  }
+}
+
 fn send_view_nb(t : ManagedTerminal, v : TermView, frame : String) -> Unit {
   if v.lagging { return }
-  let n = frame.length()
-  if n > 0 && v.queued_bytes.load() > TERM_VIEW_MAX_BYTES {
+  if frame.length() > 0 && view_behind(v.queued_bytes.load(), v.sent_total, v.screen_end, v.screen_len) {
     fall_behind(t, v)
     return
   }
@@ -143,9 +170,7 @@ fn send_view_nb(t : ManagedTerminal, v : TermView, frame : String) -> Unit {
     fall_behind(t, v)
     return
   }
-  if n > 0 {
-    let _ = v.queued_bytes.fetch_add(n)
-  }
+  count_given(v, frame)
 }
 
 // The terminal is over (ended, or its runner let go): every view is told now, past its bound and whether behind or
@@ -165,7 +190,7 @@ fn tell_over(t : ManagedTerminal, with_state : Bool, close : Bool = true) -> Uni
     for f in frames {
       if !v.lagging {
         if v.out_box.try_send(f) {
-          if f.length() > 0 { let _ = v.queued_bytes.fetch_add(f.length()) }
+          count_given(v, f)
         } else {
           fall_behind(t, v)
         }
@@ -216,6 +241,77 @@ fn request_screen_for(t : ManagedTerminal, v : TermView) -> Unit {
       v.want_screen_gen = -1
     }
   }
+}
+
+// Asks the runner once more for a screen where a view waits for one newer than the answer just come (a resize while
+// it was asked), never again for the one answered.
+fn ask_newer_screen(t : ManagedTerminal, resp_gen : Int) -> Unit {
+  let mut newer = false
+  for v in t.views {
+    if v.want_screen_gen > resp_gen { newer = true }
+  }
+  if newer && !t.ended && !t.detached {
+    t.screen_inflight = true
+    t.screen_req_gen = t.screen_gen
+    if !send_runner_tx(t, RunnerTx::Screen) {
+      t.screen_inflight = false
+    }
+  }
+}
+
+// The runner's screen came: each view waiting for this generation or an older one is given it and what came since;
+// one waiting for a newer is asked for again. Says whether the terminal's size changed (from the screen's own, as
+// `station/src/terminals/terminals.ts:269-272`, e.g. after a station restart).
+fn screen_given(t : ManagedTerminal, at : Int64, data : String, cols : Int, rows : Int) -> Bool {
+  t.screen_inflight = false
+  let resp_gen = t.screen_req_gen
+  let mut resized = false
+  if resp_gen == t.screen_gen && valid_terminal_size(cols, rows) && (cols != t.cols || rows != t.rows) {
+    t.cols = cols
+    t.rows = rows
+    broadcast_state(t)
+    resized = true
+  }
+  for v in t.views {
+    if v.want_screen_gen >= 0 && v.want_screen_gen <= resp_gen {
+      v.want_screen_gen = -1
+      v.shown_at = at
+      send_view_nb(t, v, encode_terminal_frame(TERM_KIND_SCREEN, data))
+      for item in v.pending {
+        let (p_at, p_data) = item
+        match past_screen(p_at, p_data, at) {
+          Some(chunk) if chunk.length() > 0 => {
+            send_view_nb(t, v, encode_terminal_frame(TERM_KIND_OUT, chunk))
+          }
+          _ => ()
+        }
+      }
+      v.pending.clear()
+    }
+  }
+  ask_newer_screen(t, resp_gen)
+  resized
+}
+
+// The runner could not give the screen asked (an error, or a line past `TERM_RUNNER_LINE_MAX`): each view waiting for
+// that generation or an older one is given what came meanwhile instead, never asked again for it; one waiting for a
+// newer (a resize while it was asked) is asked for once more, as a screen given would.
+fn screen_refused(t : ManagedTerminal) -> Unit {
+  t.screen_inflight = false
+  let resp_gen = t.screen_req_gen
+  for v in t.views {
+    if v.want_screen_gen >= 0 && v.want_screen_gen <= resp_gen {
+      v.want_screen_gen = -1
+      for item in v.pending {
+        let (_, p_data) = item
+        if p_data.length() > 0 {
+          send_view_nb(t, v, encode_terminal_frame(TERM_KIND_OUT, p_data))
+        }
+      }
+      v.pending.clear()
+    }
+  }
+  ask_newer_screen(t, resp_gen)
 }
 
 fn refresh_other_screens(t : ManagedTerminal, skip_view : Int) -> Unit {

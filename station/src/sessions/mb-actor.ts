@@ -582,6 +582,9 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
     kind: (error as Error)?.constructor?.name ?? "Error",
     // (given up, and why: the program's own `openAbort` `open_abort_reason`)
     ...(error instanceof OpenAborted ? { openAbort: error.why } : {}),
+    // (its process did not reach its model service as it opened, agy.ts `AgyUnreached`: the program waits on that
+    // service as for a turn that could not reach it, `rpc_open_k` `unreached`)
+    ...((error as { unreached?: unknown } | null)?.unreached === true ? { unreached: true } : {}),
     // (a login over, and on which profile where known: the program goes on on another profile, as after a turn
     // refused `open_over`)
     ...(error instanceof RenewRefused || error instanceof ShareNotLent ? { auth: true, ...(error.profileId ? { authProfile: error.profileId } : {}) } : {}),

@@ -189,6 +189,12 @@ pub struct Actor {
   pub mut open_retries : Int
   /// When the startup that timed out is tried again (`open_retry` armed), for a handover's snapshot.
   pub mut open_retry_at : Double
+  /// Startups that failed and were left to be tried again by themselves, counted for good: a kick heard before the
+  /// last of them (one queued while it opened) waits on that try rather than starting it again at once.
+  pub mut open_fails : Int
+  /// It tries its runtime's model again now, as the startup it waited to try again (`fire_open_retry_k`): until that
+  /// startup is under way or ended, the others waiting on that model wait on it (`net_probe_busy`).
+  pub mut net_trying : Bool
   pub mut tools_lost : Option[String]
   pub mut tools_lost_heard : Option[Double]
   pub mut tools_restarts : Int
@@ -761,6 +767,8 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         net_words: "",
         open_retries: 0,
         open_retry_at: 0.0,
+        open_fails: 0,
+        net_trying: false,
         tools_lost: None,
         tools_lost_heard: None,
         tools_restarts: 0,
