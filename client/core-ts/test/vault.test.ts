@@ -3861,6 +3861,114 @@ test("personal pairing hands over personal vault master key in one biometric pro
   }
 });
 
+// The production case of 2026-12-08: the trusted device's person got through its prompt 216 s after the code checked,
+// the new device's try long over (PAIR_ASK_MS + PAIR_SIGNED_MS), so no answer carried the vault's key. The new device
+// kept the root said (personal-lock.ts `noteJoinRoot`), joins as the cloud tells the lock moved, and the vault's key the
+// trusted device sealed to it (`Vaults.handover`, `spreadAll`) comes from the station: keyed, with no click.
+test("signed on 216 s after the code checked, the try over: the new device joins as told and its vault comes keyed from the station", async () => {
+  const st = fakeStation();
+  const personalCloud: { entries: Entry[] } = { entries: [] };
+  const D1 = "55".repeat(32);
+  const D2 = "66".repeat(32);
+  const makeDevice = async (devId: string) => {
+    const s = await started(undefined, 0, undefined, (x) => {
+      x.host.appKeys = true;
+      stationReplies(x.host, (req) => {
+        if (req.url.includes("/v1/me/personal-lock")) {
+          if (req.method === "GET") return { entries: personalCloud.entries };
+          const body = req.body ? JSON.parse(new TextDecoder().decode(req.body)) : {};
+          const incoming = Array.isArray(body.entries) ? (body.entries as Entry[]) : [];
+          for (const e of incoming) if (e.seq === personalCloud.entries.length) personalCloud.entries = [...personalCloud.entries, e];
+          return { entries: personalCloud.entries };
+        }
+        return st.reply(req);
+      });
+    });
+    s.core.inner.mesh = () => withoutMesh(devId);
+    const ui = s.core.connect();
+    let reqId = 100;
+    const ask = async (callName: string, params: Record<string, unknown> = {}) => {
+      const id = ++reqId;
+      s.host.takeEmitted();
+      call(s.core, ui, id, callName, { workspace: "ws", ...params });
+      let found: any = undefined;
+      for (let i = 0; i < 60 && found === undefined; i++) {
+        await s.host.time.pass(50);
+        for (const [, m] of s.host.takeEmitted()) {
+          const rec = m as any;
+          if (rec.id === id && ("ok" in rec || "error" in rec)) found = rec;
+        }
+      }
+      assert.ok(found !== undefined, `${callName}: no answer`);
+      assert.equal(found.error, undefined, `${callName}: ${JSON.stringify(found.error)}`);
+      return found.ok as any;
+    };
+    return { ...s, ask };
+  };
+  const d1 = await makeDevice(D1);
+  const { made } = await d1.ask("vault.setup", {});
+  const { id: itemId } = await d1.ask("vault.putItem", {
+    vault: made,
+    plain: { kind: "token", name: "LateSecret", fields: { value: "sk_late_secret" } },
+    listing: { name: "LateSecret", kind: "token", modes: ["env"], hosts: [] },
+  });
+  await d1.ask("vault.lock", {});
+  const d2 = await makeDevice(D2);
+  await runOn(d2.host, d2.core.inner, d2.core.inner.adb.personal().refresh("s1"));
+  assert.equal(d2.core.inner.adb.personal().standing("s1"), "outside");
+  // (d1's person takes 216.5 s to get through the prompt the approval asks)
+  const getMany = d1.host.secureGetMany!;
+  d1.host.secureGetMany = (keys, opts) => Effect.andThen(Effect.sleep(216_500), getMany(keys, opts));
+  const origOpen = dialer.open;
+  dialer.open = (_inner, id) => Effect.suspend(() => {
+    if (id !== D1) return Effect.fail(new CoreError("pair", "wrong peer"));
+    const [trusted, phone] = duplexPipe();
+    d1.core.inner.runner.fork(serveTrusted(d1.core.inner, D2, D1, trusted));
+    return Effect.succeed(phone);
+  });
+  try {
+    await runOn(d2.host, d2.core.inner, personalBegin(d2.core.inner, ["s1"]));
+    await d2.host.time.pass(200);
+    await d1.host.time.pass(200);
+    const code = pairs.shown(d1.core.inner)[0]!.code as string;
+    let done: any = null;
+    d2.core.inner.runner.fork(Effect.match(personalProve(d2.core.inner, code), {
+      onSuccess: (ok) => void (done = { ok }),
+      onFailure: (error) => void (done = { error }),
+    }));
+    for (let i = 0; i < 400 && done === null; i++) {
+      await d1.host.time.pass(500);
+      await d2.host.time.pass(500);
+    }
+    assert.equal(done?.error?.code, "pair_ended", "the try ends before the approval comes");
+    assert.equal(done.error.message, t("core-misc.lock.pairSignLater"), "said to wait, not to ask again");
+    assert.equal(d2.core.inner.adb.personal().standing("s1"), "outside");
+    // (d1's person gets through: the device is put on the lock and the vault sealed to it, the line long gone)
+    const before = personalCloud.entries.length;
+    for (let i = 0; i < 300 && personalCloud.entries.length === before; i++) {
+      await d1.host.time.pass(1000);
+      await d2.host.time.pass(1000);
+    }
+    assert.equal(personalCloud.entries.length, before + 1, "the approval signed one entry");
+    await d1.host.time.pass(500);
+    // (the cloud tells d2 the lock moved, as `/v1/events` does)
+    const last = personalCloud.entries[personalCloud.entries.length - 1]!;
+    d2.core.inner.adb.personal().cloudNotified("s1", { seq: last.seq, hash: entryHash(last), genesis: entryHash(personalCloud.entries[0]!) });
+    await d2.host.time.pass(500);
+    assert.equal(d2.core.inner.adb.personal().standing("s1"), "member", "joined as told");
+    await d2.host.time.pass(1000);
+    const view2 = vaultsView(d2.core.inner, "ws") as any;
+    assert.equal(view2.vaults.length, 1, "d2 sees the vault");
+    assert.equal(view2.vaults[0].keyed, true, "keyed from the station, no click");
+    const opened = await d2.ask("vault.open", { item: itemId });
+    assert.equal(opened.plain.fields.value, "sk_late_secret");
+  } finally {
+    dialer.open = origOpen;
+    d1.core.close();
+    d2.core.close();
+  }
+});
+
 test("backwards compatibility: legacy new device hello without boxCerts pairs normally without reading BOX_KEY", async () => {
   const st = fakeStation();
   const personalCloud: { entries: Entry[] } = { entries: [] };
