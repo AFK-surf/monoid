@@ -205,10 +205,19 @@ if [ -z "$RT" ]; then
   [ -f "$RT_SRC" ] || [ ! -f "$PIONC_REAL_DIR/../share/pion/runtime/pion_rt.c" ] || RT_SRC="$PIONC_REAL_DIR/../share/pion/runtime/pion_rt.c"
   if [ -f "$RT_SRC" ]; then
     case "$PLATFORM" in windows) RT="$WORK/pion_rt.obj" ;; *) RT="$WORK/pion_rt.o" ;; esac
+    # PROBE: instrument pion_rt.c to trap double-free / freelist corruption on class 5
+    RT_BUILD="$RT_SRC"
+    RT_INC=""
+    if [ "$PLATFORM" = windows ] && [ -f "$REPO_ROOT/probe-inst-rt.py" ]; then
+      cp "$RT_SRC" "$WORK/pion_rt_inst.c"
+      python "$REPO_ROOT/probe-inst-rt.py" "$WORK/pion_rt_inst.c"
+      RT_BUILD="$WORK/pion_rt_inst.c"
+      RT_INC="-I$(dirname "$RT_SRC")"
+    fi
     # -O3, not build-runtime.sh's -O2/-Os: that one holds libpionrt.a under its 64 KB gate, which an app's runtime is not
     # bound by, and the hot paths (RC, allocation, maps, array pushes) carry no PION_MINSIZE to keep them small.
     # shellcheck disable=SC2086 # CC_CMD is a command and its flags
-    $CC_CMD -O3 ${PION_RT_CFLAGS:-} -c "$RT_SRC" -o "$RT" > "$WORK/pion_rt.log" 2>&1 &
+    $CC_CMD -O3 ${PION_RT_CFLAGS:-} $RT_INC -c "$RT_BUILD" -o "$RT" > "$WORK/pion_rt.log" 2>&1 &
     PID_RT=$!
   elif [ "$PLATFORM" = macos ] && [ -f "$PIONC_REAL_DIR/libpionrt.a" ]; then
     RT="$PIONC_REAL_DIR/libpionrt.a"
