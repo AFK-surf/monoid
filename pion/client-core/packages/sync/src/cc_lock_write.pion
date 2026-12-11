@@ -64,9 +64,6 @@ struct LockWrites {
   reads : Map[String, LockReadPart]
   // (how far the cloud's lock went as each workspace's view said it last, read for: `readSaid`'s `readAt`)
   said_read : Map[String, String]
-  // (workspaces whose view is read again after the cloud asked to wait, `readSaid`'s `again`: one at a time each)
-  said_again : Map[String, Int]
-  mut said_seq : Int
   // the workspaces whose `moved` is being signed here by itself (`moving`, `movedBySelf`): one at a time each
   moving : Map[String, Bool]
   // in-flight `bindPerson` / `keepToPerson` dedup sets (`views/lock.ts` `binding`, `keeping`)
@@ -126,8 +123,6 @@ fn LockWrites::new() -> LockWrites {
     verified: vault_core::VerifiedCache::new(),
     reads: Map::new(),
     said_read: Map::new(),
-    said_again: Map::new(),
-    said_seq: 0,
     moving: Map::new(),
     binding: Map::new(),
     keeping: Map::new(),
@@ -174,7 +169,6 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.seen_of.clear()
   self.reads.clear()
   self.said_read.clear()
-  self.said_again.clear()
   self.moving.clear()
   self.delivering.clear()
   self.binding.clear()

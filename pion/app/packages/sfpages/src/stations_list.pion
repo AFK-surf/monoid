@@ -80,6 +80,8 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
   let rig_lit = sf::CardRowLit::new()
   let device_lit = sf::CardRowLit::new()
   let add = fn() { settings::place_action(core, here(), "stations") is Some(_) }
+  // (no ＋ over the page that adds the first itself)
+  let plus = fn() { add() && !settings::stations_first_here(core, here()) }
   let adding = fn(at : view::View) {
     match settings::place_action(core, signals::untracked(here), "stations") {
       Some(run) => run(.Node(at))
@@ -99,10 +101,10 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
   }
   let label = fn() { sf::t("android-misc.bar.action.stations") }
   let actions = fn(l : view::View) {
-    l.show(fn() { add() && !frame().named }, fn(a) { sf::page_add_node(a, label, adding, loc="src/sfpages/stations_list.pion@stillfail") }, loc="src/sfpages/stations_list.pion@stillfail")
+    l.show(fn() { plus() && !frame().named }, fn(a) { sf::page_add_node(a, label, adding, loc="src/sfpages/stations_list.pion@stillfail") }, loc="src/sfpages/stations_list.pion@stillfail")
   }
   match bar_actions {
-    Some(f) => f(fn(l) { l.show(add, fn(a) { sf::page_add_node(a, label, adding, loc="src/sfpages/stations_list.pion@stillfail") }, loc="src/sfpages/stations_list.pion@stillfail") }, fn(_) { sf::button_height() })
+    Some(f) => f(fn(l) { l.show(plus, fn(a) { sf::page_add_node(a, label, adding, loc="src/sfpages/stations_list.pion@stillfail") }, loc="src/sfpages/stations_list.pion@stillfail") }, fn(_) { sf::button_height() })
     Option::None => ()
   }
   sf::page_node(v, fn() { sf::t("android-misc.bar.place.stations") }, fn() {
@@ -159,7 +161,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
           Option::None => ""
         }
       }, loc="src/sfpages/stations_list.pion@stillfail")
-      "first" => sl_first_node(b, core, here, add, adding)
+      "first" => stations_first_scene_node(b, core, here, add, adding)
       "overview" => {
         let summed = signals::computed(fn(_) {
           stations_overview_summary(stations().unwrap_or([]), rigs_now.get(), ws_view=settings::workspace_view(core, here()).value)
@@ -288,10 +290,12 @@ fn sl_prev_of(keys : () -> Array[String], target : String) -> () -> Option[Strin
 /// None in the workspace (StationsFirst): its scene, what a station is for, then its first added here step by step by
 /// those who manage the workspace (the settings' first_station_steps_node), 添加 station for a member who may add one
 /// that only runs tasks (`add`, `adding` given the button pressed: the settings' place_action), else that the others
-/// wait for one who may; while the workspace is read, a line saying so.
-fn sl_first_node(b : view::View, core : settings::Core, here : () -> settings::Here, add : () -> Bool, adding : (view::View) -> Unit) -> Unit {
+/// wait for one who may; while the workspace is read, a line saying so. A wide frame's Station place shows it too.
+pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : () -> settings::Here, add : () -> Bool, adding : (view::View) -> Unit) -> Unit {
   let ws = fn() { settings::workspace_view(core, here()) }
-  sf::first_one_node(b, fn() { sf::t("android-settings.station.first") }, lead=fn() { sf::t("android-settings.station.firstNote") }, art=fn(a) {
+  // (on a phone its managers add the first from a computer, the desktop app's: why and how, said in one)
+  let relayed = fn() { settings::station_relay() == 1 && settings::manages(core, here()) == Some(true) }
+  sf::first_one_node(b, fn() { sf::t("android-settings.station.first") }, lead=fn() { sf::t(if relayed() { "android-settings.station.firstNoteRelay" } else { "android-settings.station.firstNote" }) }, art=fn(a) {
     a.pick(fn() { sf::theme().dark }, fn(x, dark) {
       sf::drawable_node(x, if dark { "illus_no_station_dark" } else { "illus_no_station" }, sl_first_art_w, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
     }, loc="src/sfpages/stations_list.pion@stillfail")

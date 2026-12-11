@@ -192,6 +192,8 @@ export class ScreenPeripherals {
   #padLoop = 0;
   #keysLocked = false;
   #locked: string | null = null;
+  /// the buttons #held sent down and not up yet, the view and place they went to: sent up as the lock ends
+  #heldDown: { view: string; x: unknown; y: unknown } | null = null;
   #heard = false;
 
   readonly #reach: Reach;
@@ -335,7 +337,16 @@ export class ScreenPeripherals {
       input.dy = e.movementY;
     }
     this.#call("screen.input", { view: v.view, input });
+    this.#heldDown = (e.buttons & 7) === 0 ? null : { view: v.view, x: v.at.x, y: v.at.y };
   };
+
+  /// The lock ended (the browser's Esc, the window out of focus, the app's own let go) with buttons #held sent down: the
+  /// up the page will not see as #held's, sent now. The app never saw those downs, so nothing else lets them go.
+  #heldLetGo(): void {
+    const down = this.#heldDown;
+    this.#heldDown = null;
+    if (down) this.#call("screen.input", { view: down.view, input: { t: "pointer", kind: "up", x: down.x, y: down.y, buttons: 0, relative: true } });
+  }
 
   // ---- keyboard lock in full screen
 
@@ -354,9 +365,13 @@ export class ScreenPeripherals {
 
   // ---- controllers
 
+  #visiblePadView(): string | null {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return null;
+    return this.views.padView();
+  }
+
   #pads(): void {
-    const view = this.views.padView();
-    if (view === null) {
+    if (this.#visiblePadView() === null) {
       this.#padsLetGo();
       return;
     }
@@ -371,7 +386,7 @@ export class ScreenPeripherals {
 
   /// The controllers read once, each one's state sent where it is due; whether to read them again next frame.
   #padRead(at: number): boolean {
-    const view = this.views.padView();
+    const view = this.#visiblePadView();
     if (view === null) {
       this.#padsLetGo();
       return false;
@@ -412,11 +427,14 @@ export class ScreenPeripherals {
     this.#heard = true;
     addEventListener("gamepadconnected", () => this.sync());
     addEventListener("gamepaddisconnected", () => this.sync());
+    // Hidden tabs can stop getting animation frames. Release held inputs without waiting for another frame.
+    document.addEventListener("visibilitychange", () => this.#pads());
     document.addEventListener("fullscreenchange", () => this.sync());
     document.addEventListener("pointerlockchange", () => {
       const canvas = this.#reach.canvas();
       if (!canvas || document.pointerLockElement !== canvas) {
         this.#locked = null;
+        this.#heldLetGo();
       } else if (this.#locked === null) {
         // The view stopped driving while the browser was still granting the lock.
         this.#unlockPointer();

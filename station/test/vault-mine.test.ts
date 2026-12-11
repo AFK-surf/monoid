@@ -13,6 +13,7 @@ import { type Entry, entryHash, genesis, signedBytes as lockBytes } from "../../
 import { type BoxCert, type Grant, type Item, type Listing, type Request, type Sig, type Vault, TAG, encryptWith, grantContext, itemContext, keyContext, listingOk, newBoxPair, seal, signedBytes } from "../src/vault/crypto.ts";
 import { PLAIN, PlainStore, plainOk } from "../src/vault/plain.ts";
 import { Secrets } from "../src/vault/secrets.ts";
+import { vaultTools } from "../src/vault/tool.ts";
 import { MINE_ENDED_SCHEMA, VaultStore } from "../src/vault/store.ts";
 import { STILLFAIL_SURFACE } from "../src/store/store.ts";
 
@@ -768,5 +769,53 @@ test("a shared grant carried from the Pion station (keeper.pool as it writes it)
       if (after === 0) assert.equal(s.kept(/grant (r_[0-9A-Z]+)/.exec(said)![1]!).reused, source.id, "taken from the carried one");
       else assert.equal((JSON.parse(JSON.stringify(next.carried())) as { keeper: { pool: unknown[] } }).keeper.pool.length, 0, "let go at its approval's end, though its own end is later");
     }
+  } finally { s.close(); }
+});
+
+test("secret_list says mine only where this chat's request would be offered it: the owner's own chat, not another person's, another workspace's item or a sign-in", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    const SITE = "i_01HZZZZZZZZZZZZZZZZZZZZZZS";
+    s.vaults.putItem(w.itemOf(VAULT, SITE, { ...w.listing, name: "Site", modes: ["browser"] }));
+    const list = vaultTools(s.secrets, () => s.dir).find((t) => t.name === "secret_list")!;
+    const mineOf = async (session: string, chat: Chat) => {
+      s.open(session, chat);
+      const { secrets } = JSON.parse(await list.run(session, {}) as string) as { secrets: { name: string; mine?: true }[] };
+      return Object.fromEntries(secrets.map((i) => [i.name, i.mine ?? false]));
+    };
+    const own = await mineOf("own", { starter: "alice@x.com", people: ["alice@x.com"] });
+    assert.deepEqual(own, { GitHub: true, Site: false, "Team GitHub": false }, "a sign-in or a workspace vault's item: never");
+    assert.equal((await mineOf("two", { starter: "alice@x.com", people: ["alice@x.com", "bob@x.com"] })).GitHub, false, "bob wrote in it");
+    assert.equal((await mineOf("moved", { starter: "alice@x.com", people: ["alice@x.com"], moved: true })).GitHub, false, "moved here");
+    // Another workspace's personal item granted to this chat, its listing shared with its owner's chats there.
+    s.open("cross", { starter: "alice@x.com", people: ["alice@x.com"] });
+    const entry = { sourceWs: "01HZZZZZZZZZZZZZZZZZZZZZZY", sourceWsName: "Other", vault: "v_other", vaultName: "Personal", item: "i_other", listing: { ...w.listing, name: "Far" }, owner: "alice@x.com" };
+    s.db.prepare("INSERT INTO vault_cross_listings (ws, session, item, body, at) VALUES (?, ?, ?, ?, ?)").run(WS, "cross", "i_other", JSON.stringify(entry), 1);
+    const cross = await mineOf("cross", { starter: "alice@x.com", people: ["alice@x.com"] });
+    assert.equal(cross.Far, false, "another workspace's item");
+    assert.equal(cross.GitHub, true);
+  } finally { s.close(); }
+});
+
+test("secret_list says mine for an item not yet shared in the editor when the card would offer mineAsk", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    const UNSHARED = "i_01HZZZZZZZZZZZZZZZZZZZZZZU";
+    const { mine: _drop, ...unsharedListing } = w.listing;
+    s.vaults.putItem(w.itemOf(VAULT, UNSHARED, { ...unsharedListing, name: "Unshared" }));
+    const list = vaultTools(s.secrets, () => s.dir).find((t) => t.name === "secret_list")!;
+    const mineOf = async (session: string, chat: Chat) => {
+      s.open(session, chat);
+      const { secrets } = JSON.parse(await list.run(session, {}) as string) as { secrets: { name: string; mine?: true }[] };
+      return Object.fromEntries(secrets.map((i) => [i.name, i.mine ?? false]));
+    };
+    assert.equal((await mineOf("own", { starter: "alice@x.com", people: ["alice@x.com"] })).Unshared, true, "owner's own chat: offered via mineAsk");
+    const asked = await s.secrets.ask("own", { item: "Unshared", reason: "x" });
+    const req = s.kept(/request (r_[0-9A-Z]+)/.exec(asked)![1]!);
+    assert.equal(req.mine, undefined);
+    assert.equal(req.mineAsk, true, "card carries mineAsk");
+    assert.equal((await mineOf("two", { starter: "alice@x.com", people: ["alice@x.com", "bob@x.com"] })).Unshared, false, "bob wrote in it");
   } finally { s.close(); }
 });

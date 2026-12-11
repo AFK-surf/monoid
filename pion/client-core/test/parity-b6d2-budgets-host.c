@@ -75,6 +75,7 @@ void *sf_shell_start(const char *dir, sf_complete cb, void *ctx) {
 void sf_shell_stop(void *shell) { (void)shell; }
 void sf_shell_set_say(const void *sh, sf_say say, void *ctx) { (void)sh; (void)say; (void)ctx; }
 void sf_shell_set_media(const void *sh, sf_media media, void *ctx) { (void)sh; (void)media; (void)ctx; }
+void sf_shell_set_waiting(const void *sh, const int64_t *word) { (void)sh; (void)word; }
 uint8_t sf_shell_screen_ack(const void *s, uint64_t c, double t) { (void)s; (void)c; (void)t; return 0; }
 uint8_t sf_shell_screen_ack_wait(const void *s, uint64_t c, double t, uint32_t w) { (void)w; return sf_shell_screen_ack(s,c,t); }
 uint8_t sf_shell_screen_input(const void *s, uint64_t c, const uint8_t *j, size_t n) { (void)s; (void)c; (void)j; (void)n; return 0; }

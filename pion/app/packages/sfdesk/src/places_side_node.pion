@@ -948,7 +948,8 @@ fn place_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
       sf::t(if place == "stations" { "web-pages.settings.stations.add" } else { "web-pages.settings.profiles.add" })
     }
     side_top_node(q, fn() { at().brand })
-    let show_add = fn() { band_add && action() is Some(_) }
+    // (none beside Station's page while it adds the first itself)
+    let show_add = fn() { band_add && action() is Some(_) && !(place == "stations" && settings::stations_first_here(core, here())) }
     let band_update = fn() { sf::native_on() && update_shown() }
     // the band (NavAction): 添加 where `band_add` is on and the viewer may add one (updates live in the rail, and in
     // the band only when `native_on` hides the rail); on the floating tape (`list_at is Tape`), keep the band's top

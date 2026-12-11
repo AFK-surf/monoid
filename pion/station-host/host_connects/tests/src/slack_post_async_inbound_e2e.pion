@@ -447,6 +447,9 @@ fn test_slack_sf_profile_status_models_e2e(w : World, base : String) -> Result[U
 fn test_slack_nonblocking_and_inbound_parity_e2e(w : World, base : String) -> Result[Unit, String] {
   let dir = base + "/slack-nonblocking-inbound"
   if !station_sys::mkdir_p(dir) { return Err("mkdir " + dir) }
+  // In its workspace: a connect connects only there (connects.ts `bound`).
+  let _ = station_sys::mkdir_p(dir + "/mesh")
+  let _ = station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"origin\":\"https://cloud.test\",\"station\":\"st\",\"workspace\":\"ws\",\"workspace_name\":\"Team\",\"name\":\"s0\"}".to_bytes())
   let cfg = "{\"connects\":[{\"id\":\"sl-nb\",\"kind\":\"slack\",\"slack\":{\"appToken\":\"xapp-nb\",\"botToken\":\"xoxb-nb\",\"appId\":\"A1\",\"team\":{\"id\":\"T1\",\"name\":\"Acme\"}}}]}"
   let _ = station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes())
 
@@ -648,6 +651,9 @@ fn test_slack_nonblocking_and_inbound_parity_e2e(w : World, base : String) -> Re
 fn test_slack_event_pool_no_deadlock_over_capacity_e2e(w : World, base : String) -> Result[Unit, String] {
   let dir = base + "/slack-event-pool-cap"
   if !station_sys::mkdir_p(dir) { return Err("mkdir " + dir) }
+  // In its workspace: a connect connects only there (connects.ts `bound`).
+  let _ = station_sys::mkdir_p(dir + "/mesh")
+  let _ = station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"origin\":\"https://cloud.test\",\"station\":\"st\",\"workspace\":\"ws\",\"workspace_name\":\"Team\",\"name\":\"s0\"}".to_bytes())
   let cfg = "{\"connects\":[{\"id\":\"sl-cap\",\"kind\":\"slack\",\"slack\":{\"appToken\":\"xapp-cap\",\"botToken\":\"xoxb-cap\",\"appId\":\"A1\",\"team\":{\"id\":\"T1\",\"name\":\"Acme\"}}}]}"
   let _ = station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes())
 

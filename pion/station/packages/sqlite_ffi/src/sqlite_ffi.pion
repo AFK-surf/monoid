@@ -25,6 +25,23 @@ extern "C" fn stq_step(stmt : Int64) -> Int
 extern "C" fn stq_stmt_readonly(stmt : Int64) -> Int
 extern "C" fn stq_stmt_status(stmt : Int64, op : Int, reset : Int) -> Int
 extern "C" fn stq_bind_parameter_count(stmt : Int64) -> Int
+extern "C" fn stq_budget_arm(db : Int64, steps : Int64, ms : Int64, give_way : Int) -> Int
+extern "C" fn stq_budget_disarm(db : Int64) -> Int
+extern "C" fn stq_budget_by(db : Int64) -> Int
+extern "C" fn stq_budget_steps(db : Int64) -> Int64
+extern "C" fn stq_set_waiting(word : Ptr) -> Unit
+extern "C" fn stq_waiting_now() -> Int
+extern "C" fn stq_set_strict(steps : Int64) -> Unit
+extern "C" fn stq_strict() -> Int64
+extern "C" fn stq_set_meter_off(off : Int) -> Unit
+extern "C" fn stq_meter_off() -> Int
+extern "C" fn stq_cache_misses(db : Int64) -> Int64
+extern "C" fn stq_meter_entry(db : Int64, hash : Int64, text : Ptr, len : Int) -> Int
+extern "C" fn stq_meter_note(stmt : Int64, db : Int64, idx : Int, us : Int64, ended_us : Int64, preempted : Int) -> Int64
+extern "C" fn stq_meter_note_exec(db : Int64, idx : Int, steps : Int64, us : Int64, ended_us : Int64, preempted : Int) -> Int
+extern "C" fn stq_meter_take(take : Int, out_len : Ptr) -> Ptr
+extern "C" fn stq_meter_turn(db : Int64, since_us : Int64, most : Int, out_len : Ptr) -> Ptr
+extern "C" fn stq_thread_cpu_ns() -> Int64
 extern "C" fn stq_bind_null(stmt : Int64, index : Int) -> Int
 extern "C" fn stq_bind_int64(stmt : Int64, index : Int, value : Int64) -> Int
 extern "C" fn stq_bind_double(stmt : Int64, index : Int, value : Double) -> Int
@@ -42,6 +59,7 @@ extern "C" fn stq_free(ptr : Ptr) -> Unit
 
 pub let SQLITE_OK : Int = 0
 pub let SQLITE_BUSY : Int = 5
+pub let SQLITE_INTERRUPT : Int = 9
 pub let SQLITE_MISUSE : Int = 21
 pub let SQLITE_ROW : Int = 100
 pub let SQLITE_DONE : Int = 101
@@ -209,6 +227,48 @@ pub fn Db::autocommit(self : Db) -> Bool {
   stq_autocommit(self.handle) != 0
 }
 
+/// Why a budget ran out (`Db::budget_disarm`): its steps, its time, or something waiting (`set_waiting`).
+pub let BY_STEPS : Int = 1
+pub let BY_MS : Int = 2
+pub let BY_YIELD : Int = 3
+
+/// A budget on this connection till `budget_disarm`: at most `steps` VM steps (< 0: none), `ms` milliseconds from now
+/// (< 0: none), and (`give_way`) none while the process's waiting word is above 0 (`set_waiting`). A statement over it
+/// fails SQLITE_INTERRUPT (what it wrote rolled back; the whole transaction, when it wrote inside one).
+pub fn Db::budget_arm(self : Db, steps : Int64, ms : Int64, give_way : Bool) -> Int {
+  stq_budget_arm(self.handle, steps, ms, if give_way { 1 } else { 0 })
+}
+
+/// The budget let go of: why it ran out (`BY_*`), or 0.
+pub fn Db::budget_disarm(self : Db) -> Int {
+  stq_budget_disarm(self.handle)
+}
+
+/// Why the armed budget ran out (`BY_*`), or 0.
+pub fn Db::budget_by(self : Db) -> Int {
+  stq_budget_by(self.handle)
+}
+
+/// The VM steps the armed (or last) budget has seen, to within its look interval.
+pub fn Db::budget_steps(self : Db) -> Int64 {
+  stq_budget_steps(self.handle)
+}
+
+/// The connection's page cache misses so far (`SQLITE_DBSTATUS_CACHE_MISS`).
+pub fn Db::cache_misses(self : Db) -> Int64 {
+  stq_cache_misses(self.handle)
+}
+
+/// Where the process counts what waits for it: an aligned 64-bit word read atomically, alive while any budget is.
+pub fn set_waiting(word : Ptr) -> Unit {
+  stq_set_waiting(word)
+}
+
+/// Whether the app's messages wait now (`set_waiting`'s word above 0).
+pub fn waiting_now() -> Bool {
+  stq_waiting_now() != 0
+}
+
 pub fn Db::wal_checkpoint(self : Db, mode : Int) -> CheckpointResult {
   let log_buf = ptr_alloc(4.to_int64())
   let ckpt_buf = ptr_alloc(4.to_int64())
@@ -280,6 +340,10 @@ pub fn Stmt::step(self : Stmt) -> Int {
 }
 
 pub let SQLITE_STMTSTATUS_FULLSCAN_STEP : Int = 1
+
+pub let SQLITE_STMTSTATUS_SORT : Int = 2
+
+pub let SQLITE_STMTSTATUS_AUTOINDEX : Int = 3
 
 pub let SQLITE_STMTSTATUS_VM_STEP : Int = 4
 

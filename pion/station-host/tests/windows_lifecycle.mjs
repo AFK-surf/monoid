@@ -19,6 +19,8 @@ const data = await mkdtemp(join(tmpdir(), "host-win-"));
 const active = new Set();
 const servers = [];
 const cli = async (...args) => (await run(binary, [...args, "--data", data], { timeout: 20000 })).stdout.trim();
+// The version its `--version` says (the release's BUILD, as Node's `appDir`: 0.1.<n>), which `status` says too.
+const releaseVersion = async () => (await run(binary, ["--version"], { timeout: 20000 })).stdout.trim().split(/\s+/)[1];
 const step = (what) => console.log(`windows_lifecycle: ${what}`);
 
 // A launcher's end of the channel: the pipe it serves, the one connection the station opens, its lines.
@@ -86,7 +88,7 @@ try {
   const told = JSON.parse(await readFile(join(runDir, "ports.json"), "utf8"));
   assert.equal(told.admin, ports[1], JSON.stringify(told));
   assert.equal(JSON.parse(await readFile(join(runDir, "mcp.json"), "utf8")).port, ports[0]);
-  assert.match(await cli("status"), /0\.1\.0/);
+  assert.ok((await cli("status")).includes(await releaseVersion()), "status says the release's version");
   step("status answered on status.sock");
 
   // The agents door serves these local administration routes. The fake launcher does not forward its public port.
@@ -143,7 +145,7 @@ try {
   // (its ready said before it waited, as it took the channel: lifecycle.pion `acquire`)
   await b.next("serving");
   step("handed over: the first ended 0, the next serving");
-  assert.match(await cli("status"), /0\.1\.0/);
+  assert.ok((await cli("status")).includes(await releaseVersion()), "status says the release's version");
   const c = await start(3, ports);
   assert.equal((await c.next("taking")).taking, true);
   b.send({ op: "handover" });

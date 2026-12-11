@@ -820,9 +820,12 @@ fn finish_adopt_machine_profile_id(w : World, data : String, runtime : String, l
   for item in list {
     if field(item, "runtime") == runtime { found = Some(item); break }
   }
-  let login = match found { Some(l) => l; None => return Err((400, "not signed in")) }
-  if !(base_codec::json_get(login, "loggedIn") is Some(Bool(true))) { return Err((400, "not signed in")) }
-  if !(base_codec::json_get(login, "usable") is Some(Bool(true))) { return Err((400, "machine login is in keychain")) }
+  // (accounts/index.ts `machineProfile`: refused in the station's words)
+  let words = host_upkeep::config_lang(w, data)
+  let not_in = words.tr("station.machine.notSignedIn", [("runtime", machine_runtime_label(runtime))])
+  let login = match found { Some(l) => l; None => return Err((400, not_in)) }
+  if !(base_codec::json_get(login, "loggedIn") is Some(Bool(true))) { return Err((400, not_in)) }
+  if !(base_codec::json_get(login, "usable") is Some(Bool(true))) { return Err((400, words.tr("station.machine.keychain", []))) }
   let name = match base_codec::json_get(login, "email") {
     Some(Str(e)) if e != "" => e
     _ => if runtime == "claude" { "Claude Code" } else { "Codex" }
@@ -840,7 +843,7 @@ fn finish_adopt_machine_profile_id(w : World, data : String, runtime : String, l
       match base_codec::json_get(base_codec::json_obj(fs), "profiles") {
         Some(Arr(ps)) => {
           for p in ps {
-            if field(p, "id") == id { conflict = true; return Err("machine login already used") }
+            if field(p, "id") == id { conflict = true; return Err(host_upkeep::config_lang(w, data).tr("station.machine.alreadyUsed", [])) }
             existing_list.push(p)
           }
         }

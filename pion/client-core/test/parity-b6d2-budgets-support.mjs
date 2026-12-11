@@ -230,6 +230,11 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
         const id = handles.size + 1;
         handles.set(id, db);
         value = { id };
+      } else if (op === "sql.turn") {
+        // (a turn that held the core asks the shell's meter, which this host keeps none of: held.pion)
+        value = { top: [], lost: false };
+      } else if (op === "sql.meter") {
+        value = { entries: [], other: {} };
       } else {
         const db = handles.get(args.id);
         if (!db) throw new Error("unknown handle " + args.id);
@@ -240,6 +245,13 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
         } else if (op === "sql.run" || op === "sql.exec") {
           if ((op === "sql.run" || /\b(BEGIN|COMMIT|CREATE|ALTER|DROP|INSERT|UPDATE|DELETE)\b/i.test(args.sql))) writes.push({ name: [...files].find(([, f]) => f === db)?.[0] ?? ":memory:", sql: args.sql });
           value = op === "sql.run" ? db.run(args.sql, args.params) : (db.exec(args.sql), null);
+        } else if (op === "sql.begin" || op === "sql.end") {
+          // (a step under a budget, as a host whose budget never runs out answers it: the database's upkeep,
+          // `maint_within`; a budgeted run or read above goes as any)
+          const sql = op === "sql.begin" ? "BEGIN IMMEDIATE" : args.commit ? "COMMIT" : "ROLLBACK";
+          writes.push({ name: [...files].find(([, f]) => f === db)?.[0] ?? ":memory:", sql });
+          db.exec(sql);
+          value = null;
         } else if (op === "sql.inTransaction") value = db.raw.isTransaction;
         else if (op === "sql.close") value = null;
         else throw new Error("unexpected shell call " + op);

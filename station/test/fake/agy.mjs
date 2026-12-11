@@ -8,7 +8,9 @@
 // interface. FAKE_AGY_TIER: the tier session/new says (`_meta.antigravity.tier`). FAKE_AGY_OFFLINE: how many openings
 // (session/new, session/load) of all its processes answer as 1.5.9 does with its backend not reached: no models, and
 // every model refused after (counted in FAKE_DUMP.offline). FAKE_AGY_SILENT: initialize never answered (its backend out of
-// reach as it starts), nothing written.
+// reach as it starts), nothing written. FAKE_AGY_UNREACHED: session/new and session/load never answered, its --log-file
+// saying the lookups of its backend failed (as 1.5.18 does with its way out down: 20 s a lookup); "exit": the process
+// writes that as initialize comes and ends by itself, nothing answered.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -292,6 +294,17 @@ const models = process.env.FAKE_AGY_SUBSCRIPTION
   : { currentModelId: 'gemini-3.5-flash', availableModels: [{ modelId: 'gemini-3.5-flash', name: 'Gemini 3.5 Flash' }, { modelId: 'gemini-3.1-pro', name: 'Gemini 3.1 Pro' }] };
 // Whether this opening is one FAKE_AGY_OFFLINE answers with no models; once one is, the process offers none after.
 let offline = false;
+// (agy makes its log's directory as it starts: FAKE_AGY_UNREACHED's log is written there)
+if (logFile && process.env.FAKE_AGY_UNREACHED) mkdirSync(dirname(logFile), { recursive: true });
+const writeUnreachedLog = () => {
+  if (!logFile) return;
+  mkdirSync(dirname(logFile), { recursive: true });
+  appendFileSync(logFile, [
+    'I1210 17:16:20.359367      42 boot.go:65] Booting backend (overlay=false)',
+    'E1210 17:16:20.365324      66 errorreport.go:282] error getting token source: You are not logged into Antigravity.',
+    'E1210 17:16:40.437252     176 errorreport.go:282] failed to get load code assist response: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": dial tcp: lookup daily-cloudcode-pa.googleapis.com: i/o timeout',
+  ].join('\n') + '\n');
+};
 const writeStartupLog = () => {
   if (!logFile) return;
   const noExpMost = Number(process.env.FAKE_AGY_NO_EXPERIMENTS ?? 0);
@@ -330,9 +343,16 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   const p = m.params;
   if (m.method === 'initialize' && process.env.FAKE_AGY_SILENT) continue;
+  if (m.method === 'initialize' && process.env.FAKE_AGY_UNREACHED === 'exit') {
+    writeUnreachedLog();
+    process.exit(3);
+  }
   if (m.method === 'initialize') reply(m.id, { protocolVersion: 1, authMethods: [{ id: 'oauth-personal' }, { id: 'oauth-business' }, { id: 'gemini-api-key' }, { id: 'agent-platform' }], agentCapabilities: { loadSession: true, _meta: { antigravity: { tier: true, systemPrompt: { append: true } } } }, agentInfo: { name: 'Antigravity ACP Server', version: '1.4.12' } });
   else if (m.method === 'authenticate') reply(m.id, {});
-  else if (m.method === 'session/new') {
+  else if ((m.method === 'session/new' || m.method === 'session/load') && process.env.FAKE_AGY_UNREACHED) {
+    writeUnreachedLog();
+    continue;
+  } else if (m.method === 'session/new') {
     if (process.env.FAKE_AGY_SIGNED_OUT) { say({ id: m.id, error: { code: -32000, message: 'Authentication required' } }); continue; }
     sessionId = randomUUID();
     writeFileSync(join(conversations, `${sessionId}.db`), 'conversation');

@@ -191,7 +191,7 @@ fn InferJob::intent(self : InferJob, w : World, db : sql_db::Db, raw : String, t
 fn helper_answer(w : World, job : InferJob, c : Candidate, what : String, instructions : String, input : String, effort : String, max_tokens : Int, heard : Heard, deadline : Int64) -> Result[String,Attempt] {
   let data = job.data
   let assets = job.assets
-  match c.completion { Some(comp) => return complete_text(w,comp,instructions,input,max_tokens,deadline,job.stop); None => () }
+  match c.completion { Some(comp) => return complete_text(w,data,comp,instructions,input,max_tokens,deadline,job.stop); None => () }
   let kind = match station_drivers::runtime_kind_from_str(c.runtime) { Some(k) => k; None => return Err(attempt_elsewhere("unsupported","driver " + c.runtime + " missing")) }
   let row_key = text_column(c.row,"key")
   let key = row_key + "-" + what + "-" + fresh_id()
@@ -213,6 +213,9 @@ fn helper_answer(w : World, job : InferJob, c : Candidate, what : String, instru
     let _ = station_sys::mkdir_p(profile.home + "/stillfail")
     if !station_sys::write_file_atomic(inst,instructions.to_bytes()) { return Err(attempt_elsewhere("open","cannot write the helper's instructions")) }
   }
+  // (Codex's app-server runs in the profile's home, made first as codex.ts `Host.start` makes it: an account that never
+  // ran a chat here has none yet, and a child cannot start in a directory that is not there)
+  if c.runtime == "codex" && !station_sys::mkdir_p(profile.home) { return Err(attempt_elsewhere("open","cannot make the profile's home")) }
   let answer = if c.runtime == "codex" { exchange_codex(w,spec,input,heard,deadline,job.stop) } else {
     exchange_child(w,spec,profile.home,data,key,c.model.unwrap_or(""),effort,instructions,input,heard,deadline,job.stop)
   }

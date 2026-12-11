@@ -5,7 +5,7 @@ run-name: after pipeline run ${{ github.event.workflow_run.id }} (${{ github.eve
 # then timing (each queued for a runner) kept the run going after `put` and `done`, and the next main run waited on
 # them: of 33 runs (2026-12-09/10) the run went on after `put` for 206 s at the median (612 s p90, 908 s at most), 106 s
 # of it (546 s p90, 857 s at most) these two. Neither bears on what was released: `put` releases, and `done` (the tag
-# deployed/beta, then the check that every planned part went out) stays the pipeline's. Red here is not a failed
+# deployed/beta) and `planned-out` (the check that every planned part went out) stay the pipeline's. Red here is not a failed
 # release: timing could not read the run, or the releases bucket was not pruned this time (the next release prunes).
 # A run of this workflow belongs to the default branch's head when it was triggered, not to the pipeline run's commit:
 # find it by the run id in its name.
@@ -52,10 +52,10 @@ jobs:
           { echo '```'; cat "$RUNNER_TEMP/timing.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           if [ $rc = 3 ]; then echo "::warning::$(head -1 "$RUNNER_TEMP/timing.txt")"; elif [ $rc != 0 ]; then exit $rc; fi
 
-  # Whether the run put a release out (its put or tui-put succeeded), outside the production environment: a run that
+  # Whether the run put a release out (a part's put-* or tui-put succeeded), outside the production environment: a run that
   # released nothing never enters it. One REST call (the attempt's jobs, 100 a page); a failed read fails this job,
   # which skips the prune rather than pass for a run with nothing to prune. A cancelled run prunes nothing, as
-  # release-prune's `!cancelled()` held inside the pipeline; one where another job failed but put succeeded does.
+  # release-prune's `!cancelled()` held inside the pipeline; one where another job failed but a put succeeded does.
   released:
     if: >-
       github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository

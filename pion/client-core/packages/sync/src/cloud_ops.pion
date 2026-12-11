@@ -130,18 +130,20 @@ pub fn signed_out_error(lang : String) -> protocol::CoreError {
   protocol::CoreError::{ code: "signed_out", message: i18n::tr(lang, "core-logic.accounts.signed_out") }
 }
 
-/// A cloud answer as it came: its status and its body parsed (`{}` when unreadable, as the web app reads it).
+/// A cloud answer as it came: its status and its body parsed (`{}` when unreadable, as the web app reads it), and how
+/// long a 429 said to wait (its `Retry-After`, ms: `cloud.ts` `CoreError.retryAfterMs`).
 pub struct CloudReply {
   pub status : Int
   pub body : base_codec::Json
+  pub retry_after_ms : Option[Int]
 }
 
-fn cloud_reply_of(status : Int, body : Bytes) -> CloudReply {
+fn cloud_reply_of(status : Int, body : Bytes, headers : Array[(String, String)] = []) -> CloudReply {
   let data = match base_codec::json_parse(bytes_to_str(body)) {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
   }
-  CloudReply::{ status: status, body: data }
+  CloudReply::{ status: status, body: data, retry_after_ms: if status == 429 { parse_retry_after_ms(headers) } else { None } }
 }
 
 /// The answer of a cloud operation: its body when it went through, else the cloud's code in the person's words.
@@ -260,7 +262,7 @@ pub fn cloud_raw_k(
           match ex {
             effect::Exit::Interrupted => sk(Err(host_failure(lang, "interrupted")))
             effect::Exit::Failed(e) => sk(Err(host_failure(lang, effect_error_text(e))))
-            effect::Exit::Succeeded(resp) => sk(Ok(cloud_reply_of(resp.status, resp.body)))
+            effect::Exit::Succeeded(resp) => sk(Ok(cloud_reply_of(resp.status, resp.body, headers=resp.headers)))
           }
       })
     })

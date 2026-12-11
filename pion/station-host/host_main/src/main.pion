@@ -271,16 +271,6 @@ fn log_station_run_failed_once(reported_err : AtomicInt, emit : (String) -> Unit
   }
 }
 
-fn version(w : World, args : Array[String]) -> String {
-  let build = fs_read(w, opt(args, "--app").unwrap_or(".") + "/BUILD").unwrap_or("0").trim()
-  if build == "" { return "0.1.0" }
-  for i in 0..<build.length() {
-    let c = build.code_unit_at(i)
-    if c < 48 || c > 57 { return "0.1.0" }
-  }
-  "0.1." + build
-}
-
 fn run(w : World, args : Array[String], data : String, dir : String, home : String, reported_err : AtomicInt) -> Result[Int, String] {
   let launch = opt(args, "--launcher-fds")
   let ctrl_opt = opt(args, "--control-fd")

@@ -176,11 +176,12 @@ const APP_FILES: [RegExp, string][] = [
  * upstreamRelease); never an app's feed or build, which would update its apps to another product's.
  */
 /**
- * The Monoid station's L4ES system image (station/l4es/mk-image.sh, `.github/workflows/monoid-station-image.yml`):
- * each build content-addressed by its file's sha256, and the manifest naming the one a new serverless station gets
- * (l4es.ts `stationImage`), which L4ES's nodes fetch from this cloud's `/releases/`.
+ * Monoid's L4ES system images, each build content-addressed by its file's sha256, which L4ES's nodes fetch from this
+ * cloud's `/releases/` (scripts/l4es-image-put.ts): the station's (station/l4es, `.github/workflows/monoid-station-image.yml`,
+ * with the manifest naming the one a new serverless station gets, l4es.ts `stationImage`), and the relay's and the TCP
+ * entry's (cloud/l4es, put by hand).
  */
-export const L4ES_IMAGE = /^l4es\/monoid-station-[0-9a-f]{64}\.erofs\.zst$/;
+export const L4ES_IMAGE = /^l4es\/monoid-(station|relay|entry)-[0-9a-f]{64}\.erofs\.zst$/;
 export const L4ES_IMAGE_MANIFEST = "l4es/monoid-station.json";
 
 export function sharedRelease(file: string): boolean {

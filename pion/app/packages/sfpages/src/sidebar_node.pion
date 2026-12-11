@@ -1048,7 +1048,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
           }, kept=fn() { tucked.get() })
         }
         "wait" => list_waiting_node(line, src, read, frame.at, tips, stint)
-        "empty" => list_empty_node(line, read, filter, frame.at, unread=fn() { query().unread })
+        "empty" => list_empty_node(line, src, id, read, filter, frame.at, unread=fn() { query().unread })
         "load_more" =>
         sf::action_box_node(line, fn() { sf::t("web-pages.projects.load_more") }, fn(_) {
           sfbase::chats_grow_query(src, id, signals::untracked(query), signals::untracked(fn() { held_rows.get() }), signals::untracked(fn() { more.get() }))
@@ -1206,8 +1206,12 @@ fn list_waiting_node(v : view::View, src : sfbase::Source, read : () -> (Option[
 /// A list with nothing in it (list_empty's) in `v`: across the whole screen, the phone's illustration and what to do (a
 /// new chat; with no station, the stations); in a side column (`at`), the sidebar's words (with no station, its link to
 /// them).
-fn list_empty_node(v : view::View, read : () -> (Option[sfbase::ChatsView], Option[String]), filter : String, at : sf::ListAt, unread? : () -> Bool) -> Unit {
+fn list_empty_node(v : view::View, src : sfbase::Source, workspace : String, read : () -> (Option[sfbase::ChatsView], Option[String]), filter : String, at : sf::ListAt, unread? : () -> Bool) -> Unit {
   let unread = match unread { Some(x) => x, None => fn() { false } }
+  // (the first station's one press, where this machine is added here: the new chat's, first_station_acts_node)
+  let w = sfbase::Workspace::{ id: workspace, name: "", emoji: "", icon: "", email: "" }
+  let core = signals::untracked(fn() { sfbase::settings_core(src, w) })
+  let here_offered = fn() { settings::add_here_offered(core, settings::here_of(core, workspace, "")) }
 
   let stations = fn() {
     match read().0 {
@@ -1239,9 +1243,17 @@ fn list_empty_node(v : view::View, read : () -> (Option[sfbase::ChatsView], Opti
             if some {
               sf::words_node(q, fn() { sf::t("web-main.sidebar.none") }, fn() { said_words }, loc="src/sfpages/sidebar_node.mbt:1444:19-1444:98@stillfail") |> ignore
             } else {
-              sf::note_link_node(q, fn() { sf::t("web-main.sidebar.noStation.before") }, fn() {
-                sf::t("web-main.sidebar.noStation.link")
-              }, fn() { sfbase::open_page(.Place("stations")) }, loc="src/sfpages/sidebar_node.mbt:1446:19-1448:60@stillfail")
+              // (the sentence whole, where to add one named in it; under it the one thing to press: this machine where
+              // it is added here, else the stations' page)
+              sf::note_link_node(q, fn() { sf::t("web-main.sidebar.noStation.before") + sf::t("web-main.sidebar.noStation.link") + sf::t("web-main.sidebar.noStation.after") }, fn() {
+                if here_offered() { settings::add_here_label() } else { sf::t("web-pages.settings.stations.add") }
+              }, fn() {
+                if signals::untracked(here_offered) {
+                  settings::add_here_now(core, settings::here_of(core, workspace, ""), fn() { sfbase::open_page(.Setting(settings::Route::LocalStation)) })
+                } else {
+                  sfbase::open_page(.Place("stations"))
+                }
+              }, loc="src/sfpages/sidebar_node.mbt:1446:19-1448:60@stillfail")
             }
           }, loc="src/sfpages/sidebar_node.mbt:1442:15-1450:17@stillfail")
         }
@@ -1256,7 +1268,7 @@ fn list_empty_node(v : view::View, read : () -> (Option[sfbase::ChatsView], Opti
         // (the one thing to do about it, pressed here: the stations' page adds the first by who may)
         b.box(fn(a) {
           a.padding(.Is((0.0, ui::Space::px(.S2), 0.0, 0.0)), loc="src/sfpages/sidebar_node.mbt:1460:11-1460:40@stillfail") |> ignore
-          sf::button_node(a, fn() { sf::t("web-pages.settings.stations.add") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Primary, icon="plus", loc="src/sfpages/sidebar_node.mbt:1460:41-1460:90@stillfail") |> ignore
+          first_station_acts_node(a, core, w)
         }, loc="src/sfpages/sidebar_node.mbt:1460:91-1460:99@stillfail")
         |> ignore
       }, loc="src/sfpages/sidebar_node.mbt:1455:9-1460:11@stillfail")

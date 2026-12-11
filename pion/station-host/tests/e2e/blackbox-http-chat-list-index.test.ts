@@ -11,6 +11,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { RECENT_CHAT_LIST } from "../../../../station/src/store/chat-list.ts";
+import { Store } from "../../../../station/src/store/store.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
@@ -188,6 +190,157 @@ test("blackbox HTTP: the chat list's recent ordering follows what another connec
     assert.deepEqual(x, y);
   } finally {
     old.close();
+    await ep.close();
+    await station.stop();
+  }
+});
+
+test("blackbox HTTP: chat_list's recent page (its chats and count) is the original query's through every write another connection makes, recursive triggers off and on", { skip, timeout: 90000 }, async () => {
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const a = stationDir({
+    language: "en",
+    profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+  });
+  const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers: [{ id: a.id, name: "a", ips: [] as string[] }], grant_keys: grantKeys, joined: [] };
+  const p = await plane(() => ({ ...membership, workspaces: [] }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, revocations: [] }));
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  // A store the Node station made, with an undisplayed chat of a 64-bit id there before this station opens it.
+  {
+    const made = Store.open(join(a.data, "stillfail.db"));
+    try {
+      const visible = made.openThread("ember", "CHAT", "seed-visible", "Visible", null).id;
+      made.db.prepare("UPDATE threads SET created_at = 100 WHERE id = ?").run(visible);
+      made.db.prepare("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES (?,'ember','CHAT','seed-hidden','Hidden',0)").run(9_007_199_254_740_993n);
+    } finally { made.close(); }
+  }
+  const station = await launch(a.data, a.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  // Another process's connection (an older station during a handover), and a reader for the original query.
+  const old = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+  const reader = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+  try {
+    const port = await given("mesh listening", () => station.meshPort(), station.err);
+    await given("online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    const owner = await openAdminConn(ep, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", ep.id(), "owner", { sub: "u-o", email: "o@example.com" }));
+    assert.ok(owner.helloReply.ok);
+    const bytes = Buffer.from(JSON.stringify({ runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "Lister" }));
+    const made = await adminRaw(owner.conn, "POST", "/sessions", { "content-type": "application/json", "stillfail-lang": "en", "content-length": String(bytes.length) }, bytes);
+    assert.equal(made.status, 200, made.body.toString("utf8"));
+    const key = JSON.parse(made.body.toString("utf8")).key as string;
+    const token = (reader.prepare("SELECT token FROM sessions WHERE key = ?").get(key) as { token: string }).token;
+    /// What chat_list says, as the agent of `key` asks it: the page's chats (by thread id) and how many there are.
+    const listed = async (limit: number) => {
+      const r = await fetch(`http://127.0.0.1:${station.door}/mcp`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "chat_list", arguments: { compact: true, limit } } }),
+      });
+      const j: any = await r.json();
+      assert.notEqual(j.result?.isError, true, JSON.stringify(j));
+      const text = j.result.content[0].text as string;
+      const all = reader.prepare("SELECT id, channel, thread_ts FROM threads");
+      all.setReadBigInts(true);
+      const byAddress = new Map((all.all() as { id: number | bigint; channel: string; thread_ts: string }[]).map((t) => [`${t.channel}/${t.thread_ts}`, String(t.id)]));
+      const ids = [...text.matchAll(/^- (\S+) "/gm)].map((m) => byAddress.get(m[1]!) ?? `? ${m[1]}`).sort();
+      const more = /^\((\d+) more of (\d+);/m.exec(text);
+      return { ids, total: more ? Number(more[2]) : ids.length, text };
+    };
+    /// What the original query (store/chat-list.ts RECENT_CHAT_LIST) says now, for this workspace.
+    const original = (limit: number) => {
+      const query = reader.prepare(RECENT_CHAT_LIST);
+      query.setReadBigInts(true);
+      const rows = query.all("w1", "w1", limit) as { id: number | bigint; total: number }[];
+      return { ids: rows.map((r) => String(r.id)).sort(), total: Number(rows[0]?.total ?? 0) };
+    };
+    const same = async (what: string, limit = 5) => {
+      const want = original(limit);
+      const got = await listed(limit);
+      assert.deepEqual({ ids: got.ids, total: got.total }, want, `${what}: ${got.text}`);
+    };
+    const thread = (name: string, created: number | bigint) => {
+      old.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_at) VALUES ('ember','CHAT',?,?,?)").run(name, name, created);
+      const id = old.prepare("SELECT id FROM threads WHERE thread_ts = ?");
+      id.setReadBigInts(true);
+      return (id.get(name) as { id: bigint }).id;
+    };
+    await same("a 64-bit id there before the station", 1);
+    old.prepare("DELETE FROM threads WHERE thread_ts = 'seed-hidden'").run();
+    let names = 0;
+    for (const recursive of [false, true]) {
+      old.exec(`PRAGMA recursive_triggers = ${recursive ? "ON" : "OFF"}`);
+      const r = recursive ? "on" : "off";
+      old.exec("DELETE FROM entries WHERE thread IN (SELECT id FROM threads WHERE surface = 'ember'); DELETE FROM threads WHERE surface = 'ember'");
+      // An undisplayed chat's 64-bit created time, message time or id does not keep the page from being read.
+      const visible = thread(`visible-${r}`, 2_000_000_000_000);
+      const hidden = thread(`hidden-${r}`, -9_007_199_254_740_993n);
+      await same(`(${r}) a 64-bit created time`, 1);
+      old.prepare("UPDATE threads SET created_at = 0 WHERE id = ?").run(hidden);
+      old.prepare("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES (?,1,'message','person','p','hello',?)").run(hidden, -9_007_199_254_740_993n);
+      await same(`(${r}) a 64-bit message time`, 1);
+      old.prepare("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES (?,'ember','CHAT',?,'Hidden',0)").run(4_611_686_018_427_387_904n + BigInt(recursive ? 1 : 0), `big-${r}`);
+      await same(`(${r}) a 64-bit id`, 1);
+      old.prepare("DELETE FROM threads WHERE thread_ts = ?").run(`big-${r}`);
+      await same(`(${r}) the 64-bit id gone`, 1);
+      void visible;
+      // Messages appended, an edit and a letter, an older message, the latest replaced by number, timestamp and an
+      // update of its timestamp.
+      const chat = thread(`chat-${r}`, 3_000_000_000_000);
+      const other = thread(`other-${r}`, 2_500_000_000_000);
+      const msg = old.prepare("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,letter,target) VALUES (?,?,?,?,'person','p','hello',?,?,?)");
+      msg.run(chat, 1, "message", "same", 3_100_000_000_000, null, null);
+      msg.run(other, 1, "message", null, 3_200_000_000_000, null, null);
+      await same(`(${r}) messages`);
+      msg.run(chat, 2, "edit", "different", 3_300_000_000_000, null, 1);
+      msg.run(chat, 3, "message", null, 3_400_000_000_000, "peer", null);
+      await same(`(${r}) an edit or a letter`);
+      msg.run(other, 9, "message", null, 1, null, null);
+      await same(`(${r}) an older message`);
+      old.prepare("INSERT OR REPLACE INTO entries(thread,n,kind,author_kind,author,text,at) VALUES (?,1,'edit','person','p','edit',3_500_000_000_000)").run(other);
+      await same(`(${r}) the latest replaced by number`);
+      old.prepare("INSERT OR REPLACE INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES (?,4,'edit','same','person','p','edit',3_600_000_000_000)").run(chat);
+      await same(`(${r}) the latest replaced by timestamp`);
+      old.prepare("UPDATE OR REPLACE entries SET ts = 'same' WHERE thread = ? AND n = 2").run(chat);
+      await same(`(${r}) the latest replaced by a timestamp update`);
+      old.prepare("INSERT OR REPLACE INTO thread_state(thread,last_n,said_n,person_n,letters) VALUES (?,1,NULL,NULL,0)").run(chat);
+      await same(`(${r}) a chat's state replaced`);
+      old.prepare("INSERT OR REPLACE INTO threads (id,surface,channel,thread_ts,created_at) VALUES (?,'ember','CHAT',?,4_000_000_000_000)").run(9_000_000 + (recursive ? 1 : 0), `chat-${r}`);
+      await same(`(${r}) a chat replaced`);
+      old.prepare("UPDATE OR REPLACE threads SET thread_ts = ? WHERE id = ?").run(`visible-${r}`, other);
+      await same(`(${r}) a chat replaced by an update`);
+      // Interleaved writes of every kind, the page read after each.
+      let seed = recursive ? 0x49c2a718 : 0x1b873593;
+      const pick = (n: number) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % n; };
+      const add = () => thread(`r-${r}-${names++}`, 1_000_000_000_000 + pick(100));
+      for (let i = 0; i < 8; i++) add();
+      const put = old.prepare("INSERT OR REPLACE INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES (?,?,?,NULL,'person','p','hello',?)");
+      for (let i = 0; i < 120; i++) {
+        const listing = old.prepare("SELECT id, thread_ts FROM threads WHERE surface = 'ember' ORDER BY id");
+        listing.setReadBigInts(true);
+        const threads = listing.all() as { id: number | bigint; thread_ts: string }[];
+        if (threads.length === 0) { add(); continue; }
+        const { id, thread_ts } = threads[pick(threads.length)]!;
+        const entries = (old.prepare("SELECT n FROM entries WHERE thread = ? ORDER BY n").all(id) as { n: number }[]);
+        const next = (entries.at(-1)?.n ?? 0) + 1;
+        const at = 1_000_000_000_000 + pick(100);
+        switch (pick(9)) {
+          case 0: add(); break;
+          case 1: put.run(id, next, "message", at); break;
+          case 2: put.run(id, next, "edit", at); break;
+          case 3: if (entries.length) old.prepare("UPDATE entries SET at = ? WHERE thread = ? AND n = ?").run(at, id, entries[pick(entries.length)]!.n); break;
+          case 4: if (entries.length) old.prepare("DELETE FROM entries WHERE thread = ? AND n = ?").run(id, entries[pick(entries.length)]!.n); break;
+          case 5: if (entries.length) put.run(id, entries[pick(entries.length)]!.n, pick(2) ? "message" : "edit", at); break;
+          case 6: old.prepare("UPDATE threads SET created_at = ? WHERE id = ?").run(at, id); break;
+          case 7: old.prepare("DELETE FROM entries WHERE thread = ?").run(id); old.prepare("DELETE FROM threads WHERE id = ?").run(id); break;
+          case 8: old.prepare("INSERT OR REPLACE INTO threads(id,surface,channel,thread_ts,created_at) VALUES (?,'ember','CHAT',?,?)").run(100_000 + names++, thread_ts, at); break;
+        }
+        await same(`(${r}) after write ${i}`);
+      }
+    }
+  } finally {
+    old.close();
+    reader.close();
     await ep.close();
     await station.stop();
   }

@@ -138,9 +138,11 @@ pub struct ClientCore {
   mut feedback_me_seq : Int64
   mut feedback_me_fresh : Bool
   mut feedback_awaiting_me : Bool
-  mut feedback_retry_gen : Int
-  mut feedback_retry_active : Bool
-  feedback_retry_ids : Map[String, Bool]
+  // the account turned away for too many asks: a gate a cloud's minute its background reads wait behind, the account
+  // system's and the locks' (cc_account_limited.pion)
+  limited_gate : LimitGate
+  lock_limited_gate : LimitGate
+  mut on_limited_workspace : Option[(String) -> Unit]
   // links' cards of screens and terminals, jobs' logs, connections' figures, previews (cc_station_cards.pion)
   station_cards : StationCardsState
   // the faces' files, where a drive's files were left, and the topics they tell (cc_fonts.pion, cc_files_place.pion)
@@ -177,6 +179,8 @@ pub struct ClientCore {
   transcripts : TranscriptState
   // jobs over kept few and the cards of those not held read (cc_jobs_kept.pion): the account's
   jobs_kept : JobsKeptState
+  /// What the database keeps up after its first views (cc_maint.pion).
+  maint : MaintState
   // a station's history brought in the background and its catching up (cc_history.pion): the account's
   history : HistoryState
   // read-position reconciliation & focus-driven read recovery (cc_read_recovery.pion): the account's
@@ -566,9 +570,9 @@ pub fn ClientCore::new(
     feedback_me_seq: 0L,
     feedback_me_fresh: false,
     feedback_awaiting_me: false,
-    feedback_retry_gen: 0,
-    feedback_retry_active: false,
-    feedback_retry_ids: Map::new(),
+    limited_gate: LimitGate::new(),
+    lock_limited_gate: LimitGate::new(),
+    on_limited_workspace: None,
     station_cards: StationCardsState::new(),
     device_pages: DevicePages::new(),
     browse_held: present::BrowseHeld::new(),
@@ -587,6 +591,7 @@ pub fn ClientCore::new(
     ws_renames: WsRenames::new(),
     transcripts: TranscriptState::new(),
     jobs_kept: JobsKeptState::new(),
+    maint: MaintState::new(),
     history: HistoryState::new(),
     read_recovery: ReadRecoveryState::new(),
     chat_open_sync: ChatOpenSyncState::new(),

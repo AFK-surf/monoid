@@ -1,0 +1,68 @@
+import "base_codec"
+import "effect"
+import "shell"
+
+fn held_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("held: " + what)
+  }
+}
+
+test "a held turn's holder is what the app's message asked, as the TypeScript core names it" {
+  let call = base_codec::json_obj([("id", base_codec::json_int(1)), ("call", base_codec::json_str("cache.usage")), ("params", base_codec::json_obj([]))])
+  held_must(held_holder(call) == "call:cache.usage", "call")
+  let sub = base_codec::json_obj([("id", base_codec::json_int(2)), ("subscribe", base_codec::json_obj([("topic", base_codec::json_str("chat"))]))])
+  held_must(held_holder(sub) == "subscribe:chat", "subscribe")
+  held_must(held_holder(base_codec::json_obj([("unsubscribe", base_codec::json_int(2))])) == "unsubscribe", "unsubscribe")
+}
+
+test "what a held turn says of the meter is its fingerprints, texts and sums alone, at most so many" {
+  let e = fn(fp : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("fp", base_codec::json_str(fp)), ("text", base_codec::json_str("SELECT ?")), ("calls", base_codec::json_int(2)),
+      ("steps", base_codec::json_int(40)), ("us", base_codec::json_int(7)), ("hist", base_codec::json_arr([])),
+      ("stepsMax", base_codec::json_int(20)),
+    ])
+  }
+  let out = held_entries(base_codec::json_arr([e("a"), e("b"), e("c")]), 2)
+  held_must(
+    base_codec::json_stringify(out) == "[{\"fp\":\"a\",\"text\":\"SELECT ?\",\"calls\":2,\"steps\":40,\"us\":7},{\"fp\":\"b\",\"text\":\"SELECT ?\",\"calls\":2,\"steps\":40,\"us\":7}]",
+    base_codec::json_stringify(out),
+  )
+  held_must(base_codec::json_stringify(held_entries(base_codec::json_null(), 3)) == "[]", "none")
+}
+
+test "a held turn asks the shell for its statements and says them, the window taken once a minute" {
+  let rt = effect::Runtime::new()
+  let asked : Array[String] = []
+  let top = base_codec::json_arr([
+    base_codec::json_obj([
+      ("fp", base_codec::json_str("0123456789abcdef")), ("text", base_codec::json_str("SELECT k FROM t WHERE k = ?")),
+      ("calls", base_codec::json_int(3)), ("steps", base_codec::json_int(90)), ("us", base_codec::json_int(120)),
+    ]),
+  ])
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      asked.push(op + " " + base_codec::json_stringify(args))
+      if op == "sql.turn" {
+        shell::AskResult::Ok(base_codec::json_obj([("top", top), ("lost", base_codec::json_bool(false))]))
+      } else {
+        shell::AskResult::Ok(base_codec::json_obj([("entries", top), ("other", base_codec::json_obj([]))]))
+      }
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let h = HeldTurns::new()
+  let told = match held_count(h, sh, 150L, "call:cache.usage") { Some(a) => a; None => panic("held: not told") }
+  let said = base_codec::json_stringify(base_codec::json_obj(told))
+  let want = base_codec::json_stringify(top)
+  held_must(said.contains("\"stillfail.holder\":\"call:cache.usage\""), said)
+  held_must(said.contains("\"stillfail.sql.turn\":" + base_codec::json_stringify(base_codec::json_str(want))), said)
+  held_must(said.contains("\"stillfail.sql.window\":" + base_codec::json_stringify(base_codec::json_str(want))), said)
+  held_must(asked.join(" | ") == "sql.turn {\"ms\":150} | sql.meter {\"take\":true}", asked.join(" | "))
+  // (the next within the minute counted, not told, the meter not taken)
+  held_must(held_count(h, sh, 200L, "wake").is_none(), "told twice in a minute")
+  held_must(asked.length() == 3, asked.join(" | "))
+}

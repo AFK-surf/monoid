@@ -153,6 +153,16 @@ fn admit_call(sess : RuntimeSession, raw : base_codec::Json, id : Int64, call_na
 /// non-blockingly drains `shell_native` completions, advances `effect::Runtime` ready fibers/timers,
 /// emits live `FrameOutbox` deltas, and returns the relative delay in ms until the next timer (`-1` if none).
 pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
+  let t0 = clock_monotonic_us()
+  let next = on_wake_now()
+  match current_session() {
+    Some(sess) => held_turn(sess, None, t0, wake=true)
+    None => ()
+  }
+  next
+}
+
+fn on_wake_now() -> Int64 {
   match current_session() {
     None => (-1).to_int64()
     Some(sess) => {
@@ -192,16 +202,19 @@ pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
           steps.note("md_ahead", "", from)
           if more || s.core.outbox.waiting() > 0 || app_waits() { return 0L }
         }
-        from = pion_core_mono_us()
-        let upgrade = s.core.md_upgrade_turn()
-        steps.note("maintenance", "md_upgrade", from)
-        match upgrade {
-          Some(delay) => {
-            let due = s.sh.rt.now() + delay
-            if due <= next_due.unwrap_or(due) { next_due = Some(due) }
-          }
-          None => ()
+      }
+      // (one step of what an account's database keeps up a wake, after the app's messages and the topics a frame says
+      // again: the slot that stepped least lately, `cc_maint.pion`)
+      from = pion_core_mono_us()
+      let upkeep = maint_wake(sess)
+      steps.note("maintenance", "register", from)
+      match upkeep {
+        Some(d) if d == 0L => ready = true
+        Some(delay) => {
+          let due = sess.sh.rt.now() + delay
+          if due <= next_due.unwrap_or(due) { next_due = Some(due) }
         }
+        None => ()
       }
       // (the former records of every account's database, one pool: once a wake)
       if !sess.stopped {
@@ -220,6 +233,75 @@ pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
       }
     }
   }
+}
+
+/// One step of the register of the slot that stepped least lately (`sync`'s `maint_turn`), never while the app's
+/// messages or a frame's topics wait; a whole task's end told (`core.maint`). `Some(0)` a step taken, `Some(ms)` the
+/// next due then, `None` nothing pending.
+fn maint_wake(sess : RuntimeSession) -> Option[Int64] {
+  let slots = all_slots(sess)
+  // (the slots with a task, the one that stepped least lately first: each account's database its own executor, as the
+  // TypeScript core's fiber each, none held behind another's task that waits for a quiet)
+  let order : Array[RuntimeSession] = []
+  for s in slots {
+    if s.stopped || s.core.maint_pending() == 0 {
+      continue
+    }
+    let mut i = order.length()
+    order.push(s)
+    while i > 0 && order[i - 1].core.maint_last() > s.core.maint_last() {
+      order[i] = order[i - 1]
+      i -= 1
+    }
+    order[i] = s
+  }
+  if order.length() == 0 {
+    return None
+  }
+  // (what waits goes first: this wake's step after it, the next wake at once)
+  if app_waits() || frame_refreshes_left(slots) {
+    return Some(0L)
+  }
+  // (never before the first views, `firstValues`: store.ts `firstViews`: a page of this core had its first value, and
+  // none waits for its first now; nor a step while one waits, `firstAnswered`. This core answers a subscription in the
+  // turn it is asked, so what waits is what an outbox holds, of any account's slot as the TypeScript core's one store.
+  // Nothing subscribed: nothing runs, woken by the wake after the first subscription's turn, not polled)
+  let mut viewed = false
+  let mut first_pending = false
+  for o in slots {
+    if o.core.maint_was_viewed() {
+      viewed = true
+    }
+    if o.core.outbox.waiting() > 0 {
+      first_pending = true
+    }
+  }
+  if !viewed {
+    return None
+  }
+  // (what waits is taken at the next wake's drain, which comes as it is told: due again only at the bound, never at once,
+  // so an outbox no frame takes (an account's live sync not on) never spins the thread, and holds the upkeep 30 s at most)
+  match slots[0].core.maint_first_waits(slots[0].sh.rt.now(), first_pending) {
+    Some(left) => return Some(left)
+    None => ()
+  }
+  // (one step of the first that takes one; else the soonest any is due)
+  let mut next : Option[Int64] = None
+  for s in order {
+    if !s.core.maint_begun() {
+      s.core.maint_begin()
+    }
+    let now = s.sh.rt.now()
+    let quiet = sync::maint_quiet_of(s.core.maint_asked(), !s.core.attend_shown(), false)
+    let stepped = s.core.maint_turn(now, Some(quiet), false)
+    s.core.maint_tell()
+    match stepped {
+      Some(d) if d == 0L => return Some(0L)
+      Some(d) => next = Some(match next { Some(n) => if n < d { n } else { d }; None => d })
+      None => ()
+    }
+  }
+  next
 }
 
 fn handle_runtime_subscribe(_sess : RuntimeSession, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
@@ -258,11 +340,30 @@ pub extern "C" fn pion_core_runtime_send(
   bytes : Ptr,
   blen : Int64,
 ) -> Unit {
+  let t0 = clock_monotonic_us()
+  // (when the app last asked anything: what a database keeps up of one statement waits for a quiet, `cc_maint.pion`)
+  match current_session() {
+    Some(sess) => {
+      for s in all_slots(sess) {
+        s.core.maint_asked_now()
+      }
+    }
+    None => ()
+  }
+  let raw = send_now(json, len, bytes, blen)
+  match current_session() {
+    Some(sess) => held_turn(sess, raw, t0)
+    None => ()
+  }
+}
+
+/// `pion_core_runtime_send`'s message handled: what it asked, for the turn's holder (held.pion).
+fn send_now(json : Ptr, len : Int64, bytes : Ptr, blen : Int64) -> Option[base_codec::Json] {
   let sess = match current_session() {
     Some(s) => s
     None => {
       emit_fatal("core runtime not started")
-      return
+      return None
     }
   }
   let json_text = ptr_to_string(json, len)
@@ -275,13 +376,13 @@ pub extern "C" fn pion_core_runtime_send(
     Some(Bytes::new(0))
   }
   let raw = match base_codec::json_parse(json_text) {
-    base_codec::JsonParseResult::Err(_) => return
+    base_codec::JsonParseResult::Err(_) => return None
     base_codec::JsonParseResult::Ok(j) => j
   }
   let req = match protocol::parse_client_message(raw, bytes=payload) {
     protocol::ParseRequestResult::Invalid(msg) => {
       emit_invalid_message(sess, raw, msg)
-      return
+      return None
     }
     protocol::ParseRequestResult::Ok(r) => r
   }
@@ -292,6 +393,7 @@ pub extern "C" fn pion_core_runtime_send(
   route_request(sess, raw, req)
   let (kind, name) = core_step_of(req)
   steps.note(kind, name, from)
+  Some(raw)
 }
 
 /// One message from the app as slot `sess` answers it (`slot_routing.pion` chose it): the subscriptions and calls the
@@ -309,6 +411,8 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
       let have_now = if gen_ok { have } else { None }
       let from_now = if gen_ok { from_id } else { None }
       if runtime_subscribe(sess, id, topic, keyed, have_now, from_now) {
+        // (answered in this turn, its first value out before any later wake: `maint_wake`'s gate)
+        sess.core.maint_viewed()
         return
       }
     }
@@ -368,6 +472,7 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
   }
   dispatch_to_core(sess, req)
   match req {
+    protocol::CoreRequest::Subscribe(_, _, _, _, _, _) => sess.core.maint_viewed()
     protocol::CoreRequest::Call(_, "auth.begin", _, _) => {
       match sess.core.login_flow.pending_oauth() {
         Some((st, ver, redir, ret)) => persist_pending_login(sess, st, ver, redir, ret)

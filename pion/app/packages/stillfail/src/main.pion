@@ -284,7 +284,7 @@ fn main() -> Unit {
   // account's core says (its tokens, a vault's values) is never put on a log.
   let cloud = ui::env("MBUI_CLOUD")
   if ui::env("MBUI_CORE_TRACE") == "1" && local_cloud(cloud) {
-    // (bytes over MBUI_CORE_TRACE_BYTES, scripts/trace make's MAX_BYTES, kept as their length alone)
+    // (bytes over MBUI_CORE_TRACE_BYTES, scripts/trace.mjs make's MAX_BYTES, kept as their length alone)
     let raw_bytes_max = ui::env("MBUI_CORE_TRACE_BYTES")
     let bytes_max = match utf16::parse_int(utf16::slice(raw_bytes_max, 0, utf16::len(raw_bytes_max))) { Ok(x) => x, Err(_) => 16384 }
     // (and to a scripted run, whose `answered` counts the core's answers as they come, read by the app or not)

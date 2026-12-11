@@ -247,22 +247,26 @@ test "parity(accounts-check): discover_decision_capability_core, resolved_decisi
   // 2. Subscription profile -> unsupported (TS lines 341-343).
   let no_http = fn(_m : String, _u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] { Err("unexpected") }
   let sub_prof = ac_json("{\"id\":\"s\",\"runtime\":\"claude\",\"home\":\"homes/s\",\"access\":{\"kind\":\"subscription\"}}")
-  let sub_cap = discover_decision_capability_core(dir, sub_prof, ac_json("{\"state\":\"ok\",\"models\":[\"claude-opus-5-5\"]}"), no_http, fn(_, _, _) { Err("unexpected") })
+  let sub_cap = discover_decision_capability_core(ac_zh(), dir, sub_prof, ac_json("{\"state\":\"ok\",\"models\":[\"claude-opus-5-5\"]}"), no_http, fn(_, _, _) { Err("unexpected") })
   debug_assert(field(sub_cap, "state") == "unsupported", "subscription unsupported")
+  // (its words the station's language's, decision.ts's own in Chinese)
+  debug_assert(field(sub_cap, "detail") == "当前登录未提供决策概率接口", "no probabilities in decision.ts's words: " + field(sub_cap, "detail"))
 
   // 3. Codex env profile: non-logprobs rejected, valid logprobs ready, key omitted, URL change invalidates (TS lines 306-328).
   let env_prof = ac_json("{\"id\":\"existing\",\"runtime\":\"codex\",\"home\":\"homes/existing\",\"access\":{\"kind\":\"env\"},\"env\":{\"OPENAI_API_KEY\":\"private-profile-key\",\"OPENAI_BASE_URL\":\"https://api.example.com\"},\"models\":[\"gpt-6-luna\"]}")
   let chk = ac_json("{\"state\":\"unknown\",\"models\":null}")
-  let cap_fail = discover_decision_capability_core(dir, env_prof, chk, no_http, fn(_cfg, _q, _ev) { Err("no logprobs") })
+  let cap_fail = discover_decision_capability_core(ac_zh(), dir, env_prof, chk, no_http, fn(_cfg, _q, _ev) { Err("no logprobs") })
   debug_assert(field(cap_fail, "state") != "ready", "without logprobs not ready")
+  debug_assert(field(cap_fail, "detail") == "尚未验证可用的决策模型", "none verified in decision.ts's words: " + field(cap_fail, "detail"))
 
   let ok_probs : Map[String, Double] = Map::new()
   ok_probs.set("complete", 0.97)
-  let cap_ok = discover_decision_capability_core(dir, env_prof, chk, no_http, fn(cfg, _q, _ev) {
+  let cap_ok = discover_decision_capability_core(ac_zh(), dir, env_prof, chk, no_http, fn(cfg, _q, _ev) {
     debug_assert(cfg.api_key == "private-profile-key" && cfg.endpoint == "https://api.example.com/chat/completions" && cfg.model == "gpt-6-luna", "decision uses profile key & base")
     Ok(ChoiceResult::{ selected: "complete", probabilities: ok_probs, model: cfg.model, source: "chat_logprobs", retained_mass: 1.0 })
   })
   debug_assert(field(cap_ok, "state") == "ready", "valid logprobs -> ready")
+  debug_assert(field(cap_ok, "detail") == "已识别 1 个决策模型", "found in decision.ts's words: " + field(cap_ok, "detail"))
   debug_assert(!base_codec::json_stringify(cap_ok).contains("private-profile-key"), "capability never leaks key")
   let chk_with_cap = base_codec::json_obj([("decision", cap_ok)])
   match resolved_decision_model_fs(dir, env_prof, chk_with_cap, field(cap_ok, "model")) {
@@ -275,7 +279,7 @@ test "parity(accounts-check): discover_decision_capability_core, resolved_decisi
   // 4. Custom provider probed small models first with its own key (TS lines 330-340).
   let probed_models : Array[String] = []
   let custom_prof = ac_json("{\"id\":\"api\",\"home\":\"homes/api\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"custom\",\"endpoint\":\"https://gw.example/v1\",\"key\":\"provider-key\"}}")
-  let custom_cap = discover_decision_capability_core(dir, custom_prof, ac_json("{\"state\":\"unknown\",\"models\":[\"big-model\",\"qwen3.8-flash\"]}"), no_http, fn(cfg, _q, _ev) {
+  let custom_cap = discover_decision_capability_core(ac_zh(), dir, custom_prof, ac_json("{\"state\":\"unknown\",\"models\":[\"big-model\",\"qwen3.8-flash\"]}"), no_http, fn(cfg, _q, _ev) {
     probed_models.push(cfg.model)
     debug_assert(cfg.api_key == "provider-key" && cfg.endpoint == "https://gw.example/v1/chat/completions" && !cfg.session_header, "custom provider chat endpoint")
     Ok(ChoiceResult::{ selected: "complete", probabilities: ok_probs, model: cfg.model, source: "chat_logprobs", retained_mass: 1.0 })

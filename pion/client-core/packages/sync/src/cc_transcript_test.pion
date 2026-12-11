@@ -567,10 +567,11 @@ test "transcript: a stream's live events: steps, phase, rate and work said; a ti
   station.push("live", "{\"key\":\"k1\",\"type\":\"clear\"}")
   let _ = rt.run_ready()
   tr_must(base_codec::json_stringify(tr_value(core, "live", "k1")).contains("\"steps\":[]"), "cleared")
-  // let go of: the stream asks for none again
+  // let go of: the stream that carries it goes on as it is (`set_wants_open`: one let go of is left on it)
+  let opened = station.streams.length()
   let _ = tr_wire(core, "{\"id\":1,\"unsubscribe\":true}")
   let _ = rt.run_ready()
-  tr_must(station.streams[station.streams.length() - 1].contains("spare=1") && !station.streams[station.streams.length() - 1].contains("open="), "none asked again: " + station.streams.join(","))
+  tr_must(station.streams.length() == opened, "nothing opened again: " + station.streams.join(","))
   core.stop()
 }
 

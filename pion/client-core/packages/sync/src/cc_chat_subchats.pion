@@ -483,9 +483,6 @@ fn ClientCore::call_feedback_dismiss(self : ClientCore, id : Int64, params : bas
   Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
 }
 
-/// How long background `/feedback` reads wait after the cloud answers HTTP 429 (`FEEDBACK_LIMITED_MS`).
-let FEEDBACK_LIMITED_MS : Int = 60000
-
 fn ClientCore::me_feedback_latest(self : ClientCore) -> Option[base_codec::Json] {
   match store::get_account_doc(self.db, "me") {
     sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
@@ -546,37 +543,6 @@ fn ClientCore::feedback_needs_fetch(self : ClientCore, ws : String, allow_clear 
   }
 }
 
-fn ClientCore::feedback_later(self : ClientCore, ws : String) -> Unit {
-  self.feedback_retry_ids.set(ws, true)
-  if self.feedback_retry_active {
-    return
-  }
-  self.feedback_retry_active = true
-  self.feedback_retry_gen += 1
-  let gen = self.feedback_retry_gen
-  let epoch = self.account_epoch
-  // timer: a retry after a failure (429), as `sync/cloud.ts` `#feedbackLater`
-  self.rt.after_with(FEEDBACK_LIMITED_MS, fn() -> Unit {
-    if self.account_epoch != epoch || self.feedback_retry_gen != gen {
-      return
-    }
-    self.feedback_retry_active = false
-    let pending = self.feedback_retry_ids.keys()
-    self.feedback_retry_ids.clear()
-    for w in pending {
-      if !self.can_read_workspace(w) {
-        continue
-      }
-      if self.links_workspace_now(w) {
-        self.feedback_changed(w)
-      } else {
-        self.feedback_synced.remove(w)
-        self.feedback_dirty.set(w, true)
-      }
-    }
-  }, true, "feedback:retry")
-}
-
 /// The team's replies on a workspace's bug reports changed (its event, its socket opening, an answer from here): read
 /// again of still.fail cloud as the account that holds it (`feedbackChanged` / `#feedback`): kept as given, let go of
 /// where the account is no member (404, 403); an answer after the account or the workspace's access moved not kept.
@@ -597,8 +563,9 @@ pub fn ClientCore::feedback_changed(self : ClientCore, ws : String, force : Bool
     self.feedback_again.set(ws, prev || force)
     return
   }
-  if !force && self.feedback_retry_active {
-    self.feedback_later(ws)
+  // (the account turned away for too many asks: waits for its gate, `cc_account_limited.pion`)
+  if !force && self.limited_closed() {
+    self.limited_later("feedback/" + ws)
     return
   }
   let exec = match self.lock_writes.cloud_exec {
@@ -628,7 +595,7 @@ pub fn ClientCore::feedback_changed(self : ClientCore, ws : String, force : Bool
       match r {
         Ok(reply) => if reply.status >= 200 && reply.status < 300 {
           self.feedback_dirty.remove(ws)
-          self.feedback_retry_ids.remove(ws)
+          self.limited_done("feedback/" + ws)
           self.feedback_live_seq.set(ws, self.membership.next_cloud_seq())
           let kept = if present::cj_is_obj(reply.body) { reply.body } else { base_codec::json_obj([("feedback", base_codec::json_arr([]))]) }
           match store::put_workspace_pref(self.db, ws, present::FEEDBACK_RECORD, base_codec::json_stringify(kept)) {
@@ -637,14 +604,15 @@ pub fn ClientCore::feedback_changed(self : ClientCore, ws : String, force : Bool
           }
         } else if reply.status == 404 || reply.status == 403 {
           self.feedback_dirty.remove(ws)
-          self.feedback_retry_ids.remove(ws)
+          self.limited_done("feedback/" + ws)
           self.feedback_live_seq.set(ws, self.membership.next_cloud_seq())
           let _ = store::delete_workspace_pref(self.db, ws, present::FEEDBACK_RECORD)
           let _ = store::delete_workspace_pref(self.db, ws, present::FEEDBACK_DISMISSED)
           self.feedback_touched = true
         } else if reply.status == 429 {
           self.feedback_synced.remove(ws)
-          self.feedback_later(ws)
+          self.limited(reply.retry_after_ms)
+          self.limited_later("feedback/" + ws)
         } else {
           self.feedback_synced.remove(ws)
         }
@@ -687,7 +655,7 @@ pub fn ClientCore::feedback_cloud_opened(self : ClientCore) -> Unit {
       self.feedback_changed(ws)
     } else {
       self.feedback_synced.set(ws, true)
-      self.feedback_retry_ids.remove(ws)
+      self.limited_done("feedback/" + ws)
     }
   }
 }
@@ -714,7 +682,7 @@ pub fn ClientCore::feedback_me_updated(self : ClientCore, req_seq : Int64 = 0L) 
       self.feedback_changed(ws)
     } else {
       self.feedback_synced.set(ws, true)
-      self.feedback_retry_ids.remove(ws)
+      self.limited_done("feedback/" + ws)
     }
   }
 }
@@ -733,7 +701,7 @@ pub fn ClientCore::feedback_sync_linked(self : ClientCore) -> Unit {
         self.feedback_changed(ws)
       } else if !awaiting {
         self.feedback_synced.set(ws, true)
-        self.feedback_retry_ids.remove(ws)
+        self.limited_done("feedback/" + ws)
       }
     }
   }

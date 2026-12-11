@@ -453,9 +453,15 @@ fn workspace_view_read_out(sess : RuntimeSession, ws : String) -> Bool {
   }
 }
 
-/// Workspace `ws`'s view read, unless a read of it out already will be taken (`workspace_view_read_out`).
+/// Workspace `ws`'s view read, unless a read of it out already will be taken (`workspace_view_read_out`), or the
+/// account's gate is closed (the cloud turned it away for too many asks, `cc_account_limited.pion`): then it waits for
+/// the gate, read once as it opens, as `sync/cloud.ts` `#workspace` waits.
 fn read_workspace_view(sess : RuntimeSession, ws : String) -> Unit {
   if workspace_view_read_out(sess, ws) {
+    return
+  }
+  if sess.core.limited_closed() {
+    sess.core.limited_later("workspace/" + ws)
     return
   }
   let gen = sess.session_gen

@@ -22,6 +22,8 @@ const farviewRelease = process.env.STILLFAIL_TEST_FARVIEW_HANDOVER;
 const farviewFixture = farviewRelease ? (await import("./farview_handover_fixture.mjs")).farviewHandoverFixture(data, farviewRelease) : null;
 let chrome;
 const cli = async (...args) => (await run(binary, [...args, "--data", data], { timeout: 5000 })).stdout.trim();
+// The version its `--version` says (the release's BUILD, as Node's `appDir`: 0.1.<n>), which `status` says too.
+const releaseVersion = async () => (await run(binary, ["--version"], { timeout: 20000 })).stdout.trim().split(/\s+/)[1];
 
 async function start(env = {}, extraArgs = ["--launcher-carries"], dir = data) {
   const listeners = [];
@@ -102,7 +104,7 @@ try {
   });
   assert.equal(describe.status, 200);
   assert.deepEqual((await describe.json()).load.gpus.find(gpu => gpu.name === expectedGpu.name), expectedGpu);
-  assert.match(await cli("status"), /0\.1\.0/);
+  assert.ok((await cli("status")).includes(await releaseVersion()), "status says the release's version");
   const mcpSock = join(data, "run", "mcp.sock");
   const unixReq = (sockPath, path, method, body = "") => new Promise((resolve, reject) => {
     const req = http.request({ socketPath: sockPath, path, method, headers: { Host: "localhost", "Content-Type": "application/json" } }, (res) => {
@@ -151,6 +153,8 @@ try {
   assert.deepEqual(await a.ended, [0, null]);
   b.send({ op: "carried", carried: outA });
   assert.equal(await b.next("serving"), "admin");
+  // b first writes run/health.json once it holds the run directory, before it says it is serving.
+  assert.equal(JSON.parse(await readFile(join(data, "run", "health.json"), "utf8")).pid, b.child.pid, "health.json is the next station's");
   assert.equal((await stat(mcpSock)).mode & 0o777, 0o600, "mcp.sock recreated 0o600 after handover");
   assert.equal((await unixReq(mcpSock, "/mcp", "POST", "{}")).status, 401, "mcp.sock serves /mcp after handover");
   if (chromeFixture) await chromeFixture.chromeHandoverAfter(`http://127.0.0.1:${b.mcpPort}`, data, chrome);
@@ -160,7 +164,7 @@ try {
   // A station taking over writes its own in run/ before this one has gone (a Node one's ports.json as it starts, its
   // status.sock and mcp.sock renamed in, hub.json as it takes the sessions up): this one leaves what is not its own as it stops.
   const runDir = join(data, "run");
-  const taker = { hub: `{"pid":${process.pid}}\n`, ports: `{"admin":${b.child.pid}}\n`, health: `{"pid":${process.pid}}\n`, mcp: `{"port":${b.child.pid}}\n` };
+  const taker = { hub: `{"pid":${process.pid}}\n`, ports: `{"admin":${b.child.pid}}\n`, mcp: `{"port":${b.child.pid}}\n` };
   for (const [name, text] of Object.entries(taker)) {
     await writeFile(join(runDir, `${name}.json.next`), text);
     await rename(join(runDir, `${name}.json.next`), join(runDir, `${name}.json`));

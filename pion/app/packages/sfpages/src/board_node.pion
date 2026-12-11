@@ -987,7 +987,8 @@ fn board_display(own : BoardOwn, btn : view::View) -> Unit {
         // Exact symmetric 13pt visual inset inside r_menu=24 on all four edges (panel_pad=6 + 7 = 13pt top/left/right;
         // 6 + switch_row vertical margin = 13pt bottom, so switch corner 11 + 13 = 24 is 0pt-error concentric with r_menu=24).
         col.padding(.Is((7.0, 7.0, 7.0, 0.0)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-        sf::corner_card_node(col, fn() { sf::r_menu }, inset=fn() { sf::panel_pad + 7.0 })
+        let panel_r = sf::look_corner(sf::r_menu)
+        sf::corner_card_node(col, fn() { panel_r }, inset=fn() { sf::panel_pad + 7.0 })
       }
       // how it is grouped: 3 options in a segmented bar; 4 options (with projects) in a 2×2 grid matching
       // chats_view_panel's scope picker so the panel stays compact at 288pt
