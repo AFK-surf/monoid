@@ -3111,7 +3111,8 @@ fn preview_waiting(station : String, id : String, name : String, picture : Strin
 }
 
 ///|
-/// An archived chat restored (还原对话 at the foot of its list): told the core, felt as done or refused, why it failed kept.
+/// An archived chat restored (还原对话 at the foot of its list): told the core, which shows it restored at once, felt as
+/// done as it is pressed; refused, felt so and why kept.
 fn notice_restore(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Unit {
   composing.restoring.put(key, true)
   composing.restore_errors.remove(key, loc="src/sfpages/composer_node.pion@stillfail")
@@ -3120,6 +3121,7 @@ fn notice_restore(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Un
     Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
     None => ()
   }
+  ui::haptic(.Confirm)
   (src.call)("chat.archive", codec::Json::Object(p), fn(res) {
     composing.restoring.remove(key, loc="src/sfpages/composer_node.pion@stillfail")
     match res {
@@ -3127,7 +3129,7 @@ fn notice_restore(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Un
         composing.restore_errors.put(key, sfbase::error_words(e))
         ui::haptic(.Reject)
       }
-      Ok(_) => ui::haptic(.Confirm)
+      Ok(_) => ()
     }
   })
 }

@@ -9178,6 +9178,9 @@ let search_field_words : ui::TextStyle = ui::text_style(color=.Muted)
 // origin: search.mbt:255:1:37:37
 let search_cancel : ui::TextStyle = ui::text_style(size=.Title, color=ui::Color::Link, wrap=false)
 
+/// 取消 in a column beside a page: the column's words' size.
+let search_cancel_beside : ui::TextStyle = ui::text_style(size=.Ui, color=ui::Color::Link, wrap=false)
+
 // origin: search.mbt:510:1:31:31
 let search_bar_top : Double = 8.0
 
@@ -19080,3 +19083,7 @@ let mm_badge_words : ui::TextStyle = ui::text_style(size=.Caption, leading=.Font
 fn mc_more() -> ui::Style {
   css_kept(1633, "row w=Full pt=S2")
 }
+
+let ws_pin_side : Double = 24.0
+
+let ws_pin_icon : Double = 14.0

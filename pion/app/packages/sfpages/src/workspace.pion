@@ -258,7 +258,7 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
     // (the account it is of under its name only where the list holds more than one: one account's own name on every
     // row says nothing, a row each taller for it)
     let account = fn() { if accounts_many() { w().email } else { "" } }
-    sfbase::workspace_row_node(b, name, account, checked=in_use, lead=fn(l) { ws_mark_node(l, w) }, after=fn(r) { ws_mark_counts_node(r, fn() { if in_use() { codec::Json::Null } else { settings::field(marks(), id).unwrap_or(codec::Json::Null) } }) }, lit=lit, pick, loc="src/sfpages/workspace.pion@stillfail")
+    sfbase::workspace_row_node(b, name, account, checked=in_use, lead=fn(l) { ws_mark_node(l, w) }, after=fn(r) { ws_mark_counts_node(r, fn() { if in_use() { codec::Json::Null } else { settings::field(marks(), id).unwrap_or(codec::Json::Null) } }) }, end=fn(r) { ws_pin_node(r, src, id, fn() { held.get() is Some(_) }) }, lit=lit, pick, loc="src/sfpages/workspace.pion@stillfail")
   }
   v.show(fn() { in_view().0 is Some(_) }, fn(h) {
     sf::style_node(h, fn() { ws_list_row() }, loc="src/sfpages/workspace.pion@stillfail")
@@ -331,11 +331,15 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
     // (a line between the list and what follows it, where the list's rows' grounds reach: there is always the one in
     // use over it and these under it, so it is never one of two side by side nor at an end)
     foot.box(fn(r) {
-      sf::style_node(r, fn() { ws_rule_in().then(sf::panel_card_out_node(r)) }, loc="src/sfpages/workspace.pion@stillfail")
+      // (in a small panel, as far in as the rows' marks and ends: one edge down the panel, not the hover grounds')
+      sf::style_node(r, fn() { if sf::in_small_panel_node(r) { ws_rule_in().then(ui::style(px=sf::room_of(sf::panel_title_at_node(r)))) } else { ws_rule_in().then(sf::panel_card_out_node(r)) } }, loc="src/sfpages/workspace.pion@stillfail")
       sf::panel_rule_node(r, loc="src/sfpages/workspace.pion@stillfail")
     }, loc="src/sfpages/workspace.pion@stillfail")
     |> ignore
-    sfbase::workspace_row_node(foot, fn() { sf::t("android-misc.workspace.addAccount") }, fn() { sf::t("android-misc.workspace.addAccount.sub") }, icon="log-in", fn() {
+    // (its line under it only in a sheet or a dialog: in a small panel beside the rail every action one line, as tall
+    // as the others)
+    let small = sf::in_small_panel_node(foot)
+    sfbase::workspace_row_node(foot, fn() { sf::t("android-misc.workspace.addAccount") }, fn() { if small { "" } else { sf::t("android-misc.workspace.addAccount.sub") } }, icon="log-in", fn() {
       close()
       (src.sign_in)()
     }, loc="src/sfpages/workspace.pion@stillfail")
@@ -399,6 +403,34 @@ fn ws_mark_counts_node(parent : view::View, mark : () -> codec::Json) -> Unit {
     mark_count(fn() { if sfbase::count(m(), "wait") > 0 { "wait" } else { "done" } }, ["wait", "unread"])
   }, loc="src/sfpages/workspace.pion@stillfail")
 }
+
+///|
+/// Kept on the rail or not, at the end of workspace `id`'s row in `parent`: its pin, in the words' ink while it is kept
+/// (the rail then has a key of its own for it, pressed to switch to it at once: sfdesk's rail_workspaces_node), shown
+/// to a mouse on the others only while it is over their row, so the list is not a column of pins; a finger's, which
+/// hovers over nothing, sees every row's. Pressed, kept there or taken off (@sfbase.pin_workspace_told), the list left
+/// open. Its column as wide whether it shows or not: what is before it never moves under the hand. Once a row is
+/// pressed to switch (`switching`) the pointer over a row shows none: the list stays as it was at the press till it is
+/// gone. Not on a phone, which has no rail.
+fn ws_pin_node(parent : view::View, src : sfbase::Source, id : String, switching : () -> Bool) -> Unit {
+  let on = fn() { sfbase::workspace_pinned(src, id) }
+  parent.show(fn() { !(sf::layout(parent.window_w()) is sf::Layout::Small) }, fn(p) {
+    p.shrink(.Is(0.0), loc="src/sfpages/workspace.pion@stillfail").width(.Is(Some(ws_pin_side)), loc="src/sfpages/workspace.pion@stillfail") |> ignore
+    sf::first_line_node(p, .Ui, fn(c) {
+      c.show(fn() { on() || !sf::pointer_rests() || sf::lit_in_node(parent) && !switching() }, at_once=true, fn(k) {
+        sf::icon_button_node(k, "pin", fn() { sf::t(if on() { "web-main.rail.unpinWorkspace" } else { "web-main.rail.pinWorkspace" }) }, fn() {
+          sfbase::pin_workspace_told(src, id, !signals::untracked(on), fn(_) { })
+        }, size=ws_pin_side, icon_size=ws_pin_icon, grounded=false, on=on, loc="src/sfpages/workspace.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/workspace.pion@stillfail")
+    }, loc="src/sfpages/workspace.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/workspace.pion@stillfail")
+}
+
+///|
+/// The pin's button (24, the marks' tile at the row's other end) and its icon (14).
+// moved to 00_init_order.pion: ws_pin_side
 
 ///|
 /// The list: the room it scrolls in, down to the line over its foot (what it holds past that faded out towards it,
