@@ -399,6 +399,13 @@ pub fn RepoPackState::new() -> RepoPackState {
   }
 }
 
+fn map_win32_repo_git_result(res : Result[String, String]) -> (Bool, String) {
+  match res {
+    Ok(out) => (true, out)
+    Err(err) => if err == "exit 1" { (false, "") } else { (false, err) }
+  }
+}
+
 fn run_repo_git_captured_with(
   run : (Array[String], String, Int) -> Result[String, String],
   data : String,
@@ -418,15 +425,9 @@ fn run_repo_git_captured_with(
       }
       let res = run(base_argv, in_file, ms)
       let _ = station_sys::unlink(in_file)
-      return match res {
-        Ok(out) => (true, out)
-        Err(err) => (false, err)
-      }
+      return map_win32_repo_git_result(res)
     }
-    return match run(base_argv, "", ms) {
-      Ok(out) => (true, out)
-      Err(err) => (false, err)
-    }
+    return map_win32_repo_git_result(run(base_argv, "", ms))
   }
   let marker = "__SF_REPO_GIT_ERR_7e9a__\n"
   // Keep stderr scratch file under `<data>` and always unlink it in Pion after `command` returns

@@ -3,7 +3,7 @@
 // unpushed (> 14 days, archived into a verified git bundle before deletion). Used both by `Upkeep` (once per day) and
 // by `relieveRepos` (unthrottled on candidate clones before checking whether any unpushed branches remain).
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readdir, realpath, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve as absolute } from "node:path";
 import { startEnv } from "./agent-env.ts";
 import { wall } from "./fibers.ts";
@@ -152,6 +152,9 @@ const SHARED_REPO_CONFIG = [["maintenance.auto", "false"], ["gc.auto", "0"], ["g
 /// `.tmp-<pid>-pack-*` (pack-objects) and `tmp_*` (index-pack's `tmp_pack_`, `tmp_idx_`, `tmp_rev_`, `tmp_mtimes_`,
 /// `tmp_bitmap_`) files a repack or fetch killed midway leaves in `objects/pack`.
 const TEMP_PACK_RE = /^(\.tmp-\d+-pack|tmp_)/;
+/// Prefix given by `removePack` to redundant old-pack files whose `.idx` was already removed but whose `.pack` or
+/// sidecar could not be unlinked immediately, so daily cleanup only reclaims files explicitly marked by this station.
+const STALE_PACK_PREFIX = ".sf-stale-pack-";
 
 /// Process-file paths created by agents rather than project deliverables (per requester:
 /// 「agent自己的历史报告/临时记录/交接账本之类的」). Never includes `.claude`, `.codex`, `docs/`, etc.
@@ -171,10 +174,12 @@ export function isProcessFile(relPath: string): boolean {
   return PROCESS_FILE_RE.test(base);
 }
 
-export type RepoGitRun = (dir: string, args: string[], timeoutMs?: number, background?: boolean, input?: string) => Promise<{ ok: boolean; stdout: string; stderr?: string; code?: number | null }>;
+export type RepoGitResult = { ok: boolean; stdout: string; stderr?: string; code?: number | null; stdoutTruncated?: boolean };
+export type RepoGitRun = (dir: string, args: string[], timeoutMs?: number, background?: boolean, input?: string) => Promise<RepoGitResult>;
 
 /// How long git is given to end on SIGTERM past its deadline (removing its temporary packs) before SIGKILL.
 const REPO_GIT_TERM_GRACE_MS = 10_000;
+const REPO_GIT_STDOUT_MAX = 512 * 1024;
 const REPO_GIT_STDERR_MAX = 4096;
 const REPO_GIT_ERR_SUMMARY_MAX = 240;
 
@@ -205,6 +210,7 @@ export const runRepoGit: RepoGitRun = (dir, args, timeoutMs = REPO_GIT_TIMEOUT_M
       child.stdin?.end(input);
     }
     let stdout = "";
+    let stdoutTruncated = false;
     let stderr = "";
     let late = false;
     let kill: (() => void) | undefined;
@@ -218,14 +224,22 @@ export const runRepoGit: RepoGitRun = (dir, args, timeoutMs = REPO_GIT_TIMEOUT_M
     const done = (ok: boolean, code: number | null) => {
       stop();
       kill?.();
-      resolve({ ok, stdout, stderr, code });
+      resolve(stdoutTruncated ? { ok, stdout, stderr, code, stdoutTruncated: true } : { ok, stdout, stderr, code });
     };
     // (heard before its streams: one not started (ENFILE, EMFILE) has none, and its error told to none ends the station)
     child.on("error", () => done(false, null));
     child.on("close", (code) => done(!late && code === 0, late ? null : code));
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (d: string) => {
-      if (stdout.length < 512 * 1024) stdout += d;
+      const remaining = REPO_GIT_STDOUT_MAX - stdout.length;
+      if (remaining <= 0) {
+        stdoutTruncated = true;
+      } else if (d.length > remaining) {
+        stdout += d.slice(0, remaining);
+        stdoutTruncated = true;
+      } else {
+        stdout += d;
+      }
     });
     child.stderr?.setEncoding("utf8");
     child.stderr?.on("data", (d: string) => {
@@ -579,14 +593,21 @@ async function isPartialClone(repoPath: string, git: RepoGitRun): Promise<boolea
       if (value === "true") return true;
     }
   }
-  const partial = await git(repoPath, ["config", "--get-regexp", "^(extensions\\.partialclone|remote\\..*\\.partialclonefilter)$"]);
-  if (isConfigLookupError(partial)) return true;
-  if (partial.ok) {
-    for (const raw of partial.stdout.split(/\r?\n/)) {
+  const ext = await git(repoPath, ["config", "--get-regexp", "^extensions\\.partialclone$"]);
+  if (isConfigLookupError(ext)) return true;
+  if (ext.ok) {
+    for (const raw of ext.stdout.split(/\r?\n/)) {
       const line = raw.trim();
       if (line === "") continue;
       const sp = line.indexOf(" ");
       if (sp > 0 && line.slice(sp + 1).trim() !== "") return true;
+    }
+  }
+  const filter = await git(repoPath, ["config", "--get-regexp", "^remote\\..*\\.partialclonefilter$"]);
+  if (isConfigLookupError(filter)) return true;
+  if (filter.ok) {
+    for (const raw of filter.stdout.split(/\r?\n/)) {
+      if (raw.trim() !== "") return true;
     }
   }
   return false;
@@ -637,7 +658,13 @@ async function removePack(packDir: string, base: string, remove: (path: string) 
   // (its index first: a pack whose index stays is left whole, a duplicate)
   if (!(await remove(join(packDir, `${base}.idx`)))) return "whole";
   let all = true;
-  for (const ext of PACK_EXTS.slice(1)) if (!(await remove(join(packDir, base + ext)))) all = false;
+  for (const ext of PACK_EXTS.slice(1)) {
+    const full = join(packDir, base + ext);
+    if (!(await remove(full))) {
+      all = false;
+      await rename(full, join(packDir, `${STALE_PACK_PREFIX}${base}${ext}`)).catch(() => undefined);
+    }
+  }
   return all ? "removed" : "partial";
 }
 
@@ -664,7 +691,9 @@ export async function rollUpPacks(
   const taken = await packsToRollUp(packDir);
   const loose = await hasLoose(repoPath);
   let failed: string | null = null;
-  for (const [promisor, packs] of [[true, taken.promisor], [false, taken.other]] as const) {
+  const published = new Set<string>();
+  for (const [promisor, groupPacks] of [[true, taken.promisor], [false, taken.other]] as const) {
+    const packs = promisor ? groupPacks : groupPacks.filter((b) => !published.has(b));
     if (packs.length < 2 && (promisor || !loose)) continue;
     const rem = remainingMs();
     if (rem <= 0) {
@@ -678,6 +707,10 @@ export async function rollUpPacks(
       true,
       packs.map((b) => `${b}.pack\n`).join(""),
     );
+    if (made.stdoutTruncated) {
+      failed = "fatal: pack-objects output exceeded capture limit";
+      break;
+    }
     const names = made.stdout.trim().split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "");
     if (!made.ok || names.length === 0 || names.some((n) => !/^[0-9a-f]{40,64}$/.test(n))) {
       const refused = /stdin-packs/.test(made.stderr ?? "") && /unknown option|usage:/.test(made.stderr ?? "");
@@ -709,8 +742,9 @@ export async function rollUpPacks(
         break;
       }
     }
+    for (const base of newBases) published.add(base);
     for (const old of packs) {
-      if (newBases.has(old)) continue;
+      if (newBases.has(old) || published.has(old)) continue;
       if ((await removePack(packDir, old, remove)) === "partial") {
         failed = "fatal: could not remove an old pack";
       }
@@ -899,11 +933,10 @@ async function packsCounted(repoPath: string): Promise<number> {
   return names.filter((n) => n.startsWith("pack-") && n.endsWith(".pack") && !kept.has(n.slice(0, -".pack".length))).length;
 }
 
-const ORPHAN_PACK_SIDECAR_EXTS = [".promisor", ".rev", ".bitmap", ".mtimes"] as const;
-
-/// Removes temporary pack files (and day-old orphan `pack-*.pack` without `.idx` or `.keep`, plus their residual
-/// sidecars) in the clone's `.git/objects/pack` untouched for `maxAgeMs` (a day: a repack or fetch still running
-/// writes its own every few seconds), never through a `.git` or `objects` linked outside the clone. The names removed.
+/// Removes temporary pack files (`.tmp-<pid>-pack*` / `tmp_*`) and station-marked redundant pack remnants
+/// (`.sf-stale-pack-*`) in the clone's `.git/objects/pack` untouched for `maxAgeMs` (a day: a repack or fetch still
+/// running writes its own every few seconds), never deleting ordinary `pack-*.pack` files (even if `.idx` is missing)
+/// and never through a `.git` or `objects` linked outside the clone. The names removed.
 export async function pruneStaleTempPacksIn(repoPath: string, now: number, maxAgeMs = DAY): Promise<string[]> {
   const dirSt = await lstat(join(repoPath, ".git", "objects", "pack")).catch(() => null);
   if (dirSt === null || !dirSt.isDirectory() || dirSt.isSymbolicLink()) return [];
@@ -911,31 +944,13 @@ export async function pruneStaleTempPacksIn(repoPath: string, now: number, maxAg
   const packDir = await realpath(join(repoPath, ".git", "objects", "pack")).catch(() => null);
   if (realRepo === null || packDir === null || !inside(packDir, realRepo)) return [];
   const entries = await readdir(packDir).catch(() => [] as string[]);
-  const entrySet = new Set(entries);
   const gone: string[] = [];
   for (const name of entries) {
-    if (TEMP_PACK_RE.test(name)) {
-      const st = await lstat(join(packDir, name)).catch(() => null);
-      if (st === null || !st.isFile() || st.isSymbolicLink()) continue;
-      if (now - st.mtimeMs < maxAgeMs) continue;
-      if (await rm(join(packDir, name), { force: true }).then(() => true, () => false)) gone.push(name);
-      continue;
-    }
-    const m = /^(pack-[0-9a-f]+)\.pack$/.exec(name);
-    if (m === null) continue;
-    const base = m[1]!;
-    if (entrySet.has(`${base}.idx`) || entrySet.has(`${base}.keep`)) continue;
+    if (!TEMP_PACK_RE.test(name) && !name.startsWith(STALE_PACK_PREFIX)) continue;
     const st = await lstat(join(packDir, name)).catch(() => null);
     if (st === null || !st.isFile() || st.isSymbolicLink()) continue;
     if (now - st.mtimeMs < maxAgeMs) continue;
     if (await rm(join(packDir, name), { force: true }).then(() => true, () => false)) gone.push(name);
-    for (const ext of ORPHAN_PACK_SIDECAR_EXTS) {
-      const sidecar = base + ext;
-      if (!entrySet.has(sidecar)) continue;
-      const sst = await lstat(join(packDir, sidecar)).catch(() => null);
-      if (sst === null || !sst.isFile() || sst.isSymbolicLink()) continue;
-      if (await rm(join(packDir, sidecar), { force: true }).then(() => true, () => false)) gone.push(sidecar);
-    }
   }
   gone.sort();
   return gone;

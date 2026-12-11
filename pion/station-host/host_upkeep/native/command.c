@@ -573,10 +573,14 @@ char *upkeep_command_stdin(const char *packed, int len, int argc,
         WaitForSingleObject(pi.hProcess, 5000);
     } else if (!reader.err) {
         DWORD code = 1;
-        if (GetExitCodeProcess(pi.hProcess, &code) && code == 0) {
-            out = reader.buf;
-            reader.buf = NULL;
-            *size = reader.used;
+        if (GetExitCodeProcess(pi.hProcess, &code)) {
+            if (code == 0) {
+                out = reader.buf;
+                reader.buf = NULL;
+                *size = reader.used;
+            } else {
+                *size = -1000 - (int)(code <= 2147482647U ? code : 2147482647U);
+            }
         }
     }
 

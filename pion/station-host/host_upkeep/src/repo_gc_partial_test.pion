@@ -194,7 +194,7 @@ test "a roll-up whose new pack cannot be marked a promisor pack removes none of 
   debug_assert(olds.length() >= 2, "promisor packs: " + olds.length().to_string())
   // The new pack's name is its contents': made once in a copy, its .promisor is then blocked here.
   let copy = home + "/copy"
-  let _ = wqu_run_sync("/bin/cp", ["-R", repo, copy], home, Some(["PATH=/usr/bin:/bin"]))
+  let _ = wqu_run_sync("/bin/cp", ["-Rp", repo, copy], home, Some(["PATH=/usr/bin:/bin"]))
   let list = StringBuilder::new()
   for b in olds { list.write_string(b + ".pack\n") }
   let (probe_code, probe) = rgp_run(home, copy, ["pack-objects", "--stdin-packs", "--local", "--delta-base-offset", "--non-empty", "-q", rgp_pack_dir(copy) + "/probe"], list.to_string(), true)
@@ -343,6 +343,7 @@ test "P1: real git partial clone detection handles promisor=yes, partialclonefil
   let cases = [
     ("promisor-yes", "remote.origin.promisor", "yes"),
     ("filter-only", "remote.origin.partialclonefilter", "blob:none"),
+    ("filter-empty", "remote.origin.partialclonefilter", ""),
     ("bad-bool", "remote.origin.promisor", "not-a-bool"),
   ]
   for c in cases {
@@ -404,7 +405,7 @@ test "P1: command_with_stdin and run_repo_git_captured pass non-empty stdin clea
   rgp_done(home)
 }
 
-test "P2: partial old-pack removal (.idx removed, .pack fails) fails roll_up_packs and daily sweep cleans day-old orphan" {
+test "P0 (R2): partial old-pack removal (.idx removed, .pack fails) renames remnant to .sf-stale-pack-* and daily sweep reclaims it" {
   let home = wqu_tmp_dir("gc-orphan")
   let repo = rgp_whole_clone(home, 3)
   let victim = rgp_packs(repo)[0]
@@ -419,10 +420,128 @@ test "P2: partial old-pack removal (.idx removed, .pack fails) fails roll_up_pac
   }
   let (ok, err) = station_jobs::roll_up_packs(fs, repo, rgp_station_git(home), 60000L)
   debug_assert(!ok && err == "fatal: could not remove an old pack", "expected partial removal failure, got: " + err)
-  debug_assert(!rgp_has(repo, victim + ".idx") && rgp_has(repo, victim + ".pack"), "orphan left")
+  let stale_pack = ".sf-stale-pack-" + victim + ".pack"
+  let stale_bmp = ".sf-stale-pack-" + victim + ".bitmap"
+  debug_assert(!rgp_has(repo, victim + ".idx") && !rgp_has(repo, victim + ".pack"), "victim .idx and .pack gone from live names")
+  debug_assert(rgp_has(repo, stale_pack) && rgp_has(repo, stale_bmp), "remnants renamed to .sf-stale-pack-*")
   let future_now = host_shim::wall_ms() + 2L * 86400000L
   let gone = station_jobs::prune_stale_temp_packs_in(station_jobs::sys_fs(), repo, future_now, 86400000L)
-  debug_assert(gone.contains(victim + ".pack") && gone.contains(victim + ".bitmap"), "daily sweep reclaims orphan: " + gone.join(","))
-  debug_assert(!rgp_has(repo, victim + ".pack") && !rgp_has(repo, victim + ".bitmap"), "orphan removed on disk")
+  debug_assert(gone.contains(stale_pack) && gone.contains(stale_bmp), "daily sweep reclaims .sf-stale-pack-*: " + gone.join(","))
+  debug_assert(!rgp_has(repo, stale_pack) && !rgp_has(repo, stale_bmp), "stale pack remnants removed on disk")
+  rgp_done(home)
+}
+
+test "P0 (R2): daily sweep never deletes an ordinary pack-*.pack missing .idx so unique objects stay recoverable via git index-pack" {
+  let home = wqu_tmp_dir("gc-r2-p0-noidx")
+  let repo = rgp_whole_clone(home, 1)
+  let payload = "unique-recoverable-payload-pion\n"
+  let (hcode, hoid) = rgp_run(home, repo, ["hash-object", "-w", "--stdin"], payload, true)
+  debug_assert(hcode == 0, "hash-object: " + hoid)
+  let oid = hoid.trim()
+  let _ = rgp_git(home, repo, ["update-ref", "refs/blobs/unique", oid])
+  rgp_pack_loose(home, repo)
+  let mut target = ""
+  for b in rgp_packs(repo) {
+    let env = rgp_env(home)
+    env.push("GIT_NO_LAZY_FETCH=1")
+    let (_, listed) = wqu_run_sync("sh", ["-c", "exec git -C \"$1\" show-index <\"$2\"", "_", repo, rgp_pack_dir(repo) + "/" + b + ".idx"], repo, Some(env))
+    if listed.contains(oid) {
+      target = b
+      break
+    }
+  }
+  debug_assert(target != "", "found pack containing unique object")
+  debug_assert(station_sys::write_file_atomic(rgp_pack_dir(repo) + "/" + target + ".promisor", Bytes::new(0)), "promisor")
+  debug_assert(station_sys::write_file_atomic(rgp_pack_dir(repo) + "/" + target + ".rev", "rev-data".to_bytes()), "rev")
+  debug_assert(station_sys::unlink(rgp_pack_dir(repo) + "/" + target + ".idx"), "remove .idx")
+  let future_now = host_shim::wall_ms() + 2L * 86400000L
+  let gone = station_jobs::prune_stale_temp_packs_in(station_jobs::sys_fs(), repo, future_now, 86400000L)
+  debug_assert(!gone.contains(target + ".pack") && !gone.contains(target + ".promisor") && !gone.contains(target + ".rev"), "ordinary pack without .idx must never be deleted: " + gone.join(","))
+  debug_assert(rgp_has(repo, target + ".pack") && rgp_has(repo, target + ".promisor") && rgp_has(repo, target + ".rev"), "pack and sidecars preserved on disk")
+  let (icode, iout) = rgp_run(home, repo, ["index-pack", rgp_pack_dir(repo) + "/" + target + ".pack"], "", true)
+  debug_assert(icode == 0, "index-pack rebuild failed: " + iout)
+  let (scode, sout) = rgp_run(home, repo, ["cat-file", "-s", oid], "", true)
+  debug_assert(scode == 0 && sout.trim() == payload.length().to_string(), "cat-file -s mismatch: " + sout)
+  rgp_done(home)
+}
+
+test "P1 (R2): roll_up_packs keeps promisor marking when group 1 output matches an existing non-promisor pack name" {
+  let home = wqu_tmp_dir("gc-r2-p1-crossgroup")
+  let repo = home + "/data/repos/demo"
+  debug_assert(station_sys::mkdir_p(repo), "dir")
+  let _ = rgp_git(home, repo, ["init", "-q", "-b", "main"])
+  let created : Array[String] = []
+  for i in 0..<3 {
+    let before : Map[String, Bool] = Map::new()
+    for p in rgp_packs(repo) { before.set(p, true) }
+    let (hc, ho) = rgp_run(home, repo, ["hash-object", "-w", "--stdin"], "cross-group-blob-pion-" + i.to_string() + "\n", true)
+    debug_assert(hc == 0, "hash-object")
+    let _ = rgp_git(home, repo, ["update-ref", "refs/blobs/g" + i.to_string(), ho.trim()])
+    rgp_pack_loose(home, repo)
+    for p in rgp_packs(repo) {
+      if !before.contains(p) { created.push(p) }
+    }
+  }
+  debug_assert(created.length() == 3, "3 packs created")
+  let pack_a = created[0]
+  let pack_b = created[1]
+  let pack_c = created[2]
+  debug_assert(station_sys::write_file_atomic(rgp_pack_dir(repo) + "/" + pack_a + ".promisor", Bytes::new(0)), "mark A")
+  debug_assert(station_sys::write_file_atomic(rgp_pack_dir(repo) + "/" + pack_b + ".promisor", Bytes::new(0)), "mark B")
+  let first = if pack_a < pack_b { pack_a } else { pack_b }
+  let second = if pack_a < pack_b { pack_b } else { pack_a }
+  let (ac, ao) = rgp_run(home, repo, ["pack-objects", "--stdin-packs", "--local", "--delta-base-offset", "--non-empty", "--quiet", rgp_pack_dir(repo) + "/pack"], first + ".pack\n" + second + ".pack\n", true)
+  debug_assert(ac == 0, "make AB: " + ao)
+  let pack_ab = "pack-" + ao.trim()
+  debug_assert(rgp_has(repo, pack_ab + ".pack") && !rgp_has(repo, pack_ab + ".promisor"), "AB is non-promisor")
+  debug_assert(rgp_has(repo, pack_c + ".pack"), "C exists")
+  let (_, prom0) = rgp_objects(home, repo)
+  debug_assert(prom0.length() >= 2, "promisor objects before roll-up")
+  let (ok, err) = station_jobs::roll_up_packs(station_jobs::sys_fs(), repo, rgp_station_git(home), 60000L)
+  debug_assert(ok, "roll_up_packs failed: " + err)
+  let mut prom_count = 0
+  for p in rgp_packs(repo) { if rgp_has(repo, p + ".promisor") { prom_count = prom_count + 1 } }
+  debug_assert(prom_count >= 1, "expected >= 1 promisor pack after roll-up, got 0")
+  let (_, prom1) = rgp_objects(home, repo)
+  debug_assert(rgp_lost(prom0, prom1).length() == 0, "all original promisor objects must stay in a promisor pack")
+  rgp_done(home)
+}
+
+test "P1 (R2): win32 exit code mapping distinguishes exit 1 (missing config key -> whole clone) from exit 128/ENOENT (fail-closed)" {
+  let (ok_val, out_val) = map_win32_repo_git_result(Ok("remote.origin.promisor true\n"))
+  debug_assert(ok_val && out_val == "remote.origin.promisor true\n", "Ok passes through")
+  let (ok1, out1) = map_win32_repo_git_result(Err("exit 1"))
+  debug_assert(!ok1 && out1 == "", "win32 exit 1 maps to empty error like POSIX missing config key")
+  let (ok128, out128) = map_win32_repo_git_result(Err("exit 128"))
+  debug_assert(!ok128 && out128 == "exit 128", "win32 exit 128 stays non-empty for fail-closed")
+  let (ok_enoent, out_enoent) = map_win32_repo_git_result(Err("ENOENT: git"))
+  debug_assert(!ok_enoent && out_enoent == "ENOENT: git", "win32 ENOENT stays non-empty for fail-closed")
+
+  // End-to-end linkage with keep_all_shared_clone_packs / is_partial_clone:
+  let home = wqu_tmp_dir("gc-r2-p1-win32")
+  let _ = rgp_whole_clone(home, 51)
+  let verbs_whole : Array[String] = []
+  let git_exit1 = fn(_dir : String, args : Array[String], _timeout : Int64, _bg : Bool, _input : String) -> (Bool, String) {
+    if args.contains("--get-all") { return (true, if args.contains("gc.auto") { "0\n" } else { "false\n" }) }
+    if args.contains("--replace-all") { return (true, "") }
+    if args.contains("--get-regexp") { return map_win32_repo_git_result(Err("exit 1")) }
+    if args.contains("gc") { verbs_whole.push("gc"); return (true, "") }
+    if args.contains("pack-objects") { verbs_whole.push("pack-objects"); return (false, "stop") }
+    (true, "")
+  }
+  station_jobs::keep_all_shared_clone_packs(station_jobs::sys_fs(), home + "/data", true, 1800000000000L, Map::new(), fn() -> Bool { false }, git_exit1)
+  debug_assert(verbs_whole.length() == 1 && verbs_whole[0] == "gc", "win32 exit 1 must classify whole clone as false and run gc, got: " + verbs_whole.join(","))
+
+  let verbs_err : Array[String] = []
+  let git_exit128 = fn(_dir : String, args : Array[String], _timeout : Int64, _bg : Bool, _input : String) -> (Bool, String) {
+    if args.contains("--get-all") { return (true, if args.contains("gc.auto") { "0\n" } else { "false\n" }) }
+    if args.contains("--replace-all") { return (true, "") }
+    if args.contains("--get-regexp") { return map_win32_repo_git_result(Err("exit 128")) }
+    if args.contains("gc") { verbs_err.push("gc"); return (true, "") }
+    if args.contains("pack-objects") { verbs_err.push("pack-objects"); return (false, "stop") }
+    (true, "")
+  }
+  station_jobs::keep_all_shared_clone_packs(station_jobs::sys_fs(), home + "/data", true, 1800000000000L, Map::new(), fn() -> Bool { false }, git_exit128)
+  debug_assert(verbs_err.length() == 1 && verbs_err[0] == "pack-objects", "win32 exit 128 must fail closed to roll-up, got: " + verbs_err.join(","))
   rgp_done(home)
 }

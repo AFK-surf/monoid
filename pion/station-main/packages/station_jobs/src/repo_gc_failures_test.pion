@@ -160,6 +160,23 @@ test "P1: partial clone detection recognizes partialclonefilter-only and fails c
   keep_all_shared_clone_packs(mem1.to_port(), "/data", true, now, Map::new(), fn() -> Bool { false }, git1)
   expect(calls1.length() == 1 && rgf_verb(calls1[0]) == "pack-objects", "partialclonefilter-only must use roll-up, not gc")
 
+  // 1b. Empty remote.origin.partialclonefilter="" (legal in git) -> must still be treated as partial clone
+  let mem1b = MemFs::new(now)
+  rgf_packs(mem1b, "/data/repos/r1", 51, now)
+  let calls1b : Array[Array[String]] = []
+  let git1b = fn(_dir : String, args : Array[String], _timeout : Int64, _bg : Bool, _input : String) -> (Bool, String) {
+    if args.contains("--get-all") { return (true, if args.contains("gc.auto") { "0\n" } else { "false\n" }) }
+    if args.contains("--replace-all") { return (true, "") }
+    if args.contains("--get-regexp") {
+      if args.contains("^remote\\..*\\.partialclonefilter$") { return (true, "remote.origin.partialclonefilter \n") }
+      return (false, "")
+    }
+    calls1b.push(args)
+    (false, "stop")
+  }
+  keep_all_shared_clone_packs(mem1b.to_port(), "/data", true, now, Map::new(), fn() -> Bool { false }, git1b)
+  expect(calls1b.length() == 1 && rgf_verb(calls1b[0]) == "pack-objects", "empty partialclonefilter must use roll-up, not gc")
+
   // 2. Config probe error -> fail-closed (never plain gc)
   let mem2 = MemFs::new(now)
   rgf_packs(mem2, "/data/repos/r1", 51, now)
@@ -208,7 +225,7 @@ test "P2: single-round deadline budget is shared across gc and roll-up without r
   expect(verbs.length() == 1 && verbs[0] == "gc" && timeouts[0] == 1000L, "exhausted budget must not start fallback roll-up")
 }
 
-test "P2: prune_stale_temp_packs_in removes day-old orphan packs and sidecars without touching live, kept, or fresh packs" {
+test "P0 (R2): prune_stale_temp_packs_in sweeps day-old .sf-stale-pack-* without ever deleting ordinary pack-*.pack missing .idx" {
   let now = 10L * DAY_MS
   let mem = MemFs::new(now)
   let fs = mem.to_port()
@@ -216,22 +233,21 @@ test "P2: prune_stale_temp_packs_in removes day-old orphan packs and sidecars wi
   mem.put_dir(pd)
   let old_at = now - 2L * DAY_MS
   let fresh_at = now - HOUR_MS
-  let orphan = "pack-1111111111111111111111111111111111111111"
-  mem.put_file(pd + "/" + orphan + ".pack", "x", old_at)
-  mem.put_file(pd + "/" + orphan + ".promisor", "", old_at)
-  mem.put_file(pd + "/" + orphan + ".rev", "r", old_at)
-  let kept = "pack-2222222222222222222222222222222222222222"
-  mem.put_file(pd + "/" + kept + ".pack", "x", old_at)
-  mem.put_file(pd + "/" + kept + ".keep", "", old_at)
-  let live = "pack-3333333333333333333333333333333333333333"
-  mem.put_file(pd + "/" + live + ".pack", "x", old_at)
-  mem.put_file(pd + "/" + live + ".idx", "i", old_at)
-  let fresh = "pack-4444444444444444444444444444444444444444"
-  mem.put_file(pd + "/" + fresh + ".pack", "x", fresh_at)
+  let noidx = "pack-1111111111111111111111111111111111111111"
+  mem.put_file(pd + "/" + noidx + ".pack", "x", old_at)
+  mem.put_file(pd + "/" + noidx + ".promisor", "", old_at)
+  mem.put_file(pd + "/" + noidx + ".rev", "r", old_at)
+  let stale_pack = ".sf-stale-pack-pack-2222222222222222222222222222222222222222.pack"
+  let stale_bmp = ".sf-stale-pack-pack-2222222222222222222222222222222222222222.bitmap"
+  mem.put_file(pd + "/" + stale_pack, "x", old_at)
+  mem.put_file(pd + "/" + stale_bmp, "b", old_at)
+  let fresh_stale = ".sf-stale-pack-pack-4444444444444444444444444444444444444444.pack"
+  mem.put_file(pd + "/" + fresh_stale, "x", fresh_at)
 
   let gone = prune_stale_temp_packs_in(fs, "/data/repos/r1", now, DAY_MS)
-  expect(gone.contains(orphan + ".pack") && gone.contains(orphan + ".promisor") && gone.contains(orphan + ".rev"), "orphan and sidecars swept: " + gone.join(","))
-  expect(!gone.contains(kept + ".pack") && !gone.contains(live + ".pack") && !gone.contains(fresh + ".pack"), "kept, live, and fresh preserved")
+  expect(gone.contains(stale_pack) && gone.contains(stale_bmp), "station-marked stale packs swept: " + gone.join(","))
+  expect(!gone.contains(noidx + ".pack") && !gone.contains(noidx + ".promisor") && !gone.contains(noidx + ".rev"), "ordinary pack without .idx must never be deleted")
+  expect(!gone.contains(fresh_stale), "fresh .sf-stale-pack-* preserved")
 }
 
 test "P2: SHA-256 62-hex loose objects in objects/17 are counted by loose_estimated" {

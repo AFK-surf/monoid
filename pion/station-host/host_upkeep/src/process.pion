@@ -17,6 +17,7 @@ fn command_with_stdin_fd(args : Array[String], stdin_path : String, fd : Int, ti
   ptr_free(size)
   if ptr_is_null(p) {
     if n == -2 { return Err("ENOENT: " + args[0]) }
+    if n < -1000 { return Err("exit " + (-1000 - n).to_string()) }
     return Err(args[0] + " failed or was cancelled")
   }
   let text = bytes_from_ptr(p,n).to_string()

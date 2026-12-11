@@ -581,11 +581,12 @@ fn path_within_root(path : String, root : String, sep : String) -> Bool {
   path.starts_with(prefix)
 }
 
-let ORPHAN_PACK_SIDECAR_EXTS : Array[String] = [".promisor", ".rev", ".bitmap", ".mtimes"]
+let STALE_PACK_PREFIX : String = ".sf-stale-pack-"
 
-/// Removes temporary pack files (and day-old orphan `pack-*.pack` without `.idx` or `.keep`, plus their residual
-/// sidecars) in `<repo>/.git/objects/pack` untouched for `max_age_ms` (`#8901`), never following a symlink or a
-/// `.git/objects` resolving outside `repo_path`.
+/// Removes temporary pack files (`.tmp-<digits>-pack*` / `tmp_*`) and station-marked redundant pack remnants
+/// (`.sf-stale-pack-*`) in `<repo>/.git/objects/pack` untouched for `max_age_ms` (`#8901`), never deleting ordinary
+/// `pack-*.pack` files (even if `.idx` is missing) and never following a symlink or a `.git/objects` resolving
+/// outside `repo_path`.
 pub fn prune_stale_temp_packs_in(
   fs : FsPort,
   repo_path : String,
@@ -612,47 +613,20 @@ pub fn prune_stale_temp_packs_in(
     Some(ns) => ns
     None => return []
   }
-  let has : Map[String, Bool] = Map::new()
-  for i in 0..<names.length() { has.set(names[i], true) }
   let gone : Array[String] = []
   for i in 0..<names.length() {
     let name = names[i]
-    if is_temp_pack_name(name) {
-      let full = nodepath::join(fs.sep, [real_pack, name])
-      match (fs.lstat)(full) {
-        Some(st) => {
-          if !st.is_file() || st.is_symlink() { continue }
-          if now_ms - st.mtime_ms < max_age_ms { continue }
-          if (fs.remove_file)(full) { gone.push(name) }
-        }
-        None => ()
-      }
+    if !is_temp_pack_name(name) && !name.starts_with(STALE_PACK_PREFIX) {
       continue
     }
-    if !name.starts_with("pack-") || !name.ends_with(".pack") { continue }
-    let hex = name.slice(5, name.length() - 5)
-    if hex.length() == 0 || !is_lower_hex(hex) { continue }
-    let base = name.slice(0, name.length() - 5)
-    if has.contains(base + ".idx") || has.contains(base + ".keep") { continue }
     let full = nodepath::join(fs.sep, [real_pack, name])
-    let stale_orphan = match (fs.lstat)(full) {
-      Some(st) => st.is_file() && !st.is_symlink() && now_ms - st.mtime_ms >= max_age_ms
-      None => false
-    }
-    if !stale_orphan { continue }
-    if (fs.remove_file)(full) { gone.push(name) }
-    for ext in ORPHAN_PACK_SIDECAR_EXTS {
-      let sidecar = base + ext
-      if !has.contains(sidecar) { continue }
-      let sfull = nodepath::join(fs.sep, [real_pack, sidecar])
-      match (fs.lstat)(sfull) {
-        Some(sst) => {
-          if sst.is_file() && !sst.is_symlink() && (fs.remove_file)(sfull) {
-            gone.push(sidecar)
-          }
-        }
-        None => ()
+    match (fs.lstat)(full) {
+      Some(st) => {
+        if !st.is_file() || st.is_symlink() { continue }
+        if now_ms - st.mtime_ms < max_age_ms { continue }
+        if (fs.remove_file)(full) { gone.push(name) }
       }
+      None => ()
     }
   }
   // Sort ascending
@@ -802,7 +776,7 @@ fn is_partial_clone(repo_path : String, git : (String, Array[String], Int64, Boo
       if station_common::ascii_lower(value) == "true" { return true }
     }
   }
-  let (ok2, out2) = git(repo_path, ["config", "--get-regexp", "^(extensions\\.partialclone|remote\\..*\\.partialclonefilter)$"], 15000L, false, "")
+  let (ok2, out2) = git(repo_path, ["config", "--get-regexp", "^extensions\\.partialclone$"], 15000L, false, "")
   if !ok2 {
     if out2.trim() != "" { return true }
   } else {
@@ -814,6 +788,12 @@ fn is_partial_clone(repo_path : String, git : (String, Array[String], Int64, Boo
       }
       if sp > 0 && line.slice(sp + 1, line.length()).trim() != "" { return true }
     }
+  }
+  let (ok3, out3) = git(repo_path, ["config", "--get-regexp", "^remote\\..*\\.partialclonefilter$"], 15000L, false, "")
+  if !ok3 {
+    if out3.trim() != "" { return true }
+  } else {
+    if non_empty_trimmed_lines(out3).length() > 0 { return true }
   }
   false
 }
@@ -892,7 +872,12 @@ fn remove_pack(fs : FsPort, pack_dir : String, base : String) -> PackRemoveResul
   if !removed(nodepath::join(fs.sep, [pack_dir, base + ".idx"])) { return PackRemoveResult::Whole }
   let mut all = true
   for i in 1..<PACK_EXTS.length() {
-    if !removed(nodepath::join(fs.sep, [pack_dir, base + PACK_EXTS[i]])) { all = false }
+    let ext = PACK_EXTS[i]
+    let full = nodepath::join(fs.sep, [pack_dir, base + ext])
+    if !removed(full) {
+      all = false
+      let _ = (fs.rename)(full, nodepath::join(fs.sep, [pack_dir, STALE_PACK_PREFIX + base + ext]))
+    }
   }
   if all { PackRemoveResult::Removed } else { PackRemoveResult::Partial }
 }
@@ -916,8 +901,17 @@ pub fn roll_up_packs(
   let (promisor_packs, other_packs) = packs_to_roll_up(fs, pack_dir)
   let loose = has_loose(fs, repo_path)
   let mut failed = ""
+  let published : Map[String, Bool] = Map::new()
   for promisor in [true, false] {
-    let packs = if promisor { promisor_packs } else { other_packs }
+    let packs = if promisor {
+      promisor_packs
+    } else {
+      let filtered : Array[String] = []
+      for b in other_packs {
+        if !published.contains(b) { filtered.push(b) }
+      }
+      filtered
+    }
     if packs.length() < 2 && (promisor || !loose) { continue }
     let rem = deadline_ms - clock()
     if rem <= 0L {
@@ -981,8 +975,9 @@ pub fn roll_up_packs(
         break
       }
     }
+    for base in new_list { published.set(base, true) }
     for old in packs {
-      if new_bases.contains(old) { continue }
+      if new_bases.contains(old) || published.contains(old) { continue }
       match remove_pack(fs, pack_dir, old) {
         PackRemoveResult::Partial => failed = "fatal: could not remove an old pack"
         _ => ()
