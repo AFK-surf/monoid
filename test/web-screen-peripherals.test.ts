@@ -101,6 +101,62 @@ test("the microphone's samples go as 20 ms packets of 48 kHz mono s16le, clipped
   assert.equal(resample(new Float32Array(441), 44_100).length, 480);
 });
 
+test("an active microphone epoch change drops the earlier recording's buffered and late samples", async (t) => {
+  type Processor = { connect(): void; onaudioprocess?: (e: { inputBuffer: { getChannelData(): Float32Array } }) => void };
+  const processors: Processor[] = [];
+  let stopped = 0;
+  const globals = {
+    navigator: {
+      mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => { stopped++; } }] }) },
+    },
+    AudioContext: class {
+      sampleRate = 48_000;
+      destination = {};
+      createMediaStreamSource() {
+        return { connect: (node: { connect(): void }) => node };
+      }
+      createScriptProcessor() {
+        const processor = { connect: () => undefined };
+        processors.push(processor);
+        return processor;
+      }
+      async close() {}
+    },
+  };
+  for (const [name, value] of Object.entries(globals)) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, name, previous);
+      else Reflect.deleteProperty(globalThis, name);
+    });
+  }
+  const packets: { withBytes: { params: { epoch: number } }; bytes: Uint8Array }[] = [];
+  const page = new ScreenPeripherals({ post: (m) => packets.push(m as typeof packets[number]), canvas: () => null });
+  const say = (epoch: number) => page.fromCore({ id: 7, value: { state: { phase: "live", control: true, mic: mic(true, epoch) } } });
+  const audio = (processor: number, length: number, sample: number) => {
+    const samples = new Float32Array(length).fill(sample);
+    processors[processor]!.onaudioprocess!({ inputBuffer: { getChannelData: () => samples } });
+  };
+  opened(page.views);
+  page.fromApp({ id: 8, call: "screen.micOn", params: { view: "mbui-1", on: true } });
+  say(3);
+  await Promise.resolve();
+  audio(0, MIC_SAMPLES - 1, 0.5);
+  assert.equal(packets.length, 0);
+  say(4);
+  await Promise.resolve();
+
+  audio(0, MIC_SAMPLES, 0.5);
+  assert.equal(packets.length, 0, "a late callback from the previous epoch must not send");
+  assert.equal(stopped, 1);
+  audio(1, MIC_SAMPLES, -0.5);
+  assert.deepEqual(packets.map((p) => p.withBytes.params.epoch), [4]);
+  const pcm = new DataView(packets[0]!.bytes.buffer);
+  for (let at = 0; at < pcm.byteLength; at += 2) assert.equal(pcm.getInt16(at, true), -0x4000);
+  page.stop();
+});
+
 for (const failure of ["context", "fallback", null] as const) {
   const title = failure === null
     ? "a rejected microphone worklet releases its URL and uses the fallback"
