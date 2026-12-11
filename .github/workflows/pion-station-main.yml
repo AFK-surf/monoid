@@ -724,7 +724,7 @@ jobs:
                 --bin "$host_bin" \
                 --shard "$BLACKBOX_SHARD" \
                 --json "$RUNNER_TEMP/blackbox-results.json" \
-                --concurrency 12 2>&1 | tee "$RUNNER_TEMP/blackbox.log"; then
+                --concurrency 8 2>&1 | tee "$RUNNER_TEMP/blackbox.log"; then
               rc=1
             fi
             # What this shard proves on the very binary it ran (parity_audit_lib/evidence.py): this tree, unchanged,
