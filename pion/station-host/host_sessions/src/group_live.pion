@@ -290,33 +290,6 @@ fn apply_connect_stop_in_db(
   }
 }
 
-// A group connect's new session kept: its run with its model and effort (its connect's where it binds them) and the
-// accounts it keeps to and whether to one (what a later change of account stays within; none and unpinned with no
-// scheduling policy in force, as before).
-fn group_session_made(t : sql_db::Db, key : String, connect_id : String, of_scope : String, channel : String, author : String, run : InboundRun, workspace : String, token : String, now : Int64, ws : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
-  let _ = t.run(
-    "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws,profiles,profile_pinned) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?15,?9,?10,?11,?11,?12,?13,?14)",
-    [
-      base_codec::json_str(key),
-      base_codec::json_str(connect_id),
-      base_codec::json_str(of_scope),
-      base_codec::json_str(channel),
-      base_codec::json_str(author),
-      base_codec::json_str(run.runtime),
-      base_codec::json_str(run.profile),
-      match run.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() },
-      base_codec::json_str(workspace),
-      base_codec::json_str(token),
-      sql_db::int64_to_json(now),
-      ws,
-      run.profiles,
-      base_codec::json_int(if run.pinned { 1 } else { 0 }),
-      run.effort,
-    ],
-  )?
-  Ok(())
-}
-
 fn handle_group_inbound_message(
   w : World,
   db : sql_db::Db,
@@ -509,7 +482,7 @@ fn handle_group_inbound_message(
       let wd = data + "/sessions/" + sanitize_path_segment(connect_id) + "/" + sanitize_path_segment(target_key) + "/workspace"
       if !station_sys::mkdir_p(wd) { return Err(reject("could not create group workspace")) }
       // P2-1: normal thread sessions use scope='thread'; single-session uses scope='all' (hub.ts:1758).
-      group_session_made(t, target_key, connect_id, if single { "all" } else { "thread" }, channel, author, run, wd, token, now, ws_json)?
+      inbound_session_made(t, target_key, connect_id, if single { "all" } else { "thread" }, author, run, wd, token, now, ws_json)?
       made.push(target_key)
       if single {
         let _ = t.run(

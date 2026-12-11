@@ -175,6 +175,8 @@ jobs:
             client/hermes-host
             client/shell/src
             client/core-ts/src/hosts
+            # (check-structure.mjs's rule 7 reads the TypeScript core's calls: core/calls.ts and what it hands names to)
+            client/core-ts/src/core
             bin/stillfail.ps1
 
       - name: Test the Windows jobs' read-ahead (.github/win-warm.py)
@@ -3752,6 +3754,8 @@ jobs:
             PIONC="$RUNNER_TEMP/pionc-parity" \
               PION_COLD_RUNTIME_FIXTURE_ROOT="$test_root/cold-runtime-fixture" \
               node --test --test-concurrency=3 \
+              --test-reporter=spec --test-reporter-destination=stdout \
+              --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/native.tap" \
               pion/client-core/test/core-perf-gate.test.mjs \
               pion/client-core/test/core-alloc-gate.test.mjs \
               pion/client-core/test/parity-b6d2-budgets.test.mjs \
@@ -4004,6 +4008,12 @@ jobs:
         run: |
           cat "$RUNNER_TEMP/lanes.txt" 2>/dev/null || echo "(no lanes.txt to read: the test step wrote none, or it cannot be read)"
           grep -E '^(✔|✖) ' "$RUNNER_TEMP/native.log" 2>/dev/null | tail -n 300 | sed 's/^/[native] /' || true
+          # (each failed native test's diagnostics as TAP wrote them when it ended (the assertion, its expected and actual,
+          # where): spec prints them only in its summary at the end, which a run cut at its deadline never reaches)
+          awk 'function lead() { match($0, /^ */); return RLENGTH }
+            /^ *not ok / { at = lead(); n = 60; print; next }
+            n > 0 && lead() > at { n--; print; next }
+            { n = 0 }' "$RUNNER_TEMP/native.tap" 2>/dev/null | head -n 600 | sed 's/^/[native ✖] /' || true
 
   # The live contract gate (`pion/client-core/test/live-contract-cloud-station.test.mjs`): the native `core_runtime`
   # with the real Rust shell (main's prebuilt `libstillfail_shell.so` of `scripts/native.ts`) signing in, reading

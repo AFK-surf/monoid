@@ -221,11 +221,19 @@ fn pill_morph_shell_bounds(pm : PillMorphState) -> (Double, Double, Double, Doub
 }
 
 ///|
+fn pill_morph_of(v : view::View) -> Option[PillMorphState] {
+  match v.lent(pill_morph_lent) {
+    Some(Some(pm)) => Some(pm)
+    _ => Option::None
+  }
+}
+
+///|
 /// Content opacity for popover bodies (`menu_node`, `panel_node`, `pick_node`): when GPU `content_lens` is active
 /// (`content_opacity > 0.01 && content_blur > 0.05`), returns `1.0` so `content_lens` owns linear opacity + blur
 /// without double-multiplying alpha.
 fn popover_content_alpha(p : view::View, node : view::View, fallback : () -> Double) -> Double {
-  match p.lent(pill_morph_lent) {
+  match pill_morph_of(p) {
     Some(pm) => {
       if pm.superseded.get() {
         return 0.0
@@ -252,7 +260,7 @@ fn popover_content_alpha(p : view::View, node : view::View, fallback : () -> Dou
 /// centered inside `(mx, my, cur_w, cur_h)` so rows scale smoothly with the morphing capsule without clipping or colliding).
 fn popover_content_motion(p : view::View, node : view::View, fallback : () -> Double) -> Unit {
   node.alpha(.By(fn() { popover_content_alpha(p, node, fallback) }), loc="src/controls/popover_shell_node.pion@ui") |> ignore
-  match p.lent(pill_morph_lent) {
+  match pill_morph_of(p) {
     Some(pm) => {
       node.scale(.By(fn() {
         let t = pm.t_way.shown(node)
@@ -732,7 +740,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
           }
         }
       })
-      layer.lends(pill_morph_lent, pm) |> ignore
+      layer.lends(pill_morph_lent, Some(pm)) |> ignore
       // Dynamic leave-hold sentinel: holds layer only through settle_delay + 300ms (after platter_active ends at ~285ms),
       // while trig.pill continues the 300..610ms recoil return and splash independently before restore_trig().
       layer.box(made_for=loc, fn(hold) {
@@ -786,7 +794,7 @@ fn anchored_popover_shell_by(p : view::View, anchor_id : view::NodeId, look : ()
   let solid_panel = match solid_panel { Some(x) => x, None => false }
 
   floating_host_lend(p)
-  let (eff_offset, eff_along_offset) = match p.lent(pill_morph_lent) {
+  let (eff_offset, eff_along_offset) = match pill_morph_of(p) {
     Some(pm) => {
       { let r = pm.shell_ref; r.v = (Some(p)) }
       let off = match side {
@@ -802,7 +810,7 @@ fn anchored_popover_shell_by(p : view::View, anchor_id : view::NodeId, look : ()
     }
     _ => (offset, 0.0)
   }
-  let eff_host = if p.lent(pill_morph_lent) is Some(_) { None } else { host }
+  let eff_host = if pill_morph_of(p) is Some(_) { None } else { host }
   p
   .beside(anchor_id, side=side, along=view_along(along), offset=eff_offset, along_offset=eff_along_offset, padding=floating_viewport_pad, holds_side=holds_side, host?=eff_host)
   |> ignore
@@ -811,7 +819,7 @@ fn anchored_popover_shell_by(p : view::View, anchor_id : view::NodeId, look : ()
     Option::None => ()
   }
   let r = look_corner(r_menu)
-  match p.lent(pill_morph_lent) {
+  match pill_morph_of(p) {
     _ if solid_panel =>
     solid_panel_surface(p)
     .radius(.Is(r), loc="src/controls/popover_shell_node.pion@ui")

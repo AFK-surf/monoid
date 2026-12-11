@@ -4066,11 +4066,17 @@ export function vaultCome(inner: Inner, ws: string): void {
   if (able(inner)) inner.runner.fork(Effect.ignore(new Vaults(inner, ws, null).rekeyGone(), { log: "Unhandled", message: "vaults keyed anew" }));
   lockSeen(inner).touch("prompts");
   // This device just let in (approved on another of the person's): set up by itself where their vault is on already;
-  // nothing of the vaults held yet, the stations read now for it (once a run), as a page shown would.
+  // the stations read now for it (once a run), as a page shown would, where nothing of the vaults is held yet, or a
+  // vault of its person's held has no key of this device's: let in after what was held was read (the approval signed
+  // after its try ended, views/pair.ts `signLater`, its key sealed to it then and brought to the stations by
+  // `Vaults.handover`, never over a line long gone), across a restart too.
   const h = held(inner, ws);
-  if (able(inner) && Object.keys(h.vaults).length === 0 && Object.keys(h.boxes).length === 0 && !mem(inner).cameRead.has(ws)) {
+  if (able(inner) && !mem(inner).cameRead.has(ws)) {
     const lock = lockOf(inner, ws);
-    if (!(lock instanceof CoreError) && me(lock, signerOf(inner)) !== null) {
+    const self = lock instanceof CoreError ? null : me(lock, signerOf(inner));
+    const none = Object.keys(h.vaults).length === 0 && Object.keys(h.boxes).length === 0;
+    const unkeyed = self !== null && Object.values(h.vaults).some((v) => !v.deleted && v.members.includes(self.sub) && !v.keys.some((k) => k.cert.device === self.device));
+    if (self !== null && (none || unkeyed)) {
       mem(inner).cameRead.add(ws);
       for (const s of stationsOf(inner, ws)) {
         const address = `${ws}/${s.id}`;

@@ -11,6 +11,7 @@ import "readops_local"
 import "readops_usage"
 import "readops_views"
 import "sql_db"
+import "sqlite_ffi"
 
 /// Result of a single read operation inside a snapshot: either a `base_codec::Json` value
 /// or a lossless pre-serialized JSON string (used by `policyChecks` and `usage` to preserve
@@ -397,6 +398,11 @@ pub fn Reader::read_text_for_serve(
 /// Pure parsed/classified ask line (testable without native SQLite/shell linking).
 pub enum AskKind {
   Checkpoint(base_codec::Json, Bool)
+  /// The statement kernel's sums of this process (`take`: and begun again), for a test's scale gate alone: asked only by
+  /// Node on its stdin (station/src/read/pool.ts `meterAll`), never by a device (`--serve` reads by route, not this).
+  /// `cold`: each connection's page cache let go first (`PRAGMA shrink_memory`), held large enough (`cache_size`) that a
+  /// read lets none go, so a read's misses are the pages it touched.
+  Meter(base_codec::Json, Bool, Bool)
   Moved(base_codec::Json, String, base_codec::Json)
   ErrStatus(base_codec::Json, Int, String)
 }
@@ -426,6 +432,16 @@ pub fn classify_ask(line : String) -> AskKind {
       }
       AskKind::Checkpoint(id, hard)
     }
+    Some(base_codec::Json::Str("meter")) => {
+      let args = readops_core::json_val_or_null(ask, "args")
+      let flag = fn(k : String) -> Bool {
+        match builders_core::json_get_last(args, k) {
+          Some(base_codec::Json::Bool(true)) => true
+          _ => false
+        }
+      }
+      AskKind::Meter(id, flag("take"), flag("cold"))
+    }
     Some(base_codec::Json::Str(op)) => {
       if moved(op) {
         AskKind::Moved(id, op, ask)
@@ -439,6 +455,17 @@ pub fn classify_ask(line : String) -> AskKind {
 
 /// Parse one JSON ask line strictly (rejecting lone-surrogate escapes, last-wins on duplicate keys)
 /// and dispatch `checkpoint` or any of the 54 `moved` ops.
+/// `db`'s page cache let go, held at 1 GiB (`AskKind::Meter`'s `cold`).
+fn cold_connection(db : Option[sql_db::Db]) -> Unit {
+  match db {
+    Some(d) => {
+      let _ = d.exec("PRAGMA cache_size = -1048576")
+      let _ = d.exec("PRAGMA shrink_memory")
+    }
+    None => ()
+  }
+}
+
 pub fn Reader::answer(self : Reader, line : String) -> Answer {
   match classify_ask(line) {
     AskKind::ErrStatus(id, status, err) => Answer::ErrStatus(id, status, err)
@@ -447,6 +474,14 @@ pub fn Reader::answer(self : Reader, line : String) -> Answer {
         Ok(res) => Answer::OkText(id, sql_db::stringify_json(res), None, false, None)
         Err(e) => Answer::ErrStatus(id, 500, readops_core::read_error_message(e))
       }
+    }
+    AskKind::Meter(id, take, cold) => {
+      if cold {
+        // (both of its connections, where open: 1 GiB of cache so a read lets no page go, then every page it holds let go)
+        cold_connection(self.reading)
+        cold_connection(self.writer)
+      }
+      Answer::OkText(id, sqlite_ffi::take_meter_json(take=take), None, false, None)
     }
     AskKind::Moved(id, op, ask) => {
       let signals = readops_core::ReadSignals::new()
@@ -464,7 +499,7 @@ pub fn Reader::answer(self : Reader, line : String) -> Answer {
 /// for text responses (`bytes` last, MB-aligned numeric `id` formatting, header U+2028/U+2029 escaped,
 /// raw UTF-8 body bytes untouched) and `client.say_line` for error responses (`main.mbt:106-116`).
 /// A read that took this long says the statements of the most steps in it (`sql`, logged with it: station/src/read/pool.ts).
-let READ_SLOW_US : Int64 = 200000L
+pub let READ_SLOW_US : Int64 = 200000L
 
 pub fn say_answer(client : builders_core::ShellClient, ans : Answer, sql : String = "") -> Bool {
   let with_sql = fn(fields : Array[(String, base_codec::Json)]) -> Unit {

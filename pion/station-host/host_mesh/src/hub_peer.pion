@@ -237,7 +237,9 @@ fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request 
   let deadline = if listed.is_some() { LIST_MS } else { 30000L }
   self.serial -= 1L
   let id = "a" + self.serial.to_string()
-  let frame = station_mesh::hub_ask(id, ws, peer, request, deadline, station_mesh::hub_wakes(method))
+  let wake = station_mesh::hub_ask_wakes(request)
+  let request = station_mesh::hub_ask_body(request)
+  let frame = station_mesh::hub_ask(id, ws, peer, request, deadline, wake)
   match station_mesh::hub_encode(frame) {
     Ok(text) => {
       h.asks.set(id, HubAsk::{ ws, peer, request, listed, answer, fallback: cfg.fallback, telling: false, background: is_bg, deadline: now + deadline })
