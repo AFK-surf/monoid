@@ -282,3 +282,30 @@ test "R2-G1: held staged file flows into composer without reading bytes and rele
     panic("expected composer.add with hostFile=12 size=33554432, got len=" + added_held.length().to_string())
   }
 }
+
+///|
+test "a failed phone share search shows its error instead of the previous destinations" {
+  new_run()
+  let base = sffixture::fixture("share-in")
+  let failed = sffixture::failed_topics(base, ["shareIn"], "接收对话暂时无法读取")
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "shareIn" && settings::text(Some(codec::Json::Object(params)), "query") != "" {
+      (failed.topic_read)(name, params)
+    } else {
+      (base.topic_read)(name, params)
+    }
+  } }
+  open_drive_fixture("share-in")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  nav_rested(t)
+  if t.find("收集视频") is Option::None { panic("the recent destination must be visible before search") }
+  share_in.searching.set(true)
+  share_in.find.set("月报")
+  share_in.query.set("月报")
+  t.run_for(ui::move_most_ms)
+  if t.find("收集视频") is Some(_) { panic("a search error must not show the former destinations") }
+  if t.find("无法读取：接收对话暂时无法读取") is Option::None { panic("the current search error should be shown") }
+  t.tap_text("取消")
+  t.run_for(ui::move_most_ms)
+  if t.find("收集视频") is Option::None { panic("cancel must show the recent destinations again") }
+}
