@@ -17,7 +17,12 @@
 //
 // Whether it is used is probed (`probeScope`), as the station starts and again after a start fell back (one probe at a
 // time, its answer kept, none again within PROBE_AGAIN_MS): a probe scope is started in AGENTS_SLICE, and the agents'
-// branch is compared with the station's own cgroup. Moved only where all of it holds:
+// branch is compared with the station's own cgroup. systemd-run may expand `$NAME` and `${NAME}` in a scope's command
+// line (a scope's default from systemd 258; `--expand-environment=no` since 254 keeps the words as given): the probe is
+// started with `--expand-environment=no` and, where that fails, without it, and every start then as the probe went. Moved
+// only where all of it holds:
+// - the probe's shell got its words as given (PROBE_WORD said back) and said each cgroup from its own to the common
+//   ancestor below (an expanded script would skip some, and a cgroup not said is no proof of no limit);
 // - the station's cgroup is in the same user manager as the probe scope (a system unit's processes end with it);
 // - the probe scope is not under the station's cgroup, and their lowest common ancestor has the cpu controller on for
 //   its children (else the two branches share nothing to tell apart);
@@ -60,22 +65,28 @@ export const SCOPE_SCRIPT = `: >"$0" && { if [ "$1" = 1 ]; then INVOCATION_ID=$2
 /// environment lacks them, and unset before the target runs.
 export const BUS_VARIABLES = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] as const;
 
-/// systemd-run and its words up to and including `--`.
-export const agentScopeArgv = (systemdRun: string): string[] => [
-  systemdRun, "--user", "--scope", "--quiet", "--collect", `--description=${SCOPE_DESCRIPTION}`, `--slice=${AGENTS_SLICE}`, "-p", "OOMPolicy=continue", "--",
+/// systemd-run and its words up to and including `--`; `keepWords`: with `--expand-environment=no`.
+export const agentScopeArgv = (systemdRun: string, keepWords: boolean): string[] => [
+  systemdRun, "--user", "--scope", "--quiet", "--collect", ...(keepWords ? ["--expand-environment=no"] : []), `--description=${SCOPE_DESCRIPTION}`,
+  `--slice=${AGENTS_SLICE}`, "-p", "OOMPolicy=continue", "--",
 ];
+
+/// The probe's shell's $1, said back: one systemd-run would expand.
+export const PROBE_WORD = "${HOME}";
 
 /// The files read on each cgroup of the two branches.
 const LIMIT_FILES = ["memory.max", "memory.high", "cpu.max", "pids.max"] as const;
 type LimitFile = (typeof LIMIT_FILES)[number];
 
-/// What the probe scope says: its own cgroup's path, then for it and each cgroup above it (a line each file there:
-/// path, name, first line), what its limits and controllers are ("?" for one there and unreadable).
+/// What the probe scope says: its $1 as it came, its own cgroup's path, then for it and each cgroup above it (that it
+/// got there, then a line each file there: path, name, first line), what its limits and controllers are ("?" for one
+/// there and unreadable).
 export const SCOPE_PROBE_SCRIPT = [
+  `printf 'word\\t%s\\n' "$1"`,
   `p=$(sed -n 's/^0:://p' /proc/self/cgroup)`,
   `printf 'path\\t%s\\n' "$p"`,
   `d=$p`,
-  `while :; do for f in cgroup.subtree_control ${LIMIT_FILES.join(" ")}; do x="/sys/fs/cgroup$d/$f"; if [ -r "$x" ]; then printf '%s\\t%s\\t%s\\n' "$d" "$f" "$(head -n 1 "$x")"; elif [ -e "$x" ]; then printf '%s\\t%s\\t?\\n' "$d" "$f"; fi; done; if [ -z "$d" ] || [ "$d" = / ]; then break; fi; d=\${d%/*}; done`,
+  `while :; do printf 'at\\t%s\\n' "$d"; for f in cgroup.subtree_control ${LIMIT_FILES.join(" ")}; do x="/sys/fs/cgroup$d/$f"; if [ -r "$x" ]; then printf '%s\\t%s\\t%s\\n' "$d" "$f" "$(head -n 1 "$x")"; elif [ -e "$x" ]; then printf '%s\\t%s\\t?\\n' "$d" "$f"; fi; done; if [ -z "$d" ] || [ "$d" = / ]; then break; fi; d=\${d%/*}; done`,
 ].join("\n");
 
 export type ScopeProbeIo = {
@@ -88,7 +99,8 @@ export type ScopeProbeIo = {
   read: (path: string) => Promise<string | null>;
 };
 
-/// How agents' processes are started where they are moved.
+/// How agents' processes are started where they are moved (`agentScopeArgv`, with `--expand-environment=no` where the
+/// probe went with it).
 export type AgentScope = { argv: string[] };
 
 /// The cgroup v2 path in /proc/self/cgroup (`0::<path>`), "" for the root; null where there is none.
@@ -149,20 +161,25 @@ export function unitProperties(said: string): Map<string, string> {
 export const writesTasksMax = (unitText: string): boolean =>
   unitText.split("\n").some((line) => /^\s*TasksMax\s*=/.test(line) && !/^\s*[#;]/.test(line));
 
-/// The probe scope's words: its path, and each file of its branch (path → file → first line, "?" unreadable).
-export function parseProbe(said: string): { path: string; files: Map<string, Map<string, string>> } | null {
+/// The probe scope's words: its $1, its path, the cgroups it got to, and each file of its branch (path → file → first
+/// line, "?" unreadable).
+export function parseProbe(said: string): { word: string | null; path: string; at: Set<string>; files: Map<string, Map<string, string>> } | null {
   let path: string | null = null;
+  let word: string | null = null;
+  const at = new Set<string>();
   const files = new Map<string, Map<string, string>>();
   for (const line of said.split("\n")) {
     const parts = line.split("\t");
     if (parts[0] === "path" && parts.length === 2) path = parts[1]!.trim().replace(/\/+$/, "");
+    else if (parts[0] === "word" && parts.length === 2) word = parts[1]!;
+    else if (parts[0] === "at" && parts.length === 2) at.add(parts[1]!.replace(/\/+$/, ""));
     else if (parts.length === 3) {
       const at = files.get(parts[0]!) ?? new Map<string, string>();
       at.set(parts[1]!, parts[2]!);
       files.set(parts[0]!, at);
     }
   }
-  return path === null ? null : { path, files };
+  return path === null ? null : { word, path, at, files };
 }
 
 /// Whether agents' processes are moved here, and how; null with why not.
@@ -172,15 +189,23 @@ export async function probeScope(io: ScopeProbeIo): Promise<{ scope: AgentScope 
   if (io.env.STILLFAIL_AGENT_CGROUP === "0") return no("STILLFAIL_AGENT_CGROUP=0");
   const systemdRun = await io.find("systemd-run");
   if (systemdRun === null) return no("no systemd-run");
-  const argv = agentScopeArgv(systemdRun);
+  // (a systemd-run before 254 refuses --expand-environment: it expands nothing, which the word said back shows)
+  let argv = agentScopeArgv(systemdRun, true);
+  const probeIn = (a: string[]) => io.run(a[0]!, [...a.slice(1), "/bin/sh", "-c", SCOPE_PROBE_SCRIPT, "_", PROBE_WORD]);
   let said: string;
   try {
-    said = await io.run(argv[0]!, [...argv.slice(1), "/bin/sh", "-c", SCOPE_PROBE_SCRIPT]);
-  } catch (error) {
-    return no(`no user scope: ${((error as Error).message.split("\n")[0] ?? "").slice(0, 200)}`);
+    said = await probeIn(argv);
+  } catch {
+    argv = agentScopeArgv(systemdRun, false);
+    try {
+      said = await probeIn(argv);
+    } catch (error) {
+      return no(`no user scope: ${((error as Error).message.split("\n")[0] ?? "").slice(0, 200)}`);
+    }
   }
   const probe = parseProbe(said);
   if (probe === null) return no("the probe scope said no cgroup");
+  if (probe.word !== PROBE_WORD) return no(`systemd-run changed the scope's words: ${PROBE_WORD} came as ${probe.word === null ? "none" : JSON.stringify(probe.word.slice(0, 60))}`);
   let selfText: string | null;
   try {
     selfText = await io.read("/proc/self/cgroup");
@@ -210,6 +235,7 @@ export async function probeScope(io: ScopeProbeIo): Promise<{ scope: AgentScope 
   const killMode = shown.get("KillMode") ?? "";
   if (killMode !== "process") return no(`${unit} has KillMode=${killMode.slice(0, 20) || "?"}: what it holds stops with it`);
   const top = commonAncestor(station, probe.path);
+  for (const path of chainOf(probe.path)) if (under(path, top) && !probe.at.has(path)) return no(`the probe scope did not get to ${path || "/"}`);
   const sys = (path: string, file: string) => io.read(`/sys/fs/cgroup${path}/${file}`);
   try {
     const controllers = (await sys(top, "cgroup.subtree_control")) ?? "";

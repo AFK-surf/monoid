@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import {
-  AGENTS_SLICE, AgentScopes, PROBE_AGAIN_MS, SCOPE_PROBE_SCRIPT, SCOPE_SCRIPT, agentScopeArgv, commonAncestor, markerMissing, parseProbe, probeScope,
+  AGENTS_SLICE, AgentScopes, PROBE_AGAIN_MS, PROBE_WORD, SCOPE_PROBE_SCRIPT, SCOPE_SCRIPT, agentScopeArgv, commonAncestor, markerMissing, parseProbe, probeScope,
   type ScopeProbeIo, agentScopes, scopedStart, userManagerOf, writesTasksMax,
 } from "../src/jobs/agent-scope.ts";
 import { endRunner } from "../src/agents/process.ts";
@@ -47,6 +47,9 @@ function world() {
     files, probe, probePath: SCOPE, station: STATION, defaultTasks: "34767", killMode: "process" as string | null, controlGroup: null as string | null,
     unitText: "# /home/u/.config/systemd/user/stillfail-station.service\n[Service]\nExecStart=/x start\n# TasksMax=100\n; TasksMax=200\n",
     runFails: "", env: {} as NodeJS.ProcessEnv, without: "", os: "linux", asked: [] as string[][], systemdRun: "/usr/bin/systemd-run",
+    // systemd-run before 254 (no --expand-environment); one expanding a scope's words unless told not to (258 on); the
+    // cgroups the probe's shell does not say it got to
+    oldRun: false, expands: false, notAt: new Set<string>(),
   };
 }
 type World = ReturnType<typeof world>;
@@ -58,7 +61,17 @@ const ioOf = (w: World): ScopeProbeIo => ({
   run: async (program, args) => {
     w.asked.push([program, ...args]);
     if (program === w.runFails) throw new Error("Failed to connect to user scope bus via local transport\nmore");
-    if (program === w.systemdRun) return `path\t${w.probePath}\n${[...w.probe].map(([k, v]) => `${k}\t${v}\n`).join("")}`;
+    if (program === w.systemdRun) {
+      const keep = args.includes("--expand-environment=no");
+      if (keep && w.oldRun) throw new Error("systemd-run: unrecognized option '--expand-environment=no'");
+      const word = w.expands && !keep ? "/home/u" : args.at(-1)!;
+      const at = [];
+      for (let p = w.probePath; ; p = p.slice(0, p.lastIndexOf("/"))) {
+        if (!w.notAt.has(p)) at.push(`at\t${p}\n`);
+        if (p === "") break;
+      }
+      return `word\t${word}\npath\t${w.probePath}\n${at.join("")}${[...w.probe].map(([k, v]) => `${k}\t${v}\n`).join("")}`;
+    }
     if (args.includes("DefaultTasksMax")) return `${w.defaultTasks}\n`;
     if (args.includes("KillMode")) {
       assert.equal(args.at(-1), w.station.slice(w.station.lastIndexOf("/") + 1));
@@ -84,8 +97,10 @@ describe("the probe", () => {
     const w = world();
     const { scope, why: said } = await probeScope(ioOf(w));
     assert.equal(said, "");
-    assert.deepEqual(scope?.argv, agentScopeArgv("/usr/bin/systemd-run"));
-    assert.equal(w.asked[0]!.at(-1), SCOPE_PROBE_SCRIPT);
+    assert.deepEqual(scope?.argv, agentScopeArgv("/usr/bin/systemd-run", true));
+    assert.ok(scope?.argv.includes("--expand-environment=no"));
+    assert.deepEqual(w.asked[0]!.slice(-4), ["-c", SCOPE_PROBE_SCRIPT, "_", PROBE_WORD]);
+    assert.ok(w.asked[0]!.includes("--expand-environment=no"));
     assert.ok(w.asked[0]!.includes(`--slice=${AGENTS_SLICE}`) && w.asked[0]!.includes("OOMPolicy=continue"));
     assert.deepEqual(w.asked[1], ["/usr/bin/systemctl", "--user", "show", "-p", "KillMode", "-p", "ControlGroup", "stillfail-station.service"]);
     assert.deepEqual(w.asked[3], ["/usr/bin/systemctl", "--user", "cat", "stillfail-station.service"]);
@@ -215,19 +230,56 @@ describe("the probe", () => {
     assert.equal(await why(w4), "not Linux");
   });
 
+  test("systemd-run's words: kept with --expand-environment=no, else as given by one before it, never expanded", async () => {
+    // (a systemd-run refusing the option: probed again without it, its starts without it, the word said back intact)
+    const old = world();
+    old.oldRun = true;
+    const { scope, why: said } = await probeScope(ioOf(old));
+    assert.equal(said, "");
+    assert.deepEqual(scope?.argv, agentScopeArgv("/usr/bin/systemd-run", false));
+    assert.ok(old.asked[0]!.includes("--expand-environment=no") && !old.asked[1]!.includes("--expand-environment=no"));
+    // (one expanding without it and taking it: kept with it)
+    const kept = world();
+    kept.expands = true;
+    assert.equal(await why(kept), "");
+    // (one expanding and refusing the option, as no systemd-run should: not moved)
+    const both = world();
+    both.expands = true;
+    both.oldRun = true;
+    assert.equal(await why(both), `systemd-run changed the scope's words: ${PROBE_WORD} came as "/home/u"`);
+    const s = scopedStart({ argv: agentScopeArgv("/usr/bin/systemd-run", true) }, "/m", "/bin/x", ["${HOME}", "$NAME"], {}, {});
+    assert.deepEqual(s.args.slice(0, 5), ["--user", "--scope", "--quiet", "--collect", "--expand-environment=no"]);
+    assert.deepEqual(s.args.slice(-2), ["${HOME}", "$NAME"]);
+  });
+
+  test("a cgroup between the probe scope and the common ancestor its shell did not get to is not moved", async () => {
+    for (const skipped of [`${UM}/stillfail.slice`, `${UM}/stillfail.slice/stillfail-agents.slice`, SCOPE, UM]) {
+      const w = world();
+      w.notAt.add(skipped);
+      assert.equal(await why(w), `the probe scope did not get to ${skipped}`);
+    }
+    // (above the common ancestor: not looked at)
+    const w = world();
+    w.notAt.add("/user.slice");
+    assert.equal(await why(w), "");
+  });
+
   test("paths, the user manager and drop-in comments", () => {
     assert.equal(userManagerOf(SCOPE), UM);
     assert.equal(userManagerOf("/system.slice/x.service"), null);
     assert.equal(userManagerOf("/user.slice/user@x.service/a"), null);
     assert.equal(commonAncestor(STATION, SCOPE), UM);
     assert.equal(parseProbe("path\t/a/b/\n/a\tpids.max\tmax\n")?.path, "/a/b");
+    const p = parseProbe("word\t${HOME}\npath\t/a\nat\t/a\nat\t\n");
+    assert.equal(p?.word, "${HOME}");
+    assert.deepEqual([...(p?.at ?? [])], ["/a", ""]);
     assert.equal(writesTasksMax("#TasksMax=1\n;TasksMax=2\nTasksMaxX=3\n"), false);
     assert.equal(writesTasksMax("[Scope]\nTasksMax=4\n"), true);
   });
 });
 
 test("argv: the scope's, its shell's, the target's own values as words", () => {
-  const s = scopedStart({ argv: agentScopeArgv("/usr/bin/systemd-run") }, "/d/x.1.scope", "/bin/runner", ["--id", "x"], { INVOCATION_ID: "" }, { XDG_RUNTIME_DIR: "/run/user/1000" });
+  const s = scopedStart({ argv: agentScopeArgv("/usr/bin/systemd-run", false) }, "/d/x.1.scope", "/bin/runner", ["--id", "x"], { INVOCATION_ID: "" }, { XDG_RUNTIME_DIR: "/run/user/1000" });
   assert.equal(s.command, "/usr/bin/systemd-run");
   assert.deepEqual(s.args, [
     "--user", "--scope", "--quiet", "--collect", "--description=still.fail agent process", "--slice=stillfail-agents.slice", "-p", "OOMPolicy=continue", "--",
@@ -296,10 +348,10 @@ describe("one probe at a time", () => {
     scopes.configure({ enabled: () => true });
     assert.equal(await scopes.probe(), null);
     assert.equal(await scopes.probe(), null);
-    assert.equal(w.asked.length, 1);
+    assert.equal(w.asked.length, 2, "with --expand-environment=no, then without");
     now += PROBE_AGAIN_MS;
     await scopes.probe();
-    assert.equal(w.asked.length, 2);
+    assert.equal(w.asked.length, 4);
   });
 });
 

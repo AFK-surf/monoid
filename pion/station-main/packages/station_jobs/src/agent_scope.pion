@@ -19,26 +19,34 @@ pub let AGENT_SCOPE_PROBE_AGAIN_MS : Int64 = 300000L
 /// variables added for systemd-run alone up to `--`, then the target's command. It sets no variable of its own.
 pub let AGENT_SCOPE_SCRIPT : String = ": >\"$0\" && { if [ \"$1\" = 1 ]; then INVOCATION_ID=$2; export INVOCATION_ID; else unset INVOCATION_ID; fi; shift 2; while [ \"$1\" != -- ]; do unset \"$1\"; shift; done; shift; } && exec \"$@\""
 
+/// agent-scope.ts PROBE_WORD: the probe's shell's $1, said back, one systemd-run would expand.
+pub let AGENT_SCOPE_PROBE_WORD : String = "${HOME}"
+
 /// agent-scope.ts SCOPE_PROBE_SCRIPT.
-pub let AGENT_SCOPE_PROBE_SCRIPT : String = "p=$(sed -n 's/^0:://p' /proc/self/cgroup)\n" +
+pub let AGENT_SCOPE_PROBE_SCRIPT : String = "printf 'word\\t%s\\n' \"$1\"\n" +
+"p=$(sed -n 's/^0:://p' /proc/self/cgroup)\n" +
 "printf 'path\\t%s\\n' \"$p\"\n" +
 "d=$p\n" +
-"while :; do for f in cgroup.subtree_control memory.max memory.high cpu.max pids.max; do x=\"/sys/fs/cgroup$d/$f\"; if [ -r \"$x\" ]; then printf '%s\\t%s\\t%s\\n' \"$d\" \"$f\" \"$(head -n 1 \"$x\")\"; elif [ -e \"$x\" ]; then printf '%s\\t%s\\t?\\n' \"$d\" \"$f\"; fi; done; if [ -z \"$d\" ] || [ \"$d\" = / ]; then break; fi; d=${d%/*}; done"
+"while :; do printf 'at\\t%s\\n' \"$d\"; for f in cgroup.subtree_control memory.max memory.high cpu.max pids.max; do x=\"/sys/fs/cgroup$d/$f\"; if [ -r \"$x\" ]; then printf '%s\\t%s\\t%s\\n' \"$d\" \"$f\" \"$(head -n 1 \"$x\")\"; elif [ -e \"$x\" ]; then printf '%s\\t%s\\t?\\n' \"$d\" \"$f\"; fi; done; if [ -z \"$d\" ] || [ \"$d\" = / ]; then break; fi; d=${d%/*}; done"
 
 /// agent-scope.ts BUS_VARIABLES.
 pub let AGENT_SCOPE_BUS_VARIABLES : Array[String] = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
 
 let LIMIT_FILES : Array[String] = ["memory.max", "memory.high", "cpu.max", "pids.max"]
 
-/// agent-scope.ts agentScopeArgv: systemd-run and its words up to and including `--`.
-pub fn agent_scope_argv(systemd_run : String) -> Array[String] {
-  [systemd_run, "--user", "--scope", "--quiet", "--collect", "--description=" + AGENT_SCOPE_DESCRIPTION, "--slice=" + AGENTS_SLICE, "-p", "OOMPolicy=continue", "--"]
+/// agent-scope.ts agentScopeArgv: systemd-run and its words up to and including `--`; `keep_words`: with
+/// `--expand-environment=no` (a scope's words otherwise expanded from systemd 258).
+pub fn agent_scope_argv(systemd_run : String, keep_words : Bool) -> Array[String] {
+  let out = [systemd_run, "--user", "--scope", "--quiet", "--collect"]
+  if keep_words { out.push("--expand-environment=no") }
+  for a in ["--description=" + AGENT_SCOPE_DESCRIPTION, "--slice=" + AGENTS_SLICE, "-p", "OOMPolicy=continue", "--"] { out.push(a) }
+  out
 }
 
 /// agent-scope.ts scopedStart: the scope's argv, the scope's shell and its words, then `command`. `added`: the
 /// variables given for systemd-run alone; `invocation`: the target environment's INVOCATION_ID, none where it had none.
-pub fn agent_scoped_argv(systemd_run : String, marker : String, added : Array[String], invocation : Option[String], command : Array[String]) -> Array[String] {
-  let out = agent_scope_argv(systemd_run)
+pub fn agent_scoped_argv(systemd_run : String, keep_words : Bool, marker : String, added : Array[String], invocation : Option[String], command : Array[String]) -> Array[String] {
+  let out = agent_scope_argv(systemd_run, keep_words)
   out.push("/bin/sh")
   out.push("-c")
   out.push(AGENT_SCOPE_SCRIPT)
@@ -180,9 +188,12 @@ pub fn agent_writes_tasks_max(unit_text : String) -> Bool {
   false
 }
 
-/// agent-scope.ts parseProbe: the probe scope's path and its branch's files (path, file, first line; "?" unreadable).
+/// agent-scope.ts parseProbe: the probe's $1, its scope's path, the cgroups it got to, and its branch's files (path,
+/// file, first line; "?" unreadable).
 pub struct AgentScopeProbeSaid {
+  pub word : Option[String]
   pub path : String
+  pub at : Array[String]
   pub files : Map[String, String]
 }
 
@@ -190,17 +201,23 @@ fn file_key(path : String, file : String) -> String { path + "\t" + file }
 
 pub fn agent_parse_probe(said : String) -> Option[AgentScopeProbeSaid] {
   let mut path : Option[String] = None
+  let mut word : Option[String] = None
+  let at : Array[String] = []
   let files : Map[String, String] = Map::new()
   for line in said.split("\n") {
     let parts = station_common::split_by_byte(line, 0x09)
     if parts.length() == 2 && parts[0] == "path" {
       path = Some(without_trailing_slashes(station_common::trim_ascii(parts[1])))
+    } else if parts.length() == 2 && parts[0] == "word" {
+      word = Some(parts[1])
+    } else if parts.length() == 2 && parts[0] == "at" {
+      at.push(without_trailing_slashes(parts[1]))
     } else if parts.length() == 3 {
       files.set(file_key(parts[0], parts[1]), parts[2])
     }
   }
   match path {
-    Some(p) => Some(AgentScopeProbeSaid::{ path: p, files: files })
+    Some(p) => Some(AgentScopeProbeSaid::{ word: word, path: p, at: at, files: files })
     None => None
   }
 }
@@ -216,14 +233,22 @@ pub struct AgentScopeIo {
   pub read : (String) -> Result[Option[String], String]
 }
 
-/// What the probe found: systemd-run's path where starts are moved, else `why` not.
+/// What the probe found: systemd-run's path where starts are moved, else `why` not; `keep_words`: whether starts go
+/// with `--expand-environment=no`, as the probe went.
 pub struct AgentScopeProbe {
   pub systemd_run : Option[String]
+  pub keep_words : Bool
   pub why : String
 }
 
 fn no_scope(why : String) -> AgentScopeProbe {
-  AgentScopeProbe::{ systemd_run: None, why: why }
+  AgentScopeProbe::{ systemd_run: None, keep_words: false, why: why }
+}
+
+fn probe_argv(systemd_run : String, keep_words : Bool) -> Array[String] {
+  let argv = agent_scope_argv(systemd_run, keep_words)
+  for a in ["/bin/sh", "-c", AGENT_SCOPE_PROBE_SCRIPT, "_", AGENT_SCOPE_PROBE_WORD] { argv.push(a) }
+  argv
 }
 
 fn first_words(e : String, most : Int) -> String {
@@ -240,17 +265,24 @@ pub fn probe_agent_scope(io : AgentScopeIo) -> AgentScopeProbe {
     Some(p) => p
     None => return no_scope("no systemd-run")
   }
-  let argv = agent_scope_argv(systemd_run)
-  argv.push("/bin/sh")
-  argv.push("-c")
-  argv.push(AGENT_SCOPE_PROBE_SCRIPT)
-  let said = match (io.run)(argv) {
+  // (a systemd-run before 254 refuses --expand-environment: it expands nothing, which the word said back shows)
+  let mut keep_words = true
+  let said = match (io.run)(probe_argv(systemd_run, true)) {
     Ok(s) => s
-    Err(e) => return no_scope("no user scope: " + first_words(e, 200))
+    Err(_) => {
+      keep_words = false
+      match (io.run)(probe_argv(systemd_run, false)) {
+        Ok(s) => s
+        Err(e) => return no_scope("no user scope: " + first_words(e, 200))
+      }
+    }
   }
   let probe = match agent_parse_probe(said) {
     Some(p) => p
     None => return no_scope("the probe scope said no cgroup")
+  }
+  if probe.word != Some(AGENT_SCOPE_PROBE_WORD) {
+    return no_scope("systemd-run changed the scope's words: " + AGENT_SCOPE_PROBE_WORD + " came as " + (match probe.word { Some(w) => base_codec::json_stringify(base_codec::Json::Str(first_words(w, 60))); None => "none" }))
   }
   let station = match (io.read)("/proc/self/cgroup") {
     Ok(Some(text)) => match agent_cgroup_path_of(text) { Some(p) => p; None => return no_scope("the station's cgroup cannot be read") }
@@ -280,9 +312,12 @@ pub fn probe_agent_scope(io : AgentScopeIo) -> AgentScopeProbe {
     return no_scope(unit + " has KillMode=" + (if kill_mode == "" { "?" } else { first_words(kill_mode, 20) }) + ": what it holds stops with it")
   }
   let top = agent_common_ancestor(station, probe.path)
+  for path in chain_of(probe.path) {
+    if under(path, top) && !probe.at.contains(path) { return no_scope("the probe scope did not get to " + (if path == "" { "/" } else { path })) }
+  }
   match agent_scope_check(io, station, top, probe) {
     Some(why) => no_scope(why)
-    None => AgentScopeProbe::{ systemd_run: Some(systemd_run), why: "" }
+    None => AgentScopeProbe::{ systemd_run: Some(systemd_run), keep_words: keep_words, why: "" }
   }
 }
 

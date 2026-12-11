@@ -38,14 +38,14 @@ test "agent scope: a marker is missing only in a directory that is one (ENOTDIR 
 }
 
 test "agent scope: a start finds a probe due only with none kept, none under way, and the last one long enough ago" {
-  let never = AgentScopeState::{ probed_at: -1L, probing: false, systemd_run: "" }
+  let never = AgentScopeState::{ probed_at: -1L, probing: false, systemd_run: "", keep_words: false }
   if agent_scope_now(never, 1000L) != ("", true) { panic("never probed: as before, a probe asked") }
-  let probing = AgentScopeState::{ probed_at: -1L, probing: true, systemd_run: "" }
+  let probing = AgentScopeState::{ probed_at: -1L, probing: true, systemd_run: "", keep_words: false }
   if agent_scope_now(probing, 1000L) != ("", false) { panic("one under way: as before, none asked") }
-  let fell = AgentScopeState::{ probed_at: 1000L, probing: false, systemd_run: "" }
+  let fell = AgentScopeState::{ probed_at: 1000L, probing: false, systemd_run: "", keep_words: false }
   if agent_scope_now(fell, 1000L + station_jobs::AGENT_SCOPE_PROBE_AGAIN_MS - 1L) != ("", false) { panic("probed lately: none asked") }
   if agent_scope_now(fell, 1000L + station_jobs::AGENT_SCOPE_PROBE_AGAIN_MS) != ("", true) { panic("probed long ago: one asked") }
-  let kept = AgentScopeState::{ probed_at: 1000L, probing: false, systemd_run: "/usr/bin/systemd-run" }
+  let kept = AgentScopeState::{ probed_at: 1000L, probing: false, systemd_run: "/usr/bin/systemd-run", keep_words: true }
   if agent_scope_now(kept, 1000L + 10L * station_jobs::AGENT_SCOPE_PROBE_AGAIN_MS) != ("/usr/bin/systemd-run", false) { panic("kept: in it, none asked") }
 }
 

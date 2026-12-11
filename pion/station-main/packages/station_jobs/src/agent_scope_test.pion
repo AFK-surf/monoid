@@ -22,6 +22,10 @@ struct ScopeWorld {
   env : Map[String, String]
   without : Array[String]
   asked : Array[Array[String]]
+  // [systemd-run before 254 (no --expand-environment), one expanding a scope's words unless told not to (258 on)]
+  run_kind : Array[Bool]
+  // the cgroups the probe's shell does not say it got to
+  not_at : Array[String]
 }
 
 fn scope_world() -> ScopeWorld {
@@ -57,12 +61,19 @@ fn scope_world() -> ScopeWorld {
     env: Map::new(),
     without: [""],
     asked: [],
+    run_kind: [false, false],
+    not_at: [],
   }
 }
 
-fn probe_said_of(w : ScopeWorld) -> String {
+fn probe_said_of(w : ScopeWorld, argv : Array[String]) -> String {
   let sb = StringBuilder()
+  let word = if w.run_kind[1] && !argv.contains("--expand-environment=no") { "/home/u" } else { argv[argv.length() - 1] }
+  sb.write_string("word\t" + word + "\n")
   sb.write_string("path\t" + w.probe_path[0] + "\n")
+  for p in chain_of(w.probe_path[0]) {
+    if !w.not_at.contains(p) { sb.write_string("at\t" + p + "\n") }
+  }
   for k in w.probe.keys() {
     sb.write_string(k + "\t" + w.probe[k] + "\n")
   }
@@ -77,7 +88,10 @@ fn scope_world_io(w : ScopeWorld) -> AgentScopeIo {
     run: fn(argv : Array[String]) -> Result[String, String] {
       w.asked.push(argv)
       if argv[0] == w.run_fails[0] { return Err("Failed to connect to user scope bus via local transport\nmore") }
-      if argv[0] == "/usr/bin/systemd-run" { return Ok(probe_said_of(w)) }
+      if argv[0] == "/usr/bin/systemd-run" {
+        if w.run_kind[0] && argv.contains("--expand-environment=no") { return Err("systemd-run: unrecognized option '--expand-environment=no'") }
+        return Ok(probe_said_of(w, argv))
+      }
       if argv.contains("DefaultTasksMax") { return Ok(w.default_tasks[0] + "\n") }
       if argv.contains("KillMode") {
         if !station_common::str_has_suffix(w.station[0], "/" + argv[argv.length() - 1]) { panic("KillMode of " + argv[argv.length() - 1]) }
@@ -117,9 +131,9 @@ fn expect_why(w : ScopeWorld, starts : String) -> Unit {
 test "agent scope: a pool machine's layout is moved, its station's pids.max the manager's default" {
   let w = scope_world()
   let p = probe_agent_scope(scope_world_io(w))
-  if p.systemd_run != Some("/usr/bin/systemd-run") || p.why != "" { panic("not moved: " + p.why) }
+  if p.systemd_run != Some("/usr/bin/systemd-run") || p.why != "" || !p.keep_words { panic("not moved: " + p.why) }
   let probe = w.asked[0]
-  if probe[probe.length() - 1] != AGENT_SCOPE_PROBE_SCRIPT || !probe.contains("--slice=stillfail-agents.slice") || !probe.contains("OOMPolicy=continue") {
+  if probe[probe.length() - 3] != AGENT_SCOPE_PROBE_SCRIPT || probe[probe.length() - 2] != "_" || probe[probe.length() - 1] != AGENT_SCOPE_PROBE_WORD || !probe.contains("--expand-environment=no") || !probe.contains("--slice=stillfail-agents.slice") || !probe.contains("OOMPolicy=continue") {
     panic(probe.join(" "))
   }
   if w.asked[1].join(" ") != "/usr/bin/systemctl --user show -p KillMode -p ControlGroup stillfail-station.service" { panic(w.asked[1].join(" ")) }
@@ -228,7 +242,7 @@ test "agent scope: off, not Linux, no systemd-run, no user scope" {
 }
 
 test "agent scope: argv as Node's, the target's own values as words" {
-  let argv = agent_scoped_argv("/usr/bin/systemd-run", "/d/run/runners/x.1.scope", ["XDG_RUNTIME_DIR"], Some(""), ["/bin/runner", "--id", "x"])
+  let argv = agent_scoped_argv("/usr/bin/systemd-run", false, "/d/run/runners/x.1.scope", ["XDG_RUNTIME_DIR"], Some(""), ["/bin/runner", "--id", "x"])
   let want = "/usr/bin/systemd-run --user --scope --quiet --collect --description=still.fail agent process --slice=stillfail-agents.slice -p OOMPolicy=continue -- /bin/sh -c"
   let head : Array[String] = []
   let tail : Array[String] = []
@@ -237,8 +251,43 @@ test "agent scope: argv as Node's, the target's own values as words" {
   if argv[12] != AGENT_SCOPE_SCRIPT || argv[13] != "/d/run/runners/x.1.scope" || argv[14] != "1" || argv[15] != "" || argv[16] != "XDG_RUNTIME_DIR" || argv[17] != "--" || tail.join(" ") != "/bin/runner --id x" {
     panic(argv.join("|"))
   }
-  let none = agent_scoped_argv("/usr/bin/systemd-run", "/m", [], None, ["/bin/x"])
+  let none = agent_scoped_argv("/usr/bin/systemd-run", false, "/m", [], None, ["/bin/x"])
   if none[14] != "0" || none[15] != "" || none[16] != "--" || none[17] != "/bin/x" { panic(none.join("|")) }
+  let kept = agent_scoped_argv("/usr/bin/systemd-run", true, "/m", [], None, ["/bin/x", "${HOME}", "$NAME"])
+  if kept[5] != "--expand-environment=no" || kept[kept.length() - 2] != "${HOME}" || kept[kept.length() - 1] != "$NAME" { panic(kept.join("|")) }
+}
+
+test "agent scope: systemd-run's words kept with --expand-environment=no, else as given by one before it, never expanded" {
+  // (a systemd-run refusing the option: probed again without it, its starts without it, the word said back intact)
+  let old = scope_world()
+  old.run_kind[0] = true
+  let p = probe_agent_scope(scope_world_io(old))
+  if p.systemd_run != Some("/usr/bin/systemd-run") || p.keep_words || p.why != "" { panic("old systemd-run: " + p.why) }
+  if !old.asked[0].contains("--expand-environment=no") || old.asked[1].contains("--expand-environment=no") { panic(old.asked[1].join(" ")) }
+  // (one expanding without it and taking it: kept with it)
+  let kept = scope_world()
+  kept.run_kind[1] = true
+  let k = probe_agent_scope(scope_world_io(kept))
+  if k.systemd_run is None || !k.keep_words { panic("expanding, option taken: " + k.why) }
+  // (one expanding and refusing the option: not moved)
+  let both = scope_world()
+  both.run_kind[0] = true
+  both.run_kind[1] = true
+  let want = "systemd-run changed the scope's words: ${HOME} came as \"/home/u\""
+  if why(both) != want { panic("want " + want + ", got " + why(both)) }
+}
+
+test "agent scope: a cgroup between the probe scope and the common ancestor its shell did not get to is not moved" {
+  for skipped in [UM + "/stillfail.slice", UM + "/stillfail.slice/stillfail-agents.slice", um_scope(), UM] {
+    let w = scope_world()
+    w.not_at.push(skipped)
+    let want = "the probe scope did not get to " + skipped
+    if why(w) != want { panic("want " + want + ", got " + why(w)) }
+  }
+  // (above the common ancestor: not looked at)
+  let w = scope_world()
+  w.not_at.push("/user.slice")
+  if why(w) != "" { panic("above the ancestor: " + why(w)) }
 }
 
 test "agent scope: paths, the user manager and drop-in comments" {

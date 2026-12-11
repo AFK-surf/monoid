@@ -20,9 +20,11 @@ struct AgentScopeState {
   probing : Bool
   // "": none (starts go as before).
   systemd_run : String
+  // Whether starts go with `--expand-environment=no`, as the probe that found `systemd_run` went.
+  keep_words : Bool
 }
 
-let AGENT_SCOPE : Mutex[Array[AgentScopeState]] = Mutex::new([AgentScopeState::{ probed_at: -1L, probing: false, systemd_run: "" }])
+let AGENT_SCOPE : Mutex[Array[AgentScopeState]] = Mutex::new([AgentScopeState::{ probed_at: -1L, probing: false, systemd_run: "", keep_words: false }])
 
 let AGENT_SCOPE_MARKERS : AtomicInt = AtomicInt::new(0)
 
@@ -91,7 +93,7 @@ pub fn agent_scope_probe(w : World, data : String, stop : host_runtime::CancelTo
   }
   let found = said.systemd_run.unwrap_or("")
   AGENT_SCOPE.with_lock(fn(xs : Array[AgentScopeState]) -> Unit {
-    xs[0] = AgentScopeState::{ probed_at: host_shim::wall_ms(), probing: false, systemd_run: found }
+    xs[0] = AgentScopeState::{ probed_at: host_shim::wall_ms(), probing: false, systemd_run: found, keep_words: said.keep_words }
   })
   said.systemd_run
 }
@@ -169,10 +171,12 @@ pub struct AgentScoped {
 pub fn agent_scoped(w : World, data : String, marker_dir : String, name : String, command : Array[String], target_env : (String) -> Option[String]) -> Option[AgentScoped] {
   if !agent_cgroup_on(w, data) { return None }
   let mut kept = ""
+  let mut keep_words = false
   let mut due = false
   AGENT_SCOPE.with_lock(fn(xs : Array[AgentScopeState]) -> Unit {
     let (k, d) = agent_scope_now(xs[0], host_shim::wall_ms())
     kept = k
+    keep_words = xs[0].keep_words
     due = d
   })
   // (a probe due is the prober's, off the start's way: this one goes as before)
@@ -193,7 +197,7 @@ pub fn agent_scoped(w : World, data : String, marker_dir : String, name : String
   let _ = station_sys::mkdir_mode(marker_dir, 448)
   let n = AGENT_SCOPE_MARKERS.fetch_add(1)
   let marker = marker_dir + "/" + name + "." + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string() + "-" + n.to_string() + ".scope"
-  Some(AgentScoped::{ argv: station_jobs::agent_scoped_argv(systemd_run, marker, added, target_env("INVOCATION_ID"), command), env_add: env_add, marker: marker })
+  Some(AgentScoped::{ argv: station_jobs::agent_scoped_argv(systemd_run, keep_words, marker, added, target_env("INVOCATION_ID"), command), env_add: env_add, marker: marker })
 }
 
 /// Whether a scoped start's marker is surely not there (ENOENT): its target never ran. Unreadable, or unknown: false.
