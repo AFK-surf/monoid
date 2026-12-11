@@ -388,7 +388,7 @@ fn pd_bytes(v : base_codec::Json) -> Int {
 /// cut, whatever its length.
 let PD_TEXT_KEPT : Array[String] = [
   "v", "state", "key", "cursor", "station", "stationId", "id", "profileId", "group", "role", "cut", "host", "users", "allow",
-  "usedBy", "workspaces", "withheld", "runtime", "kind", "url", "session",
+  "usedBy", "workspaces", "withheld", "runtime", "kind", "maker", "url", "session",
 ]
 
 /// Text of `v` longer than `most` bytes cut to at most that, at a character's start (never inside one), everywhere in

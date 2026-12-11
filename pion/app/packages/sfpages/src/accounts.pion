@@ -2154,15 +2154,101 @@ fn machine_note(m : Option[codec::Json]) -> String {
 }
 
 ///|
-/// The API credits a subscription's plan includes (its page's `apiCredits`, as the core words them) in node `b`: a
-/// section of their own titled by whose API they are for, one row that opens the page they are claimed on, with how much
-/// as its value, and where and how under the section.
+/// The API or cloud credits a subscription's plan includes (its page's `apiCredits`, as the core words them) in node
+/// `b`: a section of their own titled by what kind of credits they are, one row that opens a detail dialog with the
+/// rules and direct links (falling back to opening `url` directly for an older core that omits `maker`), with how much
+/// as its value, and a one-sentence summary under the section.
 fn profile_credits_node(b : view::View, core : settings::Core, credits : () -> Option[codec::Json]) -> Unit {
   sf::section_node(b, fn() { settings::text(credits(), "title") }, fn(sec) {
     sf::group_node(sec, fn(g) {
-      sf::link_row_node(g, fn() { settings::text(credits(), "claim") }, fn() { (core.open_link)(settings::text(signals::untracked(credits), "url")) }, value=fn() { settings::text(credits(), "amount") }, out=true, loc="src/sfpages/accounts.pion@stillfail")
+      sf::link_row_node(g, fn() { settings::text(credits(), "claim") }, fn() {
+        let cur = signals::untracked(credits)
+        let maker = settings::text(cur, "maker")
+        if maker == "gemini" || maker == "claude" || maker == "openai" {
+          open_profile_credits_dialog(core, cur)
+        } else {
+          (core.open_link)(settings::text(cur, "url"))
+        }
+      }, value=fn() { settings::text(credits(), "amount") }, loc="src/sfpages/accounts.pion@stillfail")
     }, loc="src/sfpages/accounts.pion@stillfail")
   }, about=fn() { settings::text(credits(), "text") }, loc="src/sfpages/accounts.pion@stillfail")
+}
+
+///|
+/// Detail dialog for a subscription's included API/Cloud credits: explains what the credits cover, expiry, billing and
+/// account prerequisites, and links directly to the claim portal, billing view and official docs.
+fn open_profile_credits_dialog(core : settings::Core, c : Option[codec::Json]) -> Unit {
+  let maker = settings::text(c, "maker")
+  let title = settings::text(c, "title")
+  let amount = settings::text(c, "amount")
+  let url = settings::text(c, "url")
+  let amt = [("amount", amount)]
+  let (lead, p1_t, p1_b, p2_t, p2_b, p3_t, p3_b, primary_label) = match maker {
+    "gemini" => (
+      sf::t("web-pages.profiles.apiCredits.gemini.lead", args=amt),
+      sf::t("web-pages.profiles.apiCredits.gemini.scopeTitle"),
+      sf::t("web-pages.profiles.apiCredits.gemini.scopeBody"),
+      sf::t("web-pages.profiles.apiCredits.gemini.expiryTitle"),
+      sf::t("web-pages.profiles.apiCredits.gemini.expiryBody"),
+      sf::t("web-pages.profiles.apiCredits.gemini.termsTitle"),
+      sf::t("web-pages.profiles.apiCredits.gemini.termsBody"),
+      sf::t("web-pages.profiles.apiCredits.gemini.action"),
+    )
+    "claude" => (
+      sf::t("web-pages.profiles.apiCredits.claude.lead", args=amt),
+      sf::t("web-pages.profiles.apiCredits.claude.scopeTitle"),
+      sf::t("web-pages.profiles.apiCredits.claude.scopeBody"),
+      sf::t("web-pages.profiles.apiCredits.claude.expiryTitle"),
+      sf::t("web-pages.profiles.apiCredits.claude.expiryBody"),
+      sf::t("web-pages.profiles.apiCredits.claude.termsTitle"),
+      sf::t("web-pages.profiles.apiCredits.claude.termsBody"),
+      sf::t("web-pages.profiles.apiCredits.claude.action"),
+    )
+    _ => (
+      sf::t("web-pages.profiles.apiCredits.openai.lead", args=amt),
+      sf::t("web-pages.profiles.apiCredits.openai.scopeTitle"),
+      sf::t("web-pages.profiles.apiCredits.openai.scopeBody"),
+      sf::t("web-pages.profiles.apiCredits.openai.expiryTitle"),
+      sf::t("web-pages.profiles.apiCredits.openai.expiryBody"),
+      sf::t("web-pages.profiles.apiCredits.openai.termsTitle"),
+      sf::t("web-pages.profiles.apiCredits.openai.termsBody"),
+      sf::t("web-pages.profiles.apiCredits.openai.action"),
+    )
+  }
+  open_dialog_nodes(title, description=lead, fn(v, _) {
+    sf::icon_points_node(v, fn(p) {
+      sf::icon_point_row_node(p, "server", fn() { p1_t }, rest=fn() { p1_b }, loc="src/sfpages/accounts.pion@stillfail")
+      sf::icon_point_row_node(p, "wait", fn() { p2_t }, rest=fn() { p2_b }, loc="src/sfpages/accounts.pion@stillfail")
+      sf::icon_point_row_node(p, "user", fn() { p3_t }, rest=fn() { p3_b }, loc="src/sfpages/accounts.pion@stillfail")
+    }, loc="src/sfpages/accounts.pion@stillfail")
+    v.box(fn(block) {
+      sf::style_node(block, fn() { sf::panel_card_last_node(block) }, loc="src/sfpages/accounts.pion@stillfail")
+      sf::group_node(block, fn(g) {
+        match maker {
+          "gemini" => {
+            sf::link_row_node(g, fn() { sf::t("web-pages.profiles.apiCredits.gemini.billingLink") }, fn() { (core.open_link)("https://aistudio.google.com/billing") }, note=fn() { sf::t("web-pages.profiles.apiCredits.gemini.billingNote") }, out=true, loc="src/sfpages/accounts.pion@stillfail")
+            sf::link_row_node(g, fn() { sf::t("web-pages.profiles.apiCredits.docs") }, fn() { (core.open_link)("https://aistudio.google.com/docs/google-ai-plans") }, out=true, loc="src/sfpages/accounts.pion@stillfail")
+          }
+          "claude" => {
+            sf::link_row_node(g, fn() { sf::t("web-pages.profiles.apiCredits.claude.billingLink") }, fn() { (core.open_link)("https://platform.claude.com/spending/billing") }, out=true, loc="src/sfpages/accounts.pion@stillfail")
+            sf::link_row_node(g, fn() { sf::t("web-pages.profiles.apiCredits.docs") }, fn() { (core.open_link)("https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers") }, out=true, loc="src/sfpages/accounts.pion@stillfail")
+          }
+          _ => {
+            sf::link_row_node(g, fn() { sf::t("web-pages.profiles.apiCredits.openai.billingLink") }, fn() { (core.open_link)("https://platform.openai.com/settings/organization/billing/") }, out=true, loc="src/sfpages/accounts.pion@stillfail")
+            sf::link_row_node(g, fn() { sf::t("web-pages.profiles.apiCredits.docs") }, fn() { (core.open_link)("https://developers.openai.com/api/docs/guides/chatgpt-api-credits") }, out=true, loc="src/sfpages/accounts.pion@stillfail")
+          }
+        }
+      }, loc="src/sfpages/accounts.pion@stillfail")
+    }, loc="src/sfpages/accounts.pion@stillfail")
+    |> ignore
+  }, fn(v, shut) {
+    sf::button_node(v, fn() { sf::t("common.close") }, shut, tone=.Ghost, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+    sf::button_node(v, fn() { primary_label }, fn() {
+      shut()
+      (core.open_link)(url)
+    }, tone=.Primary, loc="src/sfpages/accounts.pion@stillfail")
+    |> ignore
+  })
 }
 
 ///|

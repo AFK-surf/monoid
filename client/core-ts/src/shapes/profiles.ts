@@ -503,12 +503,13 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["cut", opt(vec("String")), { doc: "The profile's lists cut short to keep it within 8 KB, by name (`share.allow`, `share.users`: the stations it may be\nused on are `profilePlaces`' to say; the rest its station's part's, `stationPart`)." }],
   ], { doc: "One account's page, bounded (the `profileDetail` view, at most 8 KB): what an account's page reads first, of its\nown rows alone. Where the account's stations may use it is `profilePlaces`'." }),
   ApiCredits: struct([
-    ["title", "String", { said: true, doc: "Its group's title: whose API the credits are for (Gemini API credits)." }],
-    ["claim", "String", { said: true, doc: "Its row's title: where they are claimed (Claim in AI Studio)." }],
+    ["maker", "String", { doc: "Which provider's credits they are (`gemini`, `claude`, `openai`), for the account page's detail dialog." }],
+    ["title", "String", { said: true, doc: "Its group's title: what kind of credits they are (Google Cloud credits, Claude API credits, OpenAI API credits)." }],
+    ["claim", "String", { said: true, doc: "Its row's title: opens the detail dialog (View & claim)." }],
     ["amount", "String", { said: true, doc: "How much a month or billing cycle, in words: $100/mo." }],
-    ["text", "String", { said: true, doc: "Where and how they are claimed, in a sentence." }],
-    ["url", "String", { doc: "The page they are claimed on." }],
-  ], { doc: "The API credits a coding subscription includes, as its account's page says them." }),
+    ["text", "String", { said: true, doc: "What the credits are for, in a sentence." }],
+    ["url", "String", { doc: "The primary page they are claimed on." }],
+  ], { doc: "The API or cloud credits a coding subscription includes, as its account's page says them." }),
   ProfileDetailStation: struct([
     ["station", "String"],
     ["id", "String"],

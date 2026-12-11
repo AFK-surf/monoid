@@ -922,29 +922,31 @@ test("a subscription whose plan includes API credits: its page offers them to cl
     shownProfile(profile("p", { runtime, runtimes: [runtime], access: { kind, key: "" }, check: { state: "ok", detail: "Works", checkedAt: 1, plan } }));
   setCurrent("zh");
   assert.deepEqual(apiCredits(sub("agy", "Ultra 20x")), {
-    title: "Gemini API 赠金",
-    claim: "在 AI Studio 领取",
+    maker: "gemini",
+    title: "Google Cloud 赠金",
+    claim: "查看与领取",
     amount: "$100/月",
-    text: "在 AI Studio 左侧菜单点「Claim monthly credits」领取，开启自动领取后每月到账。",
-    url: "https://aistudio.google.com/",
+    text: "经 Google Developer Program 发到 GCP 结算账户，可用于付费 Gemini API 和 GCP 服务。",
+    url: "https://me.developers.google.com/benefits",
   });
   assert.equal(apiCredits(sub("agy", "Ultra 5x"))?.amount, "$40/月");
   // (Google AI Pro: the station's `agyPlan` names g1-pro-tier Pro)
   assert.equal(apiCredits(sub("agy", "Pro"))?.amount, "$10/月");
   // (Claude: the station's `claudePlan`, max and ultra; Codex: ChatGPT Pro, as CODEX_PLAN_NAMES names it)
   const claude = apiCredits(sub("claude", "max"))!;
-  assert.deepEqual([claude.title, claude.claim, claude.amount, claude.url], ["Claude API 赠金", "在 claude.ai 领取", "$100/月", "https://claude.ai/settings/billing"]);
-  assert.equal(claude.text, "在 claude.ai 的 Settings > Billing 绑定一个 Console 组织领取。");
+  assert.deepEqual([claude.maker, claude.title, claude.claim, claude.amount, claude.url], ["claude", "Claude API 赠金", "查看与领取", "$100/月", "https://claude.ai/settings/billing"]);
+  assert.equal(claude.text, "发到绑定的 Claude Console 组织，仅用于 Claude API，不含 Claude Code。");
   assert.equal(apiCredits(sub("claude", "ultra"))?.amount, "$200/月");
   const codex = apiCredits(sub("codex", "pro"))!;
-  assert.deepEqual([codex.title, codex.claim, codex.amount, codex.url], ["OpenAI API 赠金", "在 ChatGPT 领取", "$200/月", "https://chatgpt.com/settings/billing"]);
-  assert.equal(codex.text, "在 ChatGPT 的 Settings > Billing 绑定一个 API 组织领取。");
+  assert.deepEqual([codex.maker, codex.title, codex.claim, codex.amount, codex.url], ["openai", "OpenAI API 赠金", "查看与领取", "$200/月", "https://chatgpt.com/settings/billing"]);
+  assert.equal(codex.text, "发到绑定的 OpenAI API 组织，仅用于 OpenAI API，不含 Codex。");
   assert.equal(apiCredits(sub("codex", "prolite"))?.amount, "$100/月");
   assert.equal(apiCredits(sub("codex", "promax"))?.amount, "$500/月");
   setCurrent("en");
   try {
-    assert.deepEqual([apiCredits(sub("agy", "Ultra 5x"))?.amount, apiCredits(sub("claude", "max"))?.claim, apiCredits(sub("codex", "pro"))?.title], ["$40/mo", "Claim on claude.ai", "OpenAI API credits"]);
-    assert.equal(apiCredits(sub("agy", "Ultra 20x"))!.text, "Claim it under “Claim monthly credits” in AI Studio's left menu; with auto-apply on, it arrives every month.");
+    assert.deepEqual([apiCredits(sub("agy", "Ultra 5x"))?.amount, apiCredits(sub("claude", "max"))?.claim, apiCredits(sub("codex", "pro"))?.title], ["$40/mo", "View & claim", "OpenAI API credits"]);
+    assert.equal(apiCredits(sub("agy", "Ultra 20x"))!.title, "Google Cloud credits");
+    assert.equal(apiCredits(sub("agy", "Ultra 20x"))!.text, "Issued to a GCP billing account via the Google Developer Program; covers paid Gemini API keys and Google Cloud services.");
   } finally {
     setCurrent("zh");
   }
