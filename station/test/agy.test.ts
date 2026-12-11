@@ -465,6 +465,39 @@ test("a conversation brought in keeps the links of its brain as they say: one re
   assert.equal(readFileSync(join(scratch("P1"), "latest"), "utf8"), "the plan", "and it reads its file here");
 });
 
+test("bringing a conversation refuses when the destination brain is a symlink to an outside directory, leaving outside files, destination db/annotations, and source untouched with no .bringing leftovers", { skip: process.platform === "win32" && "links need privileges on Windows" }, async () => {
+  const station = mkdtempSync(join(data, "bring-dest-symlink-"));
+  const homes = join(station, "homes");
+  const outside = mkdtempSync(join(data, "bring-outside-brain-"));
+  const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+  const id = "conv-dest-link";
+  const put = (name: string, rel: string, text: string, at: number) => {
+    const path = join(cli(name), rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    utimesSync(path, at, at);
+  };
+  mkdirSync(join(outside, "scratch"), { recursive: true });
+  writeFileSync(join(outside, "outside.txt"), "keep");
+  put("P1", `conversations/${id}.db`, "old db", 1_700_000_000);
+  put("P1", `annotations/${id}.pbtxt`, "old ann", 1_700_000_000);
+  mkdirSync(join(cli("P1"), "brain"), { recursive: true });
+  symlinkSync(outside, join(cli("P1"), "brain", id));
+  put("P2", `conversations/${id}.db`, "new db", 1_700_000_100);
+  put("P2", `annotations/${id}.pbtxt`, "new ann", 1_700_000_100);
+  put("P2", `brain/${id}/plan.md`, "plan", 1_700_000_100);
+  await assert.rejects(agyBringIn(join(homes, "P1"), id, station), /brain/);
+  assert.equal(readFileSync(join(outside, "outside.txt"), "utf8"), "keep", "outside directory file stays untouched");
+  assert.ok(!existsSync(join(outside, "plan.md")), "nothing moved into symlink target");
+  assert.equal(readFileSync(join(cli("P1"), "conversations", `${id}.db`), "utf8"), "old db", "P1 db untouched");
+  assert.equal(readFileSync(join(cli("P1"), "annotations", `${id}.pbtxt`), "utf8"), "old ann", "P1 annotations untouched");
+  assert.ok(lstatSync(join(cli("P1"), "brain", id)).isSymbolicLink(), "P1 brain link untouched");
+  assert.deepEqual(readdirSync(join(cli("P1"), "conversations")), [`${id}.db`], "no .bringing left beside db");
+  assert.deepEqual(readdirSync(join(cli("P1"), "annotations")), [`${id}.pbtxt`], "no .bringing left beside annotations");
+  assert.deepEqual(readdirSync(join(cli("P1"), "brain")), [id], "no .bringing left beside brain");
+  assert.ok(existsSync(join(cli("P2"), "conversations", `${id}.db`)), "source untouched");
+});
+
 test("brought in from SQLite as its CLI left it: a -wal not yet checkpointed opens here with its rows and goes from there; a write left half done (-journal) is rolled back here and stays there", async () => {
   const station = mkdtempSync(join(data, "bring-sqlite-"));
   const homes = join(station, "homes");

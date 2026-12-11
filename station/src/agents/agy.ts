@@ -24,7 +24,7 @@ import { walkBounded } from "../ops/walk.ts";
 import { platform } from "../platform/index.ts";
 import { findStationPionBinary } from "../read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, peerHttpBase } from "../tools/http.ts";
-import { AGY_BRAIN_WALK, AGY_SCRATCH, type AgyKept, agyKept, agyLetGo, withAgyLock } from "./agy-kept.ts";
+import { AGY_BRAIN_WALK, AGY_SCRATCH, type AgyKept, agyKept, agyLetGo, agyOwnReal, withAgyLock } from "./agy-kept.ts";
 import { ACP_STALL_MS, AcpDriver, AcpSession, KeptTranscript, errorText, type AcpStart } from "./acp.ts";
 import { chars } from "./live.ts";
 import type { Events, Replayed } from "./own-process.ts";
@@ -182,10 +182,16 @@ async function bringIn(home: string, id: string, realHomes: string | null, seams
       throw new Error(`Antigravity conversation ${id} was written in another home of the station while it was copied; try again`);
     }
   }
+  const brainSt = await lstat(here.brain).catch(() => null);
+  if (brainSt !== null && (brainSt.isSymbolicLink() || (realHomes !== null && (await agyOwnReal(home, here.brain, realHomes)) === null))) {
+    await dropBringing();
+    log.warn("agy", "a conversation was not brought in: the destination brain is not owned by this profile home", { id, from: best.name, to: home });
+    throw new Error(`Antigravity conversation ${id} destination brain is not owned by this profile home`);
+  }
   // (a scratch here stays as it is: one is here only where a bringing before did not let go of it, a copy of which may
   // since have been taken back older; and then what is brought does not go from where it came either, so that neither
   // home's scratch is lost)
-  const scratchHere = await there(here.scratch);
+  const scratchHere = brainSt !== null && brainSt.isDirectory() && (await lstat(here.scratch).then((s) => !s.isSymbolicLink(), () => false));
   await rm(here.annotations, { force: true });
   if (await there(annotationsBringing)) await rename(annotationsBringing, here.annotations);
   if (!scratchHere) {
