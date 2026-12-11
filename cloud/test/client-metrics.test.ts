@@ -169,15 +169,17 @@ test("client.error ignores phantom non-error spans without stillfail.source whil
     span("client.error", { cancelled: true }, 1, 200),
     span("client.error", { source: "ui_hang", message: "page=Chat stall_ms=2400" }, 2, 1),
     span("client.error", { source: "custom_src" }, 1, 1),
+    span("client.error", { source: "core_pion_fallback", message: "{\"reason\":\"crash\"}" }, 2, 1),
     span("client.error", {}, 2, 1),
   ]), null)!;
-  assert.equal(mixed.metrics.counts.client_errors, 3);
+  assert.equal(mixed.metrics.counts.client_errors, 4);
   const rows = Object.fromEntries(mixed.dims.map(({ kind, dim, samples }) => [`${kind}:${dim}`, samples]));
   assert.deepEqual(rows, {
     "error_source:ui_hang": 1,
+    "error_source:core_pion_fallback": 1,
     "error_source:other": 2,
-    "platform:web": 3,
-    "version:1.2.3": 3,
+    "platform:web": 4,
+    "version:1.2.3": 4,
   });
 });
 

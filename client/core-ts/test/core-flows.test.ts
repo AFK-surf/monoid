@@ -4368,6 +4368,7 @@ test("the_spans_a_core_sends_say_which_build_of_its_app_it_is_once_its_ui_has_sa
   assert.equal(sent.length, 1);
   const resource = JSON.parse(new TextDecoder().decode(sent[0].body!)).resourceSpans[0].resource.attributes as J[];
   assert.deepEqual(resource.find((a) => a.key === "service.version")?.value, { stringValue: "0.1.2420" });
+  assert.deepEqual(resource.find((a) => a.key === "stillfail.core_kind")?.value, { stringValue: "ts" });
   core.close();
 });
 

@@ -90,6 +90,7 @@ test "client telemetry exports wake and redacted UI errors after the app consent
   let batch = ct_body(fetch)
   let resource = ct_get(ct_array(ct_get(batch, "resourceSpans"))[0], "resource")
   ct_must(ct_get(ct_attribute(resource, "service.version"), "stringValue") is base_codec::Json::Str("0.1.2420"), "export carries the app's current build")
+  ct_must(ct_get(ct_attribute(resource, "stillfail.core_kind"), "stringValue") is base_codec::Json::Str("pion"), "export says the Pion core sent it")
   ct_must(base_codec::json_stringify(ct_get(ct_scope(batch), "scope")) == "{\"name\":\"stillfail-core\"}", "OTLP scope")
   let wake = ct_named(batch, "client.wake")
   ct_must(ct_get(ct_attribute(wake, "stillfail.away_ms"), "intValue") is base_codec::Json::Str("60000"), "wake duration encoded as an OTLP integer")

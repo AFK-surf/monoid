@@ -34,6 +34,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -128,6 +129,10 @@ int stillfail_host_dual_build_of(const char *text, size_t n, char *out, size_t c
   return 1;
 }
 
+/* Whether MBUI_BETA as Windows reads it (`mb_win_env`'s UTF-16; NULL: unset) says the test channel: "1" alone, as the
+ * other platforms' `dual_env_beta`. */
+int stillfail_host_dual_beta_w(const wchar_t *b) { return b && b[0] == L'1' && b[1] == L'\0'; }
+
 /* The first of `said` (its `n` bytes) that is a build's name, else MBUI_BUILD, else "0", malloc'd. */
 static char *dual_build_or(const char *said, size_t n) {
   char buf[CORE_MODE_VER_MAX];
@@ -185,9 +190,10 @@ static char *dual_platform_build(void) {
   int n = w ? WideCharToMultiByte(CP_UTF8, 0, w, -1, said, (int)sizeof said, NULL, NULL) : 0;
   return dual_build_or(said, n > 0 ? (size_t)n - 1 : 0);
 }
-/* (no channel's: the Pion core faults in its heap as it first starts here, and that start, the updater's trial of a new
- * build, marks the build bad before the switch can fall back to Hermes; on by hand only until it starts) */
-static int dual_platform_pion_default(void) { return 0; }
+/* (read before `main()` too, by `stillfail_host_dual_pre_init` from `stillfail_host_glue.c`'s constructor: `mb_win_env`
+ * asks the CRT's `_wgetenv`, set up before any `.CRT$XCU` initializer runs, then its own RCDATA through an
+ * `INIT_ONCE_STATIC_INIT` once, so whichever initializer asks first reads the same, never an unset one) */
+static int dual_platform_pion_default(void) { return stillfail_host_dual_beta_w(mb_win_env(L"MBUI_BETA")); }
 /* (the window in front this process's: asked of the system, from any thread) */
 static int dual_win_front(void) {
   HWND w = GetForegroundWindow();

@@ -1,3 +1,6 @@
+import "codec"
+import "collections"
+import "core"
 import "sfbase"
 import "signals"
 import "ui"
@@ -7,8 +10,8 @@ import "ui"
 // `stillfail_host_android.c`'s on Android, `stillfail_host_dual.c`'s elsewhere),
 // set going as the app starts: 设置 › 实验性功能's 纯 Pion 核心 (`sfbase::core_mode_host`), and where this build fell
 // back to Hermes as it started and the person was not told, as the app is up (`boot_ready`), a toast saying so and one
-// `core_pion_fallback` event to the host's reports (its reason and build), then told seen. An app carrying one core answers 0 to all of it: no row,
-// nothing said.
+// `core_pion_fallback` event to the host's reports and the core's Cloud Trace (its reason and build), then told seen.
+// An app carrying one core answers 0 to all of it: no row, nothing said.
 
 ///|
 fn core_mode_start() -> Unit {
@@ -28,15 +31,47 @@ fn core_mode_boot_ready() -> Unit {
   if signals::untracked(fn() { sfbase::core_mode_host.get() }) is Option::None {
     return
   }
-  let bits = host_tell("core_mode_status", "", "", 0, 0)
-  // (said only where Hermes runs for it: a Pion core that fell back as it ran runs on till the app starts again)
-  if sfbase::core_mode_notice(bits) && !sfbase::core_mode_active_pion(bits) {
+  let told = core_mode_fallback_tell(
+    fn(what, a) { host_tell(what, a, "", 0, 0) },
+    host_detail,
+    reporting_allowed,
+  )
+  if told {
     // (said as the frame that is up ends: never from inside its build)
     ui::after_frame(fn() { sfbase::toast_later(sfbase::tr("web-pages.coreMode.notice")) })
-    let fallback = host_detail("core_mode_fallback")
-    if fallback != "" {
-      host_tell("core_pion_fallback", fallback, "", 0, 0) |> ignore
-    }
-    host_tell("core_mode_notice_seen", "", "", 0, 0) |> ignore
   }
+}
+
+///|
+/// This build's fallback told where the switch (`tell`, `detail`: the host's `host_tell` and `host_detail`) says the
+/// person was not told yet, then told seen, so once: its reason and build (`core_mode_fallback`) to the host's reports
+/// (`core_pion_fallback`) and, where the person lets errors be reported (`reporting`), to the core's Cloud Trace as
+/// `client.error` (`source: "core_pion_fallback"`). True where there was one to tell (the toast's).
+fn core_mode_fallback_tell(
+  tell : (String, String) -> Int,
+  detail : (String) -> String,
+  reporting : () -> Bool,
+) -> Bool {
+  let bits = tell("core_mode_status", "")
+  // (said only where Hermes runs for it: a Pion core that fell back as it ran runs on till the app starts again)
+  if !sfbase::core_mode_notice(bits) || sfbase::core_mode_active_pion(bits) {
+    return false
+  }
+  let fallback = detail("core_mode_fallback")
+  if fallback != "" {
+    tell("core_pion_fallback", fallback) |> ignore
+    if reporting() {
+      core::call(
+        "client.error",
+        params=codec::Json::Object(
+          collections::ordered_map_from_array([
+            ("source", codec::Json::String("core_pion_fallback")),
+            ("message", codec::Json::String(fallback)),
+          ]),
+        ),
+      )
+    }
+  }
+  tell("core_mode_notice_seen", "") |> ignore
+  true
 }
