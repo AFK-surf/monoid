@@ -217,7 +217,7 @@ test "R2 top-level: actor_handle_ended_with 402 15s->30s->failover, auth recheck
     stop: host_runtime::CancelToken::new(),
   }
   cx_state.turns.set("s-cx", ThreadTurn::{
-    request: CodexTurn::{ input: cx_input, options: "{}", prompt: "hello", stop: host_runtime::CancelToken::new() },
+    request: CodexTurn::{ input: cx_input, options: "{}", prompt: "hello", stop: host_runtime::CancelToken::new(), service_tier: "" },
     turn_id: "ct-1", cancel_at: 0L, interrupt_sent: false, thread_id: "thr-1", restarting: false, fresh: false,
   })
   let raw_provider_msg = "The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account."

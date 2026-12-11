@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 // ── frames the core emitted ──
 
@@ -109,8 +110,22 @@ int64_t pion_core_wall_now_ms(void) {
 // The monotonic clock the core times its own work by: moved by the test (`pion_rt_test_set_mono_us`), else still.
 static int64_t g_mono_us = 0;
 
+// A replay times the thread by the CPU time it took (`pion_rt_test_set_mono_real`), so what other processes of a busy
+// machine take meanwhile is not counted; every other test sets the clock. POSIX only (`CLOCK_THREAD_CPUTIME_ID`): the
+// core_runtime tests run on Linux and macOS, and a Windows build of them would read `GetThreadTimes` here.
+static int g_mono_real = 0;
+
 int64_t pion_core_mono_us(void) {
+    if (g_mono_real) {
+        struct timespec ts;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+        return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+    }
     return g_mono_us;
+}
+
+void pion_rt_test_set_mono_real(int32_t on) {
+    g_mono_real = on ? 1 : 0;
 }
 
 void pion_rt_test_set_mono_us(int64_t us) {
@@ -148,6 +163,19 @@ int64_t mb_core_taken_wait_ms(void) {
 void pion_rt_test_set_queued(int64_t n, int64_t taken_wait_ms) {
     g_queued = n;
     g_taken_wait_ms = taken_wait_ms;
+}
+
+// What a replay measured, on stderr (`runtime_step_replay_test.pion`).
+void pion_rt_test_say(const char *text, int64_t len) {
+    fwrite(text, 1, (size_t)len, stderr);
+    fputc('\n', stderr);
+}
+
+// The budget a step of the core's thread is held to in a replay, in microseconds (`CORE_STEP_BUDGET_MS`); 0 none.
+int64_t pion_rt_test_step_budget_us(void) {
+    const char *ms = getenv("CORE_STEP_BUDGET_MS");
+    if (ms == NULL || *ms == '\0') return 0;
+    return (int64_t)(strtod(ms, NULL) * 1000.0);
 }
 
 static int32_t g_dscp_supported = 1;

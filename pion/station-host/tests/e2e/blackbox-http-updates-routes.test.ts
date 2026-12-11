@@ -265,6 +265,8 @@ test("blackbox CLI: `channel` says the channel, sets it in the config or asks th
     const r = spawnSync(binary!, ["channel", ...args, "--data", dir], { env: { PATH: "/usr/bin:/bin", HOME: dir, TMPDIR: tmpdir() }, encoding: "utf8", timeout: 30000 });
     return { code: r.status, out: r.stdout, err: r.stderr };
   };
+  // (a refusal's words with its code, so a red run says why)
+  const said0 = (r: { code: number | null; err: string }): [number | null, number, string] => [r.code, 0, `its stderr: ${JSON.stringify(r.err)}`];
   const runAsync = (dir: string, ...args: string[]) => new Promise<{ code: number | null; err: string }>((resolve) => {
     const c = spawn(binary!, ["channel", ...args, "--data", dir], { env: { PATH: "/usr/bin:/bin", HOME: dir, TMPDIR: tmpdir() }, stdio: ["ignore", "ignore", "pipe"] });
     let err = "";
@@ -296,11 +298,11 @@ test("blackbox CLI: `channel` says the channel, sets it in the config or asks th
 
   // With no station running it is written in the config; beside a station from before that takes no ask, too.
   const none = fresh("none");
-  assert.equal(run(none, "beta").code, 0);
+  assert.equal(...said0(run(none, "beta")));
   assert.equal(readJson(join(none, "config.json"))?.updateChannel, "beta");
   mkdirSync(join(none, "run"), { recursive: true });
   writeFileSync(join(none, "run", "station.json"), JSON.stringify({ pid: process.pid, drain: 1 }));
-  assert.equal(run(none, "stable").code, 0);
+  assert.equal(...said0(run(none, "stable")));
   assert.equal(readJson(join(none, "config.json"))?.updateChannel, "stable");
   // A broken config is not written over.
   writeFileSync(join(none, "config.json"), "{ broken");
@@ -314,7 +316,7 @@ test("blackbox CLI: `channel` says the channel, sets it in the config or asks th
   writeFileSync(join(mute, "config.json"), JSON.stringify({ updateChannel: "beta" }));
   const muted = await launcherOf(mute, "printf x >> heard");
   const unanswered = (async () => {
-    assert.equal(run(mute, "beta").code, 0);
+    assert.equal(...said0(run(mute, "beta")));
     assert.ok(!existsSync(join(mute, "run", "channel-ask")), "nothing asked");
     assert.ok(!existsSync(join(mute, "run", "heard")), "not signalled");
     return runAsync(mute, "stable");
@@ -323,9 +325,12 @@ test("blackbox CLI: `channel` says the channel, sets it in the config or asks th
   // A running station is asked and keeps the channel itself; what it says when it cannot is the CLI's error.
   const asked = fresh("asked");
   mkdirSync(join(asked, "run"), { recursive: true });
-  const answering = await launcherOf(asked, 'c=$(cat channel-ask); rm -f channel-ask; printf "%s\\n" "$c" >> asked; if [ "$c" = stable ]; then printf "error 不行\\n" > channel-answer; else printf "ok %s\\n" "$c" > channel-answer; fi');
+  // (its answer written aside and moved in, as a station writes it: updates.ts `answerChannelAsk`, host_main
+  // commands.pion; a shell's `>` makes it empty first, an answer the CLI could read before its words are in)
+  const answering = await launcherOf(asked, 'c=$(cat channel-ask); rm -f channel-ask; printf "%s\\n" "$c" >> asked; if [ "$c" = stable ]; then printf "error 不行\\n" > channel-answer.part; else printf "ok %s\\n" "$c" > channel-answer.part; fi; mv channel-answer.part channel-answer');
   try {
-    assert.deepEqual([run(asked, "beta").code], [0]);
+    const kept = run(asked, "beta");
+    assert.deepEqual([kept.code, kept.err], [0, ""], "the running station keeps it");
     assert.equal(readFileSync(join(asked, "run", "asked"), "utf8"), "beta\n");
     assert.ok(!existsSync(join(asked, "config.json")), "the running station keeps it, not this");
     assert.ok(!existsSync(join(asked, "run", "channel-ask")) && !existsSync(join(asked, "run", "channel-answer")));

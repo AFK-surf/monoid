@@ -654,6 +654,13 @@ export const routes = (tools: Tools): Route[] => {
           }),
       }),
     ),
+    // Those a non-update station restart cut off in the viewer's workspace, all of them (the overview says the first
+    // `INTERRUPTED_SHOWN`), read only while their card is open.
+    {
+      method: "GET",
+      pattern: /^\/*interrupted\/*$/,
+      handle: (r) => write(async (_s, a) => ok(a.hub.interruptedIn(r.viewer, Infinity))),
+    },
     // Batch resume or dismiss sessions cut off by a non-update station restart in the viewer's workspace.
     {
       method: "POST",
