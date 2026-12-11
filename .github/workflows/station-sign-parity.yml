@@ -81,6 +81,9 @@ jobs:
           tar -xzf "$RUNNER_TEMP/new/stillfail-station-darwin-arm64.tar.gz" -C "$RUNNER_TEMP/new"
           mkdir -p "$RUNNER_TEMP/shipped"
           curl -fsSL --retry 3 https://app.still.fail/releases/beta/stillfail-station-darwin-arm64.tar.gz | tar -xzf - -C "$RUNNER_TEMP/shipped"
+          # (the check checked first: the beta against a copy of itself must pass)
+          cp -R "$RUNNER_TEMP/shipped/stillfail" "$RUNNER_TEMP/control"
+          python3 .github/station_sign_parity.py "$RUNNER_TEMP/control" "$RUNNER_TEMP/shipped/stillfail" --control
           python3 .github/station_sign_parity.py "$RUNNER_TEMP/new/stillfail" "$RUNNER_TEMP/shipped/stillfail" | tee -a "$GITHUB_STEP_SUMMARY"
 
   duo:
