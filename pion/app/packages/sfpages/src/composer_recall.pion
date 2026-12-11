@@ -431,13 +431,17 @@ fn recall_escape(w : sfbase::Writing) -> Bool {
 }
 
 ///|
-/// The person's edit of draft `w`'s field leaving `now` in it, while it shows a message of its history: kept as that
-/// message's change (none where it is its words again, or nothing), never as the draft's words. True where it was so.
+/// An edit gives up a pending history step. If a history message is already shown, keep the edit with that message
+/// and return true. Otherwise the caller keeps the edit in the draft.
 fn recall_edited(src : sfbase::Source, w : sfbase::Writing, now : String) -> Bool {
-  let r = recall_of(w.key)
-  guard r.at >= 0 else { return false }
+  guard collections::ordered_map_get_mapkey(recalls, w.key) is Some(r) else { return false }
+  if r.at < 0 && r.want == 0 { return false }
   r.gen += 1
   r.want = 0
+  if r.at < 0 {
+    recall_tell(r)
+    return false
+  }
   let item = r.items[r.at]
   let had = collections::ordered_map_get_mapkey(r.edits, item.key)
   if now == item.text || utf16::trim(now, chars=" \n\t") == "" {
