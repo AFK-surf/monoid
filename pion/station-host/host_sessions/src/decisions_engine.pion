@@ -442,7 +442,9 @@ fn decision_fingerprint_fs(data : String, profile : base_codec::Json) -> String 
     Some(conn) => base_codec::json_arr([base_codec::json_str(conn.base), base_codec::json_str(conn.key), base_codec::json_str(conn.provider)])
     None => base_codec::json_null()
   }
-  let disabled = match prop(profile, "disabledModels") { Arr(xs) => base_codec::json_arr(xs); _ => base_codec::json_arr([]) }
+  let disabled = if field(profile, "modelPolicy") == "allowlist" {
+    base_codec::json_arr([base_codec::json_str("allowlist"), strs_json(station_drivers::profile_allowed_models(profile).unwrap_or([]))])
+  } else { match prop(profile, "disabledModels") { Arr(xs) => base_codec::json_arr(xs); _ => base_codec::json_arr([]) } }
   let named = match prop(profile, "models") { Arr(xs) if xs.length() > 0 => base_codec::json_arr(xs); _ => base_codec::json_arr([]) }
   let payload = base_codec::json_arr([
     base_codec::json_str(field(profile, "id")),
@@ -490,6 +492,9 @@ fn sort_dedup_decision_models(models : Array[String]) -> Array[String] {
 }
 
 fn dec_model_disabled(profile : base_codec::Json, model : String) -> Bool {
+  if field(profile, "modelPolicy") == "allowlist" {
+    return station_drivers::profile_model_disabled_for(driver_profile_of_json(profile), "", model)
+  }
   string_items(prop(profile, "disabledModels")).contains(model)
 }
 

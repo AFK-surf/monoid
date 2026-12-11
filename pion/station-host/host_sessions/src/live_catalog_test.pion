@@ -159,3 +159,17 @@ test "an account whose check found models, every one turned off, is said to run 
   db.close()
   lc_must(said == "[]", "nothing to run on, never any model: " + said)
 }
+
+test "single-session binding checks the discovered allowlist" {
+  let cfg = lc_json("{\"profiles\":[{\"id\":\"p\",\"runtime\":\"claude\",\"home\":\"homes/p\",\"modelPolicy\":\"allowlist\",\"allowedModels\":[\"anthropic/claude-opus-5.5\"]}]}")
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let bind = lc_json("{\"profile\":\"p\"}")
+  lc_must(single_serves(db, "/d", cfg, "claude", bind, None).is_some(), "an unobserved catalog serves no default")
+  lc_must(db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES('p','{\"state\":\"ok\",\"models\":[\"anthropic/claude-opus-5.5\",\"other/claude-opus-5.5\"]}',1)", []).is_ok(), "a check was stored")
+  lc_must(single_serves(db, "/d", cfg, "claude", bind, None).is_none(), "the approved discovery supplies a default")
+  lc_must(single_serves(db, "/d", cfg, "claude", bind, Some("claude-opus-5-5")).is_none(), "the unique approved bare alias can run")
+  lc_must(single_serves(db, "/d", cfg, "claude", bind, Some("other/claude-opus-5.5")).is_some(), "the other provider cannot run")
+  lc_must(single_serves(db, "/d", cfg, "claude", bind, Some("claude-opus-5-5-20261210")).is_some(), "another dated version cannot run")
+  let _ = db.close()
+}
