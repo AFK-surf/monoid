@@ -464,11 +464,99 @@ test "B6e-2a drive-kept: unfinished cache hits with 0 SQL on monotonic since, mi
   let r_forgot = kept.unfinished(["chat", "played"], 50000L)
   dl_must(r_forgot.length() == 1 && r_forgot[0].id == fresh, "forget_k invalidates cache")
 
-  // 6) rename_k invalidates immediately (replacing unfinished `fresh` with a complete renamed file removes it from unfinished).
+  // 6) P2-1: advancing since past all non-wanted items prunes cached rows to empty, subsequent larger since hits
+  //    empty fast-path with 0 SQL, and rolling since back misses cache and recovers fresh.
+  let before_prune = reads[0]
+  let r_expired = kept.unfinished(["chat", "played"], 150000L)
+  dl_must(reads[0] == before_prune && r_expired.length() == 0, "advancing since expires fresh with 0 SQL")
+  let r_empty_fast = kept.unfinished(["chat", "played"], 200000L)
+  dl_must(reads[0] == before_prune && r_empty_fast.length() == 0, "subsequent larger since hits empty fast-path with 0 SQL")
+  let r_rollback = kept.unfinished(["chat", "played"], 50000L)
+  dl_must(reads[0] > before_prune && r_rollback.length() == 1 && r_rollback[0].id == fresh, "rollback below pruned since misses cache and recovers fresh")
+
+  // 7) P2-2: rename_k invalidates cache on its own (plant from_id BEFORE warming cache so keep_k does not interfere).
   kept.keep_k(from_id, "outbox", 0L, 40L, "video/mp4", 0L, Bytes::new(40), fn() -> Unit {})
+  let r_pre_rename = kept.unfinished(["chat", "played"], 50000L)
+  dl_must(r_pre_rename.length() == 1 && r_pre_rename[0].id == fresh, "fresh still unfinished after planting outbox source")
+  let before_warm_hit = reads[0]
+  let r_warm_hit = kept.unfinished(["chat", "played"], 50000L)
+  dl_must(reads[0] == before_warm_hit && r_warm_hit.length() == 1 && r_warm_hit[0].id == fresh, "cache warm with 0 SQL before rename_k")
   let renamed_ok : Array[Bool] = []
   kept.rename_k(from_id, fresh, "chat", 40L, fn(ok : Bool) -> Unit { renamed_ok.push(ok) })
   dl_must(renamed_ok == [true], "rename_k succeeds")
+  let before_post_rename = reads[0]
   let r_renamed = kept.unfinished(["chat", "played"], 50000L)
-  dl_must(r_renamed.length() == 0, "rename_k invalidates cache and reflects complete replacement")
+  dl_must(reads[0] > before_post_rename && r_renamed.length() == 0, "rename_k alone invalidates cache and reflects complete replacement")
+}
+
+/// A `DriveKept` over `disk` with injectable transient SQLite read faults on `KEPT_UNFINISHED_ROWS` or `sum_parts`.
+fn b6e2a_fault_kept(
+  rt : effect::Runtime,
+  disk : KeptSim,
+  fail_rows : Array[Bool],
+  fail_sum : Array[Bool],
+) -> (DriveKept, Array[Int]) {
+  let reads = [0]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" {
+        reads[0] += 1
+        let q = cj_string(args, "sql").unwrap_or("")
+        if fail_rows[0] && q == KEPT_UNFINISHED_ROWS {
+          return shell::AskResult::Err(shell::ShellError::{ message: "sqlite busy" })
+        }
+        if fail_sum[0] && q.starts_with("SELECT coalesce(sum(") {
+          return shell::AskResult::Err(shell::ShellError::{ message: "sqlite busy" })
+        }
+      }
+      disk.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(sh, "drive-kept-fault") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open fault drive-kept")
+  }
+  let base = disk.drive_kept(rt)
+  let kept = DriveKept::new(Some(db), base.host, fn() -> Int64 { rt.now() })
+  (kept, reads)
+}
+
+test "B6e-2a drive-kept: transient SQL read error on unfinished or sum_parts never caches empty and recovers without writes" {
+  // Branch 1: KEPT_UNFINISHED_ROWS fails transiently on a recent non-wanted unfinished file.
+  let rt = effect::Runtime::new()
+  let disk = KeptSim::new(rt)
+  let fail_rows = [false]
+  let fail_sum = [false]
+  let (kept, reads) = b6e2a_fault_kept(rt, disk, fail_rows, fail_sum)
+  let id = chat_kept_id(DL_ST, "k1", "clip.mp4")
+  kept.keep_k(id, "chat", 0L, 40L, "video/mp4", 0L, Bytes::new(10), fn() -> Unit {})
+
+  fail_rows[0] = true
+  let r_err = kept.unfinished(["chat", "played"], 0L)
+  dl_must(r_err.length() == 0 && kept.unfinished_cache.is_none(), "failed KEPT_UNFINISHED_ROWS degrades to empty without caching")
+  fail_rows[0] = false
+  // No table writes, monotonic since advance: must re-query SQLite and recover the file.
+  let before_rec = reads[0]
+  let r_rec = kept.unfinished(["chat", "played"], 0L)
+  dl_must(reads[0] > before_rec && r_rec.length() == 1 && r_rec[0].id == id, "recovers file on next call without any write")
+
+  // Branch 2: sum_parts fails transiently on a bounded kind ("played").
+  let rt2 = effect::Runtime::new()
+  let disk2 = KeptSim::new(rt2)
+  let fail_rows2 = [false]
+  let fail_sum2 = [false]
+  let (kept2, reads2) = b6e2a_fault_kept(rt2, disk2, fail_rows2, fail_sum2)
+  let film = kept_id(DL_ST, "/data", "film.mp4")
+  kept2.keep_k(film, "played", 1L, 40L, "video/mp4", 0L, Bytes::new(10), fn() -> Unit {})
+
+  fail_sum2[0] = true
+  let _ = kept2.unfinished(["chat", "played"], 0L)
+  dl_must(kept2.unfinished_cache.is_none(), "failed sum_parts leaves unfinished_cache empty")
+  fail_sum2[0] = false
+  let before_rec2 = reads2[0]
+  let r_rec2 = kept2.unfinished(["chat", "played"], 0L)
+  dl_must(reads2[0] > before_rec2 && r_rec2.length() == 1 && r_rec2[0].id == film, "recovers played file after sum_parts error without any write")
 }

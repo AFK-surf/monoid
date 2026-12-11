@@ -576,47 +576,122 @@ fn fl_spy_poked(core : ClientCore, wakes : Array[Int]) -> Unit {
   }
 }
 
-test "fill scale gate: 12 vs 120 unrelated fill_station_back calls run 0 unfinished SQL and 0 task:fill wakeups" {
+test "fill scale gate: 12 vs 120 unrelated fill_station_back calls are O(1) across empty, non-empty steady, and mid-wave invalidation" {
+  // 1) Empty DB steady state: 0 SQL, 0 wakeups, 0 fill_step across 12 vs 120 unrelated stations.
+  let rt0 = effect::Runtime::new()
+  let st0 = FileStation::new()
+  let disk0 = KeptSim::new(rt0)
+  let core0 = dl_core(rt0, st0, disk0)
+  let (kept0, reads0, rows0, parts0, wanted0) = b6e2a_counted_kept(rt0, disk0)
+  core0.drive_kept = kept0
+  core0.downloads_resume()
+  let _ = rt0.run_ready()
+  fl_must(core0.fill.poked.is_some() && !core0.fill.dirty, "empty fill is quiescent and parked on poked")
+  let wakes0 = [0]
+  fl_spy_poked(core0, wakes0)
+  for n in [12, 120] {
+    reads0[0] = 0
+    rows0[0] = 0
+    parts0[0] = 0
+    wanted0[0] = 0
+    wakes0[0] = 0
+    for i in 0..<n {
+      core0.fill_station_back(OPS_WS + "/empty-unrelated-" + i.to_string())
+    }
+    let ran = rt0.run_ready()
+    fl_must(
+      reads0[0] == 0 && rows0[0] == 0 && parts0[0] == 0 && wanted0[0] == 0 && wakes0[0] == 0 && ran == 0 && core0.fill.poked.is_some() && !core0.fill.dirty,
+      "empty DB " + n.to_string() + " unrelated stations: 0 SQL, 0 wakeups, 0 fill_step",
+    )
+  }
+
+  // 2) Non-empty pending queue (station A has a cold unfinished chat file with origin):
+  //    a) Steady state: 12 vs 120 unrelated fill_station_back -> 0 total sql.all (incl. KEPT_ORIGIN_OF), 0 wakeups, 0 fill_step.
+  //    b) Mid-wave invalidation (write bumps kept_gen before burst): 0 sync SQL, exactly 1 coalesced wakeup, and
+  //       identical post-drain total sql.all between 12 and 120 unrelated stations (exact 1.00x).
   let rt = effect::Runtime::new()
   let st = FileStation::new()
   let disk = KeptSim::new(rt)
   let core = dl_core(rt, st, disk)
-  let (counted_kept, _reads, rows_q, parts_q, wanted_q) = b6e2a_counted_kept(rt, disk)
+  let (counted_kept, reads, rows_q, parts_q, wanted_q) = b6e2a_counted_kept(rt, disk)
   core.drive_kept = counted_kept
+  fl_hub_carried(core, [false])
+  let pending_a = chat_kept_id(DL_ST, "k1", "pending.mp4")
+  core.drive_kept.keep_k(pending_a, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
+  core.drive_kept.note_from(pending_a, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
   core.downloads_resume()
   let _ = rt.run_ready()
-  fl_must(core.fill.poked.is_some() && !core.fill.dirty, "fill is quiescent and parked on poked")
+  fl_must(core.fill.list.length() == 1 && core.fill.poked.is_some() && !core.fill.dirty, "non-empty queue parked on poked")
 
   let wakes = [0]
   fl_spy_poked(core, wakes)
-
-  // 12 unrelated stations reconnect
-  rows_q[0] = 0
-  parts_q[0] = 0
-  wanted_q[0] = 0
-  wakes[0] = 0
-  for i in 0..<12 {
-    core.fill_station_back(OPS_WS + "/unrelated-" + i.to_string())
+  for n in [12, 120] {
+    reads[0] = 0
+    rows_q[0] = 0
+    parts_q[0] = 0
+    wanted_q[0] = 0
+    wakes[0] = 0
+    for i in 0..<n {
+      core.fill_station_back(OPS_WS + "/steady-unrelated-" + i.to_string())
+    }
+    let ran = rt.run_ready()
+    fl_must(
+      reads[0] == 0 && rows_q[0] == 0 && parts_q[0] == 0 && wanted_q[0] == 0 && wakes[0] == 0 && ran == 0 && core.fill.list.length() == 1 && core.fill.poked.is_some() && !core.fill.dirty,
+      "non-empty steady " + n.to_string() + " unrelated stations: 0 total SQL, 0 wakeups, 0 fill_step",
+    )
   }
-  let ran_12 = rt.run_ready()
-  fl_must(
-    rows_q[0] == 0 && parts_q[0] == 0 && wanted_q[0] == 0 && wakes[0] == 0 && ran_12 == 0 && core.fill.poked.is_some() && !core.fill.dirty,
-    "12 unrelated stations: 0 unfinished SQL, 0 wakeups, 0 fill_step",
-  )
 
-  // 120 unrelated stations reconnect (1.00x scaling)
-  rows_q[0] = 0
-  parts_q[0] = 0
-  wanted_q[0] = 0
-  wakes[0] = 0
-  for i in 0..<120 {
-    core.fill_station_back(OPS_WS + "/unrelated-" + i.to_string())
+  // Mid-wave invalidation: 12 vs 120 unrelated stations after a kept write.
+  let burst_sql : Array[Int] = []
+  for n in [12, 120] {
+    let extra = chat_kept_id(DL_ST, "k2", "touch-" + n.to_string() + ".mp4")
+    core.drive_kept.keep_k(extra, "chat", 0L, 50L, "video/mp4", 0L, dl_bytes(0L, 50L), fn() -> Unit {})
+    let bw = [0]
+    fl_spy_poked(core, bw)
+    reads[0] = 0
+    for i in 0..<n {
+      core.fill_station_back(OPS_WS + "/dirty-unrelated-" + i.to_string())
+    }
+    let sync_reads = reads[0]
+    let sync_wakes = bw[0]
+    let _ = rt.run_ready()
+    let total_reads = reads[0]
+    fl_must(sync_reads == 0, "mid-wave " + n.to_string() + " unrelated stations: 0 synchronous SQL during callbacks")
+    fl_must(sync_wakes == 1, "mid-wave " + n.to_string() + " unrelated stations: coalesced to 1 wakeup, got " + sync_wakes.to_string())
+    fl_must(total_reads > 0 && core.fill.poked.is_some(), "background fill_step refreshed and re-parked")
+    burst_sql.push(total_reads)
   }
-  let ran_120 = rt.run_ready()
   fl_must(
-    rows_q[0] == 0 && parts_q[0] == 0 && wanted_q[0] == 0 && wakes[0] == 0 && ran_120 == 0 && core.fill.poked.is_some() && !core.fill.dirty,
-    "120 unrelated stations: 0 unfinished SQL, 0 wakeups, 0 fill_step",
+    burst_sql[0] == burst_sql[1],
+    "mid-wave 12 vs 120 total sql.all must be 1.00x: 12=" + burst_sql[0].to_string() + " 120=" + burst_sql[1].to_string(),
   )
+}
+
+test "fill: fill_station_back recovers after transient unfinished SQL error without writes" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let disk = KeptSim::new(rt)
+  let core = dl_core(rt, st, disk)
+  let fail_rows = [false]
+  let fail_sum = [false]
+  let (fault_kept, _reads) = b6e2a_fault_kept(rt, disk, fail_rows, fail_sum)
+  core.drive_kept = fault_kept
+  let id = chat_kept_id(DL_ST, "k1", "recover.mp4")
+  core.drive_kept.keep_k(id, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
+  core.drive_kept.note_from(id, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
+
+  fail_rows[0] = true
+  core.downloads_resume()
+  let _ = rt.run_ready()
+  fl_must(st.seen.length() == 0 && core.drive_kept.unfinished_cache.is_none() && core.fill.poked.is_some(), "transient SQL error leaves cache empty and fill parked")
+
+  fail_rows[0] = false
+  core.fill_station_back(DL_ST)
+  let _ = rt.run_ready()
+  fl_must(st.seen.length() == 1 && st.seen[0] == fl_part("k1", "recover.mp4", 10L, 90L), "fill_station_back recovers and fetches after transient SQL error")
+  st.part(100L, None, dl_bytes(10L, 90L))
+  let _ = rt.run_ready()
+  fl_must(disk.kept_bytes(id) == 100L, "recovered file fetched whole")
 }
 
 test "fill: fill_station_back wakes and fetches when the station has an unfinished file or was away" {

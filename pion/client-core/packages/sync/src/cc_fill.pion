@@ -234,24 +234,31 @@ pub fn ClientCore::fill_station_back(self : ClientCore, st : String) -> Unit {
     }
     return
   }
-  let list = self.fill_look()
-  let mut has_st = false
-  for i in 0..<list.length() {
-    if fill_station_of(list[i].id) == st {
-      has_st = true
+  let mut in_list = false
+  for i in 0..<f.list.length() {
+    if fill_station_of(f.list[i].id) == st {
+      in_list = true
       break
     }
   }
-  if !was_away && !has_st {
+  if was_away || in_list {
+    self.fill_poke()
     return
   }
-  f.dirty = true
-  match f.poked {
-    Some(p) => {
-      f.poked = None
-      p()
+  match self.drive_kept.unfinished_cached_has_station(["chat", "played"], self.rt.now() - FILL_RECENT_MS, st) {
+    Some(true) => self.fill_poke()
+    Some(false) => ()
+    None => {
+      // Cache cold/stale/error: coalesce into one background fill_step instead of scanning synchronously per station.
+      f.dirty = true
+      match f.poked {
+        Some(p) => {
+          f.poked = None
+          p()
+        }
+        None => ()
+      }
     }
-    None => ()
   }
 }
 
