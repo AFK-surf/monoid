@@ -28,7 +28,9 @@ fn recipients(db : sql_db::Db, thread : base_codec::Json, workspace : Option[bas
   Ok(keys)
 }
 
-fn message(w : World, db : sql_db::Db, data : String, id : String, body : String, author : String, events : Option[MemberEvents] = None, owner : Option[TurnOwner] = None, lang : String = "", viewer_ws : String = "") -> host_http::Reply {
+// A keyed message's answer (`receipt`) is kept in the store in the transaction that writes it, and in the book before it
+// is given: a retry, after a crash too, is answered as it was, nothing written, delivered or told again (member_once_store.pion).
+fn message(w : World, db : sql_db::Db, data : String, id : String, body : String, author : String, events : Option[MemberEvents] = None, owner : Option[TurnOwner] = None, lang : String = "", viewer_ws : String = "", receipt : Option[host_mesh::OnceReceipt] = None) -> host_http::Reply {
   let thread = match sql_db::parse_int64_strict(id) { Some(i) if i > 0L => i; _ => return reply(400,"invalid thread") }
   let parsed = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let text = match IncomingMessage::from_json(body) { Ok(v) => v.text.trim(); _ => "" }
@@ -58,13 +60,16 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
   }
   let client = sanitize_client_header(base_codec::json_get(parsed, "client").unwrap_or(base_codec::json_null()))
   let at = clock_now_ms(w)
-  let result = db.tx(fn(t : sql_db::Db) -> Result[(Int64, Option[base_codec::Json]),sql_db::SqlError] {
+  let result = db.tx(fn(t : sql_db::Db) -> Result[(Int64, Option[base_codec::Json], String),sql_db::SqlError] {
     let tid = sql_db::int64_to_json(thread)
     let row = match t.first("SELECT hidden_by,created_by FROM threads WHERE id=?1",[tid])? { Some(r) => r; None => return Err(reject("unknown thread")) }
     if text_column(row,"hidden_by") == "manual" { return Err(reject("that chat was archived by hand")) }
     let targets = recipients(t,tid,None)?
     let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"person",author:author,agent_identity:None,text:Some(text),attachments:files,quotes:quotes_json,declared:None,client:client,card:None,options:None,proposal:None,at:at}
     let (n,_) = station_store::insert_message_in_tx(t,msg,deliver_to=targets)?
+    // (its answer, said once: kept here, kept in the book, given)
+    let said = base_codec::json_stringify(station_store::member_message_reply(n))
+    match receipt { Some(r) => r.put(t, at, said)?; None => () }
     let read_n : Option[base_codec::Json] = match answered_card {
       Some(card_n) => match t.first("INSERT INTO reads(viewer,thread,n,at) VALUES(?1,?2,?3,?4) ON CONFLICT(viewer,thread) DO UPDATE SET n=MAX(n,excluded.n),at=excluded.at RETURNING n", [base_codec::json_str(author), tid, sql_db::int64_to_json(card_n), sql_db::int64_to_json(at)])? {
         Some(r) => Some(sql_db::row_val(r, "n"))
@@ -72,11 +77,13 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
       }
       None => None
     }
-    Ok((n, read_n))
+    Ok((n, read_n, said))
   })
   match result {
-    Ok((n, read_n)) => {
-      let (entry, answered) = member_message_written(events, thread, n, read_n, author, text, files, quotes_json, at, viewer_ws)
+    Ok((n, read_n, said)) => {
+      // (kept before anything is told: what the store keeps, the same answer at the same time)
+      match receipt { Some(r) => r.kept(at, said); None => () }
+      let (entry, answered) = member_message_written(events, thread, n, read_n, author, text, files, quotes_json, at, viewer_ws, said=said)
       match owner {
         Some(o) => cloud_notify_said_entries(Some(w), db, data, o, thread, [entry], at)
         None => ()
@@ -89,13 +96,13 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
 
 // A person's message `n` written in thread `thread` at `at`: its entry, told to the members who see it (with the read
 // mark it moved, `read_n`, told to its writer), and the answer to its writer.
-fn member_message_written(events : Option[MemberEvents], thread : Int64, n : Int64, read_n : Option[base_codec::Json], author : String, text : String, files : Option[String], quotes : Option[String], at : Int64, viewer_ws : String) -> (base_codec::Json, host_http::Reply) {
+fn member_message_written(events : Option[MemberEvents], thread : Int64, n : Int64, read_n : Option[base_codec::Json], author : String, text : String, files : Option[String], quotes : Option[String], at : Int64, viewer_ws : String, said : String = "") -> (base_codec::Json, host_http::Reply) {
   let entry = station_store::member_message_entry(thread, n, station_store::format_message_ts(at, n), author, text, files, at, quotes=quotes)
   match events {
     Some(ev) => tell_member_message(ev, thread, entry, read_n, author, viewer_ws)
     None => ()
   }
-  (entry, reply(200,base_codec::json_stringify(station_store::member_message_reply(n))))
+  (entry, reply(200,if said != "" { said } else { base_codec::json_stringify(station_store::member_message_reply(n)) }))
 }
 
 // A person's message `entry` written in thread `thread` told to the members who see it, with the read mark it moved
