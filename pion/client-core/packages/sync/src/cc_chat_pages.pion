@@ -461,7 +461,7 @@ fn ClientCore::page_people(self : ClientCore, st : String, agents : Array[base_c
   present::PagePeople::{
     viewer: base_codec::json_obj([("id", base_codec::json_str(me)), ("email", base_codec::json_str(me))]),
     slack_users: slack_users,
-    members: self.live_members(ws_of),
+    members: self.live_members_index(ws_of),
     bots: bots,
     creator: match base_codec::json_get(summary, "creator") { Some(c) => c; None => base_codec::json_null() },
   }

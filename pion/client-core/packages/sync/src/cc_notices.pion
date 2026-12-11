@@ -157,7 +157,7 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
   }
   let look = present::NoticesLook::{
     email: if self.viewer_marks.me.length() > 0 { Some(self.viewer_marks.me) } else { None },
-    members: self.live_members(ws),
+    members: self.live_members_index(ws),
     slack_users,
     now: self.choose_now(),
     lang: self.lang,

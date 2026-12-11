@@ -1,6 +1,7 @@
 // `StationEvents` snapshot ingestion: payload validation, jobs at a cut, thread entries and chat snapshots.
 
 import "base_codec"
+import "protocol"
 import "sql"
 import "store"
 
@@ -225,13 +226,43 @@ pub fn StationEvents::apply_jobs_at_cut(
   let tracked : Array[JobStatus] = []
   let next_raw_jobs : Array[(String, base_codec::Json)] = []
   let burst = sql::Burst::new(self.db)
+  // (a job listed as it is held, as it was already shown, is written and told no more: `jobs.ts` `setJobs`, which keeps
+  // a row of the same place, record and chat among the open ones and tells only those that moved)
+  let was_shown = self.authoritative_jobs_loaded
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut count = 0
+    let held_open : Map[String, (Double, String, Option[String], Option[String])] = Map::new()
+    let held_open_order : Array[String] = []
+    match b.all("SELECT id, ord, json, chat, session FROM job WHERE station = ? AND open = 1", params=[base_codec::json_str(self.station)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        for r in rows {
+          let hid = sql::col_text(r, 0)
+          if hid.length() > 0 && held_open.get(hid).is_none() {
+            held_open_order.push(hid)
+          }
+          held_open.set(hid, (sql::col_double(r, 1), sql::col_text(r, 2), sql::col_opt_text(r, 3), sql::col_opt_text(r, 4)))
+        }
+      }
+    }
     for i in 0..<merged_order.length() {
       let jid = merged_order[i]
       match merged.get(jid) {
         None => continue
         Some(row) => {
+          let same_row = row.open && (match held_open.get(jid) {
+            Some((ord, json, chat, _)) => ord == row.ord && json == row.raw_sql && chat == row.chat
+            None => false
+          })
+          let same_shown = was_shown && (match self.authoritative_jobs_by_id.get(jid) {
+            Some(v) => protocol::json_equal(v, row.view_json)
+            None => false
+          })
+          if same_row && same_shown {
+            tracked.push(JobStatus::{ id: row.id, session: row.session, open: row.open, chat: row.chat })
+            next_raw_jobs.push((row.id, row.view_json))
+            continue
+          }
           match b.run(sql_job_upsert(), params=[
             base_codec::json_str(self.station),
             base_codec::json_str(row.id),
@@ -269,27 +300,23 @@ pub fn StationEvents::apply_jobs_at_cut(
       }
     }
     // Close any previously-open jobs absent from both the fresh snapshot and post-cut SSE replays:
-    // reconcile directly against SQLite `open = 1` rows (covering cold-boot / post-reset DB rows
-    // even when in-memory `self.job_order` is empty!) plus any tracked in-memory open jobs.
+    // reconcile directly against the SQLite `open = 1` rows already read in `held_open` (covering
+    // cold-boot / post-reset DB rows even when in-memory `self.job_order` is empty!) plus any
+    // tracked in-memory open jobs.
     let closed_seen : Map[String, Bool] = Map::new()
-    match b.all("SELECT id, session, chat FROM job WHERE station = ? AND open = 1", params=[
-      base_codec::json_str(self.station),
-    ]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(open_rows) => {
-        for i in 0..<open_rows.length() {
-          let old_id = sql::col_text(open_rows[i], 0)
-          if old_id.length() > 0 && merged.get(old_id).is_none() && deleted_ids.get(old_id).is_none() && closed_seen.get(old_id).is_none() {
-            closed_seen.set(old_id, true)
-            let old_sess = sql::col_opt_text(open_rows[i], 1)
-            let old_chat = sql::col_opt_text(open_rows[i], 2)
-            match store::job_close_in_burst(b, self.closed_jobs, self.station, old_id) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => {
-                tracked.push(JobStatus::{ id: old_id, session: old_sess, open: false, chat: old_chat })
-                job_events.push(CoreEvent::JobChanged(self.station, old_id, false))
-              }
-            }
+    for i in 0..<held_open_order.length() {
+      let old_id = held_open_order[i]
+      if old_id.length() > 0 && merged.get(old_id).is_none() && deleted_ids.get(old_id).is_none() && closed_seen.get(old_id).is_none() {
+        closed_seen.set(old_id, true)
+        let (old_sess, old_chat) = match held_open.get(old_id) {
+          Some((_, _, chat, sess)) => (sess, chat)
+          None => (None, None)
+        }
+        match store::job_close_in_burst(b, self.closed_jobs, self.station, old_id) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => {
+            tracked.push(JobStatus::{ id: old_id, session: old_sess, open: false, chat: old_chat })
+            job_events.push(CoreEvent::JobChanged(self.station, old_id, false))
           }
         }
       }
@@ -495,6 +522,11 @@ fn StationEvents::write_chat_listing_in_burst(
     sql::SqlResult::Ok(l) => first[0] = !l
   }
   let mut held_marks : Option[Map[String, String]] = None
+  // (the rows they will be written over, read once for all of them)
+  let known = match chat_rows_known_in_burst(b, self.station, chats) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(k) => k
+  }
   for item in chats {
     let put_res = if is_shared_chat_row(item) {
       if held_marks.is_none() {
@@ -503,9 +535,9 @@ fn StationEvents::write_chat_listing_in_burst(
           sql::SqlResult::Ok(marks) => held_marks = Some(marks)
         }
       }
-      self.upsert_chat_shared_in_burst(b, item, held_marks=held_marks, viewer=viewer)
+      self.upsert_chat_shared_in_burst(b, item, held_marks=held_marks, viewer=viewer, known=Some(known))
     } else {
-      upsert_chat_change_in_burst(b, self.station, item)
+      upsert_chat_change_in_burst(b, self.station, item, self.kept_docs, known=Some(known))
     }
     match put_res {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -513,10 +545,13 @@ fn StationEvents::write_chat_listing_in_burst(
         self.note_chat_put(put)
         if put.changed { changed_chats.push(put.id) }
         let cb = self.on_chat_client_key
+        let chat_gen = b.db.table_generation("chat")
         match cb(b, put.id, j_opt_str(item, "clientKey").unwrap_or("")) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
+        // (a chat asked for here and made: rows it moved read again as they now are)
+        if b.db.table_generation("chat") != chat_gen { known.forget() }
       }
     }
   }
@@ -662,6 +697,29 @@ pub fn StationEvents::apply_snapshot(
     }
     match base_codec::json_get(snapshot, "jobs") {
       Some(base_codec::Json::Arr(jobs)) => {
+        // (each held as the station says it, of one statement for them all, is written and told no more: `jobs.ts`
+        // `setJobs`)
+        let ids : Array[base_codec::Json] = []
+        for job in jobs {
+          match j_id_text(job, "id") {
+            Some(jid) => ids.push(base_codec::json_str(jid))
+            None => ()
+          }
+        }
+        let held_rows : Map[String, (Double, String, Option[String], Int)] = Map::new()
+        if ids.length() > 0 {
+          match b.all("SELECT id, ord, json, chat, open FROM job WHERE station = ? AND id IN (SELECT value FROM json_each(?))", params=[
+            base_codec::json_str(self.station),
+            base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids))),
+          ]) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(rows) => {
+              for r in rows {
+                held_rows.set(sql::col_text(r, 0), (sql::col_double(r, 1), sql::col_text(r, 2), sql::col_opt_text(r, 3), sql::col_int(r, 4)))
+              }
+            }
+          }
+        }
         for i in 0..<jobs.length() {
           let payload = jobs[i]
           let jid = match j_id_text(payload, "id") { Some(s) => s; None => continue }
@@ -676,6 +734,13 @@ pub fn StationEvents::apply_snapshot(
           }
           let job_only = j_without_keys(payload, ["chat"])
           let raw = base_codec::json_stringify(job_only)
+          match held_rows.get(jid) {
+            Some((h_ord, h_json, h_chat, h_open)) => if h_ord == ord && h_json == raw && h_chat == chat && h_open == (if open { 1 } else { 0 }) {
+              self.track_job(JobStatus::{ id: jid, session: sess, open: open, chat: chat })
+              continue
+            }
+            None => ()
+          }
           match b.run(sql_job_upsert(), params=[
             base_codec::json_str(self.station),
             base_codec::json_str(jid),
@@ -687,6 +752,7 @@ pub fn StationEvents::apply_snapshot(
           ]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => {
+              held_rows.set(jid, (ord, raw, chat, if open { 1 } else { 0 }))
               self.track_job(JobStatus::{ id: jid, session: sess, open: open, chat: chat })
               snap_events.push(CoreEvent::JobChanged(self.station, jid, open))
               count += 1
@@ -904,11 +970,24 @@ fn StationEvents::apply_shared_delta_in_burst(
       }
     }
   }
+  // (the rows they will be written over, read once for all of them)
+  let candidates : Array[base_codec::Json] = changed_rows.copy()
+  for id in self.shared_events.keys() {
+    match self.shared_events.get(id) {
+      Some(Some(r)) => candidates.push(r)
+      _ => ()
+    }
+  }
+  let known = match chat_rows_known_in_burst(b, self.station, candidates) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(k) => k
+  }
   for i in 0..<changed_rows.length() {
     let row = changed_rows[i]
     let cid = j_str(row, "id")
     match self.shared_events.get(cid) {
       Some(None) => {
+        known.forget()
         match self.drop_one_shared_in_burst(b, cid, affected) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => {
@@ -920,7 +999,7 @@ fn StationEvents::apply_shared_delta_in_burst(
       }
       Some(Some(newer)) => {
         self.woke.shared_delta_projected += 1
-        match self.upsert_chat_shared_in_burst(b, newer, viewer=Some(viewer)) {
+        match self.upsert_chat_shared_in_burst(b, newer, viewer=Some(viewer), known=Some(known)) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(put) => {
             seen.set(cid, true)
@@ -930,10 +1009,12 @@ fn StationEvents::apply_shared_delta_in_burst(
               affected.push(cid)
             }
             let cb = self.on_chat_client_key
+            let chat_gen = b.db.table_generation("chat")
             match cb(b, put.id, j_opt_str(newer, "clientKey").unwrap_or("")) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(_) => ()
             }
+            if b.db.table_generation("chat") != chat_gen { known.forget() }
             count += 1
           }
         }
@@ -942,7 +1023,7 @@ fn StationEvents::apply_shared_delta_in_burst(
       None => ()
     }
     self.woke.shared_delta_projected += 1
-    match self.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer)) {
+    match self.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer), known=Some(known)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(put) => {
         seen.set(cid, true)
@@ -952,10 +1033,12 @@ fn StationEvents::apply_shared_delta_in_burst(
           affected.push(cid)
         }
         let cb = self.on_chat_client_key
+        let chat_gen = b.db.table_generation("chat")
         match cb(b, put.id, j_opt_str(row, "clientKey").unwrap_or("")) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
+        if b.db.table_generation("chat") != chat_gen { known.forget() }
         count += 1
       }
     }
@@ -967,7 +1050,7 @@ fn StationEvents::apply_shared_delta_in_burst(
     match self.shared_events.get(id) {
       Some(Some(row)) => {
         self.woke.shared_delta_projected += 1
-        match self.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer)) {
+        match self.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer), known=Some(known)) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(put) => {
             seen.set(id, true)
@@ -977,10 +1060,12 @@ fn StationEvents::apply_shared_delta_in_burst(
               affected.push(id)
             }
             let cb = self.on_chat_client_key
+            let chat_gen = b.db.table_generation("chat")
             match cb(b, put.id, j_opt_str(row, "clientKey").unwrap_or("")) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(_) => ()
             }
+            if b.db.table_generation("chat") != chat_gen { known.forget() }
             count += 1
           }
         }

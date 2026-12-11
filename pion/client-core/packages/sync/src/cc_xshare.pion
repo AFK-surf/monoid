@@ -1107,23 +1107,13 @@ fn ClientCore::xshare_owner_of(self : ClientCore, ws : String) -> Option[ClientC
 /// A chat's row in its station's list (by its id, else its agent's session): what says whom it is shared with, who
 /// started it (`rowOf`, `data.ts` `chatForSession`).
 fn ClientCore::xshare_row(self : ClientCore, station : String, id : String) -> Option[base_codec::Json] {
-  if !self.can_read_station(station) {
-    return None
-  }
-  let rec = match store::get_chat_by_key(self.db, station, 0, id) {
-    sql::SqlResult::Ok(Some(r)) => Some(r)
-    _ => match store::get_chat_by_key(self.db, station, 1, id) {
-      sql::SqlResult::Ok(Some(r)) => Some(r)
-      _ => match store::get_chat_by_session_any(self.db, station, id) {
-        sql::SqlResult::Ok(Some(r)) => Some(r)
-        _ => None
+  match self.chat_find_by_ids([(station, id)], archived_records=true, include_agent=true).get(station + "\u{1}" + id) {
+    Some(named) => match named.json {
+      Some(raw) => match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(j) => Some(j)
+        base_codec::JsonParseResult::Err(_) => None
       }
-    }
-  }
-  match rec {
-    Some(r) => match base_codec::json_parse(r.json) {
-      base_codec::JsonParseResult::Ok(j) => Some(j)
-      base_codec::JsonParseResult::Err(_) => None
+      None => None
     }
     None => None
   }
@@ -1167,6 +1157,8 @@ pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text
     return out
   }
   let links = self.refs_marked(station, text)
+  let parsed : Array[(String, String, String, String)] = []
+  let by_ws : Map[String, Array[(String, String)]] = Map::new()
   for i in 0..<links.length() {
     let (chat_st, chat_id) = match ref_linked_chat(links[i]) {
       Some(c) => c
@@ -1176,9 +1168,44 @@ pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text
     if ws == here {
       continue
     }
+    parsed.push((links[i], chat_st, chat_id, ws))
+    let xs = match by_ws.get(ws) {
+      Some(a) => a
+      None => {
+        let a : Array[(String, String)] = []
+        by_ws.set(ws, a)
+        a
+      }
+    }
+    xs.push((chat_st, chat_id))
+  }
+  let rows_by_ws : Map[String, Map[String, store::ChatNamed]] = Map::new()
+  for ws in by_ws.keys() {
+    match by_ws.get(ws) {
+      Some(targets) => {
+        let owner = self.core_of_workspace(ws)
+        rows_by_ws.set(ws, owner.chat_find_by_ids(targets, archived_records=true, include_agent=true))
+      }
+      None => ()
+    }
+  }
+  for i in 0..<parsed.length() {
+    let (link, chat_st, chat_id, ws) = parsed[i]
     // (the chat read, and who is looking at it, of its workspace's owner: another account's where it owns it)
     let owner = self.core_of_workspace(ws)
-    let row = owner.xshare_row(chat_st, chat_id)
+    let row = match rows_by_ws.get(ws) {
+      Some(m) => match m.get(chat_st + "\u{1}" + chat_id) {
+        Some(named) => match named.json {
+          Some(raw) => match base_codec::json_parse(raw) {
+            base_codec::JsonParseResult::Ok(j) => Some(j)
+            base_codec::JsonParseResult::Err(_) => None
+          }
+          None => None
+        }
+        None => None
+      }
+      None => None
+    }
     let (shared_to, _) = xshare_row_share(row)
     // (shared with it already, but its trust of the chat's station not told yet: to be shared again, which tells it)
     let row_session = match row {
@@ -1202,8 +1229,8 @@ pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text
       _ => false
     }
     let title = match row {
-      Some(r) => xs_str(r, "title").unwrap_or(links[i])
-      None => links[i]
+      Some(r) => xs_str(r, "title").unwrap_or(link)
+      None => link
     }
     let may = match place {
       None => false
