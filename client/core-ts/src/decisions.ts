@@ -473,13 +473,12 @@ export function line(text: string): string {
 
 function firstLine(text: string): string {
   const first = lines(text).find((l) => l !== "") ?? "";
-  const clean = format.cleanText(first).replaceAll("**", "").replaceAll("__", "").replaceAll("`", "");
-  return clean.replace(/^[#>\-* ]+/, "").trim();
+  return format.cleanText(format.plainText(first));
 }
 
 export function question(text: string): string {
   const first = firstLine(text);
-  return first === "" ? line(text) : first;
+  return first === "" ? t("core-logic.decisions.line.empty") : first;
 }
 
 /// The card a row waits on, as its station gives it.
