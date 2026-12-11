@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { Effect } from "effect";
 import {
+  GONE_PRESET_PROJECTS_MOST,
   PRESET_PROJECTS_MOST,
   PRESET_PROJECT_MAX,
   RecordRefusal,
@@ -69,9 +70,18 @@ test("presetProjectsOf validates keys, values, and limits", () => {
   const tooMany: Record<string, unknown> = {};
   for (let i = 0; i <= PRESET_PROJECTS_MOST; i++) tooMany[`p-${i}`] = { project: "a", rev: 1, at: i };
   assert.throws(() => presetProjectsOf(tooMany), RecordRefusal);
+
+  const tooManyGone: Record<string, unknown> = {};
+  for (let i = 0; i <= GONE_PRESET_PROJECTS_MOST; i++) tooManyGone[`g-${i}`] = { project: null, rev: 1, at: i };
+  assert.throws(() => presetProjectsOf(tooManyGone), RecordRefusal);
+
+  const fullSeparated: Record<string, unknown> = {};
+  for (let i = 0; i < PRESET_PROJECTS_MOST; i++) fullSeparated[`p-${i}`] = { project: "a", rev: 1, at: i };
+  for (let i = 0; i < GONE_PRESET_PROJECTS_MOST; i++) fullSeparated[`g-${i}`] = { project: null, rev: 1, at: i };
+  assert.equal(Object.keys(presetProjectsOf(fullSeparated)).length, PRESET_PROJECTS_MOST + GONE_PRESET_PROJECTS_MOST);
 });
 
-test("newerPresetProject and mergePresetProjects tie-break and evict deterministically", () => {
+test("newerPresetProject and mergePresetProjects separate active (2000) and cleared tombstone (500) pools", () => {
   assert.deepEqual(
     newerPresetProject({ project: "a", rev: 2, at: 10 }, { project: "b", rev: 1, at: 999 }),
     { project: "a", rev: 2, at: 10 },
@@ -85,15 +95,23 @@ test("newerPresetProject and mergePresetProjects tie-break and evict determinist
   const y = { project: "beta", rev: 2, at: 200 };
   assert.deepEqual(newerPresetProject(x, y), newerPresetProject(y, x));
 
-  // Eviction: oldest project === null evicted before non-null
+  // Separate pools: 2000 active + 500 null tombstones all kept; 2001st active throws RecordRefusal;
+  // 501st null tombstone evicts only the oldest null tombstone.
   const kept: Record<string, { project: string | null; rev: number; at: number }> = {};
   for (let i = 0; i < PRESET_PROJECTS_MOST; i++) {
-    kept[`p-${String(i).padStart(3, "0")}`] = { project: i === 0 ? null : "monoid", rev: 1, at: 1000 + i };
+    kept[`p-${String(i).padStart(4, "0")}`] = { project: "monoid", rev: 1, at: 1000 + i };
   }
-  const merged = mergePresetProjects(kept, { "p-new": { project: "invar", rev: 1, at: 500 } });
-  assert.equal(Object.keys(merged).length, PRESET_PROJECTS_MOST);
-  assert.equal(merged["p-000"], undefined, "oldest null entry evicted first");
-  assert.deepEqual(merged["p-new"], { project: "invar", rev: 1, at: 500 });
+  for (let i = 0; i < GONE_PRESET_PROJECTS_MOST; i++) {
+    kept[`g-${String(i).padStart(4, "0")}`] = { project: null, rev: 2, at: 500 + i };
+  }
+  const same = mergePresetProjects(kept, {});
+  assert.equal(Object.keys(same).length, PRESET_PROJECTS_MOST + GONE_PRESET_PROJECTS_MOST);
+  assert.throws(() => mergePresetProjects(kept, { "p-overflow": { project: "invar", rev: 1, at: 9999 } }), RecordRefusal);
+  const trimmed = mergePresetProjects(kept, { "g-new": { project: null, rev: 2, at: 9999 } });
+  assert.equal(Object.keys(trimmed).length, PRESET_PROJECTS_MOST + GONE_PRESET_PROJECTS_MOST);
+  assert.equal(trimmed["g-0000"], undefined, "oldest null tombstone evicted");
+  assert.deepEqual(trimmed["g-new"], { project: null, rev: 2, at: 9999 });
+  assert.deepEqual(trimmed["p-0000"], { project: "monoid", rev: 1, at: 1000 }, "active entries untouched");
 });
 
 test("parseTopic and parseClientMessage accept all new chats/projects/project/tags params and reject invalid groupBy", () => {

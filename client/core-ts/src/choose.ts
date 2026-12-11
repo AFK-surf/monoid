@@ -22,7 +22,7 @@ import { borrowable, effortDefault, hasBorrowable, lends, overageCredits, quotaL
 import { type SafeModeBlock, type StationSafeGuard, safeModeBlockFor } from "./views/lock.ts";
 import { profileServes } from "./views/profile-scope.ts";
 import { pendingKeyMade } from "./views/local.ts";
-import { type PresetRecord, type Stars, isGone } from "./preset-records.ts";
+import { type PresetRecord, type Stars, RecordRefusal, isGone, mergeStars } from "./preset-records.ts";
 import { type Who, fromBefore, heldOf, presetProjectsHeld, starredKeys, starsHeld } from "./presets-kept.ts";
 import { work } from "./work.ts";
 import { ofAddress } from "./workspace.ts";
@@ -2810,11 +2810,18 @@ export class Choose implements Owner {
       const split = model.splitAgyTier(k);
       if (k !== key && model.key(k) !== key && (split === null || model.key(split.model) !== key)) continue;
       if (k === key && liked) continue;
-      if (was[k]!.on || k === key) next[k] = { on: false, rev: was[k]!.rev + 1, at: was[k]!.at };
+      if (was[k]!.on || k === key) next[k] = { on: false, rev: was[k]!.rev + 1, at };
     }
     if (liked) next[key] = { on: true, rev: (was[key]?.rev ?? 0) + 1, at };
     else if (was[key] === undefined) next[key] = { on: false, rev: 1, at };
-    this.#env.data.put(TABLE, `ws:${scope}:liked`, next, false);
+    let merged: Stars;
+    try {
+      merged = mergeStars({}, next);
+    } catch (e) {
+      if (e instanceof RecordRefusal) throw CoreError.invalid(e.message);
+      throw e;
+    }
+    this.#env.data.put(TABLE, `ws:${scope}:liked`, merged, false);
     this.#env.starsChanged?.(scope);
     this.#changed();
   }

@@ -362,10 +362,14 @@ fn stars_held(raw : Option[base_codec::Json]) -> Option[Array[(String, Bool, Dou
       Some(out)
     }
     Some(base_codec::Json::Obj(fs)) => {
-      if fs.length() > 200 {
+      let live_max = views::stars_most()
+      let gone_max = views::gone_stars_most()
+      if fs.length() > live_max + gone_max {
         return None
       }
       let out : Array[(String, Bool, Double, Double)] = []
+      let mut live = 0
+      let mut gone = 0
       for i in 0..<fs.length() {
         let (k, s) = fs[i]
         if k.length() == 0 || present::js_length(k) > 200 {
@@ -382,6 +386,17 @@ fn stars_held(raw : Option[base_codec::Json]) -> Option[Array[(String, Bool, Dou
         let at = match present::cj_num(s, "at") {
           Some(n) => if n >= 0.0 && n.floor() == n { n } else { return None }
           None => return None
+        }
+        if on {
+          live += 1
+          if live > live_max {
+            return None
+          }
+        } else {
+          gone += 1
+          if gone > gone_max {
+            return None
+          }
         }
         out.push((k, on, rev, at))
       }
