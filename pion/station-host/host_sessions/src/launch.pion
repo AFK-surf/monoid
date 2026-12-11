@@ -255,7 +255,7 @@ fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runt
     let cap = match prop(j,"maxConcurrentSessions") { Num(n,_) if n>=0.0 => Some(n.to_int()); _ => None }
     let share = prop(j,"share")
     if let Some(problem) = station_drivers::acp_profile_problem(j) { return Err(problem) }
-    return Ok(station_drivers::Profile::{..base,acp:station_drivers::acp_spec(prop(j,"acp")),models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,agy_fast_reset:prop(j,"agyFastReset") is Bool(true),fast:prop(j,"fast") is Bool(true),access_login:prop(access,"login") is Bool(true),claude_artifacts:!(prop(j,"claudeArtifacts") is Bool(false)),access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),access_plan:optional(field(access,"plan")),model:optional(field(j,"model")),env:env})
+    return Ok(station_drivers::Profile::{..base,acp:station_drivers::acp_spec(prop(j,"acp")),models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),allowed_models:station_drivers::profile_allowed_models(j),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,agy_fast_reset:prop(j,"agyFastReset") is Bool(true),fast:prop(j,"fast") is Bool(true),access_login:prop(access,"login") is Bool(true),claude_artifacts:!(prop(j,"claudeArtifacts") is Bool(false)),access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),access_plan:optional(field(access,"plan")),model:optional(field(j,"model")),env:env})
   }
   Err("unknown session profile")
 }
@@ -530,7 +530,12 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   }
   // (accounts.ts `runOn`: a chat kept to its account by hand runs there only while that account runs its model)
   let row_model = optional(text_column(row, "model"))
-  if row_pinned && station_drivers::profile_refuses_model(live_profile, row_model) {
+  let denied = if live_profile.allowed_models is Some(_) {
+    station_drivers::allowlist_spelling(live_profile, row_model.unwrap_or(live_profile.model.unwrap_or(""))) is None
+  } else {
+    row_pinned && station_drivers::profile_refuses_model(live_profile, row_model)
+  }
+  if denied {
     let name = if field(profile_entry_json(w,data,profile_id),"name") != "" { field(profile_entry_json(w,data,profile_id),"name") } else { profile_id }
     return Err(match row_model {
       Some(m) => host_upkeep::config_lang(w, data).tr("station.session.modelOff", [("profile", name), ("model", m)])

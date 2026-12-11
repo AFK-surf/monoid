@@ -61,6 +61,13 @@ fn TokenQuotas::new(suppress_bg_io~ : Bool = false) -> TokenQuotas { TokenQuotas
 
 fn TokenQuotas::ticket(self : TokenQuotas) -> Int64 { self.tickets = self.tickets + 1L; self.tickets }
 
+fn TokenQuotas::take_quota_waiters(self : TokenQuotas, ticket : Int64) -> Array[host_mesh::MemberAsk] {
+  match self.quota_waiters.get(ticket) {
+    Some(ws) => { let _ = self.quota_waiters.remove(ticket); ws }
+    None => []
+  }
+}
+
 // The devices that asked the check token `token` answers, taken with it: none asks it again.
 fn TokenQuotas::check_followers(self : TokenQuotas, token : Int64) -> Array[host_mesh::MemberAsk] {
   if token == 0L { return [] }
@@ -523,9 +530,21 @@ fn ProfileDoor::token_quota_at(self : ProfileDoor, w_opt : Option[World], db : s
   let reading = self.reading(owner,id,generation,stored)
   let mut active = false
   for key in owner.active.keys() { if owner.active[key].profile == id { active = true } }
+  let is_restricted = match stored { Some(q) => prop(q, "restricted") is Bool(true); None => false }
+  match (ask, self.tokens.probing.get(id)) {
+    (Some(a), Some((g, _, t))) if g == generation && !is_restricted => {
+      match self.tokens.quota_waiters.get(t) {
+        Some(ws) => ws.push(a)
+        None => self.tokens.quota_waiters.set(t, [a])
+      }
+      return None
+    }
+    _ => ()
+  }
   if !self.tokens.due(id,generation,manual,now,reading,stored,match check { Some(c) => field(c,"state"); None => "" },active) {
     return Some(reply(200,base_codec::json_stringify(match reading { Some(q) => q; None => self.not_told_at(w_opt,db,id,stored,now) })))
   }
+  if self.tokens.suppress_bg_io && ask.is_none() { return None }
   let (ticket,before) = self.tokens.begin_probe(id,generation,now)
   if self.submit(Probe(id,home,token,generation,ticket),ask) { return None }
   self.tokens.undo_probe(id,ticket,before)
@@ -1064,26 +1083,43 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
 }
 
 // A probe ended (accounts/index.ts `#tokenQuota` after its probe): what it told kept where nothing newer came meanwhile.
-fn ProfileDoor::probed(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : Option[host_mesh::MemberAsk], id : String, generation : String, info : String, kind : String, ticket : Int64) -> Bool {
+fn ProfileDoor::probed_at(self : ProfileDoor, w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, ask : Option[host_mesh::MemberAsk], id : String, generation : String, info : String, kind : String, ticket : Int64, now : Int64) -> Bool {
+  let waiters = self.tokens.take_quota_waiters(ticket)
+  let answer_all = fn(j : base_codec::Json) -> Unit {
+    answer_json(ask, j)
+    for w_ask in waiters { answer_json(Some(w_ask), j) }
+  }
   let (_,stored) = status_of(db,id)
-  let prof_opt = config_profile(w,self.data,id)
-  let now_generation = match prof_opt { Some(p) => match setup_token(w,home_of_profile(self.data,p)) { Ok(Some(t)) => crypto::sha256_hex(t.to_bytes()); _ => "" }; None => "" }
-  match self.probed_early_exit(db, id, ticket, generation, prof_opt.is_some(), now_generation, ask.is_some(), clock_now_ms(w)) {
-    Some(ans) => { match ans { Some(j) => answer_json(ask, j); None => () }; return false }
+  let prof_opt = profile_from_config(w_opt,self.data,id)
+  let now_generation = match prof_opt { Some(p) => match setup_token_at(home_of_profile(self.data,p), now) { Ok(Some(t)) => crypto::sha256_hex(t.to_bytes()); _ => "" }; None => "" }
+  match self.probed_early_exit(db, id, ticket, generation, prof_opt.is_some(), now_generation, ask.is_some(), now) {
+    Some(ans) => {
+      match ans {
+        Some(j) => answer_all(j)
+        None => if waiters.length() > 0 { answer_all(stored.unwrap_or(base_codec::json_null())) }
+      }
+      return false
+    }
     None => ()
   }
-  let p = match prof_opt { Some(p) => p; None => return false }
+  let p = match prof_opt {
+    Some(p) => p
+    None => {
+      if ask.is_some() || waiters.length() > 0 { answer_all(stored.unwrap_or(base_codec::json_null())) }
+      return false
+    }
+  }
   let reading = self.reading(owner,id,generation,stored)
   if kind == "told" {
     match RateLimitInfo::from_json(info) {
-      Ok(told) => match usage_reading(told,match reading { Some(q) => match ProfileReading::from_json_value(q) { Ok(r) => Some(r); Err(_) => None }; None => None },clock_now_ms(w),false) {
+      Ok(told) => match usage_reading(told,match reading { Some(q) => match ProfileReading::from_json_value(q) { Ok(r) => Some(r); Err(_) => None }; None => None },now,false) {
         Some(q) => {
           let kept = q.to_json_value()
-          keep_quota(w,db,id,kept)
+          keep_quota_at(db,id,kept,now)
           self.tokens.told_now(owner,id,generation)
           if quota_moved(stored,kept) { self.status_moved(id) }
-          self.settle_lent_health_for(db, id, false, clock_now_ms(w))
-          answer_json(ask,kept)
+          self.settle_lent_health_for(db, id, false, now)
+          answer_all(kept)
           return true
         }
         None => ()
@@ -1093,11 +1129,17 @@ fn ProfileDoor::probed(self : ProfileDoor, w : World, db : sql_db::Db, owner : T
   }
   // (one that failed has its login checked: a token revoked says so there)
   let (check,_) = status_of(db,id)
-  if kind == "failed" && (match check { Some(c) => field(c,"state") == "ok"; None => false }) { let _ = self.check(w,id,home_of_profile(self.data,p),false,None) }
-  let q = match reading { Some(q) => q; None => self.not_told(w,db,id,stored) }
-  self.settle_lent_health_for(db, id, false, clock_now_ms(w))
-  answer_json(ask,q)
+  if kind == "failed" && (match check { Some(c) => field(c,"state") == "ok"; None => false }) {
+    match w_opt { Some(w) => { let _ = self.check(w,id,home_of_profile(self.data,p),false,None) }; None => () }
+  }
+  let q = match reading { Some(q) => q; None => self.not_told_at(w_opt,db,id,stored,now) }
+  self.settle_lent_health_for(db, id, false, now)
+  answer_all(q)
   true
+}
+
+fn ProfileDoor::probed(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, ask : Option[host_mesh::MemberAsk], id : String, generation : String, info : String, kind : String, ticket : Int64) -> Bool {
+  self.probed_at(Some(w), db, owner, ask, id, generation, info, kind, ticket, clock_now_ms(w))
 }
 
 // A token taken for a new profile (in home `trial`) made a Claude subscription (accounts/index.ts

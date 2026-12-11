@@ -1248,7 +1248,7 @@ jobs:
       # `stillfail-station-pion.exe`, the station host cross-built on Linux (pion/station-host/scripts/build.sh), as
       # Windows' launcher runs it: its id, a start on the launcher's named pipe (its AF_UNIX status socket and host.lock),
       # a hand-over to the next and a stop ending 0.
-      - name: The station host's program lookup under a Chinese directory (the runner's code page 1252), a stop's end of an agent's tree, and first starts racing for the identity
+      - name: The station host's program lookup under a Chinese directory (the runner's code page 1252), a stop's end of an agent's tree, first starts racing for the identity, and the shared memory's directory watches
         run: |
           cc=gcc; command -v gcc > /dev/null || cc=clang
           "$cc" -std=c11 -O1 -o "$RUNNER_TEMP/command_win_test.exe" pion/station-host/host_upkeep/native/command_win_test.c -lws2_32
@@ -1261,6 +1261,9 @@ jobs:
           "$RUNNER_TEMP/tree_win_test.exe"
           "$cc" -std=c11 -O1 -o "$RUNNER_TEMP/identity_win_test.exe" pion/station-host/host_main/native/identity_win_test.c -lws2_32 -ladvapi32 -lbcrypt
           "$RUNNER_TEMP/identity_win_test.exe"
+          # The shared memory's directories watched (ReadDirectoryChangesW told through a socket pair), under a Chinese name.
+          "$cc" -std=c11 -O1 -o "$RUNNER_TEMP/memory_watch_win_test.exe" pion/station-host/host_upkeep/native/memory_watch_win_test.c -lws2_32 -ladvapi32
+          "$RUNNER_TEMP/memory_watch_win_test.exe"
       - name: The Pion station on Windows
         run: node pion/station-host/tests/windows_lifecycle.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")"
       # What the job started that is still running as it ends: the runner's clean-up of them took 52-237 s after the
@@ -2678,7 +2681,7 @@ jobs:
           PDF_WASM_PATH=web/public/mbui/pdf-worker.wasm node --test pion/app/scripts/test-pdf-web.mjs
           wasm=web/public/mbui/stillfail_web.wasm
           size=$(stat -c %s "$wasm")
-          ( cd web/public/mbui && for f in stillfail_web.wasm *.js *.mjs; do
+          ( cd web/public/mbui && for f in *.wasm *.js *.mjs; do
               printf '%-24s raw %10d  gz9 %10d\n' "$f" "$(wc -c < "$f")" "$(gzip -9 -c "$f" | wc -c)"
             done )
           if [ "$size" -gt $((20 * 1024 * 1024)) ]; then

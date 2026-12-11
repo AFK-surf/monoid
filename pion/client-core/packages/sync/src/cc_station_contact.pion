@@ -56,6 +56,7 @@ fn StationContact::queue(self : StationContact, now : Int64, later : (() -> Unit
           store::station_brief_cache_preserved(self.db, before_gen)
           store::station_usage_cache_preserved(self.db, before_gen)
           store::station_last_seen_cache_preserved(self.db, before_gen)
+          store::station_overview_row_preserved(self.db, before_gen)
           self.queued = Some(at)
           self.written_ms = Some(now)
           self.written_under = loss

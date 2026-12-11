@@ -507,8 +507,9 @@ fn sh_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::
       }
       p += 1
     } else {
-      // (left out as it is: an option of no default; anything else absent puts a value in or refuses)
-      if out is None && (f.dflt || all_default || !f.skip_none || !(f.ty is SchTy::Opt(_))) {
+      // An absent optional field with no default needs no output entry.
+      if !all_default && !f.dflt && f.skip_none && f.ty is SchTy::Opt(_) { continue }
+      if out is None {
         let cap = if fs.length() + 4 < nf { fs.length() + 4 } else { nf }
         out = Some(sh_out_upto(fs, p, cap))
       }

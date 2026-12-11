@@ -213,6 +213,8 @@ pub struct Profile {
   pub model : Option[String]
   pub models : Array[String]
   pub disabled_models : Array[String]
+  /// Some([]) means allowlist mode with no permitted models.
+  pub allowed_models : Option[Array[String]]
   pub access_kind : AccessKind
   pub access_key : String
   pub access_provider : Option[String]
@@ -255,6 +257,7 @@ pub fn Profile::default(id : String, runtime : Option[RuntimeKind], home : Strin
     model: None,
     models: [],
     disabled_models: [],
+    allowed_models: None,
     access_kind: AccessKind::Env,
     access_key: "",
     access_provider: None,

@@ -158,7 +158,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
         const keys = Object.keys(body);
         const onlyScopeOrPriority =
           keys.length > 0 &&
-          keys.every((k) => k === "priority" || k === "withheld" || k === "workspaces" || k === "contextDefault" || ((k === "disabledModels" || k === "enableModels" || k === "disableModels") && !a.hasDecisionCapability(profile)));
+          keys.every((k) => k === "priority" || k === "withheld" || k === "workspaces" || k === "contextDefault" || ((["disabledModels", "enableModels", "disableModels", "modelPolicy", "allowedModels", "expectedPolicy"].includes(k)) && !a.hasDecisionCapability(profile)));
         const skipCheck = onlyScopeOrPriority || a.profiles().find((p) => p.id === profile)?.enabled === false;
         if (!skipCheck) void a.check(profile).catch(() => {});
         return answered;
