@@ -10,7 +10,8 @@ import "view"
 
 // Notifications, as still.fail's Android app has them (still.fail apps/android app/Notices.kt, Push.kt, App.kt,
 // MainActivity.kt): one channel (消息), one notification per chat (its tag), a tap
-// opening the chat at the message it is about with Back going to its chat list.
+// opening the chat at the message it is about with Back going to its chat list; tapped while another chat of its
+// workspace is open, over that one, Back going to it (open_links.pion's open_item).
 //
 // - While the app goes on (shown, or put away where its host still runs it: a desktop's app in the notification area
 //   or minimized, @ui.app_awake, as still.fail's desktop app showed its notices with no window open): the notices the

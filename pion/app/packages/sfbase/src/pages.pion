@@ -1195,6 +1195,7 @@ pub fn page_kind(p : Page) -> String {
 fn place_kind(place : String) -> String {
   match place {
     "chats" => "chats"
+    "attention" => "attention"
     "files" => "files"
     "remote" => "remote"
     "stations" => "stations"
@@ -1863,6 +1864,7 @@ pub fn reset() -> Unit {
   // what the app does whichever frame draws it (app_frame.mbt, open_links.mbt, menu_bar.mbt, shell.mbt)
   app_frame_reset()
   bar_timing_reset()
+  review_reset()
   links_reset()
   menu_bar_given.v = ""
   shell.v = bare_shell()

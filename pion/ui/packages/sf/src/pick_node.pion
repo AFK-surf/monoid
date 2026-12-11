@@ -98,7 +98,7 @@ pub fn pick_node(parent : view::View, open : () -> Bool, anchor : (view::View) -
       }, go, chosen=fn() { if chosen == "" { Option::None } else { Some(chosen) } }, key_disabled=fn(k) { collections::ordered_map_get_mapkey(off_of, k).unwrap_or(false) }, on_close=fn() { if line.text() != "" { line.set("") } else { cancel() } }, fn(cv, cb) {
         // (what it holds, as the panel held it: no room of its own)
         cv.shrink(.Is(1.0), loc="src/controls/pick_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/pick_node.pion@ui") |> ignore
-        let is_morph = p.lent(pill_morph_lent) is Some(_)
+        let is_morph = pill_morph_of(p) is Some(_)
         if is_morph {
           popover_content_motion(p, cv, words_in)
         }

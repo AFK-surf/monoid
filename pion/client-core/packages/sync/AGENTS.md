@@ -9,12 +9,13 @@ Rules only; the root `pion/client-core/AGENTS.md` holds the rest.
 
 ## The core's thread
 
-- Work that grows with what the account keeps goes a bounded step a turn, after the app's messages (`app_waits`; `core_pion.c` runs queued messages first, a wake after `CORE_MSG_FIRST_CAP`): what the database keeps up (indexes left to after the first views, tables made again, backfills, the logs counted, jobs let go of, the room given back, trees read again) is a task of the register (`cc_maint.pion`, `store`'s maint.pion and `maint_gen.pion`, 1:1 with `client/core-ts/src/db/maintenance.ts`), run a step a wake by `core_runtime`'s `maint_wake` under a budget, never a fiber or loop of its own; the topics a frame says again one a step (`core_runtime`'s `drain.pion` `FrameRefreshes`).
+- Work that grows with what the account keeps goes a bounded step a turn, after the app's messages (`app_waits`; `core_pion.c` runs queued messages first, a wake after `CORE_MSG_FIRST_CAP`): what the database keeps up (indexes left to after the first views, tables made again, backfills, the logs counted, jobs let go of, the room given back, trees read again) is a task of the register (`cc_maint.pion`, `store`'s maint.pion and `maint_gen.pion`, 1:1 with `client/core-ts/src/db/maintenance.ts`), run a step a wake by `core_runtime`'s `maint_wake` under a budget, never a fiber or loop of its own; the topics a frame says again, and those a hidden app left behind as it is shown again (`Slice1Router::set_unseen_later`), one a step (`core_runtime`'s `drain.pion` `FrameRefreshes`).
 
 ## What is read of a station
 
 - A thread's entries are read after what is held, a page at a time and a few pages at most (`fetch_thread_k`, `thread_entries_path`), never a bare `/threads/:id/entries`, which answers the log whole; `client.focus` only raises a thread, as `attention.ts` does.
 - A station's vault (`vault_read_station_k`) and each vault's uses (`vault_read_uses`) are read one at a time a station, as the TypeScript core's scheduler keys them: one asked while one runs is read once after it.
+- A station's readings (`machine`, `disk`, `processes`, `copies`), told raw with every overview patch, are held in memory over the overview kept when a patch moves nothing else (`overview_readings.pion`, `client/core-ts/src/overview-readings.ts`): no statement, no `station` write, nothing kept made again, said by `overview_readings_changed` alone; `invalidate_overview_cache` stays the one word that the overview changed. A disk across its step or a copy's `formerly` writes it whole, as what is kept of it reads them.
 
 ## What is shown at once
 

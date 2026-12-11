@@ -334,7 +334,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["workspaceName", opt("String"), { said: true, doc: "Its name, for 待处理's group of it." }],
     ["workspaceEmoji", opt("String"), { doc: "Its mark as its managers gave it (as a station's), shown before its name; none when none." }],
     ["workspaceIcon", opt("String"), { doc: "As a station's icon: shown before the emoji." }],
-    ["items", vec("MarkItem"), { default: true, doc: "待处理, of the kinds the badge counts (`badgeKinds`): the chats of theirs that went wrong\n(`alert`), read or not, until they run again, are archived or the failure is let go (`failsGone`); the cards and needs\nwaiting for them (`wait`), looked at or not, until answered or let go; their unread (`done`).\nThe failed first, then the waiting, the latest first within. `alert` counts the same failures." }],
+    ["items", vec("MarkItem"), { default: true, doc: "The attention list, whatever the badge counts (`badgeKinds` says of its unread alone): the chats of theirs that went wrong\n(`alert`), read or not, until they run again, are archived or the failure is let go (`failsGone`); the cards and needs\nwaiting for them (`wait`), looked at or not, until answered or let go; their unread (`done`).\nThe failed first, then the waiting, the latest first within. `alert` counts the same failures." }],
     ["elsewhere", opt("u32"), { doc: "Chats they take part in whose agent waits for someone else (not counted). Absent for 0." }],
     ["mineTone", opt("String"), { doc: "`tone` of only the chats they take part in (the 我参与的 list's; the whole list's is `tone`)." }],
     ["watchingTone", opt("String"), { doc: "`tone` of only the watching chats (the 监控中 list's)." }],
@@ -354,6 +354,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["failure", opt("String"), { doc: "This failure, for `alert`: what to keep as let go (忽略: `prefs.set {failsGone: {<workspace>: [failure]}}`).\nThe same chat failing again is another." }],
     ["login", opt("String"), { doc: "For `wait`: the login its waiting card is of (a login to finish in the browser), told the person in the app\nonce as it comes while they are elsewhere. Absent for any other card or need." }],
     ["loginEnds", opt("i64"), { client: opt("I54"), doc: "With `login`, under way: when it runs out of time (ms since 1970), for the app to say how long is left as\nit goes. Absent where the station has not told it." }],
+    ["options", opt(vec("String")), { said: true, doc: "For `wait`: a plain options card's answers (`decisions.ts` `quickOptions`: an agent's own card of 1 to 4\nshort ones, the recommended last), for the attention list to answer it in its row (`decision.answer {option}`). Absent for any\nother card or need, which is answered in its chat." }],
     ["at", "i64"],
   ], { doc: "A chat in 待处理 (`WorkspaceMark.items`)." }),
   NotifyView: struct([

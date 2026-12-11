@@ -238,7 +238,7 @@ let bar_timed_gen : signals::Ref[Int] = signals::ref_new(0)
 let bar_timed_target_serial : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
 
 // origin: bars.mbt:7:1:34:34
-let bar_places : Array[String] = ["chats", "files", "remote", "stations", "profiles", "connects", "usage", "archive", "vault"]
+let bar_places : Array[String] = ["chats", "attention", "files", "remote", "stations", "profiles", "connects", "usage", "archive", "vault"]
 
 // origin: bars.mbt:57:5:71:78
 pub let bars_picked : signals::Signal[Option[(Array[Array[String]], Int)]] = signals::signal(Option::None)
@@ -5789,6 +5789,7 @@ let words_keys : String =
 "android-misc.bar.menu\u{1e}" +
 "android-misc.bar.more\u{1e}" +
 "android-misc.bar.place.archive\u{1e}" +
+"android-misc.bar.place.attention\u{1e}" +
 "android-misc.bar.place.chats\u{1e}" +
 "android-misc.bar.place.connects\u{1e}" +
 "android-misc.bar.place.files\u{1e}" +
@@ -6422,8 +6423,12 @@ let words_keys : String =
 "web-main.attention.label\u{1e}" +
 "web-main.attention.loginLast\u{1e}" +
 "web-main.attention.loginLeft\u{1e}" +
+"web-main.attention.next\u{1e}" +
 "web-main.attention.readAll\u{1e}" +
+"web-main.attention.reviewAt\u{1e}" +
+"web-main.attention.reviewDone\u{1e}" +
 "web-main.attention.settings\u{1e}" +
+"web-main.attention.skip\u{1e}" +
 "web-main.attention.untitled\u{1e}" +
 "web-main.attention.waitOne\u{1e}" +
 "web-main.board.add\u{1e}" +
@@ -6656,6 +6661,7 @@ let words_keys : String =
 "web-main.filter.hidden\u{1e}" +
 "web-main.filter.hiddenEmpty\u{1e}" +
 "web-main.filter.unreadEmpty\u{1e}" +
+"web-main.filter.waiting\u{1e}" +
 "web-main.filter.watching\u{1e}" +
 "web-main.find.bringing\u{1e}" +
 "web-main.find.close\u{1e}" +
@@ -10629,6 +10635,7 @@ let en_packed : String =
 "More pages\u{1e}" +
 "More: {name}\u{1e}" +
 "Archived\u{1e}" +
+"To do\u{1e}" +
 "Chats\u{1e}" +
 "Connects\u{1e}" +
 "Files\u{1e}" +
@@ -11262,8 +11269,12 @@ let en_packed : String =
 "{n} items to do, click to view\u{1f}1 item to do, click to view\u{1e}" +
 "under a minute left\u{1e}" +
 "{minutes} min left\u{1e}" +
+"Next\u{1e}" +
 "Mark all read\u{1e}" +
+"To do {i} of {n}\u{1e}" +
+"Done\u{1e}" +
 "Notification settings\u{1e}" +
+"Skip\u{1e}" +
 "New chat\u{1e}" +
 "Needs you\u{1e}" +
 "Add\u{1e}" +
@@ -11496,6 +11507,7 @@ let en_packed : String =
 "Hidden\u{1e}" +
 "No hidden chats\u{1e}" +
 "No unread chats\u{1e}" +
+"Waiting on me\u{1e}" +
 "Watching\u{1e}" +
 "Searched only the {held} loaded items; loading the rest\u{1e}" +
 "Close find\u{1e}" +
@@ -15457,6 +15469,7 @@ let ja_packed : String =
 "その他のページ\u{1e}" +
 "その他: {name}\u{1e}" +
 "アーカイブ済み\u{1e}" +
+"要対応\u{1e}" +
 "チャット\u{1e}" +
 "接続\u{1e}" +
 "ファイル\u{1e}" +
@@ -16090,8 +16103,12 @@ let ja_packed : String =
 "{n} 件の要対応（クリックして表示）\u{1e}" +
 "残り 1 分未満\u{1e}" +
 "残り {minutes} 分\u{1e}" +
+"次へ\u{1e}" +
 "すべて既読にする\u{1e}" +
+"要対応 {n} 件中 {i} 件目\u{1e}" +
+"完了\u{1e}" +
 "通知設定\u{1e}" +
+"スキップ\u{1e}" +
 "新しいチャット\u{1e}" +
 "確認待ち\u{1e}" +
 "追加\u{1e}" +
@@ -16324,6 +16341,7 @@ let ja_packed : String =
 "非表示\u{1e}" +
 "非表示のチャットはありません\u{1e}" +
 "未読のチャットはありません\u{1e}" +
+"自分の対応待ち\u{1e}" +
 "監視中\u{1e}" +
 "読み込み済みの {held} 件のみ検索しました。残りを読み込み中\u{1e}" +
 "検索を閉じる\u{1e}" +
@@ -20285,6 +20303,7 @@ let ko_packed : String =
 "더 많은 페이지\u{1e}" +
 "더보기: {name}\u{1e}" +
 "보관됨\u{1e}" +
+"할 일\u{1e}" +
 "대화\u{1e}" +
 "연결\u{1e}" +
 "파일\u{1e}" +
@@ -20918,8 +20937,12 @@ let ko_packed : String =
 "할 일 {n}개, 클릭하여 보기\u{1e}" +
 "1분 미만 남음\u{1e}" +
 "{minutes}분 남음\u{1e}" +
+"다음\u{1e}" +
 "모두 읽음 처리\u{1e}" +
+"할 일 {n}개 중 {i}번째\u{1e}" +
+"완료\u{1e}" +
 "알림 설정\u{1e}" +
+"건너뛰기\u{1e}" +
 "새 대화\u{1e}" +
 "확인 필요\u{1e}" +
 "추가\u{1e}" +
@@ -21152,6 +21175,7 @@ let ko_packed : String =
 "숨김\u{1e}" +
 "숨긴 대화가 없습니다\u{1e}" +
 "읽지 않은 대화가 없습니다\u{1e}" +
+"내 처리 대기\u{1e}" +
 "모니터링 중\u{1e}" +
 "로드된 {held}개 항목만 검색했으며 나머지를 불러오는 중입니다\u{1e}" +
 "찾기 닫기\u{1e}" +
@@ -25113,6 +25137,7 @@ let zh_packed : String =
 "更多页面\u{1e}" +
 "更多：{name}\u{1e}" +
 "已归档\u{1e}" +
+"待处理\u{1e}" +
 "对话\u{1e}" +
 "连接\u{1e}" +
 "文件\u{1e}" +
@@ -25746,8 +25771,12 @@ let zh_packed : String =
 "{n} 个待处理，点击查看\u{1e}" +
 "不到 1 分钟\u{1e}" +
 "剩 {minutes} 分钟\u{1e}" +
+"下一条\u{1e}" +
 "全部已读\u{1e}" +
+"待处理第 {i} 条，共 {n} 条\u{1e}" +
+"完成\u{1e}" +
 "通知设置\u{1e}" +
+"跳过\u{1e}" +
 "新对话\u{1e}" +
 "待你处理\u{1e}" +
 "添加\u{1e}" +
@@ -25980,6 +26009,7 @@ let zh_packed : String =
 "已隐藏\u{1e}" +
 "没有已隐藏的对话\u{1e}" +
 "没有未读对话\u{1e}" +
+"等我处理\u{1e}" +
 "监控中\u{1e}" +
 "仅搜索了已读取的 {held} 条，正在读取其余内容\u{1e}" +
 "关闭查找\u{1e}" +
@@ -29941,6 +29971,7 @@ let zh_tw_packed : String =
 "更多頁面\u{1e}" +
 "更多：{name}\u{1e}" +
 "已封存\u{1e}" +
+"待處理\u{1e}" +
 "對話\u{1e}" +
 "連接\u{1e}" +
 "檔案\u{1e}" +
@@ -30574,8 +30605,12 @@ let zh_tw_packed : String =
 "{n} 個待處理，點擊查看\u{1e}" +
 "不到 1 分鐘\u{1e}" +
 "剩 {minutes} 分鐘\u{1e}" +
+"下一條\u{1e}" +
 "全部已讀\u{1e}" +
+"待處理第 {i} 條，共 {n} 條\u{1e}" +
+"完成\u{1e}" +
 "通知設定\u{1e}" +
+"跳過\u{1e}" +
 "新對話\u{1e}" +
 "待你處理\u{1e}" +
 "新增\u{1e}" +
@@ -30808,6 +30843,7 @@ let zh_tw_packed : String =
 "已隱藏\u{1e}" +
 "沒有已隱藏的對話\u{1e}" +
 "沒有未讀對話\u{1e}" +
+"等我處理\u{1e}" +
 "監控中\u{1e}" +
 "僅搜尋了已讀取的 {held} 筆，正在讀取其餘內容\u{1e}" +
 "關閉尋找\u{1e}" +
@@ -34683,6 +34719,9 @@ pub let pv_fade_ms : Double = 140.0
 // origin: viewer.mbt:805:5:30:30
 pub let bars_from : Double = 0.9
 
+// origin: review.pion (待处理 gone through one after another, each window's own)
+pub let review : ShellSignal[Option[Review]] = ShellSignal::new(signals::signal_ref(Option::None))
+
 // origin: viewer.mbt:827:5:45:52
 pub let viewer : ShellSignal[Option[Viewer]] = ShellSignal::new(signals::signal_ref(Option::None))
 
@@ -37297,6 +37336,7 @@ let init_window_shell : Unit = {
   shell_kept(list_scope_take, list_scope_fresh)
   // (each shell's own full-window preview overlay and marking state: viewer.pion, viewer_marks.pion)
   shell_kept_signal(viewer, fn() { signals::signal_ref(Option::None) })
+  shell_kept_signal(review, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(pv_leaving, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(pv_under, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(pv_info_open, fn() { signals::signal(0, same=fn(a, b) { a == b }) })
