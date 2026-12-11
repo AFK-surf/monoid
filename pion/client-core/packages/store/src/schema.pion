@@ -447,6 +447,11 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
   // (a newer core's database: nothing is written through this handle by anyone, `AccountDb`'s `readOnly`)
   if !writable {
     db.set_read_only(true)
+    // (`thread_unread` and `chat_recent` both seen made: account.ts' read-only open; without `chat_recent`, `FIRST_FOUND` fails)
+    match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name IN (?, 'chat_recent')", params=[base_codec::json_str(THREAD_UNREAD_NAME)]) {
+      sql::SqlResult::Ok(rows) => if rows.length() == 2 { thread_unread_seen(db) }
+      sql::SqlResult::Err(_) => ()
+    }
   }
   // (what agents said in Slack, made where missing and filled where made now: `SlackSaidStore.open`)
   let slack = if !writable {

@@ -1,7 +1,7 @@
 // What a station's history has yet to bring onto the device, 1:1 with `client/core-ts/src/db/sessions-threads.ts`
-// (`FIRST`, `threadIds`, `threadsBehind`, `sessionKeys`, `sessionsToRead`, `counted`, `sameTurnEnd`, `threadLast`) and
-// `client/core-ts/src/db/logs.ts` (`logNumbers` of the `entry` table): each read bounded by the tables' keys and the
-// `session_listed` index; read by `sync`'s `cc_history.pion` (#9918's `#historyReads`, `#tally`).
+// (`FIRST`, `FIRST_FOUND`, `threadIds`, `threadsBehind`, `sessionKeys`, `sessionsToRead`, `counted`, `sameTurnEnd`,
+// `threadLast`) and `client/core-ts/src/db/logs.ts` (`logNumbers` of the `entry` table): each read bounded by the
+// tables' keys and the `session_listed` index; read by `sync`'s `cc_history.pion` (#9918's `#historyReads`, `#tally`).
 
 import "base_codec"
 import "sql"
@@ -11,6 +11,37 @@ import "sql"
 /// brought while its station's lane is idle (`sync`'s `cc_history.pion`).
 fn history_first() -> String {
   "(COALESCE(unread, 0) > 0 OR id IN (SELECT id FROM thread WHERE station = ? AND listed = 1 ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT ?) OR EXISTS (SELECT 1 FROM chat c WHERE c.station = thread.station AND c.thread = thread.id AND c.archived = 0 AND c.pinned_at IS NOT NULL))"
+}
+
+/// The threads of a station with something unread, by an index of their own (`schema.ts` `THREAD_UNREAD`, byte for
+/// byte): made on open where `thread` is empty, else after the first views (`maint.pion` `maint_log_index`), FIRST read
+/// till then.
+pub let THREAD_UNREAD_NAME : String = "thread_unread"
+pub let THREAD_UNREAD : String = "CREATE INDEX IF NOT EXISTS thread_unread ON thread (station, id, listed, unread) WHERE listed = 1 AND unread > 0"
+/// What `verified_tables` holds once `thread_unread` is seen made: never said of one not seen (`INDEXED BY` an index not
+/// there fails).
+pub let THREAD_UNREAD_SEEN : String = "index thread_unread"
+
+/// `thread_unread` seen made (as the database opened, or once the register made it): the first threads found by
+/// `history_first_found` from now on.
+pub fn thread_unread_seen(db : sql::Sql) -> Unit {
+  db.verified_tables.set(THREAD_UNREAD_SEEN, true)
+}
+
+/// The threads `history_first` names found from its three small sets, each by an index of its own (`?1`: the station,
+/// `?2`: how many), never by every listed thread of the station walked to test each (`sessions-threads.ts`
+/// `FIRST_FOUND`, byte for byte): those with something unread (`thread_unread`), its `?2` latest (`thread_listed`), those
+/// pinned (from `chat` by `chat_recent`, named: without it SQLite 3.53 walks `chat_thread`, every chat of the station),
+/// each looked up by the thread's key (named: without it SQLite walks `thread_listed`, every listed thread). `IN` makes
+/// them one set, so nothing is sorted to put them together. Read by `history_threads_behind` alone (a reconnect's tally).
+fn history_first_found() -> String {
+  "SELECT t.id FROM thread AS t INDEXED BY sqlite_autoindex_thread_1 WHERE t.station = ?1 AND t.listed = 1 AND t.id IN (SELECT id FROM thread INDEXED BY thread_unread WHERE station = ?1 AND listed = 1 AND unread > 0 UNION ALL SELECT id FROM (SELECT id FROM thread WHERE station = ?1 AND listed = 1 ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT ?2) UNION ALL SELECT thread FROM chat INDEXED BY chat_recent WHERE archived = 0 AND pinned_at IS NOT NULL AND station = ?1 AND thread IS NOT NULL)"
+}
+
+/// `thread_unread` seen made, and `chat_recent` made (not left to later: without it the pinned are found by
+/// `chat_thread`, every chat of the station walked).
+fn hr_first_found(db : sql::Sql) -> Bool {
+  db.verified_tables.contains(THREAD_UNREAD_SEEN) && !db.indexes_later.contains("chat_recent")
 }
 
 fn hr_ints(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Array[Int] {
@@ -36,6 +67,9 @@ pub fn history_thread_ids(db : sql::Sql, st : String, first : Int, older : Bool)
 /// Of those first, the ones whose summary goes further than the entries held of them (none held, or fewer at the end):
 /// what the device has yet to bring of each one's latest (`threadsBehind`).
 pub fn history_threads_behind(db : sql::Sql, st : String, first : Int) -> Array[Int] {
+  if hr_first_found(db) {
+    return hr_ints(db, history_first_found() + " AND t.last > COALESCE((SELECT max(n) FROM entry WHERE entry.station = t.station AND entry.thread = t.id), 0)", [base_codec::json_str(st), base_codec::json_int(first)])
+  }
   let q = "SELECT id FROM thread WHERE station = ? AND listed = 1 AND " + history_first() + " AND last > COALESCE((SELECT max(n) FROM entry WHERE entry.station = thread.station AND entry.thread = thread.id), 0)"
   hr_ints(db, q, [base_codec::json_str(st), base_codec::json_str(st), base_codec::json_int(first)])
 }

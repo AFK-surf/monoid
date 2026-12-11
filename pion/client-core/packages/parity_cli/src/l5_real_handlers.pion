@@ -829,9 +829,23 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
   if op == "l5real.history" {
     let rt = effect::Runtime::new()
     let sh = make_real_sqlite_shell(rt, world)
-    let db = match sql::Sql::open(sh, "real") {
-      sql::SqlResult::Ok(d) => d
-      sql::SqlResult::Err(e) => return Some(err_resp("open failed: " + e.to_string()))
+    let use_open = match base_codec::json_get(args, "open") { Some(base_codec::Json::Bool(b)) => b; _ => false }
+    let db = if use_open {
+      match store::open_account_db(sh, "real") {
+        sql::SqlResult::Ok(h) => h.db
+        sql::SqlResult::Err(e) => return Some(err_resp("open_account_db failed: " + e.to_string()))
+      }
+    } else {
+      let d = match sql::Sql::open(sh, "real") {
+        sql::SqlResult::Ok(d) => d
+        sql::SqlResult::Err(e) => return Some(err_resp("open failed: " + e.to_string()))
+      }
+      // (`thread_unread` and `chat_recent` both seen made as a read-only open sees them, `schema.pion`: without `chat_recent`, `FIRST_FOUND` fails)
+      match d.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name IN ('thread_unread', 'chat_recent')") {
+        sql::SqlResult::Ok(rows) => if rows.length() == 2 { store::thread_unread_seen(d) }
+        sql::SqlResult::Err(_) => ()
+      }
+      d
     }
     let what = j_s(args, "what")
     let st = j_s(args, "station")
@@ -848,6 +862,25 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
     }
     if what == "threadsBehind" {
       return Some(ok_resp(ints(store::history_threads_behind(db, st, j_i(args, "first")))))
+    }
+    if what == "threadsBehindDeferred" {
+      let first = j_i(args, "first")
+      let before_seen = db.verified_tables.contains(store::THREAD_UNREAD_SEEN)
+      let before_behind = store::history_threads_behind(db, st, first)
+      let stepped = match store::maint_log_index(db, None, store::THREAD_UNREAD_NAME) {
+        store::MaintStepped::More(false) => "done"
+        store::MaintStepped::More(true) => "more"
+        _ => "other"
+      }
+      let after_seen = db.verified_tables.contains(store::THREAD_UNREAD_SEEN)
+      let after_behind = store::history_threads_behind(db, st, first)
+      return Some(ok_resp(base_codec::json_obj([
+        ("beforeSeen", base_codec::json_bool(before_seen)),
+        ("beforeBehind", ints(before_behind)),
+        ("stepped", base_codec::json_str(stepped)),
+        ("afterSeen", base_codec::json_bool(after_seen)),
+        ("afterBehind", ints(after_behind)),
+      ])))
     }
     if what == "threadLast" {
       return Some(ok_resp(base_codec::json_int(store::history_thread_last(db, st, j_i(args, "thread")))))

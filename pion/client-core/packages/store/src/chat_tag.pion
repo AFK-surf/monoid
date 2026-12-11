@@ -305,7 +305,10 @@ pub fn ensure_chat_indexes_later(db : sql::Sql, include : (String) -> Bool, know
       }
     }
     if name == "chat_unmade" || is_empty {
-      match db.exec(stmt) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      match db.exec(stmt) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => db.indexes_later.remove(name)
+      }
     } else {
       db.indexes_later.set(name, true)
     }

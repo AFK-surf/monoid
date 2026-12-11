@@ -273,9 +273,10 @@ fn tape_goes_put(from : TapeGoes) -> Unit {
 ///|
 fn page_wait_put(to : PageWait, from : PageWait) -> Unit {
   // (every field: the literal names them all, so a field added to PageWait fails to build here till it is put too)
-  let all = PageWait::{ shown: from.shown, due: from.due }
+  let all = PageWait::{ shown: from.shown, due: from.due, timed: from.timed }
   to.shown = all.shown
   to.due = all.due
+  to.timed = all.timed
 }
 
 ///|

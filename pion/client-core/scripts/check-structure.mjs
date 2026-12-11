@@ -60,10 +60,17 @@
 // 8. The runtimes a station's page and an account's `uses` list (`present_profile.pion` `PP_RUNTIMES`) are the
 //    TypeScript core's (`format.ts` `RUNTIMES`), in its order.
 //
-// 8. The runtimes a station's page and an account's `uses` list (`present_profile.pion` `PP_RUNTIMES`) match the
-//    TypeScript core's (`client/core-ts/src/format.ts` `RUNTIMES`) in order (`checkRuntimes`).
+// 9. The `doing` topic has one way in and out (`packages/sync/src/cc_call_doing.pion`): no production `.pion` file under
+//    `packages/` but `doing.pion` (the tracker) and `cc_call_doing.pion` calls `doing.start(` or `doing.fail(`, so no
+//    call puts a row of its own on it beside its policy, or leaves one there no answer settles.
 //
-// 9. A person's lock and a moved workspace's state are verified through the core's one strict cache of signatures
+// 10. What `cc_call_doing.pion` shows each write as (`call_doing_written`'s arms) is `write-classes.json` decided once
+//    more, read of the two alone: every `put`, `overlay`, `carried`, `outbox` and `server` write named exactly once and
+//    nothing else named; `OptimisticFailOnly` exactly the `put`s and `workspace.rename` (shown at once by their own
+//    engines); and none of those named again among the calls that are no write yet shown under way
+//    (`call_doing_asked`). A write added to `write-classes.json` fails until its policy is decided there.
+//
+// 11. A person's lock and a moved workspace's state are verified through the core's one strict cache of signatures
 //    checked (`ClientCore::verified_person_crypto`, `vault_core::person_lock_crypto(cache=…)`): no production source
 //    outside the test driver `packages/parity_cli` calls `native_person_crypto`, `views_person_crypto` or an uncached
 //    `person_lock_crypto()` / `person_lock_crypto(cache=None)` / `person_lock_crypto(cache=Option::None)`, except inside
@@ -85,6 +92,14 @@ const OVER = {};
 // Rule 7: the most operations that could be shown at once and are not yet (`write-classes.json` `todo`): only falls.
 const TODO_MOST = 3;
 const WRITE_CLASSES = ["put", "watermark", "outbox", "overlay", "carried", "server", "todo", "read", "local", "stream"];
+
+// Rule 9: the files that may put a row on the `doing` topic, and the calls that do.
+const DOING_OWNERS = new Set(["packages/sync/src/doing.pion", "packages/sync/src/cc_call_doing.pion"]);
+const DOING_ROW_CALL = /(?<![A-Za-z0-9_])doing\.(start|fail)\s*\(/g;
+// Rule 10: where each call's `doing` policy is decided, the classes of a write, and the policies there are.
+const CALL_DOING = "packages/sync/src/cc_call_doing.pion";
+const WRITE_KINDS = ["put", "overlay", "carried", "outbox", "server"];
+const DOING_POLICIES = ["TrackInFlight", "OptimisticFailOnly", "Silent"];
 
 const ACCOUNT_DOC_CALL = /\b(get|put)_account_doc\s*\(/g;
 const DEBUG_ASSERT_CALL = /(?<![A-Za-z0-9_])debug_assert\s*\(/g;
@@ -678,6 +693,7 @@ const NAME_READ_OTHERWISE = {
   comma_unsupported: { forms: ["words"], why: "says the name in the words of a refusal" },
   invalid_params: { forms: ["carried"], why: "says the name in the words of a refusal" },
   start: { forms: ["carried"], why: "keeps the name of a call being done for `doing`, answering nothing by it" },
+  coalesce_key: { forms: ["words"], why: "keys an in-flight ask by its call name, station and profile id, answering nothing by it" },
 };
 // Test drivers, answering no app (`pion/client-core/AGENTS.md`).
 const DRIVERS = ["packages/parity_cli/", "packages/live_shell_smoke/", "packages/alloc_gate/"];
@@ -876,7 +892,7 @@ function checkRuntimes(tsText, pionText) {
   return ts.join() === pion.join() ? [] : [`rule 8: present_profile.pion PP_RUNTIMES [${pion.join(", ")}] is not format.ts RUNTIMES [${ts.join(", ")}]`];
 }
 
-// Rule 9: what verifies a person's lock without the core's cache, and the narrow definitions where it may appear.
+// Rule 11: what verifies a person's lock without the core's cache, and the narrow definitions where it may appear.
 const PERSON_CRYPTO_CALL = /(?<![A-Za-z0-9_])(native_person_crypto|views_person_crypto|person_lock_crypto)\s*\(/g;
 const PERSON_CRYPTO_HOME = new Map([
   ["packages/sync/src/lock_bridge.pion", "native_person_crypto"],
@@ -923,7 +939,7 @@ function checkPersonCrypto(files, read) {
     if (rel.startsWith("packages/parity_cli/")) continue;
     const allowedFn = PERSON_CRYPTO_HOME.get(rel) ?? null;
     for (const [line, name] of uncachedPersonCrypto(read(rel), allowedFn)) {
-      errors.push(`rule 9: ${rel}:${line}: \`${name}\` verifies a person's lock without the core's cache; use \`self.verified_person_crypto()\` or take the crypto as a parameter`);
+      errors.push(`rule 11: ${rel}:${line}: \`${name}\` verifies a person's lock without the core's cache; use \`self.verified_person_crypto()\` or take the crypto as a parameter`);
     }
   }
   return errors;
@@ -966,6 +982,72 @@ function checkWriteClasses(classes, names, putOps, todoMost = TODO_MOST) {
   const put = new Set(classes.put ?? []);
   for (const n of putOps) if (!put.has(n)) errors.push(`cc_put_specs.pion: PUT_OPS names \`${n}\`, not a \`put\` in write-classes.json`);
   for (const n of put) if (!putOps.has(n)) errors.push(`write-classes.json: \`${n}\` is a \`put\` PUT_OPS does not name`);
+  return errors;
+}
+
+/// Rule 9: each place a production source but the tracker and the policy's own puts a row on `doing`.
+function checkDoingRows(files, read) {
+  const errors = [];
+  for (const rel of files) {
+    if (DOING_OWNERS.has(rel)) continue;
+    const code = codeOnly(read(rel));
+    for (const m of code.matchAll(DOING_ROW_CALL)) {
+      const line = code.slice(0, m.index).split("\n").length;
+      errors.push(`${rel}:${line}: calls doing.${m[1]}( itself; a call's row on \`doing\` is begun and settled by cc_call_doing.pion alone (its policy, begin_call_doing / finish_call, doing_fail_brief)`);
+    }
+  }
+  return errors;
+}
+
+/// The body of `fn <name>(` in `text` (to its closing `}` at the line's start), null where there is none.
+function fnBodyOf(text, name) {
+  const at = text.search(new RegExp(`\\bfn ${name}\\(`));
+  if (at < 0) return null;
+  const end = text.indexOf("\n}\n", at);
+  return text.slice(at, end < 0 ? text.length : end);
+}
+
+/// A `match`'s arms in `body`: each string pattern (`"a" | "b"`, over lines) with what follows its `=>`.
+function armsOf(body) {
+  const out = [];
+  for (const m of body.matchAll(/((?:"[^"\n]+"\s*\|\s*)*"[^"\n]+")\s*=>\s*([^\n]*)/g)) {
+    for (const n of m[1].matchAll(/"([^"\n]+)"/g)) out.push([n[1], m[2].trim()]);
+  }
+  return out;
+}
+
+/// Rule 10: what `text` (cc_call_doing.pion) gets wrong of `classes` (write-classes.json).
+function checkCallDoing(classes, text) {
+  const errors = [];
+  const written = fnBodyOf(text ?? "", "call_doing_written");
+  const asked = fnBodyOf(text ?? "", "call_doing_asked");
+  if (written === null || asked === null) return [`${CALL_DOING}: \`call_doing_written\` or \`call_doing_asked\` not found`];
+  const writes = new Map();
+  for (const kind of WRITE_KINDS) {
+    const groups = kind === "server" ? Object.values(classes.server ?? {}) : [classes[kind] ?? []];
+    for (const list of groups) for (const n of list) writes.set(n, kind);
+  }
+  const optimistic = new Set([...(classes.put ?? []), "workspace.rename"]);
+  const seen = new Map();
+  for (const [n, what] of armsOf(written)) {
+    const m = /^Some\(CallDoingPolicy::(\w+)\)$/.exec(what);
+    if (m === null || !DOING_POLICIES.includes(m[1])) {
+      errors.push(`${CALL_DOING}: call_doing_written says \`${n}\` is \`${what}\`, no Some(CallDoingPolicy::…) of ${DOING_POLICIES.join(", ")}`);
+      continue;
+    }
+    if (seen.has(n)) errors.push(`${CALL_DOING}: call_doing_written names \`${n}\` twice`);
+    seen.set(n, m[1]);
+    if (!writes.has(n)) errors.push(`${CALL_DOING}: call_doing_written names \`${n}\`, no write of write-classes.json (${WRITE_KINDS.join(", ")})`);
+    else if (optimistic.has(n) !== (m[1] === "OptimisticFailOnly")) {
+      errors.push(`${CALL_DOING}: \`${n}\` is \`${m[1]}\`; OptimisticFailOnly is the \`put\`s and workspace.rename alone, each shown at once by its own engine`);
+    }
+  }
+  for (const [n, kind] of writes) {
+    if (!seen.has(n)) errors.push(`${CALL_DOING}: \`${n}\` (\`${kind}\` in write-classes.json) has no doing policy: decide it in call_doing_written`);
+  }
+  for (const [n] of armsOf(asked)) {
+    if (writes.has(n)) errors.push(`${CALL_DOING}: call_doing_asked names \`${n}\`, a write of write-classes.json whose policy is call_doing_written's`);
+  }
   return errors;
 }
 
@@ -1195,21 +1277,48 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkWriteClasses({ ...good, put: [], todo: [], read: ["a.get", "a.set"] }, names, new Set(["a.set"]), 0).length === 1, "PUT_OPS naming one not a put fails");
   assert([...putOpsOf('let PUT_OPS : Array[String] = [\n  "a.set", "b.go",\n]')].join() === "a.set,b.go", "PUT_OPS read");
   assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let PP_RUNTIMES : Array[String] = ["a", "b"]').length === 0, "rule 8: the same runtimes pass");
+  {
+    const files = ["packages/sync/src/doing.pion", "packages/sync/src/cc_call_doing.pion", "packages/sync/src/cc_x.pion"];
+    const src = {
+      "packages/sync/src/doing.pion": "fn f() { self.doing.start(a) }",
+      "packages/sync/src/cc_call_doing.pion": "fn g() { self.doing.fail(e, w) }",
+      "packages/sync/src/cc_x.pion": '// doing.start( in a comment\nfn h() { let s = "doing.fail(" }\nfn k() { self.doing.end(e) }',
+    };
+    assert(checkDoingRows(files, (r) => src[r]).length === 0, "rule 9: the tracker, the policy's own, a comment, a string and an end pass");
+    src["packages/sync/src/cc_x.pion"] = "fn h() {\n  let e = self.doing.start(n, p, t)\n  core.doing.fail (e, w)\n}";
+    assert(checkDoingRows(files, (r) => src[r]).length === 2, "rule 9: a row begun or failed elsewhere fails");
+  }
+  {
+    const classes = { put: ["a.put"], overlay: ["workspace.rename", "c.pin"], carried: [], outbox: ["c.send"], server: { why: ["s.go", "s.read"] }, read: ["r.get"] };
+    const pion = (written, asked) => `fn call_doing_written(name : String) -> Option[CallDoingPolicy] {\n  match name {\n${written}\n    _ => None\n  }\n}\n\nfn call_doing_asked(name : String, params : base_codec::Json) -> Bool {\n  match name {\n${asked}\n    _ => false\n  }\n}\n`;
+    const good = pion(
+      '    "c.pin" |\n    "s.go" => Some(CallDoingPolicy::TrackInFlight)\n    "a.put" | "workspace.rename" => Some(CallDoingPolicy::OptimisticFailOnly)\n    "c.send" | "s.read" => Some(CallDoingPolicy::Silent)',
+      '    "r.get" | "x.y" => true',
+    );
+    assert(checkCallDoing(classes, good).length === 0, "rule 10: every write decided once passes");
+    assert(checkCallDoing({ ...classes, outbox: ["c.send", "c.new"] }, good).length === 1, "rule 10: a write left undecided fails");
+    assert(checkCallDoing(classes, good.replace('"s.go" =>', '"s.go" | "z.z" =>')).length === 1, "rule 10: a name no write fails");
+    assert(checkCallDoing(classes, good.replace('"c.pin" |\n    "s.go"', '"c.pin" | "a.put" |\n    "s.go"')).length === 2, "rule 10: a put tracked and named twice fails");
+    assert(checkCallDoing(classes, good.replace('"c.send" | "s.read"', '"c.send" | "s.read" | "c.pin"').replace('"c.pin" |\n    "s.go"', '"s.go"')).length === 0, "rule 10: a write said silent passes");
+    assert(checkCallDoing(classes, good.replace('"r.get" | "x.y"', '"r.get" | "s.go"')).length === 1, "rule 10: a write named among the asked fails");
+    assert(checkCallDoing(classes, good.replace("Some(CallDoingPolicy::Silent)", "Some(CallDoingPolicy::Quiet)")).length === 4, "rule 10: no such policy fails, and leaves its writes undecided");
+    assert(checkCallDoing(classes, "fn other() {}").length === 1, "rule 10: no table fails");
+  }
   assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let PP_RUNTIMES : Array[String] = ["a"]').length === 1, "rule 8: one left out fails");
   assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let X = 1').length === 1, "rule 8: no list fails");
-  assert(uncachedPersonCrypto("let c = native_person_crypto()").length === 1, "rule 9: an uncached person crypto found");
-  assert(uncachedPersonCrypto("pub fn native_person_crypto() -> lock::Crypto {").length === 0, "rule 9: its definition passes");
-  assert(uncachedPersonCrypto("vault_core::person_lock_crypto(cache=Some(v))").length === 0, "rule 9: a cached one passes");
-  assert(uncachedPersonCrypto("vault_core::person_lock_crypto()").length === 1, "rule 9: an uncached vault one found");
-  assert(uncachedPersonCrypto("vault_core::person_lock_crypto(cache=None)").length === 1, "rule 9: cache=None rejected");
-  assert(uncachedPersonCrypto("vault_core::person_lock_crypto(cache=Option::None)").length === 1, "rule 9: cache=Option::None rejected");
-  assert(uncachedPersonCrypto("// native_person_crypto()\nlet s = \"views_person_crypto()\"").length === 0, "rule 9: comments and strings pass");
-  assert(checkPersonCrypto(["packages/parity_cli/src/a.pion", "packages/sync/src/b.pion"], (r) => r.includes("parity") ? "native_person_crypto()" : "f(self.verified_person_crypto())").length === 0, "rule 9: the test driver and the cache pass");
-  assert(checkPersonCrypto(["packages/views/src/lock_view_crypto.pion"], () => "pub fn views_person_crypto() -> lock::Crypto {\n  vault_core::person_lock_crypto()\n}").length === 0, "rule 9: a home's definition passes");
-  assert(checkPersonCrypto(["packages/views/src/lock_view_crypto.pion"], () => "pub fn views_person_crypto() -> lock::Crypto {\n  vault_core::person_lock_crypto()\n}\npub fn other() -> lock::Crypto {\n  vault_core::person_lock_crypto()\n}").length === 1, "rule 9: another function in the home file calling person_lock_crypto() fails");
-  assert(checkPersonCrypto(["packages/vault/src/sig.pion"], () => "pub fn person_lock_crypto(cache : Option[VerifiedCache] = None) -> lock::Crypto {\n  lock::Crypto::{}\n}").length === 0, "rule 9: person_lock_crypto definition in vault passes");
-  assert(checkPersonCrypto(["packages/vault/src/other.pion"], () => "pub fn bad() -> lock::Crypto {\n  person_lock_crypto()\n}").length === 1, "rule 9: vault package is not exempt from calling person_lock_crypto()");
-  assert(checkPersonCrypto(["packages/views/src/lock_view.pion"], () => "keep(x, views_person_crypto())").length === 1, "rule 9: a view calling it fails");
+  assert(uncachedPersonCrypto("let c = native_person_crypto()").length === 1, "rule 11: an uncached person crypto found");
+  assert(uncachedPersonCrypto("pub fn native_person_crypto() -> lock::Crypto {").length === 0, "rule 11: its definition passes");
+  assert(uncachedPersonCrypto("vault_core::person_lock_crypto(cache=Some(v))").length === 0, "rule 11: a cached one passes");
+  assert(uncachedPersonCrypto("vault_core::person_lock_crypto()").length === 1, "rule 11: an uncached vault one found");
+  assert(uncachedPersonCrypto("vault_core::person_lock_crypto(cache=None)").length === 1, "rule 11: cache=None rejected");
+  assert(uncachedPersonCrypto("vault_core::person_lock_crypto(cache=Option::None)").length === 1, "rule 11: cache=Option::None rejected");
+  assert(uncachedPersonCrypto("// native_person_crypto()\nlet s = \"views_person_crypto()\"").length === 0, "rule 11: comments and strings pass");
+  assert(checkPersonCrypto(["packages/parity_cli/src/a.pion", "packages/sync/src/b.pion"], (r) => r.includes("parity") ? "native_person_crypto()" : "f(self.verified_person_crypto())").length === 0, "rule 11: the test driver and the cache pass");
+  assert(checkPersonCrypto(["packages/views/src/lock_view_crypto.pion"], () => "pub fn views_person_crypto() -> lock::Crypto {\n  vault_core::person_lock_crypto()\n}").length === 0, "rule 11: a home's definition passes");
+  assert(checkPersonCrypto(["packages/views/src/lock_view_crypto.pion"], () => "pub fn views_person_crypto() -> lock::Crypto {\n  vault_core::person_lock_crypto()\n}\npub fn other() -> lock::Crypto {\n  vault_core::person_lock_crypto()\n}").length === 1, "rule 11: another function in the home file calling person_lock_crypto() fails");
+  assert(checkPersonCrypto(["packages/vault/src/sig.pion"], () => "pub fn person_lock_crypto(cache : Option[VerifiedCache] = None) -> lock::Crypto {\n  lock::Crypto::{}\n}").length === 0, "rule 11: person_lock_crypto definition in vault passes");
+  assert(checkPersonCrypto(["packages/vault/src/other.pion"], () => "pub fn bad() -> lock::Crypto {\n  person_lock_crypto()\n}").length === 1, "rule 11: vault package is not exempt from calling person_lock_crypto()");
+  assert(checkPersonCrypto(["packages/views/src/lock_view.pion"], () => "keep(x, views_person_crypto())").length === 1, "rule 11: a view calling it fails");
   console.log("check-structure self-test: ok");
 }
 
@@ -1251,11 +1360,12 @@ if (process.argv.includes("--self-test")) {
     ...checkReached(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8")), ...checkListTopic(read(LIST_TOPIC.file)),
     ...checkPersonCrypto(files, read),
     ...checkRuntimes(fs.readFileSync(path.resolve(root, "..", "..", "client", "core-ts", "src", "format.ts"), "utf8"), read("packages/present/src/present_profile.pion")),
+    ...checkDoingRows(files, read), ...checkCallDoing(classes, read(CALL_DOING)),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, a person's lock verified through the core's cache, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo)`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, a person's lock verified through the core's cache`);
 }

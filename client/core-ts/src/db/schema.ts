@@ -1067,6 +1067,26 @@ export function ensureLogNumbersOnOpen(sql: Sql, snapshot?: SchemaSnapshot): str
   return deferred;
 }
 
+/// The threads of a station with something unread, by an index of their own (`sessions-threads.ts` `FIRST_FOUND`):
+/// those few found without every listed thread of the station walked. Made on open where `thread` is empty, else
+/// after the first views (`index:thread_unread`, `ensureLogNumberIndex`), FIRST read till then. Its statement is
+/// pion/client-core store's history_reads.pion `THREAD_UNREAD`, byte for byte.
+export const THREAD_UNREAD_NAME = "thread_unread";
+export const THREAD_UNREAD = "CREATE INDEX IF NOT EXISTS thread_unread ON thread (station, id, listed, unread) WHERE listed = 1 AND unread > 0";
+
+/// On open: `thread_unread` made now where `thread` is empty. Whether it is there (false: left to after the first views).
+export function ensureThreadUnreadOnOpen(sql: Sql, snapshot?: SchemaSnapshot): boolean {
+  if (threadUnreadMade(sql, snapshot)) return true;
+  if (sql.all("SELECT 1 FROM thread WHERE station >= '' LIMIT 1").length > 0) return false;
+  sql.exec(THREAD_UNREAD);
+  return true;
+}
+
+/// Whether `thread_unread` is made.
+export function threadUnreadMade(sql: Sql, snapshot?: SchemaSnapshot): boolean {
+  return snapshot ? snapshot.indexes.has(THREAD_UNREAD_NAME) : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", [THREAD_UNREAD_NAME]).length > 0;
+}
+
 /// Creates or upgrades one deferred large-table index by name (after the first views: account.ts `#indexStep`), in a
 /// step of the caller's own where `inStep`.
 export function ensureLogNumberIndex(sql: Sql, name: string, inStep = false): void {
@@ -1085,6 +1105,8 @@ export function ensureLogNumberIndex(sql: Sql, name: string, inStep = false): vo
     sql.exec(SAID_STATION_AT_INDEX);
   } else if (name === "slack_said_at") {
     sql.exec(SLACK_SAID_AT_INDEX);
+  } else if (name === THREAD_UNREAD_NAME) {
+    sql.exec(THREAD_UNREAD);
   }
 }
 
