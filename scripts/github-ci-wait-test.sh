@@ -50,19 +50,14 @@ exit 1
 EOF
 chmod +x "$T/bin/gh"
 # A clock that only sleeping moves, where a case sets one ($S/clock, seconds): date +%s says it, and sleep adds to it
-# (each sleep written in $S/slept). In a duet (W set: see duet) a waiter's sleep waits for its turn instead.
+# (each sleep written in $S/slept).
 real_sleep=$(command -v sleep)
 real_date=$(command -v date)
 cat > "$T/bin/sleep" <<EOF
 #!/bin/bash
 [ -f "\$S/clock" ] || exec $real_sleep "\$@"
 echo "\$1" >> "\$S/slept"
-if [ -n "\${W:-}" ]; then
-  echo "\$W \$1" > "\$S/ctl"
-  read -r _ < "\$S/go.\$W"
-else
-  echo \$((\$(cat "\$S/clock") + \$1)) > "\$S/clock"
-fi
+echo \$((\$(cat "\$S/clock") + \$1)) > "\$S/clock"
 EOF
 cat > "$T/bin/date" <<EOF
 #!/bin/bash
@@ -102,7 +97,7 @@ PARTIAL='{"data":{"repository":{"pullRequest":null}},"errors":[{"type":"SERVICE_
 # row unread ending it (CI_WAIT_UNREAD, RUN_WAIT_UNREAD), cut in 5 s (142: perl's own status, its process group killed)
 # where it would wait on.
 run() {
-  S=$S PATH="$T/bin:$PATH" XDG_CACHE_HOME=${CACHE:-$S/cache} CI_WAIT_EVERY=${EVERY:-0} RUN_WAIT_EVERY=${EVERY:-0} \
+  S=$S PATH="$T/bin:$PATH" CI_WAIT_EVERY=${EVERY:-0} RUN_WAIT_EVERY=${EVERY:-0} \
     CI_WAIT_UNREAD=3 RUN_WAIT_UNREAD=3 perl -e '
     my $pid = fork // die; if (!$pid) { setpgrp; exec @ARGV or die }
     $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid $pid, 0; exit 142 }; alarm 5;
@@ -297,9 +292,6 @@ no_rest() { # <name> [a REST call allowed]
   ! grep -v "${2:-^$}" "$S/rest" 2>/dev/null | grep -q . || fail "$1: asked REST: $(cat "$S/rest")"
 }
 once() { [ "$(grep -cF -- "$2" "$T/out")" = 1 ] || { cat "$T/out" >&2; fail "$1: did not say '$2' once"; }; }
-quiet() { # nothing said of a cache that cannot be written
-  for w in 'Not a directory' 'No such file' 'Permission denied' 'cannot create'; do not_said "$1" "$w"; done
-}
 # GraphQL's answer once its quota is spent, as GitHub gave it (200, an error of type RATE_LIMIT, gh exiting 1)
 SPENT='{"errors":[{"type":"RATE_LIMIT","code":"graphql_rate_limit","message":"API rate limit already exceeded for user ID 1."}]}'
 spent() { # <look> <reset, epoch>
@@ -320,6 +312,19 @@ printf 'HTTP/2.0 403 Forbidden\r\nRetry-After: 90\r\n' > "$S/2.graphql.head"; pu
 EVERY=30 ci 1 "a secondary limit, then failed"; said "a secondary limit, then failed" $'Failed:\nbuild'
 once "a secondary limit" "GitHub's GraphQL quota is spent until 2026-12-11T02:02:00Z"; no_rest "a secondary limit"
 slept "a secondary limit" "30 90"
+# A limit beside part of a look (more check runs than one query reads, the quota then spent): a limit, not REST's turn
+clocked; put 1 graphql "$PENDING"
+put 2 graphql "$(jq -c '.data.repository.pullRequest.commits.nodes[0].commit.checkSuites.pageInfo.hasNextPage = true' <<< "$PENDING")"
+printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: %s\r\n' $((T0 + 600)) > "$S/2.graphql.head"
+put 3 graphql "$GREEN"
+EVERY=30 ci 0 "a limit beside part of a look, then passed"; no_rest "a limit beside part of a look"
+once "a limit beside part of a look" "GitHub's GraphQL quota is spent until 2026-12-11T02:10:00Z"
+# REST's 429 with no words of a rate limit: a limit too
+clocked; put 1 graphql "$PENDING"; put all ratelimit "4000 $((T0 + 300))"
+for i in 2 3 4 5; do put $i graphql 'Bad Gateway' 1; put $i sha '' 1; echo 'gh: HTTP 429: Too Many Requests' > "$S/$i.sha.err"; done
+put 6 graphql "$GREEN"
+EVERY=30 ci 0 "REST's 429, then passed"; once "REST's 429" "GitHub's REST quota is spent until 2026-12-11T02:01:30Z (UTC)"
+slept "REST's 429" "30 60 60 60 60"
 # A spent REST quota, where GraphQL failed otherwise: none counted unread either; it waits for REST's reset
 clocked; put 1 graphql "$PENDING"; put all ratelimit "0 $((T0 + 300))"
 for i in 2 3 4 5; do put $i graphql 'Bad Gateway' 1; put $i sha '' 1; echo 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' > "$S/$i.sha.err"; done
@@ -335,50 +340,6 @@ said "a falling quota" "GitHub's GraphQL quota is low (2000 left until 2026-12-1
 said "a falling quota" "GitHub's GraphQL quota is low (800 left until 2026-12-11T03:00:00Z): looking every 120 s"
 said "a falling quota" "GitHub's GraphQL quota is low (100 left until 2026-12-11T03:00:00Z): the next look after that"
 
-# duet <name> <script and arguments...>: two waiters, a and b (b started once a first slept), at RUN_WAIT_EVERY and
-# CI_WAIT_EVERY 30. One runs at a time while the other sleeps, the clock going to whichever wakes first (a on a tie);
-# what each said in $S/out.<a|b>, its exit code in $ea, $eb.
-duet() {
-  local what=$1 who x wa= wb=
-  shift
-  ea= eb=
-  mkfifo "$S/ctl" "$S/go.a" "$S/go.b"
-  exec 3<> "$S/ctl"
-  step() {
-    local w e c
-    read -r -t 10 -u 3 w e c || fail "duet: $what: no word from a waiter"
-    if [ "$e" = exit ]; then eval "e$w=$c"; else eval "w$w=$(($(cat "$S/clock") + e))"; fi
-  }
-  for who in a b; do
-    (S=$S W=$who PATH="$T/bin:$PATH" XDG_CACHE_HOME=${CACHE:-$S/cache} CI_WAIT_EVERY=30 RUN_WAIT_EVERY=30 \
-      bash "$@" > "$S/out.$who" 2>&1; echo "$who exit $?" > "$S/ctl") &
-    step
-  done
-  while :; do
-    if [ -n "$wa" ] && { [ -z "$wb" ] || [ "$wa" -le "$wb" ]; }; then x=a; elif [ -n "$wb" ]; then x=b; else break; fi
-    eval "echo \$w$x" > "$S/clock"
-    eval "w$x="
-    echo > "$S/go.$x"
-    step
-  done
-  wait
-  exec 3>&-
-}
-# Two waiters of one PR: one GraphQL look a period between them, the other reading it
-clocked; put 1 graphql "$PENDING"; put 2 graphql "$PENDING"; put all graphql "$GREEN"
-duet "two waiters" "$D/ci-wait.sh" 5 o/r
-[ "$ea/$eb" = 0/0 ] || { cat "$S/out.a" "$S/out.b" >&2; fail "two waiters: exit $ea and $eb, not 0"; }
-grep -q 'All passed: pass 2' "$S/out.b" || { cat "$S/out.b" >&2; fail "two waiters: b did not pass"; }
-looks "two waiters" 3
-# A cache directory that cannot be written: each waiter looks itself, and the rest is as before, saying nothing of it
-clocked; touch "$S/nocache"; put 1 graphql "$PENDING"; put 2 graphql "$PENDING"; put all graphql "$GREEN"
-CACHE=$S/nocache duet "two waiters, no cache" "$D/ci-wait.sh" 5 o/r
-[ "$ea/$eb" = 0/0 ] || { cat "$S/out.a" "$S/out.b" >&2; fail "two waiters, no cache: exit $ea and $eb, not 0"; }
-looks "two waiters, no cache" 4; cat "$S/out.a" "$S/out.b" > "$T/out"; quiet "two waiters, no cache"
-clocked; touch "$S/nocache"; put 1 graphql "$PENDING"; for i in 2 3 4 5 6; do spent $i $((T0 + 600)); done; put 7 graphql "$GREEN"
-CACHE=$S/nocache EVERY=30 ci 0 "GraphQL's quota spent, no cache"; quiet "GraphQL's quota spent, no cache"
-once "GraphQL's quota spent, no cache" "GitHub's GraphQL quota is spent until"; no_rest "GraphQL's quota spent, no cache"
-
 # run-wait.sh: the same
 clocked; put all head aaa; put 1 graphql "$RPENDING"; for i in 2 3 4 5 6; do spent $i $((T0 + 600)); done; put 7 graphql "$RGREEN"
 EVERY=30 rw 0 "GraphQL's quota spent, then succeeded"; said "GraphQL's quota spent, then succeeded" "all runs succeeded: 9"
@@ -388,19 +349,14 @@ clocked; put all head aaa; put 1 graphql "$(rated "$RPENDING" 2000)"; put 2 grap
 put 3 graphql "$(rated "$RPENDING" 100)"; put 4 graphql "$(rated "$RGREEN" 4999)"
 EVERY=30 rw 0 "a falling quota"; slept "run-wait: a falling quota" "60 120 3420"
 said "run-wait: a falling quota" "GitHub's GraphQL quota is low (2000 left until 2026-12-11T03:00:00Z): looking every 60 s"
-# (two runs of one commit, and two waiters of one run: one look a period)
-TWO_P=$(jq -c --argjson s "$(suite 10 test:IN_PROGRESS: | jq .data.repository.object.checkSuites.nodes[0])" \
-  '.data.repository.object.checkSuites.nodes += [$s]' <<< "$RPENDING")
-TWO_G=$(jq -c --argjson s "$(suite 10 test:COMPLETED:SUCCESS | jq .data.repository.object.checkSuites.nodes[0])" \
-  '.data.repository.object.checkSuites.nodes += [$s]' <<< "$RGREEN")
-clocked; put all head aaa; put 1 graphql "$TWO_P"; put all graphql "$TWO_G"
-EVERY=30 ends 0 "run-wait: two runs of one commit" "$D/run-wait.sh" o/r 9 10; said "run-wait: two runs" "all runs succeeded: 9 10"
-looks "run-wait: two runs of one commit" 2
-clocked; put all head aaa; put 1 graphql "$RPENDING"; put 2 graphql "$RPENDING"; put all graphql "$RGREEN"
-duet "two waiters of one run" "$D/run-wait.sh" o/r 9
-[ "$ea/$eb" = 0/0 ] || { cat "$S/out.a" "$S/out.b" >&2; fail "two waiters of one run: exit $ea and $eb, not 0"; }
-looks "two waiters of one run" 3
-clocked; touch "$S/nocache"; put all head aaa; put 1 graphql "$TWO_P"; put all graphql "$TWO_G"
-CACHE=$S/nocache EVERY=30 ends 0 "run-wait: two runs, no cache" "$D/run-wait.sh" o/r 9 10; quiet "run-wait: two runs, no cache"
-looks "run-wait: two runs, no cache" 4
+# (more jobs than one query reads, the quota then spent: a limit, not gh run view's turn)
+clocked; put all head aaa; put 1 graphql "$RPENDING"
+put 2 graphql "$(jq -c '.data.repository.object.checkSuites.nodes[0].checkRuns.pageInfo.hasNextPage = true' <<< "$RPENDING")"
+printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: %s\r\n' $((T0 + 600)) > "$S/2.graphql.head"
+put 3 graphql "$RGREEN"
+EVERY=30 rw 0 "a limit beside part of a run"; no_rest "run-wait: a limit beside part of a run" "^api repos/o/r/actions/runs/9 "
+once "run-wait: a limit beside part of a run" "GitHub's GraphQL quota is spent until 2026-12-11T02:10:00Z"
+# (a run whose first look met a limit, then unread too often: 2 as ever, saying so)
+clocked; put all head aaa; spent 1 $((T0 + 600))
+EVERY=30 rw 2 "a limit at first, then 3 unread"; said "run-wait: a limit at first, then 3 unread" "cannot read run 9 for 3 looks in a row"
 echo "github-ci-wait-test: ok"

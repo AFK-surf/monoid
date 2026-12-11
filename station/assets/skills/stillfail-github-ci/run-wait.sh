@@ -9,9 +9,8 @@
 # why). A run its commit's suites do not show, one with more jobs than a query reads, or GraphQL failing is read by
 # REST as before (`gh run view`). RUN_WAIT_EVERY: seconds between looks, 20.
 #
-# As ci-wait.sh: a limit reached is waited out (said once, until when) and is no look unread; the waiters slow down as
-# GraphQL's quota falls; the waiters of one commit on a machine (and the runs of one commit here) share one look a
-# period.
+# As ci-wait.sh: a limit reached is waited out (said once, until when) and is no look unread, and the waiter looks less
+# often as GraphQL's quota falls.
 set -eu
 
 repo=${1:?usage: run-wait.sh <owner/name> <run id> [run id ...]}
@@ -39,14 +38,14 @@ ask() {
     *) : > "$tmp/head"; printf '%s' "$raw" ;;
   esac
 }
-header() { awk -F': *' -v k="$1" 'NR > 1 && tolower($1) == k { print $2; exit }' "$tmp/head"; }
+header() { awk -F': *' -v k="$1" 'NR > 1 && tolower($1) == k { print $2; exit }' "$tmp/head" 2> /dev/null; }
 # Whether an answer that did not read says a limit was reached, and if so when to ask again, on stdout: primary (an
 # error of type RATE_LIMIT, or no quota left in its headers) at the quota's reset; secondary (Retry-After, status 429 or
 # its message) after Retry-After, else a minute (what GitHub asks where it gives none). Never sooner than the interval.
 limited() {
   local t code ra left reset rl wake
   t=$(now)
-  code=$(awk 'NR == 1 { print $2 }' "$tmp/head")
+  code=$(awk 'NR == 1 { print $2 }' "$tmp/head" 2> /dev/null)
   ra=$(header retry-after)
   left=$(header x-ratelimit-remaining)
   reset=$(header x-ratelimit-reset)
@@ -65,11 +64,11 @@ limited() {
   [ "$wake" -gt "$t" ] || wake=$((t + 1))
   echo "$wake"
 }
-# Where gh's own REST (or GraphQL) calls said a limit was reached (its words in $tmp/rest.err), when to ask again:
-# REST's reset where `gh api rate_limit` (free) says none of REST's quota is left, else a minute.
+# Where gh's own REST (or GraphQL) calls said a limit was reached (its words in $tmp/rest.err: a rate limit, or 429),
+# when to ask again: REST's reset where `gh api rate_limit` (free) says none of REST's quota is left, else a minute.
 rest_limited() {
   local t core wake
-  grep -qi 'rate limit' "$tmp/rest.err" 2>/dev/null || return 1
+  grep -Eqi 'rate limit|HTTP 429|too many requests' "$tmp/rest.err" 2>/dev/null || return 1
   t=$(now)
   core=$(gh api rate_limit --jq '.resources.core | "\(.remaining) \(.reset)"' 2>/dev/null)
   case "$core" in "0 "[0-9]*) wake=${core#0 } ;; *) wake=$((t + 60)) ;; esac
@@ -100,7 +99,7 @@ pace() {
   fi
   level=$f
 }
-# Seconds until the next look, and how old a look of another waiter may be to be read instead (fresh).
+# Seconds until the next look.
 gap() {
   local g
   case "$level" in
@@ -112,15 +111,6 @@ gap() {
       echo "$g" ;;
   esac
 }
-fresh() { case "$level" in 0) echo "$every" ;; 1) echo $((every * 2)) ;; *) echo $((every * 4)) ;; esac; }
-
-# ---- Looks shared by the waiters of a commit on this machine (as ci-wait.sh: one JSON a commit, its GraphQL answer
-# or the limit reached; a directory not written changes nothing) ----
-store=${XDG_CACHE_HOME:-$HOME/.cache}/stillfail-github-ci
-mkdir -p "$store" 2> /dev/null || store=
-# (a PR's or a commit's look a day old, or a lock an hour old, is no one's any more)
-[ -z "$store" ] || find "$store" -mindepth 1 -maxdepth 1 \( -name '*.json*' -mtime +1 -o -name '*.lock' -mmin +60 \) \
-  -exec rm -rf {} + 2> /dev/null || :
 
 # (each run's commit by its place among the arguments: macOS's bash 3.2 has no associative array)
 shas=()
@@ -134,9 +124,9 @@ query='query($owner: String!, $name: String!, $sha: GitObjectID!) { rateLimit { 
     checkSuites(first: 30) { nodes { status conclusion workflowRun { databaseId url }
       checkRuns(first: 100, filterBy: { checkType: LATEST }) { pageInfo { hasNextPage }
         nodes { id name status conclusion detailsUrl } } } } } } } }'
-# The commit $sha's suites, its GraphQL answer whole, as ci-wait.sh's ask_github says it (GraphQL alone: where it cannot
-# be read the run is read by REST).
-ask_github() {
+# The commit $sha's suites, its GraphQL answer whole: 0; 3 where it said a limit was reached ($tmp/wake); else 1 (the
+# run is then read by REST).
+suites() {
   local w
   rm -f "$tmp/rate" "$tmp/wake"
   ask -f query="$query" -f owner="${repo%%/*}" -f name="${repo#*/}" -f sha="$sha" > "$tmp/body"
@@ -151,79 +141,13 @@ ask_github() {
   fi
   return 1
 }
-# A look another waiter of this commit kept, if younger than $1 s, or its limit while it lasts: as ask_github says it.
-kept() {
-  local k
-  [ -n "$store" ] && k=$(jq -ce --argjson t "$(now)" --argjson f "$1" '
-    if (.until | type) == "number" and .until > $t then {wake: "\(.until) \(.kind)"}
-    elif .look != null and $t - .at < $f then {look, rate} else empty end' "$key.json" 2>/dev/null) || return 1
-  if jq -e .wake <<< "$k" > /dev/null; then
-    jq -r .wake <<< "$k" > "$tmp/wake"
-    return 3
-  fi
-  jq -r '.rate // empty' <<< "$k" > "$tmp/rate"
-  [ -s "$tmp/rate" ] || rm -f "$tmp/rate"
-  jq -c .look <<< "$k"
-}
-# Whether this waiter asks GitHub now (0), or another is asking (1): one at a time by a lock directory, which a waiter
-# that died left and is older than a minute is taken over (held says this one made it). A directory not written is no
-# lock: ask.
-hold() {
-  local at
-  [ -n "$store" ] || return 0
-  if mkdir "$key.lock" 2> /dev/null; then
-    held=1
-    now > "$key.lock/at" 2> /dev/null
-    return 0
-  fi
-  [ -d "$key.lock" ] || return 0
-  at=$(cat "$key.lock/at" 2> /dev/null)
-  case "$at" in '' | *[!0-9]*) at=0 ;; esac
-  [ $(($(now) - at)) -gt 60 ] || return 1
-  rm -rf "$key.lock"
-  mkdir "$key.lock" 2> /dev/null && held=1 && now > "$key.lock/at" 2> /dev/null
-  return 0
-}
-# A look: another waiter's kept look when fresh (younger than $1 s), else this one asks GitHub and keeps its look.
-look() {
-  local l rc t i w kind held=
-  rm -f "$tmp/rate" "$tmp/wake"
-  l=$(kept "$1") && { printf '%s\n' "$l"; return 0; }
-  [ -s "$tmp/wake" ] && return 3
-  if ! hold; then
-    # (another waiter is asking: its look, in a moment)
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-      sleep 1
-      l=$(kept "$1") && { printf '%s\n' "$l"; return 0; }
-      [ -s "$tmp/wake" ] && return 3
-      [ -d "$key.lock" ] || break
-    done
-    hold
-  fi
-  t=$(now)
-  l=$(ask_github)
-  rc=$?
-  if [ -n "$store" ]; then
-    case "$rc" in
-      0) jq -cn --argjson at "$t" --argjson look "$l" --arg rate "$(cat "$tmp/rate" 2> /dev/null)" \
-          '{at: $at, look: $look, rate: (if $rate == "" then null else $rate end)}' ;;
-      3) read -r w kind < "$tmp/wake"
-        jq -cn --argjson at "$t" --argjson until "$w" --arg kind "$kind" '{at: $at, until: $until, kind: $kind}' ;;
-    esac > "$key.json.$$" 2> /dev/null && [ -s "$key.json.$$" ] && mv -f "$key.json.$$" "$key.json" 2> /dev/null
-    rm -f "$key.json.$$" 2> /dev/null
-  fi
-  [ -z "$held" ] || rm -rf "$key.lock" 2> /dev/null
-  [ "$rc" = 0 ] && printf '%s\n' "$l"
-  return "$rc"
-}
 # A run as `gh run view --json status,conclusion,jobs` gives it (lower case, jobs with name, status, conclusion, url),
 # from its commit's suites; nothing where GraphQL cannot say it whole (3 where it said a limit was reached).
 by_graphql() {
-  local sha=${shas[$2]:-} key b rc=0
+  local sha=${shas[$2]:-} b rc=0
   [ -n "$sha" ] || sha=$(gh api "repos/$repo/actions/runs/$1" --jq .head_sha 2>>"$tmp/rest.err") || return 1
   [ -n "$sha" ] || return 1
-  key=$store/commit-${repo%%/*}@${repo#*/}-$sha
-  b=$(look "$(fresh)") || rc=$?
+  b=$(suites) || rc=$?
   [ "$rc" = 0 ] || return "$rc"
   jq -ce --argjson id "$1" '[.data.repository.object.checkSuites.nodes[] | select(.workflowRun.databaseId == $id)]
       | select(length == 1 and (.[0].checkRuns.pageInfo.hasNextPage | not)) | .[0]
@@ -242,12 +166,17 @@ whole='def said: (.status | type) == "string" and (.conclusion == null or (.conc
 # 0 with the run on stdout; 3 where a limit was reached ($tmp/wake), sending no read to REST for GraphQL's; else 1.
 read_run() {
   local g rc=0 w
-  rm -f "$tmp/rest.err" "$tmp/rate" "$tmp/wake"
+  rm -f "$tmp/rest.err" "$tmp/rate" "$tmp/wake" "$tmp/body" "$tmp/head"
   g=$(by_graphql "$1" "$2") || rc=$?
   [ "$rc" != 3 ] || return 3
   if [ "$rc" = 0 ] && g=$(jq -sce "$whole" <<< "$g" 2>/dev/null); then
     printf '%s\n' "$g"
     return 0
+  fi
+  # (an answer that cannot say this run whole, a limit beside it: a limit, not REST's turn)
+  if [ -s "$tmp/body" ] && w=$(limited "$(cat "$tmp/body" 2>/dev/null)"); then
+    echo "$w GraphQL" > "$tmp/wake"
+    return 3
   fi
   gh run view "$1" -R "$repo" --json status,conclusion,jobs 2>>"$tmp/rest.err" | jq -sce "$whole" 2>/dev/null && return 0
   if w=$(rest_limited); then
@@ -271,7 +200,8 @@ notes() {
       | "  \($name): \((if ($m | length) > 600 then $m[:600] + " …" else $m end) | gsub("\n"; "\n      "))"' 2>/dev/null || true
 }
 
-# (each run's looks not read in a row, and when it was last read, by its place among the arguments)
+# (each run's looks not read in a row, and when it was last read, by its place among the arguments: none for one whose
+# first look met a limit, then 0, the script's start)
 unread=()
 read_at=()
 first=1
@@ -299,7 +229,7 @@ while :; do
       fi
       unread[k]=$((${unread[k]:-0} + 1))
       if [ "${unread[k]}" -ge "$most" ]; then
-        echo "cannot read run $id for ${unread[k]} looks in a row ($((SECONDS - ${read_at[k]})) s since it was last read): see that gh auth status is signed in and the run is there, then run this again" >&2
+        echo "cannot read run $id for ${unread[k]} looks in a row ($((SECONDS - ${read_at[k]:-0})) s since it was last read): see that gh auth status is signed in and the run is there, then run this again" >&2
         exit 2
       fi
       pending=1

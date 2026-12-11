@@ -21,7 +21,6 @@
 #   The script says once until when (UTC) and waits for it. The same where REST's own quota is spent.
 # - Each GraphQL look reads the quota left (`rateLimit`, in the same query: `gh api rate_limit`'s graphql figure has
 #   said 4798 left where GraphQL itself said 0) and looks less often as it falls: see pace.
-# - The waiters of one PR on a machine share their looks (see look): one asks GitHub a period, the rest read its look.
 set -u
 pr=${1:?usage: ci-wait.sh <PR number> [owner/name]}
 repo=${2:-}
@@ -48,14 +47,14 @@ ask() {
     *) : > "$tmp/head"; printf '%s' "$raw" ;;
   esac
 }
-header() { awk -F': *' -v k="$1" 'NR > 1 && tolower($1) == k { print $2; exit }' "$tmp/head"; }
+header() { awk -F': *' -v k="$1" 'NR > 1 && tolower($1) == k { print $2; exit }' "$tmp/head" 2> /dev/null; }
 # Whether an answer that did not read says a limit was reached, and if so when to ask again, on stdout: primary (an
 # error of type RATE_LIMIT, or no quota left in its headers) at the quota's reset; secondary (Retry-After, status 429 or
 # its message) after Retry-After, else a minute (what GitHub asks where it gives none). Never sooner than the interval.
 limited() {
   local t code ra left reset rl wake
   t=$(now)
-  code=$(awk 'NR == 1 { print $2 }' "$tmp/head")
+  code=$(awk 'NR == 1 { print $2 }' "$tmp/head" 2> /dev/null)
   ra=$(header retry-after)
   left=$(header x-ratelimit-remaining)
   reset=$(header x-ratelimit-reset)
@@ -74,11 +73,11 @@ limited() {
   [ "$wake" -gt "$t" ] || wake=$((t + 1))
   echo "$wake"
 }
-# Where gh's own REST (or GraphQL) calls said a limit was reached (its words in $tmp/rest.err), when to ask again:
-# REST's reset where `gh api rate_limit` (free) says none of REST's quota is left, else a minute.
+# Where gh's own REST (or GraphQL) calls said a limit was reached (its words in $tmp/rest.err: a rate limit, or 429),
+# when to ask again: REST's reset where `gh api rate_limit` (free) says none of REST's quota is left, else a minute.
 rest_limited() {
   local t core wake
-  grep -qi 'rate limit' "$tmp/rest.err" 2>/dev/null || return 1
+  grep -Eqi 'rate limit|HTTP 429|too many requests' "$tmp/rest.err" 2>/dev/null || return 1
   t=$(now)
   core=$(gh api rate_limit --jq '.resources.core | "\(.remaining) \(.reset)"' 2>/dev/null)
   case "$core" in "0 "[0-9]*) wake=${core#0 } ;; *) wake=$((t + 60)) ;; esac
@@ -109,7 +108,7 @@ pace() {
   fi
   level=$f
 }
-# Seconds until the next look, and how old a look of another waiter may be to be read instead (fresh).
+# Seconds until the next look.
 gap() {
   local g
   case "$level" in
@@ -121,21 +120,7 @@ gap() {
       echo "$g" ;;
   esac
 }
-fresh() { case "$level" in 0) echo "$every" ;; 1) echo $((every * 2)) ;; *) echo $((every * 4)) ;; esac; }
 
-# ---- Looks shared by the waiters of this PR on this machine ----
-# One JSON a PR, written by rename: {at, look, rate} (a look read whole, when it was asked, the quota it found) or
-# {at, until, kind} (a limit reached, and when to ask again). Nothing secret: what the checks say. A directory that
-# cannot be written changes nothing but that each waiter asks itself.
-store=${XDG_CACHE_HOME:-$HOME/.cache}/stillfail-github-ci
-mkdir -p "$store" 2> /dev/null || store=
-# (a PR's or a commit's look a day old, or a lock an hour old, is no one's any more)
-[ -z "$store" ] || find "$store" -mindepth 1 -maxdepth 1 \( -name '*.json*' -mtime +1 -o -name '*.lock' -mmin +60 \) \
-  -exec rm -rf {} + 2> /dev/null || :
-key=$store/pr-${repo%%/*}@${repo#*/}-$pr
-
-# A look, as one JSON: {sha, cross, more, checks: [{name, bucket, link, id}], runs: [{name, status, conclusion, url}]},
-# status and conclusion as REST says them (lower case).
 query='query($owner: String!, $name: String!, $pr: Int!) { rateLimit { remaining resetAt }
   repository(owner: $owner, name: $name) { pullRequest(number: $pr) { isCrossRepository headRefOid
     commits(last: 1) { nodes { commit { oid
@@ -196,16 +181,16 @@ whole='select(length == 1) | .[0] | select(type == "object" and (.sha | type) ==
   and (.checks | type) == "array" and all(.checks[]; type == "object" and (.bucket | type) == "string")
   and (.runs | type) == "array" and all(.runs[]; type == "object" and (.status | type) == "string"
     and (.status != "completed" or ((.conclusion | type) == "string" and .conclusion != ""))))'
-# One look at GitHub: 0 with the look on stdout, 3 where a limit was reached ($tmp/wake: when to ask again, and which
-# quota), else 1. GraphQL's limit sends no look to REST.
-ask_github() {
+# One look: 0 with the look on stdout, 3 where a limit was reached ($tmp/wake: when to ask again, and which quota),
+# else 1. A limit GraphQL's answer says (whatever part of a look came with it) sends no look to REST.
+look() {
   local l w
   rm -f "$tmp/rate" "$tmp/wake" "$tmp/rest.err"
   if l=$(by_graphql | jq -sce "$whole" 2>/dev/null) && [ "$(jq -r .more <<< "$l")" = false ]; then
     printf '%s\n' "$l"
     return 0
   fi
-  if [ -z "${l:-}" ] && w=$(limited "$(cat "$tmp/body" 2>/dev/null)"); then
+  if w=$(limited "$(cat "$tmp/body" 2>/dev/null)"); then
     echo "$w GraphQL" > "$tmp/wake"
     return 3
   fi
@@ -216,78 +201,13 @@ ask_github() {
   fi
   return 1
 }
-# A look another waiter of this PR kept, if younger than $1 s, or its limit while it lasts: as ask_github says it.
-kept() {
-  local k
-  [ -n "$store" ] && k=$(jq -ce --argjson t "$(now)" --argjson f "$1" '
-    if (.until | type) == "number" and .until > $t then {wake: "\(.until) \(.kind)"}
-    elif .look != null and $t - .at < $f then {look, rate} else empty end' "$key.json" 2>/dev/null) || return 1
-  if jq -e .wake <<< "$k" > /dev/null; then
-    jq -r .wake <<< "$k" > "$tmp/wake"
-    return 3
-  fi
-  jq -r '.rate // empty' <<< "$k" > "$tmp/rate"
-  [ -s "$tmp/rate" ] || rm -f "$tmp/rate"
-  jq -c .look <<< "$k"
-}
-# Whether this waiter asks GitHub now (0), or another is asking (1): one at a time by a lock directory, which a waiter
-# that died left and is older than a minute is taken over (held says this one made it). A directory not written is no
-# lock: ask.
-hold() {
-  local at
-  [ -n "$store" ] || return 0
-  if mkdir "$key.lock" 2> /dev/null; then
-    held=1
-    now > "$key.lock/at" 2> /dev/null
-    return 0
-  fi
-  [ -d "$key.lock" ] || return 0
-  at=$(cat "$key.lock/at" 2> /dev/null)
-  case "$at" in '' | *[!0-9]*) at=0 ;; esac
-  [ $(($(now) - at)) -gt 60 ] || return 1
-  rm -rf "$key.lock"
-  mkdir "$key.lock" 2> /dev/null && held=1 && now > "$key.lock/at" 2> /dev/null
-  return 0
-}
-# A look: another waiter's kept look when fresh (younger than $1 s), else this one asks GitHub and keeps its look.
-look() {
-  local l rc t i w kind held=
-  rm -f "$tmp/rate" "$tmp/wake"
-  l=$(kept "$1") && { printf '%s\n' "$l"; return 0; }
-  [ -s "$tmp/wake" ] && return 3
-  if ! hold; then
-    # (another waiter is asking: its look, in a moment)
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-      sleep 1
-      l=$(kept "$1") && { printf '%s\n' "$l"; return 0; }
-      [ -s "$tmp/wake" ] && return 3
-      [ -d "$key.lock" ] || break
-    done
-    hold
-  fi
-  t=$(now)
-  l=$(ask_github)
-  rc=$?
-  if [ -n "$store" ]; then
-    case "$rc" in
-      0) jq -cn --argjson at "$t" --argjson look "$l" --arg rate "$(cat "$tmp/rate" 2> /dev/null)" \
-          '{at: $at, look: $look, rate: (if $rate == "" then null else $rate end)}' ;;
-      3) read -r w kind < "$tmp/wake"
-        jq -cn --argjson at "$t" --argjson until "$w" --arg kind "$kind" '{at: $at, until: $until, kind: $kind}' ;;
-    esac > "$key.json.$$" 2> /dev/null && [ -s "$key.json.$$" ] && mv -f "$key.json.$$" "$key.json" 2> /dev/null
-    rm -f "$key.json.$$" 2> /dev/null
-  fi
-  [ -z "$held" ] || rm -rf "$key.lock" 2> /dev/null
-  [ "$rc" = 0 ] && printf '%s\n' "$l"
-  return "$rc"
-}
 # A look read into $got: 0; 1 where it could not be read. A limit reached is waited out, said once until when, and is
 # no look unread.
 waiting=
 read_look() {
   local rc w kind t
   while :; do
-    got=$(look "$(fresh)")
+    got=$(look)
     rc=$?
     [ "$rc" = 3 ] || break
     read -r w kind < "$tmp/wake"

@@ -29,9 +29,6 @@ signed in (else use the login tool) and `jq`.
   start more waiters or your own polling then: that spends what is left.
 - As the quota falls, a waiter looks less often: twice the interval under 2500 left, four times under 1000, and under
   300 not until the reset. Its first line after it slowed says so.
-- The waiters of one PR (or one commit) on a machine share one look a period through
-  `${XDG_CACHE_HOME:-~/.cache}/stillfail-github-ci/`: a second waiter of the same PR costs nothing, but it is still
-  not needed.
 - Do not wait for workflows by name: the runs of one push are created together, and one that has not appeared was
   not triggered. A wrong name waits until a timeout.
 
