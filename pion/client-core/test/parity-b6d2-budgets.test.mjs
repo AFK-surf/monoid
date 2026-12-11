@@ -2836,6 +2836,8 @@ test("stations reuse fit verdicts and recover when an older writer leaves the pr
 
     sql.run("DELETE FROM station_fit WHERE address=?", [address[0]]);
     sql.run("INSERT INTO station_fit(address,shapes,readable) VALUES (?,'other/fixture',0)", [address[0]]);
+    // An older writer mutates the database only while this core is closed under `.core.lock` (matching restart above and L3700).
+    await restart();
     assert.deepEqual(await list(212), first);
     assert.deepEqual(readVerdicts(), expected);
     assert.equal(sql.all("SELECT readable FROM station_fit WHERE shapes='other/fixture'")[0][0], 0);
@@ -2850,11 +2852,13 @@ test("stations reuse fit verdicts and recover when an older writer leaves the pr
 
     sql.run("UPDATE station SET json=? WHERE address=? AND kind='overview'", [JSON.stringify(raw(6)), address[1]]);
     assert.equal(readVerdicts().some(r => r[0] === address[1]), false, "an older writer invalidates the changed verdict");
+    await restart();
     assert.equal((await list(214)).find(row => row.station === address[1])?.counts?.running, 6);
     assert.deepEqual(readVerdicts(), expected);
 
     // The malformed field belongs to the full overview outside the row's small projection.
     sql.run("UPDATE station SET json=? WHERE address=? AND kind='overview'", [JSON.stringify({ ...raw(3), processes: "invalid" }), address[2]]);
+    await restart();
     const read = async (id, subscribe) => (await call("core.wire", { msg: { id, subscribe } })).ok.value;
     const page = { topic: "station", scope: workspace, station: address[2] };
     const row = (await read(215, topic)).find(s => s.station === address[2]);
@@ -2864,6 +2868,7 @@ test("stations reuse fit verdicts and recover when an older writer leaves the pr
     assert.equal(row.overview, undefined, "an unreadable overview is withheld from the station list");
     assert.equal(detail.line, undefined);
     sql.run("UPDATE station SET json=? WHERE address=? AND kind='overview'", [JSON.stringify(raw(3)), address[2]]);
+    await restart();
     const fixed = (await read(217, topic)).find(s => s.station === address[2]);
     assert.deepEqual(fixed.problems, []);
     assert.equal(fixed.overview.counts.running, 3);

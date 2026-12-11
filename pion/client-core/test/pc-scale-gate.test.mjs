@@ -386,8 +386,9 @@ describe("pc-scale-gate", { concurrency: true }, () => {
     assert.ok(stationsFaults(a, missingUnacc).length > 0, "missing unaccounted counter must fail");
     const silentMove = structuredClone(b);
     const moveIdx = silentMove.findIndex((r) => r.moves);
-    silentMove[moveIdx].said = 0;
-    assert.ok(stationsFaults(a, silentMove).length > 0, "moving event saying nothing must fail");
+    silentMove[moveIdx].saidNewChat = 0;
+    silentMove[moveIdx].newChatRuns = 0;
+    assert.ok(stationsFaults(a, silentMove).length > 0, "moving event missing newChat refresh must fail");
   });
 
   // (the dimensions measured as the tests above ran: begun in `before`)

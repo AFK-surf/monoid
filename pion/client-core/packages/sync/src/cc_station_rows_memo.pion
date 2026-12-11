@@ -42,6 +42,10 @@ pub struct StationRowsMemo {
   rows : Map[String, StationRowMade]
   homes : Map[String, (String, Map[String, String])]
   fits_checked : Map[String, Bool]
+  choose_row_parts : Map[String, (Int64, Option[base_codec::Json])]
+  last_seen_kept : Map[String, Option[Double]]
+  mut last_seen_db_id : Int
+  mut last_seen_gen : Int64
   // the stations' tables as last accounted for by an overview let go of (`rows_tables`)
   mut accounted : String
   kept_by_ws : Map[String, Int]
@@ -57,6 +61,10 @@ pub fn StationRowsMemo::new() -> StationRowsMemo {
     rows: Map::new(),
     homes: Map::new(),
     fits_checked: Map::new(),
+    choose_row_parts: Map::new(),
+    last_seen_kept: Map::new(),
+    last_seen_db_id: -1,
+    last_seen_gen: -1L,
     accounted: "",
     kept_by_ws: Map::new(),
     made: 0,
@@ -91,7 +99,7 @@ fn ClientCore::rows_account_step(self : ClientCore, before : String, after : Str
   }
 }
 
-/// `station_homes(ws)` memoized by peer workspace order, names, `(db.id, workspace_kept rev)`, and `can_read_confirmed_key`.
+/// `station_homes(ws)` memoized by peer workspace order, names, `can_read_confirmed_key`, and `(db.id, workspace_kept rev)`.
 fn ClientCore::station_homes_cached(self : ClientCore, ws : String) -> Map[String, String] {
   let places = self.xshare_places()
   let mut sig = ws
@@ -101,6 +109,11 @@ fn ClientCore::station_homes_cached(self : ClientCore, ws : String) -> Map[Strin
       continue
     }
     let peer = self.core_of_workspace(p.id)
+    let can_read = peer.can_read_confirmed_key(p.id, "workspace:" + p.id)
+    if !can_read {
+      sig = sig + "\u{1}" + p.id + "\u{2}" + p.name + "\u{2}false"
+      continue
+    }
     if !workspace_db_trusted(peer.db) {
       return self.station_homes(ws)
     }
@@ -108,9 +121,8 @@ fn ClientCore::station_homes_cached(self : ClientCore, ws : String) -> Map[Strin
       sql::SqlResult::Ok(k) => k.rev
       sql::SqlResult::Err(_) => return self.station_homes(ws)
     }
-    sig = sig + "\u{1}" + p.id + "\u{2}" + p.name + "\u{2}" + peer.db.id.to_string() + "\u{2}" +
-    rev.to_string() + "\u{2}" +
-    peer.can_read_confirmed_key(p.id, "workspace:" + p.id).to_string()
+    sig = sig + "\u{1}" + p.id + "\u{2}" + p.name + "\u{2}true\u{2}" + peer.db.id.to_string() + "\u{2}" +
+    rev.to_string()
   }
   match self.overview_cache.station_rows.homes.get(ws) {
     Some((prev_sig, cached)) => if prev_sig == sig { return cached }

@@ -228,7 +228,43 @@ fn ClientCore::station_last_seen(self : ClientCore, st : String) -> Option[Doubl
     }
     None => ()
   }
-  present::pt_u64(Some(self.read_kept_station_memory(st, "lastSeen")))
+  let memo = self.overview_cache.station_rows
+  let trusted = workspace_db_trusted(self.db)
+  let st_gen = self.db.table_generation("station")
+  if !trusted {
+    if memo.last_seen_kept.length() > 0 {
+      memo.last_seen_kept.clear()
+    }
+    memo.last_seen_db_id = -1
+    memo.last_seen_gen = -1L
+  } else {
+    if memo.last_seen_db_id != self.db.id || memo.last_seen_gen != st_gen {
+      memo.last_seen_kept.clear()
+      memo.last_seen_db_id = self.db.id
+      memo.last_seen_gen = st_gen
+    }
+    match memo.last_seen_kept.get(st) {
+      Some(cached) => return cached
+      None => ()
+    }
+  }
+  match store::get_station_doc(self.db, st, kind="memory\nlastSeen") {
+    sql::SqlResult::Ok(opt_row) => {
+      let seen = match opt_row {
+        Some(row) =>
+        match base_codec::json_parse(row.json) {
+          base_codec::JsonParseResult::Ok(value) => present::pt_u64(Some(value))
+          _ => None
+        }
+        None => None
+      }
+      if trusted && memo.last_seen_db_id == self.db.id && memo.last_seen_gen == self.db.table_generation("station") {
+        memo.last_seen_kept.set(st, seen)
+      }
+      seen
+    }
+    sql::SqlResult::Err(_) => None
+  }
 }
 
 fn ClientCore::station_last_seen_with_cloud(self : ClientCore, st : String, cloud : Option[base_codec::Json]) -> Option[Double] {

@@ -109,7 +109,8 @@ export async function eventsAt(bin, dir, n) {
       const steps = op === "steps" ? args : op === "afterAllOtherTicks" ? [args] : [[op, args]];
       let statements = 0;
       let writeCount = 0;
-      let said = 0;
+      let saidNewChat = 0;
+      let saidStations = 0;
       let by;
       pion.log = [];
       for (const [subOp, subArgs] of steps) {
@@ -117,7 +118,8 @@ export async function eventsAt(bin, dir, n) {
         const r = await call(`viewwork.${subOp}`, { station, ...subArgs });
         statements += r.count.statements;
         writeCount += writes(r.count.by);
-        said += r.ok.filter((f) => f.id === 900 || f.id === 901).length;
+        saidNewChat += r.ok.filter((f) => f.id === 900).length;
+        saidStations += r.ok.filter((f) => f.id === 901).length;
         if (process.env.STATIONS_GATE_BY) by = { ...(by ?? {}), ...r.count.by };
       }
       // (a page said on a later turn too)
@@ -135,7 +137,8 @@ export async function eventsAt(bin, dir, n) {
         statements: statements + r2.count.statements, writes: writeCount + writes(r2.count.by),
         vm,
         overviewBytes: c.overviewBytesRead,
-        said: said + r2.ok.filter((f) => f.id === 900 || f.id === 901).length,
+        saidNewChat: saidNewChat + r2.ok.filter((f) => f.id === 900).length,
+        saidStations: saidStations + r2.ok.filter((f) => f.id === 901).length,
         by,
       });
     }
@@ -143,7 +146,68 @@ export async function eventsAt(bin, dir, n) {
     await pion.finished();
     db.close();
   }
+  out.push(await degradedScenarioAt(bin, dir, n, "offline"));
+  out.push(await degradedScenarioAt(bin, dir, n, "missing-overview"));
   return out;
+}
+
+/// Measure one moving host event at `n` stations when most stations are offline & never contacted (`offline`)
+/// or when half the stations have no overview in SQLite (`missing-overview`).
+async function degradedScenarioAt(bin, dir, n, mode) {
+  const stations = stationsOf(n);
+  if (mode === "offline") {
+    for (let i = 2; i < stations.length; i++) stations[i].online = false;
+  }
+  const { db } = dbOf(dir, stations, `stations-gate-${mode}-${n}`);
+  if (mode === "missing-overview") {
+    for (let i = 2; i < stations.length; i += 2) {
+      const addr = `${WS}/${stations[i].id}`;
+      db.raw.prepare("DELETE FROM station WHERE address = ? AND kind = 'overview'").run(addr);
+    }
+  }
+  const pion = new Pion(bin);
+  try {
+    await opened(pion, db, stations);
+    await pion.call(db, "viewwork.settled", { workspace: WS }, false);
+    const call = (op, args) => pion.call(db, op, args);
+    for (let i = 0; i < stations.length; i++) {
+      if (mode === "offline" && i >= 2) continue;
+      if (mode === "missing-overview" && i >= 2 && i % 2 === 0) continue;
+      const s = stations[i];
+      const ov = counts(s.overview, (x) => { x.interrupted = (x.interrupted ?? 0) + 1000; });
+      await call("viewwork.memoryTold", { station: `${WS}/${s.id}`, event: "host", body: readingAt(0, 0.1) });
+      await call("viewwork.stationEvent", { station: `${WS}/${s.id}`, event: "overview", body: ov });
+    }
+    const sub = await call("viewwork.wireBatch", { msgs: [{ id: 900, subscribe: { topic: "newChat", scope: WS }, keyed: true }, { id: 901, subscribe: { topic: "stations", scope: WS }, keyed: true }] });
+    await call("viewwork.counters", {});
+    const picked = sub.ok.find((f) => f.id === 900 && "value" in f)?.value?.station?.station ?? `${WS}/${stations[0].id}`;
+    const other = [0, 1].map((i) => `${WS}/${stations[i].id}`).find((a) => a !== picked) ?? `${WS}/${stations[1].id}`;
+    pion.log = [];
+    const r = await call("viewwork.memoryTold", { station: other, event: "host", body: readingAt(1, 0.53) });
+    const r2 = await call("viewwork.advance", { ms: 0 });
+    const log = pion.log;
+    pion.log = null;
+    const [vm] = await vmStepsOf(dir, db, [log]);
+    const c = (await call("viewwork.counters", {})).ok;
+    if (typeof c.stationRowsUnaccounted !== "number") {
+      throw new Error(`viewwork.counters missing numeric stationRowsUnaccounted: ${JSON.stringify(c)}`);
+    }
+    const label = mode === "offline"
+      ? "host reading, its meters moved with most stations offline (other)"
+      : "host reading, its meters moved with half stations missing overview (other)";
+    return {
+      event: label, moves: true, noWrites: true, newChatRuns: c.newChatRuns, stationsRuns: c.stationsRuns, rowsMade: c.stationRowsMade,
+      unaccounted: c.stationRowsUnaccounted,
+      statements: r.count.statements + r2.count.statements, writes: writes(r.count.by) + writes(r2.count.by),
+      vm,
+      overviewBytes: c.overviewBytesRead,
+      saidNewChat: [...r.ok, ...r2.ok].filter((f) => f.id === 900).length,
+      saidStations: [...r.ok, ...r2.ok].filter((f) => f.id === 901).length,
+    };
+  } finally {
+    await pion.finished();
+    db.close();
+  }
 }
 
 /// The two sizes the gate holds each event to.
@@ -165,8 +229,9 @@ export function stationsFaults(small, big) {
       if (r.noWrites && r.writes !== 0) faults.push(`${r.event}: wrote ${r.writes} times, where it must write nothing`);
       if (!r.moves && (r.newChatRuns !== 0 || r.stationsRuns !== 0)) faults.push(`${r.event}: made newChat ${r.newChatRuns}, stations ${r.stationsRuns} times, changing neither`);
       if (!r.moves && r.rowsMade !== 0) faults.push(`${r.event}: made ${r.rowsMade} stations' rows, changing none`);
-      if (!r.moves && r.said !== 0) faults.push(`${r.event}: said ${r.said} frames, changing neither`);
-      if (r.moves && r.said < 1) faults.push(`${r.event}: said ${r.said} frames for a moving event`);
+      if (!r.moves && (r.saidNewChat !== 0 || r.saidStations !== 0)) faults.push(`${r.event}: said newChat=${r.saidNewChat} stations=${r.saidStations}, changing neither`);
+      if (r.moves && (r.newChatRuns < 1 || r.stationsRuns < 1)) faults.push(`${r.event}: runs newChat=${r.newChatRuns} stations=${r.stationsRuns} for a moving event`);
+      if (r.moves && (r.saidNewChat < 1 || r.saidStations < 1)) faults.push(`${r.event}: said newChat=${r.saidNewChat} stations=${r.saidStations} for a moving event`);
       if (r.moves && (r.rowsMade < 1 || r.rowsMade > 2)) faults.push(`${r.event}: made ${r.rowsMade} stations' rows for one station's`);
     }
   }

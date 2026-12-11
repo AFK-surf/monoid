@@ -142,11 +142,21 @@ fn ClientCore::keep_software_updates(self : ClientCore, st : String, updates : b
   }
   let next = j_set_field(base_codec::json_obj(held), "updates", updates)
   let rows_before = self.rows_tables()
-  match self.db.run(sql_station_overview_upsert(), params=[base_codec::json_str(st), base_codec::json_str(base_codec::json_stringify(next))]) {
-    sql::SqlResult::Ok(_) => {
-      if self.db.verified_tables.contains("station_fit") {
-        let _ = keep_overview_fit(self.db, st, next)
+  let burst = sql::Burst::new(self.db)
+  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.run(sql_station_overview_upsert(), params=[base_codec::json_str(st), base_codec::json_str(base_codec::json_stringify(next))]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    if b.db.verified_tables.contains("station_fit") {
+      match keep_overview_fit(b.db, st, next) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
       }
+    }
+    sql::SqlResult::Ok(())
+  }) {
+    sql::SqlResult::Ok(_) => {
       self.clear_station_overview_baselines(st)
       self.rows_account_step(rows_before, self.rows_tables())
       self.outbox.tell(overview_changed(st))

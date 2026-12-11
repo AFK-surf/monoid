@@ -394,6 +394,10 @@ pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
   self.station_rows.homes.clear()
   self.station_rows.fits_checked.clear()
   self.station_rows.kept_by_ws.clear()
+  self.station_rows.choose_row_parts.clear()
+  self.station_rows.last_seen_kept.clear()
+  self.station_rows.last_seen_db_id = -1
+  self.station_rows.last_seen_gen = -1L
 }
 
 pub fn OverviewCache::reset_counters(self : OverviewCache) -> Unit {
@@ -443,6 +447,10 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   self.station_rows.homes.clear()
   self.station_rows.fits_checked.clear()
   self.station_rows.kept_by_ws.clear()
+  self.station_rows.choose_row_parts.clear()
+  self.station_rows.last_seen_kept.clear()
+  self.station_rows.last_seen_db_id = -1
+  self.station_rows.last_seen_gen = -1L
   for ws in self.new_chat_reads.keys() {
     match self.new_chat_reads.get(ws) {
       Some(m) => {
@@ -1163,28 +1171,42 @@ pub fn overview_changes_new_chat(cols : Array[String], delta : Option[OverviewDe
 }
 
 /// A narrow station view can use a stored projection only once the whole source was validated.
-fn ClientCore::overview_readable(self : ClientCore, station : String) -> Option[Bool] {
-  if !self.db.verified_tables.contains("station_fit") { return None }
+fn ClientCore::overview_readable_result(self : ClientCore, station : String) -> sql::SqlResult[Option[Bool]] {
+  if !self.db.verified_tables.contains("station_fit") { return sql::SqlResult::Ok(None) }
   match self.db.all("SELECT readable FROM station_fit WHERE address = ? AND shapes = ?",
     params=[base_codec::json_str(station), base_codec::json_str(store::OVERVIEW_FIT_KEY)]) {
-    sql::SqlResult::Ok(rows) if rows.length() == 1 => Some(sql::col_int(rows[0], 0) == 1)
-    _ => None
+    sql::SqlResult::Ok(rows) if rows.length() == 1 => sql::SqlResult::Ok(Some(sql::col_int(rows[0], 0) == 1))
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
 
-pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : String) -> Unit {
-  if !self.db.verified_tables.contains("station_fit") { return }
+fn ClientCore::overview_readable(self : ClientCore, station : String) -> Option[Bool] {
+  match self.overview_readable_result(station) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => None
+  }
+}
+
+pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : String) -> Bool {
+  if !self.db.verified_tables.contains("station_fit") { return true }
   let rows = match self.db.all("SELECT s.address,s.json FROM station s WHERE s.kind='overview' AND (?1='' OR substr(s.address,1,length(?1)+1)=?1||'/') AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?2)",
     params=[base_codec::json_str(workspace), base_codec::json_str(store::OVERVIEW_FIT_KEY)]) {
     sql::SqlResult::Ok(r) => r
-    _ => return
+    sql::SqlResult::Err(_) => return false
   }
+  let mut all_ok = true
   for r in rows {
     match base_codec::json_parse(sql::col_text(r, 1)) {
-      base_codec::JsonParseResult::Ok(v) => { let _ = keep_overview_fit(self.db, sql::col_text(r, 0), v) }
+      base_codec::JsonParseResult::Ok(v) => {
+        if keep_overview_fit(self.db, sql::col_text(r, 0), v) is sql::SqlResult::Err(_) {
+          all_ok = false
+        }
+      }
       _ => ()
     }
   }
+  all_ok
 }
 
 /// The most text of overview rows `OverviewCache::kept` holds: 6 MB of rows, which parse to about 66 MB. A
