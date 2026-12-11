@@ -227,6 +227,18 @@ fn ProfileDoor::submit(self : ProfileDoor, work : ProfileWork, ask : Option[host
   false
 }
 
+// Profile `id`'s check asked (the one way every `CheckAny` is: `profile_json` "" read from config.json): a borrowed
+// subscription's is asked of its host (accounts/index.ts `checkBorrowed`), never of this station's CLI, which holds no
+// login of it and would call it signed out. Whether it was taken.
+fn ProfileDoor::submit_check_any(self : ProfileDoor, id : String, profile_json : String, recheck : Bool, generation : String, prev_check_json : String, ask~ : Option[host_mesh::MemberAsk] = None, from~ : String = "") -> Bool {
+  let prof = if profile_json != "" { match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_null() } } else { profile_from_config(None, self.data, id).unwrap_or(base_codec::json_null()) }
+  if is_borrowed(prof) && field(prop(prof, "access"), "kind") == "subscription" { return self.submit_ask_host(id, true, ask) }
+  let (ticket, before) = self.tokens.begin_check(id)
+  if self.submit(CheckAny(id, profile_json, recheck, ticket, generation, prev_check_json), ask, from=from) { return true }
+  self.tokens.undo_check(id, before)
+  false
+}
+
 // The member a job named (0: none), taken: answered once.
 fn ProfileDoor::asker(self : ProfileDoor, token : Int64) -> Option[host_mesh::MemberAsk] {
   match self.asks.get(token) { Some(a) => { let _ = self.asks.remove(token); Some(a) }; None => None }
@@ -561,10 +573,7 @@ fn ProfileDoor::apply_interactive_login_finished_with(
       self.login_cooldown.clear(pid)
       let _ = self.kimi_backoff.remove(pid)
       if notify_share { notify_share_fn(pid) }
-      let (ticket, before) = self.tokens.begin_check(pid)
-      if !self.submit(CheckAny(pid, "", false, ticket, "", ""), None, from="profiles_member:564") {
-        self.tokens.undo_check(pid, before)
-      }
+      let _ = self.submit_check_any(pid, "", false, "", "", from="profiles_member:564")
     }
     None => ()
   }
@@ -635,8 +644,7 @@ fn ProfileDoor::after_sign_in(self : ProfileDoor, w : World, id : String) -> Uni
     // (a Claude subscription's sign-in as its own check reads it; any other as its runtime's: `CheckAny`)
     Some(p) if claude_subscription(p) && !(prop(p,"machine") is Bool(true)) => { let _ = self.check(w,id,home_of_profile(self.data,p),true,None) }
     Some(p) => {
-      let (t, before) = self.tokens.begin_check(id)
-      if !self.submit(CheckAny(id, base_codec::json_stringify(p), false, t, "", ""), None, from="profiles_member:638") { self.tokens.undo_check(id, before) }
+      let _ = self.submit_check_any(id, base_codec::json_stringify(p), false, "", "", from="profiles_member:638")
     }
     None => ()
   }
@@ -949,7 +957,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       self.apply_quota_reset_done(Some(w),db,owner,token,id,key,status,body_text,quota_text,notify_share)
     }
     QuotaChecked(token,id,text,ticket,login_gen) => {
-      self.release_borrowed_host_slot(token)
+      self.release_borrowed_host_slot(token); codex_renew_running(owner, id, text)
       let ask = self.asker(token)
       match self.tokens.quota_in_flight.get(id) {
         Some(t) if t == ticket => { let _ = self.tokens.quota_in_flight.remove(id) }
@@ -994,10 +1002,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
         } else if status == "refused" {
           let _ = self.kimi_backoff.remove(id)
           io_eprintln(w,"accounts: Kimi token renewal refused for " + id + ": " + safe_err)
-          let (ticket, before) = self.tokens.begin_check(id)
-          if !self.submit(CheckAny(id, "", false, ticket, "", prev_check_json_of(db, id)), None, from="profiles_member:999") {
-            self.tokens.undo_check(id, before)
-          }
+          let _ = self.submit_check_any(id, "", false, "", prev_check_json_of(db, id), from="profiles_member:999")
         } else {
           let prev_n = match self.kimi_backoff.get(id) { Some((n, _)) => n; None => 0 }
           let next_n = prev_n + 1
