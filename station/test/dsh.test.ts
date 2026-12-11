@@ -130,6 +130,7 @@ describe("the DeepSeek Harness driver", { concurrency: true }, () => {
       displayName: "OpenCode Go", api: "openai-completions", baseURL: "https://opencode.ai/zen/go/v1", apiKeyEnv: "STILLFAIL_DSH_KEY",
       models: [{ id: "m1", reasoningEfforts: { off: null, max: "max" } }], headers: { "x-opencode-session": `stillfail-${o.route}` }, reasoning: "max",
       compat: { supportsDeveloperRole: false },
+      retryPolicy: { mode: "normal", retryableCodes: ["EMPTY_RESPONSE", "MALFORMED_RESPONSE", "RATE_LIMIT", "SERVER", "STREAM_CLOSED", "TIMEOUT", "TRANSPORT"] },
     });
     assert.deepEqual(byId["agent-default-model"].config, { provider: "stillfail", model: "m1" });
     assert.deepEqual(byId["system-prompt"].config, { personaPrefix: "", personaSuffix: "be brief; {\u200b{not a variable}}" }, "no prompt variables: the instructions' braces broken");
@@ -390,7 +391,12 @@ describe("what a profile runs DeepSeek Harness on", () => {
     assert.deepEqual(profileEnv(deepseek, "dsh"), { DEEPSEEK_API_KEY: "sk" });
     const setup = dshSetup(dshRoute(deepseek), "deepseek-v4-pro", "medium", "", "/h", "r", "http://127.0.0.1:1/mcp");
     const byId = Object.fromEntries(setup.patch.map((p) => [p.id, p]));
-    assert.deepEqual(byId["llm-deepseek"].config, { apiKeyEnv: "DEEPSEEK_API_KEY", models: [{ id: "deepseek-v4-pro" }], reasoningEffort: "high" });
+    assert.deepEqual(byId["llm-deepseek"].config, {
+      apiKeyEnv: "DEEPSEEK_API_KEY",
+      models: [{ id: "deepseek-v4-pro" }],
+      reasoningEffort: "high",
+      retryPolicy: { mode: "normal", retryableCodes: ["EMPTY_RESPONSE", "MALFORMED_RESPONSE", "RATE_LIMIT", "SERVER", "STREAM_CLOSED", "TIMEOUT", "TRANSPORT"] },
+    });
     assert.deepEqual([setup.provider, setup.model, setup.effort], ["deepseek-official", "deepseek-v4-pro", "high"]);
 
     assert.deepEqual(dshRoute(profile({ kind: "api-provider", provider: "moonshotai", key: "k" })), { kind: "pi", name: "Kimi", api: "openai-completions", baseURL: "https://api.moonshot.ai/v1" });

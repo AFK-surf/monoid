@@ -145,7 +145,10 @@ test "replica-low-disk: an answer of accepting to a hello asked before a refusal
   c.hello_heard_accepts(low_peer, 2L, true)
   debug_assert(c.accepts.get(low_peer) == Some(true), "an answer to a hello asked after the refusal takes the station back")
   c.hello_heard_accepts(low_peer, 1L, false)
-  debug_assert(c.accepts.get(low_peer) == Some(false), "an answer of not accepting is taken whenever it was asked")
+  debug_assert(c.accepts.get(low_peer) == Some(true), "a stale answer of not accepting does not roll back a newer recovery")
+  c.next = 3L
+  c.hello_heard_accepts(low_peer, 3L, false)
+  debug_assert(c.accepts.get(low_peer) == Some(false), "a newer answer of not accepting marks the station not accepting")
 
   let _ = remove_tree_under_root(parent, data)
 }

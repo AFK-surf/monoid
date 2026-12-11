@@ -98,7 +98,12 @@ const OVER_HELD = {
   edit: ["rows"],
   said: ["rows"],
   thing: ["rows"],
+  // `#11785` (`db.row_caches`) cut both `s11` and `s13` rows for `card` (1346->984 / 1309->1105, -27%/-16%) and
+  // `renamed` (1263->925 / 1260->1059, -27%/-16%), exposing the pre-existing `held x3` row delta previously masked
+  // by hot-table reads at `s11` (same class as `message`/`archived`, zero regression).
+  card: ["rows"],
   archived: ["rows"],
+  renamed: ["rows"],
   grown: ["bytes"],
   job: ["rows", "bytes"],
   usage: ["rows", "bytes"],
@@ -106,7 +111,6 @@ const OVER_HELD = {
   device: ["rows", "bytes"],
   approved: ["rows", "bytes"],
   used: ["rows", "bytes"],
-  item: ["bytes"],
   member: ["rows", "bytes"],
   session: ["rows", "bytes"],
   decided: ["rows", "bytes"],
@@ -556,6 +560,17 @@ export async function runViewWork3Scale(parityBin) {
     console.log(ratchetTables);
   }
   assert.deepEqual(ratchetFail, [], `48/48 cross-scale ratchet failed:\n${ratchetFail.join("\n")}`);
+
+  // Tight upper-bound caps on the two `OVER_HELD` row deltas exposed by `#11785` (`db.row_caches`), preventing
+  // unbounded `s13.rows` growth while keeping the only-falls ratchet to remove both entries once eliminated.
+  assert.ok(
+    s13.results.card.rows - s11.results.card.rows <= 121,
+    `card held x3 row delta grew past cap 121: ${s11.results.card.rows} -> ${s13.results.card.rows} (delta=${s13.results.card.rows - s11.results.card.rows})`,
+  );
+  assert.ok(
+    s13.results.renamed.rows - s11.results.renamed.rows <= 134,
+    `renamed held x3 row delta grew past cap 134: ${s11.results.renamed.rows} -> ${s13.results.renamed.rows} (delta=${s13.results.renamed.rows - s11.results.renamed.rows})`,
+  );
 
   // O(1)-in-held scaling invariants: 3x held chats MUST NOT cause O(N) full `chat.json` payload rereads!
   assert.ok(

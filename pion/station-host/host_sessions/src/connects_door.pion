@@ -527,7 +527,7 @@ fn bind_single_in(db : sql_db::Db, owner : TurnOwner, data : String, cfg : base_
       }
     }
     // (pool.ts `pickProfile`: refused where no account it may run on serves its model)
-    match single_serves(data,cfg,run.runtime,bind,run.model) { Some(e) => return Err(e); None => () }
+    match single_serves(db,data,cfg,run.runtime,bind,run.model) { Some(e) => return Err(e); None => () }
     let wd = data + "/sessions/" + sanitize_path_segment(id) + "/" + sanitize_path_segment(key) + "/workspace"
     if !station_sys::mkdir_p(wd) { return Err("could not create the session's workspace") }
     let token = match station_sys::random_hex(32) { Ok(t) => t; Err(e) => return Err(e) }
@@ -556,7 +556,7 @@ fn bind_single_in(db : sql_db::Db, owner : TurnOwner, data : String, cfg : base_
 
 // pool.ts `pickProfile` for a single-session connect's new chat: of the enabled accounts running its runtime (those it
 // binds, where it binds some), none that does not turn its model off: why not, said as Node says it.
-fn single_serves(data : String, cfg : base_codec::Json, runtime : String, bind : base_codec::Json, model : Option[String]) -> Option[String] {
+fn single_serves(db : sql_db::Db, data : String, cfg : base_codec::Json, runtime : String, bind : base_codec::Json, model : Option[String]) -> Option[String] {
   let bound : Array[String] = []
   if field(bind,"profile") != "" { bound.push(field(bind,"profile")) }
   for p in string_items(prop(bind,"profiles")) { if !bound.contains(p) { bound.push(p) } }
@@ -567,7 +567,13 @@ fn single_serves(data : String, cfg : base_codec::Json, runtime : String, bind :
     if bound.length() > 0 && !bound.contains(id) { continue }
     let p = match parse_profile_config(cfg,data,id,runtime) { Ok(p) => p; Err(_) => continue }
     any = true
-    if !station_drivers::profile_refuses_model(p,model) { return None }
+    let live = live_catalog(db,p)
+    let serves = if live.allowed_models is Some(_) {
+      station_drivers::profile_serves_model(live,model)
+    } else {
+      !station_drivers::profile_refuses_model(live,model)
+    }
+    if serves { return None }
   }
   // (none at all of its runtime: the chat is made, and its first turn says what is missing, as before)
   if !any { return None }

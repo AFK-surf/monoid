@@ -95,7 +95,7 @@ fn connects_used_by(p : base_codec::Json, models : Array[base_codec::Json], conn
   let named = field(p,"model")
   // (the profile as config.ts normalizes it: the models it runs and its own default without the disabled ones, so one
   // whose every model is disabled serves no connect bound to none)
-  let base = station_drivers::Profile::{..station_drivers::Profile::default(field(p,"id"),station_drivers::runtime_kind_from_str(runtime),""),disabled_models:string_items(prop(p,"disabledModels"))}
+  let base = station_drivers::Profile::{..station_drivers::Profile::default(field(p,"id"),station_drivers::runtime_kind_from_str(runtime),""),disabled_models:string_items(prop(p,"disabledModels")),allowed_models:station_drivers::profile_allowed_models(p)}
   let runs : Array[String] = []
   for m in string_items(base_codec::json_arr(models)) { if !station_drivers::profile_model_disabled_for(base,runtime,m) { runs.push(m) } }
   let own = if named == "" || station_drivers::profile_model_disabled_for(base,runtime,named) { None } else { Some(named) }
@@ -239,7 +239,14 @@ fn profile_view_with(
     ("home",base_codec::json_str(dir)),("homeExists",base_codec::json_bool(exists_fn(dir))),("model",str_or_null(eff_model)),
     ("models",base_codec::json_arr(models)),("named",base_codec::json_arr(named)),
   ]
-  match prop(p,"disabledModels") { Arr(ms) if ms.length() > 0 => out.push(("disabledModels",base_codec::json_arr(ms))); _ => () }
+  if prop(prop(p,"share"),"policyUpgrade") is Bool(true) { out.push(("sharePolicyUpgrade",base_codec::json_bool(true))) }
+  if field(p,"modelPolicy") == "allowlist" {
+    out.push(("modelPolicy",base_codec::json_str("allowlist")))
+    let excluded = allowlist_view_models(p, check, resolved_profile_runtimes(p)).disabled_models
+    if excluded.length() > 0 { out.push(("disabledModels",strs_json(excluded))) }
+  } else {
+    match prop(p,"disabledModels") { Arr(ms) if ms.length() > 0 => out.push(("disabledModels",base_codec::json_arr(ms))); _ => () }
+  }
   if runtime == "acp" {
     match station_drivers::acp_spec(prop(p,"acp")) { Some(spec) => out.push(("acp",station_drivers::acp_spec_json(spec))); None => () }
   }

@@ -6,6 +6,7 @@ import "host_upkeep"
 import "http"
 import "sql_db"
 import "station_ops"
+import "station_sessions"
 
 // Remaining `/profiles/*` member routes (station/src/api/routes/accounts.ts):
 // - `POST /profiles` (new keyed profile with validation + credential probe, P1-3)
@@ -135,6 +136,7 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
     id,
     ask,
     overview,
+    catalog=station_sessions::check_allowed_models(stored_check_json(db, id)),
     on_agy_fast_reset_changed=Some(fn() -> Unit {
       match db.all("SELECT key FROM sessions WHERE profile=?1 AND runtime='agy' AND archived_at IS NULL", [base_codec::json_str(id)]) {
         Ok(rows) => {
@@ -150,7 +152,11 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
       // (accounts/index.ts `putProfile`: one turned on again is back from its login's cooldown, its allowance read anew)
       if !was_enabled && !(prop(next_prof, "enabled") is Bool(false)) {
         self.login_cooldown.clear(id)
-        let _ = self.submit_quota(id, next_prof, None)
+        if is_local_claude_setup_token(w, self.data, next_prof) {
+          let _ = self.token_quota(w, db, owner, id, false, None)
+        } else {
+          let _ = self.submit_quota(id, next_prof, None)
+        }
       }
       if field(next_prof,"runtime") == "acp" && (body_keys.contains("acp") || body_keys.contains("env") || body_keys.contains("home")) {
         match db.all("SELECT key FROM sessions WHERE profile=?1 AND runtime='acp' AND archived_at IS NULL", [base_codec::json_str(id)]) {
@@ -177,6 +183,7 @@ fn ProfileDoor::edit_profile_with(
   id : String,
   ask : host_mesh::MemberAsk,
   overview : () -> OverviewBuild,
+  catalog~ : Array[String] = [],
   on_agy_fast_reset_changed~ : Option[() -> Unit] = None,
   on_updated~ : Option[(Array[String], base_codec::Json) -> Unit] = None,
 ) -> Option[host_http::Reply] {
@@ -234,30 +241,20 @@ fn ProfileDoor::edit_profile_with(
       Err(e) => Some(said_json(if e.starts_with("unknown profile") { 404 } else { 500 }, e))
     }
   }
-  let allowed = ["name", "enabled", "priority", "workspaces", "withheld", "disabledModels", "models", "addModel", "maxConcurrentSessions", "newAccountProtection", "access", "contextDefault", "agyFastReset", "directQuota", "fast", "backgroundOnMessage", "claudeArtifacts", "env", "runtime", "home", "model", "acp"]
+  let allowed = ["name", "enabled", "priority", "workspaces", "withheld", "disabledModels", "allowedModels", "modelPolicy", "expectedPolicy", "models", "addModel", "addModels", "removeModels", "enableModels", "disableModels", "maxConcurrentSessions", "newAccountProtection", "access", "contextDefault", "agyFastReset", "directQuota", "fast", "backgroundOnMessage", "claudeArtifacts", "env", "runtime", "home", "model", "acp"]
   let patch : Map[String, base_codec::Json] = Map::new()
   let body_keys : Array[String] = []
   // (accounts/index.ts `putProfile`: one on the machine's login is the machine's: only which of its models are used,
   // and how it runs, are chosen here)
-  let machine_own = ["model", "models", "addModel", "disabledModels", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "agyFastReset", "contextDefault", "withheld", "workspaces"]
+  let machine_own = ["model", "models", "modelPolicy", "expectedPolicy", "allowedModels", "addModel", "disabledModels", "addModels", "removeModels", "enableModels", "disableModels", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "agyFastReset", "contextDefault", "withheld", "workspaces"]
   let on_machine = prop(existing, "machine") is Bool(true)
   for kv in body {
     body_keys.push(kv.0)
     if allowed.contains(kv.0) && (!on_machine || machine_own.contains(kv.0)) { patch.set(kv.0, kv.1) }
   }
-  let disabled_patch : Option[Option[Array[String]]] = match patch.get("disabledModels") {
-    None => None
-    Some(v) => match parse_disabled_models_patch(v) {
-      Ok(norm) => Some(norm)
-      Err(e) => return Some(said_json(400, e))
-    }
-  }
-  let add_model_one : String = match patch.get("addModel") {
-    Some(Str(s)) => {
-      let t = s.trim()
-      if t.length() > 200 { t.slice(0, 200) } else { t }
-    }
-    _ => ""
+  let model_patch = match parse_profile_model_patch(patch) {
+    Ok(v) => v
+    Err(e) => return Some(said_json(400, e))
   }
   match patch.get("runtime") {
     None | Some(Null) => ()
@@ -347,6 +344,7 @@ fn ProfileDoor::edit_profile_with(
               launch_denied = true
               return Err("ACP profile edit refused")
             }
+            if is_borrowed(p) { return Err("conflict:The shared profile changed. Retry the edit") }
             found = true
             // Explicit maxConcurrentSessions edit ALWAYS exits new-account protection (accounts/index.ts:964-974).
             let explicit_cap_edit = patch.contains("maxConcurrentSessions")
@@ -367,7 +365,7 @@ fn ProfileDoor::edit_profile_with(
               _ => ()
             }
             for pk in patch.keys() {
-              if pk == "env" || pk == "access" || pk == "disabledModels" || pk == "addModel" { continue }
+              if pk == "env" || pk == "access" || pk == "modelPolicy" || pk == "expectedPolicy" || PROFILE_MODEL_FIELDS.contains(pk) { continue }
               let v = patch[pk]
               // (a model or home given blank or not as a string is none: the existing one's for a home)
               if pk == "model" || pk == "home" || pk == "runtime" {
@@ -394,30 +392,9 @@ fn ProfileDoor::edit_profile_with(
               if (pk == "backgroundOnMessage" || pk == "claudeArtifacts") && v is Bool(true) { continue }
               merged.push((pk, v))
             }
-            if add_model_one != "" {
-              let ms = match base_codec::json_obj_get(merged, "models") { Some(Arr(xs)) => string_items(base_codec::json_arr(xs)); _ => [] }
-              if !model_in_list(ms, add_model_one) { ms.push(add_model_one) }
-              let arr : Array[base_codec::Json] = []
-              for m in ms { arr.push(base_codec::json_str(m)) }
-              base_codec::json_obj_set(merged, "models", base_codec::json_arr(arr))
-            }
-            let cur_disabled : Array[String] = match disabled_patch {
-              Some(Some(ds)) => ds.copy()
-              Some(None) => []
-              None => string_items(prop(p, "disabledModels"))
-            }
-            let final_disabled : Array[base_codec::Json] = []
-            for d in cur_disabled {
-              if add_model_one != "" && station_common::ascii_lower(d) == station_common::ascii_lower(add_model_one) { continue }
-              final_disabled.push(base_codec::json_str(d))
-            }
-            if final_disabled.length() > 0 {
-              base_codec::json_obj_set(merged, "disabledModels", base_codec::json_arr(final_disabled))
-            } else {
-              let kept_m : Array[(String, base_codec::Json)] = []
-              for kv in merged { if kv.0 != "disabledModels" { kept_m.push(kv) } }
-              merged.truncate(0)
-              for kv in kept_m { merged.push(kv) }
+            match apply_profile_model_patch(merged, p, model_patch, patch, catalog) {
+              Ok(_) => ()
+              Err(e) => return Err(e)
             }
             match env_patch {
               Some(evs) => {
@@ -556,6 +533,8 @@ fn ProfileDoor::edit_profile_with(
     Err(e) => {
       if launch_denied {
         Some(acp_profile_refusal(words,403,"station.profile.acpManagersOnly"))
+      } else if e.starts_with("conflict:") {
+        Some(said_json(409, e.slice(9, e.length())))
       } else if e.starts_with("bad:") {
         Some(said_json(400, e.slice(4, e.length())))
       } else {

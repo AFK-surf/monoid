@@ -108,7 +108,8 @@ pub struct CommaBridge {
   pub index_fast : AtomicInt
   pub index_usage : AtomicInt
   // What moved of the chats, not yet taken by the keeper (`take_moved`): each a JSON object `{ws, station, threads,
-  // sessions}`, `{ws, station, whole: true}` (any chat of that station) or `{all: true}` (any chat of any station).
+  // sessions}`, `{ws, station, whole: true}` (any chat of that station) or `{all: true}` (any chat of any station);
+  // another station's with `usage: true` when its spending changed too.
   index_moved : Mutex[Array[String]]
   // How many times what moved here was told by key since the sessions actor last looked (`take_keyed`).
   pub index_keyed : AtomicInt
@@ -221,8 +222,20 @@ let INDEX_MOVED_MOST : Int = 256
 fn CommaBridge::keep_moved(self : CommaBridge, said : base_codec::Json) -> Unit {
   let m = self.index_moved.lock()
   if m.length() >= INDEX_MOVED_MOST {
+    // (any chat moved; the stations whose spending changed are still said, each once: a build of every chat reads no
+    // station's usage)
+    let spent : Array[String] = []
+    let keep = fn(x : base_codec::Json) -> Unit {
+      if base_codec::json_get(x, "usage") is Some(base_codec::Json::Bool(true)) {
+        let one = base_codec::json_stringify(base_codec::json_obj([("ws", base_codec::json_get(x, "ws").unwrap_or(base_codec::json_str(""))), ("station", base_codec::json_get(x, "station").unwrap_or(base_codec::json_str(""))), ("threads", base_codec::json_arr([])), ("sessions", base_codec::json_arr([])), ("usage", base_codec::json_bool(true))]))
+        if !spent.contains(one) { spent.push(one) }
+      }
+    }
+    for t in m { match base_codec::json_parse(t) { Ok(x) => keep(x); Err(_) => () } }
+    keep(said)
     m.clear()
     m.push(base_codec::json_stringify(base_codec::json_obj([("all", base_codec::json_bool(true))])))
+    for one in spent { m.push(one) }
   } else {
     m.push(base_codec::json_stringify(said))
   }
@@ -284,8 +297,9 @@ pub fn CommaBridge::nudge_all(self : CommaBridge) -> Unit {
 }
 
 // Another station's `comma.changed` in workspace `ws`: what moved of its chats (`threads`, `sessions`), or (neither
-// said, a station from before) any chat of it, kept and told the keeper together: a `Changed` with nothing kept builds
-// nothing, so nothing else sends it (as `nudge_rows` and `nudge_all` for this station's own).
+// said, a station from before) any chat of it, and whether its spending changed (`usage`; a station from before says
+// nothing of it), kept and told the keeper together: a `Changed` with nothing kept builds nothing, so nothing else
+// sends it (as `nudge_rows` and `nudge_all` for this station's own).
 pub fn CommaBridge::changed_there(self : CommaBridge, ws : String, station : String, request : base_codec::Json) -> Unit {
   if self.index_kept.load() == 0 {
     return
@@ -329,6 +343,9 @@ fn CommaBridge::moved_there(self : CommaBridge, ws : String, station : String, r
     fields.push(("sessions", base_codec::json_arr(sessions)))
   } else {
     fields.push(("whole", base_codec::json_bool(true)))
+  }
+  if base_codec::json_get(request, "usage") is Some(base_codec::Json::Bool(true)) {
+    fields.push(("usage", base_codec::json_bool(true)))
   }
   self.keep_moved(base_codec::json_obj(fields))
 }

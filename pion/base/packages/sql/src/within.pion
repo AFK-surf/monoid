@@ -54,6 +54,7 @@ fn Sql::rolled_back(self : Sql) -> Unit {
   self.any_table_gen += 1L
   self.occupied = None
   self.row_caches.clear()
+  self.list_caches.clear()
 }
 
 /// One read under budget `b` (inside a transaction of the caller's too: SQLite never rolls a transaction back for an

@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "effect"
+import "i18n"
 import "protocol"
 import "sql"
 import "sqlite_shell"
@@ -25,7 +26,9 @@ fn pl_overview(n : String) -> String {
     ("profiles", base_codec::json_arr([base_codec::json_obj([
       ("id", base_codec::json_str("p-" + n)), ("name", base_codec::json_str("Claude " + n)), ("runtime", base_codec::json_str("claude")),
       ("email", base_codec::json_str(n + "@example.com")), ("enabled", base_codec::json_bool(true)), ("serves", base_codec::json_bool(true)),
-      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])), ("env", base_codec::json_arr([])),
+      ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str("")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
     ])])),
     ("connects", base_codec::json_arr([])),
     ("machineLogins", base_codec::json_arr([base_codec::json_obj([
@@ -129,6 +132,11 @@ test "past a downgrade's boundary, a station not confirmed again is in no list n
   pl_must(!wrows.contains(PL_ST2) && !wlogins.contains(PL_ST2), "nor in a window")
   let detail = pl_value(core.evaluate_view_topic(0L, protocol::Topic::{ name: "profileDetail", params: [("scope", base_codec::json_str(OPS_WS)), ("station", base_codec::json_str(PL_ST2)), ("id", base_codec::json_str("p-2"))] }), "its account's page")
   pl_must(pl_text(detail, "state") == "notReady" && base_codec::json_get(detail, "profile").is_none(), "its account's page says nothing of it")
+  let models = protocol::Topic::{ name: "profileModels", params: [("scope", base_codec::json_str(OPS_WS)), ("station", base_codec::json_str(PL_ST2)), ("id", base_codec::json_str("p-2"))] }
+  match core.evaluate_view_topic(1L, models) {
+    Some(protocol::CoreEvent::Waiting(id)) => pl_must(id == 1L, "the subscription id is kept")
+    _ => panic("the model catalog waits for its own station")
+  }
   // (nothing made meanwhile: the station not confirmed is never kept as unreadable)
   rt.advance(10)
   let _ = rt.run_ready()
@@ -233,5 +241,27 @@ test "pw_profiles_whole and pw_profiles_window compute reauthText and reauthShor
   pl_must(reauth_of(win_after) == "需重新登录", "window after: " + reauth_of(win_after))
   pl_must(short_of(whole_after) == "需重新登录", "whole short after: " + short_of(whole_after))
   pl_must(short_of(win_after) == "需重新登录", "window short after: " + short_of(win_after))
+  core.stop()
+}
+
+test "profile models committed in the overview refresh the account detail before its index rebuilds" {
+  let rt = effect::Runtime::new()
+  let core = pl_open(rt)
+  let topic = protocol::Topic::{ name: "profileDetail", params: [("scope", base_codec::json_str(OPS_WS)), ("station", base_codec::json_str(PL_ST2)), ("id", base_codec::json_str("p-2"))] }
+  let indexed = match store::pc_profile_raw(core.db, PL_ST2, "p-2") {
+    sql::SqlResult::Ok(Some(raw)) => raw
+    _ => panic("the account index has the old profile")
+  }
+  pl_must(!indexed.contains("\"m2\""), "the old profile has no second model")
+  let stmt = "UPDATE station SET json = json_set(json, '$.profiles[0].models', json(?), '$.profiles[0].disabledModels', json(?), '$.profiles[0].check', json(?)) WHERE kind = 'overview' AND address = ?"
+  match core.db.run(stmt, params=[base_codec::json_str("[\"m1\"]"), base_codec::json_str("[\"m2\"]"), base_codec::json_str("{\"state\":\"ok\",\"models\":[\"m1\",\"m2\"]}"), base_codec::json_str(PL_ST2)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let detail = pl_value(core.evaluate_view_topic(2L, topic), "after the overview commit")
+  let profile = base_codec::json_get(detail, "profile").unwrap_or(base_codec::Json::Null)
+  let want = i18n::tr(core.lang, "core-views.present.profile.models_enabled", args=[("enabled", "1"), ("total", "2")])
+  let got = pl_text(profile, "modelsText")
+  pl_must(got == want, "the detail uses the committed enabled count before another turn: " + base_codec::json_stringify(detail))
   core.stop()
 }

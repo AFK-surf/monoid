@@ -36,7 +36,7 @@ import { askOf, decisionTransport, firstDecisionModel } from "./model-tiers.ts";
 import { chooseNew, visibilityOf, type NewChoice } from "./visibility.ts";
 import type { Capability } from "./decision.ts";
 import { recordTracePayload, type Traces } from "../mesh/traces.ts";
-import { RUNTIME_KINDS, type AgentDriver, type AgentSession, type RuntimeKind } from "../agents/runtime.ts";
+import { RUNTIME_KINDS, type AgentDriver, type AgentSession, type RuntimeEvent, type RuntimeKind } from "../agents/runtime.ts";
 import { billedPerUse, servedAt, servedBy } from "../agents/profiles.ts";
 import { latest as latestNote } from "../agents/migrations.ts";
 import { formatWorkspaceProjectsDelta, hasProposalMarker, type ProjectsToldState } from "./projects.ts";
@@ -1434,6 +1434,7 @@ export class Hub {
     let claimedPath: string | null = null;
     let preserveClaimedOnDisk = false;
     let corruptClaimed = false;
+    let hasSnapshot = false;
     const supersededDeadClaims = discovered?.supersededDeadClaims ?? [];
     const handedOverByLauncher = this.options.handedOver?.() === true;
     this.nonUpdateRestart = discovered === null && !handedOverByLauncher;
@@ -1478,6 +1479,7 @@ export class Hub {
             log.info("hub", "reading the handover file", { bytes, source: discovered.winner });
             if (bytes > HANDOVER_MAX_BYTES) log.warn("hub", "the handover file is over what a Pion station writes", { bytes, most: HANDOVER_MAX_BYTES });
             handed = JSON.parse(text);
+            hasSnapshot = true;
             if (Array.isArray(handed.keptSends)) this.keepSendsNow(handed.keptSends);
           } catch (error) {
             corruptClaimed = true;
@@ -1517,8 +1519,9 @@ export class Hub {
       if (taken.has(row.key)) continue;
       const runtime = runtimeNamed(row.runtime);
       // Claude's and dsh's runner is the session's own (an idle one is taken up too); codex sessions share their
-      // profile's host, which its driver finds, for a turn that was running.
-      if (!runtime || (runtime !== "codex" ? !runners.has(runnerId(runtime, row.key)) : !row.running)) continue;
+      // profile's host, which its driver finds, for a turn that was running. When a valid handover snapshot was read,
+      // a running Codex session omitted from `handed.sessions` (e.g. mid-switch) is left for `recover()` on its new config.
+      if (!runtime || (runtime !== "codex" ? !runners.has(runnerId(runtime, row.key)) : !row.running || hasSnapshot)) continue;
       // Its latest turn alone: every one it had read for it, the main thread took 254 ms for many on a station (2026-11-03).
       const turn = row.running ? (this.store.latestTurn(row.key) ?? undefined) : undefined;
       const snap: Snapshot = {
@@ -1588,9 +1591,52 @@ export class Hub {
         log.warn("hub", "session handed over is gone", { session: snap.key });
         continue;
       }
+      const latestTurn = snap.turn || (snap.agent !== null && row.running) ? this.store.latestTurn(row.key) : null;
+      const snapTurnOpen = latestTurn !== null && snap.turn !== null && latestTurn.id === snap.turn.id && latestTurn.summary.endedAt === null;
+      const staleIdleWarmSnap = snap.agent !== null && snap.turn === null && row.running && latestTurn !== null && latestTurn.summary.endedAt === null;
+      if ((snap.turn !== null && !snapTurnOpen) || staleIdleWarmSnap) {
+        // Stale handover snapshot (snap.turn already ended in DB, e.g. replaying an older claim after a newer turn
+        // or runtime switch): discard the untrusted snapshot (including old runtime/driver/actor fields) and adopt
+        // via the existing snapshotless recovery path using the DB's current runtime and open turn, preserving only
+        // session-level pending notices.
+        const currentRuntime = runtimeNamed(row.runtime);
+        if (!currentRuntime) continue;
+        const liveTurn = row.running ? latestTurn : null;
+        const hasLiveTurn = liveTurn !== null && liveTurn.summary.endedAt === null;
+        const hasRunner =
+          currentRuntime !== "codex"
+            ? runners.has(runnerId(currentRuntime, row.key))
+            : row.running && hasLiveTurn && row.runtimeSessionId !== null;
+        if (!hasRunner && snap.notices.length === 0) continue;
+        const freshSnap: Snapshot = {
+          key: row.key,
+          runtime: currentRuntime,
+          agent: null,
+          turn:
+            hasRunner && hasLiveTurn
+              ? {
+                  id: liveTurn.id,
+                  authRetried: liveTurn.summary.kind === "auth_retry",
+                  codexRetried: liveTurn.summary.kind === "codex_retry",
+                  by: { profile: null, person: null, thread: null },
+                  declared: liveTurn.summary.declared,
+                  wait: liveTurn.summary.waitSeconds,
+                }
+              : null,
+          workingFor: [],
+          notices: snap.notices,
+          waitingMs: null,
+          waitingSeconds: 0,
+          nudges: 0,
+          stopRequested: false,
+          idleMs: Math.max(0, this.now() - row.lastActiveAt),
+        };
+        await this.adoptOne(row, freshSnap, hasRunner);
+        continue;
+      }
       // One handed over with no agent whose runner is left running (the Pion station host keeps no driver state to hand
       // on) is taken up as one found after a crash, its runner's output read again: never ended as nobody's.
-      const left = snap.agent === null && (snap.runtime !== "codex" ? runners.has(runnerId(snap.runtime, row.key)) : row.running);
+      const left = snap.agent === null && (snap.runtime !== "codex" ? runners.has(runnerId(snap.runtime, row.key)) : row.running && snap.turn !== null);
       await this.adoptOne(row, snap, snap.agent !== null || left);
     }
   }
@@ -1604,9 +1650,20 @@ export class Hub {
       log.warn("hub", "session handed over could not be taken up; it resumes the usual way", { session: row.key, error: (error as Error).message });
       return;
     }
+    const stopTargetOpen = Boolean(
+      snap.stopRequested &&
+        snap.turn &&
+        (() => {
+          const latest = this.store.latestTurn(row.key);
+          return latest !== null && latest.id === snap.turn.id && latest.summary.endedAt === null;
+        })(),
+    );
+
     // Its process runs on the profile it was started on (the one its runtime session last ran on), which the session may
     // have been moved off since: taken up there, not moved, it moves before its next turn (actor.ts `ensureAgent`).
     const ranOn = (row.runtimeSessionId ? this.store.ranOn(row.key, row.runtimeSessionId) : null) ?? row.profile;
+    let queuedTurnEnd = false;
+    let queuedClosed = false;
     let agent: AgentSession | null = null;
     if (withProcess) {
       const generation = actor.nextGeneration();
@@ -1628,7 +1685,13 @@ export class Hub {
         // only the store knows which thread of the app-server's it is. Not for the others: their own output says whether
         // their session was open, and an id given here would take one stuck before it opened as open, own-process.ts)
         const resume = snap.agent === null && (snap.runtime === "codex" || snap.runtime === "acp") && row.runtimeSessionId ? { resume: row.runtimeSessionId } : {};
-        agent = await driver.adopt({ ...options, ...resume, router, taking: this.options.taking }, snap.agent, actor.listener(generation));
+        const rawListener = actor.listener(generation);
+        const listener = (event: RuntimeEvent) => {
+          if (event.type === "turnEnded") queuedTurnEnd = true;
+          if (event.type === "closed") queuedClosed = true;
+          rawListener(event);
+        };
+        agent = await driver.adopt({ ...options, ...resume, router, taking: this.options.taking }, snap.agent, listener);
       } catch (error) {
         actor.cancelAdopt(generation);
         log.warn("hub", "a session's runtime could not be taken up; it resumes the usual way", { session: row.key, error: (error as Error).message });
@@ -1636,10 +1699,63 @@ export class Hub {
       if (!agent) actor.cancelAdopt(generation);
       this.options.taking?.();
     }
-    // Its runtime not taken up: a turn it had is resumed the usual way (recover).
-    if (withProcess && !agent) return;
+    // A stop-requested turn whose runner already exited (or returned an idle session with no queued terminal event)
+    // before adoption must finish stopped here instead of being left open or stuck running — only when the exact
+    // snap.turn.id is still the open turn.
+    const idleStopTarget = agent !== null && stopTargetOpen && !agent.busy() && !queuedTurnEnd;
+    if ((!agent || idleStopTarget) && snap.stopRequested && snap.turn) {
+      if (stopTargetOpen) {
+        this.store.endTurn(snap.turn.id, "aborted", "other: stopped", null, null);
+        this.store.setRunning(row.key, false);
+        const said = code("station.notice.stopped", {});
+        await postNotice(this.deps, row.key, render(said), null, null, undefined, undefined, said);
+        this.adopted.add(row.key);
+        const adoptAgent = queuedClosed ? null : agent;
+        await actor.adopt({ ...snap, turn: null, stopRequested: false }, adoptAgent, ranOn);
+        if (adoptAgent) this.idleNow(row.key);
+        this.options.taking?.();
+        log.info("hub", "stopped session finalized without active turn during handover", { session: row.key, turn: snap.turn.id, withAgent: adoptAgent !== null });
+        this.syncActiveSlots(row.key);
+        this.modelServerChange(row.key);
+        if (snap.notices.length > 0) void actor.release();
+        return;
+      }
+      if (withProcess) return;
+      return;
+    }
+    // Its runtime not taken up: a turn it had is resumed the usual way (recover), while preserving any session-level
+    // pending notices independently of process adoption (never marking the session adopted).
+    if (withProcess && !agent) {
+      if (snap.notices.length > 0) {
+        await actor.adopt(
+          {
+            key: row.key,
+            runtime: snap.runtime,
+            agent: null,
+            turn: null,
+            workingFor: [],
+            notices: snap.notices,
+            waitingMs: null,
+            waitingSeconds: 0,
+            nudges: 0,
+            stopRequested: false,
+            idleMs: Math.max(0, this.now() - row.lastActiveAt),
+          },
+          null,
+          ranOn,
+        );
+        this.options.taking?.();
+        this.syncActiveSlots(row.key);
+        this.modelServerChange(row.key);
+        if (!row.running) void actor.release();
+      }
+      return;
+    }
     // (taken up whole before its idle time is looked at: `idleNow`)
     await actor.adopt(snap, agent, ranOn);
+    if (agent && stopTargetOpen && agent.busy()) {
+      void agent.abort().catch(() => {});
+    }
     this.options.taking?.();
     log.info("hub", "session taken up from the previous station", { session: row.key, withAgent: agent !== null });
     if (agent) {
@@ -1648,7 +1764,7 @@ export class Hub {
     }
     this.syncActiveSlots(row.key);
     this.modelServerChange(row.key);
-    if (snap.notices.length > 0) void actor.release();
+    if (snap.notices.length > 0 && (!row.running || agent !== null)) void actor.release();
   }
 
   // ── messages in ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2341,9 +2457,13 @@ export class Hub {
 
   /// After a restart: resume cut-off turns (those not taken up with their runtime), then deliver whatever is still
   /// pending. On a non-update restart (no handover.json), cut-off turns are ended cleanly and await manual resume
-  /// instead of auto-spawning every runtime process at once.
+  /// instead of auto-spawning every runtime process at once, unless the station is set to take them up after a crash
+  /// (`resumeAfterCrash`): then each turn under way that said no state and asks nothing is taken up, once: one cut off
+  /// again as it went on (a crash it may bring on itself) is left for a person, so a crash loop never runs on by itself
+  /// (store.ts `crashResumable`).
   recover() {
     const manualResume = this.nonUpdateRestart;
+    const resumeAfterCrash = manualResume && this.config().resumeAfterCrash;
     this.nonUpdateRestart = false;
     // Those a restart before cut off that nobody took up or let be since are offered again (a second restart lost
     // them while they were kept in memory alone).
@@ -2360,7 +2480,7 @@ export class Hub {
     for (const row of running) {
       // Taken up from the previous station: its turn runs on.
       if (this.adopted.has(row.key) || !this.online(row)) continue;
-      if (manualResume) {
+      if (manualResume && !(resumeAfterCrash && this.store.crashResumable(row.key))) {
         log.info("hub", "turn cut off by non-update restart; awaiting manual resume", { session: row.key });
         void this.actor(row).cutOffByRestart().then((interrupted) => {
           if (!interrupted) return;

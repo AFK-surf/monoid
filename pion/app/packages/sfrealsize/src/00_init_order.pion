@@ -659,6 +659,15 @@ let init_c_otherpresets__others : Unit = {
   put_changes(asked, "others", messages)
 }
 
+// origin: c_pick__modelToggle.mbt (client/core-ts/test/real-size-app.ts)
+let init_c_pick__modelToggle : Unit = {
+  let asked =
+  #|{"topic":"pick","station":"ws/maple","of":"new"}
+  let messages =
+  #|[[{"path":["options",1,"ids"],"set":["claude-opus-5-5"]},{"path":["options",1,"runtimes"],"set":["claude","devin"]},{"path":["options",1,"usualMost"],"set":"CC / Devin · Extra high"},{"path":["options",1,"usualText"],"set":"CC / Devin · Extra high"}]]
+  put_changes(asked, "modelToggle", messages)
+}
+
 // origin: c_presets__preset.mbt:4:1:9:49
 let init_c_presets__preset : Unit = {
   let asked =
@@ -693,6 +702,15 @@ let init_c_profile_key__quota : Unit = {
   let messages =
   #|[[{"path":["profile","quota","time","checkedAt","ago"],"set":"刚刚"},{"path":["profile","quota","windows",0,"left"],"set":96}]]
   put_changes(asked, "quota", messages)
+}
+
+// origin: c_profilemodels__modelToggle.mbt (client/core-ts/test/real-size-app.ts)
+let init_c_profilemodels__modelToggle : Unit = {
+  let asked =
+  #|{"topic":"profileModels","scope":"ws","station":"ws/maple","id":"openrouter-maple-0"}
+  let messages =
+  #|[[{"path":["enabledCount"],"set":7},{"path":["items"],"key":["id"],"patch":"anthropic/claude-opus-5-5","ops":[{"path":["disabled"],"set":true}]}]]
+  put_changes(asked, "modelToggle", messages)
 }
 
 // origin: c_profiles__down.mbt:4:1:9:48
@@ -875,6 +893,15 @@ let init_c_station__machine : Unit = {
   put_changes(asked, "machine", messages)
 }
 
+// origin: c_station__modelToggle.mbt (client/core-ts/test/real-size-app.ts)
+let init_c_station__modelToggle : Unit = {
+  let asked =
+  #|{"topic":"station","scope":"ws","station":"ws/maple"}
+  let messages =
+  #|[[{"path":["overview","profiles",7,"available",0],"set":"openai/gpt-6"},{"path":["overview","profiles",7,"available",1],"set":"google/gemini-4-pro"},{"path":["overview","profiles",7,"available",2],"set":"google/gemini-4-flash"},{"path":["overview","profiles",7,"available",3],"set":"moonshotai/kimi-k3"},{"path":["overview","profiles",7,"available",4],"set":"z-ai/glm-5"},{"path":["overview","profiles",7,"available",5],"set":"qwen/qwen4-coder"},{"path":["overview","profiles",7,"available",6],"set":"deepseek/deepseek-v4-1"},{"path":["overview","profiles",7,"available",7],"set":"x-ai/grok-5"},{"path":["overview","profiles",7,"available",8],"set":"anthropic/claude-opus-5-5"},{"path":["overview","profiles",7,"disabledModels"],"append":["anthropic/claude-opus-5-5"]},{"path":["overview","profiles",7,"modelsText"],"set":"7 / 9 个模型"},{"path":["runtimes",0,"models"],"set":["claude-fable-1","claude-haiku-4-5","claude-opus-5","claude-opus-5-5","claude-sonnet-4-5","claude-sonnet-5","deepseek-v3.2","deepseek-v4","deepseek-v4-1","deepseek-v4-1-flash","deepseek-v4-reasoner","deepseek/deepseek-v4-1","google/gemini-4-flash","google/gemini-4-pro","moonshotai/kimi-k3","openai/gpt-6","qwen/qwen4-coder","z-ai/glm-5"]},{"path":["runtimes",1,"models"],"set":["deepseek/deepseek-v4-1","google/gemini-4-flash","google/gemini-4-pro","gpt-5.5","gpt-5.5-codex","gpt-5.5-mini","gpt-5.5-pro","gpt-6","gpt-6-astra","gpt-6-codex","gpt-6-mini","moonshotai/kimi-k3","openai/gpt-6","qwen/qwen4-coder","z-ai/glm-5"]}]]
+  put_changes(asked, "modelToggle", messages)
+}
+
 // origin: c_station__off.mbt:4:1:9:46
 let init_c_station__off : Unit = {
   let asked =
@@ -999,6 +1026,15 @@ let init_c_stationpart_machinelogins__machine : Unit = {
   let messages =
   #|[[{"path":[0,"quota","time","checkedAt","ago"],"set":"刚刚"},{"path":[0,"quota","windows",0,"left"],"set":37}]]
   put_changes(asked, "machine", messages)
+}
+
+// origin: c_stationpart_profiles__modelToggle.mbt (client/core-ts/test/real-size-app.ts)
+let init_c_stationpart_profiles__modelToggle : Unit = {
+  let asked =
+  #|{"topic":"stationPart","scope":"ws","station":"ws/maple","part":"profiles"}
+  let messages =
+  #|[[{"path":[7,"available",0],"set":"openai/gpt-6"},{"path":[7,"available",1],"set":"google/gemini-4-pro"},{"path":[7,"available",2],"set":"google/gemini-4-flash"},{"path":[7,"available",3],"set":"moonshotai/kimi-k3"},{"path":[7,"available",4],"set":"z-ai/glm-5"},{"path":[7,"available",5],"set":"qwen/qwen4-coder"},{"path":[7,"available",6],"set":"deepseek/deepseek-v4-1"},{"path":[7,"available",7],"set":"x-ai/grok-5"},{"path":[7,"available",8],"set":"anthropic/claude-opus-5-5"},{"path":[7,"disabledModels"],"append":["anthropic/claude-opus-5-5"]},{"path":[7,"models"],"set":["openai/gpt-6","google/gemini-4-pro","google/gemini-4-flash","moonshotai/kimi-k3","z-ai/glm-5","qwen/qwen4-coder","deepseek/deepseek-v4-1"]},{"path":[7,"modelsText"],"set":"7 / 9 个模型"}]]
+  put_changes(asked, "modelToggle", messages)
 }
 
 // origin: c_stationpart_profiles__quota.mbt:4:1:9:61
@@ -1715,6 +1751,15 @@ let init_v_profile_key : Unit = {
   #|{"topic":"profile","scope":"ws","key":"sub:codex:me@x.com"}
   let value =
   #|{"key":"sub:codex:me@x.com","group":"chatgpt","groupTitle":"ChatGPT 订阅","station":"ws/maple","profile":{"id":"codex-maple-0","name":"左子健 的 ChatGPT Pro","email":"me@x.com","runtime":"codex","access":{"kind":"subscription"},"usedBy":["k-maple-21","k-maple-32","k-maple-43","k-maple-54"],"check":{"detail":"可用 · ChatGPT Pro · me@x.com"},"checkText":"可用","checkTone":"green","group":"chatgpt","quota":{"state":"ok","windows":[{"label":"5 小时","mark":"5H","left":100,"level":"ok","refills":"1 小时 33 分钟后刷新"},{"label":"每周","mark":"W","left":95,"level":"ok","refills":"2 天 11 小时后刷新"}],"creditsText":"120 积分","resetCount":0,"resets":[],"time":{"checkedAt":{"ago":"6 分钟前"}}},"usesText":"","kindText":"订阅账号","planText":"Pro 200"},"title":"me@x.com","usable":true,"look":false,"where":"Maple、Ash 可用","stations":[{"id":"maple","name":"Maple","online":true,"acceptAutoChats":true,"tasksOnly":false},{"id":"willow","name":"Willow","online":true,"acceptAutoChats":false,"tasksOnly":false},{"id":"studio","name":"Studio","online":true,"acceptAutoChats":false,"tasksOnly":false},{"id":"cedar","name":"Cedar","online":true,"acceptAutoChats":false,"tasksOnly":false},{"id":"ash","name":"Ash","online":false,"acceptAutoChats":false,"tasksOnly":false}],"members":[{"station":"ws/maple","stationId":"maple","title":"Maple","online":true,"profileId":"codex-maple-0","role":"host","about":"在此 station 登录，借给 Willow、Studio、Cedar","usable":true,"checkTone":"green"},{"station":"ws/ash","stationId":"ash","title":"Ash","online":false,"profileId":"codex-ash-0","role":"host","about":"在此 station 登录，借给 Maple、Willow、Studio","usable":false,"checkTone":"green"}],"places":[{"station":"ws/maple","stationName":"Maple","profileId":"codex-maple-0","online":true,"usable":true,"sourceName":""},{"station":"ws/willow","stationName":"Willow","profileId":"","online":true,"usable":false,"sourceName":"Maple","state":{"text":"等待同步","tone":"neutral"}},{"station":"ws/studio","stationName":"Studio","profileId":"","online":true,"usable":false,"sourceName":"Maple","state":{"text":"等待同步","tone":"neutral"}},{"station":"ws/cedar","stationName":"Cedar","profileId":"","online":true,"usable":false,"sourceName":"Maple","state":{"text":"等待同步","tone":"neutral"}},{"station":"ws/ash","stationName":"Ash","profileId":"codex-ash-0","online":false,"usable":false,"sourceName":""}]}
+  put(asked, value)
+}
+
+// origin: v_profilemodels.mbt (client/core-ts/test/real-size-app.ts)
+let init_v_profilemodels : Unit = {
+  let asked =
+  #|{"topic":"profileModels","scope":"ws","station":"ws/maple","id":"openrouter-maple-0"}
+  let value =
+  #|{"state":"fresh","items":[{"id":"anthropic/claude-opus-5-5","name":"Opus 5.5","maker":"anthropic","series":"Opus","named":true,"added":false,"disabled":false,"saving":false},{"id":"deepseek/deepseek-v4-1","name":"DeepSeek V4.1","maker":"deepseek","series":"DeepSeek","named":true,"added":true,"disabled":false,"saving":false},{"id":"z-ai/glm-5","name":"GLM-5","maker":"zhipu","series":"GLM","named":false,"added":false,"disabled":false,"saving":false},{"id":"openai/gpt-6","name":"GPT-6","maker":"openai","series":"GPT","named":true,"added":false,"disabled":false,"saving":false},{"id":"google/gemini-4-flash","name":"Gemini 4 Flash","maker":"gemini","series":"Gemini","named":true,"added":false,"disabled":false,"saving":false},{"id":"google/gemini-4-pro","name":"Gemini 4 Pro","maker":"gemini","series":"Gemini","named":true,"added":false,"disabled":false,"saving":false},{"id":"x-ai/grok-5","name":"Grok 5","maker":"xai","series":"Grok","named":false,"added":false,"disabled":true,"saving":false},{"id":"moonshotai/kimi-k3","name":"Kimi K3","maker":"kimi","series":"Kimi","named":false,"added":false,"disabled":false,"saving":false},{"id":"qwen/qwen4-coder","name":"Qwen4 Coder","maker":"qwen","series":"Qwen","named":false,"added":false,"disabled":false,"saving":false}],"enabledCount":8,"totalCount":9,"hasMore":false,"profileModelDelta":false,"profileDisabledModels":true,"modelsReading":false,"modelsSaving":false}
   put(asked, value)
 }
 

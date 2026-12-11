@@ -8950,6 +8950,13 @@ let words_keys : String =
 "web-pages.profiles.maxConcurrentSessionsProtectionNote\u{1e}" +
 "web-pages.profiles.maxConcurrentSessionsSaved\u{1e}" +
 "web-pages.profiles.maxConcurrentSessionsUnlimited\u{1e}" +
+"web-pages.profiles.modelPolicy\u{1e}" +
+"web-pages.profiles.modelPolicyCopy\u{1e}" +
+"web-pages.profiles.modelPolicyNewOn\u{1e}" +
+"web-pages.profiles.modelPolicyNewOnHint\u{1e}" +
+"web-pages.profiles.modelPolicySelected\u{1e}" +
+"web-pages.profiles.modelPolicySelectedHint\u{1e}" +
+"web-pages.profiles.modelPolicyUpdate\u{1e}" +
 "web-pages.profiles.modelsAbout\u{1e}" +
 "web-pages.profiles.modelsAboutNone\u{1e}" +
 "web-pages.profiles.modelsNote\u{1e}" +
@@ -9020,6 +9027,7 @@ let words_keys : String =
 "web-pages.profiles.share.hereNote\u{1e}" +
 "web-pages.profiles.share.hostUnprotectedNote\u{1e}" +
 "web-pages.profiles.share.localNote\u{1e}" +
+"web-pages.profiles.share.modelPolicyUpgrade\u{1e}" +
 "web-pages.profiles.share.pickedStations\u{1e}" +
 "web-pages.profiles.share.stationHostUnprotected\u{1e}" +
 "web-pages.profiles.share.stationUnprotected\u{1e}" +
@@ -13819,6 +13827,13 @@ let en_packed : String =
 "Default new-account protection limit to avoid early high-concurrency risk; adjust or turn off above\u{1e}" +
 "Concurrency limit updated\u{1e}" +
 "Unlimited\u{1e}" +
+"Model policy\u{1e}" +
+"Change the model policy on the host Station.\u{1e}" +
+"Enable new models\u{1e}" +
+"New models are enabled when they appear.\u{1e}" +
+"Selected models only\u{1e}" +
+"New models stay off until you select them.\u{1e}" +
+"Update this Station to change the model policy.\u{1e}" +
 "Every listed model can be chosen for new chats and connects\u{1e}" +
 "After the profile is checked, its available models appear here.\u{1e}" +
 "Choose which models this account can run\u{1e}" +
@@ -13889,6 +13904,7 @@ let en_packed : String =
 "Let chats on this station use this shared account\u{1e}" +
 "Not in Safe Mode · cannot share to protected stations\u{1e}" +
 "It runs on this station's machine. People in the workspace can use it by choosing this station for a new chat\u{1e}" +
+"Upgrade older Stations or rotate the API key for offline copies.\u{1e}" +
 "Selected stations\u{1e}" +
 "Protected · cannot receive shares from unprotected host\u{1e}" +
 "Unprotected · cannot receive shares\u{1e}" +
@@ -18676,6 +18692,13 @@ let ja_packed : String =
 "新規アカウント保護期間のデフォルト上限（追加直後の高負荷による制限を回避）。調整または上からオフにできます\u{1e}" +
 "同時実行数の上限を更新しました\u{1e}" +
 "無制限\u{1e}" +
+"モデルの設定\u{1e}" +
+"モデルの設定はホスト Station で変更してください。\u{1e}" +
+"新しいモデルを有効化\u{1e}" +
+"追加されたモデルは自動で有効になります。\u{1e}" +
+"選択したモデルのみ\u{1e}" +
+"追加されたモデルは選択するまで無効です。\u{1e}" +
+"モデルの有効化ポリシーを変更するには、この Station を更新してください。\u{1e}" +
 "一覧にあるモデルはすべて新しいチャットや接続で選択できます\u{1e}" +
 "Profile の確認後、利用可能なモデルがここに表示されます。\u{1e}" +
 "このアカウントで使用できるモデルを選択します\u{1e}" +
@@ -18746,6 +18769,7 @@ let ja_packed : String =
 "この station のチャットでこの共有アカウントの使用を許可します\u{1e}" +
 "セーフモード未参加・保護済み station への共有不可\u{1e}" +
 "この station のマシンで動きます。同じ workspace の人は、新しいチャットでこの station を選ぶと使えます\u{1e}" +
+"古い Station を更新するか、オフラインのコピーの API キーを更新してください。\u{1e}" +
 "指定した station\u{1e}" +
 "保護済み・未保護 station からの共有は不可\u{1e}" +
 "未保護のため共有を受信できません\u{1e}" +
@@ -23533,6 +23557,13 @@ let ko_packed : String =
 "초기 과도한 동시 실행으로 인한 위험 제어를 방지하기 위한 신규 계정 보호 기본 한도입니다. 조정하거나 위에서 바로 끌 수 있습니다\u{1e}" +
 "동시 실행 한도 업데이트됨\u{1e}" +
 "무제한\u{1e}" +
+"모델 정책\u{1e}" +
+"호스트 Station에서 모델 정책을 변경하세요.\u{1e}" +
+"새 모델 자동 활성화\u{1e}" +
+"카탈로그에 추가된 모델은 자동으로 활성화됩니다.\u{1e}" +
+"선택한 모델만 활성화\u{1e}" +
+"새 모델은 선택할 때까지 비활성화됩니다.\u{1e}" +
+"모델 정책을 변경하려면 이 Station을 업데이트하세요.\u{1e}" +
 "표시된 모든 모델을 새 대화와 연결에서 선택할 수 있습니다\u{1e}" +
 "Profile 확인이 끝나면 사용 가능한 모델이 여기에 표시됩니다.\u{1e}" +
 "이 계정에서 사용할 모델을 선택합니다\u{1e}" +
@@ -23603,6 +23634,7 @@ let ko_packed : String =
 "이 station의 대화가 이 공유 계정을 사용하도록 허용\u{1e}" +
 "안전 모드 미참여 · 보호된 station에 공유할 수 없음\u{1e}" +
 "이 station의 기기에서 실행됩니다. 같은 workspace의 사람은 새 대화에서 이 station을 선택하면 사용할 수 있습니다\u{1e}" +
+"이전 버전의 Station을 업데이트하거나 오프라인 복제본의 API 키를 교체하세요.\u{1e}" +
 "지정한 station\u{1e}" +
 "보호됨 · 미보호 station의 공유를 받을 수 없음\u{1e}" +
 "미보호 상태 · 공유를 받을 수 없음\u{1e}" +
@@ -28390,6 +28422,13 @@ let zh_packed : String =
 "新号保护期默认上限，避免刚接入时高并发触发风控；可调整或在上方一键关闭\u{1e}" +
 "已更新并发上限\u{1e}" +
 "不限\u{1e}" +
+"模型启用策略\u{1e}" +
+"请在账号所在的 Station 更改模型策略。\u{1e}" +
+"新模型默认启用\u{1e}" +
+"目录新增的模型会自动启用。\u{1e}" +
+"仅启用已选\u{1e}" +
+"目录新增的模型需勾选后才会启用。\u{1e}" +
+"升级此 Station 后可切换模型启用策略。\u{1e}" +
 "列出的模型都可在新对话和连接中选择\u{1e}" +
 "检查 Profile 后，此处会列出它可用的模型。\u{1e}" +
 "勾选此账号允许使用的模型\u{1e}" +
@@ -28460,6 +28499,7 @@ let zh_packed : String =
 "允许此 station 上的对话使用此共享账号\u{1e}" +
 "未加入安全模式，暂无法分享给受保护 station\u{1e}" +
 "它在这台 station 的机器上运行。同 workspace 的人新建对话时选这台 station 就能用\u{1e}" +
+"请升级旧版 Station，或为离线副本轮换 API Key。\u{1e}" +
 "指定 station\u{1e}" +
 "已受保护，无法接收未受保护 station 分享\u{1e}" +
 "未受保护，暂无法接收分享\u{1e}" +
@@ -33247,6 +33287,13 @@ let zh_tw_packed : String =
 "新帳號保護期預設上限，避免剛接入時高並行觸發風控；可調整或在上方一鍵關閉\u{1e}" +
 "已更新並行上限\u{1e}" +
 "不限\u{1e}" +
+"模型啟用策略\u{1e}" +
+"請在帳號所在的 Station 更改模型策略。\u{1e}" +
+"新模型預設啟用\u{1e}" +
+"目錄新增的模型會自動啟用。\u{1e}" +
+"僅啟用已選\u{1e}" +
+"目錄新增的模型需勾選後才會啟用。\u{1e}" +
+"升級此 Station 後可切換模型啟用策略。\u{1e}" +
 "列出的模型都可在新對話和連線中選擇\u{1e}" +
 "檢查 Profile 後，此處會列出它可用的模型。\u{1e}" +
 "勾選此帳號允許使用的模型\u{1e}" +
@@ -33317,6 +33364,7 @@ let zh_tw_packed : String =
 "允許此 station 上的對話使用此共享帳號\u{1e}" +
 "未加入安全模式，暫無法分享給受保護 station\u{1e}" +
 "它在這台 station 的機器上執行。同 workspace 的人新增對話時選這台 station 就能用\u{1e}" +
+"請升級舊版 Station，或為離線副本輪替 API Key。\u{1e}" +
 "指定 station\u{1e}" +
 "已受保護，無法接收未受保護 station 分享\u{1e}" +
 "未受保護，暫無法接收分享\u{1e}" +

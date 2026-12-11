@@ -35,12 +35,18 @@ fn session_open_fields(
 ) -> LaunchOpen {
   let key = text_column(row, "key")
   let own_context = match row.get("context") { Some(Num(n, _)) => Some(n.to_int()); _ => None }
+  let requested = optional(text_column(row, "model"))
+  let model = if profile.allowed_models is Some(_) {
+    profile_spelling(profile, requested.unwrap_or(profile.model.unwrap_or("")))
+  } else {
+    match requested { Some(m) if runtime != "acp" => Some(profile_spelling(profile, m).unwrap_or(m)); _ => requested }
+  }
   LaunchOpen::{
     is_root: euid == 0,
     tmp_dir: session_tmp_dir(text_column(row, "cwd"), cwd, sep=sep),
     // (codex.ts `Host.start`: one app-server a profile, its requests kept together by the profile)
     route: if runtime == "codex" { profile.id } else { key },
-    model: match optional(text_column(row, "model")) { Some(m) => Some(if runtime == "acp" { m } else { profile_spelling(profile, m).unwrap_or(m) }); None => None },
+    model: model,
     context: context_of_run(runtime, own_context, context_default_of(context_default)),
   }
 }
@@ -78,6 +84,7 @@ fn context_of_run(runtime : String, own : Option[Int], fallback : Option[Int]) -
 /// config.ts `spelling`: the profile's own spelling of a model it runs, however the model is spelled; none for one it
 /// turned off or does not run.
 fn profile_spelling(p : station_drivers::Profile, model : String) -> Option[String] {
+  if p.allowed_models is Some(_) { return station_drivers::allowlist_spelling(p, model) }
   if station_drivers::profile_model_disabled_for(p, "", model) { return None }
   for m in p.models { if m == model { return Some(m) } }
   for m in p.models { if station_sessions::same_model(m, model) { return Some(m) } }

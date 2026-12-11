@@ -344,8 +344,28 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
           }
         }
         if !done { seen.push("no answer") }
+        let q = path.index_of("?")
+        let bare = if q >= 0 { path.slice(0, q) } else { path }
+        let segs = bare.split("/")
+        let mut expects_timeline_end = false
+        if method == "GET" && segs.length() == 4 && segs[1] == "sessions" && segs[3] == "timeline" {
+          for s in seen {
+            if s.starts_with("told 200 ") && s.contains("\"end\":") {
+              expects_timeline_end = true
+              break
+            }
+          }
+        }
+        // (`TimelineEnd` crosses to the actor via `box`, a separate queue from `mq` where `GET /devices` enters:
+        // wait for the actor to consume it before the `GET /devices` barrier so `ends+1` cannot spill to the next ask)
+        if expects_timeline_end {
+          let edead = clock_monotonic_us() + EQV_WAIT_MS * 1000L
+          while ends_now() == ends && clock_monotonic_us() < edead {
+            sleep_ms(w, 10)
+          }
+        }
         // (what the read told back to the actor taken before the store is looked at: one more ask of the actor's own,
-        // answered after every request queued before it, `TimelineEnd` among them)
+        // answered after every request queued before it)
         let b = tok
         tok += 1L
         let _ = mq.put(host_mesh::MemberNote::Asked(host_mesh::MemberAsk::new(viewer, "GET", "/devices", "{}", "", b, plane)))
@@ -369,8 +389,6 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
         let c = eqv_actor_counts(data)
         let (g, r, wr, l) = (c.0 - counts.0, c.1 - counts.1, c.2 - counts.2, c.3 - counts.3)
         counts = c
-        let q = path.index_of("?")
-        let bare = if q >= 0 { path.slice(0, q) } else { path }
         let mut kept = false
         for gl in eqv_actor_reads() { if eqv_glob(gl, bare) { kept = true } }
         if eqv_member_read(method, bare) && !kept {

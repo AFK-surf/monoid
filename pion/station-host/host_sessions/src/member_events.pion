@@ -703,8 +703,31 @@ fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
   let now = events_now()
   let file = self.data + "/run/events.json"
   // (a session's summary being read or waiting to be: its `session` not in the log yet, so none is written)
-  let dirty_shared = self.shared.reading || self.shared_has_work() || self.shared.sessions.reading || self.shared.sessions.pending.length() > 0
-  if dirty_shared || (self.clients.length() == 0 && self.local_clients.length() == 0 && (self.listened == 0L || now - self.listened > host_http::EVENTS_KEPT_MS)) {
+  let shared_reading = self.shared.reading
+  let shared_pending = self.shared_has_work()
+  let sessions_reading = self.shared.sessions.reading
+  let sessions_pending = self.shared.sessions.pending.length()
+  let dirty_shared = shared_reading || shared_pending || sessions_reading || sessions_pending > 0
+  let no_listeners = self.clients.length() == 0 && self.local_clients.length() == 0 && (self.listened == 0L || now - self.listened > host_http::EVENTS_KEPT_MS)
+  if dirty_shared || no_listeners {
+    if dirty_shared {
+      let _ = host_shim::write_stderr_line(
+        "events: hand_over discarding run/events.json dirty_shared=true shared_reading=" + shared_reading.to_string() +
+        " shared_pending=" + shared_pending.to_string() +
+        " sessions_reading=" + sessions_reading.to_string() +
+        " sessions_pending=" + sessions_pending.to_string() +
+        " clients=" + self.clients.length().to_string() +
+        " local_clients=" + self.local_clients.length().to_string() +
+        " listened=" + self.listened.to_string(),
+      )
+    } else if self.listened > 0L {
+      let _ = host_shim::write_stderr_line(
+        "events: hand_over discarding run/events.json dirty_shared=false no_listeners=true clients=" + self.clients.length().to_string() +
+        " local_clients=" + self.local_clients.length().to_string() +
+        " listened=" + self.listened.to_string() +
+        " age_ms=" + (now - self.listened).to_string(),
+      )
+    }
     self.log.clear()
     self.reset_shared()
     let _ = station_sys::unlink(file)

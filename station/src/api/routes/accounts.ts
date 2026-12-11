@@ -154,11 +154,11 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
         await a.putProfile(profile, body, r.viewer, r.lang);
         const answered = ok(await view(r));
         // Its new state is reported once known (skip external check when only priority changed, or when only
-        // disabledModels changed on a profile with no decision capability to re-probe).
+        // only model enablement changed on a profile with no decision capability to re-probe).
         const keys = Object.keys(body);
         const onlyScopeOrPriority =
           keys.length > 0 &&
-          keys.every((k) => k === "priority" || k === "withheld" || k === "workspaces" || k === "contextDefault" || (k === "disabledModels" && !a.hasDecisionCapability(profile)));
+          keys.every((k) => k === "priority" || k === "withheld" || k === "workspaces" || k === "contextDefault" || ((["disabledModels", "enableModels", "disableModels", "modelPolicy", "allowedModels", "expectedPolicy"].includes(k)) && !a.hasDecisionCapability(profile)));
         const skipCheck = onlyScopeOrPriority || a.profiles().find((p) => p.id === profile)?.enabled === false;
         if (!skipCheck) void a.check(profile).catch(() => {});
         return answered;

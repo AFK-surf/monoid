@@ -521,12 +521,36 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["state", "String", { doc: "How what it is read of stands: fresh; stale (what was kept before the latest writes, made whole soon after);\nnotReady (not made whole yet: nothing else said); absent (no such profile or account)." }],
     ["key", opt("String"), { doc: "The account's key, where the profile is listed in one." }],
     ["station", opt("ProfileDetailStation")],
-    ["profile", opt("StationProfile"), { doc: "The profile asked (by its key: the one standing for its account), as its station's page shows it." }],
+    ["profile", opt("ProfileDetailProfile"), { doc: "The profile asked (by its key: the one standing for its account), as its station's page shows it." }],
     ["acp", opt("AcpSpec"), { doc: "Custom ACP harness command and arguments for this profile (when runtime is `acp`)." }],
     ["apiCredits", opt("ApiCredits"), { doc: "The API credits its subscription's plan includes, to claim on its maker's site: Google AI Pro and Ultra\n(Antigravity CLI), Claude Max and Ultra, ChatGPT Pro (Codex); none on any other plan, nor on another station's copy\nof the profile." }],
     ["account", opt("ProfileDetailAccount")],
     ["cut", opt(vec("String")), { doc: "The profile's lists cut short to keep it within 8 KB, by name (`share.allow`, `share.users`: the stations it may be\nused on are `profilePlaces`' to say; the rest its station's part's, `stationPart`)." }],
   ], { doc: "One account's page, bounded (the `profileDetail` view, at most 8 KB): what an account's page reads first, of its\nown rows alone. Where the account's stations may use it is `profilePlaces`'." }),
+  ProfileModels: struct([
+    ["state", "String"],
+    ["items", vec("ProfileModel"), { default: true }],
+    ["enabledCount", opt("u32"), { doc: "Enabled models in the full catalog. Present on the first page." }],
+    ["totalCount", opt("u32"), { doc: "Models in the full catalog. Present on the first page." }],
+    ["nextCursor", opt("String")],
+    ["hasMore", "bool", { default: true }],
+    ["profileModelDelta", "bool", { default: true }],
+    ["profileModelPolicy", opt("bool")],
+    ["modelPolicy", opt("String")],
+    ["profileDisabledModels", "bool", { default: true }],
+    ["modelsReading", "bool", { default: true }],
+    ["modelsSaving", "bool", { default: true }],
+  ], { doc: "One account's model catalog, in pages of at most 24 KB. The model's declaration, enabled state and pending edit are independent." }),
+  ProfileModel: struct([
+    ["id", "String"],
+    ["name", "String"],
+    ["maker", "String"],
+    ["series", "String"],
+    ["named", "bool"],
+    ["added", "bool"],
+    ["disabled", "bool"],
+    ["saving", "bool"],
+  ]),
   ApiCredits: struct([
     ["title", "String", { said: true, doc: "Its group's title: whose API the credits are for (Gemini API credits)." }],
     ["claim", "String", { said: true, doc: "Its row's title: where they are claimed (Claim in AI Studio)." }],
@@ -550,6 +574,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["claudeTokenSignIn", opt("bool"), { doc: "As Overview's." }],
     ["canManageAcp", opt("bool"), { doc: "As Overview's." }],
     ["profileDisabledModels", opt("bool"), { doc: "As Overview's." }],
+    ["profileModelDelta", opt("bool"), { doc: "As Overview's." }],
     ["profileWithheld", opt("bool"), { doc: "As Overview's." }],
     ["ultra", vec("FlowOption"), { default: true, doc: "Its profile a person's own Google account of the Antigravity CLI's, on a station that runs any of\n`ULTRA_RUNTIMES`: the one way to use its Google AI Ultra plan in a third-party tool from its page, its id the tile whose\nways it opens (google: the section beneath them) and its label its words." }],
   ], { doc: "What an account's page reads of its station's overview but its profiles." }),
@@ -892,4 +917,22 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["more", opt("String"), { said: true }],
     ["quota", opt("QuotaAttention")],
   ], { doc: "What is worth a look about a session now (account | quota | disk): what it says (`text`; for a quota, its tip's\nfirst line, `more` the rest), and a quota's ring." }),
+};
+
+// The account page uses the station's profile fields apart from the model catalog.
+const stationProfile = PROFILE_SHAPES.StationProfile!;
+if (stationProfile.kind !== "struct") throw new Error("StationProfile must be a struct");
+const modelFields = new Set(["available", "added", "makers", "models", "modelsSaving", "named", "names", "series", "disabledModels"]);
+const detailModelFields = struct([
+  ["modelPolicy", opt("String")],
+  ["sharePolicyUpgrade", opt("bool")],
+  ["modelName", opt("String")],
+  ["availableCount", "u32", { default: true }],
+  ["modelsSavingNow", "bool", { default: true }],
+]);
+if (detailModelFields.kind !== "struct") throw new Error("ProfileDetail model summary must be a struct");
+PROFILE_SHAPES.ProfileDetailProfile = {
+  ...stationProfile,
+  doc: "One profile on its account page. The full model catalog is on profileModels.",
+  fields: [...stationProfile.fields.filter(({ name }) => name !== "acp" && !modelFields.has(name)), ...detailModelFields.fields],
 };

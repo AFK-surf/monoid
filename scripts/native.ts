@@ -697,18 +697,6 @@ const PARTS: Record<string, Part> = {
     publish: ["darwin-arm64", "linux-x64"],
   },
   "station-load": { ...stationCrate("station/tools/load", () => "station-load", "station-load", VENDORED), env: "E2E_LOAD", publish: ["darwin-arm64"] },
-  // The browser's PDF renderer worker (client/pdf-wasm): standalone Hayro wasm32 crate (does not touch client/Cargo.lock).
-  "pdf-wasm": {
-    files: () => ["pdf-worker.wasm"],
-    targets: ["wasm32"],
-    inputs: ["client/pdf-wasm"],
-    recipe: () => ({ script: "client/pdf-wasm/build.sh" }),
-    build(_t, out) {
-      const target = targetDir(join(ROOT, "client/pdf-wasm/target"), "pdf-wasm");
-      rustTarget("wasm32-unknown-unknown");
-      run("sh", [join(ROOT, "client/pdf-wasm/build.sh"), out], { env: rustEnv({ CARGO_TARGET_DIR: target }) });
-    },
-  },
   // The browser's iroh (web/src/core/iroh-pkg): wasm-bindgen's module, by client/iroh-wasm/build.sh.
   "iroh-wasm": {
     files: () => ["stillfail_iroh_wasm.js", "stillfail_iroh_wasm.d.ts", "stillfail_iroh_wasm_bg.wasm", "stillfail_iroh_wasm_bg.wasm.d.ts"],

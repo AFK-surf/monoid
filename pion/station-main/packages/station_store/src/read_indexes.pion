@@ -330,17 +330,9 @@ pub fn said_state_triggers_ddl(legacy : Bool) -> String {
 }
 
 fn trigger_sql(db : sql_db::Db, name : String) -> Result[String, sql_db::SqlError] {
-  match db.all("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?1", [base_codec::json_str(name)]) {
-    Ok(rows) => {
-      if rows.length() == 0 {
-        return Ok("")
-      }
-      match rows[0].get("sql") {
-        Some(base_codec::Json::Str(s)) => Ok(s)
-        _ => Ok("")
-      }
-    }
-    Err(e) => Err(e)
+  match db.sqlite_master_sql("trigger", name)? {
+    Some(s) => Ok(s)
+    None => Ok("")
   }
 }
 

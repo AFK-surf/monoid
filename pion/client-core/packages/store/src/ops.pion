@@ -282,14 +282,17 @@ pub fn update_thread_read(
 
 /// Read one workspace preference key from `workspace_pref`.
 pub fn get_workspace_pref(db : sql::Sql, workspace : String, key : String) -> sql::SqlResult[Option[String]] {
+  match row_cache_get_workspace_pref(db, workspace, key) {
+    Some(hit) => return sql::SqlResult::Ok(hit)
+    None => ()
+  }
+  let read_gen = db.table_generation("workspace_pref")
   match db.all(sql_pref_get(), params=[base_codec::json_str(workspace), base_codec::json_str(key)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        sql::SqlResult::Ok(Some(sql::col_text(rows[0], 0)))
-      } else {
-        sql::SqlResult::Ok(None)
-      }
+      let out = if rows.length() > 0 { Some(sql::col_text(rows[0], 0)) } else { None }
+      row_cache_put_workspace_pref_read(db, read_gen, workspace, key, out)
+      sql::SqlResult::Ok(out)
     }
   }
 }
@@ -365,6 +368,7 @@ pub fn put_workspace_pref(db : sql::Sql, workspace : String, key : String, json 
       if !is_vault_or_lock_pref_key(key) {
         vault_pref_cache_preserved(db, before_gen)
       }
+      row_cache_on_workspace_pref_write(db, before_gen, workspace, key, Some(json))
       sql::SqlResult::Ok(())
     }
   }
@@ -382,6 +386,7 @@ pub fn delete_workspace_pref(db : sql::Sql, workspace : String, key : String) ->
       if !is_vault_or_lock_pref_key(key) {
         vault_pref_cache_preserved(db, before_gen)
       }
+      row_cache_on_workspace_pref_write(db, before_gen, workspace, key, None)
       sql::SqlResult::Ok(())
     }
   }

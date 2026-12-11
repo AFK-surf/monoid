@@ -462,9 +462,10 @@ fn finalize_spawned_exit(outcome : SpawnedOutcome, child_waited : Bool, runners 
 }
 
 // A new runner for the session's agent, its turns run on it.
-fn spawned(w : World, runners : String, id : String, argv : Array[String], options : proc::SpawnOptions, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, box : host_runtime::Mailbox[WarmTurn], first : WarmTurn, told : Channel[String], agent_of : (RunnerSocket) -> Result[WarmAgent,String], retry_open~ : Bool = false) -> (WarmSessionResult, Bool) {
-  let child = match proc::child_spawn(w,move argv,move options) { Ok(c) => c; Err(e) => return (WarmSessionResult::Done(Err(e)), true) }
-  let (ran, outcome) = match runner_attach_ex(w,child,stop) {
+fn spawned(w : World, data : String, runners : String, id : String, argv : Array[String], options : proc::SpawnOptions, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, box : host_runtime::Mailbox[WarmTurn], first : WarmTurn, told : Channel[String], agent_of : (RunnerSocket) -> Result[WarmAgent,String], retry_open~ : Bool = false) -> (WarmSessionResult, Bool) {
+  // (in the agents' cgroup scope where there is one: runner_scope.pion)
+  let (child, attached) = match runner_spawn_attach(w,data,runners,id,move argv,move options,stop,fn() -> Bool { !host_runtime::cancelled(leave) }) { Ok(c) => c; Err(e) => return (WarmSessionResult::Done(Err(e)), true) }
+  let (ran, outcome) = match attached {
     Attached(link) => match agent_of(link) {
       Ok(agent) => {
         let (r, left, ex) = warm_session(w,link,stop,leave,box,first,agent,told,retry_open=retry_open)
@@ -645,7 +646,7 @@ fn runner_takeup_sessions(db : sql_db::Db, parts : Array[String]) -> Result[Opti
 
 // `agents`: what the handover said of each session's process (Node's agent snapshot), by session.
 // Fails closed on unreadable or non-directory runners path (e.g. ENOTDIR) rather than silently skipping take-up.
-fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int64, agents~ : Map[String,String] = Map::new()) -> Result[Unit, String] {
+fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int64, agents~ : Map[String,String] = Map::new(), handed_turns~ : Option[Map[String, String]] = None) -> Result[Unit, String] {
   let runners = station_drivers::runners_dir(owner.data,"/")
   for id in end_foreign_runners(runners) { owner.keep_left(id,now) }
   let left = left_runners_sys(runners)?
@@ -674,7 +675,7 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
   let until = now+keep
   // (a Codex app-server, its profile's: kept while a turn of one of its sessions is under way, followed as the station
   // starts, codex_runner.pion; an idle one is nobody's)
-  let codex = codex_left_wanted(db, agents, live=left)
+  let codex = codex_left_wanted(db, agents, live=left, handed_turns=handed_turns)
   for id in left {
     if id.starts_with("codex-") {
       match codex {
@@ -699,8 +700,8 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
 
 // The runners left running as the process before stopped: a session's kept for it as an idle one is kept, one whose
 // session is gone (archived, deleted, moved away) ended at once.
-fn take_up_left(_w : World, db : sql_db::Db, owner : TurnOwner, keep : Int64, agents : Map[String,String]) -> Result[Unit, String] {
-  take_up_left_from(db,owner,keep,owner.mono_ms(),agents=agents)
+fn take_up_left(_w : World, db : sql_db::Db, owner : TurnOwner, keep : Int64, agents : Map[String,String], handed_turns~ : Option[Map[String, String]] = None) -> Result[Unit, String] {
+  take_up_left_from(db,owner,keep,owner.mono_ms(),agents=agents,handed_turns=handed_turns)
 }
 
 // A runner left by the process before that nothing took up: ended with its agent.
@@ -938,7 +939,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
         },
         fn(_attempt : Int, turn : WarmTurn, attempt_spec : station_drivers::DriverLaunchSpec, can_retry : Bool) -> (WarmSessionResult, Bool) {
           let (argv, options) = warm_spawn_params(prepare_runner_binary(w, binary), runners, id, attempt_spec)
-          spawned(w,runners,id,move argv,move options,stop,leave,box,turn,told,fn(link : RunnerSocket) -> Result[WarmAgent,String] {
+          spawned(w,data,runners,id,move argv,move options,stop,leave,box,turn,told,fn(link : RunnerSocket) -> Result[WarmAgent,String] {
             match write_who(runners,id,link.pid,attempt_spec,signature,profile_id=profile_id) { Err(e) => io_eprintln(w,e); Ok(_) => () }
             warm_agent(w,attempt_spec,id,link,turn,stop,leave,false,"",[],true,retry_open=can_retry,profile_id=profile_id)
           },retry_open=can_retry)

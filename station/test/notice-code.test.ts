@@ -58,7 +58,7 @@ const SAID: [string, Record<string, unknown>][] = [
   ["station.claudeAuth.noAccessToken", {}], ["station.claudeAuth.noExpiry", {}], ["station.claudeAuth.changedDuringRefresh", {}],
   ["station.claudeAuth.lockFailed", {}], ["station.claudeAuth.refreshLocked", {}], ["station.claudeAuth.expiredNoRefresh", {}],
   ["station.claudeAuth.refreshRefused", { status: 401 }], ["station.quota.signInExpired", {}], ["station.quota.agyLocation", {}],
-  ["station.quota.codexLogin", {}], ["station.share.notLent", {}], ["station.claudeToken.notToken", {}], ["station.claudeToken.refused", { status: 401 }],
+  ["station.quota.codexLogin", {}], ["station.share.notLent", {}], ["station.share.notRenewed", {}], ["station.claudeToken.notToken", {}], ["station.claudeToken.refused", { status: 401 }],
   ["station.claudeToken.unchecked", { status: "-" }],
   ["station.notice.codexVersionUnknown", {}], ["station.notice.codexNoNewVersion", {}], ["station.notice.codexDifferentPath", {}],
   ["station.move.onItsWay", { station: "Cedar" }], ["station.move.noAnswer", { station: "Cedar" }], ["station.move.gone", { station: "Cedar" }],

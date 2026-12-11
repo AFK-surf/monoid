@@ -138,6 +138,26 @@ fn ClientCore::station_home_name(self : ClientCore, ws : String, id : String) ->
   None
 }
 
+/// `station_home_name` of every station of `ws` that has one, by its id: the places read once for all its rows.
+fn ClientCore::station_homes(self : ClientCore, ws : String) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  let places = self.xshare_places()
+  for i in 0..<places.length() {
+    let p = places[i]
+    if p.id == ws {
+      continue
+    }
+    let stations = self.core_of_workspace(p.id).choose_ws_stations(p.id)
+    for j in 0..<stations.length() {
+      match cj_string(stations[j], "id") {
+        Some(id) => if !present::cj_true(stations[j], "joined") && out.get(id).is_none() { out.set(id, p.name) }
+        None => ()
+      }
+    }
+  }
+  out
+}
+
 /// Whether a station's page or part may be said, and of which workspace's stations: an error, waiting, none (null), or
 /// the workspace's stations and the station of them.
 enum StationGate {

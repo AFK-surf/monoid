@@ -337,10 +337,23 @@ pub fn StationEvents::apply_marks_to_db(
   }
 }
 
-/// Apply a batch of parsed real Station SSE events in a SINGLE `sql::Burst` transaction,
+/// Apply a batch of raw Station SSE events in a SINGLE `sql::Burst` transaction,
+/// parsing each event at most once before coalescing and applying.
+pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire::Event], already_coalesced : Bool = false) -> sql::SqlResult[Int] {
+  if events.length() == 0 {
+    return sql::SqlResult::Ok(0)
+  }
+  let parsed : Array[ParsedSseEvent] = []
+  for i in 0..<events.length() {
+    parsed.push(ParsedSseEvent::{ ev: events[i], payload: None })
+  }
+  self.apply_sse_batch_parsed(parsed, already_coalesced=already_coalesced)
+}
+
+/// Apply a batch of pre-parsed real Station SSE events in a SINGLE `sql::Burst` transaction,
 /// matching `client/core-ts/src/station/sync.ts:1848-2164`.
 /// Advances `self.last_event_id` ONLY after the SQLite transaction commits successfully.
-pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire::Event], already_coalesced : Bool = false) -> sql::SqlResult[Int] {
+fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[ParsedSseEvent], already_coalesced : Bool = false) -> sql::SqlResult[Int] {
   if events.length() == 0 {
     return sql::SqlResult::Ok(0)
   }
@@ -374,11 +387,14 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   self.rows_told_clear()
   self.readings_batch_begun()
   self.burst_overview_delta = None
+  self.burst_rows_writes.clear()
   // Advance the SSE cursor for every received event first, and validate JSON + workspace scope
   // BEFORE coalescing so corrupt or other-workspace frames can never overwrite valid events.
-  let valid_events : Array[wire::Event] = []
+  // Pre-parsed items (`payload.is_some()` or already validated by `prepare_sse_chunk_parsed`) skip re-parsing.
+  let valid_events : Array[ParsedSseEvent] = []
   for i in 0..<events.length() {
-    let ev = events[i]
+    let item = events[i]
+    let ev = item.ev
     match ev.id {
       Some(eid) => {
         if eid.length() > 0 {
@@ -388,41 +404,45 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       }
       None => ()
     }
-    if !self.sse_event_valid_for_ws(ev) {
+    if ev.name.length() == 0 {
       continue
     }
-    valid_events.push(ev)
+    if item.payload.is_some() || ev.name == "workload" {
+      valid_events.push(item)
+    } else {
+      match self.parse_sse_event_for_ws(ev) {
+        Some(pe) => valid_events.push(pe)
+        None => ()
+      }
+    }
   }
   let told = if already_coalesced {
-    let direct : Array[Option[wire::Event]] = []
+    let direct : Array[Option[ParsedSseEvent]] = []
     for i in 0..<valid_events.length() {
       direct.push(Some(valid_events[i]))
     }
     direct
   } else {
-    coalesce_sse_burst(valid_events)
+    coalesce_sse_burst_parsed(valid_events)
   }
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut applied = 0
     for i in 0..<told.length() {
-      let ev = match told[i] {
+      let item = match told[i] {
         Some(e) => e
         None => continue
       }
+      let ev = item.ev
       let ev_name = ev.name
-      let ev_data = ev.data
       if ev_name == "workload" {
         workload_flag[0] = true
         applied += 1
         continue
       }
-      if ev_data.length() == 0 {
-        continue
-      }
-      let payload = match base_codec::json_parse(ev_data) {
-        base_codec::JsonParseResult::Ok(j) => j
-        base_codec::JsonParseResult::Err(_) => continue
+      let payload = match item.payload {
+        Some(j) => j
+        None => continue
       }
       let ev_again = match (ev.id, self.woke.told_head) {
         (Some(eid), Some(head)) => store::cursor_up_to(eid, head)
@@ -721,100 +741,6 @@ fn StationEvents::mark_stopped_if_not_paused(self : StationEvents) -> Unit {
   }
 }
 
-/// Process a parsed SSE chunk segmented at `event: lock` boundaries under `stream_cap`:
-/// - `event: lock` control frames are ALWAYS dispatched immediately (never blocked by `authGen`),
-///   including both inline `entries` and real station `{workspace, head}` notifications.
-/// - Non-`lock` data segments before and after any `event: lock` are validated against
-///   `stream_cap.is_valid(tracker)` right before commit: if `stream_cap` is stale (including
-///   when an earlier `event: lock` in the SAME chunk bumped `authGen`), subsequent data events
-///   are dropped with 0 SQLite writes and without advancing `last_event_id`, returning `Ok(false)`
-///   so the stream immediately reconnects with a fresh `WorkspaceCapability`.
-fn StationEvents::process_sse_chunk_with_cap(
-  self : StationEvents,
-  evs : Array[wire::Event],
-  stream_cap : Option[WorkspaceCapability],
-  expected_link_uid : Int = 0,
-  already_coalesced : Bool = false,
-) -> Result[Bool, String] {
-  let is_stale = fn() -> Bool {
-    if !self.is_admitted_for_current_auth() {
-      return true
-    }
-    if expected_link_uid != 0 && self.current_serving_link_uid() != expected_link_uid {
-      return true
-    }
-    match (self.auth, stream_cap) {
-      (Some(tracker), Some(cap)) => !cap.is_valid(tracker)
-      _ => false
-    }
-  }
-  let has_meaningful_data = fn(seg : Array[wire::Event]) -> Bool {
-    for i in 0..<seg.length() {
-      if seg[i].data.length() > 0 || seg[i].id.is_some() {
-        return true
-      }
-    }
-    false
-  }
-  let segment : Array[wire::Event] = []
-  let mut need_reconnect = false
-  let flush_segment = fn() -> Result[Unit, String] {
-    if segment.length() == 0 {
-      return Ok(())
-    }
-    if need_reconnect || is_stale() {
-      if has_meaningful_data(segment) {
-        need_reconnect = true
-      }
-      segment.clear()
-      return Ok(())
-    }
-    match self.apply_sse_batch(segment, already_coalesced=already_coalesced) {
-      sql::SqlResult::Ok(_) => {
-        self.woke.sql_replay_wait_ms = 0
-        segment.clear()
-        Ok(())
-      }
-      sql::SqlResult::Err(e) => {
-        self.woke.sql_failed_in_stream = true
-        segment.clear()
-        Err(e.to_string())
-      }
-    }
-  }
-  for i in 0..<evs.length() {
-    let ev = evs[i]
-    if ev.name == "lock" {
-      match flush_segment() {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-      // A lock control frame queues its own read. Keep the in-run cursor, with its durable checkpoint left to a
-      // normal batch, and never move past a data segment the old capability could not commit.
-      if !need_reconnect && !is_stale() {
-        match ev.id {
-          Some(id) if id.length() > 0 => {
-            self.cursor.heard(id)
-            self.last_event_id = Some(id)
-          }
-          _ => ()
-        }
-      }
-      self.dispatch_lock_sse_event(ev)
-    } else if need_reconnect {
-      if ev.data.length() > 0 || ev.id.is_some() {
-        need_reconnect = true
-      }
-    } else {
-      segment.push(ev)
-    }
-  }
-  match flush_segment() {
-    Ok(_) => Ok(!need_reconnect)
-    Err(e) => Err(e)
-  }
-}
-
 fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   // (what a stream before said it tells again is that stream's alone: one whose heads never come tells nothing again)
   self.woke.told_head = None
@@ -918,7 +844,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let has_replay_end : Array[Bool] = [false]
   let saw_made : Array[Bool] = [false]
   let local_health : Array[Option[effect::Fiber[Unit]]] = [None]
-  let pending_evs : Array[wire::Event] = []
+  let pending_evs : Array[ParsedSseEvent] = []
   let pending_head : Array[Int] = [0]
   let burst_draining : Array[Bool] = [false]
   let burst_fiber : Array[Option[effect::Fiber[Unit]]] = [None]
@@ -1151,7 +1077,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           }
           // (what a stream taken over tells again of what the one before told, not told twice: let go of by its own
           // `id:` before anything makes events of a chunk one or says their ids again, `prepare_sse_chunk`)
-          let evs = self.prepare_sse_chunk(self.handoff_skip(raw_evs))
+          let evs = self.prepare_sse_chunk_parsed(self.handoff_skip(raw_evs))
           let expected_uid = if hub_watched[0] { 0 } else { stream_link_uid_box[0] }
           let abort_stream = fn() -> Unit {
             let link_swapped = !hub_watched[0] && stream_link_uid_box[0] != 0 && self.current_serving_link_uid() != stream_link_uid_box[0]
@@ -1173,7 +1099,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           }
           let limit = if self.woke.burst_slice_limit > 0 { self.woke.burst_slice_limit } else { DEFAULT_EVENTS_BURST_SLICE }
           if !burst_draining[0] && evs.length() <= limit && self.woke.is_page_waiting.is_none() {
-            match self.process_sse_chunk_with_cap(evs, stream_cap, expected_link_uid=expected_uid, already_coalesced=true) {
+            match self.process_sse_chunk_with_cap_parsed(evs, stream_cap, expected_link_uid=expected_uid, already_coalesced=true) {
               Ok(true) => ()
               Ok(false) | Err(_) => abort_stream()
             }

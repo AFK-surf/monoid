@@ -44,7 +44,8 @@ import { maskValue, startEnv } from "../ops/agent-env.ts";
 import type { ConfigFile } from "../ops/config.ts";
 import { LANGS, type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
-import { allowedIn, hubConfig, type HubConfig, type Profile, sameModel } from "../sessions/config.ts";
+import { allowedIn, concreteModelKey, hubConfig, modelDisabled, type HubConfig, type ModelPolicy, type Profile } from "../sessions/config.ts";
+import { key as modelKey } from "../../../client/core-ts/src/shapes/model-key.ts";
 import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel, supportsDecision } from "../sessions/decision.ts";
 import { type ProfileHealth, serves, usable } from "../sessions/pool.ts";
 import { profileQuotaHour, type Store } from "../store/store.ts";
@@ -972,7 +973,7 @@ export class Accounts {
       checkAcpEdit(existing);
       const machine = existing?.machine === true;
       // One on the machine's login is the machine's: only which of its models are used, and how it runs, are chosen.
-      const get = (key: string): unknown => (machine && !["model", "models", "disabledModels", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "agyFastReset", "contextDefault"].includes(key) ? undefined : given[key]);
+      const get = (key: string): unknown => (machine && !["model", "models", "modelPolicy", "expectedPolicy", "allowedModels", "disabledModels", "addModel", "addModels", "removeModels", "enableModels", "disableModels", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "agyFastReset", "contextDefault"].includes(key) ? undefined : given[key]);
       // env: a string sets the value; null removes the key; an omitted key keeps it (so masked secrets survive edits).
       const env: Record<string, string> = Object.assign(Object.create(null), isObject(existing?.env) ? existing.env : {});
       const givenEnv = get("env");
@@ -1010,45 +1011,10 @@ export class Accounts {
       const givenModel = get("model");
       let model = typeof givenModel === "string" ? givenModel.trim() : givenModel !== undefined ? undefined : typeof existing?.model === "string" ? existing.model : undefined;
       if (model === "") model = undefined;
-      const givenModels = get("models");
-      let models: string[] | undefined;
-      if (Array.isArray(givenModels)) {
-        const seen = new Set<string>();
-        models = givenModels
-          .map((m) => (typeof m === "string" ? m : JSON.stringify(m)).trim())
-          .filter((m) => m !== "" && !seen.has(m) && (seen.add(m), true))
-          .slice(0, 200);
-      } else if (givenModels === undefined && Array.isArray(existing?.models)) {
-        models = [...existing.models];
-      }
-      if (models !== undefined && models.length === 0) models = undefined;
-      // One model named by hand (a provider that does not list its models): added to those enabled.
-      const added = get("addModel");
-      const addedOne = typeof added === "string" && added.trim() !== "" ? [...added.trim()].slice(0, 200).join("") : undefined;
-      if (addedOne !== undefined) {
-        models ??= [];
-        if (!models.includes(addedOne)) models.push(addedOne);
-      }
-      const givenDisabled = get("disabledModels");
-      let disabledModels: string[] | undefined;
-      if (givenDisabled === null) {
-        disabledModels = undefined;
-      } else if (Array.isArray(givenDisabled)) {
-        if (!givenDisabled.every((m) => typeof m === "string")) throw new Refusal(400, "disabledModels must be an array of strings");
-        const seen = new Set<string>();
-        disabledModels = givenDisabled
-          .map((m) => m.trim())
-          .filter((m) => m !== "" && !seen.has(m) && (seen.add(m), true))
-          .slice(0, 200);
-      } else if (givenDisabled !== undefined) {
-        throw new Refusal(400, "disabledModels must be an array of strings");
-      } else if (Array.isArray(existing?.disabledModels)) {
-        disabledModels = [...existing.disabledModels];
-      }
-      if (addedOne !== undefined && disabledModels !== undefined) {
-        disabledModels = disabledModels.filter((m) => !sameModel(m, addedOne));
-      }
-      if (disabledModels !== undefined && disabledModels.length === 0) disabledModels = undefined;
+      const catalog = this.checks.get(id)?.models ?? [];
+      const policy = profileModelPolicyPatch(existing, get, catalog, this.allowedModels(id) ?? catalog);
+      const { models, disabledModels, allowedModels } = profileModelPatch(policy.base, get, policy.mode);
+      if (borrowed(existing)) throw new Refusal(409, "The shared profile changed. Retry the edit");
       const givenFast = get("fast");
       let fast: boolean | undefined;
       if (typeof givenFast === "boolean") fast = givenFast;
@@ -1178,7 +1144,10 @@ export class Accounts {
       next.env = env;
       if (model !== undefined) next.model = model;
       if (models !== undefined) next.models = models;
-      if (disabledModels !== undefined) next.disabledModels = disabledModels;
+      if (policy.mode === "allowlist") {
+        next.modelPolicy = policy.mode;
+        next.allowedModels = allowedModels;
+      } else if (disabledModels !== undefined) next.disabledModels = disabledModels;
       if (machine) next.machine = true;
       // Shared with other stations: still (share/index.ts keeps this).
       if (isObject(existing?.share)) next.share = existing.share;
@@ -2240,8 +2209,9 @@ export class Accounts {
 
   /// A borrowed profile's host could not lend a sign-in (share/index.ts `notLent`): mark it unavailable right away
   /// so sessions fail over to another profile without
-  /// revoking the login or alerting managers. Cleared once the host answers again.
-  markBorrowUnavailable(id: string) {
+  /// revoking the login or alerting managers. Cleared once the host answers again. `notRenewed`: the host answered
+  /// that its login runs out soon and could not be renewed for now, which its check says rather than that it is away.
+  markBorrowUnavailable(id: string, notRenewed = false) {
     const profile = this.profile(id);
     if (!profile || !borrowed(profile)) return;
     const order = this.checkOrder(id);
@@ -2252,7 +2222,7 @@ export class Accounts {
     const previous = this.checks.get(id);
     const check: ProfileCheck = {
       state: "failed",
-      detail: tr(stationLang(), "station.share.hostOffline", { host }),
+      detail: notRenewed ? tr(stationLang(), "station.share.notRenewed") : tr(stationLang(), "station.share.hostOffline", { host }),
       models: null,
       checkedAt: 0,
     };
@@ -3531,7 +3501,8 @@ export class Accounts {
         // What it runs, and of those what config.json names (by hand where its provider lists none: those can be taken off),
         // plus any models explicitly disabled on this profile.
         models: p.models, named: p.named,
-        ...(p.disabledModels && p.disabledModels.length > 0 ? { disabledModels: p.disabledModels } : {}),
+        ...(p.modelPolicy === "allowlist" ? { modelPolicy: p.modelPolicy } : {}),
+        ...((p.excludedModels ?? p.disabledModels)?.length ? { disabledModels: p.excludedModels ?? p.disabledModels } : {}),
         env,
         // Connects whose sessions can run on it: of its runtime, its models, and allowed in its workspace.
         usedBy: p.enabled === false ? [] : config.connects.filter((c) => p.runtimes.includes(c.bind.runtime) && serves(p, c.bind.model) && allowedIn(p, c.workspace ?? null, home)).map((c) => c.id),
@@ -3556,6 +3527,7 @@ export class Accounts {
         quota: this.quotaSeen(p.id, viewer),
         // Shared with the workspace's other stations, or another station's (absent: neither; old clients ignore it).
         share: this.deps.shared?.view(p, viewer?.workspace ?? null) ?? null,
+        ...(isObject(p.share) && p.share.policyUpgrade === true ? { sharePolicyUpgrade: true } : {}),
         // Whether its login can be lent to the workspace's other stations (share/index.ts shareRefusal): its page says
         // so where it cannot, rather than a switch that is refused.
         shareable: shareRefusal(p, this.services) === null,
@@ -4225,6 +4197,132 @@ const pickedOf = (d: Json): string | null => (typeof d?.result?.selected === "st
 const tierOf = (plan: unknown): string => (typeof plan === "string" ? plan.trim().toLowerCase() : "");
 
 /// Whether two lists of found models are the same, in order (`Accounts.found`).
+const PROFILE_MODELS_MOST = 4096;
+const PROFILE_MODEL_UNITS = 200;
+
+function profileModelName(value: unknown, field: string): string {
+  const name = typeof value === "string" ? value.trim() : "";
+  if (name === "" || name.length > PROFILE_MODEL_UNITS) {
+    throw new Refusal(400, field + " needs non-empty model names of at most 200 characters");
+  }
+  return name;
+}
+
+function profileModelList(value: unknown, field: string): string[] {
+  if (!Array.isArray(value)) throw new Refusal(400, field + " must be an array of strings");
+  if (value.length > PROFILE_MODELS_MOST) throw new Refusal(400, field + " allows at most 4096 models");
+  return [...new Set(value.map((m) => profileModelName(m, field)))];
+}
+
+/// Snapshot against the current catalog under the same config lock as the edit.
+function profileModelPolicyPatch(existing: Json | undefined, get: (field: string) => unknown, listed: readonly string[], offered: readonly string[]) {
+  const current: ModelPolicy = existing?.modelPolicy === "allowlist" ? "allowlist" : "blocklist";
+  const asked = get("modelPolicy");
+  const expected = get("expectedPolicy");
+  for (const value of [asked, expected]) {
+    if (value !== undefined && value !== "blocklist" && value !== "allowlist") {
+      throw new Refusal(400, "modelPolicy and expectedPolicy must be blocklist or allowlist");
+    }
+  }
+  if (expected !== undefined && current !== expected) {
+    throw new Refusal(409, "The account's model policy changed. Refresh and retry the edit.");
+  }
+  const mode: ModelPolicy = asked === "blocklist" || asked === "allowlist" ? asked : current;
+  if (current === "allowlist" && asked === undefined && get("disabledModels") !== undefined) {
+    throw new Refusal(409, "Upgrade the app to edit an account in allowlist mode.");
+  }
+  if (get("allowedModels") !== undefined && mode !== "allowlist") {
+    throw new Refusal(400, "allowedModels requires allowlist mode");
+  }
+  if (mode === "allowlist" && get("disabledModels") !== undefined && get("disabledModels") !== null) {
+    profileModelList(get("disabledModels"), "disabledModels");
+  }
+  if (mode === current) return { mode, base: existing };
+  const raw = existing ?? {};
+  const catalog = new Map<string, string>();
+  for (const m of [...(Array.isArray(raw.models) ? raw.models : []), ...offered]) {
+    if (typeof m !== "string" || m.trim() === "") continue;
+    const key = concreteModelKey(m);
+    if (!catalog.has(key)) catalog.set(key, m.trim());
+  }
+  const profile = hubConfig({ profiles: [raw] }, "", () => listed, () => offered).profiles[0]!;
+  const snapshot = [...catalog.values()];
+  if (mode === "allowlist") {
+    const allowedModels = profileModelList(snapshot.filter((m) => !modelDisabled(profile, m)), "allowedModels");
+    return { mode, base: { ...raw, disabledModels: undefined, allowedModels } };
+  }
+  const allowed = snapshot.filter((m) => !modelDisabled(profile, m));
+  const disabledModels = snapshot.filter((m) => modelDisabled(profile, m));
+  const blocklist = { ...profile, modelPolicy: undefined, disabledModels };
+  if (allowed.some((m) => modelDisabled(blocklist, m))) {
+    throw new Refusal(409, "The blocklist cannot preserve different selections for model providers or versions. Align those selections first.");
+  }
+  return { mode, base: { ...raw, allowedModels: undefined, disabledModels: profileModelList(disabledModels, "disabledModels") } };
+}
+
+/// Applies instructions to the latest config. Untouched entries keep their original spelling and order.
+function profileModelPatch(existing: Json | undefined, get: (field: string) => unknown, mode: ModelPolicy) {
+  const keyOf = mode === "allowlist" ? concreteModelKey : modelKey;
+  const legacy = (field: string): string[] => {
+    const value = get(field);
+    if (value === undefined) return Array.isArray(existing?.[field]) ? existing[field] : [];
+    return value === null && field !== "allowedModels" ? [] : profileModelList(value, field);
+  };
+  const delta = (field: string) => {
+    const value = get(field);
+    return value === undefined ? [] : profileModelList(value, field);
+  };
+  const add = delta("addModels");
+  const remove = new Set(delta("removeModels").map(keyOf));
+  const enabled = delta("enableModels");
+  const enable = new Set(enabled.map(keyOf));
+  const disable = delta("disableModels");
+  if (disable.some((m) => enable.has(keyOf(m)))) {
+    throw new Refusal(400, "enableModels and disableModels overlap");
+  }
+  const single = get("addModel");
+  if (single !== undefined) {
+    const model = profileModelName(single, "addModel");
+    add.unshift(model);
+    enable.add(keyOf(model));
+  }
+  const apply = (base: string[], additions: string[], removed: Set<string>) => {
+    if (mode === "blocklist" && additions.length === 0 && removed.size === 0) return base.length === 0 ? undefined : base;
+    const result = base.filter((m) => typeof m !== "string" || !removed.has(keyOf(m)));
+    const seen = new Set<string>();
+    if (mode === "allowlist") {
+      for (let i = 0; i < result.length;) {
+        const m = result[i];
+        if (typeof m !== "string" || seen.has(keyOf(m))) result.splice(i, 1);
+        else { seen.add(keyOf(m)); i++; }
+      }
+    } else for (const m of result) if (typeof m === "string") seen.add(keyOf(m));
+    for (const model of additions) {
+      const key = keyOf(model);
+      if (seen.has(key) || removed.has(key)) continue;
+      seen.add(key);
+      result.push(model);
+    }
+    return result.length === 0 ? undefined : result;
+  };
+  const models = apply(legacy("models"), add, remove);
+  // Explicit delta disable takes precedence over the implicit enable from legacy addModel.
+  const disabled = new Set(disable.map(keyOf));
+  for (const key of disabled) enable.delete(key);
+  for (const key of remove) enable.add(key);
+  const disabledModels = mode === "blocklist" ? apply(legacy("disabledModels"), disable, enable) : undefined;
+  const allowedModels = mode === "allowlist"
+    ? profileModelList(apply(legacy("allowedModels"), [...add, ...enabled], new Set([...disabled, ...remove])) ?? [], "allowedModels")
+    : undefined;
+  if (add.length > 0 && (models?.length ?? 0) > PROFILE_MODELS_MOST) {
+    throw new Refusal(400, "models allows at most 4096 models");
+  }
+  if (disable.length > 0 && (disabledModels?.length ?? 0) > PROFILE_MODELS_MOST) {
+    throw new Refusal(400, "disabledModels allows at most 4096 models");
+  }
+  return { models, disabledModels, allowedModels };
+}
+
 function sameModels(a: readonly string[] | null, b: readonly string[] | null): boolean {
   if (a === b) return true;
   if (a === null || b === null || a.length !== b.length) return false;

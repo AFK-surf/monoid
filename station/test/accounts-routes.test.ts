@@ -15,7 +15,7 @@ import { routes } from "../src/api/routes/accounts.ts";
 import { overview } from "../src/api/overview.ts";
 import type { Request } from "../src/api/request.ts";
 import { ConfigFile } from "../src/ops/config.ts";
-import { tr } from "../src/ops/i18n.ts";
+import { stationLang, tr } from "../src/ops/i18n.ts";
 import { profileEnv } from "../src/agents/profiles.ts";
 import { fingerprint } from "../src/sessions/decision.ts";
 import { allowedIn } from "../src/sessions/config.ts";
@@ -1836,7 +1836,13 @@ test("an overview names only the visible chats once when it makes the archive po
         for (const session of sessions) while (!work.step(t.store.db, session).done) {}
       } };
     const cloud: any = { state: null };
-    const of = async (as: typeof joined) => (await overview({ store: t.store, hub, cloud, config: () => t.config.raw(), accounts: t.accounts }, as, "en") as any).automaticDecisions;
+    const of = async (as: typeof joined) => {
+      const result = await overview({ store: t.store, hub, cloud, config: () => t.config.raw(), accounts: t.accounts }, as, "en") as Record<string, any>;
+      for (const flag of ["shareAllowAuto", "profileDisabledModels", "profileWithheld", "profileModelDelta"]) {
+        assert.equal(result[flag], true, flag);
+      }
+      return result.automaticDecisions;
+    };
     const joined = { ...owner, workspace: "B", home: false };
     const view = await of(joined);
     assert.deepEqual(view.recent.map((r: any) => [r.session, r.title]), [["b2", "title-b2"]], "the global latest 30 checks are filtered to this workspace");
@@ -2577,6 +2583,11 @@ test("borrowed subscription keeps previous ok check during transient host outage
     assert.deepEqual(failed?.models, ["gemini-4-neon", "gemini-4-pro"], "preserves models when marked failed");
     assert.deepEqual(failed?.modelEfforts, hostCheck.modelEfforts);
     assert.deepEqual(failed?.modelEffortDefaults, hostCheck.modelEffortDefaults);
+    // Its host answered that its login runs out soon and could not be renewed for now (FB-146): said as that, not offline.
+    t.accounts.markBorrowUnavailable("ba", true);
+    assert.equal(t.accounts.health("ba").check?.detail, tr(stationLang(), "station.share.notRenewed"));
+    assert.equal(t.accounts.health("ba").check?.state, "failed");
+    assert.deepEqual(t.accounts.health("ba").check?.models, ["gemini-4-neon", "gemini-4-pro"]);
 
     // Recover back to ok, then go offline and trigger explicit manual POST /profiles/ba/check: fails immediately.
     hostUp = true;
@@ -2969,6 +2980,89 @@ test("PUT /profiles/:id disabledModels re-probes decision capability when a prof
   }
 });
 
+test("profile model edits keep large lists and merge separate devices' intents", async () => {
+  const data = temp("profile-model-delta");
+  const catalog = Array.from({ length: 4097 }, (_, i) => "example/model-" + i);
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    profiles: [
+      { id: "p1", runtime: "claude", enabled: false, home: "homes/p1", access: { kind: "subscription" } },
+      { id: "p2", runtime: "claude", enabled: false, home: "homes/p2", access: { kind: "subscription" } },
+    ],
+    connects: [],
+  }));
+  const t = await rig({ data });
+  const raw = () => t.config.raw().profiles.find((p: { id: string }) => p.id === "p1");
+  try {
+    for (const n of [199, 200, 201, 334, 4096]) {
+      const models = catalog.slice(0, n);
+      assert.equal((await t.call("PUT", "/profiles/p1", { models, disabledModels: models }))[0], 200);
+      assert.deepEqual(raw().models, models);
+      assert.deepEqual(raw().disabledModels, models);
+    }
+    const before = JSON.stringify(raw());
+    for (const patch of [
+      ...["models", "disabledModels", "enableModels", "disableModels", "addModels", "removeModels"].map((field) => ({ [field]: catalog })),
+      { addModel: "x".repeat(201) }, { enableModels: ["  "] }, { models: [123] },
+      { disableModels: ["anthropic/Claude-Opus-5.5"], enableModels: ["us.claude-opus-5-5-20261210"] },
+      { disableModels: ["eu.anthropic.claude-sonnet-4-5-v1:0"], enableModels: ["anthropic/claude-sonnet-4.5@latest"] },
+      { disableModels: ["provider/Ünicode"], enableModels: ["ünicode"] },
+    ]) {
+      assert.equal((await t.call("PUT", "/profiles/p1", { name: "must not be saved", ...patch }))[0], 400);
+      assert.equal(JSON.stringify(raw()), before, "invalid model patch is atomic");
+    }
+    assert.equal((await t.call("PUT", "/profiles/p1", { models: [], disabledModels: [] }))[0], 200);
+    assert.equal(raw().models, undefined);
+    assert.equal(raw().disabledModels, undefined);
+    assert.equal((await t.call("PUT", "/profiles/p1", { enableModels: ["claude-opus-5-5"], disableModels: ["claude-opus-5-5[1m]"] }))[0], 200);
+    assert.equal((await t.call("PUT", "/profiles/p1", { enableModels: ["claude-opus-5-5[1m]"] }))[0], 200);
+
+    const writes = await Promise.all([
+      t.call("PUT", "/profiles/p1", { disableModels: [" OpenRouter/Model-A "] }, { ...owner, device: "device-a" }),
+      t.call("PUT", "/profiles/p1", { disableModels: [" model-b "] }, { ...owner, device: "device-b" }),
+    ]);
+    assert.deepEqual(writes.map(([status]) => status), [200, 200]);
+    assert.deepEqual([...raw().disabledModels].sort(), ["OpenRouter/Model-A", "model-b"]);
+    assert.equal((await t.call("PUT", "/profiles/p1", { addModels: ["Custom/Model-X"], disableModels: ["model-x"], enableModels: ["MODEL-A"] }))[0], 200);
+    assert.deepEqual(raw().models, ["Custom/Model-X"]);
+    assert.deepEqual(raw().disabledModels, ["model-b", "model-x"]);
+    assert.equal((await t.call("PUT", "/profiles/p1", { removeModels: [" MODEL-X "] }))[0], 200);
+    assert.equal(raw().models, undefined);
+    assert.deepEqual(raw().disabledModels, ["model-b"]);
+    assert.equal(t.config.raw().profiles.find((p: { id: string }) => p.id === "p2").disabledModels, undefined);
+  } finally {
+    await t.close();
+  }
+});
+
+test("model policy uses precise IDs and preserves an empty allowlist", async () => {
+  const data = temp("account-model-policy");
+  const models = ["openai/gpt-oss-120b", "groq/gpt-oss-120b", "openai/gpt-oss-120b-20261210"];
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    profiles: [{ id: "p1", runtime: "dsh", enabled: false, home: "homes/p1", models, disabledModels: ["openai/gpt-oss-120b"] }],
+    connects: [],
+  }));
+  const t = await rig({ data });
+  const edit = async (body: object) => (await t.call("PUT", "/profiles/p1", body))[0];
+  const kept = () => t.config.raw().profiles.find((p: { id: string }) => p.id === "p1");
+  try {
+    assert.equal(await edit({ modelPolicy: "allowlist", expectedPolicy: "blocklist" }), 200);
+    assert.deepEqual(kept().allowedModels, []);
+    assert.equal(kept().disabledModels, undefined);
+    assert.equal(await edit({ disabledModels: [] }), 409);
+    assert.equal(await edit({ expectedPolicy: "blocklist", enableModels: [models[1]] }), 409);
+    assert.equal(await edit({ expectedPolicy: "allowlist", enableModels: [" OpenAI/GPT-OSS-120B "], disableModels: [models[1]] }), 200);
+    assert.deepEqual(t.accounts.profiles().find((p) => p.id === "p1")?.models, [models[0]]);
+    assert.equal(await edit({ modelPolicy: "blocklist" }), 409);
+    assert.equal(await edit({ allowedModels: ["x".repeat(201)] }), 400);
+    assert.equal(await edit({ disableModels: [models[0]] }), 200);
+    assert.deepEqual(kept().allowedModels, []);
+    assert.equal(await edit({ modelPolicy: "blocklist", expectedPolicy: "allowlist" }), 200);
+    assert.equal(kept().modelPolicy, undefined);
+    assert.equal(kept().allowedModels, undefined);
+  } finally {
+    await t.close();
+  }
+});
 
 test("ACP profile routes keep mutations, probes and metadata in the home workspace", async () => {
   const probes: unknown[] = [];
@@ -3009,4 +3103,29 @@ test("ACP profile routes keep mutations, probes and metadata in the home workspa
     assert.equal(probes.length, 1);
     assert.equal((await t.call("POST", path + "/check", { byPerson: true }, home))[0], 200);
   } finally { await t.close(); }
+});
+
+test("allowlist policy snapshots the selections of discovered Devin Fusion pairs", async () => {
+  const data = temp("fusion-model-policy");
+  const off = "fusion-claude-opus-5-5-sidekick-gpt-6-sol";
+  const on = "fusion-claude-opus-5-5-sidekick-gpt-6-astra";
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    profiles: [{ id: "p1", runtime: "devin", enabled: false, home: "homes/p1", access: { kind: "subscription" }, disabledModels: [off] }],
+  }));
+  const store = Store.open(":memory:", null);
+  store.setProfileStatuses([{ profile: "p1", check: {
+    state: "ok", models: ["claude-opus-5-5"], checkedAt: 1,
+    fusion: { leads: { "claude-opus-5-5": [0, 1] }, sides: ["gpt-6-sol", "gpt-6-astra"] },
+  } }]);
+  const t = await rig({ data, store });
+  try {
+    assert.ok(t.accounts.allowedModels("p1")?.includes(on));
+    assert.equal((await t.call("PUT", "/profiles/p1", { modelPolicy: "allowlist" }))[0], 200);
+    const kept = () => t.config.raw().profiles.find((p: { id: string }) => p.id === "p1");
+    assert.deepEqual(kept().allowedModels, ["claude-opus-5-5", on]);
+    assert.equal((await t.call("PUT", "/profiles/p1", { modelPolicy: "blocklist" }))[0], 200);
+    assert.deepEqual(kept().disabledModels, [off]);
+  } finally {
+    await t.close();
+  }
 });

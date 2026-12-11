@@ -110,7 +110,7 @@ pub fn waiting_ring_node(k : view::View, side : Double, ring : Double, breathes?
   .shrink(.Is(0.0), loc="src/sfpages/chat_mark_node.pion@stillfail")
   |> ignore
   if breathes {
-    k.alpha(.By(waiting_breath(k)), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+    waiting_look(k)
   }
 }
 
@@ -118,6 +118,12 @@ pub fn waiting_ring_node(k : view::View, side : Double, ring : Double, breathes?
 /// How a waiting mark on `v` breathes now (its alpha): every waiting mark's one breath (waiting_breath_low, sf::breath_ms).
 pub fn waiting_breath(v : view::View) -> () -> Double {
   motion::breathe_alpha(v, period_ms=sf::breath_ms, low=waiting_breath_low, resident=true)
+}
+
+///|
+/// Animate the marks of a waiting leaf on the resident clock.
+fn waiting_look(v : view::View) -> Unit {
+  motion::breathe_look(v, period_ms=sf::breath_ms, low=waiting_breath_low, resident=true)
 }
 
 ///|

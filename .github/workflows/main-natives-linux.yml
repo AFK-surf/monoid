@@ -24,7 +24,6 @@ on:
       - "client/Cargo.toml"
       - "client/Cargo.lock"
       - "client/iroh-wasm/**"
-      - "client/pdf-wasm/**"
       - "client/hermes-host/engine/**"
       - "libs/mesh-transport/**"
       - "station/native/**"
@@ -164,8 +163,6 @@ jobs:
                       '{parts: $parts, target: $target, slot: "rescue", family: "rescue", lockfile: "station/native/rescue/Cargo.lock", label: $label}')") ;;
                   iroh-wasm:wasm32)
                     entries+=('{"parts":"iroh-wasm:wasm32","target":"wasm32","slot":"other","family":"client","lockfile":"client/Cargo.lock","label":"wasm32 · iroh-wasm"}') ;;
-                  pdf-wasm:wasm32)
-                    entries+=('{"parts":"pdf-wasm:wasm32","target":"wasm32","slot":"other","family":"pdf-wasm","lockfile":"client/pdf-wasm/Cargo.lock","label":"wasm32 · pdf-wasm"}') ;;
                   pion-reader:"$target"|station-pion:"$target")
                     reader_parts+=("$spec") ;;
                   pion-harness:linux-x64)

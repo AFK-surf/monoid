@@ -67,7 +67,7 @@ This file holds rules only. What each source does, and which `client/core-ts` fi
   (`[dev-dependencies]` alone); `SimAccountDb` knows only the statements it was written for.
 - Property and command-sequence tests use `prop` (`pion/base/packages/prop`) from a package's `[dev-dependencies]` alone. A command test's steps carry every choice they make (which pending call, socket or stream, the fault, the clock's step), never drawing from the runtime's `rng` as they replay, so a shrunk case still means what it said; a failure's `PROP-FAIL` steps are pasted as a fixed replay (`prop::replay_commands`).
 - Use qualified `crypto::sha256_hex` / `crypto::sha256` (an unqualified `sha256_hex` is shadowed in `pionc 0.1.0`).
-- What the hot steps allocate and count over the real-size pages is held exactly by `test/core-alloc-gate.test.mjs` (`ALLOC_BUDGET`, which only falls): a change that raises a count is made cheaper instead, and one that lowers it takes the budget down in the same PR. A shared constant (`shapes_gen.pion`'s shapes) is never written: threads read it with no lock.
+- `test/core-alloc-gate.test.mjs` holds hot-step counts to `test/core-alloc-budget.txt` (conflict: take main's, rewrite keys via `scripts/alloc-budget.mjs`). Counts only fall per corpus (a new corpus resets on one toolchain). Shared constants (`shapes_gen.pion`) are never written: threads read lock-free.
 
 ### Words
 

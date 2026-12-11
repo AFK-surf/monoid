@@ -182,9 +182,14 @@ fn live_catalog_of(prof : station_drivers::Profile, check : base_codec::Json) ->
   let runtimes : Array[String] = []
   for rk in station_drivers::profile_runtimes(prof) { runtimes.push(station_drivers::runtime_kind_to_str(rk)) }
   let as_json = fn(xs : Array[String]) -> base_codec::Json { let out : Array[base_codec::Json] = []; for x in xs { out.push(base_codec::json_str(x)) }; base_codec::json_arr(out) }
+  let fields = [("models", as_json(prof.models)), ("disabledModels", as_json(prof.disabled_models))]
+  match prof.allowed_models {
+    Some(models) => { fields.push(("modelPolicy", base_codec::json_str("allowlist"))); fields.push(("allowedModels", as_json(models))) }
+    None => ()
+  }
   let resolved = station_sessions::resolve_profile_models(
     station_drivers::access_kind_eq(prof.access_kind, station_drivers::AccessKind::Subscription),
-    base_codec::json_obj([("models", as_json(prof.models)), ("disabledModels", as_json(prof.disabled_models))]),
+    base_codec::json_obj(fields),
     prof.model,
     station_sessions::check_listed_models(check),
     station_sessions::check_allowed_models(check),
@@ -335,7 +340,7 @@ fn select_profile_with_config(
     accounts.set(id, acc_key)
     let health = candidate_health_at(db, id, Some(owner), now_ms, host_unreachable=host_down, account_key=acc_key)
     let prof = live_catalog(db, prof_raw)
-    if (strict || serving_strict) && !station_drivers::profile_serves_model(prof, model) { continue }
+    if (strict || serving_strict || (prof.allowed_models is Some(_))) && !station_drivers::profile_serves_model(prof, model) { continue }
     let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof.model }
     let eff_model_str = eff_model.unwrap_or("")
     eff_models.set(id, eff_model_str)

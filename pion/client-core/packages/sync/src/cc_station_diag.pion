@@ -334,7 +334,7 @@ pub fn ClientCore::link_surface_refresh(self : ClientCore, st : String) -> Array
     out.push((tname, fn(t : protocol::Topic) -> Bool { topic_text(t, "station") == st }))
   }
   for tname in [
-    "chats", "stations", "chatSearch", "newChat", "profiles", "profile", "profileDetail", "profilePlaces", "profilesOverview", "modelCache", "connects", "usage",
+    "chats", "stations", "chatSearch", "newChat", "profiles", "profile", "profileDetail", "profileModels", "profilePlaces", "profilesOverview", "modelCache", "connects", "usage",
     "usageWorkload", "agentRates", "fleet", "stationUpdates", "longJobs", "archive", "search",
   ] {
     out.push((tname, fn(t : protocol::Topic) -> Bool {

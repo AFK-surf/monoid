@@ -1305,26 +1305,30 @@ export function profile(p: J): J {
   // models the profile offers and lets each be toggled on or off independently of other profiles.
   const enabled = strs(arr(o.models) ?? []);
   const disabled = strs(arr(o.disabledModels) ?? []);
-  const allSeen = new Set(enabled.map(model.key));
+  const allowlist = o.modelPolicy === "allowlist";
+  const keyOf = allowlist ? (m: string) => m.trim().toLowerCase() : model.key;
+  const allSeen = new Set(enabled.map(keyOf));
   const all = [...enabled];
   for (const m of disabled) {
-    const k = model.key(m);
+    const k = keyOf(m);
     if (m === "" || allSeen.has(k)) continue;
     allSeen.add(k);
     all.push(m);
   }
-  const found = new Set(strs(arr(get(o.check, "models")) ?? []).map(model.key));
+  const found = new Set(strs(arr(get(o.check, "models")) ?? []).map(keyOf));
   const makers: Record<string, J> = {};
   for (const m of all) makers[m] = maker(m);
   const modelsText =
-    all.length === 0
+    allowlist
+      ? t("core-views.present.profile.models_allowlist", { enabled: enabled.length, total: all.length })
+      : all.length === 0
       ? t("core-views.present.profile.no_models")
       : enabled.length === all.length
         ? t("core-views.present.profile.models", { n: all.length })
         : t("core-views.present.profile.models_enabled", { enabled: enabled.length, total: all.length });
   const bySeries = series([...all].sort());
   // Named by hand and not listed by its provider: the ones that can be taken off.
-  const added = strs(arr(o.named) ?? []).filter((m) => !found.has(model.key(m)));
+  const added = strs(arr(o.named) ?? []).filter((m) => !found.has(keyOf(m)));
   const names: Record<string, string> = {};
   for (const m of [...all, ...strs(o.model !== undefined ? [o.model] : [])]) if (m !== "") names[m] = model.name(m);
   const [usesList, provider] = uses(o);

@@ -892,6 +892,16 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
     sess.core.station_memory_told(j_s(args, "station"), j_s(args, "event"), get_json(args, "body"))
     return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
   }
+  if op == "viewwork.stationDocPut" {
+    match store::upsert_station_doc(sess.core.db, j_s(args, "station"), j_s(args, "kind"), base_codec::json_stringify(get_json(args, "body")), confirmed=Some(sess.core.rt.now())) {
+      sql::SqlResult::Ok(_) => return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+      sql::SqlResult::Err(e) => return err_resp(e.to_string())
+    }
+  }
+  if op == "viewwork.stationContact" {
+    sess.core.note_station_contact_now(j_s(args, "station"))
+    return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
+  }
   if op == "viewwork.counters" {
     let c = sess.core.overview_cache
     let out = base_codec::json_obj([
@@ -901,6 +911,7 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
       ("overviewBytesRead", base_codec::json_int(c.overview_bytes_read)),
       ("stationRowsMade", base_codec::json_int(c.station_rows_made)),
       ("stationsRuns", base_codec::json_int(c.stations_runs)),
+      ("stationRowsUnaccounted", base_codec::json_int(c.station_rows.unaccounted)),
     ])
     c.reset_counters()
     return ok_resp(out)

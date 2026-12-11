@@ -278,10 +278,10 @@ test("real-size first frames, subscribed changes, and kept subscriptions fit the
   assert.deepEqual([...new Set([...registry.matchAll(/name == "([^"]+)"/g)].map(m => m[1]))].sort(), [...corpus.topics].sort());
   const changing = new Set(["live", ...changed.map(c => c.name)]);
   assert.deepEqual(Object.keys(corpus.still).sort(), Object.keys(asked).filter(n => !changing.has(n)).sort());
-  assert.equal(Object.keys(asked).length, 92);
+  assert.equal(Object.keys(asked).length, 93);
   assert.deepEqual(Object.keys(first).sort(), Object.keys(asked).sort());
-  assert.equal(causes.length, 44);
-  assert.equal(changed.length, 146);
+  assert.equal(causes.length, 45);
+  assert.equal(changed.length, 147);
   const replay = (name, base, next = [], keep = false) =>
     rpc("budget.replay", { topic: asked[name], first: values[base], next: next.map(i => values[i]), keep });
   for (const [name, base] of Object.entries(first)) {
@@ -2844,6 +2844,8 @@ test("stations reuse fit verdicts and recover when an older writer leaves the pr
 
     sql.run("DELETE FROM station_fit WHERE address=?", [address[0]]);
     sql.run("INSERT INTO station_fit(address,shapes,readable) VALUES (?,'other/fixture',0)", [address[0]]);
+    // An older writer mutates the database only while this core is closed under `.core.lock` (matching restart above and L3700).
+    await restart();
     assert.deepEqual(await list(212), first);
     assert.deepEqual(readVerdicts(), expected);
     assert.equal(sql.all("SELECT readable FROM station_fit WHERE shapes='other/fixture'")[0][0], 0);
@@ -2858,11 +2860,13 @@ test("stations reuse fit verdicts and recover when an older writer leaves the pr
 
     sql.run("UPDATE station SET json=? WHERE address=? AND kind='overview'", [JSON.stringify(raw(6)), address[1]]);
     assert.equal(readVerdicts().some(r => r[0] === address[1]), false, "an older writer invalidates the changed verdict");
+    await restart();
     assert.equal((await list(214)).find(row => row.station === address[1])?.counts?.running, 6);
     assert.deepEqual(readVerdicts(), expected);
 
     // The malformed field belongs to the full overview outside the row's small projection.
     sql.run("UPDATE station SET json=? WHERE address=? AND kind='overview'", [JSON.stringify({ ...raw(3), processes: "invalid" }), address[2]]);
+    await restart();
     const read = async (id, subscribe) => (await call("core.wire", { msg: { id, subscribe } })).ok.value;
     const page = { topic: "station", scope: workspace, station: address[2] };
     const row = (await read(215, topic)).find(s => s.station === address[2]);
@@ -2872,6 +2876,7 @@ test("stations reuse fit verdicts and recover when an older writer leaves the pr
     assert.equal(row.overview, undefined, "an unreadable overview is withheld from the station list");
     assert.equal(detail.line, undefined);
     sql.run("UPDATE station SET json=? WHERE address=? AND kind='overview'", [JSON.stringify(raw(3)), address[2]]);
+    await restart();
     const fixed = (await read(217, topic)).find(s => s.station === address[2]);
     assert.deepEqual(fixed.problems, []);
     assert.equal(fixed.overview.counts.running, 3);
@@ -5023,4 +5028,45 @@ test("a job moving names twelve stations' jobs' chats in two statements at 1x an
   assert.deepEqual([once.moved.named, once.moved.agent, once.moved.chatWhole], [2, 2, 0], JSON.stringify(once));
   assert.deepEqual([once.again.named, once.again.agent, once.again.chatWhole], [0, 0, 0], JSON.stringify(once));
   assert.deepEqual([once.snapSame.named, once.snapSame.agent, once.snapSame.chatWhole], [0, 0, 0], JSON.stringify(once));
+});
+
+test("budget.sqlRun direct external writes invalidate warm hot-table row_caches and list_caches", async () => {
+  const dbPath = path.join(dir, "direct-sqlrun-cache.sqlite");
+  await pion.call(null, "budget.open", { workspace, station, email, sub: "s1", openAccount: true, dbPath });
+  const ws1 = JSON.stringify({ id: workspace, name: "W-V1", role: "owner", stations: [{ id: "maple", name: "Maple-V1", online: true }] });
+  await pion.call(null, "budget.sqlRun", { sql: "INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", params: [workspace, ws1] });
+  const first = (await pion.call(null, "core.wire", { msg: { id: 910, subscribe: { topic: "stations", scope: workspace } } })).ok.value;
+  assert.equal(first.find((r) => r.id === "maple")?.name, "Maple-V1");
+  const list1 = (await pion.call(null, "core.wire", { msg: { id: 912, call: "workspaces.list", params: {} } })).ok.ok.workspaces;
+  assert.equal(list1.find((w) => w.id === workspace)?.doc?.name, "W-V1");
+
+  const ws2 = JSON.stringify({ id: workspace, name: "W-V2", role: "owner", stations: [{ id: "maple", name: "Maple-V2", online: true }] });
+  await pion.call(null, "budget.sqlRun", { sql: "UPDATE workspace SET json=? WHERE id=?", params: [ws2, workspace] });
+  const second = (await pion.call(null, "core.wire", { msg: { id: 911, subscribe: { topic: "stations", scope: workspace } } })).ok.value;
+  assert.equal(second.find((r) => r.id === "maple")?.name, "Maple-V2");
+  const list2 = (await pion.call(null, "core.wire", { msg: { id: 913, call: "workspaces.list", params: {} } })).ok.ok.workspaces;
+  assert.equal(list2.find((w) => w.id === workspace)?.doc?.name, "W-V2");
+});
+
+test("shallow-cloned nodeSql wrapper shares extState dirty flag across external writes", async () => {
+  const sql = nodeSql(path.join(dir, "shallow-clone-extstate.sqlite"));
+  const wrapped = { ...sql, all: (q, p) => sql.all(q, p) };
+  try {
+    await pion.call(wrapped, "budget.open", { workspace, station, email, sub: "s1", openAccount: true });
+    sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", [
+      workspace, JSON.stringify({ id: workspace, name: "Clone-V1", role: "owner", stations: [{ id: "maple", name: "Maple-V1", online: true }] }),
+    ]);
+    const list1 = (await pion.call(wrapped, "core.wire", { msg: { id: 914, call: "workspaces.list", params: {} } })).ok.ok.workspaces;
+    assert.equal(list1.find((w) => w.id === workspace)?.doc?.name, "Clone-V1");
+
+    // Mutate via original `sql` handle while reading through shallow-cloned `wrapped` handle.
+    sql.run("UPDATE workspace SET json=? WHERE id=?", [
+      JSON.stringify({ id: workspace, name: "Clone-V2", role: "owner", stations: [{ id: "maple", name: "Maple-V2", online: true }] }),
+      workspace,
+    ]);
+    const list2 = (await pion.call(wrapped, "core.wire", { msg: { id: 915, call: "workspaces.list", params: {} } })).ok.ok.workspaces;
+    assert.equal(list2.find((w) => w.id === workspace)?.doc?.name, "Clone-V2");
+  } finally {
+    sql.close();
+  }
 });

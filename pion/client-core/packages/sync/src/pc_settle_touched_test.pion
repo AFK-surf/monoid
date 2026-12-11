@@ -74,7 +74,7 @@ fn pcs_kept(core : ClientCore) -> String {
 
 /// The turns after: what was asked to be made is made.
 fn pcs_turns(rt : effect::Runtime) -> Unit {
-  for _ in 0..<4 {
+  for _ in 0..<12 {
     rt.advance(10)
     let _ = rt.run_ready()
   }
@@ -384,5 +384,108 @@ test "stations read again over two turns, the first changing an account and the 
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account") == n + 2, "its account kept")
   pcs_must(core.pw_profiles_whole(0L, OPS_WS) is Some(_), "fresh again")
   pcs_same_as_whole(core, rt, "over two turns")
+  core.stop()
+}
+
+test "pc_settle short-circuits unchanged 12-key overview slices, misses on key or online changes, and caps each turn to 4 stations" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 10)
+  // 1) Writing noisy fields (counts, processes, disk, updates, mesh.peers) with the 12 pc keys unchanged hits slice_skips
+  //    and performs 0 reads of pc_profile / pc_station_head / pc_connect / pc_machine_login.
+  let noisy_ov = fn(tick : Int, reached : Bool, auto_enabled : Bool, sharing : Bool, connects : Array[base_codec::Json], logins : Array[base_codec::Json], profs : Array[base_codec::Json]) -> String {
+    base_codec::json_stringify(base_codec::json_obj([
+      ("profiles", base_codec::json_arr(profs)),
+      ("connects", base_codec::json_arr(connects)),
+      ("machineLogins", base_codec::json_arr(logins)),
+      ("sharing", base_codec::json_bool(sharing)),
+      ("autoChats", base_codec::json_obj([("enabled", base_codec::json_bool(auto_enabled)), ("noise", base_codec::json_int(tick))])),
+      ("mesh", base_codec::json_obj([("reached", base_codec::json_bool(reached)), ("peers", base_codec::json_arr([base_codec::json_int(tick)]))])),
+      ("counts", base_codec::json_obj([("running", base_codec::json_int(tick))])),
+      ("processes", base_codec::json_arr([base_codec::json_obj([("pid", base_codec::json_int(tick))])])),
+      ("disk", base_codec::json_obj([("free", base_codec::json_int(tick))])),
+      ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("station")), ("tick", base_codec::json_int(tick))])])),
+    ]))
+  }
+  let base_profs = pcs_profiles(2)
+  // First write establishes the 12-key slice with sharing/autoChats/mesh populated.
+  pcs_write(core, 2, noisy_ov(1, true, true, true, [], [], base_profs))
+  pcs_turns(rt)
+  pcs_same_as_whole(core, rt, "establish 12-key slice")
+
+  // Second write mutates only noise fields (counts, processes, disk, updates, autoChats.noise, mesh.peers) -> short-circuit!
+  let skips_before = core.pc.slice_skips
+  pcs_write(core, 2, noisy_ov(2, true, true, true, [], [], base_profs))
+  let from = s.ran.length()
+  pcs_turns(rt)
+  let to = s.ran.length()
+  pcs_must(core.pc.slice_skips == skips_before + 1, "noisy overview hit slice short-circuit, skips=" + core.pc.slice_skips.to_string())
+  for table in ["FROM pc_profile", "FROM pc_station_head", "FROM pc_connect", "FROM pc_machine_login"] {
+    let mut hits = 0
+    for i in from..<to {
+      if s.ran[i].contains(table) { hits += 1 }
+    }
+    pcs_must(hits == 0, "short-circuit did 0 reads of " + table + ", got " + hits.to_string())
+  }
+  pcs_same_as_whole(core, rt, "noisy overview short-circuit")
+
+  // 2) Changing any of the 12 pc keys (profiles, connects, machineLogins, sharing, mesh.reached, autoChats.enabled) or
+  //    flipping online misses the short-circuit and updates cleanly.
+  let skips_1 = core.pc.slice_skips
+  pcs_write(core, 2, noisy_ov(3, true, true, true, [], [], [pcs_sub("p-2", "Edited 2", "2@example.com", true), pcs_sub("team", "Team", "team@example.com", true)]))
+  pcs_turns(rt)
+  pcs_must(core.pc.slice_skips == skips_1, "profiles change misses short-circuit")
+  pcs_same_as_whole(core, rt, "profiles change")
+
+  let profs_edited = [pcs_sub("p-2", "Edited 2", "2@example.com", true), pcs_sub("team", "Team", "team@example.com", true)]
+  let skips_2 = core.pc.slice_skips
+  pcs_write(core, 2, noisy_ov(4, true, true, true, [base_codec::json_obj([("id", base_codec::json_str("c1")), ("kind", base_codec::json_str("slack"))])], [], profs_edited))
+  pcs_turns(rt)
+  pcs_must(core.pc.slice_skips == skips_2, "connects change misses short-circuit")
+  pcs_same_as_whole(core, rt, "connects change")
+
+  let connects_1 = [base_codec::json_obj([("id", base_codec::json_str("c1")), ("kind", base_codec::json_str("slack"))])]
+  let skips_3 = core.pc.slice_skips
+  pcs_write(core, 2, noisy_ov(5, true, true, true, connects_1, [base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("offered", base_codec::json_bool(true))])], profs_edited))
+  pcs_turns(rt)
+  pcs_must(core.pc.slice_skips == skips_3, "machineLogins change misses short-circuit")
+  pcs_same_as_whole(core, rt, "machineLogins change")
+
+  let logins_1 = [base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("offered", base_codec::json_bool(true))])]
+  let skips_4 = core.pc.slice_skips
+  pcs_write(core, 2, noisy_ov(6, true, true, false, connects_1, logins_1, profs_edited))
+  pcs_turns(rt)
+  pcs_must(core.pc.slice_skips == skips_4, "sharing change misses short-circuit")
+  pcs_same_as_whole(core, rt, "sharing change")
+
+  let skips_5 = core.pc.slice_skips
+  pcs_write(core, 2, noisy_ov(7, false, true, false, connects_1, logins_1, profs_edited))
+  pcs_turns(rt)
+  pcs_must(core.pc.slice_skips == skips_5, "mesh.reached change misses short-circuit")
+  pcs_same_as_whole(core, rt, "mesh.reached change")
+
+  let skips_6 = core.pc.slice_skips
+  pcs_write(core, 2, noisy_ov(8, false, false, false, connects_1, logins_1, profs_edited))
+  pcs_turns(rt)
+  pcs_must(core.pc.slice_skips == skips_6, "autoChats.enabled change misses short-circuit")
+  pcs_same_as_whole(core, rt, "autoChats.enabled change")
+
+  let skips_7 = core.pc.slice_skips
+  core.note_station_link(pcs_address(2), ConnectionState::Disconnected("offline"))
+  pcs_turns(rt)
+  pcs_must(core.pc.slice_skips == skips_7, "online flip misses short-circuit")
+  pcs_same_as_whole(core, rt, "online flip")
+
+  // 3) When 10 stations are dirty at once, a single pc_settle turn clears at most 4 stations (6 remain dirty),
+  //    and subsequent turns converge cleanly to match a full rebuild.
+  match core.db.run("INSERT OR IGNORE INTO pc_dirty (address) SELECT address FROM station WHERE kind = 'overview'", params=[]) {
+    sql::SqlResult::Err(e) => panic("pc settle touched: mark 10: " + e.message)
+    _ => ()
+  }
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 10, "10 stations marked dirty")
+  core.pc_settle(OPS_WS)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 6, "single pc_settle turn clears at most 4 stations, left=" + pcs_int(core, "SELECT count(*) FROM pc_dirty").to_string())
+  pcs_turns(rt)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "all 10 stations settled across turns")
+  pcs_same_as_whole(core, rt, "10 stations settled in 4-station turns")
   core.stop()
 }

@@ -694,6 +694,8 @@ fn signed_in_session(h : Harness, adb_first : Bool = false, db_name : String = "
   let cred_disk_delete_failed : Map[String, Bool] = Map::new()
   let cs = sync::CloudSync::new(h.sh, db, IT_ORIGIN, token="acc-a", bound_sub="u-a", bound_session="s-a", shared_delete_failed=Some(cred_disk_delete_failed))
   let core = sync::ClientCore::new("", "", h.rt, db, offline_transport(), fn() -> Unit {}, conn_seq=Some(1L))
+  // (every station's row kept is held to it made again: `cc_station_rows_memo.pion`)
+  core.overview_cache.station_rows.shadow = true
   let a = AccountInfo::{
     sub: "u-a",
     email: "alice@example.com",
