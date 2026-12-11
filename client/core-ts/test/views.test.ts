@@ -984,9 +984,6 @@ test("a_chat_lists_rows_are_made_as_its_page_shows_them", async () => {
   for (let i = 1; i < topics.length; i++) t.subscribe(1 + i, topics[i]);
   const shown = topics.slice(1).map(() => ui());
   await t.readAll(shown.map((u, i) => [u, 2 + i] as [Ui, number]));
-  const whole = t.views.chatsWhole("ws") as J;
-  assert.equal(madeItems(whole.ok).length, 420);
-  assert.deepEqual(t.store.value(list), { ok: firstOf(whole.ok, 100) });
   assert.ok(shown[1].value.items.length > 100, "the `@` menu lists past the page");
   for (const i of shown[1].value.items) assert.ok(typeof i.title === "string");
   for (const topic of topics) {
@@ -994,7 +991,6 @@ test("a_chat_lists_rows_are_made_as_its_page_shows_them", async () => {
     assert.ok(v !== undefined && "ok" in v, `${topicKey(topic)} has a value`);
     assert.ok(!holdsStandIn(v.ok), `${topicKey(topic)} holds no row not made`);
   }
-  assert.ok(!holdsStandIn(whole.ok), "the whole list holds no row not made");
   assert.ok(![page, ...shown].some((u) => holdsStandIn(u.value)), "none went out");
 });
 

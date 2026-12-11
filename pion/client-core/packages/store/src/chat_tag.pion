@@ -33,13 +33,22 @@ pub fn chat_added_columns() -> Array[String] {
   out
 }
 
-fn chat_columns_set(j : String) -> String {
+pub fn chat_columns_set(j : String) -> String {
   let cols = chat_columns(j)
   let parts : Array[String] = []
   for i in 0..<cols.length() {
     parts.push(cols[i].0 + " = " + cols[i].1)
   }
   parts.join(", ")
+}
+
+/// `json` of a chat's record changed in place by this core (`?1` the new JSON, `extra` more columns set, then `where`):
+/// the columns SQLite makes of it made in the same statement and `made` alternated as this core's upsert alternates it
+/// (schema.ts `CHAT_MADE` / `CHAT_MADE_ALT`), so `chat_made_set` takes it for this core's write, not an older core's
+/// to derive again at the next open (a row not derived by this core yet stays as it was: still derived then). Only for
+/// a change that leaves its `agents` (what `state`, `watched` and `waiting` are made of) as they were.
+pub fn sql_chat_json_put(extra : String, where_ : String) -> String {
+  "UPDATE chat SET json = ?1, " + chat_columns_set("?1") + extra + ", made = CASE made WHEN 5 THEN -5 WHEN -5 THEN 5 ELSE made END WHERE " + where_
 }
 
 fn chat_tag_columns() -> String {

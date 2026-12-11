@@ -291,7 +291,7 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
 /// A chat's row in its station's list (by its id, else its agent's session): what says whom it is shared with, who
 /// started it.
 function rowOf(inner: Inner, station: string, id: string): J {
-  return inner.data.chatForSession(station, id);
+  return inner.data.chatFindByIds([[station, id]], { archivedRecords: true, includeAgent: true }).get(`${station}\u0001${id}`)?.row;
 }
 
 /// What a row says of a chat's sharing (`xshare` from stations that know it): the workspaces' ids, whether to write.
@@ -306,10 +306,19 @@ export function outsideRefs(inner: Inner, station: string, text: string): J[] {
   const here = ofAddress(station);
   const all = places(inner);
   const out: J[] = [];
+  const parsed: { l: string; station: string; id: string }[] = [];
   for (const l of refs.marked(inner.data, station, text)) {
     const chat = refs.linkedChat(l);
     if (chat === null || ofAddress(chat.station) === here) continue;
-    const row = rowOf(inner, chat.station, chat.id);
+    parsed.push({ l, station: chat.station, id: chat.id });
+  }
+  if (parsed.length === 0) return out;
+  const rows = inner.data.chatFindByIds(
+    parsed.map((p) => [p.station, p.id] as const),
+    { archivedRecords: true, includeAgent: true },
+  );
+  for (const chat of parsed) {
+    const row = rows.get(`${chat.station}\u0001${chat.id}`)?.row;
     // (shared with it already, but its trust of the chat's station not told yet: to be shared again, which tells it)
     if (rowShare(row).to.includes(here) && !owes(inner, chat.station, askedKey(chat.station, str(get(row, "session")) ?? chat.id), here)) continue;
     const place = all.find((p) => p.id === ofAddress(chat.station));
@@ -318,7 +327,7 @@ export function outsideRefs(inner: Inner, station: string, text: string): J[] {
     out.push({
       station: chat.station,
       id: chat.id,
-      title: str(get(row, "title")) ?? l,
+      title: str(get(row, "title")) ?? chat.l,
       workspace: ofAddress(chat.station),
       workspaceName: place?.name ?? ofAddress(chat.station),
       ...markOf(place, "workspace"),

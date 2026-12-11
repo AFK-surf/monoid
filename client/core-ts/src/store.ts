@@ -1391,13 +1391,11 @@ export class Store {
   #flushOf(topic: Topic): void {
     const entry = this.#topics.get(topicKey(topic));
     if (!entry) return;
-    if (entry.idle !== null && entry.stale && (LAZY_WHEN_IDLE.has(topic.topic) || (ASKED_BY_WORDS.has(topic.topic) && this.#wordsLetGo.get(wordsKind(topic))?.key !== topicKey(topic)))) {
-      // Let go of, of words typed, other words let go of since (or lazy-when-idle topics such as `profilesOverview`):
-      // made again only as it is asked again (subscribe: outputDirty / watch: resumed), never meanwhile; the words let
-      // go of last are kept as any topic is, for the page that comes back to them. Each letter typed in the `@` menu
-      // left a `chatSearch` of every workspace's chats, made again at every change of any chat for a minute, one after
-      // another on the core's one thread (in Hermes, at a workspace of thousands of chats, seconds a change: a new chat's
-      // send waited behind them, 2026-11-17).
+    if (entry.idle !== null && entry.stale && (LAZY_WHEN_IDLE.has(topic.topic) || ASKED_BY_WORDS.has(topic.topic))) {
+      // Let go of, of words typed (including the last one let go of) or lazy-when-idle topics such as
+      // `profilesOverview`: made again only as it is asked again (subscribe: outputDirty / watch: resumed), never
+      // meanwhile. Each letter typed in the `@` menu left a `chatSearch` idle for a minute; skipping all idle
+      // recomputation keeps background chat updates from holding the core thread.
       entry.emitScheduled = false;
       entry.outputDirty = true;
       return;

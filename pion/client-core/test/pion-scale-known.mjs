@@ -10,10 +10,6 @@ export const KNOWN_RUN = {
   "archive | stations | cbf769503e95152e | calls": 15,
   "chatLetters | messages | 826a532035b5ae8c | steps": 4518,
   "chatLetters | messages | 826a532035b5ae8c | stepsMax": 4518,
-  "chatSearch | chats | 4326974dd76e0bcc | calls": 13,
-  "chatSearch | chats | 4326974dd76e0bcc | steps": 3897,
-  "chatSearch | chats | 4326974dd76e0bcc | stepsMax": 5158,
-  "chatSearch | stations | * | perOutSteps": 51769,
   "chats grouped | chats | 96628a0d82c2dcf6 | steps": 55157,
   "chats grouped | chats | 96628a0d82c2dcf6 | stepsMax": 55157,
   "chats grouped | chats | e05f06de6ed2962b | steps": 23955,
@@ -201,8 +197,6 @@ export const WHY = {
     "Run once a station or a row more as the data grows (chat). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "42302604cbbbd0eb":
     "Its steps a run grow with the data (station). Mender: none yet; the database performance line orders it by what core.held shows in use.",
-  "4326974dd76e0bcc":
-    "Its steps a run grow with the data (chat, json_each); run once a station or a row more as the data grows (chat, json_each). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "483854e5a678ceb7":
     "Its steps a run grow with the data (chat); run once a station or a row more as the data grows (chat). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "52d7e567bb4eb7e2":
