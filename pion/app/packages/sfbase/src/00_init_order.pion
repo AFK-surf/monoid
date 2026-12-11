@@ -8223,6 +8223,8 @@ let interaction_now : signals::Ref[Option[Interaction]] = signals::ref_new(Optio
 
 let interaction_most_ms : Double = 60000.0
 
+let stack_timer : signals::Ref[Int] = signals::ref_new(0)
+
 // origin: workspace_switch.mbt:41:1:48:60
 let opening_pictures : signals::Ref[(String) -> Bool] = signals::ref_new(fn(_) { false })
 

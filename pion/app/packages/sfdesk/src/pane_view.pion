@@ -603,7 +603,7 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   })
   |> ignore
   // what the page's pane shows as the page on top changes, at its cause's moment (page_wait.mbt)
-  pane_page_wait.follow(v, fn(p) { (fold_goes.ready)(p) }, fn() { fold_goes.most }, immediate=sfbase::take_notice_immediate_stay)
+  pane_page_wait.follow(v, fn(p) { (fold_goes.ready)(p) }, fn() { fold_goes.most }, immediate=sfbase::take_notice_immediate_stay, untold=fn(p) { sfbase::page_untold(src, p, true) })
   // the sidebar as it was left (side_take), once the prefs are read, as the tape takes it: not as the frame after it is
   // built, so what follows it before then (its place pressed again) finds it so
   v.reacts(fn() {

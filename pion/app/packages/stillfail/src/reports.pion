@@ -749,8 +749,8 @@ fn reports_start() -> Unit {
       core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("chat_open")), ("duration_ms", ms(o.duration_ms)), ("attrs", codec::Json::Object(attrs))])))
     }
   })
-  // (an interaction that waited for the core, from its press or push till every wait it began was over: ui.interaction;
-  // the cores tell each one slow, cut or given up, and a sample of the rest)
+  // (an interaction that waited for the core, from its press or push till every wait it began was over: ui.interaction,
+  // each one told by the cores)
   sfbase::interaction_timing.v = Some(fn(t) {
     if reporting_allowed() {
       let flag = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }

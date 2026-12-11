@@ -938,7 +938,7 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   })
   |> ignore
   // what the page's panel shows as the page on top changes, at its cause's moment (page_wait.mbt)
-  tape_page_wait.follow(v, fn(p) { (tape_goes.ready)(p) }, fn() { tape_goes.most })
+  tape_page_wait.follow(v, fn(p) { (tape_goes.ready)(p) }, fn() { tape_goes.most }, untold=fn(p) { sfbase::page_untold(src, p, true) })
   // the side panel last open, kept while it closes (tape_shown_side); let go once the tape rests at the page
   v.reacts(fn() { (tape_goes.panel_of)() }, fn(side) {
     match side {

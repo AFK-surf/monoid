@@ -141,7 +141,6 @@ fn PressWait::answered(self : PressWait) -> Unit {
     Some(h) => {
       // (waiting no more: what it waits for read no more, and nothing else ends it)
       self.waiting = false
-      self.timed_end(false, false)
       match self.stop {
         Some(stop) => {
           self.stop = Option::None
@@ -150,7 +149,14 @@ fn PressWait::answered(self : PressWait) -> Unit {
         Option::None => ()
       }
       // (the menu it holds steps on to what it opens apart from the answer that told it: @sf.ChoiceHeld::answer)
-      h.answer(fn() { self.still_pressed() }, self.go, self.let_go)
+      // (its wait over as the menu steps on: to what it opens, or, gone meanwhile, given up)
+      h.answer(fn() { self.still_pressed() }, fn() {
+        self.timed_end(false, false)
+        (self.go)()
+      }, fn() {
+        self.timed_end(false, true)
+        (self.let_go)()
+      })
     }
     Option::None => {
       self.end()
