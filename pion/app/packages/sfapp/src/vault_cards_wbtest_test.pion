@@ -56,7 +56,7 @@ fn vault_src(requests : Array[String], available : Bool, calls : Array[String], 
 /// message row; `save`: to keep a password for demo-user; `typed`: to keep one of that kind the person types in, OpenCode Go;
 /// `status`: how it ended), answered here as the core says with it (`answer`, `lasts`: its vaultAsk's; `mine`: the station
 /// offering one approval for its owner's chats there; `mine_ask`: with the item not shared yet).
-fn ask_card(src : sfbase::Source, save? : Bool, typed? : String, status? : String, mode? : String, assignee? : String, answer? : String, lasts? : String, timeout_kind? : String, timeout_seconds? : Int, w? : Double, h? : Double, platform? : Int, pointing? : ui::Pointing, mine? : Bool, mine_ask? : Bool) -> ui::Tester {
+fn ask_card(src : sfbase::Source, save? : Bool, typed? : String, status? : String, mode? : String, assignee? : String, answer? : String, lasts? : String, timeout_kind? : String, timeout_seconds? : Int, w? : Double, h? : Double, platform? : Int, pointing? : ui::Pointing, mine? : Bool, mine_ask? : Bool, comma? : Bool) -> ui::Tester {
   let save = match save { Some(v) => v, None => false }
   let typed = match typed { Some(v) => v, None => "" }
   let status = match status { Some(v) => v, None => "" }
@@ -109,6 +109,8 @@ fn ask_card(src : sfbase::Source, save? : Bool, typed? : String, status? : Strin
     sf::begin(c) |> ignore
     c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
   }, tree=fn(root) {
+    // (`comma`: drawn in Comma's look, as the card is made)
+    sf::set_comma_look(comma == Some(true))
     ui::set_tree_theme(sf::ui_theme_now)
     let tips = sf::TipLayer::new(fn() { Some(root) })
     let here : sfpages::MessageNodeHere = sfpages::MessageNodeHere::{
@@ -285,6 +287,53 @@ test "a card's row for its owner's chats lit under the mouse: its ground as far 
       panic("assertion failed at vault_cards_wbtest: \{at}: audit faults: " + faults.join(" | "))
     }
   }
+}
+
+///|
+test "comma look: the card's title alone at its head; the row to tick, then how long at the foot's start, 拒绝 and 允许 at its end, each edge on the words' column" {
+  for wide in [false, true] {
+    new_run()
+    sf::presenters_reset()
+    let calls : Array[String] = []
+    let (w, h, platform) = if wide { (1200.0, 800.0, 0) } else { (390.0, 844.0, 2) }
+    let t = ask_card(vault_src(["r1"], true, calls), timeout_kind="idle", timeout_seconds=3600, w=w, h=h, platform=platform, mine=true, mine_ask=true, comma=true)
+    t.draw()
+    vt_rest(t)
+    let at = if wide { "wide" } else { "narrow" }
+    let title = collections::opt_unwrap(t.rect_of("使用 GitHub token"))
+    let tick = t.get(.Checkbox, label="我在这台 station 上的对话都可用").rect
+    let chooser = collections::opt_unwrap(t.query(.Button, label="闲置 1 小时后失效")).rect
+    let deny = collections::opt_unwrap(t.query(.Button, label="拒绝")).rect
+    let allow = collections::opt_unwrap(t.query(.Button, label="允许")).rect
+    // (no × by the title: 拒绝 is the foot's, on the line of 允许)
+    if !(deny.1 > tick.1 && (deny.1 + deny.3 / 2.0 - (allow.1 + allow.3 / 2.0)).abs() <= 0.5) {
+      panic("assertion failed at vault_cards_wbtest: \{at}: 拒绝 at the foot beside 允许")
+    }
+    if !(tick.1 > title.1 && chooser.1 > tick.1) { panic("assertion failed at vault_cards_wbtest: \{at}: the row between the words and the foot") }
+    if !(chooser.0 + chooser.2 < deny.0 && deny.0 + deny.2 < allow.0) { panic("assertion failed at vault_cards_wbtest: \{at}: how long, 拒绝, 允许 in order") }
+    if !((chooser.3 - 32.0).abs() <= 0.5 && (deny.3 - 32.0).abs() <= 0.5 && (allow.3 - 32.0).abs() <= 0.5) {
+      panic("assertion failed at vault_cards_wbtest: \{at}: Comma xs foot controls 32pt high")
+    }
+    if !(deny.2 >= 72.0 - 0.5 && allow.2 >= 72.0 - 0.5) {
+      panic("assertion failed at vault_cards_wbtest: \{at}: action buttons at least 72pt wide")
+    }
+    if !((allow.0 - (deny.0 + deny.2) - 4.0).abs() <= 0.5) {
+      panic("assertion failed at vault_cards_wbtest: \{at}: 4pt gap between 拒绝 and 允许")
+    }
+    if !((tick.0 - title.0).abs() <= 0.5) {
+      panic("assertion failed at vault_cards_wbtest: \{at}: row x \{dmath::format_double_shortest(tick.0)} vs title x \{dmath::format_double_shortest(title.0)}")
+    }
+    if !((chooser.0 + 8.0 - title.0).abs() <= 0.5) {
+      panic("assertion failed at vault_cards_wbtest: \{at}: how long x+8 \{dmath::format_double_shortest(chooser.0 + 8.0)} vs title x \{dmath::format_double_shortest(title.0)}")
+    }
+    let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
+    if !(faults.is_empty()) { panic("assertion failed at vault_cards_wbtest: \{at}: audit faults: " + faults.join(" | ")) }
+    t.tap_text("我在这台 station 上的对话都可用")
+    t.draw()
+    vt_allow(t)
+    if !(vt_vault_calls(calls) == ["vault.approve {\"workspace\":\"ws1\",\"request\":\"r1\",\"scope\":\"chat\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"mine\":true}"]) { panic("assert_eq failed at vault_cards_wbtest: \{at}: " + vt_vault_calls(calls).join(" | ")) }
+  }
+  sf::set_comma_look(false)
 }
 
 ///|
