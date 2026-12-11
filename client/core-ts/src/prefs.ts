@@ -274,7 +274,7 @@ export function archiveHintOf(prefs: unknown): ArchiveHint {
 }
 
 /// The places a phone's bottom bar can hold, in no order.
-export const BAR_PLACES = ["chats", "files", "remote", "stations", "profiles", "connects", "usage", "archive", "vault"];
+export const BAR_PLACES = ["chats", "attention", "files", "remote", "stations", "profiles", "connects", "usage", "archive", "vault"];
 /// At most this many places in one bar.
 export const BAR_SIZE = 4;
 const BARS_DEFAULT = { sets: [["chats", "profiles", "stations", "files"], ["remote", "archive", "usage", "connects"]], current: 0 };

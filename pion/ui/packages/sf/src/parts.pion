@@ -224,20 +224,22 @@ pub struct MenuItem {
   pub heading : Bool
   pub further : Bool
   pub select : () -> Unit
+  pub submenu : Option[() -> Array[Option[MenuItem]]]
 }
 
 ///|
-pub fn menu_item_of(label : String, select : () -> Unit, icon? : String, danger? : Bool, disabled? : Bool, chosen? : Bool, checked? : Bool, heading? : Bool, further? : Bool) -> MenuItem {
+pub fn menu_item_of(label : String, select : () -> Unit, icon? : String, danger? : Bool, disabled? : Bool, chosen? : Bool, checked? : Bool, heading? : Bool, further? : Bool, submenu? : () -> Array[Option[MenuItem]]) -> MenuItem {
   let icon = match icon { Some(v) => v, None => "" }
   let danger = match danger { Some(v) => v, None => false }
   let disabled = match disabled { Some(v) => v, None => false }
   let heading = match heading { Some(v) => v, None => false }
-  let further = match further { Some(v) => v, None => false }
+  let further = match further { Some(v) => v, None => submenu is Some(_) }
 
   MenuItem::{
     label: label, icon: icon, danger: danger, disabled: disabled, heading: heading, further: further, select: select,
     chosen: if checked is Some(_) { checked } else { chosen },
     checkbox: checked is Some(_),
+    submenu: submenu,
   }
 }
 

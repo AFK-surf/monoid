@@ -567,6 +567,8 @@ fn new_runtime_session(
   let refresh_coord = sync::AccountRefreshCoordinator::new()
   let pool = AccountDbPool::new(dir=dir)
   pool.adopt(core.db_account_sub, db, checked=checked_db)
+  // (what a hidden page left behind, said again a topic a step as the app is shown again: `refresh_unseen_later`)
+  core.router.set_unseen_later(true)
   let sess = RuntimeSession::{
     device_writes: match device_writes { Some(w) => w; None => DeviceWrites::new(sh) },
     dir: dir,

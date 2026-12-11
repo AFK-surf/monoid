@@ -87,28 +87,34 @@ fn note_out(w : World, o : HandOut, step : String, extra : Array[(String,base_co
   write_private(out_meta(o.data,o.id),base_codec::json_stringify(base_codec::json_obj(fields)))
 }
 
-// Each account the chat runs on, as the workspace knows it (handover.ts `AccountOf`, accounts_of.pion `account_of`):
-// this machine's own login none, said by its tool in `machines`; one this station has no profile of is `nowhere`.
-fn accounts_of(w : World, data : String, here : String, db : sql_db::Db, keys : Array[String]) -> (base_codec::Json,Array[String],base_codec::Json) {
-  let used : Array[String] = []
-  match db.all("SELECT profile FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) AND profile IS NOT NULL",[base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys)))]) {
-    Ok(rows) => { for r in rows { match sql_db::row_val(r,"profile") { Str(p) if p != "" && !used.contains(p) => used.push(p); _ => () } } }
-    Err(_) => ()
-  }
-  let profiles = config_profiles(w,data)
+// Each account the chat runs on or ran on (its sessions' accounts, those they keep to and those their runtime sessions
+// ran on: handover.ts `accountsOf`), as the workspace knows it (station.ts `accounts.of`, accounts_of.pion
+// `resolve_account_of`: this station's profile, else the identity `move/accounts-known.json` keeps of one removed, which
+// still goes as `nowhere` here): this machine's own login none, said by its tool in `machines`; one this station has no
+// profile or kept identity of is `nowhere`, as is one only ran on before that cannot go (`pastLeft`), which goes in no
+// `machines`. A chat whose rows cannot be read is not handed over.
+fn accounts_of(data : String, here : String, db : sql_db::Db, keys : Array[String]) -> Result[(base_codec::Json,Array[String],base_codec::Json),String] {
+  let rows = fetch_missing_session_rows(db,keys)?
+  let profiles = config_profiles_disk(data)
+  let known = load_accounts_known(data)
+  let (used, _, left) = chat_group_accounts(profiles,known,here,rows)
   let out : Array[(String,base_codec::Json)] = []
   let nowhere : Array[String] = []
   let machines : Array[(String,base_codec::Json)] = []
   for pid in used {
-    match profile_in(profiles,pid) {
-      Some(p) => match account_of(p,here) {
-        Some(a) => out.push((pid,a))
-        None => { out.push((pid,base_codec::json_null())); if jstr(p,"runtime") != "" { machines.push((pid,base_codec::json_str(jstr(p,"runtime")))) } }
+    let p = profile_in(profiles,pid)
+    match resolve_account_of(profiles,known,here,pid) {
+      Some(a) => { out.push((pid,a)); if p is None { nowhere.push(pid) } }
+      None => match p {
+        Some(p) => {
+          out.push((pid,base_codec::json_null()))
+          if left.contains(pid) { nowhere.push(pid) } else if jstr(p,"runtime") != "" { machines.push((pid,base_codec::json_str(jstr(p,"runtime")))) }
+        }
+        None => { out.push((pid,base_codec::json_obj([("name",base_codec::json_str(pid))]))); nowhere.push(pid) }
       }
-      None => { out.push((pid,base_codec::json_obj([("name",base_codec::json_str(pid))]))); nowhere.push(pid) }
     }
   }
-  (base_codec::json_obj(out),nowhere,base_codec::json_obj(machines))
+  Ok((base_codec::json_obj(out),nowhere,base_codec::json_obj(machines)))
 }
 
 fn runtime_sessions_of(db : sql_db::Db, keys : Array[String]) -> Result[base_codec::Json,String] {
@@ -329,7 +335,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
         Err(e) => return undo(o.lang.tr("station.move.cloudArchived",[("reason",e)]),false)
       }
     }
-    let (accounts,nowhere,machines) = accounts_of(w,o.data,o.here,db,o.keys)
+    let (accounts,nowhere,machines) = match accounts_of(o.data,o.here,db,o.keys) { Ok(v) => v; Err(e) => return undo(e,false) }
     match note_out(w,o,"files",[]) { Err(e) => return undo(e,false); Ok(_) => () }
     let begun = match ask(base_codec::json_obj([
       ("method",base_codec::json_str("handover.begin")),("keys",station_common::json_str_arr(o.keys)),("ws",base_codec::json_str(o.ws)),

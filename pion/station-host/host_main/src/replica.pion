@@ -336,7 +336,7 @@ fn stop_exporter_shutdown(
   }
 }
 
-fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, exporter : ExporterHandle, copies : host_upkeep::CopiesHandle, shutdown_started : Option[host_runtime::CancelToken] = None, plane : Option[host_mesh::PlaneInbox] = None) -> Result[Unit,String] {
+fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, exporter : ExporterHandle, copies : host_upkeep::CopiesHandle, shutdown_started : Option[host_runtime::CancelToken] = None, plane : Option[host_mesh::PlaneInbox] = None, stop_began : Array[Int64] = []) -> Result[Unit,String] {
   let state = state_file(w,data + "/mesh/cloud.json")?
   exporter.enabled.store(1)
   let pid = exporter.pid
@@ -350,6 +350,9 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
     let ended : Channel[Result[Unit,String]] = Channel::new(1)
     spawn(s, fn() -> Unit { run_exporter_actor(w, move argv, pid, stopping, cmds, ended) })
     result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events,plane=plane)
+    // (the stop begins: each of its steps says how long it took, host_upkeep stop_step.pion)
+    let began = clock_monotonic_us()
+    if stop_began.length() > 0 { stop_began[0] = began }
     // Start the watchdog's total shutdown budget immediately after supervise returns so the 20 s limit
     // covers exporter teardown, plane.stop(3000L), sessions stop, and all worker joins end-to-end.
     match shutdown_started { Some(t) => host_runtime::cancel(t); None => () }
@@ -371,6 +374,7 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
       },
       fn(msg : String) -> Unit { io_eprintln(w, msg) },
     )
+    let _ = host_upkeep::stop_step(w, "copies and exporter", began)
   })
   result?
   stop_res
