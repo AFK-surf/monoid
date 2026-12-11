@@ -819,6 +819,7 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
     }
   }
   let allow_downgrade = has_flag(args, "--allow-downgrade")
+  let clear_quarantine = has_flag(args, "--clear-quarantine")
   if build <= 0L {
     updater_sys::write_stderr("stage-slot: --build must be positive\n")
     return 2
@@ -990,7 +991,40 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
         log_msg(state_dir, "stage-slot: initialized fresh slot build=" + build.to_string())
       }
     }
-    Some(cur_st) => {
+    Some(raw_st) => {
+      // Explicit manual installers pass `--clear-quarantine` so a user who changed a setting or fixed
+      // their environment can re-install a build that an earlier automated trial quarantined, while
+      // keeping other builds in `bad_builds` and preserving downgrade checks.
+      let cur_st = if clear_quarantine && updater_core::is_bad_build(raw_st, build) {
+        let kept : Array[Int64] = []
+        for i in 0..<raw_st.bad_builds.length() {
+          if raw_st.bad_builds[i] != build {
+            kept.push(raw_st.bad_builds[i])
+          }
+        }
+        log_msg(state_dir, "stage-slot: cleared quarantine for build=" + build.to_string())
+        updater_core::UpdaterState::{
+          schema_version: raw_st.schema_version,
+          phase: raw_st.phase,
+          current_build: raw_st.current_build,
+          previous_build: raw_st.previous_build,
+          pending_build: raw_st.pending_build,
+          trial_build: raw_st.trial_build,
+          trial_nonce: raw_st.trial_nonce,
+          trial_pid: raw_st.trial_pid,
+          trial_attempts: raw_st.trial_attempts,
+          max_trial_attempts: raw_st.max_trial_attempts,
+          staged_path: raw_st.staged_path,
+          staged_sha256: raw_st.staged_sha256,
+          backup_path: raw_st.backup_path,
+          target_path: raw_st.target_path,
+          bad_builds: kept,
+          last_error: raw_st.last_error,
+          updated_at: raw_st.updated_at,
+        }
+      } else {
+        raw_st
+      }
       // If `state.json` references a `current_build` whose slot no longer exists under `root`
       // (e.g. after uninstall+reinstall, stale journal, or changing install root), never stage with a broken
       // rollback target: preserve `bad_builds` quarantine, respect `--prev-build` if an executable fallback

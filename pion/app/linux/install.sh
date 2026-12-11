@@ -153,10 +153,10 @@ fi
 if [ "$slot_identical" = 1 ]; then
   rm -rf "$slot_stage"
   # shellcheck disable=SC2086
-  "$from/stillfail-updater" stage-slot --root "$root" --state-dir "$state_dir" --build "$build" $prev_build_args --exe stillfail
+  "$from/stillfail-updater" stage-slot --root "$root" --state-dir "$state_dir" --build "$build" $prev_build_args --exe stillfail --clear-quarantine
 else
   # shellcheck disable=SC2086
-  if ! "$from/stillfail-updater" stage-slot --root "$root" --state-dir "$state_dir" --build "$build" $prev_build_args --promote-from "$slot_stage" --exe stillfail; then
+  if ! "$from/stillfail-updater" stage-slot --root "$root" --state-dir "$state_dir" --build "$build" $prev_build_args --promote-from "$slot_stage" --exe stillfail --clear-quarantine; then
     rm -rf "$slot_stage"
     exit 1
   fi

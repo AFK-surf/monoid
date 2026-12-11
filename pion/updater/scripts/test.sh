@@ -1077,4 +1077,28 @@ printf '{corrupt\n' > "$T20/state/state.json"
 wait_file_grep "$T20/ran.log" "ver=1607 path=$T20/root/releases/1607/app cwd=$T20_ROOT_REAL" 30 0.05
 echo "E2E 4s PASS: launch-slot --run-dir current fixed path, cwd=root, idempotency, active-trial forward, rollback marker invalidation, live-instance deferral, equal-length repair, and fallbacks verified"
 
+# 4t. Manual installer `--clear-quarantine` unblocks a previously quarantined build while keeping other badBuilds and downgrade guard
+T21="$work/e2e-clear-quarantine"
+mkdir -p "$T21/root/releases/1700" "$T21/root/releases/1702" "$T21/root/releases/1699" "$T21/state"
+for b in 1699 1700 1702; do
+  printf '#!/bin/sh\nexit 0\n' > "$T21/root/releases/$b/app"
+  chmod +x "$T21/root/releases/$b/app"
+done
+printf '{"schemaVersion":1,"phase":"idle","currentBuild":1700,"previousBuild":0,"pendingBuild":0,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"","stagedSha256":"","backupPath":"","targetPath":"","badBuilds":[1701,1702],"lastError":"trial failed","updatedAt":1}\n' \
+  > "$T21/state/state.json"
+if "$BIN" stage-slot --root "$T21/root" --state-dir "$T21/state" --build 1702 --exe app 2>/dev/null; then
+  echo "FAIL: stage-slot without --clear-quarantine must refuse quarantined build 1702" >&2
+  exit 1
+fi
+if "$BIN" stage-slot --root "$T21/root" --state-dir "$T21/state" --build 1699 --exe app --clear-quarantine 2>/dev/null; then
+  echo "FAIL: stage-slot --clear-quarantine must still refuse downgrade 1699 < 1700" >&2
+  exit 1
+fi
+"$BIN" stage-slot --root "$T21/root" --state-dir "$T21/state" --build 1702 --exe app --clear-quarantine
+grep -Fq '"phase":"staged"' "$T21/state/state.json"
+grep -Fq '"pendingBuild":1702' "$T21/state/state.json"
+grep -Fq '"badBuilds":[1701]' "$T21/state/state.json"
+grep -q 'stage-slot: cleared quarantine for build=1702' "$T21/state/updater.log"
+echo "E2E 4t PASS: stage-slot --clear-quarantine unblocks target build, preserves other badBuilds and downgrade guard"
+
 echo "ALL pion/updater TESTS PASSED"
