@@ -1,7 +1,8 @@
 # A Monoid station that sleeps when idle, in an L4ES sandbox (README.md). Its home, data and identity live on the
 # sandbox's persistent volume at /var/lib/stillfail, which L4ES's sbx-persist mounts before this starts.
-# The guest lives only while the station runs or is about to start again: once this unit ends for good, whichever
-# way, the guest powers off, so a sandbox never stays up (and billed) without a station that Hub could reach. A
+# The guest lives only while the station runs or is about to start again: once this unit ends for good, the guest
+# powers off, so a sandbox never stays up (and billed) without a station that Hub could reach (a volume that does not
+# mount skips this unit, and L4ES's sbx-persist-mount powers the guest off for that itself). A
 # `systemctl stop` or `restart` of it by hand ends it for good too, and powers the guest off.
 [Unit]
 Description=Monoid serverless station

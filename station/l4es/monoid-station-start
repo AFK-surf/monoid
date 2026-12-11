@@ -21,6 +21,17 @@ if [ -f "$STILLFAIL_DATA/uninstalled" ]; then
 fi
 
 mkdir -p "$HOME" "$STILLFAIL_DATA"
+# An install under way (the station updating itself where it could not hand over in place) holds run/install.lock
+# until the new release is in: start again only once it lets go, or its holder is gone, as the container's
+# entrypoint does (station/docker/entrypoint.sh install_done).
+lock="$STILLFAIL_DATA/run/install.lock"
+waited=0
+while [ -d "$lock" ] && [ "$waited" -lt 600 ]; do
+  holder=$(cat "$lock/pid" 2>/dev/null || true)
+  { [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; } && break
+  sleep 1
+  waited=$((waited + 1))
+done
 if [ ! -f "$STILLFAIL_DATA/mesh/cloud.json" ] || [ ! -x "$app" ]; then
   if [ ! -f "$STILLFAIL_DATA/mesh/cloud.json" ]; then
     STILLFAIL_ENROLL_TOKEN_FILE=${STILLFAIL_ENROLL_TOKEN_FILE:-/run/sbx/secrets/STILLFAIL_ENROLL_TOKEN}
