@@ -891,7 +891,7 @@ export const AgentsLive = (control: Control) =>
         agyRenew: (home) => agyRenew(home),
         status: async (id, recheck, restricted) => { const h = await accounts.lentHealth(id, recheck === true, restricted); return { check: h.check ?? null, quota: h.quota ?? null, ...(h.quotaUnanswered === true ? { quotaUnanswered: true } : {}) }; },
         loginExpired: (id) => accounts.markLoginExpired(id),
-        borrowUnavailable: (id) => accounts.markBorrowUnavailable(id),
+        borrowUnavailable: (id, notRenewed) => accounts.markBorrowUnavailable(id, notRenewed),
         changed: () => events.overviewSoon("sharing"),
         recheck: (host) => accounts.recheckBorrowed(host),
         profileAdded: (id) => accounts.sharedAdded(id),

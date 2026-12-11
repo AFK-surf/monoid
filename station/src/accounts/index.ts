@@ -2191,8 +2191,9 @@ export class Accounts {
 
   /// A borrowed profile's host could not lend a sign-in (share/index.ts `notLent`): mark it unavailable right away
   /// so sessions fail over to another profile without
-  /// revoking the login or alerting managers. Cleared once the host answers again.
-  markBorrowUnavailable(id: string) {
+  /// revoking the login or alerting managers. Cleared once the host answers again. `notRenewed`: the host answered
+  /// that its login runs out soon and could not be renewed for now, which its check says rather than that it is away.
+  markBorrowUnavailable(id: string, notRenewed = false) {
     const profile = this.profile(id);
     if (!profile || !borrowed(profile)) return;
     const order = this.checkOrder(id);
@@ -2203,7 +2204,7 @@ export class Accounts {
     const previous = this.checks.get(id);
     const check: ProfileCheck = {
       state: "failed",
-      detail: tr(stationLang(), "station.share.hostOffline", { host }),
+      detail: notRenewed ? tr(stationLang(), "station.share.notRenewed") : tr(stationLang(), "station.share.hostOffline", { host }),
       models: null,
       checkedAt: 0,
     };
