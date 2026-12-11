@@ -6,7 +6,9 @@
 
 import "base_codec"
 import "effect"
+import "sql"
 import "sqlite_shell"
+import "store"
 
 /// The subscription every station is signed in to, its allowance's window `left` as its station says it now.
 fn pph_team(left : Int) -> base_codec::Json {
@@ -26,9 +28,11 @@ fn pph_overview(i : Int, left : Int) -> String {
   pcs_overview([pcs_own(i), pph_team(left)], 0)
 }
 
-/// What a step asked and parsed: the statements reading a kept profile's JSON alone, and the profiles parsed.
+/// What a step asked and parsed: the statements reading a kept profile's JSON, those writing an account, and the
+/// profiles parsed.
 struct PphCount {
   raw : Int
+  accounts : Int
   parsed : Int
 }
 
@@ -38,11 +42,11 @@ fn pph_turns(core : ClientCore, s : sqlite_shell::SqliteShell, rt : effect::Runt
   let from = s.ran.length()
   pcs_turns(rt)
   let to = s.ran.length()
-  PphCount::{ raw: pcs_asked(s, from, to, "SELECT raw FROM pc_profile"), parsed: core.pc.parses - parses }
+  PphCount::{ raw: pcs_raw_reads(s, from, to), accounts: pcs_asked(s, from, to, "INSERT OR REPLACE INTO pc_account "), parsed: core.pc.parses - parses }
 }
 
 fn pph_said(c : PphCount) -> String {
-  c.raw.to_string() + " raw read, " + c.parsed.to_string() + " parsed"
+  c.raw.to_string() + " raw read, " + c.parsed.to_string() + " parsed, " + c.accounts.to_string() + " accounts written"
 }
 
 /// A workspace of twelve stations whose shared subscription says its allowance, kept whole.
@@ -63,7 +67,8 @@ test "a member's quota alone moved parses that member alone of an account of twe
   let (core, s) = pph_open(rt)
   pcs_write(core, 5, pph_overview(5, 80))
   let c = pph_turns(core, s, rt)
-  pcs_must(c.raw == 0 && c.parsed == 1, "its quota moved: " + pph_said(c))
+  // (the account counted again is as kept already: not written)
+  pcs_must(c.raw == 0 && c.parsed == 1 && c.accounts == 0, "its quota moved: " + pph_said(c))
   pcs_same_as_whole(core, rt, "its quota moved")
   core.stop()
 }
@@ -102,5 +107,48 @@ test "a station down and up again parses none of what it has" {
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_station_head WHERE address = '" + pcs_address(6) + "' AND head LIKE '%\"online\":true%'") == 1, "up: its head says so")
   pcs_must(up.raw == 0 && up.parsed == 0, "up: " + pph_said(up))
   pcs_same_as_whole(core, rt, "up")
+  core.stop()
+}
+
+/// The workspace's record with station `out` (of `n`) left out of it.
+fn pph_roster(core : ClientCore, n : Int, out : Int, rev : Int) -> Unit {
+  let stations : Array[base_codec::Json] = []
+  for i in 1..<(n + 1) {
+    if i == out {
+      continue
+    }
+    stations.push(base_codec::json_obj([
+      ("id", base_codec::json_str("st" + i.to_string())), ("name", base_codec::json_str("Station " + i.to_string())),
+      ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(true)),
+    ]))
+  }
+  let ws = base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("W")), ("rev", base_codec::json_int(rev)), ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([])), ("stations", base_codec::json_arr(stations)),
+  ])
+  match store::upsert_workspace(core.db, OPS_WS, base_codec::json_stringify(ws), confirmed=Some(1000L)) {
+    sql::SqlResult::Err(e) => panic("pc settle touched: roster: " + e.message)
+    _ => ()
+  }
+}
+
+test "a making whole whose commit fails is made whole again after, never what was kept before said of the new roster" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pph_open(rt)
+  let sig = pcs_int(core, "SELECT count(*) FROM pc_view_gen")
+  pcs_must(sig == 1, "kept whole")
+  // (a station leaves the roster: all is made again, and that making's commit fails, all of it rolled back)
+  pph_roster(core, 12, 7, 2)
+  s.fail_commits = 1
+  core.pc_settle_soon(OPS_WS)
+  pcs_turns(rt)
+  pcs_must(s.fail_commits == 0, "its commit failed")
+  pcs_must(pcs_int(core, "SELECT max(members) FROM pc_account") == 12, "rolled back: kept as before")
+  // (made again: what is kept is what a making whole keeps of the new roster)
+  core.pc_settle_soon(OPS_WS)
+  pcs_turns(rt)
+  pcs_must(core.pw_profiles_whole(0L, OPS_WS) is Some(_), "fresh again")
+  pcs_must(pcs_int(core, "SELECT max(members) FROM pc_account") == 11, "the station left out: " + pcs_int(core, "SELECT max(members) FROM pc_account").to_string() + " members")
+  pcs_same_as_whole(core, rt, "made again after its commit failed")
   core.stop()
 }
