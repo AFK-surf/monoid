@@ -56,13 +56,12 @@ fn MemberOps::sse_gone(self : MemberOps, token : Int64) -> Unit {
 
 // Who asks' words (request.ts `langOfCore`: `stillfail-lang`, else Chinese), with the plane's brand.
 fn member_words(w : World, data : String, headers : String) -> host_upkeep::Words {
-  let lang = match base_codec::json_parse(headers) { Ok(h) => field(h, "stillfail-lang"); Err(_) => "" }
-  host_upkeep::config_lang(w, data).in_lang(if lang == "" { "zh" } else { lang })
+  host_upkeep::config_lang(w, data).in_lang(station_ops::core_lang_of(headers))
 }
 
 // The `stillfail-lang` a member's device said, as the reader is asked in it (member_reads.pion).
 fn reader_lang(headers : String) -> String {
-  match base_codec::json_parse(headers) { Ok(h) => match field(h, "stillfail-lang") { "" => "en"; l => l }; Err(_) => "en" }
+  station_ops::core_lang_of(headers)
 }
 
 // The path's parts with empty ones dropped (Node's `/+`, `/*` in these routes' patterns).

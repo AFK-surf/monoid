@@ -246,7 +246,7 @@ fn poll_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64, 
                 Some(r) => wait_over_prompt(mw.seconds) + "\n\n" + r
                 None => wait_over_prompt(mw.seconds)
               }
-              if run.input.send(user_line(body)) {
+              if run.steer(user_line(body), eff_wall) {
                 if reminder.is_some() {
                   owner.progress_reminded.set(key, eff_wall)
                 }
@@ -723,13 +723,12 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     let turn = new_id(w)
     if turn == "" { continue }
     let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::row_val(last, "thread"))])
-    e.app.gen().counters.now = owner.wall_ms(w).to_double()
     let _ = owner.nudging.remove(key)
     let turn_kind = match refill_spec {
       Some((k_kind, _)) => k_kind
       None => if retrying { "resume" } else { "nudge" }
     }
-    match e.store("startTurnFor", [base_codec::json_str(turn), k, base_codec::json_str(turn_kind), by]) {
+    match e.start_turn_for(owner.wall_ms(w), turn, k, turn_kind, by) {
       Err(err) => { io_eprintln(w, err); continue }
       _ => ()
     }

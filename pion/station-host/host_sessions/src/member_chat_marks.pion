@@ -106,8 +106,7 @@ fn chat_mark(w : World, db : sql_db::Db, events : MemberEvents, data : String, n
   let mine = (is_thread && ((method == "PUT" && (action == "keep" || action == "dismissed" || action == "title")) || (method == "DELETE" && action == "keep"))) ||
   (is_session && ((method == "POST" && action == "title") || (method == "PUT" && action == "widget-state")))
   if !mine { return None }
-  let lang = match base_codec::json_parse(headers) { Ok(h) => field(h,"stillfail-lang"); Err(_) => "" }
-  let words = host_upkeep::config_lang(w,data).in_lang(if lang == "" { "zh" } else { lang })
+  let words = host_upkeep::config_lang(w,data).in_lang(station_ops::core_lang_of(headers))
   if body.to_bytes().length() > 1000000 { return Some(generic(413,"request too large")) }
   let i = match input_of(body) { Some(i) => i; None => return Some(generic(400,"invalid JSON")) }
   let email = base_codec::json_str(viewer.email)

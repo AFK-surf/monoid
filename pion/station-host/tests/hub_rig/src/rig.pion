@@ -758,7 +758,9 @@ fn HubTestRig::member_req(self : HubTestRig, method : String, path : String, bod
     lock_base: None,
     lock_proof: None,
   }
-  let ask = host_mesh::MemberAsk::new(viewer, method, path, "{}", body, tok, self.plane)
+  // (as a core of today asks: in its language, English here; one from before languages says none and is answered in
+  // Chinese, station_ops `core_lang`)
+  let ask = host_mesh::MemberAsk::new(viewer, method, path, "{\"stillfail-lang\":\"en\"}", body, tok, self.plane)
   rig_assert(mq.put(host_mesh::MemberNote::Asked(ask)), "member_req put: " + method + " " + path)
   if wake_id != 0L { sth_push_sys(wake_id, ptr_null(), 0L) } else { host_sessions::wake() }
   match ch.recv_timeout(timeout_ms) {

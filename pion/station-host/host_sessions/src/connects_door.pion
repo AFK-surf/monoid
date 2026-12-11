@@ -116,7 +116,7 @@ fn seg(s : String) -> String { http::url_decode(s.replace("+","%2B")) }
 
 fn said_error(status : Int, words : String) -> host_http::Reply { reply(status,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(words))]))) }
 
-fn header_lang(headers : String) -> String { match base_codec::json_parse(headers) { Ok(h) => field(h,"stillfail-lang"); Err(_) => "" } }
+fn header_lang(headers : String) -> String { station_ops::core_lang_of(headers) }
 
 // The words of whoever asks: their language, else the station's.
 fn words_in(w : World, data : String, lang : String) -> host_upkeep::Words {

@@ -866,6 +866,13 @@ jobs:
           ln -sf "$host_bin" "$reader_bin"
           at "host built"
           wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
+          # (rows_parity's comparer held to what it must find, no station started: its tests/e2e/AGENTS.md says whose
+          # a red one is)
+          node --import ./station/test/setup-env.mjs --test --test-reporter=tap pion/station-host/tests/e2e/rows-parity-compare.test.ts > "$RUNNER_TEMP/rows-compare.tap" 2>&1 || { cat "$RUNNER_TEMP/rows-compare.tap"; echo "rows_parity's comparer failed: the PR that turned it red mends it (pion/station-host/tests/e2e/AGENTS.md)"; exit 1; }
+          grep -Fx '# pass 19' "$RUNNER_TEMP/rows-compare.tap"
+          grep -Fx '# fail 0' "$RUNNER_TEMP/rows-compare.tap"
+          grep -Fx '# skipped 0' "$RUNNER_TEMP/rows-compare.tap"
+          at "rows_parity's comparer ended"
           # (the real client core against this host, from here on beside the checks below: it builds the core itself,
           # `core-station-harness.ts` `buildCore`, with the host's compiler, its runtime and the core's shell)
           PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
@@ -1205,6 +1212,105 @@ jobs:
         run: |
           elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host-engines took ${elapsed}s"; fi
+
+  # Node and Pion stations given the same events side by side (rows-parity.test.ts) and handed over between the engines
+  # (rows-parity-handover.test.ts), held to rows-parity-baseline.json. Reuses station-host-engines' CAS read-only (no
+  # extra cache slot, no save); rows-parity-compare.test.ts already runs in station-host-token. Follows this workflow's
+  # on.push.paths boundary (#10484, excluding station/src/** so Node-only PRs do not spin up Pion Linux VMs; Node-only
+  # behavioral drift is caught on the daily schedule or the next run that selects station-host-rows-parity (host_engines)). Removed with
+  # check-station when the Node station is deleted (pion/station-host/tests/e2e/AGENTS.md).
+  station-host-rows-parity:
+    needs: [pion-main-unit, wait-shell]
+    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_engines == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    timeout-minutes: 3
+    steps:
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v5
+      - name: Ensure libsqlite3-dev (minimal Linux runners)
+        uses: ./.github/actions/ensure-sqlite-dev
+      - uses: ./.github/actions/setup
+      - uses: ./.github/actions/pion-cas
+        with: { mode: restore, slot: station-host-engines }
+      - name: Restore pinned host compiler
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
+      - name: Build the host and compare Node and Pion rows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
+          bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" launcher mesh runner > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
+          export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
+          python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
+          compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
+          if [ -n "$PION_TOKEN" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
+            export GIT_CONFIG_VALUE_0
+          fi
+          export PATH="$(dirname "$compiler"):$PATH"
+          at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
+          at "compiler ready"
+          wait "$p_shell" || { cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
+          wait "$p_other" || { cat "$RUNNER_TEMP/acq-other.log"; exit 1; }
+          export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
+          mkdir -p "$STILLFAIL_NATIVE_INBOX"
+          if [ -d "${RUNNER_TEMP:-/tmp}/natives-other" ]; then
+            for f in "${RUNNER_TEMP:-/tmp}/natives-other"/*.tar.gz; do
+              [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
+            done
+          fi
+          node scripts/native.ts ensure shell-station:linux-x64 launcher:linux-x64 mesh:linux-x64 runner:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          at "natives ready"
+          export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
+          host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
+          pionc build pion/station-host/host_main -o "$host_bin"
+          reader_bin="$RUNNER_TEMP/stillfail-pion"
+          ln -sf "$host_bin" "$reader_bin"
+          at "host built"
+          wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
+          at "packages installed"
+          export STILLFAIL_MB_STATION_BIN="$host_bin"
+          export STILLFAIL_LAUNCHER="$(node scripts/native.ts file launcher linux-x64)"
+          export STILLFAIL_MESH_NATIVE="$(node scripts/native.ts file mesh linux-x64)"
+          export STILLFAIL_PION_READER="$reader_bin"
+          export STILLFAIL_RUNNER="$(node scripts/native.ts file runner linux-x64)"
+          parity() { node --import ./station/test/setup-env.mjs --test --test-reporter=tap "$@"; }
+          parity pion/station-host/tests/e2e/rows-parity.test.ts > "$RUNNER_TEMP/side-by-side.tap" 2>&1 & p_side=$!
+          parity pion/station-host/tests/e2e/rows-parity-handover.test.ts > "$RUNNER_TEMP/handover.tap" 2>&1 & p_hand=$!
+          rc=0
+          wait "$p_side" || { cat "$RUNNER_TEMP/side-by-side.tap"; rc=1; }
+          wait "$p_hand" || { cat "$RUNNER_TEMP/handover.tap"; rc=1; }
+          at "rows_parity ended"
+          if [ "$rc" -ne 0 ]; then
+            echo "rows_parity failed: a red rows_parity belongs to the PR that turned it red. For existing events/scenarios the baseline only shrinks (never add an entry to turn a test green; only a PR adding new events/scenarios to rows_parity may add entries for those new scenarios, each with reason and tier, reviewed by the cutover owners). Note: Node-only PRs touching only station/src/** do not trigger this workflow (#10484) and are caught on the daily schedule or the next run that selects station-host-rows-parity (host_engines). If you believe the other engine's old behavior is the bug, take it to the Pion station's cutover owners — do not merge until they rule. See pion/station-host/tests/e2e/AGENTS.md."
+            exit "$rc"
+          fi
+          grep -Fx '# pass 1' "$RUNNER_TEMP/side-by-side.tap"
+          grep -Fx '# fail 0' "$RUNNER_TEMP/side-by-side.tap"
+          grep -Fx '# skipped 0' "$RUNNER_TEMP/side-by-side.tap"
+          grep -Fx '# pass 3' "$RUNNER_TEMP/handover.tap"
+          grep -Fx '# fail 0' "$RUNNER_TEMP/handover.tap"
+          grep -Fx '# skipped 0' "$RUNNER_TEMP/handover.tap"
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
+          if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host-rows-parity took ${elapsed}s"; fi
 
   pion-main-unit:
     runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}

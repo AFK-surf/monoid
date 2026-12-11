@@ -267,7 +267,7 @@ struct MemberDrive {
 
 fn MemberDrive::run(self : MemberDrive, w : World, stop : host_runtime::CancelToken) -> Unit {
   let who = self.ask.viewer
-  let lang = match base_codec::json_parse(self.ask.headers) { Ok(h) => match base_codec::json_get(h,"stillfail-lang") { Some(Str(l)) => l; _ => "" }; Err(_) => "" }
+  let lang = station_ops::core_lang_of(self.ask.headers)
   let member = host_connects::DriveViewer::member(who.workspace,who.home,!who.read_only(),who.manages(),if who.email != "" { who.email } else { who.sub },lang)
   // (a device follows a folder it shows where this station watches them: `watch` in GET /drive, drive.ts)
   let viewer = host_connects::DriveViewer::{ ..member, watch: self.watches.is_some() }

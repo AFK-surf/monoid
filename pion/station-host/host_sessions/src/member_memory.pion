@@ -142,11 +142,19 @@ fn session_skills_listed(w : World, db : sql_db::Db, data : String, viewer : hos
     Ok(None) => return coded(404, "unknown session " + key, "station.refused.chat.gone")
     Err(e) => return said(500, e.message)
   }
+  let (runtime, resolved, preset_name) = session_resolved_skills(w, data, row, viewer.workspace)
+  let listed = station_sessions::ListedSkills::{ runtime: runtime, skills: station_sessions::to_listed_skills(resolved, preset_name) }
+  reply(200, base_codec::json_stringify(listed.to_json()))
+}
+
+// The skills session `row` (its runtime, profile, workspace, cwd and ws) has where it runs, and its preset's name
+// (sessions/skills.ts `skillsForSession`); `ws` stands for a row naming none.
+fn session_resolved_skills(w : World, data : String, row : Map[String, base_codec::Json], ws_fallback : String) -> (Option[String], Array[station_sessions::ResolvedSkill], String) {
   let rt_raw = text_column(row, "runtime")
   let runtime = station_sessions::normalize_skill_runtime(if rt_raw == "" { None } else { Some(rt_raw) })
   let home = home_workspace(w, data).unwrap_or("")
   let row_ws = text_column(row, "ws")
-  let ws = if row_ws != "" { row_ws } else { viewer.workspace }
+  let ws = if row_ws != "" { row_ws } else { ws_fallback }
   let (profile, agy) = skills_profile(w, data, ws, home, runtime, text_column(row, "profile"))
   let agent_home = skills_agent_home(w, data)
   let ws_home = match station_sessions::workspace_agent_home_path(agent_home, if ws == "" { None } else { Some(ws) }, if home == "" { None } else { Some(home) }) { Ok(h) => h; Err(_) => agent_home }
@@ -171,8 +179,7 @@ fn session_skills_listed(w : World, db : sql_db::Db, data : String, viewer : hos
     fallback_agy_homes: agy, cwd: eff_cwd, workspace_skills_dir: ws_skills_dir, preset_dirs: preset_dirs, site_skills_dir: match env_get(w, "STILLFAIL_SITE_SKILLS") { Some(s) if s != "" => Some(s); _ => None },
     home_dir: station_sys::homedir(),
   })
-  let listed = station_sessions::ListedSkills::{ runtime: runtime, skills: station_sessions::to_listed_skills(resolved, preset_name) }
-  reply(200, base_codec::json_stringify(listed.to_json()))
+  (runtime, resolved, preset_name)
 }
 
 // The memory's and skills' routes of a member; None for another route.
