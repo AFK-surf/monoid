@@ -96,6 +96,8 @@ pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
         }
         let s1 = if arg("MBUI_CORE_CLIENT") == "1" {
           sffixture::round_trip_again(s0, late)
+        } else if late > 0.0 && base_mode == "settings-profile-model-catalog" {
+          sffixture::round_trip_by(s0, fn() { late }, delay_topic=fn(name, params) { name == "profileModels" && params.get("cursor").is_some() })
         } else if late > 0.0 {
           sffixture::round_trip(s0, late)
         } else {

@@ -327,6 +327,14 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("membersAfter", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
+  if name == "profileModels" {
+    return Some([
+      ("scope", ParamKind::PStr, ParamHow::HReq),
+      ("station", ParamKind::PStr, ParamHow::HReq),
+      ("id", ParamKind::PStr, ParamHow::HReq),
+      ("cursor", ParamKind::PStr, ParamHow::HSkip),
+    ])
+  }
   if name == "profilePlaces" {
     return Some([
       ("scope", ParamKind::PStr, ParamHow::HReq),
@@ -676,7 +684,7 @@ pub fn topic_station(t : Topic) -> Option[String] {
 pub fn is_view(t : Topic) -> Bool {
   let n = t.name
   n == "chats" || n == "chatRow" || n == "chatWatch" || n == "stations" || n == "station" || n == "stationPart" ||
-  n == "profiles" || n == "profile" || n == "profileDetail" || n == "profilePlaces" || n == "connects" || n == "connect" || n == "connectCandidates" ||
+  n == "profiles" || n == "profile" || n == "profileDetail" || n == "profileModels" || n == "profilePlaces" || n == "connects" || n == "connect" || n == "connectCandidates" ||
   n == "chat" || n == "history" || n == "agentCard" || n == "stationNet" || n == "stationDiag" ||
   n == "chatSearch" || n == "search" || n == "archive" || n == "chatJobs" || n == "chatLetters" ||
   n == "chatThings" || n == "chatOutline" || n == "chatSubchats" || n == "imageNear" || n == "longJobs" ||

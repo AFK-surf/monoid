@@ -328,14 +328,14 @@ pub fn ClientCore::station_tally_refresh(
   }
   // These views read the profile projection and link availability, not the station's counts.
   if s.station_accounts {
-    for name in ["profiles", "profilesOverview", "usage", "profileDetail", "profilePlaces"] {
+    for name in ["profiles", "profilesOverview", "usage", "profileDetail", "profileModels", "profilePlaces"] {
       all(name)
     }
   }
   // (a station's page and its parts read its overview, its link and the lock: `views.ts` `#stationsOf`; an account's
   // page and the stations to add say what safe mode does to each: `unprotected`, `needsLock`)
   if s.stations || s.lock {
-    for name in ["station", "overview", "profile", "profileDetail", "profilePlaces", "joinable"] {
+    for name in ["station", "overview", "profile", "profileDetail", "profileModels", "profilePlaces", "joinable"] {
       all(name)
     }
   }

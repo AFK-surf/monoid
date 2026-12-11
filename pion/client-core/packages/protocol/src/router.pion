@@ -797,7 +797,7 @@ fn Slice1Router::refresh_sub_read(self : Slice1Router, sub : ActiveSub, read : (
           sub.last_value = Some(kept.value)
           if ops.length() == 0 { return None }
           self.clear_active_kept_tokens(sub.topic)
-          if sub.keyed && change_is_heavier(ops, kept.value, spec) {
+          if profile_models_delta_too_large(sub.topic.name, ops) || (sub.keyed && change_is_heavier(ops, kept.value, spec)) {
             Some(CoreEvent::Value(id, kept.value, bytes))
           } else {
             Some(CoreEvent::Delta(id, ops, None, false))

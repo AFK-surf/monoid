@@ -19,6 +19,7 @@ import { CoreError } from "../error.ts";
 import { t } from "../i18n.ts";
 import * as keymap from "../keymap.ts";
 import * as ops from "../ops.ts";
+import { MODEL_EDIT_FIELDS, modelDeltaValid } from "../profile-model-edits.ts";
 import { parseTopic, type Topic } from "../protocol.ts";
 import { LOOK_COLOURS, type MermaidLook } from "../mermaid.ts";
 import { draftAt } from "../refs.ts";
@@ -56,7 +57,7 @@ export type Call =
   | { kind: "deleteAccount"; account: string }
   | { kind: "op"; op: ops.Request }
   | { kind: "hubConnect"; op: ops.HubConnectOperation }
-  | { kind: "profileModels"; op: ops.Request; id: string; models?: unknown; disabledModels?: unknown }
+  | { kind: "profileModels"; op: ops.Request; id: string }
   | { kind: "profilesReorder"; scope: string; station: string | null; keys: string[] }
   | { kind: "chatArchive"; op: ops.Request; thread: number | null; session: string; archived: boolean }
   | { kind: "chatChange"; op: ops.Request; thread: number | null; session: string; title: string | null; pinned: boolean | null; keep: boolean | null; hidden: boolean | null; muted: boolean | null }
@@ -1662,16 +1663,18 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     }
     return { kind: "profilesReorder", scope: scope ?? "", station: station === "" ? null : station, keys: p.keys as string[] };
   }
-  if (name === "profile.put" && (get(get(params, "input"), "models") !== undefined || get(get(params, "input"), "disabledModels") !== undefined)) {
+  if (name === "profile.put" && MODEL_EDIT_FIELDS.some((field) => get(get(params, "input"), field) !== undefined)) {
     const op = ops.request(name, params)!;
-    const models = get(get(params, "input"), "models");
-    const disabledModels = get(get(params, "input"), "disabledModels");
+    const input = get(params, "input");
+    const models = get(input, "models");
+    const disabledModels = get(input, "disabledModels");
+    if (!modelDeltaValid(input)) throw CoreError.invalid(t("core-misc.params.bad_models"));
     if (models !== undefined && (!Array.isArray(models) || !models.every((m) => typeof m === "string"))) throw CoreError.invalid(t("core-misc.params.bad_models"));
     if (disabledModels !== undefined && disabledModels !== null && (!Array.isArray(disabledModels) || !disabledModels.every((m) => typeof m === "string"))) {
       throw CoreError.invalid(t("core-misc.params.bad_models"));
     }
     const id = get(params, "id");
-    return { kind: "profileModels", op, id: typeof id === "string" ? id : "", models, disabledModels };
+    return { kind: "profileModels", op, id: typeof id === "string" ? id : "" };
   }
   // What a visualization's widget kept, read (`state` undefined) or kept: kept on the device as well (station/calls.ts
   // widgetState).

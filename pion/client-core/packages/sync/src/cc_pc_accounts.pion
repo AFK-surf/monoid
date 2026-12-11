@@ -323,7 +323,7 @@ fn pc_parse(text : String) -> base_codec::Json {
 /// flags), and whether it was up as it was read; of no language or clock.
 fn pc_head_of_overview(ov : base_codec::Json, online : Bool) -> base_codec::Json {
   let fs : Array[(String, base_codec::Json)] = [("online", base_codec::json_bool(online))]
-  for k in ["sharing", "shareAllowAuto", "profileWithheld", "claudeTokenSignIn", "canManageAcp", "profileDisabledModels"] {
+  for k in ["sharing", "shareAllowAuto", "profileWithheld", "claudeTokenSignIn", "canManageAcp", "profileDisabledModels", "profileModelDelta"] {
     match present::cj_get(ov, k) {
       Some(v) => fs.push((k, v))
       None => ()
@@ -1374,7 +1374,7 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
   }
   // (told only once committed: a transaction rolled back says nothing it did not keep)
   self.push_subs_where(fn(tp : protocol::Topic) -> Bool {
-    (tp.name == "profileDetail" || tp.name == "profilePlaces" || tp.name == "profiles") && topic_scope(self, tp) == ws
+    (tp.name == "profileDetail" || tp.name == "profileModels" || tp.name == "profilePlaces" || tp.name == "profiles") && topic_scope(self, tp) == ws
   })
   if more {
     self.pc_settle_soon(ws)

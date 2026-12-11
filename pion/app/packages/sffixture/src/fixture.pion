@@ -1362,6 +1362,10 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
     "profile" =>
     settings::profile_said(fixture_topic_inner(f, "profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(settings::text(Some(codec::Json::Object(params)), "scope")))]; collections::ordered_map_from_array(pairs) })), params)
     // (an account's bounded page and where it may be used, of the account whole and its station's page)
+    "profileModels" => {
+      let address = settings::text(Some(codec::Json::Object(params)), "station")
+      settings::profile_models_said(settings::station_said(wholes(), address, ""), params)
+    }
     "profileDetail" | "profilePlaces" => {
       let scope_ = settings::text(Some(codec::Json::Object(params)), "scope")
       let whole = settings::profile_said(fixture_topic_inner(f, "profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_))]; collections::ordered_map_from_array(pairs) })), params)
@@ -1971,11 +1975,21 @@ pub fn calls_late(base : sfbase::Source, spec : String) -> sfbase::Source {
 ///|
 /// `base` answering as round_trip does, each ask `ms()` late as it is asked: a test's own setup answered at once, what
 /// it watches late (a chat opened once the first is shown: its view on its way while the test looks).
-pub fn round_trip_by(base : sfbase::Source, ms : () -> Double) -> sfbase::Source {
+pub fn round_trip_by(base : sfbase::Source, ms : () -> Double, delay_topic? : (String, collections::OrderedMap[String, codec::Json]) -> Bool) -> sfbase::Source {
   let read : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  sfbase::Source::{ ..base, call: fn(name, params, done) { (base.call)(name, params, fn(r) { fix_later(ms(), fn() { done(r) }) }) }, topic_read: fn(name, params) {
+  let later = fn(f : () -> Unit) {
+    if delay_topic.is_some() {
+      ui::later_between_frames(ms(), "made core", fn() { fix_now(f) })
+    } else {
+      fix_later(ms(), f)
+    }
+  }
+  sfbase::Source::{ ..base, call: fn(name, params, done) { (base.call)(name, params, fn(r) { later(fn() { done(r) }) }) }, topic_read: fn(name, params) {
     settings::fixture_followed()
     let t = base.topic(name, params).get().snapshot()
+    if let Some(wants_delay) = delay_topic {
+      if !wants_delay(name, params) { return t }
+    }
     let k = name + codec::Json::Object(params).stringify()
     // (its first value come late: set at its moment and told then (fix_later), what reads it following the made-up
     // core's changes as it reads it (fixture_followed); nothing set as it is read)
@@ -1984,7 +1998,7 @@ pub fn round_trip_by(base : sfbase::Source, ms : () -> Double) -> sfbase::Source
       Some(false) => sfbase::Topic::{ value: Option::None, error: Option::None, version: -1 }
       Option::None => {
         read.set(k, false)
-        fix_later(ms(), fn() {
+        later(fn() {
           read.set(k, true)
           fix_first.v = true
         })
@@ -3694,6 +3708,11 @@ fn fixture_agent_rates() -> codec::Json {
 /// those reaches the pages that read these.
 pub fn account_pages_over(s : sfbase::Source) -> sfbase::Source {
   sfbase::Source::{ ..s, topic_read: fn(name, params) {
+    if name == "profileModels" {
+      let pairs : Array[(String, codec::Json)] = [( "scope", params.get("scope").unwrap_or(codec::Json::Null)), ("station", params.get("station").unwrap_or(codec::Json::Null))]
+      let st = (s.topic_read)("station", collections::ordered_map_from_array(pairs))
+      return sfbase::Topic::{ value: settings::profile_models_said(st.value, params), error: st.error, version: st.version }
+    }
     if name != "profileDetail" && name != "profilePlaces" {
       return (s.topic_read)(name, params)
     }

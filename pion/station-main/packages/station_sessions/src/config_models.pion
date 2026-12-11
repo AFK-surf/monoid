@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "js_json"
+import "jscase"
 import "station_common"
 
 fn is_all_digits(s : String) -> Bool {
@@ -60,7 +61,7 @@ fn join_with_dash(parts : Array[String], count : Int) -> String {
 /// strips leading `<alpha>.` region prefixes, converts `claude-*` version dots (`5.5` -> `5-5`),
 /// strips `-v<digits>:<digits>` stamps and trailing `-YYYYMMDD` / `-YYYY-MM-DD` dates.
 pub fn model_key(id : String) -> String {
-  let lower = station_common::ascii_lower(js_json::trim_js(id))
+  let lower = jscase::lower(js_json::trim_js(id))
   let mut bracket = -1
   for i in 0..<lower.length() {
     if lower.code_unit_at(i) == 91 {
