@@ -1848,6 +1848,8 @@ export interface BoardDraft {
 	station: string;
 	stationName: string;
 	files?: BoardFile[];
+	/** Draft encoding version (`1`: serialized Markdown links; absent: legacy). */
+	encoding?: number;
 }
 
 /** What a workspace's chat list shows: all, the viewer's (我参与的), the watching ones (监控中), the viewer's hidden chats (已隐藏), or archived chats (已归档). */

@@ -561,6 +561,7 @@ fn seed_all_views_fixture(sess : ParityCoreSession, now_ms : Int64) -> Unit {
     station: st,
     station_name: "Mac Studio",
     files: [views::DraftAttachment::{ id: "f-1", name: "spec.md", size: 128.to_int64() }],
+    encoding: 0,
   })
 }
 

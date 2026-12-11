@@ -862,7 +862,14 @@ pub fn draft_of(raw : base_codec::Json) -> Result[base_codec::Json, String] {
   if utf16_len_pv(station_name) > 200 {
     return Err("stationName is too long")
   }
-  Ok(base_codec::json_obj([
+  let encoding = match base_codec::json_get(raw, "encoding") {
+    None | Some(base_codec::Json::Null) => 0
+    Some(v) => match is_safe_int_ge_pv(v, 1.to_int64()) {
+      Some(x) if x == 1L => 1
+      _ => return Err("encoding: unsupported draft encoding")
+    }
+  }
+  let out_fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(id)),
     ("owner", base_codec::json_str(owner)),
     ("rev", base_codec::json_int64(rev)),
@@ -872,7 +879,11 @@ pub fn draft_of(raw : base_codec::Json) -> Result[base_codec::Json, String] {
     ("station", base_codec::json_str(station)),
     ("stationName", base_codec::json_str(station_name)),
     ("files", base_codec::json_arr(files_j)),
-  ]))
+  ]
+  if encoding == 1 {
+    out_fields.push(("encoding", base_codec::json_int(1)))
+  }
+  Ok(base_codec::json_obj(out_fields))
 }
 
 /// `board-drafts.ts mergeDrafts` on JSON map `{ [id]: KeptDraft }` and `given: KeptDraft[]`.

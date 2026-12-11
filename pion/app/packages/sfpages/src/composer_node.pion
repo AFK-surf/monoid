@@ -842,7 +842,8 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     spec.chat &&
     !signals::untracked(locked) &&
     signals::untracked(fn() { parse_btw_command(w.field.composed_said()) }) is Some(_) {
-      let committed = w.field.commit_composing()
+      w.field.commit_composing() |> ignore
+      let committed = sfbase::refs_serialized(w.key, w.field)
       if parse_btw_command(committed) is Some(question) {
         open_btw_new_chat(src, r, signals::untracked(head), w, question, foot.window().0)
         return
@@ -854,7 +855,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       w.field.focus()
     }
     match (own, spec.send) {
-      (None, Some(send)) => composer_submit(src, w, r.station, locked=signals::untracked(locked), send) |> ignore
+      (None, Some(send)) => composer_submit(src, w, r.station, locked=signals::untracked(locked), send, arm_take=spec.chat) |> ignore
       _ => composer_node_submit(src, w, r.station, locked, send)
     }
   }
@@ -2007,7 +2008,8 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
       composing_was.v = signals::untracked(fn() { w.field.composing() })
       text_was.v = txt_now
     }
-  }, edited=fn(now) {
+  }, edited=fn(_now) {
+    let now = sfbase::refs_serialized(w.key, w.field)
     if !recall_edited(src, w, now) &&
     (now != signals::untracked(fn() { w.text.get() }) || sfbase::writing_waiting(src, w)) &&
     !signals::untracked(fn() { w.starting.get() }) {
@@ -2016,8 +2018,9 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
         composer_warm(src, r, words.cause_at())
       }
     }
-  }, submitted=fn(now) {
+  }, submitted=fn(_now) {
     if !signals::untracked(fn() { w.starting.get() }) {
+      let now = sfbase::refs_serialized(w.key, w.field)
       if !recall_on(w.key) && now != signals::untracked(fn() { w.text.get() }) {
         sfbase::writing_text(src, w, now)
       }
@@ -3255,8 +3258,6 @@ pub fn send_in_chat_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::
   let words = sent_words(w)
   let rk = r.station + "\u{1}" + r.session
   remember_sent_pictures_now(src, w, r.station)
-  let marks = sfbase::refs_sent_marks(w.key, words)
-  ignore(marks)
   let runs = sent_runs(w, words)
   let from = composer_sent_from_node(src, w, box_key=box_key)
   let composer_box = if ui::reduced_motion() { Option::None } else { composer_node_box(box_key) }
@@ -3811,69 +3812,14 @@ fn sent_link_is_external(url : String) -> Bool {
 }
 
 ///|
-/// The runs words sent from draft `w` are drawn in until the core's row has them (`sent_words`'s companion): the typed
-/// field's runs (`refs_sent_runs`), followed by each shared link's title and bare URL (marked with `link` when an
-/// external http(s) URL so its trailing ↗ is present from frame 0 and the right-aligned bubble does not jump in width
-/// when the core's row arrives), then each path ref.
-fn sent_runs(w : sfbase::Writing, words : String) -> Option[codec::Json] {
-  let files = signals::untracked(fn() { sfbase::writing_files(w) })
-  let mut has_link = false
-  for f in files {
-    match settings::field(Some(f), "link") {
-      l if (match l { Some(codec::Json::Object(_)) => (settings::text(l, "url") != ""), _ => false }) => {
-        has_link = true
-        break
-      }
-      _ => ()
-    }
+/// The runs words sent from draft `w` are drawn in until the core's row has them: computed by the exact same
+/// `words::words_runs_of` segmenter on the exact same `sent_words(w)` string that `composer.take` produces.
+fn sent_runs(_w : sfbase::Writing, words : String) -> Option[codec::Json] {
+  if words == "" {
+    Option::None
+  } else {
+    Some(sfbase::serialized_words_runs(words))
   }
-  if !has_link {
-    return sfbase::refs_sent_runs(w.key, words)
-  }
-  let out : Array[codec::Json] = []
-  let written = utf16::trim(recall_written(w), chars=" \n\t")
-  let mut has_prev = false
-  if written != "" {
-    match sfbase::refs_sent_runs(w.key, written) {
-      Some(codec::Json::Array(a)) =>
-      { for r in a {
-        out.push(r)
-      } }
-      _ => out.push(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(written))])))
-    }
-    has_prev = true
-  }
-  for f in files {
-    match settings::field(Some(f), "link") {
-      l if (match l { Some(codec::Json::Object(_)) => (settings::text(l, "url") != ""), _ => false }) => {
-        let url = settings::text(l, "url")
-        let title = settings::text(l, "title")
-        let prefix = (if has_prev { "\n" } else { "" }) + (if title != "" { title + "\n" } else { "" })
-        if prefix != "" {
-          out.push(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(prefix))])))
-        }
-        if sent_link_is_external(url) {
-          out.push(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(url)), ("link", codec::Json::String(url))])))
-        } else {
-          out.push(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(url))])))
-        }
-        has_prev = true
-      }
-      _ => ()
-    }
-  }
-  for f in files {
-    match settings::field(Some(f), "ref") {
-      r if (match r { Some(codec::Json::Object(_)) => (settings::text(r, "mode") == "path"), _ => false }) => {
-        let p = (if has_prev { "\n" } else { "" }) +
-        sf::t(if settings::flag(r, "dir") { "common.folderOn" } else { "common.pathOn" }, args=[("station", settings::text(r, "stationName")), ("path", settings::text(r, "path"))])
-        out.push(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(p))])))
-        has_prev = true
-      }
-      _ => ()
-    }
-  }
-  Some(codec::Json::Array(out))
 }
 
 ///|

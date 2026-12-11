@@ -199,8 +199,9 @@ function scanPionRouting(repoRoot) {
   const syncFiles = listPackagePionSources(repoRoot, "sync");
   const protocolFiles = listPackagePionSources(repoRoot, "protocol");
   const viewFiles = listPackagePionSources(repoRoot, "views");
+  const wordsFiles = listPackagePionSources(repoRoot, "words");
   const runtimeFiles = listPackagePionSources(repoRoot, "core_runtime");
-  const scannedFiles = [...protocolFiles, ...syncFiles, ...viewFiles, ...runtimeFiles];
+  const scannedFiles = [...protocolFiles, ...syncFiles, ...viewFiles, ...wordsFiles, ...runtimeFiles];
 
   const coreRuntimePath = path.join(repoRoot, "pion/client-core/packages/core_runtime/src/core_runtime.pion");
   const coreRuntimeSrc = fs.existsSync(coreRuntimePath) ? fs.readFileSync(coreRuntimePath, "utf8") : "";
@@ -252,8 +253,8 @@ function scanPionRouting(repoRoot) {
     for (const c of extractCallDispatchNames(src)) clientCoreCalls.add(c);
     for (const c of extractPredicateCallNames(src)) clientCoreCalls.add(c);
   }
-  // (the calls `views` answers for `sync`, routed by a predicate of its own: `words_scan.pion` `is_words_call`)
-  for (const f of viewFiles) {
+  // (the calls `views` / `words` answer for `sync`, routed by a predicate of their own: `words_scan.pion` `is_words_call`)
+  for (const f of [...viewFiles, ...wordsFiles]) {
     const src = fs.readFileSync(f, "utf8");
     for (const c of extractPredicateCallNames(src)) clientCoreCalls.add(c);
   }
