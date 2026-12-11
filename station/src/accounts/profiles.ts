@@ -177,7 +177,7 @@ export function accessKinds(runtime: Runtime): AccessKind[] {
 }
 
 function ownAccessKinds(runtime: Runtime): AccessKind[] {
-  if (runtime === "hermes") return ["env"];
+  if (runtime === "hermes" || runtime === "acp") return ["env"];
   // fx: a Gateway or Gemini key, or its own variables (its Google AI Ultra plan sign-in aside, ultra.ts).
   if (runtime === "fx") return ["env"];
   // Antigravity CLI: a Google account signed in to (its plan: Google AI Pro / Ultra), a Gemini key, or its own variables.
@@ -216,7 +216,8 @@ export function runtimesOf(kind: AccessKind, runtime: Runtime | undefined): Runt
 }
 
 /// The runtimes of an access as config.json has it (with its provider and address).
-export const runtimesFor = (access: Json, runtime: unknown): Runtime[] => profileRuntimes({ id: "", home: "", runtime: runtime as Runtime, access });
+export const runtimesFor = (access: Json, runtime: unknown): Runtime[] =>
+  runtime === "acp" && access?.kind === "env" ? ["acp"] : profileRuntimes({ id: "", home: "", runtime: runtime as Runtime, access });
 
 /// The command to sign a subscription profile in, run on the station's machine.
 /// None for DeepSeek Harness, which has no subscription here. One on the Google AI Ultra plan (`plan`, ultra.ts) is

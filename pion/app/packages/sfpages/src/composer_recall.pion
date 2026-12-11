@@ -253,6 +253,7 @@ fn recall_back(w : sfbase::Writing, r : Recall) -> Unit {
   r.ceiling = -1
   r.older_than = -1
   r.round += 1
+  r.asking = false
   r.wants_older = false
   signals::end_batch()
 }
@@ -357,9 +358,9 @@ fn recall_go_older(src : sfbase::Source, station : String, th : Double, w : sfba
   }
   recall_tell(r, note=RecallNote::Reading, since=at)
   (src.call)("chat.said.mine", codec::Json::Object(params), fn(res) {
-    r.asking = false
-    // (of a round over: nothing of it)
+    // Only a reply from this round can release its pending read.
     guard r.round == round else { return }
+    r.asking = false
     match res {
       Ok(v) => {
         let before = r.items.length()
@@ -406,11 +407,10 @@ fn recall_newer(w : sfbase::Writing) -> Bool {
 }
 
 ///|
-/// Esc in draft `w`'s field showing a message of its history: the draft back as it was left (what is changed of the
-/// message kept). True where it took the key.
+/// Esc in draft `w`'s field cancels a pending history step or restores the draft from a history message.
 fn recall_escape(w : sfbase::Writing) -> Bool {
   let r = recall_of(w.key)
-  guard r.at >= 0 && w.field.focused() && !w.field.composing() else { return false }
+  guard (r.at >= 0 || r.wants_older) && w.field.focused() && !w.field.composing() else { return false }
   match sfbase::refs_at(w.key) {
     Some((start, _)) if !sfbase::refs_closed(w.key, start) => return false
     _ => ()
@@ -419,7 +419,11 @@ fn recall_escape(w : sfbase::Writing) -> Bool {
     Some((start, _)) if !sfbase::skills_closed(w.key, start) => return false
     _ => ()
   }
-  recall_back(w, r)
+  if r.at >= 0 {
+    recall_back(w, r)
+  } else {
+    r.wants_older = false
+  }
   recall_tell(r)
   true
 }

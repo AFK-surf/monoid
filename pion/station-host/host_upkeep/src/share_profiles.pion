@@ -59,7 +59,12 @@ pub fn share_lent(p : base_codec::Json) -> base_codec::Json {
 // variables goes with it, as it does not when it is only lent.
 fn portable_moving(p : base_codec::Json) -> base_codec::Json { portable_of(p,true) }
 
+fn nonportable_acp(p : base_codec::Json) -> Bool {
+  jstr(p,"runtime") == "acp" || base_codec::json_get(p,"acp").is_some()
+}
+
 fn portable_of(p : base_codec::Json, moving : Bool) -> base_codec::Json {
+  if nonportable_acp(p) { return base_codec::json_null() }
   let out : Array[(String,base_codec::Json)] = []
   for k in ["name","runtime","access","env","model","models","disabledModels","backgroundOnMessage","claudeArtifacts","fast","enabled","maxConcurrentSessions","newAccountProtection","directQuota","agyFastReset","priority","contextDefault","egressGroup","labels","taints","sourceProfileId"] {
     match base_codec::json_get(p,k) {
@@ -115,6 +120,7 @@ fn remove_key(fields : Array[(String,base_codec::Json)], key : String) -> Unit {
 
 // Why profile `p`'s login cannot be shared with other stations (index.ts `shareRefusal`).
 pub fn share_refusal(p : base_codec::Json) -> Option[String] {
+  if nonportable_acp(p) { return Some("station.share.acpLocalOnly") }
   if borrowed_profile(p) { return Some("this profile is another station's") }
   let access = jget(p,"access")
   if jstr(access,"kind") == "service" { return Some("a service profile cannot be shared with other stations yet") }

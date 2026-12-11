@@ -1346,8 +1346,8 @@ export function profile(p: J): J {
   o.disabledModels = disabled;
   o.added = added;
   o.modelsReading = !isObject(o.check) && !decisionOnly && kind !== "service";
-  // What it is, in a word (a page's facts): the machine's own login, its provider, else its kind of account.
-  o.kindText = o.machine === true ? t("core-views.present.profile.machine") : (o.providerName ?? accessLabel(str(kind) ?? ""));
+  // What it is, in a word (a page's facts): the machine's own login, custom ACP harness, its provider, else its kind of account.
+  o.kindText = o.machine === true ? t("core-views.present.profile.machine") : o.runtime === "acp" ? t("core-views.flow.acp") : (o.providerName ?? accessLabel(str(kind) ?? ""));
   // Who a sign-in goes to and the steps' words for it, as the add-profile pages say them (`signInOf`).
   const signInAccess = kind === "opencode-go" ? "opencode-go" : get(o.access, "provider") === "kimi-code" ? "kimi-code" : "";
   const signIn = signInOf(str(o.runtime) ?? "", signInAccess, serviceId ?? "", str(get(o.access, "plan")) ?? "");

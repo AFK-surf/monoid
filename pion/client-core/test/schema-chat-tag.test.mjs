@@ -21,7 +21,7 @@ import { KEPT_ALL } from "../../../client/core-ts/src/db/kept.ts";
 import { CHAT_READS } from "../../../client/core-ts/src/db/chat-reads.ts";
 import { CLOSED_JOBS_KEPT, JobsStore } from "../../../client/core-ts/src/db/jobs.ts";
 import { CHAT_FIND_FILL, ensureChatFind } from "../../../client/core-ts/src/db/chat-find.ts";
-import { CHAT_REMAKE, PART_COLUMNS, PROFILE_PART_COLUMNS, ensureOverviewParts, LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureChatLater, remakeChatTagsMarked, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, LOG_COUNT_CURSOR, logCountCursorTriggers, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
+import { CHAT_REMAKE, PART_COLUMNS, PROFILE_PART_COLUMNS, ensureOverviewParts, LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureChatLater, remakeChatTagsMarked, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, LOG_COUNT_CURSOR, logCountCursorTriggers, ensureSlackSaid, ensureSlackWho, migrate, slackIdentityFillStep } from "../../../client/core-ts/src/db/schema.ts";
 import { makeRng, slackItem } from "./slack-fuzz.mjs";
 
 // `slack-said.ts` reads transcript items with `elsewhere.ts`, which needs `client/core-ts`'s packages installed
@@ -90,12 +90,22 @@ class Pion {
       if (op === "sql.open") return reply({ ok: { id: 1 } });
       if (op === "sql.close") return reply({ ok: null });
       if (op === "sql.inTransaction") return reply({ ok: this.sql.raw.isTransaction });
+      if (op === "sql.begin") {
+        if (this.sql.raw.isTransaction) return reply({ err: "refused: in_transaction" });
+        this.sql.raw.exec("BEGIN IMMEDIATE");
+        return reply({ ok: null });
+      }
+      if (op === "sql.end") {
+        if (this.sql.raw.isTransaction) this.sql.raw.exec(args.commit ? "COMMIT" : "ROLLBACK");
+        return reply({ ok: null });
+      }
       this.ran.push(args.sql);
       if (op === "sql.exec") return reply({ ok: (this.sql.exec(args.sql), null) });
       if (op === "sql.run") return reply({ ok: this.sql.run(args.sql, args.params ?? []) });
       if (op === "sql.all") return reply({ ok: this.sql.all(args.sql, args.params ?? []) });
       reply({ err: `unsupported ${op}` });
     } catch (e) {
+      if (op === "sql.end" && this.sql?.raw?.isTransaction) this.sql.raw.exec("ROLLBACK");
       reply({ err: String(e?.message ?? e) });
     }
   }
@@ -787,6 +797,9 @@ const whoRows = (sql) => sql.all("SELECT station, user, first, who, at FROM slac
 const tsSlack = (sql) => {
   const store = new SlackSaidStore({ sql });
   store.open();
+  while (store.fillSaidStep(256).more) {}
+  while (store.fillWhoStep(256)) {}
+  while (slackIdentityFillStep(sql, 256)) {}
   return store;
 };
 const saidJson = (s) => ({ ...s });
@@ -822,6 +835,7 @@ test("a slack_said from before `refused`: both cores add it the same way and fil
   }
   tsSlack(olds[0]);
   await pion.open(olds[1]);
+  await pion.call(olds[1], "l5real.maint", {});
   assert.deepEqual(columns(olds[1], "slack_said"), columns(olds[0], "slack_said"));
   assert.deepEqual(saidRows(olds[1]), saidRows(olds[0]), "refused added and filled again alike");
   assert.equal(saidRows(olds[1])[0][12], 1, "the tool's refusal said");
@@ -848,6 +862,7 @@ test("a slack_said from before `agent_identity`: both cores add and backfill it 
   }
   const tsStore = tsSlack(olds[0]);
   const ran = await pion.open(olds[1]);
+  await pion.call(olds[1], "l5real.maint", {});
   assert.equal(ran.some((q) => /SELECT DISTINCT station, session FROM transcript/i.test(q)), false, "Pion must not full-scan transcript on agent_identity upgrade");
   assert.deepEqual(columns(olds[1], "slack_said"), columns(olds[0], "slack_said"));
   assert.deepEqual(saidRows(olds[1]), saidRows(olds[0]), "agent_identity added and backfilled alike");
@@ -880,6 +895,7 @@ test("slack_said and slack_who filled of the transcripts held, written, cut and 
     }
     const store = tsSlack(ts);
     await pion.open(pn);
+    await pion.call(pn, "l5real.maint", {});
     assert.deepEqual(saidRows(pn), saidRows(ts), `filled whole, round ${round}`);
     filled += saidRows(ts).length;
     assert.deepEqual(whoRows(pn), whoRows(ts), `slack_who filled, round ${round}`);
@@ -1356,6 +1372,7 @@ test("legacy FTS storage is reclaimed on open and message edits survive backfill
   assert.deepEqual(words(), [[1, "edited", 123]]);
   sql.exec("DROP TRIGGER said_put; DROP TRIGGER said_drop; DROP TABLE said");
   await pion.open(sql);
+  await pion.call(sql, "l5real.maint", {});
   assert.deepEqual(words(), [[1, "edited", 123]]);
   sql.exec("DELETE FROM entry WHERE n > 1");
   assert.deepEqual(words(), [[1, "original", 123]]);

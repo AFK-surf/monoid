@@ -23,7 +23,10 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
     language: "en",
-    profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+    profiles: [
+      { id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] },
+      { id: "custom", name: "ACP fixture", runtime: "acp", home: "homes/custom", access: { kind: "env" }, acp: { command: "unused-harness", args: ["local-fixture-arg"] }, env: { LOCAL_FIXTURE_ENV: "value" } },
+    ],
   });
   // Place app inside data/app with BUILD and CHANNEL so station_note() recognizes an installed station.
   const installedApp = join(a.data, "app");
@@ -32,8 +35,8 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
   writeFileSync(join(installedApp, "CHANNEL"), "beta\n");
 
   const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
-  const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers, grant_keys: grantKeys, joined: [] };
-  const p = await plane(() => ({ ...membership, workspaces: [] }));
+  const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers, grant_keys: grantKeys, joined: [{ workspace: "w2", workspace_name: "Joined", name: "a", peers, revocations: [] }] };
+  const p = await plane(() => ({ ...membership, workspaces: membership.joined }));
   mkdirSync(join(a.data, "mesh"), { recursive: true });
   writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, revocations: [] }));
 
@@ -48,7 +51,7 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
   const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
 
   const station = await launch(a.data, installedApp, env);
-  const eps = [await bound(), await bound(), await bound(), await bound()];
+  const eps = [await bound(), await bound(), await bound(), await bound(), await bound()];
   try {
     const port = await given("mesh listening", () => station.meshPort(), station.err);
     await given("online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
@@ -57,13 +60,15 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
     const admin = await openAdminConn(eps[1]!, a.id, at, signMemberJwt("w1", eps[1]!.id(), "admin", { sub: "u-a", email: "a@example.com" }));
     const member = await openAdminConn(eps[2]!, a.id, at, signMemberJwt("w1", eps[2]!.id(), "member", { sub: "u-m", email: "m@example.com" }));
     const viewer = await openAdminConn(eps[3]!, a.id, at, signMemberJwt("w1", eps[3]!.id(), "viewer", { sub: "u-v", email: "v@example.com" }));
-    assert.ok(owner.helloReply.ok && admin.helloReply.ok && member.helloReply.ok && viewer.helloReply.ok);
+    const joined = await openAdminConn(eps[4]!, a.id, at, signMemberJwt("w2", eps[4]!.id(), "admin", { sub: "u-j", email: "j@example.com" }));
+    assert.ok(owner.helloReply.ok && admin.helloReply.ok && member.helloReply.ok && viewer.helloReply.ok && joined.helloReply.ok);
 
     const ask = async (c: typeof owner, method: string, path: string, body?: unknown, lang = "en") => {
       const bytes = body === undefined ? undefined : Buffer.from(typeof body === "string" ? body : JSON.stringify(body));
       const r = await adminRaw(c.conn, method, path, {
         "content-type": "application/json",
         "stillfail-lang": lang,
+        "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro,fx,acp",
         ...(bytes ? { "content-length": String(bytes.length) } : {}),
       }, bytes);
       const text = r.body.toString("utf8");
@@ -73,6 +78,34 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
     };
 
     const stationOf = (lines: any) => (Array.isArray(lines) ? lines.find((v: any) => v?.id === "station") : undefined);
+
+    const acpOverview = await ask(admin, "GET", "/overview");
+    assert.equal(acpOverview.status, 200, acpOverview.text);
+    assert.equal(acpOverview.json.canManageAcp, true);
+    assert.equal((await ask(member, "GET", "/overview")).json.canManageAcp, false);
+    assert.deepEqual(acpOverview.json.updates.find((line: { id: string }) => line.id === "acp"), {
+      id: "acp", name: "ACP", installed: true, version: null, latest: null, newer: false, updatable: false, uninstallable: false, state: "idle",
+    });
+    const acp = { runtime: "acp", access: { kind: "env" }, acp: { command: "unused-harness", args: [] } };
+    assert.equal((await ask(member, "POST", "/profiles", acp)).status, 403);
+    assert.equal((await ask(admin, "POST", "/profiles", { ...acp, env: { node_options: "--version" } })).status, 400);
+    const joinedOverview = await ask(joined, "GET", "/overview");
+    assert.equal(joinedOverview.status, 200, joinedOverview.text);
+    assert.equal(joinedOverview.json.canManageAcp, false);
+    assert.equal(joinedOverview.json.profiles.some((p: { id: string }) => p.id === "custom"), false);
+    assert.ok(!joinedOverview.text.includes("local-fixture-arg") && !joinedOverview.text.includes("LOCAL_FIXTURE_ENV"));
+    for (const [method, path, payload] of [
+      ["PUT", "/profiles/custom", { enabled: false }],
+      ["PUT", "/profiles/custom", { withheld: ["w1"] }],
+      ["PUT", "/profiles/custom", { name: "changed" }],
+      ["POST", "/profiles/custom/check", { byPerson: true }],
+      ["POST", "/profiles/custom/check", {}],
+    ] as const) {
+      const refused = await ask(joined, method, path, payload);
+      assert.equal(refused.status, 403, refused.text);
+      assert.equal(refused.json.errorCode?.key, "station.profile.acpManagersOnly");
+    }
+    assert.notEqual((await ask(joined, "POST", "/sessions", { runtime: "acp", profile: "custom" })).status, 200);
 
     // 1. Member and read-only viewer are refused 403 on all /updates/* routes.
     for (const nonMgr of [member, viewer]) {
@@ -97,6 +130,7 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
       chk.json.map((l: any) => l.id),
       ["station", "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx"],
     );
+    assert.equal((await ask(admin, "POST", "/updates", { id: "acp" })).status, 400);
     const stLine = stationOf(chk.json);
     assert.ok(stLine, `missing station line: ${chk.text}`);
     assert.equal(stLine.channel, "beta");

@@ -6303,6 +6303,15 @@ let words_keys : String =
 "core-misc.personal.elsewhereNotMine\u{1e}" +
 "core-misc.personal.elsewhereUndo\u{1e}" +
 "core-misc.vault.words.count\u{1e}" +
+"core-views.choose.acp_default\u{1e}" +
+"core-views.flow.acp_args\u{1e}" +
+"core-views.flow.acp_args_placeholder\u{1e}" +
+"core-views.flow.acp_command\u{1e}" +
+"core-views.flow.acp_command_placeholder\u{1e}" +
+"core-views.flow.acp_env\u{1e}" +
+"core-views.flow.acp_env_placeholder\u{1e}" +
+"core-views.flow.acp_name\u{1e}" +
+"core-views.flow.acp_name_placeholder\u{1e}" +
 "core-views.list_separator\u{1e}" +
 "core-views.new_chat\u{1e}" +
 "core-views.present.done\u{1e}" +
@@ -8789,6 +8798,9 @@ let words_keys : String =
 "web-pages.presets.none\u{1e}" +
 "web-pages.presets.title\u{1e}" +
 "web-pages.profiles.account\u{1e}" +
+"web-pages.profiles.acpArgs\u{1e}" +
+"web-pages.profiles.acpCommand\u{1e}" +
+"web-pages.profiles.acpEdit\u{1e}" +
 "web-pages.profiles.addModel\u{1e}" +
 "web-pages.profiles.addModelPlaceholder\u{1e}" +
 "web-pages.profiles.addModelWhat\u{1e}" +
@@ -11160,6 +11172,15 @@ let en_packed : String =
 "Not mine\u{1e}" +
 "Undo\u{1e}" +
 "The recovery words are 24, and there are {n} here: check for a missing or extra word\u{1e}" +
+"Default model\u{1e}" +
+"Arguments (one per line, optional)\u{1e}" +
+"--acp\n--stdio\u{1e}" +
+"Command\u{1e}" +
+"Executable name or path, e.g. acp-agent or /usr/local/bin/my-acp\u{1e}" +
+"Environment variables (one KEY=VALUE per line, optional)\u{1e}" +
+"e.g.\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
+"Name (optional)\u{1e}" +
+"Leave blank to use the agent's reported name\u{1e}" +
 ", \u{1e}" +
 "New chat\u{1e}" +
 "Done\u{1e}" +
@@ -13646,6 +13667,9 @@ let en_packed : String =
 "No presets yet\u{1e}" +
 "Presets\u{1e}" +
 "Account\u{1e}" +
+"Arguments\u{1e}" +
+"ACP command\u{1e}" +
+"Edit ACP command\u{1e}" +
 "Add\u{1e}" +
 "Add a model by name, e.g. qwen3.8-flash\u{1e}" +
 "add this model\u{1e}" +
@@ -16005,6 +16029,15 @@ let ja_packed : String =
 "自分のものではない\u{1e}" +
 "元に戻す\u{1e}" +
 "復元コードは 24 語ですが、現在 {n} 語です。抜けや余分な単語がないか確認してください\u{1e}" +
+"デフォルトモデル\u{1e}" +
+"起動引数（1行に1つ、任意）\u{1e}" +
+"--acp\n--stdio\u{1e}" +
+"起動コマンド\u{1e}" +
+"実行ファイル名またはパス（例: acp-agent、/usr/local/bin/my-acp）\u{1e}" +
+"環境変数（1 行につき KEY=VALUE、任意）\u{1e}" +
+"例：\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
+"名前（任意）\u{1e}" +
+"空欄の場合はエージェントの名前を使用\u{1e}" +
 "、\u{1e}" +
 "新規チャット\u{1e}" +
 "完了\u{1e}" +
@@ -18491,6 +18524,9 @@ let ja_packed : String =
 "プリセットはまだありません\u{1e}" +
 "プリセット\u{1e}" +
 "アカウント\u{1e}" +
+"起動引数\u{1e}" +
+"ACP コマンド\u{1e}" +
+"ACP コマンドを編集\u{1e}" +
 "追加\u{1e}" +
 "モデル名で追加（例：qwen3.8-flash）\u{1e}" +
 "このモデルを追加\u{1e}" +
@@ -20850,6 +20886,15 @@ let ko_packed : String =
 "내 기기가 아님\u{1e}" +
 "실행 취소\u{1e}" +
 "복구 코드는 24개 단어인데 지금은 {n}개입니다. 빠지거나 더 들어간 단어가 없는지 확인하세요\u{1e}" +
+"기본 모델\u{1e}" +
+"실행 인수(한 줄에 하나씩, 선택)\u{1e}" +
+"--acp\n--stdio\u{1e}" +
+"실행 명령\u{1e}" +
+"실행 파일 이름 또는 경로(예: acp-agent 또는 /usr/local/bin/my-acp)\u{1e}" +
+"환경 변수 (한 줄에 KEY=VALUE, 선택)\u{1e}" +
+"예:\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
+"이름(선택)\u{1e}" +
+"비워 두면 에이전트가 보고한 이름을 사용합니다\u{1e}" +
 ", \u{1e}" +
 "새 대화\u{1e}" +
 "완료됨\u{1e}" +
@@ -23336,6 +23381,9 @@ let ko_packed : String =
 "아직 프리셋이 없습니다\u{1e}" +
 "프리셋\u{1e}" +
 "계정\u{1e}" +
+"실행 인수\u{1e}" +
+"ACP 명령\u{1e}" +
+"ACP 명령 편집\u{1e}" +
 "추가\u{1e}" +
 "이름으로 모델 추가, 예: qwen3.8-flash\u{1e}" +
 "이 모델 추가\u{1e}" +
@@ -25695,6 +25743,15 @@ let zh_packed : String =
 "这不是我的\u{1e}" +
 "撤销\u{1e}" +
 "恢复码是 24 个单词，现在是 {n} 个：请检查有没有漏掉或多出的单词\u{1e}" +
+"默认模型\u{1e}" +
+"启动参数（每行一个，可选）\u{1e}" +
+"--acp\n--stdio\u{1e}" +
+"启动命令\u{1e}" +
+"可执行文件名或路径，例如 acp-agent 或 /usr/local/bin/my-acp\u{1e}" +
+"环境变量（每行 KEY=VALUE，可选）\u{1e}" +
+"例如：\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
+"名称（可选）\u{1e}" +
+"留空则使用 agent 返回的名称\u{1e}" +
 "、\u{1e}" +
 "新对话\u{1e}" +
 "已完成\u{1e}" +
@@ -28181,6 +28238,9 @@ let zh_packed : String =
 "还没有预设\u{1e}" +
 "预设\u{1e}" +
 "账号\u{1e}" +
+"启动参数\u{1e}" +
+"ACP 命令\u{1e}" +
+"编辑 ACP 命令\u{1e}" +
 "添加\u{1e}" +
 "按名称添加模型，如 qwen3.8-flash\u{1e}" +
 "添加这个模型\u{1e}" +
@@ -30540,6 +30600,15 @@ let zh_tw_packed : String =
 "這不是我的\u{1e}" +
 "復原\u{1e}" +
 "復原碼是 24 個單字，現在是 {n} 個：請檢查有沒有漏掉或多出的單字\u{1e}" +
+"預設模型\u{1e}" +
+"啟動參數（每行一個，選填）\u{1e}" +
+"--acp\n--stdio\u{1e}" +
+"啟動命令\u{1e}" +
+"可執行檔名稱或路徑，例如 acp-agent 或 /usr/local/bin/my-acp\u{1e}" +
+"環境變數（每行 KEY=VALUE，可選）\u{1e}" +
+"例如：\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
+"名稱（選填）\u{1e}" +
+"留空則使用 agent 回傳的名稱\u{1e}" +
 "、\u{1e}" +
 "新對話\u{1e}" +
 "已完成\u{1e}" +
@@ -33026,6 +33095,9 @@ let zh_tw_packed : String =
 "還沒有預設\u{1e}" +
 "預設\u{1e}" +
 "帳號\u{1e}" +
+"啟動參數\u{1e}" +
+"ACP 命令\u{1e}" +
+"編輯 ACP 命令\u{1e}" +
 "新增\u{1e}" +
 "依名稱新增模型，如 qwen3.8-flash\u{1e}" +
 "新增這個模型\u{1e}" +

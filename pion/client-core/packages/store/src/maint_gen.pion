@@ -5,8 +5,13 @@ pub fn maint_specs() -> Array[MaintSpec] {
   [
     MaintSpec::{ name: "jobs.prune", whole: false, never: true, recurring: true, after: [], n: 512, least: 8 },
     MaintSpec::{ name: "index", whole: true, never: false, recurring: false, after: [], n: 1, least: 1 },
-    MaintSpec::{ name: "chat.remake", whole: true, never: false, recurring: false, after: ["index"], n: 1, least: 1 },
-    MaintSpec::{ name: "slack.bot", whole: false, never: true, recurring: false, after: ["index", "chat.remake"], n: 1, least: 1 },
+    MaintSpec::{ name: "chat.derive", whole: false, never: true, recurring: false, after: ["index"], n: 256, least: 8 },
+    MaintSpec::{ name: "chat.remake", whole: false, never: true, recurring: false, after: ["index", "chat.derive"], n: 256, least: 8 },
+    MaintSpec::{ name: "said.fill", whole: false, never: true, recurring: false, after: [], n: 256, least: 8 },
+    MaintSpec::{ name: "slack.fill", whole: false, never: true, recurring: false, after: [], n: 64, least: 4 },
+    MaintSpec::{ name: "slack.who", whole: false, never: true, recurring: false, after: ["slack.fill"], n: 256, least: 8 },
+    MaintSpec::{ name: "slack.identity", whole: false, never: true, recurring: false, after: ["slack.fill"], n: 256, least: 8 },
+    MaintSpec::{ name: "slack.bot", whole: false, never: true, recurring: false, after: ["index", "chat.remake", "slack.fill"], n: 1, least: 1 },
     MaintSpec::{ name: "log.bytes", whole: false, never: true, recurring: false, after: [], n: 256, least: 8 },
     MaintSpec::{ name: "room.keep", whole: false, never: true, recurring: true, after: ["log.bytes"], n: 1, least: 1 },
     MaintSpec::{ name: "md.upgrade", whole: false, never: true, recurring: false, after: [], n: 1, least: 1 },
@@ -25,3 +30,31 @@ pub let MAINT_WHOLE_MS : Int64 = 200L
 /// `room.vacuum` worth its rewrite: its free pages this many bytes, or one page in this many.
 pub let MAINT_VACUUM_FREE_BYTES : Int64 = 67108864L
 pub let MAINT_VACUUM_FREE_OF : Int64 = 4L
+
+/// `chat.remake` per-page reconciliation statements (first page upper-bound only, middle page bounded, last page lower-bound only).
+pub fn maint_remake_first() -> Array[String] {
+  [
+    "DELETE FROM chat_agent WHERE (station, archived, id) <= (?1, ?2, ?3)",
+    "INSERT OR IGNORE INTO chat_agent (station, session, archived, id) SELECT c.station, json_extract(a.value, '$.key'), c.archived, c.id FROM chat AS c, json_each(CASE json_type(c.json, '$.agents') WHEN 'array' THEN c.json ELSE '{\"agents\":[]}' END, '$.agents') AS a WHERE (c.station, c.archived, c.id) <= (?1, ?2, ?3) AND json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'",
+    "DELETE FROM chat_tag WHERE (station, archived, id) <= (?1, ?2, ?3)",
+    "INSERT OR REPLACE INTO chat_tag (tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark) SELECT t.value, c.pinned_at, c.last_active, c.station, c.ord, c.id, c.archived, c.mine, coalesce(c.hidden, 0), coalesce(c.led, 0), coalesce(c.watched, 0), c.thread, c.session, c.project, c.state, c.tone, coalesce(c.asks, 0), c.unread, c.archived_at, coalesce(c.archived_mark, 0) FROM chat AS c, json_each(CASE json_type(c.json, '$.tags') WHEN 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS t WHERE (c.station, c.archived, c.id) <= (?1, ?2, ?3) AND t.type = 'text' AND t.value <> ''",
+  ]
+}
+
+pub fn maint_remake_mid() -> Array[String] {
+  [
+    "DELETE FROM chat_agent WHERE (station, archived, id) > (?1, ?2, ?3) AND (station, archived, id) <= (?4, ?5, ?6)",
+    "INSERT OR IGNORE INTO chat_agent (station, session, archived, id) SELECT c.station, json_extract(a.value, '$.key'), c.archived, c.id FROM chat AS c, json_each(CASE json_type(c.json, '$.agents') WHEN 'array' THEN c.json ELSE '{\"agents\":[]}' END, '$.agents') AS a WHERE (c.station, c.archived, c.id) > (?1, ?2, ?3) AND (c.station, c.archived, c.id) <= (?4, ?5, ?6) AND json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'",
+    "DELETE FROM chat_tag WHERE (station, archived, id) > (?1, ?2, ?3) AND (station, archived, id) <= (?4, ?5, ?6)",
+    "INSERT OR REPLACE INTO chat_tag (tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark) SELECT t.value, c.pinned_at, c.last_active, c.station, c.ord, c.id, c.archived, c.mine, coalesce(c.hidden, 0), coalesce(c.led, 0), coalesce(c.watched, 0), c.thread, c.session, c.project, c.state, c.tone, coalesce(c.asks, 0), c.unread, c.archived_at, coalesce(c.archived_mark, 0) FROM chat AS c, json_each(CASE json_type(c.json, '$.tags') WHEN 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS t WHERE (c.station, c.archived, c.id) > (?1, ?2, ?3) AND (c.station, c.archived, c.id) <= (?4, ?5, ?6) AND t.type = 'text' AND t.value <> ''",
+  ]
+}
+
+pub fn maint_remake_last() -> Array[String] {
+  [
+    "DELETE FROM chat_agent WHERE (station, archived, id) > (?1, ?2, ?3)",
+    "INSERT OR IGNORE INTO chat_agent (station, session, archived, id) SELECT c.station, json_extract(a.value, '$.key'), c.archived, c.id FROM chat AS c, json_each(CASE json_type(c.json, '$.agents') WHEN 'array' THEN c.json ELSE '{\"agents\":[]}' END, '$.agents') AS a WHERE (c.station, c.archived, c.id) > (?1, ?2, ?3) AND json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'",
+    "DELETE FROM chat_tag WHERE (station, archived, id) > (?1, ?2, ?3)",
+    "INSERT OR REPLACE INTO chat_tag (tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark) SELECT t.value, c.pinned_at, c.last_active, c.station, c.ord, c.id, c.archived, c.mine, coalesce(c.hidden, 0), coalesce(c.led, 0), coalesce(c.watched, 0), c.thread, c.session, c.project, c.state, c.tone, coalesce(c.asks, 0), c.unread, c.archived_at, coalesce(c.archived_mark, 0) FROM chat AS c, json_each(CASE json_type(c.json, '$.tags') WHEN 'array' THEN c.json ELSE '{\"tags\":[]}' END, '$.tags') AS t WHERE (c.station, c.archived, c.id) > (?1, ?2, ?3) AND t.type = 'text' AND t.value <> ''",
+  ]
+}

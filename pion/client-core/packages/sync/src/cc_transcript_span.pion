@@ -1,0 +1,103 @@
+// Cached `(min, max, count)` span of each session's transcript, 1:1 with `client/core-ts/src/db/logs.ts` `#logSpans`:
+// read once from SQLite per `(station, session)` and maintained incrementally on `transcript_put_db`, guarded by
+// `db.id` and `transcript_table_gen` so external/maintenance SQL writes invalidate automatically.
+
+import "sql"
+import "store"
+
+let SPAN_CACHE_LIMIT : Int = 256
+
+/// Cached `(min, max, count)` span of one `(station, session)` transcript.
+pub struct TranscriptSpanCache {
+  db_id : Int
+  mut tr_gen : Int64
+  mut used : Int64
+  mut span : Option[(Int, Int, Int)]
+}
+
+/// Cached `store::transcript_span`, bounded to `SPAN_CACHE_LIMIT` entries (LRU).
+fn ClientCore::transcript_span_cached(self : ClientCore, st : String, key : String) -> Option[(Int, Int, Int)] {
+  self.ensure_search_chat_observer()
+  let k = tk(st, key)
+  let tr_gen = self.station_searches.transcript_table_gen.gen
+  match self.transcripts.spans.get(k) {
+    Some(c) if c.db_id == self.db.id && c.tr_gen == tr_gen => {
+      self.transcripts.span_clock += 1L
+      c.used = self.transcripts.span_clock
+      return c.span
+    }
+    _ => ()
+  }
+  self.transcripts.span_reads += 1
+  let span = match store::transcript_span_try(self.db, st, key) {
+    sql::SqlResult::Ok(s) => s
+    sql::SqlResult::Err(_) => return None
+  }
+  let kept = self.transcripts.spans
+  self.transcripts.span_clock += 1L
+  let now_tick = self.transcripts.span_clock
+  if kept.get(k).is_none() && kept.length() >= SPAN_CACHE_LIMIT {
+    let mut oldest = now_tick + 1L
+    let mut evict = ""
+    for ek in kept.keys() {
+      match kept.get(ek) {
+        Some(v) if v.used < oldest => {
+          oldest = v.used
+          evict = ek
+        }
+        _ => ()
+      }
+    }
+    if evict.length() > 0 {
+      kept.remove(evict)
+    }
+  }
+  kept.set(k, TranscriptSpanCache::{ db_id: self.db.id, tr_gen, used: now_tick, span })
+  span
+}
+
+/// Maintain cached transcript spans incrementally when `transcript_put_db` commits.
+fn ClientCore::transcript_span_committed(
+  self : ClientCore,
+  st : String,
+  key : String,
+  before_tr : Int64,
+  after_tr : Int64,
+  fresh : Array[Int],
+  cut_after : Option[Int],
+) -> Unit {
+  let k = tk(st, key)
+  // Other sessions' transcripts in this DB were untouched by writing `(st, key)`.
+  if before_tr != after_tr {
+    for other_k in self.transcripts.spans.keys() {
+      if other_k == k {
+        continue
+      }
+      match self.transcripts.spans.get(other_k) {
+        Some(other) if other.db_id == self.db.id && other.tr_gen == before_tr => other.tr_gen = after_tr
+        _ => ()
+      }
+    }
+  }
+  let cached = match self.transcripts.spans.get(k) {
+    Some(c) => c
+    None => return
+  }
+  if cached.db_id != self.db.id || cached.tr_gen != before_tr || cut_after.is_some() {
+    self.transcripts.spans.remove(k)
+    return
+  }
+  let mut next = cached.span
+  for n in fresh {
+    next = match next {
+      None => Some((n, n, 1))
+      Some((lo, hi, count)) => {
+        let next_lo = if n < lo { n } else { lo }
+        let next_hi = if n > hi { n } else { hi }
+        Some((next_lo, next_hi, count + 1))
+      }
+    }
+  }
+  cached.span = next
+  cached.tr_gen = after_tr
+}

@@ -370,7 +370,22 @@ fn ClientCore::vault_setup_cert(self : ClientCore, s : VaultSetup, k : (Result[b
     }
     s.cert = cert
     s.box_at = at
-    self.vault_publish_box_k(s.ws, cert, s.ok, fn(stations : Array[String]) -> Unit {
+    self.vault_publish_box_k(s.ws, cert, s.ok, fn(published : Result[Array[String], protocol::CoreError]) -> Unit {
+      let stations = match published {
+        Ok(x) => x
+        Err(e) => {
+          // (refused by the stations' rules or lock: no vault made, so words made for one now are let go of; a first
+          // set-up's batch keeps its own for its retry)
+          match (s.tofu, s.generated, s.slot) {
+            (None, Some(_), Some(slot)) => {
+              s.slot = None
+              self.vault_drop_unstaged_k(s.sub, slot, s.slot_gen, fn() -> Unit { k(Err(e)) })
+            }
+            _ => k(Err(e))
+          }
+          return
+        }
+      }
       s.stations = stations
       if !(s.ok)() {
         k(Err(self.vault_stale()))
@@ -462,10 +477,23 @@ fn ClientCore::vault_setup_make(self : ClientCore, s : VaultSetup, k : (Result[b
     })
   }
   self.vault_create_k(s.ws, i18n::tr(self.lang, "core-misc.vault.personal", []), None, false, None, fn(c : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    // (one not made, another device's first or a station refusing it, is no failure of the set-up: no words said)
+    // (one not made, another device's first or its stations not reached, is no failure of the set-up: no words said;
+    // one their rules or lock refused is that refusal, never a set-up said done with no vault)
     s.made = match c {
       Ok(m) => Some(vj_text(m, "id"))
-      Err(_) => None
+      Err(e) => {
+        if vault_rule_refused(e.code) {
+          match (s.staged, s.slot) {
+            (false, Some(slot)) => {
+              s.slot = None
+              self.vault_drop_unstaged_k(s.sub, slot, s.slot_gen, fn() -> Unit { k(Err(e)) })
+            }
+            _ => k(Err(e))
+          }
+          return
+        }
+        None
+      }
     }
     self.vault_setup_after(s, k)
   }, recovery_over=s.recovery, on_prepared=prepared)
@@ -533,7 +561,7 @@ fn ClientCore::vault_setup_after(self : ClientCore, s : VaultSetup, k : (Result[
             match a {
               Ok(at) => if (s.ok)() {
                 match self.vault_sign(vault_box_cert_body(s.ws, s.device, s.pub_box, Some(r), at), vault_core::tag_box) {
-                  Ok(c) => self.vault_publish_box_k(s.ws, c, s.ok, fn(_ : Array[String]) -> Unit { finish() })
+                  Ok(c) => self.vault_publish_box_k(s.ws, c, s.ok, fn(_ : Result[Array[String], protocol::CoreError]) -> Unit { finish() })
                   Err(_) => finish()
                 }
               } else {
