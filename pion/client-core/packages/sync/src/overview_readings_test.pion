@@ -285,3 +285,54 @@ test "overview readings: a batch rolled back with none held before it holds none
   or_must(base_codec::json_stringify(or_shown(core, "machine")) == "{\"cpu\":1,\"memory\":3}", "shown: what is kept: " + base_codec::json_stringify(or_shown(core, "machine")))
   s.dispose()
 }
+
+test "overview readings: readings over a kept overview parse nothing again until the row itself moves" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let told : Array[String] = []
+  let core = or_setup(rt, s, "acct-kept-overlay", 20, told)
+  // Warm `kept` with the stored row.
+  core.overview_cache.reset_counters()
+  or_must(base_codec::json_stringify(or_shown(core, "machine")) == "{\"cpu\":1,\"memory\":3}", "initial machine")
+  or_must(core.overview_cache.overviews_read == 1, "initial read parses once (got " + core.overview_cache.overviews_read.to_string() + ")")
+
+  // Readings-only patch: held in memory, `station` table untouched, `overview_readings_changed` fired, `kept` reused without re-parsing.
+  let gen = core.db.table_generation("station")
+  core.overview_cache.reset_counters()
+  or_patch(core, or_readings(7, 502, 7, []))
+  or_must(core.db.table_generation("station") == gen, "readings-only patch does not write station table")
+  or_must(told.length() == 1, "overview_readings_changed fired once")
+  let shown1 = match core.overview_raw_cached(OR_ST) {
+    Some(o) => o
+    None => panic("overview readings: none shown after readings patch")
+  }
+  or_must(base_codec::json_stringify(base_codec::json_get(shown1, "machine").unwrap_or(base_codec::Json::Null)) == "{\"cpu\":7,\"memory\":21}", "overlaid machine shown")
+  or_must(base_codec::json_stringify(base_codec::json_get(shown1, "processes").unwrap_or(base_codec::Json::Null)) == "[{\"name\":\"node\",\"rssMb\":49}]", "overlaid processes shown")
+  or_must(base_codec::json_stringify(base_codec::json_get(shown1, "disk").unwrap_or(base_codec::Json::Null)) == base_codec::json_stringify(or_disk(502)), "overlaid disk shown")
+  or_must(base_codec::json_stringify(base_codec::json_get(shown1, "name").unwrap_or(base_codec::Json::Null)) == "\"Station A\"", "non-reading field preserved")
+  or_must(core.overview_cache.overviews_read == 0, "readings overlay parses nothing again (got " + core.overview_cache.overviews_read.to_string() + ")")
+
+  // Second readings-only patch: still 0 re-parses and reflects the latest readings.
+  or_patch(core, or_readings(9, 501, 9, []))
+  or_must(core.db.table_generation("station") == gen, "second readings-only patch does not write station table")
+  or_must(base_codec::json_stringify(or_shown(core, "machine")) == "{\"cpu\":9,\"memory\":27}", "second overlaid machine shown")
+  or_must(core.overview_cache.overviews_read == 0, "second readings overlay parses nothing again (got " + core.overview_cache.overviews_read.to_string() + ")")
+
+  // Non-reading patch: writes the row, clears held readings, refreshes `kept` on next read.
+  let with_name = or_readings(11, 503, 11, [])
+  with_name.push(("name", base_codec::json_str("Station A, renamed")))
+  or_patch(core, with_name)
+  or_must(core.db.table_generation("station") != gen, "non-reading patch writes station table")
+  or_must(core.overview_readings.of(core.db.id, OR_ST).length() == 0, "held readings cleared after write")
+  let shown2 = match core.overview_raw_cached(OR_ST) {
+    Some(o) => o
+    None => panic("overview readings: none shown after non-reading patch")
+  }
+  or_must(core.overview_cache.overviews_read == 1, "changed row parses once (got " + core.overview_cache.overviews_read.to_string() + ")")
+  or_must(base_codec::json_stringify(base_codec::json_get(shown2, "name").unwrap_or(base_codec::Json::Null)) == "\"Station A, renamed\"", "renamed field shown")
+  or_must(base_codec::json_stringify(base_codec::json_get(shown2, "machine").unwrap_or(base_codec::Json::Null)) == "{\"cpu\":11,\"memory\":33}", "persisted machine shown after readings cleared")
+  // Reading again reuses the refreshed `kept`.
+  or_must(base_codec::json_stringify(or_shown(core, "name")) == "\"Station A, renamed\"", "re-read after refresh")
+  or_must(core.overview_cache.overviews_read == 1, "re-read reuses refreshed kept (got " + core.overview_cache.overviews_read.to_string() + ")")
+  s.dispose()
+}

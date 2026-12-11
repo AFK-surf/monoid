@@ -202,6 +202,8 @@ pub struct ClientCore {
   profiles_overview : present::ProfilesOverviewMemo
   profile_rows_memo : Map[String, ProfileRowsKept]
   profiles_overview_rows_memo : Map[String, ProfileRowsKept]
+  /// What the accounts' lists were last made of, station by station (`views::ProfilePartsMemo`).
+  profile_parts : views::ProfilePartsMemo
   /// A chat's agents' attention as last made (`views.ts` `agent`'s computed): by the agent, what it was made of and
   /// when; the minute alone does not make it again (`cc_topics_chat.pion` `attention_made_at`).
   attention_made : Map[String, (AttentionOf, Int64)]
@@ -617,6 +619,7 @@ pub fn ClientCore::new(
     profiles_overview: present::ProfilesOverviewMemo::new(),
     profile_rows_memo: Map::new(),
     profiles_overview_rows_memo: Map::new(),
+    profile_parts: views::ProfilePartsMemo::new(),
     attention_made: Map::new(),
     made: MadeKept::new(),
     attention_asked: Map::new(),
@@ -811,6 +814,8 @@ pub fn ClientCore::new(
   router.set_gen_of(fn(topic : protocol::Topic) -> (Int64, Int64) {
     (auth.auth_gen_of(topic).to_int64(), auth.vault_gen_of(topic).to_int64())
   })
+  // (a new chat's page asked again answered what it was sent last, where it holds: `cc_new_chat_retained.pion`)
+  core.install_new_chat_retained()
   if shared_auth.is_none() {
     auth.set_station_ws_resolver(fn(st : String) -> String {
       core.membership.station_workspace(st, fallback_ws=core.workspace)

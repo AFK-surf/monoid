@@ -5,10 +5,12 @@
 # 3. Real native binary build (`stillfail-updater`)
 # 4. E2E fault-injection tests against the real `stillfail-updater` binary (4a–4k):
 #    - 4a: Atomic swap happy path (apply-mac + env nonce + ppid default + backup cleanup + lkg.json)
+#    - 4a': A trial that commits its health and quits at once is committed, not taken for a crash
 #    - 4b: Atomic swap immediate crash -> fast zombie-reap detection + rollback + quarantine + relaunch old
 #    - 4c: Real TS `release-sign.ts` (desktop + station) -> `verify-manifest` -> `stage` -> `launch-slot` -> `commit-health` + GC
 #    - 4d: Immutable slot crash (fast reap) + hung trial child termination -> rollback + quarantine
 #    - 4d': A slot that crashes once is launched again within its attempts and committed, not quarantined
+#    - 4d'': A slot that commits its health and quits at once is committed on its first start, not launched again
 #    - 4e: `recover` under unwritable target parent preserves backup & state, then recovers idempotently
 #    - 4f: `apply-mac` refuses in-flight `Trial` without destroying existing backup
 #    - 4g: Crash mid-`Swapping` after RENAME_SWAP before backup rename -> `recover` restores OLD without blacklisting candidate
@@ -114,6 +116,43 @@ grep -q '"phase":"committed"' "$T1/state/state.json"
 grep -q '"build":101' "$T1/state/lkg.json"
 [ ! -d "$T1/state/backup/100/backup.app" ]
 echo "E2E 4a PASS: atomic swap + env nonce + ppid health commit + lkg.json + backup cleaned"
+
+# Order a trial's quit before its watcher's next look, whatever the scheduler does: the trial stops its watcher
+# (`$PPID`) before it writes its receipt, and this resumes the watcher only once the trial has exited (a zombie the
+# stopped watcher has not reaped yet, or gone).
+RESUME_AFTER_EXIT="$work/resume-after-exit.sh"
+cat > "$RESUME_AFTER_EXIT" <<'EOF'
+#!/bin/sh
+app="$1" watcher="$2"
+[ "$app" -gt 1 ] && [ "$watcher" -gt 1 ] || exit 2
+while kill -0 "$app" 2>/dev/null && [ "$(ps -o stat= -p "$app" | cut -c1)" != Z ]; do :; done
+kill -CONT "$watcher"
+EOF
+chmod +x "$RESUME_AFTER_EXIT"
+
+# 4a'. A trial that commits its health and quits at once: `apply-mac` holds `updater.lock`, so the receipt in
+# `health.json` is the only evidence; seeing the process gone must not drop it as an early crash.
+T1Q="$work/e2e-swap-ok-quit"
+mkdir -p "$T1Q/target" "$T1Q/staged" "$T1Q/state"
+printf 'OLD-110' > "$T1Q/target/version.txt"
+printf 'NEW-111' > "$T1Q/staged/version.txt"
+cat > "$T1Q/fake-launch-ok-quit.sh" <<EOF
+#!/bin/sh
+echo "launch" >> "$T1Q/launched.log"
+w=\$PPID; [ "\$w" -gt 1 ] || exit 3
+kill -STOP "\$w"
+"$RESUME_AFTER_EXIT" \$\$ "\$w" &
+"$BIN" commit-health --state-dir "\$2" --build 111
+EOF
+chmod +x "$T1Q/fake-launch-ok-quit.sh"
+"$BIN" apply-mac --target "$T1Q/target" --staged "$T1Q/staged" --state-dir "$T1Q/state" \
+  --build 111 --prev-build 110 --reopen 1 --health-timeout-ms 4000 \
+  --skip-mac-bundle-check 1 --launch-cmd "$T1Q/fake-launch-ok-quit.sh"
+[ "$(cat "$T1Q/target/version.txt")" = "NEW-111" ]
+[ "$(grep -c launch "$T1Q/launched.log")" = 1 ] || { echo "FAIL: trial that committed and quit was opened again" >&2; exit 1; }
+grep -q '"phase":"committed"' "$T1Q/state/state.json"
+grep -q '"build":111' "$T1Q/state/lkg.json"
+echo "E2E 4a' PASS: a trial that committed its health and quit at once was committed"
 
 # 4b. Atomic swap crash -> fast exit detection (no zombie hang) + rollback + quarantine + relaunch old
 T2="$work/e2e-swap-rollback"
@@ -272,6 +311,33 @@ grep -q '"currentBuild":451' "$T4B/state/state.json"
 grep -q '"badBuilds":\[\]' "$T4B/state/state.json"
 grep -q 'exited before its health commit; launching it again attempt=2' "$T4B/state/updater.log"
 echo "E2E 4d' PASS: a slot that crashed once was launched again and committed, not quarantined"
+
+# 4d''. A slot that commits its health and quits at once: its `commit-health` may land while `launch-slot` still holds
+# `updater.lock` (then it only writes `health.json`), and the slot is gone before the watcher looks again.
+T4Q="$work/e2e-slot-ok-quit"
+mkdir -p "$T4Q/releases/460" "$T4Q/releases/461" "$T4Q/state"
+cat > "$T4Q/releases/460/app" <<EOF
+#!/bin/sh
+echo "fallback-460" >> "$T4Q/ran.txt"
+EOF
+cat > "$T4Q/releases/461/app" <<EOF
+#!/bin/sh
+echo "start-461" >> "$T4Q/ran.txt"
+w=\$PPID; [ "\$w" -gt 1 ] || exit 3
+kill -STOP "\$w"
+"$RESUME_AFTER_EXIT" \$\$ "\$w" &
+"$BIN" commit-health --state-dir "$T4Q/state" --build 461
+EOF
+chmod +x "$T4Q/releases/460/app" "$T4Q/releases/461/app"
+printf 'build=461\nsha256=test\n' > "$T4Q/releases/461/.updater-slot-verified"
+printf '{"schemaVersion":1,"phase":"staged","currentBuild":460,"previousBuild":0,"pendingBuild":461,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","stagedSha256":"test","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+  "$T4Q/releases/461" > "$T4Q/state/state.json"
+"$BIN" launch-slot --root "$T4Q" --state-dir "$T4Q/state" --exe app --health-timeout-ms 6000
+[ "$(grep -c 'start-461' "$T4Q/ran.txt")" = 1 ] || { echo "FAIL: build 461 was not launched exactly once" >&2; cat "$T4Q/ran.txt" >&2; exit 1; }
+! grep -q 'fallback-460' "$T4Q/ran.txt" || { echo "FAIL: rolled back to 460 after a healthy start" >&2; exit 1; }
+grep -q '"phase":"committed"' "$T4Q/state/state.json"
+grep -q '"currentBuild":461' "$T4Q/state/state.json"
+echo "E2E 4d'' PASS: a slot that committed its health and quit at once was committed on its first start"
 
 # 4e. (R1) recover with unwritable target parent MUST fail non-zero and preserve backup & state; then succeed idempotently
 T5="$work/e2e-recover-ro"
