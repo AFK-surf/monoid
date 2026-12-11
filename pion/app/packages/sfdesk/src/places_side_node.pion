@@ -706,7 +706,7 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
   let spent = fn() { spent_c.get() }
   let no_api = fn() { settings::text(quota(), "state") == "unsupported" }
   // (what its end says where it shows no bar: why it cannot be used in its tone, its credits, that its allowance has
-  // no API to be read)
+  // no API to be read, that it is not read yet)
   let words = held(fn() {
     if spent() {
       sfbase::pool_back_words(bars())
@@ -716,6 +716,8 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       settings::text(quota(), "creditsText")
     } else if no_api() {
       sf::t("web-pages.profiles.pool.noApi")
+    } else if usable() && (match quota() { Option::None | Option::Some(.Null) => true, _ => false }) && !((match settings::text(e(), "group") { "key" | "local" => true, _ => false })) {
+      sf::t("web-main.quota.unchecked")
     } else {
       ""
     }
@@ -744,7 +746,14 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
   let logo_c = signals::computed(fn(_) {
     (settings::text(p(), "runtime"), settings::text(settings::field(p(), "access"), "kind"), settings::text(p(), "providerMark"))
   }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  // (the card over it, opened as the pointer rests on it or the keys' focus comes to it)
+  let hand : signals::Ref[Option[sf::HoverHand]] = signals::ref_new(Option::None)
   let press_open = fn() {
+    // (its page is what it opens: the card over it closed, not opened again till the pointer has left it)
+    match hand.v {
+      Some(h) => (h.close)()
+      Option::None => ()
+    }
     let route = signals::untracked(route)
     // (the one shown already: nothing to ask, nothing made anew to take it)
     if signals::untracked(fn() { place_route(src, w, "profiles") }) == Some(route) {
@@ -804,8 +813,18 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
     }, loc="src/sfdesk/places_side_node.pion@stillfail")
     |> ignore
   }
-  // (its bars' corners: Comma's control's half; else capsules, which follow the row's corner from as far in as its
-  // end leaves them)
+  // (how far in from its row's end and top its bars stand, out of the list's row: as far in from its end as from its
+  // top, where a capsule of the bar's height is concentric with the row's corner; a row of two bars that far in at its
+  // top and foot too, the row's own room over and under its words (touch's or the mouse's) given up for it)
+  let bar_in = fn() -> (Double, Double) {
+    let h = sfbase::pool_meter_h
+    let in_y = if sf::theme().touch { ui::Space::S2_5.px() } else { sf::row_in_y }
+    let ra = if bars().length() <= 1 { sf::dmin(sf::row_corner, in_y + h / 2.0) } else { sf::row_corner }
+    let want = ra - h / 2.0
+    let y = if bars().length() <= 1 { 0.0 } else { want - in_y }
+    (want - sf::band_pad_in(list_at), y)
+  }
+  // (its bars' corners: Comma's control's half; else capsules)
   let bar_corner = fn() {
     if sf::comma_look() { sf::comma_control_corner / 2.0 } else { sfbase::pool_meter_h / 2.0 }
   }
@@ -820,7 +839,7 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
           .padding(.Is((ui::Space::S3.px(), ui::Space::S1.px(), ui::Space::S3.px(), ui::Space::S1.px())), loc="src/sfdesk/places_side_node.pion@stillfail")
           // (in a list's row, as far in from its end as from its top, concentric with its corner there)
           .radius(.By(fn() { if sf::comma_look() { sf::comma_control_corner } else { paint::concentric(sf::row_corner, sf::row_in_y) } }), loc="src/sfdesk/places_side_node.pion@stillfail")
-          .margin(.By(fn() { if sf::comma_look() { (0.0, 0.0, 0.0, 0.0) } else { (0.0, 0.0, sf::row_in_y - sf::band_pad_in(.Side), 0.0) } }), loc="src/sfdesk/places_side_node.pion@stillfail")
+          .margin(.By(fn() { if sf::comma_look() { (0.0, 0.0, 0.0, 0.0) } else { (0.0, 0.0, sf::row_in_y - sf::band_pad_in(list_at), 0.0) } }), loc="src/sfdesk/places_side_node.pion@stillfail")
           .ground(.By(fn() { if sf::theme().dark { 0xF59E0BFFL } else { 0x92400EFFL } }), loc="src/sfdesk/places_side_node.pion@stillfail")
           .shrink(.Is(0.0), loc="src/sfdesk/places_side_node.pion@stillfail")
           |> ignore
@@ -830,18 +849,13 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
         }, loc="src/sfdesk/places_side_node.pion@stillfail")
         |> ignore
       } else if kind == 2 {
-        // (out of the list's row: as far in from its end as from its top, where a capsule of the bar's height is
-        // concentric with its corner; a row of two bars that much further in at its top and foot too)
+        // (out of the list's row: bar_in's)
         s.margin(.By(fn() {
           if sf::comma_look() {
             (0.0, 0.0, 0.0, 0.0)
           } else {
-            let h = sfbase::pool_meter_h
-            let n = bars().length()
-            let ra = if n <= 1 { sf::dmin(sf::row_corner, sf::row_in_y + h / 2.0) } else { sf::row_corner }
-            let want = ra - h / 2.0
-            let y = sf::dmax(0.0, want - sf::row_in_y)
-            (0.0, y, want - sf::band_pad_in(.Side), y)
+            let (end, y) = bar_in()
+            (0.0, y, end, y)
           }
         }), loc="src/sfdesk/places_side_node.pion@stillfail")
         // (as wide as its bars' own room where the row has it, narrower before the name is cut to nothing)
@@ -851,20 +865,21 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
         |> ignore
         sfbase::pool_meters_node(s, bars, bar_corner, loc="src/sfdesk/places_side_node.pion@stillfail")
       } else if kind == 3 {
+        // (cut short with the name where the row is narrow, never drawn over it)
         sf::words_node(s, words, fn() {
-          let base = ui::text_style(size=.Meta, weight=.Normal, color=.Muted, tabular=true, wrap=false)
+          let base = ui::text_style(size=.Meta, weight=.Normal, color=.Muted, tabular=true, w=.Cut, wrap=false)
           if !spent() && trouble() != "" && usable() {
             base.then(trouble_ink(tone()))
           } else {
             base
           }
         }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail")
         |> ignore
       }
     }, loc="src/sfdesk/places_side_node.pion@stillfail")
   }
-  // (the card over it, opened as the pointer rests on it or the keys' focus comes to it)
-  let hand : signals::Ref[Option[sf::HoverHand]] = signals::ref_new(Option::None)
   let on_row = fn(r : view::View) {
     r.reacts(fn() { r.focus_shown() }, fn(f) {
       match hand.v {
