@@ -399,9 +399,8 @@ pub fn RepoPackState::new() -> RepoPackState {
   }
 }
 
-fn run_repo_git_captured(
-  w : World,
-  t : host_runtime::CancelToken,
+fn run_repo_git_captured_with(
+  run : (Array[String], String, Int) -> Result[String, String],
   data : String,
   dir : String,
   args : Array[String],
@@ -412,9 +411,19 @@ fn run_repo_git_captured(
   let ms = if timeout_ms > 0L && timeout_ms < 2147483647L { timeout_ms.to_int() } else { 60000 }
   let base_argv = repo_git_argv(dir, args)
   if station_sys::os_name() == "win32" {
-    // (no standard input given on Windows: the roll-up that needs one fails there, told as any failure is)
-    if input != "" { return (false, "fatal: standard input to git is not given on Windows") }
-    return match command(w, t, base_argv, ms) {
+    if input != "" {
+      let in_file = data + "/.repo-git-in-" + clock_monotonic_us().to_string() + ".tmp"
+      if !station_sys::write_file_atomic(in_file, input.to_bytes()) {
+        return (false, "fatal: could not write git's input")
+      }
+      let res = run(base_argv, in_file, ms)
+      let _ = station_sys::unlink(in_file)
+      return match res {
+        Ok(out) => (true, out)
+        Err(err) => (false, err)
+      }
+    }
+    return match run(base_argv, "", ms) {
       Ok(out) => (true, out)
       Err(err) => (false, err)
     }
@@ -426,7 +435,7 @@ fn run_repo_git_captured(
   // Its standard input, if any, from a file beside it (unlinked as the stderr one).
   let in_file = if input == "" { "/dev/null" } else { data + "/.repo-git-err-" + clock_monotonic_us().to_string() + ".in.tmp" }
   if input != "" && !station_sys::write_file_atomic(in_file, input.to_bytes()) { return (false, "fatal: could not write git's input") }
-  let script = "f=\"$1\"; i=\"$2\"; shift 2; \"$@\" <\"$i\" 2>\"$f\"; rc=$?; if [ \"$rc\" -eq 0 ]; then exit 0; fi; printf '" + marker + "'; cat \"$f\" 2>/dev/null || true; exit 0"
+  let script = "f=\"$1\"; i=\"$2\"; shift 2; \"$@\" <\"$i\" 2>\"$f\"; rc=$?; if [ \"$rc\" -eq 0 ]; then exit 0; fi; printf '" + marker + "'; cat \"$f\" 2>/dev/null || true; if [ \"$rc\" -ne 1 ] && [ ! -s \"$f\" ]; then printf 'exit %d\\n' \"$rc\"; fi; exit 0"
   let argv : Array[String] = ["sh", "-c", script, "_", err_file, in_file]
   if bg {
     if station_sys::os_name() == "linux" && stat("/usr/bin/ionice").kind != 0 {
@@ -441,7 +450,7 @@ fn run_repo_git_captured(
     }
   }
   for a in base_argv { argv.push(a) }
-  let res = command(w, t, argv, ms)
+  let res = run(argv, "", ms)
   let _ = station_sys::unlink(err_file)
   if input != "" { let _ = station_sys::unlink(in_file) }
   match res {
@@ -456,6 +465,29 @@ fn run_repo_git_captured(
       }
     }
   }
+}
+
+fn run_repo_git_captured(
+  w : World,
+  t : host_runtime::CancelToken,
+  data : String,
+  dir : String,
+  args : Array[String],
+  timeout_ms : Int64,
+  bg : Bool,
+  input~ : String = "",
+) -> (Bool, String) {
+  run_repo_git_captured_with(
+    fn(argv : Array[String], stdin_path : String, ms : Int) -> Result[String, String] {
+      command_with_stdin(w, t, argv, stdin_path, ms)
+    },
+    data,
+    dir,
+    args,
+    timeout_ms,
+    bg,
+    input=input,
+  )
 }
 
 // Runs shared-clone repo branch pruning (daily, reading/writing `lastRepoBranchesAt` from the single

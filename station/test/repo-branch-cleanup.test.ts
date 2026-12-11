@@ -3,6 +3,7 @@
 // untracked tolerance, and pre-reclaim branch cleanup).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, lutimesSync, realpathSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -509,10 +510,234 @@ describe("shared clone packs", () => {
     assert.deepEqual(packNames(repo), packs, "nothing removed");
   });
 
+  test("P0: rollUpPacks preserves all output volumes when pack.packSizeLimit splits into multiple packs and marks every promisor volume", async () => {
+    const makeRepoWith3Volumes = (prefix: string, asPromisor: boolean) => {
+      const data = makeTemp(prefix);
+      const repo = join(data, "repos", "demo");
+      mkdirSync(repo, { recursive: true });
+      git(repo, ["init", "-q", "-b", "main"]);
+      git(repo, ["config", "pack.packSizeLimit", "1m"]);
+      const oids: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        const oid = git(repo, ["hash-object", "-w", "--stdin"], {}, randomBytes(650_000));
+        git(repo, ["update-ref", `refs/blobs/b${i}`, oid]);
+        packLoose(repo);
+        oids.push(oid);
+      }
+      if (asPromisor) {
+        const pd = packDirOf(repo);
+        for (const base of packNames(repo)) writeFileSync(join(pd, `${base}.promisor`), "");
+      }
+      assert.equal(packNames(repo).length, 3, "3 separate source packs before roll-up");
+      return { repo, oids };
+    };
+
+    for (const asPromisor of [false, true]) {
+      const { repo, oids } = makeRepoWith3Volumes(asPromisor ? "sf-p0-multivol-prom-" : "sf-p0-multivol-", asPromisor);
+      const done = await rollUpPacks(repo, runRepoGit, 60_000);
+      assert.equal(done.ok, true, `rollUpPacks failed (promisor=${asPromisor}): ${done.stderr}`);
+      const afterPacks = packNames(repo);
+      assert.ok(afterPacks.length >= 2, `expected multi-volume output under packSizeLimit=1m, got ${afterPacks.length}`);
+      if (asPromisor) {
+        for (const base of afterPacks) {
+          assert.ok(existsSync(join(packDirOf(repo), `${base}.promisor`)), `every volume must have .promisor: ${base}`);
+        }
+      }
+      for (let i = 0; i < oids.length; i++) {
+        git(repo, ["cat-file", "-e", oids[i]!], { GIT_NO_LAZY_FETCH: "1" });
+      }
+    }
+  });
+
+  test("P1: partial clone detection recognizes promisor=yes, partialclonefilter-only, and fails closed on config errors", async () => {
+    // 1. remote.origin.promisor=yes (real git boolean semantics) -> roll-up only, never plain git gc
+    {
+      const data = makeTemp("sf-p1-promisor-yes-");
+      const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), Date.UTC(2026, 10, 26));
+      git(repo, ["config", "remote.origin.promisor", "yes"]);
+      for (let i = 0; i < 51; i++) {
+        writeFileSync(join(repo, ".git", "objects", "pack", `pack-${String(i).padStart(40, "0")}.pack`), "x");
+        writeFileSync(join(repo, ".git", "objects", "pack", `pack-${String(i).padStart(40, "0")}.idx`), "x");
+      }
+      const verbs: string[] = [];
+      const spyGit: typeof runRepoGit = async (dir, args, timeoutMs, background, input) => {
+        if (args.includes("gc")) { verbs.push("gc"); return { ok: true, stdout: "" }; }
+        if (args.includes("pack-objects")) { verbs.push("pack-objects"); return { ok: false, stdout: "", stderr: "stop" }; }
+        return runRepoGit(dir, args, timeoutMs, background, input);
+      };
+      await keepAllSharedClonePacks(data, { daily: true, git: spyGit, failures: new Map() });
+      assert.deepEqual(verbs, ["pack-objects"], "promisor=yes must not invoke plain git gc");
+    }
+
+    // 2. only remote.origin.partialclonefilter=blob:none -> roll-up only, never plain git gc
+    {
+      const data = makeTemp("sf-p1-filter-only-");
+      const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), Date.UTC(2026, 10, 26));
+      git(repo, ["config", "remote.origin.partialclonefilter", "blob:none"]);
+      for (let i = 0; i < 51; i++) {
+        writeFileSync(join(repo, ".git", "objects", "pack", `pack-${String(i).padStart(40, "0")}.pack`), "x");
+        writeFileSync(join(repo, ".git", "objects", "pack", `pack-${String(i).padStart(40, "0")}.idx`), "x");
+      }
+      const verbs: string[] = [];
+      const spyGit: typeof runRepoGit = async (dir, args, timeoutMs, background, input) => {
+        if (args.includes("gc")) { verbs.push("gc"); return { ok: true, stdout: "" }; }
+        if (args.includes("pack-objects")) { verbs.push("pack-objects"); return { ok: false, stdout: "", stderr: "stop" }; }
+        return runRepoGit(dir, args, timeoutMs, background, input);
+      };
+      await keepAllSharedClonePacks(data, { daily: true, git: spyGit, failures: new Map() });
+      assert.deepEqual(verbs, ["pack-objects"], "partialclonefilter-only must not invoke plain git gc");
+    }
+
+    // 3. config probe error (e.g. bad boolean or exit code 128/stderr) -> fail-closed as partial clone, never plain git gc
+    {
+      const data = makeTemp("sf-p1-fail-closed-");
+      const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), Date.UTC(2026, 10, 26));
+      git(repo, ["config", "remote.origin.promisor", "not-a-bool"]);
+      for (let i = 0; i < 51; i++) {
+        writeFileSync(join(repo, ".git", "objects", "pack", `pack-${String(i).padStart(40, "0")}.pack`), "x");
+        writeFileSync(join(repo, ".git", "objects", "pack", `pack-${String(i).padStart(40, "0")}.idx`), "x");
+      }
+      const verbs: string[] = [];
+      const spyGit: typeof runRepoGit = async (dir, args, timeoutMs, background, input) => {
+        if (args.includes("gc")) { verbs.push("gc"); return { ok: true, stdout: "" }; }
+        if (args.includes("pack-objects")) { verbs.push("pack-objects"); return { ok: false, stdout: "", stderr: "stop" }; }
+        return runRepoGit(dir, args, timeoutMs, background, input);
+      };
+      await keepAllSharedClonePacks(data, { daily: true, git: spyGit, failures: new Map() });
+      assert.deepEqual(verbs, ["pack-objects"], "config error must fail closed and never invoke plain git gc");
+    }
+  });
+
+  test("P2: single-round deadline budget is shared across gc and roll-up subcommands without reuse", async () => {
+    const data = makeTemp("sf-p2-budget-");
+    const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), Date.UTC(2026, 10, 26));
+    for (let i = 0; i < 51; i++) {
+      writeFileSync(join(repo, ".git", "objects", "pack", `pack-${String(i).padStart(40, "0")}.pack`), "x");
+      writeFileSync(join(repo, ".git", "objects", "pack", `pack-${String(i).padStart(40, "0")}.idx`), "x");
+    }
+    let fakeNow = 10_000;
+    const seen: { verb: string; timeoutMs: number | undefined }[] = [];
+    const spyGit: typeof runRepoGit = async (dir, args, timeoutMs, background, input) => {
+      if (args.includes("gc")) {
+        seen.push({ verb: "gc", timeoutMs });
+        fakeNow += 1_000; // exhaust entire 1_000ms budget
+        return { ok: false, stdout: "", stderr: "fatal: timed out" };
+      }
+      if (args.includes("pack-objects") || args.includes("prune-packed")) {
+        seen.push({ verb: args.includes("pack-objects") ? "pack-objects" : "prune-packed", timeoutMs });
+        return { ok: true, stdout: "" };
+      }
+      return runRepoGit(dir, args, timeoutMs, background, input);
+    };
+    await keepAllSharedClonePacks(data, {
+      daily: false,
+      git: spyGit,
+      failures: new Map(),
+      roundBudgetMs: 1_000,
+      elapsedMs: () => fakeNow,
+    });
+    assert.deepEqual(seen, [{ verb: "gc", timeoutMs: 1_000 }], "exhausted budget must not start fallback pack-objects");
+
+    // Also verify rollUpPacks itself checks remaining budget between pack-objects and prune-packed
+    const repo2 = makeTemp("sf-p2-budget-rollup-");
+    mkdirSync(repo2, { recursive: true });
+    git(repo2, ["init", "-q", "-b", "main"]);
+    for (let i = 0; i < 2; i++) {
+      writeFileSync(join(repo2, `b${i}.txt`), `b${i}\n`);
+      git(repo2, ["add", "."]);
+      git(repo2, ["commit", "-q", "-m", `b${i}`]);
+      packLoose(repo2);
+    }
+    let clk = 500;
+    const subVerbs: string[] = [];
+    const timedGit: typeof runRepoGit = async (dir, args, timeoutMs, background, input) => {
+      if (args.includes("pack-objects")) {
+        subVerbs.push("pack-objects");
+        const res = await runRepoGit(dir, args, timeoutMs, background, input);
+        clk += 200; // exhaust 200ms budget before prune-packed
+        return res;
+      }
+      if (args.includes("prune-packed")) {
+        subVerbs.push("prune-packed");
+        return runRepoGit(dir, args, timeoutMs, background, input);
+      }
+      return runRepoGit(dir, args, timeoutMs, background, input);
+    };
+    const res = await rollUpPacks(repo2, timedGit, 200, undefined, () => clk);
+    assert.equal(res.ok, false, "must fail when deadline expires before prune-packed");
+    assert.match(res.stderr ?? "", /timed out/);
+    assert.deepEqual(subVerbs, ["pack-objects"], "prune-packed must not run once deadline is exhausted");
+  });
+
+  test("P2: partial old-pack removal (.idx removed, .pack fails) reports failure and daily sweep reclaims day-old orphan pack", async () => {
+    const data = makeTemp("sf-p2-orphan-");
+    const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), Date.UTC(2026, 10, 26));
+    for (let i = 0; i < 3; i++) {
+      writeFileSync(join(repo, `p${i}.txt`), `p${i}\n`);
+      git(repo, ["add", "."]);
+      git(repo, ["-c", "gc.auto=0", "-c", "maintenance.auto=false", "commit", "-q", "-m", `p${i}`]);
+      packLoose(repo);
+    }
+    const pd = packDirOf(repo);
+    const victim = packNames(repo)[0]!;
+    writeFileSync(join(pd, `${victim}.bitmap`), "bmp");
+    const remove = async (path: string) => {
+      if (path.endsWith(`${victim}.pack`) || path.endsWith(`${victim}.bitmap`)) return false;
+      rmSync(path, { force: true });
+      return true;
+    };
+    const done = await rollUpPacks(repo, runRepoGit, 60_000, remove);
+    assert.equal(done.ok, false, "must not misreport success when .idx removed but .pack failed");
+    assert.equal(done.stderr, "fatal: could not remove an old pack");
+    assert.ok(!existsSync(join(pd, `${victim}.idx`)), "victim .idx was removed");
+    assert.ok(existsSync(join(pd, `${victim}.pack`)), "victim .pack left orphaned");
+
+    // Next-day sweep reclaims the day-old orphan pack and its residual sidecars, keeping live & kept packs untouched.
+    const now = Date.now();
+    setMtime(join(pd, `${victim}.pack`), now - 2 * DAY);
+    const keptOrphan = "pack-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    writeFileSync(join(pd, `${keptOrphan}.pack`), "kept");
+    writeFileSync(join(pd, `${keptOrphan}.keep`), "");
+    setMtime(join(pd, `${keptOrphan}.pack`), now - 2 * DAY);
+    const freshOrphan = "pack-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    writeFileSync(join(pd, `${freshOrphan}.pack`), "fresh");
+    setMtime(join(pd, `${freshOrphan}.pack`), now - HOUR);
+
+    const gone = await pruneStaleTempPacksIn(repo, now);
+    assert.ok(gone.includes(`${victim}.pack`), `orphan .pack swept: ${gone.join(", ")}`);
+    assert.ok(gone.includes(`${victim}.bitmap`), `orphan sidecar .bitmap swept: ${gone.join(", ")}`);
+    assert.ok(!existsSync(join(pd, `${victim}.pack`)), "orphan .pack removed");
+    assert.ok(!existsSync(join(pd, `${victim}.bitmap`)), "orphan .bitmap removed");
+    assert.ok(existsSync(join(pd, `${keptOrphan}.pack`)), "orphan with .keep preserved");
+    assert.ok(existsSync(join(pd, `${freshOrphan}.pack`)), "fresh orphan (<1d) preserved");
+  });
+
+  test("P2: SHA-256 62-hex loose objects in objects/17 are counted by looseEstimated", async () => {
+    const data = makeTemp("sf-p2-sha256-loose-");
+    const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), Date.UTC(2026, 10, 26));
+    mkdirSync(join(repo, ".git", "objects", "17"), { recursive: true });
+    for (let i = 0; i < 27; i++) {
+      writeFileSync(join(repo, ".git", "objects", "17", i.toString(16).padStart(62, "0")), "");
+    }
+    let gcs = 0;
+    const repoGit: typeof runRepoGit = async (dir, args, timeoutMs, background) => {
+      if (args.includes("gc") && args.includes("--auto")) {
+        gcs++;
+        return { ok: true, stdout: "" };
+      }
+      return runRepoGit(dir, args, timeoutMs, background);
+    };
+    await keepAllSharedClonePacks(data, { daily: false, git: repoGit });
+    assert.equal(gcs, 1, "27 SHA-256 loose objects in objects/17 (~6912 > 6700) must trigger maintenance");
+  });
+
   test("a whole clone whose gc fails is rolled up, under the memory limits", async () => {
     const data = makeTemp("sf-repo-packs-fallback-");
     const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), Date.UTC(2026, 10, 26));
-    for (let i = 0; i < 51; i++) writeFileSync(join(repo, ".git", "objects", "pack", `pack-${String(i).padStart(40, "0")}.pack`), "");
+    for (let i = 0; i < 51; i++) {
+      writeFileSync(join(repo, ".git", "objects", "pack", `pack-${String(i).padStart(40, "0")}.pack`), "");
+      writeFileSync(join(repo, ".git", "objects", "pack", `pack-${String(i).padStart(40, "0")}.idx`), "");
+    }
     const calls: string[][] = [];
     const repoGit: typeof runRepoGit = async (dir, args, timeoutMs, background, input) => {
       if (args.includes("gc") || args.includes("pack-objects") || args.includes("prune-packed")) {
@@ -558,7 +783,10 @@ describe("shared clone packs", () => {
     const { clock, adjust } = testClock();
     await adjust(baseNow);
     const repo = initCloneWithRemote(join(data, "repos", "demo"), join(data, "remote.git"), baseNow);
-    for (let i = 0; i < 51; i++) writeFileSync(join(repo, ".git", "objects", "pack", `pack-${String(i).padStart(40, "0")}.pack`), "");
+    for (let i = 0; i < 51; i++) {
+      writeFileSync(join(repo, ".git", "objects", "pack", `pack-${String(i).padStart(40, "0")}.pack`), "");
+      writeFileSync(join(repo, ".git", "objects", "pack", `pack-${String(i).padStart(40, "0")}.idx`), "");
+    }
     let gcs = 0;
     const repoGit: typeof runRepoGit = async (dir, args, timeoutMs, background) => {
       if (args.includes("gc") && args.includes("--auto")) {

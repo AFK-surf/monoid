@@ -142,3 +142,110 @@ test "repoGcFailures reads as the Node station writes it, and drops what is not 
   let state = parse_upkeep_state(text)
   expect(serialize_upkeep_state(state) == "{\"idleMeasuredVersion\":3,\"idleMeasured\":{},\"lastRepoBranchesAt\":1,\"lastOrphanRoomsAt\":null,\"lastFullRelieveAt\":null,\"lastArchiveUpkeepAt\":null,\"lastExternalCachesAt\":null,\"repoGcFailures\":{\"/d/repos/a\":{\"count\":2,\"firstAt\":5,\"error\":\"fatal: x\",\"errorAt\":null}}}", serialize_upkeep_state(state))
 }
+
+test "P1: partial clone detection recognizes partialclonefilter-only and fails closed on config errors" {
+  let now = 10L * DAY_MS
+  // 1. Only remote.origin.partialclonefilter=blob:none
+  let mem1 = MemFs::new(now)
+  rgf_packs(mem1, "/data/repos/r1", 51, now)
+  let calls1 : Array[Array[String]] = []
+  let git1 = fn(_dir : String, args : Array[String], _timeout : Int64, _bg : Bool, _input : String) -> (Bool, String) {
+    if args.contains("--get-all") { return (true, if args.contains("gc.auto") { "0\n" } else { "false\n" }) }
+    if args.contains("--replace-all") { return (true, "") }
+    if args.contains("--type=bool") { return (false, "") }
+    if args.contains("--get-regexp") { return (true, "remote.origin.partialclonefilter blob:none\n") }
+    calls1.push(args)
+    (false, "stop")
+  }
+  keep_all_shared_clone_packs(mem1.to_port(), "/data", true, now, Map::new(), fn() -> Bool { false }, git1)
+  expect(calls1.length() == 1 && rgf_verb(calls1[0]) == "pack-objects", "partialclonefilter-only must use roll-up, not gc")
+
+  // 2. Config probe error -> fail-closed (never plain gc)
+  let mem2 = MemFs::new(now)
+  rgf_packs(mem2, "/data/repos/r1", 51, now)
+  let calls2 : Array[Array[String]] = []
+  let git2 = fn(_dir : String, args : Array[String], _timeout : Int64, _bg : Bool, _input : String) -> (Bool, String) {
+    if args.contains("--get-all") { return (true, if args.contains("gc.auto") { "0\n" } else { "false\n" }) }
+    if args.contains("--replace-all") { return (true, "") }
+    if args.contains("--get-regexp") { return (false, "fatal: bad boolean config value") }
+    calls2.push(args)
+    (false, "stop")
+  }
+  keep_all_shared_clone_packs(mem2.to_port(), "/data", true, now, Map::new(), fn() -> Bool { false }, git2)
+  expect(calls2.length() == 1 && rgf_verb(calls2[0]) == "pack-objects", "config error must fail closed to roll-up, not gc")
+}
+
+test "P2: single-round deadline budget is shared across gc and roll-up without reuse" {
+  let now = 10L * DAY_MS
+  let mem = MemFs::new(now)
+  rgf_packs(mem, "/data/repos/r1", 51, now)
+  let clk = [10000L]
+  let verbs : Array[String] = []
+  let timeouts : Array[Int64] = []
+  let git = fn(_dir : String, args : Array[String], timeout_ms : Int64, _bg : Bool, _input : String) -> (Bool, String) {
+    if args.contains("--get-all") { return (true, if args.contains("gc.auto") { "0\n" } else { "false\n" }) }
+    if args.contains("--replace-all") { return (true, "") }
+    if args.contains("--get-regexp") { return (false, "") }
+    verbs.push(rgf_verb(args))
+    timeouts.push(timeout_ms)
+    if args.contains("gc") {
+      clk[0] = clk[0] + 1000L
+      return (false, "fatal: timed out")
+    }
+    (true, "")
+  }
+  keep_all_shared_clone_packs(
+    mem.to_port(),
+    "/data",
+    false,
+    now,
+    Map::new(),
+    fn() -> Bool { false },
+    git,
+    round_budget_ms=1000L,
+    elapsed_ms=Some(fn() -> Int64 { clk[0] }),
+  )
+  expect(verbs.length() == 1 && verbs[0] == "gc" && timeouts[0] == 1000L, "exhausted budget must not start fallback roll-up")
+}
+
+test "P2: prune_stale_temp_packs_in removes day-old orphan packs and sidecars without touching live, kept, or fresh packs" {
+  let now = 10L * DAY_MS
+  let mem = MemFs::new(now)
+  let fs = mem.to_port()
+  let pd = "/data/repos/r1/.git/objects/pack"
+  mem.put_dir(pd)
+  let old_at = now - 2L * DAY_MS
+  let fresh_at = now - HOUR_MS
+  let orphan = "pack-1111111111111111111111111111111111111111"
+  mem.put_file(pd + "/" + orphan + ".pack", "x", old_at)
+  mem.put_file(pd + "/" + orphan + ".promisor", "", old_at)
+  mem.put_file(pd + "/" + orphan + ".rev", "r", old_at)
+  let kept = "pack-2222222222222222222222222222222222222222"
+  mem.put_file(pd + "/" + kept + ".pack", "x", old_at)
+  mem.put_file(pd + "/" + kept + ".keep", "", old_at)
+  let live = "pack-3333333333333333333333333333333333333333"
+  mem.put_file(pd + "/" + live + ".pack", "x", old_at)
+  mem.put_file(pd + "/" + live + ".idx", "i", old_at)
+  let fresh = "pack-4444444444444444444444444444444444444444"
+  mem.put_file(pd + "/" + fresh + ".pack", "x", fresh_at)
+
+  let gone = prune_stale_temp_packs_in(fs, "/data/repos/r1", now, DAY_MS)
+  expect(gone.contains(orphan + ".pack") && gone.contains(orphan + ".promisor") && gone.contains(orphan + ".rev"), "orphan and sidecars swept: " + gone.join(","))
+  expect(!gone.contains(kept + ".pack") && !gone.contains(live + ".pack") && !gone.contains(fresh + ".pack"), "kept, live, and fresh preserved")
+}
+
+test "P2: SHA-256 62-hex loose objects in objects/17 are counted by loose_estimated" {
+  let now = 10L * DAY_MS
+  let mem = MemFs::new(now)
+  let fs = mem.to_port()
+  mem.put_dir("/data/repos/r1/.git/objects/pack")
+  for i in 0..<27 {
+    let mut name = i.to_string()
+    while name.length() < 62 { name = "0" + name }
+    mem.put_file("/data/repos/r1/.git/objects/17/" + name, "", now)
+  }
+  expect(loose_estimated(fs, "/data/repos/r1") == 27 * 256, "SHA-256 62-hex loose count")
+  let calls : Array[Array[String]] = []
+  keep_all_shared_clone_packs(fs, "/data", false, now, Map::new(), fn() -> Bool { false }, rgf_git_log(calls, [true], false))
+  expect(calls.length() == 1 && rgf_verb(calls[0]) == "gc", "SHA-256 loose objects past limit trigger maintenance")
+}

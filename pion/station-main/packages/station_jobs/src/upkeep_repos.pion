@@ -581,8 +581,11 @@ fn path_within_root(path : String, root : String, sep : String) -> Bool {
   path.starts_with(prefix)
 }
 
-/// Removes temporary pack files in `<repo>/.git/objects/pack` untouched for `max_age_ms` (`#8901`),
-/// never following a symlink or a `.git/objects` resolving outside `repo_path`.
+let ORPHAN_PACK_SIDECAR_EXTS : Array[String] = [".promisor", ".rev", ".bitmap", ".mtimes"]
+
+/// Removes temporary pack files (and day-old orphan `pack-*.pack` without `.idx` or `.keep`, plus their residual
+/// sidecars) in `<repo>/.git/objects/pack` untouched for `max_age_ms` (`#8901`), never following a symlink or a
+/// `.git/objects` resolving outside `repo_path`.
 pub fn prune_stale_temp_packs_in(
   fs : FsPort,
   repo_path : String,
@@ -609,26 +612,47 @@ pub fn prune_stale_temp_packs_in(
     Some(ns) => ns
     None => return []
   }
+  let has : Map[String, Bool] = Map::new()
+  for i in 0..<names.length() { has.set(names[i], true) }
   let gone : Array[String] = []
   for i in 0..<names.length() {
     let name = names[i]
-    if !is_temp_pack_name(name) {
+    if is_temp_pack_name(name) {
+      let full = nodepath::join(fs.sep, [real_pack, name])
+      match (fs.lstat)(full) {
+        Some(st) => {
+          if !st.is_file() || st.is_symlink() { continue }
+          if now_ms - st.mtime_ms < max_age_ms { continue }
+          if (fs.remove_file)(full) { gone.push(name) }
+        }
+        None => ()
+      }
       continue
     }
+    if !name.starts_with("pack-") || !name.ends_with(".pack") { continue }
+    let hex = name.slice(5, name.length() - 5)
+    if hex.length() == 0 || !is_lower_hex(hex) { continue }
+    let base = name.slice(0, name.length() - 5)
+    if has.contains(base + ".idx") || has.contains(base + ".keep") { continue }
     let full = nodepath::join(fs.sep, [real_pack, name])
-    match (fs.lstat)(full) {
-      Some(st) => {
-        if !st.is_file() || st.is_symlink() {
-          continue
+    let stale_orphan = match (fs.lstat)(full) {
+      Some(st) => st.is_file() && !st.is_symlink() && now_ms - st.mtime_ms >= max_age_ms
+      None => false
+    }
+    if !stale_orphan { continue }
+    if (fs.remove_file)(full) { gone.push(name) }
+    for ext in ORPHAN_PACK_SIDECAR_EXTS {
+      let sidecar = base + ext
+      if !has.contains(sidecar) { continue }
+      let sfull = nodepath::join(fs.sep, [real_pack, sidecar])
+      match (fs.lstat)(sfull) {
+        Some(sst) => {
+          if sst.is_file() && !sst.is_symlink() && (fs.remove_file)(sfull) {
+            gone.push(sidecar)
+          }
         }
-        if now_ms - st.mtime_ms < max_age_ms {
-          continue
-        }
-        if (fs.remove_file)(full) {
-          gone.push(name)
-        }
+        None => ()
       }
-      None => ()
     }
   }
   // Sort ascending
@@ -744,7 +768,7 @@ pub fn repo_gc_failures_to_json(failures : Map[String, RepoGcFailure]) -> base_c
   base_codec::json_obj(fields)
 }
 
-/// Loose objects as git's `gc --auto` estimates them: those in `objects/17`, times 256.
+/// Loose objects as git's `gc --auto` estimates them: those in `objects/17`, times 256 (SHA-1: 38 hex, SHA-256: 62 hex).
 pub fn loose_estimated(fs : FsPort, repo_path : String) -> Int {
   let names = match (fs.read_dir)(nodepath::join(fs.sep, [repo_path, ".git", "objects", "17"])) {
     Some(ns) => ns
@@ -752,7 +776,7 @@ pub fn loose_estimated(fs : FsPort, repo_path : String) -> Int {
   }
   let mut count = 0
   for n in names {
-    if n.length() == 38 && is_lower_hex(n) { count = count + 1 }
+    if (n.length() == 38 || n.length() == 62) && is_lower_hex(n) { count = count + 1 }
   }
   count * 256
 }
@@ -766,18 +790,29 @@ fn is_lower_hex(s : String) -> Bool {
 }
 
 /// A partial clone (a promisor remote) lacks objects on purpose: only the roll-up is run on it.
+/// Fails closed (returns true) on any config lookup/parse error so a partial clone is never sent to plain `git gc`.
 fn is_partial_clone(repo_path : String, git : (String, Array[String], Int64, Bool, String) -> (Bool, String)) -> Bool {
-  let (ok, out) = git(repo_path, ["config", "--local", "--get-regexp", "^(remote\\..*\\.promisor|extensions\\.partialclone)$"], 15000L, false, "")
-  if !ok { return false }
-  let lines = non_empty_trimmed_lines(out)
-  for line in lines {
-    let parts = line.split(" ")
-    let key = station_common::ascii_lower(parts[0])
-    let value = if parts.length() > 1 { parts[parts.length() - 1].trim() } else { "" }
-    if key == "extensions.partialclone" {
-      if value != "" { return true }
-    } else if station_common::ascii_lower(value) == "true" {
-      return true
+  let (ok1, out1) = git(repo_path, ["config", "--type=bool", "--get-regexp", "^remote\\..*\\.promisor$"], 15000L, false, "")
+  if !ok1 {
+    if out1.trim() != "" { return true }
+  } else {
+    for line in non_empty_trimmed_lines(out1) {
+      let parts = line.split(" ")
+      let value = if parts.length() > 1 { parts[parts.length() - 1].trim() } else { "" }
+      if station_common::ascii_lower(value) == "true" { return true }
+    }
+  }
+  let (ok2, out2) = git(repo_path, ["config", "--get-regexp", "^(extensions\\.partialclone|remote\\..*\\.partialclonefilter)$"], 15000L, false, "")
+  if !ok2 {
+    if out2.trim() != "" { return true }
+  } else {
+    for line in non_empty_trimmed_lines(out2) {
+      let mut sp = -1
+      for i in 0..<line.length() {
+        let c = line.code_unit_at(i)
+        if c == 32 || c == 9 { sp = i; break }
+      }
+      if sp > 0 && line.slice(sp + 1, line.length()).trim() != "" { return true }
     }
   }
   false
@@ -827,7 +862,7 @@ fn has_loose(fs : FsPort, repo_path : String) -> Bool {
   for dir in (fs.read_dir)(objects).unwrap_or([]) {
     if dir.length() != 2 || !is_lower_hex(dir) { continue }
     for n in (fs.read_dir)(nodepath::join(fs.sep, [objects, dir])).unwrap_or([]) {
-      if n.length() >= 38 && is_lower_hex(n) { return true }
+      if (n.length() == 38 || n.length() == 62) && is_lower_hex(n) { return true }
     }
   }
   false
@@ -837,23 +872,29 @@ fn non_empty_file(fs : FsPort, path : String) -> Bool {
   match (fs.stat)(path) { Some(st) => st.is_file() && st.size > 0L; None => false }
 }
 
+enum PackRemoveResult {
+  Removed
+  Whole
+  Partial
+}
+
 /// Removes a pack a roll-up has in another, as git's `repack -d` does (builtin/repack.c `remove_redundant_pack`): a
 /// multi-pack-index naming it goes first (midx.c `clear_midx_file`: the index, its `.bitmap` and `.rev`, an incremental
 /// chain). Not reading which packs one names, the station removes it whenever it removes a pack: git reads the packs
 /// without it. Its index first: a pack whose index stays is left whole, a duplicate the next roll-up takes again.
-fn remove_pack(fs : FsPort, pack_dir : String, base : String) -> Bool {
+fn remove_pack(fs : FsPort, pack_dir : String, base : String) -> PackRemoveResult {
   for name in (fs.read_dir)(pack_dir).unwrap_or([]) {
     let midx_ext = name.starts_with("multi-pack-index-") && (name.ends_with(".bitmap") || name.ends_with(".rev"))
     if name == "multi-pack-index" || midx_ext { let _ = (fs.remove_file)(nodepath::join(fs.sep, [pack_dir, name])) }
     if name == "multi-pack-index.d" { let _ = (fs.remove_dir_all)(nodepath::join(fs.sep, [pack_dir, name])) }
   }
   let removed = fn(path : String) -> Bool { (fs.remove_file)(path) || !(fs.exists)(path) }
-  if !removed(nodepath::join(fs.sep, [pack_dir, base + ".idx"])) { return false }
+  if !removed(nodepath::join(fs.sep, [pack_dir, base + ".idx"])) { return PackRemoveResult::Whole }
   let mut all = true
   for i in 1..<PACK_EXTS.length() {
     if !removed(nodepath::join(fs.sep, [pack_dir, base + PACK_EXTS[i]])) { all = false }
   }
-  all
+  if all { PackRemoveResult::Removed } else { PackRemoveResult::Partial }
 }
 
 /// Rolls a clone's packs up, walking nothing and deleting no object (`repo-branches.ts` `rollUpPacks`): the promisor
@@ -867,7 +908,10 @@ pub fn roll_up_packs(
   repo_path : String,
   git : (String, Array[String], Int64, Bool, String) -> (Bool, String),
   timeout_ms : Int64,
+  read_clock : Option[() -> Int64] = None,
 ) -> (Bool, String) {
+  let clock = match read_clock { Some(f) => f; None => fn() -> Int64 { 0L } }
+  let deadline_ms = clock() + timeout_ms
   let pack_dir = nodepath::join(fs.sep, [repo_path, ".git", "objects", "pack"])
   let (promisor_packs, other_packs) = packs_to_roll_up(fs, pack_dir)
   let loose = has_loose(fs, repo_path)
@@ -875,6 +919,11 @@ pub fn roll_up_packs(
   for promisor in [true, false] {
     let packs = if promisor { promisor_packs } else { other_packs }
     if packs.length() < 2 && (promisor || !loose) { continue }
+    let rem = deadline_ms - clock()
+    if rem <= 0L {
+      failed = "fatal: roll-up timed out"
+      break
+    }
     let args = repack_memory_args()
     args.push("pack-objects")
     args.push("--stdin-packs")
@@ -882,31 +931,73 @@ pub fn roll_up_packs(
     for a in ["--local", "--delta-base-offset", "--non-empty", "--quiet", nodepath::join(fs.sep, [pack_dir, "pack"])] { args.push(a) }
     let list = StringBuilder::new()
     for b in packs { list.write_string(b + ".pack\n") }
-    let (ok, out) = git(repo_path, args, timeout_ms, true, list.to_string())
-    let words = out.trim().split("\n")
-    let name = words[words.length() - 1].trim()
-    if !ok || name.length() < 40 || !is_lower_hex(name) {
+    let (ok, out) = git(repo_path, args, rem, true, list.to_string())
+    let names = non_empty_trimmed_lines(out)
+    let mut names_valid = ok && names.length() > 0
+    if names_valid {
+      for n in names {
+        if n.length() < 40 || n.length() > 64 || !is_lower_hex(n) {
+          names_valid = false
+          break
+        }
+      }
+    }
+    if !names_valid {
       failed = if out.contains("stdin-packs") && (out.contains("unknown option") || out.contains("usage:")) {
         "fatal: pack-objects takes no --stdin-packs: git " + STDIN_PACKS_GIT + " or newer is needed"
       } else if out.trim() != "" { out } else { "fatal: pack-objects made no pack" }
       break
     }
-    let base = "pack-" + name
-    if !non_empty_file(fs, nodepath::join(fs.sep, [pack_dir, base + ".pack"])) || !non_empty_file(fs, nodepath::join(fs.sep, [pack_dir, base + ".idx"])) {
+    let new_bases : Map[String, Bool] = Map::new()
+    let new_list : Array[String] = []
+    for n in names {
+      let base = "pack-" + n
+      if !new_bases.contains(base) {
+        new_bases.set(base, true)
+        new_list.push(base)
+      }
+    }
+    let mut all_whole = true
+    for base in new_list {
+      if !non_empty_file(fs, nodepath::join(fs.sep, [pack_dir, base + ".pack"])) || !non_empty_file(fs, nodepath::join(fs.sep, [pack_dir, base + ".idx"])) {
+        all_whole = false
+        break
+      }
+    }
+    if !all_whole {
       failed = "fatal: pack-objects left no whole pack"
       break
     }
-    if promisor && !(fs.write_file_mode)(nodepath::join(fs.sep, [pack_dir, base + ".promisor"]), Bytes::new(0), 420, false) {
-      failed = "fatal: could not mark the rolled-up pack a promisor pack"
-      break
+    if promisor {
+      let mut all_marked = true
+      for base in new_list {
+        if !(fs.write_file_mode)(nodepath::join(fs.sep, [pack_dir, base + ".promisor"]), Bytes::new(0), 420, false) {
+          all_marked = false
+          break
+        }
+      }
+      if !all_marked {
+        failed = "fatal: could not mark the rolled-up pack a promisor pack"
+        break
+      }
     }
     for old in packs {
-      if old != base { let _ = remove_pack(fs, pack_dir, old) }
+      if new_bases.contains(old) { continue }
+      match remove_pack(fs, pack_dir, old) {
+        PackRemoveResult::Partial => failed = "fatal: could not remove an old pack"
+        _ => ()
+      }
     }
+    if failed != "" { break }
   }
   if failed == "" {
-    let (pruned, out) = git(repo_path, ["prune-packed", "--quiet"], timeout_ms, true, "")
-    if !pruned { failed = if out.trim() != "" { out } else { "fatal: prune-packed failed" } }
+    let rem = deadline_ms - clock()
+    if rem <= 0L {
+      failed = "fatal: roll-up timed out"
+    } else {
+      let (pruned, out) = git(repo_path, ["prune-packed", "--quiet"], rem, true, "")
+      if !pruned { failed = if out.trim() != "" { out } else { "fatal: prune-packed failed" } }
+    }
   }
   if failed == "" {
     let left = packs_counted(fs, repo_path)
@@ -925,7 +1016,8 @@ fn keep_clone_objects(
   repo_path : String,
   daily : Bool,
   git : (String, Array[String], Int64, Bool, String) -> (Bool, String),
-  timeout_ms : Int64,
+  deadline_ms : Int64,
+  read_clock : () -> Int64,
   now_ms : Int64,
   failures : Map[String, RepoGcFailure],
   on_warn : Option[(String) -> Unit],
@@ -939,21 +1031,32 @@ fn keep_clone_objects(
   if !over && (partial || !daily) { return (false, true) }
   if failing && !daily {
     if partial || !over { return (false, false) }
-    let (kept, _) = roll_up_packs(fs, repo_path, git, timeout_ms)
+    let rem = deadline_ms - read_clock()
+    if rem <= 0L { return (true, false) }
+    let (kept, _) = roll_up_packs(fs, repo_path, git, rem, read_clock=Some(read_clock))
     return (true, kept)
   }
   let (ok, out, what) = if partial {
-    let (k, o) = roll_up_packs(fs, repo_path, git, timeout_ms)
+    let rem = deadline_ms - read_clock()
+    let (k, o) = if rem <= 0L { (false, "fatal: roll-up timed out") } else { roll_up_packs(fs, repo_path, git, rem, read_clock=Some(read_clock)) }
     (k, o, "rolling up the packs failed in shared clone ")
   } else {
-    let (k, o) = git(
-      repo_path,
-      ["-c", "gc.auto=" + GC_LOOSE_MOST.to_string(), "-c", "gc.autoPackLimit=" + GC_PACKS_MOST.to_string(), "-c", "gc.autoDetach=false", "-c", "maintenance.auto=false", "-c", "repack.writeBitmaps=false", "gc", "--auto", "--quiet"],
-      timeout_ms,
-      true,
-      "",
-    )
-    if !k { let _ = roll_up_packs(fs, repo_path, git, timeout_ms) }
+    let rem = deadline_ms - read_clock()
+    let (k, o) = if rem <= 0L {
+      (false, "fatal: git gc timed out")
+    } else {
+      git(
+        repo_path,
+        ["-c", "gc.auto=" + GC_LOOSE_MOST.to_string(), "-c", "gc.autoPackLimit=" + GC_PACKS_MOST.to_string(), "-c", "gc.autoDetach=false", "-c", "maintenance.auto=false", "-c", "repack.writeBitmaps=false", "gc", "--auto", "--quiet"],
+        rem,
+        true,
+        "",
+      )
+    }
+    if !k {
+      let rem_after = deadline_ms - read_clock()
+      if rem_after > 0L { let _ = roll_up_packs(fs, repo_path, git, rem_after, read_clock=Some(read_clock)) }
+    }
     (k, o, "git gc --auto failed in shared clone ")
   }
   if ok {
@@ -1002,7 +1105,8 @@ pub fn keep_shared_clone_packs(
   on_warn : Option[(String) -> Unit] = None,
 ) -> Bool {
   ensure_shared_clone_config_and_temp_packs(fs, repo_path, daily, git, now_ms)
-  let (_, ok) = keep_clone_objects(fs, repo_name, repo_path, daily, git, REPO_GC_TIMEOUT_MS, now_ms, Map::new(), on_warn, None)
+  let clock = fn() -> Int64 { 0L }
+  let (_, ok) = keep_clone_objects(fs, repo_name, repo_path, daily, git, REPO_GC_TIMEOUT_MS, clock, now_ms, Map::new(), on_warn, None)
   ok
 }
 
@@ -1052,6 +1156,7 @@ pub fn keep_all_shared_clone_packs(
   }
   let read_clock = match elapsed_ms { Some(f) => f; None => fn() -> Int64 { 0L } }
   let start_wall = read_clock()
+  let round_deadline = start_wall + round_budget_ms
   let start_idx = match cursor { Some(c) if c.length() > 0 => c[0] % clones.length(); _ => 0 }
   let mut gc_ran = 0
   for offset in 0..<clones.length() {
@@ -1059,14 +1164,14 @@ pub fn keep_all_shared_clone_packs(
     let idx = (start_idx + offset) % clones.length()
     let clone = clones[idx]
     let c_daily = match daily_pending { Some(dp) => dp.contains(clone.path); None => seed_daily }
-    let elapsed = read_clock() - start_wall
-    let rem = round_budget_ms - (if elapsed > 0L { elapsed } else { 0L })
+    let now_clock = read_clock()
+    let rem = round_deadline - now_clock
     if gc_ran > 0 && rem <= 0L {
       match cursor { Some(c) if c.length() > 0 => c[0] = idx; _ => () }
       return ()
     }
-    let step_timeout = if rem < 5000L { 5000L } else if rem < REPO_GC_TIMEOUT_MS { rem } else { REPO_GC_TIMEOUT_MS }
-    let (ran, _) = keep_clone_objects(fs, clone.name, clone.path, c_daily, git, step_timeout, now_ms, failures, on_warn, on_error)
+    let clone_deadline = if rem < REPO_GC_TIMEOUT_MS { round_deadline } else { now_clock + REPO_GC_TIMEOUT_MS }
+    let (ran, _) = keep_clone_objects(fs, clone.name, clone.path, c_daily, git, clone_deadline, read_clock, now_ms, failures, on_warn, on_error)
     if ran { gc_ran = gc_ran + 1 }
     match daily_pending { Some(dp) => { let _ = dp.remove(clone.path) }; None => () }
     match cursor { Some(c) if c.length() > 0 => c[0] = (idx + 1) % clones.length(); _ => () }
