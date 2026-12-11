@@ -108,7 +108,7 @@
 - `desktop-build` waits on `natives-mac` alone (Apple parts); `desktop` waits on it alone and signs its unsigned
   bundle (R2 `--hand` on Mini1, `mac-unsigned-<sha>` on `macos-26`) as still.fail's and monoid's at once on one Mac
   (`release-desktop-both.sh`, monoid's failing warns; `monoid-desktop-put` deltas on `ubuntu-24.04`),
-  never waiting on Linux `natives` or readers. On main, `api`, `static`, `monoid-*`, `put-*`, and `changelog` deploy
+  never waiting on Linux `natives` or readers. On main, `api`, `static*`, `monoid-*`, `put-*` and `changelog` deploy
   directly after their builds without waiting on `check*` (`done` still waits on them: `deployed/beta` never
   passes red checks). Upload jobs (`deltas-*`, `desktop`, `monoid-desktop-put`,
   `monoid-android`, `monoid-desktop-win*`, `put-*`, `changelog`) take `.github/actions/node` alone (no pnpm; Cloudflare

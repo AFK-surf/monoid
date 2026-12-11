@@ -7,8 +7,8 @@
 set -u
 [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || { echo "no OIDC token for this job (permissions: id-token: write)" >&2; exit 0; }
 for origin in "$@"; do
-  token=$(curl -fsS -H "authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$origin" | jq -r .value) || token=""
-  if [ -n "$token" ] && curl -fsS --retry 3 -X POST -H "authorization: Bearer $token" "$origin/v1/releases/out" > /dev/null; then
+  token=$(curl -fsS --connect-timeout 5 --max-time 15 -H "authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$origin" | jq -r .value) || token=""
+  if [ -n "$token" ] && curl -fsS --connect-timeout 5 --max-time 15 --retry 3 -X POST -H "authorization: Bearer $token" "$origin/v1/releases/out" > /dev/null; then
     echo "$origin told"
   else
     echo "$origin not told" >&2
