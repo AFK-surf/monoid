@@ -272,6 +272,12 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   let mut tooled = false
   stall.stop.busy = true
   if p.proxied { state.seed_proxy_reset() }
+  if prompt != "" {
+    p.warm.declared_terminal = false
+  }
+  if input.data != "" && input.key != "" && input.turn != "" && is_declared_terminal_turn(input.data, input.key, input.turn) {
+    p.warm.declared_terminal = true
+  }
   let wall_now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
   acp_seed_and_arm_turn_guard(spec, p, stall, prompt == "", wall_now, clock_monotonic_us() / 1000L)
   let pending_interjects : Map[String, Bool] = Map::new()
@@ -348,7 +354,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     if state.fd>=0 && host_agy_changed(state.fd)>0 {
       state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
       if p.proxied {
-        if stall.is_passive_bg_wait() {
+        if stall.is_passive_bg_wait() || stall.declared_terminal {
           state.seed_proxy_reset()
         } else if state.check_proxy_reset() {
           acp_sync_terminal_notice(spec, p, stall)
@@ -358,6 +364,18 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           } else {
             None
           }
+        }
+      }
+    }
+    if asked_stop < 0L && o.stage == 4 && input.data != "" && input.key != "" && input.turn != "" {
+      let decl_term = is_declared_terminal_turn(input.data, input.key, input.turn)
+      if stall.declared_terminal != decl_term {
+        let _ = stall.set_declared_terminal(decl_term, clock_monotonic_us() / 1000L)
+        p.warm.declared_terminal = decl_term
+        p.warm.silent_since_wall_ms = if stall.stall_deadline_at.is_some() {
+          Some(match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() })
+        } else {
+          None
         }
       }
     }
@@ -492,6 +510,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           p.owner = ""
           p.warm.aborting = false
           p.warm.asked_stop_wall_ms = 0L
+          p.warm.silent_since_wall_ms = None
+          p.warm.declared_terminal = false
           p.warm.devin_usage = None
           stall.on_turn_ended()
           finish_chunk(idx,acked)
@@ -564,6 +584,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         p.warm.aborting = false
         p.warm.asked_stop_wall_ms = 0L
         p.warm.silent_since_wall_ms = None
+        p.warm.declared_terminal = false
         state.reset_proxy_rearms()
         p.warm.devin_usage = None
         stall.on_turn_ended()

@@ -1508,13 +1508,61 @@ test "wave17b3: stuck process stop-grace and ACP silent-turn stall guard (#9057)
     }
     _ => panic("expected Failed(Network) for default agy stall")
   }
-  // Default OFF keeps backgrounded calls in open_calls (does not re-arm stall)
+  // Default OFF moves superseded calls to bg_calls but still treats them as blocking while undeclared
   let def_bg = AcpTurnGuard::new(RuntimeKind::Agy)
   let _ = def_bg.on_prompt(10000L)
   def_bg.on_tool_call_start("call:bg1")
   def_bg.on_model_output("call:", false)
-  expect(def_bg.open_calls.length() == 1 && def_bg.bg_calls.length() == 0, "default agy keeps call in open_calls")
-  expect(def_bg.arm_stall(20000L).is_none(), "default agy keeps stall disarmed while call is open")
+  expect(def_bg.open_calls.length() == 0 && def_bg.bg_calls.length() == 1, "default agy partitions backgrounded call into bg_calls")
+  expect(def_bg.has_blocking_calls(), "default agy treats backgrounded call as blocking while undeclared")
+  expect(def_bg.arm_stall(20000L).is_none(), "default agy keeps stall disarmed while backgrounded call is open")
+
+  // Declared-terminal grace (all_done / need_help): even with default agy_fast_reset=false and an orphaned
+  // backgrounded call, declaring terminal arms ACP_DECLARED_TERMINAL_GRACE_MS (60s) without auto-reopen.
+  expect(def_bg.set_declared_terminal(true, 20000L) == Some(20000L + ACP_DECLARED_TERMINAL_GRACE_MS), "declared terminal arms 60s grace despite bg_calls")
+  expect(!def_bg.has_blocking_calls(), "backgrounded call no longer blocks after declared terminal")
+  // A foreground tool opened after declaring terminal disarms grace until it finishes.
+  def_bg.on_tool_call_start("call:fg2")
+  expect(def_bg.arm_stall(25000L).is_none(), "foreground call holds off declared-terminal grace")
+  def_bg.on_tool_call_end("call:fg2")
+  expect(def_bg.arm_stall(30000L) == Some(30000L + ACP_DECLARED_TERMINAL_GRACE_MS), "ending foreground call re-arms 60s grace")
+  // Clearing declared terminal (e.g. steer / waiting) restores default blocking on bg_calls.
+  expect(def_bg.set_declared_terminal(false, 35000L).is_none(), "undeclaring restores default bg_calls blocking")
+  // Re-declaring terminal fires at 60s with silent (auto_reopen=false) network outcome.
+  expect(def_bg.set_declared_terminal(true, 40000L) == Some(40000L + ACP_DECLARED_TERMINAL_GRACE_MS), "re-declaring terminal arms 60s grace")
+  expect(def_bg.tick(40000L + ACP_DECLARED_TERMINAL_GRACE_MS - 1L).is_none(), "no declared-terminal stall 1ms early")
+  expect(def_bg.tick(40000L + ACP_DECLARED_TERMINAL_GRACE_MS).is_some(), "declared-terminal grace fires at 60s")
+  expect(def_bg.stalled_declared_terminal, "sets stalled_declared_terminal")
+  match def_bg.on_exited("SIGTERM", "") {
+    Some(TurnOutcome::Failed(FailureReason::Network, msg, stalled)) => {
+      expect(station_common::str_contains(msg, "heard nothing from its model for 60 seconds after declaring the turn finished: its process was ended"), "declared-terminal stall message format")
+      expect(!stalled, "declared-terminal stall must not auto-reopen")
+    }
+    _ => panic("expected Failed(Network) for declared-terminal stall")
+  }
+
+  // Declared terminal also overrides fast_reset passive 15m wait and yields to shorter 15s fatal notice grace.
+  let fast_decl = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
+  let _ = fast_decl.on_prompt(1000L)
+  fast_decl.on_tool_call_start("call:bg1")
+  fast_decl.on_model_output("call:", true)
+  expect(fast_decl.arm_stall(2000L) == Some(2000L + ACP_STALL_MS), "passive wait starts at 15m before declared")
+  expect(fast_decl.set_declared_terminal(true, 3000L) == Some(3000L + ACP_DECLARED_TERMINAL_GRACE_MS), "declared terminal shrinks passive wait from 15m to 60s")
+  expect(!fast_decl.is_passive_bg_wait(), "declared terminal disables passive-wait mode")
+  fast_decl.terminal_notice_grace_ms = Some(AGY_TERMINAL_NOTICE_GRACE_MS)
+  expect(fast_decl.arm_stall(4000L) == Some(4000L + AGY_TERMINAL_NOTICE_GRACE_MS), "15s fatal notice grace still beats 60s declared-terminal grace")
+  expect(fast_decl.armed_terminal_notice && !fast_decl.armed_declared_terminal, "armed_terminal_notice takes priority")
+
+  // Handover seed_from_state restores declaredTerminal + bg_calls even when fastReset=false.
+  let seed_decl = AcpTurnGuard::new(RuntimeKind::Agy)
+  seed_decl.stop.busy = true
+  let seed_decl_json = match base_codec::json_parse("{\"fastReset\":false,\"declaredTerminal\":true,\"live\":{\"open\":[\"call:bg1\"],\"background\":[\"call:bg1\"],\"said\":\"said:1/text\"},\"children\":[]}") {
+    Ok(v) => v
+    Err(e) => panic("parse seed_decl_json: " + e)
+  }
+  seed_decl.seed_from_state(seed_decl_json)
+  expect(seed_decl.declared_terminal && seed_decl.open_calls.length() == 0 && seed_decl.bg_calls.length() == 1, "seed_from_state restores declaredTerminal and bg_calls with fastReset=false")
+  expect(seed_decl.arm_stall(50000L, elapsed_ms=20000L) == Some(50000L + (ACP_DECLARED_TERMINAL_GRACE_MS - 20000L)), "handed-over declared terminal subtracts elapsed silence")
 
   // Opted in via agy_fast_reset=true: 4m AGY_STALL_MS + auto-reopen
   let acp = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
@@ -1710,7 +1758,7 @@ test "wave17b3: stuck process stop-grace and ACP silent-turn stall guard (#9057)
   ho_f2t.seed_from_state(snap_f2t)
   expect(!ho_f2t.background_calls_rearm_stall, "false->true handover restores background_calls_rearm_stall=false")
   expect(ho_f2t.stall_ms == ACP_STALL_MS && !ho_f2t.auto_reopen_on_stall, "false->true handover restores 15m ceiling + no auto_reopen")
-  expect(ho_f2t.open_calls.length() == 1 && ho_f2t.bg_calls.length() == 0, "false->true handover keeps bg1 in open_calls")
+  expect(ho_f2t.open_calls.length() == 0 && ho_f2t.bg_calls.length() == 1 && ho_f2t.has_blocking_calls(), "false->true handover keeps bg1 blocking while undeclared")
   expect(!ho_f2t.is_passive_bg_wait(), "false->true handover does not enter passive wait")
   expect(ho_f2t.arm_stall(1000L) is None, "false->true handover leaves stall disarmed while bg1 is open")
 
@@ -2600,6 +2648,8 @@ pub fn AcpTurnGuard::on_prompt(self : AcpTurnGuard, now_ms : Int64) -> Option[In
   self.stalled = false
   self.stalled_ms = self.stall_ms
   self.stalled_passive_wait = false
+  self.declared_terminal = false
+  self.stalled_declared_terminal = false
   acp_clear_calls(self.open_calls)
   acp_clear_calls(self.bg_calls)
   self.awaiting_bg_after_text = false

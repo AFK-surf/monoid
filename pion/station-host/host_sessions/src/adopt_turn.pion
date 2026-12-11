@@ -370,6 +370,17 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   // (Claude Code and ACP runtimes cancel a turn via their dedicated turn token, keeping the warm process alive)
   owner.failover.tools.note_warm_process_opened(key, text_column(row, "runtime"), true)
   owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: if turn_cancels(kind) { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false })
+  let (adopt_decl, adopt_dseq) = match db.first("SELECT declared, COALESCE(state_seq, 0) AS state_seq FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn), base_codec::json_str(key)]) {
+    Ok(Some(r)) => (text_column(r, "declared"), match sql_db::row_val(r, "state_seq") { Num(d, _) => d.to_int64(); _ => 0L })
+    Err(e) if is_missing_turn_seq_col_err(e) => match db.first("SELECT declared FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn), base_codec::json_str(key)]) {
+      Ok(Some(r)) => (text_column(r, "declared"), 0L)
+      _ => ("", 0L)
+    }
+    _ => ("", 0L)
+  }
+  if adopt_decl == "all_done" || adopt_decl == "need_help" {
+    mark_declared_terminal_turn(owner.data, key, turn, decl_seq=adopt_dseq)
+  }
   owner.borrow.adopt_slot(w, owner.data, key, profile)
   owner.borrow.sync_local_active(owner)
   let stop = slot.stop

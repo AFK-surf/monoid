@@ -39,6 +39,7 @@ fn apply_state_write_post_commit(
     if kind == "waiting" || left { told_session(owner, key) }
   }
   if kind == "waiting" {
+    clear_declared_terminal_turn(owner.data, key, decl_seq=decl_seq)
     match owner.active.get(key) {
       Some(run) => {
         let still_waiting = match db {
@@ -67,6 +68,32 @@ fn apply_state_write_post_commit(
     }
   } else if kind == "all_done" || kind == "need_human" {
     cancel_mid_turn_wait(owner, key, decl_seq=decl_seq)
+    match owner.active.get(key) {
+      Some(run) => {
+        let want = if kind == "need_human" { "need_help" } else { "all_done" }
+        let still_terminal = match db {
+          Some(d) => if decl_seq > 0L {
+            match d.first(
+              "SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared=?3 AND state_seq=?4",
+              [base_codec::json_str(run.turn), base_codec::json_str(key), base_codec::json_str(want), sql_db::int64_to_json(decl_seq)],
+            ) {
+              Ok(Some(_)) => true
+              _ => false
+            }
+          } else {
+            match d.first("SELECT declared FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
+              Ok(Some(r)) => text_column(r, "declared") == want
+              _ => false
+            }
+          }
+          None => true
+        }
+        if still_terminal {
+          mark_declared_terminal_turn(owner.data, key, run.turn, decl_seq=decl_seq)
+        }
+      }
+      None => ()
+    }
   }
   if set_progress {
     match owner.active.get(key) {

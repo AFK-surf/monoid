@@ -135,6 +135,9 @@ export interface AgentSession {
   /// Moves the tool calls the running turn waits on to the background (Claude's ctrl+b); nothing for a runtime that
   /// cannot.
   backgroundTools(): Promise<void>;
+  /// Tells the running turn whether it has declared a terminal state (`all_done` or `need_help`), so a runtime held
+  /// open by an orphaned background task after finishing still times out cleanly. Absent: ignored.
+  declaredTerminal?(terminal: boolean): void;
   /// Interrupts the running turn; its end still arrives as turnEnded.
   abort(): Promise<void>;
   /// Between turns, compacts its context (asked for by hand): it runs as a turn of its own, whose end arrives as

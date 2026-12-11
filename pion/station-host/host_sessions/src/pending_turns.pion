@@ -318,6 +318,7 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
     Some(r) if r.turn == turn => {
       r.clear_unread()
       cancel_mid_turn_wait(owner, key)
+      clear_declared_terminal_turn(owner.data, key)
       let _ = db.run(
         "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL",
         [base_codec::json_str(turn), base_codec::json_str(key)],

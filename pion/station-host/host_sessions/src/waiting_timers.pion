@@ -47,6 +47,51 @@ struct MidTurnWait {
 
 let MID_TURN_WAITS : Mutex[Map[String, MidTurnWait]] = Mutex::new(Map::new())
 
+struct DeclaredTerminalTurn {
+  turn : String
+  decl_seq : Int64
+}
+
+// Active turns whose declared state is terminal (`all_done` or `need_help`), keyed by `carry_slot_key(data, key)`.
+// Observed by `acp.pion` so hung background tasks cannot keep a finished turn open indefinitely.
+let DECLARED_TERMINAL_TURNS : Mutex[Map[String, DeclaredTerminalTurn]] = Mutex::new(Map::new())
+
+fn mark_declared_terminal_turn(data : String, key : String, turn : String, decl_seq~ : Int64 = 0L) -> Unit {
+  if data == "" || key == "" || turn == "" { return }
+  let sk = carry_slot_key(data, key)
+  DECLARED_TERMINAL_TURNS.with_lock(fn(m : Map[String, DeclaredTerminalTurn]) -> Unit {
+    match m.get(sk) {
+      Some(existing) if decl_seq > 0L && existing.turn == turn && existing.decl_seq > decl_seq => return
+      _ => ()
+    }
+    m.set(sk, DeclaredTerminalTurn::{ turn: turn, decl_seq: decl_seq })
+  })
+}
+
+fn clear_declared_terminal_turn(data : String, key : String, decl_seq~ : Int64 = 0L) -> Unit {
+  if data == "" || key == "" { return }
+  let sk = carry_slot_key(data, key)
+  DECLARED_TERMINAL_TURNS.with_lock(fn(m : Map[String, DeclaredTerminalTurn]) -> Unit {
+    match m.get(sk) {
+      Some(existing) if decl_seq > 0L && existing.decl_seq > decl_seq => ()
+      _ => { let _ = m.remove(sk) }
+    }
+  })
+}
+
+fn is_declared_terminal_turn(data : String, key : String, turn : String) -> Bool {
+  if data == "" || key == "" || turn == "" { return false }
+  let sk = carry_slot_key(data, key)
+  let mut found = false
+  DECLARED_TERMINAL_TURNS.with_lock(fn(m : Map[String, DeclaredTerminalTurn]) -> Unit {
+    match m.get(sk) {
+      Some(existing) if existing.turn == turn => found = true
+      _ => ()
+    }
+  })
+  found
+}
+
 fn arm_mid_turn_wait(owner : TurnOwner, key : String, turn : String, seconds : Int64, now_mono_ms : Int64, watch : Bool = false, decl_seq : Int64 = 0L) -> Unit {
   if seconds <= 0L || turn == "" { return }
   let sk = carry_slot_key(owner.data, key)

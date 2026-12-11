@@ -2330,6 +2330,15 @@ pub fn ActorsGen::adopt(
     }
     _ => None
   }
+  match a.turn {
+    Some(t) => {
+      let dk = kind_of(t.declared)
+      if opt_str_is(dk, "all_done") || opt_str_is(dk, "need_help") {
+        self.tell_agent_declared_terminal(a, true)
+      }
+    }
+    None => ()
+  }
   a.stall_retries = num_or(sessions_core::num_of(sessions_core::jget(snap, "stallRetries")), 0.0).to_int()
   a.stall_reopens = num_or(sessions_core::num_of(sessions_core::jget(snap, "stallReopens")), 0.0).to_int()
   // (its tries at a model not reached, or at a startup that timed out, go on where the process before left them)
@@ -2900,6 +2909,7 @@ pub fn ActorsGen::called_k(
           ("was", sessions_core::field_of(d, "kind")),
         ])
         t.declared = None
+        self.tell_agent_declared_terminal(a, false)
         self.declare_turn_k(a, t.id, None, tk)
       },
       finish_null(k),

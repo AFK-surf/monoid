@@ -28,6 +28,7 @@ struct AcpWarmMeta {
   mut aborting : Bool
   mut asked_stop_wall_ms : Int64
   mut silent_since_wall_ms : Option[Int64]
+  mut declared_terminal : Bool
   // Kiro's config options as its session last said them (kiro.ts `configOptions`), Null where not said.
   mut config_options : base_codec::Json
   // fx's context its last call had and its model's window, as its `usage_update`s said them (fx.ts `context`).
@@ -35,7 +36,7 @@ struct AcpWarmMeta {
 }
 
 fn AcpWarmMeta::empty() -> AcpWarmMeta {
-  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), aborting: false, asked_stop_wall_ms: 0L, silent_since_wall_ms: None, config_options: base_codec::json_null(), fx_context: [0, 0] }
+  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), aborting: false, asked_stop_wall_ms: 0L, silent_since_wall_ms: None, declared_terminal: false, config_options: base_codec::json_null(), fx_context: [0, 0] }
 }
 
 fn devin_logical_model(raw : String) -> String {
@@ -291,6 +292,9 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
     if self.state.proxy_rearms > 0 {
       fields.push(("proxyRearms", base_codec::json_int(self.state.proxy_rearms)))
     }
+    if self.warm.declared_terminal {
+      fields.push(("declaredTerminal", base_codec::json_bool(true)))
+    }
   }
   if rt == "devin" {
     let fams : Array[base_codec::Json] = []
@@ -388,6 +392,7 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
   } else {
     None
   }
+  self.warm.declared_terminal = snap_busy && prop(snap, "declaredTerminal") is Bool(true)
   self.state.proxy_rearms = if snap_busy {
     match prop(snap, "proxyRearms") {
       Num(v, _) if v > 0.0 => {
@@ -580,7 +585,12 @@ fn acp_seed_and_arm_turn_guard(
       Some(v) => seed_fields.push(("fastReset", base_codec::json_bool(v)))
       None => ()
     }
+    if p.warm.declared_terminal {
+      seed_fields.push(("declaredTerminal", base_codec::json_bool(true)))
+    }
     stall.seed_from_state(base_codec::json_obj(seed_fields))
+  } else if p.warm.declared_terminal {
+    stall.declared_terminal = true
   }
   acp_sync_terminal_notice(spec, p, stall)
   let init_elapsed = if adopted {

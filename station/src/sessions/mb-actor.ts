@@ -1028,6 +1028,12 @@ export class MbActor {
         deps.live?.event(this.key, { kind: "tasks", tasks: session?.background?.() ?? [] });
         return;
       }
+      case "agent.declaredTerminal": {
+        const [handle, terminal] = args as [number, boolean];
+        const session = this.#agents.get(handle)?.session;
+        session?.declaredTerminal?.(terminal === true);
+        return;
+      }
       case "node.working": {
         const [working, status] = args as [Json[], Json];
         const text = status === "" ? "" : status === "thinking" ? t("station.status.thinking") : deps.toolStatus(status.tool);

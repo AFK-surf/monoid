@@ -38,6 +38,10 @@ type Json = any;
 /// in the background before its process is ended and the turn fails: a call or a background task may run quietly for
 /// long, the model's own request does not.
 export const ACP_STALL_MS = 15 * 60_000;
+/// Grace period after a running ACP turn has declared a terminal state (`all_done` or `need_help`) with no foreground
+/// tool call open and no further output before ending a hung process that never answers `session/prompt` (for example
+/// `agy` held open by an orphaned background command).
+export const ACP_DECLARED_TERMINAL_GRACE_MS = 60_000;
 /// Maximum number of proxy fast-reset / retry-start watchdog re-arms honored during one silent stretch before genuine
 /// ACP output arrives (bounds the Level 0 -> Level 1 -> Level 2 backoff ladder so a misbehaving writer cannot extend
 /// the stall deadline indefinitely).
@@ -107,6 +111,8 @@ export type AcpSnapshot = ProcessSnapshot & {
   silentSince?: number | null;
   /// Proxy fast-reset watchdog re-arms already spent in the current silent stretch (bounded by `ACP_PROXY_MAX_REARMS`).
   proxyRearms?: number;
+  /// Whether the running turn had already declared a terminal state (`all_done` or `need_help`) before handover.
+  declaredTerminal?: boolean;
 };
 
 /// The transcript the station keeps of a session whose runtime keeps none it can read (Devin keeps its sessions in a
@@ -294,6 +300,11 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   #stalledMs: number | null = null;
   /// Whether `#stalled` fired at the 15-minute ceiling while passively waiting on a backgrounded call.
   #stalledPassiveWait = false;
+  /// Whether the running turn has declared a terminal state (`all_done` or `need_help`), enabling the shorter
+  /// `ACP_DECLARED_TERMINAL_GRACE_MS` deadline even while backgrounded calls remain open.
+  #declaredTerminal = false;
+  /// Whether `#stalled` fired on the declared-terminal grace deadline.
+  #stalledDeclaredTerminal = false;
   /// Accumulated assistant text since the last non-text turn step (capped to keep tail lines bounded).
   #saidLast = "";
   /// Driver clock timestamp (ms) when the current armed silent stretch began (null when disarmed or idle).
@@ -411,14 +422,27 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
 
   /// Whether the turn is waiting passively after assistant text for an in-progress main-session backgrounded call.
   #isPassiveBgWait(): boolean {
-    return this.#awaitingBgAfterText && this.#hasMainBgCall();
+    return !this.#declaredTerminal && this.backgroundCallsRearmStall() && this.#awaitingBgAfterText && this.#hasMainBgCall();
+  }
+
+  /// Whether open foreground calls (or backgrounded calls/tasks while undeclared under default settings) hold off stall.
+  #hasBlockingCalls(): boolean {
+    if (this.#calls.size > 0) return true;
+    if (this.#declaredTerminal) return false;
+    if (!this.backgroundCallsRearmStall() && this.#bgCalls.size > 0) return true;
+    return this.#background > 0;
+  }
+
+  declaredTerminal(terminal: boolean): void {
+    if (this.#declaredTerminal === terminal) return;
+    this.#declaredTerminal = terminal;
+    this.#armStall();
   }
 
   /// Moves foreground calls for the main session (`call:`) or one subagent (`sub:<child>:call:`) into `#bgCalls` once
   /// that session moves on to thinking, text, or a superseded steering prompt (`parse_acp` `Live.background_open`).
-  /// Active only when `backgroundCallsRearmStall()` is enabled.
+  /// Undeclared/waiting turns still treat `#bgCalls` as blocking unless `backgroundCallsRearmStall()` is enabled.
   #backgroundOpenCalls(prefix = "call:") {
-    if (!this.backgroundCallsRearmStall()) return;
     for (const id of this.#calls) {
       if (id.startsWith(prefix)) {
         this.#calls.delete(id);
@@ -433,6 +457,8 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       this.#stalled = false;
       this.#stalledMs = null;
       this.#stalledPassiveWait = false;
+      this.#declaredTerminal = false;
+      this.#stalledDeclaredTerminal = false;
       this.#proxyRearms = 0;
       this.#saidLast = "";
       this.#silentSince = null;
@@ -449,6 +475,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       this.#calls.clear();
       this.#bgCalls.clear();
       this.#awaitingBgAfterText = false;
+      this.#declaredTerminal = false;
       this.#background = 0;
       this.#stopStall();
       this.onTurnEnded();
@@ -510,12 +537,17 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   #armStall(preserveElapsed = false) {
     this.#stopStall();
     const proc = this.proc as typeof this.proc | undefined;
-    if (proc === undefined || this.turn.closed || !this.turn.busy || this.stopAsked() || this.#calls.size > 0 || this.#background > 0) {
+    if (proc === undefined || this.turn.closed || !this.turn.busy || this.stopAsked() || this.#hasBlockingCalls()) {
       this.#silentSince = null;
       return;
     }
+    const declaredTerminal = this.#declaredTerminal;
     const passiveBgWait = this.#isPassiveBgWait();
-    const baseMs = passiveBgWait ? Math.max(this.stallMs(), ACP_STALL_MS) : this.stallMs();
+    const baseMs = declaredTerminal
+      ? Math.min(this.stallMs(), ACP_DECLARED_TERMINAL_GRACE_MS)
+      : passiveBgWait
+        ? Math.max(this.stallMs(), ACP_STALL_MS)
+        : this.stallMs();
     const noticeGrace = this.terminalNoticeGraceMs();
     const terminalNotice = noticeGrace !== null && noticeGrace < baseMs;
     const ms = terminalNotice ? noticeGrace : baseMs;
@@ -527,16 +559,19 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     // timer: a timeout or deadline (a running ACP turn that hears nothing for ms has its process ended)
     this.#stallDeadline = this.driver.fibers.after(waitMs, () => {
       this.#stallDeadline = null;
-      if (this.turn.closed || !this.turn.busy || this.stopAsked() || this.#calls.size > 0 || this.#background > 0) return;
+      if (this.turn.closed || !this.turn.busy || this.stopAsked() || this.#hasBlockingCalls()) return;
       this.#stalled = true;
       this.#stalledMs = ms;
       this.#stalledPassiveWait = passiveBgWait;
+      this.#stalledDeclaredTerminal = declaredTerminal && !terminalNotice;
       this.endProcess(
         terminalNotice
           ? `its turn emitted a terminal error notice and heard nothing for ${ms / 1000} s`
-          : passiveBgWait
-            ? `its turn heard nothing for ${ms / 60_000} min while waiting on a backgrounded call`
-            : `its turn heard nothing for ${ms / 60_000} min with no call open`,
+          : declaredTerminal
+            ? `its turn declared finished and heard nothing for ${ms / 1000} s`
+            : passiveBgWait
+              ? `its turn heard nothing for ${ms / 60_000} min while waiting on a backgrounded call`
+              : `its turn heard nothing for ${ms / 60_000} min with no call open`,
       );
     });
   }
@@ -555,7 +590,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
 
   /// Whether the running turn is currently eligible for a bounded proxy watchdog re-arm.
   protected canRearmStallForProxy(): boolean {
-    return this.canObserveProxySignal() && this.#calls.size === 0 && this.#background === 0 && !this.#isPassiveBgWait();
+    return this.canObserveProxySignal() && !this.#hasBlockingCalls() && !this.#isPassiveBgWait() && !this.#declaredTerminal;
   }
 
   /// Re-arms the running turn's stall deadline when the per-process upstream proxy triggers a bounded silent-stream
@@ -582,7 +617,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     this.#awaitingBgAfterText = false;
     this.#background = 0;
     const rearm = this.backgroundCallsRearmStall();
-    const bg = rearm ? new Set(Array.isArray(state?.live?.background) ? state.live.background.filter((id: unknown): id is string => typeof id === "string") : []) : new Set<string>();
+    const bg = new Set(Array.isArray(state?.live?.background) ? state.live.background.filter((id: unknown): id is string => typeof id === "string") : []);
     for (const id of Array.isArray(state?.live?.open) ? state.live.open : []) {
       if (typeof id !== "string" || !id.startsWith("call:")) continue;
       if (bg.has(id)) this.#bgCalls.add(id);
@@ -590,7 +625,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     }
     for (const child of Array.isArray(state?.children) ? state.children : []) {
       if (!Array.isArray(child) || typeof child[0] !== "string") continue;
-      const childBg = rearm ? new Set(Array.isArray(child[1]?.live?.background) ? child[1].live.background.filter((id: unknown): id is string => typeof id === "string") : []) : new Set<string>();
+      const childBg = new Set(Array.isArray(child[1]?.live?.background) ? child[1].live.background.filter((id: unknown): id is string => typeof id === "string") : []);
       for (const id of Array.isArray(child[1]?.live?.open) ? child[1].live.open : []) {
         if (typeof id !== "string" || !id.startsWith("call:")) continue;
         const scoped = `sub:${child[0]}:${id}`;
@@ -613,10 +648,13 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     const outcome = super.exitOutcome(said, why);
     if (outcome.kind !== "failed" || !this.#stalled) return outcome;
     const mins = (this.#stalledMs ?? this.stallMs()) / 60_000;
-    const message = this.#stalledPassiveWait
-      ? `${runtimeLabel(this.kind)} heard nothing from its model for ${mins} minutes while waiting on a backgrounded call: its process was ended`
-      : `${runtimeLabel(this.kind)} heard nothing from its model for ${mins} minutes with no tool running: its process was ended`;
-    return this.autoReopenOnStall() && !this.#stalledPassiveWait
+    const secs = (this.#stalledMs ?? ACP_DECLARED_TERMINAL_GRACE_MS) / 1000;
+    const message = this.#stalledDeclaredTerminal
+      ? `${runtimeLabel(this.kind)} heard nothing from its model for ${secs} seconds after declaring the turn finished: its process was ended`
+      : this.#stalledPassiveWait
+        ? `${runtimeLabel(this.kind)} heard nothing from its model for ${mins} minutes while waiting on a backgrounded call: its process was ended`
+        : `${runtimeLabel(this.kind)} heard nothing from its model for ${mins} minutes with no tool running: its process was ended`;
+    return this.autoReopenOnStall() && !this.#stalledPassiveWait && !this.#stalledDeclaredTerminal
       ? { kind: "failed", reason: "network", message, stalled: true }
       : { kind: "failed", reason: "network", message, silent: true };
   }
@@ -751,6 +789,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       snapshot.turn.busy && typeof snapshot.proxyRearms === "number" && Number.isInteger(snapshot.proxyRearms) && snapshot.proxyRearms > 0
         ? Math.min(snapshot.proxyRearms, ACP_PROXY_MAX_REARMS)
         : 0;
+    this.#declaredTerminal = snapshot.turn.busy && snapshot.declaredTerminal === true;
     this.#open = true;
     this.taken(snapshot);
     this.#seed(this.liveState);
@@ -767,6 +806,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     this.#saidLast = typeof replayed.live?.saidLast === "string" ? replayed.live.saidLast : "";
     this.#silentSince = null;
     this.#proxyRearms = 0;
+    this.#declaredTerminal = false;
     this.#seed(this.liveState);
     this.#open = true;
     const configured = this.model;
@@ -804,6 +844,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       children: state.children ?? [],
       ...(busy && silentSince !== null ? { silentSince } : {}),
       ...(busy && proxyRearms > 0 ? { proxyRearms } : {}),
+      ...(busy && this.#declaredTerminal ? { declaredTerminal: true } : {}),
       ...this.kept(),
     };
   }
