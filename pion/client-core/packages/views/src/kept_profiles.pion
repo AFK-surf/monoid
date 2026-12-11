@@ -173,15 +173,28 @@ fn kept_stations_for_profiles(
   let bindings = "CASE WHEN json_array_length(p.profiled,'$.machineLogins') > 0 THEN " +
   "(SELECT json_group_array(json_object('runtime',value->'$.runtime','email',value->'$.email','machine',value->'$.machine','access',json_object('kind',value->'$.access.kind'))) " +
   "FROM json_each(p.profiled,'$.profiles') WHERE type='object') END"
-  let stmt = "SELECT s.address,s.confirmed,CASE WHEN r.rows IS NULL AND coalesce(json_array_length(p.profiled,'$.profiles'),0)=0 THEN s.json ELSE " +
+  let stmt_head = "SELECT s.address,s.confirmed,CASE WHEN r.rows IS NULL AND coalesce(json_array_length(p.profiled,'$.profiles'),0)=0 THEN s.json ELSE " +
   "json_object('id',s.json->'$.id','name',s.json->'$.name','online',s.json->'$.online','sharing',s.json->'$.sharing'," +
   "'shareAllowAuto',s.json->'$.shareAllowAuto','autoChats',s.json->'$.autoChats','mesh',s.json->'$.mesh'," +
-  "'machineLogins',p.profiled->'$.machineLogins','machineProfileBindings',json(" + bindings + ")) END," +
-  "CASE WHEN instr(?3,char(1)||s.address||char(2)||p.profiled_rev||char(2)||r.profiled||char(1))>0 THEN NULL ELSE r.rows END," +
-  "CASE WHEN r.rows IS NULL THEN p.profiled END,p.profiled_rev,r.profiled FROM station AS s LEFT JOIN station_part_profiles p ON p.address=s.address " +
+  "'machineLogins',p.profiled->'$.machineLogins','machineProfileBindings',json(" + bindings + ")) END,"
+  let stmt_tail = " FROM station AS s LEFT JOIN station_part_profiles p ON p.address=s.address " +
   "LEFT JOIN profile_row r ON r.address=s.address AND r.key=?1 WHERE s.kind='overview' AND (?2='' OR substr(s.address,1,length(?2)+1)=?2||'/') ORDER BY s.address"
-  // (the rows of a station the memo holds as they are kept now are not asked for: `?3`, what it holds)
-  let rows = match db.all(stmt, params=[base_codec::json_str(key),base_codec::json_str(ws),base_codec::json_str(ppm_known(memo, ws))]) {
+  // (the rows of a station the memo holds as they are kept now are not asked for: `?3`, what it holds; unmemoized callers keep the lean query)
+  let rows_res = match memo {
+    Some(_) =>
+    db.all(
+      stmt_head +
+      "CASE WHEN instr(?3,char(1)||s.address||char(2)||p.profiled_rev||char(2)||r.profiled||char(1))>0 THEN NULL ELSE r.rows END," +
+      "CASE WHEN r.rows IS NULL THEN p.profiled END,p.profiled_rev,r.profiled" + stmt_tail,
+      params=[base_codec::json_str(key), base_codec::json_str(ws), base_codec::json_str(ppm_known(memo, ws))],
+    )
+    None =>
+    db.all(
+      stmt_head + "r.rows,CASE WHEN r.rows IS NULL THEN p.profiled END,p.profiled_rev" + stmt_tail,
+      params=[base_codec::json_str(key), base_codec::json_str(ws)],
+    )
+  }
+  let rows = match rows_res {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }
@@ -189,7 +202,7 @@ fn kept_stations_for_profiles(
   let seen : Map[String, Bool] = Map::new()
   for r in rows {
     let address = sql::col_text(r,0)
-    let rows_key = ppm_rows_key(r[5], sql::col_opt_text(r,6))
+    let rows_key = if memo.is_some() { ppm_rows_key(r[5], sql::col_opt_text(r,6)) } else { None }
     let ok = match allowed { Some(f) => f(address); _ => true }
     // (what was read of the station, as the memo tells a read like the last: whether it may be read, its part, its
     // rows' revision)
