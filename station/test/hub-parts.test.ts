@@ -1199,6 +1199,10 @@ test("a skill's file written again keeps its mode; a new one is made through the
   assert.equal(statSync(md).mode & 0o7777, 0o600, "SKILL.md keeps its mode");
   assert.ok(readFileSync(script, "utf8").includes("gh pr checks"), "written again");
   assert.equal(statSync(script).mode & 0o7777, 0o700, "the script keeps its mode");
+  fs.chmodSync(script, 0o4755);
+  writeFileSync(script, "edited by hand");
+  await writeBuiltinSkills(home, false, null);
+  assert.equal(statSync(script).mode & 0o7777, 0o755, "no set-id bit kept, as a write in place cleared it");
   const mask = process.umask(0o002);
   try {
     const fresh = join(temp(), "agent");

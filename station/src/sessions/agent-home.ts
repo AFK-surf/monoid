@@ -146,7 +146,8 @@ export async function writeBuiltinSkills(agentHome: string, feedback: boolean, s
 
 /// `path` made `body` by a file of its own beside it, renamed over it: never written over in place. A script a session
 /// runs (a skill's ci-wait.sh, waiting for minutes) is read by bash as it goes, so bytes changed under it ran as
-/// whatever stood at its offset; a rename leaves it its old file whole. The file keeps the mode it had; a new one is
+/// whatever stood at its offset; a rename leaves it its old file whole. The file keeps the mode it had (no set-id or
+/// sticky bit, as a write in place cleared them); a new one is
 /// made as `writeFile` makes it (`mode`, else 0666, through the umask). One that cannot be put in place is said, and
 /// what was left beside it goes.
 async function replaceFile(path: string, body: string | Buffer, mode: number | undefined, replace?: RenameRetry): Promise<void> {
@@ -154,7 +155,7 @@ async function replaceFile(path: string, body: string | Buffer, mode: number | u
   try {
     const was = await stat(path).catch(() => null);
     await writeFile(tmp, body, mode === undefined ? {} : { mode });
-    if (was !== null) await chmod(tmp, was.mode & 0o7777);
+    if (was !== null) await chmod(tmp, was.mode & 0o777);
     await renameRetrying(tmp, path, replace);
   } catch (error) {
     await rm(tmp, { force: true }).catch(() => {});
