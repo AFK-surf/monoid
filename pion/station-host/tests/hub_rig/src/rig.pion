@@ -189,6 +189,7 @@ struct HubTestRig {
   member_waiters : Mutex[Map[Int64, Channel[(Int, String)]]]
   member_seq : AtomicInt
   status_procs : host_sessions::StatusProcesses
+  read_indexes : host_sessions::ReadIndexBuilder
   mut closed : Bool
 }
 
@@ -361,6 +362,7 @@ fn HubTestRig::start_in_dir(
     _ => false
   }
   rig_assert(is_ready, "actor.pion::run ready")
+  let read_indexes = host_sessions::ReadIndexBuilder::start(w, s, data + "/stillfail.db", stop)
 
   let rig = HubTestRig::{
     w: w,
@@ -380,6 +382,7 @@ fn HubTestRig::start_in_dir(
     member_waiters: member_waiters,
     member_seq: member_seq,
     status_procs: status_procs,
+    read_indexes: read_indexes,
     closed: false,
   }
   if auto_serving {
@@ -391,6 +394,7 @@ fn HubTestRig::start_in_dir(
 fn HubTestRig::stop_keep_dir(self : HubTestRig) -> Unit {
   if self.closed { return }
   self.closed = true
+  self.read_indexes.stop()
   host_runtime::cancel(self.stop)
   host_sessions::wake()
   match self.actor_done.recv_timeout(10000L) {
@@ -778,6 +782,7 @@ fn HubTestRig::member_delete(self : HubTestRig, path : String) -> (Int, String) 
 fn HubTestRig::close(self : HubTestRig) -> Unit {
   if self.closed { return }
   self.closed = true
+  self.read_indexes.stop()
   host_runtime::cancel(self.stop)
   host_sessions::wake()
   match self.actor_done.recv_timeout(10000L) {

@@ -334,17 +334,16 @@ test "b6e3 features [4]: live ClientCore prefs subscription reflects experimenta
     sub0.contains("\"board\":false") &&
     !sub0.contains("\"terminal\":") &&
     sub0.contains("\"experimentalItems\":[{\"id\":\"board\"") &&
-    sub0.contains("\"selectionIntent\"") &&
     sub0.contains("\"cmdQuote\""),
     "initial prefs experimental view: " + sub0,
   )
 
-  let set_on = b6e3_mk_wire(core, "{\"id\":2,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"board\":true,\"selectionIntent\":true}}}")
-  b6e3_mk_must(set_on.contains("\"ok\":null"), "prefs.set board+selectionIntent ok: " + set_on)
+  let set_on = b6e3_mk_wire(core, "{\"id\":2,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"board\":true,\"cmdQuote\":true}}}")
+  b6e3_mk_must(set_on.contains("\"ok\":null"), "prefs.set board+cmdQuote ok: " + set_on)
   let get_on = b6e3_mk_wire(core, "{\"id\":3,\"call\":\"prefs.get\",\"params\":{}}")
   b6e3_mk_must(
-    get_on.contains("\"experimental\":{\"board\":true,\"selectionIntent\":true}") &&
-    get_on.contains("\"features\":{\"board\":true,\"selectionIntent\":true"),
+    get_on.contains("\"experimental\":{\"board\":true,\"cmdQuote\":true}") &&
+    get_on.contains("\"features\":{\"board\":true,\"cmdQuote\":true"),
     "prefs.get reflects enabled switches: " + get_on,
   )
 
@@ -362,10 +361,10 @@ test "b6e3 features [4]: live ClientCore prefs subscription reflects experimenta
 
   // Turning off via `null` and `false` clears `experimental` back to `{}`.
   let _ = b6e3_mk_wire(core, "{\"id\":10,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"board\":null}}}")
-  let _ = b6e3_mk_wire(core, "{\"id\":11,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"selectionIntent\":false}}}")
+  let _ = b6e3_mk_wire(core, "{\"id\":11,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"cmdQuote\":false}}}")
   let get_off = b6e3_mk_wire(core, "{\"id\":12,\"call\":\"prefs.get\",\"params\":{}}")
   b6e3_mk_must(
-    get_off.contains("\"experimental\":{}") && get_off.contains("\"features\":{\"board\":false,\"selectionIntent\":false"),
+    get_off.contains("\"experimental\":{}") && get_off.contains("\"features\":{\"board\":false,\"cmdQuote\":false"),
     "experimental cleared when last switch turned off: " + get_off,
   )
 }

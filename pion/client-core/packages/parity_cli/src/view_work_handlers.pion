@@ -36,6 +36,7 @@ struct ViewWorkState {
   mut vault_seed : Bytes
   mut vault_key_id : String
   mut vault_box_pub : String
+  mut direct_sql : Option[DirectSql]
 }
 
 fn ViewWorkState::new() -> ViewWorkState {
@@ -58,6 +59,7 @@ fn ViewWorkState::new() -> ViewWorkState {
     vault_seed: Bytes::new(32),
     vault_key_id: "",
     vault_box_pub: "",
+    direct_sql: None,
   }
 }
 
@@ -80,6 +82,13 @@ fn ViewWorkState::reset(self : ViewWorkState) -> Unit {
   self.vault_seed = Bytes::new(32)
   self.vault_key_id = ""
   self.vault_box_pub = ""
+  match self.direct_sql {
+    Some(ds) => {
+      ds.close()
+      self.direct_sql = None
+    }
+    None => ()
+  }
 }
 
 fn vw_seed(tag : Int) -> Bytes {
@@ -329,6 +338,11 @@ fn vw_install_hosts(sess : ParityCoreSession, vw : ViewWorkState) -> Unit {
 }
 
 fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession, vw : ViewWorkState, world : World) -> String {
+  if op == "viewwork.close" {
+    sess.core.stop()
+    vw.reset()
+    return ok_resp(base_codec::json_bool(true))
+  }
   if op == "viewwork.open" {
     sess.core.stop()
     vw.reset()
@@ -336,7 +350,17 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
       Some(start) => sess.rt = effect::Runtime::new_at(None, start)
       None => ()
     }
-    let sh = make_real_sqlite_shell(sess.rt, world)
+    let sh = match j_os(args, "dbPath") {
+      Some(db_path) =>
+      match DirectSql::open(db_path, j_s(args, "pragma"), j_b(args, "countSql")) {
+        Ok(ds) => {
+          vw.direct_sql = Some(ds)
+          make_direct_sqlite_shell(sess.rt, ds)
+        }
+        Err(e) => return err_resp(e)
+      }
+      None => make_real_sqlite_shell(sess.rt, world)
+    }
     sess.db = if j_b(args, "openAccount") {
       match store::open_account_db(sh, "viewwork", slack_read=Some(sync::slack_read_item)) {
         sql::SqlResult::Ok(h) => h.db

@@ -310,6 +310,17 @@ core_engine core_mode_decide_ex(const char *dir, const char *build, int is_beta,
   return core_mode_store(dir, &s) == 0 ? CORE_ENGINE_PION : CORE_ENGINE_TS;
 }
 
+core_engine core_mode_peek(const char *dir, const char *build, int is_beta, const char *env_override) {
+  if (env_override && strcmp(env_override, "ts") == 0) return CORE_ENGINE_TS;
+  if (env_override && strcmp(env_override, "pion") == 0) return CORE_ENGINE_PION;
+  if (!dir || !build || !core_mode_ver_ok(build, strlen(build)) || !*build) return CORE_ENGINE_TS;
+  core_mode_state s;
+  if (core_mode_load(dir, &s) < 0) return CORE_ENGINE_TS;
+  if (!core_mode_desired(&s, is_beta) || strcmp(s.fallback_ver, build) == 0) return CORE_ENGINE_TS;
+  if (s.pending && (s.pending_ver[0] == '\0' || strcmp(s.pending_ver, build) == 0)) return CORE_ENGINE_TS;
+  return CORE_ENGINE_PION;
+}
+
 /* ── The process's choice and watchdog: one lock and one condition, a thread of its own; POSIX's (pthreads,
  * CLOCK_MONOTONIC) or Windows' (an SRW lock and a condition variable, both statically initialized, CreateThread,
  * GetTickCount64), the same code over both. ── */

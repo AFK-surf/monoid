@@ -20,7 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { brotliDecompressSync } from "node:zlib";
-import { Pion, buildPion, nodeSql } from "./parity-b6d2-budgets-support.mjs";
+import { Pion, buildPion } from "./parity-b6d2-budgets-support.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const fixtureDir = path.join(testDir, "fixtures/view-work");
@@ -153,16 +153,8 @@ const MENU_QUERIES = ["", "迁", "迁移", "迁移方", "a", "ab", "deploy", "sl
 /// The menu's `limit` (the corpus's `chatSearch`, as the app asks it).
 const MENU_LIMIT = 8;
 
-const RANKED_SEARCH_SQL_MARKER = "SELECT station, archived, id, thread, last_active, json FROM chat";
-const CHAT_JSON_SQL_MARKER = "FROM chat";
-
-function isChatJsonRead(sql) {
-  const s = sql.replace(/\s+/g, " ");
-  return s.includes(CHAT_JSON_SQL_MARKER) && /\bjson\b/.test(s.split("FROM")[0] ?? "");
-}
-
-export async function setupRig(pion, db, scale, run) {
-  const call = (op, args) => pion.call(db, op, args);
+async function setupRig(pion, dbPath, scale, run) {
+  const call = (op, args) => pion.call(null, op, args, false);
   const wire = (msg) => call("viewwork.wire", { msg });
   await call("viewwork.open", {
     workspace: "ws",
@@ -172,10 +164,12 @@ export async function setupRig(pion, db, scale, run) {
     openAccount: true,
     startMs: scale.base + 1,
     me: scale.me,
+    dbPath,
+    // Ephemeral per-worker temp SQLite file (deleted right after the run): disable disk fsync barriers
+    // so 6 concurrent workers do not serialize on Linux ext4/xfs journal commits (zero effect on SQL/rows/bytes).
+    pragma: "PRAGMA synchronous = OFF; PRAGMA temp_store = MEMORY;",
+    countSql: true,
   });
-  // Ephemeral per-worker temp SQLite file (deleted right after the run): disable disk fsync barriers
-  // so 6 concurrent workers do not serialize on Linux ext4/xfs journal commits (zero effect on SQL/rows/bytes).
-  db.exec("PRAGMA synchronous = OFF; PRAGMA temp_store = MEMORY;");
   for (const st of scale.up) {
     await call("viewwork.attachStation", { station: st, workspace: "ws", online: true });
   }
@@ -282,52 +276,30 @@ export async function setupRig(pion, db, scale, run) {
   return { call, wire, ids, nextId: () => next++ };
 }
 
-export function attachSqlTracker(db) {
-  let active = null;
-  const stmts = new Map();
-  const prep = (sql, returnArrays) => {
-    const key = (returnArrays ? "A:" : "R:") + sql;
-    let s = stmts.get(key);
-    if (!s) {
-      s = db.raw.prepare(sql);
-      if (returnArrays) s.setReturnArrays(true);
-      stmts.set(key, s);
-    }
-    return s;
-  };
-  const baseExec = db.exec;
-  db.exec = (sql) => {
-    stmts.clear();
-    return baseExec(sql);
-  };
-  db.run = (sql, params = []) => Number(prep(sql, false).run(...params).changes ?? 0);
-  db.all = (sql, params = []) => {
-    const rows = prep(sql, true).all(...params);
-    if (active && rows.length) {
-      const norm = sql.replace(/\s+/g, " ");
-      let rowBytes = 0;
-      for (const row of rows) for (const c of row) if (typeof c === "string") rowBytes += Buffer.byteLength(c);
-      if (norm.includes(RANKED_SEARCH_SQL_MARKER)) {
-        active.rankedSearchRows += rows.length;
-        active.rankedSearchBytes += rowBytes;
-      }
-      if (isChatJsonRead(norm)) {
-        active.chatJsonRows += rows.length;
-        active.chatJsonBytes += rowBytes;
-      }
-    }
-    return rows;
-  };
+const SQL_COUNT_KEYS = [
+  "statements",
+  "rows",
+  "bytes",
+  "writes",
+  "rankedSearchRows",
+  "rankedSearchBytes",
+  "chatJsonRows",
+  "chatJsonBytes",
+];
+
+function emptyCounts() {
   return {
-    begin() {
-      active = { rankedSearchRows: 0, rankedSearchBytes: 0, chatJsonRows: 0, chatJsonBytes: 0 };
-      return active;
-    },
-    end() {
-      const out = active;
-      active = null;
-      return out;
-    },
+    statements: 0,
+    rows: 0,
+    bytes: 0,
+    writes: 0,
+    rankedSearchRows: 0,
+    rankedSearchBytes: 0,
+    chatJsonRows: 0,
+    chatJsonBytes: 0,
+    ops: 0,
+    wireBytes: 0,
+    sent: [],
   };
 }
 
@@ -342,18 +314,15 @@ async function runScaleWorker({ parityBin, scale, mode }) {
       const run = scale.runs.find((r) => !r.long);
       const menuDbPath = path.join(dir, "menu.sqlite");
       writeFileSync(menuDbPath, rawDb);
-      const menuDb = nodeSql(menuDbPath);
-      const menuTracker = attachSqlTracker(menuDb);
       try {
-        const rig = await setupRig(pion, menuDb, scale, run);
+        const rig = await setupRig(pion, menuDbPath, scale, run);
         const ask = run.asked.find((a) => a.name === "chatSearch").subscribe;
         const steps = {};
         const measure = async (key, ops) => {
-          const counts = { statements: 0, rows: 0, bytes: 0, frames: 0, menuFrames: 0, items: null };
-          menuTracker.begin();
+          const counts = { ...emptyCounts(), frames: 0, menuFrames: 0, items: null };
           for (const op of ops) {
             const { ok, count } = await op();
-            for (const k of ["statements", "rows", "bytes"]) counts[k] += count[k];
+            for (const k of SQL_COUNT_KEYS) counts[k] += count[k];
             for (const f of Array.isArray(ok) ? ok : []) {
               counts.frames++;
               if (f?.id === rig.menuId) {
@@ -363,7 +332,7 @@ async function runScaleWorker({ parityBin, scale, mode }) {
               }
             }
           }
-          steps[key] = { ...counts, ...menuTracker.end() };
+          steps[key] = counts;
         };
         let prev = null;
         for (const q of MENU_QUERIES) {
@@ -387,7 +356,7 @@ async function runScaleWorker({ parityBin, scale, mode }) {
         ]);
         return { id: scale.id, menu: steps };
       } finally {
-        menuDb.close();
+        await pion.call(null, "viewwork.close", {}, false).catch(() => {});
       }
     }
     if (mode === "delta") {
@@ -395,14 +364,12 @@ async function runScaleWorker({ parityBin, scale, mode }) {
       const shortRun = scale.runs.find((r) => !r.long);
       const deltaDbPath = path.join(dir, "delta1row.sqlite");
       writeFileSync(deltaDbPath, rawDb);
-      const deltaDb = nodeSql(deltaDbPath);
-      const deltaTracker = attachSqlTracker(deltaDb);
       try {
-        const { call, ids } = await setupRig(pion, deltaDb, scale, shortRun);
-        const counts = { statements: 0, rows: 0, bytes: 0, writes: 0, ops: 0, wireBytes: 0, sent: [] };
+        const { call, ids } = await setupRig(pion, deltaDbPath, scale, shortRun);
+        const counts = emptyCounts();
         const note = ({ ok, count }) => {
           assert.ok(ok !== undefined, `parity_cli returned error on ${scale.id}/sharedDelta1Row`);
-          for (const k of ["statements", "rows", "bytes", "writes"]) counts[k] += count[k];
+          for (const k of SQL_COUNT_KEYS) counts[k] += count[k];
           for (const frame of Array.isArray(ok) ? ok : []) {
             const topic = ids.get(frame?.id);
             if (!topic) continue;
@@ -411,12 +378,11 @@ async function runScaleWorker({ parityBin, scale, mode }) {
             counts.ops += frame.delta?.length ?? 1;
           }
         };
-        deltaTracker.begin();
         note(await call("viewwork.sharedDelta", { station: scale.chatStation, rows: [scale.renamedRow], gone: [] }));
         note(await call("viewwork.advance", { ms: 1000 }));
-        return { id: scale.id, sharedDelta1Row: { ...counts, ...deltaTracker.end() } };
+        return { id: scale.id, sharedDelta1Row: counts };
       } finally {
-        deltaDb.close();
+        await pion.call(null, "viewwork.close", {}, false).catch(() => {});
       }
     }
 
@@ -424,23 +390,13 @@ async function runScaleWorker({ parityBin, scale, mode }) {
     for (const run of scale.runs) {
       const dbPath = path.join(dir, run.long ? "long.sqlite" : "short.sqlite");
       writeFileSync(dbPath, rawDb);
-      const db = nodeSql(dbPath);
-      const tracker = attachSqlTracker(db);
       try {
-        const { call, ids, nextId } = await setupRig(pion, db, scale, run);
+        const { call, ids, nextId } = await setupRig(pion, dbPath, scale, run);
         for (const cause of run.causes) {
-          const counts = {
-            statements: 0,
-            rows: 0,
-            bytes: 0,
-            writes: 0,
-            ops: 0,
-            wireBytes: 0,
-            sent: [],
-          };
+          const counts = emptyCounts();
           const note = ({ ok, count }) => {
             assert.ok(ok !== undefined, `parity_cli returned error on ${scale.id}/${cause.key}`);
-            for (const k of ["statements", "rows", "bytes", "writes"]) counts[k] += count[k];
+            for (const k of SQL_COUNT_KEYS) counts[k] += count[k];
             for (const frame of Array.isArray(ok) ? ok : []) {
               const topic = ids.get(frame?.id);
               if (!topic) continue;
@@ -449,18 +405,16 @@ async function runScaleWorker({ parityBin, scale, mode }) {
               counts.ops += frame.delta?.length ?? 1;
             }
           };
-          tracker.begin();
           for (const step of cause.ops) {
             const args =
               step.op === "viewwork.wire" ? { msg: { id: nextId(), ...step.args.msg } } : step.args;
             note(await call(step.op, args));
           }
           note(await call("viewwork.advance", { ms: cause.advanceMs }));
-          const sqlBreakdown = tracker.end();
-          results[cause.key] = { ...counts, ...sqlBreakdown };
+          results[cause.key] = counts;
         }
       } finally {
-        db.close();
+        await pion.call(null, "viewwork.close", {}, false).catch(() => {});
       }
     }
 

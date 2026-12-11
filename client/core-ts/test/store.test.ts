@@ -660,6 +660,24 @@ test("a_change_not_gone_out_as_an_unsubscribe_that_keeps_comes_is_not_in_its_ver
   ]);
 });
 
+test("home_s_status_and_doing_let_go_of_keeping_them_are_answered_same_as_they_are_asked_again", async () => {
+  const { host, store, pass } = setup();
+  for (const topic of [{ topic: "status", workspace: "ws" }, { topic: "doing" }] as Topic[]) {
+    store.subscribe(1, 10, topic);
+    store.set(topic, { ok: { n: 1 } });
+    await pass(COALESCE_MS * 2);
+    host.takeEmitted();
+    store.unsubscribe(1, 10, true);
+    const [[, { v }]] = host.takeEmitted() as [number, { v: string | null }][];
+    assert.equal(typeof v, "string", topic.topic);
+    store.subscribe(1, 11, topic, false, undefined, v as string);
+    await pass(COALESCE_MS * 2);
+    assert.deepEqual(host.takeEmitted(), [[1, { id: 11, same: true }]], topic.topic);
+    store.unsubscribe(1, 11);
+    host.takeEmitted();
+  }
+});
+
 test("a_subscription_asked_with_the_version_it_holds_is_answered_same_where_the_value_is_that_one", async () => {
   const { host, store, pass } = setup();
   const rows: Topic = { topic: "stations", scope: "ws" };

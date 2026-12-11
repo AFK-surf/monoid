@@ -39,6 +39,7 @@ export class KeptCacheStore {
   readonly #keptOf = new Map<string, Set<string>>();
   /// Whether `md_kept` is there (made as the first tree is kept), and what its trees take (counted at the first kept).
   #mdKept = false;
+  #mdKeptEver = false;
   #mdSize: number | null = null;
   /// Whether `log_bytes` is kept (schema.ts ensureLogBytes).
   #logBytes = false;
@@ -65,6 +66,7 @@ export class KeptCacheStore {
     // Made as the first file is kept: a database that keeps none has no room taken for it.
     this.#filesKept = snapshot ? snapshot.tables.has("file_kept") : this.#env.sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'file_kept'").length > 0;
     this.#mdKept = snapshot ? snapshot.tables.has("md_kept") : this.#env.sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'md_kept'").length > 0;
+    this.#mdKeptEver = this.#mdKept;
   }
 
   onRollback(): void {
@@ -260,9 +262,9 @@ export class KeptCacheStore {
     if (this.#env.readOnly || (puts.length === 0 && touches.length === 0)) return;
     this.#env.write(() => {
       if (!this.#mdKept) {
-        // `md_kept` did not exist at open (`openMediaTables`), so it has no existing triggers in `sqlite_master`.
-        ensureMdKept(this.#env.sql, this.#logBytes, new Map());
+        ensureMdKept(this.#env.sql, this.#logBytes, !this.#mdKeptEver);
         this.#mdKept = true;
+        this.#mdKeptEver = true;
       }
       const put = new Set(puts.map((p) => p.key));
       for (const t of touches) if (!put.has(t.key)) this.#env.sql.run("UPDATE md_kept SET used = ? WHERE station = ? AND key = ?", [t.at, station, t.key]);

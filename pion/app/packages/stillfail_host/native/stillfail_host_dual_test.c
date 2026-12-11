@@ -88,6 +88,7 @@ typedef struct {
   mb_core_message_fn said;
   void *ctx;
   int fatal_at_start;
+  int locked_at_start;
 } fake_core;
 static fake_core P, H;
 
@@ -96,7 +97,10 @@ void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, mb_
   P.starts++;
   P.said = on_message;
   P.ctx = ctx;
-  if (P.fatal_at_start) {
+  if (P.locked_at_start) {
+    static const char locked[] = "{\"fatal\":\"data_dir_locked: another core instance already owns this data directory\"}";
+    on_message(locked, sizeof locked - 1, NULL, 0, ctx);
+  } else if (P.fatal_at_start) {
     static const char fatal[] = "{\"fatal\":\"did not start\"}";
     on_message(fatal, sizeof fatal - 1, NULL, 0, ctx);
   }
@@ -194,6 +198,7 @@ static void new_process(void) {
   memset(&P, 0, sizeof P);
   memset(&H, 0, sizeof H);
   mt_entered = pion_attached = 0;
+  g_dual_mt_entered = 0;
   g_dual_pion_ready = 0;
   dual_set_app(NULL, NULL);
   app_heard = app_fatal = 0;
@@ -497,6 +502,76 @@ static void test_prewarm(void) {
         "prewarmed after a crash: Hermes");
 }
 
+/* Pre-main constructor (`stillfail_host_dual_pre_init`): read-only peek that enters MT before `init_consts()` over
+ * Pion alone, leaves `core_mode` and `core_mode_rt` state untouched for early-exit handoffs (single-instance handoff
+ * on Linux/Windows, move-to-Applications on macOS), and preserves the synchronous `data_dir_locked` non-fallback
+ * invariant. */
+static void test_pre_init(void) {
+  /* Over Hermes (default): no MT mode entered, no file written, no engine committed yet. */
+  new_process();
+  char path[600];
+  snprintf(path, sizeof path, "%s/%s", g_dir, CORE_MODE_FILE);
+  remove(path);
+  stillfail_host_dual_pre_init();
+  CHECK(core_mode_rt_engine() == -1 && mt_entered == 0 && pion_attached == 0,
+        "pre_init over Hermes is read-only and single-threaded: engine=%d mt=%d attached=%d", core_mode_rt_engine(),
+        mt_entered, pion_attached);
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_TS && mt_entered == 0 && pion_attached == 0,
+        "attach after Hermes pre_init stays single-threaded");
+  stillfail_host_dual_core_stop();
+
+  /* Over Pion: pre_init enters MT before `init_consts()` without writing pending=1 or locking in the engine. */
+  switch_on();
+  new_process();
+  stillfail_host_dual_pre_init();
+  CHECK(core_mode_rt_engine() == -1 && mt_entered == 1 && pion_attached == 0 && kept().pending == 0,
+        "pre_init over Pion enters MT read-only: engine=%d mt=%d attached=%d pending=%d", core_mode_rt_engine(),
+        mt_entered, pion_attached, kept().pending);
+
+  /* Early exit after pre_init (secondary single-instance handoff or macOS move-to-Applications `_exit(0)`):
+   * disk still has pending=0, so the next launch runs Pion. */
+  new_process();
+  stillfail_host_dual_pre_init();
+  CHECK(core_mode_rt_engine() == -1 && mt_entered == 1 && kept().pending == 0,
+        "relaunch after early exit still sees pending=0");
+  stillfail_host_dual_pion_ready();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION && mt_entered == 1 && pion_attached == 1 && kept().pending == 1,
+        "attach commits Pion choice, writes pending=1, binds driver, and does not re-enter MT: mt=%d attached=%d pending=%d",
+        mt_entered, pion_attached, kept().pending);
+  stillfail_host_dual_pion_ready();
+  CHECK(mt_entered == 1 && pion_attached == 1, "repeated attach is idempotent");
+
+  /* While primary instance has pending=1 on disk (not yet healthy), a secondary launch whose pre_init runs before
+   * single-instance handoff must NOT trigger a fallback or modify core_mode on disk. */
+  new_process();
+  stillfail_host_dual_pre_init();
+  core_mode_state during = kept();
+  CHECK(core_mode_rt_engine() == -1 && mt_entered == 0 && pion_attached == 0 && during.want == CORE_WANT_PION &&
+            during.pending == 1 && during.fallback_reason == CORE_REASON_NONE && during.fallback_ver[0] == '\0',
+        "secondary pre_init while primary is pending leaves disk untouched: want=%d pending=%d reason=%s",
+        (int)during.want, during.pending, core_mode_reason_name(during.fallback_reason));
+
+  /* Synchronous `data_dir_locked` fatal inside `mb_core_start()` (before `core_mode_rt_pion_started(1)`):
+   * `core_mode_rt_stopped()` clears pending=0 and does not fall back to Hermes. */
+  switch_on();
+  new_process();
+  stillfail_host_dual_pre_init();
+  P.locked_at_start = 1;
+  app_starts();
+  core_mode_state locked_st = kept();
+  CHECK(app_fatal == 1 && locked_st.want == CORE_WANT_PION && locked_st.pending == 0 &&
+            locked_st.fallback_ver[0] == '\0' && locked_st.fallback_reason == CORE_REASON_NONE,
+        "sync data_dir_locked after pre_init clears pending with no fallback: want=%d pending=%d reason=%s",
+        (int)locked_st.want, locked_st.pending, core_mode_reason_name(locked_st.fallback_reason));
+  stillfail_host_dual_core_stop();
+  new_process();
+  stillfail_host_dual_pre_init();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION, "next launch after sync data_dir_locked still runs Pion");
+  stillfail_host_dual_core_stop();
+}
+
 int main(void) {
 #ifdef _WIN32
   char tmp[MAX_PATH];
@@ -518,6 +593,7 @@ int main(void) {
   test_runtime_override();
   test_data_dir_locked();
   test_prewarm();
+  test_pre_init();
   core_mode_rt_reset();
   char path[600];
   snprintf(path, sizeof path, "%s/%s", g_dir, CORE_MODE_FILE);

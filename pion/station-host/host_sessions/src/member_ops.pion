@@ -16,8 +16,8 @@ import "station_sys"
 // Members' routes of the station's own business that Node serves through its parts (api/routes/usage.ts,
 // accounts.ts, links.ts, rigs/module.ts): a session's calls and the machine's workload,
 // a chat's process ended, the station's automatic chats and runtimes, a link's preview, the station turned task-only.
-// What reads the store goes on the sessions actor's connection (member_reads.pion `answer_read`); what waits on
-// another thread or the network goes on the wait pool.
+// What reads the store goes on the members' read lane (member_read_lane.pion `op_later`); what waits on another
+// thread or the network goes on the wait pool.
 
 /// What the members' routes here reach beyond the sessions actor (main.pion hands them on).
 pub struct MemberOps {
@@ -219,7 +219,7 @@ fn usage_calls(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::M
   }
   fields.push(("limit", int_number(number_param(pairs, "limit").unwrap_or(100L))))
   fields.push(("viewer", viewer_json(ask.viewer)))
-  answer_read(w, db, owner.data, owner.names, reader_lang(ask.headers), "usageCalls", fields)
+  op_later(owner, ask, reader_lang(ask.headers), "usageCalls", fields)
 }
 
 let QUARTER_MS : Int64 = 900000L
@@ -244,7 +244,7 @@ fn usage_workload(w : World, db : sql_db::Db, owner : TurnOwner, ops : MemberOps
   let upper = if to < server_now { to } else { server_now }
   let asked = as_of_o.unwrap_or(upper)
   let as_of = if asked < from { from } else if asked > upper { upper } else { asked }
-  answer_read(w, db, owner.data, owner.names, reader_lang(ask.headers), "usageWorkload", [
+  op_later(owner, ask, reader_lang(ask.headers), "usageWorkload", [
     ("from", int_text(from)), ("to", int_text(to)), ("stepMs", int_text(step)), ("asOf", int_text(as_of)), ("viewer", viewer_json(ask.viewer)),
   ])
 }
@@ -257,15 +257,10 @@ fn process_end(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, o
     match base_codec::json_parse(ask.body) { Ok(j) => match base_codec::json_get(j, "session") { Some(v) => v; None => base_codec::json_null() }; Err(_) => return Some(Some(said(400, "invalid JSON"))) }
   }
   let key = match session { Str(s) if s != "" => s; _ => return Some(Some(said(400, "session required"))) }
-  // (its chat as the asker sees it: none, another workspace's, no such process for them)
-  let named = answer_read(w, db, owner.data, owner.names, reader_lang(ask.headers), "resourceChats", [("sessions", base_codec::json_arr([base_codec::json_str(key)])), ("viewer", viewer_json(ask.viewer))])
-  if named.status != 200 { return Some(Some(named)) }
-  match base_codec::json_parse(named.body) {
-    Ok(chats) => match base_codec::json_get(chats, key) { None | Some(Null) => return Some(Some(said(404, "no such process"))); _ => () }
-    Err(_) => return Some(Some(said(500, "the chats were not read")))
-  }
-  let pid = match sql_db::parse_int64_strict(raw_pid) { Some(n) if n <= 2147483647L => n.to_int(); _ => return Some(Some(said(409, "gone"))) }
-  if pool.submit(OpsAsked(OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: EndProcess(watch, pid, key) })) { Some(None) } else { Some(Some(said(503, "the station is busy; try again shortly"))) }
+  // (its chat as the asker sees it: none, another workspace's, no such process for them; read on the members' read
+  // lane, which then hands the ending to the wait pool)
+  let pid = match sql_db::parse_int64_strict(raw_pid) { Some(n) if n <= 2147483647L => n.to_int(); _ => -1 }
+  Some(Some(op_later(owner, ask, reader_lang(ask.headers), "resourceChats", [("sessions", base_codec::json_arr([base_codec::json_str(key)])), ("viewer", viewer_json(ask.viewer))], after=LaneAfter::EndProcess(pool, watch, pid, own_str(key), owner.stop))))
 }
 
 // ---- the station's automatic chats and runtimes (accounts/index.ts `putAutoChats`, `putDisabledRuntimes`) ----
@@ -412,13 +407,7 @@ fn OpsJob::run(self : OpsJob, w : World, assets~ : String = "") -> Unit {
       run_get_resources(w, self.stop, self.data, self.names, watch, self.ask)
       return
     }
-    EndProcess(watch, pid, session) => match watch.end(pid, session) {
-      Ok(name) => {
-        io_eprintln(w, "resources: a chat's process ended from its station's page pid=" + pid.to_string() + " session=" + session)
-        reply(200, base_codec::json_stringify(base_codec::json_obj([("pid", base_codec::json_int(pid)), ("name", base_codec::json_str(name))])))
-      }
-      Err(e) => if e == "gone" || e == "not a chat's" { said(409, e) } else { said(503, e) }
-    }
+    EndProcess(watch, pid, session) => process_ended(w, watch, pid, session)
     LinkPreview(href) => { let (status, body) = link_preview_answer(w, self.stop, href); reply(status, body) }
     UpdatesAsked(door, path) => updates_asked(w, self.data, door, self.ask, path)
     SetMode(p, ws, rig, now_s) => match p.persist_rig_pending(ws, rig, now_s) {
@@ -578,5 +567,17 @@ fn dec_apply_review_outcome_with_policy(db : sql_db::Db, o : ReviewOutcome, cur_
       Err(e) => { let _ = db.exec("ROLLBACK"); Err("failed to commit review transaction: " + e.message) }
     }
     Err(e) => { let _ = db.exec("ROLLBACK"); Err(e) }
+  }
+}
+
+// A chat's process ended from its station's page (api/routes/usage.ts `resourceRoutes`), its chat already read as the
+// asker's (`process_end`).
+fn process_ended(w : World, watch : host_upkeep::ProcessWatchHandle, pid : Int, session : String) -> host_http::Reply {
+  match watch.end(pid, session) {
+    Ok(name) => {
+      io_eprintln(w, "resources: a chat's process ended from its station's page pid=" + pid.to_string() + " session=" + session)
+      reply(200, base_codec::json_stringify(base_codec::json_obj([("pid", base_codec::json_int(pid)), ("name", base_codec::json_str(name))])))
+    }
+    Err(e) => if e == "gone" || e == "not a chat's" { said(409, e) } else { said(503, e) }
   }
 }

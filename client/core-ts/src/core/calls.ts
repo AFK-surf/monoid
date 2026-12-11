@@ -397,8 +397,9 @@ export const LOCK_CALLS = ["state", "open", "toggle", "dismiss", "pendingDismiss
 export const LOCK_PROMPT_CALLS = ["deny", "hide", "state"];
 
 /// What `client.metric` reports: a switch of the bar's place, the UI's hangs, the app's first page shown (and, where it
-/// was shown before what it shows was there, when that came: `first_page_ready`), a chat opened till its words show.
-const METRIC_KINDS = ["bar_switch", "ui_hang_summary", "first_page", "first_page_ready", "chat_open"] as const;
+/// was shown before what it shows was there, when that came: `first_page_ready`), a chat opened till its words show, an
+/// interaction that waited for the core till every wait it began was over (`interaction`).
+const METRIC_KINDS = ["bar_switch", "ui_hang_summary", "first_page", "first_page_ready", "chat_open", "interaction"] as const;
 export type MetricKind = (typeof METRIC_KINDS)[number];
 
 /// Strict allowlist of flat attributes accepted by `client.metric` (never user text, paths, or session IDs).
@@ -517,6 +518,9 @@ const METRIC_ATTR_ALLOWLIST = new Set([
   "worst_vol_switches",
   "worst_invol_switches",
   "worst_major_faults",
+  "page",
+  "via",
+  "untold",
 ]);
 
 function form(name: string, params: unknown, prefix: string, actions: string[]): { topic: Topic; action: string; patch: unknown } | null {

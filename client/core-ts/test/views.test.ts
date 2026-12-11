@@ -1697,7 +1697,7 @@ test("a_persons_own_google_accounts_page_offers_signing_in_to_google_ai_ultra_wi
   const runs = (id: string): J => ({ id, name: id, installed: true, updatable: false, newer: false, state: "idle" });
   const profiles = [agy("g", { kind: "subscription", key: "" }), agy("e", { kind: "subscription", key: "", enterprise: true }), profile("c")];
   await allUp(t, ["a"]);
-  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy"), runs("pi")] });
+  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy"), runs("pi")], ultraRuntimes: ["pi"] });
   t.subscribe(1, { topic: "profileDetail", scope: "ws", station: "ws/a", id: "g" });
   t.subscribe(2, { topic: "profileDetail", scope: "ws", station: "ws/a", id: "e" });
   t.subscribe(3, { topic: "profileDetail", scope: "ws", station: "ws/a", id: "c" });
@@ -1705,8 +1705,12 @@ test("a_persons_own_google_accounts_page_offers_signing_in_to_google_ai_ultra_wi
   assert.deepEqual(mine.value.station.overview.ultra, [{ id: "ultra", label: "用 Ultra 额度登录合作工具" }]);
   assert.deepEqual(company.value.station.overview.ultra, [], "a company's Google account: none");
   assert.deepEqual(claude.value.station.overview.ultra, [], "a Claude account: none");
+  // An older station that lists Pi without advertising `ultraRuntimes`: none.
+  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy"), runs("pi")] });
+  await t.read(mine, 1);
+  assert.deepEqual(mine.value.station.overview.ultra, []);
   // A station that does not run Pi: none.
-  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy")] });
+  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy")], ultraRuntimes: ["pi"] });
   await t.read(mine, 1);
   assert.deepEqual(mine.value.station.overview.ultra, []);
 });

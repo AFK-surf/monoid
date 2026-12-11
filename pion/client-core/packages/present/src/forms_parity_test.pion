@@ -154,7 +154,7 @@ test "forms parity: profile_google says what the TypeScript core says" {
 test "forms parity: profile_google_ultra says what the TypeScript core says" {
   fp_check(
     "profile_google_ultra",
-    "{\"name\":\"profile_google_ultra\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"google\"},{\"id\":\"google-vertex\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"pi\",\"installed\":true}],\"profileServices\":[\"colab\"],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{\"provider\":\"google\"},{\"method\":\"ultra-pi\"},{\"back\":true},{\"method\":\"plan\"},{\"back\":true},{\"method\":\"ultra-pi\"}]}",
+    "{\"name\":\"profile_google_ultra\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"google\"},{\"id\":\"google-vertex\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"pi\",\"installed\":true}],\"ultraRuntimes\":[\"pi\"],\"profileServices\":[\"colab\"],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{\"provider\":\"google\"},{\"method\":\"ultra-pi\"},{\"back\":true},{\"method\":\"plan\"},{\"back\":true},{\"method\":\"ultra-pi\"}]}",
     [
       "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
       "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
@@ -179,7 +179,7 @@ test "forms parity: profile_google_ultra says what the TypeScript core says" {
 test "forms parity: profile_google_ultra_install says what the TypeScript core says" {
   fp_check(
     "profile_google_ultra_install",
-    "{\"name\":\"profile_google_ultra_install\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"pi\",\"installed\":false,\"updatable\":true}],\"profiles\":[]},\"role\":\"member\",\"steps\":[{\"provider\":\"google\"},{\"method\":\"ultra-pi\"},{\"back\":true},{\"back\":true},{\"provider\":\"google\"},{\"method\":\"key\"}]}",
+    "{\"name\":\"profile_google_ultra_install\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"pi\",\"installed\":false,\"updatable\":true}],\"ultraRuntimes\":[\"pi\"],\"profiles\":[]},\"role\":\"member\",\"steps\":[{\"provider\":\"google\"},{\"method\":\"ultra-pi\"},{\"back\":true},{\"back\":true},{\"provider\":\"google\"},{\"method\":\"key\"}]}",
     [
       "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
       "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
@@ -204,7 +204,7 @@ test "forms parity: profile_google_ultra_install says what the TypeScript core s
 test "forms parity: profile_google_ultra_preset says what the TypeScript core says" {
   fp_check(
     "profile_google_ultra_preset",
-    "{\"name\":\"profile_google_ultra_preset\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"pi\",\"installed\":true}],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{\"provider\":\"google\",\"method\":\"ultra\"},{\"method\":\"ultra-pi\"},{\"back\":true}]}",
+    "{\"name\":\"profile_google_ultra_preset\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"pi\",\"installed\":true}],\"ultraRuntimes\":[\"pi\"],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{\"provider\":\"google\",\"method\":\"ultra\"},{\"method\":\"ultra-pi\"},{\"back\":true}]}",
     [
       "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
       "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
@@ -223,7 +223,7 @@ test "forms parity: profile_google_ultra_preset says what the TypeScript core sa
 test "forms parity: profile_google_ultra_group says what the TypeScript core says" {
   fp_check(
     "profile_google_ultra_group",
-    "{\"name\":\"profile_google_ultra_group\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"pi\",\"installed\":true}],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{\"provider\":\"google\"},{\"method\":\"ultra\"},{\"method\":\"ultra-pi\"},{\"back\":true},{\"back\":true}]}",
+    "{\"name\":\"profile_google_ultra_group\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"pi\",\"installed\":true}],\"ultraRuntimes\":[\"pi\"],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{\"provider\":\"google\"},{\"method\":\"ultra\"},{\"method\":\"ultra-pi\"},{\"back\":true},{\"back\":true}]}",
     [
       "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
       "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
@@ -239,6 +239,25 @@ test "forms parity: profile_google_ultra_group says what the TypeScript core say
       "70a57d9e3fd1ef7dcfbf729d791224b7834177e40eaf47f1b1fa22dbbc69617a",
       "f330ae44aa0717bb90dc26770057322539cf927e31fd7db8d8395855baedd02c",
       "fb3647779ccc75ce6220e8f58561f7a0ce3e08cbfcb4901660db1214a227690e",
+    ],
+  )
+}
+
+test "forms parity: profile_google_ultra_old_station says what the TypeScript core says" {
+  fp_check(
+    "profile_google_ultra_old_station",
+    "{\"name\":\"profile_google_ultra_old_station\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"pi\",\"installed\":true}],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{\"provider\":\"google\"},{\"method\":\"ultra-pi\"},{\"back\":true}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
+      "3954d13b643925712f32a6dd173c1bc7c1555b051ad5b6d43a2592d828064f17",
+      "0373442d07858bae9342fc29a467b7d4c95a1a61ad315d252dfa18526a5e360b",
+      "23fd81519e7f57f22361faba3056c7558184a26119039a809d10dbe865ec4994",
+      "499dff29b2702bf2b6979cfe3019fc7c0dcd04304e33f2e00e6d66ebfe3f75f0",
+      "7f06cf9b9d8b9c30a70e1bf194a5aa2fc126198f0309d2846ecf7c1d5433d95d",
+      "70a57d9e3fd1ef7dcfbf729d791224b7834177e40eaf47f1b1fa22dbbc69617a",
+      "7f06cf9b9d8b9c30a70e1bf194a5aa2fc126198f0309d2846ecf7c1d5433d95d",
+      "96ffa7fd9e8f17eb196d589a9881817704bfafb1a1ac361403b4297395cd78c1",
     ],
   )
 }

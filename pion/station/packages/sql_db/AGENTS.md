@@ -7,6 +7,8 @@
 - Once an armed budget runs out, the connection fails every new query and write (`preempted_error`) and runs only what
   closes a transaction, till the `*_within` call ends: a read that swallows errors (readops' `Err(_) =>`) must answer
   `Out`, never what it made of a half-read snapshot. Never arm a budget by hand (`sqlite_ffi::Db::budget_arm`).
+- A connection stopped on a word (`Db::stop_on`) is looked at by the same handler as a budget, armed or not: arming and
+  letting go of a budget never drops it, nor the busy timeout it read.
 - Every statement is measured into `sqlite_ffi`'s meter by its fingerprint (literals and parameters made `?`): never
   put a value it was given in what the meter says.
 - Ask what `sqlite_master` holds through `Db::has_schema`/`sqlite_master_sql` (`schema.pion`): kept by the connection

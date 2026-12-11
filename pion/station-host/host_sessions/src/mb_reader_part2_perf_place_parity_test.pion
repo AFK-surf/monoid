@@ -182,9 +182,9 @@ test "mb-reader-shared-rows-perf: D68 edge cases, Unicode White_Space/BOM, >64 s
     _ => panic("expected 503 said pending on >64 burst")
   }
   let healed = answer_read_at_with_cancel(
-    db, dir, Map::new(), "en", "chats",
+    ReadConn::of(db), dir, Map::new(), "en", "chats",
     [("viewer", viewer), ("archived", base_codec::json_bool(false))],
-    now, host_runtime::CancelToken::new(), bring_cancel=Some(host_runtime::CancelToken::new()),
+    now, host_runtime::CancelToken::new(), bring=Some(BringBudget::whole()),
   )
   debug_assert(healed.status == 200 && healed.body.contains("burst 65"), "member_reads auto-retry self-heals >64 burst to 200: status=" + healed.status.to_string())
   let known = match db.first("SELECT said_other_known FROM thread_state WHERE thread=3", []) {

@@ -345,7 +345,7 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
       if self.membership.has_pending_auth_confirm(ws) {
         self.workspace_marks.forget_workspace(ws, [])
         self.profiles_overview.forget_workspace(ws)
-        self.forget_profile_rows_workspace(ws)
+        self.forget_profile_rows_workspace(ws, drop_parts=true)
         self.notices_drop_workspace(ws)
       }
       self.search_drop_workspace(ws)
