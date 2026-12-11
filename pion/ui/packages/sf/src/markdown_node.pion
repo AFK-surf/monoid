@@ -190,7 +190,8 @@ pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Opt
 /// A piece of what a markdown_node draws (markdown_node's `piece`): its blocks from `from` up to (not) `upto`; where
 /// it is some rows of a table or some items of a list (`rows`: from, up to, not; a table's head's row its 0), that
 /// table or list alone, `from` its block, `table` whether they are a table's rows (else a list's items); `last`,
-/// whether it is the last piece.
+/// whether it is the last piece; `kind`, the block's markdown kind (0: p, 1: h, 2: quote, 3: list, 4: pre, 5: math,
+/// 6: hr, 7: table).
 
 #derive(Eq)
 pub struct MdPiece {
@@ -199,6 +200,7 @@ pub struct MdPiece {
   pub rows : Option[(Int, Int)]
   pub table : Bool
   pub last : Bool
+  pub kind : Int
 }
 
 ///|
@@ -225,9 +227,14 @@ pub fn markdown_pieces(text : String, tree : Option[codec::Json]) -> Option[Arra
       let at = signals::ref_new(0)
       for b in blocks_of(text, tree) {
         match b {
-          MdBlock::Table(t) => md_pieces_put(out, at, t.rows.length() + 1, md_table_piece_rows, table=true)
-          .List(l) => md_pieces_put(out, at, l.items.length(), md_list_piece_items)
-          _ => md_pieces_put(out, at, 1, 1)
+          MdBlock::Table(t) => md_pieces_put(out, at, t.rows.length() + 1, md_table_piece_rows, table=true, kind=7)
+          .List(l) => md_pieces_put(out, at, l.items.length(), md_list_piece_items, kind=3)
+          .Paragraph(_) => md_pieces_put(out, at, 1, 1, kind=0)
+          MdBlock::Heading(_, _) => md_pieces_put(out, at, 1, 1, kind=1)
+          MdBlock::Quote(_) => md_pieces_put(out, at, 1, 1, kind=2)
+          .CodeBlock(_, _, _) => md_pieces_put(out, at, 1, 1, kind=4)
+          .MathBlock(_, _) => md_pieces_put(out, at, 1, 1, kind=5)
+          MdBlock::Rule => md_pieces_put(out, at, 1, 1, kind=6)
         }
       }
     }

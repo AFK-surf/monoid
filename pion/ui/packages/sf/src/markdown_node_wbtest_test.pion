@@ -314,7 +314,7 @@ test "Markdown as nodes: a table of one block asks for nothing to scroll across 
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)
     root.pick(fn() { long.get() }, fn(b, long) {
-      markdown_node(b, fn() { if long { long_text } else { text } }, tree=fn() { Some(if long { long_tree } else { tree }) }, piece=if long { Some(MdPiece::{ from: 0, upto: 1, rows: Some((0, 4)), table: true, last: false }) } else { Option::None }, across_of=fn(i) {
+      markdown_node(b, fn() { if long { long_text } else { text } }, tree=fn() { Some(if long { long_tree } else { tree }) }, piece=if long { Some(MdPiece::{ from: 0, upto: 1, rows: Some((0, 4)), table: true, last: false, kind: 7 }) } else { Option::None }, across_of=fn(i) {
         asked.v += 1
         match collections::ordered_map_get_mapkey(scrolls, i) {
           Some(s) => s
@@ -368,7 +368,7 @@ fn mn_ten_rows(pieces : Bool, kept : Bool) -> (Int, Int) {
       markdown_node(root, fn() { text }, tree=fn() { Some(tree) }, loc="src/controls/markdown_node_wbtest.mbt:405:7-405:67@ui") |> ignore
     }
     for i, cut in cuts {
-      markdown_node(root, fn() { text }, tree=fn() { Some(tree) }, piece=Some(MdPiece::{ from: 0, upto: 1, rows: Some(cut), table: true, last: i == cuts.length() - 1 }), across_of=fn(_) { across }, tracks_of=fn(_) { if kept { Some(tracks) } else { Option::None } }, loc="src/controls/markdown_node_wbtest.mbt:408:7-415:8@ui")
+      markdown_node(root, fn() { text }, tree=fn() { Some(tree) }, piece=Some(MdPiece::{ from: 0, upto: 1, rows: Some(cut), table: true, last: i == cuts.length() - 1, kind: 7 }), across_of=fn(_) { across }, tracks_of=fn(_) { if kept { Some(tracks) } else { Option::None } }, loc="src/controls/markdown_node_wbtest.mbt:408:7-415:8@ui")
       |> ignore
     }
   })
