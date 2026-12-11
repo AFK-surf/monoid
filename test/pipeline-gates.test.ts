@@ -143,7 +143,7 @@ type Run = { ref?: string; cancelled?: boolean; results?: Record<string, string>
 function planned(run: Run) {
   const results: Record<string, string> = Object.fromEntries(PLANNED_NEEDS.map((n) => [n, "success"]));
   Object.assign(results, run.results);
-  const outputs: Record<string, string> = { api: "false", static: "false", station: "false", android_beta: "false", mac_beta: "false", win_beta: "false", ...run.outputs };
+  const outputs: Record<string, string> = { api: "false", static: "false", web_beta: "false", static_fast: "false", station: "false", android_beta: "false", mac_beta: "false", win_beta: "false", ...run.outputs };
   const lookup = (path: string) => {
     if (path === "github.ref") return run.ref ?? "refs/heads/main";
     const m = path.match(/^needs\.([\w-]+)\.(result|outputs\.([\w-]+))$/);
@@ -164,6 +164,8 @@ test("planned-out: a clean main run passes; any check's or the tag's state is no
 
 test("planned-out: a planned part skipped fails main's run, whatever the checks did (the review's counterexample)", () => {
   assert.equal(planned({ outputs: { api: "true" }, results: { api: "skipped" } }), "failure");
+  assert.equal(planned({ outputs: { static_fast: "true" }, results: { "static-fast": "skipped" } }), "failure");
+  assert.equal(planned({ outputs: { web_beta: "true" }, results: { static: "skipped" } }), "failure");
   assert.equal(planned({ outputs: { win_beta: "true" }, results: { "desktop-win-arm64": "skipped" } }), "failure");
 });
 
@@ -185,9 +187,11 @@ test("planned-out: a branch or a failed plan never runs it; a cancelled run stil
 
 // --- each part's put ----------------------------------------------------------------------------------------------
 // Each part's release goes out as its own chain ends (put-station, put-android, put-mac, put-win, put-win-arm64), never
-// waiting for another part; deployed/beta (done) moves only once every part the plan
-// said to release is out.
-const COMMON = ["plan", "api", "static", "monoid-api"];
+// waiting for another part; deployed/beta (done) moves only once every part the plan said to release is out. Puts wait
+// on api/monoid-api and static-fast/monoid-static-fast (so every part partsOf maps to cloud is deployed on both clouds
+// before changelog.json goes up), never on static/monoid-static (web-beta): no native client reads the web's Workers to
+// update, and the changelog tells a web fix out only once web-beta.json (static/monoid-static) has its version.
+const COMMON = ["plan", "api", "monoid-api", "static-fast", "monoid-static-fast"];
 const PUTS: Record<string, { parts: string[]; chain: string[]; deltas: string[]; planned: string }> = {
   "put-station": { parts: ["station"], chain: ["station"], deltas: ["deltas-station"], planned: "station" },
   "put-android": { parts: ["android"], chain: ["android"], deltas: ["deltas-android"], planned: "android_beta" },
@@ -196,16 +200,19 @@ const PUTS: Record<string, { parts: string[]; chain: string[]; deltas: string[];
   "put-win-arm64": { parts: ["desktop-win-arm64"], chain: ["desktop-win-arm64"], deltas: ["deltas-desktop-win-arm64"], planned: "win_beta" },
 };
 const PART_JOBS = Object.values(PUTS).flatMap((p) => [...p.chain, ...p.deltas]);
-const needsOf = (block: string) => block.match(/^    needs: \[([^\]]*)\]/m)![1]!.split(",").map((s) => s.trim());
+const needsOf = (block: string) => {
+  const m = block.match(/^    needs: (.+)$/m);
+  return m ? m[1]!.replace(/^\[|\]$/g, "").split(",").map((s) => s.trim()).filter(Boolean) : [];
+};
 
-function evalJob(name: string, results: Record<string, string>, opts: { cancelled?: boolean; ref?: string; outputs?: Record<string, string> } = {}) {
+function evalJob(name: string, results: Record<string, string>, opts: { cancelled?: boolean; ref?: string; outputs?: Record<string, string>; vars?: Record<string, string> } = {}) {
   const block = jobBlock(pipeline, name);
   const needs = needsOf(block);
   const all: Record<string, string> = Object.fromEntries(needs.map((n) => [n, "success"]));
   Object.assign(all, results);
   const lookup = (path: string) => {
     if (path === "github.ref") return opts.ref ?? "refs/heads/main";
-    if (path === "vars.MINI1") return "";
+    if (path.startsWith("vars.")) return opts.vars?.[path.slice(5)] ?? "";
     const m = path.match(/^needs\.([\w-]+)\.(result|outputs\.([\w-]+))$/);
     assert.ok(m, `unmodelled ${path}`);
     assert.ok(needs.includes(m[1]!), `${name} reads needs.${m[1]}, which it must list`);
@@ -233,16 +240,90 @@ test("put-*: a part whose own chain succeeded is put though another part is stil
     // its own deltas failing (continue-on-error) or skipped never hold its release back
     for (const d of p.deltas) assert.equal(evalJob(name, { [d]: "failure" }), true, `${name}: ${d} failed`);
     for (const d of p.deltas) assert.equal(evalJob(name, { [d]: "skipped" }), true, `${name}: ${d} skipped`);
-    // an API or static not planned is no reason to wait
-    assert.equal(evalJob(name, { api: "skipped", static: "skipped", "monoid-api": "skipped" }), true, `${name}: api, static skipped`);
+    // an API or static-fast not planned is no reason to wait
+    assert.equal(evalJob(name, { api: "skipped", "monoid-api": "skipped", "static-fast": "skipped", "monoid-static-fast": "skipped" }), true, `${name}: api and static-fast skipped`);
   }
 });
 
-test("put-*: its part failed, cut or not built, its API not out, a branch or a cancelled run: not put", () => {
+function transitiveNeeds(name: string, seen = new Set<string>()): Set<string> {
+  const block = jobBlock(pipeline, name);
+  if (!/^    needs:/m.test(block)) return seen;
+  for (const n of needsOf(block)) {
+    if (seen.has(n)) continue;
+    seen.add(n);
+    transitiveNeeds(n, seen);
+  }
+  return seen;
+}
+
+test("preview+station: put-station transitively waits on the preview deploy on both clouds, without waiting on mbui-web or web-beta", () => {
+  const out = execFileSync("bash", ["scripts/plan.sh"], {
+    cwd: new URL("..", import.meta.url),
+    input: "cloud/src/preview.ts\nstation/src/index.ts\n",
+    encoding: "utf8",
+    env: { ...process.env, GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" },
+  });
+  const plan = Object.fromEntries(out.trim().split("\n").map((l) => { const i = l.indexOf("="); return [l.slice(0, i), l.slice(i + 1)]; }));
+  assert.equal(plan.api, "false");
+  assert.equal(plan.web_beta, "false");
+  assert.equal(plan.static_fast, "true");
+  assert.equal(plan.static_fast_parts, "preview");
+  assert.equal(plan.station, "true");
+
+  assert.equal(evalJob("static-fast", { api: "skipped", "natives-build-linux": "skipped" }, { outputs: plan }), true, "still.fail preview deploys");
+  assert.equal(evalJob("monoid-static-fast", { "monoid-api": "skipped" }, { outputs: plan, vars: { MONOID_CI: "on" } }), true, "monoid preview deploys");
+  assert.equal(evalJob("mbui-web", { "natives-build-linux": "skipped" }, { outputs: plan }), false, "mbui-web skipped for preview-only");
+  assert.equal(evalJob("static", { "mbui-web": "skipped", api: "skipped", "natives-build-linux": "skipped" }, { outputs: plan }), false, "static skipped for preview-only");
+
+  const putStationNeeds = transitiveNeeds("put-station");
+  assert.ok(putStationNeeds.has("static-fast"), "put-station waits on still.fail preview deploy");
+  assert.ok(putStationNeeds.has("monoid-static-fast"), "put-station waits on monoid preview deploy");
+  assert.ok(!putStationNeeds.has("static") && !putStationNeeds.has("monoid-static"), "put-station does not wait on web-beta");
+  assert.ok(!transitiveNeeds("static-fast").has("mbui-web"), "static-fast does not wait on mbui-web");
+  assert.ok(!transitiveNeeds("monoid-static-fast").has("mbui-web"), "monoid-static-fast does not wait on mbui-web");
+});
+
+test("static and monoid-static: both deploy web-beta, upload the artifact first, then tell the clouds with id-token: write", () => {
+  for (const [name, deployCmd, artifactName, toldCmd] of [
+    ["static", "run: sh .github/deploy.sh web-beta", "cloud-web-pion-${{ github.sha }}", "run: sh scripts/release-told.sh https://app.still.fail"],
+    ["monoid-static", "run: sh .github/deploy.sh web-beta", "monoid-cloud-web-pion-${{ github.sha }}", "run: sh scripts/release-told.sh https://app.monoid.build ${{ vars.CLOUD_MOVED == 'on' && 'https://app.still.fail' || '' }}"],
+  ] as const) {
+    const block = jobBlock(pipeline, name);
+    assert.match(block, /^      id-token: write/m, `${name} has id-token: write`);
+    const deploy = block.indexOf(deployCmd);
+    const upload = block.indexOf(artifactName);
+    const told = block.indexOf(toldCmd);
+    assert.ok(deploy > 0 && upload > deploy && told > upload, `${name}: deploy -> upload artifact -> tell`);
+  }
+  for (const name of Object.keys(PUTS)) {
+    const needs = needsOf(jobBlock(pipeline, name));
+    assert.ok(!needs.includes("static") && !needs.includes("monoid-static"), `${name} does not wait for web-beta`);
+  }
+  const toldScript = readFileSync(new URL("../scripts/release-told.sh", import.meta.url), "utf8");
+  const curls = [...toldScript.matchAll(/\bcurl\b[^\n]*/g)].map((m) => m[0]);
+  assert.equal(curls.length, 2, "release-told.sh has two curl calls");
+  for (const c of curls) assert.match(c, /--connect-timeout 5 --max-time 15/, `bounded curl: ${c}`);
+});
+
+test("changelog: a round with no put waits on both clouds' api/static-fast/static and tells the clouds after its last upload", () => {
+  const block = jobBlock(pipeline, "changelog");
+  assert.match(block, /^      id-token: write/m, "changelog may tell the clouds (release-told.sh's OIDC token)");
+  const needs = needsOf(block);
+  for (const j of ["api", "monoid-api", "static-fast", "monoid-static-fast", "static", "monoid-static"]) {
+    assert.ok(needs.includes(j), `changelog waits on ${j}`);
+  }
+  const put = block.lastIndexOf("run: sh scripts/changelog-put.sh");
+  const told = block.indexOf("run: sh scripts/release-told.sh https://app.still.fail");
+  assert.ok(put > 0 && told > put, "changelog tells the clouds after its last upload");
+});
+
+test("put-*: its part failed, cut or not built, its API or static-fast not out, a branch or a cancelled run: not put", () => {
   for (const [name, p] of Object.entries(PUTS)) {
     for (const part of p.parts) for (const r of ["failure", "cancelled", "skipped"]) assert.equal(evalJob(name, { [part]: r }), false, `${name}: ${part} ${r}`);
     assert.equal(evalJob(name, { api: "failure" }), false, `${name}: api failed`);
-    assert.equal(evalJob(name, { static: "cancelled" }), false, `${name}: static cut`);
+    assert.equal(evalJob(name, { "static-fast": "failure" }), false, `${name}: static-fast failed`);
+    assert.equal(evalJob(name, { "static-fast": "cancelled" }), false, `${name}: static-fast cut`);
+    assert.ok(!needsOf(jobBlock(pipeline, name)).includes("static"), `${name} waits for static, which no native client reads`);
     assert.equal(evalJob(name, { plan: "failure" }), false, `${name}: plan failed`);
     assert.equal(evalJob(name, {}, { ref: "refs/heads/feature" }), false, `${name}: a branch`);
     assert.equal(evalJob(name, {}, { cancelled: true }), false, `${name}: run cancelled`);
