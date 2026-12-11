@@ -6191,6 +6191,7 @@ let words_keys : String =
 "android-misc.updates.installingVersion\u{1e}" +
 "android-misc.updates.latest\u{1e}" +
 "android-misc.updates.mismatch\u{1e}" +
+"android-misc.updates.quarantined\u{1e}" +
 "android-misc.updates.ready\u{1e}" +
 "android-misc.updates.readyAway\u{1e}" +
 "android-misc.updates.readyQuit\u{1e}" +
@@ -11048,6 +11049,7 @@ let en_packed : String =
 "Installing {version}\u{1e}" +
 "Up to date\u{1e}" +
 "The downloaded update failed verification (it doesn't match the release). Try again later.\u{1e}" +
+"This version didn't start properly after it was last installed, so the app went back to the current version. Update again once the next version is out.\u{1e}" +
 "Restart to update to {version}\u{1e}" +
 "{from} → {to} downloaded. Installs by itself once you've been away from {app} for a while\u{1e}" +
 "{from} → {to} downloaded. Installs when you quit {app}\u{1e}" +
@@ -15893,6 +15895,7 @@ let ja_packed : String =
 "{version} をインストール中\u{1e}" +
 "最新です\u{1e}" +
 "ダウンロードした更新の検証に失敗しました（リリースと一致しません）。しばらくしてからもう一度お試しください。\u{1e}" +
+"このバージョンは前回のインストール後に正常に起動できなかったため、現在のバージョンに戻しました。次のバージョンが公開されてから更新してください。\u{1e}" +
 "再起動して {version} にアップデート\u{1e}" +
 "{from} → {to} をダウンロード済み。しばらく {app} を離れると自動でインストールされます\u{1e}" +
 "{from} → {to} をダウンロード済み。{app} の終了時に自動でインストールされます\u{1e}" +
@@ -20738,6 +20741,7 @@ let ko_packed : String =
 "{version} 설치 중\u{1e}" +
 "최신 버전\u{1e}" +
 "다운로드한 업데이트의 검증에 실패했습니다(릴리스와 일치하지 않음). 잠시 후 다시 시도하세요.\u{1e}" +
+"이 버전은 지난번 설치 후 정상적으로 시작되지 않아 현재 버전으로 되돌렸습니다. 다음 버전이 나오면 다시 업데이트하세요.\u{1e}" +
 "재시작하여 {version} 버전으로 업데이트\u{1e}" +
 "{from} → {to} 다운로드됨. 잠시 {app} 앱을 비워 두면 자동으로 설치됩니다\u{1e}" +
 "{from} → {to} 다운로드됨. {app} 종료 시 자동으로 설치됩니다\u{1e}" +
@@ -25583,6 +25587,7 @@ let zh_packed : String =
 "正在安装 {version}\u{1e}" +
 "已是最新\u{1e}" +
 "下载的更新包校验失败（与发布的版本不一致），请稍后重试\u{1e}" +
+"这个版本上次安装后没能正常启动，已退回当前版本。等下一个版本发布后再更新\u{1e}" +
 "重启以更新到 {version}\u{1e}" +
 "{from} → {to} 已下载，离开 {app} 一段时间后自动安装\u{1e}" +
 "{from} → {to} 已下载，退出 {app} 时自动安装\u{1e}" +
@@ -30428,6 +30433,7 @@ let zh_tw_packed : String =
 "正在安裝 {version}\u{1e}" +
 "已是最新\u{1e}" +
 "下載的更新包驗證失敗（與發布的版本不一致），請稍後重試\u{1e}" +
+"這個版本上次安裝後沒能正常啟動，已退回目前版本。等下一個版本發布後再更新\u{1e}" +
 "重新啟動以更新到 {version}\u{1e}" +
 "{from} → {to} 已下載，離開 {app} 一段時間後自動安裝\u{1e}" +
 "{from} → {to} 已下載，結束 {app} 時自動安裝\u{1e}" +
