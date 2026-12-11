@@ -239,9 +239,10 @@ pub fn json_stringify(j : Json) -> String {
   sb.to_string()
 }
 
-/// Whether a number's kept text says the double `d` it was read as: an integer literal past 2^53 - 1 says it only if
-/// it is that double's integer (2^53 + 1 reads as 2^53 and is another number); every other text (a fraction, an
-/// exponent, a safe integer, `-0`) is that double as JavaScript compares numbers.
+/// Whether a number's kept text says exactly the double `d` it was read as. A fraction, an exponent and any number
+/// within 2^53 - 1 do: it is that double as JavaScript compares numbers. An integer literal past 2^53 - 1 does only
+/// if it is that double's integer: `9007199254740993` reads as 2^53 and is another number. Past Int64, only -2^63
+/// and 2^63 are read here (both exact doubles); a longer literal says no double exactly.
 fn json_num_text_is(text : String, d : Double) -> Bool {
   if d >= JSON_SAFE_INT_MIN_F64 && d <= JSON_SAFE_INT_MAX_F64 {
     return true
@@ -249,8 +250,14 @@ fn json_num_text_is(text : String, d : Double) -> Bool {
   if text.contains(".") || text.contains("e") || text.contains("E") {
     return true
   }
+  if text == "-9223372036854775808" {
+    return d == -9223372036854775808.0
+  }
+  if text == "9223372036854775808" {
+    return d == 9223372036854775808.0
+  }
   match parse_int64_str(text) {
-    Some(v) => d > -9223372036854775808.0 && d < 9223372036854775807.0 && v == d.to_int64()
+    Some(v) => v.to_string() == text && d > -9223372036854775808.0 && d < 9223372036854775808.0 && v == d.to_int64()
     None => false
   }
 }
@@ -269,13 +276,21 @@ pub fn json_eq(a : Json, b : Json) -> Bool {
     }
     Json::Num(x, rx) =>
     match b {
+      // (equal as JavaScript compares numbers, so `1`, `1.0` and `1e0` are one number and `-0` is `0`; past 2^53 - 1
+      // an integer's text must say its double too, or it is another number)
       Json::Num(y, ry) =>
-      if rx.length() > 0 && ry.length() > 0 {
-        rx == ry
-      } else if rx.length() > 0 || ry.length() > 0 {
-        x == y && json_num_text_is(if rx.length() > 0 { rx } else { ry }, x)
+      if x != y {
+        false
+      } else if x >= JSON_SAFE_INT_MIN_F64 && x <= JSON_SAFE_INT_MAX_F64 {
+        true
+      } else if rx.length() > 0 && ry.length() > 0 {
+        rx == ry || (json_num_text_is(rx, x) && json_num_text_is(ry, y))
+      } else if rx.length() > 0 {
+        json_num_text_is(rx, x)
+      } else if ry.length() > 0 {
+        json_num_text_is(ry, y)
       } else {
-        x == y
+        true
       }
       _ => false
     }

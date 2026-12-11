@@ -535,7 +535,7 @@ fn form_encode_json(params : base_codec::Json) -> String {
       for pair in fs {
         let v = match pair.1 {
           Str(s) => s
-          Num(_, repr) => repr
+          Num(n, repr) => base_codec::json_num_repr(n, repr)
           Bool(b) => if b { "true" } else { "false" }
           Null => continue
           other => base_codec::json_stringify(other)

@@ -476,5 +476,26 @@ test "json_int, json_int64, json_num_repr, and json_eq boundary precision" {
   jn_assert(json_eq(json_int64(9007199254740992L), json_num(9007199254740992.0)), "2^53 text == its double")
   jn_assert(json_eq(jn_must_parse("1.0"), json_int(1)) && json_eq(jn_must_parse("1e5"), json_num(100000.0)), "a fraction or exponent == its double")
   jn_assert(json_eq(jn_must_parse("0.5"), json_num(0.5)) && !json_eq(jn_must_parse("0.5"), json_num(0.25)), "decimal text == its double alone")
+  // One number however it is written, each pair both ways: `1`, `1.0`, `1e0`; `-0`, `0`, `0.0`.
+  for group in [["1", "1.0", "1e0", "10e-1"], ["-0", "0", "0.0", "-0.0"]] {
+    for a in group {
+      for b in group {
+        jn_assert(json_eq(jn_must_parse(a), jn_must_parse(b)), "one number: " + a + " == " + b)
+      }
+    }
+  }
+  jn_assert(json_eq(jn_must_parse("1e0"), json_int(1)) && json_eq(json_num(-0.0), json_int(0)), "kept text == built number")
+  // Past Int64: -2^63 and 2^63 are exact doubles; Int64::MAX reads as 2^63 and is another number; a longer literal is none.
+  let min63 = jn_must_parse("-9223372036854775808")
+  let max64 = jn_must_parse("9223372036854775807")
+  let two63 = jn_must_parse("9223372036854775808")
+  jn_assert(json_eq(min63, json_num(-9223372036854775808.0)) && json_eq(json_num(-9223372036854775808.0), min63), "-2^63 == its double")
+  jn_assert(json_eq(two63, json_num(9223372036854775808.0)) && json_eq(json_num(9223372036854775808.0), two63), "2^63 == its double")
+  jn_assert(!json_eq(max64, json_num(9223372036854775808.0)) && !json_eq(json_num(9223372036854775808.0), max64), "Int64::MAX != 2^63")
+  jn_assert(!json_eq(max64, two63) && !json_eq(two63, max64), "Int64::MAX != 2^63, both texts")
+  jn_assert(json_eq(json_int64(9223372036854775807L), max64), "Int64::MAX built == read")
+  let huge = jn_must_parse("18446744073709551617")
+  jn_assert(!json_eq(huge, json_num(18446744073709551616.0)) && !json_eq(json_num(18446744073709551616.0), huge), "past u64 says no double")
+  jn_assert(json_eq(huge, jn_must_parse("18446744073709551617")), "past u64 == its own text")
   jn_assert(json_eq(json_int64(9007199254740993L), jn_must_parse("9007199254740993")), "2^53+1 eq")
 }
