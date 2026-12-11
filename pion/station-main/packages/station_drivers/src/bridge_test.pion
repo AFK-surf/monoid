@@ -230,6 +230,7 @@ test "bridge: dsh launch spec (pi-ai + deepseek routes), effort, patch yaml, and
   b2b_true(station_common::str_contains(yaml, "\"reasoning\":\"high\""), "dsh reasoning")
   b2b_true(station_common::str_contains(yaml, "\"reasoningEfforts\""), "dsh reasoningEfforts")
   b2b_true(station_common::str_contains(yaml, "\"supportsDeveloperRole\":false"), "dsh compat")
+  b2b_true(station_common::str_contains(yaml, "\"retryPolicy\":{\"mode\":\"normal\",\"retryableCodes\":[\"EMPTY_RESPONSE\",\"MALFORMED_RESPONSE\",\"RATE_LIMIT\",\"SERVER\",\"STREAM_CLOSED\",\"TIMEOUT\",\"TRANSPORT\"]}"), "dsh pi retryPolicy")
   b2b_true(!station_common::str_contains(yaml, "{{rules}}"), "dsh breaks {{")
   let setup = match spec_pi.setup_json {
     Some(s) => s
@@ -269,6 +270,7 @@ test "bridge: dsh launch spec (pi-ai + deepseek routes), effort, patch yaml, and
   }
   b2b_true(station_common::str_contains(yaml_ds, "\"reasoningEffort\":\"high\""), "dsh deepseek effort")
   b2b_true(station_common::str_contains(yaml_ds, "\"deepseek-reasoner\""), "dsh deepseek model")
+  b2b_true(station_common::str_contains(yaml_ds, "\"retryPolicy\":{\"mode\":\"normal\",\"retryableCodes\":[\"EMPTY_RESPONSE\",\"MALFORMED_RESPONSE\",\"RATE_LIMIT\",\"SERVER\",\"STREAM_CLOSED\",\"TIMEOUT\",\"TRANSPORT\"]}"), "dsh deepseek retryPolicy")
 }
 
 test "bridge: pi launch spec, provider cost/input, opening_meta, and RPC wire frames" {
