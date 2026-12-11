@@ -2,7 +2,22 @@ name: pion-updater
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
+    paths:
+      - "pion/updater/**"
+      - "pion/base/**"
+      - "pion/station/TOOLCHAIN"
+      - "pion/station/scripts/ensure-pionc.sh"
+      - "shared/release-keys.ts"
+      - "shared/release-signed.ts"
+      - "scripts/release-sign.ts"
+      - "scripts/mac-feeds.sh"
+      - "pion/app/linux/install.sh"
+      - ".github/workflows/pion-updater.yml"
+      - ".github/actions/pion-cas/**"
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "pion/updater/**"
       - "pion/base/**"
@@ -18,7 +33,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: pion-updater-${{ github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('pion-updater-pr-{0}', github.event.pull_request.number) || format('pion-updater-{0}', github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -26,6 +41,7 @@ permissions:
 
 jobs:
   linux-and-cross:
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -160,6 +176,7 @@ jobs:
           fi
 
   macos:
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: macos-26
     timeout-minutes: 3
     steps:

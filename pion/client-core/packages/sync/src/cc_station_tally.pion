@@ -355,24 +355,21 @@ pub fn ClientCore::station_tally_refresh(
       false
     }))
   }
-  // (a new chat's page and a model control read the stations, their non-volatile overviews and the lock: `choose.ts`;
-  // the chats where which changed is not known read it whole, `chat_tally_refresh`)
-  if !t.all_dirty {
-    if s.stations_broad || s.lock {
-      all("newChat")
-    } else if overviews.length() > 0 {
-      out.push(ChatRefresh::Topic("newChat", fn(topic : protocol::Topic) -> Bool {
-        let sc = topic_text(topic, "scope")
-        let eff_ws = if sc.length() > 0 { sc } else { self.workspace }
-        for ev in overviews {
-          let ev_ws = self.membership.station_workspace(ev.0, fallback_ws=self.workspace)
-          if (ev_ws.length() == 0 || eff_ws == ev_ws) && overview_changes_new_chat(ev.1, delta=ev.2) {
-            return true
-          }
+  // (a new chat's page and a model control read the stations, their non-volatile overviews and the lock: `choose.ts`)
+  if s.stations_broad || s.lock {
+    all("newChat")
+  } else if overviews.length() > 0 {
+    out.push(ChatRefresh::Topic("newChat", fn(topic : protocol::Topic) -> Bool {
+      let sc = topic_text(topic, "scope")
+      let eff_ws = if sc.length() > 0 { sc } else { self.workspace }
+      for ev in overviews {
+        let ev_ws = self.membership.station_workspace(ev.0, fallback_ws=self.workspace)
+        if (ev_ws.length() == 0 || eff_ws == ev_ws) && overview_changes_new_chat(ev.1, delta=ev.2, read=self.new_chat_read(eff_ws, ev.0)) {
+          return true
         }
-        false
-      }))
-    }
+      }
+      false
+    }))
   }
   // (a chat's control reads its chat's row (one chat changed is enough, `chat_tally_refresh`) and non-volatile overview
   // fields: volatile ticks stay isolated)

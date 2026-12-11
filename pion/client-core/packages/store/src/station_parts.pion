@@ -41,7 +41,7 @@ fn part_of(column : String, j : String) -> String {
     "    END"
     "profiles" =>
     "CASE WHEN json_type(" + j + ", '$.profiles') = 'array'\n" +
-    "    THEN json((SELECT json_group_object(p.value ->> '$.id', p.value) FROM json_each(" + j + ", '$.profiles') AS p\n" +
+    "    THEN json((SELECT json_group_object(p.value ->> '$.id', json(p.value)) FROM json_each(" + j + ", '$.profiles') AS p\n" +
     "      WHERE p.type = 'object' AND json_type(p.value, '$.id') = 'text'))\n" +
     "    ELSE json_object() END"
     "formerly" =>
@@ -281,17 +281,17 @@ pub fn station_view_part(db : sql::Sql, station : String, column : String, profi
   }
 }
 
-/// The ids of what a station's overview says it can update (`updates[].id`, each as `{ id }`), read alone: as much
-/// whatever else the overview holds.
-pub fn station_update_ids(db : sql::Sql, station : String) -> base_codec::Json {
-  let q = "SELECT json_group_array(json_object('id', u.value -> '$.id')) FROM station AS st, json_each(st.json, '$.updates') AS u WHERE st.address = ?1 AND st.kind = 'overview' AND json_valid(st.json) AND json_type(st.json, '$.updates') = 'array' AND u.type = 'object' AND json_type(u.value, '$.id') = 'text'"
+/// The overview fields `fm_ultra_entries` reads (`updates[].id` as `{ id }`, and `ultraRuntimes`), read alone in one
+/// query: as much whatever else the overview holds.
+pub fn station_ultra_overview(db : sql::Sql, station : String) -> base_codec::Json {
+  let q = "SELECT json_object('updates', CASE WHEN json_type(st.json, '$.updates') = 'array' THEN json((SELECT json_group_array(json_object('id', u.value -> '$.id')) FROM json_each(st.json, '$.updates') AS u WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text')) ELSE json_array() END, 'ultraRuntimes', CASE WHEN json_type(st.json, '$.ultraRuntimes') = 'array' THEN json((SELECT json_group_array(r.value) FROM json_each(st.json, '$.ultraRuntimes') AS r WHERE r.type = 'text')) ELSE json_array() END) FROM station AS st WHERE st.address = ?1 AND st.kind = 'overview' AND json_valid(st.json)"
   match db.all(q, params=[base_codec::json_str(station)]) {
     sql::SqlResult::Ok(rows) if rows.length() > 0 =>
     match base_codec::json_parse(sql::col_text(rows[0], 0)) {
       base_codec::JsonParseResult::Ok(v) => v
-      _ => base_codec::json_arr([])
+      _ => base_codec::json_obj([])
     }
-    _ => base_codec::json_arr([])
+    _ => base_codec::json_obj([])
   }
 }
 

@@ -561,51 +561,35 @@ fn ClientCore::call_direct_profile_login_op(
   if ops_request(call_name, enriched) is OpResult::Unknown {
     return self.router.handle(req)
   }
-  self.perform_asked(id, call_name, params, enriched)
+  self.perform_asked(id, call_name, enriched)
   None
 }
 
-/// A station write a person asked (`call_name` with `params` as asked, `sent` as it goes), answered to call `id` as its
-/// station answers it: on the `doing` topic from now until then, as every write the TypeScript core is asked is
-/// (`core.ts` `#call`, `calls.ts` `counts`): what pages show as under way (a spinner, 正在查询额度) and, refused, why,
-/// for `FAILED_SHOWN_MS`. A read or a quiet write (`doing_quiet`) is not on it.
-fn ClientCore::perform_asked(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json, sent : base_codec::Json) -> Unit {
-  let counted = !doing_quiet(call_name) &&
-  (match ops_request(call_name, sent) {
-    OpResult::Ok(r) => r.method != "GET"
-    _ => false
-  })
-  let epoch = self.account_epoch
-  let doing = if counted {
-    let started = self.doing.start(call_name, params, self.choose_now())
-    self.push_topic_changes("doing")
-    Some(started)
-  } else {
-    None
-  }
-  self.choose_perform_k(call_name, sent, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    match doing {
-      Some(entry) => if self.account_epoch == epoch {
-        match r {
-          Ok(_) => self.doing.end(entry)
-          Err(e) => {
-            self.doing.fail(entry, e.message)
-            // timer: a failed write stays on the doing topic for FAILED_SHOWN_MS.
-            self.rt.after(doing_failed_shown_ms(), fn() -> Unit {
-              if self.account_epoch == epoch && self.doing.get(entry).is_some() {
-                self.doing.end(entry)
-                self.push_topic_changes("doing")
-              }
-            })
-          }
-        }
-        self.push_topic_changes("doing")
+/// A station write a person asked (`call_name`, `sent` as it goes), answered to call `id` as its
+/// station answers it; under way on `doing` meanwhile as its call is (`cc_call_doing.pion`). An idempotent ask asked
+/// again while the same is on its way (`CoalesceByTarget`: an account's allowance or check read again) is not sent
+/// again: it waits on that one and is answered as it is.
+fn ClientCore::perform_asked(self : ClientCore, id : Int64, call_name : String, sent : base_codec::Json) -> Unit {
+  match call_concurrency_policy(call_name) {
+    CallConcurrencyPolicy::CoalesceByTarget => {
+      let key = self.coalesce_key(call_name, sent)
+      if self.coalesce_join(key, id) {
+        return
       }
-      None => ()
+      let run = match self.coalesced_asks.get(key) {
+        Some(r) => r
+        None => return
+      }
+      self.choose_perform_k(call_name, sent, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        self.coalesce_settle(key, run, r)
+      })
     }
-    match r {
-      Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None))
-      Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
-    }
-  })
+    CallConcurrencyPolicy::Normal =>
+    self.choose_perform_k(call_name, sent, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      match r {
+        Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None))
+        Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+      }
+    })
+  }
 }

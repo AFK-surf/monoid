@@ -88,13 +88,43 @@ pub struct PcState {
   /// The workspaces whose view, written whole, did not read back as written (a database that does not keep what this
   /// core writes of them): never made again in this run, so no making and the pages it tells drive each other round.
   unkept : Map[String, Bool]
+  /// Each workspace's kept profiles as last parsed here, by its station and id (`pc_row_key`): its JSON read and made
+  /// again only where its `sum` moved, so an account counted again parses only those of its members that changed
+  /// (`pc_parsed_of`). A workspace's let go of whole (`PcState::forget_parsed`).
+  parsed : Map[String, Map[String, PcParsed]]
+  /// How many kept profiles' JSON was parsed in this run.
+  mut parses : Int
+}
+
+/// A kept profile as parsed (`p`) of what it was (`sum`), and the row the list makes of it in language `lang` (`row`,
+/// made as it is first asked). In memory alone: let go of as its profile is let go of, as the workspace's kept accounts
+/// are let go of, at an authorization boundary of the workspace (`cc_wire.pion`), as the workspace is dropped and with
+/// the account (`PcState::forget_parsed`, `PcState::clear`).
+struct PcParsed {
+  sum : String
+  p : base_codec::Json
+  mut lang : String
+  mut row : Option[base_codec::Json]
 }
 
 pub fn PcState::new() -> PcState {
-  PcState::{ rosters: Map::new(), scheduled: Map::new(), building: Map::new(), built: Map::new(), moved: Map::new(), gen: 0L, made: 0L, whole: Map::new(), unkept: Map::new() }
+  PcState::{
+    rosters: Map::new(),
+    scheduled: Map::new(),
+    building: Map::new(),
+    built: Map::new(),
+    moved: Map::new(),
+    gen: 0L,
+    made: 0L,
+    whole: Map::new(),
+    unkept: Map::new(),
+    parsed: Map::new(),
+    parses: 0,
+  }
 }
 
 fn PcState::clear(self : PcState) -> Unit {
+  self.parsed.clear()
   self.whole.clear()
   self.unkept.clear()
   self.made = self.made + 1L
@@ -107,6 +137,94 @@ fn PcState::clear(self : PcState) -> Unit {
 
 fn ClientCore::pc_stamp(self : ClientCore, ws : String) -> String {
   self.db.table_generation("workspace").to_string() + "/" + self.auth.workspace_auth_gen(ws).to_string() + "/" + (if self.can_read_workspace(ws) { "1" } else { "0" })
+}
+
+/// The profiles of workspace `ws` as parsed here let go of.
+fn PcState::forget_parsed(self : PcState, ws : String) -> Unit {
+  self.parsed.remove(ws)
+}
+
+/// Every workspace's profiles as parsed here let go of.
+fn PcState::forget_parsed_all(self : PcState) -> Unit {
+  self.parsed.clear()
+}
+
+/// Profile `pid` of station `address` as parsed here, none where it is not.
+fn PcState::parsed_get(self : PcState, ws : String, address : String, pid : String) -> Option[PcParsed] {
+  match self.parsed.get(ws) {
+    Some(m) => m.get(pc_row_key(address, pid))
+    None => None
+  }
+}
+
+fn PcState::parsed_drop(self : PcState, ws : String, address : String, pid : String) -> Unit {
+  match self.parsed.get(ws) {
+    Some(m) => m.remove(pc_row_key(address, pid))
+    None => ()
+  }
+}
+
+/// Profile `r` of workspace `ws` as parsed: held where its `sum` is as it was parsed, else parsed of its JSON (in hand
+/// where it was just written, else read).
+fn ClientCore::pc_parsed_row(self : ClientCore, ws : String, r : store::PcProfileRow) -> sql::SqlResult[PcParsed] {
+  match self.pc.parsed_get(ws, r.address, r.pid) {
+    Some(x) => if x.sum == r.sum { return sql::SqlResult::Ok(x) }
+    None => ()
+  }
+  let raw = match r.raw {
+    Some(x) => x
+    None =>
+    match store::pc_profile_raw(self.db, r.address, r.pid) {
+      sql::SqlResult::Ok(Some(x)) => x
+      // (read just now beside the rest of the row: one gone between is not as kept, and nothing is held of it)
+      sql::SqlResult::Ok(None) => return sql::SqlResult::Err(shell::ShellError::{ message: "pc_profile: " + pc_row_key(r.address, r.pid) + " not kept" })
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  sql::SqlResult::Ok(self.pc_parsed_of(ws, r.address, r.pid, r.sum, raw))
+}
+
+/// Profile `pid` of station `address`, of what it was (`sum`), as parsed: `raw`, its kept JSON, parsed only where it is
+/// not held so.
+fn ClientCore::pc_parsed_of(self : ClientCore, ws : String, address : String, pid : String, sum : String, raw : String) -> PcParsed {
+  match self.pc.parsed_get(ws, address, pid) {
+    Some(x) => if x.sum == sum { return x }
+    None => ()
+  }
+  self.pc.parses = self.pc.parses + 1
+  let x = PcParsed::{ sum, p: pc_parse(raw), lang: "", row: None }
+  let m = match self.pc.parsed.get(ws) {
+    Some(m) => m
+    None => {
+      let m : Map[String, PcParsed] = Map::new()
+      self.pc.parsed.set(ws, m)
+      m
+    }
+  }
+  m.set(pc_row_key(address, pid), x)
+  x
+}
+
+/// The row the list makes of profile `x` (`profile_kept`'s `listed`), in this core's language: made once a language.
+fn ClientCore::pc_parsed_listed(self : ClientCore, x : PcParsed) -> base_codec::Json {
+  match x.row {
+    Some(r) => if x.lang == self.lang { return r }
+    None => ()
+  }
+  let row = pc_listed_row(x.p, self.lang)
+  x.lang = self.lang
+  x.row = Some(row)
+  row
+}
+
+/// Profile `p`'s row as the list makes it (`profile_kept`'s `listed`, or the profile shown where it has none).
+fn pc_listed_row(p : base_codec::Json, lang : String) -> base_codec::Json {
+  let row = present::cj_at(present::profile_kept(p, lang), "listed")
+  if present::cj_is_obj(row) {
+    row
+  } else {
+    present::present_profile(p, lang)
+  }
 }
 
 /// The workspace's roster as this core may read it now, made again only as the workspace's record or its
@@ -293,6 +411,7 @@ fn ClientCore::pc_materialize(self : ClientCore, b : sql::Burst, ws : String, ro
         None => ()
       }
       t.gone.push((r.address, r.pid))
+      self.pc.parsed_drop(ws, r.address, r.pid)
       match store::pc_drop_profile(b, r.address, r.pid) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
@@ -334,11 +453,12 @@ fn ClientCore::pc_materialize(self : ClientCore, b : sql::Burst, ws : String, ro
     }
     if !same {
       // (what is kept of it made only where it is written)
+      let raw = base_codec::json_stringify(pc_share_cut(pc_profile_fields(p)))
       let row = store::PcProfileRow::{
         address,
         pid,
         at: i,
-        raw: base_codec::json_stringify(pc_share_cut(pc_profile_fields(p))),
+        raw: Some(raw),
         sum,
         share_id: if present::cj_is_obj(share) { present::cj_string(share, "id") } else { None },
         share_host: if present::cj_is_obj(share) { present::cj_text(share, "host") } else { None },
@@ -354,7 +474,7 @@ fn ClientCore::pc_materialize(self : ClientCore, b : sql::Burst, ws : String, ro
       }
       t.rows.push(row)
       t.changed = true
-      match store::pc_put_profile(b, ws, row) {
+      match store::pc_put_profile(b, ws, row, raw) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
@@ -379,6 +499,7 @@ fn ClientCore::pc_materialize(self : ClientCore, b : sql::Burst, ws : String, ro
       }
       t.gone.push((r.address, r.pid))
       t.changed = true
+      self.pc.parsed_drop(ws, r.address, r.pid)
       match store::pc_drop_profile(b, r.address, r.pid) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
@@ -562,15 +683,15 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
       None => ()
     }
   }
-  let parsed : Map[String, base_codec::Json] = Map::new()
+  // (each parsed once, and only where it changed since it was last: `pc_parsed_row`; a read of its JSON that failed
+  // fails the making, its transaction rolled back)
+  let failed : Array[shell::ShellError] = []
   let parse_of = fn(r : store::PcProfileRow) -> base_codec::Json {
-    let k = pc_row_key(r.address, r.pid)
-    match parsed.get(k) {
-      Some(j) => j
-      None => {
-        let j = pc_parse(r.raw)
-        parsed.set(k, j)
-        j
+    match self.pc_parsed_row(ws, r) {
+      sql::SqlResult::Ok(x) => x.p
+      sql::SqlResult::Err(e) => {
+        failed.push(e)
+        base_codec::Json::Null
       }
     }
   }
@@ -605,6 +726,9 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
     }
     let sorted = pc_sort_placed(ins)
     identities.set(sh, present::account_share_of(sorted))
+  }
+  if failed.length() > 0 {
+    return sql::SqlResult::Err(failed[0])
   }
   let seen : Map[String, Bool] = Map::new()
   let keys : Array[String] = []
@@ -679,6 +803,9 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
       }
     }
   }
+  if failed.length() > 0 {
+    return sql::SqlResult::Err(failed[0])
+  }
   for k in keys {
     match self.pc_account_again(b, ws, roster, k) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -707,25 +834,28 @@ fn pc_sort_placed(xs : Array[(Int, Int, base_codec::Json)]) -> Array[base_codec:
   out
 }
 
-/// All of an account's members, in the workspace's order (page after page).
-fn ClientCore::pc_all_members(self : ClientCore, ws : String, key : String) -> sql::SqlResult[Array[store::PcMember]] {
+/// All of an account's members, in the workspace's order (page after page), and what each one's profile was as kept
+/// (its `sum`, none where it is not kept).
+fn ClientCore::pc_all_members(self : ClientCore, ws : String, key : String) -> sql::SqlResult[(Array[store::PcMember], Array[Option[String]])] {
   let out : Array[store::PcMember] = []
+  let sums : Array[Option[String]] = []
   let mut after : Option[(Int, String, String)] = None
   while true {
-    let page = match store::pc_members_page(self.db, ws, key, after, store::PC_PAGE_MOST) {
+    let page = match store::pc_members_sums_page(self.db, ws, key, after, store::PC_PAGE_MOST) {
       sql::SqlResult::Ok(p) => p
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
-    for m in page {
-      out.push(m)
+    for x in page {
+      out.push(x.0)
+      sums.push(x.1)
     }
     if page.length() < store::PC_PAGE_MOST {
       break
     }
-    let last = page[page.length() - 1]
+    let last = page[page.length() - 1].0
     after = Some((last.ord, last.address, last.pid))
   }
-  sql::SqlResult::Ok(out)
+  sql::SqlResult::Ok((out, sums))
 }
 
 /// The host station of a profile's share, of the roster, as `present`'s accounts read it (where it borrows).
@@ -747,7 +877,7 @@ fn ClientCore::pc_host_station(self : ClientCore, roster : PcRoster, p : base_co
 /// Account `key` counted again, in `b`: its members, those that own it, which stands for it (`rank`'s first best) and
 /// its host's member; each member told how many of the account its station has. Gone where it has no member.
 fn ClientCore::pc_account_again(self : ClientCore, b : sql::Burst, ws : String, roster : PcRoster, key : String) -> sql::SqlResult[Unit] {
-  let members = match self.pc_all_members(ws, key) {
+  let (members, sums) = match self.pc_all_members(ws, key) {
     sql::SqlResult::Ok(m) => m
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
@@ -777,7 +907,7 @@ fn ClientCore::pc_account_again(self : ClientCore, b : sql::Burst, ws : String, 
   }
   // (the account's item as the list makes it of its members' rows: which stands for it, its place in the list's
   // order and whether it needs a look, of what its stations said, never of what is being put of it)
-  let (stations, list) = match self.pc_account_list(roster, members, false) {
+  let (stations, list) = match self.pc_account_list(roster, members, false, ws=ws, sums=sums) {
     Ok(x) => x
     Err(e) => return sql::SqlResult::Err(e)
   }
@@ -828,6 +958,12 @@ fn ClientCore::pc_account_again(self : ClientCore, b : sql::Burst, ws : String, 
     look: present::cj_true(item, "look"),
     seed: base_codec::json_stringify(seed),
   }
+  // (kept so already, as most are where a member's quota alone moved: not written again)
+  match store::pc_account_same(self.db, ws, a) {
+    sql::SqlResult::Ok(true) => return sql::SqlResult::Ok(())
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
   match store::pc_put_account(b, ws, a) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     _ => sql::SqlResult::Ok(())
@@ -836,8 +972,10 @@ fn ClientCore::pc_account_again(self : ClientCore, b : sql::Burst, ws : String, 
 
 /// An account's members as the list makes its item of them (`profile_rows_part`): each its row (`profile_kept`'s
 /// `listed`) beside its station, its head its overview; and the stations they name (theirs, their shares' hosts).
-/// `shown`: what is being put of them shown over them.
-fn ClientCore::pc_account_list(self : ClientCore, roster : PcRoster, members : Array[store::PcMember], shown : Bool) -> Result[(Array[present::ProfilesStation], Array[(present::ProfilesStation, base_codec::Json)]), shell::ShellError] {
+/// `shown`: what is being put of them shown over them. `sums`: what each member's profile of workspace `ws` was as kept (`pc_all_members`),
+/// where it is known: its JSON read and parsed, and its row made, only where that moved since it was last
+/// (`pc_parsed_of`), so counting an account again costs what of it changed, never every member of it.
+fn ClientCore::pc_account_list(self : ClientCore, roster : PcRoster, members : Array[store::PcMember], shown : Bool, ws : String = "", sums : Array[Option[String]] = []) -> Result[(Array[present::ProfilesStation], Array[(present::ProfilesStation, base_codec::Json)]), shell::ShellError] {
   let by : Map[String, present::ProfilesStation] = Map::new()
   let stations : Array[present::ProfilesStation] = []
   let station_of = fn(rs : PcRosterStation) -> Result[present::ProfilesStation, shell::ShellError] {
@@ -856,23 +994,47 @@ fn ClientCore::pc_account_list(self : ClientCore, roster : PcRoster, members : A
     Ok(x)
   }
   let list : Array[(present::ProfilesStation, base_codec::Json)] = []
-  for m in members {
+  let known = !shown && ws.length() > 0 && sums.length() == members.length()
+  for i in 0..<members.length() {
+    let m = members[i]
     let rs = match pd_roster_at(roster, m.address) {
       Some(x) => x
       None => continue
     }
-    let raw = match store::pc_profile_raw(self.db, m.address, m.pid) {
-      sql::SqlResult::Ok(Some(r)) => pc_parse(r)
-      sql::SqlResult::Ok(None) => continue
-      sql::SqlResult::Err(e) => return Err(e)
+    let (p, row) = if known {
+      // (its profile not kept: as its JSON read of none)
+      let sum = match sums[i] {
+        Some(x) => x
+        None => continue
+      }
+      let held = match self.pc.parsed_get(ws, m.address, m.pid) {
+        Some(x) => if x.sum == sum { Some(x) } else { None }
+        None => None
+      }
+      let x = match held {
+        Some(x) => x
+        None =>
+        match store::pc_profile_raw(self.db, m.address, m.pid) {
+          sql::SqlResult::Ok(Some(r)) => self.pc_parsed_of(ws, m.address, m.pid, sum, r)
+          sql::SqlResult::Ok(None) => continue
+          sql::SqlResult::Err(e) => return Err(e)
+        }
+      }
+      (x.p, self.pc_parsed_listed(x))
+    } else {
+      let raw = match store::pc_profile_raw(self.db, m.address, m.pid) {
+        sql::SqlResult::Ok(Some(r)) => pc_parse(r)
+        sql::SqlResult::Ok(None) => continue
+        sql::SqlResult::Err(e) => return Err(e)
+      }
+      let p = if shown { self.profile_shown(m.address, raw) } else { raw }
+      (p, pc_listed_row(p, self.lang))
     }
-    let p = if shown { self.profile_shown(m.address, raw) } else { raw }
-    let row = present::cj_at(present::profile_kept(p, self.lang), "listed")
     let s = match station_of(rs) {
       Ok(x) => x
       Err(e) => return Err(e)
     }
-    list.push((s, if present::cj_is_obj(row) { row } else { present::present_profile(p, self.lang) }))
+    list.push((s, row))
     match present::cj_text(present::cj_at(p, "share"), "host") {
       Some(h) =>
       match pd_roster_id(roster, h) {
@@ -1059,6 +1221,7 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
   }
   let b = sql::Burst::new(self.db)
   if whole_again {
+    self.pc.forget_parsed(ws)
     match store::pc_forget_ws(b, ws) {
       sql::SqlResult::Err(_) => {
         b.rollback()
@@ -1075,8 +1238,6 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
         _ => ()
       }
     }
-    self.pc.building.set(ws, roster.sig)
-    self.pc.built.remove(ws)
   }
   let dirty = match store::pc_dirty_of(self.db, ws, PC_SETTLE_STATIONS) {
     sql::SqlResult::Ok(d) => d
@@ -1102,9 +1263,13 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
       _ => ()
     }
   }
+  // (from here a making rolled back, or whose commit fails, lets go of all the workspace's profiles as parsed: the
+  // regroup held new ones before its commit, and one gone from the overview before the next making is in no row
+  // kept or read again, so nothing else would let it go)
   match self.pc_regroup(b, ws, roster, t) {
     sql::SqlResult::Err(_) => {
       b.rollback()
+      self.pc.forget_parsed(ws)
       return
     }
     _ => ()
@@ -1113,6 +1278,7 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
     sql::SqlResult::Ok(m) => m
     sql::SqlResult::Err(_) => {
       b.rollback()
+      self.pc.forget_parsed(ws)
       return
     }
   }
@@ -1125,14 +1291,24 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
     match store::pc_put_view(b, ws, self.pc.gen, roster.sig) {
       sql::SqlResult::Err(_) => {
         b.rollback()
+        self.pc.forget_parsed(ws)
         return
       }
       _ => ()
     }
   }
   match b.commit() {
-    sql::SqlResult::Err(_) => return
+    sql::SqlResult::Err(_) => {
+      self.pc.forget_parsed(ws)
+      return
+    }
     _ => ()
+  }
+  // (what is being made, and of which roster, said only once committed: a making rolled back leaves it as it stood,
+  // so the next turn makes all again rather than say what is kept of the roster before fresh of this one)
+  if whole_again {
+    self.pc.building.set(ws, roster.sig)
+    self.pc.built.remove(ws)
   }
   // (a making that changed nothing is not counted: the list whole made of what is kept stands, `PwWhole.stamp`)
   if t.changed || write_view {

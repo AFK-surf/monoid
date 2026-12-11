@@ -6,7 +6,7 @@ export const MAX_VALID_FRAME_MS = 60_000;
 const MAX_CLOCK_JUMP_MS = 3_600_000;
 const MAX_BACK_MS = 30_500;
 export const HISTOGRAMS = {
-  first_page: LATENCY, chat_open: LATENCY, chat_send: LATENCY, mesh_connect: LATENCY, mesh_speed: SPEED,
+  first_page: LATENCY, chat_open: LATENCY, chat_send: LATENCY, interaction: LATENCY, mesh_connect: LATENCY, mesh_speed: SPEED,
   first_page_ready: SYNC_LATENCY, back_contact: SYNC_LATENCY, station_open: SYNC_LATENCY,
   look_warm: SYNC_LATENCY, look_cold: SYNC_LATENCY, link_connect: SYNC_LATENCY, link_catch: SYNC_LATENCY,
 };
@@ -20,7 +20,7 @@ export const COUNTS = [
   "looks", "looks_held", "looks_fresh", "looks_left", "looks_brief", "looks_timeout", "looks_frozen",
   "looks_over_3s", "looks_over_10s", "looks_over_30s",
   "link_seldom", "link_presumed_off_recovered", "link_tries", "link_backoff_ms",
-  "bar_slow", "bar_failed", "bar_cut", "client_errors",
+  "bar_slow", "bar_failed", "bar_cut", "client_errors", "interaction_cut", "interaction_cancelled",
   "send_live", "send_failed", "send_timeout", "send_superseded",
   "connect_attempts", "connect_failures", "hedged", "rebound", "route_samples", "station_samples", "station_reconnects",
   "station_open_ok", "station_open_failures", "station_resumed", "station_afresh",
@@ -123,7 +123,7 @@ const PLATFORMS = new Map([
 ]);
 const ERRORS = new Set(["native_crash", "watchdog_hang", "memory_runaway", "metric_hang", "ui_hang", "ui_fault", "core_failed"]);
 const KINDS = new Set([
-  "app.first_page", "app.first_page_ready", "app.fresh", "ui.chat_open", "ui.hang_summary", "bar.switch", "chat.send.e2e",
+  "app.first_page", "app.first_page_ready", "app.fresh", "ui.chat_open", "ui.interaction", "ui.hang_summary", "bar.switch", "chat.send.e2e",
   "client.error", "mesh.connect", "mesh.route", "mesh.race", "mesh.speed",
   "station.connect", "station.reconnect", "station.back", "station.fresh", "station.first_round",
 ]);
@@ -210,6 +210,19 @@ export function extractClientMetrics(
             const ms = n("duration_ms") ?? duration(span);
             if (ms === undefined) continue;
             histogram("chat_open", ms);
+            break;
+          }
+          case "ui.interaction": {
+            // (an interaction that waited for the core, till every wait it began was over: each one, so its spread is
+            // the whole of theirs; one given up is counted, not timed)
+            if (get("cancelled") === true) {
+              count("interaction_cancelled");
+              break;
+            }
+            if (get("cut") === true) count("interaction_cut");
+            const ms = n("duration_ms") ?? duration(span);
+            if (ms === undefined || ms > MAX_CLOCK_JUMP_MS) continue;
+            histogram("interaction", ms);
             break;
           }
           case "app.fresh": {

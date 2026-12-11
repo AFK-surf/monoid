@@ -132,6 +132,14 @@ class PlanPionUiTest(unittest.TestCase):
                 msg=p,
             )
 
+    def test_app_recordings_run_the_contract_too(self) -> None:
+        for p in ("pion/app/e2e/traces/open-chat.trace", "pion/app/e2e/tapes/scroll.trace"):
+            res = plan_paths([p])
+            self.assertTrue(res["client_core_contract"], msg=p)
+            self.assertTrue(res["ui_check"], msg=p)
+            self.assertFalse(res["client_core_test"], msg=p)
+        self.assertFalse(plan_paths(["pion/app/e2e/flows/x.txt"])["client_core_contract"])
+
     def test_station_reads_run_the_fullstack_step_alone(self) -> None:
         # (the station's store and reads the app's full-stack test runs over: that step, nothing of the app's else)
         for p in (
@@ -198,7 +206,7 @@ class PlanPionUiTest(unittest.TestCase):
             # (and the contract job: its stateful parity runs the TypeScript core whole beside the Pion core)
             expected = {k: (k in ("client_core_test", "client_core_contract")) for k in ALL_KEYS}
             self.assertEqual(res, expected, msg=p)
-        for p in ("client/core-ts/test/station-fixture.ts", "client/core-ts/pnpm-lock.yaml", "shared/moved-from.ts", "rules/js/rules.js"):
+        for p in ("client/core-ts/test/station-fixture.ts", "client/core-ts/test/views-rig.ts", "station/test/fixtures/vault-vectors.json", "client/core-ts/pnpm-lock.yaml", "shared/moved-from.ts", "rules/js/rules.js"):
             self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
             self.assertTrue(plan_paths([p])["client_core_contract"], msg=p)
 

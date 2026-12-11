@@ -13,12 +13,12 @@ let personal_note_centred : ui::TextStyle = sf::ask_note.then(ui::text_style(cen
 
 // origin: adb_node.mbt:515:1:33:33
 fn adb_step_head() -> ui::Style {
-  css_kept(0, "row w=Full gap=S2 align=AStart")
+  css_kept("row w=Full gap=S2 align=AStart")
 }
 
 // origin: adb_node.mbt:520:1:38:38
 fn personal_approvers() -> ui::Style {
-  css_kept(1, "w=Full align=ACenter")
+  css_kept("w=Full align=ACenter")
 }
 
 // origin: adb_node.mbt:528:1:40:40
@@ -26,7 +26,7 @@ let personal_approvers_most : Double = 412.0
 
 // origin: adb_node.mbt:525:1:43:43
 fn personal_approvers_card() -> ui::Style {
-  style_kept(2, fn() { ui::css("px=S4 py=S3 gap=S3 radius=Xl bg=Tint").then(ui::style(max_w=.Fixed(personal_approvers_most))) })
+  style_kept("personal_approvers_card", fn() { ui::css("px=S4 py=S3 gap=S3 radius=Xl bg=Tint").then(ui::style(max_w=.Fixed(personal_approvers_most))) })
 }
 
 // origin: adb_node.mbt:532:1:34:34
@@ -34,12 +34,12 @@ let personal_join_gap : Double = 12.0
 
 // origin: adb_node.mbt:538:1:37:37
 fn personal_checking() -> ui::Style {
-  css_kept(1, "w=Full align=ACenter")
+  css_kept("w=Full align=ACenter")
 }
 
 // origin: adb_node.mbt:542:1:41:41
 fn personal_checking_row() -> ui::Style {
-  css_kept(3, "row gap=S2 align=AStart")
+  css_kept("row gap=S2 align=AStart")
 }
 
 // origin: adb_node.mbt:546:1:47:47
@@ -74,17 +74,17 @@ let devices_row_glyph : Double = 18.0
 
 // origin: devices.mbt:1933:1:37:37
 fn airplay_block_pad() -> ui::Style {
-  css_kept(4, "pt=S2 pb=S1")
+  css_kept("pt=S2 pb=S1")
 }
 
 // origin: devices.mbt:1937:1:35:35
 fn airplay_caps_at() -> ui::Style {
-  css_kept(5, "pb=S2")
+  css_kept("pb=S2")
 }
 
 // origin: devices.mbt:1941:1:39:39
 fn airplay_form_column() -> ui::Style {
-  css_kept(6, "w=Full pt=S2 gap=S2")
+  css_kept("w=Full pt=S2 gap=S2")
 }
 
 // origin: devices.mbt:1945:1:42:42
@@ -98,7 +98,7 @@ let airplay_error_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5
 
 // origin: devices.mbt:1957:1:42:42
 fn android_tv_step_column() -> ui::Style {
-  css_kept(7, "w=Full gap=S2")
+  css_kept("w=Full gap=S2")
 }
 
 // origin: devices.mbt:1961:1:46:46
@@ -506,27 +506,27 @@ pub let notify_sending : signals::Signal[Bool] = signals::signal(false)
 
 // origin: kept_node.mbt:343:1:35:35
 fn kept_parts_grid() -> ui::Style {
-  css_kept(8, "w=Full")
+  css_kept("w=Full")
 }
 
 // origin: kept_node.mbt:348:1:35:35
 fn kept_parts_line() -> ui::Style {
-  css_kept(9, "row w=Full")
+  css_kept("row w=Full")
 }
 
 // origin: kept_node.mbt:353:1:34:34
 fn kept_part_room() -> ui::Style {
-  style_kept(10, fn() { ui::css("gap=SPx").then(ui::style(w=sf::grow, p=sf::list_words_room)) })
+  style_kept("kept_part_room", fn() { ui::css("gap=SPx").then(ui::style(w=sf::grow, p=sf::list_words_room)) })
 }
 
 // origin: kept_node.mbt:358:1:33:33
 fn kept_part_lit() -> ui::Style {
-  style_kept(11, fn() { kept_part_room().then(ui::css("hovered{bg=Hover}")) })
+  style_kept("kept_part_lit", fn() { kept_part_room().then(ui::css("hovered{bg=Hover}")) })
 }
 
 // origin: kept_node.mbt:363:1:34:34
 fn kept_part_head() -> ui::Style {
-  css_kept(0, "row w=Full gap=S2 align=AStart")
+  css_kept("row w=Full gap=S2 align=AStart")
 }
 
 // origin: kept_node.mbt:367:1:38:38
@@ -534,7 +534,7 @@ let kept_part_name : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, col
 
 // origin: kept_node.mbt:372:1:39:39
 fn kept_part_size_room() -> ui::Style {
-  css_kept(12, "w=Full pl=S4")
+  css_kept("w=Full pl=S4")
 }
 
 // origin: kept_node.mbt:376:1:38:38
@@ -545,7 +545,7 @@ let kept_bar_h : Double = 8.0
 
 // origin: kept_node.mbt:668:1:34:34
 fn kept_bar_track() -> ui::Style {
-  css_kept(13, "row w=Full h=S2 gap=SPx radius=Full bg=TintStrong")
+  css_kept("row w=Full h=S2 gap=SPx radius=Full bg=TintStrong")
 }
 
 // origin: kept_node.mbt:672:1:30:30
@@ -577,7 +577,7 @@ let profile_back : signals::Signal[String] = signals::signal("", same=fn(a, b) {
 
 // origin: local_station.mbt:157:1:31:31
 fn here_column() -> ui::Style {
-  css_kept(14, "w=Full gap=S2_5")
+  css_kept("w=Full gap=S2_5")
 }
 
 // origin: local_station.mbt:161:1:34:34
@@ -589,7 +589,7 @@ let here_words_even : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w
 
 // origin: local_station.mbt:166:1:29:29
 fn here_room() -> ui::Style {
-  css_kept(15, "w=Full pb=S4")
+  css_kept("w=Full pb=S4")
 }
 
 // origin: local_station.mbt:188:5:34:34
@@ -600,7 +600,7 @@ let prompts_closed : Array[String] = []
 
 // origin: lock_prompts.mbt:238:1:31:31
 fn pair_column() -> ui::Style {
-  css_kept(16, "w=Full gap=S3")
+  css_kept("w=Full gap=S3")
 }
 
 // origin: lock_prompts.mbt:243:1:33:33
@@ -608,7 +608,7 @@ let pair_body : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, dark=ui
 
 // origin: lock_prompts.mbt:249:1:33:33
 fn pair_meta_box() -> ui::Style {
-  css_kept(17, "w=Full p=S4 gap=S1_5 bg=A(Fg,O5) clip")
+  css_kept("w=Full p=S4 gap=S1_5 bg=A(Fg,O5) clip")
 }
 
 // origin: lock_prompts.mbt:254:1:40:40
@@ -616,7 +616,7 @@ let pair_device_hero : ui::TextStyle = ui::text_style(size=.Title, weight=.Semib
 
 // origin: lock_prompts.mbt:259:1:32:32
 fn pair_meta_kv() -> ui::Style {
-  css_kept(18, "row w=Full gap=S2 align=AFirstLine")
+  css_kept("row w=Full gap=S2 align=AFirstLine")
 }
 
 // origin: lock_prompts.mbt:263:1:37:37
@@ -633,7 +633,7 @@ let pair_grant_item : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, co
 
 // origin: lock_prompts.mbt:282:1:31:31
 fn pair_places() -> ui::Style {
-  css_kept(19, "w=Full gap=S1")
+  css_kept("w=Full gap=S1")
 }
 
 // origin: lock_prompts.mbt:286:1:40:40
@@ -644,7 +644,7 @@ let pair_place : ui::TextStyle = ui::text_style(size=.Title, weight=.Semibold, c
 
 // origin: lock_prompts.mbt:295:1:35:35
 fn pair_place_line() -> ui::Style {
-  css_kept(20, "row gap=S2 align=ACenter")
+  css_kept("row gap=S2 align=ACenter")
 }
 
 // origin: lock_prompts.mbt:298:1:32:32
@@ -694,7 +694,7 @@ let kept_figure : ui::TextStyle = ui::text_style(size=.Heading, weight=.Semibold
 
 // origin: more_pages.mbt:248:1:28:28
 fn kept_dot() -> ui::Style {
-  css_kept(21, "w=S2 h=S2 radius=Full")
+  css_kept("w=S2 h=S2 radius=Full")
 }
 
 // origin: more_pages.mbt:253:1:34:34
@@ -753,7 +753,7 @@ let root_top : signals::Ref[Double] = signals::ref_new(0.0)
 
 // origin: password_ask_node.mbt:16:1:34:34
 fn pw_receipt_row() -> ui::Style {
-  css_kept(22, "row w=Full justify=JBetween align=ACenter gap=S12")
+  css_kept("row w=Full justify=JBetween align=ACenter gap=S12")
 }
 
 // origin: password_ask_node.mbt:20:1:38:38
@@ -764,12 +764,12 @@ let pw_receipt_val : ui::TextStyle = ui::text_style(size=.Meta, leading=.L4, col
 
 // origin: password_ask_node.mbt:28:1:28:28
 fn pw_typed() -> ui::Style {
-  css_kept(7, "w=Full gap=S2")
+  css_kept("w=Full gap=S2")
 }
 
 // origin: password_ask_node.mbt:32:1:34:34
 fn pw_choice_base() -> ui::Style {
-  css_kept(23, "row w=Full radius=Full gap=S2 align=ACenter justify=JBetween")
+  css_kept("row w=Full radius=Full gap=S2 align=ACenter justify=JBetween")
 }
 
 // origin: profile_more.mbt:101:1:32:32
@@ -792,7 +792,7 @@ let machine_sessions_asked : collections::OrderedMap[String, Bool] = collections
 
 // origin: run_more.mbt:59:1:37:37
 fn machine_offer_box() -> ui::Style {
-  css_kept(24, "row px=S2_5 py=S1 gap=S1_5 align=ACenter radius=Full hovered{bg=Hover}")
+  css_kept("row px=S2_5 py=S1 gap=S1_5 align=ACenter radius=Full hovered{bg=Hover}")
 }
 
 // origin: run_more.mbt:63:1:43:43
@@ -812,22 +812,22 @@ let machine_mark : Double = 18.0
 
 // origin: run_more.mbt:362:1:35:35
 fn machine_filters() -> ui::Style {
-  css_kept(25, "w=Full gap=S2_5 pt=S1 pb=S2_5")
+  css_kept("w=Full gap=S2_5 pt=S1 pb=S2_5")
 }
 
 // origin: run_more.mbt:366:1:40:40
 fn machine_filters_line() -> ui::Style {
-  css_kept(26, "row w=Full gap=S2 align=ACenter")
+  css_kept("row w=Full gap=S2 align=ACenter")
 }
 
 // origin: run_more.mbt:370:1:34:34
 fn machine_search() -> ui::Style {
-  css_kept(8, "w=Full")
+  css_kept("w=Full")
 }
 
 // origin: run_more.mbt:375:1:32:32
 fn machine_none() -> ui::Style {
-  css_kept(27, "w=Full pt=S8 pb=S10 align=ACenter")
+  css_kept("w=Full pt=S8 pb=S10 align=ACenter")
 }
 
 // origin: run_more.mbt:379:1:42:42
@@ -835,12 +835,12 @@ let machine_none_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5,
 
 // origin: run_more.mbt:384:1:31:31
 fn machine_day() -> ui::Style {
-  css_kept(28, "w=Full pt=S3_5 pb=S1")
+  css_kept("w=Full pt=S3_5 pb=S1")
 }
 
 // origin: run_more.mbt:388:1:37:37
 fn machine_day_first() -> ui::Style {
-  css_kept(29, "w=Full pt=S1 pb=S1")
+  css_kept("w=Full pt=S1 pb=S1")
 }
 
 // origin: run_more.mbt:392:1:41:41
@@ -854,7 +854,7 @@ let machine_own : String = "\u{0}own"
 
 // origin: run_more.mbt:550:1:36:36
 fn machine_said_box() -> ui::Style {
-  css_kept(30, "w=Full h=Full")
+  css_kept("w=Full h=Full")
 }
 
 // origin: run_more.mbt:553:1:33:33
@@ -862,12 +862,12 @@ let machine_said_est : Double = 120.0
 
 // origin: run_more.mbt:558:1:37:37
 fn machine_said_wait() -> ui::Style {
-  css_kept(31, "w=Full pt=S10 align=ACenter")
+  css_kept("w=Full pt=S10 align=ACenter")
 }
 
 // origin: run_more.mbt:563:1:37:37
 fn machine_said_more() -> ui::Style {
-  css_kept(8, "w=Full")
+  css_kept("w=Full")
 }
 
 // origin: run_more.mbt:567:1:47:47
@@ -875,12 +875,12 @@ let machine_said_more_words : ui::TextStyle = ui::text_style(size=.Caption, colo
 
 // origin: run_more.mbt:572:1:36:36
 fn machine_said_one() -> ui::Style {
-  css_kept(32, "w=Full pb=S4_5")
+  css_kept("w=Full pb=S4_5")
 }
 
 // origin: run_more.mbt:577:1:43:43
 fn machine_said_person_row() -> ui::Style {
-  css_kept(33, "row w=Full justify=JEnd")
+  css_kept("row w=Full justify=JEnd")
 }
 
 // origin: run_more.mbt:580:1:34:34
@@ -891,12 +891,12 @@ let machine_said_person_words : ui::TextStyle = ui::text_style(size=.Body, color
 
 // origin: run_more.mbt:594:1:38:38
 fn machine_said_agent() -> ui::Style {
-  css_kept(19, "w=Full gap=S1")
+  css_kept("w=Full gap=S1")
 }
 
 // origin: run_more.mbt:598:1:37:37
 fn machine_said_head() -> ui::Style {
-  css_kept(34, "row gap=S1_5 align=ACenter")
+  css_kept("row gap=S1_5 align=ACenter")
 }
 
 // origin: run_more.mbt:601:1:34:34
@@ -907,32 +907,32 @@ let machine_said_model : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semi
 
 // origin: run_more.mbt:610:1:37:37
 fn machine_error_box() -> ui::Style {
-  css_kept(35, "w=Full py=S1_5")
+  css_kept("w=Full py=S1_5")
 }
 
 // origin: run_more.mbt:620:1:34:34
 fn machine_go_row() -> ui::Style {
-  css_kept(36, "row w=Full pt=S2_5 pb=S6 gap=S2 justify=JEnd")
+  css_kept("row w=Full pt=S2_5 pb=S6 gap=S2 justify=JEnd")
 }
 
 // origin: run_more.mbt:1102:1:36:36
 fn add_people_block() -> ui::Style {
-  css_kept(37, "w=Full pt=S2_5 gap=S1_5")
+  css_kept("w=Full pt=S2_5 gap=S1_5")
 }
 
 // origin: run_more.mbt:1107:1:42:42
 fn add_people_button_line() -> ui::Style {
-  css_kept(38, "row w=Full pt=S2_5")
+  css_kept("row w=Full pt=S2_5")
 }
 
 // origin: run_more.mbt:1112:1:42:42
 fn add_people_picked_line() -> ui::Style {
-  css_kept(39, "row w=Full pt=S2_5 gap=S3 align=ACenter")
+  css_kept("row w=Full pt=S2_5 gap=S3 align=ACenter")
 }
 
 // origin: run_more.mbt:1117:1:35:35
 fn add_people_grow() -> ui::Style {
-  style_kept(40, fn() { ui::style(w=sf::grow) })
+  style_kept("add_people_grow", fn() { ui::style(w=sf::grow) })
 }
 
 // origin: run_more.mbt:1122:1:40:40
@@ -975,17 +975,17 @@ let adding : Adding = Adding::{
 
 // origin: station_add.mbt:258:1:33:33
 fn add_kind_room() -> ui::Style {
-  css_kept(41, "w=Full pb=S2_5")
+  css_kept("w=Full pb=S2_5")
 }
 
 // origin: station_add.mbt:263:1:33:33
 fn add_mode_room() -> ui::Style {
-  css_kept(41, "w=Full pb=S2_5")
+  css_kept("w=Full pb=S2_5")
 }
 
 // origin: station_add.mbt:267:1:29:29
 fn full_room() -> ui::Style {
-  css_kept(8, "w=Full")
+  css_kept("w=Full")
 }
 
 // origin: station_add.mbt:272:1:38:38
@@ -993,33 +993,33 @@ let add_note_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=
 
 // origin: station_add.mbt:372:1:38:38
 fn first_steps_column() -> ui::Style {
-  css_kept(42, "w=Full pt=S2 gap=S3")
+  css_kept("w=Full pt=S2 gap=S3")
 }
 
 // station_add.pion first_station_steps_node: a phone's way in (relay_phone_node), its capsule and link as far apart as
 // the steps' lines
 fn first_relay_column() -> ui::Style {
-  css_kept(16, "w=Full gap=S3")
+  css_kept("w=Full gap=S3")
 }
 
 // origin: station_add.mbt:377:1:35:35
 fn first_make_line() -> ui::Style {
-  css_kept(33, "row w=Full justify=JEnd")
+  css_kept("row w=Full justify=JEnd")
 }
 
 // station_add.pion relay_card_node: the desktop app offered on a card of its own, over what else adds the first one
 fn relay_card() -> ui::Style {
-  css_kept(91, "w=Full px=S4 py=S3_5 gap=S2 radius=Xl bg=Card")
+  css_kept("w=Full px=S4 py=S3_5 gap=S2 radius=Xl bg=Card")
 }
 
 // station_add.pion relay_card_node: its buttons along a line, under its words
 fn relay_acts() -> ui::Style {
-  css_kept(92, "row w=Full pt=S1 gap=S2 align=ACenter")
+  css_kept("row w=Full pt=S1 gap=S2 align=ACenter")
 }
 
 // station_add.pion: what stands alone in the middle of its line (the first station's one button, its links)
 fn centered_line() -> ui::Style {
-  css_kept(93, "row w=Full justify=JCenter")
+  css_kept("row w=Full justify=JCenter")
 }
 
 // station_add.pion first_default_name: what a first station is called where none is typed, the first none has
@@ -1027,7 +1027,7 @@ let default_station_names : Array[String] = ["willow", "cedar", "maple", "birch"
 
 // origin: station_add.mbt:524:1:34:34
 fn join_mode_room() -> ui::Style {
-  css_kept(43, "w=Full pt=S3 gap=S1_5")
+  css_kept("w=Full pt=S3 gap=S1_5")
 }
 
 // origin: station_add.mbt:529:1:45:45
@@ -1035,7 +1035,7 @@ let join_mode_label_words : ui::TextStyle = ui::text_style(size=.Caption, color=
 
 // origin: station_add.mbt:534:1:34:34
 fn join_foot_room() -> ui::Style {
-  css_kept(44, "w=Full pt=S2_5 gap=S2_5")
+  css_kept("w=Full pt=S2_5 gap=S2_5")
 }
 
 // origin: station_add.mbt:539:1:39:39
@@ -1046,12 +1046,12 @@ let add_error_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Danger, 
 
 // origin: station_add.mbt:732:1:33:33
 fn own_step_line() -> ui::Style {
-  css_kept(9, "row w=Full")
+  css_kept("row w=Full")
 }
 
 // origin: station_add.mbt:744:1:32:32
 fn steps_column() -> ui::Style {
-  css_kept(14, "w=Full gap=S2_5")
+  css_kept("w=Full gap=S2_5")
 }
 
 // origin: station_add.mbt:749:1:40:40
@@ -1065,7 +1065,7 @@ let step_note_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w
 
 // origin: station_add.mbt:786:1:31:31
 fn joined_line() -> ui::Style {
-  css_kept(45, "row w=Full px=S3 py=S2_5 gap=S2 align=AStart")
+  css_kept("row w=Full px=S3 py=S2_5 gap=S2 align=AStart")
 }
 
 // origin: station_add.mbt:791:1:36:36
@@ -1094,7 +1094,7 @@ let mark_none_cell : String = "none:"
 
 // origin: station_mark.mbt:614:1:29:29
 fn mark_body() -> ui::Style {
-  style_kept(46, fn() { sf::pg_room.then(ui::style(h=sf::grow)) })
+  style_kept("mark_body", fn() { sf::pg_room.then(ui::style(h=sf::grow)) })
 }
 
 // origin: station_mark.mbt:618:1:26:26
@@ -1102,22 +1102,22 @@ let mark_tall : Double = 0.78
 
 // origin: station_mark.mbt:623:1:29:29
 fn mark_head() -> ui::Style {
-  css_kept(41, "w=Full pb=S2_5")
+  css_kept("w=Full pb=S2_5")
 }
 
 // origin: station_mark.mbt:628:1:30:30
 fn mark_field() -> ui::Style {
-  css_kept(41, "w=Full pb=S2_5")
+  css_kept("w=Full pb=S2_5")
 }
 
 // origin: station_mark.mbt:634:1:32:32
 fn mark_colours() -> ui::Style {
-  css_kept(47, "row w=Full pb=S2_5 justify=JBetween")
+  css_kept("row w=Full pb=S2_5 justify=JBetween")
 }
 
 // origin: station_mark.mbt:638:1:31:31
 fn mark_colour() -> ui::Style {
-  css_kept(48, "w=S8 h=S8 radius=Full align=ACenter justify=JCenter")
+  css_kept("w=S8 h=S8 radius=Full align=ACenter justify=JCenter")
 }
 
 // origin: station_mark.mbt:645:1:25:25
@@ -1125,7 +1125,7 @@ let mark_dot : Double = 18.0
 
 // origin: station_mark.mbt:642:1:35:35
 fn mark_colour_dot() -> ui::Style {
-  style_kept(49, fn() { ui::style(w=.Fixed(mark_dot), h=.Fixed(mark_dot), radius=.Full) })
+  style_kept("mark_colour_dot", fn() { ui::style(w=.Fixed(mark_dot), h=.Fixed(mark_dot), radius=.Full) })
 }
 
 // origin: station_mark.mbt:648:1:26:26
@@ -1133,7 +1133,7 @@ let mark_ring : Double = 2.0
 
 // origin: station_mark.mbt:654:1:34:34
 fn mark_grid_room() -> ui::Style {
-  style_kept(50, fn() { ui::style(w=.Full, h=sf::grow) })
+  style_kept("mark_grid_room", fn() { ui::style(w=.Full, h=sf::grow) })
 }
 
 // origin: station_mark.mbt:657:1:29:29
@@ -1144,22 +1144,22 @@ let mark_across : Int = 6
 
 // origin: station_mark.mbt:665:1:28:28
 fn mark_row() -> ui::Style {
-  css_kept(51, "row w=Full pb=S1 gap=S1")
+  css_kept("row w=Full pb=S1 gap=S1")
 }
 
 // origin: station_mark.mbt:670:1:29:29
 fn mark_cell() -> ui::Style {
-  style_kept(52, fn() { ui::style(w=sf::grow, radius=.Xl2, align=.ACenter, justify=.JCenter) })
+  style_kept("mark_cell", fn() { ui::style(w=sf::grow, radius=.Xl2, align=.ACenter, justify=.JCenter) })
 }
 
 // origin: station_mark.mbt:674:1:32:32
 fn mark_cell_on() -> ui::Style {
-  style_kept(53, fn() { mark_cell().then(ui::css("bg=AccentBg")) })
+  style_kept("mark_cell_on", fn() { mark_cell().then(ui::css("bg=AccentBg")) })
 }
 
 // origin: station_mark.mbt:678:1:34:34
 fn mark_cell_none() -> ui::Style {
-  style_kept(54, fn() { ui::style(w=sf::grow) })
+  style_kept("mark_cell_none", fn() { ui::style(w=sf::grow) })
 }
 
 // origin: station_mark.mbt:682:1:40:40
@@ -1170,12 +1170,12 @@ let mark_glyph : Double = 24.0
 
 // origin: station_mark.mbt:691:1:37:37
 fn mark_picture_side() -> ui::Style {
-  style_kept(55, fn() { ui::css("w=Full gap=S4 pb=S6 align=ACenter justify=JCenter").then(ui::style(h=sf::grow)) })
+  style_kept("mark_picture_side", fn() { ui::css("w=Full gap=S4 pb=S6 align=ACenter justify=JCenter").then(ui::style(h=sf::grow)) })
 }
 
 // origin: station_mark.mbt:696:1:38:38
 fn mark_picture_shown() -> ui::Style {
-  css_kept(56, "w=S24 h=S24 radius=Xl2 bg=Surface align=ACenter justify=JCenter")
+  css_kept("w=S24 h=S24 radius=Xl2 bg=Surface align=ACenter justify=JCenter")
 }
 
 // origin: station_mark.mbt:699:1:29:29
@@ -1201,7 +1201,7 @@ let summary_chevron : Double = 14.0
 
 // origin: station_net_node.mbt:444:1:27:27
 fn net_row() -> ui::Style {
-  css_kept(57, "row w=Full gap=S2_5 align=ACenter justify=JBetween")
+  css_kept("row w=Full gap=S2_5 align=ACenter justify=JBetween")
 }
 
 // origin: station_net_node.mbt:447:1:26:26
@@ -1209,37 +1209,37 @@ let net_lines : Double = 2.0
 
 // origin: station_net_node.mbt:452:1:28:28
 fn net_left() -> ui::Style {
-  css_kept(58, "row w=Cut gap=S1_5 align=ACenter")
+  css_kept("row w=Cut gap=S1_5 align=ACenter")
 }
 
 // origin: station_net_node.mbt:457:1:28:28
 fn net_path() -> ui::Style {
-  css_kept(34, "row gap=S1_5 align=ACenter")
+  css_kept("row gap=S1_5 align=ACenter")
 }
 
 // origin: station_net_node.mbt:462:1:32:32
 fn net_path_cut() -> ui::Style {
-  css_kept(58, "row w=Cut gap=S1_5 align=ACenter")
+  css_kept("row w=Cut gap=S1_5 align=ACenter")
 }
 
 // origin: station_net_node.mbt:467:1:27:27
 fn net_rtt() -> ui::Style {
-  css_kept(59, "row w=Cut gap=S1 align=ACenter")
+  css_kept("row w=Cut gap=S1 align=ACenter")
 }
 
 // origin: station_net_node.mbt:472:1:29:29
 fn net_right() -> ui::Style {
-  css_kept(60, "row gap=S2_5 align=ACenter")
+  css_kept("row gap=S2_5 align=ACenter")
 }
 
 // origin: station_net_node.mbt:477:1:27:27
 fn net_way() -> ui::Style {
-  css_kept(61, "row gap=S1 align=ACenter")
+  css_kept("row gap=S1 align=ACenter")
 }
 
 // origin: station_net_node.mbt:482:1:30:30
 fn net_egress() -> ui::Style {
-  css_kept(59, "row w=Cut gap=S1 align=ACenter")
+  css_kept("row w=Cut gap=S1 align=ACenter")
 }
 
 // origin: station_net_node.mbt:486:1:30:30
@@ -1253,7 +1253,7 @@ let net_card_figure : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, we
 
 // origin: station_net_node.mbt:500:1:32:32
 fn net_page_row() -> ui::Style {
-  css_kept(62, "row w=Full gap=S2 align=ACenter justify=JBetween")
+  css_kept("row w=Full gap=S2 align=ACenter justify=JBetween")
 }
 
 // origin: station_net_node.mbt:503:1:31:31
@@ -1261,12 +1261,12 @@ let net_page_lines : Double = 8.0
 
 // origin: station_net_node.mbt:508:1:37:37
 fn net_page_line_box() -> ui::Style {
-  css_kept(61, "row gap=S1 align=ACenter")
+  css_kept("row gap=S1 align=ACenter")
 }
 
 // origin: station_net_node.mbt:513:1:36:36
 fn net_page_cut_box() -> ui::Style {
-  css_kept(59, "row w=Cut gap=S1 align=ACenter")
+  css_kept("row w=Cut gap=S1 align=ACenter")
 }
 
 // origin: station_net_node.mbt:517:1:38:38
@@ -1277,32 +1277,32 @@ let net_page_figure : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weig
 
 // origin: station_net_node.mbt:529:1:32:32
 fn summary_head() -> ui::Style {
-  css_kept(63, "row w=Full gap=S3 align=ACenter min_h=S7")
+  css_kept("row w=Full gap=S3 align=ACenter min_h=S7")
 }
 
 // origin: station_net_node.mbt:534:1:31:31
 fn summary_top() -> ui::Style {
-  css_kept(64, "w=Full gap=S0_5")
+  css_kept("w=Full gap=S0_5")
 }
 
 // origin: station_net_node.mbt:539:1:36:36
 fn summary_name_row() -> ui::Style {
-  css_kept(20, "row gap=S2 align=ACenter")
+  css_kept("row gap=S2 align=ACenter")
 }
 
 // origin: station_net_node.mbt:545:1:37:37
 fn summary_said_line() -> ui::Style {
-  css_kept(65, "row w=Full gap=S3")
+  css_kept("row w=Full gap=S3")
 }
 
 // origin: station_net_node.mbt:550:1:37:37
 fn summary_mark_room() -> ui::Style {
-  css_kept(66, "w=S7")
+  css_kept("w=S7")
 }
 
 // origin: station_net_node.mbt:555:1:36:36
 fn summary_mark_box() -> ui::Style {
-  css_kept(67, "w=S7 h=S7 align=ACenter justify=JCenter")
+  css_kept("w=S7 h=S7 align=ACenter justify=JCenter")
 }
 
 // origin: station_net_node.mbt:559:1:36:36
@@ -1313,7 +1313,7 @@ let summary_said : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color
 
 // origin: station_net_node.mbt:568:1:31:31
 fn summary_col() -> ui::Style {
-  css_kept(14, "w=Full gap=S2_5")
+  css_kept("w=Full gap=S2_5")
 }
 
 // origin: station_parts.mbt:8:1:27:39
@@ -1333,12 +1333,12 @@ let adb_host : AdbHost = AdbHost::{ phone: signals::signal(Option::None), asking
 
 // origin: station_peek.mbt:36:1:34:34
 fn peek_part_head() -> ui::Style {
-  css_kept(68, "row w=Full gap=S2_5 align=ACenter")
+  css_kept("row w=Full gap=S2_5 align=ACenter")
 }
 
 // origin: station_peek.mbt:41:1:36:36
 fn peek_part_square() -> ui::Style {
-  css_kept(69, "w=S7 h=S7 bg=Neutral align=ACenter justify=JCenter")
+  css_kept("w=S7 h=S7 bg=Neutral align=ACenter justify=JCenter")
 }
 
 // origin: station_peek.mbt:45:1:38:38
@@ -1346,17 +1346,17 @@ let peek_part_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, co
 
 // origin: station_peek.mbt:50:1:36:36
 fn peek_part_status() -> ui::Style {
-  css_kept(70, "row w=Full gap=S1_5 align=AStart pl=S0_5")
+  css_kept("row w=Full gap=S1_5 align=AStart pl=S0_5")
 }
 
 // origin: station_peek.mbt:54:1:38:38
 fn peek_part_dot_room() -> ui::Style {
-  css_kept(71, "pt=S1_5")
+  css_kept("pt=S1_5")
 }
 
 // origin: station_peek.mbt:58:1:33:33
 fn peek_part_dot() -> ui::Style {
-  css_kept(72, "w=S1_5 h=S1_5 radius=Full")
+  css_kept("w=S1_5 h=S1_5 radius=Full")
 }
 
 // origin: station_peek.mbt:62:1:39:39
@@ -1364,17 +1364,17 @@ let peek_part_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, w=.Ful
 
 // origin: station_peek.mbt:67:1:29:29
 fn peek_card() -> ui::Style {
-  css_kept(8, "w=Full")
+  css_kept("w=Full")
 }
 
 // origin: station_peek.mbt:71:1:35:35
 fn peek_card_words() -> ui::Style {
-  css_kept(73, "w=Full p=S2_5 gap=S2")
+  css_kept("w=Full p=S2_5 gap=S2")
 }
 
 // origin: station_peek.mbt:76:1:34:34
 fn peek_card_head() -> ui::Style {
-  css_kept(26, "row w=Full gap=S2 align=ACenter")
+  css_kept("row w=Full gap=S2 align=ACenter")
 }
 
 // origin: station_peek.mbt:79:1:31:31
@@ -1385,17 +1385,17 @@ let peek_card_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, 
 
 // origin: station_peek.mbt:105:1:29:29
 fn peek_body() -> ui::Style {
-  css_kept(14, "w=Full gap=S2_5")
+  css_kept("w=Full gap=S2_5")
 }
 
 // origin: station_peek.mbt:110:1:29:29
 fn peek_rows() -> ui::Style {
-  css_kept(14, "w=Full gap=S2_5")
+  css_kept("w=Full gap=S2_5")
 }
 
 // origin: station_peek.mbt:115:1:30:30
 fn peek_words() -> ui::Style {
-  css_kept(14, "w=Full gap=S2_5")
+  css_kept("w=Full gap=S2_5")
 }
 
 // origin: station_peek.mbt:120:1:33:33
@@ -1409,22 +1409,22 @@ let tabs_made : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: station_peek.mbt:376:1:36:36
 fn peek_figures_box() -> ui::Style {
-  css_kept(8, "w=Full")
+  css_kept("w=Full")
 }
 
 // origin: station_peek.mbt:381:1:36:36
 fn peek_meters_room() -> ui::Style {
-  css_kept(74, "w=Full py=S1")
+  css_kept("w=Full py=S1")
 }
 
 // origin: station_peek.mbt:386:1:31:31
 fn peek_meters() -> ui::Style {
-  css_kept(75, "row w=Full h=S5 gap=S2 align=ACenter")
+  css_kept("row w=Full h=S5 gap=S2 align=ACenter")
 }
 
 // origin: station_peek.mbt:402:1:28:28
 fn peek_net() -> ui::Style {
-  css_kept(76, "w=Full pt=S1_5")
+  css_kept("w=Full pt=S1_5")
 }
 
 // origin: station_peek.mbt:588:1:27:27
@@ -1432,12 +1432,12 @@ let peek_faded : Double = 0.45
 
 // origin: station_peek_cards_node.mbt:231:1:34:34
 fn peek_card_said() -> ui::Style {
-  css_kept(7, "w=Full gap=S2")
+  css_kept("w=Full gap=S2")
 }
 
 // origin: station_peek_cards_node.mbt:236:1:39:39
 fn peek_card_said_room() -> ui::Style {
-  css_kept(8, "w=Full")
+  css_kept("w=Full")
 }
 
 // origin: stations.mbt:45:5:55:55
@@ -3107,8 +3107,6 @@ let words_keys : String =
 "web-pages.experimental.plugins.title\u{1e}" +
 "web-pages.experimental.rateOverlay.description\u{1e}" +
 "web-pages.experimental.rateOverlay.title\u{1e}" +
-"web-pages.experimental.selectionIntent.description\u{1e}" +
-"web-pages.experimental.selectionIntent.title\u{1e}" +
 "web-pages.experimental.title\u{1e}" +
 "web-pages.experimental.winTextPolish.description\u{1e}" +
 "web-pages.experimental.winTextPolish.title\u{1e}" +
@@ -3354,10 +3352,6 @@ let words_keys : String =
 "web-pages.plugins.bitwarden.saveSuccess\u{1e}" +
 "web-pages.plugins.bitwarden.saveUri\u{1e}" +
 "web-pages.plugins.bitwarden.saveUriPlaceholder\u{1e}" +
-"web-pages.pokeModel.auto\u{1e}" +
-"web-pages.pokeModel.autoItem\u{1e}" +
-"web-pages.pokeModel.description\u{1e}" +
-"web-pages.pokeModel.title\u{1e}" +
 "web-pages.profiles.account.each\u{1e}" +
 "web-pages.profiles.contextDefault\u{1e}" +
 "web-pages.profiles.contextDefaultNote\u{1e}" +
@@ -5590,8 +5584,6 @@ let en_packed : String =
 "Workspace plugins\u{1e}" +
 "Show a floating overlay with running agent count and live token throughput on desktop and wide windows; switch freely between Mini, Compact with sparkline, and Expanded list\u{1e}" +
 "Live rate overlay\u{1e}" +
-"Show a “Poke” button beside Quote when selecting text in a chat; a lightweight model reads context and replies directly\u{1e}" +
-"Poke\u{1e}" +
 "Experimental features\u{1e}" +
 "Draw text on Windows with 4x unhinted grayscale and polarity-aware gamma (including glass overlays), and default the UI CJK font to Noto Sans SC Variable when unset. Turn off to restore the default immediately\u{1e}" +
 "Enhanced Windows text rendering\u{1e}" +
@@ -5837,10 +5829,6 @@ let en_packed : String =
 "Saved \"{name}\" to Bitwarden\u{1e}" +
 "Website / Host (optional)\u{1e}" +
 "https://example.com or api.github.com\u{1e}" +
-"Automatic\u{1e}" +
-"Automatic (lightweight model first)\u{1e}" +
-"By default the station picks a lightweight model. Once you choose one here, every Poke tries it first.\u{1e}" +
-"Poke model\u{1e}" +
 "Available on\u{1e}" +
 "Default context limit\u{1e}" +
 "Chats that chose no limit compact here\u{1e}" +
@@ -8061,8 +8049,6 @@ let ja_packed : String =
 "ワークスペースのプラグイン\u{1e}" +
 "デスクトップと広い画面のウィンドウ隅に、実行中のエージェント数とリアルタイムのトークン出力速度を表示します。Mini・スパークライン付き・一覧展開を自由に切り替えられます\u{1e}" +
 "リアルタイム速度オーバーレイ\u{1e}" +
-"チャット内でテキストを選択した際、引用ボタンの横に「つつく」を表示し、軽量モデルが文脈を読み取って直接返答します\u{1e}" +
-"つつく\u{1e}" +
 "実験的機能\u{1e}" +
 "Windows で 4 倍のグレースケール アンチエイリアスと極性に応じたガンマ補正で文字を描画し（ガラスのパネルを含む）、画面の中国語フォントを選んでいない場合は Noto Sans SC 可変フォントを自動で使います。オフにするとすぐにシステムの既定に戻ります\u{1e}" +
 "Windows の文字描画を強化\u{1e}" +
@@ -8308,10 +8294,6 @@ let ja_packed : String =
 "「{name}」を Bitwarden に保存しました\u{1e}" +
 "ウェブサイト / ホスト（任意）\u{1e}" +
 "https://example.com または api.github.com\u{1e}" +
-"自動\u{1e}" +
-"自動（軽量モデルを優先）\u{1e}" +
-"既定では station が軽量モデルを自動で選びます。ここで選ぶと、つつくたびにまずこのモデルを試します。\u{1e}" +
-"「つつく」のモデル\u{1e}" +
 "利用可能な station\u{1e}" +
 "既定のコンテキスト上限\u{1e}" +
 "個別に上限を選んでいないチャットはここで圧縮\u{1e}" +
@@ -10532,8 +10514,6 @@ let ko_packed : String =
 "워크스페이스 플러그인\u{1e}" +
 "데스크톱과 넓은 화면의 창 모서리에 실행 중인 에이전트 수와 실시간 토큰 출력 속도를 표시하며, 미니(Mini)·그래프 포함·목록 확장 모드를 자유롭게 전환할 수 있습니다\u{1e}" +
 "실시간 속도 오버레이\u{1e}" +
-"대화에서 텍스트를 선택하면 인용 버튼 옆에 '콕 찌르기'를 표시하며, 경량 모델이 맥락을 읽고 바로 답변합니다\u{1e}" +
-"콕 찌르기\u{1e}" +
 "실험적 기능\u{1e}" +
 "Windows에서 4배 그레이스케일 안티앨리어싱과 극성별 감마 보정으로 글자를 그리고(유리 패널 포함), 화면 중국어 글꼴을 직접 고르지 않았으면 Noto Sans SC 가변 글꼴을 자동으로 씁니다. 끄면 바로 시스템 기본값으로 돌아갑니다\u{1e}" +
 "Windows 글자 렌더링 향상\u{1e}" +
@@ -10779,10 +10759,6 @@ let ko_packed : String =
 "\"{name}\"을(를) Bitwarden에 저장했습니다\u{1e}" +
 "웹사이트 / 호스트(선택)\u{1e}" +
 "https://example.com 또는 api.github.com\u{1e}" +
-"자동\u{1e}" +
-"자동(경량 모델 우선)\u{1e}" +
-"기본적으로 station이 경량 모델을 자동으로 고릅니다. 여기서 선택하면 콕 찌르기를 할 때마다 이 모델을 먼저 시도합니다.\u{1e}" +
-"콕 찌르기 모델\u{1e}" +
 "사용 가능한 station\u{1e}" +
 "기본 컨텍스트 상한\u{1e}" +
 "따로 상한을 고르지 않은 대화는 여기서 압축\u{1e}" +
@@ -13003,8 +12979,6 @@ let zh_packed : String =
 "工作区插件\u{1e}" +
 "在桌面端和宽屏窗口角落显示当前运行中的 agent 数量与实时 token 输出速度，支持极简（Mini）、带曲线与展开列表三档自由切换\u{1e}" +
 "实时速率悬浮窗\u{1e}" +
-"在对话中选中一段文字后，在引用按钮旁显示「戳一下」，由轻量模型读取上下文直接给出回复\u{1e}" +
-"戳一下\u{1e}" +
 "实验性功能\u{1e}" +
 "在 Windows 上以 4 倍灰度抗锯齿与极性 Gamma 校准绘制文字（含玻璃浮层），并在未手选界面中文字体时自动启用思源黑体可变字体；关闭后立即恢复系统默认\u{1e}" +
 "Windows 文字渲染增强\u{1e}" +
@@ -13250,10 +13224,6 @@ let zh_packed : String =
 "已将「{name}」保存到 Bitwarden\u{1e}" +
 "网站 / 主机（可选）\u{1e}" +
 "https://example.com 或 api.github.com\u{1e}" +
-"自动\u{1e}" +
-"自动（优先轻量模型）\u{1e}" +
-"默认由 station 自动挑选轻量模型；在这里选定后，每次戳一下都会先试这个模型。\u{1e}" +
-"戳一下的模型\u{1e}" +
 "可使用的 station\u{1e}" +
 "默认上下文上限\u{1e}" +
 "没单独选过上下文的对话到这里就自动压缩\u{1e}" +
@@ -15474,8 +15444,6 @@ let zh_tw_packed : String =
 "工作區外掛\u{1e}" +
 "在桌面端和寬螢幕視窗角落顯示目前執行中的 agent 數量與即時 token 輸出速度，支援極簡（Mini）、帶曲線與展開列表三檔自由切換\u{1e}" +
 "即時速率懸浮窗\u{1e}" +
-"在對話中選取一段文字後，在引用按鈕旁顯示「戳一下」，由輕量模型讀取上下文直接給出回覆\u{1e}" +
-"戳一下\u{1e}" +
 "實驗性功能\u{1e}" +
 "在 Windows 上以 4 倍灰階抗鋸齒與極性 Gamma 校準繪製文字（含玻璃浮層），並在未手選介面中文字體時自動啟用思源黑體可變字體；關閉後立即恢復系統預設\u{1e}" +
 "Windows 文字渲染增強\u{1e}" +
@@ -15721,10 +15689,6 @@ let zh_tw_packed : String =
 "已將「{name}」儲存到 Bitwarden\u{1e}" +
 "網站 / 主機（選填）\u{1e}" +
 "https://example.com 或 api.github.com\u{1e}" +
-"自動\u{1e}" +
-"自動（優先輕量模型）\u{1e}" +
-"預設由 station 自動挑選輕量模型；在這裡選定後，每次戳一下都會先試這個模型。\u{1e}" +
-"戳一下的模型\u{1e}" +
 "可使用的 station\u{1e}" +
 "預設上下文上限\u{1e}" +
 "沒單獨選過上下文的對話到這裡就自動壓縮\u{1e}" +
@@ -16307,7 +16271,7 @@ let vault_timeout_minutes : sf::LiveMap[String, Int] = sf::LiveMap::new()
 
 // origin: vault_ask.mbt:167:1:39:39
 fn vault_timeout_panel() -> ui::Style {
-  css_kept(77, "w=Full gap=S4")
+  css_kept("w=Full gap=S4")
 }
 
 // origin: vault_ask.mbt:172:1:49:49
@@ -16360,12 +16324,12 @@ let ask_command : ui::TextStyle = ui::text_style(size=.Caption, leading=.L4_75, 
 
 // origin: vault_ask.mbt:485:1:29:29
 fn ask_typed() -> ui::Style {
-  css_kept(7, "w=Full gap=S2")
+  css_kept("w=Full gap=S2")
 }
 
 // origin: vault_ask.mbt:490:1:28:28
 fn ask_file() -> ui::Style {
-  css_kept(26, "row w=Full gap=S2 align=ACenter")
+  css_kept("row w=Full gap=S2 align=ACenter")
 }
 
 // origin: vault_ask.mbt:494:1:37:37
@@ -16373,22 +16337,22 @@ let ask_file_name : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=
 
 // origin: vault_ask.mbt:499:1:28:28
 fn ask_over() -> ui::Style {
-  css_kept(78, "row mb=S2")
+  css_kept("row mb=S2")
 }
 
 // origin: vault_ask.mbt:637:1:38:38
 fn vault_browse_panel() -> ui::Style {
-  css_kept(16, "w=Full gap=S3")
+  css_kept("w=Full gap=S3")
 }
 
 // origin: vault_ask.mbt:641:1:38:38
 fn vault_browse_group() -> ui::Style {
-  css_kept(19, "w=Full gap=S1")
+  css_kept("w=Full gap=S1")
 }
 
 // origin: vault_ask.mbt:645:1:37:37
 fn vault_browse_head() -> ui::Style {
-  css_kept(79, "row w=Full gap=S2 align=ACenter min_h=S11")
+  css_kept("row w=Full gap=S2 align=ACenter min_h=S11")
 }
 
 // origin: vault_ask.mbt:649:1:44:44
@@ -16399,17 +16363,17 @@ let vault_browse_ws_count : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5
 
 // origin: vault_ask.mbt:657:1:38:38
 fn vault_browse_items() -> ui::Style {
-  css_kept(80, "w=Full pl=S6 gap=S0_5")
+  css_kept("w=Full pl=S6 gap=S0_5")
 }
 
 // origin: vault_ask.mbt:885:1:34:34
 fn ask_ended_past() -> ui::Style {
-  style_kept(81, fn() { sf::ask_ended_past })
+  style_kept("ask_ended_past", fn() { sf::ask_ended_past })
 }
 
 // origin: vault_ask.mbt:889:1:32:32
 fn ask_ended_at() -> ui::Style {
-  style_kept(82, fn() { sf::ask_ended_at })
+  style_kept("ask_ended_at", fn() { sf::ask_ended_at })
 }
 
 // origin: vault_ask_node.mbt:862:1:51:51
@@ -16417,7 +16381,7 @@ let vault_oauth_lines : Array[(String, String)] = [("search", "read"), ("send", 
 
 // origin: vault_ask_node.mbt:867:1:36:36
 fn vault_oauth_head() -> ui::Style {
-  css_kept(83, "row w=Full gap=S3 align=AStart")
+  css_kept("row w=Full gap=S3 align=AStart")
 }
 
 // origin: vault_ask_node.mbt:872:1:33:33
@@ -16425,7 +16389,7 @@ let vault_oauth_mark : Double = 28.0
 
 // origin: vault_ask_node.mbt:877:1:37:37
 fn vault_oauth_words() -> ui::Style {
-  style_kept(84, fn() { ui::style(w=sf::grow, gap=.S0_5) })
+  style_kept("vault_oauth_words", fn() { ui::style(w=sf::grow, gap=.S0_5) })
 }
 
 // origin: vault_ask_node.mbt:882:1:41:41
@@ -16433,17 +16397,17 @@ let vault_oauth_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, co
 
 // origin: vault_ask_node.mbt:887:1:37:37
 fn vault_oauth_gives() -> ui::Style {
-  css_kept(85, "w=Full gap=S1 pt=S1")
+  css_kept("w=Full gap=S1 pt=S1")
 }
 
 // origin: vault_ask_node.mbt:892:1:36:36
 fn vault_oauth_give() -> ui::Style {
-  css_kept(0, "row w=Full gap=S2 align=AStart")
+  css_kept("row w=Full gap=S2 align=AStart")
 }
 
 // origin: vault_ask_node.mbt:897:1:41:41
 fn vault_oauth_give_icon() -> ui::Style {
-  css_kept(86, "h=S5 align=ACenter justify=JCenter")
+  css_kept("h=S5 align=ACenter justify=JCenter")
 }
 
 // origin: vault_ask_node.mbt:902:1:34:34
@@ -16454,12 +16418,12 @@ let vault_oauth_give_words : ui::TextStyle = ui::text_style(size=.Caption, leadi
 
 // origin: vault_ask_node.mbt:1014:1:35:35
 fn vault_head_wrap() -> ui::Style {
-  css_kept(0, "row w=Full gap=S2 align=AStart")
+  css_kept("row w=Full gap=S2 align=AStart")
 }
 
 // origin: vault_ask_node.mbt:1019:1:36:36
 fn vault_head_title() -> ui::Style {
-  style_kept(87, fn() { ui::style(w=sf::grow) })
+  style_kept("vault_head_title", fn() { ui::style(w=sf::grow) })
 }
 
 // origin: vault_ask_node.mbt:1024:1:35:35
@@ -16473,12 +16437,12 @@ let vault_dismiss_mr : Double = paint::capsule_in(sf::card_corner, vault_dismiss
 
 // origin: vault_ask_node.mbt:1034:1:39:39
 fn vault_dismiss_style() -> ui::Style {
-  style_kept(88, fn() { ui::css("w=S7 h=S7 radius=Full align=ACenter justify=JCenter hovered{bg=Hover}").then(ui::style(radius=sf::control_radius(.Full, compact=true), mt=sf::room_of(vault_dismiss_mt), mr=sf::room_of(vault_dismiss_mr))) })
+  style_kept("vault_dismiss_style", fn() { ui::css("w=S7 h=S7 radius=Full align=ACenter justify=JCenter hovered{bg=Hover}").then(ui::style(radius=sf::control_radius(.Full, compact=true), mt=sf::room_of(vault_dismiss_mt), mr=sf::room_of(vault_dismiss_mr))) })
 }
 
 // origin: vault_ask_node.mbt:1040:1:37:37
 fn vault_dismiss_lit() -> ui::Style {
-  style_kept(89, fn() { vault_dismiss_style().then(ui::css("bg=Hover")) })
+  style_kept("vault_dismiss_lit", fn() { vault_dismiss_style().then(ui::css("bg=Hover")) })
 }
 
 // origin: vault_ask_node.mbt:1045:1:39:39
@@ -16486,7 +16450,7 @@ let vault_pass_hero : ui::TextStyle = ui::text_style(size=.Title, leading=.L6, c
 
 // origin: vault_ask_node.mbt:1050:1:42:42
 fn vault_describe_section() -> ui::Style {
-  css_kept(64, "w=Full gap=S0_5")
+  css_kept("w=Full gap=S0_5")
 }
 
 // origin: vault_more.mbt:21:5:27:27
@@ -16516,22 +16480,22 @@ let key_asks_closed : Array[String] = []
 
 // origin: vault_prompts.mbt:242:1:34:34
 fn key_ask_column() -> ui::Style {
-  css_kept(16, "w=Full gap=S3")
+  css_kept("w=Full gap=S3")
 }
 
 // origin: vault_prompts.mbt:248:1:32:32
 fn key_ask_info() -> ui::Style {
-  css_kept(90, "w=Full p=S4 gap=S2_5 bg=A(Fg,O5) clip")
+  css_kept("w=Full p=S4 gap=S2_5 bg=A(Fg,O5) clip")
 }
 
 // origin: vault_prompts.mbt:253:1:33:33
 fn key_ask_field() -> ui::Style {
-  css_kept(64, "w=Full gap=S0_5")
+  css_kept("w=Full gap=S0_5")
 }
 
 // origin: vault_prompts.mbt:258:1:30:30
 fn key_ask_kv() -> ui::Style {
-  css_kept(18, "row w=Full gap=S2 align=AFirstLine")
+  css_kept("row w=Full gap=S2 align=AFirstLine")
 }
 
 // origin: vault_prompts.mbt:262:1:38:38
@@ -16542,12 +16506,12 @@ let key_ask_kv_val : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg)
 
 // origin: vault_prompts.mbt:271:1:32:32
 fn key_ask_line() -> ui::Style {
-  css_kept(8, "w=Full")
+  css_kept("w=Full")
 }
 
 // origin: vault_prompts.mbt:276:1:33:33
 fn key_ask_scope() -> ui::Style {
-  css_kept(19, "w=Full gap=S1")
+  css_kept("w=Full gap=S1")
 }
 
 // origin: vault_prompts.mbt:281:1:37:37

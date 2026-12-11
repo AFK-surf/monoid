@@ -1724,6 +1724,7 @@ test("the Antigravity catalog reports the plan and groups thinking levels by mod
       setSessionProfile: () => {},
       lastTurn: () => ({ endedAt: 1000 }),
       recentlyCompacted: () => false,
+      capAdmitted: () => null,
       compactionsReady: () => false,
       lastContexts: () => [],
       compactionPoints: () => new Map(),
@@ -2714,9 +2715,19 @@ test("a Google account's tier, as people know its plan; a sign-in's file whole o
   assert.deepEqual(JSON.parse(agyLentFile({ token: { access_token: "a", refresh_token: "r" }, email: null, auth_method: null })), { token: { access_token: "a" }, auth_method: "consumer" });
   // Renewed by `agy models`, which writes back its token alone: the company's project and tier kept.
   const home = join(data, "renew-company");
+  const renewDump = join(data, "renew-company.dump");
   mkdirSync(join(geminiDir(home), "antigravity-cli"), { recursive: true });
   writeFileSync(agyToken(home), JSON.stringify({ ...stored, token: { access_token: "old", refresh_token: "r", expiry: "2020-01-01T00:00:00Z" } }));
-  await agyRenew(home, join(fileURLToPath(new URL("./fake", import.meta.url)), "agy"));
+  const prevDump = process.env.FAKE_DUMP;
+  process.env.FAKE_DUMP = renewDump;
+  try {
+    await agyRenew(home, join(fileURLToPath(new URL("./fake", import.meta.url)), "agy"));
+  } finally {
+    if (prevDump === undefined) delete process.env.FAKE_DUMP; else process.env.FAKE_DUMP = prevDump;
+  }
+  const renewEnv = JSON.parse(readFileSync(renewDump, "utf8").trim().split("\n")[0]!);
+  assert.equal(renewEnv.home, join(agyHome(home), "renewing"));
+  assert.equal(renewEnv.userProfile, join(agyHome(home), "renewing"));
   const renewed = JSON.parse(readFileSync(agyToken(home), "utf8"));
   assert.deepEqual([renewed.token.access_token, renewed.token.refresh_token, renewed.project_id, renewed.region, renewed.user_tier, renewed.tier_display_name], ["renewed", "r", "p", "us-central1", "gcp-ge-ultra-tier", "Gemini Enterprise Ultra"]);
 });
@@ -2764,6 +2775,7 @@ test("an Antigravity CLI account's Gemini and Claude / GPT windows weigh only on
       },
       lastTurn: () => ({ endedAt: 1000 }),
       recentlyCompacted: () => false,
+      capAdmitted: () => null,
       compactionsReady: () => false,
       lastContexts: () => [],
       compactionPoints: () => new Map(),
@@ -2847,6 +2859,7 @@ function agyPool(models: string[]) {
       },
       lastTurn: () => ({ endedAt: 1000 }),
       recentlyCompacted: () => t.compacted,
+      capAdmitted: () => null,
       compactionsReady: () => false,
       lastContexts: () => [],
       compactionPoints: () => new Map(),
@@ -3310,6 +3323,7 @@ test("a Claude session at max effort crossing runtimes to Antigravity CLI lands 
       ranIn: () => {},
       lastTurn: () => ({ endedAt: 1000 }),
       recentlyCompacted: () => false,
+      capAdmitted: () => null,
       compactionsReady: () => false,
       lastContexts: () => [],
       compactionPoints: () => new Map(),
@@ -3709,6 +3723,7 @@ test("agy subscription falls back to google-vertex when spent (notifying billedF
       },
       lastTurn: () => ({ endedAt: 1000 }),
       recentlyCompacted: () => false,
+      capAdmitted: () => null,
       compactionsReady: () => false,
       lastContexts: () => [],
       compactionPoints: () => new Map(),
@@ -3781,6 +3796,7 @@ test("agy scopeSpent is not cleared by a near-exhausted or unavailable quota pol
       },
       lastTurn: () => ({ endedAt: 1000 }),
       recentlyCompacted: () => false,
+      capAdmitted: () => null,
       compactionsReady: () => false,
       lastContexts: () => [],
       compactionPoints: () => new Map(),
@@ -4155,6 +4171,13 @@ test("Antigravity subscription empty catalog surfaces invalid_grant or verificat
   assert.equal(classifyFailure((err1 as Error).message), "auth");
   assert.equal(failureOf((err1 as Error).message), "auth");
   assert.equal(isNonSessionOpenError(err1), true);
+  const usageLine = readFileSync(revoked.dump, "utf8")
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l))
+    .find((l) => Array.isArray(l.args) && l.args.includes("/usage"));
+  assert.equal(usageLine?.home, agyHome(revoked.options.profile.home));
+  assert.equal(usageLine?.userProfile, agyHome(revoked.options.profile.home));
 
   // 2. Account verification gate (`Verify your account`): fails immediately with verification link, no retries.
   const verifyUrl = "https://accounts.google.com/v3/signin/continue?plt=test-token";
