@@ -288,6 +288,7 @@ pub fn conform_profile_row(raw : base_codec::Json, lang : String = "zh", times :
     _ => ()
   }
   push_opt_str(out, "reauthText", j_opt_str(raw, "reauthText"))
+  push_opt_str(out, "reauthShort", j_opt_str(raw, "reauthShort"))
   match base_codec::json_get(raw, "quota") {
     Some(q) =>
     match q {

@@ -139,6 +139,22 @@ pub fn reauth_text(reauth_at : Double, c : PresentClock) -> String {
   }
 }
 
+/// `reauthShortOf`: the renewal said short for a narrow row: its time today, its month/day after, or that it is due.
+pub fn reauth_short(reauth_at : Double, c : PresentClock) -> String {
+  let at = reauth_at.to_int64()
+  if at <= c.now {
+    i18n::tr(c.lang, "core-views.present.profile.reauth_due")
+  } else {
+    let date = if views::local_day(at, c.offset_min) == views::local_day(c.now, c.offset_min) {
+      views::format_clock(at, c.offset_min)
+    } else {
+      let (_, month, day, _, _, _) = views::local_parts(at, c.offset_min)
+      month.to_string() + "/" + day.to_string()
+    }
+    i18n::tr(c.lang, "core-views.present.profile.reauth_short", args=[("date", date)])
+  }
+}
+
 /// `refillsOf`: the live part of a window already named and marked in a kept profile row.
 pub fn kept_window_refills(w : base_codec::Json, c : PresentClock) -> base_codec::Json {
   match cj_num(w, "resetsAt") {
@@ -706,6 +722,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
   }
   if reauth_at > 0.0 && !has_state && c.now > 0L {
     map = cj_with(map, "reauthText", base_codec::json_str(reauth_text(reauth_at, c)))
+    map = cj_with(map, "reauthShort", base_codec::json_str(reauth_short(reauth_at, c)))
   }
   if has_windows && has_state {
     match cj_get(map, "credits") {

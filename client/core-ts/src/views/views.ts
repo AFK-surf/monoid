@@ -6103,7 +6103,8 @@ export class Views implements Owner {
       }
       const ws = isObject(q) && Array.isArray(q.windows) ? (q.windows as J[]) : [];
       const reauthText = hasReauth ? present.rowReauthText(reauthAt, c) : undefined;
-      const sigLen = ws.length * 2 + (hasReauth ? 1 : 0);
+      const reauthShort = hasReauth ? present.rowReauthShort(reauthAt, c) : undefined;
+      const sigLen = ws.length * 2 + (hasReauth ? 2 : 0);
       const refills: (string | null | undefined)[] = new Array(sigLen);
       let same = prev !== undefined && prev.src === e && prev.refills.length === sigLen;
       for (let wi = 0; wi < ws.length; wi++) {
@@ -6115,7 +6116,8 @@ export class Views implements Owner {
       }
       if (hasReauth) {
         refills[ws.length * 2] = reauthText;
-        if (same && prev!.refills[ws.length * 2] !== reauthText) same = false;
+        refills[ws.length * 2 + 1] = reauthShort;
+        if (same && (prev!.refills[ws.length * 2] !== reauthText || prev!.refills[ws.length * 2 + 1] !== reauthShort)) same = false;
       }
       if (same) {
         items[idx] = prev!.out;
@@ -6131,7 +6133,7 @@ export class Views implements Owner {
           nextProfile = { ...nextProfile, quota: { ...q, windows: nextWs } };
         }
         if (reauthText !== undefined) {
-          nextProfile = { ...nextProfile, reauthText };
+          nextProfile = { ...nextProfile, reauthText, reauthShort };
         }
         const out = { ...e, profile: nextProfile };
         const shapedRow = asShaped("ProfileRow", out);

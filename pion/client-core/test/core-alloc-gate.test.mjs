@@ -50,8 +50,8 @@ const ALLOC_BUDGET = {
   // parses/shapes/shares that one boolean field)
   // (backing fell from 813,528 to 523,520 by sizing `sh_out_upto` to `min(fs.length() + 4, nf)` and skipping redundant
   // `found[j]` writes in `shape_conform.pion`, keeping `shape` net-negative despite new optional ACP shape fields;
-  // backing +56, rc +910 with optional `reauthAt` / `reauthText` on `ProfileCheck` / `Profile` / `ListedProfile` / `RowProfile`)
-  shape: { count: 278188, bytes: 11238232, backing: 523576, rc: 3366313 },
+  // backing +56, rc +910 with optional `reauthAt` / `reauthText` on `ProfileCheck` / `Profile` / `ListedProfile` / `RowProfile`; rc +720 with optional `reauthShort` beside `reauthText`)
+  shape: { count: 278188, bytes: 11238232, backing: 523576, rc: 3367033 },
   // (backing up with pion 57380b7a (#556): a StringBuilder begins 64 bytes, not 32: 8,725 and 19,387 of them here,
   // +256 and +612 KB, made in no more allocations; never more held)
   share: { count: 177641, bytes: 8256000, backing: 2821536, rc: 6416154 },

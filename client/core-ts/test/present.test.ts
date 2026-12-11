@@ -1443,6 +1443,12 @@ test("profile_hoists_reauthAt_and_formats_reauthText_in_viewer_timezone", () => 
   assert.equal(shown.reauthText, "下次登录 12月18日 16:42");
   const due = p.times(prof, { now: nowAfter, offsetMin: 480 }) as J;
   assert.equal(due.reauthText, "需重新登录");
+  // Said short for a narrow row: its month/day on another day, its time the same day, that it is due once past.
+  assert.equal(shown.reauthShort, "12/18 重登");
+  const sameDay = p.times(prof, { now: Date.UTC(2026, 11, 18, 1, 0, 0), offsetMin: 480 }) as J;
+  assert.equal(sameDay.reauthShort, "16:42 重登");
+  assert.equal(sameDay.reauthText, "下次登录 12月18日 16:42");
+  assert.equal(due.reauthShort, "需重新登录");
   // Signed-out or disabled profiles do not expose reauthAt.
   assert.equal(p.profile({ ...base, enabled: false }).reauthAt, undefined);
   assert.equal(p.profile({ ...base, check: { ...base.check, state: "login" } }).reauthAt, undefined);

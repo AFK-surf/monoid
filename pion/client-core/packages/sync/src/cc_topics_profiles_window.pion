@@ -133,8 +133,10 @@ fn pw_shaped(key : String, item : base_codec::Json, clock : present::PresentCloc
   let reauth_str = match reauth_at {
     Some(at) => {
       let rt = present::reauth_text(at, clock)
+      let rs = present::reauth_short(at, clock)
       refill_sig.push(rt)
-      Some(rt)
+      refill_sig.push(rs)
+      Some((rt, rs))
     }
     None => None
   }
@@ -148,7 +150,7 @@ fn pw_shaped(key : String, item : base_codec::Json, clock : present::PresentCloc
       next_profile = present::cj_with(next_profile, "quota", present::cj_with(quota, "windows", base_codec::json_arr(shown)))
     }
     match reauth_str {
-      Some(rt) => next_profile = present::cj_with(next_profile, "reauthText", base_codec::json_str(rt))
+      Some((rt, rs)) => next_profile = present::cj_with(present::cj_with(next_profile, "reauthText", base_codec::json_str(rt)), "reauthShort", base_codec::json_str(rs))
       None => ()
     }
     present::cj_with(item, "profile", next_profile)

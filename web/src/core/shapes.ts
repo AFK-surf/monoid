@@ -1109,6 +1109,8 @@ export interface Profile {
 	reauthAt?: number;
 	/** When the sign-in must be renewed, in words. */
 	reauthText?: string;
+	/** When the sign-in must be renewed, said short for a narrow row. */
+	reauthShort?: string;
 }
 
 export interface AgentProcess {

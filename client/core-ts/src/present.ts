@@ -152,6 +152,21 @@ export function rowReauthText(reauthAt: unknown, c: Clock): string | undefined {
   return reauthTextOf(reauthAt, c);
 }
 
+/// The renewal said short for a narrow row: its time today, its month/day after, or that it is due.
+export function reauthShortOf(reauthAt: number, c: Clock): string {
+  if (reauthAt <= c.now) return t("core-views.present.profile.reauth_due");
+  const [, month, day] = format.local(reauthAt, c.offsetMin);
+  const date = format.localDay(reauthAt, c.offsetMin) === format.localDay(c.now, c.offsetMin) ? format.clock(reauthAt, c.offsetMin) : `${month}/${day}`;
+  return t("core-views.present.profile.reauth_short", { date });
+}
+
+/// As `rowReauthText`, said short.
+export function rowReauthShort(reauthAt: unknown, c: Clock): string | undefined {
+  if (typeof reauthAt !== "number" || !Number.isFinite(reauthAt) || reauthAt <= 0) return undefined;
+  byMinute();
+  return reauthShortOf(reauthAt, c);
+}
+
 /// What a window with `used` percent of it used has left, and how full it is.
 export function leftLevel(used: number): [number, string] {
   return [format.round(Math.max(100 - used, 0)), used >= 90 ? "red" : used >= 70 ? "amber" : "ok"];
@@ -335,7 +350,9 @@ export function times(value: unknown, c: Clock): unknown {
       else if (MILLIS.has(key)) (stamps ??= {})[key] = stamp(v, c);
       else if (key === "reauthAt" && !("state" in from) && c.now > 0) {
         byMinute();
-        (map ??= { ...from }).reauthText = reauthTextOf(v, c);
+        map ??= { ...from };
+        map.reauthText = reauthTextOf(v, c);
+        map.reauthShort = reauthShortOf(v, c);
       }
     } else if (key === "windows" && Array.isArray(v) && [v, (map ?? from).scoped].some((l) => Array.isArray(l) && l.some((w) => get(w, "usedPercent") !== undefined))) {
       // What its models have to themselves (`scoped`: Fable's week) drawn after the account's own. Where one model

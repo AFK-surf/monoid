@@ -181,6 +181,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["checkLine", "String", { said: true, default: true, doc: "Its last check in a line: its detail (without the 可用 a working one starts with), or that it has none yet." }],
     ["reauthAt", opt("i64"), { client: opt("I54"), doc: "When a time-limited subscription sign-in must be renewed, in epoch ms; absent when not applicable or not signed in." }],
     ["reauthText", opt("String"), { doc: "When the sign-in must be renewed, in words." }],
+    ["reauthShort", opt("String"), { doc: "When the sign-in must be renewed, said short for a narrow row." }],
   ], { doc: "A profile, with its last check in words and its models' makers. What a topic sends of it is its own shape: a\nstation's page `StationProfile`, the workspace's list `ListedProfile`; the whole is a station part's (`stationPart`\n`profiles`) and the core's." }),
   StationProfile: struct([
     ["id", "String"],
@@ -241,6 +242,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["checkLine", "String", { said: true, default: true, doc: "As Profile's." }],
     ["reauthAt", opt("i64"), { client: opt("I54"), doc: "As Profile's." }],
     ["reauthText", opt("String"), { doc: "As Profile's." }],
+    ["reauthShort", opt("String"), { doc: "As Profile's." }],
   ], { doc: "A profile as a station's page sends it (`StationView.overview.profiles`), for the profile's page and the station's\nprofiles panel (accounts.mbt, station_page.mbt). The rest of a Profile is not sent there: its home and the models its\ncheck found (`home`, `homeExists`, `models`), its check's reasoning levels, models, plan and decision probe\n(`check.modelEfforts`: 10 KB of the workspace's list at its real size), its kind of account (`group`, `groupTitle`,\n`usesText`: the station part's list reads those) and whom it serves." }),
   StationCheck: struct([
     ["state", "String", { doc: "As ProfileCheck's: ok | login | failed | unknown." }],
@@ -266,6 +268,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["priority", opt("u64"), { client: opt("I54"), doc: "As Profile's." }],
     ["reauthAt", opt("i64"), { client: opt("I54"), doc: "As Profile's." }],
     ["reauthText", opt("String"), { doc: "As Profile's." }],
+    ["reauthShort", opt("String"), { doc: "As Profile's." }],
   ], { doc: "An account's profile as the workspace's list sends it (`WorkspaceProfile.profile`): its row's name, mark, check and\nallowance, and the account's page of several stations (profile_new.mbt). Its page on its station reads the station's\n(`StationProfile`); the rest of a Profile (its check's reasoning levels and models, its models' makers, names and\nseries: 60 KB of the list at a workspace's real size) is not sent here." }),
   ListedAccess: struct([
     ["kind", "AccessKind", { doc: "As Access's: its row's mark." }],
@@ -476,6 +479,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["priority", opt("u64"), { client: opt("I54"), doc: "As Profile's." }],
     ["reauthAt", opt("i64"), { client: opt("I54"), doc: "As Profile's." }],
     ["reauthText", opt("String"), { doc: "As Profile's." }],
+    ["reauthShort", opt("String"), { doc: "As Profile's." }],
     ["quota", opt("RowQuota")],
   ], { doc: "An account's profile as its row in the workspace's list draws it (ProfileRow `profile`)." }),
   RowQuota: struct([
