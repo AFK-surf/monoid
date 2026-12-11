@@ -17,6 +17,8 @@ export type PagesBrowser = {
   closeTab(targetId: string): Promise<void>;
   /// Where a tab is now (its address changing is told as the screens' change).
   tabUrl?(targetId: string): string | null;
+  /// The last page of this machine a tab asked for (a sign-in's callback), answered or not.
+  askedUrl?(targetId: string): string | null;
 };
 
 /// The screen a tab of the station's browser is (browser/tabs.ts).
@@ -69,6 +71,12 @@ export class LoginPages {
   urlOf(key: string): string | null {
     const id = this.#tabs.get(key);
     return id !== undefined && this.#browser.hasTab(id) ? (this.#browser.tabUrl?.(id) ?? null) : null;
+  }
+
+  /// The last page of this machine the tab open for `key` asked for, if it asked for one.
+  askedOf(key: string): string | null {
+    const id = this.#tabs.get(key);
+    return id !== undefined ? (this.#browser.askedUrl?.(id) ?? null) : null;
   }
 
   /// The screen of the tab open for `key`, if one is.
