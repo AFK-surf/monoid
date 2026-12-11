@@ -95,7 +95,8 @@ fn ClientCore::host_brand(self : ClientCore) -> String {
 /// A station's machine said (`event: host`, `sync.ts` `#event`): kept, judged whether this core can read it, and, a
 /// readable one held where none was or where it could not be read, the stream asks as the views shown want.
 fn ClientCore::host_told(self : ClientCore, st : String, data : base_codec::Json) -> Unit {
-  let had = self.station_host.readings.get(st).is_some()
+  let was = self.station_host.readings.get(st)
+  let had = was.is_some()
   let was_unreadable = self.station_host.unreadable.get(st) == Some(true)
   self.station_host.readings.set(st, data)
   self.keep_observation(st, "host", data)
@@ -107,7 +108,15 @@ fn ClientCore::host_told(self : ClientCore, st : String, data : base_codec::Json
   } else {
     self.station_host.unreadable.remove(st)
   }
-  self.station_host.touched = true
+  // (every page that shows a machine shows what its reading says shaped (`host_shaped`): a reading that says the same
+  // shaped as the one before, its time apart, tells none of them anything; each station says one every ten seconds)
+  let same = match was {
+    Some(w) => !unreadable && !was_unreadable && present::cj_eq(present::host_shaped(w, self.lang, self.host_brand()), present::host_shaped(data, self.lang, self.host_brand()))
+    None => false
+  }
+  if !same {
+    self.station_host.touched = true
+  }
   if !unreadable && (!had || was_unreadable) {
     self.host_wants_again(st)
   }

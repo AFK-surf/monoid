@@ -291,6 +291,11 @@ pub struct OverviewCache {
   mut borrow_fit_gen : Int64
   borrow_overviews : Map[String, base_codec::Json]
   fit_readable : Map[String, Option[Bool]]
+  /// The stations whose overview one evaluation read (`note_overview_read`), while one is noted.
+  mut reading : Option[Map[String, Bool]]
+  /// Each scope's `newChat`, the stations whose overview it read as it was last made (`new_chat_read`): an overview
+  /// change of another station tells it nothing it reads, save its row. Made whole by each making alone.
+  new_chat_reads : Map[String, Map[String, Bool]]
   pub mut overviews_read : Int
   pub mut overviews_decorated : Int
   pub mut profiled_parts_decorated : Int
@@ -325,6 +330,8 @@ pub fn OverviewCache::new() -> OverviewCache {
     borrow_fit_gen: -1L,
     borrow_overviews: Map::new(),
     fit_readable: Map::new(),
+    reading: None,
+    new_chat_reads: Map::new(),
     overviews_read: 0,
     overviews_decorated: 0,
     profiled_parts_decorated: 0,
@@ -353,6 +360,7 @@ pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
   self.profiled_shown.clear()
   self.borrow_overviews.clear()
   self.fit_readable.clear()
+  self.new_chat_reads.clear()
 }
 
 pub fn OverviewCache::reset_counters(self : OverviewCache) -> Unit {
@@ -377,6 +385,13 @@ pub fn OverviewCache::drop_station(self : OverviewCache, station : String) -> Un
   self.profiled_shown.remove(station)
   self.borrow_overviews.remove(station)
   self.fit_readable.remove(station)
+  // (a page that read a station let go of: made again, it reads whether the station is still there)
+  for ws in self.new_chat_reads.keys() {
+    match self.new_chat_reads.get(ws) {
+      Some(m) => if m.get(station).is_some() { self.new_chat_reads.remove(ws) }
+      None => ()
+    }
+  }
 }
 
 pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Bool) -> Unit {
@@ -388,6 +403,16 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   for st in self.profiled_shown.keys() { if owns(st) { self.profiled_shown.remove(st) } }
   for st in self.borrow_overviews.keys() { if owns(st) { self.borrow_overviews.remove(st) } }
   for st in self.fit_readable.keys() { if owns(st) { self.fit_readable.remove(st) } }
+  for ws in self.new_chat_reads.keys() {
+    match self.new_chat_reads.get(ws) {
+      Some(m) => {
+        let mut any = false
+        for st in m.keys() { if owns(st) { any = true } }
+        if any { self.new_chat_reads.remove(ws) }
+      }
+      None => ()
+    }
+  }
 }
 
 fn ClientCore::sync_overview_cache(self : ClientCore) -> Unit {
@@ -471,8 +496,43 @@ fn ClientCore::me_doc(self : ClientCore) -> Option[base_codec::Json] {
   doc
 }
 
+/// Station `station`'s overview read (of any of its slices), noted where an evaluation notes what it reads.
+fn ClientCore::note_overview_read(self : ClientCore, station : String) -> Unit {
+  match self.overview_cache.reading {
+    Some(m) => m.set(station, true)
+    None => ()
+  }
+}
+
+/// `f`, noting the stations whose overview it reads.
+fn ClientCore::noting_overview_reads[T](self : ClientCore, f : () -> T) -> (T, Map[String, Bool]) {
+  let before = self.overview_cache.reading
+  let noted : Map[String, Bool] = Map::new()
+  self.overview_cache.reading = Some(noted)
+  let out = f()
+  self.overview_cache.reading = before
+  match before {
+    Some(m) => {
+      for st in noted.keys() {
+        m.set(st, true)
+      }
+    }
+    None => ()
+  }
+  (out, noted)
+}
+
+/// Whether scope `ws`'s `newChat`, as last made, read station `station`'s overview (unknown: it may have).
+pub fn ClientCore::new_chat_read(self : ClientCore, ws : String, station : String) -> Bool {
+  match self.overview_cache.new_chat_reads.get(ws) {
+    Some(m) => m.get(station).is_some()
+    None => true
+  }
+}
+
 /// Raw persisted overview for `station`, cached in memory within an active read scope.
 pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> Option[base_codec::Json] {
+  self.note_overview_read(station)
   self.sync_overview_cache()
   if self.overview_cache.scope_depth > 0 {
     match self.overview_cache.full.get(station) {
@@ -504,6 +564,7 @@ pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> O
 /// `profile_models.edits` overlays are applied: projects in-memory from cached full overview when loaded,
 /// otherwise reads `station_part_profiles.profiled` without reading or counting the full overview.
 fn ClientCore::overview_profiled_raw(self : ClientCore, station : String) -> Option[base_codec::Json] {
+  self.note_overview_read(station)
   if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
     return None
   }
@@ -579,6 +640,7 @@ fn ClientCore::overview_readable_cached(self : ClientCore, station : String) -> 
 /// for `choose_lent_models` cache isolation). While optimistic `profile_models.edits` are in flight, applies
 /// `overview_profiles_shown` before projecting and bypasses cache write so edits stay live without poisoning cache.
 pub fn ClientCore::choose_borrow_overview(self : ClientCore, station : String) -> base_codec::Json {
+  self.note_overview_read(station)
   if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
     return base_codec::Json::Null
   }
@@ -626,6 +688,7 @@ fn ClientCore::overview_profiled_or_null(self : ClientCore, station : String) ->
 
 /// Non-volatile model overview slice (`MODEL_OVERVIEW_FIELDS`), projected from cached full overview.
 fn ClientCore::choose_model_overview(self : ClientCore, station : String) -> Option[base_codec::Json] {
+  self.note_overview_read(station)
   if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
     return None
   }
@@ -659,6 +722,7 @@ fn ClientCore::choose_model_overview_or_null(self : ClientCore, station : String
 
 /// Non-volatile agent overview slice (`AGENT_OVERVIEW_FIELDS`), projected from cached full overview.
 fn ClientCore::choose_agent_overview_or_null(self : ClientCore, station : String) -> base_codec::Json {
+  self.note_overview_read(station)
   if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
     return base_codec::Json::Null
   }
@@ -984,9 +1048,10 @@ pub fn overview_changes_pick(cols : Array[String], changed_station : String, top
 }
 
 /// Whether an overview change affects `newChat` in the same workspace.
-pub fn overview_changes_new_chat(cols : Array[String], delta : Option[OverviewDelta] = None) -> Bool {
+pub fn overview_changes_new_chat(cols : Array[String], delta : Option[OverviewDelta] = None, read : Bool = true) -> Bool {
   match delta {
-    Some(d) => d.model_changed || d.profiled_changed || d.fit_changed || d.row_changed
+    // (its row is in the page's stations whichever it is; what else it says, only where the page read it)
+    Some(d) => d.fit_changed || d.row_changed || (read && (d.model_changed || d.profiled_changed))
     None => cols.length() == 0 || cols.contains("row") || cols.contains("profiled") || cols.contains("fit") || overview_changes_model(cols)
   }
 }
