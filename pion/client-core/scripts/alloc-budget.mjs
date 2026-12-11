@@ -10,24 +10,26 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { BUDGET_FILE, formatBudget, parseBudget } from "../test/core-alloc-budget.mjs";
+import { BUDGET_FILE, formatBudget, parseBudget, parseBudgetArgs } from "../test/core-alloc-budget.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const args = process.argv.slice(2);
-const keysAt = args.indexOf("--keys");
-const keys = keysAt >= 0 ? args[keysAt + 1] : "all";
-if (args.includes("--check")) {
+let args;
+try {
+  args = parseBudgetArgs(process.argv.slice(2));
+} catch (e) {
+  console.error(`alloc-budget: ${e.message}`);
+  console.error("usage: alloc-budget.mjs --check | --write [--keys <work>.<count>,...]");
+  process.exit(2);
+}
+if (args.mode === "check") {
   const text = fs.readFileSync(BUDGET_FILE, "utf8");
   if (formatBudget(parseBudget(text)) !== text) {
     console.error("alloc-budget: core-alloc-budget.txt is not as --write makes it");
     process.exit(1);
   }
   console.log("alloc-budget: ok");
-} else if (args.includes("--write")) {
-  if (!keys) throw new Error("--keys needs a list");
+} else {
+  const keys = args.keys ? args.keys.join(",") : "all";
   execFileSync(process.execPath, ["--test", "pion/client-core/test/core-alloc-gate.test.mjs"], { cwd: repoRoot, stdio: "inherit", env: { ...process.env, ALLOC_GATE_WRITE: keys } });
   console.log(`alloc-budget: wrote ${keys}`);
-} else {
-  console.error("usage: alloc-budget.mjs --check | --write [--keys <work>.<count>,...]");
-  process.exit(2);
 }

@@ -761,6 +761,12 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^pion/app/scripts/gen-carried\.mjs$|^test/gen-carried\.test\.ts$'; then
     step "the app's words and carried files: what fails and what is written" node --test test/gen-carried.test.ts
   fi
+  # core-alloc-gate's budgets file is one sorted line a budget, as pion/client-core/scripts/alloc-budget.mjs writes it,
+  # and the script takes no argument it does not know (neither needs pionc).
+  if touches '^pion/client-core/(test/core-alloc-budget\.(txt|mjs)|scripts/alloc-budget\.mjs|test/core-alloc-gate\.test\.mjs)$'; then
+    step "core-alloc-gate's budgets file as alloc-budget.mjs writes it" node pion/client-core/scripts/alloc-budget.mjs --check
+    step "alloc-budget.mjs's arguments and the budgets file's form" node --test --test-name-pattern='alloc-budget\.mjs|budgets file' pion/client-core/test/core-alloc-gate.test.mjs
+  fi
   if [ $tests_ran = 0 ] && touches '^scripts/gen-pion-i18n\.mjs$|^test/gen-pion-i18n\.test\.ts$'; then
     step "pion catalogs' generator's own test" node --test test/gen-pion-i18n.test.ts
   fi

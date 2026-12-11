@@ -33,6 +33,33 @@ export function formatBudget(budget) {
 
 export const readBudget = () => parseBudget(fs.readFileSync(BUDGET_FILE, "utf8"));
 
+/// `scripts/alloc-budget.mjs`'s arguments read one by one: `{ mode: "check" }` or `{ mode: "write", keys }` (`keys`
+/// undefined for every budget). Anything else (no mode, both, an argument not known, `--keys` with no list or an
+/// empty or unknown key, `--keys` with `--check`, a second `--keys`) is thrown, never taken as every budget.
+export function parseBudgetArgs(argv) {
+  let mode;
+  let keys;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--check" || a === "--write") {
+      if (mode) throw new Error(`${a}: one of --check and --write, once`);
+      mode = a.slice(2);
+    } else if (a === "--keys" || a.startsWith("--keys=")) {
+      if (keys !== undefined) throw new Error("--keys given twice");
+      const list = a === "--keys" ? argv[++i] : a.slice("--keys=".length);
+      if (list === undefined || list === "" || list.startsWith("--")) throw new Error("--keys needs a list: --keys <work>.<count>,...");
+      keys = list.split(",");
+      const bad = keys.filter((k) => !KEYS.includes(k));
+      if (bad.length) throw new Error(`--keys: no budget ${bad.map((k) => JSON.stringify(k)).join(", ")}`);
+    } else {
+      throw new Error(`not an argument: ${a}`);
+    }
+  }
+  if (!mode) throw new Error("--check or --write");
+  if (mode === "check" && keys !== undefined) throw new Error("--keys goes with --write");
+  return mode === "check" ? { mode } : { mode, keys };
+}
+
 /// What was counted written over the budgets `keys` names (every budget when none), the rest left as they are.
 export function writeBudget(seen, keys = KEYS) {
   const unknown = keys.filter((k) => !KEYS.includes(k));
