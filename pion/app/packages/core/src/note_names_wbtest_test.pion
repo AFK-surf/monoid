@@ -1,0 +1,108 @@
+import "codec"
+import "collections"
+
+///|
+fn nn_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic(what)
+  }
+}
+
+///|
+test "note_name: a topic's or a call's name said as the code wrote it and told once, anything else by its kind" {
+  let told : Array[String] = []
+  note_names_to(Some(fn(ns) { for n in ns { told.push(n) } }))
+  nn_must(told.length() == 10, "the fallbacks told at once: \{told.length()}")
+  for step in ["decode", "apply"] {
+    for what in ["?", "fatal", "topic ?", "answer ?", "progress ?"] {
+      nn_must(told.contains("core \{step} \{what}"), "fallback told: core \{step} \{what}")
+    }
+  }
+  // as the code wrote them: said and told as they are, once
+  for c in [
+    ("apply", "topic newChat value"),
+    ("decode", "topic newChat value"),
+    ("apply", "topic chatRows delta"),
+    ("apply", "topic stationPart kept"),
+    ("apply", "answer station.preview"),
+    ("decode", "progress chat.read"),
+    ("apply", "answer agent_env.form_edit"),
+  ] {
+    let name = "core \{c.0} \{c.1}"
+    nn_must(note_name(c.0, c.1) == name, "said as it is: \{name}")
+    nn_must(told.contains(name), "told: \{name}")
+  }
+  let n = told.length()
+  note_name("apply", "topic newChat value") |> ignore
+  nn_must(told.length() == n, "told once")
+  // a key, a path, words, a place, too long, a way no topic is: its kind alone
+  let mut long = "a"
+  for _ in 0..<48 {
+    long = long + "b"
+  }
+  for c in [
+    ("answer c-48a04d1e", "core apply answer ?"),
+    ("answer a/b", "core apply answer ?"),
+    ("answer chat:abc", "core apply answer ?"),
+    ("answer 9abc", "core apply answer ?"),
+    ("answer \{long}", "core apply answer ?"),
+    ("answer two words", "core apply answer ?"),
+    ("progress /home/lin/notes.md", "core apply progress ?"),
+    ("progress https://example.com/x", "core apply progress ?"),
+    ("topic new chat value", "core apply topic ?"),
+    ("topic c-48a04d1e value", "core apply topic ?"),
+    ("topic newChat sideways", "core apply topic ?"),
+    ("topic 你好 value", "core apply topic ?"),
+    ("topic  value", "core apply topic ?"),
+    ("answer ?", "core apply answer ?"),
+    ("fatal", "core apply fatal"),
+    ("?", "core apply ?"),
+    ("parsed", "core apply ?"),
+    ("lin@example.com", "core apply ?"),
+    ("", "core apply ?"),
+  ] {
+    let said = note_name("apply", c.0)
+    nn_must(said == c.1, "\{c.0}: said \{said}, not \{c.1}")
+    nn_must(told.contains(said), "a fallback is told: \{said}")
+  }
+  nn_must(told.length() == n, "nothing told of what is refused")
+  // letters and digits alone have the shape of a name (a key in hex too, which no code passes as a call)
+  nn_must(note_name("apply", "answer deadbeef00") == "core apply answer deadbeef00", "hex: the shape of a name")
+  note_names_to(Option::None)
+}
+
+///|
+test "note_name: past note_names_most names told, more are said by their kind and the log told once" {
+  let told : Array[String] = []
+  note_names_to(Some(fn(ns) { for n in ns { told.push(n) } }))
+  let fixed = told.length()
+  for i in 0..<(note_names_most + 40) {
+    let said = note_name("apply", "answer call\{i}")
+    if i < note_names_most {
+      nn_must(said == "core apply answer call\{i}", "under the most: as it is, \{said}")
+    } else {
+      nn_must(said == "core apply answer ?", "past the most: its kind, \{said}")
+    }
+    nn_must(told.contains(said), "every name said is told: \{said}")
+  }
+  nn_must(told.length() == fixed + note_names_most, "the most told: \{told.length() - fixed}")
+  nn_must(note_names_full.v, "the log told")
+  // one told before is still said as it is
+  nn_must(note_name("apply", "answer call3") == "core apply answer call3", "told before: as it is")
+  // told anew (another listener): the count begins again
+  note_names_to(Some(fn(_) { () }))
+  nn_must(!note_names_full.v && note_names_said.size() == 0, "begun again")
+  nn_must(note_name("apply", "answer call300") == "core apply answer call300", "begun again: as it is")
+  note_names_to(Option::None)
+}
+
+///|
+test "perf_name_seen names an answer and keeps its call's name for perf_name after it" {
+  let (c, _) = recorder()
+  let done = c.call("chat.read")
+  let answer = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(done.to_double(), Option::None)), ("ok", codec::Json::Null)]))
+  nn_must(c.perf_name_seen(answer) == "answer chat.read", "seen")
+  nn_must(c.perf_name_seen(answer) == "answer chat.read", "seen again: kept")
+  nn_must(c.perf_name(answer) == "answer chat.read", "taken")
+  nn_must(c.perf_name(answer) == "answer ?", "taken: let go of")
+}

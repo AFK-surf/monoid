@@ -320,10 +320,128 @@ pub fn receive(text : String, bytes : Option[Bytes]) -> Unit {
     return
   }
   let t0 = if perf_counts() { ffi_now() } else { -1.0 }
-  // (how long it took, parsed and taken, by what it was (never what it said), for a hang it is in:
-  // @hostapi.work_part)
-  let name = signals::ref_new("?")
-  hostapi::work_part(fn() { "core " + name.v }, fn() { receive_taken(text, bytes, t0, name) })
+  receive_taken(text, bytes, t0)
+}
+
+///|
+/// The parts of a message of the core's the frame summaries are told of (`note_names_to`), each with what the message
+/// was (Client::perf_name): `core decode <what>` (its JSON parsed) and `core apply <what>` (taken: its signals written,
+/// a call's answer and what that does). What runs of its effects as the signals' batch ends is in neither: a message
+/// handed to `receive` is taken in a batch of its own (invar's messages.pion `hand_on`), ended as `receive` returns; one
+/// taken by `receive_said` is in none, so its effects run as it is taken, in `apply`.
+fn work_noted(step : String, what : String, began : Double) -> Unit {
+  if began < 0.0 {
+    return
+  }
+  let ms = hostapi::work_began() - began
+  if ms >= work_named_ms {
+    hostapi::work_took(note_name(step, what), ms)
+  }
+}
+
+///|
+/// Who is told the names of the parts timed here as each is first said (invar's `ui::worst_note_names`: a frame
+/// summary says a name of the app's only if told it, any other `other`); None: nobody. The fallbacks are told at once.
+pub fn note_names_to(tell : Option[(Array[String]) -> Unit]) -> Unit {
+  note_names_told.v = tell
+  note_names_said.clear()
+  note_names_full.v = false
+  match tell {
+    Some(f) => f(note_names_fixed())
+    Option::None => ()
+  }
+}
+
+///|
+/// The names said whatever came: each step's of a message with no id (`?`), of the core's failure, and the fallback of
+/// each kind (`note_kind`).
+fn note_names_fixed() -> Array[String] {
+  let out : Array[String] = []
+  for step in ["decode", "apply"] {
+    for what in ["?", "fatal", "topic ?", "answer ?", "progress ?"] {
+      out.push("core \{step} \{what}")
+    }
+  }
+  out
+}
+
+///|
+/// The name step `step` of a message that was `what` (Client::perf_name) is said by. A topic's or a call's name is one
+/// the app's code wrote, but it reaches here as a value: only one shaped as such (`note_word`) is said, and only the
+/// first `note_names_most` of them told; any other is said by its kind (`topic ?`, `answer ?`, `progress ?`). A name
+/// of letters and digits alone (a key in hex, say) has that shape all the same: no code passes one as a topic or a call.
+fn note_name(step : String, what : String) -> String {
+  let (said, fallback) = note_kind(what)
+  let name = "core \{step} \{said}"
+  if said == fallback {
+    return name
+  }
+  guard note_names_told.v is Some(tell) else { return name }
+  if note_names_said.contains(name) {
+    return name
+  }
+  if note_names_said.size() >= note_names_most {
+    if !note_names_full.v {
+      note_names_full.v = true
+      hostapi::log("core: \{note_names_most} names of its parts told the frame summaries; more are said by their kind")
+    }
+    return "core \{step} \{fallback}"
+  }
+  note_names_said.set(name, true)
+  tell([name])
+  name
+}
+
+///|
+/// What a message was (Client::perf_name) as a summary may say it, and the fallback of its kind (the same where it is
+/// one of the fixed names, or not as perf_name makes them).
+fn note_kind(what : String) -> (String, String) {
+  match what {
+    "?" | "fatal" => return (what, what)
+    _ => ()
+  }
+  let words = what.split(" ")
+  if words.length() == 0 {
+    return ("?", "?")
+  }
+  let kind = words[0]
+  if kind == "topic" {
+    if words.length() == 3 && note_word(words[1]) && note_hows.contains(words[2]) {
+      (what, "topic ?")
+    } else {
+      ("topic ?", "topic ?")
+    }
+  } else if kind == "answer" || kind == "progress" {
+    let fallback = kind + " ?"
+    if words.length() == 2 && note_word(words[1]) {
+      (what, fallback)
+    } else {
+      (fallback, fallback)
+    }
+  } else {
+    ("?", "?")
+  }
+}
+
+///|
+/// A topic's or a call's name as the code writes them: 1 to 48 of ASCII letters, digits, `.` and `_`, a letter first
+/// (no space, `/`, `:` or anything else a path, an address or a person's words would carry).
+fn note_word(s : String) -> Bool {
+  let n = s.length()
+  if n == 0 || n > 48 {
+    return false
+  }
+  let mut at = 0
+  while at < n {
+    let (ch, next) = utf16::cursor_step(s, at)
+    let letter = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+    let ok = if at == 0 { letter } else { letter || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' }
+    if !ok {
+      return false
+    }
+    at = next
+  }
+  true
 }
 
 ///|
@@ -392,19 +510,27 @@ fn parse_wire_json(text : String) -> Option[codec::Json] {
 }
 
 ///|
-/// Message `text` parsed and taken (receive's), what it was said in `name`; its counts kept where `t0` (the record's
-/// clock as it came) is not below 0.
-fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double, name : signals::Ref[String]) -> Unit {
+/// Message `text` parsed (unless `receive_said` left it parsed) and taken (receive's), each timed (work_noted); its
+/// counts kept where `t0` (the record's clock as it came) is not below 0.
+fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double) -> Unit {
   let msg = match parsed_left.v {
     Some((t, m)) if physical_equal(t, text) => {
       parsed_left.v = Option::None
       m
     }
-    _ => match parse_wire_json(text) { Some(x) => x, Option::None => return }
+    _ => {
+      let began = hostapi::work_began()
+      let parsed = parse_wire_json(text)
+      if began >= 0.0 {
+        work_noted("decode", match parsed { Some(m) => client.perf_name_seen(m), Option::None => "?" }, began)
+      }
+      match parsed { Some(x) => x, Option::None => return }
+    }
   }
+  let began = hostapi::work_began()
   let what = client.perf_name(msg)
-  name.v = what
   take(msg, bytes)
+  work_noted("apply", what, began)
   if t0 >= 0.0 {
     perf_in(what, text, bytes, ffi_now() - t0)
   }
@@ -600,28 +726,36 @@ fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
   }
   let counts = perf_counts()
   let t0 = if counts { ffi_now() } else { -1.0 }
-  // (how long it took, parsed and taken, by what it was, for a hang it is in: @hostapi.work_part; one left for
-  // `receive` is said parsed: taken there, read here)
-  let name = signals::ref_new("parsed")
-  hostapi::work_part(fn() { "core " + name.v }, fn() {
-    let msg = match parse_wire_json(text) { Some(x) => x, Option::None => return false }
-    match msg {
-      codec::Json::Object(m) if !collections::ordered_map_contains_mapkey(m, "mbui_auth") && !collections::ordered_map_contains_mapkey(m, "clocked") && (client.topic_said(m) || client.call_said(m)) => {
-        let what = client.perf_name(msg)
-        name.v = what
-        take(msg, bytes)
-        if t0 >= 0.0 {
-          perf_in(what, text, bytes, ffi_now() - t0)
-        }
-        true
-      }
-      _ => {
-        // (left for `receive`, which reads it no second time)
-        parsed_left.v = Some((text, msg))
-        false
-      }
+  // (how long it took, parsed and taken, by what it was, for a hang it is in: work_noted; one left for `receive` is
+  // taken there, its parse said here)
+  let began = hostapi::work_began()
+  let msg = match parse_wire_json(text) {
+    Some(x) => x
+    Option::None => {
+      work_noted("decode", "?", began)
+      return false
     }
-  })
+  }
+  if began >= 0.0 {
+    work_noted("decode", client.perf_name_seen(msg), began)
+  }
+  match msg {
+    codec::Json::Object(m) if !collections::ordered_map_contains_mapkey(m, "mbui_auth") && !collections::ordered_map_contains_mapkey(m, "clocked") && (client.topic_said(m) || client.call_said(m)) => {
+      let began = hostapi::work_began()
+      let what = client.perf_name(msg)
+      take(msg, bytes)
+      work_noted("apply", what, began)
+      if t0 >= 0.0 {
+        perf_in(what, text, bytes, ffi_now() - t0)
+      }
+      true
+    }
+    _ => {
+      // (left for `receive`, which reads it no second time)
+      parsed_left.v = Some((text, msg))
+      false
+    }
+  }
 }
 
 ///|
