@@ -12,7 +12,7 @@ import { constants, watch, type FSWatcher, type Stats } from "node:fs";
 import { access, copyFile, cp, link as hardLink, lstat, mkdir, mkdtemp, open as openFile, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { devNull, tmpdir } from "node:os";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Duration, Effect, type Clock } from "effect";
@@ -20,11 +20,12 @@ import { liveClock, wall } from "../ops/fibers.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { link as linkPath } from "../ops/links.ts";
 import { log } from "../ops/log.ts";
+import { samePath, within } from "../ops/paths.ts";
 import { walkBounded } from "../ops/walk.ts";
 import { platform } from "../platform/index.ts";
 import { findStationPionBinary } from "../read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, peerHttpBase } from "../tools/http.ts";
-import { AGY_BRAIN_WALK, AGY_SCRATCH, type AgyKept, agyKept, agyLetGo, agyOwnReal, withAgyLock } from "./agy-kept.ts";
+import { AGY_BRAIN_WALK, AGY_SCRATCH, type AgyKept, agyKept, agyLetGo, withAgyLock } from "./agy-kept.ts";
 import { ACP_STALL_MS, AcpDriver, AcpSession, KeptTranscript, errorText, type AcpStart } from "./acp.ts";
 import { chars } from "./live.ts";
 import type { Events, Replayed } from "./own-process.ts";
@@ -120,6 +121,55 @@ async function dbState(kept: AgyKept): Promise<string> {
   return out.join(" ");
 }
 
+/// Whether every destination path of a bringing (`db`, `annotations`, `brain`) stays owned by profile home `home`
+/// without traversing any symlink: returns the first offending path, or null when all are owned.
+async function unownedBringTarget(home: string, targets: readonly string[], realHomes: string | null): Promise<string | null> {
+  const root = dirname(join(home, "agy"));
+  let homeSt: Stats | null;
+  try {
+    homeSt = await lstat(root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return home;
+    homeSt = null;
+  }
+  if (homeSt === null) {
+    if (realHomes !== null) {
+      const realParent = await realpath(dirname(root)).catch(() => null);
+      if (realParent === null) return home;
+      const realHome = join(realParent, basename(root));
+      if (realHome === realHomes || !within(realHome, realHomes)) return home;
+    }
+    return null;
+  }
+  if (homeSt.isSymbolicLink() || !homeSt.isDirectory()) return home;
+  const realHome = await realpath(root).catch(() => null);
+  if (realHome === null) return home;
+  if (realHomes !== null && (realHome === realHomes || !within(realHome, realHomes))) return home;
+  for (const target of targets) {
+    let cur = target;
+    while (cur !== root) {
+      let st: Stats | null;
+      try {
+        st = await lstat(cur);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return target;
+        const parent = dirname(cur);
+        if (parent === cur) return target;
+        cur = parent;
+        continue;
+      }
+      if (st.isSymbolicLink()) return target;
+      const realCur = await realpath(cur).catch(() => null);
+      const rel = relative(root, cur);
+      if (realCur === null || rel === "" || rel.startsWith("..") || isAbsolute(rel) || !within(realCur, realHome) || !samePath(realCur, join(realHome, rel))) {
+        return target;
+      }
+      break;
+    }
+  }
+  return null;
+}
+
 async function bringIn(home: string, id: string, realHomes: string | null, seams: { copied?: () => Promise<void> }): Promise<string | null> {
   const here = agyKept(home, id);
   if (here === null) return null;
@@ -136,6 +186,11 @@ async function bringIn(home: string, id: string, realHomes: string | null, seams
   if (best === null) return null;
   const from = agyKept(best.home, id)!;
   const [db, wal, shm, journal] = here.db as [string, string, string, string];
+  const unowned = await unownedBringTarget(home, [db, here.annotations, here.brain], realHomes);
+  if (unowned !== null) {
+    log.warn("agy", "a conversation was not brought in: a destination path is not owned by this profile home", { id, from: best.name, to: home, path: unowned });
+    throw new Error(`Antigravity conversation ${id} destination ${unowned} is not owned by this profile home`);
+  }
   await mkdir(dirname(db), { recursive: true });
   // (all of it copied beside first, under names of its own, so that two bringing it at once, or one left by a failed one,
   // are not each other's; put in place only once the copy is shown to be what was there all the while: its database,
@@ -183,15 +238,10 @@ async function bringIn(home: string, id: string, realHomes: string | null, seams
     }
   }
   const brainSt = await lstat(here.brain).catch(() => null);
-  if (brainSt !== null && (brainSt.isSymbolicLink() || (realHomes !== null && (await agyOwnReal(home, here.brain, realHomes)) === null))) {
-    await dropBringing();
-    log.warn("agy", "a conversation was not brought in: the destination brain is not owned by this profile home", { id, from: best.name, to: home });
-    throw new Error(`Antigravity conversation ${id} destination brain is not owned by this profile home`);
-  }
   // (a scratch here stays as it is: one is here only where a bringing before did not let go of it, a copy of which may
   // since have been taken back older; and then what is brought does not go from where it came either, so that neither
   // home's scratch is lost)
-  const scratchHere = brainSt !== null && brainSt.isDirectory() && (await lstat(here.scratch).then((s) => !s.isSymbolicLink(), () => false));
+  const scratchHere = brainSt !== null && !brainSt.isSymbolicLink() && brainSt.isDirectory() && (await lstat(here.scratch).then((s) => !s.isSymbolicLink(), () => false));
   await rm(here.annotations, { force: true });
   if (await there(annotationsBringing)) await rename(annotationsBringing, here.annotations);
   if (!scratchHere) {
