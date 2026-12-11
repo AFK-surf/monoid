@@ -551,19 +551,14 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
       foot_shift.shown(u) -
       composer_backdrop_over
     }
-    let seam_backdrop_top = fn(u : view::View) -> Double {
-      let one_line = sf::dmax(sf::theme().round.side, node_field_line(u.words_scale()))
-      let shut_h = one_line + 2.0 * stand.place().capsule_pad
-      let composer_top = lift_backdrop_top(u) + composer_backdrop_over
-      sf::dmax(composer_top + 1.0, composer_top + shut_h + 4.0 - composer_seam_fade)
-    }
-    composer_foot_scrim_node(foot, roomy, made, seam_backdrop_top, backdrop_top, lift_backdrop_top, fn(u) { shared.morph.shown(u) > 0.001 || shared.sent_over.shown(u) > 0.001 }, fn(u) { shared.sent_over.shown(u) })
+    composer_foot_scrim_node(foot, roomy, made, backdrop_top, lift_backdrop_top, fn(u) { shared.morph.shown(u) }, fn(u) { shared.sent_over.shown(u) })
     match made {
       Option::None =>
       match over_it {
         Some(f) => {
           let field_menu_hides = fn() { ui::field_menu_now() is Some(_) && w.field.focused() }
           foot.box(fn(o) {
+            o.lends(composer_badge_layer, foot) |> ignore
             o
             .width(view::Live::By(fn() { Some(stand.at(if over_full { stand.wide } else { stand.composer_w })) }), loc="src/sfpages/composer_node.pion@stillfail")
             .offset(view::Live::By(fn() { (0.0, over_drawn(o)) }), loc="src/sfpages/composer_node.pion@stillfail")
@@ -614,11 +609,6 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
 }
 
 ///|
-/// The top-fade seam band behind the resting single-line composer while the soft keyboard is down: spans smoothly
-/// across the capsule height into the bottom seam rather than cutting sharply across the lower rim.
-// moved to 00_init_order.pion: composer_seam_fade
-
-///|
 /// How far above the composer's drawn top edge its backdrop fade starts (matching the top bar's soft edge).
 // moved to 00_init_order.pion: composer_backdrop_over
 
@@ -638,7 +628,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
 // moved to 00_init_order.pion: composer_backdrop_out_ms
 
 ///|
-fn composer_foot_scrim_node(foot : view::View, roomy : () -> Bool, made : Option[ComposerNodeFor], seam_backdrop_top : (view::View) -> Double, backdrop_top : (view::View) -> Double, lift_backdrop_top : (view::View) -> Double, expanded : (view::View) -> Bool, sent_over : (view::View) -> Double) -> Unit {
+fn composer_foot_scrim_node(foot : view::View, roomy : () -> Bool, made : Option[ComposerNodeFor], backdrop_top : (view::View) -> Double, lift_backdrop_top : (view::View) -> Double, opened : (view::View) -> Double, sent_over : (view::View) -> Double) -> Unit {
   foot.box(fn(scrim) {
     scrim
     .over(.Is(true), loc="src/sfpages/composer_node.pion@stillfail")
@@ -647,8 +637,6 @@ fn composer_foot_scrim_node(foot : view::View, roomy : () -> Bool, made : Option
     .height_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
     .points(.Is(false))
     |> ignore
-    // Decorative backdrop only: fill_active already disables glass (`None`) while `m.away()` is true, and scrim
-    // carries no words or hit-testing, so no extra alpha/hides bindings are needed on `scrim`.
     match made {
       Some(_) => scrim.laid_nowhere(.By(roomy), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
       Option::None => ()
@@ -663,66 +651,34 @@ fn composer_foot_scrim_node(foot : view::View, roomy : () -> Bool, made : Option
         sf::theme().p.bg
       }
     }
-    let fill_active = fn() {
-      fill_ground() != 0L &&
-      (match made {
-        Some(m) => !(m.away)()
-        Option::None => true
+    let soft = sf::soft_keyboard()
+    let typing = motion::NodeWay::new(if soft && signals::untracked(fn() { scrim.keyboard_inset() }) > 0.0 { 1.0 } else { 0.0 })
+    if soft {
+      scrim.reacts(fn() { scrim.keyboard_inset() > 0.0 }, fn(up) {
+        if up {
+          typing.go_ms(scrim, 1.0, composer_backdrop_in_ms, loc="src/sfpages/composer_node.pion@stillfail")
+        } else {
+          typing.go_ms(scrim, 0.0, composer_backdrop_out_ms, ease=.Leave, loc="src/sfpages/composer_node.pion@stillfail")
+        }
       })
     }
-    // Tracks foot height_share(1.0) so arbitrarily tall composers (unbounded quotes/lines) stay covered past the
-    // viewport bottom, and adds sent_over to ground_drawn.dh so sending a tall draft cancels foot's 1-frame shrink
-    // identically (continuous drawn height for sizes_steady and unbroken coverage through send flight).
-    if !sf::soft_keyboard() {
-      scrim.box(fn(band) {
-        band
-        .width_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
-        .height_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
-        .offset(.By(fn() { (0.0, backdrop_top(band)) }), loc="src/sfpages/composer_node.pion@stillfail")
-        .fades(.Is((0.0, composer_backdrop_fade, 0.0, 0.0)), loc="src/sfpages/composer_node.pion@stillfail")
-        .points(.Is(false))
-        |> ignore
-        band.box(fn(fill) {
-          sf::scroll_edge_fill_decorate(fill, fill_ground, active=fn() { fill_active() && expanded(fill) })
-          .width_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
-          .height_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
-          .points(.Is(false))
-          .ground_drawn(.By(fn() { view::GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: 300.0 + sent_over(fill), corners: Option::None } }), loc="src/sfpages/composer_node.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/composer_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/composer_node.pion@stillfail")
-      |> ignore
-      return
-    }
-    // Single pure progressive-blur band for soft keyboards: smoothly interpolates top offset and fade height
-    // between rest seam (t=0) and keyboard-up lift (t=1) so every frame has strictly 1 bottom progressive blur.
-    let typing = motion::NodeWay::new(if signals::untracked(fn() { scrim.keyboard_inset() }) > 0.0 { 1.0 } else { 0.0 })
-    scrim.reacts(fn() { scrim.keyboard_inset() > 0.0 }, fn(up) {
-      if up {
-        typing.go_ms(scrim, 1.0, composer_backdrop_in_ms, loc="src/sfpages/composer_node.pion@stillfail")
-      } else {
-        typing.go_ms(scrim, 0.0, composer_backdrop_out_ms, ease=.Leave, loc="src/sfpages/composer_node.pion@stillfail")
-      }
-    })
     scrim.box(fn(band) {
       band
       .width_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
       .height_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
-      .offset(.By(fn() {
-        let t = typing.shown(band)
-        let y0 = seam_backdrop_top(band)
-        let y1 = lift_backdrop_top(band)
-        (0.0, y0 + (y1 - y0) * t)
-      }), loc="src/sfpages/composer_node.pion@stillfail")
-      .fades(.By(fn() {
-        let t = typing.shown(band)
-        (0.0, composer_seam_fade + (composer_backdrop_fade - composer_seam_fade) * t, 0.0, 0.0)
-      }), loc="src/sfpages/composer_node.pion@stillfail")
+      .offset(.By(fn() { (0.0, if soft { lift_backdrop_top(band) } else { backdrop_top(band) }) }), loc="src/sfpages/composer_node.pion@stillfail")
+      .fades(.Is((0.0, composer_backdrop_fade, 0.0, 0.0)), loc="src/sfpages/composer_node.pion@stillfail")
       .points(.Is(false))
       |> ignore
       band.box(fn(fill) {
-        sf::scroll_edge_fill_decorate(fill, fill_ground, active=fill_active)
+        fill.ground(.By(fn() {
+          if made is Some(m) && (m.away)() { return 0L }
+          // As the last line leaves, its remaining height uncovers the same
+          // 64 pt of page color that the edge uses for its spatial fade.
+          let sending = sf::dmin(1.0, sent_over(fill) / composer_backdrop_fade)
+          let alpha = sf::dmax(sending, sf::dmax(opened(fill), if soft { typing.shown(fill) } else { 0.0 }))
+          if alpha <= 0.0 { 0L } else { sf::alpha(fill_ground(), alpha) }
+        }), loc="src/sfpages/composer_node.pion@stillfail")
         .width_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
         .height_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
         .points(.Is(false))

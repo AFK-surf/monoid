@@ -784,7 +784,7 @@ fn retire_slot(slot : RuntimeSession) -> Unit {
     Some(sub) if !slot.core.db.temporary && !slot.core.db.is_read_only() => { let _ = slot.core.replay_pending_me(sub, session_now(slot, sub).unwrap_or("")) }
     _ => ()
   }
-  slot.core.flush_all_md_stores()
+  slot.core.flush_all_md_stores(allow_evict=false)
   slot.core.clear_all_md_stores()
   slot.core.stop()
   slot.core.leave_shared_auth()

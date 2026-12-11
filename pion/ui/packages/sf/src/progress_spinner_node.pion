@@ -3,6 +3,7 @@ import "headless"
 import "motion"
 import "paint"
 import "signals"
+import "ui"
 import "view"
 
 // The spinner, or how far what it waits on has come once that is known (progress_spinner's), as a node of the window's
@@ -39,18 +40,19 @@ pub fn progress_spinner_node(parent : view::View, coming : () -> Option[Double],
       }
     }), loc="src/controls/progress_spinner_node.pion@ui")
     // (turning only while not known, about the middle of its ring, as spinner_node's)
-    .turn(.By(fn() { if coming() is Option::None { v.cycle(spinner_turn_ms) * 2.0 * spin_pi } else { 0.0 } }), drawn=true, loc="src/controls/progress_spinner_node.pion@ui")
     |> ignore
     v.reacts(coming, fn(c) {
       match c {
-        Some(k) =>
-        if told.v {
-          at.go_ms(v, spin_part(k), motion::progress_ms, ease=.Out, loc="src/controls/progress_spinner_node.pion@ui")
-        } else {
-          told.v = true
-          at.put(spin_part(k), loc="src/controls/progress_spinner_node.pion@ui")
+        Some(k) => {
+          ui::cycle_look_clear(v)
+          if told.v {
+            at.go_ms(v, spin_part(k), motion::progress_ms, ease=.Out, loc="src/controls/progress_spinner_node.pion@ui")
+          } else {
+            told.v = true
+            at.put(spin_part(k), loc="src/controls/progress_spinner_node.pion@ui")
+          }
         }
-        None => ()
+        None => ui::cycle_look(v, spinner_turn_ms, fn(p) { ui::look(rot=p * 2.0 * spin_pi) }, held=false, loc="src/controls/progress_spinner_node.pion@ui")
       }
     })
   }, min=0.0, max=1.0, label=label, made_for=loc, loc=loc)
