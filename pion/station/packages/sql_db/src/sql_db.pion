@@ -649,6 +649,22 @@ pub fn Db::autocommit(self : Db) -> Bool {
   self.raw.autocommit()
 }
 
+/// This store made, page for page, what `src` is (`sqlite_ffi::Db::backup_from`): whole or, failing, unchanged. Neither
+/// may have a transaction open. What this connection knew of its schema is forgotten; its kept statements prepare again
+/// as SQLite sees the new schema.
+pub fn Db::backup_from(self : Db, src : Db) -> Result[Unit, SqlError] {
+  if self.closed || src.closed {
+    return Err(sql_error(21, "backup over a closed connection"))
+  }
+  self.changed = self.changed + 1
+  let done = self.raw.backup_from(src.raw)
+  self.schema.forget()
+  match done {
+    Ok(_) => Ok(())
+    Err(e) => Err(sql_error(e.code, e.message))
+  }
+}
+
 pub fn Db::total_changes(self : Db) -> Int64 {
   self.raw.total_changes()
 }

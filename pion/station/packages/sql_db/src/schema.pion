@@ -218,6 +218,24 @@ pub fn Db::sqlite_master_sql(self : Db, kind : String, name : String) -> Result[
   Ok(got)
 }
 
+/// What `sqlite_master` holds with SQL of its own (not SQLite's: no automatic index, `sqlite_sequence` or statistics), in
+/// the order it was made (rowid, the order a schema loads and triggers of one event fire in): `(type, name, sql)`.
+/// Read as it is now, never kept.
+pub fn Db::schema_statements(self : Db) -> Result[Array[(String, String, String)], SqlError] {
+  let rows = self.all_rows(
+    "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY rowid",
+    [],
+  )?
+  let out : Array[(String, String, String)] = []
+  for i in 0..<rows.length() {
+    match (rows[i][0], rows[i][1], rows[i][2]) {
+      (base_codec::Json::Str(t), base_codec::Json::Str(n), base_codec::Json::Str(s)) => out.push((t, n, s))
+      _ => ()
+    }
+  }
+  Ok(out)
+}
+
 fn row_i64(v : base_codec::Json) -> Int64 {
   match v {
     base_codec::Json::Num(d, repr) => parse_int64_strict(repr).unwrap_or(d.to_int64())

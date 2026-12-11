@@ -56,6 +56,10 @@ extern int sqlite3_changes(sqlite3 *db);
 extern int64_t sqlite3_total_changes64(sqlite3 *db);
 extern int sqlite3_get_autocommit(sqlite3 *db);
 extern int sqlite3_wal_checkpoint_v2(sqlite3 *db, const char *zDb, int eMode, int *pnLog, int *pnCkpt);
+typedef struct sqlite3_backup sqlite3_backup;
+extern sqlite3_backup *sqlite3_backup_init(sqlite3 *dst, const char *dst_name, sqlite3 *src, const char *src_name);
+extern int sqlite3_backup_step(sqlite3_backup *b, int pages);
+extern int sqlite3_backup_finish(sqlite3_backup *b);
 extern int sqlite3_prepare_v2(sqlite3 *db, const char *sql, int bytes, sqlite3_stmt **stmt, const char **tail);
 extern int sqlite3_finalize(sqlite3_stmt *stmt);
 extern int sqlite3_reset(sqlite3_stmt *stmt);
@@ -1173,6 +1177,21 @@ int32_t stq_autocommit(int64_t db_h) {
         return 1;
     }
     return (int32_t)sqlite3_get_autocommit(db);
+}
+
+int32_t stq_backup(int64_t dst_h, int64_t src_h) {
+    sqlite3 *dst = lookup_db(dst_h, NULL);
+    sqlite3 *src = lookup_db(src_h, NULL);
+    if (dst == NULL || src == NULL || dst == src) {
+        return STQ_SQLITE_MISUSE;
+    }
+    sqlite3_backup *b = sqlite3_backup_init(dst, "main", src, "main");
+    if (b == NULL) {
+        return 1; // SQLITE_ERROR, its words `dst`'s errmsg
+    }
+    int rc = sqlite3_backup_step(b, -1);
+    int done = sqlite3_backup_finish(b);
+    return (int32_t)(rc == 101 ? done : rc); // SQLITE_DONE: whatever finishing it said
 }
 
 int32_t stq_wal_checkpoint(int64_t db_h, int32_t mode, int32_t *out_log, int32_t *out_ckpt) {

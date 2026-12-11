@@ -1157,9 +1157,19 @@ pub fn init_schema(
     )
   }
   if !has_any_table && cur_ver < SCHEMA_VERSION {
+    // (in a test process that asked for it alone, a copy of the store the steps made for an earlier fresh store of the
+    // process given, and the one they make kept: fresh_schema.pion. Elsewhere the steps, as ever.)
+    let mut keep : Option[String] = None
+    if fresh_schemas_kept_here() {
+      match fresh_schema_given(db, now_ms, cur_ver)? {
+        FreshGiven::Made(v) => return Ok(v)
+        FreshGiven::StepsKept(key) => keep = Some(key)
+        FreshGiven::Steps => ()
+      }
+    }
     // Brand-new or empty database (including empty DB with 1 <= user_version < 13):
     // create full v13 schema and stamp user_version atomically.
-    match db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    let made = match db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
       match run_v13_migrations(t, now_ms) {
         Ok(_) => ()
         Err(e) => return Err(e)
@@ -1175,6 +1185,10 @@ pub fn init_schema(
     }) {
       Ok(v) => Ok(v)
       Err(e) => Err(e)
+    }
+    match keep {
+      Some(key) => fresh_schema_keep(db, key, made)
+      None => made
     }
   } else {
     // Existing v13 database (or empty DB already stamped at v13): run idempotent checks

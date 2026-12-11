@@ -1,0 +1,93 @@
+// A fresh store's schema as the steps of `init_schema` made it, kept in a test process and given again to the next
+// fresh store there: a test process opens a fresh store for most of its tests, and the steps (every
+// `ALTER TABLE ... ADD COLUMN` making SQLite parse the whole schema again) were most of the CPU station-host's tests
+// spent. What is kept is the store the steps made, copied page for page into memory (SQLite's backup), and given to
+// the next fresh store the same way: no SQL is written or run for it, so it is the steps' whatever they become, and the
+// store given loads its schema once as any existing store does.
+//
+// Only in a test process that asked for it (`keep_fresh_schemas_in_tests`, from a test package's `*_test.pion`): a
+// station never keeps or gives anything, its fresh store is made by the steps as before. Were it ever asked in a
+// station, the store would still be whole: its first fresh store made by the steps, any later one of the same
+// process the same store again.
+
+import "sql_db"
+
+/// By `now_ms` (the steps seed rows with it) and the file's own settings a copy carries (page size, auto-vacuum,
+/// encoding): an in-memory store holding what the steps made of a fresh one. Each used under the lock alone.
+let FRESH_SCHEMAS : Mutex[Map[String, sql_db::Db]] = Mutex::new(Map::new())
+
+/// Set once by `keep_fresh_schemas_in_tests` (a test package's initializer); read by `init_schema` alone.
+let FRESH_SCHEMAS_ON : AtomicInt = AtomicInt::new(0)
+
+/// For a test package alone, from a top-level `let` in one of its `*_test.pion` files (run once as its test binary
+/// starts): from then on this process keeps what the steps make of a fresh store and gives it to the next. Nothing a
+/// station runs calls it. Gives `true`, for the `let` to hold.
+pub fn keep_fresh_schemas_in_tests() -> Bool {
+  FRESH_SCHEMAS_ON.store(1)
+  true
+}
+
+fn fresh_schemas_kept_here() -> Bool {
+  FRESH_SCHEMAS_ON.load() == 1
+}
+
+/// What a fresh store under `pionc test` is to have (`fresh_schema_given`).
+enum FreshGiven {
+  /// Made, at this `user_version`, a copy of what the steps made of an earlier one.
+  Made(Int)
+  /// Empty (nothing in `sqlite_master`, `user_version` 0) with nothing kept for its key: the steps, and what they make
+  /// kept under it.
+  StepsKept(String)
+  /// Anything else (stamped 1..12, holding a view, a copy SQLite refused and left as it was): the steps alone.
+  Steps
+}
+
+/// What a copy of a store carries besides its rows and schema, as a key beside `now_ms`.
+fn fresh_schema_key(db : sql_db::Db, now_ms : Int64) -> Result[String, sql_db::SqlError] {
+  let parts = [now_ms.to_string()]
+  for pragma in ["page_size", "auto_vacuum", "encoding"] {
+    let rows = db.all_rows("PRAGMA " + pragma, [])?
+    parts.push(if rows.length() > 0 && rows[0].length() > 0 { sql_db::stringify_json(rows[0][0]) } else { "" })
+  }
+  Ok(parts.join("/"))
+}
+
+/// A store that is empty made, in one step, a copy of what the steps made of an earlier fresh store of this process
+/// with the same key, where one was.
+fn fresh_schema_given(db : sql_db::Db, now_ms : Int64, cur_ver : Int) -> Result[FreshGiven, sql_db::SqlError] {
+  if cur_ver != 0 || db.schema_statements()?.length() > 0 {
+    return Ok(FreshGiven::Steps)
+  }
+  let key = fresh_schema_key(db, now_ms)?
+  let m = FRESH_SCHEMAS.lock()
+  let copied = match m.get(key) {
+    Some(kept) => Some(db.backup_from(kept))
+    None => None
+  }
+  FRESH_SCHEMAS.unlock()
+  match copied {
+    Some(Ok(_)) => Ok(FreshGiven::Made(user_version(db)?))
+    Some(Err(_)) => Ok(FreshGiven::Steps)
+    None => Ok(FreshGiven::StepsKept(key))
+  }
+}
+
+/// What the steps (their outcome `made`) just made of an empty store, copied into memory for the next under `key`.
+fn fresh_schema_keep(db : sql_db::Db, key : String, made : Result[Int, sql_db::SqlError]) -> Result[Int, sql_db::SqlError] {
+  match made {
+    Ok(_) => ()
+    Err(_) => return made
+  }
+  let kept = match sql_db::Db::create(":memory:") {
+    Ok(k) => k
+    Err(_) => return made
+  }
+  let m = FRESH_SCHEMAS.lock()
+  if !m.contains(key) && kept.backup_from(db).is_ok() {
+    m.set(key, kept)
+  } else {
+    kept.close()
+  }
+  FRESH_SCHEMAS.unlock()
+  made
+}
