@@ -893,6 +893,32 @@ pub fn upsert_station_doc(
     sql::SqlResult::Ok(_) => {
       if kind != "overview" { station_brief_cache_preserved(db, before_gen) }
       if kind != "usage" { station_usage_cache_preserved(db, before_gen) }
+      if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// Upsert a station document inside an active `sql::Burst` transaction (ensuring `BEGIN IMMEDIATE` opens lazily).
+pub fn upsert_station_doc_in_burst(
+  b : sql::Burst,
+  address : String,
+  kind : String,
+  json : String,
+  confirmed : Option[Int64] = None,
+) -> sql::SqlResult[Unit] {
+  let before_gen = b.db.table_generation("station")
+  match b.run(sql_station_doc_put(), params=[
+    base_codec::json_str(address),
+    base_codec::json_str(kind),
+    base_codec::json_str(json),
+    opt_i64_param(confirmed),
+  ]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      if kind != "overview" { station_brief_cache_preserved(b.db, before_gen) }
+      if kind != "usage" { station_usage_cache_preserved(b.db, before_gen) }
+      if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(b.db, before_gen) }
       sql::SqlResult::Ok(())
     }
   }
@@ -945,6 +971,7 @@ pub fn delete_station_doc(db : sql::Sql, address : String, kind : String) -> sql
     sql::SqlResult::Ok(_) => {
       if kind != "overview" { station_brief_cache_preserved(db, before_gen) }
       if kind != "usage" { station_usage_cache_preserved(db, before_gen) }
+      if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
       sql::SqlResult::Ok(())
     }
   }
@@ -971,6 +998,7 @@ pub fn delete_workspace_station_docs(db : sql::Sql, ws : Option[String], kind : 
     sql::SqlResult::Ok(_) => {
       if kind != "overview" { station_brief_cache_preserved(db, before_gen) }
       if kind != "usage" { station_usage_cache_preserved(db, before_gen) }
+      if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
       sql::SqlResult::Ok(())
     }
   }

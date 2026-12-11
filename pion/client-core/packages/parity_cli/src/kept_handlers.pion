@@ -18,7 +18,7 @@ fn read_kept_topics(world : World, args : base_codec::Json) -> String {
   let core = sync::ClientCore::new("ws", station, rt, db, make_noop_transport(), fn() -> Unit {})
   let result = match j_s(args, "topic") {
     "stations" => {
-      core.keep_missing_overview_fits("ws")
+      let _ = core.keep_missing_overview_fits("ws")
       views::project_stations(db, "ws", lang=lang)
     }
     "profiles" => views::project_profiles(db,"ws",present::fm_served,lang=lang,keep_rows=true,

@@ -308,6 +308,12 @@ pub struct OverviewCache {
   /// change of another station tells it nothing it reads, save its row. Made whole by each making alone; let go of
   /// with every overview (`clear_entries`) or its workspace (`drop_stations`), never as one station's is told again.
   new_chat_reads : Map[String, Map[String, Bool]]
+  /// Each station's overview's version as its row reads it (`cc_station_rows_memo.pion`): moved as it is let go of.
+  row_versions : Map[String, Int64]
+  /// Moved as every overview, or a workspace's, is let go of: every row made again.
+  mut row_epoch : Int64
+  /// The stations' rows as last made (`cc_station_rows_memo.pion`).
+  pub station_rows : StationRowsMemo
   pub mut overviews_read : Int
   pub mut overviews_decorated : Int
   pub mut profiled_parts_decorated : Int
@@ -348,6 +354,9 @@ pub fn OverviewCache::new() -> OverviewCache {
     fit_readable: Map::new(),
     reading: None,
     new_chat_reads: Map::new(),
+    row_versions: Map::new(),
+    row_epoch: 0L,
+    station_rows: StationRowsMemo::new(),
     overviews_read: 0,
     overviews_decorated: 0,
     profiled_parts_decorated: 0,
@@ -379,6 +388,16 @@ pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
   self.borrow_overviews.clear()
   self.fit_readable.clear()
   self.new_chat_reads.clear()
+  self.row_epoch += 1L
+  self.row_versions.clear()
+  self.station_rows.rows.clear()
+  self.station_rows.homes.clear()
+  self.station_rows.fits_checked.clear()
+  self.station_rows.kept_by_ws.clear()
+  self.station_rows.choose_row_parts.clear()
+  self.station_rows.last_seen_kept.clear()
+  self.station_rows.last_seen_db_id = -1
+  self.station_rows.last_seen_gen = -1L
 }
 
 pub fn OverviewCache::reset_counters(self : OverviewCache) -> Unit {
@@ -392,9 +411,10 @@ pub fn OverviewCache::reset_counters(self : OverviewCache) -> Unit {
   self.overview_bytes_read = 0
   self.station_rows_made = 0
   self.stations_runs = 0
+  self.station_rows.unaccounted = 0
 }
 
-pub fn OverviewCache::drop_station(self : OverviewCache, station : String) -> Unit {
+pub fn OverviewCache::drop_station(self : OverviewCache, station : String, bump_row : Bool = true) -> Unit {
   self.full.remove(station)
   self.profiled.remove(station)
   self.model.remove(station)
@@ -403,6 +423,10 @@ pub fn OverviewCache::drop_station(self : OverviewCache, station : String) -> Un
   self.profiled_shown.remove(station)
   self.borrow_overviews.remove(station)
   self.fit_readable.remove(station)
+  // (its row made again only when a row-visible part moved: `cc_station_rows_memo.pion`)
+  if bump_row {
+    self.row_versions.set(station, self.row_versions.get(station).unwrap_or(0L) + 1L)
+  }
   // (what a new chat's page read stands: a station's overview let go of as it is told again is one it may read again,
   // and one gone from the workspace makes the page again whole, `stations_broad`)
 }
@@ -417,6 +441,16 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   for st in self.profiled_shown.keys() { if owns(st) { self.profiled_shown.remove(st) } }
   for st in self.borrow_overviews.keys() { if owns(st) { self.borrow_overviews.remove(st) } }
   for st in self.fit_readable.keys() { if owns(st) { self.fit_readable.remove(st) } }
+  for st in self.row_versions.keys() { if owns(st) { self.row_versions.remove(st) } }
+  self.row_epoch += 1L
+  self.station_rows.rows.clear()
+  self.station_rows.homes.clear()
+  self.station_rows.fits_checked.clear()
+  self.station_rows.kept_by_ws.clear()
+  self.station_rows.choose_row_parts.clear()
+  self.station_rows.last_seen_kept.clear()
+  self.station_rows.last_seen_db_id = -1
+  self.station_rows.last_seen_gen = -1L
   for ws in self.new_chat_reads.keys() {
     match self.new_chat_reads.get(ws) {
       Some(m) => {
@@ -454,12 +488,13 @@ pub fn ClientCore::with_overview_read_scope[T](self : ClientCore, f : () -> T) -
   out
 }
 
-pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String) -> Unit {
+pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String, bump_row : Bool = true) -> Unit {
   if station.length() == 0 {
     self.overview_cache.clear_entries()
     self.clear_profile_rows_memos()
+    self.rows_accounted_now()
   } else {
-    self.overview_cache.drop_station(station)
+    self.overview_cache.drop_station(station, bump_row=bump_row)
     self.forget_profile_rows_workspace(choose_scope_of(station))
     let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
     if ws.length() > 0 {
@@ -1053,6 +1088,17 @@ pub fn overview_changes_fit(cols : Array[String], delta : Option[OverviewDelta] 
   }
 }
 
+/// Whether `OverviewChanged` can change a station's row (`row`, `software`, or `fit`).
+pub fn overview_changes_station_row(cols : Array[String], delta : Option[OverviewDelta] = None) -> Bool {
+  if overview_changes_fit(cols, delta=delta) || cols.contains("software") {
+    return true
+  }
+  match delta {
+    Some(d) => d.row_changed
+    None => cols.length() == 0 || cols.contains("row")
+  }
+}
+
 /// Whether `OverviewChanged` affects `MODEL_OVERVIEW_FIELDS`.
 pub fn overview_changes_model(cols : Array[String], delta : Option[OverviewDelta] = None) -> Bool {
   match delta {
@@ -1125,28 +1171,42 @@ pub fn overview_changes_new_chat(cols : Array[String], delta : Option[OverviewDe
 }
 
 /// A narrow station view can use a stored projection only once the whole source was validated.
-fn ClientCore::overview_readable(self : ClientCore, station : String) -> Option[Bool] {
-  if !self.db.verified_tables.contains("station_fit") { return None }
+fn ClientCore::overview_readable_result(self : ClientCore, station : String) -> sql::SqlResult[Option[Bool]] {
+  if !self.db.verified_tables.contains("station_fit") { return sql::SqlResult::Ok(None) }
   match self.db.all("SELECT readable FROM station_fit WHERE address = ? AND shapes = ?",
     params=[base_codec::json_str(station), base_codec::json_str(store::OVERVIEW_FIT_KEY)]) {
-    sql::SqlResult::Ok(rows) if rows.length() == 1 => Some(sql::col_int(rows[0], 0) == 1)
-    _ => None
+    sql::SqlResult::Ok(rows) if rows.length() == 1 => sql::SqlResult::Ok(Some(sql::col_int(rows[0], 0) == 1))
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
 
-pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : String) -> Unit {
-  if !self.db.verified_tables.contains("station_fit") { return }
+fn ClientCore::overview_readable(self : ClientCore, station : String) -> Option[Bool] {
+  match self.overview_readable_result(station) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => None
+  }
+}
+
+pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : String) -> Bool {
+  if !self.db.verified_tables.contains("station_fit") { return true }
   let rows = match self.db.all("SELECT s.address,s.json FROM station s WHERE s.kind='overview' AND (?1='' OR substr(s.address,1,length(?1)+1)=?1||'/') AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?2)",
     params=[base_codec::json_str(workspace), base_codec::json_str(store::OVERVIEW_FIT_KEY)]) {
     sql::SqlResult::Ok(r) => r
-    _ => return
+    sql::SqlResult::Err(_) => return false
   }
+  let mut all_ok = true
   for r in rows {
     match base_codec::json_parse(sql::col_text(r, 1)) {
-      base_codec::JsonParseResult::Ok(v) => { let _ = keep_overview_fit(self.db, sql::col_text(r, 0), v) }
+      base_codec::JsonParseResult::Ok(v) => {
+        if keep_overview_fit(self.db, sql::col_text(r, 0), v) is sql::SqlResult::Err(_) {
+          all_ok = false
+        }
+      }
       _ => ()
     }
   }
+  all_ok
 }
 
 /// The most text of overview rows `OverviewCache::kept` holds: 6 MB of rows, which parse to about 66 MB. A

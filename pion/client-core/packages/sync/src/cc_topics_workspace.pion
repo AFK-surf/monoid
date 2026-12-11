@@ -151,24 +151,66 @@ pub fn ClientCore::answer_stations_topic(self : ClientCore, id : Int64, topic : 
   Some(protocol::CoreEvent::Value(id, base_codec::json_arr(rows), None))
 }
 
-/// One workspace's stations as their rows show them (`None`: its view not here).
+/// One workspace's stations as their rows show them (`None`: its view not here): each row kept as last made, made
+/// again only where what it is made of moved (`cc_station_rows_memo.pion`).
 fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost) -> Option[Array[base_codec::Json]] {
   let stations = match self.station_infos(ws, is_online=host.is_online) {
     Some(s) => s
     None => return None
   }
-  self.keep_missing_overview_fits(ws)
+  let memo = self.overview_cache.station_rows
+  let trusted = workspace_db_trusted(self.db)
+  // (a write to the stations' tables no overview let go of said: every row made again; skip fit scan when warm & trusted)
+  let tables = self.rows_tables()
+  let need_fits = !trusted || memo.accounted.length() == 0 || tables != memo.accounted || memo.fits_checked.get(ws).is_none()
+  let fits_ok = if need_fits { self.keep_missing_overview_fits(ws) } else { true }
+  let after_fits = if need_fits { self.rows_tables() } else { tables }
+  if !trusted {
+    memo.rows.clear()
+    memo.fits_checked.clear()
+    memo.choose_row_parts.clear()
+    memo.accounted = ""
+  } else if memo.accounted.length() == 0 {
+    memo.accounted = after_fits
+    if fits_ok { memo.fits_checked.set(ws, true) }
+  } else if tables != memo.accounted || after_fits != tables {
+    memo.unaccounted += 1
+    memo.rows.clear()
+    memo.fits_checked.clear()
+    memo.choose_row_parts.clear()
+    memo.accounted = after_fits
+    if fits_ok { memo.fits_checked.set(ws, true) }
+  } else if need_fits && fits_ok {
+    memo.fits_checked.set(ws, true)
+  }
   let clock = present::PresentClock::{ now: host.now_ms, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
   let safe_guard = self.choose_guard(ws)
   let owner = self.choose_role(ws) == "owner"
   let in_beta = self.station_in_beta()
-  let rows : Array[base_codec::Json] = []
+  let whole = self.rows_whole(ws, host, owner, in_beta)
+  let mut joined = false
   for s in stations {
+    if s.joined {
+      joined = true
+    }
+  }
+  let homes = if joined { self.station_homes_cached(ws) } else { Map::new() }
+  let rows : Array[base_codec::Json] = []
+  let ws_prefix = ws + "\u{1}"
+  // (one making in `ROWS_SAMPLED` per workspace holds a rotating station's row kept to it made again; every row, under `rows_shadow`)
+  let ws_kept = memo.kept_by_ws.get(ws).unwrap_or(0) + 1
+  memo.kept_by_ws.set(ws, ws_kept)
+  let mut sample_idx = if trusted && ws_kept % ROWS_SAMPLED == 0 && stations.length() > 0 {
+    (ws_kept / ROWS_SAMPLED) % stations.length()
+  } else {
+    -1
+  }
+  for idx in 0..<stations.length() {
+    let s = stations[idx]
     let address = s.address
     if !self.can_read_station(address) {
       continue
     }
-    self.overview_cache.station_rows_made += 1
     let (state, _, cause) = self.station_link_of(address)
     let (host_shaped, host_unreadable, way) = self.host_page_parts(address)
     let host_none = present::cj_none(host_shaped)
@@ -176,42 +218,155 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
     let version = match s.version { base_codec::Json::Str(v) => Some(v); _ => None }
     let safe_mode_block = self.station_safe_mode_block(address, safe_guard, version, owner, false)
     let link_message = match self.station_links.get(address) { Some(seen) => seen.message; None => None }
-    // (what its row reads of its overview, kept beside it: of a station the workspace's stations may be read of)
-    let fit = self.overview_readable(address)
-    let part = fn(column : String) -> Option[base_codec::Json] {
-      match store::station_view_part(self.db, address, column) { base_codec::Json::Null => None; v => Some(self.puts_overview_shown(address, v)) }
-    }
-    let row = part("row")
-    let software = part("software")
+    let legacy = !online && !present::cj_none(safe_mode_block) && self.station_legacy_lock_wait(address, cause, link_message)
+    let home = if s.joined { homes.get(s.id) } else { None }
+    let key = ws_prefix + address + "\u{1}" + online.to_string()
+    let info = rows_info(s)
+    let link = state + "\u{1}" + cause.unwrap_or("\u{2}") + "\u{1}" + link_message.unwrap_or("\u{2}")
+    let shown_host = host_row_said(host_shaped)
+    let row_version = self.overview_cache.row_versions.get(address).unwrap_or(0L)
+    let minute = rows_clock(s, host.now_ms, host.utc_offset_min, host.lang)
     let now = host.now_ms
-    let page = present::StationPageIn::{
-      ws,
-      station: s,
-      stations,
-      overview: None,
-      link_state: state,
-      link_last: None,
-      link_cause: cause,
-      link_message,
-      legacy_lock_wait: !online && !present::cj_none(safe_mode_block) && self.station_legacy_lock_wait(address, cause, link_message),
-      link_retrying: false,
-      link_old: None,
-      safe_mode_block,
-      mine: self.station_mine(ws, s.id),
-      in_beta,
-      home: if s.joined { self.station_home_name(ws, s.id) } else { None },
-      host: host_shaped,
-      host_unreadable,
-      way,
-      silent: fn(unreadable : Bool) -> Bool { self.host_silent(address, online, host_none, unreadable, now) },
+    let kept = if !trusted {
+      None
+    } else {
+      match memo.rows.get(key) {
+        Some(m) => if m.version == row_version && m.whole == whole && m.info == info && m.link == link && m.host_unreadable == host_unreadable &&
+        m.legacy == legacy && m.home == home && m.clock == minute && present::cj_eq(m.host, shown_host) &&
+        present::cj_eq(m.way, way) && present::cj_eq(m.safe, safe_mode_block) &&
+        self.host_silent(address, online, host_none, m.silent_unreadable, now) == m.silent {
+          Some(m)
+        } else {
+          None
+        }
+        None => None
+      }
     }
-    let input = present::StationRowIn::{
-      page,
-      row,
-      overview_unreadable: fit == Some(false),
-      updatable: match software { Some(sw) => present::cj_true(sw, "updatable"); None => false },
+    // (made: of what is kept beside its overview, as the station's row reads it)
+    let make = fn() -> (base_codec::Json, Bool, Bool, Bool) {
+      self.overview_cache.station_rows_made += 1
+      let mut read_err = false
+      let fit = match self.overview_readable_result(address) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(_) => {
+          read_err = true
+          None
+        }
+      }
+      let part = fn(column : String) -> Option[base_codec::Json] {
+        match store::station_view_part_text_result(self.db, address, column) {
+          sql::SqlResult::Ok(Some(t)) =>
+          match store::station_part_parsed(t) {
+            base_codec::Json::Null => None
+            v => Some(self.puts_overview_shown(address, v))
+          }
+          sql::SqlResult::Ok(None) => None
+          sql::SqlResult::Err(_) => {
+            read_err = true
+            None
+          }
+        }
+      }
+      let row = part("row")
+      let software = part("software")
+      let asked : Array[(Bool, Bool)] = []
+      let page = present::StationPageIn::{
+        ws,
+        station: s,
+        stations,
+        overview: None,
+        link_state: state,
+        link_last: None,
+        link_cause: cause,
+        link_message,
+        legacy_lock_wait: legacy,
+        link_retrying: false,
+        link_old: None,
+        safe_mode_block,
+        mine: self.station_mine(ws, s.id),
+        in_beta,
+        home,
+        host: host_shaped,
+        host_unreadable,
+        way,
+        silent: fn(unreadable : Bool) -> Bool {
+          let said = self.host_silent(address, online, host_none, unreadable, now)
+          asked.push((unreadable, said))
+          said
+        },
+      }
+      let input = present::StationRowIn::{
+        page,
+        row,
+        overview_unreadable: fit == Some(false),
+        updatable: match software { Some(sw) => present::cj_true(sw, "updatable"); None => false },
+      }
+      let made = present::station_row_view(input, clock)
+      let (silent_unreadable, silent) = if asked.length() > 0 { asked[asked.length() - 1] } else { (false, false) }
+      (made, silent_unreadable, silent, read_err)
     }
-    rows.push(present::station_row_view(input, clock))
+    match kept {
+      Some(m) => {
+        memo.reused += 1
+        let do_sample = sample_idx >= 0 && idx >= sample_idx
+        if memo.shadow || do_sample {
+          if do_sample {
+            sample_idx = -1
+          }
+          let (made, _, _, sample_err) = make()
+          if !sample_err && !self.rows_checked(ws, m.row, made) {
+            rows.push(made)
+            continue
+          }
+        }
+        rows.push(m.row)
+      }
+      None => {
+        memo.made += 1
+        let (made, silent_unreadable, silent, read_err) = make()
+        if trusted && !read_err {
+          memo.rows.remove(ws_prefix + address + "\u{1}" + (!online).to_string())
+          memo.rows.set(key, StationRowMade::{
+            whole,
+            version: row_version,
+            info,
+            link,
+            host: shown_host,
+            host_unreadable,
+            way,
+            safe: safe_mode_block,
+            legacy,
+            home,
+            clock: minute,
+            silent_unreadable,
+            silent,
+            row: made,
+          })
+        }
+        rows.push(made)
+      }
+    }
+  }
+  if trusted && memo.rows.length() > rows.length() {
+    let mut ws_entries = 0
+    for k in memo.rows.keys() {
+      if k.starts_with(ws_prefix) {
+        ws_entries += 1
+      }
+    }
+    if ws_entries > rows.length() {
+      let active : Map[String, Bool] = Map::new()
+      for s in stations {
+        if self.can_read_station(s.address) {
+          active.set(ws_prefix + s.address + "\u{1}" + s.online.to_string(), true)
+        }
+      }
+      for k in memo.rows.keys() {
+        if k.starts_with(ws_prefix) && active.get(k).is_none() {
+          memo.rows.remove(k)
+        }
+      }
+    }
   }
   Some(rows)
 }
