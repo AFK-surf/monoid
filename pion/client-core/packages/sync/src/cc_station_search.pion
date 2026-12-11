@@ -70,7 +70,7 @@ struct StationSearches {
   /// What the searches found last, by what they asked (`chat_find_kept_of`).
   find_kept : Map[String, ChatFindKept]
   /// What they asked, the one kept longest first.
-  find_kept_order : Array[String]
+  mut find_kept_order : Array[String]
   /// Whether a search was answered while rows were left to make: said again once all are.
   mut find_owed : Bool
   /// The searches walked in parts, by the place they ask of (`chat_find_parts`); the page asking now, and whether a

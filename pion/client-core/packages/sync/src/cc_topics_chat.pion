@@ -917,11 +917,9 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
         found = present::cj_at(local, "messages")
         said = present::cj_at(j, "words")
       }
-      let fields = [("items", base_codec::json_arr(items)), ("words", said), ("messages", found)]
-      // (chats not ready to be found yet: what it lists may lack some, `cc_chat_find.pion`)
-      if words.length() > 0 && self.chat_find_reading() {
-        fields.push(("reading", base_codec::json_bool(true)))
-      }
+      // (chats not ready to be found yet: what it lists may lack some, `cc_chat_find.pion`; always emitted as `ChatSearchView`'s default)
+      let reading = words.length() > 0 && self.chat_find_reading()
+      let fields = [("items", base_codec::json_arr(items)), ("words", said), ("messages", found), ("reading", base_codec::json_bool(reading))]
       let value = base_codec::json_obj(fields)
       return Some(protocol::CoreEvent::Value(id, self.search_out(id, value, active), None))
     }

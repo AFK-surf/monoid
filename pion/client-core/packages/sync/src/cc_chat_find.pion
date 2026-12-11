@@ -601,9 +601,17 @@ fn ClientCore::chat_find_moved(self : ClientCore, gen : Int64, rows : Array[stor
 fn ClientCore::chat_find_keep(self : ClientCore, asked : String, gen : Int64, rows : Array[store::ChatFound], hits : Array[store::SearchChatHit], split : Int) -> Unit {
   let s = self.station_searches
   if s.find_kept.get(asked).is_none() {
-    while s.find_kept_order.length() >= CHAT_FIND_KEPT_MOST {
-      let oldest = s.find_kept_order.remove(0)
-      s.find_kept.remove(oldest)
+    if s.find_kept_order.length() >= CHAT_FIND_KEPT_MOST {
+      let drop = s.find_kept_order.length() - CHAT_FIND_KEPT_MOST + 1
+      let next_order : Array[String] = []
+      for i in 0..<s.find_kept_order.length() {
+        if i < drop {
+          s.find_kept.remove(s.find_kept_order[i])
+        } else {
+          next_order.push(s.find_kept_order[i])
+        }
+      }
+      s.find_kept_order = next_order
     }
     s.find_kept_order.push(asked)
   }

@@ -3322,7 +3322,7 @@ export class Views implements Owner {
           : this.#core.data.chatFindRanked(list, words, "", wantChats, false, []);
         const localRows = this.#hitsToRows(list, found.hits);
         const outside = view.elsewhere !== false && (kind === null || kind === "chat") && words.length > 0 ? this.#outsideFound(scope, query) : [];
-        return searchView(this.#searchSource, localRows, view, outside);
+        return searchView(this.#searchSource, localRows, view, outside, found.reading);
       }
       case "chatSearch": {
         const scope = view.scope as string;

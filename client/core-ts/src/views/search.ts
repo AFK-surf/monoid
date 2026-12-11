@@ -100,7 +100,7 @@ export { openOf };
 /// `outside`: with `elsewhere`, the chats of the viewer's other workspaces the words find (views.ts `#outsideFound`), put
 /// among this workspace's as the `@` menu puts them (refs.withOutside): after those whose title has the words, before the
 /// rest, at most refs.OUTSIDE_SHOWN.
-export function searchView(src: SearchSource, localChats: J[], view: Topic, outside: J[] = []): Value {
+export function searchView(src: SearchSource, localChats: J[], view: Topic, outside: J[] = [], indexReading = false): Value {
   const scope = view.scope as string;
   const query = String(view.query ?? "");
   const words = refs.terms(query);
@@ -292,6 +292,9 @@ export function searchView(src: SearchSource, localChats: J[], view: Topic, outs
     }
     return foundChat(src.whole(resolved), saidOf.get(`${resolved.station}\u0001${resolved.id}`), words);
   });
+  const baseWait = waitNote(waiting, failing, shownItems.length === 0 && messages.length === 0 && groups.length === 0);
+  const reading = baseWait.reading || (words.length > 0 && wants("chat") && indexReading);
+  const wait = reading === baseWait.reading ? baseWait : { ...baseWait, reading: true, empty: false };
   return {
     ok: {
       items: shownItems,
@@ -300,7 +303,7 @@ export function searchView(src: SearchSource, localChats: J[], view: Topic, outs
       messages: messages.slice(0, limit),
       messagesMore: totalMessages > limit || more.has("message"),
       groups,
-      wait: waitNote(waiting, failing, shownItems.length === 0 && messages.length === 0 && groups.length === 0),
+      wait,
       ...(notes.length > 0 ? { note: notes.join(" · ") } : {}),
     },
   };
