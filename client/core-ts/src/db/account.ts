@@ -55,7 +55,7 @@ import {
 import { DocsStore, type SyncTagRecord } from "./docs.ts";
 import { JobsStore } from "./jobs.ts";
 import { KEPT_ALL, KeptValues } from "./kept.ts";
-import { KeptCacheStore } from "./kept-cache.ts";
+import { type CacheChat, type CacheUsageRead, cacheTitles, KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
 import { type ChatColumnsMade, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, CHAT_REMAKE, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, migrate, readSchemaSnapshot, remakeChatTagsMarked, roomRewritten, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
 import type { StepCtx, Stepped, Task } from "./maintenance.ts";
@@ -1224,7 +1224,11 @@ export class AccountDb {
   transcriptsCounted(): boolean { return this.#keptCache.transcriptsCounted(); }
   transcriptsUsed(): number | null { return this.#keptCache.transcriptsUsed(); }
   transcriptBytes(station: string, session: string): number { return this.#keptCache.transcriptBytes(station, session); }
-  cacheUsage(): { station: string; thread: number; view: J | null; sessions: string[]; bytes: number }[] { return this.#keptCache.cacheUsage(); }
+  cacheUsage(): CacheChat[] { return this.#keptCache.cacheUsage(); }
+  /// `cacheUsage` read a step at a time (`cache.usage`).
+  cacheUsageRead(): CacheUsageRead { return this.#keptCache.cacheUsageRead(); }
+  /// The titles of `chats[from, from + most)` read (`cacheTitles`).
+  cacheTitles(chats: readonly CacheChat[], from: number, most: number): void { cacheTitles(this.sql, chats, from, most); }
   forgetChat(station: string, thread: number): void { this.#keptCache.forgetChat(station, thread); }
 
   // ── what goes ──

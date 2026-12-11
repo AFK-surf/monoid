@@ -690,10 +690,10 @@ test("待处理_is_what_went_wrong_till_let_go_and_what_waits_till_answered_of_w
   t.set(rows("ws/st"), [failed("new", now - 1000, true), fine, waits]);
   await t.readAll([[marks, 1]]);
   assert.deepEqual([listed(), marks.value.workspaces.ws.alert], [[["alert", "new"], ["wait", "k1"]], 1]);
-  // the badge counting only the cards: 待处理 has only them
+  // the badge counting only the cards: the app icon's number alone, what went wrong still in 待处理
   t.set(prefs(), { badgeKinds: { failed: false } });
   await t.readAll([[marks, 1]]);
-  assert.deepEqual([listed(), marks.value.badge], [[["wait", "k1"]], 1]);
+  assert.deepEqual([listed(), marks.value.badge], [[["alert", "new"], ["wait", "k1"]], 1]);
 });
 
 test("workspace_marks_follow_rows_read_directly_from_data_without_manual_invalidation", async () => {
