@@ -68,17 +68,23 @@ fn recall_down(t : ui::Tester) -> Unit {
   t.run_for(motion::pop_ms)
 }
 
+fn answer_recall(call : Made, words : String, first : Bool = true) -> Unit {
+  let item = codec::Json::Object(collections::ordered_map_from_array([
+    ("key", codec::Json::String("s:5")),
+    ("seq", codec::Json::Number(5.0, Option::None)),
+    ("text", codec::Json::String(words)),
+  ]))
+  (call.done)(Ok(codec::Json::Object(collections::ordered_map_from_array([
+    ("items", codec::Json::Array([item])),
+    ("first", if first { codec::Json::True } else { codec::Json::False }),
+    ("ceiling", codec::Json::Number(5.0, Option::None)),
+  ]))))
+}
+
 fn answer_recall_page(calls : Array[Made]) -> Unit {
   let pending = named(calls, "chat.said.mine")
   if pending.length() != 1 { panic("expected one pending history request") }
-  let item = codec::Json::Object(collections::ordered_map_from_array([
-    ("key", codec::Json::String("s:5")),
-    ("text", codec::Json::String("历史消息")),
-  ]))
-  (pending[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([
-    ("items", codec::Json::Array([item])),
-    ("first", codec::Json::True),
-  ]))))
+  answer_recall(pending[0], "历史消息")
 }
 
 test "composer history: a late reply leaves newly typed draft text in the field" {
@@ -112,6 +118,43 @@ test "composer history: a second Up before the reply still recalls the message" 
     if f.text() != "历史消息" { panic("the reply should honor the second Up") }
     recall_down(t)
     if f.text() != draft { panic("Down should restore the draft typed before the second Up") }
+  }
+}
+
+test "composer history: reopening after Escape does not wait for the old history read" {
+  for old_failed in [false, true] {
+    let calls : Array[Made] = []
+    let (t, src) = recall_tester(calls, hold_history=true)
+    let f = recall_field(src)
+    t.type_text("草稿")
+    recall_up(t)
+    answer_recall(named(calls, "chat.said.mine")[0], "最新消息", first=false)
+    t.run_for(motion::pop_ms)
+    if f.text() != "最新消息" { panic("expected the first history page") }
+    recall_up(t)
+    let old = named(calls, "chat.said.mine")
+    if old.length() != 2 { panic("expected an older page to be pending") }
+
+    t.key(ui::key_escape)
+    if f.text() != "草稿" { panic("Escape should restore the draft") }
+    recall_up(t)
+    let reopened = named(calls, "chat.said.mine")
+    if reopened.length() != 3 { panic("reopening should request history before the old read replies") }
+
+    if old_failed {
+      (old[1].done)(Err(codec::Json::String("station unavailable")))
+    } else {
+      answer_recall(old[1], "更早消息")
+    }
+    t.run_for(motion::pop_ms)
+    if f.text() != "草稿" { panic("the old reply should leave the draft alone") }
+    if t.find("连接后再按 ↑ 继续") is Some(_) { panic("the old error should not mark the new read offline") }
+    recall_up(t)
+    if named(calls, "chat.said.mine").length() != 3 { panic("the old reply should leave the new read pending") }
+
+    answer_recall(reopened[2], "再次打开的最新消息")
+    t.run_for(motion::pop_ms)
+    if f.text() != "再次打开的最新消息" { panic("the new reply should show the latest history") }
   }
 }
 
