@@ -257,6 +257,32 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     }
     return nothing_there()
   }
+  if case == "let-be" || case == "let-be-cut" || case == "let-be-cut-before" {
+    // (its latest turn cut off by a restart and let be by a person here, as host_sessions cut_off_kept.pion lets it be;
+    // B, in -before, let an older cut-off of it be, as when the chat was there before)
+    let exec = fn(data : String, sql : String) -> Result[Unit,String] {
+      match sql_db::Db::attach(data + "/stillfail.db") { Ok(db) => { let r = db.exec(sql); db.close(); match r { Ok(_) => Ok(()); Err(e) => Err(e.message) } }; Err(e) => Err(e.message) }
+    }
+    exec(a,"INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail) VALUES('t-cut','" + KEY + "','message',3,4,'failed','other: cut off by restart')")?
+    exec(a,"INSERT OR REPLACE INTO cut_off_let_be (session, turn, at) SELECT session_key, id, 9 FROM turns WHERE session_key = '" + KEY + "' ORDER BY started_at DESC LIMIT 1")?
+    if case == "let-be-cut-before" { exec(b,"INSERT INTO cut_off_let_be (session, turn, at) VALUES ('" + KEY + "', 't-older', 5)")? }
+    let let_be = fn(data : String) -> String { said(one(data,"SELECT turn || '@' || at v FROM cut_off_let_be WHERE session=?1")) }
+    // (what B offers to take up after its next restart: host_sessions `CUT_OFF_KEPT_SQL` of this chat)
+    let offered = fn(data : String) -> String { said(one(data,"SELECT COUNT(*) v FROM turns t WHERE t.session_key=?1 AND t.detail='other: cut off by restart' AND NOT EXISTS (SELECT 1 FROM turns u WHERE u.session_key=t.session_key AND u.started_at>t.started_at) AND NOT EXISTS (SELECT 1 FROM cut_off_let_be l WHERE l.session=t.session_key AND l.turn=t.id)")) }
+    if case == "let-be" {
+      hand(w,a,b,"",false)?
+      debug_assert(let_be(b) == "\"t-cut@9\"","its letting be there, of the same turn: " + let_be(b))
+      debug_assert(offered(b) == "0","not offered there")
+      return Ok(())
+    }
+    match hand(w,a,b,"handover.counts",false) {
+      Ok(_) => return Err("a hand-over cut before it was counted went")
+      Err(e) => debug_assert(e.contains("goes on here"),e)
+    }
+    debug_assert(let_be(b) == (if case == "let-be-cut-before" { "\"t-older@5\"" } else { "\"<none>\"" }),"put back there as it was: " + let_be(b))
+    debug_assert(let_be(a) == "\"t-cut@9\"","here as it was")
+    return nothing_there()
+  }
   if case == "full" {
     // (where hand-overs come in there cannot be written)
     if !fs_mkdir_p(w,b + "/replica/handover") { return Err("cannot make the inbox") }
