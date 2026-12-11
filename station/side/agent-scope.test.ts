@@ -22,6 +22,7 @@ import { runnersDir, startRunner } from "../src/agents/runner.ts";
 import { HostStart } from "../src/browser/farview.ts";
 import { AGENTS_SLICE, SCOPE_DESCRIPTION, agentScopes, liveScopeIo, probeScope } from "../src/jobs/agent-scope.ts";
 import { wall } from "../src/ops/fibers.ts";
+import { killGroupOf } from "../test/kill-groups.ts";
 
 const INSIDE = "STILLFAIL_AGENT_SCOPE_SIDE_INSIDE";
 
@@ -188,15 +189,26 @@ describe("agents' scopes on a real user manager", { skip }, () => {
         assert.equal(statOf(h.pid!).pgid, h.pid, name);
       } finally {
         await h.done();
-        process.kill(-h.pid!, "SIGKILL");
+        killGroupOf(h.pid);
       }
       assert.deepEqual(readdirSync(dir).filter((n) => n.endsWith(".scope")), []);
     }
   });
   test("no bus for systemd-run (its shell never ran): started again as before, once; not when no longer wanted", async () => {
     const data = scratch();
-    const xdg = process.env.XDG_RUNTIME_DIR;
-    delete process.env.XDG_RUNTIME_DIR;
+    // (systemd-run's two ways to the bus, neither in the station's environment: neither is given it)
+    const bus = { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS };
+    const busGone = (env: NodeJS.ProcessEnv) => {
+      delete env.XDG_RUNTIME_DIR;
+      delete env.DBUS_SESSION_BUS_ADDRESS;
+    };
+    const busBack = () => {
+      for (const [name, value] of Object.entries(bus)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    };
+    busGone(process.env);
     try {
       await assert.rejects(startRunner(data, "nw1", "/bin/sh", ["-c", "exec sleep 300"], { PATH: process.env.PATH }, data, undefined, undefined, () => false), /did not start/);
       assert.notEqual(agentScopes.now(), null, "not wanted: no fall back");
@@ -208,7 +220,7 @@ describe("agents' scopes on a real user manager", { skip }, () => {
         await endRunner(data, "fb1", "side", info);
       }
     } finally {
-      process.env.XDG_RUNTIME_DIR = xdg;
+      busBack();
     }
     // Probed again (as after PROBE_AGAIN_MS): a Farview host whose systemd-run has no bus is started again as before too.
     agentScopes.configure({ enabled: () => true, io: liveScopeIo });
@@ -219,13 +231,13 @@ describe("agents' scopes on a real user manager", { skip }, () => {
     chmodSync(host, 0o755);
     const dir = scratch();
     const env: NodeJS.ProcessEnv = { ...process.env, FV_STATE_DIR: dir };
-    delete env.XDG_RUNTIME_DIR;
-    delete process.env.XDG_RUNTIME_DIR;
+    busGone(env);
+    busGone(process.env);
     let h!: HostStart;
     try {
       h = new HostStart(host, ["--tab", "0", "about:blank"], dir, env);
     } finally {
-      process.env.XDG_RUNTIME_DIR = xdg;
+      busBack();
     }
     try {
       await until(() => h.ended !== undefined);
@@ -236,7 +248,7 @@ describe("agents' scopes on a real user manager", { skip }, () => {
       assert.equal(agentScopes.now(), null);
     } finally {
       await h.done();
-      process.kill(-h.pid!, "SIGKILL");
+      killGroupOf(h.pid);
     }
   });
 });

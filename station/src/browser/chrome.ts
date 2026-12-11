@@ -353,8 +353,9 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
   }
 
   /// `retried`: started again for its user agent; `anyPort`: the port it had last time was not had; `recovered`:
-  /// already reclaimed a profile lock once on exit 21.
-  async function launch(retried = false, anyPort = false, recovered = false): Promise<Running> {
+  /// already reclaimed a profile lock once on exit 21; `due`: started again as before after its cgroup scope's shell
+  /// never ran, the first start's deadline (on `wall.mono`), which this one keeps: none is spawned past it.
+  async function launch(retried = false, anyPort = false, recovered = false, due?: number): Promise<Running> {
     const binary = o.binary ?? (await look());
     if (binary === undefined) throw new Error("There is no Chrome on this machine: install Google Chrome (or Chromium or Edge) and ask again.");
     const headless = o.headless ?? true;
@@ -380,7 +381,13 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
     const [program, given] = niced(binary, chromeArgs({ profile, port, headless, userAgent: agent }));
     // (in the agents' cgroup scope where there is one: jobs/agent-scope.ts)
     const scoped = agentScopes.start(o.dir, "chrome", program, given, process.env);
+    // (one started again as before is spawned only within its first start's time: asked here, nothing awaited between)
+    if (due !== undefined && wall.mono() >= due) throw new Error(`Chrome (${binary}) did not open its DevTools port within ${START_MS / 1000} s`);
     const child = startLasting(scoped.command, scoped.args, { cwd: o.dir, stdio: "ignore", env: scoped.env });
+    // (one deadline on the monotonic clock from its start, kept by a start again as before; the port it had is given
+    // its own time from this spawn)
+    const spawned = wall.mono();
+    const by = due ?? spawned + START_MS;
     try {
       let ended: number | null | undefined;
       child.once("exit", (code) => (ended = code));
@@ -391,13 +398,13 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
       // which Chrome writes only then), or ends.
       let at = port === 0 ? null : port;
       let v: { ws: string; agent: string } | null = null;
-      for (let waited = 0; v === null; waited += LOOK_MS) {
+      while (v === null) {
         if (ended !== undefined) {
           // Its scope's shell never ran: started again as before (its own restarts below are for a Chrome that ran),
-          // while its time is not up (asked right before, nothing awaited between).
-          if ((await markerMissing(scoped.marker)) && waited < START_MS) {
+          // within this start's time, which the new one keeps and checks again right before it spawns.
+          if ((await markerMissing(scoped.marker)) && wall.mono() < by) {
             agentScopes.fellBack("chrome", `exit ${ended}`);
-            return launch(retried, anyPort, recovered);
+            return launch(retried, anyPort, recovered, by);
           }
           if (ended === PROFILE_IN_USE_EXIT && !recovered) {
             const existing = await find(RECLAIM_PROBE_MS);
@@ -408,13 +415,13 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
           throw new Error(`Chrome (${binary}) ended as it started (exit ${ended}); is this profile open in another Chrome? ${profile}`);
         }
         // The port it had is not answered on (taken meanwhile): any other, then.
-        if (port !== 0 && waited >= GIVEN_PORT_MS) {
+        if (port !== 0 && wall.mono() - spawned >= GIVEN_PORT_MS) {
           if (pid !== null) platform.signalGroup(pid, "SIGKILL");
           log.warn("browser", "Chrome did not answer on the port it had; starting it on another", { port });
           await wall.sleep(END_MS);
           return launch(retried, true, recovered);
         }
-        if (waited >= START_MS) {
+        if (wall.mono() >= by) {
           if (pid !== null) platform.signalGroup(pid, "SIGKILL");
           throw new Error(`Chrome (${binary}) did not open its DevTools port within ${START_MS / 1000} s`);
         }

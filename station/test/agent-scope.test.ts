@@ -19,6 +19,7 @@ import { runnersDir, startRunner } from "../src/agents/runner.ts";
 import { HostStart } from "../src/browser/farview.ts";
 import { wall } from "../src/ops/fibers.ts";
 import { WINDOWS } from "../src/platform/index.ts";
+import { killGroupOf, signalledGroup } from "./kill-groups.ts";
 
 const UM = "/user.slice/user-1000.slice/user@1000.service";
 const STATION = `${UM}/app.slice/stillfail-station.service`;
@@ -43,7 +44,7 @@ function world() {
   probe.set(`${SCOPE}\tmemory.high`, "max");
   probe.set(`${SCOPE}\tpids.max`, "34767");
   return {
-    files, probe, probePath: SCOPE, station: STATION, defaultTasks: "34767", killMode: "process" as string | null,
+    files, probe, probePath: SCOPE, station: STATION, defaultTasks: "34767", killMode: "process" as string | null, controlGroup: null as string | null,
     unitText: "# /home/u/.config/systemd/user/stillfail-station.service\n[Service]\nExecStart=/x start\n# TasksMax=100\n; TasksMax=200\n",
     runFails: "", env: {} as NodeJS.ProcessEnv, without: "", os: "linux", asked: [] as string[][], systemdRun: "/usr/bin/systemd-run",
   };
@@ -61,8 +62,9 @@ const ioOf = (w: World): ScopeProbeIo => ({
     if (args.includes("DefaultTasksMax")) return `${w.defaultTasks}\n`;
     if (args.includes("KillMode")) {
       assert.equal(args.at(-1), w.station.slice(w.station.lastIndexOf("/") + 1));
+      assert.deepEqual(args.slice(0, -1), ["--user", "show", "-p", "KillMode", "-p", "ControlGroup"]);
       if (w.killMode === null) throw new Error("Failed to get properties");
-      return `${w.killMode}\n`;
+      return `KillMode=${w.killMode}\nControlGroup=${w.controlGroup ?? w.station}\n`;
     }
     if (args.includes("cat")) return w.unitText;
     throw new Error(`unexpected ${program} ${args.join(" ")}`);
@@ -85,7 +87,7 @@ describe("the probe", () => {
     assert.deepEqual(scope?.argv, agentScopeArgv("/usr/bin/systemd-run"));
     assert.equal(w.asked[0]!.at(-1), SCOPE_PROBE_SCRIPT);
     assert.ok(w.asked[0]!.includes(`--slice=${AGENTS_SLICE}`) && w.asked[0]!.includes("OOMPolicy=continue"));
-    assert.deepEqual(w.asked[1], ["/usr/bin/systemctl", "--user", "show", "-p", "KillMode", "--value", "stillfail-station.service"]);
+    assert.deepEqual(w.asked[1], ["/usr/bin/systemctl", "--user", "show", "-p", "KillMode", "-p", "ControlGroup", "stillfail-station.service"]);
     assert.deepEqual(w.asked[3], ["/usr/bin/systemctl", "--user", "cat", "stillfail-station.service"]);
   });
 
@@ -176,6 +178,20 @@ describe("the probe", () => {
     const w2 = world();
     w2.without = "systemctl";
     assert.equal(await why(w2), "no systemctl");
+  });
+
+  test("a unit named as the station's cgroup but holding another cgroup (a station in a delegated subgroup) is not the station's: not moved", async () => {
+    const w = world();
+    w.station = `${UM}/app.slice/other.service/stillfail-station.service`;
+    w.files.set(`/sys/fs/cgroup${w.station}/pids.max`, "34767");
+    w.controlGroup = STATION;
+    assert.equal(await why(w), `stillfail-station.service's ControlGroup ${STATION} is not the station's cgroup`);
+    const w2 = world();
+    w2.controlGroup = "";
+    assert.equal(await why(w2), "stillfail-station.service's ControlGroup ? is not the station's cgroup");
+    const w3 = world();
+    w3.controlGroup = `${STATION}/`;
+    assert.equal(await why(w3), "", "a trailing slash is the same cgroup");
   });
 
   test("a probe scope under the station's cgroup", async () => {
@@ -454,7 +470,7 @@ describe("a runner started in a scope", { skip: WINDOWS ? "no POSIX shell" : fal
     assert.notEqual(h.pid, first);
     assert.equal(agentScopes.now(), null);
     await h.done();
-    process.kill(-h.pid!, "SIGKILL");
+    killGroupOf(h.pid);
   });
 });
 
@@ -464,4 +480,18 @@ test("the Pion station's scope shell and description are these, byte for byte", 
   assert.equal(literal("AGENT_SCOPE_SCRIPT"), SCOPE_SCRIPT);
   assert.equal(literal("AGENT_SCOPE_DESCRIPTION"), "still.fail agent process");
   assert.equal(literal("AGENTS_SLICE"), AGENTS_SLICE);
+});
+
+test("a test's clean up signals only a group that is one: never kill(0) or kill(-1) for a pid not had", () => {
+  const sent: [number, string][] = [];
+  const kill = (pid: number, signal: NodeJS.Signals) => void sent.push([pid, signal]);
+  for (const pid of [null, undefined, 0, 1, -1, -4321, 1.5, Number.NaN]) killGroupOf(pid as number | null | undefined, "SIGKILL", kill);
+  assert.deepEqual(sent, []);
+  killGroupOf(4321, "SIGKILL", kill);
+  assert.deepEqual(sent, [[-4321, "SIGKILL"]]);
+  assert.equal(signalledGroup("4321"), false);
+  // (a group gone already is none)
+  killGroupOf(4322, "SIGKILL", () => {
+    throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+  });
 });

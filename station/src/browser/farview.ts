@@ -399,10 +399,11 @@ export class FarviewTabs {
         ...(meta?.opener ? { FV_OPENER_ID: meta.opener, FV_OPENER_ORIGIN: meta.origin ?? "" } : {}),
       });
       try {
-        // timer: a deadline for a process that tells nothing until it wrote its file.
-        for (let waited = 0; ; waited += LOOK_MS) {
-          if (host.ended !== undefined && !(await host.fellBack(() => waited < START_MS))) throw new Error(`Farview's host ended as it started (exit ${host.ended}); its log: ${dir}`);
-          if (waited >= START_MS) {
+        // timer: a deadline for a process that tells nothing until it wrote its file (one deadline on the monotonic
+        // clock from its start, a start again as before within it).
+        for (const by = wall.mono() + START_MS; ; ) {
+          if (host.ended !== undefined && !(await host.fellBack(() => wall.mono() < by))) throw new Error(`Farview's host ended as it started (exit ${host.ended}); its log: ${dir}`);
+          if (wall.mono() >= by) {
             if (host.pid !== null) await this.#end(host.pid);
             throw new Error(`Farview's host did not open its ports within ${START_MS / 1000} s`);
           }
@@ -696,13 +697,14 @@ export class FarviewTabs {
       await rm(dir, { recursive: true, force: true }).catch(() => {});
     };
     try {
-      // timer: a deadline for a process that tells nothing until it wrote its file.
-      for (let waited = 0; ; waited += LOOK_MS) {
-        if (host.ended !== undefined && !(await host.fellBack(() => waited < START_MS))) {
+      // timer: a deadline for a process that tells nothing until it wrote its file (one deadline on the monotonic
+      // clock from its start, a start again as before within it).
+      for (const by = wall.mono() + START_MS; ; ) {
+        if (host.ended !== undefined && !(await host.fellBack(() => wall.mono() < by))) {
           await cleanup(null);
           throw new Error(`Farview's cleanup host ended as it started (exit ${host.ended})`);
         }
-        if (waited >= START_MS) {
+        if (wall.mono() >= by) {
           await cleanup(host.pid);
           throw new Error(`Farview's cleanup host did not open its ports within ${START_MS / 1000} s`);
         }

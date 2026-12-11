@@ -15,6 +15,8 @@ struct ScopeWorld {
   default_tasks : Array[String]
   // "!": does not read
   kill_mode : Array[String]
+  // "": the station's own cgroup
+  control_group : Array[String]
   unit_text : Array[String]
   run_fails : Array[String]
   env : Map[String, String]
@@ -49,6 +51,7 @@ fn scope_world() -> ScopeWorld {
     station: [um_station()],
     default_tasks: ["34767"],
     kill_mode: ["process"],
+    control_group: [""],
     unit_text: ["# /home/u/.config/systemd/user/stillfail-station.service\n[Service]\nExecStart=/x start\n# TasksMax=100\n; TasksMax=200\n"],
     run_fails: [""],
     env: Map::new(),
@@ -78,8 +81,10 @@ fn scope_world_io(w : ScopeWorld) -> AgentScopeIo {
       if argv.contains("DefaultTasksMax") { return Ok(w.default_tasks[0] + "\n") }
       if argv.contains("KillMode") {
         if !station_common::str_has_suffix(w.station[0], "/" + argv[argv.length() - 1]) { panic("KillMode of " + argv[argv.length() - 1]) }
+        if argv.join(" ") != "/usr/bin/systemctl --user show -p KillMode -p ControlGroup " + argv[argv.length() - 1] { panic(argv.join(" ")) }
         if w.kill_mode[0] == "!" { return Err("Failed to get properties") }
-        return Ok(w.kill_mode[0] + "\n")
+        let group = if w.control_group[0] == "" { w.station[0] } else if w.control_group[0] == "-" { "" } else { w.control_group[0] }
+        return Ok("KillMode=" + w.kill_mode[0] + "\nControlGroup=" + group + "\n")
       }
       if argv.contains("cat") { return Ok(w.unit_text[0]) }
       Err("unexpected " + argv.join(" "))
@@ -117,7 +122,7 @@ test "agent scope: a pool machine's layout is moved, its station's pids.max the 
   if probe[probe.length() - 1] != AGENT_SCOPE_PROBE_SCRIPT || !probe.contains("--slice=stillfail-agents.slice") || !probe.contains("OOMPolicy=continue") {
     panic(probe.join(" "))
   }
-  if w.asked[1].join(" ") != "/usr/bin/systemctl --user show -p KillMode --value stillfail-station.service" { panic(w.asked[1].join(" ")) }
+  if w.asked[1].join(" ") != "/usr/bin/systemctl --user show -p KillMode -p ControlGroup stillfail-station.service" { panic(w.asked[1].join(" ")) }
   if w.asked[3].join(" ") != "/usr/bin/systemctl --user cat stillfail-station.service" { panic(w.asked[3].join(" ")) }
 }
 
@@ -259,4 +264,19 @@ test "agent scope: a station whose unit stops whole is not moved; nor one whose 
   let w2 = scope_world()
   w2.without[0] = "systemctl"
   expect_why(w2, "no systemctl")
+}
+
+test "agent scope: a unit named as the station's cgroup but holding another cgroup is not the station's: not moved" {
+  let w = scope_world()
+  w.station[0] = UM + "/app.slice/other.service/stillfail-station.service"
+  w.files.set("/sys/fs/cgroup" + w.station[0] + "/pids.max", "34767")
+  w.control_group[0] = um_station()
+  let want = "stillfail-station.service's ControlGroup " + um_station() + " is not the station's cgroup"
+  if why(w) != want { panic("want \"" + want + "\", got \"" + why(w) + "\"") }
+  let w2 = scope_world()
+  w2.control_group[0] = "-"
+  if why(w2) != "stillfail-station.service's ControlGroup ? is not the station's cgroup" { panic(why(w2)) }
+  let w3 = scope_world()
+  w3.control_group[0] = um_station() + "/"
+  if why(w3) != "" { panic("a trailing slash is the same cgroup: " + why(w3)) }
 }

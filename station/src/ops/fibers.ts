@@ -117,6 +117,8 @@ export function within<A>(clock: Clock.Clock, ms: number, what: Promise<A>, why:
 /// beside or a wait for something that does.
 export const wall = {
   now: (): number => Date.now(),
+  /// Milliseconds on the machine's monotonic clock (no wall clock step moves it): a deadline's, counted from a start.
+  mono: (): number => performance.now(),
   sleep: (ms: number): Promise<void> => new Promise((resolve) => void wall.after(ms, resolve)),
   /// `f` once, `ms` from now; the returned function calls it off.
   after(ms: number, f: () => void): () => void {

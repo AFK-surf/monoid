@@ -214,6 +214,8 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, _s : Scope) -> Result[Chrome
   match host_upkeep::agent_scoped_sys(w,self.data,self.data+"/browser","chrome",plain) { Some(sc) => tries.push(sc); None => () }
   tries.push((plain,""))
   let mut failure = "Chrome did not publish a usable DevTools port in time"
+  // (one deadline on the monotonic clock from the first spawn, kept by a start again as before: none spawned past it)
+  let mut until = -1L
   for attempt in tries {
     let (opts,marker) = attempt
     let fell_back = fn(why : String) -> Bool {
@@ -222,6 +224,7 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, _s : Scope) -> Result[Chrome
       true
     }
     let stop = host_runtime::CancelToken::new()
+    if until >= 0L && clock_monotonic_us() >= until { return Err(failure) }
     let child = match station_sys::proc_spawn(0L,opts) {
       Ok(c) => c
       Err(e) => {
@@ -233,7 +236,7 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, _s : Scope) -> Result[Chrome
     }
     let pid = child.pid
     let started = station_sys::proc_start_time_ms(pid).unwrap_or(0L)
-    let until = clock_monotonic_us()+10000000L
+    if until < 0L { until = clock_monotonic_us()+10000000L }
     while host_proc_is_live(pid) == 1 && clock_monotonic_us() < until && !host_runtime::cancelled(stopping) {
       if let Ok(raw) = station_sys::read_file_under_nofollow_capped(self.data,active_file,4096L) {
         if raw.to_string() != before && (chrome_port_file(raw.to_string()) is Some((port,path))) {

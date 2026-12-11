@@ -135,6 +135,16 @@ const pidsOf = (said: string | null): number | null => {
   return Number.isSafeInteger(n) && n >= 0 ? n : null;
 };
 
+/// `systemctl show`'s `Name=value` lines, by name.
+export function unitProperties(said: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const line of said.split("\n")) {
+    const eq = line.indexOf("=");
+    if (eq > 0) out.set(line.slice(0, eq), line.slice(eq + 1).trim());
+  }
+  return out;
+}
+
 /// Whether a unit's text (`systemctl --user cat`: its file and drop-ins) sets TasksMax= itself.
 export const writesTasksMax = (unitText: string): boolean =>
   unitText.split("\n").some((line) => /^\s*TasksMax\s*=/.test(line) && !/^\s*[#;]/.test(line));
@@ -183,16 +193,21 @@ export async function probeScope(io: ScopeProbeIo): Promise<{ scope: AgentScope 
   if (manager === null || !under(station, manager)) return no(`the station is not under this user manager (${station.slice(0, 120)})`);
   if (under(probe.path, station)) return no("the probe scope is under the station's cgroup");
   // A unit stopped whole (KillMode other than process) takes what is in its cgroup with it: moved out, they would
-  // outlive it. Only a station whose unit stops itself alone (the installed one's KillMode=process) is moved.
+  // outlive it. Only a station whose unit stops itself alone (the installed one's KillMode=process) is moved. The unit
+  // is named by the cgroup's last part, so it is that unit only where its ControlGroup is the station's cgroup (a
+  // station in a unit's delegated subgroup may share that part's name with another unit).
   const unit = station.slice(station.lastIndexOf("/") + 1);
   const systemctl = await io.find("systemctl");
   if (systemctl === null) return no("no systemctl");
-  let killMode: string;
+  let shown: Map<string, string>;
   try {
-    killMode = (await io.run(systemctl, ["--user", "show", "-p", "KillMode", "--value", unit])).trim();
+    shown = unitProperties(await io.run(systemctl, ["--user", "show", "-p", "KillMode", "-p", "ControlGroup", unit]));
   } catch {
     return no(`the KillMode of ${unit} does not read`);
   }
+  const group = (shown.get("ControlGroup") ?? "").replace(/\/+$/, "");
+  if (group !== station) return no(`${unit}'s ControlGroup ${group.slice(0, 120) || "?"} is not the station's cgroup`);
+  const killMode = shown.get("KillMode") ?? "";
   if (killMode !== "process") return no(`${unit} has KillMode=${killMode.slice(0, 20) || "?"}: what it holds stops with it`);
   const top = commonAncestor(station, probe.path);
   const sys = (path: string, file: string) => io.read(`/sys/fs/cgroup${path}/${file}`);

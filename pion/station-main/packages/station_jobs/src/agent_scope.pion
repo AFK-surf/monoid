@@ -157,6 +157,16 @@ fn pids_below(a : Int64, b : Int64) -> Bool {
   if a < 0L { false } else if b < 0L { true } else { a < b }
 }
 
+/// agent-scope.ts unitProperties: `systemctl show`'s `Name=value` lines, by name.
+pub fn agent_unit_properties(said : String) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  for line in said.split("\n") {
+    let eq = line.index_of("=")
+    if eq > 0 { out.set(line.slice(0, eq), station_common::trim_ascii(line.slice(eq + 1, line.length()))) }
+  }
+  out
+}
+
 /// agent-scope.ts writesTasksMax: whether a unit's text (its file and drop-ins) sets TasksMax= itself.
 pub fn agent_writes_tasks_max(unit_text : String) -> Bool {
   for line in unit_text.split("\n") {
@@ -252,14 +262,20 @@ pub fn probe_agent_scope(io : AgentScopeIo) -> AgentScopeProbe {
   }
   if under(probe.path, station) { return no_scope("the probe scope is under the station's cgroup") }
   // A unit stopped whole (KillMode other than process) takes what is in its cgroup with it: moved out, they would
-  // outlive it. Only a station whose unit stops itself alone (the installed one's KillMode=process) is moved.
+  // outlive it. Only a station whose unit stops itself alone (the installed one's KillMode=process) is moved. The unit
+  // is named by the cgroup's last part, so it is that unit only where its ControlGroup is the station's cgroup.
   let station_parts = station_common::split_by_byte(station, 0x2F)
   let unit = station_parts[station_parts.length() - 1]
   let systemctl = match (io.find)("systemctl") { Some(p) => p; None => return no_scope("no systemctl") }
-  let kill_mode = match (io.run)([systemctl, "--user", "show", "-p", "KillMode", "--value", unit]) {
-    Ok(s) => station_common::trim_ascii(s)
+  let shown = match (io.run)([systemctl, "--user", "show", "-p", "KillMode", "-p", "ControlGroup", unit]) {
+    Ok(s) => agent_unit_properties(s)
     Err(_) => return no_scope("the KillMode of " + unit + " does not read")
   }
+  let group = without_trailing_slashes(shown.get("ControlGroup").unwrap_or(""))
+  if group != station {
+    return no_scope(unit + "'s ControlGroup " + (if group == "" { "?" } else { first_words(group, 120) }) + " is not the station's cgroup")
+  }
+  let kill_mode = shown.get("KillMode").unwrap_or("")
   if kill_mode != "process" {
     return no_scope(unit + " has KillMode=" + (if kill_mode == "" { "?" } else { first_words(kill_mode, 20) }) + ": what it holds stops with it")
   }

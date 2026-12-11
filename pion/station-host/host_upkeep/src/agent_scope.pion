@@ -8,9 +8,10 @@ import "host_mesh"
 
 // What the station starts for its agents in cgroup scopes of their own (station/src/jobs/agent-scope.ts
 // `AgentScopes`): on where config.json says `"agentCgroup": true` (read at each start) and STILLFAIL_AGENT_CGROUP is not
-// "0"; probed once as the station starts (`agent_scope_probe`), then again only after a start fell back and
-// AGENT_SCOPE_PROBE_AGAIN_MS passed since the last probe, one probe at a time. A start that finds it due probes on its own
-// thread (Node probes beside it); one that finds another probing starts as before.
+// "0"; probed on the prober's own thread (`agent_scope_prober`): once as the station starts, then again only after a
+// start fell back and AGENT_SCOPE_PROBE_AGAIN_MS passed since the last probe, one probe at a time. A start never probes:
+// one that finds a probe due asks the prober for one (Node probes beside it) and starts as before, as one that finds
+// none yet or another probing does.
 
 // Only immutable scalar fields so the Mutex is Send.
 struct AgentScopeState {
@@ -24,6 +25,9 @@ struct AgentScopeState {
 let AGENT_SCOPE : Mutex[Array[AgentScopeState]] = Mutex::new([AgentScopeState::{ probed_at: -1L, probing: false, systemd_run: "" }])
 
 let AGENT_SCOPE_MARKERS : AtomicInt = AtomicInt::new(0)
+
+// What starts ask the prober: 1 a probe, -1 to end (its station stopping). One ask waiting is enough: more are dropped.
+let AGENT_SCOPE_ASK : host_runtime::BoundedChan[Int] = host_runtime::BoundedChan::new(1)
 
 /// Whether starts may go in a scope here now: Linux, STILLFAIL_AGENT_CGROUP not "0", and the station's config file
 /// (`STILLFAIL_CONFIG`, else `<data>/config.json`, as everything of the station reads it) says `agentCgroup` true.
@@ -90,6 +94,32 @@ pub fn agent_scope_probe(w : World, data : String, stop : host_runtime::CancelTo
   said.systemd_run
 }
 
+/// The prober's thread (Linux): probes as the station starts where it is on, then each time a start asks, until `stop`
+/// (and `agent_scope_prober_stop`, which wakes it).
+pub fn agent_scope_prober(w : World, data : String, stop : host_runtime::CancelToken) -> Unit {
+  // (an end asked of a prober before, in this process, is not this one's)
+  while AGENT_SCOPE_ASK.try_recv() is Ok(Some(_)) { () }
+  let _ = agent_scope_probe(w, data, stop)
+  while !host_runtime::cancelled(stop) {
+    match AGENT_SCOPE_ASK.recv() {
+      Some(1) => if !host_runtime::cancelled(stop) { let _ = agent_scope_probe(w, data, stop) }
+      _ => return
+    }
+  }
+}
+
+/// Wakes the prober to end (after its `stop` was cancelled); one probing ends after that probe.
+pub fn agent_scope_prober_stop() -> Unit {
+  let _ = AGENT_SCOPE_ASK.try_send(-1)
+}
+
+/// What a start finds now: the systemd-run it goes in ("": as before), and whether to ask the prober for a probe (none
+/// under way, none kept, never probed or the last AGENT_SCOPE_PROBE_AGAIN_MS ago).
+fn agent_scope_now(st : AgentScopeState, now : Int64) -> (String, Bool) {
+  let due = !st.probing && st.systemd_run == "" && (st.probed_at < 0L || now - st.probed_at >= station_jobs::AGENT_SCOPE_PROBE_AGAIN_MS)
+  (st.systemd_run, due)
+}
+
 /// A start in a scope failed before its target ran (agent-scope.ts `fellBack`): none goes in one until a probe says
 /// so again.
 pub fn agent_scope_fell_back(w : World, what : String, why : String) -> Unit {
@@ -112,13 +142,14 @@ pub fn agent_scoped(w : World, data : String, marker_dir : String, name : String
   let mut kept = ""
   let mut due = false
   AGENT_SCOPE.with_lock(fn(xs : Array[AgentScopeState]) -> Unit {
-    let st = xs[0]
-    kept = st.systemd_run
-    due = !st.probing && kept == "" && (st.probed_at < 0L || host_shim::wall_ms() - st.probed_at >= station_jobs::AGENT_SCOPE_PROBE_AGAIN_MS)
+    let (k, d) = agent_scope_now(xs[0], host_shim::wall_ms())
+    kept = k
+    due = d
   })
-  let systemd_run = if due {
-    match agent_scope_probe(w, data, host_runtime::CancelToken::new()) { Some(p) => p; None => return None }
-  } else if kept == "" { return None } else { kept }
+  // (a probe due is the prober's, off the start's way: this one goes as before)
+  if due { let _ = AGENT_SCOPE_ASK.try_send(1) }
+  if kept == "" { return None }
+  let systemd_run = kept
   let added : Array[String] = []
   let env_add : Array[(String, String)] = []
   for v in station_jobs::AGENT_SCOPE_BUS_VARIABLES {
