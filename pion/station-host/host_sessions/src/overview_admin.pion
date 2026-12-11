@@ -476,43 +476,14 @@ fn admin_post_machine_profile_finish(
   let usable = match base_codec::json_get(login, "usable") { Some(Bool(true)) => true; _ => false }
   if !usable { return said_json(400, words.tr("station.machine.keychain", [])) }
   match pending { Some(p) => match p.admit_write(db, false) { Some(r) => return r; None => () }; None => () }
-  let home = data + "/homes/" + id
-  let _ = station_sys::mkdir_p(home)
-  if runtime == "codex" {
-    let user_home = env_get(w, "HOME").unwrap_or(".")
-    let codex_home = match env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => user_home + "/.codex" }
-    let src = codex_home + "/auth.json"
-    let dst = home + "/auth.json"
-    let _ = station_sys::unlink(dst)
-    if !station_sys::symlink(src, dst) {
-      return reply(500, "{\"error\":\"cannot link Codex auth.json\"}")
-    }
-  }
   let name = match base_codec::json_get(login, "email") {
     Some(Str(e)) if e != "" => e
     _ => if runtime == "claude" { "Claude Code" } else { "Codex" }
   }
-  let made = base_codec::json_obj([
-    ("id", base_codec::json_str(id)),
-    ("name", base_codec::json_str(name)),
-    ("runtime", base_codec::json_str(runtime)),
-    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
-    ("home", base_codec::json_str("homes/" + id)),
-    ("env", base_codec::json_obj([])),
-    ("machine", base_codec::json_bool(true)),
-  ])
-  match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
-    let next : Array[base_codec::Json] = []
-    match base_codec::json_get(base_codec::json_obj(fields), "profiles") {
-      Some(Arr(ps)) => { for item in ps { next.push(item) } }
-      _ => ()
-    }
-    next.push(made)
-    base_codec::json_obj_set(fields, "profiles", base_codec::json_arr(next))
-    Ok(true)
-  }) {
+  // (made as a member's is: profiles_pace.pion `adopt_machine_profile`)
+  match adopt_machine_profile(w, data, id, runtime, name, base_codec::json_obj([])) {
     Ok(_) => ()
-    Err(e) => return reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+    Err((status, why)) => return said_json(status, why)
   }
   publish_overview(w, db, data, connects, owner, admin, events, member_events=member_events, profile_logins=profile_logins, machine_logins=machine_logins)
   match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins) {

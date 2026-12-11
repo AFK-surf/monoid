@@ -291,6 +291,7 @@ test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_a
     silent_subagents_enabled: false,
     pty_mode: false,
     no_local_tools: false,
+    codex_turn_tier: None
   }
   let orig_sid = "11111111-1111-4111-8111-111111111111"
   debug_assert(db.run("UPDATE sessions SET runtime_session_id=?1 WHERE key='s-open'", [base_codec::json_str(orig_sid)]).is_ok(), "seed runtime_session_id in SQLite")

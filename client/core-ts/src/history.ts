@@ -1843,8 +1843,9 @@ function pushed(live: J, runtime: string): { liveSteps: { id: string; step: stri
 type ActivityKept = {
   lang: string;
   stations: [string, string][];
-  call: [string, string, boolean] | null;
+  call: [string, string, boolean, number | null] | null;
   replying: boolean;
+  lastAt: number | null;
 };
 const activityTimelineKept = new WeakMap<readonly J[], ActivityKept>();
 
@@ -1864,18 +1865,21 @@ function sameStations(kept: [string, string][], stations: ReadonlyMap<string, st
  * its row says it), else what is in flight (thinking, writing, a reply being written), else where the turn stands.
  * `stations`: the workspace's stations' names by id, for a call that works on one (station_task).
  */
-export function activity(live: J, stations?: ReadonlyMap<string, string>): J {
+export function activity(live: J, stations?: ReadonlyMap<string, string>, offsetMin = 0): J {
   const timeline: J[] = Array.isArray(live?.timeline) ? live.timeline : [];
   const s = (e: J, k: string): string => (typeof e?.[k] === "string" ? e[k] : "");
   const frozen = Object.isFrozen(timeline);
   const lang = current();
   const cached = frozen ? activityTimelineKept.get(timeline) : undefined;
-  let call: [string, string, boolean] | null = null;
+  let call: [string, string, boolean, number | null] | null = null;
   let replying = false;
+  let lastAt: number | null = null;
   if (cached !== undefined && (cached.call === null || (cached.lang === lang && sameStations(cached.stations, stations)))) {
     call = cached.call;
     replying = cached.replying;
+    lastAt = cached.lastAt;
   } else {
+    lastAt = timeline.length > 0 ? atOf(timeline[timeline.length - 1]) : null;
     let turn = -1;
     let hasTurnCall = false;
     for (let i = timeline.length - 1; i >= 0; i--) {
@@ -1909,7 +1913,7 @@ export function activity(live: J, stations?: ReadonlyMap<string, string>): J {
       }
       if (chosen !== null && (!replying || chosen.important)) {
         const known: Known = { stations, tasks: tasksOf(timeline), agents: agentsOf(timeline) };
-        call = [chosen.key, doing(s(chosen.entry, "tool"), s(chosen.entry, "text"), known), chosen.important];
+        call = [chosen.key, doing(s(chosen.entry, "tool"), s(chosen.entry, "text"), known), chosen.important, atOf(chosen.entry)];
       }
     }
     if (frozen) {
@@ -1918,23 +1922,69 @@ export function activity(live: J, stations?: ReadonlyMap<string, string>): J {
         stations: call !== null && stations !== undefined ? [...stations.entries()] : [],
         call,
         replying,
+        lastAt,
       });
     }
   }
   const { liveSteps, phase } = pushed(live, "");
   // A reply being written comes as a step before its call is in the transcript.
   const steps: J[] = Array.isArray(live?.steps) ? live.steps : [];
-  if (steps.some((st) => st?.subagent !== true && st?.ended !== true && s(st, "step") === "tool" && callOf(s(st, "tool"), s(st, "input"))[0] === "chat_post")) replying = true;
+  // (when a reply being written began; when the last step in flight began; what moved last: the transcript's last item,
+  // any step's start, the turn's place)
+  let replySince: number | null = null;
+  let flightSince: number | null = null;
+  let moved = lastAt;
+  for (const st of steps) {
+    const started = typeof st?.startedAt === "number" ? (st.startedAt as number) : null;
+    if (st?.subagent !== true) moved = later(moved, started);
+    if (st?.subagent !== true && st?.ended !== true && s(st, "step") === "tool") {
+      if (callOf(s(st, "tool"), s(st, "input"))[0] === "chat_post") {
+        replying = true;
+        replySince = started;
+      }
+    } else if (st?.subagent !== true && s(st, "step") !== "tool") flightSince = started;
+  }
+  const phaseSince = phase !== null && typeof phase.since === "number" ? (phase.since as number) : null;
+  moved = later(moved, phaseSince);
   const rate = Number.isInteger(live?.rate) && live.rate > 0 ? (live.rate as number) : 0;
   const said = (key: string, word: string) => ({ key, text: rate > 0 ? `${t(word)} · ≈ ${rate} token/s` : t(word) });
-  if (call && (!replying || call[2])) return { now: { key: call[0], text: call[1], mono: true, ...(call[2] ? { important: true } : {}) } };
-  if (replying) return { now: { ...said("reply", "core-logic.activity.replying"), important: true } };
+  // (`since`: when what it does now began; `lastProgressAt`: when the turn last moved on, to the minute, so a line that
+  // says the same sends nothing more than once a minute, and `lastProgressClock` that moment's time of day. A step
+  // writing as it is told (`rate`) moves on all the while: neither is said, so it is never taken as stuck)
+  const now = (fields: J, since: number | null, streaming = false): J => {
+    if (streaming) return { now: fields };
+    const last = later(moved, since);
+    return {
+      now: {
+        ...fields,
+        ...(since !== null ? { since } : {}),
+        ...(last !== null ? { lastProgressAt: minuteOf(last), lastProgressClock: format.clock(minuteOf(last), offsetMin) } : {}),
+      },
+    };
+  };
+  if (call && (!replying || call[2])) return now({ key: call[0], text: call[1], mono: true, ...(call[2] ? { important: true } : {}) }, call[3]);
+  if (replying) return now({ ...said("reply", "core-logic.activity.replying"), important: true }, replySince);
   const flight = liveSteps.at(-1);
-  if (flight) return { now: flight.step === "text" ? said("write", "core-logic.activity.writing") : said("think", "core-logic.activity.thinking") };
+  if (flight) return now(flight.step === "text" ? said("write", "core-logic.activity.writing") : said("think", "core-logic.activity.thinking"), flightSince, rate > 0);
   const at = typeof phase?.phase === "string" ? phase.phase : "";
-  if (at === "starting") return { now: said("starting", "core-logic.activity.starting") };
-  if (at === "requesting") return { now: said("requesting", "core-logic.activity.requesting") };
-  if (at === "thinking") return { now: said("think", "core-logic.activity.thinking") };
-  if (at === "responding") return { now: said("write", "core-logic.activity.writing") };
-  return { now: said("busy", "core-logic.activity.busy") };
+  if (at === "starting") return now(said("starting", "core-logic.activity.starting"), phaseSince);
+  if (at === "requesting") return now(said("requesting", "core-logic.activity.requesting"), phaseSince);
+  if (at === "thinking") return now(said("think", "core-logic.activity.thinking"), phaseSince);
+  if (at === "responding") return now(said("write", "core-logic.activity.writing"), phaseSince);
+  return now(said("busy", "core-logic.activity.busy"), phaseSince);
+}
+
+/// When a transcript item was written (`at`), unknown where it says none (history.pion `hw_epoch`).
+function atOf(e: J): number | null {
+  return typeof e?.at === "string" ? epochMs(e.at) : null;
+}
+
+/// The later of two moments, either unknown (history.pion `act_later`).
+function later(a: number | null, b: number | null): number | null {
+  return a === null ? b : b === null ? a : b > a ? b : a;
+}
+
+/// A moment to its minute (history.pion `act_minute`).
+function minuteOf(t: number): number {
+  return Math.floor(t / 60_000) * 60_000;
 }

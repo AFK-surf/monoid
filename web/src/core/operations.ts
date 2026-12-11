@@ -25,6 +25,7 @@ export interface OperationParams {
   "move.stop": {  };
   "station.restart": {  };
   "station.switchToMonoid": {  };
+  "station.interrupted": {  };
   "station.resumeInterrupted": { keys?: string[] | null | undefined };
   "station.dismissInterrupted": { keys?: string[] | null | undefined };
   "context.setAfresh": { afreshWhenCold?: boolean | null | undefined; afreshAbove?: number | null | undefined; agyColdAfterHour?: boolean | null | undefined };
@@ -251,7 +252,7 @@ export interface OperationParams {
   "admin.workspaceSetHub": { workspace: string; enabled: boolean };
 }
 
-export const UNTRACKED_OPERATIONS = new Set(["account.referral", "admin.me", "chat.relayPeople", "chat.relayPlaces", "chat.skills", "chats.archived", "copies.history", "copies.retirePreview", "drive.folders", "file.peek", "gitIdentity.list", "job.get", "job.log", "link.preview", "login.drop", "machineSessions.list", "machineSessions.read", "memory.get", "profile.fusion", "screen.apps", "screen.chrome", "screen.logs", "screen.settings", "session.transcript", "session.warm", "signin.fill", "slack.createAppUrl", "slack.people", "tools.access", "widget.setState", "widget.state"]);
+export const UNTRACKED_OPERATIONS = new Set(["account.referral", "admin.me", "chat.relayPeople", "chat.relayPlaces", "chat.skills", "chats.archived", "copies.history", "copies.retirePreview", "drive.folders", "file.peek", "gitIdentity.list", "job.get", "job.log", "link.preview", "login.drop", "machineSessions.list", "machineSessions.read", "memory.get", "profile.fusion", "screen.apps", "screen.chrome", "screen.logs", "screen.settings", "session.transcript", "session.warm", "signin.fill", "slack.createAppUrl", "slack.people", "station.interrupted", "tools.access", "widget.setState", "widget.state"]);
 
 type Call = (name: string, params: Record<string, unknown>) => Promise<unknown>;
 
@@ -282,6 +283,7 @@ export function bindStationOperations(call: Call) {
     moveStop: <T = unknown>(params: OperationParams["move.stop"] = {}) => call("move.stop", params) as Promise<T>,
     stationRestart: <T = unknown>(params: OperationParams["station.restart"] = {}) => call("station.restart", params) as Promise<T>,
     stationSwitchToMonoid: <T = unknown>(params: OperationParams["station.switchToMonoid"] = {}) => call("station.switchToMonoid", params) as Promise<T>,
+    stationInterrupted: <T = unknown>(params: OperationParams["station.interrupted"] = {}) => call("station.interrupted", params) as Promise<T>,
     stationResumeInterrupted: <T = unknown>(params: OperationParams["station.resumeInterrupted"] = {}) => call("station.resumeInterrupted", params) as Promise<T>,
     stationDismissInterrupted: <T = unknown>(params: OperationParams["station.dismissInterrupted"] = {}) => call("station.dismissInterrupted", params) as Promise<T>,
     contextSetAfresh: <T = unknown>(params: OperationParams["context.setAfresh"] = {}) => call("context.setAfresh", params) as Promise<T>,

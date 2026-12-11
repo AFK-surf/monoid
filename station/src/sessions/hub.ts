@@ -443,6 +443,22 @@ export const retiredWs = (ws: string) => `retired:${ws}`;
 export { comingWs, handedWs } from "../store/rows.ts";
 
 /// How long a wake waits for a platform to say who started its chat (`starterEmail`).
+/// How long a chat a restart cut off is offered again after a later restart (store.ts `cutOffKept`), and how many at
+/// most: what a night's or a weekend's stop leaves, not every chat ever cut off (host_sessions `CUT_OFF_KEPT_MS`).
+const CUT_OFF_KEPT_MS = 7 * 24 * 60 * 60_000;
+/// How many of those a restart cut off the overview says (all of them read as their card is open, GET /interrupted;
+/// host_sessions `INTERRUPTED_SHOWN`).
+export const INTERRUPTED_SHOWN = 20;
+/// A chat a restart cut off, as its line in the list of them says it.
+export type InterruptedItem = { key: string; thread: number | null; title: string; at?: number; last?: string; led?: true };
+/// The order they are offered and taken up in: those no agent leads first (a leader is taken up before the chats it
+/// leads, which it may steer), then newest active, then by key (host_sessions `cut_off_order`).
+const cutOffOrder = (a: { row: SessionRow; led: boolean }, b: { row: SessionRow; led: boolean }): number => {
+  if (a.led !== b.led) return a.led ? 1 : -1;
+  const [x, y] = [a.row.lastActiveAt ?? 0, b.row.lastActiveAt ?? 0];
+  return x !== y ? y - x : a.row.key < b.row.key ? -1 : a.row.key > b.row.key ? 1 : 0;
+};
+const CUT_OFF_KEPT_MOST = 200;
 const STARTER_EMAIL_MS = 3_000;
 /// How long a platform that said no email of a chat's starter (none, an error, no answer in STARTER_EMAIL_MS) is not
 /// asked again for them: each opening and wake would otherwise wait on it anew.
@@ -2239,47 +2255,47 @@ export class Hub {
     this.interruptedHook = f;
   }
 
-  /// Sessions interrupted by a non-update restart visible to `viewer`, newest active first (items capped at 20).
-  interruptedIn(viewer: InWorkspace): { count: number; items: { key: string; thread: number | null; title: string }[] } {
-    const rows: SessionRow[] = [];
-    for (const key of this.interruptedByRestart) {
+  /// Sessions interrupted by a non-update restart visible to `viewer`, those no agent leads first, then newest active
+  /// (`#interruptedRows`): how many, and the first `shown` of them (the overview's `INTERRUPTED_SHOWN`; all of them,
+  /// GET /interrupted, read only while their card is open: what is kept of them is `CUT_OFF_KEPT_MOST` at most).
+  interruptedIn(viewer: InWorkspace, shown = INTERRUPTED_SHOWN): { count: number; items: InterruptedItem[] } {
+    const rows = this.#interruptedRows(viewer);
+    return { count: rows.length, items: rows.slice(0, shown).map(({ row, led }) => this.#interruptedItem(row, led)) };
+  }
+
+  #interruptedItem(row: SessionRow, led: boolean): InterruptedItem {
+    // Named by the chat list's rule (client/core-ts/src/titles.ts chatTitle: a chat its agent named has only
+    // `auto_title`), with no words of the station's: "" where it has no name, said by the device in its own language.
+    const chat = this.store.sessionChat(row.key);
+    const title = (chat ? titles.chatTitle(chat.thread, chat.firstText, null, { untitled: "", directMessage: "" }) : "") || (row.title ?? "");
+    const thread = chat?.thread.id ?? null;
+    const d = this.store.cutOffDetail(row.key, thread);
+    return { key: row.key, thread, title, ...(d.at !== null ? { at: d.at } : {}), ...(d.last !== null ? { last: d.last } : {}), ...(led ? { led: true as const } : {}) };
+  }
+  #interruptedRows(viewer: InWorkspace, wanted: Set<string> | null = null): { row: SessionRow; led: boolean }[] {
+    const rows: { row: SessionRow; led: boolean }[] = [];
+    for (const key of [...this.interruptedByRestart]) {
+      if (wanted !== null && !wanted.has(key)) continue;
       const row = this.store.getSession(key);
-      if (!row || row.running || row.archivedAt !== null || this.handedOver(key)) continue;
+      if (!row || row.running || row.archivedAt !== null || this.handedOver(key)) {
+        if (wanted !== null) this.interruptedByRestart.delete(key);
+        continue;
+      }
       if (!sees(viewer, row.ws ?? null)) continue;
-      rows.push(row);
+      rows.push({ row, led: this.store.cutOffLed(key) });
     }
-    rows.sort((a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0));
-    return {
-      count: rows.length,
-      items: rows.slice(0, 20).map((row) => {
-        // Named by the chat list's rule (client/core-ts/src/titles.ts chatTitle: a chat its agent named has only
-        // `auto_title`), with no words of the station's: "" where it has no name, said by the device in its own language.
-        const chat = this.store.sessionChat(row.key);
-        const title = (chat ? titles.chatTitle(chat.thread, chat.firstText, null, { untitled: "", directMessage: "" }) : "") || (row.title ?? "");
-        return { key: row.key, thread: chat?.thread.id ?? null, title };
-      }),
-    };
+    rows.sort(cutOffOrder);
+    return rows;
   }
 
   /// Resumes sessions interrupted by a non-update restart visible to `viewer` (optionally narrowed to `keys`),
   /// gently staggered on the hub clock so a batch click does not spike the machine all at once.
   resumeInterrupted(viewer: InWorkspace, keys?: string[]): number {
-    const wanted = keys ? new Set(keys) : null;
-    const rows: SessionRow[] = [];
-    for (const key of [...this.interruptedByRestart]) {
-      if (wanted !== null && !wanted.has(key)) continue;
-      const row = this.store.getSession(key);
-      if (!row || row.running || row.archivedAt !== null || this.handedOver(key)) {
-        this.interruptedByRestart.delete(key);
-        continue;
-      }
-      if (!sees(viewer, row.ws ?? null)) continue;
-      this.interruptedByRestart.delete(key);
-      rows.push(row);
-    }
+    const wanted = keys ? new Set(keys) : new Set(this.interruptedByRestart);
+    const rows = this.#interruptedRows(viewer, wanted).map((r) => r.row);
+    for (const row of rows) this.interruptedByRestart.delete(row.key);
     if (rows.length === 0) return 0;
     this.interruptedHook?.();
-    rows.sort((a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0));
     const eligible = rows.filter((row) => this.online(row));
     if (eligible.length === 0) return 0;
     void this.actor(eligible[0]!).recover();
@@ -2304,15 +2320,17 @@ export class Hub {
   /// Dismisses sessions interrupted by a non-update restart visible to `viewer` (optionally narrowed to `keys`).
   dismissInterrupted(viewer: InWorkspace, keys?: string[]): number {
     const wanted = keys ? new Set(keys) : null;
-    let removed = 0;
+    const gone: string[] = [];
     for (const key of [...this.interruptedByRestart]) {
       if (wanted !== null && !wanted.has(key)) continue;
       const row = this.store.getSession(key);
       if (row && !sees(viewer, row.ws ?? null)) continue;
-      if (this.interruptedByRestart.delete(key)) removed++;
+      if (this.interruptedByRestart.delete(key)) gone.push(key);
     }
-    if (removed > 0) this.interruptedHook?.();
-    return removed;
+    // (let be for good: a restart after does not offer it again, store.ts `cutOffKept`)
+    this.store.letCutOffBe(gone);
+    if (gone.length > 0) this.interruptedHook?.();
+    return gone.length;
   }
 
   /// After a restart: resume cut-off turns (those not taken up with their runtime), then deliver whatever is still
@@ -2321,6 +2339,16 @@ export class Hub {
   recover() {
     const manualResume = this.nonUpdateRestart;
     this.nonUpdateRestart = false;
+    // Those a restart before cut off that nobody took up or let be since are offered again (a second restart lost
+    // them while they were kept in memory alone).
+    let kept = false;
+    for (const key of this.store.cutOffKept(this.now() - CUT_OFF_KEPT_MS, CUT_OFF_KEPT_MOST)) {
+      if (!this.interruptedByRestart.has(key)) {
+        this.interruptedByRestart.add(key);
+        kept = true;
+      }
+    }
+    if (kept) this.interruptedHook?.();
     const recovering = new Set<string>();
     const running = [...this.store.runningSessions()].sort((a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0));
     for (const row of running) {
