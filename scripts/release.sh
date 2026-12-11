@@ -187,7 +187,10 @@ for platform in $platforms; do
     case "$(uname -s)" in MINGW* | MSYS*) continue ;; esac
     echo "the Windows app's release requires Windows (Git Bash, MSVC's environment: pion/app/scripts/win.sh)" >&2; exit 1
   fi
-  if [ "$platform" != android ] && [ "$(uname -s)-$(uname -m)" != Darwin-arm64 ]; then
+  # (the station's platforms are bundled anywhere: only their darwin parts' signing is Apple's, which rcodesign does off
+  # a Mac, .github/sign-station.sh)
+  case $platform in android | darwin-arm64 | linux-x64 | linux-arm64 | win32-x64 | win32-arm64) continue ;; esac
+  if [ "$(uname -s)-$(uname -m)" != Darwin-arm64 ]; then
     echo "$platform releases require a Mac with Apple silicon" >&2; exit 1
   fi
 done
@@ -219,8 +222,11 @@ for platform in $platforms; do
 done
 wait
 # The station's own build, the same for every platform, once here (station-bundle.sh does it when not told
-# STILLFAIL_STATION_BUILT), so that the platforms below are bundled side by side, each its own directory.
+# STILLFAIL_STATION_BUILT), so that the platforms below are bundled side by side, each its own directory. Built already
+# (STILLFAIL_STATION_BUILT=1: the step that laid out STILLFAIL_STATION_LAID_OUT's platforms), it is not built again.
+[ "${STILLFAIL_STATION_BUILT:-}" != 1 ] || platforms_built=1
 for platform in $platforms; do
+  [ -z "${platforms_built:-}" ] || break
   case $platform in desktop | desktop-win | desktop-win-arm64 | android | rescue) continue ;; esac
   node "$root/scripts/posthog-key.ts" >&2
   (cd "$root/station" && rm -rf dist && pnpm run build:node >&2)
@@ -460,7 +466,13 @@ for platform in $platforms; do
         station_files="${station_files:-} ${beta:+beta/}$file=$out/$file ${beta:+beta/}$xz_file=$out/$xz_file"
       fi
       (
-        sh "$root/scripts/station-bundle.sh" "$out/$platform" "$platform"
+        # (a platform laid out and signed before, by a step of its own: pipeline.yml's station signs the darwin parts
+        # apart from this build, with the identity in reach of that step alone)
+        if [ -d "${STILLFAIL_STATION_LAID_OUT:-}/$platform/stillfail" ]; then
+          rm -rf "$out/$platform" && mkdir -p "$out/$platform" && cp -pR "$STILLFAIL_STATION_LAID_OUT/$platform/stillfail" "$out/$platform/"
+        else
+          sh "$root/scripts/station-bundle.sh" "$out/$platform" "$platform"
+        fi
         if [ "${platform#win32-}" != "$platform" ]; then
           rm -f "$out/$file" && (cd "$out/$platform" && zip -9qr "$out/$file" stillfail)
           [ -z "${RELEASE_DIR:-}" ] || put "$out/$file" "${beta:+beta/}$file" application/zip

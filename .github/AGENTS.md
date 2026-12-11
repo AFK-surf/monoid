@@ -56,7 +56,7 @@
   `station`/`mac_build_macos`/`release_smoke`. On main, those four jobs — and `workflows/stable.yml`'s
   `station-natives-mac` — on self-hosted Macs use `native.ts ensure --publish-store` (Cloudflare token, `production`
   env), never `--publish` (Shanghai `gh release upload` timed out at 5m); `macos-26` or runs without the token use
-  `--publish`. Android builds and `station-update` use Mini1; Mac app/station signing use `macos-26`.
+  `--publish`. Android and `station-update` use Mini1; Mac app/stable station signing use `macos-26`.
 - A job that needs another job's output says that job's result in its `if:` (`contains(fromJSON('["success","skipped"]'),
   needs.natives.result)`): one cut at its `timeout-minutes` is `cancelled`, not `failure`, so `!cancelled() && !failure()`
   alone runs downstream jobs without the readers. A `skipped` upstream with `needs:` of its own may be skipped by their
