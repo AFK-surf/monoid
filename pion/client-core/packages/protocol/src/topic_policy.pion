@@ -182,6 +182,14 @@ pub fn evaluate_topic_policy(t : Topic, topic_policy : Bool = true) -> TopicPoli
   }
 }
 
+/// Whether a page of `t` asked again is answered at once the value its last subscriber was sent, where what it was made
+/// of still holds, and made again after (`router_retained.pion`): a new chat's page alone, whose other fields are
+/// either put in as they are now or held to what they were made of (`sync`'s `cc_new_chat_retained.pion`). Pion's
+/// alone: the TypeScript core makes such a page as it is asked.
+pub fn topic_answers_retained(t : Topic) -> Bool {
+  t.name == "newChat"
+}
+
 /// Whether a subscription of `t` may be answered of what was kept (`store.ts` `#first`'s `allowKeep`: a known
 /// topic neither `live` nor kept by nobody; one not known may).
 pub fn topic_allows_keep(t : Topic) -> Bool {
