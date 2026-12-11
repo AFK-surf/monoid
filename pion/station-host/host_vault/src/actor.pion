@@ -18,6 +18,8 @@ pub struct VaultHandover {
   settled : AtomicInt
   settled_ch : Channel[Bool]
   frozen : AtomicInt
+  // The station's shared grants (mine_pool.pion), one an item, owner and mode; taken only under `VaultActor.held`.
+  pool : Mutex[Map[String, Pooled]]
 }
 
 fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true) -> VaultHandover {
@@ -36,6 +38,7 @@ fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true) -> Vau
     settled: AtomicInt::new(if settled { 1 } else { 0 }),
     settled_ch: settled_ch,
     frozen: AtomicInt::new(0),
+    pool: Mutex::new(Map::new()),
   }
 }
 
