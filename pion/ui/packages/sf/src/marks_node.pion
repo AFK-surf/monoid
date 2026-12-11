@@ -22,8 +22,8 @@ pub fn spokes_node(parent : view::View, size : Double, color : () -> Int64, box?
     .width(.Is(Some(box)), loc="src/controls/marks_node.pion@ui")
     .height(.Is(Some(box)), loc="src/controls/marks_node.pion@ui")
     .lines(.By(fn() { spokes_lines(size, box, color()) }), loc="src/controls/marks_node.pion@ui")
-    .turn(.By(fn() { spokes_turn(v) }), drawn=true, loc="src/controls/marks_node.pion@ui")
     |> ignore
+    spokes_look(v)
   }, loc="src/controls/marks_node.pion@ui")
   |> ignore
   collections::opt_unwrap(made.v)
@@ -44,6 +44,12 @@ pub fn spokes_lines(size : Double, box : Double, ink : Int64) -> Array[paint::Li
     lines.push(paint::line([(mid + dx * 4.8, mid + dy * 4.8), (mid + dx * 9.6, mid + dy * 9.6)], width=2.9 * u, color=alpha(ink, spoke_alpha[(8 - i) % 8])))
   }
   lines
+}
+
+///|
+/// Apply the eight resident-clock steps to the marks this node draws.
+pub fn spokes_look(v : view::View) -> Unit {
+  ui::cycle_look(v, 8.0 * spoke_step_ms, fn(p) { ui::look(rot=p * 2.0 * 3.141592653589793) }, resident=true, held=true, loc="src/controls/marks_node.pion@ui")
 }
 
 ///|
@@ -286,14 +292,13 @@ pub fn updating_mark_node(parent : view::View, size : Double, color : () -> Int6
           }
           lines
         }), loc="src/controls/marks_node.pion@ui")
-        .offset(.By(fn() {
-          let f = a.cycle(updating_rise_ms)
+        |> ignore
+        ui::cycle_look(a, updating_rise_ms, fn(f) {
           let g = if f <= updating_stand { 0.0 } else { (f - updating_stand) / (1.0 - updating_stand) }
           let h = 2.0 - 2.0 * g
           let eased = if g < 0.5 { 4.0 * g * g * g } else { 1.0 - h * h * h / 2.0 }
-          (0.0, -eased * pitch)
-        }), loc="src/controls/marks_node.pion@ui")
-        |> ignore
+          ui::look(dy=-eased * pitch)
+        }, held=false, loc="src/controls/marks_node.pion@ui")
       }, loc="src/controls/marks_node.pion@ui")
       |> ignore
     }, loc="src/controls/marks_node.pion@ui")

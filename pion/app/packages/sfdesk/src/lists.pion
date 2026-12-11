@@ -74,7 +74,7 @@ fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Optio
       .height_share(.Is(1.0), loc="src/sfdesk/lists.pion@stillfail")
       |> ignore
       signals::untracked(fn() { scrim.pointed() }) |> ignore
-      sf::scroll_edge_fill_decorate(scrim, fn() { at().ground }, active=scrim_active) |> ignore
+      scrim.ground(.By(fn() { if scrim_active() { at().ground } else { 0L } }), loc="src/sfdesk/lists.pion@stillfail") |> ignore
     }, loc="src/sfdesk/lists.pion@stillfail")
     |> ignore
     band.show(at_once=true, fn() { trouble() is Some(_) }, fn(k) {
