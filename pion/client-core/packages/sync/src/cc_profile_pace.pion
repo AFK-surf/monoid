@@ -152,10 +152,6 @@ fn merge_profile_pace(prev : base_codec::Json, said : base_codec::Json, prev_rev
   PaceMerge::Kept(base_codec::json_obj(fields), rev, true)
 }
 
-fn ClientCore::keep_station_memory(self : ClientCore, st : String, key : String, value : base_codec::Json) -> sql::SqlResult[Unit] {
-  store::upsert_station_doc(self.db, st, "memory\n" + key, base_codec::json_stringify(value), confirmed=Some(self.rt.now()))
-}
-
 fn ClientCore::read_kept_station_memory(self : ClientCore, st : String, key : String) -> base_codec::Json {
   match store::get_station_doc(self.db, st, kind="memory\n" + key) {
     sql::SqlResult::Ok(Some(row)) =>
@@ -172,8 +168,9 @@ fn ClientCore::pace_held(self : ClientCore, st : String) -> PaceHeld {
   match self.profile_pace.get(st) {
     Some(held) if held.gen == gen => held
     _ => {
-      // (as last kept, held from now on as a read of it would: what is said of it the same value till it is read)
-      let held = PaceHeld::{ value: self.read_kept_station_memory(st, PROFILE_PACE_MEMORY), rev: "", gen }
+      // (as last kept, held from now on as a read of it would: what is said of it the same value till it is read; the
+      // latest said where it waits to be written, `cc_station_observations.pion`)
+      let held = PaceHeld::{ value: self.kept_observation(st, PROFILE_PACE_MEMORY), rev: "", gen }
       self.profile_pace.set(st, held)
       held
     }
@@ -276,10 +273,9 @@ fn ClientCore::read_profile_pace_k(self : ClientCore, st : String, read : PaceRe
       }
       PaceMerge::Kept(value, next_rev, changed) => {
         if changed {
-          match self.keep_station_memory(st, PROFILE_PACE_MEMORY, value) {
-            sql::SqlResult::Err(_) => { finish(); return }
-            sql::SqlResult::Ok(_) => ()
-          }
+          // (kept as a link's memory keeps it, `memory.ts` `#keep`: written at most once a `KEEP_MS`, its latest
+          // value, never the whole of a station's hours each time one of them moves)
+          self.keep_observation(st, PROFILE_PACE_MEMORY, value)
         }
         self.profile_pace.set(st, PaceHeld::{ value, rev: next_rev, gen: held.gen })
         if changed {
