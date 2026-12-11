@@ -17,7 +17,7 @@ fn chat_move_submenu_items(src : sfbase::Source, item : sfbase::ChatItem) -> Arr
   let sub = src.topic("stationMove", collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("to", codec::Json::String("")), ("module", codec::Json::String("")), ("targetsOnly", codec::Json::True)]))
   let read = sub.get()
   if !sfbase::opens_answered(read) {
-    return [Some(sf::menu_item_of(sf::t("common.loading"), fn() { }, disabled=true))]
+    return [Some(sf::menu_item_of(sf::t("web-main.projects.loading"), fn() { }, disabled=true))]
   }
   match read.error {
     Some(e) => return [Some(sf::menu_item_of(sfbase::error_words(e), fn() { }, disabled=true))]
