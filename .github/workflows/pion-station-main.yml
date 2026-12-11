@@ -2,7 +2,75 @@ name: pion-station-main
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
+    paths:
+      - "pion/station-main/**"
+      - "pion/station-host/**"
+      - "pion/cli/**"
+      - "pion/station/packages/**"
+      - "pion/station-test-harness/**"
+      - "pion/tools/codecgen/**"
+      - "pion/station/TOOLCHAIN"
+      - "pion/station/scripts/ensure-pionc.sh"
+      - "pion/rules/packages/**"
+      - "pion/sched/packages/sched_core/**"
+      - "pion/base/packages/**"
+      # (the real client core tests/e2e/core-station.test.ts builds and runs against the host: its sources and natives)
+      - "pion/client-core/pion.toml"
+      - "pion/client-core/pion.lock"
+      - "pion/client-core/packages/**"
+      - "client/hermes-host/core_api.h"
+      - "pion/plugin_registry/packages/plugin_registry/**"
+      - "pion/plugin_sdk/packages/plugin_proto/**"
+      - "pion/sched/packages/sched_plugin/**"
+      - "pion/station/pion.toml"
+      - "pion/base/pion.toml"
+      - "pion/sched/pion.toml"
+      - "pion/plugin_registry/pion.toml"
+      - "shared/lock.ts"
+      - "station/test/fixtures/refusal-routes.json"
+      - "pion/plugin_sdk/examples/tool_linear_demo/manifest.json"
+      - "client/shell/**"
+      - "client/Cargo.toml"
+      - "client/Cargo.lock"
+      - "libs/mesh-transport/**"
+      - "vendor/**"
+      - "client/i18n/catalog/zh/station.json"
+      - "client/i18n/catalog/zh-TW/station.json"
+      - "client/i18n/catalog/en/station.json"
+      - "client/i18n/catalog/ja/station.json"
+      - "client/i18n/catalog/ko/station.json"
+      - "client/i18n/catalog/zh/station.refused.json"
+      - "client/i18n/catalog/zh-TW/station.refused.json"
+      - "client/i18n/catalog/en/station.refused.json"
+      - "client/i18n/catalog/ja/station.refused.json"
+      - "client/i18n/catalog/ko/station.refused.json"
+      - "client/i18n/brand.ts"
+      - "station/native/launcher/**"
+      - "station/test/sessions-host-ops.json"
+      - "station/test/w10-0-station-pion-guards.test.ts"
+      - "station/test/mb-harness.ts"
+      - "station/test/mb-admin-cli.test.ts"
+      - "station/test/mb-station-e2e.test.ts"
+      - "station/test/mb-fault-lock-and-mesh.test.ts"
+      - "station/test/mb-fault-net-and-backpressure.test.ts"
+      - "pion/client-core/test/fixtures/hub-open.json"
+      - "station/side/login-peer-e2e.ts"
+      - "station/side/claude-token-e2e.ts"
+      - "station/side/multi-workspace-lock-e2e.ts"
+      - "scripts/native.ts"
+      - "scripts/acquire-shell-station.sh"
+      - "scripts/acquire-pipeline-natives.sh"
+      - "scripts/wait-shell.sh"
+      - "scripts/check.sh"
+      - "scripts/mesh-base.ts"
+      - "scripts/ci-timeouts.py"
+      - "scripts/pion-station-e2e-gate.mjs"
+      - ".github/workflows/pion-station-main.yml"
+      - ".github/actions/pion-cas/**"
+      - ".github/actions/ensure-sqlite-dev/**"
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "pion/station-main/**"
       - "pion/station-host/**"
@@ -74,7 +142,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: pion-station-main-${{ github.ref }}
+  group: pion-station-main-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -1209,6 +1277,7 @@ jobs:
           if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host-engines took ${elapsed}s"; fi
 
   pion-main-unit:
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     outputs:
@@ -1239,7 +1308,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 pion/station-main/scripts/test_ci_plan_pion_station_main.py
-          if [ "$GITHUB_EVENT_NAME" != push ]; then
+          if [ "$GITHUB_EVENT_NAME" != push ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             plan_out="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --all)"
             printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
             echo "Plan mode: all (event=$GITHUB_EVENT_NAME): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
@@ -1524,7 +1593,7 @@ jobs:
   # job's end, the job red if either fails. Only the harness's half has the private packages' token.
   launcher-guards-and-harness:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ always() && !cancelled() }}
+    if: ${{ always() && !cancelled() && needs.pion-main-unit.result != 'skipped' }}
     runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -1607,7 +1676,7 @@ jobs:
           launcher() {
             pnpm --dir station install --frozen-lockfile --prefer-offline
             need_rust_test=true
-            if [ "${GITHUB_EVENT_NAME:-}" = push ]; then
+            if [ "${GITHUB_EVENT_NAME:-}" = push ] || [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
               base=""
               if [ "$GITHUB_REF" = refs/heads/main ]; then
                 before="${{ github.event.before }}"

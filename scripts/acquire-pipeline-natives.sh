@@ -146,8 +146,13 @@ deadline=$(( JOB_END - reserve ))
 t0=$SECONDS
 run=""
 taken=" "
+run_head_sha="$GITHUB_SHA"
+if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "$GITHUB_EVENT_PATH" ]; then
+  pr_head_sha="$(jq -r '.pull_request.head.sha // empty' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+  [ -n "$pr_head_sha" ] && run_head_sha="$pr_head_sha"
+fi
 while lacking && [ "$(date +%s)" -lt "$deadline" ]; do
-  [ -n "$run" ] || run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].id // empty' || true)"
+  [ -n "$run" ] || run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?head_sha=$run_head_sha&per_page=1" --jq '.workflow_runs[0].id // empty' || true)"
   if [ -n "$run" ]; then
     arts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" --jq '.artifacts[] | select(.expired | not) | .name' || true)"
     for slot in mesh other default rescue; do

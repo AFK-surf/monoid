@@ -2,7 +2,16 @@ name: pion-plugin-registry
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
+    paths:
+      - "pion/plugin_registry/**"
+      - "pion/plugin_sdk/**"
+      - "pion/base/packages/base_codec/**"
+      - "pion/station/TOOLCHAIN"
+      - "pion/station/scripts/ensure-pionc.sh"
+      - ".github/workflows/pion-plugin-registry.yml"
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "pion/plugin_registry/**"
       - "pion/plugin_sdk/**"
@@ -13,7 +22,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: pion-plugin-registry-${{ github.ref }}
+  group: pion-plugin-registry-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -21,6 +30,7 @@ permissions:
 
 jobs:
   plugin-registry:
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:

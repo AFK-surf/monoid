@@ -148,6 +148,11 @@ all_remaining_building=0
 has_complete_obs=0
 last_pipe_jobs_json=""
 last_mn_jobs_json=""
+run_head_sha="$GITHUB_SHA"
+if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "$GITHUB_EVENT_PATH" ]; then
+  pr_head_sha="$(jq -r '.pull_request.head.sha // empty' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+  [ -n "$pr_head_sha" ] && run_head_sha="$pr_head_sha"
+fi
 
 while :; do
   now=$(date +%s)
@@ -186,7 +191,7 @@ while :; do
   # Refresh pipeline.yml run metadata (re-queried if not yet found or still active).
   if [ -z "$pipe_run" ] || [ "$pipe_status" != completed ]; then
     rc=0
-    pipe_info="$(api "actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&per_page=1" \
+    pipe_info="$(api "actions/workflows/pipeline.yml/runs?head_sha=$run_head_sha&per_page=1" \
       '.workflow_runs[0] | "\(.id // "") \(.status // "") \(.conclusion // "")"' 2>/dev/null)" || rc=$?
     [ "$rc" -eq 124 ] && break
     read -r p_id p_st p_con <<< "${pipe_info:-}"
