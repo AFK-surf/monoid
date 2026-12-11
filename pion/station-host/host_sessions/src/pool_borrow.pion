@@ -153,14 +153,9 @@ fn maybe_return_to_pool(
       if has_existing_ctx && !upgrading_to_paid && !session_cheap_to_leave(db, key, now_ms) {
         return None
       }
-      let changed = db.run(
-        "UPDATE sessions SET profile=?1, runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL",
-        [base_codec::json_str(back.id), base_codec::json_str(key), base_codec::json_str(prof_id)],
-      )
-      match changed {
+      match switch_session_profile(db, key, row, back.id, from=Some(prof_id)) {
         Ok(1) => {
-          row.set("profile", base_codec::json_str(back.id))
-          row.set("runtime_session_id", base_codec::json_null())
+          row_switched(db, key, row, rt, back.id)
           match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
           owner.borrow.release_slot(key)
           told_session(owner, key)

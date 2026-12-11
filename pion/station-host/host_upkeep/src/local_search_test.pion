@@ -16,3 +16,24 @@ test "an expired machine file walk stops at its deadline and reports more" {
   debug_assert(res.left && res.paths.length() >= 0, "expired walk reports left=true")
   let _ = remove_tree_under_root(root, dir)
 }
+
+test "a file whose device is not its directory's is found, and a directory on another device is not walked into" {
+  // (overlayfs: a file made in a new directory says another device than the directory; Node's walkBounded compares
+  // devices only before going into a directory)
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-walk-dev-" + station_sys::proc_ppid().to_string()
+  let _ = remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir + "/fresh") && station_sys::mkdir_p(dir + "/plan-mount"), "mkdir " + dir)
+  let _ = station_sys::write_file_atomic(dir + "/fresh/plan-new.txt", "x".to_bytes())
+  let _ = station_sys::write_file_atomic(dir + "/plan-mount/plan-inner.txt", "x".to_bytes())
+  // (as overlayfs says it: the new file under fresh/ on its own device; plan-mount/ another filesystem)
+  let stat_of = fn(p : String) -> Stat {
+    let st = stat(p)
+    if p == dir + "/fresh/plan-new.txt" || p == dir + "/plan-mount" { Stat::{ kind: st.kind, dev: st.dev + 7L, mtime: st.mtime } } else { st }
+  }
+  let res = walk_files([dir], ["plan"], [], 10, 3000L, fn() -> Int64 { 0L }, host_runtime::CancelToken::new(), stat_of=Some(stat_of))
+  debug_assert(res.paths.contains(dir + "/fresh/plan-new.txt"), "the file on another device than its directory is found: " + res.paths.join(","))
+  debug_assert(res.paths.contains(dir + "/plan-mount"), "the directory on another device is told by its name")
+  debug_assert(!res.paths.contains(dir + "/plan-mount/plan-inner.txt"), "the directory on another device is not walked into")
+  let _ = remove_tree_under_root(root, dir)
+}

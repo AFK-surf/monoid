@@ -239,3 +239,27 @@ test "ManagedMcp shared_list and shared_call bind workspace isolation to authent
     Ok(_) => panic("unauthenticated peer must not reach ws-1 server")
   }
 }
+
+test "SseStreamParser holds a long data line chunk by chunk and reads it whole once, whatever chunks it came in" {
+  let parser = SseStreamParser::new()
+  let seen : Array[(String, String)] = []
+  let on_ev = fn(ev : String, data : String) -> Option[String] {
+    seen.push((ev, data))
+    None
+  }
+  debug_assert(parser.feed_chunk("event: message\ndata: ".to_bytes(), on_ev).is_none(), "the event's start")
+  let chunk = Bytes::new(65536)
+  for i in 0..<chunk.length() { chunk[i] = (65 + i % 26).to_byte() }
+  let n = 160
+  for _ in 0..<n { debug_assert(parser.feed_chunk(chunk, on_ev).is_none(), "within the frame limit") }
+  debug_assert(parser.held.parts.length() == n + 1 && parser.held.size == 6 + n * 65536, "each chunk held as it came, never joined again")
+  debug_assert(parser.feed_chunk("\r\n\r\n".to_bytes(), on_ev).is_none(), "the event's end")
+  debug_assert(seen.length() == 1 && seen[0].0 == "message" && seen[0].1.length() == n * 65536, "the long line read whole once")
+  debug_assert(parser.held.size == 0, "nothing held after it")
+  let small = SseStreamParser::new(max_bytes=64)
+  debug_assert(small.feed_chunk("data: 0123456789012345678901234567890123456789".to_bytes(), on_ev).is_none(), "46 of 64 held")
+  match small.feed_chunk("01234567890123456789".to_bytes(), on_ev) {
+    Some(e) => debug_assert(e.contains("12 MiB"), e)
+    None => panic("a line under way past the limit fails, as Node's buffer past it does")
+  }
+}

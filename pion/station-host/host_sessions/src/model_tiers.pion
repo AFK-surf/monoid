@@ -5,6 +5,7 @@ import "js_json"
 import "sql_db"
 import "station_drivers"
 import "station_jobs"
+import "station_store"
 
 // A connect's automatic run (station/src/sessions/model-tiers.ts): a new conversation's first message asked of a
 // decision model as untrusted evidence, which of three tiers of work it is, and its session put on that tier's run.
@@ -505,8 +506,9 @@ fn cmft_tier_landed(db : sql_db::Db, key : String, target : CmftTarget) -> Bool 
 /// A platform thread's session put on its tier's run: its runtime, account and the accounts it keeps to (pinned where
 /// one), model and effort, as it was made with them (hub.ts `createSession`).
 fn tier_apply_connect(db : sql_db::Db, row : Map[String, base_codec::Json], run : InboundRun) -> Bool {
-  let mval = match run.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
-  db.run("UPDATE sessions SET runtime=?1,profile=?2,profiles=?3,profile_pinned=?4,model=?5,effort=?6 WHERE key=?7", [base_codec::json_str(run.runtime), base_codec::json_str(run.profile), run.profiles, base_codec::json_int(if run.pinned { 1 } else { 0 }), mval, run.effort, base_codec::json_str(text_column(row, "key"))]).is_ok()
+  // (its Fast and context cap as made, its speed and TUI let go of: store.ts `setSessionRuntime`, as cmft.ts puts a
+  // dispatched chat on its tier's run)
+  station_store::set_session_runtime(db, text_column(row, "key"), run.runtime, run.profile, run.pinned, run.model, json_opt_text(run.effort), row_flag(row, "fast"), row_whole(row, "context"), profiles=Some(json_profiles(run.profiles))).is_ok()
 }
 
 /// A connect's bind as a CMFT dispatch reads it (`cmftBindOf`): its accounts sorted, each once.

@@ -330,6 +330,35 @@ setTimeout(main, 120);
       messages: [{ seq: 1, author: { kind: "person", id: "u_ada" }, text: "hi codex" }],
     });
 
+    // A Task whose first put brings its links and no Message: no session begun yet; the next put's Message begins it, by
+    // who said it, its thread carrying the links the first put brought (surface.ts `put`: a session of its first
+    // Message heard)
+    await fake.request("task.invite", { task: "cnv_late", start: { requester: "u_ada", title: "Late first message", runtime: "claude" } });
+    const tsLate = threadTsOf("cnv_late");
+    const keyLate = `cm:TASK:${tsLate}`;
+    await fake.request("task.put", { task: "cnv_late", through: 0, messages: [], links: { web: "https://app.comma.surf/#/t/late", app: "comma://task?t=late" } });
+    // (nor does a Message of no words whose files none can fetch, surface.ts `put` dropping them first)
+    await fake.request("task.put", { task: "cnv_late", through: 1, messages: [{ seq: 1, author: { kind: "person", id: "u_bob" }, text: "", files: [{}] }] });
+    {
+      const db0 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+      try {
+        assert.equal(db0.prepare("SELECT count(*) AS n FROM sessions WHERE key = ?").get(keyLate)?.n, 0, "an empty first put, and one of no words and no file to fetch, begin no session");
+      } finally {
+        db0.close();
+      }
+    }
+    await fake.request("task.put", { task: "cnv_late", through: 2, messages: [{ seq: 2, author: { kind: "person", id: "u_ada" }, text: "now" }] });
+    {
+      const db1 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+      try {
+        assert.equal(db1.prepare("SELECT created_by FROM sessions WHERE key = ?").get(keyLate)?.created_by, "slack:cm:u_ada", "begun by who said the first Message heard");
+        const th = db1.prepare("SELECT links FROM threads WHERE surface='comma:cm' AND channel='TASK' AND thread_ts=?").get(tsLate) as { links: string | null } | undefined;
+        assert.deepEqual(JSON.parse(th?.links ?? "null"), { web: "https://app.comma.surf/#/t/late", app: "comma://task?t=late" }, "the links of the empty put on the thread");
+      } finally {
+        db1.close();
+      }
+    }
+
     // 3. task.put cursor semantics (P1-2) + inbound message + real runner turn (P1-3 memory overlay + P2-3 declared)
     const put1 = await fake.request("task.put", {
       task: "cnv_1",
