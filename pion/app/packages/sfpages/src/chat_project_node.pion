@@ -311,104 +311,110 @@ fn class_of_row(src : sfbase::Source, item : sfbase::ChatItem) -> ChatClassOf {
 }
 
 ///|
-/// The project picker of a chat as `of` reads it, `from` where it was asked.
-fn open_project_picker_of(src : sfbase::Source, r : sfbase::ChatRef, of : ChatClassOf, from~ : sf::Anchor) -> Unit {
+/// The project picker body of a chat as `of` reads it, rendered into `body` (both standalone `panel_nodes` and cascading menu subpanels).
+fn project_picker_body(body : view::View, close : () -> Unit, src : sfbase::Source, r : sfbase::ChatRef, of : ChatClassOf) -> Unit {
   let scope_ = settings::workspace_of(r.station)
   let query : signals::Signal[String] = signals::signal("")
   let err : signals::Signal[String] = signals::signal("")
   let field = ui::Field::new()
-  sf::panel_nodes(proj_t("web-pages.projects.tab_projects"), w=256.0, from=from, heads_itself=true, fn(body, close) {
-    let cur_project = of.project
-    let can_edit = of.can_edit
-    let apply_project = fn(target : String) {
-      guard signals::untracked(can_edit) else {
-        err.set(proj_t("web-main.projects.read_only_hint"))
-        return
-      }
-      let th = match signals::untracked(of.thread) { Some(v) => v, Option::None => { return } }
-      if target != "" {
-        match sfbase::validate_project_name(target) {
-          Err(msg) => {
-            err.set(msg)
-            return
-          }
-          Ok(valid) => {
-            close()
-            let acted = sfbase::acted_here_row("project", r, fn(x) { x.project.unwrap_or("") == valid })
-            sfbase::chat_classify(src, r.station, th, project=Some(Some(valid)), on_done=fn(res) {
-              sfbase::acted_here_done(acted, res.ok)
-              if !res.ok {
-                sfbase::toast_later(res.error)
-              }
-            })
-          }
-        }
-      } else {
-        close()
-        let acted = sfbase::acted_here_row("project", r, fn(x) { x.project.unwrap_or("") == "" })
-        sfbase::chat_classify(src, r.station, th, project=Some(Some("")), on_done=fn(res) {
-          sfbase::acted_here_done(acted, res.ok)
-          if !res.ok {
-            sfbase::toast_later(res.error)
-          }
-        })
-      }
+  let cur_project = of.project
+  let can_edit = of.can_edit
+  let apply_project = fn(target : String) {
+    guard signals::untracked(can_edit) else {
+      err.set(proj_t("web-main.projects.read_only_hint"))
+      return
     }
-    body.box(fn(col) {
-      sf::style_node(col, fn() { proj_picker_pad() }, loc="src/sfpages/chat_project_node.pion@stillfail")
-      // Search / create input
-      sf::input_node(col, field, placeholder_by=fn() { proj_t("web-main.projects.search_project") }, small=true, edited=fn(s) {
-        query.set(s)
-        err.set("")
-      }, submitted=fn(s) {
-        let trimmed = s.trim()
-        if trimmed != "" {
-          apply_project(trimmed)
+    let th = match signals::untracked(of.thread) { Some(v) => v, Option::None => { return } }
+    if target != "" {
+      match sfbase::validate_project_name(target) {
+        Err(msg) => {
+          err.set(msg)
+          return
+        }
+        Ok(valid) => {
+          close()
+          let acted = sfbase::acted_here_row("project", r, fn(x) { x.project.unwrap_or("") == valid })
+          sfbase::chat_classify(src, r.station, th, project=Some(Some(valid)), on_done=fn(res) {
+            sfbase::acted_here_done(acted, res.ok)
+            if !res.ok {
+              sfbase::toast_later(res.error)
+            }
+          })
+        }
+      }
+    } else {
+      close()
+      let acted = sfbase::acted_here_row("project", r, fn(x) { x.project.unwrap_or("") == "" })
+      sfbase::chat_classify(src, r.station, th, project=Some(Some("")), on_done=fn(res) {
+        sfbase::acted_here_done(acted, res.ok)
+        if !res.ok {
+          sfbase::toast_later(res.error)
         }
       })
-      |> ignore
-      col.show(fn() { err.get() != "" }, at_once=true, fn(e) {
-        sf::words_node(e, fn() { err.get() }, fn() { proj_picker_err }, loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
-      }, loc="src/sfpages/chat_project_node.pion@stillfail")
-      // Unified Unclassified (no project) row
-      proj_picker_item_row(col, fn() { proj_t("web-main.projects.unclassified") }, fn() { cur_project() is Option::None || cur_project() == Some("") }, fn() { apply_project("") })
-      // Reactive paginated project list (bound to view for park/unmount lease cleanup)
-      col.pick(at_once=true, fn() { query.get().trim() }, fn(list_host, q) {
-        let chain = sfbase::ProjectListChain::new(scope_, q=q)
-        chain.bind(list_host, src)
-        let snap = fn() { chain.read(src) }
-        list_host.box(fn(list_col) {
-          sf::style_node(list_col, fn() { proj_picker_list() }, loc="src/sfpages/chat_project_node.pion@stillfail")
-          let has_create = fn() {
-            q != "" && !collections::arr_iter(snap().items).any(fn(it) { it.name == q })
-          }
-          let has_below = fn() { !snap().items.is_empty() || has_create() }
-          list_col.show(has_below, at_once=true, fn(d) { proj_rule_node(d) }, loc="src/sfpages/chat_project_node.pion@stillfail")
-          list_col.each(fn() { snap().items }, fn(it) { it.name }, fn(row_slot, it_sig) {
-            let pname = fn() { it_sig.get().name }
-            proj_picker_item_row(row_slot, pname, fn() { cur_project() == Some(pname()) }, fn() { apply_project(signals::untracked(pname)) })
-          }, loc="src/sfpages/chat_project_node.pion@stillfail")
-          list_col.show(fn() { snap().has_more }, at_once=true, fn(more_slot) {
-            proj_picker_action_row(more_slot, "", fn() { proj_t("web-pages.projects.load_more") }, fn() {
-              chain.load_more(src)
-            })
-          }, loc="src/sfpages/chat_project_node.pion@stillfail")
-          list_col.show(has_create, at_once=true, fn(create_slot) {
-            proj_picker_action_row(create_slot, "plus", fn() { proj_t("web-main.projects.create_named", args=[("name", q)]) }, fn() { apply_project(q) })
-          }, loc="src/sfpages/chat_project_node.pion@stillfail")
+    }
+  }
+  body.box(fn(col) {
+    sf::style_node(col, fn() { proj_picker_pad() }, loc="src/sfpages/chat_project_node.pion@stillfail")
+    // Search / create input
+    sf::input_node(col, field, placeholder_by=fn() { proj_t("web-main.projects.search_project") }, small=true, edited=fn(s) {
+      query.set(s)
+      err.set("")
+    }, submitted=fn(s) {
+      let trimmed = s.trim()
+      if trimmed != "" {
+        apply_project(trimmed)
+      }
+    })
+    |> ignore
+    col.show(fn() { err.get() != "" }, at_once=true, fn(e) {
+      sf::words_node(e, fn() { err.get() }, fn() { proj_picker_err }, loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/chat_project_node.pion@stillfail")
+    // Unified Unclassified (no project) row
+    proj_picker_item_row(col, fn() { proj_t("web-main.projects.unclassified") }, fn() { cur_project() is Option::None || cur_project() == Some("") }, fn() { apply_project("") })
+    // Reactive paginated project list (bound to view for park/unmount lease cleanup)
+    col.pick(at_once=true, fn() { query.get().trim() }, fn(list_host, q) {
+      let chain = sfbase::ProjectListChain::new(scope_, q=q)
+      chain.bind(list_host, src)
+      let snap = fn() { chain.read(src) }
+      list_host.box(fn(list_col) {
+        sf::style_node(list_col, fn() { proj_picker_list() }, loc="src/sfpages/chat_project_node.pion@stillfail")
+        let has_create = fn() {
+          q != "" && !collections::arr_iter(snap().items).any(fn(it) { it.name == q })
+        }
+        let has_below = fn() { !snap().items.is_empty() || has_create() }
+        list_col.show(has_below, at_once=true, fn(d) { proj_rule_node(d) }, loc="src/sfpages/chat_project_node.pion@stillfail")
+        list_col.each(fn() { snap().items }, fn(it) { it.name }, fn(row_slot, it_sig) {
+          let pname = fn() { it_sig.get().name }
+          proj_picker_item_row(row_slot, pname, fn() { cur_project() == Some(pname()) }, fn() { apply_project(signals::untracked(pname)) })
         }, loc="src/sfpages/chat_project_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/chat_project_node.pion@stillfail")
-      // Quiet lock hint at bottom (no unlock button)
-      proj_rule_node(col)
-      col.box(fn(hw) {
-        hw.padding(.Is((6.0, 2.0, 6.0, 4.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
-        sf::words_node(hw, fn() { proj_t("web-main.projects.locked_hint") }, fn() { proj_picker_muted }, loc="src/sfpages/chat_project_node.pion@stillfail")
-        |> ignore
+        list_col.show(fn() { snap().has_more }, at_once=true, fn(more_slot) {
+          proj_picker_action_row(more_slot, "", fn() { proj_t("web-pages.projects.load_more") }, fn() {
+            chain.load_more(src)
+          })
+        }, loc="src/sfpages/chat_project_node.pion@stillfail")
+        list_col.show(has_create, at_once=true, fn(create_slot) {
+          proj_picker_action_row(create_slot, "plus", fn() { proj_t("web-main.projects.create_named", args=[("name", q)]) }, fn() { apply_project(q) })
+        }, loc="src/sfpages/chat_project_node.pion@stillfail")
       }, loc="src/sfpages/chat_project_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/chat_project_node.pion@stillfail")
+    // Quiet lock hint at bottom (no unlock button)
+    proj_rule_node(col)
+    col.box(fn(hw) {
+      hw.padding(.Is((6.0, 2.0, 6.0, 4.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
+      sf::words_node(hw, fn() { proj_t("web-main.projects.locked_hint") }, fn() { proj_picker_muted }, loc="src/sfpages/chat_project_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/chat_project_node.pion@stillfail")
     |> ignore
+  }, loc="src/sfpages/chat_project_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The project picker of a chat as `of` reads it, `from` where it was asked.
+fn open_project_picker_of(src : sfbase::Source, r : sfbase::ChatRef, of : ChatClassOf, from~ : sf::Anchor) -> Unit {
+  sf::panel_nodes(proj_t("web-pages.projects.tab_projects"), w=256.0, from=from, heads_itself=true, fn(body, close) {
+    project_picker_body(body, close, src, r, of)
   })
 }
 
@@ -475,104 +481,121 @@ pub fn open_row_tag_picker(src : sfbase::Source, item : sfbase::ChatItem, from~ 
 }
 
 ///|
-/// The tag picker of a chat as `of` reads it, `from` where it was asked.
-fn open_tag_picker_of(src : sfbase::Source, r : sfbase::ChatRef, of : ChatClassOf, from~ : sf::Anchor) -> Unit {
+/// Render a row's project/tag picker inside a cascading menu subpanel.
+pub fn draw_row_project_picker(body : view::View, close : () -> Unit, src : sfbase::Source, item : sfbase::ChatItem) -> Unit {
+  project_picker_body(body, close, src, row_ref(item), class_of_row(src, item))
+}
+
+///|
+pub fn draw_row_tag_picker(body : view::View, close : () -> Unit, src : sfbase::Source, item : sfbase::ChatItem) -> Unit {
+  tag_picker_body(body, close, src, row_ref(item), class_of_row(src, item))
+}
+
+///|
+/// The tag picker body of a chat as `of` reads it, rendered into `body`.
+fn tag_picker_body(body : view::View, _close : () -> Unit, src : sfbase::Source, r : sfbase::ChatRef, of : ChatClassOf) -> Unit {
   let scope_ = settings::workspace_of(r.station)
   let query : signals::Signal[String] = signals::signal("")
   let err : signals::Signal[String] = signals::signal("")
   let field = ui::Field::new()
-  sf::panel_nodes(proj_t("web-main.projects.tags_label"), w=256.0, from=from, heads_itself=true, fn(body, _close) {
-    let cur_tags = of.tags
-    let can_edit = of.can_edit
-    let toggle_tag = fn(raw : String) {
-      guard signals::untracked(can_edit) else {
-        err.set(proj_t("web-main.projects.read_only_hint"))
+  let cur_tags = of.tags
+  let can_edit = of.can_edit
+  let toggle_tag = fn(raw : String) {
+    guard signals::untracked(can_edit) else {
+      err.set(proj_t("web-main.projects.read_only_hint"))
+      return
+    }
+    let th = match signals::untracked(of.thread) { Some(v) => v, Option::None => { return } }
+    match sfbase::validate_tag_name(raw) {
+      Err(msg) => {
+        err.set(msg)
         return
       }
-      let th = match signals::untracked(of.thread) { Some(v) => v, Option::None => { return } }
-      match sfbase::validate_tag_name(raw) {
-        Err(msg) => {
-          err.set(msg)
-          return
-        }
-        Ok(tag) => {
-          err.set("")
-          sfbase::chat_toggle_tag(src, r.station, th, signals::untracked(cur_tags), tag, chat=r, on_done=fn(res) {
-            if !res.ok {
-              err.set(res.error)
-              sfbase::toast_later(res.error)
-            }
-          })
-        }
+      Ok(tag) => {
+        err.set("")
+        sfbase::chat_toggle_tag(src, r.station, th, signals::untracked(cur_tags), tag, chat=r, on_done=fn(res) {
+          if !res.ok {
+            err.set(res.error)
+            sfbase::toast_later(res.error)
+          }
+        })
       }
     }
-    body.box(fn(col) {
-      sf::style_node(col, fn() { proj_picker_pad() }, loc="src/sfpages/chat_project_node.pion@stillfail")
-      sf::input_node(col, field, placeholder_by=fn() { proj_t("web-main.projects.tags_placeholder") }, small=true, edited=fn(s) {
-        query.set(s)
-        err.set("")
-      }, submitted=fn(s) {
-        let trimmed = s.trim()
-        if trimmed != "" {
-          toggle_tag(trimmed)
-          field.set("")
-          query.set("")
-        }
-      })
-      |> ignore
-      col.show(fn() { err.get() != "" }, at_once=true, fn(e) {
-        sf::words_node(e, fn() { err.get() }, fn() { proj_picker_err }, loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
-      }, loc="src/sfpages/chat_project_node.pion@stillfail")
-      col.show(fn() { err.get() == "" && cur_tags().length() >= sfbase::tags_max }, at_once=true, fn(e) {
-        sf::words_node(e, fn() { proj_t("web-main.projects.err_tags_max") }, fn() { proj_picker_muted }, loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
-      }, loc="src/sfpages/chat_project_node.pion@stillfail")
-      col.pick(at_once=true, fn() { query.get().trim() }, fn(list_host, q) {
-        let chain = sfbase::TagListChain::new(scope_, q=q)
-        chain.bind(list_host, src)
-        let snap = fn() { chain.read(src) }
-        let merged_tags = fn() -> Array[String] {
-          let out : Array[String] = []
-          let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-          for t in cur_tags() {
-            if q == "" || utf16::to_lower(t).contains(utf16::to_lower(q)) {
-              seen.set(t, true)
-              out.push(t)
-            }
-          }
-          for row in snap().items {
-            if !collections::ordered_map_contains_mapkey(seen, row.tag) {
-              seen.set(row.tag, true)
-              out.push(row.tag)
-            }
-          }
-          out
-        }
-        list_host.box(fn(list_col) {
-          sf::style_node(list_col, fn() { proj_picker_list() }, loc="src/sfpages/chat_project_node.pion@stillfail")
-          list_col.each(merged_tags, fn(t) { t }, fn(row_slot, tag_sig) {
-            let tname = fn() { tag_sig.get() }
-            proj_picker_item_row(row_slot, fn() { "#" + tname() }, fn() { cur_tags().contains(tname()) }, fn() { toggle_tag(signals::untracked(tname)) })
-          }, loc="src/sfpages/chat_project_node.pion@stillfail")
-          list_col.show(fn() { snap().has_more }, at_once=true, fn(more_slot) {
-            proj_picker_action_row(more_slot, "", fn() { proj_t("web-pages.projects.load_more") }, fn() {
-              chain.load_more(src)
-            })
-          }, loc="src/sfpages/chat_project_node.pion@stillfail")
-          let can_add_new = fn() {
-            q != "" && !merged_tags().contains(q) && cur_tags().length() < sfbase::tags_max
-          }
-          list_col.show(can_add_new, at_once=true, fn(add_slot) {
-            proj_picker_action_row(add_slot, "plus", fn() { proj_t("web-main.projects.tags_add") + " #" + q }, fn() {
-              toggle_tag(q)
-              field.set("")
-              query.set("")
-            })
-          }, loc="src/sfpages/chat_project_node.pion@stillfail")
-        }, loc="src/sfpages/chat_project_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/chat_project_node.pion@stillfail")
-    }, loc="src/sfpages/chat_project_node.pion@stillfail")
+  }
+  body.box(fn(col) {
+    sf::style_node(col, fn() { proj_picker_pad() }, loc="src/sfpages/chat_project_node.pion@stillfail")
+    sf::input_node(col, field, placeholder_by=fn() { proj_t("web-main.projects.tags_placeholder") }, small=true, edited=fn(s) {
+      query.set(s)
+      err.set("")
+    }, submitted=fn(s) {
+      let trimmed = s.trim()
+      if trimmed != "" {
+        toggle_tag(trimmed)
+        field.set("")
+        query.set("")
+      }
+    })
     |> ignore
+    col.show(fn() { err.get() != "" }, at_once=true, fn(e) {
+      sf::words_node(e, fn() { err.get() }, fn() { proj_picker_err }, loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/chat_project_node.pion@stillfail")
+    col.show(fn() { err.get() == "" && cur_tags().length() >= sfbase::tags_max }, at_once=true, fn(e) {
+      sf::words_node(e, fn() { proj_t("web-main.projects.err_tags_max") }, fn() { proj_picker_muted }, loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/chat_project_node.pion@stillfail")
+    col.pick(at_once=true, fn() { query.get().trim() }, fn(list_host, q) {
+      let chain = sfbase::TagListChain::new(scope_, q=q)
+      chain.bind(list_host, src)
+      let snap = fn() { chain.read(src) }
+      let merged_tags = fn() -> Array[String] {
+        let out : Array[String] = []
+        let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+        for t in cur_tags() {
+          if q == "" || utf16::to_lower(t).contains(utf16::to_lower(q)) {
+            seen.set(t, true)
+            out.push(t)
+          }
+        }
+        for row in snap().items {
+          if !collections::ordered_map_contains_mapkey(seen, row.tag) {
+            seen.set(row.tag, true)
+            out.push(row.tag)
+          }
+        }
+        out
+      }
+      list_host.box(fn(list_col) {
+        sf::style_node(list_col, fn() { proj_picker_list() }, loc="src/sfpages/chat_project_node.pion@stillfail")
+        list_col.each(merged_tags, fn(t) { t }, fn(row_slot, tag_sig) {
+          let tname = fn() { tag_sig.get() }
+          proj_picker_item_row(row_slot, fn() { "#" + tname() }, fn() { cur_tags().contains(tname()) }, fn() { toggle_tag(signals::untracked(tname)) })
+        }, loc="src/sfpages/chat_project_node.pion@stillfail")
+        list_col.show(fn() { snap().has_more }, at_once=true, fn(more_slot) {
+          proj_picker_action_row(more_slot, "", fn() { proj_t("web-pages.projects.load_more") }, fn() {
+            chain.load_more(src)
+          })
+        }, loc="src/sfpages/chat_project_node.pion@stillfail")
+        let can_add_new = fn() {
+          q != "" && !merged_tags().contains(q) && cur_tags().length() < sfbase::tags_max
+        }
+        list_col.show(can_add_new, at_once=true, fn(add_slot) {
+          proj_picker_action_row(add_slot, "plus", fn() { proj_t("web-main.projects.tags_add") + " #" + q }, fn() {
+            toggle_tag(q)
+            field.set("")
+            query.set("")
+          })
+        }, loc="src/sfpages/chat_project_node.pion@stillfail")
+      }, loc="src/sfpages/chat_project_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/chat_project_node.pion@stillfail")
+  }, loc="src/sfpages/chat_project_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The tag picker of a chat as `of` reads it, `from` where it was asked.
+fn open_tag_picker_of(src : sfbase::Source, r : sfbase::ChatRef, of : ChatClassOf, from~ : sf::Anchor) -> Unit {
+  sf::panel_nodes(proj_t("web-main.projects.tags_label"), w=256.0, from=from, heads_itself=true, fn(body, close) {
+    tag_picker_body(body, close, src, r, of)
   })
 }
 

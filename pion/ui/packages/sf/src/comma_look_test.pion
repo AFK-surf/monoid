@@ -273,3 +273,145 @@ test "comma look: touch wide screen (iPad / Duo) uses drill-down submenu instead
   ui::set_glass_solid(Option::None)
   presenters_reset()
 }
+
+test "comma look: wide-screen menu opens submenu_panel on hover and closes whole menu on pick; touch falls back to select" {
+  presenters_reset()
+  ui::set_glass_solid(Some(true))
+  let chosen : Array[String] = []
+  let items = [
+    Some(menu_item_of("固定", fn() { chosen.push("固定") }, icon="pin")),
+    Some(menu_item_of("设置项目", fn() { chosen.push("fallback-click") }, icon="folder", submenu_panel=fn(body, close) {
+      body.box(fn(col) {
+        input_node(col, ui::Field::new(), placeholder="搜索项目", small=true) |> ignore
+        button_node(col, fn() { "Monoid" }, fn() {
+          chosen.push("Monoid")
+          close()
+        }, loc="src/comma_look_test.pion@ui")
+        |> ignore
+      }, loc="src/comma_look_test.pion@ui")
+      |> ignore
+    })),
+  ]
+  let t = ui::Tester::new(fn(_c) { }, w=1000.0, h=700.0, dark=false, platform=0, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    button_node(root, fn() { "更多" }, fn() { menu(items, from=at_point(120.0, 80.0)) }, loc="src/comma_look_test.pion@ui") |> ignore
+    presented_nodes(root)
+  }, loc="src/comma_look_test.pion@ui")
+  t.draw()
+  t.tap_text("更多")
+  t.run_for(200.0)
+  comma_look_must(t.find("Monoid") is Option::None, "submenu_panel closed initially")
+  let proj_p = match t.find("设置项目") {
+    Some(p) => p
+    Option::None => panic("comma look: root item 设置项目 missing")
+  }
+  t.move_to(proj_p.0, proj_p.1)
+  t.run_for(submenu_open_ms + 40.0)
+  comma_look_must(t.find("固定") is Some(_), "parent item 固定 stays visible while submenu_panel open")
+  let monoid_p = match t.find("Monoid") {
+    Some(p) => p
+    Option::None => panic("comma look: submenu_panel item Monoid did not open on hover")
+  }
+  comma_look_must(monoid_p.0 > proj_p.0 + 40.0, "submenu_panel opens to the right of parent row")
+  t.tap_text("Monoid")
+  t.run_for(200.0)
+  comma_look_must(chosen.length() == 1 && chosen[0] == "Monoid", "subpanel pick ran without triggering fallback select")
+  comma_look_must(t.find("固定") is Option::None, "parent menu closed after submenu_panel close()")
+  // Touch wide screen (iPad / Duo): tapping falls back to select instead of cascading
+  presenters_reset()
+  let touch_chosen : Array[String] = []
+  let touch_items = [
+    Some(menu_item_of("设置项目", fn() { touch_chosen.push("fallback-click") }, icon="folder", submenu_panel=fn(body, _close) {
+      button_node(body, fn() { "Monoid" }, fn() { touch_chosen.push("Monoid") }, loc="src/comma_look_test.pion@ui") |> ignore
+    })),
+  ]
+  let tt = ui::Tester::new(fn(_c) { }, w=1024.0, h=768.0, dark=false, platform=2, pointing=.Finger, native=.Finger, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    button_node(root, fn() { "更多" }, fn() { menu(touch_items, from=at_point(120.0, 80.0)) }, loc="src/comma_look_test.pion@ui") |> ignore
+    presented_nodes(root)
+  }, loc="src/comma_look_test.pion@ui")
+  tt.draw()
+  tt.tap_text("更多")
+  tt.run_for(200.0)
+  tt.tap_text("设置项目")
+  tt.run_for(200.0)
+  comma_look_must(touch_chosen.length() == 1 && touch_chosen[0] == "fallback-click", "touch wide screen runs fallback select")
+  comma_look_must(tt.find("Monoid") is Option::None, "no submenu_panel cascades on touch wide screen")
+  set_comma_look(false)
+  ui::set_glass_solid(Option::None)
+  presenters_reset()
+}
+
+test "comma look: submenu_panel inside a cascaded submenu opens beside its row" {
+  presenters_reset()
+  ui::set_glass_solid(Some(true))
+  let chosen : Array[String] = []
+  let organize : Array[Option[MenuItem]] = [
+    Some(menu_item_of("设置项目", fn() { chosen.push("fallback-click") }, icon="folder", further=true, submenu_panel=fn(body, close) {
+      button_node(body, fn() { "Monoid" }, fn() {
+        chosen.push("Monoid")
+        close()
+      }, loc="src/comma_look_test.pion@ui")
+      |> ignore
+    })),
+  ]
+  let items = [
+    Some(menu_item_of("固定", fn() { chosen.push("固定") }, icon="pin")),
+    Some(menu_item_of("整理", fn() { chosen.push("group-click") }, icon="folder", submenu=fn() { organize })),
+  ]
+  let t = ui::Tester::new(fn(_c) { }, w=1000.0, h=700.0, dark=false, platform=0, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    button_node(root, fn() { "更多" }, fn() { menu(items, from=at_point(120.0, 80.0)) }, loc="src/comma_look_test.pion@ui") |> ignore
+    presented_nodes(root)
+  }, loc="src/comma_look_test.pion@ui")
+  t.draw()
+  t.tap_text("更多")
+  t.run_for(200.0)
+  let group_p = match t.find("整理") {
+    Some(p) => p
+    Option::None => panic("comma look: root item 整理 missing")
+  }
+  t.move_to(group_p.0, group_p.1)
+  t.run_for(submenu_open_ms + 40.0)
+  let proj_p = match t.find("设置项目") {
+    Some(p) => p
+    Option::None => panic("comma look: 整理 did not cascade 设置项目 on hover")
+  }
+  t.move_to(group_p.0 + 30.0, group_p.1)
+  t.move_to(proj_p.0, proj_p.1)
+  t.run_for(submenu_open_ms + 40.0)
+  let monoid_p = match t.find("Monoid") {
+    Some(p) => p
+    Option::None => panic("comma look: nested submenu_panel did not open on hover")
+  }
+  comma_look_must(monoid_p.0 > proj_p.0 + 40.0, "nested submenu_panel opens to the right of its row")
+  t.tap_text("Monoid")
+  t.run_for(200.0)
+  comma_look_must(chosen.length() == 1 && chosen[0] == "Monoid", "nested subpanel pick ran without fallback select")
+  set_comma_look(false)
+  ui::set_glass_solid(Option::None)
+  presenters_reset()
+}
+
+test "comma look: closed notice pill drops background and border, uses muted text, and keeps card when opened" {
+  let open = signals::signal(false)
+  let t = ui::Tester::new(fn(_c) { }, w=600.0, h=200.0, dark=true, platform=0, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    notice_pill_node(root, fn() { "排队中" }, fn() { open.get() }, fn() { false }, fn() { 1 }, fn() { open.set(!open.get()) }, fn(w) {
+      words_node(w, fn() { "排队中" }, fn() { ui::text_style(size=.Meta, color=.Muted) }, loc="src/comma_look_test.pion@ui") |> ignore
+    }, loc="src/comma_look_test.pion@ui")
+    |> ignore
+  }, loc="src/comma_look_test.pion@ui")
+  t.draw()
+  // Closed Comma notice has no pill background or border stroke
+  comma_look_must(edged(t, w=0.0).length() == 0, "closed Comma notice has no border")
+  // Opening the notice reveals the quiet detail container with border
+  open.set(true)
+  t.draw()
+  comma_look_must(edged(t, w=0.0).length() == 1, "opened Comma notice shows quiet border")
+  set_comma_look(false)
+}

@@ -353,9 +353,11 @@ test "comma look: sent image border follows the flying image on every mid-flight
       let tips = sf::TipLayer::new(fn() { Some(popup) })
       let fly = SentFly::{
         flight: sent_flight(0.0),
+        delay: 0.0,
         lead: sfbase::file_key(att),
         led: fn(_) { },
         dy_told: fn(_) { },
+        stack: Option::None,
       }
       col.show(at_once=true, fn() { show.get() }, fn(slot) {
         message_files_node(
