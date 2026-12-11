@@ -549,7 +549,7 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
   }
 
   if op == "l5real.movedSay" {
-    return Some(match sync::statements_planned_json(args) {
+    return Some(match sync::statements_planned_json(args, sync::native_person_crypto()) {
       Ok(j) => ok_resp(j)
       Err(why) => err_resp("not said: " + why)
     })

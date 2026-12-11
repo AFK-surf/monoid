@@ -83,7 +83,7 @@ fn ClientCore::personal_entry(
     None => return Err(self.personal_no_key_err())
   }
   let sig_hex = base_codec::hex_encode(sig)
-  if !verify_ed25519_key_id(key, msg, sig_hex) {
+  if !self.verify_ed25519_key_id(key, msg, sig_hex) {
     return Err(self.personal_no_key_err())
   }
   let fields = match unsigned {
@@ -363,7 +363,7 @@ fn ClientCore::personal_commit_k(
           return
         }
       }
-      if got.length() == 0 || personal_check(got, sub).is_none() || !all_present(got, wanted) {
+      if got.length() == 0 || personal_check(got, sub, self.verified_person_crypto()).is_none() || !all_present(got, wanted) {
         vk(Ok(false))
         return
       }
@@ -422,7 +422,7 @@ fn ClientCore::personal_commit_k(
                   return
                 }
               }
-              if cloud_entries.length() == 0 || personal_check(cloud_entries, sub).is_none() {
+              if cloud_entries.length() == 0 || personal_check(cloud_entries, sub, self.verified_person_crypto()).is_none() {
                 rk(Ok(PersonalCommit::Failed(err2, false)))
                 return
               }
@@ -973,7 +973,7 @@ fn ClientCore::personal_sign_here_out_k(
   let st = self.lock_writes.personal
   let h = lock_entry_hash(e, c)
   // (signed again: only where the rules still take it after the head; else the lock changed meanwhile)
-  if personal_check(chain, sub).is_none() {
+  if personal_check(chain, sub, self.verified_person_crypto()).is_none() {
     k(PersonalSignOut::Failed(if tries > 0 { self.personal_changed_err(e) } else { personal_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid")) }, false))
     return
   }

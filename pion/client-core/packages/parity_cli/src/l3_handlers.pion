@@ -683,7 +683,7 @@ pub fn handle_l3_op(
       head: was_head,
       genesis: was_gen,
     }
-    match views::keep_entries(was, brought, root_hash, is_person, now_opt, c) {
+    match views::keep_entries(was, brought, root_hash, is_person, now_opt, c, views::views_person_crypto()) {
       Err(e) => return Some(err_resp(e))
       Ok(out) => {
         let active_hashes : Array[base_codec::Json] = []
@@ -788,7 +788,7 @@ pub fn handle_l3_op(
     }
     let bodies = parse_form_entries(j_arr_l3(args, "bodies"))
     let now_s = match j_onum(args, "now") { Some(v) => v; None => 0.0 }
-    match views::effective_state(ws, chain, pcs, bodies, now_s, c) {
+    match views::effective_state(ws, chain, pcs, bodies, now_s, c, views::views_person_crypto()) {
       Err(e) => return Some(err_resp(e))
       Ok(ef) => {
         let member_subs = ef.state.members.keys()

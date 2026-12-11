@@ -714,7 +714,7 @@ let VAULT_RECORD_ENTRIES : Int = 4
 /// `ws_tag` (`recordRecovery`'s `computeDelta`): whether the key is to be said, and the roots not said yet within what
 /// the lock may still say; None where it says another key.
 fn ClientCore::vault_recovery_delta(self : ClientCore, sub : String, ws_tag : String, pub_key : String, succeeds : Array[(String, String)]) -> Option[(Bool, Array[(String, String)])] {
-  let p = vault_fold_of(self.vault_pinned_of(sub), sub, pc=self.verified_person_crypto())
+  let p = vault_fold_of(self.vault_pinned_of(sub), sub, self.verified_person_crypto())
   let cur_pub = match p { Some(x) => x.recovery_pubs.get(ws_tag); None => None }
   match cur_pub {
     Some(c) => if c != pub_key { return None }
