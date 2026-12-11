@@ -394,6 +394,11 @@ fn test_low_disk_live_failover(w : World, root : String) -> Unit {
   let low_put_refusals : AtomicInt = AtomicInt::new(0)
   let hello_seen : AtomicInt = AtomicInt::new(0)
   let disk_low_armed : AtomicInt = AtomicInt::new(0)
+  // The low peer's `replica.hello`s asked before it is armed, answered only once the failover is seen (as it says
+  // then: no copies). The copies' thread takes a hello's answer after what it was told in the same wake, so one
+  // answered "accepting" before arming and taken after the refusal would mark the low peer accepting again, and
+  // phase 3 would ask it once more.
+  let held_hellos : Mutex[Array[(String, host_mesh::Reply)]] = Mutex::new([])
   let plane = host_mesh::PlaneInbox::new()
   let exports : Channel[host_upkeep::ExportAsk] = Channel::new(16)
 
@@ -406,9 +411,14 @@ fn test_low_disk_live_failover(w : World, root : String) -> Unit {
             reply.tell(Ok(host_mesh::PeerAnswer::of(cl_rosters_json(CL_ORIGIN, CL_HOME, [CL_P1, CL_P2, CL_P3]), None)))
           }
           Some(host_mesh::PlaneMessage::Ask(ws, peer, req_str, raw_opt, _, reply)) => {
-            let is_low = peer == low_peer && disk_low_armed.load() != 0
             let is_hello = req_str.contains("\"replica.hello\"")
             if peer == low_peer && is_hello { let _ = hello_seen.fetch_add(1) }
+            let held = held_hellos.lock()
+            let is_low = peer == low_peer && disk_low_armed.load() != 0
+            let hold = peer == low_peer && is_hello && !is_low
+            if hold { held.push((req_str, reply)) }
+            held_hellos.unlock()
+            if hold { continue }
             let is_put = req_str.contains("\"replica.put\"")
             if is_low && is_put { let _ = low_put_refusals.fetch_add(1) }
             let kd = if peer == CL_P1 { kd_p1 } else if peer == CL_P2 { kd_p2 } else { kd_p3 }
@@ -468,6 +478,13 @@ fn test_low_disk_live_failover(w : World, root : String) -> Unit {
     debug_assert(h1.gens.length() == 1, "sender failed over to stand-in backup peer on DISK_LOW_REFUSAL")
     let to1 = match h1.gens[0].head { Some(h) => h.to; None => 0L }
     debug_assert(to1 > 0L, "backup peer holds head.to > 0")
+    let held = held_hellos.lock()
+    for x in held {
+      let (req_str, reply) = x
+      reply.tell(cl_serve_kept(low_dir, CL_HOME, req_str, None, true))
+    }
+    held.clear()
+    held_hellos.unlock()
 
     // Phase 3: subsequent write must NOT retry low_peer.
     let puts_before = low_put_refusals.load()
