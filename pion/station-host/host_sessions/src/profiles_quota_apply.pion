@@ -97,10 +97,8 @@ fn ProfileDoor::recheck_quota_over(
   let said_login = match prev_check { Some(c) => field(c, "state") == "login"; None => false }
   match profile {
     Some(p) if over && !said_login && !is_borrowed(p) => {
-      let (t, before) = self.tokens.begin_check(id)
-      if self.submit(CheckAny(id, base_codec::json_stringify(p), true, t, "", prev_check_json_of(db, id)), None, from="profiles_quota_apply:100") { return true }
-      self.tokens.undo_check(id, before)
-      false
+      // (the one way a check is asked: profiles_member.pion `submit_check_any`)
+      self.submit_check_any(id, base_codec::json_stringify(p), true, "", prev_check_json_of(db, id), from="profiles_quota_apply:100")
     }
     _ => false
   }

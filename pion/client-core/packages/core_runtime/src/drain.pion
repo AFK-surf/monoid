@@ -34,10 +34,22 @@ struct FrameRefreshes {
   waiting : Array[FrameRefresh]
   mut head : Int
   mut epoch : Int64
+  /// While an app's message is taken: where what it said again begins in `waiting` (what waited before it is a wake's
+  /// to make, never the message's, `pion_core_runtime_send`); -1 between messages.
+  mut own_from : Int
 }
 
 fn FrameRefreshes::new() -> FrameRefreshes {
-  FrameRefreshes::{ waiting: [], head: 0, epoch: 0L }
+  FrameRefreshes::{ waiting: [], head: 0, epoch: 0L, own_from: -1 }
+}
+
+/// None waits (what a message said again, if one is taken, begins at the start).
+fn FrameRefreshes::let_go(self : FrameRefreshes) -> Unit {
+  self.waiting.clear()
+  self.head = 0
+  if self.own_from > 0 {
+    self.own_from = 0
+  }
 }
 
 /// How many wait.
@@ -62,8 +74,7 @@ fn refresh_later(
   let q = sess.refreshes
   if q.epoch != sess.core.account_epoch {
     // (said of another account: let go of, that account's switch said every topic again)
-    q.waiting.clear()
-    q.head = 0
+    q.let_go()
     q.epoch = sess.core.account_epoch
   }
   q.waiting.push(FrameRefresh::{ name, only, changed_keys, header_only, touched_threads, unresolved_chat_ids, focus_targets })
@@ -82,9 +93,11 @@ fn refresh_later_for(sess : RuntimeSession, cause : sync::RefreshCause) -> Unit 
 fn run_frame_refreshes(sess : RuntimeSession) -> Bool {
   let q = sess.refreshes
   if q.epoch != sess.core.account_epoch || sess.stopped || !frame_refreshes_may(sess) {
-    q.waiting.clear()
-    q.head = 0
+    q.let_go()
     return false
+  }
+  if q.own_from >= 0 {
+    return run_own_refreshes(sess)
   }
   let mut first = true
   while q.head < q.waiting.length() {
@@ -94,6 +107,7 @@ fn run_frame_refreshes(sess : RuntimeSession) -> Bool {
     first = false
     let r = q.waiting[q.head]
     q.head += 1
+    let from = pion_core_mono_us()
     emit_topic_refresh(
       sess,
       r.name,
@@ -104,16 +118,15 @@ fn run_frame_refreshes(sess : RuntimeSession) -> Bool {
       unresolved_chat_ids=r.unresolved_chat_ids,
       only=r.only,
     )
+    sess.telemetry.steps.note_part("refresh", r.name, from, pion_core_mono_us())
     // (its account moved on while it was made: what waits is of the one before)
     if q.epoch != sess.core.account_epoch {
-      q.waiting.clear()
-      q.head = 0
+      q.let_go()
       return false
     }
   }
   if q.head >= q.waiting.length() {
-    q.waiting.clear()
-    q.head = 0
+    q.let_go()
     return false
   }
   // (those made let go of: what waits held from its start again, so a queue that keeps being added to as it is
@@ -130,6 +143,54 @@ fn run_frame_refreshes(sess : RuntimeSession) -> Bool {
     q.head = 0
   }
   true
+}
+
+/// Inside an app's message: what it said again made (the first at once, the rest while the app sends nothing, as a
+/// wake makes them), what waited before it left in its place for the wake the host runs after the message; whether any
+/// is left.
+fn run_own_refreshes(sess : RuntimeSession) -> Bool {
+  let q = sess.refreshes
+  let start = if q.own_from > q.head { q.own_from } else { q.head }
+  let mut at = start
+  while at < q.waiting.length() {
+    if at > start && app_waits() {
+      break
+    }
+    let r = q.waiting[at]
+    at += 1
+    let from = pion_core_mono_us()
+    emit_topic_refresh(
+      sess,
+      r.name,
+      changed_keys=r.changed_keys,
+      header_only=r.header_only,
+      touched_threads=r.touched_threads,
+      focus_targets=r.focus_targets,
+      unresolved_chat_ids=r.unresolved_chat_ids,
+      only=r.only,
+    )
+    sess.telemetry.steps.note_part("refresh", r.name, from, pion_core_mono_us())
+    if q.epoch != sess.core.account_epoch {
+      q.let_go()
+      return false
+    }
+  }
+  // (those made taken out: what waited before them, then what of the message's is left, from the start again)
+  let left : Array[FrameRefresh] = []
+  for i in q.head..<start {
+    left.push(q.waiting[i])
+  }
+  let own = left.length()
+  for i in at..<q.waiting.length() {
+    left.push(q.waiting[i])
+  }
+  q.waiting.clear()
+  for r in left {
+    q.waiting.push(r)
+  }
+  q.head = 0
+  q.own_from = own
+  q.left() > 0
 }
 
 /// Whether a slot's frame may say anything: its account signed in and its session standing (what
@@ -149,6 +210,21 @@ fn frame_refreshes_left(slots : Array[RuntimeSession]) -> Bool {
 }
 
 fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
+  let steps = sess.telemetry.steps
+  if steps.own_mark < 0L {
+    return drain_turn(sess)
+  }
+  // (inside an app's message: its drain a step of its own too, `drain_in:<the message's step>`, so a message that
+  // held the thread says whether its own work or its drain did)
+  let from = pion_core_mono_us()
+  let due = drain_turn(sess)
+  steps.note_part("drain_in", steps.taking, from, pion_core_mono_us())
+  // (a route its own tasks told is the message's, no step of a wake's)
+  let _ = answering_of(slot_dev(sess))
+  due
+}
+
+fn drain_turn(sess : RuntimeSession) -> Option[Int64] {
   // (one shell for every account's slot: what it answered may be any slot's, each slot's frame drained after it)
   let dev = slot_dev(sess)
   let slots = all_slots(dev)
@@ -156,20 +232,25 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   for s in slots {
     epochs.push(s.core.account_epoch)
   }
-  // the shell's answers and `secure.*`'s (src/secure.pion), each taken as it comes, one answer a step: what the app
-  // asked meanwhile (a chat opened, a bar switched) goes first, the rest taken up again after it (`app_waits`)
-  let shell_due = dev.sh.turn_taking(fn() -> Bool {
-    let shell_took = dev.sh.pump_one()
-    let secure_took = secure_drain()
-    shell_took || secure_took
-  }, yield_now=Some(app_waits))
+  let steps = sess.telemetry.steps
+  let own = steps.own_mark
+  let shell_due = if own >= 0L {
+    // (an app's message being taken: what it set going finished, as the TypeScript core finishes a call's own work
+    // before the next message; the shell's answers and the work waiting before it left to a wake)
+    let _ = dev.sh.rt.run_ready_from(own)
+    dev.sh.rt.next_timer()
+  } else {
+    wake_turn(dev, steps)
+  }
   let next_due = client_telemetry_turn(dev, shell_due)
   let mut drained = false
+  let frame_from = pion_core_mono_us()
   for i in 0..<slots.length() {
     if !slots[i].stopped && drain_slot_frame(slots[i], epochs[i]) {
       drained = true
     }
   }
+  steps.note_part("frame", "", frame_from, pion_core_mono_us())
   // (topics a frame said again left for a later turn, the app's messages first: that turn comes at once after them)
   let next_due = if frame_refreshes_left(slots) { earlier_due(next_due, Some(dev.sh.rt.now())) } else { next_due }
   if !drained && slots.length() == 1 {
@@ -179,10 +260,107 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   if app_waits() {
     return Some(dev.sh.rt.now())
   }
-  // Draining notifications can enqueue fibers (including the contact commit timer).
+  // Draining notifications can enqueue fibers (including the contact commit timer): a message's own run now, a wake's
+  // a task at a time while the app's messages do not wait, the rest at once after them.
   // Report their wake after the drain, even when the shell's turn found no timer.
-  let _ = dev.sh.rt.run_ready()
+  if own >= 0L {
+    let _ = dev.sh.rt.run_ready_from(own)
+  } else if !run_tasks_noted(dev, steps) {
+    return Some(dev.sh.rt.now())
+  }
   earlier_due(next_due, client_telemetry_turn(dev, dev.sh.rt.next_timer()))
+}
+
+/// A wake's turn of the shell: its answers and `secure.*`'s (src/secure.pion), one a step, then the tasks and timers
+/// they made ready, a task a step (`tick_while`): after each, what the app asked meanwhile (a chat opened, a bar
+/// switched) goes first, the rest taken up again after it (`app_waits`), so no burst of answers, nor what they set
+/// going, holds a message back more than one of them. Each step that held the thread a millisecond or more is noted
+/// by what it was (`note_part`). Answers when the next turn is due: now where it gave way.
+fn wake_turn(dev : RuntimeSession, steps : CoreSteps) -> Option[Int64] {
+  let rt = dev.sh.rt
+  while true {
+    let from = pion_core_mono_us()
+    let shell_took = dev.sh.pump_one()
+    let secure_took = secure_drain_one()
+    if shell_took || secure_took {
+      // (taking an answer readies what waits for it, whose task tells it, its route said as it runs: `tick_noted`;
+      // what is told at once, `secure.*`'s, is said here)
+      steps.note_part("answer", "other", from, pion_core_mono_us())
+      // (one answer told: the app's messages first)
+      if app_waits() {
+        return Some(rt.now())
+      }
+    }
+    // (none told: a task at least runs, so a wake always moves the work on however many messages keep coming)
+    if !tick_noted(dev, steps) {
+      return Some(rt.now())
+    }
+    if !shell_took && !secure_took && rt.idle() {
+      break
+    }
+  }
+  rt.next_timer()
+}
+
+/// The tasks and timers due now, a task a step while the app's messages do not wait, each noted: false where it gave
+/// way with some left.
+fn tick_noted(dev : RuntimeSession, steps : CoreSteps) -> Bool {
+  let rt = dev.sh.rt
+  let from : Array[Int64] = [pion_core_mono_us()]
+  rt.tick_while(fn() -> Bool {
+    let now = pion_core_mono_us()
+    // (a station answer told by this task: the step is that answer, by its route; else the task, named only when it
+    // is kept, so a task under a millisecond costs a clock read and a field's look alone)
+    let route = answering_of(dev)
+    if now - from[0] >= 1000L {
+      if route.length() > 0 {
+        steps.note_part("answer", route, from[0], now)
+      } else {
+        steps.note_part("task", task_step_name(rt.last_task_name()), from[0], now)
+      }
+    }
+    from[0] = now
+    !app_waits()
+  })
+}
+
+/// The tasks ready, a task a step while the app's messages do not wait, each noted: false where it gave way with some
+/// left.
+fn run_tasks_noted(dev : RuntimeSession, steps : CoreSteps) -> Bool {
+  let rt = dev.sh.rt
+  let from : Array[Int64] = [pion_core_mono_us()]
+  let _ = rt.run_ready_while(fn() -> Bool {
+    let now = pion_core_mono_us()
+    // (a station answer told by this task: the step is that answer, by its route; else the task, named only when it
+    // is kept, so a task under a millisecond costs a clock read and a field's look alone)
+    let route = answering_of(dev)
+    if now - from[0] >= 1000L {
+      if route.length() > 0 {
+        steps.note_part("answer", route, from[0], now)
+      } else {
+        steps.note_part("task", task_step_name(rt.last_task_name()), from[0], now)
+      }
+    }
+    from[0] = now
+    !app_waits()
+  })
+  rt.idle()
+}
+
+/// The route of the station answer a task just told, of whichever account's slot asked it, let go of as it is read
+/// ("" none): read with no list made, as it is after every task.
+fn answering_of(dev : RuntimeSession) -> String {
+  let a = dev.core.take_answering()
+  if a.length() > 0 {
+    return a
+  }
+  for s in dev.slots.others {
+    let b = s.core.take_answering()
+    if b.length() > 0 {
+      return b
+    }
+  }
+  ""
 }
 
 /// The earlier of two times something is due (none: nothing).
@@ -200,8 +378,7 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
   if sess.core.account_epoch != captured_epoch || sess.core.membership.is_unauthenticated() || sess.core.membership.is_session_invalidated() {
     sess.core.outbox.clear()
     // (and what its earlier frames left to say: none of it is said now, nor waited for)
-    sess.refreshes.waiting.clear()
-    sess.refreshes.head = 0
+    sess.refreshes.let_go()
     return false
   }
   if !sess.live_sync_enabled {

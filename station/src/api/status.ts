@@ -412,19 +412,23 @@ export const StatusLive = Layer.effectDiscard(
           const sharing = side.current?.sharing;
           return sharing ? { state: () => sharing.poolState(), put: (c) => sharing.putPoolConfig(c) } : null;
         });
-        await mkdir(join(data, "run"), { recursive: true });
-        await rm(own, { force: true });
-        await new Promise<void>((resolve) => {
-          s.server.once("error", (e) => {
-            log.warn("status", "the local status's socket is not had", { path, error: e.message });
-            resolve();
+        // Any step that fails (a full disk refuses the rename: ENOSPC) leaves the station without its local status,
+        // as a listen that fails does, never ends it: a defect here failed the whole layer and the station.
+        try {
+          await mkdir(join(data, "run"), { recursive: true });
+          await rm(own, { force: true });
+          await new Promise<void>((resolve, reject) => {
+            s.server.once("error", reject);
+            s.server.listen(own, () => resolve()); // path: a Unix socket in the data directory, this machine's only
           });
-          s.server.listen(own, () => resolve()); // path: a Unix socket in the data directory, this machine's only
-        });
-        if (s.server.listening) {
           await chmod(own, 0o600);
           await rename(own, path);
           log.info("status", "local status on its socket", { path });
+        } catch (e) {
+          const error = e as NodeJS.ErrnoException;
+          log.warn("status", "the local status's socket is not had", { path, error: error.message, ...(error.code ? { code: error.code } : {}) });
+          s.close();
+          await rm(own, { force: true }).catch(() => {});
         }
         return s;
       }),

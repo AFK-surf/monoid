@@ -181,7 +181,15 @@ export class PersonChains {
         n += asks.length;
         // (a peer's chain refused for want of room is brought again: what the stations are brought level by changed)
         this.#version++;
-        for (const f of [...this.#changed]) f("");
+        // (each told apart: one that throws is said, the rest told, and the room granted stays granted; never a
+        // rejection nobody handles, which ended the process)
+        for (const f of [...this.#changed]) {
+          try {
+            f("");
+          } catch (error) {
+            log.error("lock", "what follows persons' logs failed as it was told of room granted", { error: error instanceof Error ? error.message : String(error) });
+          }
+        }
       }
       await rm(taking, { force: true }).catch(() => {});
     }

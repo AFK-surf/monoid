@@ -309,6 +309,11 @@ pub fn MdStore::work(self : MdStore) -> Array[(String, Int64)] {
   ]
 }
 
+/// The µs its Markdown took so far, all its parts together (`md.kept_read`, `md.tree_parse`, `md.fresh`: `work`).
+pub fn MdStore::work_us(self : MdStore) -> Int64 {
+  self.budget.kept_read_us + self.budget.tree_parse_us + self.budget.fresh_us
+}
+
 /// A tree read of its kept JSON in `us` µs (`md_of`).
 pub fn MdStore::note_tree_parse(self : MdStore, us : Int64) -> Unit {
   self.budget.tree_parse_us = self.budget.tree_parse_us + us

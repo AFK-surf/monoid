@@ -397,6 +397,12 @@ test("a_workspaces_plan_is_said_in_words_and_its_own_limits_can_be_given_back", 
   v.workspaces[1].plan = "standard";
   assert.deepEqual([workspace("w1", v, users(), NOW).plan, workspace("w1", v, users(), NOW).customLimits], ["企业版", true]);
   assert.deepEqual([workspace("w2", v, users(), NOW).plan, workspace("w2", v, users(), NOW).customLimits], ["标准版", false]);
+  // Its creator let into the test channel: the test channel's plan, no limits of its own to give back.
+  v.workspaces[1].plan = "beta";
+  assert.deepEqual([workspace("w2", v, users(), NOW).plan, workspace("w2", v, users(), NOW).customLimits], ["测试版", false]);
+  // A plan this console does not know (a newer cloud's) says none rather than a wrong one.
+  v.workspaces[1].plan = "someday";
+  assert.equal(workspace("w2", v, users(), NOW).plan, null);
   // A cloud from before plans says none.
   assert.equal(workspace("w1", workspaces(), users(), NOW).plan, null);
 });

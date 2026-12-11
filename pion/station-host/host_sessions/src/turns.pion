@@ -439,7 +439,9 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
     }
   }
   if dl.spec.runtime is Codex {
-    let req = CodexTurn::{input:dl.input,options:dl.spec.mcp_config_json.unwrap_or("{}"),prompt:dl.prompt,stop:dl.stop}
+    // (codex.ts `prompt`: the tier its turn asks, as its launch worked it out: station_drivers `codex_service_tier`)
+    let tier = dl.spec.codex_turn_tier.unwrap_or("")
+    let req = CodexTurn::{input:dl.input,options:dl.spec.mcp_config_json.unwrap_or("{}"),prompt:dl.prompt,stop:dl.stop,service_tier:tier}
     match start_codex(w,s,owner,dl.profile_id,dl.spec,req,binary=dl.bin) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
     if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
     owner.active.set(dl.key,dl.run)
@@ -530,20 +532,52 @@ fn claude_mounts(session_servers : Array[String], managed : Array[String]) -> Ar
   out
 }
 
-fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, given : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String)] = None, cmft_prepared : Option[CmftPrepared] = None) -> Result[Unit,String] {
-  cancel_waiting(owner,key)
+fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, given : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String)] = None, cmft_prepared : Option[CmftPrepared] = None, login~ : Option[ClaudeLogin] = None) -> Result[Unit,String] {
   let profile_id = text_column(row,"profile")
+  cancel_waiting(owner,key)
   // (a conversation begun anew after its context was cleared or its runtime/profile changed is told so first: session_context.pion)
   let (afresh_note, resume_id, plan_row, prompt) = build_turn_prompt(db, owner, row, key, given, compact, turn=turn)
   // Do NOT clear `long_chat_pending` until `Request::Written(key, turn)` confirms delivery (and never consume it on explicit `/compact`).
   let pending_long = !compact && afresh_note.is_none() && owner.long_chat_pending.contains(key)
   owner.borrow.take_slot(key,profile_id)?
+  start_runner_from_login(w, s, e, db, owner, LoginStart::{ row, key, turn, given, compact, prior, cmft_prepared, afresh_note, resume_id, plan_row, prompt, pending_long }, preplanned, None, login=login)
+}
+
+// `start_runner` from its login on (`st` what it worked out before), and a start that waited for its local Claude
+// login once it is read (`kept`: the opening run it was held under, claude_handed.pion `wait_login_start`), whose
+// input, thread and trigger its caller set go on with the run made now.
+// `login`: its local Claude login as its caller looked at it already (deliver_pending), taken as it is, not read again.
+fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, st : LoginStart, preplanned : Option[(station_drivers::DriverLaunchSpec, String, String)], kept : Option[Running], login~ : Option[ClaudeLogin] = None) -> Result[Unit,String] {
+  let row = st.row
+  let key = st.key
+  let turn = st.turn
+  let given = st.given
+  let compact = st.compact
+  let prior = st.prior
+  let cmft_prepared = st.cmft_prepared
+  let afresh_note = st.afresh_note
+  let resume_id = st.resume_id
+  let plan_row = st.plan_row
+  let prompt = st.prompt
+  let pending_long = st.pending_long
+  let profile_id = text_column(row,"profile")
   let has_in_proc = match owner.hooks { Some(h) => h.runner_launches.is_some(); None => false }
   let (spec,home,instructions) = match preplanned {
     Some(p) => p
     None => {
-      let lent = owner.borrow.take(w,owner,profile_id,text_column(row,"runtime"),text_column(row,"ws"))?
-      plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,plan_row,lent,in_process_runner=has_in_proc,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=claude_mcp_servers_for(w,db,owner,plan_row),plugin_tools=claude_plugins_mounted(db,owner,plan_row))?
+      let taken = match login {
+        Some(LoginReady(t, renews)) => Ok((t, renews))
+        Some(LoginRefused(why)) => Err(why)
+        Some(LoginWaiting) => return wait_login_start(e, owner, st)
+        None => owner.borrow.take_login(w,owner,profile_id,text_column(row,"runtime"),text_column(row,"ws"),tui=int_column(row,"tui")==1L)
+      }
+      let (lent, renews) = match taken {
+        Ok(v) => v
+        // (its local Claude login being read: held as an opening run until it is, claude_handed.pion)
+        Err(err) if err == CLAUDE_LOGIN_WAITING => return wait_login_start(e, owner, st)
+        Err(err) => return Err(err)
+      }
+      plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,plan_row,lent,in_process_runner=has_in_proc,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=claude_mcp_servers_for(w,db,owner,plan_row),lent_renews=renews,plugin_tools=claude_plugins_mounted(db,owner,plan_row))?
     }
   }
   let keyarg = base_codec::json_str(key)
@@ -554,7 +588,8 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   circuit_turn_started(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),owner.wall_ms(w))
   prior.push(profile_id)
   let steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact)
-  let run = Running::{progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true}
+  let made = Running::{progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true}
+  let run = match kept { Some(k) => { k.input.release(w); Running::{..made,pending:k.pending,thread_id:k.thread_id,trigger_ts:k.trigger_ts} }; None => made }
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
   let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
   match owner.hooks {
@@ -648,13 +683,16 @@ fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String) -> R
   Ok((row, cmft_prep))
 }
 
-fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Unit,String] {
+fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, auto~ : Bool = false) -> Result[Unit,String] {
   let (row, cmft_prep) = compact_chat_preflight(db, owner, key)?
   let target = base_codec::json_str(key)
   let rsid = text_column(row,"runtime_session_id")
   if rsid == "" { return Err(host_upkeep::config_lang(w,owner.data).tr("station.context.empty",[])) }
   let rt = text_column(row,"runtime")
-  // (a borrowed login is lent first: asked now, compacted on the next press once it came)
+  // (a local Claude login being read: compacted as it is read, claude_handed.pion; a borrowed login is lent first:
+  // asked now, compacted on the next press once it came)
+  // (its place not held, it is not kept: refused below as a login not at hand)
+  if local_claude_reading(w,owner,text_column(row,"profile"),rt) && park_for_login(owner,text_column(row,"profile"),key,"",ParkedCompact(key,auto)) { return Ok(()) }
   if owner.borrow.waits(w,owner,text_column(row,"profile"),rt,text_column(row,"ws")) { return Err("the account's login is being lent by its station; compact again in a moment") }
   let id = new_id(w)
   let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",sql_db::row_val(row,"thread"))])
@@ -677,7 +715,7 @@ fn try_compact_to_cap(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
   if owner.active.contains(key) || owner.waiting.contains(key) || owner.rooms.held(key) || has_auth_recheck_waiter(owner, key) || owner.cmft.has_settling(key) {
     return false
   }
-  match compact_chat(w, s, e, db, owner, key) {
+  match compact_chat(w, s, e, db, owner, key, auto=true) {
     Ok(_) => true
     Err(_) => {
       let _ = db.run("UPDATE sessions SET context_before=NULL WHERE key=?1 AND context_before IS NOT NULL", [k])
@@ -756,6 +794,9 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   if !cap_paused && has_pending {
     return Err((409, "session has pending messages"))
   }
+  // (a local Claude login being read: retried as it is read, claude_handed.pion)
+  // (its place not held, it is not kept: refused below as a login not at hand)
+  if local_claude_reading(w, owner, text_column(srow, "profile"), text_column(srow, "runtime")) && park_for_login(owner, text_column(srow, "profile"), key, "", ParkedRetry(key, raw_body)) { return Ok(()) }
   if owner.borrow.waits(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws")) {
     return Err((409, "the account's login is being lent by its station; retry again in a moment"))
   }
@@ -786,13 +827,18 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
   let turn_id = new_id(w)
   if turn_id == "" { return Err((500, "cannot allocate turn id")) }
   // Preflight launch plan before writing SQLite so fail-before-spawn never fabricates a turn row.
-  let lent = match owner.borrow.take(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws")) {
+  let (lent, renews) = match owner.borrow.take_login(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws"), tui=int_column(srow, "tui") == 1L) {
     Ok(v) => v
+    // (its local Claude login being read: resumed in its thread as it is read, claude_handed.pion; the auto-resume
+    // keeps its own entry before it gets here, adopt_turn.pion, and one getting here all the same is left to be resumed
+    // by hand as its other failures are)
+    // (its place not held, it is not kept: told in its thread as below)
+    Err(err) if err == CLAUDE_LOGIN_WAITING && !fail_on_plan_err && park_for_login(owner, text_column(srow, "profile"), key, "", ParkedResume(key, ResumeInThread(thread, words))) => return Ok(())
     Err(err) => if fail_on_plan_err { return Err((500, err)) } else { post_retry_failure_notice(w, db, thread, err); return Ok(()) }
   }
   let (_, _, plan_row) = turn_afresh_plan(db, owner, srow, key, false)
   let has_in_proc = match owner.hooks { Some(h) => h.runner_launches.is_some(); None => false }
-  let planned = match plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row, lent, in_process_runner=has_in_proc, served_endpoint=model_server_endpoint_for_session(owner, key), mcp_servers=claude_mcp_servers_for(w, db, owner, plan_row), plugin_tools=claude_plugins_mounted(db, owner, plan_row)) {
+  let planned = match plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row, lent, in_process_runner=has_in_proc, served_endpoint=model_server_endpoint_for_session(owner, key), mcp_servers=claude_mcp_servers_for(w, db, owner, plan_row), lent_renews=renews, plugin_tools=claude_plugins_mounted(db, owner, plan_row)) {
     Ok(p) => p
     Err(err) => if fail_on_plan_err { return Err((500, err)) } else { post_retry_failure_notice(w, db, thread, err); return Ok(()) }
   }

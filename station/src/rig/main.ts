@@ -22,11 +22,11 @@ import { PEER_ALPN, PEER_BYTES_ALPN, STOPPING, peerCall, servePeer } from "../me
 import { DeviceRefused, PEER_HTTP_ALPN, rigAllowed, serveHttp } from "../mesh/peer-http.ts";
 import { fileRecoverStore, keepRelays, wantedRelays } from "../mesh/relays.ts";
 import { backupTimingOf, congestionOf } from "../mesh/settings.ts";
-import { Fibers } from "../ops/fibers.ts";
+import { Fibers, eachHeard } from "../ops/fibers.ts";
 import { DISK_EVERY_MS, diskEvery, diskLow, diskSoft, diskTier } from "../ops/disk.ts";
 import { Upkeep, diskOf } from "../ops/storage.ts";
 import { sweepRunners } from "../agents/runner.ts";
-import { mcpPortFile, ownData, portsToTry, rememberedMcpPort } from "../ops/files.ts";
+import { mcpPortFile, ownData, portsToTry, rememberedMcpPort, tellInRun } from "../ops/files.ts";
 import type { Control } from "../ops/launcher.ts";
 import { log } from "../ops/log.ts";
 import { becomeOther } from "../ops/restart.ts";
@@ -210,7 +210,7 @@ export const RigLive = (control: Control) =>
         if (now) jobs.relaunch();
         else await jobs.stopAll(cloud.removed() ? "the rig was removed from its workspace" : "the rig is in no workspace");
       };
-      yield* plane.changes.pipe(Stream.runForEach(() => Effect.promise(follow)), Effect.forkScoped);
+      yield* eachHeard(plane.changes, "rig", "what cloud.json said was not all done; the next change of it is followed as ever", follow).pipe(Effect.forkScoped);
 
       // The door its jobs reach it by (`stillfail-job notify`, `screen`): this machine's own, with no tool behind it.
       let door: AgentsDoor | null = null;
@@ -238,7 +238,9 @@ export const RigLive = (control: Control) =>
               if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE" || i === tries.length - 1) throw error;
             }
           }
-          writeFileSync(mcpPortFile(data), `{"port":${door!.port}}\n`);
+          // (not written, on a full disk: said, and the door serves all the same; the next start may take another port)
+          const unsaid = tellInRun(mcpPortFile(data), `{"port":${door!.port}}\n`);
+          if (unsaid !== null) log.warn("rig", "the agents' door's port was not written to run/mcp.json", { error: unsaid.message });
         }
         jobs.setNotifyUrl(door!.url.replace(/\/mcp$/, "/jobs/notify"));
         control.serving("mcp", door!.port);
@@ -253,7 +255,8 @@ export const RigLive = (control: Control) =>
 
       // Nothing here to hand over turn by turn: drained at once.
       control.on("drain", () => {
-        writeFileSync(join(run, "drained"), "idle\n");
+        const unsaid = tellInRun(join(run, "drained"), "idle\n");
+        if (unsaid !== null) log.warn("station", "the drain was not written to run/drained", { error: unsaid.message });
         control.drained("idle");
       });
 
