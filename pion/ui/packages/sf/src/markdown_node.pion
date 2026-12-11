@@ -1255,11 +1255,12 @@ fn md_line(md : MdNode, size : Double) -> Double {
 ///|
 /// A list (`list`, as it changes) at `depth` (Md::list's): each item a row, its marker in a 20 indent (a number right
 /// up to 5 from its words, as wide as the last one's; a disc, a circle, a square by depth), a task's box after it, its
-/// blocks beside them; its tables in its indent.
+/// blocks beside them; its tables starting in its indent, scrolled across as far as the list's own (their bleed past
+/// their start the indent and the list's, past their end the list's).
 fn md_list_node(p : view::View, md : MdNode, list : () -> Option[MdList], depth : Int, items? : Option[(Int, Int)], items_by? : () -> Option[(Int, Int)]) -> Unit {
   let items = match items { Some(v) => v, None => Option::None }
 
-  let inner_md = MdNode::{ ..md, bleed: fn() { 0.0 }, bleed_end: fn() { 0.0 }, apart: false, table_rows: Option::None, rows_by: Option::None }
+  let inner_md = MdNode::{ ..md, apart: false, table_rows: Option::None, rows_by: Option::None }
   let s = md.size
   // (the list's own, worked out once for all its items as what they are worked out of changes)
   let ordered_now = signals::computed(fn(_) { collections::opt_map(list(), fn(l) { l.ordered }).unwrap_or(false) }, loc="src/controls/markdown_node.pion@ui")
@@ -1361,6 +1362,17 @@ fn md_list_node(p : view::View, md : MdNode, list : () -> Option[MdList], depth 
       row.words_redone() |> ignore
       node_sp(row, md_line(md, s()))
     }
+    // (how far its blocks are from the list's start: its marker's room, its task's box's where it has one; what its
+    // tables bleed past their start over the list's)
+    let indent = fn() {
+      let task = has_task.get() && collections::opt_bind(item(), fn(it) { it.task }) is Some(_)
+      marker_w() + if task {
+        row.words_redone() |> ignore
+        node_sp(row, task_room)
+      } else {
+        0.0
+      }
+    }
     row.pick(ordered, fn(m, numbered) {
       if numbered {
         m
@@ -1393,7 +1405,7 @@ fn md_list_node(p : view::View, md : MdNode, list : () -> Option[MdList], depth 
         let k = k.untracked()
         let b = fn() { collections::arr_get(bs(), k) }
         // (the matches before it: the list's, the items' over it as quoted blocks, its own blocks' over it)
-        let inner_md = MdNode::{ ..inner_md, before: fn() {
+        let inner_md = MdNode::{ ..inner_md, bleed: fn() { (md.bleed)() + indent() }, before: fn() {
           let items = collections::opt_map(list(), fn(l) { l.items }).unwrap_or([])
           (md.before)() + md_found_in(md, collections::arr_map(items, fn(it) { MdBlock::Quote(it.blocks) }), at()) + md_found_in(md, bs(), k)
         } }

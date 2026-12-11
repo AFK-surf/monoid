@@ -564,3 +564,19 @@ test("a plugin ask's card says which plugin, its module's size and how it ended,
   assert.equal((out[0] as J).card.pluginAsk, undefined);
   assert.equal((out[1] as J).card.pluginAsk.request, "pa_0123456789abcdef0123456789abcdef");
 });
+
+test("quick_options_are_a_plain_cards_few_short_answers_the_recommended_last", () => {
+  const opts = (labels: J[]) => ({ type: "options", options: labels });
+  assert.deepEqual(d.quickOptions(opts([{ label: "合", recommended: true }, { label: " 先不合 " }, { label: "" }])), ["先不合", "合"]);
+  // too many, one too long, none, a text card, a station's approval, an ask of a vault item
+  assert.equal(d.quickOptions(opts([1, 2, 3, 4, 5].map((n) => ({ label: `选 ${n}` })))), null);
+  assert.equal(d.quickOptions(opts([{ label: "好" }, { label: "x".repeat(d.QUICK_LONGEST + 1) }])), null);
+  assert.deepEqual(d.quickOptions(opts([{ label: "x".repeat(d.QUICK_LONGEST) }])), ["x".repeat(d.QUICK_LONGEST)]);
+  assert.equal(d.quickOptions(opts([])), null);
+  // (one that says more of itself: read on the card, in its chat)
+  assert.equal(d.quickOptions(opts([{ label: "删库", detail: "不可恢复" }, { label: "先不" }])), null);
+  assert.deepEqual(d.quickOptions(opts([{ label: "好", detail: "  " }])), ["好"]);
+  assert.equal(d.quickOptions({ type: "text" }), null);
+  assert.equal(d.quickOptions({ ...opts([{ label: "确认", action: "close", id: "confirm" }]), move: { station: "s" } }), null);
+  assert.equal(d.quickOptions({ ...opts([{ label: "同意" }]), vault: { request: "r" } }), null);
+});

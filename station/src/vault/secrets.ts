@@ -1658,6 +1658,7 @@ export class Secrets {
     if (lock === null) return null;
     const vault = this.#d.vaults.vault(ws, found.vault);
     if (vault === null || vault.deleted || vault.scope === "workspace") return null;
+    if (!allows(found.listing.lasts ?? vault.lasts, "chat")) return null;
     const starter = this.#starter(session);
     if (starter === null || isPlatformName(starter) || !starter.includes("@") || decider !== starter) return null;
     const sub = this.#memberOf(lock, starter);

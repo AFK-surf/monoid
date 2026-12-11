@@ -120,13 +120,17 @@ fn reused_ended(db : sql_db::Db, ws : String, g : Lease) -> Bool {
 // the chat started by that owner, who decides it (`owner`), and theirs alone (`own_chat`).
 fn mine_of(db : sql_db::Db, ws : String, session : String, owner : String, member_sub : String, found : FoundListing, memo~ : Option[OwnMemo] = None) -> Result[(String, Bool), GrantError] {
   if found.cross.is_some() || found.vault == "" || found.vault == "plain" || member_sub == "" { return Ok(("", false)) }
-  let shared = base_codec::json_get(listing_of(db, ws, found.vault, found.item), "mine") is Some(Bool(true))
+  let listing = listing_of(db, ws, found.vault, found.item)
+  let shared = base_codec::json_get(listing, "mine") is Some(Bool(true))
   let vault = match db.first("SELECT body FROM vaults WHERE ws=? AND id=?", [text(ws), text(found.vault)]) {
     Ok(Some(r)) => from_row(r, "body")?
     Ok(None) => return Ok(("", false))
     Err(_) => return Err(Storage)
   }
   if base_codec::json_get(vault, "deleted") is Some(Bool(true)) || field(vault, "scope") == "workspace" { return Ok(("", false)) }
+  let item_lasts = field(listing, "lasts")
+  let lasts = if item_lasts != "" { item_lasts } else { field(vault, "lasts") }
+  if !(lasts == "" || scope_rank(lasts) >= scope_rank("chat")) { return Ok(("", false)) }
   if field(vault, "owner") != member_sub || !arr(vault, "members").contains(member_sub) { return Ok(("", false)) }
   let starter = listing_owner(db, session, "")?
   if starter != owner { return Ok(("", false)) }

@@ -593,6 +593,32 @@ fn with_subchats_one_note(v : Option[codec::Json]) -> Option[codec::Json] {
 ///|
 /// Long led sub-chats fixture (chat-subchats-many): 2 active + 10 archived led sub-chats (several archived items carry
 /// stale pre-archive `stateText` that must stay hidden), used to verify sheet scrolling and archived state hiding.
+/// `with_subchats_many`'s, each at work said since when it runs and when it last moved on: one moving now, one a few
+/// minutes ago, one with nothing new for long (the leader's overseeing).
+fn with_subchats_watch(v : Option[codec::Json]) -> Option[codec::Json] {
+  match with_subchats_many(v) {
+    Some(codec::Json::Object(m)) => {
+      let m = m.copy()
+      let mut n = 0
+      let items = collections::arr_map(settings::items(Some(codec::Json::Object(m)), "opened"), fn(o) {
+        match o {
+          codec::Json::Object(om) if settings::text(Some(o), "mark") == "run" || settings::text(Some(o), "tone") == "busy" => {
+            let om = om.copy()
+            let run = match n % 3 { 0 => 130.0; 1 => 42.0; _ => 95.0 }
+            n += 1
+            om.set("since", codec::Json::Number(-run * 60000.0, Option::None))
+            codec::Json::Object(om)
+          }
+          other => other
+        }
+      })
+      m.set("opened", codec::Json::Array(items))
+      Some(codec::Json::Object(m))
+    }
+    other => other
+  }
+}
+
 fn with_subchats_many(v : Option[codec::Json]) -> Option[codec::Json] {
   match v {
     Some(codec::Json::Object(m)) => {
@@ -1353,6 +1379,8 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
     fixture_with_tabs(f, params, subchats_dressed(with_subchats_done_only(value)))
     "chat" if f.mode == "chat-subchats-done-many" && params.get("session") is Some(codec::Json::String("s-c1")) =>
     fixture_with_tabs(f, params, subchats_dressed(with_subchats_done_many(value)))
+    "chat" if f.mode == "chat-subchats-watch" && params.get("session") is Some(codec::Json::String("s-c1")) =>
+    fixture_with_tabs(f, params, subchats_dressed(with_subchats_watch(value)))
     "chat" if f.mode == "chat-subchats-many" && params.get("session") is Some(codec::Json::String("s-c1")) =>
     fixture_with_tabs(f, params, subchats_dressed(with_subchats_many(value)))
     "chat" if f.mode == "chat-subchats-one" && params.get("session") is Some(codec::Json::String("s-c1")) =>
@@ -1737,6 +1765,29 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
         _ => base
       }
     })
+    // (a few cut off by a restart: each with what it was doing and when, taken up or let be alone)
+    "chats" if (f.mode == "home-restart-interrupted-few" || f.mode == "home-restart-interrupted-many") && f.step == 0 =>
+    collections::opt_map(fixture_chats(f, params), fn(v) {
+      match listed_chats(v) {
+        codec::Json::Object(m) => {
+          let m = m.copy()
+          let chat = fn(key : String, thread : Double, title : String, last : String, ago_min : Double) {
+            codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key)), ("thread", codec::Json::Number(thread, Option::None)), ("title", codec::Json::String(title)), ("at", codec::Json::Number(-ago_min * 60000.0, Option::None)), ("last", codec::Json::String(last))]))
+          }
+          let chats = [chat("s-c1", 1.0, "修复登录态失效续跑问题", "正在跑 pnpm test，还剩 2 个用例", 42.0), chat("s-c2", 2.0, "检查 macOS 内存压力检测逻辑", "已复现，正在写回归测试", 42.0), chat("s-c3", 3.0, "排查飞书长连接断连原因", "等 CI 跑完再合并", 43.0)]
+          // (many cut off: fifty, of which the overview names the first 20, the rest read whole as the card opens)
+          let many = f.mode == "home-restart-interrupted-many"
+          if many {
+            let all = restart_many_chats()
+            chats.clear()
+            for i in 0..<20 { chats.push(all[i]) }
+          }
+          m.set("interrupted", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("AFK-东京服务器")), ("count", codec::Json::Number(if many { 50.0 } else { 3.0 }, Option::None)), ("chats", codec::Json::Array(chats))]))]))
+          codec::Json::Object(m)
+        }
+        other => other
+      }
+    })
     "chats" => collections::opt_map(fixture_chats(f, params), fn(v) { fx_decorate_chats(listed_chats(v), params, mode=f.mode) })
     "projects" | "project" | "tags" => fx_projects_topic(name, params)
     // (one chat's whole row, of the same made-up chats: what the list's rows are cut from)
@@ -1766,6 +1817,8 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     Some(fix_attention_marks())
     "workspaceMarks" if board_mode(f.mode) => Some(board_marks())
     "workspaceMarks" if f.mode == "home-workspaces" => Some(fix_many_workspaces_marks())
+    // (triage-*: what a phone goes through in 待处理, cards answered in place)
+    "workspaceMarks" if f.mode.starts_with("triage-") => Some(fix_triage_marks())
     "workspaceMarks" =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(collections::ordered_map_from_array([(// (each with what the other has waiting)
       "ws1", codec::Json::Object(collections::ordered_map_from_array([("alert", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("wait", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("tone", codec::Json::String("alert")), ("others", codec::Json::String("done"))]))), ("ws2", codec::Json::Object(collections::ordered_map_from_array([("alert", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("tone", codec::Json::String("done")), ("others", codec::Json::String("alert"))])))]))), (// what the badge counts, as the core says it (the prefs' badgeKinds, or their defaults)
@@ -1831,6 +1884,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     // none left up long, as the core answers it (the first page waits for it); decide_fixture.mbt's modes say theirs
     // (the 后台任务 page's: every running job and watch, settings-jobs)
     "longJobs" if f.mode == "settings-jobs" => Some(long_every_view())
+    "longJobs" if f.mode == "settings-jobs-queued" => Some(long_every_view_queued())
     "longJobs" if !decide_mode(f.mode) => Some(codec::Json::Object(collections::ordered_map_from_array([("groups", codec::Json::Array([])), ("lit", codec::Json::False), ("ids", codec::Json::Array([]))])))
     _ =>
     match decide_fixture_topic(f, name, params) {
@@ -2786,6 +2840,11 @@ pub fn fixture(mode : String) -> sfbase::Source {
           }
           done(Ok(codec::Json::Object(collections::ordered_map_new())))
         }
+        // (all of them, as the card reads them open: the fifty of home-restart-interrupted-many)
+        "station.interrupted" if f.mode == "home-restart-interrupted-many" => {
+          let all = restart_many_chats()
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([("count", codec::Json::Number(all.length().to_double(), Option::None)), ("items", codec::Json::Array(all))]))))
+        }
         "station.resumeInterrupted" | "station.dismissInterrupted" => {
           if f.mode == "home-restart-interrupted" {
             f.step += 1
@@ -3654,4 +3713,22 @@ fn fix_many_workspaces_marks() -> codec::Json {
   let ws : Array[(String, codec::Json)] = [("ws1", codec::Json::Object(collections::ordered_map_new())), ("ws3", mark("wait", 0.0, 2.0)), ("ws6", mark("alert", 1.0, 0.0)), ("ws8", mark("wait", 0.0, 1.0))]
   let pairs : Array[(String, codec::Json)] = [("workspaces", codec::Json::Object(collections::ordered_map_from_array(ws)))]
   codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+///|
+/// The fifty chats home-restart-interrupted-many's restart cut off, as the station says them (GET /interrupted): each
+/// with what it was doing and when, the newest active first; the last of them led by another.
+fn restart_many_chats() -> Array[codec::Json] {
+  let work = [("修复登录态失效续跑问题", "正在跑 pnpm test，还剩 2 个用例"), ("检查 macOS 内存压力检测逻辑", "已复现，正在写回归测试"), ("排查飞书长连接断连原因", "等 CI 跑完再合并"), ("给设置页加一个深色模式开关", "三处颜色都改好了，正在截图"), ("整理发布清单", "正在核对第三项"), ("夜里的构建又失败了", "在清理测试机缓存"), ("首页列表改成按天分组", "等你确认分组标题"), ("迁移数据库的演练", "演练到第二步"), ("周报的模板", "正在汇总本周数据"), ("安卓冒烟测试", "第 4 台测试机在装包")]
+  let out : Array[codec::Json] = []
+  for i in 0..<50 {
+    let (title, last) = work[i % work.length()]
+    let named = if i < work.length() { title } else { title + " · " + (i / work.length() + 1).to_string() }
+    let fields : Array[(String, codec::Json)] = [("key", codec::Json::String("s-r" + (i + 1).to_string())), ("thread", codec::Json::Number((100 + i).to_double(), Option::None)), ("title", codec::Json::String(named)), ("at", codec::Json::Number(-(42.0 + i.to_double()) * 60000.0, Option::None)), ("last", codec::Json::String(last))]
+    if i == 49 {
+      fields.push(("led", codec::Json::True))
+    }
+    out.push(codec::Json::Object(collections::ordered_map_from_array(fields)))
+  }
+  out
 }

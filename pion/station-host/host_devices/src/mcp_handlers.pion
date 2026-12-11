@@ -629,7 +629,19 @@ fn handle_ask_station_use_for_mcp(
       match asked {
         // (the asking agent is told of its request in words: tool.ts `said`, its child's `saidForParent`)
         Ok(r) => {
-          let _ = reply.send(Ok(StationUseSaid::{ said: if for_child { station_rig::said_for_parent(r) } else { station_rig::said(r) }, notice: notice }))
+          // (a request waiting with no card here, its post having failed: posted again, or who asked told why; never
+          // told a card waits in its chat that is not there)
+          if (r.status is station_rig::RequestStatus::Pending) && rig_reqs.unposted.contains(r.id) {
+            match (rig_reqs.post_card)(r) {
+              Ok(_) => ()
+              Err(why) => {
+                let _ = reply.send(Err("the request " + r.id + " waits, but its card could not be posted in your chat: " + why + ". Ask again with station_use."))
+                return
+              }
+            }
+          }
+          let _ = reply.send(Ok(StationUseSaid::{ said: if for_child { station_rig::said_for_parent(r) } else { station_rig::said(r) }, notice: match rig_reqs.notice[0] { Some(n) => Some(n); None => notice } }))
+          rig_reqs.notice[0] = None
         }
         Err(e) => { let _ = reply.send(Err(e)) }
       }

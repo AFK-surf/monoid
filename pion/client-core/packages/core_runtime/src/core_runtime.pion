@@ -19,6 +19,7 @@ extern "C" fn mb_core_emit(json : Ptr, len : Int64, bytes : Ptr, blen : Int64) -
 extern "C" fn pion_core_wall_now_ms() -> Int64
 /// A monotonic clock in µs (`core_runtime_bridge.c`): what the core times of its own work by (`sync` `timed_part`).
 extern "C" fn pion_core_mono_us() -> Int64
+extern "C" fn pion_core_thread_cpu_us() -> Int64
 extern "C" fn pion_core_utc_offset_min(ms : Int64) -> Int
 extern "C" fn pion_core_dscp_supported() -> Int
 extern "C" fn pion_core_log_warn(msg : Ptr, len : Int64) -> Unit
@@ -168,12 +169,12 @@ fn on_wake_now() -> Int64 {
     Some(sess) => {
       // (each part a step of the core's thread, `core_steps.pion`)
       let steps = sess.telemetry.steps
-      let mut from = pion_core_mono_us()
+      // (its parts noted each as it held the thread: an answer, a task, a frame, `drain.pion`)
       let mut next_due = drain_and_emit(sess)
-      steps.note("sse", "", from)
-      // (the app's messages waiting: they go first, this wake's upkeep after them, `core_pion.c` running one a turn)
-      if app_waits() { return 0L }
-      from = pion_core_mono_us()
+      // (the app's messages waiting, or tasks left ready as it gave way to them: they go first, this wake's upkeep and
+      // the rest after them, `core_pion.c` running one a turn; never waiting on a timer with tasks ready)
+      if app_waits() || !sess.sh.rt.idle() { return 0L }
+      let mut from = pion_core_mono_us()
       flush_credential_receipts(sess)
       steps.note("maintenance", "credential_receipts", from)
       // (each account's slot's own Markdown and rows, the primary's first: `account_slots.pion`)
@@ -200,7 +201,9 @@ fn on_wake_now() -> Int64 {
           from = pion_core_mono_us()
           let more = s.core.md_ahead_step(yield_now=app_waits)
           steps.note("md_ahead", "", from)
-          if more || s.core.outbox.waiting() > 0 || app_waits() { return 0L }
+          // (what it told waits in the outbox for this wake's drain to take only where the slot syncs live: one
+          // being mounted drains none, so its outbox is no reason to come again at once)
+          if more || (s.live_sync_enabled && s.core.outbox.waiting() > 0) || app_waits() { return 0L }
         }
       }
       // (one step of what an account's database keeps up a wake, after the app's messages and the topics a frame says
@@ -390,8 +393,25 @@ fn send_now(json : Ptr, len : Int64, bytes : Ptr, blen : Int64) -> Option[base_c
   let steps = sess.telemetry.steps
   let from = pion_core_mono_us()
   steps.taken_at = from
-  route_request(sess, raw, req)
+  // (what this message sets going is its own to finish, the work waiting before it a wake's: `drain.pion`)
   let (kind, name) = core_step_of(req)
+  let outer = steps.own_mark
+  let outer_taking = steps.taking
+  steps.own_mark = sess.sh.rt.ready_mark()
+  steps.taking = step_label(kind, name)
+  // (and what every slot said again before it is a wake's to make: `drain.pion` `run_own_refreshes`)
+  let slots = all_slots(sess)
+  let outer_from : Array[Int] = []
+  for s in slots {
+    outer_from.push(s.refreshes.own_from)
+    s.refreshes.own_from = s.refreshes.waiting.length()
+  }
+  route_request(sess, raw, req)
+  for i in 0..<slots.length() {
+    slots[i].refreshes.own_from = outer_from[i]
+  }
+  steps.own_mark = outer
+  steps.taking = outer_taking
   steps.note(kind, name, from)
   Some(raw)
 }

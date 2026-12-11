@@ -23,12 +23,16 @@ export const LOCK_REQUEST_TTL_SEC = 7 * 24 * 60 * 60;
 export const LIMITS = { openInvitations: 50, pushPerUser: 32 };
 /**
  * What an account may create, and how many people, full stations and rigs each workspace it created may hold (its
- * creator among the people). A code or the admin's say makes an account standard (#standard); the admin's own go up
- * to the old bounds. A lower cap never removes what a workspace already holds: it only refuses what would be added.
+ * creator among the people). A code or the admin's say makes an account standard (#standard); one let into the test
+ * channel (`users.beta`) is on the test channel's, above it (those who try it give the most); the admin's own go up
+ * to the old bounds. Each plan holds at least the one before it in every bound (test/plans.test.ts). A lower cap never
+ * removes what a workspace already holds: it only refuses what would be added. These numbers are written here alone:
+ * clients show what the cloud says.
  */
 export const PLANS = {
   free: { workspaces: 2, members: 2, stations: 3, rigs: 3 },
   standard: { workspaces: 5, members: 5, stations: 10, rigs: 10 },
+  beta: { workspaces: 10, members: 10, stations: 60, rigs: 60 },
   admin: { workspaces: 32, members: 200, stations: STATIONS_PER_WORKSPACE, rigs: RIGS_PER_WORKSPACE },
 } as const;
 export type Plan = keyof typeof PLANS;

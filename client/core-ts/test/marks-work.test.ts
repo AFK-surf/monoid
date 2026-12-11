@@ -170,6 +170,20 @@ test("what_the_badge_counts_changes_every_workspaces_mark_and_the_badge", async 
   assert.deepEqual([a.value.workspaces.ws.badge, a.value.workspaces.wb.badge, a.value.badge, a.value.badgeKinds.done], [4, 3, 7, false]);
 });
 
+test("the_badge_counting_no_cards_or_failures_keeps_every_one_in_its_attention_list", async () => {
+  // What the badge counts is the app icon's number alone: turning off its cards and failures on the notifications page
+  // took the person's cards out of 待处理 too (2026-12-09).
+  const { t, a } = await twoWorkspaces();
+  t.set(prefs(), { workspace: "ws", badgeKinds: { wait: false, failed: false } });
+  await t.readAll([[a, 1]]);
+  assert.deepEqual(a.value.workspaces.ws.items.map((i: J) => [i.kind, i.session]), [["alert", "f1"], ["wait", "k1"], ["wait", "k2"], ["done", "u1"], ["done", "u2"]]);
+  assert.deepEqual(a.value.workspaces.wb.items.map((i: J) => i.kind).filter((k: string) => k === "alert").length, 2);
+  // (a plain card's answers with it, for 待处理 to answer it in its row)
+  assert.deepEqual(a.value.workspaces.ws.items.filter((i: J) => i.kind === "wait").map((i: J) => i.options), [["合"], ["合"]]);
+  // (the badge counts only the unread, as it was asked)
+  assert.deepEqual([a.value.workspaces.ws.badge, a.value.workspaces.ws.wait, a.value.workspaces.ws.alert], [2, 2, 1]);
+});
+
 test("a_mark_made_again_reads_of_the_database_only_the_row_that_changed", async () => {
   // Made again, a workspace's mark read the JSON of every row it counts to take each one kept (account.ts #byKey): 5.6
   // ms in Hermes for 123 rows, each time one of them changed (2026-11-11).

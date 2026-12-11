@@ -30,24 +30,26 @@ inventory, "not here yet" list or wave's progress.
   sample.
 - Words said to people come from the config's language and the plane's brand (`Words`), never station_ops'
   process-wide cells other threads cannot read.
-- A stalled actor is logged; one told to stop but not stopped in time ends the process (`actor_watch.pion`), so the next
-  station takes over at once.
+- A stalled actor is logged; one told to stop but not stopped in time, or the ready station's sessions actor on one step
+  for 90 s (a Node heartbeat's limit), ends the process failed (`actor_watch.pion`), so the next takes over at once,
+  counted by the launcher; agents' runners stay for it.
 
 ## Files shared with the Node station
 
 - This host and the Node station hand a station over either way at any time. Every file both read
   (`config.json`, `<data>/run/handover.json`, `<data>/run/events.json`, the share, xshare, move, copies, drive, rig,
   connects and Feishu files, the kept-sends file, `PROJECTS.jsonl`) is read and written in Node's format, byte for byte
-  where Node's is; what this host does not make is handed on as it came. A corrupt or oversized one is set aside as Node
-  does; an unreadable one is never written over.
+  where Node's is; what this host does not make is handed on as it came, but `live.plans`, `live.tails` and events.json
+  `overviews`, `overviewSeqs` as none: they mark where this host took over, so the next would tell again or hold back
+  what it told since. A corrupt or oversized one is set aside as Node does; an unreadable one is never written over.
 - Every writer of `config.json` here goes through host_upkeep's `update_config`, one at a time. Credentials are
   written 0600 through `upkeep_write_private`; transcripts 0600 in a 0700 directory, never through a link at the file.
 - A turn under way is handed over either way, never ended or given again; a process still opening its session (prompt
   not written) is ended at a handover. A runner's output is acknowledged only once whole lines were taken in, so the
   next process reads on from a line's start. A runner left by another process is taken up only where it runs as the
   session would now (`runner_identity.pion`).
-- Stopping, the host removes from `<data>/run` only what is still its own (`leave_run`), never the launcher's
-  ports.json, which a station taking over writes before this one has gone.
+- Stopping, the host removes from `<data>/run` only its own (`leave_run`), under a launcher never ports.json (a taker
+  writes it first) nor mcp.json (the port agents still running know, rebound by the next launcher).
 
 ## Members and peers
 

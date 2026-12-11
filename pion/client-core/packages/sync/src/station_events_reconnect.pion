@@ -131,6 +131,13 @@ pub fn StationEvents::note_cloud_reconnected(self : StationEvents) -> Unit {
   self.wake_back_wait()
 }
 
+/// The Hub serves this station again (its life back online, or its socket back with it on the roster:
+/// `HubWrappedStation::sync_on_demand`'s edge, `hub-wire.ts` `onServesAgain` to `link.ts` `cameOnline`): a stream
+/// waiting to be tried again tries now, unless `costly > 1`.
+pub fn StationEvents::note_hub_serves_again(self : StationEvents) -> Unit {
+  self.wake_back_wait()
+}
+
 /// Register a connection performance recorder (`record.ts` `Recorder`: `on` + `line`).
 pub fn StationEvents::set_recorder(self : StationEvents, on : () -> Bool, line : (String) -> Unit) -> Unit {
   self.woke.recorder_on = Some(on)

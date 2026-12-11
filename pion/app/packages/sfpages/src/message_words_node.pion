@@ -949,15 +949,6 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       if !signals::untracked(said) {
         outbox_uploads_node(col, here, out, skip_embedded=fn() { embed_upload() is Some(_) })
       }
-      col.show(fn() { m().text != "" }, fn(b) {
-        // (what is read in it starts here, its bubble's words: View::read_from)
-        b.read_from() |> ignore
-        // (and what is picked of it is of its key, its bubble's words alone: quoted by it, all of them taken by 全选,
-        // chat_quote_node)
-        picked_of_by(b, key)
-        let cards = message_link_card(src, here.station, fn() { "" }, m)
-        mine_bubble_node(b, src, here, m, fn() { if said() { found() } else { [] } }, fn() { if said() { found_at() } else { Option::None } }, lit=fn() { if said() { lit() } else { ("", 0L) } }, cards=(here.tips, fn(l) { if said() { cards(l) } else { Option::None } }), tail=fn() { !is_followed() }, embed_quote=embed_quote, embed_file=embed_file, embed_upload=embed_upload, out=out, files_place=files_place, file_by=file_by, file_at=fn() { at() + "/f" }, quote_shared_id=collections::arr_get(quote_ids, 0).unwrap_or(""), flies_of=flies_of, lead_view=lead_view, flies_from=if b.cause_at() == made_at { flies_from } else { Option::None }, flies_box=if b.cause_at() == made_at { flies_box } else { Option::None }, flies_delay=flies_delay, words_room=if b.cause_at() == made_at { words_room } else { Option::None }, fly=fly)
-      }, loc="src/sfpages/message_words_node.pion@stillfail")
       // (on its way a while: sending_shows_ms from when it was sent (`since`), the moment its 正在发送 may stand in for
       // its time; due on the frames' clock, never read of the source's as it is drawn. Only while it is still going:
       // sent, failed or said by the core, nothing is due for it, the moment called off)
@@ -978,12 +969,80 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           Option::None => mine_under(m())
         }
       }
+      let has_comma_side_time = sf::comma_look_now()
+      let comma_side_time = fn() { has_comma_side_time && sf::comma_look() && m().text != "" }
+      col.show(fn() { m().text != "" }, fn(b) {
+        let make_bubble = fn(into : view::View) {
+          // (what is read in it starts here, its bubble's words: View::read_from)
+          into.read_from() |> ignore
+          // (and what is picked of it is of its key, its bubble's words alone: quoted by it, all of them taken by 全选,
+          // chat_quote_node)
+          picked_of_by(into, key)
+          let cards = message_link_card(src, here.station, fn() { "" }, m)
+          mine_bubble_node(into, src, here, m, fn() { if said() { found() } else { [] } }, fn() { if said() { found_at() } else { Option::None } }, lit=fn() { if said() { lit() } else { ("", 0L) } }, cards=(here.tips, fn(l) { if said() { cards(l) } else { Option::None } }), tail=fn() { !is_followed() }, embed_quote=embed_quote, embed_file=embed_file, embed_upload=embed_upload, out=out, files_place=files_place, file_by=file_by, file_at=fn() { at() + "/f" }, quote_shared_id=collections::arr_get(quote_ids, 0).unwrap_or(""), flies_of=flies_of, lead_view=lead_view, flies_from=if into.cause_at() == made_at { flies_from } else { Option::None }, flies_box=if into.cause_at() == made_at { flies_box } else { Option::None }, flies_delay=flies_delay, words_room=if into.cause_at() == made_at { words_room } else { Option::None }, fly=fly)
+        }
+        if has_comma_side_time {
+          // (Comma UI: user message timestamp sits on the left of the bubble and appears only on bubble hover)
+          b.row(.Is(true), loc="src/sfpages/message_words_node.pion@stillfail").lines_up(.Is(Some(.End)), loc="src/sfpages/message_words_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
+          let bubble_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+          let time_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+          b.box(fn(t_wrap) {
+            time_box_ref.v = Some(t_wrap)
+            t_wrap
+            .shrink(.Is(0.0), loc="src/sfpages/message_words_node.pion@stillfail")
+            .padding(.Is((0.0, 0.0, 0.0, 4.0)), loc="src/sfpages/message_words_node.pion@stillfail")
+            .alpha(.By(fn() {
+              if !sf::comma_look() || under() != MineTime {
+                return 0.0
+              }
+              let flying_now = match lead_view.get() {
+                Some(lv) => lv.flying_now()
+                Option::None => false
+              }
+              if flying_now {
+                return 0.0
+              }
+              if sf::more_held() {
+                return 1.0
+              }
+              let on_bubble = match bubble_box_ref.v {
+                Some(bb) if bb.alive() => ui::pointing() is .Mouse && bb.pointed_in()
+                _ => false
+              }
+              let on_time = match time_box_ref.v {
+                Some(tb) if tb.alive() => ui::pointing() is .Mouse && tb.pointed_in()
+                _ => false
+              }
+              if on_bubble || on_time { 1.0 } else { 0.0 }
+            }), loc="src/sfpages/message_words_node.pion@stillfail")
+            |> ignore
+            message_time_node(t_wrap, here.tips, fn() {
+              match out() {
+                Some(o) => o.time
+                Option::None => m().time
+              }
+            })
+          }, loc="src/sfpages/message_words_node.pion@stillfail")
+          |> ignore
+          b.box(fn(bb) {
+            bubble_box_ref.v = Some(bb)
+            bb.shrink(.Is(1.0), loc="src/sfpages/message_words_node.pion@stillfail").points(.Is(true)).as_ground() |> ignore
+            make_bubble(bb)
+          }, loc="src/sfpages/message_words_node.pion@stillfail")
+          |> ignore
+        } else {
+          make_bubble(b)
+        }
+      }, loc="src/sfpages/message_words_node.pion@stillfail")
       // (nothing under it at all while it is followed, but what did not go: no box of nothing in its column, its gap
       // with it. There and gone at once, apart from the pick of what is under it: it goes in the frame the key after it
       // comes, which sets out from as tall as that gives back (the list's), where one of its states in another's place
       // leaves: what it showed fading where it is, what it shows now seen once its place holds it whole, its place
       // making its way between, no words of either cut by it (msg_part_leave_ms))
       let lone = fn() {
+        if comma_side_time() && under() == MineTime {
+          return false
+        }
         match out() {
           Some(o) => o.state == "failed" || o.held || !o.followed
           Option::None => !m().followed

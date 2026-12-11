@@ -819,3 +819,26 @@ test("secret_list says mine for an item not yet shared in the editor when the ca
     assert.equal((await mineOf("two", { starter: "alice@x.com", people: ["alice@x.com", "bob@x.com"] })).Unshared, false, "bob wrote in it");
   } finally { s.close(); }
 });
+
+test("an item whose lasts does not reach chat (once or hour) gets no mine in secret_list and neither mine nor mineAsk on the request", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    const { mine: _drop, ...unsharedListing } = w.listing;
+    s.vaults.putItem(w.itemOf(VAULT, "i_01HZZZZZZZZZZZZZZZZZZZ1O", { ...unsharedListing, name: "OnceUnshared", lasts: "once" }));
+    s.vaults.putItem(w.itemOf(VAULT, "i_01HZZZZZZZZZZZZZZZZZZZ2O", { ...w.listing, name: "OnceShared", lasts: "once" }));
+    s.vaults.putItem(w.itemOf(VAULT, "i_01HZZZZZZZZZZZZZZZZZZZ3H", { ...unsharedListing, name: "HourUnshared", lasts: "hour" }));
+    s.open("own", { starter: "alice@x.com", people: ["alice@x.com"] });
+    const list = vaultTools(s.secrets, () => s.dir).find((t) => t.name === "secret_list")!;
+    const { secrets } = JSON.parse(await list.run("own", {}) as string) as { secrets: { name: string; mine?: true }[] };
+    const listed = Object.fromEntries(secrets.map((i) => [i.name, i.mine ?? false]));
+    assert.equal(listed.GitHub, true, "chat-capable item still offered");
+    for (const name of ["OnceUnshared", "OnceShared", "HourUnshared"]) {
+      assert.equal(listed[name], false, `${name}: secret_list omits mine`);
+      const asked = await s.secrets.ask("own", { item: name, reason: "x" });
+      const req = s.kept(/request (r_[0-9A-Z]+)/.exec(asked)![1]!);
+      assert.equal(req.mine, undefined, `${name}: request omits mine`);
+      assert.equal(req.mineAsk, undefined, `${name}: request omits mineAsk`);
+    }
+  } finally { s.close(); }
+});

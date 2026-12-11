@@ -168,3 +168,19 @@ test "parity(vault-mine): secret_list says mine for an item not yet shared in th
   debug_assert(vmm_listed_mine(w, "two").get("Unshared") == Some(false), "bob wrote in it")
   vm_close(w)
 }
+
+test "parity(vault-mine): an item whose lasts does not reach chat (once or hour) gets no mine in secret_list and neither mine nor mineAsk on the request" {
+  let w = vm_world("vault_mine_more_list_lasts")
+  vm_put_listing(w, VM_VAULT, "i_01HZZZZZZZZZZZZZZZZZZZ1O", "{\"name\":\"OnceUnshared\",\"kind\":\"token\",\"modes\":[\"proxy\",\"env\"],\"hosts\":[\"api.github.com\"],\"env\":\"GH_TOKEN\",\"lasts\":\"once\"}")
+  vm_put_listing(w, VM_VAULT, "i_01HZZZZZZZZZZZZZZZZZZZ2O", "{\"name\":\"OnceShared\",\"kind\":\"token\",\"modes\":[\"proxy\",\"env\"],\"hosts\":[\"api.github.com\"],\"env\":\"GH_TOKEN\",\"mine\":true,\"lasts\":\"once\"}")
+  vm_put_listing(w, VM_VAULT, "i_01HZZZZZZZZZZZZZZZZZZZ3H", "{\"name\":\"HourUnshared\",\"kind\":\"token\",\"modes\":[\"proxy\",\"env\"],\"hosts\":[\"api.github.com\"],\"env\":\"GH_TOKEN\",\"lasts\":\"hour\"}")
+  vm_open(w, "own", "alice@x.com", ["alice@x.com"])
+  let listed = vmm_listed_mine(w, "own")
+  debug_assert(listed.get("GitHub") == Some(true), "chat-capable item still offered")
+  for name in ["OnceUnshared", "OnceShared", "HourUnshared"] {
+    debug_assert(listed.get(name) == Some(false), name + ": secret_list omits mine")
+    let asked = vm_asked(w, "own", name)
+    debug_assert(asked.reply.starts_with("Asked for") && !asked.mine && !asked.mine_ask, name + ": request omits mine and mineAsk")
+  }
+  vm_close(w)
+}

@@ -86,6 +86,31 @@ export function optionsShown(options: J, card?: J): J[] {
   return [...all.filter((o) => o.recommended === undefined), ...all.filter((o) => o.recommended !== undefined)];
 }
 
+/// The most answers, and the longest one, a card may have to be answered in 待处理's row (`quickOptions`).
+export const QUICK_MOST = 4;
+export const QUICK_LONGEST = 24;
+/// How many of a workspace's 待处理 carry their answers, the first as it lists them: what a page of it shows, the rest
+/// answered as they come up or in their chat, so the marks the app holds whole keep to their bar.
+export const QUICK_ITEMS = 8;
+
+/// A card's answers as 待处理 offers them in its row (`MarkItem.options`), or null where it is answered in its chat: an
+/// agent's own options card (none of a station's approvals, nor an ask of a vault item, a password, a sign-in, a phone,
+/// a rig or a plugin) of 1 to `QUICK_MOST` labelled answers each at most `QUICK_LONGEST` long and none saying more of
+/// itself (a `detail`: what it would do is read on the card, in its chat), as its chat shows them (`optionsShown`: the
+/// recommended last).
+export function quickOptions(card: J): string[] | null {
+  if (kind(card) !== "options" || systemCardKind(card) !== null) return null;
+  for (const ask of ["vault", "password", "signin", "adb", "rig", "plugin"]) if (isObject(get(card, ask))) return null;
+  const shown = optionsShown(get(card, "options"));
+  if (shown.length === 0 || shown.length > QUICK_MOST) return null;
+  const labels: string[] = [];
+  for (const o of shown) {
+    if (o.label.length > QUICK_LONGEST || o.detail !== undefined) return null;
+    labels.push(o.label);
+  }
+  return labels;
+}
+
 export function kind(card: J): string {
   return str(get(card, "type")) ?? "";
 }

@@ -581,12 +581,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Non-blackbox E2E shards: 44 files (98 passes) balanced across 4 shards for Node's alphabetical
+          # Non-blackbox E2E shards: 45 files (100 passes) balanced across 4 shards for Node's alphabetical
           # `--test-concurrency=3` scheduler (4-vCPU runner) so test phases stay ~75-85s (total job ~125-145s,
           # 35-55s below the 3m cap; `faults-0` has 0 skipped tests; `rescue.test.ts` stays in `faults-1`).
           - shard: faults-0
-            pass: 20
+            pass: 22
             files: >-
+              pion/station-host/tests/e2e/awake-holder-ends.test.ts
               pion/station-host/tests/e2e/colab-mesh-and-credential-lease.test.ts
               pion/station-host/tests/e2e/comma-control-plane.test.ts pion/station-host/tests/e2e/connect-directory.test.ts
               pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/dirsync-legacy-v1.test.ts

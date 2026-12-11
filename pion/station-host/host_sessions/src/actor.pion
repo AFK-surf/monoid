@@ -168,6 +168,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let machine_read = host_mesh::RosterLatch::new()
     let screens = ScreenUpdates::new(connects)
     let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,machine:remoting.logins,tokens:TokenQuotas::new(suppress_bg_io=match hooks { Some(h) => h.runner_launches.is_some(); None => false }),login_cooldown:ProfileLoginCooldown::new(),asks:Map::new(),pending_overviews:PendingOverviews::new(),next:0L,next_round:0L,next_kimi_renew:0L,kimi_scan_in_flight:false,kimi_backoff:Map::new()}
+    // (what the starts read of a local Claude login let go of as its logical generation moves: claude_handed.pion)
+    owner.borrow.login_gens = profiles.tokens.login_gens
     wire_failover_profile_hooks(db, owner, profiles, w_opt=Some(w), now_fn=fn() -> Int64 { owner.wall_ms(w) })
     register_session_counts_sink(data + "/stillfail.db", box)
     register_workspace_activity_sink(data + "/stillfail.db", box)
@@ -203,6 +205,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       start_actor_model_servers(w,s,db,jobs,owner,data,assets,box)
       let auto_resume_cut_off = handed.found || match launcher_handed_over { Some(flag) => flag.load() != 0; None => false }
       seed_handed_tools_unheard(owner,handed)
+      seed_cut_off_kept(db,owner,owner.wall_ms(w))
       adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=auto_resume_cut_off)
       settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms())
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty) }
@@ -370,6 +373,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       if !fenced_first || moves is None || plane is None { start_connects() }
       let mut stall_ms = test_stall_ms(w)
+      let stall_on = test_stall_on(w)
       let signins = SiteSigninReplay::{at:0L,after:""}
       let card_worker = CardOutcomeWorker::new()
       let prep_ready : Channel[Bool] = Channel::new(8)
@@ -415,6 +419,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
         if stall_ms > 0L { sleep_ms(w, stall_ms.to_int()); stall_ms = 0L }
+        if stall_on != "" && fs_exists(w, stall_on) { while true { sleep_ms(w, 60000) } }
         // (a write of this actor's own: what it moved is known by the rows it told, `nudge_rows`; one told by none moved
         // any chat as far as the Task index knows, read whole)
         let keyed = comma_bridge.take_keyed()
@@ -423,6 +428,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           if store_watch.legacy_said { enqueue_legacy_said() }
         }
         engine.tr.drain()
+        // (a local Claude login's read the wait pool, full, did not take: asked again, claude_handed.pion)
+        owner.borrow.read_unread(owner.failover.waits, owner.data, owner.box, owner.stop)
         drain_mcp_traces(traces, mcp_trace_done)
         let _ = traces.flush_if_due()
         remoting.fire(remote_now()); for uk in counter.take_counted() { remoting.notify_usage_counted(uk) }
@@ -806,6 +813,20 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(GroupRpc(rpc)) => handle_group_rpc(w, s, engine, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, rpc)
               Some(CardPostsPrepared(req_id, res)) => finish_card_posts_prep(req_id, res)
               Some(SubagentsCarried(done)) => handle_subagents_carried(Some(w), Some(s), engine, db, owner, done)
+              Some(ClaudeHanded(profile, generation, got)) => claude_handed_arrived(
+                owner,
+                profile,
+                generation,
+                got,
+                clock_now_ms(w),
+                fn() { drain_waiting_login_starts(w, owner, settle_ended) },
+                fn() {
+                  resume_login_starts(w, s, engine, db, owner, profile, settle_ended)
+                  replay_parked(w, s, engine, db, owner, profile)
+                },
+                fn() { match local_claude_login(w, owner.data, profile) { Some(l) => owner.borrow.unread.set(profile, l); None => () } },
+                fn() { match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () } },
+              )
               Some(DeleteSessionDone(op_id, key, rep)) => finish_delete_session_done(owner, op_id, key, rep)
               Some(TarLockAcquired(req_id, res)) => match take_tar_lock_waiter(owner, req_id) {
                 Some(cb) => cb(res)
@@ -847,10 +868,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   } else if claude_subscription(p) && !(prop(p, "machine") is Bool(true)) {
                     let _ = profiles.check(w, pid, home_of_profile(data, p), false, None)
                   } else {
-                    let (ticket, before) = profiles.tokens.begin_check(pid)
-                    if !profiles.submit(CheckAny(pid, base_codec::json_stringify(p), false, ticket, "", prev_check_json_of(db, pid)), None, from="actor:846") {
-                      profiles.tokens.undo_check(pid, before)
-                    }
+                    let _ = profiles.submit_check_any(pid, base_codec::json_stringify(p), false, "", prev_check_json_of(db, pid), from="actor:846")
                   }
                 }
               }
@@ -1137,7 +1155,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(LetterFiled(filed)) => { letter_filed(w,db,filed); match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               Some(ChatCreateFiled(filed)) => { if chat_create_filed(w,db,owner,filed) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } } }
               Some(TranscriptLengthRead(session, ver, n)) => { let _ = lengths.apply_read(db, session, ver, n, owner.mono_ms(), w=Some(w)) }
-              Some(RuntimeId(key,turn,id)) => match owner.active.get(key) { Some(r) if r.turn==turn => { let _ = engine.store("setRuntimeSessionId",[base_codec::json_str(key),base_codec::json_str(id)]) }; _ => () }
+              Some(RuntimeId(key,turn,id)) => match owner.active.get(key) { Some(r) if r.turn==turn => runtime_session_opened(db, engine, owner, key, id, r.profile, owner.wall_ms(w)); _ => () }
               Some(Background(key,turn)) => match owner.active.get(key) { Some(r) if r.turn==turn => { let _ = finish(w,engine,db,key,turn,None,comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=data,s_opt=Some(s),opener=owner.opener,owner=Some(owner)) }; _ => () }
               Some(Written(key,turn)) => match handle_turn_written(db,owner,key,turn,clock_now_ms(w)) {
                 Err(err) => io_eprintln(w,err.message)
@@ -1150,6 +1168,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               None => ()
             }
             drain_cancelled_deferred_launches(w, s, owner, settle_ended)
+            drain_waiting_login_starts(w, owner, settle_ended)
           }
           Some(ShellDone(d)) if d.id==usage_shell_id => { let _ = counter.done.send(UsageCompletion::{error:d.error,json:d.json,bytes:match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None }}) }
           Some(ShellDone(d)) if d.id==lengths_shell_id => lengths.reader.complete_shell(d)
@@ -1165,6 +1184,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (what is under way settled while the store and the sessions' transport still take it, then named for the next
       // process: the runners left running and the turns under way on them)
       watch.at(STEP_STOPPING)
+      let stopping_since = clock_monotonic_us()
       // (what waits for the hooks is dropped and a hook under way woken: the stop waits on none of them)
       engine.hooks.close()
       hooks_pool.stop()
@@ -1173,6 +1193,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (no frame taken from a connect plugin after this: each drained, its sockets closed, before the turns are settled)
       drain_plugin_connects(w)
       let (left_turns, told) = settle_for_handover(w,engine,db,owner,box,lengths=Some(lengths))
+      let settled = host_upkeep::stop_step(w, "sessions settle", stopping_since)
       // Flush coalesced transcript lengths before handover and before `remoting.close()` closes the shared store handle.
       lengths.reader.drain_undelivered_into(lengths, db, owner.mono_ms()); lengths.flush(db, owner.mono_ms(), blocking=true, w=Some(w))
       hand_over(w,data,db,owner,left_turns,told)
@@ -1237,6 +1258,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       while true { match box.receive() { Some(req) => refuse_stopping(req); None => break } }
       // (each was ended before the handover was written but those handed over; one begun since is ended now)
       finish_remaining_active_stopping(w,engine,db,owner,left_turns)
+      let _ = host_upkeep::stop_step(w, "sessions hand over and close", settled)
     })
     for key in owner.active.keys() { match owner.active.get(key) { Some(r) => r.input.release(w); None => () } }
     for id in owner.accounts.keys() { owner.accounts[id].box.release(w) }
@@ -1252,8 +1274,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   }
 }
 
-fn take_actor_request(owner : TurnOwner, box : host_runtime::Mailbox[Request], data : String, deliver : () -> Unit) -> Option[Request] {
+// One request a wake: one still waiting after it wakes the actor again, so requests sent with fewer wakes than
+// requests are all taken, each in its own round, other events in between.
+fn take_actor_request(owner : TurnOwner, box : host_runtime::Mailbox[Request], data : String, deliver : () -> Unit, again~ : () -> Unit = wake) -> Option[Request] {
   let req = followed_taken(owner, box.receive())
+  if req.is_some() && box.waiting() { again() }
   if req.is_some() && remote_meta_take_redeliver(data) {
     deliver()
   }

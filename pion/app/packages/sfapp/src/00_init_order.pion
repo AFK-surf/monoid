@@ -171,7 +171,7 @@ let bar_inset_edge : Double = 22.0
 let bar_track : Double = bar_track_at(390.0)
 
 // origin: bar.mbt:111:1:35:35
-let chat_family : Array[String] = ["chats", "archive"]
+let chat_family : Array[String] = ["chats", "archive", "attention"]
 
 // origin: bar.mbt:185:1:25:25
 let bar_drop : Double = 120.0
@@ -626,6 +626,45 @@ let home_ws_mark : Double = 20.0
 
 // origin: home_node.mbt:539:1:33:33
 let home_bell_dot_at : Double = 5.0
+
+// origin: review_bar_node.pion (待处理 gone through: a glass capsule 36 high, 8 under the chat's bar, its keys 32 high in
+// it: concentric at 2 in)
+let review_bar_h : Double = 36.0
+
+// origin: review_bar_node.pion
+let review_bar_pad : Double = 2.0
+
+// origin: review_bar_node.pion
+let review_bar_gap : Double = 8.0
+
+// origin: review_bar_node.pion
+let review_bar_chevron : Double = 14.0
+
+// origin: review_bar_node.pion (where it is: as tall as the keys, its words in from the capsule's round end)
+fn review_bar_at() -> ui::Style {
+  css_kept(63, "h=S8 pl=S3_5 pr=S2 align=ACenter justify=JCenter")
+}
+
+// origin: review_bar_node.pion (on to the next: its words and a chevron, on the pointer's ground pressed)
+fn review_bar_key() -> ui::Style {
+  css_kept(64, "row h=S8 pl=S3 pr=S2_5 gap=S0_5 radius=Full align=ACenter")
+}
+
+// origin: review_bar_node.pion
+fn review_bar_key_on() -> ui::Style {
+  style_kept(65, fn() { review_bar_key().then(ui::css("bg=Hover")) })
+}
+
+// origin: review_bar_node.pion
+let review_bar_at_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibold, color=.Muted, leading=.L4_75, wrap=false)
+
+// origin: review_bar_node.pion
+let review_bar_key_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Fg, leading=.L4_75, wrap=false)
+
+// origin: home_node.pion (the bell's dot, 8 across, in the colour of what 待处理 lists at its most urgent)
+fn home_bell_dot() -> ui::Style {
+  css_kept(62, "w=S2 h=S2 radius=Full")
+}
 
 // origin: home_node.mbt:543:1:30:30
 let home_ws_dot_x : Double = 6.0
