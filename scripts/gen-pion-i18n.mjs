@@ -3,8 +3,10 @@
 //
 // - `--station`: `pion/station-main/packages/station_ops/src/i18n_catalog.pion`, every key of `station.json` and `station.refused.json`.
 // - `--client-core`: `pion/client-core/packages/i18n/src/catalog_gen.pion`, only the keys the client core's Pion
-//   sources name as string literals (past `CLIENT_CORE_KEYS_PER_FILE` keys, the rest in `catalog_gen_2.pion`, … each
-//   file's `catalog_entries…` handing what it lacks to the next's, so no file outgrows check-structure.mjs's limit),
+//   sources name as string literals, spread over files (`catalog_gen.pion`, `catalog_gen_2.pion`, …) by ranges of
+//   keys parted at fixed keys (`CLIENT_CORE_SPLITS`), each file's `catalog_entries…` handing what it lacks to the
+//   next's: a key's file never depends on the other keys, so two changes that add different keys touch different lines and merge into what this
+//   writes, and no file outgrows check-structure.mjs's limit (it fails past `CLIENT_CORE_KEYS_PER_FILE`),
 //   and every `station.json` and `station.refused.json` key with the words `client/i18n/notice-codes.json` gives a notice's pill: a station's
 //   notice code may be of any of them, nested in another too (`client/i18n/notice-code.ts`). What that table says of
 //   each key is `station_codes_gen.pion` beside the catalog (`notice_code_class`). Every key a `tr(lang, "<key>", …)` / `tr_branded(lang, "<key>", …)` call names
@@ -26,14 +28,25 @@ const FIELDS = { zh: "zh", "zh-TW": "zh_tw", en: "en", ja: "ja", ko: "ko" };
 export const STATION_OUT = "pion/station-main/packages/station_ops/src/i18n_catalog.pion";
 export const CLIENT_CORE_OUT = "pion/client-core/packages/i18n/src/catalog_gen.pion";
 export const CLIENT_CORE_PACKAGES = "pion/client-core/packages";
-/// How many keys one client-core catalog file holds (`pion/client-core/scripts/check-structure.mjs` allows 1,500 lines).
+/// Where the client core's catalog files part: file `n` (from 1) holds the keys from `CLIENT_CORE_SPLITS[n - 2]` up to,
+/// not with, `CLIENT_CORE_SPLITS[n - 1]` (in JavaScript's order of strings). A key's file depends on the key alone, and
+/// each file keeps its keys in order, near the keys they share words with. A file that would hold more than
+/// `CLIENT_CORE_KEYS_PER_FILE` keys fails: add a split inside its keys.
+export const CLIENT_CORE_SPLITS = ["core-misc.lock.pairDenied", "core-views.software.not_installed", "station.move.why.unanswered"];
+/// The most keys one client-core catalog file holds (`pion/client-core/scripts/check-structure.mjs` allows 1,500 lines).
 export const CLIENT_CORE_KEYS_PER_FILE = 1400;
+/// Which of the client core's catalog files holds `key` (from 1), by `splits`.
+export function clientCoreFileOf(key, splits = CLIENT_CORE_SPLITS) {
+  let n = 1;
+  for (const s of splits) if (key >= s) n++;
+  return n;
+}
 /// The client core's catalog files: `catalog_gen.pion`, then `catalog_gen_<n>.pion` from 2.
 export const isClientCoreCatalog = (name) => /^catalog_gen(_[0-9]+)?\.pion$/.test(name);
 /// What a client does of a station notice of each key (`notice_code_class`), beside the catalog's files.
 export const CLIENT_CORE_STATION_CODES_OUT = "pion/client-core/packages/i18n/src/station_codes_gen.pion";
 const NOTICE_CODES = "client/i18n/notice-codes.json";
-const clientCorePartOut = (n) => (n === 1 ? CLIENT_CORE_OUT : CLIENT_CORE_OUT.replace(/\.pion$/, `_${n}.pion`));
+export const clientCorePartOut = (n) => (n === 1 ? CLIENT_CORE_OUT : CLIENT_CORE_OUT.replace(/\.pion$/, `_${n}.pion`));
 const CATALOG_DIR = "client/i18n/catalog";
 const BRAND = "client/i18n/brand.ts";
 /// The catalog parts a station says its words from.
@@ -383,8 +396,6 @@ export function generateStation(root = ROOT) {
     "",
     ...brandFns(brand, { product: "Product", zoned: "ProductZones", testField: "test_domain" }),
     "",
-    `pub let CATALOG_COUNT : Int = ${keys.length}`,
-    "",
     ...lookupFn(keys, merged),
     "",
   ];
@@ -440,15 +451,20 @@ function noticeClassFn(table) {
   return lines;
 }
 
-/// The client core's catalog files, in order (`{out, text}`): the first with the brand and the count, each holding at
-/// most `CLIENT_CORE_KEYS_PER_FILE` keys, then `station_codes_gen.pion` (`notice_code_class`).
-export function generateClientCoreFiles(root = ROOT, sources = clientCoreSources(root)) {
+/// The client core's catalog files, in order (`{out, text}`): the first with the brand, each holding the keys
+/// `clientCoreFileOf` puts in it by `splits` (at most `CLIENT_CORE_KEYS_PER_FILE`), then `station_codes_gen.pion`
+/// (`notice_code_class`).
+export function generateClientCoreFiles(root = ROOT, sources = clientCoreSources(root), splits = CLIENT_CORE_SPLITS) {
   const catalog = loadCatalog(root);
   const table = noticeCodes(catalog, root);
   const keys = [...new Set([...clientCoreKeys(catalog, sources), ...stationCodeKeys(catalog, table)])].sort();
   const brand = parseBrand(readFileSync(join(root, BRAND), "utf8"));
-  const chunks = [];
-  for (let i = 0; i < keys.length || chunks.length === 0; i += CLIENT_CORE_KEYS_PER_FILE) chunks.push(keys.slice(i, i + CLIENT_CORE_KEYS_PER_FILE));
+  const chunks = Array.from({ length: splits.length + 1 }, () => []);
+  for (const k of keys) chunks[clientCoreFileOf(k, splits) - 1].push(k);
+  const over = chunks.map((c, i) => [clientCorePartOut(i + 1), c.length]).filter(([, n]) => n > CLIENT_CORE_KEYS_PER_FILE);
+  if (over.length) {
+    throw new Error(`gen-pion-i18n: ${over.map(([out, n]) => `${out} would hold ${n} keys`).join(", ")}, more than ${CLIENT_CORE_KEYS_PER_FILE}: add a split inside its keys to CLIENT_CORE_SPLITS in scripts/gen-pion-i18n.mjs`);
+  }
   const fnOf = (n) => (n === 1 ? "catalog_entries" : `catalog_entries_${n}`);
   const parts = chunks.map((chunk, i) => {
     const n = i + 1;
@@ -462,12 +478,10 @@ export function generateClientCoreFiles(root = ROOT, sources = clientCoreSources
           "",
           ...brandFns(brand, { product: "Product", zoned: "BrandedProduct", testField: "test" }),
           "",
-          `pub let CATALOG_COUNT : Int = ${keys.length}`,
-          "",
         ]
       : [
           "// Code generated by `node scripts/gen-pion-i18n.mjs --client-core`. DO NOT EDIT.",
-          `// The client core's catalog after \`${fnOf(n - 1)}\`'s keys (\`catalog_gen.pion\`).`,
+          `// The client core's catalog from \`${splits[n - 2]}\`, asked when \`${fnOf(n - 1)}\` lacks a key (\`catalog_gen.pion\`).`,
           "",
         ];
     return { out: clientCorePartOut(n), text: [...head, ...lookupFn(chunk, catalog.merged, fnOf(n), next), ""].join("\n") };

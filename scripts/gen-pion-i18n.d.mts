@@ -37,7 +37,13 @@ export const LANGS: string[];
 export const STATION_OUT: string;
 export const CLIENT_CORE_OUT: string;
 export const CLIENT_CORE_PACKAGES: string;
+/// Where the client core's catalog files part (file `n` from `CLIENT_CORE_SPLITS[n - 2]`).
+export const CLIENT_CORE_SPLITS: string[];
 export const CLIENT_CORE_KEYS_PER_FILE: number;
+/// Which client-core catalog file (from 1) holds `key`, by `splits` (`CLIENT_CORE_SPLITS`).
+export function clientCoreFileOf(key: string, splits?: string[]): number;
+/// The path of client-core catalog file `n` (from 1).
+export function clientCorePartOut(n: number): string;
 export function isClientCoreCatalog(name: string): boolean;
 export const CLIENT_CORE_STATION_CODES_OUT: string;
 export const TARGETS: Record<
@@ -61,6 +67,6 @@ export function generateStation(root?: string): string;
 export function noticeCodes(catalog: Catalog, root?: string): Record<string, Record<string, unknown>>;
 export function stationCodeKeys(catalog: Catalog, table: Record<string, Record<string, unknown>>): string[];
 export function generateClientCore(root?: string, sources?: Source[]): string;
-export function generateClientCoreFiles(root?: string, sources?: Source[]): { out: string; text: string }[];
+export function generateClientCoreFiles(root?: string, sources?: Source[], splits?: string[]): { out: string; text: string }[];
 export function run(options: { targets: Target[]; check: boolean; root?: string }): string[];
 export function main(argv: string[]): number;

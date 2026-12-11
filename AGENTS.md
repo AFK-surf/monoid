@@ -48,6 +48,7 @@ monoid (also built as still.fail, the same code under its other name: `client/i1
 - Add `Stable: yes` only for urgent fixes that cannot wait a day for stable (crash, data loss, lockout, broken updater). `.github/stable-plan.py` cherry-picks only those onto yesterday's `main`.
 - Older stations and newer cores coexist. Drop compat shims 7 days after replacement ships, raising `OLDEST_CORE` (`station/src/api/oldest.ts`) and `OLDEST_STATION` (`client/core-ts/src/station/oldest.ts`). Migrate DBs forward only. Keep existing commands and shared links working.
 - Update both `web/public/privacy.html` and `web/public/en/privacy.html` in the same PR for new data, third parties, or retention changes.
+- A generated file that several changes extend (a catalog, a word table) holds one entry a line in key order, and no line that sums the others (a count, a packed whole, a split by count): two changes that add different entries must merge into what the generator writes, or each costs a rebase and a CI round. Its generator's test merges two such changes with git.
 - Keep tests deterministic with test clocks and simulated networks (`docs/development.md`). Never add sleeps, retries, or longer deadlines. Put non-deterministic checks in `scripts/side.sh`. Never rerun a flaky check green: find and remove the uncontrolled input.
 
 ## To people there is one safe mode

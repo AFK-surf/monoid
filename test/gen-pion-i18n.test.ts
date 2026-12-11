@@ -1,16 +1,21 @@
 // The Pion catalogs' generator (scripts/gen-pion-i18n.mjs): which keys the client core's sources say, what it refuses,
 // and that what it writes is the same however often it runs.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import {
+  CLIENT_CORE_KEYS_PER_FILE,
   CLIENT_CORE_OUT,
+  CLIENT_CORE_SPLITS,
   CLIENT_CORE_STATION_CODES_OUT,
+  clientCoreFileOf,
+  clientCorePartOut,
   clientCoreSources,
   generateClientCore,
+  generateClientCoreFiles,
   loadCatalog,
   parseBrand,
   ROOT,
@@ -95,8 +100,8 @@ test("the keys said are the literals under a part's name in production sources, 
   const out = generateClientCore(root);
   const keys = [...out.matchAll(/^ {4}"([^"]+)" => Some/gm)].map((m) => m[1]);
   // (a station's notice code may be of any station key: `client/i18n/notice-code.ts`)
-  assert.deepEqual(keys, ["core-views.in_table", "core-views.offline", "core-views.plain.link", "station.ok"]);
-  assert.match(out, /pub let CATALOG_COUNT : Int = 4\n/);
+  assert.deepEqual(keys.sort(), ["core-views.in_table", "core-views.offline", "core-views.plain.link", "station.ok"]);
+  assert.doesNotMatch(out, /CATALOG_COUNT/);
   assert.match(out, /"core-views.offline" => Some\(LangEntries::\{ zh: CatalogEntry::Plain\("\{name\} 离线"\), zh_tw: /);
   assert.match(out, /pub fn stillfail_product\(\) -> Product \{/);
 });
@@ -138,7 +143,7 @@ test("a key whose words name still.fail is said only with tr_branded in producti
     [VIEW]: `fn f() -> String {\n  i18n::tr_branded(lang, "core-views.reset", origin) + i18n::tr_branded(lang, "core-views.site", origin)\n}\n`,
     "pion/client-core/packages/views/src/view_test.pion": `test "t" {\n  same(tr_branded("zh", "core-views.reset", ""), tr("zh", "core-views.reset"))\n}\n`,
   });
-  assert.match(generateClientCore(branded), /pub let CATALOG_COUNT : Int = 3\n/);
+  assert.equal([...generateClientCore(branded).matchAll(/^ {4}"[^"]+" => Some\(LangEntries/gm)].length, 3);
 });
 
 test("the client core says every station key, and the pills' words and classes of notice-codes.json", () => {
@@ -149,7 +154,7 @@ test("the client core says every station key, and the pills' words and classes o
   });
   writeFileSync(join(root, codes), JSON.stringify({ "station.notice.x": { external: "startReason", software: { runtime: "codex", preferRepair: true }, pill: "core-views.notice.pill" } }));
   const core = generateClientCore(root);
-  const keys = [...core.matchAll(/^ {4}"([^"]+)" => Some\(LangEntries/gm)].map((m) => m[1]);
+  const keys = [...core.matchAll(/^ {4}"([^"]+)" => Some\(LangEntries/gm)].map((m) => m[1]).sort();
   assert.deepEqual(keys, ["core-views.in_table", "core-views.notice.pill", "core-views.offline", "core-views.plain.link", "station.notice.x", "station.ok"]);
   assert.match(
     core,
@@ -246,7 +251,7 @@ test("--check finds a missing or changed target and passes once written", () => 
   const targets: Target[] = ["station", "client-core"];
   assert.deepEqual(run({ targets, check: true, root }), [
     `${STATION_OUT} is missing; run \`node scripts/gen-pion-i18n.mjs --station\``,
-    `${CLIENT_CORE_OUT} is missing; run \`node scripts/gen-pion-i18n.mjs --client-core\``,
+    ...Array.from({ length: CLIENT_CORE_SPLITS.length + 1 }, (_, i) => `${clientCorePartOut(i + 1)} is missing; run \`node scripts/gen-pion-i18n.mjs --client-core\``),
     `${CLIENT_CORE_STATION_CODES_OUT} is missing; run \`node scripts/gen-pion-i18n.mjs --client-core\``,
   ]);
   assert.deepEqual(run({ targets, check: false, root }), []);
@@ -254,11 +259,87 @@ test("--check finds a missing or changed target and passes once written", () => 
   assert.match(readFileSync(join(root, STATION_OUT), "utf8"), /"station\.ok" => Some/);
   writeFileSync(join(root, VIEW), SAYS + `fn g() -> String { "core-views.new_chat" }\n`);
   assert.deepEqual(run({ targets: ["client-core"], check: true, root }), [
-    `${CLIENT_CORE_OUT} is out of date; run \`node scripts/gen-pion-i18n.mjs --client-core\``,
+    `${clientCorePartOut(clientCoreFileOf("core-views.new_chat"))} is out of date; run \`node scripts/gen-pion-i18n.mjs --client-core\``,
   ]);
 });
 
 test("the repository's catalogs are up to date, and the station's old entry point agrees", () => {
   execFileSync(process.execPath, [join(ROOT, "scripts/gen-pion-i18n.mjs"), "--check"], { stdio: "pipe" });
   execFileSync(process.execPath, [join(ROOT, "pion/station-main/scripts/gen-i18n.mjs"), "--check"], { stdio: "pipe" });
+});
+
+// A catalog of `n` made-up keys (`core-views.k<i>`, zero-padded) and `more`, each said by the view's source, as files
+// parted at `splits` (by default before k01000 and k02000).
+const SPLITS = ["core-views.k01000", "core-views.k02000"];
+function many(n: number, more: string[] = [], splits = SPLITS): { out: string; text: string }[] {
+  const made = Array.from({ length: n }, (_, i) => `core-views.k${String(i).padStart(5, "0")}`);
+  const keys = [...made, ...more];
+  const root = repo({ [VIEW]: `fn said() -> Array[String] {\n  [\n${keys.map((k) => `    "${k}",`).join("\n")}\n  ]\n}\n` }, (_lang, p) => {
+    for (const k of keys) part(p, "core-views")[k] = `words of ${k}`;
+  });
+  return generateClientCoreFiles(root, undefined, splits);
+}
+
+// (git's three-way merge of one file: [its text, whether it conflicted])
+function merge3(ours: string, base: string, theirs: string): [string, boolean] {
+  const dir = mkdtempSync(join(tmpdir(), "gen-pion-i18n-merge-"));
+  roots.push(dir);
+  const [o, b, t] = ["ours", "base", "theirs"].map((n) => join(dir, n));
+  writeFileSync(o!, ours);
+  writeFileSync(b!, base);
+  writeFileSync(t!, theirs);
+  const r = spawnSync("git", ["merge-file", "-p", o!, b!, t!], { encoding: "utf8" });
+  assert.ok(r.status !== null && r.status >= 0 && r.status < 128, r.stderr);
+  return [r.stdout, r.status !== 0];
+}
+
+test("a key's file is chosen by the key alone: adding one adds its line to its file and changes no other line", () => {
+  const before = many(3000);
+  const after = many(3000, ["core-views.k00700a"]);
+  const file = clientCorePartOut(clientCoreFileOf("core-views.k00700a", SPLITS));
+  assert.deepEqual(after.map((f) => f.out), before.map((f) => f.out));
+  for (const [i, f] of after.entries()) {
+    const was = before[i]!.text.split("\n");
+    const now = f.text.split("\n");
+    if (f.out !== file) {
+      assert.equal(f.text, before[i]!.text, `${f.out} changed`);
+      continue;
+    }
+    assert.equal(now.length, was.length + 1);
+    const at = now.findIndex((l) => l.startsWith('    "core-views.k00700a" => Some'));
+    assert.ok(at > 0);
+    assert.deepEqual([...now.slice(0, at), ...now.slice(at + 1)], was);
+  }
+  for (const f of before) assert.ok(f.text.split("\n").length < 1500, `${f.out} under check-structure.mjs's limit`);
+});
+
+test("a split is a key's range: a file holds the keys from its split, in order, and none of the next file's", () => {
+  assert.deepEqual(["core-views.k00999", "core-views.k01000", "core-views.k01000a", "core-views.k02000"].map((k) => clientCoreFileOf(k, SPLITS)), [1, 2, 2, 3]);
+  const keysOf = (f: { text: string }) => [...f.text.matchAll(/^ {4}"([^"]+)" => Some/gm)].map((m) => m[1]!);
+  const files = many(3000).slice(0, SPLITS.length + 1);
+  assert.deepEqual(keysOf(files[1]!), Array.from({ length: 1000 }, (_, i) => `core-views.k${String(1000 + i).padStart(5, "0")}`));
+  for (const f of files) assert.deepEqual(keysOf(f), [...keysOf(f)].sort());
+});
+
+test("two changes that each add a key, either side of a split or in one file, merge into what the merged catalog writes", () => {
+  const pairs: [string, string][] = [
+    ["core-views.k00000a", "core-views.k01998a"],
+    ["core-views.k00999a", "core-views.k01000a"],
+    ["core-views.k01500a", "core-views.k01502a"],
+  ];
+  const base = many(3000);
+  for (const [a, b] of pairs) {
+    const ours = many(3000, [a]);
+    const theirs = many(3000, [b]);
+    const both = many(3000, [a, b]);
+    for (const [i, f] of both.entries()) {
+      const [text, conflicted] = merge3(ours[i]!.text, base[i]!.text, theirs[i]!.text);
+      assert.ok(!conflicted, `${a} + ${b}: ${f.out} conflicts`);
+      assert.equal(text, f.text, `${a} + ${b}: ${f.out} merged is not what the merged catalog writes`);
+    }
+  }
+});
+
+test("a file that would hold more than its most keys fails, naming the splits to add to", () => {
+  assert.throws(() => many(CLIENT_CORE_KEYS_PER_FILE + 1, [], []), /would hold \d+ keys, more than 1400: add a split inside its keys to CLIENT_CORE_SPLITS/);
 });
