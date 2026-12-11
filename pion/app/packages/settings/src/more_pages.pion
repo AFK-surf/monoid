@@ -178,9 +178,44 @@ pub fn kept_ask(core : Core) -> Unit {
 }
 
 ///|
+/// What the chats the core said keep, summed once for each answer of it (kept_sums): their messages, the files opened
+/// in them, and where each is among them by its key (kept_chat_key). A device can keep tens of thousands of chats, and
+/// what reads these is made again as it is scrolled back to: a pass over them all each time held the page's frames.
+struct KeptSums {
+  messages : Double
+  opened : Double
+  at : collections::OrderedMap[String, Int]
+}
+
+///|
+/// `chats` summed (KeptSums), once for each array the core said: the last array's sums kept until another comes.
+fn kept_sums(chats : Array[codec::Json]) -> KeptSums {
+  match kept_sums_last.v {
+    Some((a, sums)) if physical_equal(a, chats) => return sums
+    _ => ()
+  }
+  let at : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let mut messages = 0.0
+  let mut opened = 0.0
+  for i, x in chats {
+    messages = messages + number(Some(x), "bytes")
+    opened = opened + files_bytes(items(Some(x), "files"))
+    // (the first of a key, as a search for it found)
+    let key = kept_chat_key(x)
+    if at.get(key) is None {
+      at.set(key, i)
+    }
+  }
+  let sums = KeptSums::{ messages: messages, opened: opened, at: at }
+  kept_sums_last.v = Some((chats, sums))
+  sums
+}
+
+///|
 /// All that is kept: the chats' (their messages and files), the files of no chat known and the drives' files.
 fn kept_total(chats : Array[codec::Json]) -> Double {
-  collections::arr_fold(chats, kept.drive.get() + files_bytes(kept.loose.get()), fn(s, x) { s + chat_bytes(x) })
+  let sums = kept_sums(chats)
+  kept.drive.get() + files_bytes(kept.loose.get()) + sums.messages + sums.opened
 }
 
 ///|
