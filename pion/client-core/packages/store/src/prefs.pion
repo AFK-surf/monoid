@@ -23,7 +23,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "screenBitrate" || f == "screenChroma444" || f == "screenGamepadMouse" || f == "screenHoldMenu" || f == "screenAutoFit" || f == "screenBrowserDesktop" ||
   f == "screenFps" || f == "screenCodec" || f == "screenMouse" || f == "screenKeyMap" || f == "screenKeepCtrl" || f == "driveViews" ||
   f == "filesTabs" || f == "remoteTabs" || f == "driveFavorites" ||
-  f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "workspaceOrder" || f == "workspaceWindows" || f == "resume" || f == "invite" || f == "badge" ||
+  f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "workspaceOrder" || f == "workspacePinned" || f == "workspaceWindows" || f == "resume" || f == "invite" || f == "badge" ||
   f == "badgeKinds" || f == "reader" || f == "lockNotice" || f == "monoidHintDismissed" || f == "monoidMixedDismissed" || f == "rail" ||
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
@@ -973,6 +973,18 @@ pub fn apply_prefs_patch(
       }
     }
     Some(_) => return Err("invalid:workspaceOrder")
+    None => ()
+  }
+  match prefs.get("workspacePinned") {
+    Some(base_codec::Json::Arr(ids)) => {
+      for i in 0..<ids.length() {
+        match ids[i] {
+          base_codec::Json::Str(_) => ()
+          _ => return Err("invalid:workspacePinned")
+        }
+      }
+    }
+    Some(_) => return Err("invalid:workspacePinned")
     None => ()
   }
   match prefs.get("workspaceWindows") {
