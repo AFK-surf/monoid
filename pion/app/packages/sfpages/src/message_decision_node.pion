@@ -913,7 +913,8 @@ fn chat_archived_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
   let key = here.station + ":" + here.session
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "" }
   let busy = fn() { composing.restoring.get(key).unwrap_or(false) }
-  let off = fn() { busy() || (here.view)().offline || src.read_only }
+  // The core can undo an archive that is still queued, as it does from the archive list.
+  let off = fn() { busy() || src.read_only }
   let failed = fn() { composing.restore_errors.get(key).unwrap_or("") }
   let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
   let line_h = fn(b : view::View) { sf::dmax(meta_line(b), sf::theme().items.mark) }
