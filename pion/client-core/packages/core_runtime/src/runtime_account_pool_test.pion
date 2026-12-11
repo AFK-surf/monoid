@@ -486,11 +486,11 @@ test "runtime: 8A R3 another account's /v1/me of someone else is never kept as i
   send(h, sess, "{\"id\":98,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-b\"}}")
   rgn_settle(h, sess)
   let newer = "{\"user\":{\"sub\":\"u-b\",\"name\":\"newer\"},\"workspaces\":[]}"
-  b_docs.set("me", newer)
-  match sess.pool.slot("u-b") {
-    Some(s) => s.db.invalidate_caches()
-    None => ()
+  let b_slot = match sess.pool.slot("u-b") {
+    Some(s) => s
+    None => panic("expected open u-b pool slot")
   }
+  rap_must(store::put_account_doc(b_slot.db, "me", newer) is sql::SqlResult::Ok(_), "write newer u-b me doc")
   rls_answer_as(h, IT_ORIGIN + "/v1/me", "acc-ref-b", 200, rap_me("u-b"))
   rgn_settle(h, sess)
   rap_must(b_docs.get("me") == Some(newer), "what was kept meanwhile stands")
@@ -575,8 +575,7 @@ test "runtime: 8A R4 an account signed out while its sign-in again is staged is 
   rap_must(b_docs.get("login_sessions").is_none(), "nothing of the old sign-in kept")
   rap_must(b.db.id == rap_db_id(sess, "u-b") && b.core.db.id == b.db.id && !b.db.is_closed(), "mounted on the pool's own handle")
   // its sign-ins read and kept on that handle, which stays open
-  b_docs.set("me", rap_me("u-b"))
-  b.db.invalidate_caches()
+  rap_must(store::put_account_doc(b.db, "me", rap_me("u-b")) is sql::SqlResult::Ok(_), "write u-b me doc on mounted handle")
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":97,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-b\"}}")
   rgn_settle(h, sess)

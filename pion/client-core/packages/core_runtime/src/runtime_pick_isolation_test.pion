@@ -822,9 +822,17 @@ test "runtime: pick lazy borrow scan, cross-call borrow/usual SQL cache, and inv
   send(h, sess, "{\"id\":304,\"unsubscribe\":true}")
   h.rt.advance(100)
   let _ = drain_and_emit(sess)
+  usual_reads.clear()
   send(h, sess, "{\"id\":3040,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
   rpi_flush(h, sess)
-  rpi_must(usual_reads.length() >= 1, "cold read after db.invalidate_caches queries SQLite (got " + usual_reads.length().to_string() + ")")
+  let cached_usual_after_cold = match sess.core.choose.usual_cache.get(usual_key) {
+    Some(Some(j)) => present::cj_string(j, "effort")
+    _ => None
+  }
+  rpi_must(
+    usual_reads.contains("choice:usual:claude-opus-5-5") && cached_usual_after_cold == Some("low"),
+    "cold read after db.invalidate_caches queries choice:usual:claude-opus-5-5 and repopulates effort=low (reads=" + usual_reads.length().to_string() + " effort=" + cached_usual_after_cold.unwrap_or("") + ")",
+  )
   tracing[0] = false
 
   // 5) Unreadable station_fit == 0 on sole lender st-4 suppresses borrowing.
@@ -843,7 +851,7 @@ test "runtime: pick lazy borrow scan, cross-call borrow/usual SQL cache, and inv
 
   // 6) Never-starred workspace (choice:liked deleted) still gathers liked models from readable stations including non-sharing ones.
   let _ = store::delete_workspace_pref(sess.core.db, IT_WS1, "choice:liked")
-  send(h, sess, "{\"id\":304,\"unsubscribe\":true}")
+  send(h, sess, "{\"id\":3040,\"unsubscribe\":true}")
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":306,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
   rpi_flush(h, sess)

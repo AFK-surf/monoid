@@ -561,6 +561,17 @@ export async function runViewWork3Scale(parityBin) {
   }
   assert.deepEqual(ratchetFail, [], `48/48 cross-scale ratchet failed:\n${ratchetFail.join("\n")}`);
 
+  // Tight upper-bound caps on the two `OVER_HELD` row deltas exposed by `#11785` (`db.row_caches`), preventing
+  // unbounded `s13.rows` growth while keeping the only-falls ratchet to remove both entries once eliminated.
+  assert.ok(
+    s13.results.card.rows - s11.results.card.rows <= 121,
+    `card held x3 row delta grew past cap 121: ${s11.results.card.rows} -> ${s13.results.card.rows} (delta=${s13.results.card.rows - s11.results.card.rows})`,
+  );
+  assert.ok(
+    s13.results.renamed.rows - s11.results.renamed.rows <= 134,
+    `renamed held x3 row delta grew past cap 134: ${s11.results.renamed.rows} -> ${s13.results.renamed.rows} (delta=${s13.results.renamed.rows - s11.results.renamed.rows})`,
+  );
+
   // O(1)-in-held scaling invariants: 3x held chats MUST NOT cause O(N) full `chat.json` payload rereads!
   assert.ok(
     s13.results.renamed.chatJsonRows <= s11.results.renamed.chatJsonRows,

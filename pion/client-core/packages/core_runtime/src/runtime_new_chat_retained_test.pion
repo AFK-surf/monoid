@@ -326,8 +326,7 @@ test "runtime: newChat asked again after the preset's name changed is made with 
   let first = show(2L)
   rnc_must(rnc_text(first, "presetName") == "Daily", "the preset's name: " + base_codec::json_stringify(first))
   // the preset renamed while the page is away
-  h.prefs.set(IT_WS1 + "\u{1}presetRecords", records("Weekly", 2))
-  sess.core.db.invalidate_caches()
+  rnc_must(store::put_workspace_pref(sess.core.db, IT_WS1, "presetRecords", records("Weekly", 2)) is sql::SqlResult::Ok(_), "write renamed presetRecords")
   sess.core.choose.touched = true
   rpi_flush(h, sess)
   let (answered, made) = rnc_ask(h, sess, 3L)
