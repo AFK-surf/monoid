@@ -250,6 +250,14 @@ test("static: the web out, the clouds told, as every put may have told them befo
   for (const name of Object.keys(PUTS)) assert.ok(!needsOf(jobBlock(pipeline, name)).includes("static"), `${name} waits for static`);
 });
 
+test("changelog: a round with no put tells the clouds once its changelog.json is up, as static told them before", () => {
+  const block = jobBlock(pipeline, "changelog");
+  assert.match(block, /^      id-token: write/m, "changelog may tell the clouds (release-told.sh's OIDC token)");
+  const put = block.lastIndexOf("run: sh scripts/changelog-put.sh");
+  const told = block.indexOf("run: sh scripts/release-told.sh https://app.still.fail");
+  assert.ok(put > 0 && told > put, "changelog tells the clouds after its last upload");
+});
+
 test("put-*: its part failed, cut or not built, its API not out, a branch or a cancelled run: not put", () => {
   for (const [name, p] of Object.entries(PUTS)) {
     for (const part of p.parts) for (const r of ["failure", "cancelled", "skipped"]) assert.equal(evalJob(name, { [part]: r }), false, `${name}: ${part} ${r}`);
