@@ -1,0 +1,104 @@
+**********************
+PowerShell transcript start
+Start time: 20261211051926
+Username: runnervm97w80\runneradmin
+RunAs User: runnervm97w80\runneradmin
+Configuration Name: 
+Machine: runnervm97w80 (Microsoft Windows NT 10.0.26100.0)
+Host Application: C:\Program Files\PowerShell\7\pwsh.dll -command . 'D:\a\_temp\e6a34933-8ab9-480c-ae90-946839dd6b64.ps1'
+Process ID: 6212
+PSVersion: 7.6.10
+PSEdition: Core
+GitCommitId: 7.6.10
+OS: Microsoft Windows 10.0.26100
+Platform: Win32NT
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1, 6.0, 7.0
+PSRemotingProtocolVersion: 2.4
+SerializationVersion: 1.1.0.1
+WSManStackVersion: 3.0
+**********************
+setup 14217 exit 0
+old app pid 9620 path C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta\releases\current\youdid.wtf.exe
+===== core_mode before
+want=pion
+pending=0
+pending_ver=
+fallback_ver=14217
+fallback_reason=crash
+notice_shown=1
+closing old app
+setup 14231 exited=True
+
+  Id Name       Path                                                                                       StartTime
+  -- ----       ----                                                                                       ---------
+6672 youdid.wtf C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta\releases\current\youdid.wtf.exe 12/11/2026 5:19:52 AM
+===== core_mode after
+want=pion
+pending=0
+pending_ver=
+fallback_ver=14217
+fallback_reason=crash
+notice_shown=1
+===== C:\Users\runneradmin\AppData\Local\fail.still.desktop.beta\logs\log-20261211-001.log
+2026-12-11 05:19:34.902 logs: begun, pid=9620
+2026-12-11 05:19:34.919 [core] this process runs the Hermes core
+2026-12-11 05:19:34.924 [core] started in Hermes (16612330 bytes of bytecode, C:\Users\<cut>\AppData\Local\Programs\stillfail-beta\releases\current\core.hbc), its files in C:\Users\<cut>\AppData\Roaming\youdid.wtf\core, cloud https://app.still.fail (beta)
+2026-12-11 05:19:35.306 HANG trigger=stall sealed=presented phase=startup page=Starting arranged=Large window=1028x780 active=311.9ms stall=114.5ms work=116.6ms busy=37% pieces=2 small=1/0.1ms lost=0 by: present 114.5ms on present/host 114.4ms, cpu 109.4ms
+2026-12-11 05:19:35.310 [core info] started in Hermes: shell 3.0 ms, script 358.5 ms, start 25.7 ms
+2026-12-11 05:19:35.344 theme: light
+2026-12-11 05:19:35.579 HANG trigger=stall sealed=presented phase=steady page=Sign in arranged=Large window=1028x780 active=234.9ms stall=129.8ms work=234.8ms busy=100% pieces=3 small=0/0ms lost=0 by: present 129.8ms on present/host 129.7ms, cpu 62.5ms | messages 77.5ms on tree structures 76.2ms, core topic accounts value 61ms, tree words measured 60ms, core topic prefs value 15.9ms, cpu 31.3ms
+2026-12-11 05:19:35.600 HANG trigger=late_frame sealed=presented phase=steady page=Sign in arranged=Large window=1028x780 active=0.4ms stall=0.4ms work=0.4ms busy=100% pieces=2 small=0/0ms lost=0 by: frame 0.4ms (tree=0.1 msgs=0 build=0.1 layout=0 paint=0.1 nodes=1 insts=194) on late_ms 163.4ms, gpu_ms 198.5ms | present 0ms
+2026-12-11 05:19:36.190 HANG trigger=late_frame sealed=presented phase=steady page=Sign in arranged=Large window=1028x780 active=0.5ms stall=0.5ms work=0.5ms busy=100% pieces=2 small=0/0ms lost=0 by: frame 0.5ms (tree=0.1 msgs=0 build=0.1 layout=0 paint=0.2 nodes=1 insts=194) on gpu_ms 135.9ms | present 0ms
+2026-12-11 05:19:50.915 logs: begun, pid=1068
+2026-12-11 05:19:51.178 HANG trigger=stall sealed=presented phase=startup page=Starting arranged=Large window=1028x780 active=172.9ms stall=141.5ms work=143.8ms busy=83% pieces=2 small=1/0.1ms lost=0 by: present 141.5ms on present/host 141.5ms, cpu 93.8ms
+2026-12-11 05:19:52.164 logs: begun, pid=6672
+2026-12-11 05:19:52.195 [core] this process runs the Hermes core
+2026-12-11 05:19:52.203 [core] started in Hermes (16612330 bytes of bytecode, C:\Users\<cut>\AppData\Local\Programs\stillfail-beta\releases\current\core.hbc), its files in C:\Users\<cut>\AppData\Roaming\youdid.wtf\core, cloud https://app.still.fail (beta)
+2026-12-11 05:19:52.421 HANG trigger=stall sealed=presented phase=startup page=Starting arranged=Large window=1028x780 active=159.4ms stall=128.2ms work=130.2ms busy=82% pieces=2 small=1/0.1ms lost=0 by: present 128.2ms on present/host 128.1ms, cpu 93.8ms
+2026-12-11 05:19:52.584 [core info] started in Hermes: shell 2.7 ms, script 376.0 ms, start 2.6 ms
+2026-12-11 05:19:52.624 theme: light
+2026-12-11 05:19:52.716 HANG trigger=stall sealed=presented phase=steady page=Sign in arranged=Large window=1028x780 active=92.4ms stall=64.9ms work=92.3ms busy=100% pieces=2 small=1/0.1ms lost=0 by: present 64.9ms on present/host 64.9ms, cpu 46.9ms
+2026-12-11 05:19:52.730 HANG trigger=late_frame sealed=presented phase=steady page=Sign in arranged=Large window=1028x780 active=14.5ms stall=0.5ms work=0.7ms busy=5% pieces=2 small=3/0.2ms lost=0 by: frame 0.5ms (tree=0.1 msgs=0 build=0.2 layout=0.1 paint=0.2 nodes=1 insts=194) on late_ms 90.6ms, gpu_ms 210.7ms | present 0.1ms
+2026-12-11 05:19:53.292 HANG trigger=late_frame sealed=presented phase=steady page=Sign in arranged=Large window=1028x780 active=0.5ms stall=0.5ms work=0.5ms busy=100% pieces=2 small=0/0ms lost=0 by: frame 0.5ms (tree=0.1 msgs=0 build=0.1 layout=0 paint=0.2 nodes=1 insts=194) on gpu_ms 76.9ms | present 0ms
+===== C:\Users\runneradmin\AppData\Local\fail.still.desktop.beta\updater\lkg.json
+{"build":14217,"updatedAt":1796966369}
+===== C:\Users\runneradmin\AppData\Local\fail.still.desktop.beta\updater\state.json
+{"schemaVersion":1,"phase":"idle","currentBuild":14217,"previousBuild":14217,"pendingBuild":0,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"","stagedSha256":"","backupPath":"","targetPath":"C:\\Users\\runneradmin\\AppData\\Local\\Programs\\stillfail-beta/releases/14231","badBuilds":[14231],"lastError":"trial process exited prematurely before health commit","updatedAt":1796966392}
+===== C:\Users\runneradmin\AppData\Local\fail.still.desktop.beta\updater\updater.log
+2026-12-11T05:19:29Z [pid=2328] stage-slot: initialized fresh slot build=14217
+2026-12-11T05:19:34Z [pid=2976] launch-slot: materialized build=14217 into current
+2026-12-11T05:19:34Z [pid=2976] launch-slot: launched build=14217 pid=9620
+2026-12-11T05:19:46Z [pid=8564] stage-slot: staged build=14231 path=C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta/releases/14231
+2026-12-11T05:19:50Z [pid=4116] launch-slot: materialized build=14231 into current
+2026-12-11T05:19:50Z [pid=4116] launch-slot: activating staged slot build=14231 nonce=f88b95ab4a7a4f71e04bb6e70c876003
+2026-12-11T05:19:50Z [pid=4116] launch-slot: launched build=14231 pid=1068
+2026-12-11T05:19:52Z [pid=4116] launch-slot: ROLLBACK build=14231 reason=trial process exited prematurely before health commit
+2026-12-11T05:19:52Z [pid=4116] launch-slot: materialized build=14217 into current
+2026-12-11T05:19:52Z [pid=4116] launch-slot: relaunched previous healthy slot build=14217 pid=6672
+===== Application event log
+
+TimeCreated : 12/11/2026 5:19:51 AM
+Message     : Faulting application name: youdid.wtf.exe, version: 0.1.14231.0, time stamp: 0x6b1b70a4
+              Faulting module name: youdid.wtf.exe, version: 0.1.14231.0, time stamp: 0x6b1b70a4
+              Exception code: 0xc0000005
+              Fault offset: 0x0000000000003ca6
+              Faulting process id: 0x42C
+              Faulting application start time: 0x1DD892F3F4651DE
+              Faulting application path: C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta\releases\current\youdid.wtf.exe
+              Faulting module path: C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta\releases\current\youdid.wtf.exe
+              Report Id: 4e478286-1801-4143-941c-0977e81fcf07
+              Faulting package full name: 
+              Faulting package-relative application ID:
+===== the new build's slot run again by hand (as a retried trial would)
+retry alive=False
+===== core_mode after retry
+want=pion
+pending=1
+pending_ver=14231
+fallback_ver=14217
+fallback_reason=crash
+notice_shown=1
+**********************
+PowerShell transcript end
+End time: 20261211052038
+**********************
