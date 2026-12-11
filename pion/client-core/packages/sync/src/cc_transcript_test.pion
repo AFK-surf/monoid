@@ -1035,3 +1035,105 @@ test "transcript: a session's detail a history batch brings keeps its threads, t
     _ => tr_must(false, "a value said")
   }
 }
+
+test "transcript span cache skips SQLite rescans across puts and backfills, isolates sessions, invalidates on cut/forget/direct SQL/drop/clear, and stays bounded" {
+  let rt = effect::Runtime::new()
+  let station = TrStation::new()
+  let (core, _sim) = tr_core(rt, station)
+  let st = tr_st()
+  let st2 = "s:other-span"
+  let item = fn(label : String) -> base_codec::Json {
+    base_codec::json_obj([("kind", base_codec::json_str("user")), ("text", base_codec::json_str(label))])
+  }
+  let page = fn(from : Int, count : Int) -> Array[(Int, base_codec::Json)] {
+    let out : Array[(Int, base_codec::Json)] = []
+    for i in 0..<count {
+      let idx = from + i
+      out.push((idx, item("m" + idx.to_string())))
+    }
+    out
+  }
+  // 1) Cold miss caches None; subsequent puts (latest page, backward Before pages, hole, overwrite, hole fill) keep span_reads == 1
+  tr_must(core.transcript_unbroken_low(st, "k1") == 0, "empty transcript unbroken low is 0")
+  tr_must(core.transcripts.span_reads == 1, "cold miss performs 1 SQLite span read")
+  tr_must(core.transcript_unbroken_low(st, "k1") == 0, "repeated empty read hits cache")
+  tr_must(core.transcripts.span_reads == 1, "repeated empty read does 0 SQLite span reads")
+
+  core.transcript_put_db(st, "k1", page(400, 200), None)
+  tr_must(core.transcript_unbroken_low(st, "k1") == 400, "after latest page 400..599 unbroken low is 400")
+  tr_must(core.transcripts.span_reads == 1, "putting latest page keeps span cached")
+
+  // Backward Before page 200..399
+  core.transcript_put_db(st, "k1", page(200, 200), None)
+  tr_must(core.transcript_unbroken_low(st, "k1") == 200, "after Before page 200..399 unbroken low is 200")
+  tr_must(core.transcripts.span_reads == 1, "Before backfill keeps span cached")
+
+  // Disjoint earlier page 0..99 leaves hole 100..199
+  core.transcript_put_db(st, "k1", page(0, 100), None)
+  tr_must(core.transcript_unbroken_low(st, "k1") == 200, "hole at 100..199 keeps unbroken low at 200")
+  tr_must(core.transcripts.span_reads == 1, "disjoint page keeps span cached")
+
+  // Overwriting existing index (identical and modified) does not inflate count or trigger SQLite span read
+  core.transcript_put_db(st, "k1", [(599, item("m599")), (598, item("m598-edited"))], None)
+  tr_must(core.transcript_unbroken_low(st, "k1") == 200, "overwrite keeps unbroken low at 200")
+  tr_must(core.transcripts.span_reads == 1, "overwrite keeps span cached")
+
+  // Filling the hole 100..199 restores unbroken span 0..599 (count == 600)
+  core.transcript_put_db(st, "k1", page(100, 100), None)
+  tr_must(core.transcript_unbroken_low(st, "k1") == 0, "filling hole restores unbroken low to 0")
+  tr_must(core.transcripts.span_reads == 1, "filling hole keeps span cached")
+  tr_must(core.transcript_span_cached(st, "k1") == store::transcript_span(core.db, st, "k1"), "cached span matches SQLite exactly")
+
+  // 2) Writing another session k2 must not invalidate k1's cached span
+  core.transcript_put_db(st, "k2", page(10, 5), None)
+  tr_must(core.transcript_unbroken_low(st, "k1") == 0, "k1 stays valid after k2 write")
+  tr_must(core.transcripts.span_reads == 1, "writing k2 does not invalidate k1 span cache")
+  tr_must(core.transcript_unbroken_low(st, "k2") == 10, "k2 cold read returns 10")
+  tr_must(core.transcripts.span_reads == 2, "k2 cold read increments span_reads to 2")
+
+  // 3) cut_after invalidates k1 and recomputes from SQLite, without invalidating k2
+  core.transcript_put_db(st, "k1", [], Some(299))
+  tr_must(core.transcript_unbroken_low(st, "k2") == 10, "k2 stays cached after k1 cut_after")
+  tr_must(core.transcripts.span_reads == 2, "k1 cut_after does not invalidate k2")
+  tr_must(core.transcript_unbroken_low(st, "k1") == 0, "k1 recomputed after cut_after")
+  tr_must(core.transcripts.span_reads == 3, "cut_after triggers 1 SQLite span read for k1")
+  tr_must(core.transcript_span_cached(st, "k1") == Some((0, 299, 300)), "k1 span reflects cut_after=299")
+
+  // 4) transcript_forget_db invalidates k1
+  core.transcript_forget_db(st, "k1")
+  tr_must(core.transcript_unbroken_low(st, "k1") == 0, "forgotten k1 has unbroken low 0")
+  tr_must(core.transcripts.span_reads == 4, "transcript_forget_db invalidates k1 span cache")
+  tr_must(core.transcript_span_cached(st, "k1").is_none(), "forgotten k1 span is None")
+
+  // 5) Direct store::transcript_put bypassing ClientCore invalidates via transcript_table_gen
+  let _ = store::transcript_put(core.db, st, "k1", [(5, item("direct-5")), (6, item("direct-6"))], None)
+  tr_must(core.transcript_unbroken_low(st, "k1") == 5, "direct SQL write visible after transcript_table_gen bump")
+  tr_must(core.transcripts.span_reads == 5, "direct SQL write invalidates span cache")
+
+  // 6) drop_stations drops only dropped stations' spans; clear drops all
+  let _ = store::transcript_put(core.db, st2, "other", [(3, item("o3"))], None)
+  tr_must(core.transcript_unbroken_low(st2, "other") == 3, "st2 cold read returns 3")
+  tr_must(core.transcripts.span_reads == 6, "st2 cold read increments span_reads to 6")
+  core.transcripts.drop_stations([st])
+  tr_must(core.transcript_unbroken_low(st2, "other") == 3, "st2 stays cached after dropping st")
+  tr_must(core.transcripts.span_reads == 6, "dropping st does not invalidate st2")
+  tr_must(core.transcript_unbroken_low(st, "k1") == 5, "st k1 recomputes after drop_stations")
+  tr_must(core.transcripts.span_reads == 7, "drop_stations invalidates st spans")
+
+  core.transcripts.clear()
+  tr_must(core.transcripts.spans.length() == 0, "clear empties span cache")
+  tr_must(core.transcript_unbroken_low(st2, "other") == 3, "st2 recomputes after clear")
+  tr_must(core.transcripts.span_reads == 8, "clear invalidates all spans")
+
+  // 7) Bounded LRU cap (SPAN_CACHE_LIMIT = 256): hot k1 survives while untouched k2 is evicted
+  let _ = core.transcript_unbroken_low(st, "k2")
+  let _ = core.transcript_unbroken_low(st, "k1")
+  for i in 0..<260 {
+    let _ = core.transcript_unbroken_low(st, "k1")
+    let _ = core.transcript_unbroken_low(st, "bg-" + i.to_string())
+  }
+  tr_must(core.transcripts.spans.length() <= 256, "span cache stays bounded to 256, got " + core.transcripts.spans.length().to_string())
+  tr_must(core.transcripts.spans.get(tk(st, "k1")).is_some(), "hot k1 survives LRU eviction")
+  tr_must(core.transcripts.spans.get(tk(st, "k2")).is_none(), "untouched k2 is evicted past 256 limit")
+  core.stop()
+}

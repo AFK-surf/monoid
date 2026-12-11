@@ -710,6 +710,7 @@ fn ClientCore::transcript_keep_part(self : ClientCore, b : Option[sql::Budget]) 
     None => None
   }
   self.transcripts.timelines.remove(k)
+  self.transcripts.spans.remove(k)
   self.transcript_room_evicted_loaded()
   self.transcripts.room.evicted.set(k, true)
   self.transcripts.room.gone.push(k)
