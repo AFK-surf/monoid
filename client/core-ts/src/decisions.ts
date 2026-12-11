@@ -12,7 +12,6 @@ type J = any;
 const arr = (v: unknown): J[] => arrU(v) ?? [];
 const get = (v: unknown, k: string): J => getU(v, k);
 const trimmed = (v: unknown): string | null => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
-const lines = (text: string): string[] => text.split("\n").map((l) => l.replace(/\r$/, "").trim());
 
 /// Which of the station's own approval cards `card` is (an MCP server change, a station's retirement, moving all of a
 /// station), or null: their options are the station's words, said again here in the viewer's language.
@@ -472,7 +471,10 @@ export function line(text: string): string {
 }
 
 function firstLine(text: string): string {
-  const first = lines(text).find((l) => l !== "") ?? "";
+  // Choose the source line before removing marks. An empty heading or list item still needs its trailing space.
+  const start = text.trimStart();
+  const end = start.indexOf("\n");
+  const first = (end < 0 ? start : start.slice(0, end)).replace(/\r$/, "");
   return format.cleanText(format.plainText(first));
 }
 

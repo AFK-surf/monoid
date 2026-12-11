@@ -97,13 +97,22 @@ pub fn is_led_subchat(row : base_codec::Json) -> Bool {
 
 /// `firstLine`: use the same plain text as a message preview, on the first nonblank line only.
 fn decision_first_line(text : String, lang : String) -> String {
-  for line in text.split("\n") {
-    let first = line.trim()
-    if first.length() > 0 {
-      return plain_text_preview(first, lang=lang)
-    }
+  let raw = text.to_bytes()
+  let n = raw.length()
+  let mut start = 0
+  while start < n {
+    let (cp, next) = jc_decode_utf8_at(raw, start, n)
+    if !jc_is_space(cp) { break }
+    start = next
   }
-  ""
+  if start == n { return "" }
+  // Keep trailing spaces for Markdown, even if that leaves an empty heading or list item.
+  let mut end = start
+  while end < n && text.code_unit_at(end) != 10 {
+    end += 1
+  }
+  if text.code_unit_at(end - 1) == 13 { end -= 1 }
+  plain_text_preview(text.slice(start, end), lang=lang)
 }
 
 /// `line`: a card's line as a list says it (待处理 · …).
