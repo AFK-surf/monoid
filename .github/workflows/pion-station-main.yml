@@ -370,7 +370,7 @@ jobs:
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           deadline="@$((JOB_END - 15))"
           rc=0
-          shards=2
+          shards=4
           (
             set -o pipefail
             hub_rig_bin="$RUNNER_TEMP/hub-rig-linux-x64"
