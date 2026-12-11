@@ -48,8 +48,8 @@ inventory, "not here yet" list or wave's progress.
   not written) is ended at a handover. A runner's output is acknowledged only once whole lines were taken in, so the
   next process reads on from a line's start. A runner left by another process is taken up only where it runs as the
   session would now (`runner_identity.pion`).
-- Stopping, the host removes from `<data>/run` only its own (`leave_run`), never ports.json (a taker writes it
-  first) nor mcp.json (the port agents still running know, rebound by the next launcher).
+- Stopping, the host removes from `<data>/run` only its own (`leave_run`), under a launcher never ports.json (a taker
+  writes it first) nor mcp.json (the port agents still running know, rebound by the next launcher).
 
 ## Members and peers
 
