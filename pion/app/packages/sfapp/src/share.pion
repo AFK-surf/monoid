@@ -79,6 +79,7 @@ struct ShareIn {
   searching : signals::Signal[Bool]
   choosing : signals::Signal[Bool]
   opening : signals::Signal[Option[(String, String)]]
+  request : signals::Ref[Int]
   error : signals::Signal[String]
   query : signals::Signal[String]
   find : ui::Field
@@ -380,6 +381,8 @@ fn share_open(src : sfbase::Source, scope_ : String, station : String, id : Opti
     })
     return
   }
+  share_in.request.v += 1
+  let request = share_in.request.v
   share_in.opening.set(Some((station, id.unwrap_or(""))))
   share_in.error.set("")
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(scope_)), ("source", codec::Json::String(source)), ("station", codec::Json::String(station))])
@@ -392,10 +395,11 @@ fn share_open(src : sfbase::Source, scope_ : String, station : String, id : Opti
     Option::None => ()
   }
   (src.call)("shareIn.open", codec::Json::Object(params), fn(r) {
-    share_in.opening.set(Option::None)
-    if share_in.shared.get() is Option::None || share_sinking.v {
+    if request != share_in.request.v || share_in.opening.get() is Option::None ||
+    !share_in.raised.get() || (!share_inline() && sheet_host.kind != .ShareSheet) {
       return
     }
+    share_in.opening.set(Option::None)
     match r {
       Ok(a) => {
         let key = settings::text(Some(a), "key")
