@@ -332,6 +332,9 @@ export type Request = {
   /// The station offers sharing its grant with the owner's other chats on that station (the item's listing says
   /// `mine`, its vault personal, the chat its owner's alone): approved so with `Grant.mine`.
   mine?: true;
+  /// As `mine`, its item's listing not saying `mine` yet: `approve` with `mine` shares the item first (written with
+  /// `listing.mine`), then signs the grant.
+  mineAsk?: true;
   /// Granted by the station reusing the grant of this request (one its owner approved with `mine`): no card.
   reused?: string;
 };
