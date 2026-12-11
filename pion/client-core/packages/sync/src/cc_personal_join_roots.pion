@@ -62,11 +62,6 @@ fn personal_join_roots_json(r : PersonalJoinRoots) -> base_codec::Json {
   base_codec::json_obj([("v", base_codec::json_num(1.0)), ("key", base_codec::json_str(r.key)), ("device", base_codec::json_str(r.device)), ("roots", base_codec::json_arr(xs))])
 }
 
-/// This device's clock, in whole seconds, as the TypeScript core reads it (`Math.floor(nowMs / 1000)`).
-fn ClientCore::personal_now_secs(self : ClientCore) -> Double {
-  (self.rt.now().to_double() / 1000.0).floor()
-}
-
 /// What the load read of the roots said (`#load`'s): taken where nothing is pinned, else let go of on the disk.
 fn ClientCore::personal_take_join_roots(self : ClientCore, sub : String, r : Result[Option[base_codec::Json], String]) -> Unit {
   let kept = match r {
