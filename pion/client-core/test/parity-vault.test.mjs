@@ -929,9 +929,9 @@ test("views/vault.ts and decisions.ts: one approval shared by its owner's chats 
   const condOf = (line) => line.slice(line.indexOf("if (") + 4, line.lastIndexOf(") return yield*"));
   const asked = condOf(take("      if (mine && (!mineOffered(", "with a timeout\"));"));
   const own = condOf(take("      if (mine && (v.scope === \"workspace\"", "of the approver's own\"));"));
-  // (the third: an item whose own listing does not say `mine` is shared first, so it is the condition of that step)
-  const sharing = take("      if (mine && item.listing?.mine !== true) {", "{");
-  const listed = sharing.slice(sharing.indexOf("if (") + 4, sharing.lastIndexOf(") {"));
+  // (the third: whether the item's own listing already says `mine`, so it does not need to be shared first)
+  const alreadyLine = take("        const already = item.listing?.mine", ";");
+  const listed = alreadyLine.slice(alreadyLine.indexOf("= ") + 2, -1);
   const src = [
     "const PLAIN = \"plain\";",
     take("const KINDS =", ";\n"),
@@ -941,10 +941,10 @@ test("views/vault.ts and decisions.ts: one approval shared by its owner's chats 
     take("function mineOffered(", "\n}\n"),
     `function mineRefused(mine, asked, scope, timeoutValue) { return ${asked}; }`,
     `function mineNotOwn(mine, v, who, r) { return ${own}; }`,
-    `function mineUnlisted(mine, item) { return ${listed}; }`,
+    `function mineListed(item) { return ${listed}; }`,
   ].join("\n");
   class CoreError { constructor(code, message) { this.code = code; this.message = message; } static invalid(m) { return new CoreError("invalid_params", m); } }
-  const js = `${module.stripTypeScriptTypes(`type J = any; type Listing = any; type Request = any;\n${src}\n`)}\nreturn { listingOf, mineOffered, mineRefused, mineNotOwn, mineUnlisted };`;
+  const js = `${module.stripTypeScriptTypes(`type J = any; type Listing = any; type Request = any;\n${src}\n`)}\nreturn { listingOf, mineOffered, mineRefused, mineNotOwn, mineListed };`;
   const ts = new Function("CoreError", "t", "isObject", "arr", "SCOPES", js)(
     CoreError,
     (k, p) => (p ? `${k} ${JSON.stringify(p)}` : k),
@@ -993,7 +993,7 @@ test("views/vault.ts and decisions.ts: one approval shared by its owner's chats 
   // The item's own listing, as this device verified it: shared only where it says `mine` exactly true.
   for (const found of [{ id: "i_1" }, { id: "i_1", listing: { name: "gh" } }, { id: "i_1", listing: { name: "gh", mine: true } }, { id: "i_1", listing: { name: "gh", mine: false } },
     { id: "i_1", listing: { name: "gh", mine: "true" } }, { id: "i_1", listing: { name: "gh", mine: 1 } }, { id: "i_1", listing: null }, { id: "i_1", mine: true }]) {
-    assert.equal(await rpc.ok("vc.mineListed", { item: found }), !ts.mineUnlisted(true, found), `listed ${JSON.stringify(found)}`);
+    assert.equal(await rpc.ok("vc.mineListed", { item: found }), ts.mineListed(found), `listed ${JSON.stringify(found)}`);
     n++;
   }
   // The card: `mine` passes on only for a use, as `cardShown`'s `vaultAsk` says it.
