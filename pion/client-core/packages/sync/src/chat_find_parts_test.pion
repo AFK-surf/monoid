@@ -149,6 +149,29 @@ test "chat_find parts: typing z, zz, zzz walks the table for the last alone; a m
   core.stop()
 }
 
+test "chat_find parts: two concurrent active queries in the same scope both finish without cancelling each other" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cfp_core(rt, s, "acct-parts-concurrent", 3000)
+  let a0 = cfp_wire(core, cfp_menu(91, "zzz"))
+  let b0 = cfp_wire(core, cfp_menu(92, "yyy"))
+  cf_must(a0.contains("\"reading\":true") && b0.contains("\"reading\":true"), "both begin partial: a=" + a0 + " b=" + b0)
+  cf_must(core.station_searches.find_walks.length() == 2, "both walks stay active: " + core.station_searches.find_walks.length().to_string())
+  let _ = core.drain_pending_wire_events()
+  let mut steps = 0
+  while core.chat_find_turn() && steps < 200 { steps += 1 }
+  cf_must(core.station_searches.find_walks.length() == 0, "both walks finished")
+  let mut told_a : Array[String] = []
+  let mut told_b : Array[String] = []
+  for pair in core.drain_pending_wire_events() {
+    if pair.0.contains("\"id\":91,") { told_a.push(pair.0) }
+    if pair.0.contains("\"id\":92,") { told_b.push(pair.0) }
+  }
+  cf_must(told_a.length() > 0 && !told_a[told_a.length() - 1].contains("\"reading\":true"), "first active query finished: " + told_a.join(" | "))
+  cf_must(told_b.length() > 0 && !told_b[told_b.length() - 1].contains("\"reading\":true"), "second active query finished: " + told_b.join(" | "))
+  core.stop()
+}
+
 test "chat_find parts: a walk turn's SQLite steps stay bounded when many chats share one last_active" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)

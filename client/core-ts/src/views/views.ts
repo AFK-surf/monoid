@@ -1878,10 +1878,11 @@ export class Views implements Owner {
       (r) => untracked(() => makeChatFindRow(r)),
       () => {
         for (const v of this.#views.values()) {
-          if (v.topic.topic === "search" || v.topic.topic === "chatSearch" || v.topic.topic === "shareIn") {
+          if (v.topic.topic === "search" || v.topic.topic === "chatSearch") {
             this.#core.store.invalidate(v.topic);
           }
         }
+        this.#core.store.invalidateAll((t) => t.topic === "shareIn");
       },
     );
   }
@@ -7293,7 +7294,9 @@ export class Views implements Owner {
     const found = words.length === 0
       ? this.#core.data.chatFindRecent(list.map((s) => s.address), "", leaveOut, limit, [])
       : this.#core.data.chatFindRanked(list, words, "", limit, false, [], CHAT_FIND_LED | CHAT_FIND_HIDDEN | CHAT_FIND_ORIGIN | CHAT_FIND_OUTSIDE);
-    return this.#hitsToRows(list, found.hits).filter((r) => (r.origin === undefined || r.origin === null) && r.pending !== true && (typeof r.outside !== "string" || r.outside === ""));
+    const rows = this.#hitsToRows(list, found.hits).filter((r) => (r.origin === undefined || r.origin === null) && r.pending !== true && (typeof r.outside !== "string" || r.outside === ""));
+    if (rows.length === 0 && found.reading) return null;
+    return rows;
   }
 
   /// One open chat for `shareIn` (`kept` or `shareIn.open`), resolved by `(station, id)` via `chatFindByIds`.

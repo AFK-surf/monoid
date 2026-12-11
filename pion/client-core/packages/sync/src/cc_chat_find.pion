@@ -268,7 +268,7 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
       self.chat_find_made(made_all, gone_all, more)
       if !more && self.station_searches.find_owed {
         self.station_searches.find_owed = false
-        self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "search" || t.name == "chatSearch" })
+        self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "search" || t.name == "chatSearch" || t.name == "shareIn" })
       }
       store::MaintStepped::More(more)
     }
@@ -407,15 +407,16 @@ fn ClientCore::chat_find_walk_on(self : ClientCore, w : ChatFindWalk, whole : Bo
   sql::SqlResult::Ok(w.part >= w.parts.length())
 }
 
-/// The rows search `asked` (of the place `slot` says: what it asked but its words) takes of each of `w`'s parts, and
-/// whether walked whole, as of when the walk began. A page's search walks at most `CHAT_FIND_WALK_PARTS` parts now,
-/// the rest in the turns after (`chat_find_walk_turn`), taking the place of a walk of the same place asked before; a
-/// walk walked since whose rows moved as `takes` reads them (`chat_find_moved`) is walked again. One asked by no page
-/// (a call's) is walked whole now.
-fn ClientCore::chat_find_parts(self : ClientCore, slot : String, w : ChatFindWalk, takes : (store::ChatFindMade) -> Bool) -> sql::SqlResult[(Bool, ChatFindWalk)] {
+/// The rows search `w.asked` takes of each of `w`'s parts, and whether walked whole, as of when the walk began. A
+/// page's search walks at most `CHAT_FIND_WALK_PARTS` parts now, the rest in the turns after (`chat_find_walk_turn`),
+/// keyed by the full query identity `w.asked` so concurrent active queries in different windows never cancel each other
+/// while unsubscribed walks are pruned at once. A walk walked since whose rows moved as `takes` reads them
+/// (`chat_find_moved`) is walked again. One asked by no page (a call's) is walked whole now.
+fn ClientCore::chat_find_parts(self : ClientCore, w : ChatFindWalk, takes : (store::ChatFindMade) -> Bool) -> sql::SqlResult[(Bool, ChatFindWalk)] {
   let s = self.station_searches
-  match s.find_walks.get(slot) {
-    Some(was) if was.asked == w.asked => {
+  let key = w.asked
+  match s.find_walks.get(key) {
+    Some(was) => {
       if was.part < was.parts.length() {
         match s.find_asker {
           Some(asker) => {
@@ -428,7 +429,7 @@ fn ClientCore::chat_find_parts(self : ClientCore, slot : String, w : ChatFindWal
         s.find_partial = true
         return sql::SqlResult::Ok((false, was))
       }
-      s.find_walks.remove(slot)
+      s.find_walks.remove(key)
       let rows : Array[store::ChatFound] = []
       for f in was.found {
         for r in f { rows.push(r) }
@@ -437,7 +438,7 @@ fn ClientCore::chat_find_parts(self : ClientCore, slot : String, w : ChatFindWal
         return sql::SqlResult::Ok((true, was))
       }
     }
-    _ => ()
+    None => ()
   }
   match s.find_asker {
     None => {
@@ -447,14 +448,23 @@ fn ClientCore::chat_find_parts(self : ClientCore, slot : String, w : ChatFindWal
       }
     }
     Some(asker) => {
-      s.find_walks.remove(slot)
+      for k in s.find_walks.keys() {
+        match s.find_walks.get(k) {
+          Some(old) => {
+            let mut alive = false
+            for a in old.askers { if (a.held)() { alive = true } }
+            if !alive { s.find_walks.remove(k) }
+          }
+          None => ()
+        }
+      }
       let walk = w
       walk.askers.push(asker)
       match self.chat_find_walk_on(walk, false) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
         sql::SqlResult::Ok(true) => sql::SqlResult::Ok((true, walk))
         sql::SqlResult::Ok(false) => {
-          s.find_walks.set(slot, walk)
+          s.find_walks.set(key, walk)
           s.find_partial = true
           sql::SqlResult::Ok((false, walk))
         }
@@ -752,7 +762,7 @@ fn ClientCore::chat_find_ranked(
     asked, self.station_searches.find_gen, key, stations, words, exclude, leave_out, names, "",
     [store::ChatFindWhich::Titled, store::ChatFindWhich::Rest], [most, most],
   )
-  let (walked, w) = match self.chat_find_parts(chat_find_asked(place), walk, takes) {
+  let (walked, w) = match self.chat_find_parts(walk, takes) {
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(e) => return Some(sql::SqlResult::Err(e))
   }
@@ -876,7 +886,7 @@ fn ClientCore::chat_find_outside(
     [store::ChatFindWhich::TitledShared(true), store::ChatFindWhich::TitledShared(false)],
     [limit + pool_of(true, []).length(), limit + pool_of(false, []).length()],
   )
-  let (walked, w) = match self.chat_find_parts(chat_find_asked(place), walk, takes) {
+  let (walked, w) = match self.chat_find_parts(walk, takes) {
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(e) => return Some(sql::SqlResult::Err(e))
   }

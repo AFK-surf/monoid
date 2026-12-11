@@ -346,6 +346,15 @@ export class ChatFindState {
   #filled = false;
   owed = false;
 
+  reset(): void {
+    this.#filled = false;
+    this.#gen = 0;
+    this.#log = [];
+    this.#kept.clear();
+    this.#keptOrder = [];
+    this.owed = false;
+  }
+
   #note(station: string, id: string, made: ChatFindMade | null): void {
     this.#gen++;
     if (this.#log.length >= CHAT_FIND_LOG) {

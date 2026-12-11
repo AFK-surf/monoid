@@ -187,7 +187,7 @@ export class ShareIn implements Owner {
     }
     const rest = found.filter((r) => k === undefined || r.station !== k.station || r.id !== k.id);
     // (each whole, as the list's rows were before they were what a row draws: views.ts wholeFor)
-    const kMatches = k !== undefined && found.some((r) => r.station === k!.station && r.id === k!.id);
+    const kMatches = k !== undefined && (query.trim() === "" || found.some((r) => r.station === k!.station && r.id === k!.id));
     view.items = (kMatches ? [k, ...rest] : rest).slice(0, LISTED).map((r) => this.#inner.views?.wholeFor(r) ?? r);
     if (k !== undefined) view.kept = { station: k.station, id: k.id, text: site !== null ? t("core-logic.shareIn.kept", { site }) : t("core-logic.shareIn.kept_text") };
     if (stations.length === 0 && all.length === 0) view.note = t("core-logic.shareIn.none");

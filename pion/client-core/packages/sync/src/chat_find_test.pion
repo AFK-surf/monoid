@@ -478,3 +478,36 @@ test "chat_find: batch lookup by ids and links, and shareIn origin/outside flags
   cf_must(!saw_origin && !saw_outside && recent.length() == 14, "shareIn flags leave out origin and outside: len=" + recent.length().to_string())
   core.stop()
 }
+
+test "chat_find: shareIn shows loading during initial backfill and refreshes automatically when chat.find finishes" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, s, "acct-find-share-in-backfill")
+  core.set_viewer("lin@example.com", sub="s1", role="owner")
+  let _ = core.commit_cloud_me(mt_make_me("s1", "lin@example.com", [(CF_WS, "W", "owner")]), req_seq=1L)
+  let _ = store::upsert_workspace(
+    core.db,
+    CF_WS,
+    "{\"id\":\"" + CF_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"maple\",\"name\":\"Maple\",\"online\":true}]}",
+    confirmed=Some(1000L),
+  )
+  let st = CF_WS + "/maple"
+  let _ = core.db.exec("BEGIN")
+  for n in 0..<20 {
+    cf_put(core, st, n, n)
+  }
+  let _ = core.db.exec("COMMIT")
+  // Simulate upgrading an older DB whose `chat_find` table has not been backfilled yet.
+  let _ = core.db.exec("DELETE FROM chat_find")
+  let _ = core.db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '')", params=[base_codec::json_str(store::CHAT_FIND_FILL)])
+  core.station_searches.find_filled = false
+  core.station_searches.find_owed = false
+  let sub = "{\"id\":77,\"subscribe\":{\"topic\":\"shareIn\",\"scope\":\"" + CF_WS + "\",\"source\":\"https://example.com/a\",\"query\":\"\"}}"
+  let first = cfp_wire(core, sub)
+  cf_must(first.contains("\"loading\":true"), "shareIn reports loading while chat_find is empty and backfilling: " + first)
+  let _ = core.drain_pending_wire_events()
+  let _ = core.maint_run()
+  let pushed = cfp_told(core, 77).join("\n")
+  cf_must(pushed.contains("\"loading\":false") && pushed.contains("\"id\":\"c-"), "shareIn refreshes automatically once chat.find finishes: " + pushed)
+  core.stop()
+}

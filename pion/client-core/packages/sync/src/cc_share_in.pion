@@ -45,6 +45,9 @@ fn ClientCore::share_in_rows(self : ClientCore, scope_ws : String, words : Array
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(_) => return None
   }
+  if hits.length() == 0 && self.chat_find_reading() {
+    return None
+  }
   let out : Array[(base_codec::Json, base_codec::Json)] = []
   for h in hits {
     let doc = search_decode(h.json)
