@@ -167,7 +167,7 @@ fn sched_route_station(cfg : base_codec::Json, here : String) -> base_codec::Jso
 fn sched_route_world(station : base_codec::Json, here : String, raw : Array[base_codec::Json], candidates : Array[station_drivers::Profile], runtime : String, model : Option[String], strict : Bool, signals : station_drivers::PoolSignals, down : Map[String,Bool], circuits~ : Map[String,AccountCircuit] = Map::new()) -> (Array[station_drivers::Profile],form::Json) {
   let mut serving : Array[station_drivers::Profile] = []
   for p in candidates { if station_drivers::profile_serves_model(p,model) { serving.push(p) } }
-  if serving.length() == 0 && !strict { for p in candidates { if !station_drivers::profile_refuses_model(p,model) { serving.push(p) } } }
+  if serving.length() == 0 && !strict { for p in candidates { if (p.allowed_models is None) && !station_drivers::profile_refuses_model(p,model) { serving.push(p) } } }
   let accounts : Array[base_codec::Json] = []
   for p in serving {
     for entry in raw {

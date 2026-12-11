@@ -1,6 +1,6 @@
 // The account's model panel reads one catalog page at a time. Model IDs stay the same as their enabled state changes.
 import * as present from "../present.ts";
-import { modelNames } from "../profile-model-edits.ts";
+import { exactModelKey, modelNames } from "../profile-model-edits.ts";
 import * as model from "../shapes/model.ts";
 import { get, isObject, toJsonBytes, utf8 } from "../util.ts";
 
@@ -10,7 +10,9 @@ type Row = { id: string; name: string; maker: string; series: string; named: boo
 export function profileModelsPage(raw: unknown, overview: unknown, cursor: number) {
   const profile = present.profile(raw);
   const makers = get(overview, "modelMakers");
-  const from = (v: unknown) => new Set(modelNames(v).map(model.key));
+  const allowlist = profile.modelPolicy === "allowlist";
+  const keyOf = allowlist ? exactModelKey : model.key;
+  const from = (v: unknown) => new Set(modelNames(v).map(keyOf));
   const named = from(profile.named);
   const added = from(profile.added);
   const disabled = from(profile.disabledModels);
@@ -20,7 +22,7 @@ export function profileModelsPage(raw: unknown, overview: unknown, cursor: numbe
   let enabledCount = 0;
   // Prefer the spelling reported by discovery so a toggle cannot change a row's ID or move it to another page.
   for (const id of [...modelNames(get(profile.check, "models")), ...modelNames(profile.named), ...modelNames(profile.available)]) {
-    const key = model.key(id);
+    const key = keyOf(id);
     if (!catalog.has(key) && (available.has(key) || named.has(key))) {
       catalog.set(key, id);
       if (cursor === 0 && !disabled.has(key)) enabledCount++;
@@ -38,7 +40,7 @@ export function profileModelsPage(raw: unknown, overview: unknown, cursor: numbe
         index++;
         continue;
       }
-      const key = model.key(id);
+      const key = keyOf(id);
       const said = get(makers, id) ?? get(makers, model.devinFusionLead(id) ?? id);
       const row: Row = {
         id, name: model.name(id), maker: String(get(present.maker(id, said), "id") ?? ""), series: group.name,
@@ -61,6 +63,8 @@ export function profileModelsPage(raw: unknown, overview: unknown, cursor: numbe
     ...(cursor === 0 ? { enabledCount, totalCount: catalog.size } : {}),
     ...(nextCursor === undefined ? {} : { nextCursor }),
     hasMore: nextCursor !== undefined,
+    ...(get(overview, "profileModelPolicy") === true ? { profileModelPolicy: true } : {}),
+    ...(allowlist ? { modelPolicy: "allowlist" } : {}),
     profileModelDelta: get(overview, "profileModelDelta") === true,
     profileDisabledModels: get(overview, "profileDisabledModels") === true,
     modelsReading: profile.modelsReading === true,

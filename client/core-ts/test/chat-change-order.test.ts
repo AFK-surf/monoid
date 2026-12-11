@@ -469,3 +469,57 @@ test("an old station receives a compatible replacement up to 200 models and no o
     await core.close();
   }
 });
+
+test("allowlist edits show concrete IDs while a write is held", async () => {
+  const first = Deferred.makeUnsafe<void>();
+  const own = "openai/shared-model";
+  const other = "groq/shared-model";
+  const sent: unknown[] = [];
+  let held = false;
+  const overview = {
+    ...(base()["GET /overview"] as Record<string, unknown>),
+    profileModelPolicy: true,
+    profileModelDelta: true,
+    profiles: [{ id: "p1", runtime: "claude", modelPolicy: "allowlist", models: [own, other], named: [other], check: { models: [own, other] } }],
+  };
+  const { host, core } = await started({ ...base(), "GET /overview": overview }, 0, (host) => {
+    const wire = new HostWire(host);
+    return {
+      request: (station, head, body) => {
+        if (head.method !== "PUT" || !head.path.endsWith("/profiles/p1") || held) return wire.request(station, head, body);
+        held = true;
+        return Effect.andThen(Deferred.await(first), wire.request(station, head, body));
+      },
+    };
+  });
+  const ui = core.connect();
+  stationReplies(host, (req) => {
+    if (req.method !== "PUT" || !req.url.endsWith("/profiles/p1")) return undefined;
+    sent.push(JSON.parse(new TextDecoder().decode(req.body!)));
+    return sent.length === 1 ? status(500, { error: "first request refused" }) : overview;
+  });
+  const put = (id: number, patch: object) => call(core, ui, id, "profile.put", {
+    station: "ws/st", id: "p1", input: { expectedPolicy: "allowlist", ...patch },
+  });
+  const shown = () => core.inner.data.overviewProfile("ws/st", "p1") as { models: string[]; disabledModels: string[] };
+  try {
+    put(1, { disableModels: [own] });
+    await host.settle();
+    assert.equal(held, true);
+    assert.deepEqual(shown().models, [other]);
+    put(2, { enableModels: [other] });
+    put(3, { removeModels: [" GROQ/SHARED-MODEL "] });
+    await host.settle();
+    assert.deepEqual(shown().models, []);
+    assert.deepEqual(shown().disabledModels, [own, other]);
+    Deferred.doneUnsafe(first, Effect.void);
+    await host.settle();
+    assert.deepEqual(sent, [
+      { expectedPolicy: "allowlist", disableModels: [own] },
+      { expectedPolicy: "allowlist", removeModels: ["GROQ/SHARED-MODEL"] },
+    ]);
+  } finally {
+    Deferred.doneUnsafe(first, Effect.void);
+    await core.close();
+  }
+});

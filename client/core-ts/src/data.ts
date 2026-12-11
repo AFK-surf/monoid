@@ -36,7 +36,7 @@ import type { Runner } from "./runtime.ts";
 import { equal, get, isObject, parseJson, toJsonBytes, u64 } from "./util.ts";
 import { readingsOf } from "./overview-readings.ts";
 import * as model from "./shapes/model.ts";
-import { mergeModelPatches, modelReplacements, type ModelPatch } from "./profile-model-edits.ts";
+import { MODEL_DELTA_FIELDS, exactModelKey, modelNames, mergeModelPatches, modelReplacements, type ModelPatch } from "./profile-model-edits.ts";
 import { worded, type SharedSidecar, type Words } from "./chat-row.ts";
 import { rowWords, type Marks as StationMarks } from "./station/rows-made.ts";
 import { ofAddress } from "./workspace.ts";
@@ -2031,12 +2031,20 @@ export class Data {
   #overlayProfileModels(station: string, p: Record<string, unknown>): void {
     const patches = this.#modelEdits.get(join([station, typeof p.id === "string" ? p.id : ""]));
     if (patches === undefined) return;
+    if (patches.some((patch) => patch.modelPolicy !== undefined)) {
+      // A policy change may take a fresh catalog snapshot. Keep the confirmed selection visible until it arrives.
+      p.modelsSaving = [...new Set(patches.flatMap((patch) => MODEL_DELTA_FIELDS.flatMap((field) => modelNames(patch[field]))))];
+      return;
+    }
+    const keyOf = p.modelPolicy === "allowlist" ? exactModelKey : model.key;
     const edit: ModelPatch = {};
     let profile: unknown = p;
     for (const patch of patches) {
       const next = modelReplacements(profile, patch);
       Object.assign(edit, next);
       profile = {
+        modelPolicy: p.modelPolicy,
+        check: p.check,
         named: next.models ?? get(profile, "named"),
         disabledModels: next.disabledModels ?? get(profile, "disabledModels"),
       };
@@ -2064,17 +2072,17 @@ export class Data {
     p.modelsSaving = [...changed];
     const wasNamedSet = new Set(wasNamed);
     const baseRest = (Array.isArray(p.models) ? p.models : []).filter((m) => !wasNamedSet.has(m));
-    const namedKeys = new Set(nextNamed.filter((m): m is string => typeof m === "string").map(model.key));
-    const removedNamedKeys = new Set(wasNamed.filter((m): m is string => typeof m === "string").map(model.key).filter((k) => !namedKeys.has(k)));
-    const keptWasDisabled = wasDisabled.filter((m) => !(typeof m === "string" && removedNamedKeys.has(model.key(m))));
+    const namedKeys = new Set(nextNamed.filter((m): m is string => typeof m === "string").map(keyOf));
+    const removedNamedKeys = new Set(wasNamed.filter((m): m is string => typeof m === "string").map(keyOf).filter((k) => !namedKeys.has(k)));
+    const keptWasDisabled = wasDisabled.filter((m) => !(typeof m === "string" && removedNamedKeys.has(keyOf(m))));
     const checkModels = isObject(p.check) && Array.isArray(p.check.models) ? p.check.models : [];
     const pool = [...nextNamed, ...baseRest, ...keptWasDisabled, ...checkModels];
     const seen = new Set<string>();
-    const disKeys = new Set(nextDisabled.filter((m): m is string => typeof m === "string").map(model.key));
+    const disKeys = new Set(nextDisabled.filter((m): m is string => typeof m === "string").map(keyOf));
     const merged: unknown[] = [];
     for (const m of pool) {
       if (typeof m === "string") {
-        const k = model.key(m);
+        const k = keyOf(m);
         if (seen.has(k) || disKeys.has(k)) continue;
         seen.add(k);
         merged.push(m);

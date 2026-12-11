@@ -776,3 +776,29 @@ test "profile model delta batches keep declaration and enablement independent af
   st.answer("PUT", "/profiles/p1", 200, ov)
   let _ = rt.run_ready()
 }
+
+test "allowlist edits show concrete IDs while a write is held" {
+  let rt = effect::Runtime::new()
+  let ov = "{\"profileModelPolicy\":true,\"profileModelDelta\":true,\"station\":{\"name\":\"Home\"},\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"modelPolicy\":\"allowlist\",\"models\":[\"openai/shared-model\",\"groq/shared-model\"],\"named\":[\"groq/shared-model\"],\"check\":{\"state\":\"ok\",\"models\":[\"openai/shared-model\",\"groq/shared-model\"]}}],\"connects\":[],\"runtimes\":[]}"
+  let (core, st, station) = b6e1a_cc_profile_core(rt, "acct-cco-allowlist", ov)
+  let ask = fn(id : Int, fields : String) {
+    let _ = b6e1a_cc_wire(core, "{\"id\":" + id.to_string() + ",\"call\":\"profile.put\",\"params\":{\"station\":\"" + station + "\",\"id\":\"p1\",\"input\":{\"expectedPolicy\":\"allowlist\"," + fields + "}}}")
+    let _ = rt.run_ready()
+  }
+  ask(90, "\"disableModels\":[\"openai/shared-model\"]")
+  b6e1a_cc_must(st.count("PUT", "/profiles/p1") == 1, "one write is in flight")
+  let models = present::cj_arr(b6e1a_cc_shown_profile(core, station), "models")
+  b6e1a_cc_must(models.length() == 1 && present::cj_text_of(models[0]) == Some("groq/shared-model"), "only the requested provider is off")
+  ask(91, "\"enableModels\":[\"groq/shared-model\"]")
+  ask(92, "\"removeModels\":[\" GROQ/SHARED-MODEL \"]")
+  let shown = b6e1a_cc_shown_profile(core, station)
+  b6e1a_cc_must(present::cj_arr(shown, "models").length() == 0, "removing a discovered model dims its row")
+  b6e1a_cc_must(present::cj_arr(shown, "disabledModels").length() == 2, "both exact rows are off")
+  st.answer("PUT", "/profiles/p1", 500, "{\"error\":\"first refused\"}")
+  let _ = rt.run_ready()
+  let (_, next) = fc_held(st, "PUT", "/profiles/p1")
+  b6e1a_cc_must(next.contains("\"removeModels\":[\"GROQ/SHARED-MODEL\"]") && !next.contains("enableModels"), next)
+  st.answer("PUT", "/profiles/p1", 200, ov)
+  let _ = rt.run_ready()
+  core.stop()
+}

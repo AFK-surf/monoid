@@ -206,7 +206,8 @@ const namesNoModel = (profile: Profile): boolean => servedBy(profile) !== undefi
 /// before models were enabled). A profile that explicitly disabled `model` (or disabled every model when none was
 /// chosen) never takes that fallback.
 export const fitsModel = (candidates: readonly Profile[], profile: Profile, model: string | null | undefined): boolean =>
-  !refusesModel(profile, model) && (serves(profile, model) || !candidates.some((p) => serves(p, model)));
+  profile.modelPolicy === "allowlist" ? serves(profile, model)
+    : !refusesModel(profile, model) && (serves(profile, model) || !candidates.some((p) => serves(p, model)));
 
 function shortRoom(quota: Json | null | undefined, now: number): number {
   const windows = freshWindows(quota, now).filter((w) => typeof w.minutes === "number" && w.minutes > 0);
@@ -228,7 +229,7 @@ export function pickProfile(candidates: Profile[], model: string | null | undefi
         ? `no profile has ${model} enabled; enable it on a profile first`
         : "no profile has any model enabled; enable a model on a profile first";
     if (strict) throw new Error(missing());
-    serving = rank.map((_, i) => i).filter((i) => !refusesModel(rank[i]![0], model));
+    serving = rank.map((_, i) => i).filter((i) => rank[i]![0].modelPolicy !== "allowlist" && !refusesModel(rank[i]![0], model));
     if (serving.length === 0) throw new Error(missing());
   }
   const now = signals.now();

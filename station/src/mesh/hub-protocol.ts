@@ -275,7 +275,7 @@ export const WAKE_METHODS: ReadonlySet<string> = new Set([
   "session.read", "session.start", "session.configure", "session.archive", "session.close", "session.size",
   "task.prepare", "task.start", "task.stop", "task.clean",
   "vault.run", "vault.capture", "vault.revoke",
-  "share.borrow", "share.lend", "share.quotaReset",
+  "share.borrow", "share.borrowModelPolicy", "share.lend", "share.quotaReset",
   "comma.task", "comma.task_back", "connect.call", "mcp.list", "mcp.call",
 ]);
 

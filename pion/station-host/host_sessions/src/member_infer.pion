@@ -307,11 +307,12 @@ fn fallback_model(ip : InferProfile, row_model : Option[String]) -> Result[Optio
   if station_drivers::profile_all_models_disabled(ip.p) { return Err(()) }
   match row_model {
     Some(m) => {
-      if !ip.refuses(Some(m)) { return Ok(Some(ip.spelled(m))) }
+      match ip.spelling(m) { Some(own) => return Ok(Some(own)); None => () }
+      if !ip.refuses(Some(m)) { return Ok(Some(m)) }
       let pool = model_pool(ip)
       if pool.length() > 0 { Ok(Some(pool[0])) } else { Err(()) }
     }
-    None => Ok(if ip.p.disabled_models.length() > 0 { match ip.p.model { Some(m) => Some(m); None => if ip.p.models.length() > 0 { Some(ip.p.models[0]) } else { None } } } else { None })
+    None => Ok(if (ip.p.allowed_models is Some(_)) || ip.p.disabled_models.length() > 0 { match ip.p.model { Some(m) => Some(m); None => if ip.p.models.length() > 0 { Some(ip.p.models[0]) } else { None } } } else { None })
   }
 }
 
@@ -498,7 +499,7 @@ fn title_candidate_in(db : sql_db::Db, data : String, cfg : base_codec::Json, ro
     } else {
       match row_model {
         Some(m) => match ip.spelling(m) { Some(s) => Some(s); None => if ip.refuses(Some(m)) { if ip.p.models.length() > 0 { Some(ip.p.models[0]) } else { None } } else { Some(m) } }
-        None => if ip.p.disabled_models.length() > 0 { match ip.p.model { Some(m) => Some(m); None => if ip.p.models.length() > 0 { Some(ip.p.models[0]) } else { None } } } else { None }
+        None => if (ip.p.allowed_models is Some(_)) || ip.p.disabled_models.length() > 0 { match ip.p.model { Some(m) => Some(m); None => if ip.p.models.length() > 0 { Some(ip.p.models[0]) } else { None } } } else { None }
       }
     }
     return Some(Candidate::{row:row,ip:ip,runtime:rt,model:model,completion:if rt == "api" { completion } else { None },tier:"fallback",chosen:false})

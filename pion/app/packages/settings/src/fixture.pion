@@ -70,6 +70,7 @@ struct SettingsFixture {
   mut fable_used : Bool
   models_added : Array[String]
   models_disabled : collections::OrderedMap[String, Array[String]]
+  models_allowlist : collections::OrderedMap[String, Bool]
   profiles_withheld : collections::OrderedMap[String, Array[String]]
   mut key_enabled : Bool
   mut cc_enabled : Bool
@@ -438,6 +439,7 @@ fn fixture_reset() -> Unit {
   fx.fable_used = false
   fx.models_added.clear()
   fx.models_disabled.clear()
+  fx.models_allowlist.clear()
   fx.profiles_withheld.clear()
   fx.key_enabled = true
   fx.cc_enabled = true
@@ -1792,7 +1794,10 @@ fn fx_profile(id : String, name : String, kind : String, tone : String, check : 
     p.set("available", codec::Json::Array(collections::arr_map(ids, str)))
     p.set("names", codec::Json::Object(names))
     p.set("series", codec::Json::Array(collections::arr_map(series, fn(s) { obj([("name", str(s.0)), ("models", codec::Json::Array(collections::arr_map(s.1, fn(m) { str(m.0) })))]) })))
-    p.set("modelsText", str(if en.length() == ids.length() { "\{ids.length()} 个模型" } else { "\{en.length()} / \{ids.length()} 个模型" }))
+    if fx.models_allowlist.get(id).unwrap_or(false) {
+      p.set("modelPolicy", str("allowlist"))
+      p.set("modelsText", str("仅已选 " + en.length().to_string() + " / " + ids.length().to_string() + " 个模型")) // non-ui: fixture
+    } else { p.set("modelsText", str(if en.length() == ids.length() { "\{ids.length()} 个模型" } else { "\{en.length()} / \{ids.length()} 个模型" })) }
   }
   // (the core's words of it: present.ts profile, as it is after `more`)
   let pv = Some(codec::Json::Object(p))
@@ -4298,6 +4303,11 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         fx.cc_enabled = flag(input, "enabled")
       }
       fx.profiles_withheld.set(pid, if pid == "cc" && !fx.cc_enabled { [] } else { wh })
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    "profile.put" if has(field(p, "input"), "modelPolicy") => {
+      fx.models_allowlist.set(text(p, "id"), text(field(p, "input"), "modelPolicy") == "allowlist")
       fx_changed()
       Some(Ok(obj([])))
     }
