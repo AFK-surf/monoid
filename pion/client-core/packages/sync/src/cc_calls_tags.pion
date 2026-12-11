@@ -29,11 +29,15 @@ pub fn retagged(tags : Array[String], from : String, to : Option[String]) -> Arr
 /// Cross-station parallel fanout state for one `tag.rename` or `tag.delete` call.
 struct TagFanout {
   id : Int64
+  ws : String
+  epoch : Int64
+  gen : Int
   from : String
   to : Option[String]
   mut remaining : Int
   mut changed : Int
   mut failed : Int
+  mut aborted : Bool
 }
 
 /// Legacy per-chat fallback state for one older station that returned 404 for `POST /tags/{rename,delete}`.
@@ -97,16 +101,33 @@ fn ClientCore::call_tag(self : ClientCore, id : Int64, name : String, params : b
     None => ()
   }
   let body = base_codec::json_obj(body_fields)
-  let run = TagFanout::{ id, from, to, remaining: online.length(), changed: 0, failed: offline_failed }
+  let run = TagFanout::{
+    id,
+    ws,
+    epoch: self.account_epoch,
+    gen: self.auth.workspace_auth_gen(ws),
+    from,
+    to,
+    remaining: online.length(),
+    changed: 0,
+    failed: offline_failed,
+    aborted: false,
+  }
   for st in online {
     self.projects_ask_k(st, "POST", path, body, fn(r : Result[base_codec::Json, (protocol::CoreError, Int, base_codec::Json)]) -> Unit {
       match r {
         Ok(res) => {
+          if self.tag_fanout_fenced(run, None) {
+            return
+          }
           let c = tg_json_int(base_codec::json_get(res, "changed"))
           let f = tg_json_int(base_codec::json_get(res, "failed"))
           self.tag_fanout_one(run, c, f)
         }
-        Err((_, status, said)) => {
+        Err((e, status, said)) => {
+          if self.tag_fanout_fenced(run, Some(e.code)) {
+            return
+          }
           if projects_before_route(status, said) {
             self.tag_legacy_station(run, st)
           } else {
@@ -119,6 +140,25 @@ fn ClientCore::call_tag(self : ClientCore, id : Int64, name : String, params : b
   None
 }
 
+/// Checks account_epoch / workspace auth_gen / auth_stale fence for a fanout callback.
+/// On account_epoch mismatch: silently drops without replying.
+/// On workspace auth_gen mismatch or auth_stale error: replies once with `gate_err()` and aborts further callbacks.
+fn ClientCore::tag_fanout_fenced(self : ClientCore, run : TagFanout, err_code : Option[String]) -> Bool {
+  if run.aborted {
+    return true
+  }
+  if self.account_epoch != run.epoch {
+    run.aborted = true
+    return true
+  }
+  if self.auth.workspace_auth_gen(run.ws) != run.gen || err_code == Some("auth_stale") {
+    run.aborted = true
+    self.reply_later(protocol::CoreEvent::Err(run.id, self.gate_err()))
+    return true
+  }
+  false
+}
+
 fn tg_json_int(v : Option[base_codec::Json]) -> Int {
   match v {
     Some(base_codec::Json::Num(n, _)) => n.to_int()
@@ -128,6 +168,9 @@ fn tg_json_int(v : Option[base_codec::Json]) -> Int {
 
 /// Records one station's completion in the parallel fanout and answers the call once all stations settle.
 fn ClientCore::tag_fanout_one(self : ClientCore, run : TagFanout, changed : Int, failed : Int) -> Unit {
+  if self.tag_fanout_fenced(run, None) {
+    return
+  }
   run.changed += changed
   run.failed += failed
   run.remaining -= 1
@@ -242,6 +285,9 @@ fn classify_tags_asked(db : sql::Sql, st : String) -> Map[Int64, Array[String]] 
 
 /// The next chat of `run` classified, or the station's fanout slot completed once none is left.
 fn ClientCore::retag_step(self : ClientCore, run : RetagRun) -> Unit {
+  if self.tag_fanout_fenced(run.fanout, None) {
+    return
+  }
   while run.at < run.rows.length() {
     let (thread, was) = run.rows[run.at]
     run.at += 1
@@ -255,8 +301,18 @@ fn ClientCore::retag_step(self : ClientCore, run : RetagRun) -> Unit {
     }
     self.classify_one_k(run.station, thread, [("tags", base_codec::json_arr(said))], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match r {
-        Ok(_) => run.changed += 1
-        Err(_) => run.failed += 1
+        Ok(_) => {
+          if self.tag_fanout_fenced(run.fanout, None) {
+            return
+          }
+          run.changed += 1
+        }
+        Err(e) => {
+          if self.tag_fanout_fenced(run.fanout, Some(e.code)) {
+            return
+          }
+          run.failed += 1
+        }
       }
       self.retag_step(run)
     })

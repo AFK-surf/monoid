@@ -164,3 +164,39 @@ test "tag.rename legacy 404 fallback: renamed again at once, the chats the renam
   let _ = rt.run_ready()
   ch_must(ch_s(ch_later(core, 3), "ok") == "{\"changed\":1,\"failed\":0}", "the removal")
 }
+
+test "tag.rename generation fence: workspace auth_gen change replies auth_stale once; account_epoch change drops silently" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = ch_core(rt, st1)
+  core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+  tg_set_stations(core, "[{\"id\":\"st1\",\"name\":\"S1\"},{\"id\":\"st2\",\"name\":\"S2\"}]")
+  ch_overview(core, "st1", "{\"features\":[\"projects\"],\"profiles\":[]}")
+  ch_overview(core, "st2", "{\"features\":[\"projects\"],\"profiles\":[]}")
+
+  // 1. Workspace auth_gen advances while both requests are in flight -> replies auth_stale once, ignores second callback.
+  ch_must(ch_call(core, 10, "tag.rename", "{\"scope\":\"" + CH_WS + "\",\"from\":\"ui\",\"to\":\"design\"}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  let _ = core.auth.bump_workspace_and_vault(CH_WS)
+  let _ = tg_answer_last(st1, "POST", "/tags/rename", 200, "{\"changed\":1,\"failed\":0}")
+  let _ = tg_answer_last(st2, "POST", "/tags/rename", 200, "{\"changed\":1,\"failed\":0}")
+  let _ = rt.run_ready()
+  let fenced = ch_later(core, 10)
+  ch_must(ch_text(fenced, ["error", "code"]) == "access_revoked", "workspace auth_gen bump -> gate_err: " + base_codec::json_stringify(fenced))
+
+  // 2. account_epoch advances while in flight -> silently dropped, no reply emitted.
+  ch_must(ch_call(core, 11, "tag.delete", "{\"scope\":\"" + CH_WS + "\",\"from\":\"ui\"}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  core.account_epoch += 1L
+  let _ = tg_answer_last(st1, "POST", "/tags/delete", 200, "{\"changed\":1,\"failed\":0}")
+  let _ = tg_answer_last(st2, "POST", "/tags/delete", 200, "{\"changed\":1,\"failed\":0}")
+  let _ = rt.run_ready()
+  let mut found_11 = false
+  for ev in core.drain_pending_wire_events() {
+    if ev.0.contains("\"id\":11") {
+      found_11 = true
+    }
+  }
+  ch_must(!found_11, "account_epoch bump must drop reply silently")
+}

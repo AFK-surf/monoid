@@ -52,9 +52,9 @@ fn projects_answer(projects : base_codec::Json) -> host_http::Reply { reply(200,
 
 // None: not a projects route. `home`: the workspace agent home of the viewer's workspace; `home_ws` this station's own
 // workspace.
-fn projects_route(db : sql_db::Db, events : MemberEvents, home : String, ws : String, method : String, path : String, body : String, now : Int64, viewer : Option[host_mesh::Viewer] = None, home_ws : Option[String] = None) -> Option[host_http::Reply] {
+fn projects_route(db : sql_db::Db, events : MemberEvents, home : String, ws : String, method : String, path : String, body : String, now : Int64, viewer : Option[host_mesh::Viewer] = None, home_ws : Option[String] = None, is_rig : Bool = false, is_quiet : Bool = false) -> Option[host_http::Reply] {
   if method == "POST" && (path == "/tags/rename" || path == "/tags/delete") {
-    return Some(tags_bulk_route(db,events,ws,home_ws,viewer,path == "/tags/rename",body))
+    return Some(tags_bulk_route(db,events,ws,home_ws,viewer,path == "/tags/rename",body,is_rig=is_rig,is_quiet=is_quiet))
   }
   if path == "/projects/info" {
     if method == "GET" {
@@ -236,17 +236,23 @@ fn preset_projects_route(db : sql_db::Db, events : MemberEvents, home : String, 
 
 // Bulk rename (`POST /tags/rename`) or delete (`POST /tags/delete`) of a tag across every thread in the workspace
 // (including archived and `project_locked = 1` threads) in one transaction, matching `store.ts` `renameOrDeleteTagInWorkspace`.
-fn tags_bulk_route(db : sql_db::Db, events : MemberEvents, ws : String, home_ws : Option[String], viewer : Option[host_mesh::Viewer], is_rename : Bool, body : String) -> host_http::Reply {
+fn tags_bulk_route(db : sql_db::Db, events : MemberEvents, ws : String, home_ws : Option[String], viewer : Option[host_mesh::Viewer], is_rename : Bool, body : String, is_rig : Bool = false, is_quiet : Bool = false) -> host_http::Reply {
   let b = match projects_body(body) { Ok(b) => b; Err(r) => return r }
   let body_ws = match base_codec::json_get(b,"workspace") {
     None | Some(Null) => ""
     Some(Str(s)) => s.trim()
     Some(_) => return said(400,"workspace must be a string")
   }
+  match viewer {
+    Some(v) if v.read_only() => return coded(403,"read-only members cannot change this station","station.refused.readOnly")
+    _ => ()
+  }
   let viewer_ws = match viewer { Some(v) => v.workspace; None => "" }
   if body_ws != "" && viewer_ws != "" && body_ws != viewer_ws {
     return said(403,"workspace mismatch")
   }
+  if is_rig { return said(403,"a rig does not manage workspace tags") }
+  if is_quiet { return said(409,"this station is retiring from this workspace") }
   let eff_ws = if viewer_ws != "" { viewer_ws } else if body_ws != "" { body_ws } else { ws }
   let raw_from = match prop(b,"from") { Str(s) => s; _ => return said(400,"from must be a string") }
   let from = match station_store::normalize_tags([raw_from],strict=true) {
@@ -264,14 +270,23 @@ fn tags_bulk_route(db : sql_db::Db, events : MemberEvents, ws : String, home_ws 
       Err(e) => return said(400,e)
     }
   } else { None }
-  let is_home = match home_ws { None => true; Some(h) => eff_ws == "" || eff_ws == h }
-  let (ws_cond, ws_arg) = if is_home {
-    match home_ws {
-      Some(h) if h != "" => ("(s.ws IS NULL OR s.ws = ?2)", Some(h))
-      _ => ("s.ws IS NULL", None)
-    }
-  } else {
+  let viewer_home = match viewer { Some(v) => v.home; None => true }
+  let home_non_empty = match home_ws { Some(h) if h != "" => Some(h); _ => None }
+  let is_home = match home_non_empty {
+    Some(h) => eff_ws == "" || eff_ws == h
+    None => viewer_home
+  }
+  if !is_home && eff_ws == "" {
+    return reply(200,js_stringify(base_codec::json_obj([("changed",base_codec::json_int(0)),("failed",base_codec::json_int(0))])))
+  }
+  let home_key = if eff_ws != "" { Some(eff_ws) } else { home_non_empty }
+  let (ws_cond, ws_arg) = if !is_home {
     ("s.ws = ?2", Some(eff_ws))
+  } else {
+    match home_key {
+      Some(h) => ("(s.ws IS NULL OR s.ws = ?2)", Some(h))
+      None => ("s.ws IS NULL", None)
+    }
   }
   let limit_param = if ws_arg.is_some() { "?3" } else { "?2" }
   let query_sql = "SELECT t.id, t.tags FROM threads t INDEXED BY threads_tags WHERE t.tags IS NOT NULL AND t.id > ?1 AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = t.id AND " + ws_cond + ") ORDER BY t.id LIMIT " + limit_param
@@ -310,11 +325,12 @@ fn tags_bulk_route(db : sql_db::Db, events : MemberEvents, ws : String, home_ws 
     Ok(thread_ids)
   })
   let thread_ids = match done { Ok(ids) => ids; Err(e) => return said(500,e.message) }
-  for id in thread_ids {
-    let tid = sql_db::int64_to_json(id)
-    events.tell("thread",base_codec::json_obj([("id",tid),("entries",base_codec::json_arr([]))]),base_codec::json_obj([("sees",base_codec::json_obj([("thread",tid)]))]),None)
-    events.tell("chat-changed",base_codec::json_obj([("thread",tid)]),base_codec::json_obj([("sees",base_codec::json_obj([("thread",tid)]))]),None)
-    events.changed([base_codec::json_obj([("type",base_codec::json_str("thread")),("id",tid)])])
+  if thread_ids.length() > 0 {
+    let changes : Array[base_codec::Json] = []
+    for id in thread_ids {
+      changes.push(base_codec::json_obj([("type",base_codec::json_str("thread")),("id",sql_db::int64_to_json(id))]))
+    }
+    events.changed(changes)
   }
   reply(200,js_stringify(base_codec::json_obj([("changed",base_codec::json_int(thread_ids.length())),("failed",base_codec::json_int(0))])))
 }

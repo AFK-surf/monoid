@@ -411,17 +411,33 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
           return error(403, "workspace mismatch");
         }
         const ws = r.viewer.workspace || (bodyWs !== "" ? bodyWs : null) || homeWs();
-        if (typeof body.from !== "string") return error(400, "from must be a string");
-        let to: string | null = null;
-        if (action === "rename") {
-          if (typeof body.to !== "string") return error(400, "to must be a string");
-          to = body.to;
+        const hub = tools.agents?.hub;
+        if (hub && ws !== null && ws !== "") {
+          if (hub.isRigIn(ws)) return error(403, "a rig does not manage workspace tags");
+          if (hub.quietIn(ws)) return error(409, "this station is retiring from this workspace");
         }
+        if (typeof body.from !== "string") return error(400, "from must be a string");
+        let from: string;
+        let to: string | null = null;
         try {
-          const res = tools.store.renameOrDeleteTagInWorkspace(ws, homeWs(), body.from, to);
-          return json(200, JSON.stringify(res));
+          const normFrom = normalizeTags([body.from], true);
+          if (normFrom.length === 0) return error(400, "from tag is required");
+          from = normFrom[0]!;
+          if (action === "rename") {
+            if (typeof body.to !== "string") return error(400, "to must be a string");
+            const normTo = normalizeTags([body.to], true);
+            if (normTo.length === 0) return error(400, "to tag is required");
+            to = normTo[0]!;
+            if (to === from) return error(400, "from and to tags must differ");
+          }
         } catch (e) {
           return error(400, (e as Error).message);
+        }
+        try {
+          const res = tools.store.renameOrDeleteTagInWorkspace(ws, homeWs(), from, to, { viewerHome: r.viewer.home !== false });
+          return json(200, JSON.stringify(res));
+        } catch (e) {
+          return error(500, (e as Error).message);
         }
       },
     },

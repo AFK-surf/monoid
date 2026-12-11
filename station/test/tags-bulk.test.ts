@@ -172,3 +172,45 @@ test("POST /tags/rename and /tags/delete reject invalid tags and malformed paylo
     r.close();
   }
 });
+
+test("POST /tags/rename isolates home=null joined workspace (viewer.home=false), handles explicit s.ws on home=null, and enforces isRigIn/quietIn", async () => {
+  const r = new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true });
+  try {
+    // Cloud home is null (unbound/unknown home):
+    const admin = new Admin(fakeReaders(r.dir), { store: r.store, data: r.dir, agents: { hub: r.hub, cloud: { home: () => null } } as any });
+    const homeNullId = seedTaggedThread(r, { key: "s-home-null", ws: null, tags: ["ui"] });
+    const homeExplicitId = seedTaggedThread(r, { key: "s-home-exp", ws: "ws-1", tags: ["ui"] });
+    const joinedId = seedTaggedThread(r, { key: "s-joined", ws: "ws-2", tags: ["ui"] });
+
+    // Joined workspace member (viewer.home = false) MUST only touch s.ws = 'ws-2', NEVER s.ws IS NULL!
+    const joinedReq = makeReq("POST", "/tags/rename", { from: "ui", to: "joined-tag" }, { email: "j@example.com", sub: "u2", workspace: "ws-2", role: "member" });
+    joinedReq.viewer.home = false;
+    const resJoined = await admin.handle(joinedReq);
+    assert.equal(resJoined.status, 200, resJoined.body.toString("utf8"));
+    assert.deepEqual(JSON.parse(resJoined.body.toString("utf8")), { changed: 1, failed: 0 });
+    assert.deepEqual(r.store.getThread(joinedId)?.tags, ["joined-tag"]);
+    assert.deepEqual(r.store.getThread(homeNullId)?.tags, ["ui"], "home s.ws IS NULL must stay untouched");
+    assert.deepEqual(r.store.getThread(homeExplicitId)?.tags, ["ui"], "home explicit s.ws must stay untouched");
+
+    // Home member (viewer.home = true) with home=null MUST update BOTH s.ws IS NULL and explicit s.ws = 'ws-1'!
+    const homeReq = makeReq("POST", "/tags/rename", { from: "ui", to: "home-tag" }, { email: "h@example.com", sub: "u1", workspace: "ws-1", role: "member" });
+    homeReq.viewer.home = true;
+    const resHome = await admin.handle(homeReq);
+    assert.equal(resHome.status, 200, resHome.body.toString("utf8"));
+    assert.deepEqual(JSON.parse(resHome.body.toString("utf8")), { changed: 2, failed: 0 });
+    assert.deepEqual(r.store.getThread(homeNullId)?.tags, ["home-tag"]);
+    assert.deepEqual(r.store.getThread(homeExplicitId)?.tags, ["home-tag"]);
+    assert.deepEqual(r.store.getThread(joinedId)?.tags, ["joined-tag"]);
+
+    // Rig (403) and retiring/quiet (409) guards
+    const fakeRigHub = { isRigIn: () => true, quietIn: () => false };
+    const rigAdmin = new Admin(fakeReaders(r.dir), { store: r.store, data: r.dir, agents: { hub: fakeRigHub, cloud: { home: () => "ws-1" } } as any });
+    assert.equal((await rigAdmin.handle(makeReq("POST", "/tags/rename", { from: "home-tag", to: "x" }, { email: "h@example.com", sub: "u1", workspace: "ws-1" }))).status, 403);
+
+    const fakeQuietHub = { isRigIn: () => false, quietIn: () => true };
+    const quietAdmin = new Admin(fakeReaders(r.dir), { store: r.store, data: r.dir, agents: { hub: fakeQuietHub, cloud: { home: () => "ws-1" } } as any });
+    assert.equal((await quietAdmin.handle(makeReq("POST", "/tags/delete", { from: "home-tag" }, { email: "h@example.com", sub: "u1", workspace: "ws-1" }))).status, 409);
+  } finally {
+    r.close();
+  }
+});

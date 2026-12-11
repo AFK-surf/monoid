@@ -192,9 +192,10 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
       Ok(at) => {
         let ws = if ask.viewer.workspace != "" { ask.viewer.workspace } else { at.address.split("/")[0] }
+        let is_rig = (path == "/tags/rename" || path == "/tags/delete") && (is_rig_station(w,owner.data) || (ws != "" && match host_devices::sqlite_workspace_is_rig(owner.data + "/stillfail.db",ws) { Ok(true) => true; _ => false }))
         let answered = if path == "/preset-projects" {
           preset_projects_route(db,remoting.events,at.home,home_workspace(w,owner.data),ask.viewer,ask.method,ask.body)
-        } else { projects_route(db,remoting.events,at.home,ws,ask.method,path,ask.body,clock_now_ms(w),viewer=Some(ask.viewer),home_ws=home_workspace(w,owner.data)) }
+        } else { projects_route(db,remoting.events,at.home,ws,ask.method,path,ask.body,clock_now_ms(w),viewer=Some(ask.viewer),home_ws=home_workspace(w,owner.data),is_rig=is_rig) }
         match answered { Some(r) => return Some(r); None => () }
       }
       Err(e) => return Some(said(503,e))

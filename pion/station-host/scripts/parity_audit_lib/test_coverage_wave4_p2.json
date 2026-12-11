@@ -669,6 +669,10 @@
         {
           "file": "pion/station-host/host_sessions/src/tags_bulk_parity_test.pion",
           "test": "parity(tags-bulk): POST /tags/rename and /tags/delete reject invalid tags with 400"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/tags_bulk_parity_test.pion",
+          "test": "parity(tags-bulk): home_ws=None isolates joined workspace (viewer.home=false) and updates explicit s.ws on home (viewer.home=true)"
         }
       ],
       "bugs_fixed": [],

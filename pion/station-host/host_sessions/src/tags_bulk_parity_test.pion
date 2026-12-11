@@ -58,6 +58,36 @@ test "parity(tags-bulk): POST /tags/rename and /tags/delete update >500 threads,
   seed_tag_thread(db,520L,"s-lock",Some("ws-1"),"[\"bug\",\"ui\",\"design\"]",false,true)
   seed_tag_thread(db,521L,"s-other",Some("ws-2"),"[\"ui\"]",false,false)
 
+  // Read-only viewer -> 403 (both members.pion read-only gate and tags_bulk_route defense-in-depth)
+  let ro_viewer = host_mesh::Viewer::{ email:"ro@example.com", sub:"u2", name:"RO", role:"viewer", workspace:"ws-1", home:true, device:"d2", lock_base:None, lock_proof:None }
+  debug_assert(ro_viewer.read_only() && !reads_posted("/tags/rename") && !reads_posted("/tags/delete") && !own_mark("POST","/tags/rename".split("/")) && !own_mark("POST","/tags/delete".split("/")),"member_refused blocks viewer on /tags/{rename,delete}")
+  match projects_route(db,events,home,"ws-1","POST","/tags/rename","{\"from\":\"ui\",\"to\":\"design\"}",1000L,viewer=Some(ro_viewer),home_ws=Some("ws-1")) {
+    Some(r) => debug_assert(r.status == 403,"viewer 403: " + r.body)
+    None => panic("served")
+  }
+
+  // Rig (403) and retiring/quiet (409) guards
+  match projects_route(db,events,home,"ws-1","POST","/tags/rename","{\"from\":\"ui\",\"to\":\"design\"}",1000L,viewer=Some(viewer),home_ws=Some("ws-1"),is_rig=true) {
+    Some(r) => debug_assert(r.status == 403,"rig 403: " + r.body)
+    None => panic("served")
+  }
+  match projects_route(db,events,home,"ws-1","POST","/tags/delete","{\"from\":\"ui\"}",1000L,viewer=Some(viewer),home_ws=Some("ws-1"),is_quiet=true) {
+    Some(r) => debug_assert(r.status == 409,"quiet 409: " + r.body)
+    None => panic("served")
+  }
+
+  // EXPLAIN QUERY PLAN uses threads_tags partial index
+  let mut uses_idx = false
+  match db.all("EXPLAIN QUERY PLAN SELECT t.id, t.tags FROM threads t INDEXED BY threads_tags WHERE t.tags IS NOT NULL AND t.id > 0 AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = t.id AND s.ws = 'ws-1') ORDER BY t.id LIMIT 500",[]) {
+    Ok(plan_rows) => {
+      for pr in plan_rows {
+        if text_column(pr,"detail").contains("threads_tags") { uses_idx = true }
+      }
+    }
+    Err(e) => panic("explain: " + e.message)
+  }
+  debug_assert(uses_idx,"EXPLAIN QUERY PLAN must use threads_tags index")
+
   // Workspace mismatch -> 403
   match projects_route(db,events,home,"ws-1","POST","/tags/rename","{\"workspace\":\"ws-2\",\"from\":\"ui\",\"to\":\"design\"}",1000L,viewer=Some(viewer),home_ws=Some("ws-1")) {
     Some(r) => debug_assert(r.status == 403,"mismatch: " + r.body)
@@ -133,5 +163,37 @@ test "parity(tags-bulk): POST /tags/rename and /tags/delete reject invalid tags 
       None => panic("served: " + c.0)
     }
   }
+  db.close()
+}
+
+test "parity(tags-bulk): home_ws=None isolates joined workspace (viewer.home=false) and updates explicit s.ws on home (viewer.home=true)" {
+  let dir = scratch("tags-bulk-home-none")
+  let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db,1).is_ok(),"schema")
+  let events = open_member_events(dir,db,None)
+  let home = dir + "/agent"
+  seed_tag_thread(db,1L,"s-home-null",None,"[\"ui\"]",false,false)
+  seed_tag_thread(db,2L,"s-home-exp",Some("ws-1"),"[\"ui\"]",false,false)
+  seed_tag_thread(db,3L,"s-joined",Some("ws-2"),"[\"ui\"]",false,false)
+
+  // Joined viewer (home=false) with home_ws=None must only touch s.ws = 'ws-2'
+  let joined_viewer = host_mesh::Viewer::{ email:"j@example.com", sub:"u2", name:"J", role:"member", workspace:"ws-2", home:false, device:"d2", lock_base:None, lock_proof:None }
+  match projects_route(db,events,home,"ws-2","POST","/tags/rename","{\"from\":\"ui\",\"to\":\"joined-tag\"}",1000L,viewer=Some(joined_viewer),home_ws=None) {
+    Some(r) => debug_assert(r.status == 200 && r.body == "{\"changed\":1,\"failed\":0}",r.body)
+    None => panic("served")
+  }
+  debug_assert(thread_tags_raw(db,3L) == "[\"joined-tag\"]",thread_tags_raw(db,3L))
+  debug_assert(thread_tags_raw(db,1L) == "[\"ui\"]","home null untouched")
+  debug_assert(thread_tags_raw(db,2L) == "[\"ui\"]","home explicit untouched")
+
+  // Home viewer (home=true) with home_ws=None must update both s.ws IS NULL and explicit s.ws = 'ws-1'
+  let home_viewer = host_mesh::Viewer::{ email:"h@example.com", sub:"u1", name:"H", role:"member", workspace:"ws-1", home:true, device:"d1", lock_base:None, lock_proof:None }
+  match projects_route(db,events,home,"ws-1","POST","/tags/rename","{\"from\":\"ui\",\"to\":\"home-tag\"}",2000L,viewer=Some(home_viewer),home_ws=None) {
+    Some(r) => debug_assert(r.status == 200 && r.body == "{\"changed\":2,\"failed\":0}",r.body)
+    None => panic("served")
+  }
+  debug_assert(thread_tags_raw(db,1L) == "[\"home-tag\"]",thread_tags_raw(db,1L))
+  debug_assert(thread_tags_raw(db,2L) == "[\"home-tag\"]",thread_tags_raw(db,2L))
+  debug_assert(thread_tags_raw(db,3L) == "[\"joined-tag\"]",thread_tags_raw(db,3L))
   db.close()
 }

@@ -7490,7 +7490,7 @@ export class Store {
     home: string | null,
     fromRaw: string,
     toRaw: string | null,
-    batchLimit = 500,
+    opts?: { batchLimit?: number; viewerHome?: boolean },
   ): { changed: number; failed: number } {
     const normFrom = normalizeTags([fromRaw], true);
     if (normFrom.length === 0) throw new Error("from tag is required");
@@ -7502,12 +7502,21 @@ export class Store {
       to = normTo[0]!;
       if (to === from) throw new Error("from and to tags must differ");
     }
-    const page = Math.max(1, Math.min(batchLimit, 1000));
-    const isHome = ws === null || home === null || ws === home;
-    const wsCond = isHome
-      ? (home !== null ? "(s.ws IS NULL OR s.ws = ?)" : "s.ws IS NULL")
-      : "s.ws = ?";
-    const wsArgs: (string | number)[] = isHome ? (home !== null ? [home] : []) : [ws!];
+    const page = Math.max(1, Math.min(opts?.batchLimit ?? 500, 1000));
+    const viewerHome = opts?.viewerHome ?? true;
+    const isHome = home !== null && home !== ""
+      ? (ws === null || ws === "" || ws === home)
+      : viewerHome;
+    if (!isHome && (ws === null || ws === "")) {
+      return { changed: 0, failed: 0 };
+    }
+    const homeKey = ws !== null && ws !== "" ? ws : home;
+    const wsCond = !isHome
+      ? "s.ws = ?"
+      : (homeKey !== null && homeKey !== "" ? "(s.ws IS NULL OR s.ws = ?)" : "s.ws IS NULL");
+    const wsArgs: (string | number)[] = !isHome
+      ? [ws!]
+      : (homeKey !== null && homeKey !== "" ? [homeKey] : []);
 
     return this.#with((changes) => {
       const pending: StoreChange[] = [];
