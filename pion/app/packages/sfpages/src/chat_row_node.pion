@@ -238,7 +238,11 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     } else {
       Option::None
     }, corner_shown=cornered, corner_w=fn() { row_aside_w_node(row, item(), lead) }, slotted=true, end_slot=kind_slot_w, corner_end=fn() { row_aside_end_w_node(row, item(), lead) }, fn(h) {
-      let tone = fn() { sfbase::row_tone(item()) }
+      // (at work on a station gone offline: a still mark, not one turning)
+      let tone = fn() {
+        let t = sfbase::row_tone(item())
+        if t == "busy" && item().offline is Some(_) { "stalled" } else { t }
+      }
       // (the show's own box its slot: a box a part, no box round one)
       h.show(fn() { tone() != "" && !renaming() }, along_row=true, fn(m) {
         sf::style_node(m, fn() { mark_slot() }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")

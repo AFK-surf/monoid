@@ -96,6 +96,7 @@ export const PARAMS: Record<string, string> = {
   "move.stop": "",
   "station.restart": "",
   "station.switchToMonoid": "",
+  "station.interrupted": "",
   "station.resumeInterrupted": "keys?:strings",
   "station.dismissInterrupted": "keys?:strings",
   "context.setAfresh": "afreshWhenCold?:boolean afreshAbove?:number agyColdAfterHour?:boolean",
@@ -575,6 +576,11 @@ function stationOp(name: string, params: unknown): Request | null {
     // Switch a legacy still.fail station's cloud origin to monoid (`app.monoid.build`), managers only.
     case "station.switchToMonoid":
       return op("POST", () => "/station/cloud-origin", { origin: "https://app.monoid.build" }, OVERVIEW);
+    // All those a non-update restart cut off in the viewer's workspace, as their card reads them while open (its
+    // station's routes/hub.ts GET /interrupted: `{ count, items }`, the overview saying the first 20); a station from
+    // before answers `no route`, its card keeping to the overview's.
+    case "station.interrupted":
+      return op("GET", () => "/interrupted", null, NONE);
     case "station.resumeInterrupted":
       return op("POST", () => "/sessions/resume-interrupted", p.has("keys") ? p.pick(["keys"]) : null, OVERVIEW);
     case "station.dismissInterrupted":

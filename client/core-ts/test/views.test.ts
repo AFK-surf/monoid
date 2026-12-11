@@ -3669,8 +3669,8 @@ test("chats view aggregates online stations' restart-interrupted summaries and o
     interrupted: {
       count: 3,
       items: [
-        { key: "k1", thread: 11, title: "修复登录态" },
-        { key: "k2", thread: 12, title: "检查内存压力" },
+        { key: "k1", thread: 11, title: "修复登录态", at: 1_700_000_000_000, last: "正在跑 pnpm test" },
+        { key: "k2", thread: 12, title: "检查内存压力", led: true, last: "" },
       ],
     },
   });
@@ -3681,8 +3681,8 @@ test("chats view aggregates online stations' restart-interrupted summaries and o
       stationName: "studio",
       count: 3,
       chats: [
-        { key: "k1", thread: 11, title: "修复登录态" },
-        { key: "k2", thread: 12, title: "检查内存压力" },
+        { key: "k1", thread: 11, title: "修复登录态", at: 1_700_000_000_000, last: "正在跑 pnpm test" },
+        { key: "k2", thread: 12, title: "检查内存压力", led: true },
       ],
     },
   ]);
