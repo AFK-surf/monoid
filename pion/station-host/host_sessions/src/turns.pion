@@ -813,6 +813,8 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
     }
   } else if cap_paused {
     let _ = owner.failover.cap_queue.remove(key)
+    // (started past the cap as a person asked, with nothing waiting: let on its profile for good, as `cap_check_and_enqueue`)
+    cap_admit(db, key, text_column(srow, "profile"), owner.wall_ms(w))
   }
   let words = if cap_paused { station_drivers::GO_ON_AFTER_FAILED } else { retry_prompt_words(outcome, declared, detail) }
   resume_turn(w, s, e, db, owner, srow, key, thread, words, cmft_prepared=cmft_prep)

@@ -16,7 +16,7 @@ import "utf16"
 ///|
 /// The fixture's chat (s-c1: what 林, the viewer, said there is 2, 6, 7 and on), opened wide, `w` wide; the calls made
 /// kept in `calls`, the history's (`chat.said.mine`) answered as `said` says where it says (None: the fixture's).
-fn recall_tester(calls : Array[Made], w? : Double, said? : (codec::Json) -> Option[Result[codec::Json, codec::Json]]) -> (ui::Tester, sfbase::Source) {
+fn recall_tester(calls : Array[Made], w? : Double, said? : (codec::Json) -> Option[Result[codec::Json, codec::Json]], hold_history : Bool = false) -> (ui::Tester, sfbase::Source) {
   let w = match w { Some(v) => v, None => 1280.0 }
   let said = match said { Some(v) => v, None => fn(_) { Option::None } }
 
@@ -25,6 +25,7 @@ fn recall_tester(calls : Array[Made], w? : Double, said? : (codec::Json) -> Opti
   let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     if name == "chat.said.mine" {
+      if hold_history { return }
       match said(params) {
         Some(r) => {
           done(r)
@@ -65,6 +66,31 @@ fn recall_up(t : ui::Tester) -> Unit {
 fn recall_down(t : ui::Tester) -> Unit {
   t.key(ui::key_code_down)
   t.run_for(motion::pop_ms)
+}
+
+test "composer history: a late reply leaves newly typed draft text in the field" {
+  let calls : Array[Made] = []
+  let (t, src) = recall_tester(calls, hold_history=true)
+  let f = recall_field(src)
+  t.type_text("草稿")
+  recall_up(t)
+  let pending = named(calls, "chat.said.mine")
+  if pending.length() != 1 { panic("expected one pending history request") }
+  t.type_text("继续写")
+  let item = codec::Json::Object(collections::ordered_map_from_array([
+    ("key", codec::Json::String("s:5")),
+    ("text", codec::Json::String("历史消息")),
+  ]))
+  (pending[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([
+    ("items", codec::Json::Array([item])),
+    ("first", codec::Json::True),
+  ]))))
+  t.run_for(motion::pop_ms)
+  if f.text() != "草稿继续写" { panic("history replaced the draft typed while waiting") }
+  recall_up(t)
+  if f.text() != "历史消息" { panic("the next Up should show the history") }
+  recall_down(t)
+  if f.text() != "草稿继续写" { panic("Down should restore the draft") }
 }
 
 ///|

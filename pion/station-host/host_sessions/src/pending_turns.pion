@@ -769,7 +769,8 @@ fn preturn_prepare_turn(
   match w_opt {
     Some(w) => {
       // TOCTOU cap failover (`new-account-cap.test.ts:834`): if unpinned and capped, switch to another uncapped profile.
-      if !pinned && owner.borrow.is_slot_capped(w, key, prof_id) {
+      let admitted = cap_admitted(db, key) == prof_id
+      if !pinned && !admitted && owner.borrow.is_slot_capped(w, key, prof_id) {
         let listed = parse_session_profiles(row)
         match select_profile(w, db, owner, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false) {
           Ok(next_p) if next_p.id != prof_id => {
@@ -784,7 +785,7 @@ fn preturn_prepare_turn(
           _ => ()
         }
       }
-      if owner.borrow.waits_slot(w, owner, key, prof_id, pinned) { return false }
+      if owner.borrow.waits_slot(w, owner, key, prof_id, pinned || cap_admitted(db, key) == prof_id) { return false }
       if owner.borrow.waits(w, owner, prof_id, rt, text_column(row, "ws")) { return false }
       if model_server_waits_for_turn(w, db, owner, cfg, key, rt, prof_id, optional(text_column(row, "model"))) { return false }
     }

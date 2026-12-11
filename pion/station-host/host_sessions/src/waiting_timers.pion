@@ -707,7 +707,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     let rt = text_column(srow, "runtime")
     if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
     let prof_now = text_column(srow, "profile")
-    let borrow_blocked = owner.borrow.waits_slot(w, owner, key, prof_now, pinned) || owner.borrow.waits(w, owner, prof_now, rt, text_column(srow, "ws"), local=false)
+    let borrow_blocked = owner.borrow.waits_slot(w, owner, key, prof_now, pinned || cap_admitted(db, key) == prof_now) || owner.borrow.waits(w, owner, prof_now, rt, text_column(srow, "ws"), local=false)
     // (a local Claude login being read is waited for by its start, its place held: deferred here, it would hold none)
     if defer_due_waiting_if_blocked(owner, key, secs, now_mono_ms, borrow_blocked) {
       continue

@@ -332,6 +332,9 @@ fn tick_noted(dev : RuntimeSession, steps : CoreSteps) -> Bool {
       } else {
         steps.note_part("task", task_step_name(rt.last_task_name()), from[0], now)
       }
+    } else {
+      // (a held turn counts it all the same, unnamed: `turn_note`)
+      steps.turn_note(if route.length() > 0 { "answer" } else { "task" }, "<1ms", from[0], now)
     }
     from[0] = now
     !app_waits()
@@ -354,6 +357,8 @@ fn run_tasks_noted(dev : RuntimeSession, steps : CoreSteps) -> Bool {
       } else {
         steps.note_part("task", task_step_name(rt.last_task_name()), from[0], now)
       }
+    } else {
+      steps.turn_note(if route.length() > 0 { "answer" } else { "task" }, "<1ms", from[0], now)
     }
     from[0] = now
     !app_waits()

@@ -40,7 +40,7 @@ import { Priority, Scheduler } from "./sync/scheduler.ts";
 import { Kind, SAMPLE, Tracer, service } from "./trace.ts";
 import { UseCounts, builtSink, type UsageSink } from "./use-counts.ts";
 import { ownBuild } from "./station/oldest.ts";
-import { spent, spentClock, spentSince } from "./spent.ts";
+import { spent, spentClock, spentSince, sqliteTotalBy, turnBegin, turnEnd } from "./spent.ts";
 import { boundedKept, checkWith, keepVerified } from "./vault/verified.ts";
 import { Wakes, WakingHost } from "./wake.ts";
 import { ofAddress, Workspaces } from "./workspace.ts";
@@ -369,6 +369,7 @@ export class Core {
       prefs.setCounted(inner.useCounts.sends);
       prefs.setTraced((options.sample ?? SAMPLE) > 0);
       spentClock(() => inner.host.monotonicMs());
+      sqliteTotalBy(() => inner.host.sqlTotal?.()?.us ?? null);
       // How long this start took, by step, and till what the person's own lock is read from the device (the vaults'
       // pages and cards wait on it, views/vault.ts `lockRead`): a start grown slow says which step grew.
       const start = startTrace(inner, options.boot);
@@ -1191,11 +1192,13 @@ export class Core {
   /// A message from a UI. Answers and values go out through `Host.emit`; one that held the core long is told
   /// (store.ts `heldTurn`).
   receive(client: ClientId, message: ClientMessage): void {
+    turnBegin();
     const t0 = this.inner.host.monotonicMs();
     try {
       this.#receive(client, message);
     } finally {
       this.inner.store.heldTurn(() => (message.kind === "call" ? `call:${message.call}` : message.kind === "subscribe" ? `subscribe:${message.subscribe.topic}` : message.kind), t0);
+      turnEnd();
     }
   }
 

@@ -511,6 +511,7 @@ fn delete_session_in_tx(t : sql_db::Db, key : String) -> Result[Bool, sql_db::Sq
     ("session_usage", "DELETE FROM session_usage WHERE session = ?1"),
     ("pending_proposals", "DELETE FROM pending_proposals WHERE author = ?1"),
     ("session_creators", "DELETE FROM session_creators WHERE session_key = ?1"),
+    ("cap_admitted", "DELETE FROM cap_admitted WHERE session = ?1"),
   ]
   delete_session_pins_in_tx(t, key_j)?
   delete_session_bindings_in_tx(t, key_j)?
