@@ -32,6 +32,7 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { zstdCompressSync } from "node:zlib";
 import { WebSocketServer } from "ws";
+import { psField } from "../test/child-processes.ts";
 import { type Entry, apply as lockApply, endpointBytes, entryHash, genesis as lockGenesis, signedBytes } from "../../shared/lock.ts";
 import { loadMesh, type Connection, type Endpoint } from "../src/mesh/native.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN } from "../src/mesh/peer.ts";
@@ -165,8 +166,7 @@ function readProcCmdline(pid: number): string {
     return readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ").trim();
   } catch {
     if (process.platform === "darwin") {
-      const r = spawnSync("ps", ["-p", String(pid), "-o", "args="], { encoding: "utf8" });
-      if (r.status === 0) return r.stdout.trim();
+      return psField(pid, "args");
     }
     return "";
   }

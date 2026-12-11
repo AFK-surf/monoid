@@ -161,12 +161,13 @@ pub fn handle_l3_station_op(op : String, args : base_codec::Json, sess : ParityC
       }
     }
     // (its stream as the runtime drained it: down, waiting to open again, or held till this device is let in)
+    // (the workspace's view first: a link noted down reads whether the cloud lists its station offline, `link.ts` `#cause`)
+    sess.sim.put_workspace("ws", base_codec::json_stringify(get_json(args, "view")))
     match base_codec::json_get(args, "link") {
       Some(base_codec::Json::Str("offline")) => sess.core.note_station_link("ws/st", sync::ConnectionState::Reconnecting(1000))
       Some(base_codec::Json::Str("lock")) => sess.core.note_station_link("ws/st", sync::ConnectionState::Disconnected("awaiting_admission"))
       _ => ()
     }
-    sess.sim.put_workspace("ws", base_codec::json_stringify(get_json(args, "view")))
     match get_json(args, "overview") {
       base_codec::Json::Null => ()
       ov => sess.sim.put_station_doc("ws/st", "overview", base_codec::json_stringify(ov))
