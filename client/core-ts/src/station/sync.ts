@@ -576,6 +576,8 @@ export class StationsSync {
     // A job's card shown: what is held of it stays, and what its station tells of it is written though it is over.
     core.data.jobShown = (station, id) => core.store.inUse({ topic: "job", station, id });
     this.requests.onAnswered = (station, requests, bytes) => this.#links.answered(station.toString(), requests, bytes);
+    // The Hub serving a station again: one waiting to reconnect tries now, as the cloud saying it came online does.
+    this.requests.wire.onServesAgain?.((address) => this.#links.cameOnline(address));
     this.requests.onReplied = (station, path, status, bytes, sent) => this.#rounds.get(station.toString())?.round.replied(path, status, bytes, sent);
     this.requests.onStreamed = (station, path, bytes) => {
       if (isEvents(path)) this.#rounds.get(station.toString())?.round.streamed(bytes);

@@ -448,6 +448,10 @@ pub struct ClientCore {
   opened_kept : OpenedKeptState
   /// Cumulative per-part durations in µs (`spent.ts` `timed`, e.g. `"pick.make"`), read in ms (`spent_part_ms`).
   spent_us : Map[String, Int64]
+  /// Cumulative per-part statements asked of the account's database (`spent_end`), beside `spent_us`.
+  spent_sql : Map[String, Int64]
+  /// The Markdown's µs within the parts of a chat's projection (`spent_end`).
+  mut md_in_parts_us : Int64
   /// Optional clock override for `timed_part` in ms (tests; defaults to `self.rt.now()`).
   mut spent_clock : Option[() -> Int64]
   /// The host's monotonic clock in µs (`core_runtime`'s `pion_core_mono_us`), over `spent_clock`: what lasts less than a
@@ -778,6 +782,8 @@ pub fn ClientCore::new(
     overview_cache: OverviewCache::new(),
     opened_kept: OpenedKeptState::new(),
     spent_us: Map::new(),
+    spent_sql: Map::new(),
+    md_in_parts_us: 0L,
     spent_clock: None,
     spent_clock_us: None,
   }
@@ -1014,9 +1020,11 @@ pub fn ClientCore::set_spent_clock(self : ClientCore, clock : Option[() -> Int64
   self.spent_clock = clock
 }
 
-/// The host's monotonic clock in µs `timed_part` reads before any other (`None`: the ms ones).
+/// The host's monotonic clock in µs `timed_part` reads before any other (`None`: the ms ones), which also times the
+/// account database's statements (`sql::Sql`'s `statement_us`; given to each database it switches to).
 pub fn ClientCore::set_spent_clock_us(self : ClientCore, clock : Option[() -> Int64]) -> Unit {
   self.spent_clock_us = clock
+  self.db.clock_us = clock
 }
 
 /// Cumulative duration recorded for `part` in milliseconds (`spent.ts` `spent[part]`).
@@ -1093,6 +1101,47 @@ pub fn ClientCore::spent_to(self : ClientCore, part : String, from : Int64) -> U
   if dt > 0L {
     self.spent_us.set(part, self.spent_part_us(part) + dt)
   }
+}
+
+/// Where a part began (`spent_end`): the clock, the statements asked and the Markdown's µs so far.
+pub struct SpentFrom {
+  us : Int64
+  sql : Int64
+  md : Int64
+}
+
+pub fn ClientCore::spent_begin(self : ClientCore) -> SpentFrom {
+  SpentFrom::{ us: self.spent_from(), sql: self.db.statements, md: self.md_stores.default_store.work_us() }
+}
+
+/// What was spent on `part` since `from` (`spent_begin`): its time (`spent_to`) and the statements it asked. The
+/// Markdown read within a part of a chat's projection (`chat.project.*`) is counted apart (`md_in_parts_us`), so the
+/// projection's own Markdown (`chat.project.md`) is told without it.
+pub fn ClientCore::spent_end(self : ClientCore, part : String, from : SpentFrom) -> Unit {
+  self.spent_to(part, from.us)
+  let n = self.db.statements - from.sql
+  if n > 0L {
+    self.spent_sql.set(part, self.spent_part_sql(part) + n)
+  }
+  if part.starts_with("chat.project.") {
+    self.md_in_parts_us += self.md_stores.default_store.work_us() - from.md
+  }
+}
+
+pub fn ClientCore::spent_part_sql(self : ClientCore, part : String) -> Int64 {
+  match self.spent_sql.get(part) {
+    Some(n) => n
+    None => 0L
+  }
+}
+
+/// The statements each part asked so far (`spent_end`), copied as an opening begins.
+pub fn ClientCore::spent_sql_now(self : ClientCore) -> Map[String, Int64] {
+  let out : Map[String, Int64] = Map::new()
+  for k in self.spent_sql.keys() {
+    out.set(k, self.spent_part_sql(k))
+  }
+  out
 }
 
 /// Measure `f()` under `part` (`spent.ts` `timed`).

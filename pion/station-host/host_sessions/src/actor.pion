@@ -168,6 +168,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let machine_read = host_mesh::RosterLatch::new()
     let screens = ScreenUpdates::new(connects)
     let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,machine:remoting.logins,tokens:TokenQuotas::new(suppress_bg_io=match hooks { Some(h) => h.runner_launches.is_some(); None => false }),login_cooldown:ProfileLoginCooldown::new(),asks:Map::new(),pending_overviews:PendingOverviews::new(),next:0L,next_round:0L,next_kimi_renew:0L,kimi_scan_in_flight:false,kimi_backoff:Map::new()}
+    // (what the starts read of a local Claude login let go of as its logical generation moves: claude_handed.pion)
+    owner.borrow.login_gens = profiles.tokens.login_gens
     wire_failover_profile_hooks(db, owner, profiles, w_opt=Some(w), now_fn=fn() -> Int64 { owner.wall_ms(w) })
     register_session_counts_sink(data + "/stillfail.db", box)
     register_workspace_activity_sink(data + "/stillfail.db", box)
@@ -423,6 +425,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           if store_watch.legacy_said { enqueue_legacy_said() }
         }
         engine.tr.drain()
+        // (a local Claude login's read the wait pool, full, did not take: asked again, claude_handed.pion)
+        owner.borrow.read_unread(owner.failover.waits, owner.data, owner.box, owner.stop)
         drain_mcp_traces(traces, mcp_trace_done)
         let _ = traces.flush_if_due()
         remoting.fire(remote_now()); for uk in counter.take_counted() { remoting.notify_usage_counted(uk) }
@@ -806,6 +810,20 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(GroupRpc(rpc)) => handle_group_rpc(w, s, engine, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, rpc)
               Some(CardPostsPrepared(req_id, res)) => finish_card_posts_prep(req_id, res)
               Some(SubagentsCarried(done)) => handle_subagents_carried(Some(w), Some(s), engine, db, owner, done)
+              Some(ClaudeHanded(profile, generation, got)) => claude_handed_arrived(
+                owner,
+                profile,
+                generation,
+                got,
+                clock_now_ms(w),
+                fn() { drain_waiting_login_starts(w, owner, settle_ended) },
+                fn() {
+                  resume_login_starts(w, s, engine, db, owner, profile, settle_ended)
+                  replay_parked(w, s, engine, db, owner, profile)
+                },
+                fn() { match local_claude_login(w, owner.data, profile) { Some(l) => owner.borrow.unread.set(profile, l); None => () } },
+                fn() { match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () } },
+              )
               Some(DeleteSessionDone(op_id, key, rep)) => finish_delete_session_done(owner, op_id, key, rep)
               Some(TarLockAcquired(req_id, res)) => match take_tar_lock_waiter(owner, req_id) {
                 Some(cb) => cb(res)
@@ -847,10 +865,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   } else if claude_subscription(p) && !(prop(p, "machine") is Bool(true)) {
                     let _ = profiles.check(w, pid, home_of_profile(data, p), false, None)
                   } else {
-                    let (ticket, before) = profiles.tokens.begin_check(pid)
-                    if !profiles.submit(CheckAny(pid, base_codec::json_stringify(p), false, ticket, "", prev_check_json_of(db, pid)), None, from="actor:846") {
-                      profiles.tokens.undo_check(pid, before)
-                    }
+                    let _ = profiles.submit_check_any(pid, base_codec::json_stringify(p), false, "", prev_check_json_of(db, pid), from="actor:846")
                   }
                 }
               }
@@ -1150,6 +1165,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               None => ()
             }
             drain_cancelled_deferred_launches(w, s, owner, settle_ended)
+            drain_waiting_login_starts(w, owner, settle_ended)
           }
           Some(ShellDone(d)) if d.id==usage_shell_id => { let _ = counter.done.send(UsageCompletion::{error:d.error,json:d.json,bytes:match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None }}) }
           Some(ShellDone(d)) if d.id==lengths_shell_id => lengths.reader.complete_shell(d)

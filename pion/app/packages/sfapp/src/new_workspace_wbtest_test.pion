@@ -316,7 +316,7 @@ test "新建 workspace not made: it stays up, why said under what it holds, 新�
     t.frame()
     t.run_for(ui::move_most_ms)
     if !(new_ws_dialog(t) is Some(_)) { panic("assertion failed at new_workspace_wbtest.mbt:291: " + at) }
-    match t.find("每个账号最多新建 5 个 workspace") {
+    match t.find("此账号创建的 workspace 已达套餐上限。请删除不再使用的 workspace，或升级套餐") {
       Some((_, ey)) => {
 
         let (_, ny, _, _) = t.get(.TextField, label="例如：产品团队").rect
