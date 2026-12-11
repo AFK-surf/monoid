@@ -256,7 +256,7 @@ test "handover stop: shared Codex host excludes switched session A from handover
   let acct_box_r : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)
   let acct_box = match acct_box_r { Ok(m) => m; Err(e) => panic(e) }
   let acct = AccountRunner::new(acct_box, host_runtime::CancelToken::new(), Channel::new(4), id=codex_id)
-  debug_assert(acct.handed.send("s-codex-a\tt-codex-a\ns-codex-b\tt-codex-b"), "send codex handed for both A and B")
+  debug_assert(acct.handed.send("s-codex-a\tt-codex-a\ns-codex-b\tt-codex-b\t\"tu-b\""), "send codex handed for both A and B")
   owner.accounts.set("cx", acct)
 
   // Session A is mid-switch (`owner.switching` + `owner.stopping`), while B continues normally on the shared host.
@@ -282,6 +282,7 @@ test "handover stop: shared Codex host excludes switched session A from handover
   debug_assert(take_up_left_from(db, owner2, 30000L, 3000L, agents=claimed.agents, handed_turns=Some(claimed.turns)).is_ok(), "take_up_left_from ok")
   debug_assert(owner2.left.contains(codex_id), "shared codex runner kept in owner2.left")
   let left_meta = match base_codec::json_parse(owner2.left[codex_id].agent) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  debug_assert(field(prop(left_meta, "turnIds"), "s-codex-b") == "tu-b", "successor can steer the shared turn")
   let left_sessions = string_items(prop(left_meta, "sessions"))
   debug_assert(left_sessions.length() == 1 && left_sessions[0] == "s-codex-b", "owner2.left[codex_id].sessions contains B only, not switched A")
 

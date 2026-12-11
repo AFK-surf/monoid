@@ -38,7 +38,7 @@ fn handed_turn(db : sql_db::Db, key : String, turn : String) -> base_codec::Json
 // `notices`: what the station told it and it has not taken yet (actor.ts `notices`), given to it by the next station.
 // `codex_runner`: the runner of the Codex app-server its turn is left on (one being replaced runs as `<id>.<n>`), said
 // beside the snapshot Node reads (it finds its own: codex.ts `leftRunners`), for this host's next process.
-fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json, waiting : Option[(Int64, Int64)], agent~ : String = "", notices~ : Array[String] = [], mid_waiting~ : Option[(Int64, Int64, Int64)] = None, tools_unheard~ : Bool = false, tools_restarts~ : Int = 0, tools_retry_ms~ : Option[Int64] = None, codex_runner~ : String = "", stop_requested~ : Bool = false) -> base_codec::Json {
+fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json, waiting : Option[(Int64, Int64)], agent~ : String = "", notices~ : Array[String] = [], mid_waiting~ : Option[(Int64, Int64, Int64)] = None, tools_unheard~ : Bool = false, tools_restarts~ : Int = 0, tools_retry_ms~ : Option[Int64] = None, codex_runner~ : String = "", codex_turn~ : String = "", stop_requested~ : Bool = false) -> base_codec::Json {
   let told : Array[base_codec::Json] = []
   for n in notices { told.push(base_codec::json_str(n)) }
   let fields : Array[(String, base_codec::Json)] = [
@@ -64,7 +64,12 @@ fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_co
     }
     None => ()
   }
-  if codex_runner != "" { fields.push(("codexRunner", base_codec::json_str(codex_runner))) }
+  if codex_runner != "" {
+    fields.push(("codexRunner", base_codec::json_str(codex_runner)))
+    if codex_turn != "" {
+      fields.push(("codexTurnId", base_codec::json_str(codex_turn)))
+    }
+  }
   if tools_unheard { fields.push(("toolsUnheard", base_codec::json_bool(true))) }
   if tools_restarts > 0 { fields.push(("toolsRestarts", base_codec::json_int(tools_restarts))) }
   match tools_retry_ms { Some(ms) => fields.push(("toolsRetryMs", base_codec::json_int64(if ms > 0L { ms } else { 0L }))); None => () }
@@ -125,7 +130,7 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(St
       let t_unheard = match tools { Some(ts) => ts.is_process_unheard(key); None => false }
       let t_restarts = match tools { Some(ts) => ts.restarts.get(key).unwrap_or(0); None => 0 }
       let t_retry = match tools { Some(ts) => match ts.retry_due.get(key) { Some(r) => Some(if r.due_ms > now_mono { r.due_ms - now_mono } else { 0L }); None => None }; None => None }
-      out.push(left_snapshot(key, runtime, now - at, turn, wait_opt, agent=agent, notices=told(key), mid_waiting=mid_opt, tools_unheard=t_unheard, tools_restarts=t_restarts, tools_retry_ms=t_retry, codex_runner=if runtime == "codex" { id } else { "" }, stop_requested=stop_requested.get(key).unwrap_or(false)))
+      out.push(left_snapshot(key, runtime, now - at, turn, wait_opt, agent=if runtime == "codex" { "" } else { agent }, codex_turn=if runtime == "codex" { agent } else { "" }, notices=told(key), mid_waiting=mid_opt, tools_unheard=t_unheard, tools_restarts=t_restarts, tools_retry_ms=t_retry, codex_runner=if runtime == "codex" { id } else { "" }, stop_requested=stop_requested.get(key).unwrap_or(false)))
     }
   }
   // If a stop-requested shared runner (e.g. Codex app-server) exited between reporting `handed` and runner enumeration,
@@ -259,7 +264,12 @@ fn runner_keys(owner : TurnOwner, told : Map[String, String]) -> Array[(String, 
   // (each Codex app-server left running with the turns under way on it: codex_runner.pion)
   for key in told.keys() {
     let said = told[key]
-    if said.starts_with(CODEX_LEFT_ON) { keys.push((key, said.slice(CODEX_LEFT_ON.length(), said.length()), "")) }
+    if said.starts_with(CODEX_LEFT_ON) {
+      let rest = said.slice(CODEX_LEFT_ON.length(), said.length())
+      let cut = rest.index_of("\t")
+      if cut < 0 { keys.push((key, rest, "")) }
+      else { keys.push((key, rest.slice(0, cut), rest.slice(cut + 1, rest.length()))) }
+    }
   }
   keys
 }
@@ -449,7 +459,7 @@ fn handed_agents(sessions : Array[base_codec::Json]) -> Map[String, String] {
     match (base_codec::json_get(snap, "key"), base_codec::json_get(snap, "agent"), base_codec::json_get(snap, "codexRunner")) {
       (Some(Str(k)), Some(Obj(fs)), _) if k != "" => out.set(k, base_codec::json_stringify(base_codec::json_obj(fs)))
       // (a Codex app-server's runner this host said: read as Node's snapshot says it, codex_runner.pion)
-      (Some(Str(k)), _, Some(Str(id))) if k != "" && id != "" => out.set(k, base_codec::json_stringify(base_codec::json_obj([("host", base_codec::json_obj([("runner", base_codec::json_str(id))]))])))
+      (Some(Str(k)), _, Some(Str(id))) if k != "" && id != "" => out.set(k, base_codec::json_stringify(base_codec::json_obj([("host", base_codec::json_obj([("runner", base_codec::json_str(id))])), ("turnId", prop(snap, "codexTurnId"))])))
       _ => ()
     }
   }
@@ -717,9 +727,9 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
     match a.handed.recv_timeout(if ms > 1L { ms } else { 1L }) {
       Ok(Some(said)) => {
         for t in codex_handed_of(said) {
-          let (key, _) = t
+          let (key, _, remote) = t
           left.set(key, true)
-          if a.id != "" { told.set(key, CODEX_LEFT_ON + a.id) }
+          if a.id != "" { told.set(key, CODEX_LEFT_ON + a.id + "\t" + remote) }
         }
       }
       _ => ()

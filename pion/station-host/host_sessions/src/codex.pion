@@ -52,7 +52,10 @@ enum Answer {
   Open(ThreadTurn)
   Release(ThreadTurn)
   Started(ThreadTurn)
-  Steer(ThreadTurn)
+  // The RPC confirms that Codex accepted the steer. Its userMessage item
+  // confirms that it read it. Either can arrive first on the shared stream.
+  Steer(ThreadTurn, String, Bool)
+  Accepted(ThreadTurn, String)
   Renew
 }
 
@@ -111,7 +114,7 @@ fn codex_finish(state : CodexState, turn : ThreadTurn, why : Option[String], fai
   let input = turn.request.input
   for id in state.pending.keys() {
     match state.pending[id] {
-      Open(t) | Release(t) | Started(t) | Steer(t) =>
+      Open(t) | Release(t) | Started(t) | Steer(t, _, _) | Accepted(t, _) =>
       if t.request.input.turn == input.turn { let _ = state.pending.remove(id) }
       Renew => ()
     }
@@ -172,6 +175,32 @@ fn codex_handle_notification_for_turn(
   false
 }
 
+fn codex_user_message(state : CodexState, params : base_codec::Json) -> Unit {
+  let tid = field(params, "threadId")
+  let remote = field(params, "turnId")
+  if tid == "" || remote == "" { return }
+  let text = match prop(prop(params, "item"), "content") {
+    Arr(parts) if parts.length() == 1 => field(parts[0], "text")
+    _ => ""
+  }
+  if text == "" { return }
+  for id in state.pending.keys() {
+    match state.pending[id] {
+      Steer(t, expected, _) if t.thread_id == tid && t.turn_id == remote && expected == text => {
+        state.pending.set(id, Steer(t, expected, true))
+        return
+      }
+      Accepted(t, expected) if t.thread_id == tid && t.turn_id == remote && expected == text => {
+        let _ = state.pending.remove(id)
+        let input = t.request.input
+        let _ = input.report(Request::Read(input.key, input.turn))
+        return
+      }
+      _ => ()
+    }
+  }
+}
+
 fn codex_handle_notification(state : CodexState, frame : base_codec::Json) -> Bool {
   if !(prop(frame, "id") is Null) {
     return false
@@ -197,6 +226,22 @@ fn codex_handle_notification(state : CodexState, frame : base_codec::Json) -> Bo
     return true
   }
   let params = prop(frame, "params")
+  // Older handovers can lack the turn id. Learn it from the next live item
+  // on a followed thread only. A new turn waits for its own turn/start.
+  if method == "item/started" || method == "item/completed" {
+    let tid = field(params, "threadId")
+    let remote = field(params, "turnId")
+    if tid != "" && remote != "" {
+      for key in state.turns.keys() {
+        let t = state.turns[key]
+        if t.thread_id == tid && t.turn_id == "" && t.request.options == "" { t.turn_id = remote }
+      }
+    }
+  }
+  if method == "item/completed" && field(prop(params, "item"), "type") == "userMessage" {
+    codex_user_message(state, params)
+    return true
+  }
   if codex_is_compaction_item(method, params) {
     for key in state.turns.keys() {
       let turn = state.turns[key]
@@ -254,13 +299,19 @@ fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, fram
   let answer = match state.pending.get(id) { Some(a) => a; None => return Ok(()) }
   let _ = state.pending.remove(id)
   match answer {
-    Steer(turn) => {
+    Accepted(_, _) => { state.pending.set(id, answer); Ok(()) }
+    Steer(turn, text, seen) => {
       // Confirm delivery to `pending_turns` ONLY when the app-server accepts `turn/steer`.
       // On RPC error (or if the turn already completed and dropped this pending entry),
       // leave the message unacknowledged so the next turn delivers it.
       if matches_null(prop(frame,"error")) {
         let input = turn.request.input
         if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
+        if seen {
+          if !input.report(Request::Read(input.key, input.turn)) { return Err("station stopped") }
+        } else {
+          state.pending.set(id, Accepted(turn, text))
+        }
       }
       Ok(())
     }
@@ -317,7 +368,7 @@ fn codex_actor_loop(io : AgentIo, account : AccountRunner, state : CodexState, f
 fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState, first : Option[CodexTurn], run : CodexRun) -> Result[Unit,String] {
   if run.taken {
     state.ready = true
-    for t in run.followed { codex_follow(state, run, t) }
+    for pair in run.followed { codex_follow(state, run, pair.0, pair.1) }
   } else {
     let init = base_codec::json_obj([("clientInfo",base_codec::json_obj([("name",base_codec::json_str("stillfail")),("version",base_codec::json_str("1"))]))])
     (io.write)(CodexRequest::{id:Some(1),method:"initialize",params:init}.to_json()+"\n")?
@@ -371,7 +422,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
               }
               let item = base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(steer_text))])
               let params = base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id)),("input",base_codec::json_arr([item])),("expectedTurnId",base_codec::json_str(turn.turn_id))])
-              codex_send(io.write,state,"turn/steer",params,Answer::Steer(turn))?
+              codex_send(io.write,state,"turn/steer",params,Answer::Steer(turn, steer_text, false))?
             }
             None => ()
           }
@@ -420,9 +471,12 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
 
 // `handed`: the turns left under way in its app-server as it was let go (codex_runner.pion `codex_hand_over`), told; every
 // other turn on it or for it ended.
-fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Array[(String,String)] = []) -> Unit {
+fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Array[(String,String,String)] = [], result~ : Result[Unit,String] = Ok(())) -> Unit {
   let said : Array[String] = []
-  for t in handed { let (key, turn) = t; said.push(key + "\t" + turn) }
+  for t in handed {
+    let (key, turn, remote) = t
+    said.push(key + "\t" + turn + "\t" + base_codec::json_stringify(base_codec::json_str(remote)))
+  }
   let _ = account.handed.send(said.join("\n"))
   account.box.stop()
   // (a renewal asked and never answered: said so, so that a lend waiting on it goes on; none asked after this)
@@ -443,7 +497,12 @@ fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Ar
       _ => break
     }
   }
-  let why = if host_runtime::cancelled(account.leave) { "station stopped" } else { "Codex app-server stopped" }
+  let why = if host_runtime::cancelled(account.leave) { "station stopped" } else {
+    match result {
+      Err(reason) if state.ready && reason != "" => reason
+      _ => "Codex app-server stopped"
+    }
+  }
   for key in state.turns.keys() {
     match state.turns.get(key) {
       Some(t) => codex_finish(state, t, Some(why))
@@ -469,7 +528,7 @@ fn codex_actor_with_spawn(
   let result = spawn_fn(fn(io : AgentIo) -> Result[Unit, String] {
     codex_actor_loop(io, account, state, first)
   })
-  codex_actor_cleanup(account, state)
+  codex_actor_cleanup(account, state, result=result)
   result
 }
 

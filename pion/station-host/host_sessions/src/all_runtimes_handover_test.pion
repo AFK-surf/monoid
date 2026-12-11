@@ -140,7 +140,7 @@ test "a Codex app-server taken up with a turn under way: ready already, nothing 
   let script = ScriptedIo::new(["{\"id\":7,\"result\":{}}", completed], fn(_ : String) -> Option[String] { None })
   let account = arh_account()
   let state = arh_codex_state(input)
-  let run = CodexRun::{ ..CodexRun::none(), taken: true, followed: [CodexTurn::{ input: input, options: "", prompt: "", stop: host_runtime::CancelToken::new(), service_tier: "" }], before: fn() -> Int64 { 100L } }
+  let run = CodexRun::{ ..CodexRun::none(), taken: true, followed: [(CodexTurn::{ input: input, options: "", prompt: "", stop: host_runtime::CancelToken::new(), service_tier: "" }, "")], before: fn() -> Int64 { 100L } }
   let _ = codex_actor_loop_on(script.io(), account, state, None, run)
   debug_assert(state.ready && script.given.length() == 0, "nothing written to it: " + script.given.join(""))
   let mut ended = false
@@ -188,6 +188,10 @@ test "a Codex app-server let go as the station stops hands over the turns whose 
   let said = match account.handed.recv_timeout(10L) { Ok(Some(s)) => s; _ => "" }
   let back = codex_handed_of(said)
   debug_assert(back.length() == 2 && back[0].0 != "" && back[0].1 != "", "told as they were: " + said)
+  for entry in back {
+    let (key, _, remote) = entry
+    debug_assert(remote == (if key == "chat:k" { "tu-a" } else { "" }), "only the started turn has a Codex id")
+  }
   debug_assert(runner_ack(10L, 5L, 3L, keep=12L).contains("\"keep\":12") && !runner_ack(10L, 5L, 3L).contains("keep"), "an ack says where it keeps only where told")
 }
 
@@ -208,9 +212,10 @@ test "the Codex app-servers a station left kept as it starts only where a turn o
   debug_assert(wanted.contains(busy) && !wanted.contains(idle), "its running session's profile's")
   // (Node's snapshot names the runner it ran on: one started beside it while it was replaced)
   let agents : Map[String, String] = Map::new()
-  agents.set("chat:cx", "{\"host\":{\"runner\":\"" + busy + ".17\"}}")
+  agents.set("chat:cx", "{\"host\":{\"runner\":\"" + busy + ".17\"},\"threadId\":\"thr-1\",\"turnId\":\"tu-1\"}")
   let named = codex_left_wanted(db, agents).unwrap_or(Map::new())
   debug_assert(named.contains(busy + ".17"), "the one its snapshot names")
+  debug_assert(field(prop(named[busy + ".17"], "turnIds"), "chat:cx") == "tu-1", "Node snapshot carries the remote id")
   let owner = wt_test_owner(dir)
   debug_assert(take_up_left_from(db, owner, 30000L, 1000L).is_ok(), "taken up")
   debug_assert(owner.left.contains(busy) && owner.left[busy].key == "", "kept for its profile's turns")
@@ -279,4 +284,43 @@ test "silent stalls reopen at most twice in a row and four times in all, a call'
   let why = match g.tick(station_drivers::AGY_STALL_MS) { Some(w) => w; None => panic("stalled") }
   let (kind, said, progressed) = stall_reopen_read(acp_stalled(g, why, true, tooled=true))
   debug_assert(kind == "stall_retry" && progressed && !said.starts_with(ACP_STALL_PROGRESSED) && said.contains("4 minutes"), "its call's end read back: " + said)
+}
+
+test "Codex steers a handed turn and reports read only for its accepted user message" {
+  for scenario in ["normal", "early", "older", "unrelated", "refused"] {
+    let input = warm_input("thr-1")
+    let state = arh_codex_state(input)
+    let id = state.next_id.to_string()
+    let ack = "{\"id\":" + id + ",\"result\":{\"turnId\":\"tu-9\"}}"
+    let echo = fn(thread : String, turn : String, text : String) -> String {
+      "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"" + thread + "\",\"turnId\":\"" + turn + "\",\"item\":{\"type\":\"userMessage\",\"content\":[{\"type\":\"text\",\"text\":\"" + text + "\"}]}}}"
+    }
+    let heard = echo("thr-1", "tu-9", "follow up")
+    let frames = match scenario {
+      "early" => [heard, ack]
+      "older" => [echo("thr-1", "tu-9", "initial"), ack, heard]
+      "unrelated" => [ack, echo("thr-2", "tu-9", "follow up"), echo("thr-1", "old", "follow up"), echo("thr-1", "tu-9", "initial")]
+      "refused" => [heard, "{\"id\":" + id + ",\"error\":{\"message\":\"too late\"}}"]
+      _ => [ack, heard, heard]
+    }
+    frames.push("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"tu-9\",\"status\":\"completed\"}}}")
+    let script = ScriptedIo::new(frames, fn(_ : String) -> Option[String] { None })
+    let request = CodexTurn::{ input: input, options: "", prompt: "", stop: input.stop, service_tier: "" }
+    let remote = if scenario == "older" { "" } else { "tu-9" }
+    let run = CodexRun::{ ..CodexRun::none(), taken: true, followed: [(request, remote)] }
+    debug_assert(input.inbox.send(user_line("follow up")), "queued")
+    let _ = codex_actor_loop_on(script.io(), arh_account(), state, None, run)
+    debug_assert(script.given.length() == 1 && script.given[0].contains("turn/steer") && script.given[0].contains("\"expectedTurnId\":\"tu-9\""), scenario + ": " + script.given.join(""))
+    let events : Array[String] = []
+    for req in rdl_drain_requests(input.sessions) {
+      match req {
+        Written("chat:k", "t-1") => events.push("written")
+        Read("chat:k", "t-1") => events.push("read")
+        Ended("chat:k", "t-1", None, _) => events.push("ended")
+        _ => ()
+      }
+    }
+    let expected = match scenario { "refused" => "ended"; "unrelated" => "written ended"; _ => "written read ended" }
+    debug_assert(events.join(" ") == expected && state.pending.length() == 0, scenario + ": " + events.join(" "))
+  }
 }

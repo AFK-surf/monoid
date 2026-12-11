@@ -31,18 +31,22 @@ fn StatusProcesses::mark_handing_over(self : StatusProcesses) -> Unit {
   self.handing_over.store(1)
 }
 
-fn StatusProcesses::sync_runners(
-  self : StatusProcesses,
-  active : Map[String, Running],
-  warm : Map[String, WarmRunner],
-  left : Map[String, LeftRunner],
-) -> Unit {
+fn StatusProcesses::sync_runners(self : StatusProcesses, owner : TurnOwner) -> Unit {
+  let warm = owner.warm
+  let left = owner.left
+  let active = owner.active
   let next : Map[String, Bool] = Map::new()
   for k in warm.keys() {
     next.set(warm[k].id, true)
   }
   for id in left.keys() {
     next.set(id, true)
+  }
+  // Codex shares one app-server per profile. Its actual runner id survives handover
+  // and may have a suffix while a replaced server finishes its remaining turns.
+  for key in owner.accounts.keys() {
+    let id = owner.accounts[key].id
+    if id != "" { next.set(id, true) }
   }
   for k in active.keys() {
     for rt in ["claude", "agy", "dsh", "devin", "grok"] {
