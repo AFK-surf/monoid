@@ -782,7 +782,7 @@ fn ClientCore::tofu_batch_new_k(
                     _ => false
                   }
                   if sig_ok {
-                    match personal_check([fg], sub) {
+                    match personal_check([fg], sub, self.verified_person_crypto()) {
                       Some(devs) => if devs.contains(key) { Some((fg, devs)) } else { None }
                       None => None
                     }
@@ -861,7 +861,7 @@ fn ClientCore::tofu_batch_new_k(
                 }
               }
               release()
-              if personal_check(chain, sub).is_none() {
+              if personal_check(chain, sub, self.verified_person_crypto()).is_none() {
                 k(Err(personal_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid"))))
                 return
               }

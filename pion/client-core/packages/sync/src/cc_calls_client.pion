@@ -393,10 +393,7 @@ fn ClientCore::evaluate_connects_topic(self : ClientCore, id : Int64, topic : pr
     stations.push(present::ConnectsStation::{ station: s.address, name: s.name, online: s.online, overview, refused })
   }
   let me = if self.viewer_marks.me == "" { None } else { Some(self.viewer_marks.me) }
-  let members = match self.choose_workspace(ws) {
-    Some(view) => present::cj_arr(view, "members")
-    None => []
-  }
+  let members = self.live_members_index(ws)
   let mine = match topic.param("mine") { Some(base_codec::Json::Bool(b)) => b; _ => false }
   let held = present::connects_view(stations, me, members, mine, self.station_clock())
   Some(protocol::CoreEvent::Value(id, self.with_offline_connects(ws, infos, self.with_hub_connects(ws, held, mine), mine), None))

@@ -418,3 +418,60 @@ test("another workspace beside: what each says stays its own, as the one in view
     pair.close();
   }
 });
+
+// (the jobs' chats as each core finds them, `data.ts` `chatOfJob`, `cc_job_chats.pion`: a job's session a chat's id,
+// listed or archived; a chat's own session; a sub-agent's, among a chat's agents alone; one no chat has; one that is an
+// archived chat's id and a listed chat's session at once, where the listed one comes first; a job that names its chat)
+test("jobs' chats: by a chat's id listed or archived, its session, a sub-agent's, none, and a listed one before an archived one", async () => {
+  const startedAt = 1;
+  const job = (id, session, more = {}) => ({ id, session, name: `job ${id}`, command: `run ${id}`, state: "running", port: null, startedAt, notices: [], ...more });
+  const jobs = [
+    job("j-id", "c-a"),
+    job("j-session", "k-a"),
+    job("j-sub", "k-sub"),
+    job("j-archived", "c-arch"),
+    job("j-none", "nope"),
+    job("j-both", "c-x"),
+    job("j-chat", "k-other", { chat: { id: "c-a", title: "部署", archived: false } }),
+  ];
+  const answers = () => {
+    const listed = chatsOf([
+      { thread: 7, title: "部署", agents: [{ key: "k-a" }], lastActiveAt: 7, last: { seq: 3 } },
+      { thread: 8, title: "子代理", agents: [{ key: "k-b" }, { key: "k-sub" }], lastActiveAt: 8, last: { seq: 1 }, mine: false },
+      { thread: 9, title: "同名", agents: [{ key: "c-x" }], lastActiveAt: 9, last: { seq: 1 } },
+    ]);
+    // (a chat's id apart from its session: the first one's)
+    listed["GET /chats?shared=1"][0].id = "c-a";
+    const archivedRow = (id, session, title, at) => ({ id, session, thread: null, title, agents: [{ key: session, runtime: "claude", model: null, effort: null, process: "cold", pending: 0, lastTurn: null }], last: null, lastActiveAt: at, archived: { at, by: "manual", alone: false } });
+    return {
+      ...base(),
+      ...listed,
+      "GET /chats?archived=1": [archivedRow("c-arch", "k-arch", "旧的", 5), archivedRow("c-x", "k-x", "旧的同名", 4)],
+      "GET /jobs": jobs,
+    };
+  };
+  const pair = await Pair.of("jobs-chats", answers, (s) => {
+    // (two members: whose a job is comes of its chat, `mine`)
+    s.cloud.also = { members: [{ id: "s1", email: "a@x.com", name: "A", role: "owner" }, { id: "s2", email: "b@x.com", name: "B", role: "member" }] };
+  });
+  try {
+    await pair.pi.call("budget.stationJobs", { station: "ws/st", body: jobs });
+    await pair.say({ id: 2, subscribe: { topic: "archive", scope: "ws" } });
+    await pair.say({ id: 5, subscribe: { topic: "longJobs", scope: "ws", every: true } });
+    await pair.say({ id: 6, subscribe: { topic: "fleet", scope: "ws" } });
+    await pair.say({ id: 7, subscribe: { topic: "chatJobs", station: "ws/st", thread: 7 } });
+    await pair.pass(2000);
+    const chatsOfJobs = same(pair, 5, "the long jobs and their chats", (v) => v);
+    same(pair, 6, "the fleet");
+    same(pair, 7, "a chat's jobs");
+    assert.ok(JSON.stringify(chatsOfJobs).includes("c-arch"), `the archived chat is named: ${JSON.stringify(chatsOfJobs).slice(0, 600)}`);
+    // (a job told again as it is held changes nothing; one moved is told)
+    await pair.tell("job", jobs[0]);
+    same(pair, 5, "a job told again as held");
+    await pair.tell("job", { ...jobs[2], name: "job j-sub moved" });
+    same(pair, 5, "a job moved");
+    same(pair, 6, "the fleet after a job moved");
+  } finally {
+    pair.close();
+  }
+});

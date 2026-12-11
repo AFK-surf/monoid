@@ -254,14 +254,6 @@ struct UsageDocCached {
   rev : Int64
 }
 
-struct UsageWsDocCached {
-  db_id : Int
-  ws_gen : Int64
-  ws : String
-  doc : base_codec::Json
-  members_rev : Int64
-}
-
 struct UsageSummaryKept {
   today : String
   offset : Int
@@ -289,7 +281,6 @@ struct UsageMemoState {
   mut next_rev : Int64
   docs : Map[String, UsageDocCached]
   mut ws_usage_doc : Option[(Int, Int64, String, UsageDocCached)]
-  mut ws_doc : Option[UsageWsDocCached]
   summary_cache : Map[String, UsageSummaryKept]
   view_cache : Map[String, UsageViewKept]
 }
@@ -300,7 +291,6 @@ fn UsageMemoState::new() -> UsageMemoState {
     next_rev: 0L,
     docs: Map::new(),
     ws_usage_doc: None,
-    ws_doc: None,
     summary_cache: Map::new(),
     view_cache: Map::new(),
   }
@@ -310,7 +300,6 @@ fn UsageMemoState::clear(self : UsageMemoState) -> Unit {
   self.db_id = -1
   self.docs.clear()
   self.ws_usage_doc = None
-  self.ws_doc = None
   self.summary_cache.clear()
   self.view_cache.clear()
 }
@@ -329,10 +318,6 @@ fn UsageMemoState::drop_workspace(self : UsageMemoState, ws : String, stations :
   }
   match self.ws_usage_doc {
     Some((_, _, w, _)) if w == ws => self.ws_usage_doc = None
-    _ => ()
-  }
-  match self.ws_doc {
-    Some(wd) if wd.ws == ws => self.ws_doc = None
     _ => ()
   }
   self.summary_cache.remove(ws)

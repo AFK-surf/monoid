@@ -289,7 +289,7 @@ test "R7 P2 whitebox: archive_page_put second batch of untagged rows keeps tags 
   let seen : Map[String, Bool] = Map::new()
   seen.set("a1", true)
   let page2 = ArchivedPage::{ rows: [row_untagged], seen, prev_ord: Some(0.0), upper: Some(5000L), lower: None, clear: false, done: true }
-  let put2 = match sql::Burst::new(fdb).in_tx(fn(b : sql::Burst) { archive_page_put(b, addr, page2, 10000L) }) {
+  let put2 = match sql::Burst::new(fdb).in_tx(fn(b : sql::Burst) { archive_page_put(b, addr, page2, 10000L, StationSearches::new(fn() -> Unit { })) }) {
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
@@ -316,7 +316,7 @@ test "R7 P2 whitebox: archive_page_put second batch of untagged rows keeps tags 
     ("archived", base_codec::json_obj([("at", base_codec::json_int(4000)), ("by", base_codec::json_str("manual"))])),
   ])
   let page3 = ArchivedPage::{ rows: [row_tagged], seen: Map::new(), prev_ord: Some(0.0), upper: Some(5000L), lower: None, clear: false, done: true }
-  let put3 = match sql::Burst::new(fdb).in_tx(fn(b : sql::Burst) { archive_page_put(b, addr, page3, 11000L) }) {
+  let put3 = match sql::Burst::new(fdb).in_tx(fn(b : sql::Burst) { archive_page_put(b, addr, page3, 11000L, StationSearches::new(fn() -> Unit { })) }) {
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
@@ -387,7 +387,7 @@ test "R8 P2-1 whitebox: archive_page_put tail delete probes chat_tag_row only fo
   seen_all.set("a1", true)
   seen_all.set("a2", true)
   let p_zero = ArchivedPage::{ rows: [], seen: seen_all, prev_ord: None, upper: None, lower: None, clear: false, done: true }
-  let r_zero = match sql::Burst::new(fdb).in_tx(fn(b : sql::Burst) { archive_page_put(b, addr, p_zero, 1000L) }) {
+  let r_zero = match sql::Burst::new(fdb).in_tx(fn(b : sql::Burst) { archive_page_put(b, addr, p_zero, 1000L, StationSearches::new(fn() -> Unit { })) }) {
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
@@ -397,7 +397,7 @@ test "R8 P2-1 whitebox: archive_page_put tail delete probes chat_tag_row only fo
   let seen_one : Map[String, Bool] = Map::new()
   seen_one.set("a1", true)
   let p_untagged = ArchivedPage::{ rows: [], seen: seen_one, prev_ord: None, upper: None, lower: None, clear: false, done: true }
-  let r_untagged = match sql::Burst::new(fdb).in_tx(fn(b : sql::Burst) { archive_page_put(b, addr, p_untagged, 2000L) }) {
+  let r_untagged = match sql::Burst::new(fdb).in_tx(fn(b : sql::Burst) { archive_page_put(b, addr, p_untagged, 2000L, StationSearches::new(fn() -> Unit { })) }) {
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
@@ -409,7 +409,7 @@ test "R8 P2-1 whitebox: archive_page_put tail delete probes chat_tag_row only fo
   let seen_one2 : Map[String, Bool] = Map::new()
   seen_one2.set("a1", true)
   let p_tagged = ArchivedPage::{ rows: [], seen: seen_one2, prev_ord: None, upper: None, lower: None, clear: false, done: true }
-  let r_tagged = match sql::Burst::new(fdb).in_tx(fn(b : sql::Burst) { archive_page_put(b, addr, p_tagged, 3000L) }) {
+  let r_tagged = match sql::Burst::new(fdb).in_tx(fn(b : sql::Burst) { archive_page_put(b, addr, p_tagged, 3000L, StationSearches::new(fn() -> Unit { })) }) {
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(e) => panic(e.to_string())
   }

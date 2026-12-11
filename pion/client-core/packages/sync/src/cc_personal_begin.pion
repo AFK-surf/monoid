@@ -94,7 +94,7 @@ fn ClientCore::personal_surface_k(self : ClientCore, fence : PersonalFence, rest
         return
       }
     }
-    let verified = if entries.length() > 0 { personal_check(entries, sub) } else { None }
+    let verified = if entries.length() > 0 { personal_check(entries, sub, self.verified_person_crypto()) } else { None }
     if verified.is_none() {
       held(self.person_lock_entries.length() > 0)
       return
@@ -167,11 +167,11 @@ fn ClientCore::personal_stations_keep(self : ClientCore) -> Array[Array[form::Js
       None => ()
     }
   }
-  let retired_roots = personal_retired_roots_of(sub, all)
+  let retired_roots = personal_retired_roots_of(sub, all, self.verified_person_crypto())
   let out : Array[Array[form::Json]] = []
   for i in 0..<all.length() {
     let ch = all[i]
-    if ch.length() > 0 && !self.personal_is_left(ch) && !retired_roots.contains(personal_root_of(ch)) && personal_check_active(ch, sub).is_some() {
+    if ch.length() > 0 && !self.personal_is_left(ch) && !retired_roots.contains(personal_root_of(ch)) && personal_check_active(ch, sub, self.verified_person_crypto()).is_some() {
       out.push(ch)
     }
   }
@@ -228,7 +228,7 @@ fn ClientCore::personal_sign_genesis_k(
       }
     }
   }
-  if personal_check([e], sub).is_none() {
+  if personal_check([e], sub, self.verified_person_crypto()).is_none() {
     k(Err(personal_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid"))))
     return
   }
