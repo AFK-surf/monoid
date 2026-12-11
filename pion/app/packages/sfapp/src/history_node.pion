@@ -136,19 +136,34 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
     })
   }
   v.box(fn(h) {
-    h.row(.Is(true), loc="src/sfapp/history_node.pion@stillfail").padding(.Is((18.0, 4.0, 18.0, 0.0)), loc="src/sfapp/history_node.pion@stillfail").gap(.Is(6.0), loc="src/sfapp/history_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/history_node.pion@stillfail") |> ignore
-    model_mark_big_node(h, fn() { settings::text(settings::field(s(), "maker"), "id") }, fn() { settings::text(s(), "runtime") }, 20.0, fn() { state_of_badge(sfbase::agent_json_badge(agent())) })
-    h.box(fn(n) {
-      n
+    let stacked = fn() {
+      let scale = h.words_scale()
+      scale > 1.3 && h.window_w() < 260.0 * scale
+    }
+    h.row(.By(fn() { !stacked() }), loc="src/sfapp/history_node.pion@stillfail").padding(.Is((18.0, 4.0, 18.0, 0.0)), loc="src/sfapp/history_node.pion@stillfail").gap(.Is(6.0), loc="src/sfapp/history_node.pion@stillfail").lines_up(.By(fn() { Some(if stacked() { .Start } else { .Middle }) }), loc="src/sfapp/history_node.pion@stillfail") |> ignore
+    h.box(fn(model) {
+      model
       .row(.Is(true), loc="src/sfapp/history_node.pion@stillfail")
-      .fits(.Is(true), loc="src/sfapp/history_node.pion@stillfail")
-      .gap(.Is(4.0), loc="src/sfapp/history_node.pion@stillfail")
+      .gap(.Is(6.0), loc="src/sfapp/history_node.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfapp/history_node.pion@stillfail")
-      .grow(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail")
+      .grow(.By(fn() { if stacked() { 0.0 } else { 1.0 } }), loc="src/sfapp/history_node.pion@stillfail")
       .shrink(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail")
       .min_width(.Is(Some(0.0)), loc="src/sfapp/history_node.pion@stillfail")
       |> ignore
-      sfpages::model_agent_segments_node(n, fn() { settings::text(s(), "modelName") }, fn() { settings::text(s(), "modelShort") }, fn() { settings::text(s(), "effort") }, fn() { settings::text(s(), "agentText") }, fn() { history_name_words }, drop_short=1, drop_effort=2, drop_hide=0, cuts_last=true)
+      model_mark_big_node(model, fn() { settings::text(settings::field(s(), "maker"), "id") }, fn() { settings::text(s(), "runtime") }, 20.0, fn() { state_of_badge(sfbase::agent_json_badge(agent())) })
+      model.box(fn(n) {
+        n
+        .row(.Is(true), loc="src/sfapp/history_node.pion@stillfail")
+        .fits(.Is(true), loc="src/sfapp/history_node.pion@stillfail")
+        .gap(.Is(4.0), loc="src/sfapp/history_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfapp/history_node.pion@stillfail")
+        .grow(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfapp/history_node.pion@stillfail")
+        |> ignore
+        sfpages::model_agent_segments_node(n, fn() { settings::text(s(), "modelName") }, fn() { settings::text(s(), "modelShort") }, fn() { settings::text(s(), "effort") }, fn() { settings::text(s(), "agentText") }, fn() { history_name_words }, drop_short=1, drop_effort=2, drop_hide=0, cuts_last=true)
+      }, loc="src/sfapp/history_node.pion@stillfail")
+      |> ignore
     }, loc="src/sfapp/history_node.pion@stillfail")
     |> ignore
     h.box(fn(e) {
