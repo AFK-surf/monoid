@@ -32,19 +32,21 @@ fn run_test_mine(dir : String, pid : Int64, fd : Int) -> (Launcher, Int64, Int64
   (control, file_id(dir + "/status.sock"), file_id(dir + "/mcp.sock"))
 }
 
-test "leave_run: a station on its own leaves nothing of its own in run/" {
+test "leave_run: a station on its own leaves nothing of its own in run/ but the agents' port" {
   let dir = run_test_dir("alone")
   let (control, status, mcp_unix) = run_test_mine(dir, 4242L, -1)
   leave_run(dir, 4242L, control, status, mcp_unix_id=mcp_unix)
-  for f in ["ports.json", "mcp.json", "hub.json", "health.json", "status.sock", "mcp.sock"] { debug_assert(!run_test_has(dir, f), f + " left") }
+  for f in ["ports.json", "hub.json", "health.json", "status.sock", "mcp.sock"] { debug_assert(!run_test_has(dir, f), f + " left") }
+  // (the next launcher takes the port again: agents left running know no other)
+  debug_assert(run_test_has(dir, "mcp.json"), "mcp.json kept")
 }
 
 test "leave_run: the launcher's ports.json stays for the next station" {
   let dir = run_test_dir("launched")
   let (control, status, mcp_unix) = run_test_mine(dir, 4242L, 7)
   leave_run(dir, 4242L, control, status, mcp_unix_id=mcp_unix)
-  debug_assert(run_test_has(dir, "ports.json"), "ports.json kept")
-  for f in ["mcp.json", "hub.json", "health.json", "status.sock", "mcp.sock"] { debug_assert(!run_test_has(dir, f), f + " left") }
+  debug_assert(run_test_has(dir, "ports.json") && run_test_has(dir, "mcp.json"), "ports.json and mcp.json kept")
+  for f in ["hub.json", "health.json", "status.sock", "mcp.sock"] { debug_assert(!run_test_has(dir, f), f + " left") }
 }
 
 test "leave_run: what a station taking over wrote stays, the same words too" {

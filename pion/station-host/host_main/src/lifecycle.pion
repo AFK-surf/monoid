@@ -343,7 +343,8 @@ struct Launcher {
   handed_over : AtomicInt
   took_over : AtomicInt
   vault_finished : AtomicInt
-  // (which files ports.json and mcp.json were as this process wrote them, -1 before: leave_run's)
+  // (which files ports.json and mcp.json were as this process wrote them, -1 before: leave_run's for ports.json; mcp.json
+  // is left for the next launcher)
   mut ports_id : Int64
   mut mcp_id : Int64
   // Windows' launcher's own ports (`--launcher-ports <mcp>,<admin>`, -1 without): it keeps the listening sockets and
@@ -528,6 +529,12 @@ fn Launcher::handle_control_line(
             for f in fs {
               if f.key == "passwords" { continue }
               if f.key == "vault" && self.vault.is_some() { continue }
+              // (where the transcripts' readings stood as this host took over: the next station's, read on from there,
+              // would tell again all this host told since, so it is handed none and asks the readers)
+              if f.key == "live.plans" || f.key == "live.tails" {
+                merged.push(json::field(f.key, json::JsonValue::JArr([])))
+                continue
+              }
               merged.push(f)
             }
             match on_freeze_passwords() {
@@ -738,14 +745,15 @@ fn pid_in(path : String) -> Int64 {
 
 // What this process wrote in run/ goes as it stops, and only what is still its own: a station taking over writes its
 // own before this one has gone (a Node one renames its status.sock in and writes ports.json as it starts, hub.json as
-// it takes the sessions up), and the launcher's ports.json, its port, stays for the next (as Node leaves it). hub.json
-// and health.json are this process's by the pid they name (sessions/agents.ts), the rest by which file it wrote (`host_file_id`).
+// it takes the sessions up), and the launcher's ports.json, its port, stays for the next (as Node leaves it). mcp.json
+// stays too, as Node leaves it: the launcher started next takes the port it names first (ports.rs), the one the agents
+// left running were told. hub.json and health.json are this process's by the pid they name (sessions/agents.ts), the
+// rest by which file it wrote (`host_file_id`).
 fn leave_run(dir : String, pid : Int64, control : Launcher, status_id : Int64, mcp_unix_id : Int64 = -1L) -> Unit {
   let gone = fn(name : String, mine : Bool) -> Unit { if mine { let _ = station_sys::unlink(dir + "/" + name) } }
   gone("status.sock", status_id >= 0L && file_id(dir + "/status.sock") == status_id)
   gone("mcp.sock", mcp_unix_id >= 0L && file_id(dir + "/mcp.sock") == mcp_unix_id)
   gone("health.json", pid_in(dir + "/health.json") == pid)
-  gone("mcp.json", control.mcp_id >= 0L && file_id(dir + "/mcp.json") == control.mcp_id)
   gone("ports.json", control.fd < 0 && control.ports_id >= 0L && file_id(dir + "/ports.json") == control.ports_id)
   gone("hub.json", pid_in(dir + "/hub.json") == pid)
 }

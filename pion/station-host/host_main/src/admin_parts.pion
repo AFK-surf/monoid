@@ -497,10 +497,12 @@ fn register_admin_parts(
       }
       match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
         Ok(db) => {
-          let ins = db.run(
-            "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,workspace,token,created_at,last_active_at) VALUES(?1,'ember',?1,'',?2,?3,?4,?5,?6,?7,?8,?8)",
-            [base_codec::json_str(sid), base_codec::json_str(created_by), base_codec::json_str(runtime), base_codec::json_str(pid), base_codec::json_str(model), base_codec::json_str(ws_dir), base_codec::json_str(tok), base_codec::json_int64(now)],
-          )
+          // (lifecycle.ts `newSession`: one of the station's own chats, of every thread it is in, told the notes up to
+          // now: store.ts `insertSession`)
+          let ins = station_store::insert_session_in(db, station_store::NewSession::{
+            ..station_store::new_session(sid, station_store::STILLFAIL_CONNECT, "all", runtime, pid, ws_dir, tok, now, station_drivers::latest_told(true).to_int64()),
+            created_by: Some(created_by), model: if model == "" { None } else { Some(model) },
+          })
           db.close()
           match ins {
             Ok(_) => ()

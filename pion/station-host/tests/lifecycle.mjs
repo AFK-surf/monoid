@@ -136,9 +136,11 @@ try {
       rawSecretJunk: "must-be-stripped",
     },
   };
+  // (where the transcripts' readings stood as it took over is no word of where they stand now: handed none, the next
+  // station asks its readers)
   const expectedCarry = {
-    "live.plans": [["a", 3]],
-    "live.tails": [1],
+    "live.plans": [],
+    "live.tails": [],
     vault: {
       keeper: { boxes: [carriedBox], held: [] },
       unsaved: [],
@@ -149,7 +151,7 @@ try {
   assert.equal(await b.next("taking"), true);
   a.send({ op: "handover" });
   const outA = await a.next("carry");
-  assert.deepEqual(outA, expectedCarry, "handover must strip raw vault payload and re-export imported vault state");
+  assert.deepEqual(outA, expectedCarry, "handover must strip raw vault payload, re-export imported vault state, and hand no live readings it was given");
   assert.deepEqual(await a.ended, [0, null]);
   b.send({ op: "carried", carried: outA });
   assert.equal(await b.next("serving"), "admin");

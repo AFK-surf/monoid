@@ -32,6 +32,26 @@ fn VaultActor::mark_previous_gone(self : VaultActor) -> Unit {
   self.handover.previous_gone_ch.close()
 }
 
+/// What the process before handed over taken in, or known never to come (`finish_handover`, at its deadline too).
+fn VaultActor::mark_settled(self : VaultActor) -> Unit {
+  self.handover.settled.store(1)
+  self.handover.settled_ch.close()
+}
+
+/// Wait until what the process before handed over is taken in (bounded by the launcher's deadline for it, which
+/// finishes the handover) or `stop` is cancelled. Returns `true` once taken in, `false` if stopped first.
+pub fn VaultDoor::wait_settled(self : VaultDoor, stop : host_runtime::CancelToken) -> Bool {
+  while true {
+    if self.actor.handover.settled.load() != 0 { return true }
+    if host_runtime::cancelled(stop) || host_runtime::cancelled(self.actor.stop) { return false }
+    match self.actor.handover.settled_ch.recv_timeout(50L) {
+      Ok(None) => return self.actor.handover.settled.load() != 0
+      _ => ()
+    }
+  }
+  false
+}
+
 /// Wait until `previousGone` resolves or `stop` is cancelled. Returns `true` when
 /// the previous station is gone, `false` if cancelled/stopped first.
 fn VaultActor::wait_previous_gone(self : VaultActor, stop : host_runtime::CancelToken) -> Bool {
@@ -1144,6 +1164,8 @@ pub fn VaultDoor::carry_handover(self : VaultDoor, w : World, carried : base_cod
 /// grant claims and reconciling carried unsaved saves against current device box certificates.
 pub fn VaultDoor::finish_handover(self : VaultDoor, w : World) -> Unit {
   self.actor.mark_previous_gone()
+  // (what was carried is in `held` by now: imported before the handover is finished, `Launcher::attach_vault`)
+  self.actor.mark_settled()
   match sql_db::Db::attach(self.actor.path, wait_ms=2000) {
     Ok(db) => {
       let lock_for = fn(ws : String) -> Option[lock::LockState] { vault_lock(w, self.data, self.station, ws, db=Some(db)) }
