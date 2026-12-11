@@ -350,7 +350,17 @@ test "client telemetry says how long a chat's opening waited on the core thread 
     _ => ""
   }
   ct_must(sql_n.length() > 0 && sql_n != "0", "the statements it asked: " + base_codec::json_stringify(span))
-  ct_must(ct_get(ct_attribute(span, "stillfail.ms.sql"), "intValue") is base_codec::Json::Str(_), "the time they took")
+  // (timed by the clock the core's parts are, given to the account's database: `set_spent_clock_us`)
+  let sql_ms = match ct_get(ct_attribute(span, "stillfail.ms.sql"), "intValue") {
+    base_codec::Json::Str(n) => n
+    _ => ""
+  }
+  ct_must(sql_ms.length() > 0 && sql_ms != "0", "the time they took: " + base_codec::json_stringify(span))
+  let cpu_ms = match ct_get(ct_attribute(span, "stillfail.cpu_ms"), "intValue") {
+    base_codec::Json::Str(n) => n
+    _ => ""
+  }
+  ct_must(cpu_ms.length() > 0 && cpu_ms != "0", "its CPU time, half its clock's: " + base_codec::json_stringify(span))
   ct_must(ct_get(ct_attribute(span, "stillfail.n.sql.chat.entries"), "intValue") is base_codec::Json::Str(_), "the statements of a part: " + base_codec::json_stringify(span))
   ct_must(ct_get(ct_attribute(span, "stillfail.md_chars"), "intValue") is base_codec::Json::Str(_), "the Markdown it read afresh")
   // The page made again for a change in it, holding the core's thread 50 ms or more: told as a views' flush is, its
@@ -798,4 +808,42 @@ test "client telemetry starts a new flush window after dropping the only oversiz
   ct_pass(h, sess, 1)
   let batch = ct_body(ct_take(h, CT_EXPORT))
   ct_must(ct_array(ct_get(ct_scope(batch), "spans")).length() == 1, "only the later span is exported")
+}
+
+test "client telemetry leaves a chat's opening's CPU time unsaid where the thread's CPU clock is not known" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  sess.station_online.set(station, true)
+  h.canned.set(store::sql_chat_by_thread(), [
+    base_codec::json_arr([
+      base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("c-42"),
+      base_codec::json_str("{\"id\":\"c-42\",\"thread\":42,\"title\":\"t\",\"agents\":[]}"),
+    ]),
+  ])
+  pion_rt_test_set_cpu_us(-1L)
+  send(h, sess, "{\"id\":94,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
+  pion_rt_test_set_cpu_us(0L)
+  ct_must(emitted("\"id\":94,\"value\"") > 0, "the chat's first view")
+  ct_pass(h, sess, 3000)
+  let span = ct_named(ct_body(ct_take(h, CT_EXPORT)), "chat.open")
+  ct_must(ct_attribute(span, "stillfail.cpu_ms") is base_codec::Json::Null, "no CPU time said, not a zero: " + base_codec::json_stringify(span))
+  ct_must(ct_get(ct_attribute(span, "stillfail.work_ms"), "intValue") is base_codec::Json::Str(_), "its clock's time still said")
+}
+
+test "client telemetry takes from a chat's projection only what lies within it: the Markdown its entries read is not" {
+  // (an opening whose entries read 8 ms of kept Markdown and whose projection read 1 ms of its own, 10 ms in all)
+  let spent : Map[String, Int64] = Map::new()
+  spent.set("chat.entries", 9000L)
+  spent.set("md.kept_read", 8000L)
+  spent.set("chat.project", 10000L)
+  spent.set("chat.project.md", 1000L)
+  spent.set("chat.project.agents", 2000L)
+  let rests = chat_rests(fn(k : String) -> Int64 { spent.get(k).unwrap_or(0L) })
+  ct_must(rests[0].0 == "ms.chat.project_rest" && rests[0].1 == 7000L, "the projection's rest, not the entries' reading: " + rests[0].1.to_string())
 }

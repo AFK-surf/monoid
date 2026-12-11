@@ -293,7 +293,6 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
   core.utc_offset_min = dev.core.utc_offset_min
   core.utc_offset_at = Some(fn(at : Int64) -> Int { pion_core_utc_offset_min(at) })
   core.set_spent_clock_us(Some(fn() -> Int64 { pion_core_mono_us() }))
-  core.db.clock_us = Some(fn() -> Int64 { pion_core_mono_us() })
   let account_prefs = if dev.prefs_unread[0] { seed_core_prefs(db, dev.prefs, core, prefs_read=StorageRead::ReadError("unread"), prefs_unread=true) } else { sync_device_prefs_into_account_db(db, dev.prefs, core_opt=Some(core), preserve_unmentioned_ws=true) }
   core.asks_follow_app(startup_own_app(dev.prefs, db, cached=Some(account_prefs)))
   match dev.core.device_choice_doc() {

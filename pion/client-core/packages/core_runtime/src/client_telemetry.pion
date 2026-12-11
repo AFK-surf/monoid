@@ -347,20 +347,11 @@ fn chat_open_trace_spent(t : ChatOpeningTrace) -> Unit {
       (t.span.own_fn)("n.sql." + k, mesh::SpanValue::Int(n))
     }
   }
-  // (its view's making less the Markdown read in it and the reads it was made with, each said as its own part: the
-  // rest of the projection; and what its making, and its answer, took beyond their parts)
+  // (what its view's making, its making and its answer took beyond their parts: `chat_rests`)
   let part = fn(k : String) -> Int64 { now.get(k).unwrap_or(0L) - t.spent_from.get(k).unwrap_or(0L) }
-  let less = fn(whole : String, parts : Array[String]) -> Int64 {
-    let mut r = part(whole)
-    for p in parts { r = r - part(p) }
-    r
+  for r in chat_rests(part) {
+    if r.1 >= 500L { (t.span.own_fn)(r.0, mesh::SpanValue::Int((r.1 + 500L) / 1000L)) }
   }
-  let said = fn(name : String, us : Int64) -> Unit {
-    if us >= 500L { (t.span.own_fn)(name, mesh::SpanValue::Int((us + 500L) / 1000L)) }
-  }
-  said("ms.chat.project_rest", less("chat.project", CHAT_PROJECT_PARTS))
-  said("ms.chat.make_rest", less("chat.make", CHAT_MAKE_PARTS))
-  said("ms.chat.answer_rest", less("chat.answer", ["chat.make", "chat.tabs", "chat.shape"]))
 }
 
 fn chat_open_trace_finish(trace : Option[ChatOpeningTrace], failed : Bool, cancelled : Bool = false) -> Unit {
@@ -402,11 +393,28 @@ fn ChatOpeningTrace::took(self : ChatOpeningTrace, sess : RuntimeSession, now : 
   self.sql_us += ge0(sess.core.db.statement_us - mark.sql_us)
 }
 
-/// What `chat.project` holds beside the view's own making: the Markdown read in it and the reads it was made with.
+/// What `chat.project` holds beside the view's own making, none within another: the Markdown it read itself
+/// (`chat.project.md`: what it read, parsed and typeset, formulas among them, less what its parts read), the reads it
+/// was made with and what they read. The Markdown read as its entries were (`md_kept` preloaded) is `chat.entries`'.
 let CHAT_PROJECT_PARTS : Array[String] = [
-  "md.tree_parse", "md.fresh", "md.kept_read", "md.math", "chat.project.reads", "chat.project.agents",
-  "chat.project.people", "chat.project.notices", "chat.project.elsewhere",
+  "chat.project.md", "chat.project.reads", "chat.project.agents", "chat.project.people", "chat.project.notices",
+  "chat.project.elsewhere",
 ]
+
+/// What a chat's projection, its making and its answer took beyond their parts, `part` what each part took: each whole
+/// less its parts, which lie within it and none within another.
+fn chat_rests(part : (String) -> Int64) -> Array[(String, Int64)] {
+  let less = fn(whole : String, parts : Array[String]) -> Int64 {
+    let mut r = part(whole)
+    for p in parts { r = r - part(p) }
+    r
+  }
+  [
+    ("ms.chat.project_rest", less("chat.project", CHAT_PROJECT_PARTS)),
+    ("ms.chat.make_rest", less("chat.make", CHAT_MAKE_PARTS)),
+    ("ms.chat.answer_rest", less("chat.answer", ["chat.make", "chat.tabs", "chat.shape"])),
+  ]
+}
 
 /// The parts of `chat.make`, one after another (`chat.opened` within `chat.with_opened`).
 let CHAT_MAKE_PARTS : Array[String] = [

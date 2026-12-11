@@ -122,6 +122,7 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
     SqlResult::Ok(_) => ()
   }
   let id = base_codec::json_int(self.id)
+  // (the step's opening and its end are no statements the caller asked: not counted, `Sql::asked`)
   match self.shell.ask("sql.begin", base_codec::json_obj([("id", id), ("budget", b.json())])) {
     shell::AskResult::Err(e) => return within_of(e)
     shell::AskResult::Ok(_) => ()

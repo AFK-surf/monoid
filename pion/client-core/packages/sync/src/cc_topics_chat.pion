@@ -443,6 +443,7 @@ fn ClientCore::answer_chat_view(
   let shown_row : Array[base_codec::Json] = []
   let thread_read_cell : Array[Option[Int]] = []
   let project_from = self.spent_begin()
+  let nested_from = self.md_in_parts_us
   // (what it is projected with: its notices' and its agents' reads, each timed as it is read, `chat.project.*`)
   let reads_from = self.spent_begin()
   let notices = self.notice_context(final_st, part, profile)
@@ -475,6 +476,9 @@ fn ClientCore::answer_chat_view(
     md_store_for=Some(fn(target_st : String) -> store::MdStore { self.md_store_for(target_st) }),
   )
   self.spent_end("chat.project", project_from)
+  // (the Markdown it read itself, apart from what its parts read: each told once, `ms.chat.project_rest` without both)
+  let md_us = self.md_stores.default_store.work_us() - project_from.md - (self.md_in_parts_us - nested_from)
+  if md_us > 0L { self.spent_us.set("chat.project.md", self.spent_part_us("chat.project.md") + md_us) }
   match projected {
     // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
     sql::SqlResult::Ok(j0) => {
