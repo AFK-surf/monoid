@@ -2698,17 +2698,20 @@ jobs:
   # updates to.
   station:
     needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-win-reader, natives-win-reader-main, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.station == 'true' }}
-    # (GitHub's Mac, as desktop's signing: on Mini1 its four packages, ~150 MB, went up to the bucket over the home
-    # line in what was left of its five minutes after 31 s of building, cut there, and took that line from android's
-    # upload beside it, cut too: main 44147606865, 2026-11-17)
-    runs-on: macos-26
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.station == 'true') || (github.ref != 'refs/heads/main' && needs.plan.outputs.release_smoke == 'true')) }}
+    # (A branch's (release_smoke): the same build and layout, its darwin parts signed with a throwaway identity made in
+    # the job, nothing staged or put, its packages compared with the beta's: .github/station_release_compare.py.)
+    # (GitHub's Linux: the darwin parts signed with rcodesign from a .p12 of the Developer ID, .github/sign_rcodesign.py,
+    # as workflows/station-sign-parity.yml showed them signed as codesign signs them. On macos-26 it waited 132 s at p50
+    # and up to 3991 s for a Mac, 2026-12-09/11; on Mini1 its packages, ~150 MB, went up over the home line in what was
+    # left of its five minutes and were cut, taking android's upload beside them: main 44147606865, 2026-11-17)
+    runs-on: ubuntu-24.04
     outputs:
       hand: ${{ steps.hand.outputs.key }}
-    environment: production
+    environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
     timeout-minutes: 5
     steps:
-      - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
       - run: bash scripts/git-history.sh # the release's number is the commits in the history
       - uses: ./.github/actions/setup
@@ -2721,26 +2724,84 @@ jobs:
         with:
           path: ~/Library/Caches/stillfail-build/station-ts/node
           key: station-node-dist-${{ hashFiles('.node-version') }}
-      - name: Build the station's release (darwin-arm64, linux-x64, linux-arm64, win32-x64, win32-arm64)
+      # (the station built and its darwin bundle laid out with no Apple credential in reach: the pairs station-bundle.sh
+      # would sign recorded, not signed, .github/sign-station.sh STILLFAIL_SIGN_RECORD)
+      - name: Build the station and lay out its darwin bundle, unsigned
+        env:
+          GH_TOKEN: ${{ github.token }}
+          POSTHOG_JSON: ${{ github.ref == 'refs/heads/main' && secrets.POSTHOG_JSON || '' }}
+        run: |
+          set -eu
+          (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
+          if [ -n "$POSTHOG_JSON" ]; then (umask 077 && printf '%s' "$POSTHOG_JSON" > "$RUNNER_TEMP/posthog.json"); fi
+          unset POSTHOG_JSON
+          STILLFAIL_POSTHOG=$([ ! -s "$RUNNER_TEMP/posthog.json" ] || echo "$RUNNER_TEMP/posthog.json") node scripts/posthog-key.ts
+          rm -f "$RUNNER_TEMP/posthog.json"
+          (cd station && rm -rf dist && pnpm run build:node)
+          STILLFAIL_STATION_BUILT=1 STILLFAIL_SIGN_STATION=1 STILLFAIL_SIGN_RECORD="$RUNNER_TEMP/sign-pairs" \
+            sh scripts/station-bundle.sh "$RUNNER_TEMP/laid/darwin-arm64" darwin-arm64
+          test -s "$RUNNER_TEMP/sign-pairs"
+          echo "RCODESIGN=$(sh .github/rcodesign.sh)" >> "$GITHUB_ENV"
+      # (the one step AFK's Developer ID reaches: written under $RUNNER_TEMP, used, removed; a signing failure fails the
+      # release, never an ad hoc station put out)
+      - name: Sign its darwin parts with rcodesign
+        if: github.ref == 'refs/heads/main'
+        env:
+          MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+          KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
+        run: |
+          set -eu
+          umask 077
+          d=$(mktemp -d "$RUNNER_TEMP/identity.XXXXXX")
+          trap 'rm -rf "$d"' EXIT
+          printf '%s' "$MACOS_DEVELOPER_ID_P12_BASE64" | base64 -d > "$d/id.p12"
+          printf '%s' "$KEYCHAIN_PASSWORD_AFK" > "$d/password"
+          unset MACOS_DEVELOPER_ID_P12_BASE64 KEYCHAIN_PASSWORD_AFK
+          mapfile -d '' pairs < "$RUNNER_TEMP/sign-pairs"
+          STILLFAIL_SIGN_P12="$d/id.p12" STILLFAIL_SIGN_P12_PASSWORD_FILE="$d/password" sh .github/sign-station.sh "${pairs[@]}"
+      # (a branch's: a throwaway self-signed identity, made here and gone with the runner)
+      - name: Sign its darwin parts with rcodesign (a throwaway identity)
+        if: github.ref != 'refs/heads/main'
+        run: |
+          set -eu
+          d=$(mktemp -d "$RUNNER_TEMP/identity.XXXXXX")
+          printf '[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=station smoke\n[ext]\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n' > "$d/cnf"
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$d/key.pem" -out "$d/cert.pem" -days 1 -config "$d/cnf" 2> /dev/null
+          printf smoke > "$d/password"
+          # (3DES and SHA-1, as Keychain Access exports one: rcodesign does not read OpenSSL 3's default AES/PBKDF2 .p12)
+          openssl pkcs12 -export -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 \
+            -inkey "$d/key.pem" -in "$d/cert.pem" -out "$d/id.p12" -passout file:"$d/password"
+          mapfile -d '' pairs < "$RUNNER_TEMP/sign-pairs"
+          STILLFAIL_SIGN_P12="$d/id.p12" STILLFAIL_SIGN_P12_PASSWORD_FILE="$d/password" sh .github/sign-station.sh "${pairs[@]}"
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP"/identity.*
+      - name: Build the station's release (darwin-arm64 as signed above, linux-x64, linux-arm64, win32-x64, win32-arm64)
         env:
           # (the native parts this commit's natives jobs published, downloaded by scripts/native.ts with GitHub's token)
           GH_TOKEN: ${{ github.token }}
-          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
-          # AFK's Developer ID and notary profile (.github/mac_signing.py).
-          MACOS_DEVELOPER_ID_KEYCHAIN_B64_1: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_1 }}
-          MACOS_DEVELOPER_ID_KEYCHAIN_B64_2: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_2 }}
-          KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
-          # The key the release is signed with (scripts/release-sign.ts): none is an error.
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          # The key the release is signed with (scripts/release-sign.ts): none is an error (a branch's feed is left
+          # unsigned: RELEASE_DIR's --unsigned-ok).
+          RELEASE_SIGNING_KEY: ${{ github.ref == 'refs/heads/main' && secrets.RELEASE_SIGNING_KEY || '' }}
+          # (release-sign.ts refuses an unsigned feed under CI: a branch's, never put, is let through as a dev cloud's)
+          CI: ${{ github.ref == 'refs/heads/main' && 'true' || '' }}
           RELEASE_DIR: ${{ runner.temp }}/release
+          STILLFAIL_STATION_BUILT: '1'
+          STILLFAIL_STATION_LAID_OUT: ${{ runner.temp }}/laid
         run: sh .github/release.sh station
+      - name: Its packages against the beta's (a branch's)
+        if: github.ref != 'refs/heads/main'
+        run: |
+          set -o pipefail
+          python3 .github/station_release_compare.py "$RUNNER_TEMP/release" | tee -a "$GITHUB_STEP_SUMMARY"
       # Its files into the bucket from here, staged (scripts/release-put.sh --stage): put takes them back.
       - name: Stage its files in the bucket
+        if: github.ref == 'refs/heads/main'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: sh scripts/release-put.sh --stage "$RUNNER_TEMP/release"
       # (handed to put through the bucket, not a run artifact: scripts/release-put.sh --hand)
       - id: hand
+        if: github.ref == 'refs/heads/main'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
