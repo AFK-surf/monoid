@@ -2693,7 +2693,7 @@ jobs:
             # mb_win_env before main() (MT entered there or never), a beta's Pion, its build's fallback, a new build's
             # Pion again, stable's Hermes
             clang -std=c11 -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Iclient/hermes-host -Ipion/app/native \
-              pion/app/packages/stillfail_host/native/stillfail_host_dual_win_test.c -o "$RUNNER_TEMP/stillfail_host_dual_win_test.exe"
+              pion/app/packages/stillfail_host/native/stillfail_host_dual_win_test.c -luser32 -o "$RUNNER_TEMP/stillfail_host_dual_win_test.exe"
             dual_win="$RUNNER_TEMP/stillfail_host_dual_win_test.exe"
             mkdir -p "$RUNNER_TEMP/dual-win-beta" "$RUNNER_TEMP/dual-win-stable"
             (

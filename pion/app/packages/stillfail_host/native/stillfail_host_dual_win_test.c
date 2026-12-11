@@ -11,7 +11,9 @@
  *               MBUI_BUILD=101 … ts stop       (a directory of its own) stable's default: Hermes
  *
  *   clang -std=c11 -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Iclient/hermes-host -Ipion/app/native \
- *     pion/app/packages/stillfail_host/native/stillfail_host_dual_win_test.c -o stillfail_host_dual_win_test.exe */
+ *     pion/app/packages/stillfail_host/native/stillfail_host_dual_win_test.c -luser32 -o stillfail_host_dual_win_test.exe
+ *
+ * (`-luser32`: the platform asks which window is in front, `dual_win_front`) */
 #ifndef _WIN32
 #error "stillfail_host_dual_win_test.c is Windows' own: stillfail_host_dual_test.c runs everywhere"
 #endif
