@@ -1061,17 +1061,20 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
 
 /// The `workspaceMarks` topic: every account's workspaces' where more than one runs here (`marks_of_all`).
 fn ClientCore::evaluate_workspace_marks_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let _ = topic
-  match self.own_workspace_marks() {
+  let summary = match topic.param("summary") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  match self.own_workspace_marks(summary=summary) {
     // (`project_workspace_marks` and `merge_workspace_marks` emit canonical `WorkspaceMarksView` directly,
     // preserving unchanged `WorkspaceMark` / `MarkItem` pointers for `delta.pion` `physical_equal`.)
-    Ok(j) => Some(protocol::CoreEvent::Value(id, self.marks_of_all(j), None))
+    Ok(j) => Some(protocol::CoreEvent::Value(id, self.marks_of_all(j, summary=summary), None))
     Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
   }
 }
 
 /// This core's own account's workspaces' marks (`marks`, of one account).
-fn ClientCore::own_workspace_marks(self : ClientCore) -> Result[base_codec::Json, String] {
+fn ClientCore::own_workspace_marks(self : ClientCore, summary : Bool = false) -> Result[base_codec::Json, String] {
   let prefs_opt : Option[base_codec::Json] = match self.prefs_override {
     Some(_) => match views::project_prefs(
       self.db,
@@ -1098,6 +1101,7 @@ fn ClientCore::own_workspace_marks(self : ClientCore) -> Result[base_codec::Json
     login_at=fn(st : String, id : String) -> (String, Option[Int64]) {
       self.mark_login(st, id)
     },
+    summary=summary,
   ) {
     sql::SqlResult::Ok(j) => Ok(j)
     sql::SqlResult::Err(e) => Err(e.to_string())

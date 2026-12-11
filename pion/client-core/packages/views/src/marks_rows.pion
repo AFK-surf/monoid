@@ -152,6 +152,9 @@ struct MarksStationSlice {
   watch_alert : Int
   watch_wait : Int
   watch_unread : Int
+  item_count : Int
+  item_tone : Option[String]
+  has_items : Bool
   marked_items : Array[(Int, Int64, base_codec::Json)]
   unsent_items : Array[(Int, Int64, base_codec::Json)]
 }
@@ -171,8 +174,12 @@ struct MarksWorkspace {
   label : Option[String]
   mine_tone : Option[String]
   watching_tone : Option[String]
+  item_count : Int
+  item_tone : Option[String]
+  has_items : Bool
   items : base_codec::Json
   mut cached_out : Option[(Int, Int, Int, Option[(String, String)], base_codec::Json)]
+  mut cached_summary_out : Option[(Int, Int, Int, Option[(String, String)], base_codec::Json)]
 }
 
 /// Marks for the mounted database, updated by committed chat changes.

@@ -89,7 +89,7 @@ pub fn ClientCore::answers_device(self : ClientCore) -> Bool {
 // ── `workspaceMarks` ──
 
 /// Every account's workspaces' marks (`marks`): each workspace's as its owner's core makes it, in the accounts' order.
-fn ClientCore::marks_of_all(self : ClientCore, own : base_codec::Json) -> base_codec::Json {
+fn ClientCore::marks_of_all(self : ClientCore, own : base_codec::Json, summary : Bool = false) -> base_codec::Json {
   let cores = match self.all_cores() {
     Some(cs) => cs
     None => return own
@@ -100,7 +100,7 @@ fn ClientCore::marks_of_all(self : ClientCore, own : base_codec::Json) -> base_c
     let v = if physical_equal(c, self) {
       own
     } else {
-      match c.own_workspace_marks() {
+      match c.own_workspace_marks(summary=summary) {
         Ok(x) => x
         Err(_) => continue
       }

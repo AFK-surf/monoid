@@ -3553,7 +3553,7 @@ export class Views implements Owner {
           ...(typeof view.tag === "string" && view.tag !== "" ? { tag: view.tag } : {}),
         });
       case "workspaceMarks":
-        return marks.marks(this);
+        return marks.marks(this, view.summary === true);
       case "chatJobs": {
         const chat = this.value({ topic: "chat", station: view.station, thread: view.thread ?? null, session: view.session ?? null, ...(view.compact === true ? { compact: true } : {}) });
         if (chat === undefined || !("ok" in chat)) return chat;

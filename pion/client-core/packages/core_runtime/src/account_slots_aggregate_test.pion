@@ -246,3 +246,51 @@ test "multi-account B8b: a workspace turned off is said off of every account's, 
   sl_must(base_codec::json_stringify(base_codec::json_get(v, "muted").unwrap_or(base_codec::Json::Null)) == "[\"" + SL_WC + "\"]", "turned off once: " + base_codec::json_stringify(v))
   sl_must(cs.core.notify_muted.contains(SL_WC), "the company's core told too")
 }
+
+test "multi-account B8b: workspaceMarks summary keeps peer shadow in summary mode, upgrades on full subscribe, and downgrades on unsubscribe" {
+  let h = Harness::new()
+  let (sess, cs, _, _) = ag_signed_in(h)
+  let marks_sid = shadow_id(ag_index("workspaceMarks"))
+  let peer_summary_param = fn() -> Option[Bool] {
+    match cs.core.router.active_sub_topic(marks_sid) {
+      Some(t) => match t.param("summary") {
+        Some(base_codec::Json::Bool(b)) => Some(b)
+        _ => Some(false)
+      }
+      None => None
+    }
+  }
+
+  pion_rt_test_emitted_clear()
+  // 1. Primary subscribes to summary only: merged output has itemCount and items:[], peer shadow is summary: true.
+  send(h, sess, "{\"id\":251,\"subscribe\":{\"topic\":\"workspaceMarks\",\"summary\":true}}")
+  let v_sum = emitted_view(251L)
+  let ws_map = base_codec::json_get(v_sum, "workspaces").unwrap_or(base_codec::Json::Null)
+  let wc_mark = base_codec::json_get(ws_map, SL_WC).unwrap_or(base_codec::Json::Null)
+  let wp_mark = base_codec::json_get(ws_map, SL_WP).unwrap_or(base_codec::Json::Null)
+  let item_count_is_zero = fn(m : base_codec::Json) -> Bool {
+    match base_codec::json_get(m, "itemCount") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int() == 0
+      _ => false
+    }
+  }
+  sl_must(item_count_is_zero(wc_mark), "company summary keeps itemCount: " + base_codec::json_stringify(wc_mark))
+  sl_must(item_count_is_zero(wp_mark), "personal summary keeps itemCount: " + base_codec::json_stringify(wp_mark))
+  sl_must(peer_summary_param() == Some(true), "peer shadow starts in summary mode")
+
+  // 2. Primary also subscribes to full workspaceMarks {}: full output omits itemCount, peer shadow upgrades to full.
+  send(h, sess, "{\"id\":252,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  let v_full = emitted_view(252L)
+  let ws_full_map = base_codec::json_get(v_full, "workspaces").unwrap_or(base_codec::Json::Null)
+  let wc_full = base_codec::json_get(ws_full_map, SL_WC).unwrap_or(base_codec::Json::Null)
+  sl_must(base_codec::json_get(wc_full, "itemCount").is_none(), "full output omits itemCount: " + base_codec::json_stringify(wc_full))
+  sl_must(peer_summary_param() == Some(false), "peer shadow upgrades to full when primary holds full")
+
+  // 3. Primary unsubscribes full {}: peer shadow downgrades back to summary: true.
+  send(h, sess, "{\"id\":252,\"unsubscribe\":true}")
+  sl_must(peer_summary_param() == Some(true), "peer shadow downgrades back to summary mode")
+
+  // 4. Primary unsubscribes summary: peer shadow is released.
+  send(h, sess, "{\"id\":251,\"unsubscribe\":true}")
+  sl_must(peer_summary_param().is_none(), "peer shadow released when all workspaceMarks subs close")
+}

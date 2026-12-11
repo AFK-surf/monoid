@@ -201,3 +201,28 @@ test("a_mark_made_again_reads_of_the_database_only_the_row_that_changed", async 
   assert.ok(spent.rowJson <= 1, `rows whose JSON was read: ${spent.rowJson}`);
   assert.ok(list.value.days.flatMap((d: J) => d.items).some((i: J) => i.title === "看过了"));
 });
+
+test("workspaceMarks_summary_emits_empty_items_with_itemCount_and_itemTone", async () => {
+  const { t, a } = await twoWorkspaces();
+  const sum = ui();
+  t.subscribe(9, parseTopic({ topic: "workspaceMarks", summary: true })!);
+  await t.readAll([[sum, 9]]);
+  for (const ws of ["ws", "wb"]) {
+    const fullMark = a.value.workspaces[ws];
+    const sumMark = sum.value.workspaces[ws];
+    assert.deepEqual(sumMark.items, []);
+    assert.equal(sumMark.itemCount, fullMark.items.length);
+    assert.equal(sumMark.itemTone, "alert");
+    assert.equal(fullMark.itemCount, undefined);
+    assert.equal(fullMark.itemTone, undefined);
+    assert.equal(sumMark.alert, fullMark.alert);
+    assert.equal(sumMark.wait, fullMark.wait);
+    assert.equal(sumMark.unread, fullMark.unread);
+    assert.equal(sumMark.badge, fullMark.badge);
+    assert.equal(sumMark.tone, fullMark.tone);
+    assert.equal(sumMark.label, fullMark.label);
+    assert.equal(sumMark.others, fullMark.others);
+    assert.equal(sumMark.othersLabel, fullMark.othersLabel);
+  }
+  assert.equal(sum.value.badge, a.value.badge);
+});

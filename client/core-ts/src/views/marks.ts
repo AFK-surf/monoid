@@ -695,7 +695,7 @@ const withOthers = new WeakMap<object, { tone: string | null; label: string | nu
 /// workspace: asked of the one shown (`workspace`), a new subscription at every switch went out whole (24.6 KB of the
 /// real-size two, shaped again, 2.4 ms in Hermes on a Mac Studio before 大屏's list could be made) for the one field
 /// that differed.
-export function marks(views: Views): Value {
+export function marks(views: Views, summary = false): Value {
   const { kinds } = views.prefsPart(marksPrefs);
   const ids = views.workspaceIds();
   const made = ids.map((id) => [id, views.markOf(id)] as [string, J]);
@@ -718,6 +718,20 @@ export function marks(views: Views): Value {
     else if (tone !== null) {
       out = { ...mark, others: tone, othersLabel: label };
       withOthers.set(mark, { tone, label, out });
+    }
+    if (summary) {
+      const items = Array.isArray(out.items) ? (out.items as J[]) : [];
+      let itemTone: string | null = null;
+      for (const it of items) {
+        const k = it?.kind;
+        if (k === "alert") {
+          itemTone = "alert";
+          break;
+        }
+        if (k === "wait") itemTone = "wait";
+        else if (k === "done" && itemTone === null) itemTone = "done";
+      }
+      out = { ...out, items: [], itemCount: items.length, ...(itemTone !== null ? { itemTone } : {}) };
     }
     // (a workspace turned off on the notifications page adds nothing to the app's badge; its own mark stays)
     if (views.heard(id)) total += mark.badge;
