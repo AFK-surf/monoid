@@ -855,7 +855,7 @@ jobs:
             ${{ runner.temp }}/blackbox-gate.json
           if-no-files-found: ignore
           retention-days: 14
-      - if: always() && !cancelled()
+      - if: always() && !cancelled() && github.ref == 'refs/heads/main'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
         with: { mode: save, slot: "station-host-e2e-${{ matrix.shard }}", key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
