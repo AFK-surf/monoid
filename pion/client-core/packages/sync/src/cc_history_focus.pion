@@ -117,7 +117,7 @@ fn ClientCore::history_idle_on(self : ClientCore, st : String) -> Unit {
   if link.first_done != sweep {
     return
   }
-  if link.rest.length() > 0 {
+  if link.has_rest_work() {
     if link.idle_queued == 0 {
       self.history_enqueue(st, sweep, 0, true)
     }
@@ -146,16 +146,33 @@ fn ClientCore::history_idle_on(self : ClientCore, st : String) -> Unit {
     lane.run_k(key, effect::priority_idle(), fn(_p : effect::Preempt, tk : (effect::Exit[Unit]) -> Unit) -> Unit {
       begun()
       if current() {
-        let (_, rest) = self.history_reads(st, true)
-        match rest {
-          Some(r) => if current() {
-            link.rest_owed = false
-            link.rest = r
-            if r.length() > 0 {
-              self.history_enqueue(st, sweep, 0, true)
-            }
+        let first_threads = store::history_threads_with_last(self.db, st, PRIORITY_THREADS, false)
+        let older_threads = store::history_threads_with_last(self.db, st, PRIORITY_THREADS, true)
+        let all_threads : Array[(Int, Int)] = []
+        for p in first_threads {
+          all_threads.push(p)
+        }
+        for p in older_threads {
+          all_threads.push(p)
+        }
+        let first_sessions = store::history_session_keys(self.db, st, PRIORITY_SESSIONS, false)
+        let older_sessions = store::history_session_keys(self.db, st, PRIORITY_SESSIONS, true)
+        let all_sessions : Array[String] = []
+        for k in first_sessions {
+          all_sessions.push(k)
+        }
+        for k in older_sessions {
+          all_sessions.push(k)
+        }
+        if current() {
+          link.rest_owed = false
+          link.rest_threads = all_threads
+          link.rest_thread_at = 0
+          link.rest_sessions = all_sessions
+          link.rest_session_at = 0
+          if link.has_rest_work() && link.idle_queued == 0 {
+            self.history_enqueue(st, sweep, 0, true)
           }
-          None => ()
         }
       }
       tk(effect::Exit::Succeeded(()))
@@ -173,6 +190,135 @@ fn ClientCore::marks_follow_focus(self : ClientCore) -> Unit {
     match self.station_sync(st) {
       Some(sync) => sync.marks_shown(self.history_in_view(st))
       None => ()
+    }
+  }
+}
+
+/// Amortized O(1) FIFO queue for `HistoryRead` items, avoiding O(N^2) shifts on large sweeps.
+pub struct HistQueue {
+  items : Array[HistoryRead]
+  mut head : Int
+}
+
+fn HistQueue::new() -> HistQueue {
+  HistQueue::{ items: [], head: 0 }
+}
+
+fn HistQueue::from_array(xs : Array[HistoryRead]) -> HistQueue {
+  HistQueue::{ items: xs, head: 0 }
+}
+
+fn HistQueue::length(self : HistQueue) -> Int {
+  self.items.length() - self.head
+}
+
+fn HistQueue::clear(self : HistQueue) -> Unit {
+  self.items.clear()
+  self.head = 0
+}
+
+fn HistQueue::push(self : HistQueue, r : HistoryRead) -> Unit {
+  self.items.push(r)
+}
+
+fn HistQueue::shift(self : HistQueue) -> HistoryRead {
+  let first = self.items[self.head]
+  self.head += 1
+  if self.head >= self.items.length() {
+    self.items.clear()
+    self.head = 0
+  } else if self.head >= 64 && self.head * 2 >= self.items.length() {
+    let rest : Array[HistoryRead] = []
+    for i in self.head..<self.items.length() {
+      rest.push(self.items[i])
+    }
+    self.items.clear()
+    for r in rest {
+      self.items.push(r)
+    }
+    self.head = 0
+  }
+  first
+}
+
+fn HistQueue::put_front(self : HistQueue, reads : Array[HistoryRead]) -> Unit {
+  let n = reads.length()
+  if n == 0 {
+    return
+  }
+  if n <= self.head {
+    let base = self.head - n
+    for i in 0..<n {
+      self.items[base + i] = reads[i]
+    }
+    self.head = base
+    return
+  }
+  let combined : Array[HistoryRead] = []
+  for r in reads {
+    combined.push(r)
+  }
+  for i in self.head..<self.items.length() {
+    combined.push(self.items[i])
+  }
+  self.items.clear()
+  for r in combined {
+    self.items.push(r)
+  }
+  self.head = 0
+}
+
+fn HistQueue::take_all(self : HistQueue) -> Array[HistoryRead] {
+  let out : Array[HistoryRead] = []
+  for i in self.head..<self.items.length() {
+    out.push(self.items[i])
+  }
+  self.clear()
+  out
+}
+
+/// Plan at most 1 bounded chunk (32 threads or 32 sessions) of the idle `rest` sweep into `link.rest`.
+fn ClientCore::history_plan_idle_chunk(self : ClientCore, st : String, link : HistoryLink) -> Unit {
+  if link.rest_thread_at < link.rest_threads.length() {
+    let end = if link.rest_thread_at + HISTORY_SESSION_GROUP < link.rest_threads.length() {
+      link.rest_thread_at + HISTORY_SESSION_GROUP
+    } else {
+      link.rest_threads.length()
+    }
+    let chunk : Array[(Int, Int)] = []
+    for i in link.rest_thread_at..<end {
+      chunk.push(link.rest_threads[i])
+    }
+    link.rest_thread_at = end
+    if link.rest_thread_at >= link.rest_threads.length() {
+      link.rest_threads = []
+      link.rest_thread_at = 0
+    }
+    for r in self.history_entries_reads_chunk(st, chunk) {
+      link.rest.push(r)
+    }
+    // If threads just finished on a partial chunk and the idle batch still has room, pack trailing sessions too.
+    if link.rest_threads.length() > 0 || link.rest.length() >= HISTORY_IDLE_BATCH {
+      return
+    }
+  }
+  if link.rest_session_at < link.rest_sessions.length() {
+    let end = if link.rest_session_at + HISTORY_SESSION_GROUP < link.rest_sessions.length() {
+      link.rest_session_at + HISTORY_SESSION_GROUP
+    } else {
+      link.rest_sessions.length()
+    }
+    let group : Array[String] = []
+    for i in link.rest_session_at..<end {
+      group.push(link.rest_sessions[i])
+    }
+    link.rest_session_at = end
+    if link.rest_session_at >= link.rest_sessions.length() {
+      link.rest_sessions = []
+      link.rest_session_at = 0
+    }
+    for r in self.history_sessions_reads_chunk(st, group) {
+      link.rest.push(r)
     }
   }
 }

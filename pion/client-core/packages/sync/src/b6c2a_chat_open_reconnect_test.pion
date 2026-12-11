@@ -315,7 +315,8 @@ fn B6c2aSql::new(rt : effect::Runtime) -> B6c2aSql {
       }
       return shell::AskResult::Ok(base_codec::json_arr(out))
     }
-    if stmt.starts_with("SELECT id FROM thread WHERE station = ? AND listed = 1 AND ") {
+    let with_last = stmt.starts_with("SELECT id, COALESCE(last, 0) FROM thread WHERE station = ? AND listed = 1 AND ")
+    if with_last || stmt.starts_with("SELECT id FROM thread WHERE station = ? AND listed = 1 AND ") {
       let st = p_str(p, 0)
       let first = p_int(p, 2)
       let listed_rows : Array[B6c2aThreadRow] = []
@@ -368,11 +369,19 @@ fn B6c2aSql::new(rt : effect::Runtime) -> B6c2aSql {
           }
         } else if older {
           if !in_first {
-            out.push(base_codec::json_arr([base_codec::json_int(r.id)]))
+            if with_last {
+              out.push(base_codec::json_arr([base_codec::json_int(r.id), base_codec::json_int(r.last.unwrap_or(0))]))
+            } else {
+              out.push(base_codec::json_arr([base_codec::json_int(r.id)]))
+            }
           }
         } else {
           if in_first {
-            out.push(base_codec::json_arr([base_codec::json_int(r.id)]))
+            if with_last {
+              out.push(base_codec::json_arr([base_codec::json_int(r.id), base_codec::json_int(r.last.unwrap_or(0))]))
+            } else {
+              out.push(base_codec::json_arr([base_codec::json_int(r.id)]))
+            }
           }
         }
       }
@@ -389,6 +398,58 @@ fn B6c2aSql::new(rt : effect::Runtime) -> B6c2aSql {
           }
         }
         None => ()
+      }
+      return shell::AskResult::Ok(base_codec::json_arr(out))
+    }
+    if stmt == "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1" {
+      let st = p_str(p, 0)
+      let th = p_int(p, 1)
+      let mut max_n = -1
+      match inner.entries.get(st + " " + th.to_string()) {
+        Some(es) => {
+          for ei in 0..<es.length() {
+            if es[ei].0 > max_n { max_n = es[ei].0 }
+          }
+        }
+        None => ()
+      }
+      if max_n < 0 {
+        return shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+      return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_int(max_n)])]))
+    }
+    if stmt.starts_with("SELECT e.thread, COUNT(*), MIN(e.n), MAX(e.n) FROM json_each(?) AS j JOIN entry AS e") {
+      let st = p_str(p, 1)
+      let out : Array[base_codec::Json] = []
+      match base_codec::json_parse(p_str(p, 0)) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+          for x in xs {
+            match x {
+              base_codec::Json::Num(v, _) => {
+                let th = v.to_int()
+                match inner.entries.get(st + " " + th.to_string()) {
+                  Some(es) if es.length() > 0 => {
+                    let mut min_n = es[0].0
+                    let mut max_n = es[0].0
+                    for ei in 1..<es.length() {
+                      if es[ei].0 < min_n { min_n = es[ei].0 }
+                      if es[ei].0 > max_n { max_n = es[ei].0 }
+                    }
+                    out.push(base_codec::json_arr([
+                      base_codec::json_int(th),
+                      base_codec::json_int(es.length()),
+                      base_codec::json_int(min_n),
+                      base_codec::json_int(max_n),
+                    ]))
+                  }
+                  _ => ()
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
       }
       return shell::AskResult::Ok(base_codec::json_arr(out))
     }
