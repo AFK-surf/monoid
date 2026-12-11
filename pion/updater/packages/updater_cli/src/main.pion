@@ -187,13 +187,12 @@ fn make_nonce() -> String {
   }
 }
 
-fn read_matching_health(
-  state_dir : String,
+fn health_receipt_for(
+  text : String,
   want_build : Int64,
   want_nonce : String,
   expect_pid : Int64,
 ) -> Option[updater_core::HealthReceipt] {
-  let text = updater_sys::read_file_text(health_path(state_dir))?
   match updater_core::health_from_json_string(text) {
     Ok(h) => {
       if h.build != want_build || want_nonce.length() == 0 || h.nonce != want_nonce {
@@ -202,14 +201,51 @@ fn read_matching_health(
       if expect_pid > 0L && h.pid != expect_pid {
         return None
       }
-      if updater_sys::pid_alive(h.pid) {
-        Some(h)
-      } else {
-        None
-      }
+      Some(h)
     }
     Err(_) => None
   }
+}
+
+fn read_matching_health(
+  state_dir : String,
+  want_build : Int64,
+  want_nonce : String,
+  expect_pid : Int64,
+) -> Option[updater_core::HealthReceipt] {
+  let text = updater_sys::read_file_text(health_path(state_dir))?
+  let h = health_receipt_for(text, want_build, want_nonce, expect_pid)?
+  if updater_sys::pid_alive(h.pid) {
+    Some(h)
+  } else {
+    None
+  }
+}
+
+/// The receipt of a watched trial process `trial_pid` the caller launched and has already seen exit. Its liveness is
+/// not asked: the receipt names this attempt's fresh nonce and this pid, and a process that wrote one and quit (or
+/// wrote one while `updater.lock` was held, so its `commit-health` could not commit itself) did come up healthy.
+/// Callers check the process gone BEFORE reading, so a receipt it wrote before exiting is already on disk.
+fn read_exited_trial_health(
+  state_dir : String,
+  want_build : Int64,
+  want_nonce : String,
+  trial_pid : Int64,
+) -> Option[updater_core::HealthReceipt] {
+  let text = updater_sys::read_file_text(health_path(state_dir))?
+  exited_trial_receipt(text, want_build, want_nonce, trial_pid)
+}
+
+fn exited_trial_receipt(
+  text : String,
+  want_build : Int64,
+  want_nonce : String,
+  trial_pid : Int64,
+) -> Option[updater_core::HealthReceipt] {
+  if trial_pid <= 0L {
+    return None
+  }
+  health_receipt_for(text, want_build, want_nonce, trial_pid)
 }
 
 /// Inspect on-disk build identity of a bundle directory without modifying signed `.app` bundles.
@@ -1577,7 +1613,15 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
   let mut premature_exit = false
   if launch_err.length() == 0 {
     while true {
-      match read_matching_health(state_dir, build, nonce, launched_pid) {
+      // Liveness first, then the receipt: a trial that commits its health and quits at once (`updater.lock` is held
+      // here, so its own `commit-health` never commits) has left its receipt on disk by the time it is seen gone.
+      let exited = launched_pid > 0L && !updater_sys::pid_alive(launched_pid)
+      let receipt_opt = if exited {
+        read_exited_trial_health(state_dir, build, nonce, launched_pid)
+      } else {
+        read_matching_health(state_dir, build, nonce, launched_pid)
+      }
+      match receipt_opt {
         Some(receipt) => {
           let pid_verified = if st.trial_pid < 0L {
             receipt.pid > 0L && (skip_bundle_check || updater_sys::mac_pid_in_bundle(receipt.pid, st.target_path))
@@ -1611,7 +1655,7 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
         }
         None => ()
       }
-      if launched_pid > 0L && !updater_sys::pid_alive(launched_pid) {
+      if exited {
         // (exited before its health commit: opened again while its attempts last, as `watch_slot_trial` does)
         let next_nonce = make_nonce()
         match updater_core::next_trial_attempt(st, next_nonce, TRIAL_EXITED_EARLY, updater_sys::wall_unix()) {
@@ -2523,14 +2567,22 @@ fn watch_slot_trial(
   let mut matched_receipt : Option[updater_core::HealthReceipt] = None
   let mut fail_why = "health receipt timeout"
   while updater_sys::mono_ms() < deadline {
-    match read_matching_health(state_dir, run_build, trial_nonce, child_pid) {
+    // Liveness first, then the receipt: a trial that commits its health and quits while `updater.lock` is still held
+    // (its `commit-health` then only writes `health.json`) has left its receipt on disk by the time it is seen gone.
+    let exited = !updater_sys::pid_alive(child_pid)
+    let receipt_opt = if exited {
+      read_exited_trial_health(state_dir, run_build, trial_nonce, child_pid)
+    } else {
+      read_matching_health(state_dir, run_build, trial_nonce, child_pid)
+    }
+    match receipt_opt {
       Some(receipt) => {
         matched_receipt = Some(receipt)
         break
       }
       None => ()
     }
-    if !updater_sys::pid_alive(child_pid) {
+    if exited {
       fail_why = TRIAL_EXITED_EARLY
       break
     }
