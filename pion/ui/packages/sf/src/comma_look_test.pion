@@ -197,7 +197,79 @@ test "comma look: restrained markdown inline code, Comma link blues, and fast sp
   comma_look_must(drl.code_ground == 0x26282BFFL && drl.code_ink == dp.text, "dark inline code uses dark neutral pill ground")
   comma_look_must(comma_move_unit(over=300.0) == comma_spring_unit(), "comma_move_unit uses fast spring")
   comma_look_must(comma_move_px(over=300.0) == comma_spring_px(), "comma_move_px uses fast pixel spring")
+  comma_look_must(comma_preview_flight() == motion::spring(ratio=0.87, stiffness=520.0, threshold=0.0015), "comma_preview_flight uses tuned spring")
   set_dark(Option::None)
   set_comma_look(false)
   comma_look_must(comma_move_unit(over=300.0) == motion::moved(over=300.0), "comma_move_unit restores moved when off")
+  comma_look_must(comma_preview_flight() == motion::moved(), "comma_preview_flight restores moved when off")
+}
+
+test "comma look: wide-screen menu opens submenu as cascading panel on hover and keeps parent visible" {
+  presenters_reset()
+  ui::set_glass_solid(Some(true))
+  let chosen : Array[String] = []
+  let sub_items = [Some(menu_item_of("复制链接", fn() { chosen.push("复制链接") }, icon="copy")), Some(menu_item_of("分享图片", fn() { chosen.push("分享图片") }, icon="image-upload"))]
+  let items = [Some(menu_item_of("固定", fn() { chosen.push("固定") }, icon="pin")), Some(menu_item_of("分享", fn() { chosen.push("parent-click") }, icon="share", submenu=fn() { sub_items }))]
+  let t = ui::Tester::new(fn(_c) { }, w=1000.0, h=700.0, dark=false, platform=0, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    button_node(root, fn() { "更多" }, fn() { menu(items, from=at_point(120.0, 80.0)) }, loc="src/comma_look_test.pion@ui") |> ignore
+    presented_nodes(root)
+  }, loc="src/comma_look_test.pion@ui")
+  t.draw()
+  // Open root menu
+  t.tap_text("更多")
+  t.run_for(200.0)
+  comma_look_must(t.find("固定") is Some(_), "root item 固定 visible")
+  comma_look_must(t.find("分享") is Some(_), "root item 分享 visible")
+  comma_look_must(t.find("复制链接") is Option::None, "submenu closed initially")
+  // Hover 分享 row and wait submenu_open_ms
+  let share_p = match t.find("分享") {
+    Some(p) => p
+    Option::None => panic("comma look: root item 分享 missing")
+  }
+  t.move_to(share_p.0, share_p.1)
+  t.run_for(submenu_open_ms + 40.0)
+  // Both parent item AND cascading submenu item are visible simultaneously, submenu to the right of parent
+  comma_look_must(t.find("固定") is Some(_), "parent item 固定 stays visible while cascade open")
+  let copy_p = match t.find("复制链接") {
+    Some(p) => p
+    Option::None => panic("comma look: cascading submenu item 复制链接 did not open on hover")
+  }
+  comma_look_must(copy_p.0 > share_p.0 + 40.0, "cascading submenu opens to the right of parent row")
+  // Click leaf item in cascading submenu: runs action and closes whole menu
+  t.tap_text("复制链接")
+  t.run_for(200.0)
+  comma_look_must(chosen.length() == 1 && chosen[0] == "复制链接", "leaf item executed without triggering parent click")
+  comma_look_must(t.find("固定") is Option::None, "parent menu closed after choosing leaf item")
+  set_comma_look(false)
+  ui::set_glass_solid(Option::None)
+  presenters_reset()
+}
+
+test "comma look: touch wide screen (iPad / Duo) uses drill-down submenu instead of hover cascade" {
+  presenters_reset()
+  ui::set_glass_solid(Some(true))
+  let chosen : Array[String] = []
+  let sub_items = [Some(menu_item_of("复制链接", fn() { chosen.push("复制链接") }, icon="copy")), Some(menu_item_of("分享图片", fn() { chosen.push("分享图片") }, icon="image-upload"))]
+  let items = [Some(menu_item_of("固定", fn() { chosen.push("固定") }, icon="pin")), Some(menu_item_of("分享", fn() { chosen.push("parent-click") }, icon="share", submenu=fn() { sub_items }))]
+  let t = ui::Tester::new(fn(_c) { }, w=1024.0, h=768.0, dark=false, platform=2, pointing=.Finger, native=.Finger, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    button_node(root, fn() { "更多" }, fn() { menu(items, from=at_point(120.0, 80.0)) }, loc="src/comma_look_test.pion@ui") |> ignore
+    presented_nodes(root)
+  }, loc="src/comma_look_test.pion@ui")
+  t.draw()
+  t.tap_text("更多")
+  t.run_for(200.0)
+  comma_look_must(t.find("固定") is Some(_), "root item 固定 visible on iPad")
+  comma_look_must(t.find("分享") is Some(_), "root item 分享 visible on iPad")
+  t.tap_text("分享")
+  t.run_for(200.0)
+  // (touch: the row's own press opens its next level, as the pages' drill-down does; nothing cascades beside it)
+  comma_look_must(chosen.length() == 1 && chosen[0] == "parent-click", "tapping 分享 runs its own press on touch wide screen")
+  comma_look_must(t.find("复制链接") is Option::None, "no submenu cascades beside the menu on touch wide screen")
+  set_comma_look(false)
+  ui::set_glass_solid(Option::None)
+  presenters_reset()
 }
