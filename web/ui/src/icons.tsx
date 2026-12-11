@@ -450,10 +450,6 @@ export function Plus(props: IconProps) {
   return <Svg {...props}><path d="M12 4V12M12 12V20M12 12H4M12 12H20" /></Svg>;
 }
 
-export function Poke(props: IconProps) {
-  return <Svg {...props}><path d="M7.75 16H6C4.89543 16 4 15.1046 4 14V6C4 4.89543 4.89543 4 6 4H18C19.1046 4 20 4.89543 20 6V11" /><path d="M19.6845 14.5737C18.9131 14.1254 17.5609 13.6391 16.7313 13.4521V10.8187C16.7313 9.97471 16.0471 9.29053 15.2031 9.29053C14.3591 9.29053 13.675 9.97471 13.675 10.8187V14.8964L12.3526 14.3183C11.9512 14.1429 11.4871 14.1925 11.1319 14.4488C10.507 14.8996 10.4493 15.7997 10.9514 16.3842C11.5816 17.118 12.0778 17.8681 12.6356 18.8994C12.9965 19.5667 13.6837 20 14.4424 20H17.6608C18.5428 20 19.3272 19.424 19.5374 18.5674C19.9461 16.902 20.2691 14.9134 19.6845 14.5737Z" /></Svg>;
-}
-
 export function Power(props: IconProps) {
   return <Svg {...props}><path d="M7.02331 4.5C4.59826 6.11238 3 8.86954 3 12C3 16.9706 7.02944 21 12 21C16.9706 21 21 16.9706 21 12C21 8.86954 19.4017 6.11238 16.9767 4.5M12 2V7" /></Svg>;
 }
@@ -801,7 +797,6 @@ export const ICONS: Record<string, (props: IconProps) => React.JSX.Element> = {
   "play": Play,
   "plug": Plug,
   "plus": Plus,
-  "poke": Poke,
   "power": Power,
   "quota": Quota,
   "quote-open": QuoteOpen,

@@ -66,6 +66,7 @@ import { runtimeLabel } from "../agents/runtime.ts";
 import { type KiroMethod, kiroData, kiroHome, kiroMacAuthHome, prepareKiroMacAuthHome } from "../agents/kiro.ts";
 import { AGY_FILE_TOKENS, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { writePrivateSoon } from "../ops/files.ts";
+import { Refused } from "../api/request.ts";
 import type { Runtime } from "../agents/profiles.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
@@ -96,6 +97,11 @@ export type LoginJob = {
   browser?: boolean;
   /// The screen of the tab its page is open in, in the station's browser, while it is.
   screen?: string;
+  /// Which start of a sign-in it is, one number a start for the whole manager: a sign-in started again over it is
+  /// another (share/pool-login.ts follows its own run by it).
+  run?: number;
+  /// Started by the pool's console (share/pool-login.ts): never shown to, cancelled or given a code by a member.
+  pool?: true;
 };
 
 /// A sign-in's tab in the station's browser (logins/pages.ts) is known by this.
@@ -162,12 +168,19 @@ export const LOGIN_BROWSER_FILE = ".stillfail-login-state.json";
 /// Cloud) rather than a person's. `kiro`: how a Kiro sign-in signs in (absent: AWS Builder ID, what its command
 /// chose by itself before the way could be chosen).
 /// `plan`: the subscription's plan where it names one (ultra.ts: the Google AI Ultra plan's, its harness's sign-in).
-export type LoginProfile = { id: string; runtime: Runtime; home: string; email?: string | null; enterprise?: boolean; kiro?: KiroMethod; os?: string; plan?: string };
+/// `pool`: started by the pool's console (`LoginJob.pool`).
+export type LoginProfile = { id: string; runtime: Runtime; home: string; email?: string | null; enterprise?: boolean; kiro?: KiroMethod; os?: string; plan?: string; pool?: boolean };
+/// What a sign-in of the station's own (no command) is for: a profile's id and home, and whether the pool's console
+/// started it.
+type SignInProfile = { id: string; home: string; pool?: boolean };
+const poolMark = (p: { pool?: boolean }): { pool?: true } => (p.pool === true ? { pool: true } : {});
 
 /// A sign-in under way: its command (none for OpenCode's, which `stop` ends), and the file its stand-in browser writes
 /// the pages it opens to.
 /// `said`: what Claude's command said since its code went in (absent before), read for its refusal.
 type Running = {
+  /// Writing what it signed in with to the profile's home (a device sign-in's last step): not to be cancelled then.
+  committing?: boolean;
   run: number;
   job: LoginJob;
   child: ChildProcess | null;
@@ -225,6 +238,16 @@ type AgySteps = {
 /// created `<home>/kiro/mac-home` on macOS (removed on cancel/failure when no isolated DB exists so legacy profiles
 /// stay working).
 type KiroSteps = { method: KiroMethod; data: string; aside?: Promise<void>; createdMacHome?: string };
+
+/// What refuses a start (or a drop) of a sign-in that is writing what it signed in with (409).
+export const LOGIN_COMMITTING = "sign-in is already completing";
+
+/// A sign-in not started: the one it would replace is writing what it signed in with, and ends as that write does.
+export class LoginCommitting extends Refused {
+  constructor() {
+    super(409, LOGIN_COMMITTING);
+  }
+}
 
 export class LoginManager {
   private jobs = new Map<string, Running>();
@@ -381,7 +404,7 @@ export class LoginManager {
       : profile.runtime === "agy" ? await platform.terminalSoon(this.commands.agy ?? "agy", [], DEVIN_COLS, DEVIN_ROWS)
       : profile.runtime === "kiro" ? await platform.terminalSoon(this.commands.kiro ?? "kiro-cli", ["login", "--use-device-flow"], DEVIN_COLS, DEVIN_ROWS)
       : null;
-    this.cancel(profile.id);
+    this.replace(profile.id);
     this.finished.delete(profile.id);
     const noBrowser = this.noBrowserDir;
     const sourceEnv = this.env();
@@ -444,14 +467,14 @@ export class LoginManager {
       delete env.SSH_CONNECTION;
       env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
       pathCommand = this.commands.agy ?? "agy";
-      if (terminal === null) return this.refused(profile.id, profile.runtime, tr(lang, "station.login.agyNoTerminal"));
+      if (terminal === null) return this.refused(profile.id, profile.runtime, tr(lang, "station.login.agyNoTerminal"), undefined, profile.pool === true);
       [command, args] = terminal;
     } else {
       env.CODEX_HOME = profile.home;
       [command, args] = [this.commands.codex, ["login", "--device-auth"]];
     }
     const now = this.background.now();
-    const job: LoginJob = { profile: profile.id, runtime: profile.runtime, state: "starting", url: null, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS };
+    const job: LoginJob = { profile: profile.id, runtime: profile.runtime, state: "starting", url: null, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS, run, ...poolMark(profile) };
     const id = profile.id;
     // The shell lookup can take time. Record the sign-in first so cancelling or replacing it stops this start too.
     const running: Running = {
@@ -593,7 +616,7 @@ export class LoginManager {
 
   /// Starts signing an OpenCode Go profile in to the person's OpenCode Console account, replacing any running sign-in:
   /// a code from the Console, then asked about at the interval it gives until it is approved, refused or runs out.
-  startConsole(profile: { id: string; home: string }, lang: Lang = stationLang()): Promise<LoginJob> {
+  startConsole(profile: SignInProfile, lang: Lang = stationLang()): Promise<LoginJob> {
     return this.deviceSignIn(profile, "opencode", lang, {
       start: () => startDevice(this.console),
       ask: (code) => deviceToken(this.console, code),
@@ -606,7 +629,7 @@ export class LoginManager {
 
   /// Starts signing a Copilot profile in to GitHub the same way (copilot.ts, the Copilot CLI's OAuth app): a code for
   /// github.com/login/device, then the token the profile keeps for its sessions.
-  startCopilot(profile: { id: string; home: string }, lang: Lang = stationLang()): Promise<LoginJob> {
+  startCopilot(profile: SignInProfile, lang: Lang = stationLang()): Promise<LoginJob> {
     return this.deviceSignIn(profile, "copilot", lang, {
       start: () => startCopilotDevice(),
       ask: (code) => copilotDeviceToken(code),
@@ -616,7 +639,7 @@ export class LoginManager {
 
   /// Starts signing a Kimi Code profile in to the person's Kimi account the same way (kimi.ts), for a device of its own:
   /// the one it signed in on before where it has one (Kimi renews a token only for the device it was given to).
-  async startKimi(profile: { id: string; home: string }, lang: Lang = stationLang()): Promise<LoginJob> {
+  async startKimi(profile: SignInProfile, lang: Lang = stationLang()): Promise<LoginJob> {
     const deviceId = (await readKimi(profile.home))?.deviceId ?? newDeviceId();
     return this.deviceSignIn(profile, "kimi", lang, {
       start: () => startKimiDevice(this.kimi, deviceId),
@@ -628,7 +651,7 @@ export class LoginManager {
   /// A device authorization grant (RFC 8628) the station follows itself: a code, then asked about at the interval given
   /// until it is approved, refused or runs out; then what `keep` makes of the tokens written to the profile's home.
   private async deviceSignIn(
-    profile: { id: string; home: string },
+    profile: SignInProfile,
     provider: "opencode" | "kimi" | "copilot",
     lang: Lang,
     steps: { start: () => Promise<Device>; ask: (deviceCode: string) => Promise<DeviceAnswer>; keep: (token: Token) => Promise<() => void | Promise<void>> },
@@ -639,12 +662,12 @@ export class LoginManager {
         : provider === "copilot"
           ? ["station.login.copilotFailed", "station.login.copilotExpired", "station.login.copilotDenied", "could not ask GitHub about a sign-in"]
           : ["station.login.consoleFailed", "station.login.consoleExpired", "station.login.consoleDenied", "could not ask the OpenCode Console about a sign-in"];
-    this.cancel(profile.id);
+    this.replace(profile.id);
     this.finished.delete(profile.id);
     const id = profile.id;
     const now = this.background.now();
-    const job: LoginJob = { profile: id, provider, state: "starting", url: null, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS };
     const run = ++this.runs;
+    const job: LoginJob = { profile: id, provider, state: "starting", url: null, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS, run, ...poolMark(profile) };
     const running: Running = { run, job, child: null, raw: "", output: "", exited: true, lang, home: profile.home, cancelTimer: () => {} };
     this.jobs.set(id, running);
     this.emit(id);
@@ -652,13 +675,13 @@ export class LoginManager {
     let device: Device;
     try {
       await mkdir(profile.home, { recursive: true });
-      if (!current()) return this.get(id)!;
+      if (!current()) return this.ownJob(job, run);
       device = await steps.start();
     } catch (e) {
       if (current()) this.finish(id, "failed", tr(lang, failed, { error: (e as Error).message }));
-      return this.get(id)!;
+      return this.ownJob(job, run);
     }
-    if (!current()) return this.get(id)!;
+    if (!current()) return this.ownJob(job, run);
     Object.assign(job, { state: "needs_approval", url: device.url, userCode: device.userCode, expiresAt: now + Math.min(device.expiresInMs, TIMEOUT_MS) });
     running.cancelTimer = this.background.after(job.expiresAt - now, () => this.failRun(id, run, tr(lang, expired)));
     let interval = device.intervalMs;
@@ -686,11 +709,15 @@ export class LoginManager {
       this.emit(id);
       const write = await steps.keep(answer.token);
       if (!current()) return;
+      // (written whole or failed: a cancel meanwhile is refused, never said over a sign-in that then lands)
+      running.committing = true;
       try {
         await write();
       } catch (e) {
         if (current()) this.finish(id, "failed", tr(lang, "station.login.homeFailed", { error: (e as Error).message }));
         return;
+      } finally {
+        running.committing = false;
       }
       if (current()) this.finish(id, "done", null);
     };
@@ -702,14 +729,14 @@ export class LoginManager {
 
   /// Starts signing a Cursor profile in to the person's Cursor account, replacing any running sign-in: a page to confirm
   /// the login on (no code), asked about until it is confirmed or runs out; then the key minted for the station.
-  async startCursor(profile: { id: string; home: string }, lang: Lang = stationLang()): Promise<LoginJob> {
-    this.cancel(profile.id);
+  async startCursor(profile: SignInProfile, lang: Lang = stationLang()): Promise<LoginJob> {
+    this.replace(profile.id);
     this.finished.delete(profile.id);
     const id = profile.id;
     const now = this.background.now();
     const handshake = cursorHandshake(this.cursor);
-    const job: LoginJob = { profile: id, runtime: "cursor", state: "needs_approval", url: handshake.url, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS };
     const run = ++this.runs;
+    const job: LoginJob = { profile: id, runtime: "cursor", state: "needs_approval", url: handshake.url, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS, run };
     const running: Running = { run, job, child: null, raw: "", output: "", exited: true, lang, home: profile.home, cancelTimer: () => {} };
     this.jobs.set(id, running);
     running.cancelTimer = this.background.after(TIMEOUT_MS, () => this.failRun(id, run, tr(lang, "station.login.timedOut")));
@@ -718,9 +745,9 @@ export class LoginManager {
       await mkdir(profile.home, { recursive: true });
     } catch (e) {
       if (current()) this.finish(id, "failed", tr(lang, "station.login.homeFailed", { error: (e as Error).message }));
-      return this.get(id)!;
+      return this.ownJob(job, run);
     }
-    if (!current()) return this.get(id)!;
+    if (!current()) return this.ownJob(job, run);
     // Asked often at first (the person is on the page), less as it goes on.
     let interval = 1_000;
     const ask = async () => {
@@ -774,10 +801,11 @@ export class LoginManager {
     },
     lang: Lang = stationLang(),
   ): Promise<LoginJob> {
-    this.cancel(profile.id);
+    this.replace(profile.id);
     this.finished.delete(profile.id);
     const id = profile.id;
     const now = this.background.now();
+    const run = ++this.runs;
     const job: LoginJob = {
       profile: id,
       service: profile.service,
@@ -787,8 +815,8 @@ export class LoginManager {
       error: null,
       startedAt: now,
       expiresAt: now + TIMEOUT_MS,
+      run,
     };
-    const run = ++this.runs;
     const running: Running = {
       run,
       job,
@@ -808,18 +836,25 @@ export class LoginManager {
       await mkdir(profile.home, { recursive: true });
     } catch (e) {
       if (this.jobs.get(id) === running) this.finish(id, "failed", tr(lang, "station.login.homeFailed", { error: (e as Error).message }));
-      return this.get(id)!;
+      return this.ownJob(job, run);
     }
-    if (this.jobs.get(id) !== running) return this.get(id) ?? { ...job, state: "cancelled" };
+    if (this.jobs.get(id) !== running) return this.ownJob(job, run);
     log.info("login", "OAuth code sign-in started", { profile: id, service: profile.service });
     this.emit(id);
     return { ...job };
   }
 
+  /// What a start answers its caller once it waited: its own sign-in as it stands (ended, where it failed), or, where
+  /// another start took the profile meanwhile, its own as cancelled: never the other's (its run, its console's).
+  private ownJob(job: LoginJob, run: number): LoginJob {
+    const now = this.get(job.profile);
+    return now !== null && now.run === run ? now : { ...job, state: "cancelled" };
+  }
+
   /// A sign-in that cannot be started here, recorded like any other failure, so the page shows why.
-  private refused(id: string, runtime: Runtime | undefined, error: string, service?: string): LoginJob {
+  private refused(id: string, runtime: Runtime | undefined, error: string, service?: string, pool = false): LoginJob {
     const now = this.background.now();
-    const failed: LoginJob = { profile: id, ...(runtime !== undefined ? { runtime } : {}), ...(service !== undefined ? { service } : {}), state: "failed", url: null, userCode: null, error, startedAt: now, expiresAt: now };
+    const failed: LoginJob = { profile: id, ...(runtime !== undefined ? { runtime } : {}), ...(service !== undefined ? { service } : {}), state: "failed", url: null, userCode: null, error, startedAt: now, expiresAt: now, run: ++this.runs, ...poolMark({ pool }) };
     this.finished.set(id, failed);
     this.emit(id);
     return { ...failed };
@@ -1090,9 +1125,12 @@ export class LoginManager {
     }
   }
 
-  cancel(profile: string) {
+  /// Whether it was cancelled: not one writing its sign-in now (`committing`), which ends as that write does.
+  cancel(profile: string): boolean {
+    if (this.jobs.get(profile)?.committing === true) return false;
     if (this.jobs.has(profile)) this.finish(profile, "cancelled", null);
     else if (this.finished.delete(profile)) this.emit(profile);
+    return true;
   }
 
   /// Drops a finished sign-in record (for example once post-sign-in checks settle still needing login),
@@ -1141,8 +1179,16 @@ export class LoginManager {
     if (parse(running.job, running.output, running.kiro?.method, running.ultra)) this.emit(profile);
   }
 
+  /// Run `run` of `profile`'s sign-in failed at its deadline, unless it is writing what it signed in with (`committing`):
+  /// that write ends it.
   private failRun(profile: string, run: number, error: string) {
-    if (this.jobs.get(profile)?.run === run) this.finish(profile, "failed", error);
+    const running = this.jobs.get(profile);
+    if (running?.run === run && running.committing !== true) this.finish(profile, "failed", error);
+  }
+
+  /// `profile`'s sign-in ended for another, never one writing what it signed in with (refused then: LoginCommitting).
+  private replace(profile: string) {
+    if (!this.cancel(profile)) throw new LoginCommitting();
   }
 
   private finish(profile: string, state: LoginState, error: string | null) {

@@ -8,8 +8,8 @@
  *
  *
  * With -DSTILLFAIL_CORE_DUAL (and -Ipion/app/native) the same cases run over the dual-core build, the Pion core chosen
- * by STILLFAIL_CORE_RUNTIME=pion, and then the cases of both cores: the engine chosen once a process (default Hermes on
- * both channels, opt-in Pion, a crash's fallback), every call routed to it (startAlone, its adoption, AdbCore.send, the app's
+ * by STILLFAIL_CORE_RUNTIME=pion, and then the cases of both cores: the engine chosen once a process (stable's Hermes,
+ * a beta's Pion, a crash's fallback), every call routed to it (startAlone, its adoption, AdbCore.send, the app's
  * start/send/stop, screen calls, media, the data directory), the Pion core's boot_ready, health, fatal and hang told to
  * core_mode_switch.c, and the settings' host_tell/host_detail.
  *
@@ -1363,9 +1363,10 @@ int main(void) {
 #ifdef STILLFAIL_CORE_DUAL
   {
     char dd[600];
-    /* D1. both stable (no MBUI_BETA) and beta (MBUI_BETA=1) default to Hermes when nothing is kept: every call goes to
-     *     Hermes, nothing of the Pion core's touched (no MT, no constants, no Keystore, no shell init), nothing written */
-    for (int beta_env = 0; beta_env <= 1; beta_env++) {
+    /* D1. stable (no MBUI_BETA) defaults to Hermes when nothing is kept: every call goes to Hermes, nothing of the Pion
+     *     core's touched (no MT, no constants, no Keystore, no shell init), nothing written */
+    {
+      const int beta_env = 0;
       snprintf(dd, sizeof dd, "%s/dual-default-%d", base, beta_env);
       dual_process(dd, beta_env);
       jstring cloud_d1 = fk_string(beta_env ? "https://app.youdid.wtf" : "https://app.still.fail");
@@ -1419,11 +1420,11 @@ int main(void) {
       fk_delete_local_ref(&g_fake_env, cloud_d1);
     }
 
-    /* D2. opted in (`want=pion`): the Pion core chosen as the app starts (invar_main: MT and its constants first),
-     *     `pending` kept; the core started ahead taken by the app, its 8 s armed; boot_ready, then 10 s: healthy */
+    /* D2. a beta (MBUI_BETA=1) with nothing kept: the Pion core chosen as the app starts (invar_main: MT and its
+     *     constants first), `pending` kept; the core started ahead taken by the app, its 8 s armed; boot_ready, then
+     *     10 s: healthy */
     snprintf(dd, sizeof dd, "%s/dual-beta", base);
     dual_process(dd, 1);
-    dual_opt_in_pion(dd, 0);
     g_data_dir_val = dd;
     char *argv_d2[] = {"stillfail", NULL};
     assert(invar_main(1, argv_d2) == 42);

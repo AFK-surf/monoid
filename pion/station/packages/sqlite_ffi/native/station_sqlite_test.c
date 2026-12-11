@@ -318,6 +318,134 @@ static void *worker_thread(void *arg) {
     return NULL;
 }
 
+// The two races of the unlocked lookups (the head of station_sqlite.c): a handle closed by its holder and looked up
+// again while another thread takes its slot (`stale_churn`), and a live handle stepped, bound and read while other
+// threads open, prepare, finalize and close beside it (`held_live`). Under TSan neither may report; in any build a
+// stale handle never reaches what took its slot.
+#define CHURN_ROUNDS 2000
+static int g_held_done = 0;
+
+static void *stale_churn(void *arg) {
+    int id = *(int *)arg;
+    for (int i = 0; i < CHURN_ROUNDS; i++) {
+        int64_t db = stq_open("churn.db", 2 | 64 | 32768, 0);
+        REQUIRE(db > 0);
+        int32_t rc = 0;
+        const char *sql = "SELECT ? + ? + ?";
+        int64_t st = stq_prepare(db, sql, (int32_t)strlen(sql), &rc);
+        REQUIRE(st > 0 && rc == 0);
+        REQUIRE(stq_bind_int64(st, 1, (int64_t)(id * CHURN_ROUNDS + i)) == 0);
+        REQUIRE(stq_bind_parameter_count(st) == 3);
+        REQUIRE(stq_reset(st) == 0);
+        REQUIRE(stq_finalize(st) == 0);
+        REQUIRE(stq_close(db) == 0);
+        // (its slots free now, maybe taken by another thread this moment: the stale handles reach nothing)
+        REQUIRE(stq_bind_int64(st, 1, 1) == 21);
+        REQUIRE(stq_bind_parameter_count(st) == 0);
+        REQUIRE(stq_stmt_readonly(st) == 0);
+        REQUIRE(stq_column_int64(st, 0) == 0);
+        REQUIRE(stq_changes(db) == 0);
+        REQUIRE(stq_meter_entry(db, 1, (const uint8_t *)"x", 1) == -1);
+        REQUIRE(stq_finalize(st) == 21);
+        REQUIRE(stq_close(db) == 21);
+    }
+    return NULL;
+}
+
+static void *held_live(void *arg) {
+    (void)arg;
+    int64_t db = stq_open("held.db", 2 | 64 | 32768, 0);
+    REQUIRE(db > 0);
+    int32_t rc = 0;
+    const char *sql = "SELECT ? + ?";
+    int64_t st = stq_prepare(db, sql, (int32_t)strlen(sql), &rc);
+    REQUIRE(st > 0 && rc == 0);
+    while (!__atomic_load_n(&g_held_done, __ATOMIC_ACQUIRE)) {
+        REQUIRE(stq_bind_int64(st, 1, 7) == 0);
+        REQUIRE(stq_bind_parameter_count(st) == 2);
+        REQUIRE(stq_stmt_readonly(st) == 1);
+        REQUIRE(stq_reset(st) == 0);
+        REQUIRE(stq_autocommit(db) == 1);
+    }
+    REQUIRE(stq_finalize(st) == 0);
+    REQUIRE(stq_close(db) == 0);
+    return NULL;
+}
+
+// The one holder thread a handle has (the head of station_sqlite.c), which this layer cannot type: every build of this
+// test notes each slot's thread (`-DSTQ_OWNER_CHECK`) and another thread's use of a handle is caught.
+void stq_test_on_owner_violation(void (*on)(int64_t));
+static int64_t g_owner_caught = 0;
+static void owner_caught(int64_t h) {
+    (void)h;
+    __atomic_add_fetch(&g_owner_caught, 1, __ATOMIC_RELAXED);
+}
+
+typedef struct {
+    int64_t db;
+    int64_t st;
+    int64_t st2;
+} owner_handles_t;
+
+static void *off_owner(void *arg) {
+    owner_handles_t *hs = (owner_handles_t *)arg;
+    (void)stq_stmt_readonly(hs->st);
+    (void)stq_bind_int64(hs->st, 1, 1);
+    (void)stq_changes(hs->db);
+    (void)stq_finalize(hs->st2);
+    return NULL;
+}
+
+static void test_owner_thread(void) {
+    stq_test_on_owner_violation(owner_caught);
+    int64_t db = stq_open("owner.db", 2 | 64 | 32768, 0);
+    REQUIRE(db > 0);
+    int32_t rc = 0;
+    const char *sql = "SELECT ? + ?";
+    int64_t st = stq_prepare(db, sql, (int32_t)strlen(sql), &rc);
+    int64_t st2 = stq_prepare(db, sql, (int32_t)strlen(sql), &rc);
+    REQUIRE(st > 0 && st2 > 0 && rc == 0);
+    // (its own thread: never caught)
+    REQUIRE(stq_stmt_readonly(st) == 1 && stq_changes(db) == 0);
+    REQUIRE(__atomic_load_n(&g_owner_caught, __ATOMIC_RELAXED) == 0);
+    owner_handles_t hs = {db, st, st2};
+    pthread_t other;
+    REQUIRE(pthread_create(&other, NULL, off_owner, &hs) == 0);
+    REQUIRE(pthread_join(other, NULL) == 0);
+    // (each of the four calls from the other thread caught: a statement read, bound, its connection read, one finalized)
+    REQUIRE(__atomic_load_n(&g_owner_caught, __ATOMIC_RELAXED) == 4);
+    REQUIRE(stq_finalize(st) == 0);
+    REQUIRE(stq_close(db) == 0);
+    REQUIRE(__atomic_load_n(&g_owner_caught, __ATOMIC_RELAXED) == 4);
+    stq_test_on_owner_violation(NULL);
+}
+
+static void test_unlocked_lookups(void) {
+    // (one slot closed and taken again: the old handle is refused, the new one works)
+    int64_t a = stq_open("reuse.db", 2 | 64 | 32768, 0);
+    REQUIRE(a > 0);
+    REQUIRE(stq_close(a) == 0);
+    int64_t b = stq_open("reuse.db", 2 | 64 | 32768, 0);
+    REQUIRE(b > 0 && (b & 0xFFFF) == (a & 0xFFFF) && b != a);
+    REQUIRE(stq_budget_arm(a, 1, -1, 0) == 21 && stq_budget_arm(b, 1, -1, 0) == 0 && stq_budget_disarm(b) == 0);
+    REQUIRE(stq_close(a) == 21 && stq_close(b) == 0);
+    int64_t before_dbs = stq_table_use(0), before_stmts = stq_table_use(2);
+    pthread_t held;
+    REQUIRE(pthread_create(&held, NULL, held_live, NULL) == 0);
+    pthread_t threads[4];
+    int ids[4] = {0, 1, 2, 3};
+    for (int i = 0; i < 4; i++) {
+        REQUIRE(pthread_create(&threads[i], NULL, stale_churn, &ids[i]) == 0);
+    }
+    for (int i = 0; i < 4; i++) {
+        REQUIRE(pthread_join(threads[i], NULL) == 0);
+    }
+    __atomic_store_n(&g_held_done, 1, __ATOMIC_RELEASE);
+    REQUIRE(pthread_join(held, NULL) == 0);
+    REQUIRE(stq_table_use(0) == before_dbs && stq_table_use(2) == before_stmts);
+    REQUIRE(stq_table_use(1) >= 2 && stq_table_use(3) >= 2);
+}
+
 static void test_budgets(void) {
     int64_t db = stq_open("budget.db", 2 | 64 | 32768, 0);
     REQUIRE(db > 0);
@@ -385,12 +513,28 @@ static void test_budgets(void) {
     REQUIRE(st > 0);
     int32_t e1 = stq_meter_entry(db, 0x1234, (const uint8_t *)"SELECT \"q\" ?", 13);
     REQUIRE(e1 == 0 && stq_meter_entry(db, 0x1234, (const uint8_t *)"x", 1) == 0);
+    int64_t noted0 = stq_meter_noted(db);
+    REQUIRE(noted0 >= 0);
     REQUIRE(stq_meter_note(st, db, e1, 40, 1000, 0) >= 0);
     conn->cache_misses = 9;
     REQUIRE(stq_meter_note(st, db, e1, 60, 2000, 1) >= 0);
     int64_t len = 0;
     char *j = (char *)stq_meter_turn(db, 1500, 3, &len);
     REQUIRE(strstr(j, "\"calls\":1") && strstr(j, "\"us\":60") && strstr(j, "\"lost\":false"));
+    stq_free(j);
+    // The last statements by count (`stq_meter_noted` before and after): the newest one, both, and more than were kept.
+    REQUIRE(stq_meter_noted(db) == noted0 + 2);
+    j = (char *)stq_meter_last(db, 1, 3, &len);
+    REQUIRE(strstr(j, "\"calls\":1") && strstr(j, "\"us\":60") && strstr(j, "\"lost\":false"));
+    stq_free(j);
+    j = (char *)stq_meter_last(db, 2, 3, &len);
+    REQUIRE(strstr(j, "\"calls\":2") && strstr(j, "\"us\":100") && strstr(j, "\"lost\":false"));
+    stq_free(j);
+    j = (char *)stq_meter_last(db, 0, 3, &len);
+    REQUIRE(strstr(j, "\"top\":[]") && strstr(j, "\"lost\":false"));
+    stq_free(j);
+    j = (char *)stq_meter_last(db, 1025, 3, &len);
+    REQUIRE(strstr(j, "\"lost\":true"));
     stq_free(j);
     j = (char *)stq_meter_take(1, &len);
     REQUIRE(j != NULL && strstr(j, "\"fp\":\"0000000000001234\"") && strstr(j, "\"text\":\"SELECT \\\"q\\\" ?\"") && strstr(j, "\"calls\":2") && strstr(j, "\"us\":100") && strstr(j, "\"preempted\":1") && strstr(j, "\"misses\":9"));
@@ -400,6 +544,11 @@ static void test_budgets(void) {
     stq_free(j);
     j = (char *)stq_meter_turn(db, 0, 3, &len);
     REQUIRE(strstr(j, "\"top\":[]") != NULL);
+    stq_free(j);
+    // (taken: the statements named by count before it are no longer kept, the count left be)
+    REQUIRE(stq_meter_noted(db) == noted0 + 2);
+    j = (char *)stq_meter_last(db, 1, 3, &len);
+    REQUIRE(strstr(j, "\"top\":[]") && strstr(j, "\"lost\":true"));
     stq_free(j);
     REQUIRE(stq_meter_note(st, db, e1, 5, 3000, 0) == -2);
     int32_t e2 = stq_meter_entry(db, 0x1234, (const uint8_t *)"SELECT \"q\" ?", 13);
@@ -435,8 +584,54 @@ static void test_budgets(void) {
     REQUIRE(stq_cache_misses(db) == 0);
 }
 
+// A stop word (`stq_stop_on`): looked at as a budget is, armed or not, every statement and every wait for a lock given
+// up once it is said; a budget armed and let go of since leaves it watched, and the busy timeout it read kept.
+static void test_stop_word(void) {
+    static int64_t word = 0;
+    int64_t db = stq_open("stop.db", 2 | 64 | 32768, 250);
+    sqlite3 *conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+    REQUIRE(db > 0 && conn->busy_timeout == 250 && conn->progress == NULL);
+    REQUIRE(stq_stop_on(db, &word) == 0);
+    REQUIRE(conn->progress != NULL && conn->progress_every == 1000 && conn->busy != NULL);
+    // Not said: nothing given up; a wait for a lock waits as the busy timeout would.
+    REQUIRE(run_steps(conn, 5000) == -1);
+    REQUIRE(conn->busy(conn->busy_arg, 0) == 1);
+    // Said (as by another thread): the running statement at its next look, a wait at once.
+    stq_word_store(&word, 1);
+    REQUIRE(stq_word_load(&word) == 1);
+    REQUIRE(run_steps(conn, 100000) == 1000);
+    REQUIRE(stq_budget_by(db) == 4);
+    REQUIRE(conn->busy(conn->busy_arg, 0) == 0);
+    // A budget armed and let go of: its own runs out as before, the word watched again after it, said or not.
+    stq_word_store(&word, 0);
+    REQUIRE(stq_budget_arm(db, 100, -1, 0) == 0);
+    REQUIRE(run_steps(conn, 100000) == 108);
+    REQUIRE(stq_budget_disarm(db) == 1);
+    REQUIRE(conn->progress != NULL && conn->progress_every == 1000 && conn->busy != NULL);
+    REQUIRE(run_steps(conn, 5000) == -1);
+    // (said while a budget of time is armed: given up by the word, the budget saying why)
+    REQUIRE(stq_budget_arm(db, -1, 60000, 0) == 0);
+    stq_word_store(&word, 1);
+    REQUIRE(run_steps(conn, 100000) == 1000);
+    REQUIRE(conn->busy(conn->busy_arg, 0) == 0);
+    REQUIRE(stq_budget_disarm(db) == 4);
+    // (the busy timeout the word read kept through a budget of time: a wait not given up still waits)
+    stq_word_store(&word, 0);
+    REQUIRE(conn->busy != NULL && conn->busy(conn->busy_arg, 0) == 1);
+    // No word: the connection as it was, its own busy timeout back.
+    REQUIRE(stq_stop_on(db, NULL) == 0);
+    REQUIRE(conn->progress == NULL && conn->busy == NULL && conn->busy_timeout == 250);
+    REQUIRE(run_steps(conn, 100000) == -1);
+    // Closed: a stale handle takes no word.
+    REQUIRE(stq_close(db) == 0);
+    REQUIRE(stq_stop_on(db, &word) == 21);
+}
+
 int main(void) {
     test_budgets();
+    test_stop_word();
+    test_unlocked_lookups();
+    test_owner_thread();
     // 1. Open failure returns negative rc; errstr works.
     int64_t bad_db = stq_open("fail_open", 2 | 64 | 32768, 250);
     REQUIRE(bad_db == -14);

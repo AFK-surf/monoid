@@ -178,7 +178,7 @@ fn archive_delete(src : sfbase::Source, it : codec::Json) -> Unit {
 }
 
 ///|
-/// Put back in the list (`chat.archive` with archived false), said once done.
+/// Put back in the list (`chat.archive` with archived false), said done as it is asked: the core shows it back at once.
 fn archive_restore(src : sfbase::Source, it : codec::Json) -> Unit {
   let v = Some(it)
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("session", codec::Json::String(settings::text(v, "session"))), ("archived", codec::Json::False)])
@@ -186,7 +186,7 @@ fn archive_restore(src : sfbase::Source, it : codec::Json) -> Unit {
     Option::Some(n) if (match n { codec::Json::Number(_, _) => true, _ => false }) => p.set("thread", n)
     _ => ()
   }
-  sfbase::act(src, sf::t("web-pages.archive.restore"), "", "chat.archive", codec::Json::Object(p), done=sf::t("web-pages.archive.restored"))
+  sfbase::act(src, sf::t("web-pages.archive.restore"), "", "chat.archive", codec::Json::Object(p), done=sf::t("web-pages.archive.restored"), at_once=true)
 }
 
 ///|

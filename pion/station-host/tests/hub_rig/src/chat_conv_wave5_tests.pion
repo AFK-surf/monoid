@@ -138,7 +138,7 @@ fn suite_wave5_chat_history_pending_card(w : World) -> Unit {
     spawn(s, fn() -> Unit {
       let rdb = match sql_db::Db::attach(path, 5000) { Ok(d) => d; Err(e) => panic("rdb1: " + e.message) }
       let _ = started_ch.send(())
-      let rep = host_sessions::answer_read_at_with_cancel(
+      let rep = host_sessions::answer_read_at_with_cancel_for_test(
         rdb, dir, Map::new(), "en", "historyPendingCard",
         [("thread", base_codec::json_int(1))],
         1700000000000L, cancel_abandoned, bring_cancel=Some(cancel_abandoned),
@@ -149,7 +149,7 @@ fn suite_wave5_chat_history_pending_card(w : World) -> Unit {
     spawn(s, fn() -> Unit {
       let rdb = match sql_db::Db::attach(path, 5000) { Ok(d) => d; Err(e) => panic("rdb2: " + e.message) }
       let _ = started_ch.send(())
-      let rep = host_sessions::answer_read_at_with_cancel(
+      let rep = host_sessions::answer_read_at_with_cancel_for_test(
         rdb, dir, Map::new(), "en", "historyPendingCard",
         [("thread", base_codec::json_int(1))],
         1700000000000L, cancel_kept, bring_cancel=Some(cancel_kept),
@@ -160,7 +160,7 @@ fn suite_wave5_chat_history_pending_card(w : World) -> Unit {
     let _ = started_ch.recv_timeout(5000L)
     let _ = started_ch.recv_timeout(5000L)
 
-    let short_rep = host_sessions::answer_read_at_with_cancel(
+    let short_rep = host_sessions::answer_read_at_with_cancel_for_test(
       db, dir, Map::new(), "en", "historyPendingCard",
       [("thread", base_codec::json_int(2))],
       1700000000000L, host_runtime::CancelToken::new(),
@@ -220,7 +220,7 @@ fn suite_wave5_chat_history_reader(w : World) -> Unit {
     spawn(s, fn() -> Unit {
       let rdb = match sql_db::Db::attach(path, 5000) { Ok(d) => d; Err(e) => panic("rdb1: " + e.message) }
       let _ = started_ch.send(())
-      let rep = host_sessions::answer_read_at_with_cancel(
+      let rep = host_sessions::answer_read_at_with_cancel_for_test(
         rdb, dir, Map::new(), "en", "chatHistoryMessages",
         [("thread", base_codec::json_int(1)), ("before", base_codec::json_null()), ("limit", base_codec::json_int(1))],
         1700000000000L, cancel_abandoned, bring_cancel=Some(cancel_abandoned),
@@ -231,7 +231,7 @@ fn suite_wave5_chat_history_reader(w : World) -> Unit {
     spawn(s, fn() -> Unit {
       let rdb = match sql_db::Db::attach(path, 5000) { Ok(d) => d; Err(e) => panic("rdb2: " + e.message) }
       let _ = started_ch.send(())
-      let rep = host_sessions::answer_read_at_with_cancel(
+      let rep = host_sessions::answer_read_at_with_cancel_for_test(
         rdb, dir, Map::new(), "en", "chatHistoryMessages",
         [("thread", base_codec::json_int(1)), ("before", base_codec::json_null()), ("limit", base_codec::json_int(1))],
         1700000000000L, cancel_kept, bring_cancel=Some(cancel_kept),
@@ -242,14 +242,14 @@ fn suite_wave5_chat_history_reader(w : World) -> Unit {
     let _ = started_ch.recv_timeout(5000L)
     let _ = started_ch.recv_timeout(5000L)
 
-    let short_rep = host_sessions::answer_read_at_with_cancel(
+    let short_rep = host_sessions::answer_read_at_with_cancel_for_test(
       db, dir, Map::new(), "en", "chatHistoryMessages",
       [("thread", base_codec::json_int(2)), ("before", base_codec::json_null()), ("limit", base_codec::json_int(1))],
       1700000000000L, host_runtime::CancelToken::new(),
     )
     rig_assert(short_rep.status == 200 && short_rep.body.contains("\"short\""), "short thread returned short: " + short_rep.body)
 
-    let edit_rep = host_sessions::answer_read_at_with_cancel(
+    let edit_rep = host_sessions::answer_read_at_with_cancel_for_test(
       db, dir, Map::new(), "en", "chatHistoryMessages",
       [("thread", base_codec::json_int(1)), ("before", base_codec::json_str("edit.1")), ("limit", base_codec::json_int(1))],
       1700000000000L, host_runtime::CancelToken::new(),
@@ -288,7 +288,7 @@ fn suite_wave5_chat_list_reader_worker(w : World) -> Unit {
         let rdb = match sql_db::Db::attach(path, 5000) { Ok(d) => d; Err(e) => panic("rdb1: " + e.message) }
         let tok = host_runtime::CancelToken::new()
         let _ = started_ch.send(())
-        let rep = host_sessions::answer_read_at_with_cancel(
+        let rep = host_sessions::answer_read_at_with_cancel_for_test(
           rdb, dir, Map::new(), "en", "recentChatList",
           [("ws", base_codec::json_str("here")), ("home", base_codec::json_str("home")), ("limit", base_codec::json_int(5))],
           1700000000000L, tok, bring_cancel=Some(tok),
@@ -300,7 +300,7 @@ fn suite_wave5_chat_list_reader_worker(w : World) -> Unit {
         let rdb = match sql_db::Db::attach(path, 5000) { Ok(d) => d; Err(e) => panic("rdb2: " + e.message) }
         let tok = host_runtime::CancelToken::new()
         let _ = started_ch.send(())
-        let rep = host_sessions::answer_read_at_with_cancel(
+        let rep = host_sessions::answer_read_at_with_cancel_for_test(
           rdb, dir, Map::new(), "en", "recentChatList",
           [("ws", base_codec::json_str("here")), ("home", base_codec::json_str("home")), ("limit", base_codec::json_int(5))],
           1700000000000L, tok, bring_cancel=Some(tok),
@@ -311,7 +311,7 @@ fn suite_wave5_chat_list_reader_worker(w : World) -> Unit {
       let _ = started_ch.recv_timeout(5000L)
       let _ = started_ch.recv_timeout(5000L)
 
-      let empty_rep = host_sessions::answer_read_at_with_cancel(
+      let empty_rep = host_sessions::answer_read_at_with_cancel_for_test(
         db, dir, Map::new(), "en", "recentChatList",
         [("ws", base_codec::json_str("here")), ("home", base_codec::json_str("home")), ("limit", base_codec::json_int(0))],
         1700000000000L, host_runtime::CancelToken::new(),
@@ -341,7 +341,7 @@ fn suite_wave5_chat_list_reader_worker(w : World) -> Unit {
       spawn(s, fn() -> Unit {
         let rdb = match sql_db::Db::attach(path, 5000) { Ok(d) => d; Err(e) => panic("rdb ab: " + e.message) }
         let _ = started_ch.send(())
-        let rep = host_sessions::answer_read_at_with_cancel(
+        let rep = host_sessions::answer_read_at_with_cancel_for_test(
           rdb, dir, Map::new(), "en", "recentChatList",
           [("ws", base_codec::json_str("here")), ("home", base_codec::json_str("home")), ("limit", base_codec::json_int(5))],
           1700000000000L, cancel_ab, bring_cancel=Some(cancel_ab),
@@ -357,7 +357,7 @@ fn suite_wave5_chat_list_reader_worker(w : World) -> Unit {
       // Deterministic worker-loop barrier: prepare an unrelated scope ('away') so the worker loop has
       // processed any post-handover queue items, then assert 'here' was never tracked.
       let tok_away = host_runtime::CancelToken::new()
-      let away_rep = host_sessions::answer_read_at_with_cancel(
+      let away_rep = host_sessions::answer_read_at_with_cancel_for_test(
         db, dir, Map::new(), "en", "recentChatList",
         [("ws", base_codec::json_str("away")), ("home", base_codec::json_str("home")), ("limit", base_codec::json_int(5))],
         1700000000000L, tok_away, bring_cancel=Some(tok_away),
@@ -383,7 +383,7 @@ fn suite_wave5_chat_list_reader_worker(w : World) -> Unit {
       spawn(s, fn() -> Unit {
         let rdb = match sql_db::Db::attach(path, 5000) { Ok(d) => d; Err(e) => panic("rdb1: " + e.message) }
         let _ = started_ch.send(())
-        let rep = host_sessions::answer_read_at_with_cancel(
+        let rep = host_sessions::answer_read_at_with_cancel_for_test(
           rdb, dir, Map::new(), "en", "recentChatList",
           [("ws", base_codec::json_str("here")), ("home", base_codec::json_str("home")), ("limit", base_codec::json_int(5))],
           1700000000000L, cancel_ab, bring_cancel=Some(cancel_ab),
@@ -394,7 +394,7 @@ fn suite_wave5_chat_list_reader_worker(w : World) -> Unit {
       spawn(s, fn() -> Unit {
         let rdb = match sql_db::Db::attach(path, 5000) { Ok(d) => d; Err(e) => panic("rdb2: " + e.message) }
         let _ = started_ch.send(())
-        let rep = host_sessions::answer_read_at_with_cancel(
+        let rep = host_sessions::answer_read_at_with_cancel_for_test(
           rdb, dir, Map::new(), "en", "recentChatList",
           [("ws", base_codec::json_str("here")), ("home", base_codec::json_str("home")), ("limit", base_codec::json_int(5))],
           1700000000000L, cancel_kp, bring_cancel=Some(cancel_kp),
@@ -422,7 +422,7 @@ fn suite_wave5_chat_list_reader_worker(w : World) -> Unit {
       let parent = host_runtime::CancelToken::new()
       let b = host_sessions::ReadIndexBuilder::start_with_gate(w, s, path, parent, true)
       let tok0 = host_runtime::CancelToken::new()
-      let rep0 = host_sessions::answer_read_at_with_cancel(
+      let rep0 = host_sessions::answer_read_at_with_cancel_for_test(
         db, dir, Map::new(), "en", "recentChatList",
         [("ws", base_codec::json_str("away")), ("home", base_codec::json_str("home")), ("limit", base_codec::json_int(5))],
         1700000000000L, tok0, bring_cancel=Some(tok0),
@@ -433,7 +433,7 @@ fn suite_wave5_chat_list_reader_worker(w : World) -> Unit {
         "plant trigger",
       )
       let tok1 = host_runtime::CancelToken::new()
-      let rep1 = host_sessions::answer_read_at_with_cancel(
+      let rep1 = host_sessions::answer_read_at_with_cancel_for_test(
         db, dir, Map::new(), "en", "recentChatList",
         [("ws", base_codec::json_str("here")), ("home", base_codec::json_str("home")), ("limit", base_codec::json_int(5))],
         1700000000000L, tok1, bring_cancel=Some(tok1),
@@ -441,7 +441,7 @@ fn suite_wave5_chat_list_reader_worker(w : World) -> Unit {
       rig_assert(rep1.status == 503, "first attempt failed cleanly under trigger: " + rep1.body)
       rig_assert(db.exec("DROP TRIGGER fail_recent_w5").is_ok(), "drop trigger")
       let tok2 = host_runtime::CancelToken::new()
-      let rep2 = host_sessions::answer_read_at_with_cancel(
+      let rep2 = host_sessions::answer_read_at_with_cancel_for_test(
         db, dir, Map::new(), "en", "recentChatList",
         [("ws", base_codec::json_str("here")), ("home", base_codec::json_str("home")), ("limit", base_codec::json_int(5))],
         1700000000000L, tok2, bring_cancel=Some(tok2),
