@@ -182,7 +182,7 @@ test "claude login: a start waiting for its login is held as an opening run ever
   // (what each caller sets once start_runner returned Ok: pending_turns, waiting_timers, nudge, failover_recheck,
   // afresh_carry, tools_unreachable, fb44_revoked)
   let before = owner.active["s-open"]
-  owner.active["s-open"].pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], newest: "1.1" })
+  owner.active["s-open"].pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1.1" })
   owner.active["s-open"].thread_id = 1L
   owner.active["s-open"].trigger_ts = "1.1"
   let held = owner.active["s-open"]
