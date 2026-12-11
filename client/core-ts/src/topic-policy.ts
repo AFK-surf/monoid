@@ -93,6 +93,10 @@ const viewKeptPolicy = (keep: number): TopicPolicy => ({ retention: "swr", keep,
 /// re-opening or prefetching a recent chat receives a delta instead of a whole chat payload
 /// (~180 KB, 17–21 ms to decode on a phone), while still waiting for the core before drawing.
 const CHAT_DELTA: TopicPolicy = { retention: "delta", keep: 8, keepBeforeViews: 4 };
+/// Home's own small reads (`status`, a workspace's and the device's, and `doing`): let go of as a page comes to rest
+/// over Home (the app's covered park) and asked again as Home shows, answered `same` or a delta against what the app
+/// kept, never shown before the core answers. `lock` stays `sensitive`: never kept.
+const HOME_DELTA = (keep: number): TopicPolicy => ({ retention: "delta", keep });
 
 export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   accounts: SENSITIVE,
@@ -175,7 +179,7 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   stationNet: LASTING,
   hub: LASTING,
   stationDiag: LIVE,
-  status: LIVE,
+  status: HOME_DELTA(8),
   notices: LIVE,
   connection: LIVE,
   draft: LIVE,
@@ -219,7 +223,7 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   drive: LIVE,
   drivePlace: viewKept(24),
   prefs: LIVE,
-  doing: LIVE,
+  doing: HOME_DELTA(1),
   adbShare: LIVE,
   adbCard: LIVE,
   rigs: SENSITIVE,

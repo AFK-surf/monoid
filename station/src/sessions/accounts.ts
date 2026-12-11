@@ -602,7 +602,8 @@ export class Accounts {
   /// loses little (pool.ts `cheapToLeave`: its context was just compacted, or is about to be). Neither moves while its
   /// process has work going in the background (`holding`: commands and subagents, which end with it). Its own unable to
   /// run it and no other able either (every allowance used up), it stays where it is and waits there (`refillsAt`); its
-  /// own unable even to sign in, it moves once to one that signs in. A move is told (`moved`, said in its chat) unless
+  /// own unable even to sign in, it moves once to one that signs in, unless its own is a borrowed copy whose host does
+  /// not answer now (`hostUnreachable`), which it waits for there. A move is told (`moved`, said in its chat) unless
   /// `quiet`: a change by hand says its own. `across` (before a turn): none of its runtime's able to run it now, it
   /// goes on on another runtime's that runs its model and can, as `spend` moves it when a turn ran into the allowance
   /// (`takeAcross`), rather than first running a turn into a limit it knows of. `forceCap`: bypasses account
@@ -757,6 +758,12 @@ export class Accounts {
         if (moved) return moved;
       }
       if (current && fits(current) && standing(current) >= best) return withSpelling(current);
+      // Its own a borrowed copy whose host does not answer now (`hostUnreachable`): what it was lent ran out meanwhile,
+      // or the host could not lend again (`markBorrowUnavailable`), so it reads as not signing in, though the login on
+      // the host is as good as ever. With none able to run it, it waits for its host there, never moved to one that
+      // only signs in, its allowance spent (2026-12-11: a host away for 17 minutes left 21 sessions on an account
+      // whose week was used up, for the two days until its refill, while their own had half its five hours left).
+      if (current && fits(current) && best < 2 && this.healthOf(current.id).hostUnreachable === true) return withSpelling(current);
       if (fit.length > 0) among = fit.filter((p) => standing(p) === best);
       if (best === 2 && !row.profilePinned && !forceCap) {
         const usablePaid = among.filter((p) => !billedPerUse(p));

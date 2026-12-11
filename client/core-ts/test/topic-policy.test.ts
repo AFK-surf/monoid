@@ -259,6 +259,16 @@ describe("topic-policy SSOT", () => {
     assert.equal(chat.keep, 8);
     assert.equal(chat.keepBeforeViews, 4);
 
+    // Home's own small reads, let go of as a page rests over Home and asked again: kept for `same`, never shown kept.
+    for (const [name, params, keep] of [["status", {}, 8], ["status", { workspace: "w" }, 8], ["doing", {}, 1]] as const) {
+      const p = evaluateTopicPolicy(name, params);
+      assert.equal(p.retention, "delta", name);
+      assert.equal(p.showKept, false, name);
+      assert.equal(p.keep, keep, name);
+      assert.equal(p.keepBeforeViews, keep, name);
+    }
+    assert.equal(evaluateTopicPolicy("lock", { workspace: "w" }).keep, 0);
+
     // No lasting or showKept topic declares a `query` param in TOPICS (only `q` is used on cached lists).
     for (const name of [...EXPECTED_LASTING, ...Object.keys(EXPECTED_VIEWS_KEPT)] as TopicName[]) {
       assert.equal(Object.hasOwn(TOPICS[name], "query"), false, `${name} should not declare a query param`);

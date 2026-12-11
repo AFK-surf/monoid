@@ -24,7 +24,7 @@ jobs:
       # One at a time: the mesh's tests compare real round trips, and locks/rigs start local clouds, relays and stations.
       max-parallel: 1
       matrix:
-        part: [core-ts, rust, station-pion, pion-scale, locks, locks-moved, locks-as-moved, rigs, rigs-as-moved, locks-pion, locks-moved-pion, locks-as-moved-pion, rigs-pion, rigs-as-moved-pion, cloud]
+        part: [core-ts, core-abi, rust, station-pion, pion-scale, locks, locks-moved, locks-as-moved, rigs, rigs-as-moved, locks-pion, locks-moved-pion, locks-as-moved-pion, rigs-pion, rigs-as-moved-pion, cloud]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

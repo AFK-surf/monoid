@@ -684,6 +684,30 @@ if part ts; then
   if touches '^"?pion/'; then
     step "pion: no mbt_compat or mbt2pion names anywhere under pion/" sh pion/app/scripts/check-hygiene.sh --retired
   fi
+  # The SQLite handle tables are looked up with no lock: only what changes a table takes it (station_sqlite.c's head).
+  if touches '^pion/station/packages/sqlite_ffi/native/station_sqlite\.[ch]$|^scripts/sqlite-table-lock\.py$'; then
+    step "sqlite_ffi: the table lock stays off the lookups" python3 scripts/sqlite-table-lock.py
+    step "sqlite_ffi: the table lock check's own test" python3 scripts/sqlite-table-lock.py --self-test
+  fi
+  # Every route the members' read lane answers is in its equivalence run (host_connects/tests read_lane_routes_gen.pion).
+  if touches '^pion/station-host/(host_sessions/src/|scripts/|host_connects/tests/src/read_lane_routes_gen\.pion$)|^pion/station/packages/reader_serve/'; then
+    step "station-host: the read lane's routes generated anew" python3 pion/station-host/scripts/read_lane_routes.py --check
+  fi
+  # Members' reads run on the read lane, never the sessions actor (host_sessions member_read_lane.pion): a `ReadConn`
+  # is made only there (tests apart), and the actor's file names no read.
+  if touches '^pion/station-host/host_sessions/src/'; then
+    step "station-host: members' reads off the sessions actor" sh -c '
+      cd pion/station-host/host_sessions/src || exit 1
+      bad=$(grep -ln "ReadConn::of(\|ReadConn::{" -- *.pion | grep -v "_test\.pion$" | grep -vx member_read_lane.pion)
+      [ -z "$bad" ] || { echo "ReadConn made outside member_read_lane.pion: $bad"; exit 1; }
+      # (a wait pool job reads on a connection of its own: only the files of those jobs wrap one, never the actor code)
+      pool=$(grep -ln "pool_read_conn(" -- *.pion | grep -v "_test\.pion$" | grep -vxE "(member_read_lane|comma_outflow_job|infer_job|machine_sessions|member_ops_more|member_session_preview)\.pion")
+      [ -z "$pool" ] || { echo "pool_read_conn outside the wait pool jobs: $pool"; exit 1; }
+      if grep -nE "read_indexes\(|answer_read|member_read(_view|_view_at|_at)?\(" actor.pion; then echo "a member read named in actor.pion"; exit 1; fi
+      cd ../.. || exit 1
+      used=$(grep -rlnE "hold_next\(|hold_next_in_sql\(|tell_when_closed\(|set_read_lane_inline\(|read_as_actor_did\(|read_op_as_actor_did\(|answer_read_at_with_cancel_for_test\(|timeline_ends_taken\(" --include="*.pion" . | grep -v "_test\.pion$" | grep -v "^\./host_connects/tests/" | grep -v "^\./tests/hub_rig/" | grep -vx "./host_sessions/src/member_read_lane.pion")
+      [ -z "$used" ] || { echo "the read lane test entries called outside tests: $used"; exit 1; }'
+  fi
   if touches '^scripts/pion-station-hygiene\.mjs$|^station/test/pion-station-hygiene\.test\.ts$'; then
     step "pion station hygiene's own test" node --test station/test/pion-station-hygiene.test.ts
   fi

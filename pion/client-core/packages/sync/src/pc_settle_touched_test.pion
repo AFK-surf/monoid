@@ -138,6 +138,22 @@ fn pcs_asked(s : sqlite_shell::SqliteShell, from : Int, to : Int, head : String)
   n
 }
 
+/// How many of the statements asked from `from` on read a kept profile's JSON (`raw` among what a `SELECT` reads).
+fn pcs_raw_reads(s : sqlite_shell::SqliteShell, from : Int, to : Int) -> Int {
+  let mut n = 0
+  for i in from..<to {
+    let q = s.ran[i]
+    if q.starts_with("SELECT ") {
+      let at = q.index_of(" FROM ")
+      let cols = if at >= 0 { q.slice(0, at) } else { q }
+      if cols.contains(" raw") || cols.contains(",raw") {
+        n += 1
+      }
+    }
+  }
+  n
+}
+
 /// What is kept now is what a making whole keeps of the same overviews and links: all let go of, every station read
 /// again.
 fn pcs_same_as_whole(core : ClientCore, rt : effect::Runtime, what : String) -> Unit {
@@ -176,10 +192,11 @@ test "an overview written with nothing of its accounts moved places no account a
       "INSERT OR REPLACE INTO pc_view_gen",
       "INSERT OR REPLACE INTO pc_account_member", "DELETE FROM pc_account_member", "INSERT OR REPLACE INTO pc_account ", "DELETE FROM pc_account ",
       "INSERT OR REPLACE INTO pc_profile", "INSERT OR REPLACE INTO pc_station_head", "SELECT raw FROM pc_profile", "SELECT key FROM pc_account_member",
-      "SELECT address, pid, ord, owns, twin FROM pc_account_member",
+      "SELECT address, pid, ord, owns, twin",
     ] {
       pcs_must(pcs_asked(s, from, to, head) == 0, n.to_string() + " stations: asked " + pcs_asked(s, from, to, head).to_string() + " of " + head)
     }
+    pcs_must(pcs_raw_reads(s, from, to) == 0, n.to_string() + " stations: a kept profile's JSON read " + pcs_raw_reads(s, from, to).to_string() + " times")
     pcs_must(pcs_kept(core) == kept, n.to_string() + " stations: kept as it was")
     asked.push(to - from)
     // (read meanwhile, it is not fresh: not said of what is kept till its station is read again, then fresh again)
@@ -199,24 +216,25 @@ test "a profile written places its own account again alone, and what is kept is 
   let (core, s) = pcs_open(rt, n)
   let member_put = "INSERT OR REPLACE INTO pc_account_member"
   let member_drop = "DELETE FROM pc_account_member"
-  let raw_read = "SELECT raw FROM pc_profile"
   // (a station's own subscription named anew: its account of one member counted again, no member written)
   pcs_write(core, 2, pcs_overview([pcs_sub("p-2", "Renamed", "2@example.com", true), pcs_sub("team", "Team", "team@example.com", true)], 0))
   let mut from = s.ran.length()
   pcs_turns(rt)
   let mut to = s.ran.length()
   pcs_must(pcs_asked(s, from, to, member_put) == 0 && pcs_asked(s, from, to, member_drop) == 0, "named anew: no member written")
-  pcs_must(pcs_asked(s, from, to, raw_read) == 1, "named anew: its own account's one member read, asked " + pcs_asked(s, from, to, raw_read).to_string())
+  // (its one member parsed as its profile was placed again, and counted again of that: its JSON read no more)
+  pcs_must(pcs_raw_reads(s, from, to) == 0, "named anew: its own account's one member read again, asked " + pcs_raw_reads(s, from, to).to_string())
   pcs_must(pcs_asked(s, from, to, "INSERT OR REPLACE INTO pc_view_gen") == 1, "named anew: a making counted, its view written")
   pcs_same_as_whole(core, rt, "named anew")
-  // (the account every station has, turned off on one: that account counted again, each member read once, none
-  // written)
+  // (the account every station has, turned off on one: that account counted again, the member turned off alone
+  // parsed, none written)
   pcs_write(core, 3, pcs_overview([pcs_sub("p-3", "Claude 3", "3@example.com", true), pcs_sub("team", "Team", "team@example.com", false)], 0))
+  let parses = core.pc.parses
   from = s.ran.length()
   pcs_turns(rt)
   to = s.ran.length()
   pcs_must(pcs_asked(s, from, to, member_put) == 0 && pcs_asked(s, from, to, member_drop) == 0, "turned off: no member written")
-  pcs_must(pcs_asked(s, from, to, raw_read) == n, "turned off: its account's members read, asked " + pcs_asked(s, from, to, raw_read).to_string())
+  pcs_must(pcs_raw_reads(s, from, to) == 0 && core.pc.parses - parses == 1, "turned off: its one member parsed, " + pcs_raw_reads(s, from, to).to_string() + " read, " + (core.pc.parses - parses).to_string() + " parsed")
   pcs_same_as_whole(core, rt, "turned off")
   // (a profile come: its member alone written)
   pcs_write(core, 4, pcs_overview([pcs_sub("p-4", "Claude 4", "4@example.com", true), pcs_sub("team", "Team", "team@example.com", true), pcs_sub("x-4", "Extra", "x@example.com", true)], 0))
@@ -281,7 +299,6 @@ test "a share's host and copies, a station read no more and two of an account on
   let lent = "SELECT count(*) FROM pc_account_member WHERE key = 'sub:claude:lend@example.com'"
   let member_put = "INSERT OR REPLACE INTO pc_account_member"
   let member_drop = "DELETE FROM pc_account_member"
-  let raw_read = "SELECT raw FROM pc_profile"
   // (station 1 lends a subscription, stations 2 and 3 hold copies of it; station 4 has two profiles of one account)
   pcs_write(core, 1, pcs_overview([pcs_own(1), pcs_lent("host")], 0))
   pcs_turns(rt)
@@ -300,7 +317,7 @@ test "a share's host and copies, a station read no more and two of an account on
     let from = s.ran.length()
     pcs_turns(rt)
     let to = s.ran.length()
-    pcs_must(pcs_asked(s, from, to, member_put) == 0 && pcs_asked(s, from, to, member_drop) == 0 && pcs_asked(s, from, to, raw_read) == 0, "a share's station written with nothing moved: nothing placed again")
+    pcs_must(pcs_asked(s, from, to, member_put) == 0 && pcs_asked(s, from, to, member_drop) == 0 && pcs_raw_reads(s, from, to) == 0, "a share's station written with nothing moved: nothing placed again")
   }
   pcs_same_as_whole(core, rt, "nothing moved")
   // (the host lends it no more, its station up and read: its copies are left out)

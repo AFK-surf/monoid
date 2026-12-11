@@ -80,7 +80,7 @@ test "parity(job-name-first-bounded): answer_read_at auto-prepares JOB_NAME_FIRS
     let _ = host_shim::start(station_sys::tmpdir(), false)
   }
   let rep = answer_read_at_with_cancel(
-    db,
+    ReadConn::of(db),
     dir,
     Map::new(),
     "en",
@@ -132,7 +132,7 @@ test "parity(job-name-first-bounded): answer_read_at auto-prepares JOB_NAME_FIRS
     let mut vm = 0
     d.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _r : Int, v : Int) -> Unit { vm += v }))
     let rep_c = answer_read_at_with_cancel(
-      d,
+      ReadConn::of(d),
       station_sys::tmpdir(),
       Map::new(),
       "en",
