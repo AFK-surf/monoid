@@ -13,11 +13,13 @@ EnvironmentFile=-/etc/sbx/env
 Environment=PATH=/var/lib/stillfail/home/.local/bin:/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=/usr/local/bin/monoid-station-start
 # 42: the station went to sleep; the guest powers off cleanly and Hub wakes it again through L4ES's wake API.
+# 2: no station to start (no identity on the volume and no enrollment secret): nothing here can run, so the guest
+# powers off too rather than stay up without a station, and L4ES keeps the stop's diagnostics for the next wake to say.
 SuccessExitStatus=0 42
 Restart=on-failure
 RestartPreventExitStatus=2 42
 RestartSec=10
-ExecStopPost=+/bin/sh -c 'if [ "$$SERVICE_RESULT" = success ] && [ "$$EXIT_STATUS" = 42 ]; then systemctl poweroff --no-block; fi'
+ExecStopPost=+/bin/sh -c 'if [ "$$EXIT_STATUS" = 42 ] || [ "$$EXIT_STATUS" = 2 ]; then systemctl poweroff --no-block; fi'
 
 [Install]
 WantedBy=multi-user.target
