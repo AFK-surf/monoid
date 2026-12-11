@@ -1498,8 +1498,8 @@ jobs:
             if [ "$range" != all ] && [ "${range#*..}" != "$range" ]; then
               base_sha="${range%%..*}"
             fi
-            fetch_retry --depth=250 origin "$head_sha" "${refs[@]}" +refs/tags/deployed/beta:refs/tags/deployed/beta || \
-              fetch_retry --depth=250 origin "$head_sha" "${refs[@]}"
+            fetch_retry --depth=450 origin "$head_sha" "${refs[@]}" +refs/tags/deployed/beta:refs/tags/deployed/beta || \
+              fetch_retry --depth=450 origin "$head_sha" "${refs[@]}"
             if [ -n "$base_sha" ]; then
               for _ in 1 2; do
                 if git merge-base --is-ancestor "$base_sha" HEAD 2>/dev/null; then break; fi
@@ -1512,7 +1512,7 @@ jobs:
             fi
           else
             refs=(+refs/heads/main:refs/remotes/origin/main)
-            fetch_retry --depth=250 origin "$head_sha" "${refs[@]}"
+            fetch_retry --depth=450 origin "$head_sha" "${refs[@]}"
             for _ in 1 2; do
               if git merge-base origin/main HEAD >/dev/null 2>&1; then break; fi
               [ -f "$git_dir/shallow" ] || break
@@ -1521,13 +1521,26 @@ jobs:
             if ! git merge-base origin/main HEAD >/dev/null 2>&1 && [ -f "$git_dir/shallow" ]; then
               fetch_retry --unshallow origin "$head_sha" "${refs[@]}"
             fi
-            # Ensure undone.sh's 2-day / 120-commit window before merge-base has local parents ($m^).
+            # Prove undone.sh's full 2-day window before merge-base (plus each commit's parent $m^)
+            # is strictly newer than every shallow boundary reachable from $base.
             base=$(git merge-base origin/main HEAD)
-            if [ -f "$git_dir/shallow" ] && [ "$(git rev-list --no-merges -n 121 "$base" | wc -l | tr -d ' ')" -lt 121 ]; then
-              fetch_retry --deepen=150 origin "$head_sha" "${refs[@]}"
-              if [ -f "$git_dir/shallow" ] && [ "$(git rev-list --no-merges -n 121 "$base" | wc -l | tr -d ' ')" -lt 121 ]; then
-                fetch_retry --unshallow origin "$head_sha" "${refs[@]}"
-              fi
+            since_ts=$(( $(git log -1 --format=%ct "$base") - 2 * 86400 ))
+            shallow_covers_window() {
+              [ -f "$git_dir/shallow" ] || return 0
+              local ct
+              for ct in $(git log --max-parents=0 --format=%ct "$base"); do
+                if [ "$ct" -ge "$since_ts" ]; then
+                  return 1
+                fi
+              done
+              return 0
+            }
+            for _ in 1 2; do
+              if shallow_covers_window; then break; fi
+              fetch_retry --deepen=250 origin "$head_sha" "${refs[@]}"
+            done
+            if ! shallow_covers_window && [ -f "$git_dir/shallow" ]; then
+              fetch_retry --unshallow origin "$head_sha" "${refs[@]}"
             fi
           fi
       - uses: ./.github/actions/setup
@@ -2448,16 +2461,16 @@ jobs:
         if: always() && !cancelled() && runner.environment != 'self-hosted'
         run: |
           left=$(( ${JOB_END:-0} - $(date +%s) ))
-          if [ "$left" -ge 20 ]; then
+          if [ "$left" -ge 45 ]; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
-            echo "station-host-macos-build: skipping pion-cas save (${left}s before JOB_END, 20s needed)"
+            echo "station-host-macos-build: skipping pion-cas save (${left}s before JOB_END, 45s needed)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
       - if: always() && !cancelled() && runner.environment != 'self-hosted' && steps.cas-save-budget.outputs.ok == 'true'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
-        with: { mode: save, slot: pipeline-station-host-macos-build, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+        with: { mode: save, slot: pipeline-station-host-macos-build, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}", reserve: '25' }
 
   # A branch: the one check main's protection requires (2026-10-20, asked: "main 开保护"; an admin may merge past it,
   # 2026-10-22): every job a branch runs, one skipped as passing, one failed or cancelled failing it. Its list
