@@ -1067,6 +1067,26 @@ export function ensureLogNumbersOnOpen(sql: Sql, snapshot?: SchemaSnapshot): str
   return deferred;
 }
 
+/// The threads of a station with something unread, by an index of their own (`sessions-threads.ts` `FIRST_FOUND`):
+/// those few found without every listed thread of the station walked. Made on open where `thread` is empty, else
+/// after the first views (`index:thread_unread`, `ensureLogNumberIndex`), FIRST read till then. Its statement is
+/// pion/client-core store's history_reads.pion `THREAD_UNREAD`, byte for byte.
+export const THREAD_UNREAD_NAME = "thread_unread";
+export const THREAD_UNREAD = "CREATE INDEX IF NOT EXISTS thread_unread ON thread (station, id, listed, unread) WHERE listed = 1 AND unread > 0";
+
+/// On open: `thread_unread` made now where `thread` is empty. Whether it is there (false: left to after the first views).
+export function ensureThreadUnreadOnOpen(sql: Sql, snapshot?: SchemaSnapshot): boolean {
+  if (threadUnreadMade(sql, snapshot)) return true;
+  if (sql.all("SELECT 1 FROM thread WHERE station >= '' LIMIT 1").length > 0) return false;
+  sql.exec(THREAD_UNREAD);
+  return true;
+}
+
+/// Whether `thread_unread` is made.
+export function threadUnreadMade(sql: Sql, snapshot?: SchemaSnapshot): boolean {
+  return snapshot ? snapshot.indexes.has(THREAD_UNREAD_NAME) : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", [THREAD_UNREAD_NAME]).length > 0;
+}
+
 /// Creates or upgrades one deferred large-table index by name (after the first views: account.ts `#indexStep`), in a
 /// step of the caller's own where `inStep`.
 export function ensureLogNumberIndex(sql: Sql, name: string, inStep = false): void {
@@ -1085,6 +1105,8 @@ export function ensureLogNumberIndex(sql: Sql, name: string, inStep = false): vo
     sql.exec(SAID_STATION_AT_INDEX);
   } else if (name === "slack_said_at") {
     sql.exec(SLACK_SAID_AT_INDEX);
+  } else if (name === THREAD_UNREAD_NAME) {
+    sql.exec(THREAD_UNREAD);
   }
 }
 
@@ -1244,9 +1266,10 @@ export function mdKeptTriggers(): [string, string][] {
   ];
 }
 
-/// Each table counted in `log_bytes`, the column its logs are kept by and the column numbering its items within one:
-/// the order they are counted a part at a time in (kept-cache.ts `countLogsStep`), the logs' primary key's, `md_kept`'s
-/// of its index `md_kept_of` (its trees by what they were read for, then by key).
+/// Each table counted in `log_bytes` (every one with a BEFORE INSERT trigger; `scripts/counted-writes.ts` and
+/// `pion/client-core/scripts/check-structure.mjs` rule 11 read them here), the column its logs are kept by and the column
+/// numbering its items within one: the order they are counted a part at a time in (kept-cache.ts `countLogsStep`), the
+/// logs' primary key's, `md_kept`'s of its index `md_kept_of` (its trees by what they were read for, then by key).
 export const LOG_CURSOR_TABLES: readonly (readonly [string, string, string])[] = [
   ["entry", "thread", "n"],
   ["transcript", "session", "i"],
@@ -1330,6 +1353,36 @@ export function dropLogCountCursor(sql: Sql, table: string): void {
   for (const [name] of logCountCursorTriggers(table)) sql.exec(`DROP TRIGGER IF EXISTS ${name}`);
 }
 
+/// The `meta` key of a database whose logs' counts were made again once (`recountLogs`, the register's
+/// `log.bytes:again`): pion/client-core's former records import put its rows with `INSERT OR IGNORE`, and each it
+/// skipped over a counted log's row ran that log's BEFORE INSERT trigger alone, taking the kept row's length off its
+/// count for good (below 0 too, once the rest went), till it put them `WHERE NOT EXISTS` (store's `kept_log_insert`).
+export const LOG_RECOUNT = "log_bytes_recount";
+
+/// Whether this database's logs' counts are yet to be looked at once (`LOG_RECOUNT`).
+export function logsToRecount(sql: Sql): boolean {
+  return sql.all("SELECT 1 FROM meta WHERE key = ?", [LOG_RECOUNT]).length === 0;
+}
+
+/// The logs' counts made again once where they may have been kept short: a database the former records were put in
+/// (`formerRows`, `imported` 'former records': pion/client-core core_runtime's former_records.pion and
+/// former_history.pion alone write them; this core's own import, db/import.ts, puts no row over another) has every
+/// count let go of (`resetLogCounts`), to be counted anew a step at a time (`log.bytes`); any other only marked. 1:1
+/// with pion/client-core store's transcript_room.pion `recount_logs`.
+export function recountLogs(sql: Sql): void {
+  if (sql.all("SELECT 1 FROM meta WHERE key = 'formerRows' OR (key = 'imported' AND value = 'former records') LIMIT 1").length > 0) resetLogCounts(sql, () => true);
+  sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'done')", [LOG_RECOUNT]);
+}
+
+/// Every count let go of, to be counted anew (`ensureLogBytes` making a trigger again, `recountLogs`): both tables
+/// whole, with no `WHERE` (SQLite empties a table with no trigger on it by its pages, not row by row), and each station
+/// counted in parts let go of where its cursor's triggers stand (`had`). 1:1 with pion/client-core store's
+/// transcript_room.pion `reset_log_counts`.
+export function resetLogCounts(sql: Sql, had: (trigger: string) => boolean): void {
+  sql.exec("DELETE FROM log_bytes; DELETE FROM log_bytes_done;");
+  for (const [table] of LOG_CURSOR_TABLES) if (logCountCursorTriggers(table).some(([name]) => had(name))) dropLogCountCursor(sql, table);
+}
+
 export function ensureLogBytes(sql: Sql, snapshot?: SchemaSnapshot): void {
   const snap = snapshot ?? readSchemaSnapshot(sql);
   const md = snap.tables.has(MD_COUNTED);
@@ -1361,10 +1414,7 @@ export function ensureLogBytes(sql: Sql, snapshot?: SchemaSnapshot): void {
     }
     // (a trigger missing or not this core's: what was counted may have missed a write; and a station counted in parts
     // with them, its cursor and triggers let go of)
-    if (remade) {
-      sql.exec("DELETE FROM log_bytes; DELETE FROM log_bytes_done;");
-      for (const [table] of LOG_CURSOR_TABLES) if (logCountCursorTriggers(table).some(([name]) => had.has(name))) dropLogCountCursor(sql, table);
-    }
+    if (remade) resetLogCounts(sql, (name) => had.has(name));
     // (the trees' counts, where they are kept: let go of with the logs' above, or alone with a trigger of theirs made again)
     if (md) ensureMdKeptBytes(sql, had);
     sql.exec("COMMIT");

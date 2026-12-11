@@ -3,6 +3,7 @@
 // under a budget when asked, as the native apps' shell runs them (client/shell/src/sql.rs).
 import { type Sql, type SqlBudget, type SqlCost, type SqlPreempted, type SqlRow, type SqlValue, type SqlWithin, SqlError, SqlOutOfBudget, sqlError } from "../host.ts";
 import { type Print, printOf, SqlMeter } from "./sql-meter.ts";
+import { sqlCounted } from "../spent.ts";
 
 /// What the core uses of SQLite's WASM build (`@sqlite.org/sqlite-wasm`, its oo1 API), as worker.ts loads it: a
 /// database on the pool of OPFS files (`opfs-sahpool`), and one in memory.
@@ -196,6 +197,8 @@ export class WasmSql implements Sql {
   /// before another begins (nothing it calls runs one), so one of each is kept rather than made for every statement.
   #own = false;
   #t0 = 0;
+  /// Whether the statement under way writes (`exec`, `run`), as it is counted (`sqlCounted`).
+  #writes = false;
   /// What the statement measured last cost, given to the meter (which keeps none of it) and written over by the next.
   readonly #cost: SqlCost = { steps: 0, fullscan: 0, sorts: 0, autoindex: 0, misses: 0, us: 0 };
 
@@ -219,6 +222,7 @@ export class WasmSql implements Sql {
   /// `armed`, that it did.
   #end(sql: string, armed: Armed | null, stmt: WasmStmt | null, failed = false, error: unknown = null): void {
     const t1 = performance.now();
+    sqlCounted(t1 - this.#t0, this.#writes);
     const us = Math.round((t1 - this.#t0) * 1000);
     if (this.#own) {
       this.#own = false;
@@ -284,6 +288,7 @@ export class WasmSql implements Sql {
 
   exec(sql: string): void {
     const armed = this.#ambient();
+    this.#writes = true;
     this.#begin(armed);
     try {
       this.#db.exec(sql);
@@ -303,6 +308,7 @@ export class WasmSql implements Sql {
 
   /// `run` under `armed` (the step's, a call's own, or none), measured.
   #run(armed: Armed | null, sql: string, params: readonly SqlValue[]): number {
+    this.#writes = true;
     const s = this.#prepare(sql);
     this.#begin(armed);
     let changes = 0;
@@ -327,6 +333,7 @@ export class WasmSql implements Sql {
 
   /// `all` under `armed` (the step's, a call's own, or none), measured.
   #all(armed: Armed | null, sql: string, params: readonly SqlValue[]): SqlRow[] {
+    this.#writes = false;
     const s = this.#prepare(sql);
     this.#begin(armed);
     const rows: SqlRow[] = [];

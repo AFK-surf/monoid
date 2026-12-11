@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "paint"
 import "settings"
 import "sf"
 import "sfbase"
@@ -324,6 +325,30 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       collections::ordered_map_get_mapkey(quota_groups.get(), kind).unwrap_or(sfbase::QuotaCompactGroup::empty())
     }
     let quota_room_w = profiles_side_quota_room_w(fn() { at().laid_w }, list_at)
+    // (those spent whole shown, or folded away: the switch over the accounts)
+    let show_spent : signals::Signal[Bool] = signals::signal(true)
+    // (each account's place in its group, worked out once as the list changes: sfbase's pool_order; a group of keys
+    // keeps the order its owner gave it)
+    let pooled = signals::computed(fn(_) {
+      let all = list()
+      let out : Array[(codec::Json, sfbase::PoolStand)] = []
+      let mut at = 0
+      while at < all.length() {
+        let g = settings::text(Some(all[at]), "group")
+        let mut end = at
+        while end < all.length() && settings::text(Some(all[end]), "group") == g {
+          end += 1
+        }
+        let run = collections::arr_map(collections::array_slice_clamp(all, at, end), fn(e) { (e, profile_pool_stand(Some(e))) })
+        let ordered = if g == "key" { run } else { sfbase::pool_order(run, fn(x) { x.1 }) }
+        for x in ordered {
+          out.push(x)
+        }
+        at = end
+      }
+      out
+    }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    let spent_count = fn() { collections::arr_filter(pooled.get(), fn(x) { x.1 is sfbase::PoolStand::Spent(_) }).length() }
     // Three-tier order: 1. Collection (ov, sh), 2. Add action (add), 3. Individual accounts + machine logins.
     let lines = fn() -> Array[PlaceLine] {
       let out = []
@@ -338,8 +363,16 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       if action() is Some(_) {
         out.push(PlaceLine::{ key: "add", data: Some((if (all.length() > 0) { codec::Json::True } else { codec::Json::False })) })
       }
+      if spent_count() > 0 {
+        out.push(PlaceLine::{ key: "sp", data: Option::None })
+      }
       let mut group = ""
-      for e in all {
+      let hide_spent = !show_spent.get()
+      for x in pooled.get() {
+        let e = x.0
+        if hide_spent && x.1 is sfbase::PoolStand::Spent(_) {
+          continue
+        }
         let g = settings::text(Some(e), "group")
         if g != group {
           group = g
@@ -413,6 +446,18 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
             Option::None => ()
           }
         }, fn(m) { sf::icon_node(m, "plus", sf::nav_mark_side, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { sf::t("web-pages.settings.profiles.add") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
+      } else if made_as == 9 {
+        // (the switch folding away those spent whole, at the list's end over the accounts, how many it folds in its words)
+        let words = fn() { sf::t("web-pages.profiles.pool.showSpent", args=[("n", spent_count().to_string())]) }
+        // (its words at the start, the switch at the end; its words cut short where the sidebar is narrow)
+        sf::list_heading_with_ends_node(line, fn() { "" }, list_at, fn(e) {
+          e.grow(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail").lies_along(.Is(.Between), loc="src/sfdesk/places_side_node.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+          sf::words_node(e, words, fn() { ui::text_style(size=.Meta, weight=.Normal, color=.Muted, w=.Cut, wrap=false) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+          .shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail")
+          |> ignore
+          sf::switch_node(e, fn() { show_spent.get() }, fn(on) { show_spent.set(on) }, words, loc="src/sfdesk/places_side_node.pion@stillfail")
+        }, loc="src/sfdesk/places_side_node.pion@stillfail")
       } else if made_as == 7 {
         sf::list_heading_with_ends_node(line, fn() { heading_words(data()) }, list_at, fn(e) {
           e.show(at_once=true, can_sort_keys, fn(b) {
@@ -446,7 +491,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           sf::t("web-pages.profiles.machineSignedIn", args=[("station", heading_words(data()))])
         }, list_at, loc="src/sfdesk/places_side_node.pion@stillfail")
       } else if made_as == 3 || made_as == 8 {
-        profile_side_row_node(line, src, w, tips, list_at, data, more, lit, group_of, station_of, quota_room_w, is_key_shape=made_as == 8, sorting_keys=fn() { sorting_keys.get() }, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key)
+        profile_side_row_node(line, src, w, tips, list_at, data, more, lit, station_of, is_key_shape=made_as == 8, sorting_keys=fn() { sorting_keys.get() }, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key)
       } else {
         machine_side_row_node(line, src, core, here, tips, list_at, data, more, group_of, quota_room_w)
       }
@@ -490,7 +535,7 @@ fn stations_line_heads(key : String) -> Bool {
 /// Whether a line of the accounts' sidebar keeps its own room above it (place_rows' `heads`): the headings, and 添加
 /// with the rule over it.
 fn profiles_line_heads(key : String) -> Bool {
-  key == "add" || key.starts_with("h/") || key.starts_with("mh/")
+  key == "add" || key == "sp" || key.starts_with("h/") || key.starts_with("mh/")
 }
 
 ///|
@@ -503,6 +548,8 @@ fn profiles_line_shape(key : String) -> Int {
     5
   } else if key == "add" {
     6
+  } else if key == "sp" {
+    9
   } else if key == "h/key" {
     7
   } else if key.starts_with("h/") {
@@ -622,23 +669,15 @@ fn profiles_side_quota_room_w(laid_w : () -> Double, list_at : sf::ListAt) -> ()
 }
 
 ///|
-/// How narrow a station's name of `look` at `scale` may be cut on its row (profile_side_row_node's): its whole width,
-/// or where that is wider, its first two characters and the ellipsis'; the half point over, what laying it out rounds.
-fn profile_side_name_least(name : String, look : view::WordsLook, scale : Double) -> Double {
-  let px = look.size * scale
-  let whole = ui::measure_text_width(name, px, weight=look.weight)
-  let cs = utf16::scalars(name)
-  let least = if cs.length() <= 2 { whole } else { ui::measure_text_width(utf16::from_chars([cs[0], cs[1]]) + "…", px, weight=look.weight) }
-  (if whole < least { whole } else { least }) + 0.5
-}
-
-///|
-/// An account's row in the profiles' sidebar (profiles_side_node's), as `e()` says it now: its provider's logo, its
-/// name (faint where it cannot be used); what is wrong in its tone, else a balance or why its allowance is not said; its
-/// allowance's group-aligned micro-capsules across its foot where it has windows. Pressed, its page in the pane once
-/// what it shows is answered, the pane as it was meanwhile, what it asked handed to that page (sfbase's
+/// An account's card in the profiles' sidebar (profiles_side_node's), as `e()` says it now, one line: its provider's
+/// logo, its name (faint where it cannot be used or its allowance is spent whole), and at its end how it is: 去登录
+/// where its sign-in is to be made again, a bar of each of its pools (sfbase's pool_meters_node), when it is of use
+/// again where it is spent whole, else in a few words (why it cannot be used, that its allowance has no API to be read).
+/// Its plan, its station, each of its windows and what is to be said of it in the card over it (sfbase's
+/// pool_detail_node), opened as the pointer rests on it or the keys' focus comes to it. Pressed, its page in the pane
+/// once what it shows is answered, the pane as it was meanwhile, what it asked handed to that page (sfbase's
 /// account_open.mbt).
-fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Workspace, tips : sf::TipLayer, list_at : sf::ListAt, e : () -> Option[codec::Json], more : () -> Bool, lit : (String) -> Bool, group_of : (String) -> sfbase::QuotaCompactGroup, station_of : (String) -> Option[ProfileStationInfo], room_w : () -> Double, is_key_shape? : Bool, sorting_keys~ : () -> Bool, can_sort_keys~ : () -> Bool, key_keys~ : () -> Array[String], move_key~ : (Int, Int) -> Unit) -> Unit {
+fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Workspace, tips : sf::TipLayer, list_at : sf::ListAt, e : () -> Option[codec::Json], more : () -> Bool, lit : (String) -> Bool, station_of : (String) -> Option[ProfileStationInfo], is_key_shape? : Bool, sorting_keys~ : () -> Bool, can_sort_keys~ : () -> Bool, key_keys~ : () -> Array[String], move_key~ : (Int, Int) -> Unit) -> Unit {
   let is_key_shape = match is_key_shape { Some(v) => v, None => false }
 
   // (each part of it it shows worked out once as the row's account changes, told on only as it comes out otherwise:
@@ -652,40 +691,51 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
   let route = fn() { route_c.get() }
   let usable_c = signals::computed(fn(_) { settings::flag(e(), "usable") }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let usable = fn() { usable_c.get() }
-  // how it is where that is not simply fine, as the core says it, in its tone: what needs a look in colour
+  // how it is where that is not simply fine, as the core says it, in its tone
   let trouble = held(fn() { settings::text(settings::field(e(), "state"), "text") })
   let tone = held(fn() { settings::text(settings::field(e(), "state"), "tone") })
-  // its name, its plan and its allowance: where it can be used and which connects use it are its page's (the user,
-  // 2026-11-14: 「额度的第二行感觉现在就一个有效信息」); the line under the name only for what is wrong, and a balance
-  // where it has no windows
   let quota_c = signals::computed(fn(_) { settings::field(p(), "quota") }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let quota = fn() { quota_c.get() }
-  let ok = fn() { settings::text(quota(), "state") == "ok" }
-  let windows_c = signals::computed(fn(_) { ok() && settings::items(quota(), "windows").length() > 0 }, loc="src/sfdesk/places_side_node.pion@stillfail")
-  let windows = fn() { windows_c.get() }
-  let credits = fn() { ok() && !windows() && settings::text(quota(), "creditsText") != "" }
-  let sub_line = held(fn() {
-    if credits() {
+  // (its bars, told on only as one of them comes out otherwise: a window that is not its pool's tightest changed tells
+  // the card nothing)
+  let bars_c = signals::computed(fn(_) { if usable() { sfbase::pool_bars(quota()) } else { [] } }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  let bars = fn() { bars_c.get() }
+  let sign_in_c = signals::computed(fn(_) { profile_signs_in(e()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  let sign_in = fn() { sign_in_c.get() }
+  let spent_c = signals::computed(fn(_) { !sign_in() && sfbase::pool_all_spent(bars()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  let spent = fn() { spent_c.get() }
+  let no_api = fn() { settings::text(quota(), "state") == "unsupported" }
+  // (what its end says where it shows no bar: why it cannot be used in its tone, its credits, that its allowance has
+  // no API to be read, that it is not read yet)
+  let words = held(fn() {
+    if spent() {
+      sfbase::pool_back_words(bars())
+    } else if trouble() != "" {
+      trouble()
+    } else if settings::text(quota(), "creditsText") != "" {
       settings::text(quota(), "creditsText")
-    } else if usable() && trouble() == "" && !windows() && !((match settings::text(e(), "group") { "key" | "local" => true, _ => false })) {
-      if settings::text(p(), "reauthText") != "" {
-        settings::text(p(), "reauthText")
-      } else if (match quota() { Option::None | Option::Some(.Null) => true, _ => false }) {
-        sf::t("web-main.quota.unchecked")
-      } else if settings::text(quota(), "detail") != "" {
-        settings::text(quota(), "detail")
-      } else if settings::text(quota(), "state") == "unsupported" {
-        ""
-      } else if settings::text(quota(), "state") != "ok" {
-        sf::t("web-main.quota.unknown")
-      } else {
-        ""
-      }
+    } else if usable() && settings::text(p(), "reauthText") != "" && !((match settings::text(e(), "group") { "key" | "local" => true, _ => false })) {
+      settings::text(p(), "reauthText")
+    } else if no_api() {
+      sf::t("web-pages.profiles.pool.noApi")
+    } else if usable() && (match quota() { Option::None | Option::Some(.Null) => true, _ => false }) && !((match settings::text(e(), "group") { "key" | "local" => true, _ => false })) {
+      sf::t("web-main.quota.unchecked")
     } else {
       ""
     }
   })
-  // (its plan right after its name, leaving the line before the name is cut short for it: the user, 2026-11-17)
+  // (what shows at its end: 0 none, 1 去登录, 2 its bars, 3 words)
+  let end_as = fn() {
+    if sign_in() {
+      1
+    } else if bars().length() > 0 && !spent() {
+      2
+    } else if words() != "" {
+      3
+    } else {
+      0
+    }
+  }
   let plan = held(fn() { settings::text(p(), "planText") })
   // (a subscription by its account, a key by its name: the core's)
   let name = held(fn() { if settings::text(p(), "name") != "" { settings::text(p(), "name") } else { settings::text(e(), "title") } })
@@ -695,14 +745,17 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       _ => ""
     }
   })
-  let kind = held(fn() { profile_kind(e()) })
-  // (its provider group's compact quota column layout, told on only as that changes: another group's or same-digit-width
-  // refresh runs nothing of this row's)
-  let quota_grp_c = signals::computed(fn(_) { group_of(kind()) }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let logo_c = signals::computed(fn(_) {
     (settings::text(p(), "runtime"), settings::text(settings::field(p(), "access"), "kind"), settings::text(p(), "providerMark"))
   }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  // (the card over it, opened as the pointer rests on it or the keys' focus comes to it)
+  let hand : signals::Ref[Option[sf::HoverHand]] = signals::ref_new(Option::None)
   let press_open = fn() {
+    // (its page is what it opens: the card over it closed, not opened again till the pointer has left it)
+    match hand.v {
+      Some(h) => (h.close)()
+      Option::None => ()
+    }
     let route = signals::untracked(route)
     // (the one shown already: nothing to ask, nothing made anew to take it)
     if signals::untracked(fn() { place_route(src, w, "profiles") }) == Some(route) {
@@ -724,156 +777,218 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       sfbase::show_chosen()
     })
   }
-  let st_info_c = signals::computed(fn(_) { station_of(settings::text(e(), "station")) }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.pion@stillfail")
-  let st_name = fn() {
-    match st_info_c.get() {
+  let st_name = held(fn() {
+    match station_of(settings::text(e(), "station")) {
       Option::Some(st) => st.name
       Option::None => ""
     }
-  }
-  // (its trouble a tag after its station's name: where a station comes before it, in a sidebar at least its own width,
-  // told by the room its quota has, which is that width's less the list's ends)
-  let tag_room = profiles_side_quota_room_w(fn() { side_own }, list_at)
-  let tagged = fn() { st_name() != "" && room_w() >= tag_room() }
-  let row_lines = fn(ls : view::View) {
-    ls.show(at_once=true, fn() { st_name() != "" || trouble() != "" }, fn(k) {
-      sf::list_row_line_node(k, fn(r) {
-        r.show(at_once=true, fn() { st_name() != "" }, fn(st) {
-          sf::style_node(st, fn() { profile_side_station() }, loc="src/sfdesk/places_side_node.pion@stillfail")
-          // No fixed width cap: shrink proportionally with the sibling trouble label when tight, down to no less than its
-          // mark and its name cut short to its first two characters and the ellipsis (or the whole name where that is
-          // shorter): past that, the trouble gives up the room, so the name is never cut to nothing.
-          let look = fn() { sf::theme().chat_list.last.then(ui::text_style(w=.Cut)) }
-          st.shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").min_width(.By(fn() { Some(sfbase::station_mark_side(.Inline) + ui::Space::S1.px() + profile_side_name_least(st_name(), ui::style_words(look()), st.words_scale())) }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
-          sfbase::station_mark_at_node(st, fn() { collections::opt_map(st_info_c.get(), fn(info) { info.address }).unwrap_or("") }, fn() { collections::opt_map(st_info_c.get(), fn(info) { info.emoji }).unwrap_or("") }, fn() { collections::opt_map(st_info_c.get(), fn(info) { info.icon }).unwrap_or("") }, .Inline, faint=fn() { collections::opt_map(st_info_c.get(), fn(info) { !info.online }).unwrap_or(false) }, loc="src/sfdesk/places_side_node.pion@stillfail")
-          // (its name's words as nav_meta_node has them, cut short, with no box of their own that would let them go
-          // narrower than the least above)
-          sf::words_node(st, st_name, look, loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
-        }, loc="src/sfdesk/places_side_node.pion@stillfail")
-        // (with no station before it, or in a sidebar narrower than its own width, words in its tone's colour: there the
-        // line's room goes to the words, not to a tag's ends and its inset from the row's corner)
-        r.show(at_once=true, fn() { trouble() != "" && !tagged() }, fn(tr) {
-          tr.shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
-          sf::nav_meta_node(tr, trouble, look=fn() { trouble_ink(tone()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
-        }, loc="src/sfdesk/places_side_node.pion@stillfail")
-        // (after the station's name, a tag on its tone's ground, so it reads apart from the name: its colours set again
-        // as its tone changes, nothing made anew)
-        r.show(at_once=true, fn() { trouble() != "" && tagged() }, fn(tr) {
-          // (its ground ending as far in from the row's end as the row's corner is round, where it fills the line: the
-          // corner rule has nothing with a corner of its own lie nearer both edges of the row's corner at its foot; the
-          // line's own end room is the rest of that; a half point more, as what is laid out at a larger size of words
-          // can sum a hair short of it)
-          tr.margin(.Is((0.0, 0.0, signals::untracked(fn() { sf::row_corner - sf::band_pad_in(list_at) + 0.5 }), 0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
-          sf::state_tag_node(tr, trouble, fn() {
-            match tone() {
-              "red" => .Red
-              "neutral" => .Neutral
-              _ => .Amber
-            }
-          }, loc="src/sfdesk/places_side_node.pion@stillfail")
-        }, loc="src/sfdesk/places_side_node.pion@stillfail")
-      }, loc="src/sfdesk/places_side_node.pion@stillfail")
-    }, loc="src/sfdesk/places_side_node.pion@stillfail")
-    ls.show(at_once=true, fn() { sub_line() != "" }, fn(k) {
-      sf::list_row_line_node(k, fn(r) { sf::nav_meta_node(r, sub_line, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
-    }, loc="src/sfdesk/places_side_node.pion@stillfail")
-  }
-  // (in Comma's look its card: red only where it is to be fixed; a warning's tag says it on a card as any)
+  })
+  // (what the card over it says under its windows: why it cannot be used, why its allowance is not read)
+  let note = held(fn() {
+    if trouble() != "" {
+      trouble()
+    } else if no_api() {
+      let d = settings::text(quota(), "detail")
+      if d != "" { d } else { sf::t("web-pages.profiles.pool.noApiNote") }
+    } else {
+      ""
+    }
+  })
+  // (in Comma's look its card: red only where it is to be fixed, faintly amber where its person is to sign in again,
+  // flat with a dashed line where it cannot be used or is spent whole)
   let card_tone = fn() {
-    if !usable() {
+    if !usable() || spent() {
       sf::CardTone::Off
+    } else if sign_in() {
+      sf::CardTone::Ask
     } else if tone() == "red" {
       sf::CardTone::Error
     } else {
       sf::CardTone::Plain
     }
   }
-  let show_foot = fn() { windows() && !(sf::comma_look() && !usable()) }
+  let faint = fn() { !usable() || spent() }
+  let mark = fn(m : view::View) {
+    m.box(fn(k) {
+      k.alpha(.By(fn() { if faint() { 0.5 } else { 1.0 } }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+      sfbase::provider_mark_node(k, fn() { logo_c.get() }, sf::nav_mark_side, loc="src/sfdesk/places_side_node.pion@stillfail")
+    }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    |> ignore
+  }
+  // (how far in from its row's end and top its bars stand, out of the list's row: as far in from its end as from its
+  // top, where a capsule of the bar's height is concentric with the row's corner; a row of two bars that far in at its
+  // top and foot too, the row's own room over and under its words (touch's or the mouse's) given up for it)
+  let bar_in = fn() -> (Double, Double) {
+    let h = sfbase::pool_meter_h
+    let in_y = if sf::theme().touch { ui::Space::S2_5.px() } else { sf::row_in_y }
+    let ra = if bars().length() <= 1 { sf::dmin(sf::row_corner, in_y + h / 2.0) } else { sf::row_corner }
+    let want = ra - h / 2.0
+    let y = if bars().length() <= 1 { 0.0 } else { want - in_y }
+    (want - sf::band_pad_in(list_at), y)
+  }
+  // (its bars' corners: Comma's control's half; else capsules)
+  let bar_corner = fn() {
+    if sf::comma_look() { sf::comma_control_corner / 2.0 } else { sfbase::pool_meter_h / 2.0 }
+  }
+  let status = fn(x : view::View) {
+    x.pick(at_once=true, end_as, fn(s, kind) {
+      s.row(.Is(true), loc="src/sfdesk/places_side_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/places_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+      if kind == 1 {
+        // (a pill as a button looks, the card's own press opening its page where it signs in: no press of its own
+        // inside the card's)
+        s.box(fn(b) {
+          b
+          .padding(.Is((ui::Space::S3.px(), ui::Space::S1.px(), ui::Space::S3.px(), ui::Space::S1.px())), loc="src/sfdesk/places_side_node.pion@stillfail")
+          // (in a list's row, as far in from its end as from its top, concentric with its corner there)
+          .radius(.By(fn() { if sf::comma_look() { sf::comma_control_corner } else { paint::concentric(sf::row_corner, sf::row_in_y) } }), loc="src/sfdesk/places_side_node.pion@stillfail")
+          .margin(.By(fn() { if sf::comma_look() { (0.0, 0.0, 0.0, 0.0) } else { (0.0, 0.0, sf::row_in_y - sf::band_pad_in(list_at), 0.0) } }), loc="src/sfdesk/places_side_node.pion@stillfail")
+          .ground(.By(fn() { if sf::theme().dark { 0xF59E0BFFL } else { 0x92400EFFL } }), loc="src/sfdesk/places_side_node.pion@stillfail")
+          .shrink(.Is(0.0), loc="src/sfdesk/places_side_node.pion@stillfail")
+          |> ignore
+          sf::words_node(b, fn() { sf::t("web-pages.profiles.pool.signIn") }, fn() { ui::text_style(size=.Caption, weight=.Medium, color=.OnAccent, wrap=false) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+          .ink(.By(fn() { if sf::theme().dark { 0x1A1206FFL } else { 0xFFFFFFFFL } }), loc="src/sfdesk/places_side_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        |> ignore
+      } else if kind == 2 {
+        // (out of the list's row: bar_in's)
+        s.margin(.By(fn() {
+          if sf::comma_look() {
+            (0.0, 0.0, 0.0, 0.0)
+          } else {
+            let (end, y) = bar_in()
+            (0.0, y, end, y)
+          }
+        }), loc="src/sfdesk/places_side_node.pion@stillfail")
+        // (as wide as its bars' own room where the row has it, narrower before the name is cut to nothing)
+        .basis(.Is(Some(sfbase::pool_meter_w)), loc="src/sfdesk/places_side_node.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail")
+        .min_width(.Is(Some(sfbase::pool_meter_least)), loc="src/sfdesk/places_side_node.pion@stillfail")
+        |> ignore
+        sfbase::pool_meters_node(s, bars, bar_corner, loc="src/sfdesk/places_side_node.pion@stillfail")
+      } else if kind == 3 {
+        // (cut short with the name where the row is narrow, never drawn over it)
+        sf::words_node(s, words, fn() {
+          let base = ui::text_style(size=.Meta, weight=.Normal, color=.Muted, tabular=true, w=.Cut, wrap=false)
+          if !spent() && trouble() != "" && usable() {
+            base.then(trouble_ink(tone()))
+          } else {
+            base
+          }
+        }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail")
+        |> ignore
+      }
+    }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  }
+  let on_row = fn(r : view::View) {
+    r.reacts(fn() { r.focus_shown() }, fn(f) {
+      match hand.v {
+        Some(h) => if f { (h.hold)() } else { (h.close)() }
+        Option::None => ()
+      }
+    })
+  }
+  let title = fn(t : view::View) { sf::nav_title_node(t, name, away=faint, loc="src/sfdesk/places_side_node.pion@stillfail") }
   if !is_key_shape {
     // Non-key rows (subscriptions / services): zero sort wrappers or signals so initial-open budgets stay untouched.
-    sf::nav_item_node(line, list_at, fn() { lit(picked_as()) }, name, fn(_) { press_open() }, fn(m) { sfbase::provider_mark_node(m, fn() { logo_c.get() }, sf::nav_mark_side, loc="src/sfdesk/places_side_node.pion@stillfail") }, fn(t) {
-      sf::nav_title_node(t, name, away=fn() { !usable() }, after=fn(a) { sf::row_tag_node(a, plan, loc="src/sfdesk/places_side_node.pion@stillfail") }, after_shown=fn() {
-        plan() != ""
-      }, loc="src/sfdesk/places_side_node.pion@stillfail")
-    }, lines=row_lines, more=more, foot=fn(f) { sfbase::nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips=tips, loc="src/sfdesk/places_side_node.pion@stillfail") }, foot_on=show_foot, foot_capsule=sf::fill_chip_small_h, card_tone=card_tone, loc="src/sfdesk/places_side_node.pion@stillfail")
-    return
-  }
-  let entry_key = held(fn() { settings::text(e(), "key") })
-  let rank_c = signals::computed(fn(_) {
-    let ks = key_keys()
-    let k = entry_key()
-    let mut idx = -1
-    for i, x in ks {
-      if x == k {
-        idx = i
-        break
+    sf::nav_item_node(line, list_at, fn() { lit(picked_as()) }, name, fn(_) { press_open() }, mark, title, end=status, more=more, card_tone=card_tone, on_row=on_row, end_tall=true, loc="src/sfdesk/places_side_node.pion@stillfail")
+  } else {
+    let entry_key = held(fn() { settings::text(e(), "key") })
+    let rank_c = signals::computed(fn(_) {
+      let ks = key_keys()
+      let k = entry_key()
+      let mut idx = -1
+      for i, x in ks {
+        if x == k {
+          idx = i
+          break
+        }
       }
+      (idx, ks.length())
+    }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    let rank = fn() { rank_c.get() }
+    let sorting_this = fn() { sorting_keys() && rank().0 >= 0 }
+    let press = fn(_ : view::View) {
+      if signals::untracked(sorting_this) {
+        return
+      }
+      press_open()
     }
-    (idx, ks.length())
-  }, loc="src/sfdesk/places_side_node.pion@stillfail")
-  let rank = fn() { rank_c.get() }
-  let sorting_this = fn() { sorting_keys() && rank().0 >= 0 }
-  let press = fn(_ : view::View) {
-    if signals::untracked(sorting_this) {
-      return
-    }
-    press_open()
+    sf::nav_item_roomy_node(line, list_at, fn() { !sorting_this() && lit(picked_as()) }, name, press, mark, fn(t) {
+      t.show(at_once=true, sorting_this, fn(rk) {
+        rk.shrink(.Is(0.0), loc="src/sfdesk/places_side_node.pion@stillfail").margin(.Is((0.0, 0.0, 4.0, 0.0)), loc="src/sfdesk/places_side_node.pion@stillfail").min_width(.Is(Some(12.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+        sf::words_node(rk, fn() { (rank().0 + 1).to_string() }, fn() {
+          ui::text_style(size=.Caption, weight=.Medium, color=.Muted, tabular=true, wrap=false)
+        }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfdesk/places_side_node.pion@stillfail")
+      title(t)
+    }, end=fn(end_v) {
+      end_v.pick(at_once=true, sorting_this, fn(x, sorting) {
+        if !sorting {
+          status(x)
+          return
+        }
+        x.row(.Is(true), loc="src/sfdesk/places_side_node.pion@stillfail").gap(.Is(2.0), loc="src/sfdesk/places_side_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+        sf::icon_button_node(x, "arrow-up", fn() { sf::t("web-pages.profiles.priority.moveUp") }, fn() {
+          let (idx, _) = signals::untracked(rank)
+          if idx > 0 {
+            move_key(idx, idx - 1)
+          }
+        }, tips=tips, size=26.0, icon_size=14.0, grounded=false, disabled=fn() { rank().0 <= 0 }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        |> ignore
+        sf::icon_button_node(x, "arrow-down", fn() { sf::t("web-pages.profiles.priority.moveDown") }, fn() {
+          let (idx, total) = signals::untracked(rank)
+          if idx >= 0 && idx + 1 < total {
+            move_key(idx, idx + 1)
+          }
+        }, tips=tips, size=26.0, icon_size=14.0, grounded=false, disabled=fn() {
+          let (idx, total) = rank()
+          idx < 0 || idx + 1 >= total
+        }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    }, roomy=sorting_this, more=more, card_tone=card_tone, on_row=on_row, end_tall=true, on_menu=fn(m) {
+      if !signals::untracked(can_sort_keys) {
+        return
+      }
+      let (idx, total) = signals::untracked(rank)
+      if idx < 0 || total < 2 {
+        return
+      }
+      let entries : Array[Option[sf::MenuItem]] = []
+      if idx > 0 {
+        entries.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.moveTop"), fn() { move_key(idx, 0) }, icon="arrow-up")))
+        entries.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.moveUp"), fn() { move_key(idx, idx - 1) }, icon="arrow-up")))
+      }
+      if idx + 1 < total {
+        entries.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.moveDown"), fn() { move_key(idx, idx + 1) }, icon="arrow-down")))
+      }
+      if entries.length() > 0 {
+        sf::menu(entries, from=sf::at_point(m.wx, m.wy))
+      }
+    }, loc="src/sfdesk/places_side_node.pion@stillfail")
   }
-  // (its allowance's chips across its foot while it has windows)
-  sf::nav_item_roomy_node(line, list_at, fn() { !sorting_this() && lit(picked_as()) }, name, press, fn(m) { sfbase::provider_mark_node(m, fn() { logo_c.get() }, sf::nav_mark_side, loc="src/sfdesk/places_side_node.pion@stillfail") }, fn(t) {
-    t.show(at_once=true, sorting_this, fn(rk) {
-      rk.shrink(.Is(0.0), loc="src/sfdesk/places_side_node.pion@stillfail").margin(.Is((0.0, 0.0, 4.0, 0.0)), loc="src/sfdesk/places_side_node.pion@stillfail").min_width(.Is(Some(12.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
-      sf::words_node(rk, fn() { (rank().0 + 1).to_string() }, fn() {
-        ui::text_style(size=.Caption, weight=.Medium, color=.Muted, tabular=true, wrap=false)
-      }, loc="src/sfdesk/places_side_node.pion@stillfail")
-      |> ignore
-    }, loc="src/sfdesk/places_side_node.pion@stillfail")
-    sf::nav_title_node(t, name, away=fn() { !usable() }, after=fn(a) { sf::row_tag_node(a, plan, loc="src/sfdesk/places_side_node.pion@stillfail") }, after_shown=fn() {
-      !sorting_this() && plan() != ""
-    }, loc="src/sfdesk/places_side_node.pion@stillfail")
-  }, end=fn(end_v) {
-    end_v.show(at_once=true, sorting_this, fn(btns) {
-      btns.row(.Is(true), loc="src/sfdesk/places_side_node.pion@stillfail").gap(.Is(2.0), loc="src/sfdesk/places_side_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
-      sf::icon_button_node(btns, "arrow-up", fn() { sf::t("web-pages.profiles.priority.moveUp") }, fn() {
-        let (idx, _) = signals::untracked(rank)
-        if idx > 0 {
-          move_key(idx, idx - 1)
-        }
-      }, tips=tips, size=26.0, icon_size=14.0, grounded=false, disabled=fn() { rank().0 <= 0 }, loc="src/sfdesk/places_side_node.pion@stillfail")
-      |> ignore
-      sf::icon_button_node(btns, "arrow-down", fn() { sf::t("web-pages.profiles.priority.moveDown") }, fn() {
-        let (idx, total) = signals::untracked(rank)
-        if idx >= 0 && idx + 1 < total {
-          move_key(idx, idx + 1)
-        }
-      }, tips=tips, size=26.0, icon_size=14.0, grounded=false, disabled=fn() {
-        let (idx, total) = rank()
-        idx < 0 || idx + 1 >= total
-      }, loc="src/sfdesk/places_side_node.pion@stillfail")
-      |> ignore
-    }, loc="src/sfdesk/places_side_node.pion@stillfail")
-  }, roomy=sorting_this, lines=row_lines, more=more, foot=fn(f) { sfbase::nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips=tips, loc="src/sfdesk/places_side_node.pion@stillfail") }, foot_on=show_foot, foot_capsule=sf::fill_chip_small_h, card_tone=card_tone, on_menu=fn(m) {
-    if !signals::untracked(can_sort_keys) {
-      return
-    }
-    let (idx, total) = signals::untracked(rank)
-    if idx < 0 || total < 2 {
-      return
-    }
-    let entries : Array[Option[sf::MenuItem]] = []
-    if idx > 0 {
-      entries.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.moveTop"), fn() { move_key(idx, 0) }, icon="arrow-up")))
-      entries.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.moveUp"), fn() { move_key(idx, idx - 1) }, icon="arrow-up")))
-    }
-    if idx + 1 < total {
-      entries.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.moveDown"), fn() { move_key(idx, idx + 1) }, icon="arrow-down")))
-    }
-    if entries.length() > 0 {
-      sf::menu(entries, from=sf::at_point(m.wx, m.wy))
-    }
-  }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  hand.v = Some(sf::hover_card_node(tips, line, fn(c) {
+    sfbase::pool_detail_node(c, name, plan, st_name, quota, note, loc="src/sfdesk/places_side_node.pion@stillfail")
+  }, tile=true, side=view::Side::Right, along=view::Along::Start, loc="src/sfdesk/places_side_node.pion@stillfail"))
 }
 
+///|
+/// Whether a profile's entry `e` waits on its person to sign it in again (its check's tone: core-ts format.ts
+/// checkText says only a check wanting a sign-in in amber), where its station has it.
+fn profile_signs_in(e : Option[codec::Json]) -> Bool {
+  settings::flag(e, "usable") && settings::text(settings::field(e, "profile"), "checkTone") == "amber"
+}
+
+///|
+/// Where a profile's entry `e` stands in its group (sfbase's pool_stand, its card's: profile_side_row_node's).
+fn profile_pool_stand(e : Option[codec::Json]) -> sfbase::PoolStand {
+  let bars = if settings::flag(e, "usable") { sfbase::pool_bars(settings::field(settings::field(e, "profile"), "quota")) } else { [] }
+  sfbase::pool_stand(profile_signs_in(e), bars)
+}
 ///|
 /// A station's own login not made a profile yet in the profiles' sidebar (profiles_side_node's), as `row()` says it now
 /// (the station's address, the login): its maker's mark, its runtime, its email and 使用此账号; its allowance under it

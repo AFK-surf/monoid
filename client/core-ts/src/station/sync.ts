@@ -1011,7 +1011,9 @@ export class StationsSync {
     const link = this.#links.get(address);
     if (!link?.catching || link.catching.tallied) return;
     const data = this.#core.data;
-    const behind = data.threadsBehind(address, PRIORITY_THREADS).filter((id) => !data.evicted("entry", address, String(id)));
+    // (a chat's messages are never let go for room, `logs.ts` `openEvicted`: none of these is evicted, as the Pion core
+    // has it, `cc_history.pion` `history_tally`)
+    const behind = data.threadsBehind(address, PRIORITY_THREADS);
     link.catching = behind.length === 0 || !this.#core.scheduler.busy(address)
       ? null
       : { epoch: link.catching.epoch, tallied: true, behind: new Set(behind), boosted: link.catching.boosted };
@@ -1026,7 +1028,7 @@ export class StationsSync {
     if (!link?.catching || link.catching.tallied || link.catching.boosted.has(id)) return;
     link.catching.boosted.add(id);
     this.summaryOf(address, id);
-    if (catchUpEntries && !this.#core.data.evicted("entry", address, String(id))) {
+    if (catchUpEntries) {
       this.channels.catchUp(entriesOf(address, id), Priority.shown);
     }
   }
@@ -1039,10 +1041,10 @@ export class StationsSync {
     this.onChange(address, "link");
   }
 
-  /// Whether a thread's summary goes further than what is held of it (and it is to be brought: not let go for room).
+  /// Whether a thread's summary goes further than what is held of it.
   #behind(address: string, id: number): boolean {
     const data = this.#core.data;
-    return data.threadLast(address, id) > (data.logSpan("entry", address, String(id))?.max ?? 0) && !data.evicted("entry", address, String(id));
+    return data.threadLast(address, id) > (data.logSpan("entry", address, String(id))?.max ?? 0);
   }
 
   /// A thread caught up on that has its latest now (or will not have it while catching up: `gone`), let go of.

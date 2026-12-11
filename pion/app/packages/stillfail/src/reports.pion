@@ -769,6 +769,27 @@ fn reports_start() -> Unit {
       core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("chat_open")), ("duration_ms", ms(o.duration_ms)), ("attrs", codec::Json::Object(attrs))])))
     }
   })
+  // (an interaction that waited for the core, from its press or push till every wait it began was over: ui.interaction,
+  // each one told by the cores)
+  sfbase::interaction_timing.v = Some(fn(t) {
+    if reporting_allowed() {
+      let flag = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }
+      let attrs = collections::ordered_map_from_array([
+        ("page", codec::Json::String(t.page)),
+        ("via", codec::Json::String(t.via)),
+        ("cut", flag(t.cut)),
+        ("cancelled", flag(t.cancelled)),
+      ])
+      if t.untold != "" {
+        attrs.set("untold", codec::Json::String(t.untold))
+      }
+      let kind = active_core_kind()
+      if kind != "" {
+        attrs.set("core_kind", codec::Json::String(kind))
+      }
+      core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("interaction")), ("duration_ms", codec::Json::Number(dmath::round_half_up(t.ready_ms), Option::None)), ("attrs", codec::Json::Object(attrs))])))
+    }
+  })
   if !has_host {
     // (a build that reports nothing still keeps its long hangs in this device's log and mirrors severe hangs/summaries)
     ui::hangs_told(Some(fn(h) {

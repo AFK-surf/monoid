@@ -71,6 +71,39 @@ pub struct Shell {
   asks_fn : (String, base_codec::Json) -> AskResult
   draws_fn : (Int) -> Bytes
   pump_fn : (Int64) -> Option[Bytes]
+  mut tally : Option[AskTally]
+}
+
+/// What the sync asks of `ops` took (`Shell::tally_asks`, the shell's one): how many, and the µs they held the caller
+/// by `clock`, the asker's own encoding and the other side's answer within it, those of `writes` apart too; only ever
+/// growing, each reader taking what they grew by over what it times. `mark` ("" none), an op asked just before the
+/// first ask counted after `begin`, its answer kept in `marked` (what the other side has counted so far).
+pub struct AskTally {
+  ops : Array[String]
+  writes : Array[String]
+  pub mut clock : () -> Int64
+  pub mut mark : String
+  mut marking : Bool
+  pub mut marked : Option[AskResult]
+  pub mut calls : Int64
+  pub mut us : Int64
+  pub mut write_calls : Int64
+  pub mut write_us : Int64
+}
+
+/// A span begins (a turn of the caller's): `mark` asked again before the first ask counted after it.
+pub fn AskTally::begin(self : AskTally) -> Unit {
+  self.marking = self.mark.length() > 0
+  self.marked = None
+}
+
+fn names(list : Array[String], op : String) -> Bool {
+  for e in list {
+    if e == op {
+      return true
+    }
+  }
+  false
 }
 
 /// A deterministic test stand-in shell: every async call goes to `calls` and is settled
@@ -94,6 +127,7 @@ pub fn Shell::stood_in(
     asks_fn: asks,
     draws_fn: draws,
     pump_fn: fn(_ms : Int64) -> Option[Bytes] { None },
+    tally: None,
   }
 }
 
@@ -118,6 +152,7 @@ pub fn Shell::with_hooks(
     asks_fn: asks,
     draws_fn: draws,
     pump_fn: pump,
+    tally: None,
   }
 }
 
@@ -270,7 +305,38 @@ pub fn Shell::tell(self : Shell, op : String, args : base_codec::Json, bytes : O
 
 pub fn Shell::ask(self : Shell, op : String, args : base_codec::Json) -> AskResult {
   let f = self.asks_fn
-  f(op, args)
+  match self.tally {
+    Some(t) if names(t.ops, op) => {
+      if t.marking {
+        t.marking = false
+        t.marked = Some(f(t.mark, base_codec::json_obj([])))
+      }
+      let clock = t.clock
+      let from = clock()
+      let r = f(op, args)
+      let took = clock() - from
+      t.calls += 1L
+      t.us += took
+      if names(t.writes, op) {
+        t.write_calls += 1L
+        t.write_us += took
+      }
+      r
+    }
+    _ => f(op, args)
+  }
+}
+
+/// The shell's tally of the sync asks of `ops` (`writes` among them counted apart too), made as it is first asked for
+/// (no clock yet: each owner sets `clock` and `mark`); asked for again, the same one.
+pub fn Shell::tally_asks(self : Shell, ops : Array[String], writes : Array[String]) -> AskTally {
+  match self.tally {
+    Some(t) => return t
+    None => ()
+  }
+  let t = AskTally::{ ops, writes, clock: fn() -> Int64 { 0L }, mark: "", marking: false, marked: None, calls: 0L, us: 0L, write_calls: 0L, write_us: 0L }
+  self.tally = Some(t)
+  t
 }
 
 pub fn Shell::give_up(self : Shell, id : Int64) -> Unit {

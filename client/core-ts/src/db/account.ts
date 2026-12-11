@@ -57,7 +57,7 @@ import { JobsStore } from "./jobs.ts";
 import { KEPT_ALL, KeptValues } from "./kept.ts";
 import { type CacheChat, type CacheUsageRead, cacheTitles, KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
-import { type ChatColumnsMade, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, CHAT_REMAKE, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, migrate, readSchemaSnapshot, remakeChatTagsMarked, roomRewritten, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
+import { type ChatColumnsMade, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, CHAT_REMAKE, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, ensureThreadUnreadOnOpen, migrate, readSchemaSnapshot, remakeChatTagsMarked, roomRewritten, THREAD_UNREAD_NAME, threadUnreadMade, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
 import type { StepCtx, Stepped, Task } from "./maintenance.ts";
 import { SessionsThreadsStore, counted, placeTurn, sameTurns } from "./sessions-threads.ts";
 import { SlackSaidStore, type SlackSaidRange } from "./slack-said.ts";
@@ -257,6 +257,12 @@ export class AccountDb {
       this.#pendingLogNumbers.push(...timed("openSaid", () => this.#logs.openSaid(false, snapshot)));
       timed("openParts", () => this.#docs.openParts(false, snapshot));
       timed("openDetail", () => this.#sessions.openDetail(false, snapshot));
+      try {
+        if (timed("ensureThreadUnreadOnOpen", () => ensureThreadUnreadOnOpen(sql, snapshot))) this.#sessions.firstFound();
+        else this.#pendingLogNumbers.push(THREAD_UNREAD_NAME);
+      } catch {
+        // No room to make it: the first threads are found by FIRST this time.
+      }
       // (after the tables they are kept beside, station_part's: ensureOverviewParts)
       timed("kept.open", () => this.kept.open(KEPT_ALL, snapshot));
       try {
@@ -267,6 +273,13 @@ export class AccountDb {
       } catch (e) {
         // (a chat's document SQLite cannot read as JSON: the database is not as written, made again: `data.ts` `#openFile`)
         if (e instanceof Error && /malformed JSON/.test(e.message)) throw e;
+        let hasRecent = false;
+        try {
+          hasRecent = snapshot.indexes.has("chat_recent") && sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'chat_recent'").length > 0;
+        } catch {
+          hasRecent = false;
+        }
+        if (!hasRecent) this.#unbuilt.add("chat_recent");
         // No room to derive them: the rows another core wrote are read by the columns they have, this time.
         console.error("still.fail core: a chat's columns could not be derived:", e instanceof Error ? e.message : String(e));
       }
@@ -282,6 +295,7 @@ export class AccountDb {
       this.#logs.openSaid(true, snapshot);
       this.#docs.openParts(true, snapshot);
       this.#sessions.openDetail(true, snapshot);
+      if (threadUnreadMade(this.sql, snapshot) && snapshot.indexes.has("chat_recent")) this.#sessions.firstFound();
     }
     this.#bursts = Effect.runSync(Queue.unbounded<void>());
     // The one write fiber: a burst is committed once what started it has run.
@@ -762,6 +776,7 @@ export class AccountDb {
     if (!("done" in w)) return w;
     this.#unbuilt.delete(name);
     if (name === "entry_person") this.#logs.markEntryPersonReady();
+    if (name === THREAD_UNREAD_NAME) this.#sessions.firstFound();
     return { more: false };
   }
 
@@ -798,6 +813,20 @@ export class AccountDb {
         const w = ctx.within(() => this.#keptCache.countLogsStep(ctx.n));
         if (!("done" in w)) return w;
         return { more: w.done };
+      },
+    };
+  }
+
+  /// The logs' counts made again once where they may have been kept short (kept-cache.ts `recountLogs`): one step,
+  /// `log.bytes:again`, before `log.bytes` counts them (data.ts `#recount`).
+  logRecountTask(): Task | null {
+    if (this.readOnly || this.#closed || !this.#keptCache.logsToRecount()) return null;
+    return {
+      name: "log.bytes:again",
+      step: (ctx) => {
+        const w = ctx.within(() => this.#keptCache.recountLogs());
+        if (!("done" in w)) return w;
+        return { more: false };
       },
     };
   }

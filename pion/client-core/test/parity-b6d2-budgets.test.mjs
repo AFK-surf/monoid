@@ -4916,3 +4916,102 @@ test("pre-bot slack_said and missing large indexes defer off cold open and backf
     assert.deepEqual(upgraded.all("SELECT session, i, dest, user, bot FROM slack_said ORDER BY session, i"), rows);
   } finally { upgraded.close(); }
 });
+
+// One station's job moving says again every page of the jobs (`job_topic_names`), and the long jobs' page names the
+// chat of every job of every station up (`cc_job_chats.pion`): those are read together, of the columns of `chat_named_id`,
+// `chat_session` and `chat_agent` alone, two statements however many jobs there are and no record read whole. A job told
+// again as it is held (a stream opened again, a station saying it twice) tells nothing: no page made again.
+test("a job moving names twelve stations' jobs' chats in two statements at 1x and 10x the jobs, and one told again as held makes nothing", async () => {
+  const ids = Array.from({ length: 12 }, (_, i) => `jc-${i}`);
+  const addrs = ids.map((id) => `${workspace}/${id}`);
+  const startedAt = now - 3 * 3600000;
+  // (each job's session one of the ways a chat is found: its id listed, its own session, a sub-agent's, an archived
+  // chat's id, a remote job owned by another station's chat/sub-agent so `fleet` reads them too, or none)
+  const kinds = (st, j) => {
+    const c = `c-${st}-${j}`;
+    const other = (st + 1) % ids.length;
+    switch (j % 6) {
+      case 0: return { session: c, chat: { id: c, archived: 0, session: `k-${st}-${j}`, agents: [`k-${st}-${j}`] } };
+      case 1: return { session: `k-${st}-${j}`, chat: { id: c, archived: 0, session: `k-${st}-${j}`, agents: [`k-${st}-${j}`] } };
+      case 2: return { session: `sub-${st}-${j}`, chat: { id: c, archived: 0, session: `k-${st}-${j}`, agents: [`k-${st}-${j}`, `sub-${st}-${j}`] } };
+      case 3: return { session: c, chat: { id: c, archived: 1, session: `k-${st}-${j}`, agents: [`k-${st}-${j}`] } };
+      case 4: return { session: `remote:${workspace}:${ids[other]}:${j % 12 === 4 ? `c-${other}-0` : `sub-${other}-2`}`, chat: null };
+      default: return { session: `gone-${st}-${j}`, chat: null };
+    }
+  };
+  const jobOf = (st, j, session, name = `job ${j}`) => ({ id: `j-${st}-${j}`, session, name, command: `run ${j}`, state: "running", port: null, startedAt, notices: [] });
+  const chatJson = (station, c, i) => JSON.stringify({ id: c.id, session: c.session, title: `Chat ${c.id}`, lastActiveAt: i, mine: i % 2 === 0, agents: c.agents.map((key) => ({ key, process: "cold" })) });
+  const chatRead = (q) => /^\s*SELECT\b/i.test(q) && /\bFROM chat\b(?!_)/i.test(q) && /(^|[\s,(.])json\s*(,|FROM)/i.test(q.replace(/json_\w+\([^)]*\)/g, ""));
+  const named = (q) => q.includes("AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1)");
+  const agent = (q) => q.startsWith("SELECT a.station, a.session, c.id, c.ord, c.title, c.mine FROM json_each(?1)");
+  async function moving(perStation) {
+    const sql = nodeSql(path.join(dir, `jobs-chats-${perStation}.sqlite`));
+    try {
+      await pion.call(sql, "budget.open", { workspace, station: addrs[0], email, sub: "s1", openAccount: true, live: true, startMs: now, online: addrs }, false);
+      sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", [workspace, JSON.stringify({
+        id: workspace, name: "Example", role: "owner",
+        stations: ids.map((id, i) => ({ id, name: `Station ${i}`, online: true })),
+        members: [{ id: "s1", email, name: "Lin", role: "owner" }, { id: "s2", email: "kai@example.com", name: "Kai", role: "member" }],
+      })]);
+      sql.run("INSERT OR REPLACE INTO account_doc(name,json) VALUES ('me',?)", [JSON.stringify({ user: { sub: "s1", email }, workspaces: [{ id: workspace, name: "Example", role: "owner" }] })]);
+      const put = sql.raw.prepare("INSERT INTO chat (station, id, archived, ord, session, mine, title, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+      const jobsBy = new Map();
+      sql.exec("BEGIN");
+      for (let s = 0; s < addrs.length; s++) {
+        const list = [];
+        for (let j = 0; j < perStation; j++) {
+          const k = kinds(s, j);
+          if (k.chat) put.run(addrs[s], k.chat.id, k.chat.archived, -j, k.chat.session, j % 2 === 0 ? 1 : 0, `Chat ${k.chat.id}`, chatJson(addrs[s], k.chat, j));
+          list.push(jobOf(s, j, k.session));
+        }
+        jobsBy.set(addrs[s], list);
+      }
+      sql.exec("COMMIT");
+      for (let s = 0; s < addrs.length; s++) {
+        if (s > 0) await pion.call(sql, "budget.stationReplies", { workspace, station: addrs[s], replies: [] }, false);
+        await pion.call(sql, "budget.stationJobs", { station: addrs[s], body: jobsBy.get(addrs[s]) }, false);
+      }
+      const first = await pion.call(sql, "core.wire", { msg: { id: 900, subscribe: { topic: "longJobs", scope: workspace, every: true } } });
+      const shown = JSON.stringify(first.ok.value);
+      assert.ok(shown.includes(`Chat c-3-0`) && shown.includes(`Chat c-3-3`), `the jobs' chats named: ${shown.slice(0, 400)}`);
+      const fleetFirst = await pion.call(sql, "core.wire", { msg: { id: 901, subscribe: { topic: "fleet", scope: workspace } } });
+      assert.equal(fleetFirst.ok?.value?.devices, addrs.length, `fleet opened: ${JSON.stringify(fleetFirst.ok).slice(0, 300)}`);
+      assert.equal(fleetFirst.ok?.value?.chats, addrs.length * 2, `fleet resolved remote owner chats: ${JSON.stringify(fleetFirst.ok).slice(0, 300)}`);
+      await pion.call(sql, "budget.advance", { ms: 60 }, false);
+      const asked = (round) => {
+        const qs = round.map((r) => r.sql);
+        return { statements: qs.length, named: qs.filter(named).length, agent: qs.filter(agent).length, chatWhole: qs.filter(chatRead).length };
+      };
+      const moved = jobOf(3, 2, kinds(3, 2).session, "job 2 moved");
+      pion.log = [];
+      const told = await pion.call(sql, "budget.stationEvent", { station: addrs[3], event: "job", body: moved });
+      // (`fleet` is `lazy_when_idle` and coalesces behind `VIEW_COALESCE_MS = 50`; advance past it so its remote-owner batch runs too)
+      const toldHeavy = await pion.call(sql, "budget.advance", { ms: 60 });
+      const movedRound = asked(pion.log);
+      pion.log = [];
+      const again = await pion.call(sql, "budget.stationEvent", { station: addrs[3], event: "job", body: moved });
+      const againHeavy = await pion.call(sql, "budget.advance", { ms: 60 });
+      const againRound = asked(pion.log);
+      pion.log = [];
+      const snapSame = await pion.call(sql, "budget.stationJobs", { station: addrs[2], body: jobsBy.get(addrs[2]) });
+      const snapHeavy = await pion.call(sql, "budget.advance", { ms: 60 });
+      const snapRound = asked(pion.log);
+      pion.log = null;
+      assert.ok(told.ok.some((f) => f.id === 900), `the long jobs said the job moved: ${JSON.stringify(told.ok).slice(0, 300)}`);
+      assert.equal([...again.ok, ...againHeavy.ok].filter((f) => f.id === 900 || f.id === 901).length, 0, "a job told again as held says nothing");
+      assert.equal([...snapSame.ok, ...snapHeavy.ok].filter((f) => f.id === 900 || f.id === 901).length, 0, "a station's jobs snapshot told again as held says nothing");
+      return { moved: movedRound, again: againRound, snapSame: snapRound };
+    } finally {
+      sql.close();
+    }
+  }
+  const once = await moving(12);
+  const tenfold = await moving(120);
+  if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ once, tenfold }));
+  assert.deepEqual(tenfold, once, "the same statements at 10x the jobs");
+  // (`longJobs` + coalesced `fleet` remote-owner lookup: each takes one statement for the chats named and one for
+  // the sub-agents' chats; never a chat's record whole)
+  assert.deepEqual([once.moved.named, once.moved.agent, once.moved.chatWhole], [2, 2, 0], JSON.stringify(once));
+  assert.deepEqual([once.again.named, once.again.agent, once.again.chatWhole], [0, 0, 0], JSON.stringify(once));
+  assert.deepEqual([once.snapSame.named, once.snapSame.agent, once.snapSame.chatWhole], [0, 0, 0], JSON.stringify(once));
+});

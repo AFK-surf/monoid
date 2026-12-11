@@ -70,8 +70,9 @@ pub fn hub_ask_wakes(request : base_codec::Json) -> Bool {
   station_common::json_bool_field(request, "wake").unwrap_or(false)
 }
 
-/// `request` as the hub frame carries it: `wake` is the frame's own (`hub_ask_wakes`), never a parameter of the
-/// method, so the station asked never sees it.
+/// `request` as the station asked gets it, by whatever route: `wake` says only whether the hub wakes it
+/// (`hub_ask_wakes`), never a parameter of the method, so it is dropped from the hub frame's request (host_mesh
+/// `hub_ask`) and from one sent directly by iroh (`Plane::ask`), and the station asked never sees it.
 pub fn hub_ask_body(request : base_codec::Json) -> base_codec::Json {
   match request {
     base_codec::Json::Obj(fields) => {

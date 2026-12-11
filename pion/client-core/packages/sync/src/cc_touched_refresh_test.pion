@@ -83,9 +83,11 @@ test "chat tally: a thread's entries told read its chat, its pages, the chats' l
     None => tch_must(false, "a chat's page read again of its thread")
   }
   tch_must(whole_list, "a thread no chat of the list holds: the list read whole")
-  for name in ["chatOutline", "chatSubchats", "workspaceMarks", "agentCard", "pick", "newChat"] {
+  for name in ["chatOutline", "chatSubchats", "workspaceMarks", "agentCard", "pick"] {
     tch_must(names.contains(name), "read again: " + name)
   }
+  // (a new chat's page reads no chat: a chat made under its key is told it by `choose_used`)
+  tch_must(!names.contains("newChat"), "a chat's thread told does not read the new chat's page again")
   let read = ChatTally::new()
   tch_must(core.tally_chat_event(read, CoreEvent::ThreadReadChanged(station, 7, 5, 0)), "how far a thread was read is a chat's")
   tch_must(read.chats && read.marks && !read.chat, "a read: the list and the marks, not the chat's page")

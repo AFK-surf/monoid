@@ -287,79 +287,6 @@ fn ClientCore::viewer_me_json(self : ClientCore) -> base_codec::Json {
   ])
 }
 
-/// Resolve a chat `(id, title, archived, mine)` on `station` by chat id, primary session, or `chat_agent` (`data.ts` `chatOfJob`).
-fn ClientCore::chat_of_job_row(
-  self : ClientCore,
-  station : String,
-  key : String,
-) -> Option[(String, Option[String], Bool, Bool)] {
-  if key.length() == 0 {
-    return None
-  }
-  let me_em = present::mn_lower(self.viewer_marks.me)
-  let me_sub = self.viewer_sub
-  let parse_rec = fn(rec : store::ChatRecord) -> (String, Option[String], Bool, Bool) {
-    let doc = cctu_parse_or_null(rec.json)
-    let title_opt = match base_codec::json_get(doc, "title") {
-      Some(base_codec::Json::Str(t)) => Some(t)
-      _ => None
-    }
-    let mut mine = present::cj_true(doc, "mine")
-    if !mine {
-      let creator = present::cj_at(doc, "creator")
-      let cid = present::cj_string(creator, "id").unwrap_or("")
-      let cem = present::mn_lower(present::cj_string(creator, "email").unwrap_or(""))
-      if (me_sub.length() > 0 && (cid == me_sub || (me_em.length() > 0 && present::mn_lower(cid) == me_em))) || (me_em.length() > 0 && cem == me_em) {
-        mine = true
-      }
-    }
-    if !mine {
-      for p in present::cj_arr(doc, "people") {
-        let pid = present::cj_string(p, "id").unwrap_or("")
-        let pem = present::mn_lower(present::cj_string(p, "email").unwrap_or(""))
-        if (me_sub.length() > 0 && pid == me_sub) || (me_em.length() > 0 && (present::mn_lower(pid) == me_em || pem == me_em)) {
-          mine = true
-          break
-        }
-      }
-    }
-    if !mine && self.viewer_marks.selves.length() > 0 {
-      let creator = present::cj_at(doc, "creator")
-      let cid = present::cj_string(creator, "id").unwrap_or("")
-      let cem = present::cj_string(creator, "email").unwrap_or("")
-      for sf in self.viewer_marks.selves {
-        if sf.length() > 0 && (sf == cid || present::mn_lower(sf) == present::mn_lower(cem)) {
-          mine = true
-          break
-        }
-      }
-    }
-    (rec.id, title_opt, rec.archived != 0, mine)
-  }
-
-  match store::get_chat_by_key(self.db, station, 0, key) {
-    sql::SqlResult::Ok(Some(r)) => return Some(parse_rec(r))
-    _ => ()
-  }
-  match store::get_chat_by_key(self.db, station, 1, key) {
-    sql::SqlResult::Ok(Some(r)) => return Some(parse_rec(r))
-    _ => ()
-  }
-  match store::get_chat_by_session_any(self.db, station, key) {
-    sql::SqlResult::Ok(Some(r)) => return Some(parse_rec(r))
-    _ => ()
-  }
-  match store::chat_named_of_agent(self.db, station, key) {
-    sql::SqlResult::Ok(Some((cid, _))) =>
-    match store::get_chat_by_key(self.db, station, 0, cid) {
-      sql::SqlResult::Ok(Some(r)) => return Some(parse_rec(r))
-      _ => ()
-    }
-    _ => ()
-  }
-  None
-}
-
 /// The `fleet` topic (`views.ts` `#fleet` + `fleet.ts` `fleetView`).
 fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws_scope = match topic.param("scope") {
@@ -405,6 +332,12 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
   let today_to = today_from + 86400000L
   let synthetic_clock = raw_now < 946684800000L
   let fleet_stations : Array[present::FleetStation] = []
+  // (the chats the running jobs ran from name, of every station, read together before the view asks: `job_chats`)
+  let job_chats = self.job_chats()
+  let fleet_here : Map[String, Bool] = Map::new()
+  for b in briefs {
+    fleet_here.set(b.address, true)
+  }
   for i in 0..<briefs.length() {
     let b = briefs[i]
     let st = b.address
@@ -457,6 +390,12 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
       }
     }
     let (st_jobs, _) = if st_ok { self.jobs_for_station(st) } else { ([], false) }
+    for j in st_jobs {
+      match present::remote_owner(present::cj_string(j, "session").unwrap_or("")) {
+        Some((owner_st, owner_sess)) => if fleet_here.contains(owner_st) { job_chats.want(owner_st, owner_sess) }
+        None => ()
+      }
+    }
     let mut runs : Array[base_codec::Json] = []
     let mut calls : Array[base_codec::Json] = []
     if st_ok {
@@ -475,7 +414,7 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
       today: had_today,
       running: running_ids,
       chat_of: fn(sess : String) -> Option[String] {
-        match self.chat_of_job_row(st, sess) {
+        match job_chats.of(st, sess) {
           Some((cid, _, _, _)) => Some(cid)
           None => None
         }
@@ -486,6 +425,7 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
       calls: calls,
     })
   }
+  job_chats.read()
   let res = present::fleet_view(fleet_stations, profiles, Some(usage), now_ms=now_ms, offset_min=offset, lang=self.lang)
   // (as output.ts conforms every topic's value to `present.shapeOf`: `FleetView` keeps its absent options as null)
   Some(protocol::CoreEvent::Value(id, present::as_shaped("FleetView", res), None))
@@ -804,23 +744,32 @@ fn ClientCore::evaluate_agent_rates_topic(self : ClientCore, id : Int64, topic :
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
   let sources : Array[present::RateSource] = []
+  // (every rated agent's chat, of every station, read together before the view names the first: `job_chats`)
+  let job_chats = self.job_chats()
   for i in 0..<briefs.length() {
     let b = briefs[i]
     let addr = b.address
     let sname = if b.name.length() > 0 { b.name } else { addr }
     let rate_doc = self.station_rates_value(addr)
+    for it in present::cj_arr(rate_doc, "items") {
+      match present::cj_string(it, "key") {
+        Some(k) => job_chats.want(addr, k)
+        None => ()
+      }
+    }
     sources.push(present::RateSource::{
       address: addr,
       name: sname,
       value: rate_doc,
       named: fn(key : String) -> (Option[String], Option[String], Option[String]) {
-        match self.chat_of_job_row(addr, key) {
+        match job_chats.of(addr, key) {
           Some((cid, title, _, _)) => (title, None, Some(cid))
           None => (None, None, None)
         }
       },
     })
   }
+  job_chats.read()
   Some(protocol::CoreEvent::Value(id, present::agent_rates(sources, self.lang), None))
 }
 
@@ -1033,6 +982,38 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   let members = present::cj_arr(ws_doc, "members")
   let multi = members.length() > 1
   let viewer_em = present::mn_lower(self.viewer_marks.me)
+  // (every chat the view names, of every station up: its jobs' chats or sessions, its terminals' chats, the chats the
+  // jobs ran from elsewhere; read together before the view is made, two statements however many: `job_chats`)
+  let job_chats = self.job_chats()
+  let listed_here : Map[String, Bool] = Map::new()
+  for b in briefs {
+    listed_here.set(b.address, true)
+  }
+  let held : Array[(views::StationBrief, Array[base_codec::Json], Array[base_codec::Json])] = []
+  for b in briefs {
+    if !b.online {
+      continue
+    }
+    let addr = b.address
+    let (raw_jobs, _) = self.jobs_for_station(addr)
+    for j in raw_jobs {
+      let sess = present::cj_string(j, "session").unwrap_or("")
+      match base_codec::json_get(j, "chat") {
+        Some(base_codec::Json::Obj(_)) => if multi { job_chats.want(addr, present::cj_string(present::cj_at(j, "chat"), "id").unwrap_or("")) }
+        _ => job_chats.want(addr, sess)
+      }
+      match present::remote_owner(sess) {
+        Some((owner_st, owner_sess)) => if listed_here.contains(owner_st) { job_chats.want(owner_st, owner_sess) }
+        None => ()
+      }
+    }
+    let held_tm = self.station_memory_effective_list("terminals", addr)
+    for item in held_tm {
+      job_chats.want(addr, present::cj_string(item, "chat").unwrap_or(""))
+    }
+    held.push((b, raw_jobs, held_tm))
+  }
+  job_chats.read()
 
   let named_job = fn(addr : String, j : base_codec::Json) -> base_codec::Json {
     match base_codec::json_get(j, "chat") {
@@ -1042,7 +1023,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
           return j
         }
         let cid = present::cj_string(present::cj_at(j, "chat"), "id").unwrap_or("")
-        let mine = match self.chat_of_job_row(addr, cid) {
+        let mine = match job_chats.of(addr, cid) {
           Some((_, _, _, m)) => m
           None => false
         }
@@ -1051,7 +1032,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
       _ => ()
     }
     let sess = present::cj_string(j, "session").unwrap_or("")
-    let found = self.chat_of_job_row(addr, sess)
+    let found = job_chats.of(addr, sess)
     let mine = !multi || (match found { Some((_, _, _, m)) => m; None => false })
     let mut out = match found {
       Some((cid, ctitle, arch, _)) =>
@@ -1076,14 +1057,10 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   let screens_list : Array[present::HeldScreens] = []
   let terminals_list : Array[present::HeldTerminals] = []
 
-  for i in 0..<briefs.length() {
-    let b = briefs[i]
-    if !b.online {
-      continue
-    }
+  for h in held {
+    let (b, raw_jobs, held_tm) = h
     let addr = b.address
     let sname_opt = if several { Some(if b.name.length() > 0 { b.name } else { addr }) } else { None }
-    let (raw_jobs, _) = self.jobs_for_station(addr)
     let decorated_jobs : Array[base_codec::Json] = []
     for rj in raw_jobs {
       decorated_jobs.push(named_job(addr, rj))
@@ -1098,11 +1075,10 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
       own: !multi,
     })
 
-    let held_tm = self.station_memory_effective_list("terminals", addr)
     let dec_tm : Array[base_codec::Json] = []
     for item in held_tm {
       let chat_id = present::cj_string(item, "chat").unwrap_or("")
-      let found_c = if chat_id.length() > 0 { self.chat_of_job_row(addr, chat_id) } else { None }
+      let found_c = job_chats.of(addr, chat_id)
       let recorded = present::cj_string(item, "byEmail")
       let by = present::cj_string(item, "by")
       let opener : Option[String] = match recorded {
@@ -1215,7 +1191,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
       Some(sn) => sn
       None => return None
     }
-    let row = self.chat_of_job_row(owner_st, owner_sess)
+    let row = job_chats.of(owner_st, owner_sess)
     let chat_j = match row {
       Some((cid, ctitle, arch, _)) =>
       Some(base_codec::json_obj([

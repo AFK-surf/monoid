@@ -53,7 +53,10 @@ test "vault card: the station's offer to share the grant with its owner's other 
       _ => panic("no ask")
     }
   }
-  cvc_must(ask_of(",\"mine\":true").contains("\"mine\":true"), "offered")
+  cvc_must(ask_of(",\"mine\":true").contains("\"mine\":true") && !ask_of(",\"mine\":true").contains("mineAsk"), "offered, its item shared: ticked as it comes")
+  // (`mineAsk`: its item not shared so yet, offered as `mine` is and said so: the card's row unticked as it comes)
+  cvc_must(ask_of(",\"mineAsk\":true").contains("\"mine\":true") && ask_of(",\"mineAsk\":true").contains("\"mineAsk\":true"), "offered, its item not shared yet")
+  cvc_must(!ask_of(",\"mineAsk\":\"yes\"").contains("\"mine\"") && !ask_of(",\"mineAsk\":true,\"cross\":{\"workspace\":\"w2\",\"workspaceName\":\"Two\",\"vaultName\":\"T\"}").contains("\"mine\""), "mineAsk: true alone, a use's alone")
   for extra in [",\"mine\":false", ",\"mine\":\"yes\"", ""] {
     cvc_must(!ask_of(extra).contains("\"mine\""), "not offered: " + extra)
   }

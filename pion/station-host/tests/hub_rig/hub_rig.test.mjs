@@ -149,6 +149,10 @@ test("hub-rig(wave8-chat-handover-cards): live Request::Moved settles stranded c
 test("hub-rig(wave8-vault-finish-handover): live VaultDoor::carry_handover + finish_handover seals carried saves in bounded order", () => runSuite("wave8-vault-finish-handover"));
 test("hub-rig(wave8-reclaim-rebuildable-orphans): clean_idle cap/memo/cancel, sessions_live index, 24h orphan cadence, and relieve_low_disk_full 30m cooldown/isolation", () => runSuite("wave8-reclaim-rebuildable-orphans"));
 test("hub-rig(wave8-repo-branch-cleanup): bundle failure rollback, 31d/29d expiry, D120 partial clone gc, relieve_repos pre-reclaim bundling & nested namespace cleanup", () => runSuite("wave8-repo-branch-cleanup"));
+test("hub-rig(name-untitled-live): a chat nobody named asks its agent once to name it by a title turn; one its agent named is not asked; titles kept and read", () => runSuite("name-untitled-live"));
+test("hub-rig(card-chosen-live): a card chosen in the app ends the turn that asked on it final, its need the choice in words, and reads the chat as far as the card", () => runSuite("card-chosen-live"));
+test("hub-rig(name-untitled-off): askToName false asks nothing", () => runSuite("name-untitled-off"));
+test("hub-rig(name-untitled-waiting): a turn ending waiting keeps its wait and is not asked to name its chat; the turn after it ends done is", () => runSuite("name-untitled-waiting"));
 test("hub-rig(hub-e2e-live): Claude MCP chat_post all_done no-nudge and 4 concurrent Codex sessions turn+nudge zero loss", () => runSuite("hub-e2e-live"));
 test("hub-rig(hub-tools-cards-live): pending-card auto need_help, bare need_human refusal, held-back unread post, close card_choice, live HTTP/Command::Message 409 card-post, reads+read event, and relay routes", () => runSuite("hub-tools-cards-live"));
 test("hub-rig(hub-routes-gitpeek-live): POST /sessions/:key/evict, WorkspaceBack delivery, and stale/bare git repo session peek & open", () => runSuite("hub-routes-gitpeek-live"));
