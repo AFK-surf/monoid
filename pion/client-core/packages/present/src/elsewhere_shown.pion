@@ -5,6 +5,7 @@
 // messages sent close together (`followed`, `joined`, `joinsUntil`), nothing sent to Slack between them.
 
 import "base_codec"
+import "views"
 
 /// How long after one of the viewer's messages their next stays close under it (`FOLLOWED_MS`).
 pub let FOLLOWED_MS : Int64 = 300000L
@@ -29,7 +30,7 @@ pub struct ElsewhereContext {
   pub overview : base_codec::Json
   pub sessions : () -> Array[base_codec::Json]
   pub bots : Array[(String, String)]
-  pub members : Array[base_codec::Json]
+  pub members : views::Members
   pub lang : String
 }
 

@@ -665,7 +665,7 @@ pub fn ClientCore::sent_elsewhere_of(
     overview,
     sessions: fn() -> Array[base_codec::Json] { store::sessions_listed(self.db, st) },
     bots,
-    members: self.live_members(present::choose_scope_of(st)),
+    members: self.live_members_index(present::choose_scope_of(st)),
     lang,
   })
 }

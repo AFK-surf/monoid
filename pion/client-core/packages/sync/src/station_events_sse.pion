@@ -181,9 +181,9 @@ fn StationEvents::apply_sse_pin(
         match base_codec::json_parse(sql::col_text(rows[ri], 2)) {
           base_codec::JsonParseResult::Ok(cj) => {
             let updated = j_set_field(cj, "pinned", opt_i64_json(at_val))
-            match b.run("UPDATE chat SET pinned_at = ?, json = ? WHERE station = ? AND archived = ? AND id = ?", params=[
-              opt_i64_json(at_val),
+            match b.run(store::sql_chat_json_put(", pinned_at = ?2", "station = ?3 AND archived = ?4 AND id = ?5"), params=[
               base_codec::json_str(base_codec::json_stringify(updated)),
+              opt_i64_json(at_val),
               base_codec::json_str(self.station),
               base_codec::json_int(arch),
               base_codec::json_str(cid),
@@ -531,13 +531,24 @@ fn StationEvents::apply_sse_job(
       sql::SqlResult::Ok(_) => ()
     }
   }
-  staged_job_ops.push(StagedJobOp::Upsert(
-    jid,
-    open,
-    payload,
-    JobStatus::{ id: jid, session: Some(sess), open: open, chat: chat },
-  ))
-  pending_events.push(CoreEvent::JobChanged(self.station, jid, open))
+  let in_mem_same = match self.jobs.get(jid) {
+    Some(j) => {
+      let auth_same = !self.authoritative_jobs_loaded || (if open { self.authoritative_jobs_by_id.get(jid).is_some() } else { self.authoritative_jobs_by_id.get(jid).is_none() })
+      j.open == open && j.session == Some(sess) && j.chat == chat && auth_same
+    }
+    None => false
+  }
+  // (one the station says again as it is held and already in memory tells nothing, and skips overwriting any
+  // old-station embedded `chat` object in `authoritative_jobs_by_id`: `jobs.ts` `putJob` returns before its row and `tell`)
+  if !(unchanged && in_mem_same) {
+    staged_job_ops.push(StagedJobOp::Upsert(
+      jid,
+      open,
+      payload,
+      JobStatus::{ id: jid, session: Some(sess), open: open, chat: chat },
+    ))
+    pending_events.push(CoreEvent::JobChanged(self.station, jid, open))
+  }
   sql::SqlResult::Ok(1)
 }
 
@@ -654,7 +665,7 @@ fn StationEvents::apply_one_sse_event(
           }
           let new_asks = if views::is_led_subchat(updated) { 0 } else if views::undecided_of_row(updated).length() > 0 { 1 } else { 0 }
           match b.run(
-            "UPDATE chat SET json = ?, asks = ? WHERE station = ? AND archived = 0 AND id = ?",
+            store::sql_chat_json_put(", asks = ?2", "station = ?3 AND archived = 0 AND id = ?4"),
             params=[
               base_codec::json_str(base_codec::json_stringify(updated)),
               base_codec::json_int(new_asks),

@@ -126,7 +126,7 @@ test "lock_view i18n: a rebound owner is told the product's own command" {
   let owner_dev = hex_id(61)
   let p_gen = make_person_genesis("u-owner", owner_dev, owner_seed)
   let ws_gen = make_ws_genesis("ws-r", "u-owner", owner_dev, owner_seed, "u-member", hex_id(62), member_seed, hex_id(65))
-  let eff = match effective_state("ws-r", [ws_gen], [[p_gen]], [], 1700000100.0, c) {
+  let eff = match effective_state("ws-r", [ws_gen], [[p_gen]], [], 1700000100.0, c, views_person_crypto()) {
     Ok(e) => e
     Err(m) => panic(m)
   }

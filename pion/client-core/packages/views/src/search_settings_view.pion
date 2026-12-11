@@ -137,9 +137,131 @@ pub fn listed_search_rank(doc : base_codec::Json, station_name : String, words :
   if contains_all_words_ssv(parts.join("\n"), words) { 1 } else { 0 }
 }
 
+/// What finds chat `id` of `station` (its record `doc`, as `json` parsed), kept beside it (`store::chat_find`): its title
+/// as `listed_search_rank` reads it and the rest of what that reads of it but its station's name (each part on a line
+/// of its own, as it joins them), each folded as a search folds what it reads (`search_fold`); whether it is pending,
+/// led, hidden or untitled; its session, its agents' keys and the workspaces it is shared with, each on a line of its
+/// own between line ends. A word is found in it where `listed_search_rank` finds it: the words split at white space, so
+/// none spans two lines, and folding stops at a line's end.
+pub fn listed_search_find(
+  station : String, id : String, thread : Option[Int], last_active : Int64, doc : base_codec::Json, lang : String,
+) -> store::ChatFindMade {
+  let title = listed_chat_title(doc, lang)
+  let (_, origin) = listed_chat_origin(doc, lang)
+  let parts = [origin.unwrap_or("")]
+  match base_codec::json_get(doc, "last") {
+    Some(base_codec::Json::Obj(fields)) => parts.push(listed_chat_preview(base_codec::json_obj(fields), lang))
+    _ => ()
+  }
+  let keys = StringBuilder::new()
+  keys.write_string("\n")
+  for agent in j_arr(doc, "agents") {
+    parts.push(j_str(present_listed_agent(agent, lang=lang), "agentText"))
+    keys.write_string(j_str(agent, "key"))
+    keys.write_string("\n")
+  }
+  parts.push(j_str(doc, "project"))
+  for tag in j_arr(doc, "tags") {
+    match tag {
+      base_codec::Json::Str(t) => parts.push(t)
+      _ => ()
+    }
+  }
+  let shared = StringBuilder::new()
+  shared.write_string("\n")
+  match base_codec::json_get(doc, "xshare") {
+    Some(x) => {
+      for w in j_arr(x, "to") {
+        match w {
+          base_codec::Json::Str(ws) => {
+            shared.write_string(ws)
+            shared.write_string("\n")
+          }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  let pending = match base_codec::json_get(doc, "pending") {
+    Some(base_codec::Json::Bool(true)) => true
+    Some(base_codec::Json::Num(n, _)) => n == 1.0
+    _ => false
+  }
+  let untitled = match base_codec::json_get(doc, "title") {
+    Some(base_codec::Json::Str(_)) => false
+    _ => true
+  }
+  let has_origin = match base_codec::json_get(doc, "origin") {
+    Some(base_codec::Json::Null) | None => false
+    _ => true
+  }
+  let has_outside = j_str(doc, "outside").length() > 0
+  let flags = (if pending { store::CHAT_FIND_PENDING } else { 0 }) +
+  (if is_led_chat_doc_ssv(doc) { store::CHAT_FIND_LED } else { 0 }) +
+  (if j_bool(doc, "hidden") { store::CHAT_FIND_HIDDEN } else { 0 }) +
+  (if untitled { store::CHAT_FIND_UNTITLED } else { 0 }) +
+  (if has_origin { store::CHAT_FIND_ORIGIN } else { 0 }) +
+  (if has_outside { store::CHAT_FIND_OUTSIDE } else { 0 })
+  store::ChatFindMade::{
+    station, id, thread, last_active, flags,
+    session: j_opt_str(doc, "session").unwrap_or(id),
+    agents: keys.to_string(), shared: shared.to_string(),
+    title: search_fold(title), rest: search_fold(parts.join("\n")),
+  }
+}
+
+/// `listed_search_rank` of what `listed_search_find` kept of a chat: 2 its title has every word, 1 every word is in
+/// its title, its station's name (`station_name`, folded) or the rest, else 0.
+pub fn listed_found_rank(title : String, rest : String, station_name : String, words : Array[String]) -> Int {
+  if words.length() == 0 { return 1 }
+  let mut titled = true
+  for w in words {
+    if !title.contains(w) { titled = false; break }
+  }
+  if titled { return 2 }
+  for w in words {
+    if !title.contains(w) && !station_name.contains(w) && !rest.contains(w) { return 0 }
+  }
+  1
+}
+
+/// How `listed_search_cmp` orders two stations' or ids' text (JavaScript's).
+pub fn listed_cmp_text(a : String, b : String) -> Int {
+  cmp_str_pv(a, b)
+}
+
+/// `chat_hit_excluded_ssv` of what `listed_search_find` kept of a chat (its session, its agents' keys one a line).
+pub fn listed_found_excluded(id : String, session : String, agents : String, exclude : String) -> Bool {
+  exclude.length() > 0 && (id == exclude || session == exclude || agents.contains("\n" + exclude + "\n"))
+}
+
+/// `opened_rank_ssv` of what `listed_search_find` kept of a chat (its session, its agents' keys one a line).
+pub fn listed_found_opened(places : Map[String, Int], max_rank : Int, st : String, cid : String, session : String, agents : String) -> Int {
+  if max_rank == 0 {
+    return 0
+  }
+  let mut best = max_rank
+  let check_k = fn(k : String) -> Unit {
+    if k.length() == 0 {
+      return
+    }
+    match places.get(st + "\u{1}" + k) {
+      Some(at) => if at < best { best = at }
+      None => ()
+    }
+  }
+  check_k(cid)
+  check_k(session)
+  for k in agents.split("\n") {
+    check_k(k)
+  }
+  best
+}
+
 let SEARCH_CHAT_PAGE : Int = 128
 
-fn is_led_chat_doc_ssv(doc : base_codec::Json) -> Bool {
+pub fn is_led_chat_doc_ssv(doc : base_codec::Json) -> Bool {
   match base_codec::json_get(doc, "opener") {
     Some(op) => j_bool(op, "led")
     None => false

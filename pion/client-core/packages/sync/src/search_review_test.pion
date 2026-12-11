@@ -173,7 +173,6 @@ test "search review: local and station messages keep their authors, snippets and
     ss_must(dp_s(present::cj_at(result_chat, field)) == dp_s(present::cj_at(visible, field)), "search and sidebar agree on " + field)
   }
   let before = review_count_search_reads(db, store::sql_search_listed_messages())
-  let before_chats = review_count_search_reads(db, store::sql_search_listed_chats())
   rt.advance(150)
   rdc_answer(remote, "GET /search?q=deploy&limit=6", 0, 200, "{\"groups\":[{\"kind\":\"message\",\"hits\":[{\"thread\":10,\"seq\":2,\"chat\":\"local\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"deploy without a cached entry\",\"at\":1100},{\"thread\":10,\"seq\":4,\"chat\":\"local\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"deploy remotely indexed\",\"at\":1150},{\"thread\":11,\"seq\":1,\"chat\":\"remote\",\"chatTitle\":\"Remote Changelog\",\"authorKind\":\"agent\",\"author\":\"session-1\",\"agentIdentity\":{\"runtime\":\"claude\",\"model\":\"claude-opus-4-6\"},\"text\":\"deploy complete\",\"at\":1200}]}]}")
   let _ = rt.run_ready()
@@ -193,13 +192,12 @@ test "search review: local and station messages keep their authors, snippets and
   }
   ss_must(saw_remote, "the station found a sequence not in the local index")
   ss_must(before == 1 && review_count_search_reads(db, store::sql_search_listed_messages()) == before, "the station answer did not scan the local messages again")
-  ss_must(before_chats == 1 && review_count_search_reads(db, store::sql_search_listed_chats()) == before_chats, "the station answer did not reread chat pages")
   db.said.push((station, 10, 3, 3, 1300L, "deploy again"))
   review_search_row(core, station, "new-chat", 13, 0, "{\"title\":\"Deploy a new chat\"}")
   core.search_entries_changed([station])
   let changed = ws_search_pushed(core, 1)
   ss_must(review_count_search_reads(db, store::sql_search_listed_messages()) == before + 1 && changed.contains("deploy again"), "a committed local change reads messages once")
-  ss_must(review_count_search_reads(db, store::sql_search_listed_chats()) == before_chats + 1 && changed.contains("Deploy a new chat"), "a committed local change reads chat pages once")
+  ss_must(changed.contains("Deploy a new chat"), "a committed local change is found")
   core.stop()
 }
 

@@ -55,6 +55,7 @@ import {
 import { DocsStore, type SyncTagRecord } from "./docs.ts";
 import { JobsStore } from "./jobs.ts";
 import { KEPT_ALL, KeptValues } from "./kept.ts";
+import { ChatFindState, type ChatFindMaker, type ChatFindMade, chatFindFillAt, chatFindFillPart, ensureChatFind } from "./chat-find.ts";
 import { type CacheChat, type CacheUsageRead, cacheTitles, KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
 import { type ChatColumnsMade, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, CHAT_REMAKE, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, ensureThreadUnreadOnOpen, migrate, readSchemaSnapshot, remakeChatTagsMarked, roomRewritten, THREAD_UNREAD_NAME, threadUnreadMade, vacuumWorth, trimRoomStep, versionOf } from "./schema.ts";
@@ -98,6 +99,8 @@ export class AccountDb {
   /// What is made of a record and kept beside it (db/kept.ts): a chat list's rows, the overviews' verdicts, the
   /// accounts' rows.
   readonly kept: KeptValues;
+  /// Incremental `chat_find` state: derivation log, bounded search cache, and settle/walk helpers.
+  readonly chatFind = new ChatFindState();
   readonly #runner: Runner;
   #inTx = false;
   /// The stations whose events wrote in this transaction. A write outside an event has no known station.
@@ -265,6 +268,12 @@ export class AccountDb {
       }
       // (after the tables they are kept beside, station_part's: ensureOverviewParts)
       timed("kept.open", () => this.kept.open(KEPT_ALL, snapshot));
+      try {
+        // (what finds each chat, beside it: made by the Pion core, kept by the triggers here: chat-find.ts)
+        timed("ensureChatFind", () => ensureChatFind(sql, snapshot));
+      } catch {
+        // No room to make it: the Pion core makes it at its next open.
+      }
       try {
         const later: string[] = [];
         this.chatColumnsMade = timed("ensureChatColumns", () => ensureChatColumns(sql, (agents) => ({ state: derive.state({ agents }), watched: derive.watched({ agents }), waiting: derive.waiting?.({ agents }) ?? false }), snapshot, later));
@@ -683,10 +692,63 @@ export class AccountDb {
     }
     for (const name of this.#pendingLogNumbers) out.push({ name: `index:${name}`, step: (ctx) => this.#indexStep(ctx, name, () => ensureLogNumberIndex(this.sql, name, true)) });
     if (this.#pendingSlackBotBackfill) out.push({ name: "slack.bot", step: (ctx) => this.#slackBotStep(ctx) });
+    if (chatFindFillAt(this.sql) !== null) out.push({ name: "chat.find", step: (ctx) => this.#chatFindStep(ctx) });
     this.#pendingChat = [];
     this.#pendingLogNumbers = [];
     this.#pendingSlackBotBackfill = false;
     return out;
+  }
+
+  /// Settle up to `CHAT_FIND_INLINE` dirty `chat_find` rows inline in the burst's transaction; returns whether rows
+  /// are still left to derive via `chat.find` maintenance.
+  chatFindSettle(key: string, maker: ChatFindMaker): boolean {
+    if (this.readOnly || this.#closed) return false;
+    return this.chatFind.settle(this.sql, key, false, maker, (fn) => this.#write(fn));
+  }
+
+  /// Register task for `chat.find`: marks existing `chat` rows first (`chatFindFillPart`), then derives marked or
+  /// foreign-keyed rows under `key()` in bounded steps (`chatFind.makePart`), calling `onSettled` once all are made
+  /// if a search was answered while rows were left.
+  chatFindTask(key: () => string, maker: ChatFindMaker, onSettled?: () => void): Task {
+    return {
+      name: "chat.find",
+      step: (ctx) => {
+        if (this.readOnly || this.#closed) return { more: false };
+        const at = chatFindFillAt(this.sql);
+        if (at !== null) {
+          const w = ctx.within(() => chatFindFillPart(this.sql, at, ctx.n));
+          if (!("done" in w)) return w;
+          return { more: true };
+        }
+        let made: ChatFindMade[] = [];
+        let gone: [string, string][] = [];
+        const w = ctx.within(() => {
+          made = [];
+          gone = [];
+          const res = this.chatFind.makePart(this.sql, key(), ctx.n, maker);
+          made = res.made;
+          gone = res.gone;
+          return res.more;
+        });
+        if (!("done" in w)) return w;
+        this.chatFind.noted(made, gone);
+        if (!w.done && this.chatFind.owed) {
+          this.chatFind.owed = false;
+          onSettled?.();
+        }
+        return { more: w.done };
+      },
+    };
+  }
+
+  /// One step of `chat.find`: `n` records already there marked (chat-find.ts `chatFindFillPart`). Replaced by
+  /// `chatFindTask` once the views register the row maker.
+  #chatFindStep(ctx: StepCtx): Stepped {
+    const at = chatFindFillAt(this.sql);
+    if (at === null) return { more: false };
+    const w = ctx.within(() => chatFindFillPart(this.sql, at, ctx.n));
+    if (!("done" in w)) return w;
+    return { more: w.done };
   }
 
   /// A step under `budget` (none: as before budgets), in a transaction of its own (`Sql.step`; where the host has no
@@ -1141,6 +1203,8 @@ export class AccountDb {
   chatCounted<P>(read: ChatRead<P>, p: P, params?: readonly SqlValue[]): SqlRow[] { return this.#chats.chatCounted(read, p, params); }
   heldChat(station: string, id: string): J { return this.#chats.heldChat(station, id); }
   chat(station: string, id: string): J { return this.#chats.chat(station, id); }
+  chatCached(station: string, id: string): J { return this.#chats.chatCached(station, id); }
+  chatFromJson(station: string, id: string, json: string, unread: boolean): J { return this.#chats.chatFromJson(station, id, json, unread); }
   chatOfThread(station: string, thread: number): J { return this.#chats.chatOfThread(station, thread); }
   chatsOfOriginThread(station: string, thread: number): J[] { return this.#chats.chatsOfOriginThread(station, thread); }
   chatsOf(station: string, of: { thread: number } | { session: string }): J[] { return this.#chats.chatsOf(station, of); }

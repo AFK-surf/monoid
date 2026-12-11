@@ -32,6 +32,7 @@ struct sqlite3 {
     int (*busy)(void *, int);
     void *busy_arg;
     int cache_misses;
+    int errcode;
 };
 
 struct sqlite3_stmt {
@@ -92,6 +93,40 @@ static int run_steps(sqlite3 *db, int steps) {
     return -1;
 }
 
+// A backup as SQLite's: refused while `dst` has a transaction open; otherwise each page in one step.
+struct sqlite3_backup {
+    sqlite3 *dst;
+    sqlite3 *src;
+    int rc;
+};
+typedef struct sqlite3_backup sqlite3_backup;
+static int g_backups_done;
+
+sqlite3_backup *sqlite3_backup_init(sqlite3 *dst, const char *dst_name, sqlite3 *src, const char *src_name) {
+    if (dst == NULL || src == NULL || strcmp(dst_name, "main") != 0 || strcmp(src_name, "main") != 0 || !dst->autocommit) {
+        return NULL;
+    }
+    sqlite3_backup *b = (sqlite3_backup *)calloc(1, sizeof(sqlite3_backup));
+    REQUIRE(b != NULL);
+    b->dst = dst;
+    b->src = src;
+    return b;
+}
+
+int sqlite3_backup_step(sqlite3_backup *b, int pages) {
+    b->rc = pages < 0 && b->src->autocommit ? 101 : 5; // SQLITE_DONE, else SQLITE_BUSY
+    return b->rc;
+}
+
+int sqlite3_backup_finish(sqlite3_backup *b) {
+    int rc = b->rc == 101 ? 0 : b->rc;
+    if (rc == 0) {
+        g_backups_done++;
+    }
+    free(b);
+    return rc;
+}
+
 int sqlite3_close_v2(sqlite3 *db) {
     free(db);
     return 0;
@@ -121,6 +156,10 @@ int sqlite3_exec(sqlite3 *db, const char *sql, void *callback, void *arg, char *
         return 21;
     }
     return 0;
+}
+
+int sqlite3_errcode(sqlite3 *db) {
+    return db != NULL ? db->errcode : 0;
 }
 
 const char *sqlite3_errmsg(sqlite3 *db) {
@@ -918,6 +957,31 @@ int main(void) {
         REQUIRE(stq_finalize(ss) == 0);
         REQUIRE(stq_stmt_status(ss, 4, 0) == 0);
         REQUIRE(stq_close(sdb) == 0);
+    }
+
+    // stq_backup: whole in one step; misuse on a bad, closed or same handle; SQLite's code where it refuses.
+    {
+        int64_t dst = stq_open("dst.db", 6, 0);
+        sqlite3 *dst_conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+        int64_t src = stq_open(":memory:", 6, 0);
+        sqlite3 *src_conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+        REQUIRE(dst > 0 && src > 0);
+        REQUIRE(stq_backup(dst, src) == 0 && g_backups_done == 1);
+        REQUIRE(stq_backup(dst, dst) == 21);
+        REQUIRE(stq_backup(0, src) == 21 && stq_backup(dst, -1) == 21);
+        dst_conn->autocommit = 0; // a transaction open on dst: refused at init
+        dst_conn->errcode = 0;
+        REQUIRE(stq_backup(dst, src) == 1);
+        dst_conn->errcode = 8; // SQLITE_READONLY: exact errcode preserved
+        REQUIRE(stq_backup(dst, src) == 8);
+        dst_conn->errcode = 0;
+        dst_conn->autocommit = 1;
+        src_conn->autocommit = 0; // src writing: the step's code, not finish's
+        REQUIRE(stq_backup(dst, src) == 5 && g_backups_done == 1);
+        src_conn->autocommit = 1;
+        REQUIRE(stq_close(src) == 0);
+        REQUIRE(stq_backup(dst, src) == 21);
+        REQUIRE(stq_close(dst) == 0);
     }
 
     printf("station_sqlite_test: ALL PASSED\n");

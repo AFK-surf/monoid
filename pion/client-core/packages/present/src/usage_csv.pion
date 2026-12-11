@@ -2,6 +2,7 @@
 // (`usage-csv.ts` `usageCsv`), 1:1 with `client/core-ts/src/views/usage.ts` and `usage-csv.ts`.
 
 import "base_codec"
+import "views"
 import "i18n"
 import "protocol"
 
@@ -727,6 +728,7 @@ pub fn usage_csv_result(
     }
     let people_cache : Map[String, (Bool, String, String)] = Map::new()
     let mut no_reference : Option[(Bool, String, String)] = None
+    let member_index = views::Members::of(members)
     let resolve_person = fn(reference : Option[String]) -> (Bool, String, String) {
       let known = person_of(station_people, reference)
       let raw = match known {
@@ -737,7 +739,7 @@ pub fn usage_csv_result(
           ("email", base_codec::Json::Null),
         ])
       }
-      let person = uv_person_shown(raw, me, members, lang)
+      let person = uv_person_shown(raw, me, member_index, lang)
       let key = match cj_text(person, "email") {
         Some(em) => em
         None => match reference {

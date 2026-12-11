@@ -107,6 +107,10 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     }
   }
   let _ = self.drop_station_memory(stations, of_ws)
+  // (its record as read last, and its stations' overview parts kept parsed, let go of: `workspace_kept`,
+  // `overview_part`)
+  let _ = self.station_searches.workspace_docs.remove(ws)
+  self.overview_parts_forget(of_ws)
   // (its vaults' keys unsealed here wiped, what was refused of them let go of)
   self.vault_let_go_workspace(ws)
   // (its password requests forgotten, what the password manager unlocked wiped)

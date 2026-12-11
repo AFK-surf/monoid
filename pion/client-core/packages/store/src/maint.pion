@@ -231,7 +231,7 @@ fn maint_ascii_lower(s : String) -> String {
   sb.to_string()
 }
 
-fn maint_failed(e : shell::ShellError) -> MaintStepped {
+pub fn maint_failed(e : shell::ShellError) -> MaintStepped {
   MaintStepped::Failed(maint_error_kind(e.message))
 }
 

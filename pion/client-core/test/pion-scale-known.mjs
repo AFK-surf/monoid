@@ -10,10 +10,6 @@ export const KNOWN_RUN = {
   "archive | stations | cbf769503e95152e | calls": 15,
   "chatLetters | messages | 826a532035b5ae8c | steps": 4518,
   "chatLetters | messages | 826a532035b5ae8c | stepsMax": 4518,
-  "chatSearch | chats | 4326974dd76e0bcc | calls": 13,
-  "chatSearch | chats | 4326974dd76e0bcc | steps": 3897,
-  "chatSearch | chats | 4326974dd76e0bcc | stepsMax": 5158,
-  "chatSearch | stations | * | perOutSteps": 51769,
   "chats grouped | chats | 96628a0d82c2dcf6 | steps": 55157,
   "chats grouped | chats | 96628a0d82c2dcf6 | stepsMax": 55157,
   "chats grouped | chats | e05f06de6ed2962b | steps": 23955,
@@ -99,7 +95,6 @@ export const KNOWN_RUN = {
   "otherPresets | stations | 8ec0159dd427b8c7 | stepsMax": 333,
   "otherPresets | stations | 9d10c05ed93a7a74 | calls": 754,
   "otherPresets | stations | eabbc02f97af4ddb | calls": 26,
-  "profile | stations | * | perOutCalls": 26,
   "profilesOverview | stations | * | perOutCalls": 28,
   "profilesOverview | stations | * | perOutSteps": 10122,
   "profilesOverview | stations | 52d7e567bb4eb7e2 | stepsPerG": 9747,
@@ -112,7 +107,6 @@ export const KNOWN_RUN = {
   "resources | stations | 0ef1b4a4a0feb376 | calls": 9,
   "search | messages | 20b17f23098d5937 | calls": 8,
   "search | stations | 20b17f23098d5937 | calls": 15,
-  "search | stations | 2dea77afe10acc54 | calls": 52,
   "search | stations | 57e14a71fabb2204 | calls": 27,
   "search | stations | 73f69479692acd80 | calls": 27,
   "search | stations | 7c4f6c846217003a | calls": 27,
@@ -203,8 +197,6 @@ export const WHY = {
     "Run once a station or a row more as the data grows (chat). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "42302604cbbbd0eb":
     "Its steps a run grow with the data (station). Mender: none yet; the database performance line orders it by what core.held shows in use.",
-  "4326974dd76e0bcc":
-    "Its steps a run grow with the data (chat, json_each); run once a station or a row more as the data grows (chat, json_each). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "483854e5a678ceb7":
     "Its steps a run grow with the data (chat); run once a station or a row more as the data grows (chat). Mender: none yet; the database performance line orders it by what core.held shows in use.",
   "52d7e567bb4eb7e2":

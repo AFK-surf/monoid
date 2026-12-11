@@ -36,7 +36,7 @@ fn ClientCore::tofu_cand_of(self : ClientCore, sub : String, chain : Array[form:
   if self.lock_writes.personal.read.rejected.contains(genesis) {
     return None
   }
-  let devices = match personal_check(chain, sub) {
+  let devices = match personal_check(chain, sub, self.verified_person_crypto()) {
     Some(d) => d
     None => return None
   }
@@ -92,7 +92,7 @@ fn ClientCore::tofu_cands(self : ClientCore, sub : String, slot : PreRegKept) ->
   }
   let by : form::OrderedMap[Array[form::Json]] = form::OrderedMap::new()
   for c in raw {
-    if c.length() == 0 || self.personal_is_left(c) || personal_check(c, sub).is_none() {
+    if c.length() == 0 || self.personal_is_left(c) || personal_check(c, sub, self.verified_person_crypto()).is_none() {
       continue
     }
     let g = personal_root_of(c)
@@ -101,7 +101,7 @@ fn ClientCore::tofu_cands(self : ClientCore, sub : String, slot : PreRegKept) ->
     }
     match by.get(g) {
       None => by.set(g, c)
-      Some(cur) => by.set(g, personal_merge_same_root(sub, g, cur, c))
+      Some(cur) => by.set(g, personal_merge_same_root(sub, g, cur, c, self.verified_person_crypto()))
     }
   }
   let out : Array[TofuCand] = []
@@ -503,10 +503,10 @@ fn ClientCore::prereg_heard_in_turn_k(self : ClientCore, fence : PersonalFence, 
     if c.length() == 0 || self.personal_is_left(c) || personal_root_of(c) != slot.root {
       continue
     }
-    matched = if matched.length() == 0 { c } else { personal_merge_same_root(sub, slot.root, matched, c) }
+    matched = if matched.length() == 0 { c } else { personal_merge_same_root(sub, slot.root, matched, c, self.verified_person_crypto()) }
   }
   if matched.length() > 0 && slot.chain.length() >= 2 {
-    matched = personal_merge_same_root(sub, slot.root, slot.chain, matched)
+    matched = personal_merge_same_root(sub, slot.root, slot.chain, matched, self.verified_person_crypto())
   }
   // (the chain claimed kept whole beside it decides with what came, as the rules put them together; with none kept,
   // only one holding the head claimed: never a prefix from before it)
@@ -545,7 +545,7 @@ fn ClientCore::prereg_pinned_claim(self : ClientCore, fence : PersonalFence) -> 
     Some(x) => if (x.claimed && x.root.length() > 0) || pinned.length() == 0 { return } else { x }
     None => return
   }
-  match personal_check(pinned, fence.sub) {
+  match personal_check(pinned, fence.sub, self.verified_person_crypto()) {
     Some(d) => if !d.contains(p.key) { return }
     None => return
   }
@@ -554,7 +554,7 @@ fn ClientCore::prereg_pinned_claim(self : ClientCore, fence : PersonalFence) -> 
     match cur {
       Some(c) => if (c.claimed && c.root.length() > 0) || now.length() == 0 || c.key != p.key {
         Ok(None)
-      } else if !(match personal_check(now, fence.sub) { Some(d) => d.contains(c.key); None => false }) {
+      } else if !(match personal_check(now, fence.sub, self.verified_person_crypto()) { Some(d) => d.contains(c.key); None => false }) {
         // (the chain pinned as the turn came, not the one looked at before it: its key on that one, or nothing)
         Ok(None)
       } else {
