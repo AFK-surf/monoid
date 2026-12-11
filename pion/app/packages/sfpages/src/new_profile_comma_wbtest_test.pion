@@ -1,0 +1,235 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+///|
+/// Comma-styled Add Profile flow (`new_profile_comma.pion`) invariants:
+/// - Step 1 (`pick`): 2-column 16pt bordered provider tiles on wide with 32x32 bordered icon tiles,
+///   bordered machine-login card, and bordered station picker row.
+/// - Step 2 (`method`): 40x40 bordered provider header + single 16pt bordered card with 1pt
+///   hairline dividers and 32x32 icon tiles.
+/// - Step 3 (`plan`): grounded bordered card for waiting (`正在完成登录`), 2-row OAuth + paste
+///   code card, separate bordered Claude `setup-token` card, bordered device code well, and
+///   bordered error recovery card.
+/// - Step 3 (`form`): single bordered card with full-width inputs and hairline-separated segmented
+///   rows, plus right-aligned primary submit button.
+
+fn ap_comma_fail(fails : Array[String], ok : Bool, what : String) -> Unit {
+  if !ok {
+    fails.push(what)
+  }
+}
+
+fn ap_comma_end(fails : Array[String]) -> Unit {
+  sf::set_comma_look(false)
+  sf::set_dark(Option::None)
+  if fails.length() > 0 {
+    panic("new_profile comma: " + fails.join("; "))
+  }
+}
+
+fn ap_comma_tester(mode : String, w? : Double, h? : Double, over? : (sfbase::Source) -> sfbase::Source) -> ui::Tester {
+  let w = match w { Some(v) => v, None => 960.0 }
+  let h = match h { Some(v) => v, None => 900.0 }
+  me_stint.set(0)
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  settings::fixture_page(mode) |> ignore
+  let base_src = sffixture::account_pages_over(sffixture::fixture(mode))
+  let src = match over {
+    Some(f) => f(base_src)
+    Option::None => base_src
+  }
+  sf::set_comma_look(true)
+  sfbase::app.nav.push(sfbase::Page::Settings)
+  sfbase::app.nav.push(sfbase::Page::Setting(.NewProfile("ws1/st1")))
+  let t = ui::Tester::new(
+    ui::old_views_here,
+    tree=fn(root) {
+      sf::set_comma_look(true)
+      ui::set_tree_theme(sf::ui_theme_now)
+      sf::presented_nodes(root, loc="src/sfpages/new_profile_comma_wbtest_test.pion@stillfail")
+    },
+    w=w,
+    h=h,
+    platform=0,
+    corners_held=false,
+    loc="src/sfpages/new_profile_comma_wbtest_test.pion@stillfail",
+  )
+  t.check_looks(false)
+  sf::set_comma_look(true)
+  ui::set_view_app(
+    fn(root) {
+      sf::set_comma_look(true)
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.pick(fn() { sfbase::app.nav.top() }, fn(p, page) {
+        ui::words_picked(p)
+        match page {
+          .Setting(r) => setting_made(p, src, r, fn() { w })
+          _ => ()
+        }
+      }, loc="src/sfpages/new_profile_comma_wbtest_test.pion@stillfail")
+      sf::presented_nodes(root, loc="src/sfpages/new_profile_comma_wbtest_test.pion@stillfail")
+    },
+    around=fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() {
+        ui::old_views_here(c)
+        sf::presented(c)
+      })
+    },
+  )
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  t
+}
+
+test "new_profile comma: pick step renders 2-column 16pt bordered provider tiles and 32x32 icon tiles" {
+  let fails : Array[String] = []
+  let t = ap_comma_tester("settings-new-profile")
+  let laid = t.boxes_held()
+  // 2-column bordered provider tiles (each roughly half of the ~760pt column, 16pt radius, 1pt border)
+  let tiles = collections::arr_filter(laid, fn(b) {
+    b.border_w == 1.0 && (b.radius - sf::comma_card_corner).abs() < 0.01 && b.w > 260.0 && b.w < 420.0 && b.h >= 54.0 && b.h < 90.0
+  })
+  ap_comma_fail(fails, tiles.length() >= 6, "expected >= 6 bordered 2-col provider tiles, got \{tiles.length()}")
+  // 32x32 bordered icon tiles
+  let icons = collections::arr_filter(laid, fn(b) {
+    b.border_w == 1.0 && (b.w - 32.0).abs() < 0.5 && (b.h - 32.0).abs() < 0.5 && (b.radius - sf::comma_control_corner).abs() < 0.01
+  })
+  ap_comma_fail(fails, icons.length() >= 7, "expected >= 7 32x32 icon tiles, got \{icons.length()}")
+  ap_comma_fail(fails, t.find("选择服务商") is Some(_), "pick title shown")
+  ap_comma_fail(fails, t.find("OpenAI") is Some(_) && t.find("Anthropic") is Some(_), "provider tiles shown")
+  ap_comma_fail(fails, t.squeeze_faults().is_empty() && t.words_over_now().is_empty(), "no squeeze or overflow faults")
+  ap_comma_end(fails)
+}
+
+fn ap_comma_distinct_rules(t : ui::Tester, min_w : Double) -> Int {
+  let ys : Array[Int] = []
+  for b in t.boxes_held() {
+    if (b.h - 1.0).abs() < 0.01 && b.w > min_w {
+      let y = b.y.round().to_int()
+      if !ys.contains(y) {
+        ys.push(y)
+      }
+    }
+  }
+  ys.length()
+}
+
+test "new_profile comma: method step renders 40x40 provider header and single hairline-divided card" {
+  let fails : Array[String] = []
+  let t = ap_comma_tester("settings-new-profile-google-vertex-ways")
+  let laid = t.boxes_held()
+  let header_icons = collections::arr_filter(laid, fn(b) {
+    b.border_w == 1.0 && (b.w - 40.0).abs() < 0.5 && (b.h - 40.0).abs() < 0.5
+  })
+  ap_comma_fail(fails, header_icons.length() == 1, "expected 1 40x40 header icon tile, got \{header_icons.length()}")
+  // Back link chevron optical left edge aligns with the 40x40 header icon tile (within 5pt: -4pt optical side bearing)
+  let back_links = collections::arr_filter(t.semantics(), fn(s) { s.role == .Link && s.label == "选择服务商" })
+  ap_comma_fail(fails, back_links.length() == 1 && header_icons.length() == 1 && (back_links[0].rect.0 + 4.0 - header_icons[0].x).abs() < 1.5, "back link optical edge should align with 40x40 header icon tile")
+  let cards = collections::arr_filter(laid, fn(b) {
+    b.border_w == 1.0 && (b.radius - sf::comma_card_corner).abs() < 0.01 && b.w > 500.0
+  })
+  ap_comma_fail(fails, cards.length() == 1, "expected 1 bordered method card, got \{cards.length()}")
+  let rule_count = ap_comma_distinct_rules(t, 500.0)
+  ap_comma_fail(fails, rule_count == 4, "expected 4 hairline dividers between 5 Google ways, got \{rule_count}")
+  ap_comma_fail(fails, t.squeeze_faults().is_empty() && t.words_over_now().is_empty(), "no squeeze or overflow faults")
+  ap_comma_end(fails)
+}
+
+test "new_profile comma: verifying waiting state and OAuth + setup-token render bordered cards cleanly" {
+  let fails : Array[String] = []
+  let t_login = ap_comma_tester("settings-new-profile-login-token")
+  let laid = t_login.boxes_held()
+  // Card 1: OAuth steps, Card 2: Claude setup-token
+  let cards = collections::arr_filter(laid, fn(b) {
+    b.border_w == 1.0 && (b.radius - sf::comma_card_corner).abs() < 0.01 && b.w > 500.0
+  })
+  ap_comma_fail(fails, cards.length() >= 2, "expected >= 2 bordered cards (OAuth + setup-token), got \{cards.length()}")
+  ap_comma_fail(fails, t_login.find("打开授权页面") is Some(_) && t_login.find("claude setup-token") is Some(_), "both OAuth and setup-token rendered")
+  ap_comma_fail(fails, t_login.squeeze_faults().is_empty() && t_login.words_over_now().is_empty(), "no squeeze or overflow faults on login")
+
+  // Waiting (`verifying`) state on Google
+  let verifying_flow : codec::Json = settings::obj([
+    ("step", settings::str("connect")),
+    ("station", settings::str("ws1/st1")),
+    ("title", settings::str("连接 Google")),
+    ("hint", settings::str("")),
+    ("method", settings::str("plan")),
+    ("tile", settings::obj([("id", settings::str("google")), ("name", settings::str("Google")), ("kind", settings::str("api-provider")), ("runtime", settings::str("agy")), ("mark", settings::str("gemini"))])),
+    ("signIn", settings::obj([("runtime", settings::str("agy")), ("provider", settings::str("Google")), ("kind", settings::str("google"))])),
+    ("groups", codec::Json::Array([])),
+    ("choices", codec::Json::Array([])),
+    ("showEndpoint", codec::Json::False),
+    ("endpoint", settings::str("")),
+    ("protocols", codec::Json::Array([])),
+    ("showKey", codec::Json::False),
+    ("key", settings::str("")),
+    ("keyLabel", settings::str("")),
+    ("canSubmit", codec::Json::False),
+    ("pending", codec::Json::False),
+    ("submitLabel", settings::str("")),
+    ("usesLine", settings::str("添加后可用于：Antigravity CLI")),
+  ])
+  let t_wait = ap_comma_tester("settings-new-profile-google-plan", over=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      if name == "profileFlow" {
+        sfbase::Topic::{ value: Some(verifying_flow), version: 1, error: Option::None }
+      } else if name == "stationPart" && settings::text(Some(codec::Json::Object(params)), "part") == "logins" {
+        sfbase::Topic::{
+          value: Some(codec::Json::Array([
+            settings::obj([
+              ("id", settings::str("l-verifying")),
+              ("job", settings::obj([("state", settings::str("verifying")), ("url", settings::str(""))])),
+            ]),
+          ])),
+          version: 1,
+          error: Option::None,
+        }
+      } else {
+        s.topic(name, params).get().snapshot()
+      }
+    }, call: fn(name, params, done) {
+      if name == "login.new" {
+        done(Ok(settings::obj([("id", settings::str("l-verifying"))])))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  let wait_laid = t_wait.boxes_held()
+  let wait_cards = collections::arr_filter(wait_laid, fn(b) {
+    b.border_w == 1.0 && (b.radius - sf::comma_card_corner).abs() < 0.01 && b.w > 500.0
+  })
+  ap_comma_fail(fails, wait_cards.length() == 1, "expected 1 bordered card on verifying screen, got \{wait_cards.length()}")
+  ap_comma_fail(fails, t_wait.find("正在完成登录") is Some(_), "verifying status text shown")
+  ap_comma_fail(fails, t_wait.find("添加后可用于：Antigravity CLI") is Some(_), "usesLine shown in header subtitle")
+  ap_comma_end(fails)
+}
+
+test "new_profile comma: API key form renders single hairline-divided card with full-width input" {
+  let fails : Array[String] = []
+  let t = ap_comma_tester("settings-new-profile-key")
+  let laid = t.boxes_held()
+  let cards = collections::arr_filter(laid, fn(b) {
+    b.border_w == 1.0 && (b.radius - sf::comma_card_corner).abs() < 0.01 && b.w > 500.0
+  })
+  ap_comma_fail(fails, cards.length() == 1, "expected 1 bordered form card, got \{cards.length()}")
+  let rule_count = ap_comma_distinct_rules(t, 500.0)
+  ap_comma_fail(fails, rule_count == 2, "expected 2 hairline dividers (region | protocol | key), got \{rule_count}")
+  // Input should span full card width (> 500pt), not clamped at 420pt
+  let inputs = collections::arr_filter(t.semantics(), fn(s) { s.role == .TextField })
+  ap_comma_fail(fails, inputs.length() == 1 && inputs[0].rect.2 > 500.0, "expected full-width key input (> 500pt)")
+  ap_comma_fail(fails, t.squeeze_faults().is_empty() && t.words_over_now().is_empty(), "no squeeze or overflow faults on key form")
+  ap_comma_end(fails)
+}

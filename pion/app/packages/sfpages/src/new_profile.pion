@@ -152,12 +152,30 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
   }
   // (the system's back, too: to the step before)
   v.show(fn() { !picking() }, fn(b) { b.takes_back(leave) |> ignore }, loc="src/sfpages/new_profile.pion@stillfail")
+  let comma = sf::comma_look_now()
+  let head : Option[(view::View) -> Unit] = if comma { Some(fn(h) { ap_comma_head_node(h, d, frame, leave) }) } else { Option::None }
+  let page_frame = if comma {
+    fn() -> sf::PageFrame {
+      let f = frame()
+      let is_wide = match width {
+        Some(w) => sf::look_for(w()) is .Wide
+        Option::None => false
+      }
+      if is_wide && !f.named {
+        sf::PageFrame::{ ..f, back: Option::None }
+      } else {
+        f
+      }
+    }
+  } else {
+    frame
+  }
   sf::page_node(v, fn() {
     match settings::opt_text(d(), "title") {
       Some(x) => x
       Option::None => sf::t("android-settings.profile.add")
     }
-  }, on_back=leave, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { settings::text(d(), "hint") }, fn() {
+  }, on_back=leave, frame=page_frame, said?=said, width?=width, tips?=tips, head?=head, lead=fn() { if comma { "" } else { settings::text(d(), "hint") } }, fn() {
     if !(d() is Some(.Object(_))) {
       return ["wait"]
     }
@@ -189,13 +207,42 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
           None => ""
         }
       }, loc="src/sfpages/new_profile.pion@stillfail")
-      "stations" => new_profile_stations_node(b, core, src, here, station, online)
+      "stations" =>
+      if comma {
+        ap_comma_stations_node(b, core, src, here, station, online)
+      } else {
+        new_profile_stations_node(b, core, src, here, station, online)
+      }
       "machine" =>
-      machine_offers_node(b, core, station, s, fn() { settings::field(settings::field(s(), "overview"), "machineLogins") }, fn(rt) { edit([("provider", settings::str(if rt == "claude" { "anthropic" } else { "openai" })), ("method", settings::str("plan"))]) }, tips)
-      "method" => new_profile_methods_node(b, d, fn(id) { edit([("method", settings::str(id))]) })
-      "ultra" => provider_group_node(b, fn() { settings::field(d(), "ultra") }, fn(id) { edit([("method", settings::str(id))]) })
-      "plan" => new_profile_plan_node(b, core, station, n, s, d, install)
-      "form" => new_profile_form_node(b, core, station, n, d, edit)
+      if comma {
+        ap_comma_machine_offers_node(b, core, station, s, fn() { settings::field(settings::field(s(), "overview"), "machineLogins") }, fn(rt) { edit([("provider", settings::str(if rt == "claude" { "anthropic" } else { "openai" })), ("method", settings::str("plan"))]) }, tips)
+      } else {
+        machine_offers_node(b, core, station, s, fn() { settings::field(settings::field(s(), "overview"), "machineLogins") }, fn(rt) { edit([("provider", settings::str(if rt == "claude" { "anthropic" } else { "openai" })), ("method", settings::str("plan"))]) }, tips)
+      }
+      "method" =>
+      if comma {
+        ap_comma_methods_node(b, d, fn(id) { edit([("method", settings::str(id))]) })
+      } else {
+        new_profile_methods_node(b, d, fn(id) { edit([("method", settings::str(id))]) })
+      }
+      "ultra" =>
+      if comma {
+        ap_comma_provider_group_node(b, fn() { settings::field(d(), "ultra") }, fn(id) { edit([("method", settings::str(id))]) })
+      } else {
+        provider_group_node(b, fn() { settings::field(d(), "ultra") }, fn(id) { edit([("method", settings::str(id))]) })
+      }
+      "plan" =>
+      if comma {
+        ap_comma_plan_node(b, core, station, n, s, d, install)
+      } else {
+        new_profile_plan_node(b, core, station, n, s, d, install)
+      }
+      "form" =>
+      if comma {
+        ap_comma_form_node(b, core, station, n, d, edit)
+      } else {
+        new_profile_form_node(b, core, station, n, d, edit)
+      }
       _ => {
         let gid = utf16::exact_view(key, start=6)
         let group = fn() {
@@ -205,7 +252,11 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
             None => Option::None
           }
         }
-        provider_group_node(b, group, fn(id) { edit([("provider", settings::str(id))]) })
+        if comma {
+          ap_comma_provider_group_node(b, group, fn(id) { edit([("provider", settings::str(id))]) })
+        } else {
+          provider_group_node(b, group, fn(id) { edit([("provider", settings::str(id))]) })
+        }
       }
     }
   })
