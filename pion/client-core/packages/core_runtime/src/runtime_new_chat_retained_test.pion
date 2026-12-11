@@ -367,3 +367,59 @@ test "runtime: newChat asked again answered of what was kept asks fewer statemen
   let (hit_kept, hit_kept_kinds) = rnc_statements(h, sess, 5L)
   rnc_must(hit_kept < hit, "a station kept: " + hit_kept.to_string() + " [" + hit_kept_kinds + "], none kept: " + hit.to_string())
 }
+
+/// Station `st` up or down, as its link and the runtime say it.
+fn rnc_up(sess : RuntimeSession, st : String, up : Bool) -> Unit {
+  sess.core.note_station_link(st, if up { sync::ConnectionState::Connected } else { sync::ConnectionState::Disconnected("down") })
+  sess.station_online.set(st, up)
+}
+
+test "runtime: newChat asked again after a station listed before came up while none was kept is made on it, the chat made there" {
+  // (none kept, none assigned: the page starts on the first station up of those listed)
+  let (h, sess, stations) = rpi_setup_four_stations()
+  rnc_up(sess, stations[0], false)
+  rpi_flush(h, sess)
+  pion_rt_test_emitted_clear()
+  send(h, sess, rnc_sub(2L))
+  rpi_flush(h, sess)
+  let shown = emitted_view(2L)
+  rnc_must(rnc_text(present::cj_at(shown, "station"), "id") == "st-2" && rnc_text(shown, "kept") == "" && !present::cj_true(shown, "autoStation"), "the first up, the second: " + base_codec::json_stringify(shown))
+  send(h, sess, rnc_unsub(2L))
+  rpi_flush(h, sess)
+  // the first station listed comes up while the page is away
+  rnc_up(sess, stations[0], true)
+  rpi_flush(h, sess)
+  let (answered, made) = rnc_ask(h, sess, 3L)
+  let now = emitted_view(3L)
+  rnc_must(made && rnc_text(present::cj_at(now, "station"), "id") == "st-1", "made on the first station up now (answered " + answered.to_string() + "): " + base_codec::json_stringify(now))
+  // a chat made before the page is made again after, on the station it says
+  let on = present::cj_text(present::cj_at(now, "station"), "station").unwrap_or("")
+  send(h, sess, "{\"id\":19,\"call\":\"newChat.create\",\"params\":{\"station\":\"" + on + "\",\"key\":\"" + rnc_text(now, "next") + "\"}}")
+  rnc_must(emitted("\"id\":19,\"ok\"") == 1, "made: " + emitted_text())
+  rnc_must(sess.core.choose_kept_station(IT_WS1) == "st-1", "the chat made on the first station, kept: " + sess.core.choose_kept_station(IT_WS1))
+}
+
+test "runtime: newChat asked again after the language changed is made in it" {
+  let (h, sess, stations) = rpi_setup_four_stations()
+  send(h, sess, "{\"id\":22,\"call\":\"prefs.set\",\"params\":{\"language\":\"en\"}}")
+  rpi_flush(h, sess)
+  // (what keeps a chat from starting on the first station said in words: its profiles turned off)
+  let off : Array[base_codec::Json] = []
+  for p in present::cj_arr(rnc_overview(0, 0), "profiles") {
+    off.push(present::cj_with(p, "enabled", base_codec::json_bool(false)))
+  }
+  rpi_push_overview(sess, stations[0], present::cj_with(rnc_overview(0, 0), "profiles", base_codec::json_arr(off)))
+  rpi_flush(h, sess)
+  pion_rt_test_emitted_clear()
+  send(h, sess, rnc_sub(2L))
+  rpi_flush(h, sess)
+  let english = rnc_text(emitted_view(2L), "problem")
+  rnc_must(english.length() > 0, "said in English: " + emitted_text())
+  send(h, sess, rnc_unsub(2L))
+  rpi_flush(h, sess)
+  send(h, sess, "{\"id\":23,\"call\":\"prefs.set\",\"params\":{\"language\":\"zh\"}}")
+  rpi_flush(h, sess)
+  let (answered, made) = rnc_ask(h, sess, 3L)
+  let now = rnc_text(emitted_view(3L), "problem")
+  rnc_must(made && now.length() > 0 && now != english, "made in Chinese (answered " + answered.to_string() + "): " + english + " -> " + now)
+}

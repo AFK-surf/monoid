@@ -141,6 +141,7 @@ pub fn Slice1Router::switch_db(self : Slice1Router, new_db : sql::Sql) -> Unit {
         sub.walks.clear()
         sub.last_source = None
         sub.asked = None
+        sub.retained_stamp = None
       }
       None => ()
     }
@@ -195,6 +196,7 @@ pub fn Slice1Router::invalidate_sub_cache_by_id(self : Slice1Router, id : Int64)
       sub.walks.clear()
       sub.last_source = None
       sub.asked = None
+      sub.retained_stamp = None
     }
     None => ()
   }
@@ -214,6 +216,7 @@ pub fn Slice1Router::invalidate_sub_cache_where(self : Slice1Router, pred : (Top
         sub.walks.clear()
         sub.last_source = None
         sub.asked = None
+        sub.retained_stamp = None
       }
       None => ()
     }

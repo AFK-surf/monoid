@@ -16,8 +16,9 @@
 //   assignment picks of its pool by how busy each is) may be as they were: the page made again after says what
 //   changed. A station forgotten lets go of every page kept of its workspace (`refresh_forgotten_stations`).
 //
-// The stamp is read with the page it is of, in one read (`new_chat_read_once`): the workspace's record parsed once,
-// each station's overview read once.
+// The stamp is read with the page it is of, in one read (`new_chat_read_once`): the workspace's record parsed once
+// for both through `workspace_doc` (`evaluate_new_chat_topic` reads it once more of its own, to know whether it is held
+// yet), each station's overview read once.
 //
 // What the stamp reads of the station a chat starts on is what `choose_new_chat` reads to say `blocked`, `problem`
 // and `waiting`, and only that: whether its profiles are read, each one's being on and open to the workspace, the
@@ -40,8 +41,9 @@ fn ClientCore::install_new_chat_retained(self : ClientCore) -> Unit {
   ))
 }
 
-/// `read` as one read of what the page is made of: the workspace's record parsed once (`workspace_docs_while`), each
-/// station's overview read once (`with_overview_read_scope`), however often the page and its stamp ask them.
+/// `read` as one read of what the page is made of: the workspace's record parsed once for whatever reads it through
+/// `workspace_doc` (`workspace_docs_while`), each station's overview read once (`with_overview_read_scope`), however
+/// often the page and its stamp ask them.
 fn ClientCore::new_chat_read_once[T](self : ClientCore, read : () -> T) -> T {
   self.workspace_docs_while(fn() -> T { self.with_overview_read_scope(read) })
 }
@@ -147,6 +149,14 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
   }
   chosen.push(base_codec::json_bool(auto))
   chosen.push(base_codec::json_arr(pool))
+  // (where none kept is listed and none is assigned: the station it starts on is the first up, `choose_new_chat`'s
+  // `online[0]`, or none, which another coming up moves)
+  if !auto && kept != id {
+    let up = online()
+    chosen.push(if up.length() > 0 { or_null(present::cj_get(up[0], "id")) } else { base_codec::Json::Null })
+  }
+  // (the words `problem` is said in)
+  chosen.push(base_codec::json_str(self.lang))
   // what keeps a chat from starting there (`choose_new_chat`'s `blocked`, `problem`, `waiting`), and the workspace's
   // stations as listed: one taken off it is never answered from what was kept of it
   let mut joined = false
