@@ -1565,11 +1565,10 @@ let composer_move_flight : view::Flight = motion::flight_scaled(fn(far) { if far
 // origin: composer_node.mbt:60:1:74:93
 let composer_departed : signals::Ref[Option[(Bool, (Double, Double, Double, Double))]] = signals::ref_new(Option::None)
 
+let composer_badge_layer : view::Lent[view::View] = view::Lent::new()
+
 // origin: composer_node.mbt:240:1:107:119
 let composer_floats_drop_lent : view::Lent[(signals::Ref[(view::View, Double) -> Double], signals::Signal[Int])] = view::Lent::new()
-
-// origin: composer_node.mbt:676:1:35:35
-let composer_seam_fade : Double = 52.0
 
 // origin: composer_node.mbt:680:1:39:39
 let composer_backdrop_over : Double = 16.0
