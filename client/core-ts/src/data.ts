@@ -4273,6 +4273,11 @@ export class Data {
     return this.of(station)?.threadIds(station, first, older) ?? [];
   }
 
+  /// Batch summary of `ids`'s `thread.last` and held `entry` span, preserving input order (`sessions-threads.ts` `entriesFillBatch`).
+  entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number }[] {
+    return this.of(station)?.entriesFillBatch(station, ids) ?? [];
+  }
+
   /// Of those, the ones the device has yet to bring the latest of (db/sessions-threads.ts `threadsBehind`).
   threadsBehind(station: string, first: number): number[] {
     return this.of(station)?.threadsBehind(station, first) ?? [];
@@ -4405,6 +4410,11 @@ export class Data {
   logSpan(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null {
     this.#readQuery({ topic: "$log", table, station, id });
     return this.of(station)?.logSpan(table, station, id) ?? null;
+  }
+
+  /// Seed the cached log span from a batched read when uncached (`logs.ts` `primeLogSpan`).
+  primeLogSpan(table: LogTable, station: string, id: string, span: { min: number; max: number; count: number } | null): void {
+    this.of(station)?.primeLogSpan(table, station, id, span);
   }
 
   logCount(table: LogTable, station: string, id: string, from: number, to: number): number {
