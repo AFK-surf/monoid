@@ -1,7 +1,8 @@
-// station_store `fresh_schema.pion`: this package's test processes give a fresh store a copy of what the steps made of
-// an earlier one in the process (the `let` below, run as each test binary starts). The store given must be the store
-// the steps make, read here as a whole: every object of `sqlite_master` in order, each table's columns (`table_xinfo`:
-// type, NOT NULL, default, key), every row with its rowid, `user_version` and the file's own settings.
+// station_store `fresh_schema.pion`: this package's test processes give a fresh store a copy of what the steps made in
+// a private `:memory:` template (the `let` below, run as each test binary starts). The store given must be the store
+// the steps make, read here as a whole: every non-`sqlite_%` object of `sqlite_master` with SQL in order, each table's
+// columns (`table_xinfo`: type, NOT NULL, default, key), every row with its rowid, `user_version` and the file's own
+// settings (`page_size`, `auto_vacuum`, `encoding`, `journal_mode`, `application_id`).
 
 import "base_codec"
 import "sql_db"
@@ -46,7 +47,7 @@ fn fsp_ident(name : String) -> String {
 /// The store as it is.
 fn fsp_dump(db : sql_db::Db) -> String {
   let sb = StringBuilder::new()
-  for pragma in ["page_size", "auto_vacuum", "encoding", "journal_mode"] {
+  for pragma in ["page_size", "auto_vacuum", "encoding", "journal_mode", "application_id"] {
     match db.all_rows("PRAGMA " + pragma, []) {
       Ok(rows) => {
         for r in rows {
@@ -114,7 +115,7 @@ fn fsp_init(db : sql_db::Db, now_ms : Int64) -> Int {
 }
 
 /// Statements `init_schema` ran when it gave a fresh store what was kept (a handful), and when it ran the steps (some
-/// 425 today, more where it then kept what they made).
+/// 425 today).
 fn fsp_given(statements : Int) -> Bool {
   statements < 40
 }
@@ -157,30 +158,46 @@ fn fsp_first(db : sql_db::Db, kind : String) -> String {
 }
 
 test "fresh schema: a store given what the steps made is the store the steps make, for each now_ms" {
-  // (now_ms no other test opens a store with, so the first of each runs the steps here)
+  // (now_ms no other test opens a store with)
   let first_ms = 1796955000001L
   let second_ms = 1796955000002L
-  let (a, a_path) = fsp_open("steps-a")
-  let by_steps = fsp_init(a, first_ms)
-  let (b, b_path) = fsp_open("given-b")
-  let by_given = fsp_init(b, first_ms)
-  fsp_assert(fsp_given(by_given) && fsp_by_steps(by_steps), "the second fresh store was given the first's (" + by_given.to_string() + " statements, the steps " + by_steps.to_string() + ")")
-  let dump_a = fsp_dump(a)
-  fsp_assert(dump_a == fsp_dump(b), "a store given what the steps made reads as one the steps made")
-  fsp_assert(dump_a.contains("table usage_15m_meta") && dump_a.contains(first_ms.to_string()), "the steps seed rows with now_ms")
+  // Reference store built directly by the migration steps (empty DB stamped 5 skips the backup cache and ends at v13).
+  let (ref_a, ref_a_path) = fsp_open("ref-a")
+  fsp_assert(ref_a.exec("PRAGMA user_version = 5").is_ok(), "stamp ref_a")
+  let ref_a_steps = fsp_init(ref_a, first_ms)
+  fsp_assert(fsp_by_steps(ref_a_steps), "reference store ran the steps (" + ref_a_steps.to_string() + " statements)")
+  let dump_ref_a = fsp_dump(ref_a)
 
-  // Another now_ms in the same process: the steps again, and its own store given after.
-  let (c, c_path) = fsp_open("steps-c")
-  let c_steps = fsp_init(c, second_ms)
-  fsp_assert(fsp_by_steps(c_steps), "a new now_ms runs the steps (" + c_steps.to_string() + " statements)")
-  let (d, d_path) = fsp_open("given-d")
+  // Cold miss builds a private `:memory:` template and copies it into `a`; warm hit copies the template into `b`.
+  let (a, a_path) = fsp_open("cold-a")
+  let a_given = fsp_init(a, first_ms)
+  let (b, b_path) = fsp_open("warm-b")
+  let b_given = fsp_init(b, first_ms)
+  fsp_assert(fsp_given(a_given) && fsp_given(b_given), "both cold and warm fresh stores were given from the private template (" + a_given.to_string() + ", " + b_given.to_string() + ")")
+  fsp_assert(dump_ref_a == fsp_dump(a), "cold store given from private template reads as one the steps made")
+  fsp_assert(dump_ref_a == fsp_dump(b), "warm store given from private template reads as one the steps made")
+  fsp_assert(dump_ref_a.contains("table usage_15m_meta") && dump_ref_a.contains(first_ms.to_string()), "the steps seed rows with now_ms")
+
+  // Another now_ms in the same process gets its own private template.
+  let (ref_c, ref_c_path) = fsp_open("ref-c")
+  fsp_assert(ref_c.exec("PRAGMA user_version = 5").is_ok(), "stamp ref_c")
+  let ref_c_steps = fsp_init(ref_c, second_ms)
+  fsp_assert(fsp_by_steps(ref_c_steps), "reference store for second_ms ran the steps")
+  let dump_ref_c = fsp_dump(ref_c)
+
+  let (c, c_path) = fsp_open("cold-c")
+  let c_given = fsp_init(c, second_ms)
+  let (d, d_path) = fsp_open("warm-d")
   let d_given = fsp_init(d, second_ms)
-  fsp_assert(fsp_given(d_given), "the second store of that now_ms was given (" + d_given.to_string() + " statements)")
-  let dump_c = fsp_dump(c)
-  fsp_assert(dump_c == fsp_dump(d), "the store given for the second now_ms reads as its steps made it")
-  fsp_assert(dump_c != dump_a, "the two now_ms seed different rows")
+  fsp_assert(fsp_given(c_given) && fsp_given(d_given), "second_ms stores were given from the private template")
+  fsp_assert(dump_ref_c == fsp_dump(c), "cold store for second_ms reads as its steps made it")
+  fsp_assert(dump_ref_c == fsp_dump(d), "warm store for second_ms reads as its steps made it")
+  fsp_assert(dump_ref_c != dump_ref_a, "the two now_ms seed different rows")
+
+  fsp_close(ref_a, ref_a_path)
   fsp_close(a, a_path)
   fsp_close(b, b_path)
+  fsp_close(ref_c, ref_c_path)
   fsp_close(c, c_path)
   fsp_close(d, d_path)
 }
@@ -198,6 +215,7 @@ test "fresh schema: the comparison sees each kind of difference a store given co
     ("a column dropped", "ALTER TABLE sessions DROP COLUMN shown_at"),
     ("a column added", "ALTER TABLE sessions ADD COLUMN fsp_extra TEXT"),
     ("another user_version", "PRAGMA user_version = 12"),
+    ("another application_id", "PRAGMA application_id = 42"),
     ("a seeded row left out", "DELETE FROM usage_15m_meta"),
     ("a seeded row changed", "UPDATE session_work_from SET at = at + 1"),
   ]
@@ -208,13 +226,13 @@ test "fresh schema: the comparison sees each kind of difference a store given co
   fsp_close(a, a_path)
 }
 
-test "fresh schema: a store that is not empty, or stamped 1..12, is never given one" {
+test "fresh schema: a store that is not empty, stamped 1..12, application_id != 0, or query_only is never given one" {
   let now_ms = 1796955000004L
-  let (a, a_path) = fsp_open("steps")
-  let by_steps = fsp_init(a, now_ms)
-  fsp_assert(fsp_by_steps(by_steps), "the first store of a now_ms runs the steps (" + by_steps.to_string() + " statements)")
+  let (a, a_path) = fsp_open("warm")
+  let _ = fsp_init(a, now_ms)
   let expected = fsp_dump(a)
   fsp_close(a, a_path)
+
   // An empty file stamped 5 (the fresh branch too): the steps, never what was kept.
   let (b, b_path) = fsp_open("stamped")
   fsp_assert(b.exec("PRAGMA user_version = 5").is_ok(), "stamp 5")
@@ -222,6 +240,7 @@ test "fresh schema: a store that is not empty, or stamped 1..12, is never given 
   fsp_assert(fsp_by_steps(b_ran), "an empty store stamped 5 runs the steps (" + b_ran.to_string() + " statements)")
   fsp_assert(fsp_dump(b) == expected, "and is made what the steps make")
   fsp_close(b, b_path)
+
   // A view and nothing else (no table: the fresh branch): the steps, which leave it be.
   let (c, c_path) = fsp_open("view")
   fsp_assert(c.exec("CREATE VIEW only_view AS SELECT 1 AS one").is_ok(), "view")
@@ -229,12 +248,43 @@ test "fresh schema: a store that is not empty, or stamped 1..12, is never given 
   fsp_assert(fsp_by_steps(c_ran), "a store holding a view runs the steps (" + c_ran.to_string() + " statements)")
   fsp_assert(c.has_schema("view", "only_view").unwrap_or(false), "and keeps its view")
   fsp_close(c, c_path)
-  // Nor is what the steps made of either kept: a fresh store after them is given the empty one's.
-  let (e, e_path) = fsp_open("after")
-  let e_ran = fsp_init(e, now_ms)
-  fsp_assert(fsp_given(e_ran), "a fresh store after them was given (" + e_ran.to_string() + " statements)")
-  fsp_assert(fsp_dump(e) == expected, "the empty store's, not the stamped or viewed one's")
-  fsp_close(e, e_path)
+
+  // A legal view whose name matches unescaped `sqlite_%` (e.g. `sqliteXkeep`): never treated as empty, and visible in `schema_statements`.
+  let (sx, sx_path) = fsp_open("sqlitex")
+  fsp_assert(sx.exec("CREATE VIEW sqliteXkeep AS SELECT 1 AS one").is_ok(), "sqliteXkeep view")
+  let sx_ran = fsp_init(sx, now_ms)
+  fsp_assert(fsp_by_steps(sx_ran), "a store holding sqliteXkeep runs the steps (" + sx_ran.to_string() + " statements)")
+  fsp_assert(sx.has_schema("view", "sqliteXkeep").unwrap_or(false), "and keeps sqliteXkeep")
+  let sx_stmts = sx.schema_statements().unwrap_or([])
+  let mut saw_sx = false
+  for i in 0..<sx_stmts.length() {
+    if sx_stmts[i].1 == "sqliteXkeep" {
+      saw_sx = true
+    }
+  }
+  fsp_assert(saw_sx, "schema_statements includes sqliteXkeep")
+  fsp_close(sx, sx_path)
+
+  // An empty store with application_id != 0: runs the steps and preserves application_id.
+  let (app, app_path) = fsp_open("appid")
+  fsp_assert(app.exec("PRAGMA application_id = 42").is_ok(), "application_id 42")
+  let app_ran = fsp_init(app, now_ms)
+  fsp_assert(fsp_by_steps(app_ran), "a store with application_id=42 runs the steps (" + app_ran.to_string() + " statements)")
+  fsp_assert(fsp_dump(app).contains("application_id 42\n"), "and keeps its application_id")
+  fsp_close(app, app_path)
+
+  // `PRAGMA query_only = ON` must fail with SQLITE_READONLY (8) on both warm and cold keys, leaving the DB empty.
+  for qo_ms in [now_ms, 1796955000009L] {
+    let (qo, qo_path) = fsp_open("query-only")
+    fsp_assert(qo.exec("PRAGMA query_only = ON").is_ok(), "query_only ON")
+    match station_store::init_schema(qo, now_ms=qo_ms) {
+      Ok(_) => panic("query_only=ON must fail init_schema for now_ms=" + qo_ms.to_string())
+      Err(e) => fsp_assert(e.code == 8, "query_only=ON expected SQLITE_READONLY (8), got " + e.code.to_string() + ": " + e.message)
+    }
+    fsp_assert(qo.schema_statements().unwrap_or([]).length() == 0, "query_only=ON left DB empty")
+    fsp_close(qo, qo_path)
+  }
+
   // Another page size (a file setting a copy would carry over): the steps, keeping its own.
   let (p, p_path) = fsp_open("page")
   fsp_assert(p.exec("PRAGMA page_size = 8192").is_ok(), "page size")
@@ -242,12 +292,67 @@ test "fresh schema: a store that is not empty, or stamped 1..12, is never given 
   fsp_assert(fsp_by_steps(p_ran), "a store of another page size runs the steps (" + p_ran.to_string() + " statements)")
   fsp_assert(fsp_dump(p).contains("page_size 8192\n"), "and keeps its page size")
   fsp_close(p, p_path)
+
   // A store with a table is no fresh one: the idempotent steps of an existing store, as before.
   let (d, d_path) = fsp_open("table")
   fsp_assert(d.exec("CREATE TABLE odd (x INTEGER)").is_ok(), "table")
   fsp_assert(station_store::init_schema(d, now_ms=now_ms).is_err(), "a v0 store with tables is refused as before")
   fsp_assert(!d.has_schema("table", "sessions").unwrap_or(true), "and given nothing")
   fsp_close(d, d_path)
+}
+
+test "fresh schema: backup_from clears cached prepared statements and refuses stepping cursors" {
+  let (dst, dst_path) = fsp_open("stmt-dst")
+  let (src, src_path) = fsp_open("stmt-src")
+  fsp_assert(dst.exec("CREATE TABLE t (a INT); INSERT INTO t VALUES (1);").is_ok(), "setup dst")
+  fsp_assert(src.exec("CREATE TABLE t (a INT, b INT); INSERT INTO t VALUES (10, 20);").is_ok(), "setup src")
+
+  // Populate dst's prepared statement cache with 1-column `SELECT * FROM t`.
+  let before = match dst.all("SELECT * FROM t", []) {
+    Ok(r) => r
+    Err(e) => panic("before all: " + e.message)
+  }
+  fsp_assert(before.length() == 1 && dst.kept_len() > 0, "statement cached on dst")
+
+  // Refused while a streaming cursor is stepping on dst.
+  let mut cursor_refused = false
+  let _ = dst.each_row("SELECT a FROM t", [], fn(_c : sql_db::RowCursor) -> Unit {
+    match dst.backup_from(src) {
+      Err(e) if e.code == 21 => cursor_refused = true
+      _ => ()
+    }
+  })
+  fsp_assert(cursor_refused, "backup_from refused while cursor is stepping")
+
+  // Backup replaces schema; cached statements are cleared so `SELECT * FROM t` re-prepares with both columns.
+  match dst.backup_from(src) {
+    Ok(_) => ()
+    Err(e) => panic("backup_from: " + e.message)
+  }
+  fsp_assert(dst.kept_len() == 0, "backup_from cleared statement cache")
+  let after = match dst.all("SELECT * FROM t", []) {
+    Ok(r) => r
+    Err(e) => panic("after all: " + e.message)
+  }
+  fsp_assert(after.length() == 1, "one row after backup")
+  fsp_assert(
+    sql_db::stringify_json(after[0].get("a").unwrap_or(base_codec::json_null())) == "10" &&
+    sql_db::stringify_json(after[0].get("b").unwrap_or(base_codec::json_null())) == "20",
+    "re-prepared SELECT * decoded both a=10 and b=20",
+  )
+  fsp_close(dst, dst_path)
+  fsp_close(src, src_path)
+}
+
+test "fresh schema: template pool is bounded at 16 entries and closes evicted handles" {
+  let base_ms = 1796955100000L
+  for i in 0..<20 {
+    let (db, path) = fsp_open("cap-" + i.to_string())
+    let _ = fsp_init(db, base_ms + i.to_int64())
+    fsp_close(db, path)
+  }
+  let kept = station_store::fresh_schema_kept_count()
+  fsp_assert(kept > 0 && kept <= 16, "template pool bounded at 16, got " + kept.to_string())
 }
 
 /// Every `.pion` file of a package's sources under `dir` (not a `*_test.pion` one, nor a test program's under a

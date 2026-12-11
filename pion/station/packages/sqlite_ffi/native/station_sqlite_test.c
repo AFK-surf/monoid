@@ -32,6 +32,7 @@ struct sqlite3 {
     int (*busy)(void *, int);
     void *busy_arg;
     int cache_misses;
+    int errcode;
 };
 
 struct sqlite3_stmt {
@@ -155,6 +156,10 @@ int sqlite3_exec(sqlite3 *db, const char *sql, void *callback, void *arg, char *
         return 21;
     }
     return 0;
+}
+
+int sqlite3_errcode(sqlite3 *db) {
+    return db != NULL ? db->errcode : 0;
 }
 
 const char *sqlite3_errmsg(sqlite3 *db) {
@@ -965,7 +970,11 @@ int main(void) {
         REQUIRE(stq_backup(dst, dst) == 21);
         REQUIRE(stq_backup(0, src) == 21 && stq_backup(dst, -1) == 21);
         dst_conn->autocommit = 0; // a transaction open on dst: refused at init
+        dst_conn->errcode = 0;
         REQUIRE(stq_backup(dst, src) == 1);
+        dst_conn->errcode = 8; // SQLITE_READONLY: exact errcode preserved
+        REQUIRE(stq_backup(dst, src) == 8);
+        dst_conn->errcode = 0;
         dst_conn->autocommit = 1;
         src_conn->autocommit = 0; // src writing: the step's code, not finish's
         REQUIRE(stq_backup(dst, src) == 5 && g_backups_done == 1);

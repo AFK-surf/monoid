@@ -51,6 +51,7 @@ extern int sqlite3_close_v2(sqlite3 *db);
 extern int sqlite3_busy_timeout(sqlite3 *db, int ms);
 extern int sqlite3_exec(sqlite3 *db, const char *sql, void *callback, void *arg, char **errmsg);
 extern const char *sqlite3_errmsg(sqlite3 *db);
+extern int sqlite3_errcode(sqlite3 *db);
 extern const char *sqlite3_errstr(int rc);
 extern int sqlite3_changes(sqlite3 *db);
 extern int64_t sqlite3_total_changes64(sqlite3 *db);
@@ -1187,7 +1188,8 @@ int32_t stq_backup(int64_t dst_h, int64_t src_h) {
     }
     sqlite3_backup *b = sqlite3_backup_init(dst, "main", src, "main");
     if (b == NULL) {
-        return 1; // SQLITE_ERROR, its words `dst`'s errmsg
+        int err = sqlite3_errcode(dst);
+        return (int32_t)(err != 0 ? err : 1);
     }
     int rc = sqlite3_backup_step(b, -1);
     int done = sqlite3_backup_finish(b);

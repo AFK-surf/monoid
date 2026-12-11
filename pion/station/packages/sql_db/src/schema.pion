@@ -223,7 +223,7 @@ pub fn Db::sqlite_master_sql(self : Db, kind : String, name : String) -> Result[
 /// Read as it is now, never kept.
 pub fn Db::schema_statements(self : Db) -> Result[Array[(String, String, String)], SqlError] {
   let rows = self.all_rows(
-    "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY rowid",
+    "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY rowid",
     [],
   )?
   let out : Array[(String, String, String)] = []
