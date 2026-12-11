@@ -282,3 +282,25 @@ test "R2-G1: held staged file flows into composer without reading bytes and rele
     panic("expected composer.add with hostFile=12 size=33554432, got len=" + added_held.length().to_string())
   }
 }
+
+///|
+test "a new phone share sheet starts with an empty search" {
+  let t = share_tester("home")
+  t.share_in("First share")
+  t.draw()
+  sheet_rested(t, "sf-present")
+  share_in.searching.set(true)
+  share_in.find.set("previous recipient")
+  share_in.query.set("previous recipient")
+  lower_sheet()
+  t.frame()
+  sheet_rested(t, "sf-present")
+  t.frame()
+  if share_in.shared.get() is Some(_) { panic("the first share sheet must close") }
+
+  t.share_in("Second share")
+  t.draw()
+  sheet_rested(t, "sf-present")
+  if !share_in.raised.get() { panic("the new share sheet must open") }
+  if share_in.query.get() != "" { panic("a new share must not reuse the previous recipient search") }
+}
