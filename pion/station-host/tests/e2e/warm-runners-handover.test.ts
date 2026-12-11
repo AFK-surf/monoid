@@ -50,8 +50,8 @@ async function act(runtime, url, token, text, live = () => true) {
   if (!live()) return false;
   const to = thread(text) || lastTo;
   lastTo = to;
-  // (the chat named by its first post, so no turn of the station's asks for a title)
-  await call(url, token, "chat_post", { to, text: runtime + " " + name + " pid=" + process.pid, ...(name === "first" ? { title: "Warm " + runtime } : {}) });
+  // (the chat named by its first or seed-* post, so no async nameUntitled turn runs between settled() and lastTurn())
+  await call(url, token, "chat_post", { to, text: runtime + " " + name + " pid=" + process.pid, ...((name === "first" || name.startsWith("seed-")) ? { title: "Warm " + runtime } : {}) });
   await call(url, token, "chat_state", { kind: "all_done", done: "the turn of " + name + " ran and its answer was posted in the thread, as the test asked" });
   log(runtime, "done " + name + " pid=" + process.pid);
   return true;
