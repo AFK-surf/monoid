@@ -977,15 +977,15 @@ trait ReaderLit {
 
 ///|
 impl ReaderLit for headless::Button {
-  fn lit(s : headless::Button) -> Bool {
-    s.focus_shown() || s.hovered() || s.pressed()
+  fn lit(self : headless::Button) -> Bool {
+    self.focus_shown() || self.hovered() || self.pressed()
   }
 }
 
 ///|
 impl ReaderLit for headless::Toggle {
-  fn lit(s : headless::Toggle) -> Bool {
-    s.focus_shown() || s.hovered() || s.pressed()
+  fn lit(self : headless::Toggle) -> Bool {
+    self.focus_shown() || self.hovered() || self.pressed()
   }
 }
 
