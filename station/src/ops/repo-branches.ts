@@ -171,7 +171,7 @@ export function isProcessFile(relPath: string): boolean {
   return PROCESS_FILE_RE.test(base);
 }
 
-export type RepoGitRun = (dir: string, args: string[], timeoutMs?: number, background?: boolean) => Promise<{ ok: boolean; stdout: string; stderr?: string }>;
+export type RepoGitRun = (dir: string, args: string[], timeoutMs?: number, background?: boolean, input?: string) => Promise<{ ok: boolean; stdout: string; stderr?: string }>;
 
 /// How long git is given to end on SIGTERM past its deadline (removing its temporary packs) before SIGKILL.
 const REPO_GIT_TERM_GRACE_MS = 10_000;
@@ -193,12 +193,17 @@ function summarizeGitError(stderr?: string): string {
 /// deadline: `gc` starts `repack` and `pack-objects`, which a kill of git alone leaves running (holding its stdout, so
 /// it would not even be heard to close). git looks no higher than `dir` (`GIT_CEILING_DIRECTORIES` its parent, made
 /// absolute: git ignores a relative one): a clone whose `.git` is broken would otherwise be read as the repository holding
-/// the data directory, and pruned.
-export const runRepoGit: RepoGitRun = (dir, args, timeoutMs = REPO_GIT_TIMEOUT_MS, background = false) =>
+/// the data directory, and pruned. `input`, if any, is its standard input.
+export const runRepoGit: RepoGitRun = (dir, args, timeoutMs = REPO_GIT_TIMEOUT_MS, background = false, input) =>
   new Promise((resolve) => {
     const env = { ...startEnv(), GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -oBatchMode=yes -oStrictHostKeyChecking=accept-new", GIT_CEILING_DIRECTORIES: dirname(absolute(dir)) };
     const [program, argv] = background ? platform.backgrounded("git", ["-C", dir, ...args]) : ["git", ["-C", dir, ...args]];
-    const child = startCommand(program, argv, { env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = startCommand(program, argv, { env, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+    if (input !== undefined) {
+      // (a git that ends before reading it all: its exit says how it went)
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(input);
+    }
     let stdout = "";
     let stderr = "";
     let late = false;
@@ -538,32 +543,205 @@ async function ensureSharedCloneConfigAndTempPacks(
   }
 }
 
-async function runSharedCloneGcIfNeeded(
-  repoName: string,
+/// The memory a repack the station runs may take, given on its command line: `pack-objects` maps every pack it reads,
+/// and one of a clone of 2,474 packs and 57k loose objects went past 2 GB within a minute without these (0.7 GB with them).
+export const REPACK_MEMORY_ARGS = ["-c", "pack.threads=1", "-c", "pack.windowMemory=64m", "-c", "core.packedGitWindowSize=16m", "-c", "core.packedGitLimit=256m", "-c", "core.deltaBaseCacheLimit=32m", "-c", "repack.writeBitmaps=false"] as const;
+/// A clone failing its maintenance this many times in a row is told as an error, then once a day at most.
+export const REPO_GC_FAILURES_TOLD = 3;
+
+/// A shared clone whose maintenance keeps failing, kept in `upkeep-state.json` across restarts (`repoGcFailures`, by
+/// clone path): how many times in a row, since when, the last error, and when it was last told as an error.
+export type RepoGcFailure = { count: number; firstAt: number; error: string; errorAt: number | null };
+
+/// Loose objects as git's `gc --auto` estimates them: those in `objects/17`, times 256.
+async function looseEstimated(repoPath: string): Promise<number> {
+  const names = await readdir(join(repoPath, ".git", "objects", "17")).catch(() => [] as string[]);
+  return names.filter((n) => /^[0-9a-f]{38}$/.test(n)).length * 256;
+}
+
+/// A partial clone (a promisor remote) lacks objects on purpose: only the roll-up is run on it.
+async function isPartialClone(repoPath: string, git: RepoGitRun): Promise<boolean> {
+  const got = await git(repoPath, ["config", "--local", "--get-regexp", "^(remote\\..*\\.promisor|extensions\\.partialclone)$"]);
+  if (!got.ok) return false;
+  return got.stdout.split(/\r?\n/).some((l) => {
+    const [key = "", value = ""] = l.trim().split(/\s+/, 2);
+    return key.toLowerCase() === "extensions.partialclone" ? value !== "" : key !== "" && value.toLowerCase() === "true";
+  });
+}
+
+/// The first git whose `pack-objects` takes `--stdin-packs`, which the roll-up needs.
+const STDIN_PACKS_GIT = "2.32";
+/// What a pack is made of on disk, its index first: git no longer reads a pack once its index is gone.
+const PACK_EXTS = [".idx", ".pack", ".rev", ".bitmap", ".promisor", ".mtimes"] as const;
+
+/// The packs a roll-up may take, read once as it starts (a pack a fetch or a lazy fetch adds meanwhile is not touched):
+/// those with both `.pack` and `.idx`, no `.keep` and not cruft (`.mtimes`), promisor ones (`.promisor`) apart.
+async function packsToRollUp(packDir: string): Promise<{ promisor: string[]; other: string[] }> {
+  const names = new Set(await readdir(packDir).catch(() => [] as string[]));
+  const promisor: string[] = [];
+  const other: string[] = [];
+  for (const name of [...names].sort()) {
+    const m = /^(pack-[0-9a-f]+)\.pack$/.exec(name);
+    if (m === null) continue;
+    const base = m[1]!;
+    if (!names.has(`${base}.idx`) || names.has(`${base}.keep`) || names.has(`${base}.mtimes`)) continue;
+    (names.has(`${base}.promisor`) ? promisor : other).push(base);
+  }
+  return { promisor, other };
+}
+
+/// Whether the clone holds any loose object.
+async function hasLoose(repoPath: string): Promise<boolean> {
+  const objects = join(repoPath, ".git", "objects");
+  for (const dir of await readdir(objects).catch(() => [] as string[])) {
+    if (!/^[0-9a-f]{2}$/.test(dir)) continue;
+    if ((await readdir(join(objects, dir)).catch(() => [] as string[])).some((n) => /^[0-9a-f]{38,62}$/.test(n))) return true;
+  }
+  return false;
+}
+
+const nonEmptyFile = (path: string) => stat(path).then((st) => st.isFile() && st.size > 0, () => false);
+
+/// Removes a pack a roll-up has in another, as git's `repack -d` does (builtin/repack.c `remove_redundant_pack`): a
+/// multi-pack-index naming it goes first (midx.c `clear_midx_file`: the index, its `.bitmap` and `.rev`, an incremental
+/// chain). Not reading which packs one names, the station removes it whenever it removes a pack: git reads the packs
+/// without it. Whether all of the pack went (one left, being in use, is a duplicate the next roll-up takes again).
+async function removePack(packDir: string, base: string, remove: (path: string) => Promise<boolean>): Promise<boolean> {
+  for (const name of await readdir(packDir).catch(() => [] as string[])) {
+    if (name === "multi-pack-index" || /^multi-pack-index-[0-9a-f]+\.(bitmap|rev)$/.test(name)) await remove(join(packDir, name));
+    if (name === "multi-pack-index.d") await rm(join(packDir, name), { recursive: true, force: true }).catch(() => undefined);
+  }
+  // (its index first: a pack whose index stays is left whole, a duplicate)
+  if (!(await remove(join(packDir, `${base}.idx`)))) return false;
+  let all = true;
+  for (const ext of PACK_EXTS.slice(1)) if (!(await remove(join(packDir, base + ext)))) all = false;
+  return all;
+}
+
+const removeFile = (path: string) => rm(path, { force: true }).then(() => true, () => false);
+
+/// Rolls a clone's packs up, walking nothing and deleting no object: the promisor packs into one promisor pack, the
+/// others with the loose objects into one more (`pack-objects --stdin-packs [--unpacked]`, as git's geometric repack
+/// does, which git before 2.53 refuses in a partial clone), then `prune-packed`. In a partial clone git's own gc
+/// (`repack --cruft` with `--exclude-promisor-objects`) was seen to delete objects still reached from refs and worktree
+/// indexes, then fail on them every round after, so a partial clone gets only this; a whole clone gets it after its gc
+/// fails. Every promisor object stays in a promisor pack throughout: a group's packs go only once its new pack and index
+/// are written and marked, and never the new one where it bears an old one's name; a step failing removes nothing more.
+/// Failed, or the clone still past the pack limit (a pack in use not removed), is told as its gc failing would be.
+export async function rollUpPacks(
   repoPath: string,
+  git: RepoGitRun,
+  timeoutMs: number,
+  remove: (path: string) => Promise<boolean> = removeFile,
+): Promise<{ ok: boolean; stderr?: string }> {
+  const packDir = join(repoPath, ".git", "objects", "pack");
+  const taken = await packsToRollUp(packDir);
+  const loose = await hasLoose(repoPath);
+  let failed: string | null = null;
+  for (const [promisor, packs] of [[true, taken.promisor], [false, taken.other]] as const) {
+    if (packs.length < 2 && (promisor || !loose)) continue;
+    const made = await git(
+      repoPath,
+      [...REPACK_MEMORY_ARGS, "pack-objects", "--stdin-packs", ...(promisor ? [] : ["--unpacked"]), "--local", "--delta-base-offset", "--non-empty", "--quiet", join(packDir, "pack")],
+      timeoutMs,
+      true,
+      packs.map((b) => `${b}.pack\n`).join(""),
+    );
+    const name = made.stdout.trim().split(/\s+/).pop() ?? "";
+    if (!made.ok || !/^[0-9a-f]{40,64}$/.test(name)) {
+      const refused = /stdin-packs/.test(made.stderr ?? "") && /unknown option|usage:/.test(made.stderr ?? "");
+      failed = refused ? `fatal: pack-objects takes no --stdin-packs: git ${STDIN_PACKS_GIT} or newer is needed` : (made.stderr || "fatal: pack-objects made no pack");
+      break;
+    }
+    const base = `pack-${name}`;
+    if (!(await nonEmptyFile(join(packDir, `${base}.pack`))) || !(await nonEmptyFile(join(packDir, `${base}.idx`)))) {
+      failed = "fatal: pack-objects left no whole pack";
+      break;
+    }
+    if (promisor && !(await writeFile(join(packDir, `${base}.promisor`), "").then(() => true, () => false))) {
+      failed = "fatal: could not mark the rolled-up pack a promisor pack";
+      break;
+    }
+    for (const old of packs) if (old !== base) await removePack(packDir, old, remove);
+  }
+  if (failed === null) {
+    const pruned = await git(repoPath, ["prune-packed", "--quiet"], timeoutMs, true);
+    if (!pruned.ok) failed = pruned.stderr || "fatal: prune-packed failed";
+  }
+  if (failed === null) {
+    const left = await packsCounted(repoPath);
+    if (left > GC_PACKS_MOST) failed = `fatal: still ${left} packs after rolling them up`;
+  }
+  return failed === null ? { ok: true } : { ok: false, stderr: failed };
+}
+
+/// Keeps one clone's objects in bounds when past git's limits (`daily`: a whole clone's `gc --auto` checks them
+/// itself). A clone whose maintenance failed (`failures`) is tried again only on the daily round; a whole one past the
+/// limits is meanwhile kept by the roll-up (`rollUpPacks`). Whether it ran, and whether it succeeded (`failures` updated).
+async function keepCloneObjects(
+  clone: DiscoveredClone,
   daily: boolean,
   git: RepoGitRun,
   timeoutMs: number,
+  now: number,
+  failures: Map<string, RepoGcFailure> | undefined,
 ): Promise<{ ran: boolean; ok: boolean }> {
-  if (!daily && (await packsCounted(repoPath)) <= GC_PACKS_MOST) return { ran: false, ok: true };
-  const gc = await git(
-    repoPath,
-    ["-c", `gc.auto=${GC_LOOSE_MOST}`, "-c", `gc.autoPackLimit=${GC_PACKS_MOST}`, "-c", "gc.autoDetach=false", "-c", "maintenance.auto=false", "-c", "repack.writeBitmaps=false", "gc", "--auto", "--quiet"],
-    timeoutMs,
-    true,
-  );
-  if (!gc.ok) {
-    const error = summarizeGitError(gc.stderr);
-    log.warn("upkeep", "git gc --auto failed in shared clone", error ? { repo: repoName, error } : { repo: repoName });
+  const packs = await packsCounted(clone.path);
+  const loose = await looseEstimated(clone.path);
+  const over = packs > GC_PACKS_MOST || loose > GC_LOOSE_MOST;
+  const partial = await isPartialClone(clone.path, git);
+  const failing = failures?.has(clone.path) ?? false;
+  if (!over && (partial || !daily)) return { ran: false, ok: true };
+  if (failing && !daily) {
+    if (partial || !over) return { ran: false, ok: false };
+    const kept = await rollUpPacks(clone.path, git, timeoutMs);
+    return { ran: true, ok: kept.ok };
   }
-  return { ran: true, ok: gc.ok };
+  let done: { ok: boolean; stderr?: string };
+  let what: string;
+  if (partial) {
+    done = await rollUpPacks(clone.path, git, timeoutMs);
+    what = "rolling up the packs failed in shared clone";
+  } else {
+    done = await git(
+      clone.path,
+      ["-c", `gc.auto=${GC_LOOSE_MOST}`, "-c", `gc.autoPackLimit=${GC_PACKS_MOST}`, "-c", "gc.autoDetach=false", "-c", "maintenance.auto=false", "-c", "repack.writeBitmaps=false", "gc", "--auto", "--quiet"],
+      timeoutMs,
+      true,
+    );
+    what = "git gc --auto failed in shared clone";
+    if (!done.ok) await rollUpPacks(clone.path, git, timeoutMs);
+  }
+  if (done.ok) {
+    if (failures?.delete(clone.path)) log.info("upkeep", "shared clone maintenance succeeded again", { repo: clone.name });
+    return { ran: true, ok: true };
+  }
+  const error = summarizeGitError(done.stderr);
+  const was = failures?.get(clone.path);
+  const failure: RepoGcFailure = { count: (was?.count ?? 0) + 1, firstAt: was?.firstAt ?? now, error, errorAt: was?.errorAt ?? null };
+  if (failure.count < REPO_GC_FAILURES_TOLD) {
+    log.warn("upkeep", what, error ? { repo: clone.name, error } : { repo: clone.name });
+  } else if (failure.errorAt === null || now - failure.errorAt >= DAY) {
+    failure.errorAt = now;
+    log.error("upkeep", "shared clone maintenance keeps failing", {
+      repo: clone.name,
+      failures: failure.count,
+      since: failure.firstAt,
+      packs: (await packsCounted(clone.path)),
+      loose: (await looseEstimated(clone.path)),
+      error,
+    });
+  }
+  failures?.set(clone.path, failure);
+  return { ran: true, ok: false };
 }
 
 /// `keepSharedClonePacks` for every shared clone in `<data>/repos` (up to depth 4):
 /// - Pass 1 configures `SHARED_REPO_CONFIG` and prunes day-old temporary packs across ALL clones first;
-/// - Pass 2 runs `git gc --auto` bounded by `roundBudgetMs` (default `REPO_GC_TIMEOUT_MS` = 30m) with a
-///   round-robin `cursor` and per-clone `dailyPending` tracking so budget-truncated daily rounds resume
-///   without re-running already-finished clones.
+/// - Pass 2 keeps each clone's objects in bounds (`keepCloneObjects`) within `roundBudgetMs` (default
+///   `REPO_GC_TIMEOUT_MS` = 30m) with a round-robin `cursor` and per-clone `dailyPending` tracking so budget-truncated
+///   daily rounds resume without re-running already-finished clones. `failures` (what `Upkeep` keeps in
+///   `upkeep-state.json`) drops clones no longer found.
 export async function keepAllSharedClonePacks(
   data: string,
   options?: {
@@ -571,7 +749,7 @@ export async function keepAllSharedClonePacks(
     dailySeedPending?: { value: boolean };
     dailyPending?: Set<string>;
     now?: number;
-    failed?: Set<string>;
+    failures?: Map<string, RepoGcFailure>;
     clonesActive?: () => boolean;
     git?: RepoGitRun;
     roundBudgetMs?: number;
@@ -582,6 +760,11 @@ export async function keepAllSharedClonePacks(
   if (options?.daily && options.dailySeedPending) options.dailySeedPending.value = true;
   if (options?.clonesActive?.()) return false;
   const clones = await listSharedClones(data);
+  const failures = options?.failures;
+  if (failures) {
+    const found = new Set(clones.map((c) => c.path));
+    for (const path of [...failures.keys()]) if (!found.has(path)) failures.delete(path);
+  }
   if (clones.length === 0) {
     if (options?.dailySeedPending) options.dailySeedPending.value = false;
     options?.dailyPending?.clear();
@@ -608,7 +791,7 @@ export async function keepAllSharedClonePacks(
     await yieldLoop();
   }
 
-  // Pass 2: `git gc --auto` bounded by round wall-clock budget and round-robin cursor.
+  // Pass 2: each clone's objects, bounded by round wall-clock budget and round-robin cursor.
   const roundBudgetMs = options?.roundBudgetMs ?? REPO_GC_TIMEOUT_MS;
   const readClock = options?.elapsedMs ?? (() => wall.now());
   const startWall = readClock();
@@ -620,7 +803,6 @@ export async function keepAllSharedClonePacks(
     const idx = (startIdx + offset) % clones.length;
     const clone = clones[idx]!;
     const cloneDaily = dailyPending ? dailyPending.has(clone.path) : daily;
-    if (!cloneDaily && options?.failed?.has(clone.path)) continue;
     const elapsed = readClock() - startWall;
     const remainingBudget = roundBudgetMs - Math.max(0, elapsed);
     if (gcRanCount > 0 && remainingBudget <= 0) {
@@ -628,11 +810,9 @@ export async function keepAllSharedClonePacks(
       return false;
     }
     const timeoutMs = Math.max(5_000, Math.min(REPO_GC_TIMEOUT_MS, remainingBudget));
-    const { ran, ok } = await runSharedCloneGcIfNeeded(clone.name, clone.path, cloneDaily, git, timeoutMs);
+    const { ran } = await keepCloneObjects(clone, cloneDaily, git, timeoutMs, now, failures);
     if (ran) gcRanCount++;
     dailyPending?.delete(clone.path);
-    if (ok) options?.failed?.delete(clone.path);
-    else options?.failed?.add(clone.path);
     if (options?.cursor) options.cursor.index = (idx + 1) % clones.length;
     await yieldLoop();
   }
@@ -668,19 +848,15 @@ export async function pruneStaleTempPacksIn(repoPath: string, now: number, maxAg
   return gone;
 }
 
-/// Keeps a shared clone's packs in bounds with a gc run by the station, and none run by git on its own.
+/// Keeps a shared clone's objects in bounds with maintenance run by the station, and none run by git on its own.
 ///
 /// Every worktree of a shared clone shares its object store, and git starts `git maintenance run --auto --detach` (a
 /// detached `gc --auto`) after a commit, fetch, merge or rebase in any of them. Once the clone is past `gc.autoPackLimit`
 /// (50 packs; each fetch adds one) every such command starts another full cruft repack, none waiting for the one before:
 /// on a 16 GB machine dozens of them (several hundred MB each) swapped it until its station stopped answering. So the
 /// clone's own config turns git's automatic maintenance off (`maintenance.auto=false`, `gc.auto=0`, inherited by every
-/// worktree), and the station runs `gc --auto` itself, in the foreground under a deadline, as background work: every
-/// round once the clone is past the pack limit (a gc leaves one pack, so the next round does not run it), and `daily`
-/// with git's loose-object threshold too. That one is once a day as git's own detached gc keeps it (`gc.log`): loose
-/// objects no longer reachable but younger than `gc.pruneExpire` stay loose after a gc, so a gc for them every round
-/// would walk the whole clone again every round.
-/// Whether its gc, if it ran one, succeeded.
+/// worktree), and the station keeps its objects itself (`keepCloneObjects`), in the foreground under a deadline, as
+/// background work. Whether that, if it ran, succeeded.
 /// A key set more than once (which a plain `git config` refuses to write) is made the one value. `daily` also removes
 /// day-old temporary packs (`pruneStaleTempPacksIn`).
 export async function keepSharedClonePacks(
@@ -691,7 +867,7 @@ export async function keepSharedClonePacks(
   now: number = wall.now(),
 ): Promise<boolean> {
   await ensureSharedCloneConfigAndTempPacks(repoName, repoPath, daily, git, now);
-  return (await runSharedCloneGcIfNeeded(repoName, repoPath, daily, git, REPO_GC_TIMEOUT_MS)).ok;
+  return (await keepCloneObjects({ name: repoName, path: repoPath, rawPath: repoPath }, daily, git, REPO_GC_TIMEOUT_MS, now, undefined)).ok;
 }
 
 /// Removes `.bundle` and `.txt` files under `<data>/repo-bundles/<clone>` older than `maxAgeMs` (30 days),
