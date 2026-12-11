@@ -1,4 +1,5 @@
 import "base_codec"
+import "crypto"
 import "sql"
 import "store"
 
@@ -83,21 +84,46 @@ pub fn ProfilePartsMemo::clear(self : ProfilePartsMemo) -> Unit {
   self.parts = []
 }
 
+/// Drops a workspace's (and its stations') memoized rows and docs, forcing a fresh read.
+pub fn ProfilePartsMemo::forget_workspace(self : ProfilePartsMemo, ws : String, stations : Array[String] = []) -> Unit {
+  let prefix = if ws.length() > 0 { ws + "/" } else { "" }
+  for address in self.rows.keys() {
+    if stations.contains(address) || (prefix.length() > 0 && address.starts_with(prefix)) {
+      self.rows.remove(address)
+    }
+  }
+  for address in self.docs.keys() {
+    if stations.contains(address) || (prefix.length() > 0 && address.starts_with(prefix)) {
+      self.docs.remove(address)
+    }
+  }
+  self.said = ""
+  self.parts = []
+}
+
+/// Drops a single station's memoized rows and doc, forcing a fresh read.
+pub fn ProfilePartsMemo::forget_station(self : ProfilePartsMemo, address : String) -> Unit {
+  self.rows.remove(address)
+  self.docs.remove(address)
+  self.said = ""
+  self.parts = []
+}
+
 /// How many stations' rows or parts it parsed.
 pub fn ProfilePartsMemo::parsed(self : ProfilePartsMemo) -> Int {
   self.parsed
 }
 
-/// A station's rows as kept, as the memo knows them: by its part's revision and the rows' length (none where its part
-/// has no revision: a row an older core put in, never taken as known).
-fn ppm_rows_key(rev : base_codec::Json, len : Option[Int64]) -> Option[String] {
-  match (rev, len) {
-    (base_codec::Json::Num(_, _), Some(n)) => Some(base_codec::json_stringify(rev) + "\u{2}" + n.to_string())
+/// A station's rows as kept, as the memo knows them: by its part's revision and the content digest kept beside
+/// `profile_row.rows` (none where either is missing, e.g. a row an older core put in, never taken as known).
+fn ppm_rows_key(rev : base_codec::Json, digest : Option[String]) -> Option[String] {
+  match (rev, digest) {
+    (base_codec::Json::Num(_, _), Some(d)) if d.length() > 0 => Some(base_codec::json_stringify(rev) + "\u{2}" + d)
     _ => None
   }
 }
 
-/// The stations whose rows the memo holds, as the statement matches them (`\u{1}address\u{2}rev\u{2}length\u{1}`).
+/// The stations whose rows the memo holds, as the statement matches them (`\u{1}address\u{2}rev\u{2}digest\u{1}`).
 fn ppm_known(memo : Option[ProfilePartsMemo], ws : String) -> String {
   let sb = StringBuilder::new()
   sb.write_char('\u{1}')
@@ -151,8 +177,8 @@ fn kept_stations_for_profiles(
   "json_object('id',s.json->'$.id','name',s.json->'$.name','online',s.json->'$.online','sharing',s.json->'$.sharing'," +
   "'shareAllowAuto',s.json->'$.shareAllowAuto','autoChats',s.json->'$.autoChats','mesh',s.json->'$.mesh'," +
   "'machineLogins',p.profiled->'$.machineLogins','machineProfileBindings',json(" + bindings + ")) END," +
-  "CASE WHEN instr(?3,char(1)||s.address||char(2)||p.profiled_rev||char(2)||length(r.rows)||char(1))>0 THEN NULL ELSE r.rows END," +
-  "CASE WHEN r.rows IS NULL THEN p.profiled END,p.profiled_rev,length(r.rows) FROM station AS s LEFT JOIN station_part_profiles p ON p.address=s.address " +
+  "CASE WHEN instr(?3,char(1)||s.address||char(2)||p.profiled_rev||char(2)||r.profiled||char(1))>0 THEN NULL ELSE r.rows END," +
+  "CASE WHEN r.rows IS NULL THEN p.profiled END,p.profiled_rev,r.profiled FROM station AS s LEFT JOIN station_part_profiles p ON p.address=s.address " +
   "LEFT JOIN profile_row r ON r.address=s.address AND r.key=?1 WHERE s.kind='overview' AND (?2='' OR substr(s.address,1,length(?2)+1)=?2||'/') ORDER BY s.address"
   // (the rows of a station the memo holds as they are kept now are not asked for: `?3`, what it holds)
   let rows = match db.all(stmt, params=[base_codec::json_str(key),base_codec::json_str(ws),base_codec::json_str(ppm_known(memo, ws))]) {
@@ -163,7 +189,7 @@ fn kept_stations_for_profiles(
   let seen : Map[String, Bool] = Map::new()
   for r in rows {
     let address = sql::col_text(r,0)
-    let rows_key = ppm_rows_key(r[5], sql::col_opt_int64(r,6))
+    let rows_key = ppm_rows_key(r[5], sql::col_opt_text(r,6))
     let ok = match allowed { Some(f) => f(address); _ => true }
     // (what was read of the station, as the memo tells a read like the last: whether it may be read, its part, its
     // rows' revision)
@@ -217,7 +243,7 @@ fn kept_stations_for_profiles(
           _ => ()
         }
       }
-      None => ()
+      None => match memo { Some(m) => m.rows.remove(address); None => () }
     }
     let profs = j_arr(parse_json_or_null(sql::col_text(r,4)), "profiles")
     if profs.length() == 0 { continue }
@@ -246,8 +272,10 @@ fn keep_prepared_profiles(db : sql::Sql,address : String,profs : Array[base_code
   let items : Array[base_codec::Json] = []
   for p in profs { items.push(prepare_profile(address,decorate(p),lang,served)) }
   if db.is_read_only() { return (items, sql::SqlResult::Ok(0)) }
-  let result = db.run("INSERT OR REPLACE INTO profile_row(address,key,rows) SELECT address,?,? FROM station_part_profiles WHERE address=? AND profiled_rev=?",
-    params=[base_codec::json_str(key),base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(items))),base_codec::json_str(address),revision])
+  let rows_json = base_codec::json_stringify(base_codec::json_arr(items))
+  let digest = crypto::sha256_hex(rows_json.to_bytes())
+  let result = db.run("INSERT OR REPLACE INTO profile_row(address,key,rows,profiled) SELECT address,?,?,? FROM station_part_profiles WHERE address=? AND profiled_rev=?",
+    params=[base_codec::json_str(key),base_codec::json_str(rows_json),base_codec::json_str(digest),base_codec::json_str(address),revision])
   (items, result)
 }
 

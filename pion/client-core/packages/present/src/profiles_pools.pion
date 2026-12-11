@@ -385,6 +385,22 @@ fn OvPaceMemo::clear(self : OvPaceMemo) -> Unit {
   self.speed_pools.clear()
 }
 
+fn OvPaceMemo::forget_stations(self : OvPaceMemo, ws : String, stations : Array[String]) -> Unit {
+  let prefix = if ws.length() > 0 { ws + "/" } else { "" }
+  let matches = fn(st : String) -> Bool {
+    stations.contains(st) || (prefix.length() > 0 && st.starts_with(prefix))
+  }
+  for st in self.stations.keys() {
+    if matches(st) { self.stations.remove(st) }
+  }
+  for st in self.speed_q.keys() {
+    if matches(st) { self.speed_q.remove(st) }
+  }
+  for st in self.speed_h.keys() {
+    if matches(st) { self.speed_h.remove(st) }
+  }
+}
+
 /// Station `st`'s bucket for its pace said now, `value`: where it said another since, what was parsed of the one before
 /// kept aside, for the profiles it says the same.
 fn OvPaceMemo::bucket(self : OvPaceMemo, st : String, value : base_codec::Json) -> OvPaceBucket {

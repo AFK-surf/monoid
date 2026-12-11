@@ -348,3 +348,242 @@ test "a station's pace said again and again is written at most once a minute, it
   pow_must(base_codec::json_stringify(again.profile_pace_value(pow_address(1))) == latest, "read back after a restart")
   again.stop()
 }
+
+/// Station `i`'s `profiled_rev` and `length(rows)` as kept in SQLite now.
+fn pow_profile_row_meta(core : ClientCore, address : String) -> (Int64, Int64) {
+  match core.db.all(
+    "SELECT p.profiled_rev, length(r.rows) FROM station_part_profiles p JOIN profile_row r ON r.address = p.address WHERE p.address = ?",
+    params=[base_codec::json_str(address)],
+  ) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => (sql::col_int64(rs[0], 0), sql::col_int64(rs[0], 1))
+    _ => panic("profilesOverview work: missing profile_row for " + address)
+  }
+}
+
+test "deleting and recreating a station at the same address with same-length rows or purging its workspace matches a cold read" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = pow_open_on(rt, s, 2, 2)
+  let first = pow_shown(core)
+  let a1 = pow_address(1)
+  let (rev0, len0) = pow_profile_row_meta(core, a1)
+  pow_must(rev0 == 0L && len0 > 0L, "initial profiled_rev=0 and kept rows present")
+
+  // 1) Delete and recreate `st1` directly in SQLite (bypassing memory invalidation), with `profiled_rev=0`
+  //    and a different account usage (`used=42` vs `30`, identical JSON length), and repopulate `profile_row`
+  //    via a cold reader before the warm core reads again.
+  match core.db.run("DELETE FROM station WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(a1)]) {
+    sql::SqlResult::Err(e) => panic("profilesOverview work: delete station: " + e.message)
+    _ => ()
+  }
+  match core.db.run(
+    "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)",
+    params=[base_codec::json_str(a1), base_codec::json_str(pow_overview(1, 2, 0, k=0, used=42))],
+  ) {
+    sql::SqlResult::Err(e) => panic("profilesOverview work: reinsert station: " + e.message)
+    _ => ()
+  }
+  let cold = dk_open(rt, s, FileStation::new())
+  cold.note_station_link(a1, ConnectionState::Connected)
+  cold.note_station_link(pow_address(2), ConnectionState::Connected)
+  let _ = pow_value(cold)
+  cold.stop()
+  let (rev1, len1) = pow_profile_row_meta(core, a1)
+  pow_must(rev1 == 0L && len1 == len0, "recreated station has profiled_rev=0 and identical r.rows length: rev=" + rev1.to_string() + " len=" + len1.to_string() + " vs " + len0.to_string())
+
+  // Force the warm core to re-query SQLite without clearing `profile_parts`.
+  core.forget_profile_rows_workspace(OPS_WS)
+  let hot1 = pow_value(core)
+  pow_must(base_codec::json_stringify(hot1) != base_codec::json_stringify(first), "warm core saw recreated station's new usage")
+  pow_must(base_codec::json_stringify(hot1) == base_codec::json_stringify(pow_fresh(core)), "recreated station: hot read matches cold read")
+
+  // 2) Purge workspace memory, then recreate station with another same-length usage (`used=54`) and verify hot == cold.
+  let _ = pow_shown(core)
+  core.purge_workspace_memory(OPS_WS, [a1, pow_address(2)])
+  match core.db.run("DELETE FROM station WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(a1)]) {
+    sql::SqlResult::Err(e) => panic("profilesOverview work: delete after purge: " + e.message)
+    _ => ()
+  }
+  match core.db.run(
+    "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)",
+    params=[base_codec::json_str(a1), base_codec::json_str(pow_overview(1, 2, 0, k=0, used=54))],
+  ) {
+    sql::SqlResult::Err(e) => panic("profilesOverview work: reinsert after purge: " + e.message)
+    _ => ()
+  }
+  let cold2 = dk_open(rt, s, FileStation::new())
+  cold2.note_station_link(a1, ConnectionState::Connected)
+  cold2.note_station_link(pow_address(2), ConnectionState::Connected)
+  let _ = pow_value(cold2)
+  cold2.stop()
+  let (rev2, len2) = pow_profile_row_meta(core, a1)
+  pow_must(rev2 == 0L && len2 == len0, "post-purge recreated station has profiled_rev=0 and same length")
+  let hot2 = pow_value(core)
+  pow_must(base_codec::json_stringify(hot2) != base_codec::json_stringify(hot1), "post-purge warm core saw new usage")
+  pow_must(base_codec::json_stringify(hot2) == base_codec::json_stringify(pow_fresh(core)), "post-purge: hot read matches cold read")
+  core.stop()
+}
+
+test "multiple stations' pace due at once flush one per turn so app messages run between writes" {
+  let n = 4
+  let per = 2
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, st) = pow_open_on(rt, s, n, per)
+  let wall = [300000L]
+  core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { wall[0] })
+  let _ = core.handle_wire("{\"id\":7,\"subscribe\":{\"topic\":\"profilesOverview\",\"scope\":\"" + OPS_WS + "\"}}")
+  let _ = rt.run_ready()
+
+  // Initial pace answers for all 4 stations: written at once.
+  let mut idx = 0
+  let mut answered = 0
+  let upto1 = st.held.length()
+  for k in 0..<upto1 {
+    if st.seen[k].contains("/profiles/pace") {
+      answered += 1
+      let body = base_codec::json_stringify(pow_pace(answered, per, 1)).to_bytes()
+      (st.held[k])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body }))
+      let _ = rt.run_ready()
+    }
+  }
+  idx = upto1
+  pow_must(answered == n, "initial pace answered for all 4 stations")
+  let firsts : Array[String] = []
+  for i in 1..<(n + 1) {
+    let v = base_codec::json_stringify(core.profile_pace_value(pow_address(i)))
+    pow_must(pow_kept_pace(core, i) == v, "station " + i.to_string() + " initial pace written")
+    firsts.push(v)
+  }
+
+  // 5 s later, all 4 stations report a newer pace at the same timestamp -> all 4 become due at wall=360000.
+  wall[0] += 5000L
+  for i in 1..<(n + 1) {
+    core.read_profile_pace_if_shown(pow_address(i))
+  }
+  let _ = rt.run_ready()
+  let mut answered2 = 0
+  let upto2 = st.held.length()
+  for k in idx..<upto2 {
+    if st.seen[k].contains("/profiles/pace") {
+      answered2 += 1
+      let body = base_codec::json_stringify(pow_pace(answered2, per, 2)).to_bytes()
+      (st.held[k])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body }))
+      let _ = rt.run_ready()
+    }
+  }
+  pow_must(answered2 == n, "second pace answered for all 4 stations")
+  let latests : Array[String] = []
+  for i in 1..<(n + 1) {
+    let v = base_codec::json_stringify(core.profile_pace_value(pow_address(i)))
+    pow_must(v != firsts[i - 1], "station " + i.to_string() + " latest differs from initial")
+    pow_must(pow_kept_pace(core, i) == firsts[i - 1], "station " + i.to_string() + " not written before 60s")
+    latests.push(v)
+  }
+
+  let count_written = fn() -> Int {
+    let mut c = 0
+    for i in 1..<(n + 1) {
+      if pow_kept_pace(core, i) == latests[i - 1] { c += 1 }
+    }
+    c
+  }
+
+  // Advance fake clock to 60 s: all 4 stations become due simultaneously.
+  wall[0] = 360000L
+  rt.advance(60000)
+
+  // Turn 1: exactly 1 station is written, and a 0 ms wake is armed for the remaining 3.
+  let _ = core.drain_frame()
+  pow_must(count_written() == 1, "turn 1 wrote 1 station, got " + count_written().to_string())
+  pow_must(rt.next_timer() == Some(rt.now()), "turn 1 armed 0ms next-turn wake")
+
+  // App message runs between station 1's write and station 2's write and sees the latest held pace.
+  let reply = core.handle_wire("{\"id\":99,\"subscribe\":{\"topic\":\"profilePace\",\"station\":\"" + pow_address(2) + "\"}}")
+  let _ = rt.run_ready()
+  let mut saw_sub = match reply {
+    Some((json, _)) => json.contains("\"id\":99")
+    None => false
+  }
+  for ev in core.pending_wire_events {
+    if ev.json.contains("\"id\":99") { saw_sub = true }
+  }
+  pow_must(saw_sub, "app message handled between station writes")
+  pow_must(count_written() == 1, "handling app message did not flush remaining stations before next turn")
+
+  // Remaining 3 turns: 1 station written per turn until all 4 latest values are on disk.
+  for expected in 2..<(n + 1) {
+    rt.advance(0)
+    let _ = core.drain_frame()
+    pow_must(count_written() == expected, "turn " + expected.to_string() + " wrote " + expected.to_string() + " stations, got " + count_written().to_string())
+    if expected < n {
+      pow_must(rt.next_timer() == Some(rt.now()), "turn " + expected.to_string() + " armed next-turn wake")
+    }
+  }
+  pow_must(core.station_observation_due.length() == 0, "all due observations drained")
+  for i in 1..<(n + 1) {
+    pow_must(pow_kept_pace(core, i) == latests[i - 1], "station " + i.to_string() + " latest persisted")
+  }
+  core.stop()
+}
+
+test "dropping a workspace releases its exclusive stations' pace buckets while keeping another workspace's" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, st) = pow_open_on(rt, s, 2, 3)
+  let ws2 = "ws-keep"
+  let ws2_st1 = ws2 + "/st1"
+  let ws2_st2 = ws2 + "/st2"
+  core.membership.set_role(ws2, "owner")
+  let ws2_doc = base_codec::json_obj([
+    ("id", base_codec::json_str(ws2)), ("name", base_codec::json_str("Keep")), ("rev", base_codec::json_int(1)), ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([])),
+    ("stations", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("Keep 1")), ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(true))]),
+      base_codec::json_obj([("id", base_codec::json_str("st2")), ("name", base_codec::json_str("Keep 2")), ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(true))]),
+    ])),
+  ])
+  let _ = store::upsert_workspace(core.db, ws2, base_codec::json_stringify(ws2_doc), confirmed=Some(1000L))
+  for idx_st in [(1, ws2_st1), (2, ws2_st2)] {
+    let (idx, addr) = idx_st
+    core.attach_station_transport(addr, st.transport(), workspace=ws2)
+    core.note_station_link(addr, ConnectionState::Connected)
+    match core.db.run("INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)", params=[base_codec::json_str(addr), base_codec::json_str(pow_overview(idx, 3, 0))]) {
+      sql::SqlResult::Err(e) => panic("profilesOverview work: ws2 overview: " + e.message)
+      _ => ()
+    }
+    core.profile_pace.set(addr, PaceHeld::{ value: pow_pace(idx, 3, 0), rev: "", gen: core.station_gen(addr) })
+  }
+  pow_hold_pace(core, 1, pow_pace(1, 3, 0))
+  pow_hold_pace(core, 2, pow_pace(2, 3, 0))
+
+  // Evaluate both workspaces so both populate `OvPaceMemo`.
+  let _ = pow_value(core)
+  let ws2_topic = protocol::Topic::{ name: "profilesOverview", params: [("scope", base_codec::json_str(ws2))] }
+  let ws2_before = match core.evaluate_view_topic(0L, ws2_topic) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("profilesOverview work: ws2 no value")
+  }
+  pow_must(core.profiles_overview.has_pace_station(pow_address(1)), "ws1 st1 bucket warm")
+  pow_must(core.profiles_overview.has_pace_station(pow_address(2)), "ws1 st2 bucket warm")
+  pow_must(core.profiles_overview.has_pace_station(ws2_st1), "ws2 st1 bucket warm")
+  pow_must(core.profiles_overview.has_pace_station(ws2_st2), "ws2 st2 bucket warm")
+
+  // Drop `OPS_WS`: its exclusive stations' pace buckets are released, `ws2`'s stay intact.
+  let (_, _, _, hours0) = pow_work(core)
+  core.purge_workspace_memory(OPS_WS, [pow_address(1), pow_address(2)])
+  pow_must(!core.profiles_overview.has_pace_station(pow_address(1)), "ws1 st1 bucket released")
+  pow_must(!core.profiles_overview.has_pace_station(pow_address(2)), "ws1 st2 bucket released")
+  pow_must(core.profiles_overview.has_pace_station(ws2_st1), "ws2 st1 bucket retained")
+  pow_must(core.profiles_overview.has_pace_station(ws2_st2), "ws2 st2 bucket retained")
+
+  // Re-evaluating `ws2` reuses its retained pace buckets with zero re-parsing.
+  let ws2_after = match core.evaluate_view_topic(0L, ws2_topic) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("profilesOverview work: ws2 no value after drop")
+  }
+  let (_, _, _, hours1) = pow_work(core)
+  pow_must(hours1 == hours0, "ws2 reused retained pace buckets without reparsing: " + (hours1 - hours0).to_string())
+  pow_must(base_codec::json_stringify(ws2_after) == base_codec::json_stringify(ws2_before), "ws2 overview unchanged")
+  core.stop()
+}

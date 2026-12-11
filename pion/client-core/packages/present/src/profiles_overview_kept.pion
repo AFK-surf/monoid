@@ -52,9 +52,23 @@ pub fn ProfilesOverviewMemo::forget_scope(self : ProfilesOverviewMemo, ws : Stri
   self.scopes.remove(ws)
 }
 
-pub fn ProfilesOverviewMemo::forget_workspace(self : ProfilesOverviewMemo, ws : String) -> Unit {
+pub fn ProfilesOverviewMemo::forget_workspace(self : ProfilesOverviewMemo, ws : String, stations : Array[String] = []) -> Unit {
   self.scopes.remove(ws)
   self.scopes.remove("")
+  self.pace_memo.forget_stations(ws, stations)
+}
+
+pub fn ProfilesOverviewMemo::forget_station(self : ProfilesOverviewMemo, ws : String, st : String) -> Unit {
+  self.scopes.remove(ws)
+  self.scopes.remove("")
+  self.pace_memo.stations.remove(st)
+  self.pace_memo.speed_q.remove(st)
+  self.pace_memo.speed_h.remove(st)
+}
+
+/// Whether a station's pace bucket or speed entry is kept in `pace_memo`.
+pub fn ProfilesOverviewMemo::has_pace_station(self : ProfilesOverviewMemo, st : String) -> Bool {
+  self.pace_memo.stations.get(st).is_some() || self.pace_memo.speed_q.get(st).is_some() || self.pace_memo.speed_h.get(st).is_some()
 }
 
 pub fn ProfilesOverviewMemo::project(self : ProfilesOverviewMemo, ws : String, items : Array[base_codec::Json],

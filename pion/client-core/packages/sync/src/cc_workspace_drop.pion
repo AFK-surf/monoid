@@ -50,8 +50,8 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   for st in self.archives_unconfirmed.keys() {
     if self.archives_unconfirmed.get(st) == Some(ws) { self.archives_unconfirmed.remove(st) }
   }
-  self.profiles_overview.forget_workspace(ws)
-  self.forget_profile_rows_workspace(ws)
+  self.profiles_overview.forget_workspace(ws, stations=stations)
+  self.forget_profile_rows_workspace(ws, stations=stations, drop_parts=true)
   self.search_stamps.clear()
   self.workspace_marks.forget_workspace(ws, stations)
   // Invalidate before stopping streams. Their final callbacks may still hold the contact or batch.

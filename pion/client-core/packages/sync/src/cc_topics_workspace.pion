@@ -364,15 +364,25 @@ fn ClientCore::clear_profile_rows_memos(self : ClientCore) -> Unit {
 }
 
 /// A station of `ws` written: what is kept of its accounts' lists read again before it is said again (never said as it
-/// was), each kept as it was where its stations' parts came out the same (`ProfileRowsKept`).
-fn ClientCore::forget_profile_rows_workspace(self : ClientCore, ws : String) -> Unit {
+/// was), each kept as it was where its stations' parts came out the same (`ProfileRowsKept`). With `drop_parts`, the
+/// underlying `ProfilePartsMemo` entries for `ws` / `stations` are also dropped (workspace purge / auth boundary).
+fn ClientCore::forget_profile_rows_workspace(self : ClientCore, ws : String, stations : Array[String] = [], drop_parts : Bool = false) -> Unit {
   for cache in [self.profile_rows_memo, self.profiles_overview_rows_memo] {
-    for k in [ws, ""] {
-      match cache.get(k) {
+    if drop_parts && ws.length() > 0 {
+      cache.remove(ws)
+    } else {
+      match cache.get(ws) {
         Some(kept) => kept.db_gen = PR_STALE
         None => ()
       }
     }
+    match cache.get("") {
+      Some(kept) => kept.db_gen = PR_STALE
+      None => ()
+    }
+  }
+  if drop_parts {
+    self.profile_parts.forget_workspace(ws, stations=stations)
   }
 }
 
