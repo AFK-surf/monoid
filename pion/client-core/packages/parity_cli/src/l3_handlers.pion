@@ -33,8 +33,11 @@ pub struct ParityCoreSession {
   mut live : Bool
 }
 
-pub fn ParityCoreSession::new(workspace : String, station : String) -> ParityCoreSession {
-  let rt = effect::Runtime::new()
+pub fn ParityCoreSession::new(workspace : String, station : String, start : Option[Int64] = None) -> ParityCoreSession {
+  let rt = match start {
+    Some(at) => effect::Runtime::new_at(None, at)
+    None => effect::Runtime::new()
+  }
   let sim = ParitySimDb::new(rt)
   let db = match sql::Sql::open(sim.sh, "parity") {
     sql::SqlResult::Ok(d) => d
@@ -396,6 +399,20 @@ fn seed_all_views_fixture(sess : ParityCoreSession, now_ms : Int64) -> Unit {
       ("unread", base_codec::json_bool(true)),
       ("mine", base_codec::json_bool(true)),
       ("agents", base_codec::json_arr([])),
+      // (the card its entry 4 asks, as the station's row says what the chat waits on: what the page's `asks` are of,
+      // `views.ts` `#chat`, `decisions.ts` `ofRow`)
+      ("card", base_codec::json_obj([
+        ("seq", base_codec::json_int(4)),
+        ("message", base_codec::json_obj([("text", base_codec::json_str("Choose next step"))])),
+        ("card", base_codec::json_obj([
+          ("type", base_codec::json_str("options")),
+          ("assignee", base_codec::json_str("alice@example.com")),
+          ("options", base_codec::json_arr([
+            base_codec::json_obj([("label", base_codec::json_str("Ship")), ("recommended", base_codec::json_bool(true))]),
+            base_codec::json_obj([("label", base_codec::json_str("Hold"))]),
+          ])),
+        ])),
+      ])),
     ])),
   })
   sim.put_chat_row(ParityChatRow::{
@@ -1062,15 +1079,18 @@ pub fn handle_l3_op(
   if op == "core.reset" {
     let ws = match j_os(args, "workspace") { Some(s) => s; None => "ws1" }
     let st = match j_os(args, "station") { Some(s) => s; None => ws + "/s1" }
-    let fresh = ParityCoreSession::new(ws, st)
+    // (the core's clock at the moment its fixture's rows were said, as the TypeScript core's is when its page opens:
+    // `attend.ts` `unreadLine` reads only what was said by the page's opening)
+    let now_ms = match j_oi64(args, "nowMs") { Some(v) => v; None => 1795442000000.to_int64() }
+    let fresh = ParityCoreSession::new(ws, st, start=if j_b(args, "seedDefault") { Some(now_ms) } else { None })
     sess.rt = fresh.rt
     sess.sim = fresh.sim
     sess.db = fresh.db
     sess.core = fresh.core
     if j_b(args, "seedDefault") {
-      let now_ms = match j_oi64(args, "nowMs") { Some(v) => v; None => 1795442000000.to_int64() }
       seed_all_views_fixture(sess, now_ms)
       sess.sim.writes = 0
+      sess.sim.written.clear()
     }
     return Some(ok_resp(base_codec::json_bool(true)))
   }
@@ -1149,8 +1169,13 @@ pub fn handle_l3_op(
     let w = sess.sim.writes
     if j_b(args, "reset") {
       sess.sim.writes = 0
+      sess.sim.written.clear()
     }
     return Some(ok_resp(base_codec::json_int(w)))
+  }
+  // (the writes counted since the last reset, each its statement and parameters)
+  if op == "core.sqlWritten" {
+    return Some(ok_resp(base_codec::json_arr(sess.sim.written)))
   }
 
   None
