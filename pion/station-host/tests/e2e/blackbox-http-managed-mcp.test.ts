@@ -300,7 +300,7 @@ process.stdin.on("data", (d) => {
           const req = httpRequest({ host: "127.0.0.1", port: mcpPort, path: "/mcp", method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${tok}`, "content-length": Buffer.byteLength(payload) } }, (res) => {
             let out = "";
             res.on("data", (d) => (out += d));
-            res.on("end", () => { try { resolve(JSON.parse(out)); } catch { reject(new Error(out)); } });
+            res.on("end", () => { try { resolve(JSON.parse(out)); } catch { reject(new Error(out)); } }); res.on("close", () => { if (!res.complete) reject(new Error(`/mcp answer cut after ${Buffer.byteLength(out)} of ${res.headers["content-length"] ?? "?"} bytes`)); });
           });
           req.on("error", reject);
           req.end(payload);
@@ -526,7 +526,7 @@ test("blackbox HTTP: managed MCP across stations: shared tools over the mesh, li
         const req = httpRequest({ host: "127.0.0.1", port, path: "/mcp", method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "content-length": Buffer.byteLength(payload) } }, (res) => {
           let out = "";
           res.on("data", (d) => (out += d));
-          res.on("end", () => { try { resolve(JSON.parse(out)); } catch { reject(new Error(out)); } });
+          res.on("end", () => { try { resolve(JSON.parse(out)); } catch { reject(new Error(out)); } }); res.on("close", () => { if (!res.complete) reject(new Error(`/mcp answer cut after ${Buffer.byteLength(out)} of ${res.headers["content-length"] ?? "?"} bytes`)); });
         });
         req.on("error", reject);
         req.end(payload);
@@ -712,7 +712,7 @@ test("blackbox HTTP: a station in no workspace refuses its chats' calls of outsi
       const req = httpRequest({ host: "127.0.0.1", port, path: "/mcp", method: "POST", headers: { "content-type": "application/json", authorization: "Bearer tok-unbound", "content-length": Buffer.byteLength(payload) } }, (res) => {
         let out = "";
         res.on("data", (d) => (out += d));
-        res.on("end", () => { try { resolve(JSON.parse(out)); } catch { reject(new Error(out)); } });
+        res.on("end", () => { try { resolve(JSON.parse(out)); } catch { reject(new Error(out)); } }); res.on("close", () => { if (!res.complete) reject(new Error(`/mcp answer cut after ${Buffer.byteLength(out)} of ${res.headers["content-length"] ?? "?"} bytes`)); });
       });
       req.on("error", reject);
       req.end(payload);

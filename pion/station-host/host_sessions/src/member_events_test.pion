@@ -73,6 +73,29 @@ test "Node's handed over log goes on here, numbered on, and is handed on with wh
   db.close()
 }
 
+test "the overviews Node had told are handed back as none told, its other words handed on as they came" {
+  let dir = scratch("events-handover-overviews")
+  let db = events_db(dir)
+  debug_assert(station_sys::mkdir_p(dir + "/run"), "run made")
+  let now = host_shim::wall_ms()
+  let log = to([("run", base_codec::json_str("cd34")), ("seq", base_codec::json_int(1)), ("forgotten", base_codec::json_int(0)), ("events", base_codec::json_arr([to([("n", base_codec::json_int(1)), ("to", to([])), ("text", base_codec::json_str("id: cd34.1\nevent: x\ndata: {}\n\n")), ("at", base_codec::json_int64(now))])]))])
+  let told = base_codec::json_arr([base_codec::json_arr([base_codec::json_str("w1-u-d-en"), base_codec::json_str("{\"counts\":1}")])])
+  let seqs = base_codec::json_arr([base_codec::json_arr([base_codec::json_str("w1-u-d-en"), base_codec::json_int(7)])])
+  let last = to([("viewer", to([("workspace", base_codec::json_str("w1"))])), ("lang", base_codec::json_str("en"))])
+  let langs = base_codec::json_arr([base_codec::json_str("en"), base_codec::json_str("zh")])
+  let handed = to([("pid", base_codec::json_int(4243)), ("at", base_codec::json_int64(now)), ("log", log), ("overviews", told), ("overviewSeqs", seqs), ("last", last), ("langs", langs)])
+  debug_assert(station_sys::write_file_atomic(dir + "/run/events.json", base_codec::json_stringify(handed).to_bytes()), "handed")
+  let ev = open_member_events(dir, db, Some(4243L))
+  debug_assert(ev.log.at() == "cd34.1", "taken up")
+  ev.hand_over()
+  let written = match station_sys::read_file_strict(dir + "/run/events.json") { Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(_) => base_codec::json_null() }; Err(_) => base_codec::json_null() }
+  debug_assert(base_codec::json_stringify(base_codec::json_get(written, "overviews").unwrap_or(base_codec::json_null())) == "[]", "no overview handed as told: Node tells every device its overview whole")
+  debug_assert(base_codec::json_get(written, "overviewSeqs").is_none(), "nor their numbers")
+  debug_assert(base_codec::json_stringify(base_codec::json_get(written, "last").unwrap_or(base_codec::json_null())) == base_codec::json_stringify(last), "last handed on as it came")
+  debug_assert(base_codec::json_stringify(base_codec::json_get(written, "langs").unwrap_or(base_codec::json_null())) == base_codec::json_stringify(langs), "langs handed on as they came")
+  db.close()
+}
+
 test "a stream coming back is told again only what was for its workspace; what was told to no workspace only if it says nothing" {
   let dir = scratch("events-replay")
   let db = events_db(dir)
