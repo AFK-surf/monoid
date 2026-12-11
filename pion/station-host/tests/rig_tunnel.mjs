@@ -5,7 +5,7 @@
 // - Single QUIC `stillfail/http/1` connection carrying concurrent streams + clean single-stream reclamation
 // - Real-time workspace-leave immediate tunnel cut & restart recovery
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign as nodeSign } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
@@ -17,9 +17,10 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { installFixtureClaude, readFixturePrompts } from "./claude_fixture.mjs";
+import { psField } from "../../../station/test/child-processes.ts";
 
 // station_use tells its agent its request in words (rigs/tool.ts `said`), the request id among them: the request is
 // read from the asking station's store, as it keeps it.
@@ -217,9 +218,7 @@ function readProcCmdline(pid) {
       return null;
     }
   }
-  const r = spawnSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" });
-  if (r.status !== 0) return null;
-  const out = r.stdout.trim();
+  const out = psField(pid, "args");
   return out.length > 0 ? out : null;
 }
 
@@ -236,10 +235,9 @@ function readProcPpid(pid) {
       return null;
     }
   }
-  const r = spawnSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" });
-  if (r.status !== 0) return null;
-  const ppid = Number(r.stdout.trim());
-  return Number.isInteger(ppid) ? ppid : null;
+  const out = psField(pid, "ppid");
+  const ppid = Number(out);
+  return out !== "" && Number.isInteger(ppid) ? ppid : null;
 }
 
 // Reap detached `stillfail-runner` + child agent processes left behind when a test stops
@@ -319,6 +317,14 @@ async function cleanupTestRoot(root) {
 }
 
 describe("rig_tunnel", { concurrency: 3 }, () => {
+// Once every case ended, the file ends: what a failed case left open (a station, a socket, an endpoint) is named and the
+// process exits rather than waiting on it until the job's deadline cuts it.
+after(() => {
+  setTimeout(() => {
+    process.stderr.write(`rig_tunnel: still open after every case ended: ${JSON.stringify(process.getActiveResourcesInfo())}\n`);
+    process.exit(process.exitCode || 1);
+  }, 5000).unref();
+});
 test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no-touch, workspace-leave cut, and restart recovery", async () => {
   assert.ok(binary, "pass compiled host binary as argv[2]");
   assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node");
