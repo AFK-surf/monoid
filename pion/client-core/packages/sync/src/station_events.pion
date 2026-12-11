@@ -650,7 +650,7 @@ struct MergedJobRow {
 
 pub struct StationEvents {
   /// The core's one keeping of its workspaces' records (`workspace_kept`): what its rows' kept keys are made again with.
-  pub mut kept_docs : Option[StationSearches]
+  pub mut kept_docs : StationSearches
   pub workspace : String
   pub station : String
   pub mut db : sql::Sql
@@ -824,7 +824,7 @@ pub fn StationEvents::new(
   transport : StationTransport,
 ) -> StationEvents {
   StationEvents::{
-    kept_docs: None,
+    kept_docs: StationSearches::new(fn() -> Unit { }),
     on_entry_written: fn(_ : Int, _ : Int) -> Unit { },
     log_indices: None,
     workspace: workspace,

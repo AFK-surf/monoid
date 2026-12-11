@@ -2,6 +2,7 @@
 // 1:1 with `client/core-ts/src/views/usage.ts`.
 
 import "base_codec"
+import "views"
 import "i18n"
 import "protocol"
 
@@ -22,7 +23,7 @@ fn uv_change(now_v : Double, before_v : Double, lang : String) -> (base_codec::J
   (base_codec::json_str(arrow + n_s + "%"), trend)
 }
 
-fn uv_person_shown(p : base_codec::Json, me : base_codec::Json, members : Members, lang : String) -> base_codec::Json {
+fn uv_person_shown(p : base_codec::Json, me : base_codec::Json, members : views::Members, lang : String) -> base_codec::Json {
   let fields = match p {
     base_codec::Json::Obj(fs) => fs
     _ => return p
@@ -452,7 +453,7 @@ pub fn usage_view_core(
     // A reference's display may differ between stations. Keep null and the empty string distinct.
     let people_cache : Map[String, (Bool, base_codec::Json, String, String)] = Map::new()
     let mut no_reference : Option[(Bool, base_codec::Json, String, String)] = None
-    let member_index = Members::of(members)
+    let member_index = views::Members::of(members)
     let resolve_person = fn(reference : Option[String]) -> (Bool, base_codec::Json, String, String) {
       let known = person_of(people_m, reference)
       let raw = match known {

@@ -208,10 +208,7 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
     return Some(protocol::CoreEvent::Value(id, present::as_shaped("ConnectCandidates", v), None))
   }
   let me = if self.viewer_marks.me == "" { None } else { Some(self.viewer_marks.me) }
-  let members = match self.choose_workspace(ws) {
-    Some(view) => present::cj_arr(view, "members")
-    None => []
-  }
+  let members = self.live_members_index(ws)
   let hub_flags = self.hub_connect_flags(ws)
   let can_resume = j_bool(connect, "hubTransferPending") && self.hub_can_manage(ws)
   // (each session's thread read once as the page is made, however often `made_value` makes it)
@@ -232,7 +229,7 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
     let fs : Array[(String, base_codec::Json)] = [
       ("station", base_codec::json_str(st)),
       ("stationName", base_codec::json_str(s.name)),
-      ("connect", match present::cv_connect_shown(connect, me, present::Members::of(members), false, self.lang) { Some(x) => x; None => base_codec::Json::Null }),
+      ("connect", match present::cv_connect_shown(connect, me, members, false, self.lang) { Some(x) => x; None => base_codec::Json::Null }),
       ("runtimeChanges", base_codec::json_bool(present::cj_true(overview, "connectRuntimeChange"))),
     ]
     match present::connect_auto(connect) { Some(a) => fs.push(("auto", a)); None => () }

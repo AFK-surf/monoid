@@ -359,7 +359,7 @@ fn ClientCore::search_listed_whole(
   let b = match brief { Some(b) => b; None => return None }
   let ws = self.resolve_station_workspace(station)
   let part = self.overview_part(station, "part").unwrap_or(base_codec::Json::Null)
-  let marks = self.viewer_marks.with_station_slack_users([(station, part)]).with_members(self.live_members(ws))
+  let marks = self.viewer_marks.with_station_slack_users([(station, part)]).with_member_index(self.live_members_index(ws))
   // (what the viewer read of it is kept beside its record: read where the hit did not say it)
   let read = match unread {
     Some(n) => Some(n)

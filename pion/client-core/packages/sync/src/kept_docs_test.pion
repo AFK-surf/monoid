@@ -166,3 +166,98 @@ test "a chat list answer of any number of rows reads its workspace's record and 
   }
   co_must(said(counted[0]) == said(counted[1]), "as many for 50 rows as for 500: " + said(counted[0]) + "/ " + said(counted[1]))
 }
+
+test "the overview parts kept parsed are those of the stations read last, a few at most" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = kd_open(rt, s, "kd-parts", 20)
+  for i in 0..<6 {
+    let st = CO_WS + "/s" + i.to_string()
+    let _ = core.membership.bind_station(CO_WS, st)
+    let _ = store::upsert_station_doc(core.db, st, "overview", kd_overview("v" + i.to_string()), confirmed=Some(1000L))
+  }
+  for i in 0..<6 {
+    let _ = core.overview_part(CO_WS + "/s" + i.to_string(), "chat")
+  }
+  let held : Map[String, Bool] = Map::new()
+  for k in core.overview_parts.keys() { held.set(k.split("\u{1}")[0], true) }
+  co_must(held.length() <= OVERVIEW_PARTS_STATIONS, "a few stations' parts kept: " + held.length().to_string())
+  co_must(held.contains(CO_WS + "/s5") && !held.contains(CO_WS + "/s0"), "the last read kept, the first let go of")
+}
+
+/// A shared row of chat `i` (`b6c1_sc_row`'s shape), its title `title`, its last words by member `m2`.
+fn kd_shared(i : Int, title : String) -> base_codec::Json {
+  let raw = base_codec::json_obj([
+    ("id", base_codec::json_str("kd-sh-" + i.to_string())),
+    ("thread", base_codec::json_int(3000 + i)),
+    ("title", base_codec::json_str(title)),
+    ("updatedAt", base_codec::json_num(1_790_000_000_000.0 + i.to_double())),
+    ("said", base_codec::json_obj([("m2@example.com", base_codec::json_int(1))])),
+    ("named", base_codec::json_obj([("m2@example.com", base_codec::json_str("Member 2"))])),
+    ("last", base_codec::json_obj([
+      ("author", base_codec::json_str("m2@example.com")),
+      ("authorKind", base_codec::json_str("person")),
+      ("text", base_codec::json_str("hi")),
+    ])),
+  ])
+  j_set_field(raw, "digest", base_codec::json_str(protocol::digest(raw)))
+}
+
+fn kd_shared_rows(n : Int, title : String) -> Array[base_codec::Json] {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<n { rows.push(kd_shared(i, title)) }
+  rows
+}
+
+test "every way shared rows come reads the workspace's record and the rows they write over once, its members' key made once" {
+  let counted : Array[String] = []
+  for case in [(50, 150), (500, 1500)] {
+    let (n, members) = case
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let core = co_open(rt, s, "kd-shared-" + n.to_string(), 0)
+    let _ = store::upsert_workspace(core.db, CO_WS, kd_workspace(members, "Lin"), confirmed=Some(1000L))
+    let ev = core.events
+    let viewer = SharedViewer::{ me: "m0@example.com", selves: ["m0@example.com"], hidden_known: true, muted_known: true }
+    ev.viewer_email = "m0@example.com"
+    ev.shared_viewer = Some(viewer)
+    ev.marks_pending = false
+    let _ = ev.apply_shared_changed_delta(kd_shared_rows(n, "一"), [])
+    for sc in [CO_WS, "all"] {
+      let _ = core.answer_chats_topic(1L, protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(sc))] }, core.own_topic_host())
+    }
+    core.rows_memo.flush_listed(core.db)
+    let index = core.workspace_members(CO_WS)
+    let keyed = index.keyed
+    let mut line = ""
+    let way = fn(name : String, run : () -> Unit) -> Unit {
+      let from = s.ran.length()
+      let parsed = core.station_searches.workspace_parses
+      run()
+      let ws_reads = co_ran(s, from, store::sql_workspace_one())
+      let one_by_one = co_ran(s, from, "WHERE c.station=? AND c.archived=? AND c.id=?") + co_ran(s, from, "WHERE station = ? AND archived = ? AND id = ?")
+      let parses = (core.station_searches.workspace_parses - parsed).to_int()
+      co_must(ws_reads == 0 && parses == 0, n.to_string() + " rows, " + name + ": the record not read again, not written: " + ws_reads.to_string() + ", " + parses.to_string())
+      line = line + name + ":" + one_by_one.to_string() + " "
+    }
+    // (`POST /changed/shared`: rows changed, the rows they write over read at once)
+    way("delta", fn() { let _ = ev.apply_shared_changed_delta(kd_shared_rows(n, "二"), []) })
+    // (the shared rows told again by the station, `apply_retold_shared_rows`)
+    for r in kd_shared_rows(n, "三") { ev.shared_events.set(j_str(r, "id"), Some(r)) }
+    way("retold", fn() {
+      let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ev.apply_retold_shared_rows(b, viewer, []) })
+    })
+    ev.shared_events.clear()
+    // (the viewer's marks moved: every shared row projected again, `reproject_shared_marks_in_burst`)
+    way("reprojected", fn() {
+      let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ev.reproject_shared_marks_in_burst(b, true, [], [], viewer.selves, true, true, [], Map::new()) })
+    })
+    // (one told on the stream, `chat-shared`)
+    way("one", fn() {
+      let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[ChatPut] { ev.upsert_chat_shared_in_burst(b, kd_shared(0, "四"), viewer=Some(viewer)) })
+    })
+    co_must(core.workspace_members(CO_WS).keyed == keyed && keyed <= 1, n.to_string() + " rows: the members' key made once: " + core.workspace_members(CO_WS).keyed.to_string())
+    counted.push(line)
+  }
+  co_must(counted[0] == counted[1], "as many rows read one by one for 50 rows as for 500 (the one told on the stream alone reads its own): " + counted[0] + "/ " + counted[1])
+}

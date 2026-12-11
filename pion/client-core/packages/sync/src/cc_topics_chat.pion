@@ -193,7 +193,7 @@ pub fn ClientCore::answer_chats_topic(
     let running = match present::cj_num(part, "running") { Some(n) => n.to_int(); None => brief.running }
     briefs.push(views::StationBrief::{ ..brief, running })
   }
-  let marks = self.viewer_marks.with_station_slack_users(row_parts).with_members(self.live_members(ws_scope))
+  let marks = self.viewer_marks.with_station_slack_users(row_parts).with_member_index(self.live_members_index(ws_scope))
   let working : Array[String] = []
   let unknown : Array[String] = []
   let move_parts = base_codec::json_obj(moves)
@@ -596,6 +596,29 @@ fn ClientCore::chat_overview(self : ClientCore, station : String) -> base_codec:
   self.overview_part(station, "chat").unwrap_or(base_codec::Json::Null)
 }
 
+/// The stations whose overview parts are kept parsed at most (`overview_parts`): those read last, the others let go of.
+let OVERVIEW_PARTS_STATIONS : Int = 4
+
+/// `station`'s overview parts read now: kept the last read, the parts of the one read longest ago let go of past
+/// `OVERVIEW_PARTS_STATIONS`.
+fn ClientCore::overview_parts_used(self : ClientCore, station : String) -> Unit {
+  let order = self.overview_parts_order
+  let n = order.length()
+  if n > 0 && order[n - 1] == station { return }
+  let kept : Array[String] = []
+  for st in order { if st != station { kept.push(st) } }
+  kept.push(station)
+  while kept.length() > OVERVIEW_PARTS_STATIONS {
+    let gone = kept.remove(0)
+    let prefix = gone + "\u{1}"
+    let keys : Array[String] = []
+    for k in self.overview_parts.keys() { if k.starts_with(prefix) { keys.push(k) } }
+    for k in keys { let _ = self.overview_parts.remove(k) }
+  }
+  order.clear()
+  for st in kept { order.push(st) }
+}
+
 /// A part of `station`'s overview as kept (`store::station_view_part`), read each time (one statement) and parsed once
 /// while its text stays the same (`overview_parts`): what is shown at once over it put on it each time.
 fn ClientCore::overview_part(self : ClientCore, station : String, column : String) -> Option[base_codec::Json] {
@@ -605,6 +628,7 @@ fn ClientCore::overview_part(self : ClientCore, station : String, column : Strin
     None => return None
   }
   let key = station + "\u{1}" + column
+  self.overview_parts_used(station)
   let v = match self.overview_parts.get(key) {
     Some((was, parsed)) if was == text => parsed
     _ => {
@@ -657,8 +681,8 @@ fn ClientCore::attention_made_at(self : ClientCore, station : String, raw : base
 
 fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost, part : base_codec::Json, profile : (String) -> base_codec::Json) -> views::ChatReads {
   let c = present::PresentClock::{ now: host.now_ms, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
-  let held_members : Array[present::Members] = []
-  let members = fn() -> present::Members {
+  let held_members : Array[views::Members] = []
+  let members = fn() -> views::Members {
     if held_members.length() == 0 { held_members.push(self.live_members_index(choose_scope_of(station))) }
     held_members[0]
   }
@@ -1204,7 +1228,7 @@ fn ClientCore::chat_whole_row_shown(
 ) -> sql::SqlResult[base_codec::Json] {
   let briefs = self.station_briefs_for_scope(dest_ws)
   let part = self.overview_part(final_st, "part").unwrap_or(base_codec::Json::Null)
-  let marks = self.viewer_marks.with_station_slack_users([(final_st, part)]).with_members(self.live_members(dest_ws))
+  let marks = self.viewer_marks.with_station_slack_users([(final_st, part)]).with_member_index(self.live_members_index(dest_ws))
   let from_record = raw.is_none()
   // (`raw`: a row its station said of it, `peekChatRow` of the read's row, unread as it says, `views.ts` `#chatRow`
   // whole: not where the viewer's marks read its thread to; else its record as held)

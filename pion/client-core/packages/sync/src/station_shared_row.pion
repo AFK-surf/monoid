@@ -436,7 +436,7 @@ fn shared_row_place(row : base_codec::Json) -> Option[Double] {
 fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Burst, payload : base_codec::Json, held_marks : Option[Map[String, String]] = None, viewer : Option[SharedViewer] = None, known : Option[ChatRowsKnown] = None) -> sql::SqlResult[ChatPut] {
   // Some old fixtures and stations send viewer-shaped rows under the shared event name.
   if !is_shared_chat_row(payload) {
-    return upsert_chat_change_in_burst(b, self.station, payload, known~)
+    return upsert_chat_change_in_burst(b, self.station, payload, self.kept_docs, known~)
   }
   let cid = j_str(payload, "id")
   let named = shared_field(payload, "named")
@@ -473,7 +473,7 @@ fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Bur
     })
   }
   let projected = project_shared_marks(row, said, me, selves, mark, hidden_known, muted_known)
-  upsert_chat_change_in_burst(b, self.station, projected, place=shared_row_place(row), known~)
+  upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, place=shared_row_place(row), known~)
 }
 
 fn StationEvents::shared_visibility_in_burst(self : StationEvents, b : sql::Burst) -> (Bool, Bool) {
@@ -633,7 +633,7 @@ fn StationEvents::reproject_shared_marks_in_burst(
     for col in 2..<10 { prior.push(source[col]) }
     prior.push(source[0])
     if has_kept { prior.push(source[10]) }
-    match upsert_chat_change_in_burst(b, self.station, projected, prior=Some(prior), place=shared_row_place(projected)) {
+    match upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, prior=Some(prior), place=shared_row_place(projected)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(put) => {
         self.note_chat_put(put)
@@ -785,18 +785,32 @@ fn StationEvents::apply_retold_shared_rows(
   viewer : SharedViewer,
   changed : Array[String],
 ) -> sql::SqlResult[Unit] {
+  // (the rows they will be written over, read once for all of them)
+  let rows : Array[base_codec::Json] = []
   for id in self.shared_events.keys() {
     match self.shared_events.get(id) {
-      Some(Some(row)) => match self.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer)) {
+      Some(Some(row)) => rows.push(row)
+      _ => ()
+    }
+  }
+  let known = match chat_rows_known_in_burst(b, self.station, rows) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(k) => k
+  }
+  for id in self.shared_events.keys() {
+    match self.shared_events.get(id) {
+      Some(Some(row)) => match self.upsert_chat_shared_in_burst(b, row, viewer=Some(viewer), known=Some(known)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(put) => {
           self.note_chat_put(put)
           if put.changed { changed.push(id) }
           let cb = self.on_chat_client_key
+          let chat_gen = b.db.table_generation("chat")
           match cb(b, id, j_opt_str(row, "clientKey").unwrap_or("")) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => ()
           }
+          if b.db.table_generation("chat") != chat_gen { known.forget() }
         }
       }
       Some(None) => match self.drop_shared_row_in_burst(b, id, changed) {

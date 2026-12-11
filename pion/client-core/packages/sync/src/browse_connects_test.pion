@@ -6,6 +6,7 @@
 
 import "base_codec"
 import "effect"
+import "views"
 import "store"
 
 fn bc_s(j : base_codec::Json) -> String {
@@ -145,7 +146,7 @@ fn present_connects_failing() -> String {
     present::ConnectsStation::{ station: "ws/a", name: "Maple", online: false, overview: None, refused: None },
     present::ConnectsStation::{ station: "ws/b", name: "Elm", online: true, overview: None, refused: Some("gone") },
     present::ConnectsStation::{ station: "ws/c", name: "Oak", online: true, overview: None, refused: None },
-  ], None, [], false, c))
+  ], None, views::Members::none(), false, c))
 }
 
 test "4H-16a client reports: errors and metrics said as their spans, once a minute a line, a fault's category alone; none once off" {

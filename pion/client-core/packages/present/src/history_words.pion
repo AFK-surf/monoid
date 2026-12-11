@@ -6,6 +6,7 @@
 // characters; what counts characters (`Array.from`) counts code points here too.
 
 import "base_codec"
+import "views"
 import "i18n"
 import "regex"
 
@@ -774,45 +775,10 @@ pub fn clean_thought_text(raw : String) -> String {
 // ── who said it ──
 
 /// `present.ts` `memberName`: a member's name by their email (any case), the first listed of it.
-pub fn member_name(members : Members, email : String) -> Option[String] {
+pub fn member_name(members : views::Members, email : String) -> Option[String] {
   match hw_str(members.of_email(email), "name") {
     Some(n) => if n.length() > 0 { Some(n) } else { None }
     None => None
-  }
-}
-
-/// A workspace's members (`list`, as its record lists them) found by e-mail, whatever its case: the first of each,
-/// as `present.ts` `memberOf` finds them, at once whatever their number. Made once of a record's members and kept
-/// with it (`sync`'s `workspace_doc`), or of any list as it is asked (`Members::of`).
-pub struct Members {
-  pub list : Array[base_codec::Json]
-  by_email : Map[String, base_codec::Json]
-}
-
-pub fn Members::of(list : Array[base_codec::Json]) -> Members {
-  let by_email : Map[String, base_codec::Json] = Map::new()
-  for m in list {
-    match hw_str(m, "email") {
-      Some(e) => {
-        let key = mn_lower(e)
-        if !by_email.contains(key) { by_email.set(key, m) }
-      }
-      None => ()
-    }
-  }
-  Members::{ list, by_email }
-}
-
-pub fn Members::none() -> Members {
-  Members::{ list: [], by_email: Map::new() }
-}
-
-/// The first member whose e-mail is `email`, whatever its case; null where none is.
-pub fn Members::of_email(self : Members, email : String) -> base_codec::Json {
-  if self.list.length() == 0 { return base_codec::Json::Null }
-  match self.by_email.get(mn_lower(email)) {
-    Some(m) => m
-    None => base_codec::Json::Null
   }
 }
 
@@ -821,7 +787,7 @@ fn hw_is_upper_digit(c : Int) -> Bool {
 }
 
 /// `present.ts` `mentions`: Slack's `<@U…>` mentions by name, the names known by Slack id first, else a member's.
-pub fn mentions(text : String, named : Array[(String, String)], members : Members) -> String {
+pub fn mentions(text : String, named : Array[(String, String)], members : views::Members) -> String {
   let out = StringBuilder::new()
   let mut rest = text
   while true {

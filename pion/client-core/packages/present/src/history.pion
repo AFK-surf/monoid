@@ -12,7 +12,7 @@ import "views"
 /// What a history is read with besides its transcript (`history.ts` `Context`).
 pub struct HistoryContext {
   threads : Array[base_codec::Json]
-  members : Members
+  members : views::Members
   slack_users : Array[String]
   bot_user_id : Option[String]
   bot_name : String
@@ -1408,7 +1408,7 @@ pub fn history_topic_value(
   let last_turn = hw_at(session, "lastTurn")
   let cx = HistoryContext::{
     threads,
-    members: Members::of(members),
+    members: views::Members::of(members),
     slack_users,
     bot_user_id: if signed_in { hw_str(connection, "botUserId") } else { None },
     bot_name: match hw_str(connect, "name") { Some(n) => n; None => hw_str(session, "connect").unwrap_or("") },

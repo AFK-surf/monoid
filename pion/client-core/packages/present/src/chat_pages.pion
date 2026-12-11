@@ -15,7 +15,7 @@ import "views"
 pub struct PagePeople {
   viewer : base_codec::Json
   slack_users : Array[String]
-  members : Members
+  members : views::Members
   bots : Array[(String, String)]
   creator : base_codec::Json
 }
@@ -232,7 +232,7 @@ pub fn letter_words(text : String) -> String {
 
 /// Another chat's title as a letter names it: without the mentions its first words began with, else those named
 /// (`cleanLetterTitle`).
-pub fn clean_letter_title(raw : String, bots : Array[(String, String)], members : Members) -> String {
+pub fn clean_letter_title(raw : String, bots : Array[(String, String)], members : views::Members) -> String {
   let bare = one_line(without_mentions(raw))
   if bare.length() > 0 {
     return bare
@@ -331,7 +331,7 @@ fn cp_label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> 
 }
 
 /// The name and source chat of a letter sent by an agent outside the chat.
-pub fn sent_message_by(message : base_codec::Json, text : String, bots : () -> Array[(String, String)], members : () -> Members, lang : String) -> Option[(String, base_codec::Json, Bool)] {
+pub fn sent_message_by(message : base_codec::Json, text : String, bots : () -> Array[(String, String)], members : () -> views::Members, lang : String) -> Option[(String, base_codec::Json, Bool)] {
   match sent_head(text) {
     Some((raw, link, rest, opened)) => Some((rest, base_codec::json_obj([
       ("name", base_codec::json_str(clean_letter_title(raw, bots(), members()))),
@@ -343,7 +343,7 @@ pub fn sent_message_by(message : base_codec::Json, text : String, bots : () -> A
 }
 
 /// A person's workspace name and their Slack picture, falling back to their workspace picture.
-pub fn person_message_by(message : base_codec::Json, members : Members, lang : String) -> base_codec::Json {
+pub fn person_message_by(message : base_codec::Json, members : views::Members, lang : String) -> base_codec::Json {
   let author = cj_text(message, "author").unwrap_or("")
   let said_name = match cj_text(message, "authorName") { Some(s) if s.length() > 0 => Some(s); _ => None }
   let name = match member_name(members, author) {

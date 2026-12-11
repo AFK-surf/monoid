@@ -4,6 +4,7 @@
 // how a chat's page shows it is `elsewhere_shown.pion`'s.
 
 import "base_codec"
+import "views"
 import "crypto"
 import "regex"
 
@@ -621,7 +622,7 @@ pub fn read_item(i : Int, e : base_codec::Json) -> ElsewhereRead {
 
 /// `elsewhereSenderName`: who said a Slack message an agent was given: their name, else their Slack id (a bot's mention
 /// named as its bot without the `@`), else Slack.
-pub fn elsewhere_sender_name(s : Said, bots : Array[(String, String)], members : Members) -> String {
+pub fn elsewhere_sender_name(s : Said, bots : Array[(String, String)], members : views::Members) -> String {
   match s.who {
     Some(w) => if w != "" { return mentions(w, bots, members) }
     None => ()

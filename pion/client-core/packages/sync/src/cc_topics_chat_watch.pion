@@ -172,7 +172,7 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
   let preview = self.notify_preview && !self.notify_muted.contains(ws) && !self.notify_muted.contains(dest_ws)
   let briefs = self.station_briefs_for_scope(dest_ws)
   let part = self.overview_part(dest, "part").unwrap_or(base_codec::Json::Null)
-  let marks = self.viewer_marks.with_station_slack_users([(dest, part)]).with_members(self.live_members(dest_ws))
+  let marks = self.viewer_marks.with_station_slack_users([(dest, part)]).with_member_index(self.live_members_index(dest_ws))
   let (row, raw) = match views::project_chat_row_with_source(
     self.db, st, session, briefs, marks, self.rt.now(), self.lang,
     Some(fn(s : String) -> Bool { self.can_read_station_key(s, "chats:" + s) }), false,

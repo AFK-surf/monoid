@@ -187,7 +187,7 @@ pub fn ClientCore::attach_station_transport(
     }
     if !reuse_existing {
       let ev = StationEvents::new(target_ws, station, self.db, self.outbox, transport)
-      ev.kept_docs = Some(self.station_searches)
+      ev.kept_docs = self.station_searches
       ev.woke.reports = Some(self.client_reports)
       ev.set_event_stream(event_stream, mesh_lock_retry_at=mesh_lock_retry_at)
       ev.woke.mesh_health_k = mesh_health_k

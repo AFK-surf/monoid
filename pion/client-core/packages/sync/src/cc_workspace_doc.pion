@@ -4,7 +4,7 @@
 // and written to), nothing is read while that table is not written; else (another handle may have written it: a
 // database a newer program keeps, one not checked yet) the row is read each time, one statement, and its text
 // compared, parsed again only where it differs. While a chat's page is made (`answer_chat_topic`) its handle is
-// trusted. Its members are found by e-mail by an index made of it once (`present::Members`), kept and let go of with
+// trusted. Its members are found by e-mail by an index made of it once (`views::Members`), kept and let go of with
 // it. Kept a workspace; let go of with the database it was read of, and as the workspace is dropped.
 
 import "base_codec"
@@ -21,7 +21,7 @@ struct KeptWorkspace {
   db_id : Int
   mut gen : Int64
   rev : Int64
-  mut members : Option[present::Members]
+  mut members : Option[views::Members]
 }
 
 /// `ws`'s kept record parsed: `Ok(None)` where none is kept or it is not JSON, `Err` where it could not be read (never
@@ -67,24 +67,24 @@ fn StationSearches::workspace_kept(self : StationSearches, db : sql::Sql, ws : S
   sql::SqlResult::Ok(k)
 }
 
-/// `ws`'s members found by e-mail (`present::Members`), made once of its record as read and kept with it; none where
+/// `ws`'s members found by e-mail (`views::Members`), made once of its record as read and kept with it; none where
 /// none can be read.
-fn ClientCore::workspace_members(self : ClientCore, ws : String) -> present::Members {
+fn ClientCore::workspace_members(self : ClientCore, ws : String) -> views::Members {
   self.ensure_search_chat_observer()
   self.station_searches.workspace_members(self.db, ws)
 }
 
-fn StationSearches::workspace_members(self : StationSearches, db : sql::Sql, ws : String) -> present::Members {
+fn StationSearches::workspace_members(self : StationSearches, db : sql::Sql, ws : String) -> views::Members {
   match self.workspace_kept(db, ws) {
     sql::SqlResult::Ok(k) => match k.members {
       Some(m) => m
       None => {
-        let m = present::Members::of(match k.doc { Some(d) => present::hw_arr(d, "members"); None => [] })
+        let m = views::Members::of(match k.doc { Some(d) => present::hw_arr(d, "members"); None => [] })
         k.members = Some(m)
         m
       }
     }
-    sql::SqlResult::Err(_) => present::Members::none()
+    sql::SqlResult::Err(_) => views::Members::none()
   }
 }
 

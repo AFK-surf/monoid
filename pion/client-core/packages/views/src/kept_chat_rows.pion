@@ -83,7 +83,7 @@ pub fn RowsMemo::flush_listed(self : RowsMemo, db : sql::Sql) -> Unit {
 // inputs of that key. A new viewer or station state will miss it on the read.
 /// `members` the members of the station's workspace as its view lists them now, asked only where the key is one made
 /// with them (the caller reads its workspace's record once for all its rows).
-pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : String, raw : base_codec::Json, pin : Option[Int64], last : Int64, unread : Option[Int64], members : (String) -> Array[base_codec::Json]) -> sql::SqlResult[Int] {
+pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : String, raw : base_codec::Json, pin : Option[Int64], last : Int64, unread : Option[Int64], members : (String) -> Members) -> sql::SqlResult[Int] {
   if !key.starts_with(store::LISTED_CHAT_KEY_PREFIX) { return sql::SqlResult::Ok(0) }
   let suffix = key.slice(store::LISTED_CHAT_KEY_PREFIX.length(),key.length())
   let end = suffix.index_of("/")
@@ -95,7 +95,7 @@ pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : Str
     emoji: j_opt_str_any(ctx,"emoji"), icon: j_opt_str_any(ctx,"icon"), updating: false, offline_text: None, reconnecting_text: None, running: 0}
   // (the workspace's members the key was made with, as its view lists them now: none else)
   let members = members(match station.index_of("/") { -1 => station; at => station.slice(0, at) })
-  let marks = ViewerMarks::new(j_str(ctx,"me")).with_station_slack_users([(station, ctx)]).with_members(members)
+  let marks = ViewerMarks::new(j_str(ctx,"me")).with_station_slack_users([(station, ctx)]).with_member_index(members)
   if marks.members_key != j_str(ctx,"members") { return sql::SqlResult::Ok(0) }
   for who in j_arr(ctx,"selves") {
     match who { base_codec::Json::Str(s) => marks.selves.push(s); _ => () }

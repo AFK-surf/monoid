@@ -455,6 +455,8 @@ pub struct ClientCore {
   /// Each station's overview parts as read last, by station and part, their text and what it parses to
   /// (`overview_part`), and how many were parsed.
   overview_parts : Map[String, (String, base_codec::Json)]
+  /// The stations whose parts are kept, the one read last last (`overview_parts_used`).
+  overview_parts_order : Array[String]
   pub mut overview_parses : Int64
   /// Optional clock override for `timed_part` in ms (tests; defaults to `self.rt.now()`).
   mut spent_clock : Option[() -> Int64]
@@ -492,7 +494,7 @@ pub fn ClientCore::new(
   let transport = transport.with_build(build_said).with_reported_replies(station, reports, db.shell)
   let events = StationEvents::new(workspace, station, db, frame_outbox, transport)
   let station_searches = StationSearches::new(on_frame_wake)
-  events.kept_docs = Some(station_searches)
+  events.kept_docs = station_searches
   events.woke.reports = Some(reports)
   let local_outbox = LocalOutbox::new(station, db, frame_outbox, transport)
   local_outbox.send_reports = Some(reports)
@@ -791,6 +793,7 @@ pub fn ClientCore::new(
     spent_sql: Map::new(),
     md_in_parts_us: 0L,
     overview_parts: Map::new(),
+    overview_parts_order: [],
     overview_parses: 0L,
     spent_clock: None,
     spent_clock_us: None,
