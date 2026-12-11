@@ -62,8 +62,7 @@ pub fn words_runs(parts : Array[codec::Json], accent : Int64, chat_title? : (Str
           let bg = sf::alpha(accent, 0.20)
           let w = if bold { 700 } else { 500 }
           let s = 14.0 / 15.0
-          out.push(text::span("@", link=link, weight=w, scale=s, color=accent, bg=bg, ground=chip, italic=italic, strike=strike))
-          out.push(text::span(title, link=link, weight=w, scale=s, color=accent, bg=bg, ground=chip, italic=italic, strike=strike))
+          out.push(text::span("@" + title, link=link, weight=w, scale=s, color=accent, bg=bg, ground=chip, italic=italic, strike=strike))
         } else {
           out.push(text::span("@", link=link, color=sf::alpha(accent, ref_at_alpha), bold=bold, italic=italic, strike=strike))
           out.push(text::span(title, link=link, color=accent, bold=bold, italic=italic, strike=strike))
