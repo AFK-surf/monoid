@@ -206,17 +206,19 @@ test "a profile written places its own account again alone, and what is kept is 
   pcs_turns(rt)
   let mut to = s.ran.length()
   pcs_must(pcs_asked(s, from, to, member_put) == 0 && pcs_asked(s, from, to, member_drop) == 0, "named anew: no member written")
-  pcs_must(pcs_asked(s, from, to, raw_read) == 1, "named anew: its own account's one member read, asked " + pcs_asked(s, from, to, raw_read).to_string())
+  // (its one member parsed as its profile was placed again, and counted again of that: its JSON read no more)
+  pcs_must(pcs_asked(s, from, to, raw_read) == 0, "named anew: its own account's one member read again, asked " + pcs_asked(s, from, to, raw_read).to_string())
   pcs_must(pcs_asked(s, from, to, "INSERT OR REPLACE INTO pc_view_gen") == 1, "named anew: a making counted, its view written")
   pcs_same_as_whole(core, rt, "named anew")
-  // (the account every station has, turned off on one: that account counted again, each member read once, none
-  // written)
+  // (the account every station has, turned off on one: that account counted again, the member turned off alone
+  // parsed, none written)
   pcs_write(core, 3, pcs_overview([pcs_sub("p-3", "Claude 3", "3@example.com", true), pcs_sub("team", "Team", "team@example.com", false)], 0))
+  let parses = core.pc.parses
   from = s.ran.length()
   pcs_turns(rt)
   to = s.ran.length()
   pcs_must(pcs_asked(s, from, to, member_put) == 0 && pcs_asked(s, from, to, member_drop) == 0, "turned off: no member written")
-  pcs_must(pcs_asked(s, from, to, raw_read) == n, "turned off: its account's members read, asked " + pcs_asked(s, from, to, raw_read).to_string())
+  pcs_must(pcs_asked(s, from, to, raw_read) == 0 && core.pc.parses - parses == 1, "turned off: its one member parsed, " + pcs_asked(s, from, to, raw_read).to_string() + " read, " + (core.pc.parses - parses).to_string() + " parsed")
   pcs_same_as_whole(core, rt, "turned off")
   // (a profile come: its member alone written)
   pcs_write(core, 4, pcs_overview([pcs_sub("p-4", "Claude 4", "4@example.com", true), pcs_sub("team", "Team", "team@example.com", true), pcs_sub("x-4", "Extra", "x@example.com", true)], 0))

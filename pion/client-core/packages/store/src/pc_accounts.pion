@@ -239,6 +239,54 @@ pub fn pc_members_page(db : sql::Sql, ws : String, key : String, after : Option[
   }
 }
 
+/// A page of an account's members as `pc_members_page` reads it, each with what its profile was as kept (`pc_profile`'s
+/// `sum`; none where its profile is not kept): whether what was made of it before stands, its JSON not read.
+pub fn pc_members_sums_page(db : sql::Sql, ws : String, key : String, after : Option[(Int, String, String)], most : Int) -> sql::SqlResult[Array[(PcMember, Option[String])]] {
+  let n = base_codec::json_int(pc_clamp(most))
+  let sum = "(SELECT p.sum FROM pc_profile p WHERE p.address = m.address AND p.pid = m.pid)"
+  let got = match after {
+    None => db.all("SELECT address, pid, ord, owns, twin, " + sum + " FROM pc_account_member m WHERE ws = ? AND key = ? ORDER BY ord, address, pid LIMIT ?", params=[base_codec::json_str(ws), base_codec::json_str(key), n])
+    Some((o, a, p)) =>
+    db.all(
+      "SELECT address, pid, ord, owns, twin, " + sum + " FROM pc_account_member m WHERE ws = ? AND key = ? AND (ord, address, pid) > (?, ?, ?) ORDER BY ord, address, pid LIMIT ?",
+      params=[base_codec::json_str(ws), base_codec::json_str(key), base_codec::json_int(o), base_codec::json_str(a), base_codec::json_str(p), n],
+    )
+  }
+  match got {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let ms = pc_members_of_rows(rows)
+      let out : Array[(PcMember, Option[String])] = []
+      for i in 0..<ms.length() {
+        out.push((ms[i], sql::col_opt_text(rows[i], 5)))
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// Whether account `a` is kept as it is already, every field of its row: none need be written.
+pub fn pc_account_same(db : sql::Sql, ws : String, a : PcAccount) -> sql::SqlResult[Bool] {
+  match db.all("SELECT members, owners, rep_address, rep_pid, host_address, host_pid, grp_rank, mid, title16, first, look, seed FROM pc_account WHERE ws = ? AND key = ?", params=[base_codec::json_str(ws), base_codec::json_str(a.key)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      if rows.length() == 0 {
+        return sql::SqlResult::Ok(false)
+      }
+      let r = rows[0]
+      let host = match (sql::col_opt_text(r, 4), sql::col_opt_text(r, 5)) {
+        (Some(x), Some(y)) => Some((x, y))
+        _ => None
+      }
+      sql::SqlResult::Ok(
+        sql::col_int(r, 0) == a.members && sql::col_int(r, 1) == a.owners && sql::col_text(r, 2) == a.rep_address && sql::col_text(r, 3) == a.rep_pid && host == a.host &&
+        sql::col_int(r, 6) == a.order.rank && sql::col_double(r, 7) == a.order.mid && sql::col_text(r, 8) == a.order.title16 && sql::col_int(r, 9) == a.order.first &&
+        sql::col_bool(r, 10) == a.look && sql::col_text(r, 11) == a.seed,
+      )
+    }
+  }
+}
+
 /// One member as kept, by its station and profile.
 pub fn pc_member_of(db : sql::Sql, address : String, pid : String) -> sql::SqlResult[Option[PcMember]] {
   match db.all("SELECT address, pid, ord, owns, twin FROM pc_account_member WHERE address = ? AND pid = ?", params=[base_codec::json_str(address), base_codec::json_str(pid)]) {
