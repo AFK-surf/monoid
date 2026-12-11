@@ -1003,7 +1003,7 @@ pub fn ClientCore::chat_find_by_ids(
         sql::SqlResult::Ok(Some(rec)) => {
           let archived = rec.archived != 0
           let json = if columns_only || (archived && !archived_records) { None } else { Some(rec.json) }
-          out.set(k, store::ChatNamed::{ id: rec.id, marked: false, json, title: None, thread: None, archived })
+          out.set(k, store::ChatNamed::{ id: rec.id, marked: false, json, title: None, thread: None, archived, mine: false })
         }
         _ => ()
       }
