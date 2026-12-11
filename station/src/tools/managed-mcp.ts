@@ -421,8 +421,8 @@ export class ManagedMcp {
   }
 
   /// What a new Claude process mounts for `workspace` (`parseMount`: `sf-<display>` -> `/mcp/x/<mount>`): this
-  /// station's servers by name, and each peer's by its real name pinned to that station (`<name>@<peerId>`) for the
-  /// process's life whoever comes online later. Only here is the offline grace applied (a peer unreachable for
+  /// station's servers as `<display>=<server>`, strictly local, and each peer's by its real name pinned to that station
+  /// (`<display>=<server>@<peerId>`) for the process's life whoever comes online later. Only here is the offline grace applied (a peer unreachable for
   /// `peerGraceMs` is left out) and an online peer preferred for the bare display name, a degraded one in its grace
   /// shown `<peerTag>_<server>`. A display too long for its tools' names is shortened (`mountDisplayName`), and one
   /// another mount shows already is told apart by the hash of its server and station: no two mounts share a path or
@@ -490,9 +490,10 @@ export class ManagedMcp {
     return this.exposedList.filter((e) => e.server === server && (e.workspace === null || (ws !== null && e.workspace === ws)));
   }
 
-  /// This station's tools of one server as mounted at `mount`, shown as `sf-<display>`: their bare names fit it.
+  /// This station's tools of one server as mounted at `mount`, shown as `sf-<display>`: their bare names fit it (a bare
+  /// mount of a process from before keeps the tools as they were).
   private asMounted(local: readonly ExposedEntry[], display: string, mount: string): Tool[] {
-    if (local.length === 0 || (local[0]!.server === display && mount === display)) return local.map((e) => e.tool);
+    if (local.length === 0 || mount === local[0]!.server) return local.map((e) => e.tool);
     const named = localToolNames(display, local.map((e) => e.originalName));
     return local.map((e) => ({ ...e.tool, mcpServer: mount, mcpTool: named.get(e.originalName)! }));
   }
@@ -560,8 +561,9 @@ export class ManagedMcp {
   /// Resolves a managed/peer tool for `tools/call` against the FULL persisted catalog (never evicted by the offline
   /// grace and never broken when a listing renames a peer between `<peerTag>_<server>` and bare `<server>`).
   /// - With `server` (`/mcp/x/<server>`): this station's `server` first, else `peerServerFor`.
-  /// - Without (merged `/mcp`): local exported name first, then exact `<peerTag>_<srv>__*`, then bare `<srv>__*`
-  ///   routed to its unique online peer (or unique peer total if none online).
+  /// - Without (merged `/mcp`): local exported name first, then exact `<peerTag>_<srv>__*`, then a bare `<srv>__*` only
+  ///   where the merged view (`exposedFor`) lists it so now: one holder of `<srv>`, online or not, and none here. No
+  ///   online-first choice (that is `mountsFor`'s alone), as before #11493 a call took the name the list showed.
   resolveToolFor(workspace: string | null | undefined, name: string, server?: string): Tool | undefined {
     const ws = typeof workspace === "string" && workspace !== "" ? workspace : null;
     if (server !== undefined) {
@@ -611,33 +613,16 @@ export class ManagedMcp {
       }
     }
 
-    // 2. Bare `<srvName>` exported name routes to unique online holder (or unique total holder if none online),
-    // unless a local server owns `<srvName>` in this workspace.
+    // 2. A bare `<srvName>` exported name, only where the merged view names it so: its one holder, none here.
     const localServers = this.localServersIn(ws);
-    const onlineCounts = new Map<string, number>();
     const totalCounts = new Map<string, number>();
-    for (const peerId of peerIds) {
-      if (currentPeers !== null && !currentPeers.has(peerId)) continue;
-      const entry = wsMap.get(peerId)!;
-      for (const [srvName, srv] of entry.servers) {
-        if (srv.tools.length === 0 || localServers.has(srvName)) continue;
-        totalCounts.set(srvName, (totalCounts.get(srvName) ?? 0) + 1);
-        if (entry.unreachableSince === undefined) onlineCounts.set(srvName, (onlineCounts.get(srvName) ?? 0) + 1);
-      }
+    for (const { servers } of this.activePeers(ws, false)) {
+      for (const [srvName, srv] of servers) if (srv.tools.length > 0) totalCounts.set(srvName, (totalCounts.get(srvName) ?? 0) + 1);
     }
-    for (const peerId of peerIds) {
-      if (currentPeers !== null && !currentPeers.has(peerId)) continue;
-      const entry = wsMap.get(peerId)!;
-      const peerName = currentPeers?.get(peerId) ?? entry.peerName;
-      const online = entry.unreachableSince === undefined;
-      for (const srvName of [...entry.servers.keys()].sort()) {
-        if (localServers.has(srvName)) continue;
-        const srv = entry.servers.get(srvName)!;
-        if (srv.tools.length === 0) continue;
-        const oc = onlineCounts.get(srvName) ?? 0;
-        const tc = totalCounts.get(srvName) ?? 0;
-        const eligible = online ? oc === 1 : oc === 0 && tc === 1;
-        if (!eligible) continue;
+    for (const { peerId, peerName, servers } of this.activePeers(ws, false)) {
+      for (const srvName of [...servers.keys()].sort()) {
+        const srv = servers.get(srvName)!;
+        if (srv.tools.length === 0 || localServers.has(srvName) || totalCounts.get(srvName) !== 1) continue;
         const toolNames = srv.tools.map((t) => t.name);
         const mapped = exportedToolNames(srvName, toolNames);
         const localMapped = localToolNames(srvName, toolNames);
@@ -1095,7 +1080,9 @@ export class ManagedMcp {
                 `mcp.changed timed out for ${peer.name}`,
               );
               this.markPeerReachable(ws, peer.id);
-            } catch {
+            } catch (err) {
+              // A transport failure starts the grace clock like any other first failure (Pion `broadcast_changed`).
+              if (this.isPeerUnreachableError(err, true)) this.markPeerUnreachable(ws, peer.id);
               // Mark with a non-empty retry sentinel so even an empty-digest removal retries on next trigger,
               // isolated per peer so one offline station never forces re-broadcasts to healthy peers.
               if (this.lastBroadcastDigest.get(pk) === key) {

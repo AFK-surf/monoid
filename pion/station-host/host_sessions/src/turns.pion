@@ -9,6 +9,7 @@ import "station_drivers"
 import "station_ops"
 import "station_sessions"
 import "station_store"
+import "station_tools"
 
 struct Running {
   mut progress_post : Bool
@@ -496,20 +497,36 @@ fn claude_mcp_servers_for(w : World, db : sql_db::Db, owner : TurnOwner, row : M
   if text_column(row, "runtime") != "claude" { return [] }
   let key = text_column(row, "key")
   if is_external_plugin_session(db, key) { return [] }
+  let managed = match owner.mcp {
+    Some(m) => m.managed.exposed_server_names_for(w, optional(text_column(row, "ws")).unwrap_or(home_workspace(w, owner.data).unwrap_or("")))
+    None => []
+  }
+  claude_mounts(owner.cmft.shadowed_servers(key), managed)
+}
+
+// Whether a Claude process mounts the workspace's plugin tools apart (`sf_plugins` -> `/mcp/plugins`): wherever the
+// station runs plugins and the chat is no external user's; what the chat may use of them is judged as they are listed
+// and called (`mcp_plugins_scope`).
+fn claude_plugins_mounted(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json]) -> Bool {
+  text_column(row, "runtime") == "claude" && !is_external_plugin_session(db, text_column(row, "key")) && (match owner.mcp { Some(m) => m.plugins.is_some(); None => false })
+}
+
+// What a Claude process mounts besides `stillfail` (mcp.ts `externalServersFor`), sorted, from one source: its session
+// servers as `<display>=<server>` (`mount_display_name`'s display), then the station's mounts
+// (`exposed_server_names_for`, `[<display>=]<server>[@<station>]`) but those whose display a session server shows.
+fn claude_mounts(session_servers : Array[String], managed : Array[String]) -> Array[String] {
+  let shown : Map[String, Bool] = Map::new()
   let seen : Map[String, Bool] = Map::new()
   let out : Array[String] = []
-  for s in owner.cmft.shadowed_servers(key) {
-    if s != "" && !seen.contains(s) { seen.set(s, true); out.push(s) }
+  for s in session_servers {
+    if s == "" { continue }
+    let display = station_tools::mount_display_name(s)
+    let mount = station_tools::mount_of(display, s, None)
+    shown.set(display, true)
+    if !seen.contains(mount) { seen.set(mount, true); out.push(mount) }
   }
-  match owner.mcp {
-    Some(m) => {
-      let ws = optional(text_column(row, "ws")).unwrap_or(home_workspace(w, owner.data).unwrap_or(""))
-      // (a mount `[<display>=]<server>[@<station>]` left out where a session server of its display name shadows it)
-      for s in m.managed.exposed_server_names_for(w, ws) {
-        if s != "" && !seen.contains(s) && !seen.contains(s.split("@")[0].split("=")[0]) { seen.set(s, true); out.push(s) }
-      }
-    }
-    None => ()
+  for s in managed {
+    if s != "" && !seen.contains(s) && !shown.contains(station_tools::parse_mount(s).0) { seen.set(s, true); out.push(s) }
   }
   out.sort()
   out
@@ -560,7 +577,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
         Err(err) if err == CLAUDE_LOGIN_WAITING => return wait_login_start(e, owner, st)
         Err(err) => return Err(err)
       }
-      plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,plan_row,lent,in_process_runner=has_in_proc,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=claude_mcp_servers_for(w,db,owner,plan_row),lent_renews=renews)?
+      plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,plan_row,lent,in_process_runner=has_in_proc,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=claude_mcp_servers_for(w,db,owner,plan_row),lent_renews=renews,plugin_tools=claude_plugins_mounted(db,owner,plan_row))?
     }
   }
   let keyarg = base_codec::json_str(key)
@@ -821,7 +838,7 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
   }
   let (_, _, plan_row) = turn_afresh_plan(db, owner, srow, key, false)
   let has_in_proc = match owner.hooks { Some(h) => h.runner_launches.is_some(); None => false }
-  let planned = match plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row, lent, in_process_runner=has_in_proc, served_endpoint=model_server_endpoint_for_session(owner, key), mcp_servers=claude_mcp_servers_for(w, db, owner, plan_row), lent_renews=renews) {
+  let planned = match plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row, lent, in_process_runner=has_in_proc, served_endpoint=model_server_endpoint_for_session(owner, key), mcp_servers=claude_mcp_servers_for(w, db, owner, plan_row), lent_renews=renews, plugin_tools=claude_plugins_mounted(db, owner, plan_row)) {
     Ok(p) => p
     Err(err) => if fail_on_plan_err { return Err((500, err)) } else { post_retry_failure_notice(w, db, thread, err); return Ok(()) }
   }

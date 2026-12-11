@@ -226,7 +226,8 @@ fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done 
   }
 }
 
-// Registers `POST /mcp`, `/mcp/core`, and `/mcp/x/:server` (shared by the TCP agents' door and `<data>/run/mcp.sock`).
+// Registers `POST /mcp`, `/mcp/core`, `/mcp/plugins` and `/mcp/x/:server` (shared by the TCP agents' door and
+// `<data>/run/mcp.sock`).
 pub fn register_mcp(routes : host_http::Routes, box : host_runtime::Mailbox[Request]) -> Unit {
   routes.add("POST","/mcp",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
@@ -239,6 +240,12 @@ pub fn register_mcp(routes : host_http::Routes, box : host_runtime::Mailbox[Requ
     let auth = req.head.header("authorization").unwrap_or("")
     host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
       dispatch_later(box, Command::McpScoped(auth,body,"core"), done)
+    })
+  }))
+  routes.add("POST","/mcp/plugins",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
+    let auth = req.head.header("authorization").unwrap_or("")
+    host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
+      dispatch_later(box, Command::McpScoped(auth,body,"plugins"), done)
     })
   }))
   routes.pattern("POST","/mcp/x/:server",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {

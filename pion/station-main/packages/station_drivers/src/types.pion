@@ -265,6 +265,12 @@ pub fn Profile::default(id : String, runtime : Option[RuntimeKind], home : Strin
   }
 }
 
+/// Claude Code's key of the workspace's plugin tools' mount (`mcp__sf_plugins__<tool>`): never an `sf-<display>` key,
+/// nor a server of that name a person keeps in `~/.claude.json` or `.mcp.json` (only a bare or text-only process is
+/// started with `--strict-mcp-config`), and with a plugin tool's longest name (host_plugins `MAX_TOOL_NAME`, 47) it
+/// comes to Claude's 64 exactly.
+pub let CLAUDE_PLUGINS_MOUNT : String = "sf_plugins"
+
 pub struct OpenOptions {
   pub key : String
   pub profile : Profile
@@ -283,8 +289,12 @@ pub struct OpenOptions {
   pub tmp_dir : Option[String]
   pub mcp_token : String
   pub mcp_url : String
-  /// External/session MCP server names to mount as separate `sf-<server>` -> `/mcp/x/<server>` entries (Claude Code).
+  /// External/session MCP server mounts, each a separate `sf-<display>` -> `/mcp/x/<mount>` entry (Claude Code):
+  /// `<display>=<server>[@<station>]` (`station_tools::mount_of`), or a bare name.
   pub mcp_servers : Array[String]
+  /// Mount the workspace's plugin tools apart (Claude Code `CLAUDE_PLUGINS_MOUNT` -> `/mcp/plugins`), so `stillfail`
+  /// holds the station's own tools alone and changes only with its version.
+  pub plugin_tools : Bool
   pub route : String
   pub text_only : Bool
   /// An external user's chat through a plugin's connect: no shell or file tool, no permission skipped, the station's
@@ -403,6 +413,7 @@ pub fn OpenOptions::new(
     mcp_token: mcp_token,
     mcp_url: mcp_url,
     mcp_servers: [],
+    plugin_tools: false,
     route: "route-1",
     text_only: false,
     no_local_tools: false,

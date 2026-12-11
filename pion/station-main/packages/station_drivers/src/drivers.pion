@@ -129,6 +129,19 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
           ),
         )
       }
+      // (the workspace's plugins on a mount of their own, never `stillfail`'s: `CLAUDE_PLUGINS_MOUNT`)
+      if opts.plugin_tools {
+        srv_entries.push(
+          (
+            CLAUDE_PLUGINS_MOUNT,
+            base_codec::json_obj([
+              ("type", base_codec::json_str("http")),
+              ("url", base_codec::json_str(base_url + "/plugins")),
+              ("headers", auth_headers),
+            ]),
+          ),
+        )
+      }
     }
     base_codec::json_obj([("mcpServers", base_codec::json_obj(srv_entries))])
   }
