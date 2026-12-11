@@ -612,7 +612,7 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
     // What this process holds that the frame changes before cloud.json is written: put back where it is not written
     // (a full disk), as if the frame never came.
     const back = s.heldBack();
-    const handingOver = moved && (oldHomeStillIn || keptThere || (was.joined ?? []).some((j) => j.workspace === body.workspace));
+    const handingOver = moved && (oldHomeStillIn || keptThere || (was.joined ?? []).some((j) => j.workspace === body.workspace)) && s.mayHandOver(body.workspace);
     // A handover begins only where the lock's places take its writes now (`handoverRoom`; else the frame is not
     // taken, nothing moved). Begun, it is not one step with cloud.json yet: failing half way (a rename, or cloud.json
     // after it), it ends the process (`HandoverFailed`), which is better than serving on with the files half moved.

@@ -24,7 +24,7 @@
     "mcp.sock refused by a full disk, and run/ files an event writes keeping what they said before when refused (written beside and renamed): no Pion case",
     "a listener of cloud.json that throws is said and the others told, never taken for a write's failure (Node `Cloud.tell`): no Pion case"
    ],
-   "notes": "The Node station's ENOSPC cases. Pion returns errors as values, so none of these ends its process; only the status socket ended it, and that has its black-box case."
+   "notes": "The Node station's ENOSPC cases. Pion returns errors as values, so none of these ends its process; only the status socket ended it, and that has its black-box case. A short write is handled on the Pion side already: client/shell station_fs.rs `sts_write_file_atomic` writes through `write_all` (POSIX, zero progress an error) and `write_seq` (Windows, `w == 0` an error) and renames only a whole file, as Node's `writePrivate` now does."
   }
  ]
 }

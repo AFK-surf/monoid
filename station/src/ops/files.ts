@@ -83,7 +83,14 @@ export function writePrivate(path: string, data: string | Uint8Array, opts?: Ren
   try {
     const fd = openSync(tmp, "w", 0o600); // sync: a lock's state written whole before what follows it
     try {
-      writeSync(fd, typeof data === "string" ? Buffer.from(data) : data); // sync: the same atomic step
+      // (a write may take less than it was given, a nearly full disk's; on until all is in, one that takes nothing a
+      // full disk's refusal: never a file cut short renamed into place)
+      const bytes = typeof data === "string" ? Buffer.from(data) : data;
+      for (let at = 0; at < bytes.length; ) {
+        const n = writeSync(fd, bytes, at, bytes.length - at); // sync: the same atomic step
+        if (n <= 0) throw Object.assign(new Error(`ENOSPC: no space left on device, write '${tmp}'`), { code: "ENOSPC", errno: -28, syscall: "write", path: tmp });
+        at += n;
+      }
       fsyncSync(fd); // sync: the same atomic step
     } finally {
       closeSync(fd); // sync: the same atomic step
@@ -208,6 +215,7 @@ export async function writePrivateSoon(path: string, data: string | Uint8Array, 
   try {
     const file = await open(tmp, "w", 0o600);
     try {
+      // (FileHandle.writeFile goes on until all is written: a short write is never taken for the whole)
       await file.writeFile(data);
       await file.sync();
     } finally {

@@ -374,7 +374,7 @@ test("a removal kept out of cloud.json by a full disk is let go as the cloud tak
 
 /// A station of two workspaces, each lock pinned (`home` the home one's, `joined` the joined one's): the files of its
 /// mesh directory as `files` reads them.
-function twoLocks(prefix: string) {
+function twoLocks(prefix: string, joinedPinned = true) {
   const data = mkdtempSync(join(tmpdir(), prefix));
   mkdirSync(meshDir(data), { recursive: true });
   const station = loadKey(data).id;
@@ -387,7 +387,7 @@ function twoLocks(prefix: string) {
   const home = genesis("ws_home", station, 9201);
   const joined = genesis("ws_join", station, 9202);
   cloud.takeLock([home], null);
-  cloud.takeLock([joined], "ws_join");
+  if (joinedPinned) cloud.takeLock([joined], "ws_join");
   return { data, cloud, station, home, joined, close: () => { cloud.close(); rmSync(data, { recursive: true, force: true }); } };
 }
 
@@ -460,6 +460,8 @@ test("a handover begun whose cloud.json a full disk refuses after it is thrown a
   }
 });
 
+// The `fatal` given here is what is called; the station's own (presence.ts `endProcess`) throws it on a tick of its own,
+// and main.ts handles no `uncaughtException` (it only watches, `uncaughtExceptionMonitor`), so the process ends there.
 test("a handover that fails half way on the presence socket is not taken as a frame not written: the process ends", async (t) => {
   const w = await presenceAt(t, "sf-handover-socket-", true);
   await w.until(whenCloud(w.state, () => w.state.state?.joined?.some((j) => j.workspace === "ws2") === true));
@@ -530,6 +532,101 @@ test("a listener that throws as cloud.json's watch reads it again is said, and n
   await read;
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.deepEqual(escaped, [], "nothing thrown out of the watch");
+});
+
+test("a frame that would hand over no lock (the home one pinned, the workspace's not) asks no room and is taken as before", () => {
+  const w = twoLocks("sf-handover-none-", false);
+  const opened: string[] = [];
+  const real = fsModule.openSync;
+  (fsModule as any).openSync = (p: any, ...rest: any[]) => {
+    if (typeof p === "string" && p.includes(".handover-room-")) opened.push(p);
+    return (real as any)(p, ...rest);
+  };
+  syncBuiltinESMExports();
+  const restore = full("renameSync", (_from, dest) => dest !== undefined && dest.includes(".handover-room-"));
+  try {
+    const said = w.cloud.rostersSaid;
+    presenceTs.applyState(w.cloud, takeOver(w.station, true));
+    assert.deepEqual(opened, [], "no room asked");
+    assert.equal(w.cloud.rostersSaid, said + 1, "the frame taken");
+    assert.equal(w.cloud.state?.workspace, "ws_home", "the station where its lock keeps it");
+    assert.equal(w.cloud.chain()?.state?.genesis, entryHash(w.home));
+  } finally {
+    restore();
+    (fsModule as any).openSync = real;
+    syncBuiltinESMExports();
+    w.close();
+  }
+});
+
+test("the room a handover asks, left by a process that ended before it removed it, is removed as it is asked again", () => {
+  const w = twoLocks("sf-handover-left-");
+  try {
+    const left = [join(meshDir(w.data), ".handover-room-99999"), join(meshDir(w.data), "locks", ".handover-room-99999")];
+    for (const p of left) fsModule.writeFileSync(p, "left");
+    presenceTs.applyState(w.cloud, takeOver(w.station, true));
+    assert.equal(w.cloud.state?.workspace, "ws_join", "handed over");
+    for (const p of left) assert.equal(existsSync(p), false, `${basename(p)} removed`);
+    assert.deepEqual([...readdirOf(meshDir(w.data)), ...readdirOf(join(meshDir(w.data), "locks"))].filter((n) => n.startsWith(".handover-room-")), []);
+  } finally {
+    w.close();
+  }
+});
+
+for (const how of ["the change", "its text"] as const) {
+  test(`cloud.json's change that throws (${how}) puts the state back as it was, tells none, and writes nothing`, () => {
+    const w = twoLocks("sf-update-throws-");
+    try {
+      let told = 0;
+      const off = w.cloud.listen(() => told++);
+      const before = structuredClone(w.cloud.state);
+      const onDisk = readFileSync(statePath(w.data), "utf8");
+      const written = (w.cloud as any).written;
+      assert.throws(() => w.cloud.update((st) => {
+        st.grant_keys = { keys: [{ kid: "k9" }] };
+        st.revocations = [{ kind: "device", id: "d9", at: 9 }];
+        if (how === "the change") throw new Error("a change's own failure");
+        (st as any).name = 1n;
+      }));
+      assert.deepEqual(w.cloud.state, before, "the state as it was, field by field");
+      assert.equal(told, 0, "none told");
+      assert.equal((w.cloud as any).written, written, "what was written last as it was");
+      assert.equal(readFileSync(statePath(w.data), "utf8"), onDisk);
+      off();
+    } finally {
+      w.close();
+    }
+  });
+}
+
+test("a private file a nearly full disk takes a part of at a time is written whole; one it takes none of is refused, the file as it was", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-short-write-"));
+  const real = fsModule.writeSync;
+  try {
+    const path = join(dir, "state.json");
+    const text = `{"a":"${"x".repeat(40)}"}\n`;
+    // Three bytes, then eight, then the rest.
+    const takes = [3, 8];
+    (fsModule as any).writeSync = (fd: number, buf: Uint8Array, off?: number, len?: number) => {
+      const most = takes.shift();
+      const from = typeof off === "number" ? off : 0;
+      const left = typeof len === "number" ? len : buf.length - from;
+      return real(fd, buf, from, most === undefined ? left : Math.min(most, left));
+    };
+    syncBuiltinESMExports();
+    filesTs.writePrivate(path, text);
+    assert.equal(readFileSync(path, "utf8"), text, "written whole");
+    // None taken at all.
+    (fsModule as any).writeSync = () => 0;
+    syncBuiltinESMExports();
+    assert.throws(() => filesTs.writePrivate(path, `{"b":1}\n`), (e: NodeJS.ErrnoException) => e.code === "ENOSPC");
+    assert.equal(readFileSync(path, "utf8"), text, "the file as it was");
+    assert.deepEqual(readdirOf(dir).filter((n) => n.endsWith(".tmp")), [], "nothing left beside it");
+  } finally {
+    (fsModule as any).writeSync = real;
+    syncBuiltinESMExports();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a removal held in this process is let go once cloud.json is another station's or workspace's", () => {
