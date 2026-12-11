@@ -16,10 +16,11 @@ it must say, fails the part):
 - `--verify --strict --deep` on both sides.
 Not compared, as they differ by design: the CDHash, the CodeDirectory's size and page count (rcodesign hashes 4 KB
 pages, codesign 16 KB), the signature's size and time.
-The Helper's seal (Contents/_CodeSignature/CodeResources): its rules, rules2 and the names in files and files2, equal;
-their hashes are not, as Contents/Resources/stillfail-duo-hid is the one part signed differently: ad hoc in the beta
-(codesign leaves it so), AFK's here (rcodesign signs it), under the same identifier, by the chain the other parts carry,
-with no entitlements, each side verifying (--strict) as what it is. --control (the beta against a copy of itself, the
+The Helper's seal (Contents/_CodeSignature/CodeResources): its rules and rules2, and every file it seals with all it
+says of it (a nested Mach-O's requirement compiled by csreq, as the two tools write its text differently), equal; their
+hashes are not, as Contents/Resources/stillfail-duo-hid is the one part signed differently: ad hoc in the beta
+(codesign leaves it so, flags 0x20002: adhoc, linker-signed), AFK's here (rcodesign signs it, flags 0x0: none), under the
+same identifier, by the chain the other parts carry, with no entitlements, each side verifying (--strict) as what it is. --control (the beta against a copy of itself, the
 workflow's check of this check) holds it to the beta's own: ad hoc on both sides.
 """
 import hashlib
@@ -117,15 +118,32 @@ def adhoc(path):
     return 'Signature=adhoc' in said.splitlines()
 
 
+def compiled(text):
+    """A requirement's text as csreq compiles it: rcodesign writes it with parentheses, codesign without."""
+    with tempfile.TemporaryDirectory() as d:
+        if subprocess.run(['csreq', '-r', f'={text}', '-b', f'{d}/r'], capture_output=True).returncode:
+            raise Unread(f'a sealed requirement csreq cannot read: {text}')
+        return Path(f'{d}/r').read_bytes().hex()
+
+
 def seal(root):
-    """The Helper's seal without its files' hashes: its rules and the names it seals."""
+    """The Helper's seal without its files' hashes: its rules, and each file it seals with all it says of it but its
+    hashes (a nested Mach-O's requirement, compiled)."""
     try:
         with open(root / HELPER / 'Contents/_CodeSignature/CodeResources', 'rb') as f:
             plist = plistlib.load(f)
     except (OSError, plistlib.InvalidFileException) as e:
         raise Unread(f'its CodeResources: {e}')
+
+    def entry(value):
+        if not isinstance(value, dict):
+            return 'hash'
+        kept = {k: v for k, v in value.items() if k not in ('hash', 'hash2', 'cdhash')}
+        if 'requirement' in kept:
+            kept['requirement'] = compiled(kept['requirement'])
+        return kept
     return {'rules': plist.get('rules'), 'rules2': plist.get('rules2'),
-            'files': sorted(plist.get('files', {})), 'files2': sorted(plist.get('files2', {}))}
+            **{k: {name: entry(v) for name, v in plist.get(k, {}).items()} for k in ('files', 'files2')}}
 
 
 def main(new, shipped, control=False):
@@ -165,14 +183,17 @@ def main(new, shipped, control=False):
     try:
         dn, ds = fields(new / DUO), fields(shipped / DUO)
         ident = [l for l in dn if l.startswith('Identifier=')]
+        flags = lambda lines: [re.search(r' flags=(0x[0-9a-f]+)', l)[1] for l in lines if l.startswith('CodeDirectory ')]
         both = (ident == [l for l in ds if l.startswith('Identifier=')]
                 and entitlements(new / DUO) == {} == entitlements(shipped / DUO)
                 and adhoc(shipped / DUO) and verifies(new / DUO, deep=False) and verifies(shipped / DUO, deep=False))
         if control:
             duo_ok = both and adhoc(new / DUO) and dn == ds
         else:
-            duo_ok = (both and not adhoc(new / DUO) and afk_chain is not None and afk(dn, chain(new / DUO))
-                      and chain(new / DUO) == afk_chain)
+            # (the beta's as its linker signed it, adhoc and linker-signed, 0x20002; here a Developer ID signature's
+            # own, none: no hardened runtime or other flag)
+            duo_ok = (both and flags(ds) == ['0x20002'] and flags(dn) == ['0x0'] and not adhoc(new / DUO)
+                      and afk_chain is not None and afk(dn, chain(new / DUO)) and chain(new / DUO) == afk_chain)
         said = f'{" ".join(ident)}: {"as it must be" if duo_ok else "NOT as it must be"}'
     except Unread as e:
         duo_ok, said = False, f'UNREAD: {e}'
