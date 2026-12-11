@@ -427,13 +427,13 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
         const why = certOk(l, cert);
         if (why !== null) return refuseIn(l, 400, "vault_invalid", why);
         if (!usableBoxKey(cert.box)) return refuse(400, "vault_invalid", "a box certificate's box is a canonical usable x25519 key");
+        // Published by the device itself, as the lock admits it: a signing key alone (an admin's, who put a device in
+        // under someone's name) does not publish a box that the person's secrets would be sealed to.
+        if (deviceOf(l, r) !== cert.device || !certOwners(l, cert).includes(r.viewer.sub)) return refuse(403, "vault_not_device", "a device publishes its own box certificate");
         // Reject far-future `cert.at` past clock skew so an attacker cannot freeze `bestAt` with a future timestamp.
         if (now !== undefined && cert.at > Math.floor(now() / 1000) + BOX_CERT_MAX_FUTURE_SKEW_SECS) {
           return refuse(400, "vault_invalid", "a box certificate's timestamp is too far in the future");
         }
-        // Published by the device itself, as the lock admits it: a signing key alone (an admin's, who put a device in
-        // under someone's name) does not publish a box that the person's secrets would be sealed to.
-        if (deviceOf(l, r) !== cert.device || !certOwners(l, cert).includes(r.viewer.sub)) return refuse(403, "vault_not_device", "a device publishes its own box certificate");
         const signerKey = typeof cert.sig?.key === "string" ? cert.sig.key : "";
         const devSigners: string[] = [];
         const primarySigner = l.devices.get(cert.device)?.sign_key;
