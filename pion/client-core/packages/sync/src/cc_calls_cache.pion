@@ -137,39 +137,33 @@ fn ClientCore::call_cache_usage(self : ClientCore, id : Int64) -> Option[protoco
   None
 }
 
-/// One step of counting the logs a turn (`store::count_logs_step`, a bounded part of one station's) for what waits on
-/// it: the outstanding `cache.usage` calls, answered once all is counted (those of one account share the count and its
-/// answer), and the transcripts' room (`transcript_count_then_keep`), kept once it is. The runtime takes it once a wake
-/// after the page's messages, so a count of a large database never holds the core's thread or the app's messages.
+/// The outstanding `cache.usage` calls answered once every log is counted (`logsCounted`: the register's `log.bytes`,
+/// cc_maint.pion, counts them a bounded step a wake), those of one account sharing the answer; one of an account let go
+/// of answered `auth_stale`. Whether any was answered or let go of.
 pub fn ClientCore::cache_usage_turn(self : ClientCore) -> Bool {
-  let room = self.transcripts.room.count_waiting
-  if self.cache_usage_requests.length() == 0 && room.is_none() { return false }
+  if self.cache_usage_requests.length() == 0 { return false }
   let signed_in = self.cache_signed_in()
   let current : Array[(Int64, Int64)] = []
+  let mut told = false
   for req in self.cache_usage_requests {
     if signed_in && req.1 == self.account_epoch {
       current.push(req)
     } else {
+      told = true
       self.reply_later(protocol::CoreEvent::Err(req.0, protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
     }
   }
   self.cache_usage_requests.clear()
-  if current.length() == 0 && room.is_none() { return true }
-  if store::count_logs_step(self.db) {
+  if current.length() == 0 { return told }
+  self.maint_count_logs()
+  if self.maint_has("log.bytes") {
+    // (a call waits on it: the person asked, so it goes without waiting for a page's first value, `until`)
+    self.maint_viewed()
     for req in current { self.cache_usage_requests.push(req) }
-    return true
+    return told
   }
-  if current.length() > 0 {
-    let value = self.cache_usage_answer()
-    for req in current { self.reply_later(protocol::CoreEvent::Ok(req.0, value, None)) }
-  }
-  match room {
-    Some(epoch) => {
-      self.transcripts.room.count_waiting = None
-      self.transcript_keep_counted(epoch)
-    }
-    None => ()
-  }
+  let value = self.cache_usage_answer()
+  for req in current { self.reply_later(protocol::CoreEvent::Ok(req.0, value, None)) }
   true
 }
 

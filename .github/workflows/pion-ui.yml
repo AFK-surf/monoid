@@ -3998,6 +3998,7 @@ jobs:
             client/core-ts/src
             client/core-ts/test/station-fixture.ts
             client/core-ts/test/helpers.ts
+            client/core-ts/test/run.ts
             client/core-ts/package.json
             client/core-ts/pnpm-lock.yaml
             client/core-ts/pnpm-workspace.yaml
@@ -4106,6 +4107,10 @@ jobs:
             T1="$(date +%s)"
             node --test --test-timeout=90000 pion/client-core/test/parity-stateful.test.mjs
             echo "Stateful parity: $(( $(date +%s) - T1 ))s"
+            # (both cores' registers of what a database keeps up on one database: it runs that core itself too)
+            T2="$(date +%s)"
+            node --test --test-timeout=90000 pion/client-core/test/parity-maint.test.mjs
+            echo "Maintenance parity: $(( $(date +%s) - T2 ))s"
           ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
           PID_STATEFUL=$!
           node --test --test-timeout=60000 pion/client-core/test/live-contract-cloud-station.test.mjs

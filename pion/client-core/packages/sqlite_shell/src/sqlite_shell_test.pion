@@ -260,3 +260,25 @@ test "a table full and never taken spills: a new fingerprint's turn says its own
   must(top.contains("SELECT count(*) AS spilled FROM r\"") && top.contains("\"text\":\"SELECT ? AS c_"), top)
   s.dispose()
 }
+
+test "the next COMMIT fails as a full disk fails it when asked, its transaction left for its ROLLBACK" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kernel_db(s)
+  let _ = db.exec("CREATE TABLE c (k TEXT)")
+  let _ = db.exec("BEGIN IMMEDIATE")
+  let _ = db.run("INSERT INTO c (k) VALUES ('lost')")
+  s.fail_commits = 1
+  match db.exec("COMMIT") {
+    sql::SqlResult::Err(e) => must(e.message == "database or disk is full", "full: " + e.message)
+    sql::SqlResult::Ok(_) => panic("a COMMIT asked to fail")
+  }
+  match db.exec("ROLLBACK") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic("rolled back: " + e.message) }
+  match db.all("SELECT count(*) FROM c") {
+    sql::SqlResult::Ok(rows) => must(sql::col_int64(rows[0], 0) == 0L, "nothing of it kept")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let _ = db.exec("BEGIN IMMEDIATE")
+  let _ = db.run("INSERT INTO c (k) VALUES ('kept')")
+  match db.exec("COMMIT") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic("only the next: " + e.message) }
+  s.dispose()
+}

@@ -264,6 +264,11 @@ export interface HostOf<Message> extends BaseHost {
   /// A test's ceiling on every statement's steps outside a step, on each of the host's databases (0 lets it go): a
   /// statement over it fails, naming its fingerprint. Tests alone set it.
   sqlStrict?(steps: number): void;
+  /// Whether a budget that gives way (`SqlBudget.yield`) does give way on this host: it sees the app's messages wait
+  /// while SQLite runs (the native shell, true), or not (the web's worker, false). None where the host runs no budget.
+  /// What the core keeps up of one statement goes by it (db/maintenance.ts `budgetOf`): where it gives way, nothing but
+  /// a message waiting interrupts it; where not, a time does.
+  readonly sqlYields?: boolean;
   /// An error the core goes on after, told to the host's error tracking (the web's goes to its page's):
   /// one that says why the device keeps less than it should (an account's database that cannot be opened, or was made
   /// again). Its message names no one's content. A host without error tracking has none.

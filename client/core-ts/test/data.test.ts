@@ -14,7 +14,7 @@ import { Data, HEARD_FLUSH_MS, TRANSCRIPT_FLUSH_MS, dbName, type RowChange } fro
 import { CHUNK, importFormer } from "../src/db/import.ts";
 import { placesFor, sameTurns } from "../src/db/account.ts";
 import { outboxAsideKey } from "../src/db/docs.ts";
-import { MIGRATIONS, VERSION, giveBackRoomStep } from "../src/db/schema.ts";
+import { MIGRATIONS, VERSION, trimRoomStep } from "../src/db/schema.ts";
 import { type Sql, type SqlRow, type SqlValue, SqlError } from "../src/host.ts";
 import { NodeSql } from "../src/hosts/node-sql.ts";
 import type { Topic } from "../src/protocol.ts";
@@ -23,6 +23,7 @@ import { Runner } from "../src/runtime.ts";
 import { FakeHost, flush } from "../src/testing.ts";
 import { run } from "./run.ts";
 import { work, workSince } from "../src/work.ts";
+import { VACUUM_FREE_OF } from "../src/db/schema.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -714,6 +715,7 @@ test("what_is_kept_of_each_chat_is_counted_and_forgotten", async () => {
   data.putItems("entry", "w/a", "8", [[1, { text: "other" }]]);
   data.keepFile("w/a", "k1", "a.png", "thumb", "image/png", "q".repeat(1000));
   await flush();
+  await run(data.logsCounted());
   const usage = data.cacheUsage().sort((a, b) => a.thread - b.thread);
   assert.deepEqual(usage.map((u) => [u.thread, u.view?.title ?? null, u.sessions]), [[7, "大视频", ["k1"]], [8, null, []]]);
   assert.ok(usage[0]!.bytes > 1150, "its entries, its session's transcript and what it shows small");
@@ -778,6 +780,7 @@ test("what_agents_said_is_kept_read_as_the_app_starts_anew_and_let_go_with_its_c
   assert.equal(data.mdStore("w/a", "t:8")!.has("1.a"), true, "by its text, whichever chat asks");
   assert.equal(data.mdStore("w/b", "t:7")!.has("1.a"), false, "a station's own");
   // Counted with the chat it was read for (an agent's, with its first chat): its entries' and its trees' characters.
+  await run(data.logsCounted());
   assert.deepEqual(data.cacheUsage().map((u) => [u.thread, u.bytes]).sort((a, b) => a[0]! - b[0]!), [[7, tree.length + 2], [8, '{"text":"other"}'.length + 2]]);
   // Kept as the app starts anew.
   await run(data.written);
@@ -1039,6 +1042,7 @@ test("past_its_room_agents_transcripts_least_recently_used_go_and_a_chats_messag
     await run(data.written);
   }
   await run(data.written);
+  await run(data.maintained);
   // The transcripts not shown went; every chat's messages stayed, and what was said in them is found.
   assert.deepEqual(sql.all("SELECT DISTINCT session FROM transcript"), [["k3"]]);
   assert.equal(data.evicted("transcript", "w/a", "k1"), true);
@@ -1115,10 +1119,12 @@ test("the_room_a_database_file_holds_and_no_longer_uses_is_given_back_to_the_dev
   for (let t = 1; t <= 40; t++) data.putItems("entry", "w/a", String(t), Array.from({ length: 50 }, (_, i) => [i + 1, { n: i + 1, kind: "message", text: `${t} 号对话第 ${i} 条 ${"排查登录很慢为什么".repeat(30)}`, at: 1 }]));
   await run(data.written);
   sql.exec("DROP TRIGGER said_index_put; DROP TABLE said_index");
+  // (and what else it kept, so that what is free is worth a rewrite: a quarter of the file, `vacuumWorth`)
+  sql.exec("CREATE TABLE said_kept (x); INSERT INTO said_kept SELECT zeroblob(4096) FROM said; DROP TABLE said_kept");
   sql.all("PRAGMA wal_checkpoint(TRUNCATE)");
   const before = onDisk();
   const freed = free();
-  assert.ok(freed > 256 * 1024, `${freed}`);
+  assert.ok(freed > 256 * 1024 && freed * VACUUM_FREE_OF >= Number(sql.all("PRAGMA page_count")[0]?.[0]) * Number(sql.all("PRAGMA page_size")[0]?.[0]), `${freed}`);
   const d = await again();
   // `open` does not block on vacuum/checkpoint: free pages remain until background reclamation runs.
   assert.ok(free() > 0, `expected free pages right after open, got ${free()}`);
@@ -1142,7 +1148,7 @@ test("the_room_a_database_file_holds_and_no_longer_uses_is_given_back_to_the_dev
   }
 });
 
-test("giveBackRoomStep_stops_without_checkpoint_if_freelist_does_not_shrink", () => {
+test("trimRoomStep_stops_without_checkpoint_if_freelist_does_not_shrink", () => {
   const seen: string[] = [];
   const stub: Sql = {
     exec(q) {
@@ -1159,7 +1165,8 @@ test("giveBackRoomStep_stops_without_checkpoint_if_freelist_does_not_shrink", ()
     },
     close() {},
   };
-  assert.equal(giveBackRoomStep(stub), false);
+  const ctx = { within: <T>(fn: () => T) => ({ done: fn() }), alone: (q: string) => (seen.push(q), { done: 0 }) };
+  assert.deepEqual(trimRoomStep(stub, 256, ctx), { more: false });
   assert.ok(seen.includes("PRAGMA incremental_vacuum(256)"));
   assert.ok(!seen.some((q) => q.includes("wal_checkpoint")), `should not checkpoint when no pages were freed: ${JSON.stringify(seen)}`);
 });
@@ -1671,18 +1678,21 @@ test("kept_eviction_backs_off_when_transcripts_that_may_not_go_exceed_cap", asyn
     data.putItems("transcript", "w/a", "pin", Array.from({ length: 40 }, (_, i) => [i, { text: `${i} ${big}` }] as [number, J]));
     await run(data.written);
     await flush();
+    await run(data.maintained);
     assert.equal(data.evicted("transcript", "w/a", "k1"), true, "initial pass evicts k1 and enters backoff");
     // 15 s later (within 10 min backoff), a newly written transcript is not immediately evicted.
     host.advance(15_000);
     data.putItems("transcript", "w/a", "k2", [[0, { text: "two" }]]);
     await run(data.written);
     await flush();
+    await run(data.maintained);
     assert.equal(data.evicted("transcript", "w/a", "k2"), false, "backoff prevents 10s thrashing loop");
     // Once the 10 min backoff expires, the next log write evicts k2.
     host.advance(10 * 60_000);
     data.putItems("transcript", "w/a", "k3", [[0, { text: "three" }]]);
     await run(data.written);
     await flush();
+    await run(data.maintained);
     assert.equal(data.evicted("transcript", "w/a", "k2"), true, "eviction resumes after backoff");
   } finally { runner.shutdown(); }
 });
@@ -1885,12 +1895,14 @@ test("transcriptOverBudget_flags_unshown_transcripts_while_those_that_may_not_go
     }
     await run(data.written);
     await flush();
+    await run(data.maintained);
     assert.equal(data.transcriptOverBudget("w/a", "bg"), false, "messages take no room of the transcripts'");
     host.advance(15_000);
     data.opened("transcript", "w/a", "pin", true);
     data.putItems("transcript", "w/a", "pin", Array.from({ length: 40 }, (_, i) => [i, { text: `${i} ${big}` }] as [number, J]));
     await run(data.written);
     await flush();
+    await run(data.maintained);
     assert.equal(data.transcriptOverBudget("w/a", "bg"), true, "unshown transcript flagged over budget");
     data.opened("transcript", "w/a", "bg", true);
     assert.equal(data.transcriptOverBudget("w/a", "bg"), false, "shown transcript never flagged over budget");
@@ -2095,6 +2107,7 @@ test("a_transcript_whose_slack_messages_a_chat_shows_is_not_left_for_want_of_roo
     data.putItems("transcript", "w/a", "pin", Array.from({ length: 40 }, (_, i) => [i, { text: `${i} ${"字".repeat(4000)}` }] as [number, J]));
     await run(data.written);
     await flush();
+    await run(data.maintained);
     assert.equal(data.transcriptOverBudget("w/a", "bg"), true);
     // A chat's page reads what its agent said in Slack, the agent's history not open.
     const stop = observe(() => void data.slackSaid("w/a", "bg"), () => {});
@@ -2128,6 +2141,7 @@ test("a_transcript_let_go_for_room_is_taken_again_while_a_page_reads_what_it_sai
     data.putItems("transcript", "w/a", "bg", Array.from({ length: 60 }, (_, i) => [i, { kind: "user", text: `${i} ${big}` }] as [number, J]));
     await run(data.written);
     await flush();
+    await run(data.maintained);
     assert.equal(data.evicted("transcript", "w/a", "bg"), true, "past its room, not shown: let go");
     const stop = observe(() => void data.slackSaid("w/a", "bg"), () => {});
     assert.equal(data.evicted("transcript", "w/a", "bg"), false, "read on a page: the sync takes its items again");
@@ -2136,6 +2150,7 @@ test("a_transcript_let_go_for_room_is_taken_again_while_a_page_reads_what_it_sai
     data.putItems("entry", "w/a", "1", [[1, { n: 1, kind: "message", text: "a", at: 1 }]]);
     await run(data.written);
     await flush();
+    await run(data.maintained);
     assert.equal(data.logNumbers("transcript", "w/a", "bg").length, 60, "nothing a page reads is let go");
     stop();
   } finally { runner.shutdown(); }
@@ -2167,6 +2182,7 @@ for (const [how, at] of [
       data.putLocal("outbox", "w/a", "1", { text: "x" });
       await run(data.written);
       await flush();
+      await run(data.maintained);
       assert.equal(fail, false, "the failure happened");
       assert.equal(String(db().all("SELECT json FROM station WHERE address = 'w/a' AND kind = 'overview'")[0]![0]), '{"name":"before"}');
       assert.equal(heard(), "abc.1", "not past the event that was lost");
@@ -2239,6 +2255,7 @@ test("room_is_made_past_fifty_transcripts_a_page_reads_and_room_again_is_not_tol
     data.putItems("transcript", "w/a", "zz-large", Array.from({ length: 120 }, (_, i) => [i, { kind: "user", text: `${i} ${"字".repeat(4000)}` }] as [number, J]));
     await run(data.written);
     await flush();
+    await run(data.maintained);
     assert.equal(data.logNumbers("transcript", "w/a", "zz-large").length, 0, "the one nothing reads is let go, though fifty before it are read");
     assert.equal(data.logNumbers("transcript", "w/a", "r00").length, 1);
     // Room owed in one account's database is not told as another's commits.
@@ -2251,6 +2268,7 @@ test("room_is_made_past_fifty_transcripts_a_page_reads_and_room_again_is_not_tol
     data.putItems("entry", "w/a", "1", [[2, { n: 2, kind: "message", text: "b", at: 2 }]]);
     await run(data.written);
     await flush();
+    await run(data.maintained);
     assert.equal(data.transcriptOverBudget("w/a", "bg"), true);
     // (its room made in a burst not committed yet, which may still be rolled back)
     data.db("s1")!.soon(60_000, () => data.putItems("transcript", "w/a", "pin", [], -1));
@@ -2432,6 +2450,7 @@ test("the_room_is_the_transcripts_alone_messages_past_it_let_none_go_and_one_let
     for (let t = 1; t <= 8; t++) data.putItems("entry", "w/a", String(t), Array.from({ length: 10 }, (_, i) => [i + 1, { n: i + 1, kind: "message", text: `${t} ${big}`, at: i }] as [number, J]));
     await run(data.written);
     await flush();
+    await run(data.maintained);
     assert.ok(data.db("s1")!.used() > 64 * 1024 * 3, "the database is past the room many times");
     assert.equal(data.evicted("transcript", "w/a", "small"), false, "messages take none of the transcripts' room");
     // Read a chat's messages (held in memory after), then a large transcript goes for room: they are not read again.
@@ -2440,6 +2459,7 @@ test("the_room_is_the_transcripts_alone_messages_past_it_let_none_go_and_one_let
     data.putItems("transcript", "w/a", "large", Array.from({ length: 20 }, (_, i) => [i, { text: `${i} ${big}` }] as [number, J]));
     await run(data.written);
     await flush();
+    await run(data.maintained);
     assert.equal(data.evicted("transcript", "w/a", "large"), true, "past its room by transcripts: let go");
     const reads = sql.reads.length;
     for (let t = 1; t <= 8; t++) assert.equal(data.logRange("entry", "w/a", String(t), 1, 10).size, 10);

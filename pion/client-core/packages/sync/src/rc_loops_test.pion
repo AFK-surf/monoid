@@ -311,6 +311,7 @@ test "rc loops: a core stopped lets go of its jobs' count's way back to it; star
   core.jobs_kept.count.wrote(1)
   rc_must(core.jobs_pruning(), "started: begun as it fills")
   let _ = rt.run_ready()
+  let _ = core.maint_run()
   rc_must(!core.jobs_pruning(), "done")
 }
 
@@ -329,6 +330,7 @@ test "rc loops: a station wired while the core is stopped arms nothing; it lets 
   core.jobs_kept.count.wrote(1)
   rc_must(core.jobs_pruning(), "started: begun as it fills")
   let _ = rt.run_ready()
+  let _ = core.maint_run()
   rc_must(!core.jobs_pruning(), "done")
 }
 

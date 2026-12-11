@@ -572,6 +572,9 @@ export class BridgeHost implements Host {
     });
   }
 
+  /// The shell sees the app's messages wait while SQLite runs: a budget that gives way does (host-of.ts `sqlYields`).
+  readonly sqlYields = true;
+
   sqlMeter(take = false): SqlMeterTable | null {
     try {
       return this.#bridge.sync("sql.meter", { take }) as SqlMeterTable;
