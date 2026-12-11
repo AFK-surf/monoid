@@ -24,10 +24,11 @@ after(() => {
 });
 
 test("the real-size workspace's every page, change and kept page is what the TypeScript core sends of the same input", async () => {
-  // (scripts/real-size-corpus.mjs makes it of the TypeScript core's real-size rig: 94 ways the app asks, 48 causes)
+  // (scripts/real-size-corpus.mjs makes it of the TypeScript core's real-size rig: 95 ways the app asks, 48 causes)
   const corpus = loadRealSize();
-  assert.equal(Object.values(corpus.runs).reduce((n, run) => n + run.asked.length, 0), 94);
+  assert.equal(Object.values(corpus.runs).reduce((n, run) => n + run.asked.length, 0), 95);
   assert.equal(corpus.causes.length, 48);
+  assert.ok(corpus.causes.some((c) => c.cause === "off" && c.after.profileModels?.messages > 0));
   // (the fields of pages held to the secure corpus, and nothing else of them)
   assert.deepEqual(corpus.secureFields, SECURE_FIELDS_OF);
   const faults = await replayed(pion, corpus, undefined, null, { makePion: () => new Pion(parityBin) });

@@ -103,11 +103,21 @@ fn ClientCore::pd_locate(self : ClientCore, topic : protocol::Topic) -> Result[(
 
 /// A kept profile as its station's page shows it: its models being saved and what is being put of it shown over it,
 /// decorated (`present.ts` `profile`).
-fn ClientCore::pd_profile(self : ClientCore, address : String, pid : String) -> Option[base_codec::Json] {
-  match store::pc_profile_raw(self.db, address, pid) {
-    sql::SqlResult::Ok(Some(raw)) => Some(present::present_profile(self.profile_shown(address, pc_parse(raw)), self.lang))
-    _ => None
+fn ClientCore::pd_profile(self : ClientCore, address : String, pid : String, live_models : Bool = false) -> Option[base_codec::Json] {
+  let mut profile = match store::pc_profile_raw(self.db, address, pid) {
+    sql::SqlResult::Ok(Some(raw)) => pc_parse(raw)
+    _ => return None
   }
+  // The overview transaction can commit a model edit a turn before the account index catches up.
+  if live_models && self.can_read_station_key(address, "chats:" + address) {
+    match store::station_profile_models_part(self.db, address, pid) {
+      Some(raw) => if pc_parse(raw) is base_codec::Json::Obj(fields) {
+        for field in fields { profile = present::cj_with(profile, field.0, field.1) }
+      }
+      None => ()
+    }
+  }
+  Some(present::present_profile(self.profile_shown(address, profile), self.lang))
 }
 
 /// `views.ts` `#machinesChats`: a profile as an account's page shows it: each Colab machine a chat's task holds names that
@@ -551,7 +561,7 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
     Some(x) => x
     None => return Some(protocol::CoreEvent::Value(id, pd_value(if state == "fresh" { "absent" } else { state }, []), None))
   }
-  let p = match self.pd_profile(address, pid) {
+  let p = match self.pd_profile(address, pid, live_models=(state == "stale")) {
     Some(x) => x
     None => return Some(protocol::CoreEvent::Value(id, pd_value(if state == "fresh" { "absent" } else { state }, []), None))
   }

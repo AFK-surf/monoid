@@ -849,6 +849,7 @@ test "a Devin profile's models panel asks Fusion pairs on demand, switches lead 
   if !(collections::arr_map(calls, fn(x) { x.0 }) == ["profile.fusion", "profile.put", "pick.like", "profile.put", "pick.like"]) { panic("assert_eq failed at accounts_wbtest.mbt:995") }
   let uid = "fusion-gpt-6-sol-sidekick-swe-2-medium"
   if settings::strings(settings::field(Some(calls[3].1), "input"), "addModels") != [uid] { panic("profile.put adds \{uid}: \{calls[3].1.stringify()}") }
+  if settings::strings(settings::field(Some(calls[3].1), "input"), "enableModels") != [uid] { panic("profile.put enables the added Fusion pair") }
   if !(calls[4].1.stringify().contains("\"liked\":true")) { panic("assertion failed at accounts_wbtest.mbt:998: pick.like likes \{uid}: \{calls[4].1.stringify()}") }
 }
 
@@ -4740,5 +4741,36 @@ test "a subscription whose plan includes API credits: a section of its own title
     for s in ["API 赠金", "在 AI Studio 领取", "在 claude.ai 领取", "在 ChatGPT 领取"] {
       if collections::arr_iter(t.words()).any(fn(x) { x.0.contains(s) }) { panic(c.0 + " " + c.1 + " must not show: " + s) }
     }
+  }
+}
+
+test "available models panel keeps the bulk bar in place while the next pages load" {
+  for size in [(390.0, 2), (1280.0, 0)] {
+    let (width, platform) = size
+    let ready = signals::signal(false)
+    let t = setting_tester(.Profile("ws1/st1", "cc"), width, platform=platform, mode="settings-profile-model-catalog-large-series", over_pages=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        let asked = Some(codec::Json::Object(params))
+        if name == "profileModels" && settings::text(asked, "cursor") != "" && !ready.get() {
+          sfbase::Topic::{ value: None, error: None, version: -1 }
+        } else {
+          (s.topic_read)(name, params)
+        }
+      } }
+    })
+    scrolled_to(t, width, "可用模型")
+    t.tap_text("可用模型")
+    t.run_for(ui::move_most_ms)
+    let bulk = sf::t("web-pages.profiles.deselectAllModels")
+    if !t.get(.Button, label=bulk).disabled { panic("bulk edits wait for all model pages") }
+    let row = t.get(.Checkbox, label="启用 Atlas 1").rect.1
+    ready.set(true)
+    t.run_for(ui::move_most_ms)
+    if t.get(.Button, label=bulk).disabled { panic("bulk edits enabled after the final page") }
+    let end = t.get(.Checkbox, label="启用 Atlas 1").rect.1
+    if end != row { panic("loading the remaining pages moved the first model row at \{width}: \{row} to \{end}") }
+    t.click(.Button, label=bulk)
+    t.run_for(motion::presence_in_ms)
+    if t.find("0 / 334") is None { panic("bulk edit must include all 334 models") }
   }
 }

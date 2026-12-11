@@ -226,12 +226,24 @@ pub fn profile_models_said(page : Option[codec::Json], params : collections::Ord
       ]))
     }
   }
-  Some(obj([
+  let mut start = 0
+  let cursor = rs_text(Some(codec::Json::Object(params)), "cursor")
+  for i in 0..<cursor.length() {
+    start = start * 10 + cursor.code_unit_at(i) - 48
+  }
+  let end = if start + 112 < rows.length() { start + 112 } else { rows.length() }
+  let has_more = end < rows.length()
+  let page : Array[codec::Json] = []
+  for i in start..<end { page.push(rows[i]) }
+  let fields : Array[(String, codec::Json)] = [
     ("state", str("fresh")),
-    ("items", codec::Json::Array(rows)),
+    ("items", codec::Json::Array(page)),
+    ("hasMore", if has_more { codec::Json::True } else { codec::Json::False }),
     ("profileDisabledModels", rs_field(overview, "profileDisabledModels").unwrap_or(codec::Json::False)),
     ("profileModelDelta", rs_field(overview, "profileModelDelta").unwrap_or(codec::Json::False)),
     ("modelsReading", rs_field(profile, "modelsReading").unwrap_or(codec::Json::False)),
     ("modelsSaving", if saving.length() > 0 { codec::Json::True } else { codec::Json::False }),
-  ]))
+  ]
+  if has_more { fields.push(("nextCursor", str(end.to_string()))) }
+  Some(obj(fields))
 }

@@ -497,7 +497,6 @@ export function overviewOf(now: number, station: number): J {
     ],
     sharing: true,
     profileDisabledModels: true,
-    profileModelDelta: true,
     profileWithheld: true,
     consoleSignIn: true,
     accountSubsets: true,

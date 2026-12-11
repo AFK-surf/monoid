@@ -9,6 +9,7 @@ type Row = { id: string; name: string; maker: string; series: string; named: boo
 
 export function profileModelsPage(raw: unknown, overview: unknown, cursor: number) {
   const profile = present.profile(raw);
+  const makers = get(overview, "modelMakers");
   const from = (v: unknown) => new Set(modelNames(v).map(model.key));
   const named = from(profile.named);
   const added = from(profile.added);
@@ -34,8 +35,9 @@ export function profileModelsPage(raw: unknown, overview: unknown, cursor: numbe
         continue;
       }
       const key = model.key(id);
+      const said = get(makers, id) ?? get(makers, model.devinFusionLead(id) ?? id);
       const row: Row = {
-        id, name: model.name(id), maker: String(get(present.maker(id), "id") ?? ""), series: group.name,
+        id, name: model.name(id), maker: String(get(present.maker(id, said), "id") ?? ""), series: group.name,
         named: named.has(key), added: added.has(key), disabled: disabled.has(key), saving: saving.has(key),
       };
       // Reserve all four boolean values at their largest size. Saving or toggling never moves a page boundary.

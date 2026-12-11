@@ -1003,7 +1003,7 @@ test("the account detail stays small and the model panel exposes all 334 models 
   const data = overviewOf(t.host.nowMs(), 0);
   const account = { ...data.profiles.find((p: { id: string }) => p.id === id), models: catalog, disabledModels: [], named: [catalog[0]], check: { state: "ok", checkedAt: 1, detail: "", models: catalog } };
   t.set({ topic: "workspace", workspace: "ws" }, { id: "ws", name: "Acme", role: "owner", stations: [{ id: "maple", name: "Maple" }], members: [] });
-  t.set({ topic: "overview", station }, { ...data, profiles: [account] });
+  t.set({ topic: "overview", station }, { ...data, profileModelDelta: true, modelMakers: { [catalog[0]]: { maker: "google" } }, profiles: [account] });
   const asked = { scope: "ws", station, id };
   const detail = ui();
   t.subscribe(1, { topic: "profileDetail", ...asked });
@@ -1029,6 +1029,7 @@ test("the account detail stays small and the model panel exposes all 334 models 
     for (const item of page.value.items) {
       assert.ok(!seen.has(item.id), item.id);
       seen.add(item.id);
+      if (item.id === catalog[0]) assert.equal(item.maker, "gemini");
     }
     cursor = page.value.nextCursor;
     assert.equal(page.value.hasMore, cursor !== undefined);

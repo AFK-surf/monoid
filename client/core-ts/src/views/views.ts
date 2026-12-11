@@ -6125,7 +6125,7 @@ export class Views implements Owner {
     const used = arr(get(profile, "usedBy")).slice(0, 8);
     const connects = arr(get(ov, "connects"));
     const head: Record<string, unknown> = {};
-    for (const k of ["sharing", "shareAllowAuto", "claudeTokenSignIn", "profileDisabledModels", "profileModelDelta", "profileWithheld"]) {
+    for (const k of ["sharing", "shareAllowAuto", "claudeTokenSignIn", "profileDisabledModels", "profileWithheld"]) {
       const v = get(ov, k);
       if (v !== undefined) head[k] = v;
     }
@@ -6182,12 +6182,13 @@ export class Views implements Owner {
     if (ofAddress(station) !== scope || !arr(get(ws.ok, "stations")).some((s) => `${scope}/${get(s, "id")}` === station)) {
       return { ok: { state: "absent" } };
     }
-    const overview = this.ok({ topic: "overview", station });
-    if (overview === undefined) return { ok: { state: "notReady" } };
+    const overview = this.value({ topic: "overview", station });
+    if (overview === undefined || "err" in overview) return overview;
+    if (!isObject(overview.ok)) return { ok: { state: "notReady" } };
     const profile = this.#core.data.overviewProfile(station, id);
     if (profile === undefined) return { ok: { state: "absent" } };
     const cursor = typeof view.cursor === "string" && /^[0-9]{1,9}$/.test(view.cursor) ? Number(view.cursor) : 0;
-    return { ok: profileModelsPage(profile, overview, cursor) };
+    return { ok: profileModelsPage(profile, overview.ok, cursor) };
   }
 
   /// A page of the workspace's stations an account may be used on (`profilePlaces`, shapes ProfilePlacesView): its

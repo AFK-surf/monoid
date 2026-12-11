@@ -4,6 +4,8 @@
 
 import "base_codec"
 import "present"
+import "protocol"
+import "views"
 
 pub enum OpTarget {
   Station(String)
@@ -102,9 +104,8 @@ fn normalize_profile_input(input : base_codec::Json) -> base_codec::Json {
             uniq.push(m)
           }
         }
-        uniq.sort()
         let items : Array[base_codec::Json] = []
-        for m in uniq { items.push(base_codec::json_str(m)) }
+        for m in views::js_sort(uniq, protocol::compare_utf16) { items.push(base_codec::json_str(m)) }
         out = j_set_field(out, field, base_codec::json_arr(items))
       }
       _ => ()

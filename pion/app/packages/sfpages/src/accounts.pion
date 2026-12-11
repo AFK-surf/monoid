@@ -2322,9 +2322,10 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
                   },
                 )
               }
+              let fills = settings::number(p0, "availableCount") > 50.0
               sf::panel_nodes(sf::t("web-pages.profiles.availableModels"), fn(v, _) {
-                profile_models_node(v, core, signals::untracked(here), address, id, p, fn() { fusion.get() }, fusion_lead)
-              }, from=.Unanchored, tall=pf_models_share, hugs=true)
+                profile_models_node(v, core, signals::untracked(here), address, id, p, o, fn() { fusion.get() }, fusion_lead, fills)
+              }, from=.Unanchored, tall=pf_models_share, hugs=!fills)
             }, note=fn() {
               if settings::flag(p(), "canAddModel") {
                 sf::t("web-pages.profiles.modelsNoteAdd")
@@ -2732,7 +2733,7 @@ fn newest_models(series : Array[(String, Array[String])]) -> Array[String] {
 /// combinations after them where the station said them (`fusion`). The profile `p` as it is now, all of it following
 /// it; where the panel has not the room for all of them, the models scroll by themselves, what is named by hand
 /// staying over them.
-fn profile_models_node(v : view::View, core : settings::Core, here : settings::Here, address : String, id : String, p : () -> Option[codec::Json], fusion : () -> Option[codec::Json], fusion_lead : signals::Signal[String]) -> Unit {
+fn profile_models_node(v : view::View, core : settings::Core, here : settings::Here, address : String, id : String, p : () -> Option[codec::Json], overview : () -> Option[codec::Json], fusion : () -> Option[codec::Json], fusion_lead : signals::Signal[String], fills : Bool) -> Unit {
   let pages = signals::computed(fn(_) { profile_model_pages(core, here, address, id) }, loc="src/sfpages/accounts.pion@stillfail")
   let model_row = fn(m : String) { settings::field(Some(pages.get().rows), m) }
   let named = fn() { pages.get().named }
@@ -2746,6 +2747,7 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
   }
   let can_filter = fn() {
     let head = pages.get().head
+    let head = if settings::text(head, "state") == "fresh" { head } else { overview() }
     settings::flag(head, "profileModelDelta") || settings::flag(head, "profileDisabledModels")
   }
   let busy = fn() { settings::flag(pages.get().head, "modelsSaving") }
@@ -2833,6 +2835,9 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
   v.box(fn(body) {
     sf::style_node(body, fn() { pf_models_body().then(sf::panel_words_in_node(body)) }, loc="src/sfpages/accounts.pion@stillfail")
     body.gap(.Is(sf::panel_parts_gap_node(body)), loc="src/sfpages/accounts.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/accounts.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/accounts.pion@stillfail") |> ignore
+    if fills {
+      body.grow(.Is(1.0), loc="src/sfpages/accounts.pion@stillfail") |> ignore
+    }
     body.show(at_once=true, fn() { settings::flag(p(), "canAddModel") && !copy() }, fn(b) {
       sf::style_node(b, fn() { pf_models_add() }, loc="src/sfpages/accounts.pion@stillfail")
       add_model_node(b, core, address, id, busy)
@@ -2841,7 +2846,7 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
       sf::style_node(b, fn() { pf_models_add() }, loc="src/sfpages/accounts.pion@stillfail")
       sf::words_node(b, fn() { sf::t("web-pages.profiles.modelsUpdateStation") }, fn() { pf_muted }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
-    body.show(at_once=true, fn() { pages.get().complete && !copy() && can_filter() && total_count() > 0 }, fn(bar) {
+    body.show(at_once=true, fn() { !copy() && can_filter() && (settings::number(p(), "availableCount") > 0.0 || total_count() > 0) }, fn(bar) {
       sf::style_node(bar, fn() { pf_models_bar() }, loc="src/sfpages/accounts.pion@stillfail")
       // (where the count and the three presses have not the room on one line (390 wide, in English), the presses on
       // under it, and each one whole)
@@ -2850,34 +2855,41 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
       bar.box(fn(actions) {
         sf::style_node(actions, fn() { pf_models_bar_actions() }, loc="src/sfpages/accounts.pion@stillfail")
         actions.wraps(.Is(Some(4.0)), loc="src/sfpages/accounts.pion@stillfail").wraps_at_least(.Is(true), loc="src/sfpages/accounts.pion@stillfail") |> ignore
-        sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectNewestModels") }, fn() { set_newest() }, tone=.Ghost, disabled=only_newest, loc="src/sfpages/accounts.pion@stillfail")
+        sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectNewestModels") }, fn() { set_newest() }, tone=.Ghost, disabled=fn() { !pages.get().complete || only_newest() }, loc="src/sfpages/accounts.pion@stillfail")
         |> ignore
-        sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectAllModels") }, fn() { set_all_enabled(true) }, tone=.Ghost, disabled=all_enabled, loc="src/sfpages/accounts.pion@stillfail")
+        sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectAllModels") }, fn() { set_all_enabled(true) }, tone=.Ghost, disabled=fn() { !pages.get().complete || all_enabled() }, loc="src/sfpages/accounts.pion@stillfail")
         |> ignore
-        sf::button_node(actions, fn() { sf::t("web-pages.profiles.deselectAllModels") }, fn() { set_all_enabled(false) }, tone=.Ghost, disabled=none_enabled, loc="src/sfpages/accounts.pion@stillfail")
+        sf::button_node(actions, fn() { sf::t("web-pages.profiles.deselectAllModels") }, fn() { set_all_enabled(false) }, tone=.Ghost, disabled=fn() { !pages.get().complete || none_enabled() }, loc="src/sfpages/accounts.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/accounts.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
-    sf::capped_node(body, fn() { pf_models_most }, fn(col) {
-      sf::style_node(col, fn() { pf_model_rows().then(pf_models_foot()) }, loc="src/sfpages/accounts.pion@stillfail")
-      col.each(shown_series, fn(s) { s.0 }, fn(sb, s) {
-        // (each row as wide as what it holds, cut short where the panel has not the room: its id's tip just past it)
-        sf::style_node(sb, fn() { pf_model_series() }, loc="src/sfpages/accounts.pion@stillfail")
-        sb.show(at_once=true, fn() { shown_series().length() > 1 }, fn(r) {
-          sf::style_node(r, fn() { pf_series_room() }, loc="src/sfpages/accounts.pion@stillfail")
-          sf::words_node(r, fn() { s.get().0 }, fn() { pf_series_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
-        }, loc="src/sfpages/accounts.pion@stillfail")
-        sb.each(fn() { s.get().1 }, fn(m) { m }, fn(row, m) {
-          let m = m.untracked()
-          profile_model_row_node(row, core, address, id, p, m, name, fn() { model_row(m) }, copy, can_filter)
-        }, loc="src/sfpages/accounts.pion@stillfail")
-      }, loc="src/sfpages/accounts.pion@stillfail")
-      col.show(at_once=true, fn() { fusion() is Some(codec::Json::Object(_)) }, fn(f) {
-        profile_fusion_node(f, core, address, id, p, fusion, fusion_lead, named, liked, busy)
-      }, loc="src/sfpages/accounts.pion@stillfail")
-    }, loc="src/sfpages/accounts.pion@stillfail")
-    |> ignore
+    let catalog = sf::panel_list_node(body, fn() {
+      let groups = shown_series()
+      let keys : Array[String] = []
+      for group in groups {
+        if groups.length() > 1 { keys.push("series:" + group.0) }
+        for m in group.1 { keys.push("model:" + m) }
+      }
+      if fusion() is Some(codec::Json::Object(_)) { keys.push("fusion") }
+      if !keys.is_empty() { keys.push("foot") }
+      keys
+    }, fn(row, key) {
+      if key.starts_with("series:") {
+        row.box(fn(header) {
+          sf::style_node(header, pf_series_room, loc="src/sfpages/accounts.pion@stillfail")
+          sf::words_node(header, fn() { key.slice(7, key.length()) }, fn() { pf_series_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+        }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+      } else if key.starts_with("model:") {
+        let m = key.slice(6, key.length())
+        profile_model_row_node(row, core, address, id, p, m, name, fn() { model_row(m) }, copy, can_filter)
+      } else if key == "fusion" {
+        profile_fusion_node(row, core, address, id, p, fusion, fusion_lead, named, liked, busy)
+      } else {
+        sf::style_node(row, pf_models_foot, loc="src/sfpages/accounts.pion@stillfail")
+      }
+    }, est=sf::theme().items.least, fills=fills, loc="src/sfpages/accounts.pion@stillfail")
+    sf::style_node(catalog, pf_model_rows, loc="src/sfpages/accounts.pion@stillfail")
   }, loc="src/sfpages/accounts.pion@stillfail")
   |> ignore
 }
@@ -2926,7 +2938,8 @@ fn profile_fusion_node(v : view::View, core : settings::Core, address : String, 
   let runtime = fn() { settings::text(p(), "runtime") }
   let tips = sf::panel_tips_of(v)
   let toggle_pair = fn(uid : String, want_on : Bool) {
-    profile_models_put(core, address, id, sf::t("web-pages.profiles.fusionModels"), [(if want_on { "addModels" } else { "removeModels" }, [uid])])
+    let edits = if want_on { [("addModels", [uid]), ("enableModels", [uid])] } else { [("removeModels", [uid])] }
+    profile_models_put(core, address, id, sf::t("web-pages.profiles.fusionModels"), edits)
     if want_on || signals::untracked(fn() { liked(uid) }) {
       (core.call)(
         "pick.like",
@@ -3083,7 +3096,7 @@ fn add_model_node(b : view::View, core : settings::Core, address : String, id : 
   let add = fn() {
     let m = signals::untracked(typed)
     if m != "" && !signals::untracked(adding) {
-      profile_models_put(core, address, id, sf::t("web-pages.profiles.addModelWhat"), [("addModels", [m])])
+      profile_models_put(core, address, id, sf::t("web-pages.profiles.addModelWhat"), [("addModels", [m]), ("enableModels", [m])])
       f.set("")
     }
   }
@@ -3205,18 +3218,9 @@ fn add_model_node(b : view::View, core : settings::Core, address : String, id : 
 // moved to 00_init_order.pion: pf_chip
 
 ///|
-/// A profile's models in their panel: a row each (a box, its maker's mark, its name, its ×), 1 apart, scrolling where
-/// the panel leaves them less (no most of their own); a series' name over its models; one more named by hand over them.
-// moved to 00_init_order.pion: pf_models_most
-
-///|
 /// What is named by hand over the models and the models (as far apart as the panel's body's parts: panel_parts_gap_node).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: pf_models_body
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: pf_model_rows
 
 ///|
 /// Under the models, as much room as keeps the last one's box out of the panel's foot corner: a box there, its row's

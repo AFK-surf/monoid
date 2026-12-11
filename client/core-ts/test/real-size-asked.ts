@@ -652,7 +652,7 @@ export const CAUSES: Record<string, Cause> = {
   carried: { run: ({ t, base }) => t.data.put("presetRecords", "ws", presetRecordsChanged(base, t.host.nowMs())) },
   // Others' presets read again as Maple told `presets` while they are shown: one of them changed.
   others: { run: ({ t, base, presets }) => presets.heard("ws", station, othersPresetsChanged(base, t.host.nowMs())) },
-  // A chat of Maple's moved to Willow and the next one moving (its `move` event, read again where shown).
+  // Another device disables a model on Maple. The station tells the new overview.
   modelToggle: { run: ({ t }) => {
     const topic = { topic: "overview", station };
     const ov = t.data.get(topic) as J;
@@ -661,6 +661,7 @@ export const CAUSES: Record<string, Cause> = {
       p.id === "openrouter-maple-0" ? { ...p, models: p.models.slice(1), disabledModels: [...p.disabledModels, p.models[0]] } : p);
     t.set(topic, { ...ov, profiles });
   } },
+  // A chat of Maple's moved to Willow and the next one moving (its `move` event, read again where shown).
   moving: { run: ({ t, base }) => { for (const a of MOVES_ASKED) t.set({ topic: "stationMove", station, ...a }, moveOf(base, a, 1)); } },
   // A build more out: the changelog read again (changelog.ts `read`: kept, and both of its ways told).
   release: {

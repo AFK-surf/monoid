@@ -466,7 +466,7 @@ fn ClientCore::profile_models_shown(self : ClientCore, station : String, p : bas
 fn ClientCore::call_profile_models(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let input = present::cj_at(params, "input")
   if !pm_models_ok(present::cj_get(input, "models"), false) ||
-    !pm_models_ok(present::cj_get(input, "disabledModels"), true) || !pm_delta_valid(input) {
+  !pm_models_ok(present::cj_get(input, "disabledModels"), true) || !pm_delta_valid(input) {
     return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.bad_models"))))
   }
   let station = match self.call_station_param(params) {

@@ -1765,8 +1765,6 @@ export interface Overview {
 	 * than it: checkboxes stay read-only with an update note.
 	 */
 	profileDisabledModels?: boolean;
-	/** PUT /profiles/:id accepts model intents. */
-	profileModelDelta?: boolean;
 	/** An owned profile can be disabled per workspace (`profile.put` `withheld`), including the station's home workspace. Absent from a station older than it. */
 	profileWithheld?: boolean;
 	/** The station's and its runtimes' versions, and whether newer ones are out (none from a station older than them). */

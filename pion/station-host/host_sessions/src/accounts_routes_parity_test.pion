@@ -438,7 +438,7 @@ test "parity(accounts-routes): model deltas keep 334 entries, reject overflow an
 
   // Each request starts with the same stale record to exercise the read inside the config updater.
   if edit("{\"disableModels\":[\"OpenRouter/Model-A\"]}") != 200 ||
-    edit("{\"disableModels\":[\"model-b\"]}") != 200 { panic("both devices should save") }
+  edit("{\"disableModels\":[\"model-b\"]}") != 200 { panic("both devices should save") }
   if string_items(prop(raw(), "disabledModels")) != ["OpenRouter/Model-A", "model-b"] { panic("both edits and original spelling kept") }
   if edit("{\"addModels\":[\"Custom/Model-X\"],\"disableModels\":[\"model-x\"],\"enableModels\":[\"MODEL-A\"]}") != 200 { panic("declaration and disable can coexist") }
   if string_items(prop(raw(), "models")) != ["Custom/Model-X"] || string_items(prop(raw(), "disabledModels")) != ["model-b", "model-x"] { panic("both independent axes saved") }
