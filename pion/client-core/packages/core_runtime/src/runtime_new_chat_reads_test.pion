@@ -1,7 +1,8 @@
 // A new chat's page (`newChat`) made again only for what it read: another station's profiles changing, a machine's
-// reading that says the same, a chat changing, none of them make it again; what it reads still does, and its value
-// held stays what making it whole says. The stations whose overview it read (`new_chat_read`) are let go of as the
-// account's overviews, a station or a workspace are.
+// reading that says what a row shows the same (its clock, uptime and load moved), a chat changing, a tick of what the
+// page does not read on the station it starts on, none of them make it again, nor the stations' list for a reading;
+// what it reads still does, and its value held stays what making it whole says. The stations whose overview it read
+// (`new_chat_read`) are let go of with the account's overviews or its workspace, never as one station's is told again.
 
 import "base_codec"
 import "present"
@@ -23,9 +24,29 @@ fn rnr_setup() -> (Harness, RuntimeSession, Array[String]) {
   (h, sess, stations)
 }
 
-/// The first station's overview, on the allowlist (`sharing` as given).
-fn rnr_first(sharing : Bool) -> base_codec::Json {
-  match rpi_overview("st-1", "claude-opus-5-5", "claude", sharing, 0, 0, "", false, false, false, true) {
+/// A machine's reading as a station says one every ten seconds: `checked` its clock, `uptime` in seconds, `load` and
+/// `busy` its CPU's.
+fn rnr_reading(model : String, checked : Int, uptime : Int, load : Double, busy : Double) -> base_codec::Json {
+  base_codec::json_obj([
+    ("hostname", base_codec::json_str("studio")),
+    ("os", base_codec::json_str("macOS 26.1")),
+    ("arch", base_codec::json_str("arm64")),
+    ("cpus", base_codec::json_int(16)),
+    ("cpuModel", base_codec::json_str(model)),
+    ("load", base_codec::json_num(load)),
+    ("cpuBusy", base_codec::json_num(busy)),
+    ("uptimeSec", base_codec::json_int(uptime)),
+    ("memory", base_codec::json_obj([("totalBytes", base_codec::json_num(68719476736.0)), ("usedBytes", base_codec::json_num(34359738368.0)), ("swapUsedBytes", base_codec::json_int(0))])),
+    ("disk", base_codec::json_obj([("path", base_codec::json_str("/")), ("totalBytes", base_codec::json_num(1000000000000.0)), ("freeBytes", base_codec::json_num(400000000000.0))])),
+    ("stationRssBytes", base_codec::json_int(222298112 + checked)),
+    ("checkedAt", base_codec::json_int(checked)),
+  ])
+}
+
+/// The first station's overview, on the allowlist (`sharing` as given; `interrupted`, what its chats were cut off of,
+/// read by no new chat's page).
+fn rnr_first(sharing : Bool, interrupted : Int = 0) -> base_codec::Json {
+  match rpi_overview("st-1", "claude-opus-5-5", "claude", sharing, 0, interrupted, "", false, false, false, true) {
     base_codec::Json::Obj(fs) => {
       let out : Array[(String, base_codec::Json)] = []
       for f in fs {
@@ -84,27 +105,51 @@ test "runtime: newChat is made again only for what it read" {
   rnr_must(sess.core.overview_cache.new_chat_runs >= 1, "the station it starts on changing remakes newChat")
   rnr_same(h, sess, 4L, 5L, "after its station changed")
 
-  // A machine's reading: one that says the same shaped makes nothing again; one that says otherwise does.
-  sess.core.station_memory_told(stations[1], "host", rhc_reading("Apple M4 Max"))
+  // A machine's reading, as a station says one every ten seconds: its clock, uptime, memory and load moved, what a row
+  // shows (its meters) the same, makes neither page again; its meters moved, both; its chip, both.
+  send(h, sess, "{\"id\":20,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+  sess.core.station_memory_told(stations[1], "host", rnr_reading("Apple M4 Max", 1000, 90000, 0.2, 0.1))
   rpi_flush(h, sess)
   sess.core.overview_cache.reset_counters()
-  sess.core.station_memory_told(stations[1], "host", rhc_reading("Apple M4 Max"))
+  sess.core.station_memory_told(stations[1], "host", rnr_reading("Apple M4 Max", 11000, 90010, 0.2001, 0.1004))
   rpi_flush(h, sess)
-  rnr_must(sess.core.overview_cache.new_chat_runs == 0, "a reading that says the same must not remake newChat (got " + sess.core.overview_cache.new_chat_runs.to_string() + ")")
-  sess.core.station_memory_told(stations[1], "host", rhc_reading("Apple M5 Max"))
+  rnr_must(sess.core.overview_cache.new_chat_runs == 0, "a reading that shows the same must not remake newChat (got " + sess.core.overview_cache.new_chat_runs.to_string() + ")")
+  rnr_must(sess.core.overview_cache.stations_runs == 0, "a reading that shows the same must not remake the stations' list (got " + sess.core.overview_cache.stations_runs.to_string() + ")")
+  sess.core.station_memory_told(stations[1], "host", rnr_reading("Apple M4 Max", 21000, 90020, 0.5, 0.4))
   rpi_flush(h, sess)
-  rnr_must(sess.core.overview_cache.new_chat_runs >= 1, "a reading that says otherwise remakes newChat")
-  rnr_same(h, sess, 5L, 6L, "after a reading")
+  rnr_must(sess.core.overview_cache.new_chat_runs >= 1, "a reading whose meters moved remakes newChat")
+  rnr_must(sess.core.overview_cache.stations_runs >= 1, "a reading whose meters moved remakes the stations' list")
+  rnr_same(h, sess, 5L, 6L, "after its meters moved")
+  sess.core.overview_cache.reset_counters()
+  sess.core.station_memory_told(stations[1], "host", rnr_reading("Apple M5 Max", 31000, 90030, 0.5, 0.4))
+  rpi_flush(h, sess)
+  rnr_must(sess.core.overview_cache.new_chat_runs >= 1, "a reading whose chip changed remakes newChat")
+  rnr_same(h, sess, 6L, 16L, "after its chip changed")
+
+  // A tick of what no new chat's page reads, on the station it starts on (its chats cut off): nothing made again, and
+  // what it read stands: another station's profiles changing after makes nothing again either.
+  sess.core.overview_cache.reset_counters()
+  rpi_push_overview(sess, stations[0], rnr_first(true, interrupted=1))
+  rpi_flush(h, sess)
+  rnr_must(sess.core.overview_cache.new_chat_runs == 0, "a tick it does not read must not remake newChat (got " + sess.core.overview_cache.new_chat_runs.to_string() + ")")
+  rnr_must(!sess.core.new_chat_read(IT_WS1, stations[1]), "a tick of the station it read lets go of nothing it read")
+  rpi_push_overview(sess, stations[1], rpi_overview("st-2", models[1], runtimes[1], true, 3, 0, "", false, false, false, true))
+  rpi_flush(h, sess)
+  sess.core.overview_cache.reset_counters()
+  rpi_push_overview(sess, stations[1], rpi_overview("st-2", models[1], runtimes[1], false, 3, 0, "", true, true, false, true))
+  rpi_flush(h, sess)
+  rnr_must(sess.core.overview_cache.new_chat_runs == 0, "another station's profiles after a tick must not remake newChat (got " + sess.core.overview_cache.new_chat_runs.to_string() + ")")
+  rnr_same(h, sess, 16L, 17L, "after a tick and another station's profiles")
 
   // The chats changing, which of them not known (a rename, a pin, an archive told so): the page reads no chat.
   sess.core.overview_cache.reset_counters()
   sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(stations[0], []))
   rpi_flush(h, sess)
   rnr_must(sess.core.overview_cache.new_chat_runs == 0, "chats changing must not remake newChat (got " + sess.core.overview_cache.new_chat_runs.to_string() + ")")
-  rnr_same(h, sess, 6L, 7L, "after the chats changed")
+  rnr_same(h, sess, 17L, 7L, "after the chats changed")
 }
 
-test "runtime: what newChat read is let go of with the account's overviews, a station it read and a workspace" {
+test "runtime: what newChat read is let go of with the account's overviews and a workspace, not a station's" {
   let (h, sess, stations) = rnr_setup()
   send(h, sess, "{\"id\":2,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + IT_WS1 + "\"}}")
   rpi_flush(h, sess)
@@ -122,13 +167,12 @@ test "runtime: what newChat read is let go of with the account's overviews, a st
   sess.core.invalidate_overview_cache("")
   rnr_must(sess.core.new_chat_read(IT_WS1, stations[1]), "the account's overviews let go of: any may be read")
   ready(false)
-  // (a station it read let go of)
+  // (a station's overview let go of as it is told again, whether the page read it or not: what it read stands)
   sess.core.overview_cache.drop_station(stations[0])
-  rnr_must(sess.core.new_chat_read(IT_WS1, stations[1]), "a station it read let go of: any may be read")
-  ready(true)
-  // (a station it did not read let go of: what it read stands)
+  rnr_must(!sess.core.new_chat_read(IT_WS1, stations[1]), "a station it read let go of: what it read stands")
   sess.core.overview_cache.drop_station(stations[2])
   rnr_must(!sess.core.new_chat_read(IT_WS1, stations[1]), "a station it did not read let go of: what it read stands")
+  ready(true)
   // (its workspace let go of)
   sess.core.overview_cache.drop_stations(fn(st : String) -> Bool { st.starts_with(IT_WS1 + "/") })
   rnr_must(sess.core.new_chat_read(IT_WS1, stations[1]), "its workspace let go of: any may be read")

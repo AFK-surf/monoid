@@ -294,7 +294,8 @@ pub struct OverviewCache {
   /// The stations whose overview one evaluation read (`note_overview_read`), while one is noted.
   mut reading : Option[Map[String, Bool]]
   /// Each scope's `newChat`, the stations whose overview it read as it was last made (`new_chat_read`): an overview
-  /// change of another station tells it nothing it reads, save its row. Made whole by each making alone.
+  /// change of another station tells it nothing it reads, save its row. Made whole by each making alone; let go of
+  /// with every overview (`clear_entries`) or its workspace (`drop_stations`), never as one station's is told again.
   new_chat_reads : Map[String, Map[String, Bool]]
   pub mut overviews_read : Int
   pub mut overviews_decorated : Int
@@ -385,13 +386,8 @@ pub fn OverviewCache::drop_station(self : OverviewCache, station : String) -> Un
   self.profiled_shown.remove(station)
   self.borrow_overviews.remove(station)
   self.fit_readable.remove(station)
-  // (a page that read a station let go of: made again, it reads whether the station is still there)
-  for ws in self.new_chat_reads.keys() {
-    match self.new_chat_reads.get(ws) {
-      Some(m) => if m.get(station).is_some() { self.new_chat_reads.remove(ws) }
-      None => ()
-    }
-  }
+  // (what a new chat's page read stands: a station's overview let go of as it is told again is one it may read again,
+  // and one gone from the workspace makes the page again whole, `stations_broad`)
 }
 
 pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Bool) -> Unit {

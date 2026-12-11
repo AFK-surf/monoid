@@ -110,7 +110,6 @@ fn ClientCore::evaluate_workspace_topic(self : ClientCore, id : Int64, topic : p
 
 /// The `stations` topic.
 fn ClientCore::evaluate_stations_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  self.overview_cache.stations_runs += 1
   // (its workspace's record and the account's `/v1/me` parsed once for every row, not once a row)
   self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
     self.workspace_docs_while(fn() -> Option[protocol::CoreEvent] { self.answer_stations_topic(id, topic, self.own_topic_host()) })
@@ -122,6 +121,10 @@ fn ClientCore::evaluate_stations_topic(self : ClientCore, id : Int64, topic : pr
 /// machine's reading and how it is reached; none while signed out or of a workspace not readable, waiting while its
 /// stations are confirmed again or its view is not here. `host.is_online`, where given, says which links are up.
 pub fn ClientCore::answer_stations_topic(self : ClientCore, id : Int64, topic : protocol::Topic, host : TopicHost) -> Option[protocol::CoreEvent] {
+  // (a page's own, counted: a model's choice and a share asks it as `0`)
+  if id != 0L {
+    self.overview_cache.stations_runs += 1
+  }
   let ws = match topic.param("scope") {
     Some(base_codec::Json::Str(s)) => s
     _ => self.workspace

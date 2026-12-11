@@ -748,13 +748,10 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
 
 /// A workspace's name as an account's `/v1/me` lists it ("" where none does).
 fn ClientCore::choose_me_workspace_name(self : ClientCore, scope_ws : String) -> String {
-  let me = match store::get_account_doc(self.db, "me") {
-    sql::SqlResult::Ok(Some(raw)) =>
-    match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => return ""
-    }
-    _ => return ""
+  // (parsed once for the whole page, `me_doc`)
+  let me = match self.me_doc() {
+    Some(j) => j
+    None => return ""
   }
   let wss = present::cj_arr(me, "workspaces")
   for i in 0..<wss.length() {

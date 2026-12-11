@@ -6,6 +6,10 @@
 // made, the frame said for it and its size.
 //
 //   PION_PARITY_BIN=<parity_cli> node pion/client-core/test/newchat-scale-probe.mjs [1,12,120]
+//
+// `PROBE_MINUTE=1` replays one minute instead (`PROBE_METERS=all|half|none`: how many readings move what a row shows);
+// `PROBE_NOAUTO=1` leaves every station off the automatic assignment's allowlist; `PROBE_OUT=<dir>` writes the
+// figures there as JSON.
 
 import fs from "node:fs";
 import os from "node:os";
@@ -44,11 +48,17 @@ function workspace(n) {
   return out;
 }
 
-const reading = (busy) => ({
-  hostname: "studio", os: "macOS 26.1", arch: "arm64", cpus: 16, cpuModel: "Apple M4 Max", load: 0.2, cpuBusy: busy,
-  uptimeSec: 90000, memory: { totalBytes: 68719476736, usedBytes: 34359738368, swapUsedBytes: 0 },
-  disk: { path: "/", totalBytes: 1000000000000, freeBytes: 400000000000 }, stationRssBytes: 222298112, checkedAt: 1,
-});
+// (a station says its machine every 10 s: its clock, uptime and resident size always move; `busy` its CPU, `jitter`
+// a move of its load too small for what a row shows)
+let clock = 1_000;
+const reading = (busy, jitter = 0) => {
+  clock += 10_000;
+  return {
+    hostname: "studio", os: "macOS 26.1", arch: "arm64", cpus: 16, cpuModel: "Apple M4 Max", load: 0.2 + jitter, cpuBusy: busy + jitter,
+    uptimeSec: 90_000 + clock / 1000, memory: { totalBytes: 68719476736, usedBytes: 34359738368, swapUsedBytes: 0 },
+    disk: { path: "/", totalBytes: 1000000000000, freeBytes: 400000000000 }, stationRssBytes: 222298112 + clock, checkedAt: clock,
+  };
+};
 
 async function probe(n) {
   const stations = workspace(n);
@@ -73,12 +83,14 @@ async function probe(n) {
     const ovOf = (addr) => clone(stations.find((s) => `${WS}/${s.id}` === addr).overview);
     const events = [
       ["host reading changed (other station)", "memoryTold", { station: other, event: "host", body: reading(0.37) }],
-      ["host reading same (other station)", "memoryTold", { station: other, event: "host", body: reading(0.37) }],
+      ["host reading, its row the same (other station)", "memoryTold", { station: other, event: "host", body: reading(0.37, 0.0001) }],
       ["overview counts.running (other)", "stationEvent", { station: other, event: "overview", body: (() => { const o = ovOf(other); o.counts = { ...(o.counts ?? {}), running: 7 }; return o; })() }],
       ["overview interrupted/slackUsers (other)", "stationEvent", { station: other, event: "overview", body: (() => { const o = ovOf(other); o.counts = { ...(o.counts ?? {}), running: 7 }; o.interrupted = (o.interrupted ?? 0) + 1; return o; })() }],
       ["overview quota tick (other)", "stationEvent", { station: other, event: "overview", body: (() => { const o = ovOf(other); o.counts = { ...(o.counts ?? {}), running: 7 }; o.interrupted = (o.interrupted ?? 0) + 1; const p = o.profiles.find((x) => x.quota?.windows?.length); if (p) p.quota.windows[0].usedPercent = (p.quota.windows[0].usedPercent ?? 0) + 1; return o; })() }],
       ["overview same again (other)", "stationEvent", { station: other, event: "overview", body: null }],
       ["overview counts.running (picked)", "stationEvent", { station: picked, event: "overview", body: (() => { const o = ovOf(picked); o.counts = { ...(o.counts ?? {}), running: 5 }; return o; })() }],
+      ["overview interrupted (picked)", "stationEvent", { station: picked, event: "overview", body: (() => { const o = ovOf(picked); o.counts = { ...(o.counts ?? {}), running: 5 }; o.interrupted = (o.interrupted ?? 0) + 3; return o; })() }],
+      ["overview quota tick (other), after it", "stationEvent", { station: other, event: "overview", body: (() => { const o = ovOf(other); o.counts = { ...(o.counts ?? {}), running: 7 }; o.interrupted = (o.interrupted ?? 0) + 1; const p = o.profiles.find((x) => x.quota?.windows?.length); if (p) p.quota.windows[0].usedPercent = (p.quota.windows[0].usedPercent ?? 0) + 2; return o; })() }],
     ];
     let last = null;
     for (const [name, op, args] of events) {
@@ -105,8 +117,9 @@ const bytes = (frames) => frames.reduce((s, f) => s + Buffer.byteLength(JSON.str
 const sum = (a, b) => ({ statements: a.statements + b.statements, rows: a.rows + b.rows, bytes: a.bytes + b.bytes, by: a.by });
 const sqlOf = (c) => ({ stmts: c.statements, sqlRows: c.rows, sqlKB: kb(c.bytes), by: c.by });
 
-/// One minute as a running app sees it with 12 stations: each says its machine every 10 s (72 readings, the CPU
-/// meter moving), `newChat` and the sidebar's `stations` held; then each host-touched topic alone, per reading.
+/// One minute as a running app sees it with 12 stations: each says its machine every 10 s (72 readings: the CPU meter
+/// moving in each (`all`), every other one (`half`) or none (`none`), its clock always), `newChat` and the sidebar's
+/// `stations` held; then each host-touched topic alone, per reading.
 async function minute(n) {
   const stations = workspace(n);
   const { db } = dbOf(dir, stations, `minute-${n}`);
@@ -124,7 +137,9 @@ async function minute(n) {
     let frameBytes = 0;
     for (let round = 0; round < 6; round++) {
       for (let i = 0; i < stations.length; i++) {
-        const r = await call("viewwork.memoryTold", { station: `${WS}/${stations[i].id}`, event: "host", body: reading(((round * 7 + i * 3) % 60) / 100 + 0.05) });
+        const meters = process.env.PROBE_METERS ?? "all";
+        const moves = meters === "all" || (meters === "half" && (round + i) % 2 === 0);
+        const r = await call("viewwork.memoryTold", { station: `${WS}/${stations[i].id}`, event: "host", body: moves ? reading(((round * 7 + i * 3) % 60) / 100 + 0.05) : reading(0.1, ((round + i) % 3) / 10_000) });
         const r2 = await call("viewwork.advance", { ms: 0 });
         for (const c of [r.count, r2.count]) { tot.statements += c.statements; tot.rows += c.rows; tot.bytes += c.bytes; }
         const fs2 = [...r.ok, ...r2.ok].filter((f) => f.id === 900 || f.id === 901);
@@ -170,7 +185,7 @@ if (process.env.PROBE_MINUTE) {
     console.log(`\n== minute, ${n} stations ==`);
     console.log(JSON.stringify(all[n], null, 1));
   }
-  fs.writeFileSync(path.join(process.cwd(), `newchat-minute${process.env.PROBE_NOAUTO ? "-noauto" : ""}.json`), JSON.stringify(all, null, 1));
+  if (process.env.PROBE_OUT) fs.writeFileSync(path.join(process.env.PROBE_OUT, `newchat-minute-${process.env.PROBE_METERS ?? "all"}${process.env.PROBE_NOAUTO ? "-noauto" : ""}.json`), JSON.stringify(all, null, 1));
   fs.rmSync(dir, { recursive: true, force: true });
   process.exit(0);
 }
@@ -179,5 +194,5 @@ for (const n of sizes) {
   console.log(`\n== ${n} stations ==`);
   console.table(all[n].map(({ said, by, ...r }) => r));
 }
-fs.writeFileSync(path.join(process.cwd(), `newchat-probe${process.env.PROBE_NOAUTO ? "-noauto" : ""}.json`), JSON.stringify(all, null, 1));
+if (process.env.PROBE_OUT) fs.writeFileSync(path.join(process.env.PROBE_OUT, `newchat-probe${process.env.PROBE_NOAUTO ? "-noauto" : ""}.json`), JSON.stringify(all, null, 1));
 fs.rmSync(dir, { recursive: true, force: true });
