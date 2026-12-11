@@ -192,10 +192,10 @@ export async function revokeRetired(env: Env): Promise<void> {
 }
 
 /** One bearer request to L4ES with the binding's token: its status and JSON object answer (`{}` with none). */
-async function l4esCall(access: Pick<L4esAccess, "url" | "token">, method: string, path: string, body?: object, maximum = MAX_RESPONSE_BYTES): Promise<{ status: number; data: Record<string, unknown> }> {
+async function l4esCall(access: Pick<L4esAccess, "url" | "token">, method: string, path: string, body?: object, { maximum = MAX_RESPONSE_BYTES, timeoutMs = 10_000 } = {}): Promise<{ status: number; data: Record<string, unknown> }> {
   const headers = new Headers({ authorization: `Bearer ${access.token}` });
   if (body) headers.set("content-type", "application/json");
-  const response = await fetch(access.url + path, { method, headers, body: body ? JSON.stringify(body) : undefined, redirect: "manual", signal: options(new URL(access.url)).signal });
+  const response = await fetch(access.url + path, { method, headers, body: body ? JSON.stringify(body) : undefined, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
   if (!response.headers.get("content-type")?.split(";")[0]?.trim().match(/^application\/json$/i)) {
     void response.body?.cancel();
     if (response.status >= 300 && response.status < 400) throw new Error("l4es_response");
@@ -360,6 +360,8 @@ function positiveId(value: unknown): value is number {
 }
 
 const SANDBOX_RESPONSE_BYTES = 256 * 1024;
+/** The sandbox read's own deadline: with `/v1/wake`'s 10 s it stays within Hub's 15 s for a wake's answer. */
+const SANDBOX_READ_MS = 3_000;
 const WHY_BYTES = 1024;
 
 /**
@@ -371,7 +373,7 @@ const WHY_BYTES = 1024;
 async function sandboxWhy(found: L4esAccess & { managed: string }, target: string): Promise<string | null> {
   let data: Record<string, unknown>;
   try {
-    const got = await l4esCall(found, "GET", `/api/workspaces/${found.org_id}/sandboxes/${encodeURIComponent(sandboxName(found.managed))}`, undefined, SANDBOX_RESPONSE_BYTES);
+    const got = await l4esCall(found, "GET", `/api/workspaces/${found.org_id}/sandboxes/${encodeURIComponent(sandboxName(found.managed))}`, undefined, { maximum: SANDBOX_RESPONSE_BYTES, timeoutMs: SANDBOX_READ_MS });
     if (got.status !== 200 || typeof got.data.state !== "string") return null;
     data = got.data;
   } catch {
@@ -380,7 +382,13 @@ async function sandboxWhy(found: L4esAccess & { managed: string }, target: strin
   // (a line naming the token or the target is left out, the rest kept)
   const leaks = (value: string) => value.includes(found.token) || (target !== "" && value.includes(target));
   const flat = (value: string) => value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
-  const said = [`L4ES sandbox state ${flat(data.state as string)}`];
+  // (its lifecycle revision and data status tell a sandbox stopping and starting again, its volume not mounting, from
+  // one that runs a station that does not connect: its diagnostics are fixed labels, and none after a clean stop)
+  const about = [
+    ...(typeof data.lifecycle_revision === "number" && Number.isSafeInteger(data.lifecycle_revision) ? [`rev ${data.lifecycle_revision}`] : []),
+    ...(typeof data.data_status === "string" && flat(data.data_status) && !leaks(data.data_status) ? [`data ${flat(data.data_status)}`] : []),
+  ];
+  const said = [`L4ES sandbox state ${flat(data.state as string)}${about.length > 0 ? ` (${about.join(", ")})` : ""}`];
   if (typeof data.failure === "string" && flat(data.failure) && !leaks(data.failure)) said.push(`failure: ${flat(data.failure)}`);
   const lines = Array.isArray(data.last_stop_diagnostics) ? data.last_stop_diagnostics.filter((l): l is string => typeof l === "string").map(flat).filter((l) => l && !leaks(l)) : [];
   // (the last lines that fit, newest last)

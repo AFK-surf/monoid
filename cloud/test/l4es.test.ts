@@ -330,7 +330,7 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   // Hub's last attempt finds the sandbox up (or still starting) and its station not connected: why, as L4ES keeps it,
   // in one line with neither the token nor the target; before the last attempt nothing more is asked.
   const sandboxRead = `/api/workspaces/21/sandboxes/monoid-${managed.id}`;
-  l4es.state.sandbox = { status: 200, body: JSON.stringify({ id: 34, name: `monoid-${managed.id}`, state: "running", failure: "guest init exited 1", env: { padding: "x".repeat(20000) },
+  l4es.state.sandbox = { status: 200, body: JSON.stringify({ id: 34, name: `monoid-${managed.id}`, state: "running", lifecycle_revision: 7, data_status: "retained", failure: "guest init exited 1", env: { padding: "x".repeat(20000) },
     last_stop_diagnostics: ["boot ok", "dialing 99:99", `token ${ACCESS}`, "stillfail: hub connect refused", "station exited 42"] }) };
   wakeAnswer(l4es, 200, { status: "running" });
   const early = l4es.calls.length;
@@ -340,7 +340,7 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   assert.equal(l4es.calls.slice(early).some((c) => c.path === sandboxRead), false);
   const lastTry = await wake(station.id, hubKey, {}, 3);
   assert.equal(lastTry.status, 409);
-  assert.deepEqual(await lastTry.json(), { status: "failed", code: "station_not_connecting", error: "L4ES sandbox state running; failure: guest init exited 1; last stop: boot ok | stillfail: hub connect refused | station exited 42" });
+  assert.deepEqual(await lastTry.json(), { status: "failed", code: "station_not_connecting", error: "L4ES sandbox state running (rev 7, data retained); failure: guest init exited 1; last stop: boot ok | stillfail: hub connect refused | station exited 42" });
   assert.deepEqual(l4es.calls.at(-1), { method: "GET", path: sandboxRead, auth: `Bearer ${ACCESS}`, body: "" });
   const long = "y".repeat(400);
   l4es.state.sandbox = { status: 200, body: JSON.stringify({ state: "starting", failure: null, last_stop_diagnostics: [long, long, long, "z"] }) };
