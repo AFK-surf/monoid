@@ -295,10 +295,10 @@ pub fn station_part_parsed(text : String) -> base_codec::Json {
   }
 }
 
-/// What `station_view_part` reads, as its text, before it is parsed (none where none is kept or read).
-pub fn station_view_part_text(db : sql::Sql, station : String, column : String, profile : Option[String] = None) -> Option[String] {
+/// What `station_view_part` reads, as its text, before it is parsed (`Err` on SQL read failure, `Ok(None)` when absent).
+pub fn station_view_part_text_result(db : sql::Sql, station : String, column : String, profile : Option[String] = None) -> sql::SqlResult[Option[String]] {
   let cold = part_fields(true).contains(column)
-  if !cold && !part_fields(false).contains(column) { return None }
+  if !cold && !part_fields(false).contains(column) { return sql::SqlResult::Ok(None) }
   let params = [base_codec::json_str(station)]
   let extract = match profile {
     Some(id) => {
@@ -308,17 +308,24 @@ pub fn station_view_part_text(db : sql::Sql, station : String, column : String, 
     None => ""
   }
   let kept = "SELECT " + column + " IS NOT NULL, " + column + extract + " FROM " + parts_table(cold) + " WHERE address = ?1"
-  let text = match db.all(kept, params=params) {
-    sql::SqlResult::Ok(rows) if rows.length() > 0 && sql::col_int(rows[0], 0) == 1 => sql::col_text(rows[0], 1)
-    _ => {
-      let q = "SELECT (" + part_of(column, "st.json") + ")" + extract + " FROM station AS st WHERE st.address = ?1 AND st.kind = 'overview' AND json_valid(st.json)"
-      match db.all(q, params=params) {
-        sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::col_text(rows[0], 0)
-        _ => return None
-      }
-    }
+  match db.all(kept, params=params) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 && sql::col_int(rows[0], 0) == 1 => return sql::SqlResult::Ok(Some(sql::col_text(rows[0], 1)))
+    _ => ()
   }
-  Some(text)
+  let q = "SELECT (" + part_of(column, "st.json") + ")" + extract + " FROM station AS st WHERE st.address = ?1 AND st.kind = 'overview' AND json_valid(st.json)"
+  match db.all(q, params=params) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::SqlResult::Ok(Some(sql::col_text(rows[0], 0)))
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// What `station_view_part` reads, as its text, before it is parsed (none where none is kept or read).
+pub fn station_view_part_text(db : sql::Sql, station : String, column : String, profile : Option[String] = None) -> Option[String] {
+  match station_view_part_text_result(db, station, column, profile~) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => None
+  }
 }
 
 /// The overview fields `fm_ultra_entries` reads (`updates[].id` as `{ id }`, and `ultraRuntimes`), read alone in one
@@ -437,6 +444,42 @@ pub fn station_overview_gen_sync(db : sql::Sql) -> Int64 {
   cur_gen
 }
 
+/// Advance the per-connection `station_last_seen_gen` guard after a station write with `kind != "memory\nlastSeen"`.
+pub fn station_last_seen_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit {
+  if db.is_read_only() {
+    return
+  }
+  match db.row_caches.get("station_last_seen_gen") {
+    Some((cached_gen, map)) if cached_gen == before_gen => {
+      db.row_caches.set("station_last_seen_gen", (db.table_generation("station"), map))
+    }
+    _ => ()
+  }
+}
+
+/// Logical generation of `station(kind='memory\nlastSeen')` rows on `db`.
+/// Preserved across known non-lastSeen station writes (`overview`, `usage`, etc.) and fails open
+/// (jumps to `db.table_generation("station")`) on any `memory\nlastSeen` write, raw SQLite write, rollback, or read-only toggle.
+pub fn station_last_seen_gen_sync(db : sql::Sql) -> Int64 {
+  let cur_gen = db.table_generation("station")
+  if db.is_read_only() {
+    return cur_gen
+  }
+  match db.row_caches.get("station_last_seen_gen") {
+    Some((cached_gen, map)) if cached_gen == cur_gen => {
+      match map.get("v") {
+        Some((Some(logical_gen), _)) => return logical_gen
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  let map : Map[String, (Option[Int64], String)] = Map::new()
+  map.set("v", (Some(cur_gen), ""))
+  db.row_caches.set("station_last_seen_gen", (cur_gen, map))
+  cur_gen
+}
+
 /// Check whether `db`'s `station` table has had no untracked writes since the last sync.
 /// When false, caller must discard cached `kind='usage'` documents; arms the guard at current gen.
 pub fn station_usage_cache_sync(db : sql::Sql) -> Bool {
@@ -460,6 +503,7 @@ pub fn station_brief_committed(db : sql::Sql, address : String, value : base_cod
     return
   }
   station_usage_cache_preserved(db, before_gen)
+  station_last_seen_cache_preserved(db, before_gen)
   match value {
     base_codec::Json::Obj(_) => ()
     _ => return

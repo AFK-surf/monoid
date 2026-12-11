@@ -681,12 +681,55 @@ fn choose_profile_shown(p : base_codec::Json, lang : String) -> base_codec::Json
 /// say them.
 fn ClientCore::choose_rows(self : ClientCore, rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
+  let memo = self.overview_cache.station_rows
+  let trusted = workspace_db_trusted(self.db)
+  let accounted_ok = trusted && memo.accounted.length() > 0 && self.rows_tables() == memo.accounted
   for i in 0..<rows.length() {
     let mut r = rows[i]
     match cj_string(r, "station") {
       Some(st) =>
-      if !present::cj_true(r, "acceptAutoChats") || !present::cj_is_obj(present::cj_at(r, "overview")) {
-        match self.overview_part(st, "row") {
+      // (a row whose overview it shows said already whether it takes chats automatically, of the same part)
+      if !present::cj_is_obj(present::cj_at(r, "overview")) {
+        let raw_part = if !self.can_read_station_key(st, "chats:" + st) {
+          None
+        } else {
+          let row_ver = self.overview_cache.row_versions.get(st).unwrap_or(0L)
+          if accounted_ok {
+            match memo.choose_row_parts.get(st) {
+              Some((v, cached)) if v == row_ver => cached
+              _ =>
+              match store::station_view_part_text_result(self.db, st, "row") {
+                sql::SqlResult::Ok(Some(text)) => {
+                  let opt = match store::station_part_parsed(text) {
+                    base_codec::Json::Null => None
+                    v => Some(v)
+                  }
+                  memo.choose_row_parts.set(st, (row_ver, opt))
+                  opt
+                }
+                sql::SqlResult::Ok(None) => {
+                  memo.choose_row_parts.set(st, (row_ver, None))
+                  None
+                }
+                sql::SqlResult::Err(_) => None
+              }
+            }
+          } else {
+            match store::station_view_part_text_result(self.db, st, "row") {
+              sql::SqlResult::Ok(Some(text)) =>
+              match store::station_part_parsed(text) {
+                base_codec::Json::Null => None
+                v => Some(v)
+              }
+              _ => None
+            }
+          }
+        }
+        let part = match raw_part {
+          Some(v) => Some(self.puts_overview_shown(st, v, whole=true))
+          None => None
+        }
+        match part {
           Some(ov) => {
             if !present::cj_true(r, "acceptAutoChats") && present::cj_true(present::cj_at(ov, "autoChats"), "enabled") {
               r = present::cj_with(r, "acceptAutoChats", base_codec::json_bool(true))

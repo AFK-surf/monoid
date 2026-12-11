@@ -479,7 +479,8 @@ fn ClientCore::own_xshare_places(self : ClientCore) -> Array[XsharePlace] {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return out
   }
-  let me = match account_doc_json(self.db, "me") {
+  // (parsed once for a whole page, `me_doc`)
+  let me = match self.me_doc() {
     Some(j) => j
     None => return out
   }

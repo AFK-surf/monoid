@@ -635,11 +635,12 @@ fn ClientCore::overview_parts_forget(self : ClientCore, gone : (String) -> Bool)
 
 /// A part of `station`'s overview as kept (`store::station_view_part`), read each time (one statement) and parsed once
 /// while its text stays the same (`overview_parts`): what is shown at once over it put on it each time.
-fn ClientCore::overview_part(self : ClientCore, station : String, column : String) -> Option[base_codec::Json] {
-  if !self.can_read_station_key(station, "chats:" + station) { return None }
-  let text = match store::station_view_part_text(self.db, station, column) {
-    Some(t) => t
-    None => return None
+fn ClientCore::overview_part_result(self : ClientCore, station : String, column : String) -> sql::SqlResult[Option[base_codec::Json]] {
+  if !self.can_read_station_key(station, "chats:" + station) { return sql::SqlResult::Ok(None) }
+  let text = match store::station_view_part_text_result(self.db, station, column) {
+    sql::SqlResult::Ok(Some(t)) => t
+    sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
   let key = station + "\u{1}" + column
   self.overview_parts_used(station)
@@ -653,8 +654,15 @@ fn ClientCore::overview_part(self : ClientCore, station : String, column : Strin
     }
   }
   match v {
-    base_codec::Json::Null => None
-    _ => Some(self.puts_overview_shown(station, v, whole=column != "part"))
+    base_codec::Json::Null => sql::SqlResult::Ok(None)
+    _ => sql::SqlResult::Ok(Some(self.puts_overview_shown(station, v, whole=column != "part")))
+  }
+}
+
+fn ClientCore::overview_part(self : ClientCore, station : String, column : String) -> Option[base_codec::Json] {
+  match self.overview_part_result(station, column) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => None
   }
 }
 
