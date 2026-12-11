@@ -735,6 +735,7 @@ let share_in : ShareIn = ShareIn::{
   searching: signals::signal(false, same=fn(a, b) { a == b }),
   choosing: signals::signal(false, same=fn(a, b) { a == b }),
   opening: signals::signal(Option::None),
+  request: signals::ref_new(0),
   error: signals::signal("", same=fn(a, b) { a == b }),
   query: signals::signal("", same=fn(a, b) { a == b }),
   find: ui::Field::new(),
