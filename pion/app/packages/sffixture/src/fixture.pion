@@ -1362,6 +1362,10 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
     "profile" =>
     settings::profile_said(fixture_topic_inner(f, "profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(settings::text(Some(codec::Json::Object(params)), "scope")))]; collections::ordered_map_from_array(pairs) })), params)
     // (an account's bounded page and where it may be used, of the account whole and its station's page)
+    "profileModels" => {
+      let address = settings::text(Some(codec::Json::Object(params)), "station")
+      settings::profile_models_said(settings::station_said(wholes(), address, ""), params)
+    }
     "profileDetail" | "profilePlaces" => {
       let scope_ = settings::text(Some(codec::Json::Object(params)), "scope")
       let whole = settings::profile_said(fixture_topic_inner(f, "profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_))]; collections::ordered_map_from_array(pairs) })), params)
@@ -3694,6 +3698,11 @@ fn fixture_agent_rates() -> codec::Json {
 /// those reaches the pages that read these.
 pub fn account_pages_over(s : sfbase::Source) -> sfbase::Source {
   sfbase::Source::{ ..s, topic_read: fn(name, params) {
+    if name == "profileModels" {
+      let pairs : Array[(String, codec::Json)] = [( "scope", params.get("scope").unwrap_or(codec::Json::Null)), ("station", params.get("station").unwrap_or(codec::Json::Null))]
+      let st = (s.topic_read)("station", collections::ordered_map_from_array(pairs))
+      return sfbase::Topic::{ value: settings::profile_models_said(st.value, params), error: st.error, version: st.version }
+    }
     if name != "profileDetail" && name != "profilePlaces" {
       return (s.topic_read)(name, params)
     }

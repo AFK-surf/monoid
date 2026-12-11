@@ -42,7 +42,8 @@ import { maskValue, startEnv } from "../ops/agent-env.ts";
 import type { ConfigFile } from "../ops/config.ts";
 import { LANGS, type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
-import { allowedIn, hubConfig, type HubConfig, type Profile, sameModel } from "../sessions/config.ts";
+import { allowedIn, hubConfig, type HubConfig, type Profile } from "../sessions/config.ts";
+import { key as modelKey } from "../../../client/core-ts/src/shapes/model-key.ts";
 import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel, supportsDecision } from "../sessions/decision.ts";
 import { type ProfileHealth, serves, usable } from "../sessions/pool.ts";
 import { profileQuotaHour, type Store } from "../store/store.ts";
@@ -950,7 +951,7 @@ export class Accounts {
       const existing: Json | undefined = list.find((p) => p?.id === id);
       const machine = existing?.machine === true;
       // One on the machine's login is the machine's: only which of its models are used, and how it runs, are chosen.
-      const get = (key: string): unknown => (machine && !["model", "models", "disabledModels", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "agyFastReset", "contextDefault"].includes(key) ? undefined : given[key]);
+      const get = (key: string): unknown => (machine && !["model", "models", "disabledModels", "addModel", "addModels", "removeModels", "enableModels", "disableModels", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "agyFastReset", "contextDefault"].includes(key) ? undefined : given[key]);
       // env: a string sets the value; null removes the key; an omitted key keeps it (so masked secrets survive edits).
       const env: Record<string, string> = isObject(existing?.env) ? { ...existing.env } : {};
       const givenEnv = get("env");
@@ -986,45 +987,7 @@ export class Accounts {
       const givenModel = get("model");
       let model = typeof givenModel === "string" ? givenModel.trim() : givenModel !== undefined ? undefined : typeof existing?.model === "string" ? existing.model : undefined;
       if (model === "") model = undefined;
-      const givenModels = get("models");
-      let models: string[] | undefined;
-      if (Array.isArray(givenModels)) {
-        const seen = new Set<string>();
-        models = givenModels
-          .map((m) => (typeof m === "string" ? m : JSON.stringify(m)).trim())
-          .filter((m) => m !== "" && !seen.has(m) && (seen.add(m), true))
-          .slice(0, 200);
-      } else if (givenModels === undefined && Array.isArray(existing?.models)) {
-        models = [...existing.models];
-      }
-      if (models !== undefined && models.length === 0) models = undefined;
-      // One model named by hand (a provider that does not list its models): added to those enabled.
-      const added = get("addModel");
-      const addedOne = typeof added === "string" && added.trim() !== "" ? [...added.trim()].slice(0, 200).join("") : undefined;
-      if (addedOne !== undefined) {
-        models ??= [];
-        if (!models.includes(addedOne)) models.push(addedOne);
-      }
-      const givenDisabled = get("disabledModels");
-      let disabledModels: string[] | undefined;
-      if (givenDisabled === null) {
-        disabledModels = undefined;
-      } else if (Array.isArray(givenDisabled)) {
-        if (!givenDisabled.every((m) => typeof m === "string")) throw new Refusal(400, "disabledModels must be an array of strings");
-        const seen = new Set<string>();
-        disabledModels = givenDisabled
-          .map((m) => m.trim())
-          .filter((m) => m !== "" && !seen.has(m) && (seen.add(m), true))
-          .slice(0, 200);
-      } else if (givenDisabled !== undefined) {
-        throw new Refusal(400, "disabledModels must be an array of strings");
-      } else if (Array.isArray(existing?.disabledModels)) {
-        disabledModels = [...existing.disabledModels];
-      }
-      if (addedOne !== undefined && disabledModels !== undefined) {
-        disabledModels = disabledModels.filter((m) => !sameModel(m, addedOne));
-      }
-      if (disabledModels !== undefined && disabledModels.length === 0) disabledModels = undefined;
+      const { models, disabledModels } = profileModelPatch(existing, get);
       const givenFast = get("fast");
       let fast: boolean | undefined;
       if (typeof givenFast === "boolean") fast = givenFast;
@@ -4138,6 +4101,74 @@ const pickedOf = (d: Json): string | null => (typeof d?.result?.selected === "st
 const tierOf = (plan: unknown): string => (typeof plan === "string" ? plan.trim().toLowerCase() : "");
 
 /// Whether two lists of found models are the same, in order (`Accounts.found`).
+const PROFILE_MODELS_MOST = 4096;
+const PROFILE_MODEL_UNITS = 200;
+
+function profileModelName(value: unknown, field: string): string {
+  const name = typeof value === "string" ? value.trim() : "";
+  if (name === "" || name.length > PROFILE_MODEL_UNITS) {
+    throw new Refusal(400, field + " needs non-empty model names of at most 200 characters");
+  }
+  return name;
+}
+
+function profileModelList(value: unknown, field: string): string[] {
+  if (!Array.isArray(value)) throw new Refusal(400, field + " must be an array of strings");
+  if (value.length > PROFILE_MODELS_MOST) throw new Refusal(400, field + " allows at most 4096 models");
+  return [...new Set(value.map((m) => profileModelName(m, field)))];
+}
+
+/// Applies instructions to the latest config. Untouched entries keep their original spelling and order.
+function profileModelPatch(existing: Json | undefined, get: (field: string) => unknown) {
+  const legacy = (field: string): string[] => {
+    const value = get(field);
+    if (value === undefined) return Array.isArray(existing?.[field]) ? existing[field] : [];
+    return value === null ? [] : profileModelList(value, field);
+  };
+  const delta = (field: string) => {
+    const value = get(field);
+    return value === undefined ? [] : profileModelList(value, field);
+  };
+  const add = delta("addModels");
+  const remove = new Set(delta("removeModels").map(modelKey));
+  const enable = new Set(delta("enableModels").map(modelKey));
+  const disable = delta("disableModels");
+  if (disable.some((m) => enable.has(modelKey(m)))) {
+    throw new Refusal(400, "enableModels and disableModels overlap");
+  }
+  const single = get("addModel");
+  if (single !== undefined) {
+    const model = profileModelName(single, "addModel");
+    add.unshift(model);
+    enable.add(modelKey(model));
+  }
+  const apply = (base: string[], additions: string[], removed: Set<string>) => {
+    if (additions.length === 0 && removed.size === 0) return base.length === 0 ? undefined : base;
+    const result = base.filter((m) => typeof m !== "string" || !removed.has(modelKey(m)));
+    const seen = new Set(result.filter((m) => typeof m === "string").map(modelKey));
+    for (const model of additions) {
+      const key = modelKey(model);
+      if (seen.has(key) || removed.has(key)) continue;
+      seen.add(key);
+      result.push(model);
+    }
+    return result.length === 0 ? undefined : result;
+  };
+  const models = apply(legacy("models"), add, remove);
+  // Explicit delta disable takes precedence over the implicit enable from legacy addModel.
+  const disabled = new Set(disable.map(modelKey));
+  for (const key of disabled) enable.delete(key);
+  for (const key of remove) enable.add(key);
+  const disabledModels = apply(legacy("disabledModels"), disable, enable);
+  if (add.length > 0 && (models?.length ?? 0) > PROFILE_MODELS_MOST) {
+    throw new Refusal(400, "models allows at most 4096 models");
+  }
+  if (disable.length > 0 && (disabledModels?.length ?? 0) > PROFILE_MODELS_MOST) {
+    throw new Refusal(400, "disabledModels allows at most 4096 models");
+  }
+  return { models, disabledModels };
+}
+
 function sameModels(a: readonly string[] | null, b: readonly string[] | null): boolean {
   if (a === b) return true;
   if (a === null || b === null || a.length !== b.length) return false;

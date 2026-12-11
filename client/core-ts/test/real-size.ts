@@ -245,6 +245,12 @@ const CODEX_MODELS = ["gpt-6-astra", "gpt-6", "gpt-6-mini", "gpt-6-codex", "gpt-
 const DEVIN_MODELS = ["swe-1.6", "swe-1.6-fast", "claude-opus-5-5", "claude-sonnet-5", "gpt-6", "gpt-6-codex"];
 const DSH_MODELS = ["deepseek-v4", "deepseek-v4-1", "deepseek-v4-1-flash", "deepseek-v4-reasoner", "deepseek-v3.2"];
 const ROUTER_MODELS = ["anthropic/claude-opus-5-5", "openai/gpt-6", "google/gemini-4-pro", "google/gemini-4-flash", "moonshotai/kimi-k3", "z-ai/glm-5", "qwen/qwen4-coder", "x-ai/grok-5"];
+/// A large provider announces this many distinct IDs to a single account. Keep the stress case apart from unrelated
+/// real-size topics, which only ask their normal small profiles.
+export function largeModelCatalog(count = 334): string[] {
+  return Array.from({ length: count }, (_, i) => "catalog-vendor-" + (i % 17) + "/example-model-" + i + "-instruct");
+}
+
 const OPENCODE_MODELS = ["kimi-k3", "glm-5", "qwen4-coder", "minimax-m3"];
 const GROK_MODELS = ["grok-5", "grok-5-code"];
 const CURSOR_MODELS = ["composer-2", "claude-sonnet-5", "gpt-6"];
@@ -491,6 +497,7 @@ export function overviewOf(now: number, station: number): J {
     ],
     sharing: true,
     profileDisabledModels: true,
+    profileModelDelta: true,
     profileWithheld: true,
     consoleSignIn: true,
     accountSubsets: true,

@@ -2,8 +2,10 @@ import "base_codec"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
+import "js_json"
 import "sql_db"
 import "station_common"
+import "station_sessions"
 import "station_sys"
 
 // Accounts routes parity helpers (`station/src/accounts/index.ts`, `station/src/api/routes/accounts.ts`):
@@ -95,7 +97,7 @@ fn put_profile_should_recheck(
   let mut only_scope_or_priority = true
   for k in body_keys {
     let skippable = k == "priority" || k == "withheld" || k == "workspaces" || k == "contextDefault"
-    || (k == "disabledModels" && !has_dec)
+    || ((k == "disabledModels" || k == "enableModels" || k == "disableModels") && !has_dec)
     if !skippable {
       only_scope_or_priority = false
       break
@@ -262,73 +264,164 @@ fn attach_decision_to_check(
   })
 }
 
-fn model_in_list(list : Array[String], model : String) -> Bool {
-  let low = station_common::ascii_lower(model)
-  for item in list {
-    if station_common::ascii_lower(item) == low { return true }
+fn model_keys(items : Array[String]) -> Map[String, Bool] {
+  let keys : Map[String, Bool] = Map::new()
+  for item in items { keys.set(station_sessions::model_key(item), true) }
+  keys
+}
+
+fn is_disabled_model_entry(disabled : Map[String, Bool], model : String, agy : Bool) -> Bool {
+  let key = station_sessions::model_key(model)
+  if disabled.contains(key) { return true }
+  if key.contains("[") && disabled.contains(station_sessions::base_model_key(model)) { return true }
+  if agy {
+    let (base, effort) = station_sessions::agy_base_model(model)
+    if effort.is_some() && disabled.contains(station_sessions::model_key(base)) { return true }
   }
   false
 }
 
-// Projects `(models, named, model)` for `profile_view_with` (`station/src/sessions/config.ts` `tierModels` +
-// `disabledModels` filtering) without mutating `config.json`.
+// Projects `(models, named, model)` without mutating config.json (sessions/config.ts).
 fn project_profile_models(p : base_codec::Json, check : base_codec::Json) -> (Array[base_codec::Json], Array[base_codec::Json], String) {
-  let is_sub = field(prop(p, "access"), "kind") == "subscription"
-  let raw_named = string_items(prop(p, "models"))
+  let runtimes = resolved_profile_runtimes(p)
+  let agy = runtimes.contains("agy")
   let listed = string_items(prop(check, "models"))
-  let disabled = string_items(prop(p, "disabledModels"))
-  let raw_default = field(p, "model").trim()
-
-  // For subscriptions with a known tier model list, intersect `named` and `model` with `listed`
-  // so Pro->Free switches drop unavailable tier models while config.json keeps the original selection.
-  let eff_named : Array[String] = []
-  for m in raw_named {
-    if is_sub && listed.length() > 0 && !model_in_list(listed, m) { continue }
-    eff_named.push(m)
+  let closed = listed.length() > 0 && (field(prop(p, "access"), "kind") == "subscription" || (agy && runtimes.length() == 1))
+  let offered : Map[String, Bool] = Map::new()
+  let agy_bases : Map[String, Bool] = Map::new()
+  if closed {
+    for m in listed {
+      offered.set(station_sessions::base_model_key(m), true)
+      if agy {
+        let (base, _) = station_sessions::agy_base_model(m)
+        agy_bases.set(station_sessions::base_model_key(base), true)
+      }
+    }
   }
-  let eff_default = if is_sub && listed.length() > 0 && raw_default != "" && !model_in_list(listed, raw_default) {
-    ""
-  } else {
-    raw_default
+  let is_offered = fn(m : String) -> Bool {
+    if !closed || offered.contains(station_sessions::base_model_key(m)) { return true }
+    if !agy { return false }
+    let (base, _) = station_sessions::agy_base_model(m)
+    agy_bases.contains(station_sessions::base_model_key(base))
   }
-
-  let eff_models : Array[String] = []
-  let push_unique = fn(m : String) -> Unit {
-    if model_in_list(disabled, m) || model_in_list(eff_models, m) { return }
-    eff_models.push(m)
+  let disabled = model_keys(string_items(prop(p, "disabledModels")))
+  let raw_default = js_json::trim_js(field(p, "model"))
+  let default = if raw_default != "" && is_offered(raw_default) && !is_disabled_model_entry(disabled, raw_default, agy) { raw_default } else { "" }
+  let models : Array[base_codec::Json] = []
+  let named : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add = fn(m : String) -> Unit {
+    let key = station_sessions::model_key(m)
+    if m == "" || seen.contains(key) || is_disabled_model_entry(disabled, m, agy) { return }
+    seen.set(key, true)
+    models.push(base_codec::json_str(m))
   }
-  // (sessions/config.ts: those named by hand first, then the rest its check found, each once: a key's list too)
-  for m in eff_named { push_unique(m) }
-  for m in listed { push_unique(m) }
-  let out_models : Array[base_codec::Json] = []
-  for m in eff_models { out_models.push(base_codec::json_str(m)) }
-  let out_named : Array[base_codec::Json] = []
-  for m in eff_named { out_named.push(base_codec::json_str(m)) }
-  (out_models, out_named, eff_default)
+  for m in string_items(prop(p, "models")) {
+    if !is_offered(m) { continue }
+    named.push(base_codec::json_str(m))
+    add(m)
+  }
+  if runtimes.length() > 0 { for m in listed { add(m) } }
+  (models, named, default)
 }
 
-// Validates and normalizes `disabledModels` input for `PUT /profiles/:id` (`accounts/index.ts:926-945`).
-fn parse_disabled_models_patch(v : base_codec::Json) -> Result[Option[Array[String]], String] {
+let PROFILE_MODEL_MOST : Int = 4096
+let PROFILE_MODEL_FIELDS : Array[String] = ["models", "disabledModels", "addModel", "addModels", "removeModels", "enableModels", "disableModels"]
+
+fn parse_profile_model_name(v : base_codec::Json, field_name : String) -> Result[String, String] {
   match v {
-    Null => Ok(None)
-    Arr(items) => {
-      let seen : Map[String, Bool] = Map::new()
-      let out : Array[String] = []
-      for it in items {
-        match it {
-          Str(s) => {
-            let t = s.trim()
-            if t != "" && !seen.contains(t) && out.length() < 200 {
-              seen.set(t, true)
-              out.push(t)
-            }
-          }
-          _ => return Err("disabledModels must be an array of strings")
-        }
-      }
-      if out.length() == 0 { Ok(None) } else { Ok(Some(out)) }
+    Str(s) => {
+      let name = js_json::trim_js(s)
+      if name != "" && js_json::utf16_len(name) <= 200 { return Ok(name) }
     }
-    _ => Err("disabledModels must be an array of strings")
+    _ => ()
+  }
+  Err(field_name + " needs non-empty model names of at most 200 characters")
+}
+
+fn parse_profile_model_patch(patch : Map[String, base_codec::Json]) -> Result[Map[String, Array[String]], String] {
+  let out : Map[String, Array[String]] = Map::new()
+  for key in PROFILE_MODEL_FIELDS {
+    match patch.get(key) {
+      None => ()
+      Some(v) if key == "addModel" => match parse_profile_model_name(v, key) {
+        Ok(m) => out.set(key, [m])
+        Err(e) => return Err(e)
+      }
+      Some(Null) if key == "models" || key == "disabledModels" => out.set(key, [])
+      Some(Arr(items)) => {
+        if items.length() > PROFILE_MODEL_MOST { return Err(key + " allows at most 4096 models") }
+        let seen : Map[String, Bool] = Map::new()
+        let names : Array[String] = []
+        for item in items {
+          match parse_profile_model_name(item, key) {
+            Ok(m) if !seen.contains(m) => { seen.set(m, true); names.push(m) }
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+        }
+        out.set(key, names)
+      }
+      Some(_) => return Err(key + " must be an array of strings")
+    }
+  }
+  let enable = model_keys(out.get("enableModels").unwrap_or([]))
+  for m in out.get("disableModels").unwrap_or([]) {
+    if enable.contains(station_sessions::model_key(m)) { return Err("enableModels and disableModels overlap") }
+  }
+  Ok(out)
+}
+
+fn update_profile_model_list(fields : Array[(String, base_codec::Json)], profile : base_codec::Json, field_name : String, replacement : Option[Array[String]], additions : Array[String], removed : Map[String, Bool]) -> Result[Unit, String] {
+  let base = match replacement {
+    Some(items) => {
+      let values : Array[base_codec::Json] = []
+      for m in items { values.push(base_codec::json_str(m)) }
+      values
+    }
+    None => match prop(profile, field_name) { Arr(items) => items; _ => [] }
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let result : Array[base_codec::Json] = []
+  for item in base {
+    match item {
+      Str(m) => {
+        let key = station_sessions::model_key(m)
+        if removed.contains(key) { continue }
+        seen.set(key, true)
+      }
+      _ => ()
+    }
+    result.push(item)
+  }
+  for m in additions {
+    let key = station_sessions::model_key(m)
+    if seen.contains(key) || removed.contains(key) { continue }
+    seen.set(key, true)
+    result.push(base_codec::json_str(m))
+  }
+  if additions.length() > 0 && result.length() > PROFILE_MODEL_MOST { return Err(field_name + " allows at most 4096 models") }
+  if result.length() > 0 {
+    base_codec::json_obj_set(fields, field_name, base_codec::json_arr(result))
+  } else {
+    fields_drop(fields, field_name)
+  }
+  Ok(())
+}
+
+// Apply to the profile read under the config update lock.
+fn apply_profile_model_patch(fields : Array[(String, base_codec::Json)], profile : base_codec::Json, patch : Map[String, Array[String]]) -> Result[Unit, String] {
+  let add = patch.get("addModel").unwrap_or([]).copy()
+  let enable = model_keys(patch.get("enableModels").unwrap_or([]))
+  for m in add { enable.set(station_sessions::model_key(m), true) }
+  for m in patch.get("addModels").unwrap_or([]) { add.push(m) }
+  let remove = model_keys(patch.get("removeModels").unwrap_or([]))
+  let disable = patch.get("disableModels").unwrap_or([])
+  for m in disable { enable.remove(station_sessions::model_key(m)) }
+  for key in remove.keys() { enable.set(key, true) }
+  match update_profile_model_list(fields, profile, "models", patch.get("models"), add, remove) {
+    Ok(_) => update_profile_model_list(fields, profile, "disabledModels", patch.get("disabledModels"), disable, enable)
+    Err(e) => Err(e)
   }
 }
 

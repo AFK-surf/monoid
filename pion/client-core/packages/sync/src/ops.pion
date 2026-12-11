@@ -3,6 +3,7 @@
 // Zero fabricated endpoints.
 
 import "base_codec"
+import "present"
 
 pub enum OpTarget {
   Station(String)
@@ -87,54 +88,29 @@ fn is_valid_tab_id(id : String) -> Bool {
   true
 }
 
-/// Normalize profile input (`models` deduplicated and sorted lexicographically), matching `ops.ts profileInput`.
+/// Legacy replacements are deduplicated and sorted. Model intents keep their spelling and order.
 fn normalize_profile_input(input : base_codec::Json) -> base_codec::Json {
-  match input {
-    base_codec::Json::Obj(fs) => {
-      let mut models_opt : Option[Array[base_codec::Json]] = None
-      for i in 0..<fs.length() {
-        if fs[i].0 == "models" {
-          match fs[i].1 {
-            base_codec::Json::Arr(xs) => { models_opt = Some(xs) }
-            _ => ()
+  let mut out = input
+  for field in ["models", "disabledModels"] {
+    match present::cj_get(input, field) {
+      Some(base_codec::Json::Arr(xs)) => {
+        let seen : Map[String, Bool] = Map::new()
+        let uniq : Array[String] = []
+        for item in xs {
+          if item is base_codec::Json::Str(m) && !seen.contains(m) {
+            seen.set(m, true)
+            uniq.push(m)
           }
         }
+        uniq.sort()
+        let items : Array[base_codec::Json] = []
+        for m in uniq { items.push(base_codec::json_str(m)) }
+        out = j_set_field(out, field, base_codec::json_arr(items))
       }
-      match models_opt {
-        None => input
-        Some(xs) => {
-          let seen : Map[String, Bool] = Map::new()
-          let uniq : Array[String] = []
-          for i in 0..<xs.length() {
-            match xs[i] {
-              base_codec::Json::Str(s) =>
-              if seen.get(s).is_none() {
-                seen.set(s, true)
-                uniq.push(s)
-              }
-              _ => ()
-            }
-          }
-          // Insertion sort ascending (matching JS `Array.prototype.sort()` default UTF-16 order)
-          for i in 1..<uniq.length() {
-            let cur = uniq[i]
-            let mut j = i - 1
-            while j >= 0 && uniq[j] > cur {
-              uniq[j + 1] = uniq[j]
-              j -= 1
-            }
-            uniq[j + 1] = cur
-          }
-          let sorted_j : Array[base_codec::Json] = []
-          for i in 0..<uniq.length() {
-            sorted_j.push(base_codec::json_str(uniq[i]))
-          }
-          j_set_field(input, "models", base_codec::json_arr(sorted_j))
-        }
-      }
+      _ => ()
     }
-    _ => input
   }
+  out
 }
 
 fn OpEffect::changes_archive(self : OpEffect) -> Bool {

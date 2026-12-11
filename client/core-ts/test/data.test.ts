@@ -1193,7 +1193,7 @@ test("model_selection_survives_old_events_and_finishes_without_reverting", async
   const restart = await again();
   assert.deepEqual((restart.shown(topic) as J).profiles[0].models, ["a", "b", "c"]);
   data.set(topic, { profiles: [{ id: "p", models: ["a", "c"], named: ["a"] }] });
-  assert.deepEqual((data.shown(topic) as J).profiles[0].modelsSaving, ["b", "c"]);
+  assert.deepEqual((data.shown(topic) as J).profiles[0].modelsSaving, ["c"], "only the model whose change is not yet confirmed is marked");
   data.endModels("w/s", "p");
   assert.deepEqual((data.shown(topic) as J).profiles[0].models, ["a", "c"]);
   assert.equal((data.shown(topic) as J).profiles[0].modelsSaving, undefined);

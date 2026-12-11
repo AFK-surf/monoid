@@ -76,6 +76,7 @@ import { STALE_BUILD_MS } from "../station/oldest.ts";
 import { resourcesView } from "./resources.ts";
 import { stationProfileSummary, workspaceProfiles } from "./profiles.ts";
 import { profilesOverview } from "./profiles-overview.ts";
+import { boundedProfileDetail, profileModelsPage } from "./profile-models.ts";
 import { CACHE_SPANS, type CacheSpanName, modelCaches } from "./model-cache.ts";
 import type { ProgressChoice } from "../progress-prefs.ts";
 import { settingsView } from "./settings.ts";
@@ -132,7 +133,7 @@ export const WINDOW_UNTOLD = 50;
 const unknownSeen = new Marks();
 onUnknownWords((tys) => unknownSeen.touch(...tys));
 
-const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "modelCache", "profile", "profileDetail", "profilePlaces", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "adminClientMetrics", "workspaceWays", "projects", "project", "tags", "hub"]);
+const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "modelCache", "profile", "profileDetail", "profileModels", "profilePlaces", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "adminClientMetrics", "workspaceWays", "projects", "project", "tags", "hub"]);
 
 /// What a chat row's columns say that the views find rows by (db/account.ts): how urgent it is for its person
 /// (workspace marks), whether it asks something of them, what its agents are doing as its list's row says it.
@@ -3295,6 +3296,8 @@ export class Views implements Owner {
         return this.#profileOf(view);
       case "profileDetail":
         return this.#profileDetailOf(view);
+      case "profileModels":
+        return this.#profileModelsOf(view);
       case "profilePlaces":
         return this.#profilePlacesOf(view);
       case "profilesOverview": {
@@ -6122,7 +6125,7 @@ export class Views implements Owner {
     const used = arr(get(profile, "usedBy")).slice(0, 8);
     const connects = arr(get(ov, "connects"));
     const head: Record<string, unknown> = {};
-    for (const k of ["sharing", "shareAllowAuto", "claudeTokenSignIn", "profileDisabledModels", "profileWithheld"]) {
+    for (const k of ["sharing", "shareAllowAuto", "claudeTokenSignIn", "profileDisabledModels", "profileModelDelta", "profileWithheld"]) {
       const v = get(ov, k);
       if (v !== undefined) head[k] = v;
     }
@@ -6136,9 +6139,9 @@ export class Views implements Owner {
     if (isObject(get(page.ok, "safeModeBlock"))) station.safeModeBlock = get(page.ok, "safeModeBlock");
     station.overview = head;
     let account: unknown = null;
+    const from = typeof view.membersAfter === "string" && /^[0-9]{1,9}$/.test(view.membersAfter) ? Number(view.membersAfter) + 1 : 0;
     if (isObject(e)) {
       const members = arr(get(e, "members"));
-      const from = typeof view.membersAfter === "string" && /^[0-9]{1,9}$/.test(view.membersAfter) ? Number(view.membersAfter) + 1 : 0;
       const items = members.slice(from, from + 8);
       const owners = members.filter((m) => get(m, "role") !== "user").length;
       const lender = members.find((m) => get(m, "role") === "host");
@@ -6156,7 +6159,35 @@ export class Views implements Owner {
     }
     // (a subscription whose plan includes API credits: what its page offers to claim, and where)
     const credits = present.apiCredits(profile);
-    return { ok: { v: 1, state: "fresh", key: isObject(e) ? (get(e, "key")) : null, station, profile: this.#machinesChats(profile, address), ...(credits !== null ? { apiCredits: credits } : {}), account } };
+    const modelId = get(profile, "model");
+    const detail = asShaped("ProfileDetail", {
+      v: 1, state: "fresh", key: get(e, "key") ?? null, station, account,
+      profile: {
+        ...(this.#machinesChats(profile, address) as Record<string, unknown>),
+        modelName: typeof modelId === "string" ? get(get(profile, "names"), modelId) : undefined,
+        availableCount: arr(get(profile, "available")).length,
+        modelsSavingNow: Array.isArray(get(profile, "modelsSaving")),
+      },
+      ...(credits !== null ? { apiCredits: credits } : {}),
+    });
+    return { ok: isObject(detail) ? boundedProfileDetail(detail, from) : detail };
+  }
+
+  #profileModelsOf(view: Topic): Value | undefined {
+    const scope = view.scope as string;
+    const station = view.station as string;
+    const id = view.id as string;
+    const ws = this.value({ topic: "workspace", workspace: scope });
+    if (ws === undefined || "err" in ws) return ws;
+    if (ofAddress(station) !== scope || !arr(get(ws.ok, "stations")).some((s) => `${scope}/${get(s, "id")}` === station)) {
+      return { ok: { state: "absent" } };
+    }
+    const overview = this.ok({ topic: "overview", station });
+    if (overview === undefined) return { ok: { state: "notReady" } };
+    const profile = this.#core.data.overviewProfile(station, id);
+    if (profile === undefined) return { ok: { state: "absent" } };
+    const cursor = typeof view.cursor === "string" && /^[0-9]{1,9}$/.test(view.cursor) ? Number(view.cursor) : 0;
+    return { ok: profileModelsPage(profile, overview, cursor) };
   }
 
   /// A page of the workspace's stations an account may be used on (`profilePlaces`, shapes ProfilePlacesView): its

@@ -4286,6 +4286,25 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       fx_changed()
       Some(Ok(obj([])))
     }
+    "profile.put" if collections::arr_iter(["enableModels", "disableModels", "addModels", "removeModels"]).any(fn(field_name) { has(field(p, "input"), field_name) }) => {
+      let pid = text(p, "id")
+      let input = field(p, "input")
+      let remove = strings(input, "removeModels")
+      let enable = strings(input, "enableModels")
+      let off = collections::arr_filter(fx.models_disabled.get(pid).unwrap_or([]), fn(m) { !enable.contains(m) && !remove.contains(m) })
+      for m in strings(input, "disableModels") {
+        if !off.contains(m) && !remove.contains(m) { off.push(m) }
+      }
+      fx.models_disabled.set(pid, off)
+      if pid == "cx" {
+        collections::arr_retain(fx.models_added, fn(m) { !remove.contains(m) })
+        for m in strings(input, "addModels") {
+          if !fx.models_added.contains(m) { fx.models_added.push(m) }
+        }
+      }
+      fx_changed()
+      Some(Ok(obj([])))
+    }
     "profile.put" if field(field(p, "input"), "disabledModels") is Some(codec::Json::Array(_)) || (text(p, "id") == "cx" && field(field(p, "input"), "models") is Some(codec::Json::Array(_))) => {
       let pid = text(p, "id")
       let input = field(p, "input")

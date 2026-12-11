@@ -30,7 +30,7 @@ import { laterSleep, type Runner } from "./runtime.ts";
 import { Kind, type Span, type Tracer } from "./trace.ts";
 import { readAfresh } from "./markdown.ts";
 import { spent, spentSince, timed, turnBegin, turnEnd, turnSql, turnSqliteUs, turnTop } from "./spent.ts";
-import { equal, sharedValue } from "./util.ts";
+import { equal, sharedValue, toJsonBytes } from "./util.ts";
 import { holds } from "./data.ts";
 import { token } from "./digest.ts";
 import { walked, walkingAs, work } from "./work.ts";
@@ -95,6 +95,11 @@ export function sameValue(a: Value | undefined, b: Value | undefined): boolean {
   if (a === undefined || b === undefined) return a === b;
   if ("ok" in a) return "ok" in b && equal(a.ok, b.ok);
   return "err" in b && a.err.equals(b.err);
+}
+
+/// Leave room for frame metadata within the model catalog's 4 KB delta limit.
+function profileModelsDeltaTooLarge(topic: Topic, ops: unknown): boolean {
+  return topic.topic === "profileModels" && toJsonBytes(ops).length > 3840;
 }
 
 /// Whoever produces a kind of topic (the station module, the accounts module).
@@ -1546,12 +1551,12 @@ export class Store {
     const subscribers = [...now.subscribers];
     if (sent !== undefined && "ok" in sent && "ok" in value) {
       const next = value.ok;
-      const delta = (ops: Op[]): Out | null => (ops.length === 0 ? null : largerThan(ops, next) ? { value: next } : { delta: ops });
+      const delta = (ops: Op[]): Out | null => (ops.length === 0 ? null : profileModelsDeltaTooLarge(topic, ops) || largerThan(ops, next) ? { value: next } : { delta: ops });
       const spec = specOf(topic);
       out = subscribers.some(([, , k]) => !k || !spec) ? delta(timed(`${topic.topic}.diff`, () => diff(sent.ok, next))) : null;
       if (spec && subscribers.some(([, , k]) => k)) {
         const ops = timed(`${topic.topic}.diff`, () => diffKeyed(sent.ok, next, spec));
-        keyedOut = ops.length === 0 ? null : heavier(ops, next) ? { value: next } : { delta: ops };
+        keyedOut = ops.length === 0 ? null : profileModelsDeltaTooLarge(topic, ops) || heavier(ops, next) ? { value: next } : { delta: ops };
       } else keyedOut = out;
     } else if (sent !== undefined && sameValue(sent, value)) out = keyedOut = null;
     else out = keyedOut = whole(value);
@@ -1667,7 +1672,7 @@ export class Store {
     const from = keyed ? this.#firstFrom(client, id, topic, value, gen) : null;
     this.#from.delete(at);
     if (from !== null) return from;
-    if (ops === null || !("ok" in value)) return null;
+    if (ops === null || !("ok" in value) || profileModelsDeltaTooLarge(topic, ops)) return null;
     if (spec) return heavier(ops as AnyOp[], value.ok) ? null : gen ? { id, delta: ops, kept: true, ...gen } : { id, delta: ops, kept: true };
     return largerThan(ops as Op[], value.ok) ? null : gen ? { id, delta: ops, kept: true, ...gen } : { id, delta: ops, kept: true };
   }
@@ -1710,7 +1715,7 @@ export class Store {
     const spec = specOf(topic);
     if (!spec) return null;
     const ops = diffKeyed(base.ok, value.ok, spec);
-    return heavier(ops, value.ok) ? null : gen ? { id, delta: ops, from, ...gen } : { id, delta: ops, from };
+    return profileModelsDeltaTooLarge(topic, ops) || heavier(ops, value.ok) ? null : gen ? { id, delta: ops, from, ...gen } : { id, delta: ops, from };
   }
 
   #evict(topic: Topic, idle: number): void {

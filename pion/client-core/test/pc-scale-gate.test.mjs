@@ -356,6 +356,44 @@ describe("pc-scale-gate", { concurrency: true }, () => {
     }
   });
 
+  test("the model panel pages through an OpenRouter catalog under the frame cap", async () => {
+    const stations = workspaceOf("stations", 5);
+    const { overview } = byId(stations, "maple");
+    const id = "openrouter-maple-0";
+    const profile = overview.profiles.find((p) => p.id === id);
+    const models = Array.from({ length: 334 }, (_, i) => `example/openrouter-model-${i}`);
+    const disabled = models[0];
+    Object.assign(profile, { models: models.slice(1), named: [disabled], check: { ...profile.check, models }, disabledModels: [disabled] });
+    overview.profileModelDelta = true;
+    const { db } = dbOf(dir, stations, "model-pages");
+    const pion = new Pion(bin);
+    try {
+      await opened(pion, db, stations);
+      const target = { scope: WS, station: VIEWED.station, id };
+      const detail = (await read(pion, db, { topic: "profileDetail", ...target })).values.at(-1);
+      assert.equal(detail.profile.id, id);
+      assert.equal(detail.profile.availableCount, models.length);
+      assert.equal(detail.profile.check?.models, undefined);
+      assert.ok(Buffer.byteLength(JSON.stringify(detail)) <= DETAIL_BYTES);
+      const rows = [];
+      let cursor;
+      do {
+        const value = (await read(pion, db, { topic: "profileModels", ...target, ...(cursor ? { cursor } : {}) })).values.at(-1);
+        assert.equal(value.state, "fresh");
+        assert.equal(value.profileModelDelta, true);
+        assert.ok(Buffer.byteLength(JSON.stringify(value)) <= 24 * 1024);
+        rows.push(...value.items);
+        assert.equal(value.hasMore, !!value.nextCursor);
+        if (value.nextCursor) assert.ok(Number(value.nextCursor) > Number(cursor ?? 0));
+        cursor = value.nextCursor;
+      } while (cursor);
+      assert.deepEqual(rows.map((r) => r.id).sort(), models.sort());
+      assert.deepEqual(rows.filter((r) => r.disabled).map((r) => r.id), [disabled]);
+    } finally {
+      pion.close();
+    }
+  });
+
   // (the dimensions measured as the tests above ran: begun in `before`)
   for (const dim of Object.keys(DIMS)) {
     test(`an account's page reads as much at ten times the workspace's ${dim} as at one`, async () => {

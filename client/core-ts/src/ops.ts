@@ -1228,8 +1228,7 @@ function cloudOp(name: string, params: unknown): Request | null {
   }
 }
 
-/// A profile's change as the station takes it: `models` and `disabledModels` each once, in order, however they were
-/// ticked.
+/// Legacy model replacements are deduplicated and sorted. Model intents keep their spelling and order.
 export function profileInput(input: unknown): unknown {
   if (input === null || typeof input !== "object") return input;
   const obj = input as { models?: unknown; disabledModels?: unknown };

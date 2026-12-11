@@ -73,6 +73,7 @@ export const ASKED: Record<string, Record<string, unknown> & { topic: string }> 
   // (an account's page on a station, sfpages/accounts.mbt: a Claude subscription of the chat's station lent to two more,
   // its allowance's resets of each kind; an account's page of all its stations by its key, settings/profile_new.mbt: the
   // ChatGPT one of the chat's station lent to three, its allowance the one read again, `quota`)
+  "profileModels": { topic: "profileModels", scope: "ws", station, id: "openrouter-maple-0" },
   "profile": { topic: "profile", scope: "ws", station, id: "claude-maple-0" },
   "profile key": { topic: "profile", scope: "ws", key: `sub:codex:${PEOPLE[0]!.email}` },
   // (the Profile overview's pools, sfpages/profiles_overview.mbt: 大屏's Profile place, 概览 switched to)
@@ -652,6 +653,14 @@ export const CAUSES: Record<string, Cause> = {
   // Others' presets read again as Maple told `presets` while they are shown: one of them changed.
   others: { run: ({ t, base, presets }) => presets.heard("ws", station, othersPresetsChanged(base, t.host.nowMs())) },
   // A chat of Maple's moved to Willow and the next one moving (its `move` event, read again where shown).
+  modelToggle: { run: ({ t }) => {
+    const topic = { topic: "overview", station };
+    const ov = t.data.get(topic) as J;
+    if (!ov) return;
+    const profiles = ov.profiles.map((p: J) =>
+      p.id === "openrouter-maple-0" ? { ...p, models: p.models.slice(1), disabledModels: [...p.disabledModels, p.models[0]] } : p);
+    t.set(topic, { ...ov, profiles });
+  } },
   moving: { run: ({ t, base }) => { for (const a of MOVES_ASKED) t.set({ topic: "stationMove", station, ...a }, moveOf(base, a, 1)); } },
   // A build more out: the changelog read again (changelog.ts `read`: kept, and both of its ways told).
   release: {

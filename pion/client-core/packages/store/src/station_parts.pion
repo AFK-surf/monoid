@@ -212,6 +212,20 @@ fn ensure_station_parts(db : sql::Sql, names : Map[String, Bool], had : Map[Stri
   })
 }
 
+/// One profile and its station's model capabilities from the live overview projections. The profiles column's
+/// trigger writes in the overview transaction, so the model panel can switch from a write overlay to committed state.
+pub fn station_profile_models_source(db : sql::Sql, address : String, id : String) -> sql::SqlResult[Option[(Option[String], Bool, Bool)]] {
+  let path = "$." + base_codec::json_stringify(base_codec::json_str(id))
+  let stmt = "SELECT p.profiles -> ?, json_extract(s.json, '$.profileModelDelta') = 1, json_extract(s.json, '$.profileDisabledModels') = 1 FROM station_part_profiles p JOIN station s ON s.address = p.address AND s.kind = 'overview' WHERE p.address = ?"
+  match db.all(stmt, params=[base_codec::json_str(path), base_codec::json_str(address)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => if rows.length() == 0 { sql::SqlResult::Ok(None) } else {
+      let row = rows[0]
+      sql::SqlResult::Ok(Some((sql::col_opt_text(row, 0), sql::col_int64(row, 1) == 1L, sql::col_int64(row, 2) == 1L)))
+    }
+  }
+}
+
 /// Revisions and the chat list's inputs observed around a station write in its transaction.
 pub fn station_part_revisions(b : sql::Burst, station : String) -> (Map[String, Int64], Option[String]) {
   let names : Array[String] = []

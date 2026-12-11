@@ -304,6 +304,7 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     shareAllowAuto: d.accounts !== undefined,
     // A profile's models can be enabled or disabled per profile (`PUT /profiles/:id` `disabledModels`).
     profileDisabledModels: d.accounts !== undefined,
+    profileModelDelta: d.accounts !== undefined,
     // An owned profile can be disabled per workspace (`PUT /profiles/:id` `withheld`), including the home workspace.
     profileWithheld: d.accounts !== undefined,
     updates: roundCached(round, `lang:updates:${lang}`, () => d.updates?.get(lang) ?? []),

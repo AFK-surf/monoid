@@ -557,7 +557,6 @@ const CARD = READ_ONCE("station/sync.ts #cardShown: a card's read each time it s
 /// Those of `ASKED` no cause sends a message, by the name `ASKED` gives them, and why.
 const STILL: Record<string, string> = {
   // (a model control's: what the station's accounts read, their allowances, a station down move none of it, choose.ts)
-  "pick": BY_PAGE("pick.set, pick.save, pick.like, pick.forget"),
   "joinable": BY_PAGE("station.join: the stations of the account's workspaces, one joining another"),
   "terminals": BY_PAGE("terminal.view, terminal.end: a member opening one or ending it; the workspace has none open"),
   "memberships": READ_ONCE("views/memberships.ts readSoon, and again by station.join"),

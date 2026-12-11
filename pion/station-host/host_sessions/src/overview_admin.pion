@@ -276,6 +276,10 @@ fn build_overview_fields(
     // POST /profiles/claude-token, POST /profiles/:id/login-token).
     ("claudeTokenSignIn", base_codec::json_bool(true)),
     ("sharing", base_codec::json_bool(true)),
+    ("shareAllowAuto", base_codec::json_bool(true)),
+    ("profileDisabledModels", base_codec::json_bool(true)),
+    ("profileModelDelta", base_codec::json_bool(true)),
+    ("profileWithheld", base_codec::json_bool(true)),
     ("agentEnv", agent_env_view(cfg)),
     ("modelMakers", catalog_model_makers(data, profiles_arr)),
     ("contextCaps", base_codec::json_obj([])),
