@@ -275,28 +275,6 @@ pub fn DriveKept::unfinished(self : DriveKept, kinds : Array[String], since : In
   found
 }
 
-/// O(1) snapshot generation tuple for `Fill` freshness checks: returns `Some((db_id, kept_gen, part_gen, wanted_gen,
-/// origin_gen, writing_gen))` when `unfinished_cache` holds a valid snapshot (or `Some((-1, 0, 0, 0, 0, 0))` when no
-/// database is open), and `None` when the cache is cold or the last `unfinished` SQL read failed.
-pub fn DriveKept::unfinished_snapshot_gens(self : DriveKept) -> Option[(Int, Int64, Int64, Int64, Int64, Int64)] {
-  match self.sql {
-    None => Some((-1, 0L, 0L, 0L, 0L, 0L))
-    Some(db) =>
-    if self.unfinished_cache.is_none() {
-      None
-    } else {
-      Some((
-        db.id,
-        db.table_generation("kept"),
-        db.table_generation("part"),
-        db.table_generation("wanted"),
-        db.table_generation("origin"),
-        self.writing_gen,
-      ))
-    }
-  }
-}
-
 /// Whether `a` comes after `b` in `unfinished`'s order.
 fn unfinished_after(a : Unfinished, b : Unfinished) -> Bool {
   if a.wanted != b.wanted {
@@ -347,30 +325,14 @@ pub fn DriveKept::loaded(self : DriveKept, id : String) -> Unit {
 
 /// Where each of the files `ids` was opened, those written down (`fromOf`).
 pub fn DriveKept::from_of_all(self : DriveKept, ids : Array[String]) -> Map[String, base_codec::Json] {
-  self.from_of_all_checked(ids).0
-}
-
-/// Same as `from_of_all`, also reporting whether every `KEPT_ORIGIN_OF` SQL read succeeded.
-pub fn DriveKept::from_of_all_checked(self : DriveKept, ids : Array[String]) -> (Map[String, base_codec::Json], Bool) {
   let out : Map[String, base_codec::Json] = Map::new()
-  let db = match self.sql {
-    None => return (out, true)
-    Some(d) => d
-  }
-  let mut ok = true
   for i in 0..<ids.length() {
-    match db.all(KEPT_ORIGIN_OF, [kj_str(ids[i])]) {
-      sql::SqlResult::Err(_) => ok = false
-      sql::SqlResult::Ok(rows) =>
-      if rows.length() > 0 {
-        match base_codec::json_parse(sql::col_text(rows[0], 0)) {
-          base_codec::JsonParseResult::Ok(j) => out.set(ids[i], j)
-          base_codec::JsonParseResult::Err(_) => ()
-        }
-      }
+    match self.from_of(ids[i]) {
+      Some(j) => out.set(ids[i], j)
+      None => ()
     }
   }
-  (out, ok)
+  out
 }
 
 /// What is asked to load of station `st`'s files and where they were opened, let go with what is kept of them

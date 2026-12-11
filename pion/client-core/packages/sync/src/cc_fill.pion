@@ -74,15 +74,6 @@ struct Fill {
   mut dirty : Bool
   /// What is left to bring, as last looked at, in its order; where each was opened.
   list : Array[Unfinished]
-  /// O(1) index of stations present in `list` (real filtered pending queue only).
-  stations : Map[String, Bool]
-  /// Whether `stations` / `list` match the last successful `fill_look` snapshot.
-  mut look_valid : Bool
-  mut look_gens : Option[(Int, Int64, Int64, Int64, Int64, Int64)]
-  mut look_ws_gen : Int64
-  mut look_downloads_gen : Int64
-  mut look_since : Int64
-  mut look_expires_at : Int64
   mut from : Map[String, base_codec::Json]
   mut going : Option[FillGoing]
   mut yielding : Bool
@@ -107,13 +98,6 @@ fn Fill::new() -> Fill {
     wake: None,
     dirty: false,
     list: [],
-    stations: Map::new(),
-    look_valid: false,
-    look_gens: None,
-    look_ws_gen: 0L,
-    look_downloads_gen: 0L,
-    look_since: 0L,
-    look_expires_at: 9223372036854775807L,
     from: Map::new(),
     going: None,
     yielding: false,
@@ -171,12 +155,11 @@ fn fill_sent_whole(kept : DriveKept, p : FillPart, size : Int64) -> Bool {
   p.chat && kept.whole(sent_kept_id(p.station, p.name), size)
 }
 
-/// How sure a file is to be brought (`bounds`): on (`prefs.fillOff` not so), up to how big (`prefs.fillMax`: 0 none),
-/// and whether reading `prefs` succeeded without a SQLite error.
-fn ClientCore::fill_bounds(self : ClientCore) -> (Bool, Int64, Bool) {
-  let (prefs, prefs_ok) = match self.current_prefs_doc() {
-    sql::SqlResult::Ok(p) => (p, true)
-    sql::SqlResult::Err(_) => (base_codec::json_obj([]), false)
+/// How sure a file is to be brought (`bounds`): on (`prefs.fillOff` not so) and up to how big (`prefs.fillMax`: 0 none).
+fn ClientCore::fill_bounds(self : ClientCore) -> (Bool, Int64) {
+  let prefs = match self.current_prefs_doc() {
+    sql::SqlResult::Ok(p) => p
+    sql::SqlResult::Err(_) => base_codec::json_obj([])
   }
   let on = match base_codec::json_get(prefs, "fillOff") {
     Some(base_codec::Json::Bool(true)) => false
@@ -191,23 +174,7 @@ fn ClientCore::fill_bounds(self : ClientCore) -> (Bool, Int64, Bool) {
     }
     _ => FILL_MAX
   }
-  (on, most, prefs_ok)
-}
-
-/// Same as `station_is_accounts`, also reporting whether the underlying `workspace` SQL read succeeded.
-fn ClientCore::fill_station_is_accounts(self : ClientCore, st : String) -> (Bool, Bool) {
-  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || !self.can_read_station(st) {
-    return (false, true)
-  }
-  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  if ws.length() == 0 {
-    return (false, true)
-  }
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(_)) => (true, true)
-    sql::SqlResult::Ok(None) => (false, true)
-    sql::SqlResult::Err(_) => (false, false)
-  }
+  (on, most)
 }
 
 /// What is being brought, shown again where the `downloads` topic is (`#changed`).
@@ -251,45 +218,12 @@ pub fn ClientCore::fill_poke(self : ClientCore) -> Unit {
   }
 }
 
-fn fill_gens_eq(
-  a : Option[(Int, Int64, Int64, Int64, Int64, Int64)],
-  b : Option[(Int, Int64, Int64, Int64, Int64, Int64)],
-) -> Bool {
-  match (a, b) {
-    (Some((a0, a1, a2, a3, a4, a5)), Some((b0, b1, b2, b3, b4, b5))) =>
-    a0 == b0 && a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5
-    _ => false
-  }
-}
-
 /// Its station reached again (its stream opened, its workspace's permissions confirmed): its files go on.
+/// Coalesces reconnect bursts into one background `task:fill` wakeup without synchronous `fill_look()` SQL.
 pub fn ClientCore::fill_station_back(self : ClientCore, st : String) -> Unit {
   let f = self.fill
   let was_away = f.away.get(st).is_some()
   f.away.remove(st)
-  if !f.started {
-    f.dirty = true
-    match f.poked {
-      Some(p) => {
-        f.poked = None
-        p()
-      }
-      None => ()
-    }
-    return
-  }
-  let now = self.rt.now()
-  let since = now - FILL_RECENT_MS
-  let fresh = f.look_valid &&
-  f.look_ws_gen == self.db.table_generation("workspace") &&
-  f.look_downloads_gen == self.downloads.list_gen &&
-  since >= f.look_since &&
-  now < f.look_expires_at &&
-  fill_gens_eq(f.look_gens, self.drive_kept.unfinished_snapshot_gens())
-  let relevant = was_away || f.stations.get(st).is_some()
-  if fresh && !relevant {
-    return
-  }
   if was_away {
     self.fill_changed()
   }
@@ -336,28 +270,14 @@ fn ClientCore::fill_look(self : ClientCore) -> Array[Unfinished] {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return []
   }
-  let now = self.rt.now()
-  let since = now - FILL_RECENT_MS
-  let all = self.drive_kept.unfinished(["chat", "played"], since)
+  let all = self.drive_kept.unfinished(["chat", "played"], self.rt.now() - FILL_RECENT_MS)
   if all.length() == 0 && f.list.length() == 0 && f.from.length() == 0 && f.going.is_none() && f.flows.length() == 0 && f.told.length() == 0 {
-    f.stations.clear()
-    f.look_since = since
-    f.look_expires_at = 9223372036854775807L
-    f.look_gens = self.drive_kept.unfinished_snapshot_gens()
-    f.look_ws_gen = self.db.table_generation("workspace")
-    f.look_downloads_gen = self.downloads.list_gen
-    f.look_valid = f.look_gens.is_some()
     return []
   }
   // (of stations of a workspace this account holds: what this device keeps of another's is not looked at for it)
   let files : Array[Unfinished] = []
-  let mut ws_ok = true
   for i in 0..<all.length() {
-    let (is_acct, ok) = self.fill_station_is_accounts(fill_station_of(all[i].id))
-    if !ok {
-      ws_ok = false
-    }
-    if is_acct {
+    if self.station_is_accounts(fill_station_of(all[i].id)) {
       files.push(all[i])
     }
   }
@@ -365,7 +285,7 @@ fn ClientCore::fill_look(self : ClientCore) -> Array[Unfinished] {
   for i in 0..<files.length() {
     ids.push(files[i].id)
   }
-  let (from, from_ok) = self.drive_kept.from_of_all_checked(ids)
+  let from = self.drive_kept.from_of_all(ids)
   let mut from_changed = false
   let fks = from.keys()
   for i in 0..<fks.length() {
@@ -382,7 +302,7 @@ fn ClientCore::fill_look(self : ClientCore) -> Array[Unfinished] {
   if from_changed {
     self.fill_changed()
   }
-  let (on, most, prefs_ok) = self.fill_bounds()
+  let (on, most) = self.fill_bounds()
   // (one asked to load whatever the prefs say; others only what was opened, within the prefs' bound)
   let list : Array[Unfinished] = []
   for i in 0..<files.length() {
@@ -432,25 +352,9 @@ fn ClientCore::fill_look(self : ClientCore) -> Array[Unfinished] {
     }
   }
   f.list.clear()
-  f.stations.clear()
-  let mut expires_at = 9223372036854775807L
   for i in 0..<list.length() {
-    let u = list[i]
-    f.list.push(u)
-    f.stations.set(fill_station_of(u.id), true)
-    if !u.wanted && u.used <= 9223372036854775807L - FILL_RECENT_MS {
-      let exp = u.used + FILL_RECENT_MS
-      if exp < expires_at {
-        expires_at = exp
-      }
-    }
+    f.list.push(list[i])
   }
-  f.look_since = since
-  f.look_expires_at = expires_at
-  f.look_gens = self.drive_kept.unfinished_snapshot_gens()
-  f.look_ws_gen = self.db.table_generation("workspace")
-  f.look_downloads_gen = self.downloads.list_gen
-  f.look_valid = f.look_gens.is_some() && from_ok && prefs_ok && ws_ok
   // (how fast each came, and what was told of it, kept only while it is listed)
   let listed = fn(id : String) -> Bool {
     for i in 0..<list.length() {
@@ -865,7 +769,6 @@ pub fn ClientCore::fill_stop(self : ClientCore, ids : Option[Array[String]]) -> 
     }
   }
   f.told.clear()
-  f.look_valid = false
   self.fill_changed()
   self.fill_poke()
 }
@@ -897,10 +800,8 @@ pub fn ClientCore::fill_drop_stations(self : ClientCore, stations : Array[String
     }
     self.fill_changed()
   }
-  f.look_valid = false
   for i in 0..<stations.length() {
     f.away.remove(stations[i])
-    f.stations.remove(stations[i])
   }
 }
 
@@ -921,13 +822,6 @@ pub fn ClientCore::fill_let_go(self : ClientCore) -> Unit {
   f.wake = None
   f.dirty = false
   f.list.clear()
-  f.stations.clear()
-  f.look_valid = false
-  f.look_gens = None
-  f.look_ws_gen = 0L
-  f.look_downloads_gen = 0L
-  f.look_since = 0L
-  f.look_expires_at = 9223372036854775807L
   f.from = Map::new()
   f.going = None
   f.yielding = false

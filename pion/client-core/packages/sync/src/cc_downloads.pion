@@ -137,12 +137,10 @@ struct Downloads {
   held : Map[String, Download]
   order : Array[String]
   mut serial : Int
-  /// Incremented on every `held` insert, removal, or clear to invalidate `Fill`'s snapshot.
-  mut list_gen : Int64
 }
 
 fn Downloads::new() -> Downloads {
-  Downloads::{ held: Map::new(), order: [], serial: 0, list_gen: 0L }
+  Downloads::{ held: Map::new(), order: [], serial: 0 }
 }
 
 fn Downloads::put(self : Downloads, d : Download) -> Unit {
@@ -150,12 +148,10 @@ fn Downloads::put(self : Downloads, d : Download) -> Unit {
     self.order.push(d.id)
   }
   self.held.set(d.id, d)
-  self.list_gen += 1L
 }
 
 fn Downloads::remove(self : Downloads, id : String) -> Unit {
   self.held.remove(id)
-  self.list_gen += 1L
   let keep : Array[String] = []
   for i in 0..<self.order.length() {
     if self.order[i] != id {
@@ -1034,7 +1030,6 @@ pub fn ClientCore::downloads_let_go(self : ClientCore) -> Unit {
   }
   self.downloads.held.clear()
   self.downloads.order.clear()
-  self.downloads.list_gen += 1L
 }
 
 /// The downloads of a workspace left (`stations`): stopped and out of the list at once (nothing of it held in

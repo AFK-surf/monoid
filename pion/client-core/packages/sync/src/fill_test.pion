@@ -576,72 +576,93 @@ fn fl_spy_poked(core : ClientCore, wakes : Array[Int]) -> Unit {
   }
 }
 
-test "fill scale gate: 12 vs 120 unrelated fill_station_back calls are O(1) across empty, non-empty steady, and mid-wave invalidation" {
-  // 1) Empty DB steady state: 0 SQL, 0 wakeups, 0 fill_step across 12 vs 120 unrelated stations.
-  let rt0 = effect::Runtime::new()
-  let st0 = FileStation::new()
-  let disk0 = KeptSim::new(rt0)
-  let core0 = dl_core(rt0, st0, disk0)
-  let (kept0, reads0, rows0, parts0, wanted0) = b6e2a_counted_kept(rt0, disk0)
-  core0.drive_kept = kept0
-  core0.downloads_resume()
-  let _ = rt0.run_ready()
-  fl_must(core0.fill.poked.is_some() && !core0.fill.dirty, "empty fill is quiescent and parked on poked")
-  let wakes0 = [0]
-  fl_spy_poked(core0, wakes0)
+test "fill scale gate: 12 vs 120 fill_station_back calls run 0 sync SQL, coalesce to 1 wakeup, and stay 0 SQL across empty turns" {
+  // 1) Empty queue burst (12 vs 120): 0 sync SQL, 1 coalesced wakeup, and 0 total SQL even after draining.
   for n in [12, 120] {
+    let rt0 = effect::Runtime::new()
+    let st0 = FileStation::new()
+    let disk0 = KeptSim::new(rt0)
+    let core0 = dl_core(rt0, st0, disk0)
+    let (kept0, reads0, rows0, parts0, wanted0) = b6e2a_counted_kept(rt0, disk0)
+    core0.drive_kept = kept0
+    core0.downloads_resume()
+    let _ = rt0.run_ready()
+    fl_must(core0.fill.poked.is_some() && !core0.fill.dirty, "empty fill parked on poked")
+    let wakes0 = [0]
+    fl_spy_poked(core0, wakes0)
     reads0[0] = 0
     rows0[0] = 0
     parts0[0] = 0
     wanted0[0] = 0
-    wakes0[0] = 0
     for i in 0..<n {
-      core0.fill_station_back(OPS_WS + "/empty-unrelated-" + i.to_string())
+      core0.fill_station_back(OPS_WS + "/empty-burst-" + i.to_string())
     }
-    let ran = rt0.run_ready()
+    let sync_reads = reads0[0]
+    let sync_wakes = wakes0[0]
+    let _ = rt0.run_ready()
+    fl_must(sync_reads == 0 && sync_wakes == 1, "empty burst " + n.to_string() + ": 0 sync SQL and 1 coalesced wakeup")
+    fl_must(reads0[0] == 0 && rows0[0] == 0 && parts0[0] == 0 && wanted0[0] == 0 && core0.fill.poked.is_some(), "empty burst drain: 0 total SQL")
+  }
+
+  // 2) Empty queue across 12 vs 120 SEPARATE turns (fill_station_back + rt.run_ready each turn): 0 total SQL.
+  for n in [12, 120] {
+    let rt_t = effect::Runtime::new()
+    let st_t = FileStation::new()
+    let disk_t = KeptSim::new(rt_t)
+    let core_t = dl_core(rt_t, st_t, disk_t)
+    let (kept_t, reads_t, rows_t, parts_t, wanted_t) = b6e2a_counted_kept(rt_t, disk_t)
+    core_t.drive_kept = kept_t
+    core_t.downloads_resume()
+    let _ = rt_t.run_ready()
+    reads_t[0] = 0
+    rows_t[0] = 0
+    parts_t[0] = 0
+    wanted_t[0] = 0
+    for i in 0..<n {
+      core_t.fill_station_back(OPS_WS + "/empty-turn-" + i.to_string())
+      let _ = rt_t.run_ready()
+    }
     fl_must(
-      reads0[0] == 0 && rows0[0] == 0 && parts0[0] == 0 && wanted0[0] == 0 && wakes0[0] == 0 && ran == 0 && core0.fill.poked.is_some() && !core0.fill.dirty,
-      "empty DB " + n.to_string() + " unrelated stations: 0 SQL, 0 wakeups, 0 fill_step",
+      reads_t[0] == 0 && rows_t[0] == 0 && parts_t[0] == 0 && wanted_t[0] == 0 && core_t.fill.poked.is_some(),
+      "empty queue " + n.to_string() + " separate turns: 0 total SQL",
     )
   }
 
-  // 2) Non-empty pending queue (station A has a cold unfinished chat file with origin):
-  //    a) Steady state: 12 vs 120 unrelated fill_station_back -> 0 total sql.all (incl. KEPT_ORIGIN_OF), 0 wakeups, 0 fill_step.
-  //    b) Mid-wave invalidation (write bumps kept_gen before burst): 0 sync SQL, exactly 1 coalesced wakeup, and
-  //       identical post-drain total sql.all between 12 and 120 unrelated stations (exact 1.00x).
-  let rt = effect::Runtime::new()
-  let st = FileStation::new()
-  let disk = KeptSim::new(rt)
-  let core = dl_core(rt, st, disk)
-  let (counted_kept, reads, rows_q, parts_q, wanted_q) = b6e2a_counted_kept(rt, disk)
-  core.drive_kept = counted_kept
-  fl_hub_carried(core, [false])
-  let pending_a = chat_kept_id(DL_ST, "k1", "pending.mp4")
-  core.drive_kept.keep_k(pending_a, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
-  core.drive_kept.note_from(pending_a, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
-  core.downloads_resume()
-  let _ = rt.run_ready()
-  fl_must(core.fill.list.length() == 1 && core.fill.poked.is_some() && !core.fill.dirty, "non-empty queue parked on poked")
-
-  let wakes = [0]
-  fl_spy_poked(core, wakes)
+  // 3) Non-empty pending queue (12 vs 120): 0 sync SQL, 1 coalesced wakeup, and identical post-drain SQL (1.00x).
+  let steady_sql : Array[Int] = []
   for n in [12, 120] {
+    let rt = effect::Runtime::new()
+    let st = FileStation::new()
+    let disk = KeptSim::new(rt)
+    let core = dl_core(rt, st, disk)
+    let (counted_kept, reads, rows_q, parts_q, wanted_q) = b6e2a_counted_kept(rt, disk)
+    core.drive_kept = counted_kept
+    fl_hub_carried(core, [false])
+    let pending_a = chat_kept_id(DL_ST, "k1", "pending.mp4")
+    core.drive_kept.keep_k(pending_a, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
+    core.drive_kept.note_from(pending_a, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
+    core.downloads_resume()
+    let _ = rt.run_ready()
+    fl_must(core.fill.list.length() == 1 && core.fill.poked.is_some(), "non-empty queue parked")
+    let wakes = [0]
+    fl_spy_poked(core, wakes)
     reads[0] = 0
     rows_q[0] = 0
     parts_q[0] = 0
     wanted_q[0] = 0
-    wakes[0] = 0
     for i in 0..<n {
       core.fill_station_back(OPS_WS + "/steady-unrelated-" + i.to_string())
     }
-    let ran = rt.run_ready()
-    fl_must(
-      reads[0] == 0 && rows_q[0] == 0 && parts_q[0] == 0 && wanted_q[0] == 0 && wakes[0] == 0 && ran == 0 && core.fill.list.length() == 1 && core.fill.poked.is_some() && !core.fill.dirty,
-      "non-empty steady " + n.to_string() + " unrelated stations: 0 total SQL, 0 wakeups, 0 fill_step",
-    )
+    let sync_reads = reads[0]
+    let sync_wakes = wakes[0]
+    let _ = rt.run_ready()
+    fl_must(sync_reads == 0 && sync_wakes == 1, "non-empty burst " + n.to_string() + ": 0 sync SQL, 1 coalesced wakeup")
+    fl_must(rows_q[0] == 0 && parts_q[0] == 0 && wanted_q[0] == 0 && core.fill.poked.is_some(), "unfinished cache hit with 0 unfinished SQL")
+    steady_sql.push(reads[0])
   }
+  fl_must(steady_sql[0] == steady_sql[1], "non-empty 12 vs 120 post-drain SQL must be 1.00x: " + steady_sql[0].to_string() + " vs " + steady_sql[1].to_string())
 
-  // Mid-wave invalidation: fresh independent fixture per tier (12 vs 120) with writes truly interleaved during callbacks.
+  // 4) Interleaved mid-wave writes during 12 vs 120 callbacks (fresh independent fixture per tier).
   let burst_sql : Array[Int] = []
   for n in [12, 120] {
     let rtm = effect::Runtime::new()
@@ -656,7 +677,7 @@ test "fill scale gate: 12 vs 120 unrelated fill_station_back calls are O(1) acro
     corem.drive_kept.note_from(pm, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
     corem.downloads_resume()
     let _ = rtm.run_ready()
-    fl_must(corem.fill.list.length() == 1 && corem.fill.poked.is_some() && corem.fill.look_valid, "mid-wave fixture ready for " + n.to_string())
+    fl_must(corem.fill.list.length() == 1 && corem.fill.poked.is_some(), "mid-wave fixture ready for " + n.to_string())
     let bw = [0]
     fl_spy_poked(corem, bw)
     let mut cb_reads = 0
@@ -684,71 +705,6 @@ test "fill scale gate: 12 vs 120 unrelated fill_station_back calls are O(1) acro
   )
 }
 
-test "fill scale gate: 1x vs 10x unrelated candidates (10 vs 100) and 120 originless kept files stay O(1) with 0 SQL and 0 wakeups" {
-  // P1-1: 10 vs 100 pending items on DL_ST -> 120 unrelated fill_station_back calls hit O(1) f.stations with 0 SQL / 0 wakeups.
-  for count in [10, 100] {
-    let rt = effect::Runtime::new()
-    let st = FileStation::new()
-    let disk = KeptSim::new(rt)
-    let core = dl_core(rt, st, disk)
-    let (counted_kept, reads, _rows_q, _parts_q, _wanted_q) = b6e2a_counted_kept(rt, disk)
-    core.drive_kept = counted_kept
-    fl_hub_carried(core, [false])
-    for i in 0..<count {
-      let id = chat_kept_id(DL_ST, "k1", "item-" + i.to_string() + ".mp4")
-      core.drive_kept.keep_k(id, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
-      core.drive_kept.note_from(id, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
-    }
-    core.downloads_resume()
-    let _ = rt.run_ready()
-    fl_must(
-      core.fill.list.length() == count && core.fill.stations.get(DL_ST).is_some() && core.fill.stations.keys().length() == 1 && core.fill.look_valid && core.fill.poked.is_some(),
-      "indexed single station for " + count.to_string() + " items",
-    )
-    let wakes = [0]
-    fl_spy_poked(core, wakes)
-    reads[0] = 0
-    for _ in 0..<120 {
-      core.fill_station_back(OPS_WS + "/unrelated-other")
-    }
-    let ran = rt.run_ready()
-    fl_must(reads[0] == 0 && wakes[0] == 0 && ran == 0 && core.fill.look_valid && core.fill.poked.is_some(), "120 calls with " + count.to_string() + " unrelated items: 0 SQL, 0 wakeups")
-  }
-
-  // P1-2: 120 stations each have a recent non-wanted kept chat file WITHOUT origin (not fillable) on one shared DB fixture.
-  let rt2 = effect::Runtime::new()
-  let st2 = FileStation::new()
-  let disk2 = KeptSim::new(rt2)
-  let core2 = dl_core(rt2, st2, disk2)
-  let (counted_kept2, reads2, rows2, parts2, wanted2) = b6e2a_counted_kept(rt2, disk2)
-  core2.drive_kept = counted_kept2
-  for i in 0..<120 {
-    let st_id = OPS_WS + "/no-origin-" + i.to_string()
-    let id = chat_kept_id(st_id, "k1", "still.jpg")
-    core2.drive_kept.keep_k(id, "chat", 0L, 80L, "image/jpeg", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
-  }
-  core2.downloads_resume()
-  let _ = rt2.run_ready()
-  fl_must(core2.fill.list.length() == 0 && core2.fill.stations.keys().length() == 0 && core2.fill.poked.is_some(), "originless files are not indexed in f.stations")
-  let wakes2 = [0]
-  fl_spy_poked(core2, wakes2)
-  for n in [12, 120] {
-    reads2[0] = 0
-    rows2[0] = 0
-    parts2[0] = 0
-    wanted2[0] = 0
-    wakes2[0] = 0
-    for i in 0..<n {
-      core2.fill_station_back(OPS_WS + "/no-origin-" + i.to_string())
-    }
-    let ran = rt2.run_ready()
-    fl_must(
-      reads2[0] == 0 && rows2[0] == 0 && parts2[0] == 0 && wanted2[0] == 0 && wakes2[0] == 0 && ran == 0 && core2.fill.poked.is_some(),
-      "originless " + n.to_string() + " stations: 0 SQL (incl. KEPT_ORIGIN_OF), 0 wakeups, 0 fill_step",
-    )
-  }
-}
-
 test "fill: virtual clock advancing past FILL_RECENT_MS evicts expired non-wanted candidate on next fill_station_back" {
   let rt = effect::Runtime::new()
   let st = FileStation::new()
@@ -761,12 +717,12 @@ test "fill: virtual clock advancing past FILL_RECENT_MS evicts expired non-wante
   core.drive_kept.note_from(id, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
   core.downloads_resume()
   let _ = rt.run_ready()
-  fl_must(core.fill.list.length() == 1 && core.fill.stations.get(DL_ST).is_some() && core.fill.poked.is_some(), "cold non-wanted item queued")
+  fl_must(core.fill.list.length() == 1 && core.fill.poked.is_some(), "cold non-wanted item queued")
 
   rt.advance((FILL_RECENT_MS + 1L).to_int())
   core.fill_station_back(OPS_WS + "/unrelated-b")
   let _ = rt.run_ready()
-  fl_must(core.fill.list.length() == 0 && core.fill.stations.keys().length() == 0, "expired candidate evicted from list and stations")
+  fl_must(core.fill.list.length() == 0, "expired candidate evicted from list")
   fl_must(dl_list(core, 90).contains("\"keeping\":[]"), "expired candidate removed from fill_shown")
   up[0] = true
   core.fill_station_back(DL_ST)
@@ -774,7 +730,7 @@ test "fill: virtual clock advancing past FILL_RECENT_MS evicts expired non-wante
   fl_must(st.seen.length() == 0, "expired candidate is not fetched after link comes up")
 }
 
-test "fill: transient KEPT_ORIGIN_OF read error marks look_valid false and recovers on fill_station_back without writes" {
+test "fill: transient KEPT_ORIGIN_OF read error recovers on fill_station_back without writes" {
   let rt = effect::Runtime::new()
   let st = FileStation::new()
   let disk = KeptSim::new(rt)
@@ -789,7 +745,7 @@ test "fill: transient KEPT_ORIGIN_OF read error marks look_valid false and recov
   fail_origin[0] = true
   core.downloads_resume()
   let _ = rt.run_ready()
-  fl_must(st.seen.length() == 0 && !core.fill.look_valid && core.fill.poked.is_some(), "origin read error prevents publishing look_valid=true")
+  fl_must(st.seen.length() == 0 && core.fill.poked.is_some(), "origin read error skips item and parks fill")
 
   fail_origin[0] = false
   core.fill_station_back(DL_ST)
@@ -800,7 +756,7 @@ test "fill: transient KEPT_ORIGIN_OF read error marks look_valid false and recov
   fl_must(disk.kept_bytes(id) == 100L, "fetched whole")
 }
 
-test "fill: download.cancel invalidates Fill snapshot so fill_station_back wakes and fetches remaining parts" {
+test "fill: download.cancel lets fill_station_back wake and fetch remaining parts" {
   let rt = effect::Runtime::new()
   let st = FileStation::new()
   let disk = KeptSim::new(rt)
@@ -811,7 +767,6 @@ test "fill: download.cancel invalidates Fill snapshot so fill_station_back wakes
   let start_res = dl_call(core, 1, "download.start", "{\"station\":\"" + DL_ST + "\",\"key\":\"k1\",\"name\":\"shared.mp4\",\"size\":100}")
   let _ = rt.run_ready()
   fl_must(start_res.contains("\"ok\"") && core.downloads_has(id) && st.seen.length() == 1, "explicit download started: " + start_res)
-  // Let the explicit download settle into failed so status.waited is idle while downloads_has(id) remains true.
   st.reply(403, [], "{\"code\":\"forbidden\",\"error\":\"denied\"}".to_bytes())
   let _ = rt.run_ready()
   fl_must(core.downloads_has(id) && core.waited().count() == 0, "download remains held while idle")
@@ -819,10 +774,7 @@ test "fill: download.cancel invalidates Fill snapshot so fill_station_back wakes
   let _ = rt.run_ready()
   rt.advance(FILL_IDLE_MS.to_int())
   let _ = rt.run_ready()
-  fl_must(
-    core.fill.list.length() == 0 && core.fill.stations.get(DL_ST).is_none() && core.fill.look_valid && core.fill.poked.is_some(),
-    "fill excludes held download and publishes valid empty index (list=" + core.fill.list.length().to_string() + " valid=" + core.fill.look_valid.to_string() + " poked=" + core.fill.poked.is_some().to_string() + ")",
-  )
+  fl_must(core.fill.list.length() == 0 && core.fill.poked.is_some(), "fill excludes held download and parks")
 
   let wakes = [0]
   fl_spy_poked(core, wakes)
@@ -837,7 +789,7 @@ test "fill: download.cancel invalidates Fill snapshot so fill_station_back wakes
   fl_must(disk.kept_bytes(id) == 100L, "fetched whole after download.cancel")
 }
 
-test "fill: wall-clock rollback below look_since invalidates empty snapshot and re-admits candidate without writes" {
+test "fill: wall-clock rollback re-admits expired candidate on fill_station_back without writes" {
   let clock = [1000000L]
   let rt = effect::Runtime::live(fn() -> Int64 { clock[0] })
   let st = FileStation::new()
@@ -850,15 +802,13 @@ test "fill: wall-clock rollback below look_since invalidates empty snapshot and 
   core.drive_kept.note_from(id, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
   core.downloads_resume()
   let _ = rt.run_ready()
-  fl_must(core.fill.list.length() == 1 && core.fill.look_valid && core.fill.poked.is_some(), "initially queued")
+  fl_must(core.fill.list.length() == 1 && core.fill.poked.is_some(), "initially queued")
 
-  // Advance wall clock past FILL_RECENT_MS so candidate expires and empty snapshot is published.
   clock[0] = 1000000L + FILL_RECENT_MS + 1000L
   core.fill_station_back(OPS_WS + "/unrelated-clock")
   let _ = rt.run_ready()
-  fl_must(core.fill.list.length() == 0 && core.fill.look_valid && core.fill.poked.is_some(), "expired and published valid empty snapshot")
+  fl_must(core.fill.list.length() == 0 && core.fill.poked.is_some(), "expired and parked empty")
 
-  // Roll wall clock back within FILL_RECENT_MS without any DB writes: fill_station_back must see since < look_since and recover.
   clock[0] = 1000000L + FILL_RECENT_MS / 2L
   up[0] = true
   core.fill_station_back(DL_ST)
@@ -867,6 +817,29 @@ test "fill: wall-clock rollback below look_since invalidates empty snapshot and 
   st.part(100L, None, dl_bytes(10L, 90L))
   let _ = rt.run_ready()
   fl_must(disk.kept_bytes(id) == 100L, "fetched whole after rollback")
+}
+
+test "fill: late prefs_override turning fillOff false without fill_poke is picked up on fill_station_back" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let disk = KeptSim::new(rt)
+  let core = dl_core(rt, st, disk)
+  core.set_prefs_override(Some(base_codec::json_obj([("fillOff", base_codec::json_bool(true))])))
+  let id = chat_kept_id(DL_ST, "k1", "late-prefs.mp4")
+  core.drive_kept.keep_k(id, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
+  core.drive_kept.note_from(id, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
+  core.downloads_resume()
+  let _ = rt.run_ready()
+  fl_must(core.fill.list.length() == 0 && st.seen.length() == 0 && core.fill.poked.is_some(), "fillOff=true leaves queue empty and parked")
+
+  // Late device/prefs sync flips fillOff to false without calling fill_poke().
+  core.set_prefs_override(Some(base_codec::json_obj([("fillOff", base_codec::json_bool(false))])))
+  core.fill_station_back(DL_ST)
+  let _ = rt.run_ready()
+  fl_must(st.seen.length() == 1 && st.seen[0] == fl_part("k1", "late-prefs.mp4", 10L, 90L), "late prefs_override picked up on fill_station_back: " + st.seen.join(" | "))
+  st.part(100L, None, dl_bytes(10L, 90L))
+  let _ = rt.run_ready()
+  fl_must(disk.kept_bytes(id) == 100L, "fetched whole after late prefs flip")
 }
 
 test "fill: fill_station_back recovers after transient unfinished SQL error without writes" {
