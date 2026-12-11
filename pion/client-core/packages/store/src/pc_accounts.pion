@@ -612,3 +612,27 @@ pub fn pc_forget_ws(b : sql::Burst, ws : String) -> sql::SqlResult[Unit] {
   }
   sql::SqlResult::Ok(())
 }
+
+/// The 12 overview keys `pc_materialize` reads of station `address`, projected in SQLite so unrelated overview churn
+/// (`counts`, `processes`, `disk`, `updates`, `mesh.peers`, etc.) neither crosses the SQLite boundary nor invalidates
+/// the in-memory short-circuit slice; `None` where no overview row is held or it is not a JSON object.
+pub fn pc_station_overview_slice(db : sql::Sql, address : String) -> sql::SqlResult[Option[String]] {
+  let query = "SELECT CASE WHEN json_valid(s.json) AND json_type(s.json) = 'object' THEN " +
+  "(SELECT json_group_object(o.key, json(" +
+  "CASE o.key " +
+  "WHEN 'autoChats' THEN CASE WHEN json_type(s.json, '$.autoChats.enabled') IS NOT NULL THEN json_object('enabled', s.json -> '$.autoChats.enabled') ELSE json_object() END " +
+  "WHEN 'mesh' THEN CASE WHEN json_type(s.json, '$.mesh.reached') IS NOT NULL THEN json_object('reached', s.json -> '$.mesh.reached') ELSE json_object() END " +
+  "ELSE s.json -> o.fullkey END)) " +
+  "FROM json_each(s.json) AS o " +
+  "WHERE o.key IN ('profiles', 'connects', 'machineLogins', 'machineProfileBindings', 'sharing', 'shareAllowAuto', 'profileWithheld', 'claudeTokenSignIn', 'canManageAcp', 'profileDisabledModels', 'autoChats', 'mesh')) " +
+  "END FROM station AS s WHERE s.address = ? AND s.kind = 'overview'"
+  match db.all(query, params=[base_codec::json_str(address)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) =>
+    if rows.length() == 0 {
+      sql::SqlResult::Ok(None)
+    } else {
+      sql::SqlResult::Ok(sql::col_opt_text(rows[0], 0))
+    }
+  }
+}

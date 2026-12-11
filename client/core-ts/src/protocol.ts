@@ -185,6 +185,7 @@ export const TOPICS = {
   // One account's page, bounded (ProfileDetail): by its key or a profile of it on a station, its station's head, that
   // profile, the connects using it and its account counted with a page of its members (`membersAfter`: the page after
   // that place). `profilePlaces`: a page of the workspace's stations, whether the account may be used on each.
+  profileModels: { scope: S, station: S, id: S, cursor: ["string", "skip"] },
   profileDetail: { scope: S, key: ["string", "skip"], station: ["string", "skip"], id: ["string", "skip"], membersAfter: ["string", "skip"] },
   profilePlaces: { scope: S, key: ["string", "skip"], station: ["string", "skip"], id: ["string", "skip"], rows: ["u32", "skip"], cursor: ["string", "skip"] },
   // The Profile overview's pools (views/profiles-overview.ts), and what each station said of its accounts' last hours
@@ -383,7 +384,7 @@ export function sameTopic(a: Topic, b: Topic): boolean {
 }
 
 const STATION_TOPICS = new Set(["link", "overview", "sessions", "host", "hostLive", "net", "way", "threads", "chatRows", "jobs", "archivedRows", "stationUsage", "stationWorkload", "stationRates", "stationResources", "session", "live", "thread", "letters", "slackApp", "jobLog", "drive", "screens", "terminals", "screenCard", "terminalCard", "machineLogins", "machineLogin", "machineLoginScreen", "stationSearch", "memory", "presets", "profilePace", "stationMove", "linkPreview", "filePeek", "messagePeek", "chatPeek"]);
-const VIEWS = new Set(["chats", "chatRow", "chatWatch", "stations", "station", "stationPart", "profiles", "profile", "profileDetail", "profilePlaces", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "chatSearch", "search", "archive", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "workspaceMarks", "decisions", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "adminClientMetrics", "workspaceWays", "projects", "project", "tags", "hub"]);
+const VIEWS = new Set(["chats", "chatRow", "chatWatch", "stations", "station", "stationPart", "profiles", "profile", "profileDetail", "profileModels", "profilePlaces", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "chatSearch", "search", "archive", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "workspaceMarks", "decisions", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "adminClientMetrics", "workspaceWays", "projects", "project", "tags", "hub"]);
 
 /// The station a station topic belongs to; null for the account topics, the core's own and the views.
 export function topicStation(topic: Topic): string | null {

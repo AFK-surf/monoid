@@ -64,6 +64,8 @@ const OVER_SHOWN: Over = {
   "updating": ["reads", "shared", "equaled"],
   "machine": ["reads", "shared", "equaled", "copied", "fitted"],
   "login": ["shared"],
+  // The station overview's model update revisits the open chat and the usage windows.
+  "modelToggle": ["reads", "shared", "equaled"],
   "release": ["reads", "shared"],
   "quota six pages": ["shared"],
   "message six pages": ["reads", "shared"],
@@ -85,6 +87,7 @@ const OVER_CHATS: Over = {
   "decided": ["shared", "equaled"],
   "updating": ["shared", "equaled"],
   "machine": ["shared", "equaled"],
+  "modelToggle": ["shared", "equaled"],
   "quota six pages": ["shared"],
   "message six pages": ["shared", "copied", "fitted"],
 };

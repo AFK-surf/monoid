@@ -160,7 +160,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
                 self.read_profile_pace_if_shown(canon)
                 self.outbox.tell(CoreEvent::OverlayApplied(canon, "overview", "overview"))
                 self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-                  t.name == "overview" || t.name == "stationPart" || t.name == "station" || t.name == "profiles" || t.name == "profilesOverview" || t.name == "usage" || t.name == "fleet" || t.name == "stationUpdates" || t.name == "newChat" || t.name == "pick"
+                  t.name == "overview" || t.name == "stationPart" || t.name == "station" || t.name == "profiles" || t.name == "profileDetail" || t.name == "profileModels" || t.name == "profilesOverview" || t.name == "usage" || t.name == "fleet" || t.name == "stationUpdates" || t.name == "newChat" || t.name == "pick"
                 })
               }
               None => ()

@@ -114,6 +114,13 @@ test "profiles_side_node: an account's card is one line, its tightest window's b
   order(["lin@example.com", "zoe@example.com", "sam@example.com"])
   order(["kai@example.com", "ann@example.com", "mia@example.com", "ben@example.com", "ray@example.com"])
   order(["leo@example.com", "dev001@example.com", "Google AI Ultra（Pi）", "ivy@example.com", "joy@example.com"])
+  // (the switch's words as far in as the groups' headings under them, the switch a small one)
+  match (t.rect_of("显示 9 个已耗尽的"), t.rect_of("Google")) {
+    (Some(said), Some(heading)) => if !(said.0 == heading.0) { panic("the switch's words at \{said.0}, the headings at \{heading.0}") }
+    _ => panic("the switch's words or a group's heading not shown")
+  }
+  let (_, _, sw, sh) = t.get(.Switch, label="显示 9 个已耗尽的").rect
+  if !(sw == sf::small_switch.0 && sh == sf::small_switch.1) { panic("the switch \{sw} by \{sh}, not a small one") }
   // (the switch folds the spent away, and back)
   t.click(.Switch, label="显示 9 个已耗尽的")
   t.run_for(ui::move_most_ms)

@@ -1146,6 +1146,8 @@ pub fn fixture_page(mode : String) -> String {
       fx.copy_shown = true
       up("", "settings/profile/ws1/st1/bx", 0)
     }
+    "settings-profile-model-catalog" => { fx_newest_models.v = "catalog" }
+    "settings-profile-model-catalog-large-series" => { fx_newest_models.v = "catalog-large-series" }
     "settings-profile-newest" | "settings-profile-newest-agy" => {
       fx_newest_models.v = if m == "settings-profile-newest-agy" { "agy" } else { "claude" }
       up("", "settings/profile/ws1/st1/cc", 0)
@@ -1665,7 +1667,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-memory-copies" => "memory:ws1/st1"
     "settings-memories-copies" => "memories"
     "settings-memory-conflict" => "memory-doc:ws1/st1#"
-    "settings-profile" | "settings-profile-newest" | "settings-profile-newest-agy" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-workspaces-disabled" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
+    "settings-profile" | "settings-profile-model-catalog" | "settings-profile-model-catalog-large-series" | "settings-profile-newest" | "settings-profile-newest-agy" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-workspaces-disabled" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
     "profile:ws1/st1#cc"
     "settings-profile-key" | "settings-profile-move-key" => "profile:ws1/st1#k2"
     "settings-profile-acp" => "profile:ws1/st1#acp1"
@@ -1773,6 +1775,9 @@ fn fx_profile(id : String, name : String, kind : String, tone : String, check : 
   // (settings-profile-newest…: its models a real account's, by series as the core lists them, for 只选最新)
   if id == "cc" && fx_newest_models.v != "" {
     let series = fx_newest_series(fx_newest_models.v)
+    if fx_newest_models.v.starts_with("catalog") {
+      p.set("name", str("OpenRouter"))
+    }
     let ids : Array[String] = []
     let names : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
     for s in series {
@@ -4296,6 +4301,25 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       fx_changed()
       Some(Ok(obj([])))
     }
+    "profile.put" if collections::arr_iter(["enableModels", "disableModels", "addModels", "removeModels"]).any(fn(field_name) { has(field(p, "input"), field_name) }) => {
+      let pid = text(p, "id")
+      let input = field(p, "input")
+      let remove = strings(input, "removeModels")
+      let enable = strings(input, "enableModels")
+      let off = collections::arr_filter(fx.models_disabled.get(pid).unwrap_or([]), fn(m) { !enable.contains(m) && !remove.contains(m) })
+      for m in strings(input, "disableModels") {
+        if !off.contains(m) && !remove.contains(m) { off.push(m) }
+      }
+      fx.models_disabled.set(pid, off)
+      if pid == "cx" {
+        collections::arr_retain(fx.models_added, fn(m) { !remove.contains(m) })
+        for m in strings(input, "addModels") {
+          if !fx.models_added.contains(m) { fx.models_added.push(m) }
+        }
+      }
+      fx_changed()
+      Some(Ok(obj([])))
+    }
     "profile.put" if field(field(p, "input"), "disabledModels") is Some(codec::Json::Array(_)) || (text(p, "id") == "cx" && field(field(p, "input"), "models") is Some(codec::Json::Array(_))) => {
       let pid = text(p, "id")
       let input = field(p, "input")
@@ -5613,6 +5637,23 @@ fn fx_with_visibility(v : codec::Json, given : String) -> codec::Json {
 /// A real account's models by series, newest first, as the core's present.ts `series` lists them (each with the name
 /// the core gives it): `claude` a Claude subscription's fourteen, `agy` an Antigravity account's eleven.
 fn fx_newest_series(which : String) -> Array[(String, Array[(String, String)])] {
+  if which.starts_with("catalog") {
+    let groups : Array[(String, Array[(String, String)])] = []
+    let families = if which == "catalog-large-series" {
+      ["Atlas", "Cedar", "Lumen", "Maple"]
+    } else {
+      ["Atlas", "Birch", "Cedar", "Elm", "Lumen", "Maple", "Pine", "Willow"]
+    }
+    for family in families {
+      let series : Array[(String, String)] = []
+      let count = 334 / families.length() + (if groups.length() < 334 % families.length() { 1 } else { 0 })
+      for i in 1..<(count + 1) {
+        series.push(("openrouter/fixture-" + family + "-" + i.to_string(), family + " " + i.to_string()))
+      }
+      groups.push((family, series))
+    }
+    return groups
+  }
   if which == "agy" {
     [
       ("Opus", [("claude-opus-5-5", "Opus 5.5")]),

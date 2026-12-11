@@ -19,7 +19,7 @@ import "sql"
 import "store"
 
 /// Most stations read again in one turn's transaction.
-let PC_SETTLE_STATIONS : Int = 32
+let PC_SETTLE_STATIONS : Int = 4
 
 /// The fields a profile's shapes say (`Profile`, `StationProfile`): what is kept of a profile, whatever else its station
 /// writes of it (a field no page reads kept wide never makes each read of it wider).
@@ -94,6 +94,11 @@ pub struct PcState {
   parsed : Map[String, Map[String, PcParsed]]
   /// How many kept profiles' JSON was parsed in this run.
   mut parses : Int
+  /// Last committed `(db_id, overview_slice_sha256, online)` per station address, so overview writes that only touch
+  /// unrelated fields short-circuit `pc_materialize` with zero JSON parsing, per-profile hashing, or `pc_*` table reads.
+  station_slices : Map[String, (Int, String, Bool)]
+  /// How many dirty stations were short-circuited via `station_slices` in this run.
+  mut slice_skips : Int
 }
 
 /// A kept profile as parsed (`p`) of what it was (`sum`), and the row the list makes of it in language `lang` (`row`,
@@ -120,11 +125,14 @@ pub fn PcState::new() -> PcState {
     unkept: Map::new(),
     parsed: Map::new(),
     parses: 0,
+    station_slices: Map::new(),
+    slice_skips: 0,
   }
 }
 
 fn PcState::clear(self : PcState) -> Unit {
   self.parsed.clear()
+  self.station_slices.clear()
   self.whole.clear()
   self.unkept.clear()
   self.made = self.made + 1L
@@ -142,11 +150,18 @@ fn ClientCore::pc_stamp(self : ClientCore, ws : String) -> String {
 /// The profiles of workspace `ws` as parsed here let go of.
 fn PcState::forget_parsed(self : PcState, ws : String) -> Unit {
   self.parsed.remove(ws)
+  let prefix = ws + "/"
+  for k in self.station_slices.keys() {
+    if k.starts_with(prefix) {
+      self.station_slices.remove(k)
+    }
+  }
 }
 
 /// Every workspace's profiles as parsed here let go of.
 fn PcState::forget_parsed_all(self : PcState) -> Unit {
   self.parsed.clear()
+  self.station_slices.clear()
 }
 
 /// Profile `pid` of station `address` as parsed here, none where it is not.
@@ -308,7 +323,7 @@ fn pc_parse(text : String) -> base_codec::Json {
 /// flags), and whether it was up as it was read; of no language or clock.
 fn pc_head_of_overview(ov : base_codec::Json, online : Bool) -> base_codec::Json {
   let fs : Array[(String, base_codec::Json)] = [("online", base_codec::json_bool(online))]
-  for k in ["sharing", "shareAllowAuto", "profileWithheld", "claudeTokenSignIn", "canManageAcp", "profileDisabledModels"] {
+  for k in ["sharing", "shareAllowAuto", "profileWithheld", "claudeTokenSignIn", "canManageAcp", "profileDisabledModels", "profileModelDelta"] {
     match present::cj_get(ov, k) {
       Some(v) => fs.push((k, v))
       None => ()
@@ -375,26 +390,46 @@ fn pc_push_new(xs : Array[String], x : String) -> Unit {
 /// (none where it is not read, or not this device's to read, or not of the roster), what changed alone written, and
 /// what changed alone said touched (`t`): an overview written with its profiles and head as kept (its processes, its
 /// counts, its disk) touches nothing, so no account is placed or counted again for it.
-fn ClientCore::pc_materialize(self : ClientCore, b : sql::Burst, ws : String, roster : PcRoster, address : String, t : PcTouched) -> sql::SqlResult[Unit] {
-  let before = match store::pc_profiles_of_station(self.db, address) {
-    sql::SqlResult::Ok(rows) => rows
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-  }
+fn ClientCore::pc_materialize(
+  self : ClientCore,
+  b : sql::Burst,
+  ws : String,
+  roster : PcRoster,
+  address : String,
+  whole_again : Bool,
+  t : PcTouched,
+  settled_slices : Array[(String, Option[(Int, String, Bool)])],
+) -> sql::SqlResult[Unit] {
   let rs = match roster.by_address.get(address) {
     Some(i) => Some(roster.list[i])
     None => None
   }
-  let ov = match rs {
-    Some(_) =>
-    if self.can_read_station_key(address, "chats:" + address) {
-      match store::get_station_doc(self.db, address) {
-        sql::SqlResult::Ok(Some(row)) => pc_parse(row.json)
-        sql::SqlResult::Ok(None) => base_codec::Json::Null
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      }
-    } else {
-      base_codec::Json::Null
+  let online = self.pc_online(address)
+  let slice_opt : Option[String] = match rs {
+    Some(_) if self.can_read_station_key(address, "chats:" + address) =>
+    match store::pc_station_overview_slice(self.db, address) {
+      sql::SqlResult::Ok(s) => s
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
+    _ => None
+  }
+  match slice_opt {
+    Some(slice_json) => {
+      let slice_sum = crypto::sha256_hex(slice_json.to_bytes())
+      if !whole_again && self.pc.station_slices.get(address) == Some((self.db.id, slice_sum, online)) {
+        self.pc.slice_skips = self.pc.slice_skips + 1
+        return sql::SqlResult::Ok(())
+      }
+      settled_slices.push((address, Some((self.db.id, slice_sum, online))))
+    }
+    None => settled_slices.push((address, None))
+  }
+  let before = match store::pc_profiles_of_station(self.db, address) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let ov = match slice_opt {
+    Some(slice_json) => pc_parse(slice_json)
     None => base_codec::Json::Null
   }
   if !present::cj_is_obj(ov) {
@@ -506,7 +541,7 @@ fn ClientCore::pc_materialize(self : ClientCore, b : sql::Burst, ws : String, ro
       }
     }
   }
-  let head = base_codec::json_stringify(pc_head_of_overview(ov, self.pc_online(address)))
+  let head = base_codec::json_stringify(pc_head_of_overview(ov, online))
   match store::pc_head_of(self.db, address) {
     sql::SqlResult::Ok(Some(h)) if h == head => ()
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1250,14 +1285,16 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
   let t = PcTouched::{ addresses: [], shares: [], hosts: [], gone: [], rows: [], changed: whole_again }
   // (its view kept whole of this roster already: written again only where a making changed what is kept)
   let view_whole = !whole_again && (match view { Some((_, sig)) => sig == roster.sig; None => false })
+  let settled_slices : Array[(String, Option[(Int, String, Bool)])] = []
   for a in dirty {
-    let done = match self.pc_materialize(b, ws, roster, a, t) {
+    let done = match self.pc_materialize(b, ws, roster, a, whole_again, t, settled_slices) {
       sql::SqlResult::Ok(_) => store::pc_clear_dirty(b, a)
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     }
     match done {
       sql::SqlResult::Err(_) => {
         b.rollback()
+        self.pc.forget_parsed(ws)
         return
       }
       _ => ()
@@ -1304,6 +1341,12 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
     }
     _ => ()
   }
+  for item in settled_slices {
+    match item.1 {
+      Some(entry) => self.pc.station_slices.set(item.0, entry)
+      None => self.pc.station_slices.remove(item.0)
+    }
+  }
   // (what is being made, and of which roster, said only once committed: a making rolled back leaves it as it stood,
   // so the next turn makes all again rather than say what is kept of the roster before fresh of this one)
   if whole_again {
@@ -1331,7 +1374,7 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
   }
   // (told only once committed: a transaction rolled back says nothing it did not keep)
   self.push_subs_where(fn(tp : protocol::Topic) -> Bool {
-    (tp.name == "profileDetail" || tp.name == "profilePlaces" || tp.name == "profiles") && topic_scope(self, tp) == ws
+    (tp.name == "profileDetail" || tp.name == "profileModels" || tp.name == "profilePlaces" || tp.name == "profiles") && topic_scope(self, tp) == ws
   })
   if more {
     self.pc_settle_soon(ws)

@@ -41,7 +41,7 @@ const ALLOC_BUDGET = readBudget();
 /// an option of one); a topic not here is not shaped.
 const TOPIC_SHAPE = {
   station: "StationView", chats: "ChatsView", projects: "ProjectsView", project: "ProjectDetailView", tags: "TagsView",
-  chatRow: "ChatItem", profiles: "ProfilesView", profile: "WorkspaceProfile", profilesOverview: "ProfilesOverviewView",
+  chatRow: "ChatItem", profiles: "ProfilesView", profile: "WorkspaceProfile", profileModels: "ProfileModels", profilesOverview: "ProfilesOverviewView",
   modelCache: "ModelCacheView", connects: "ConnectsView", connect: "ConnectView", connectCandidates: "ConnectCandidates",
   newChat: "NewChatView", pick: "PickView", settings: "SettingsView", chat: "ChatView", chatJobs: "ChatJobsView",
   history: "HistoryView", agentCard: "AgentCardView", usage: "UsageView", usageWorkload: "UsageWorkloadView",
@@ -197,7 +197,7 @@ test("`alloc-budget.mjs` takes `--check` or `--write [--keys <list>|--keys=<list
 
 test("every page is read, and every topic shaped is one the corpus asks", () => {
   const pages = pagesOf(loadRealSize());
-  assert.equal(pages.length, 94);
+  assert.equal(pages.length, 95);
   assert.ok(pages.reduce((n, p) => n + p.values.length, 0) > 250);
   const asked = new Set(pages.map((p) => p.topic));
   for (const topic of Object.keys(TOPIC_SHAPE)) assert.ok(asked.has(topic), `${topic} is never asked`);

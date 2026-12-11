@@ -92,42 +92,8 @@ fn profile_legacy_ws_sync() -> ProfileLegacyWsSync {
 }
 
 ///|
-/// What a profile's model panel wants of it while that is saved: its disabled models and those named by hand, each
-/// `None` where it changes nothing the profile has.
-
-#derive(Eq)
-struct ModelsWant {
-  disabled : Option[Array[String]]
-  named : Option[Array[String]]
-}
-
-///|
-/// Per-profile optimistic state and serialized coalescing queue for its models (the boxes, select/deselect all, and
-/// the × of one named by hand). Keeps every one of them immediately interactive during rapid changes while ensuring at
-/// most one `profile.put` is on the wire at a time, each change starting from the last one made here rather than from
-/// what the core has pushed back so far, so no change is lost or brought back.
-struct ProfileModelsSync {
-  desired : signals::Signal[Option[ModelsWant]]
-  mut in_flight : Bool
-  mut dirty : Bool
-  mut awaiting : Option[(Int, Option[codec::Json])]
-  mut pending_what : String
-}
-
-///|
-fn profile_models_sync() -> ProfileModelsSync {
-  ProfileModelsSync::{
-    desired: signals::signal(Option::None, same=fn(_, _) { false }),
-    in_flight: false,
-    dirty: false,
-    awaiting: Option::None,
-    pending_what: "",
-  }
-}
-
-///|
 /// What a profile's page opens of its own while it is made (each its node's, let go with it): the manual sign-in
-/// steps shown, its variables opened to be written, a device's code copied, and workspace/model write queues.
+/// steps shown, its variables opened to be written, a device's code copied, and workspace write queues.
 struct ProfileOpen {
   command : signals::Signal[Bool]
   acp : signals::Signal[Bool]
@@ -135,7 +101,6 @@ struct ProfileOpen {
   copied : signals::Signal[Bool]
   ws_sync : ProfileWsSync
   legacy_ws_sync : ProfileLegacyWsSync
-  models_sync : ProfileModelsSync
 }
 
 ///|
@@ -333,7 +298,6 @@ fn profile_open() -> ProfileOpen {
     copied: signals::signal(false),
     ws_sync: profile_ws_sync(),
     legacy_ws_sync: profile_legacy_ws_sync(),
-    models_sync: profile_models_sync(),
   }
 }
 
@@ -1046,167 +1010,6 @@ fn ProfileLegacyWsSync::submit(self : ProfileLegacyWsSync, core : settings::Core
   self.in_flight = true
   self.dirty = false
   self.pending_done = done
-  self.dispatch(core, address, id, now, ov_ver, target)
-}
-
-///|
-fn disabled_models_same(a : Array[String], b : Array[String]) -> Bool {
-  collections::arr_iter(a).all(fn(x) { b.contains(x) }) && collections::arr_iter(b).all(fn(x) { a.contains(x) })
-}
-
-///|
-/// Whether lists `disabled` and `named` are what `w` wants (each part it leaves `None` is).
-fn models_want_reached(w : ModelsWant, disabled : Array[String], named : Array[String]) -> Bool {
-  (match w.disabled {
-    Some(d) => disabled_models_same(d, disabled)
-    Option::None => true
-  }) &&
-  (match w.named {
-    Some(n) => disabled_models_same(n, named)
-    Option::None => true
-  })
-}
-
-///|
-fn models_want_same(a : ModelsWant, b : ModelsWant) -> Bool {
-  let same = fn(x : Option[Array[String]], y : Option[Array[String]]) {
-    match (x, y) {
-      (Some(x), Some(y)) => disabled_models_same(x, y)
-      (None, None) => true
-      _ => false
-    }
-  }
-  same(a.disabled, b.disabled) && same(a.named, b.named)
-}
-
-///|
-/// What is wanted here over the profile `p` the core pushed, or `None` where `p` already says all of it.
-fn ProfileModelsSync::wanted(self : ProfileModelsSync, p : Option[codec::Json], ov_ver : () -> Int, d : Option[ModelsWant]) -> Option[ModelsWant] {
-  match d {
-    Some(want) =>
-    if self.in_flight {
-      Some(want)
-    } else if self.awaiting is Some((settled_ver, settled_p)) {
-      if ov_ver() != settled_ver || !json_opt_same(p, settled_p) {
-        self.awaiting = Option::None
-        Option::None
-      } else {
-        Some(want)
-      }
-    } else {
-      Option::None
-    }
-    Option::None => Option::None
-  }
-}
-
-///|
-/// The disabled models and those named by hand as shown: what is wanted here, else what `p` says.
-fn ProfileModelsSync::resolve(self : ProfileModelsSync, p : Option[codec::Json], ov_ver : () -> Int, d : Option[ModelsWant]) -> (Array[String], Array[String]) {
-  let disabled = settings::strings(p, "disabledModels")
-  let named = settings::strings(p, "named")
-  match self.wanted(p, ov_ver, d) {
-    Some(w) =>
-    (match w.disabled {
-      Some(x) => x
-      Option::None => disabled
-    }, match w.named {
-      Some(x) => x
-      Option::None => named
-    })
-    Option::None => (disabled, named)
-  }
-}
-
-///|
-fn ProfileModelsSync::state(self : ProfileModelsSync, p : Option[codec::Json], ov_ver : () -> Int) -> Array[String] {
-  self.resolve(p, ov_ver, self.desired.get()).0
-}
-
-///|
-fn ProfileModelsSync::current_untracked(self : ProfileModelsSync, p : Option[codec::Json], ov_ver : () -> Int) -> (Array[String], Array[String]) {
-  self.resolve(p, fn() { signals::untracked(ov_ver) }, signals::untracked(fn() { self.desired.get() }))
-}
-
-///|
-fn ProfileModelsSync::dispatch(self : ProfileModelsSync, core : settings::Core, address : String, id : String, now : () -> Option[codec::Json], ov_ver : () -> Int, target : ModelsWant) -> Unit {
-  let sent = target
-  let what = self.pending_what
-  let input : Array[(String, codec::Json)] = []
-  match sent.named {
-    Some(n) => input.push(("models", codec::Json::Array(collections::arr_map(n, settings::str))))
-    Option::None => ()
-  }
-  match sent.disabled {
-    Some(d) => input.push(("disabledModels", codec::Json::Array(collections::arr_map(d, settings::str))))
-    Option::None => ()
-  }
-  settings::act(core, what, "profile.put", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("input", settings::obj(input))]), then=fn(_) {
-    let latest = signals::untracked(fn() { self.desired.get() })
-    if self.dirty {
-      self.dirty = false
-      match latest {
-        Some(next_target) if !models_want_same(sent, next_target) => {
-          self.dispatch(core, address, id, now, ov_ver, next_target)
-          return
-        }
-        _ => ()
-      }
-    }
-    self.in_flight = false
-    self.dirty = false
-    let cur_p = signals::untracked(now)
-    if models_want_reached(sent, settings::strings(cur_p, "disabledModels"), settings::strings(cur_p, "named")) {
-      self.awaiting = Option::None
-      self.desired.set(Option::None)
-    } else {
-      self.awaiting = Some((signals::untracked(ov_ver), cur_p))
-      self.desired.set(Some(sent))
-    }
-  }, failed=fn() {
-    self.in_flight = false
-    self.dirty = false
-    self.awaiting = Option::None
-    self.desired.set(Option::None)
-  })
-}
-
-///|
-/// Wants `disabled` and `named` of the profile (each `None`: as it is wanted now), at once here and written after the
-/// write on the wire, if any, ends.
-fn ProfileModelsSync::submit(self : ProfileModelsSync, core : settings::Core, address : String, id : String, now : () -> Option[codec::Json], ov_ver : () -> Int, server_p : Option[codec::Json], disabled? : Option[Array[String]], named? : Option[Array[String]], what : String) -> Unit {
-  let disabled = match disabled { Some(v) => v, None => Option::None }
-  let named = match named { Some(v) => v, None => Option::None }
-
-  self.pending_what = what
-  let base = self.wanted(server_p, fn() { signals::untracked(ov_ver) }, signals::untracked(fn() { self.desired.get() }))
-  let target : ModelsWant = ModelsWant::{
-    disabled: match disabled {
-      Some(_) => disabled
-      Option::None => collections::opt_bind(base, fn(b) { b.disabled })
-    },
-    named: match named {
-      Some(_) => named
-      Option::None => collections::opt_bind(base, fn(b) { b.named })
-    },
-  }
-  if self.in_flight {
-    self.desired.set(Some(target))
-    self.dirty = true
-    return
-  }
-  let (cur_disabled, cur_named) = self.current_untracked(server_p, ov_ver)
-  if models_want_reached(target, cur_disabled, cur_named) {
-    if models_want_reached(target, settings::strings(server_p, "disabledModels"), settings::strings(server_p, "named")) {
-      self.awaiting = Option::None
-      self.desired.set(Option::None)
-    }
-    return
-  }
-  self.awaiting = Option::None
-  self.desired.set(Some(target))
-  self.in_flight = true
-  self.dirty = false
   self.dispatch(core, address, id, now, ov_ver, target)
 }
 
@@ -2091,7 +1894,7 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
             Some(m) => m
             Option::None =>
             match settings::opt_text(p(), "model") {
-              Some(m) => match settings::text(settings::field(p(), "names"), m) { "" => m; n => n }
+              Some(m) => settings::opt_text(p(), "modelName").unwrap_or(m)
               Option::None => sf::t("web-pages.profiles.defaultModel")
             }
           }
@@ -2482,7 +2285,6 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
         }, loc="src/sfpages/accounts.pion@stillfail")
       }, loc="src/sfpages/accounts.pion@stillfail")
     } else {
-      let all = fn() { settings::strings(p(), "available") }
       sf::section_node(x, fn() { sf::t("android-misc.settings") }, fn(sec) {
         sf::group_node(sec, fn(g) {
           profile_station_rows_node(g, core, address, id, s, o, p, entry)
@@ -2529,18 +2331,10 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
                   },
                 )
               }
+              let fills = settings::number(p0, "availableCount") > 50.0
               sf::panel_nodes(sf::t("web-pages.profiles.availableModels"), fn(v, _) {
-                // (the profile as the station's overview lists it now, else as its page has it now)
-                let now = fn() {
-                  let listed = settings::items(settings::field(settings::station_of(core, here(), address), "overview"), "profiles")
-                  match collections::arr_search_by(listed, fn(y) { settings::text(Some(y), "id") == id }) {
-                    Some(i) => Some(listed[i])
-                    None => p()
-                  }
-                }
-                let can_filter = fn() { settings::flag(settings::field(settings::station_of(core, here(), address), "overview"), "profileDisabledModels") }
-                profile_models_node(v, core, address, id, now, ov_ver, open.models_sync, can_filter, fn() { fusion.get() }, fusion_lead)
-              }, from=.Unanchored, tall=pf_models_share, hugs=true)
+                profile_models_node(v, core, signals::untracked(here), address, id, p, o, fn() { fusion.get() }, fusion_lead, fills)
+              }, from=.Unanchored, tall=pf_models_share, hugs=!fills)
             }, note=fn() {
               if settings::flag(p(), "canAddModel") {
                 sf::t("web-pages.profiles.modelsNoteAdd")
@@ -2550,9 +2344,9 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
                 sf::t("web-pages.profiles.modelsNote")
               }
             }, value=fn() {
-              if !((match settings::field(p(), "modelsSaving") { Option::None | Some(codec::Json::Null) => true, _ => false })) || settings::is_doing(core, ["profile.addModel"], on) {
+              if settings::flag(p(), "modelsSavingNow") {
                 sf::t("common.saving")
-              } else if all().length() == 0 {
+              } else if settings::number(p(), "availableCount") == 0.0 && settings::strings(p(), "available").is_empty() {
                 if settings::flag(p(), "modelsReading") || settings::is_doing(core, ["profile.check"], on) {
                   sf::t("common.reading")
                 } else {
@@ -3020,17 +2814,24 @@ fn newest_models(series : Array[(String, Array[String])]) -> Array[String] {
 /// combinations after them where the station said them (`fusion`). The profile `p` as it is now, all of it following
 /// it; where the panel has not the room for all of them, the models scroll by themselves, what is named by hand
 /// staying over them.
-fn profile_models_node(v : view::View, core : settings::Core, address : String, id : String, p : () -> Option[codec::Json], ov_ver : () -> Int, models_sync : ProfileModelsSync, can_filter : () -> Bool, fusion : () -> Option[codec::Json], fusion_lead : signals::Signal[String]) -> Unit {
-  let named = fn() { settings::strings(p(), "named") }
-  let disabled_models = fn() { models_sync.state(p(), ov_ver) }
+fn profile_models_node(v : view::View, core : settings::Core, here : settings::Here, address : String, id : String, p : () -> Option[codec::Json], overview : () -> Option[codec::Json], fusion : () -> Option[codec::Json], fusion_lead : signals::Signal[String], fills : Bool) -> Unit {
+  let pages = signals::computed(fn(_) { profile_model_pages(core, here, address, id) }, loc="src/sfpages/accounts.pion@stillfail")
+  let model_row = fn(m : String) { settings::field(Some(pages.get().rows), m) }
+  let named = fn() { pages.get().named }
+  let disabled = fn(m : String) { settings::flag(model_row(m), "disabled") }
   let copy = fn() { profile_copy(p()) }
   let name = fn(m : String) {
-    match settings::text(settings::field(p(), "names"), m) {
+    match settings::text(model_row(m), "name") {
       "" => m
       n => n
     }
   }
-  let busy = fn() { settings::has(p(), "modelsSaving") && !(settings::field(p(), "modelsSaving") is Some(codec::Json::Null)) }
+  let can_filter = fn() {
+    let head = pages.get().head
+    let head = if settings::text(head, "state") == "fresh" { head } else { overview() }
+    settings::flag(head, "profileModelDelta") || settings::flag(head, "profileDisabledModels")
+  }
+  let busy = fn() { settings::flag(pages.get().head, "modelsSaving") }
   // what is starred, as the new chat's model control of this station has it (used when syncing Devin Fusion pairs)
   let liked = fn(m : String) {
     let options = settings::items((core.topic)("pick", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("of", codec::Json::String("new"))]; collections::ordered_map_from_array(pairs) })).get().value, "options")
@@ -3053,11 +2854,10 @@ fn profile_models_node(v : view::View, core : settings::Core, address : String, 
       }
     }
     let shown : Array[(String, Array[String])] = []
-    for s in settings::items(p(), "series") {
-      let sv = Some(s)
-      let models = collections::arr_filter(settings::strings(sv, "models"), fn(m) { !collections::ordered_map_contains_mapkey(fusion_uids, m) })
+    for group in pages.get().series {
+      let models = collections::arr_filter(group.1, fn(m) { !collections::ordered_map_contains_mapkey(fusion_uids, m) })
       if !models.is_empty() {
-        shown.push((settings::text(sv, "name"), models))
+        shown.push((group.0, models))
       }
     }
     shown
@@ -3072,10 +2872,9 @@ fn profile_models_node(v : view::View, core : settings::Core, address : String, 
     out
   }
   let enabled_count = fn() -> Int {
-    let dis = disabled_models()
     let mut n = 0
     for m in visible_models() {
-      if !dis.contains(m) {
+      if !disabled(m) {
         n += 1
       }
     }
@@ -3088,94 +2887,105 @@ fn profile_models_node(v : view::View, core : settings::Core, address : String, 
   }
   let none_enabled = fn() -> Bool { enabled_count() == 0 }
   let set_all_enabled = fn(want_on : Bool) {
-    let pv = signals::untracked(p)
-    let all = signals::untracked(visible_models)
-    let cur = models_sync.current_untracked(pv, ov_ver).0
-    let next = if want_on {
-      collections::arr_filter(cur, fn(y) { !all.contains(y) })
-    } else {
-      let out = cur.copy()
-      for m in all {
-        if !out.contains(m) {
-          out.push(m)
-        }
-      }
-      out
-    }
+    let items = signals::untracked(fn() {
+      collections::arr_filter(visible_models(), fn(m) { disabled(m) == want_on })
+    })
     let what = sf::t(if want_on { "web-pages.profiles.enableAllModels" } else { "web-pages.profiles.disableAllModels" })
-    models_sync.submit(core, address, id, p, ov_ver, pv, disabled=Some(next), what)
+    profile_models_put(core, address, id, what, [(if want_on { "enableModels" } else { "disableModels" }, items)])
   }
   // (the strongest of each series on, every other off)
   let newest = fn() -> Array[String] { newest_models(shown_series()) }
   let only_newest = fn() -> Bool {
     let keep = newest()
-    let dis = disabled_models()
-    !keep.is_empty() && collections::arr_iter(visible_models()).all(fn(m : String) { keep.contains(m) == !dis.contains(m) })
+    !keep.is_empty() && collections::arr_iter(visible_models()).all(fn(m : String) { keep.contains(m) == !disabled(m) })
   }
   let set_newest = fn() {
-    let pv = signals::untracked(p)
-    let all = signals::untracked(visible_models)
-    let keep = signals::untracked(newest)
-    let cur = models_sync.current_untracked(pv, ov_ver).0
-    let next = collections::arr_filter(cur, fn(y) { !keep.contains(y) })
-    for m in all {
-      if !keep.contains(m) && !next.contains(m) {
-        next.push(m)
-      }
-    }
-    models_sync.submit(core, address, id, p, ov_ver, pv, disabled=Some(next), sf::t("web-pages.profiles.enableNewestModels"))
+    let (enable, disable) = signals::untracked(fn() {
+      let keep = newest()
+      let all = visible_models()
+      (
+        collections::arr_filter(keep, disabled),
+        collections::arr_filter(all, fn(m) { !keep.contains(m) && !disabled(m) }),
+      )
+    })
+    profile_models_put(core, address, id, sf::t("web-pages.profiles.enableNewestModels"), [("enableModels", enable), ("disableModels", disable)])
   }
   // (one more named by hand over them, where it can be: under them it stood in the panel's corner)
   // (what is named by hand and the models as far apart as the panel's body's parts are, on its words' line; giving
   // way, as tall as the panel leaves them, the models scrolling in that)
   v.box(fn(body) {
-    sf::style_node(body, fn() { pf_models_body().then(sf::panel_words_in_node(body)) }, loc="src/sfpages/accounts.pion@stillfail")
+    sf::style_node(body, fn() { pf_models_body() }, loc="src/sfpages/accounts.pion@stillfail")
     body.gap(.Is(sf::panel_parts_gap_node(body)), loc="src/sfpages/accounts.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/accounts.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/accounts.pion@stillfail") |> ignore
+    if fills {
+      body.grow(.Is(1.0), loc="src/sfpages/accounts.pion@stillfail") |> ignore
+    }
     body.show(at_once=true, fn() { settings::flag(p(), "canAddModel") && !copy() }, fn(b) {
-      sf::style_node(b, fn() { pf_models_add() }, loc="src/sfpages/accounts.pion@stillfail")
-      add_model_node(b, core, address, id)
+      sf::style_node(b, fn() { pf_models_add().then(sf::panel_words_in_node(b)) }, loc="src/sfpages/accounts.pion@stillfail")
+      add_model_node(b, core, address, id, busy)
     }, loc="src/sfpages/accounts.pion@stillfail")
-    body.show(at_once=true, fn() { !copy() && !can_filter() }, fn(b) {
-      sf::style_node(b, fn() { pf_models_add() }, loc="src/sfpages/accounts.pion@stillfail")
+    body.show(at_once=true, fn() { pages.get().complete && !copy() && !can_filter() }, fn(b) {
+      sf::style_node(b, fn() { pf_models_add().then(sf::panel_words_in_node(b)) }, loc="src/sfpages/accounts.pion@stillfail")
       sf::words_node(b, fn() { sf::t("web-pages.profiles.modelsUpdateStation") }, fn() { pf_muted }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
-    body.show(at_once=true, fn() { !copy() && can_filter() && total_count() > 0 }, fn(bar) {
-      sf::style_node(bar, fn() { pf_models_bar() }, loc="src/sfpages/accounts.pion@stillfail")
-      // (where the count and the three presses have not the room on one line (390 wide, in English), the presses on
-      // under it, and each one whole)
-      bar.wraps(.Is(Some(4.0)), loc="src/sfpages/accounts.pion@stillfail").wraps_at_least(.Is(true), loc="src/sfpages/accounts.pion@stillfail") |> ignore
-      sf::words_node(bar, fn() { "\{enabled_count()} / \{total_count()}" }, fn() { pf_models_count }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
-      bar.box(fn(actions) {
-        sf::style_node(actions, fn() { pf_models_bar_actions() }, loc="src/sfpages/accounts.pion@stillfail")
-        actions.wraps(.Is(Some(4.0)), loc="src/sfpages/accounts.pion@stillfail").wraps_at_least(.Is(true), loc="src/sfpages/accounts.pion@stillfail") |> ignore
-        sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectNewestModels") }, fn() { set_newest() }, tone=.Ghost, disabled=only_newest, loc="src/sfpages/accounts.pion@stillfail")
-        |> ignore
-        sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectAllModels") }, fn() { set_all_enabled(true) }, tone=.Ghost, disabled=all_enabled, loc="src/sfpages/accounts.pion@stillfail")
-        |> ignore
-        sf::button_node(actions, fn() { sf::t("web-pages.profiles.deselectAllModels") }, fn() { set_all_enabled(false) }, tone=.Ghost, disabled=none_enabled, loc="src/sfpages/accounts.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/accounts.pion@stillfail")
-      |> ignore
-    }, loc="src/sfpages/accounts.pion@stillfail")
-    sf::capped_node(body, fn() { pf_models_most }, fn(col) {
-      sf::style_node(col, fn() { pf_model_rows().then(pf_models_foot()) }, loc="src/sfpages/accounts.pion@stillfail")
-      col.each(shown_series, fn(s) { s.0 }, fn(sb, s) {
-        // (each row as wide as what it holds, cut short where the panel has not the room: its id's tip just past it)
-        sf::style_node(sb, fn() { pf_model_series() }, loc="src/sfpages/accounts.pion@stillfail")
-        sb.show(at_once=true, fn() { shown_series().length() > 1 }, fn(r) {
-          sf::style_node(r, fn() { pf_series_room() }, loc="src/sfpages/accounts.pion@stillfail")
-          sf::words_node(r, fn() { s.get().0 }, fn() { pf_series_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+    body.show(at_once=true, fn() { !copy() && can_filter() && (settings::number(p(), "availableCount") > 0.0 || total_count() > 0) }, fn(header) {
+      sf::style_node(header, fn() { sf::panel_words_in_node(header) }, loc="src/sfpages/accounts.pion@stillfail")
+      header.box(fn(bar) {
+        sf::style_node(bar, fn() { pf_models_bar() }, loc="src/sfpages/accounts.pion@stillfail")
+        // (where the count and the three presses have not the room on one line (390 wide, in English), the presses on
+        // under it, and each one whole)
+        bar.wraps(.Is(Some(4.0)), loc="src/sfpages/accounts.pion@stillfail").wraps_at_least(.Is(true), loc="src/sfpages/accounts.pion@stillfail") |> ignore
+        sf::words_node(bar, fn() {
+          let head = pages.get().head
+          match (settings::field(head, "enabledCount"), settings::field(head, "totalCount")) {
+            (Some(codec::Json::Number(enabled, _)), Some(codec::Json::Number(total, _))) => "\{enabled.to_int()} / \{total.to_int()}"
+            _ => "\{enabled_count()} / \{total_count()}"
+          }
+        }, fn() { pf_models_count }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+        bar.box(fn(actions) {
+          sf::style_node(actions, fn() { pf_models_bar_actions() }, loc="src/sfpages/accounts.pion@stillfail")
+          actions.wraps(.Is(Some(4.0)), loc="src/sfpages/accounts.pion@stillfail").wraps_at_least(.Is(true), loc="src/sfpages/accounts.pion@stillfail") |> ignore
+          sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectNewestModels") }, fn() { set_newest() }, tone=.Ghost, disabled=fn() { !pages.get().complete || only_newest() }, loc="src/sfpages/accounts.pion@stillfail")
+          |> ignore
+          sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectAllModels") }, fn() { set_all_enabled(true) }, tone=.Ghost, disabled=fn() { !pages.get().complete || all_enabled() }, loc="src/sfpages/accounts.pion@stillfail")
+          |> ignore
+          sf::button_node(actions, fn() { sf::t("web-pages.profiles.deselectAllModels") }, fn() { set_all_enabled(false) }, tone=.Ghost, disabled=fn() { !pages.get().complete || none_enabled() }, loc="src/sfpages/accounts.pion@stillfail")
+          |> ignore
         }, loc="src/sfpages/accounts.pion@stillfail")
-        sb.each(fn() { s.get().1 }, fn(m) { m }, fn(row, m) {
-          let m = m.untracked()
-          profile_model_row_node(row, core, address, id, p, ov_ver, models_sync, m, name, disabled_models, copy, can_filter)
-        }, loc="src/sfpages/accounts.pion@stillfail")
-      }, loc="src/sfpages/accounts.pion@stillfail")
-      col.show(at_once=true, fn() { fusion() is Some(codec::Json::Object(_)) }, fn(f) {
-        profile_fusion_node(f, core, address, id, p, fusion, fusion_lead, named, liked, busy)
-      }, loc="src/sfpages/accounts.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
-    |> ignore
+    let catalog = sf::panel_list_node(body, fn() {
+      let groups = shown_series()
+      let keys : Array[String] = []
+      for group in groups {
+        if groups.length() > 1 { keys.push("series:" + group.0) }
+        for m in group.1 { keys.push("model:" + m) }
+      }
+      if fusion() is Some(codec::Json::Object(_)) { keys.push("fusion") }
+      if !keys.is_empty() { keys.push("foot") }
+      keys
+    }, fn(row, key) {
+      if key == "foot" {
+        sf::style_node(row, pf_models_foot, loc="src/sfpages/accounts.pion@stillfail")
+      } else {
+        // The list's outer row restores the panel inset lost to scroll bleed.
+        row.box(fn(content) {
+          sf::style_node(content, fn() { pf_model_series().then(sf::panel_words_in_node(content)) }, loc="src/sfpages/accounts.pion@stillfail")
+          if key.starts_with("series:") {
+            content.box(fn(header) {
+              sf::style_node(header, pf_series_room, loc="src/sfpages/accounts.pion@stillfail")
+              sf::words_node(header, fn() { key.slice(7, key.length()) }, fn() { pf_series_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+            }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+          } else if key.starts_with("model:") {
+            let m = key.slice(6, key.length())
+            profile_model_row_node(content, core, address, id, p, m, name, fn() { model_row(m) }, copy, can_filter)
+          } else {
+            profile_fusion_node(content, core, address, id, p, fusion, fusion_lead, named, liked, busy)
+          }
+        }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+      }
+    }, est=sf::theme().items.least, fills=fills, loc="src/sfpages/accounts.pion@stillfail")
+    sf::style_node(catalog, pf_model_rows, loc="src/sfpages/accounts.pion@stillfail")
   }, loc="src/sfpages/accounts.pion@stillfail")
   |> ignore
 }
@@ -3184,37 +2994,23 @@ fn profile_models_node(v : view::View, core : settings::Core, address : String, 
 /// A model's row in its panel in node `row`: its box (enabled on this profile), its maker's mark, its name, cut short
 /// where it has not the room, and its × where it was named by hand; its id beside it under the pointer (where it says
 /// more than its name, or its name shows cut short).
-fn profile_model_row_node(row : view::View, core : settings::Core, address : String, id : String, p : () -> Option[codec::Json], ov_ver : () -> Int, models_sync : ProfileModelsSync, m : String, name : (String) -> String, disabled_models : () -> Array[String], copy : () -> Bool, can_filter : () -> Bool) -> Unit {
+fn profile_model_row_node(row : view::View, core : settings::Core, address : String, id : String, p : () -> Option[codec::Json], m : String, name : (String) -> String, data : () -> Option[codec::Json], copy : () -> Bool, can_filter : () -> Bool) -> Unit {
   let tips = sf::panel_tips_of(row)
   let locked = fn() { copy() || !can_filter() }
   let item = row.box(fn(r) {
     sf::style_node(r, fn() { pf_model_row().then(sf::row_least_h()) }, loc="src/sfpages/accounts.pion@stillfail")
-    sf::check_node(r, fn() { !disabled_models().contains(m) }, fn(on) {
+    sf::check_node(r, fn() { !settings::flag(data(), "disabled") }, fn(on) {
       let label = signals::untracked(fn() { sf::t("web-pages.profiles.enableModel", args=[("model", name(m))]) })
-      let pv = signals::untracked(p)
-      let now = models_sync.current_untracked(pv, ov_ver).0
-      let next = if on {
-        collections::arr_filter(now, fn(y) { y != m })
-      } else if now.contains(m) {
-        now
-      } else {
-        collections::arr_concat(now, [m])
-      }
-      models_sync.submit(core, address, id, p, ov_ver, pv, disabled=Some(next), label)
+      profile_models_put(core, address, id, label, [(if on { "enableModels" } else { "disableModels" }, [m])])
     }, fn() { sf::t("web-pages.profiles.enableModel", args=[("model", name(m))]) }, disabled=locked, loc="src/sfpages/accounts.pion@stillfail")
-    let maker = signals::untracked(fn() { settings::text(settings::field(settings::field(p(), "makers"), m), "id") })
+    let maker = signals::untracked(fn() { settings::text(data(), "maker") })
     let runtime = signals::untracked(fn() { settings::text(p(), "runtime") })
     sf::maker_mark_node(r, maker, runtime, pf_chip_glyph, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     sf::words_node(r, fn() { name(m) }, fn() { pf_model_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
-    r.show(at_once=true, fn() { settings::strings(p(), "added").contains(m) && !copy() }, fn(x) {
+    r.show(at_once=true, fn() { settings::flag(data(), "added") && !copy() }, fn(x) {
       sf::icon_button_node(x, "close", fn() { sf::t("web-pages.profiles.removeModel", args=[("model", name(m))]) }, fn() {
         let label = signals::untracked(fn() { sf::t("web-pages.profiles.removeModel", args=[("model", name(m))]) })
-        // (from the models as last changed here, not as the core has pushed them back so far: a second × pressed before
-        // that would bring the first back)
-        let pv = signals::untracked(p)
-        let (cur_dis, cur_named) = models_sync.current_untracked(pv, ov_ver)
-        let disabled = if cur_dis.contains(m) { Some(collections::arr_filter(cur_dis, fn(y) { y != m })) } else { None }
-        models_sync.submit(core, address, id, p, ov_ver, pv, disabled=disabled, named=Some(collections::arr_filter(cur_named, fn(y) { y != m })), label)
+        profile_models_put(core, address, id, label, [("removeModels", [m])])
       }, tips?=tips, size=pf_chip_off, icon_size=pf_chip_glyph, loc="src/sfpages/accounts.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
@@ -3238,13 +3034,8 @@ fn profile_fusion_node(v : view::View, core : settings::Core, address : String, 
   let runtime = fn() { settings::text(p(), "runtime") }
   let tips = sf::panel_tips_of(v)
   let toggle_pair = fn(uid : String, want_on : Bool) {
-    let now = signals::untracked(named)
-    let next_named = if want_on {
-      if now.contains(uid) { now } else { collections::arr_concat(now, [uid]) }
-    } else {
-      collections::arr_filter(now, fn(x) { x != uid })
-    }
-    settings::act(core, sf::t("web-pages.profiles.fusionModels"), "profile.put", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("input", settings::obj([("models", codec::Json::Array(collections::arr_map(next_named, settings::str)))]))]))
+    let edits = if want_on { [("addModels", [uid]), ("enableModels", [uid])] } else { [("removeModels", [uid])] }
+    profile_models_put(core, address, id, sf::t("web-pages.profiles.fusionModels"), edits)
     if want_on || signals::untracked(fn() { liked(uid) }) {
       (core.call)(
         "pick.like",
@@ -3394,15 +3185,14 @@ fn profile_fusion_chip_content(b : view::View, maker : String, runtime : String,
 
 ///|
 /// A model named by hand (AddModel) in node `b`, for a provider that does not list them all: its name typed, added
-/// by Enter or 添加 (`profile.addModel`), the field emptied.
-fn add_model_node(b : view::View, core : settings::Core, address : String, id : String) -> Unit {
+/// by Enter or 添加, the field emptied.
+fn add_model_node(b : view::View, core : settings::Core, address : String, id : String, adding : () -> Bool) -> Unit {
   let f = profile_field("add-model/" + address + "/" + id)
-  let adding = fn() { settings::is_doing(core, ["profile.addModel"], [("station", address), ("id", id)]) }
   let typed = fn() { utf16::trim(f.text(), chars=" \t\n") }
   let add = fn() {
     let m = signals::untracked(typed)
     if m != "" && !signals::untracked(adding) {
-      settings::act(core, sf::t("web-pages.profiles.addModelWhat"), "profile.addModel", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("model", settings::str(m))]))
+      profile_models_put(core, address, id, sf::t("web-pages.profiles.addModelWhat"), [("addModels", [m]), ("enableModels", [m])])
       f.set("")
     }
   }
@@ -3524,18 +3314,9 @@ fn add_model_node(b : view::View, core : settings::Core, address : String, id : 
 // moved to 00_init_order.pion: pf_chip
 
 ///|
-/// A profile's models in their panel: a row each (a box, its maker's mark, its name, its ×), 1 apart, scrolling where
-/// the panel leaves them less (no most of their own); a series' name over its models; one more named by hand over them.
-// moved to 00_init_order.pion: pf_models_most
-
-///|
 /// What is named by hand over the models and the models (as far apart as the panel's body's parts: panel_parts_gap_node).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: pf_models_body
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: pf_model_rows
 
 ///|
 /// Under the models, as much room as keeps the last one's box out of the panel's foot corner: a box there, its row's

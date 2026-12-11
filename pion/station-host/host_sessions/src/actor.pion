@@ -115,6 +115,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
     }
     let _ = ready.send(true)
+    // (what it starts for its agents in cgroup scopes of their own where config.json says so, read at each start:
+    // host_upkeep agent_scope.pion; probed on its own thread, now and as starts ask, off their way)
+    if station_sys::os_name() == "linux" {
+      spawn(outer, fn() -> Unit { host_upkeep::agent_scope_prober(w, data, stop) })
+    }
     if jobs.fence_pending {
       spawn(outer, fn() -> Unit {
         let _ = fence_probe.resolve(w, stop)
@@ -1243,6 +1248,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       post_blocks.stop()
       prep_ready.close()
       host_runtime::cancel(stop)
+      host_upkeep::agent_scope_prober_stop()
       connect_inbound.close()
       comma_bridge.rpc_in.close()
       comma_bridge.index_in.close()

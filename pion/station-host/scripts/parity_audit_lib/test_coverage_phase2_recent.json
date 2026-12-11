@@ -510,6 +510,73 @@
       "bugs_fixed": [],
       "missing_assertions": [],
       "notes": "#11575: the pool's console sign-ins ported with the Node change, unit tests alone (no black-box suite runs the Pion binary's status socket yet): request shapes, the sign-in page and device code rules with the same URL vectors, the share actor's configs in order, pool-only and lendable-runtime refusals, one at a time, code_seq replay, verifying until the profile is made, cancel and home removal, the ten-minute window and 429, the file bytes both stations share, a replaced run, a takeover while a profile is written, leaving the pool, 413, an unwritten end and an unreadable or non-JSON file. The Node run through a real Accounts with a stand-in claude has no Pion twin: Pion keeps its console's sign-ins out of member routes by workspace."
+    },
+    {
+      "ts_file": "station/test/agent-scope.test.ts",
+      "status": "partial",
+      "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: a pool machine's layout is moved, its station's pids.max the manager's default"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: the station's pids.max none needs no manager's default"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: DefaultTasksMax infinity is pids.max max"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: a pids.max equal to the default but written in the unit or a drop-in stays"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: a pids.max that is not the manager's default stays"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: no cpu.max file is no limit"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: a budget on the station's branch is not left behind"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: the agents' branch is never tighter"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: no cpu controller at the common ancestor"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: a station in a system unit is not moved, a root user manager running or not"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: a probe scope under the station's cgroup"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: off, not Linux, no systemd-run, no user scope"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: argv as Node's, the target's own values as words"
+        },
+        {
+          "file": "pion/station-main/packages/station_jobs/src/agent_scope_test.pion",
+          "test": "agent scope: paths, the user manager and drop-in comments"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [
+        "the scope's shell run for real under a stand-in systemd-run, and a runner started in a scope falling back once (runner_scope.pion, terminal_runner.pion, chrome_process.pion, farview_process.pion have no real-process Pion test yet; the shell and description are Node's byte for byte, held by the Node test reading agent_scope.pion)"
+      ],
+      "notes": "The probe's pass lines and refusals, the argv, paths and drop-in parsing are verified case for case; the real-process start, fall back and single-flight probe are verified on the Node station alone (station/test/agent-scope.test.ts, station/side/agent-scope.test.ts)."
     }
   ]
 }

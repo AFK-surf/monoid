@@ -889,7 +889,7 @@ fn read_overview_fit_prior(db : sql::Sql, station : String, cached : Option[Bool
 /// Non-`Overview` top-level metadata keys that `present_overview` ignores and `as_shaped("Overview")`
 /// immediately discards (skipping them avoids `present_times` cloning ~35 KB of catalog data).
 let NON_OVERVIEW_FIT_FIELDS : Array[String] = [
-  "modelMakers", "contextCaps", "apiProviders", "connectDirectory",
+  "modelMakers", "contextCaps", "apiProviders", "connectDirectory", "profileModelDelta",
   "accountSubsets", "modelSpeeds", "claudeTui", "sessionRuntimeChange", "connectRuntimeChange",
 ]
 

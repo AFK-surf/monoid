@@ -299,7 +299,7 @@ fn emit_topic_refresh(
               if sub.keyed {
                 let ops = sub.walks.changes(prev_val, shared.value, spec)
                 if ops.length() > 0 {
-                  let ev = if protocol::change_is_heavier(ops, shared.value, spec) {
+                  let ev = if protocol::profile_models_delta_too_large(topic_name, ops) || protocol::change_is_heavier(ops, shared.value, spec) {
                     protocol::CoreEvent::Value(sub.id, shared.value, None)
                   } else {
                     protocol::CoreEvent::Delta(sub.id, ops, None, false)
