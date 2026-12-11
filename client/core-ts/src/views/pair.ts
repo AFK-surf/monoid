@@ -2144,6 +2144,10 @@ function prove(inner: Inner, typed: string): Effect.Effect<unknown, CoreError> {
     // signed it in all the same, its answer lost on the way back (its line gone, its app put away as it answered;
     // 2026-11-04 a phone signed a web page in and the page said the code was wrong). The locks as they are kept say.
     if (approved === null && ends.length > 0 && y.adoptRoot === undefined) approved = yield* signedAnyway(inner, y, base, results);
+    // (not found yet, a device that took the code having said the root of the person's own lock it is asked into and
+    // gone after the confirmation: that device may sign this one on still, its person not through their prompt there,
+    // and this device takes it as it comes, personal-lock.ts `noteJoinRoot`; said so, not to ask again)
+    const signLater = approved === null && results.some(([m, r]) => m.confirmed === true && m.roots !== undefined && r._tag === "Failure" && r.failure.code === "pair_gone");
     if (approved !== null) {
       const approvedWs = arr(get(approved, "workspaces")).filter((w): w is string => typeof w === "string");
       const applied = yield* Effect.result(approvedNow(inner, y, approvedBy, approvedWs, get(approved, "chains"), get(approved, "vaults"), get(approved, "wsRoots")));
@@ -2184,10 +2188,10 @@ function prove(inner: Inner, typed: string): Effect.Effect<unknown, CoreError> {
       delete y.error;
     } else {
       y.state = "failed";
-      y.error = endedText(ends);
+      y.error = signLater ? t("core-misc.lock.pairSignLater") : endedText(ends);
     }
     changed(inner, y);
-    if (approved === null) return yield* Effect.fail(y.state === "wrong" ? new CoreError("pair_wrong", y.error ?? "") : new CoreError("pair_ended", endedText(ends)));
+    if (approved === null) return yield* Effect.fail(y.state === "wrong" ? new CoreError("pair_wrong", y.error ?? "") : new CoreError("pair_ended", signLater ? t("core-misc.lock.pairSignLater") : endedText(ends)));
     return approved;
   });
 }
@@ -2375,10 +2379,15 @@ export function tryOne(inner: Inner, m: Met, base: string, code: string, proveUn
     if (!isObject(r) || r.t !== "pake") return yield* Effect.fail(ended(r));
     const keys = pakeKeys(p, unhex(str(r.y) ?? ""), "new");
     if (keys !== null && sameMac(keys.theirs, unhex(str(r.mac) ?? ""))) {
-      yield* m.d.send({ t: "confirm", mac: hex(keys.mine), waitAsk: true, ...(later !== undefined ? { later } : {}) });
       // (the roots of the person's own locks it said: taken only now, from a device that proved it knows the code, on
-      // the connection to the device the lock names by that id)
+      // the connection to the device the lock names by that id; kept before the confirmation goes, as that device may
+      // sign this one on after this try ends, personal-lock.ts `noteJoinRoot`: one not kept, no confirmation sent)
       const roots = m.first === undefined ? rootsSaid(r.roots) : null;
+      if (roots !== null) {
+        const personal = inner.adb.personal();
+        for (const [sub, root] of Object.entries(roots)) if (m.workspaces.includes(personOf(sub))) yield* personal.noteJoinRoot(sub, root, m.id);
+      }
+      yield* m.d.send({ t: "confirm", mac: hex(keys.mine), waitAsk: true, ...(later !== undefined ? { later } : {}) });
       if (roots !== null) m.roots = roots;
       m.confirmed = true;
       let a = yield* next(PAIR_PROVE_MS);

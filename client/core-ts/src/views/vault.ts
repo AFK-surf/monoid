@@ -831,6 +831,9 @@ type Mem = {
   autoBoxing: Set<string>;
   /// The workspaces whose stations `vaultCome` read for `autoBox`, nothing of the vaults held yet (once a run).
   cameRead: Set<string>;
+  /// The workspaces whose lock, as it came this run, did not have this device in it (`vaultCome`): one it is in next was
+  /// just let in, and what was sealed to it meanwhile is read (`letIn`).
+  outsideHere: Set<string>;
   /// Other workspaces already refreshed in background by `browseCandidates` during this core run.
   browseRead: Set<string>;
   /// Request ids already settled in this run so an in-flight `readStation` cannot resurrect them.
@@ -916,7 +919,7 @@ const SETUP_SNAPSHOT_MAX = 16;
 const mems = new WeakMap<Inner, Mem>();
 const mem = (inner: Inner): Mem => {
   let m = mems.get(inner);
-  if (!m) mems.set(inner, (m = { keys: new Map(), checked: new Map(), box: undefined, giving: new Map(), refused: new Map(), certLocks: new Map(), askGen: new Map(), askFallback: new Set(), out: new Map(), boxInit: Semaphore.makeUnsafe(1), autoBoxing: new Set(), cameRead: new Set(), browseRead: new Set(), settledRequests: new Set(), dismissCursors: new Map(), cancelledCursors: new Map(), preRegging: new Set(), preRegBlocked: new Set(), preRegInFlight: new Map(), preRegGen: new Map(), preRegLastAt: new Map(), setupTurns: new Map(), recoveryStateLocks: new Map(), recoveryStateGen: new Map(), lastSignedBoxAt: new Map(), boxAtLocks: new Map(), preRegSentLocks: new Map(), preRegOld: new Set(), setupSnapshots: new Map(), askMemo: new Map() }));
+  if (!m) mems.set(inner, (m = { keys: new Map(), checked: new Map(), box: undefined, giving: new Map(), refused: new Map(), certLocks: new Map(), askGen: new Map(), askFallback: new Set(), out: new Map(), boxInit: Semaphore.makeUnsafe(1), autoBoxing: new Set(), cameRead: new Set(), outsideHere: new Set(), browseRead: new Set(), settledRequests: new Set(), dismissCursors: new Map(), cancelledCursors: new Map(), preRegging: new Set(), preRegBlocked: new Set(), preRegInFlight: new Map(), preRegGen: new Map(), preRegLastAt: new Map(), setupTurns: new Map(), recoveryStateLocks: new Map(), recoveryStateGen: new Map(), lastSignedBoxAt: new Map(), boxAtLocks: new Map(), preRegSentLocks: new Map(), preRegOld: new Set(), setupSnapshots: new Map(), askMemo: new Map() }));
   return m;
 };
 const setupTurn = (inner: Inner, sub: string): ReturnType<typeof Semaphore.makeUnsafe> => {
@@ -4066,11 +4069,17 @@ export function vaultCome(inner: Inner, ws: string): void {
   if (able(inner)) inner.runner.fork(Effect.ignore(new Vaults(inner, ws, null).rekeyGone(), { log: "Unhandled", message: "vaults keyed anew" }));
   lockSeen(inner).touch("prompts");
   // This device just let in (approved on another of the person's): set up by itself where their vault is on already;
-  // nothing of the vaults held yet, the stations read now for it (once a run), as a page shown would.
+  // nothing of the vaults held yet, the stations read now for it (once a run), as a page shown would. Let in after this
+  // run saw its lock without it (the approval signed after its try ended, views/pair.ts `signLater`): the versions the
+  // device that let it in sealed to it then (`Vaults.handover`, brought to the stations, never over a line long gone)
+  // are read now too, whatever was held before.
   const h = held(inner, ws);
-  if (able(inner) && Object.keys(h.vaults).length === 0 && Object.keys(h.boxes).length === 0 && !mem(inner).cameRead.has(ws)) {
-    const lock = lockOf(inner, ws);
-    if (!(lock instanceof CoreError) && me(lock, signerOf(inner)) !== null) {
+  const lockNow = lockOf(inner, ws);
+  const selfNow = lockNow instanceof CoreError ? null : me(lockNow, signerOf(inner));
+  if (lockNow instanceof CoreError ? lockNow.code === "vault_personal_outside" : selfNow === null) mem(inner).outsideHere.add(ws);
+  const letIn = selfNow !== null && mem(inner).outsideHere.delete(ws);
+  if (able(inner) && (letIn || (Object.keys(h.vaults).length === 0 && Object.keys(h.boxes).length === 0 && !mem(inner).cameRead.has(ws)))) {
+    if (selfNow !== null) {
       mem(inner).cameRead.add(ws);
       for (const s of stationsOf(inner, ws)) {
         const address = `${ws}/${s.id}`;

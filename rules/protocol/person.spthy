@@ -12,6 +12,8 @@
  *   - a device begins a lock of its own, and a device on it, given a new device's code face to face, signs it in,
  *     with the key that device signs workspaces' locks with (the code is of both); a device on a lock says its own
  *     again;
+ *   - a new device keeps the root the device that took its code said, and joins that root's chain as it comes from
+ *     anyone after the try ended (`New_Keeps_Root`, `New_Takes`, `New_Joins_Late`);
  *   - a member's device, one the workspace's lock has, says which lock is its person's;
  *   - a station goes along a bound lock's chain, taking a key only as a key it has on that lock signed it; the key a
  *     device signs workspaces' locks with is taken of the same entry (as a device of the person's putting it in a
@@ -111,6 +113,25 @@ rule Person_Approve:
   --[ Approved(root, pk(~a), pkNew, wk) ]->
     [ Out(<'pdevice', root, pkNew, wk, pk(~a), sign(<'pdevice', root, pkNew, wk>, ~a)>) ]
 
+// A new device, its code typed on a device on a lock (the PAKE proving that device knows the code the new one showed),
+// is told that lock's root, and keeps it before its confirmation goes (views/pair.ts `tryOne`, personal-lock.ts
+// `noteJoinRoot`): that device may sign it on long after the try ended, and the new device goes along that root's
+// chain as it comes from anyone (the stations, the cloud), as a station does, until it reaches its own key.
+rule New_Keeps_Root:
+    [ !OnPerson(root, ~a), !Signer(~k), !Shown(h(<pk(~k), wk>)) ]
+  --[ SaidRoot(root, pk(~a), pk(~k)) ]->
+    [ !Waits(~k, root, root) ]
+
+rule New_Takes:
+    [ !Waits(~k, root, pk(s)), In(<'pdevice', root, pkNew, wk, pk(s), sign(<'pdevice', root, pkNew, wk>, s)>) ]
+  --[ NewTakes(pk(~k), root, pkNew, pk(s)) ]->
+    [ !Waits(~k, root, pkNew) ]
+
+rule New_Joins_Late:
+    [ !Waits(~k, root, pk(~k)) ]
+  --[ JoinedLate(pk(~k), root) ]->
+    [ ]
+
 // A device on a lock says the key it signs workspaces' locks with again (another than its entry said, or none there).
 rule Person_Says_Again:
     [ !OnPerson(root, ~a), Fr(~w) ]
@@ -160,7 +181,25 @@ lemma a_tofu_flow_can_complete: exists-trace
     & not (k = root)
     & not (Ex x #r. Reveal(x) @ r)"
 
+// A new device joins its person's lock after the try that showed the code ended (no device taken).
+lemma a_late_join_can_complete: exists-trace
+  "Ex k root #i. JoinedLate(k, root) @ i & not (Ex x #r. Reveal(x) @ r)"
+
 // ── what holds ──
+
+// A lock a new device joins after its try ended is the one a device that took its code said: no station, cloud or
+// chain naming its key (no secret) picks another.
+lemma joined_late_root_was_said:
+  "All k root #i. JoinedLate(k, root) @ i ==> Ex a #j. SaidRoot(root, a, k) @ j & j < i"
+
+// Each key a new device goes along that chain by, as a device's own key signed it, is one that device approved (face to
+// face, via first-time TOFU, or its own said again), or that device was taken.
+lemma joined_late_each_key_as_its_signer_approved:
+  "All k root pk by #i. NewTakes(k, root, pk, by) @ i & (Ex #h. Honest(by) @ h) ==>
+      (Ex wk #j. Approved(root, by, pk, wk) @ j & j < i)
+    | (Ex ws sub base wk bx #j. ApprovedTofu(root, by, ws, sub, base, pk, wk, bx) @ j & j < i)
+    | (Ex wk #j. Said(root, by, wk) @ j & j < i & pk = by)
+    | (Ex #r. Reveal(by) @ r & r < i)"
 
 // A lock is bound only as a device's own key said so, or the adversary took it.
 lemma bound_as_its_device_said:

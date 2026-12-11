@@ -456,22 +456,42 @@ fn ClientCore::vault_set_up_here(self : ClientCore, ws : String, lock : vault::L
   }
 }
 
-/// Read a newly authorized workspace whose vaults have never been seen here, once per account run.
+/// Read a newly authorized workspace whose vaults have never been seen here, once per account run; or one this device
+/// was let in to after this run saw its lock without it (`vaultCome`'s `letIn`: the approval signed after its try
+/// ended), what was sealed to it meanwhile read whatever was held before.
 fn ClientCore::vault_read_on_admission(self : ClientCore, ws : String) -> Unit {
-  if !self.vault_able() || !self.vault_ws_shown(ws) || self.vault.came_read.contains(ws) {
+  let inside = match self.vault_lock_of(ws) {
+    Ok(lock) => {
+      let mine = self.vault_me(ws, lock).is_some()
+      if !mine {
+        self.vault.outside_here.set(ws, true)
+      }
+      mine
+    }
+    Err(e) => {
+      if e.code == "vault_personal_outside" {
+        self.vault.outside_here.set(ws, true)
+      }
+      false
+    }
+  }
+  if !inside {
+    return
+  }
+  let let_in = self.vault.outside_here.contains(ws)
+  if let_in {
+    self.vault.outside_here.remove(ws)
+  }
+  if !self.vault_able() || !self.vault_ws_shown(ws) || (self.vault.came_read.contains(ws) && !let_in) {
     return
   }
   match self.vault_held(ws) {
     Ok(x) => {
       let h = VaultHeldEdit::of(x)
-      if h.map("vaults").length() != 0 || h.map("boxes").length() != 0 {
+      if !let_in && (h.map("vaults").length() != 0 || h.map("boxes").length() != 0) {
         return
       }
     }
-    Err(_) => return
-  }
-  match self.vault_lock_of(ws) {
-    Ok(lock) => if self.vault_me(ws, lock).is_none() { return }
     Err(_) => return
   }
   let reached : Array[String] = []
