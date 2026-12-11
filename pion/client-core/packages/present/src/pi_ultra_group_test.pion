@@ -50,3 +50,29 @@ test "a Pi profile signed in to Google AI Ultra is a Google account, but none of
   let got = base_codec::json_stringify(base_codec::json_arr(said))
   pu_must(got == "[[\"Gemini\",1,1]]", "pools: " + got)
 }
+
+test "Ultra profile hoists check.reauthAt and formats reauthText in viewer timezone" {
+  // 2026-12-18T08:42:00Z = 1797583320000 ms; 2026-12-11T08:42:00Z = 1796978520000 ms
+  let reauth_at = 1797583320000L
+  let now_before = 1796978520000L
+  let raw = pu_json(
+    "{\"id\":\"pi-1\",\"name\":\"user@example.com\",\"email\":\"user@example.com\",\"runtime\":\"pi\",\"runtimes\":[\"pi\"],\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\",\"key\":\"\"},\"check\":{\"state\":\"ok\",\"detail\":\"已登录，user@example.com\",\"reauthAt\":1797583320000,\"checkedAt\":1796978520000},\"quota\":{\"state\":\"unsupported\",\"windows\":[],\"detail\":null,\"checkedAt\":1796978520000}}",
+  )
+  let prof = present_profile(raw, "zh")
+  pu_must(cj_num(prof, "reauthAt") == Some(reauth_at.to_double()), "reauthAt hoisted")
+  let shown = present_times(prof, PresentClock::{ now: now_before, offset_min: 480, lang: "zh", origin: "" })
+  pu_must(cj_string(shown, "reauthText") == Some("下次登录 12月18日 16:42"), "reauthText zh: " + cj_string(shown, "reauthText").unwrap_or(""))
+  let due = present_times(prof, PresentClock::{ now: reauth_at + 60000L, offset_min: 480, lang: "zh", origin: "" })
+  pu_must(cj_string(due, "reauthText") == Some("需重新登录"), "reauthText due: " + cj_string(due, "reauthText").unwrap_or(""))
+  pu_must(cj_string(shown, "reauthShort") == Some("12/18 重登"), "reauthShort other day: " + cj_string(shown, "reauthShort").unwrap_or(""))
+  // 2026-12-18T01:00:00Z: the same local day at +08:00
+  let same_day = present_times(prof, PresentClock::{ now: 1797555600000L, offset_min: 480, lang: "zh", origin: "" })
+  pu_must(cj_string(same_day, "reauthShort") == Some("16:42 重登"), "reauthShort same day: " + cj_string(same_day, "reauthShort").unwrap_or(""))
+  pu_must(cj_string(due, "reauthShort") == Some("需重新登录"), "reauthShort due: " + cj_string(due, "reauthShort").unwrap_or(""))
+  let en = present_times(prof, PresentClock::{ now: now_before, offset_min: 480, lang: "en", origin: "" })
+  pu_must(cj_string(en, "reauthShort") == Some("Sign in 12/18"), "reauthShort en: " + cj_string(en, "reauthShort").unwrap_or(""))
+  let listed = profile_listed_row(prof, "zh")
+  pu_must(cj_num(listed, "reauthAt") == Some(reauth_at.to_double()), "listed row keeps reauthAt")
+  let disabled = present_profile(cj_with(raw, "enabled", base_codec::json_bool(false)), "zh")
+  pu_must(cj_get(disabled, "reauthAt").is_none(), "disabled omits reauthAt")
+}

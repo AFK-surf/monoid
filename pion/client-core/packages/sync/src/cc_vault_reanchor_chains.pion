@@ -187,11 +187,13 @@ fn ClientCore::vault_take_chains(self : ClientCore, ws : String, sub : String, b
         Some(xs) => xs.contains(m) || active.contains(m)
       }
     }
-    if chains.length() > 0 || (cloud.is_some() && h.held.get("memberChains").is_some()) {
+    if chains.length() > 0 || paths.length() > 0 || (cloud.is_some() && h.held.get("memberChains").is_some()) {
       let next : Array[(String, base_codec::Json)] = []
+      let prev_chains : Map[String, base_codec::Json] = Map::new()
       for f in h.map("memberChains") {
         if allowed(f.0) {
           next.push(f)
+          prev_chains.set(f.0, f.1)
         }
       }
       for f in chains {
@@ -211,6 +213,81 @@ fn ClientCore::vault_take_chains(self : ClientCore, ws : String, sub : String, b
       }
       if h.held.get("memberChains").is_some() || next.length() > 0 {
         h.put("memberChains", base_codec::json_obj(next))
+      }
+      // Persist `memberChainPaths` (1:1 with TS `h.memberChainPaths`) so `vault_is_unverified_cross_root_member`
+      // can verify cross-root succession edges and positively attribute stale keys to the right member.
+      let next_paths : Array[(String, base_codec::Json)] = []
+      for f in h.map("memberChainPaths") {
+        if allowed(f.0) {
+          next_paths.push(f)
+        }
+      }
+      let merge_paths_for = fn(m_sub : String, add : Array[Array[form::Json]]) -> Unit {
+        if !allowed(m_sub) || add.length() == 0 { return }
+        let by_root : form::OrderedMap[Array[form::Json]] = form::OrderedMap::new()
+        let existing_raw = match base_codec::json_obj_get(next_paths, m_sub) {
+          Some(base_codec::Json::Arr(xs)) => xs
+          _ => []
+        }
+        for raw_p in existing_raw {
+          let es = vj_arr(Some(raw_p))
+          if es.length() > 0 {
+            let pf = vault_form_entries(es)
+            let r = personal_root_of(pf)
+            if r.length() == 64 {
+              match by_root.get(r) {
+                Some(prev) if prev.length() >= pf.length() => ()
+                _ => by_root.set(r, pf)
+              }
+            }
+          }
+        }
+        for pf in add {
+          if pf.length() > 0 {
+            let r = personal_root_of(pf)
+            if r.length() == 64 {
+              match by_root.get(r) {
+                Some(prev) if prev.length() >= pf.length() => ()
+                _ => by_root.set(r, pf)
+              }
+            }
+          }
+        }
+        let merged : Array[base_codec::Json] = []
+        for rk in by_root.keys() {
+          match by_root.get(rk) {
+            Some(ch) => {
+              let wire : Array[base_codec::Json] = []
+              for e in ch { wire.push(form_to_codec(e)) }
+              merged.push(base_codec::json_arr(wire))
+            }
+            None => ()
+          }
+        }
+        if merged.length() > 0 {
+          base_codec::json_obj_set(next_paths, m_sub, base_codec::json_arr(merged))
+        }
+      }
+      for p in paths {
+        merge_paths_for(p.0, p.1)
+      }
+      for f in next {
+        match prev_chains.get(f.0) {
+          Some(base_codec::Json::Arr(prev_raw)) if prev_raw.length() > 0 => {
+            let cur_raw = vj_arr(Some(f.1))
+            if cur_raw.length() > 0 {
+              let prev_f = vault_form_entries(prev_raw)
+              let cur_f = vault_form_entries(cur_raw)
+              if personal_root_of(prev_f) != personal_root_of(cur_f) {
+                merge_paths_for(f.0, [prev_f])
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      if h.held.get("memberChainPaths").is_some() || next_paths.length() > 0 {
+        h.put("memberChainPaths", base_codec::json_obj(next_paths))
       }
     }
     if sub.length() > 0 && own_in.length() > 0 {

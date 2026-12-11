@@ -727,12 +727,14 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
         "" => settings::text(p(), "kindText")
         u => u
       }
+    } else if settings::text(p(), "reauthText") != "" {
+      settings::text(p(), "reauthText")
     } else if (match quota() { Option::None | Some(codec::Json::Null) => true, _ => false }) {
       sf::t("web-main.quota.unchecked")
     } else if settings::text(quota(), "detail") != "" {
       settings::text(quota(), "detail")
     } else if settings::text(quota(), "state") == "unsupported" {
-      sf::t("android-settings.quota.none")
+      ""
     } else if settings::text(quota(), "state") != "ok" {
       sf::t("web-main.quota.unknown")
     } else {
@@ -1022,12 +1024,14 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
           u => u
         }
       }
+    } else if settings::text(pv(), "reauthText") != "" {
+      settings::text(pv(), "reauthText")
     } else if (match quota() { Option::None | Some(codec::Json::Null) => true, _ => false }) {
       sf::t("web-main.quota.unchecked")
     } else if settings::text(quota(), "detail") != "" {
       settings::text(quota(), "detail")
     } else if settings::text(quota(), "state") == "unsupported" {
-      sf::t("android-settings.quota.none")
+      ""
     } else if settings::text(quota(), "state") != "ok" {
       sf::t("web-main.quota.unknown")
     } else {
