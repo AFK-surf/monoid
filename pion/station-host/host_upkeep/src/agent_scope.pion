@@ -4,6 +4,7 @@ import "station_sys"
 import "station_common"
 import "base_codec"
 import "host_shim"
+import "host_mesh"
 
 // What the station starts for its agents in cgroup scopes of their own (station/src/jobs/agent-scope.ts
 // `AgentScopes`): on where config.json says `"agentCgroup": true` (read at each start) and STILLFAIL_AGENT_CGROUP is not
@@ -24,10 +25,16 @@ let AGENT_SCOPE : Mutex[Array[AgentScopeState]] = Mutex::new([AgentScopeState::{
 
 let AGENT_SCOPE_MARKERS : AtomicInt = AtomicInt::new(0)
 
-/// Whether starts may go in a scope here now: Linux, STILLFAIL_AGENT_CGROUP not "0", config.json `agentCgroup` true.
+/// Whether starts may go in a scope here now: Linux, STILLFAIL_AGENT_CGROUP not "0", and the station's config file
+/// (`STILLFAIL_CONFIG`, else `<data>/config.json`, as everything of the station reads it) says `agentCgroup` true.
 pub fn agent_cgroup_on(w : World, data : String) -> Bool {
   if station_sys::os_name() != "linux" || env_get(w, "STILLFAIL_AGENT_CGROUP").unwrap_or("") == "0" { return false }
-  match station_sys::read_file_under_nofollow_capped(data, "config.json", 1048576L) {
+  agent_cgroup_said(host_mesh::config_path(w, data))
+}
+
+/// Whether the config file at `path` says `agentCgroup` true: one missing, unreadable or not JSON says no.
+fn agent_cgroup_said(path : String) -> Bool {
+  match station_sys::read_file_strict_capped(path, 1048576L) {
     Ok(b) => match base_codec::json_parse(b.to_string()) {
       Ok(doc) => base_codec::json_get(doc, "agentCgroup") is Some(Bool(true))
       Err(_) => false
@@ -129,11 +136,20 @@ pub fn agent_scoped(w : World, data : String, marker_dir : String, name : String
   Some(AgentScoped::{ argv: station_jobs::agent_scoped_argv(systemd_run, marker, added, target_env("INVOCATION_ID"), command), env_add: env_add, marker: marker })
 }
 
-/// Whether a scoped start's marker is surely not there (ENOENT): its target never ran. Unreadable: false.
+/// Whether a scoped start's marker is surely not there (ENOENT): its target never ran. Unreadable, or unknown: false.
+/// station_sys says ENOENT and ENOTDIR alike (-2); the marker's directory read as a directory leaves ENOENT alone.
 pub fn agent_scope_marker_missing(marker : String) -> Bool {
+  let parts = marker.split("/")
+  if parts.length() < 3 { return false }
+  let mut dir = parts[0]
+  for i in 1..<(parts.length() - 1) { dir = dir + "/" + parts[i] }
   match station_sys::stat_raw_err(marker) {
     Ok(_) => false
-    Err(e) => e == -2
+    Err(-2) => match station_sys::stat_raw_err(dir) {
+      Ok(meta) => meta.starts_with("dir|")
+      Err(_) => false
+    }
+    Err(_) => false
   }
 }
 

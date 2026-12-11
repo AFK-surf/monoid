@@ -16,6 +16,8 @@ import {
 } from "../src/jobs/agent-scope.ts";
 import { endRunner } from "../src/agents/process.ts";
 import { runnersDir, startRunner } from "../src/agents/runner.ts";
+import { HostStart } from "../src/browser/farview.ts";
+import { wall } from "../src/ops/fibers.ts";
 import { WINDOWS } from "../src/platform/index.ts";
 
 const UM = "/user.slice/user-1000.slice/user@1000.service";
@@ -41,7 +43,7 @@ function world() {
   probe.set(`${SCOPE}\tmemory.high`, "max");
   probe.set(`${SCOPE}\tpids.max`, "34767");
   return {
-    files, probe, probePath: SCOPE, station: STATION, defaultTasks: "34767",
+    files, probe, probePath: SCOPE, station: STATION, defaultTasks: "34767", killMode: "process" as string | null,
     unitText: "# /home/u/.config/systemd/user/stillfail-station.service\n[Service]\nExecStart=/x start\n# TasksMax=100\n; TasksMax=200\n",
     runFails: "", env: {} as NodeJS.ProcessEnv, without: "", os: "linux", asked: [] as string[][], systemdRun: "/usr/bin/systemd-run",
   };
@@ -57,6 +59,11 @@ const ioOf = (w: World): ScopeProbeIo => ({
     if (program === w.runFails) throw new Error("Failed to connect to user scope bus via local transport\nmore");
     if (program === w.systemdRun) return `path\t${w.probePath}\n${[...w.probe].map(([k, v]) => `${k}\t${v}\n`).join("")}`;
     if (args.includes("DefaultTasksMax")) return `${w.defaultTasks}\n`;
+    if (args.includes("KillMode")) {
+      assert.equal(args.at(-1), w.station.slice(w.station.lastIndexOf("/") + 1));
+      if (w.killMode === null) throw new Error("Failed to get properties");
+      return `${w.killMode}\n`;
+    }
     if (args.includes("cat")) return w.unitText;
     throw new Error(`unexpected ${program} ${args.join(" ")}`);
   },
@@ -78,7 +85,8 @@ describe("the probe", () => {
     assert.deepEqual(scope?.argv, agentScopeArgv("/usr/bin/systemd-run"));
     assert.equal(w.asked[0]!.at(-1), SCOPE_PROBE_SCRIPT);
     assert.ok(w.asked[0]!.includes(`--slice=${AGENTS_SLICE}`) && w.asked[0]!.includes("OOMPolicy=continue"));
-    assert.deepEqual(w.asked[2], ["/usr/bin/systemctl", "--user", "cat", "stillfail-station.service"]);
+    assert.deepEqual(w.asked[1], ["/usr/bin/systemctl", "--user", "show", "-p", "KillMode", "--value", "stillfail-station.service"]);
+    assert.deepEqual(w.asked[3], ["/usr/bin/systemctl", "--user", "cat", "stillfail-station.service"]);
   });
 
   test("the station's pids.max none needs no manager's default; DefaultTasksMax infinity is max", async () => {
@@ -86,7 +94,7 @@ describe("the probe", () => {
     w.files.set(`/sys/fs/cgroup${STATION}/pids.max`, "max");
     w.probe.set(`${SCOPE}\tpids.max`, "max");
     assert.equal(await why(w), "");
-    assert.equal(w.asked.length, 1);
+    assert.equal(w.asked.length, 2);
     const w2 = world();
     w2.files.set(`/sys/fs/cgroup${STATION}/pids.max`, "max");
     w2.probe.set(`${SCOPE}\tpids.max`, "max");
@@ -156,6 +164,20 @@ describe("the probe", () => {
     assert.match(await why(w2), /^the station is not under this user manager/);
   });
 
+  test("a station whose unit stops whole is not moved; nor one whose KillMode does not read", async () => {
+    for (const mode of ["control-group", "mixed", "none", ""]) {
+      const w = world();
+      w.killMode = mode;
+      assert.equal(await why(w), `stillfail-station.service has KillMode=${mode || "?"}: what it holds stops with it`);
+    }
+    const w = world();
+    w.killMode = null;
+    assert.equal(await why(w), "the KillMode of stillfail-station.service does not read");
+    const w2 = world();
+    w2.without = "systemctl";
+    assert.equal(await why(w2), "no systemctl");
+  });
+
   test("a probe scope under the station's cgroup", async () => {
     const w = world();
     w.probePath = `${STATION}/run-p9-i10.scope`;
@@ -193,11 +215,11 @@ test("argv: the scope's, its shell's, the target's own values as words", () => {
   assert.equal(s.command, "/usr/bin/systemd-run");
   assert.deepEqual(s.args, [
     "--user", "--scope", "--quiet", "--collect", "--description=still.fail agent process", "--slice=stillfail-agents.slice", "-p", "OOMPolicy=continue", "--",
-    "/bin/sh", "-c", SCOPE_SCRIPT, "/d/x.1.scope", "XDG_RUNTIME_DIR", "1", "", "/bin/runner", "--id", "x",
+    "/bin/sh", "-c", SCOPE_SCRIPT, "/d/x.1.scope", "1", "", "XDG_RUNTIME_DIR", "--", "/bin/runner", "--id", "x",
   ]);
   assert.equal(s.env.XDG_RUNTIME_DIR, "/run/user/1000");
   const none = scopedStart({ argv: ["/sr", "--"] }, "/m", "/bin/x", [], { XDG_RUNTIME_DIR: "/mine" }, { XDG_RUNTIME_DIR: "/run/user/1000" });
-  assert.deepEqual(none.args, ["--", "/bin/sh", "-c", SCOPE_SCRIPT, "/m", "", "0", "", "/bin/x"]);
+  assert.deepEqual(none.args, ["--", "/bin/sh", "-c", SCOPE_SCRIPT, "/m", "0", "", "--", "/bin/x"]);
   assert.equal(none.env.XDG_RUNTIME_DIR, "/mine");
 });
 
@@ -326,6 +348,17 @@ describe("the scope's shell, for real under a stand-in", { skip: WINDOWS ? "no P
     assert.match((await ran(own)).out, /^xdg=\/mine$/m, "the target's own kept");
   });
 
+  test("the target's variables named as the shell's words (m, n, u, s, v) reach it as they were", async () => {
+    const dir = scratch();
+    const names = ["m", "n", "u", "s", "v", "p", "x"];
+    const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, ...Object.fromEntries(names.map((k) => [k, `keep-${k}`])) };
+    const s = scopedStart({ argv: [standIn(dir, true), "--"] }, join(dir, "w.scope"), "/usr/bin/env", [], env, { XDG_RUNTIME_DIR: "/run/user/1000", DBUS_SESSION_BUS_ADDRESS: "unix:path=/x" });
+    const { code, out } = await ran(s);
+    assert.equal(code, 0);
+    for (const k of names) assert.match(out, new RegExp(`^${k}=keep-${k}$`, "m"));
+    assert.doesNotMatch(out, /^(XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS)=/m, "the bus variables given to systemd-run alone");
+  });
+
   test("a value with shell words in it stays a value", async () => {
     const dir = scratch();
     const s = scopedStart({ argv: [standIn(dir, true), "--"] }, join(dir, "q.scope"), show[0]!, show.slice(1), { PATH: process.env.PATH, INVOCATION_ID: "$(touch pwned); `x` 'y'" }, {});
@@ -394,11 +427,34 @@ describe("a runner started in a scope", { skip: WINDOWS ? "no POSIX shell" : fal
     assert.notEqual(agentScopes.now(), null, "not a fall back");
   });
 
-  test("one no longer wanted is not started again", async () => {
+  test("one no longer wanted is not started again; wanted is asked once, after it failed", async () => {
     const data = scratch();
     await scopedBy(standIn(scratch(), false));
-    await assert.rejects(startRunner(data, "nw1", "/bin/sh", ["-c", "sleep 30"], { PATH: process.env.PATH ?? "" }, data, undefined, undefined, () => false), /did not start/);
-    assert.notEqual(agentScopes.now(), null);
+    let asked = 0;
+    const wanted = () => (asked++, false);
+    await assert.rejects(startRunner(data, "nw1", "/bin/sh", ["-c", "sleep 30"], { PATH: process.env.PATH ?? "" }, data, undefined, undefined, wanted), /did not start/);
+    assert.equal(asked, 1);
+    assert.notEqual(agentScopes.now(), null, "not a fall back");
+    assert.deepEqual(readdirSync(runnersDir(data)).filter((n) => n.endsWith(".scope")), [], "its marker gone");
+  });
+
+  test("a Farview host whose scope's shell never ran: started again only while wanted (its time not up)", async () => {
+    const dir = scratch();
+    await scopedBy(standIn(scratch(), false));
+    const h = new HostStart("/bin/sh", ["-c", "sleep 30"], dir, { PATH: process.env.PATH ?? "" });
+    const first = h.pid;
+    for (let waited = 0; h.ended === undefined; waited += 10) {
+      assert.ok(waited < 10_000, "the stand-in ended");
+      await wall.sleep(10);
+    }
+    assert.equal(await h.fellBack(() => false), false, "its last round: not started again");
+    assert.equal(h.pid, first);
+    assert.notEqual(agentScopes.now(), null, "not a fall back");
+    assert.equal(await h.fellBack(() => true), true);
+    assert.notEqual(h.pid, first);
+    assert.equal(agentScopes.now(), null);
+    await h.done();
+    process.kill(-h.pid!, "SIGKILL");
   });
 });
 

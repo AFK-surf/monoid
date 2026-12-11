@@ -66,8 +66,9 @@ const RUNNER_READY_MS = 30_000;
 /// Starts `program` under a runner, its environment `env` (the agent's whole environment), in `cwd`.
 /// `pty`: the program on a pseudo-terminal of that size (a person's terminal, terminals/), not on pipes.
 /// `dir`: where its files are kept, for a runner that is not the hub's to take up (a model server's, model-servers.ts);
-/// default: the agents' runners (`runnersDir`). `wanted`: whether it is still wanted (its caller not let go), asked
-/// before one that failed in a cgroup scope before it ran is started again as before (jobs/agent-scope.ts).
+/// default: the agents' runners (`runnersDir`). `wanted`: whether it is still wanted (its caller not let go, its
+/// caller's deadline not passed), asked right before one that failed in a cgroup scope before it ran is started again
+/// as before (jobs/agent-scope.ts).
 export async function startRunner(data: string, id: string, program: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, pty?: { cols: number; rows: number }, dir: string = runnersDir(data), wanted: () => boolean = () => true): Promise<RunnerInfo> {
   // Looked for as the runner would (its PATH is `env`'s): one not there is told apart from a runner that failed.
   env = await withShellCommand(program, env);
@@ -82,7 +83,9 @@ export async function startRunner(data: string, id: string, program: string, arg
     return await runnerStarted(scoped.command, scoped.args, scoped.env, scoped.marker !== null);
   } catch (error) {
     // (one that ended without a ready line, or never started, whose scope's shell never ran: started again as before)
-    if (!endedUnready.has(error as Error) || scoped.marker === null || !wanted() || !(await markerMissing(scoped.marker))) throw error;
+    if (!endedUnready.has(error as Error) || scoped.marker === null || !(await markerMissing(scoped.marker))) throw error;
+    // (asked last, with nothing awaited between it and the spawn: one let go while its marker was looked at is not)
+    if (!wanted()) throw error;
     agentScopes.fellBack(`runner ${id}`, (error as Error).message);
     return await runnerStarted(command, given, env, false);
   } finally {

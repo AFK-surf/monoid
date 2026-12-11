@@ -692,7 +692,7 @@ export class ModelServers {
       port = await this.portFor(e);
       const cmd = await recipe.command(port, model);
       if (cmd === null) return this.failed(e, recipe.closed ?? { key: "station.modelServer.notInstalled", args: { name: recipe.name } });
-      const starting = (this.deps.start ?? ((r, p) => startServer(this.deps.data, r, p, undefined, cmd, () => !this.closed)))(recipe, port);
+      const starting = (this.deps.start ?? ((r, p) => startServer(this.deps.data, r, p, undefined, cmd, () => !this.closed && this.time.now() < deadline)))(recipe, port);
       // timer: a deadline (a runner that never says it started)
       const late = this.time.sleep(Math.max(0, deadline - this.time.now())).then(() => null);
       process = await Promise.race([starting, late]);
@@ -946,7 +946,7 @@ const serverEnv = (recipe: Record<string, string>): Record<string, string> => ({
 
 /// Starts a server's runner. Its port is kept by its id before it is started, so a station started after a crash at
 /// any moment finds it; where that cannot be written, none is started. `spawn`: a test's own. `wanted`: whether it is
-/// still wanted (the station not stopping), asked before a runner whose cgroup scope never ran is started again as before.
+/// still wanted (the station not stopping, its start's deadline not passed), asked right before a runner whose cgroup scope never ran is started again as before.
 export async function startServer(data: string, recipe: Recipe, port: number, spawn?: (id: string) => Promise<RunnerInfo>, resolved?: ServerCommand, wanted: () => boolean = () => true): Promise<ServerProcess> {
   if (recipe.command === undefined) throw new Error(`${recipe.name} is not the station's to start`);
   const cmd = resolved ?? (await recipe.command(port));

@@ -36,7 +36,8 @@ fn scoped_runner(w : World, data : String, dir : String, id : String, argv : Arr
 }
 
 /// Spawns a runner and waits for its ready line (`runner_attach_ex`), in a scope where there is one. `still`: whether
-/// it is still wanted (not stopped, the station not leaving), asked before one is spawned again as before.
+/// it is still wanted (not stopped, the station not leaving, its caller's deadline not passed), asked last, right before
+/// one is spawned again as before.
 fn runner_spawn_attach(w : World, data : String, dir : String, id : String, argv : Array[String], options : proc::SpawnOptions, stop : host_runtime::CancelToken, still : () -> Bool) -> Result[(proc::Child, AttachOutcome), String] {
   let (s_argv, s_options, marker) = match scoped_runner(w, data, dir, id, argv, options) {
     Some(s) => s
@@ -54,7 +55,7 @@ fn runner_spawn_attach(w : World, data : String, dir : String, id : String, argv
   let child = match proc::child_spawn(w, move s_argv, move s_options) {
     Ok(c) => c
     Err(e) => {
-      if still() && !host_runtime::cancelled(stop) && host_upkeep::agent_scope_marker_missing(marker) { return again(e) }
+      if host_upkeep::agent_scope_marker_missing(marker) && !host_runtime::cancelled(stop) && still() { return again(e) }
       host_upkeep::agent_scope_marker_drop(marker)
       return Err(e)
     }
@@ -65,7 +66,7 @@ fn runner_spawn_attach(w : World, data : String, dir : String, id : String, argv
       if host_upkeep::agent_scope_marker_missing(marker) {
         // (it ended or is ending: systemd-run or the scope's shell failed before the runner was there)
         let _ = proc::child_wait(w, child)
-        if still() && !host_runtime::cancelled(stop) {
+        if !host_runtime::cancelled(stop) && still() {
           proc::child_close(w, child)
           return again(e)
         }

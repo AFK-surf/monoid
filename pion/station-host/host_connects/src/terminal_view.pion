@@ -191,7 +191,7 @@ pub fn ConnectsHandle::serve_terminal_view(
         Some(Ok(new_id)) => {
           // Spawn runner and perform its ready-handshake OUTSIDE the Hub actor thread
           // so other terminals are never stalled while a shell starts up.
-          match spawn_term_runner(w, self.data_dir, new_id, cwd, cols, rows, pty_cmd) {
+          match spawn_term_runner(w, self.data_dir, new_id, cwd, cols, rows, pty_cmd, fn() -> Bool { !host_runtime::cancelled(token) }) {
             Err(e) => {
               let _ = self.hub_cmds.send(HubCmd::CancelReserve(own_str(new_id)))
               open_err = Some((503, e))

@@ -158,7 +158,8 @@ fn farview_scoped(w : World, data : String, tab_dir : String, plain : station_sy
     Err(_) => ()
   }
   if marker == "" { return }
-  let again = published.load() == 0 && !host_runtime::cancelled(tok) && !host_runtime::cancelled(stopping) && host_upkeep::agent_scope_marker_missing(marker)
+  // (asked last, right before the spawn: one whose start was given up meanwhile, its tok cancelled, is not spawned again)
+  let again = published.load() == 0 && host_upkeep::agent_scope_marker_missing(marker) && !host_runtime::cancelled(stopping) && !host_runtime::cancelled(tok)
   host_upkeep::agent_scope_marker_drop(marker)
   if !again { return }
   host_upkeep::agent_scope_fell_back(w,"farview",match spawned { Err(e) => e; Ok(_) => "ended before it ran" })

@@ -217,7 +217,7 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, _s : Scope) -> Result[Chrome
   for attempt in tries {
     let (opts,marker) = attempt
     let fell_back = fn(why : String) -> Bool {
-      if marker == "" || host_runtime::cancelled(stopping) || !host_upkeep::agent_scope_marker_missing(marker) { return false }
+      if marker == "" || !host_upkeep::agent_scope_marker_missing(marker) || host_runtime::cancelled(stopping) { return false }
       host_upkeep::agent_scope_fell_back(w,"chrome",why)
       true
     }
@@ -257,7 +257,8 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, _s : Scope) -> Result[Chrome
     let _ = child.kill(9,true)
     let _ = child.close()
     host_runtime::cancel(stop)
-    let again = ended && fell_back(failure)
+    // (not once its time is up)
+    let again = ended && clock_monotonic_us() < until && fell_back(failure)
     if marker != "" { host_upkeep::agent_scope_marker_drop(marker) }
     if again { continue }
     if host_runtime::cancelled(stopping) { return Err("connects actor stopped") }

@@ -13,6 +13,8 @@ struct ScopeWorld {
   probe_path : Array[String]
   station : Array[String]
   default_tasks : Array[String]
+  // "!": does not read
+  kill_mode : Array[String]
   unit_text : Array[String]
   run_fails : Array[String]
   env : Map[String, String]
@@ -46,6 +48,7 @@ fn scope_world() -> ScopeWorld {
     probe_path: [um_scope()],
     station: [um_station()],
     default_tasks: ["34767"],
+    kill_mode: ["process"],
     unit_text: ["# /home/u/.config/systemd/user/stillfail-station.service\n[Service]\nExecStart=/x start\n# TasksMax=100\n; TasksMax=200\n"],
     run_fails: [""],
     env: Map::new(),
@@ -73,6 +76,11 @@ fn scope_world_io(w : ScopeWorld) -> AgentScopeIo {
       if argv[0] == w.run_fails[0] { return Err("Failed to connect to user scope bus via local transport\nmore") }
       if argv[0] == "/usr/bin/systemd-run" { return Ok(probe_said_of(w)) }
       if argv.contains("DefaultTasksMax") { return Ok(w.default_tasks[0] + "\n") }
+      if argv.contains("KillMode") {
+        if !station_common::str_has_suffix(w.station[0], "/" + argv[argv.length() - 1]) { panic("KillMode of " + argv[argv.length() - 1]) }
+        if w.kill_mode[0] == "!" { return Err("Failed to get properties") }
+        return Ok(w.kill_mode[0] + "\n")
+      }
       if argv.contains("cat") { return Ok(w.unit_text[0]) }
       Err("unexpected " + argv.join(" "))
     },
@@ -109,7 +117,8 @@ test "agent scope: a pool machine's layout is moved, its station's pids.max the 
   if probe[probe.length() - 1] != AGENT_SCOPE_PROBE_SCRIPT || !probe.contains("--slice=stillfail-agents.slice") || !probe.contains("OOMPolicy=continue") {
     panic(probe.join(" "))
   }
-  if w.asked[2].join(" ") != "/usr/bin/systemctl --user cat stillfail-station.service" { panic(w.asked[2].join(" ")) }
+  if w.asked[1].join(" ") != "/usr/bin/systemctl --user show -p KillMode --value stillfail-station.service" { panic(w.asked[1].join(" ")) }
+  if w.asked[3].join(" ") != "/usr/bin/systemctl --user cat stillfail-station.service" { panic(w.asked[3].join(" ")) }
 }
 
 test "agent scope: the station's pids.max none needs no manager's default" {
@@ -117,7 +126,7 @@ test "agent scope: the station's pids.max none needs no manager's default" {
   w.files.set("/sys/fs/cgroup" + um_station() + "/pids.max", "max")
   w.probe.set(um_scope() + "\tpids.max", "max")
   w.default_tasks[0] = "not asked"
-  if !moved(w) || w.asked.length() != 1 { panic(why(w)) }
+  if !moved(w) || w.asked.length() != 2 { panic(why(w)) }
 }
 
 test "agent scope: DefaultTasksMax infinity is pids.max max" {
@@ -218,13 +227,13 @@ test "agent scope: argv as Node's, the target's own values as words" {
   let want = "/usr/bin/systemd-run --user --scope --quiet --collect --description=still.fail agent process --slice=stillfail-agents.slice -p OOMPolicy=continue -- /bin/sh -c"
   let head : Array[String] = []
   let tail : Array[String] = []
-  for i in 0..<argv.length() { if i < 12 { head.push(argv[i]) } else if i >= 17 { tail.push(argv[i]) } }
+  for i in 0..<argv.length() { if i < 12 { head.push(argv[i]) } else if i >= 18 { tail.push(argv[i]) } }
   if head.join(" ") != want { panic(argv.join(" ")) }
-  if argv[12] != AGENT_SCOPE_SCRIPT || argv[13] != "/d/run/runners/x.1.scope" || argv[14] != "XDG_RUNTIME_DIR" || argv[15] != "1" || argv[16] != "" || tail.join(" ") != "/bin/runner --id x" {
+  if argv[12] != AGENT_SCOPE_SCRIPT || argv[13] != "/d/run/runners/x.1.scope" || argv[14] != "1" || argv[15] != "" || argv[16] != "XDG_RUNTIME_DIR" || argv[17] != "--" || tail.join(" ") != "/bin/runner --id x" {
     panic(argv.join("|"))
   }
   let none = agent_scoped_argv("/usr/bin/systemd-run", "/m", [], None, ["/bin/x"])
-  if none[14] != "" || none[15] != "0" || none[16] != "" || none[17] != "/bin/x" { panic(none.join("|")) }
+  if none[14] != "0" || none[15] != "" || none[16] != "--" || none[17] != "/bin/x" { panic(none.join("|")) }
 }
 
 test "agent scope: paths, the user manager and drop-in comments" {
@@ -235,4 +244,19 @@ test "agent scope: paths, the user manager and drop-in comments" {
   if agent_cgroup_path_of("1:name=systemd:/\n0::/a/b/\n") != Some("/a/b") { panic("path") }
   if agent_writes_tasks_max("#TasksMax=1\n;TasksMax=2\nTasksMaxX=3\n") { panic("comments") }
   if !agent_writes_tasks_max("[Scope]\nTasksMax=4\n") { panic("written") }
+}
+
+test "agent scope: a station whose unit stops whole is not moved; nor one whose KillMode does not read" {
+  for mode in ["control-group", "mixed", "none", ""] {
+    let w = scope_world()
+    w.kill_mode[0] = mode
+    let want = "stillfail-station.service has KillMode=" + (if mode == "" { "?" } else { mode }) + ": what it holds stops with it"
+    if why(w) != want { panic("want \"" + want + "\", got \"" + why(w) + "\"") }
+  }
+  let w = scope_world()
+  w.kill_mode[0] = "!"
+  expect_why(w, "the KillMode of stillfail-station.service does not read")
+  let w2 = scope_world()
+  w2.without[0] = "systemctl"
+  expect_why(w2, "no systemctl")
 }

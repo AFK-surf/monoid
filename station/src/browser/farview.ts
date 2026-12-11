@@ -401,7 +401,7 @@ export class FarviewTabs {
       try {
         // timer: a deadline for a process that tells nothing until it wrote its file.
         for (let waited = 0; ; waited += LOOK_MS) {
-          if (host.ended !== undefined && !(await host.fellBack())) throw new Error(`Farview's host ended as it started (exit ${host.ended}); its log: ${dir}`);
+          if (host.ended !== undefined && !(await host.fellBack(() => waited < START_MS))) throw new Error(`Farview's host ended as it started (exit ${host.ended}); its log: ${dir}`);
           if (waited >= START_MS) {
             if (host.pid !== null) await this.#end(host.pid);
             throw new Error(`Farview's host did not open its ports within ${START_MS / 1000} s`);
@@ -698,7 +698,7 @@ export class FarviewTabs {
     try {
       // timer: a deadline for a process that tells nothing until it wrote its file.
       for (let waited = 0; ; waited += LOOK_MS) {
-        if (host.ended !== undefined && !(await host.fellBack())) {
+        if (host.ended !== undefined && !(await host.fellBack(() => waited < START_MS))) {
           await cleanup(null);
           throw new Error(`Farview's cleanup host ended as it started (exit ${host.ended})`);
         }
@@ -907,10 +907,11 @@ export class HostStart {
     this.pid = child.pid ?? null;
   }
 
-  /// One that ended started again as before where its scope's shell never ran; whether it was.
-  async fellBack(): Promise<boolean> {
+  /// One that ended started again as before where its scope's shell never ran and it is still `wanted` (asked right
+  /// before, nothing awaited between); whether it was.
+  async fellBack(wanted: () => boolean): Promise<boolean> {
     const marker = this.#marker;
-    if (!(await markerMissing(marker))) return false;
+    if (!(await markerMissing(marker)) || !wanted()) return false;
     this.#marker = null;
     agentScopes.fellBack("farview", `exit ${this.ended}`);
     this.#spawn(this.#program, this.#args, this.#env);

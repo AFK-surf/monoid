@@ -50,10 +50,11 @@ export const SCOPE_PROBE_MS = 5000;
 /// How long after a probe the next one waits, however that one went.
 export const PROBE_AGAIN_MS = 5 * 60_000;
 
-/// What the scope's shell is given, and its words: $0 the marker, $1 the variables added only for systemd-run (removed
-/// again), $2 "1" where the target's environment had INVOCATION_ID (the scope sets its own), $3 its value, then the
-/// target's command. The target's own values come as words, never inside the script.
-export const SCOPE_SCRIPT = `m=$0 u=$1 s=$2 v=$3; shift 3; : >"$m" && { for n in $u; do unset "$n"; done; if [ "$s" = 1 ]; then INVOCATION_ID=$v; export INVOCATION_ID; else unset INVOCATION_ID; fi; } && exec "$@"`;
+/// What the scope's shell is given, and its words: $0 the marker, $1 "1" where the target's environment had
+/// INVOCATION_ID (the scope sets its own), $2 its value, then the variables added only for systemd-run (removed again)
+/// up to `--`, then the target's command. The target's own values come as words, never inside the script, and it sets
+/// no variable of its own but INVOCATION_ID: one the target has of the same name (`m`, `n`) reaches it as it was.
+export const SCOPE_SCRIPT = `: >"$0" && { if [ "$1" = 1 ]; then INVOCATION_ID=$2; export INVOCATION_ID; else unset INVOCATION_ID; fi; shift 2; while [ "$1" != -- ]; do unset "$1"; shift; done; shift; } && exec "$@"`;
 
 /// The variables systemd-run needs to find the user manager's bus: given from the station's own where the target's
 /// environment lacks them, and unset before the target runs.
@@ -181,6 +182,18 @@ export async function probeScope(io: ScopeProbeIo): Promise<{ scope: AgentScope 
   const manager = userManagerOf(probe.path);
   if (manager === null || !under(station, manager)) return no(`the station is not under this user manager (${station.slice(0, 120)})`);
   if (under(probe.path, station)) return no("the probe scope is under the station's cgroup");
+  // A unit stopped whole (KillMode other than process) takes what is in its cgroup with it: moved out, they would
+  // outlive it. Only a station whose unit stops itself alone (the installed one's KillMode=process) is moved.
+  const unit = station.slice(station.lastIndexOf("/") + 1);
+  const systemctl = await io.find("systemctl");
+  if (systemctl === null) return no("no systemctl");
+  let killMode: string;
+  try {
+    killMode = (await io.run(systemctl, ["--user", "show", "-p", "KillMode", "--value", unit])).trim();
+  } catch {
+    return no(`the KillMode of ${unit} does not read`);
+  }
+  if (killMode !== "process") return no(`${unit} has KillMode=${killMode.slice(0, 20) || "?"}: what it holds stops with it`);
   const top = commonAncestor(station, probe.path);
   const sys = (path: string, file: string) => io.read(`/sys/fs/cgroup${path}/${file}`);
   try {
@@ -198,12 +211,9 @@ export async function probeScope(io: ScopeProbeIo): Promise<{ scope: AgentScope 
     const stationPids = pidsOf(await sys(station, "pids.max"));
     if (stationPids === null) return no("the station's pids.max does not read");
     if (stationPids !== Infinity) {
-      const systemctl = await io.find("systemctl");
-      if (systemctl === null) return no("no systemctl");
       const shown = (await io.run(systemctl, ["--user", "show", "-p", "DefaultTasksMax", "--value"])).trim();
       const defaultMax = shown === "infinity" ? Infinity : Number(shown);
       if (defaultMax !== stationPids) return no(`the station's pids.max ${stationPids} is not the user manager's DefaultTasksMax ${shown.slice(0, 20)}`);
-      const unit = station.slice(station.lastIndexOf("/") + 1);
       if (writesTasksMax(await io.run(systemctl, ["--user", "cat", unit]))) return no(`${unit} sets TasksMax=`);
     }
     // The agents' branch: nothing tighter.
@@ -243,7 +253,7 @@ export function scopedStart(scope: AgentScope, marker: string, command: string, 
   const had = env.INVOCATION_ID;
   return {
     command: scope.argv[0]!,
-    args: [...scope.argv.slice(1), "/bin/sh", "-c", SCOPE_SCRIPT, marker, added.join(" "), had === undefined ? "0" : "1", had ?? "", command, ...args],
+    args: [...scope.argv.slice(1), "/bin/sh", "-c", SCOPE_SCRIPT, marker, had === undefined ? "0" : "1", had ?? "", ...added, "--", command, ...args],
     env: given,
     marker,
   };

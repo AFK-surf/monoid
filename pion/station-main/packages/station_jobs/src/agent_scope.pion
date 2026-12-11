@@ -15,9 +15,9 @@ pub let AGENT_SCOPE_PROBE_MS : Int = 5000
 /// agent-scope.ts PROBE_AGAIN_MS.
 pub let AGENT_SCOPE_PROBE_AGAIN_MS : Int64 = 300000L
 
-/// agent-scope.ts SCOPE_SCRIPT: $0 the marker, $1 the variables added for systemd-run alone, $2 "1" where the target
-/// had INVOCATION_ID, $3 its value, then the target's command.
-pub let AGENT_SCOPE_SCRIPT : String = "m=$0 u=$1 s=$2 v=$3; shift 3; : >\"$m\" && { for n in $u; do unset \"$n\"; done; if [ \"$s\" = 1 ]; then INVOCATION_ID=$v; export INVOCATION_ID; else unset INVOCATION_ID; fi; } && exec \"$@\""
+/// agent-scope.ts SCOPE_SCRIPT: $0 the marker, $1 "1" where the target had INVOCATION_ID, $2 its value, then the
+/// variables added for systemd-run alone up to `--`, then the target's command. It sets no variable of its own.
+pub let AGENT_SCOPE_SCRIPT : String = ": >\"$0\" && { if [ \"$1\" = 1 ]; then INVOCATION_ID=$2; export INVOCATION_ID; else unset INVOCATION_ID; fi; shift 2; while [ \"$1\" != -- ]; do unset \"$1\"; shift; done; shift; } && exec \"$@\""
 
 /// agent-scope.ts SCOPE_PROBE_SCRIPT.
 pub let AGENT_SCOPE_PROBE_SCRIPT : String = "p=$(sed -n 's/^0:://p' /proc/self/cgroup)\n" +
@@ -43,11 +43,12 @@ pub fn agent_scoped_argv(systemd_run : String, marker : String, added : Array[St
   out.push("-c")
   out.push(AGENT_SCOPE_SCRIPT)
   out.push(marker)
-  out.push(added.join(" "))
   match invocation {
     Some(v) => { out.push("1"); out.push(v) }
     None => { out.push("0"); out.push("") }
   }
+  for a in added { out.push(a) }
+  out.push("--")
   for a in command { out.push(a) }
   out
 }
@@ -250,6 +251,18 @@ pub fn probe_agent_scope(io : AgentScopeIo) -> AgentScopeProbe {
     _ => return no_scope("the station is not under this user manager (" + first_words(station, 120) + ")")
   }
   if under(probe.path, station) { return no_scope("the probe scope is under the station's cgroup") }
+  // A unit stopped whole (KillMode other than process) takes what is in its cgroup with it: moved out, they would
+  // outlive it. Only a station whose unit stops itself alone (the installed one's KillMode=process) is moved.
+  let station_parts = station_common::split_by_byte(station, 0x2F)
+  let unit = station_parts[station_parts.length() - 1]
+  let systemctl = match (io.find)("systemctl") { Some(p) => p; None => return no_scope("no systemctl") }
+  let kill_mode = match (io.run)([systemctl, "--user", "show", "-p", "KillMode", "--value", unit]) {
+    Ok(s) => station_common::trim_ascii(s)
+    Err(_) => return no_scope("the KillMode of " + unit + " does not read")
+  }
+  if kill_mode != "process" {
+    return no_scope(unit + " has KillMode=" + (if kill_mode == "" { "?" } else { first_words(kill_mode, 20) }) + ": what it holds stops with it")
+  }
   let top = agent_common_ancestor(station, probe.path)
   match agent_scope_check(io, station, top, probe) {
     Some(why) => no_scope(why)

@@ -7,9 +7,10 @@
 // started again as before, once; one that ran and failed, or is no longer wanted, is not.
 //
 // The station must be in the user manager for the probe to pass, so where this process is not (an SSH session, CI) it
-// runs itself again as a transient service of the manager (`systemd-run --user --wait --pipe`) and passes or fails with
-// it. Skipped where there is no user manager to reach (not Linux, no systemd-run, no XDG_RUNTIME_DIR or no manager
-// answering there), saying which.
+// runs itself again as a transient service of the manager in app.slice (`systemd-run --user --wait --pipe`), as the
+// installed station's unit is: with KillMode=process all of it runs there and it passes or fails with it; with
+// KillMode=control-group the probe must say no. Skipped where there is no user manager to reach (not Linux, no
+// systemd-run, no XDG_RUNTIME_DIR or no manager answering there), saying which; nothing of Linux is read before that.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, chmodSync, existsSync } from "node:fs";
@@ -19,7 +20,7 @@ import { after, describe, test } from "node:test";
 import { endRunner } from "../src/agents/process.ts";
 import { runnersDir, startRunner } from "../src/agents/runner.ts";
 import { HostStart } from "../src/browser/farview.ts";
-import { AGENTS_SLICE, SCOPE_DESCRIPTION, agentScopes, liveScopeIo } from "../src/jobs/agent-scope.ts";
+import { AGENTS_SLICE, SCOPE_DESCRIPTION, agentScopes, liveScopeIo, probeScope } from "../src/jobs/agent-scope.ts";
 import { wall } from "../src/ops/fibers.ts";
 
 const INSIDE = "STILLFAIL_AGENT_SCOPE_SIDE_INSIDE";
@@ -33,8 +34,24 @@ function missing(): string | false {
   return false;
 }
 const skip = missing();
-const self = readFileSync("/proc/self/cgroup", "utf8").trim();
-const inManager = process.env[INSIDE] === "1" && /\/user@\d+\.service\//.test(self);
+// (only where it is not skipped: elsewhere, macOS's side run, there is no /proc to read)
+const self = skip === false ? readFileSync("/proc/self/cgroup", "utf8").trim() : "";
+/// How this run was started again inside the manager: "process", "control-group", or "" (not inside).
+const inside = /\/user@\d+\.service\//.test(self) ? (process.env[INSIDE] ?? "") : "";
+
+/// This test file run again as a transient service of the user manager in app.slice, its KillMode `killMode`, this
+/// process's environment and folder given to it: its exit status and output, written through.
+function runInside(killMode: string) {
+  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k, v]) => k !== "NODE_TEST_CONTEXT" && v !== undefined)), [INSIDE]: killMode };
+  const r = spawnSync("systemd-run", [
+    "--user", "--wait", "--pipe", "--quiet", "--collect", "--same-dir", "--slice=app.slice", "-p", `KillMode=${killMode}`,
+    ...Object.keys(env).map((k) => `--setenv=${k}`),
+    "--", process.execPath, "--import", "./test/setup-env.mjs", "--test", "--test-reporter=spec", "side/agent-scope.test.ts",
+  ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env });
+  process.stdout.write(r.stdout);
+  process.stderr.write(r.stderr);
+  return r;
+}
 
 const cgroupOf = (pid: number) => readFileSync(`/proc/${pid}/cgroup`, "utf8").trim().replace(/^0::/, "");
 const statOf = (pid: number) => {
@@ -61,19 +78,26 @@ const scratch = () => {
 };
 
 describe("agents' scopes on a real user manager", { skip }, () => {
-  if (!inManager) {
-    test("run again inside the user manager, as a station is", () => {
-      // (a scope of app.slice, as `systemd-run --scope` makes it in the foreground with this environment: the station's
-      // own unit is a service there, a cgroup alike for what is probed)
-      const r = spawnSync("systemd-run", [
-        "--user", "--scope", "--quiet", "--collect", "--slice=app.slice",
-        "--", process.execPath, "--import", "./test/setup-env.mjs", "--test", "--test-reporter=spec", "side/agent-scope.test.ts",
-      ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "NODE_TEST_CONTEXT")), [INSIDE]: "1" } });
-      process.stdout.write(r.stdout);
-      process.stderr.write(r.stderr);
+  if (inside === "") {
+    test("run again inside the user manager as a service with KillMode=process, as the installed station is", () => {
+      const r = runInside("process");
       assert.equal(r.status, 0);
       assert.match(r.stdout, /ℹ pass [1-9]/, "the tests inside ran");
       assert.match(r.stdout, /ℹ fail 0/);
+    });
+    test("run again inside the user manager as a service with KillMode=control-group: the probe says no", () => {
+      const r = runInside("control-group");
+      assert.equal(r.status, 0);
+      assert.match(r.stdout, /ℹ pass 1\b/, "the one test inside ran");
+      assert.match(r.stdout, /ℹ fail 0/);
+    });
+    return;
+  }
+  if (inside === "control-group") {
+    test("a station whose unit stops whole is not moved", async () => {
+      const { scope, why } = await probeScope(liveScopeIo());
+      assert.equal(scope, null);
+      assert.match(why, /^run-[^ ]+\.service has KillMode=control-group: what it holds stops with it$/);
     });
     return;
   }
@@ -81,7 +105,8 @@ describe("agents' scopes on a real user manager", { skip }, () => {
   // The station's scopes probed here, as main.ts does.
   agentScopes.configure({ enabled: () => true });
 
-  test("the probe passes for a station in app.slice", async () => {
+  test("the probe passes for a station in a service of app.slice with KillMode=process", async () => {
+    assert.match(self, /\/app\.slice\/run-[^/]+\.service$/);
     const scope = await agentScopes.probe();
     assert.notEqual(scope, null, "the probe said no (see the log line above)");
     assert.notEqual(agentScopes.now(), null);
@@ -204,7 +229,7 @@ describe("agents' scopes on a real user manager", { skip }, () => {
     }
     try {
       await until(() => h.ended !== undefined);
-      assert.equal(await h.fellBack(), true);
+      assert.equal(await h.fellBack(() => true), true);
       await until(() => existsSync(join(dir, "host.json")));
       assert.equal(JSON.parse(readFileSync(join(dir, "host.json"), "utf8")).pid, h.pid);
       assert.equal(cgroupOf(h.pid!), self.replace(/^0::/, ""), "as before: in the station's cgroup");

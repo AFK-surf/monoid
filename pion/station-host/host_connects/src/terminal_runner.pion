@@ -355,6 +355,7 @@ fn spawn_term_runner(
   cols : Int,
   rows : Int,
   pty_cmd : String,
+  still : () -> Bool,
 ) -> Result[(Int, Int, Int), String] {
   let runner_bin = match find_term_runner_binary(w) {
     Some(p) => p
@@ -392,12 +393,14 @@ fn spawn_term_runner(
       let tried = read_term_runner_ready(w, sc.argv, in_scope)
       let missing = host_upkeep::agent_scope_marker_missing(sc.marker)
       host_upkeep::agent_scope_marker_drop(sc.marker)
+      // (started again only while its view still wants it: asked last, right before the spawn)
+      let again = missing && still()
       match tried {
-        Ok(((sock, _, _), eof)) if sock == "" && eof && missing => {
+        Ok(((sock, _, _), eof)) if sock == "" && eof && again => {
           host_upkeep::agent_scope_fell_back(w, "terminal " + id, "runner closed before ready")
           read_term_runner_ready(w, argv, plain)?.0
         }
-        Err(e) if missing => {
+        Err(e) if again => {
           host_upkeep::agent_scope_fell_back(w, "terminal " + id, e)
           read_term_runner_ready(w, argv, plain)?.0
         }

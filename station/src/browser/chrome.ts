@@ -393,8 +393,9 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
       let v: { ws: string; agent: string } | null = null;
       for (let waited = 0; v === null; waited += LOOK_MS) {
         if (ended !== undefined) {
-          // Its scope's shell never ran: started again as before (its own restarts below are for a Chrome that ran).
-          if (await markerMissing(scoped.marker)) {
+          // Its scope's shell never ran: started again as before (its own restarts below are for a Chrome that ran),
+          // while its time is not up (asked right before, nothing awaited between).
+          if ((await markerMissing(scoped.marker)) && waited < START_MS) {
             agentScopes.fellBack("chrome", `exit ${ended}`);
             return launch(retried, anyPort, recovered);
           }

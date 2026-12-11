@@ -468,8 +468,10 @@ fn start_model_servers_actor(
         let prog = prepared.program
         let args = prepared.args.to_imm()
         let env = prepared.env.to_imm()
+        // (its start's READY_MS, past which the manager no longer waits for it: no runner started again as before after it)
+        let due = clock_monotonic_us() + MODEL_SERVER_READY_MS * 1000L
         spawn(s, fn() -> Unit {
-          let res = run_prepared_model_server_runner(w, data, stop, assets, dir, id, prog, args, env)
+          let res = run_prepared_model_server_runner(w, data, stop, assets, dir, id, prog, args, env, fn() -> Bool { clock_monotonic_us() < due })
           let _ = box.send(ModelServerCmd::StartRunnerReady(rid, tok, res))
         })
         StartOutcome::Pending(tok)
