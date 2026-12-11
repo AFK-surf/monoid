@@ -497,7 +497,7 @@ fn Copies::hello_answered(self : Copies, w : World, ws : String, peer : String, 
       self.peer_patch.set(peer, station_common::str_array_contains(json_strings(jget(a.json(),"heads")), "patch"))
       let before = self.accepts.get(peer)
       self.hello_heard_accepts(peer, r.token, accepts)
-      if !accepts && before != Some(false) && self.backup.mode == "auto" { self.level_all(w,ws) }
+      if self.accepts.get(peer) == Some(false) && before != Some(false) && self.backup.mode == "auto" { self.level_all(w,ws) }
     }
     // (one that answers with a refusal is up but knows no `replica.*`: from before copies)
     Err(_) if !r.unreached => self.old.set(peer,true)
@@ -512,7 +512,10 @@ fn Copies::hello_answered(self : Copies, w : World, ws : String, peer : String, 
 // one asked before the station last refused copies answers from before that refusal, so its word of accepting is
 // not taken.
 fn Copies::hello_heard_accepts(self : Copies, peer : String, token : Int64, accepts : Bool) -> Unit {
-  if !accepts || token > self.refused_at.get(peer).unwrap_or(-1L) { self.accepts.set(peer, accepts) }
+  if token > self.refused_at.get(peer).unwrap_or(-1L) {
+    self.accepts.set(peer, accepts)
+    self.refused_at.set(peer, token)
+  }
 }
 
 // Another station is up (`replica.hello`): what it holds asked of it again, and brought level where it keeps this
@@ -558,6 +561,7 @@ fn Copies::heard_on(
   match patch { Some(p) => self.peer_patch.set(peer, p); None => () }
   let prev_accept = self.accepts.get(peer)
   self.accepts.set(peer, accept)
+  self.refused_at.set(peer, self.next)
   match self.keeping.get(ws + "\n" + peer) { Some(k) => k.known = None; None => () }
   let keeps = self.backup.mode == "auto" && station_common::str_array_contains(self.keepers_of(ws), peer)
   if accept && (station_common::str_array_contains(self.targets(ws), peer) || keeps) {

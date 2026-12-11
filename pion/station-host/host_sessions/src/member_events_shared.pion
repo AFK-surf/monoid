@@ -296,6 +296,40 @@ fn MemberEvents::drain_shared_for_handover(
       }
     }
   }
+  // Drain pending and in-flight `SessionsOfJob` completions under the same handover deadline
+  // so `hand_over()` does not discard `run/events.json` because of an in-flight session summary read.
+  while true {
+    if !self.shared.sessions.reading {
+      if self.shared.sessions.pending.length() > 0 {
+        self.flush_sessions()
+      }
+      if !self.shared.sessions.reading {
+        break
+      }
+    }
+    let ch = match self.shared.sessions.inflight_done {
+      Some(c) => c
+      None => break
+    }
+    let rem = deadline - events_now()
+    if rem <= 0L {
+      match self.shared.sessions.inflight_cancel {
+        Some(c) => host_runtime::cancel(c)
+        None => ()
+      }
+      break
+    }
+    match ch.recv_timeout(rem) {
+      Ok(Some(done)) => self.sessions_read_done(done)
+      Ok(None) | Err(_) => {
+        match self.shared.sessions.inflight_cancel {
+          Some(c) => host_runtime::cancel(c)
+          None => ()
+        }
+        break
+      }
+    }
+  }
 }
 
 fn MemberEvents::drain_pending_opens_503(self : MemberEvents) -> Unit {
@@ -342,6 +376,15 @@ fn MemberEvents::open_local_async(
 }
 
 fn MemberEvents::fail_shared(self : MemberEvents) -> Unit {
+  let _ = host_shim::write_stderr_line(
+    "events: fail_shared resetting event log shared_reading=" + self.shared.reading.to_string() +
+    " shared_pending=" + self.shared_has_work().to_string() +
+    " sessions_reading=" + self.shared.sessions.reading.to_string() +
+    " sessions_pending=" + self.shared.sessions.pending.length().to_string() +
+    " clients=" + self.clients.length().to_string() +
+    " local_clients=" + self.local_clients.length().to_string() +
+    " listened=" + self.listened.to_string(),
+  )
   self.reset_shared()
   self.log.clear()
   for token in self.clients.keys() {
