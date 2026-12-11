@@ -1263,9 +1263,13 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
       _ => ()
     }
   }
+  // (from here a making rolled back, or whose commit fails, lets go of all the workspace's profiles as parsed: the
+  // regroup held new ones before its commit, and one gone from the overview before the next making is in no row
+  // kept or read again, so nothing else would let it go)
   match self.pc_regroup(b, ws, roster, t) {
     sql::SqlResult::Err(_) => {
       b.rollback()
+      self.pc.forget_parsed(ws)
       return
     }
     _ => ()
@@ -1274,6 +1278,7 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
     sql::SqlResult::Ok(m) => m
     sql::SqlResult::Err(_) => {
       b.rollback()
+      self.pc.forget_parsed(ws)
       return
     }
   }
@@ -1286,13 +1291,17 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
     match store::pc_put_view(b, ws, self.pc.gen, roster.sig) {
       sql::SqlResult::Err(_) => {
         b.rollback()
+        self.pc.forget_parsed(ws)
         return
       }
       _ => ()
     }
   }
   match b.commit() {
-    sql::SqlResult::Err(_) => return
+    sql::SqlResult::Err(_) => {
+      self.pc.forget_parsed(ws)
+      return
+    }
     _ => ()
   }
   // (what is being made, and of which roster, said only once committed: a making rolled back leaves it as it stood,

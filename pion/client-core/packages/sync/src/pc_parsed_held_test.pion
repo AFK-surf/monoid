@@ -162,3 +162,20 @@ test "a profile whose JSON is not kept as its row says fails the making and hold
   pcs_must(core.pc.parses == parses && core.pc.parsed_get(OPS_WS, pcs_address(2), "gone") is None, "not kept: nothing parsed or held")
   core.stop()
 }
+
+test "a profile new to a making whose commit fails, gone before the next, is held no more" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pph_open(rt)
+  // (station 3 signs in to one more, and the making of it fails to commit)
+  pcs_write(core, 3, pcs_overview([pcs_own(3), pph_team(90), pcs_sub("x", "X", "x@example.com", true)], 0))
+  s.fail_commits = 1
+  pcs_turns(rt)
+  pcs_must(s.fail_commits == 0, "its commit failed")
+  // (it is gone again before the next making, which commits)
+  pcs_write(core, 3, pph_overview(3, 90))
+  pcs_turns(rt)
+  pcs_must(core.pw_profiles_whole(0L, OPS_WS) is Some(_), "fresh again")
+  pcs_must(core.pc.parsed_get(OPS_WS, pcs_address(3), "x") is None, "the profile gone is held no more")
+  pcs_same_as_whole(core, rt, "made again after its commit failed")
+  core.stop()
+}
