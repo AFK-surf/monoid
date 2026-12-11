@@ -68,7 +68,7 @@ concurrency:
   group: preview-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 permissions:
-  contents: read
+  contents: write
 jobs:
   # Which packages main's push makes: those whose app changed since the build their feed names (beta.sh changed: its
   # code, not its tests, docs, scripts or CI; a push of those alone is no new package, 2026-10-21). iOS has no
@@ -221,7 +221,7 @@ jobs:
   # it; on main tarred with its installer and put, each on its machine's feed (beta.sh linux: the part linux, linux-arm64).
   linux:
     needs: [what, updater-cross]
-    if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && needs.what.result == 'success' && needs.what.outputs.linux == 'yes' && (needs.updater-cross.result == 'success' || (needs.updater-cross.result == 'skipped' && needs.what.outputs.updater_ready == 'true')) }}
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
@@ -401,7 +401,7 @@ jobs:
   # for every push to main and every run by hand, beta.sh never asked for it, and waiting for it was ~20 s of the ios
   # job's start, 44411432671.)
   ios-shell:
-    if: github.repository_owner == 'AFK-surf' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -434,7 +434,7 @@ jobs:
   # GitHub's xcode-27 image has Xcode 27.1 beside its default 27.0 (2026-10-23); the SDK is checked, not trusted.
   ios:
     needs: [what, ios-shell]
-    if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && needs.ios-shell.result == 'success' && needs.what.outputs.ios == 'yes' && needs.ios-shell.outputs.have == 'yes' }}
+    if: ${{ false }}
     runs-on: xcode-27
     timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
     env:
@@ -662,7 +662,7 @@ jobs:
     if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && needs.what.result == 'success' && needs.what.outputs.win == 'yes' && (needs.updater-cross.result == 'success' || (needs.updater-cross.result == 'skipped' && needs.what.outputs.updater_ready == 'true')) }}
     runs-on: windows-2025
     environment: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'production' || '' }}
-    timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
+    timeout-minutes: ${{ github.event_name == 'push' && 25 || 25 }}
     defaults:
       run:
         shell: bash
@@ -677,7 +677,7 @@ jobs:
       # (when the job is cut, as the Linux and iOS jobs say it: the installer's put gives its deltas only what leaves it
       # time to go out, pion/app/scripts/beta.sh deltas_deadline; less 8 s for "Set up job" and Git Bash's start)
       - name: The job's end
-        run: echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 8 ))" >> "$GITHUB_ENV"
+        run: echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 25 || 25 }} * 60 - 8 ))" >> "$GITHUB_ENV"
       # Defender's real-time scan kept off what the job writes and runs (each new file and each program's first start was
       # scanned), with ~/.cache for pionc's git checkouts and CAS; VS_LLVM_DIR for Visual Studio's clang below
       - shell: pwsh
@@ -854,6 +854,45 @@ jobs:
           bash pion/app/scripts/win.sh put
           # the installer (pion/app/windows/setup.c) made of the app as built (out/setup, made anew), its raw form beside it
           MBUI_SETUP_RAW="$PWD/pion/app/out/setup/stillfail-setup-0.1.$(git rev-list --count HEAD).exe.raw" bash pion/app/scripts/win.sh setup
+      - name: PROBE the Pion core's start, symbolized
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $out = "$env:RUNNER_TEMP\out"; New-Item -ItemType Directory -Force $out | Out-Null
+          $dir = "$env:GITHUB_WORKSPACE\pion\app\out\pion-ui\windows"
+          Get-ChildItem $dir | Format-Table Name, Length | Out-String | Set-Content "$out\files.txt"
+          Copy-Item "$dir\stillfail.exe.map" "$out\" -ErrorAction SilentlyContinue
+          $exp = (& llvm-readobj --coff-exports "$dir\stillfail.exe" | Out-String)
+          $cdb = (Get-ChildItem -Recurse 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64' -Filter cdb.exe | Select-Object -First 1).FullName
+          $cmd = 'sxe -c "r; .echo ==STACK==; kv 100; .echo ==THREADS==; ~*kv 80; q" av; sxi ld; g'
+          foreach ($mode in @('env-pion', 'file-pion', 'trial-pion')) {
+            Get-ChildItem "$env:APPDATA" -Directory | ForEach-Object { Remove-Item -Recurse -Force "$($_.FullName)\core\core_mode" -ErrorAction SilentlyContinue }
+            $env:STILLFAIL_CORE_RUNTIME = ''; $env:STILLFAIL_UPDATER_NONCE = ''; $env:STILLFAIL_UPDATER_BUILD = ''; $env:STILLFAIL_UPDATER_STATE_DIR = ''
+            if ($mode -eq 'env-pion') { $env:STILLFAIL_CORE_RUNTIME = 'pion' }
+            if ($mode -ne 'env-pion') {
+              foreach ($d in (Get-ChildItem "$env:APPDATA" -Directory)) { if (Test-Path "$($d.FullName)\core") { Set-Content -NoNewline -Encoding ascii -Path "$($d.FullName)\core\core_mode" -Value "want=pion`n" } }
+            }
+            if ($mode -eq 'trial-pion') { $env:STILLFAIL_UPDATER_NONCE = 'abc'; $env:STILLFAIL_UPDATER_BUILD = '99999'; $env:STILLFAIL_UPDATER_STATE_DIR = "$env:RUNNER_TEMP\ustate"; New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\ustate" | Out-Null }
+            $j = Start-Job -ScriptBlock { param($c, $e, $k, $wd) Set-Location $wd; & $c -G -o -c $k $e 2>&1 } -ArgumentList $cdb, "$dir\stillfail.exe", $cmd, $dir
+            Wait-Job $j -Timeout 60 | Out-Null
+            Get-Process | Where-Object { $_.Name -like 'stillfail*' -or $_.Name -eq 'cdb' } | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+            Receive-Job $j | Out-String -Width 400 | Set-Content "$out\$mode.txt"
+            "===== core_mode files" | Add-Content "$out\$mode.txt"
+            Get-ChildItem "$env:APPDATA" -Recurse -Filter core_mode -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName; Get-Content $_.FullName } | Add-Content "$out\$mode.txt"
+          }
+          $exp | Set-Content "$out\exports.txt"
+      - name: PROBE symbolize and publish
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/out"
+          rva=$(grep -B1 -A3 'mb_host_app_calls' exports.txt | grep -i 'RVA' | head -1 | grep -o '0x[0-9A-Fa-f]*' | head -1)
+          echo "mb_host_app_calls RVA=$rva" > symbolized.txt
+          for m in env-pion file-pion trial-pion; do [ -f $m.txt ] && { echo "######## $m" >> symbolized.txt; python "$GITHUB_WORKSPACE/probe-symbolize.py" stillfail.exe.map $m.txt "${rva:-0x0}" >> symbolized.txt 2>&1; }; done
+          rm -f stillfail.exe.map.gz; gzip -k stillfail.exe.map 2>/dev/null; rm -f stillfail.exe.map
+          git init -q && git add -A && git -c user.name=probe -c user.email=probe@example.com commit -q -m out
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/AFK-surf/monoid.git" HEAD:refs/heads/tmp/win-sym-probe-out
       # (main's push: the installer signed and its raw form made while the checks below run: beta.sh win reads out/setup's
       # installer, copies it and writes only its own folders (MBUI_CACHE's); its put is started only once they passed)
       - name: The Windows app's installer signed, started
@@ -983,7 +1022,7 @@ jobs:
   # /releases/latest/win-arm64-mbui).
   windows-arm64:
     needs: [what, updater-cross]
-    if: ${{ !cancelled() && github.repository_owner == 'AFK-surf' && needs.what.result == 'success' && needs.what.outputs.win_arm64 == 'yes' && (needs.updater-cross.result == 'success' || (needs.updater-cross.result == 'skipped' && needs.what.outputs.updater_ready == 'true')) }}
+    if: ${{ false }}
     runs-on: windows-2025
     environment: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'production' || '' }}
     timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
