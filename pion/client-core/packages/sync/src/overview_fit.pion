@@ -544,19 +544,11 @@ pub fn ClientCore::new_chat_read(self : ClientCore, ws : String, station : Strin
   }
 }
 
-/// Raw persisted overview for `station`, cached in memory within an active read scope and, while its row reads the
-/// same, across them (`kept`). What it answers is shared by every reader and never written: each that changes it makes
-/// its own (`cj_with`, a copy of an array).
-pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> Option[base_codec::Json] {
-  self.note_overview_read(station)
-  self.sync_overview_cache()
-  if self.overview_cache.scope_depth > 0 {
-    match self.overview_cache.full.get(station) {
-      Some(cached) => return cached
-      None => ()
-    }
-  }
-  let read = store::get_station_doc(self.db, station, kind="overview")
+fn ClientCore::overview_from_read(
+  self : ClientCore,
+  station : String,
+  read : sql::SqlResult[Option[store::StationDocRow]],
+) -> Option[base_codec::Json] {
   // (the row as parsed: what it was kept as where it reads the same, else parsed now and kept)
   let raw = match read {
     sql::SqlResult::Ok(Some(row)) if self.overview_cache.kept_same(self.db.id, station, row.json) => self.overview_cache.kept_doc(station)
@@ -580,12 +572,56 @@ pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> O
     }
   }
   // (`kept` holds only the row as parsed: what is shown over it is put on `raw` from here on)
-  let shown = match raw {
+  match raw {
     Some(base_codec::Json::Obj(fs)) =>
     // (its readings held over it, `overview_readings.pion`)
     Some(base_codec::json_obj(overview_with_readings(fs, self.overview_readings.of(self.db.id, station))))
     other => other
   }
+}
+
+/// Preload all persisted overviews of workspace `ws` into the active read scope in one range query.
+fn ClientCore::preload_workspace_overviews(
+  self : ClientCore,
+  ws : String,
+  infos : Array[present::StationInfo],
+) -> Unit {
+  self.sync_overview_cache()
+  if self.overview_cache.scope_depth == 0 || ws.length() == 0 {
+    return
+  }
+  let rows = match store::list_workspace_station_docs(self.db, ws, kind="overview") {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(_) => return
+  }
+  for row in rows {
+    if self.overview_cache.full.get(row.address).is_none() {
+      let shown = self.overview_from_read(row.address, sql::SqlResult::Ok(Some(row)))
+      self.overview_cache.full.set(row.address, shown)
+    }
+  }
+  let prefix = ws + "/"
+  for s in infos {
+    if s.address.starts_with(prefix) && self.overview_cache.full.get(s.address).is_none() {
+      let shown = self.overview_from_read(s.address, sql::SqlResult::Ok(None))
+      self.overview_cache.full.set(s.address, shown)
+    }
+  }
+}
+
+/// Raw persisted overview for `station`, cached in memory within an active read scope and, while its row reads the
+/// same, across them (`kept`). What it answers is shared by every reader and never written: each that changes it makes
+/// its own (`cj_with`, a copy of an array).
+pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> Option[base_codec::Json] {
+  self.note_overview_read(station)
+  self.sync_overview_cache()
+  if self.overview_cache.scope_depth > 0 {
+    match self.overview_cache.full.get(station) {
+      Some(cached) => return cached
+      None => ()
+    }
+  }
+  let shown = self.overview_from_read(station, store::get_station_doc(self.db, station, kind="overview"))
   if self.overview_cache.scope_depth > 0 {
     self.overview_cache.full.set(station, shown)
   }
