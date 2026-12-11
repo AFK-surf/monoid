@@ -578,6 +578,89 @@ test("bringing a conversation refuses when the destination brain is too deep to 
   assert.equal(readFileSync(join(cli("P2"), "brain", id, "new.md"), "utf8"), "new plan", "source brain untouched");
 });
 
+test("bringing a conversation atomically replaces the destination brain even when an unwritable non-empty subdirectory lives inside it, keeping scratch and never half-deleting", { skip: (process.platform === "win32" || process.getuid?.() === 0) && "non-root POSIX directory permissions required" }, async () => {
+  const station = mkdtempSync(join(data, "bring-locked-subdir-"));
+  const homes = join(station, "homes");
+  const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+  const id = "conv-locked-subdir";
+  const put = (name: string, rel: string, text: string, at: number) => {
+    const path = join(cli(name), rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    utimesSync(path, at, at);
+  };
+  put("P1", `conversations/${id}.db`, "old db", 1_700_000_000);
+  put("P1", `annotations/${id}.pbtxt`, "old ann", 1_700_000_000);
+  put("P1", `brain/${id}/plan.md`, "old plan", 1_700_000_000);
+  put("P1", `brain/${id}/scratch/note.md`, "mine", 1_700_000_000);
+  put("P1", `brain/${id}/locked/file.txt`, "locked file", 1_700_000_000);
+  const lockedDir = join(cli("P1"), "brain", id, "locked");
+  put("P2", `conversations/${id}.db`, "new db", 1_700_000_100);
+  put("P2", `annotations/${id}.pbtxt`, "new ann", 1_700_000_100);
+  put("P2", `brain/${id}/new.md`, "new plan", 1_700_000_100);
+  chmodSync(lockedDir, 0o555);
+  try {
+    assert.equal(await agyBringIn(join(homes, "P1"), id, station), "P2");
+    assert.equal(readFileSync(join(cli("P1"), "conversations", `${id}.db`), "utf8"), "new db", "P1 db updated");
+    assert.equal(readFileSync(join(cli("P1"), "annotations", `${id}.pbtxt`), "utf8"), "new ann", "P1 annotations updated");
+    assert.equal(readFileSync(join(cli("P1"), "brain", id, "new.md"), "utf8"), "new plan", "P1 brain updated");
+    assert.equal(readFileSync(join(cli("P1"), "brain", id, "scratch", "note.md"), "utf8"), "mine", "P1 scratch preserved");
+    assert.ok(!readdirSync(join(cli("P1"), "conversations")).some((name) => name.includes(".bringing")), "no .bringing left beside db");
+    assert.ok(!readdirSync(join(cli("P1"), "annotations")).some((name) => name.includes(".bringing")), "no .bringing left beside annotations");
+    assert.ok(!readdirSync(join(cli("P1"), "brain")).some((name) => name.includes(".bringing")), "no .bringing left beside brain");
+  } finally {
+    const brainRoot = join(cli("P1"), "brain");
+    if (existsSync(brainRoot)) {
+      for (const entry of readdirSync(brainRoot)) {
+        const candidate = join(brainRoot, entry, "locked");
+        if (existsSync(candidate)) chmodSync(candidate, 0o700);
+      }
+    }
+  }
+});
+
+test("bringing a conversation rolls back completely when moving scratch out of an unwritable destination brain fails, leaving destination and source intact with no .bringing or .replacing leftovers", { skip: (process.platform === "win32" || process.getuid?.() === 0) && "non-root POSIX directory permissions required" }, async () => {
+  const station = mkdtempSync(join(data, "bring-locked-brain-"));
+  const homes = join(station, "homes");
+  const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+  const id = "conv-locked-brain";
+  const put = (name: string, rel: string, text: string, at: number) => {
+    const path = join(cli(name), rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    utimesSync(path, at, at);
+  };
+  put("P1", `conversations/${id}.db`, "old db", 1_700_000_000);
+  put("P1", `annotations/${id}.pbtxt`, "old ann", 1_700_000_000);
+  put("P1", `brain/${id}/plan.md`, "old plan", 1_700_000_000);
+  put("P1", `brain/${id}/scratch/note.md`, "mine", 1_700_000_000);
+  put("P2", `conversations/${id}.db`, "new db", 1_700_000_100);
+  put("P2", `annotations/${id}.pbtxt`, "new ann", 1_700_000_100);
+  put("P2", `brain/${id}/new.md`, "new plan", 1_700_000_100);
+  const brainDir = join(cli("P1"), "brain", id);
+  chmodSync(brainDir, 0o555);
+  try {
+    await assert.rejects(agyBringIn(join(homes, "P1"), id, station), /EACCES|EPERM|permission/i);
+    assert.equal(readFileSync(join(cli("P1"), "brain", id, "plan.md"), "utf8"), "old plan", "P1 plan.md intact");
+    assert.equal(readFileSync(join(cli("P1"), "brain", id, "scratch", "note.md"), "utf8"), "mine", "P1 scratch intact");
+    assert.equal(readFileSync(join(cli("P1"), "conversations", `${id}.db`), "utf8"), "old db", "P1 db intact");
+    assert.equal(readFileSync(join(cli("P1"), "annotations", `${id}.pbtxt`), "utf8"), "old ann", "P1 annotations intact");
+    assert.deepEqual(readdirSync(join(cli("P1"), "conversations")), [`${id}.db`], "no .bringing left beside db");
+    assert.deepEqual(readdirSync(join(cli("P1"), "annotations")), [`${id}.pbtxt`], "no .bringing left beside annotations");
+    assert.deepEqual(readdirSync(join(cli("P1"), "brain")), [id], "no .bringing or .replacing left beside brain");
+    assert.equal(readFileSync(join(cli("P2"), "conversations", `${id}.db`), "utf8"), "new db", "P2 db intact");
+    assert.equal(readFileSync(join(cli("P2"), "annotations", `${id}.pbtxt`), "utf8"), "new ann", "P2 annotations intact");
+    assert.equal(readFileSync(join(cli("P2"), "brain", id, "new.md"), "utf8"), "new plan", "P2 brain intact");
+  } finally {
+    const brainRoot = join(cli("P1"), "brain");
+    if (existsSync(brainRoot)) {
+      for (const entry of readdirSync(brainRoot)) {
+        chmodSync(join(brainRoot, entry), 0o700);
+      }
+    }
+  }
+});
+
 test("bringing a conversation for the first time refuses when the destination brain parent directory is a symlink to an outside directory, creating no conversations directory or .bringing files", { skip: process.platform === "win32" && "links need privileges on Windows" }, async () => {
   const station = mkdtempSync(join(data, "bring-parent-symlink-"));
   const homes = join(station, "homes");

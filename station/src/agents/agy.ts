@@ -266,22 +266,30 @@ async function bringIn(home: string, id: string, realHomes: string | null, seams
   // since have been taken back older; and then what is brought does not go from where it came either, so that neither
   // home's scratch is lost)
   const scratchHere = brainSt !== null && !brainSt.isSymbolicLink() && brainSt.isDirectory() && (await lstat(here.scratch).then((s) => !s.isSymbolicLink(), () => false));
-  // (the brain first, on the home's file system alone, and nothing else replaced where any of it stayed: a file system
-  // mounted in it since it was looked at)
-  const left = async () => (scratchHere ? (await readdir(here.brain).catch(() => [] as string[])).some((name) => name !== AGY_SCRATCH) : await lstat(here.brain).then(() => true, () => false));
-  if (scratchHere) {
-    for (const name of await readdir(here.brain)) if (name !== AGY_SCRATCH) await agyRemoveOneFs(join(here.brain, name), homeDev);
-  } else await agyRemoveOneFs(here.brain, homeDev);
-  if (await left()) {
+  // (swap the old brain aside atomically before publishing the new one, rolling back on any failure so the destination
+  // brain is never half-deleted; reclaim the old brain best-effort on the home's file system after publish succeeds)
+  const brainOld = `${here.brain}.${process.pid}.${n}.replacing`;
+  let movedOld = false;
+  let movedScratch = false;
+  try {
+    if (brainSt !== null) {
+      await rename(here.brain, brainOld);
+      movedOld = true;
+    }
+    if (scratchHere) {
+      if (!(await there(brainBringing))) await mkdir(brainBringing, { recursive: true });
+      await agyRemoveOneFs(join(brainBringing, AGY_SCRATCH), homeDev);
+      await rename(join(brainOld, AGY_SCRATCH), join(brainBringing, AGY_SCRATCH));
+      movedScratch = true;
+      await rename(brainBringing, here.brain);
+    } else if (await there(brainBringing)) {
+      await rename(brainBringing, here.brain);
+    }
+  } catch (error) {
+    if (movedScratch) await rename(join(brainBringing, AGY_SCRATCH), join(brainOld, AGY_SCRATCH)).catch(() => {});
+    if (movedOld) await rename(brainOld, here.brain).catch(() => {});
     await dropBringing();
-    log.warn("agy", "a conversation was not brought in: its brain here could not be removed whole", { id, from: best.name, to: home });
-    throw new Error(`Antigravity conversation ${id} brain in ${home} could not be removed whole on its own file system; nothing else was replaced`);
-  }
-  if (!scratchHere) {
-    if (await there(brainBringing)) await rename(brainBringing, here.brain);
-  } else {
-    for (const name of await readdir(brainBringing).catch(() => [] as string[])) if (name !== AGY_SCRATCH) await rename(join(brainBringing, name), join(here.brain, name));
-    await agyRemoveOneFs(brainBringing, homeDev);
+    throw error;
   }
   await rm(here.annotations, { force: true });
   if (await there(annotationsBringing)) await rename(annotationsBringing, here.annotations);
@@ -291,6 +299,12 @@ async function bringIn(home: string, id: string, realHomes: string | null, seams
   await rename(dbBringing, db);
   if (fromWal !== null) await rename(walBringing, wal);
   if (fromJournal !== null) await rename(journalBringing, journal);
+  if (movedOld) {
+    await agyRemoveOneFs(brainOld, homeDev).catch(() => 0);
+    if (await lstat(brainOld).then(() => true, () => false)) {
+      log.warn("agy", "old brain left behind after bringing in a conversation", { id, from: best.name, to: home, path: brainOld });
+    }
+  }
   const brainSteady = keptBefore !== null && !scratchHere;
   log.info("agy", "a conversation brought into the profile's CLI from another home of the station", { id, from: best.name, to: home });
   // What was brought goes from where it came, where that is a home of the station's own, once nothing there wrote it as
