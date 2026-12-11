@@ -133,6 +133,10 @@ export class PcmChunker {
     this.#out = out;
   }
 
+  reset(): void {
+    this.#n = 0;
+  }
+
   push(samples: Float32Array): void {
     for (let i = 0; i < samples.length; i++) {
       const s = samples[i]!;
@@ -187,7 +191,7 @@ export type Reach = {
 export class ScreenPeripherals {
   readonly views = new ScreenViews();
   #next = PERIPHERAL_FIRST;
-  /// The microphone open for one view and one recording.
+  /// The microphone open for a view, with the buffer for its current recording.
   #mic: MicOpen | null = null;
   #padsSent = new Map<number, { view: string; input: string; at: number }>();
   #padLoop = 0;
@@ -236,9 +240,12 @@ export class ScreenPeripherals {
   sync(): void {
     this.#listen();
     const mic = this.views.micFor();
-    // A recorder can change while the screen still reports an active microphone.
-    if (this.#mic && (!mic || this.#mic.view !== mic.view || this.#mic.epoch !== mic.epoch)) this.#micOff();
+    if (this.#mic && (!mic || this.#mic.view !== mic.view)) this.#micOff();
     if (mic && !this.#mic) this.#micOn(mic.view, mic.epoch);
+    else if (mic && this.#mic && this.#mic.epoch !== mic.epoch) {
+      this.#mic.chunker.reset();
+      this.#mic.epoch = mic.epoch;
+    }
     // the pointer: let go of where the view it was held for no longer holds it
     if (this.#locked !== null && !this.views.wantsPointerLock(this.#locked)) this.#unlockPointer();
     this.#keys();
@@ -250,13 +257,13 @@ export class ScreenPeripherals {
   #micOn(view: string, epoch: number): void {
     const md = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
     if (!md?.getUserMedia) return;
-    const open: MicOpen = { stream: null, ctx: null, view, epoch, gone: false };
-    this.#mic = open;
     const chunker = new PcmChunker((pcm) => {
       const now = this.views.micFor();
-      if (open.gone || now?.view !== view || now.epoch !== epoch) return;
-      this.#call("screen.mic", { view, epoch }, pcm);
+      if (open.gone || now?.view !== view || now.epoch !== open.epoch) return;
+      this.#call("screen.mic", { view, epoch: open.epoch }, pcm);
     });
+    const open: MicOpen = { stream: null, ctx: null, view, epoch, gone: false, chunker };
+    this.#mic = open;
     void md.getUserMedia({ audio: { sampleRate: MIC_RATE, channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }).then(async (stream) => {
       open.stream = stream;
       // (let go of meanwhile: closed as it came)
@@ -450,7 +457,7 @@ export class ScreenPeripherals {
 }
 
 /// The microphone open (or on its way) for a view's recording.
-type MicOpen = { stream: MediaStream | null; ctx: AudioContext | null; view: string; epoch: number; gone: boolean };
+type MicOpen = { stream: MediaStream | null; ctx: AudioContext | null; view: string; epoch: number; gone: boolean; chunker: PcmChunker };
 
 /// The controllers connected now.
 function padsNow(): PadRead[] {

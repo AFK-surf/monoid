@@ -101,13 +101,12 @@ test("the microphone's samples go as 20 ms packets of 48 kHz mono s16le, clipped
   assert.equal(resample(new Float32Array(441), 44_100).length, 480);
 });
 
-test("an active microphone epoch change drops the earlier recording's buffered and late samples", async (t) => {
+test("an active microphone epoch change drops the partial packet and sends new samples without waiting", async (t) => {
   type Processor = { connect(): void; onaudioprocess?: (e: { inputBuffer: { getChannelData(): Float32Array } }) => void };
-  const processors: Processor[] = [];
-  let stopped = 0;
+  let processor: Processor | undefined;
   const globals = {
     navigator: {
-      mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => { stopped++; } }] }) },
+      mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) },
     },
     AudioContext: class {
       sampleRate = 48_000;
@@ -116,8 +115,7 @@ test("an active microphone epoch change drops the earlier recording's buffered a
         return { connect: (node: { connect(): void }) => node };
       }
       createScriptProcessor() {
-        const processor = { connect: () => undefined };
-        processors.push(processor);
+        processor = { connect: () => undefined };
         return processor;
       }
       async close() {}
@@ -134,26 +132,24 @@ test("an active microphone epoch change drops the earlier recording's buffered a
   const packets: { withBytes: { params: { epoch: number } }; bytes: Uint8Array }[] = [];
   const page = new ScreenPeripherals({ post: (m) => packets.push(m as typeof packets[number]), canvas: () => null });
   const say = (epoch: number) => page.fromCore({ id: 7, value: { state: { phase: "live", control: true, mic: mic(true, epoch) } } });
-  const audio = (processor: number, length: number, sample: number) => {
+  const audio = (length: number, sample: number) => {
     const samples = new Float32Array(length).fill(sample);
-    processors[processor]!.onaudioprocess!({ inputBuffer: { getChannelData: () => samples } });
+    processor!.onaudioprocess!({ inputBuffer: { getChannelData: () => samples } });
   };
   opened(page.views);
   page.fromApp({ id: 8, call: "screen.micOn", params: { view: "mbui-1", on: true } });
   say(3);
   await Promise.resolve();
-  audio(0, MIC_SAMPLES - 1, 0.5);
+  audio(MIC_SAMPLES - 1, 0.5);
   assert.equal(packets.length, 0);
   say(4);
-  await Promise.resolve();
-
-  audio(0, MIC_SAMPLES, 0.5);
-  assert.equal(packets.length, 0, "a late callback from the previous epoch must not send");
-  assert.equal(stopped, 1);
-  audio(1, MIC_SAMPLES, -0.5);
+  audio(1, -0.5);
+  assert.equal(packets.length, 0, "samples from the previous epoch must not complete this packet");
+  audio(MIC_SAMPLES - 1, -0.25);
   assert.deepEqual(packets.map((p) => p.withBytes.params.epoch), [4]);
   const pcm = new DataView(packets[0]!.bytes.buffer);
-  for (let at = 0; at < pcm.byteLength; at += 2) assert.equal(pcm.getInt16(at, true), -0x4000);
+  assert.equal(pcm.getInt16(0, true), -0x4000, "the first sample after the change is kept");
+  for (let at = 2; at < pcm.byteLength; at += 2) assert.equal(pcm.getInt16(at, true), -0x2000);
   page.stop();
 });
 
