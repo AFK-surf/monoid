@@ -170,5 +170,11 @@ fn ClientCore::refresh_forgotten_stations(self : ClientCore, stations : Array[St
     address != "" && stations.contains(self.membership.canonicalize(address, fallback_ws=self.workspace))
   }
   self.router.invalidate_kept_where(affected)
+  // (a new chat's page kept of the workspace, which lists every station of it: `cc_new_chat_retained.pion`)
+  let wss : Array[String] = []
+  for st in stations {
+    wss.push(choose_scope_of(self.membership.canonicalize(st, fallback_ws=self.workspace)))
+  }
+  self.router.forget_retained_where(fn(t : protocol::Topic) -> Bool { wss.contains(protocol::topic_workspace(t).unwrap_or(self.workspace)) })
   self.push_subs_where(affected)
 }
