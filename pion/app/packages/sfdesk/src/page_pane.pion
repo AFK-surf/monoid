@@ -347,7 +347,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     sfbase::Page::Archived => made("archived", fn(a, _core, _here, _stint, _frame, _width) { archive_main_node(a) })
     .Setting(.Archive) =>
     made("archive", fn(a, core, here, _stint, frame, width) {
-      sfpages::archive_node(a, core, here, on_back=core.pop, frame=frame, width=width, tips=tips)
+      sfpages::archive_node(a, src, core, here, on_back=core.pop, frame=frame, width=width, tips=tips)
     })
     .Setting(.Archiving) =>
     // (its pictures asked for again each time it is come back to, not each frame it stays: nav_flat_view's stint)

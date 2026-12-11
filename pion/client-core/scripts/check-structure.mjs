@@ -921,7 +921,7 @@ function checkWriteClasses(classes, names, putOps, todoMost = TODO_MOST) {
 // (what the core answers on the device with no station or cloud asked: `local`, `outbox`, `carried`, a Core thread's
 // round trip a person still waits through when the core is busy); `unshown` (what could be shown at once).
 const HOLDS_ON = { server: "server", local: "device", outbox: "device", carried: "device" };
-const HOLDS_MOST = { server: 130, excepted: 3, device: 45, unshown: 5 };
+const HOLDS_MOST = { server: 158, excepted: 3, device: 45, unshown: 16 };
 const WAITS_FILE = "answer-waits.json";
 // A callback that reads nothing of its answer.
 const UNREAD_CB = /^(?:(?:sfbase::)?answer_unread|fn\s*\([^()]*\)\s*\{\s*\})$/;
@@ -954,6 +954,9 @@ function waitSites(files, read) {
       const open = m.index + m[0].length - 1;
       const args = callArgs(text, code, open);
       const named = (k) => args.some((a) => new RegExp(`^${k}\\s*=`).test(a));
+      // (a named argument's value as written; `worded`: given words, not `""`)
+      const arg = (k) => args.find((a) => new RegExp(`^${k}\\s*=`).test(a))?.replace(/^\w+\s*=\s*/, "");
+      const worded = (k) => arg(k) !== undefined && arg(k) !== '""';
       let name;
       let waits;
       let cb = "";
@@ -969,12 +972,14 @@ function waitSites(files, read) {
         cb = args.find((a) => /^on_done\s*=/.test(a)) ?? "";
       } else if (m[3] === "settings::act" || (!m[3] && rel.startsWith("settings/"))) {
         name = args[2];
-        waits = named("then") || named("done");
-        cb = args.find((a) => /^(then|done)\s*=/.test(a)) ?? "";
+        // (`done` worded: its words and haptic come only once it went through, read with `then` whatever their order)
+        waits = arg("then") !== undefined || worded("done");
+        cb = [arg("then"), worded("done") ? arg("done") : undefined].filter((a) => a !== undefined).join(" ; ");
       } else if (m[3] === "sfbase::act" || (!m[3] && rel.startsWith("sfbase/"))) {
         name = args[3];
-        waits = named("ok") || ((named("done") || named("done_run")) && !args.some((a) => /^at_once\s*=\s*true$/.test(a)));
-        cb = args.find((a) => /^(ok|done|done_run)\s*=/.test(a)) ?? "";
+        const later = !args.some((a) => /^at_once\s*=\s*true$/.test(a));
+        waits = arg("ok") !== undefined || (later && (worded("done") || arg("done_run") !== undefined));
+        cb = [arg("ok"), later && worded("done") ? arg("done") : undefined, later ? arg("done_run") : undefined].filter((a) => a !== undefined).join(" ; ");
       } else continue;
       if (!waits || name === undefined) continue;
       const fn = [...code.slice(0, m.index).matchAll(/^(?:pub\s+)?fn\s+(?:\w+::)?(\w+)/gm)].pop()?.[1] ?? "";
@@ -1306,6 +1311,18 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkWaits(good8c, wsites3, wcls, { server: 0, excepted: 0, device: 0, unshown: 0 }).errors.length === 0, "rule 8: a `settings::act` given `done` alone, said, passes: " + checkWaits(good8c, wsites3, wcls, { server: 0, excepted: 0, device: 0, unshown: 0 }).errors.join());
   const { ["p/src/c.pion go s.do"]: _d, ...doneUnsaid } = good8c;
   assert(checkWaits(doneUnsaid, wsites3, wcls, { server: 0, excepted: 0, device: 0, unshown: 0 }).errors.join().includes("p/src/c.pion go s.do"), "rule 8: a `settings::act` given `done` alone, said nowhere, fails");
+  // (`then` and `done` read together whatever their order: a worded `done` is never read as nothing; `done=""` is none)
+  const app4 = {
+    "p/src/e.pion": 'fn go(core : Core) -> Unit {\n  settings::act(core, "x", "s.do", p, then=fn(_) { }, done="ok")\n}\n',
+    "p/src/f.pion": 'fn go(core : Core) -> Unit {\n  settings::act(core, "x", "s.do", p, done="ok", then=fn(_) { })\n}\n',
+    "p/src/g.pion": 'fn go(core : Core) -> Unit {\n  settings::act(core, "x", "s.do", p, done="", then=fn(_) { })\n}\n',
+  };
+  const wsites4 = waitSites(Object.keys(app4), (rel) => app4[rel]);
+  const zero = { server: 0, excepted: 0, device: 0, unshown: 0 };
+  const noneOf = (k) => ({ [k]: { wait: "none", why: "nothing" } });
+  const swapped = ["p/src/e.pion go s.do", "p/src/f.pion go s.do"].map((k) => checkWaits(noneOf(k), wsites4.filter((x) => x.key === k), wcls, zero).errors.join());
+  assert(swapped.every((e) => e.includes("not one seen to read nothing")), "rule 8: `settings::act` given a worded `done` is never `none`, in either order: " + swapped.join(" | "));
+  assert(checkWaits(noneOf("p/src/g.pion go s.do"), wsites4.filter((x) => x.key === "p/src/g.pion go s.do"), wcls, zero).errors.length === 0, "rule 8: `settings::act` given `done=\"\"` and an empty `then` reads nothing of its answer");
   const app2 = {
     "p/src/b.pion": 'fn go(src : Source, done : (R) -> Unit) -> Unit {\n  (src.call)("w.put", p, done)\n  (src.call_bytes)("w.put", p, b, sfbase::answer_unread)\n  (src.call_bytes)("w.put", p, b)\n  (src.call)("l.set", p, fn(_) { })\n  (src.call)("l.set", p, fn(r) { kept.set(r) })\n}\n',
   };
