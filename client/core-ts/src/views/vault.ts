@@ -946,7 +946,7 @@ export const memberNotInLock = (e: CoreError): boolean =>
 /// The station refused a vault's key because the device it names, or the signer, is not in the lock.
 export const rootMissingRefusal = (e: CoreError): boolean =>
   e.code === "vault_invalid" && (e.coded !== undefined
-    ? (e.coded.key === "station.refused.vault.keyDeviceGone" || e.coded.key === "station.refused.vault.signerGone")
+    ? ["station.refused.vault.keyDeviceGone", "station.refused.vault.signerGone", "station.refused.vault.personalKeyDeviceGone", "station.refused.vault.personalSignerGone"].includes(e.coded.key)
     : (e.message.includes("not an app device in the lock") || e.message.includes("signed by one of its owner's devices in the lock")));
 
 const EMPTY: Held = { vaults: {}, at: {}, boxes: {}, requests: {}, asked: {}, refused: {}, on: {}, keeps: [], plain: {}, plainOn: [], uses: {}, hidden: {} };
@@ -962,6 +962,15 @@ const isLockTrustRefusal = (e: CoreError): boolean =>
 /// (`vault_invalid`, `vault_not_owner`, etc.): the device keeps what it signed locally and spreads it once a station can.
 const localFallback = (e: CoreError) =>
   e.status === undefined || e.status >= 500 || e.status === 408 || e.status === 429 || e.status === 404 || e.code === "vault_needs_lock" || e.code === "vault_handover";
+
+/// A station's definite refusal of what this device signed, by its rules or lock: said again however often it is sent,
+/// never one that failed on the way, a station busy or one from before (`localFallback`). What every station asked
+/// refused so is not kept here to bring later (FB-147: a box certificate kept that every station refused showed this
+/// device set up, and its 保存 refused as a device not on the lock). Not a receipt of another certificate
+/// (`vault_box_unconfirmed`: the station took one; kept here to bring again). By its code alone, as the Pion core reads
+/// it (`vault_rule_refused`).
+const RULE_REFUSED = ["vault_invalid", "lock_unconfirmed", "vault_not_device", "vault_not_admin"];
+export const ruleRefused = (e: CoreError): boolean => RULE_REFUSED.includes(e.code);
 
 function held(inner: Inner, ws: string): Held {
   const h = inner.data.record("vault", ws);
@@ -7155,7 +7164,16 @@ export class Vaults {
           TAG.box,
           signer,
         );
-        stations = yield* self.#publish(myCert);
+        const published = yield* Effect.result(self.#publish(myCert));
+        if (published._tag === "Failure") {
+          // (refused by the stations' rules or lock: no vault made, so words made for one now are let go of; a TOFU
+          // WAL's are kept for its retry)
+          if (sameWsWal === null && generatedRecoveryPub !== null && localRecoverySlot !== undefined && inner.host.secureDelete) {
+            yield* Effect.ignore(inner.host.secureDelete(localRecoverySlot));
+          }
+          return yield* Effect.fail(published.failure);
+        }
+        stations = published.success;
         const walRoot = sameWsWal?.root;
         if (sameWsWal !== null && sub !== null) {
           // Guard against concurrent `forget()` / root replacement retiring this WAL during `#publish(myCert)`.
@@ -7239,7 +7257,9 @@ export class Vaults {
               && localRecoverySlot !== undefined
               && !safeMode(inner, self.ws)
               && sub !== null;
-            made = yield* Effect.orElseSucceed(
+            // (not made where the stations are not reached or the person's vault is there already: what follows sees
+            // to it; refused by their rules or lock, that refusal, never a setup said done with no vault)
+            made = yield* Effect.catch(
               Effect.map(
                 self.create(
                   t("core-misc.vault.personal"),
@@ -7268,7 +7288,13 @@ export class Vaults {
                 ),
                 (m) => (m as { id: string }).id,
               ),
-              () => null,
+              (e) => Effect.gen(function* () {
+                if (!ruleRefused(e)) return null;
+                if (!nonTofuStagedKeep && localRecoverySlot !== undefined && inner.host.secureDelete) {
+                  yield* Effect.ignore(inner.host.secureDelete(localRecoverySlot));
+                }
+                return yield* Effect.fail(e);
+              }),
             );
           }
         }
@@ -7853,18 +7879,23 @@ export class Vaults {
     });
   }
 
-  /// This device's certificate kept here, then published to the workspace's stations (each told: the members' devices
-  /// hear of it); the stations that took it. None did (none online, none in the workspace): it is brought to each as it
-  /// is next read (`readStation`).
+  /// This device's certificate published to the workspace's stations (each told: the members' devices hear of it) and
+  /// kept here as one takes it; the stations that took it. None did (none online, none in the workspace): kept here and
+  /// brought to each as it is next read (`readStation`). None took it and one refused it by its rules or lock
+  /// (`ruleRefused`, its lock not the one this device is on): that refusal, nothing kept, so this device is never shown
+  /// set up by a certificate no station takes.
   #publish(cert: BoxCert): Effect.Effect<string[], CoreError> {
     const self = this;
     return Effect.gen(function* () {
       const inner = self.#inner;
-      change(inner, self.ws, (h) => {
+      const keepHere = () => change(inner, self.ws, (h) => {
         mergeBox(h, cert, fits(inner, self.ws));
       });
       const stations = stationsOf(inner, self.ws);
-      if (stations.length === 0) return [];
+      if (stations.length === 0) {
+        keepHere();
+        return [];
+      }
       // (done once one took it: a station gone silent is not waited on, the others still told it; lock.ts answersOf. Each
       // that takes it keeps vaults, a later one than the first too: one refused before, since updated, is no more.)
       // Verify the returned receipt when present so a legacy single-slot station that kept another member's higher-at
@@ -7882,11 +7913,18 @@ export class Vaults {
             ret.v === 1 && ret.ws === cert.ws && ret.device === cert.device && retKey === cert.sig.key
             && retAt > cert.at && ret.box === cert.box && sameRecovery && signedOk(ret as BoxCert, TAG.box);
           if (!exactEcho && !newerValid) return Effect.fail(new CoreError("vault_box_unconfirmed", "station kept a different certificate"));
+          // (kept as each takes it: one answering after the others were given up on keeps it here too)
+          keepHere();
           kept(inner, self.ws, s.id);
           return Effect.succeed(s.id);
         }),
       )), tookOrRefused);
-      return published.flatMap((r) => (r._tag === "Success" ? [r.success] : []));
+      const took = published.flatMap((r) => (r._tag === "Success" ? [r.success] : []));
+      if (took.length > 0) return took;
+      const refused = published.flatMap((r) => (r._tag === "Failure" && ruleRefused(r.failure) ? [r.failure] : []));
+      if (refused.length > 0) return yield* Effect.fail(refused[0]!);
+      keepHere();
+      return [];
     });
   }
 

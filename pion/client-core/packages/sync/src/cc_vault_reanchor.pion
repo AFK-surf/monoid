@@ -746,7 +746,7 @@ fn ClientCore::vault_reanchor_put_k(
       match p {
         Ok(committed) => self.vault_reanchored_k(r, v, key, committed, new_key, failed, item_lock, v_cap, next, k)
         Err(e) => {
-          if e.code == "vault_invalid" && (e.message.contains("not an app device in the lock") || e.message.contains("signed by one of its owner's devices in the lock") || self.said_as(e, ["station.refused.vault.keyDeviceGone", "station.refused.vault.signerGone"])) {
+          if e.code == "vault_invalid" && (e.message.contains("not an app device in the lock") || e.message.contains("signed by one of its owner's devices in the lock") || self.said_as(e, ["station.refused.vault.keyDeviceGone", "station.refused.vault.signerGone", "station.refused.vault.personalKeyDeviceGone", "station.refused.vault.personalSignerGone"])) {
             // (the station has not the root pinned yet: said once the others are gone over)
             vault_core::zero_bytes(key)
             vault_core::zero_bytes(new_key)
@@ -834,7 +834,7 @@ fn ClientCore::vault_reanchored_k(
   let cert = match r.cert { Some(c) => c; None => base_codec::json_null() }
   let fence = fn() -> Option[protocol::CoreError] { self.vault_rec_fence(r, v_cap) }
   let may = fn() -> Bool { fence().is_none() }
-  self.vault_publish_box_k(r.ws, cert, may, fn(_took : Array[String]) -> Unit {
+  self.vault_publish_box_k(r.ws, cert, may, fn(_took : Result[Array[String], protocol::CoreError]) -> Unit {
     match fence() {
       Some(e) => {
         k(Err(e))

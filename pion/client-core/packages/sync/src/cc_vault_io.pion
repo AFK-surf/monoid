@@ -81,6 +81,16 @@ fn vault_local_fallback(status : Int, code : String) -> Bool {
   status == 0 || status >= 500 || status == 408 || status == 429 || status == 404 || code == "vault_needs_lock" || code == "vault_handover"
 }
 
+/// A station's definite refusal of what this device signed, by its rules or lock (`ruleRefused`), by its code: said
+/// again however often it is sent, never one that failed on the way, a station busy or one from before, nor a receipt
+/// of another certificate (`vault_box_unconfirmed`: it took one, held here to bring again).
+fn vault_rule_refused(code : String) -> Bool {
+  match code {
+    "vault_invalid" | "lock_unconfirmed" | "vault_not_device" | "vault_not_admin" => true
+    _ => false
+  }
+}
+
 fn ClientCore::vault_station_of(self : ClientCore, address : String) -> (String, String) {
   let ws = self.membership.station_workspace(address, fallback_ws=self.workspace)
   let station = if address.length() > ws.length() { address.slice(ws.length() + 1, address.length()) } else { address }
