@@ -2247,6 +2247,8 @@ export interface PrefsView {
 	driveFavorites?: Record<string, string>;
 	/** Workspace IDs in the order chosen on this device. New memberships follow them. */
 	workspaceOrder?: string[];
+	/** Workspace IDs kept on the rail on this device, each pressed to switch to it at once; the rest are chosen from the list. */
+	workspacePinned?: string[];
 	/**
 	 * Workspace IDs shown each in a window of its own on this desktop (Open in New Window on the rail), opened
 	 * again as the app starts; one no longer a membership is left out.

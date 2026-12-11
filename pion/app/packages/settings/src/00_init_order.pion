@@ -675,9 +675,9 @@ pub let bar_size : Int = 4
 pub let all_places : Array[String] = ["chats", "attention", "files", "remote", "stations", "profiles", "connects", "usage", "archive", "vault"]
 
 // origin: more_pages.mbt:122:1:19:19
-let kept : Kept = Kept::{ chats: signals::signal(Option::None), drive: signals::signal(0.0, same=fn(a, b) { a == b }), loose: signals::signal([]), asked: signals::signal(0, same=fn(a, b) { a == b }), read: signals::signal(-1, same=fn(a, b) { a == b })}
+let kept : Kept = Kept::{ chats: signals::signal(Option::None), whole: signals::signal(Option::None), drive: signals::signal(0.0, same=fn(a, b) { a == b }), loose: signals::signal([]), asked: signals::signal(0, same=fn(a, b) { a == b }), read: signals::signal(-1, same=fn(a, b) { a == b })}
 
-// kept across runs: the last chats the core said and their sums (kept_sums)
+// kept across runs: the last chats the core said and where each is among them (kept_sums)
 let kept_sums_last : signals::Ref[Option[(Array[codec::Json], KeptSums)]] = signals::ref_new(Option::None)
 
 // origin: more_pages.mbt:230:1:24:24

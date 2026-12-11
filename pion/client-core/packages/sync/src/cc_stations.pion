@@ -803,6 +803,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.link_cards.clear_shown()
   self.workspace_marks.clear()
   self.cache_usage_requests.clear()
+  self.cache_usage_read = None
   self.chat_pages.clear()
   self.opened_kept.clear()
   self.transcripts.histories.clear()
