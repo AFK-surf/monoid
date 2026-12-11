@@ -351,7 +351,7 @@ export class ChatFindState {
     this.#gen = 0;
     this.#log = [];
     this.#kept.clear();
-    this.#keptOrder = [];
+    this.#keptOrder.length = 0;
     this.owed = false;
   }
 

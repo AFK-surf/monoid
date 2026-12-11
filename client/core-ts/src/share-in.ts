@@ -181,7 +181,17 @@ export class ShareIn implements Owner {
     if (k === undefined && isObject(keptRec) && typeof keptRec.station === "string" && typeof keptRec.id === "string") {
       k = this.#inner.views?.shareInTarget(scope, keptRec.station, keptRec.id) ?? undefined;
     }
-    const found = query.trim() === "" ? all : (this.#rows(scope, query) ?? []);
+    let found: J[];
+    if (query.trim() === "") {
+      found = all;
+    } else {
+      const qRows = this.#rows(scope, query);
+      if (qRows === null) {
+        view.loading = true;
+        return { ok: view };
+      }
+      found = qRows;
+    }
     if (k !== undefined && query.trim() !== "" && !found.some((r) => r.station === k!.station && r.id === k!.id)) {
       if (arr(refs.search({ days: [{ items: [k] }] }, query, null, null, undefined).items).length > 0) found.push(k);
     }

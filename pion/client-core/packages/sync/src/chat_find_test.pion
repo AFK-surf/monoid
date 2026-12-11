@@ -511,3 +511,42 @@ test "chat_find: shareIn shows loading during initial backfill and refreshes aut
   cf_must(pushed.contains("\"loading\":false") && pushed.contains("\"id\":\"c-"), "shareIn refreshes automatically once chat.find finishes: " + pushed)
   core.stop()
 }
+
+test "chat_find: queried shareIn shows loading when index has unrelated rows and target is not backfilled yet" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, s, "acct-find-share-in-partial-query")
+  core.set_viewer("lin@example.com", sub="s1", role="owner")
+  let _ = core.commit_cloud_me(mt_make_me("s1", "lin@example.com", [(CF_WS, "W", "owner")]), req_seq=1L)
+  let _ = store::upsert_workspace(
+    core.db,
+    CF_WS,
+    "{\"id\":\"" + CF_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"maple\",\"name\":\"Maple\",\"online\":true}]}",
+    confirmed=Some(1000L),
+  )
+  let st = CF_WS + "/maple"
+  cf_put(core, st, 1, 0)
+  cf_put(core, st, 2, 0)
+  let _ = core.db.run(
+    "UPDATE chat SET json = json_set(json, '$.title', 'Ordinary conversation') WHERE station = ? AND id = 'c-1'",
+    params=[base_codec::json_str(st)],
+  )
+  let _ = core.db.run(
+    "UPDATE chat SET json = json_set(json, '$.title', 'Unique target') WHERE station = ? AND id = 'c-2'",
+    params=[base_codec::json_str(st)],
+  )
+  let _ = cf_made(core)
+  // Keep c-1 indexed in `chat_find`, but simulate c-2 not backfilled yet.
+  let _ = core.db.exec("DELETE FROM chat_find WHERE id = 'c-2'")
+  let _ = core.db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '')", params=[base_codec::json_str(store::CHAT_FIND_FILL)])
+  core.station_searches.find_filled = false
+  core.station_searches.find_owed = false
+  let sub = "{\"id\":78,\"subscribe\":{\"topic\":\"shareIn\",\"scope\":\"" + CF_WS + "\",\"source\":\"https://example.com/a\",\"query\":\"Unique target\"}}"
+  let first = cfp_wire(core, sub)
+  cf_must(first.contains("\"loading\":true") && !first.contains("Ordinary conversation"), "queried shareIn reports loading and hides unrelated rows: " + first)
+  let _ = core.drain_pending_wire_events()
+  let _ = core.maint_run()
+  let pushed = cfp_told(core, 78).join("\n")
+  cf_must(pushed.contains("\"loading\":false") && pushed.contains("Unique target"), "queried shareIn refreshes with target once chat.find finishes: " + pushed)
+  core.stop()
+}
