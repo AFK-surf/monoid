@@ -2422,19 +2422,20 @@ jobs:
           t_p2=$(date +%s)
           echo "station-host-macos-build: phase1 build in $(( t_p2 - t_p1 ))s"
           # Phase 2: run all 6 contract/integration suites with zero compilers competing.
-          # Chain the 3 short suites alongside split host_connects (--terminal-hub-core and
-          # --terminal-hub-tail) with isolated TMPDIRs so host_connects no longer tail-drags past hub_rig/upkeep.
+          # Chain the 3 short suites + --terminal-hub-tail alongside --terminal-hub-core, hub_rig, and upkeep
+          # (7 concurrent processes at t=0 instead of 8 on 3-core macos-26) with isolated TMPDIRs so
+          # host_connects neither tail-drags past hub_rig/upkeep nor contends with the t=0 burst.
+          hc_core_tmp=$(mktemp -d "$job_tmp/hc-core-XXXXXX")
+          hc_tail_tmp=$(mktemp -d "$job_tmp/hc-tail-XXXXXX")
           (
             rc_fast=0
             "$rt_bin" || { echo "FAILED: tests/runtime"; rc_fast=1; }
             "$st_bin" || { echo "FAILED: tests/streams"; rc_fast=1; }
             "$pt_bin" --presence-tools || { echo "FAILED: host_mesh presence tools"; rc_fast=1; }
+            TMPDIR="$hc_tail_tmp" "$hc_bin" --terminal-hub-tail || { echo "FAILED: host_connects/tests (--terminal-hub-tail)"; rc_fast=1; }
             exit "$rc_fast"
           ) & p_fast=$!
-          hc_core_tmp=$(mktemp -d "$job_tmp/hc-core-XXXXXX")
-          hc_tail_tmp=$(mktemp -d "$job_tmp/hc-tail-XXXXXX")
           TMPDIR="$hc_core_tmp" "$hc_bin" --terminal-hub-core & p_hc_core=$!
-          TMPDIR="$hc_tail_tmp" "$hc_bin" --terminal-hub-tail & p_hc_tail=$!
           (
             set -o pipefail
             rc_hr=0
@@ -2452,7 +2453,6 @@ jobs:
           rc=0
           wait "$p_fast" || { echo "FAILED: fast contract suites"; rc=1; }
           wait "$p_hc_core" || { echo "FAILED: host_connects/tests (--terminal-hub-core)"; rc=1; }
-          wait "$p_hc_tail" || { echo "FAILED: host_connects/tests (--terminal-hub-tail)"; rc=1; }
           wait "$p_hr" || { echo "FAILED: tests/hub_rig"; rc=1; }
           wait "$p_up" || { echo "FAILED: host_upkeep contract/integration"; rc=1; }
           echo "station-host-macos-build: phase2 tests in $(( $(date +%s) - t_p2 ))s"
