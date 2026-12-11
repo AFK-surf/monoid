@@ -60,3 +60,12 @@ test "words at 1.3: every screen in a phone's window fits and shows no words ove
 test "words at 1.3: every screen in a phone's window fits and shows no words over words, in English" {
   words_large_check("en")
 }
+
+///|
+test "phone screen shortcut buttons hold both labels at large system text sizes" {
+  let phone = ("phone", 360.0, 740.0, 2, "")
+  let t = screen_in("screen-keys", phone, "en", font_scale=1.6, loc="src/sfapp/screen_keys_tray_scale_test.pion@stillfail")
+  let faults = collections::arr_filter(t.fixed_outgrown(), fn(f) { f.contains("screen_keys_tray_node.pion") })
+  if !faults.is_empty() { panic("shortcut labels overflow their buttons: " + faults.join("\n")) }
+  if t.find("Copy") is Option::None || t.find("Ctrl+C") is Option::None { panic("copy label or shortcut is missing") }
+}
