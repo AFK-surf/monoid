@@ -121,7 +121,7 @@ pub fn viewer_matches_person(viewer_email : String, viewer_selves : Array[String
 /// - Updating an existing row preserves any omitted columns (`ord`, `unread`, `mine`, `pinned_at`,
 ///   `running`, `tone`, `asks`, `desk`) and viewer JSON marks (`hidden`, `muted`, `kept`, `pinned`);
 /// - Derives `running`, `tone`, and `asks` when omitted so `chat_marks` index stays accurate.
-fn upsert_chat_in_burst(b : sql::Burst, station : String, payload : base_codec::Json, docs : StationSearches = StationSearches::new(fn() -> Unit { })) -> sql::SqlResult[String] {
+fn upsert_chat_in_burst(b : sql::Burst, station : String, payload : base_codec::Json, docs : StationSearches) -> sql::SqlResult[String] {
   match upsert_chat_change_in_burst(b, station, payload, docs) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(put) => sql::SqlResult::Ok(put.id)

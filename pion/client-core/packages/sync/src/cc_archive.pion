@@ -322,7 +322,7 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
     clear: cursor == "" && !self.archive_rows_confirmed(r.station),
     done: next.is_none(),
   }
-  let result = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) { archive_page_put(b, r.station, page, self.choose_now(), docs=self.station_searches) })
+  let result = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) { archive_page_put(b, r.station, page, self.choose_now(), self.station_searches) })
   let changed = match result {
     sql::SqlResult::Err(e) => { self.archive_retry(r, cursor, attempt, e.to_string()); return }
     sql::SqlResult::Ok(put) => {

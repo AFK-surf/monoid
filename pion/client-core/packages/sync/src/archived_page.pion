@@ -115,7 +115,7 @@ struct ArchivePagePutResult {
   tags_changed : Bool
 }
 
-fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confirmed : Int64, docs : StationSearches = StationSearches::new(fn() -> Unit { })) -> sql::SqlResult[ArchivePagePutResult] {
+fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confirmed : Int64, docs : StationSearches) -> sql::SqlResult[ArchivePagePutResult] {
   let st = base_codec::json_str(station)
   let mut count_by = 0
   let mut changed = false
