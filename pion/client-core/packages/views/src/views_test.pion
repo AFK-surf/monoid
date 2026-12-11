@@ -91,6 +91,7 @@ struct ViewsFakeDb {
   /// Chats asking nothing (`tone IS NULL AND asks = 0`), by `station + "\u{1}" + id`: none of the marked
   /// (`chat_marked`) though active.
   quiet : Map[String, Bool]
+  fail_by_thread : Map[String, Bool]
   ran : Array[String]
 }
 
@@ -122,6 +123,7 @@ fn ViewsFakeDb::new() -> ViewsFakeDb {
     stations: [],
     account_docs: Map::new(),
     quiet: Map::new(),
+    fail_by_thread: Map::new(),
     ran: [],
   }
   holder.push(db)
@@ -601,6 +603,9 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
   } else if stmt == store::sql_chat_by_thread() {
     let st = vt_param_str(p, 0)
     let th = vt_param_int(p, 1)
+    if self.fail_by_thread.contains(st + ":" + th.to_string()) {
+      return shell::AskResult::Err(shell::ShellError::{ message: "injected transient sql error" })
+    }
     for c in self.chats {
       if c.station == st && c.archived == 0 && c.thread == Some(th) {
         let unread_j = match c.unread { Some(u) => base_codec::json_int(u); None => base_codec::json_null() }

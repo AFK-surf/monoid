@@ -282,92 +282,102 @@ fn marks_item_summary(c : MarksStationBase, bk : MarksBadgeKinds) -> (Int, Optio
   (item_count, item_tone)
 }
 
-/// O(1) summary slice built from `st.base` plus sparse deltas for `fails_gone`, `unsent`, and `changing`
-/// (zero full-station scan, zero `st.ordered` sort, zero `MarkItem` construction).
+/// O(1) summary slice built from `st.base` plus cached per-station outbox/unsent scalar delta and sparse deltas
+/// for non-outbox `fails_gone` and `changing` rows (zero full-station scan, zero `st.ordered` sort, zero O(F)
+/// `st_unsent` iteration on unrelated edits, zero `MarkItem` construction).
 fn build_station_mark_summary(
+  st_addr : String,
   st : MarksStation,
   sname : String,
   bk : MarksBadgeKinds,
   st_fg : Array[String],
   st_unsent : Array[(Int, base_codec::Json)],
+  st_active : Map[Int, Bool],
+  outbox_rev : Int,
   changing : MarksChanging,
   unsent_chats : Map[Int, MarksUnsentChat],
   unsent_rev : Int,
+  changed_unsent_threads : Array[Int],
   memo : MarksMemo,
 ) -> MarksStationSlice {
   let c = st.base.clone()
+  let ob_threads : Map[Int, Bool] = if st_unsent.length() > 0 || st_active.length() > 0 {
+    let (ob_delta, ob_ths) = memo.outbox_summary_delta(
+      st_addr, st, st_fg, st_unsent, st_active, changing, unsent_chats, outbox_rev, unsent_rev, changed_unsent_threads,
+    )
+    c.add_scaled(ob_delta, 1)
+    ob_ths
+  } else {
+    memo.outbox_summary_by_station.remove(st_addr)
+    st.dirty_threads.clear()
+    memo.empty_active_outbox
+  }
   let fg_set : Map[String, Bool] = Map::new()
-  let unsent_threads : Map[Int, Bool] = Map::new()
   let affected : Map[String, MarkedRow] = Map::new()
   for fk in st_fg {
     fg_set.set(fk, true)
     match st.by_failure.get(fk) {
-      Some(xs) => { for row in xs { affected.set(row.id, row) } }
-      None => ()
-    }
-  }
-  for pair in st_unsent {
-    unsent_threads.set(pair.0, true)
-    match st.by_thread.get(pair.0) {
-      Some(xs) => { for row in xs { affected.set(row.id, row) } }
+      Some(xs) => {
+        for row in xs {
+          match row.thread {
+            Some(th) if ob_threads.contains(th) => ()
+            _ => affected.set(row.id, row)
+          }
+        }
+      }
       None => ()
     }
   }
   if changing.fp.length() > 0 {
     for k in changing.by_id.keys() {
       match st.rows.get(k) {
-        Some(row) => affected.set(row.id, row)
+        Some(row) => match row.thread {
+          Some(th) if ob_threads.contains(th) => ()
+          _ => affected.set(row.id, row)
+        }
         None => ()
       }
       match st.by_session.get(k) {
-        Some(xs) => { for row in xs { affected.set(row.id, row) } }
+        Some(xs) => {
+          for row in xs {
+            match row.thread {
+              Some(th) if ob_threads.contains(th) => ()
+              _ => affected.set(row.id, row)
+            }
+          }
+        }
         None => ()
       }
     }
     for th in changing.by_thread.keys() {
       match st.by_thread.get(th) {
-        Some(xs) => { for row in xs { affected.set(row.id, row) } }
+        Some(xs) => {
+          for row in xs {
+            match row.thread {
+              Some(rth) if ob_threads.contains(rth) => ()
+              _ => affected.set(row.id, row)
+            }
+          }
+        }
         None => ()
       }
     }
   }
-  let seen_unsent : Map[Int, Bool] = Map::new()
   for id in affected.keys() {
     match affected.get(id) {
       None => ()
       Some(row) => {
         memo.summary_rows_touched += 1
-        let _ = row_contrib(c, row, false, false, -1)
+        let _ = row_contrib(c, row, false, false, false, -1)
         if changing.being_archived(row.id, row.session, row.change_thread) {
           continue
-        }
-        let has_unsent = match row.thread {
-          Some(th) if unsent_threads.contains(th) => {
-            seen_unsent.set(th, true)
-            true
-          }
-          _ => false
         }
         let is_fg = match row.failure {
           Some(fk) => fg_set.contains(fk)
           None => false
         }
-        let _ = row_contrib(c, row, has_unsent, is_fg, 1)
+        let _ = row_contrib(c, row, false, false, is_fg, 1)
       }
-    }
-  }
-  for ui in 0..<st_unsent.length() {
-    let ob_th = st_unsent[ui].0
-    if seen_unsent.contains(ob_th) { continue }
-    seen_unsent.set(ob_th, true)
-    match unsent_chats.get(ob_th) {
-      Some(chat) => {
-        c.alert += 1
-        if chat.mine { c.mine_alert += 1 }
-        if chat.watch { c.watch_alert += 1 }
-        c.item_alert += 1
-      }
-      None => ()
     }
   }
   let (item_count, item_tone) = marks_item_summary(c, bk)
@@ -377,7 +387,7 @@ fn build_station_mark_summary(
     station_name: sname,
     bk,
     fails_gone: st_fg,
-    unsent: st_unsent,
+    outbox_rev,
     changing_fp: changing.fp,
     unsent_rev,
     logins: [],
@@ -409,6 +419,8 @@ fn build_station_mark_slice(
   bk : MarksBadgeKinds,
   st_fg : Array[String],
   st_unsent : Array[(Int, base_codec::Json)],
+  st_active : Map[Int, Bool],
+  outbox_rev : Int,
   st_logins : Array[(String, String, Option[Int64])],
   lang : String,
   changing : MarksChanging,
@@ -440,11 +452,15 @@ fn build_station_mark_slice(
       }
       None => None
     }
+    let has_active_outbox = match thread_opt {
+      Some(th) => st_active.contains(th)
+      None => false
+    }
     let is_fg = match row.failure {
       Some(fk) => fails_gone.contains(fk)
       None => false
     }
-    let (tone_opt, failure_opt) = row_contrib(c, row, unsent_opt.is_some(), is_fg, 1)
+    let (tone_opt, failure_opt) = row_contrib(c, row, unsent_opt.is_some(), has_active_outbox, is_fg, 1)
     match tone_opt {
       None => continue
       Some(tone) => {
@@ -492,7 +508,7 @@ fn build_station_mark_slice(
         }
         item_fields.push(("title", base_codec::json_str(row.title)))
         item_fields.push(("what", base_codec::json_str(what_out)))
-        let seq = if row.waits { row.decision_seq } else if tone == "done" { row.last_seq } else { None }
+        let seq = if tone == "wait" { row.decision_seq } else if tone == "done" { row.last_seq } else { None }
         match seq {
           Some(sq) if sq >= 0 => item_fields.push(("seq", base_codec::json_int(sq)))
           _ => ()
@@ -510,7 +526,7 @@ fn build_station_mark_slice(
         }
         // (a card answered in its row; not a message of theirs that did not go, which is that alert's)
         match row.quick {
-          Some(labels) if row.waits && unsent_opt is None => {
+          Some(labels) if tone == "wait" && unsent_opt is None => {
             let said : Array[base_codec::Json] = []
             for l in labels { said.push(base_codec::json_str(l)) }
             item_fields.push(("options", base_codec::json_arr(said)))
@@ -562,7 +578,7 @@ fn build_station_mark_slice(
     station_name: sname,
     bk,
     fails_gone: st_fg,
-    unsent: st_unsent,
+    outbox_rev,
     changing_fp: changing.fp,
     unsent_rev,
     logins: st_logins,
@@ -737,8 +753,10 @@ pub fn project_workspace_marks(
     let station_revs : Array[Int] = []
     let st_logins_all : Array[Array[(String, String, Option[Int64])]] = []
     let st_unsent_all : Array[Array[(Int, base_codec::Json)]] = []
+    let st_active_all : Array[Map[Int, Bool]] = []
+    let st_outbox_revs : Array[Int] = []
     let st_changing_all : Array[MarksChanging] = []
-    let st_unsent_chats_all : Array[(Map[Int, MarksUnsentChat], Int)] = []
+    let st_unsent_chats_all : Array[(Map[Int, MarksUnsentChat], Int, Array[Int])] = []
     let dismissed : Array[base_codec::Json] = []
     let fg_keys = fails_gone.keys()
     fg_keys.sort()
@@ -755,8 +773,12 @@ pub fn project_workspace_marks(
       inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(name)]))
       let st_unsent = outbox_map.get(st).unwrap_or(kept.empty_unsent)
       st_unsent_all.push(st_unsent)
-      for pair in st_unsent {
-        inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_int(pair.0), pair.1]))
+      let st_active = kept.active_outbox_by_station.get(st).unwrap_or(kept.empty_active_outbox)
+      st_active_all.push(st_active)
+      let st_ob_rev = kept.outbox_station_rev.get(st).unwrap_or(0)
+      st_outbox_revs.push(st_ob_rev)
+      if st_ob_rev != 0 {
+        inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_int(st_ob_rev)]))
       }
       let st_changing = changing_map.get(st).unwrap_or(kept.empty_changing)
       st_changing_all.push(st_changing)
@@ -829,9 +851,11 @@ pub fn project_workspace_marks(
       let sname = st_names.get(st_addr).unwrap_or(st_addr)
       let st_state = st_states[si]
       let st_unsent = st_unsent_all[si]
+      let st_active = st_active_all[si]
+      let st_ob_rev = st_outbox_revs[si]
       let st_logins = st_logins_all[si]
       let st_changing = st_changing_all[si]
-      let (unsent_chats, unsent_rev) = st_unsent_chats_all[si]
+      let (unsent_chats, unsent_rev, changed_unsent_threads) = st_unsent_chats_all[si]
       let prefix = st_addr + "/"
       let st_fg : Array[String] = []
       for fk in fg_keys {
@@ -841,14 +865,14 @@ pub fn project_workspace_marks(
       let slice = match kept.slices.get(slice_key) {
         Some(prev) if prev.station_rev == st_state.rev && prev.station_name == sname &&
         marks_bk_eq(prev.bk, bk) && marks_strings_eq(prev.fails_gone, st_fg) &&
-        ((prev.unsent.length() == 0 && st_unsent.length() == 0) || physical_equal(prev.unsent, st_unsent)) &&
+        prev.outbox_rev == st_ob_rev &&
         (summary || marks_logins_eq(prev.logins, st_logins)) &&
         prev.changing_fp == st_changing.fp && prev.unsent_rev == unsent_rev => prev
         _ => {
           let built_slice = if summary {
-            build_station_mark_summary(st_state, sname, bk, st_fg, st_unsent, st_changing, unsent_chats, unsent_rev, kept)
+            build_station_mark_summary(st_addr, st_state, sname, bk, st_fg, st_unsent, st_active, st_ob_rev, st_changing, unsent_chats, unsent_rev, changed_unsent_threads, kept)
           } else {
-            build_station_mark_slice(ws_id, st_addr, sname, st_state.rev, st_state.ordered, bk, st_fg, st_unsent, st_logins, lang, st_changing, unsent_chats, unsent_rev)
+            build_station_mark_slice(ws_id, st_addr, sname, st_state.rev, st_state.ordered, bk, st_fg, st_unsent, st_active, st_ob_rev, st_logins, lang, st_changing, unsent_chats, unsent_rev)
           }
           kept.slices.set(slice_key, built_slice)
           built_slice

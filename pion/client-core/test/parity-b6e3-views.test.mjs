@@ -439,12 +439,14 @@ test("workspaceMarks summary and full modes match field-for-field between Pion a
     const f1 = failedRow("f1", 1, now - 1000, true, 100);
     const f2 = failedRow("f2", 2, now - 2000, false, 200);
     const k1 = waitingRow("k1", 3, 5, now - 1500);
+    const k2 = waitingRow("k2", 6, 7, now - 1600);
     const u1 = unreadRow("u1", 4, now - 500, "agent");
     const q1 = baseRow("q1", 5, now - 3000);
     const u2 = unreadRow("u2", 12, now - 800, "person");
     const f2Key = failureOf("ws/st", f2);
     const prefsDoc = { workspace: "ws", failsGone: { ws: [f2Key] } };
     const outboxEntry = [{ id: "ob-1", text: "unsent draft", state: "failed", at: now - 400, uploads: [] }];
+    const activeOutboxEntry = [{ id: "ob-2", text: "Approve", state: "queued", at: now - 300, uploads: [] }];
 
     const tsFullUi = rigUi();
     const tsSumUi = rigUi();
@@ -460,8 +462,9 @@ test("workspaceMarks summary and full modes match field-for-field between Pion a
     t.set(rigLink("wb/lab"), { state: "online" });
     t.set(rigLink("wc/idle"), { state: "online" });
     t.data.putLocal("outbox", "ws/st", "5", outboxEntry);
+    t.data.putLocal("outbox", "ws/st", "6", activeOutboxEntry);
     t.views.local.load();
-    t.set(rigRows("ws/st"), [f1, f2, k1, u1, q1]);
+    t.set(rigRows("ws/st"), [f1, f2, k1, k2, u1, q1]);
     t.set(rigRows("wb/lab"), [u2]);
     t.set(rigRows("wc/idle"), []);
     await t.readAll([[tsFullUi, 1], [tsSumUi, 2]]);
@@ -473,9 +476,10 @@ test("workspaceMarks summary and full modes match field-for-field between Pion a
     sql.run("INSERT OR REPLACE INTO station (address, kind, json) VALUES (?, 'overview', ?)", ["wb/lab", JSON.stringify({ id: "lab", name: "lab" })]);
     sql.run("INSERT OR REPLACE INTO station (address, kind, json) VALUES (?, 'overview', ?)", ["wc/idle", JSON.stringify({ id: "idle", name: "idle" })]);
     sql.run("INSERT OR REPLACE INTO account_doc (name, json) VALUES ('prefs', ?)", [JSON.stringify(prefsDoc)]);
-    [f1, f2, k1, u1, q1].forEach((r, idx) => insertChat(sql, "ws/st", r, idx));
+    [f1, f2, k1, k2, u1, q1].forEach((r, idx) => insertChat(sql, "ws/st", r, idx));
     [u2].forEach((r, idx) => insertChat(sql, "wb/lab", r, idx));
     sql.run("INSERT INTO outbox (station, thread, json) VALUES (?, ?, ?)", ["ws/st", 5, JSON.stringify(outboxEntry)]);
+    sql.run("INSERT INTO outbox (station, thread, json) VALUES (?, ?, ?)", ["ws/st", 6, JSON.stringify(activeOutboxEntry)]);
 
     await pion.call(sql, "budget.open", { workspace: "ws", station: "ws/st", email: EMAIL, sub: "u-me" });
     const sumRes = await pion.call(sql, "core.wire", { msg: { id: 101, subscribe: { topic: "workspaceMarks", summary: true } } });
@@ -495,8 +499,9 @@ test("workspaceMarks summary and full modes match field-for-field between Pion a
     assert.deepEqual(pionFull, tsFull);
     assert.deepEqual(pionSum, tsSum);
     assert.deepEqual(pionSum.workspaces.ws.items, []);
-    assert.equal(pionSum.workspaces.ws.itemCount, 4);
+    assert.equal(pionSum.workspaces.ws.itemCount, 5);
     assert.equal(pionSum.workspaces.ws.itemTone, "alert");
+    assert.equal(pionSum.workspaces.ws.wait, 1);
     assert.equal(pionFull.workspaces.ws.itemCount, undefined);
     assert.equal(pionSum.workspaces.wb.itemCount, 1);
     assert.equal(pionSum.workspaces.wb.itemTone, "done");
