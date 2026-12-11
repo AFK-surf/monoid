@@ -242,5 +242,7 @@ if [ ! -x "$PREFIX/bin/pionc$EXE" ]; then
   cp "$RT_DIR/pion_rt.h" "$PREFIX/share/pion/runtime/pion_rt.h"
   cp "$RT_DIR/pion_prof.c" "$PREFIX/share/pion/runtime/pion_prof.c"
   cp "$RT_DIR/pion_prof.h" "$PREFIX/share/pion/runtime/pion_prof.h"
+  # (what this build keys its CAS on, `cache_fp`, said in the log of the run that built it; never fatal)
+  "$PREFIX/bin/pionc$EXE" doctor --json || true
 fi
 
