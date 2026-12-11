@@ -403,3 +403,9 @@ test "FEISHU_THREAD_GATES reclaims idle entries to zero and never evicts or spli
   FEISHU_THREAD_GATES.unlock()
   debug_assert(n1 == 0, "table empty after last waiter leaves, got " + n1.to_string())
 }
+
+test "connect.call post: a station notice another station posts is not its agent's answer, its words are (FB-149)" {
+  debug_assert(!posts_an_answer("⏳ 排队中：账号处于新号保护期（8/8）" + NOTICE_MARK), "a marked notice is no answer")
+  debug_assert(!posts_an_answer("⚠️ 无法启动" + NOTICE_MARK + "\n"), "a marked notice with trailing space is no answer")
+  debug_assert(posts_an_answer("好了"), "the agent's words are its answer")
+}

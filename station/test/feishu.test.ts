@@ -17,7 +17,7 @@ import { MEMBERS_MS } from "../src/connects/surface.ts";
 import { FeishuSurface } from "../src/feishu/surface.ts";
 import { FeishuThreads } from "../src/feishu/threads.ts";
 import { FeishuClient } from "../src/feishu/web.ts";
-import type { ChatEvent } from "../src/sessions/chat.ts";
+import { type ChatEvent, markNotice } from "../src/sessions/chat.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { FakeFeishu } from "./feishu-fake.ts";
 import { Rig, message, settle } from "./hub-fakes.ts";
@@ -659,6 +659,40 @@ test("surface: turns woken by no one's message here (a letter, a notice), after 
     await r.t.adjust(1000);
     r.surface.working(here, "om_c", "正在思考…", null);
     await r.fake.until("card at once again", () => cards() === 3);
+  } finally {
+    await r.close();
+  }
+});
+
+test("surface: a station notice is not the agent's answer: a turn the account's cap queued takes its card back, never says it done (FB-149)", async () => {
+  const r = await surfaceRig();
+  try {
+    const cards = () => r.fake.calls("POST", "/open-apis/im/v1/messages").length;
+    const recalls = () => r.fake.calls("DELETE", /^\/open-apis\/im\/v1\/messages\//).length;
+    const done = () => r.fake.calls("PUT", /^\/open-apis\/cardkit\/v1\/cards\//).length;
+    const here = { channel: "oc_g", threadTs: "om_a" };
+    r.fake.message({ id: "om_a", text: "看看", at: true });
+    await r.fake.until("heard", () => r.events.length === 1);
+    // Called by an @: its card at once; the station queues it on its account's cap and says so, and the try ends.
+    r.fake.answer("POST /open-apis/im/v1/messages", { code: 0, data: { message_id: "om_card" } });
+    r.surface.working(here, "om_a", "正在思考…", null);
+    await r.fake.until("card at once", () => cards() === 1);
+    await r.surface.post(here, markNotice("⏳ 排队中：账号处于新号保护期（8/8），有空位后自动启动"), []);
+    await r.t.adjust(1000);
+    r.surface.working(here, "om_a", "", null);
+    await r.fake.until("its end shown", () => recalls() + done() > 0);
+    assert.equal(done(), 0, "a turn that only got the station's notice is never said 完成");
+    assert.equal(recalls(), 1, "its card taken back");
+    // Its turn runs once a slot frees, and the agent answers: that card ends saying it is done.
+    await r.t.adjust(1000);
+    r.fake.answer("POST /open-apis/im/v1/messages", { code: 0, data: { message_id: "om_card2" } });
+    r.surface.working(here, "om_a", "正在思考…", null);
+    await r.fake.until("card again", () => cards() === 3);
+    await r.surface.post(here, "好了", []);
+    await r.t.adjust(1000);
+    r.surface.working(here, "om_a", "", null);
+    await r.fake.until("done", () => done() === 1);
+    assert.equal(recalls(), 1);
   } finally {
     await r.close();
   }

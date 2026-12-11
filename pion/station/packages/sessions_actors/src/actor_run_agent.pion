@@ -832,6 +832,7 @@ pub fn ActorsGen::ensure_agent_k(
                           ("slowMs", sessions_core::jnum(-1.0)),
                         ]),
                       )
+                      let was_queued = a.cap_wait_notified
                       a.force_session_cap = false
                       a.paused_cap = false
                       a.cap_wait_notified = false
@@ -864,6 +865,10 @@ pub fn ActorsGen::ensure_agent_k(
                       }
                       let g = Agent::{ generation: generation, handle: handle }
                       self.set_agent(a, Some(g))
+                      // (what it held back while it waited on its account's cap is said now it has its process)
+                      if was_queued {
+                        self.say_now(a)
+                      }
                       a.running_identity = sessions_core::field_of(opened, "identity")
                       a.profile = sessions_core::field_of(opened, "profile")
                       if a.change_seq == seq {
