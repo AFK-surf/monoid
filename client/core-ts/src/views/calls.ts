@@ -49,14 +49,14 @@ const unreachedCode = (error: CoreError) => error.code === "host" || error.code 
 const parse = (station: string) => Effect.try({ try: () => StationAddr.parse(station), catch: asCoreError });
 
 /// What goes out of a message written here, with the key that makes it go once however often it is sent.
-function outgoing(inner: Inner, station: string, text: string, attachments: unknown, quotes: unknown, client: string | null, uploads: { id: string; name: string; size: number; width?: number; height?: number }[] = []): J {
+function outgoing(inner: Inner, station: string, text: string, attachments: unknown, quotes: unknown, client: string | null, uploads: { id: string; name: string; size: number; width?: number; height?: number }[] = [], serialized = false): J {
   const key = new Uint8Array(16);
   inner.host.randomBytes(key);
   // An image's size the page had not heard of yet when it sent it: as the core has read it since.
   uploads = uploads.map((u) => u.width && u.height ? u : { ...u, ...inner.composers.sizeOf(u.id) });
   // And how far it has gone already: its card goes on from there.
   uploads = uploads.map((u) => ({ ...u, ...inner.composers.sentOf(u.id) }));
-  const message: J = { text: refs.expand(inner.data, station, text), attachments, quotes, queued: true, ...(uploads.length ? { uploads } : {}), idem: hex(key) };
+  const message: J = { text: serialized ? text : refs.expand(inner.data, station, text), attachments, quotes, queued: true, ...(uploads.length ? { uploads } : {}), idem: hex(key) };
   const from = client ?? prefs.sentFrom(inner.data);
   if (from !== null && from !== "") message.client = from;
   return message;
@@ -561,7 +561,7 @@ export class ViewCalls {
     };
     handlers.chatSend = (_inner, call, _p, at, ctx) => {
       const c = call as Of<"chatSend">;
-      return Effect.andThen(parse(c.station), Effect.andThen(ready(c.station), Effect.suspend(() => send(c.station, c.thread, outgoing(inner, c.station, c.text, c.attachments, c.quotes, c.client, c.uploads), ctx, at))));
+      return Effect.andThen(parse(c.station), Effect.andThen(ready(c.station), Effect.suspend(() => send(c.station, c.thread, outgoing(inner, c.station, c.text, c.attachments, c.quotes, c.client, c.uploads, c.serialized === true), ctx, at))));
     };
     handlers.chatCc = (_inner, call) => {
       const c = call as Of<"chatCc">;
@@ -595,7 +595,7 @@ export class ViewCalls {
     handlers.chatSendTo = (_inner, call, _p, at, ctx) => {
       const c = call as Of<"chatSendTo">;
       return Effect.andThen(ready(c.station), Effect.suspend((): Effect.Effect<unknown, CoreError> => {
-        const message = outgoing(inner, c.station, c.text, c.attachments, c.quotes, c.client, c.uploads);
+        const message = outgoing(inner, c.station, c.text, c.attachments, c.quotes, c.client, c.uploads, c.serialized === true);
         const restore = this.#restoreTarget(c.station, null, c.session);
         if (restore !== null) message.restore = restore;
         const pending = local.pendingThread(c.station, c.session);
@@ -782,7 +782,7 @@ export class ViewCalls {
         const answer = decisions.answer(card, c.option);
         if (answer === null) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.no_option")));
         const [text, quotes] = answer;
-        return yield* send(c.station, c.thread, outgoing(inner, c.station, text, [], quotes, null), ctx, at);
+        return yield* send(c.station, c.thread, outgoing(inner, c.station, text, [], quotes, null, [], c.serialized === true), ctx, at);
       });
     };
     handlers.decisionReply = (_inner, call, _p, at, ctx) => {
@@ -795,7 +795,7 @@ export class ViewCalls {
         const reply = decisions.reply(card, c.text, extras);
         if (reply === null) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.reply_in_chat")));
         const [text, quotes] = reply;
-        return yield* send(c.station, c.thread, outgoing(inner, c.station, text, c.attachments, [...quotes, ...arr(c.quotes)], null, c.uploads), ctx, at);
+        return yield* send(c.station, c.thread, outgoing(inner, c.station, text, c.attachments, [...quotes, ...arr(c.quotes)], null, c.uploads, c.serialized === true), ctx, at);
       });
     };
     handlers.decisionDismiss = (_inner, call, progress, at, ctx) => {

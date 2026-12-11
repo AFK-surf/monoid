@@ -293,17 +293,26 @@ fn is_loopback_http_url(url : String) -> Bool {
   url.starts_with("http://[::1]/")
 }
 
-fn flush_session_md_stores(sess : RuntimeSession) -> Unit {
+fn flush_session_md_stores(sess : RuntimeSession) -> Bool {
   sess.core.flush_all_md_stores()
   sess.core.rows_memo.flush_listed(sess.core.db)
-  sess.core.router.flush_md_stores()
+  // `sess.core.router.md_stores` shares the same `MdStores` instance as `sess.core.md_stores`:
+  // pass `allow_evict=false` so one flush turn never evicts two pages back-to-back.
+  sess.core.router.flush_md_stores(allow_evict=false)
+  let mut more = sess.core.md_evicting()
   let ks = sess.md_stores.keys()
   for i in 0..<ks.length() {
     match sess.md_stores.get(ks[i]) {
-      Some(ms) => { let _ = ms.flush_turn() }
+      Some(ms) => {
+        let _ = ms.flush_turn()
+        if ms.evicting() {
+          more = true
+        }
+      }
       None => ()
     }
   }
+  more
 }
 
 fn take_account_routes(sess : RuntimeSession) -> AccountRoutes {

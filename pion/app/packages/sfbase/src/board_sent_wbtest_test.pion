@@ -25,7 +25,7 @@ test "R2-H2: board_start text-only draft restores title into created chat compos
       k(Ok(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(1.0, Option::None))]))))
     }
   })
-  let d = BoardDraft::{ id: "bd-text-1", title: "必须保留的看板纯文字草稿", station: "ws1/st1", station_name: "Studio", files: [] }
+  let d = BoardDraft::{ id: "bd-text-1", title: "必须保留的看板纯文字草稿", station: "ws1/st1", station_name: "Studio", files: [], encoding: 1 }
   board_start(src, "ws1", d)
   if calls.length() != 1 || calls[0].0 != "newChat.create" {
     panic("expected newChat.create call first")

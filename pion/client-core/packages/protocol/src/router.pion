@@ -123,8 +123,8 @@ pub fn Slice1Router::md_store_for(self : Slice1Router, station : String) -> stor
 }
 
 /// Flush all pending `md_kept` / `log_use` writes across the shared `store::MdStores` registry.
-pub fn Slice1Router::flush_md_stores(self : Slice1Router) -> Unit {
-  self.md_stores.flush_all()
+pub fn Slice1Router::flush_md_stores(self : Slice1Router, allow_evict : Bool = true) -> Unit {
+  self.md_stores.flush_all(allow_evict=allow_evict)
 }
 
 /// Clear and drop all extra per-station `MdStore`s in the shared `store::MdStores` registry.

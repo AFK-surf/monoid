@@ -901,6 +901,12 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
   self.composers.retryable_of = fn(fid : String) -> Bool {
     self.composer_retryable(fid)
   }
+  self.composers.expand_legacy = fn(key : String, text : String) -> String {
+    match draft_at_key(key) {
+      Some((st, _)) => self.expand_chat_refs(st, text)
+      None => text
+    }
+  }
   self.local_outbox.on_pending_made = fn(st : String, ckey : String) -> Unit {
     self.rows_memo.invalidate_station(st)
     let want_sess = if ckey.starts_with("new:") { ckey } else { "new:" + ckey }

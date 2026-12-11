@@ -1542,6 +1542,53 @@ fn Replay::out(self : Replay, text : String) -> Unit {
       _ => ()
     }
   }
+  // Older tapes recorded before serialized mention encoding did not pass `serialized: true` on send/decision/outside
+  // calls, `encoding`/`ifDraftId`/`ifContentRev`/`ifLegacy` on `composer.text`, or `draftId`/`contentRev` on `composer.take`.
+  if found < 0 && kind == "call" {
+    let call_name = match m.get("call") {
+      Some(codec::Json::String(s)) => s
+      _ => ""
+    }
+    match m.get("params") {
+      Some(codec::Json::Object(p)) => {
+        let mut stripped = false
+        let p_without = p.copy()
+        if (call_name == "chat.send" || call_name == "decision.answer" || call_name == "decision.reply" ||
+          call_name == "chat.outsideRefs" || call_name == "chat.outsideShare") &&
+        p_without.get("serialized") == Some(codec::Json::True) {
+          p_without.remove("serialized")
+          stripped = true
+        } else if call_name == "composer.text" {
+          for k in ["encoding", "ifDraftId", "ifContentRev", "ifLegacy"] {
+            if p_without.contains(k) {
+              p_without.remove(k)
+              stripped = true
+            }
+          }
+        } else if call_name == "composer.take" {
+          for k in ["draftId", "contentRev"] {
+            if p_without.contains(k) {
+              p_without.remove(k)
+              stripped = true
+            }
+          }
+        }
+        if stripped {
+          let without_new : collections::OrderedMap[String, codec::Json] = m.copy()
+          without_new.set("params", codec::Json::Object(p_without))
+          let want_old = sig(without_new, refers)
+          for i in self.first_out..<self.evs.length() {
+            let e = self.evs[i]
+            if e.out && !e.done && e.msg is codec::Json::Object(r) && sig(r, ref_of(r)) == want_old {
+              found = i
+              break
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
   // A compact chat can be answered by the full chat in an older tape, and a jobs summary by the old full jobs view.
   // Prefer an exact ask above when a tape has both.
   if found < 0 && kind == "subscribe" && (name_of(m) == "chat" || name_of(m) == "chatJobs") {

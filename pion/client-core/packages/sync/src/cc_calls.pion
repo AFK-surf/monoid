@@ -3,6 +3,7 @@
 import "base_codec"
 import "protocol"
 import "views"
+import "words"
 
 /// Handle a `protocol::CoreRequest` across both Slice 1 read-only queries and Slice 2 sync/outbox commands.
 /// Enforces the single unified `MembershipAuthority` O(1) read gate on ALL direct-read and mutation RPCs.
@@ -254,7 +255,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   if is_picker_call(call_name) {
     return self.call_picker(id, call_name, params, bytes)
   }
-  if views::is_words_call(call_name) {
+  if words::is_words_call(call_name) {
     return self.call_words(id, call_name, params)
   }
   if is_scheduling_call(call_name) {

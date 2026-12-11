@@ -2740,7 +2740,7 @@ export class Views implements Owner {
     });
     this.#rateNames.delete(id);
     this.#rateNames.set(id, kept);
-    if (this.#rateNames.size > 64) this.#rateNames.delete(this.#rateNames.keys().next().value!);
+    if (this.#rateNames.size > 512) this.#rateNames.delete(this.#rateNames.keys().next().value!);
     return kept.get();
   }
 

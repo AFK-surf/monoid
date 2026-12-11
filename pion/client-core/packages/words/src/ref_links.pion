@@ -193,11 +193,25 @@ pub fn adb_of_link(href : String) -> Option[String] {
   }
 }
 
+fn rl_lower_ascii(s : String) -> String {
+  let bs = s.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int()
+    if b >= 65 && b <= 90 {
+      sb.write_byte((b + 32) as Byte)
+    } else {
+      sb.write_byte(bs[i])
+    }
+  }
+  sb.to_string()
+}
+
 /// A GitHub pull request's or issue's link: which (`pull`, `issue`), its repository and its number (`githubOf`).
 pub fn github_of(url : String) -> Option[(String, String, Int64)] {
   match rl_groups(g_rl_github, url, 4) {
     Some(m) => {
-      let kind = if lower_ascii_mpv(m[3]) == "pull" { "pull" } else { "issue" }
+      let kind = if rl_lower_ascii(m[3]) == "pull" { "pull" } else { "issue" }
       let n = match base_codec::parse_int64_str(m[4]) {
         Some(v) => v
         None => return None
