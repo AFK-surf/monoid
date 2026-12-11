@@ -101,6 +101,8 @@ export class AccountDb {
   readonly kept: KeptValues;
   /// Incremental `chat_find` state: derivation log, bounded search cache, and settle/walk helpers.
   readonly chatFind = new ChatFindState();
+  /// Whether `chat_find` and `chat_find_gram` were verified/created at open (false when read-only or disk-full rollback).
+  readonly chatFindVerified: boolean = false;
   readonly #runner: Runner;
   #inTx = false;
   /// The stations whose events wrote in this transaction. A write outside an event has no known station.
@@ -303,8 +305,9 @@ export class AccountDb {
       try {
         // (what finds each chat, beside it: made by the Pion core, kept by the triggers here: chat-find.ts)
         timed("ensureChatFind", () => ensureChatFind(sql, snapshot));
+        this.chatFindVerified = true;
       } catch {
-        // No room to make it: the Pion core makes it at its next open.
+        // No room to make it: fall back cleanly without touching `chat_find` / `chat_find_gram`.
       }
       try {
         const later: string[] = [];
@@ -733,7 +736,7 @@ export class AccountDb {
     if (this.#pendingSlackWho) out.push({ name: "slack.who", step: (ctx) => this.#slackWhoStep(ctx) });
     if (this.#pendingSlackIdentity) out.push({ name: "slack.identity", step: (ctx) => this.#slackIdentityStep(ctx) });
     if (this.#pendingSlackBotBackfill) out.push({ name: "slack.bot", step: (ctx) => this.#slackBotStep(ctx) });
-    if (chatFindFillAt(this.sql) !== null) out.push({ name: "chat.find", step: (ctx) => this.#chatFindStep(ctx) });
+    if (this.chatFindVerified && chatFindFillAt(this.sql) !== null) out.push({ name: "chat.find", step: (ctx) => this.#chatFindStep(ctx) });
     this.#pendingChat = [];
     this.#pendingLogNumbers = [];
     this.#pendingSaidFill = false;
@@ -747,7 +750,7 @@ export class AccountDb {
   /// Settle up to `CHAT_FIND_INLINE` dirty `chat_find` rows inline in the burst's transaction; returns whether rows
   /// are still left to derive via `chat.find` maintenance.
   chatFindSettle(key: string, maker: ChatFindMaker): boolean {
-    if (this.readOnly || this.#closed) return false;
+    if (!this.chatFindVerified || this.readOnly || this.#closed) return false;
     return this.chatFind.settle(this.sql, key, false, maker, (fn) => this.#write(fn));
   }
 
@@ -758,7 +761,7 @@ export class AccountDb {
     return {
       name: "chat.find",
       step: (ctx) => {
-        if (this.readOnly || this.#closed) return { more: false };
+        if (!this.chatFindVerified || this.readOnly || this.#closed) return { more: false };
         const at = chatFindFillAt(this.sql);
         if (at !== null) {
           const w = ctx.within(() => chatFindFillPart(this.sql, at, ctx.n));

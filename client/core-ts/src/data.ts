@@ -10,7 +10,13 @@ import { OVERVIEW_CHAT, OVERVIEW_PROFILED, OVERVIEW_SETTINGS, ROOM_BACK_PAGES } 
 import { CLOSED_JOBS_KEPT } from "./db/jobs.ts";
 import { Maint, type MaintEvent, type Quiet, type Task, errorKind, keptKey, keptOf, specOf } from "./db/maintenance.ts";
 import { AccountDb, LIST_OF, MD_SHOWN_EVERY, foundOf, type ChatFound, type Changes, type Derive, type HeadRow, type ListKind, type LogTable, type MdPut, type MovedTo, type RowChange, frozen } from "./db/account.ts";
-import type { ChatFindHit, ChatFindMaker } from "./db/chat-find.ts";
+import {
+  chatFindOutsideFallback,
+  chatFindRankedFallback,
+  chatFindRecentFallback,
+  type ChatFindHit,
+  type ChatFindMaker,
+} from "./db/chat-find.ts";
 import type { SharedMarkKind, SharedMarksSnapshot, SharedMeta, SharedSyncTags } from "./db/chats.ts";
 import type { SyncTagRecord } from "./db/docs.ts";
 import { KEPT as BESIDE, type AnyKept, type Kept, type Maker, type Owner } from "./db/kept.ts";
@@ -3298,7 +3304,7 @@ export class Data {
     this.#chatFind = { key, maker, onSettled };
     const k = key();
     for (const db of this.#dbs.values()) {
-      if (!db.readOnly && db.chatFind.hasLeft(db.sql, k)) {
+      if (!db.readOnly && db.chatFindVerified && db.chatFind.hasLeft(db.sql, k)) {
         this.maintain(db, db.chatFindTask(key, maker, onSettled));
       }
     }
@@ -3306,7 +3312,7 @@ export class Data {
 
   #settleChatFind(db: AccountDb): { key: string; reading: boolean } | null {
     const cf = this.#chatFind;
-    if (cf === null) return null;
+    if (cf === null || !db.chatFindVerified) return null;
     const key = cf.key();
     const left = db.chatFindSettle(key, cf.maker);
     if (left) this.maintain(db, db.chatFindTask(cf.key, cf.maker, cf.onSettled));
@@ -3336,27 +3342,44 @@ export class Data {
       }
       xs.push(b);
     }
+    const cf = this.#chatFind;
+    if (cf === null) return { hits: [], reading: false };
     let reading = false;
     const hits: ChatFindHit[] = [];
     for (const [db, dbBriefs] of byDb) {
       const settled = this.#settleChatFind(db);
-      if (settled === null) continue;
-      if (settled.reading) reading = true;
-      for (const h of db.chatFind.ranked(
-        db.sql,
-        settled.key,
-        dbBriefs,
-        words,
-        exclude,
-        limit,
-        picker,
-        opened,
-        extraLeaveOut,
-        (st, id) => db.chatCached(st, id),
-        (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
-      )) {
-        hits.push(h);
-      }
+      const found =
+        settled === null
+          ? chatFindRankedFallback(
+              db.sql,
+              cf.maker,
+              dbBriefs,
+              words,
+              exclude,
+              limit,
+              picker,
+              opened,
+              extraLeaveOut,
+              (st, id) => db.chatCached(st, id),
+              (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+            )
+          : (() => {
+              if (settled.reading) reading = true;
+              return db.chatFind.ranked(
+                db.sql,
+                settled.key,
+                dbBriefs,
+                words,
+                exclude,
+                limit,
+                picker,
+                opened,
+                extraLeaveOut,
+                (st, id) => db.chatCached(st, id),
+                (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+              );
+            })();
+      for (const h of found) hits.push(h);
     }
     return { hits, reading };
   }
@@ -3382,24 +3405,40 @@ export class Data {
       }
       xs.push(b);
     }
+    const cf = this.#chatFind;
+    if (cf === null) return { shared: [], rest: [], reading: false };
     let reading = false;
     const shared: ChatFindHit[] = [];
     const rest: ChatFindHit[] = [];
     for (const [db, dbBriefs] of byDb) {
       const settled = this.#settleChatFind(db);
-      if (settled === null) continue;
-      if (settled.reading) reading = true;
-      const r = db.chatFind.outside(
-        db.sql,
-        settled.key,
-        dbBriefs,
-        words,
-        limit,
-        wsScope,
-        opened,
-        (st, id) => db.chatCached(st, id),
-        (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
-      );
+      const r =
+        settled === null
+          ? chatFindOutsideFallback(
+              db.sql,
+              cf.maker,
+              dbBriefs,
+              words,
+              limit,
+              wsScope,
+              opened,
+              (st, id) => db.chatCached(st, id),
+              (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+            )
+          : (() => {
+              if (settled.reading) reading = true;
+              return db.chatFind.outside(
+                db.sql,
+                settled.key,
+                dbBriefs,
+                words,
+                limit,
+                wsScope,
+                opened,
+                (st, id) => db.chatCached(st, id),
+                (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+              );
+            })();
       for (const h of r.shared) shared.push(h);
       for (const h of r.rest) rest.push(h);
     }
@@ -3427,25 +3466,40 @@ export class Data {
       }
       xs.push(st);
     }
+    const cf = this.#chatFind;
+    if (cf === null) return { hits: [], reading: false };
     let reading = false;
     const hits: ChatFindHit[] = [];
     for (const [db, dbStations] of byDb) {
       const settled = this.#settleChatFind(db);
-      if (settled === null) continue;
-      if (settled.reading) reading = true;
-      for (const h of db.chatFind.recent(
-        db.sql,
-        settled.key,
-        dbStations,
-        exclude,
-        leaveOut,
-        limit,
-        opened,
-        (st, id) => db.chatCached(st, id),
-        (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
-      )) {
-        hits.push(h);
-      }
+      const found =
+        settled === null
+          ? chatFindRecentFallback(
+              db.sql,
+              cf.maker,
+              dbStations,
+              exclude,
+              leaveOut,
+              limit,
+              opened,
+              (st, id) => db.chatCached(st, id),
+              (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+            )
+          : (() => {
+              if (settled.reading) reading = true;
+              return db.chatFind.recent(
+                db.sql,
+                settled.key,
+                dbStations,
+                exclude,
+                leaveOut,
+                limit,
+                opened,
+                (st, id) => db.chatCached(st, id),
+                (st, id, json, unread) => db.chatFromJson(st, id, json, unread),
+              );
+            })();
+      for (const h of found) hits.push(h);
     }
     return { hits, reading };
   }
@@ -4014,7 +4068,7 @@ export class Data {
       if (task.name === "chat.find" && this.#chatFind !== null) continue;
       maint.add(task);
     }
-    if (this.#chatFind !== null && !db.readOnly && db.chatFind.hasLeft(db.sql, this.#chatFind.key())) {
+    if (this.#chatFind !== null && !db.readOnly && db.chatFindVerified && db.chatFind.hasLeft(db.sql, this.#chatFind.key())) {
       maint.add(db.chatFindTask(this.#chatFind.key, this.#chatFind.maker, this.#chatFind.onSettled));
     }
     this.#prune(db, maint);
