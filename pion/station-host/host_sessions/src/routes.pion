@@ -189,6 +189,8 @@ pub enum Request {
   LocalEventsOpen(String, Option[String], host_runtime::Mailbox[String], Channel[Int64])
   LocalEventsGone(Int64)
   SharedOfRead(SharedOfDone)
+  // A session's timeline read on the members' read lane: its end, for the transcript lengths (`LaneAfter::Timeline`).
+  TimelineEnd(String, Int64)
   SessionsOfRead(SessionsOfDone)
   LiveEvent(String, String)
   // An event for members' streams told from another thread (name, its data's JSON, to whom as JSON, its key).
