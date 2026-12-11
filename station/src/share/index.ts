@@ -183,8 +183,9 @@ export type SharingDeps = {
   status: (profileId: string, recheck?: boolean, restricted?: string) => Promise<{ check: Json; quota: Json; quotaUnanswered?: boolean }>;
   /// A borrowed profile's host said its login is over (LOGIN_OVER): its check here says to sign in again at once.
   loginExpired?: (id: string) => void;
-  /// Called when a borrowed profile could not be lent by its host and no cached token remains.
-  borrowUnavailable?: (id: string) => void;
+  /// Called when a borrowed profile could not be lent by its host and no cached token remains (`notRenewed`: its host
+  /// answered that its login runs out soon and could not be renewed for now).
+  borrowUnavailable?: (id: string, notRenewed?: boolean) => void;
   /// Something the overview shows changed.
   changed: () => void;
   /// A host that had not answered answers again: what is borrowed from it is checked again (`host`: that host's alone).
@@ -302,8 +303,13 @@ const overHere = (e: unknown) => {
   if ((e as NodeJS.ErrnoException | null)?.code === "ENOENT") return true;
   const said = e instanceof Error ? e.message : String(e);
   return (["zh", "en"] as const).some((lang) => said === tr(lang, "station.claudeAuth.noCredentials")) ||
-    /no refresh token|\binvalid_grant\b|refresh_token_expired|token has been expired or revoked|\boauth token revoked\b/i.test(said);
+    /no refresh token|\binvalid_grant\b|refresh_token_expired|token has been expired or revoked|\boauth token revoked\b|\brenewal was refused\b/i.test(said);
 };
+/// Whether a host answered that its login of the profile runs out soon and could not be renewed for now (its renewal
+/// failed for now: the provider in trouble, the host's network), Codex's, the Antigravity CLI's and (a Pion host's)
+/// Claude's: the host answered, so it is not one that did not (`unreachable`), and the person is told that, not that it
+/// may be offline (FB-146).
+const notRenewedThere = (e: unknown) => e instanceof Error && /\bcannot be renewed now\b/.test(e.message);
 /// Whether two of a share's `allow` let the same stations use it (null: every one), in whatever order.
 const sameStations = (a: string[] | null, b: string[] | null) =>
   a === null || b === null ? a === b : a.length === b.length && new Set([...a, ...b]).size === new Set(a).size;
@@ -3005,11 +3011,11 @@ export class Sharing {
     } catch (e) {
       if (loginOver(e)) throw this.overThere(profile, e, () => this.lentClaude.delete(profile.id));
       // Left out by who may use it (notOurs) or disabled on its host (hostDisabled): nothing lent before is used, and
-      // the copy is asked of again. Any other refusal is the host not answering, as before.
+      // the copy is asked of again. Its login not renewed there for now (notRenewedThere): the host answered. Any other
+      // refusal is the host not answering, as before.
       const ours = !notOurs(e) && !hostDisabled(e);
       if (ours) {
-        this.unreachable.set(host, this.time.now());
-        this.scheduleRetry();
+        this.answeredOrNot(host, e);
       } else {
         this.lentClaude.delete(profile.id);
         this.askAgain(profile.share.id);
@@ -3021,7 +3027,7 @@ export class Sharing {
         return kept;
       }
       log.warn("share", "the host did not lend it", { profile: profile.id, error: (e as Error).message });
-      throw this.notLent(profile);
+      throw this.notLent(profile, e);
     }
   }
 
@@ -3042,8 +3048,7 @@ export class Sharing {
       // and the on-disk login is removed so a later transient failure cannot fall back to it.
       const ours = !notOurs(e) && !hostDisabled(e);
       if (ours) {
-        this.unreachable.set(host, this.time.now());
-        this.scheduleRetry();
+        this.answeredOrNot(host, e);
       } else {
         await rm(join(home, "auth.json"), { force: true }).catch(() => {});
         this.askAgain(profile.share.id);
@@ -3055,7 +3060,7 @@ export class Sharing {
         return kept;
       }
       log.warn("share", "the host did not lend it", { profile: profile.id, error: (e as Error).message });
-      throw this.notLent(profile);
+      throw this.notLent(profile, e);
     }
     const auth = {
       auth_mode: "chatgpt",
@@ -3091,8 +3096,7 @@ export class Sharing {
       // Left out by who may use it (notOurs) or disabled on its host (hostDisabled): as lendCodex.
       const ours = !notOurs(e) && !hostDisabled(e);
       if (ours) {
-        this.unreachable.set(host, this.time.now());
-        this.scheduleRetry();
+        this.answeredOrNot(host, e);
       } else {
         await rm(file, { force: true }).catch(() => {});
         this.askAgain(profile.share.id);
@@ -3104,7 +3108,7 @@ export class Sharing {
         return until;
       }
       log.warn("share", "the host did not lend it", { profile: profile.id, error: (e as Error).message });
-      throw this.notLent(profile);
+      throw this.notLent(profile, e);
     }
     if (got?.runtime !== "agy" || typeof got?.token?.access_token !== "string") throw this.notLent(profile);
     if (!this.poolStands(profile, gen)) throw this.notLent(profile);
@@ -3130,11 +3134,24 @@ export class Sharing {
   }
 
   /// A borrowed profile's host did not lend a sign-in (and no usable cached one remains): mark it unavailable now so
-  /// a session that could not start on it goes on on another profile without revoking the login.
-  private notLent(profile: Json): Error {
+  /// a session that could not start on it goes on on another profile without revoking the login. `e`: why, where the
+  /// host said its login runs out soon and could not be renewed for now (notRenewedThere), which is said as that.
+  private notLent(profile: Json, e?: unknown): Error {
     const id = String(profile.id);
-    this.deps.borrowUnavailable?.(id);
-    return new ShareNotLent(id);
+    const notRenewed = notRenewedThere(e);
+    this.deps.borrowUnavailable?.(id, notRenewed);
+    return notRenewed ? new ShareNotLent(id, { key: "station.share.notRenewed" }) : new ShareNotLent(id);
+  }
+
+  /// A lend refused by `host` for a reason of its own (`e`): one that said its login could not be renewed for now
+  /// answered, so it is reachable; any other is the host not answering, as before, asked again later.
+  private answeredOrNot(host: string, e: unknown) {
+    if (notRenewedThere(e)) {
+      this.reachable(host);
+      return;
+    }
+    this.unreachable.set(host, this.time.now());
+    this.scheduleRetry();
   }
 
   /// A borrowed profile's check and allowance, as its host has them; `recheck`: its login asked of its provider again

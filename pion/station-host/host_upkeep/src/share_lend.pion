@@ -184,7 +184,7 @@ fn Sharing::lend_checked(self : Sharing, w : Option[World], pl : PendingLend, p 
 fn Sharing::renewed(self : Sharing, w : Option[World], id : String, why : String) -> Unit {
   let _ = self.lending.renewing.remove(id)
   if why != "" { sh_log(w,"share: a shared login was not renewed here: " + id + ": " + why) }
-  let permanent = why.contains("the host's login has expired:") || why.contains("renewal was refused") || why.contains("has nothing to renew it with")
+  let permanent = over_here(why)
   let left : Array[PendingLend] = []
   for pl in self.lending.waiting {
     if pl.id == id {
@@ -199,6 +199,17 @@ fn Sharing::renewed(self : Sharing, w : Option[World], id : String, why : String
   }
   self.lending.waiting.clear()
   for pl in left { self.lending.waiting.push(pl) }
+}
+
+// Whether a renewal's failure says the login here is over, not that it failed for now (index.ts `overHere`): none kept,
+// its refresh refused (the Antigravity CLI's: share_agy.pion `AGY_RENEW_REFUSED`).
+fn over_here(why : String) -> Bool {
+  if why.contains("the host's login has expired:") || why.contains("renewal was refused") || why.contains("has nothing to renew it with") { return true }
+  let lo = station_common::ascii_lower(why)
+  for said in ["no refresh token","invalid_grant","refresh_token_expired","token has been expired or revoked","oauth token revoked"] {
+    if lo.contains(said) { return true }
+  }
+  false
 }
 
 fn Sharing::lends_due(self : Sharing, w : Option[World], now : Int64) -> Unit {
@@ -221,6 +232,14 @@ pub let NOT_LENT_ZH : String = "登录此订阅的 station 未能借出它，可
 pub let NOT_LENT_EN : String = "The station this subscription is signed in on couldn't lend it; it may be offline"
 pub let HOST_LOGIN_EXPIRED_PREFIX : String = "the host's login has expired: "
 
+// What a borrower says of a host that answered that its login runs out soon and cannot be renewed now (index.ts
+// `notRenewedThere`, FB-146): the host online, so never that it may be offline.
+pub fn not_renewed_zh() -> String { station_ops::tr(station_ops::Lang::Zh,"station.share.notRenewed") }
+pub fn not_renewed_en() -> String { station_ops::tr(station_ops::Lang::En,"station.share.notRenewed") }
+
+// Whether a host answered that its login could not be renewed for now (Codex's, the Antigravity CLI's, Claude's).
+pub fn not_renewed_there(e : String) -> Bool { e.contains("cannot be renewed now") }
+
 fn Sharing::not_lent(self : Sharing, w : Option[World]) -> String {
   said_lang(w,self.data,NOT_LENT_ZH,NOT_LENT_EN)
 }
@@ -228,6 +247,11 @@ fn Sharing::not_lent(self : Sharing, w : Option[World]) -> String {
 fn Sharing::not_lent_for(self : Sharing, w : Option[World], id : String) -> String {
   if id != "" { self.emit_borrow_unavailable(id) }
   self.not_lent(w)
+}
+
+fn Sharing::not_renewed_for(self : Sharing, w : Option[World], id : String) -> String {
+  if id != "" { self.emit_borrow_unavailable(id,not_renewed=true) }
+  said_lang(w,self.data,not_renewed_zh(),not_renewed_en())
 }
 
 // A borrowed subscription's copy of profile `id`: (its host, its share id), as config.json says now.
@@ -321,7 +345,7 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
         }
         Refused => {
           sh_log(w,"share: the host did not lend it: " + id + ": " + e)
-          to.tell(Err(if e.contains(HOST_LOGIN_EXPIRED_PREFIX) { e } else { self.not_lent_for(w,id) }))
+          to.tell(Err(if e.contains(HOST_LOGIN_EXPIRED_PREFIX) { e } else if !unreached && not_renewed_there(e) { self.not_renewed_for(w,id) } else { self.not_lent_for(w,id) }))
         }
       }
     }
