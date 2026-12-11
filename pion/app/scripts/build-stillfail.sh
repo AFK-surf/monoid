@@ -277,29 +277,49 @@ case "$PLATFORM" in
     for f in pion_mbcore_bridge.mjs stillfail_web.mjs pdf_provider.mjs pdf_worker.mjs app.js; do
       put_js "$APP_DIR/web/$f" "$OUT/$f"
     done
-    PDF_WASM_SRC=""
     if [ -n "${PDF_WASM_DIR:-}" ] && [ -f "$PDF_WASM_DIR/pdf-worker.wasm" ]; then
-      PDF_WASM_SRC="$PDF_WASM_DIR/pdf-worker.wasm"
-    elif [ "${STILLFAIL_NO_PDF_WASM:-0}" != "1" ] && command -v node >/dev/null 2>&1; then
-      if PDF_FETCHED="$(node "$REPO_ROOT/scripts/native.ts" fetch pdf-wasm wasm32)" && [ -f "$PDF_FETCHED/pdf-worker.wasm" ]; then
-        PDF_WASM_SRC="$PDF_FETCHED/pdf-worker.wasm"
-      fi
-    fi
-    if [ -z "$PDF_WASM_SRC" ] && [ -f "$REPO_ROOT/out/pdf-wasm/pdf-worker.wasm" ]; then
-      PDF_WASM_SRC="$REPO_ROOT/out/pdf-wasm/pdf-worker.wasm"
-    fi
-    if [ -n "$PDF_WASM_SRC" ]; then
-      cp -f "$PDF_WASM_SRC" "$OUT/pdf-worker.wasm"
+      cp -f "$PDF_WASM_DIR/pdf-worker.wasm" "$OUT/pdf-worker.wasm"
       chmod u+w "$OUT/pdf-worker.wasm"
-    else
-      case " $BUILD_MODE " in
-        *" --release "*)
-          if [ "${STILLFAIL_NO_PDF_WASM:-0}" != "1" ]; then
-            echo "build-stillfail.sh: pdf-worker.wasm not found for release web build (run client/pdf-wasm/build.sh or set PDF_WASM_DIR; STILLFAIL_NO_PDF_WASM=1 skips it)" >&2
-            exit 1
-          fi
-          ;;
-      esac
+    elif [ "${STILLFAIL_NO_PDF_WASM:-0}" != "1" ]; then
+      FOLIO_WORKER_REV="$(awk '/^name = "folio_worker"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' "$APP_DIR/pion.lock")"
+      if [ -z "$FOLIO_WORKER_REV" ]; then
+        FOLIO_WORKER_REV="$(awk '/^name = "folio_text"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' "$APP_DIR/pion.lock")"
+      fi
+      if [ -z "$FOLIO_WORKER_REV" ]; then
+        echo "build-stillfail.sh: folio_worker revision not found in $APP_DIR/pion.lock" >&2
+        exit 1
+      fi
+      PION_GIT_CACHE="${PION_CACHE_DIR:-$HOME/.cache/pion}/git"
+      FOLIO_WORKER_DIR="$PION_GIT_CACHE/checkouts/$FOLIO_WORKER_REV/packages/folio/worker"
+      if [ ! -f "$FOLIO_WORKER_DIR/build.sh" ] && [ -f "$PION_GIT_CACHE/sparse/$FOLIO_WORKER_REV/packages/folio/worker/build.sh" ]; then
+        FOLIO_WORKER_DIR="$PION_GIT_CACHE/sparse/$FOLIO_WORKER_REV/packages/folio/worker"
+      fi
+      if [ ! -f "$FOLIO_WORKER_DIR/build.sh" ]; then
+        "$PIONC_BIN" fetch "$APP_DIR" > /dev/null
+        if [ ! -f "$FOLIO_WORKER_DIR/build.sh" ] && [ -f "$PION_GIT_CACHE/sparse/$FOLIO_WORKER_REV/packages/folio/worker/build.sh" ]; then
+          FOLIO_WORKER_DIR="$PION_GIT_CACHE/sparse/$FOLIO_WORKER_REV/packages/folio/worker"
+        fi
+      fi
+      if [ ! -f "$FOLIO_WORKER_DIR/build.sh" ]; then
+        echo "build-stillfail.sh: $FOLIO_WORKER_DIR/build.sh not found (set PDF_WASM_DIR or STILLFAIL_NO_PDF_WASM=1)" >&2
+        exit 1
+      fi
+      PDF_WASM_OPT="${PION_WASM_OPT:-}"
+      if [ -z "$PDF_WASM_OPT" ]; then
+        if command -v wasm-opt >/dev/null 2>&1; then
+          PDF_WASM_OPT="$(command -v wasm-opt)"
+        elif command -v moon-wasm-opt >/dev/null 2>&1; then
+          PDF_WASM_OPT="$(command -v moon-wasm-opt)"
+        elif [ -x "$HOME/.moon/bin/moon-wasm-opt" ]; then
+          PDF_WASM_OPT="$HOME/.moon/bin/moon-wasm-opt"
+        fi
+      fi
+      if [ "${PION_NO_WASM_OPT:-0}" = "1" ] || [ -z "$PDF_WASM_OPT" ]; then
+        PION_NO_WASM_OPT=1 "$PIONC_BIN" build --release --target wasm32 --wasm-plugin -o "$OUT/pdf-worker.wasm" "$FOLIO_WORKER_DIR"
+      else
+        PIONC="$PIONC_BIN" PION_WASM_OPT="$PDF_WASM_OPT" sh "$FOLIO_WORKER_DIR/build.sh" "$OUT"
+      fi
+      chmod u+w "$OUT/pdf-worker.wasm"
     fi
     # The page's terminals: invar's host.js fetches ghostty-vt.wasm beside itself as a terminal first opens, and
     # without it opens one that closes at once (scripts/native.ts's ghostty-vt wasm32; GHOSTTY_VT_WASM another one).

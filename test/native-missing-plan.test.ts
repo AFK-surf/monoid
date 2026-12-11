@@ -118,7 +118,6 @@ test("plan splits one missing by what its lists name, as each list asked alone d
     "BRANCH_WIN_READER",
   ]);
   assert.ok(!BRANCH.BRANCH_NATIVES!.some((a) => /:(android-arm64|win32-x64)$/.test(a)), "BRANCH_NATIVES excludes android-arm64 and win32-x64");
-  assert.ok(!BRANCH.BRANCH_NATIVES!.includes("pdf-wasm:wasm32"), "BRANCH_NATIVES excludes release_smoke-only pdf-wasm:wasm32");
   assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["pion-reader:darwin-arm64", "cli:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_SHELL_STATION, ["shell-apple-station:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_STATION_PION, ["station-pion:darwin-arm64"]);
@@ -1229,7 +1228,7 @@ test("main-natives-linux.yml push paths cover every watched native input file", 
   const watchedParts = [
     "shell-station", "shell-apple", "shell-apple-station", "shell", "engine",
     "mesh", "launcher", "runner", "rescue", "screen", "screen-linux",
-    "archive-rs", "station-load", "pdf-wasm", "iroh-wasm", "helper",
+    "archive-rs", "station-load", "iroh-wasm", "helper",
   ];
   const inputs = [...new Set(watchedParts.flatMap((part) => inputsByGit(inputsOf(part)).map(([file]) => file)))];
   assert.ok(inputs.length > 50, `${inputs.length} input files`);
@@ -1477,7 +1476,7 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
   assert.equal(mainPlanned.length, allParts.length, "no duplicate specs on main");
   assert.deepEqual([...mainPlanned].sort(), [...allParts].sort());
 
-  // 2. Non-station PR branch: zero cross-builds (no win32-*, linux-arm64, android-arm64), no pdf-wasm, no Apple jobs.
+  // 2. Non-station PR branch: zero cross-builds (no win32-*, linux-arm64, android-arm64), no Apple jobs.
   const quietBranch = runNativesPlan("refs/heads/feat/ui-only", {
     station: "false",
     station_windows_test: "false",
@@ -1491,7 +1490,6 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
   assert.equal(quietBranch.linux_readers_matrix, '{"include":[]}');
   assert.equal(quietBranch.missing_win_list, "");
   assert.equal(quietBranch.missing_mac_shell_station_list, "");
-  assert.ok(!quietBranch.linux_host_matrix!.includes("pdf-wasm:wasm32"), "non-release-smoke branch skips pdf-wasm");
 
   // 3. Branch with station_host_macos=true (and station=false): plans shell-apple-station without natives-mac-main.
   const macHostBranch = runNativesPlan("refs/heads/feat/host-test", {
@@ -1521,7 +1519,7 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
   assert.ok(!winTestBranch.linux_matrix!.includes("android-arm64"), "branch never builds android-arm64");
   assert.equal(winTestBranch.missing_win_list, "pion-reader:win32-x64 station-pion:win32-x64");
 
-  // 5. Branch with release_smoke=true: includes pdf-wasm:wasm32 in linux_host_matrix.
+  // 5. Branch with release_smoke=true: includes screen-linux:linux-x64 in linux_host_matrix without cross-builds.
   const smokeBranch = runNativesPlan("refs/heads/feat/ci-smoke", {
     station: "false",
     station_windows_test: "false",
@@ -1531,7 +1529,7 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
     station_host_macos: "false",
     core_tests: "false",
   });
-  assert.ok(smokeBranch.linux_host_matrix!.includes("pdf-wasm:wasm32"), smokeBranch.linux_host_matrix);
+  assert.ok(smokeBranch.linux_host_matrix!.includes("screen-linux:linux-x64"), smokeBranch.linux_host_matrix);
   assert.equal(smokeBranch.linux_matrix, '{"include":[]}');
 });
 

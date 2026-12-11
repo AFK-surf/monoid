@@ -44,8 +44,8 @@
   `workflows/native-cargo-cache.yml`), deferring readers to `natives-readers-linux` / `natives-linux-readers` when
   `shell-station` rebuilds so cold builds stay under 5m. Linux check/bundle/web jobs depend on
   `natives-build-linux` (+ `natives-readers-linux`), bypassing cross-builds and `natives` (a status for
-  other workflows and `gate`; main's jobs need its four builds); branches scope `win32-*` to `station`/`station_windows_test`,
-  `pdf-wasm` to `release_smoke`, and skip `android-arm64`. On main, `workflows/main-natives-linux.yml` publishes
+  other workflows and `gate`; main's jobs need its four builds); branches scope `win32-*` to `station`/`station_windows_test`
+  and skip `android-arm64`. On main, `workflows/main-natives-linux.yml` publishes
   missing `--linux`/`--mac` archives behind blocked `pipeline.yml` (push + 15m schedule, <=2 fails/SHA; skips active
   `plan`). Main publishes by source key; branches stage in R2 with per-slot receipt artifacts.
   `natives-readers-linux`, `natives-linux-readers`, `natives-win-reader`, and `natives-harness` take their static shell
