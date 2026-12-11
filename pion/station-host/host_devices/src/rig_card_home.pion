@@ -184,9 +184,6 @@ fn ensure_rig_home_chat_host(store : DevicesStore, sess : String, decider : Stri
   }
 }
 
-// An entry of session `session` appended to `thread_id`, at the number after its last in the same statement: another
-// writer of the thread (the sessions actor writing a card's outcome, a notice) can never take that number between a
-// read of it and the insert, which lost the card (the insert refused, nothing told). Its `(thread, n, ts)`, or why not.
 fn insert_rig_entry_host(
   db : sqlite_ffi::Db,
   thread_id : Int64,
@@ -194,24 +191,26 @@ fn insert_rig_entry_host(
   text : String,
   card_json : Option[String],
   now_ms : Int64,
-) -> Result[(Int64, Int64, String), String] {
+) -> Option[(Int64, Int64, String)] {
+  let next_n = next_thread_entry_n(db, thread_id)
   let card_ts = (now_ms / 1000L).to_string() + "." + host_pad6((now_ms % 1000L) * 1000L)
   let ins = match db.prepare(
-    "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at, card) SELECT ?1, COALESCE(MAX(n), 0) + 1, 'message', ?2, 'agent', ?3, ?4, ?5, ?6 FROM entries WHERE thread = ?1 RETURNING n",
+    "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at, card) VALUES(?1, ?2, 'message', ?3, 'agent', ?4, ?5, ?6, ?7)",
   ) {
     Ok(s) => s
-    Err(e) => return Err(e.message)
+    Err(_) => return None
   }
   let _ = ins.bind_int64(1, thread_id)
-  let _ = ins.bind_text(2, card_ts)
-  let _ = ins.bind_text(3, session)
-  let _ = ins.bind_text(4, text)
-  let _ = ins.bind_int64(5, now_ms)
+  let _ = ins.bind_int64(2, next_n)
+  let _ = ins.bind_text(3, card_ts)
+  let _ = ins.bind_text(4, session)
+  let _ = ins.bind_text(5, text)
+  let _ = ins.bind_int64(6, now_ms)
   match card_json {
-    Some(c) => { let _ = ins.bind_text(6, c) }
-    None => { let _ = ins.bind_null(6) }
+    Some(c) => { let _ = ins.bind_text(7, c) }
+    None => { let _ = ins.bind_null(7) }
   }
-  let got = if ins.step() == sqlite_ffi::SQLITE_ROW { Ok((thread_id, ins.column_int64(0), card_ts)) } else { Err(db.errmsg()) }
+  let ok = ins.step() == sqlite_ffi::SQLITE_DONE
   ins.finalize()
-  got
+  if ok { Some((thread_id, next_n, card_ts)) } else { None }
 }
