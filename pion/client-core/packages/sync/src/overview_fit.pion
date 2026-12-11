@@ -266,7 +266,8 @@ struct OverviewProfiledShown {
 }
 
 /// Per-core in-memory overview & projection cache + work counters (`data.ts` `#docCache` & `work.ts`).
-/// Invalidated automatically when `db.id` or `db.write_generation()` advances, and explicitly on station writes/overlays.
+/// What one evaluation reads is invalidated automatically when `db.id` or `db.write_generation()` advances, and
+/// explicitly on station writes/overlays; what each overview parses to (`kept`) outlives it, judged by its row alone.
 pub struct OverviewCache {
   mut db_id : Int
   mut db_gen : Int64
@@ -275,6 +276,9 @@ pub struct OverviewCache {
   mut ws_locked_gen : Int64
   ws_locked : Map[String, Bool]
   full : Map[String, Option[base_codec::Json]]
+  /// Each station's overview as last parsed (`overview_raw_cached`), kept across evaluations and taken again while its
+  /// row reads the same text, whatever else is written; let go of as its station is (`drop_station`, `clear_entries`).
+  kept : Map[String, KeptOverview]
   profiled : Map[String, Option[base_codec::Json]]
   model : Map[String, Option[base_codec::Json]]
   agent : Map[String, Option[base_codec::Json]]
@@ -304,6 +308,7 @@ pub fn OverviewCache::new() -> OverviewCache {
     ws_locked_gen: -1L,
     ws_locked: Map::new(),
     full: Map::new(),
+    kept: Map::new(),
     profiled: Map::new(),
     model: Map::new(),
     agent: Map::new(),
@@ -335,6 +340,7 @@ pub fn OverviewCache::clear_transient(self : OverviewCache) -> Unit {
 
 pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
   self.clear_transient()
+  self.kept.clear()
   self.profiled_shown.clear()
   self.borrow_overviews.clear()
   self.fit_readable.clear()
@@ -352,6 +358,7 @@ pub fn OverviewCache::reset_counters(self : OverviewCache) -> Unit {
 
 pub fn OverviewCache::drop_station(self : OverviewCache, station : String) -> Unit {
   self.full.remove(station)
+  self.kept.remove(station)
   self.profiled.remove(station)
   self.model.remove(station)
   self.agent.remove(station)
@@ -363,6 +370,7 @@ pub fn OverviewCache::drop_station(self : OverviewCache, station : String) -> Un
 
 pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Bool) -> Unit {
   for st in self.full.keys() { if owns(st) { self.full.remove(st) } }
+  for st in self.kept.keys() { if owns(st) { self.kept.remove(st) } }
   for st in self.profiled.keys() { if owns(st) { self.profiled.remove(st) } }
   for st in self.model.keys() { if owns(st) { self.model.remove(st) } }
   for st in self.agent.keys() { if owns(st) { self.agent.remove(st) } }
@@ -420,7 +428,10 @@ pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> O
       None => ()
     }
   }
-  let parsed = match store::get_station_doc(self.db, station, kind="overview") {
+  let read = store::get_station_doc(self.db, station, kind="overview")
+  let parsed = match read {
+    // (its row reads as it read when last parsed: what it parsed to, whatever else was written since)
+    sql::SqlResult::Ok(Some(row)) if self.overview_cache.kept_same(self.db.id, station, row.json) => self.overview_cache.kept_doc(station)
     sql::SqlResult::Ok(Some(row)) =>
     match base_codec::json_parse(row.json) {
       base_codec::JsonParseResult::Ok(j) => if present::cj_is_obj(j) {
@@ -433,6 +444,7 @@ pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> O
     }
     _ => None
   }
+  self.overview_cache.keep(self.db.id, station, read, parsed)
   if self.overview_cache.scope_depth > 0 {
     self.overview_cache.full.set(station, parsed)
   }
@@ -952,5 +964,39 @@ pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : Str
       base_codec::JsonParseResult::Ok(v) => { let _ = keep_overview_fit(self.db, sql::col_text(r, 0), v) }
       _ => ()
     }
+  }
+}
+
+/// A station's overview row as last parsed (`OverviewCache::kept`): the database it was read of, the row's text and
+/// what it parses to (none where it is not a JSON object). Never written: shared by every reader of it.
+struct KeptOverview {
+  db_id : Int
+  text : String
+  doc : Option[base_codec::Json]
+}
+
+/// Whether `station`'s overview row, read of database `db_id` as `text`, reads as it read when last parsed.
+fn OverviewCache::kept_same(self : OverviewCache, db_id : Int, station : String, text : String) -> Bool {
+  match self.kept.get(station) {
+    Some(k) => k.db_id == db_id && k.text == text
+    None => false
+  }
+}
+
+/// What `station`'s overview row parsed to when last parsed (`kept_same` said it reads the same).
+fn OverviewCache::kept_doc(self : OverviewCache, station : String) -> Option[base_codec::Json] {
+  match self.kept.get(station) {
+    Some(k) => k.doc
+    None => None
+  }
+}
+
+/// Keep what `station`'s overview row, as `read` of database `db_id`, parsed to; a row gone lets go of what was kept,
+/// and a read that failed keeps nothing new.
+fn OverviewCache::keep(self : OverviewCache, db_id : Int, station : String, read : sql::SqlResult[Option[store::StationDocRow]], parsed : Option[base_codec::Json]) -> Unit {
+  match read {
+    sql::SqlResult::Ok(Some(row)) => self.kept.set(station, KeptOverview::{ db_id, text: row.json, doc: parsed })
+    sql::SqlResult::Ok(None) => self.kept.remove(station)
+    sql::SqlResult::Err(_) => ()
   }
 }

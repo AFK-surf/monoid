@@ -1,0 +1,97 @@
+// A station's overview is parsed again only as its own row moves (`OverviewCache::kept`): a new chat's page made again
+// over twelve stations parses the one whose overview was written, none for a write of another table, and never answers
+// what was parsed of a row that moved behind the handle, was deleted, or is another workspace's.
+
+import "base_codec"
+import "present"
+import "sql"
+import "sync"
+
+fn rok_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+/// `n` stations of `IT_WS1`, each up with an overview of its own and none on the automatic assignment's allowlist, so
+/// a new chat's page reads every station's overview (`choose_auto_pool`).
+fn rok_setup(n : Int) -> (Harness, RuntimeSession, Array[String]) {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.live_sync_enabled = true
+  sess.db.verified_tables.set("station_fit", true)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  let ids : Array[String] = []
+  for i in 0..<n {
+    ids.push("st-" + (i + 1).to_string())
+  }
+  answer_workspace(h, IT_WS1, ids)
+  sess.core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  let stations : Array[String] = []
+  for i in 0..<n {
+    let st = IT_WS1 + "/" + ids[i]
+    stations.push(st)
+    sess.core.attach_station_transport(st, rpi_noop_transport(), workspace=IT_WS1)
+    sess.core.note_station_link(st, sync::ConnectionState::Connected)
+    sess.station_online.set(st, true)
+    rpi_push_overview(sess, st, rpi_overview(ids[i], "claude-opus-5-5", "claude", true, 0, 0, "", false, false, false, true))
+  }
+  rpi_flush(h, sess)
+  (h, sess, stations)
+}
+
+/// A new chat's page asked as subscription `id` and let go of after, so nothing makes it again meanwhile.
+fn rok_new_chat(h : Harness, sess : RuntimeSession, id : Int) -> base_codec::Json {
+  send(h, sess, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + IT_WS1 + "\"}}")
+  rpi_flush(h, sess)
+  let v = emitted_view(id.to_int64())
+  send(h, sess, "{\"id\":" + id.to_string() + ",\"unsubscribe\":true}")
+  rpi_flush(h, sess)
+  v
+}
+
+test "runtime: an overview is parsed again only as its own row moves" {
+  let (h, sess, stations) = rok_setup(12)
+  pion_rt_test_emitted_clear()
+  let first = rok_new_chat(h, sess, 2)
+  rok_must(present::cj_text(present::cj_at(first, "station"), "station") == Some(stations[0]), "the page starts on the first station: " + base_codec::json_stringify(first))
+
+  // One station's overview written (as a station says what it runs), the eleven others as they were.
+  rpi_push_overview(sess, stations[0], rpi_overview("st-1", "claude-fable-5-2", "claude", true, 0, 0, "", false, false, false, true))
+  rpi_flush(h, sess)
+  sess.core.overview_cache.reset_counters()
+  let moved = rok_new_chat(h, sess, 3)
+  rok_must(sess.core.overview_cache.new_chat_runs >= 1, "the page is made again")
+  rok_must(sess.core.overview_cache.overviews_read == 1, "only the overview written is parsed again (got " + sess.core.overview_cache.overviews_read.to_string() + ")")
+  rok_must(base_codec::json_stringify(moved).contains("claude-fable-5-2"), "the page shows what was written: " + base_codec::json_stringify(moved))
+
+  // Another table written, no overview: nothing parsed again.
+  let gen = sess.core.db.write_generation()
+  match sess.core.db.run("INSERT OR REPLACE INTO workspace_pref (workspace, key, json) VALUES (?, ?, ?)", params=[base_codec::json_str(IT_WS1), base_codec::json_str("rok:other"), base_codec::json_str("1")]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("pref write failed: " + e.message)
+  }
+  rok_must(sess.core.db.write_generation() != gen, "the database was written")
+  sess.core.overview_cache.reset_counters()
+  let same = rok_new_chat(h, sess, 4)
+  rok_must(sess.core.overview_cache.new_chat_runs >= 1, "the page is made again")
+  rok_must(sess.core.overview_cache.overviews_read == 0, "no overview is parsed again (got " + sess.core.overview_cache.overviews_read.to_string() + ")")
+  rok_must(present::cj_eq(moved, same), "the page is as it was")
+
+  // A row written behind the handle (no event, no invalidation): read as written.
+  let behind = rpi_overview("st-3", "gpt-6.2-astra", "codex", true, 0, 0, "", false, false, false, true)
+  h.overviews.set(stations[2], base_codec::json_stringify(behind))
+  match sess.core.overview_raw_cached(stations[2]) {
+    Some(ov) => rok_must(base_codec::json_stringify(ov).contains("gpt-6.2-astra"), "the row as written behind the handle")
+    None => panic("the row written behind the handle is read")
+  }
+
+  // A row deleted: none, never what it parsed to.
+  rok_must(sess.core.overview_raw_cached(stations[1]).is_some(), "the second station's overview is read")
+  h.overviews.remove(stations[1])
+  rok_must(sess.core.overview_raw_cached(stations[1]).is_none(), "a deleted row reads as none")
+
+  // The same station of another workspace: its own row (none), never the first's.
+  rok_must(sess.core.overview_raw_cached(IT_WS2 + "/st-1").is_none(), "another workspace's station reads its own row")
+}
