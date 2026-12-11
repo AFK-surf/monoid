@@ -142,7 +142,7 @@ pub fn workspace_pull_node(button : view::View, src : sfbase::Source) -> Unit {
 
 ///|
 fn workspace_panel(src : sfbase::Source, from : sf::Anchor, compact : Bool, along : view::Along, drag : Option[WorkspaceDrag], side? : view::Side) -> Unit {
-  sf::panel_nodes(sf::t("android-misc.workspace.sheet.title"), fn(v, close) { workspaces_list(v, src, close, compact=compact, drag=drag) }, from=from, along=along, side?=side, tall=if compact { 0.0 } else { workspaces_tall }, hugs=true, popover=true)
+  sf::panel_nodes(sf::t("android-misc.workspace.sheet.title"), fn(v, close) { workspaces_list(v, src, close, compact=compact, drag=drag) }, from=from, along=along, side?=side, tall=if compact { 0.0 } else { workspaces_tall }, hugs=true, hugs_wide=true, popover=true)
 }
 
 ///|
