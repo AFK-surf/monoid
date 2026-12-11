@@ -66,11 +66,18 @@ pub struct HistoryLink {
   mut sweep : Int
   mut first : HistQueue
   mut rest : HistQueue
-  // Incremental cursors for the idle `rest` sweep (planned in bounded 32-item chunks to yield to foreground work).
-  mut rest_threads : Array[(Int, Int)]
-  mut rest_thread_at : Int
-  mut rest_sessions : Array[String]
-  mut rest_session_at : Int
+  // Bounded priority (`first`) cursors (IDs only; live `thread.last` read at chunk plan time).
+  mut first_threads : Array[Int]
+  mut first_thread_at : Int
+  mut first_sessions : Array[String]
+  mut first_session_at : Int
+  first_seen_threads : Map[Int, Bool]
+  first_seen_sessions : Map[String, Bool]
+  // Keyset pagination cursors for the idle (`rest`) sweep: O(log N + 32) per step, zero full-table load.
+  mut rest_thread_cursor : Option[(Int64, Int64, Int)]
+  mut rest_threads_done : Bool
+  mut rest_session_cursor : Option[(Int64, Double, Int64)]
+  mut rest_sessions_done : Bool
   asked : Map[String, Bool]
   mut batch_refused : Option[Int64]
   mut catching : Option[HistoryCatching]
@@ -99,10 +106,16 @@ fn HistoryLink::new() -> HistoryLink {
     sweep: 0,
     first: HistQueue::new(),
     rest: HistQueue::new(),
-    rest_threads: [],
-    rest_thread_at: 0,
-    rest_sessions: [],
-    rest_session_at: 0,
+    first_threads: [],
+    first_thread_at: 0,
+    first_sessions: [],
+    first_session_at: 0,
+    first_seen_threads: Map::new(),
+    first_seen_sessions: Map::new(),
+    rest_thread_cursor: None,
+    rest_threads_done: true,
+    rest_session_cursor: None,
+    rest_sessions_done: true,
     asked: Map::new(),
     batch_refused: None,
     catching: None,
@@ -120,15 +133,19 @@ fn HistoryLink::new() -> HistoryLink {
   }
 }
 
+fn HistoryLink::has_first_cursors(self : HistoryLink) -> Bool {
+  self.first_thread_at < self.first_threads.length() || self.first_session_at < self.first_sessions.length()
+}
+
 fn HistoryLink::has_rest_work(self : HistoryLink) -> Bool {
-  self.rest.length() > 0 || self.rest_thread_at < self.rest_threads.length() || self.rest_session_at < self.rest_sessions.length()
+  self.rest.length() > 0 || !self.rest_threads_done || !self.rest_sessions_done
 }
 
 fn HistoryLink::clear_rest_cursors(self : HistoryLink) -> Unit {
-  self.rest_threads = []
-  self.rest_thread_at = 0
-  self.rest_sessions = []
-  self.rest_session_at = 0
+  self.rest_thread_cursor = None
+  self.rest_threads_done = true
+  self.rest_session_cursor = None
+  self.rest_sessions_done = true
 }
 
 /// Every station's history as it is brought: the account's (`clear`), each station's with its transport and its
@@ -512,19 +529,26 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
   if !sent { finish(false, false) }
 }
 
-/// `#historyStart`: a sweep of a station's history, what is caught up on first in the background, the rest deferred
-/// unconditionally to the idle lane (`history_idle_on`); each read asked once a sweep.
+/// `#historyStart`: a sweep of a station's history: synchronously plans at most the first bounded 32-item priority
+/// chunk (`history_plan_first_chunk`), leaving any remaining priority threads to chunked background turns and deferring
+/// `rest` unconditionally to the keyset-paginated idle lane (`history_idle_on`).
 pub fn ClientCore::history_start(self : ClientCore, st : String) -> Unit {
   let link = self.history_link(st)
   link.sweep += 1
   let sweep = link.sweep
-  let first = self.history_layer_first(st)
   link.asked.clear()
   link.md_warmed.clear()
-  link.first = HistQueue::from_array(first)
+  link.first.clear()
   link.rest.clear()
+  link.first_seen_threads.clear()
+  link.first_seen_sessions.clear()
+  link.first_threads = store::history_thread_ids(self.db, st, PRIORITY_THREADS, false)
+  link.first_thread_at = 0
+  link.first_sessions = store::history_session_keys(self.db, st, PRIORITY_SESSIONS, false)
+  link.first_session_at = 0
   link.clear_rest_cursors()
   link.rest_owed = true
+  self.history_plan_first_chunk(st, link)
   self.history_enqueue(st, sweep, 0, false)
 }
 
@@ -555,33 +579,35 @@ pub fn history_session_path(key : String) -> String {
   "/sessions/" + encode_uri_component(key) + "?turns=0&jobs=now"
 }
 
-/// Batch-plan entry reads for a chunk of `(thread_id, last)` pairs using 1 aggregate SQL query, falling back to
-/// `entry_numbers` + `fill_next` only for threads with actual gaps or `min_n != 1`.
-fn ClientCore::history_entries_reads_chunk(self : ClientCore, st : String, pairs : Array[(Int, Int)]) -> Array[HistoryRead] {
+/// Batch-plan entry reads for a chunk of thread IDs using 1 zero-temp-B-tree `CROSS JOIN` aggregate query, reading
+/// live `thread.last` and falling back per-thread on aggregate SQL error without ever fabricating `Latest`.
+fn ClientCore::history_entries_reads_chunk(self : ClientCore, st : String, ids : Array[Int]) -> Array[HistoryRead] {
   let reads : Array[HistoryRead] = []
-  if pairs.length() == 0 {
+  if ids.length() == 0 {
     return reads
   }
-  let ids : Array[Int] = []
-  for p in pairs {
-    ids.push(p.0)
-  }
-  let stats = store::history_entries_stats_batch(self.db, st, ids)
-  for p in pairs {
-    let (id, last) = p
-    match stats.get(id) {
-      None => reads.push(HistoryRead::Entries(id, entries_path(id, TRead::Latest)))
-      Some((count, min_n, max_n)) => if count <= 0 {
-        reads.push(HistoryRead::Entries(id, entries_path(id, TRead::Latest)))
-      } else if last > max_n {
-        reads.push(HistoryRead::Entries(id, entries_path(id, TRead::After(max_n))))
-      } else if min_n == 1 && count == max_n {
-        ()
-      } else {
-        let held = self.entry_numbers(st, id)
-        match fill_next(held, last, ENTRIES_PAGE) {
-          Some(read) => reads.push(HistoryRead::Entries(id, entries_path(id, read)))
+  match store::history_threads_entries_stats_batch(self.db, st, ids) {
+    sql::SqlResult::Ok(stats) => {
+      for id in ids {
+        match stats.get(id) {
           None => ()
+          Some((last, count, min_n, max_n)) =>
+          match self.history_plan_one_thread_stats(st, id, last, count, min_n, max_n) {
+            Some(r) => reads.push(r)
+            None => ()
+          }
+        }
+      }
+    }
+    sql::SqlResult::Err(_) => {
+      for id in ids {
+        match store::history_thread_entries_stats_one(self.db, st, id) {
+          sql::SqlResult::Ok(Some((last, count, min_n, max_n))) =>
+          match self.history_plan_one_thread_stats(st, id, last, count, min_n, max_n) {
+            Some(r) => reads.push(r)
+            None => ()
+          }
+          _ => ()
         }
       }
     }
@@ -596,38 +622,6 @@ fn ClientCore::history_sessions_reads_chunk(self : ClientCore, st : String, grou
     if pair.1 {
       reads.push(HistoryRead::Detail(pair.0, history_session_path(pair.0)))
     }
-  }
-  reads
-}
-
-/// Plan the priority (`first`) layer of a sweep in 32-item batches.
-fn ClientCore::history_layer_first(self : ClientCore, st : String) -> Array[HistoryRead] {
-  let reads : Array[HistoryRead] = []
-  let threads = store::history_threads_with_last(self.db, st, PRIORITY_THREADS, false)
-  let mut at = 0
-  while at < threads.length() {
-    let end = if at + HISTORY_SESSION_GROUP < threads.length() { at + HISTORY_SESSION_GROUP } else { threads.length() }
-    let chunk : Array[(Int, Int)] = []
-    for i in at..<end {
-      chunk.push(threads[i])
-    }
-    for r in self.history_entries_reads_chunk(st, chunk) {
-      reads.push(r)
-    }
-    at = end
-  }
-  let keys = store::history_session_keys(self.db, st, PRIORITY_SESSIONS, false)
-  at = 0
-  while at < keys.length() {
-    let end = if at + HISTORY_SESSION_GROUP < keys.length() { at + HISTORY_SESSION_GROUP } else { keys.length() }
-    let group : Array[String] = []
-    for i in at..<end {
-      group.push(keys[i])
-    }
-    for r in self.history_sessions_reads_chunk(st, group) {
-      reads.push(r)
-    }
-    at = end
   }
   reads
 }
@@ -963,6 +957,8 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
   let most = if idle { HISTORY_IDLE_BATCH } else { HISTORY_BATCH }
   if idle && queue.length() < most {
     self.history_plan_idle_chunk(st, link)
+  } else if !idle && queue.length() < most && link.has_first_cursors() {
+    self.history_plan_first_chunk(st, link)
   }
   while queue.length() > 0 && batch.length() < most {
     let next = queue.shift()
@@ -974,7 +970,11 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
   }
   if batch.length() == 0 {
     if !idle {
-      self.history_rest(st, sweep)
+      if link.has_first_cursors() && self.history_stands(st, f) {
+        self.history_enqueue(st, sweep, 0, false)
+      } else {
+        self.history_rest(st, sweep)
+      }
     } else if link.has_rest_work() && self.history_stands(st, f) && self.history_in_view(st) {
       self.history_enqueue(st, sweep, 0, true)
     }
@@ -1089,7 +1089,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
     let again = !idle || self.history_in_view(st)
     match outcome {
       Ok(_) => {
-        if queue.length() > 0 || (idle && link.has_rest_work()) {
+        if queue.length() > 0 || (!idle && link.has_first_cursors()) || (idle && link.has_rest_work()) {
           if again {
             self.history_enqueue(st, sweep, 0, idle)
           }
@@ -1249,40 +1249,10 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
   }
 }
 
-/// `#historyEach`: a station from before batches: its history a read a task, each its own request, what is caught up
-/// on in the background and the rest only while the lane is idle (sessions a step below threads).
+/// `#historyEach`: a station from before batches: dispatches bounded 32-item chunks across runtime turns so a large
+/// legacy station never exhausts the event loop in one synchronous `while`.
 fn ClientCore::history_each(self : ClientCore, st : String, sweep : Int) -> Unit {
-  let link = self.history_link(st)
-  if link.sweep != sweep {
-    return
-  }
-  let first = link.first.take_all()
-  if link.rest_owed && self.history_in_view(st) {
-    link.rest_owed = false
-    link.rest_threads = store::history_threads_with_last(self.db, st, PRIORITY_THREADS, true)
-    link.rest_thread_at = 0
-    link.rest_sessions = store::history_session_keys(self.db, st, PRIORITY_SESSIONS, true)
-    link.rest_session_at = 0
-  }
-  while link.rest_thread_at < link.rest_threads.length() || link.rest_session_at < link.rest_sessions.length() {
-    self.history_plan_idle_chunk(st, link)
-  }
-  let rest = link.rest.take_all()
-  for layer in 0..<2 {
-    let reads = if layer == 0 { first } else { rest }
-    for r in reads {
-      if link.asked.get(r.path()).is_some() {
-        continue
-      }
-      link.asked.set(r.path(), true)
-      let priority = match (layer, r) {
-        (0, HistoryRead::Entries(_, _)) => effect::priority_background()
-        (0, HistoryRead::Detail(_, _)) => effect::priority_background() - 1
-        _ => effect::priority_idle()
-      }
-      self.history_one(st, sweep, r, priority)
-    }
-  }
+  self.history_each_step(st, sweep)
 }
 
 /// One read of a station from before batches on its lane at `priority` (`channels.bring`, `#session`); a page of

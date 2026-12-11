@@ -70,38 +70,76 @@ fn hr_pairs(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Arra
   out
 }
 
+/// Iterative O(N log N) merge sort for `(id, last, sort_at, created_at)` ordered by `sort_at DESC, created_at DESC, id DESC`.
+fn hr_sort_ranked(xs : Array[(Int, Int, Int64, Int64)]) -> Array[(Int, Int, Int64, Int64)] {
+  let n = xs.length()
+  if n <= 1 {
+    return xs
+  }
+  let mut src = xs
+  let mut dst = xs.copy()
+  let mut width = 1
+  while width < n {
+    let mut i = 0
+    while i < n {
+      let mid = if i + width < n { i + width } else { n }
+      let right = if i + width * 2 < n { i + width * 2 } else { n }
+      let mut l = i
+      let mut r = mid
+      let mut k = i
+      while l < mid && r < right {
+        let a = src[l]
+        let b = src[r]
+        let a_before = a.2 > b.2 || (a.2 == b.2 && (a.3 > b.3 || (a.3 == b.3 && a.0 > b.0)))
+        if a_before {
+          dst[k] = a
+          l += 1
+        } else {
+          dst[k] = b
+          r += 1
+        }
+        k += 1
+      }
+      while l < mid {
+        dst[k] = src[l]
+        l += 1
+        k += 1
+      }
+      while r < right {
+        dst[k] = src[r]
+        r += 1
+        k += 1
+      }
+      i += width * 2
+    }
+    let tmp = src
+    src = dst
+    dst = tmp
+    width = width * 2
+  }
+  src
+}
+
 /// A station's listed threads with each thread's `COALESCE(last, 0)`, ordered by `sort_at DESC, created_at DESC, id DESC`:
 /// `!older` returns the priority set (`first` latest, unread, or pinned); `older` returns every other listed thread.
 /// When `hr_first_found(db)` holds, uses the three-index union (`thread_unread`, `thread_listed`, `chat_recent`) and
 /// avoids per-row correlated `EXISTS` subqueries.
 pub fn history_threads_with_last(db : sql::Sql, st : String, first : Int, older : Bool) -> Array[(Int, Int)] {
   if !older && hr_first_found(db) {
-    // Select without SQL `ORDER BY` so SQLite uses zero temp B-tree; rank the small priority set in memory.
+    // Select without SQL `ORDER BY` so SQLite uses zero temp B-tree; sort in O(U log U) in memory.
     let q = "SELECT t.id, COALESCE(t.last, 0), COALESCE(t.sort_at, 0), COALESCE(t.created_at, 0) FROM thread AS t INDEXED BY sqlite_autoindex_thread_1 WHERE t.station = ?1 AND t.listed = 1 AND t.id IN (SELECT id FROM thread INDEXED BY thread_unread WHERE station = ?1 AND listed = 1 AND unread > 0 UNION ALL SELECT id FROM (SELECT id FROM thread WHERE station = ?1 AND listed = 1 ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT ?2) UNION ALL SELECT thread FROM chat INDEXED BY chat_recent WHERE archived = 0 AND pinned_at IS NOT NULL AND station = ?1 AND thread IS NOT NULL)"
     let ranked : Array[(Int, Int, Int64, Int64)] = []
     match db.all(q, params=[base_codec::json_str(st), base_codec::json_int(first)]) {
       sql::SqlResult::Ok(rows) => {
         for r in rows {
-          let item = (sql::col_int(r, 0), sql::col_int(r, 1), sql::col_int64(r, 2), sql::col_int64(r, 3))
-          ranked.push(item)
-          let mut j = ranked.length() - 1
-          while j > 0 {
-            let prev = ranked[j - 1]
-            let before = item.2 > prev.2 || (item.2 == prev.2 && (item.3 > prev.3 || (item.3 == prev.3 && item.0 > prev.0)))
-            if before {
-              ranked[j] = prev
-              j -= 1
-            } else {
-              break
-            }
-          }
-          ranked[j] = item
+          ranked.push((sql::col_int(r, 0), sql::col_int(r, 1), sql::col_int64(r, 2), sql::col_int64(r, 3)))
         }
       }
       sql::SqlResult::Err(_) => ()
     }
+    let sorted = hr_sort_ranked(ranked)
     let out : Array[(Int, Int)] = []
-    for item in ranked {
+    for item in sorted {
       out.push((item.0, item.1))
     }
     return out
@@ -162,33 +200,164 @@ pub fn history_thread_last(db : sql::Sql, st : String, thread : Int) -> Int {
   }
 }
 
-/// The numbers held of a thread's entries, in order (`logNumbers` of `entry`).
-pub fn history_entry_numbers(db : sql::Sql, st : String, thread : Int) -> Array[Int] {
-  hr_ints(db, "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n", [base_codec::json_str(st), base_codec::json_int(thread)])
-}
-
-/// Batch summary of held entry sequence numbers (`thread -> (count, min_n, max_n)`) for a group of threads in one SQL
-/// query, using the covering `entry_n` index (or primary key) without reading `entry.json`.
-pub fn history_entries_stats_batch(db : sql::Sql, st : String, ids : Array[Int]) -> Map[Int, (Int, Int, Int)] {
-  let out : Map[Int, (Int, Int, Int)] = Map::new()
-  if ids.length() == 0 {
-    return out
+/// Keyset-paginated listed threads (`(id, sort_at, created_at)`) in `ORDER BY sort_at DESC, created_at DESC, id DESC`
+/// using `COVERING INDEX thread_listed` with zero temp B-tree and O(log N + limit) work.
+pub fn history_thread_page(
+  db : sql::Sql,
+  st : String,
+  after : Option[(Int64, Int64, Int)],
+  limit : Int,
+) -> Array[(Int, Int64, Int64)] {
+  let out : Array[(Int, Int64, Int64)] = []
+  let res = match after {
+    None => db.all(
+      "SELECT id, sort_at, created_at FROM thread WHERE station = ? AND listed = 1 ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT ?",
+      params=[base_codec::json_str(st), base_codec::json_int(limit)],
+    )
+    Some((sa, ca, id)) => db.all(
+      "SELECT id, sort_at, created_at FROM thread WHERE station = ? AND listed = 1 AND (sort_at, created_at, id) < (?, ?, ?) ORDER BY sort_at DESC, created_at DESC, id DESC LIMIT ?",
+      params=[
+        base_codec::json_str(st),
+        base_codec::json_int64(sa),
+        base_codec::json_int64(ca),
+        base_codec::json_int(id),
+        base_codec::json_int(limit),
+      ],
+    )
   }
-  let id_jsons : Array[base_codec::Json] = []
-  for id in ids {
-    id_jsons.push(base_codec::json_int(id))
-  }
-  let ids_json = base_codec::json_stringify(base_codec::json_arr(id_jsons))
-  let q = "SELECT e.thread, COUNT(*), MIN(e.n), MAX(e.n) FROM json_each(?) AS j JOIN entry AS e ON e.station = ? AND e.thread = j.value GROUP BY e.thread"
-  match db.all(q, params=[base_codec::json_str(ids_json), base_codec::json_str(st)]) {
+  match res {
     sql::SqlResult::Ok(rows) => {
       for r in rows {
-        out.set(sql::col_int(r, 0), (sql::col_int(r, 1), sql::col_int(r, 2), sql::col_int(r, 3)))
+        out.push((sql::col_int(r, 0), sql::col_int64(r, 1), sql::col_int64(r, 2)))
       }
     }
     sql::SqlResult::Err(_) => ()
   }
   out
+}
+
+/// Keyset-paginated listed sessions (`(key, last_active, ord, rowid)`) in `ORDER BY COALESCE(last_active, 0) DESC, ord ASC, rowid ASC`
+/// using `INDEX session_active_list` with zero temp B-tree and lossless tie-breaking on `rowid`.
+pub fn history_session_page(
+  db : sql::Sql,
+  st : String,
+  after : Option[(Int64, Double, Int64)],
+  limit : Int,
+) -> Array[(String, Int64, Double, Int64)] {
+  let out : Array[(String, Int64, Double, Int64)] = []
+  let res = match after {
+    None => db.all(
+      "SELECT key, COALESCE(last_active, 0), ord, rowid FROM session WHERE station = ? AND listed = 1 ORDER BY COALESCE(last_active, 0) DESC, ord ASC, rowid ASC LIMIT ?",
+      params=[base_codec::json_str(st), base_codec::json_int(limit)],
+    )
+    Some((la, ord, rid)) => db.all(
+      "SELECT key, COALESCE(last_active, 0), ord, rowid FROM session WHERE station = ? AND listed = 1 AND COALESCE(last_active, 0) <= ? AND (COALESCE(last_active, 0) < ? OR ord > ? OR (ord = ? AND rowid > ?)) ORDER BY COALESCE(last_active, 0) DESC, ord ASC, rowid ASC LIMIT ?",
+      params=[
+        base_codec::json_str(st),
+        base_codec::json_int64(la),
+        base_codec::json_int64(la),
+        base_codec::json_num(ord),
+        base_codec::json_num(ord),
+        base_codec::json_int64(rid),
+        base_codec::json_int(limit),
+      ],
+    )
+  }
+  match res {
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        out.push((sql::col_text(r, 0), sql::col_int64(r, 1), sql::col_double(r, 2), sql::col_int64(r, 3)))
+      }
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+  out
+}
+
+/// The numbers held of a thread's entries, in order (`logNumbers` of `entry`).
+pub fn history_entry_numbers(db : sql::Sql, st : String, thread : Int) -> Array[Int] {
+  hr_ints(db, "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n", [base_codec::json_str(st), base_codec::json_int(thread)])
+}
+
+/// Bounded descending window of held entry numbers `<= max_n` for locating internal holes in long threads without
+/// loading all sequence numbers into memory.
+pub fn history_entry_numbers_window_desc(
+  db : sql::Sql,
+  st : String,
+  thread : Int,
+  max_n : Int,
+  limit : Int,
+) -> sql::SqlResult[Array[Int]] {
+  match db.all(
+    "SELECT n FROM entry WHERE station = ? AND thread = ? AND n <= ? ORDER BY n DESC LIMIT ?",
+    params=[
+      base_codec::json_str(st),
+      base_codec::json_int(thread),
+      base_codec::json_int(max_n),
+      base_codec::json_int(limit),
+    ],
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[Int] = []
+      for r in rows {
+        out.push(sql::col_int(r, 0))
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// Batch live summary (`thread_id -> (last, count, min_n, max_n)`) for a deduplicated group of threads in 1 SQL query.
+/// Forces `json_each` as the outer loop via `CROSS JOIN` + `GROUP BY json_each.rowid` so SQLite seeks `thread` PK and
+/// `entry` `(station, thread)` with zero temp B-tree and O(1) VM steps per thread regardless of station size.
+pub fn history_threads_entries_stats_batch(
+  db : sql::Sql,
+  st : String,
+  ids : Array[Int],
+) -> sql::SqlResult[Map[Int, (Int, Int, Int, Int)]] {
+  let out : Map[Int, (Int, Int, Int, Int)] = Map::new()
+  if ids.length() == 0 {
+    return sql::SqlResult::Ok(out)
+  }
+  let seen : Map[Int, Bool] = Map::new()
+  let id_jsons : Array[base_codec::Json] = []
+  for id in ids {
+    if !seen.contains(id) {
+      seen.set(id, true)
+      id_jsons.push(base_codec::json_int(id))
+    }
+  }
+  let ids_json = base_codec::json_stringify(base_codec::json_arr(id_jsons))
+  let q = "SELECT t.id, COALESCE(t.last, 0), COUNT(e.n), COALESCE(MIN(e.n), 0), COALESCE(MAX(e.n), 0) FROM json_each(?) CROSS JOIN thread AS t ON t.station = ? AND t.id = json_each.value LEFT JOIN entry AS e ON e.station = t.station AND e.thread = t.id GROUP BY json_each.rowid"
+  match db.all(q, params=[base_codec::json_str(ids_json), base_codec::json_str(st)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        out.set(sql::col_int(r, 0), (sql::col_int(r, 1), sql::col_int(r, 2), sql::col_int(r, 3), sql::col_int(r, 4)))
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// Single-thread fallback for `history_threads_entries_stats_batch` on transient aggregate error: returns `Ok(None)` if
+/// the thread no longer exists, `Err(e)` on SQL error (never fabricates empty/`Latest`).
+pub fn history_thread_entries_stats_one(
+  db : sql::Sql,
+  st : String,
+  id : Int,
+) -> sql::SqlResult[Option[(Int, Int, Int, Int)]] {
+  let q = "SELECT COALESCE(t.last, 0), COUNT(e.n), COALESCE(MIN(e.n), 0), COALESCE(MAX(e.n), 0) FROM thread AS t LEFT JOIN entry AS e ON e.station = t.station AND e.thread = t.id WHERE t.station = ? AND t.id = ? GROUP BY t.id"
+  match db.all(q, params=[base_codec::json_str(st), base_codec::json_int(id)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => if rows.length() == 0 {
+      sql::SqlResult::Ok(None)
+    } else {
+      let r = rows[0]
+      sql::SqlResult::Ok(Some((sql::col_int(r, 0), sql::col_int(r, 1), sql::col_int(r, 2), sql::col_int(r, 3))))
+    }
+  }
 }
 
 /// A station's `first` listed sessions at work last (`older`: every other), the latest at work first (`sessionKeys`).
