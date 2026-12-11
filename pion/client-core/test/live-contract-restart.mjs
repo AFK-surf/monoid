@@ -226,10 +226,15 @@ export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle
       check(opening.value, 110);
       await commit(seqs(112, 149), 99);
       await commit([111], 100);
-      // A round trip lets the runtime drain the commit before we inspect the active subscription.
-      await core.call(callId++, "prefs.get");
-      const active = core.messages.slice(core.messages.indexOf(opening) + 1).filter(m => m.id === 10)
-        .reduce((value, frame) => frame.value ?? applyKeyed(value, frame.delta), opening.value);
+      // Wait for the active subscription itself to receive the gap-closing update (since #11600,
+      // an unrelated call runs only its own work and does not drain a wake's queued refreshes).
+      let active = opening.value;
+      let cursor = core.messages.indexOf(opening) + 1;
+      while (active.messages.at(-1)?.seq !== 149) {
+        const frame = await core.waitFor(m => m.id === 10 && core.messages.indexOf(m) >= cursor, "active subscription fills gap");
+        cursor = core.messages.indexOf(frame) + 1;
+        active = frame.value ?? applyKeyed(active, frame.delta);
+      }
       check(active, 149);
       subscribe(11);
       check((await core.waitFor(m => m.id === 11 && m.value)).value, 149);

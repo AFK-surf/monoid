@@ -493,9 +493,9 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
   if mode == "files-add-folder" {
     sfpages::add_favorite_folder(src, "ws1", sfpages::favorite_stations(src, "ws1"))
   }
-  // (the workspaces' panel on a wide frame, as the rail's workspace opens it: its foot's ways out, the invite link's
-  // with them)
-  if mode == "workspaces-wide" {
+  // (the workspaces' panel on a wide frame, as the rail's workspace opens it (home-workspaces-*-list: over a dozen
+  // of them): its foot's ways out, the invite link's with them)
+  if mode == "workspaces-wide" || mode.ends_with("-list") && mode.starts_with("home-workspaces") {
     sf::set_words(sfbase::fill)
     sfpages::open_workspaces(src, sf::Anchor::Unanchored)
   }
