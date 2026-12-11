@@ -1,0 +1,650 @@
+**********************
+PowerShell transcript start
+Start time: 20261211051357
+Username: runnervm97w80\runneradmin
+RunAs User: runnervm97w80\runneradmin
+Configuration Name: 
+Machine: runnervm97w80 (Microsoft Windows NT 10.0.26100.0)
+Host Application: C:\Program Files\PowerShell\7\pwsh.dll -command . 'D:\a\_temp\0729c5e8-94fc-4581-a7d2-090ae3a5a396.ps1'
+Process ID: 8852
+PSVersion: 7.6.10
+PSEdition: Core
+GitCommitId: 7.6.10
+OS: Microsoft Windows 10.0.26100
+Platform: Win32NT
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1, 6.0, 7.0
+PSRemotingProtocolVersion: 2.4
+SerializationVersion: 1.1.0.1
+WSManStackVersion: 3.0
+**********************
+setup exit 0
+exe C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta\releases\14231\youdid.wtf.exe
+cdb C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe
+job state Completed
+
+===== cdb
+
+************* Preparing the environment for Debugger Extensions Gallery repositories **************
+   ExtensionRepository : Implicit
+   UseExperimentalFeatureForNugetShare : true
+   AllowNugetExeUpdate : true
+   NonInteractiveNuget : true
+   AllowNugetMSCredentialProviderInstall : true
+   AllowParallelInitializationOfLocalRepositories : true
+
+   EnableRedirectToV8JsProvider : false
+
+   -- Configuring repositories
+      ----> Repository : LocalInstalled, Enabled: true
+      ----> Repository : UserExtensions, Enabled: true
+
+>>>>>>>>>>>>> Preparing the environment for Debugger Extensions Gallery repositories completed, duration 0.000 seconds
+
+************* Waiting for Debugger Extensions Gallery to Initialize **************
+
+>>>>>>>>>>>>> Waiting for Debugger Extensions Gallery to Initialize completed, duration 0.406 seconds
+   ----> Repository : UserExtensions, Enabled: true, Packages count: 0
+   ----> Repository : LocalInstalled, Enabled: true, Packages count: 30
+
+Microsoft (R) Windows Debugger Version 10.0.26100.9457 AMD64
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+CommandLine: C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta\releases\14231\youdid.wtf.exe
+
+************* Path validation summary **************
+Response                         Time (ms)     Location
+Deferred                                       srv*
+Symbol search path is: srv*
+Executable search path is: 
+
++------------------------------------------------------------------------+
+| This target supports Hardware-enforced Stack Protection. A HW based    |
+| "Shadow Stack" may be available to assist in debugging and analysis.   |
+| See aka.ms/userhsp for more info.                                      |
+|                                                                        |
+| dps @ssp                                                               |
+|                                                                        |
++------------------------------------------------------------------------+
+
+ModLoad: 00007ff6`af980000 00007ff6`b305a000   stillfail.exe
+ModLoad: 00007ffe`47060000 00007ffe`472c4000   ntdll.dll
+ModLoad: 00007ffe`45300000 00007ffe`453c9000   C:\Windows\System32\KERNEL32.DLL
+ModLoad: 00007ffe`44220000 00007ffe`4460c000   C:\Windows\System32\KERNELBASE.dll
+ModLoad: 00007ffe`406f0000 00007ffe`4078e000   C:\Windows\SYSTEM32\apphelp.dll
+ModLoad: 00007ffe`456c0000 00007ffe`4573e000   C:\Windows\System32\WS2_32.dll
+ModLoad: 00007ffe`449d0000 00007ffe`44b1b000   C:\Windows\System32\ucrtbase.dll
+ModLoad: 00007ffe`453e0000 00007ffe`454f8000   C:\Windows\System32\RPCRT4.dll
+ModLoad: 00007ffe`0aae0000 00007ffe`0ad5f000   C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta\releases\14231\ghostty-vt.dll
+ModLoad: 00007ffe`45160000 00007ffe`452f7000   C:\Windows\System32\ole32.dll
+ModLoad: 00007ffe`44620000 00007ffe`446c3000   C:\Windows\System32\msvcp_win.dll
+ModLoad: 00007ffe`44040000 00007ffe`4406a000   C:\Windows\SYSTEM32\bcrypt.dll
+ModLoad: 00007ffe`46d30000 00007ffe`46dd7000   C:\Windows\System32\sechost.dll
+ModLoad: 00007ffe`45db0000 00007ffe`45ddb000   C:\Windows\System32\GDI32.dll
+ModLoad: 00007ffe`449a0000 00007ffe`449c7000   C:\Windows\System32\win32u.dll
+ModLoad: 00007ffe`44860000 00007ffe`4498d000   C:\Windows\System32\gdi32full.dll
+ModLoad: 00007ffe`44e40000 00007ffe`45005000   C:\Windows\System32\USER32.dll
+ModLoad: 00007ffe`45fc0000 00007ffe`46347000   C:\Windows\System32\combase.dll
+ModLoad: 00007ffe`465d0000 00007ffe`46d22000   C:\Windows\System32\SHELL32.dll
+ModLoad: 00007ffe`44b20000 00007ffe`44c8a000   C:\Windows\System32\wintypes.dll
+ModLoad: 00007ffe`446d0000 00007ffe`4484d000   C:\Windows\System32\CRYPT32.dll
+ModLoad: 00007ffe`46df0000 00007ffe`46ea5000   C:\Windows\System32\ADVAPI32.dll
+ModLoad: 00007ffe`450b0000 00007ffe`45159000   C:\Windows\System32\msvcrt.dll
+ModLoad: 00007ffe`421b0000 00007ffe`421e0000   C:\Windows\SYSTEM32\dwmapi.dll
+ModLoad: 00007ffe`3e6b0000 00007ffe`3e7d6000   C:\Windows\SYSTEM32\WINHTTP.dll
+ModLoad: 00007ffe`46eb0000 00007ffe`46f17000   C:\Windows\System32\SHLWAPI.dll
+ModLoad: 00007ffe`07370000 00007ffe`076f1000   C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta\releases\14231\stillfail_engine.dll
+ModLoad: 00007ffe`457d0000 00007ffe`458a9000   C:\Windows\System32\OLEAUT32.dll
+ModLoad: 00007ffe`3fb20000 00007ffe`3fd3a000   C:\Windows\SYSTEM32\MFPlat.DLL
+ModLoad: 00007ffe`45d70000 00007ffe`45da1000   C:\Windows\System32\IMM32.dll
+ModLoad: 00007ffe`46f20000 00007ffe`47013000   C:\Windows\System32\shcore.dll
+ModLoad: 00007ffe`05e70000 00007ffe`07368000   C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta\releases\14231\stillfail_shell.dll
+ModLoad: 00007ffe`44160000 00007ffe`4420c000   C:\Windows\System32\bcryptprimitives.dll
+ModLoad: 00007ffe`3e900000 00007ffe`3eb62000   C:\Windows\SYSTEM32\d3d11.dll
+ModLoad: 00007ffe`3ad00000 00007ffe`3af2f000   C:\Windows\SYSTEM32\WindowsCodecs.dll
+ModLoad: 00007ffe`39830000 00007ffe`39caf000   C:\Windows\SYSTEM32\D3DCOMPILER_47.dll
+ModLoad: 00007ffe`3eb70000 00007ffe`3f1ab000   C:\Windows\SYSTEM32\d2d1.dll
+ModLoad: 00007ffe`3af40000 00007ffe`3b1aa000   C:\Windows\SYSTEM32\DWrite.dll
+ModLoad: 00007ffe`1b730000 00007ffe`1bb52000   C:\Windows\SYSTEM32\UIAutomationCore.DLL
+ModLoad: 00007ffe`429c0000 00007ffe`429f4000   C:\Windows\SYSTEM32\IPHLPAPI.DLL
+ModLoad: 00007ffe`43fd0000 00007ffe`4402e000   C:\Windows\SYSTEM32\POWRPROF.dll
+ModLoad: 00007ffe`38310000 00007ffe`3831b000   C:\Windows\SYSTEM32\VERSION.dll
+ModLoad: 00007ffe`0bdb0000 00007ffe`0bf8a000   C:\Windows\WinSxS\amd64_microsoft.windows.gdiplus_6595b64144ccf1df_1.1.26100.33822_none_83c4c10d1e906d9b\gdiplus.dll
+ModLoad: 00007ffe`3d9d0000 00007ffe`3dbb1000   C:\Windows\SYSTEM32\urlmon.dll
+ModLoad: 00007ffe`2b9c0000 00007ffe`2b9f5000   C:\Windows\SYSTEM32\WINMM.dll
+ModLoad: 00007ffe`3f300000 00007ffe`3f523000   C:\Windows\SYSTEM32\dcomp.dll
+ModLoad: 000001ea`21240000 000001ea`21248000   C:\Windows\SYSTEM32\icuin.dll
+ModLoad: 000001ea`21240000 000001ea`21249000   C:\Windows\SYSTEM32\icuuc.dll
+ModLoad: 00007ffe`42050000 00007ffe`4218b000   C:\Windows\SYSTEM32\dxgi.dll
+ModLoad: 00007ffe`437d0000 00007ffe`437eb000   C:\Windows\SYSTEM32\cryptsp.dll
+ModLoad: 00007ffe`3cd90000 00007ffe`3d5f1000   C:\Windows\SYSTEM32\windows.storage.dll
+ModLoad: 00007ffe`3d620000 00007ffe`3d8e4000   C:\Windows\SYSTEM32\iertutil.dll
+ModLoad: 00007ffe`42360000 00007ffe`4237b000   C:\Windows\SYSTEM32\kernel.appcore.dll
+ModLoad: 00007ffe`41dd0000 00007ffe`41de9000   C:\Windows\SYSTEM32\Microsoft.Internal.WarpPal.dll
+ModLoad: 00007ffe`429a0000 00007ffe`429ad000   C:\Windows\SYSTEM32\netutils.dll
+ModLoad: 00007ffe`3e3c0000 00007ffe`3e3e9000   C:\Windows\SYSTEM32\srvcli.dll
+ModLoad: 00007ffe`43610000 00007ffe`4361c000   C:\Windows\SYSTEM32\CRYPTBASE.DLL
+ModLoad: 00007ffe`0bcd0000 00007ffe`0bda5000   C:\Windows\SYSTEM32\MFReadWrite.dll
+ModLoad: 00007ffe`40c60000 00007ffe`40c9c000   C:\Windows\SYSTEM32\RTWorkQ.DLL
+ModLoad: 00007ffe`43c80000 00007ffe`43cd7000   C:\Windows\SYSTEM32\cfgmgr32.dll
+ModLoad: 000001ea`21240000 000001ea`21248000   C:\Windows\SYSTEM32\icuin.dll
+ModLoad: 000001ea`21250000 000001ea`21259000   C:\Windows\SYSTEM32\icuuc.dll
+ModLoad: 00007ffe`36a70000 00007ffe`36d0e000   C:\Windows\SYSTEM32\icu.DLL
+(2d8.1fbc): Break instruction exception - code 80000003 (first chance)
+ntdll!LdrpDoDebuggerBreak+0x35:
+00007ffe`4717edfd cc              int     3
+0:000> cdb: Reading initial command 'sxe -c "r; .echo ==STACK==; kv 80; .echo ==THREADS==; ~*kv 60; .echo ==MODS==; lm; .echo ==CODE==; u @rip-0x40 L30; q" av; sxi ld; g'
+onecoreuap\base\diagnosis\platform\notifications\developer\toast.cpp(845)\wpnapps.dll!00007FFE27B79BDD: (caller: 00007FF6AF9EDA56) ReturnHr(1) tid(1e38) 80070490 Element not found.
+    CallContext:[\GetAppSettingActivity] 
+(2d8.1fbc): C++ EH exception - code e06d7363 (first chance)
+win: streams: no video device (frames made on the CPU, drawn by the app)
+(2d8.21c8): Access violation - code c0000005 (first chance)
+*** WARNING: Unable to verify checksum for stillfail.exe
+rax=0000000100000002 rbx=0000000000000002 rcx=000001ea25e0ea68
+rdx=0000000000001006 rsi=000001ea26ae0ff8 rdi=00007ff6b268ffe0
+rip=00007ff6af9892ec rsp=000000b5ef3fe1e8 rbp=0000000000000000
+ r8=000000000000003e  r9=000001ea25b45cd0 r10=000001ea25e0ea60
+r11=0000000000000005 r12=00007ff6b2cb5090 r13=0000000000000000
+r14=0000000000000000 r15=0000000000000000
+iopl=0         nv up ei pl nz na pe nc
+cs=0033  ss=002b  ds=002b  es=002b  fs=0053  gs=002b             efl=00010202
+stillfail+0x92ec:
+00007ff6`af9892ec 4c8b10          mov     r10,qword ptr [rax] ds:00000001`00000002=????????????????
+==STACK==
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`ef3fe1e8 00007ff6`b0431732     : 000001ea`21280000 00000000`00000001 00000000`00000008 00007ffe`4707ea31 : stillfail+0x92ec
+000000b5`ef3fe1f0 00007ff6`b00e8e71     : 00000000`00000000 000001ea`00000000 00000000`00000000 000001ea`00000000 : stillfail!mb_host_app_calls+0xa9ea62
+000000b5`ef3fe640 00007ff6`b00e906e     : 00000000`00000000 000001ea`26990898 000001ea`26991a68 00007ff6`afb1ad27 : stillfail!mb_host_app_calls+0x7561a1
+000000b5`ef3fe6b0 00007ff6`b00e8654     : 000001ea`26ae0ff8 00000000`00000008 00000000`00000008 00000000`27e7d581 : stillfail!mb_host_app_calls+0x75639e
+000000b5`ef3fe700 00007ff6`afde33b0     : 000001ea`26ae0ff8 000001ea`269e05b8 00000000`00000001 000001ea`25e0ea78 : stillfail!mb_host_app_calls+0x755984
+000000b5`ef3fe750 00007ff6`afddd279     : 000001ea`270352b0 00007ff6`afb0ab5d 000000b5`ef3fe810 00007ff6`afb0b066 : stillfail!mb_host_app_calls+0x4506e0
+000000b5`ef3fe7b0 00007ff6`afb06bce     : 000001ea`269f0378 00000000`00000000 000001ea`269f0378 00000000`00000005 : stillfail!mb_host_app_calls+0x44a5a9
+000000b5`ef3fe7f0 00007ff6`afb076e5     : 000001ea`26ae0ff8 00000000`27e7d581 00000000`00000000 000001ea`26ae0ff8 : stillfail!mb_host_app_calls+0x173efe
+000000b5`ef3fe850 00007ff6`afb07561     : 000001ea`270352b0 000001ea`269b0638 00000000`00000001 00007ff6`af9833fa : stillfail!mb_host_app_calls+0x174a15
+000000b5`ef3fe8c0 00007ff6`afa79bba     : 000001ea`269b0638 00007ff6`afde3000 000001ea`269b0638 000001ea`26ae0ff8 : stillfail!mb_host_app_calls+0x174891
+000000b5`ef3fe930 00007ff6`afa79a98     : 00000000`00000000 000001ea`25e0ea78 00000000`00000000 000001ea`269ab688 : stillfail!mb_host_app_calls+0xe6eea
+000000b5`ef3fe980 00007ff6`afa79465     : 000001ea`26621028 00007ff6`b0450225 00007ff6`b2688a38 00000000`00000000 : stillfail!mb_host_app_calls+0xe6dc8
+000000b5`ef3fe9f0 00007ff6`afa7935e     : 000001ea`269906e8 00007ff6`b21a2242 00007ff6`b2398600 000001ea`26a205b8 : stillfail!mb_host_app_calls+0xe6795
+000000b5`ef3fead0 00007ff6`b00f0b2d     : 000001ea`269d3188 000001ea`269906e8 00000000`00000000 000001ea`269d3250 : stillfail!mb_host_app_calls+0xe668e
+000000b5`ef3feb30 00007ff6`b00e8654     : 00000000`00000000 00000000`00000000 000001ea`269918e8 00000000`00000008 : stillfail!mb_host_app_calls+0x75de5d
+000000b5`ef3feb60 00007ff6`afde33b0     : 000001ea`00000004 000001ea`269e05f8 00000000`00000000 00000000`00000000 : stillfail!mb_host_app_calls+0x755984
+000000b5`ef3febb0 00007ff6`afddd279     : 00000000`00000000 00007ff6`afb0ab5d 000001ea`270352b0 000001ea`26a20378 : stillfail!mb_host_app_calls+0x4506e0
+000000b5`ef3fec10 00007ff6`afb06bce     : 000001ea`26a001f8 00007ff6`afb0b066 00000000`00000001 000001ea`25e0ea78 : stillfail!mb_host_app_calls+0x44a5a9
+000000b5`ef3fec50 00007ff6`afb078e8     : 000000b5`ef3fed58 000001ea`269f0378 00000000`00000000 00007ffe`442d3a80 : stillfail!mb_host_app_calls+0x173efe
+000000b5`ef3fecb0 00007ff6`afb07dc9     : 000001ea`270352b0 00007ff6`afde4607 00000000`00000000 00000000`6b1b86a3 : stillfail!mb_host_app_calls+0x174c18
+000000b5`ef3fed40 00007ff6`afb089eb     : 000000b5`ef3fee98 000001ea`26a001f8 000001ea`291b0978 00000000`000a373a : stillfail!mb_host_app_calls+0x1750f9
+000000b5`ef3fede0 00007ff6`afde4767     : 000001ea`269aa560 000001ea`269d1bf8 00000000`00000000 00007ff6`af981600 : stillfail!mb_host_app_calls+0x175d1b
+000000b5`ef3fee10 00007ff6`b0427f3f     : 00000000`00000001 00000000`00000002 00000000`00000000 00007ff6`af981902 : stillfail!mb_host_app_calls+0x451a97
+000000b5`ef3fee60 00007ff6`b00f6a1a     : 00000000`00000000 00030006`00000001 00000000`00000000 00007ff6`b215e560 : stillfail!mb_host_app_calls+0xa9526f
+000000b5`ef3feee0 00007ff6`b05dc5f1     : 000001ea`269abb20 000001ea`269aba40 000001ea`26621028 00007ff6`af9814dc : stillfail!mb_host_app_calls+0x763d4a
+000000b5`ef3fef20 00007ff6`b0701701     : 000000b5`ef3ff060 00000000`00000000 000000b5`ef3fef80 000001ea`26a202a0 : stillfail!mb_host_app_calls+0xc49921
+000000b5`ef3fefa0 00007ff6`afa85e32     : 00000000`00000000 00000000`00000000 00000000`00000000 00007ff6`afa8d577 : stillfail!mb_host_app_calls+0xd6ea31
+000000b5`ef3ff040 00007ff6`b042b2b9     : 000001ea`269c0560 00007ff6`af9899a7 000001ea`26991888 00007ff6`af983a23 : stillfail!mb_host_app_calls+0xf3162
+000000b5`ef3ff0d0 00007ff6`b04235e4     : 00000000`000021c8 00007ffe`471db580 00007ffe`471db234 00000000`00000000 : stillfail!mb_host_app_calls+0xa985e9
+000000b5`ef3ff2b0 00007ff6`afa70535     : 00000000`00000000 00007ffe`442d2e51 000001ea`25a99ed0 00000000`00000000 : stillfail!mb_host_app_calls+0xa90914
+000000b5`ef3ff810 00007ff6`b08213f5     : 00000000`00000000 00000000`00000000 000001ea`21302b80 00007ffe`470d2095 : stillfail!mb_host_app_calls+0xdd865
+000000b5`ef3ff860 00007ff6`b09ffccc     : 00000000`00000003 00000000`00000001 00000000`00000000 00007ff6`b23238f3 : stillfail!mb_host_app_calls+0xe8e725
+000000b5`ef3ff8b0 00007ff6`b08b84f7     : 00000000`00000000 00007ff6`b2326d0a 000001ea`00080001 000001ea`21300e70 : stillfail!mb_host_app_calls+0x106cffc
+000000b5`ef3ff940 00007ff6`b230d9fb     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : stillfail!mb_host_app_calls+0xf25827
+000000b5`ef3ff980 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : stillfail!mb_host_app_calls+0x297ad2b
+000000b5`ef3ff9b0 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`ef3ff9e0 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+==THREADS==
+
+   0  Id: 2d8.1fbc Suspend: 1 Teb: 000000b5`e73ee000 Unfrozen
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`e83fc898 00007ffe`4706b66f     : 000001ea`232d3440 00007ffe`4707e604 000001ea`00000004 00000000`00000000 : ntdll!NtWaitForAlertByThreadId+0x14
+000000b5`e83fc8a0 00007ffe`4706cd0f     : 00000000`00002760 00000000`00000000 000001ea`2734e000 00000000`000007cb : ntdll!RtlpWaitOnCriticalSection+0x58f
+000000b5`e83fc9a0 00007ffe`4706df82     : 00007ffe`29ea8808 000001ea`210d0001 000001ea`232d1900 00007ffe`3e91f21c : ntdll!RtlpEnterCriticalSectionContended+0x1ef
+000000b5`e83fca20 00007ffe`29a18884     : 000001ea`274c3ab0 00007ffe`3e91fadf 000001ea`232d19c8 000001ea`232d0a70 : ntdll!RtlEnterCriticalSection+0xf2
+000000b5`e83fca60 00007ffe`3e918238     : 000001ea`00001fbc 000001ea`2734e000 000001ea`274c3ab0 000000b5`e83fcb99 : d3d10warp!UMDevice::CreateResource+0x34
+000000b5`e83fcac0 00007ffe`3e917eea     : 000001ea`274c3920 000001ea`274c3920 000001ea`274c3918 000000b5`e83fcde0 : d3d11!CResource<ID3D11Buffer>::CLS::FinalConstruct+0x328
+000000b5`e83fcbf0 00007ffe`3e918c48     : 00000000`00000001 00000000`00002760 000001ea`00000001 00000000`00010000 : d3d11!TCLSWrappers<CBuffer>::CLSFinalConstructFn+0x2a
+000000b5`e83fcc30 00007ffe`3e918d8e     : 000001ea`274c3920 00007ffe`3eaf51a0 000001ea`274c3918 00007ffe`3e9caf24 : d3d11!CLayeredObjectWithCLS<CBuffer>::FinalConstruct+0xa4
+000000b5`e83fcca0 00007ffe`3e922468     : 000001ea`274c3918 000000b5`e83fd1b8 00000000`00000000 000001ea`232d0c10 : d3d11!CLayeredObjectWithCLS<CBuffer>::CreateInstance+0x106
+000000b5`e83fcd60 00007ffe`3e922318     : 00000000`7ffe036a 000001ea`274c3878 000001ea`232d0428 000001ea`232d0400 : d3d11!CDevice::CreateLayeredChild+0x138
+000000b5`e83fd0e0 00007ffe`3e922100     : 000000b5`e83fd1b0 00000000`40000062 00000000`000002b0 00000000`000002c0 : d3d11!NDXGI::CDeviceChild<IDXGIResource1,IDXGISwapChainInternal>::FinalConstruct+0xac
+000000b5`e83fd130 00007ffe`3e91ce99     : 000001ea`274c3860 000001ea`274c3860 00000000`00000000 000001ea`232d0428 : d3d11!NDXGI::CResource::FinalConstruct+0x40
+000000b5`e83fd170 00007ffe`3e91d5f8     : 00007ffe`3e97acd0 00000000`00001fbc 000001ea`274c3858 000001ea`274c3830 : d3d11!NDXGI::CDevice::CreateLayeredChild+0x289
+000000b5`e83fd270 00007ffe`3e91d1f6     : 000001ea`274c3830 000001ea`274c3830 000000b5`e83fd330 00000000`00000000 : d3d11!CUseCountedObject<NOutermost::CDeviceChild>::CUseCountedObject<NOutermost::CDeviceChild>+0x298
+000000b5`e83fd300 00007ffe`3e975f86     : 000001ea`232d03d0 00000000`00000000 000001ea`260a0000 000001ea`278b3af0 : d3d11!NOutermost::CDevice::CreateLayeredChild+0x166
+000000b5`e83fd430 00007ffe`3e9371f6     : 000001ea`260a0000 00007ffe`00000000 00007ff6`b2eea4c0 00000000`00000014 : d3d11!CDevice::CreateAndRecreateLayeredChild<SD3D11LayeredBufferCreationArgs>+0x6e
+000000b5`e83fd490 00007ffe`3e937058     : 00007ff6`b2eea460 00000000`00002580 00007ff6`b2eea400 00000000`00000000 : d3d11!CDevice::CreateBuffer_Worker+0x192
+000000b5`e83fd640 00007ff6`afa1b380     : 00000000`00000014 000001ea`50000163 00000000`00002580 00007ff6`b232eaed : d3d11!CDevice::CreateBuffer+0x18
+000000b5`e83fd680 00007ff6`afa0a9ba     : 000001ea`260a0080 00000000`00004000 00000000`50000163 00000000`40000060 : stillfail!mb_host_app_calls+0x886b0
+000000b5`e83fd6d0 00007ff6`afa079c1     : 00000000`00000000 00000000`00000000 00000000`00000001 00007ffe`470bf635 : stillfail!mb_host_app_calls+0x77cea
+000000b5`e83fd830 00007ff6`af99f65b     : 00000000`00000007 00000000`0049414e 000001ea`2606b7a0 000001ea`2600d3f8 : stillfail!mb_host_app_calls+0x74cf1
+000000b5`e83fdda0 00007ff6`af9b7147     : 00000000`00000014 000001ea`2600d3f8 000001ea`2608c220 000001e0`afb6c5d1 : stillfail!mb_host_app_calls+0xc98b
+000000b5`e83fde60 00007ff6`afedb35c     : 000001ea`00000000 00000000`00000028 00000000`00000028 000001ea`2606b688 : stillfail!mb_host_app_calls+0x24477
+000000b5`e83fde90 00007ff6`afed7d73     : bff00000`00000000 00000000`00000000 3feedede`dedededf 00000000`00000000 : stillfail!mb_host_app_calls+0x54868c
+000000b5`e83fded0 00007ff6`afea1259     : bff00000`00000000 00000000`00000000 4124669f`3da5119d 00000000`00000000 : stillfail!mb_host_app_calls+0x5450a3
+000000b5`e83fdf20 00007ff6`b1146864     : 00000000`00000001 00007ff6`afd411cd 00007ff6`b292f6f8 00007ff6`af981848 : stillfail!mb_host_app_calls+0x50e589
+000000b5`e83fdfb0 00007ff6`b101f7ef     : 000001ea`26938930 00007ff6`b101bd49 000001ea`261900c8 00007ff6`b0f37320 : stillfail!mb_host_app_calls+0x17b3b94
+000000b5`e83fe100 00007ff6`b1047a21     : 00000000`00000001 000001ea`309208d8 40901000`00000000 00000000`00000000 : stillfail!mb_host_app_calls+0x168cb1f
+000000b5`e83fe140 00007ff6`b021a9e0     : 000001ea`263b7be0 00007ffe`3e965024 00007ffe`3e97acd0 00007ffe`3e97acd0 : stillfail!mb_host_app_calls+0x16b4d51
+000000b5`e83fe1a0 00007ff6`b101f30d     : 000000b5`e83fe530 000001ea`28651320 000000b5`e83fe480 00007ffe`42053f44 : stillfail!mb_host_app_calls+0x887d10
+000000b5`e83fe4c0 00007ff6`b11b7508     : 00000000`00000000 000000b5`e83febd0 00000001`8e185ffc 00000000`00000000 : stillfail!mb_host_app_calls+0x168c63d
+000000b5`e83fe4f0 00007ff6`b101f3b5     : 00007ff6`b2eea400 00000000`00000000 00000000`0000030c 00000000`00000000 : stillfail!mb_host_app_calls+0x1824838
+000000b5`e83fe530 00007ff6`afeda656     : 00000000`0000030c 00007ff6`afa04ee4 000001ea`285a1400 00007ff6`00000000 : stillfail!mb_host_app_calls+0x168c6e5
+000000b5`e83fe5b0 00007ff6`af9b1438     : 00000000`00000000 00000000`00000000 00007ff6`afeda801 00007ff6`b2d9f300 : stillfail!mb_host_app_calls+0x547986
+000000b5`e83fe630 00007ff6`af99b0e9     : 00007ff6`b2c900a0 00007ff6`b2c900a0 000000b5`e83fefe0 000000b5`e83fe8f0 : stillfail!mb_host_app_calls+0x1e768
+000000b5`e83fe800 00007ff6`af9b71b4     : 00000000`00000001 000001ea`2128be98 000001ea`27f231d8 00007ff6`af983c4a : stillfail!mb_host_app_calls+0x8419
+000000b5`e83ff720 00007ff6`afedaf23     : 00000000`00000000 00007ff6`af98375b 00000000`00000000 000001ea`26957558 : stillfail!mb_host_app_calls+0x244e4
+000000b5`e83ff780 00007ff6`afed7993     : 00000000`00000000 00007ff6`af981600 000001ea`27f0a898 00007ff6`afe9c27c : stillfail!mb_host_app_calls+0x548253
+000000b5`e83ff800 00007ff6`afea04d6     : 000001ea`27f0a898 000001ea`263c8008 00007ff6`b2cc67d8 00007ff6`afed7fec : stillfail!mb_host_app_calls+0x544cc3
+000000b5`e83ff850 00007ff6`b02193fc     : 00000000`00000000 00007ff6`af981600 000001ea`26938b10 00007ff6`b2950f28 : stillfail!mb_host_app_calls+0x50d806
+000000b5`e83ff8e0 00007ff6`b02192ad     : 00007ff6`b2950f28 00007ff6`b03eea03 000001ea`26938318 00007ff6`b0227086 : stillfail!mb_host_app_calls+0x88672c
+000000b5`e83ff930 00007ff6`b0412ff2     : 00000000`00000000 00000000`00000000 000001ea`26348610 00007ffe`470e7cf0 : stillfail!mb_host_app_calls+0x8865dd
+000000b5`e83ff980 00007ff6`b04103f9     : 00000000`00000001 000001ea`212a4ba0 00000000`00000000 000001ea`212fa3e0 : stillfail!mb_host_app_calls+0xa80322
+000000b5`e83ffb40 00007ff6`afa55789     : 00000001`b2f3f2b8 000001ea`212a4ba0 000001ea`212fa3e0 00000000`00000000 : stillfail!mb_host_app_calls+0xa7d729
+000000b5`e83ffb70 00007ff6`afa5594b     : 00000000`000600e7 00000000`00000000 00007ff6`af9801a8 00007ff6`b2c70948 : stillfail!mb_host_app_calls+0xc2ab9
+000000b5`e83ffba0 00007ff6`b22fc52f     : 00000000`00000000 00007ff6`b22fc5a9 00000000`00000000 00000000`00000000 : stillfail!mb_host_app_calls+0xc2c7b
+000000b5`e83ffbd0 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : stillfail!mb_host_app_calls+0x296985f
+000000b5`e83ffc10 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`e83ffc40 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+   1  Id: 2d8.560 Suspend: 1 Teb: 000000b5`e73f0000 Unfrozen
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`e93ff688 00007ffe`470e4945     : 00000000`00000000 00000000`00000000 00000000`00000001 000001ea`212938e0 : ntdll!NtWaitForWorkViaWorkerFactory+0x14
+000000b5`e93ff690 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!TppWorkerThread+0x375
+000000b5`e93ff990 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`e93ff9c0 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+   2  Id: 2d8.225c Suspend: 1 Teb: 000000b5`e73f2000 Unfrozen
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`ea3ffb58 00007ffe`470e4945     : 00000000`00000000 00000000`00000000 00000000`00000001 000001ea`212938e0 : ntdll!NtWaitForWorkViaWorkerFactory+0x14
+000000b5`ea3ffb60 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!TppWorkerThread+0x375
+000000b5`ea3ffe60 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`ea3ffe90 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+   3  Id: 2d8.f1c Suspend: 1 Teb: 000000b5`e73f4000 Unfrozen
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`eb3ff628 00007ffe`470e4945     : 00000000`00000000 00000000`00000000 00000000`00000001 000001ea`212938e0 : ntdll!NtWaitForWorkViaWorkerFactory+0x14
+000000b5`eb3ff630 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!TppWorkerThread+0x375
+000000b5`eb3ff930 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`eb3ff960 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+   4  Id: 2d8.7a4 Suspend: 1 Teb: 000000b5`e73f6000 Unfrozen
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`ec3fe7e8 00007ffe`470fa11e     : 00000000`00000001 00007ffe`4707e604 00000000`00000004 00000000`00000000 : ntdll!NtWaitForAlertByThreadId+0x14
+000000b5`ec3fe7f0 00007ffe`44253bd8     : 00000000`00000000 00007ff6`b2dc3768 000000b5`ec3fe8b0 00000000`00000000 : ntdll!RtlSleepConditionVariableSRW+0x1de
+000000b5`ec3fe890 00007ff6`af9aa434     : 00000000`00000001 00000000`00000001 00000000`00000014 00000000`00000000 : KERNELBASE!SleepConditionVariableSRW+0x38
+000000b5`ec3fe8d0 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : stillfail!mb_host_app_calls+0x17764
+000000b5`ec3ff7c0 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`ec3ff7f0 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+   5  Id: 2d8.1da4 Suspend: 1 Teb: 000000b5`e73f8000 Unfrozen
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`ed3ff8c8 00007ffe`44253c9d     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!NtReadFile+0x14
+000000b5`ed3ff8d0 00007ff6`af9aa663     : 00000000`00000000 00007ff6`b2ec5850 00000000`00000000 000000b5`ed3ff970 : KERNELBASE!ReadFile+0x8d
+000000b5`ed3ff940 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : stillfail!mb_host_app_calls+0x17993
+000000b5`ed3ff9c0 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`ed3ff9f0 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+   6  Id: 2d8.1728 Suspend: 1 Teb: 000000b5`e720a000 Unfrozen
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`ee3ff878 00007ffe`470e4945     : 00000000`00000004 00000000`00000000 00000000`00000001 000001ea`21285860 : ntdll!NtWaitForWorkViaWorkerFactory+0x14
+000000b5`ee3ff880 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!TppWorkerThread+0x375
+000000b5`ee3ffb80 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`ee3ffbb0 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+#  7  Id: 2d8.21c8 Suspend: 1 Teb: 000000b5`e73fc000 Unfrozen
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`ef3fe1e8 00007ff6`b0431732     : 000001ea`21280000 00000000`00000001 00000000`00000008 00007ffe`4707ea31 : stillfail+0x92ec
+000000b5`ef3fe1f0 00007ff6`b00e8e71     : 00000000`00000000 000001ea`00000000 00000000`00000000 000001ea`00000000 : stillfail!mb_host_app_calls+0xa9ea62
+000000b5`ef3fe640 00007ff6`b00e906e     : 00000000`00000000 000001ea`26990898 000001ea`26991a68 00007ff6`afb1ad27 : stillfail!mb_host_app_calls+0x7561a1
+000000b5`ef3fe6b0 00007ff6`b00e8654     : 000001ea`26ae0ff8 00000000`00000008 00000000`00000008 00000000`27e7d581 : stillfail!mb_host_app_calls+0x75639e
+000000b5`ef3fe700 00007ff6`afde33b0     : 000001ea`26ae0ff8 000001ea`269e05b8 00000000`00000001 000001ea`25e0ea78 : stillfail!mb_host_app_calls+0x755984
+000000b5`ef3fe750 00007ff6`afddd279     : 000001ea`270352b0 00007ff6`afb0ab5d 000000b5`ef3fe810 00007ff6`afb0b066 : stillfail!mb_host_app_calls+0x4506e0
+000000b5`ef3fe7b0 00007ff6`afb06bce     : 000001ea`269f0378 00000000`00000000 000001ea`269f0378 00000000`00000005 : stillfail!mb_host_app_calls+0x44a5a9
+000000b5`ef3fe7f0 00007ff6`afb076e5     : 000001ea`26ae0ff8 00000000`27e7d581 00000000`00000000 000001ea`26ae0ff8 : stillfail!mb_host_app_calls+0x173efe
+000000b5`ef3fe850 00007ff6`afb07561     : 000001ea`270352b0 000001ea`269b0638 00000000`00000001 00007ff6`af9833fa : stillfail!mb_host_app_calls+0x174a15
+000000b5`ef3fe8c0 00007ff6`afa79bba     : 000001ea`269b0638 00007ff6`afde3000 000001ea`269b0638 000001ea`26ae0ff8 : stillfail!mb_host_app_calls+0x174891
+000000b5`ef3fe930 00007ff6`afa79a98     : 00000000`00000000 000001ea`25e0ea78 00000000`00000000 000001ea`269ab688 : stillfail!mb_host_app_calls+0xe6eea
+000000b5`ef3fe980 00007ff6`afa79465     : 000001ea`26621028 00007ff6`b0450225 00007ff6`b2688a38 00000000`00000000 : stillfail!mb_host_app_calls+0xe6dc8
+000000b5`ef3fe9f0 00007ff6`afa7935e     : 000001ea`269906e8 00007ff6`b21a2242 00007ff6`b2398600 000001ea`26a205b8 : stillfail!mb_host_app_calls+0xe6795
+000000b5`ef3fead0 00007ff6`b00f0b2d     : 000001ea`269d3188 000001ea`269906e8 00000000`00000000 000001ea`269d3250 : stillfail!mb_host_app_calls+0xe668e
+000000b5`ef3feb30 00007ff6`b00e8654     : 00000000`00000000 00000000`00000000 000001ea`269918e8 00000000`00000008 : stillfail!mb_host_app_calls+0x75de5d
+000000b5`ef3feb60 00007ff6`afde33b0     : 000001ea`00000004 000001ea`269e05f8 00000000`00000000 00000000`00000000 : stillfail!mb_host_app_calls+0x755984
+000000b5`ef3febb0 00007ff6`afddd279     : 00000000`00000000 00007ff6`afb0ab5d 000001ea`270352b0 000001ea`26a20378 : stillfail!mb_host_app_calls+0x4506e0
+000000b5`ef3fec10 00007ff6`afb06bce     : 000001ea`26a001f8 00007ff6`afb0b066 00000000`00000001 000001ea`25e0ea78 : stillfail!mb_host_app_calls+0x44a5a9
+000000b5`ef3fec50 00007ff6`afb078e8     : 000000b5`ef3fed58 000001ea`269f0378 00000000`00000000 00007ffe`442d3a80 : stillfail!mb_host_app_calls+0x173efe
+000000b5`ef3fecb0 00007ff6`afb07dc9     : 000001ea`270352b0 00007ff6`afde4607 00000000`00000000 00000000`6b1b86a3 : stillfail!mb_host_app_calls+0x174c18
+000000b5`ef3fed40 00007ff6`afb089eb     : 000000b5`ef3fee98 000001ea`26a001f8 000001ea`291b0978 00000000`000a373a : stillfail!mb_host_app_calls+0x1750f9
+000000b5`ef3fede0 00007ff6`afde4767     : 000001ea`269aa560 000001ea`269d1bf8 00000000`00000000 00007ff6`af981600 : stillfail!mb_host_app_calls+0x175d1b
+000000b5`ef3fee10 00007ff6`b0427f3f     : 00000000`00000001 00000000`00000002 00000000`00000000 00007ff6`af981902 : stillfail!mb_host_app_calls+0x451a97
+000000b5`ef3fee60 00007ff6`b00f6a1a     : 00000000`00000000 00030006`00000001 00000000`00000000 00007ff6`b215e560 : stillfail!mb_host_app_calls+0xa9526f
+000000b5`ef3feee0 00007ff6`b05dc5f1     : 000001ea`269abb20 000001ea`269aba40 000001ea`26621028 00007ff6`af9814dc : stillfail!mb_host_app_calls+0x763d4a
+000000b5`ef3fef20 00007ff6`b0701701     : 000000b5`ef3ff060 00000000`00000000 000000b5`ef3fef80 000001ea`26a202a0 : stillfail!mb_host_app_calls+0xc49921
+000000b5`ef3fefa0 00007ff6`afa85e32     : 00000000`00000000 00000000`00000000 00000000`00000000 00007ff6`afa8d577 : stillfail!mb_host_app_calls+0xd6ea31
+000000b5`ef3ff040 00007ff6`b042b2b9     : 000001ea`269c0560 00007ff6`af9899a7 000001ea`26991888 00007ff6`af983a23 : stillfail!mb_host_app_calls+0xf3162
+000000b5`ef3ff0d0 00007ff6`b04235e4     : 00000000`000021c8 00007ffe`471db580 00007ffe`471db234 00000000`00000000 : stillfail!mb_host_app_calls+0xa985e9
+000000b5`ef3ff2b0 00007ff6`afa70535     : 00000000`00000000 00007ffe`442d2e51 000001ea`25a99ed0 00000000`00000000 : stillfail!mb_host_app_calls+0xa90914
+000000b5`ef3ff810 00007ff6`b08213f5     : 00000000`00000000 00000000`00000000 000001ea`21302b80 00007ffe`470d2095 : stillfail!mb_host_app_calls+0xdd865
+000000b5`ef3ff860 00007ff6`b09ffccc     : 00000000`00000003 00000000`00000001 00000000`00000000 00007ff6`b23238f3 : stillfail!mb_host_app_calls+0xe8e725
+000000b5`ef3ff8b0 00007ff6`b08b84f7     : 00000000`00000000 00007ff6`b2326d0a 000001ea`00080001 000001ea`21300e70 : stillfail!mb_host_app_calls+0x106cffc
+000000b5`ef3ff940 00007ff6`b230d9fb     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : stillfail!mb_host_app_calls+0xf25827
+000000b5`ef3ff980 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : stillfail!mb_host_app_calls+0x297ad2b
+000000b5`ef3ff9b0 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`ef3ff9e0 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+   8  Id: 2d8.15c4 Suspend: 1 Teb: 000000b5`e73fe000 Unfrozen
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`f03ff878 00007ffe`470fa11e     : 00000000`00000000 000018ac`00000000 00000000`000a2ba3 00007ff6`b22f8218 : ntdll!NtWaitForAlertByThreadId+0x14
+000000b5`f03ff880 00007ffe`44253bd8     : 00000000`00000000 00007ff6`b2d5d9a0 000000b5`f03ff940 00000000`00000000 : ntdll!RtlSleepConditionVariableSRW+0x1de
+000000b5`f03ff920 00007ff6`b22f8db4     : 00000000`00000fa0 00000000`00000000 00000000`00000000 00000000`00000000 : KERNELBASE!SleepConditionVariableSRW+0x38
+000000b5`f03ff960 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : stillfail!mb_host_app_calls+0x29660e4
+000000b5`f03ff9b0 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`f03ff9e0 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+   9  Id: 2d8.324 Suspend: 1 Teb: 000000b5`e7200000 Unfrozen "stillfail-shell"
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`f05fee08 00007ffe`442e549f     : ffffffff`fffffffe 00000000`00000008 00000000`00000008 00007ffe`06a5d960 : ntdll!NtRemoveIoCompletionEx+0x14
+*** WARNING: Unable to verify checksum for C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta\releases\14231\stillfail_shell.dll
+000000b5`f05fee10 00007ffe`06a5cdfb     : 000001ea`26348610 00000000`00000000 000000b5`f05fefa8 000001ea`233f2d98 : KERNELBASE!GetQueuedCompletionStatusEx+0xcf
+000000b5`f05feec0 00007ffe`06a5db89     : 00000000`00000001 00000000`00000000 00000000`00000000 00000000`00000000 : stillfail_shell!sf_mlkem768_validate_public+0x94dbf9
+000000b5`f05fef20 00007ffe`06a5e3bf     : 000001ea`2702b830 00007ffe`05ebfde8 000001ea`25b61004 00000000`00000000 : stillfail_shell!sf_mlkem768_validate_public+0x94e987
+000000b5`f05ff010 00007ffe`06a54775     : 00000000`00000000 000001ea`21280000 00000000`00000000 000000b5`f05ff4e8 : stillfail_shell!sf_mlkem768_validate_public+0x94f1bd
+000000b5`f05ff060 00007ffe`06a4f905     : 000001ea`25b61198 00007ffe`06a48771 000001ea`25b60ff0 000001ea`2702b800 : stillfail_shell!sf_mlkem768_validate_public+0x945573
+000000b5`f05ff0f0 00007ffe`06a37957     : ffffffff`ffffff00 000001ea`2702b800 000001ea`2702b800 00007ffe`05ee89c3 : stillfail_shell!sf_mlkem768_validate_public+0x940703
+000000b5`f05ff1b0 00007ffe`06a3803c     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : stillfail_shell!sf_mlkem768_validate_public+0x928755
+000000b5`f05ff200 00007ffe`06a4a52f     : 00000000`00000000 000001ea`25b611e8 00000000`00000000 00007ffe`06a52fdb : stillfail_shell!sf_mlkem768_validate_public+0x928e3a
+000000b5`f05ff250 00007ffe`06a4aec6     : 00000000`00000000 00000000`00000000 00000000`00000000 000000b5`f05ff350 : stillfail_shell!sf_mlkem768_validate_public+0x93b32d
+000000b5`f05ff2f0 00007ffe`06a52983     : 000001ea`25b610f0 ffffffff`fffffffe 00000000`50d08703 00007ffe`06a4043b : stillfail_shell!sf_mlkem768_validate_public+0x93bcc4
+000000b5`f05ff3e0 00007ffe`06a4050c     : 00000000`00000002 4b01a2a0`cca4e8cd 000001ea`264f0b80 000000b5`f05ff520 : stillfail_shell!sf_mlkem768_validate_public+0x943781
+000000b5`f05ff450 00007ffe`06a37865     : 00000000`00000000 00000000`00000000 00000000`00000070 ffffffff`ffffffff : stillfail_shell!sf_mlkem768_validate_public+0x93130a
+000000b5`f05ff4a0 00007ffe`06a4a103     : 0063002d`00000005 00000000`00000005 0063006f`00720070 00740073`00730065 : stillfail_shell!sf_mlkem768_validate_public+0x928663
+000000b5`f05ff5a0 00007ffe`06a3b5d5     : 00000000`00000000 00000000`40000060 00000000`00000000 00000000`00000050 : stillfail_shell!sf_mlkem768_validate_public+0x93af01
+000000b5`f05ff630 00007ffe`06a4547f     : 00000000`00000040 00000000`00000050 00000000`00000000 000000b5`f05ff700 : stillfail_shell!sf_mlkem768_validate_public+0x92c3d3
+000000b5`f05ff680 00007ffe`06a45d34     : 000000b5`00000004 00000000`00000000 ffffffff`ffffffff 000000b5`e7200000 : stillfail_shell!sf_mlkem768_validate_public+0x93627d
+000000b5`f05ff700 00007ffe`06a46200     : 00000000`00000000 00007ffe`4709d643 000001ea`21280000 000001ea`25a6d310 : stillfail_shell!sf_mlkem768_validate_public+0x936b32
+000000b5`f05ff7b0 00007ffe`06a4677b     : 00000000`00000000 00000000`00000000 00000000`00000040 00007ffe`06cbee88 : stillfail_shell!sf_mlkem768_validate_public+0x936ffe
+000000b5`f05ff820 00007ffe`06a4c10a     : 000001ea`264f0890 00000000`00000004 000001ea`25a11e08 00007ffe`06ef6988 : stillfail_shell!sf_mlkem768_validate_public+0x937579
+000000b5`f05ff860 00007ffe`06a4cc4a     : 000001ea`25a72460 00000000`00000040 00000000`00000000 000001ea`25a11da0 : stillfail_shell!sf_mlkem768_validate_public+0x93cf08
+000000b5`f05ff8c0 00007ffe`06a41e93     : 010000b5`f05ffb48 ffffffff`fffffffe 000001ea`25b610f0 00000000`00000001 : stillfail_shell!sf_mlkem768_validate_public+0x93da48
+000000b5`f05ff9f0 00007ffe`06a47622     : 00000000`00000000 00000000`00000000 000001ea`25a6d320 00007ffe`470e7cf0 : stillfail_shell!sf_mlkem768_validate_public+0x932c91
+000000b5`f05ffa70 00007ffe`06ab43cc     : 000001ea`264f0890 000001ea`25a6d320 000001ea`25b615a0 00000000`00000000 : stillfail_shell!sf_mlkem768_validate_public+0x938420
+000000b5`f05ffb80 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : stillfail_shell!sf_mlkem768_validate_public+0x9a51ca
+000000b5`f05ffc20 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`f05ffc50 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+  10  Id: 2d8.22a8 Suspend: 1 Teb: 000000b5`e7202000 Unfrozen "stillfail-shell"
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`f07ff008 00007ffe`470952e3     : 000001ea`21280000 000101ea`00000000 00000000`00000000 000001ea`271fd5b8 : ntdll!NtWaitForAlertByThreadId+0x14
+000000b5`f07ff010 00007ffe`442ffe28     : 000001ea`25a6d2e4 00000000`00000000 000000b5`f07ff0e0 00000000`00000002 : ntdll!RtlWaitOnAddress+0x213
+000000b5`f07ff080 00007ffe`06a9bec3     : 000000b5`f07ff100 000001ea`21280000 00000000`00000000 000000b5`f07ff548 : KERNELBASE!WaitOnAddress+0x38
+000000b5`f07ff0c0 00007ffe`06a4db2b     : 000000b5`f07ff1e8 000000b5`f07ff1e8 00000000`00000000 ffffffff`ffffff00 : stillfail_shell!sf_mlkem768_validate_public+0x98ccc1
+000000b5`f07ff110 00007ffe`06a37b38     : 000001ea`271fd5d0 ffffffff`fffffffe 000000b5`f07ff1d0 00007ffe`05eec055 : stillfail_shell!sf_mlkem768_validate_public+0x93e929
+000000b5`f07ff170 00007ffe`06a38055     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : stillfail_shell!sf_mlkem768_validate_public+0x928936
+000000b5`f07ff260 00007ffe`06a4a52f     : 00000000`00000000 000001ea`25b611e8 00000000`00000001 00007ffe`06a52fdb : stillfail_shell!sf_mlkem768_validate_public+0x928e53
+000000b5`f07ff2b0 00007ffe`06a4aec6     : 00000000`00000000 00000000`00000000 00000000`00000000 000000b5`f07ff3b0 : stillfail_shell!sf_mlkem768_validate_public+0x93b32d
+000000b5`f07ff350 00007ffe`06a52983     : 000001ea`25b610f0 ffffffff`fffffffe 00000000`b10e3562 00007ffe`06a4043b : stillfail_shell!sf_mlkem768_validate_public+0x93bcc4
+000000b5`f07ff440 00007ffe`06a4050c     : 00000000`00000002 15001ea7`7a3ec2f3 000001ea`264f0c00 000000b5`f07ff580 : stillfail_shell!sf_mlkem768_validate_public+0x943781
+000000b5`f07ff4b0 00007ffe`06a37865     : 00000000`00000000 00007ffe`4706c229 000001ea`23290b40 00000000`00000000 : stillfail_shell!sf_mlkem768_validate_public+0x93130a
+000000b5`f07ff500 00007ffe`06a4a103     : 00000000`00000005 00000000`00000005 ffffffff`ffffffff 00000000`00000000 : stillfail_shell!sf_mlkem768_validate_public+0x928663
+000000b5`f07ff600 00007ffe`06a3b5d5     : 00000000`00000000 00000000`40000060 00000000`00000000 00000000`00000050 : stillfail_shell!sf_mlkem768_validate_public+0x93af01
+000000b5`f07ff690 00007ffe`06a4547f     : 00000000`00000040 00000000`00000050 00000000`00000000 000000b5`f07ff760 : stillfail_shell!sf_mlkem768_validate_public+0x92c3d3
+000000b5`f07ff6e0 00007ffe`06a45d34     : 000000b5`00000004 00000000`00000000 00000000`00000000 00000000`00000000 : stillfail_shell!sf_mlkem768_validate_public+0x93627d
+000000b5`f07ff760 00007ffe`06a46200     : 00000000`00000000 00007ffe`4709d643 000001ea`21280000 000001ea`25a11ee0 : stillfail_shell!sf_mlkem768_validate_public+0x936b32
+000000b5`f07ff810 00007ffe`06a4677b     : 00000000`00000000 00000000`00000000 00000000`00000040 00007ffe`06cbee88 : stillfail_shell!sf_mlkem768_validate_public+0x936ffe
+000000b5`f07ff880 00007ffe`06a4c10a     : 000001ea`25a11940 00000000`00000004 000001ea`25a206a8 00007ffe`06ef6988 : stillfail_shell!sf_mlkem768_validate_public+0x937579
+000000b5`f07ff8c0 00007ffe`06a4cc4a     : 000001ea`25a908e0 00000000`00000040 00000000`00000000 000001ea`25a20640 : stillfail_shell!sf_mlkem768_validate_public+0x93cf08
+000000b5`f07ff920 00007ffe`06a41e93     : 01000000`00000000 ffffffff`fffffffe 000001ea`25b610f0 00000000`00000001 : stillfail_shell!sf_mlkem768_validate_public+0x93da48
+000000b5`f07ffa50 00007ffe`06a47622     : 00000000`00000000 00000000`00000000 000001ea`25a11ef0 00007ffe`470e7cf0 : stillfail_shell!sf_mlkem768_validate_public+0x932c91
+000000b5`f07ffad0 00007ffe`06ab43cc     : 000001ea`25a11940 000001ea`25a11ef0 000001ea`25a11a00 00000000`00000000 : stillfail_shell!sf_mlkem768_validate_public+0x938420
+000000b5`f07ffbe0 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : stillfail_shell!sf_mlkem768_validate_public+0x9a51ca
+000000b5`f07ffc80 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`f07ffcb0 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+  11  Id: 2d8.7a8 Suspend: 1 Teb: 000000b5`e7204000 Unfrozen "stillfail-disk"
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`f09ff668 00007ffe`4430e789     : 00000000`0000004d 000001ea`26fd8710 00000000`0000004d ffffffff`fffffffe : ntdll!NtFlushBuffersFile+0x14
+000000b5`f09ff670 00007ffe`06a9dd33     : 000001ea`25a11000 000001ea`27973d30 00000000`00000000 00007ffe`06cdbf58 : KERNELBASE!FlushFileBuffers+0x29
+000000b5`f09ff6b0 00007ffe`05fe0e05     : 000000b5`f09ff860 000000b5`f09ff760 000000b5`f09ff7a0 00007ffe`0609253b : stillfail_shell!sf_mlkem768_validate_public+0x98eb31
+000000b5`f09ff6e0 00007ffe`06a32403     : 000000b5`f09ff870 00007ffe`06091c35 00000000`00000000 00007ffe`06cdbf58 : stillfail_shell+0x170e05
+000000b5`f09ff7f0 00007ffe`06050362     : 000001ea`21280000 000001ea`00000000 000001ea`26fd8cd0 00000000`00000000 : stillfail_shell!sf_mlkem768_validate_public+0x923201
+000000b5`f09ff840 00007ffe`06096b2b     : 000001ea`25a11f90 00000000`00000000 00000000`0000000f 00000000`0000000e : stillfail_shell+0x1e0362
+000000b5`f09ff890 00007ffe`06ab43cc     : 000001ea`25a11400 000001ea`25aa64f0 000001ea`25a115c0 00000000`00000000 : stillfail_shell!sf_utc_offset_min+0x28635
+000000b5`f09ff960 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : stillfail_shell!sf_mlkem768_validate_public+0x9a51ca
+000000b5`f09ffa00 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`f09ffa30 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+  12  Id: 2d8.1480 Suspend: 1 Teb: 000000b5`e7206000 Unfrozen
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`f19fde48 00007ffe`44e8a49a     : 00000000`00001fbc 000000b5`f19fedf8 00007ffe`453325b0 00007ffe`45330de0 : win32u!NtUserMessageCall+0x14
+000000b5`f19fde50 00007ff6`b20b55e7     : 00007ffe`44e7d9f0 00007ff6`b20b81b0 000000b5`f19fdf98 00000000`00000000 : USER32!SendMessageTimeoutW+0xca
+000000b5`f19fdee0 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : stillfail!mb_host_app_calls+0x2722917
+000000b5`f19ff950 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`f19ff980 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+  13  Id: 2d8.1474 Suspend: 1 Teb: 000000b5`e7208000 Unfrozen
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`f29fe650 00007ffe`4708464f     : 00000000`00000000 000001ea`21280000 000001ea`21280000 00000000`00000302 : ntdll!RtlCompareMemoryUlong+0x10
+000000b5`f29fe660 00007ffe`470e7cf0     : 000001ea`21280000 000001ea`21280000 000001ea`265e0ed0 000001ea`265e0ed0 : ntdll!RtlpFreeHeap+0xd6f
+000000b5`f29fe840 00007ffe`4709e109     : 000001ea`21280000 000001ea`50000063 000001ea`265e0ee0 00000000`00000000 : ntdll!RtlFreeHeap+0x620
+000000b5`f29fe930 00007ffe`4708506c     : 000001ea`21280000 000001ea`50000063 00000000`40000000 000001ea`265e0ed0 : ntdll!RtlDebugFreeHeap+0xed
+000000b5`f29fe990 00007ffe`470e7cf0     : 000001ea`21280000 000001ea`265e0ee0 000001ea`265e0ed0 000001ea`265e0ed0 : ntdll!RtlpFreeHeap+0x178c
+000000b5`f29feb70 00007ffe`299eaab2     : 000001ea`21280000 000001ea`00000000 000001ea`265e0ee0 000001ea`270633c0 : ntdll!RtlFreeHeap+0x620
+000000b5`f29fec60 00007ffe`299eb6fa     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : d3d10warp!ControlFlowGraph<LivenessClientData>::~ControlFlowGraph<LivenessClientData>+0x42
+000000b5`f29fec90 00007ffe`299ac538     : 00000000`00000000 00000000`00000000 000000b5`f29ff070 00000000`00000001 : d3d10warp!CShaderOptimizer::FindPredicatedWrites+0xaba
+000000b5`f29fee70 00007ffe`29acdc2c     : 00000000`00000000 00000000`00000000 00000000`00000000 000001ea`262e0260 : d3d10warp!CShaderOptimizer::Optimize+0xb8
+000000b5`f29feed0 00007ffe`29acd435     : 000001ea`232deeb0 000001ea`232deeb0 00000000`00000000 000001ea`262e0260 : d3d10warp!UMShader::Init+0x6ac
+000000b5`f29ff190 00007ffe`29a96f33     : 000001ea`262e0260 00000000`00000000 00000000`00001f80 000001ea`2867b4c8 : d3d10warp!UMDevice::CreatePixelShaderInternal+0xc5
+000000b5`f29ff1f0 00007ffe`3e93a3a0     : 000000b5`f29ff350 000000b5`f29ff4c0 000001ea`2867b4b8 000001ea`2867b4b8 : d3d10warp!UMDevice::CreatePixelShader+0x73
+000000b5`f29ff250 00007ffe`3e932bb8     : 000001ea`2867b3b8 00007ffe`3e932d14 00000000`00000000 000001ea`2867b3b8 : d3d11!CPixelShader::CLS::FinalConstruct+0x18c
+000000b5`f29ff3c0 00007ffe`3e932b04     : 000001ea`2867b3b8 00007ffe`3eaf51a0 000001ea`2867b380 00000000`00000000 : d3d11!CLayeredObjectWithCLS<CPixelShader>::FinalConstruct+0x98
+000000b5`f29ff430 00007ffe`3e922bf5     : 000001ea`2867b3b0 000000b5`f29ff9c0 00000000`00000000 00000000`40000060 : d3d11!CLayeredObjectWithCLS<CPixelShader>::CreateInstance+0xa8
+000000b5`f29ff480 00007ffe`3e91cf76     : 00000000`00000000 00007ffe`3e97acd0 00000000`00000180 000001ea`232d0428 : d3d11!CDevice::CreateLayeredChild+0x8c5
+000000b5`f29ff800 00007ffe`3e91d5f8     : 00007ffe`3e97acd0 00000000`00001033 000001ea`28220dd4 000001ea`2867b380 : d3d11!NDXGI::CDevice::CreateLayeredChild+0x366
+000000b5`f29ff900 00007ffe`3e91d1f6     : 000001ea`2867b380 000001ea`2867b380 000000b5`f29ff9c0 000001ea`21280070 : d3d11!CUseCountedObject<NOutermost::CDeviceChild>::CUseCountedObject<NOutermost::CDeviceChild>+0x298
+000000b5`f29ff990 00007ffe`3e97ed97     : 000001ea`232d03d0 00000000`00000009 000001ea`281e0080 00000000`00000000 : d3d11!NOutermost::CDevice::CreateLayeredChild+0x166
+000000b5`f29ffaa0 00007ffe`3e93c6b5     : 000001ea`281e0080 00000000`f29ffd00 00000000`00000006 00000000`00000000 : d3d11!CDevice::CreateAndRecreateLayeredChild<SD3D11LayeredPixelShaderCreationArgs>+0x63
+000000b5`f29ffb00 00007ffe`3e9829e8     : 000001ea`232d0c10 000001ea`281e0080 00000000`00040d44 00000000`00000000 : d3d11!CDevice::CreatePixelShader_Worker+0x229
+000000b5`f29ffc90 00007ff6`afa1999e     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000006 : d3d11!CDevice::CreatePixelShader+0x28
+000000b5`f29ffce0 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : stillfail!mb_host_app_calls+0x86cce
+000000b5`f29ffda0 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`f29ffdd0 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+  14  Id: 2d8.1bf8 Suspend: 1 Teb: 000000b5`e720c000 Unfrozen
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`f39ff598 00007ffe`470e4945     : 00000000`00000004 00000000`00000000 00000000`00000001 000001ea`21285860 : ntdll!NtWaitForWorkViaWorkerFactory+0x14
+000000b5`f39ff5a0 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!TppWorkerThread+0x375
+000000b5`f39ff8a0 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`f39ff8d0 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+  15  Id: 2d8.1e38 Suspend: 1 Teb: 000000b5`e720e000 Unfrozen
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`f49ff878 00007ffe`4424d01f     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!NtWaitForSingleObject+0x14
+000000b5`f49ff880 00007ff6`af9edcff     : 000000b5`f49ff958 000000b5`f49ff958 000000b5`00000000 00000000`00000624 : KERNELBASE!WaitForSingleObjectEx+0xaf
+000000b5`f49ff920 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : stillfail!mb_host_app_calls+0x5b02f
+000000b5`f49ffba0 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`f49ffbd0 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+  16  Id: 2d8.1e54 Suspend: 1 Teb: 000000b5`e7210000 Unfrozen
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`f59ff4d8 00007ffe`470e4945     : 00000000`00000000 00000000`00000000 00000000`00000001 000001ea`21281b40 : ntdll!NtWaitForWorkViaWorkerFactory+0x14
+000000b5`f59ff4e0 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!TppWorkerThread+0x375
+000000b5`f59ff7e0 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`f59ff810 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+  17  Id: 2d8.13a0 Suspend: 1 Teb: 000000b5`e7212000 Unfrozen
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`f69ff5f8 00007ffe`470e4945     : 00000000`00000000 00000000`00000000 00000000`00000001 000001ea`21281b40 : ntdll!NtWaitForWorkViaWorkerFactory+0x14
+000000b5`f69ff600 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!TppWorkerThread+0x375
+000000b5`f69ff900 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`f69ff930 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+
+  18  Id: 2d8.1af8 Suspend: 1 Teb: 000000b5`e7214000 Unfrozen
+Child-SP          RetAddr               : Args to Child                                                           : Call Site
+000000b5`f79ff638 00007ffe`442538f3     : 00000000`50000100 00007ffe`4709d643 ffffffff`ffffffff 00000000`00000000 : ntdll!NtWaitForMultipleObjects+0x14
+000000b5`f79ff640 00007ffe`460e4b0e     : 00000000`000006a0 00000000`00000000 00000000`000006a0 00000000`00000000 : KERNELBASE!WaitForMultipleObjectsEx+0x123
+(Inline Function) --------`--------     : --------`-------- --------`-------- --------`-------- --------`-------- : combase!WaitCoalesced+0x79 (Inline Function @ 00007ffe`460e4b0e)
+000000b5`f79ff930 00007ffe`460dc581     : 000001ea`2796f200 00000000`00000000 00000000`02000004 00000000`02000004 : combase!CROIDTable::WorkerThreadLoop+0xae
+000000b5`f79ffba0 00007ffe`460dc439     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : combase!CRpcThread::WorkerLoop+0x4d
+000000b5`f79ffc10 00007ffe`4532dd37     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : combase!CRpcThreadCache::RpcWorkerThreadEntry+0x29
+000000b5`f79ffc40 00007ffe`4709f2bc     : 00000000`00000000 00000000`00000000 000004f0`fffffb30 000004d0`fffffb30 : KERNEL32!BaseThreadInitThunk+0x17
+000000b5`f79ffc70 00000000`00000000     : 00000000`00000000 00000000`00000000 00000000`00000000 00000000`00000000 : ntdll!RtlUserThreadStart+0x2c
+==MODS==
+start             end                 module name
+000001ea`21240000 000001ea`21248000   icuin      (deferred)             
+000001ea`21250000 000001ea`21259000   icuuc      (deferred)             
+00007ff6`af980000 00007ff6`b305a000   stillfail C (export symbols)       C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta\releases\14231\youdid.wtf.exe
+00007ffe`05c00000 00007ffe`05e67000   msmpeg2vdec   (deferred)             
+00007ffe`05e70000 00007ffe`07368000   stillfail_shell C (export symbols)       C:\Users\runneradmin\AppData\Local\Programs\stillfail-beta\releases\14231\stillfail_shell.dll
+00007ffe`07370000 00007ffe`076f1000   stillfail_engine   (deferred)             
+00007ffe`0aae0000 00007ffe`0ad5f000   ghostty_vt   (deferred)             
+00007ffe`0bb90000 00007ffe`0bcc0000   mfperfhelper   (deferred)             
+00007ffe`0bcd0000 00007ffe`0bda5000   MFReadWrite   (deferred)             
+00007ffe`0bdb0000 00007ffe`0bf8a000   gdiplus    (deferred)             
+00007ffe`17f40000 00007ffe`17f9a000   dataexchange   (deferred)             
+00007ffe`1a430000 00007ffe`1a582000   Windows_UI   (deferred)             
+00007ffe`1b730000 00007ffe`1bb52000   UIAutomationCore   (deferred)             
+00007ffe`1d390000 00007ffe`1d5dc000   dbghelp    (deferred)             
+00007ffe`27b70000 00007ffe`27cd1000   wpnapps    (deferred)             
+00007ffe`27e80000 00007ffe`280c5000   twinapi_appcore   (deferred)             
+00007ffe`29940000 00007ffe`29eef000   d3d10warp   (pdb symbols)          C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\sym\d3d10warp.pdb\49226D5C7C72A86B83498BF843FA32211\d3d10warp.pdb
+00007ffe`2a0c0000 00007ffe`2a3a3000   CoreUIComponents   (deferred)             
+00007ffe`2b9c0000 00007ffe`2b9f5000   WINMM      (deferred)             
+00007ffe`341f0000 00007ffe`3483f000   OneCoreUAPCommonProxyStub   (deferred)             
+00007ffe`36a70000 00007ffe`36d0e000   icu        (deferred)             
+00007ffe`38310000 00007ffe`3831b000   VERSION    (deferred)             
+00007ffe`39830000 00007ffe`39caf000   D3DCOMPILER_47   (deferred)             
+00007ffe`3a160000 00007ffe`3a2a8000   textinputframework   (deferred)             
+00007ffe`3ad00000 00007ffe`3af2f000   WindowsCodecs   (deferred)             
+00007ffe`3af40000 00007ffe`3b1aa000   DWrite     (deferred)             
+00007ffe`3cd90000 00007ffe`3d5f1000   windows_storage   (deferred)             
+00007ffe`3d620000 00007ffe`3d8e4000   iertutil   (deferred)             
+00007ffe`3d9d0000 00007ffe`3dbb1000   urlmon     (deferred)             
+00007ffe`3e3c0000 00007ffe`3e3e9000   srvcli     (deferred)             
+00007ffe`3e6b0000 00007ffe`3e7d6000   WINHTTP    (deferred)             
+00007ffe`3e900000 00007ffe`3eb62000   d3d11      (pdb symbols)          C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\sym\d3d11.pdb\0DE72DAC0105433BF2DECD02298BA6291\d3d11.pdb
+00007ffe`3eb70000 00007ffe`3f1ab000   d2d1       (deferred)             
+00007ffe`3f290000 00007ffe`3f2f2000   directxdatabasehelper   (deferred)             
+00007ffe`3f300000 00007ffe`3f523000   dcomp      (deferred)             
+00007ffe`3fb20000 00007ffe`3fd3a000   MFPlat     (deferred)             
+00007ffe`40160000 00007ffe`40287000   CoreMessaging   (deferred)             
+00007ffe`406f0000 00007ffe`4078e000   apphelp    (deferred)             
+00007ffe`40c60000 00007ffe`40c9c000   RTWorkQ    (deferred)             
+00007ffe`410f0000 00007ffe`410fb000   IconCodecService   (deferred)             
+00007ffe`41160000 00007ffe`41189000   wtsapi32   (deferred)             
+00007ffe`41c60000 00007ffe`41c6e000   WINNSI     (deferred)             
+00007ffe`41d20000 00007ffe`41dcb000   uxtheme    (deferred)             
+00007ffe`41dd0000 00007ffe`41de9000   Microsoft_Internal_WarpPal   (deferred)             
+00007ffe`41f00000 00007ffe`41f44000   dxcore     (deferred)             
+00007ffe`42050000 00007ffe`4218b000   dxgi       (deferred)             
+00007ffe`421b0000 00007ffe`421e0000   dwmapi     (deferred)             
+00007ffe`42360000 00007ffe`4237b000   kernel_appcore   (deferred)             
+00007ffe`429a0000 00007ffe`429ad000   netutils   (deferred)             
+00007ffe`429c0000 00007ffe`429f4000   IPHLPAPI   (deferred)             
+00007ffe`430f0000 00007ffe`4313a000   SspiCli    (deferred)             
+00007ffe`43610000 00007ffe`4361c000   CRYPTBASE   (deferred)             
+00007ffe`437d0000 00007ffe`437eb000   cryptsp    (deferred)             
+00007ffe`43c80000 00007ffe`43cd7000   cfgmgr32   (deferred)             
+00007ffe`43f00000 00007ffe`43f63000   WINSTA     (deferred)             
+00007ffe`43fb0000 00007ffe`43fc4000   UMPDC      (deferred)             
+00007ffe`43fd0000 00007ffe`4402e000   POWRPROF   (deferred)             
+00007ffe`44040000 00007ffe`4406a000   bcrypt     (deferred)             
+00007ffe`44160000 00007ffe`4420c000   bcryptprimitives   (deferred)             
+00007ffe`44220000 00007ffe`4460c000   KERNELBASE   (pdb symbols)          C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\sym\kernelbase.pdb\07D8EA33CF0E3F7092B1232D0388AB161\kernelbase.pdb
+00007ffe`44620000 00007ffe`446c3000   msvcp_win   (deferred)             
+00007ffe`446d0000 00007ffe`4484d000   CRYPT32    (deferred)             
+00007ffe`44860000 00007ffe`4498d000   gdi32full   (deferred)             
+00007ffe`449a0000 00007ffe`449c7000   win32u     (pdb symbols)          C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\sym\win32u.pdb\3B3E85D9B464B433D7D4837C65385EB91\win32u.pdb
+00007ffe`449d0000 00007ffe`44b1b000   ucrtbase   (deferred)             
+00007ffe`44b20000 00007ffe`44c8a000   wintypes   (deferred)             
+00007ffe`44e40000 00007ffe`45005000   USER32     (pdb symbols)          C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\sym\user32.pdb\3579F64F76E762424E445A0B4F3ACE411\user32.pdb
+00007ffe`45010000 00007ffe`4501a000   NSI        (deferred)             
+00007ffe`450b0000 00007ffe`45159000   msvcrt     (deferred)             
+00007ffe`45160000 00007ffe`452f7000   ole32      (deferred)             
+00007ffe`45300000 00007ffe`453c9000   KERNEL32   (pdb symbols)          C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\sym\kernel32.pdb\648714CF820E810C154E4249E8D4CC941\kernel32.pdb
+00007ffe`453e0000 00007ffe`454f8000   RPCRT4     (deferred)             
+00007ffe`45600000 00007ffe`456b1000   clbcatq    (deferred)             
+00007ffe`456c0000 00007ffe`4573e000   WS2_32     (deferred)             
+00007ffe`457d0000 00007ffe`458a9000   OLEAUT32   (deferred)             
+00007ffe`45d70000 00007ffe`45da1000   IMM32      (deferred)             
+00007ffe`45db0000 00007ffe`45ddb000   GDI32      (deferred)             
+00007ffe`45de0000 00007ffe`45f3f000   MSCTF      (deferred)             
+00007ffe`45fc0000 00007ffe`46347000   combase    (private pdb symbols)  C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\sym\combase.pdb\67DFC00DA62AD0F07D8563ED822F455A1\combase.pdb
+00007ffe`465d0000 00007ffe`46d22000   SHELL32    (deferred)             
+00007ffe`46d30000 00007ffe`46dd7000   sechost    (deferred)             
+00007ffe`46df0000 00007ffe`46ea5000   ADVAPI32   (deferred)             
+00007ffe`46eb0000 00007ffe`46f17000   SHLWAPI    (deferred)             
+00007ffe`46f20000 00007ffe`47013000   shcore     (deferred)             
+00007ffe`47060000 00007ffe`472c4000   ntdll      (pdb symbols)          C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\sym\ntdll.pdb\BB58288F140C41278363537A4A2515381\ntdll.pdb
+
+Unloaded modules:
+00007ffe`42240000 00007ffe`42254000   resourcepolicyclient.dll
+==CODE==
+stillfail+0x92ac:
+00007ff6`af9892ac 0000            add     byte ptr [rax],al
+00007ff6`af9892ae 004d8b          add     byte ptr [rbp-75h],cl
+00007ff6`af9892b1 14c1            adc     al,0C1h
+00007ff6`af9892b3 4d8b8a10000000  mov     r9,qword ptr [r10+10h]
+00007ff6`af9892ba 4d85c9          test    r9,r9
+00007ff6`af9892bd 746d            je      stillfail+0x932c (00007ff6`af98932c)
+00007ff6`af9892bf 81f9e8000000    cmp     ecx,0E8h
+00007ff6`af9892c5 776a            ja      stillfail+0x9331 (00007ff6`af989331)
+00007ff6`af9892c7 8d411f          lea     eax,[rcx+1Fh]
+00007ff6`af9892ca c1e803          shr     eax,3
+00007ff6`af9892cd 4c8d1d6cde9a02  lea     r11,[stillfail!mb_host_app_calls+0x29a4470 (00007ff6`b2337140)]
+00007ff6`af9892d4 420fb60418      movzx   eax,byte ptr [rax+r11]
+00007ff6`af9892d9 4189c3          mov     r11d,eax
+00007ff6`af9892dc 4b8b04d9        mov     rax,qword ptr [r9+r11*8]
+00007ff6`af9892e0 4885c0          test    rax,rax
+00007ff6`af9892e3 7447            je      stillfail+0x932c (00007ff6`af98932c)
+00007ff6`af9892e5 498d8a08000000  lea     rcx,[r10+8]
+00007ff6`af9892ec 4c8b10          mov     r10,qword ptr [rax]
+00007ff6`af9892ef 4f8914d9        mov     qword ptr [r9+r11*8],r10
+00007ff6`af9892f3 4189d1          mov     r9d,edx
+00007ff6`af9892f6 4181e100300000  and     r9d,3000h
+00007ff6`af9892fd 81e2ffcf0000    and     edx,0CFFFh
+00007ff6`af989303 8b09            mov     ecx,dword ptr [rcx]
+00007ff6`af989305 8908            mov     dword ptr [rax],ecx
+00007ff6`af989307 48c7400401000000 mov     qword ptr [rax+4],1
+00007ff6`af98930f 6689500c        mov     word ptr [rax+0Ch],dx
+00007ff6`af989313 41c1e304        shl     r11d,4
+00007ff6`af989317 4509cb          or      r11d,r9d
+00007ff6`af98931a 4183cb04        or      r11d,4
+00007ff6`af98931e 664489580e      mov     word ptr [rax+0Eh],r11w
+00007ff6`af989323 4c894010        mov     qword ptr [rax+10h],r8
+00007ff6`af989327 4883c018        add     rax,18h
+00007ff6`af98932b c3              ret
+00007ff6`af98932c e978000000      jmp     stillfail+0x93a9 (00007ff6`af9893a9)
+00007ff6`af989331 b80c000000      mov     eax,0Ch
+00007ff6`af989336 81f929010000    cmp     ecx,129h
+00007ff6`af98933c 729b            jb      stillfail+0x92d9 (00007ff6`af9892d9)
+00007ff6`af98933e b80d000000      mov     eax,0Dh
+00007ff6`af989343 81f969010000    cmp     ecx,169h
+00007ff6`af989349 728e            jb      stillfail+0x92d9 (00007ff6`af9892d9)
+00007ff6`af98934b 81f9e9010000    cmp     ecx,1E9h
+00007ff6`af989351 b80f000000      mov     eax,0Fh
+00007ff6`af989356 83d800          sbb     eax,0
+00007ff6`af989359 e97bffffff      jmp     stillfail+0x92d9 (00007ff6`af9892d9)
+00007ff6`af98935e 6690            nop
+00007ff6`af989360 4881f900010000  cmp     rcx,100h
+00007ff6`af989367 7714            ja      stillfail+0x937d (00007ff6`af98937d)
+00007ff6`af989369 4883c107        add     rcx,7
+quit:
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\atlmfc.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\ObjectiveC.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\concurrency.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\cpp_rest.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\stl.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Data.Json.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Geolocation.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Devices.Sensors.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\Windows.Media.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\windows.natvis'
+NatVis script unloaded from 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\Visualizers\winrt.natvis'
+===== core_mode
+want=pion
+pending=1
+pending_ver=14231
+fallback_ver=
+fallback_reason=none
+notice_shown=0
+===== C:\Users\runneradmin\AppData\Local\fail.still.desktop.beta\logs\log-20261211-001.log
+2026-12-11 05:14:08.498 logs: begun, pid=728
+**********************
+PowerShell transcript end
+End time: 20261211051420
+**********************
