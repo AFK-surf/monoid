@@ -33,6 +33,7 @@ import { topicKey, type Topic } from "./protocol.ts";
 import { Marks, signal, tracking, untracked, type Source as ReactiveSource } from "./reactive.ts";
 import type { Runner } from "./runtime.ts";
 import { equal, get, isObject, parseJson, toJsonBytes, u64 } from "./util.ts";
+import { readingsOf } from "./overview-readings.ts";
 import * as model from "./shapes/model.ts";
 import { worded, type SharedSidecar, type Words } from "./chat-row.ts";
 import { rowWords, type Marks as StationMarks } from "./station/rows-made.ts";
@@ -744,6 +745,10 @@ export class Data {
   readonly #archiveFilters = new Map<string, { db: AccountDb; rev: number; projects?: readonly [string, number][]; tags?: readonly [string, number][] }>();
   readonly #listReads = new Map<string, { signal: ReactiveSource<boolean>; station: string; kind: ListKind }>();
   readonly #slackNamesReads = new Map<string, { signal: ReactiveSource<number>; revision: number; names: [string, string][]; sawDifferent: boolean }>();
+  /// Each station's readings held over its overview kept (`overview-readings.ts`), never written, and the overview
+  /// shown of them, made again only as either moves.
+  readonly #readings = new Map<string, Readonly<Record<string, unknown>>>();
+  readonly #readingsShown = new Map<string, { kept: unknown; readings: unknown; shown: unknown }>();
   readonly #modelEdits = new Map<string, { models?: unknown; disabledModels?: unknown; changed: unknown[] }>();
   /// How the views make what is kept beside a record (makes; db/kept.ts).
   readonly #makers = new Map<AnyKept, Maker<unknown>>();
@@ -980,6 +985,11 @@ export class Data {
       if (explicitlyRemoved) for (const sub of explicitlyRemoved) if (!subs.includes(sub)) removed.add(sub);
       this.#order = [...subs];
       this.#ordered = true;
+      // (an account let go of: every station's readings held go, told again within seconds)
+      if (removed.size > 0) {
+        this.#readings.clear();
+        this.#readingsShown.clear();
+      }
       for (const sub of removed) {
         this.#deferred.delete(sub);
         this.#subGen.set(sub, (this.#subGen.get(sub) ?? 0) + 1);
@@ -1842,7 +1852,7 @@ export class Data {
     switch (topic.topic) {
       case "overview":
         if (this.#overlaid(station)) return this.shown(topic);
-        return db.stationDoc(station, "overview");
+        return this.#rawOverview(topic);
       case "stationUsage":
         return db.stationDoc(station, "usage");
       case "drive":
@@ -1891,9 +1901,23 @@ export class Data {
     return false;
   }
 
+  /// The overview kept, its readings held over it (`overview-readings.ts`), as `{ ...overview, ...readings }`.
   #rawOverview(topic: Topic): unknown {
     const station = String(topic.station);
-    return this.of(station)?.stationDoc(station, "overview");
+    const kept = this.of(station)?.stationDoc(station, "overview");
+    const readings = this.#readings.get(station);
+    if (readings === undefined || !isObject(kept)) return kept;
+    const was = this.#readingsShown.get(station);
+    if (was !== undefined && was.kept === kept && was.readings === readings) return was.shown;
+    const shown = frozen({ ...kept, ...readings });
+    this.#readingsShown.set(station, { kept, readings, shown });
+    return shown;
+  }
+
+  /// A station's readings moved, nothing else of its overview: what reads its overview whole reads it again, and
+  /// nothing kept is made again (1:1 with `overview_readings.pion` `overview_readings_changed`).
+  #overviewReadingsWritten(station: string): void {
+    this.#tell({ topic: "overview", station });
   }
 
   /// Applies a top-level `overview-patch` (`set` / `del` / `profilesPatch`) onto the stored raw overview without baking
@@ -1906,8 +1930,9 @@ export class Data {
     profilesPatch: { set: readonly unknown[] } | null = null,
   ): boolean {
     const topic: Topic = { topic: "overview", station };
+    const kept = this.of(station)?.stationDoc(station, "overview");
     const prev = this.#rawOverview(topic);
-    if (!isObject(prev)) return false;
+    if (!isObject(prev) || !isObject(kept)) return false;
     let patchedProfiles: unknown[] | undefined;
     if (profilesPatch !== null && profilesPatch.set.length > 0) {
       if (del !== null && del.includes("profiles")) return false;
@@ -1929,6 +1954,19 @@ export class Data {
     const delSame = del === null || del.every((k) => !Object.prototype.hasOwnProperty.call(prev, k));
     const profilesPatchSame = patchedProfiles === undefined || (Object.prototype.hasOwnProperty.call(prev, "profiles") && equal(prev.profiles, patchedProfiles));
     if (setSame && delSame && profilesPatchSame) return true;
+    // (none but its readings moved: held over the overview kept, nothing written, `overview-readings.ts`)
+    const moved = patchedProfiles === undefined || (Object.prototype.hasOwnProperty.call(kept, "profiles") && equal(kept.profiles, patchedProfiles)) ? readingsOf(kept, set, del) : null;
+    if (moved !== null) {
+      const next: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(this.#readings.get(station) ?? {})) {
+        if ((set === null || !Object.prototype.hasOwnProperty.call(set, k)) && (del === null || !del.includes(k))) next[k] = v;
+      }
+      Object.assign(next, moved);
+      if (Object.keys(next).length === 0) this.#readings.delete(station);
+      else this.#readings.set(station, frozen(next));
+      this.#overviewReadingsWritten(station);
+      return true;
+    }
     const next: Record<string, unknown> = { ...prev };
     if (set !== null) for (const [k, v] of Object.entries(set)) next[k] = v;
     if (del !== null) for (const k of del) delete next[k];
@@ -2138,6 +2176,8 @@ export class Data {
         return db.setJobs(station, list, at);
       case "overview":
         this.#loginsMoved(station, value);
+        // (written whole, it says its readings as they are now: none held over it after)
+        this.#readings.delete(station);
         return db.putStationDoc(station, "overview", value, at, topic);
       case "stationUsage":
         return db.putStationDoc(station, "usage", value, at, topic);
@@ -2425,6 +2465,8 @@ export class Data {
         const owner = this.#owner(workspaceOf(station));
         if (!keep(station) || (owner !== null && owner !== sub)) {
           db.forgetStation(station);
+          this.#readings.delete(station);
+          this.#readingsShown.delete(station);
           this.onForgotten(station);
         }
       }
@@ -2499,6 +2541,7 @@ export class Data {
     if (!db) return;
     const at = confirmed ? this.#host.nowMs() : null;
     this.#loginsMoved(station, value);
+    this.#readings.delete(station);
     db.putStationDoc(station, "overview", value, at, { topic: "overview", station }, true, tag);
   }
 

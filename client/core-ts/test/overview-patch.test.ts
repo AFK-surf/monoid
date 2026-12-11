@@ -187,8 +187,15 @@ test("an overview-patch telling only what is held writes nothing; one that chang
     s.push("overview-patch", { set: { disk: { freeBytes: 40_000, totalBytes: 100_000 }, processes: [{ pgid: 7, runtime: "claude", rssMb: 100 }] } }, "abcdef.21");
     await s.host.settle();
     await run(data.written);
-    assert.equal(writes, 1);
+    assert.equal(writes, 0, "readings within the same band stay in memory");
     assert.deepEqual((data.get({ topic: "overview", station: ST }) as Record<string, unknown>).disk, { freeBytes: 40_000, totalBytes: 100_000 });
+    s.push("overview-patch", { set: { counts: { sessions: 3, running: 1, warm: 2 } } }, "abcdef.22");
+    await s.host.settle();
+    await run(data.written);
+    assert.equal(writes, 1);
+    const after = data.get({ topic: "overview", station: ST }) as Record<string, unknown>;
+    assert.deepEqual(after.counts, { sessions: 3, running: 1, warm: 2 });
+    assert.deepEqual(after.disk, { freeBytes: 40_000, totalBytes: 100_000 });
   } finally {
     s.core.close();
   }
