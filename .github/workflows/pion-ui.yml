@@ -175,6 +175,8 @@ jobs:
             client/hermes-host
             client/shell/src
             client/core-ts/src/hosts
+            # (check-structure.mjs's rule 7 reads the TypeScript core's calls: core/calls.ts and what it hands names to)
+            client/core-ts/src/core
             bin/stillfail.ps1
 
       - name: Test the Windows jobs' read-ahead (.github/win-warm.py)

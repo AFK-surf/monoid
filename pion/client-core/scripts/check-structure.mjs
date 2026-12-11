@@ -1337,8 +1337,17 @@ if (process.argv.includes("--self-test")) {
   }));
   const coreTs = (rel) => path.resolve(root, "..", "..", "client", "core-ts", "src", rel);
   const readTs = (rel) => (fs.existsSync(coreTs(rel)) ? fs.readFileSync(coreTs(rel), "utf8") : null);
+  // (rule 7 reads the TypeScript core's calls whole: a file of them not here would leave names unclassed, so it stops)
+  const needTs = (rel) => {
+    const text = readTs(rel);
+    if (text === null) {
+      console.error(`check-structure: rule 7 reads client/core-ts/src/${rel} and it is not here (check it out)`);
+      process.exit(1);
+    }
+    return text;
+  };
   const pionNames = pionCallNames(pionFunctions(files, read));
-  const names = operationNames(readTs("ops.ts"), pionNames, tsCallNames(readTs("core/calls.ts"), (imp) => readTs(path.join("core", imp))));
+  const names = operationNames(needTs("ops.ts"), pionNames, tsCallNames(needTs("core/calls.ts"), (imp) => needTs(path.join("core", imp))));
   const classes = JSON.parse(read("write-classes.json"));
   const writes = checkWriteClasses(classes, names, putOpsOf(read("packages/sync/src/cc_put_specs.pion")));
   const waitsFile = path.resolve(appRoot, "..", WAITS_FILE);
