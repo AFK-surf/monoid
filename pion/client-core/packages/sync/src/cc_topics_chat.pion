@@ -608,10 +608,12 @@ fn ClientCore::overview_parts_used(self : ClientCore, station : String) -> Unit 
   let kept : Array[String] = []
   for st in order { if st != station { kept.push(st) } }
   kept.push(station)
+  let cut = if kept.length() > OVERVIEW_PARTS_STATIONS { kept.length() - OVERVIEW_PARTS_STATIONS } else { 0 }
   let dropped : Array[String] = []
-  while kept.length() > OVERVIEW_PARTS_STATIONS { dropped.push(kept.remove(0)) }
   order.clear()
-  for st in kept { order.push(st) }
+  for i in 0..<kept.length() {
+    if i < cut { dropped.push(kept[i]) } else { order.push(kept[i]) }
+  }
   if dropped.length() > 0 { self.overview_parts_forget(fn(st : String) -> Bool { dropped.contains(st) }) }
 }
 
