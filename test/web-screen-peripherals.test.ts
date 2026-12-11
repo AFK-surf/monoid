@@ -190,13 +190,14 @@ test("the pointer is held for the view whose app holds it, its controllers go to
   opened(v, 2, "b");
   state(v, {}, 1);
   state(v, { pointerLock: true }, 2);
-  assert.equal(v.lockView()?.view, "b");
+  assert.equal(v.wantsPointerLock("a"), false);
+  assert.equal(v.wantsPointerLock("b"), true);
   assert.equal(v.padView(), "b");
   v.fromApp({ id: 3, call: "screen.input", params: { view: "a", input: { t: "pointer", kind: "move", x: 0.25, y: 0.75, buttons: 0 } } });
   assert.equal(v.padView(), "a");
   assert.deepEqual(v.of("a")?.at, { x: 0.25, y: 0.75 });
   state(v, { pointerLock: false }, 2);
-  assert.equal(v.lockView(), null);
+  assert.equal(v.wantsPointerLock("b"), false);
   state(v, { control: false }, 1);
   state(v, { control: false }, 2);
   assert.equal(v.padView(), null);
@@ -245,7 +246,7 @@ for (const lostControl of [true, false]) {
 
 /// A page whose canvas holds the pointer for view "mbui-1" (the browser granted it), the pointer's events dispatched as
 /// the window gets them and the inputs sent kept.
-function lockedPage(t: TestContext) {
+function lockedPage(t: TestContext, twoViews = false) {
   const canvas = { requestPointerLock: () => undefined };
   const doc = new class extends EventTarget {
     pointerLockElement: typeof canvas | null = null;
@@ -272,6 +273,10 @@ function lockedPage(t: TestContext) {
     },
     canvas: () => canvas as unknown as HTMLCanvasElement,
   });
+  if (twoViews) {
+    page.fromApp({ id: 6, call: "screen.view", params: { view: "mbui-other" } });
+    page.fromCore({ id: 6, value: { state: { phase: "live", control: true, pointerLock: true } } });
+  }
   page.fromApp({ id: 7, call: "screen.view", params: { view: "mbui-1" } });
   page.fromCore({ id: 7, value: { state: { phase: "live", control: true, pointerLock: true } } });
   page.fromApp({ id: 8, call: "screen.input", params: { view: "mbui-1", input: { t: "pointer", kind: "down", x: 0.5, y: 0.5, buttons: 1 } } });
@@ -279,7 +284,8 @@ function lockedPage(t: TestContext) {
   doc.pointerLockElement = canvas;
   doc.dispatchEvent(new Event("pointerlockchange"));
   return {
-    inputs,
+    inputs, page,
+    held: () => doc.pointerLockElement === canvas,
     pointer: (type: string, buttons: number) => target.dispatchEvent(Object.assign(new Event(type), { buttons, movementX: 0, movementY: 0 })),
     /// the browser lets the lock go by itself (Esc, the window out of focus)
     lost: () => {
@@ -288,6 +294,21 @@ function lockedPage(t: TestContext) {
     },
   };
 }
+
+test("the pointer stays with the screen that acquired it while another screen also requests a lock", (t) => {
+  const p = lockedPage(t, true);
+  assert.equal(p.held(), true);
+  p.page.fromCore({ id: 6, value: { state: { phase: "live", control: true, pointerLock: true } } });
+  assert.equal(p.held(), true);
+  p.pointer("pointerdown", 1);
+  assert.equal(p.inputs.at(-1)?.view, "mbui-1");
+  assert.equal(p.inputs.at(-1)?.input.relative, true);
+
+  p.page.fromCore({ id: 7, value: { state: { phase: "live", control: true, pointerLock: false } } });
+  assert.equal(p.held(), false);
+  assert.equal(p.inputs.at(-1)?.view, "mbui-1");
+  assert.equal(p.inputs.at(-1)?.input.kind, "up");
+});
 
 test("buttons pressed while the pointer is held are sent up as the browser lets the lock go before their up", (t) => {
   const p = lockedPage(t);

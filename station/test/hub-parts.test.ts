@@ -1,8 +1,9 @@
 // The hub's parts that compute (ported with their Rust tests): splitting for Slack, commands, image sizes, local file
 // links, the live view, the agent home, the account pool, the decision protocol, references to other chats.
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync, openSync, writeSync } from "node:fs";
 import fs from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1148,6 +1149,89 @@ test("a transcript that went its own way in two homes keeps the shared place's a
   assert.equal(aside.length, 1);
   assert.equal(readFileSync(join(b, aside[0]!, "w", "s.jsonl"), "utf8"), line("theirs", "m"));
   rmSync(data, { recursive: true, force: true });
+});
+
+// The station's own skills are written by rename, never in place: a skill's script a session runs while the station
+// writes its skills again (every start) goes on with its own bytes. bash reads a script as it goes, at its offset.
+const fifos = process.platform !== "win32" && existsSync("/bin/bash") && spawnSync("mkfifo", ["--version"]).error === undefined;
+
+test("a skill's script that runs while the station writes its skills again goes on with its old bytes", { skip: fifos ? false : "no bash or mkfifo here" }, async () => {
+  const root = temp();
+  try {
+    const home = join(root, "agent");
+    await writeBuiltinSkills(home, false);
+    const script = join(home, "skills", "stillfail-github-ci", "ci-wait.sh");
+    const gate = join(root, "gate");
+    assert.equal(spawnSync("mkfifo", [gate]).status, 0);
+    // (a script of its own in the station's place: it says it began, waits at the gate in a subshell, then says it
+    // went on. Before a child, bash sets the file back to where it read up to, so the station's own ci-wait.sh written
+    // in place under it would be read on from there)
+    writeFileSync(script, `echo began\n(read -r _ < "${gate}")\necho went-on-old\nexit 0\n`);
+    const ran = spawn("/bin/bash", [script], { env: { PATH: "" }, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    ran.stdout.setEncoding("utf8").on("data", (s: string) => (out += s));
+    ran.stderr.setEncoding("utf8").on("data", (s: string) => (out += s));
+    const ended = new Promise<number | null>((done) => ran.on("close", done));
+    await new Promise<void>((began) => ran.stdout.on("data", () => out.includes("began\n") && began()));
+    await writeBuiltinSkills(home, false);
+    assert.equal(readFileSync(script, "utf8"), readFileSync(new URL("../assets/skills/stillfail-github-ci/ci-wait.sh", import.meta.url), "utf8"), "the station's script written");
+    const open = openSync(gate, "w");
+    writeSync(open, "go\n");
+    closeSync(open);
+    assert.equal(await ended, 0, out);
+    assert.equal(out, "began\nwent-on-old\n");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a skill's file written again keeps its mode; a new one is made through the umask as before", { skip: process.platform === "win32" ? "no POSIX modes" : false }, async () => {
+  const home = join(temp(), "agent");
+  await writeBuiltinSkills(home, false, null);
+  const md = join(home, "skills", "stillfail-jobs", "SKILL.md");
+  const script = join(home, "skills", "stillfail-github-ci", "ci-wait.sh");
+  fs.chmodSync(md, 0o600);
+  fs.chmodSync(script, 0o700);
+  writeFileSync(md, "edited by hand");
+  writeFileSync(script, "edited by hand");
+  await writeBuiltinSkills(home, false, null);
+  assert.ok(readFileSync(md, "utf8").includes("job_start"), "written again");
+  assert.equal(statSync(md).mode & 0o7777, 0o600, "SKILL.md keeps its mode");
+  assert.ok(readFileSync(script, "utf8").includes("gh pr checks"), "written again");
+  assert.equal(statSync(script).mode & 0o7777, 0o700, "the script keeps its mode");
+  fs.chmodSync(script, 0o4755);
+  writeFileSync(script, "edited by hand");
+  await writeBuiltinSkills(home, false, null);
+  assert.equal(statSync(script).mode & 0o7777, 0o755, "no set-id bit kept, as a write in place cleared it");
+  const mask = process.umask(0o002);
+  try {
+    const fresh = join(temp(), "agent");
+    await writeBuiltinSkills(fresh, false, null);
+    assert.equal(statSync(join(fresh, "skills", "stillfail-jobs", "SKILL.md")).mode & 0o7777, 0o664, "0666 through the umask");
+    assert.equal(statSync(join(fresh, "skills", "stillfail-github-ci", "ci-wait.sh")).mode & 0o7777, 0o755, "0755 through the umask");
+  } finally {
+    process.umask(mask);
+  }
+});
+
+test("a skill's file that cannot be replaced (held open on Windows) is left as it is, and the others are still written", async () => {
+  const home = join(temp(), "agent");
+  await writeBuiltinSkills(home, false, null);
+  const md = join(home, "skills", "stillfail-jobs", "SKILL.md");
+  const dir = join(home, "skills", "stillfail-github-ci");
+  const script = join(dir, "ci-wait.sh");
+  writeFileSync(md, "edited by hand");
+  writeFileSync(script, "edited by hand");
+  const busy = Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+  await writeBuiltinSkills(home, false, null, true, {
+    rename: (from, to) => (to === script ? Promise.reject(busy) : promises.rename(from, to)),
+    wait: async () => {},
+    backoff: [0, 0],
+  });
+  assert.equal(readFileSync(script, "utf8"), "edited by hand", "left as it is");
+  assert.ok(readFileSync(md, "utf8").includes("job_start"), "the others written");
+  assert.ok(readFileSync(join(dir, "SKILL.md"), "utf8").includes("ci-wait.sh"), "its own skill's SKILL.md written");
+  assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith(".tmp")), [], "nothing left beside it");
 });
 
 test("the station's own skills are written and kept as the station has them; the feedback skill on the stable channel only; a retired one taken away", async () => {

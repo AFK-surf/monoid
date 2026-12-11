@@ -3,7 +3,7 @@
 // piece of background work a fiber in a scope of its own, all interrupted when it closes (写法).
 // Outside `wall` below, the station reads no Date.now and arms no Node timer: a test moves its time, and nothing of the
 // station's own escapes it. (A deadline on a fetch, AbortSignal.timeout, is the network's time, as `wall` is.)
-import { Clock, Duration, Effect, Exit, Fiber, FiberSet, Scope } from "effect";
+import { Clock, Duration, Effect, Exit, Fiber, FiberSet, Scope, Stream } from "effect";
 import { log } from "./log.ts";
 
 /// The live Clock, for a part given none: Effect's, except that a wait on it does not keep the process up by itself
@@ -152,3 +152,24 @@ export const wall = {
 };
 
 const MAX_TIMER = 2 ** 31 - 1;
+
+/// Each of `changes` heard by `f` in turn, on a fiber as long-lived as the part that runs it: what `f` throws or
+/// rejects with (a write a full disk refused: ENOSPC) is said as an error (`at`, `what`) and the next change heard as
+/// ever. A promise that rejected in `Effect.promise` is a defect, which ended the fiber: no change after it was heard.
+export function eachHeard<E, R>(changes: Stream.Stream<unknown, E, R>, at: string, what: string, f: () => Promise<unknown>): Effect.Effect<void, E, R> {
+  return changes.pipe(
+    Stream.runForEach(() =>
+      Effect.promise(() =>
+        Promise.resolve()
+          .then(f)
+          .then(
+            () => {},
+            (error) => {
+              const e = error as NodeJS.ErrnoException;
+              log.error(at, what, { ...(typeof e?.code === "string" ? { code: e.code } : {}), ...(typeof e?.path === "string" ? { path: e.path } : {}), error: e instanceof Error ? e.message : String(error) });
+            },
+          ),
+      ),
+    ),
+  );
+}

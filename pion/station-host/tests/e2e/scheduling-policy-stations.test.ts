@@ -150,8 +150,8 @@ function heldClaude(dir: string) {
   writeFileSync(join(dir, "claude"), `#!/bin/sh
 sid=""; cfg=""; listed=0
 while [ $# -gt 0 ]; do case "$1" in --session-id|--resume) sid="$2"; shift ;; --mcp-config) cfg="$2"; shift ;; esac; shift; done
-url=$(printf '%s' "$cfg" | /usr/bin/sed -n 's/.*"url":"\\([^"]*\\)".*/\\1/p')
-[ -z "$url" ] && [ -f "$cfg" ] && url=$(/usr/bin/sed -n 's/.*"url":"\\([^"]*\\)".*/\\1/p' "$cfg")
+url=$(printf '%s' "$cfg" | /usr/bin/sed -n 's/.*"stillfail":{[^}]*"url":"\\([^"]*\\)".*/\\1/p')
+[ -z "$url" ] && [ -f "$cfg" ] && url=$(/usr/bin/sed -n 's/.*"stillfail":{[^}]*"url":"\\([^"]*\\)".*/\\1/p' "$cfg")
 while IFS= read -r line; do
   case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
   if [ "$listed" = "0" ] && [ -n "$url" ] && [ -n "$STILLFAIL_MCP_TOKEN" ]; then

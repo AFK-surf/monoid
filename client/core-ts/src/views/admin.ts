@@ -783,13 +783,16 @@ export function workspace(id: string, workspaces: J, users: J, now: number): J {
   };
 }
 
-/// A workspace's plan in words: its own limits (enterprise), or its creator's; none from a cloud from before plans.
+/// A workspace's plan in words: its own limits (enterprise), or its creator's (`beta`: its creator let into the test
+/// channel); none from a cloud from before plans, or of a plan not known here.
 function planLabel(plan: string): string | null {
   switch (plan) {
     case "enterprise":
       return t("core-views.admin.enterprise");
     case "admin":
       return t("core-views.admin.plan.admin");
+    case "beta":
+      return t("core-views.admin.plan.beta");
     case "standard":
       return t("core-views.admin.plan.standard");
     case "free":

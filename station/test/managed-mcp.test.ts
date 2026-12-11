@@ -1564,7 +1564,7 @@ test("a persisted connect server whose connect is not back is listed and mounted
     const declared = (await mgr.handlePeer("p", { method: "mcp.digest", workspace: "ws-1" }, "ws-1")) as { servers: Record<string, string> };
     assert.deepEqual(Object.keys(declared.servers), ["open-loop"], "a deleted connect's snapshot is dropped as the station starts");
     assert.deepEqual((await mgr.exposedFor("ws-2")).map((t) => t.name), [], "its workspace's alone");
-    assert.deepEqual(mgr.mountsFor("ws-1"), ["open-loop"]);
+    assert.deepEqual(mgr.mountsFor("ws-1"), ["open-loop=open-loop"]);
     assert.deepEqual(mgr.serverToolsFor("ws-1", "open-loop").map((t) => t.mcpTool), ["loop_list"]);
     for (const tool of [mgr.resolveToolFor("ws-1", "loop_list", "open-loop"), mgr.resolveToolFor("ws-1", "open-loop__loop_list")]) {
       const said = await tool!.content!("s1", {});
@@ -1668,5 +1668,121 @@ test("any answer from a peer ends its offline grace: a pull after a failed one, 
     await peer.close();
   } finally {
     await Effect.runPromise(Scope.close(scope, Exit.void));
+  }
+});
+
+test("merged /mcp takes a bare peer name only as its merged view lists it, never the online holder of a tagged pair", async () => {
+  const scope = Effect.runSync(Scope.make());
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  await Effect.runPromise(clock.setTime(9_000_000));
+  const tool = (name: string) => ({ name, description: name, inputSchema: { type: "object", properties: {} } });
+  try {
+    let aUp = true;
+    const held: Record<string, Record<string, ReturnType<typeof tool>[]>> = {
+      aaaa1111: { winnow: [tool("ping")], solo: [tool("op")] },
+      bbbb2222: { winnow: [tool("ping")] },
+    };
+    const peer = new ManagedMcp({
+      config: new ConfigFile(mkdtempSync(join(tmpdir(), "sf-mcp-merged-"))),
+      clock,
+      workspaces: () => ["ws-1"],
+      peers: () => [{ id: "aaaa1111", name: "Host-A" }, { id: "bbbb2222", name: "Host-B" }],
+      ask: async (st, req) => {
+        if (st === "aaaa1111" && !aUp) throw new Error("dial failed");
+        const servers = held[st]!;
+        if (req.method === "mcp.digest") return { servers: Object.fromEntries(Object.entries(servers).map(([n, ts]) => [n, toolsCatalogHash(ts)])) };
+        return { servers: Object.entries(servers).filter(([n]) => n === req.server).map(([name, tools]) => ({ name, hash: toolsCatalogHash(tools), tools })) };
+      },
+    });
+    await peer.start();
+    await peer.syncWorkspace("ws-1");
+    aUp = false;
+    await peer.syncWorkspace("ws-1");
+    // (A offline: the merged view still lists both tagged, and A's lone `solo` bare)
+    const merged = (await peer.exposedFor("ws-1")).map((t) => t.name).sort();
+    assert.deepEqual(merged, ["aaaa11_winnow__ping", "bbbb22_winnow__ping", "solo__op"]);
+    assert.equal(peer.resolveToolFor("ws-1", "winnow__ping"), undefined, "a bare name the merged view does not list");
+    assert.match(peer.resolveToolFor("ws-1", "bbbb22_winnow__ping")!.description, /Host-B/);
+    assert.match(peer.resolveToolFor("ws-1", "solo__op")!.description, /Host-A/, "a bare name it lists, its holder offline");
+    // (mounts for new processes still prefer the online holder)
+    assert.deepEqual(peer.mountsFor("ws-1"), ["aaaa11_winnow=winnow@aaaa1111", "solo=solo@aaaa1111", "winnow=winnow@bbbb2222"]);
+    await peer.close();
+  } finally {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  }
+});
+
+test("a new local mount is strictly local: its server gone, it never reaches a peer's of that name; a bare one from before does", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-mcp-local-mount-"));
+  const tool = (name: string) => ({ name, description: name, inputSchema: { type: "object", properties: {} } });
+  try {
+    const cfg = new ConfigFile(dir);
+    cfg.update((raw) => { raw.mcpServers = { winnow: { command: "fake" } }; });
+    const mgr = new ManagedMcp({
+      config: cfg,
+      makeClient: () => ({ connect: async () => [tool("mine")], listTools: async () => [], callTool: async () => ({ content: [] }), close: async () => {} }),
+      workspaces: () => ["ws-1"],
+      peers: () => [{ id: "bbbb2222", name: "Host-B" }],
+      ask: async (_st, req) => {
+        if (req.method === "mcp.digest") return { servers: { winnow: toolsCatalogHash([tool("theirs")]) } };
+        return { servers: [{ name: "winnow", hash: toolsCatalogHash([tool("theirs")]), tools: [tool("theirs")] }] };
+      },
+    });
+    await mgr.start();
+    await mgr.syncWorkspace("ws-1");
+    assert.deepEqual(mgr.mountsFor("ws-1"), ["bbbb22_winnow=winnow@bbbb2222", "winnow=winnow"]);
+    assert.deepEqual(mgr.serverToolsFor("ws-1", "winnow=winnow").map((t) => t.mcpTool), ["mine"]);
+    cfg.update((raw) => { raw.mcpServers = {}; });
+    await mgr.syncConfig();
+    assert.deepEqual(mgr.serverToolsFor("ws-1", "winnow=winnow"), [], "gone: nothing, never the peer's");
+    assert.equal(mgr.resolveToolFor("ws-1", "theirs", "winnow=winnow"), undefined);
+    assert.deepEqual(mgr.serverToolsFor("ws-1", "winnow").map((t) => t.mcpTool), ["theirs"], "a bare mount from before falls through as it did");
+    await mgr.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a transport failure of an outbound mcp.changed starts the peer's grace; a peer's error reply does not", async () => {
+  const scope = Effect.runSync(Scope.make());
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  await Effect.runPromise(clock.setTime(11_000_000));
+  const dir = mkdtempSync(join(tmpdir(), "sf-mcp-changed-"));
+  const tool = (name: string) => ({ name, description: name, inputSchema: { type: "object", properties: {} } });
+  try {
+    for (const [failure, evicted] of [[new Refused("peer busy (409)"), false], [new Error("dial failed"), true]] as const) {
+      const cfg = new ConfigFile(dir);
+      cfg.update((raw) => { raw.mcpServers = {}; });
+      let changed: Error | null = null;
+      const mgr = new ManagedMcp({
+        config: cfg,
+        clock,
+        peerGraceMs: 1000,
+        makeClient: () => ({ connect: async () => [tool("op")], listTools: async () => [], callTool: async () => ({ content: [] }), close: async () => {} }),
+        workspaces: () => ["ws-1"],
+        peers: () => [{ id: "aaaa1111", name: "Host-A" }],
+        ask: async (_st, req) => {
+          if (req.method === "mcp.changed") {
+            if (changed) throw changed;
+            return { ok: true };
+          }
+          if (req.method === "mcp.digest") return { servers: { theirs: toolsCatalogHash([tool("t")]) } };
+          return { servers: [{ name: "theirs", hash: toolsCatalogHash([tool("t")]), tools: [tool("t")] }] };
+        },
+      });
+      await mgr.start();
+      await mgr.syncWorkspace("ws-1");
+      // (a shared server here now: its digest goes out, and that send fails)
+      changed = failure;
+      cfg.update((raw) => { raw.mcpServers = { mine: { command: "fake", shared: true } }; });
+      await mgr.syncConfig();
+      await settle();
+      await Effect.runPromise(clock.adjust(60_000));
+      assert.deepEqual(mgr.mountsFor("ws-1").filter((m) => m.includes("@")), evicted ? [] : ["theirs=theirs@aaaa1111"], failure.message);
+      await mgr.close();
+    }
+  } finally {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+    rmSync(dir, { recursive: true, force: true });
   }
 });

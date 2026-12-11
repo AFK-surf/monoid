@@ -63,7 +63,8 @@ struct McpListJob {
   plugins : Option[host_plugins::PluginTools]
   ws : String
   runtime : String
-  // "" = merged `/mcp`, "core" = `/mcp/core` (native + workspace plugins only), "x:<server>" = `/mcp/x/<server>`.
+  // "" = merged `/mcp`, "core" = `/mcp/core` (native only), "plugins" = `/mcp/plugins` (workspace plugins only),
+  // "x:<server>" = `/mcp/x/<server>`.
   mcp_scope : String
   // The station's own tools, as `decl_wire`s.
   visible : String
@@ -90,15 +91,19 @@ fn McpListJob::run(self : McpListJob, w : World) -> Unit {
   } else { [] }
   let seen : Map[String, Bool] = Map::new()
   for d in visible { seen.set(d.name, true) }
-  if self.mcp_scope != "core" {
+  if self.mcp_scope != "core" && self.mcp_scope != "plugins" {
     for d in self.managed.exposed_for(w, self.ws) {
       if !seen.contains(d.name) && !cmft_tool_shadowed(d.name, shadowed) { seen.set(d.name, true); visible.push(d) }
     }
   }
-  match self.plugins { Some(t) => { match plugin_install_listed(w, t, self.ws, seen) { Some(d) => visible.push(d); None => () }; for d in plugin_decls(w, t, self.ws, seen) { visible.push(d) } }; None => () }
+  match self.plugins { Some(t) if plugin_tools_listed(self.mcp_scope) => { match plugin_install_listed(w, t, self.ws, seen) { Some(d) => visible.push(d); None => () }; for d in plugin_decls(w, t, self.ws, seen) { visible.push(d) } }; _ => () }
   let rpc = RpcResult::{ jsonrpc: "2.0", id: match base_codec::json_parse(self.rid) { Ok(v) => v; Err(_) => base_codec::json_null() }, result: listed_tools(visible, self.runtime) }
   let _ = self.done.send(reply(200, rpc.to_json()))
 }
+
+// Where the workspace's plugin tools are listed: merged `/mcp` (every runtime but Claude Code) and their own mount
+// `/mcp/plugins` (Claude Code), never `/mcp/core`, whose `stillfail` set changes only with the station's version.
+fn plugin_tools_listed(mcp_scope : String) -> Bool { mcp_scope == "" || mcp_scope == "plugins" }
 
 // A managed server's tool called (this station's own, or one another station shares).
 struct McpCallJob {

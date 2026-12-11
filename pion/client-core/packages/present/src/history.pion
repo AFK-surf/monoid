@@ -1231,8 +1231,10 @@ pub fn present_history(live : base_codec::Json, cx : HistoryContext, memo : Opti
 
 /// Timeline-derived part of `history_activity`: depends only on `timeline` (plus `stations`/`lang` when `call` is set).
 pub struct ActivityTimeline {
-  call : Option[(String, String, Bool)]
+  call : Option[(String, String, Bool, Option[Double])]
   replying : Bool
+  /// When the transcript's last item was written (`history.ts` `activity`'s `lastAt`), for when the turn last moved on.
+  last_at : Option[Double]
 }
 
 pub fn ActivityTimeline::has_call(self : ActivityTimeline) -> Bool {
@@ -1258,8 +1260,9 @@ pub fn history_activity_timeline(
     }
     i = i - 1
   }
-  let mut call : Option[(String, String, Bool)] = None
+  let mut call : Option[(String, String, Bool, Option[Double])] = None
   let mut replying = false
+  let last_at = if timeline.length() > 0 { hw_epoch(timeline[timeline.length() - 1]) } else { None }
   if has_turn_call {
     let mut chosen : Option[(String, base_codec::Json, Bool)] = None
     let mut loading = false
@@ -1296,26 +1299,40 @@ pub fn history_activity_timeline(
           None => (tasks_of(timeline), agents_of(timeline, []))
         }
         let known = ActKnown::{ stations, tasks, agents, agents_known: true, name_reads: None, chat_title: None }
-        call = Some((key, doing(hw_s(e, "tool"), hw_s(e, "text"), known, lang), important))
+        call = Some((key, doing(hw_s(e, "tool"), hw_s(e, "text"), known, lang), important, hw_epoch(e)))
       }
       _ => ()
     }
   }
-  ActivityTimeline::{ call, replying }
+  ActivityTimeline::{ call, replying, last_at }
 }
 
-pub fn history_activity_with(live : base_codec::Json, base : ActivityTimeline, lang : String) -> base_codec::Json {
+pub fn history_activity_with(live : base_codec::Json, base : ActivityTimeline, lang : String, offset_min : Int = 0) -> base_codec::Json {
   let call = base.call
   let mut replying = base.replying
   let (live_steps, phase) = history_pushed(live, "", lang)
+  // (when a reply being written began: its step's start)
+  let mut reply_since : Option[Double] = None
+  // (when the last step in flight began, and the latest any step or the turn's place began: what moved last)
+  let mut flight_since : Option[Double] = None
+  let mut moved = base.last_at
   for st in hw_arr(live, "steps") {
+    let started = hw_num(st, "startedAt")
+    if !hw_is(st, "subagent", true) {
+      moved = act_later(moved, started)
+    }
     if !hw_is(st, "subagent", true) && !hw_is(st, "ended", true) && hw_s(st, "step") == "tool" {
       let (st_name, _) = call_args(hw_s(st, "tool"), hw_s(st, "input"))
       if st_name == "chat_post" {
         replying = true
+        reply_since = started
       }
+    } else if !hw_is(st, "subagent", true) && hw_s(st, "step") != "tool" {
+      flight_since = started
     }
   }
+  let phase_since = match phase { base_codec::Json::Obj(_) => hw_num(phase, "since"); _ => None }
+  moved = act_later(moved, phase_since)
   let rate = match hw_num(live, "rate") {
     Some(r) => if r == r.floor() && r > 0.0 { r } else { 0.0 }
     None => 0.0
@@ -1324,46 +1341,83 @@ pub fn history_activity_with(live : base_codec::Json, base : ActivityTimeline, l
     let w = i18n::tr(lang, word)
     [("key", base_codec::json_str(key)), ("text", base_codec::json_str(if rate > 0.0 { w + " · ≈ " + hw_int(rate) + " token/s" } else { w }))]
   }
-  let now = fn(fields : Array[(String, base_codec::Json)]) -> base_codec::Json { base_codec::json_obj([("now", base_codec::json_obj(fields))]) }
+  // (`since`: when what it does now began; `lastProgressAt`: when the turn last moved on, to the minute, so a line
+  // that says the same sends nothing more than once a minute)
+  let now = fn(fields : Array[(String, base_codec::Json)], since : Option[Double], streaming : Bool) -> base_codec::Json {
+    if streaming {
+      return base_codec::json_obj([("now", base_codec::json_obj(fields))])
+    }
+    match since {
+      Some(t) => fields.push(("since", base_codec::json_num(t)))
+      None => ()
+    }
+    match act_later(moved, since) {
+      Some(t) => {
+        fields.push(("lastProgressAt", base_codec::json_num(act_minute(t))))
+        fields.push(("lastProgressClock", base_codec::json_str(fmt_clock(act_minute(t), offset_min))))
+      }
+      None => ()
+    }
+    base_codec::json_obj([("now", base_codec::json_obj(fields))])
+  }
   match call {
-    Some((key, text, important)) =>
+    Some((key, text, important, at)) =>
     if !replying || important {
       let f : Array[(String, base_codec::Json)] = [("key", base_codec::json_str(key)), ("text", base_codec::json_str(text)), ("mono", base_codec::json_bool(true))]
       if important {
         f.push(("important", base_codec::json_bool(true)))
       }
-      return now(f)
+      return now(f, at, false)
     }
     None => ()
   }
   if replying {
     let f = said("reply", "core-logic.activity.replying")
     f.push(("important", base_codec::json_bool(true)))
-    return now(f)
+    return now(f, reply_since, false)
   }
   if live_steps.length() > 0 {
     let flight = live_steps[live_steps.length() - 1]
-    return now(if flight.1 == "text" { said("write", "core-logic.activity.writing") } else { said("think", "core-logic.activity.thinking") })
+    return now(if flight.1 == "text" { said("write", "core-logic.activity.writing") } else { said("think", "core-logic.activity.thinking") }, flight_since, rate > 0.0)
   }
   let at = match phase { base_codec::Json::Obj(_) => hw_s(phase, "phase"); _ => "" }
   if at == "starting" {
-    return now(said("starting", "core-logic.activity.starting"))
+    return now(said("starting", "core-logic.activity.starting"), phase_since, false)
   }
   if at == "requesting" {
-    return now(said("requesting", "core-logic.activity.requesting"))
+    return now(said("requesting", "core-logic.activity.requesting"), phase_since, false)
   }
   if at == "thinking" {
-    return now(said("think", "core-logic.activity.thinking"))
+    return now(said("think", "core-logic.activity.thinking"), phase_since, false)
   }
   if at == "responding" {
-    return now(said("write", "core-logic.activity.writing"))
+    return now(said("write", "core-logic.activity.writing"), phase_since, false)
   }
-  now(said("busy", "core-logic.activity.busy"))
+  now(said("busy", "core-logic.activity.busy"), phase_since, false)
+}
+
+/// The later of two moments, either unknown (`history.ts` `later`).
+fn act_later(a : Option[Double], b : Option[Double]) -> Option[Double] {
+  match (a, b) {
+    (Some(x), Some(y)) => Some(if y > x { y } else { x })
+    (None, y) => y
+    (x, None) => x
+  }
+}
+
+/// A moment to its minute (`history.ts` `minuteOf`: `Math.floor(t / 60000) * 60000`).
+fn act_minute(t : Double) -> Double {
+  (t / 60000.0).floor() * 60000.0
+}
+
+/// When a transcript item was written (`at`, `epochMs`), unknown where it says none.
+fn hw_epoch(e : base_codec::Json) -> Option[Double] {
+  match hw_str(e, "at") { Some(a) => epoch_ms(a); None => None }
 }
 
 /// `history.ts` `activity`: the execution history's latest, in one line.
-pub fn history_activity(live : base_codec::Json, stations : Array[(String, String)], lang : String) -> base_codec::Json {
-  history_activity_with(live, history_activity_timeline(hw_arr(live, "timeline"), stations, lang), lang)
+pub fn history_activity(live : base_codec::Json, stations : Array[(String, String)], lang : String, offset_min : Int = 0) -> base_codec::Json {
+  history_activity_with(live, history_activity_timeline(hw_arr(live, "timeline"), stations, lang), lang, offset_min=offset_min)
 }
 
 /// `views.ts` `#history`: an agent's history of its `live` topic's value, with what its calls used (`brief.ts`

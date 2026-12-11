@@ -43,8 +43,6 @@ const storeDir = path.join(repoRoot, "pion/client-core/packages/store/src");
 /// `KNOWN_CHAT_SCANS` names.
 const KNOWN_PLAN_GAPS = {
   "cache_usage.pion:SELECT tbl, station, id, bytes FROM log_bytes #d0e53c": "SCAN log_bytes",
-  "cache_usage.pion:SELECT 'entry', station, thread, sum(length(json)) FROM entry GROUP BY s #e50a21": "SCAN entry",
-  "cache_usage.pion:SELECT 'transcript', station, session, sum(length(json)) FROM transcript #a63b4e": "SCAN transcript",
   "cache_usage.pion:SELECT station, session, thread FROM thread_member ORDER BY station, ses #9b7858": "SCAN thread_member USING COVERING INDEX sqlite_autoindex_thread_member_1",
   "cache_usage.pion:SELECT station, session, sum(size) FROM file_kept GROUP BY station, sess #5ce83b": "SCAN file_kept USING INDEX sqlite_autoindex_file_kept_1",
   "cache_usage.pion:SELECT station, of, sum(size) FROM md_kept GROUP BY station, of #1920b2": "SCAN md_kept USING INDEX md_kept_of",

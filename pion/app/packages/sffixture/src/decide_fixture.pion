@@ -270,6 +270,8 @@ pub fn decide_fixture_topic(f : Fixture, name : String, params : collections::Or
     // (待处理 beside the rail's bell lists them over its chats: the panel as it was reported, 2026-11-12)
     if f.mode == "settings-jobs" {
       Some(Some(long_every_view()))
+    } else if f.mode == "settings-jobs-queued" {
+      Some(Some(long_every_view_queued()))
     } else if f.mode == "home-jobs-screens" || f.mode == "home-attention" {
       Some(Some(long_screens_view()))
     } else if f.mode == "home-foot-many" {
@@ -330,6 +332,32 @@ pub fn long_shared_view() -> codec::Json {
 ///|
 /// The `longJobs` view with `every` (settings-jobs, the 后台任务 page): a service up three hours, two watches (one only
 /// minutes old, which 待处理 never lists), a build minutes in; another member's long job among the others'.
+/// `long_every_view`'s with two jobs waiting for room before it, their own group first (`jobs.ts` `queued`).
+pub fn long_every_view_queued() -> codec::Json {
+  match long_every_view() {
+    codec::Json::Object(m) => {
+      let m = m.copy()
+      let job = fn(id : String, name : String) {
+        let j = match long_job() { codec::Json::Object(x) => x.copy(); _ => collections::ordered_map_new() }
+        j.set("id", codec::Json::String(id))
+        j.set("name", codec::Json::String(name))
+        j.set("whereText", codec::Json::String("Willow · 整理发布清单"))
+        j.set("age", codec::Json::String("排队中"))
+        j.set("service", codec::Json::False)
+        j.set("tone", codec::Json::String("wait"))
+        j.set("port", codec::Json::Null)
+        codec::Json::Object(j)
+      }
+      let queued = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("queued")), ("head", codec::Json::String("排队中 · 2")), ("jobs", codec::Json::Array([job("j-q1", "全量回归测试"), job("j-q2", "打包 Android 测试版")]))]))
+      let groups = [queued]
+      for g in settings::items(Some(codec::Json::Object(m)), "groups") { groups.push(g) }
+      m.set("groups", codec::Json::Array(groups))
+      codec::Json::Object(m)
+    }
+    other => other
+  }
+}
+
 pub fn long_every_view() -> codec::Json {
   let job = fn(id : String, name : String, where_text : String, age : String, service : Bool, tone : String) {
     let m = match long_job() {

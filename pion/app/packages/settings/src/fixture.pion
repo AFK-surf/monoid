@@ -1678,9 +1678,9 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profile-account" => "profile-account:ws1/st1/cc"
     "settings-profiles-station" => "profiles:ws1/st1"
     "settings-me-reading" => "me"
-    // (the account's referrals: one of three counted, at the standard plan already, and a cloud from before that
-    // refuses them, as 账号 is everywhere else)
-    "settings-me-referral" | "settings-me-referral-capped" | "settings-me-referral-old" => {
+    // (the account's referrals: one of three counted, at the standard plan already, on the test channel's plan, and a
+    // cloud from before that refuses them, as 账号 is everywhere else)
+    "settings-me-referral" | "settings-me-referral-capped" | "settings-me-referral-beta" | "settings-me-referral-old" => {
       fx_referral.v = if m == "settings-me-referral" { "free" } else { utf16::substr(m, start=21, end=utf16::len(m)) }
       "me"
     }
@@ -1697,6 +1697,8 @@ pub fn fixture_page(mode : String) -> String {
     "settings-connects-hub" | "settings-connects-stations" | "settings-connects-stations-hub" => "connects"
     // (实验性功能 where the app carries both cores: sfapp's fixture_open says the host's switch)
     "settings-experimental-core" | "settings-experimental-core-saved" | "settings-experimental-core-fallback" => "experimental"
+    // (the jobs page with jobs waiting for room: their own group first)
+    "settings-jobs-queued" => "jobs"
     _ =>
     if m.starts_with("settings-") {
       utf16::substr(m, start=9, end=utf16::len(m))
@@ -3837,14 +3839,18 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
   }
   match name {
     // (the account's referral code, its link and what its referrals came to: one of three counted and one signed up
-    // without a station yet; at the standard plan already; else refused, as a cloud from before says an unknown route:
-    // cloud directory/referrals.ts)
-    "account.referral" if fx_referral.v != "free" && fx_referral.v != "capped" => Some(Err(obj([("code", str("not_found")), ("message", str("not found"))])))
+    // without a station yet; at the standard plan already; on the test channel's plan (its account let into the test
+    // channel, none counted); else refused, as a cloud from before says an unknown route: cloud directory/referrals.ts)
+    "account.referral" if fx_referral.v != "free" && fx_referral.v != "capped" && fx_referral.v != "beta" => Some(Err(obj([("code", str("not_found")), ("message", str("not found"))])))
     "account.referral" => {
       let capped = fx_referral.v == "capped"
+      let beta = fx_referral.v == "beta"
       let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
       let caps = fn(w : Double, m : Double, s : Double, r : Double) { obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
-      Some(Ok(obj([("code", str("DEMA42KP")), ("url", str("https://still.fail/?ref=DEMA42KP")), ("activated", n(if capped { 3.0 } else { 1.0 })), ("pending", n(if capped { 0.0 } else { 1.0 })), ("claimed_by_me", codec::Json::False), ("claimed_activated", codec::Json::False), ("steps", n(if capped { 3.0 } else { 1.0 })), ("plan", str(if capped { "standard" } else { "free" })), ("limits", if capped { caps(5.0, 5.0, 10.0, 10.0) } else { caps(3.0, 3.0, 6.0, 6.0) }), ("cap", caps(5.0, 5.0, 10.0, 10.0))])))
+      let counted = if capped { 3.0 } else if beta { 0.0 } else { 1.0 }
+      let plan = if capped { "standard" } else if beta { "beta" } else { "free" }
+      let limits = if capped { caps(5.0, 5.0, 10.0, 10.0) } else if beta { caps(10.0, 10.0, 60.0, 60.0) } else { caps(3.0, 3.0, 6.0, 6.0) }
+      Some(Ok(obj([("code", str("DEMA42KP")), ("url", str("https://still.fail/?ref=DEMA42KP")), ("activated", n(counted)), ("pending", n(if capped || beta { 0.0 } else { 1.0 })), ("claimed_by_me", codec::Json::False), ("claimed_activated", codec::Json::False), ("steps", n(counted)), ("plan", str(plan)), ("limits", limits), ("cap", caps(5.0, 5.0, 10.0, 10.0))])))
     }
     // (an invitation by link to whoever opens it first: workspace.invite without an email, cloud directory/members.ts)
     // (the one made for another role taken back)

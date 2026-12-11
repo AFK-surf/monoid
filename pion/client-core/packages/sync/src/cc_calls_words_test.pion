@@ -165,7 +165,9 @@ test "4H-18 cache.*, drive.kept.clear: refused signed out or of a station not re
   ww_later(core, "{\"id\":4,\"call\":\"cache.usage\",\"params\":{}}")
   let _ = rt.run_ready()
   core.purge_workspace_memory("other-workspace", [])
-  while core.cache_usage_turn() {}
+  let _ = core.cache_usage_turn()
+  let _ = core.maint_run()
+  let _ = core.cache_usage_turn()
   let f = ops_frames(core)
   for i in [1, 2] {
     match frame_of(f, i) {
@@ -186,7 +188,9 @@ test "4H-18 cache.*, drive.kept.clear: refused signed out or of a station not re
   ww_later(core, "{\"id\":7,\"call\":\"cache.usage\",\"params\":{}}")
   core.account_epoch = core.account_epoch + 1L
   let _ = rt.run_ready()
-  while core.cache_usage_turn() {}
+  let _ = core.cache_usage_turn()
+  let _ = core.maint_run()
+  let _ = core.cache_usage_turn()
   match frame_of(ops_frames(core), 7) {
     Some(x) => ww_must(ww_code(x) == "auth_stale", "stale: " + base_codec::json_stringify(x))
     None => panic("no answer 7")

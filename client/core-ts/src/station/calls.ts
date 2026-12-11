@@ -861,7 +861,7 @@ export function install(): void {
   handlers.cacheUsage = (inner) =>
     Effect.gen(function* () {
       yield* inner.store.turn();
-      while (inner.data.countLogs()) yield* inner.store.turn();
+      yield* inner.data.logsCounted();
       const drive = yield* inner.driveKept.usage();
       const kept = yield* inner.driveKept.chatFiles();
       const chats = inner.data.cacheUsage().map(({ view, ...chat }) => ({ ...chat, title: view === null ? null : format.chatTitle(view), files: [] as { bytes: number }[] }));

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PreviewCache } from "../web/src/previewCache.ts";
-import { bridge, type Asked, type Answer } from "../web/src/previewBridge.ts";
+import { attachPreviewFrame, bridge, type Asked, type Answer } from "../web/src/previewBridge.ts";
 
 const asked = (extra: Partial<Asked> = {}): Asked => ({ id: 1, method: "GET", path: "/module.js?v=1", headers: [], body: null, ...extra });
 const answer = (extra: Partial<Answer> = {}): Answer => ({ status: 200, headers: [["content-type", "text/javascript"], ["cache-control", "max-age=3600"], ["etag", '"v1"']], body: new TextEncoder().encode("export default 1"), ...extra });
@@ -187,4 +187,48 @@ test("a slow preview response cannot replace the asset from a newer reload", asy
     stop();
     port2.close();
   }
+});
+
+test("a reloaded preview frame stops the old bridge and starts a new one", async (t) => {
+  const messages = new EventTarget();
+  const ports: MessagePort[] = [];
+  const origin = "https://preview.example";
+  const nonce = "test-frame";
+  const frame = {
+    postMessage(_message: unknown, _origin: string, [port]: Transferable[]) {
+      assert.ok(port instanceof MessagePort);
+      ports.push(port);
+    },
+  };
+  let requestStarted = Promise.withResolvers<AbortSignal>();
+  const disconnect = attachPreviewFrame(() => frame, origin, nonce, {
+    station: "s",
+    service: 1234,
+    call: (_operation, _params, _bytes, _progress, signal) => {
+      assert.ok(signal);
+      requestStarted.resolve(signal);
+      return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: null }), { once: true }));
+    },
+  }, messages);
+  t.after(() => {
+    disconnect();
+    for (const port of ports) port.close();
+  });
+  const ready = () => messages.dispatchEvent(Object.assign(new Event("message"), {
+    source: frame,
+    origin,
+    data: { type: "stillfail-preview-ready", nonce, streams: true },
+  }));
+  ready();
+  ports[0]!.postMessage(asked());
+  const old = await requestStarted.promise;
+  assert.equal(old.aborted, false);
+  ready();
+  assert.equal(old.aborted, true);
+  requestStarted = Promise.withResolvers<AbortSignal>();
+  ports[1]!.postMessage(asked());
+  const current = await requestStarted.promise;
+  assert.equal(current.aborted, false);
+  disconnect();
+  assert.equal(current.aborted, true);
 });

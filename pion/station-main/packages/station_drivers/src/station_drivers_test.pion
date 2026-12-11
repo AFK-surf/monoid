@@ -115,6 +115,7 @@ fn make_opts(
     mcp_token: mcp_token,
     mcp_url: mcp_url,
     mcp_servers: [],
+    plugin_tools: false,
     route: "route-1",
     text_only: false,
     no_local_tools: false,
@@ -144,6 +145,7 @@ fn make_opts(
     git_identity: None,
     agy_upstream_proxy: false,
     agy_upstream_proxy_bin: None,
+    host_skills_off: [],
   }
 }
 
@@ -3636,6 +3638,20 @@ test "claude MCP server split mounts stillfail on /mcp/core and each external se
   expect(url_of("sf-open-loop") == "http://127.0.0.1:9000/mcp/x/open-loop", "sf-open-loop points to /mcp/x/open-loop")
   expect(url_of("sf-cft") == "http://127.0.0.1:9000/mcp/x/cft", "sf-cft points to /mcp/x/cft")
   expect(peer_http_base("http://127.0.0.1:9000/mcp/core") == "http://127.0.0.1:9000/peer", "peer_http_base strips /mcp/core")
+  // (the workspace's plugins on their own mount, never `stillfail`'s, only where asked)
+  expect(url_of(CLAUDE_PLUGINS_MOUNT) == "", "no plugins mount unless asked: " + cfg_raw)
+  // (its key leaves a plugin tool's longest name, host_plugins `MAX_TOOL_NAME` 47, within Claude's 64)
+  expect(("mcp__" + CLAUDE_PLUGINS_MOUNT + "__").length() + 47 <= 64, "sf_plugins fits")
+  let with_plugins = match build_driver_launch(RuntimeKind::Claude, OpenOptions::{ ..opts, plugin_tools: true }) { Ok(s) => s; Err(e) => panic(e) }
+  let mut plugins_cfg = ""
+  for i in 0..<with_plugins.args.length() {
+    if with_plugins.args[i] == "--mcp-config" && i + 1 < with_plugins.args.length() { plugins_cfg = with_plugins.args[i + 1] }
+  }
+  let plugins_srvs = match base_codec::json_parse(plugins_cfg) { Ok(v) => base_codec::json_get(v, "mcpServers").unwrap_or(base_codec::json_obj([])); Err(e) => panic(e) }
+  match base_codec::json_get(plugins_srvs, "sf_plugins") {
+    Some(o) => expect(base_codec::json_get(o, "url") is Some(Str("http://127.0.0.1:9000/mcp/plugins")), "plugins -> /mcp/plugins: " + plugins_cfg)
+    None => panic("plugins mounted: " + plugins_cfg)
+  }
   // External user (no_local_tools) and text_only never mount sf-* servers.
   let ext = match build_driver_launch(RuntimeKind::Claude, OpenOptions::{ ..opts, no_local_tools: true }) { Ok(s) => s; Err(e) => panic(e) }
   let mut ext_cfg = ""
@@ -3643,4 +3659,38 @@ test "claude MCP server split mounts stillfail on /mcp/core and each external se
     if ext.args[i] == "--mcp-config" && i + 1 < ext.args.length() { ext_cfg = ext.args[i + 1] }
   }
   expect(!station_common::str_contains(ext_cfg, "sf-winnow"), "no_local_tools omits sf-* servers")
+}
+
+test "codex.ts withCaBundle: the system's root certificates given to Codex where none is named and the bundle is there" {
+  let there = fn(p : String) -> Bool { p == "/etc/ssl/cert.pem" }
+  debug_assert(with_ca_bundle([("PATH", "/bin")], there) == [("PATH", "/bin"), ("SSL_CERT_FILE", "/etc/ssl/cert.pem")], "given")
+  debug_assert(with_ca_bundle([("SSL_CERT_DIR", "/certs")], there) == [("SSL_CERT_DIR", "/certs")], "one named: kept")
+  debug_assert(with_ca_bundle([("CODEX_CA_CERTIFICATE", "/c.pem")], there) == [("CODEX_CA_CERTIFICATE", "/c.pem")], "Codex's own: kept")
+  debug_assert(with_ca_bundle([("PATH", "/bin")], fn(_p : String) -> Bool { false }) == [("PATH", "/bin")], "no bundle: none")
+}
+
+test "codex.ts prompt: a Codex subscription's turn asks its speed, else Fast as its chat or profile says; any other asks none" {
+  let say = fn(t : Option[base_codec::Json]) -> String { match t { Some(j) => base_codec::json_stringify(j); None => "none" } }
+  debug_assert(say(codex_service_tier(true, Some("ultrafast"), None, false)) == "\"ultrafast\"", "ultrafast")
+  debug_assert(say(codex_service_tier(true, Some("fast"), Some(false), false)) == "\"fast\"", "fast")
+  debug_assert(say(codex_service_tier(true, Some("standard"), Some(true), true)) == "null", "standard clears it")
+  debug_assert(say(codex_service_tier(true, None, None, true)) == "\"fast\"", "the profile's Fast")
+  debug_assert(say(codex_service_tier(true, None, Some(false), true)) == "null", "the chat's own over its profile's")
+  debug_assert(say(codex_service_tier(false, Some("fast"), Some(true), true)) == "none", "a key asks none")
+}
+
+test "a Codex subscription's speed changed alone changes the tier its turns ask, never its thread's settings" {
+  let p = make_profile("p-cx", Some(RuntimeKind::Codex), "/homes/cx", true, false, None, AccessKind::Subscription, "", None, None, [], None)
+  let base = OpenOptions::{ ..test_opts("chat:t-tier", p, "/ws/1", "http://127.0.0.1:9000/mcp", "tok-1"), model: Some("gpt-6.2-sol") }
+  let fast = match build_codex_launch(OpenOptions::{ ..base, speed: Some("fast") }) { Ok(s) => s; Err(e) => panic(e) }
+  let standard = match build_codex_launch(OpenOptions::{ ..base, speed: Some("standard") }) { Ok(s) => s; Err(e) => panic(e) }
+  let resumed = match build_codex_launch(OpenOptions::{ ..base, speed: Some("fast"), resume: Some("thr-1") }) { Ok(s) => s; Err(e) => panic(e) }
+  let resumed_std = match build_codex_launch(OpenOptions::{ ..base, speed: Some("standard"), resume: Some("thr-1") }) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(fast.mcp_config_json == standard.mcp_config_json, "thread/start settings byte for byte the same")
+  debug_assert(resumed.mcp_config_json == resumed_std.mcp_config_json, "thread/resume settings byte for byte the same")
+  debug_assert(!fast.mcp_config_json.unwrap_or("").contains("ervice"), "no tier among them")
+  debug_assert(fast.codex_turn_tier == Some("\"fast\"") && standard.codex_turn_tier == Some("null"), "the turn's tier changed")
+  let key = make_profile("p-cx-key", Some(RuntimeKind::Codex), "/homes/cxk", true, false, None, AccessKind::Env, "", None, None, [], None)
+  let keyed = match build_codex_launch(OpenOptions::{ ..test_opts("chat:t-key", key, "/ws/1", "http://127.0.0.1:9000/mcp", "tok-1"), speed: Some("fast") }) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(keyed.codex_turn_tier is None, "a key's turn asks none")
 }
