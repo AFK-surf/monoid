@@ -3,6 +3,7 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.notice.accountCapProtection" => Some(LangEntries::{ zh: CatalogEntry::Plain("⏳ 排队中 · 「{profile}」新号保护（{active}/{cap}）"), zh_tw: CatalogEntry::Plain("⏳ 排隊中 · 「{profile}」新帳號保護（{active}/{cap}）"), en: CatalogEntry::Plain("⏳ Queued · “{profile}” in protection ({active}/{cap})"), ja: CatalogEntry::Plain("⏳ 待機中 · 「{profile}」新規保護中（{active}/{cap}）"), ko: CatalogEntry::Plain("⏳ 대기 중 · “{profile}” 신규 보호 ({active}/{cap})") })
     "core-views.notice.accountCapProtectionShort" => Some(LangEntries::{ zh: CatalogEntry::Plain("⏳ 排队中 · 新号保护（{active}/{cap}）"), zh_tw: CatalogEntry::Plain("⏳ 排隊中 · 新帳號保護（{active}/{cap}）"), en: CatalogEntry::Plain("⏳ Queued · protection ({active}/{cap})"), ja: CatalogEntry::Plain("⏳ 待機中 · 新規保護中（{active}/{cap}）"), ko: CatalogEntry::Plain("⏳ 대기 중 · 신규 보호 ({active}/{cap})") })
     "core-views.notice.accountCapShort" => Some(LangEntries::{ zh: CatalogEntry::Plain("⏳ 排队中 · 并发已满（{active}/{cap}）"), zh_tw: CatalogEntry::Plain("⏳ 排隊中 · 並行已滿（{active}/{cap}）"), en: CatalogEntry::Plain("⏳ Queued · at cap ({active}/{cap})"), ja: CatalogEntry::Plain("⏳ 待機中 · 上限到達（{active}/{cap}）"), ko: CatalogEntry::Plain("⏳ 대기 중 · 한도 도달 ({active}/{cap})") })
     "core-views.notice.authFailed" => Some(LangEntries::{ zh: CatalogEntry::Plain("账号认证失败"), zh_tw: CatalogEntry::Plain("帳號驗證失敗"), en: CatalogEntry::Plain("Sign-in failed"), ja: CatalogEntry::Plain("認証に失敗しました"), ko: CatalogEntry::Plain("계정 인증 실패") })
@@ -1402,7 +1403,6 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
     "station.profile.modelsStale" => Some(LangEntries::{ zh: CatalogEntry::Plain("{detail}，模型列表暂时无法刷新"), zh_tw: CatalogEntry::Plain("{detail}，模型清單暫時無法重新整理"), en: CatalogEntry::Plain("{detail}; can't refresh models now"), ja: CatalogEntry::Plain("{detail}。現在モデル一覧を更新できません"), ko: CatalogEntry::Plain("{detail} — 지금은 모델 목록을 새로고침할 수 없습니다") })
     "station.profile.modelsUnreadable" => Some(LangEntries::{ zh: CatalogEntry::Plain("无法获取 {provider} 的模型（{status}）"), zh_tw: CatalogEntry::Plain("無法取得 {provider} 的模型（{status}）"), en: CatalogEntry::Plain("Can't read {provider}'s models ({status})"), ja: CatalogEntry::Plain("{provider} のモデルを取得できません（{status}）"), ko: CatalogEntry::Plain("{provider}의 모델 목록을 불러올 수 없습니다 ({status})") })
     "station.profile.noModelList" => Some(LangEntries::{ zh: CatalogEntry::Plain("{provider} 接受了此 key，但不提供模型列表，需手动指定模型"), zh_tw: CatalogEntry::Plain("{provider} 接受了此 key，但不提供模型清單，需手動指定模型"), en: CatalogEntry::Plain("{provider} accepted this key but doesn't list models; specify models manually"), ja: CatalogEntry::Plain("{provider} はこのキーを受け付けましたが、モデル一覧を提供していません。モデルを手動で指定してください"), ko: CatalogEntry::Plain("{provider}에서 이 키를 승인했지만 모델 목록을 제공하지 않습니다. 모델을 직접 지정하세요") })
-    "station.profile.notFound" => Some(LangEntries::{ zh: CatalogEntry::Plain("Profile 不存在"), zh_tw: CatalogEntry::Plain("Profile 不存在"), en: CatalogEntry::Plain("No such Profile"), ja: CatalogEntry::Plain("Profile が見つかりません"), ko: CatalogEntry::Plain("존재하지 않는 Profile입니다") })
     _ => catalog_entries_3(key)
   }
 }

@@ -123,7 +123,9 @@ test("blackbox HTTP: model catalog ETag fetch, overview models/providers project
 // The catalog's word as the station's reads say it: the usage page's prices and costs (of calls kept before it came and
 // after it changed), the overview's makers, the cloud's word that it changed, and the profiles of a maker it names a
 // new model of checked again.
-const PI_MODELS = ["glm-5.3", "zai/glm-5.3", "glm-5.3-air", "deepseek-v4-pro", "kimi-k3", "broken", "gemini-4-hydrogen-high"];
+// (a profile keeps one spelling of a model: config.ts `hubConfig` keeps each once by model-key.ts `key`, its first
+// spelling, so a profile naming both `glm-5.3` and `zai/glm-5.3` runs `glm-5.3` alone)
+const PI_MODELS = ["glm-5.3", "glm-5.3-air", "deepseek-v4-pro", "kimi-k3", "broken", "gemini-4-hydrogen-high"];
 
 test("blackbox HTTP: the catalog prices the usage page and names the overview's makers, asked again by the etag the cloud says, its new models' makers' profiles checked again", { skip, timeout: 60000 }, async () => {
   const MODELS: Record<string, unknown> = {
@@ -185,6 +187,8 @@ test("blackbox HTTP: the catalog prices the usage page and names the overview's 
       { id: "cc2", name: "Claude 2", runtime: "claude", home: "homes/cc2", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["anthropic/claude-opus-5-5[1m]", "odd", "step-5-preview"] },
       { id: "prov", name: "Prov", home: "homes/prov", access: { kind: "api-provider", provider: "custom", key: "k", endpoint: `${origin}/prov/v1`, protocol: "chat_completions" } },
       { id: "pi", name: "Pi", runtime: "pi", home: "homes/pi", access: { kind: "api-provider", provider: "custom", key: "k", endpoint: `${origin}/pi/v1`, protocol: "chat_completions" }, models: PI_MODELS },
+      { id: "pi-zai", name: "Pi Z.ai", runtime: "pi", home: "homes/pi-zai", access: { kind: "api-provider", provider: "custom", key: "k", endpoint: `${origin}/pi/v1`, protocol: "chat_completions" }, models: ["zai/glm-5.3"] },
+      { id: "pi-both", name: "Pi both", runtime: "pi", home: "homes/pi-both", access: { kind: "api-provider", provider: "custom", key: "k", endpoint: `${origin}/pi/v1`, protocol: "chat_completions" }, models: ["glm-5.3", "zai/glm-5.3"] },
     ],
   });
   peers.push({ id: a.id, name: "a", ips: [] });
@@ -214,18 +218,24 @@ test("blackbox HTTP: the catalog prices the usage page and names the overview's 
     };
     // What a Pi session is given for its model: images where the model reads them (checked by hand, or its maker
     // says so), its window and most output as the catalog says them, nothing of an entry that says it wrongly.
-    const piGiven = async (model: string) => {
-      const made = await ask("POST", "/sessions", { runtime: "pi", profile: "pi", model, title: model });
+    // (`runs`: the model Pi is started on, the profile's spelling of the one asked: actor.ts `openOptions`)
+    const piGiven = async (model: string, profile = "pi", runs = model) => {
+      const out = (m: string) => join(piOut, `stillfail_${m}`.replace(/\//g, "_"));
+      rmSync(out(runs), { force: true });
+      rmSync(out(model), { force: true });
+      const made = await ask("POST", "/sessions", { runtime: "pi", profile, model, title: model });
       assert.equal(made.status, 200, made.text);
       const said = await ask("POST", `/threads/${made.json.thread?.id ?? made.json.threadId}/messages`, { text: "hi" });
       assert.ok(said.status === 200 || said.status === 202, said.text);
-      const file = join(piOut, `stillfail_${model}`.replace(/\//g, "_"));
-      await given(`pi started on ${model}`, () => existsSync(file), station.err);
+      const file = out(runs);
+      await given(`pi started on ${runs}`, () => existsSync(file), station.err);
+      if (runs !== model) assert.ok(!existsSync(out(model)), `pi not started on ${model} as asked`);
       return JSON.parse(readFileSync(file, "utf8")).provider.models[0];
     };
     const shape = (e: any) => [e.input, e.contextWindow, e.maxTokens];
     assert.deepEqual(shape(await piGiven("glm-5.3")), [["text", "image"], 200_000, undefined], "its maker says it reads images; its window");
-    assert.deepEqual(shape(await piGiven("zai/glm-5.3")), [["text", "image"], 200_000, undefined], "however a profile spells it");
+    assert.deepEqual(shape(await piGiven("zai/glm-5.3", "pi-zai")), [["text", "image"], 200_000, undefined], "however a profile spells it");
+    assert.deepEqual(shape(await piGiven("zai/glm-5.3", "pi-both", "glm-5.3")), [["text", "image"], 200_000, undefined], "a profile naming both spellings runs its first");
     assert.deepEqual(shape(await piGiven("glm-5.3-air")), [["text"], 128_000, 32_000], "its most output where it leaves room");
     assert.deepEqual(shape(await piGiven("deepseek-v4-pro")), [["text"], undefined, undefined], "text only, as its maker says");
     assert.deepEqual(shape(await piGiven("kimi-k3")), [["text", "image"], undefined, undefined], "checked by hand: images whatever the catalog says");

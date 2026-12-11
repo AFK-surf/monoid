@@ -3,7 +3,7 @@
 // enrolled vs removed_at state) against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -347,6 +347,28 @@ test("blackbox HTTP: Unix status.sock ?watch=1 streams real turn busy 0 -> 1 -> 
     releaseGate();
     await new Promise<void>((resolve) => gateServer.close(() => resolve()));
     await ep.close();
+    await station.stop();
+  }
+});
+
+test("blackbox HTTP: a status.sock that cannot be had (a full disk refusing it) leaves the station up without its local status", { skip, timeout: 60000 }, async () => {
+  const a = stationDir({ language: "en", profiles: [] });
+  // What host_status_listener cannot bind over, as a full disk refuses the socket's file: the station kept running
+  // before only where it was had (main.pion ended with "cannot open status socket", and the launcher started it again).
+  const sockPath = join(a.data, "run", "status.sock");
+  mkdirSync(sockPath, { recursive: true });
+  const station = await launch(a.data, a.app, {
+    PATH: binOf("a-reply"),
+    FAKE_OUT: fresh("out"),
+    FAKE_STATION: "a",
+    STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
+  });
+  try {
+    // Ready and its agents' door serving (launch waits for both), and still running.
+    assert.equal(station.alive(), true, station.err());
+    assert.equal(statSync(sockPath).isDirectory(), true, "what was at status.sock is left as it was");
+    await given("said as a warning", () => /the local status's socket is not had/.test(station.said()), station.err);
+  } finally {
     await station.stop();
   }
 });

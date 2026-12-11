@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 3561
+pub let CATALOG_COUNT : Int = 3562
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -492,6 +492,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-logic.jobs.ago.now" => Some(LangEntries::{ zh: CatalogEntry::Plain("刚刚"), zh_tw: CatalogEntry::Plain("剛剛"), en: CatalogEntry::Plain("just now"), ja: CatalogEntry::Plain("たった今"), ko: CatalogEntry::Plain("방금") })
     "core-logic.jobs.all" => Some(LangEntries::{ zh: CatalogEntry::Plain("全部 {n} 个"), zh_tw: CatalogEntry::Plain("全部 {n} 個"), en: CatalogEntry::Plain("All {n}"), ja: CatalogEntry::Plain("全 {n} 件"), ko: CatalogEntry::Plain("전체 {n}개") })
     "core-logic.jobs.every.jobs" => Some(LangEntries::{ zh: CatalogEntry::Plain("后台任务"), zh_tw: CatalogEntry::Plain("背景任務"), en: CatalogEntry::Plain("Background jobs"), ja: CatalogEntry::Plain("バックグラウンドジョブ"), ko: CatalogEntry::Plain("백그라운드 작업") })
+    "core-logic.jobs.every.queued" => Some(LangEntries::{ zh: CatalogEntry::Plain("排队中"), zh_tw: CatalogEntry::Plain("排隊中"), en: CatalogEntry::Plain("Queued"), ja: CatalogEntry::Plain("待機中"), ko: CatalogEntry::Plain("대기 중") })
     "core-logic.jobs.every.services" => Some(LangEntries::{ zh: CatalogEntry::Plain("网页服务"), zh_tw: CatalogEntry::Plain("網頁服務"), en: CatalogEntry::Plain("Web services"), ja: CatalogEntry::Plain("Web サービス"), ko: CatalogEntry::Plain("웹 서비스") })
     "core-logic.jobs.every.watches" => Some(LangEntries::{ zh: CatalogEntry::Plain("定时监控"), zh_tw: CatalogEntry::Plain("定時監控"), en: CatalogEntry::Plain("Scheduled watches"), ja: CatalogEntry::Plain("定期監視"), ko: CatalogEntry::Plain("예약 모니터링") })
     "core-logic.jobs.exit_code" => Some(LangEntries::{ zh: CatalogEntry::Plain("退出码 {code}"), zh_tw: CatalogEntry::Plain("結束代碼 {code}"), en: CatalogEntry::Plain("Exit code {code}"), ja: CatalogEntry::Plain("終了コード {code}"), ko: CatalogEntry::Plain("종료 코드 {code}") })
@@ -1429,7 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.named_error" => Some(LangEntries::{ zh: CatalogEntry::Plain("{name}：{error}"), zh_tw: CatalogEntry::Plain("{name}：{error}"), en: CatalogEntry::Plain("{name}: {error}"), ja: CatalogEntry::Plain("{name}: {error}"), ko: CatalogEntry::Plain("{name}: {error}") })
     "core-views.new_chat" => Some(LangEntries::{ zh: CatalogEntry::Plain("新对话"), zh_tw: CatalogEntry::Plain("新對話"), en: CatalogEntry::Plain("New chat"), ja: CatalogEntry::Plain("新規チャット"), ko: CatalogEntry::Plain("새 대화") })
     "core-views.notice.accountCap" => Some(LangEntries::{ zh: CatalogEntry::Plain("⏳ 排队中 · 「{profile}」并发已满（{active}/{cap}）"), zh_tw: CatalogEntry::Plain("⏳ 排隊中 · 「{profile}」並行已滿（{active}/{cap}）"), en: CatalogEntry::Plain("⏳ Queued · “{profile}” at cap ({active}/{cap})"), ja: CatalogEntry::Plain("⏳ 待機中 · 「{profile}」上限到達（{active}/{cap}）"), ko: CatalogEntry::Plain("⏳ 대기 중 · “{profile}” 한도 도달 ({active}/{cap})") })
-    "core-views.notice.accountCapProtection" => Some(LangEntries::{ zh: CatalogEntry::Plain("⏳ 排队中 · 「{profile}」新号保护（{active}/{cap}）"), zh_tw: CatalogEntry::Plain("⏳ 排隊中 · 「{profile}」新帳號保護（{active}/{cap}）"), en: CatalogEntry::Plain("⏳ Queued · “{profile}” in protection ({active}/{cap})"), ja: CatalogEntry::Plain("⏳ 待機中 · 「{profile}」新規保護中（{active}/{cap}）"), ko: CatalogEntry::Plain("⏳ 대기 중 · “{profile}” 신규 보호 ({active}/{cap})") })
     _ => catalog_entries_2(key)
   }
 }

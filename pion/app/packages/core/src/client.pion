@@ -3116,8 +3116,9 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
 
 ///|
 /// What a message of the core's is, for the performance record: `topic <name> value|delta|error|waiting` (a subscription's),
-/// `answer <call>` (a call's answer), `progress <call>` (a value before it), `?` else.
-pub fn Client::perf_name(self : Client, msg : codec::Json) -> String {
+/// `answer <call>` (a call's answer, its name let go of unless `forget` is false), `progress <call>` (a value before it),
+/// `?` else.
+pub fn Client::perf_name(self : Client, msg : codec::Json, forget~ : Bool = true) -> String {
   guard msg is codec::Json::Object(m) else { return "?" }
   let id = match collections::ordered_map_get_mapkey(m, "id") {
     Some(codec::Json::Number(d, _)) => d.to_int()
@@ -3143,13 +3144,21 @@ pub fn Client::perf_name(self : Client, msg : codec::Json) -> String {
     Option::None => {
       let name = collections::ordered_map_get_mapkey(self.perf_calls, id).unwrap_or("?")
       if collections::ordered_map_contains_mapkey(m, "ok") || collections::ordered_map_contains_mapkey(m, "error") {
-        self.perf_calls.remove(id)
+        if forget {
+          self.perf_calls.remove(id)
+        }
         "answer " + name
       } else {
         "progress " + name
       }
     }
   }
+}
+
+///|
+/// What a message of the core's is (perf_name), the name of the call it answers kept: for a message taken after.
+pub fn Client::perf_name_seen(self : Client, msg : codec::Json) -> String {
+  self.perf_name(msg, forget=false)
 }
 
 ///|

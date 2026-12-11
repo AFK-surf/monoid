@@ -6,7 +6,7 @@
 //   enroll <cloud> <token> [--provider stillfail|comma] [--lock HASH] [--rig HASH] [--join | --stay] [--data DIR]   status [--data DIR]   id [--data DIR]
 //   channel [stable|beta] [--app DIR] [--data DIR]   update [--beta|--stable] --app DIR [--data DIR]
 //   lock status|reset [--workspace ID] [--data DIR]
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { type AddressInfo, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { PerformanceObserver, monitorEventLoopDelay } from "node:perf_hooks";
@@ -20,7 +20,7 @@ import { MeshLive } from "./mesh/mesh.ts";
 import { AwakeLive } from "./ops/awake.ts";
 import { AgentsLive } from "./sessions/agents.ts";
 import { Browser } from "./browser/service.ts";
-import { dataDir, flag, ownData, positionals } from "./ops/files.ts";
+import { dataDir, flag, ownData, positionals, tellInRun } from "./ops/files.ts";
 import { setStationLang, stationLang, tr } from "./ops/i18n.ts";
 import { SLEEP_EXIT, type Control, launcher, sleepAction } from "./ops/launcher.ts";
 import { HELD, heldBy } from "./ops/held.ts";
@@ -155,8 +155,8 @@ const Loopback = (control: Control) =>
             // Behind the launcher's entrance, the launcher's port is the one there is (the launcher wrote it too).
             const shown = control.ports?.admin ?? port;
             ownPorts.add(port).add(shown);
-            mkdirSync(join(data, "run"), { recursive: true });
-            writeFileSync(join(data, "run", "ports.json"), `{"admin":${shown}}\n`);
+            const unsaid = tellInRun(join(data, "run", "ports.json"), `{"admin":${shown}}\n`);
+            if (unsaid !== null) log.warn("station", "the loopback port was not written to run/ports.json", { error: unsaid.message });
             control.serving("admin", port);
             log.info("station", "loopback port listening (old /admin links go to still.fail cloud)", { port: shown });
           });

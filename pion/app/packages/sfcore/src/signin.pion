@@ -77,6 +77,8 @@ pub fn listen(taking : (Array[String], Array[String], Array[(String, (codec::Jso
   ui::on_message("core", core::receive)
   ui::on_message_said("core", core::receive_said)
   ui::on_messages_supersede("core", core::receive_supersede)
+  // (the names of the parts of its messages a frame summary may say: core.pion's note_name)
+  core::note_names_to(Some(ui::worst_note_names))
   for q in quiet {
     core::quiet(q.0, q.1)
   }

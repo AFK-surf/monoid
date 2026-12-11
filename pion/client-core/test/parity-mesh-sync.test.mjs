@@ -816,6 +816,7 @@ const OP_VECTORS = [
   ["move.back", { station: "ws/st1", from: "st2", all: true }],
   ["move.stop", { station: "ws/st1" }],
   ["station.restart", { station: "ws/st1" }],
+  ["station.interrupted", { station: "ws/st1" }],
   ["station.resumeInterrupted", { station: "ws/st1", keys: ["s1", "s2"] }],
   ["station.dismissInterrupted", { station: "ws/st1" }],
   ["context.setAfresh", { station: "ws/st1", afreshWhenCold: true, afreshAbove: 2 }],
