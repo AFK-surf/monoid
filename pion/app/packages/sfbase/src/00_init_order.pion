@@ -7198,6 +7198,7 @@ let words_keys : String =
 "web-main.rail.add\u{1e}" +
 "web-main.rail.addWorkspace\u{1e}" +
 "web-main.rail.allIn\u{1e}" +
+"web-main.rail.allWorkspaces\u{1e}" +
 "web-main.rail.away\u{1e}" +
 "web-main.rail.chats\u{1e}" +
 "web-main.rail.customize\u{1e}" +
@@ -7209,10 +7210,12 @@ let words_keys : String =
 "web-main.rail.label\u{1e}" +
 "web-main.rail.lead\u{1e}" +
 "web-main.rail.notFollowed\u{1e}" +
+"web-main.rail.pinWorkspace\u{1e}" +
 "web-main.rail.remote\u{1e}" +
 "web-main.rail.remove\u{1e}" +
 "web-main.rail.reset\u{1e}" +
 "web-main.rail.title\u{1e}" +
+"web-main.rail.unpinWorkspace\u{1e}" +
 "web-main.relay.action\u{1e}" +
 "web-main.relay.addConnect\u{1e}" +
 "web-main.relay.bot.in\u{1e}" +
@@ -12061,6 +12064,7 @@ let en_packed : String =
 "Add {name} to the rail\u{1e}" +
 "Create workspace or add account\u{1e}" +
 "Everything is on the rail\u{1e}" +
+"All workspaces\u{1e}" +
 "Not on the rail\u{1e}" +
 "Chats\u{1e}" +
 "Customize rail\u{1e}" +
@@ -12072,10 +12076,12 @@ let en_packed : String =
 "Main\u{1e}" +
 "What the left column shows, and in what order\u{1e}" +
 "Background sync off: connects when switched to\u{1e}" +
+"Keep on the rail\u{1e}" +
 "Remote\u{1e}" +
 "Remove {name} from the rail\u{1e}" +
 "Reset the rail\u{1e}" +
 "Rail\u{1e}" +
+"Remove from the rail\u{1e}" +
 "Relay to channel\u{1e}" +
 "Add a connection\u{1e}" +
 "In the channel\u{1e}" +
@@ -16912,6 +16918,7 @@ let ja_packed : String =
 "{name} をサイドレールに追加\u{1e}" +
 "ワークスペースを作成・アカウントを追加\u{1e}" +
 "すべての項目がサイドレールにあります\u{1e}" +
+"すべてのワークスペース\u{1e}" +
 "サイドレールに未表示\u{1e}" +
 "チャット\u{1e}" +
 "サイドレールをカスタマイズ\u{1e}" +
@@ -16923,10 +16930,12 @@ let ja_packed : String =
 "メインナビゲーション\u{1e}" +
 "左カラムに表示する項目と並び順\u{1e}" +
 "バックグラウンド同期はオフ。切り替えたときに接続します\u{1e}" +
+"サイドバーに常駐\u{1e}" +
 "リモート\u{1e}" +
 "{name} をサイドレールから削除\u{1e}" +
 "サイドレールを初期設定に戻す\u{1e}" +
 "サイドレール\u{1e}" +
+"サイドバーの常駐を解除\u{1e}" +
 "チャンネルに引き継ぐ\u{1e}" +
 "外部接続を追加\u{1e}" +
 "参加済み\u{1e}" +
@@ -21763,6 +21772,7 @@ let ko_packed : String =
 "사이드바에 {name} 추가\u{1e}" +
 "새 워크스페이스 만들기 또는 계정 추가\u{1e}" +
 "모든 항목이 사이드바에 있습니다\u{1e}" +
+"모든 워크스페이스\u{1e}" +
 "사이드바에 없음\u{1e}" +
 "대화\u{1e}" +
 "사이드바 사용자 지정\u{1e}" +
@@ -21774,10 +21784,12 @@ let ko_packed : String =
 "메인 탐색\u{1e}" +
 "왼쪽 사이드바에 표시할 항목과 순서\u{1e}" +
 "백그라운드 동기화 꺼짐: 전환하면 연결합니다\u{1e}" +
+"사이드바에 고정\u{1e}" +
 "원격\u{1e}" +
 "사이드바에서 {name} 제거\u{1e}" +
 "사이드바 기본값 복원\u{1e}" +
 "사이드바\u{1e}" +
+"사이드바 고정 해제\u{1e}" +
 "채널에서 이어가기\u{1e}" +
 "외부 연결 추가\u{1e}" +
 "채널에 참여 중\u{1e}" +
@@ -26614,6 +26626,7 @@ let zh_packed : String =
 "将{name}添加到侧边条\u{1e}" +
 "新建 workspace、添加账号\u{1e}" +
 "所有项目都已在侧边条上\u{1e}" +
+"所有 workspace\u{1e}" +
 "不在侧边条上\u{1e}" +
 "对话\u{1e}" +
 "自定义侧边条\u{1e}" +
@@ -26625,10 +26638,12 @@ let zh_packed : String =
 "主导航\u{1e}" +
 "侧栏显示什么、按什么顺序\u{1e}" +
 "后台同步已关，切换过去时再连接\u{1e}" +
+"常驻侧边条\u{1e}" +
 "远程\u{1e}" +
 "从侧边条移除{name}\u{1e}" +
 "侧边条恢复默认\u{1e}" +
 "侧边条\u{1e}" +
+"取消常驻侧边条\u{1e}" +
 "接力到频道\u{1e}" +
 "去添加外部连接\u{1e}" +
 "在频道里\u{1e}" +
@@ -31465,6 +31480,7 @@ let zh_tw_packed : String =
 "將{name}新增到側邊列\u{1e}" +
 "建立 workspace、新增帳號\u{1e}" +
 "所有項目都已在側邊列上\u{1e}" +
+"所有 workspace\u{1e}" +
 "不在側邊列上\u{1e}" +
 "對話\u{1e}" +
 "自訂側邊列\u{1e}" +
@@ -31476,10 +31492,12 @@ let zh_tw_packed : String =
 "主導覽\u{1e}" +
 "側欄顯示什麼、按什麼順序\u{1e}" +
 "背景同步已關，切換過去時再連線\u{1e}" +
+"常駐側邊條\u{1e}" +
 "遠端\u{1e}" +
 "從側邊列移除{name}\u{1e}" +
 "側邊列恢復預設\u{1e}" +
 "側邊列\u{1e}" +
+"取消常駐側邊條\u{1e}" +
 "接力到頻道\u{1e}" +
 "去新增外部連線\u{1e}" +
 "在頻道裡\u{1e}" +
@@ -37256,6 +37274,9 @@ fn ws_row_in() -> ui::Style {
 fn ws_row() -> ui::Style {
   style_kept(98, fn() { ui::css("row w=Full min_h=S11 py=S2 gap=S3").then(ui::style(px=sf::room_of(sf::panel_words - sf::panel_card_in))) })
 }
+
+// origin: workspace_row_node.pion
+let ws_row_small : Double = 40.0
 
 // origin: workspace_row_node.mbt:245:1:31:31
 fn ws_row_lead() -> ui::Style {
