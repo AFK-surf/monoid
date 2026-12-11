@@ -4577,7 +4577,7 @@ export class StationsSync {
 
   /// What the chat shows of a session at work (activity.ts), from its live view.
   activity(view: Record<string, unknown>, stations?: ReadonlyMap<string, string>): unknown {
-    return historyActivity(view, stations);
+    return historyActivity(view, stations, this.#core.host.utcOffsetMin(this.#core.host.nowMs()));
   }
 
   // ── writes ──

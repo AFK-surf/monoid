@@ -3913,7 +3913,10 @@ export class Views implements Owner {
         if (!key) return [];
         const thread = u64(get(item, "thread"));
         const title = str(get(item, "title")) ?? "";
-        return [{ key, ...(thread !== null ? { thread } : {}), title }];
+        const at = u64(get(item, "at"));
+        const last = str(get(item, "last"));
+        const led = get(item, "led") === true;
+        return [{ key, ...(thread !== null ? { thread } : {}), title, ...(at !== null ? { at } : {}), ...(last ? { last } : {}), ...(led ? { led: true } : {}) }];
       });
       interrupted.push({ station: s.address, stationName: s.name, count, chats });
     }
@@ -5195,6 +5198,9 @@ export class Views implements Owner {
       }
       if (state.last !== null) out.last = state.last;
       if (state.agents.length > 0) out.agents = state.agents;
+      // (for its leader to oversee it: since when its turn under way runs)
+      const since = present.openedSince(row);
+      if (since !== null) out.since = since;
     }
     if (archived) {
       out.archived = true;
