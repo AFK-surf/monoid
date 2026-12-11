@@ -2461,15 +2461,16 @@ jobs:
         if: always() && !cancelled() && runner.environment != 'self-hosted'
         run: |
           left=$(( ${JOB_END:-0} - $(date +%s) ))
-          if [ "$left" -ge 45 ]; then
+          if [ "$left" -ge 75 ]; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
-            echo "station-host-macos-build: skipping pion-cas save (${left}s before JOB_END, 45s needed)"
+            echo "station-host-macos-build: skipping pion-cas save (${left}s before JOB_END, 75s needed)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
       - if: always() && !cancelled() && runner.environment != 'self-hosted' && steps.cas-save-budget.outputs.ok == 'true'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
+        continue-on-error: true
         with: { mode: save, slot: pipeline-station-host-macos-build, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}", reserve: '25' }
 
   # A branch: the one check main's protection requires (2026-10-20, asked: "main 开保护"; an admin may merge past it,
