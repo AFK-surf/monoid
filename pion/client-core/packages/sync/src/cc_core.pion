@@ -1033,10 +1033,18 @@ pub fn ClientCore::set_spent_clock(self : ClientCore, clock : Option[() -> Int64
 }
 
 /// The host's monotonic clock in µs `timed_part` reads before any other (`None`: the ms ones), which also times the
-/// account database's statements (`sql::Sql`'s `statement_us`; given to each database it switches to).
+/// account database's statements (`sql::statements`, its shell's; given to each database it switches to).
 pub fn ClientCore::set_spent_clock_us(self : ClientCore, clock : Option[() -> Int64]) -> Unit {
   self.spent_clock_us = clock
-  self.db.clock_us = clock
+  self.spent_clock_on_db()
+}
+
+/// The statements of the account's database timed by the clock the core's parts are (none set: left as it is).
+fn ClientCore::spent_clock_on_db(self : ClientCore) -> Unit {
+  match self.spent_clock_us {
+    Some(c) => sql::statements(self.db.shell).clock = c
+    None => ()
+  }
 }
 
 /// Cumulative duration recorded for `part` in milliseconds (`spent.ts` `spent[part]`).
@@ -1123,7 +1131,7 @@ pub struct SpentFrom {
 }
 
 pub fn ClientCore::spent_begin(self : ClientCore) -> SpentFrom {
-  SpentFrom::{ us: self.spent_from(), sql: self.db.statements, md: self.md_stores.default_store.work_us() }
+  SpentFrom::{ us: self.spent_from(), sql: sql::statements(self.db.shell).calls, md: self.md_stores.default_store.work_us() }
 }
 
 /// What was spent on `part` since `from` (`spent_begin`): its time (`spent_to`) and the statements it asked. The
@@ -1131,7 +1139,7 @@ pub fn ClientCore::spent_begin(self : ClientCore) -> SpentFrom {
 /// projection's own Markdown (`chat.project.md`) is told without it.
 pub fn ClientCore::spent_end(self : ClientCore, part : String, from : SpentFrom) -> Unit {
   self.spent_to(part, from.us)
-  let n = self.db.statements - from.sql
+  let n = sql::statements(self.db.shell).calls - from.sql
   if n > 0L {
     self.spent_sql.set(part, self.spent_part_sql(part) + n)
   }

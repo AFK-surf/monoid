@@ -492,20 +492,24 @@ test "a read naming an index left to make later by INDEXED BY runs without it, o
   }
 }
 
-test "a handle counts the statements it asks and, given a clock, the time they take, its answers read back included" {
+test "a shell counts the statements asked of it once, writes apart, and given a clock the time they take" {
   let stand = Stand::new()
   let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let t = statements(stand.shell)
   let _ = db.all("SELECT 1")
-  if db.statements != 1L || db.statement_us != 0L { panic("counted with no clock: " + db.statements.to_string() + " " + db.statement_us.to_string()) }
+  if t.calls != 1L || t.us != 0L { panic("counted with no clock: " + t.calls.to_string() + " " + t.us.to_string()) }
   // (a clock that moves 5 µs each time it is read: each statement read twice, before and after)
   let at = [0L]
-  db.clock_us = Some(fn() -> Int64 { at[0] = at[0] + 5L; at[0] })
+  t.clock = fn() -> Int64 { at[0] = at[0] + 5L; at[0] }
   let _ = db.run("INSERT INTO t VALUES (1)")
   let _ = db.exec("CREATE TABLE u (a)")
   let _ = db.all("SELECT 2")
-  if db.statements != 4L || db.statement_us != 15L { panic("counted and timed: " + db.statements.to_string() + " " + db.statement_us.to_string()) }
-  // (a statement refused is asked all the same: counted, never taken back)
+  if t.calls != 4L || t.us != 15L { panic("counted and timed: " + t.calls.to_string() + " " + t.us.to_string()) }
+  if t.write_calls != 2L || t.write_us != 10L { panic("writes apart: " + t.write_calls.to_string() + " " + t.write_us.to_string()) }
+  // (a statement refused is asked all the same: counted, never taken back; another handle on the shell counts in it)
   stand.fails = fn(sql : String) -> Bool { sql.contains("nope") }
   let _ = db.all("SELECT nope")
-  if db.statements != 5L || db.statement_us != 20L { panic("a refused one counted: " + db.statements.to_string()) }
+  let other = unwrap_sql(Sql::open(stand.shell, "other"))
+  let _ = other.all("SELECT 3")
+  if statements(stand.shell).calls != 6L || t.us != 25L { panic("a refused one and another handle's counted: " + t.calls.to_string()) }
 }
