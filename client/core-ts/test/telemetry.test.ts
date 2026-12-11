@@ -8,8 +8,9 @@ import { test } from "node:test";
 import { Effect } from "effect";
 import { Core } from "../src/core.ts";
 import { parseCall } from "../src/core/calls.ts";
+import { TRACES } from "../src/route.ts";
 import { SEND_TRACE_TIMEOUT_MS, SendTrace } from "../src/station/send-trace.ts";
-import { EXPORT_MS, QUIET_MS, Tracer } from "../src/trace.ts";
+import { EXPORT_MS, Kind, QUIET_MS, Tracer } from "../src/trace.ts";
 import { Runner } from "../src/runtime.ts";
 import { FakeHost } from "../src/testing.ts";
 import { parseJson } from "../src/util.ts";
@@ -613,4 +614,29 @@ test("chat.send integration emits chat.send.e2e when live event arrives on stati
   } finally {
     await s.core.close();
   }
+});
+
+test("Tracer.flush emits resource attributes from TraceNames (TRACES tags stillfail.core_kind=ts, non-client omits it)", async () => {
+  const flushWith = async (names: ConstructorParameters<typeof Tracer>[3]) => {
+    const host = new FakeHost();
+    const runner = new Runner(host.time.clock);
+    const tracer = new Tracer(host, runner, 1, names);
+    const bodies: unknown[] = [];
+    tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
+    try {
+      const span = tracer.root("client.wake", Kind.Internal);
+      span.end();
+      await host.time.pass(EXPORT_MS + 50, 50);
+      assert.equal(bodies.length, 1);
+      const resAttrs = (bodies[0] as { resourceSpans: { resource: { attributes: Attr[] } }[] }).resourceSpans[0]!.resource.attributes;
+      return Object.fromEntries(resAttrs.map((a) => [a.key, a.value.stringValue]));
+    } finally {
+      runner.shutdown();
+    }
+  };
+
+  assert.equal((await flushWith(TRACES))["stillfail.core_kind"], "ts");
+  assert.equal((await flushWith({ ...TRACES, service: { name: "stillfail-web", os: "browser" } }))["stillfail.core_kind"], "ts");
+  assert.equal((await flushWith({ scope: "station", own: "", service: { name: "stillfail-station", os: "linux" } }))["stillfail.core_kind"], undefined);
+  assert.equal((await flushWith(undefined))["stillfail.core_kind"], undefined);
 });
