@@ -321,6 +321,21 @@ fn recent_reads_node(v : view::View, src : sfbase::Source) -> Unit {
 }
 
 ///|
+fn recent_pick(srcs : Array[String], add : (Array[hostapi::Picked]) -> Unit) -> Unit {
+  let got = fn(files : Array[hostapi::Picked]) {
+    if files.length() < srcs.length() {
+      sfbase::toast_later(sf::t("android-chat.composer.recentReadFailed"))
+    }
+    if !files.is_empty() {
+      add(files)
+    }
+  }
+  if ui::pick_photos(srcs, on_got=got) is Option::None {
+    got([])
+  }
+}
+
+///|
 /// While photos are chosen in the strip, in node `v` where the tiles under it were (as high, so the sheet stays as it
 /// is): 添加 n 个; pressed, `close` shuts the sheet and the photos chosen are read whole as one pick of them, in the
 /// order chosen, given to `add` as the last is answered. `small`: in a small panel beside ＋ (attach_foot).
@@ -330,7 +345,7 @@ fn recent_adding_node(v : view::View, add : (Array[hostapi::Picked]) -> Unit, cl
     close()
     let chosen = recent.chosen.copy()
     recent.chosen.clear(loc="src/sfpages/recent.pion@stillfail")
-    ui::pick_photos(chosen, on_got=add) |> ignore
+    recent_pick(chosen, add)
   }
   v.box(fn(row) {
     sf::style_node(row, fn() {

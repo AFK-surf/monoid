@@ -45,9 +45,8 @@ fn pick_test_png() -> Bytes {
 }
 
 ///|
-test "small touch ＋ → recent photo in the strip: what Picks.photo reads goes into the chat's composer as the host's event tells it" {
+fn pick_recent_photo(calls : Array[Made]) -> ui::Tester {
   new_run()
-  let calls : Array[Made] = []
   let src = pick_test_source(calls)
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/pick_in_wbtest.mbt:43:11-43:100@stillfail")
@@ -71,6 +70,13 @@ test "small touch ＋ → recent photo in the strip: what Picks.photo reads goes
   let (tx, ty, tw, th) = t.get(.Button, label=sf::t("web-main.preview.kind.image")).rect
   t.tap(tx + tw / 2.0, ty + th * 0.75)
   t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "small touch ＋ → recent photo in the strip: what Picks.photo reads goes into the chat's composer as the host's event tells it" {
+  let calls : Array[Made] = []
+  let t = pick_recent_photo(calls)
   if !(t.pick_asks() == [.Photos]) { panic("assertion failed at pick_in_wbtest.mbt:64: expected true") }
   if !(named(calls, "composer.add").length() == 0) { panic("assert_eq failed at pick_in_wbtest.mbt:65") }
   t.picks([("recent.png", pick_test_png())])
@@ -81,6 +87,17 @@ test "small touch ＋ → recent photo in the strip: what Picks.photo reads goes
   if !(settings::text(handed(added[0]), "name") == "recent.png") { panic("assert_eq failed at pick_in_wbtest.mbt:71") }
   let remove = sf::t("web-main.file.remove", args=[("name", "recent.png")])
   if !(t.query(.Button, label=remove) is Some(_)) { panic("assertion failed at pick_in_wbtest.mbt:73: sems=\{repr_array(collections::arr_map(collections::arr_map(t.semantics(), fn(s) { (s.role, s.label, s.hidden) }), fn(x) { repr_tuple([invar_dbg_role(x.0), utf16::debug_quote(x.1), (x.2).to_string()]) }))}") }
+}
+
+///|
+test "a recent phone photo that disappeared before it could be read reports a failure" {
+  let calls : Array[Made] = []
+  let t = pick_recent_photo(calls)
+  t.picks([])
+  t.pick_answer(1)
+  t.run_for(ui::move_most_ms)
+  if named(calls, "composer.add").length() != 0 { panic("an unreadable photo must not be attached") }
+  if sfbase::app.toast.get().words != "部分所选照片无法读取，请从「照片和视频」重新选择。" { panic("an unreadable recent photo must show an error") }
 }
 
 ///|
