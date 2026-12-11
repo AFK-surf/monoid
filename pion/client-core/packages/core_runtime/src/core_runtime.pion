@@ -398,7 +398,17 @@ fn send_now(json : Ptr, len : Int64, bytes : Ptr, blen : Int64) -> Option[base_c
   let outer_taking = steps.taking
   steps.own_mark = sess.sh.rt.ready_mark()
   steps.taking = step_label(kind, name)
+  // (and what every slot said again before it is a wake's to make: `drain.pion` `run_own_refreshes`)
+  let slots = all_slots(sess)
+  let outer_from : Array[Int] = []
+  for s in slots {
+    outer_from.push(s.refreshes.own_from)
+    s.refreshes.own_from = s.refreshes.waiting.length()
+  }
   route_request(sess, raw, req)
+  for i in 0..<slots.length() {
+    slots[i].refreshes.own_from = outer_from[i]
+  }
   steps.own_mark = outer
   steps.taking = outer_taking
   steps.note(kind, name, from)

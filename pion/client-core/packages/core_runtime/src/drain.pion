@@ -34,10 +34,22 @@ struct FrameRefreshes {
   waiting : Array[FrameRefresh]
   mut head : Int
   mut epoch : Int64
+  /// While an app's message is taken: where what it said again begins in `waiting` (what waited before it is a wake's
+  /// to make, never the message's, `pion_core_runtime_send`); -1 between messages.
+  mut own_from : Int
 }
 
 fn FrameRefreshes::new() -> FrameRefreshes {
-  FrameRefreshes::{ waiting: [], head: 0, epoch: 0L }
+  FrameRefreshes::{ waiting: [], head: 0, epoch: 0L, own_from: -1 }
+}
+
+/// None waits (what a message said again, if one is taken, begins at the start).
+fn FrameRefreshes::let_go(self : FrameRefreshes) -> Unit {
+  self.waiting.clear()
+  self.head = 0
+  if self.own_from > 0 {
+    self.own_from = 0
+  }
 }
 
 /// How many wait.
@@ -62,8 +74,7 @@ fn refresh_later(
   let q = sess.refreshes
   if q.epoch != sess.core.account_epoch {
     // (said of another account: let go of, that account's switch said every topic again)
-    q.waiting.clear()
-    q.head = 0
+    q.let_go()
     q.epoch = sess.core.account_epoch
   }
   q.waiting.push(FrameRefresh::{ name, only, changed_keys, header_only, touched_threads, unresolved_chat_ids, focus_targets })
@@ -82,9 +93,11 @@ fn refresh_later_for(sess : RuntimeSession, cause : sync::RefreshCause) -> Unit 
 fn run_frame_refreshes(sess : RuntimeSession) -> Bool {
   let q = sess.refreshes
   if q.epoch != sess.core.account_epoch || sess.stopped || !frame_refreshes_may(sess) {
-    q.waiting.clear()
-    q.head = 0
+    q.let_go()
     return false
+  }
+  if q.own_from >= 0 {
+    return run_own_refreshes(sess)
   }
   let mut first = true
   while q.head < q.waiting.length() {
@@ -108,14 +121,12 @@ fn run_frame_refreshes(sess : RuntimeSession) -> Bool {
     sess.telemetry.steps.note_part("refresh", r.name, from, pion_core_mono_us())
     // (its account moved on while it was made: what waits is of the one before)
     if q.epoch != sess.core.account_epoch {
-      q.waiting.clear()
-      q.head = 0
+      q.let_go()
       return false
     }
   }
   if q.head >= q.waiting.length() {
-    q.waiting.clear()
-    q.head = 0
+    q.let_go()
     return false
   }
   // (those made let go of: what waits held from its start again, so a queue that keeps being added to as it is
@@ -132,6 +143,54 @@ fn run_frame_refreshes(sess : RuntimeSession) -> Bool {
     q.head = 0
   }
   true
+}
+
+/// Inside an app's message: what it said again made (the first at once, the rest while the app sends nothing, as a
+/// wake makes them), what waited before it left in its place for the wake the host runs after the message; whether any
+/// is left.
+fn run_own_refreshes(sess : RuntimeSession) -> Bool {
+  let q = sess.refreshes
+  let start = if q.own_from > q.head { q.own_from } else { q.head }
+  let mut at = start
+  while at < q.waiting.length() {
+    if at > start && app_waits() {
+      break
+    }
+    let r = q.waiting[at]
+    at += 1
+    let from = pion_core_mono_us()
+    emit_topic_refresh(
+      sess,
+      r.name,
+      changed_keys=r.changed_keys,
+      header_only=r.header_only,
+      touched_threads=r.touched_threads,
+      focus_targets=r.focus_targets,
+      unresolved_chat_ids=r.unresolved_chat_ids,
+      only=r.only,
+    )
+    sess.telemetry.steps.note_part("refresh", r.name, from, pion_core_mono_us())
+    if q.epoch != sess.core.account_epoch {
+      q.let_go()
+      return false
+    }
+  }
+  // (those made taken out: what waited before them, then what of the message's is left, from the start again)
+  let left : Array[FrameRefresh] = []
+  for i in q.head..<start {
+    left.push(q.waiting[i])
+  }
+  let own = left.length()
+  for i in at..<q.waiting.length() {
+    left.push(q.waiting[i])
+  }
+  q.waiting.clear()
+  for r in left {
+    q.waiting.push(r)
+  }
+  q.head = 0
+  q.own_from = own
+  q.left() > 0
 }
 
 /// Whether a slot's frame may say anything: its account signed in and its session standing (what
@@ -160,6 +219,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   let from = pion_core_mono_us()
   let due = drain_turn(sess)
   steps.note_part("drain_in", steps.taking, from, pion_core_mono_us())
+  // (a route its own tasks told is the message's, no step of a wake's)
+  let _ = answering_of(slot_dev(sess))
   due
 }
 
@@ -218,13 +279,13 @@ fn drain_turn(sess : RuntimeSession) -> Option[Int64] {
 fn wake_turn(dev : RuntimeSession, steps : CoreSteps) -> Option[Int64] {
   let rt = dev.sh.rt
   while true {
-    // (a route told by an answer the shell did not hand over is no step of this turn's)
-    let _ = answering_of(dev)
     let from = pion_core_mono_us()
     let shell_took = dev.sh.pump_one()
-    let secure_took = secure_drain()
+    let secure_took = secure_drain_one()
     if shell_took || secure_took {
-      steps.note_part("answer", answering_of(dev), from, pion_core_mono_us())
+      // (taking an answer readies what waits for it, whose task tells it, its route said as it runs: `tick_noted`;
+      // what is told at once, `secure.*`'s, is said here)
+      steps.note_part("answer", "other", from, pion_core_mono_us())
       // (one answer told: the app's messages first)
       if app_waits() {
         return Some(rt.now())
@@ -248,7 +309,16 @@ fn tick_noted(dev : RuntimeSession, steps : CoreSteps) -> Bool {
   let from : Array[Int64] = [pion_core_mono_us()]
   rt.tick_while(fn() -> Bool {
     let now = pion_core_mono_us()
-    steps.note_part("task", task_step_name(rt.last_task_name()), from[0], now)
+    // (a station answer told by this task: the step is that answer, by its route; else the task, named only when it
+    // is kept, so a task under a millisecond costs a clock read and a field's look alone)
+    let route = answering_of(dev)
+    if now - from[0] >= 1000L {
+      if route.length() > 0 {
+        steps.note_part("answer", route, from[0], now)
+      } else {
+        steps.note_part("task", task_step_name(rt.last_task_name()), from[0], now)
+      }
+    }
     from[0] = now
     !app_waits()
   })
@@ -261,23 +331,36 @@ fn run_tasks_noted(dev : RuntimeSession, steps : CoreSteps) -> Bool {
   let from : Array[Int64] = [pion_core_mono_us()]
   let _ = rt.run_ready_while(fn() -> Bool {
     let now = pion_core_mono_us()
-    steps.note_part("task", task_step_name(rt.last_task_name()), from[0], now)
+    // (a station answer told by this task: the step is that answer, by its route; else the task, named only when it
+    // is kept, so a task under a millisecond costs a clock read and a field's look alone)
+    let route = answering_of(dev)
+    if now - from[0] >= 1000L {
+      if route.length() > 0 {
+        steps.note_part("answer", route, from[0], now)
+      } else {
+        steps.note_part("task", task_step_name(rt.last_task_name()), from[0], now)
+      }
+    }
     from[0] = now
     !app_waits()
   })
   rt.idle()
 }
 
-/// The route of the station answer just told, of whichever account's slot asked it ("other": an answer not of a
-/// station request, the cloud's, a stream's part, `secure.*`'s).
+/// The route of the station answer a task just told, of whichever account's slot asked it, let go of as it is read
+/// ("" none): read with no list made, as it is after every task.
 fn answering_of(dev : RuntimeSession) -> String {
-  for s in all_slots(dev) {
-    let a = s.core.take_answering()
-    if a.length() > 0 {
-      return a
+  let a = dev.core.take_answering()
+  if a.length() > 0 {
+    return a
+  }
+  for s in dev.slots.others {
+    let b = s.core.take_answering()
+    if b.length() > 0 {
+      return b
     }
   }
-  "other"
+  ""
 }
 
 /// The earlier of two times something is due (none: nothing).
@@ -295,8 +378,7 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
   if sess.core.account_epoch != captured_epoch || sess.core.membership.is_unauthenticated() || sess.core.membership.is_session_invalidated() {
     sess.core.outbox.clear()
     // (and what its earlier frames left to say: none of it is said now, nor waited for)
-    sess.refreshes.waiting.clear()
-    sess.refreshes.head = 0
+    sess.refreshes.let_go()
     return false
   }
   if !sess.live_sync_enabled {

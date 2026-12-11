@@ -114,6 +114,7 @@ fn CoreSteps::longest_before(self : CoreSteps, waited_ms : Int64) -> Option[(Str
       own[parent] = own[parent] - full[j]
     }
   }
+  // (of two with as much of their own, the first in the ring: either held it as long)
   let mut best = -1
   let mut best_us = 0L
   for i in 0..<n {

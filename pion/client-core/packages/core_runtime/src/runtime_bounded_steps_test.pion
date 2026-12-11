@@ -4,6 +4,8 @@
 
 import "base_codec"
 import "effect"
+import "protocol"
+import "shell"
 import "store"
 import "sync"
 
@@ -74,9 +76,28 @@ fn rbs_message_own(n : Int) -> Unit {
   set_current_session(Some(sess))
   pion_rt_test_set_queued(0L, 0L)
   let _ = pion_core_runtime_on_wake()
-  // a message's own work: a subscription answered, and what it set going finished
+  // an answer of the shell's come before the message: its continuation is the backlog's too
+  let told : Array[Bool] = [false]
+  let _ = h.rt.fork_named("rbs-call", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    h.sh.call_k("rbs.op", base_codec::json_obj([]), fn(_a : effect::Exit[shell::Answer]) -> Unit {
+      told[0] = true
+      done(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  let mut asked = false
+  for c in h.held {
+    if !c.taken && c.op == "rbs.op" {
+      c.taken = true
+      asked = true
+      h.sh.answer(c.id, base_codec::json_obj([]))
+    }
+  }
+  rbs_must(asked, "the shell was asked")
   let ran : Array[String] = []
   rbs_backlog(h, n, ran)
+  rbs_must(!told[0], "the answer waits for a turn")
+  // a message's own work: a subscription answered, and what it set going finished
   pion_rt_test_emitted_clear()
   let b = "{\"id\":91,\"subscribe\":{\"topic\":\"decisions\"}}".to_bytes()
   let none = Bytes::new(0)
@@ -87,10 +108,13 @@ fn rbs_message_own(n : Int) -> Unit {
   let u = "{\"id\":91,\"unsubscribe\":true}".to_bytes()
   pion_core_runtime_send(bytes_data_ptr(u), u.length().to_int64(), bytes_data_ptr(none), 0L)
   rbs_must(ran.length() == 0, "an unsubscribe runs none of it either: " + ran.join(","))
-  // the wake after them runs all of it
+  rbs_must(!told[0], "nor the answer come before them")
+  // the one wake the host runs after the app's messages (`core_pion.c`'s after-`on_send` wake), no other event
+  // coming: all of it, the answer's continuation too
   pion_rt_test_set_queued(0L, 0L)
   let _ = pion_core_runtime_on_wake()
   rbs_must(ran.length() == 2 * n, "all of it at the next wake: " + ran.length().to_string())
+  rbs_must(told[0], "the answer told at the next wake")
 }
 
 test "bounded steps: a message runs what it set going and none of the work waiting, at N and at 3N" {
@@ -200,4 +224,141 @@ test "bounded steps: an outbox no wake drains asks for no turn at once, with Mar
   let (again, batches) = rbs_idle_outbox(1)
   rbs_must(batches == 3, "three batches read: " + batches.to_string())
   rbs_must(again == batches - 1, "a turn at once only while Markdown is left: " + again.to_string() + " of " + batches.to_string())
+}
+
+test "bounded steps: a station answer told by its task is the step, by its route" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  set_current_session(Some(sess))
+  pion_rt_test_set_queued(0L, 0L)
+  let _ = pion_core_runtime_on_wake()
+  // a station reached through the shell: each request a shell call, its answer handed over as the shell's are
+  let addr = IT_WS1 + "/" + IT_ST1
+  let tr = sync::StationTransport::{
+    request_k: fn(_m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      h.sh.call_k("rbs.http", base_codec::json_obj([("path", base_codec::json_str(p))]), fn(_a : effect::Exit[shell::Answer]) -> Unit {
+        // (reading it holds the thread 5 ms)
+        pion_rt_test_set_mono_us(pion_core_mono_us() + 5000L)
+        let body = if p.starts_with("/chats?marks") { srp_marks(20) } else if p == "/threads" || p == "/sessions" { "[]" } else { "{}" }
+        k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+      })
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("no stream here")))
+    },
+  }
+  let st = SrpStation::{ chunks: [] }
+  sess.core.attach_station_transport(addr, tr, workspace=IT_WS1, event_stream=Some(st.events()))
+  sess.core.station_events(addr).unwrap_or(sess.core.events).start(h.rt)
+  let _ = pion_core_runtime_on_wake()
+  rbs_must(st.chunks.length() >= 1, "a stream opened")
+  (st.chunks[0])("id: abcdef.1\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = pion_core_runtime_on_wake()
+  let mut marks = false
+  for c in h.held {
+    if !c.taken && c.op == "rbs.http" {
+      c.taken = true
+      match base_codec::json_get(c.args, "path") {
+        Some(base_codec::Json::Str(p)) => if p.starts_with("/chats?marks") { marks = true }
+        _ => ()
+      }
+      h.sh.answer(c.id, base_codec::json_obj([]))
+    }
+  }
+  rbs_must(marks, "the marks asked of the station")
+  let _ = pion_core_runtime_on_wake()
+  let steps = sess.telemetry.steps
+  let said : Array[String] = []
+  for i in 0..<steps.count {
+    said.push(step_label(steps.kinds[i], steps.names[i]))
+  }
+  rbs_must(said.contains("answer:GET /chats?marks,own"), "the marks' answer said by its route: " + said.join(", "))
+  for s in said {
+    rbs_must(!s.starts_with("task:"), "no answer said as a task: " + said.join(", "))
+  }
+  steps.taken_at = pion_core_mono_us()
+  match steps.longest_before(1000000L) {
+    Some((name, _)) => rbs_must(name.starts_with("answer:GET "), "what held it longest is an answer, by its route: " + name)
+    None => rbs_must(false, "a step held it")
+  }
+  stop_runtime_session(sess)
+}
+
+/// Topics `a`, `b`, `c` said again before a message, `waiting` messages more waiting after it: the message makes none
+/// of them, the wake after it all, in order.
+fn rbs_refreshes_before(waiting : Int64) -> Unit {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  set_current_session(Some(sess))
+  pion_rt_test_set_queued(0L, 0L)
+  let none = Bytes::new(0)
+  let st = "{\"id\":40,\"subscribe\":{\"topic\":\"status\"}}".to_bytes()
+  pion_core_runtime_send(bytes_data_ptr(st), st.length().to_int64(), bytes_data_ptr(none), 0L)
+  let _ = pion_core_runtime_on_wake()
+  let seen : Array[String] = []
+  let said = fn(tag : String) -> (protocol::Topic) -> Bool {
+    fn(_topic : protocol::Topic) -> Bool {
+      if seen.length() == 0 || seen[seen.length() - 1] != tag {
+        seen.push(tag)
+      }
+      true
+    }
+  }
+  for tag in ["a", "b", "c"] {
+    refresh_later(sess, "status", only=said(tag))
+  }
+  pion_rt_test_set_queued(waiting, 0L)
+  let sub = "{\"id\":41,\"subscribe\":{\"topic\":\"decisions\"}}".to_bytes()
+  pion_core_runtime_send(bytes_data_ptr(sub), sub.length().to_int64(), bytes_data_ptr(none), 0L)
+  let un = "{\"id\":41,\"unsubscribe\":true}".to_bytes()
+  pion_core_runtime_send(bytes_data_ptr(un), un.length().to_int64(), bytes_data_ptr(none), 0L)
+  rbs_must(seen.length() == 0, "no message makes what waited before it (" + waiting.to_string() + " more waiting): " + seen.join(""))
+  rbs_must(sess.refreshes.left() == 3, "all three wait: " + sess.refreshes.left().to_string())
+  pion_rt_test_set_queued(0L, 0L)
+  let _ = pion_core_runtime_on_wake()
+  rbs_must(seen.join("") == "abc", "the wake after them makes them, in order: " + seen.join(""))
+  rbs_must(sess.refreshes.left() == 0, "none left")
+  stop_runtime_session(sess)
+}
+
+test "bounded steps: topics said again before a message are a wake's to make" {
+  rbs_refreshes_before(1L)
+  rbs_refreshes_before(0L)
+}
+
+test "bounded steps: what a message said again itself is made as it is taken, what waited before it stays" {
+  // what a message said again itself is made as it is taken; what waited before it stays in its place
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  set_current_session(Some(sess))
+  pion_rt_test_set_queued(0L, 0L)
+  let none = Bytes::new(0)
+  let st = "{\"id\":40,\"subscribe\":{\"topic\":\"status\"}}".to_bytes()
+  pion_core_runtime_send(bytes_data_ptr(st), st.length().to_int64(), bytes_data_ptr(none), 0L)
+  let _ = pion_core_runtime_on_wake()
+  let seen : Array[String] = []
+  let said = fn(tag : String) -> (protocol::Topic) -> Bool {
+    fn(_topic : protocol::Topic) -> Bool {
+      seen.push(tag)
+      true
+    }
+  }
+  refresh_later(sess, "status", only=said("a"))
+  refresh_later(sess, "status", only=said("b"))
+  // (as `pion_core_runtime_send` takes a message: then the message says `o` again)
+  let steps = sess.telemetry.steps
+  steps.own_mark = sess.sh.rt.ready_mark()
+  sess.refreshes.own_from = sess.refreshes.waiting.length()
+  refresh_later(sess, "status", only=said("o"))
+  let _ = drain_and_emit(sess)
+  sess.refreshes.own_from = -1
+  steps.own_mark = -1L
+  rbs_must(seen.join("") == "o", "the message's own at once, none before it: " + seen.join(""))
+  rbs_must(sess.refreshes.left() == 2, "what waited before stays: " + sess.refreshes.left().to_string())
+  let _ = pion_core_runtime_on_wake()
+  rbs_must(seen.join("") == "oab", "the wake makes the rest in their order: " + seen.join(""))
+  stop_runtime_session(sess)
 }

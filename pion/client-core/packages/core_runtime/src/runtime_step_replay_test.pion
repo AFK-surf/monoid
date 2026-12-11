@@ -10,7 +10,9 @@
 // only that the replay runs through (what a wake does with a message waiting: `runtime_bounded_steps_test.pion`). With
 // `CORE_STEP_BUDGET_MS` set (`scripts/side.sh core-steps`) it is the gate: a step over that budget fails it.
 
+import "base_codec"
 import "effect"
+import "shell"
 import "sync"
 
 extern "C" fn pion_rt_test_say(text : Ptr, len : Int64) -> Unit
@@ -31,16 +33,18 @@ fn srp_say(line : String) -> Unit {
   pion_rt_test_say(bytes_data_ptr(b), b.length().to_int64())
 }
 
-/// A station's requests, each answered later as a task of its own (as an answer the shell hands the core is a step).
+/// A station reached through the shell, as a device reaches one: each request a shell call, its answer handed over as
+/// the shell's are (the task waiting for it tells it, `drain.pion` `tick_noted`).
 struct SrpStation {
-  asked : Array[(String, (effect::Exit[sync::HttpReply]) -> Unit)]
   chunks : Array[(Bytes) -> Unit]
 }
 
-fn SrpStation::transport(self : SrpStation) -> sync::StationTransport {
+fn SrpStation::transport(_self : SrpStation, h : Harness) -> sync::StationTransport {
   sync::StationTransport::{
     request_k: fn(_m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
-      self.asked.push((p, k))
+      h.sh.call_k("srp.http", base_codec::json_obj([("path", base_codec::json_str(p))]), fn(_a : effect::Exit[shell::Answer]) -> Unit {
+        k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: srp_body(p).to_bytes() }))
+      })
     },
     stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       k(effect::Exit::Failed(effect::EffectError::Custom("no stream here")))
@@ -93,41 +97,13 @@ fn srp_body(path : String) -> String {
   else { "{}" }
 }
 
-/// A request's route as a step names it: its path and the names of its query, never their values.
-fn srp_route(path : String) -> String {
-  let parts = path.split("?")
-  if parts.length() < 2 {
-    return "answer:GET " + parts[0]
-  }
-  let keys : Array[String] = []
-  for kv in parts[1].split("&") {
-    keys.push(kv.split("=")[0])
-  }
-  "answer:GET " + parts[0] + "?" + keys.join("&")
-}
-
-/// Every request asked and not answered yet answered, each as a task of its own; how many.
-fn srp_answer_all(h : Harness, stations : Array[SrpStation], answers : Map[String, Int64]) -> Int {
+/// Every request asked of the stations and not answered yet answered by the shell; how many.
+fn srp_answer_all(h : Harness) -> Int {
   let mut n = 0
-  for st in stations {
-    let asked : Array[(String, (effect::Exit[sync::HttpReply]) -> Unit)] = []
-    for a in st.asked {
-      asked.push(a)
-    }
-    st.asked.clear()
-    for a in asked {
-      let (path, k) = a
-      let body = srp_body(path)
-      let route = srp_route(path)
-      let _ = h.rt.fork_named("srp-answer", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-        let from = pion_core_mono_us()
-        k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
-        let took = pion_core_mono_us() - from
-        if took > answers.get(route).unwrap_or(0L) {
-          answers.set(route, took)
-        }
-        done(effect::Exit::Succeeded(()))
-      })
+  for c in h.held {
+    if !c.taken && c.op == "srp.http" {
+      c.taken = true
+      h.sh.answer(c.id, base_codec::json_obj([]))
       n += 1
     }
   }
@@ -179,6 +155,13 @@ fn srp_ms(us : Int64) -> String {
 }
 
 test "step replay: 12 stations' marks and chat lists, each step of the thread timed" {
+  // with a message waiting at every wake (the gate), then with none (what giving way costs beside running it all)
+  srp_replay(1L)
+  srp_replay(0L)
+}
+
+/// The replay, each wake taken with `waiting` of the app's messages waiting.
+fn srp_replay(waiting : Int64) -> Unit {
   let h = Harness::new()
   pion_rt_test_set_mono_real(1)
   let sess = signed_in_session(h)
@@ -204,9 +187,9 @@ test "step replay: 12 stations' marks and chat lists, each step of the thread ti
   pion_core_runtime_send(bytes_data_ptr(sub), sub.length().to_int64(), bytes_data_ptr(none), 0L)
   let stations : Array[SrpStation] = []
   for id in ids {
-    let st = SrpStation::{ asked: [], chunks: [] }
+    let st = SrpStation::{ chunks: [] }
     let addr = IT_WS1 + "/" + id
-    sess.core.attach_station_transport(addr, st.transport(), workspace=IT_WS1, event_stream=Some(st.events()))
+    sess.core.attach_station_transport(addr, st.transport(h), workspace=IT_WS1, event_stream=Some(st.events()))
     sess.core.station_events(addr).unwrap_or(sess.core.events).start(h.rt)
     stations.push(st)
   }
@@ -218,14 +201,12 @@ test "step replay: 12 stations' marks and chat lists, each step of the thread ti
   }
   let units : Array[Int64] = []
   let over : Map[String, Int64] = Map::new()
-  // (an answer's own continuation, by its route: what the shell's answer is as a step, `answer:<route>`)
-  let answers : Map[String, Int64] = Map::new()
   let budget = pion_rt_test_step_budget_us()
   let shown = if budget > 0L { budget } else { 8000L }
   let mut message_us = -1L
   let mut answered = 0
   for round in 0..<6 {
-    let n = srp_answer_all(h, stations, answers)
+    let n = srp_answer_all(h)
     answered += n
     if n == 0 && h.rt.idle() {
       break
@@ -240,8 +221,8 @@ test "step replay: 12 stations' marks and chat lists, each step of the thread ti
       let again = "{\"id\":63,\"subscribe\":{\"topic\":\"chats\"}}".to_bytes()
       pion_core_runtime_send(bytes_data_ptr(again), again.length().to_int64(), bytes_data_ptr(none), 0L)
     }
-    // the wakes, each with a message waiting
-    pion_rt_test_set_queued(1L, 0L)
+    // the wakes, each with `waiting` messages waiting
+    pion_rt_test_set_queued(waiting, 0L)
     let mut turns = 0
     while turns < 200000 {
       let ready_before = !h.rt.idle()
@@ -251,8 +232,7 @@ test "step replay: 12 stations' marks and chat lists, each step of the thread ti
       units.push(to - from)
       let (name, us) = srp_held_by(sess.telemetry.steps, from, to)
       if to - from >= shown {
-        // (the replay's own task, which hands a station's answer over: said by the answer's route below)
-        let key = if name == "task:srp-answer" { "" } else if name.length() > 0 { name } else { "(unnamed)" }
+        let key = if name.length() > 0 { name } else { "(unnamed)" }
         let was = over.get(key).unwrap_or(0L)
         if key.length() > 0 && to - from > was {
           over.set(key, to - from)
@@ -263,12 +243,6 @@ test "step replay: 12 stations' marks and chat lists, each step of the thread ti
       if !ready_before && h.rt.idle() && !frame_refreshes_left(all_slots(sess)) {
         break
       }
-    }
-  }
-  for route in answers.keys() {
-    let took = answers.get(route).unwrap_or(0L)
-    if took >= shown {
-      over.set(route, took)
     }
   }
   pion_rt_test_set_queued(0L, 0L)
@@ -283,16 +257,19 @@ test "step replay: 12 stations' marks and chat lists, each step of the thread ti
       longest = u
     }
   }
-  srp_say("stations=" + STEP_REPLAY_STATIONS.to_string() + " rows=" + STEP_REPLAY_ROWS.to_string() + " answers=" + answered.to_string() + " wakes=" + units.length().to_string() + " total_ms=" + srp_ms(total) + " longest_ms=" + srp_ms(longest))
-  srp_say("queued_ms p50=" + srp_ms(w[0]) + " p95=" + srp_ms(w[1]) + " p99=" + srp_ms(w[2]) + " max=" + srp_ms(w[3]))
-  srp_say("message_ms unsubscribe=" + srp_ms(message_us))
-  let keys = over.keys()
+  srp_say("waiting=" + waiting.to_string() + " stations=" + STEP_REPLAY_STATIONS.to_string() + " rows=" + STEP_REPLAY_ROWS.to_string() + " answers=" + answered.to_string() + " wakes=" + units.length().to_string() + " total_ms=" + srp_ms(total) + " longest_ms=" + srp_ms(longest))
+  // (with none waiting a wake runs it all, giving way within it as a message comes: only what it costs is said)
+  let keys = if waiting > 0L { over.keys() } else { [] }
+  if waiting > 0L {
+    srp_say("queued_ms p50=" + srp_ms(w[0]) + " p95=" + srp_ms(w[1]) + " p99=" + srp_ms(w[2]) + " max=" + srp_ms(w[3]))
+    srp_say("message_ms unsubscribe=" + srp_ms(message_us))
+  }
   keys.sort()
   for k in keys {
     srp_say("over " + srp_ms(shown) + "ms: " + k + " " + srp_ms(over.get(k).unwrap_or(0L)) + "ms")
   }
   stop_runtime_session(sess)
-  if budget > 0L {
+  if budget > 0L && waiting > 0L {
     srp_must(keys.length() == 0, "steps over " + srp_ms(budget) + " ms: " + keys.join(", "))
   }
 }

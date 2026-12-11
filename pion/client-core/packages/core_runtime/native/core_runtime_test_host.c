@@ -111,7 +111,8 @@ int64_t pion_core_wall_now_ms(void) {
 static int64_t g_mono_us = 0;
 
 // A replay times the thread by the CPU time it took (`pion_rt_test_set_mono_real`), so what other processes of a busy
-// machine take meanwhile is not counted; every other test sets the clock.
+// machine take meanwhile is not counted; every other test sets the clock. POSIX only (`CLOCK_THREAD_CPUTIME_ID`): the
+// core_runtime tests run on Linux and macOS, and a Windows build of them would read `GetThreadTimes` here.
 static int g_mono_real = 0;
 
 int64_t pion_core_mono_us(void) {
