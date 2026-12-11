@@ -16,7 +16,7 @@ pub fn budget(steps : Int64 = -1L, ms : Int64 = -1L, give_way : Bool = false) ->
   Budget::{ steps, ms, give_way }
 }
 
-/// A budget that ran out: why (`steps`, `ms`, `yield`), the steps it saw, how long it ran.
+/// A budget that ran out: why (`steps`, `ms`, `yield`, `stop`), the steps it saw, how long it ran.
 pub struct Preempted {
   pub by : String
   pub steps : Int64
@@ -25,7 +25,7 @@ pub struct Preempted {
 }
 
 fn by_name(by : Int) -> String {
-  if by == sqlite_ffi::BY_STEPS { "steps" } else if by == sqlite_ffi::BY_MS { "ms" } else { "yield" }
+  if by == sqlite_ffi::BY_STEPS { "steps" } else if by == sqlite_ffi::BY_MS { "ms" } else if by == sqlite_ffi::BY_STOP { "stop" } else { "yield" }
 }
 
 /// How a call under a budget ended: done, out of its budget (what it wrote rolled back), not run (`in_transaction`:
@@ -241,10 +241,70 @@ pub fn take_meter_top(most : Int = 8) -> Array[String] {
   meter_lines(sqlite_ffi::take_meter_json(), "entries", most)
 }
 
+/// The calling thread's CPU time (ns): a read's is what it adds (reader_serve's slow line).
+pub fn thread_cpu_ns() -> Int64 {
+  sqlite_ffi::thread_cpu_ns()
+}
+
 /// This connection's statements of the most steps among those that ended in the last `within_us`, by fingerprint, as
 /// one line (`<fp> <steps>st×<calls> <ms>ms <text>; …`): a slow read's (reader_data).
 pub fn Db::turn_line(self : Db, within_us : Int64) -> String {
   meter_lines(self.raw.meter_turn_json(within_us), "top", 3).join("; ")
+}
+
+/// Where a connection's meter stood (`Db::meter_mark`): what the connection ran from then on is `Db::ran_since`'s.
+pub struct MeterMark {
+  noted : Int64
+}
+
+/// A fingerprint a connection ran since a mark: its text (every value `?`), its calls, and whether it reads
+/// (`SELECT`/`WITH`).
+pub struct RanPrint {
+  pub fp : String
+  pub text : String
+  pub calls : Int
+  pub read : Bool
+}
+
+pub fn Db::meter_mark(self : Db) -> MeterMark {
+  MeterMark::{ noted: self.raw.meter_noted() }
+}
+
+/// The statements this connection ran from `mark` on, by fingerprint, and whether the meter told all of them: false
+/// where more ran than it keeps of a connection's last ones (1024), or its sums were taken meanwhile (`take_meter_top`).
+/// Named by count, never by a clock: one that ended in the same microsecond as the mark is still told apart.
+pub fn Db::ran_since(self : Db, mark : MeterMark) -> (Array[RanPrint], Bool) {
+  let now = self.raw.meter_noted()
+  if mark.noted >= 0L && now == mark.noted {
+    return ([], true)
+  }
+  let n = if mark.noted < 0L || now < mark.noted { 0L } else { now - mark.noted }
+  let json = self.raw.meter_last_json(n, 1024)
+  let out : Array[RanPrint] = []
+  let mut whole = mark.noted >= 0L && now >= mark.noted
+  match base_codec::json_parse(json) {
+    base_codec::JsonParseResult::Ok(j) => {
+      match base_codec::json_get(j, "lost") { Some(base_codec::Json::Bool(true)) => whole = false; _ => () }
+      match base_codec::json_get(j, "top") {
+        Some(base_codec::Json::Arr(a)) => {
+          for e in a {
+            let fp = match base_codec::json_get(e, "fp") { Some(base_codec::Json::Str(t)) => t; _ => "" }
+            let text = match base_codec::json_get(e, "text") { Some(base_codec::Json::Str(t)) => t; _ => "" }
+            let calls = match base_codec::json_get(e, "calls") { Some(base_codec::Json::Num(c, _)) => c.to_int(); _ => 0 }
+            out.push(RanPrint::{ fp, text, calls, read: sqlite_ffi::print_of(text).select })
+          }
+        }
+        _ => ()
+      }
+    }
+    base_codec::JsonParseResult::Err(_) => whole = false
+  }
+  (out, whole)
+}
+
+/// `sql`'s fingerprint as the meter says it (`RanPrint::fp`).
+pub fn fingerprint_of(sql : String) -> String {
+  sqlite_ffi::print_of(sql).fp
 }
 
 fn meter_lines(json : String, key : String, most : Int) -> Array[String] {

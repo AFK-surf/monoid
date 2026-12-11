@@ -12,7 +12,7 @@ import type { Store } from "../store/store.ts";
 import type { SessionRow } from "../store/rows.ts";
 import { type HubConfig, noProfileHere, type Profile, refusesModel, runs, runtimeNamed, runtimeTitle, sameModel, spelling } from "./config.ts";
 import { modelKey } from "../read/usage.ts";
-import { apiKeyPriority, availableEfforts, canReturnToPaid, cheapToLeave, commonEfforts, fitsModel, hasHeadroom, isSessionCapped, overageCredits, type ProfileHealth, pickProfile, quotaUnavailable, reportedEfforts, serves, signsIn, urgency, usable, windowsOf, withinWindows } from "./pool.ts";
+import { apiKeyPriority, availableEfforts, canReturnToPaid, cheapToLeave, commonEfforts, fitsModel, hasHeadroom, isSessionCapped, overageCredits, type ProfileHealth, pickProfile, quotaUnavailable, reportedEfforts, roomToMove, serves, signsIn, urgency, usable, windowsOf, withinWindows } from "./pool.ts";
 import { agyScopeForModel } from "../accounts/agy-quota.ts";
 import { accountRestricted, isCreditFailure, type RuntimeKind } from "../agents/runtime.ts";
 import { accessKind, billedPerUse, FAST_RUNTIMES } from "../agents/profiles.ts";
@@ -561,6 +561,13 @@ export class Accounts {
     return this.addRemoteActive(this.countByAccount(list));
   }
 
+  /// Whether session `key`, moved off its account, has room on profile `p` for `model` (pool.ts `roomToMove`), the
+  /// sessions with a process there counted (`load`: `loadMap(key)`). One billed per use always has.
+  private roomOn(p: Profile, model: string | null | undefined, load: Map<string, number>): boolean {
+    if (billedPerUse(p)) return true;
+    return roomToMove(this.healthFor(p.id, model).quota, load.get(this.accountKey(p.id)) ?? 0, this.deps.clock.currentTimeMillisUnsafe());
+  }
+
   /// Chooses the profile a session runs on (pool.ts); `except`: the session it is chosen for, whose own process is not
   /// counted.
   pick(candidates: Profile[], model: string | null | undefined, strict: boolean, except?: string, excludeCapped?: ReadonlySet<string>): Profile {
@@ -602,7 +609,8 @@ export class Accounts {
   /// loses little (pool.ts `cheapToLeave`: its context was just compacted, or is about to be). Neither moves while its
   /// process has work going in the background (`holding`: commands and subagents, which end with it). Its own unable to
   /// run it and no other able either (every allowance used up), it stays where it is and waits there (`refillsAt`); its
-  /// own unable even to sign in, it moves once to one that signs in. A move is told (`moved`, said in its chat) unless
+  /// own unable even to sign in, it moves once to one that signs in, unless its own is a borrowed copy whose host does
+  /// not answer now (`hostUnreachable`), which it waits for there. A move is told (`moved`, said in its chat) unless
   /// `quiet`: a change by hand says its own. `across` (before a turn): none of its runtime's able to run it now, it
   /// goes on on another runtime's that runs its model and can, as `spend` moves it when a turn ran into the allowance
   /// (`takeAcross`), rather than first running a turn into a limit it knows of. `forceCap`: bypasses account
@@ -706,10 +714,12 @@ export class Accounts {
         const unavailable = (p: Profile) => quotaUnavailable(this.healthOf(p.id));
         const higherApiPriority = (p: Profile) => !paid(current) && !paid(p) && apiKeyPriority(p) < apiKeyPriority(current);
         const returnable = (p: Profile) => canReturnToPaid(this.healthFor(p.id, row.model).quota, now);
+        const load = this.loadMap(key);
         const better = (p: Profile) =>
           p.id !== current.id &&
           fits(p) &&
           this.can(p.id, row.model) &&
+          this.roomOn(p, row.model, load) &&
           (paid(p) === paid(current)
             ? ((!unavailable(p) && overage(current) && !overage(p) && !crowded(p)) || higherApiPriority(p)) && (forceCap || !capped(p))
             : paid(p) && returnable(p) && (capOf(p) === undefined || (!capped(p) && !crowded(p))));
@@ -757,7 +767,25 @@ export class Accounts {
         if (moved) return moved;
       }
       if (current && fits(current) && standing(current) >= best) return withSpelling(current);
+      // Its own a borrowed copy whose host does not answer now (`hostUnreachable`): what it was lent ran out meanwhile,
+      // or the host could not lend again (`markBorrowUnavailable`), so it reads as not signing in, though the login on
+      // the host is as good as ever. With none able to run it, it waits for its host there, never moved to one that
+      // only signs in, its allowance spent (2026-12-11: a host away for 17 minutes left 21 sessions on an account
+      // whose week was used up, for the two days until its refill, while their own had half its five hours left).
+      if (current && fits(current) && best < 2 && this.healthOf(current.id).hostUnreachable === true) return withSpelling(current);
       if (fit.length > 0) among = fit.filter((p) => standing(p) === best);
+      // Of those that can run it, only one with room for it (`roomOn`); none has: another runtime's that has, else its
+      // own, when it signs in, waits for its refill there.
+      if (best === 2) {
+        const load = this.loadMap(key);
+        const roomy = among.filter((p) => this.roomOn(p, row.model, load));
+        if (roomy.length > 0) among = roomy;
+        else {
+          const moved = elsewhere(keptProfiles);
+          if (moved) return moved;
+          if (current && fits(current) && signsIn(this.healthOf(current.id))) return withSpelling(current);
+        }
+      }
       if (best === 2 && !row.profilePinned && !forceCap) {
         const usablePaid = among.filter((p) => !billedPerUse(p));
         if (usablePaid.length > 0 && usablePaid.every(capped)) {
@@ -905,7 +933,8 @@ export class Accounts {
     // enabled), all of its runtime's.
     const workspaceAll = config.profiles.filter((p) => p.runtimes.includes(runtime) && this.allows(key, p));
     const [all, keptProfiles] = this.poolFor(row, workspaceAll);
-    const candidates = all.filter((p) => p.id !== left && fitsModel(all, p, row.model) && !this.liveCheckOmitsModel(p, runtime, row.model) && this.can(p.id, row.model) && !this.toolsOutOf(p.id, runtime));
+    const load = this.loadMap(key);
+    const candidates = all.filter((p) => p.id !== left && fitsModel(all, p, row.model) && !this.liveCheckOmitsModel(p, runtime, row.model) && this.can(p.id, row.model) && !this.toolsOutOf(p.id, runtime) && this.roomOn(p, row.model, load));
     const active = this.activeMap(key);
     const activeOf = (p: Profile) => active.get(this.accountKey(p.id)) ?? 0;
     const capOf = (p: Profile) => (billedPerUse(p) ? undefined : this.accountMaxSessions(p.id));
@@ -1124,7 +1153,8 @@ export class Accounts {
     const now = this.deps.clock.currentTimeMillisUnsafe();
     const crowdedCapped = (p: Profile) => returningFromBilled && this.accountMaxSessions(p.id) !== undefined && urgency(this.healthFor(p.id, model).quota, now).crowded;
     const unreturnablePaid = (p: Profile) => returningFromBilled && !billedPerUse(p) && !canReturnToPaid(this.healthFor(p.id, model).quota, now);
-    const candidates = matching.filter((p) => !capped(p) && !crowdedCapped(p) && !unreturnablePaid(p));
+    const load = this.loadMap(key);
+    const candidates = matching.filter((p) => !capped(p) && !crowdedCapped(p) && !unreturnablePaid(p) && this.roomOn(p, model, load));
     if (candidates.length === 0) return null;
     const next = this.pick(candidates, model, true, key, excludeCapped);
     const target = targetOf(next);
@@ -1178,15 +1208,18 @@ export class Accounts {
     const same = this.others(row).filter((p) => signsIn(this.healthOf(p.id)));
     const across = this.acrossOthers(row).filter((p) => signsIn(this.healthOf(p.id)));
     const active = same.length > 0 || across.length > 0 ? this.activeMap(key) : null;
+    const load = same.length > 0 || across.length > 0 ? this.loadMap(key) : new Map<string, number>();
+    const roomy = (p: Profile) => this.roomOn(p, row.model, load);
     const capped = (p: Profile) =>
       active !== null && !billedPerUse(p) && isSessionCapped(p, this.accountMaxSessions(p.id), active.get(this.accountKey(p.id)) ?? 0);
     const sameCanNow = (p: Profile) =>
-      runtime !== null && !config.disabledRuntimes.includes(runtime) && this.can(p.id, row.model) && !this.toolsOutOf(p.id, runtime) && !capped(p);
+      runtime !== null && !config.disabledRuntimes.includes(runtime) && this.can(p.id, row.model) && !this.toolsOutOf(p.id, runtime) && !capped(p) && roomy(p);
     const acrossCanNow = (p: Profile) =>
       runtime !== null &&
       this.can(p.id, row.model) &&
       p.runtimes.some((r) => r !== runtime && !config.disabledRuntimes.includes(r) && !this.toolsOutOf(p.id, r) && !this.liveCheckOmitsModel(p, r, row.model)) &&
-      !capped(p);
+      !capped(p) &&
+      roomy(p);
     return Math.min(
       own,
       ...same.map((p) => (sameCanNow(p) ? now : this.refillOf(p.id, row.model, now))),

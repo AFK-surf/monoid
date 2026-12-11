@@ -547,6 +547,34 @@ test "completed front RPC replies release 100 sockets without a final read" {
   debug_assert(f.control == 10L,"the front connection remains open")
 }
 
+test "pooled outbound front RPCs reclaim sockets without reading EOF" {
+  let plane = stream_test_plane("/tmp","peer",true)
+  let f = plane.front.unwrap_or(FrontLink::new("/tmp/front-test",1))
+  f.control = 10L
+  let conn = 7L
+  let sid1 = 101L
+  let s1 = Sock::{handle:sid1,conn:conn,chunks:[],head:Bytes::new(0),left:0,over:true,end_flushed:true,eof_delivered:false,failed:"",reading:false,waiting:0L}
+  f.socks.set(sid1,s1)
+  let q1 = exchange_for("peer","w1",Bytes::new(0),None,None,None,conn,Read,1000L)
+  q1.pooled = true
+  q1.stream = sid1
+  q1.frame.head = Some(base_codec::json_obj([]))
+  plane.pool_release_outbound(q1, 100L)
+  debug_assert(!f.socks.contains(sid1) && !f.draining.contains(sid1),"flushed pooled outbound socket reclaimed at once")
+  let sid2 = 102L
+  let s2 = Sock::{handle:sid2,conn:conn,chunks:[],head:Bytes::new(0),left:0,over:true,end_flushed:false,eof_delivered:false,failed:"",reading:false,waiting:0L}
+  f.socks.set(sid2,s2)
+  let q2 = exchange_for("peer","w1",Bytes::new(0),None,None,None,conn,Read,1000L)
+  q2.pooled = true
+  q2.stream = sid2
+  q2.frame.head = Some(base_codec::json_obj([]))
+  plane.pool_release_outbound(q2, 100L)
+  debug_assert(f.socks.contains(sid2) && f.draining.contains(sid2),"unflushed socket waits for LinkFinish before close")
+  f.calls.set(-99L, LinkFinish(sid2, -50L))
+  let _ = plane.front_completed(host_shim::ShellDone::{id:-99L,error:"",json:"{}",bytes:None})
+  debug_assert(!f.socks.contains(sid2) && !f.draining.contains(sid2),"socket reclaimed once LinkFinish completes")
+}
+
 test "a front dial cancellation leaves the bound mesh endpoint up" {
   let plane = stream_test_plane("/tmp","peer",true)
   let f = plane.front.unwrap_or(FrontLink::new("/tmp/front-test",1))

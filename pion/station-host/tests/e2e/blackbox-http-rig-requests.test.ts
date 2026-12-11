@@ -773,17 +773,28 @@ const ledChild = laneA(async () => {
     const grantFor = (rig: any, station: string) => grantOf(pat.app.key, { v: 1, sub: "pat", ws: "w1", rig: w.b.id, station, session: rig.session, chat: rig.chat, request: rig.request, title: rig.title, by: rig.by, timeout: rig.timeout, at: secs(), exp: secs() + rig.timeout.seconds });
     const decide = (rid: string, op: unknown) => ask(patDoor, "POST", `/rigs/requests/${rid}/decide`, op);
 
+    // (a card that never came says where its words went: every rig card here, the parent's threads, what it was told)
+    const whereCards = (asked: { text: string }) => {
+      const db = new DatabaseSync(join(w.a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+      try {
+        const cards = db.prepare("SELECT e.thread, e.n, e.author, json_extract(e.card, '$.rig.request') AS request FROM entries e WHERE e.card LIKE '%\"rig\"%' ORDER BY e.thread, e.n").all();
+        const threads = db.prepare("SELECT ts.thread, ts.left_at, t.surface, (SELECT MAX(d.rowid) FROM deliveries d WHERE d.session = ts.session AND d.thread = ts.thread) AS last_delivery FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?").all(parent);
+        return `asked: ${asked.text}\nrig cards: ${JSON.stringify(cards)}\nparent's threads (card asked in ${tid}): ${JSON.stringify(threads)}`;
+      } finally { db.close(); }
+    };
     // 1. A child on this station, asked for by its parent: the card on the parent's chat, the grant the child's.
     const sameAsk = await tool("station_use", { station: "build-box", reason: "build child", chat: "same-kid" });
+    assert.equal(sameAsk.error, null, JSON.stringify(sameAsk.raw));
     assert.match(sameAsk.text, /^Your request rq_[0-9a-f]+ for child chat “Same Kid” \(chat:[^)]+\) to use build-box waits for its owner pat@example\.com to approve it on the card in your chat\./);
-    const sameCard = (await given("the card of sameCard", async () => (await cardsOf()).find((c) => c.title === "Same Kid") ?? null, w.live.a!.err))!;
+    const sameCard = (await given("the card of sameCard", async () => (await cardsOf()).find((c) => c.title === "Same Kid") ?? null, async () => `${whereCards(sameAsk)}\n${await w.live.a!.err()}`))!;
     assert.notEqual(sameCard.session, parent, "the grant is the child's");
     assert.deepEqual([sameCard.station, sameCard.targetStation], [w.a.id, undefined]);
     const sameOk = await decide(sameCard.request, { allow: true, signed: grantFor(sameCard, w.a.id), chain: pat.entries });
     assert.deepEqual([sameOk.status, sameOk.json?.request?.status, sameOk.json?.request?.delivered], [200, "granted", true], sameOk.text);
     // (the parent's own grant beside it)
     const ownAsk = await tool("station_use", { station: "build-box", reason: "parent own" });
-    const ownCard = (await given("the card of ownCard", async () => (await cardsOf()).find((c) => c.session === parent) ?? null, w.live.a!.err))!;
+    assert.equal(ownAsk.error, null, JSON.stringify(ownAsk.raw));
+    const ownCard = (await given("the card of ownCard", async () => (await cardsOf()).find((c) => c.session === parent) ?? null, async () => `${whereCards(ownAsk)}\n${await w.live.a!.err()}`))!;
     assert.match(ownAsk.text, new RegExp(ownCard.request));
     assert.equal((await decide(ownCard.request, { allow: true, signed: grantFor(ownCard, w.a.id), chain: pat.entries })).json?.request?.delivered, true);
 
@@ -797,8 +808,9 @@ const ledChild = laneA(async () => {
     //    update; the rig away, the grant waits (undelivered, not ended by what the rig says as it comes back) and is
     //    brought through the child's station once the rig is back.
     const farAsk = await tool("station_use", { station: "build-box", reason: "remote child build", chat: farLink });
+    assert.equal(farAsk.error, null, JSON.stringify(farAsk.raw));
     assert.match(farAsk.text, /for child chat “Far Kid” \(chat:[^)]+\) to use build-box waits for its owner/);
-    const farCard = (await given("the card of farCard", async () => (await cardsOf()).find((c) => c.title === "Far Kid") ?? null, w.live.a!.err))!;
+    const farCard = (await given("the card of farCard", async () => (await cardsOf()).find((c) => c.title === "Far Kid") ?? null, async () => `${whereCards(farAsk)}\n${await w.live.a!.err()}`))!;
     assert.deepEqual([farCard.station, farCard.targetStation], [w.c!.id, w.c!.id]);
     const oldApp = await decide(farCard.request, { allow: true, signed: grantFor(farCard, w.a.id), chain: pat.entries });
     assert.equal(oldApp.status, 422, oldApp.text);

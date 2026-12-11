@@ -552,7 +552,7 @@ fn ClientCore::archive_local_chat(self : ClientCore, id : Int64, params : base_c
         Some((session, thread)) => {
           let target = j_set_field(j_set_field(params, "session", base_codec::json_str(session)), "thread", base_codec::json_int(thread))
           return match ops_request("chat.archive", target) {
-            OpResult::Ok(req) => Some(self.call_overlay_op(id, "chat.archive", "chat.archive", target, req, st, session))
+            OpResult::Ok(req) => Some(self.call_overlay_op(id, "chat.archive", req, st, session))
             OpResult::Invalid(msg) => Some(Some(protocol::CoreEvent::Err(id, invalid_params(msg))))
             OpResult::Unknown => Some(Some(protocol::CoreEvent::Err(id, invalid_params("unknown op: chat.archive"))))
           }

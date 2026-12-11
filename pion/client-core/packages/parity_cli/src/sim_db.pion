@@ -46,6 +46,8 @@ pub struct ParitySimDb {
   pub moved_rows : Map[String, (String, Option[Int], Option[Int], Option[Int64], Int)]
   pub ran : Array[String]
   pub mut writes : Int
+  /// Each write counted in `writes`, its statement and its parameters, in order (`core.sqlWritten`).
+  pub written : Array[base_codec::Json]
 }
 
 pub fn ParitySimDb::new(rt : effect::Runtime) -> ParitySimDb {
@@ -84,6 +86,7 @@ pub fn ParitySimDb::new(rt : effect::Runtime) -> ParitySimDb {
     moved_rows: Map::new(),
     ran: [],
     writes: 0,
+    written: [],
   }
   holder.push(db)
   db
@@ -216,11 +219,13 @@ fn ParitySimDb::answer(self : ParitySimDb, op : String, args : base_codec::Json)
   if op == "sql.exec" {
     if is_write_stmt(stmt) {
       self.writes += 1
+      self.written.push(base_codec::json_obj([("sql", base_codec::json_str(stmt)), ("params", base_codec::json_arr(p))]))
     }
     return shell::AskResult::Ok(base_codec::json_null())
   }
   if op == "sql.run" || is_write_stmt(stmt) {
     self.writes += 1
+    self.written.push(base_codec::json_obj([("sql", base_codec::json_str(stmt)), ("params", base_codec::json_arr(p))]))
   }
   let rows : Array[base_codec::Json] = []
   let mut changed = 0

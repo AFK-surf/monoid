@@ -968,10 +968,12 @@ pub fn web_sessions_owner_left(who : String) -> Unit {
   for id in mine {
     web_forget(id)
   }
-  // (its side tabs, of every chat, shown or not: gone, nothing of them kept)
+  // (its side tabs, of every chat, shown or not: gone, nothing of them kept; and those held while their chat's owner
+  // was not known (sfdesk's web_side_key_of: by no account, a side chat's alone), which no account is left to tell
+  // apart from its own)
   let prefix = who + "\u{1}"
   for k in web_side_held.keys() {
-    if k.starts_with(prefix) {
+    if k.starts_with(prefix) || k.starts_with("\u{1}") {
       web_side_put(k, [], "")
     }
   }

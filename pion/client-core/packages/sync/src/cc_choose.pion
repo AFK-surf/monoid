@@ -717,10 +717,9 @@ fn ClientCore::choose_rows(self : ClientCore, rows : Array[base_codec::Json]) ->
 /// `#online`: the scope's stations up now and whether it has any (`Ok`), or why it has none to say (`Err(None)`: not
 /// known yet; `Err(Some(why))`).
 fn ClientCore::choose_online(self : ClientCore, scope_ws : String) -> Result[(Array[base_codec::Json], Bool), Option[String]] {
-  let topic = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(scope_ws))] }
-  match self.answer_stations_topic(0L, topic, self.choose_host()) {
+  match self.choose_stations_answer(scope_ws) {
     Some(protocol::CoreEvent::Value(_, v, _)) => {
-      let all = self.choose_rows(present::cj_arr_of(v))
+      let all = present::cj_arr_of(v)
       let up : Array[base_codec::Json] = []
       for i in 0..<all.length() {
         if present::cj_true(all[i], "online") {
@@ -736,9 +735,8 @@ fn ClientCore::choose_online(self : ClientCore, scope_ws : String) -> Result[(Ar
 
 /// `#listed`: the scope's stations as listed, up or not.
 fn ClientCore::choose_listed(self : ClientCore, scope_ws : String) -> Array[base_codec::Json] {
-  let topic = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(scope_ws))] }
-  match self.answer_stations_topic(0L, topic, self.choose_host()) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => self.choose_rows(present::cj_arr_of(v))
+  match self.choose_stations_answer(scope_ws) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => present::cj_arr_of(v)
     _ => []
   }
 }

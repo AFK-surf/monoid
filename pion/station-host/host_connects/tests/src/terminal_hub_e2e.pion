@@ -185,6 +185,41 @@ fn HubStream::pump_until(self : HubStream, w : World, timeout_ms : Int, keep_out
   matched
 }
 
+// A view's stream ended as the hub ends one: its end read, every frame before it whole (none cut short or unreadable).
+fn hub_stream_ended_whole(st : HubStream) -> Bool {
+  st.eof && !st.frame_err && st.wire == ""
+}
+
+// What `hub_stream_ended_whole` takes for an end: a whole frame then the end, never a frame cut short by it.
+fn test_terminal_hub_stream_end_whole_or_cut(w : World) -> Result[Unit, String] {
+  let ends = fn(tail : String) -> Result[Bool, String] {
+    let (a, b) = match host_runtime::socketpair(true) {
+      Ok(p) => p
+      Err(e) => return Err("socketpair failed: " + e)
+    }
+    let whole = host_connects::encode_terminal_frame(host_connects::TERM_KIND_OUT, "0000:line\r\n")
+    let _ = tcp_write(w, a, "{\"opened\":true}\n" + whole + tail)
+    tcp_close(w, a)
+    let _ = tcp_set_nonblock(w, b, true)
+    let st = HubStream::new(b)
+    let _ = st.pump_until(w, 10000, 0, fn() -> Bool { false })
+    tcp_close(w, b)
+    if !st.eof || st.frames != 1 { return Err("stream not read to its end: " + st.diag()) }
+    Ok(hub_stream_ended_whole(st))
+  }
+  let second = host_connects::encode_terminal_frame(host_connects::TERM_KIND_OUT, "0001:line\r\n")
+  match ends("") {
+    Ok(true) => ()
+    Ok(false) => return Err("a whole frame then the end was not taken as an end")
+    Err(e) => return Err(e)
+  }
+  match ends(second.slice(0, 7)) {
+    Ok(false) => Ok(())
+    Ok(true) => Err("a frame cut short by the end (7 bytes of it) was taken as an end")
+    Err(e) => Err(e)
+  }
+}
+
 fn HubStream::wait_out(self : HubStream, w : World, needle : String, timeout_ms : Int) -> Bool {
   let keep = if needle.length() + 256 > 512 { needle.length() + 256 } else { 512 }
   let ok = self.pump_until(w, timeout_ms, keep, fn() -> Bool { self.out_buf.index_of(needle) >= 0 })

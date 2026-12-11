@@ -157,7 +157,7 @@ fn check_listing(item : Item, mode : String, hosts : Array[String]) -> Result[Un
 }
 
 fn insert_request(tx : sql_db::Db, ws : String, session : String, vault_id : String,
-  item : Item, q : UseRequest, box : String, now : Int64, cross : Option[(String, String, String)] = None, run_on : Option[(String, String)] = None, mine : Bool = false) -> Result[Unit, GrantError] {
+  item : Item, q : UseRequest, box : String, now : Int64, cross : Option[(String, String, String)] = None, run_on : Option[(String, String)] = None, mine : Bool = false, mine_ask : Bool = false) -> Result[Unit, GrantError] {
   let hosts = if q.hosts.length() == 0 && (q.mode == "proxy" || q.mode == "browser") {
     arr(item.listing, "hosts")
   } else { q.hosts }
@@ -191,6 +191,7 @@ fn insert_request(tx : sql_db::Db, ws : String, session : String, vault_id : Str
     _ => ()
   }
   if mine { fields.push(("mine", base_codec::json_bool(true))) }
+  if mine_ask { fields.push(("mineAsk", base_codec::json_bool(true))) }
   let sql = "INSERT INTO vault_requests(ws,id,session,status,body) SELECT ?1,?2,?3,'pending',?4 " +
   "WHERE NOT EXISTS (SELECT 1 FROM vault_grants WHERE ws=?1 AND id=?2) ON CONFLICT(ws,id) DO NOTHING"
   let body = base_codec::json_stringify(base_codec::json_obj(fields))

@@ -113,7 +113,7 @@ fn ClientCore::station_mine(self : ClientCore, ws : String, id : String) -> Bool
 
 /// `betaOf`: whether the account that reaches the workspace is in the beta (its `/v1/me`'s `user.beta`).
 fn ClientCore::station_in_beta(self : ClientCore) -> Bool {
-  match account_doc_json(self.db, "me") {
+  match self.me_doc() {
     Some(me) => present::cj_true(present::cj_at(me, "user"), "beta")
     None => false
   }

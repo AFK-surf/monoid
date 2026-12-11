@@ -28,7 +28,7 @@ pub fn language_from_prefs(prefs : Option[codec::Json]) -> Unit {
 }
 
 ///|
-/// Experimental switches on this device (实验性功能: `board`, `selectionIntent`, `cmdQuote`, `plugins`), told their signals as the
+/// Experimental switches on this device (实验性功能: `board`, `cmdQuote`, `plugins`), told their signals as the
 /// kept choices change and as the app's tree is made, before any page of nodes; turning `board` off puts away any
 /// active board state and returns Home to the ordinary chat list.
 pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
@@ -41,11 +41,6 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
       board_transient_reset()
       (board_listed.v)()
     }
-  }
-  let si = settings::feature_from(prefs, "selectionIntent")
-  if si != selection_intent_told.v {
-    selection_intent_told.v = si
-    selection_intent_feature.set(si)
   }
   let cq = settings::feature_from(prefs, "cmdQuote")
   if cq != cmd_quote_told.v {
@@ -73,9 +68,6 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
 ///|
 /// The experimental switches last told from `prefs`: none on as a run begins.
 // moved to 00_init_order.pion: board_told
-
-///|
-// moved to 00_init_order.pion: selection_intent_told
 
 ///|
 // moved to 00_init_order.pion: cmd_quote_told
@@ -736,7 +728,6 @@ fn app_frame_reset() -> Unit {
   told_list_query_pref.v = Option::None
   board_told.v = false
   test_channel_told.v = Option::None
-  selection_intent_told.v = false
   cmd_quote_told.v = false
   rate_overlay_told.v = false
   plugins_told.v = false
@@ -785,6 +776,41 @@ pub fn in_front_of(wid : Int) -> Bool {
   } else {
     ui::window_visible_of(wid)
   }
+}
+
+///|
+/// The workspaces kept on the rail on this device (prefs' workspacePinned), each pressed there to switch to it at once,
+/// in the order of the list (workspace_in_view's); the rest are chosen from the list. A membership gone is passed over.
+pub fn workspaces_pinned(src : Source) -> Array[Workspace] {
+  let ids = collections::arr_map(settings::items(src.topic("prefs", collections::ordered_map_new()).get().value, "workspacePinned"), fn(j) {
+    match j {
+      codec::Json::String(id) => id
+      _ => ""
+    }
+  })
+  guard !ids.is_empty() else { return [] }
+  collections::arr_filter(workspace_in_view(src).1, fn(w) { ids.contains(w.id) })
+}
+
+///|
+/// Whether workspace `id` is kept on the rail on this device (workspaces_pinned).
+pub fn workspace_pinned(src : Source, id : String) -> Bool {
+  collections::arr_iter(settings::items(src.topic("prefs", collections::ordered_map_new()).get().value, "workspacePinned")).any(fn(j) { j is codec::Json::String(x) && x == id })
+}
+
+///|
+/// Workspace `id` kept on the rail on this device (`on`), or taken off it, the others kept as they were (an account's
+/// not answered yet among them); told to `done` whether it was kept.
+pub fn pin_workspace_told(src : Source, id : String, on : Bool, done : (Bool) -> Unit) -> Unit {
+  let next : Array[String] = []
+  for entry in settings::items(src.topic("prefs", collections::ordered_map_new()).get().value, "workspacePinned") {
+    if entry is codec::Json::String(key) && key != id && !next.contains(key) { next.push(key) }
+  }
+  if on { next.push(id) }
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("workspacePinned", codec::Json::Array(collections::arr_map(next, fn(w) { codec::Json::String(w) })))])), fn(result) {
+    if result is Err(e) { toast_later(sf::t("android-chat.save.failed", args=[("error", error_words(e))])) }
+    done(result is Ok(_))
+  })
 }
 
 ///|

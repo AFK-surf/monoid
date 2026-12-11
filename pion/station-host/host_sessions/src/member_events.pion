@@ -713,11 +713,14 @@ fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
   self.clients.clear()
   self.local_clients.clear()
   let fields : Array[(String,base_codec::Json)] = [("pid",base_codec::json_int(host_shim::pid())),("at",base_codec::json_int64(now)),("log",self.log.kept_json()),("local_listened",base_codec::json_bool(self.local_listened))]
+  // (but what overviews the process before had told, the next takes as told as of now: none, so it tells every
+  // device its overview whole, never holding one back as the same as before the overviews this host told since)
   for k in self.handed.keys() {
+    if k == "overviews" || k == "overviewSeqs" { continue }
     let v = self.handed[k]
     fields.push((k,v))
   }
-  if !self.handed.contains("overviews") { fields.push(("overviews",base_codec::json_arr([]))) }
+  fields.push(("overviews",base_codec::json_arr([])))
   if !self.handed.contains("last") { fields.push(("last",base_codec::json_null())) }
   match self.shared.told {
     Some(told) => fields.push(("shared", encode_handed_shared(told, now + host_http::EVENTS_KEPT_MS)))

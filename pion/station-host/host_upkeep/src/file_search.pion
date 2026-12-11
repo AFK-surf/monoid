@@ -133,7 +133,9 @@ fn walk_files(
   stop : host_runtime::CancelToken,
   enough_named : Option[Int] = None,
   kept : Option[(String) -> Bool] = None,
+  stat_of : Option[(String) -> Stat] = None,
 ) -> WalkFilesResult {
+  let stat_at = fn(p : String) -> Stat { match stat_of { Some(f) => f(p); None => stat(p) } }
   let deadline = now() + ms
   let paths : Array[String] = []
   if ms < 0L || now() >= deadline || host_runtime::cancelled(stop) {
@@ -146,7 +148,7 @@ fn walk_files(
       clean_top = clean_top.slice(0, clean_top.length() - 1)
     }
     let target = real(clean_top).unwrap_or(clean_top)
-    let st = stat(target)
+    let st = stat_at(target)
     if st.kind == 1 && !is_protected_path(clean_top, skip) && !is_protected_path(target, skip) {
       queue.push(WalkQueueItem::{ dir: clean_top, dev: st.dev, depth: 0 })
     }
@@ -196,8 +198,7 @@ fn walk_files(
       if entry.starts_with(".") { continue }
       let path = item.dir + "/" + entry
       if is_protected_path(path, skip) { continue }
-      let st = stat(path)
-      if st.dev != item.dev { continue }
+      let st = stat_at(path)
       let lower_name = station_common::ascii_lower(entry)
       if st.kind == 1 {
         if contains_all_words(lower_name, words) {
@@ -205,6 +206,9 @@ fn walk_files(
           note_named(path, entry, child_depth)
         }
         if SEARCH_SKIPPED_DIRS.contains(entry) || entry.ends_with(".app") { continue }
+        // (another filesystem is not walked into, but what is in this directory is told whatever its device: on
+        // overlayfs a file made in a new directory says another device than the directory, walk.ts `walkBounded`)
+        if st.dev != item.dev { continue }
         if stop_depth >= 0 && child_depth >= stop_depth {
           stopped_early = true
           continue

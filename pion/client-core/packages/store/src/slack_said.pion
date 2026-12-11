@@ -103,10 +103,26 @@ pub fn slack_id(user : String) -> String {
   }
 }
 
-fn ss_has_table(db : sql::Sql, name : String) -> Bool {
+fn ss_probe_table(db : sql::Sql, name : String) -> Option[Bool] {
   match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", params=[ss_str(name)]) {
-    sql::SqlResult::Ok(rows) => rows.length() > 0
-    sql::SqlResult::Err(_) => false
+    sql::SqlResult::Ok(rows) => Some(rows.length() > 0)
+    sql::SqlResult::Err(_) => None
+  }
+}
+
+// `"slack_said"` and `"slack_who"` may be cached as `false` in `db.verified_tables`;
+// callers must read `.get(...)` rather than `.contains(...)`.
+fn ss_has_table(db : sql::Sql, name : String) -> Bool {
+  match db.verified_tables.get(name) {
+    Some(v) => return v
+    None => ()
+  }
+  match ss_probe_table(db, name) {
+    Some(exists) => {
+      db.verified_tables.set(name, exists)
+      exists
+    }
+    None => false
   }
 }
 
@@ -198,7 +214,17 @@ fn ss_mark_bot_backfill_done(b : sql::Burst, has_meta : Bool) -> sql::SqlResult[
 /// atomically adds `bot` and records a resumable background backfill cursor in `meta` (returning `false`), so cold open
 /// never scans or parses the full `transcript` table.
 pub fn ensure_slack_said(db : sql::Sql) -> sql::SqlResult[Bool] {
-  let had = has_slack_said(db)
+  match ensure_slack_said_inner(db) {
+    sql::SqlResult::Ok(v) => {
+      db.verified_tables.set("slack_said", true)
+      sql::SqlResult::Ok(v)
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn ensure_slack_said_inner(db : sql::Sql) -> sql::SqlResult[Bool] {
+  let had = ss_probe_table(db, "slack_said").unwrap_or(false)
   let (has_refused, has_identity, has_bot) = if had { ss_slack_said_cols(db) } else { (false, false, false) }
   if had && has_refused && has_identity && has_bot {
     ss_ensure_at_index(db)
@@ -281,13 +307,17 @@ pub fn ensure_slack_said(db : sql::Sql) -> sql::SqlResult[Bool] {
 
 /// `ensureSlackWho`: made where missing (with `slack_said_user`); whether it was made now, to be filled of `slack_said`.
 pub fn ensure_slack_who(db : sql::Sql) -> sql::SqlResult[Bool] {
-  let had = has_slack_who(db)
+  let had = ss_probe_table(db, "slack_who").unwrap_or(false)
   if had && ss_has_index(db, "slack_said_user") {
+    db.verified_tables.set("slack_who", true)
     return sql::SqlResult::Ok(false)
   }
   match db.exec(SLACK_WHO_DDL) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(!had)
+    sql::SqlResult::Ok(_) => {
+      db.verified_tables.set("slack_who", true)
+      sql::SqlResult::Ok(!had)
+    }
   }
 }
 
@@ -296,11 +326,18 @@ pub fn ensure_slack_who(db : sql::Sql) -> sql::SqlResult[Bool] {
 pub fn open_slack(db : sql::Sql, read : Option[(Int, base_codec::Json) -> SlackRead]) -> SlackTables {
   let said = match ensure_slack_said(db) {
     sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => return SlackTables::{ said: false, who: false }
+    sql::SqlResult::Err(_) => {
+      db.verified_tables.set("slack_said", false)
+      db.verified_tables.set("slack_who", false)
+      return SlackTables::{ said: false, who: false }
+    }
   }
   let (who_made, who) = match ensure_slack_who(db) {
     sql::SqlResult::Ok(v) => (true, v)
-    sql::SqlResult::Err(_) => (false, false)
+    sql::SqlResult::Err(_) => {
+      db.verified_tables.set("slack_who", false)
+      (false, false)
+    }
   }
   if said {
     match read {

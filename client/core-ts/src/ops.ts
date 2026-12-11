@@ -96,6 +96,7 @@ export const PARAMS: Record<string, string> = {
   "move.stop": "",
   "station.restart": "",
   "station.switchToMonoid": "",
+  "station.interrupted": "",
   "station.resumeInterrupted": "keys?:strings",
   "station.dismissInterrupted": "keys?:strings",
   "context.setAfresh": "afreshWhenCold?:boolean afreshAbove?:number agyColdAfterHour?:boolean",
@@ -114,7 +115,6 @@ export const PARAMS: Record<string, string> = {
   "chat.mute": "muted:boolean thread:number",
   "chat.rename": "session?:string title?:string thread?:number",
   "chat.regenerateTitle": "thread:number",
-  "chat.selectionIntent": "thread:number selection:string messageTs?:string author?:string model?:string runtime?:string",
   "chat.pin": "pinned?:boolean session:string",
   "chat.relayPlaces": "thread:number",
   "chat.relay": "thread:number connect?:string channel?:string link?:string note?:string join?:boolean",
@@ -575,6 +575,11 @@ function stationOp(name: string, params: unknown): Request | null {
     // Switch a legacy still.fail station's cloud origin to monoid (`app.monoid.build`), managers only.
     case "station.switchToMonoid":
       return op("POST", () => "/station/cloud-origin", { origin: "https://app.monoid.build" }, OVERVIEW);
+    // All those a non-update restart cut off in the viewer's workspace, as their card reads them while open (its
+    // station's routes/hub.ts GET /interrupted: `{ count, items }`, the overview saying the first 20); a station from
+    // before answers `no route`, its card keeping to the overview's.
+    case "station.interrupted":
+      return op("GET", () => "/interrupted", null, NONE);
     case "station.resumeInterrupted":
       return op("POST", () => "/sessions/resume-interrupted", p.has("keys") ? p.pick(["keys"]) : null, OVERVIEW);
     case "station.dismissInterrupted":
@@ -650,10 +655,6 @@ function stationOp(name: string, params: unknown): Request | null {
     case "chat.regenerateTitle": {
       const thread = p.u64("thread");
       return op("POST", () => `/threads/${thread}/regenerate-title`, null, { kind: "thread", archived: false });
-    }
-    case "chat.selectionIntent": {
-      const thread = p.u64("thread");
-      return op("POST", () => `/threads/${thread}/selection-intent`, p.pick(["selection", "messageTs", "author", "model", "runtime"]), NONE);
     }
     case "chat.pin":
       return op(p.bool("pinned") ? "PUT" : "DELETE", () => `/sessions/${p.at("session")}/pin`, null, session("session"));

@@ -1,7 +1,7 @@
 {
  "track": "Main-Drift-11300-11267-11349-11314",
- "scope": "station/test/{comma-auto-mcp,hub-stream-content-length,person-presence-fork,vault-mine,vault-mine-own,vault-mine-authors-bounded}.test.ts",
- "total": 6,
+ "scope": "station/test/{comma-auto-mcp,hub-stream-content-length,person-presence-fork,vault-mine,vault-mine-own,vault-mine-authors-bounded,cut-off-last}.test.ts",
+ "total": 7,
  "entries": [
   {
    "ts_file": "station/test/comma-auto-mcp.test.ts",
@@ -132,7 +132,11 @@
     },
     {
      "file": "pion/station-host/host_vault/src/vault_mine_test.pion",
-     "test": "parity(vault-mine): a reused grant is itself a source once the first chat is archived"
+     "test": "parity(vault-mine): the station keeps its shared grant when the chats that used it are archived, and its chats' own end with them"
+    },
+    {
+     "file": "pion/station-host/host_vault/src/vault_mine_test.pion",
+     "test": "parity(vault-mine): approved for 7 days: idle, each use keeps it another timeout; never past 30 days from its approval; fixed ends at its end"
     },
     {
      "file": "pion/station-host/host_vault/src/vault_mine_test.pion",
@@ -289,6 +293,19 @@
    "bugs_fixed": [],
    "missing_assertions": [],
    "notes": "station_store::agent_writers_of on the station's own store: other sessions' agents in messages and letters (no notice, person or other chat), at most as asked, none for a session in more chats; AGENT_WRITER_NEXT_SQL a primary-key seek, AGENT_THREADS_SQL by thread_sessions_session, its seeks counted (sql_db query observer) the same for 30 and 2 030 messages and at most most + 2 past most; triggers keep it through added, changed, moved and deleted rows; an older store answers none until copied in steps, a write meanwhile kept. The statement identity with agent-writers.ts is the Node test reading agent_writers.pion."
+  },
+  {
+   "ts_file": "station/test/cut-off-last.test.ts",
+   "status": "ported_new",
+   "pion_tests": [
+    {
+     "file": "pion/station-host/host_sessions/src/cut_off_kept_test.pion",
+     "test": "cut_off_kept: offered after a second restart until let be, again for a later cut off, with what it was doing"
+    }
+   ],
+   "bugs_fixed": [],
+   "missing_assertions": [],
+   "notes": "store.ts CUT_OFF_LAST and host_sessions cut_off_kept.pion the same text: the cut-off session's own agent's last words by the time it was cut off (whitespace folded), never another agent's of the chat they share (s-other), nor what it said after."
   }
  ]
 }

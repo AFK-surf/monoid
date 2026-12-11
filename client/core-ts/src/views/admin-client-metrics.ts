@@ -143,14 +143,15 @@ export function clientMetrics(value: unknown, range: unknown, offsetMin: number)
     },
     local: {
       charts: [
-        chart("uiP95", ["first_page", "chat_open"], latency),
+        chart("uiP95", ["first_page", "chat_open", "interaction"], latency),
         chart("sendP95", ["chat_send"], latency),
         chart("hangTrend", ["hang_windows"], count),
       ],
       tables: [
-        distribution("uiDistribution", ["first_page", "chat_open", "chat_send"], latency),
+        distribution("uiDistribution", ["first_page", "chat_open", "chat_send", "interaction"], latency),
         stats("hangDetails", ["hang_windows", "stalls", "hangs", "moved_over_8", "gpu_dropped", "max_ms", "gpu_max_ms", "hang_clock_outliers"]),
         stats("barDetails", ["bar_slow", "bar_failed", "bar_cut"]),
+        stats("interactionDetails", ["interaction_cut", "interaction_cancelled"]),
         stats("sendDetails", ["send_live", "send_failed", "send_timeout", "send_superseded"]),
         breakdown("platform"), breakdown("version"), breakdown("error_source"),
       ],

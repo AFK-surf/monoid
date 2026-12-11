@@ -561,6 +561,8 @@ pub fn left(route : Route) -> Unit {
     }
     .KeptFiles => {
       kept.chats.set(Option::None)
+      kept_sums_last.v = Option::None
+      kept.whole.set(Option::None)
       kept.drive.set(0.0)
       kept.loose.set([])
       kept.asked.set(kept.asked.get() + 1)
@@ -647,6 +649,8 @@ pub fn reset() -> Unit {
   policy_forms.clear()
   // what this device keeps, asked of a run's own core
   kept.chats.set(Option::None)
+  kept_sums_last.v = Option::None
+  kept.whole.set(Option::None)
   kept.drive.set(0.0)
   kept.loose.set([])
   kept.asked.set(0)

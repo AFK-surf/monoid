@@ -2,6 +2,18 @@
 // (matching station/mb/src/sql/sql.c without JSON serialization overhead).
 // Uses generation-validated private handle tables so Pion value copies cannot cause
 // use-after-free or double-free on `close` / `finalize`.
+//
+// A handle is looked up with no lock (`lookup_db`, `lookup_stmt`: every step, bind and column read); only what changes
+// a table takes `g_table_lock` (`stq_open`, `stq_close`, `stq_prepare`, `stq_finalize`, and `stq_table_use` reading its
+// counts). What makes that safe: a connection and its statements are used, finalized and closed only by the thread
+// holding them (sql_db's `Db`, which is not `Send` and crosses threads only by `move`), so no other thread writes the
+// slot of a live handle; and a slot's generation only grows (bumped as it is closed and again as it is taken), so a
+// handle closed by its holder, looked up again while another thread takes the slot, reads a generation not its own and
+// gets NULL, never the new pointer. The slots' fields are atomics, so those unlocked reads are no data race
+// (`station_sqlite_test.c` runs both races under TSan; `scripts/sqlite-table-lock.py` keeps the lock off the lookups).
+// At this layer a handle is a plain integer any thread can copy, so the one holder thread is the callers' to keep: the
+// test builds (`-DSTQ_OWNER_CHECK`, every build of `station_sqlite_test.c`) note the thread that opened or prepared each
+// slot and stop any other thread looking it up.
 
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE) && !defined(__APPLE__)
 #define _POSIX_C_SOURCE 200809L // clock_gettime under -std=c11
@@ -76,16 +88,49 @@ extern int sqlite3_column_bytes(sqlite3_stmt *stmt, int i);
 #define STQ_MAX_DBS   256u
 #define STQ_MAX_STMTS 4096u
 
+#ifdef STQ_OWNER_CHECK
+// (test builds: the thread holding a slot, and what is called where another one looks it up)
+#ifdef _WIN32
+typedef DWORD stq_tid_t;
+static stq_tid_t stq_tid(void) { return GetCurrentThreadId(); }
+static int stq_tid_same(stq_tid_t a, stq_tid_t b) { return a == b; }
+#else
+typedef pthread_t stq_tid_t;
+static stq_tid_t stq_tid(void) { return pthread_self(); }
+static int stq_tid_same(stq_tid_t a, stq_tid_t b) { return pthread_equal(a, b); }
+#endif
+static void stq_owner_abort(int64_t h) {
+    fprintf(stderr, "station_sqlite: handle %lld used off the thread holding it\n", (long long)h);
+    abort();
+}
+static void (*volatile g_owner_violation)(int64_t) = stq_owner_abort;
+void stq_test_on_owner_violation(void (*on)(int64_t)) { g_owner_violation = on != NULL ? on : stq_owner_abort; }
+// (the owner an atomic of its own, as the slot's other fields: a lookup off the owner thread reads it beside a holder
+// writing the slot, which would otherwise be a data race of the check itself)
+#define STQ_OWNER_FIELD stq_tid_t owner;
+#define STQ_OWNER_SET(slot) __atomic_store_n(&(slot).owner, stq_tid(), __ATOMIC_RELAXED)
+#define STQ_OWNER_CHECK_AT(slot, h) do { if (!stq_tid_same(__atomic_load_n(&(slot).owner, __ATOMIC_RELAXED), stq_tid())) g_owner_violation(h); } while (0)
+#else
+#define STQ_OWNER_FIELD
+#define STQ_OWNER_SET(slot) ((void)0)
+#define STQ_OWNER_CHECK_AT(slot, h) ((void)0)
+#endif
+
 typedef struct stq_db_slot {
-    sqlite3 *ptr;
-    uint32_t gen;
-    int32_t busy_timeout_ms;
+    sqlite3 *ptr; // atomic (relaxed), written under g_table_lock
+    uint32_t gen; // atomic (relaxed), written under g_table_lock
+    int32_t busy_timeout_ms; // atomic (relaxed), written under g_table_lock
+    STQ_OWNER_FIELD
 } stq_db_slot_t;
 
 typedef struct stq_stmt_slot {
-    sqlite3_stmt *ptr;
-    uint32_t gen;
+    sqlite3_stmt *ptr; // atomic (relaxed), written under g_table_lock
+    uint32_t gen; // atomic (relaxed), written under g_table_lock
+    STQ_OWNER_FIELD
 } stq_stmt_slot_t;
+
+#define STQ_LOAD(p) __atomic_load_n(&(p), __ATOMIC_RELAXED)
+#define STQ_STORE(p, v) __atomic_store_n(&(p), (v), __ATOMIC_RELAXED)
 
 // A budget armed on a connection (`stq_budget_arm`), as its progress handler reads it: on the connection's owner
 // thread alone, like the connection itself.
@@ -102,11 +147,15 @@ typedef struct stq_budget {
     int busy_held;
     int32_t busy_ms;
     int64_t busy_since_ns;
+    // The word that stops this connection (`stq_stop_on`): above 0, every statement and every wait for a lock is given
+    // up (`STQ_BY_STOP`), armed or not. Set by the owner thread; the word itself is written by any (`stq_word_store`).
+    const int64_t *stop;
 } stq_budget_t;
 
 #define STQ_BY_STEPS 1
 #define STQ_BY_MS    2
 #define STQ_BY_YIELD 3
+#define STQ_BY_STOP  4
 #define STQ_EVERY    1000
 #define STQ_DBSTATUS_CACHE_MISS 8
 
@@ -116,6 +165,8 @@ static stq_budget_t g_budgets[STQ_MAX_DBS];
 static const int64_t *volatile g_waiting = NULL;
 static stq_db_slot_t g_dbs[STQ_MAX_DBS];
 static stq_stmt_slot_t g_stmts[STQ_MAX_STMTS];
+// The slots taken now and the most ever taken at once (under g_table_lock): `stq_table_use`.
+static int64_t g_dbs_used = 0, g_dbs_peak = 0, g_stmts_used = 0, g_stmts_peak = 0;
 
 static int64_t encode_handle(uint32_t slot, uint32_t gen) {
     return ((int64_t)gen << 16) | (int64_t)(slot + 1u);
@@ -149,15 +200,15 @@ static sqlite3 *lookup_db(int64_t h, int32_t *out_busy_ms) {
     if (!decode_handle(h, STQ_MAX_DBS, &slot, &gen)) {
         return NULL;
     }
-    stq_lock(&g_table_lock);
-    sqlite3 *db = NULL;
-    if (g_dbs[slot].ptr != NULL && g_dbs[slot].gen == gen) {
-        db = g_dbs[slot].ptr;
-        if (out_busy_ms != NULL) {
-            *out_busy_ms = g_dbs[slot].busy_timeout_ms;
-        }
+    // (no lock: the file's head says why)
+    if (STQ_LOAD(g_dbs[slot].gen) != gen) {
+        return NULL;
     }
-    stq_unlock(&g_table_lock);
+    STQ_OWNER_CHECK_AT(g_dbs[slot], h);
+    sqlite3 *db = STQ_LOAD(g_dbs[slot].ptr);
+    if (db != NULL && out_busy_ms != NULL) {
+        *out_busy_ms = STQ_LOAD(g_dbs[slot].busy_timeout_ms);
+    }
     return db;
 }
 
@@ -166,13 +217,12 @@ static sqlite3_stmt *lookup_stmt(int64_t h) {
     if (!decode_handle(h, STQ_MAX_STMTS, &slot, &gen)) {
         return NULL;
     }
-    stq_lock(&g_table_lock);
-    sqlite3_stmt *stmt = NULL;
-    if (g_stmts[slot].ptr != NULL && g_stmts[slot].gen == gen) {
-        stmt = g_stmts[slot].ptr;
+    // (no lock: the file's head says why)
+    if (STQ_LOAD(g_stmts[slot].gen) != gen) {
+        return NULL;
     }
-    stq_unlock(&g_table_lock);
-    return stmt;
+    STQ_OWNER_CHECK_AT(g_stmts[slot], h);
+    return STQ_LOAD(g_stmts[slot].ptr);
 }
 
 static void *copy_bytes(const void *src, int n, int64_t *out_len) {
@@ -216,11 +266,17 @@ static int64_t now_ns(void) {
 #endif
 }
 
+static int stop_said(const stq_budget_t *b) {
+    return b->stop != NULL && __atomic_load_n(b->stop, __ATOMIC_ACQUIRE) > 0;
+}
+
 static int budget_look(void *arg) {
     stq_budget_t *b = (stq_budget_t *)arg;
     b->looks += 1;
     int32_t by = 0;
-    if (b->steps_most >= 0 && b->looks * b->every > b->steps_most) {
+    if (stop_said(b)) {
+        by = STQ_BY_STOP;
+    } else if (b->steps_most >= 0 && b->looks * b->every > b->steps_most) {
         by = STQ_BY_STEPS;
     } else if (b->deadline_ns >= 0 && now_ns() >= b->deadline_ns) {
         by = STQ_BY_MS;
@@ -245,6 +301,10 @@ static int budget_busy(void *arg, int count) {
     stq_budget_t *b = (stq_budget_t *)arg;
     int64_t now = now_ns();
     if (count == 0) b->busy_since_ns = now;
+    if (stop_said(b)) {
+        b->by = STQ_BY_STOP;
+        return 0;
+    }
     if (b->deadline_ns >= 0 && now >= b->deadline_ns) {
         b->by = STQ_BY_MS;
         return 0;
@@ -301,13 +361,31 @@ int32_t stq_budget_arm(int64_t db_h, int64_t steps, int64_t ms, int32_t give_way
         // (the connection's busy timeout as it is now, `PRAGMA busy_timeout` too, put back as the budget is let go of)
         int32_t own = 0;
         (void)lookup_db(db_h, &own);
-        sqlite3_progress_handler(db, 0, NULL, NULL);
-        b->busy_ms = query_busy_timeout_ms(db, (int)own);
-        sqlite3_progress_handler(db, (int)b->every, budget_look, b);
+        // (with a stop word its handler is `budget_busy` already, which `PRAGMA busy_timeout` reads as 0: kept as
+        // `stq_stop_on` read it)
+        if (b->stop == NULL) {
+            sqlite3_progress_handler(db, 0, NULL, NULL);
+            b->busy_ms = query_busy_timeout_ms(db, (int)own);
+            sqlite3_progress_handler(db, (int)b->every, budget_look, b);
+        }
         b->busy_held = 1;
         sqlite3_busy_handler(db, budget_busy, b);
     }
     return 0;
+}
+
+// A connection with a stop word and no budget armed: a budget of nothing but the word, looked at as an armed one's is
+// (`budget_look`, `budget_busy` waiting as the connection's own busy timeout would).
+static void stop_watch(sqlite3 *db, stq_budget_t *b) {
+    if (b->stop == NULL) {
+        return;
+    }
+    b->steps_most = -1;
+    b->deadline_ns = -1;
+    b->give_way = 0;
+    b->every = STQ_EVERY;
+    sqlite3_progress_handler(db, (int)b->every, budget_look, b);
+    sqlite3_busy_handler(db, budget_busy, b);
 }
 
 int32_t stq_budget_disarm(int64_t db_h) {
@@ -324,7 +402,41 @@ int32_t stq_budget_disarm(int64_t db_h) {
         b->busy_held = 0;
     }
     b->armed = 0;
+    stop_watch(db, b);
     return b->by;
+}
+
+int32_t stq_stop_on(int64_t db_h, const int64_t *word) {
+    sqlite3 *db = NULL;
+    stq_budget_t *b = budget_of(db_h, &db);
+    if (b == NULL) {
+        return STQ_SQLITE_MISUSE;
+    }
+    if (b->armed) {
+        return STQ_SQLITE_MISUSE;
+    }
+    sqlite3_progress_handler(db, 0, NULL, NULL);
+    if (b->stop == NULL) {
+        int32_t own = 0;
+        (void)lookup_db(db_h, &own);
+        b->busy_ms = query_busy_timeout_ms(db, (int)own);
+    }
+    b->stop = word;
+    b->looks = 0;
+    b->by = 0;
+    if (word == NULL) {
+        sqlite3_busy_timeout(db, (int)b->busy_ms);
+    }
+    stop_watch(db, b);
+    return 0;
+}
+
+void stq_word_store(int64_t *word, int64_t v) {
+    __atomic_store_n(word, v, __ATOMIC_RELEASE);
+}
+
+int64_t stq_word_load(const int64_t *word) {
+    return __atomic_load_n(word, __ATOMIC_ACQUIRE);
 }
 
 int32_t stq_budget_by(int64_t db_h) {
@@ -418,6 +530,7 @@ typedef struct stq_meter {
     int64_t r_steps[STQ_RECENT];
     int64_t r_us[STQ_RECENT];
     int32_t r_next;
+    int64_t noted; // statements counted on the slot ever (`stq_meter_noted`), a take or close leaving it be
 } stq_meter_t;
 
 static stq_meter_t *g_meters[STQ_MAX_DBS];
@@ -591,6 +704,7 @@ static void meter_count(stq_meter_t *m, int32_t id, int64_t steps, int64_t fulls
     m->r_steps[k] = steps;
     m->r_us[k] = us;
     m->r_next = k + 1 >= STQ_RECENT ? 0 : k + 1;
+    __atomic_store_n(&m->noted, m->noted + 1, __ATOMIC_RELEASE);
     stq_unlock(&m->lock);
 }
 
@@ -609,10 +723,8 @@ int64_t stq_meter_note(int64_t stmt_h, int64_t db_h, int32_t idx, int64_t us, in
     if (!decode_handle(stmt_h, STQ_MAX_STMTS, &ss, &sg) || !decode_handle(db_h, STQ_MAX_DBS, &ds, &dg)) {
         return -1;
     }
-    stq_lock(&g_table_lock);
-    sqlite3_stmt *stmt = g_stmts[ss].gen == sg ? g_stmts[ss].ptr : NULL;
-    sqlite3 *db = g_dbs[ds].gen == dg ? g_dbs[ds].ptr : NULL;
-    stq_unlock(&g_table_lock);
+    sqlite3_stmt *stmt = lookup_stmt(stmt_h);
+    sqlite3 *db = lookup_db(db_h, NULL);
     if (stmt == NULL || db == NULL) {
         return -1;
     }
@@ -834,21 +946,50 @@ void *stq_meter_take(int32_t take, int64_t *out_len) {
     return o.buf;
 }
 
+static void *meter_turn_of(int64_t db_h, int64_t since_us, int64_t last, int32_t most, int64_t *out_len);
+
 // The `most` fingerprints of the most steps among the statements on `db` that ended at or after `since_us`, each with
 // its calls, steps and µs summed: `{"top": [{fp, text, calls, steps, us}], "lost": bool}` (`lost`: older statements
 // of that time let go of).
 void *stq_meter_turn(int64_t db_h, int64_t since_us, int32_t most, int64_t *out_len) {
+    return meter_turn_of(db_h, since_us, -1, most, out_len);
+}
+
+// As `stq_meter_turn`, of `db`'s last `n` statements (`stq_meter_noted` now less as it was): `lost` where any of them
+// is no longer kept (more than STQ_RECENT, or the sums taken since some ran).
+void *stq_meter_last(int64_t db_h, int64_t n, int32_t most, int64_t *out_len) {
+    return meter_turn_of(db_h, 0, n < 0 ? 0 : n, most, out_len);
+}
+
+// How many statements were counted on `db`'s slot ever: what a caller reads before and after to name its own
+// (`stq_meter_last`). 0 for a slot nothing was counted on, -1 for no handle. Read with no lock.
+int64_t stq_meter_noted(int64_t db_h) {
+    int32_t slot = slot_of(db_h);
+    if (slot < 0) return -1;
+    stq_meter_t *m = __atomic_load_n(&g_meters[slot], __ATOMIC_ACQUIRE);
+    return m == NULL ? 0 : __atomic_load_n(&m->noted, __ATOMIC_ACQUIRE);
+}
+
+// The last statements' sums by fingerprint: those that ended at or after `since_us` (`last` -1), or the `last` ones.
+static void *meter_turn_of(int64_t db_h, int64_t since_us, int64_t last, int32_t most, int64_t *out_len) {
     stq_out_t o = {0};
     int32_t slot = slot_of(db_h);
     stq_meter_t *m = slot < 0 ? NULL : __atomic_load_n(&g_meters[slot], __ATOMIC_ACQUIRE);
     stq_merged_t mg = {0};
-    int seen = 0, held = 0;
+    int seen = 0, held = 0, missing = 0;
     if (m != NULL) {
         stq_lock(&m->lock);
-        for (int k = 0; k < STQ_RECENT; k++) {
-            if (m->r_ended[k] < 0) continue;
+        int64_t span = last < 0 ? STQ_RECENT : last < STQ_RECENT ? last : STQ_RECENT;
+        if (last > STQ_RECENT) missing = 1;
+        for (int64_t i = 0; i < span; i++) {
+            // (`last`: from the newest back, r_next the next to be written)
+            int k = last < 0 ? (int)i : (int)((m->r_next - 1 - i + 2 * STQ_RECENT) % STQ_RECENT);
+            if (m->r_ended[k] < 0) {
+                missing++;
+                continue;
+            }
             held++;
-            if (m->r_ended[k] < since_us) continue;
+            if (last < 0 && m->r_ended[k] < since_us) continue;
             seen++;
             int32_t idx = m->r_idx[k];
             stq_entry_t e;
@@ -862,6 +1003,8 @@ void *stq_meter_turn(int64_t db_h, int64_t since_us, int32_t most, int64_t *out_
             merged_add(&mg, &e);
         }
         stq_unlock(&m->lock);
+    } else if (last > 0) {
+        missing = 1;
     }
     if (mg.n > 1) qsort(mg.v, (size_t)mg.n, sizeof(stq_entry_t), by_steps);
     out_str(&o, "{\"top\":[");
@@ -883,7 +1026,7 @@ void *stq_meter_turn(int64_t db_h, int64_t since_us, int32_t most, int64_t *out_
     }
     free(mg.v);
     out_str(&o, "],\"lost\":");
-    out_str(&o, held >= STQ_RECENT && seen == held ? "true" : "false");
+    out_str(&o, (last < 0 ? held >= STQ_RECENT && seen == held : missing > 0) ? "true" : "false");
     out_str(&o, "}");
     *out_len = (int64_t)o.len;
     return o.buf;
@@ -931,11 +1074,14 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
     int64_t handle = -(int64_t)STQ_SQLITE_NOMEM;
     stq_lock(&g_table_lock);
     for (uint32_t i = 0; i < STQ_MAX_DBS; i++) {
-        if (g_dbs[i].ptr == NULL) {
-            g_dbs[i].gen = bump_gen(g_dbs[i].gen);
-            g_dbs[i].ptr = db;
-            g_dbs[i].busy_timeout_ms = busy_timeout_ms > 0 ? busy_timeout_ms : 0;
-            handle = encode_handle(i, g_dbs[i].gen);
+        if (STQ_LOAD(g_dbs[i].ptr) == NULL) {
+            uint32_t gen = bump_gen(STQ_LOAD(g_dbs[i].gen));
+            STQ_STORE(g_dbs[i].busy_timeout_ms, busy_timeout_ms > 0 ? busy_timeout_ms : 0);
+            STQ_OWNER_SET(g_dbs[i]);
+            STQ_STORE(g_dbs[i].ptr, db);
+            STQ_STORE(g_dbs[i].gen, gen);
+            handle = encode_handle(i, gen);
+            if (++g_dbs_used > g_dbs_peak) g_dbs_peak = g_dbs_used;
             break;
         }
     }
@@ -947,27 +1093,36 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
     return handle;
 }
 
+// The handle tables' use (`what`: 0 connections now, 1 most at once, 2 statements now, 3 most at once): GET /status.
+int64_t stq_table_use(int32_t what) {
+    stq_lock(&g_table_lock);
+    int64_t n = what == 0 ? g_dbs_used : what == 1 ? g_dbs_peak : what == 2 ? g_stmts_used : what == 3 ? g_stmts_peak : -1;
+    stq_unlock(&g_table_lock);
+    return n;
+}
+
 int32_t stq_close(int64_t db_h) {
     uint32_t slot = 0, gen = 0;
     if (!decode_handle(db_h, STQ_MAX_DBS, &slot, &gen)) {
         return STQ_SQLITE_MISUSE;
     }
     // (its sums told while the slot is still this connection's, so an open reusing the slot never meets them nor has
-    // its own taken away, and outside the table's lock, which every call's handle takes: a handle is closed by one
-    // caller alone, as every handle of `sqlite_ffi` is; the closed sums' and the slot meter's locks are never held
-    // with the table's)
+    // its own taken away, and outside the table's lock: a handle is closed by its holder alone, as every handle of
+    // `sqlite_ffi` is; the closed sums' and the slot meter's locks are never held with the table's)
     if (lookup_db(db_h, NULL) == NULL) {
         return STQ_SQLITE_MISUSE;
     }
     meter_close((int32_t)slot);
     sqlite3 *db = NULL;
     stq_lock(&g_table_lock);
-    if (g_dbs[slot].ptr != NULL && g_dbs[slot].gen == gen) {
-        db = g_dbs[slot].ptr;
-        g_dbs[slot].ptr = NULL;
-        g_dbs[slot].gen = bump_gen(g_dbs[slot].gen);
-        g_dbs[slot].busy_timeout_ms = 0;
+    if (STQ_LOAD(g_dbs[slot].ptr) != NULL && STQ_LOAD(g_dbs[slot].gen) == gen) {
+        db = STQ_LOAD(g_dbs[slot].ptr);
+        // (the generation first: a stale lookup from here on fails before it could read the pointer)
+        STQ_STORE(g_dbs[slot].gen, bump_gen(gen));
+        STQ_STORE(g_dbs[slot].ptr, (sqlite3 *)NULL);
+        STQ_STORE(g_dbs[slot].busy_timeout_ms, 0);
         memset(&g_budgets[slot], 0, sizeof g_budgets[slot]);
+        g_dbs_used--;
     }
     stq_unlock(&g_table_lock);
     if (db == NULL) {
@@ -1095,10 +1250,13 @@ int64_t stq_prepare(int64_t db_h, const char *sql, int32_t sql_len, int32_t *out
     int64_t handle = 0;
     stq_lock(&g_table_lock);
     for (uint32_t i = 0; i < STQ_MAX_STMTS; i++) {
-        if (g_stmts[i].ptr == NULL) {
-            g_stmts[i].gen = bump_gen(g_stmts[i].gen);
-            g_stmts[i].ptr = stmt;
-            handle = encode_handle(i, g_stmts[i].gen);
+        if (STQ_LOAD(g_stmts[i].ptr) == NULL) {
+            uint32_t gen = bump_gen(STQ_LOAD(g_stmts[i].gen));
+            STQ_OWNER_SET(g_stmts[i]);
+            STQ_STORE(g_stmts[i].ptr, stmt);
+            STQ_STORE(g_stmts[i].gen, gen);
+            handle = encode_handle(i, gen);
+            if (++g_stmts_used > g_stmts_peak) g_stmts_peak = g_stmts_used;
             break;
         }
     }
@@ -1124,10 +1282,12 @@ int32_t stq_finalize(int64_t stmt_h) {
     }
     sqlite3_stmt *stmt = NULL;
     stq_lock(&g_table_lock);
-    if (g_stmts[slot].ptr != NULL && g_stmts[slot].gen == gen) {
-        stmt = g_stmts[slot].ptr;
-        g_stmts[slot].ptr = NULL;
-        g_stmts[slot].gen = bump_gen(g_stmts[slot].gen);
+    if (STQ_LOAD(g_stmts[slot].ptr) != NULL && STQ_LOAD(g_stmts[slot].gen) == gen) {
+        STQ_OWNER_CHECK_AT(g_stmts[slot], stmt_h);
+        stmt = STQ_LOAD(g_stmts[slot].ptr);
+        STQ_STORE(g_stmts[slot].gen, bump_gen(gen));
+        STQ_STORE(g_stmts[slot].ptr, (sqlite3_stmt *)NULL);
+        g_stmts_used--;
     }
     stq_unlock(&g_table_lock);
     if (stmt == NULL) {
@@ -1160,8 +1320,7 @@ int32_t stq_step(int64_t stmt_h) {
     return (int32_t)sqlite3_step(stmt);
 }
 
-// Single-owner thread contract: g_table_lock protects only slot lookup/alloc/free;
-// caller must serialize calls on the same db/stmt handle (consistent with SQLITE_OPEN_NO_MUTEX).
+// Single-owner thread contract (the file's head): only the thread holding a handle calls with it.
 int32_t stq_stmt_readonly(int64_t stmt_h) {
     sqlite3_stmt *stmt = lookup_stmt(stmt_h);
     if (stmt == NULL) {
@@ -1178,8 +1337,7 @@ int32_t stq_stmt_status(int64_t stmt_h, int32_t op, int32_t reset) {
     return (int32_t)sqlite3_stmt_status(stmt, (int)op, (int)reset);
 }
 
-// Single-owner thread contract: g_table_lock protects only slot lookup/alloc/free;
-// caller must serialize calls on the same db/stmt handle (consistent with SQLITE_OPEN_NO_MUTEX).
+// Single-owner thread contract (the file's head): only the thread holding a handle calls with it.
 int32_t stq_bind_parameter_count(int64_t stmt_h) {
     sqlite3_stmt *stmt = lookup_stmt(stmt_h);
     if (stmt == NULL) {

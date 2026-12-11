@@ -379,6 +379,10 @@ pub fn ReadIndexBuilder::waiter_count(self : ReadIndexBuilder, key : String) -> 
   n
 }
 
+pub fn ReadIndexBuilder::prepare_read_indexes(self : ReadIndexBuilder, cancel : host_runtime::CancelToken) -> Result[Unit, String] {
+  self.wait_key(KEY_READ_INDEXES, cancel)
+}
+
 pub fn ReadIndexBuilder::prepare_session_bindings(self : ReadIndexBuilder, cancel : host_runtime::CancelToken) -> Result[Unit, String] {
   self.wait_key(KEY_SESSION_BINDINGS, cancel)
 }

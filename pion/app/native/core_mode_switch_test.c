@@ -157,17 +157,33 @@ static void test_format(void) {
 
 static void test_decide(void) {
   int forced = -1;
-  /* both channels' default: Hermes, nothing written */
+  /* stable's default: Hermes, nothing written */
   const char *d = fresh_dir();
-  assert(core_mode_decide(d, "8123", 1, NULL, &forced) == CORE_ENGINE_TS && forced == 0);
-  assert(!file_exists(d));
   assert(core_mode_decide(d, "8123", 0, NULL, &forced) == CORE_ENGINE_TS && forced == 0);
   assert(!file_exists(d));
-  /* a beta upgrade from a build that left `want=default` falls straight back to Hermes (and clears any stale pending) */
-  put(d, CORE_WANT_DEFAULT, 1, "", CORE_REASON_NONE, 0);
-  assert(core_mode_decide(d, "8124", 1, NULL, &forced) == CORE_ENGINE_TS && forced == 0);
+  /* a beta's default: Pion, `pending` written first */
+  assert(core_mode_decide(d, "8123", 1, NULL, &forced) == CORE_ENGINE_PION && forced == 0);
   core_mode_state s = kept(d);
-  assert(s.want == CORE_WANT_DEFAULT && s.pending == 0 && s.fallback_ver[0] == '\0');
+  assert(s.pending == 1 && strcmp(s.pending_ver, "8123") == 0 && s.want == CORE_WANT_DEFAULT && s.fallback_ver[0] == '\0');
+  /* the process died before healthy: the next falls back for this build (crash), the person to be told */
+  assert(core_mode_decide(d, "8123", 1, NULL, &forced) == CORE_ENGINE_TS);
+  s = kept(d);
+  assert(s.pending == 0 && strcmp(s.fallback_ver, "8123") == 0 && s.fallback_reason == CORE_REASON_CRASH && s.notice_shown == 0);
+  assert(s.want == CORE_WANT_DEFAULT);
+  /* this build stays on Hermes, and writes nothing */
+  assert(core_mode_decide(d, "8123", 1, NULL, NULL) == CORE_ENGINE_TS);
+  assert(kept(d).pending == 0);
+  /* a new build of a beta tries again */
+  assert(core_mode_decide(d, "8124", 1, NULL, NULL) == CORE_ENGINE_PION);
+  s = kept(d);
+  assert(s.pending == 1 && strcmp(s.pending_ver, "8124") == 0 && strcmp(s.fallback_ver, "8123") == 0);
+  /* a beta that left `want=default` from the builds that ran Hermes by default: Pion on its next start */
+  d = fresh_dir();
+  put(d, CORE_WANT_DEFAULT, 0, "", CORE_REASON_NONE, 0);
+  assert(core_mode_decide(d, "8124", 1, NULL, NULL) == CORE_ENGINE_PION);
+  /* (stable over the same file: Hermes, a `pending` left behind cleared) */
+  assert(core_mode_decide(d, "8124", 0, NULL, NULL) == CORE_ENGINE_TS);
+  assert(kept(d).pending == 0);
 
   /* switched on by the person (`want=pion`): Pion, `pending` written first */
   d = fresh_dir();
@@ -228,13 +244,13 @@ static void test_decide(void) {
   put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
   assert(core_mode_decide(d, "8123", 1, "", &forced) == CORE_ENGINE_PION && forced == 0);
 
-  /* a file this did not write: Hermes this time, the defaults kept in its place, then default (Hermes) again */
+  /* a file this did not write: Hermes this time, the defaults kept in its place, then the default (a beta's Pion) */
   d = fresh_dir();
   put_raw(d, "garbage without equals\n");
   assert(core_mode_decide(d, "8123", 1, NULL, NULL) == CORE_ENGINE_TS);
   s = kept(d);
   assert(s.want == CORE_WANT_DEFAULT && s.pending == 0);
-  assert(core_mode_decide(d, "8123", 1, NULL, NULL) == CORE_ENGINE_TS);
+  assert(core_mode_decide(d, "8123", 1, NULL, NULL) == CORE_ENGINE_PION);
 
   /* no directory, no build, a build's name that cannot be kept: Hermes */
   assert(core_mode_decide(NULL, "8123", 1, NULL, NULL) == CORE_ENGINE_TS);
@@ -537,15 +553,23 @@ static void test_switch(void) {
   new_process();
   assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
 
-  /* beta and stable both off by default; switched on */
-  for (int beta = 0; beta <= 1; beta++) {
-    new_process();
-    d = fresh_dir();
-    assert(core_mode_rt_choose(d, "8123", beta, NULL) == CORE_ENGINE_TS);
-    assert(core_mode_rt_status() == CORE_MODE_SUPPORTED);
-    assert(core_mode_rt_set(1) == 0);
-    assert(core_mode_rt_status() == (CORE_MODE_SUPPORTED | CORE_MODE_ON));
-  }
+  /* a beta on by default, shown on; switched off */
+  new_process();
+  d = fresh_dir();
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+  assert(core_mode_rt_status() == (CORE_MODE_SUPPORTED | CORE_MODE_ACTIVE_PION | CORE_MODE_ON));
+  assert(core_mode_rt_set(0) == 0);
+  assert(kept(d).want == CORE_WANT_TS);
+  assert(core_mode_rt_status() == (CORE_MODE_SUPPORTED | CORE_MODE_ACTIVE_PION));
+  new_process();
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_TS);
+  /* stable off by default; switched on */
+  new_process();
+  d = fresh_dir();
+  assert(core_mode_rt_choose(d, "8123", 0, NULL) == CORE_ENGINE_TS);
+  assert(core_mode_rt_status() == CORE_MODE_SUPPORTED);
+  assert(core_mode_rt_set(1) == 0);
+  assert(core_mode_rt_status() == (CORE_MODE_SUPPORTED | CORE_MODE_ON));
 
   /* a kept file that cannot be read: the switch is not written over it */
   new_process();
@@ -682,11 +706,57 @@ static void test_prewarm(void) {
   s = kept(d);
   assert(s.fallback_reason == CORE_REASON_CRASH && strcmp(s.fallback_ver, "8123") == 0 && s.pending == 0);
 
-  /* the switch off: Hermes, as without it */
+  /* the switch off (stable's default): Hermes, as without it */
   new_process();
   d = fresh_dir();
-  assert(core_mode_decide_ex(d, "8123", 1, NULL, NULL, 1) == CORE_ENGINE_TS);
+  assert(core_mode_decide_ex(d, "8123", 0, NULL, NULL, 1) == CORE_ENGINE_TS);
   assert(!file_exists(d));
+  /* a beta's default: Pion, its `pending` not written yet */
+  assert(core_mode_decide_ex(d, "8123", 1, NULL, NULL, 1) == CORE_ENGINE_PION);
+  assert(!file_exists(d) || kept(d).pending == 0);
+}
+
+/* Read-only preview (`core_mode_peek`): matches `core_mode_decide` without writing or mutating `<dir>/core_mode`. */
+static void test_peek(void) {
+  /* env overrides without touching disk */
+  const char *d = fresh_dir();
+  assert(core_mode_peek(NULL, NULL, 1, "pion") == CORE_ENGINE_PION);
+  assert(core_mode_peek(NULL, NULL, 1, "ts") == CORE_ENGINE_TS);
+  /* missing file: default follows channel (beta Pion, stable Hermes), nothing created */
+  assert(core_mode_peek(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+  assert(core_mode_peek(d, "8123", 0, NULL) == CORE_ENGINE_TS);
+  assert(!file_exists(d));
+  /* corrupt file: Hermes, corrupt file left untouched */
+  put_raw(d, "not-a-valid-file\n");
+  assert(core_mode_peek(d, "8123", 1, NULL) == CORE_ENGINE_TS);
+  core_mode_state tmp;
+  assert(core_mode_load(d, &tmp) == -1);
+  /* want=pion, pending=0: Pion, pending remains 0 on disk */
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
+  assert(core_mode_peek(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+  assert(kept(d).pending == 0);
+  /* want=pion, pending=1 for same build: Hermes, pending=1 and want=pion untouched (no fallback written) */
+  core_mode_state p;
+  core_mode_state_default(&p);
+  p.want = CORE_WANT_PION;
+  p.pending = 1;
+  snprintf(p.pending_ver, sizeof p.pending_ver, "8123");
+  assert(core_mode_store(d, &p) == 0);
+  assert(core_mode_peek(d, "8123", 1, NULL) == CORE_ENGINE_TS);
+  core_mode_state after = kept(d);
+  assert(after.want == CORE_WANT_PION && after.pending == 1 && strcmp(after.pending_ver, "8123") == 0 &&
+         after.fallback_reason == CORE_REASON_NONE && after.fallback_ver[0] == '\0');
+  /* stale pending from an older build: Pion, file untouched */
+  assert(core_mode_peek(d, "8124", 1, NULL) == CORE_ENGINE_PION);
+  assert(strcmp(kept(d).pending_ver, "8123") == 0);
+  /* want=pion, fallback_ver matches build: Hermes */
+  put(d, CORE_WANT_PION, 0, "8123", CORE_REASON_FATAL, 0);
+  assert(core_mode_peek(d, "8123", 1, NULL) == CORE_ENGINE_TS);
+  assert(core_mode_peek(d, "8124", 1, NULL) == CORE_ENGINE_PION);
+  /* want=ts with leftover pending=1: Hermes, pending left untouched */
+  put(d, CORE_WANT_TS, 1, "", CORE_REASON_NONE, 0);
+  assert(core_mode_peek(d, "8123", 1, NULL) == CORE_ENGINE_TS);
+  assert(kept(d).pending == 1);
 }
 
 /* The watchdog's own thread: started as the app's core starts, stopped and joined (no test clock). */
@@ -738,6 +808,7 @@ int main(void) {
   test_switch();
   test_off_killed_on();
   test_prewarm();
+  test_peek();
   test_thread();
   core_mode_rt_reset();
   char rm[400];
