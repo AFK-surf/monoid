@@ -30,7 +30,7 @@ fn esh_cx(messages : Array[base_codec::Json], more : Bool, newer : Bool, session
     overview: esh_json("{\"connects\":[{\"id\":\"c\",\"kind\":\"slack\",\"botImage\":\"https://p.example/bot.png\",\"connection\":{\"state\":\"connected\",\"botUserId\":\"U0BOT1\"}}]}"),
     sessions: fn() -> Array[base_codec::Json] { sessions },
     bots: [("U0BOT1", "stillbot")],
-    members: [],
+    members: Members::none(),
     lang: "en",
   }
 }

@@ -452,6 +452,10 @@ pub struct ClientCore {
   spent_sql : Map[String, Int64]
   /// The Markdown's µs within the parts of a chat's projection (`spent_end`).
   mut md_in_parts_us : Int64
+  /// Each station's overview parts as read last, by station and part, their text and what it parses to
+  /// (`overview_part`), and how many were parsed.
+  overview_parts : Map[String, (String, base_codec::Json)]
+  pub mut overview_parses : Int64
   /// Optional clock override for `timed_part` in ms (tests; defaults to `self.rt.now()`).
   mut spent_clock : Option[() -> Int64]
   /// The host's monotonic clock in µs (`core_runtime`'s `pion_core_mono_us`), over `spent_clock`: what lasts less than a
@@ -487,6 +491,8 @@ pub fn ClientCore::new(
   let reports = ClientReports::new(rt, db.shell)
   let transport = transport.with_build(build_said).with_reported_replies(station, reports, db.shell)
   let events = StationEvents::new(workspace, station, db, frame_outbox, transport)
+  let station_searches = StationSearches::new(on_frame_wake)
+  events.kept_docs = Some(station_searches)
   events.woke.reports = Some(reports)
   let local_outbox = LocalOutbox::new(station, db, frame_outbox, transport)
   local_outbox.send_reports = Some(reports)
@@ -542,7 +548,7 @@ pub fn ClientCore::new(
     station_admitted_epochs: Map::new(),
     inflight_confirm_refresh: Map::new(),
     chat_peeks: ChatPeekStore::new(),
-    station_searches: StationSearches::new(on_frame_wake),
+    station_searches: station_searches,
     cloud_me_changes: CloudMeChanges::{ account: false, workspaces: [] },
     links_recaused: [],
     archives: Map::new(),
@@ -784,6 +790,8 @@ pub fn ClientCore::new(
     spent_us: Map::new(),
     spent_sql: Map::new(),
     md_in_parts_us: 0L,
+    overview_parts: Map::new(),
+    overview_parses: 0L,
     spent_clock: None,
     spent_clock_us: None,
   }

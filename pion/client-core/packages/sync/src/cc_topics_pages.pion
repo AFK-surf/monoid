@@ -232,7 +232,7 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
     let fs : Array[(String, base_codec::Json)] = [
       ("station", base_codec::json_str(st)),
       ("stationName", base_codec::json_str(s.name)),
-      ("connect", match present::cv_connect_shown(connect, me, members, false, self.lang) { Some(x) => x; None => base_codec::Json::Null }),
+      ("connect", match present::cv_connect_shown(connect, me, present::Members::of(members), false, self.lang) { Some(x) => x; None => base_codec::Json::Null }),
       ("runtimeChanges", base_codec::json_bool(present::cj_true(overview, "connectRuntimeChange"))),
     ]
     match present::connect_auto(connect) { Some(a) => fs.push(("auto", a)); None => () }

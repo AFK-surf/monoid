@@ -433,10 +433,10 @@ fn shared_row_place(row : base_codec::Json) -> Option[Double] {
   }
 }
 
-fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Burst, payload : base_codec::Json, held_marks : Option[Map[String, String]] = None, viewer : Option[SharedViewer] = None) -> sql::SqlResult[ChatPut] {
+fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Burst, payload : base_codec::Json, held_marks : Option[Map[String, String]] = None, viewer : Option[SharedViewer] = None, known : Option[ChatRowsKnown] = None) -> sql::SqlResult[ChatPut] {
   // Some old fixtures and stations send viewer-shaped rows under the shared event name.
   if !is_shared_chat_row(payload) {
-    return upsert_chat_change_in_burst(b, self.station, payload)
+    return upsert_chat_change_in_burst(b, self.station, payload, known~)
   }
   let cid = j_str(payload, "id")
   let named = shared_field(payload, "named")
@@ -473,7 +473,7 @@ fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Bur
     })
   }
   let projected = project_shared_marks(row, said, me, selves, mark, hidden_known, muted_known)
-  upsert_chat_change_in_burst(b, self.station, projected, place=shared_row_place(row))
+  upsert_chat_change_in_burst(b, self.station, projected, place=shared_row_place(row), known~)
 }
 
 fn StationEvents::shared_visibility_in_burst(self : StationEvents, b : sql::Burst) -> (Bool, Bool) {

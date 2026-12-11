@@ -410,6 +410,14 @@ fn tl_own_chat(href : String) -> Option[String] {
 }
 
 /// The workspace's members as its record lists them (`workspace` `members`).
+/// `live_members` found by e-mail (`present::Members`, kept with the record: `workspace_members`).
+fn ClientCore::live_members_index(self : ClientCore, ws : String) -> present::Members {
+  if ws.length() == 0 || !self.can_read_confirmed_key(ws, "workspace:" + ws) {
+    return present::Members::none()
+  }
+  self.workspace_members(ws)
+}
+
 fn ClientCore::live_members(self : ClientCore, ws : String) -> Array[base_codec::Json] {
   match self.choose_workspace(ws) {
     Some(w) => present::hw_arr(w, "members")

@@ -71,7 +71,7 @@ test "b6e3 station-words [4]: present_history fills empty inScript tool_result i
   )
   let cx_en = HistoryContext::{
     threads: [],
-    members: [],
+    members: Members::none(),
     slack_users: [],
     bot_user_id: None,
     bot_name: "",

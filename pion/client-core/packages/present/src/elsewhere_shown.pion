@@ -29,7 +29,7 @@ pub struct ElsewhereContext {
   pub overview : base_codec::Json
   pub sessions : () -> Array[base_codec::Json]
   pub bots : Array[(String, String)]
-  pub members : Array[base_codec::Json]
+  pub members : Members
   pub lang : String
 }
 

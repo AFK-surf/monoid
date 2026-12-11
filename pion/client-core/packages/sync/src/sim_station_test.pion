@@ -2737,7 +2737,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     for k in self.chat_order { if k != key { kept.push(k) } }
     self.chat_order.clear()
     for k in kept { self.chat_order.push(k) }
-  } else if stmt.starts_with("SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json FROM chat") || stmt.contains("FROM moved") {
+  } else if stmt.starts_with("SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json") || stmt.contains("FROM moved") {
     ()
   } else if stmt == store::sql_chat_by_thread() || stmt == store::sql_search_chat_thread() {
     let st = p_str(p, 0)

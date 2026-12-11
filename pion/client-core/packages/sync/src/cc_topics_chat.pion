@@ -596,11 +596,27 @@ fn ClientCore::chat_overview(self : ClientCore, station : String) -> base_codec:
   self.overview_part(station, "chat").unwrap_or(base_codec::Json::Null)
 }
 
+/// A part of `station`'s overview as kept (`store::station_view_part`), read each time (one statement) and parsed once
+/// while its text stays the same (`overview_parts`): what is shown at once over it put on it each time.
 fn ClientCore::overview_part(self : ClientCore, station : String, column : String) -> Option[base_codec::Json] {
   if !self.can_read_station_key(station, "chats:" + station) { return None }
-  match store::station_view_part(self.db, station, column) {
+  let text = match store::station_view_part_text(self.db, station, column) {
+    Some(t) => t
+    None => return None
+  }
+  let key = station + "\u{1}" + column
+  let v = match self.overview_parts.get(key) {
+    Some((was, parsed)) if was == text => parsed
+    _ => {
+      self.overview_parses += 1L
+      let parsed = store::station_part_parsed(text)
+      self.overview_parts.set(key, (text, parsed))
+      parsed
+    }
+  }
+  match v {
     base_codec::Json::Null => None
-    v => Some(self.puts_overview_shown(station, v, whole=column != "part"))
+    _ => Some(self.puts_overview_shown(station, v, whole=column != "part"))
   }
 }
 
@@ -641,9 +657,9 @@ fn ClientCore::attention_made_at(self : ClientCore, station : String, raw : base
 
 fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost, part : base_codec::Json, profile : (String) -> base_codec::Json) -> views::ChatReads {
   let c = present::PresentClock::{ now: host.now_ms, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
-  let held_members : Array[Array[base_codec::Json]] = []
-  let members = fn() -> Array[base_codec::Json] {
-    if held_members.length() == 0 { held_members.push(self.live_members(choose_scope_of(station))) }
+  let held_members : Array[present::Members] = []
+  let members = fn() -> present::Members {
+    if held_members.length() == 0 { held_members.push(self.live_members_index(choose_scope_of(station))) }
     held_members[0]
   }
   let held_bots : Array[Array[(String, String)]] = []

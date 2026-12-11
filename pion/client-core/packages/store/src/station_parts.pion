@@ -254,8 +254,24 @@ pub fn station_parts_changed(before : Map[String, Int64], after : Map[String, In
 /// Read one projected overview column. An older writer can leave a column empty
 /// after open, in which case SQLite makes the same projection from the source.
 pub fn station_view_part(db : sql::Sql, station : String, column : String, profile : Option[String] = None) -> base_codec::Json {
+  match station_view_part_text(db, station, column, profile~) {
+    Some(text) => station_part_parsed(text)
+    None => base_codec::Json::Null
+  }
+}
+
+/// A part's text parsed, null where it is not JSON.
+pub fn station_part_parsed(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => base_codec::Json::Null
+  }
+}
+
+/// What `station_view_part` reads, as its text, before it is parsed (none where none is kept or read).
+pub fn station_view_part_text(db : sql::Sql, station : String, column : String, profile : Option[String] = None) -> Option[String] {
   let cold = part_fields(true).contains(column)
-  if !cold && !part_fields(false).contains(column) { return base_codec::Json::Null }
+  if !cold && !part_fields(false).contains(column) { return None }
   let params = [base_codec::json_str(station)]
   let extract = match profile {
     Some(id) => {
@@ -271,14 +287,11 @@ pub fn station_view_part(db : sql::Sql, station : String, column : String, profi
       let q = "SELECT (" + part_of(column, "st.json") + ")" + extract + " FROM station AS st WHERE st.address = ?1 AND st.kind = 'overview' AND json_valid(st.json)"
       match db.all(q, params=params) {
         sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::col_text(rows[0], 0)
-        _ => return base_codec::Json::Null
+        _ => return None
       }
     }
   }
-  match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(v) => v
-    _ => base_codec::Json::Null
-  }
+  Some(text)
 }
 
 /// The ids of what a station's overview says it can update (`updates[].id`, each as `{ id }`), read alone: as much
