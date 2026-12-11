@@ -14,8 +14,8 @@ import "view"
 ///|
 /// The floating bar in `parent` (a layer over the viewer's, all of its room): page glass (`glass`, as the theme says),
 /// round, 44 high, the room's top (`top`) or 8 down (16 over 640: `width`, the window's), 16 in from the window's sides
-/// at most (32 over 640) and 1080 wide at most; `name` first (`meta` after it over 640), cut short before the tools give
-/// way, then what `tools` makes in the row of tools it is given (`holds`: which they are, as that
+/// at most (32 over 640) and 1080 wide at most; `name` first (`meta` after it over 640; neither where both are empty),
+/// cut short before the tools give way, then what `tools` makes in the row of tools it is given (`holds`: which they are, as that
 /// changes), then × (`close` as it is pressed). There while `awake`
 /// (in over wake_ms, out over sleep_ms, from where it is at that moment; at once where its viewer says so:
 /// viewer_bars_at_once), as far in as `shown` says of the node as it is
@@ -55,15 +55,17 @@ pub fn viewer_head_node(parent : view::View, name : () -> String, meta : () -> S
       down.height(.By(fn() { Some(dmax(top(), if small() { vfr_head_top_small } else { vfr_head_top })) }), loc="src/controls/viewer_head_node.mbt:63:7-63:107@ui") |> ignore
     }, loc="src/controls/viewer_head_node.mbt:62:5-64:7@ui")
     |> ignore
+    // (saying neither name nor meta, none of them: its tools from its start, as round in its corner as at its end)
+    let titled = fn() { name() != "" || (!small() && meta() != "") }
     let most = fn() { dmin(width() - (if small() { vfr_head_side_small } else { vfr_head_side }), vfr_head_most) }
     let h = room.box(fn(h) {
       h
       .row(.Is(true), loc="src/controls/viewer_head_node.mbt:68:7-69:21@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/viewer_head_node.mbt:68:7-70:34@ui")
       .min_height(.Is(Some(ui::Space::px(.S11))), loc="src/controls/viewer_head_node.mbt:68:7-71:48@ui")
-      .gap(.By(fn() { ui::Space::px(if small() { .S1 } else { .S3 }) }), loc="src/controls/viewer_head_node.mbt:68:7-72:70@ui")
+      .gap(.By(fn() { if titled() { ui::Space::px(if small() { .S1 } else { .S3 }) } else { 0.0 } }), loc="src/controls/viewer_head_node.mbt:68:7-72:70@ui")
       .padding(.By(fn() {
-        let start = ui::Space::px(if small() { .S3 } else { .S4 })
+        let start = if titled() { ui::Space::px(if small() { .S3 } else { .S4 }) } else { ui::Space::px(.S1_5) }
         let v = ui::Space::px(.S1)
         (start, v, ui::Space::px(.S1_5), v)
       }), loc="src/controls/viewer_head_node.mbt:68:7-77:10@ui")
@@ -72,8 +74,9 @@ pub fn viewer_head_node(parent : view::View, name : () -> String, meta : () -> S
       glass::liquid_capsule_decorate(h, glass=fn(_) { glass() }, shadow=glass_control_shadow, solid_edge=glass::liquid_solid_edge, clips=true)
       .max_width(.By(fn() { Some(most()) }), loc="src/controls/viewer_head_node.mbt:80:7-87:44@ui")
       |> ignore
-      // its name and meta (fpTitle): the name first, its line's meta 10 after it; what gives way short of room
-      h.box(fn(title) {
+      // its name and meta (fpTitle): the name first, its line's meta 10 after it; what gives way short of room. Saying
+      // neither (a picture's, whose name says nothing to who looks at it), none of it: its tools from the bar's start
+      h.show(titled, fn(title) {
         title
         .row(.Is(true), loc="src/controls/viewer_head_node.mbt:91:9-92:23@ui")
         // (the meta on the name's baseline, not its foot)

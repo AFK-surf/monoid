@@ -626,10 +626,12 @@ fn PlayerNode::follow(self : PlayerNode, n : view::View, name : String) -> Unit 
 /// edges of the room over its controls, seen only there however zoomed; the controls under that room, clear of the
 /// stage's foot corners (player_room), in the page's colours with no ground of their own, always there and taking
 /// presses; no bar, no back, no 选集, nothing that fills the screen or turns it sideways, no keys, no finger's drag down
-/// to close it. The node.
+/// to close it. `named` (true unless said): its file's name in its bar; a chat's attachment's says none, its name a
+/// stored file's and seldom of use to who looks at it (a song's still in its middle). The node.
 
-pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, stage : () -> (Double, Double), back_label~ : () -> String, on_back~ : () -> Unit, still~ : () -> String, flying~ : () -> Bool, going~ : () -> Bool, move_beside~ : () -> Option[() -> Unit], list? : () -> Array[String], on_go? : (String) -> Unit, embedded? : Bool, margin? : Double, window? : () -> Option[() -> Unit], back_to_main? : Option[() -> Unit], loc~ : String = "") -> view::View {
+pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, stage : () -> (Double, Double), back_label~ : () -> String, on_back~ : () -> Unit, still~ : () -> String, flying~ : () -> Bool, going~ : () -> Bool, move_beside~ : () -> Option[() -> Unit], list? : () -> Array[String], on_go? : (String) -> Unit, embedded? : Bool, margin? : Double, window? : () -> Option[() -> Unit], back_to_main? : Option[() -> Unit], named? : Bool, loc~ : String = "") -> view::View {
   let back_to_main = match back_to_main { Some(v2) => v2, None => Option::None }
+  let title = match named { Some(false) => "", _ => file.name }
   // (in a window of its own beside the app's: no way back in it, 移回主窗口 at its bar's end)
   let back_label = if back_to_main is Some(_) { fn() { "" } } else { back_label }
   let list = match list { Some(v2) => v2, None => fn() { [] } }
@@ -686,10 +688,10 @@ pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, st
     n.pick(at_once=true, fn() { layout(stage().0) is Layout::Small }, fn(k, small) {
       k.over(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
       if small {
-        phone_player_node(k, pn, file, stage, on_back, still, flying, going, back_to_main, loc="src/controls/player_node.pion@ui")
+        phone_player_node(k, pn, file, title, stage, on_back, still, flying, going, back_to_main, loc="src/controls/player_node.pion@ui")
         play_list_sheet_node(k, pn, loc="src/controls/player_node.pion@ui")
       } else {
-        desk_player_node(k, pn, file, stage, back_label, on_back, still, flying, going, move_beside, window, back_to_main, loc="src/controls/player_node.pion@ui")
+        desk_player_node(k, pn, file, title, stage, back_label, on_back, still, flying, going, move_beside, window, back_to_main, loc="src/controls/player_node.pion@ui")
       }
     }, loc="src/controls/player_node.pion@ui")
   }, loc="src/controls/player_node.pion@ui")
@@ -1737,7 +1739,7 @@ fn PlayerNode::keys(self : PlayerNode, n : view::View, on_back : () -> Unit, fly
 /// moves what is zoomed in) and its picture; what lies in its middle; the bar along the top (beside the system's bars,
 /// theirs); the controls over its foot; the pointer along the top or over the foot keeping them while it is there.
 
-fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, stage : () -> (Double, Double), back_label : () -> String, on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, move_beside : () -> Option[() -> Unit], window : () -> Option[() -> Unit], back_to_main : Option[() -> Unit], loc~ : String = "") -> Unit {
+fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, title : String, stage : () -> (Double, Double), back_label : () -> String, on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, move_beside : () -> Option[() -> Unit], window : () -> Option[() -> Unit], back_to_main : Option[() -> Unit], loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(n) {
     let z = pn.v.zoom
     let picture = fn() { !pn.audio(pn.status()) }
@@ -1857,7 +1859,7 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, sta
       }
       viewer_bar_watch_back(b, fn(v) { pn.watch_focus(v) })
       viewer_bar_backdrop_lend(b, fn() { if picture() { .DarkScrim } else { .NoBackdrop } })
-      viewer_bar_node(b, back_label, fn() { file.name }, facts, fn() { file.title }, fn() { away() || !pn.wanted() }, fn(_) { 1.0 }, fn() { viewer_room_of(b).0 }, fn() { stage().0 }, bar_ink, fn(row, corner) {
+      viewer_bar_node(b, back_label, fn() { title }, facts, fn() { file.title }, fn() { away() || !pn.wanted() }, fn(_) { 1.0 }, fn() { viewer_room_of(b).0 }, fn() { stage().0 }, bar_ink, fn(row, corner) {
         // what it waits on, once it has waited, beside its tools (player_wait_node)
         row.show(along_row=true, fn() { pn.waits() }, fn(r) {
           r.row(.Is(true), loc="src/controls/player_node.pion@ui").padding(.Is((ui::Space::S2.px(), 0.0, ui::Space::S2.px(), 0.0)), loc="src/controls/player_node.pion@ui") |> ignore
@@ -2306,7 +2308,7 @@ fn volume_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, tips 
 /// at the top (back, its name, 下载: beside the system's bars, theirs); the controls at the foot. Its bar and controls
 /// away while a finger takes it down, once it was taken down, and as it goes.
 
-fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, stage : () -> (Double, Double), on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, back_to_main : Option[() -> Unit], loc~ : String = "") -> Unit {
+fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, title : String, stage : () -> (Double, Double), on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, back_to_main : Option[() -> Unit], loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(n) {
     let picture = fn() { !pn.audio(pn.status()) }
     let ink = fn() { media_ink(picture()) }
@@ -2494,7 +2496,7 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, st
             .lines_up(.Is(Some(.Middle)), loc="src/controls/player_node.pion@ui")
             .lies_along(.Is(.Middle), loc="src/controls/player_node.pion@ui")
             |> ignore
-            mid.show(at_once=true, fn() { file.name != "" || pn.pl.which() != "" }, fn(pill_host) {
+            mid.show(at_once=true, fn() { title != "" || pn.pl.which() != "" }, fn(pill_host) {
               pill_host.min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui").max_width(.Is(Some(1.0e9)), within=true, loc="src/controls/player_node.pion@ui") |> ignore
               pill_host.box(fn(pill) {
                 pill
@@ -2508,22 +2510,25 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, st
                 |> ignore
                 glass::liquid_capsule_decorate(pill, glass=fn(spot) { player_surface_glass(ink, spot) }, active=fn() { !away() && shown(top) > 0.001 }, shadow=glass_control_shadow, solid_edge=fn() { player_solid_edge(ink) }, clips=true)
                 |> ignore
-                pill.box(fn(nm) {
-                  nm
-                  .words(.By(fn() { file.name }), loc="src/controls/player_node.pion@ui")
-                  .words_look(.By(fn() {
-                    let (px, line) = ui::tree_theme().text_size(.Ui)
-                    view::WordsLook::{ size: px, weight: 600, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
-                  }), loc="src/controls/player_node.pion@ui")
-                  .cuts(.Is(true), loc="src/controls/player_node.pion@ui")
-                  .allow_ellipsis(.Is(true), loc="src/controls/player_node.pion@ui")
-                  .min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui")
-                  .max_width(.Is(Some(1.0e9)), within=true, loc="src/controls/player_node.pion@ui")
-                  .ink(.By(fn() { ink().text }), loc="src/controls/player_node.pion@ui")
-                  .says(.By(fn() { Some(view::said(view::Role::Text, label=file.name)) }), loc="src/controls/player_node.pion@ui")
+                // (its name, where it has one to say)
+                if title != "" {
+                  pill.box(fn(nm) {
+                    nm
+                    .words(.By(fn() { title }), loc="src/controls/player_node.pion@ui")
+                    .words_look(.By(fn() {
+                      let (px, line) = ui::tree_theme().text_size(.Ui)
+                      view::WordsLook::{ size: px, weight: 600, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+                    }), loc="src/controls/player_node.pion@ui")
+                    .cuts(.Is(true), loc="src/controls/player_node.pion@ui")
+                    .allow_ellipsis(.Is(true), loc="src/controls/player_node.pion@ui")
+                    .min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui")
+                    .max_width(.Is(Some(1.0e9)), within=true, loc="src/controls/player_node.pion@ui")
+                    .ink(.By(fn() { ink().text }), loc="src/controls/player_node.pion@ui")
+                    .says(.By(fn() { Some(view::said(view::Role::Text, label=title)) }), loc="src/controls/player_node.pion@ui")
+                    |> ignore
+                  }, loc="src/controls/player_node.pion@ui")
                   |> ignore
-                }, loc="src/controls/player_node.pion@ui")
-                |> ignore
+                }
                 pill.show(at_once=true, fn() { pn.pl.which() != "" }, fn(w) {
                   w
                   .row(.Is(true), loc="src/controls/player_node.pion@ui")
