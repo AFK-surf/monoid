@@ -36,7 +36,7 @@ import type { Runner } from "./runtime.ts";
 import { equal, get, isObject, parseJson, toJsonBytes, u64 } from "./util.ts";
 import { readingsOf } from "./overview-readings.ts";
 import * as model from "./shapes/model.ts";
-import { mergeModelPatches, modelReplacements, type ModelPatch } from "./profile-model-edits.ts";
+import { MODEL_DELTA_FIELDS, modelNames, mergeModelPatches, modelReplacements, type ModelPatch } from "./profile-model-edits.ts";
 import { worded, type SharedSidecar, type Words } from "./chat-row.ts";
 import { rowWords, type Marks as StationMarks } from "./station/rows-made.ts";
 import { ofAddress } from "./workspace.ts";
@@ -2031,6 +2031,11 @@ export class Data {
   #overlayProfileModels(station: string, p: Record<string, unknown>): void {
     const patches = this.#modelEdits.get(join([station, typeof p.id === "string" ? p.id : ""]));
     if (patches === undefined) return;
+    if (p.modelPolicy === "allowlist" || patches.some((patch) => patch.modelPolicy !== undefined || patch.expectedPolicy === "allowlist")) {
+      // A policy change may take a fresh catalog snapshot. Keep the confirmed selection visible until it arrives.
+      p.modelsSaving = [...new Set(patches.flatMap((patch) => MODEL_DELTA_FIELDS.flatMap((field) => modelNames(patch[field]))))];
+      return;
+    }
     const edit: ModelPatch = {};
     let profile: unknown = p;
     for (const patch of patches) {

@@ -7,7 +7,10 @@ const MODEL_AXES = [
   { add: "disableModels", remove: "enableModels", replace: "disabledModels", base: "disabledModels" },
 ] as const;
 export const MODEL_DELTA_FIELDS = MODEL_AXES.flatMap(({ add, remove }) => [add, remove]);
-export const MODEL_EDIT_FIELDS = ["models", "disabledModels", ...MODEL_DELTA_FIELDS];
+export const MODEL_EDIT_FIELDS = ["models", "disabledModels", "modelPolicy", "expectedPolicy", "allowedModels", ...MODEL_DELTA_FIELDS];
+export const exactModelKey = (id: string): string => id.trim().toLowerCase();
+export const exactModelPatch = (input: unknown): boolean =>
+  (get(input, "modelPolicy") ?? get(input, "expectedPolicy")) === "allowlist";
 export type ModelPatch = Record<string, unknown>;
 
 export function modelNames(value: unknown): string[] {
@@ -21,8 +24,16 @@ export function modelDeltaValid(input: unknown): boolean {
     if (!Array.isArray(value) || value.length > 4096 ||
       value.some((m) => typeof m !== "string" || m.trim().length === 0 || m.trim().length > 200)) return false;
   }
-  const enabled = new Set(modelNames(get(input, "enableModels")).map(modelKey));
-  return !modelNames(get(input, "disableModels")).some((m) => enabled.has(modelKey(m)));
+  for (const field of ["modelPolicy", "expectedPolicy"]) {
+    const value = get(input, field);
+    if (value !== undefined && value !== "allowlist" && value !== "blocklist") return false;
+  }
+  const list = get(input, "allowedModels");
+  if (list !== undefined && (!Array.isArray(list) || list.length > 4096 ||
+    list.some((m) => typeof m !== "string" || m.trim().length === 0 || m.trim().length > 200))) return false;
+  const keyOf = exactModelPatch(input) ? exactModelKey : modelKey;
+  const enabled = new Set(modelNames(get(input, "enableModels")).map(keyOf));
+  return !modelNames(get(input, "disableModels")).some((m) => enabled.has(keyOf(m)));
 }
 
 function removeByKey(items: readonly string[], removed: ReadonlySet<string>): string[] {
@@ -32,14 +43,15 @@ function removeByKey(items: readonly string[], removed: ReadonlySet<string>): st
 /// Coalesce only writes that have never been sent. Each field retains the spelling of the latest instruction.
 export function mergeModelPatches(earlier: ModelPatch, later: ModelPatch): ModelPatch {
   const merged = { ...earlier, ...later };
+  const keyOf = exactModelPatch(merged) ? exactModelKey : modelKey;
   for (const { add, remove, replace } of MODEL_AXES) {
     const entries = new Map<string, { field: string; model: string }>();
     const take = (patch: ModelPatch) => {
       if (replace === "disabledModels") {
-        for (const m of modelNames(patch.removeModels)) entries.set(modelKey(m), { field: remove, model: m });
+        if (!exactModelPatch(merged)) for (const m of modelNames(patch.removeModels)) entries.set(keyOf(m), { field: remove, model: m });
       }
       for (const field of [add, remove]) {
-        for (const m of modelNames(patch[field])) entries.set(modelKey(m), { field, model: m.trim() });
+        for (const m of modelNames(patch[field])) entries.set(keyOf(m), { field, model: m.trim() });
       }
     };
     if (later[replace] === undefined) take(earlier);

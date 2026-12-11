@@ -443,6 +443,25 @@ test "parity(accounts-routes): model deltas keep 334 entries, reject overflow an
   if edit("{\"addModels\":[\"Custom/Model-X\"],\"disableModels\":[\"model-x\"],\"enableModels\":[\"MODEL-A\"]}") != 200 { panic("declaration and disable can coexist") }
   if string_items(prop(raw(), "models")) != ["Custom/Model-X"] || string_items(prop(raw(), "disabledModels")) != ["model-b", "model-x"] { panic("both independent axes saved") }
   if edit("{\"removeModels\":[\"MODEL-X\"]}") != 200 || base_codec::json_get(raw(), "models").is_some() || string_items(prop(raw(), "disabledModels")) != ["model-b"] { panic("removal clears the declaration and its disable mark") }
+  if edit("{\"models\":[\"openai/gpt-oss-120b\",\"groq/gpt-oss-120b\",\"openai/gpt-oss-120b-20261210\"],\"disabledModels\":[\"openai/gpt-oss-120b\"]}") != 200 {
+    panic("seed provider IDs")
+  }
+  if edit("{\"modelPolicy\":\"allowlist\",\"expectedPolicy\":\"blocklist\"}") != 200 { panic("switch to allowlist") }
+  if !(prop(raw(), "allowedModels") is Arr(xs) && xs.length() == 0) || !(prop(raw(), "disabledModels") is Null) {
+    panic("an empty allowlist is explicit")
+  }
+  if edit("{\"disabledModels\":[]}") != 409 || edit("{\"expectedPolicy\":\"blocklist\",\"enableModels\":[\"groq/gpt-oss-120b\"]}") != 409 {
+    panic("legacy replacement and stale model policy refused")
+  }
+  if edit("{\"expectedPolicy\":\"allowlist\",\"enableModels\":[\" OpenAI/GPT-OSS-120B \"],\"disableModels\":[\"groq/gpt-oss-120b\"]}") != 200 {
+    panic("distinct providers can be edited in one request")
+  }
+  let live = allowlist_view_models(raw(), base_codec::json_null(), ["claude"])
+  if live.models != ["openai/gpt-oss-120b"] { panic("only concrete approved IDs are projected") }
+  if edit("{\"modelPolicy\":\"blocklist\"}") != 409 { panic("blocklist cannot express mixed selections under one model key") }
+  if edit("{\"disableModels\":[\"openai/gpt-oss-120b\"]}") != 200 ||
+  edit("{\"modelPolicy\":\"blocklist\",\"expectedPolicy\":\"allowlist\"}") != 200 { panic("aligned selection can switch back") }
+  if !(prop(raw(), "modelPolicy") is Null) || !(prop(raw(), "allowedModels") is Null) { panic("allowlist fields are cleared") }
   let _ = db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }

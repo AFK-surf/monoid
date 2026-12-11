@@ -3029,6 +3029,36 @@ test("profile model edits keep large lists and merge separate devices' intents",
   }
 });
 
+test("model policy uses precise IDs and preserves an empty allowlist", async () => {
+  const data = temp("account-model-policy");
+  const models = ["openai/gpt-oss-120b", "groq/gpt-oss-120b", "openai/gpt-oss-120b-20261210"];
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    profiles: [{ id: "p1", runtime: "dsh", enabled: false, home: "homes/p1", models, disabledModels: ["openai/gpt-oss-120b"] }],
+    connects: [],
+  }));
+  const t = await rig({ data });
+  const edit = async (body: object) => (await t.call("PUT", "/profiles/p1", body))[0];
+  const kept = () => t.config.raw().profiles.find((p: { id: string }) => p.id === "p1");
+  try {
+    assert.equal(await edit({ modelPolicy: "allowlist", expectedPolicy: "blocklist" }), 200);
+    assert.deepEqual(kept().allowedModels, []);
+    assert.equal(kept().disabledModels, undefined);
+    assert.equal(await edit({ disabledModels: [] }), 409);
+    assert.equal(await edit({ expectedPolicy: "blocklist", enableModels: [models[1]] }), 409);
+    assert.equal(await edit({ expectedPolicy: "allowlist", enableModels: [" OpenAI/GPT-OSS-120B "], disableModels: [models[1]] }), 200);
+    assert.deepEqual(t.accounts.profiles().find((p) => p.id === "p1")?.models, [models[0]]);
+    assert.equal(await edit({ modelPolicy: "blocklist" }), 409);
+    assert.equal(await edit({ allowedModels: ["x".repeat(201)] }), 400);
+    assert.equal(await edit({ disableModels: [models[0]] }), 200);
+    assert.deepEqual(kept().allowedModels, []);
+    assert.equal(await edit({ modelPolicy: "blocklist", expectedPolicy: "allowlist" }), 200);
+    assert.equal(kept().modelPolicy, undefined);
+    assert.equal(kept().allowedModels, undefined);
+  } finally {
+    await t.close();
+  }
+});
+
 test("ACP profile routes keep mutations, probes and metadata in the home workspace", async () => {
   const probes: unknown[] = [];
   const t = await rig({

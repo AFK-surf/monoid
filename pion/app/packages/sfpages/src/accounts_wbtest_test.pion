@@ -4791,3 +4791,21 @@ test "available models panel keeps the bulk bar in place while the next pages lo
     if t.find("0 / 334") is None { panic("bulk edit must include all 334 models") }
   }
 }
+
+test "available models panel switches policy independently of bulk selection" {
+  for size in [(390.0, 2), (1280.0, 0)] {
+    let (width, platform) = size
+    let t = setting_tester(.Profile("ws1/st1", "cc"), width, platform=platform, mode="settings-profile-model-catalog")
+    scrolled_to(t, width, "可用模型")
+    t.tap_text("可用模型")
+    t.run_for(ui::move_most_ms)
+    t.tap_text(sf::t("web-pages.profiles.modelPolicySelected"))
+    t.run_for(ui::move_most_ms)
+    if t.rect_of("334 / 334") is None { panic("switching modes preserves all 334 selections") }
+    if t.rect_of(sf::t("web-pages.profiles.modelPolicySelectedHint")) is None { panic("the account shows the selected-only policy") }
+    t.tap_text(sf::t("web-pages.profiles.deselectAllModels"))
+    t.run_for(ui::move_most_ms)
+    if t.rect_of("0 / 334") is None { panic("the empty selection stays selected-only") }
+    if t.rect_of(sf::t("web-pages.profiles.modelPolicySelectedHint")) is None { panic("bulk edits do not switch modes") }
+  }
+}

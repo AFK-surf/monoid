@@ -598,6 +598,8 @@ fn driver_profile_of_json(p : base_codec::Json) -> station_drivers::Profile {
   station_drivers::Profile::{
     ..base,
     acp: station_drivers::acp_spec(prop(p,"acp")),
+    models: string_items(prop(p, "models")),
+    allowed_models: station_drivers::profile_allowed_models(p),
     borrowed: is_borrowed(p),
     access_kind: station_drivers::access_kind_from_str(kind),
     access_key: field(access, "key"),

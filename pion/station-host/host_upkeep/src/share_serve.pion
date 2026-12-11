@@ -50,11 +50,19 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     answer_json(req,self.handle_slot_renew(sh_now(w),req.peer,request))
     return
   }
-  if method == "share.take" || method == TAKE_SELECTOR {
+  if method == "share.take" || method == TAKE_SELECTOR || method == "share.takeModelPolicy" || method == "share.takeSelectorModelPolicy" {
+    if jstr(jget(request, "profile"), "modelPolicy") == "allowlist" && method != "share.takeModelPolicy" && method != "share.takeSelectorModelPolicy" {
+      req.answer(Err(POLICY_MOVE_UPGRADE))
+      return
+    }
     match self.take(w,req.peer,request) { Ok(v) => answer_json(req,v); Err(e) => req.answer(Err(e)) }
     return
   }
-  if method == "share.borrow" {
+  if method == "share.borrow" || method == "share.borrowModelPolicy" {
+    if jstr(jget(request, "profile"), "modelPolicy") == "allowlist" && method != "share.borrowModelPolicy" {
+      req.answer(Err(POLICY_MOVE_UPGRADE))
+      return
+    }
     match self.borrow(w,req,id,request) { Ok(v) => answer_json(req,v); Err(e) => req.answer(Err(e)) }
     return
   }
@@ -77,8 +85,16 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     Err(e) => { req.answer(Err(e)); return }
   }
   let version = match self.state.hosted.get(id) { Some(h) => version_of(h); None => base_codec::json_int(0) }
+  if ["share.slotClaim", "share.lend", "share.copilotLease"].contains(method) && !policy_allows_request(p, request) {
+    req.answer(Err(HOST_DISABLED))
+    return
+  }
   match method {
-    "share.version" => answer_json(req,base_codec::json_obj([("version",version),("slotEpoch",base_codec::json_str(self.slots.epoch))]))
+    "share.version" => {
+      let fields = [("version",version),("slotEpoch",base_codec::json_str(self.slots.epoch))]
+      if jstr(p, "modelPolicy") == "allowlist" { fields.push(("modelPolicy", base_codec::json_str("allowlist"))) }
+      answer_json(req,base_codec::json_obj(fields))
+    }
     "share.get" => {
       let email = if subscription(p) { email_of(w,self.data,p) } else { None }
       match self.state.hosted.get(id) {
@@ -92,10 +108,14 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
       self.slots.answered(id,req.peer,slot_sig(other_active,cap))
       let cap_j = match cap { Some(c) => base_codec::json_int(c); None => base_codec::json_null() }
       let get_fields : Array[(String,base_codec::Json)] = [
-        ("version",version),("profile",share_lent(p)),("email",match email { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
+        ("version",version),("profile",borrow_profile_for(p, policy_capable(request))),("email",match email { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
         ("allow",self.allow_now(p)),("workspaces",station_common::json_str_arr(self.shared_in(p))),("quotaRevision",quota),
         ("otherActive",base_codec::json_int(other_active)),("hostCap",cap_j),("slotEpoch",base_codec::json_str(self.slots.epoch)),
       ]
+      if jstr(p, "modelPolicy") == "allowlist" && !policy_capable(request) {
+        get_fields.push(("enabled", base_codec::json_bool(false)))
+        get_fields.push(("policyUpgrade", base_codec::json_bool(true)))
+      }
       if jtrue(jget(p,"share"),"allowAuto") { get_fields.push(("allowAuto",base_codec::json_bool(true))) }
       answer_json(req,base_codec::json_obj(get_fields))
     }
@@ -162,7 +182,7 @@ fn Sharing::describe_auto(self : Sharing, peer : String, ws : String, counted : 
   self.auto_describing.set(peer,[])
   self.sel.describing(peer)
   let req_gen = self.auto_peers_gen.get(peer).unwrap_or(0L)
-  let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("describe"))]
+  let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("describe")),("caps", MODEL_POLICY_CAPS)]
   if ws != "" { fields.push(("workspace",base_codec::json_str(ws))) }
   self.ask(peer,if ws == "" { None } else { Some(ws) },base_codec::json_obj(fields),AutoDescribe(peer,counted,req_gen))
 }

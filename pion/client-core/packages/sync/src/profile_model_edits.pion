@@ -7,33 +7,41 @@ let PM_AXES : Array[(String, String, String, String)] = [
   ("disableModels", "enableModels", "disabledModels", "disabledModels"),
 ]
 
+fn pm_exact(input : base_codec::Json) -> Bool {
+  present::cj_text(input, "modelPolicy").unwrap_or(present::cj_text(input, "expectedPolicy").unwrap_or("")) == "allowlist"
+}
+
 fn pm_delta_valid(input : base_codec::Json) -> Bool {
-  for axis in PM_AXES {
-    let (add, remove, _, _) = axis
-    for field in [add, remove] {
-      match present::cj_get(input, field) {
-        None => ()
-        Some(base_codec::Json::Arr(xs)) if xs.length() <= 4096 => {
-          for x in xs {
-            match x {
-              base_codec::Json::Str(word) => {
-                let m = js_trim(word)
-                if m == "" || ref_utf16_len(m) > 200 { return false }
-              }
-              _ => return false
-            }
-          }
-        }
-        _ => return false
-      }
+  for field in ["modelPolicy", "expectedPolicy"] {
+    match present::cj_get(input, field) {
+      None | Some(base_codec::Json::Str("allowlist")) | Some(base_codec::Json::Str("blocklist")) => ()
+      _ => return false
     }
   }
+  for field in ["addModels", "removeModels", "enableModels", "disableModels", "allowedModels"] {
+    match present::cj_get(input, field) {
+      None => ()
+      Some(base_codec::Json::Arr(xs)) if xs.length() <= 4096 => {
+        for x in xs {
+          match x {
+            base_codec::Json::Str(word) => {
+              let m = js_trim(word)
+              if m == "" || ref_utf16_len(m) > 200 { return false }
+            }
+            _ => return false
+          }
+        }
+      }
+      _ => return false
+    }
+  }
+  let key_of = if pm_exact(input) { present::exact_model_key } else { present::model_key }
   let enabled : Map[String, Bool] = Map::new()
   for m in present::cj_arr(input, "enableModels") {
-    if m is base_codec::Json::Str(name) { enabled.set(present::model_key(name), true) }
+    if m is base_codec::Json::Str(name) { enabled.set(key_of(name), true) }
   }
   for m in present::cj_arr(input, "disableModels") {
-    if m is base_codec::Json::Str(name) && enabled.contains(present::model_key(name)) { return false }
+    if m is base_codec::Json::Str(name) && enabled.contains(key_of(name)) { return false }
   }
   true
 }
@@ -48,15 +56,17 @@ fn pm_merge(earlier : base_codec::Json, later : base_codec::Json) -> base_codec:
       }
     }
   }
+  let exact = pm_exact(base_codec::json_obj(fields))
+  let key_of = if exact { present::exact_model_key } else { present::model_key }
   for axis in PM_AXES {
     let (add, remove, replace, _) = axis
     let entries : Map[String, (String, String)] = Map::new()
     let order : Array[String] = []
     for patch in (if present::cj_get(later, replace).is_some() { [later] } else { [earlier, later] }) {
-      for field in (if replace == "disabledModels" { ["removeModels", add, remove] } else { [add, remove] }) {
+      for field in (if replace == "disabledModels" && !exact { ["removeModels", add, remove] } else { [add, remove] }) {
         for value in present::cj_arr(patch, field) {
           if value is base_codec::Json::Str(word) {
-            let key = present::model_key(word)
+            let key = key_of(word)
             if !entries.contains(key) { order.push(key) }
             entries.set(key, (if field == "removeModels" && replace == "disabledModels" { remove } else { field }, js_trim(word)))
           }

@@ -49,13 +49,14 @@ fn profile_model_pages(core : settings::Core, here : settings::Here, station : S
   ProfileModelPages::{ head, rows: codec::Json::Object(rows), named, series: groups, complete }
 }
 
-fn profile_models_put(core : settings::Core, station : String, id : String, what : String, axes : Array[(String, Array[String])]) -> Unit {
+fn profile_models_put(core : settings::Core, station : String, id : String, what : String, axes : Array[(String, Array[String])], expected~ : String = "") -> Unit {
   let input : Array[(String, codec::Json)] = []
   for entry in axes {
     let (field, ids) = entry
     if !ids.is_empty() { input.push((field, codec::Json::Array(collections::arr_map(ids, settings::str)))) }
   }
   if !input.is_empty() {
+    if expected != "" { input.push(("expectedPolicy", settings::str(expected))) }
     settings::act(core, what, "profile.put", settings::obj([("station", settings::str(station)), ("id", settings::str(id)), ("input", settings::obj(input))]))
   }
 }

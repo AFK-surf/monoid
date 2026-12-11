@@ -747,6 +747,7 @@ fn Plane::described(self : Plane, workspace : String) -> base_codec::Json {
     ("version", base_codec::json_str(self.version)),
     ("tasks", base_codec::json_bool(false)),
     ("peerPool", base_codec::json_bool(true)),
+    ("caps", base_codec::json_arr([base_codec::json_str("modelPolicy")])),
   ]
   let out=base_codec::json_obj(fields)
   match out {

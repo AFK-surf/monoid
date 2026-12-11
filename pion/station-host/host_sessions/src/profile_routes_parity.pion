@@ -97,7 +97,7 @@ fn put_profile_should_recheck(
   let mut only_scope_or_priority = true
   for k in body_keys {
     let skippable = k == "priority" || k == "withheld" || k == "workspaces" || k == "contextDefault"
-    || ((k == "disabledModels" || k == "enableModels" || k == "disableModels") && !has_dec)
+    || (["disabledModels", "enableModels", "disableModels", "modelPolicy", "allowedModels", "expectedPolicy"].contains(k) && !has_dec)
     if !skippable {
       only_scope_or_priority = false
       break
@@ -264,9 +264,9 @@ fn attach_decision_to_check(
   })
 }
 
-fn model_keys(items : Array[String]) -> Map[String, Bool] {
+fn model_keys(items : Array[String], key_of : (String) -> String) -> Map[String, Bool] {
   let keys : Map[String, Bool] = Map::new()
-  for item in items { keys.set(station_sessions::model_key(item), true) }
+  for item in items { keys.set(key_of(item), true) }
   keys
 }
 
@@ -281,9 +281,18 @@ fn is_disabled_model_entry(disabled : Map[String, Bool], model : String, agy : B
   false
 }
 
+fn allowlist_view_models(p : base_codec::Json, check : base_codec::Json, runtimes : Array[String]) -> station_sessions::ResolvedProfileModels {
+  station_sessions::resolve_profile_models(field(prop(p,"access"),"kind") == "subscription", p, optional(field(p,"model")),
+    station_sessions::check_listed_models(check), station_sessions::check_allowed_models(check), runtimes=Some(runtimes))
+}
+
 // Projects `(models, named, model)` without mutating config.json (sessions/config.ts).
 fn project_profile_models(p : base_codec::Json, check : base_codec::Json) -> (Array[base_codec::Json], Array[base_codec::Json], String) {
   let runtimes = resolved_profile_runtimes(p)
+  if field(p, "modelPolicy") == "allowlist" {
+    let resolved = allowlist_view_models(p, check, runtimes)
+    return (values(strs_json(resolved.models)), values(strs_json(resolved.named)), resolved.model.unwrap_or(""))
+  }
   let agy = runtimes.contains("agy")
   let acp = runtimes.contains("acp")
   let key_of = fn(model : String) -> String { if acp { model } else { station_sessions::model_key(model) } }
@@ -333,7 +342,7 @@ fn project_profile_models(p : base_codec::Json, check : base_codec::Json) -> (Ar
 }
 
 let PROFILE_MODEL_MOST : Int = 4096
-let PROFILE_MODEL_FIELDS : Array[String] = ["models", "disabledModels", "addModel", "addModels", "removeModels", "enableModels", "disableModels"]
+let PROFILE_MODEL_FIELDS : Array[String] = ["models", "disabledModels", "allowedModels", "addModel", "addModels", "removeModels", "enableModels", "disableModels"]
 
 fn parse_profile_model_name(v : base_codec::Json, field_name : String) -> Result[String, String] {
   match v {
@@ -372,63 +381,128 @@ fn parse_profile_model_patch(patch : Map[String, base_codec::Json]) -> Result[Ma
       Some(_) => return Err(key + " must be an array of strings")
     }
   }
-  let enable = model_keys(out.get("enableModels").unwrap_or([]))
-  for m in out.get("disableModels").unwrap_or([]) {
-    if enable.contains(station_sessions::model_key(m)) { return Err("enableModels and disableModels overlap") }
-  }
   Ok(out)
 }
 
-fn update_profile_model_list(fields : Array[(String, base_codec::Json)], profile : base_codec::Json, field_name : String, replacement : Option[Array[String]], additions : Array[String], removed : Map[String, Bool]) -> Result[Unit, String] {
-  let base = match replacement {
-    Some(items) => {
-      let values : Array[base_codec::Json] = []
-      for m in items { values.push(base_codec::json_str(m)) }
-      values
-    }
-    None => match prop(profile, field_name) { Arr(items) => items; _ => [] }
-  }
+fn update_profile_model_list(fields : Array[(String, base_codec::Json)], profile : base_codec::Json, field_name : String, replacement : Option[Array[String]], additions : Array[String], removed : Map[String, Bool], exact : Bool) -> Result[Unit, String] {
+  let key_of = if exact { station_sessions::concrete_model_key } else { station_sessions::model_key }
+  let base = match replacement { Some(items) => strs_json(items); None => prop(profile, field_name) }
   let seen : Map[String, Bool] = Map::new()
   let result : Array[base_codec::Json] = []
-  for item in base {
+  for item in values(base) {
     match item {
       Str(m) => {
-        let key = station_sessions::model_key(m)
-        if removed.contains(key) { continue }
+        let key = key_of(m)
+        if removed.contains(key) || (exact && seen.contains(key)) { continue }
         seen.set(key, true)
+        if field_name == "allowedModels" { let _ = parse_profile_model_name(item, field_name)? }
       }
-      _ => ()
+      _ => if exact { continue }
     }
     result.push(item)
   }
   for m in additions {
-    let key = station_sessions::model_key(m)
+    let key = key_of(m)
     if seen.contains(key) || removed.contains(key) { continue }
     seen.set(key, true)
     result.push(base_codec::json_str(m))
   }
-  if additions.length() > 0 && result.length() > PROFILE_MODEL_MOST { return Err(field_name + " allows at most 4096 models") }
-  if result.length() > 0 {
-    base_codec::json_obj_set(fields, field_name, base_codec::json_arr(result))
-  } else {
-    fields_drop(fields, field_name)
+  if (field_name == "allowedModels" || additions.length() > 0 || replacement is Some(_)) && result.length() > PROFILE_MODEL_MOST {
+    return Err(field_name + " allows at most 4096 models")
   }
+  if result.length() > 0 || field_name == "allowedModels" {
+    base_codec::json_obj_set(fields, field_name, base_codec::json_arr(result))
+  } else { fields_drop(fields, field_name) }
   Ok(())
 }
 
+fn profile_model_policy(profile : base_codec::Json) -> String {
+  if field(profile, "modelPolicy") == "allowlist" { "allowlist" } else { "blocklist" }
+}
+
+// Snapshot the config and last known catalog under the same lock as the edits.
+fn profile_model_policy_base(profile : base_codec::Json, listed : Array[String], mode : String) -> Result[base_codec::Json, String] {
+  if mode == profile_model_policy(profile) { return Ok(profile) }
+  let mut old = driver_profile_of_json(profile)
+  old = station_drivers::Profile::{ ..old, disabled_models: string_items(prop(profile, "disabledModels")) }
+  let seen : Map[String, Bool] = Map::new()
+  let enabled : Array[String] = []
+  let disabled : Array[String] = []
+  for src in [string_items(prop(profile, "models")), listed] {
+    for m in src {
+      let key = station_sessions::concrete_model_key(m)
+      if key == "" || seen.contains(key) { continue }
+      seen.set(key, true)
+      if station_drivers::profile_model_disabled_for(old, "", m) { disabled.push(js_json::trim_js(m)) } else { enabled.push(js_json::trim_js(m)) }
+    }
+  }
+  if mode == "allowlist" {
+    if enabled.length() > PROFILE_MODEL_MOST { return Err("bad:allowedModels allows at most 4096 models") }
+    return Ok(base_codec::json_obj([("models", prop(profile, "models")), ("allowedModels", strs_json(enabled))]))
+  }
+  let block = station_drivers::Profile::{ ..old, allowed_models: None, disabled_models: disabled }
+  for m in enabled {
+    if station_drivers::profile_model_disabled_for(block, "", m) {
+      return Err("conflict:The blocklist cannot preserve different selections for model providers or versions. Align those selections first.")
+    }
+  }
+  if disabled.length() > PROFILE_MODEL_MOST { return Err("bad:disabledModels allows at most 4096 models") }
+  for m in disabled {
+    match parse_profile_model_name(base_codec::json_str(m), "disabledModels") { Ok(_) => (); Err(e) => return Err("bad:" + e) }
+  }
+  Ok(base_codec::json_obj([("models", prop(profile, "models")), ("disabledModels", strs_json(disabled))]))
+}
+
 // Apply to the profile read under the config update lock.
-fn apply_profile_model_patch(fields : Array[(String, base_codec::Json)], profile : base_codec::Json, patch : Map[String, Array[String]]) -> Result[Unit, String] {
+fn apply_profile_model_patch(fields : Array[(String, base_codec::Json)], profile : base_codec::Json, patch : Map[String, Array[String]], request : Map[String, base_codec::Json], listed : Array[String]) -> Result[Unit, String] {
+  let current = profile_model_policy(profile)
+  let mut mode = current
+  for key in ["modelPolicy", "expectedPolicy"] {
+    match request.get(key) {
+      None => ()
+      Some(Str(v)) if v == "blocklist" || v == "allowlist" => {
+        if key == "modelPolicy" { mode = v }
+        else if v != current { return Err("conflict:The account's model policy changed. Refresh and retry the edit.") }
+      }
+      _ => return Err("bad:modelPolicy and expectedPolicy must be blocklist or allowlist")
+    }
+  }
+  if current == "allowlist" && !request.contains("modelPolicy") && patch.contains("disabledModels") {
+    return Err("conflict:Upgrade the app to edit an account in allowlist mode.")
+  }
+  let exact = mode == "allowlist"
+  if !exact && patch.contains("allowedModels") { return Err("bad:allowedModels requires allowlist mode") }
+  let base = profile_model_policy_base(profile, listed, mode)?
+  let key_of = if exact { station_sessions::concrete_model_key } else { station_sessions::model_key }
   let add = patch.get("addModel").unwrap_or([]).copy()
-  let enable = model_keys(patch.get("enableModels").unwrap_or([]))
-  for m in add { enable.set(station_sessions::model_key(m), true) }
-  for m in patch.get("addModels").unwrap_or([]) { add.push(m) }
-  let remove = model_keys(patch.get("removeModels").unwrap_or([]))
+  let enabled = patch.get("enableModels").unwrap_or([])
+  let enable = model_keys(enabled, key_of)
   let disable = patch.get("disableModels").unwrap_or([])
-  for m in disable { enable.remove(station_sessions::model_key(m)) }
-  for key in remove.keys() { enable.set(key, true) }
-  match update_profile_model_list(fields, profile, "models", patch.get("models"), add, remove) {
-    Ok(_) => update_profile_model_list(fields, profile, "disabledModels", patch.get("disabledModels"), disable, enable)
-    Err(e) => Err(e)
+  for m in disable { if enable.contains(key_of(m)) { return Err("bad:enableModels and disableModels overlap") } }
+  for m in add { enable.set(key_of(m), true) }
+  for m in patch.get("addModels").unwrap_or([]) { add.push(m) }
+  let remove = model_keys(patch.get("removeModels").unwrap_or([]), key_of)
+  match update_profile_model_list(fields, base, "models", patch.get("models"), add, remove, exact) { Ok(_) => (); Err(e) => return Err("bad:" + e) }
+  fields_drop(fields, "expectedPolicy")
+  if exact {
+    base_codec::json_obj_set(fields, "modelPolicy", base_codec::json_str(mode))
+    fields_drop(fields, "disabledModels")
+    let allowed = add.copy()
+    for m in enabled { allowed.push(m) }
+    for m in disable { remove.set(key_of(m), true) }
+    match update_profile_model_list(fields, base, "allowedModels", patch.get("allowedModels"), allowed, remove, true) {
+      Ok(_) => Ok(())
+      Err(e) => Err("bad:" + e)
+    }
+  } else {
+    fields_drop(fields, "modelPolicy")
+    fields_drop(fields, "allowedModels")
+    for m in disable { enable.remove(key_of(m)) }
+    for key in remove.keys() { enable.set(key, true) }
+    match update_profile_model_list(fields, base, "disabledModels", patch.get("disabledModels"), disable, enable, false) {
+      Ok(_) => Ok(())
+      Err(e) => Err("bad:" + e)
+    }
   }
 }
 

@@ -8,7 +8,7 @@ import { accessEnv, billedPerUse, codexOverrides, dshRoute, OPENCODE, piRoute, p
 import { groupOf } from "../src/agents/providers.ts";
 import type { Profile } from "../src/agents/runtime.ts";
 import { agyCatalog } from "../src/agents/agy.ts";
-import { hubConfig, refusesModel, runs, spelling } from "../src/sessions/config.ts";
+import { allModelsDisabled, hubConfig, refusesModel, runs, spelling } from "../src/sessions/config.ts";
 import { fingerprint, resolvedModel } from "../src/sessions/decision.ts";
 import { fitsModel, pickProfile, serves } from "../src/sessions/pool.ts";
 import { pickHaikuModel } from "../src/sessions/selection-intent.ts";
@@ -301,6 +301,28 @@ test("a subscription runs only what its tier's check lists of the models it name
   assert.equal(vertexTiered.profiles[0]!.model, "gemini-4-neon-high");
   assert.equal(vertexTiered.profiles[0]!.models.includes("claude-opus-5-5"), false);
   assert.equal(vertexTiered.profiles[0]!.models.includes("gemini-4-neon-high"), true);
+});
+
+test("allowlist policy separates providers, dates and explicit runtime variants", () => {
+  const own = "openai/gpt-oss-120b";
+  const other = "groq/gpt-oss-120b";
+  const dated = "openai/gpt-oss-120b-20261210";
+  const profile = { id: "router", runtime: "claude", models: [own, other, dated], modelPolicy: "allowlist", allowedModels: [own] };
+  const found = () => [own, other, dated, "openai/new-model"];
+  const p = hubConfig({ profiles: [profile] }, "/data", found).profiles[0]!;
+  assert.deepEqual(p.models, [own]);
+  assert.deepEqual(p.excludedModels, [other, dated, "openai/new-model"]);
+  assert.equal(p.model, own);
+  assert.equal(spelling(p, "gpt-oss-120b"), own);
+  assert.equal(refusesModel(p, "gpt-oss-120b"), true);
+  assert.equal(refusesModel(p, " OPENAI/GPT-OSS-120B[1M] "), false);
+  assert.equal(spelling(p, other), null);
+  assert.equal(spelling(p, dated), null);
+  assert.equal(spelling(p, "gpt-oss-120b-20261210"), null);
+  const empty = hubConfig({ profiles: [{ ...profile, allowedModels: [] }] }, "/data", found).profiles[0]!;
+  assert.equal(allModelsDisabled(empty), true);
+  assert.equal(refusesModel(empty, null), true);
+  assert.equal(empty.model, undefined);
 });
 
 test("disabledModels filters enabled models per profile without affecting sibling profiles", () => {

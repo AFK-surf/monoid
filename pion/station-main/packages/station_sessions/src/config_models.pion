@@ -427,6 +427,18 @@ fn profile_has_runtime_cfg(p : base_codec::Json, rt : String) -> Bool {
   }
 }
 
+pub fn concrete_model_key(model : String) -> String { jscase::lower(js_json::trim_js(model)) }
+
+pub fn concrete_model_keys(model : String, acp : Bool, agy : Bool, devin : Bool) -> Array[String] {
+  let exact = concrete_model_key(model)
+  if acp { return [exact] }
+  let base = if exact.ends_with("[1m]") { exact.slice(0, exact.length() - 4) } else { exact }
+  let keys = [exact, base]
+  if agy { let (name, _) = agy_base_model(base); keys.push(name) }
+  if devin { keys.push(devin_fusion_base(base)) }
+  keys
+}
+
 /// Resolves a profile's `named`, enabled `models`, active `disabled_models`, and default `model` (`hubConfig` 1:1).
 /// `runtimes`: every runtime the profile runs (`profileRuntimes`, before the station turns any off), which says whether
 /// its catalog is closed (a subscription's, or Antigravity's alone) and whether its check's models count at all (one
@@ -442,6 +454,29 @@ pub fn resolve_profile_models(subscription : Bool, profile_json : base_codec::Js
   let is_agy = runs_on("agy")
   let is_devin = runs_on("devin")
   let tier = tier_named_models(closed, station_common::json_str_list(profile_json, "models"), default_model, listed, allowed, agy=is_agy)
+  if station_common::json_str_field(profile_json, "modelPolicy") == Some("allowlist") {
+    let permitted : Map[String, Bool] = Map::new()
+    for m in station_common::json_str_list(profile_json, "allowedModels") { permitted.set(concrete_model_key(m), true) }
+    let accepts = fn(m : String) -> Bool {
+      for k in concrete_model_keys(m, is_acp, is_agy, is_devin) { if permitted.contains(k) { return true } }
+      false
+    }
+    let kept : Array[String] = []
+    let excluded : Array[String] = []
+    let seen : Map[String, Bool] = Map::new()
+    for src in [tier.named, listed] {
+      for m in src {
+        let k = concrete_model_key(m)
+        if k == "" || seen.contains(k) { continue }
+        seen.set(k, true)
+        if accepts(m) { kept.push(m) } else { excluded.push(m) }
+      }
+    }
+    let own = if kept.length() == 0 { None } else {
+      match tier.model { Some(m) if accepts(m) => Some(m); _ => Some(kept[0]) }
+    }
+    return ResolvedProfileModels::{ named: tier.named, models: kept, disabled_models: excluded, model: own }
+  }
   let offered : Map[String, String] = Map::new()
   let order : Array[String] = []
   let disableable : Map[String, String] = Map::new()
