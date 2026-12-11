@@ -1544,6 +1544,7 @@ export class Accounts {
     const given = input.plan === undefined || input.plan === null ? undefined : input.plan;
     const ultra = ultraOf(runtime, { kind: "subscription", plan: given });
     if (given !== undefined && ultra === undefined) throw new Refusal(400, `unknown plan ${text(given)} for ${runtime}`);
+    if (ultra === undefined && !["claude", "codex", "grok", "cursor", "devin", "copilot", "kiro", "agy"].includes(runtime)) throw new Refusal(400, `unknown runtime ${runtime}`);
     const plan = ultra !== undefined ? ULTRA_PLAN : undefined;
     this.pending.set(id, { runtime, home, by: viewer, created: null, error: null, ...(plan !== undefined ? { plan } : {}) });
     log.info("accounts", "sign-in for a new profile started", { login: id, runtime, by: viewer.email, ...(plan !== undefined ? { plan } : {}) });

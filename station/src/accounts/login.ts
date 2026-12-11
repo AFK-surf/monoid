@@ -446,9 +446,11 @@ export class LoginManager {
       pathCommand = this.commands.agy ?? "agy";
       if (terminal === null) return this.refused(profile.id, profile.runtime, tr(lang, "station.login.agyNoTerminal"));
       [command, args] = terminal;
-    } else {
+    } else if (profile.runtime === "codex") {
       env.CODEX_HOME = profile.home;
       [command, args] = [this.commands.codex, ["login", "--device-auth"]];
+    } else {
+      return this.refused(profile.id, profile.runtime, `unknown runtime ${profile.runtime}`);
     }
     const now = this.background.now();
     const job: LoginJob = { profile: profile.id, runtime: profile.runtime, state: "starting", url: null, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS };

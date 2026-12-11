@@ -52,10 +52,13 @@ pub struct UltraHarness {
 /// The harnesses that sign in to the plan.
 pub fn ultra_harnesses() -> Array[UltraHarness] {
   let provider = "google-ai-ultra"
-  // (before 1.9.0 Pi knows no such provider; before 1.6, no `auth login` or `auth check` at all)
+  // (before 1.9.0 Pi knows no such provider; before 1.6, no `auth login` or `auth check`; before 0.87, no `auth`
+  // subcommand at all, so `auth login` fails with no API key and `auth check` refuses `--json`)
   let pi_too_old = fn(said : String) -> Bool {
     let lower = station_common::ascii_lower(said)
     lower.contains("unknown provider") || lower.contains("unknown auth command") ||
+    lower.contains("unknown option: --json") ||
+    (lower.contains("no api key found") && lower.contains("/login")) ||
     (lower.contains(provider) && lower.contains("not found"))
   }
   [
