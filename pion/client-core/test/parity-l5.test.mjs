@@ -87,17 +87,21 @@ const counts = {
 };
 
 before(() => {
-  builtBin = path.join(os.tmpdir(), `pion-client-core-parity-l5-${process.pid}`);
-  execFileSync(pioncBin, ["build", "-o", builtBin, "pion/client-core/packages/parity_cli"], {
-    cwd: repoRoot,
-    stdio: "inherit",
-  });
+  // (one build shared by the suites a run takes together, `PION_PARITY_BIN`, else its own)
+  if (process.env.PION_PARITY_BIN) builtBin = process.env.PION_PARITY_BIN;
+  else {
+    builtBin = path.join(os.tmpdir(), `pion-client-core-parity-l5-${process.pid}`);
+    execFileSync(pioncBin, ["build", "-o", builtBin, "pion/client-core/packages/parity_cli"], {
+      cwd: repoRoot,
+      stdio: "inherit",
+    });
+  }
   rpc = new ParityClient(builtBin);
 });
 
 after(() => {
   if (rpc) rpc.close();
-  if (builtBin && fs.existsSync(builtBin)) fs.unlinkSync(builtBin);
+  if (builtBin && builtBin !== process.env.PION_PARITY_BIN && fs.existsSync(builtBin)) fs.unlinkSync(builtBin);
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   console.log(
     `[parity-l5] total=${total} suite1a(doing)=${counts.suite1aDoing} suite2a(backoff)=${counts.suite2aBackoff} suite2d(preempt)=${counts.suite2dPreempt} suite3b(prefs)=${counts.suite3bPrefs} diffs=0`,
