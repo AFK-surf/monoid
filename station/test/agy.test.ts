@@ -419,6 +419,35 @@ test("a conversation whose brain is written as it is copied (an agent's backgrou
   assert.equal(readFileSync(note("P1"), "utf8"), `write ${AGY_BRING_TRIES}`, "kept where it came from, as written last");
 });
 
+test("a conversation taken there and back (P2, P1, P2), its scratch written as it went to P1, comes back with what was written last, its brain small or too large to look through whole", async () => {
+  for (const deep of [false, true]) {
+    const station = mkdtempSync(join(data, `bring-back-${deep ? "deep" : "small"}-`));
+    const homes = join(station, "homes");
+    const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+    const id = "conv-back";
+    const dbOf = (name: string) => join(cli(name), "conversations", `${id}.db`);
+    const scratch = (name: string) => join(cli(name), "brain", id, "scratch");
+    const put = (path: string, text: string, at: number) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+      utimesSync(path, at, at);
+    };
+    put(dbOf("P2"), "theirs", 1_700_000_100);
+    put(join(scratch("P2"), "note.md"), "before", 1_700_000_100);
+    // (a checkout deeper than the brain is looked through)
+    if (deep) put(join(scratch("P2"), ...Array.from({ length: 34 }, (_, i) => `d${i}`), "source.ts"), "deep", 1_700_000_100);
+    let writes = 0;
+    const once = async () => {
+      if (writes++ === 0) writeFileSync(join(scratch("P2"), "note.md"), "last-write");
+    };
+    assert.equal(await agyBringIn(join(homes, "P1"), id, station, { copied: once }), "P2", `${deep}: to P1`);
+    put(dbOf("P1"), "P1 wrote on", 1_700_000_200);
+    assert.equal(await agyBringIn(join(homes, "P2"), id, station), "P1", `${deep}: back to P2`);
+    assert.equal(readFileSync(dbOf("P2"), "utf8"), "P1 wrote on", `${deep}: what P1 wrote on`);
+    assert.equal(readFileSync(join(scratch("P2"), "note.md"), "utf8"), "last-write", `${deep}: and what was written last in its scratch`);
+  }
+});
+
 test("a conversation brought in keeps the links of its brain as they say: one relative to it still reads its file once the home it came from let it go", { skip: process.platform === "win32" && "links need privileges on Windows" }, async () => {
   const station = mkdtempSync(join(data, "bring-links-"));
   const homes = join(station, "homes");

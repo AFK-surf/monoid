@@ -24,7 +24,7 @@ import { walkBounded } from "../ops/walk.ts";
 import { platform } from "../platform/index.ts";
 import { findStationPionBinary } from "../read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, peerHttpBase } from "../tools/http.ts";
-import { AGY_BRAIN_WALK, type AgyKept, agyKept, agyLetGo, withAgyLock } from "./agy-kept.ts";
+import { AGY_BRAIN_WALK, AGY_SCRATCH, type AgyKept, agyKept, agyLetGo, withAgyLock } from "./agy-kept.ts";
 import { ACP_STALL_MS, AcpDriver, AcpSession, KeptTranscript, errorText, type AcpStart } from "./acp.ts";
 import { chars } from "./live.ts";
 import type { Events, Replayed } from "./own-process.ts";
@@ -182,9 +182,19 @@ async function bringIn(home: string, id: string, realHomes: string | null, seams
       throw new Error(`Antigravity conversation ${id} was written in another home of the station while it was copied; try again`);
     }
   }
-  for (const [to, brought] of [[here.annotations, annotationsBringing], [here.brain, brainBringing]] as const) {
-    await rm(to, { recursive: true, force: true });
-    if (await there(brought)) await rename(brought, to);
+  // (a scratch here stays as it is: one is here only where a bringing before did not let go of it, a copy of which may
+  // since have been taken back older; and then what is brought does not go from where it came either, so that neither
+  // home's scratch is lost)
+  const scratchHere = await there(here.scratch);
+  await rm(here.annotations, { force: true });
+  if (await there(annotationsBringing)) await rename(annotationsBringing, here.annotations);
+  if (!scratchHere) {
+    await rm(here.brain, { recursive: true, force: true });
+    if (await there(brainBringing)) await rename(brainBringing, here.brain);
+  } else {
+    for (const name of await readdir(here.brain)) if (join(here.brain, name) !== here.scratch) await rm(join(here.brain, name), { recursive: true, force: true });
+    for (const name of await readdir(brainBringing).catch(() => [] as string[])) if (name !== AGY_SCRATCH) await rename(join(brainBringing, name), join(here.brain, name));
+    await rm(brainBringing, { recursive: true, force: true });
   }
   await rm(wal, { force: true });
   await rm(shm, { force: true });
@@ -192,17 +202,17 @@ async function bringIn(home: string, id: string, realHomes: string | null, seams
   await rename(dbBringing, db);
   if (fromWal !== null) await rename(walBringing, wal);
   if (fromJournal !== null) await rename(journalBringing, journal);
-  const brainSteady = keptBefore !== null;
+  const brainSteady = keptBefore !== null && !scratchHere;
   log.info("agy", "a conversation brought into the profile's CLI from another home of the station", { id, from: best.name, to: home });
   // What was brought goes from where it came, where that is a home of the station's own, once nothing there wrote it as
   // it was copied, no write of it there was left half done (a `-journal`), its database (and `-wal`) here are as large as
-  // there and its brain is here, its brain could be looked through whole as it was copied: what is left there was
-  // only ever loaded again by another bringing in, which takes this one now. Else it stays there, a copy too many rather
-  // than a conversation lost.
+  // there and its brain is here whole (looked through as it was copied, no scratch of here's kept instead): what is left
+  // there was only ever loaded again by another bringing in, which takes this one now. Else it stays there, a copy too
+  // many rather than a conversation lost.
   if (realHomes === null) return best.name;
   const same = async (a: string, b: string) => (await stat(a).then((s) => s.size, () => -1)) === (await stat(b).then((s) => s.size, () => -2));
   const whole = brainSteady && fromJournal === null && (await dbState(from)) === before && (await same(db, from.db[0]!)) && (fromWal === null || (await same(wal, fromWal))) && (!(await there(from.brain)) || (await there(here.brain)));
-  if (!whole) log.warn("agy", "a conversation brought in stays where it came from too: what came is not shown to be all of it", { id, from: best.name, journal: fromJournal !== null, brainUnknown: !brainSteady });
+  if (!whole) log.warn("agy", "a conversation brought in stays where it came from too: what came is not shown to be all of it", { id, from: best.name, journal: fromJournal !== null, brainUnknown: keptBefore === null, scratchKept: scratchHere });
   else {
     const freed = await agyLetGo(from, realHomes).catch((error) => {
       log.warn("agy", "a conversation brought in was not let go where it came from", { id, from: best.name, error: (error as Error).message });
