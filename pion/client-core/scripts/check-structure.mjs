@@ -70,6 +70,16 @@
 //    engines); and none of those named again among the calls that are no write yet shown under way
 //    (`call_doing_asked`). A write added to `write-classes.json` fails until its policy is decided there.
 //
+// 11. No production source writes a table whose rows are counted in `log_bytes` (store's transcript_room.pion
+//    `log_cursor_tables`, read from there and held to schema.ts `LOG_CURSOR_TABLES`) with `INSERT OR IGNORE` or
+//    `ON CONFLICT … DO NOTHING`: each has a BEFORE INSERT trigger (`log_bytes_<table>_was`) taking the row it replaces
+//    off the count, and an insert ignored as its key is there still runs it while the AFTER INSERT trigger that adds
+//    the new row back never does, so the count falls by the kept row's length for good. Keep a row that is there with
+//    `INSERT … SELECT … WHERE NOT EXISTS (…)` (no row inserted, no trigger run). Such an insert into a table named by a
+//    value carries `uncounted:` and why on its line or the one before. Every table with a BEFORE INSERT trigger is in
+//    that list (sync's cc_maint_test.pion, client/core-ts/test/maintenance.test.ts, on real SQLite), and
+//    `client/core-ts/scripts/counted-writes.ts` holds the TypeScript core to the same.
+//
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
 import fs from "node:fs";
@@ -885,6 +895,54 @@ function checkRuntimes(tsText, pionText) {
   return ts.join() === pion.join() ? [] : [`rule 8: present_profile.pion PP_RUNTIMES [${pion.join(", ")}] is not format.ts RUNTIMES [${ts.join(", ")}]`];
 }
 
+// Rule 11: the tables counted in `log_bytes` (store's transcript_room.pion `log_cursor_tables`, which are schema.ts
+// `LOG_CURSOR_TABLES`'), and the writes into one that skip a row whose key is there (its BEFORE INSERT trigger run, its
+// AFTER INSERT one not). An insert that skips into a table it names by a value (`"INSERT OR IGNORE INTO " + t`) is
+// refused too unless `uncounted:` on its line or the one before says why none of those tables is counted. Lines that
+// are comments are not read.
+function countedTablesOf(pionText) {
+  const m = /fn log_cursor_tables\(\)[^{]*\{\s*\[([^\]]*)\]/.exec(pionText.replace(/\/\/.*$/gm, ""));
+  return m === null ? null : [...m[1].matchAll(/\(\s*"([^"]+)"/g)].map((x) => x[1]);
+}
+function tsLogTablesOf(tsText) {
+  const m = /export const LOG_CURSOR_TABLES\b[^=]*=\s*\[([\s\S]*?)\];/.exec(tsText.replace(/\/\/.*$/gm, ""));
+  return m === null ? null : [...m[1].matchAll(/\[\s*"([^"]+)"/g)].map((x) => x[1]);
+}
+const NAMED_BY_VALUE = /(?:["'`]\s*\+|\$\{)/.source;
+function countedSkips(text, tables) {
+  const lines = text.split("\n");
+  // (a comment not read, whole lines' and what ends one)
+  const code = lines.map((l) => l.replace(/\/\/.*$/, "")).join("\n");
+  const names = tables.join("|");
+  const found = [];
+  const at = (m) => code.slice(0, m.index).split("\n").length;
+  for (const re of [
+    new RegExp(`\\bINSERT\\s+OR\\s+IGNORE\\s+INTO\\s+(?:${names})\\b`, "gi"),
+    new RegExp(`\\bINTO\\s+(?:${names})\\b[^;]{0,400}?\\bON\\s+CONFLICT\\b[^;]{0,200}?\\bDO\\s+NOTHING\\b`, "gi"),
+  ]) for (const m of code.matchAll(re)) found.push(at(m));
+  for (const re of [
+    new RegExp(`\\bINSERT\\s+OR\\s+IGNORE\\s+INTO\\s*${NAMED_BY_VALUE}`, "gi"),
+    new RegExp(`\\bINTO\\s*${NAMED_BY_VALUE}[^;]{0,400}?\\bON\\s+CONFLICT\\b[^;]{0,200}?\\bDO\\s+NOTHING\\b`, "gi"),
+  ]) {
+    for (const m of code.matchAll(re)) {
+      const line = at(m);
+      if (!/uncounted:/.test(lines[line - 1]) && !(line > 1 && /uncounted:/.test(lines[line - 2]))) found.push(line);
+    }
+  }
+  return found.sort((a, b) => a - b);
+}
+function checkCountedWrites(files, read, pionTables, tsTables) {
+  if (pionTables === null || tsTables === null) return ["rule 11: transcript_room.pion `log_cursor_tables` or schema.ts `LOG_CURSOR_TABLES` not found"];
+  if (pionTables.join() !== tsTables.join()) return [`rule 11: transcript_room.pion log_cursor_tables [${pionTables.join(", ")}] is not schema.ts LOG_CURSOR_TABLES [${tsTables.join(", ")}]`];
+  const errors = [];
+  for (const rel of files) {
+    for (const line of countedSkips(read(rel), pionTables)) {
+      errors.push(`${rel}:${line}: an insert that skips a row already there, into a table counted in log_bytes (${pionTables.join(", ")}) or one named by a value with no \`uncounted:\` reason, runs its BEFORE INSERT trigger alone, taking the kept row off the count; insert with WHERE NOT EXISTS instead`);
+    }
+  }
+  return errors;
+}
+
 /// Rule 7's names: `ops.ts`' `PARAMS` keys, and every name either core answers (`pionCallNames`, `tsCallNames`).
 function operationNames(opsText, ...answered) {
   const names = new Set();
@@ -1246,6 +1304,30 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   }
   assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let PP_RUNTIMES : Array[String] = ["a"]').length === 1, "rule 8: one left out fails");
   assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let X = 1').length === 1, "rule 8: no list fails");
+  const LT = ["entry", "transcript", "md_kept"];
+  assert(countedSkips('  "INSERT OR IGNORE INTO entry(station,thread,n,json) VALUES (?,?,?,?)"', LT).join() === "1", "rule 11: an ignored insert into entry found");
+  assert(countedSkips('x\n"insert or ignore into transcript (station, session, i, json)"', LT).join() === "2", "rule 11: any case found");
+  assert(countedSkips('"INSERT INTO entry (station, n) VALUES (?, ?)\n ON CONFLICT (station, n) DO NOTHING"', LT).length === 1, "rule 11: DO NOTHING over lines found");
+  assert(countedSkips('"INSERT INTO md_kept (station, key) VALUES (?, ?) ON CONFLICT (station, key) DO NOTHING"', LT).length === 1, "rule 11: md_kept DO NOTHING found");
+  assert(countedSkips('"INSERT OR IGNORE INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, ?, ?, ?, ?)"', LT).length === 1, "rule 11: md_kept INSERT OR IGNORE found");
+  assert(countedSkips('"INSERT INTO entry (station, thread, n, json) SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM entry WHERE station = ?1)"', LT).length === 0, "rule 11: WHERE NOT EXISTS passes");
+  assert(countedSkips('"INSERT OR IGNORE INTO entry_seen (a) VALUES (?)"; "INSERT OR IGNORE INTO thread (a) VALUES (?)"', LT).length === 0, "rule 11: other tables pass");
+  assert(countedSkips('"INSERT OR IGNORE INTO thread (a) VALUES (?)"', [...LT, "thread"]).length === 1, "rule 11: a table counted later is held as soon as the list names it");
+  assert(countedSkips('"INSERT INTO entry (a) VALUES (?) ON CONFLICT (a) DO UPDATE SET b = 1"', LT).length === 0, "rule 11: DO UPDATE passes");
+  assert(countedSkips('  // INSERT OR IGNORE INTO entry was what it did', LT).length === 0, "rule 11: a comment passes");
+  assert(countedSkips('copy("INSERT OR IGNORE INTO " + t + "(a) VALUES (?)")', LT).join() === "1", "rule 11: a table named by a value found");
+  assert(countedSkips('const q = `INSERT OR IGNORE INTO ${t} (a) VALUES (?)`;', LT).join() === "1", "rule 11: an interpolated table found");
+  assert(countedSkips('copy("INSERT OR IGNORE INTO " + t + "(a) VALUES (?)") // uncounted: none of them is counted', LT).length === 0, "rule 11: a reason on its line passes");
+  assert(countedSkips('// uncounted: none of them is counted\ncopy("INSERT OR IGNORE INTO " + t + "(a)")', LT).length === 0, "rule 11: a reason on the line before passes");
+  assert(countedSkips("copy('INSERT OR IGNORE INTO ' + t + '(a)')", LT).join() === "1", "rule 11: a table named by a value in single quotes found");
+  assert(countedSkips("copy(`INSERT OR IGNORE INTO ` + t + `(a)`)", LT).join() === "1", "rule 11: a table named by a value in backquotes found");
+  assert(countedSkips('copy(a) // was INSERT OR IGNORE INTO entry', LT).length === 0, "rule 11: a comment ending a line passes");
+  assert(countedTablesOf('pub fn log_cursor_tables() -> Array[(String, String, String)] {\n  // note: x\n  [("entry", "thread", "n")]\n}').join() === "entry", "rule 11: a comment in store's list not read");
+  assert(tsLogTablesOf('export const LOG_CURSOR_TABLES = [\n  // note: x\n  ["entry", "thread", "n"],\n];').join() === "entry", "rule 11: a comment in schema.ts' list not read");
+  assert(countedTablesOf('pub fn log_cursor_tables() -> Array[(String, String, String)] {\n  [("entry", "thread", "n"), ("transcript", "session", "i"), ("md_kept", "of", "key")]\n}').join() === "entry,transcript,md_kept", "rule 11: store's list read");
+  assert(tsLogTablesOf('export const LOG_CURSOR_TABLES: readonly (readonly [string, string, string])[] = [\n  ["entry", "thread", "n"],\n  ["transcript", "session", "i"],\n  ["md_kept", "of", "key"],\n];').join() === "entry,transcript,md_kept", "rule 11: schema.ts' list read");
+  assert(checkCountedWrites([], () => "", ["entry"], ["entry", "transcript"]).length === 1, "rule 11: lists that differ fail");
+  assert(checkCountedWrites([], () => "", null, ["entry"]).length === 1, "rule 11: no list fails");
   console.log("check-structure self-test: ok");
 }
 
@@ -1287,11 +1369,12 @@ if (process.argv.includes("--self-test")) {
     ...checkReached(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8")), ...checkListTopic(read(LIST_TOPIC.file)),
     ...checkRuntimes(fs.readFileSync(path.resolve(root, "..", "..", "client", "core-ts", "src", "format.ts"), "utf8"), read("packages/present/src/present_profile.pion")),
     ...checkDoingRows(files, read), ...checkCallDoing(classes, read(CALL_DOING)),
+    ...checkCountedWrites(files, read, countedTablesOf(read("packages/store/src/transcript_room.pion")), tsLogTablesOf(fs.readFileSync(path.resolve(root, "..", "..", "client", "core-ts", "src", "db", "schema.ts"), "utf8"))),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert`);
 }

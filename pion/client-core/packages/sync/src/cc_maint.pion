@@ -15,6 +15,7 @@ pub enum MaintJob {
   LogIndex(String)
   Remake
   SlackBot
+  LogRecount
   LogBytes
   Prune
   Vacuum
@@ -186,6 +187,15 @@ pub fn ClientCore::maint_count_logs(self : ClientCore) -> Unit {
   }
 }
 
+/// The logs' counts made again once first where they may have been kept short (`log.bytes:again`, data.ts `#recount`),
+/// looked at only as they are first read (`cache.usage`, the room), never as the database opens; counted anew after
+/// (`log.bytes`, registered as its step ends), so that what waits on `log.bytes` waits on both.
+pub fn ClientCore::maint_recount_logs(self : ClientCore) -> Unit {
+  if store::logs_to_recount(self.db) {
+    self.maint_add(maint_task("log.bytes:again", MaintJob::LogRecount))
+  }
+}
+
 /// The Markdown trees read again (`md.upgrade`: `md-ahead.ts` `#upgrade`).
 pub fn ClientCore::maint_md_upgrade(self : ClientCore) -> Unit {
   self.maint_add(maint_task("md.upgrade", MaintJob::MdUpgrade))
@@ -194,6 +204,7 @@ pub fn ClientCore::maint_md_upgrade(self : ClientCore) -> Unit {
 /// Something of the room's: its keeping (`#keepWithin`) after the logs are counted, its pages given back after.
 fn ClientCore::maint_keep(self : ClientCore, epoch : Int64) -> Unit {
   // (the transcripts' counts made first where they are not yet: what the room reads)
+  self.maint_recount_logs()
   if !store::transcripts_counted(self.db) {
     self.maint_count_logs()
   }
@@ -586,6 +597,14 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
           self.transcripts.drop_slack_said_cache(tk(st, sess))
         }
         None => ()
+      }
+      s
+    }
+    MaintJob::LogRecount => {
+      let s = store::maint_log_recount(db, b)
+      // (counted anew as it ends, as `#recount`'s `ended`)
+      if !(s is store::MaintStepped::Out) {
+        self.maint_count_logs()
       }
       s
     }
