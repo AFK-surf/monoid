@@ -95,10 +95,10 @@ let bringSeq = 0;
 /// that never ended), its database or `-wal` written as it was copied, or here not as large as there. Under the
 /// station's lock of its conversations (`withAgyLock`) where the homes are its own. The name of the home it came from;
 /// null where nothing was brought.
-/// One whose database another CLI writes all the while it is copied (`AGY_BRING_TRIES`) is not brought: what was here
-/// stays as it was, and the opening fails, to be tried again (`copied`: between each copy and its check, `brainCopied`:
-/// after its brain was copied, where tests write the source).
-export async function agyBringIn(home: string, id: string, data: string | null = null, seams: { copied?: () => Promise<void>; brainCopied?: () => Promise<void> } = {}): Promise<string | null> {
+/// One another home writes (its database, brain or annotations) all the while it is copied (`AGY_BRING_TRIES`) is not
+/// brought: what was here stays as it was, and the opening fails, to be tried again (`copied`: between each copy and its
+/// check, where tests write the source).
+export async function agyBringIn(home: string, id: string, data: string | null = null, seams: { copied?: () => Promise<void> } = {}): Promise<string | null> {
   if (!SESSION_ID.test(id)) return null;
   const homes = dirname(home);
   const realHomes = data === null ? null : await realpath(join(data, "homes")).catch(() => null);
@@ -120,7 +120,7 @@ async function dbState(kept: AgyKept): Promise<string> {
   return out.join(" ");
 }
 
-async function bringIn(home: string, id: string, realHomes: string | null, seams: { copied?: () => Promise<void>; brainCopied?: () => Promise<void> }): Promise<string | null> {
+async function bringIn(home: string, id: string, realHomes: string | null, seams: { copied?: () => Promise<void> }): Promise<string | null> {
   const here = agyKept(home, id);
   if (here === null) return null;
   const homes = dirname(home);
@@ -137,71 +137,72 @@ async function bringIn(home: string, id: string, realHomes: string | null, seams
   const from = agyKept(best.home, id)!;
   const [db, wal, shm, journal] = here.db as [string, string, string, string];
   await mkdir(dirname(db), { recursive: true });
-  // (copied beside first, so that what was here goes only once all of it came, and is put in place only once the copy is
-  // shown to be what was there all the while: its database, -wal and -journal as large and as old after as before, and
-  // the copy as large; under names of its own, so that two bringing it at once, or one left by a failed one, are not each
-  // other's)
+  // (all of it copied beside first, under names of its own, so that two bringing it at once, or one left by a failed one,
+  // are not each other's; put in place only once the copy is shown to be what was there all the while: its database,
+  // -wal and -journal as large and as old after as before and the copy as large, and nothing of its brain or annotations
+  // written meanwhile, as an agent's background work may write its scratch, which nothing of SQLite tells. A brain too
+  // large to look through whole is not waited on: it is brought as copied, and never let go there)
   const n = ++bringSeq;
-  const dbBringing = `${db}.${process.pid}.${n}.bringing`;
-  const walBringing = `${wal}.${process.pid}.${n}.bringing`;
-  const journalBringing = `${journal}.${process.pid}.${n}.bringing`;
+  const aside = (p: string) => `${p}.${process.pid}.${n}.bringing`;
+  const [dbBringing, walBringing, journalBringing, annotationsBringing, brainBringing] = [db, wal, journal, here.annotations, here.brain].map(aside) as [string, string, string, string, string];
   const size = (p: string) => stat(p).then((s) => s.size, () => -1);
-  const dropBringing = () => Promise.all([dbBringing, walBringing, journalBringing].map((p) => rm(p, { force: true })));
+  const dropBringing = () => Promise.all([dbBringing, walBringing, journalBringing, annotationsBringing, brainBringing].map((p) => rm(p, { recursive: true, force: true })));
   let before = "";
+  let keptBefore: string | null = null;
   let fromWal: string | null = null;
   let fromJournal: string | null = null;
   for (let tries = 1; ; tries++) {
     await dropBringing();
     before = await dbState(from);
+    keptBefore = await keptState(from);
     fromWal = (await there(from.db[1]!)) ? from.db[1]! : null;
     fromJournal = (await there(from.db[3]!)) ? from.db[3]! : null;
     try {
       await cp(from.db[0]!, dbBringing, { preserveTimestamps: true });
       if (fromWal !== null) await cp(fromWal, walBringing, { preserveTimestamps: true });
       if (fromJournal !== null) await cp(fromJournal, journalBringing, { preserveTimestamps: true });
+      for (const [to, of] of [[annotationsBringing, from.annotations], [brainBringing, from.brain]] as const) {
+        if (!(await there(of))) continue;
+        await mkdir(dirname(to), { recursive: true });
+        // (a link in it is copied as it says, so one relative to the brain still names its file here once it went there)
+        await cp(of, to, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+      }
       await seams.copied?.();
     } catch (error) {
       await dropBringing();
       throw error;
     }
     const pairs: [string, string][] = [[from.db[0]!, dbBringing], ...(fromWal === null ? [] : [[fromWal, walBringing] as [string, string]]), ...(fromJournal === null ? [] : [[fromJournal, journalBringing] as [string, string]])];
-    let steady = (await dbState(from)) === before;
+    let steady = (await dbState(from)) === before && (keptBefore === null || (await keptState(from)) === keptBefore);
     for (const [a, b] of pairs) steady = steady && (await size(a)) === (await size(b));
     if (steady) break;
     if (tries >= AGY_BRING_TRIES) {
       await dropBringing();
-      log.warn("agy", "a conversation was not brought in: another home's CLI wrote it each time it was copied", { id, from: best.name, tries });
+      log.warn("agy", "a conversation was not brought in: another home wrote it each time it was copied", { id, from: best.name, tries });
       throw new Error(`Antigravity conversation ${id} was written in another home of the station while it was copied; try again`);
     }
   }
-  // (what its brain and annotations were as they were copied: an agent's background work may write its scratch
-  // meanwhile, which nothing of SQLite tells)
-  const brainBefore = await keptState(from);
-  for (const [to, of] of [[here.annotations, from.annotations], [here.brain, from.brain]] as const) {
+  for (const [to, brought] of [[here.annotations, annotationsBringing], [here.brain, brainBringing]] as const) {
     await rm(to, { recursive: true, force: true });
-    if (!(await there(of))) continue;
-    await mkdir(dirname(to), { recursive: true });
-    // (a link in it is copied as it says, so one relative to the brain still names its file here once it went there)
-    await cp(of, to, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+    if (await there(brought)) await rename(brought, to);
   }
-  await seams.brainCopied?.();
-  const brainSteady = brainBefore !== null && (await keptState(from)) === brainBefore;
   await rm(wal, { force: true });
   await rm(shm, { force: true });
   await rm(journal, { force: true });
   await rename(dbBringing, db);
   if (fromWal !== null) await rename(walBringing, wal);
   if (fromJournal !== null) await rename(journalBringing, journal);
+  const brainSteady = keptBefore !== null;
   log.info("agy", "a conversation brought into the profile's CLI from another home of the station", { id, from: best.name, to: home });
   // What was brought goes from where it came, where that is a home of the station's own, once nothing there wrote it as
   // it was copied, no write of it there was left half done (a `-journal`), its database (and `-wal`) here are as large as
-  // there and its brain is here, nothing of its brain or annotations written as they were copied: what is left there was
+  // there and its brain is here, its brain could be looked through whole as it was copied: what is left there was
   // only ever loaded again by another bringing in, which takes this one now. Else it stays there, a copy too many rather
   // than a conversation lost.
   if (realHomes === null) return best.name;
   const same = async (a: string, b: string) => (await stat(a).then((s) => s.size, () => -1)) === (await stat(b).then((s) => s.size, () => -2));
   const whole = brainSteady && fromJournal === null && (await dbState(from)) === before && (await same(db, from.db[0]!)) && (fromWal === null || (await same(wal, fromWal))) && (!(await there(from.brain)) || (await there(here.brain)));
-  if (!whole) log.warn("agy", "a conversation brought in stays where it came from too: what came is not shown to be all of it", { id, from: best.name, journal: fromJournal !== null, brainWritten: !brainSteady });
+  if (!whole) log.warn("agy", "a conversation brought in stays where it came from too: what came is not shown to be all of it", { id, from: best.name, journal: fromJournal !== null, brainUnknown: !brainSteady });
   else {
     const freed = await agyLetGo(from, realHomes).catch((error) => {
       log.warn("agy", "a conversation brought in was not let go where it came from", { id, from: best.name, error: (error as Error).message });
