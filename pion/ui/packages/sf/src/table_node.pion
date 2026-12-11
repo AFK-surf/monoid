@@ -281,7 +281,7 @@ fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed :
   outer.by_room(fn(outer, given) {
     // (the room its columns share: where the bleed past its column has room for its copy key, the column and that
     // bleed past its end, out to the pane's edge, the key's room kept at its end; else (a table shown whole, one in
-    // a quote or a list's item, a narrow pane's) its column. Wider than its column, it still scrolls until its right
+    // a quote, a narrow pane's) its column. Wider than its column, it still scrolls until its right
     // edge lines up with the column's right edge)
     let reaches = fn(be : Double) { !fit && be >= table_key_room }
     let room = fn() {
