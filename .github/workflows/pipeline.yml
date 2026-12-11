@@ -2768,7 +2768,9 @@ jobs:
           printf '[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=station smoke\n[ext]\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n' > "$d/cnf"
           openssl req -x509 -newkey rsa:2048 -nodes -keyout "$d/key.pem" -out "$d/cert.pem" -days 1 -config "$d/cnf" 2> /dev/null
           printf smoke > "$d/password"
-          openssl pkcs12 -export -inkey "$d/key.pem" -in "$d/cert.pem" -out "$d/id.p12" -passout file:"$d/password"
+          # (3DES and SHA-1, as Keychain Access exports one: rcodesign does not read OpenSSL 3's default AES/PBKDF2 .p12)
+          openssl pkcs12 -export -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 \
+            -inkey "$d/key.pem" -in "$d/cert.pem" -out "$d/id.p12" -passout file:"$d/password"
           mapfile -d '' pairs < "$RUNNER_TEMP/sign-pairs"
           STILLFAIL_SIGN_P12="$d/id.p12" STILLFAIL_SIGN_P12_PASSWORD_FILE="$d/password" sh .github/sign-station.sh "${pairs[@]}"
       - if: always()
