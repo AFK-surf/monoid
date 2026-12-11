@@ -1492,12 +1492,3 @@ fn sse_event_establishes_stream(
     }
   }
 }
-
-/// A stream over the Hub is established (its first event): the Hub's backoff of handing streams back to it begins anew
-/// (`HubWrappedStation::note_events_established`, `link.ts` `established`).
-fn StationEvents::note_hub_established(self : StationEvents) -> Unit {
-  match self.hub_established {
-    Some(tell) => tell()
-    None => ()
-  }
-}
