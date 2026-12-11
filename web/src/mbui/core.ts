@@ -249,7 +249,7 @@ function load(src: string): Promise<void> {
 
 /// The referral kept, claimed as the newest of the accounts the sign-in page handed on, as the worker is handed them
 /// (handover.ts), once the accounts are handed (below).
-const referral = new ReferralClaimer(kept, handedOn(), (message) => cores.current?.postMessage(message), () => Date.now());
+const referral = new ReferralClaimer(kept, handedOn() ?? [], (message) => cores.current?.postMessage(message), () => Date.now());
 startWorker();
 
 /// The accounts signed in on the sign-in page since are handed to the core (startWorker) before the app asks who is

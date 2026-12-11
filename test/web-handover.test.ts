@@ -68,6 +68,25 @@ test("nothing handed: no call, no wait", async () => {
   assert.equal(posted.length, 0);
 });
 
+test("unreadable handover storage does not stop a page from starting its core", async (t) => {
+  t.mock.method(localStorage, "getItem", () => { throw new DOMException("denied", "SecurityError"); });
+  const posted: unknown[] = [];
+  await new Handover().start((message) => posted.push(message));
+  assert.deepEqual(posted, []);
+});
+
+test("a successful handover ends the wait even if clearing its storage is refused", async (t) => {
+  put([lin]);
+  const h = new Handover();
+  const done = h.start(() => undefined);
+  const refused = t.mock.method(localStorage, "removeItem", () => { throw new DOMException("denied", "SecurityError"); });
+  h.answered(false);
+  await done;
+  assert.deepEqual(handedOn(), [lin]);
+  refused.mock.restore();
+  put([]);
+});
+
 const { CoreWorker } = await import("../web/src/mbui/core-worker.ts");
 
 class FakeWorker {
