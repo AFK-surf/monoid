@@ -145,7 +145,7 @@ fn answer_member_s1a_or_projected(
 fn member_read_view_at(conn : ReadConn, data : String, names : Map[String, String], who : host_mesh::Viewer, headers : String, path : String, query : String, now_ms : Int64, changed~ : Option[String] = None, cancel : Option[host_runtime::CancelToken] = None, bring : Option[BringBudget] = None, etag_out : Option[Array[String]] = None) -> Option[host_http::Reply] {
   let viewer = viewer_json(who)
   let heads = match base_codec::json_parse(headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
-  let lang = match field(heads, "stillfail-lang") { "" => "en"; l => l }
+  let lang = station_ops::core_lang(heads)
   let routed = match changed {
     Some(body) => reader_serve::changed_read("/admin/api" + path, reader_serve::query_pairs(query), viewer, lang, body.to_bytes(), client_runtimes(heads))
     None => reader_serve::route_read("/admin/api" + path, reader_serve::query_pairs(query), viewer, lang)
@@ -351,11 +351,11 @@ fn read_refusal(e : readops_core::ReadError) -> host_http::Reply {
   }
 }
 
-// What a member asks in: their `stillfail-lang` header, English where none.
+// What a member asks in (request.ts `langOfCore`, station_ops `core_lang`).
 fn ask_lang(ask : host_mesh::MemberAsk) -> String { lang_of(ask.headers) }
 
 fn lang_of(headers : String) -> String {
-  match base_codec::json_parse(headers) { Ok(h) => match field(h, "stillfail-lang") { "" => "en"; l => l }; Err(_) => "en" }
+  station_ops::core_lang_of(headers)
 }
 
 // The runtimes a client says it reads (api/runtime-compat.ts `clientRuntimes`): those of before Hermes where it says

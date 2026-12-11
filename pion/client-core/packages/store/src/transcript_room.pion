@@ -110,6 +110,19 @@ fn room_int(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> I
   }
 }
 
+/// A log's row put where none of its key is, the one there kept (a former record under what the station sent since:
+/// core_runtime's former_history.pion): never `INSERT OR IGNORE`, whose row skipped still runs the log's BEFORE INSERT
+/// count trigger (`log_bytes_<table>_was`) and takes the kept row off `log_bytes` for good, the AFTER INSERT one that
+/// adds it back never running (`scripts/check-structure.mjs` rule 11). Its parameters: station, the log's key, the
+/// item's number, its JSON.
+pub fn kept_log_insert(table : String) -> String {
+  if table == "entry" {
+    "INSERT INTO entry(station,thread,n,json) SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM entry WHERE station=?1 AND thread=?2 AND n=?3)"
+  } else {
+    "INSERT INTO transcript(station,session,i,json) SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM transcript WHERE station=?1 AND session=?2 AND i=?3)"
+  }
+}
+
 /// `ensureLogBytes`: `log_bytes`, `log_bytes_done` and the triggers made where missing or not these (each count let go
 /// with a trigger made again, to be counted anew); nothing written where all are as made here.
 pub fn ensure_log_bytes(db : sql::Sql, tables_present : Option[Bool] = None) -> sql::SqlResult[Unit] {
@@ -180,14 +193,11 @@ pub fn ensure_log_bytes(db : sql::Sql, tables_present : Option[Bool] = None) -> 
     remade = true
   }
   // (a trigger missing or not this core's: what was counted may have missed a write)
+  // (and a station counted in parts here with them)
   if remade {
-    match db.exec("DELETE FROM log_bytes; DELETE FROM log_bytes_done;") {
+    match reset_log_counts(db, Some(had)) {
       sql::SqlResult::Err(e) => return fail(e)
       sql::SqlResult::Ok(_) => ()
-    }
-    // (and a station counted in parts here with them)
-    if !log_count_cursor_reset(db, had) {
-      return fail(shell::ShellError::{ message: "log count cursor" })
     }
   }
   // (the trees' counts, where they are kept: let go of with the logs' above, or alone with a trigger of theirs made again)
@@ -207,9 +217,11 @@ pub fn ensure_log_bytes(db : sql::Sql, tables_present : Option[Bool] = None) -> 
 /// core's thread) however many a station keeps; the TypeScript core's `countLogs` counts a station whole in one step.
 pub let COUNT_ROWS_STEP : Int = 256
 
-/// Each table counted in `log_bytes`, the column its logs are kept by and the column numbering its items within one: the
-/// logs' primary key's order, `md_kept`'s of its index `md_kept_of` (its trees by what they were read for, then by key).
-fn log_cursor_tables() -> Array[(String, String, String)] {
+/// Each table counted in `log_bytes` (every one with a BEFORE INSERT trigger; `scripts/check-structure.mjs` rule 11
+/// reads them here and holds them to schema.ts `LOG_CURSOR_TABLES`), the column its logs are kept by and the column
+/// numbering its items within one: the logs' primary key's order, `md_kept`'s of its index `md_kept_of` (its trees by
+/// what they were read for, then by key).
+pub fn log_cursor_tables() -> Array[(String, String, String)] {
   [("entry", "thread", "n"), ("transcript", "session", "i"), ("md_kept", "of", "key")]
 }
 
@@ -451,6 +463,78 @@ pub fn count_logs_step(db : sql::Sql, rows : Int = COUNT_ROWS_STEP) -> Bool {
     sql::Within::Done(more) => more
     _ => false
   }
+}
+
+/// The `meta` key of a database whose logs' counts were made again once (schema.ts `LOG_RECOUNT`, `recount_logs`).
+pub let LOG_RECOUNT : String = "log_bytes_recount"
+
+/// `logsToRecount` (schema.ts): whether this database's logs' counts are yet to be looked at once; never where it is
+/// only read or cannot be read.
+pub fn logs_to_recount(db : sql::Sql) -> Bool {
+  if db.is_read_only() { return false }
+  match db.all("SELECT 1 FROM meta WHERE key = ?", params=[base_codec::json_str(LOG_RECOUNT)]) {
+    sql::SqlResult::Ok(rows) => rows.length() == 0
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+/// `recountLogs` (schema.ts), in a step of the caller's own (`maint_log_recount`): the logs' counts made again once
+/// where they may have been kept short. Before `kept_log_insert`, core_runtime's former_history.pion put the former
+/// records with `INSERT OR IGNORE`, and each row it skipped over a counted log's ran that log's BEFORE INSERT trigger
+/// alone, taking the kept row's length off its count for good. A database the former records were put in (`formerRows`,
+/// `imported` 'former records': only core_runtime's import writes them) has every count let go of (`reset_log_counts`),
+/// to be counted anew a step at a time (`count_logs_part`); any other is only marked.
+pub fn recount_logs(db : sql::Sql) -> sql::SqlResult[Unit] {
+  let put = match db.all("SELECT 1 FROM meta WHERE key = 'formerRows' OR (key = 'imported' AND value = 'former records') LIMIT 1") {
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  if put {
+    match reset_log_counts(db, None) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  match db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'done')", params=[base_codec::json_str(LOG_RECOUNT)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+/// `resetLogCounts` (schema.ts): every count let go of, to be counted anew (`ensure_log_bytes` making a trigger again,
+/// `recount_logs`): both tables whole, with no `WHERE` (SQLite empties a table with no trigger on it by its pages, not
+/// row by row), and each station counted in parts let go of where its cursor's triggers stand (`had`; none: wherever
+/// a cursor is).
+fn reset_log_counts(db : sql::Sql, had : Option[Map[String, String]]) -> sql::SqlResult[Unit] {
+  match db.exec("DELETE FROM log_bytes; DELETE FROM log_bytes_done;") {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  match had {
+    Some(h) => if !log_count_cursor_reset(db, h) { return sql::SqlResult::Err(shell::ShellError::{ message: "log count cursor" }) }
+    None => {
+      let made = match log_count_cursor_made(db) {
+        sql::SqlResult::Ok(m) => m
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      for t in log_cursor_tables() {
+        if made {
+          match log_count_cursor_drop(db, t.0) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+        } else {
+          for tr in log_count_cursor_triggers(t.0) {
+            match db.exec("DROP TRIGGER IF EXISTS " + tr.0) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
+          }
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok(())
 }
 
 /// `transcriptsCounted`: every station's transcripts are counted in `log_bytes`.

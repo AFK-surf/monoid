@@ -94,9 +94,9 @@ fn MemberCopies::run(self : MemberCopies, w : World) -> Unit {
   self.ask.answer(r.status,"application/json",r.body)
 }
 
-// The asker's language (`stillfail-lang`), "" for the station's.
+// The asker's language (request.ts `langOfCore`).
 fn MemberCopies::lang(self : MemberCopies) -> String {
-  match base_codec::json_parse(self.ask.headers) { Ok(h) => match base_codec::json_get(h,"stillfail-lang") { Some(Str(l)) => l; _ => "" }; Err(_) => "" }
+  station_ops::core_lang_of(self.ask.headers)
 }
 
 // The body as routes/copies.ts reads it: `{}` where empty, Null where it is no JSON.

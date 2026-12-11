@@ -154,7 +154,7 @@ fn adopt_cut_off_turns_with(
 fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (String, Option[PendingInput]) {
   let mut words = station_drivers::RESUME_AFTER_RESTART
   let mut pending_input : Option[PendingInput] = None
-  match pending_batches(db, owner.notices, bots=owner.connect_bots) {
+  match pending_batches(db, owner.notices, bots=owner.connect_bots, data=owner.data, people=owner.people) {
     Ok(batches) => {
       for b in batches {
         if text_column(b.session, "key") == key && b.messages.length() > 0 {

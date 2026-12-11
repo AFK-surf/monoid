@@ -29,7 +29,7 @@ import { DEVICE_GLOBAL_TOPIC_SET, evaluateTopicPolicy, isAdminTopic, isKnownTopi
 import { laterSleep, type Runner } from "./runtime.ts";
 import { Kind, type Span, type Tracer } from "./trace.ts";
 import { readAfresh } from "./markdown.ts";
-import { spent, spentSince, timed } from "./spent.ts";
+import { spent, spentSince, timed, turnBegin, turnEnd, turnSql, turnSqliteUs, turnTop } from "./spent.ts";
 import { equal, sharedValue } from "./util.ts";
 import { holds } from "./data.ts";
 import { token } from "./digest.ts";
@@ -69,7 +69,12 @@ const FLUSH_HELD_MS = 50;
 /// doing and the statements of the most steps in it, so a wait for the core has a holder. 1:1 with
 /// pion/client-core core_runtime's held.pion.
 const HELD_MS = 100;
-/// The fingerprints of the most steps since the last one told, said beside it.
+/// The parts of the worst turn said, the longest first (the rest summed as `rest`).
+const HELD_STEPS_MOST = 5;
+/// The worst turn that held the core since `core.held` was last told: what it was doing and what of it went where.
+type HeldWorst = { ms: number; holder: string; top: unknown; steps: { step: string; ms: number }[]; calls: number; sqlMs: number; sqliteUs: number | null };
+/// The fingerprints that took longest since the last one told (by µs: a statement of many steps may take little time),
+/// said beside it.
 const HELD_WINDOW_MOST = 8;
 const FLUSH_TOLD_EVERY_MS = 60_000;
 /// What an app acts on while none of its pages is in view (its notices, its icon's badge, a download ready saved, a
@@ -1240,10 +1245,15 @@ export class Store {
           wasFirst = first;
           openingsInRow = opening !== undefined ? openingsInRow + 1 : 0;
           const topic = entry.topic;
+          turnBegin();
           const t0 = this.host.monotonicMs();
           const spentFrom = this.#tracer !== null ? { ...spent } : null;
-          this.#flush(topic);
-          this.#heldFor(topic, t0, spentFrom);
+          try {
+            this.#flush(topic);
+            this.#heldFor(topic, t0, spentFrom);
+          } finally {
+            turnEnd();
+          }
           if (this.#firstPending.size > 0 || this.#updatesPending.size > 0) {
             // What comes in meanwhile is taken between topics (a subscribe arriving now answered in this run, in its
             // order; a run that goes on and on keeps no message out); the core's background work is not: it waits
@@ -1280,10 +1290,12 @@ export class Store {
   }
 
   /// The turns that held the core since `core.held` was last told.
-  #heldTurns: { from: number; rounds: number; ms: number; worst: { ms: number; holder: string; top: unknown } | null } | null = null;
+  #heldTurns: { from: number; rounds: number; ms: number; worst: HeldWorst | null } | null = null;
 
-  /// A turn that began at `t0` (`monotonicMs`) has ended, doing what `holder` names: counted when it held the core
-  /// HELD_MS or more, the statements of the most steps in it asked of the host then (a turn shorter makes nothing).
+  /// A turn that began at `t0` (`monotonicMs`, `turnBegin` with it) has ended, doing what `holder` names: counted when
+  /// it held the core HELD_MS or more, where it is the worst yet the parts that took most of it, its statements (how
+  /// many and how long they held it) and the statements of the most steps in it asked of the host then, with what
+  /// SQLite itself took of them all (a turn shorter makes nothing).
   heldTurn(holder: () => string, t0: number): void {
     const now = this.host.monotonicMs();
     const held = now - t0;
@@ -1292,14 +1304,24 @@ export class Store {
     const h = (this.#heldTurns ??= { from: now, rounds: 0, ms: 0, worst: null });
     h.rounds++;
     h.ms += held;
-    if (h.worst === null || held > h.worst.ms) h.worst = { ms: held, holder: holder(), top: this.host.sqlTurn?.(Math.ceil(held))?.top ?? [] };
+    if (h.worst === null || held > h.worst.ms) {
+      const steps = turnTop(held, HELD_STEPS_MOST);
+      const { calls, ms } = turnSql();
+      const sqliteUs = turnSqliteUs();
+      h.worst = { ms: held, holder: holder(), top: this.host.sqlTurn?.(Math.ceil(held))?.top ?? [], steps, calls, sqlMs: ms, sqliteUs };
+    }
     if (!first && now - h.from < FLUSH_TOLD_EVERY_MS) return;
-    const window = (this.host.sqlMeter?.(true)?.entries ?? []).slice(0, HELD_WINDOW_MOST).map(({ fp, text, calls, steps, us }) => ({ fp, text, calls, steps, us }));
+    // (those that took longest: a statement of many steps may take little time; the meter gives them all by steps)
+    const window = (this.host.sqlMeter?.(true)?.entries ?? []).slice().sort((a, b) => b.us - a.us).slice(0, HELD_WINDOW_MOST).map(({ fp, text, calls, steps, us }) => ({ fp, text, calls, steps, us }));
     const span = this.#tracer.root("core.held", Kind.Internal);
     span.set("stillfail.rounds", h.rounds);
     span.set("stillfail.rounds_ms", Math.round(h.ms));
     span.set("stillfail.held_ms", Math.round(h.worst!.ms));
     span.set("stillfail.holder", h.worst!.holder);
+    span.set("stillfail.steps", JSON.stringify(h.worst!.steps));
+    span.set("stillfail.sql.calls", h.worst!.calls);
+    span.set("stillfail.sql.ms", Math.floor(h.worst!.sqlMs));
+    if (h.worst!.sqliteUs !== null) span.set("stillfail.sql.sqlite_ms", Math.floor(h.worst!.sqliteUs / 1000));
     span.set("stillfail.sql.turn", JSON.stringify(h.worst!.top));
     span.set("stillfail.sql.window", JSON.stringify(window));
     span.end();

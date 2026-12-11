@@ -172,6 +172,7 @@ fn slack_handle_events_api(
   bot_id : String,
   msg : base_codec::Json,
   inbound : Channel[ConnectInboundEvent],
+  people : PeopleNames,
 ) -> Unit {
   if host_runtime::cancelled(stop) { return }
   let eid = j_str(msg, "envelope_id")
@@ -252,6 +253,9 @@ fn slack_handle_events_api(
         } else {
           ev_item
         }
+        // (its author's name learned here, on the connect's thread, for the sessions actor to read: people_names.pion)
+        slack_learn_person(w, stop, people, base, cfg.slack_bot_token, cfg.id, final_ev.author)
+        if host_runtime::cancelled(stop) { return }
         delivered_ok = inbound.send(move final_ev)
       }
       None => ()
@@ -309,7 +313,9 @@ fn SlackAsyncPool::start(
   bot_uid : String,
   bot_id : String,
   inbound : Channel[ConnectInboundEvent],
+  people : PeopleNames,
 ) -> SlackAsyncPool {
+  people.forget(cfg.id)
   let event_q : Channel[(String, String)] = Channel::new(64)
   let state : Mutex[SlackEventQueueState] = Mutex::new(
     SlackEventQueueState::{ closed: false, pending: 0, threads: Map::new() },
@@ -326,7 +332,7 @@ fn SlackAsyncPool::start(
             while true {
               if !host_runtime::cancelled(stop) {
                 match base_codec::json_parse(cur) {
-                  Ok(msg) => slack_handle_events_api(w, stop, w_writer, base, c, team_id, bot_uid, bot_id, msg, inbound)
+                  Ok(msg) => slack_handle_events_api(w, stop, w_writer, base, c, team_id, bot_uid, bot_id, msg, inbound, people)
                   Err(_) => ()
                 }
               }

@@ -2,7 +2,7 @@
 import type { Sql, SqlRow, SqlValue } from "../host.ts";
 import { TITLED } from "../titles.ts";
 import { type DbEnv, type J, type MdPut, parse } from "./collection.ts";
-import { type SchemaSnapshot, dropLogCountCursor, ensureFilesKept, ensureLogBytes, ensureMdKept, LOG_COUNT_CURSOR, LOG_CURSOR_TABLES, logCountCursorTriggers, logSize, MD_COUNTED } from "./schema.ts";
+import { type SchemaSnapshot, dropLogCountCursor, ensureFilesKept, ensureLogBytes, ensureMdKept, LOG_COUNT_CURSOR, LOG_CURSOR_TABLES, logCountCursorTriggers, logSize, logsToRecount, MD_COUNTED, recountLogs } from "./schema.ts";
 
 /// What chats show small, kept (`file_kept`, in characters of base64): at most this much, let go to FILES_KEPT_TO of it
 /// past that; one larger than FILE_KEPT_MOST is not kept (a thumbnail is a few dozen KB). When one was shown is noted
@@ -303,6 +303,21 @@ export class KeptCacheStore {
       else return true;
     }
     return false;
+  }
+
+  /// Whether the logs' counts are yet to be made again once (schema.ts `recountLogs`): never where they are not kept or
+  /// cannot be written, as `logsToCount`.
+  logsToRecount(): boolean {
+    if (!this.#logBytes || this.#env.readOnly || this.#env.full() || this.#env.failed()) return false;
+    return logsToRecount(this.#env.sql);
+  }
+
+  /// The logs' counts made again once (schema.ts `recountLogs`), in a step of the caller's own (account.ts
+  /// `logRecountTask`): what this core knew counted known no more.
+  recountLogs(): void {
+    recountLogs(this.#env.sql);
+    this.#logsCounted.clear();
+    this.#transcripts = undefined;
   }
 
   /// One step of counting the logs not counted yet (schema.ts ensureLogBytes: each station's of a table, once), in a

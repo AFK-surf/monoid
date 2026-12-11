@@ -298,7 +298,8 @@ struct ChatOpeningTrace {
   mut computes : Int64
   mut work_ms : Int64
   /// Of its turns: the core thread's CPU time (beside `work_ms`, the clock's: what is not CPU was waited), and the
-  /// statements asked and the µs they took (`sql::Sql`'s `statements`, `statement_us`).
+  /// statements asked and the µs they took (`sql::statements`: every statement asked of the shell, any database's, not
+  /// the account's database's alone).
   mut cpu_us : Int64
   /// Whether the thread's CPU time was known at each turn's ends (`pion_core_thread_cpu_us` -1: not; `cpu_ms` unsaid).
   mut cpu_known : Bool
@@ -379,7 +380,8 @@ struct TurnMark {
 }
 
 fn turn_mark(sess : RuntimeSession) -> TurnMark {
-  TurnMark::{ cpu_us: pion_core_thread_cpu_us(), sql_n: sess.core.db.statements, sql_us: sess.core.db.statement_us }
+  let t = sql::statements(sess.sh)
+  TurnMark::{ cpu_us: pion_core_thread_cpu_us(), sql_n: t.calls, sql_us: t.us }
 }
 
 /// A turn of a chat's opening, begun at `began` (`mark`), ended at `now`: counted in `t`.
@@ -389,8 +391,9 @@ fn ChatOpeningTrace::took(self : ChatOpeningTrace, sess : RuntimeSession, now : 
   self.work_ms += now - began
   let cpu = pion_core_thread_cpu_us()
   if cpu < 0L || mark.cpu_us < 0L { self.cpu_known = false } else { self.cpu_us += ge0(cpu - mark.cpu_us) }
-  self.sql_n += ge0(sess.core.db.statements - mark.sql_n)
-  self.sql_us += ge0(sess.core.db.statement_us - mark.sql_us)
+  let t = sql::statements(sess.sh)
+  self.sql_n += ge0(t.calls - mark.sql_n)
+  self.sql_us += ge0(t.us - mark.sql_us)
 }
 
 /// What `chat.project` holds beside the view's own making, none within another: the Markdown it read itself

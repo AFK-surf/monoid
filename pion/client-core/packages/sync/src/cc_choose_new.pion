@@ -748,13 +748,10 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
 
 /// A workspace's name as an account's `/v1/me` lists it ("" where none does).
 fn ClientCore::choose_me_workspace_name(self : ClientCore, scope_ws : String) -> String {
-  let me = match store::get_account_doc(self.db, "me") {
-    sql::SqlResult::Ok(Some(raw)) =>
-    match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => return ""
-    }
-    _ => return ""
+  // (parsed once for the whole page, `me_doc`)
+  let me = match self.me_doc() {
+    Some(j) => j
+    None => return ""
   }
   let wss = present::cj_arr(me, "workspaces")
   for i in 0..<wss.length() {
@@ -798,6 +795,8 @@ fn ClientCore::evaluate_new_chat_topic(self : ClientCore, id : Int64, topic : pr
     Some(base_codec::Json::Str(s)) => s
     _ => self.workspace
   }
+  // (made again whole: until it is, any station's overview may be read by it)
+  self.overview_cache.new_chat_reads.remove(scope_ws)
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return Some(protocol::CoreEvent::Waiting(id))
   }
@@ -823,7 +822,15 @@ fn ClientCore::evaluate_new_chat_topic(self : ClientCore, id : Int64, topic : pr
     return Some(protocol::CoreEvent::Waiting(id))
   }
   self.overview_cache.new_chat_runs += 1
-  self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
-    Some(protocol::CoreEvent::Value(id, present::as_shaped("NewChatView", present::present_times(self.choose_new_chat(scope_ws), self.station_clock()), tolerant=true), None))
+  // (its workspace's record parsed once, and its stations' rows made once, for the whole page; the stations whose
+  // overview it read noted, so that what another says tells it only its row: `new_chat_read`)
+  let (out, read) = self.noting_overview_reads(fn() -> Option[protocol::CoreEvent] {
+    self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
+      self.workspace_docs_while(fn() -> Option[protocol::CoreEvent] {
+        Some(protocol::CoreEvent::Value(id, present::as_shaped("NewChatView", present::present_times(self.choose_new_chat(scope_ws), self.station_clock()), tolerant=true), None))
+      })
+    })
   })
+  self.overview_cache.new_chat_reads.set(scope_ws, read)
+  out
 }

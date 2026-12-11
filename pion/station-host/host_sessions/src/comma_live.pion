@@ -265,9 +265,11 @@ pub fn comma_capabilities_reply(
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
+// A Task's count (a Message's seq, a file's index or size) as Comma gives it: surface.ts `count`, a non-negative safe
+// integer, else `def` (a fraction or a number past 2^53 - 1 is none, never rounded into one).
 fn json_i64_or(obj : base_codec::Json, key : String, def : Int64) -> Int64 {
   match base_codec::json_get(obj, key) {
-    Some(Num(d, _)) => d.to_int64()
+    Some(Num(d, _)) if d >= 0.0 && d <= 9007199254740991.0 && d.to_int64().to_double() == d => d.to_int64()
     _ => def
   }
 }

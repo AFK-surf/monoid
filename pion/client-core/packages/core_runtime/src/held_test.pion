@@ -66,3 +66,128 @@ test "a held turn asks the shell for its statements and says them, the window ta
   held_must(held_count(h, sh, 200L, "wake").is_none(), "told twice in a minute")
   held_must(asked.length() == 3, asked.join(" | "))
 }
+
+test "a held turn says where its time went: its steps by their own time, longest first, and its statements" {
+  let rt = effect::Runtime::new()
+  // (a clock the test moves: each statement asked takes 10 ms of it, SQLite 4 ms of that)
+  let now : Array[Int64] = [0L]
+  let total : Array[Int64] = [500000L]
+  let marks : Array[String] = []
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" {
+        now[0] = now[0] + 10000L
+        total[0] = total[0] + 4000L
+        return shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+      if op == "sql.total" {
+        marks.push(op)
+        return shell::AskResult::Ok(base_codec::json_obj([("calls", base_codec::json_int(0)), ("us", base_codec::json_int64(total[0]))]))
+      }
+      shell::AskResult::Ok(base_codec::json_obj([("top", base_codec::json_arr([])), ("entries", base_codec::json_arr([])), ("lost", base_codec::json_bool(false))]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let tally = sql::statements(sh)
+  tally.clock = fn() -> Int64 { now[0] }
+  tally.mark = "sql.total"
+  // (a statement before the turn: counted by none of it)
+  let _ = sh.ask("sql.all", base_codec::json_obj([]))
+  let steps = CoreSteps::new()
+  steps.note_part("frame", "", 0L, 5000L)
+  steps.turn_begin()
+  tally.begin()
+  let marked = marks.length()
+  let (calls0, us0) = (tally.calls, tally.us)
+  for _ in 0..<3 {
+    let _ = sh.ask("sql.all", base_codec::json_obj([]))
+  }
+  // (what is no statement is not counted, nor marked again)
+  let _ = sh.ask("sql.meter", base_codec::json_obj([]))
+  let _ = sh.ask("crypto.random", base_codec::json_obj([]))
+  held_must(marks.length() == marked + 1, "marked " + marks.length().to_string())
+  // (only ever growing: what the turn asked is what it grew by)
+  held_must(tally.calls - calls0 == 3L && tally.us - us0 == 30000L, "calls " + tally.calls.to_string() + " us " + tally.us.to_string())
+  // (reads only: no write counted)
+  held_must(tally.write_calls == 0L, "writes " + tally.write_calls.to_string())
+  held_must(held_sqlite_us(sh, tally) == Some(12000L), "sqlite")
+  // (the turn's steps: a frame of 30 ms with a topic said again inside it for 10 ms, then two answers of one route, 80
+  // and 40 ms, all inside 185 ms)
+  steps.note_part("refresh", "chat", 20000L, 30000L)
+  steps.note_part("frame", "", 10000L, 40000L)
+  steps.note_part("answer", "GET /threads/:id/entries?after,limit", 40000L, 120000L)
+  steps.note_part("answer", "GET /threads/:id/entries?after,limit", 120000L, 160000L)
+  let said = steps.turn_top(185000L, HELD_STEPS_MOST)
+  held_must(
+    base_codec::json_stringify(said) == "[{\"step\":\"answer:GET /threads/:id/entries?after,limit\",\"ms\":120},{\"step\":\"frame\",\"ms\":20},{\"step\":\"refresh:chat\",\"ms\":10},{\"step\":\"rest\",\"ms\":35}]",
+    base_codec::json_stringify(said),
+  )
+  let h = HeldTurns::new()
+  let turn = HeldTurn::{ steps: said, asked: tally.calls - calls0, asked_us: tally.us - us0, sqlite_us: held_sqlite_us(sh, tally) }
+  let told = match held_count(h, sh, 185L, "wake", turn=Some(fn() -> HeldTurn { turn })) { Some(a) => a; None => panic("held: not told") }
+  let out = base_codec::json_stringify(base_codec::json_obj(told))
+  held_must(out.contains("\"stillfail.steps\":" + base_codec::json_stringify(base_codec::json_str(base_codec::json_stringify(said)))), out)
+  held_must(out.contains("\"stillfail.sql.calls\":3"), out)
+  held_must(out.contains("\"stillfail.sql.ms\":30"), out)
+  held_must(out.contains("\"stillfail.sql.sqlite_ms\":12"), out)
+  // (a turn that asked no statement asks the shell nothing, and says no SQLite time)
+  tally.begin()
+  held_must(held_sqlite_us(sh, tally).is_none(), "a turn of no statement said SQLite time")
+  let told = match held_count(HeldTurns::new(), sh, 120L, "wake") { Some(a) => a; None => panic("held: not told") }
+  held_must(!base_codec::json_stringify(base_codec::json_obj(told)).contains("sqlite_ms"), "sqlite said")
+}
+
+test "a turn counts every step of it, however many and however short, the named ones past the five longest as other" {
+  let steps = CoreSteps::new()
+  steps.turn_begin()
+  // (seven named steps of 10..70 ms one after another from 0, then 30 ms nobody named)
+  let mut at = 0L
+  for i in 1..<8 {
+    steps.note_part("task", "t" + i.to_string(), at, at + i.to_int64() * 10000L)
+    at = at + i.to_int64() * 10000L
+  }
+  let said = base_codec::json_stringify(steps.turn_top(at + 30000L, HELD_STEPS_MOST))
+  held_must(
+    said == "[{\"step\":\"task:t7\",\"ms\":70},{\"step\":\"task:t6\",\"ms\":60},{\"step\":\"task:t5\",\"ms\":50},{\"step\":\"task:t4\",\"ms\":40},{\"step\":\"task:t3\",\"ms\":30},{\"step\":\"other\",\"ms\":30},{\"step\":\"rest\",\"ms\":30}]",
+    said,
+  )
+  // (70 steps of 2 ms: past the 64 the ring keeps, every one counted)
+  steps.turn_begin()
+  for i in 0..<70 {
+    let from = i.to_int64() * 2000L
+    steps.note_part("answer", "GET /x", from, from + 2000L)
+  }
+  let kept = base_codec::json_stringify(steps.turn_top(140000L, HELD_STEPS_MOST))
+  held_must(kept == "[{\"step\":\"answer:GET /x\",\"ms\":140}]", kept)
+  // (3,000 steps of 0.8 ms, each too short for the ring, counted all the same, inside one of 2.5 s)
+  steps.turn_begin()
+  for i in 0..<3000 {
+    let from = i.to_int64() * 800L
+    steps.note_part("task", "fibers", from, from + 800L)
+  }
+  steps.note_part("frame", "", 0L, 2500000L)
+  let short = base_codec::json_stringify(steps.turn_top(2600000L, HELD_STEPS_MOST))
+  held_must(short == "[{\"step\":\"task:fibers\",\"ms\":2400},{\"step\":\"frame\",\"ms\":100},{\"step\":\"rest\",\"ms\":100}]", short)
+  // (a named step under a millisecond is no top one: in `other`)
+  steps.turn_begin()
+  steps.note_part("task", "tiny", 0L, 500L)
+  steps.note_part("frame", "", 1000L, 4000L)
+  let tiny = base_codec::json_stringify(steps.turn_top(5000L, HELD_STEPS_MOST))
+  held_must(tiny == "[{\"step\":\"frame\",\"ms\":3},{\"step\":\"rest\",\"ms\":1}]", tiny)
+  // (each turn begins from nothing)
+  steps.turn_begin()
+  held_must(base_codec::json_stringify(steps.turn_top(0L, HELD_STEPS_MOST)) == "[]", "a new turn said steps")
+}
+
+test "the window says the fingerprints that took longest, not those of the most steps" {
+  let e = fn(fp : String, steps : Int, us : Int) -> base_codec::Json {
+    base_codec::json_obj([("fp", base_codec::json_str(fp)), ("steps", base_codec::json_int(steps)), ("us", base_codec::json_int(us))])
+  }
+  // (as the meter gives them: by steps)
+  let by_steps = base_codec::json_arr([e("many", 1910000, 114000), e("write", 2455, 600000), e("read", 900, 20000)])
+  let said = base_codec::json_stringify(held_longest(by_steps, 2))
+  held_must(said == "[{\"fp\":\"write\",\"steps\":2455,\"us\":600000},{\"fp\":\"many\",\"steps\":1910000,\"us\":114000}]", said)
+  held_must(base_codec::json_stringify(held_longest(base_codec::json_null(), 8)) == "[]", "none")
+}

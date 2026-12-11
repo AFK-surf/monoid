@@ -418,6 +418,14 @@ pub fn Store::get_session(self : Store, key : String) -> Result[Option[SessionRo
   }
 }
 
+// Marks session `key` active at `now` (store.ts `touch`): its chat comes up in the lists as a message reaches it.
+pub fn touch_session(db : sql_db::Db, key : String, now : Int64) -> Result[Unit, sql_db::SqlError] {
+  match db.run("UPDATE sessions SET last_active_at = ?1 WHERE key = ?2", [sql_db::int64_to_json(now), base_codec::json_str(key)]) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e)
+  }
+}
+
 pub fn Store::set_session_running(self : Store, key : String, running : Bool) -> Result[Bool, sql_db::SqlError] {
   with_write_tx(self.db, "st_set_running", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     match t.run(
@@ -511,6 +519,7 @@ fn delete_session_in_tx(t : sql_db::Db, key : String) -> Result[Bool, sql_db::Sq
     ("session_usage", "DELETE FROM session_usage WHERE session = ?1"),
     ("pending_proposals", "DELETE FROM pending_proposals WHERE author = ?1"),
     ("session_creators", "DELETE FROM session_creators WHERE session_key = ?1"),
+    ("cap_admitted", "DELETE FROM cap_admitted WHERE session = ?1"),
   ]
   delete_session_pins_in_tx(t, key_j)?
   delete_session_bindings_in_tx(t, key_j)?
@@ -1511,17 +1520,39 @@ pub fn Store::has_pending(self : Store, session : String) -> Result[Bool, sql_db
   has_pending_db(self.db, session)
 }
 
+/// A bound on what `pending_handed_db` takes: what came no later than the message `(at, thread, n)` (a thread's
+/// `-stop`: what waited as it came, never what came after it).
+pub struct HandedBound {
+  pub at : Int64
+  pub thread : Int64
+  pub n : Int64
+}
+
+fn handed_within(row : Map[String, base_codec::Json], upto : Option[HandedBound]) -> Bool {
+  match upto {
+    None => true
+    Some(b) => {
+      let at = row_i64(row, "at")
+      let thread = row_i64(row, "thread")
+      at < b.at || (at == b.at && (thread < b.thread || (thread == b.thread && row_i64(row, "n") <= b.n)))
+    }
+  }
+}
+
 /// Mirrors `station/src/store/store.ts` `pendingHanded`: merges pending message and apart-letter
-/// deliveries by timestamp (`at`), breaking ties in favor of messages, bounded to `limit`.
+/// deliveries by timestamp (`at`), breaking ties in favor of messages, bounded to `limit` (and to `upto` where given).
 pub fn pending_handed_db(
   db : sql_db::Db,
   session : String,
   limit : Int = 1000,
+  upto : Option[HandedBound] = None,
 ) -> Result[Array[HandedToken], sql_db::SqlError] {
   if limit <= 0 { return Ok([]) }
   let params = [base_codec::json_str(session), base_codec::json_int(limit)]
-  let said = db.all(PENDING_HANDED_MESSAGES_SQL, params)?
-  let letters = db.all(PENDING_HANDED_LETTERS_SQL, params)?
+  let said : Array[Map[String, base_codec::Json]] = []
+  for r in db.all(PENDING_HANDED_MESSAGES_SQL, params)? { if handed_within(r, upto) { said.push(r) } }
+  let letters : Array[Map[String, base_codec::Json]] = []
+  for r in db.all(PENDING_HANDED_LETTERS_SQL, params)? { if handed_within(r, upto) { letters.push(r) } }
   let out : Array[HandedToken] = []
   let mut i = 0
   let mut j = 0
