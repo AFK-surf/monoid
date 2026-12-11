@@ -1392,6 +1392,7 @@ export class AccountDb {
   listedThread(station: string, id: number): J { return this.#sessions.listedThread(station, id); }
   threadOf(station: string, session: string): number | null { return this.#sessions.threadOf(station, session); }
   threadIds(station: string, first: number, older = false): number[] { return this.#sessions.threadIds(station, first, older); }
+  entriesFillBatch(station: string, ids: readonly number[]): { id: number; last: number; count: number; min: number; max: number }[] { return this.#sessions.entriesFillBatch(station, ids); }
   threadsBehind(station: string, first: number): number[] { return this.#sessions.threadsBehind(station, first); }
   threadFirst(station: string, id: number, first: number): boolean { return this.#sessions.threadFirst(station, id, first); }
   threadLast(station: string, id: number): number { return this.#sessions.threadLast(station, id); }
@@ -1444,6 +1445,7 @@ export class AccountDb {
   peopleOutline(station: string, thread: number, upTo: number): { seq: number; at: number | null; author: string }[] { return this.#logs.peopleOutline(station, thread, upTo); }
   peopleEntriesOf(station: string, thread: number, upTo: number, seqs: readonly number[]): { held: Map<number, J>; edits: Map<number, number[]> } { return this.#logs.peopleEntriesOf(station, thread, upTo, seqs); }
   logSpan(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null { return this.#logs.logSpan(table, station, id); }
+  primeLogSpan(table: LogTable, station: string, id: string, span: { min: number; max: number; count: number } | null): void { this.#logs.primeLogSpan(table, station, id, span); }
   logCount(table: LogTable, station: string, id: string, from: number, to: number): number { return this.#logs.logCount(table, station, id, from, to); }
   putLog(table: LogTable, station: string, id: string, items: [number, J][], cutAfter: number | null = null, keep = false): void { this.#logs.putLog(table, station, id, items, cutAfter, keep); }
   /// As `putLog`, its commit waiting up to `ms` (`soon`).

@@ -2832,12 +2832,14 @@ export class StationsSync {
     if (!link) return;
     const sweep = ++link.historySweep;
     this.#enqueue(address, `history/prepare/${sweep}`, Priority.background, Effect.gen({ self: this }, function* () {
-      const reads = yield* this.#historyReads(address, link, sweep);
+      const reads = yield* this.#historyReads(address, link, sweep, false);
       if (reads === null || this.#links.get(address) !== link || link.historySweep !== sweep) return;
       link.historyAsked.clear();
       link.history = reads.first;
-      link.idleHistory = reads.rest ?? [];
-      link.idleHistoryOwed = reads.rest === null;
+      // Defer preparing `rest` until `first` finishes and `#historyRest` triggers `#idleOn` while in view,
+      // avoiding eager scans of 1,000+ older threads during reconnect storms.
+      link.idleHistory = [];
+      link.idleHistoryOwed = true;
       this.#enqueue(address, "history", Priority.background, this.#history(address, sweep, 0));
     }));
   }
@@ -3002,24 +3004,45 @@ export class StationsSync {
           sliced = 0;
         }
       });
-      // (which layer each is in, taken at once: taken one after the other, a chat moving between them meanwhile would be
-      // in neither)
-      const threads = [data.threadIds(address, PRIORITY_THREADS), data.threadIds(address, PRIORITY_THREADS, true)];
-      const sessionKeys = [data.sessionKeys(address, PRIORITY_SESSIONS), data.sessionKeys(address, PRIORITY_SESSIONS, true)];
+      // When `restOnly` is false (`#historyStart`), prepare only `first` and leave `rest` owed so reconnect bursts
+      // never scan 1,000+ older threads eagerly. When `restOnly` is true (`#idleOn`), capture both layers' ids at once
+      // so a chat moving between them meanwhile is never missed.
+      const threads = restOnly
+        ? [data.threadIds(address, PRIORITY_THREADS), data.threadIds(address, PRIORITY_THREADS, true)]
+        : [data.threadIds(address, PRIORITY_THREADS), []];
+      const sessionKeys = restOnly
+        ? [data.sessionKeys(address, PRIORITY_SESSIONS), data.sessionKeys(address, PRIORITY_SESSIONS, true)]
+        : [data.sessionKeys(address, PRIORITY_SESSIONS), []];
+      const stopped = () => gone() || (restOnly && !this.#workspaceInView(ofAddress(address)));
       const layer = (older: boolean) => Effect.gen({ self: this }, function* () {
         const reads: HistoryRead[] = [];
-        let visited = 0;
-        for (const id of threads[older ? 1 : 0]!) {
-          if (gone()) return null;
-          const read = this.#channelRead(entriesOf(address, id));
-          if (read !== null) reads.push(read);
-          // Finding the next page can read a chat's index from the database. Do not make a page being opened wait for
-          // every other chat's index to be read first.
-          yield* slice(visited++ === 0);
+        const ids = threads[older ? 1 : 0]!;
+        for (let at = 0; at < ids.length; at += 64) {
+          if (stopped()) return null;
+          const batchIds = ids.slice(at, at + 64);
+          const sums = data.entriesFillBatch(address, batchIds);
+          // Prime all spans in this slice synchronously before any `yield` so later cache invalidation
+          // (e.g. `cacheClear` / `putLog`) during a mid-batch yield cannot be overwritten by stale snapshots.
+          for (const sum of sums) {
+            data.primeLogSpan("entry", address, String(sum.id), sum.count > 0 ? { min: sum.min, max: sum.max, count: sum.count } : null);
+          }
+          let batchYielded = false;
+          for (const sum of sums) {
+            if (stopped()) return null;
+            const read = this.#channelRead(entriesOf(address, sum.id), batchYielded ? undefined : sum.last);
+            if (read !== null) reads.push(read);
+            sliced++;
+            if (this.#core.store.firstValuesPending() || this.#core.host.monotonicMs() - sliceAt >= HISTORY_SLICE_MS) {
+              yield* slice(true);
+              batchYielded = true;
+            }
+          }
+          // Always yield between 64-thread batches so foreground opens and view changes are never held up.
+          yield* slice(true);
         }
         const keys = sessionKeys[older ? 1 : 0]!;
         for (let at = 0; at < keys.length; at += HISTORY_SESSION_GROUP) {
-          if (gone()) return null;
+          if (stopped()) return null;
           for (const [key, again] of data.sessionsToRead(address, keys.slice(at, at + HISTORY_SESSION_GROUP))) {
             if (!again) continue;
             const topic = { topic: "session", station: address, key };
@@ -3035,17 +3058,17 @@ export class StationsSync {
       // whole have no read left (`#channelRead`), nor sessions read as they are (`sessionsToRead`).
       const latest = yield* layer(false);
       if (latest === null) return null;
-      const first = restOnly ? [] : latest;
-      if (!this.#workspaceInView(ofAddress(address))) return { first, rest: null };
+      if (!restOnly) return { first: latest, rest: null };
+      if (!this.#workspaceInView(ofAddress(address))) return { first: [], rest: null };
       const rest = yield* layer(true);
-      return rest === null ? null : { first, rest: restOnly ? [...latest, ...rest] : rest };
+      return rest === null ? null : { first: [], rest: [...latest, ...rest] };
     });
   }
 
   /// A channel's next read (channels/channels.ts `next`) as a read of its station's history, the read after it while
   /// items come.
-  #channelRead(channel: Channel): HistoryRead | null {
-    const read = this.channels.batched(channel);
+  #channelRead(channel: Channel, headHint?: number): HistoryRead | null {
+    const read = this.channels.batched(channel, headHint);
     if (read === null) return null;
     const apply = (a: { status: number; body: unknown }) => {
       const came = read.took(a.status >= 200 && a.status < 300 ? { _tag: "Success", success: a.body } : { _tag: "Failure", failure: httpError(a.status, a.body) });

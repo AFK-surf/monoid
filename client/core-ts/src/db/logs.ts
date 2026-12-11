@@ -763,6 +763,14 @@ export class LogsStore {
     return span === null ? null : { ...span };
   }
 
+  /// Seed `#logSpans` from a batched summary read when neither a whole index nor a span is cached yet.
+  primeLogSpan(table: LogTable, station: string, id: string, span: { min: number; max: number; count: number } | null): void {
+    const cacheKey = K(table, station, id);
+    const index = this.#logIndices.get(cacheKey);
+    if (index?.whole || this.#logSpans.has(cacheKey)) return;
+    this.#logSpans.set(cacheKey, span === null ? null : { ...span });
+  }
+
   /// How many of `from ..= to` a log holds.
   logCount(table: LogTable, station: string, id: string, from: number, to: number): number {
     const index = this.#logIndices.get(K(table, station, id));
