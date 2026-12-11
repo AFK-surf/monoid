@@ -372,6 +372,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   // (rows told before a station's are listed are where it starts from, as none is told then: `chats.ts` `putChat`)
   let unlisted : Array[Bool] = [false]
   self.rows_told_clear()
+  self.readings_batch_begun()
   self.burst_overview_delta = None
   // Advance the SSE cursor for every received event first, and validate JSON + workspace scope
   // BEFORE coalescing so corrupt or other-workspace frames can never overwrite valid events.
@@ -563,6 +564,9 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       self.clear_overview_baselines()
       self.cursor.put_back(cursor_was)
       self.rows_told_clear()
+      // (its readings held in memory: as they were before it, whatever it moved of them)
+      self.readings_batch_ended(false)
+      self.tell_readings(false)
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(applied) => {
@@ -633,6 +637,8 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
         cb(self.station, changed, batch_updates)
         self.burst_overview_delta = None
       }
+      self.readings_batch_ended(true)
+      self.tell_readings(overview_written)
       for i in 0..<lock_payloads.length() {
         let _ = self.notify_lock_payload_result(lock_payloads[i])
       }
