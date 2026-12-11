@@ -1,4 +1,4 @@
-// Scale gate, memo upgrade/reuse, and parity invariants for `workspaceMarks { summary: true }`.
+// True O(1) Core work gate (1x vs 10x), equivalence across edge cases, and cache reuse for `workspaceMarks { summary: true }`.
 
 import "base_codec"
 import "sql"
@@ -10,9 +10,9 @@ fn make_marked_chats_db(count : Int) -> (ViewsFakeDb, sql::Sql) {
     sql::SqlResult::Err(e) => panic(e.message)
   }
   fake.workspaces.push(("ws-main", "{\"id\":\"ws-main\",\"name\":\"Main Workspace\"}"))
-  fake.workspaces.push(("ws-empty", "{\"id\":\"ws-empty\",\"name\":\"Quiet Workspace\"}"))
+  fake.workspaces.push(("ws-other", "{\"id\":\"ws-other\",\"name\":\"Other Workspace\"}"))
   fake.stations.push(("ws-main/st-1", "overview", "{\"id\":\"st-1\",\"name\":\"Station One\"}"))
-  fake.stations.push(("ws-empty/st-2", "overview", "{\"id\":\"st-2\",\"name\":\"Station Two\"}"))
+  fake.stations.push(("ws-other/st-2", "overview", "{\"id\":\"st-2\",\"name\":\"Station Two\"}"))
   let pad = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   let now = 1795460000000L
   for i in 0..<count {
@@ -80,192 +80,286 @@ fn make_marked_chats_db(count : Int) -> (ViewsFakeDb, sql::Sql) {
   (fake, db)
 }
 
-test "project_workspace_marks summary: 1x vs 10x payload stays O(W) constant while full grows ~10x, and upgrade/cache reuse works" {
-  let (_, db_small) = make_marked_chats_db(20)
-  let (_, db_large) = make_marked_chats_db(200)
-  let memo_small = MarksMemo::new()
-  let memo_large = MarksMemo::new()
-
-  let sum_small = match project_workspace_marks(db_small, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo_small), summary=true) {
+fn measure_summary_work(count : Int) -> (Int, Int, Int, Int, Int, Int, Int, Int, Int, Int) {
+  let (fake, db) = make_marked_chats_db(count)
+  let memo = MarksMemo::new()
+  // Cold warm-up in summary mode
+  let s0 = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let sum_large = match project_workspace_marks(db_large, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo_large), summary=true) {
+  assert_eq(memo.ordered_rebuilds, 0)
+  assert_eq(memo.summary_rows_touched, 0)
+
+  // 1. Warm refresh: 0 ordered_rebuilds, 0 summary_rows_touched, constant SQL, pointer reuse
+  let warm_sql_0 = fake.ran.length()
+  let warm_rebuilds_0 = memo.ordered_rebuilds
+  let warm_rows_0 = memo.summary_rows_touched
+  let s1 = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
+  let w0 = base_codec::json_get(base_codec::json_get(s0, "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null)
+  let w1 = base_codec::json_get(base_codec::json_get(s1, "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null)
+  assert_eq(physical_equal(w0, w1), true)
+  let warm_sql = fake.ran.length() - warm_sql_0
+  let warm_rebuilds = memo.ordered_rebuilds - warm_rebuilds_0
+  let warm_rows = memo.summary_rows_touched - warm_rows_0
 
-  // Summary path skipped building per-station MarkItem JSON arrays.
-  match memo_large.slices.get("ws-main\u{0}ws-main/st-1") {
-    Some(sl) => {
-      assert_eq(sl.has_items, false)
-      assert_eq(sl.marked_items.length(), 0)
-      assert_eq(sl.item_count, 200)
-      assert_opt_eq(sl.item_tone, Some("alert"))
-    }
-    None => panic("missing cached slice for ws-main/st-1")
+  // 2. Single-row change in ws-main/st-1: O(1) incremental update, constant SQL, 0 ordered_rebuilds, 0 summary_rows_touched
+  let dirty_sql_0 = fake.ran.length()
+  let dirty_rebuilds_0 = memo.ordered_rebuilds
+  let dirty_rows_0 = memo.summary_rows_touched
+  let now = 1795460000000L
+  let updated_doc = base_codec::json_obj([
+    ("id", base_codec::json_str("c-2")),
+    ("session", base_codec::json_str("c-2")),
+    ("thread", base_codec::json_int(3)),
+    ("title", base_codec::json_str("Updated single chat")),
+    ("unread", base_codec::json_bool(false)),
+    ("mine", base_codec::json_bool(true)),
+    ("lastActiveAt", base_codec::json_int64(now + 1000L)),
+    ("agents", base_codec::json_arr([])),
+    ("last", base_codec::json_obj([("seq", base_codec::json_int(9)), ("authorKind", base_codec::json_str("agent"))])),
+  ])
+  fake.chats[2] = FakeChatEntry::{
+    ..fake.chats[2],
+    unread: Some(0),
+    json: base_codec::json_stringify(updated_doc),
   }
-  match memo_large.workspaces.get("ws-main") {
-    Some(ws) => assert_eq(ws.has_items, false)
-    None => panic("missing cached workspace for ws-main")
-  }
-
-  // Second summary call reuses the exact cached WorkspaceMark pointer.
-  let sum_large_again = match project_workspace_marks(db_large, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo_large), summary=true) {
+  memo.changed("ws-main/st-1", ["c-2"])
+  let s2 = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let ws_sum_1 = base_codec::json_get(base_codec::json_get(sum_large, "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null)
-  let ws_sum_2 = base_codec::json_get(base_codec::json_get(sum_large_again, "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null)
-  assert_eq(physical_equal(ws_sum_1, ws_sum_2), true)
+  let dirty_sql = fake.ran.length() - dirty_sql_0
+  let dirty_rebuilds = memo.ordered_rebuilds - dirty_rebuilds_0
+  let dirty_rows = memo.summary_rows_touched - dirty_rows_0
+  let w2 = base_codec::json_get(base_codec::json_get(s2, "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null)
+  assert_opt_eq(j_opt_int(w2, "itemCount"), Some(count - 1))
 
-  // Upgrade same memo from summary=true to summary=false builds full items[] and omits itemCount/itemTone.
-  let full_small = match project_workspace_marks(db_small, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo_small), summary=false) {
+  // 3. Other-station change (ws-other/st-2) redraw: ws-main hits memo with constant SQL, 0 ordered_rebuilds, 0 summary_rows_touched
+  let other_sql_0 = fake.ran.length()
+  let other_rebuilds_0 = memo.ordered_rebuilds
+  let other_rows_0 = memo.summary_rows_touched
+  let other_doc = base_codec::json_obj([
+    ("id", base_codec::json_str("o-1")),
+    ("session", base_codec::json_str("o-1")),
+    ("thread", base_codec::json_int(1)),
+    ("title", base_codec::json_str("Other unread")),
+    ("unread", base_codec::json_bool(true)),
+    ("mine", base_codec::json_bool(true)),
+    ("lastActiveAt", base_codec::json_int64(now + 2000L)),
+    ("agents", base_codec::json_arr([])),
+    ("last", base_codec::json_obj([("seq", base_codec::json_int(1)), ("authorKind", base_codec::json_str("agent"))])),
+  ])
+  fake.chats.push(FakeChatEntry::{
+    station: "ws-other/st-2",
+    archived: 0,
+    id: "o-1",
+    ord: 1.0,
+    thread: Some(1),
+    session: Some("o-1"),
+    pinned_at: None,
+    last_active: now + 2000L,
+    unread: Some(1),
+    mine: 1,
+    hidden: 0,
+    led: 0,
+    watched: 0,
+    json: base_codec::json_stringify(other_doc),
+  })
+  memo.changed("ws-other/st-2", ["o-1"])
+  let s3 = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let full_large = match project_workspace_marks(db_large, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo_large), summary=false) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(e) => panic(e.message)
-  }
-  match memo_large.workspaces.get("ws-main") {
-    Some(ws) => assert_eq(ws.has_items, true)
-    None => panic("missing upgraded workspace for ws-main")
-  }
-
-  // Serialized payload scale gate: 10x marked chats -> summary bytes stay O(W) constant (only decimal digit widths
-  // of alert/wait/unread/badge/itemCount/label/othersLabel change, <= 16B), while full bytes grow >= 8x.
-  let sum_small_bytes = base_codec::json_stringify(sum_small).length()
-  let sum_large_bytes = base_codec::json_stringify(sum_large).length()
-  let full_small_bytes = base_codec::json_stringify(full_small).length()
-  let full_large_bytes = base_codec::json_stringify(full_large).length()
-  let sum_delta = if sum_large_bytes >= sum_small_bytes { sum_large_bytes - sum_small_bytes } else { sum_small_bytes - sum_large_bytes }
-  if !(sum_delta <= 16) {
-    panic("summary delta too large: small=" + sum_small_bytes.to_string() + " large=" + sum_large_bytes.to_string() + " delta=" + sum_delta.to_string())
-  }
-  if !(full_large_bytes >= full_small_bytes * 8) {
-    panic("full did not grow >= 8x: small=" + full_small_bytes.to_string() + " large=" + full_large_bytes.to_string())
-  }
-
-  // Verify summary fields match full mode 100%, and full mode has no itemCount/itemTone.
-  let ws_full = base_codec::json_get(base_codec::json_get(full_large, "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null)
-  assert_eq(j_arr(ws_sum_1, "items").length(), 0)
-  assert_opt_eq(j_opt_int(ws_sum_1, "itemCount"), Some(j_arr(ws_full, "items").length()))
-  assert_opt_eq(j_opt_str(ws_sum_1, "itemTone"), Some("alert"))
-  assert_eq(base_codec::json_get(ws_full, "itemCount").is_none(), true)
-  assert_eq(base_codec::json_get(ws_full, "itemTone").is_none(), true)
-  assert_opt_eq(j_opt_int(ws_sum_1, "alert"), j_opt_int(ws_full, "alert"))
-  assert_opt_eq(j_opt_int(ws_sum_1, "wait"), j_opt_int(ws_full, "wait"))
-  assert_opt_eq(j_opt_int(ws_sum_1, "unread"), j_opt_int(ws_full, "unread"))
-  assert_opt_eq(j_opt_int(ws_sum_1, "badge"), j_opt_int(ws_full, "badge"))
-  assert_opt_eq(j_opt_str(ws_sum_1, "tone"), j_opt_str(ws_full, "tone"))
-  assert_opt_eq(j_opt_str(ws_sum_1, "label"), j_opt_str(ws_full, "label"))
-
-  // Empty workspace emits itemCount: 0 and omits itemTone.
-  let ws_empty = base_codec::json_get(base_codec::json_get(sum_large, "workspaces").unwrap_or(base_codec::Json::Null), "ws-empty").unwrap_or(base_codec::Json::Null)
-  assert_eq(j_arr(ws_empty, "items").length(), 0)
-  assert_opt_eq(j_opt_int(ws_empty, "itemCount"), Some(0))
-  assert_eq(base_codec::json_get(ws_empty, "itemTone").is_none(), true)
-
-  // Subsequent summary=true after full upgrade reuses has_items=true workspace and caches summary output.
-  let sum_after_1 = match project_workspace_marks(db_large, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo_large), summary=true) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(e) => panic(e.message)
-  }
-  let sum_after_2 = match project_workspace_marks(db_large, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo_large), summary=true) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(e) => panic(e.message)
-  }
-  let ws_after_1 = base_codec::json_get(base_codec::json_get(sum_after_1, "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null)
-  let ws_after_2 = base_codec::json_get(base_codec::json_get(sum_after_2, "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null)
-  assert_eq(physical_equal(ws_after_1, ws_after_2), true)
-  assert_eq(base_codec::json_eq(ws_after_1, ws_sum_1), true)
+  let other_sql = fake.ran.length() - other_sql_0
+  let other_rebuilds = memo.ordered_rebuilds - other_rebuilds_0
+  let other_rows = memo.summary_rows_touched - other_rows_0
+  let bytes_out = base_codec::json_stringify(s3).length()
+  (warm_rebuilds, warm_rows, dirty_rebuilds, dirty_rows, other_rebuilds, other_rows, bytes_out, warm_sql, dirty_sql, other_sql)
 }
 
-test "project_workspace_marks summary: itemTone priority wait > done and respects failsGone" {
+test "project_workspace_marks summary: 1x (20) vs 10x (200) Core work is O(1) across warm refresh, single-row edit, and other-station redraw" {
+  let a = measure_summary_work(20)
+  let b = measure_summary_work(200)
+  // Warm refresh: 0 ordered rebuilds, 0 summary rows touched, identical SQL at 20 and 200.
+  assert_eq(a.0, 0)
+  assert_eq(b.0, 0)
+  assert_eq(a.1, 0)
+  assert_eq(b.1, 0)
+  assert_eq(a.7, b.7)
+  // Single-row edit: 0 ordered rebuilds, 0 summary rows touched, identical SQL at 20 and 200.
+  assert_eq(a.2, 0)
+  assert_eq(b.2, 0)
+  assert_eq(a.3, 0)
+  assert_eq(b.3, 0)
+  assert_eq(a.8, b.8)
+  // Other-station redraw: 0 ordered rebuilds, 0 summary rows touched, identical SQL at 20 and 200.
+  assert_eq(a.4, 0)
+  assert_eq(b.4, 0)
+  assert_eq(a.5, 0)
+  assert_eq(b.5, 0)
+  assert_eq(a.9, b.9)
+  // Wire payload stays O(W) constant across 10x marked chats (<= 16 B decimal digit width delta).
+  let delta = if b.6 >= a.6 { b.6 - a.6 } else { a.6 - b.6 }
+  if !(delta <= 16) {
+    panic("summary payload grew across 10x chats: small=" + a.6.to_string() + " large=" + b.6.to_string())
+  }
+}
+
+test "project_workspace_marks summary vs full equivalence across muted, fails_gone+unsent overlap, changing.being_archived (id/session/origin.thread), unmatched unsent, and badgeKinds toggles" {
   let fake = ViewsFakeDb::new()
-  let db = match sql::Sql::open(fake.shell, "acct-summary-tone") {
+  let db = match sql::Sql::open(fake.shell, "acct-equiv") {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  fake.workspaces.push(("ws-1", "{\"id\":\"ws-1\",\"name\":\"W1\"}"))
+  fake.workspaces.push(("ws-1", "{\"id\":\"ws-1\",\"name\":\"Equiv\"}"))
   fake.stations.push(("ws-1/st-1", "overview", "{\"id\":\"st-1\",\"name\":\"S1\"}"))
   let now = 1795460000000L
-  let done_doc = base_codec::json_obj([
-    ("id", base_codec::json_str("c-done")),
-    ("session", base_codec::json_str("c-done")),
-    ("thread", base_codec::json_int(1)),
-    ("title", base_codec::json_str("Unread")),
-    ("unread", base_codec::json_bool(true)),
-    ("mine", base_codec::json_bool(true)),
-    ("lastActiveAt", base_codec::json_int64(now)),
-    ("agents", base_codec::json_arr([])),
-    ("last", base_codec::json_obj([("seq", base_codec::json_int(2)), ("authorKind", base_codec::json_str("agent"))])),
-  ])
-  fake.chats.push(FakeChatEntry::{
-    station: "ws-1/st-1",
-    archived: 0,
-    id: "c-done",
-    ord: 1.0,
-    thread: Some(1),
-    session: Some("c-done"),
-    pinned_at: None,
-    last_active: now,
-    unread: Some(1),
-    mine: 1,
-    hidden: 0,
-    led: 0,
-    watched: 0,
-    json: base_codec::json_stringify(done_doc),
-  })
-  let s1 = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", summary=true) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(e) => panic(e.message)
-  }
-  let w1 = base_codec::json_get(base_codec::json_get(s1, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
-  assert_opt_eq(j_opt_int(w1, "itemCount"), Some(1))
-  assert_opt_eq(j_opt_str(w1, "itemTone"), Some("done"))
-
-  // Add a wait chat: itemTone promotes to "wait".
-  let wait_doc = base_codec::json_obj([
-    ("id", base_codec::json_str("c-wait")),
-    ("session", base_codec::json_str("c-wait")),
-    ("thread", base_codec::json_int(2)),
-    ("title", base_codec::json_str("Wait")),
-    ("unread", base_codec::json_bool(true)),
-    ("mine", base_codec::json_bool(true)),
-    ("lastActiveAt", base_codec::json_int64(now + 10L)),
-    ("agents", base_codec::json_arr([])),
-    ("card", base_codec::json_obj([
-      ("seq", base_codec::json_int(5)),
-      ("card", base_codec::json_obj([
-        ("type", base_codec::json_str("options")),
-        ("assignee", base_codec::json_str("alice@example.com")),
-        ("options", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("Yes"))])])),
+  let add_chat = fn(id : String, session : String, thread : Option[Int], origin_thread : Option[Int], unread : Bool, muted : Bool, failed : Bool, wait : Bool, block : Bool, by_person : Bool) -> Unit {
+    let agents : Array[base_codec::Json] = []
+    if failed {
+      agents.push(base_codec::json_obj([
+        ("key", base_codec::json_str(id)),
+        ("lastTurn", base_codec::json_obj([
+          ("kind", base_codec::json_str("message")),
+          ("outcome", base_codec::json_str("failed")),
+          ("detail", base_codec::json_str("boom")),
+          ("startedAt", base_codec::json_int64(now - 50L)),
+          ("endedAt", base_codec::json_int64(now - 10L)),
+        ])),
+      ]))
+    } else if block {
+      agents.push(base_codec::json_obj([
+        ("key", base_codec::json_str(id)),
+        ("lastTurn", base_codec::json_obj([
+          ("kind", base_codec::json_str("message")),
+          ("outcome", base_codec::json_str("need_help")),
+          ("need", base_codec::json_str("someone else")),
+        ])),
+      ]))
+    }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(id)),
+      ("session", base_codec::json_str(session)),
+      ("title", base_codec::json_str("Chat " + id)),
+      ("unread", base_codec::json_bool(unread)),
+      ("mine", base_codec::json_bool(true)),
+      ("muted", base_codec::json_bool(muted)),
+      ("lastActiveAt", base_codec::json_int64(now)),
+      ("agents", base_codec::json_arr(agents)),
+      ("last", base_codec::json_obj([
+        ("seq", base_codec::json_int(10)),
+        ("authorKind", base_codec::json_str(if by_person { "person" } else { "agent" })),
       ])),
+    ]
+    match thread { Some(th) => fields.push(("thread", base_codec::json_int(th))); None => () }
+    match origin_thread { Some(oth) => fields.push(("origin", base_codec::json_obj([("thread", base_codec::json_int(oth))]))); None => () }
+    if wait {
+      fields.push(("card", base_codec::json_obj([
+        ("seq", base_codec::json_int(4)),
+        ("card", base_codec::json_obj([
+          ("type", base_codec::json_str("options")),
+          ("assignee", base_codec::json_str("alice@example.com")),
+          ("options", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("Yes"))])])),
+        ])),
+      ])))
+    }
+    fake.chats.push(FakeChatEntry::{
+      station: "ws-1/st-1",
+      archived: 0,
+      id,
+      ord: 1.0,
+      thread,
+      session: Some(session),
+      pinned_at: None,
+      last_active: now,
+      unread: Some(if unread { 1 } else { 0 }),
+      mine: 1,
+      hidden: 0,
+      led: 0,
+      watched: 0,
+      json: base_codec::json_stringify(base_codec::json_obj(fields)),
+    })
+  }
+  // 1. muted rows: wait (counted), failed (muted out), unread (muted out), block (muted out)
+  add_chat("m-wait", "m-wait", Some(1), None, true, true, false, true, false, false)
+  add_chat("m-fail", "m-fail", Some(2), None, true, true, true, false, false, false)
+  add_chat("m-unread", "m-unread", Some(3), None, true, true, false, false, false, false)
+  add_chat("m-block", "m-block", Some(4), None, false, true, false, false, true, false)
+  // 2. fails_gone + unsent overlap on thread 5: unsent overrides fails_gone and produces alert
+  add_chat("fg-unsent", "fg-unsent", Some(5), None, false, false, true, false, false, false)
+  // 3. fails_gone without unsent on thread 6: suppressed
+  add_chat("fg-only", "fg-only", Some(6), None, false, false, true, false, false, false)
+  // 4. changing.being_archived by id (arch-id), by session != id (arch-sess), by origin.thread (arch-orig)
+  add_chat("arch-id", "arch-id", Some(7), None, true, false, false, false, false, false)
+  add_chat("arch-sess-id", "arch-sess-key", Some(8), None, true, false, false, false, false, false)
+  add_chat("arch-orig", "arch-orig", None, Some(99), true, false, false, false, false, false)
+  // 5. done rows (agent vs person) + non-muted block
+  add_chat("d-agent", "d-agent", Some(10), None, true, false, false, false, false, false)
+  add_chat("d-person", "d-person", Some(11), None, true, false, false, false, false, true)
+  add_chat("else-1", "else-1", Some(12), None, false, false, false, false, true, false)
+  // 6. quiet chat on thread 20 with failed outbox (unmatched unsent)
+  add_chat("q-unsent", "q-unsent", Some(20), None, false, false, false, false, false, false)
+
+  fake.outbox.set("ws-1/st-1:5", "[{\"id\":\"ob-5\",\"text\":\"retry\",\"state\":\"failed\"}]")
+  fake.outbox.set("ws-1/st-1:20", "[{\"id\":\"ob-20\",\"text\":\"unsent quiet\",\"state\":\"failed\"}]")
+  fake.changing.push(("ws-1/st-1", 1, "{\"opId\":1,\"station\":\"ws-1/st-1\",\"chat\":\"arch-id\",\"archived\":true}"))
+  fake.changing.push(("ws-1/st-1", 2, "{\"opId\":2,\"station\":\"ws-1/st-1\",\"chat\":\"arch-sess-key\",\"archived\":true}"))
+  fake.changing.push(("ws-1/st-1", 3, "{\"opId\":3,\"station\":\"ws-1/st-1\",\"thread\":99,\"archived\":true}"))
+
+  let fg_json = base_codec::json_obj([
+    ("ws-1", base_codec::json_arr([
+      base_codec::json_str("ws-1/st-1/fg-unsent@" + (now - 10L).to_string()),
+      base_codec::json_str("ws-1/st-1/fg-only@" + (now - 10L).to_string()),
     ])),
   ])
-  fake.chats.push(FakeChatEntry::{
-    station: "ws-1/st-1",
-    archived: 0,
-    id: "c-wait",
-    ord: 2.0,
-    thread: Some(2),
-    session: Some("c-wait"),
-    pinned_at: None,
-    last_active: now + 10L,
-    unread: Some(1),
-    mine: 1,
-    hidden: 0,
-    led: 0,
-    watched: 0,
-    json: base_codec::json_stringify(wait_doc),
-  })
-  let s2 = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", summary=true) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(e) => panic(e.message)
+  let memo = MarksMemo::new()
+  // Test all 4 combinations of (bk.message, bk.done)
+  for msg_on in [true, false] {
+    for done_on in [true, false] {
+      let prefs = base_codec::json_obj([
+        ("failsGone", fg_json),
+        ("badgeKinds", base_codec::json_obj([
+          ("on", base_codec::json_bool(true)),
+          ("wait", base_codec::json_bool(true)),
+          ("failed", base_codec::json_bool(true)),
+          ("done", base_codec::json_bool(done_on)),
+          ("message", base_codec::json_bool(msg_on)),
+          ("services", base_codec::json_bool(true)),
+        ])),
+      ])
+      let sum_v = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", prefs=Some(prefs), memo=Some(memo), summary=true) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+      let full_v = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", prefs=Some(prefs), memo=Some(memo), summary=false) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+      let ws_s = base_codec::json_get(base_codec::json_get(sum_v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      let ws_f = base_codec::json_get(base_codec::json_get(full_v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      let full_items = j_arr(ws_f, "items")
+      assert_eq(j_arr(ws_s, "items").length(), 0)
+      assert_opt_eq(j_opt_int(ws_s, "itemCount"), Some(full_items.length()))
+      let mut expected_tone : Option[String] = None
+      for it in full_items {
+        expected_tone = marks_merge_item_tone(expected_tone, j_str(it, "kind"))
+      }
+      assert_opt_eq(j_opt_str(ws_s, "itemTone"), expected_tone)
+      assert_opt_eq(j_opt_int(ws_s, "alert"), j_opt_int(ws_f, "alert"))
+      assert_opt_eq(j_opt_int(ws_s, "wait"), j_opt_int(ws_f, "wait"))
+      assert_opt_eq(j_opt_int(ws_s, "unread"), j_opt_int(ws_f, "unread"))
+      assert_opt_eq(j_opt_int(ws_s, "badge"), j_opt_int(ws_f, "badge"))
+      assert_opt_eq(j_opt_int(ws_s, "elsewhere"), j_opt_int(ws_f, "elsewhere"))
+      assert_opt_eq(j_opt_str(ws_s, "tone"), j_opt_str(ws_f, "tone"))
+      assert_opt_eq(j_opt_str(ws_s, "label"), j_opt_str(ws_f, "label"))
+      assert_opt_eq(j_opt_str(ws_s, "mineTone"), j_opt_str(ws_f, "mineTone"))
+      assert_opt_eq(j_opt_str(ws_s, "watchingTone"), j_opt_str(ws_f, "watchingTone"))
+      assert_eq(base_codec::json_get(ws_f, "itemCount").is_none(), true)
+      assert_eq(base_codec::json_get(ws_f, "itemTone").is_none(), true)
+    }
   }
-  let w2 = base_codec::json_get(base_codec::json_get(s2, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
-  assert_opt_eq(j_opt_int(w2, "itemCount"), Some(2))
-  assert_opt_eq(j_opt_str(w2, "itemTone"), Some("wait"))
 }

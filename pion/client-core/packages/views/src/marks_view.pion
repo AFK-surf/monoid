@@ -259,10 +259,152 @@ fn marks_merge_item_tone(cur : Option[String], kind : String) -> Option[String] 
   }
 }
 
+fn marks_same_revs(a : Array[Int], b : Array[Int]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i] != b[i] { return false }
+  }
+  true
+}
+
+fn marks_item_summary(c : MarksStationBase, bk : MarksBadgeKinds) -> (Int, Option[String]) {
+  let done_items = (if bk.message { c.item_done_msg } else { 0 }) + (if bk.done { c.item_done_agent } else { 0 })
+  let item_count = c.item_alert + c.item_wait + done_items
+  let item_tone : Option[String] = if c.item_alert > 0 {
+    Some("alert")
+  } else if c.item_wait > 0 {
+    Some("wait")
+  } else if done_items > 0 {
+    Some("done")
+  } else {
+    None
+  }
+  (item_count, item_tone)
+}
+
+/// O(1) summary slice built from `st.base` plus sparse deltas for `fails_gone`, `unsent`, and `changing`
+/// (zero full-station scan, zero `st.ordered` sort, zero `MarkItem` construction).
+fn build_station_mark_summary(
+  st : MarksStation,
+  sname : String,
+  bk : MarksBadgeKinds,
+  st_fg : Array[String],
+  st_unsent : Array[(Int, base_codec::Json)],
+  changing : MarksChanging,
+  unsent_chats : Map[Int, MarksUnsentChat],
+  unsent_fp : String,
+  memo : MarksMemo,
+) -> MarksStationSlice {
+  let c = st.base.clone()
+  let fg_set : Map[String, Bool] = Map::new()
+  let unsent_threads : Map[Int, Bool] = Map::new()
+  let affected : Map[String, MarkedRow] = Map::new()
+  for fk in st_fg {
+    fg_set.set(fk, true)
+    match st.by_failure.get(fk) {
+      Some(xs) => { for row in xs { affected.set(row.id, row) } }
+      None => ()
+    }
+  }
+  for pair in st_unsent {
+    unsent_threads.set(pair.0, true)
+    match st.by_thread.get(pair.0) {
+      Some(xs) => { for row in xs { affected.set(row.id, row) } }
+      None => ()
+    }
+  }
+  if changing.fp.length() > 0 {
+    for k in changing.by_id.keys() {
+      match st.rows.get(k) {
+        Some(row) => affected.set(row.id, row)
+        None => ()
+      }
+      match st.by_session.get(k) {
+        Some(xs) => { for row in xs { affected.set(row.id, row) } }
+        None => ()
+      }
+    }
+    for th in changing.by_thread.keys() {
+      match st.by_thread.get(th) {
+        Some(xs) => { for row in xs { affected.set(row.id, row) } }
+        None => ()
+      }
+    }
+  }
+  let seen_unsent : Map[Int, Bool] = Map::new()
+  for id in affected.keys() {
+    match affected.get(id) {
+      None => ()
+      Some(row) => {
+        memo.summary_rows_touched += 1
+        let _ = row_contrib(c, row, false, false, -1)
+        if changing.being_archived(row.id, row.session, row.change_thread) {
+          continue
+        }
+        let has_unsent = match row.thread {
+          Some(th) if unsent_threads.contains(th) => {
+            seen_unsent.set(th, true)
+            true
+          }
+          _ => false
+        }
+        let is_fg = match row.failure {
+          Some(fk) => fg_set.contains(fk)
+          None => false
+        }
+        let _ = row_contrib(c, row, has_unsent, is_fg, 1)
+      }
+    }
+  }
+  for ui in 0..<st_unsent.length() {
+    let ob_th = st_unsent[ui].0
+    if seen_unsent.contains(ob_th) { continue }
+    seen_unsent.set(ob_th, true)
+    match unsent_chats.get(ob_th) {
+      Some(chat) => {
+        c.alert += 1
+        if chat.mine { c.mine_alert += 1 }
+        if chat.watch { c.watch_alert += 1 }
+        c.item_alert += 1
+      }
+      None => ()
+    }
+  }
+  let (item_count, item_tone) = marks_item_summary(c, bk)
+  MarksStationSlice::{
+    station_rev: st.rev,
+    rows: [],
+    station_name: sname,
+    bk,
+    fails_gone: st_fg,
+    unsent: st_unsent,
+    changing_fp: changing.fp,
+    unsent_fp,
+    logins: [],
+    alert: c.alert,
+    wait: c.wait,
+    unread: c.unread,
+    said: c.said,
+    elsewhere: c.elsewhere,
+    mine_alert: c.mine_alert,
+    mine_wait: c.mine_wait,
+    mine_unread: c.mine_unread,
+    watch_alert: c.watch_alert,
+    watch_wait: c.watch_wait,
+    watch_unread: c.watch_unread,
+    item_count,
+    item_tone,
+    has_items: false,
+    marked_items: [],
+    unsent_items: [],
+  }
+}
+
 fn build_station_mark_slice(
   ws_id : String,
   st_addr : String,
   sname : String,
+  station_rev : Int,
   marked : Array[MarkedRow],
   bk : MarksBadgeKinds,
   st_fg : Array[String],
@@ -272,21 +414,8 @@ fn build_station_mark_slice(
   changing : MarksChanging,
   unsent_chats : Map[Int, MarksUnsentChat],
   unsent_fp : String,
-  summary : Bool = false,
 ) -> MarksStationSlice {
-  let mut alert_n = 0
-  let mut wait_n = 0
-  let mut unread_n = 0
-  let mut said_n = 0
-  let mut elsewhere_n = 0
-  let mut mine_alert = 0
-  let mut mine_wait = 0
-  let mut mine_unread = 0
-  let mut watch_alert = 0
-  let mut watch_wait = 0
-  let mut watch_unread = 0
-  let mut item_count = 0
-  let mut item_tone : Option[String] = None
+  let c = MarksStationBase::new()
   let marked_items : Array[(Int, Int64, base_codec::Json)] = []
   let unsent_items : Array[(Int, Int64, base_codec::Json)] = []
   let fails_gone : Map[String, Bool] = Map::new()
@@ -295,15 +424,11 @@ fn build_station_mark_slice(
   for pair in st_unsent { unsent_in.set(pair.0, pair.1) }
   let seen_unsent : Map[Int, Bool] = Map::new()
   let login_map : Map[String, (String, Option[Int64])] = Map::new()
-  if !summary {
-    for entry in st_logins { login_map.set(entry.0, (entry.1, entry.2)) }
-  }
+  for entry in st_logins { login_map.set(entry.0, (entry.1, entry.2)) }
 
   for row in marked {
     // (one being archived from here: `marks.ts` `local.beingArchived`)
     if changing.being_archived(row.id, row.session, row.change_thread) { continue }
-    let is_mine = row.mine
-    let is_unread = row.unread
     let thread_opt = row.thread
     let unsent_opt : Option[base_codec::Json] = match thread_opt {
       Some(th) => match unsent_in.get(th) {
@@ -315,51 +440,21 @@ fn build_station_mark_slice(
       }
       None => None
     }
-    let is_watch = row.watch
-    // (a chat they silenced wants them only for a card or need of theirs and a message of theirs that did not
-    // go: its unread and its failures are not counted, `marks.ts` `muted`)
-    let asked_opt = if unsent_opt.is_some() { Some("alert") } else if row.muted && row.tone != Some("wait") { None } else { row.tone }
-    let failure_opt = if unsent_opt.is_none() && asked_opt == Some("alert") { row.failure } else { None }
-    let tone_opt : Option[String] = match failure_opt {
-      Some(fk) => if fails_gone.get(fk).is_some() { None } else { asked_opt }
-      None => asked_opt
+    let is_fg = match row.failure {
+      Some(fk) => fails_gone.contains(fk)
+      None => false
     }
-
-    // (its agent asking someone, of theirs, said by none but an agent: counted as elsewhere, `rowMade`'s `block`)
-    if !(row.by_person && tone_opt == Some("done")) && row.block && !row.muted {
-      elsewhere_n += 1
-    }
+    let (tone_opt, failure_opt) = row_contrib(c, row, unsent_opt.is_some(), is_fg, 1)
     match tone_opt {
       None => continue
       Some(tone) => {
         let by_person = row.by_person && tone == "done"
-        if tone == "alert" {
-          alert_n += 1
-          if is_mine { mine_alert += 1 }
-          if is_watch { watch_alert += 1 }
-        } else if tone == "wait" {
-          wait_n += 1
-          if is_mine { mine_wait += 1 }
-          if is_watch { watch_wait += 1 }
-        } else if tone == "done" {
-          unread_n += 1
-          if by_person {
-            said_n += 1
-          }
-          if is_mine { mine_unread += 1 }
-          if is_watch { watch_unread += 1 }
-        }
         // 待处理 lists every card and failure whatever the badge counts; its unread only those the badge counts
         // (marks.ts computeStationMark).
         let include_item = tone == "alert" ||
         tone == "wait" ||
-        (is_unread && tone == "done" && (if by_person { bk.message } else { bk.done }))
+        (row.unread && tone == "done" && (if by_person { bk.message } else { bk.done }))
         if !include_item {
-          continue
-        }
-        item_count += 1
-        item_tone = marks_merge_item_tone(item_tone, tone)
-        if summary {
           continue
         }
         let login = if tone == "wait" { row.login } else { None }
@@ -439,14 +534,10 @@ fn build_station_mark_slice(
       Some(c) => c
       None => continue
     }
-    alert_n += 1
-    if chat.mine { mine_alert += 1 }
-    if chat.watch { watch_alert += 1 }
-    item_count += 1
-    item_tone = marks_merge_item_tone(item_tone, "alert")
-    if summary {
-      continue
-    }
+    c.alert += 1
+    if chat.mine { c.mine_alert += 1 }
+    if chat.watch { c.watch_alert += 1 }
+    c.item_alert += 1
     let preview = plain_text_preview(j_str(m, "text"), lang=lang)
     let what = if preview.length() > 0 { preview } else { i18n::tr(lang, "core-views.file") }
     let at_ms = chat.at
@@ -464,7 +555,9 @@ fn build_station_mark_slice(
     unsent_items.push((0, at_ms, base_codec::json_obj(u_fields)))
   }
 
+  let (item_count, item_tone) = marks_item_summary(c, bk)
   MarksStationSlice::{
+    station_rev,
     rows: marked,
     station_name: sname,
     bk,
@@ -473,20 +566,20 @@ fn build_station_mark_slice(
     changing_fp: changing.fp,
     unsent_fp,
     logins: st_logins,
-    alert: alert_n,
-    wait: wait_n,
-    unread: unread_n,
-    said: said_n,
-    elsewhere: elsewhere_n,
-    mine_alert,
-    mine_wait,
-    mine_unread,
-    watch_alert,
-    watch_wait,
-    watch_unread,
+    alert: c.alert,
+    wait: c.wait,
+    unread: c.unread,
+    said: c.said,
+    elsewhere: c.elsewhere,
+    mine_alert: c.mine_alert,
+    mine_wait: c.mine_wait,
+    mine_unread: c.mine_unread,
+    watch_alert: c.watch_alert,
+    watch_wait: c.watch_wait,
+    watch_unread: c.watch_unread,
     item_count,
     item_tone,
-    has_items: !summary,
+    has_items: true,
     marked_items,
     unsent_items,
   }
@@ -640,7 +733,8 @@ pub fn project_workspace_marks(
       st_names.set(sr.address, sname)
     }
 
-    let rows : Array[Array[MarkedRow]] = []
+    let st_states : Array[MarksStation] = []
+    let station_revs : Array[Int] = []
     let st_logins_all : Array[Array[(String, String, Option[Int64])]] = []
     let st_unsent_all : Array[Array[(Int, base_codec::Json)]] = []
     let st_changing_all : Array[MarksChanging] = []
@@ -677,27 +771,24 @@ pub fn project_workspace_marks(
       if unsent_chats.1.length() > 0 {
         inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(unsent_chats.1)]))
       }
-      match kept.of_station(db, st, me_json, lang) {
-        sql::SqlResult::Ok(marked) => {
-          rows.push(marked)
+      match kept.of_station_state(db, st, me_json, lang, !summary) {
+        sql::SqlResult::Ok(st_state) => {
+          st_states.push(st_state)
+          station_revs.push(st_state.rev)
           let st_logins : Array[(String, String, Option[Int64])] = []
-          let seen_l : Map[String, Bool] = Map::new()
-          // (a login card is listed whatever the badge counts: its program is looked up for every one)
-          for row in marked {
-            match row.login {
-              Some(id) => {
-                if !seen_l.contains(id) {
-                  seen_l.set(id, true)
-                  let (lname, until) = login_at(st, id)
-                  st_logins.push((id, lname, until))
-                  inputs.push(base_codec::json_arr([
-                    base_codec::json_str(st + "\u{1}" + id),
-                    base_codec::json_str(lname),
-                    match until { Some(at) => base_codec::json_int64(at); None => base_codec::Json::Null },
-                  ]))
-                }
-              }
-              None => ()
+          // Login metadata only populates `MarkItem.what`/`loginEnds`: summary mode skips it completely,
+          // and full mode iterates only the sparse `login_counts` keys (0 iterations when no login cards exist).
+          if !summary && st_state.login_counts.length() > 0 {
+            let login_ids = st_state.login_counts.keys()
+            login_ids.sort()
+            for id in login_ids {
+              let (lname, until) = login_at(st, id)
+              st_logins.push((id, lname, until))
+              inputs.push(base_codec::json_arr([
+                base_codec::json_str(st + "\u{1}" + id),
+                base_codec::json_str(lname),
+                match until { Some(at) => base_codec::json_int64(at); None => base_codec::Json::Null },
+              ]))
             }
           }
           st_logins_all.push(st_logins)
@@ -707,8 +798,9 @@ pub fn project_workspace_marks(
     }
     let inputs_json = base_codec::json_arr(inputs)
     active.set(ws_id, true)
-    match kept.workspaces.get(ws_id) {
-      Some(was) if (summary || was.has_items) && marks_same_rows(was.rows, rows) && base_codec::json_eq(was.inputs, inputs_json) => {
+    let ws_key = if summary { ws_id + "\u{1}s" } else { ws_id }
+    match kept.workspaces.get(ws_key) {
+      Some(was) if marks_same_revs(was.station_revs, station_revs) && base_codec::json_eq(was.inputs, inputs_json) => {
         total_badge += was.badge
         ws_built.push((ws_id, was))
         continue
@@ -735,7 +827,7 @@ pub fn project_workspace_marks(
     for si in 0..<st_addrs.length() {
       let st_addr = st_addrs[si]
       let sname = st_names.get(st_addr).unwrap_or(st_addr)
-      let marked = rows[si]
+      let st_state = st_states[si]
       let st_unsent = st_unsent_all[si]
       let st_logins = st_logins_all[si]
       let st_changing = st_changing_all[si]
@@ -745,14 +837,19 @@ pub fn project_workspace_marks(
       for fk in fg_keys {
         if fk.starts_with(prefix) { st_fg.push(fk) }
       }
-      let slice_key = ws_id + "\u{0}" + st_addr
+      let slice_key = ws_id + "\u{0}" + st_addr + (if summary { "\u{0}s" } else { "" })
       let slice = match kept.slices.get(slice_key) {
-        Some(prev) if (summary || prev.has_items) && physical_equal(prev.rows, marked) && prev.station_name == sname &&
+        Some(prev) if prev.station_rev == st_state.rev && prev.station_name == sname &&
         marks_bk_eq(prev.bk, bk) && marks_strings_eq(prev.fails_gone, st_fg) &&
-        ((prev.unsent.length() == 0 && st_unsent.length() == 0) || physical_equal(prev.unsent, st_unsent)) && marks_logins_eq(prev.logins, st_logins) &&
+        ((prev.unsent.length() == 0 && st_unsent.length() == 0) || physical_equal(prev.unsent, st_unsent)) &&
+        (summary || marks_logins_eq(prev.logins, st_logins)) &&
         prev.changing_fp == st_changing.fp && prev.unsent_fp == unsent_fp => prev
         _ => {
-          let built_slice = build_station_mark_slice(ws_id, st_addr, sname, marked, bk, st_fg, st_unsent, st_logins, lang, st_changing, unsent_chats, unsent_fp, summary=summary)
+          let built_slice = if summary {
+            build_station_mark_summary(st_state, sname, bk, st_fg, st_unsent, st_changing, unsent_chats, unsent_fp, kept)
+          } else {
+            build_station_mark_slice(ws_id, st_addr, sname, st_state.rev, st_state.ordered, bk, st_fg, st_unsent, st_logins, lang, st_changing, unsent_chats, unsent_fp)
+          }
           kept.slices.set(slice_key, built_slice)
           built_slice
         }
@@ -817,7 +914,7 @@ pub fn project_workspace_marks(
     }
     let built = MarksWorkspace::{
       inputs: inputs_json,
-      rows,
+      station_revs,
       alert: alert_n,
       wait: wait_n,
       unread: unread_n,
@@ -837,12 +934,13 @@ pub fn project_workspace_marks(
       cached_out: None,
       cached_summary_out: None,
     }
-    kept.workspaces.set(ws_id, built)
+    kept.workspaces.set(ws_key, built)
     ws_built.push((ws_id, built))
   }
 
-  for ws_id in kept.workspaces.keys() {
-    if !active.contains(ws_id) { kept.forget_workspace(ws_id, []) }
+  for k in kept.workspaces.keys() {
+    let base_ws = if k.ends_with("\u{1}s") { k.slice(0, k.length() - 2) } else { k }
+    if !active.contains(base_ws) { kept.forget_workspace(base_ws, []) }
   }
   // Sum once. Each workspace's "others" is the sum less its own contribution.
   let mut alerts = 0

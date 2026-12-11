@@ -397,9 +397,14 @@ export type StationMarkSlice = {
   freshUnread: number;
   said: number;
   elsewhere: number;
+  itemCount: number;
+  itemTone: string | null;
   markedItems: J[];
   unsentItems: J[];
 };
+
+const mergeItemTone = (cur: string | null, kind: string): string =>
+  kind === "alert" || cur === "alert" ? "alert" : kind === "wait" || cur === "wait" ? "wait" : "done";
 
 export type StationMarkEntry = {
   name: string;
@@ -413,6 +418,7 @@ function computeStationMark(
   address: string,
   stationName: string,
   stationPrefs: { kinds: BadgeKinds; lang: unknown; gone: string[] },
+  summary = false,
 ): StationMarkSlice {
   const { kinds, gone: goneList } = stationPrefs;
   const gone = goneList.length > 0 ? new Set(goneList) : null;
@@ -433,6 +439,8 @@ function computeStationMark(
   let freshUnread = 0;
   let said = 0;
   let elsewhere = 0;
+  let itemCount = 0;
+  let itemTone: string | null = null;
   const markedItems: J[] = [];
   const rows = views.markedOf(address);
   for (let i = 0; i < rows.length; i++) {
@@ -483,6 +491,9 @@ function computeStationMark(
     // waits for its person (2026-12-09: turning off the badge's cards took them out of 待处理 too); its unread only
     // those the badge counts (unread is not asked of them, so where it is not counted it is not listed).
     if (tone === "alert" || tone === "wait" || (!seen && tone === "done" && (byPerson ? kinds.message : kinds.done))) {
+      itemCount++;
+      itemTone = mergeItemTone(itemTone, tone!);
+      if (summary) continue;
       // (a login's card: what it asks in its own words, 需要你登录 gh, the program as its station told it)
       const login = waits && unsent === undefined && made.login !== null ? views.loginOf(address, made.login) : null;
       const loginAsk = waits && unsent === undefined && made.login !== null ? loginWords(login?.name ?? null) : null;
@@ -531,6 +542,9 @@ function computeStationMark(
       if (get(row, "mine") === true) mineAlert++;
       if (present.rowWatch(arr(get(row, "agents"))) !== null) watchAlert++;
       freshAlert++;
+      itemCount++;
+      itemTone = "alert";
+      if (summary) continue;
       const [text, what] = unsentText(unsent);
       const lastAt = get(row, "lastActiveAt");
       const at = typeof lastAt === "number" ? lastAt : 0;
@@ -571,6 +585,8 @@ function computeStationMark(
     freshUnread,
     said,
     elsewhere,
+    itemCount,
+    itemTone,
     markedItems,
     unsentItems,
   };
@@ -597,7 +613,7 @@ const itemUrgency = (item: J): number => (typeof item.login === "string" ? -1 : 
 
 /// One workspace's mark (`marks`'s `workspaces[id]`), made of its own stations' memoized slices and `prefs`, what of the
 /// prefs it reads (`prefsOf`). Views keeps it for the workspace (`markOf`): which workspace is shown is nothing of it.
-export function workspaceMark(views: Views, local: Local, id: string, prefs: J, byStation?: Map<string, StationMarkEntry>): J {
+export function workspaceMark(views: Views, local: Local, id: string, prefs: J, byStation?: Map<string, StationMarkEntry>, summary = false): J {
   work.workspaceMarks++;
   const meta = views.workspaceMeta(id);
   const name = meta.name;
@@ -613,6 +629,8 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J, 
   const fresh = new Counts();
   let said = 0;
   let elsewhere = 0;
+  let itemCount = 0;
+  let itemTone: string | null = null;
   const items: J[] = [];
   const unsentTail: J[] = [];
   // (their addresses and names alone: not each one's link, which comes and goes: Views `stationsNamed`)
@@ -628,14 +646,14 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J, 
         const pickStationPrefs = prefsOfStation(id, addr);
         entry = {
           name: stName,
-          derived: computed(() => computeStationMark(views, local, id, addr, stName, views.prefsPart(pickStationPrefs))),
+          derived: computed(() => computeStationMark(views, local, id, addr, stName, views.prefsPart(pickStationPrefs), summary)),
         };
         byStation.set(addr, entry);
       }
       slice = entry.derived.get();
     } else {
       const pickStationPrefs = prefsOfStation(id, s.address);
-      slice = computeStationMark(views, local, id, s.address, s.name, views.prefsPart(pickStationPrefs));
+      slice = computeStationMark(views, local, id, s.address, s.name, views.prefsPart(pickStationPrefs), summary);
     }
     counts.alert += slice.alert;
     counts.wait += slice.wait;
@@ -651,26 +669,40 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J, 
     fresh.unread += slice.freshUnread;
     said += slice.said;
     elsewhere += slice.elsewhere;
-    for (let j = 0; j < slice.markedItems.length; j++) items.push(slice.markedItems[j]);
-    for (let j = 0; j < slice.unsentItems.length; j++) unsentTail.push(slice.unsentItems[j]);
+    itemCount += slice.itemCount;
+    if (slice.itemTone !== null) itemTone = mergeItemTone(itemTone, slice.itemTone);
+    if (!summary) {
+      for (let j = 0; j < slice.markedItems.length; j++) items.push(slice.markedItems[j]);
+      for (let j = 0; j < slice.unsentItems.length; j++) unsentTail.push(slice.unsentItems[j]);
+    }
   }
   if (byStation !== undefined && byStation.size > stations.length) {
     const active = new Set(stations.map((s) => s.address));
     for (const addr of byStation.keys()) if (!active.has(addr)) byStation.delete(addr);
   }
-  for (let j = 0; j < unsentTail.length; j++) items.push(unsentTail[j]);
-  // A login waiting first (it ends by itself in minutes), then the most urgent, the latest first within.
-  if (items.length > 1) items.sort((a, b) => itemUrgency(a) - itemUrgency(b) || b.at - a.at);
-  // (the first `QUICK_ITEMS` answered in their rows carry their answers; those after, theirs left out)
-  let quick = 0;
-  for (let j = 0; j < items.length; j++) {
-    if (items[j].options === undefined) continue;
-    if (quick < decisions.QUICK_ITEMS) quick++;
-    else items[j] = withoutOptions(items[j]);
+  if (!summary) {
+    for (let j = 0; j < unsentTail.length; j++) items.push(unsentTail[j]);
+    // A login waiting first (it ends by itself in minutes), then the most urgent, the latest first within.
+    if (items.length > 1) items.sort((a, b) => itemUrgency(a) - itemUrgency(b) || b.at - a.at);
+    // (the first `QUICK_ITEMS` answered in their rows carry their answers; those after, theirs left out)
+    let quick = 0;
+    for (let j = 0; j < items.length; j++) {
+      if (items[j].options === undefined) continue;
+      if (quick < decisions.QUICK_ITEMS) quick++;
+      else items[j] = withoutOptions(items[j]);
+    }
   }
   const badge = badgeOf(prefs, fresh, said);
   // (its name and mark once, for 待处理's group of it: not on each of its items, 2026-11-16)
-  const mark: J = { alert: counts.alert, unread: counts.unread, badge, items, workspaceName: name, ...look };
+  const mark: J = {
+    alert: counts.alert,
+    unread: counts.unread,
+    badge,
+    items,
+    ...(summary ? { itemCount, ...(itemTone !== null ? { itemTone } : {}) } : {}),
+    workspaceName: name,
+    ...look,
+  };
   if (counts.wait > 0) mark.wait = counts.wait;
   if (elsewhere > 0) mark.elsewhere = elsewhere;
   const tone = counts.tone();
@@ -698,7 +730,7 @@ const withOthers = new WeakMap<object, { tone: string | null; label: string | nu
 export function marks(views: Views, summary = false): Value {
   const { kinds } = views.prefsPart(marksPrefs);
   const ids = views.workspaceIds();
-  const made = ids.map((id) => [id, views.markOf(id)] as [string, J]);
+  const made = ids.map((id) => [id, views.markOf(id, summary)] as [string, J]);
   const lang = current();
   const all: Record<string, J> = {};
   let total = 0;
@@ -718,20 +750,6 @@ export function marks(views: Views, summary = false): Value {
     else if (tone !== null) {
       out = { ...mark, others: tone, othersLabel: label };
       withOthers.set(mark, { tone, label, out });
-    }
-    if (summary) {
-      const items = Array.isArray(out.items) ? (out.items as J[]) : [];
-      let itemTone: string | null = null;
-      for (const it of items) {
-        const k = it?.kind;
-        if (k === "alert") {
-          itemTone = "alert";
-          break;
-        }
-        if (k === "wait") itemTone = "wait";
-        else if (k === "done" && itemTone === null) itemTone = "done";
-      }
-      out = { ...out, items: [], itemCount: items.length, ...(itemTone !== null ? { itemTone } : {}) };
     }
     // (a workspace turned off on the notifications page adds nothing to the app's badge; its own mark stays)
     if (views.heard(id)) total += mark.badge;

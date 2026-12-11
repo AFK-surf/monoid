@@ -257,7 +257,7 @@ fn archive_doing(src : sfbase::Source, station : String, session : String) -> Bo
 ///|
 /// How many are in 待处理 in every workspace (the core's marks' items), less those let go in its panel.
 fn todo_all(src : sfbase::Source, w : sfbase::Workspace) -> Int {
-  if attention.gone.is_empty() {
+  if attention.panels_open.get() <= 0 {
     let marks = src.topic("workspaceMarks", sfbase::marks_asked()).get().value
     let mut n = 0
     match settings::field(marks, "workspaces") {

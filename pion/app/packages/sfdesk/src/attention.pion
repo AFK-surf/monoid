@@ -28,9 +28,7 @@ struct Attention {
   gone : sf::LiveMap[String, Bool]
   mut trouble_seen : Option[String]
   trouble_forgotten : collections::OrderedMap[String, (Int, String, String)]
-  mut panels_open : Int
-  mut pending : Int
-  mut clear_on_settle : Bool
+  panels_open : signals::Signal[Int]
 }
 
 ///|
@@ -41,52 +39,33 @@ fn attention_reset() -> Unit {
   attention.gone.clear(loc="src/sfdesk/attention.pion@stillfail")
   attention.trouble_seen = Option::None
   attention.trouble_forgotten.clear()
-  attention.panels_open = 0
-  attention.pending = 0
-  attention.clear_on_settle = false
+  attention.panels_open.set(0)
 }
 
 ///|
 fn attention_panel_opened() -> Unit {
-  attention.panels_open += 1
-  attention.clear_on_settle = false
+  attention.panels_open.set(signals::untracked(fn() { attention.panels_open.get() }) + 1)
 }
 
 ///|
 fn attention_panel_closed() -> Unit {
-  if attention.panels_open > 0 {
-    attention.panels_open -= 1
-  }
-  if attention.panels_open <= 0 {
-    if attention.pending <= 0 {
-      attention.clear_on_settle = false
-      if !attention.gone.is_empty() {
-        attention.gone.clear(loc="src/sfdesk/attention.pion@stillfail")
-      }
-    } else {
-      attention.clear_on_settle = true
-    }
-  }
-}
-
-///|
-fn attention_action_done() -> Unit {
-  if attention.pending > 0 {
-    attention.pending -= 1
-  }
-  if attention.clear_on_settle && attention.panels_open <= 0 && attention.pending <= 0 {
-    attention.clear_on_settle = false
-    if !attention.gone.is_empty() {
-      attention.gone.clear(loc="src/sfdesk/attention.pion@stillfail")
-    }
-  }
+  let n = signals::untracked(fn() { attention.panels_open.get() })
+  attention.panels_open.set(if n > 1 { n - 1 } else { 0 })
 }
 
 ///|
 fn attention_mark_count(mark : Option[codec::Json]) -> Int {
   match settings::field(mark, "itemCount") {
     Some(codec::Json::Number(n, _)) => n.to_int()
-    _ => settings::items(mark, "items").length()
+    _ => {
+      let mut n = 0
+      for i in settings::items(mark, "items") {
+        if !attention.gone.contains(attention_key(i)) {
+          n += 1
+        }
+      }
+      n
+    }
   }
 }
 
@@ -97,6 +76,9 @@ fn attention_mark_tone(mark : Option[codec::Json]) -> String {
     _ => {
       let mut urgent = 3
       for i in settings::items(mark, "items") {
+        if attention.gone.contains(attention_key(i)) {
+          continue
+        }
         let u = match settings::text(Some(i), "kind") {
           "alert" => 0
           "wait" => 1
@@ -230,7 +212,7 @@ pub fn bell_tone(src : sfbase::Source, w : sfbase::Workspace) -> String {
     return "alert"
   }
   let mut urgent = 3
-  if attention.gone.is_empty() {
+  if attention.panels_open.get() <= 0 {
     let marks = src.topic("workspaceMarks", sfbase::marks_asked()).get().value
     match settings::field(marks, "workspaces") {
       Some(codec::Json::Object(by)) => {
@@ -306,11 +288,7 @@ fn attention_read_all(src : sfbase::Source, list : Array[codec::Json]) -> Unit {
     let v = Some(i)
     let key = attention_key(i)
     attention.gone.put(key, true)
-    attention.pending += 1
-    sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), Option::None)), ("seq", collections::opt_unwrap(settings::field(v, "seq")))])), ok=fn(_) { attention_action_done() }, failed=fn() {
-      attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail")
-      attention_action_done()
-    })
+    sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), Option::None)), ("seq", collections::opt_unwrap(settings::field(v, "seq")))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail") })
   }
 }
 
@@ -422,7 +400,7 @@ pub fn attention_waits(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::
 /// It reads what attention_groups reads, whichever chat it stops at: the marks, and what was let go here (one signal
 /// for all of it, so stopping early leaves no chat's being let go unread) as soon as any chat is listed.
 fn attention_any(src : sfbase::Source) -> Bool {
-  if attention.gone.is_empty() {
+  if attention.panels_open.get() <= 0 {
     let marks = src.topic("workspaceMarks", sfbase::marks_asked()).get().value
     guard settings::field(marks, "workspaces") is Some(codec::Json::Object(by)) else { return false }
     let it = collections::ordered_map_iter_lazy(by)
@@ -469,22 +447,14 @@ fn attention_dismiss(src : sfbase::Source, i : codec::Json) -> Option[() -> Unit
   if settings::text(v, "kind") == "alert" && failure != "" {
     Some(fn() {
       attention.gone.put(key, true)
-      attention.pending += 1
       let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       m.set(settings::text(v, "workspace"), codec::Json::Array([codec::Json::String(failure)]))
-      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "prefs.set", codec::Json::Object(collections::ordered_map_from_array([("failsGone", codec::Json::Object(m))])), ok=fn(_) { attention_action_done() }, failed=fn() {
-        attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail")
-        attention_action_done()
-      })
+      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "prefs.set", codec::Json::Object(collections::ordered_map_from_array([("failsGone", codec::Json::Object(m))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail") })
     })
   } else if settings::text(v, "kind") == "wait" && thread > 0.0 && seq is Some(codec::Json::Number(_, _)) {
     Some(fn() {
       attention.gone.put(key, true)
-      attention.pending += 1
-      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(thread, Option::None)), ("seq", collections::opt_unwrap(seq))])), ok=fn(_) { attention_action_done() }, failed=fn() {
-        attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail")
-        attention_action_done()
-      })
+      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(thread, Option::None)), ("seq", collections::opt_unwrap(seq))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail") })
     })
   } else {
     Option::None
@@ -516,12 +486,8 @@ fn attention_answer(src : sfbase::Source, i : codec::Json, label : String) -> Un
   let key = attention_key(i)
   guard settings::field(v, "seq") is Some(codec::Json::Number(seq, _)) else { return }
   attention.gone.put(key, true)
-  attention.pending += 1
   ui::haptic(.Confirm)
-  sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", label)]), "", "decision.answer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), Option::None)), ("seq", codec::Json::Number(seq, Option::None)), ("option", codec::Json::String(label))])), ok=fn(_) { attention_action_done() }, failed=fn() {
-    attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail")
-    attention_action_done()
-  })
+  sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", label)]), "", "decision.answer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), Option::None)), ("seq", codec::Json::Number(seq, Option::None)), ("option", codec::Json::String(label))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail") })
 }
 
 ///|

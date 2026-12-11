@@ -85,7 +85,7 @@ test "大屏 shell startup subscribes only to workspaceMarks summary; opening �
   }
   if !(full_subs == 1 && full_id is Some(_)) { panic("expected full workspaceMarks subscription when 待处理 opens, got: " + full_subs.to_string()) }
 
-  // Close 待处理 panel with Escape: full workspaceMarks {} is unsubscribed.
+  // Close 待处理 panel with Escape: full workspaceMarks {} is unsubscribed even if an item was dismissed/answered.
   let from_close = heard.length()
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(ui::move_most_ms)
@@ -100,4 +100,64 @@ test "大屏 shell startup subscribes only to workspaceMarks summary; opening �
     }
   }
   if !released { panic("expected full workspaceMarks subscription id=" + target_id.to_string() + " to be released when 待处理 closes") }
+}
+
+///|
+test "大屏 待处理: dismiss keeps item hidden across close and reopen while closing releases full workspaceMarks back to summary" {
+  new_run()
+  let heard : Array[String] = []
+  let base = sffixture::fixture("home-attention")
+  let src : sfbase::Source = sfbase::Source::{ ..sffixture::round_trip_again(base, 0.0, heard=fn(h) { heard.push(h) }), reads_ahead: fn() { true } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/bell_reads_wbtest_test.pion@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+
+  // Open 待处理 panel and dismiss the waiting item via hover + 忽略 (mock core returns ok without mutating marks).
+  let from_open = heard.length()
+  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="待处理")).rect
+  t.tap(bx + bw / 2.0, by + bh / 2.0)
+  t.run_for(ui::move_most_ms)
+  let mut full_id : Option[Int] = Option::None
+  for i in from_open..<heard.length() {
+    let h = heard[i]
+    guard h.starts_with("out ") else { continue }
+    let text = utf16::exact_view(h, start=4)
+    if text.contains("\"subscribe\"") && text.contains("\"topic\":\"workspaceMarks\"") && !text.contains("\"summary\":true") {
+      match codec::parse_json(text) {
+        Ok(j) => full_id = Some(settings::number(Some(j), "id").to_int())
+        Err(_) => ()
+      }
+    }
+  }
+  if !(full_id is Some(_)) { panic("expected full workspaceMarks sub on open") }
+
+  // Hover the first item and tap 忽略.
+  let (ix, iy) = collections::opt_unwrap(t.find("选一个发布的时间"))
+  t.move_to(ix, iy)
+  t.frame()
+  let (dx, dy) = collections::opt_unwrap(t.find("忽略"))
+  t.tap(dx, dy)
+  t.run_for(ui::move_most_ms)
+  if !(t.find("选一个发布的时间") is Option::None) { panic("dismissed item should be hidden at once") }
+
+  // Close panel: full workspaceMarks {} MUST be released even though attention.gone is non-empty!
+  let from_close = heard.length()
+  t.key_told(ui::key_escape, 0, t.time())
+  t.run_for(ui::move_most_ms)
+  let target_id = collections::opt_unwrap(full_id)
+  let mut released = false
+  for i in from_close..<heard.length() {
+    let h = heard[i]
+    guard h.starts_with("out ") else { continue }
+    let text = utf16::exact_view(h, start=4)
+    if text.contains("\"unsubscribe\":true") && text.contains("\"id\":" + target_id.to_string() + ",") {
+      released = true
+    }
+  }
+  if !released { panic("expected full workspaceMarks sub released on close even with non-empty attention.gone") }
+
+  // Reopen panel: the dismissed item stays hidden (no duplicate click on queued item!).
+  t.tap(bx + bw / 2.0, by + bh / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(t.find("选一个发布的时间") is Option::None) { panic("dismissed item must remain hidden after reopen") }
 }

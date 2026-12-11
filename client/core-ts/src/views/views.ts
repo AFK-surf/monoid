@@ -1638,6 +1638,8 @@ function sameMark(a: J, b: J): boolean {
     a.label !== b.label ||
     a.mineTone !== b.mineTone ||
     a.watchingTone !== b.watchingTone ||
+    a.itemCount !== b.itemCount ||
+    a.itemTone !== b.itemTone ||
     a.workspaceName !== b.workspaceName ||
     a.workspaceEmoji !== b.workspaceEmoji ||
     a.workspaceIcon !== b.workspaceIcon ||
@@ -3087,17 +3089,18 @@ export class Views implements Owner {
 
   /// A workspace's mark (views/marks.ts `workspaceMark`), kept for the workspace (`#marks`): the same object while
   /// what it is made of says the same.
-  markOf(workspace: string): J {
-    let kept = this.#marks.get(workspace);
+  markOf(workspace: string, summary = false): J {
+    const key = summary ? `${workspace}\0s` : workspace;
+    let kept = this.#marks.get(key);
     if (kept === undefined) {
       const pick = marks.prefsOf(workspace);
       const byStation = new Map<string, marks.StationMarkEntry>();
       let last: J;
       kept = computed(() => {
-        const next = marks.workspaceMark(this, this.local, workspace, this.prefsPart(pick), byStation);
+        const next = marks.workspaceMark(this, this.local, workspace, this.prefsPart(pick), byStation, summary);
         return last !== undefined && sameMark(last, next) ? last : (last = next);
       });
-      this.#marks.set(workspace, kept);
+      this.#marks.set(key, kept);
     }
     return kept.get();
   }

@@ -484,8 +484,8 @@ fn sh_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::
   let mut missing = false
   let mut p = 0
   for j in 0..<nf {
-    let f = fields[j]
-    if p < fs.length() && fs[p].0 == f.name {
+    if p < fs.length() && fs[p].0 == fields[j].name {
+      let f = fields[j]
       let x = fs[p].1
       match sh_walk(x, f.ty, tolerant) {
         Walked::Fits(y) => {
@@ -508,7 +508,8 @@ fn sh_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::
       p += 1
     } else {
       // An absent optional field with no default needs no output entry.
-      if !all_default && !f.dflt && f.skip_none && f.ty is SchTy::Opt(_) { continue }
+      if !all_default && !fields[j].dflt && fields[j].skip_none && fields[j].ty is SchTy::Opt(_) { continue }
+      let f = fields[j]
       if out is None {
         let cap = if fs.length() + 4 < nf { fs.length() + 4 } else { nf }
         out = Some(sh_out_upto(fs, p, cap))

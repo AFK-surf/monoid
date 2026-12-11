@@ -124,13 +124,240 @@ fn read_marked_row(station : String, r : Array[base_codec::Json], me : base_code
   })
 }
 
+struct MarksStationBase {
+  mut alert : Int
+  mut wait : Int
+  mut unread : Int
+  mut said : Int
+  mut elsewhere : Int
+  mut mine_alert : Int
+  mut mine_wait : Int
+  mut mine_unread : Int
+  mut watch_alert : Int
+  mut watch_wait : Int
+  mut watch_unread : Int
+  mut item_alert : Int
+  mut item_wait : Int
+  mut item_done_msg : Int
+  mut item_done_agent : Int
+}
+
+fn MarksStationBase::new() -> MarksStationBase {
+  MarksStationBase::{
+    alert: 0,
+    wait: 0,
+    unread: 0,
+    said: 0,
+    elsewhere: 0,
+    mine_alert: 0,
+    mine_wait: 0,
+    mine_unread: 0,
+    watch_alert: 0,
+    watch_wait: 0,
+    watch_unread: 0,
+    item_alert: 0,
+    item_wait: 0,
+    item_done_msg: 0,
+    item_done_agent: 0,
+  }
+}
+
+fn MarksStationBase::clone(self : MarksStationBase) -> MarksStationBase {
+  MarksStationBase::{
+    alert: self.alert,
+    wait: self.wait,
+    unread: self.unread,
+    said: self.said,
+    elsewhere: self.elsewhere,
+    mine_alert: self.mine_alert,
+    mine_wait: self.mine_wait,
+    mine_unread: self.mine_unread,
+    watch_alert: self.watch_alert,
+    watch_wait: self.watch_wait,
+    watch_unread: self.watch_unread,
+    item_alert: self.item_alert,
+    item_wait: self.item_wait,
+    item_done_msg: self.item_done_msg,
+    item_done_agent: self.item_done_agent,
+  }
+}
+
+/// Shared pure contribution of one `MarkedRow` to `MarksStationBase`, used both by `MarksStation` incremental
+/// updates (with `has_unsent = false`, `is_fails_gone = false`) and by `build_station_mark_slice` /
+/// `build_station_mark_summary` so summary O(1) deltas and full scans stay mathematically identical.
+fn row_contrib(base : MarksStationBase, row : MarkedRow, has_unsent : Bool, is_fails_gone : Bool, sign : Int) -> (Option[String], Option[String]) {
+  let asked_opt = if has_unsent { Some("alert") } else if row.muted && row.tone != Some("wait") { None } else { row.tone }
+  let failure_opt = if !has_unsent && asked_opt == Some("alert") { row.failure } else { None }
+  let tone_opt : Option[String] = match failure_opt {
+    Some(_) => if is_fails_gone { None } else { asked_opt }
+    None => asked_opt
+  }
+  if !(row.by_person && tone_opt == Some("done")) && row.block && !row.muted {
+    base.elsewhere += sign
+  }
+  match tone_opt {
+    None => ()
+    Some(tone) => {
+      let by_person = row.by_person && tone == "done"
+      if tone == "alert" {
+        base.alert += sign
+        if row.mine { base.mine_alert += sign }
+        if row.watch { base.watch_alert += sign }
+        base.item_alert += sign
+      } else if tone == "wait" {
+        base.wait += sign
+        if row.mine { base.mine_wait += sign }
+        if row.watch { base.watch_wait += sign }
+        base.item_wait += sign
+      } else if tone == "done" {
+        base.unread += sign
+        if by_person { base.said += sign }
+        if row.mine { base.mine_unread += sign }
+        if row.watch { base.watch_unread += sign }
+        if row.unread {
+          if by_person {
+            base.item_done_msg += sign
+          } else {
+            base.item_done_agent += sign
+          }
+        }
+      }
+    }
+  }
+  (tone_opt, failure_opt)
+}
+
 struct MarksStation {
   rows : Map[String, MarkedRow]
   dirty : Map[String, Bool]
+  base : MarksStationBase
+  login_counts : Map[String, Int]
+  by_failure : Map[String, Array[MarkedRow]]
+  by_thread : Map[Int, Array[MarkedRow]]
+  by_session : Map[String, Array[MarkedRow]]
   mut ordered : Array[MarkedRow]
+  mut ordered_dirty : Bool
+  mut rev : Int
+}
+
+fn MarksStation::new() -> MarksStation {
+  MarksStation::{
+    rows: Map::new(),
+    dirty: Map::new(),
+    base: MarksStationBase::new(),
+    login_counts: Map::new(),
+    by_failure: Map::new(),
+    by_thread: Map::new(),
+    by_session: Map::new(),
+    ordered: [],
+    ordered_dirty: false,
+    rev: 0,
+  }
+}
+
+fn marks_idx_push_str(m : Map[String, Array[MarkedRow]], k : String, row : MarkedRow) -> Unit {
+  match m.get(k) {
+    Some(xs) => xs.push(row)
+    None => m.set(k, [row])
+  }
+}
+
+fn marks_idx_remove_str(m : Map[String, Array[MarkedRow]], k : String, id : String) -> Unit {
+  match m.get(k) {
+    Some(xs) => {
+      let rest : Array[MarkedRow] = []
+      for x in xs {
+        if x.id != id { rest.push(x) }
+      }
+      if rest.length() == 0 { m.remove(k) } else { m.set(k, rest) }
+    }
+    None => ()
+  }
+}
+
+fn marks_idx_push_int(m : Map[Int, Array[MarkedRow]], k : Int, row : MarkedRow) -> Unit {
+  match m.get(k) {
+    Some(xs) => xs.push(row)
+    None => m.set(k, [row])
+  }
+}
+
+fn marks_idx_remove_int(m : Map[Int, Array[MarkedRow]], k : Int, id : String) -> Unit {
+  match m.get(k) {
+    Some(xs) => {
+      let rest : Array[MarkedRow] = []
+      for x in xs {
+        if x.id != id { rest.push(x) }
+      }
+      if rest.length() == 0 { m.remove(k) } else { m.set(k, rest) }
+    }
+    None => ()
+  }
+}
+
+fn MarksStation::put_row(self : MarksStation, row : MarkedRow) -> Unit {
+  match self.rows.get(row.id) {
+    Some(_) => { let _ = self.remove_row(row.id) }
+    None => ()
+  }
+  self.rows.set(row.id, row)
+  let _ = row_contrib(self.base, row, false, false, 1)
+  match row.login {
+    Some(lid) => self.login_counts.set(lid, self.login_counts.get(lid).unwrap_or(0) + 1)
+    None => ()
+  }
+  match row.failure {
+    Some(fk) => marks_idx_push_str(self.by_failure, fk, row)
+    None => ()
+  }
+  match row.thread {
+    Some(th) => marks_idx_push_int(self.by_thread, th, row)
+    None => ()
+  }
+  match row.change_thread {
+    Some(cth) if row.change_thread != row.thread => marks_idx_push_int(self.by_thread, cth, row)
+    _ => ()
+  }
+  if row.session != row.id {
+    marks_idx_push_str(self.by_session, row.session, row)
+  }
+}
+
+fn MarksStation::remove_row(self : MarksStation, id : String) -> Bool {
+  match self.rows.get(id) {
+    None => false
+    Some(row) => {
+      self.rows.remove(id)
+      let _ = row_contrib(self.base, row, false, false, -1)
+      match row.login {
+        Some(lid) => {
+          let left = self.login_counts.get(lid).unwrap_or(0) - 1
+          if left <= 0 { self.login_counts.remove(lid) } else { self.login_counts.set(lid, left) }
+        }
+        None => ()
+      }
+      match row.failure {
+        Some(fk) => marks_idx_remove_str(self.by_failure, fk, id)
+        None => ()
+      }
+      match row.thread {
+        Some(th) => marks_idx_remove_int(self.by_thread, th, id)
+        None => ()
+      }
+      match row.change_thread {
+        Some(cth) if row.change_thread != row.thread => marks_idx_remove_int(self.by_thread, cth, id)
+        _ => ()
+      }
+      if row.session != row.id {
+        marks_idx_remove_str(self.by_session, row.session, id)
+      }
+      true
+    }
+  }
 }
 
 struct MarksStationSlice {
+  station_rev : Int
   rows : Array[MarkedRow]
   station_name : String
   bk : MarksBadgeKinds
@@ -161,7 +388,7 @@ struct MarksStationSlice {
 
 struct MarksWorkspace {
   inputs : base_codec::Json
-  rows : Array[Array[MarkedRow]]
+  station_revs : Array[Int]
   alert : Int
   wait : Int
   unread : Int
@@ -202,6 +429,9 @@ pub struct MarksMemo {
   mut viewer : String
   mut email : String
   mut lang : String
+  mut next_rev : Int
+  pub mut ordered_rebuilds : Int
+  pub mut summary_rows_touched : Int
 }
 
 pub fn MarksMemo::new() -> MarksMemo {
@@ -224,6 +454,9 @@ pub fn MarksMemo::new() -> MarksMemo {
     viewer: "",
     email: "",
     lang: "",
+    next_rev: 0,
+    ordered_rebuilds: 0,
+    summary_rows_touched: 0,
   }
 }
 
@@ -244,6 +477,7 @@ pub fn MarksMemo::clear(self : MarksMemo) -> Unit {
 
 pub fn MarksMemo::forget_workspace(self : MarksMemo, ws : String, stations : Array[String]) -> Unit {
   self.workspaces.remove(ws)
+  self.workspaces.remove(ws + "\u{1}s")
   let slice_prefix = ws + "\u{0}"
   for k in self.slices.keys() {
     if k.starts_with(slice_prefix) { self.slices.remove(k) }
@@ -531,12 +765,32 @@ pub fn marks_prefs_cached(db : sql::Sql, memo : MarksMemo) -> Option[base_codec:
   Some(doc)
 }
 
-fn MarksMemo::of_station(self : MarksMemo, db : sql::Sql, station : String,
-  me : base_codec::Json, lang : String) -> sql::SqlResult[Array[MarkedRow]] {
+fn MarksStation::ensure_ordered(self : MarksStation, memo : MarksMemo) -> Unit {
+  if !self.ordered_dirty {
+    return
+  }
+  let keys = self.rows.keys()
+  keys.sort()
+  let ordered : Array[MarkedRow] = []
+  for key in keys {
+    match self.rows.get(key) { Some(row) => ordered.push(row); None => () }
+  }
+  self.ordered = ordered
+  self.ordered_dirty = false
+  memo.ordered_rebuilds += 1
+}
+
+fn MarksMemo::of_station_state(self : MarksMemo, db : sql::Sql, station : String,
+  me : base_codec::Json, lang : String, need_ordered : Bool) -> sql::SqlResult[MarksStation] {
   let prior = self.stations.get(station)
-  let st = prior.unwrap_or(MarksStation::{ rows: Map::new(), dirty: Map::new(), ordered: [] })
+  let st = prior.unwrap_or(MarksStation::new())
   let dirty = st.dirty.keys()
-  if prior.is_some() && dirty.length() == 0 { return sql::SqlResult::Ok(st.ordered) }
+  if prior.is_some() && dirty.length() == 0 {
+    if need_ordered {
+      st.ensure_ordered(self)
+    }
+    return sql::SqlResult::Ok(st)
+  }
   let where = " WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"
   let fields = "SELECT c.id, c.last_active, c.json, c.unread FROM "
   let select = if prior.is_none() {
@@ -554,29 +808,27 @@ fn MarksMemo::of_station(self : MarksMemo, db : sql::Sql, station : String,
   }
   let mut changed = prior.is_none()
   for key in dirty {
-    if st.rows.get(key).is_some() {
+    if st.remove_row(key) {
       changed = true
-      st.rows.remove(key)
     }
   }
   for r in held {
     match read_marked_row(station, r, me, lang) {
-      Some(row) => { st.rows.set(row.id, row); changed = true }
+      Some(row) => { st.put_row(row); changed = true }
       None => ()
     }
   }
   if changed {
-    let keys = st.rows.keys()
-    keys.sort()
-    let ordered : Array[MarkedRow] = []
-    for key in keys {
-      match st.rows.get(key) { Some(row) => ordered.push(row); None => () }
-    }
-    st.ordered = ordered
+    self.next_rev += 1
+    st.rev = self.next_rev
+    st.ordered_dirty = true
+  }
+  if need_ordered {
+    st.ensure_ordered(self)
   }
   st.dirty.clear()
   self.stations.set(station, st)
-  sql::SqlResult::Ok(st.ordered)
+  sql::SqlResult::Ok(st)
 }
 
 fn marks_same_rows(a : Array[Array[MarkedRow]], b : Array[Array[MarkedRow]]) -> Bool {

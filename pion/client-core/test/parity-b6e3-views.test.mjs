@@ -12,9 +12,16 @@ import { dirname, join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { conform } from "../../../client/core-ts/src/conform.ts";
 import { experimentalItemsOf, experimentalOf, featuresOf, stationHasCapability } from "../../../client/core-ts/src/features.ts";
+import { holdLanguage } from "../../../client/core-ts/src/i18n.ts";
 import { pictureRelay, relayedPicture } from "../../../client/core-ts/src/picture-relay.ts";
+import { parseTopic } from "../../../client/core-ts/src/protocol.ts";
+import { TOPIC_SHAPES } from "../../../client/core-ts/src/shapes/schema.ts";
 import { dayOf, holdsWhole, sameDetailCoverage, sameOwnersCoverage, usageHistoryRange, withPart } from "../../../client/core-ts/src/station/usage-part.ts";
+import { failureOf } from "../../../client/core-ts/src/views/marks.ts";
+import { link as rigLink, prefs as rigPrefs, rows as rigRows, setup as rigSetup, ui as rigUi } from "../../../client/core-ts/test/views-rig.ts";
+import { Pion, nodeSql } from "./parity-b6d2-budgets-support.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "../../..");
@@ -358,5 +365,146 @@ test("behavioral differential: parity_cli new:<key> topics, stationUpdate manage
   for (let i = 0; i < picUrls.length; i++) {
     assert.equal(picRelayedReplies[i], relayedPicture(picUrls[i]), `relayedPicture(${picUrls[i]})`);
     assert.equal(picRelayUrlReplies[i], pictureRelay("https://app.still.fail", picUrls[i]), `pictureRelay(${picUrls[i]})`);
+  }
+});
+
+test("workspaceMarks summary and full modes match field-for-field between Pion and TypeScript cores", async () => {
+  holdLanguage();
+  const EMAIL = "me@x.com";
+  const baseRow = (id, thread, at) => ({
+    id,
+    session: id,
+    thread,
+    title: `${id} title`,
+    agents: [{ key: id, connect: "c1", profile: "p1", runtime: "claude", model: "opus", effort: null, process: "cold", pending: 0, lastTurn: null }],
+    last: null,
+    unread: false,
+    mine: true,
+    lastActiveAt: at,
+    connect: null,
+    origin: null,
+  });
+  const waitingRow = (id, thread, seq, at) => {
+    const r = baseRow(id, thread, at);
+    const options = [{ label: "Ship", recommended: true }];
+    const message = {
+      seq,
+      thread,
+      ts: `9.${seq}`,
+      authorKind: "agent",
+      author: id,
+      authorName: null,
+      text: `${id} ready to ship?`,
+      attachments: [],
+      quotes: [],
+      declared: null,
+      createdAt: at,
+      editedAt: null,
+      options,
+    };
+    r.decision = { seq, options, card: { type: "options", options, assignee: EMAIL }, message, before: [] };
+    r.unread = true;
+    return r;
+  };
+  const failedRow = (id, thread, at, unread, ended = 1) => {
+    const r = baseRow(id, thread, at);
+    r.agents[0].lastTurn = { kind: "message", outcome: "failed", detail: "auth: 401", startedAt: ended, endedAt: ended };
+    r.unread = unread;
+    return r;
+  };
+  const unreadRow = (id, thread, at, authorKind) => {
+    const r = baseRow(id, thread, at);
+    r.unread = true;
+    r.last = { seq: thread * 10, authorKind };
+    return r;
+  };
+  const insertChat = (sql, station, r, ord) => {
+    const hasFailed = r.agents?.some((a) => a.lastTurn?.outcome === "failed");
+    const hasDecision = r.decision != null;
+    const tone = hasFailed ? "alert" : hasDecision ? "wait" : r.unread ? "done" : null;
+    const asks = hasDecision ? 1 : 0;
+    sql.run(
+      "INSERT INTO chat (station, archived, id, ord, thread, session, last_active, unread, mine, tone, asks, json) VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      [station, r.id, ord, r.thread ?? null, r.session ?? r.id, r.lastActiveAt ?? 0, r.unread ? 1 : 0, r.mine ? 1 : 0, tone, asks, JSON.stringify(r)],
+    );
+  };
+
+  const marksDir = mkdtempSync(join(tmpdir(), "marks-summary-parity-"));
+  const pion = new Pion(parityBin);
+  const sql = nodeSql(join(marksDir, "acct.db"));
+  try {
+    await pion.call(sql, "l5real.initPionDb", {}, false);
+    const t = rigSetup();
+    const now = t.host.nowMs();
+    const f1 = failedRow("f1", 1, now - 1000, true, 100);
+    const f2 = failedRow("f2", 2, now - 2000, false, 200);
+    const k1 = waitingRow("k1", 3, 5, now - 1500);
+    const u1 = unreadRow("u1", 4, now - 500, "agent");
+    const q1 = baseRow("q1", 5, now - 3000);
+    const u2 = unreadRow("u2", 12, now - 800, "person");
+    const f2Key = failureOf("ws/st", f2);
+    const prefsDoc = { workspace: "ws", failsGone: { ws: [f2Key] } };
+    const outboxEntry = [{ id: "ob-1", text: "unsent draft", state: "failed", at: now - 400, uploads: [] }];
+
+    const tsFullUi = rigUi();
+    const tsSumUi = rigUi();
+    t.subscribe(1, parseTopic({ topic: "workspaceMarks" }));
+    t.subscribe(2, parseTopic({ topic: "workspaceMarks", summary: true }));
+    await t.readAll([[tsFullUi, 1], [tsSumUi, 2]]);
+    t.set({ topic: "workspaces" }, [{ workspaces: [{ id: "ws", name: "Home" }, { id: "wb", name: "Labs", emoji: "🧪" }, { id: "wc", name: "Quiet" }] }]);
+    t.set({ topic: "workspace", workspace: "ws" }, { id: "ws", stations: [{ id: "st", name: "studio", last_seen: null, version: null }] });
+    t.set({ topic: "workspace", workspace: "wb" }, { id: "wb", stations: [{ id: "lab", name: "lab", last_seen: null, version: null }] });
+    t.set({ topic: "workspace", workspace: "wc" }, { id: "wc", stations: [{ id: "idle", name: "idle", last_seen: null, version: null }] });
+    t.set(rigPrefs(), prefsDoc);
+    t.set(rigLink("ws/st"), { state: "online" });
+    t.set(rigLink("wb/lab"), { state: "online" });
+    t.set(rigLink("wc/idle"), { state: "online" });
+    t.data.putLocal("outbox", "ws/st", "5", outboxEntry);
+    t.views.local.load();
+    t.set(rigRows("ws/st"), [f1, f2, k1, u1, q1]);
+    t.set(rigRows("wb/lab"), [u2]);
+    t.set(rigRows("wc/idle"), []);
+    await t.readAll([[tsFullUi, 1], [tsSumUi, 2]]);
+
+    sql.run("INSERT OR REPLACE INTO workspace (id, json) VALUES (?, ?)", ["ws", JSON.stringify({ id: "ws", name: "Home", stations: [{ id: "st", name: "studio", last_seen: null, version: null }] })]);
+    sql.run("INSERT OR REPLACE INTO workspace (id, json) VALUES (?, ?)", ["wb", JSON.stringify({ id: "wb", name: "Labs", emoji: "🧪", stations: [{ id: "lab", name: "lab", last_seen: null, version: null }] })]);
+    sql.run("INSERT OR REPLACE INTO workspace (id, json) VALUES (?, ?)", ["wc", JSON.stringify({ id: "wc", name: "Quiet", stations: [{ id: "idle", name: "idle", last_seen: null, version: null }] })]);
+    sql.run("INSERT OR REPLACE INTO station (address, kind, json) VALUES (?, 'overview', ?)", ["ws/st", JSON.stringify({ id: "st", name: "studio" })]);
+    sql.run("INSERT OR REPLACE INTO station (address, kind, json) VALUES (?, 'overview', ?)", ["wb/lab", JSON.stringify({ id: "lab", name: "lab" })]);
+    sql.run("INSERT OR REPLACE INTO station (address, kind, json) VALUES (?, 'overview', ?)", ["wc/idle", JSON.stringify({ id: "idle", name: "idle" })]);
+    sql.run("INSERT OR REPLACE INTO account_doc (name, json) VALUES ('prefs', ?)", [JSON.stringify(prefsDoc)]);
+    [f1, f2, k1, u1, q1].forEach((r, idx) => insertChat(sql, "ws/st", r, idx));
+    [u2].forEach((r, idx) => insertChat(sql, "wb/lab", r, idx));
+    sql.run("INSERT INTO outbox (station, thread, json) VALUES (?, ?, ?)", ["ws/st", 5, JSON.stringify(outboxEntry)]);
+
+    await pion.call(sql, "budget.open", { workspace: "ws", station: "ws/st", email: EMAIL, sub: "u-me" });
+    const sumRes = await pion.call(sql, "core.wire", { msg: { id: 101, subscribe: { topic: "workspaceMarks", summary: true } } });
+    const fullRes = await pion.call(sql, "core.wire", { msg: { id: 102, subscribe: { topic: "workspaceMarks" } } });
+    const extractVal = (ok) => (ok && "value" in ok ? ok.value : ok?.event?.value);
+    const pionSum = extractVal(sumRes.ok);
+    const pionFull = extractVal(fullRes.ok);
+    const conformOk = (v) => {
+      const r = conform(TOPIC_SHAPES.workspaceMarks, v);
+      assert.ok("ok" in r, `conform failed: ${JSON.stringify(r)}`);
+      return r.ok;
+    };
+    const tsFull = conformOk(tsFullUi.value);
+    const tsSum = conformOk(tsSumUi.value);
+    assert.deepEqual(conformOk(pionSum), pionSum);
+    assert.deepEqual(conformOk(pionFull), pionFull);
+    assert.deepEqual(pionFull, tsFull);
+    assert.deepEqual(pionSum, tsSum);
+    assert.deepEqual(pionSum.workspaces.ws.items, []);
+    assert.equal(pionSum.workspaces.ws.itemCount, 4);
+    assert.equal(pionSum.workspaces.ws.itemTone, "alert");
+    assert.equal(pionFull.workspaces.ws.itemCount, undefined);
+    assert.equal(pionSum.workspaces.wb.itemCount, 1);
+    assert.equal(pionSum.workspaces.wb.itemTone, "done");
+    assert.equal(pionSum.workspaces.wc.itemCount, 0);
+    assert.equal(pionSum.workspaces.wc.itemTone, undefined);
+  } finally {
+    await pion.close();
+    sql.close();
+    rmSync(marksDir, { recursive: true, force: true });
   }
 });
