@@ -1,0 +1,42 @@
+# Temporary: does the beta's Windows app stay up after it starts (a person's 14225/14231 exited within 2-4 s). Deleted after.
+name: win-start-probe
+on:
+  push:
+    branches: ["tmp/win-start-probe"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        build: ["14231", "14217"]
+    steps:
+      - name: install and start
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $b = '${{ matrix.build }}'
+          $exe = "$env:RUNNER_TEMP\setup-$b.exe"
+          Invoke-WebRequest -Uri "https://app.still.fail/releases/desktop/stillfail-beta-0.1.$b-x64-win.exe" -OutFile $exe
+          (Get-Item $exe).Length
+          $p = Start-Process -FilePath $exe -ArgumentList '/S' -PassThru -Wait
+          "setup exit $($p.ExitCode)"
+          $dir = "$env:LOCALAPPDATA\Programs\stillfail-beta"
+          Get-ChildItem -Recurse $dir | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
+          Get-Content "$env:TEMP\stillfail-beta-setup.log" -ErrorAction SilentlyContinue
+          $app = Get-ChildItem -Recurse $dir -Filter 'youdid.wtf.exe' | Select-Object -First 1
+          "app: $($app.FullName)"
+          $start = Get-Date
+          $a = Start-Process -FilePath $app.FullName -PassThru
+          for ($i = 0; $i -lt 30; $i++) { Start-Sleep -Seconds 1; if ($a.HasExited) { break } }
+          "after $([int]((Get-Date) - $start).TotalSeconds) s: exited=$($a.HasExited) code=$(if ($a.HasExited) { '0x{0:X8}' -f $a.ExitCode })"
+          Get-Process | Where-Object { $_.Name -like 'youdid*' -or $_.Name -like 'stillfail*' } | Format-Table Id, Name, StartTime -AutoSize
+          $data = "$env:LOCALAPPDATA\fail.still.desktop.beta"
+          Get-ChildItem -Recurse $data -ErrorAction SilentlyContinue | Where-Object { -not $_.PSIsContainer } | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
+          foreach ($f in Get-ChildItem -Recurse $data -Include '*.log','*.json','*.txt','crash*' -ErrorAction SilentlyContinue) { "===== $($f.FullName)"; Get-Content $f.FullName -Tail 200 }
+          "===== Application event log"
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $start.AddMinutes(-1) } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -in 'Application Error','Windows Error Reporting','.NET Runtime','Application Hang' } | Format-List TimeCreated, ProviderName, Id, Message | Out-String -Width 300
+          Get-Process | Where-Object { $_.Name -like 'youdid*' } | Stop-Process -Force -ErrorAction SilentlyContinue
