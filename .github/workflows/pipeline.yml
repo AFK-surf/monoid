@@ -156,9 +156,6 @@ jobs:
             if grep -qE '^station_windows_test=true$' "$RUNNER_TEMP/plan"; then
               want="$want shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_READER $BRANCH_WIN_ARM64"
             fi
-            if grep -qE '^release_smoke=true$' "$RUNNER_TEMP/plan"; then
-              want="$want pdf-wasm:wasm32"
-            fi
             if grep -qE '^station_host_macos=true$' "$RUNNER_TEMP/plan"; then
               want="$want $BRANCH_MAC_SHELL_STATION"
             fi
@@ -194,9 +191,6 @@ jobs:
             if grep -qE '^station_windows_test=true$' "$RUNNER_TEMP/plan"; then
               missing_want="$missing_want shell-station:win32-x64 $BRANCH_WIN_NATIVES $BRANCH_WIN_ARM64"
               [ -n "$missing_win" ] || missing_win=$(pick $BRANCH_WIN_READER)
-            fi
-            if grep -qE '^release_smoke=true$' "$RUNNER_TEMP/plan"; then
-              missing_want="$missing_want pdf-wasm:wasm32"
             fi
             if [ -z "$missing_mac_shell_station" ] && grep -qE '^station_host_macos=true$' "$RUNNER_TEMP/plan"; then
               missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
@@ -442,16 +436,7 @@ jobs:
           restore-keys: |
             native-cargo-reg-v2-rescue-
             check-rust-ubuntu-24.04-rescue-
-      - if: contains(matrix.parts, 'pdf-wasm:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: native-cargo-reg-v2-pdf-wasm-${{ hashFiles('client/pdf-wasm/Cargo.lock') }}
-          restore-keys: |
-            native-cargo-reg-v2-pdf-wasm-
-      - if: (contains(matrix.parts, 'launcher:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'screen:') || contains(matrix.parts, 'screen-linux:') || contains(matrix.parts, 'archive-rs:') || contains(matrix.parts, 'station-load:') || contains(matrix.parts, 'mesh-relay:')) && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'pdf-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')
+      - if: (contains(matrix.parts, 'launcher:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'screen:') || contains(matrix.parts, 'screen-linux:') || contains(matrix.parts, 'archive-rs:') || contains(matrix.parts, 'station-load:') || contains(matrix.parts, 'mesh-relay:')) && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')
         uses: actions/cache@v4
         with:
           path: |
@@ -2498,7 +2483,6 @@ jobs:
             .github/actions/natives
             scripts/native.ts
             scripts/download-artifact.sh
-            client/pdf-wasm
             pion/ui
             pion/app
             pion/client-core

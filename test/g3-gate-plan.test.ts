@@ -600,15 +600,14 @@ test("plan.sh scopes check_rust_matrix to affected Rust crates and pipeline.yml 
   assert.deepEqual(cratesOf(["station/native/rescue/src/main.rs"]), ["rescue"]);
   assert.deepEqual(cratesOf(["station/native/screen/src/lib.rs"]), ["screen"]);
   assert.deepEqual(cratesOf(["station/native/screen-linux/src/lib.rs"]), ["screen-linux"]);
-  assert.deepEqual(cratesOf(["client/pdf-wasm/src/lib.rs"]), ["pdf-wasm"]);
   assert.deepEqual(cratesOf(["client/shell/src/lib.rs"]), ["client"]);
   assert.deepEqual(cratesOf(["client/shell/src/mesh.rs"]), ["mesh", "client"]);
   assert.deepEqual(cratesOf(["client/shell/src/screen_dgram.rs"]), ["mesh", "client"]);
   assert.deepEqual(cratesOf(["libs/mesh-transport/src/lib.rs"]), ["mesh", "mesh-transport", "client"]);
   assert.deepEqual(cratesOf(["vendor/noq-udp/src/lib.rs"]), ["mesh", "client"]);
-  const allNine = ["launcher", "runner", "mesh", "rescue", "screen", "screen-linux", "mesh-transport", "client", "pdf-wasm"];
-  assert.deepEqual(cratesOf([".github/actions/setup-native-linux/action.yml"]), allNine);
-  assert.deepEqual(cratesOf(["docs/development.md"], { range: "all" }), allNine);
+  const allEight = ["launcher", "runner", "mesh", "rescue", "screen", "screen-linux", "mesh-transport", "client"];
+  assert.deepEqual(cratesOf([".github/actions/setup-native-linux/action.yml"]), allEight);
+  assert.deepEqual(cratesOf(["docs/development.md"], { range: "all" }), allEight);
 
   // pipeline.yml wires check_rust_matrix into check-rust and skips desktop-updater-win when plan cached & uploaded it.
   assert.match(pipeline, /check_rust_matrix: \$\{\{ steps\.plan\.outputs\.check_rust_matrix \}\}/);
