@@ -19,8 +19,8 @@
 // - The station leaving the pool's role ends the sign-in under way (`configured`).
 // Pion: host_sessions `pool_logins.pion`, host_upkeep `share_pool_login.pion`: the same rules and words.
 
-import { readFile } from "node:fs/promises";
-import type { LoginJob, LoginState } from "../accounts/login.ts";
+import { readFile, rename } from "node:fs/promises";
+import { LoginCommitting, type LoginJob, type LoginState } from "../accounts/login.ts";
 import type { Viewer } from "../mesh/credential.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { LANGS, tr } from "../ops/i18n.ts";
@@ -132,7 +132,9 @@ export function saidUrl(u: unknown, runtime: PoolLoginRuntime): string | null {
   const rest = u.slice(8);
   const q = rest.indexOf("?");
   const page = q < 0 ? rest : rest.slice(0, q);
-  const rules = POOL_LOGIN_PAGES[runtime][page];
+  // (own keys alone: `toString` or `__proto__` is no page and no parameter)
+  const pages = Object.hasOwn(POOL_LOGIN_PAGES, runtime) ? POOL_LOGIN_PAGES[runtime] : undefined;
+  const rules = pages !== undefined && Object.hasOwn(pages, page) ? pages[page] : undefined;
   if (rules === undefined) return null;
   if (q >= 0) {
     const query = rest.slice(q + 1);
@@ -140,7 +142,7 @@ export function saidUrl(u: unknown, runtime: PoolLoginRuntime): string | null {
     for (const part of query === "" ? [] : query.split("&")) {
       const eq = part.indexOf("=");
       const name = paramName(eq < 0 ? part : part.slice(0, eq));
-      const rule = name === null ? undefined : rules[name];
+      const rule = name === null || !Object.hasOwn(rules, name) ? undefined : rules[name];
       if (name === null || rule === undefined || seen.has(name)) return null;
       seen.add(name);
       const raw = eq < 0 ? "" : part.slice(eq + 1);
@@ -303,6 +305,8 @@ type Entry = {
   codeError: string | null;
   ended: PoolLoginSnapshot | null;
   endedAt: number | null;
+  /// Whether it is one of the kept (started, or read back): a refusal said in its place is not, and its id may start.
+  kept: boolean;
 };
 /// One that ended, kept POOL_LOGIN_KEPT_MS for its id asked again: its public fields alone (no link, no code).
 type Recent = Omit<PoolLoginSnapshot, "url" | "user_code"> & { ended_at: number };
@@ -313,6 +317,8 @@ async function started<T>(asked: Promise<T>): Promise<T> {
   try {
     return await asked;
   } catch (e) {
+    // (a sign-in of the profile writing what it signed in with keeps its place: busy, never replaced)
+    if (e instanceof LoginCommitting) throw new PoolLoginRefused(409, POOL_LOGIN_BUSY);
     const status = typeof (e as { status?: unknown }).status === "number" ? (e as { status: number }).status : 500;
     log.warn("share", "a pool sign-in did not start", { error: (e as Error).message });
     throw new PoolLoginRefused(status, POOL_LOGIN_WORDS.notStarted);
@@ -340,6 +346,8 @@ export class PoolLogins {
   #entry: Entry | null = null;
   #recent: Recent[] = [];
   #loaded: Promise<void>;
+  /// Whether the ended ones were read (or there were none): until they are, nothing is started, said ended or written.
+  #loadOk = false;
   #writes: Promise<void> = Promise.resolve();
   /// The ended ones not written yet (a write that failed): written again with the next request.
   #dirty = false;
@@ -355,14 +363,44 @@ export class PoolLogins {
   constructor(deps: PoolLoginDeps) {
     this.deps = deps;
     this.#seenLeft = deps.leftGen?.() ?? 0;
-    // (read back, the newest is said again as the one last ended, so the console hears it after a restart too)
-    this.#loaded = deps.file === undefined ? Promise.resolve() : readFile(deps.file, "utf8").then((t) => {
-      this.#recent = readRecent(JSON.parse(t), deps.now());
-      const last = this.#recent.reduce<Recent | null>((a, r) => (a === null || r.ended_at >= a.ended_at ? r : a), null);
-      if (last !== null && this.#entry === null) this.#entry = this.#entryOf(last);
-    }).catch(() => {});
+    this.#loaded = this.#load();
     // (what ended is said as of when it ended, read or not)
     this.#off = deps.changes?.(() => void this.said()) ?? (() => {});
+  }
+
+  /// The ended ones read back, the newest said again as the one last ended (the console hears it after a restart too):
+  /// none there is none; one not JSON is set aside (`.corrupt`) as none; one that cannot be read is read again later,
+  /// never written over.
+  async #load(): Promise<void> {
+    const file = this.deps.file;
+    if (file === undefined) return void (this.#loadOk = true);
+    let raw: unknown;
+    try {
+      const text = await readFile(file, "utf8");
+      try {
+        raw = JSON.parse(text);
+      } catch {
+        log.warn("share", "the pool's ended sign-ins were not JSON; set aside", { file });
+        await rename(file, `${file}.corrupt`);
+        raw = null;
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") return void log.warn("share", "the pool's ended sign-ins could not be read", { error: (err as Error).message });
+      raw = null;
+    }
+    this.#recent = readRecent(raw, this.deps.now());
+    const last = this.#recent.reduce<Recent | null>((a, r) => (a === null || r.ended_at >= a.ended_at ? r : a), null);
+    if (last !== null && this.#entry === null) this.#entry = this.#entryOf(last);
+    this.#loadOk = true;
+  }
+
+  /// The ended ones read, read again where they could not be, or why not (503).
+  async #ready(): Promise<void> {
+    await this.#loaded;
+    if (this.#loadOk) return;
+    this.#loaded = this.#load();
+    await this.#loaded;
+    if (!this.#loadOk) throw new PoolLoginRefused(503, POOL_LOGIN_UNWRITTEN);
   }
 
   /// One request at a time: two ids asked at once never both start. Its answer (`said`, of what `f` gave) is made once
@@ -386,7 +424,7 @@ export class PoolLogins {
   /// An ended one kept, said again as the one last ended.
   #entryOf(r: Recent): Entry {
     const { ended_at: endedAt, ...rest } = r;
-    return { id: r.id, runtime: r.runtime, key: "", run: undefined, profile: r.profile_id, fresh: false, startedAt: r.started_at, expiresAt: r.expires_at, applied: r.code_seq_applied, codeError: null, ended: { ...rest, url: null, user_code: null }, endedAt };
+    return { id: r.id, runtime: r.runtime, key: "", run: undefined, profile: r.profile_id, fresh: false, startedAt: r.started_at, expiresAt: r.expires_at, applied: r.code_seq_applied, codeError: null, ended: { ...rest, url: null, user_code: null }, endedAt, kept: true };
   }
 
   /// Id `id` asked again with nothing under way: said again as the one last ended, where it ended within
@@ -416,6 +454,7 @@ export class PoolLogins {
 
   /// The ended ones written, or why not (503): every answer that says an end waits for it.
   async #kept(): Promise<void> {
+    await this.#ready();
     if (this.#dirty) this.#write();
     await this.#writes;
     if (this.#dirty) throw new PoolLoginRefused(503, POOL_LOGIN_UNWRITTEN);
@@ -451,6 +490,8 @@ export class PoolLogins {
   start(asked: PoolLoginStart): Promise<PoolLoginSnapshot> {
     return this.#serial(async () => {
       this.#pool();
+      // (nothing started while an end is not written, or the ended ones not read: 503 first)
+      await this.#kept();
       await this.#begin(asked);
       if (asked.code !== undefined) await this.#code(asked.id, asked.code, asked.code_seq, true);
     }, () => this.#found(asked.id));
@@ -460,6 +501,7 @@ export class PoolLogins {
   code(id: string, code: string, seq?: number): Promise<PoolLoginSnapshot> {
     return this.#serial(async () => {
       this.#pool();
+      await this.#kept();
       this.#found(id);
       await this.#code(id, code, seq, true);
     }, () => this.#found(id));
@@ -500,6 +542,7 @@ export class PoolLogins {
         if ((await this.#cancel(login.id)) === null) this.#again(login.id);
         return;
       }
+      await this.#kept();
       try {
         await this.#begin(login);
       } catch (err) {
@@ -531,8 +574,10 @@ export class PoolLogins {
   /// `asked` started, unless it is the one kept or one ended within POOL_LOGIN_KEPT_MS (whatever its state): another
   /// under way refuses it, one past its deadline ended first.
   async #begin(asked: PoolLoginStart): Promise<void> {
+    // (the role as the request came: left at any wait after it, nothing is started)
+    const gen = this.deps.leftGen?.() ?? 0;
     const had = this.#entry;
-    if (had !== null && had.id === asked.id) return;
+    if (had !== null && had.id === asked.id && (had.ended === null || had.kept)) return;
     const now = this.said();
     // (one ended, its end not written yet, is no longer under way: the end is written before this answers)
     if (had !== null && had.ended === null && now !== null && !terminal(now.state)) {
@@ -541,12 +586,12 @@ export class PoolLogins {
       await this.#cancel(had.id);
       // (one the accounts are still finishing, its profile being made, keeps its place: busy)
       if (had.ended === null) throw new PoolLoginRefused(409, POOL_LOGIN_BUSY, this.#snapshot(had));
+      if (this.#leftMeanwhile(gen)) throw new PoolLoginRefused(409, POOL_NOT_POOL);
     }
     if (this.#again(asked.id)) return;
     // (every id that ended within POOL_LOGIN_KEPT_MS stays answerable: past as many, none is started)
     const window = this.#recent.filter((r) => this.deps.now() - r.ended_at <= POOL_LOGIN_KEPT_MS).length;
     if (window >= POOL_LOGIN_RECENT_MOST) throw new PoolLoginRefused(429, "too many pool sign-ins within ten minutes; ask again later");
-    const gen = this.deps.leftGen?.() ?? 0;
     if (asked.profile_id !== undefined) {
       const p = this.deps.profile(asked.profile_id);
       if (!isObject(p)) throw new PoolLoginRefused(404, `unknown profile ${asked.profile_id}`);
@@ -558,7 +603,7 @@ export class PoolLogins {
       const job = await started(this.deps.startLogin(asked.profile_id));
       // (another start took the profile meanwhile: its run is not this one's to follow)
       if (job.state === "cancelled" || this.deps.job(asked.profile_id)?.run !== job.run) throw new PoolLoginRefused(409, POOL_LOGIN_WORDS.replaced);
-      const entry: Entry = { id: asked.id, runtime: p.runtime, key: asked.profile_id, run: job.run, profile: asked.profile_id, fresh: false, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null };
+      const entry: Entry = { id: asked.id, runtime: p.runtime, key: asked.profile_id, run: job.run, profile: asked.profile_id, fresh: false, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true };
       if (this.#leftMeanwhile(gen)) {
         // (one the accounts are already finishing is followed on until it ends)
         if (this.deps.job(asked.profile_id)?.run === job.run && !this.deps.cancel(asked.profile_id)) this.#entry = entry;
@@ -568,7 +613,7 @@ export class PoolLogins {
     } else {
       const runtime = asked.runtime!;
       const { id: key, job } = await started(this.deps.newLogin(asked.enterprise === true ? { access: "agy-enterprise" } : { runtime }));
-      const entry: Entry = { id: asked.id, runtime, key, run: job.run, profile: null, fresh: true, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null };
+      const entry: Entry = { id: asked.id, runtime, key, run: job.run, profile: null, fresh: true, startedAt: job.startedAt, expiresAt: job.expiresAt, applied: 0, codeError: null, ended: null, endedAt: null, kept: true };
       if (this.#leftMeanwhile(gen)) {
         if (!(await this.deps.dropLogin(key))) this.#entry = entry;
         throw new PoolLoginRefused(409, POOL_NOT_POOL);
@@ -639,7 +684,7 @@ export class PoolLogins {
     const p = login.profile_id === undefined ? undefined : this.deps.profile(login.profile_id);
     // (a profile of no runtime lent here said as Claude's: the field is never empty, the failure says why)
     const runtime: PoolLoginRuntime = login.runtime ?? (isPoolLoginRuntime(p?.runtime) ? p.runtime : "claude");
-    const entry: Entry = { id: login.id, runtime, key: "", run: undefined, profile: login.profile_id ?? null, fresh: false, startedAt: now, expiresAt: now, applied: 0, codeError: null, ended: null, endedAt: null };
+    const entry: Entry = { id: login.id, runtime, key: "", run: undefined, profile: login.profile_id ?? null, fresh: false, startedAt: now, expiresAt: now, applied: 0, codeError: null, ended: null, endedAt: null, kept: false };
     this.#entry = entry;
     // (said, never kept with the sign-ins that ended: a refusal takes no room of theirs)
     this.#end(entry, false, { id: login.id, runtime, profile_id: login.profile_id ?? null, state: "failed", url: null, user_code: null, error: why, started_at: now, expires_at: now, code_seq_applied: 0 });
@@ -664,8 +709,13 @@ export class PoolLogins {
   #write(): number | null {
     const file = this.deps.file;
     if (file === undefined) return null;
-    this.#dirty = false;
     const n = ++this.#writesMade;
+    // (never over a file that could not be read: written once it is)
+    if (!this.#loadOk) {
+      this.#dirty = true;
+      return n;
+    }
+    this.#dirty = false;
     this.#writes = this.#writes.then(() => writePrivateSoon(file, `${JSON.stringify({ recent: this.#recent })}\n`)).then(
       () => void (this.#written = Math.max(this.#written, n)),
       (err) => {

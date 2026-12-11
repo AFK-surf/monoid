@@ -66,6 +66,7 @@ import { runtimeLabel } from "../agents/runtime.ts";
 import { type KiroMethod, kiroData, kiroHome, kiroMacAuthHome, prepareKiroMacAuthHome } from "../agents/kiro.ts";
 import { AGY_FILE_TOKENS, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { writePrivateSoon } from "../ops/files.ts";
+import { Refused } from "../api/request.ts";
 import type { Runtime } from "../agents/profiles.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
@@ -238,6 +239,16 @@ type AgySteps = {
 /// stay working).
 type KiroSteps = { method: KiroMethod; data: string; aside?: Promise<void>; createdMacHome?: string };
 
+/// What refuses a start (or a drop) of a sign-in that is writing what it signed in with (409).
+export const LOGIN_COMMITTING = "sign-in is already completing";
+
+/// A sign-in not started: the one it would replace is writing what it signed in with, and ends as that write does.
+export class LoginCommitting extends Refused {
+  constructor() {
+    super(409, LOGIN_COMMITTING);
+  }
+}
+
 export class LoginManager {
   private jobs = new Map<string, Running>();
   /// What is under way on each Kiro data directory's sign-in (set aside, put back, removed): one after another, a
@@ -393,7 +404,7 @@ export class LoginManager {
       : profile.runtime === "agy" ? await platform.terminalSoon(this.commands.agy ?? "agy", [], DEVIN_COLS, DEVIN_ROWS)
       : profile.runtime === "kiro" ? await platform.terminalSoon(this.commands.kiro ?? "kiro-cli", ["login", "--use-device-flow"], DEVIN_COLS, DEVIN_ROWS)
       : null;
-    this.cancel(profile.id);
+    this.replace(profile.id);
     this.finished.delete(profile.id);
     const noBrowser = this.noBrowserDir;
     const sourceEnv = this.env();
@@ -651,7 +662,7 @@ export class LoginManager {
         : provider === "copilot"
           ? ["station.login.copilotFailed", "station.login.copilotExpired", "station.login.copilotDenied", "could not ask GitHub about a sign-in"]
           : ["station.login.consoleFailed", "station.login.consoleExpired", "station.login.consoleDenied", "could not ask the OpenCode Console about a sign-in"];
-    this.cancel(profile.id);
+    this.replace(profile.id);
     this.finished.delete(profile.id);
     const id = profile.id;
     const now = this.background.now();
@@ -719,7 +730,7 @@ export class LoginManager {
   /// Starts signing a Cursor profile in to the person's Cursor account, replacing any running sign-in: a page to confirm
   /// the login on (no code), asked about until it is confirmed or runs out; then the key minted for the station.
   async startCursor(profile: SignInProfile, lang: Lang = stationLang()): Promise<LoginJob> {
-    this.cancel(profile.id);
+    this.replace(profile.id);
     this.finished.delete(profile.id);
     const id = profile.id;
     const now = this.background.now();
@@ -790,7 +801,7 @@ export class LoginManager {
     },
     lang: Lang = stationLang(),
   ): Promise<LoginJob> {
-    this.cancel(profile.id);
+    this.replace(profile.id);
     this.finished.delete(profile.id);
     const id = profile.id;
     const now = this.background.now();
@@ -1168,8 +1179,16 @@ export class LoginManager {
     if (parse(running.job, running.output, running.kiro?.method, running.ultra)) this.emit(profile);
   }
 
+  /// Run `run` of `profile`'s sign-in failed at its deadline, unless it is writing what it signed in with (`committing`):
+  /// that write ends it.
   private failRun(profile: string, run: number, error: string) {
-    if (this.jobs.get(profile)?.run === run) this.finish(profile, "failed", error);
+    const running = this.jobs.get(profile);
+    if (running?.run === run && running.committing !== true) this.finish(profile, "failed", error);
+  }
+
+  /// `profile`'s sign-in ended for another, never one writing what it signed in with (refused then: LoginCommitting).
+  private replace(profile: string) {
+    if (!this.cancel(profile)) throw new LoginCommitting();
   }
 
   private finish(profile: string, state: LoginState, error: string | null) {

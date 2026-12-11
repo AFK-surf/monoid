@@ -4,6 +4,7 @@
 import { type Request, type Answer, error, segment, ok, input, param } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { type Accounts, Refusal } from "../../accounts/index.ts";
+import { LOGIN_COMMITTING } from "../../accounts/login.ts";
 import { PoolHostManaged, type Sharing } from "../../share/index.ts";
 import { PoolConfigError, PoolNotKept } from "../../share/pool.ts";
 import { type Viewer, managesStation } from "../../mesh/credential.ts";
@@ -320,7 +321,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
         const login = segment(id!);
         if (!a.hasPending(login) || a.memberJob(login) === null) return noRoute(r);
         // (one making its profile now ends as that does)
-        if (!(await a.dropLogin(login))) throw new Refusal(409, "sign-in is already completing");
+        if (!(await a.dropLogin(login))) throw new Refusal(409, LOGIN_COMMITTING);
         return ok({ ok: true });
       }),
     ),

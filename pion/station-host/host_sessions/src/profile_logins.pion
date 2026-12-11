@@ -515,6 +515,10 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
   }
 }
 
+// What refuses a drop (or a start in its place) of a sign-in that is writing what it signed in with (login.ts
+// `LOGIN_COMMITTING`).
+let LOGIN_COMMITTING : String = "sign-in is already completing"
+
 fn ProfileLogins::drop_login(self : ProfileLogins, id : String, workspace : Option[String] = None) -> host_http::Reply {
   let p = match self.pending.get(id) {
     Some(x) => x
@@ -531,7 +535,7 @@ fn ProfileLogins::drop_login(self : ProfileLogins, id : String, workspace : Opti
       host_runtime::cancel(st.cancel)
       if !st.gate.try_cancel() {
         return reply(409, base_codec::json_stringify(base_codec::json_obj([
-          ("error", base_codec::json_str("sign-in is already completing")),
+          ("error", base_codec::json_str(LOGIN_COMMITTING)),
           ("job", profile_login_job_json(p)),
         ])))
       }

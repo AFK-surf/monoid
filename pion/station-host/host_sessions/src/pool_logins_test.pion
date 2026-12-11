@@ -51,7 +51,7 @@ fn plt_login(id : String, fresh : Bool, home : String, state : String, ev : Int6
 
 // The pool's entry for sign-in `p` (its run: `p`'s start).
 fn plt_entry(id : String, p : ProfileLogin) -> PoolLoginEntry {
-  PoolLoginEntry::{ id: id, runtime: "claude", key: p.id, run: p.event_id, profile: if p.fresh { "" } else { p.id }, fresh: p.fresh, started_at: p.started_at, expires_at: p.expires_at, applied: 0L, code_error: None, ended: None, ended_at: -1L }
+  PoolLoginEntry::{ id: id, runtime: "claude", key: p.id, run: p.event_id, profile: if p.fresh { "" } else { p.id }, fresh: p.fresh, started_at: p.started_at, expires_at: p.expires_at, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true }
 }
 
 // A config put as the share actor hands it on: how often the station had left the pool's role, and its `login`.
@@ -463,12 +463,13 @@ test "pool logins: an end not written is never said: every answer is 503 until i
   let q = host_upkeep::ShareEventQueue::new()
   q.set_pool(true)
   let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
-  // (where the file goes a directory with something in it: every write fails until it is gone)
   let blocked = root + "/share/" + host_upkeep::POOL_LOGINS_FILE
-  debug_assert(station_sys::mkdir_p(blocked + "/x"), "blocked")
   let p = plt_login("login-uw", true, root + "/homes/login-uw", "needs_code", 9501L)
   door.logins.pending.set("login-uw", p)
   door.logins.pool_login = Some(plt_entry("plg_1", p))
+  debug_assert(door.pool_login_route(w, q, "get", "plg_1", "", false).status == 200, "read: none there")
+  // (where the file goes, once it was read, a directory with something in it: every write fails until it is gone)
+  debug_assert(station_sys::mkdir_p(blocked + "/x"), "blocked")
   for kind in ["cancel", "get"] {
     let r = door.pool_login_route(w, q, kind, "plg_1", "", false)
     debug_assert(r.status == 503 && field(plt_body(r), "error") == host_upkeep::POOL_LOGIN_UNWRITTEN, kind + ": " + r.body)
@@ -477,6 +478,15 @@ test "pool logins: an end not written is never said: every answer is 503 until i
   door.pool_configured(w, q, [plt_op(q, 0L, "{\"id\":\"plg_1\",\"action\":\"cancel\"}", Some(host_http::Pending::waiting(ch)))])
   match ch.recv() { Some(r) => debug_assert(r.status == 503 && field(plt_body(r), "error") == host_upkeep::POOL_LOGIN_UNWRITTEN, "the put: " + r.body); None => panic("no answer") }
   debug_assert(field(q.pool_login_said(host_shim::wall_ms()), "state") == "verifying", "the state says no end not written")
+  // Nothing new starts meanwhile, nor is a code typed in: 503 before anything is done.
+  let events = door.logins.next_event
+  let pending = door.logins.pending.length()
+  for c in [("start", "", "{\"id\":\"plg_2\",\"runtime\":\"codex\"}"), ("code", "plg_1", "{\"code\":\"ok#good_state\",\"seq\":1}")] {
+    let r = door.pool_login_route(w, q, c.0, c.1, c.2, false)
+    debug_assert(r.status == 503 && field(plt_body(r), "error") == host_upkeep::POOL_LOGIN_UNWRITTEN, c.0 + ": " + r.body)
+  }
+  door.pool_configured(w, q, [plt_op(q, 0L, "{\"id\":\"plg_3\",\"action\":\"run\",\"runtime\":\"codex\"}", None)])
+  debug_assert(door.logins.next_event == events && door.logins.pending.length() == pending, "no sign-in started")
   // Writable again: asked again, the end written and said.
   let _ = (station_jobs::sys_fs().remove_dir_all)(blocked)
   let again = door.pool_login_route(w, q, "cancel", "plg_1", "", false)
@@ -491,5 +501,71 @@ test "pool logins: an end not written is never said: every answer is 503 until i
   debug_assert(back.status == 200 && field(plt_body(back), "state") == "cancelled", back.body)
   debug_assert(field(restarted.logins.pool_said_now().unwrap_or(base_codec::json_null()), "id") == "plg_1", "said after a restart")
   match p.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "pool logins: ended ones that cannot be read are read again, never written over, and nothing starts until they are; one not JSON set aside" {
+  let root = plt_root("unread")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let file = root + "/share/" + host_upkeep::POOL_LOGINS_FILE
+  debug_assert(station_sys::mkdir_p(file + "/x"), "unreadable")
+  let events = door.logins.next_event
+  for c in [("start", "", "{\"id\":\"plg_1\",\"runtime\":\"codex\"}"), ("get", "plg_x", ""), ("cancel", "plg_x", "")] {
+    let r = door.pool_login_route(w, q, c.0, c.1, c.2, false)
+    debug_assert(r.status == 503 && field(plt_body(r), "error") == host_upkeep::POOL_LOGIN_UNWRITTEN, c.0 + ": " + r.body)
+  }
+  let ch : Channel[host_http::Reply] = Channel::new(2)
+  door.pool_configured(w, q, [plt_op(q, 0L, "{\"id\":\"plg_2\",\"action\":\"run\",\"runtime\":\"codex\"}", Some(host_http::Pending::waiting(ch)))])
+  match ch.recv() { Some(r) => debug_assert(r.status == 503, "the put: " + r.body); None => panic("no answer") }
+  debug_assert(door.logins.next_event == events && door.logins.pending.length() == 0, "nothing started")
+  match station_sys::read_dir(file) { Some(xs) => debug_assert(xs.length() == 1, "never written over"); None => panic("gone") }
+  // Readable again: read, the newest said again.
+  let _ = (station_jobs::sys_fs().remove_dir_all)(file)
+  let now = host_shim::wall_ms().to_string()
+  let text = "{\"recent\":[{\"id\":\"plg_x\",\"runtime\":\"codex\",\"profile_id\":\"lin-example-com\",\"state\":\"done\",\"error\":null,\"started_at\":" + now + ",\"expires_at\":" + now + ",\"code_seq_applied\":0,\"ended_at\":" + now + "}]}\n"
+  debug_assert(station_sys::write_file_atomic(file, text.to_bytes(), mode=384), "readable")
+  let back = door.pool_login_route(w, q, "get", "plg_x", "", false)
+  debug_assert(back.status == 200 && field(plt_body(back), "profile_id") == "lin-example-com", back.body)
+  debug_assert(field(door.logins.pool_said_now().unwrap_or(base_codec::json_null()), "id") == "plg_x", "said again")
+  // Not JSON: set aside, taken as none.
+  debug_assert(station_sys::write_file_atomic(file, "not json".to_bytes(), mode=384), "corrupt")
+  let other = plt_door(root)
+  debug_assert(other.pool_login_route(w, q, "get", "plg_x", "", false).status == 404, "taken as none")
+  match station_sys::read_file_strict(file + ".corrupt") { Ok(b) => debug_assert(b.to_string() == "not json", "set aside"); Err(_) => panic("not set aside") }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "pool logins: an id refused while the window was full is tried again with room; a profile whose own sign-in is writing is busy" {
+  let root = plt_root("retry")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let now = host_shim::wall_ms()
+  let many : Array[base_codec::Json] = []
+  for i in 0..<1024 { many.push(base_codec::json_obj([("id", base_codec::json_str("p" + i.to_string())), ("runtime", base_codec::json_str("codex")), ("profile_id", base_codec::json_null()), ("state", base_codec::json_str("failed")), ("error", base_codec::json_null()), ("started_at", base_codec::json_int64(now)), ("expires_at", base_codec::json_int64(now)), ("code_seq_applied", base_codec::json_int64(0L)), ("ended_at", base_codec::json_int64(now))])) }
+  door.logins.pool_recent_read = true
+  door.logins.pool_recent = many
+  plt_put(door, w, q, 0L, "{\"id\":\"p-new\",\"action\":\"run\",\"profile_id\":\"keyed\"}")
+  debug_assert(field(door.logins.pool_said_now().unwrap_or(base_codec::json_null()), "id") == "p-new", "refused, said")
+  debug_assert(door.pool_login_route(w, q, "start", "", "{\"id\":\"p-new\",\"profile_id\":\"keyed\"}", false).status == 429, "still full: refused again")
+  // With room (the window's ten minutes past): tried again, never answered as the refusal before.
+  door.logins.pool_recent = []
+  let again = door.pool_login_route(w, q, "start", "", "{\"id\":\"p-new\",\"profile_id\":\"keyed\"}", false)
+  debug_assert(again.status == 409 && field(plt_body(again), "error") == "only a subscription is signed in for the pool", again.body)
+  // A person's sign-in of the profile writing its token: the pool's start busy, theirs kept.
+  let theirs = plt_login("lin-example-com", false, root + "/homes/lin-example-com", "verifying", 9601L)
+  door.logins.pending.set("lin-example-com", theirs)
+  let gate = LoginCommitGate::new()
+  let tok = host_runtime::CancelToken::new()
+  debug_assert(gate.try_begin_commit(tok), "the worker took it")
+  door.logins.interactive.set("lin-example-com", InteractiveLoginState::{ kind: InteractiveLoginKind::Copilot, provider: "copilot", run_id: 1L, cancel: tok, gate: gate, device_code: "", device_id: "", cursor_uuid: "", cursor_verifier: "", poll_interval_ms: 5000L, next_poll_at: 0L, in_flight: true, words: None })
+  let busy = door.pool_login_route(w, q, "start", "", "{\"id\":\"p-cp\",\"profile_id\":\"lin-example-com\"}", false)
+  debug_assert(busy.status == 409 && field(plt_body(busy), "error") == host_upkeep::POOL_LOGIN_BUSY, busy.body)
+  debug_assert(door.logins.pending.contains("lin-example-com") && theirs.state == "verifying", "theirs kept")
+  match theirs.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
