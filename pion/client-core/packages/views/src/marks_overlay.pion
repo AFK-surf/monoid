@@ -1,0 +1,203 @@
+// What a station's `changing` overlays and its failures let go of (`fails_gone`) add to its summary marks
+// (`marks.ts` `local.beingArchived`, `settled`, `failsGone` as `project_workspace_marks` reads them with `summary`),
+// kept by row beside the station's rows (`MarksStation.overlay`): a summary made again after one row moved looks at
+// that row alone, never at every overlay or failure the station holds; an overlay or a failure that moved looks at the
+// rows it names. Rows a message waiting in the outbox names are left to `marks_outbox.pion`.
+
+///|
+/// One station's overlay contributions as last made: by row, their sum, and what they were made of.
+struct MarksOverlaySummaryCache {
+  by_row_delta : Map[String, MarksStationBase]
+  delta : MarksStationBase
+  mut changing : MarksChanging
+  mut fails_gone : Array[String]
+  ob_threads : Map[Int, Bool]
+}
+
+///|
+/// Whether an overlay or a failure let go of names this row (and no message waiting in the outbox does).
+fn marks_overlay_names_row(row : MarkedRow, changing : MarksChanging, fg_set : Map[String, Bool], ob_threads : Map[Int, Bool]) -> Bool {
+  match row.thread {
+    Some(th) if ob_threads.contains(th) => return false
+    _ => ()
+  }
+  match row.failure {
+    Some(fk) => if fg_set.contains(fk) { return true }
+    None => ()
+  }
+  if changing.fp.length() == 0 { return false }
+  if changing.by_id.contains(row.id) { return true }
+  if row.session != row.id && changing.by_id.contains(row.session) { return true }
+  match row.thread {
+    Some(th) => if changing.by_thread.contains(th) { return true }
+    None => ()
+  }
+  match row.change_thread {
+    Some(cth) => if changing.by_thread.contains(cth) { return true }
+    None => ()
+  }
+  false
+}
+
+///|
+/// What an overlay or a failure let go of changes of a row's base contribution.
+fn marks_overlay_row_delta(row : MarkedRow, changing : MarksChanging, fg_set : Map[String, Bool]) -> MarksStationBase {
+  let d = MarksStationBase::new()
+  let _ = row_contrib(d, row, false, false, false, false, -1)
+  if changing.being_archived(row.id, row.session, row.change_thread) { return d }
+  let settled = changing.card_settled(row.id, row.session, row.change_thread, row.decision_seq)
+  let is_fg = match row.failure {
+    Some(fk) => fg_set.contains(fk)
+    None => false
+  }
+  let _ = row_contrib(d, row, false, false, settled, is_fg, 1)
+  d
+}
+
+///|
+fn marks_overlay_add_rows(ids : Map[String, Bool], xs : Option[Array[MarkedRow]]) -> Unit {
+  match xs {
+    Some(rows) => { for row in rows { ids.set(row.id, true) } }
+    None => ()
+  }
+}
+
+///|
+/// The keys whose overlay differs between two `changing` reads of a station: rows they name are made again.
+fn marks_overlay_changed_rows(st : MarksStation, prev : MarksChanging, next : MarksChanging, ids : Map[String, Bool]) -> Unit {
+  let id_keys : Map[String, Bool] = Map::new()
+  for k in prev.by_id.keys() { id_keys.set(k, true) }
+  for k in next.by_id.keys() { id_keys.set(k, true) }
+  for k in id_keys.keys() {
+    let same = match (prev.by_id.get(k), next.by_id.get(k)) {
+      (Some(a), Some(b)) => overlay_fingerprint(a, false) == overlay_fingerprint(b, false)
+      _ => false
+    }
+    if same { continue }
+    match st.rows.get(k) {
+      Some(row) => ids.set(row.id, true)
+      None => ()
+    }
+    marks_overlay_add_rows(ids, st.by_session.get(k))
+  }
+  let th_keys : Map[Int, Bool] = Map::new()
+  for th in prev.by_thread.keys() { th_keys.set(th, true) }
+  for th in next.by_thread.keys() { th_keys.set(th, true) }
+  for th in th_keys.keys() {
+    let same = match (prev.by_thread.get(th), next.by_thread.get(th)) {
+      (Some(a), Some(b)) => overlay_fingerprint(a, false) == overlay_fingerprint(b, false)
+      _ => false
+    }
+    if !same { marks_overlay_add_rows(ids, st.by_thread.get(th)) }
+  }
+}
+
+///|
+/// The overlays' and failures' sum for a station's summary, made again only for the rows that moved since: rows the
+/// station changed (`dirty_row_ids`), threads that came into or left the outbox, failures let go of or taken back, and
+/// overlays that differ from the last read.
+fn MarksMemo::overlay_summary_delta(
+  self : MarksMemo,
+  st : MarksStation,
+  st_fg : Array[String],
+  changing : MarksChanging,
+  ob_threads : Map[Int, Bool],
+) -> MarksStationBase {
+  let fg_set : Map[String, Bool] = Map::new()
+  for fk in st_fg { fg_set.set(fk, true) }
+  let cache = match st.overlay {
+    Some(c) => c
+    None => {
+      let c = MarksOverlaySummaryCache::{
+        by_row_delta: Map::new(),
+        delta: MarksStationBase::new(),
+        changing: marks_changing_none(),
+        fails_gone: [],
+        ob_threads: Map::new(),
+      }
+      // (made whole once: every row an overlay or a failure names)
+      let ids : Map[String, Bool] = Map::new()
+      for fk in st_fg { marks_overlay_add_rows(ids, st.by_failure.get(fk)) }
+      if changing.fp.length() > 0 {
+        for k in changing.by_id.keys() {
+          match st.rows.get(k) {
+            Some(row) => ids.set(row.id, true)
+            None => ()
+          }
+          marks_overlay_add_rows(ids, st.by_session.get(k))
+        }
+        for th in changing.by_thread.keys() { marks_overlay_add_rows(ids, st.by_thread.get(th)) }
+      }
+      for id in ids.keys() {
+        match st.rows.get(id) {
+          Some(row) => if marks_overlay_names_row(row, changing, fg_set, ob_threads) {
+            self.summary_rows_touched += 1
+            let d = marks_overlay_row_delta(row, changing, fg_set)
+            c.by_row_delta.set(id, d)
+            c.delta.add_scaled(d, 1)
+          }
+          None => ()
+        }
+      }
+      c.changing = changing
+      c.fails_gone = st_fg
+      for th in ob_threads.keys() { c.ob_threads.set(th, true) }
+      st.dirty_row_ids.clear()
+      st.overlay = Some(c)
+      return c.delta
+    }
+  }
+  let ids : Map[String, Bool] = Map::new()
+  for id in st.dirty_row_ids.keys() { ids.set(id, true) }
+  st.dirty_row_ids.clear()
+  let mut ob_moved = cache.ob_threads.length() != ob_threads.length()
+  if !ob_moved {
+    for th in ob_threads.keys() {
+      if !cache.ob_threads.contains(th) { ob_moved = true; break }
+    }
+  }
+  if ob_moved {
+    for th in cache.ob_threads.keys() {
+      if !ob_threads.contains(th) { marks_overlay_add_rows(ids, st.by_thread.get(th)) }
+    }
+    for th in ob_threads.keys() {
+      if !cache.ob_threads.contains(th) { marks_overlay_add_rows(ids, st.by_thread.get(th)) }
+    }
+    cache.ob_threads.clear()
+    for th in ob_threads.keys() { cache.ob_threads.set(th, true) }
+  }
+  if !marks_strings_eq(cache.fails_gone, st_fg) {
+    let old_set : Map[String, Bool] = Map::new()
+    for fk in cache.fails_gone { old_set.set(fk, true) }
+    for fk in cache.fails_gone {
+      if !fg_set.contains(fk) { marks_overlay_add_rows(ids, st.by_failure.get(fk)) }
+    }
+    for fk in st_fg {
+      if !old_set.contains(fk) { marks_overlay_add_rows(ids, st.by_failure.get(fk)) }
+    }
+    cache.fails_gone = st_fg
+  }
+  if cache.changing.fp != changing.fp {
+    marks_overlay_changed_rows(st, cache.changing, changing, ids)
+    cache.changing = changing
+  }
+  for id in ids.keys() {
+    match cache.by_row_delta.get(id) {
+      Some(old) => {
+        cache.delta.add_scaled(old, -1)
+        cache.by_row_delta.remove(id)
+      }
+      None => ()
+    }
+    match st.rows.get(id) {
+      Some(row) => if marks_overlay_names_row(row, changing, fg_set, ob_threads) {
+        self.summary_rows_touched += 1
+        let d = marks_overlay_row_delta(row, changing, fg_set)
+        cache.by_row_delta.set(id, d)
+        cache.delta.add_scaled(d, 1)
+      }
+      None => ()
+    }
+  }
+  cache.delta
+}

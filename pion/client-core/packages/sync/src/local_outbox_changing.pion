@@ -224,6 +224,12 @@ pub fn LocalOutbox::settle_rows_changed(self : LocalOutbox, st : String) -> Unit
               }
             }
           }
+          if ov.op_kind == "decision.dismiss" || ov.op_kind == "decision.close" {
+            // (another chat's row may move the station's rows first: kept while its own row still asks that card)
+            if decision_overlay_still_asked(self.db, st, ov) {
+              can_drop = false
+            }
+          }
           if can_drop {
             drop_ids.push(ov.op_id)
           } else {
@@ -252,6 +258,65 @@ pub fn LocalOutbox::settle_rows_changed(self : LocalOutbox, st : String) -> Unit
     sql::SqlResult::Ok(())
   })
   (self.on_overlay_changed)(st)
+}
+
+fn dov_int(j : base_codec::Json, k : String) -> Option[Int] {
+  match j_opt_int64(j, k) {
+    Some(v) => Some(v.to_int())
+    None => None
+  }
+}
+
+/// The card a let-go or closed card names (`ops.pion`: its body's `n`, else `seq`).
+fn decision_overlay_seq(raw_json : String) -> Option[Int] {
+  let j = match base_codec::json_parse(raw_json) {
+    base_codec::JsonParseResult::Ok(cj) => cj
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  let body = base_codec::json_get(j, "body").unwrap_or(j)
+  match dov_int(body, "n") {
+    Some(n) => Some(n)
+    None => match dov_int(body, "seq") {
+      Some(n) => Some(n)
+      None => match dov_int(j, "n") {
+        Some(n) => Some(n)
+        None => dov_int(j, "seq")
+      }
+    }
+  }
+}
+
+/// Whether the chat a done `decision.dismiss` / `decision.close` names still asks the card it named (`local.ts`
+/// `settle`): its row has not caught up, so letting the overlay go would show the card again.
+fn decision_overlay_still_asked(db : sql::Sql, st : String, ov : ChangingOverlay) -> Bool {
+  let seq = match decision_overlay_seq(ov.raw_json) {
+    Some(n) => n
+    None => return false
+  }
+  let rec = match ov.resolved_thread {
+    Some(th) => match store::get_chat_by_thread(db, st, th) {
+      sql::SqlResult::Ok(r) => r
+      sql::SqlResult::Err(_) => None
+    }
+    None => match ov.resolved_session {
+      Some(sk) => views::chat_record_for_session(db, st, sk)
+      None => None
+    }
+  }
+  match rec {
+    Some(r) => {
+      let row = match base_codec::json_parse(r.json) {
+        base_codec::JsonParseResult::Ok(rj) => rj
+        base_codec::JsonParseResult::Err(_) => return false
+      }
+      let asks = views::undecided_of_row(row)
+      for d in asks {
+        if dov_int(d, "seq") == Some(seq) { return true }
+      }
+      false
+    }
+    None => false
+  }
 }
 
 /// Completed restores still waiting for or guarded against the station's list (`local.ts:885` `restores`).

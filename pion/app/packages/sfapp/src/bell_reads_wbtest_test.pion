@@ -162,9 +162,7 @@ test "大屏 待处理: closing panel immediately releases full workspaceMarks b
     },
     call: fn(name, params, done) {
       if name == "decision.dismiss" || name == "decision.answer" {
-        // Core settles the card via `changing` (`decision.dismiss`) or `active_outbox` (`decision.answer`),
-        // dropping workspaceMarks wait/itemCount to 0 immediately.
-        has_card.set(false)
+        // (the station takes it; what the core's marks say of the card comes as its own push, step 3b)
         done(Ok(codec::Json::Object(collections::ordered_map_from_array([
           ("queued", codec::Json::True),
           ("action", codec::Json::String("reply")),
@@ -207,13 +205,11 @@ test "大屏 待处理: closing panel immediately releases full workspaceMarks b
   t.run_for(ui::move_most_ms)
   if !(t.find("选一个发布的时间") is Option::None) { panic("dismissed item should be hidden at once") }
 
-  // 3. Close panel: full workspaceMarks {} MUST be released IMMEDIATELY and bell stays unlit (core settled the card)!
+  // 3a. Close panel: full workspaceMarks {} MUST be released IMMEDIATELY, whatever the core says of the card yet.
   let w = sfbase::Workspace::{ id: "ws1", name: "家里", emoji: "", icon: "", email: "" }
   let from_close = heard.length()
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(ui::move_most_ms)
-  if signals::untracked(fn() { sfdesk::bell_lit(src, w) }) { panic("bell_lit must be false after dismiss and panel close") }
-  if signals::untracked(fn() { sfdesk::bell_tone(src, w) }) != "" { panic("bell_tone must be empty after dismiss and panel close") }
   let target_id = collections::opt_unwrap(full_id)
   let mut released = false
   for i in from_close..<heard.length() {
@@ -225,6 +221,13 @@ test "大屏 待处理: closing panel immediately releases full workspaceMarks b
     }
   }
   if !released { panic("expected full workspaceMarks sub id=" + target_id.to_string() + " released immediately on panel close") }
+
+  // 3b. The core's summary push settles the card (its `changing` overlay, or the outbox for an answer): the bell goes
+  // out with it, as the list reopened shows none.
+  has_card.set(false)
+  t.run_for(ui::move_most_ms)
+  if signals::untracked(fn() { sfdesk::bell_lit(src, w) }) { panic("bell_lit must be false once the core settles the card") }
+  if signals::untracked(fn() { sfdesk::bell_tone(src, w) }) != "" { panic("bell_tone must be empty once the core settles the card") }
 
   // 4. Another station/workspace refreshes while panel is closed: zero new full {} subscriptions!
   let from_tick = heard.length()
@@ -239,8 +242,9 @@ test "大屏 待处理: closing panel immediately releases full workspaceMarks b
     }
   }
 
-  // 5. Reopen panel: dismissed item stays hidden via attention.gone.
+  // 5. Reopen panel: the dismissed item stays hidden, as the unlit bell says.
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.run_for(ui::move_most_ms)
   if !(t.find("选一个发布的时间") is Option::None) { panic("dismissed item must remain hidden after reopen") }
+  if signals::untracked(fn() { sfdesk::bell_lit(src, w) }) { panic("bell_lit must agree with the reopened list") }
 }

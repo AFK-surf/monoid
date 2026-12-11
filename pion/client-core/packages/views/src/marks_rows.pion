@@ -293,6 +293,9 @@ struct MarksStation {
   rows : Map[String, MarkedRow]
   dirty : Map[String, Bool]
   dirty_threads : Map[Int, Bool]
+  /// Rows put or removed since the overlays' summary was last made (`marks_overlay.pion`).
+  dirty_row_ids : Map[String, Bool]
+  mut overlay : Option[MarksOverlaySummaryCache]
   base : MarksStationBase
   login_counts : Map[String, Int]
   by_failure : Map[String, Array[MarkedRow]]
@@ -308,6 +311,8 @@ fn MarksStation::new() -> MarksStation {
     rows: Map::new(),
     dirty: Map::new(),
     dirty_threads: Map::new(),
+    dirty_row_ids: Map::new(),
+    overlay: None,
     base: MarksStationBase::new(),
     login_counts: Map::new(),
     by_failure: Map::new(),
@@ -365,6 +370,7 @@ fn MarksStation::put_row(self : MarksStation, row : MarkedRow) -> Unit {
     None => ()
   }
   self.rows.set(row.id, row)
+  self.dirty_row_ids.set(row.id, true)
   let _ = row_contrib(self.base, row, false, false, false, false, 1)
   match row.login {
     Some(lid) => self.login_counts.set(lid, self.login_counts.get(lid).unwrap_or(0) + 1)
@@ -398,6 +404,7 @@ fn MarksStation::remove_row(self : MarksStation, id : String) -> Bool {
     None => false
     Some(row) => {
       self.rows.remove(id)
+      self.dirty_row_ids.set(id, true)
       let _ = row_contrib(self.base, row, false, false, false, false, -1)
       match row.login {
         Some(lid) => {
@@ -566,7 +573,17 @@ pub fn MarksMemo::new() -> MarksMemo {
   }
 }
 
+/// Everything kept of this account's marks, the messages its stations took (`sent_in`) with it: an account let go of,
+/// or the core stopped.
 pub fn MarksMemo::clear(self : MarksMemo) -> Unit {
+  self.clear_projection()
+  self.sent_in_order.clear()
+  self.sent_in_by_station.clear()
+}
+
+/// What is made of the account's rows and kept beside them (its words among them), never what its stations said they
+/// took (`sent_in`, `local.ts` `#sentIn`): a language changed keeps the cards answered here settled.
+pub fn MarksMemo::clear_projection(self : MarksMemo) -> Unit {
   self.stations.clear()
   self.slices.clear()
   self.workspaces.clear()
@@ -577,8 +594,6 @@ pub fn MarksMemo::clear(self : MarksMemo) -> Unit {
   self.dirty_outbox_summary_threads.clear()
   self.dirty_unsent_outbox_threads.clear()
   self.outbox_full_reloaded_stations.clear()
-  self.sent_in_order.clear()
-  self.sent_in_by_station.clear()
   self.outbox_gen = -1L
   self.outbox_notified_gen = -1L
   self.outbox_loaded = false
@@ -592,7 +607,9 @@ pub fn MarksMemo::clear(self : MarksMemo) -> Unit {
   self.prefs_doc = base_codec::Json::Null
 }
 
-pub fn MarksMemo::forget_workspace(self : MarksMemo, ws : String, stations : Array[String]) -> Unit {
+/// A workspace's marks let go of. `keep_sent_in`: its authorization is only being confirmed again (nothing of it is
+/// shown meanwhile), so what its stations said they took stays for when it is confirmed.
+pub fn MarksMemo::forget_workspace(self : MarksMemo, ws : String, stations : Array[String], keep_sent_in~ : Bool = false) -> Unit {
   self.workspaces.remove(ws)
   self.workspaces.remove(ws + "\u{1}s")
   let slice_prefix = ws + "\u{0}"
@@ -608,11 +625,12 @@ pub fn MarksMemo::forget_workspace(self : MarksMemo, ws : String, stations : Arr
   for st in self.outbox_summary_by_station.keys() {
     if st.starts_with(ws + "/") || stations.contains(st) { self.outbox_summary_by_station.remove(st) }
   }
-  for st in self.sent_in_by_station.keys() {
-    if st.starts_with(ws + "/") || stations.contains(st) { self.sent_in_by_station.remove(st) }
-  }
   for st in self.dirty_outbox_threads.keys() {
-    if st.starts_with(ws + "/") || stations.contains(st) { self.dirty_outbox_threads.remove(st) }
+    if st.starts_with(ws + "/") || stations.contains(st) {
+      self.dirty_outbox_threads.remove(st)
+      // (the notified generation spoke for this station's writes too: what it skipped is read again whole)
+      self.outbox_notified_gen = -1L
+    }
   }
   for st in self.dirty_outbox_summary_threads.keys() {
     if st.starts_with(ws + "/") || stations.contains(st) { self.dirty_outbox_summary_threads.remove(st) }
@@ -623,7 +641,12 @@ pub fn MarksMemo::forget_workspace(self : MarksMemo, ws : String, stations : Arr
   for st in self.outbox_full_reloaded_stations.keys() {
     if st.starts_with(ws + "/") || stations.contains(st) { self.outbox_full_reloaded_stations.remove(st) }
   }
-  if self.sent_in_order.length() > 0 {
+  if !keep_sent_in {
+    for st in self.sent_in_by_station.keys() {
+      if st.starts_with(ws + "/") || stations.contains(st) { self.sent_in_by_station.remove(st) }
+    }
+  }
+  if !keep_sent_in && self.sent_in_order.length() > 0 {
     let kept_sent : Array[(String, Int, Int)] = []
     for entry in self.sent_in_order {
       if !(entry.0.starts_with(ws + "/") || stations.contains(entry.0)) {
@@ -734,13 +757,17 @@ pub fn MarksMemo::changed(self : MarksMemo, station : String, keys : Array[Strin
 }
 
 fn MarksMemo::set_db_and_viewer(self : MarksMemo, db_id : Int, viewer : String, email : String, lang : String) -> Unit {
-  if self.db_id != db_id || self.viewer != viewer || self.email != email || self.lang != lang {
+  if self.db_id == db_id && self.viewer == viewer && self.email == email && self.lang == lang { return }
+  // (another account's or viewer's: nothing of it kept; the first read, or words alone: what its stations took stays)
+  if self.db_id != -1 && (self.db_id != db_id || self.viewer != viewer || self.email != email) {
     self.clear()
-    self.db_id = db_id
-    self.viewer = viewer
-    self.email = email
-    self.lang = lang
+  } else {
+    self.clear_projection()
   }
+  self.db_id = db_id
+  self.viewer = viewer
+  self.email = email
+  self.lang = lang
 }
 
 fn marks_unsent_map_eq(a : Map[Int, base_codec::Json], b : Map[Int, base_codec::Json]) -> Bool {
@@ -818,6 +845,10 @@ fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResu
                 self.unsent_chats_by_station.clear()
                 self.dirty_outbox_summary_threads.clear()
                 self.dirty_unsent_outbox_threads.clear()
+                // (slices and workspaces made of them are keyed by these revisions: none is taken up again)
+                self.outbox_station_rev.clear()
+                self.slices.clear()
+                self.workspaces.clear()
                 return sql::SqlResult::Err(e)
               }
               sql::SqlResult::Ok(r) => r

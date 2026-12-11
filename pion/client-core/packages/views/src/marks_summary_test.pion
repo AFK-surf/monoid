@@ -1104,6 +1104,207 @@ test "workspaceMarks full outbox reload from another station's bypass write keep
   assert_eq(j_arr(f2, "items").length(), 0)
 }
 
+test "workspaceMarks sent_in holds across a language change and an authorization confirmed again, and goes with the workspace let go of" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct-sent-in-keep") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  fake.workspaces.push(("ws-1", "{\"id\":\"ws-1\",\"name\":\"W1\"}"))
+  fake.stations.push(("ws-1/st-1", "overview", "{\"id\":\"st-1\",\"name\":\"S1\"}"))
+  let now = 1795460000000L
+  let mk_card = fn(seq : Int) -> FakeChatEntry {
+    let card = base_codec::json_obj([
+      ("type", base_codec::json_str("options")),
+      ("assignee", base_codec::json_str("alice@example.com")),
+      ("options", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("Ship"))])])),
+    ])
+    let raw = base_codec::json_obj([
+      ("id", base_codec::json_str("c-reply")),
+      ("session", base_codec::json_str("c-reply")),
+      ("thread", base_codec::json_int(41)),
+      ("title", base_codec::json_str("Release")),
+      ("mine", base_codec::json_bool(true)),
+      ("unread", base_codec::json_bool(false)),
+      ("lastActiveAt", base_codec::json_int64(now)),
+      ("agents", base_codec::json_arr([])),
+      ("card", base_codec::json_obj([("seq", base_codec::json_int(seq)), ("card", card)])),
+    ])
+    FakeChatEntry::{
+      station: "ws-1/st-1",
+      archived: 0,
+      id: "c-reply",
+      ord: 1.0,
+      thread: Some(41),
+      session: Some("c-reply"),
+      pinned_at: None,
+      last_active: now,
+      unread: Some(0),
+      mine: 1,
+      hidden: 0,
+      led: 0,
+      watched: 0,
+      json: base_codec::json_stringify(raw),
+    }
+  }
+  fake.chats.push(mk_card(4))
+  let memo = MarksMemo::new()
+  let read_both = fn() -> (base_codec::Json, base_codec::Json) {
+    let s = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let f = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=false) {
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    (s, f)
+  }
+
+  let (s0, _) = read_both()
+  assert_opt_eq(j_opt_int(s0, "wait"), Some(1))
+  // Answered here and taken (sent_in 5 over the card's 4): settled.
+  memo.outbox_resolved("ws-1/st-1", 41, 5)
+  let (s1, _) = read_both()
+  assert_opt_eq(j_opt_int(s1, "wait"), None)
+  // The projection let go of (a language changed): still settled.
+  memo.clear_projection()
+  let (s2, _) = read_both()
+  assert_opt_eq(j_opt_int(s2, "wait"), None)
+  // Read in another language: the memo makes its rows again, keeping sent_in.
+  let en = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="en", memo=Some(memo), summary=true) {
+    sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  assert_opt_eq(j_opt_int(en, "wait"), None)
+  // Its authorization to be confirmed again (PendingAuthConfirm): its marks go, sent_in stays.
+  memo.forget_workspace("ws-1", [], keep_sent_in=true)
+  let (s3, _) = read_both()
+  assert_opt_eq(j_opt_int(s3, "wait"), None)
+  // The workspace let go of (access lost): sent_in goes with it, and the card asks again.
+  memo.forget_workspace("ws-1", [])
+  let (s4, f4) = read_both()
+  assert_opt_eq(j_opt_int(s4, "wait"), Some(1))
+  assert_eq(j_arr(f4, "items").length(), 1)
+}
+
+test "workspaceMarks the last active message discarded across a failed outbox read lights its card again once read" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct-discard-err") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  fake.workspaces.push(("ws-1", "{\"id\":\"ws-1\",\"name\":\"W1\"}"))
+  fake.stations.push(("ws-1/st-1", "overview", "{\"id\":\"st-1\",\"name\":\"S1\"}"))
+  let now = 1795460000000L
+  let mk_card = fn(seq : Int) -> FakeChatEntry {
+    let card = base_codec::json_obj([
+      ("type", base_codec::json_str("options")),
+      ("assignee", base_codec::json_str("alice@example.com")),
+      ("options", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("Ship"))])])),
+    ])
+    let raw = base_codec::json_obj([
+      ("id", base_codec::json_str("c-reply")),
+      ("session", base_codec::json_str("c-reply")),
+      ("thread", base_codec::json_int(41)),
+      ("title", base_codec::json_str("Release")),
+      ("mine", base_codec::json_bool(true)),
+      ("unread", base_codec::json_bool(false)),
+      ("lastActiveAt", base_codec::json_int64(now)),
+      ("agents", base_codec::json_arr([])),
+      ("card", base_codec::json_obj([("seq", base_codec::json_int(seq)), ("card", card)])),
+    ])
+    FakeChatEntry::{
+      station: "ws-1/st-1",
+      archived: 0,
+      id: "c-reply",
+      ord: 1.0,
+      thread: Some(41),
+      session: Some("c-reply"),
+      pinned_at: None,
+      last_active: now,
+      unread: Some(0),
+      mine: 1,
+      hidden: 0,
+      led: 0,
+      watched: 0,
+      json: base_codec::json_stringify(raw),
+    }
+  }
+  fake.chats.push(mk_card(4))
+  let memo = MarksMemo::new()
+  let read_both = fn() -> (base_codec::Json, base_codec::Json) {
+    let s = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let f = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=false) {
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    (s, f)
+  }
+
+  let (s0, _) = read_both()
+  assert_opt_eq(j_opt_int(s0, "wait"), Some(1))
+  let g0 = db.table_generation("outbox")
+  fake.outbox.set("ws-1/st-1:41", "[{\"id\":\"ob-41\",\"text\":\"Ship\",\"state\":\"queued\"}]")
+  let _ = db.run("UPDATE outbox SET json = json")
+  memo.outbox_changed("ws-1/st-1", 41, g0, db.table_generation("outbox"))
+  let (s1, _) = read_both()
+  assert_opt_eq(j_opt_int(s1, "wait"), None)
+  // Discarded (no sent_in: never taken), and the incremental read of it fails.
+  let g1 = db.table_generation("outbox")
+  fake.outbox.remove("ws-1/st-1:41")
+  let _ = db.run("DELETE FROM outbox WHERE station = 'ws-1/st-1' AND thread = 41")
+  memo.outbox_changed("ws-1/st-1", 41, g1, db.table_generation("outbox"))
+  fake.fail_outbox_one.set("ws-1/st-1:41", true)
+  match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
+    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(_) => panic("expected the injected outbox read error")
+  }
+  fake.fail_outbox_one.remove("ws-1/st-1:41")
+  let (s2, f2) = read_both()
+  assert_opt_eq(j_opt_int(s2, "wait"), Some(1))
+  assert_opt_eq(j_opt_int(s2, "itemCount"), Some(1))
+  assert_eq(j_arr(f2, "items").length(), 1)
+}
+
+///|
+/// Summary rows made again as one marked chat unrelated to them moves, with `held` archives of `held` other chats on
+/// the same station.
+fn measure_overlay_rows_touched(held : Int) -> (Int, Int) {
+  let (fake, db) = make_marked_chats_db(held + 1)
+  for i in 0..<held {
+    let id = "c-" + i.to_string()
+    fake.changing.push(("ws-main/st-1", i + 1, "{\"opId\":" + (i + 1).to_string() + ",\"kind\":\"archive\",\"station\":\"ws-main/st-1\",\"chat\":\"" + id + "\",\"archived\":true,\"held\":true}"))
+  }
+  let memo = MarksMemo::new()
+  let read = fn() -> base_codec::Json {
+    match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
+      sql::SqlResult::Ok(v) => base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null)
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let _ = read()
+  let t0 = memo.summary_rows_touched
+  // The one chat no archive names (its index `held`) is read once more, marked as it was.
+  let last = held
+  fake.chats[last] = FakeChatEntry::{ ..fake.chats[last], last_active: fake.chats[last].last_active + 1L }
+  memo.changed("ws-main/st-1", ["c-" + last.to_string()])
+  let w = read()
+  assert_opt_eq(j_opt_int(w, "itemCount"), Some(1))
+  (memo.summary_rows_touched - t0, held)
+}
+
+///|
+test "workspaceMarks summary: an unrelated marked row moving makes no held archive's row again (20 vs 200)" {
+  let a = measure_overlay_rows_touched(20)
+  let b = measure_overlay_rows_touched(200)
+  assert_eq(a.0, b.0)
+  assert_eq(a.0, 0)
+}
+
 ///|
 fn count_ran_stmt(ran : Array[String], start : Int, target : String) -> Int {
   let mut n = 0
@@ -1114,7 +1315,7 @@ fn count_ran_stmt(ran : Array[String], start : Int, target : String) -> Int {
 }
 
 ///|
-fn measure_incremental_outbox_ops(failed_count : Int) -> (Int, Int, Int, Int, Int, Int) {
+fn measure_incremental_outbox_ops(failed_count : Int) -> (Int, Int, Int, Int, Int, Int, Int, Int) {
   let fake = ViewsFakeDb::new()
   let db = match sql::Sql::open(fake.shell, "acct-inc-outbox") {
     sql::SqlResult::Ok(d) => d
@@ -1210,6 +1411,32 @@ fn measure_incremental_outbox_ops(failed_count : Int) -> (Int, Int, Int, Int, In
   let b_one = count_ran_stmt(fake.ran, r_b0, store::sql_outbox_one())
   // Note: st-b cold-builds its own 1-thread cache (touched=1), while st-a is untouched (0).
   let b_touched = memo.summary_unsent_touched - t_b0
+  // 1b/1c. The same message failing, then withdrawn (`discard`): one outbox row read each, nothing read whole.
+  let b_step = fn(json : Option[String]) -> Int {
+    let r0 = fake.ran.length()
+    let t0 = memo.summary_unsent_touched
+    let g0 = db.table_generation("outbox")
+    match json {
+      Some(j) => {
+        fake.outbox.set("ws-1/st-b:5001", j)
+        let _ = db.run("UPDATE outbox SET json = json")
+      }
+      None => {
+        fake.outbox.remove("ws-1/st-b:5001")
+        let _ = db.run("DELETE FROM outbox WHERE station = 'ws-1/st-b' AND thread = 5001")
+      }
+    }
+    memo.outbox_changed("ws-1/st-b", 5001, g0, db.table_generation("outbox"))
+    let _ = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    assert_eq(count_ran_stmt(fake.ran, r0, store::sql_outbox_all()), 0)
+    assert_eq(count_ran_stmt(fake.ran, r0, store::sql_outbox_one()), 1)
+    memo.summary_unsent_touched - t0
+  }
+  let b_fail_touched = b_step(Some("[{\"id\":\"ob-b1\",\"text\":\"hi\",\"state\":\"failed\"}]"))
+  let b_discard_touched = b_step(None)
 
   // 2. Station A (same station with 20 vs 200 failed threads) enqueue on thread 5002 via outbox_changed:
   //    Expect 0 sql_outbox_all, 1 sql_outbox_one, and summary_unsent_touched == 1 (ZERO full-set scan!).
@@ -1239,7 +1466,7 @@ fn measure_incremental_outbox_ops(failed_count : Int) -> (Int, Int, Int, Int, In
   let ws_raw = base_codec::json_get(base_codec::json_get(v_raw, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
   assert_opt_eq(j_opt_int(ws_raw, "alert"), Some(failed_count + 1))
 
-  (b_all, b_one, b_touched, a_all, a_one, a_touched)
+  (b_all, b_one, b_touched, a_all, a_one, a_touched, b_fail_touched, b_discard_touched)
 }
 
 ///|
@@ -1260,4 +1487,10 @@ test "workspaceMarks incremental per-thread outbox cache is O(1) across 20 vs 20
   assert_eq(y.4, 1)
   assert_eq(x.5, 1)
   assert_eq(y.5, 1)
+  // The other station's message failing and then withdrawn: as much work at 20 as at 200 failed threads.
+  assert_eq(x.6, y.6)
+  assert_eq(x.7, y.7)
+  if !(x.6 <= 1 && x.7 <= 1) {
+    panic("fail/discard touched more than their thread: " + x.6.to_string() + "/" + x.7.to_string())
+  }
 }

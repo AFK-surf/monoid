@@ -361,11 +361,10 @@ test "multi-account B8b: workspaceMarks summary keeps peer shadow in summary mod
   put_company_chat("c-co-2", 2, "Second company chat", true)
   cs.core.refresh_topic_out("workspaceMarks")
   sl_must(emitted("{\"id\":251,") >= 1 && emitted("{\"id\":252,") >= 1, "both subs receive summary-field update: " + emitted_text())
-  let mut sum_frame_2 = ""
-  for line in emitted_text().split("\n") {
-    if line.starts_with("{\"id\":251,") { sum_frame_2 = line }
-  }
-  sl_must(sum_frame_2.contains("\"itemCount\"") && sum_frame_2.contains("2"), "company summary delta updated itemCount=2: " + sum_frame_2)
+  // (sub 251 got no frame in step 3: its view is still step 1's, which this step's delta applies over)
+  let v_sum_2 = emitted_view(251L, previous=v_sum)
+  let wc_mark_2 = base_codec::json_get(base_codec::json_get(v_sum_2, "workspaces").unwrap_or(base_codec::Json::Null), SL_WC).unwrap_or(base_codec::Json::Null)
+  sl_must(item_count_of(wc_mark_2) == 2, "company summary delta updated itemCount=2: " + base_codec::json_stringify(wc_mark_2) + " frames: " + emitted_text())
 
   // 5. Primary unsubscribes full {}: peer shadow downgrades back to summary: true; unsubscribing summary releases it.
   send(h, sess, "{\"id\":252,\"unsubscribe\":true}")

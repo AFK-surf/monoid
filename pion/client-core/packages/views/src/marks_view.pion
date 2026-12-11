@@ -313,75 +313,7 @@ fn build_station_mark_summary(
     st.dirty_threads.clear()
     memo.empty_active_outbox
   }
-  let fg_set : Map[String, Bool] = Map::new()
-  let affected : Map[String, MarkedRow] = Map::new()
-  for fk in st_fg {
-    fg_set.set(fk, true)
-    match st.by_failure.get(fk) {
-      Some(xs) => {
-        for row in xs {
-          match row.thread {
-            Some(th) if ob_threads.contains(th) => ()
-            _ => affected.set(row.id, row)
-          }
-        }
-      }
-      None => ()
-    }
-  }
-  if changing.fp.length() > 0 {
-    for k in changing.by_id.keys() {
-      match st.rows.get(k) {
-        Some(row) => match row.thread {
-          Some(th) if ob_threads.contains(th) => ()
-          _ => affected.set(row.id, row)
-        }
-        None => ()
-      }
-      match st.by_session.get(k) {
-        Some(xs) => {
-          for row in xs {
-            match row.thread {
-              Some(th) if ob_threads.contains(th) => ()
-              _ => affected.set(row.id, row)
-            }
-          }
-        }
-        None => ()
-      }
-    }
-    for th in changing.by_thread.keys() {
-      match st.by_thread.get(th) {
-        Some(xs) => {
-          for row in xs {
-            match row.thread {
-              Some(rth) if ob_threads.contains(rth) => ()
-              _ => affected.set(row.id, row)
-            }
-          }
-        }
-        None => ()
-      }
-    }
-  }
-  for id in affected.keys() {
-    match affected.get(id) {
-      None => ()
-      Some(row) => {
-        memo.summary_rows_touched += 1
-        let _ = row_contrib(c, row, false, false, false, false, -1)
-        if changing.being_archived(row.id, row.session, row.change_thread) {
-          continue
-        }
-        let settled = changing.card_settled(row.id, row.session, row.change_thread, row.decision_seq)
-        let is_fg = match row.failure {
-          Some(fk) => fg_set.contains(fk)
-          None => false
-        }
-        let _ = row_contrib(c, row, false, false, settled, is_fg, 1)
-      }
-    }
-  }
+  c.add_scaled(memo.overlay_summary_delta(st, st_fg, changing, ob_threads), 1)
   let (item_count, item_tone) = marks_item_summary(c, bk)
   MarksStationSlice::{
     station_rev: st.rev,

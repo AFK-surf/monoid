@@ -92,6 +92,8 @@ struct ViewsFakeDb {
   /// (`chat_marked`) though active.
   quiet : Map[String, Bool]
   fail_by_thread : Map[String, Bool]
+  /// `sql_outbox_one` reads that fail, by `station + ":" + thread`.
+  fail_outbox_one : Map[String, Bool]
   ran : Array[String]
 }
 
@@ -124,6 +126,7 @@ fn ViewsFakeDb::new() -> ViewsFakeDb {
     account_docs: Map::new(),
     quiet: Map::new(),
     fail_by_thread: Map::new(),
+    fail_outbox_one: Map::new(),
     ran: [],
   }
   holder.push(db)
@@ -651,6 +654,9 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
   } else if stmt == store::sql_outbox_one() {
     let st = vt_param_str(p, 0)
     let th = vt_param_int(p, 1)
+    if self.fail_outbox_one.contains(st + ":" + th.to_string()) {
+      return shell::AskResult::Err(shell::ShellError::{ message: "injected transient sql error" })
+    }
     match self.outbox.get(st + ":" + th.to_string()) {
       Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_int(th), base_codec::json_str(j)]))
       None => ()
