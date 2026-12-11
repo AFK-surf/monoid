@@ -4,6 +4,7 @@
 // its home made absolute and what parse_config derives added: name, runtimes, models, backgroundOnMessage.
 import { isAbsolute, join } from "node:path";
 import { afreshThreshold } from "../../../client/core-ts/src/cache-policy.ts";
+import { claudeVersionKey } from "../../../client/core-ts/src/shapes/model-key.ts";
 import { contextDefaultOf } from "./context-cap.ts";
 import { agyBaseModel } from "../agents/agy.ts";
 import { devinFusionBase, splitDevinFusion } from "../agents/devin.ts";
@@ -486,8 +487,11 @@ export function spelling(profile: Profile, model: string): string | null {
     const variants = concreteModelKeys(profile.runtimes, model);
     if (!modelDisabled(profile, model) && profile.models.some((m) => variants.includes(concreteModelKey(m)))) return model.trim();
     if (exact.includes("/")) return null;
-    // Resolve an unqualified name only when exactly one approved ID has that literal name.
-    const aliases = profile.models.filter((m) => concreteModelKey(m).split("/").at(-1) === exact && !modelDisabled(profile, m));
+    // Provider-free spelling may normalize Claude's version dots. Keep any other qualifier intact.
+    const bare = claudeVersionKey(exact);
+    const aliases = profile.models.filter((m) =>
+      claudeVersionKey(concreteModelKey(m).split("/").at(-1)!) === bare && !modelDisabled(profile, m),
+    );
     return aliases.length === 1 ? aliases[0]! : null;
   }
   if (modelDisabled(profile, model)) return null;

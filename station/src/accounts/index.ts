@@ -1007,7 +1007,7 @@ export class Accounts {
       let model = typeof givenModel === "string" ? givenModel.trim() : givenModel !== undefined ? undefined : typeof existing?.model === "string" ? existing.model : undefined;
       if (model === "") model = undefined;
       const catalog = this.checks.get(id)?.models ?? [];
-      const policy = profileModelPolicyPatch(existing, get, catalog);
+      const policy = profileModelPolicyPatch(existing, get, catalog, this.allowedModels(id) ?? catalog);
       const { models, disabledModels, allowedModels } = profileModelPatch(policy.base, get, policy.mode);
       if (borrowed(existing)) throw new Refusal(409, "The shared profile changed. Retry the edit");
       const givenFast = get("fast");
@@ -4196,7 +4196,7 @@ function profileModelList(value: unknown, field: string): string[] {
 }
 
 /// Snapshot against the current catalog under the same config lock as the edit.
-function profileModelPolicyPatch(existing: Json | undefined, get: (field: string) => unknown, listed: readonly string[]) {
+function profileModelPolicyPatch(existing: Json | undefined, get: (field: string) => unknown, listed: readonly string[], offered: readonly string[]) {
   const current: ModelPolicy = existing?.modelPolicy === "allowlist" ? "allowlist" : "blocklist";
   const asked = get("modelPolicy");
   const expected = get("expectedPolicy");
@@ -4221,12 +4221,12 @@ function profileModelPolicyPatch(existing: Json | undefined, get: (field: string
   if (mode === current) return { mode, base: existing };
   const raw = existing ?? {};
   const catalog = new Map<string, string>();
-  for (const m of [...(Array.isArray(raw.models) ? raw.models : []), ...listed]) {
+  for (const m of [...(Array.isArray(raw.models) ? raw.models : []), ...offered]) {
     if (typeof m !== "string" || m.trim() === "") continue;
     const key = concreteModelKey(m);
     if (!catalog.has(key)) catalog.set(key, m.trim());
   }
-  const profile = hubConfig({ profiles: [raw] }, "", () => listed).profiles[0]!;
+  const profile = hubConfig({ profiles: [raw] }, "", () => listed, () => offered).profiles[0]!;
   const snapshot = [...catalog.values()];
   if (mode === "allowlist") {
     const allowedModels = profileModelList(snapshot.filter((m) => !modelDisabled(profile, m)), "allowedModels");

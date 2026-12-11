@@ -345,10 +345,10 @@ fn ClientCore::profile_models_shown(self : ClientCore, station : String, p : bas
     Some(items) => items
     None => return p
   }
-  let mut authoritative = present::cj_text(p, "modelPolicy") == Some("allowlist")
+  let mut authoritative = false
   let saving : Array[base_codec::Json] = []
   for patch in patches {
-    if present::cj_get(patch, "modelPolicy").is_some() || present::cj_text(patch, "expectedPolicy") == Some("allowlist") {
+    if present::cj_get(patch, "modelPolicy").is_some() {
       authoritative = true
     }
     for field in ["addModels", "removeModels", "disableModels", "enableModels"] {
@@ -356,6 +356,7 @@ fn ClientCore::profile_models_shown(self : ClientCore, station : String, p : bas
     }
   }
   if authoritative { return present::cj_with(p, "modelsSaving", base_codec::json_arr(saving)) }
+  let key_of = if present::cj_text(p, "modelPolicy") == Some("allowlist") { present::exact_model_key } else { present::model_key }
   let mut state = p
   let mut models : Option[base_codec::Json] = None
   let mut disabled : Option[base_codec::Json] = None
@@ -427,12 +428,12 @@ fn ClientCore::profile_models_shown(self : ClientCore, station : String, p : bas
         let mut kept = false
         for n in next_named {
           match n {
-            base_codec::Json::Str(t) => if present::model_key(t) == present::model_key(s) { kept = true }
+            base_codec::Json::Str(t) => if key_of(t) == key_of(s) { kept = true }
             _ => ()
           }
         }
         if !kept {
-          removed.push(present::model_key(s))
+          removed.push(key_of(s))
         }
       }
       _ => ()
@@ -440,7 +441,7 @@ fn ClientCore::profile_models_shown(self : ClientCore, station : String, p : bas
   }
   for m in was_disabled {
     match m {
-      base_codec::Json::Str(s) => if !pm_in(removed, present::model_key(s)) { pool.push(m) }
+      base_codec::Json::Str(s) => if !pm_in(removed, key_of(s)) { pool.push(m) }
       _ => pool.push(m)
     }
   }
@@ -450,7 +451,7 @@ fn ClientCore::profile_models_shown(self : ClientCore, station : String, p : bas
   let off : Array[String] = []
   for m in next_disabled {
     match m {
-      base_codec::Json::Str(s) => off.push(present::model_key(s))
+      base_codec::Json::Str(s) => off.push(key_of(s))
       _ => ()
     }
   }
@@ -459,7 +460,7 @@ fn ClientCore::profile_models_shown(self : ClientCore, station : String, p : bas
   for m in pool {
     match m {
       base_codec::Json::Str(s) => {
-        let k = present::model_key(s)
+        let k = key_of(s)
         if pm_in(seen, k) || pm_in(off, k) {
           continue
         }

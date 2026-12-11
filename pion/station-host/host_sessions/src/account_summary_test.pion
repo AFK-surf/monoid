@@ -544,3 +544,13 @@ test "model allowlists with no effective models are absent from scheduling" {
   let _ = db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(owner.data)
 }
+
+test "model allowlists preserve approved discovery IDs in the world without a live check" {
+  let cfg = sched_j("{\"profiles\":[" +
+    "{\"id\":\"off\",\"runtime\":\"claude\",\"home\":\"homes/api\",\"modelPolicy\":\"allowlist\",\"allowedModels\":[]}," +
+    "{\"id\":\"on\",\"runtime\":\"claude\",\"home\":\"homes/api\",\"modelPolicy\":\"allowlist\",\"allowedModels\":[\"openai/gpt-oss-120b\"]}]}")
+  let input = sched_world_input([], cfg, "station-a", "w1", Some("w1"))
+  let accounts = values(prop(input, "accounts"))
+  sched_must(accounts.length() == 1 && field(accounts[0], "id") == "on", "only the non-empty allowlist is projected")
+  sched_must(string_items(prop(accounts[0], "models")) == ["openai/gpt-oss-120b"], "only the approved concrete ID is projected")
+}

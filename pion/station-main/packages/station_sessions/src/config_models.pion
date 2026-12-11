@@ -56,6 +56,25 @@ fn join_with_dash(parts : Array[String], count : Int) -> String {
   sb.to_string()
 }
 
+/// The two spellings of a Claude version, without changing any other part of the ID.
+pub fn claude_version_key(m : String) -> String {
+  if !m.starts_with("claude-") { return m }
+  let sb = StringBuilder::new()
+  for i in 0..<m.length() {
+    let c = m.code_unit_at(i)
+    if c == 46 && i > 0 && i + 1 < m.length() {
+      let prev = m.code_unit_at(i - 1)
+      let next = m.code_unit_at(i + 1)
+      if prev >= 48 && prev <= 57 && next >= 48 && next <= 57 {
+        sb.write_string("-")
+        continue
+      }
+    }
+    sb.write_string(m.slice(i, i + 1))
+  }
+  sb.to_string()
+}
+
 /// Normalizes a model spelling 1:1 with `client/core-ts/src/shapes/model.ts:23` `key`:
 /// lowercases, splits `[context]`, strips provider prefix (`/`), strips `@` suffix,
 /// strips leading `<alpha>.` region prefixes, converts `claude-*` version dots (`5.5` -> `5-5`),
@@ -106,22 +125,7 @@ pub fn model_key(id : String) -> String {
     }
     m = rest
   }
-  if m.starts_with("claude-") {
-    let sb = StringBuilder::new()
-    for i in 0..<m.length() {
-      let c = m.code_unit_at(i)
-      if c == 46 && i > 0 && i + 1 < m.length() {
-        let prev = m.code_unit_at(i - 1)
-        let next = m.code_unit_at(i + 1)
-        if prev >= 48 && prev <= 57 && next >= 48 && next <= 57 {
-          sb.write_string("-")
-          continue
-        }
-      }
-      sb.write_string(m.slice(i, i + 1))
-    }
-    m = sb.to_string()
-  }
+  m = claude_version_key(m)
   let mut last_v = -1
   for i in 0..<(m.length() - 1) {
     if m.code_unit_at(i) == 45 && m.code_unit_at(i + 1) == 118 {

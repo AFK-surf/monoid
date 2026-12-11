@@ -24,6 +24,7 @@ fn concrete_keys(p : Profile, runtime : String, model : String) -> Array[String]
 
 pub fn allowlist_spelling(p : Profile, model : String) -> Option[String] {
   let exact = station_sessions::concrete_model_key(model)
+  let bare = if exact.contains("/") { None } else { Some(station_sessions::claude_version_key(exact)) }
   let variants = concrete_keys(p, "", model)
   let accepts = !profile_model_disabled_for(p, "", model)
   let mut alias : Option[String] = None
@@ -32,9 +33,9 @@ pub fn allowlist_spelling(p : Profile, model : String) -> Option[String] {
     let key = station_sessions::concrete_model_key(m)
     if accepts && key == exact { return Some(m) }
     if accepts && variants.contains(key) { return Some(js_json::trim_js(model)) }
-    if !exact.contains("/") {
+    if bare is Some(wanted) {
       let parts = key.split("/")
-      if parts[parts.length() - 1] == exact && !profile_model_disabled_for(p, "", m) {
+      if station_sessions::claude_version_key(parts[parts.length() - 1]) == wanted && !profile_model_disabled_for(p, "", m) {
         if alias is Some(_) { ambiguous = true }
         alias = Some(m)
       }

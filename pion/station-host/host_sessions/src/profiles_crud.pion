@@ -136,7 +136,7 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
     id,
     ask,
     overview,
-    catalog=station_sessions::check_listed_models(stored_check_json(db, id)),
+    catalog=station_sessions::check_allowed_models(stored_check_json(db, id)),
     on_agy_fast_reset_changed=Some(fn() -> Unit {
       match db.all("SELECT key FROM sessions WHERE profile=?1 AND runtime='agy' AND archived_at IS NULL", [base_codec::json_str(id)]) {
         Ok(rows) => {

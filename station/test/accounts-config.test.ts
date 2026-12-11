@@ -325,6 +325,18 @@ test("allowlist policy separates providers, dates and explicit runtime variants"
   assert.equal(empty.model, undefined);
 });
 
+test("allowlist failover accepts only a unique approved Claude version alias", () => {
+  const own = "anthropic/claude-opus-5.5";
+  const other = "other/claude-opus-5-5";
+  const base = { id: "router", runtime: "claude", models: [own, other], modelPolicy: "allowlist" };
+  const one = hubConfig({ profiles: [{ ...base, allowedModels: [own] }] }, "/data").profiles[0]!;
+  assert.equal(spelling(one, "claude-opus-5-5"), own);
+  assert.equal(spelling(one, other), null);
+  assert.equal(spelling(one, "claude-opus-5-5-20261210"), null);
+  const two = hubConfig({ profiles: [{ ...base, allowedModels: [own, other] }] }, "/data").profiles[0]!;
+  assert.equal(spelling(two, "claude-opus-5-5"), null);
+});
+
 test("disabledModels filters enabled models per profile without affecting sibling profiles", () => {
   const raw = {
     profiles: [

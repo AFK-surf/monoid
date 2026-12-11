@@ -5,6 +5,7 @@ import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "station_jobs"
+import "station_sessions"
 import "station_sys"
 
 // Top-level parity tests for `station/test/accounts-routes.test.ts`:
@@ -464,4 +465,14 @@ test "parity(accounts-routes): model deltas keep 334 entries, reject overflow an
   if !(prop(raw(), "modelPolicy") is Null) || !(prop(raw(), "allowedModels") is Null) { panic("allowlist fields are cleared") }
   let _ = db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "allowlist policy snapshots the selections of discovered Devin Fusion pairs" {
+  let cfg = sched_j("{\"id\":\"p1\",\"runtime\":\"devin\",\"access\":{\"kind\":\"subscription\"},\"disabledModels\":[\"fusion-claude-opus-5-5-sidekick-gpt-6-sol\"]}")
+  let check = sched_j("{\"models\":[\"claude-opus-5-5\"],\"fusion\":{\"leads\":{\"claude-opus-5-5\":[0,1]},\"sides\":[\"gpt-6-sol\",\"gpt-6-astra\"]}}")
+  let catalog = station_sessions::check_allowed_models(check)
+  let snap = match profile_model_policy_base(cfg, catalog, "allowlist") { Ok(p) => p; Err(e) => panic(e) }
+  if string_items(prop(snap, "allowedModels")) != ["claude-opus-5-5", "fusion-claude-opus-5-5-sidekick-gpt-6-astra"] {
+    panic("the checked pair that was off must stay off")
+  }
 }

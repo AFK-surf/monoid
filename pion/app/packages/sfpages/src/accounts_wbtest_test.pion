@@ -3413,6 +3413,7 @@ test "older station without profileDisabledModels disables model checkboxes and 
   t.tap_text("可用模型")
   t.run_for(motion::presence_in_ms)
   if !(t.find("更新此 station 后可按账号启用或禁用模型") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:4424: update-station note shown") }
+  if t.find(sf::t("web-pages.profiles.modelPolicyUpdate")) is Some(_) { panic("the old station shows only one upgrade note") }
   if !(t.query(.Button, label="全选") is Option::None) { panic("assertion failed at accounts_wbtest.mbt:4425: select-all hidden on older station") }
   if !(t.query(.Button, label="全不选") is Option::None) { panic("assertion failed at accounts_wbtest.mbt:4426: deselect-all hidden on older station") }
   if !(t.get(.Checkbox, label="启用 Sonnet 5").disabled) { panic("assertion failed at accounts_wbtest.mbt:4427: checkbox disabled on older station") }
@@ -4628,7 +4629,13 @@ test "available models panel: 只选最新 over a Claude subscription's fourteen
       if !(t.get(.Checkbox, label="启用 \{m}").check == Some(view::Check::On)) { panic("\{at}: \{m} on after newest-only") }
     }
     for m in ["Fable 5.1", "Fable 5", "Opus 5", "Opus 4.8", "Opus 4.7", "Opus 4.6", "Opus 4.5", "Sonnet 5", "Sonnet 4.6", "Haiku 4.5"] {
-      if !(t.get(.Checkbox, label="启用 \{m}").check == Some(view::Check::Off)) { panic("\{at}: \{m} off after newest-only") }
+      let label = "启用 \{m}"
+      if t.query(.Checkbox, label=label) is None {
+        // The policy header can move the last row below the viewport on a phone.
+        t.wheel(w / 2.0, 620.0, 160.0)
+        t.run_for(ui::move_most_ms)
+      }
+      if t.get(.Checkbox, label=label).check != Some(view::Check::Off) { panic("\{at}: \{m} off after newest-only") }
     }
     if !(t.get(.Button, label="只选最新").disabled) { panic("\{at}: newest-only enabled once only the newest are on") }
     if !(t.audit() == []) { panic("\{at}: audit") }
@@ -4801,8 +4808,13 @@ test "available models panel switches policy independently of bulk selection" {
     t.run_for(ui::move_most_ms)
     t.tap_text(sf::t("web-pages.profiles.modelPolicySelected"))
     t.run_for(ui::move_most_ms)
-    if t.rect_of("334 / 334") is None { panic("switching modes preserves all 334 selections") }
-    if t.rect_of(sf::t("web-pages.profiles.modelPolicySelectedHint")) is None { panic("the account shows the selected-only policy") }
+    let said = t.words_said()
+    let count = collections::opt_unwrap(collections::arr_search_by(said, fn(w) { w.0 == "334 / 334" }))
+    let text = sf::t("web-pages.profiles.modelPolicySelectedHint")
+    let hint = collections::opt_unwrap(collections::arr_search_by(said, fn(w) { w.0 == text }))
+    let count_x = said[count].1
+    let hint_x = said[hint].1
+    if (hint_x - count_x).abs() > 1.0 { panic("policy hint and count must align at \{width}: \{hint_x} vs \{count_x}") }
     t.tap_text(sf::t("web-pages.profiles.deselectAllModels"))
     t.run_for(ui::move_most_ms)
     if t.rect_of("0 / 334") is None { panic("the empty selection stays selected-only") }

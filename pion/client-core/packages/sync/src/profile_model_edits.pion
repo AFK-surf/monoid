@@ -62,7 +62,16 @@ fn pm_merge(earlier : base_codec::Json, later : base_codec::Json) -> base_codec:
     let (add, remove, replace, _) = axis
     let entries : Map[String, (String, String)] = Map::new()
     let order : Array[String] = []
+    let clear = fn(values : Array[base_codec::Json]) {
+      for value in values {
+        if value is base_codec::Json::Str(word) {
+          let key = key_of(word)
+          if entries.contains(key) { entries.set(key, ("", "")) }
+        }
+      }
+    }
     for patch in (if present::cj_get(later, replace).is_some() { [later] } else { [earlier, later] }) {
+      if exact && replace == "disabledModels" { clear(present::cj_arr(patch, "addModels")) }
       for field in (if replace == "disabledModels" && !exact { ["removeModels", add, remove] } else { [add, remove] }) {
         for value in present::cj_arr(patch, field) {
           if value is base_codec::Json::Str(word) {
@@ -72,6 +81,7 @@ fn pm_merge(earlier : base_codec::Json, later : base_codec::Json) -> base_codec:
           }
         }
       }
+      if exact && replace == "disabledModels" { clear(present::cj_arr(patch, "removeModels")) }
     }
     for field in [add, remove] {
       let items : Array[base_codec::Json] = []
@@ -86,14 +96,41 @@ fn pm_merge(earlier : base_codec::Json, later : base_codec::Json) -> base_codec:
 }
 
 fn pm_replacements(profile : base_codec::Json, patch : base_codec::Json) -> base_codec::Json {
+  let exact = present::cj_text(profile, "modelPolicy") == Some("allowlist")
+  let key_of = if exact { present::exact_model_key } else { present::model_key }
   let result : Array[(String, base_codec::Json)] = []
   for axis in PM_AXES {
     let (add, remove, replace, base) = axis
-    let additions = present::cj_arr(patch, add)
+    let additions = present::cj_arr(patch, add).copy()
     let removed : Map[String, Bool] = Map::new()
-    for field in (if replace == "disabledModels" { [remove, "removeModels"] } else { [remove] }) {
-      for item in present::cj_arr(patch, field) {
-        if item is base_codec::Json::Str(m) { removed.set(present::model_key(m), true) }
+    for item in present::cj_arr(patch, remove) {
+      if item is base_codec::Json::Str(m) { removed.set(key_of(m), true) }
+    }
+    if replace == "disabledModels" {
+      let manual : Map[String, Bool] = Map::new()
+      for item in present::cj_arr(patch, "removeModels") {
+        if item is base_codec::Json::Str(m) {
+          let key = key_of(m)
+          removed.set(key, true)
+          if exact { manual.set(key, true) }
+        }
+      }
+      if exact {
+        for item in present::cj_arr(patch, "addModels") {
+          if item is base_codec::Json::Str(m) { removed.set(key_of(m), true) }
+        }
+        for item in additions {
+          if item is base_codec::Json::Str(m) && !manual.contains(key_of(m)) { removed.remove(key_of(m)) }
+        }
+        // A removed manual entry that the provider still lists is now off.
+        if manual.length() > 0 {
+          for item in present::cj_arr(present::cj_at(profile, "check"), "models") {
+            if item is base_codec::Json::Str(m) && manual.contains(key_of(m)) {
+              removed.remove(key_of(m))
+              additions.push(item)
+            }
+          }
+        }
       }
     }
     let replacement = present::cj_get(patch, replace)
@@ -107,7 +144,7 @@ fn pm_replacements(profile : base_codec::Json, patch : base_codec::Json) -> base
     let seen : Map[String, Bool] = Map::new()
     for item in before {
       if item is base_codec::Json::Str(m) {
-        let key = present::model_key(m)
+        let key = key_of(m)
         if !removed.contains(key) {
           next.push(item)
           seen.set(key, true)
@@ -116,7 +153,7 @@ fn pm_replacements(profile : base_codec::Json, patch : base_codec::Json) -> base
     }
     for item in additions {
       if item is base_codec::Json::Str(m) {
-        let key = present::model_key(m)
+        let key = key_of(m)
         if !seen.contains(key) && !removed.contains(key) {
           next.push(item)
           seen.set(key, true)
