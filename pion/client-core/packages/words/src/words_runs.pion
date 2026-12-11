@@ -8,17 +8,24 @@
 import "base_codec"
 
 /// A run of what is written (`WordsRun`): its words, a link and what it is to, a reference, its marks.
-struct WRun {
-  mut text : String
-  link : Option[String]
-  ref_ : Bool
-  to : Option[base_codec::Json]
-  code : Bool
-  pre : Bool
-  b : Bool
-  i : Bool
-  s : Bool
-  mut li : Option[Array[Int]]
+pub struct WRun {
+  pub mut text : String
+  pub link : Option[String]
+  pub ref_ : Bool
+  pub to : Option[base_codec::Json]
+  pub code : Bool
+  pub pre : Bool
+  pub b : Bool
+  pub i : Bool
+  pub s : Bool
+  pub mut li : Option[Array[Int]]
+}
+
+pub fn wrun_to_json_str(r : WRun) -> Option[String] {
+  match r.to {
+    Some(t) => Some(base_codec::json_stringify(t))
+    None => None
+  }
 }
 
 fn wr_run(text : String) -> WRun {
@@ -71,10 +78,10 @@ fn wr_json(r : WRun) -> base_codec::Json {
 }
 
 /// How a stretch of the field is set (`WordsStyle`): where, and its marks in the order they were given.
-struct WStyle {
-  start : Int
-  mut end : Int
-  flags : Array[String]
+pub struct WStyle {
+  pub start : Int
+  pub mut end : Int
+  pub flags : Array[String]
 }
 
 fn wr_style(start : Int, end : Int, flags : Array[String]) -> WStyle {
@@ -148,7 +155,7 @@ fn wr_ref_link_at(u : Array[Int], s : Int, hi : Int) -> Option[WMatch] {
         return Some(wr_match(s, r2 + g + 1, s + 1, t, q, r2 + g))
       }
     }
-    if r >= hi || words_space(u[r]) {
+    if r >= hi || words_space(u[r]) || u[r] == 41 {
       return None
     }
     r += 1
@@ -844,7 +851,7 @@ fn wr_items_in(runs : Array[WRun]) -> Array[WRun] {
     }
     let last = out[out.length() - 1]
     if r.li.is_some() {
-      let at = utf16_len(last.text)
+      let at = words_utf16_len(last.text)
       match last.li {
         Some(xs) => xs.push(at)
         None => last.li = Some([at])
@@ -862,7 +869,19 @@ pub fn draft_words(u : Array[Int]) -> base_codec::Json {
   drawn_words(u, true)
 }
 
-fn drawn_words(u : Array[Int], draft : Bool) -> base_codec::Json {
+/// Typed runs of `text` (`marks`: whether `@[title]` composer marks are also recognized).
+pub fn words_runs_of(text : String, marks : Bool = false) -> Array[WRun] {
+  let (runs, _) = wr_read(words_units(text), marks)
+  runs
+}
+
+/// Typed field styles of `text`, normalized into disjoint ordered stretches.
+pub fn words_styles_of(text : String, marks : Bool = false) -> Array[WStyle] {
+  let (_, set) = wr_read(words_units(text), marks)
+  wr_normalize_styles(set)
+}
+
+pub fn drawn_words(u : Array[Int], draft : Bool) -> base_codec::Json {
   let (runs, _) = wr_read(u, draft)
   let out : Array[base_codec::Json] = []
   for r in runs {
@@ -875,9 +894,7 @@ fn wr_flags_same(a : Array[String], b : Array[String], f : String) -> Bool {
   wr_has(a, f) == wr_has(b, f)
 }
 
-/// How the field what is being written is in sets it (`draftStyles`): stretches apart and in order.
-pub fn draft_styles(u : Array[Int]) -> base_codec::Json {
-  let (_, set) = wr_read(u, true)
+fn wr_normalize_styles(set : Array[WStyle]) -> Array[WStyle] {
   let out : Array[WStyle] = []
   if set.length() > 0 {
     let edges : Array[Int] = []
@@ -934,6 +951,13 @@ pub fn draft_styles(u : Array[Int]) -> base_codec::Json {
       out.push(wr_style(start, end, flags))
     }
   }
+  out
+}
+
+/// How the field what is being written is in sets it (`draftStyles`): stretches apart and in order.
+pub fn draft_styles(u : Array[Int]) -> base_codec::Json {
+  let (_, set) = wr_read(u, true)
+  let out = wr_normalize_styles(set)
   let js : Array[base_codec::Json] = []
   for s in out {
     let f : Array[(String, base_codec::Json)] = [("start", base_codec::json_int(s.start)), ("end", base_codec::json_int(s.end))]

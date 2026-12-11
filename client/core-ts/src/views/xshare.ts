@@ -16,6 +16,7 @@ import { arr as arrU, get as getU, isObject } from "../util.ts";
 import { ofAddress } from "../workspace.ts";
 import { noRoute } from "../notice-code.ts";
 import * as refs from "../refs.ts";
+import { chatLinkId, mentionLinksIn } from "../refLinks.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -300,17 +301,29 @@ function rowShare(row: J): { to: string[]; write: boolean } {
   return { to: arr(get(x, "to")).filter((w): w is string => typeof w === "string"), write: get(x, "write") === true };
 }
 
-/// The chats of other workspaces a text written on `station` refers to (its marks, refs.ts) that are not shared with
-/// its workspace yet: what sending it would share (`chat.xshareAdd`), with whether the viewer may.
-export function outsideRefs(inner: Inner, station: string, text: string): J[] {
+/// The chats of other workspaces a text written on `station` refers to (its links when `serialized`, else legacy marks)
+/// that are not shared with its workspace yet: what sending it would share (`chat.xshareAdd`), with whether the viewer may.
+export function outsideRefs(inner: Inner, station: string, text: string, serialized = false): J[] {
   const here = ofAddress(station);
   const all = places(inner);
   const out: J[] = [];
   const parsed: { l: string; station: string; id: string }[] = [];
-  for (const l of refs.marked(inner.data, station, text)) {
-    const chat = refs.linkedChat(l);
-    if (chat === null || ofAddress(chat.station) === here) continue;
-    parsed.push({ l, station: chat.station, id: chat.id });
+  const seen = new Set<string>();
+  const addTarget = (l: string, st: string, id: string) => {
+    if (ofAddress(st) === here) return;
+    const key = `${st}\u0001${id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    parsed.push({ l, station: st, id });
+  };
+  if (serialized) {
+    for (const { link, chat } of mentionLinksIn(text)) addTarget(link, chat.station, chat.id);
+  } else {
+    for (const l of refs.marked(inner.data, station, text)) {
+      const chat = chatLinkId(l) ?? refs.linkedChat(l);
+      if (chat === null) continue;
+      addTarget(l, chat.station, chat.id);
+    }
   }
   if (parsed.length === 0) return out;
   const rows = inner.data.chatFindByIds(
@@ -367,11 +380,18 @@ export function install(inner: Inner): void {
   };
   handlers.chatOutsideRefs = (_inner, call) => {
     const c = call as Of<"chatOutsideRefs">;
-    return Effect.sync(() => ({ chats: outsideRefs(inner, c.station, c.text) }));
+    return Effect.sync(() => ({ chats: outsideRefs(inner, c.station, c.text, c.serialized === true) }));
   };
   handlers.chatOutsideShare = (_inner, call, progress, at, ctx) => {
     const c = call as Of<"chatOutsideShare">;
-    const may = outsideRefs(inner, c.station, c.text).filter((o) => o.may === true);
+    if (c.draftKey && (c.draftId != null || c.contentRev != null)) {
+      try {
+        inner.composers.checkRevision(c.draftKey, c.draftId ?? null, c.contentRev ?? null);
+      } catch (e) {
+        return Effect.fail(e as CoreError);
+      }
+    }
+    const may = outsideRefs(inner, c.station, c.text, c.serialized === true).filter((o) => o.may === true);
     const add = handlers.chatXshareAdd!;
     return Effect.forEach(
       may,

@@ -1421,7 +1421,8 @@ export class AccountDb {
   keptMd(station: string, key: string): { used: number; json: string } | null { return this.#keptCache.keptMd(station, key); }
   keptMdMany(station: string, keys: readonly string[]): Map<string, { used: number; json: string }> { return this.#keptCache.keptMdMany(station, keys); }
   keepMd(station: string, of: string, key: string, json: string, at: number, replaces?: string): void { this.#keptCache.keepMd(station, of, key, json, at, replaces); }
-  flushMd(station: string, puts: readonly MdPut[], touches: readonly { key: string; at: number }[]): void { this.#keptCache.flushMd(station, puts, touches); }
+  flushMd(station: string, puts: readonly MdPut[], touches: readonly { key: string; at: number }[], allowEvict = true): boolean { return this.#keptCache.flushMd(station, puts, touches, allowEvict); }
+  mdEvicting(): boolean { return this.#keptCache.mdEvicting(); }
   transcriptsCounted(): boolean { return this.#keptCache.transcriptsCounted(); }
   transcriptsUsed(): number | null { return this.#keptCache.transcriptsUsed(); }
   transcriptBytes(station: string, session: string): number { return this.#keptCache.transcriptBytes(station, session); }

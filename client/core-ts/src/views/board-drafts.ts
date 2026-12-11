@@ -99,7 +99,7 @@ export class BoardDraftViews implements Owner {
     if (who === null) return { ok: { drafts: [] } };
     const drafts = liveDrafts(heldOf(this.#inner.data, ws).drafts)
       .filter((d) => d.owner === who.sub)
-      .map((d) => ({ id: d.id, title: d.title, station: d.station, stationName: d.stationName, ...(d.files.length > 0 ? { files: d.files.map((f) => ({ id: f.id, name: f.name })) } : {}) }));
+      .map((d) => ({ id: d.id, title: d.title, station: d.station, stationName: d.stationName, ...(d.encoding === 1 ? { encoding: 1 as const } : {}), ...(d.files.length > 0 ? { files: d.files.map((f) => ({ id: f.id, name: f.name })) } : {}) }));
     return { ok: { drafts } };
   }
 
@@ -283,7 +283,8 @@ export class BoardDraftViews implements Owner {
       let r: DraftRecord;
       try {
         // (a change more than what is kept of it: its first where none is)
-        r = draftOf({ id, owner: who.sub, rev: (was?.rev ?? 0) + 1, at: live?.at ?? now - i, updatedAt: now, title: get(g, "title"), station: get(g, "station"), stationName: get(g, "stationName") ?? "", files }) as DraftRecord;
+        const enc = get(g, "encoding");
+        r = draftOf({ id, owner: who.sub, rev: (was?.rev ?? 0) + 1, at: live?.at ?? now - i, updatedAt: now, title: get(g, "title"), station: get(g, "station"), stationName: get(g, "stationName") ?? "", files, ...(enc !== undefined && enc !== null ? { encoding: enc } : {}) }) as DraftRecord;
       } catch (e) {
         throw CoreError.invalid(t("core-misc.params.invalid", { error: `drafts: ${(e as Error).message}` }));
       }

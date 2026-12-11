@@ -92,7 +92,11 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing text" }))
   }
-  let text = self.expand_chat_refs(target_st, text)
+  let serialized = match base_codec::json_get(params, "serialized") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  let text = if serialized { text } else { self.expand_chat_refs(target_st, text) }
   // (its files still going up: the message waits for them, `core/calls.ts` `uploads`)
   let uploads = match views::uploads_param(params) {
     Ok(u) => self.uploads_now(u)
@@ -267,7 +271,11 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     Some(q) => q
     None => return Some(protocol::CoreEvent::Err(id, no_option))
   }
-  let option = self.expand_chat_refs(target_st, picked.shown_label)
+  let serialized = match base_codec::json_get(params, "serialized") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  let option = if serialized { picked.shown_label } else { self.expand_chat_refs(target_st, picked.shown_label) }
   let quotes_opt = Some(base_codec::json_arr([quote]))
   let ck = match proto_str(params, "idem") {
     Some(s) => s

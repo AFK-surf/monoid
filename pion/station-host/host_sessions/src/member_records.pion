@@ -85,11 +85,21 @@ fn member_draft(j : base_codec::Json, sub : String) -> Option[station_replica::D
     }
   }
   if files.length() > 20 || (title == "" && files.length() == 0) { return None }
-  let canonical = base_codec::json_stringify(base_codec::json_obj([
-    ("at",base_codec::json_int64(at)),("files",base_codec::json_arr(files)),("id",base_codec::json_str(id)),
-    ("owner",base_codec::json_str(sub)),("rev",base_codec::json_int(rev)),("station",base_codec::json_str(station)),
-    ("stationName",base_codec::json_str(station_name)),("title",base_codec::json_str(title)),("updatedAt",base_codec::json_int64(updated_at)),
-  ]))
+  let encoding = match prop(j,"encoding") {
+    Null => 0
+    v => match nonnegative_int(v,1L) { Some(x) if x == 1L => 1; _ => return None }
+  }
+  let fields : Array[(String,base_codec::Json)] = [("at",base_codec::json_int64(at))]
+  if encoding == 1 { fields.push(("encoding",base_codec::json_int(1))) }
+  fields.push(("files",base_codec::json_arr(files)))
+  fields.push(("id",base_codec::json_str(id)))
+  fields.push(("owner",base_codec::json_str(sub)))
+  fields.push(("rev",base_codec::json_int(rev)))
+  fields.push(("station",base_codec::json_str(station)))
+  fields.push(("stationName",base_codec::json_str(station_name)))
+  fields.push(("title",base_codec::json_str(title)))
+  fields.push(("updatedAt",base_codec::json_int64(updated_at)))
+  let canonical = base_codec::json_stringify(base_codec::json_obj(fields))
   Some(station_replica::DraftRecord::{id,owner:sub,rev,gone,at,updated_at,title,station,canonical_text:canonical})
 }
 

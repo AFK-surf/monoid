@@ -484,45 +484,46 @@ fn sh_walk_struct_ordered(v : base_codec::Json, fs : Array[(String, base_codec::
   let mut missing = false
   let mut p = 0
   for j in 0..<nf {
-    let f = fields[j]
-    if p < fs.length() && fs[p].0 == f.name {
+    if p < fs.length() && fs[p].0 == fields[j].name {
       let x = fs[p].1
-      match sh_walk(x, f.ty, tolerant) {
+      match sh_walk(x, fields[j].ty, tolerant) {
         Walked::Fits(y) => {
-          let left_out = f.skip_none && y is base_codec::Json::Null
+          let left_out = fields[j].skip_none && y is base_codec::Json::Null
           if out is None && (left_out || !physical_equal(y, x)) {
             let cap = if fs.length() + 4 < nf { fs.length() + 4 } else { nf }
             out = Some(sh_out_upto(fs, p, cap))
           }
           match out {
-            Some(o) => if !left_out { o.push((f.name, y)) }
+            Some(o) => if !left_out { o.push((fields[j].name, y)) }
             None => ()
           }
         }
         other =>
         match failed {
-          Some((first, _)) if first < f.name => ()
-          _ => failed = Some((f.name, other))
+          Some((first, _)) if first < fields[j].name => ()
+          _ => failed = Some((fields[j].name, other))
         }
       }
       p += 1
     } else {
-      // An absent optional field with no default needs no output entry.
-      if !all_default && !f.dflt && f.skip_none && f.ty is SchTy::Opt(_) { continue }
+      // (left out as it is: an option of no default; anything else absent puts a value in or refuses)
+      if !fields[j].dflt && !all_default && fields[j].skip_none && fields[j].ty is SchTy::Opt(_) {
+        continue
+      }
       if out is None {
         let cap = if fs.length() + 4 < nf { fs.length() + 4 } else { nf }
         out = Some(sh_out_upto(fs, p, cap))
       }
       match out {
         Some(o) =>
-        if f.dflt || all_default {
-          let value = sch_default(f.ty)
-          if !(f.skip_none && value is base_codec::Json::Null) {
-            o.push((f.name, value))
+        if fields[j].dflt || all_default {
+          let value = sch_default(fields[j].ty)
+          if !(fields[j].skip_none && value is base_codec::Json::Null) {
+            o.push((fields[j].name, value))
           }
         } else {
-          match f.ty {
-            SchTy::Opt(_) => if !f.skip_none { o.push((f.name, base_codec::Json::Null)) }
+          match fields[j].ty {
+            SchTy::Opt(_) => if !fields[j].skip_none { o.push((fields[j].name, base_codec::Json::Null)) }
             _ => missing = true
           }
         }

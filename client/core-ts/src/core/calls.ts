@@ -64,12 +64,12 @@ export type Call =
   | { kind: "widgetState"; op: ops.Request; key: string; path: string; state: unknown | undefined }
   | { kind: "chatXshare"; station: string; workspace: string | null; session: string; thread: number | null; to: string[]; write: boolean }
   | { kind: "stationJoin"; workspace: string; station: string; name: string | null; mode?: "full" | "tasks" }
-  | { kind: "chatSend"; station: string; thread: number; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown; client: string | null }
+  | { kind: "chatSend"; station: string; thread: number; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown; client: string | null; serialized?: boolean }
   | { kind: "chatCreate"; station: string; ask: Record<string, unknown>; key?: string }
   | { kind: "shareIn"; scope: string; source: string; title: string | null; target: { station: string; id?: string }; key: string | null }
-  | { kind: "chatSendTo"; station: string; session: string; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown; client: string | null }
-  | { kind: "decisionAnswer"; station: string; thread: number; seq: number; option: string }
-  | { kind: "decisionReply"; station: string; thread: number; seq: number; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown }
+  | { kind: "chatSendTo"; station: string; session: string; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown; client: string | null; serialized?: boolean }
+  | { kind: "decisionAnswer"; station: string; thread: number; seq: number; option: string; serialized?: boolean }
+  | { kind: "decisionReply"; station: string; thread: number; seq: number; text: string; attachments: unknown; uploads?: { id: string; name: string; size: number; width?: number; height?: number }[]; quotes: unknown; serialized?: boolean }
   | { kind: "decisionDismiss"; op: ops.Request; station: string; thread: number; seq: number }
   /// A chat's side-panel tabs changed (chat-tabs.ts): by the key they are kept under, the tab.
   | { kind: "chatTabs"; chat: string; action: "open" | "close" | "closeOthers" | "closeRight" | "move" | "reopen" | "front" | "clear" | "replace"; tab: string | null; auto: boolean; was?: string; to?: number }
@@ -165,8 +165,8 @@ export type Call =
   | { kind: "draftGet"; station: string; chat: string }
   | { kind: "composer"; key: string; act: ComposerAct }
   | { kind: "chatRef"; station: string; id: string; title: string; base: string | null; into: string | null }
-  | { kind: "chatOutsideRefs"; station: string; text: string }
-  | { kind: "chatOutsideShare"; station: string; text: string }
+  | { kind: "chatOutsideRefs"; station: string; text: string; serialized?: boolean }
+  | { kind: "chatOutsideShare"; station: string; text: string; serialized?: boolean; draftKey?: string | null; draftId?: string | null; contentRev?: number | null }
   | { kind: "chatXshareAdd"; station: string; id: string; workspace: string; prefer: string | null }
   /// A chat made public (views/publish.ts): what a snapshot would hold, one kept, one revoked.
   | { kind: "chatPublishPreview"; station: string; thread: number; turn: number | null }
@@ -812,8 +812,9 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       ["attachments", "value", "opt"],
       ["quotes", "value", "opt"],
       ["client", S, "opt"],
+      ["serialized", "bool", "opt"],
     ]);
-    return { kind: "chatSendTo", station: p.station as string, session: p.session as string, text: p.text as string, attachments: listOf("attachments"), ...uploadFields(), quotes: listOf("quotes"), client: p.client as string | null };
+    return { kind: "chatSendTo", station: p.station as string, session: p.session as string, text: p.text as string, attachments: listOf("attachments"), ...uploadFields(), quotes: listOf("quotes"), client: p.client as string | null, ...(p.serialized === true ? { serialized: true } : {}) };
   }
   if (bySession && (name === "chat.retry" || name === "chat.discard")) {
     const p = read(params, [
@@ -826,7 +827,8 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
   switch (name) {
     case "chat.send": {
       const p = send(params);
-      return { kind: "chatSend", station: p.station as string, thread: p.thread as number, text: p.text as string, attachments: listOf("attachments"), ...uploadFields(), quotes: listOf("quotes"), client: p.client as string | null };
+      const serialized = get(params, "serialized") === true;
+      return { kind: "chatSend", station: p.station as string, thread: p.thread as number, text: p.text as string, attachments: listOf("attachments"), ...uploadFields(), quotes: listOf("quotes"), client: p.client as string | null, ...(serialized ? { serialized: true } : {}) };
     }
     case "decision.answer": {
       const p = read(params, [
@@ -834,10 +836,11 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["thread", "u64", "req"],
         ["seq", "u64", "req"],
         ["option", S, "req"],
+        ["serialized", "bool", "opt"],
       ]);
       const option = (p.option as string).trim();
       if (option === "") throw CoreError.invalid(t("core-misc.params.empty_option"));
-      return { kind: "decisionAnswer", station: p.station as string, thread: p.thread as number, seq: p.seq as number, option };
+      return { kind: "decisionAnswer", station: p.station as string, thread: p.thread as number, seq: p.seq as number, option, ...(p.serialized === true ? { serialized: true } : {}) };
     }
     case "decision.reply": {
       const p = read(params, [
@@ -847,13 +850,14 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["text", S, "req"],
         ["attachments", "values", "default"],
         ["quotes", "values", "default"],
+        ["serialized", "bool", "opt"],
       ]);
       const text = (p.text as string).trim();
       const attachments = p.attachments as unknown[];
       const quotes = p.quotes as unknown[];
       const files = uploads();
       if (text === "" && attachments.length === 0 && files.length === 0 && quotes.length === 0) throw CoreError.invalid(t("core-misc.params.empty_reply"));
-      return { kind: "decisionReply", station: p.station as string, thread: p.thread as number, seq: p.seq as number, text, attachments, ...(files.length ? { uploads: files } : {}), quotes };
+      return { kind: "decisionReply", station: p.station as string, thread: p.thread as number, seq: p.seq as number, text, attachments, ...(files.length ? { uploads: files } : {}), quotes, ...(p.serialized === true ? { serialized: true } : {}) };
     }
     case "station.updateNotice": {
       const p = read(params, [
@@ -1185,15 +1189,28 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       const p = read(params, [
         ["station", S, "req"],
         ["text", S, "req"],
+        ["serialized", "bool", "opt"],
       ]);
-      return { kind: "chatOutsideRefs", station: p.station as string, text: p.text as string };
+      return { kind: "chatOutsideRefs", station: p.station as string, text: p.text as string, ...(p.serialized === true ? { serialized: true } : {}) };
     }
     case "chat.outsideShare": {
       const p = read(params, [
         ["station", S, "req"],
         ["text", S, "req"],
+        ["serialized", "bool", "opt"],
+        ["draftKey", S, "opt"],
+        ["draftId", S, "opt"],
+        ["contentRev", "u32", "opt"],
       ]);
-      return { kind: "chatOutsideShare", station: p.station as string, text: p.text as string };
+      return {
+        kind: "chatOutsideShare",
+        station: p.station as string,
+        text: p.text as string,
+        ...(p.serialized === true ? { serialized: true } : {}),
+        ...(p.draftKey !== null ? { draftKey: p.draftKey as string } : {}),
+        ...(p.draftId !== null ? { draftId: p.draftId as string } : {}),
+        ...(p.contentRev !== null ? { contentRev: p.contentRev as number } : {}),
+      };
     }
     case "chat.xshareAdd": {
       const p = read(params, [

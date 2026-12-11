@@ -69,6 +69,7 @@ pub struct BoardDraft {
   pub station : String
   pub station_name : String
   pub files : Array[BoardFile]
+  pub encoding : Int
 }
 
 ///|
@@ -334,12 +335,17 @@ fn board_drafts_kept(src : Source, ws : String) -> Array[BoardDraft] {
 
     collections::arr_filter(collections::arr_map(a, fn(d) -> BoardDraft {
       let one = Some(d)
+      let enc = match settings::field(one, "encoding") {
+        Some(codec::Json::Number(n, _)) if n >= 1.0 => 1
+        _ => 0
+      }
       BoardDraft::{
         id: settings::text(one, "id"),
         title: settings::text(one, "title"),
         station: settings::text(one, "station"),
         station_name: settings::text(one, "stationName"),
         files: collections::arr_map(settings::items(one, "files"), fn(f) { BoardFile::{ id: settings::text(Some(f), "id"), name: settings::text(Some(f), "name") } }),
+        encoding: enc,
       }
     }), fn(d) { d.id != "" && (d.title != "" || !d.files.is_empty()) })
 
@@ -367,6 +373,9 @@ fn board_drafts_put(
     let one : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(d.id)), ("title", codec::Json::String(d.title)), ("station", codec::Json::String(d.station)), ("stationName", codec::Json::String(d.station_name))])
     if !d.files.is_empty() {
       one.set("files", codec::Json::Array(collections::arr_map(d.files, fn(f) { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(f.id)), ("name", codec::Json::String(f.name))])) })))
+    }
+    if d.encoding >= 1 {
+      one.set("encoding", codec::Json::Number(1.0, Option::None))
     }
     codec::Json::Object(one)
   }))
@@ -525,7 +534,7 @@ pub fn board_draft_add(src : Source, ws : String, title : String, station : Stri
   let id = if id == "" { board_next_id() } else { id }
   // (newest first, as the board's chats are: where it was written, at 待派发's top)
   let was = signals::untracked(fn() { board_drafts_kept(src, ws) })
-  let added = BoardDraft::{ id: id, title: words, station: station, station_name: station_name, files: files }
+  let added = BoardDraft::{ id: id, title: words, station: station, station_name: station_name, files: files, encoding: 1 }
   board_drafts_put(src, ws, collections::arr_concat([added], was), changed=[added], on_saved?=on_saved, on_failed?=on_failed)
   Some(id)
 }
@@ -612,6 +621,9 @@ pub fn board_start(src : Source, ws : String, d : BoardDraft) -> Unit {
         Ok(_) => {
           board_draft_remove(src, ws, d.id, discard_files=false)
           let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(d.station)), ("session", codec::Json::String(key)), ("text", codec::Json::String(d.title)), ("attachments", codec::Json::Array(settings::items(taken, "attachments"))), ("quotes", codec::Json::Array(settings::items(taken, "quotes")))])
+          if d.encoding >= 1 {
+            p.set("serialized", codec::Json::True)
+          }
           let uploads = settings::items(taken, "uploads")
           if !uploads.is_empty() { p.set("uploads", codec::Json::Array(uploads)) }
           (src.call)("chat.send", codec::Json::Object(p), fn(sent) {
