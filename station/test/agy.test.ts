@@ -378,6 +378,23 @@ test("a conversation another home's CLI writes while it is copied is put in plac
   assert.deepEqual(readdirSync(conv), [`${id}.db`]);
 });
 
+test("a conversation whose brain is written as it is copied (an agent's background work in its scratch) is brought in and stays where it came from, with what was written last", async () => {
+  const station = mkdtempSync(join(data, "bring-brain-"));
+  const homes = join(station, "homes");
+  const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
+  const id = "conv-brain";
+  const note = (name: string) => join(cli(name), "brain", id, "scratch", "note.md");
+  mkdirSync(join(cli("P2"), "conversations"), { recursive: true });
+  writeFileSync(join(cli("P2"), "conversations", `${id}.db`), "theirs");
+  mkdirSync(dirname(note("P2")), { recursive: true });
+  writeFileSync(note("P2"), "before");
+  const written = async () => writeFileSync(note("P2"), "written while it was copied");
+  assert.equal(await agyBringIn(join(homes, "P1"), id, station, { brainCopied: written }), "P2");
+  assert.equal(readFileSync(join(cli("P1"), "conversations", `${id}.db`), "utf8"), "theirs", "brought in");
+  assert.ok(existsSync(join(cli("P2"), "conversations", `${id}.db`)), "not let go where it came from");
+  assert.equal(readFileSync(note("P2"), "utf8"), "written while it was copied", "what was written last is still there");
+});
+
 test("a conversation brought in keeps the links of its brain as they say: one relative to it still reads its file once the home it came from let it go", { skip: process.platform === "win32" && "links need privileges on Windows" }, async () => {
   const station = mkdtempSync(join(data, "bring-links-"));
   const homes = join(station, "homes");

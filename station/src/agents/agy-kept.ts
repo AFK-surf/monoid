@@ -90,8 +90,8 @@ export const AGY_BRAIN_WALK = { maxEntries: 20_000, maxDepth: 32 } as const;
 
 /// When anything of `kept` was last written: its database files, annotations, and every entry of its brain (a file
 /// written in place inside it changes no directory's time above it); null where none of it is there, `Infinity` where its
-/// brain could not be looked through whole (too large, too deep, unreadable, another file system mounted in it): such a
-/// one is never let go for its age.
+/// brain could not be looked through whole (too large, too deep, unreadable, another file system mounted in it or as it):
+/// such a one is never let go for its age.
 export async function agyLastWritten(kept: AgyKept): Promise<number | null> {
   let at: number | null = null;
   for (const p of [...kept.db, kept.annotations]) {
@@ -102,6 +102,9 @@ export async function agyLastWritten(kept: AgyKept): Promise<number | null> {
   if (brain === null) return at;
   at = Math.max(at ?? 0, brain.mtimeMs);
   if (!brain.isDirectory()) return at;
+  // (a brain that is itself another file system mounted there)
+  const brains = await lstat(dirname(kept.brain)).catch(() => null);
+  if (brains === null || brains.dev !== brain.dev) return Number.POSITIVE_INFINITY;
   let failed = false;
   const walked = await walkBounded(kept.brain, (e) => {
     if (e.stats !== null) at = Math.max(at ?? 0, Number(e.stats.mtimeMs));
@@ -137,6 +140,9 @@ export async function agyOwnReal(home: string, path: string, realData: string): 
 export async function agyLetGo(kept: AgyKept, realData: string, opts: { keepScratch?: boolean } = {}): Promise<number> {
   const paths = [...kept.db, kept.annotations, kept.brain];
   const home = homeOf(kept);
+  const dev = (await lstat(realData, { bigint: true }).catch(() => null))?.dev;
+  if (dev === undefined) return 0;
+  const removed = (path: string) => agyRemoveOneFs(path, dev);
   let freed = 0;
   for (const p of paths) {
     const st = await lstat(p).catch(() => null);
@@ -159,14 +165,17 @@ export async function agyLetGo(kept: AgyKept, realData: string, opts: { keepScra
 /// How deep `agyRemoveOneFs` goes into a directory: what is deeper stays, and so do the directories above it.
 const AGY_REMOVE_DEPTH = 256;
 
-/// `path` removed, a directory from the bottom up, on its own file system alone (Pion host_upkeep `remove_tree_under_root`,
-/// `upkeep_rm_rf_one_fs`): never through a link (one is removed as itself), never into a directory of another file system
-/// mounted in it, which stays with the directories above it. The blocks of what went. (`look`: the lstat it goes by.)
-export async function agyRemoveOneFs(path: string, look: (p: string) => Promise<BigIntStats> = (p) => lstat(p, { bigint: true })): Promise<number> {
+/// `path` removed, a directory from the bottom up, on file system `dev` alone, the trusted directory's it is under (the
+/// real data directory's: Pion host_upkeep `remove_tree_under_root`, `upkeep_rm_rf_one_fs`): never through a link (one is
+/// removed as itself), never `path` itself where it is a directory of another file system (mounted there), never into a
+/// directory of another one mounted in it, which stays with the directories above it. The blocks of what went. (`look`: the lstat it
+/// goes by.)
+export async function agyRemoveOneFs(path: string, dev: bigint, look: (p: string) => Promise<BigIntStats> = (p) => lstat(p, { bigint: true })): Promise<number> {
   const st = await look(path).catch(() => null);
   if (st === null) return 0;
+  // (only directories are told apart by their file system: overlayfs says a file's as the layer it is on)
   if (!st.isDirectory()) return (await unlink(path).then(() => true, () => false)) ? blocks(st) : 0;
-  const dev = st.dev;
+  if (st.dev !== dev) return 0;
   let bytes = 0;
   let seen = 0;
   const down = async (dir: string, depth: number): Promise<void> => {
@@ -189,7 +198,6 @@ export async function agyRemoveOneFs(path: string, look: (p: string) => Promise<
   return bytes;
 }
 
-const removed = (path: string) => agyRemoveOneFs(path);
 
 const blocks = (st: { blocks?: number | bigint; size: number | bigint }) =>
   st.blocks !== undefined && Number(st.blocks) >= 0 ? Number(st.blocks) * 512 : Number(st.size);

@@ -2,6 +2,7 @@
 // S3/R2 target, let go of the disk only past `evictArchivedAfterDays` and only while the archive checks out ("没有在云端
 // 归档的，不删"), its chat, history and files brought back as they are read or the conversation is shown again.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -339,6 +340,52 @@ test("an archived Antigravity conversation's caches reached through a link to an
   symlinkSync(elsewhere, brain);
   assert.equal(await cloud.dropDerivedCaches(r.store.conversationOf(key)), 0);
   for (const d of AGY_REMADE) assert.equal(readFileSync(join(elsewhere, d, "theirs.bin"), "utf8"), "theirs");
+  await r.close();
+});
+
+test("an Antigravity conversation whose scratch holds more than a walk takes (a checkout, deeper than it goes) is sealed all the same, its scratch not walked into and left where it is", async () => {
+  const { r, cloud } = rig();
+  const { key } = await archivedSession(r);
+  const brain = agyBrain(r, key, "bbbbbbbb-0000-4000-8000-000000000005");
+  let deep = join(brain, AGY_SCRATCH, "checkout");
+  for (let i = 0; i < 40; i++) deep = join(deep, `d${i}`);
+  mkdirSync(deep, { recursive: true });
+  writeFileSync(join(deep, "source.ts"), "deep");
+  const archivedAt = r.session(key).archivedAt!;
+  assert.deepEqual(await cloud.upkeep(archivedAt + 3 * DAY_MS), { sealed: 1, evicted: 0 }, "sealed, not cut short by its scratch");
+  assert.deepEqual(await cloud.upkeep(archivedAt + 30 * DAY_MS), { sealed: 0, evicted: 1 });
+  assert.ok(!existsSync(join(brain, "plan.md")), "what its archive holds is let go");
+  assert.equal(readFileSync(join(deep, "source.ts"), "utf8"), "deep", "its scratch stays where it is");
+  await r.close();
+});
+
+test("an archived Antigravity conversation's caches let go stay on the data directory's file system: one mounted in or as what is made again stays", { skip: (process.platform !== "linux" || process.getuid?.() !== 0) && "mounting a file system needs root on Linux" }, async (t) => {
+  const { r, cloud } = rig();
+  const { key } = await archivedSession(r);
+  const brain = agyBrain(r, key, "bbbbbbbb-0000-4000-8000-000000000006");
+  const [asIt, inIt] = AGY_REMADE.map((d) => join(brain, d)) as [string, string];
+  const inner = join(inIt, "mnt");
+  mkdirSync(inner);
+  const mounted: string[] = [];
+  try {
+    for (const at of [asIt, inner]) {
+      execFileSync("mount", ["-t", "tmpfs", "-o", "size=1m", "tmpfs", at], { stdio: "ignore" });
+      mounted.push(at);
+      writeFileSync(join(at, "theirs.bin"), "theirs");
+    }
+  } catch {
+    for (const at of mounted) execFileSync("umount", [at], { stdio: "ignore" });
+    t.skip("tmpfs cannot be mounted here");
+    await r.close();
+    return;
+  }
+  try {
+    await cloud.dropDerivedCaches(r.store.conversationOf(key));
+    for (const at of [asIt, inner]) assert.equal(readFileSync(join(at, "theirs.bin"), "utf8"), "theirs", `${at}: what the other file system keeps stays`);
+    assert.ok(!existsSync(join(inIt, "cache.bin")), "what is on the data directory's goes");
+  } finally {
+    for (const at of mounted) execFileSync("umount", [at], { stdio: "ignore" });
+  }
   await r.close();
 });
 

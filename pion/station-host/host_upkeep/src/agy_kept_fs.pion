@@ -36,7 +36,7 @@ let AGY_BRAIN_MAX_DEPTH : Int = 32
 /// When anything of `k` was last written, in ms: its database files, annotations, and every entry of its brain (a file
 /// written in place inside it changes no directory's time above it); None where none of it is there, the largest time
 /// where its brain could not be looked through whole (too large, too deep, unreadable, another file system mounted in
-/// it): never let go for its age.
+/// or as it): never let go for its age.
 pub fn agy_last_written(k : station_drivers::AgyKept) -> Option[Int64] {
   let mut at : Option[Int64] = None
   let paths : Array[String] = []
@@ -52,6 +52,8 @@ pub fn agy_last_written(k : station_drivers::AgyKept) -> Option[Int64] {
   if b.kind <= 0 { return at }
   let own = match at { Some(a) => if b.mtime > a { b.mtime } else { a }; None => b.mtime }
   if b.kind != 1 { return Some(own) }
+  // (a brain that is itself another file system mounted there)
+  if stat(parent_of(k.brain)).dev != b.dev { return Some(9223372036854775807L) }
   match agy_brain_newest(k.brain, b.dev, own) {
     Some(t) => Some(t)
     None => Some(9223372036854775807L)

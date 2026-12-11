@@ -202,22 +202,9 @@ fn ca_file_sha256(path : String) -> Result[(String, Int64), String] {
   Ok((hash.finalize_hex(), off))
 }
 
-fn ca_rm_tree_under(dir : String, real_root : String) -> Result[Unit, String] {
-  let kind = match ca_lstat_kind(dir)? { Some(k) => k; None => return Ok(()) }
-  let rdir = match station_sys::realpath(dir) { Some(r) => r; None => return Ok(()) }
-  if !within(rdir, real_root) { return Ok(()) }
-  if kind != "dir" {
-    let _ = station_sys::unlink(dir)
-    return Ok(())
-  }
-  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return Ok(()) }
-  for name in names { ca_rm_tree_under(dir + "/" + name, real_root)? }
-  let _ = station_sys::rmdir(dir)
-  Ok(())
-}
-
-/// Lists all regular files under `dir` confined to `real_root`; fail-closed on non-ENOENT errors or truncation.
-fn ca_files_under(dir : String, real_root : String) -> Result[Array[String], String] {
+/// Lists all regular files under `dir` confined to `real_root`, none under `skip`, which is not walked into nor counted;
+/// fail-closed on non-ENOENT errors or past `most` entries.
+fn ca_files_under(dir : String, real_root : String, skip : Array[String] = [], most : Int = 100000) -> Result[Array[String], String] {
   match ca_lstat_kind(dir)? {
     Some("dir") => ()
     _ => return Ok([])
@@ -233,9 +220,10 @@ fn ca_files_under(dir : String, real_root : String) -> Result[Array[String], Str
     let names = match station_sys::read_dir(here) { Some(ns) => ns; None => return Err("cannot read dir " + here) }
     names.sort()
     for name in names {
-      seen = seen + 1
-      if seen > 100000 { return Err("too many files to archive under " + dir) }
       let p = here + "/" + name
+      if skip.contains(p) { continue }
+      seen = seen + 1
+      if seen > most { return Err("too many files to archive under " + dir) }
       match ca_lstat_kind(p)? {
         Some("dir") => match station_sys::realpath(p) { Some(r) if within(r, real_root) => queue.push(r); _ => () }
         Some("file") => match station_sys::realpath(p) { Some(r) if within(r, real_root) => out.push(r); _ => () }
@@ -354,7 +342,8 @@ fn CloudArchive::exclusive_files(self : CloudArchive, db : sql_db::Db, conv : st
           let real_h = match station_sys::realpath(h.1) { Some(r) if within(r, real_data) => r; _ => continue }
           let k = match station_drivers::agy_kept(real_h, src.id, "/") { Some(k) => k; None => continue }
           for p in k.db { add(m.key, p)? }
-          for f in ca_files_under(k.brain, real_data)? {
+          // (what no archive holds not walked into, so a large scratch, a checkout in it, never cuts the walk short)
+          for f in ca_files_under(k.brain, real_data, skip=k.derived)? {
             let mut is_derived = false
             for dp in k.derived {
               if f == dp || f.starts_with(dp + "/") { is_derived = true }
@@ -403,7 +392,8 @@ fn CloudArchive::drop_derived_caches(self : CloudArchive, db : sql_db::Db, ancho
               let r = match agy_own_real(h, dir, real_data) { Some(p) => p; None => continue }
               if done_real.contains(r) { continue }
               done_real.set(r, true)
-              ca_rm_tree_under(r, real_data)?
+              // (on the data directory's own file system alone: one mounted in or as it stays, `upkeep_rm_rf_one_fs`)
+              let _ = remove_tree_under_root(real_data, r)
               dropped = dropped + 1
             }
             _ => ()

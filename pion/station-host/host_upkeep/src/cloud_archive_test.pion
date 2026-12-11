@@ -490,3 +490,18 @@ test "parity(cloud-archive-move): sealed & evicted chat brought back whole befor
     ca_cleanup(rig.root)
   }
 }
+
+// (the test's own directories gone, as they were made)
+fn ca_rm_tree_under(dir : String, real_root : String) -> Result[Unit, String] {
+  let kind = match ca_lstat_kind(dir)? { Some(k) => k; None => return Ok(()) }
+  let rdir = match station_sys::realpath(dir) { Some(r) => r; None => return Ok(()) }
+  if !within(rdir, real_root) { return Ok(()) }
+  if kind != "dir" {
+    let _ = station_sys::unlink(dir)
+    return Ok(())
+  }
+  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return Ok(()) }
+  for name in names { ca_rm_tree_under(dir + "/" + name, real_root)? }
+  let _ = station_sys::rmdir(dir)
+  Ok(())
+}

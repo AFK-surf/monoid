@@ -118,3 +118,23 @@ test "agy: an archived conversation's scratch stays where a link above the data 
   let _ = station_sys::unlink(link)
   ca_cleanup(rig.root)
 }
+
+test "agy: what no archive holds is not walked into as an archived conversation's files are listed, so a large scratch never cuts the listing short" {
+  let rig = CaRig::new()
+  let real_root = match station_sys::realpath(rig.root) { Some(r) => r; None => panic("real root") }
+  let brain = real_root + "/brain"
+  let scratch = brain + "/scratch"
+  debug_assert(station_sys::mkdir_p(scratch + "/checkout"), "mkdir scratch")
+  debug_assert(station_sys::write_file_atomic(brain + "/plan.md", "kept".to_bytes()), "write plan")
+  for name in ["a", "b", "c", "d", "e"] {
+    debug_assert(station_sys::write_file_atomic(scratch + "/checkout/" + name, "x".to_bytes()), "write " + name)
+  }
+  match ca_files_under(brain, real_root, most=3) {
+    Err(_) => ()
+    Ok(_) => panic("walked into the scratch: more than it may take")
+  }
+  let files = match ca_files_under(brain, real_root, skip=[scratch], most=3) { Ok(fs) => fs; Err(e) => panic(e) }
+  debug_assert(files.length() == 1 && files[0] == brain + "/plan.md", "its plan alone, nothing of its scratch")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

@@ -21,7 +21,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { createZstdCompress, createZstdDecompress, zstdCompress, zstdDecompress } from "node:zlib";
-import { AGY_DERIVED, AGY_ID, agyHomes, agyKept, agyOwnReal } from "../agents/agy-kept.ts";
+import { AGY_DERIVED, AGY_ID, agyHomes, agyKept, agyOwnReal, agyRemoveOneFs } from "../agents/agy-kept.ts";
 import { runtimeNamed } from "../sessions/config.ts";
 import { log } from "../ops/log.ts";
 import { within } from "../ops/paths.ts";
@@ -563,6 +563,9 @@ export class CloudArchive {
     const { dataDir, profiles } = this.#d.config();
     const realData = await realpath(dataDir).catch(() => null);
     if (realData === null) return 0;
+    // (on the data directory's own file system alone: one mounted in or as what is made again stays, agy-kept.ts `agyRemoveOneFs`)
+    const dev = (await lstat(realData, { bigint: true }).catch(() => null))?.dev;
+    if (dev === undefined) return 0;
     const keys = new Set(conv.members.map((m) => m.key));
     let dropped = 0;
     for (const m of conv.members) {
@@ -574,7 +577,7 @@ export class CloudArchive {
             const st = await lstat(dir).catch(() => null);
             if (st === null || !st.isDirectory()) continue;
             if ((await agyOwnReal(home, dir, realData)) === null) continue;
-            await rm(dir, { recursive: true, force: true });
+            await agyRemoveOneFs(dir, dev);
             dropped++;
           }
         }
@@ -1046,14 +1049,17 @@ async function fileSha256(path: string): Promise<string> {
   return h.digest("hex");
 }
 
-/// Every file under `dir` (none outside `realData`); a walk cut short throws, so nothing is let go half-known.
-async function filesUnder(dir: string, realData: string): Promise<string[]> {
+/// Every file under `dir` (none outside `realData`), none under `skip`, which is not walked into; a walk cut short throws,
+/// so nothing is let go half-known.
+async function filesUnder(dir: string, realData: string, skip: readonly string[] = []): Promise<string[]> {
   const st = await lstat(dir).catch(() => null);
   if (st === null || !st.isDirectory()) return [];
   const real = await realpath(dir);
   if (!within(real, realData)) return [];
   const out: string[] = [];
+  const skipped = new Set(skip);
   const walked = await walkBounded(dir, (entry) => {
+    if (skipped.has(entry.path)) return "skip";
     if (entry.file) out.push(entry.path);
   });
   if (walked.truncated) throw new Error(`too many files to archive under ${dir}`);
@@ -1068,7 +1074,8 @@ async function agyFiles(home: string, id: string, realData: string): Promise<str
   const real = await realpath(dirname(dirname(kept.brain))).catch(() => null);
   if (real === null || !within(real, realData)) return [];
   const out: string[] = [...kept.db];
-  for (const f of await filesUnder(kept.brain, realData)) {
+  // (what no archive holds not walked into, so a large scratch, a checkout in it, never cuts the walk short)
+  for (const f of await filesUnder(kept.brain, realData, kept.derived)) {
     if (!kept.derived.some((d) => f === d || f.startsWith(d + sep))) out.push(f);
   }
   if (await there(kept.annotations)) out.push(kept.annotations);

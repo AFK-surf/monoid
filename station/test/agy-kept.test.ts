@@ -274,7 +274,7 @@ test("letting a conversation go stays on its own file system: a directory of ano
     if (p === mounted) Object.defineProperty(st, "dev", { value: st.dev + 1n });
     return st;
   };
-  const freed = await agyRemoveOneFs(kept.brain, look);
+  const freed = await agyRemoveOneFs(kept.brain, lstatSync(home, { bigint: true }).dev, look);
   assert.ok(freed > 0, "what is on its own file system went");
   assert.equal(readFileSync(join(mounted, "theirs.md"), "utf8"), "theirs", "what the other file system keeps stays");
   assert.ok(!existsSync(join(kept.brain, "task.md")) && !existsSync(kept.scratch), "the rest of its brain went");
@@ -311,6 +311,32 @@ test("a brain with another file system mounted in it is taken for written now, a
     assert.ok(!existsSync(kept.db[0]!) && !existsSync(join(kept.brain, "task.md")), "the rest goes");
   } finally {
     execFileSync("umount", [mounted], { stdio: "ignore" });
+  }
+  await r.close();
+});
+
+test("a brain that is itself another file system mounted there is taken for written now, and nothing of it goes as its conversation is let go", { skip: (process.platform !== "linux" || process.getuid?.() !== 0) && "mounting a file system needs root on Linux" }, async (t) => {
+  const [r] = coldRig();
+  const home = r.config.profiles[0]!.home;
+  const dayAgo = wall.now() - 86_400_000 - 60_000;
+  const kept = keep(home, ID(1), dayAgo);
+  try {
+    execFileSync("mount", ["-t", "tmpfs", "-o", "size=1m", "tmpfs", kept.brain], { stdio: "ignore" });
+  } catch {
+    t.skip("tmpfs cannot be mounted here");
+    await r.close();
+    return;
+  }
+  try {
+    writeFileSync(join(kept.brain, "theirs.md"), "theirs");
+    utimesSync(join(kept.brain, "theirs.md"), dayAgo / 1000, dayAgo / 1000);
+    utimesSync(kept.brain, dayAgo / 1000, dayAgo / 1000);
+    assert.equal(await agyLastWritten(kept), Number.POSITIVE_INFINITY, "not looked through whole");
+    await agyLetGo(kept, realpathSync(r.config.dataDir));
+    assert.equal(readFileSync(join(kept.brain, "theirs.md"), "utf8"), "theirs", "what the other file system keeps stays");
+    assert.ok(!existsSync(kept.db[0]!), "the rest goes");
+  } finally {
+    execFileSync("umount", [kept.brain], { stdio: "ignore" });
   }
   await r.close();
 });
