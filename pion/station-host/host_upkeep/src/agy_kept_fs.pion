@@ -1,6 +1,7 @@
 // Letting go of what an Antigravity CLI keeps of a conversation (station_drivers `agy_kept`), 1:1 with
-// `station/src/agents/agy-kept.ts` `agyHomes`, `agyLastWritten`, `agyLetGo` and `withAgyLock`: never through a link nor
-// outside the real data directory, under the station's one lock of its Antigravity conversations
+// `station/src/agents/agy-kept.ts` `agyHomes`, `agyLastWritten`, `agyOwnReal`, `agyLetGo` and `withAgyLock`: never through
+// a link (at a path or on the way to it from its home) nor outside the real data directory, under the station's one lock
+// of its Antigravity conversations
 // (`<data>/transcripts/agy/archive.lock`, the file Node's takes). The lock is taken without waiting: held by another,
 // the conversation stays for a later round (its session gone, for `relieve_orphan_transcripts_now`).
 
@@ -28,25 +29,93 @@ pub fn agy_homes(real_data : String) -> Array[String] {
   out
 }
 
-/// When anything of `k` was last written (its database files, annotations and the brain directory's own entry), in ms;
-/// None where none of it is there.
+/// How far `agy_last_written` looks into a brain (agy-kept.ts `AGY_BRAIN_WALK`): past either it is taken for written now.
+let AGY_BRAIN_MAX_ENTRIES : Int = 20000
+let AGY_BRAIN_MAX_DEPTH : Int = 32
+
+/// When anything of `k` was last written, in ms: its database files, annotations, and every entry of its brain (a file
+/// written in place inside it changes no directory's time above it); None where none of it is there, the largest time
+/// where its brain could not be looked through whole (too large, too deep, unreadable): never let go for its age.
 pub fn agy_last_written(k : station_drivers::AgyKept) -> Option[Int64] {
   let mut at : Option[Int64] = None
   let paths : Array[String] = []
   for p in k.db { paths.push(p) }
   paths.push(k.annotations)
-  paths.push(k.brain)
   for p in paths {
     let st = stat(p)
     if st.kind > 0 {
       at = Some(match at { Some(a) => if st.mtime > a { st.mtime } else { a }; None => st.mtime })
     }
   }
-  at
+  let b = stat(k.brain)
+  if b.kind <= 0 { return at }
+  let own = match at { Some(a) => if b.mtime > a { b.mtime } else { a }; None => b.mtime }
+  if b.kind != 1 { return Some(own) }
+  match agy_brain_newest(k.brain, own) {
+    Some(t) => Some(t)
+    None => Some(9223372036854775807L)
+  }
 }
 
-/// What of `k` is there, let go: all of it, or all but its scratch (`keep_scratch`). How many paths went.
+// The latest time of anything under directory `dir`, `at` at least; None where it could not be looked through whole.
+fn agy_brain_newest(dir : String, at : Int64) -> Option[Int64] {
+  let mut newest = at
+  let mut seen = 0
+  let stack : Array[(String, Int)] = [(dir, 0)]
+  while true {
+    let (d, depth) = match stack.pop() { Some(v) => v; None => break }
+    let names = match station_sys::read_dir(d) { Some(ns) => ns; None => return None }
+    for name in names {
+      seen = seen + 1
+      if seen > AGY_BRAIN_MAX_ENTRIES { return None }
+      let p = d + "/" + name
+      let st = stat(p)
+      if st.kind <= 0 { return None }
+      if st.mtime > newest { newest = st.mtime }
+      if st.kind == 1 {
+        if depth + 1 >= AGY_BRAIN_MAX_DEPTH { return None }
+        stack.push((p, depth + 1))
+      }
+    }
+  }
+  Some(newest)
+}
+
+/// `path`, in profile home `home`, as it really is (agy-kept.ts `agyOwnReal`): None where a link stands anywhere between
+/// the home and it (letting it go would let go of what another directory keeps), or where the home is not within
+/// `real_data`.
+pub fn agy_own_real(home : String, path : String, real_data : String) -> Option[String] {
+  let h = slashed(home)
+  let p = slashed(path)
+  if !p.starts_with(h + "/") { return None }
+  let rel = p.slice(h.length() + 1, p.length())
+  if rel == "" || rel.split("/").contains("..") { return None }
+  let rh = match real(home) { Some(r) if within(r, real_data) && r != real_data => slashed(r); _ => return None }
+  match real(path) {
+    Some(rp) if slashed(rp) == rh + "/" + rel => Some(rp)
+    _ => None
+  }
+}
+
+// The profile home `k`'s files are in (its brain is `<home>/agy/.gemini/antigravity-cli/brain/<id>`).
+fn agy_home_of(k : station_drivers::AgyKept) -> String {
+  let b = slashed(k.brain)
+  let mut n = 0
+  let mut i = b.length() - 1
+  while i > 0 {
+    if b.code_unit_at(i) == 47 {
+      n = n + 1
+      if n == 5 { return b.slice(0, i) }
+    }
+    i = i - 1
+  }
+  b
+}
+
+/// What of `k` is there, let go: all of it, or all but its scratch (`keep_scratch`); none of it through a link
+/// (`agy_own_real`). How many paths went.
 pub fn agy_let_go(k : station_drivers::AgyKept, real_data : String, keep_scratch : Bool) -> Int {
+  let home = agy_home_of(k)
   let paths : Array[String] = []
   for p in k.db { paths.push(p) }
   paths.push(k.annotations)
@@ -65,8 +134,8 @@ pub fn agy_let_go(k : station_drivers::AgyKept, real_data : String, keep_scratch
   for p in paths {
     let kind = stat(p).kind
     if kind != 1 && kind != 2 { continue }
-    match real(p) {
-      Some(rp) if within(rp, real_data) && rp != real_data => {
+    match agy_own_real(home, p, real_data) {
+      Some(rp) => {
         let ok = if kind == 1 { remove_tree_under_root(real_data, rp).is_ok() } else { station_sys::unlink(rp) }
         if ok { gone = gone + 1 }
       }
@@ -166,7 +235,14 @@ pub fn relieve_agy_orphans(db : sql_db::Db, data : String, now : Int64, most : I
         ids.push(id)
       }
     }
-    for name in station_sys::read_dir(cli + "/conversations").unwrap_or([]) { if name.ends_with(".db") { add(name.slice(0, name.length() - 3)) } }
+    // (by whatever is left of one: its database or only what SQLite keeps beside it, its annotations, its brain)
+    for name in station_sys::read_dir(cli + "/conversations").unwrap_or([]) {
+      for s in station_drivers::AGY_DB_SUFFIXES {
+        let tail = ".db" + s
+        if name.ends_with(tail) { add(name.slice(0, name.length() - tail.length())) }
+      }
+    }
+    for name in station_sys::read_dir(cli + "/annotations").unwrap_or([]) { if name.ends_with(".pbtxt") { add(name.slice(0, name.length() - 6)) } }
     for name in station_sys::read_dir(cli + "/brain").unwrap_or([]) { add(name) }
     for id in ids {
       if gone.length() >= most || stop() { break }

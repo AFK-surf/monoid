@@ -3,13 +3,13 @@
 // later, the current one never; from the home it was brought in from; its derived caches once archived, with no backup
 // target; a text-only run's that nothing names, on a low disk. And the paths are Pion's (`station/test/fixtures/agy-kept.json`).
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { AGY_REMADE, agyKept, type AgyKept } from "../src/agents/agy-kept.ts";
+import { AGY_REMADE, agyKept, agyLastWritten, agyLetGo, type AgyKept } from "../src/agents/agy-kept.ts";
 import { wall } from "../src/ops/fibers.ts";
-import { AGY_ORPHANS_PER_ROUND, relieveOrphanTranscripts } from "../src/ops/storage.ts";
+import { AGY_ORPHANS_PER_ROUND, relieveAgyOrphans, relieveOrphanTranscripts } from "../src/ops/storage.ts";
 import { readBackupConfig } from "../src/replica/backup-config.ts";
 import { CloudArchive } from "../src/replica/cloud-archive.ts";
 import { ColdRooms, LEFT_PACK_AFTER_MS, LEFT_TMP_AFTER_MS } from "../src/sessions/cold.ts";
@@ -195,5 +195,67 @@ test("each round of archive upkeep lets go of Antigravity conversations no sessi
   assert.ok(await runArchiveUpkeepIfDue(r.hub, r.hub.startedAt + ARCHIVE_UPKEEP_STARTUP_GRACE_MS + 1));
   assert.ok(nothingOf(orphan), "let go by the round");
   assert.ok(allOf(named), "one a session names stays");
+  await r.close();
+});
+
+test("a conversation is as lately written as anything deep in its brain: one whose only fresh file is nested stays, as it goes on being written in place", async () => {
+  const [r] = coldRig();
+  const home = r.config.profiles[0]!.home;
+  const dayAgo = wall.now() - 86_400_000 - 60_000;
+  const busy = keep(home, ID(9), dayAgo);
+  const nested = join(busy.brain, ".system_generated", "logs", "transcript.jsonl");
+  const fresh = wall.now() - 60_000;
+  utimesSync(nested, fresh / 1000, fresh / 1000);
+  assert.ok(Math.abs((await agyLastWritten(busy))! - fresh) < 1000, "its nested file's time");
+  const idle = keep(home, ID(8), dayAgo);
+  const gone = await relieveAgyOrphans(r.config.dataDir, wall.now(), r.store);
+  assert.ok(allOf(busy), "written in place lately: stays");
+  assert.ok(nothingOf(idle), `the idle one goes (${gone.join(", ")})`);
+  if (process.platform !== "win32" && process.getuid?.() !== 0) {
+    // A brain that cannot be looked through whole is taken for written now.
+    const locked = keep(home, ID(7), dayAgo);
+    const logs = join(locked.brain, ".system_generated", "logs");
+    chmodSync(logs, 0o000);
+    try {
+      assert.equal(await agyLastWritten(locked), Number.POSITIVE_INFINITY);
+      await relieveAgyOrphans(r.config.dataDir, wall.now(), r.store);
+    } finally {
+      chmodSync(logs, 0o755);
+    }
+    assert.ok(allOf(locked), "unreadable: stays");
+  }
+  await r.close();
+});
+
+test("a conversation of which only its annotations, or only what SQLite keeps beside its database, is left is an orphan like any other", async () => {
+  const [r] = coldRig();
+  const home = r.config.profiles[0]!.home;
+  const dayAgo = (wall.now() - 86_400_000 - 60_000) / 1000;
+  const annotated = agyKept(home, ID(6))!;
+  const sidecar = agyKept(home, ID(5))!;
+  for (const f of [annotated.annotations, sidecar.db[1]!, sidecar.db[2]!]) {
+    mkdirSync(dirname(f), { recursive: true });
+    writeFileSync(f, "x");
+    utimesSync(f, dayAgo, dayAgo);
+  }
+  await relieveAgyOrphans(r.config.dataDir, wall.now(), r.store);
+  assert.ok(nothingOf(annotated) && nothingOf(sidecar), "both let go");
+  await r.close();
+});
+
+test("letting a conversation go never follows a link on the way to it: what another directory of the station keeps stays", async () => {
+  const [r] = coldRig();
+  const data = r.config.dataDir;
+  const home = join(data, "homes", "linked");
+  const kept = agyKept(home, ID(4))!;
+  const elsewhere = join(data, "elsewhere");
+  mkdirSync(join(elsewhere, ID(4)), { recursive: true });
+  writeFileSync(join(elsewhere, ID(4), "theirs.md"), "theirs");
+  mkdirSync(dirname(kept.db[0]!), { recursive: true });
+  writeFileSync(kept.db[0]!, "db");
+  symlinkSync(elsewhere, dirname(kept.brain));
+  await agyLetGo(kept, realpathSync(data));
+  assert.ok(!existsSync(kept.db[0]!), "its own database goes");
+  assert.equal(readFileSync(join(elsewhere, ID(4), "theirs.md"), "utf8"), "theirs", "the linked directory's stays");
   await r.close();
 });

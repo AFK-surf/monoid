@@ -436,7 +436,7 @@ fn CloudArchive::seal_if_stale(self : CloudArchive, db : sql_db::Db, anchor : St
 /// and evicts due conversations, yielding to interactive asks between steps and stopping immediately on cancel.
 fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Result[CloudUpkeepResult, String] {
   let done = CloudUpkeepResult::{ sealed: 0, evicted: 0 }
-  // (no target to seal into: only what Antigravity makes again of an archived conversation goes, cloud-archive.ts
+  // (no target to seal into: what Antigravity makes again of an archived conversation goes all the same, cloud-archive.ts
   // `#derivedOnly`)
   let derived_only = self.targets(true).length() == 0
   if !derived_only {
@@ -483,7 +483,7 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
       seen.set(anchor, true)
       checked = checked + 1
       self.cursor = Some(s)
-      match self.drop_derived_caches(db, anchor, remade_only=derived_only) {
+      match self.drop_derived_caches(db, anchor) {
         Ok(_) => ()
         Err(e) => (self.cfg.log_warn)("cloud-archive: drop_derived_caches failed for " + anchor + ": " + e)
       }

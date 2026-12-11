@@ -21,7 +21,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { createZstdCompress, createZstdDecompress, zstdCompress, zstdDecompress } from "node:zlib";
-import { AGY_DERIVED, AGY_ID, agyHomes, agyKept } from "../agents/agy-kept.ts";
+import { AGY_DERIVED, AGY_ID, agyHomes, agyKept, agyOwnReal } from "../agents/agy-kept.ts";
 import { runtimeNamed } from "../sessions/config.ts";
 import { log } from "../ops/log.ts";
 import { within } from "../ops/paths.ts";
@@ -263,7 +263,7 @@ export class CloudArchive {
     return done;
   }
 
-  /// A round of `dropDerivedCaches` alone (what Antigravity makes again, never a scratch), over conversations archived a
+  /// A round of `dropDerivedCaches` alone, over conversations archived a
   /// day (`SEAL_AFTER_MS`), where no target seals them: bounded by CHECK_MOST, going on next round from the first it did not look at (`#derivedCursor`).
   async #derivedOnly(now: number): Promise<void> {
     const seen = new Set<string>();
@@ -281,7 +281,7 @@ export class CloudArchive {
           if (checked >= (this.#d.most?.check ?? CHECK_MOST)) return;
           seen.add(anchor);
           checked++;
-          await this.#locked(anchor, () => this.dropDerivedCaches(anchor, true)).catch((error) =>
+          await this.#locked(anchor, () => this.dropDerivedCaches(anchor)).catch((error) =>
             log.warn("copies", "an archived conversation's derived caches were not let go", { conversation: anchor, error: (error as Error).message }));
           await yieldLoop();
         }
@@ -553,12 +553,11 @@ export class CloudArchive {
     return { realData, files: [...out.values()] };
   }
 
-  /// The derived caches of an archived conversation's Antigravity runs, let go once it is archived and idle, where no
-  /// session of another conversation goes on with them, in every home of the station that keeps it (`agyHomes`):
-  /// sealed into a target, all no copy keeps (agents/agy-kept.ts `AGY_DERIVED`, its scratch with them, as before); with no
-  /// target (`#derivedOnly`, `remadeOnly`), only what Antigravity makes again itself (`AGY_REMADE`), never its scratch,
-  /// an agent's own work no archive holds then.
-  async dropDerivedCaches(anchor: string, remadeOnly = false): Promise<number> {
+  /// What Antigravity makes again itself of an archived conversation's runs (agents/agy-kept.ts `AGY_REMADE`), let go
+  /// once it is archived and idle, where no session of another conversation goes on with them, in every home of the
+  /// station that keeps it (`agyHomes`), before it is sealed or with no target to seal into (`#derivedOnly`). Never its
+  /// scratch: an agent's own work, which no archive holds (`agyFiles`), goes only with its session.
+  async dropDerivedCaches(anchor: string): Promise<number> {
     const conv = this.#d.store.cloudConversation(anchor);
     if (conv.blocked !== null) return 0;
     const { dataDir, profiles } = this.#d.config();
@@ -571,12 +570,10 @@ export class CloudArchive {
         if (source.runtime !== "agy" || !AGY_ID.test(source.id)) continue;
         if (this.#d.store.transcriptReferencedOutside(source.runtime, source.id, keys)) continue;
         for (const home of await agyHomes(dataDir, homesFirst(profiles, source.profile))) {
-          const kept = agyKept(home, source.id);
-          for (const dir of (remadeOnly ? kept?.remade : kept?.derived) ?? []) {
+          for (const dir of agyKept(home, source.id)?.remade ?? []) {
             const st = await lstat(dir).catch(() => null);
             if (st === null || !st.isDirectory()) continue;
-            const real = await realpath(dir).catch(() => null);
-            if (real === null || !within(real, realData)) continue;
+            if ((await agyOwnReal(home, dir, realData)) === null) continue;
             await rm(dir, { recursive: true, force: true });
             dropped++;
           }

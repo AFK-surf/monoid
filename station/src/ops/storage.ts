@@ -26,7 +26,7 @@ import { Fibers, wall } from "./fibers.ts";
 import { clean, inside, within } from "./paths.ts";
 import { walkBounded, yieldLoop } from "./walk.ts";
 import { log } from "./log.ts";
-import { AGY_ID, agyCli, agyKept, agyLastWritten, agyLetGo, withAgyLock } from "../agents/agy-kept.ts";
+import { AGY_DB_SUFFIXES, AGY_ID, agyCli, agyKept, agyLastWritten, agyLetGo, withAgyLock } from "../agents/agy-kept.ts";
 import {
   BRANCH_MIN_AGE_MS,
   MAX_REPO_DISCOVERY_DEPTH,
@@ -886,12 +886,20 @@ export async function relieveAgyOrphans(
     const st = await lstat(cli).catch(() => null);
     const real = st !== null && st.isDirectory() && !st.isSymbolicLink() ? await realpath(cli).catch(() => null) : null;
     if (real === null || !inside(real, realData)) continue;
+    // (by whatever is left of one: its database or only what SQLite keeps beside it, its annotations, its brain)
     const ids = new Set<string>();
-    for (const name of await readdir(join(cli, "conversations")).catch(() => [] as string[])) {
-      const id = name.endsWith(".db") ? name.slice(0, -3) : null;
-      if (id !== null && AGY_ID.test(id)) ids.add(id);
-    }
-    for (const name of await readdir(join(cli, "brain")).catch(() => [] as string[])) if (AGY_ID.test(name)) ids.add(name);
+    const named = async (dir: string, of: (name: string) => string | null) => {
+      for (const name of await readdir(join(cli, dir)).catch(() => [] as string[])) {
+        const id = of(name);
+        if (id !== null && AGY_ID.test(id)) ids.add(id);
+      }
+    };
+    await named("conversations", (name) => {
+      const suffix = AGY_DB_SUFFIXES.find((s) => name.endsWith(`.db${s}`) && AGY_ID.test(name.slice(0, -`.db${s}`.length)));
+      return suffix === undefined ? null : name.slice(0, -`.db${suffix}`.length);
+    });
+    await named("annotations", (name) => (name.endsWith(".pbtxt") ? name.slice(0, -".pbtxt".length) : null));
+    await named("brain", (name) => name);
     for (const id of [...ids].sort()) {
       if (gone.length >= most || (await stop())) break;
       const kept = agyKept(home, id)!;

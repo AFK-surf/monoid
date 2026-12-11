@@ -2,10 +2,11 @@
 // S3/R2 target, let go of the disk only past `evictArchivedAfterDays` and only while the archive checks out ("没有在云端
 // 归档的，不删"), its chat, history and files brought back as they are read or the conversation is shown again.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { AGY_REMADE, AGY_SCRATCH } from "../src/agents/agy-kept.ts";
 import { agyConversations } from "../src/agents/agy.ts";
 import { readBackupConfig } from "../src/replica/backup-config.ts";
 import { type ArchiveClient, AGY_DERIVED, CloudArchive, CloudArchiveUnavailable, DAY_MS } from "../src/replica/cloud-archive.ts";
@@ -279,10 +280,9 @@ test("a target no longer configured: reading the chat says what to do", async ()
   await r.close();
 });
 
-test("an archived Antigravity conversation's derived caches go; what it ran by stays", async () => {
-  const { r, cloud } = rig();
-  const id = "bbbbbbbb-0000-4000-8000-000000000002";
-  const { key } = await archivedSession(r);
+/// Antigravity conversation `id` of archived session `key`, kept in its profile's home: what it makes again, its scratch
+/// and its plan.
+function agyBrain(r: Rig, key: string, id: string) {
   r.store.db.prepare("INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES (?, ?, 'cc', 0, 'agy')").run(key, id);
   const brain = join(dirname(agyConversations(r.config.profiles[0]!.home)), "brain", id);
   for (const d of AGY_DERIVED) {
@@ -290,9 +290,55 @@ test("an archived Antigravity conversation's derived caches go; what it ran by s
     writeFileSync(join(brain, d, "cache.bin"), "derived");
   }
   writeFileSync(join(brain, "plan.md"), "kept");
-  assert.equal(await cloud.dropDerivedCaches(r.store.conversationOf(key)), AGY_DERIVED.length);
-  for (const d of AGY_DERIVED) assert.ok(!existsSync(join(brain, d)));
+  return brain;
+}
+
+test("an archived Antigravity conversation's derived caches go; its scratch and what it ran by stay", async () => {
+  const { r, cloud } = rig();
+  const { key } = await archivedSession(r);
+  const brain = agyBrain(r, key, "bbbbbbbb-0000-4000-8000-000000000002");
+  assert.equal(await cloud.dropDerivedCaches(r.store.conversationOf(key)), AGY_REMADE.length);
+  for (const d of AGY_REMADE) assert.ok(!existsSync(join(brain, d)));
+  assert.equal(readFileSync(join(brain, AGY_SCRATCH, "cache.bin"), "utf8"), "derived", "its scratch stays: no archive holds it");
   assert.equal(readFileSync(join(brain, "plan.md"), "utf8"), "kept");
+  await r.close();
+});
+
+test("an Antigravity conversation's scratch stays as its archive fails to upload, as it is sealed and as it is let go", async () => {
+  const { r, bucket, cloud } = rig();
+  const { key, transcript } = await archivedSession(r);
+  const brain = agyBrain(r, key, "bbbbbbbb-0000-4000-8000-000000000003");
+  const scratch = join(brain, AGY_SCRATCH, "cache.bin");
+  const archivedAt = r.session(key).archivedAt!;
+  bucket.failPuts = true;
+  assert.deepEqual(await cloud.upkeep(archivedAt + 2 * DAY_MS), { sealed: 0, evicted: 0 });
+  assert.ok(existsSync(scratch), "upload failed: its scratch stays");
+  bucket.failPuts = false;
+  assert.deepEqual(await cloud.upkeep(archivedAt + 3 * DAY_MS), { sealed: 1, evicted: 0 });
+  const [receipt] = receipts(r, key);
+  assert.ok(receipt !== undefined);
+  assert.ok(existsSync(scratch), "sealed: its scratch stays");
+  assert.deepEqual(await cloud.upkeep(archivedAt + 30 * DAY_MS), { sealed: 0, evicted: 1 });
+  assert.ok(!onDisk(transcript) && !existsSync(join(brain, "plan.md")), "let go: what its archive holds");
+  assert.equal(readFileSync(scratch, "utf8"), "derived", "let go: its scratch stays all the same");
+  await r.close();
+});
+
+test("an archived Antigravity conversation's caches reached through a link to another directory of the station stay", async () => {
+  const { r, cloud } = rig();
+  const { key } = await archivedSession(r);
+  const id = "bbbbbbbb-0000-4000-8000-000000000004";
+  r.store.db.prepare("INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES (?, ?, 'cc', 0, 'agy')").run(key, id);
+  const elsewhere = join(r.config.dataDir, "elsewhere");
+  for (const d of AGY_REMADE) {
+    mkdirSync(join(elsewhere, d), { recursive: true });
+    writeFileSync(join(elsewhere, d, "theirs.bin"), "theirs");
+  }
+  const brain = join(dirname(agyConversations(r.config.profiles[0]!.home)), "brain", id);
+  mkdirSync(dirname(brain), { recursive: true });
+  symlinkSync(elsewhere, brain);
+  assert.equal(await cloud.dropDerivedCaches(r.store.conversationOf(key)), 0);
+  for (const d of AGY_REMADE) assert.equal(readFileSync(join(elsewhere, d, "theirs.bin"), "utf8"), "theirs");
   await r.close();
 });
 

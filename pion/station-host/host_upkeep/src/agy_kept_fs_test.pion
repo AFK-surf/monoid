@@ -180,3 +180,75 @@ test "agy: a conversation no session names, nor the station keeps a transcript o
   db.close()
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
+
+fn akf_db(data : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+  let ddl = "CREATE TABLE sessions(key TEXT PRIMARY KEY, runtime TEXT, profile TEXT, workspace TEXT, cwd TEXT, runtime_session_id TEXT, archived_at INTEGER, running INTEGER DEFAULT 0, original_runtime TEXT); CREATE TABLE runtime_sessions(session_key TEXT, id TEXT, runtime TEXT, profile TEXT, at INTEGER);"
+  match db.exec(ddl) { Ok(_) => (); Err(e) => panic("ddl: " + e.message) }
+  db
+}
+
+test "agy: a conversation is as lately written as anything deep in its brain: one whose only fresh file is nested stays" {
+  if station_sys::os_name() == "win32" { return }
+  let root = akf_tmp()
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  let db = akf_db(data)
+  let now = host_shim::wall_ms()
+  let day_ago = now - 86400000L - 60000L
+  let home = data + "/homes/p"
+  let busy = akf_keep(home, akf_id(9), day_ago)
+  let nested = busy.brain + "/.system_generated/logs/transcript.jsonl"
+  let fresh = now - 60000L
+  let _ = builders_replica::c_utimes(nested, (fresh / 1000L).to_double())
+  let at = agy_last_written(busy).unwrap_or(0L)
+  debug_assert(at >= fresh - 1000L && at <= fresh + 1000L, "its nested file's time: " + at.to_string())
+  let idle = akf_keep(home, akf_id(8), day_ago)
+  let _ = relieve_agy_orphans(db, data, now, AGY_ORPHANS_PER_ROUND, fn() -> Bool { false })
+  debug_assert(akf_all(busy), "written in place lately: stays")
+  debug_assert(stat(idle.db[0]).kind <= 0 && stat(idle.brain).kind <= 0, "the idle one goes")
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "agy: a conversation of which only its annotations, or only what SQLite keeps beside its database, is left is an orphan like any other" {
+  if station_sys::os_name() == "win32" { return }
+  let root = akf_tmp()
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  let db = akf_db(data)
+  let now = host_shim::wall_ms()
+  let secs = ((now - 86400000L - 60000L) / 1000L).to_double()
+  let home = data + "/homes/p"
+  let annotated = match station_drivers::agy_kept(home, akf_id(6), "/") { Some(k) => k; None => panic("kept") }
+  let sidecar = match station_drivers::agy_kept(home, akf_id(5), "/") { Some(k) => k; None => panic("kept") }
+  for f in [annotated.annotations, sidecar.db[1], sidecar.db[2]] {
+    debug_assert(station_sys::mkdir_p(parent_of(f)), "mkdir " + f)
+    debug_assert(station_sys::write_file_atomic(f, "x".to_bytes()), "write " + f)
+    let _ = builders_replica::c_utimes(f, secs)
+  }
+  let gone = relieve_agy_orphans(db, data, now, AGY_ORPHANS_PER_ROUND, fn() -> Bool { false })
+  debug_assert(gone.length() == 2, "both let go: " + gone.length().to_string())
+  for f in [annotated.annotations, sidecar.db[1], sidecar.db[2]] { debug_assert(stat(f).kind <= 0, "gone: " + f) }
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "agy: agy_let_go never follows a link on the way to a conversation: what another directory of the station keeps stays" {
+  if station_sys::os_name() == "win32" { return }
+  let root = akf_tmp()
+  let data = root + "/data"
+  let id = akf_id(4)
+  let home = data + "/homes/linked"
+  let k = match station_drivers::agy_kept(home, id, "/") { Some(k) => k; None => panic("kept") }
+  let elsewhere = data + "/elsewhere"
+  debug_assert(station_sys::mkdir_p(elsewhere + "/" + id), "mkdir elsewhere")
+  debug_assert(station_sys::write_file_atomic(elsewhere + "/" + id + "/theirs.md", "theirs".to_bytes()), "write theirs")
+  debug_assert(station_sys::mkdir_p(parent_of(k.db[0])), "mkdir conversations")
+  debug_assert(station_sys::write_file_atomic(k.db[0], "db".to_bytes()), "write db")
+  debug_assert(station_sys::symlink(elsewhere, parent_of(k.brain), is_dir=true), "link brain/ to another directory of the station")
+  let _ = agy_let_go(k, real(data).unwrap_or(data), false)
+  debug_assert(stat(k.db[0]).kind <= 0, "its own database goes")
+  debug_assert(stat(elsewhere + "/" + id + "/theirs.md").kind == 2, "the linked directory's stays")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}

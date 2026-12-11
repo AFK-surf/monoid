@@ -370,9 +370,9 @@ fn CloudArchive::exclusive_files(self : CloudArchive, db : sql_db::Db, conv : st
 }
 
 /// Drops Antigravity derived caches for archived idle conversation `anchor` when unreferenced outside it
-/// (cloud-archive.ts `dropDerivedCaches`): all no copy keeps, its scratch with them, where a target seals it; with none
-/// (`remade_only`), only what Antigravity makes again itself, never its scratch.
-fn CloudArchive::drop_derived_caches(self : CloudArchive, db : sql_db::Db, anchor : String, remade_only : Bool = false) -> Result[Int, String] {
+/// (cloud-archive.ts `dropDerivedCaches`): only what Antigravity makes again itself, sealed or not, never its scratch (an
+/// agent's own work no archive holds), nor through a link (`agy_own_real`).
+fn CloudArchive::drop_derived_caches(self : CloudArchive, db : sql_db::Db, anchor : String) -> Result[Int, String] {
   let conv = match station_store::cloud_conversation(db, anchor) { Ok(c) => c; Err(e) => return Err(e.message) }
   if conv.blocked.is_some() { return Ok(0) }
   let real_data = match station_sys::realpath(self.cfg.data) { Some(r) => r; None => return Ok(0) }
@@ -392,11 +392,12 @@ fn CloudArchive::drop_derived_caches(self : CloudArchive, db : sql_db::Db, ancho
       let shared = match station_store::transcript_referenced_outside(db, src.runtime, src.id, keys) { Ok(v) => v; Err(e) => return Err(e.message) }
       if shared { continue }
       for h in homes {
-        let derived = match station_drivers::agy_kept(h, src.id, "/") { Some(k) => if remade_only { k.remade } else { k.derived }; None => continue }
-        for dir in derived {
+        // (what Antigravity makes again alone, never its scratch: agy-kept.ts `AGY_REMADE`)
+        let remade = match station_drivers::agy_kept(h, src.id, "/") { Some(k) => k.remade; None => continue }
+        for dir in remade {
           match ca_lstat_kind(dir)? {
             Some("dir") => {
-              let r = match station_sys::realpath(dir) { Some(p) if within(p, real_data) => p; _ => continue }
+              let r = match agy_own_real(h, dir, real_data) { Some(p) => p; None => continue }
               if done_real.contains(r) { continue }
               done_real.set(r, true)
               ca_rm_tree_under(r, real_data)?

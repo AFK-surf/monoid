@@ -272,7 +272,8 @@ test("a conversation moved here from a station whose data directory is another (
 });
 
 test("a conversation that went from one profile to another and back (P1, P2, P1): the home that wrote it last is brought in whole and let go there, what P1 kept of it before gone, its old -wal and -shm too; one P1 wrote last stays as it is", async () => {
-  const homes = mkdtempSync(join(data, "bring-"));
+  const station = mkdtempSync(join(data, "bring-"));
+  const homes = join(station, "homes");
   const id = "conv-1";
   const cli = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli");
   const put = (name: string, rel: string, text: string, at: number) => {
@@ -292,7 +293,7 @@ test("a conversation that went from one profile to another and back (P1, P2, P1)
   put("P2", `brain/${id}/plan.md`, "plan", 1_700_000_100);
   // (another conversation of P1's is not touched)
   put("P1", "conversations/other.db-wal", "other wal", 1_700_000_000);
-  assert.equal(await agyBringIn(join(homes, "P1"), id), "P2");
+  assert.equal(await agyBringIn(join(homes, "P1"), id, station), "P2");
   const conv = join(cli("P1"), "conversations");
   assert.equal(readFileSync(join(conv, `${id}.db`), "utf8"), "new db");
   assert.ok(!existsSync(join(conv, `${id}.db-wal`)), "P1's old -wal is not left beside P2's database");
@@ -302,16 +303,73 @@ test("a conversation that went from one profile to another and back (P1, P2, P1)
   assert.ok(!existsSync(join(cli("P1"), "annotations", `${id}.pbtxt`)), "nor an annotation P2 has none of");
   assert.equal(readFileSync(join(conv, "other.db-wal"), "utf8"), "other wal");
   assert.ok(!existsSync(join(cli("P2"), "conversations", `${id}.db`)) && !existsSync(join(cli("P2"), "brain", id)), "brought: gone from P2, kept in one home alone");
-  assert.equal(await agyBringIn(join(homes, "P1"), id), null, "brought: nothing left to bring again");
+  assert.equal(await agyBringIn(join(homes, "P1"), id, station), null, "brought: nothing left to bring again");
   // P2 takes it on again and writes on with its -wal: brought with it.
   put("P2", `conversations/${id}.db`, "new db", 1_700_000_200);
   put("P2", `conversations/${id}.db-wal`, "new wal", 1_700_000_200);
-  assert.equal(await agyBringIn(join(homes, "P1"), id), "P2");
+  assert.equal(await agyBringIn(join(homes, "P1"), id, station), "P2");
   assert.equal(readFileSync(join(conv, `${id}.db-wal`), "utf8"), "new wal");
   // P1 writes it last: it stays as it is.
   put("P1", `conversations/${id}.db-wal`, "P1 wal", 1_700_000_300);
-  assert.equal(await agyBringIn(join(homes, "P1"), id), null);
+  assert.equal(await agyBringIn(join(homes, "P1"), id, station), null);
   assert.equal(readFileSync(join(conv, `${id}.db-wal`), "utf8"), "P1 wal");
+});
+
+test("a conversation brought in from homes not the station's own (another directory, or no data directory named) is copied and never let go there", async () => {
+  const station = mkdtempSync(join(data, "bring-station-"));
+  mkdirSync(join(station, "homes"));
+  const outside = mkdtempSync(join(data, "bring-outside-"));
+  const id = "conv-out";
+  const from = join(geminiDir(join(outside, "P2")), "antigravity-cli");
+  mkdirSync(join(from, "conversations"), { recursive: true });
+  mkdirSync(join(from, "brain", id), { recursive: true });
+  writeFileSync(join(from, "conversations", `${id}.db`), "theirs");
+  writeFileSync(join(from, "brain", id, "plan.md"), "plan");
+  for (const [to, named] of [["P1", station], ["P3", null]] as const) {
+    assert.equal(await agyBringIn(join(outside, to), id, named), "P2", `${to}: brought`);
+    assert.equal(readFileSync(join(geminiDir(join(outside, to)), "antigravity-cli", "conversations", `${id}.db`), "utf8"), "theirs");
+    assert.equal(readFileSync(join(from, "conversations", `${id}.db`), "utf8"), "theirs", `${to}: still where it came from`);
+    assert.ok(existsSync(join(from, "brain", id, "plan.md")), `${to}: its brain too`);
+  }
+});
+
+test("brought in from SQLite as its CLI left it: a -wal not yet checkpointed opens here with its rows and goes from there; a write left half done (-journal) is rolled back here and stays there", async () => {
+  const station = mkdtempSync(join(data, "bring-sqlite-"));
+  const homes = join(station, "homes");
+  const conv = (name: string) => join(geminiDir(join(homes, name)), "antigravity-cli", "conversations");
+  const rows = (file: string) => {
+    const db = new DatabaseSync(file);
+    try {
+      return (db.prepare("SELECT v FROM t ORDER BY v").all() as { v: number }[]).map((r) => r.v);
+    } finally {
+      db.close();
+    }
+  };
+  const made = mkdtempSync(join(data, "sqlite-made-"));
+  // P2's CLI wrote its rows into its -wal and ended before a checkpoint: the database file has no table yet.
+  const walId = "conv-wal";
+  const w = new DatabaseSync(join(made, "w.db"));
+  w.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE t (v INTEGER); INSERT INTO t VALUES (1), (2), (3);");
+  mkdirSync(conv("P2"), { recursive: true });
+  for (const s of ["", "-wal"]) writeFileSync(join(conv("P2"), `${walId}.db${s}`), readFileSync(join(made, `w.db${s}`)));
+  w.close();
+  assert.ok(statSync(join(conv("P2"), `${walId}.db-wal`)).size > 0, "its rows are in its -wal");
+  assert.equal(await agyBringIn(join(homes, "P1"), walId, station), "P2");
+  assert.deepEqual(rows(join(conv("P1"), `${walId}.db`)), [1, 2, 3], "opened here: every row its -wal held");
+  assert.ok(!existsSync(join(conv("P2"), `${walId}.db`)) && !existsSync(join(conv("P2"), `${walId}.db-wal`)), "let go where it came from");
+  // P3's CLI was ended in the middle of a write: pages of it in the database, what was there before in its -journal.
+  const halfId = "conv-half";
+  const j = new DatabaseSync(join(made, "j.db"));
+  j.exec("PRAGMA journal_mode=DELETE; CREATE TABLE t (v INTEGER, pad BLOB); INSERT INTO t VALUES (1, NULL), (2, NULL), (3, NULL);");
+  j.exec("PRAGMA cache_size=1; BEGIN; WITH RECURSIVE c(x) AS (SELECT 100 UNION ALL SELECT x + 1 FROM c WHERE x < 2100) INSERT INTO t SELECT x, randomblob(1000) FROM c;");
+  mkdirSync(conv("P3"), { recursive: true });
+  for (const s of ["", "-journal"]) writeFileSync(join(conv("P3"), `${halfId}.db${s}`), readFileSync(join(made, `j.db${s}`)));
+  j.exec("ROLLBACK");
+  j.close();
+  assert.ok(statSync(join(conv("P3"), `${halfId}.db-journal`)).size > 0, "a -journal left by the write");
+  assert.equal(await agyBringIn(join(homes, "P1"), halfId, station), "P3");
+  assert.deepEqual(rows(join(conv("P1"), `${halfId}.db`)), [1, 2, 3], "opened here: the half-done write rolled back");
+  assert.ok(existsSync(join(conv("P3"), `${halfId}.db`)) && existsSync(join(conv("P3"), `${halfId}.db-journal`)), "not shown to be all of it: it stays where it came from");
 });
 
 test("a process that could not reach its backend as the machine came up (no models) is opened again after a wait on the clock; the conversation resumed with its model, never refused as an unknown model", async () => {
