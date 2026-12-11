@@ -6,6 +6,7 @@ import "station_store"
 import "station_ops"
 import "footprint"
 import "station_sys"
+import "station_jobs"
 
 // Session leases exclude live agents, jobs with a cwd in the workspace,
 // unarchive and restore. The session owner also owns transcript references.
@@ -566,7 +567,7 @@ pub fn clean_idle_custom(w : World,t : host_runtime::CancelToken,db : sql_db::Db
   lock.unlock()
   let state = base_codec::json_obj(initial_fields?)
   let memo = match (station_common::json_int64_field(state,"idleMeasuredVersion"),base_codec::json_get(state,"idleMeasured")) {
-    (Some(v),Some(Obj(fields))) => if v == 2L { fields } else { [] }
+    (Some(v),Some(Obj(fields))) => if v == station_jobs::IDLE_MEASURED_VERSION.to_int64() { fields } else { [] }
     _ => []
   }
   let added : Array[(String,Int64)] = []
@@ -612,7 +613,7 @@ pub fn clean_idle_custom(w : World,t : host_runtime::CancelToken,db : sql_db::Db
     let fields = state_fields(w,data)?
     let fresh_state = base_codec::json_obj(fields)
     let merged = match (station_common::json_int64_field(fresh_state,"idleMeasuredVersion"),base_codec::json_get(fresh_state,"idleMeasured")) {
-      (Some(v),Some(Obj(fs))) => if v == 2L { fs } else { [] }
+      (Some(v),Some(Obj(fs))) => if v == station_jobs::IDLE_MEASURED_VERSION.to_int64() { fs } else { [] }
       _ => []
     }
     for pair in added {
@@ -621,7 +622,7 @@ pub fn clean_idle_custom(w : World,t : host_runtime::CancelToken,db : sql_db::Db
     }
     let retained : Array[(String,base_codec::Json)] = []
     for i in 0..<merged.length() { if i >= merged.length()-4096 { retained.push(merged[i]) } }
-    base_codec::json_obj_set(fields,"idleMeasuredVersion",base_codec::json_int(2))
+    base_codec::json_obj_set(fields,"idleMeasuredVersion",base_codec::json_int(station_jobs::IDLE_MEASURED_VERSION))
     base_codec::json_obj_set(fields,"idleMeasured",base_codec::json_obj(retained))
     fs_write_atomic_bytes(data + "/upkeep-state.json",base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes())
   }()

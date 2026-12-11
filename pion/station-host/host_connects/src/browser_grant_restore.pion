@@ -1,6 +1,14 @@
 import "base_codec"
 import "host_vault"
 
+// Whether the vault has taken in what the process before handed over, waited for (bounded by the launcher's deadline
+// for it, stopped with the station): an inherited browser's vault sign-ins are checked only after it, as Node's
+// `reconcileBrowsers` waits for its carry, or a grant held there is in no `held` yet and its sign-in is taken out for
+// good. This thread hands no context to an agent meanwhile. False: stopped first.
+fn BrowserManager::vault_settled(self : BrowserManager) -> Bool {
+  match self.vault { Some(v) => v.wait_settled(self.stop); None => true }
+}
+
 fn BrowserManager::restore_browser_grant(self : BrowserManager, w : World, session : String, row : base_codec::Json) -> Option[BrowserGrant] {
   if base_codec::json_get(row,"revoked") is Some(Bool(true)) { return None }
   let vault = match self.vault { Some(vault) => vault; None => return None }

@@ -25,6 +25,11 @@ pub fn doing_is_heavy(name : String) -> Bool {
   name == "push.register"
 }
 
+/// Writes that are not shown as under way: quick and quiet (`ops.ts` `QUIET_WRITES`).
+pub fn doing_quiet(name : String) -> Bool {
+  name == "session.warm" || name == "widget.setState" || name == "login.drop" || name == "signin.fill"
+}
+
 fn doing_words(v : base_codec::Json) -> Option[String] {
   match v {
     base_codec::Json::Str(s) => Some(s)

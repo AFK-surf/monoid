@@ -313,11 +313,16 @@ fn cap_check_and_enqueue(
           None => true
         }
         if next_ok {
-          let _ = owner.failover.cap_queue.remove(key)
-          let _ = db.run("UPDATE sessions SET profile=?1,runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL", [base_codec::json_str(next_p.id), base_codec::json_str(key), base_codec::json_str(prof_id)])
-          row.set("profile", base_codec::json_str(next_p.id))
-          row.set("runtime_session_id", base_codec::json_null())
-          return Some(next_p.id)
+          // (let go on it only once its row says it: a switch that wrote nothing, another write having moved the session,
+          // or failed, leaves it on its account and its place in the queue, judged again as its next round reads it)
+          match switch_session_profile(db, key, row, next_p.id, from=Some(prof_id)) {
+            Ok(1) => {
+              row_switched(db, key, row, rt, next_p.id)
+              let _ = owner.failover.cap_queue.remove(key)
+              return Some(next_p.id)
+            }
+            _ => return None
+          }
         }
       }
       _ => ()
