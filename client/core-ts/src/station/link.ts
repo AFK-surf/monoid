@@ -77,11 +77,13 @@ export const FILE_PEEKS_KEPT = 30;
 export const MESSAGE_PEEK_KEY = "messagePeek\n";
 export const messagePeekKey = (thread: number, seq: number) => `${MESSAGE_PEEK_KEY}${thread}\n${seq}`;
 export const MESSAGE_PEEKS_KEPT = 30;
-/// Windowed concurrency and machine resource series (`GET /usage/workload`, the `stationWorkload` topic), held in RAM
-/// alone (bounded to the latest 8 windows per station; zero SQLite writes).
+/// Windowed concurrency and machine resource series (`GET /usage/workload`, the `stationWorkload` topic), persisted
+/// in the station memory namespace (`memory\nworkload\n…`) and bounded to the latest 4 windows per station.
 export const WORKLOAD_KEY = "workload\n";
 export const workloadKey = (from: number, to: number, stepMs: number) => `${WORKLOAD_KEY}${from}\n${to}\n${stepMs}`;
-export const WORKLOADS_KEPT = 8;
+export const WORKLOADS_KEPT = 4;
+/// Windows of a station held in memory at least (and every window a page shows), apart from the 4 kept.
+export const WORKLOADS_HELD = 8;
 /// One chat's row (archived or unlisted), as the station answered GET /chats?archived=1&session=… for it last (the
 /// `chatPeek` topic), in the link's memory: the latest few kept.
 export const CHAT_PEEK_KEY = "chatPeek\n";
@@ -167,6 +169,15 @@ export const OPEN_MOST = 16;
 
 /// Whether a stream opened for `open` gives what `wants` asks: the same host samples, logs and logins, and the live
 /// events of every session `wants` asks (one let go of left on it).
+/// Whether a page shows the window `key` (`workloadKey`) of `address` now.
+function workloadShown(core: Inner, address: string, key: string): boolean {
+  for (const t of core.store.liveTopics()) {
+    if (t.topic !== "stationWorkload" || t.station !== address || !core.store.inUse(t)) continue;
+    if (workloadKey(t.from as number, t.to as number, t.stepMs as number) === key) return true;
+  }
+  return false;
+}
+
 function covers(open: EventsFor, wants: EventsFor): boolean {
   const spare = open.spare ?? null;
   const asked = wants.spare ?? null;
@@ -733,12 +744,14 @@ export class Links {
       bound: (prefix, most) => core.data.boundStationMemory(address, prefix, most),
       now: () => core.host.nowMs(),
       later: (ms, run) => void core.runner.fork(Effect.andThen(laterSleep(ms), Effect.sync(run)), scoped),
+      shown: (key) => key.startsWith(WORKLOAD_KEY) && workloadShown(core, address, key),
     };
     const memory = new Memory(
       keeper,
-      [[LOG_KEY, LOGS_KEPT], [LINK_PREVIEW_KEY, LINK_PREVIEWS_KEPT], [FILE_PEEK_KEY, FILE_PEEKS_KEPT], [MESSAGE_PEEK_KEY, MESSAGE_PEEKS_KEPT], [CHAT_PEEK_KEY, CHAT_PEEKS_KEPT], [WORKLOAD_KEY, WORKLOADS_KEPT]],
-      [PRESETS, LOG_KEY, WORKLOAD_KEY],
+      [[LOG_KEY, LOGS_KEPT], [LINK_PREVIEW_KEY, LINK_PREVIEWS_KEPT], [FILE_PEEK_KEY, FILE_PEEKS_KEPT], [MESSAGE_PEEK_KEY, MESSAGE_PEEKS_KEPT], [CHAT_PEEK_KEY, CHAT_PEEKS_KEPT], [WORKLOAD_KEY, WORKLOADS_KEPT, WORKLOADS_HELD]],
+      [PRESETS, LOG_KEY],
       [[LAST_SEEN, LAST_SEEN_KEEP_MS]],
+      [WORKLOAD_KEY],
     );
     const link = new Link(address, addr, scoped, memory);
     this.#links.set(address, link);

@@ -2338,6 +2338,11 @@ export class Data {
     return this.of(station)?.stationDoc(station, `${MEMORY}${key}`);
   }
 
+  preloadStationMemory(workspace: string, key: string, addresses: readonly string[]): void {
+    if (addresses.length === 0) return;
+    this.of(workspace)?.preloadWorkspaceStationDocs(workspace, `${MEMORY}${key}`, addresses);
+  }
+
   /// `undefined`: none any more.
   keepStationMemory(station: string, key: string, value: unknown, soonMs?: number): void {
     const db = this.of(station);

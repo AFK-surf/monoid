@@ -71,7 +71,7 @@ import { Priority } from "../sync/scheduler.ts";
 import { StationAddr } from "../station/addr.ts";
 import { hubConnectShown, type HubConnectors } from "../station/hub-connectors.ts";
 import * as directory from "./connect-directory.ts";
-import type { LinkDiag } from "../station/link.ts";
+import { type LinkDiag, workloadKey } from "../station/link.ts";
 import { relayHost, type PeerDiag } from "../mesh.ts";
 import { type StationSafeGuard, safeModeBlockFor, stationsGuard } from "./lock.ts";
 import * as marks from "./marks.ts";
@@ -1404,6 +1404,8 @@ export type ViewsEnv = {
   lastSeen?: (station: string) => number | null;
   /// Local reconnect diagnostics of a station's link (`station/link.ts` `Link.diag`).
   linkDiag?: (station: string) => LinkDiag | null;
+  /// Whether the station's link already holds, or already read from the database, its memory's `key` this run.
+  memoryLooked?: (station: string, key: string) => boolean;
   /// Local mesh dial diagnostics of a station (`mesh.ts` `Mesh.diag`).
   peerDiag?: (station: string) => PeerDiag | null;
   /// Whether still.fail cloud is currently unreachable (`status.cloudDown`).
@@ -1449,6 +1451,7 @@ export function envOf(core: Inner): ViewsEnv {
     waits: (topic) => core.stationTopics.waits(topic),
     lastSeen: (station) => core.stations.lastSeen(station),
     linkDiag: (station) => core.stations.link(station)?.diag ?? null,
+    memoryLooked: (station, key) => core.stations.link(station)?.memory.looked(key) ?? false,
     peerDiag: (station) => {
       try {
         return core.stations.wire.diag?.(StationAddr.parse(station)) ?? null;
@@ -3721,6 +3724,12 @@ export class Views implements Owner {
         const now = this.#core.host.nowMs();
         const offsetAt = (ms: number) => this.#core.host.utcOffsetMin(ms);
         const win = workloadWindow(view.days, view.day, now, offsetAt);
+        // Only stations this run has not read the window of yet: a station's own answer written back must not make
+        // every later recompute read the workspace's rows again.
+        const memKey = workloadKey(win.from, win.to, win.stepMs);
+        const unread: string[] = [];
+        for (const s of stations) if (!(this.#core.memoryLooked?.(s.address, memKey) ?? false)) unread.push(s.address);
+        this.#core.data.preloadStationMemory(scope, memKey, unread);
         const sources = stations.map((s) => ({
           address: s.address,
           name: s.name,

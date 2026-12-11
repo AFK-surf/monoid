@@ -1136,6 +1136,7 @@ export class AccountDb {
   dropWorkspace(id: string): void { this.#docs.dropWorkspace(id); }
   workspaceIds(): string[] { return this.#docs.workspaceIds(); }
   stationDoc(station: string, kind: string): J { return this.#docs.stationDoc(station, kind); }
+  preloadWorkspaceStationDocs(workspace: string, kind: string, addresses: readonly string[]): void { this.#docs.preloadWorkspaceStationDocs(workspace, kind, addresses); }
   stationConfirmed(station: string, kind: string): number | null { return this.#docs.stationConfirmed(station, kind); }
   allStationsWithUsage(): string[] {
     const rows = this.sql.all("SELECT address FROM station WHERE kind = 'usage'", []);
