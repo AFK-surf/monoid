@@ -202,4 +202,3 @@ test "personal elsewhere: another station read reuses the folded chain for an un
   let moved = match world.core.personal_elsewhere(None) { Some(chains) => chains[0]; None => panic("the current root must remain offered") }
   pr_must(!physical_equal(moved, before) && moved.length() == 2 && lw_hash(moved[1]) == lw_hash(carried), "a verified head change replaces the folded chain")
 }
-
