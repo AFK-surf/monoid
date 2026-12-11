@@ -722,8 +722,9 @@ static void test_peek(void) {
   const char *d = fresh_dir();
   assert(core_mode_peek(NULL, NULL, 1, "pion") == CORE_ENGINE_PION);
   assert(core_mode_peek(NULL, NULL, 1, "ts") == CORE_ENGINE_TS);
-  /* missing file: default Hermes, nothing created */
-  assert(core_mode_peek(d, "8123", 1, NULL) == CORE_ENGINE_TS);
+  /* missing file: default follows channel (beta Pion, stable Hermes), nothing created */
+  assert(core_mode_peek(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+  assert(core_mode_peek(d, "8123", 0, NULL) == CORE_ENGINE_TS);
   assert(!file_exists(d));
   /* corrupt file: Hermes, corrupt file left untouched */
   put_raw(d, "not-a-valid-file\n");
