@@ -307,7 +307,10 @@ pub struct ClientCore {
   /// Where a star changed in a workspace is carried to its stations (`views/presets.ts` `carryAll(…, "stars")`).
   mut on_stars_changed : Option[(String) -> Unit]
   /// Files of stations kept on this device (`drive_kept.pion`; nothing kept until the host gives its database).
-  cache_usage_requests : Array[(Int64, Int64)]
+  /// `cache.usage` calls waiting (their id, the account's turn they were asked in, how many chats they answer) and the
+  /// read of what is kept going on for them (`cc_calls_cache.pion`).
+  cache_usage_requests : Array[(Int64, Int64, Int)]
+  mut cache_usage_read : Option[CacheUsageGoing]
   pub mut drive_kept : DriveKept
   /// The composer's files going up or waiting to (`composer_upload.pion`).
   composer_uploads : ComposerUploads
@@ -683,6 +686,7 @@ pub fn ClientCore::new(
     in_view: InViewWaits::new(),
     on_stars_changed: None,
     cache_usage_requests: [],
+    cache_usage_read: None,
     drive_kept: DriveKept::none(fn() -> Int64 { rt.now() }),
     composer_uploads: ComposerUploads::new(),
     station_files: StationFiles::new(),

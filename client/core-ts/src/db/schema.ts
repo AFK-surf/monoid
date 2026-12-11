@@ -1200,12 +1200,61 @@ const logTriggers = (): [string, string][] =>
     ];
   });
 
-/// Each log table, the column its logs are kept by and the column numbering its items: its primary key's order (the
-/// logs counted a part at a time: kept-cache.ts `countLogsStep`).
-export const LOG_CURSOR_TABLES: readonly (readonly [keyof typeof LOG_TABLES, string, string])[] = [
+/// What `md_kept` keeps of each chat or agent it was read for (`of`), counted as the logs are: in `log_bytes` as
+/// `tbl = 'md_kept'`, `id = of`, the sizes of its trees (`size`, characters of their JSON) summed, so the device's page
+/// of what it keeps (kept-cache.ts `cacheUsage`) reads a row a chat or agent where it summed every tree, the trees whole
+/// read with it (some 32 MB, more than a second of a phone's, 2026-12-11). Kept by triggers on `md_kept` as
+/// `logTriggers` keep the logs, of the stations counted alone (`log_bytes_done`): a tree put in place of one under the
+/// same key (INSERT OR REPLACE, which fires no delete trigger) takes away what that one took, whatever it was read for;
+/// a change of what is counted (its `size`, its `of`) moves it; a tree let go takes away what it took. The trees of a
+/// database from before are counted a part at a time with the logs (`countLogsStep`, `LOG_CURSOR_TABLES`), in the order
+/// of `md_kept_of` (`of`, then `key`). Made with the logs' triggers where `md_kept` is there (`ensureLogBytes`), else
+/// with `md_kept` (`ensureMdKeptBytes`).
+export const MD_COUNTED = "md_kept";
+export function mdKeptTriggers(): [string, string][] {
+  const counted = (row: string) => `EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'md_kept' AND d.station IN ('', ${row}.station))`;
+  const add = (row: string, sign: "" | "-") =>
+    `INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'md_kept', ${row}.station, ${row}.of, ${sign}${row}.size WHERE ${counted(row)}
+          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;`;
+  const gone = (row: string) => `DELETE FROM log_bytes WHERE tbl = 'md_kept' AND station = ${row}.station AND id = ${row}.of AND bytes = 0;`;
+  return [
+    ["log_bytes_md_kept_was", `CREATE TRIGGER log_bytes_md_kept_was BEFORE INSERT ON md_kept
+      BEGIN
+        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'md_kept', w.station, w.of, -w.size FROM md_kept AS w WHERE w.station = new.station AND w.key = new.key AND ${counted("w")}
+          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;
+        DELETE FROM log_bytes WHERE tbl = 'md_kept' AND station = new.station AND bytes = 0 AND id IN (SELECT w.of FROM md_kept AS w WHERE w.station = new.station AND w.key = new.key);
+      END`],
+    ["log_bytes_md_kept_put", `CREATE TRIGGER log_bytes_md_kept_put AFTER INSERT ON md_kept
+      BEGIN
+        ${add("new", "")}
+        ${gone("new")}
+      END`],
+    ["log_bytes_md_kept_set", `CREATE TRIGGER log_bytes_md_kept_set AFTER UPDATE OF station, key, of, size ON md_kept
+      BEGIN
+        ${add("old", "-")}
+        ${gone("old")}
+        ${add("new", "")}
+        ${gone("new")}
+      END`],
+    ["log_bytes_md_kept_drop", `CREATE TRIGGER log_bytes_md_kept_drop AFTER DELETE ON md_kept
+      BEGIN
+        ${add("old", "-")}
+        ${gone("old")}
+      END`],
+  ];
+}
+
+/// Each table counted in `log_bytes`, the column its logs are kept by and the column numbering its items within one:
+/// the order they are counted a part at a time in (kept-cache.ts `countLogsStep`), the logs' primary key's, `md_kept`'s
+/// of its index `md_kept_of` (its trees by what they were read for, then by key).
+export const LOG_CURSOR_TABLES: readonly (readonly [string, string, string])[] = [
   ["entry", "thread", "n"],
   ["transcript", "session", "i"],
+  ["md_kept", "of", "key"],
 ];
+
+/// What a row of a table counted in `log_bytes` takes: the logs' characters of their JSON, a tree's `size` (the same).
+export const logSize = (table: string): string => (table === MD_COUNTED ? "size" : "length(json)");
 
 /// The station whose logs of a table are being counted a part at a time, with the last row counted: no core takes it for
 /// counted, `log_bytes_done` written only as the station is whole. Made with a station's first part.
@@ -1217,6 +1266,7 @@ export const LOG_COUNT_CURSOR = "CREATE TABLE IF NOT EXISTS pc_log_count (tbl TE
 /// only while a station is counted in parts (`dropLogCountCursor`) and are none of those `ensureLogBytes` looks at.
 /// Their text is pion/client-core store's transcript_room.pion `log_count_cursor_triggers`', byte for byte.
 export function logCountCursorTriggers(table: string): [string, string][] {
+  if (table === MD_COUNTED) return mdCountCursorTriggers();
   const [, key, num] = LOG_CURSOR_TABLES.find(([t]) => t === table)!;
   const within = (row: string) =>
     `EXISTS (SELECT 1 FROM pc_log_count AS c WHERE c.tbl = '${table}' AND c.station = ${row}.station AND (${row}.${key}, ${row}.${num}) <= (c.k, c.n)) AND NOT EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = '${table}' AND d.station IN ('', ${row}.station))`;
@@ -1232,6 +1282,48 @@ export function logCountCursorTriggers(table: string): [string, string][] {
   ];
 }
 
+/// `logCountCursorTriggers` of `md_kept`: a tree at or before the last counted (by `of`, then `key`), as
+/// `mdKeptTriggers` count it of a station counted whole; one put in place of another under its key takes away what that
+/// one took, where that one was at or before the last counted.
+function mdCountCursorTriggers(): [string, string][] {
+  const within = (row: string) =>
+    `EXISTS (SELECT 1 FROM pc_log_count AS c WHERE c.tbl = 'md_kept' AND c.station = ${row}.station AND (${row}.of, ${row}.key) <= (c.k, c.n)) AND NOT EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'md_kept' AND d.station IN ('', ${row}.station))`;
+  const add = (row: string, sign: string) =>
+    `INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'md_kept', ${row}.station, ${row}.of, ${sign}${row}.size WHERE ${within(row)} ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;`;
+  const gone = (row: string) => `DELETE FROM log_bytes WHERE tbl = 'md_kept' AND station = ${row}.station AND id = ${row}.of AND bytes = 0;`;
+  const name = "pc_log_count_md_kept_";
+  return [
+    [`${name}was`, `CREATE TRIGGER IF NOT EXISTS ${name}was BEFORE INSERT ON md_kept BEGIN INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'md_kept', w.station, w.of, -w.size FROM md_kept AS w WHERE w.station = new.station AND w.key = new.key AND ${within("w")} ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes; DELETE FROM log_bytes WHERE tbl = 'md_kept' AND station = new.station AND bytes = 0 AND id IN (SELECT w.of FROM md_kept AS w WHERE w.station = new.station AND w.key = new.key); END`],
+    [`${name}put`, `CREATE TRIGGER IF NOT EXISTS ${name}put AFTER INSERT ON md_kept BEGIN ${add("new", "")} ${gone("new")} END`],
+    [`${name}set`, `CREATE TRIGGER IF NOT EXISTS ${name}set AFTER UPDATE OF station, key, of, size ON md_kept BEGIN ${add("old", "-")} ${gone("old")} ${add("new", "")} ${gone("new")} END`],
+    [`${name}drop`, `CREATE TRIGGER IF NOT EXISTS ${name}drop AFTER DELETE ON md_kept BEGIN ${add("old", "-")} ${gone("old")} END`],
+  ];
+}
+
+/// What was counted of the trees let go of with a trigger of theirs made again, to be counted anew; where none is kept,
+/// all of them counted at once (nothing to count). 1:1 with pion/client-core store's md_kept_bytes.pion.
+export const MD_KEPT_RECOUNT = "DELETE FROM log_bytes WHERE tbl = 'md_kept'; DELETE FROM log_bytes_done WHERE tbl = 'md_kept'; INSERT INTO log_bytes_done (tbl, station) SELECT 'md_kept', '' WHERE NOT EXISTS (SELECT 1 FROM md_kept);";
+
+/// `md_kept`'s triggers (`mdKeptTriggers`) made where missing or not these, in the caller's transaction (`md_kept` and
+/// `log_bytes` there): what was counted of the trees let go with one made again, to be counted anew, and a station of
+/// theirs counted in parts with it. `had`: the triggers as `sqlite_master` keeps them. Whether any was made.
+export function ensureMdKeptBytes(sql: Sql, had: ReadonlyMap<string, string>): boolean {
+  let remade = false;
+  for (const [name, statement] of mdKeptTriggers()) {
+    const was = had.get(name);
+    if (was !== undefined && spaced(was) === spaced(statement)) continue;
+    if (was !== undefined) sql.exec(`DROP TRIGGER ${name}`);
+    sql.exec(statement);
+    remade = true;
+  }
+  if (remade) {
+    // (none kept yet: nothing to count, those kept from now on counted as they are kept)
+    sql.exec(MD_KEPT_RECOUNT);
+    if (mdCountCursorTriggers().some(([name]) => had.has(name))) dropLogCountCursor(sql, MD_COUNTED);
+  }
+  return remade;
+}
+
 /// What counts a station of a table a part at a time let go of: its cursor and its triggers (each where it stands).
 export function dropLogCountCursor(sql: Sql, table: string): void {
   if (sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pc_log_count'").length > 0) sql.run("DELETE FROM pc_log_count WHERE tbl = ?", [table]);
@@ -1240,7 +1332,8 @@ export function dropLogCountCursor(sql: Sql, table: string): void {
 
 export function ensureLogBytes(sql: Sql, snapshot?: SchemaSnapshot): void {
   const snap = snapshot ?? readSchemaSnapshot(sql);
-  const triggers = logTriggers();
+  const md = snap.tables.has(MD_COUNTED);
+  const triggers = md ? [...logTriggers(), ...mdKeptTriggers()] : logTriggers();
   if (
     snap.tables.has("log_bytes") &&
     snap.tables.has("log_bytes_done") &&
@@ -1257,7 +1350,7 @@ export function ensureLogBytes(sql: Sql, snapshot?: SchemaSnapshot): void {
       CREATE TABLE IF NOT EXISTS log_bytes (tbl TEXT NOT NULL, station TEXT NOT NULL, id NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (tbl, station, id)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS log_bytes_done (tbl TEXT NOT NULL, station TEXT NOT NULL, PRIMARY KEY (tbl, station)) WITHOUT ROWID;
     `);
-    const had = new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN ('entry', 'transcript')").map((r) => [String(r[0]), String(r[1])]));
+    const had = new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN ('entry', 'transcript', 'md_kept')").map((r) => [String(r[0]), String(r[1])]));
     let remade = false;
     for (const [name, statement] of logTriggers()) {
       const was = had.get(name);
@@ -1272,6 +1365,8 @@ export function ensureLogBytes(sql: Sql, snapshot?: SchemaSnapshot): void {
       sql.exec("DELETE FROM log_bytes; DELETE FROM log_bytes_done;");
       for (const [table] of LOG_CURSOR_TABLES) if (logCountCursorTriggers(table).some(([name]) => had.has(name))) dropLogCountCursor(sql, table);
     }
+    // (the trees' counts, where they are kept: let go of with the logs' above, or alone with a trigger of theirs made again)
+    if (md) ensureMdKeptBytes(sql, had);
     sql.exec("COMMIT");
   } catch (e) {
     try {
@@ -1301,11 +1396,13 @@ export function ensureFilesKept(sql: Sql): void {
 /// core that reads otherwise reads afresh); `of`, the chat (`t:<thread>`) or agent (`s:<session>`) it was read for,
 /// let go with it; `size` and `used` as file_kept's (the least lately shown let go first past MD_KEPT, account.ts).
 /// Made as the first is kept.
-export function ensureMdKept(sql: Sql): void {
+export function ensureMdKept(sql: Sql, counted = false): void {
   sql.exec(`CREATE TABLE IF NOT EXISTS md_kept (
     station TEXT NOT NULL, key TEXT NOT NULL, of TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL,
     json TEXT NOT NULL, PRIMARY KEY (station, key)
   ) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS md_kept_used ON md_kept (used); CREATE INDEX IF NOT EXISTS md_kept_of ON md_kept (station, of);`);
+  // (its counts kept with it where the logs' are: `counted`, `log_bytes` there)
+  if (counted) ensureMdKeptBytes(sql, new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'md_kept'").map((r) => [String(r[0]), String(r[1])])));
 }
 
 /// What agents said in Slack and heard from it, read from their transcripts as they are written (elsewhere.ts): kept
