@@ -3725,7 +3725,23 @@ jobs:
             # split into separate files so the real-size replay, wire budgets, and 3-scale view-work run in parallel;
             # what the hot steps allocate over the real-size pages, counted by the profiling runtime: ALLOC_BUDGET only falls;
             # an account's bounded pages read and allocate the same as the workspace grows 10×: pc-scale-gate)
-            PIONC="$RUNNER_TEMP/pionc-parity" \
+            # Their scratch files (SQLite databases made and deleted by each test) go to memory: on a disk each commit's
+            # fsyncs wait on it, some 20,000 a file, 41 s of schema-chat-tag's 52 s and 38 s of b6d2's 61 s, the CPU the
+            # same. /dev/shm when it is there, writable and has NODE_TMP_MIN_KB free, else the disk as before: never a
+            # failure of its own
+            NODE_TMP_MIN_KB=2097152
+            node_tmp=""
+            if [ -d /dev/shm ] && [ "$(df -Pk /dev/shm 2>/dev/null | awk 'NR==2 {print $4}')" -ge "$NODE_TMP_MIN_KB" ] 2>/dev/null; then
+              node_tmp="$(mktemp -d /dev/shm/client-core-node.XXXXXX 2>/dev/null)" || node_tmp=""
+            fi
+            [ -n "$node_tmp" ] || { node_tmp="$RUNNER_TEMP/node-tmp"; mkdir -p "$node_tmp"; }
+            echo "node tests' TMPDIR: $node_tmp ($(df -Pk "$node_tmp" | awk 'NR==2 {print $4}') KB free)"
+            # (its size once a second, for the most it held: what NODE_TMP_MIN_KB is measured against)
+            ( while :; do du -sk "$node_tmp" 2>/dev/null | cut -f1; sleep 1; done ) > "$RUNNER_TEMP/node-tmp.kb" 2>/dev/null &
+            node_tmp_watch=$!
+            rc_node=0
+            TMPDIR="$node_tmp" \
+              PIONC="$RUNNER_TEMP/pionc-parity" \
               PION_COLD_RUNTIME_FIXTURE_ROOT="$test_root/cold-runtime-fixture" \
               node --test --test-concurrency=3 \
               pion/client-core/test/core-perf-gate.test.mjs \
@@ -3736,7 +3752,11 @@ jobs:
               pion/client-core/test/parity-usage-csv.test.mjs \
               pion/client-core/test/parity-view-work-3scale.test.mjs \
               pion/client-core/test/pc-scale-gate.test.mjs \
-              pion/client-core/test/schema-chat-tag.test.mjs
+              pion/client-core/test/schema-chat-tag.test.mjs || rc_node=$?
+            kill "$node_tmp_watch" 2>/dev/null || true
+            echo "node tests' TMPDIR: at most $(sort -n "$RUNNER_TEMP/node-tmp.kb" 2>/dev/null | tail -n 1) KB, $(du -sk "$node_tmp" 2>/dev/null | cut -f1) KB left"
+            [ "$node_tmp" = "$RUNNER_TEMP/node-tmp" ] || rm -rf "$node_tmp"
+            exit "$rc_node"
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
           PID_NATIVE=$!
           # (the rules' own tests go beside the client core's; each part is a subshell of its own in the background,
@@ -3977,7 +3997,7 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         run: |
-          cat "$RUNNER_TEMP/lanes.txt" 2>/dev/null || echo "(no part started)"
+          cat "$RUNNER_TEMP/lanes.txt" 2>/dev/null || echo "(no lanes.txt to read: the test step wrote none, or it cannot be read)"
           grep -E '^(✔|✖) ' "$RUNNER_TEMP/native.log" 2>/dev/null | tail -n 300 | sed 's/^/[native] /' || true
 
   # The live contract gate (`pion/client-core/test/live-contract-cloud-station.test.mjs`): the native `core_runtime`
