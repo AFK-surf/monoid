@@ -46,12 +46,17 @@ test("a chat of a station gone on with on another from its copy, over the member
   try {
     const member = await openAdminConn(ep, b.id, `127.0.0.1:${beta.meshPort()}`, signMemberJwt("w1", ep.id(), "member"));
     assert.ok(member.helloReply.ok, JSON.stringify(member.helloReply));
-    const handoff = (o: object) => adminRaw(member.conn, "POST", "/copies/handoff", { "content-type": "application/json" }, Buffer.from(JSON.stringify(o)));
+    // (asked in English as a core says its language, `stillfail-lang`; with none a core from before languages is
+    // answered in Chinese, Node's langOfCore, held below)
+    const handoff = (o: object, lang: Record<string, string> = { "stillfail-lang": "en" }) => adminRaw(member.conn, "POST", "/copies/handoff", { "content-type": "application/json", ...lang }, Buffer.from(JSON.stringify(o)));
 
     // (refused before anything is read: alpha answers; a chat of beta's own; what the body lacks)
     const up = await handoff({ origin: a.id, thread: one.thread, key: "k1" });
     assert.equal(up.status, 409, up.body.toString());
     assert.equal(json(up.body).error, "alpha answers, so the chat goes on there: open it on alpha, or move it to this station");
+    const unsaid = await handoff({ origin: a.id, thread: one.thread, key: "k1" }, {});
+    assert.equal(unsaid.status, 409, unsaid.body.toString());
+    assert.equal(json(unsaid.body).error, "alpha 还在回应，这个对话在那里继续：去 alpha 上打开它，或者把它迁移到这台 station");
     const own = await handoff({ origin: b.id, thread: 1 });
     assert.equal(own.status, 400);
     assert.equal(json(own.body).error, "This chat is on this station: open it here");
