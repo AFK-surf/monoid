@@ -142,6 +142,13 @@ void sf_shell_call(const void *s, uint64_t id, const char *op, const uint8_t *j,
     free(payload);
 }
 
+/// A wake as the host runs it (`core_pion.c`): again while it says work is left (`0`), as many times as it takes, so
+/// what a step set going is done within that step's window, never in the next one's. A message is left alone: what
+/// it leaves to the host's wake after it is what a `--wake` after it measures.
+static void wake_till_done(void) {
+    for (int i = 0; i < 100 && pion_core_runtime_on_wake() == 0; ++i) {}
+}
+
 int main(int argc, char **argv) {
     if (argc < 4) return 2;
     storage_dir = argv[1];
@@ -154,18 +161,19 @@ int main(int argc, char **argv) {
     for (int i = 3; i < argc; ++i) {
         printf("{\"requestIndex\":%d}\n", i - 3);
         fflush(stdout);
-        if (strcmp(argv[i], "--wake") == 0) (void)pion_core_runtime_on_wake();
+        if (strcmp(argv[i], "--wake") == 0) wake_till_done();
         else if (strncmp(argv[i], "--station-event=", 16) == 0) {
             const char *data = argv[i] + 16;
             int made = budget_station_event(data, (int64_t)strlen(data));
             printf("{\"messagesMade\":%d}\n", made);
             fflush(stdout);
+            wake_till_done();
         } else pion_core_runtime_send(argv[i], (int64_t)strlen(argv[i]), NULL, 0);
         fputs(pion_rt_test_emitted_data(), stdout);
         pion_rt_test_emitted_clear();
         printf("{\"requestDoneMs\":%lld}\n", (long long)virtual_ms);
     }
-    for (int i = 0; i < 100 && pion_core_runtime_on_wake() == 0; ++i) {}
+    wake_till_done();
     fputs(pion_rt_test_emitted_data(), stdout);
     return 0;
 }

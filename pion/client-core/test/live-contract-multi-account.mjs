@@ -80,13 +80,22 @@ export function registerMultiAccountTests({ Loopback, Core, signedIn, signedInTo
       assert.equal(personal.ok?.station, `${WS}/${STATION_ID}`, JSON.stringify(personal));
       await server.heard((e) => e.method === "GET" && e.path === "/events");
       const personalStream = streams()[0];
+      const sharedAsked = () => server.seen.filter((x) => x.path === "/chats" && x.url?.search === "?shared=1").length;
+      await server.heard((e) => e.method === "GET" && e.path === "/chats" && e.url?.search === "?shared=1" && sharedAsked() >= 1);
+      // (the company's shared chats held unanswered till its slot's calls are answered: what it reads of them is then
+      // taken in a wake after the app's messages, never by the messages themselves)
+      server.chatResponses.set("shared", null);
       const company = await core.call(3, "station.connect", { station: `${WS_COMPANY}/${STATION_ID}` });
       assert.equal(company.ok?.station, `${WS_COMPANY}/${STATION_ID}`, JSON.stringify(company));
       await server.heard((e) => e.method === "GET" && e.path === "/events" && streams().length === 2);
       const companyStream = streams().find((s) => s !== personalStream);
       assert.ok(companyStream, "the company's slot opened a stream of its own");
       // (each slot's own stream: its station's shared chats read and kept by its own slot, `/chats?shared=1` twice)
-      await server.heard((e) => e.method === "GET" && e.path === "/chats" && e.url?.search === "?shared=1" && server.seen.filter((x) => x.path === "/chats" && x.url?.search === "?shared=1").length >= 2);
+      await server.heard((e) => e.method === "GET" && e.path === "/chats" && e.url?.search === "?shared=1" && sharedAsked() >= 2);
+      // (that one alone held: any read of them after it is answered as it comes)
+      const answerShared = server.chatResponses.get("shared");
+      server.chatResponses.delete("shared");
+      assert.ok(answerShared, "the company's shared chats were asked and held");
       state.step = "what is every account's";
       core.send({ id: 22, subscribe: { topic: "workspaceMarks" } });
       core.send({ id: 23, subscribe: { topic: "notify" } });
@@ -132,6 +141,15 @@ export function registerMultiAccountTests({ Loopback, Core, signedIn, signedInTo
       const companyBoard = await core.call(31, "composer.text", { key: `new:${WS_COMPANY}:board:card-7`, station: `${WS_COMPANY}/${STATION_ID}`, text: "company board note" });
       assert.ok(!companyBoard.error, `secondary board composer.text must succeed: ${JSON.stringify(companyBoard)}`);
       assert.ok(!core.messages.some((m) => typeof m.id === "number" && m.id < 0), "nothing said of the slots' own shadows");
+      await answerShared();
+      // (each account's station's chat shown by its own slot before the core stops: what was waited on above is the
+      // station hearing `GET /chats?shared=1`, not the core taking its answer, which a wake does after the app's
+      // messages, never the messages themselves)
+      state.step = "each account's station's chat shown";
+      core.send({ id: 32, subscribe: { topic: "chats", scope: WS_COMPANY } });
+      core.send({ id: 33, subscribe: { topic: "chats", scope: WS } });
+      await core.waitFor((m) => m.id === 32 && titlesOf(viewOf(core, 32)).length > 0, "the company's station's chat shown");
+      await core.waitFor((m) => m.id === 33 && titlesOf(viewOf(core, 33)).length > 0, "the personal station's chat shown");
       await core.stop();
       // each account's station read and kept by its own slot, in its own database
       for (const [name, sub, binding] of [["account-u-live.db", "u-live", WS], ["account-u-company.db", "u-company", WS_COMPANY]]) {
