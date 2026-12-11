@@ -1,4 +1,4 @@
-# Temporary: why the beta's Windows app crashes at start with the Pion core chosen (a person's 14225/14231 trials). Deleted after.
+# Temporary: a person's update trial (old build on Hermes after its own fallback, Pion switched on) on the beta's Windows app. Deleted after.
 name: win-start-probe
 on:
   push:
@@ -8,51 +8,51 @@ permissions:
 jobs:
   probe:
     runs-on: windows-2025
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: ["file-pion", "env-pion", "env-ts", "file-fallback"]
+    timeout-minutes: 15
     steps:
-      - name: run under cdb
+      - name: install old (Hermes after its fallback), update to new
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\out" | Out-Null
           Start-Transcript -Path "$env:RUNNER_TEMP\out\probe.txt" -Force | Out-Null
           $ErrorActionPreference = 'Continue'
-          $b = '14231'
+          $old = '14217'; $new = '14231'
           $dir = "$env:LOCALAPPDATA\Programs\stillfail-beta"
-          Invoke-WebRequest -Uri "https://app.still.fail/releases/desktop/stillfail-beta-0.1.$b-x64-win.exe" -OutFile "$env:RUNNER_TEMP\setup.exe"
-          $p = Start-Process -FilePath "$env:RUNNER_TEMP\setup.exe" -ArgumentList '/S' -PassThru -Wait
-          "setup exit $($p.ExitCode)"
+          $data = "$env:LOCALAPPDATA\fail.still.desktop.beta"
+          foreach ($b in @($old, $new)) { Invoke-WebRequest -Uri "https://app.still.fail/releases/desktop/stillfail-beta-0.1.$b-x64-win.exe" -OutFile "$env:RUNNER_TEMP\setup-$b.exe" }
+          $p = Start-Process -FilePath "$env:RUNNER_TEMP\setup-$old.exe" -ArgumentList '/S' -PassThru -Wait
+          "setup $old exit $($p.ExitCode)"
           Start-Sleep -Seconds 3
           Get-Process | Where-Object { $_.Name -like 'youdid*' } | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
           $cd = "$env:APPDATA\youdid.wtf\core"; New-Item -ItemType Directory -Force $cd | Out-Null
-          Remove-Item "$cd\core_mode" -ErrorAction SilentlyContinue
-          $mode = '${{ matrix.mode }}'
-          if ($mode -eq 'file-pion') { Set-Content -NoNewline -Encoding ascii -Path "$cd\core_mode" -Value "want=pion`n" }
-          if ($mode -eq 'file-fallback') { Set-Content -NoNewline -Encoding ascii -Path "$cd\core_mode" -Value "want=pion`npending=1`npending_ver=14231`nfallback_ver=`nfallback_reason=none`nnotice_shown=0`n" }
-          if ($mode -eq 'env-pion') { $env:STILLFAIL_CORE_RUNTIME = 'pion' }
-          if ($mode -eq 'env-ts') { $env:STILLFAIL_CORE_RUNTIME = 'ts' }
-          $exe = Get-ChildItem -Recurse "$dir\releases" -Filter 'youdid.wtf.exe' | Select-Object -First 1
-          "exe $($exe.FullName)"
-          $cdb = Get-ChildItem -Recurse 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64' -Filter cdb.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          "cdb $($cdb.FullName)"
-          $cmd = 'sxe -c "r; .echo ==STACK==; kv 80; .echo ==THREADS==; ~*kv 60; .echo ==MODS==; lm; .echo ==CODE==; u @rip-0x40 L30; q" av; sxi ld; g'
-          $j = Start-Job -ScriptBlock { param($c, $e, $k, $wd) Set-Location $wd; & $c -G -o -c $k $e 2>&1 } -ArgumentList $cdb.FullName, $exe.FullName, $cmd, $exe.DirectoryName
-          Wait-Job $j -Timeout 60 | Out-Null
-          "job state $($j.State)"
-          Get-Process | Where-Object { $_.Name -like 'youdid*' } | Format-Table Id, Name, StartTime -AutoSize | Out-String -Width 300
-          Get-Process | Where-Object { $_.Name -like 'youdid*' -or $_.Name -eq 'cdb' } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Set-Content -NoNewline -Encoding ascii -Path "$cd\core_mode" -Value "want=pion`npending=0`npending_ver=`nfallback_ver=$old`nfallback_reason=crash`nnotice_shown=1`n"
+          Start-Process -FilePath "$dir\youdid.wtf.exe"
+          Start-Sleep -Seconds 10
+          $app = Get-Process | Where-Object { $_.Name -eq 'youdid.wtf' } | Select-Object -First 1
+          "old app pid $($app.Id) path $($app.Path)"
+          "===== core_mode before"; Get-Content "$cd\core_mode"
+          $s = Start-Process -FilePath "$env:RUNNER_TEMP\setup-$new.exe" -ArgumentList @('--updated','/S','--force-run','--wait-pid',"$($app.Id)","/D=$dir") -PassThru
+          Start-Sleep -Seconds 6
+          "closing old app"
+          Stop-Process -Id $app.Id -Force
+          Start-Sleep -Seconds 30
+          "setup $new exited=$($s.HasExited)"
+          Get-Process | Where-Object { $_.Name -like 'youdid*' } | Format-Table Id, Name, Path, StartTime -AutoSize | Out-String -Width 300
+          "===== core_mode after"; Get-Content "$cd\core_mode"
+          foreach ($f in Get-ChildItem -Recurse $data -Include '*.log','*.json' -ErrorAction SilentlyContinue) { "===== $($f.FullName)"; Get-Content $f.FullName -Tail 60 }
+          "===== Application event log"
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -in 'Application Error' } | Format-List TimeCreated, Message | Out-String -Width 300
+          "===== the new build's slot run again by hand (as a retried trial would)"
+          Get-Process | Where-Object { $_.Name -like 'youdid*' } | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
-          "===== cdb"; Receive-Job $j | Out-String -Width 400
-          "===== core_mode"; Get-Content "$cd\core_mode" -ErrorAction SilentlyContinue
-          foreach ($f in Get-ChildItem -Recurse "$env:LOCALAPPDATA\fail.still.desktop.beta\logs" -ErrorAction SilentlyContinue) { "===== $($f.FullName)"; Get-Content $f.FullName -Tail 200 }
+          $exe = "$dir\releases\$new\youdid.wtf.exe"
+          if (Test-Path $exe) { $q = Start-Process -FilePath $exe -PassThru; Start-Sleep -Seconds 15; "retry alive=$(-not $q.HasExited)"; "===== core_mode after retry"; Get-Content "$cd\core_mode" } else { "no slot $exe" ; Get-ChildItem "$dir\releases" }
+          Get-Process | Where-Object { $_.Name -like 'youdid*' } | Stop-Process -Force -ErrorAction SilentlyContinue
           Stop-Transcript | Out-Null
       - name: publish output
         if: always()
         shell: bash
         run: |
           cd "$RUNNER_TEMP/out" && git init -q && git add -A && git -c user.name=probe -c user.email=probe@example.com commit -q -m out
-          git push -q -f "https://x-access-token:${{ github.token }}@github.com/AFK-surf/monoid.git" HEAD:refs/heads/tmp/win-probe-out-${{ matrix.mode }}
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/AFK-surf/monoid.git" HEAD:refs/heads/tmp/win-probe-out-trial
