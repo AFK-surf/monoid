@@ -68,7 +68,7 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
         let c : view::Live[Double] = .By(row_r)
         r.radius(c, loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
         sf::corner_card_node(r, row_r, inset=fn() { sf::corner_inset })
-        sf::hover_ground_node(r, extra=checked)
+        sf::hover_ground_node(r, extra=checked, lit=Some(fn() { sf::lit_in_node(r) }))
         c
       } else {
         r.concentric_radius(fn() { sf::card_corner })
