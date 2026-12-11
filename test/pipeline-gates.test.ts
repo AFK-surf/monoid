@@ -186,8 +186,9 @@ test("planned-out: a branch or a failed plan never runs it; a cancelled run stil
 // --- each part's put ----------------------------------------------------------------------------------------------
 // Each part's release goes out as its own chain ends (put-station, put-android, put-mac, put-win, put-win-arm64), never
 // waiting for another part; deployed/beta (done) moves only once every part the plan
-// said to release is out.
-const COMMON = ["plan", "api", "static", "monoid-api"];
+// said to release is out. Not on static: no native client reads the web's Workers to update, and the changelog each
+// put puts tells a web fix out only once web-beta.json (static's deploy) has its version (cloud/src/changelog.ts `out`).
+const COMMON = ["plan", "api", "monoid-api"];
 const PUTS: Record<string, { parts: string[]; chain: string[]; deltas: string[]; planned: string }> = {
   "put-station": { parts: ["station"], chain: ["station"], deltas: ["deltas-station"], planned: "station" },
   "put-android": { parts: ["android"], chain: ["android"], deltas: ["deltas-android"], planned: "android_beta" },
@@ -233,8 +234,8 @@ test("put-*: a part whose own chain succeeded is put though another part is stil
     // its own deltas failing (continue-on-error) or skipped never hold its release back
     for (const d of p.deltas) assert.equal(evalJob(name, { [d]: "failure" }), true, `${name}: ${d} failed`);
     for (const d of p.deltas) assert.equal(evalJob(name, { [d]: "skipped" }), true, `${name}: ${d} skipped`);
-    // an API or static not planned is no reason to wait
-    assert.equal(evalJob(name, { api: "skipped", static: "skipped", "monoid-api": "skipped" }), true, `${name}: api, static skipped`);
+    // an API not planned is no reason to wait
+    assert.equal(evalJob(name, { api: "skipped", "monoid-api": "skipped" }), true, `${name}: api skipped`);
   }
 });
 
@@ -242,7 +243,7 @@ test("put-*: its part failed, cut or not built, its API not out, a branch or a c
   for (const [name, p] of Object.entries(PUTS)) {
     for (const part of p.parts) for (const r of ["failure", "cancelled", "skipped"]) assert.equal(evalJob(name, { [part]: r }), false, `${name}: ${part} ${r}`);
     assert.equal(evalJob(name, { api: "failure" }), false, `${name}: api failed`);
-    assert.equal(evalJob(name, { static: "cancelled" }), false, `${name}: static cut`);
+    assert.ok(!needsOf(jobBlock(pipeline, name)).includes("static"), `${name} waits for static, which no native client reads`);
     assert.equal(evalJob(name, { plan: "failure" }), false, `${name}: plan failed`);
     assert.equal(evalJob(name, {}, { ref: "refs/heads/feature" }), false, `${name}: a branch`);
     assert.equal(evalJob(name, {}, { cancelled: true }), false, `${name}: run cancelled`);
