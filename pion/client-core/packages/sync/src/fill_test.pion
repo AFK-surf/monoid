@@ -906,3 +906,50 @@ test "fill: fill_station_back wakes and fetches when the station has an unfinish
   let _ = rt2.run_ready()
   fl_must(wakes_b[0] == 1 && core2.fill.away.get(DL_ST).is_none(), "away station clears away and wakes fill")
 }
+
+test "fill: away station recovery defers downloads push and SQL out of fill_station_back" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let disk = KeptSim::new(rt)
+  let core = dl_core(rt, st, disk)
+  let (counted, reads, _u_rows, _u_parts, _origins) = b6e2a_counted_kept(rt, disk)
+  core.drive_kept = counted
+  let _ = core.handle_wire("{\"id\":90,\"subscribe\":{\"topic\":\"downloads\"},\"keyed\":true}")
+
+  // Keep an explicit download held so a synchronous downloads push would query SQL.
+  let exp_res = dl_call(core, 1, "download.start", "{\"station\":\"" + DL_ST + "\",\"key\":\"k1\",\"name\":\"exp.mp4\",\"size\":100}")
+  let _ = rt.run_ready()
+  fl_must(exp_res.contains("\"ok\"") && st.seen.length() == 1, "explicit download started")
+  st.reply(403, [], "{\"code\":\"forbidden\",\"error\":\"denied\"}".to_bytes())
+  let _ = rt.run_ready()
+
+  // Seed an unfinished fill file while DL_ST is marked away so fill parks in waiting state.
+  let fill_id = chat_kept_id(DL_ST, "k1", "away-sub.mp4")
+  core.drive_kept.keep_k(fill_id, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
+  core.drive_kept.note_from(fill_id, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
+  core.fill.away.set(DL_ST, true)
+  core.downloads_resume()
+  let _ = rt.run_ready()
+  rt.advance(FILL_IDLE_MS.to_int())
+  let _ = rt.run_ready()
+  fl_must(core.fill.list.length() == 1 && core.fill.poked.is_some() && st.seen.length() == 1, "fill parked while station away")
+
+  let _ = core.drain_pending_wire_events()
+  reads[0] = 0
+  core.fill_station_back(DL_ST)
+  let sync_events = core.drain_pending_wire_events()
+  fl_must(
+    reads[0] == 0 && sync_events.length() == 0 && core.fill.away.get(DL_ST).is_none() && core.fill.away_changed,
+    "fill_station_back performs 0 sync SQL and 0 sync pushes on away recovery: reads=" + reads[0].to_string() + " events=" + sync_events.length().to_string(),
+  )
+
+  let _ = rt.run_ready()
+  let async_events = core.drain_pending_wire_events()
+  fl_must(
+    !core.fill.away_changed && async_events.length() >= 1 && st.seen.length() == 2 && st.seen[1] == fl_part("k1", "away-sub.mp4", 10L, 90L),
+    "background fill_step emits deferred push and resumes fetch: events=" + async_events.length().to_string() + " seen=" + st.seen.join(" | "),
+  )
+  st.part(100L, None, dl_bytes(10L, 90L))
+  let _ = rt.run_ready()
+  fl_must(disk.kept_bytes(fill_id) == 100L, "away-recovered file fetched whole")
+}

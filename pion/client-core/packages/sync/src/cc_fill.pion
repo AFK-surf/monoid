@@ -72,6 +72,8 @@ struct Fill {
   mut wake : Option[() -> Unit]
   /// Poked since the files were last looked at.
   mut dirty : Bool
+  /// An away station came back since `fill_changed()` was last sent.
+  mut away_changed : Bool
   /// What is left to bring, as last looked at, in its order; where each was opened.
   list : Array[Unfinished]
   mut from : Map[String, base_codec::Json]
@@ -97,6 +99,7 @@ fn Fill::new() -> Fill {
     poked: None,
     wake: None,
     dirty: false,
+    away_changed: false,
     list: [],
     from: Map::new(),
     going: None,
@@ -225,7 +228,7 @@ pub fn ClientCore::fill_station_back(self : ClientCore, st : String) -> Unit {
   let was_away = f.away.get(st).is_some()
   f.away.remove(st)
   if was_away {
-    self.fill_changed()
+    f.away_changed = true
   }
   f.dirty = true
   match f.poked {
@@ -272,6 +275,10 @@ fn ClientCore::fill_look(self : ClientCore) -> Array[Unfinished] {
   }
   let all = self.drive_kept.unfinished(["chat", "played"], self.rt.now() - FILL_RECENT_MS)
   if all.length() == 0 && f.list.length() == 0 && f.from.length() == 0 && f.going.is_none() && f.flows.length() == 0 && f.told.length() == 0 {
+    if f.away_changed {
+      f.away_changed = false
+      self.fill_changed()
+    }
     return []
   }
   // (of stations of a workspace this account holds: what this device keeps of another's is not looked at for it)
@@ -376,7 +383,9 @@ fn ClientCore::fill_look(self : ClientCore) -> Array[Unfinished] {
       f.told.remove(told_ids[i])
     }
   }
-  if moved {
+  let away_changed = f.away_changed
+  f.away_changed = false
+  if moved || (away_changed && !from_changed) {
     self.fill_changed()
   }
   list
@@ -821,6 +830,7 @@ pub fn ClientCore::fill_let_go(self : ClientCore) -> Unit {
   f.poked = None
   f.wake = None
   f.dirty = false
+  f.away_changed = false
   f.list.clear()
   f.from = Map::new()
   f.going = None
