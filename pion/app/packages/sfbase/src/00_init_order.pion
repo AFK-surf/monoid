@@ -41,7 +41,6 @@ let selection_intent_told : signals::Ref[Bool] = signals::ref_new(false)
 let cmd_quote_told : signals::Ref[Bool] = signals::ref_new(false)
 
 // app_frame.pion: the `plugins` switch last told
-let rate_overlay_told : signals::Ref[Bool] = signals::ref_new(false)
 let plugins_told : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: app_frame.mbt:85:1:30:49
@@ -4239,7 +4238,6 @@ pub let selection_intent_feature : signals::Signal[Bool] = signals::signal(false
 pub let cmd_quote_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // 实验性功能 › 插件 (`plugins`): an agent's ask to install a plugin is drawn as its card only while it is on
-pub let rate_overlay_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 pub let plugins_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // origin: pages.mbt:209:1:62:81
@@ -9180,24 +9178,6 @@ let words_keys : String =
 "web-pages.projects.tag_rename_title\u{1e}" +
 "web-pages.projects.tag_scope_note\u{1e}" +
 "web-pages.projects.title\u{1e}" +
-"web-pages.rateOverlay.compact\u{1e}" +
-"web-pages.rateOverlay.corner.bl\u{1e}" +
-"web-pages.rateOverlay.corner.br\u{1e}" +
-"web-pages.rateOverlay.corner.tl\u{1e}" +
-"web-pages.rateOverlay.corner.tr\u{1e}" +
-"web-pages.rateOverlay.empty\u{1e}" +
-"web-pages.rateOverlay.expanded\u{1e}" +
-"web-pages.rateOverlay.hide\u{1e}" +
-"web-pages.rateOverlay.hint\u{1e}" +
-"web-pages.rateOverlay.mini\u{1e}" +
-"web-pages.rateOverlay.more\u{1e}" +
-"web-pages.rateOverlay.running\u{1e}" +
-"web-pages.rateOverlay.size.l\u{1e}" +
-"web-pages.rateOverlay.size.m\u{1e}" +
-"web-pages.rateOverlay.size.s\u{1e}" +
-"web-pages.rateOverlay.title\u{1e}" +
-"web-pages.rateOverlay.unit\u{1e}" +
-"web-pages.rateOverlay.working\u{1e}" +
 "web-pages.remote.active\u{1e}" +
 "web-pages.remote.agentDriving\u{1e}" +
 "web-pages.remote.chatMenu\u{1e}" +
@@ -14043,24 +14023,6 @@ let en_packed : String =
 "Rename tag\u{1e}" +
 "Renaming and deleting apply to the unarchived chats this device has synced\u{1e}" +
 "Projects & Tags\u{1e}" +
-"Compact (sparkline)\u{1e}" +
-"Bottom left\u{1e}" +
-"Bottom right\u{1e}" +
-"Top left\u{1e}" +
-"Top right\u{1e}" +
-"No agents generating right now\u{1e}" +
-"Expanded list\u{1e}" +
-"Turn off overlay\u{1e}" +
-"Click a row to open chat\u{1e}" +
-"Mini\u{1e}" +
-"{n} more\u{1e}" +
-"{n} running\u{1e}" +
-"L\u{1e}" +
-"M\u{1e}" +
-"S\u{1e}" +
-"Live rate\u{1e}" +
-"{n} tok/s\u{1e}" +
-"Working\u{1e}" +
 "Active sessions\u{1e}" +
 "Agent active\u{1e}" +
 "Remote (desktop, browser, terminal)\u{1e}" +
@@ -18894,24 +18856,6 @@ let ja_packed : String =
 "タグ名を変更\u{1e}" +
 "名前の変更と削除は、この端末に同期済みのアーカイブされていないチャットに適用されます\u{1e}" +
 "プロジェクトとタグ\u{1e}" +
-"コンパクト (グラフ付き)\u{1e}" +
-"左下\u{1e}" +
-"右下\u{1e}" +
-"左上\u{1e}" +
-"右上\u{1e}" +
-"出力中のエージェントはありません\u{1e}" +
-"展開リスト\u{1e}" +
-"オーバーレイをオフにする\u{1e}" +
-"クリックでチャットを開く\u{1e}" +
-"ミニ (Mini)\u{1e}" +
-"ほか {n} 件\u{1e}" +
-"{n} 件実行中\u{1e}" +
-"L\u{1e}" +
-"M\u{1e}" +
-"S\u{1e}" +
-"リアルタイム速度\u{1e}" +
-"{n} tok/s\u{1e}" +
-"実行中\u{1e}" +
 "アクティブなセッション\u{1e}" +
 "Agent 操作中\u{1e}" +
 "リモート（デスクトップ、ブラウザ、ターミナル）\u{1e}" +
@@ -23745,24 +23689,6 @@ let ko_packed : String =
 "태그 이름 변경\u{1e}" +
 "이름 변경과 삭제는 이 기기에 동기화된 보관되지 않은 대화에 적용됩니다\u{1e}" +
 "프로젝트 및 태그\u{1e}" +
-"컴팩트 (그래프)\u{1e}" +
-"왼쪽 아래\u{1e}" +
-"오른쪽 아래\u{1e}" +
-"왼쪽 위\u{1e}" +
-"오른쪽 위\u{1e}" +
-"출력 중인 에이전트가 없습니다\u{1e}" +
-"확장 목록\u{1e}" +
-"오버레이 끄기\u{1e}" +
-"항목을 클릭해 대화 열기\u{1e}" +
-"미니 (Mini)\u{1e}" +
-"외 {n}개\u{1e}" +
-"{n}개 실행 중\u{1e}" +
-"L\u{1e}" +
-"M\u{1e}" +
-"S\u{1e}" +
-"실시간 속도\u{1e}" +
-"{n} tok/s\u{1e}" +
-"실행 중\u{1e}" +
 "활성 세션\u{1e}" +
 "Agent 작업 중\u{1e}" +
 "원격 (데스크톱, 브라우저, 터미널)\u{1e}" +
@@ -28596,24 +28522,6 @@ let zh_packed : String =
 "重命名标签\u{1e}" +
 "重命名与删除作用于本机已同步、未归档的对话\u{1e}" +
 "项目与标签\u{1e}" +
-"紧凑 (带曲线)\u{1e}" +
-"左下角\u{1e}" +
-"右下角\u{1e}" +
-"左上角\u{1e}" +
-"右上角\u{1e}" +
-"暂无输出中的 agent\u{1e}" +
-"展开列表\u{1e}" +
-"关闭悬浮窗\u{1e}" +
-"点击跳转对话\u{1e}" +
-"极简 (Mini)\u{1e}" +
-"还有 {n} 个\u{1e}" +
-"{n} 个运行中\u{1e}" +
-"L\u{1e}" +
-"M\u{1e}" +
-"S\u{1e}" +
-"实时速率\u{1e}" +
-"{n} tok/s\u{1e}" +
-"运行中\u{1e}" +
 "活跃会话\u{1e}" +
 "Agent 正在操作\u{1e}" +
 "远程（桌面、浏览器、终端）\u{1e}" +
@@ -33447,24 +33355,6 @@ let zh_tw_packed : String =
 "重新命名標籤\u{1e}" +
 "重新命名與刪除作用於本機已同步、未封存的對話\u{1e}" +
 "專案與標籤\u{1e}" +
-"緊湊 (帶曲線)\u{1e}" +
-"左下角\u{1e}" +
-"右下角\u{1e}" +
-"左上角\u{1e}" +
-"右上角\u{1e}" +
-"目前沒有輸出中的 agent\u{1e}" +
-"展開列表\u{1e}" +
-"關閉懸浮窗\u{1e}" +
-"點擊跳轉對話\u{1e}" +
-"極簡 (Mini)\u{1e}" +
-"還有 {n} 個\u{1e}" +
-"{n} 個執行中\u{1e}" +
-"L\u{1e}" +
-"M\u{1e}" +
-"S\u{1e}" +
-"即時速率\u{1e}" +
-"{n} tok/s\u{1e}" +
-"執行中\u{1e}" +
 "使用中的工作階段\u{1e}" +
 "Agent 正在操作\u{1e}" +
 "遠端（桌面、瀏覽器、終端機）\u{1e}" +

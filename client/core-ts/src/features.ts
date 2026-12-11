@@ -26,7 +26,6 @@ export const FEATURES = {
   selectionIntent: { stage: "experimental" },
   cmdQuote: { stage: "experimental" },
   plugins: { stage: "experimental" },
-  rateOverlay: { stage: "experimental" },
   commaLook: { stage: "experimental" },
   winTextPolish: { stage: "experimental" },
   backupSlowTiming: { stage: "beta" },
