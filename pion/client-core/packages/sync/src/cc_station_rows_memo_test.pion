@@ -3,6 +3,7 @@
 import "base_codec"
 import "effect"
 import "present"
+import "shell"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -172,7 +173,32 @@ test "sync: StationContact::queue invalidates only its station in last_seen_kept
 
 test "sync: warm-hit shadow sample skips rows_checked when SQL read fails" {
   let rt = effect::Runtime::new()
-  let core = srm_core(rt)
+  let base = sqlite_shell::SqliteShell::new(rt)
+  let fail_fit_read : Array[Bool] = [false]
+  let guarded = shell::Shell::stood_in(rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if fail_fit_read[0] && op == "sql.all" {
+        let q = match cj_string(args, "sql") { Some(s) => s; None => "" }
+        if q.contains("FROM station_fit") {
+          return shell::AskResult::Err(shell::ShellError::{ message: "injected fit read error" })
+        }
+      }
+      base.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { base.sh.random(n) },
+  )
+  let h = match store::open_account_db(guarded, "srm-shadow") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("srm-shadow open: " + e.message)
+  }
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, h.db, FileStation::new().transport(), fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-alice")
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  let ws_json = "{\"id\":\"ws1\",\"name\":\"W\",\"rev\":1,\"members\":[{\"sub\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st-1\",\"name\":\"One\",\"online\":true}]}"
+  let _ = store::upsert_workspace(core.db, "ws1", ws_json, confirmed=Some(1000L))
+  core.membership.clear_pending_auth_confirm("ws1")
+
   let ov = "{\"station\":\"ws1/st-1\",\"counts\":{\"running\":2},\"updates\":[]}"
   let _ = store::upsert_station_doc(core.db, "ws1/st-1", "overview", ov, confirmed=Some(1000L))
   let first = match core.station_rows_of("ws1", srm_host()) {
@@ -180,14 +206,19 @@ test "sync: warm-hit shadow sample skips rows_checked when SQL read fails" {
     None => panic("expected warm row")
   }
   srm_must(first.length() == 1, "one row built")
+  let reused_before = core.overview_cache.station_rows.reused
+  let unaccounted_before = core.overview_cache.station_rows.unaccounted
 
-  // Enable shadow verification and break station_fit reads so sample_err == true on the warm hit.
+  // Enable shadow verification and fail only `FROM station_fit` reads via Shell::stood_in (no DDL/gen bump).
   core.overview_cache.station_rows.shadow = true
-  mt_run(core.db, "DROP TABLE station_fit")
+  fail_fit_read[0] = true
   let second = match core.station_rows_of("ws1", srm_host()) {
     Some(r) => r
     None => panic("expected cached row on sample read_err")
   }
+  fail_fit_read[0] = false
+  srm_must(core.overview_cache.station_rows.reused == reused_before + 1, "warm-hit shadow path must reuse cached row (Some(m))")
+  srm_must(core.overview_cache.station_rows.unaccounted == unaccounted_before, "read error injection must not trigger unaccounted clear")
   srm_must(core.overview_cache.station_rows.mismatched == 0, "sample read_err must not record mismatch")
   srm_must(present::cj_eq(first[0], second[0]), "warm hit keeps trusted cached row when sample read fails")
 }

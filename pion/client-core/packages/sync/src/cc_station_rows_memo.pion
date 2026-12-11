@@ -139,7 +139,7 @@ fn ClientCore::rows_whole(self : ClientCore, ws : String, host : TopicHost, owne
   ws + "\u{1}" + host.lang + "\u{1}" + self.cloud_origin + "\u{1}" + host.utc_offset_min.to_string() + "\u{1}" +
   owner.to_string() + "\u{1}" + in_beta.to_string() + "\u{1}" + self.choose_role(ws) + "\u{1}" + self.viewer_sub + "\u{1}" +
   self.auth.workspace_auth_gen(ws).to_string() + "\u{1}" +
-  g("workspace") + "/" + g("account_doc") + "/" + g("workspace_pref") + "\u{1}" + self.overview_cache.row_epoch.to_string()
+  g("workspace") + "\u{1}" + self.overview_cache.row_epoch.to_string()
 }
 
 /// A station's listing as its row reads it.
