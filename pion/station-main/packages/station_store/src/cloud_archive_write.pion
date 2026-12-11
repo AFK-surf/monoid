@@ -410,9 +410,8 @@ pub fn cloud_rows(db : sql_db::Db, conv : CloudConversation, emit : (Array[Cloud
       }
     }
     for table in THREAD_SIDE_TABLES {
-      let exists = match db.first("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?1", [base_codec::json_str(table)]) {
-        Ok(Some(_)) => true
-        Ok(None) => false
+      let exists = match db.has_schema("table", table) {
+        Ok(b) => b
         Err(e) => return Err(e.message)
       }
       if !exists { continue }

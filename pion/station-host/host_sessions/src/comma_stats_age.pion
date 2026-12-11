@@ -104,10 +104,7 @@ fn stats_age_data_version(db : sql_db::Db) -> Result[Int64, String] {
 }
 
 fn stats_age_is_installed(db : sql_db::Db) -> Result[Bool, String] {
-  match ix(db.first("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'comma_stats_age_progress'", []))? {
-    Some(_) => Ok(true)
-    None => Ok(false)
-  }
+  ix(db.has_schema("table", "comma_stats_age_progress"))
 }
 
 fn install_stats_age(db : sql_db::Db) -> Result[Unit, String] {
