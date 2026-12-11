@@ -164,6 +164,7 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (
             notices_upto: b.notices_upto,
             choices: [],
             widgets: [],
+            moved: false,
             newest: b.newest(),
           })
           break

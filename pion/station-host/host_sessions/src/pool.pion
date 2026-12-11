@@ -213,10 +213,7 @@ enum Job {
   OpsAsked(OpsJob)
   OpsSweep(OpsSweepJob)
   MemberSearch(MemberSearchJob)
-  MemberSaidRead(MemberSaidReadJob)
   PeerOutflowRead(PeerOutflowReadJob)
-  SharedOf(SharedOfJob)
-  SessionsOf(SessionsOfJob)
   CommaRouterTitle(CommaRouterTitleJob)
   CommaCapabilities(CommaCapabilitiesJob)
   MemberPace(MemberPaceJob)
@@ -232,7 +229,6 @@ enum Job {
   TellFixed(host_runtime::CancelToken,String,Option[host_runtime::Mailbox[Request]])
   Tier(TierJob)
   JobUpkeepAsked(JobUpkeepJob)
-  RemoteJobsEnds(RemoteJobsEndsJob)
   LocalUploadCopy(LocalUploadCopyJob)
   RemoteBackTidy(RemoteBackTidyJob)
   CcSend(CcSendJob)
@@ -252,6 +248,8 @@ enum Job {
   ClaudeHanded(ClaudeHandedJob)
   DeleteSessionFiles(DeleteSessionFilesJob)
   StateWriteRetry(StateWriteRetryJob)
+  // A rig's `#remote` jobs' ends, read on a connection of its own (a full station's go on the members' read lane).
+  RemoteJobsEnds(RemoteJobsEndsJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -550,10 +548,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(OpsAsked(job)) => job.run(w, assets=assets_dir)
           Some(OpsSweep(job)) => job.run(w)
           Some(MemberSearch(job)) => job.run(w)
-          Some(MemberSaidRead(job)) => job.run(w)
           Some(PeerOutflowRead(job)) => job.run(w)
-          Some(SharedOf(job)) => job.run(w)
-          Some(SessionsOf(job)) => job.run(w)
           Some(CommaRouterTitle(job)) => job.run()
           Some(CommaCapabilities(job)) => job.run(w)
           Some(MemberPace(job)) => job.run(w)
@@ -575,7 +570,6 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           }
           Some(Tier(job)) => job.run(w)
           Some(JobUpkeepAsked(job)) => job.run()
-          Some(RemoteJobsEnds(job)) => job.run()
           Some(LocalUploadCopy(job)) => job.run()
           Some(RemoteBackTidy(job)) => job.run()
           Some(CcSend(job)) => job.run(w)
@@ -613,6 +607,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(ClaudeHanded(job)) => job.run(w)
           Some(DeleteSessionFiles(job)) => job.run()
           Some(StateWriteRetry(job)) => job.run(w)
+          Some(RemoteJobsEnds(job)) => job.run()
         }
         let _ = held.fetch_add(-1)
       }
@@ -705,10 +700,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     }
     OpsSweep(j) => { let _ = j.sweep.finish() }
     MemberSearch(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
-    MemberSaidRead(j) => j.ask.answer(503, "application/json", "{\"error\":\"station stopping\"}")
     PeerOutflowRead(j) => j.req.answer(Err("station stopping"))
-    SharedOf(j) => j.refuse()
-    SessionsOf(j) => j.refuse()
     CommaRouterTitle(j) => { let _ = j.reply_ch.send(Err("station stopping")) }
     CommaCapabilities(j) => { let _ = j.reply_ch.send(Err("station stopping")) }
     MemberPace(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")

@@ -246,22 +246,36 @@ function hubFrame(socket: import("node:net").Socket, opcode: number, payload: Bu
   socket.write(Buffer.concat([head, payload]));
 }
 
+/// The path an OPEN asks (`[version, kind, flags, sid, ws, station, meta]`, its meta's `path`).
+function openPath(payload: Buffer): string {
+  let at = 8;
+  at += 2 + payload.readUInt16BE(at);
+  at += 2 + payload.readUInt16BE(at);
+  const len = payload.readUInt32BE(at);
+  return String(JSON.parse(payload.subarray(at + 4, at + 4 + len).toString("utf8")).path ?? "");
+}
+
 /// One socket of the made-up Monoid Hub, as the core sees it.
-export type HubConn = { no: number; socket: import("node:net").Socket; halfDead: boolean; deadAt: number; closed: boolean; closedAt: number; pings: number; deadPings: number; opens: number; deadOpens: number; drips: number };
+export type HubConn = { no: number; socket: import("node:net").Socket; swallowing: boolean; halfDead: boolean; deadAt: number; closed: boolean; closedAt: number; pings: number; deadPings: number; opens: number; swallowed: number; drips: number; deadDrips: number };
 
 /// A made-up Monoid Hub (`streams-v1`) on the loopback cloud, carrying the station's presence but none of its streams:
 /// every OPEN it hears is reset `unsupported` (RST 6), which the core carries on the P2P link at once
-/// (`hub_can_fallback`), so what a page reads is the station's own over the mesh. `halfDead(conn)` turns a socket's
+/// (`hub_can_fallback`), so what a page reads is the station's own over the mesh. `halfDead(conn, path)` turns a socket's
 /// upstream silent (nothing the core sends arrives: no pong, no reset) while its downstream keeps dripping the station's
-/// life every 100 ms, as a socket whose sending half died does.
+/// life every 100 ms and after each probe it does not answer, as a socket whose sending half died does. It dies in two
+/// steps: at once it swallows every OPEN (no reset) but still answers probes, so the core keeps the socket and sends the
+/// read asked next up it however slowly it runs; as the OPEN of a path containing `path` arrives (`deadAt`), its probes
+/// go unanswered too.
 export class Hub {
   conns: HubConn[] = [];
   grants = 0;
   #drips: NodeJS.Timeout[] = [];
+  #deadOn = "";
   #waiters: (() => void)[] = [];
   /// The station it says is online (set as the station is made).
   station = "";
-  #changed() {
+  /// Wakes whatever waits in `until`, for a change of the test's own its predicate reads.
+  changed() {
     for (const w of this.#waiters.splice(0)) w();
   }
   /// Until `pred` holds of the Hub's sockets, or `ms` passed: then it fails saying what they are.
@@ -273,10 +287,10 @@ export class Hub {
     });
   }
   take(socket: import("node:net").Socket) {
-    const conn: HubConn = { no: this.conns.length + 1, socket, halfDead: false, deadAt: 0, closed: false, closedAt: 0, pings: 0, deadPings: 0, opens: 0, deadOpens: 0, drips: 0 };
+    const conn: HubConn = { no: this.conns.length + 1, socket, swallowing: false, halfDead: false, deadAt: 0, closed: false, closedAt: 0, pings: 0, deadPings: 0, opens: 0, swallowed: 0, drips: 0, deadDrips: 0 };
     this.conns.push(conn);
     socket.on("error", () => {});
-    socket.on("close", () => { conn.closed = true; conn.closedAt = Date.now(); this.#changed(); });
+    socket.on("close", () => { conn.closed = true; conn.closedAt = Date.now(); this.changed(); });
     const text = (v: unknown) => hubFrame(socket, 1, Buffer.from(JSON.stringify(v)));
     text({ type: "challenge", nonce: `nonce-${conn.no}` });
     let buf = Buffer.alloc(0);
@@ -302,32 +316,42 @@ export class Hub {
     if (opcode === 1) {
       const frame = JSON.parse(payload.toString("utf8"));
       if (frame.type === "ping") conn.pings += 1;
-      if (conn.halfDead) { if (frame.type === "ping") conn.deadPings += 1; }
+      // (a probe that goes unanswered is followed at once by a drip, so a drip always comes after it)
+      if (conn.halfDead) { if (frame.type === "ping") { conn.deadPings += 1; this.#drip(conn); } }
       else if (frame.type === "hello") text({ type: "welcome", caps: ["streams-v1", "connectors"] });
       else if (frame.type === "ping") text({ type: "pong", id: frame.id });
       else if (frame.type === "client.stations") text({ type: "client.stations.ok", id: frame.id, workspace: frame.workspace, stations: [{ station: this.station, status: "online", mode: "resident", epoch: conn.no, at: Date.now() }] });
       else if (frame.type === "connect.list") text({ type: "connect.list.ok", id: frame.id, workspace: frame.workspace, connects: [] });
     } else if (opcode === 2 && payload[1] === 1) {
       conn.opens += 1;
-      if (conn.halfDead) conn.deadOpens += 1;
-      else {
+      if (conn.swallowing) {
+        conn.swallowed += 1;
+        if (!conn.halfDead && this.#deadOn !== "" && openPath(payload).includes(this.#deadOn)) {
+          conn.halfDead = true;
+          conn.deadAt = Date.now();
+        }
+      } else {
         // (RST unsupported: `[version, kind, flags, sid, code]`)
         const rst = Buffer.alloc(10);
         rst[0] = 1; rst[1] = 6; rst.writeUInt16BE(payload.readUInt16BE(2) & 4, 2); rst.writeUInt32BE(payload.readUInt32BE(4), 4); rst.writeUInt16BE(6, 8);
         hubFrame(conn.socket, 2, rst);
       }
     }
-    this.#changed();
+    this.changed();
   }
-  /// The socket's upstream dies from now: its downstream drips the station's life every 100 ms.
-  halfDead(conn: HubConn) {
-    conn.halfDead = true;
-    conn.deadAt = Date.now();
+  /// The socket's upstream dies from now, its probes too once the OPEN of a path containing `path` came up it: its
+  /// downstream drips the station's life every 100 ms from now, and at once after each probe it does not answer.
+  halfDead(conn: HubConn, path: string) {
+    conn.swallowing = true;
+    this.#deadOn = path;
     this.#drips.push(setInterval(() => {
-      if (conn.closed) return;
-      conn.drips += 1;
-      hubFrame(conn.socket, 1, Buffer.from(JSON.stringify({ type: "client.life", workspace: WS, station: this.station, status: "online", mode: "resident", at: Date.now() })));
+      if (!conn.closed) this.#drip(conn);
     }, 100));
+  }
+  #drip(conn: HubConn) {
+    conn.drips += 1;
+    if (conn.halfDead) conn.deadDrips += 1;
+    hubFrame(conn.socket, 1, Buffer.from(JSON.stringify({ type: "client.life", workspace: WS, station: this.station, status: "online", mode: "resident", at: Date.now() })));
   }
   close() {
     for (const d of this.#drips) clearInterval(d);

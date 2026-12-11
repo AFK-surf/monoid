@@ -2,7 +2,7 @@
 // they take part in, those that want them and those with something unread; the chat last open in it. Only how many
 // and how urgent goes past a workspace.
 import { decodeComponent } from "../accounts.ts";
-import { shapedBeside } from "../conform.ts";
+import { keptShape, shapedBeside } from "../conform.ts";
 import * as decisions from "../decisions.ts";
 import * as format from "../format.ts";
 import { tr, current, type Lang } from "../i18n.ts";
@@ -228,6 +228,8 @@ type RowMade = {
   block: boolean;
   /// The login its card asking them is of, where it is a login's.
   login: string | null;
+  /// Its card's answers where 待处理 answers it in its row (`decisions.quickOptions`).
+  quick: string[] | null;
   byPerson: boolean;
   text: [string, string];
 };
@@ -256,6 +258,7 @@ function rowMade(station: string, row: J, me: J): RowMade {
     tone,
     failure: tone === "alert" ? failureOf(station, row) : null,
     login: decisions.kind(get(d, "card")) === "login" ? (str(get(get(d, "card"), "login")) ?? null) : null,
+    quick: d !== null ? decisions.quickOptions(get(d, "card")) : null,
     watch: present.rowWatch(agents) !== null,
     block: get(row, "mine") === true && present.rowState(agents) === "block",
     byPerson: saidByPerson(row),
@@ -280,6 +283,7 @@ type KeptMarkItem = {
   failure: string | null;
   login: string | null;
   loginEnds: number | null;
+  options: string[] | null;
   item: J;
 };
 
@@ -302,6 +306,7 @@ function buildMarkItem(
   failure: string | null,
   login: string | null,
   loginEnds: number | null,
+  options: string[] | null,
   sourceRow?: unknown,
 ): J {
   if (isObject(sourceRow)) {
@@ -321,7 +326,8 @@ function buildMarkItem(
       k.seq === seq &&
       k.failure === failure &&
       k.login === login &&
-      k.loginEnds === loginEnds
+      k.loginEnds === loginEnds &&
+      k.options === options
     ) {
       return k.item;
     }
@@ -342,6 +348,7 @@ function buildMarkItem(
   if (login !== null) item.login = login;
   if (loginEnds !== null) item.loginEnds = loginEnds;
   if (failure !== null) item.failure = failure;
+  if (options !== null) item.options = options;
   Object.freeze(item);
   // Pre-build the conformed `MarkItem` (shapes/prefs.ts) beside `item` when all fields fit `MarkItem` so `Output`
   // skips per-item `Derived` creation and `conformTy` on cold open and hot updates.
@@ -364,12 +371,13 @@ function buildMarkItem(
       ...(failure !== null ? { failure } : {}),
       ...(login !== null ? { login } : {}),
       ...(loginEnds !== null ? { loginEnds } : {}),
+      ...(options !== null ? { options } : {}),
       at,
     };
     shapedBeside(item, "MarkItem", Object.freeze(conformed));
   }
   if (isObject(sourceRow)) {
-    rowItems.set(sourceRow, { workspace, station, stationName, kind, session, thread, title, text, what, at, seq, failure, login, loginEnds, item });
+    rowItems.set(sourceRow, { workspace, station, stationName, kind, session, thread, title, text, what, at, seq, failure, login, loginEnds, options, item });
   }
   return item;
 }
@@ -468,11 +476,13 @@ function computeStationMark(
     const byPerson = !seen && tone === "done" && made.byPerson;
     if (byPerson) said++;
     else if (made.block && !muted) elsewhere++;
-    // 待处理 (`items`), of what the badge counts: its failures until they run again, are archived or let go, read or
-    // not (a chat read is still broken: pengxiao, 2026-10-28), as the workspace's mark counts them; its cards and needs
-    // until answered or let go, looked at or not (2026-11-16: one looked at and not answered left the list while the
-    // sidebar still counted it); its unread the badge counts, so every number on it can be found there.
-    if ((tone === "alert" && kinds.failed) || (tone === "wait" && kinds.wait) || (!seen && tone === "done" && (byPerson ? kinds.message : kinds.done))) {
+    // 待处理 (`items`): its failures until they run again, are archived or let go, read or not (a chat read is still
+    // broken: pengxiao, 2026-10-28), as the workspace's mark counts them; its cards and needs until answered or let go,
+    // looked at or not (2026-11-16: one looked at and not answered left the list while the sidebar still counted it),
+    // whatever the badge counts: what the badge counts is the app icon's number alone, and a card left out of it still
+    // waits for its person (2026-12-09: turning off the badge's cards took them out of 待处理 too); its unread only
+    // those the badge counts (unread is not asked of them, so where it is not counted it is not listed).
+    if (tone === "alert" || tone === "wait" || (!seen && tone === "done" && (byPerson ? kinds.message : kinds.done))) {
       // (a login's card: what it asks in its own words, 需要你登录 gh, the program as its station told it)
       const login = waits && unsent === undefined && made.login !== null ? views.loginOf(address, made.login) : null;
       const loginAsk = waits && unsent === undefined && made.login !== null ? loginWords(login?.name ?? null) : null;
@@ -504,6 +514,7 @@ function computeStationMark(
           itemFailure,
           itemLogin,
           itemLoginEnds,
+          waits && unsent === undefined ? made.quick : null,
           row,
         ),
       );
@@ -520,7 +531,6 @@ function computeStationMark(
       if (get(row, "mine") === true) mineAlert++;
       if (present.rowWatch(arr(get(row, "agents"))) !== null) watchAlert++;
       freshAlert++;
-      if (!kinds.failed) continue;
       const [text, what] = unsentText(unsent);
       const lastAt = get(row, "lastActiveAt");
       const at = typeof lastAt === "number" ? lastAt : 0;
@@ -536,6 +546,7 @@ function computeStationMark(
           text,
           what,
           at,
+          null,
           null,
           null,
           null,
@@ -563,6 +574,23 @@ function computeStationMark(
     markedItems,
     unsentItems,
   };
+}
+
+/// An item of 待处理 past the first that carry their answers (`decisions.QUICK_ITEMS`): the same without them, the same
+/// object while the item is (as it is kept beside its row, its `MarkItem` beside it).
+const withoutAnswers = new WeakMap<object, J>();
+function withoutOptions(item: J): J {
+  const kept = withoutAnswers.get(item);
+  if (kept !== undefined) return kept;
+  const { options: _o, ...rest } = item;
+  const out = Object.freeze(rest);
+  const shaped = keptShape(item, "MarkItem");
+  if (shaped !== undefined) {
+    const { options: _s, ...shapedRest } = shaped as J;
+    shapedBeside(out, "MarkItem", Object.freeze(shapedRest));
+  }
+  withoutAnswers.set(item, out);
+  return out;
 }
 
 const itemUrgency = (item: J): number => (typeof item.login === "string" ? -1 : item.kind === "alert" ? 0 : item.kind === "wait" ? 1 : item.kind === "done" ? 2 : -1);
@@ -633,6 +661,13 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J, 
   for (let j = 0; j < unsentTail.length; j++) items.push(unsentTail[j]);
   // A login waiting first (it ends by itself in minutes), then the most urgent, the latest first within.
   if (items.length > 1) items.sort((a, b) => itemUrgency(a) - itemUrgency(b) || b.at - a.at);
+  // (the first `QUICK_ITEMS` answered in their rows carry their answers; those after, theirs left out)
+  let quick = 0;
+  for (let j = 0; j < items.length; j++) {
+    if (items[j].options === undefined) continue;
+    if (quick < decisions.QUICK_ITEMS) quick++;
+    else items[j] = withoutOptions(items[j]);
+  }
   const badge = badgeOf(prefs, fresh, said);
   // (its name and mark once, for 待处理's group of it: not on each of its items, 2026-11-16)
   const mark: J = { alert: counts.alert, unread: counts.unread, badge, items, workspaceName: name, ...look };

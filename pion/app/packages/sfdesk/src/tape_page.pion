@@ -64,6 +64,9 @@ fn tape_page_pane(v : view::View, src : sfbase::Source) -> Unit {
       tape_bar_head(b, k, made && !own_bar, tips)
     }, made=fn(p) { tape_made(src, p, tips) }, gone=fn(k) { tape_bars.remove(k) }, shown=fn(ks) { shown_keys.set(ks) }, takes_back=fn() { wide.tape_at.get() == Page }, keeps_left=fn(p) { sfbase::wide_page_left_key(src, p) }, keeps_made=true, transition=ui::NavTransition::layered())
     |> ignore
+    // (a page pushed over the one in place, waiting for what it shows, timed as a wait of the interaction that pushed it;
+    // one put in place is the tape's PageWait's)
+    sfbase::stack_waits_timed(panel, src, fn(p) { (tape_goes.ready)(p) }, fn() { tape_goes.most }, true)
     // When the page panel extends past the window's right edge on Windows/Linux (e.g. peeking beside the sidebar on
     // Medium), veil its top-right strip behind the translucent window-controls capsule so inactive top-bar titles and
     // controls do not bleed under `- □ ×`.
@@ -329,7 +332,7 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     .Setting(.Archive) =>
     made("archive", fn(p, core, here, _stint, told, acts) {
       context_node(p)
-      sfpages::archive_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, bar_actions=acts)
+      sfpages::archive_node(p, src, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, bar_actions=acts)
     })
     .Setting(.Memories) =>
     made("memories", fn(p, core, here, _stint, told, acts) {
@@ -684,6 +687,15 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("usage", fn(p, core, here, _stint, told, acts) {
       context_node(p)
       sfpages::usage_node(p, core, src, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, bar_actions=acts)
+    })
+    // (待处理 as a phone's place, come to this frame as the window widened: its page, as the phone's is)
+    sfbase::Page::Place("attention") =>
+    made("place/attention", fn(p, core, _here, _stint, told, _acts) {
+      context_node(p)
+      match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+        Some(w) => attention_page_node(p, src, w, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
+        Option::None => ()
+      }
     })
     // (by its days: another's of other days another page)
     // (by its days: another's of other days another page)

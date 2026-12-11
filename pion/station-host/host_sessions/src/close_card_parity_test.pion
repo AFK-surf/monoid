@@ -202,7 +202,7 @@ test "parity(close-card-bounded): untold choices use card_choices_untold, fall b
   let mixed_choices : Array[Map[String, base_codec::Json]] = []
   for r in rows_a { mixed_choices.push(r) }
   for r in rows_b_pre { mixed_choices.push(r) }
-  let pending = PendingInput::{ deliveries: [], notices_upto: 0L, choices: mixed_choices, widgets: [], newest: "" }
+  let pending = PendingInput::{ deliveries: [], notices_upto: 0L, choices: mixed_choices, widgets: [], moved: false, newest: "" }
   debug_assert(commit_pending_input(db, notices, "a", pending, 100L).is_ok(), "commit_pending_input")
   let (_, rows_a2) = match choices(db, base_codec::json_str("a"), 100L) { Ok(v) => v; Err(e) => panic(e) }
   let (_, rows_b) = match choices(db, base_codec::json_str("b"), 100L) { Ok(v) => v; Err(e) => panic(e) }

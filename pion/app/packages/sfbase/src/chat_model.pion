@@ -299,6 +299,8 @@ pub struct VaultAsk {
   pub save_plain : Bool
   /// The station offers one approval shared by the chats its owner starts there (its card's `mine`).
   pub mine : Bool
+  /// So offered, its item not shared so yet (its card's `mineAsk`): the card's row starts unticked.
+  pub mine_ask : Bool
 }
 
 ///|
@@ -651,6 +653,7 @@ pub fn message_of(m : codec::Json) -> Message {
             hosts: settings::strings(a, "hosts"),
             save_plain: settings::flag(a, "savePlain"),
             mine: settings::flag(a, "mine"),
+            mine_ask: settings::flag(a, "mineAsk"),
           })
           _ => Option::None
         },

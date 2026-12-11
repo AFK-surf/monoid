@@ -267,10 +267,14 @@ pub fn refills_at_for_candidates(
   let is_capped = fn(p : Profile) -> Bool {
     is_session_capped(p, (signals.max_sessions_fn)(p.id), (signals.load_fn)(p.id))
   }
+  // (one it would not move to for want of room, `room_to_move`, is no account it can go on on now: accounts.ts `refillsAt`)
+  let roomy = fn(p : Profile, h : ProfileHealth) -> Bool {
+    billed_per_use(p) || room_to_move(quota_for_model(h.quota, model), (signals.load_fn)(p.id), now_ms)
+  }
   for p in same {
     let h = (signals.health_fn)(p.id)
     if !profile_signs_in(h) { continue }
-    let can_now = !is_disabled(own_runtime) && profile_can_run_now(h, model, now_ms) && !tools_out(p.id, own_runtime) && !is_capped(p)
+    let can_now = !is_disabled(own_runtime) && profile_can_run_now(h, model, now_ms) && !tools_out(p.id, own_runtime) && !is_capped(p) && roomy(p, h)
     let cand = if can_now { now_ms } else { refill_of_profile(h, model, now_ms, now_ms) }
     if cand < best { best = cand }
   }
@@ -284,7 +288,7 @@ pub fn refills_at_for_candidates(
         break
       }
     }
-    let can_now = profile_can_run_now(h, model, now_ms) && has_rt && !is_capped(p)
+    let can_now = profile_can_run_now(h, model, now_ms) && has_rt && !is_capped(p) && roomy(p, h)
     let cand = if can_now { now_ms } else { refill_of_profile(h, model, now_ms, now_ms) }
     if cand < best { best = cand }
   }

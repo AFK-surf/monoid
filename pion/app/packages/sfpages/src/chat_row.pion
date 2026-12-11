@@ -377,7 +377,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
   match item.thread {
     Some(th) if item.pinned != Some(true) =>
     items.push(Some(sf::menu_item_of(sf::t(if item.kept { "web-main.chat.unkeep" } else { "web-main.chat.keep" }), icon="shield-check", fn() {
-      sfbase::act(src, sf::t(if item.kept { "web-main.chat.unkeep.what" } else { "web-main.chat.keep.what" }), "", "chat.keep", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(th, Option::None)), ("kept", (if (!item.kept) { codec::Json::True } else { codec::Json::False }))])), done=sf::t(if item.kept { "web-main.chat.unkeep.done" } else { "web-main.chat.keep.done" }))
+      sfbase::act(src, sf::t(if item.kept { "web-main.chat.unkeep.what" } else { "web-main.chat.keep.what" }), "", "chat.keep", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(th, Option::None)), ("kept", (if (!item.kept) { codec::Json::True } else { codec::Json::False }))])), done=sf::t(if item.kept { "web-main.chat.unkeep.done" } else { "web-main.chat.keep.done" }), at_once=true)
     }),))
     _ => ()
   }
@@ -419,7 +419,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
   }
   // to another station of its workspace (its owners and admins: the core's mayMove), its stations picked among
   if item.may_move {
-    items.push(Some(sf::menu_item_of(sf::t("web-pages.stations.move.menu"), icon="move", further=true, fn() { open_chat_move(src, item, from=share_from()) })))
+    items.push(Some(sf::menu_item_of(sf::t("web-pages.stations.move.menu"), icon="move", further=true, submenu=fn() { chat_move_submenu_items(src, item) }, fn() { open_chat_move(src, item, from=share_from()) })))
   }
   // its station not answering: gone on with on another (chat_handoff.mbt), its page's alone
   if goes_on is Some(g) {
@@ -817,7 +817,7 @@ fn share_menu(shared : Array[Option[sf::MenuItem]], share_from : () -> sf::Besid
   if shared.length() < 2 {
     return shared
   }
-  [Some(sf::menu_item_of(sf::t("web-main.chat.share"), icon="share", further=true, fn() {
+  [Some(sf::menu_item_of(sf::t("web-main.chat.share"), icon="share", further=true, submenu=fn() { shared }, fn() {
     sf::menu(shared, from=share_from(), title=sf::t("web-main.chat.share.title"), along=along)
   }),)]
 }

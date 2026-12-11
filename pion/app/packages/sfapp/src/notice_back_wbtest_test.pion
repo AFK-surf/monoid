@@ -166,7 +166,10 @@ test "phone: cold start, overlays, and predictive back return to Home" {
     sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
     t.draw()
     t.run_for(ui::move_most_ms)
+    // (a menu over the chat as the notice is tapped: put down before its chat comes over)
+    sfbase::app.menu = true
   })
+  if sfbase::app.menu { panic("assertion failed: what was over the chat put down as the notice's chat came over it") }
   if !(t1.takes_back()) { panic("assertion failed at notice_back_wbtest.mbt:164: existing chat immediate") }
   t1.run_for(ui::move_most_ms)
   if !(t1.takes_back()) { panic("assertion failed at notice_back_wbtest.mbt:166: existing chat settled") }
@@ -174,7 +177,11 @@ test "phone: cold start, overlays, and predictive back return to Home" {
   t1.back_raw(1, 50.0, t1.time())
   t1.back_raw(2, 50.0, t1.time())
   t1.run_for(ui::move_most_ms)
-  if !(sfbase::app.nav.top() == .Home) { panic("assertion failed at notice_back_wbtest.mbt:171: existing chat back -> Home") }
+  // (the notice's chat came over the chat open, of the same workspace: back is to that chat, then Home)
+  if !(sfbase::app.nav.top() is .Chat(r) && r.session == "s-c1") { panic("assertion failed at notice_back_wbtest.mbt:171: existing chat back -> the chat it came over") }
+  t1.back()
+  t1.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == .Home) { panic("assertion failed at notice_back_wbtest.mbt:171: existing chat back twice -> Home") }
   if t1.takes_back() { panic("assertion failed at notice_back_wbtest.mbt:172: existing chat Home takes_back false") }
 
   // Same chat -> notice -> predictive back

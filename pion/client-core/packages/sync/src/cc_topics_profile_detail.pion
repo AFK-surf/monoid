@@ -541,7 +541,7 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
   // (the quick way to the Google AI Ultra plan: only of an account that could have it, and then of its station's
   // runtimes alone, never its whole overview, which grows with the workspace)
   let ultra = if present::fm_ultra_could(p, self.lang) && self.can_read_station_key(address, "chats:" + address) {
-    present::fm_ultra_entries(p, base_codec::json_obj([("updates", store::station_update_ids(self.db, address))]), self.lang)
+    present::fm_ultra_entries(p, store::station_ultra_overview(self.db, address), self.lang)
   } else {
     []
   }

@@ -6,7 +6,18 @@ name: apptools
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
+    paths:
+      - "pion/tools/apptools/**"
+      - "pion/app/scripts/platform/apk"
+      - "pion/app/scripts/platform/chk"
+      - "pion/app/scripts/platform/apptool.sh"
+      - "pion/app/TOOLCHAIN"
+      - "pion/station/scripts/ensure-pionc.sh"
+      - ".github/workflows/apptools.yml"
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "pion/tools/apptools/**"
       - "pion/app/scripts/platform/apk"
@@ -18,7 +29,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: apptools-${{ github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('apptools-pr-{0}', github.event.pull_request.number) || format('apptools-{0}', github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -27,6 +38,7 @@ permissions:
 
 jobs:
   apptools:
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

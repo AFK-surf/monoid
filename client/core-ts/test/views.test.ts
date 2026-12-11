@@ -690,10 +690,10 @@ test("待处理_is_what_went_wrong_till_let_go_and_what_waits_till_answered_of_w
   t.set(rows("ws/st"), [failed("new", now - 1000, true), fine, waits]);
   await t.readAll([[marks, 1]]);
   assert.deepEqual([listed(), marks.value.workspaces.ws.alert], [[["alert", "new"], ["wait", "k1"]], 1]);
-  // the badge counting only the cards: 待处理 has only them
+  // the badge counting only the cards: the app icon's number alone, what went wrong still in 待处理
   t.set(prefs(), { badgeKinds: { failed: false } });
   await t.readAll([[marks, 1]]);
-  assert.deepEqual([listed(), marks.value.badge], [[["wait", "k1"]], 1]);
+  assert.deepEqual([listed(), marks.value.badge], [[["alert", "new"], ["wait", "k1"]], 1]);
 });
 
 test("workspace_marks_follow_rows_read_directly_from_data_without_manual_invalidation", async () => {
@@ -1701,7 +1701,7 @@ test("a_persons_own_google_accounts_page_offers_signing_in_to_google_ai_ultra_wi
   const runs = (id: string): J => ({ id, name: id, installed: true, updatable: false, newer: false, state: "idle" });
   const profiles = [agy("g", { kind: "subscription", key: "" }), agy("e", { kind: "subscription", key: "", enterprise: true }), profile("c")];
   await allUp(t, ["a"]);
-  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy"), runs("pi")] });
+  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy"), runs("pi")], ultraRuntimes: ["pi"] });
   t.subscribe(1, { topic: "profileDetail", scope: "ws", station: "ws/a", id: "g" });
   t.subscribe(2, { topic: "profileDetail", scope: "ws", station: "ws/a", id: "e" });
   t.subscribe(3, { topic: "profileDetail", scope: "ws", station: "ws/a", id: "c" });
@@ -1709,8 +1709,12 @@ test("a_persons_own_google_accounts_page_offers_signing_in_to_google_ai_ultra_wi
   assert.deepEqual(mine.value.station.overview.ultra, [{ id: "ultra", label: "用 Ultra 额度登录合作工具" }]);
   assert.deepEqual(company.value.station.overview.ultra, [], "a company's Google account: none");
   assert.deepEqual(claude.value.station.overview.ultra, [], "a Claude account: none");
+  // An older station that lists Pi without advertising `ultraRuntimes`: none.
+  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy"), runs("pi")] });
+  await t.read(mine, 1);
+  assert.deepEqual(mine.value.station.overview.ultra, []);
   // A station that does not run Pi: none.
-  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy")] });
+  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy")], ultraRuntimes: ["pi"] });
   await t.read(mine, 1);
   assert.deepEqual(mine.value.station.overview.ultra, []);
 });
@@ -3669,8 +3673,8 @@ test("chats view aggregates online stations' restart-interrupted summaries and o
     interrupted: {
       count: 3,
       items: [
-        { key: "k1", thread: 11, title: "修复登录态" },
-        { key: "k2", thread: 12, title: "检查内存压力" },
+        { key: "k1", thread: 11, title: "修复登录态", at: 1_700_000_000_000, last: "正在跑 pnpm test" },
+        { key: "k2", thread: 12, title: "检查内存压力", led: true, last: "" },
       ],
     },
   });
@@ -3681,8 +3685,8 @@ test("chats view aggregates online stations' restart-interrupted summaries and o
       stationName: "studio",
       count: 3,
       chats: [
-        { key: "k1", thread: 11, title: "修复登录态" },
-        { key: "k2", thread: 12, title: "检查内存压力" },
+        { key: "k1", thread: 11, title: "修复登录态", at: 1_700_000_000_000, last: "正在跑 pnpm test" },
+        { key: "k2", thread: 12, title: "检查内存压力", led: true },
       ],
     },
   ]);

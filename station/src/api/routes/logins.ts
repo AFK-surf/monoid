@@ -7,6 +7,7 @@ import type { Route } from "../admin.ts";
 import { Logins, Refused, type Login } from "../../logins/index.ts";
 import type { Accounts } from "../../accounts/index.ts";
 import { readOnly } from "../../mesh/credential.ts";
+import { tr } from "../../ops/i18n.ts";
 
 
 
@@ -129,6 +130,7 @@ export const pageRoutes = (logins: () => Logins | undefined, accounts: () => Acc
           if (a === undefined) throw new Refused(503, "station starting");
           const profile = segment(id!);
           if (!a.profiles().some((p) => p.id === profile)) throw new Refused(404, `unknown profile ${profile}`);
+          if (a.memberJob(profile) === null) throw new Refused(409, tr(r.lang, "station.loginPage.nothing"));
           return a.logins.openPage(profile, r.lang, wsOf(r));
         }),
     },
@@ -140,7 +142,7 @@ export const pageRoutes = (logins: () => Logins | undefined, accounts: () => Acc
           const a = accounts();
           if (a === undefined) throw new Refused(503, "station starting");
           const login = segment(id!);
-          if (!a.hasPending(login)) throw new Refused(404, `no route ${r.method} ${r.path}`);
+          if (!a.hasPending(login) || a.memberJob(login) === null) throw new Refused(404, `no route ${r.method} ${r.path}`);
           return a.logins.openPage(login, r.lang, wsOf(r));
         }),
     },

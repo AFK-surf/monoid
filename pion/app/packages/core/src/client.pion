@@ -46,6 +46,7 @@ pub struct Sub {
   priv mut masked : Bool
   priv mut masked_auth_gen : Int
   priv mut masked_vault_gen : Int
+  priv mut after_keep : Option[Int]
 }
 
 ///|
@@ -947,6 +948,7 @@ fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool
       s.later = Option::None
       self.subs.remove(s.id)
       self.let_go(s.id, "topic " + topic_name(s.topic))
+      self.keep_settled(s.id)
     } else {
       let preserved = match scope_ {
         .Workspace(ws) if !mask && topic_name(s.topic) == "workspaces" =>
@@ -1163,11 +1165,22 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
         masked: is_masked,
         masked_auth_gen: if is_masked { cur_a } else { 0 },
         masked_vault_gen: if is_masked { cur_v } else { 0 },
+        after_keep: Option::None,
       }
       self.subs.set(id, s)
       self.by_key.set(look, s)
       self.show_kept_of(s)
-      self.ask(s)
+      // (one of it let go of keeping its value, whose version the core has not said yet: asked once it has, with that
+      // version (`have`), not whole now. A topic let go of as a page leaves and read by the next one a moment later
+      // (the settings list's `workspace`, `stations`, `profiles` as Home's go) is answered `same`, not sent again)
+      match self.keeping_of(s) {
+        Some(o) => {
+          s.after_keep = Some(o.id)
+          self.end_sub_wait(s.id)
+          self.sub_waits.set(s.id, (self.start_wait)("core: \{s.key}"))
+        }
+        Option::None => self.ask(s)
+      }
       match self.timing {
         Some(f) => f(id, topic, Option::None, false)
         Option::None => ()
@@ -1212,6 +1225,57 @@ fn Client::show_kept_of(self : Client, s : Sub) -> Unit {
       s.version = -2
     }
     Option::None => ()
+  }
+}
+
+///|
+/// The subscription of `s`'s topic let go of keeping its value whose version the core has not said yet (Client::take
+/// settles it), of this connection and generations (no connection said yet, as before a core's handshake or in a
+/// replay: the core's own word decides, Client::take, its `v` stale or not): the last one. Only one holding a
+/// value of the core's (`version` above 0), the one the core's word keeps (Client::take): one let go of before its
+/// first answer keeps nothing, and `s` is asked whole at once, never after a wait that brings no `have`.
+fn Client::keeping_of(self : Client, s : Sub) -> Option[Sub] {
+  let cur_auth = self.current_auth_gen(s.topic)
+  let cur_vault = self.current_vault_gen(s.topic)
+  let mut last : Option[Sub] = Option::None
+  { let it = collections::ordered_map_iter_lazy(self.subs); while true { match (it.next)() { Some((_, o)) => {
+    if o.keeping && !o.gen_expired && o.look == s.look && o.id != s.id && o.version > 0 && o.holds() &&
+    (self.conn_id == 0L || o.sub_conn == self.conn_id && o.sub_auth_gen == cur_auth && o.sub_vault_gen == cur_vault) &&
+    collections::opt_map_or(last, true, fn(l) { l.id < o.id }) {
+      last = Some(o)
+    }
+  }, None => break } } }
+  last
+}
+
+///|
+/// Those waiting for one let go of keeping its value (Client::keeping_of) that `gone` says will not say its version
+/// here, or that is no longer held at all: asked now (Client::ask), with nothing kept of it, so whole.
+fn Client::keep_settled_by(self : Client, gone : (Sub) -> Bool) -> Unit {
+  let due = collections::ordered_map_values_iter(self.subs).filter(fn(o) {
+    match o.after_keep {
+      Some(k) => match collections::ordered_map_get_mapkey(self.subs, k) { Some(w) => gone(w), Option::None => true }
+      Option::None => false
+    }
+  }).to_array()
+  collections::arr_sort_by_key(due, fn(o) { o.id })
+  for o in due {
+    self.ask(o)
+  }
+}
+
+///|
+/// The one let go of with `id` keeping its value is gone (its version said and kept, or it was sealed): those asked
+/// of it meanwhile are asked now, with what is kept of it if anything is (Client::ask). No watchdog timer is needed:
+/// both cores answer `unsubscribe(keep: true)` unconditionally (`client/core-ts/src/store.ts` `unsubscribe` and
+/// `pion/client-core/packages/protocol/src/router.pion` `CoreRequest::Unsubscribe`), and any path that drops that
+/// reply (core restart, connection switch, error, auth/vault invalidation, or `forget_kept`) releases waiters via
+/// `keep_settled` or `keep_settled_by`.
+fn Client::keep_settled(self : Client, id : Int) -> Unit {
+  let due = collections::ordered_map_values_iter(self.subs).filter(fn(o) { o.after_keep == Some(id) }).to_array()
+  collections::arr_sort_by_key(due, fn(o) { o.id })
+  for o in due {
+    self.ask(o)
   }
 }
 
@@ -1291,6 +1355,7 @@ pub fn Client::topic_generation(self : Client, topic : String, params? : collect
 
 ///|
 fn Client::ask(self : Client, s : Sub) -> Unit {
+  s.after_keep = Option::None
   for told in (self.tells)(topic_name(s.topic), s.topic) {
     self.call(told.0, params=told.1) |> ignore
   }
@@ -1342,7 +1407,10 @@ pub fn Client::refresh_topic(self : Client, topic : String, params? : collection
         let (call, a) = p; let (sub, answered, seen) = a
         if sub == old_id { self.echo_waits.set(call, (id, answered, seen)) }
       }
-      (self.send)(({ let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(old_id.to_double(), Option::None)), ("unsubscribe", codec::Json::True)])); v }).stringify())
+      // (one never asked yet, waiting for the one let go of before it, is asked now: nothing of it to let go of)
+      if s.after_keep is Option::None {
+        (self.send)(({ let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(old_id.to_double(), Option::None)), ("unsubscribe", codec::Json::True)])); v }).stringify())
+      }
       if s.error is Some(_) {
         s.error = Option::None
         s.changes.set(s.changes.untracked() + 1)
@@ -1387,6 +1455,15 @@ fn Client::end_subscription(self : Client, s : Sub) -> Unit {
     s.clear_retirement_watch()
     self.by_key.remove(s.look)
     s.changed(ended=true)
+    // (never asked of the core, waiting for the one let go of before it: nothing to tell the core, but release any
+    // older paged subscription held alive only by this one's `from`)
+    if s.after_keep is Some(_) {
+      s.after_keep = Option::None
+      self.subs.remove(s.id)
+      self.let_go(s.id, "topic " + topic_name(s.topic))
+      self.came_from(s)
+      return
+    }
     // (one asked from it still waiting for its first value, which comes as what changed from this one's: kept till
     // then, Client::came_from)
     if collections::ordered_map_values_iter(self.subs).any(fn(o) { o.from == Some(s.id) }) {
@@ -2380,6 +2457,11 @@ fn Client::take_auth(self : Client, auth : collections::OrderedMap[String, codec
   let first_handshake = self.conn_id == 0L
   if conn > self.conn_id {
     self.conn_id = conn
+    // (a connection of the core's after another: those let go of on the one before say their version on it or never,
+    // so one asked again waiting for theirs is asked now, whole, never left waiting on a word that may not come)
+    if !first_handshake {
+      self.keep_settled_by(fn(o) { o.sub_conn != conn })
+    }
   }
   match collections::ordered_map_get_mapkey(auth, "aggregate") {
     Some(codec::Json::Number(d, _)) => {
@@ -2815,6 +2897,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
         if collections::ordered_map_contains_mapkey(m, "v") {
           self.subs.remove(id)
           self.let_go(id, "topic " + topic_name(s.topic))
+          self.keep_settled(id)
         }
         return
       }
@@ -2828,6 +2911,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
           self.keep_value(s, s.later.unwrap_or(Later::{ base: s.value, raw: [], whole: false }), v)
           _ => ()
         }
+        self.keep_settled(id)
         return
       }
       // (what came for it unread before this, read first: what this does, it does to what those did)
@@ -2835,7 +2919,12 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       // (let go of, kept as what one asked from it reads, or as what is kept: its value as the core has it)
       // (one shown as kept: the core's `same` says what it holds is the core's, what changed applies to it)
       match (collections::ordered_map_get_mapkey(m, "value"), collections::ordered_map_get_mapkey(m, "delta"), collections::ordered_map_get_mapkey(m, "error"), s.value) {
-        (_, _, Some(_), _) => s.value = Option::None
+        // (an error for one let go of keeping its value: nothing of it will be kept, so those asked of it meanwhile are
+        // asked now, whole, not after its version)
+        (_, _, Some(_), _) => {
+          s.value = Option::None
+          self.keep_settled(id)
+        }
         (Some(v), _, _, _) => s.value = Some(v)
         (_, Some(Array(ops)), _, Some(v)) => s.value = Some(apply_delta(v, ops))
         _ => if !(collections::ordered_map_get_mapkey(m, "same") is Some(codec::Json::True)) { return }
@@ -3116,8 +3205,9 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
 
 ///|
 /// What a message of the core's is, for the performance record: `topic <name> value|delta|error|waiting` (a subscription's),
-/// `answer <call>` (a call's answer), `progress <call>` (a value before it), `?` else.
-pub fn Client::perf_name(self : Client, msg : codec::Json) -> String {
+/// `answer <call>` (a call's answer, its name let go of unless `forget` is false), `progress <call>` (a value before it),
+/// `?` else.
+pub fn Client::perf_name(self : Client, msg : codec::Json, forget~ : Bool = true) -> String {
   guard msg is codec::Json::Object(m) else { return "?" }
   let id = match collections::ordered_map_get_mapkey(m, "id") {
     Some(codec::Json::Number(d, _)) => d.to_int()
@@ -3143,13 +3233,21 @@ pub fn Client::perf_name(self : Client, msg : codec::Json) -> String {
     Option::None => {
       let name = collections::ordered_map_get_mapkey(self.perf_calls, id).unwrap_or("?")
       if collections::ordered_map_contains_mapkey(m, "ok") || collections::ordered_map_contains_mapkey(m, "error") {
-        self.perf_calls.remove(id)
+        if forget {
+          self.perf_calls.remove(id)
+        }
         "answer " + name
       } else {
         "progress " + name
       }
     }
   }
+}
+
+///|
+/// What a message of the core's is (perf_name), the name of the call it answers kept: for a message taken after.
+pub fn Client::perf_name_seen(self : Client, msg : codec::Json) -> String {
+  self.perf_name(msg, forget=false)
 }
 
 ///|
@@ -3289,7 +3387,9 @@ pub fn Client::restarted(self : Client) -> Unit {
 /// answers. As the one signed in changes (sfcore's accounts_told): what one person was shown is never shown to another.
 pub fn Client::forget_kept(self : Client) -> Unit {
   self.kept.clear()
-  // (those let go of whose version the core has not said yet keep nothing either; seal o.keeping)
+  // (those let go of whose version the core has not said yet keep nothing either; seal o.keeping, and those asked of
+  // them meanwhile asked now, whole: their version, come late, is stale and wakes none again)
+  let sealed : Array[Int] = []
   { let it = collections::ordered_map_iter_lazy(self.subs); while true { match (it.next)() { Some((_, s)) => {
     if s.keeping {
       s.keeping = false
@@ -3297,8 +3397,12 @@ pub fn Client::forget_kept(self : Client) -> Unit {
       s.value = Option::None
       s.held = Option::None
       s.later = Option::None
+      sealed.push(s.id)
     }
   }, None => break } } }
+  for id in sealed {
+    self.keep_settled(id)
+  }
 }
 
 ///|

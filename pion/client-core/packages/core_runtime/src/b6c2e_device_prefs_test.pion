@@ -1,15 +1,6 @@
 import "base_codec"
 import "effect"
 
-/// `n` letters m: a model id as long as `pokeModel` lets one be, or longer.
-fn dp_ms(n : Int) -> String {
-  let mut out = ""
-  for _ in 0..<n {
-    out = out + "m"
-  }
-  out
-}
-
 test "B6c-2e device preferences persist, merge per workspace and reject malformed patches" {
   let h = Harness::new()
   let sess = signed_in_session(h)
@@ -17,15 +8,11 @@ test "B6c-2e device preferences persist, merge per workspace and reject malforme
   let patches = [
     "{\"driveFavoritesHidden\":{\"w1\":\"[]\",\"w2\":\"[]\"},\"previewSizes\":{\"a\":\"390x844\",\"b\":\"1280\"},\"sidebars\":{\"a\":\"closed\"}}",
     "{\"driveFavoritesHidden\":{\"w2\":null},\"previewSizes\":{\"b\":null},\"jobsSeen\":{\"w1\":[\"w1/s/job\"]},\"badgeKinds\":{\"services\":false}}",
-    "{\"failsGone\":{\"w1\":[\"w1/s/a@1\"]},\"workspaceOrder\":[\"w2\",\"w1\"],\"workspaceWindows\":[\"w2\"],\"appearance\":\"dark\"}",
+    "{\"failsGone\":{\"w1\":[\"w1/s/a@1\"]},\"workspaceOrder\":[\"w2\",\"w1\"],\"workspacePinned\":[\"w1\"],\"workspaceWindows\":[\"w2\"],\"appearance\":\"dark\"}",
     "{\"failsGone\":{\"w1\":[\"w1/s/b@2\",\"w1/s/a@1\"]},\"screenQuality\":\"original\",\"screenBitrate\":35,\"screenFps\":30,\"screenCodec\":\"h264\"," +
     "\"screenChroma444\":\"on\",\"screenGamepadMouse\":\"on\",\"screenMouse\":\"off\",\"screenKeyMap\":\"off\",\"screenKeepCtrl\":\"off\"}",
     "{\"screenQuality\":\"qhd\"}",
     "{\"screenQuality\":\"uhd\"}",
-    "{\"pokeModel\":\"claude claude-opus-5-5[1m]\"}",
-    "{\"pokeModel\":\"dsh gpt-6:latest\"}",
-    "{\"pokeModel\":\"agy a" + dp_ms(199) + "\"}",
-    "{\"pokeModel\":\"codex openai/gpt-6-astra\"}",
   ]
   for i in 0..<patches.length() {
     let id = (10 + i).to_string()
@@ -37,25 +24,13 @@ test "B6c-2e device preferences persist, merge per workspace and reject malforme
     "{\"failsGone\":{\"w1\":[1]}}",
     "{\"previewSizes\":{\"a\":\"wide\"}}",
     "{\"workspaceOrder\":[1]}",
+    "{\"workspacePinned\":[1]}",
     "{\"workspaceWindows\":\"w1\"}",
     "{\"screenQuality\":\"8k\"}",
     "{\"screenBitrate\":42}",
     "{\"screenFps\":45}",
     "{\"screenCodec\":\"vp9\"}",
-    "{\"pokeModel\":\"claude --foo\"}",
-    "{\"pokeModel\":\"claude -x\"}",
-    "{\"pokeModel\":\"claude a b\"}",
-    "{\"pokeModel\":\"claude \\u6a21\\u578bx\"}",
-    "{\"pokeModel\":\"claude a&b\"}",
-    "{\"pokeModel\":\"claude a\\\"b\"}",
-    "{\"pokeModel\":\"claude " + dp_ms(201) + "\"}",
-    "{\"pokeModel\":\"claude \"}",
-    "{\"pokeModel\":\"devin x\"}",
-    "{\"pokeModel\":\"claude  x\"}",
-    "{\"pokeModel\":\"claude\"}",
-    "{\"pokeModel\":7}",
-    "{\"pokeModel\":true}",
-    "{\"pokeModel\":{}}",
+    "{\"pokeModel\":\"claude claude-haiku-5\"}",
   ]
   for i in 0..<refused.length() {
     let id = (30 + i).to_string()
@@ -94,20 +69,19 @@ test "B6c-2e device preferences persist, merge per workspace and reject malforme
   for fragment in [
     "\"driveFavoritesHidden\":{\"w1\":\"[]\"}", "\"previewSizes\":{\"a\":\"390x844\"}", "\"sidebars\":{\"a\":\"closed\"}",
     "\"jobsSeen\":{\"w1\":[\"w1/s/job\"]}", "\"services\":false",
-    "\"failsGone\":{\"w1\":[\"w1/s/a@1\",\"w1/s/b@2\"]}", "\"workspaceOrder\":[\"w2\",\"w1\"]", "\"appearance\":\"dark\"",
+    "\"failsGone\":{\"w1\":[\"w1/s/a@1\",\"w1/s/b@2\"]}", "\"workspaceOrder\":[\"w2\",\"w1\"]", "\"workspacePinned\":[\"w1\"]", "\"appearance\":\"dark\"",
     "\"screenQuality\":\"uhd\"", "\"screenBitrate\":35", "\"screenFps\":30", "\"screenCodec\":\"h264\"",
     "\"screenChroma444\":\"on\"", "\"screenGamepadMouse\":\"on\"", "\"screenMouse\":\"off\"", "\"screenKeyMap\":\"off\"", "\"screenKeepCtrl\":\"off\"",
-    "\"pokeModel\":\"codex openai/gpt-6-astra\"",
   ] {
     rat_must(restored.contains(fragment), "persisted and restored " + fragment + ": " + restored)
   }
   pion_rt_test_emitted_clear()
   send(h2, next, "{\"id\":96,\"call\":\"prefs.set\",\"params\":{\"screenQuality\":null,\"screenBitrate\":null,\"screenFps\":null,\"screenCodec\":null," +
-    "\"screenChroma444\":null,\"screenGamepadMouse\":null,\"screenMouse\":null,\"screenKeyMap\":null,\"screenKeepCtrl\":null,\"pokeModel\":null}}")
+    "\"screenChroma444\":null,\"screenGamepadMouse\":null,\"screenMouse\":null,\"screenKeyMap\":null,\"screenKeepCtrl\":null}}")
   send(h2, next, "{\"id\":97,\"subscribe\":{\"topic\":\"prefs\"}}")
   rat_must(emitted("\"id\":96,\"ok\"") == 1, "clear screen overrides")
   let cleared = emitted_view(97L)
-  for field in ["screenQuality", "screenBitrate", "screenFps", "screenCodec", "screenChroma444", "screenGamepadMouse", "screenMouse", "screenKeyMap", "screenKeepCtrl", "pokeModel"] {
+  for field in ["screenQuality", "screenBitrate", "screenFps", "screenCodec", "screenChroma444", "screenGamepadMouse", "screenMouse", "screenKeyMap", "screenKeepCtrl"] {
     rat_must(base_codec::json_get(cleared, field).is_none(), field + " cleared from the fresh subscription")
   }
 }

@@ -22,6 +22,7 @@ on:
       - "station/src/api/routes/events.ts"
       - "station/src/read/runtime-view.ts"
       - "station/src/agents/runtime.ts"
+      - "station/test/fixtures/vault-vectors.json"
       - "pion/station-host/host_sessions/src/runtime_compat.pion"
       - "pion/station-host/host_sessions/src/plugins_door.pion"
       - "pion/station-host/host_plugins/src/install.pion"
@@ -48,6 +49,7 @@ on:
       - "client/core-ts/src/**"
       - "client/core-ts/test/station-fixture.ts"
       - "client/core-ts/test/helpers.ts"
+      - "client/core-ts/test/views-rig.ts"
       - "client/core-ts/package.json"
       - "client/core-ts/pnpm-lock.yaml"
       - "client/i18n/**"
@@ -175,6 +177,8 @@ jobs:
             client/hermes-host
             client/shell/src
             client/core-ts/src/hosts
+            # (check-structure.mjs's rule 7 reads the TypeScript core's calls: core/calls.ts and what it hands names to)
+            client/core-ts/src/core
             bin/stillfail.ps1
 
       - name: Test the Windows jobs' read-ahead (.github/win-warm.py)
@@ -444,7 +448,15 @@ jobs:
           python3 pion/app/scripts/test_prune_pion_git_cache.py
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" &
           PID_WASM_UI=$!
-          "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm" &
+          # (then the client core's own packages the web runs, each alone, as `pion/client-core/AGENTS.md` asks: after the
+          # app's core, whose objects of `sync` and what it takes they reuse)
+          (
+            set -e
+            "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm"
+            for p in sync views present vault passwords; do
+              "$PIONC" build --target wasm32 "pion/client-core/packages/$p" -o "$RUNNER_TEMP/client_core_$p.wasm"
+            done
+          ) &
           PID_WASM_CORE=$!
           "$PIONC" test --release --json pion/ui > "$RUNNER_TEMP/test_ui.json"
           "$PIONC" test --release --json pion/app \
@@ -3594,6 +3606,27 @@ jobs:
           set -euo pipefail
           # (a run that fails saves its CAS only when it wrote entries newer than this mark)
           [ -n "${CORE_TEST_DEADLINE:-}" ] || : > "$RUNNER_TEMP/cas-test-start"
+          # The node tests' scratch files (SQLite databases each test makes and deletes) in memory: on a disk each
+          # commit's fsyncs wait on it (some 20,000 a file; schema-chat-tag 52 s and parity-b6d2-budgets 61 s on a
+          # colab-l4's disk, 10.5 s and 23.5 s on a tmpfs, the CPU the same). Taken once, by the step's first shell, only
+          # where /dev/shm has 1 GiB free (the most these files held in its first hosted run, sampled once a second:
+          # 269 MiB), a directory of its own is made there and a program runs from it (a test starts parity_cli from its
+          # TMPDIR); else TMPDIR stays as it was. The shell that made it, and only that one, removes it at the end
+          if [ -z "${CORE_TEST_NODE_TMP+set}" ]; then
+            node_tmp_made=""
+            if [ -d /dev/shm ] && [ "$(df -Pk /dev/shm 2>/dev/null | awk 'NR == 2 { print $4 }')" -ge 1048576 ] 2>/dev/null &&
+              node_tmp_made="$(mktemp -d /dev/shm/pion-client-core-node.XXXXXX 2>/dev/null)"; then
+              if cp /bin/true "$node_tmp_made/exec-probe" 2>/dev/null && "$node_tmp_made/exec-probe" 2>/dev/null; then
+                rm -f "$node_tmp_made/exec-probe" 2>/dev/null || true
+              else
+                rm -rf "$node_tmp_made" 2>/dev/null || true
+                node_tmp_made=""
+              fi
+            else
+              node_tmp_made=""
+            fi
+            export CORE_TEST_NODE_TMP="$node_tmp_made"
+          fi
           # (on main and dispatch, under a deadline of its own: a run that cannot finish fails here, 14 s before JOB_END,
           # and the steps after it save what it compiled for the next commit. A job cut at its 3 minutes runs none of
           # them, and every later run starts as cold and is cut again. On branches the job cuts it as before. The 14 s:
@@ -3617,6 +3650,7 @@ jobs:
               done
               echo "::error::pion-client-core-test ran out of its time (${CORE_TEST_DEADLINE#@}); what it compiled is saved for the next run"
             fi
+            [ -z "${node_tmp_made:-}" ] || rm -rf "$node_tmp_made" 2>/dev/null || true
             exit "$rc"
           fi
           T0="$(date +%s)"
@@ -3725,9 +3759,13 @@ jobs:
             # split into separate files so the real-size replay, wire budgets, and 3-scale view-work run in parallel;
             # what the hot steps allocate over the real-size pages, counted by the profiling runtime: ALLOC_BUDGET only falls;
             # an account's bounded pages read and allocate the same as the workspace grows 10×: pc-scale-gate)
+            [ -z "${CORE_TEST_NODE_TMP:-}" ] || export TMPDIR="$CORE_TEST_NODE_TMP"
+            echo "node tests' TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp} ($(df -Pk "${TMPDIR:-/tmp}" 2>/dev/null | awk 'NR == 2 { print $4 }') KB free)"
             PIONC="$RUNNER_TEMP/pionc-parity" \
               PION_COLD_RUNTIME_FIXTURE_ROOT="$test_root/cold-runtime-fixture" \
               node --test --test-concurrency=3 \
+              --test-reporter=spec --test-reporter-destination=stdout \
+              --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/native.tap" \
               pion/client-core/test/core-perf-gate.test.mjs \
               pion/client-core/test/core-alloc-gate.test.mjs \
               pion/client-core/test/parity-b6d2-budgets.test.mjs \
@@ -3865,6 +3903,7 @@ jobs:
           T3="$(date +%s)"
           RC_ARM64=0
           wait "$PID_ARM64" || RC_ARM64=$?
+          [ -z "${node_tmp_made:-}" ] || rm -rf "$node_tmp_made" 2>/dev/null || true
           T4="$(date +%s)"
           if [ "$RC_ARM64" -eq 0 ] && [ "$RC_RULES" -eq 0 ]; then
             "$RUNNER_TEMP/stillfail-sched" plugin-conformance pion/sched/vectors/plugin_conformance.json --emit > "$RUNNER_TEMP/sched-arm64/amd64.jsonl"
@@ -3977,8 +4016,14 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         run: |
-          cat "$RUNNER_TEMP/lanes.txt" 2>/dev/null || echo "(no part started)"
+          cat "$RUNNER_TEMP/lanes.txt" 2>/dev/null || echo "(no lanes.txt to read: the test step wrote none, or it cannot be read)"
           grep -E '^(✔|✖) ' "$RUNNER_TEMP/native.log" 2>/dev/null | tail -n 300 | sed 's/^/[native] /' || true
+          # (each failed native test's diagnostics as TAP wrote them when it ended (the assertion, its expected and actual,
+          # where): spec prints them only in its summary at the end, which a run cut at its deadline never reaches)
+          awk 'function lead() { match($0, /^ */); return RLENGTH }
+            /^ *not ok / { at = lead(); n = 60; print; next }
+            n > 0 && lead() > at { n--; print; next }
+            { n = 0 }' "$RUNNER_TEMP/native.tap" 2>/dev/null | head -n 600 | sed 's/^/[native ✖] /' || true
 
   # The live contract gate (`pion/client-core/test/live-contract-cloud-station.test.mjs`): the native `core_runtime`
   # with the real Rust shell (main's prebuilt `libstillfail_shell.so` of `scripts/native.ts`) signing in, reading
@@ -4021,6 +4066,7 @@ jobs:
             station/src/read/runtime-view.ts
             station/src/ops
             station/src/mesh/serve.ts
+            station/test/fixtures/vault-vectors.json
             pion/station-host/host_sessions/src/runtime_compat.pion
             pion/station-host/host_sessions/src/plugins_door.pion
             pion/station-host/host_plugins/src/install.pion
@@ -4029,9 +4075,7 @@ jobs:
             # its plugin module request the contract pins; and the core itself with its tests' station, which the stateful
             # parity feeds beside the Pion core's, with what it reads beside it)
             client/core-ts/src
-            client/core-ts/test/station-fixture.ts
-            client/core-ts/test/helpers.ts
-            client/core-ts/test/run.ts
+            client/core-ts/test
             client/core-ts/package.json
             client/core-ts/pnpm-lock.yaml
             client/core-ts/pnpm-workspace.yaml
@@ -4043,6 +4087,10 @@ jobs:
             rules/js
             web/public/avatars
             scripts
+            # (the app's sources and recordings `sfreplay-audit` replays and counts the core's topics against)
+            pion/app/packages
+            pion/app/e2e/traces
+            pion/app/e2e/tapes
 
       - uses: ./.github/actions/node
 
@@ -4129,28 +4177,58 @@ jobs:
           node: 'false'
           pnpm-save: 'false'
 
-      - name: Live contract against the cloud's and the station's sources, and both cores fed one station
+      - name: Live contract against the cloud's and the station's sources, and the two cores' parity beside it
         run: |
           set -euo pipefail
           T0="$(date +%s)"
-          # (the stateful parity's half beside the contract: the TypeScript core's packages, parity_cli, its scenarios)
+          # (beside the contract: the TypeScript core's packages and one parity_cli, which every parity suite here runs
+          # (`PION_PARITY_BIN`); then the stateful and maintenance parity in one lane, the two cores' other parity suites
+          # and the generated vectors' checks in another)
           (
             set -euo pipefail
             (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline --reporter=append-only)
             T1="$(date +%s)"
-            node --test --test-timeout=90000 pion/client-core/test/parity-stateful.test.mjs
-            echo "Stateful parity: $(( $(date +%s) - T1 ))s"
-            # (both cores' registers of what a database keeps up on one database: it runs that core itself too)
-            T2="$(date +%s)"
-            node --test --test-timeout=90000 pion/client-core/test/parity-maint.test.mjs
-            echo "Maintenance parity: $(( $(date +%s) - T2 ))s"
-          ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
-          PID_STATEFUL=$!
-          node --test --test-timeout=60000 pion/client-core/test/live-contract-cloud-station.test.mjs
-          echo "Live contract: $(( $(date +%s) - T0 ))s"
+            "$PIONC" build --release -o "$RUNNER_TEMP/parity_cli" pion/client-core/packages/parity_cli
+            export PION_PARITY_BIN="$RUNNER_TEMP/parity_cli"
+            echo "parity_cli: $(( $(date +%s) - T1 ))s"
+            (
+              set -euo pipefail
+              T2="$(date +%s)"
+              node --test --test-timeout=90000 pion/client-core/test/parity-stateful.test.mjs
+              echo "Stateful parity: $(( $(date +%s) - T2 ))s"
+              # (both cores' registers of what a database keeps up on one database: it runs that core itself too)
+              T3="$(date +%s)"
+              node --test --test-timeout=90000 pion/client-core/test/parity-maint.test.mjs
+              echo "Maintenance parity: $(( $(date +%s) - T3 ))s"
+            ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
+            PID_STATEFUL=$!
+            (
+              set -euo pipefail
+              T4="$(date +%s)"
+              # (one file at a time, beside the contract on the same CPUs)
+              node --test --test-concurrency=1 --test-timeout=90000 \
+                pion/client-core/test/parity.test.mjs \
+                pion/client-core/test/parity-l4.test.mjs pion/client-core/test/parity-l5.test.mjs \
+                pion/client-core/test/parity-vault.test.mjs pion/client-core/test/parity-asks.test.mjs \
+                pion/client-core/test/sfreplay-audit.test.mjs
+              node pion/client-core/scripts/gen-notice-parity.mjs --check
+              node pion/client-core/scripts/gen-tofu-vectors.mjs --check
+              echo "Parity suites: $(( $(date +%s) - T4 ))s"
+            ) > "$RUNNER_TEMP/parity.log" 2>&1 &
+            PID_PARITY=$!
+            rc=0
+            wait "$PID_STATEFUL" || rc=1
+            wait "$PID_PARITY" || rc=1
+            exit "$rc"
+          ) > "$RUNNER_TEMP/beside.log" 2>&1 &
+          PID_BESIDE=$!
+          # (a failed contract still waits for what runs beside it, so each says how it ended and when)
           rc=0
-          wait "$PID_STATEFUL" || rc=$?
-          cat "$RUNNER_TEMP/stateful.log"
+          node --test --test-timeout=60000 pion/client-core/test/live-contract-cloud-station.test.mjs || rc=$?
+          echo "Live contract: $(( $(date +%s) - T0 ))s"
+          wait "$PID_BESIDE" || rc=1
+          echo "Beside the contract: $(( $(date +%s) - T0 ))s"
+          cat "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/parity.log" 2>/dev/null || true
           exit "$rc"
 
       - name: Warn if job exceeded 60s budget

@@ -45,9 +45,10 @@ fn MemoryEditJob::run(self : MemoryEditJob) -> Unit {
 }
 
 // `GET /memory` (the reader's `memory`): a home member's the home workspace's, another's their workspace's.
-fn memory_read(w : World, db : sql_db::Db, data : String, names : Map[String, String], ask : host_mesh::MemberAsk) -> host_http::Reply {
+// Read on the members' read lane.
+fn memory_read(owner : TurnOwner, ask : host_mesh::MemberAsk) -> host_http::Reply {
   let args : Array[(String, base_codec::Json)] = if ask.viewer.home { [] } else { [("workspace", base_codec::json_str(ask.viewer.workspace))] }
-  reader_op(w, db, data, names, ask.headers, "memory", args)
+  op_later(owner, ask, lang_of(ask.headers), "memory", args)
 }
 
 // The station's agent home (config.json `agentHome`, in the data directory where it is not absolute).
@@ -178,7 +179,7 @@ fn session_skills_listed(w : World, db : sql_db::Db, data : String, viewer : hos
 // The memory's and skills' routes of a member; None for another route.
 fn memory_route(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, ask : host_mesh::MemberAsk, path : String, query : String) -> Option[host_http::Reply] {
   match (ask.method, path) {
-    ("GET", "/memory") => Some(memory_read(w, db, owner.data, owner.names, ask))
+    ("GET", "/memory") => Some(memory_read(owner, ask))
     ("PUT", "/memory") | ("POST", "/memory") | ("DELETE", "/memory") => {
       let memory = match owner.memory { Some(m) => m; None => return Some(coded(503, "station starting", "station.refused.station.starting")) }
       let ws = if ask.viewer.home { "" } else { ask.viewer.workspace }

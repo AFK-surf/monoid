@@ -823,6 +823,7 @@ fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reaso
       None => ()
     }
     st.cloud_seen = []
+    self.personal_join_roots_drop(sub)
     self.wake_paused_stations_on_lock_change("")
     // (what is kept beside it is this person's, by `sub`: the chain let go of first, its aside after it as it may be,
     // whichever account is mounted by now)

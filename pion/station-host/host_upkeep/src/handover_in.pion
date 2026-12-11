@@ -18,7 +18,7 @@ import "station_sys"
 pub let HANDOVER_ROWS_MOST : Int = 500
 pub let HANDOVER_LACK_MOST : Int = 2000
 
-let CHAT_TABLES : Array[String] = ["letter_deliveries","threads","sessions","thread_sessions","entries","letters","turns","runtime_sessions","closed_cards","entry_proposals","proposal_outcomes","deferred_files","reads","hidden_chats","shown_chats","muted_chats","kept_chats","dismissed","pins","opened_chats","deliveries","usage","usage_files","session_usage"]
+let CHAT_TABLES : Array[String] = ["letter_deliveries","threads","sessions","thread_sessions","entries","letters","turns","cut_off_let_be","runtime_sessions","closed_cards","entry_proposals","proposal_outcomes","deferred_files","reads","hidden_chats","shown_chats","muted_chats","kept_chats","dismissed","pins","opened_chats","deliveries","usage","usage_files","session_usage"]
 // What may still come after it was shown: what was said where it was meanwhile (handover.ts `AFTER_SHOWN`).
 let AFTER_SHOWN : Array[String] = ["letter_deliveries","entries","letters","deferred_files","deliveries","usage","usage_files","session_usage"]
 
@@ -211,7 +211,7 @@ fn strs_of_nums(j : base_codec::Json) -> Array[String] { strs(j) }
 // Why a page names what is not this hand-over's (none: all of it is): a session of another chat, or a thread none
 // of its sessions takes part in (`threads`: those its `thread_sessions` brought, by the sender's ids, grown here).
 fn rows_ours(table : String, rows : Array[Map[String,base_codec::Json]], keys : Array[String], threads : Map[String,Bool]) -> Option[String] {
-  let by_session = ["letter_deliveries","sessions","turns","runtime_sessions","pins","deliveries","usage","usage_files","session_usage"]
+  let by_session = ["letter_deliveries","sessions","turns","cut_off_let_be","runtime_sessions","pins","deliveries","usage","usage_files","session_usage"]
   for r in rows {
     if table == "threads" {
       // (a thread of its own chats: their home thread, never another's or a platform's this station has no connect of)
@@ -458,7 +458,7 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   Ok(base_codec::json_obj([
     ("ok",base_codec::json_bool(true)),("free",free),("total",total),("git",base_codec::json_bool(git_available(w, self.stop))),("usage",base_codec::json_bool(true)),
     ("rows",base_codec::json_str("batched")),("projects",base_codec::json_bool(true)),("deferredFiles",base_codec::json_bool(true)),("letterDeliveries",base_codec::json_bool(true)),
-    ("shownChats",base_codec::json_bool(true)),("pack",base_codec::json_str(PACK_ENCODING)),
+    ("shownChats",base_codec::json_bool(true)),("cutOffLetBe",base_codec::json_bool(true)),("pack",base_codec::json_str(PACK_ENCODING)),
   ]))
 }
 
@@ -584,14 +584,27 @@ fn HandIns::counts(self : HandIns, id : String, meta : base_codec::Json) -> Resu
   Ok(base_codec::json_obj([("counts",base_codec::json_obj(counts))]))
 }
 
-fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[String], now_ms : Int64) -> Result[Unit,sql_db::SqlError] {
+// (`from`, `from_data`, `to_data`: what its agent is told once of it, handover.ts `movedHere`, in the same transaction:
+// a chat shown here is never left untold)
+fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[String], now_ms : Int64, from : String, from_data : String, to_data : String) -> Result[Unit,sql_db::SqlError] {
   let now = base_codec::json_int64(now_ms)
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     for k in keys {
       let key = base_codec::json_str(k)
-      let _ = t.run("UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",[if ws == home { base_codec::json_null() } else { base_codec::json_str(ws) },key,base_codec::json_str("coming:" + ws)])?
+      // (told only as it comes out of coming here: a show tried again, its first already in, says nothing anew, as
+      // Node's said only on its way to `shown`, never once its step is)
+      let arrived = t.run("UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",[if ws == home { base_codec::json_null() } else { base_codec::json_str(ws) },key,base_codec::json_str("coming:" + ws)])? > 0
       let _ = t.run("DELETE FROM handed_over WHERE session=?1",[key])?
       for tid in station_conv::birth_threads_of(t,k)? { let _ = station_conv::settle_conversation_in_tx(t,tid,now)? }
+      if arrived {
+        match t.first("SELECT workspace FROM sessions WHERE key=?1",[key])? {
+          Some(row) => match sql_db::row_val(row,"workspace") {
+            Str(room) => station_store::set_moved_note(t,k,station_store::moved_here(from,room,from_data,to_data))?
+            _ => ()
+          }
+          None => ()
+        }
+      }
     }
     // (what it put in stays known while what was said where it was meanwhile may still come; let go at start)
     Ok(())
@@ -686,7 +699,9 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
     }
     _ => ()
   }
-  let r = show_chat_in_db(db,self.home,ws,keys,clock_now_ms(w))
+  let origin = jstr(meta,"origin")
+  let from = peer_name_in(w,self.data,ws,origin,short=12)
+  let r = show_chat_in_db(db,self.home,ws,keys,clock_now_ms(w),from,jstr(meta,"fromData"),self.data)
   db.close()
   match r {
     Err(e) => {

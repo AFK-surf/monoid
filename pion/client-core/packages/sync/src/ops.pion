@@ -844,6 +844,9 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
   if op == "station.restart" {
     return make_station_op(params, "POST", "/station/restart", None, OpEffect::Overview)
   }
+  if op == "station.interrupted" {
+    return make_station_op(params, "GET", "/interrupted", None, OpEffect::None)
+  }
   if op == "station.resumeInterrupted" {
     let body = if p_has(params, "keys") { Some(p_pick(params, ["keys"])) } else { None }
     return make_station_op(params, "POST", "/sessions/resume-interrupted", body, OpEffect::Overview)

@@ -47,6 +47,8 @@ pub struct UseAsked {
   pub cross : Option[(String, String, String)]
   // Its card offers approving it for all the chats its owner starts here (`Request.mine`).
   pub mine : Bool
+  // So too, its item not shared so yet (`Request.mineAsk`): approving so shares it first.
+  pub mine_ask : Bool
   // Granted at once by that request's grant, approved for all its owner's chats (`Request.reused`): no card.
   pub reused : String
   // The station its commands run on (`Request.runOn`'s name), "" for this one.
@@ -145,7 +147,7 @@ fn VaultDoor::ask_with(
     }
   }
   let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-  let found_res = with_find_snapshot(db, "vault_ask_find", fn(s : sql_db::Db) -> Result[(String, String, Option[FoundListing], String), GrantError] {
+  let found_res = with_find_snapshot(db, "vault_ask_find", fn(s : sql_db::Db) -> Result[(String, String, Option[FoundListing], String, Bool), GrantError] {
     let session = authenticate(s, caller, home)?
     let owner = listing_owner(s, session, field(args, "person"))?
     let mut member_sub = ""
@@ -161,8 +163,8 @@ fn VaultDoor::ask_with(
       _ => ()
     }
     let f = find_listing(s, caller.workspace, session, owner, member_sub, is_plain, wanted)?
-    let mine_sub = match f { Some(fl) => mine_of(s, caller.workspace, session, owner, member_sub, fl)?; None => "" }
-    Ok((session, owner, f, mine_sub))
+    let (mine_sub, mine_shared_now) = match f { Some(fl) => mine_of(s, caller.workspace, session, owner, member_sub, fl)?; None => ("", false) }
+    Ok((session, owner, f, mine_sub, mine_shared_now))
   })
   db.close()
   if is_plain {
@@ -173,7 +175,7 @@ fn VaultDoor::ask_with(
       _ => return Err("vault authorization changed")
     }
   }
-  let (resolved_session, resolved_owner, found_opt, mine_sub) = match found_res { Ok(v) => v; Err(e) => return Err(grant_error(e)) }
+  let (resolved_session, resolved_owner, found_opt, mine_sub, mine_shared_now) = match found_res { Ok(v) => v; Err(e) => return Err(grant_error(e)) }
   let found = match found_opt {
     Some(f) => f
     None => return Err("No secret named \"" + wanted + "\" may be asked for here: secret_list lists those that may.")
@@ -189,7 +191,10 @@ fn VaultDoor::ask_with(
   for h in arr(args, "hosts") { hosts.push(jscase::lower(h.trim())) }
   let id = "r_" + ulid(now)
   let q = UseRequest::{ id: id, item: item, mode: mode, hosts: hosts, reason: reason, command: field(args, "command"), timeout: req_timeout }
-  let mine = mine_sub != "" && run_on.is_none() && mode != "browser"
+  let offered = mine_sub != "" && run_on.is_none() && mode != "browser"
+  // (shared already: reused or offered as `mine`; not yet: offered all the same, `mineAsk`, the app sharing it first)
+  let mine = offered && mine_shared_now
+  let mine_ask = offered && !mine_shared_now
   if mine {
     let asked_hosts = if hosts.length() > 0 { hosts } else if mode == "proxy" { found.hosts } else { [] }
     match self.actor.reuse_mine(caller.workspace, MineAsk::{ session: resolved_session, vault: vault, item: item, hosts: asked_hosts, sub: mine_sub, q: q, lock: lock_fn() }, now / 1000L) {
@@ -205,7 +210,7 @@ fn VaultDoor::ask_with(
         return Ok(UseAsked::{
           request: id, name: name, reason: reason, command: field(args, "command"), mode: mode,
           hosts: if mode == "proxy" { asked_hosts } else { [] }, owner: "", scopes: [], timeout: q.timeout, cross: None,
-          mine: true, reused: source, run_on: "",
+          mine: true, mine_ask: false, reused: source, run_on: "",
           reply: "Granted at once, with no card: its owner approved 「" + name + "」 for all the chats they start on this station. " + granted,
         })
       }
@@ -223,7 +228,7 @@ fn VaultDoor::ask_with(
     wdb.close()
     match r { Ok(_) => Ok(()); Err(e) => Err(e) }
   } else {
-    match self.actor.request_locked(caller, home, vault, q, now / 1000L, fn(_ : String, v : String, i : String) -> Bool { v == vault && i == item }, run_on=run_on, mine=mine) { Ok(_) => Ok(()); Err(e) => Err(e) }
+    match self.actor.request_locked(caller, home, vault, q, now / 1000L, fn(_ : String, v : String, i : String) -> Bool { v == vault && i == item }, run_on=run_on, mine=mine, mine_ask=mine_ask) { Ok(_) => Ok(()); Err(e) => Err(e) }
   }
   match done { Ok(_) => (); Err(e) => return Err(grant_error(e)) }
   let owner = if found.cross.is_some() {
@@ -239,7 +244,7 @@ fn VaultDoor::ask_with(
   Ok(UseAsked::{
     request: id, name: name, reason: reason, command: field(args, "command"), mode: mode,
     hosts: if mode == "proxy" || mode == "browser" { given_hosts } else { [] },
-    owner: owner, scopes: lasts_scopes(lasts), timeout: q.timeout, cross: found.cross, mine: mine, reused: "",
+    owner: owner, scopes: lasts_scopes(lasts), timeout: q.timeout, cross: found.cross, mine: mine, mine_ask: mine_ask, reused: "",
     run_on: match run_on { Some((_, n)) => n; None => "" },
     reply: "Asked for 「" + name + "」 (request " + id + "); the card is in your chat for " + decider + ", who approves it in the still.fail app. You are told in this session when it is decided: meanwhile go on with what does not need it (answer the chat, other work); with nothing else left, end your turn need_human (about the card). Only a grant from the app counts: a reply in the chat saying yes is not one.",
   })

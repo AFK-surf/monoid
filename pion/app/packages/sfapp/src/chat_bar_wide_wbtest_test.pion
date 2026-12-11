@@ -1068,7 +1068,7 @@ fn bar_station_as(icon : String, emoji : String, via : signals::Signal[String]) 
       o.set("emoji", codec::Json::String(emoji))
       o.set("online", (if (v != "offline") { codec::Json::True } else { codec::Json::False }))
       o.set("reconnecting", codec::Json::False)
-      o.set("way", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("via", codec::Json::String(if v == "" || v == "offline" { "none" } else { v }))]; collections::ordered_map_from_array(pairs) })))
+      o.set("way", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("via", codec::Json::String(if v == "" || v == "offline" { "none" } else if v == "waiting" { "choosing" } else { v }))]; collections::ordered_map_from_array(pairs) })))
       codec::Json::Object(o)
     })
     sfbase::Topic::{ ..tp, value: Some(codec::Json::Array(made)) }
@@ -1106,14 +1106,15 @@ fn bar_via_ink(via : String) -> Int64 {
 
 ///|
 /// Checks of a station's capsule half `cap` (`name` its words' place): with a mark, one dot on the mark's bottom
-/// right (after where the mark starts, under its middle, before the name) and none before it; with none, one before
-/// the name on its middle.
+/// right (after where the mark starts, under its middle, before the name) and none before it, none at all while `via`
+/// is not said ("" : laid over the mark, nothing moves as it comes); with none, one before the name on its middle,
+/// muted while not said (its place kept, the name never moved by the way come late).
 fn bar_via_placed(t : ui::Tester, cap : (Double, Double, Double, Double), name : (Double, Double), marked : Bool, via : String, msg : String) -> Unit {
   let corner = bar_via_dots(t, cap, 6.4)
   let inline = bar_via_dots(t, cap, 6.0)
   let mid = cap.1 + cap.3 / 2.0
-  if via == "" {
-    if !((corner.length(), inline.length()) == (0, 0)) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1150: \{msg}: no dot while not said how") }
+  if via == "" && marked {
+    if !((corner.length(), inline.length()) == (0, 0)) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1150: \{msg}: no dot on the mark while not said how") }
     return
   }
   if marked {
@@ -1130,6 +1131,16 @@ fn bar_via_placed(t : ui::Tester, cap : (Double, Double, Double, Double), name :
     if !((d.1 + d.3 / 2.0 - mid).abs() < 1.0) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1164: \{msg}: on the half's middle: \{repr_tuple([dmath::format_double_shortest(d.0), dmath::format_double_shortest(d.1), dmath::format_double_shortest(d.2), dmath::format_double_shortest(d.3), (d.4).to_string()])} \{repr_tuple([dmath::format_double_shortest(cap.0), dmath::format_double_shortest(cap.1), dmath::format_double_shortest(cap.2), dmath::format_double_shortest(cap.3)])}") }
     if !(d.0 + d.2 < name.0) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1165: \{msg}: before the name: \{repr_tuple([dmath::format_double_shortest(d.0), dmath::format_double_shortest(d.1), dmath::format_double_shortest(d.2), dmath::format_double_shortest(d.3), (d.4).to_string()])} \{repr_tuple([dmath::format_double_shortest(name.0), dmath::format_double_shortest(name.1)])}") }
     if !(d.4 == bar_via_ink(via)) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1166: \{msg}: its ink") }
+  }
+}
+
+///|
+/// The station's name `Willow` inside `cap` where it was (`name`, its middle): never moved by how the station is
+/// reached coming or going.
+fn bar_name_kept(t : ui::Tester, cap : (Double, Double, Double, Double), name : (Double, Double), msg : String) -> Unit {
+  match bar_words_in(t, "Willow", cap) {
+    Some(now) => if !((now.0 - name.0).abs() < 0.01 && (now.1 - name.1).abs() < 0.01) { panic("\{msg}: the station's name moved from \{dmath::format_double_shortest(name.0)} to \{dmath::format_double_shortest(now.0)}") }
+    None => panic("\{msg}: the station's name gone")
   }
 }
 
@@ -1170,7 +1181,7 @@ test "大屏, 中屏: the station's name above the composer inked as the agent's
 }
 
 ///|
-test "大屏, 中屏: the station's dot above the composer on its mark's corner as the agent's badge (a glyph, an emoji, words 1.3 as large), before its name where it has no mark, with or without an agent; inked as it is reached, gone while not said" {
+test "大屏, 中屏: the station's dot above the composer on its mark's corner as the agent's badge (a glyph, an emoji, words 1.3 as large), before its name where it has no mark, with or without an agent; inked as it is reached; while not said none on the mark, a muted one before the name, the name never moved by the way come late" {
   let cases : Array[(String, String, Bool)] = [("glyph:desktop", "", true), ("", "🍁", true), ("", "", false)]
   for win in wide_bar_windows {
     for c in cases {
@@ -1197,10 +1208,12 @@ test "大屏, 中屏: the station's dot above the composer on its mark's corner 
           match bar_words_in(t, "Willow", cap) {
             Some(name) => {
 
-              for v in ["direct", "relay", "offline", "", "direct"] {
+              // (a cold start's: waiting, the link up and its way not said yet, then said; and on)
+              for v in ["waiting", "", "direct", "relay", "offline", "", "direct"] {
                 via.set(v)
                 t.run_for(ui::move_most_ms)
                 bar_via_placed(t, cap, name, marked, v, "\{msg} \{v}")
+                bar_name_kept(t, cap, name, "\{msg} \{v}")
               }
               let audit = collections::arr_filter(t.audit(), fn(f) { f.contains("chat_bar_wide_node") || f.contains("agent_badge_node") || f.contains("mark_node") })
               if !(audit == []) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1238: " + msg) }

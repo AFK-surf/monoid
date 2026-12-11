@@ -83,6 +83,14 @@ plantp "B confirms compared root without verifying B's approval entry on that ro
   "In(<'pdevice', pk(sa), pk(~k), pk(~w), pk(sa), sign(<'pdevice', pk(sa), pk(~k), pk(~w)>, sa)>)," "In(<'pdevice', pk(sa), pk(~k), pk(~w), pk(sa)>),"
 plantp "a station accepts a pdevice entry across roots (cross-root replay by malicious cloud)" each_key_as_its_signer_approved \
   "sign(<'pdevice', root, pkNew, wk>, s)" "sign(<'pdevice', otherRoot, pkNew, wk>, s)"
+plantp "a new device joins a chain of any root naming its key (no root said kept)" joined_late_root_was_said \
+  "[ !OnPerson(root, ~a), !Signer(~k), !Shown(h(<pk(~k), wk>)) ]
+  --[ SaidRoot(root, pk(~a), pk(~k)) ]->" \
+  "[ !Signer(~k), In(root) ]
+  -->"
+plantp "a new device goes along a chain unsigned" joined_late_each_key_as_its_signer_approved \
+  "In(<'pdevice', root, pkOn, wkOn, pk(t), sign(<'pdevice', root, pkOn, wkOn>, t)>)" \
+  "In(<'pdevice', root, pkOn, wkOn, pk(t)>)"
 for l in $(grep -oE '^lemma [a-z_]+' retire.spthy | cut -d' ' -f2); do
   r=$(said retire.spthy "$l")
   if [ "$r" = verified ]; then echo "protocol: retire: $l: verified"; else echo "protocol: retire: $l: ${r:-not ended in a minute}" >&2; bad=1; fi
