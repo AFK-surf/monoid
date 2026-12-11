@@ -87,7 +87,7 @@ impl Eq for FindLine {
 /// opened again with the same words has it at once; for other words none until the core has answered them); the lines
 /// as last shown (what Enter opens) and those of them to choose; how many times ↑ ↓ chose a line (the one chosen
 /// brought into view then) and the list was sent back to its top (into one kind or out of it). Each a signal: what
-/// shows it follows it.
+/// shows it follows it. `idle_order`: the latest chats' keys in the order this opening first showed them (idle_steady).
 struct Finder {
   kind : signals::Signal[String]
   chosen : signals::Signal[Int]
@@ -105,6 +105,7 @@ struct Finder {
   keyed : signals::Signal[Int]
   to_top : signals::Signal[Int]
   mut held : Option[collections::OrderedMap[String, codec::Json]]
+  idle_order : Array[String]
 }
 
 ///|
@@ -132,6 +133,7 @@ pub fn finder_cleared() -> Unit {
   }
   finder_leave.v = Option::None
   finder.held = Option::None
+  finder.idle_order.clear()
   finder.kind.set("")
   finder.chosen.set(0)
   finder.query = ""
@@ -258,12 +260,38 @@ fn search_took(topic : sfbase::TopicState, query : String) -> Unit {
     Some(v) => {
       let of = (topic.version, query, finder.kind.untracked())
       if finder.kept_of.untracked() != of || finder.kept.untracked() is Option::None {
-        finder.kept.set(Some(sfbase::search_view(v)))
+        finder.kept.set(Some(idle_steady(sfbase::search_view(v), query)))
         finder.kept_of.set(of)
       }
     }
     Option::None => ()
   }
+}
+
+///|
+/// The latest chats (no words typed) in the order this opening of the search first showed them, one come since after
+/// them: the core orders them by when each was last active, so with agents at work the lines changed places under the
+/// pointer about every second, and Enter opened another chat than the one chosen.
+fn idle_steady(view : sfbase::SearchView, query : String) -> sfbase::SearchView {
+  if query != "" {
+    return view
+  }
+  let key = fn(ch : sfbase::FoundChat) { ch.item.station + "/" + ch.item.id }
+  let chats : Array[sfbase::FoundChat] = []
+  for k in finder.idle_order {
+    match collections::arr_iter(view.chats).find_first(fn(ch) { key(ch) == k }) {
+      Some(ch) => chats.push(ch)
+      Option::None => ()
+    }
+  }
+  for ch in view.chats {
+    let k = key(ch)
+    if !finder.idle_order.contains(k) {
+      finder.idle_order.push(k)
+      chats.push(ch)
+    }
+  }
+  sfbase::SearchView::{ ..view, chats: chats }
 }
 
 ///|

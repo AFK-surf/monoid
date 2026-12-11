@@ -18132,6 +18132,7 @@ let finder : Finder = Finder::{
   keyed: signals::signal(0, same=fn(a, b) { a == b }),
   to_top: signals::signal(0, same=fn(a, b) { a == b }),
   held: Option::None,
+  idle_order: [],
 }
 
 // origin: switcher.mbt:127:1:41:58

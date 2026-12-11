@@ -782,7 +782,15 @@ export async function answerPeerRequest(
   const there = ours && inPeers;
   if (asRig !== null) {
     const method = request?.method;
-    if (method !== "task.changed" && !(typeof method === "string" && RIG_TELLS.has(method))) throw new Error("a rig asks nothing of a station");
+    if (method !== "task.changed" && !(typeof method === "string" && RIG_TELLS.has(method))) {
+      // A rig of `workspace` that is a whole station of another workspace (`as`) is heard as that workspace's station
+      // for the chats shared with it, as any other outsider is: what it asks for the one it is a rig of stays refused.
+      const as = request?.as;
+      if (!localIsRig && remote.hearsOutside?.() === true && typeof as === "string" && as !== "" && as !== workspace) {
+        return await remote.handleOutside(peer, request ?? null, workspace);
+      }
+      throw new Error("a rig asks nothing of a station");
+    }
     return await remote.handle(workspace, peer, request ?? null);
   } else if (bootstrap !== null) {
     const method = request?.method;
