@@ -30,8 +30,11 @@ case "${1:?usage: release.sh station|android}" in
     # The native parts signed with the desktop app's identity (.github/sign-station.sh): macOS keeps the launcher's
     # Local Network grant across releases. Without the signing keychain (.github/mac_signing.py) nothing is released: a
     # warning let stable.yml's station job, never given it, put ad hoc parts out (2026-11-02).
-    if [ -n "${MACOS_DEVELOPER_ID_KEYCHAIN_B64_1:-}" ] && [ -n "${KEYCHAIN_PASSWORD_AFK:-}" ]; then export STILLFAIL_SIGN_STATION=1
-    else echo "no signing keychain (MACOS_DEVELOPER_ID_KEYCHAIN_B64_1, KEYCHAIN_PASSWORD_AFK): not releasing a station with ad hoc native parts" >&2; exit 1; fi
+    # Laid out and signed before (STILLFAIL_STATION_LAID_OUT: pipeline.yml's station, rcodesign in a step of its own),
+    # the darwin parts are taken as they are.
+    if [ -d "${STILLFAIL_STATION_LAID_OUT:-}/darwin-arm64/stillfail" ]; then :
+    elif [ -n "${MACOS_DEVELOPER_ID_KEYCHAIN_B64_1:-}" ] && [ -n "${KEYCHAIN_PASSWORD_AFK:-}" ]; then export STILLFAIL_SIGN_STATION=1
+    else echo "no signing keychain (MACOS_DEVELOPER_ID_KEYCHAIN_B64_1, KEYCHAIN_PASSWORD_AFK) and no darwin station signed before (STILLFAIL_STATION_LAID_OUT): not releasing a station with ad hoc native parts" >&2; exit 1; fi
     sh scripts/release.sh ${beta:+$beta}
     ;;
   android)
