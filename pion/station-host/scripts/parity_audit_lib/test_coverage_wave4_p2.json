@@ -659,6 +659,23 @@
       "notes": "All projects-classification.test.ts assertions ported: classification lock, project registration, proposal resolution, changed/thread/entries/stateQuestion reader ops, R4/R5 origin-lock isolation, chat_list project/offset/compact pagination & multi-thread reclassify, <=1 KiB <workspace-projects> header truncation/delta, multi-station batching + legacy fallback + PeerStopped uncertain/notSent, mixed-version filtered guard, and merge timeout pendingPeers."
     },
     {
+      "ts_file": "station/test/tags-bulk.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/tags_bulk_parity_test.pion",
+          "test": "parity(tags-bulk): POST /tags/rename and /tags/delete update >500 threads, archived & locked threads, deduplicate, and isolate workspaces"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/tags_bulk_parity_test.pion",
+          "test": "parity(tags-bulk): POST /tags/rename and /tags/delete reject invalid tags with 400"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "All tags-bulk.test.ts assertions ported: POST /tags/rename and POST /tags/delete >500 thread pagination, archived & project_locked threads, deduplication, idempotency, workspace isolation, and 400 invalid tag validation."
+    },
+    {
       "ts_file": "station/test/projects-jsonl-and-sync.test.ts",
       "status": "ported_new",
       "pion_tests": [

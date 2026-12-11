@@ -7481,6 +7481,76 @@ export class Store {
       return result;
     });
   }
+
+  /// Bulk renames (`toRaw !== null`) or deletes (`toRaw === null`) a tag across all threads in workspace `ws`
+  /// (including archived and `project_locked = 1` threads) in one BEGIN IMMEDIATE transaction.
+  /// Preserves tag order and deduplicates when renaming into an existing tag.
+  renameOrDeleteTagInWorkspace(
+    ws: string | null,
+    home: string | null,
+    fromRaw: string,
+    toRaw: string | null,
+    batchLimit = 500,
+  ): { changed: number; failed: number } {
+    const normFrom = normalizeTags([fromRaw], true);
+    if (normFrom.length === 0) throw new Error("from tag is required");
+    const from = normFrom[0]!;
+    let to: string | null = null;
+    if (toRaw !== null) {
+      const normTo = normalizeTags([toRaw], true);
+      if (normTo.length === 0) throw new Error("to tag is required");
+      to = normTo[0]!;
+      if (to === from) throw new Error("from and to tags must differ");
+    }
+    const page = Math.max(1, Math.min(batchLimit, 1000));
+    const isHome = ws === null || home === null || ws === home;
+    const wsCond = isHome
+      ? (home !== null ? "(s.ws IS NULL OR s.ws = ?)" : "s.ws IS NULL")
+      : "s.ws = ?";
+    const wsArgs: (string | number)[] = isHome ? (home !== null ? [home] : []) : [ws!];
+
+    return this.#with((changes) => {
+      const pending: StoreChange[] = [];
+      const result = this.#tx(() => {
+        let changed = 0;
+        let lastId = 0;
+        for (;;) {
+          const rows = this.#all(
+            `SELECT t.id, t.tags
+             FROM threads t INDEXED BY threads_tags
+             WHERE t.tags IS NOT NULL AND t.id > ?
+               AND EXISTS (
+                 SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session
+                 WHERE m.thread = t.id AND ${wsCond}
+               )
+             ORDER BY t.id
+             LIMIT ?`,
+            lastId, ...wsArgs, page,
+          );
+          if (rows.length === 0) break;
+          for (const r of rows) {
+            const id = Number(r.id);
+            lastId = id;
+            const cur = parseThreadTags(r.tags) ?? [];
+            if (!cur.includes(from)) continue;
+            const next: string[] = [];
+            for (const tag of cur) {
+              const mapped = tag === from ? to : tag;
+              if (mapped !== null && !next.includes(mapped)) next.push(mapped);
+            }
+            const nextJson = next.length > 0 ? JSON.stringify(next) : null;
+            this.#run("UPDATE threads SET tags = ? WHERE id = ?", nextJson, id);
+            pending.push({ type: "thread", id, entries: [] });
+            changed++;
+          }
+          if (rows.length < page) break;
+        }
+        return { changed, failed: 0 };
+      });
+      for (const c of pending) changes.push(c);
+      return result;
+    });
+  }
 }
 
 /// Normalizes accept-proposal fields (`name`, tri-state `note`, tri-state `refs`) consistently between

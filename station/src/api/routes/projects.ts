@@ -396,5 +396,34 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
         }
       },
     },
+    {
+      method: "POST",
+      pattern: /^\/tags\/(rename|delete)$/,
+      handle: async (r: Request, [action]: string[]): Promise<Answer> => {
+        if (!tools.store) return error(503, "station store is not ready");
+        const body = parseBody(r);
+        if (body === null) return error(r.body.length > BODY_MOST ? 413 : 400, r.body.length > BODY_MOST ? "request too large" : "invalid JSON body");
+        if (body.workspace !== undefined && body.workspace !== null && typeof body.workspace !== "string") {
+          return error(400, "workspace must be a string");
+        }
+        const bodyWs = typeof body.workspace === "string" ? body.workspace.trim() : "";
+        if (bodyWs !== "" && r.viewer.workspace && bodyWs !== r.viewer.workspace) {
+          return error(403, "workspace mismatch");
+        }
+        const ws = r.viewer.workspace || (bodyWs !== "" ? bodyWs : null) || homeWs();
+        if (typeof body.from !== "string") return error(400, "from must be a string");
+        let to: string | null = null;
+        if (action === "rename") {
+          if (typeof body.to !== "string") return error(400, "to must be a string");
+          to = body.to;
+        }
+        try {
+          const res = tools.store.renameOrDeleteTagInWorkspace(ws, homeWs(), body.from, to);
+          return json(200, JSON.stringify(res));
+        } catch (e) {
+          return error(400, (e as Error).message);
+        }
+      },
+    },
   ];
 }
