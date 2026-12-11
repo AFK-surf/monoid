@@ -12,6 +12,7 @@ import { hooks } from "../core/execute.ts";
 import { CoreError } from "../error.ts";
 import { featureEnabled } from "../features.ts";
 import { t } from "../i18n.ts";
+import { codeWords, validCode } from "../notice-code.ts";
 import type { Iroh } from "../iroh.ts";
 import { claimBy } from "../lock.ts";
 import { BULK_SLOW_BPS, HOT_RELAYS, IDLE_HOT_RELAYS, type CredentialSource, type Link, Mesh, type MeshEnv, type Presented, type Reply, readDeviceId, relayHost, SPEED_MIN_BYTES, SPEED_SLOW_MIN_MS } from "../mesh.ts";
@@ -655,11 +656,30 @@ export class LockStation extends CoreError {
 /// A station's refusal of a link's first line for a workspace's lock, as the mesh asks what a refusal is
 /// (`MeshEnv.refusal`): by its answer's `code`; null for any other (the credential's, which the mesh says).
 export function refusedForLock(answer: J, reason: string): CoreError | null {
+  const raw = validCode(answer.errorCode) ? answer.errorCode : undefined;
+  const codedWords = raw !== undefined ? codeWords(raw) : null;
+  const coded = codedWords !== null ? raw : undefined;
   // A station with a workspace lock that does not know this device yet: it waits to be confirmed (lock.ts).
-  if (answer.code === "lock_unconfirmed") return new LockUnconfirmed(t("core-logic.mesh.lock_unconfirmed", { reason }), answer.lock ?? null, answer.person, answer.entries, answer.out, answer.left);
+  if (answer.code === "lock_unconfirmed") {
+    const said = codedWords ?? reason;
+    const error = new LockUnconfirmed(t("core-logic.mesh.lock_unconfirmed", { reason: said }), answer.lock ?? null, answer.person, answer.entries, answer.out, answer.left);
+    if (coded !== undefined) {
+      error.coded = coded;
+      error.cause = reason;
+    }
+    return error;
+  }
   // A station that takes none of this workspace's members for a security mode, its own or this workspace's not
   // brought to it yet (station/src/cloud/state.ts `leftOut`): why, as it said.
-  if (answer.code === "lock_station") return new LockStation(lockStationWords(answer.why, reason), answer.why);
+  if (answer.code === "lock_station") {
+    const words = codedWords ?? lockStationWords(answer.why, reason);
+    const error = new LockStation(words, answer.why);
+    if (coded !== undefined) {
+      error.coded = coded;
+      error.cause = reason;
+    }
+    return error;
+  }
   return null;
 }
 

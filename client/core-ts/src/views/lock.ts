@@ -39,6 +39,7 @@ import * as format from "../format.ts";
 import * as prefs from "../prefs.ts";
 import type { Topic } from "../protocol.ts";
 import { StationAddr } from "../station/addr.ts";
+import { LockStation } from "../station/mesh-wire.ts";
 import { LIMITED_MS } from "../sync/limited.ts";
 import { Priority } from "../sync/scheduler.ts";
 import type { SpanContext } from "../trace.ts";
@@ -7445,7 +7446,13 @@ export class Lock {
         // It takes none of this workspace's members, the lock turned on after it joined (and it not in it then): it
         // pins the lock itself once the lock names it, from the cloud (station/src/cloud/presence.ts takeFromPlane), as
         // no device of this workspace may reach it to bring it.
-        if (asked.failure.code === "lock_station" && asked.failure.message === t("core-logic.mesh.lock_station.unpinned")) {
+        const unpinned = asked.failure.code === "lock_station" && (
+          (asked.failure instanceof LockStation && asked.failure.why === "unpinned")
+          || (asked.failure.coded !== undefined
+            ? asked.failure.coded.key === "station.refused.lock.leftOutUnpinned"
+            : asked.failure.message === t("core-logic.mesh.lock_station.unpinned"))
+        );
+        if (unpinned) {
           // (the cloud is that station's only way to it: pending until it shows it took it, and sent to the cloud too)
           const f = fold(held(self.#inner, self.ws)?.entries ?? []);
           if (f.stations.has(station)) return { head: null, stations: {} };

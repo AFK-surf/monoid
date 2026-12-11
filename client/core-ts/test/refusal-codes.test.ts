@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { CoreError } from "../src/error.ts";
+import { LockStation, LockUnconfirmed, refusedForLock } from "../src/station/mesh-wire.ts";
 import { holdLanguage, setCurrent, t, tr, type Lang } from "../src/i18n.ts";
 import { codeWords, errorSaid, keptCode, noRoute, validCode } from "../src/notice-code.ts";
 import { httpError } from "../src/station/requests.ts";
@@ -319,4 +320,59 @@ test("no language's station.refused.* words hold a fragment an English text matc
     }
   }
   assert.ok(seen > 400);
+});
+
+test("mesh handshake refusals: refusedForLock reads errorCode when present and falls back without it", () => {
+  const unconfirmed: [string, string][] = [
+    ["this station's workspace lock is broken; run `stillfail lock reset` on it", "station.refused.lock.broken"],
+    ["this device goes by its person's own lock in this workspace, and it brought none", "station.refused.lock.needsPersonLock"],
+    ["this device brought a lock at odds with the one its person has here", "station.refused.lock.atOdds"],
+  ];
+  const stationCases: [string, string, string][] = [
+    ["waiting", "not given", "station.refused.lock.notGiven"],
+    ["update", "Update the app on this device to request approval for its first trusted app.", "station.refused.lock.updateApp"],
+    ["pending", "pending", "station.refused.lock.leftOutPending"],
+    ["unpinned", "unpinned", "station.refused.lock.leftOutUnpinned"],
+    ["home", "home", "station.refused.lock.leftOutHome"],
+  ];
+  for (const lang of LANGS) {
+    setCurrent(lang);
+    for (const [reason, key] of unconfirmed) {
+      const coded = refusedForLock({ error: reason, errorCode: { key }, code: "lock_unconfirmed", lock: null }, reason);
+      assert.ok(coded instanceof LockUnconfirmed);
+      assert.equal(coded.message, t("core-logic.mesh.lock_unconfirmed", { reason: tr(lang, key) }), `${lang} ${key}`);
+      assert.deepEqual(coded.coded, { key });
+      assert.equal(coded.cause, reason);
+      const plain = refusedForLock({ error: reason, code: "lock_unconfirmed", lock: null }, reason);
+      assert.ok(plain instanceof LockUnconfirmed);
+      assert.equal(plain.message, t("core-logic.mesh.lock_unconfirmed", { reason }));
+      assert.equal(plain.coded, undefined);
+    }
+    for (const [why, reason, key] of stationCases) {
+      const coded = refusedForLock({ error: reason, errorCode: { key }, code: "lock_station", why }, reason);
+      assert.ok(coded instanceof LockStation);
+      assert.equal(coded.why, why);
+      assert.equal(coded.message, tr(lang, key), `${lang} ${key}`);
+      assert.deepEqual(coded.coded, { key });
+      assert.equal(coded.cause, reason);
+      const plain = refusedForLock({ error: reason, code: "lock_station", why }, reason);
+      assert.ok(plain instanceof LockStation);
+      assert.equal(plain.coded, undefined);
+      if (why === "update") assert.equal(plain.message, t("core-logic.mesh.credential_refused_why", { reason }));
+      else assert.equal(plain.message, t(`core-logic.mesh.lock_station.${why}`));
+    }
+    const invalid = refusedForLock({ error: "raw", errorCode: { key: "station.refused.nope" }, code: "lock_station", why: "waiting" }, "raw");
+    assert.ok(invalid instanceof LockStation);
+    assert.equal(invalid.coded, undefined);
+    assert.equal(invalid.message, t("core-logic.mesh.lock_station.waiting"));
+    const noRouteUnconfirmed = refusedForLock({ error: "raw", errorCode: { key: "station.refused.noRoute", args: { method: "GET", path: "/x" } }, code: "lock_unconfirmed", lock: null }, "raw");
+    assert.ok(noRouteUnconfirmed instanceof LockUnconfirmed);
+    assert.equal(noRouteUnconfirmed.coded, undefined);
+    assert.equal(noRouteUnconfirmed.message, t("core-logic.mesh.lock_unconfirmed", { reason: "raw" }));
+    const noRouteStation = refusedForLock({ error: "raw", errorCode: { key: "station.refused.noRoute", args: { method: "GET", path: "/x" } }, code: "lock_station", why: "waiting" }, "raw");
+    assert.ok(noRouteStation instanceof LockStation);
+    assert.equal(noRouteStation.coded, undefined);
+    assert.equal(noRouteStation.message, t("core-logic.mesh.lock_station.waiting"));
+  }
+  setCurrent("zh");
 });

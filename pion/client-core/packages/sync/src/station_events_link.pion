@@ -187,19 +187,19 @@ pub fn StreamLink::woken(self : StreamLink) -> Unit {
 
 /// What the link says of why, in `lang` (`message`): a refusal for a lock as `mesh-wire.ts` `refusedForLock` words
 /// it, another failure as it says itself; none where nothing was said.
-pub fn StreamLink::message(self : StreamLink, lang : String) -> Option[String] {
+pub fn StreamLink::message(self : StreamLink, lang : String, origin : String = "") -> Option[String] {
   match self.why {
     LinkWhy::Nothing => None
     LinkWhy::Silent => Some(i18n::tr(lang, "station.core.streamIdle"))
     LinkWhy::Ended => Some(i18n::tr(lang, "station.core.disconnected"))
     LinkWhy::Replaced => Some(i18n::tr(lang, "station.core.replaced"))
-    LinkWhy::Failed(e) => Some(link_failure_words(e, lang))
+    LinkWhy::Failed(e) => Some(link_failure_words(e, lang, origin=origin))
   }
 }
 
 /// A stream's failure in words: a station's refusal for its lock (`LockUnconfirmed`, `LockStation`'s
 /// `lockStationWords`), else its own words (`effect_error_text`).
-pub fn link_failure_words(e : effect::EffectError, lang : String) -> String {
+pub fn link_failure_words(e : effect::EffectError, lang : String, origin : String = "") -> String {
   let text = effect_error_text(e)
   let after = fn(prefix : String) -> String { text.slice(prefix.length(), text.length()) }
   if text == "events stream status 426: station_too_old" {
@@ -235,12 +235,24 @@ pub fn link_failure_words(e : effect::EffectError, lang : String) -> String {
     }
   }
   if text.starts_with("lock_unconfirmed:") {
-    return i18n::tr(lang, "core-logic.mesh.lock_unconfirmed", [("reason", after("lock_unconfirmed:"))])
+    let said = match station_mesh_refusal_json(e) {
+      Some(j) => j
+      None => base_codec::Json::Null
+    }
+    let reason = match valid_error_code(said) {
+      Some(coded) if !is_no_route_code(coded) => i18n::code_said(coded, lang, origin)
+      _ => after("lock_unconfirmed:")
+    }
+    return i18n::tr(lang, "core-logic.mesh.lock_unconfirmed", [("reason", reason)])
   }
   if text.starts_with("lock_station:") {
     let said = match station_mesh_refusal_json(e) {
       Some(j) => j
       None => base_codec::Json::Null
+    }
+    match valid_error_code(said) {
+      Some(coded) if !is_no_route_code(coded) => return i18n::code_said(coded, lang, origin)
+      _ => ()
     }
     let why = match base_codec::json_get(said, "why") {
       Some(base_codec::Json::Str(w)) => w

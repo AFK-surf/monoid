@@ -1346,7 +1346,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
               let misses = self.attempts
               let cloud = if self.cloud_is_down() { "down" } else { "up" }
               let st_state = self.link.state
-              let err_msg = match self.link.message(self.shared_lang) {
+              let err_msg = match self.link.message(self.shared_lang, origin=self.shared_origin) {
                 Some(m) => m
                 None => match ended_err[0] { Some(e) => effect_error_text(e); None => "disconnected" }
               }

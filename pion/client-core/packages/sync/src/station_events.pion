@@ -661,6 +661,7 @@ pub struct StationEvents {
   pub mut viewer_email : String
   pub mut viewer_selves : Array[String]
   mut shared_lang : String
+  mut shared_origin : String
   mut shared_viewer : Option[SharedViewer]
   mut marks_pending : Bool
   mut marks_retry : Option[effect::Fiber[Unit]]
@@ -839,6 +840,7 @@ pub fn StationEvents::new(
     viewer_email: "",
     viewer_selves: [],
     shared_lang: "zh",
+    shared_origin: "",
     shared_viewer: None,
     marks_pending: false,
     marks_retry: None,
