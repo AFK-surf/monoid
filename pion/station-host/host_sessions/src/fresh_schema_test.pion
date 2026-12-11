@@ -362,7 +362,8 @@ test "fresh schema: backup_from clears cached prepared statements and refuses st
 test "fresh schema: two-connection WAL and DELETE exclusive lock preserves pre-committed objects and releases cleanly" {
   let now_ms = 1796955000010L
   // 0. Direct bundled-SQLite WAL exclusive lock probe: after EXCLUSIVE + BEGIN IMMEDIATE + COMMIT on p0a, a second
-  //    connection cannot initialize or write until p0a cycles DELETE -> NORMAL -> read -> WAL.
+  //    connection is blocked both while WAL EXCLUSIVE is held and after DELETE -> NORMAL (no intervening SELECT 1);
+  //    running PRAGMA journal_mode = WAL directly atomically restores WAL + normal and releases the lock.
   let (p0a, p0_path) = fsp_open("wal-excl-probe")
   fsp_assert(p0a.exec("PRAGMA journal_mode = WAL").is_ok(), "p0a WAL")
   fsp_assert(p0a.all_rows("PRAGMA locking_mode = EXCLUSIVE", []).is_ok(), "p0a EXCLUSIVE")
@@ -370,16 +371,32 @@ test "fresh schema: two-connection WAL and DELETE exclusive lock preserves pre-c
     let _ = t.all_rows("SELECT count(*) FROM sqlite_master", [])?
     Ok(0)
   }).is_ok(), "p0a tx")
-  // While p0a holds the WAL exclusive lock, another sql_db connection (which runs PRAGMA synchronous = NORMAL) is blocked.
+  // While p0a holds the WAL exclusive lock, another sql_db connection is blocked.
   fsp_assert(sql_db::Db::create(p0_path, wait_ms=50).is_err(), "second connection blocked while p0a holds WAL exclusive lock")
   let _ = p0a.all_rows("PRAGMA journal_mode = DELETE", [])
   let _ = p0a.all_rows("PRAGMA locking_mode = NORMAL", [])
-  let _ = p0a.all_rows("SELECT 1 FROM sqlite_master LIMIT 1", [])
-  let _ = p0a.all_rows("PRAGMA journal_mode = WAL", [])
+  // Even after DELETE -> NORMAL (without an intervening SELECT 1), p0a still holds the exclusive lock so no second
+  // connection can slip in and block PRAGMA journal_mode = WAL.
+  fsp_assert(sql_db::Db::create(p0_path, wait_ms=50).is_err(), "second connection still blocked between NORMAL and WAL")
+  let wal_back = p0a.all_rows("PRAGMA journal_mode = WAL", []).unwrap_or([])
+  fsp_assert(
+    wal_back.length() > 0 && sql_db::stringify_json(wal_back[0][0]) == "\"wal\"",
+    "PRAGMA journal_mode = WAL directly restored WAL mode",
+  )
+  let p0a_lm = p0a.all_rows("PRAGMA locking_mode", []).unwrap_or([])
+  fsp_assert(
+    p0a_lm.length() > 0 && sql_db::stringify_json(p0a_lm[0][0]) == "\"normal\"",
+    "p0a returned to normal locking mode atomically",
+  )
   let p0b = match sql_db::Db::create(p0_path, wait_ms=50) {
     Ok(db) => db
     Err(e) => panic("open p0b after release: " + e.message)
   }
+  let p0b_jm = p0b.all_rows("PRAGMA journal_mode", []).unwrap_or([])
+  fsp_assert(
+    p0b_jm.length() > 0 && sql_db::stringify_json(p0b_jm[0][0]) == "\"wal\"",
+    "p0b observes journal_mode == wal immediately after release",
+  )
   fsp_assert(p0b.exec("CREATE TABLE allowed_after_release (x INT)").is_ok(), "p0b write succeeds after WAL exclusive release")
   p0b.close()
   fsp_close(p0a, p0_path)

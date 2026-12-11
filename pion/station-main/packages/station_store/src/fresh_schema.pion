@@ -7,8 +7,9 @@
 // On file-backed databases, the empty-database checks run inside a write transaction (`BEGIN IMMEDIATE`) under
 // `PRAGMA locking_mode = EXCLUSIVE`, so SQLite holds the exclusive file lock across the check, the transaction commit,
 // and `backup_from`, preventing any second connection from inserting rows or tables in between. Before returning,
-// `locking_mode = NORMAL` is restored (for WAL databases, cycling through `DELETE` -> `NORMAL` -> read -> `WAL`, as
-// SQLite requires to leave WAL exclusive mode). Production code never calls `keep_fresh_schemas_in_tests()`.
+// `locking_mode = NORMAL` is restored (for WAL databases, `DELETE` -> `NORMAL` -> `WAL` directly with no intervening
+// read, so the exclusive lock stays held until WAL is atomically restored and released). Production code never calls
+// `keep_fresh_schemas_in_tests()`.
 
 import "base_codec"
 import "sql_db"
@@ -83,20 +84,39 @@ fn fresh_schema_key(db : sql_db::Db, now_ms : Int64) -> Result[String, sql_db::S
 }
 
 /// Release `PRAGMA locking_mode = EXCLUSIVE` on `db`. In WAL exclusive mode, SQLite ignores `PRAGMA locking_mode = NORMAL`
-/// until the connection leaves WAL (`journal_mode = DELETE`), switches to `NORMAL`, runs a statement to release the
-/// lock, and restores `WAL`.
-fn fresh_release_exclusive(db : sql_db::Db, orig_jm : String) -> Unit {
-  let mode = fresh_pragma_str(db, "PRAGMA locking_mode = NORMAL").unwrap_or("")
+/// until the connection leaves WAL (`journal_mode = DELETE`) and switches to `NORMAL`. For WAL databases, we then run
+/// `PRAGMA journal_mode = WAL` directly (without an intervening read) so the exclusive lock stays held until WAL is
+/// atomically restored and released. Returns an error if locking_mode or journal_mode fails to restore.
+fn fresh_release_exclusive(db : sql_db::Db, orig_jm : String) -> Result[Unit, sql_db::SqlError] {
+  let want_wal = orig_jm == "wal" || orig_jm == "WAL"
+  let mode = fresh_pragma_str(db, "PRAGMA locking_mode = NORMAL")?
   if mode == "exclusive" || mode == "EXCLUSIVE" {
-    let _ = db.all_rows("PRAGMA journal_mode = DELETE", [])
-    let _ = db.all_rows("PRAGMA locking_mode = NORMAL", [])
-    let _ = db.all_rows("SELECT 1 FROM sqlite_master LIMIT 1", [])
-    if orig_jm == "wal" || orig_jm == "WAL" {
-      let _ = db.all_rows("PRAGMA journal_mode = WAL", [])
+    let _ = fresh_pragma_str(db, "PRAGMA journal_mode = DELETE")?
+    let norm = fresh_pragma_str(db, "PRAGMA locking_mode = NORMAL")?
+    if norm != "normal" && norm != "NORMAL" {
+      return Err(sql_db::sql_error(1, "fresh_schema: failed to restore locking_mode = NORMAL (got " + norm + ")"))
+    }
+    if want_wal {
+      let wal = fresh_pragma_str(db, "PRAGMA journal_mode = WAL")?
+      if wal != "wal" && wal != "WAL" {
+        return Err(sql_db::sql_error(1, "fresh_schema: failed to restore journal_mode = WAL (got " + wal + ")"))
+      }
+    } else {
+      let _ = db.all_rows("SELECT 1 FROM sqlite_master LIMIT 1", [])?
     }
   } else {
-    let _ = db.all_rows("SELECT 1 FROM sqlite_master LIMIT 1", [])
+    if mode != "normal" && mode != "NORMAL" {
+      return Err(sql_db::sql_error(1, "fresh_schema: failed to restore locking_mode = NORMAL (got " + mode + ")"))
+    }
+    let _ = db.all_rows("SELECT 1 FROM sqlite_master LIMIT 1", [])?
+    if want_wal {
+      let cur_jm = fresh_pragma_str(db, "PRAGMA journal_mode")?
+      if cur_jm != "wal" && cur_jm != "WAL" {
+        return Err(sql_db::sql_error(1, "fresh_schema: journal_mode not restored to WAL (got " + cur_jm + ")"))
+      }
+    }
   }
+  Ok(())
 }
 
 /// Evict the oldest templates while the pool is at capacity, closing each evicted `:memory:` handle under the lock.
@@ -214,7 +234,7 @@ fn fresh_schema_given(db : sql_db::Db, now_ms : Int64, cur_ver : Int) -> Result[
     _ => Ok(false)
   }
   if took_exclusive {
-    fresh_release_exclusive(db, orig_jm)
+    fresh_release_exclusive(db, orig_jm)?
   }
   match copied {
     Ok(true) => Ok(Some(user_version(db)?))
