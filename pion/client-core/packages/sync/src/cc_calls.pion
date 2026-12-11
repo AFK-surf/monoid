@@ -209,7 +209,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "push.register" => return self.call_push_register(id, params)
     "drive.upload.part" => return self.call_drive_upload_part(id, params, bytes)
     "drive.upload.release" => return self.call_drive_upload_release(id, params)
-    "cache.usage" => return self.call_cache_usage(id)
+    "cache.usage" => return self.call_cache_usage(id, params)
     "usage.csv" => return self.call_usage_csv(id, params)
     "cache.clear" => return self.call_cache_clear(id, params)
     "cache.file.clear" => return self.call_cache_file_clear(id, params)
@@ -401,12 +401,7 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
             return Some(Some(protocol::CoreEvent::Err(id, self.gate_err())))
           }
           if req.method != "GET" && (call_name == "copies.restore" || is_credential_changing_op(call_name) || is_credential_changing_path(req.path) || is_credential_changing_body(req.body)) {
-            self.choose_perform_k(call_name, with_lang, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-              match r {
-                Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None))
-                Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
-              }
-            })
+            self.perform_asked(id, call_name, params, with_lang)
             return Some(None)
           }
           if is_overlay_station_op(call_name) {

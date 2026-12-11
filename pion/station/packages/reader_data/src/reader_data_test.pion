@@ -110,4 +110,13 @@ test "reader_data: classify_ask rejects invalid JSON, lone surrogates, missing o
     }
     _ => panic("expected moved threadList")
   }
+  // (the scale gate's `meter`: its flags read, none given read as false)
+  match classify_ask("{\"id\":5,\"op\":\"meter\",\"args\":{\"take\":true,\"cold\":true}}") {
+    AskKind::Meter(base_codec::Json::Num(n, _), true, true) => assert(n == 5.0)
+    _ => panic("expected meter take cold")
+  }
+  match classify_ask("{\"id\":6,\"op\":\"meter\"}") {
+    AskKind::Meter(base_codec::Json::Num(n, _), false, false) => assert(n == 6.0)
+    _ => panic("expected meter with no flags")
+  }
 }

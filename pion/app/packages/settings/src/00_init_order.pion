@@ -672,12 +672,12 @@ pub let policy_forms : collections::OrderedMap[String, String] = collections::or
 pub let bar_size : Int = 4
 
 // origin: more_pages.mbt:39:5:38:38
-pub let all_places : Array[String] = ["chats", "files", "remote", "stations", "profiles", "connects", "usage", "archive", "vault"]
+pub let all_places : Array[String] = ["chats", "attention", "files", "remote", "stations", "profiles", "connects", "usage", "archive", "vault"]
 
 // origin: more_pages.mbt:122:1:19:19
-let kept : Kept = Kept::{ chats: signals::signal(Option::None), drive: signals::signal(0.0, same=fn(a, b) { a == b }), loose: signals::signal([]), asked: signals::signal(0, same=fn(a, b) { a == b }), read: signals::signal(-1, same=fn(a, b) { a == b })}
+let kept : Kept = Kept::{ chats: signals::signal(Option::None), whole: signals::signal(Option::None), drive: signals::signal(0.0, same=fn(a, b) { a == b }), loose: signals::signal([]), asked: signals::signal(0, same=fn(a, b) { a == b }), read: signals::signal(-1, same=fn(a, b) { a == b })}
 
-// kept across runs: the last chats the core said and their sums (kept_sums)
+// kept across runs: the last chats the core said and where each is among them (kept_sums)
 let kept_sums_last : signals::Ref[Option[(Array[codec::Json], KeptSums)]] = signals::ref_new(Option::None)
 
 // origin: more_pages.mbt:230:1:24:24
@@ -1610,6 +1610,7 @@ let words_keys : String =
 "android-misc.bar.pick.left\u{1e}" +
 "android-misc.bar.pick.there\u{1e}" +
 "android-misc.bar.place.archive\u{1e}" +
+"android-misc.bar.place.attention\u{1e}" +
 "android-misc.bar.place.chats\u{1e}" +
 "android-misc.bar.place.connects\u{1e}" +
 "android-misc.bar.place.files\u{1e}" +
@@ -4092,6 +4093,7 @@ let en_packed : String =
 "Room for {n} more\u{1e}" +
 "In this bar\u{1e}" +
 "Archived\u{1e}" +
+"To do\u{1e}" +
 "Chats\u{1e}" +
 "Connects\u{1e}" +
 "Files\u{1e}" +
@@ -6562,6 +6564,7 @@ let ja_packed : String =
 "あと {n} 個追加可能\u{1e}" +
 "このバーに配置済み\u{1e}" +
 "アーカイブ済み\u{1e}" +
+"要対応\u{1e}" +
 "チャット\u{1e}" +
 "接続\u{1e}" +
 "ファイル\u{1e}" +
@@ -9032,6 +9035,7 @@ let ko_packed : String =
 "{n}개 더 추가 가능\u{1e}" +
 "이 바에 있음\u{1e}" +
 "보관됨\u{1e}" +
+"할 일\u{1e}" +
 "대화\u{1e}" +
 "연결\u{1e}" +
 "파일\u{1e}" +
@@ -11502,6 +11506,7 @@ let zh_packed : String =
 "还可添加 {n} 个\u{1e}" +
 "已在此栏\u{1e}" +
 "已归档\u{1e}" +
+"待处理\u{1e}" +
 "对话\u{1e}" +
 "连接\u{1e}" +
 "文件\u{1e}" +
@@ -13972,6 +13977,7 @@ let zh_tw_packed : String =
 "還可新增 {n} 個\u{1e}" +
 "已在此欄\u{1e}" +
 "已封存\u{1e}" +
+"待處理\u{1e}" +
 "對話\u{1e}" +
 "連接\u{1e}" +
 "檔案\u{1e}" +

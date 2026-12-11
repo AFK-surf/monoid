@@ -118,6 +118,10 @@ long="$long test/comma-adaptive-page.test.ts:5 test/legacy-edits-widget-gate.tes
 long="$long test/mb-reader-shared-chats.test.ts:5 test/mb-search.test.ts:5 test/projects-bounded.test.ts:5"
 long="$long test/projects-classification.test.ts:5 test/reader-data.test.ts:5 test/session-counts.test.ts:5"
 long="$long test/sidebar-said-rowid.test.ts:5 test/signed.test.ts:5"
+# The scale gate's (2026-12-10, scripts/scale-gate.ts): each makes the station at its two sizes where no process of the
+# slice made them before (scale-fixture-file.ts, 26 s of one core on pvg-office-2 for both), then reads or propagates
+# on them (8 and 5 s): times 1.75 for a runner's core, until a runner's [timing] says.
+long="$long test/scale-reads.test.ts:60 test/scale-propagate.test.ts:55"
 ls test/*.test.ts | awk -v i="$i" -v n="$n" -v long="$long" '
   function put(f, c,   g, b) { b = 0; for (g = 1; g < n; g++) if (load[g] < load[b]) b = g; load[b] += c; if (b == i) print f }
   BEGIN { k = split(long, l, " ") }

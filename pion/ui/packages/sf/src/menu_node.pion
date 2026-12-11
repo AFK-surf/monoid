@@ -68,7 +68,7 @@ pub fn menu_ticks_node(parent : view::View, open : () -> Bool, anchor : (view::V
 // moved to 00_init_order.pion: menu_confirm_w
 
 ///|
-fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) -> view::View, content : () -> Array[Option[MenuItem]], title : String, along : view::Along, offset : Double, by_key : Bool, keep_field : Bool, choose : (MenuItem) -> Unit, cancel : () -> Unit, shown? : () -> Unit, gone? : () -> Unit, extras? : (Int) -> MenuExtra, min_w? : Double, max_w? : Double, side? : view::Side, modal? : Bool, ticks : Bool, check_end? : Bool, sub_levels? : () -> Array[MenuLevel], level_back? : () -> Bool, panel_ref? : signals::Ref[Option[view::View]], host? : view::NodeId) -> Unit {
+fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) -> view::View, content : () -> Array[Option[MenuItem]], title : String, along : view::Along, offset : Double, by_key : Bool, keep_field : Bool, choose : (MenuItem) -> Unit, cancel : () -> Unit, shown? : () -> Unit, gone? : () -> Unit, extras? : (Int) -> MenuExtra, min_w? : Double, max_w? : Double, side? : view::Side, modal? : Bool, ticks : Bool, check_end? : Bool, sub_levels? : () -> Array[MenuLevel], level_back? : () -> Bool, panel_ref? : signals::Ref[Option[view::View]], host? : view::NodeId, cascade_levels? : Bool) -> Unit {
   let shown = match shown { Some(v2) => v2, None => fn() { } }
   let gone = match gone { Some(v2) => v2, None => fn() { } }
   let extras = match extras { Some(v2) => v2, None => fn(_) { menu_no_extra } }
@@ -79,12 +79,14 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
   let check_end = match check_end { Some(v2) => v2, None => false }
   let sub_levels = match sub_levels { Some(v2) => v2, None => fn() { [] } }
   let level_back = match level_back { Some(v2) => v2, None => fn() { false } }
+  let cascade_levels = match cascade_levels { Some(v2) => v2, None => true }
+  let cascade = cascade_levels && comma_look_set.untracked() && !more_held() && !(layout(parent.window_w()) is Layout::Small)
 
   // (no line at either end, none twice: menu_clean_items)
   let content = fn() { menu_clean_items(content()) }
   let cur_level = fn() -> (Int, String, MenuLevelKind, Int) {
     let subs = sub_levels()
-    if subs.is_empty() {
+    if cascade || subs.is_empty() {
       (0, title, .MenuItems(content(), extras), 0)
     } else {
       let last = subs[subs.length() - 1]
@@ -129,19 +131,104 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
     let words_in = fn() { look().words }
     // (said once per level: the first choice, or a close; reset when a submenu level pushes/pops)
     let said = signals::ref_new(false)
-    let go = fn(i : Int) {
+    // (Comma wide-screen cascading submenu state: unused when `!cascade`)
+    let open_sub_idx : signals::Signal[Option[Int]] = signals::signal(Option::None)
+    let open_sub_row : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let open_sub_by_key : signals::Ref[Bool] = signals::ref_new(false)
+    let pushed_anchor_row : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let pushed_anchor_idx : signals::Signal[Option[Int]] = signals::signal(Option::None)
+    let sub_holder_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let sub_panel_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let last_on_sub_row : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
+    let sub_open_due : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+    let sub_close_due : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+    let stop_sub_open = fn() {
+      match sub_open_due.v {
+        Some(s) => s()
+        Option::None => ()
+      }
+      sub_open_due.v = Option::None
+    }
+    let stop_sub_close = fn() {
+      match sub_close_due.v {
+        Some(s) => s()
+        Option::None => ()
+      }
+      sub_close_due.v = Option::None
+    }
+    let close_sub = fn() {
+      stop_sub_open()
+      stop_sub_close()
+      open_sub_row.v = Option::None
+      if open_sub_idx.untracked() is Some(_) {
+        open_sub_idx.set(Option::None, loc="src/controls/menu_node.pion@ui")
+      }
+    }
+    let open_sub = fn(idx : Int, r : view::View, by_k : Bool) {
+      stop_sub_open()
+      stop_sub_close()
+      if !signals::untracked(sub_levels).is_empty() {
+        level_back() |> ignore
+      }
+      open_sub_row.v = Some(r)
+      open_sub_by_key.v = by_k
+      open_sub_idx.set(Some(idx), loc="src/controls/menu_node.pion@ui")
+    }
+    let in_sub_aim_corridor = fn(r : view::View) -> Bool {
+      match (last_on_sub_row.v, sub_panel_ref.v) {
+        (Some((lx, ly)), Some(mp)) if mp.alive() => {
+          let (mx, my, mw, mh) = mp.placed_window_now()
+          let (px, py) = r.tree.pointer_said()
+          headless::submenu_in_aim_corridor(px, py, lx, ly, mx, my, mw, mh)
+        }
+        _ => false
+      }
+    }
+    if cascade {
+      layer.owns(fn() {
+        stop_sub_open()
+        stop_sub_close()
+        open_sub_row.v = Option::None
+        pushed_anchor_row.v = Option::None
+        sub_holder_ref.v = Option::None
+        sub_panel_ref.v = Option::None
+      })
+      |> ignore
+      layer.reacts(fn() { sub_levels().length() }, at_start=false, fn(n) {
+        said.v = false
+        if n == 0 {
+          pushed_anchor_idx.set(Option::None, loc="src/controls/menu_node.pion@ui")
+        }
+      })
+    }
+    let go_row = fn(i : Int, row_opt : Option[view::View]) {
       // (what it holds now: what the row pressed shows)
       match collections::arr_get(signals::untracked(cur_items), i) {
-        Some(Some(item)) if !item.disabled && !item.heading && !said.v => {
-          // (one taken closes it; one of several ticked leaves it open to tick the next: said again)
-          if !ticks {
-            said.v = true
+        Some(Some(item)) if !item.disabled && !item.heading => {
+          if cascade && item.submenu is Some(_) {
+            match row_opt {
+              Some(r) => open_sub(i, r, r.focus_shown())
+              Option::None => ()
+            }
+            return
           }
-          choose(item)
+          if !said.v {
+            if cascade {
+              close_sub()
+              pushed_anchor_row.v = row_opt
+              pushed_anchor_idx.set(Some(i), loc="src/controls/menu_node.pion@ui")
+            }
+            // (one taken closes it; one of several ticked leaves it open to tick the next: said again)
+            if !ticks {
+              said.v = true
+            }
+            choose(item)
+          }
         }
         _ => ()
       }
     }
+    let go = fn(i : Int) { go_row(i, Option::None) }
     // (its panel, once made)
     let panel : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     let menu_ref : signals::Ref[Option[headless::Menu]] = signals::ref_new(Option::None)
@@ -297,7 +384,15 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
           }
           Option::None => false
         }
-        if signals::untracked(live) && !inside {
+        let inside_sub = match sub_holder_ref.v {
+          Some(sh) if sh.alive() =>
+          match sh.tree.target_at(m.wx, m.wy) {
+            view::Target::Pressed(id) | .Dragged(id) => sh.tree.holds(sh.id(), id)
+            _ => false
+          }
+          _ => false
+        }
+        if signals::untracked(live) && !inside && !inside_sub {
           cancel()
           layer.menu_behind(m)
         }
@@ -603,9 +698,113 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
                     match kind {
                       0 => menu_rule_node(cell, reach, loc="src/controls/menu_node.pion@ui")
                       1 => menu_heading_node(cell, fn() { item().label }, past, reach, loc="src/controls/menu_node.pion@ui")
-                      _ =>
-                      menu_row_node(cell, menu, item, kind, lead, gap, reach, fn() { go(i) }, row_extra, drag?=drag, scrub=scrub_drag, check_end=check_end, clip_label=max_w > 0.0, loc="src/controls/menu_node.pion@ui")
-                      |> ignore
+                      _ => {
+                        let row_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+                        let r = menu_row_node(cell, menu, item, kind, lead, gap, reach, fn() { go_row(i, row_ref.v) }, row_extra, drag?=drag, scrub=scrub_drag, check_end=check_end, clip_label=max_w > 0.0, sub_active=fn() {
+                          cascade && (open_sub_idx.get() == Some(i) || (!sub_levels().is_empty() && pushed_anchor_idx.get() == Some(i)))
+                        }, loc="src/controls/menu_node.pion@ui")
+                        row_ref.v = Some(r)
+                        if cascade {
+                          let was_on = signals::ref_new(false)
+                          r.reacts(fn() {
+                            let on_row = hovered_node(r)
+                            let is_mine = open_sub_idx.get() == Some(i)
+                            let on_sub = match sub_holder_ref.v {
+                              Some(sh) if sh.alive() && (is_mine || !sub_levels().is_empty()) => sh.pointed_in()
+                              _ => false
+                            }
+                            (on_row, is_mine, on_sub)
+                          }, at_start=false, fn(st) {
+                            let (on_row, is_mine, on_sub) = st
+                            let at_t = r.cause_at()
+                            let entered = on_row && !was_on.v
+                            let left = was_on.v && !on_row
+                            was_on.v = on_row
+                            let it = signals::untracked(item)
+                            if on_row && (is_mine || (!signals::untracked(sub_levels).is_empty() && pushed_anchor_idx.untracked() == Some(i))) {
+                              last_on_sub_row.v = Some(r.tree.pointer_said())
+                            }
+                            if entered && ui::pointing() is .Mouse {
+                              stop_sub_open()
+                              if it.submenu is Some(_) && !it.disabled {
+                                if is_mine {
+                                  stop_sub_close()
+                                } else {
+                                  let any_open = open_sub_idx.untracked() is Some(_) || !signals::untracked(sub_levels).is_empty()
+                                  if any_open && !in_sub_aim_corridor(r) {
+                                    if signals::untracked(fn() { r.takes_input() }) {
+                                      open_sub(i, r, false)
+                                    }
+                                  } else {
+                                    sub_open_due.v = Some(r.at_moment(at_t + submenu_open_ms, fn() {
+                                      sub_open_due.v = Option::None
+                                      if r.alive() && ui::pointing() is .Mouse && signals::untracked(fn() { r.pointed_in() && r.takes_input() }) {
+                                        open_sub(i, r, false)
+                                      }
+                                    }, loc="src/controls/menu_node.pion@ui"),)
+                                  }
+                                }
+                              } else {
+                                let any_open = open_sub_idx.untracked() is Some(_) || !signals::untracked(sub_levels).is_empty()
+                                if any_open && !(pushed_anchor_idx.untracked() == Some(i)) {
+                                  if !in_sub_aim_corridor(r) {
+                                    close_sub()
+                                    if !signals::untracked(sub_levels).is_empty() {
+                                      level_back() |> ignore
+                                    }
+                                  } else if sub_close_due.v is Option::None {
+                                    sub_close_due.v = Some(r.at_moment(at_t + submenu_corridor_ms, fn() {
+                                      sub_close_due.v = Option::None
+                                      let in_sub = match sub_holder_ref.v {
+                                        Some(sh) if sh.alive() => signals::untracked(fn() { sh.pointed_in() })
+                                        _ => false
+                                      }
+                                      if r.alive() && !in_sub && signals::untracked(fn() { r.pointed_in() }) {
+                                        close_sub()
+                                        if !signals::untracked(sub_levels).is_empty() {
+                                          level_back() |> ignore
+                                        }
+                                      }
+                                    }, loc="src/controls/menu_node.pion@ui"),)
+                                  }
+                                }
+                              }
+                            } else if is_mine {
+                              if on_row || on_sub {
+                                stop_sub_close()
+                              } else if ui::pointing() is .Mouse && sub_close_due.v is Option::None {
+                                let delay = if left && in_sub_aim_corridor(r) { submenu_corridor_ms } else { submenu_close_ms }
+                                sub_close_due.v = Some(r.at_moment(at_t + delay, fn() {
+                                  sub_close_due.v = Option::None
+                                  let in_sub = match sub_holder_ref.v {
+                                    Some(sh) if sh.alive() => signals::untracked(fn() { sh.pointed_in() }) || submenu_key_focus_in(sh)
+                                    _ => false
+                                  }
+                                  if r.alive() && open_sub_idx.untracked() == Some(i) && ui::pointing() is .Mouse && !in_sub && !signals::untracked(fn() { r.pointed_in() }) {
+                                    close_sub()
+                                  }
+                                }, loc="src/controls/menu_node.pion@ui"),)
+                              }
+                            }
+                          })
+                          r.on_key(fn(k) {
+                            if k.mods == 0 && k.code == ui::key_code_right && r.focused() {
+                              let it = signals::untracked(item)
+                              if !it.disabled {
+                                if it.submenu is Some(_) {
+                                  open_sub(i, r, true)
+                                  return true
+                                } else if it.further {
+                                  go_row(i, Some(r))
+                                  return true
+                                }
+                              }
+                            }
+                            false
+                          })
+                          |> ignore
+                        }
+                      }
                     }
                   }, loc="src/controls/menu_node.pion@ui")
                 })
@@ -748,6 +947,86 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
       |> ignore
     }, loc="src/controls/menu_node.pion@ui")
     |> ignore
+    if cascade {
+      // (Comma wide-screen inline cascading submenu panel beside the hovered/opened row)
+      layer.show(fn() { open_sub_idx.get() is Some(_) }, at_once=true, fn(holder) {
+        sub_holder_ref.v = Some(holder)
+        holder.owns(fn() {
+          if sub_holder_ref.v is Some(cur) && cur.id() == holder.id() {
+            sub_holder_ref.v = Option::None
+          }
+        })
+        |> ignore
+        holder.over(.Is(true), loc="src/controls/menu_node.pion@ui").lends(pill_morph_lent, Option::None) |> ignore
+        holder.each(fn() {
+          match open_sub_idx.get() {
+            Some(idx) => [idx]
+            Option::None => []
+          }
+        }, fn(k) { k }, at_once=true, fn(m, k) {
+          let idx = k.untracked()
+          let anchor_row = match open_sub_row.v {
+            Some(r) if r.alive() => r
+            _ => at
+          }
+          m.over(.Is(true), loc="src/controls/menu_node.pion@ui").opened_by(view::Opener::ByNode(anchor_row.id())) |> ignore
+          let sub_items = fn() {
+            match collections::arr_get(cur_items(), idx) {
+              Some(Some(it)) =>
+              match it.submenu {
+                Some(f) => f()
+                Option::None => []
+              }
+              _ => []
+            }
+          }
+          let host_id = match panel.v {
+            Some(pv) if pv.alive() => Some(pv.id())
+            _ => Option::None
+          }
+          menu_node_by(m, fn() { true }, fn(_) { anchor_row }, sub_items, "", view::Along::Start, floating_surface_gap, open_sub_by_key.v, keep_field, fn(sub_item) {
+            close_sub()
+            choose(sub_item)
+          }, fn() { close_sub() }, max_w=submenu_max_w, side=view::Side::Right, modal=false, ticks, check_end=check_end, panel_ref=sub_panel_ref, host?=host_id)
+        }, loc="src/controls/menu_node.pion@ui")
+      }, loc="src/controls/menu_node.pion@ui")
+      // (Comma wide-screen pushed submenu/pick/confirm levels rendered as cascading side panels instead of in-container drill-down)
+      layer.show(fn() { !sub_levels().is_empty() }, at_once=true, fn(holder) {
+        sub_holder_ref.v = Some(holder)
+        holder.owns(fn() {
+          if sub_holder_ref.v is Some(cur) && cur.id() == holder.id() {
+            sub_holder_ref.v = Option::None
+          }
+        })
+        |> ignore
+        holder.over(.Is(true), loc="src/controls/menu_node.pion@ui").lends(pill_morph_lent, Option::None) |> ignore
+        holder.each(fn() {
+          let subs = sub_levels()
+          if subs.is_empty() { [] } else { [subs[0].n] }
+        }, fn(k) { k }, at_once=true, fn(m, _) {
+          let anchor_row = match pushed_anchor_row.v {
+            Some(r) if r.alive() => r
+            _ => at
+          }
+          m.over(.Is(true), loc="src/controls/menu_node.pion@ui").opened_by(view::Opener::ByNode(anchor_row.id())) |> ignore
+          let host_id = match panel.v {
+            Some(pv) if pv.alive() => Some(pv.id())
+            _ => Option::None
+          }
+          let lv0 = signals::untracked(sub_levels)[0]
+          let rest_levels = fn() {
+            let subs = sub_levels()
+            if subs.length() <= 1 { [] } else { collections::array_slice_clamp(subs, 1, subs.length()) }
+          }
+          match lv0.kind {
+            .MenuItems(lv_items, lv_extras) =>
+            menu_node_by(m, fn() { true }, fn(_) { anchor_row }, fn() { lv_items }, "", view::Along::Start, floating_surface_gap, true, keep_field, fn(sub_item) { choose(sub_item) }, fn() { level_back() |> ignore }, extras=lv_extras, max_w=submenu_max_w, side=view::Side::Right, modal=false, ticks, check_end=check_end, sub_levels=rest_levels, level_back=level_back, panel_ref=sub_panel_ref, host?=host_id)
+            .MenuConfirmLevel(_) =>
+            menu_node_by(m, fn() { true }, fn(_) { anchor_row }, fn() { [] }, "", view::Along::Start, floating_surface_gap, true, keep_field, fn(sub_item) { choose(sub_item) }, fn() { level_back() |> ignore }, max_w=submenu_max_w, side=view::Side::Right, modal=false, ticks, check_end=check_end, sub_levels=fn() { [lv0] }, level_back=level_back, panel_ref=sub_panel_ref, host?=host_id, cascade_levels=false)
+          }
+        }, loc="src/controls/menu_node.pion@ui")
+      }, loc="src/controls/menu_node.pion@ui")
+    }
   }, leave=pop_out_ms_for(), loc="src/controls/menu_node.pion@ui")
 }
 
@@ -1050,9 +1329,10 @@ fn menu_heading_ink() -> Int64 {
 /// keyboard's where that is shown or the pointer is on it); the pointer moving onto it gives it the focus, unseen;
 /// pressed, `go`. Its words, icon, check and whether it can be chosen as the item has them now. The row.
 
-fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, kind : Int, lead : () -> Bool, gap : () -> Double, reach : Double, go : () -> Unit, extra : MenuExtra, drag? : MenuDrag, scrub? : MenuDrag, check_end? : Bool, clip_label? : Bool, loc~ : String = "") -> view::View {
+fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, kind : Int, lead : () -> Bool, gap : () -> Double, reach : Double, go : () -> Unit, extra : MenuExtra, drag? : MenuDrag, scrub? : MenuDrag, check_end? : Bool, clip_label? : Bool, sub_active? : () -> Bool, loc~ : String = "") -> view::View {
   let check_end = match check_end { Some(v) => v, None => false }
   let clip_label = match clip_label { Some(v) => v, None => false }
+  let sub_active = match sub_active { Some(v) => v, None => fn() { false } }
 
   let t = theme()
   let off = fn() { item().disabled }
@@ -1069,7 +1349,8 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
     .radius(.Is(menu_item_corner()), loc="src/controls/menu_node.pion@ui")
     // det-ok(raw-hover-ground): roving menu active bar moves at once across items without trailing fade
     .ground(.By(fn() {
-      if (drag is Some(d) && d.over.get() == Some(r.id())) ||
+      if sub_active() ||
+      (drag is Some(d) && d.over.get() == Some(r.id())) ||
       (scrub is Some(s) && s.over.get() == Some(r.id())) ||
       (r.focused() && (r.focus_shown() || r.pointed())) {
         if library_theme().dark {

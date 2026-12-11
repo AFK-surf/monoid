@@ -539,13 +539,13 @@ pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> O
   let parsed = match store::get_station_doc(self.db, station, kind="overview") {
     sql::SqlResult::Ok(Some(row)) =>
     match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => if present::cj_is_obj(j) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
         self.overview_cache.overviews_read += 1
         self.overview_cache.overview_bytes_read += row.json.length()
-        Some(j)
-      } else {
-        None
+        // (its readings held over it, `overview_readings.pion`)
+        Some(base_codec::json_obj(overview_with_readings(fs, self.overview_readings.of(self.db.id, station))))
       }
+      base_codec::JsonParseResult::Ok(_) => None
       base_codec::JsonParseResult::Err(_) => None
     }
     _ => None

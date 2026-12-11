@@ -155,7 +155,9 @@ put() {
   for try in 1 2 3; do
     if immutable "$1"; then
       seen=0
-      published "$1" "$2" || seen=$?
+      # (what the look before the put saw: these bytes or nothing there, not asked again)
+      looked_="${looked:-}/$(printf %s "$1" | tr / _)"
+      if [ $try = 1 ] && [ -n "${looked:-}" ] && [ -f "$looked_" ]; then read -r seen _ < "$looked_"; else published "$1" "$2" || seen=$?; fi
       case $seen in
         0) echo "$1 there already, these very bytes: not put again"; return 0 ;;
         2)
@@ -331,6 +333,32 @@ for dir in "$@"; do
     echo "got ${marker%.staged} back from $key"
   done
 done
+# Every name written once is looked at before anything is put: one there with other bytes refuses the whole put, so
+# that no file beside it (a .sig, a feed) is put over for an installer refused (a stable rerun's Windows x64 put its new
+# .sig over and was refused its .exe, 2026-12-11).
+looked=""
+case $passes in *files*)
+  looked=$(mktemp -d)
+  for dir in "$@"; do
+    pids=""
+    for name in $(cd "$dir" && find . -type f | sed 's|^\./||' | sort); do
+      immutable "$name" || continue
+      case $name in natives/*) continue ;; esac
+      { seen=0; published "$name" "$dir/$name" || seen=$?; echo "$seen $name" > "$looked/$(printf %s "$name" | tr / _)"; } &
+      pids="$pids $!"
+    done
+    for pid in $pids; do wait "$pid"; done
+  done
+  refused=""
+  for f in "$looked"/*; do [ -f "$f" ] && read -r seen name < "$f" && [ "$seen" = 2 ] && refused="$refused $name"; done
+  if [ -n "$refused" ]; then
+    for name in $refused; do echo "release-put.sh: $name is in the bucket already with other bytes, and a name written once is never put over" \
+      "(cloud/src/release-names.ts isImmutableRelease: served as never changing, kept at the edge and by caches between)." >&2; done
+    echo "release-put.sh: nothing put. To finish a release that failed, re-run only its failed jobs in the run that published it;" \
+      "if they built anew what it had put, delete the files no feed names (stable-release-drop.yml) first; else release another commit." >&2
+    rm -rf "$looked"; exit 2
+  fi ;;
+esac
 for dir in "$@"; do
   names=$(cd "$dir" && find . -type f | sed 's|^\./||' | sort)
   for pass in $passes; do
@@ -350,6 +378,7 @@ for dir in "$@"; do
     for pid in $pids; do wait "$pid" || { echo "not all of $dir was put" >&2; exit 1; }; done
   done
 done
+[ -z "$looked" ] || rm -rf "$looked"
 if [ -n "${STILLFAIL_STAGED_LIST:-}" ]; then
   for key in $staged; do
     printf '%s\n' "$key" >> "$STILLFAIL_STAGED_LIST" || echo "recording $key in $STILLFAIL_STAGED_LIST failed: scripts/release-prune.ts deletes it in two days" >&2
