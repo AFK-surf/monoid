@@ -303,12 +303,13 @@ test "project_workspace_marks summary vs full equivalence across muted, fails_go
   add_chat("else-1", "else-1", Some(12), None, false, false, false, false, true, false)
   // 6. quiet chat on thread 20 with failed outbox (unmatched unsent)
   add_chat("q-unsent", "q-unsent", Some(20), None, false, false, false, false, false, false)
+  fake.quiet.set("ws-1/st-1\u{1}q-unsent", true)
 
   fake.outbox.set("ws-1/st-1:5", "[{\"id\":\"ob-5\",\"text\":\"retry\",\"state\":\"failed\"}]")
   fake.outbox.set("ws-1/st-1:20", "[{\"id\":\"ob-20\",\"text\":\"unsent quiet\",\"state\":\"failed\"}]")
-  fake.changing.push(("ws-1/st-1", 1, "{\"opId\":1,\"station\":\"ws-1/st-1\",\"chat\":\"arch-id\",\"archived\":true}"))
-  fake.changing.push(("ws-1/st-1", 2, "{\"opId\":2,\"station\":\"ws-1/st-1\",\"chat\":\"arch-sess-key\",\"archived\":true}"))
-  fake.changing.push(("ws-1/st-1", 3, "{\"opId\":3,\"station\":\"ws-1/st-1\",\"thread\":99,\"archived\":true}"))
+  fake.changing.push(("ws-1/st-1", 1, "{\"opId\":1,\"kind\":\"archive\",\"station\":\"ws-1/st-1\",\"chat\":\"arch-id\",\"archived\":true}"))
+  fake.changing.push(("ws-1/st-1", 2, "{\"opId\":2,\"kind\":\"archive\",\"station\":\"ws-1/st-1\",\"chat\":\"arch-sess-key\",\"archived\":true}"))
+  fake.changing.push(("ws-1/st-1", 3, "{\"opId\":3,\"kind\":\"archive\",\"station\":\"ws-1/st-1\",\"thread\":99,\"archived\":true}"))
 
   let fg_json = base_codec::json_obj([
     ("ws-1", base_codec::json_arr([
@@ -342,6 +343,19 @@ test "project_workspace_marks summary vs full equivalence across muted, fails_go
       let ws_s = base_codec::json_get(base_codec::json_get(sum_v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
       let ws_f = base_codec::json_get(base_codec::json_get(full_v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
       let full_items = j_arr(ws_f, "items")
+      // Verify being_archived chats (by id, by session, by origin.thread) are absent and unmatched quiet unsent produces 1 alert.
+      let mut q_unsent_alerts = 0
+      for it in full_items {
+        let sess = j_str(it, "session")
+        if sess == "arch-id" || sess == "arch-sess-id" || sess == "arch-sess-key" || sess == "arch-orig" {
+          panic("archived chat leaked into full items: " + sess)
+        }
+        if sess == "q-unsent" {
+          assert_eq(j_str(it, "kind"), "alert")
+          q_unsent_alerts += 1
+        }
+      }
+      assert_eq(q_unsent_alerts, 1)
       assert_eq(j_arr(ws_s, "items").length(), 0)
       assert_opt_eq(j_opt_int(ws_s, "itemCount"), Some(full_items.length()))
       let mut expected_tone : Option[String] = None
@@ -362,4 +376,162 @@ test "project_workspace_marks summary vs full equivalence across muted, fails_go
       assert_eq(base_codec::json_get(ws_f, "itemTone").is_none(), true)
     }
   }
+}
+
+///|
+fn count_ran_by_thread(ran : Array[String], start : Int) -> Int {
+  let target = store::sql_chat_by_thread()
+  let mut n = 0
+  for i in start..<ran.length() {
+    if ran[i] == target { n += 1 }
+  }
+  n
+}
+
+///|
+fn measure_failed_outbox_scale(failed_count : Int) -> (Int, Int, Int, Int, Int) {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct-outbox-scale") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  fake.workspaces.push(("ws-1", "{\"id\":\"ws-1\",\"name\":\"W1\"}"))
+  fake.stations.push(("ws-1/st-1", "overview", "{\"id\":\"st-1\",\"name\":\"S1\"}"))
+  let now = 1790000000000L
+  for i in 0..<failed_count {
+    let id = "q-fail-" + i.to_string()
+    let th = 1000 + i
+    let raw = base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("session", base_codec::json_str(id)),
+      ("thread", base_codec::json_int(th)),
+      ("title", base_codec::json_str("Quiet " + i.to_string())),
+      ("mine", base_codec::json_bool(true)),
+      ("lastActiveAt", base_codec::json_int64(now - i.to_int64())),
+      ("agents", base_codec::json_arr([])),
+    ])
+    fake.chats.push(FakeChatEntry::{
+      station: "ws-1/st-1",
+      archived: 0,
+      id,
+      ord: 1.0,
+      thread: Some(th),
+      session: Some(id),
+      pinned_at: None,
+      last_active: now - i.to_int64(),
+      unread: Some(0),
+      mine: 1,
+      hidden: 0,
+      led: 0,
+      watched: 0,
+      json: base_codec::json_stringify(raw),
+    })
+    fake.quiet.set("ws-1/st-1\u{1}" + id, true)
+    fake.outbox.set("ws-1/st-1:" + th.to_string(), "[{\"id\":\"ob-" + i.to_string() + "\",\"text\":\"fail\",\"state\":\"failed\"}]")
+  }
+  // One unrelated marked chat on the same station
+  let un_raw = base_codec::json_obj([
+    ("id", base_codec::json_str("unrelated-0")),
+    ("session", base_codec::json_str("unrelated-0")),
+    ("thread", base_codec::json_int(9999)),
+    ("title", base_codec::json_str("Unrelated")),
+    ("mine", base_codec::json_bool(true)),
+    ("unread", base_codec::json_bool(true)),
+    ("lastActiveAt", base_codec::json_int64(now)),
+    ("agents", base_codec::json_arr([])),
+  ])
+  fake.chats.push(FakeChatEntry::{
+    station: "ws-1/st-1",
+    archived: 0,
+    id: "unrelated-0",
+    ord: 1.0,
+    thread: Some(9999),
+    session: Some("unrelated-0"),
+    pinned_at: None,
+    last_active: now,
+    unread: Some(1),
+    mine: 1,
+    hidden: 0,
+    led: 0,
+    watched: 0,
+    json: base_codec::json_stringify(un_raw),
+  })
+
+  let memo = MarksMemo::new()
+  // Cold seed (summary + full)
+  let _ = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  // 1. Warm refresh (0 writes): expect 0 get_chat_by_thread and 0 total SQL beyond workspaces/station_docs cached
+  let r0 = fake.ran.length()
+  let _ = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let warm_by_th = count_ran_by_thread(fake.ran, r0)
+  let warm_total = fake.ran.length() - r0
+
+  // 2. Unrelated chat edit: expect 0 get_chat_by_thread
+  let r1 = fake.ran.length()
+  memo.changed("ws-1/st-1", ["unrelated-0"])
+  let _ = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let unrelated_by_th = count_ran_by_thread(fake.ran, r1)
+
+  // 3. Single failed-thread chat rename: expect O(1) get_chat_by_thread (= 1) and summary/full parity
+  let renamed = base_codec::json_obj([
+    ("id", base_codec::json_str("q-fail-0")),
+    ("session", base_codec::json_str("q-fail-0")),
+    ("thread", base_codec::json_int(1000)),
+    ("title", base_codec::json_str("Quiet Renamed")),
+    ("mine", base_codec::json_bool(true)),
+    ("lastActiveAt", base_codec::json_int64(now + 10L)),
+    ("agents", base_codec::json_arr([])),
+  ])
+  fake.chats[0] = FakeChatEntry::{ ..fake.chats[0], json: base_codec::json_stringify(renamed), last_active: now + 10L }
+  let r2 = fake.ran.length()
+  memo.changed("ws-1/st-1", ["q-fail-0"])
+  let sum_v = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=true) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let edit_by_th = count_ran_by_thread(fake.ran, r2)
+  let edit_total = fake.ran.length() - r2
+  let full_v = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary=false) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let ws_s = base_codec::json_get(base_codec::json_get(sum_v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+  let ws_f = base_codec::json_get(base_codec::json_get(full_v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-1").unwrap_or(base_codec::Json::Null)
+  let full_items = j_arr(ws_f, "items")
+  assert_opt_eq(j_opt_int(ws_s, "itemCount"), Some(full_items.length()))
+  assert_opt_eq(j_opt_int(ws_s, "alert"), j_opt_int(ws_f, "alert"))
+  let mut saw_renamed = false
+  for it in full_items {
+    if j_str(it, "session") == "q-fail-0" && j_str(it, "title") == "Quiet Renamed" {
+      saw_renamed = true
+    }
+  }
+  assert_eq(saw_renamed, true)
+  (warm_by_th, warm_total, unrelated_by_th, edit_by_th, edit_total)
+}
+
+///|
+test "workspaceMarks failed outbox cache is O(1) across 20 vs 200 failed threads" {
+  let (w_bt_20, w_tot_20, u_bt_20, e_bt_20, e_tot_20) = measure_failed_outbox_scale(20)
+  let (w_bt_200, w_tot_200, u_bt_200, e_bt_200, e_tot_200) = measure_failed_outbox_scale(200)
+  // Warm refresh: 0 get_chat_by_thread and identical SQL count (0 beyond cached reads)
+  assert_eq(w_bt_20, 0)
+  assert_eq(w_bt_200, 0)
+  assert_eq(w_tot_20, w_tot_200)
+  // Unrelated chat edit: 0 get_chat_by_thread
+  assert_eq(u_bt_20, 0)
+  assert_eq(u_bt_200, 0)
+  // Single failed-thread rename: exactly 1 get_chat_by_thread and equal O(1) SQL count
+  assert_eq(e_bt_20, 1)
+  assert_eq(e_bt_200, 1)
+  assert_eq(e_tot_20, e_tot_200)
 }

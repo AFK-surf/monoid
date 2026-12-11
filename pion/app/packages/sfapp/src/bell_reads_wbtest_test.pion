@@ -103,16 +103,85 @@ test "大屏 shell startup subscribes only to workspaceMarks summary; opening �
 }
 
 ///|
-test "大屏 待处理: dismiss keeps item hidden across close and reopen while closing releases full workspaceMarks back to summary" {
+test "大屏 待处理: dismiss keeps bell unlit across close while core is unconfirmed, then prunes gone and releases full sub on confirmation" {
   new_run()
   let heard : Array[String] = []
-  let base = sffixture::fixture("home-attention")
-  let src : sfbase::Source = sfbase::Source::{ ..sffixture::round_trip_again(base, 0.0, heard=fn(h) { heard.push(h) }), reads_ahead: fn() { true } }
+  let base = sffixture::fixture("home")
+  let att_base = sffixture::fixture("home-attention")
+  let card_arr = match settings::field(settings::field((att_base.topic_read)("workspaceMarks", sfbase::marks_items_asked()).value, "workspaces"), "ws1") {
+    Some(m) => {
+      let out : Array[codec::Json] = []
+      for it in settings::items(Some(m), "items") {
+        if settings::text(Some(it), "what") == "选一个发布的时间" {
+          out.push(it)
+        }
+      }
+      out
+    }
+    Option::None => []
+  }
+  if !(card_arr.length() == 1) { panic("expected 1 fixture wait card") }
+  let has_card = signals::signal(true)
+  let mk_marks = fn(present : Bool, is_summary : Bool) -> codec::Json {
+    let n = fn(x : Double) { codec::Json::Number(x, Option::None) }
+    let fields : Array[(String, codec::Json)] = [
+      ("workspaceName", codec::Json::String("家里")),
+      ("alert", n(0.0)),
+      ("wait", n(if present { 1.0 } else { 0.0 })),
+      ("unread", n(0.0)),
+      ("badge", n(if present { 1.0 } else { 0.0 })),
+      ("items", codec::Json::Array(if present && !is_summary { card_arr } else { [] })),
+    ]
+    if present {
+      fields.push(("tone", codec::Json::String("wait")))
+    }
+    if is_summary {
+      fields.push(("itemCount", n(if present { 1.0 } else { 0.0 })))
+      if present {
+        fields.push(("itemTone", codec::Json::String("wait")))
+      }
+    }
+    let mark = codec::Json::Object(collections::ordered_map_from_array(fields))
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("workspaces", codec::Json::Object(collections::ordered_map_from_array([("ws1", mark)]))),
+      ("badge", n(if present { 1.0 } else { 0.0 })),
+    ]))
+  }
+  let patched = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "workspaceMarks" {
+        let is_summary = match collections::ordered_map_get_mapkey(params, "summary") {
+          Some(codec::Json::True) => true
+          _ => false
+        }
+        return sfbase::Topic::{ value: Some(mk_marks(has_card.get(), is_summary)), error: Option::None, version: 1 }
+      }
+      (base.topic_read)(name, params)
+    },
+    call: fn(name, params, done) {
+      if name == "decision.dismiss" || name == "decision.answer" {
+        // Simulate queued reply ok: core has NOT yet removed the item from workspaceMarks.
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+          ("queued", codec::Json::True),
+          ("action", codec::Json::String("reply")),
+        ]))))
+        return
+      }
+      (base.call)(name, params, done)
+    },
+  }
+  let src : sfbase::Source = sfbase::Source::{ ..sffixture::round_trip_again(patched, 0.0, heard=fn(h) { heard.push(h) }), reads_ahead: fn() { true } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/bell_reads_wbtest_test.pion@stillfail")
   t.draw()
   t.run_for(ui::move_most_ms)
 
-  // Open 待处理 panel and dismiss the waiting item via hover + 忽略 (mock core returns ok without mutating marks).
+  let w = sfbase::Workspace::{ id: "ws1", name: "家里", emoji: "", icon: "", email: "" }
+  // 1. Startup: only summary subscribed, bell is lit with tone "wait".
+  if !signals::untracked(fn() { sfdesk::bell_lit(src, w) }) { panic("expected bell_lit true on startup") }
+  if signals::untracked(fn() { sfdesk::bell_tone(src, w) }) != "wait" { panic("expected bell_tone wait on startup") }
+
+  // 2. Open 待处理 panel: full workspaceMarks {} is subscribed.
   let from_open = heard.length()
   let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="待处理")).rect
   t.tap(bx + bw / 2.0, by + bh / 2.0)
@@ -131,7 +200,7 @@ test "大屏 待处理: dismiss keeps item hidden across close and reopen while 
   }
   if !(full_id is Some(_)) { panic("expected full workspaceMarks sub on open") }
 
-  // Hover the first item and tap 忽略.
+  // 3. Hover the waiting card and tap 忽略 (core returns ok {queued:true} without removing card yet).
   let (ix, iy) = collections::opt_unwrap(t.find("选一个发布的时间"))
   t.move_to(ix, iy)
   t.frame()
@@ -140,13 +209,26 @@ test "大屏 待处理: dismiss keeps item hidden across close and reopen while 
   t.run_for(ui::move_most_ms)
   if !(t.find("选一个发布的时间") is Option::None) { panic("dismissed item should be hidden at once") }
 
-  // Close panel: full workspaceMarks {} MUST be released even though attention.gone is non-empty!
-  let from_close = heard.length()
+  // 4. Close panel while core still has the card: bell MUST stay unlit (no flash back to 1!), full sub held until confirmation.
   t.key_told(ui::key_escape, 0, t.time())
+  t.run_for(ui::move_most_ms)
+  if signals::untracked(fn() { sfdesk::bell_lit(src, w) }) { panic("bell must NOT flash back to lit after closing panel before core confirmation") }
+  if signals::untracked(fn() { sfdesk::bell_tone(src, w) }) != "" { panic("bell_tone must remain empty after closing panel before core confirmation") }
+
+  // Reopen panel: the card stays hidden; close again.
+  t.tap(bx + bw / 2.0, by + bh / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(t.find("选一个发布的时间") is Option::None) { panic("dismissed item must remain hidden after reopen") }
+  t.key_told(ui::key_escape, 0, t.time())
+  t.run_for(ui::move_most_ms)
+
+  // 5. Station confirms and core pushes empty items: []: post-frame prune clears attention.gone and releases full sub back to summary!
+  let from_confirm = heard.length()
+  has_card.set(false)
   t.run_for(ui::move_most_ms)
   let target_id = collections::opt_unwrap(full_id)
   let mut released = false
-  for i in from_close..<heard.length() {
+  for i in from_confirm..<heard.length() {
     let h = heard[i]
     guard h.starts_with("out ") else { continue }
     let text = utf16::exact_view(h, start=4)
@@ -154,10 +236,6 @@ test "大屏 待处理: dismiss keeps item hidden across close and reopen while 
       released = true
     }
   }
-  if !released { panic("expected full workspaceMarks sub released on close even with non-empty attention.gone") }
-
-  // Reopen panel: the dismissed item stays hidden (no duplicate click on queued item!).
-  t.tap(bx + bw / 2.0, by + bh / 2.0)
-  t.run_for(ui::move_most_ms)
-  if !(t.find("选一个发布的时间") is Option::None) { panic("dismissed item must remain hidden after reopen") }
+  if !released { panic("expected full workspaceMarks sub id=" + target_id.to_string() + " to be released after core confirms empty items") }
+  if signals::untracked(fn() { sfdesk::bell_lit(src, w) }) { panic("bell must remain unlit after confirmation") }
 }

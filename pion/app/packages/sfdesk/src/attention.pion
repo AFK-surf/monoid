@@ -29,6 +29,8 @@ struct Attention {
   mut trouble_seen : Option[String]
   trouble_forgotten : collections::OrderedMap[String, (Int, String, String)]
   panels_open : signals::Signal[Int]
+  mut prune_scheduled : Bool
+  prune_pending : collections::OrderedMap[String, Bool]
 }
 
 ///|
@@ -40,6 +42,81 @@ fn attention_reset() -> Unit {
   attention.trouble_seen = Option::None
   attention.trouble_forgotten.clear()
   attention.panels_open.set(0)
+  attention.prune_scheduled = false
+  attention.prune_pending.clear()
+}
+
+///|
+/// Whether shell readers must subscribe to full `workspaceMarks {}` (with `items[]`) instead of `summary: true`:
+/// either an attention panel/page is open, or optimistic `attention.gone` entries have not yet been pruned by a
+/// converged full snapshot from the core.
+fn attention_need_items() -> Bool {
+  attention.panels_open.get() > 0 || attention.gone.length() > 0
+}
+
+///|
+/// Collect all item keys from a full `workspaceMarks {}` snapshot (returns `None` for summary-only or missing
+/// snapshots so summary payloads never prune `attention.gone`).
+fn attention_full_marks_keys(marks : Option[codec::Json]) -> Option[collections::OrderedMap[String, Bool]] {
+  guard settings::field(marks, "workspaces") is Some(codec::Json::Object(by)) else { return Option::None }
+  let present : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let it = collections::ordered_map_iter_lazy(by)
+  while true {
+    match (it.next)() {
+      Some((_, mark)) => {
+        let m = Some(mark)
+        if settings::field(m, "itemCount") is Some(_) {
+          return Option::None
+        }
+        match settings::field(m, "items") {
+          Some(codec::Json::Array(xs)) => {
+            for i in xs {
+              present.set(attention_key(i), true)
+            }
+          }
+          _ => return Option::None
+        }
+      }
+      Option::None => break
+    }
+  }
+  Some(present)
+}
+
+///|
+/// Schedule post-frame pruning of any `attention.gone` keys that have disappeared from a converged full
+/// `workspaceMarks {}` snapshot (never writes signals during render/getter evaluation).
+fn attention_schedule_prune(marks : Option[codec::Json]) -> Unit {
+  if signals::untracked(fn() { attention.gone.is_empty() }) {
+    return
+  }
+  guard attention_full_marks_keys(marks) is Some(present) else { return }
+  let keys = signals::untracked(fn() { attention.gone.keys().to_array() })
+  let mut any = false
+  for k in keys {
+    if !present.contains(k) {
+      attention.prune_pending.set(k, true)
+      any = true
+    }
+  }
+  if !any || attention.prune_scheduled {
+    return
+  }
+  attention.prune_scheduled = true
+  ui::after_frame(fn() {
+    attention.prune_scheduled = false
+    let stale = collections::ordered_map_keys_iter(attention.prune_pending).to_array()
+    attention.prune_pending.clear()
+    for k in stale {
+      attention.gone.remove(k, loc="src/sfdesk/attention.pion@stillfail")
+    }
+  })
+}
+
+///|
+fn attention_mark_gone(key : String) -> Unit {
+  attention.prune_pending.remove(key)
+  attention.gone.put(key, true)
 }
 
 ///|
@@ -212,7 +289,7 @@ pub fn bell_tone(src : sfbase::Source, w : sfbase::Workspace) -> String {
     return "alert"
   }
   let mut urgent = 3
-  if attention.panels_open.get() <= 0 {
+  if !attention_need_items() {
     let marks = src.topic("workspaceMarks", sfbase::marks_asked()).get().value
     match settings::field(marks, "workspaces") {
       Some(codec::Json::Object(by)) => {
@@ -287,7 +364,7 @@ fn attention_read_all(src : sfbase::Source, list : Array[codec::Json]) -> Unit {
   for i in list {
     let v = Some(i)
     let key = attention_key(i)
-    attention.gone.put(key, true)
+    attention_mark_gone(key)
     sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), Option::None)), ("seq", collections::opt_unwrap(settings::field(v, "seq")))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail") })
   }
 }
@@ -350,6 +427,7 @@ fn attention_present(src : sfbase::Source, w : sfbase::Workspace, from : sf::Anc
 /// when `shown`: (workspace, its name, its chats).
 fn attention_groups(src : sfbase::Source, w : sfbase::Workspace, shown : Bool) -> Array[(String, String, Array[codec::Json])] {
   let marks = src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value
+  attention_schedule_prune(marks)
   let groups : Array[(String, String, Array[codec::Json])] = []
   match settings::field(marks, "workspaces") {
     Some(codec::Json::Object(by)) => {
@@ -400,7 +478,7 @@ pub fn attention_waits(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::
 /// It reads what attention_groups reads, whichever chat it stops at: the marks, and what was let go here (one signal
 /// for all of it, so stopping early leaves no chat's being let go unread) as soon as any chat is listed.
 fn attention_any(src : sfbase::Source) -> Bool {
-  if attention.panels_open.get() <= 0 {
+  if !attention_need_items() {
     let marks = src.topic("workspaceMarks", sfbase::marks_asked()).get().value
     guard settings::field(marks, "workspaces") is Some(codec::Json::Object(by)) else { return false }
     let it = collections::ordered_map_iter_lazy(by)
@@ -417,6 +495,7 @@ fn attention_any(src : sfbase::Source) -> Bool {
     return false
   }
   let marks = src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value
+  attention_schedule_prune(marks)
   guard settings::field(marks, "workspaces") is Some(codec::Json::Object(by)) else { return false }
   let it = collections::ordered_map_iter_lazy(by)
   while true {
@@ -446,14 +525,14 @@ fn attention_dismiss(src : sfbase::Source, i : codec::Json) -> Option[() -> Unit
   let failure = settings::text(v, "failure")
   if settings::text(v, "kind") == "alert" && failure != "" {
     Some(fn() {
-      attention.gone.put(key, true)
+      attention_mark_gone(key)
       let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       m.set(settings::text(v, "workspace"), codec::Json::Array([codec::Json::String(failure)]))
       sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "prefs.set", codec::Json::Object(collections::ordered_map_from_array([("failsGone", codec::Json::Object(m))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail") })
     })
   } else if settings::text(v, "kind") == "wait" && thread > 0.0 && seq is Some(codec::Json::Number(_, _)) {
     Some(fn() {
-      attention.gone.put(key, true)
+      attention_mark_gone(key)
       sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(thread, Option::None)), ("seq", collections::opt_unwrap(seq))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail") })
     })
   } else {
@@ -485,7 +564,7 @@ fn attention_answer(src : sfbase::Source, i : codec::Json, label : String) -> Un
   let v = Some(i)
   let key = attention_key(i)
   guard settings::field(v, "seq") is Some(codec::Json::Number(seq, _)) else { return }
-  attention.gone.put(key, true)
+  attention_mark_gone(key)
   ui::haptic(.Confirm)
   sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", label)]), "", "decision.answer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), Option::None)), ("seq", codec::Json::Number(seq, Option::None)), ("option", codec::Json::String(label))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail") })
 }
