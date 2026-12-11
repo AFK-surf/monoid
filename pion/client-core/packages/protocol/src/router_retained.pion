@@ -18,13 +18,16 @@ pub struct RetainedHooks {
   /// The value kept, as it is to be answered now (what may never be old put in), where what it was made of,
   /// `stamp`, holds now; `None` where it does not.
   answer : (Topic, base_codec::Json, String) -> Option[base_codec::Json]
+  /// Runs a value's making and its `stamp` as one read, so what both read of what is kept is read once.
+  around : (() -> Unit) -> Unit
 }
 
 pub fn RetainedHooks::new(
   stamp : (Topic, base_codec::Json) -> Option[String],
   answer : (Topic, base_codec::Json, String) -> Option[base_codec::Json],
+  around : (() -> Unit) -> Unit,
 ) -> RetainedHooks {
-  RetainedHooks::{ stamp, answer }
+  RetainedHooks::{ stamp, answer, around }
 }
 
 struct Retained {
@@ -37,19 +40,18 @@ struct Retained {
   reads_chats : Bool
 }
 
-/// The values kept, the one let go of last at the end.
+/// The values kept (`RETAINED_MOST` at most), the one let go of last at the end; what each was made of is kept with
+/// it, and that of a value shown with its subscription (`ActiveSub::retained_stamp`), never apart.
 pub struct RetainedValues {
   values : Map[String, Retained]
   mut order : Array[String]
-  /// What each retained topic's last value was made of, by its key (`RetainedHooks::stamp`), as it was made.
-  stamps : Map[String, String]
   mut hooks : Option[RetainedHooks]
   /// The subscription answered of a kept value in the last subscribe, for its page to be made again after.
   mut answered : Option[Int64]
 }
 
 pub fn RetainedValues::new() -> RetainedValues {
-  RetainedValues::{ values: Map::new(), order: [], stamps: Map::new(), hooks: None, answered: None }
+  RetainedValues::{ values: Map::new(), order: [], hooks: None, answered: None }
 }
 
 fn RetainedValues::remove(self : RetainedValues, key : String) -> Unit {
@@ -69,16 +71,13 @@ pub fn RetainedValues::length(self : RetainedValues) -> Int {
   self.order.length()
 }
 
-/// Let go of every one kept of a topic `pred` says (with what their values were made of).
+/// Let go of every one kept of a topic `pred` says.
 pub fn RetainedValues::forget_where(self : RetainedValues, pred : (Topic) -> Bool) -> Unit {
   let order : Array[String] = []
   for key in self.order {
     match self.values.get(key) {
       Some(entry) if !pred(entry.topic) => order.push(key)
-      _ => {
-        self.values.remove(key)
-        self.stamps.remove(key)
-      }
+      _ => self.values.remove(key)
     }
   }
   self.order = order
@@ -96,9 +95,9 @@ pub fn Slice1Router::take_answered_retained(self : Slice1Router) -> Option[Int64
   id
 }
 
-/// How many pages' values are kept (tests).
+/// How many pages' values are kept (tests): what is held of them, and their order, `-1` where the two differ.
 pub fn Slice1Router::retained_count(self : Slice1Router) -> Int {
-  self.retained.length()
+  if self.retained.values.length() != self.retained.order.length() { -1 } else { self.retained.values.length() }
 }
 
 /// Let go of the values kept of the topics `pred` says.
@@ -106,20 +105,26 @@ pub fn Slice1Router::forget_retained_where(self : Slice1Router, pred : (Topic) -
   self.retained.forget_where(pred)
 }
 
-/// What `topic`'s value just made was made of, noted where it is a retained topic (after each `evaluate_read`).
-fn Slice1Router::note_retained_stamp(self : Slice1Router, topic : Topic, ev : CoreEvent) -> Unit {
-  if !topic_answers_retained(topic) {
-    return
+/// `read` of `topic`, with what its value was made of where it is a retained topic: both in one of the core's reads
+/// (`RetainedHooks::around`), the stamp as the value was made.
+fn Slice1Router::read_stamped(self : Slice1Router, topic : Topic, read : () -> (CoreEvent, Bool)) -> (CoreEvent, Bool, Option[String]) {
+  let hooks = match self.retained.hooks {
+    Some(h) if topic_answers_retained(topic) => h
+    _ => {
+      let (ev, reads_chats) = read()
+      return (ev, reads_chats, None)
+    }
   }
-  let key = topic_key(topic)
-  let stamp = match (self.retained.hooks, ev) {
-    (Some(h), CoreEvent::Value(_, v, _)) => (h.stamp)(topic, v)
-    _ => None
-  }
-  match stamp {
-    Some(s) => self.retained.stamps.set(key, s)
-    None => self.retained.stamps.remove(key)
-  }
+  let out : Array[(CoreEvent, Bool, Option[String])] = []
+  (hooks.around)(fn() -> Unit {
+    let (ev, reads_chats) = read()
+    let stamp = match ev {
+      CoreEvent::Value(_, v, _) => (hooks.stamp)(topic, v)
+      _ => None
+    }
+    out.push((ev, reads_chats, stamp))
+  })
+  out[0]
 }
 
 /// Keep what subscription `sub`, let go of, was sent last, where its topic is a retained one and it went under the
@@ -137,15 +142,19 @@ fn Slice1Router::retain_sub(self : Slice1Router, sub : ActiveSub) -> Unit {
   }
   self.retained.remove(key)
   match keep {
-    Some(r) => {
-      self.retained.values.set(key, r)
-      self.retained.order.push(key)
-      while self.retained.order.length() > RETAINED_MOST {
-        let oldest = self.retained.order[0]
-        self.retained.remove(oldest)
-      }
-    }
+    Some(r) => self.retained.keep(key, r)
     None => ()
+  }
+}
+
+/// Keep `r` as the one let go of last, the oldest let go of past `RETAINED_MOST`.
+fn RetainedValues::keep(self : RetainedValues, key : String, r : Retained) -> Unit {
+  self.remove(key)
+  self.values.set(key, r)
+  self.order.push(key)
+  while self.order.length() > RETAINED_MOST {
+    let oldest = self.order[0]
+    self.remove(oldest)
   }
 }
 
@@ -187,8 +196,8 @@ fn Slice1Router::first_read(self : Slice1Router, id : Int64, topic : Topic, key 
     Some((v, stamp, reads_chats)) => return (CoreEvent::Value(id, v, None), reads_chats, Some(stamp), true)
     None => ()
   }
-  let (ev, reads_chats) = self.evaluate_read(id, topic)
-  (ev, reads_chats, self.retained.stamps.get(key), false)
+  let (ev, reads_chats, stamp) = self.evaluate_read(id, topic)
+  (ev, reads_chats, stamp, false)
 }
 
 fn Slice1Router::shared_first_read(self : Slice1Router, id : Int64, topic : Topic, key : String) -> Option[(CoreEvent, Bool, Option[String])] {

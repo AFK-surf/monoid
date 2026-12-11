@@ -6,12 +6,18 @@
 // - `next` may never be old (a key used once is taken): put in as it is now (`choose_pending`).
 // - `error`: a page that could not be made whole is not kept, and one asked where the workspace or its stations are
 //   not read or confirmed is made as it is asked (`new_chat_retained_gates`).
-// - What the person chose (`kept`, `autoStation` where they chose it, the preset picked, how it runs on the station
-//   it starts on, a model borrowed for it) and what keeps a chat from starting there (`blocked`, `problem`, `waiting`)
-//   are held to what they were made of (`new_chat_stamp`): where any differs now, the page is made as it is asked,
-//   never answered with one field put right and the rest not (a page naming one station kept and starting on another).
-// - The rest (its stations and their state, the model's own words and allowance, the person's presets, the station
-//   automatic assignment picks by how busy each is) may be as they were: the page made again after says what changed.
+// - What the person chose (`kept`, the preset picked, its record whole, how it runs on the station it starts on as
+//   `pick.value` says it, a model borrowed for it), `autoStation` and the stations automatic assignment picks among
+//   (which take it, are up and take chats), the workspace's stations as listed, and what keeps a chat from starting
+//   there (`blocked`, `problem`, `waiting`) are held to what they were made of (`new_chat_stamp`): where any differs
+//   now, the page is made as it is asked, never answered with one field put right and the rest not (a page naming
+//   one station kept and starting on another, or saying no automatic assignment where the app would then skip it).
+// - The rest (its stations' state, the model's own words and allowance, the person's presets, the station automatic
+//   assignment picks of its pool by how busy each is) may be as they were: the page made again after says what
+//   changed. A station forgotten lets go of every page kept of its workspace (`refresh_forgotten_stations`).
+//
+// The stamp is read with the page it is of, in one read (`new_chat_read_once`): the workspace's record parsed once,
+// each station's overview read once.
 //
 // What the stamp reads of the station a chat starts on is what `choose_new_chat` reads to say `blocked`, `problem`
 // and `waiting`, and only that: whether its profiles are read, each one's being on and open to the workspace, the
@@ -28,9 +34,16 @@ fn ClientCore::install_new_chat_retained(self : ClientCore) -> Unit {
   self.router.set_retained_hooks(protocol::RetainedHooks::new(
     fn(topic : protocol::Topic, value : base_codec::Json) -> Option[String] { self.new_chat_stamp(topic, value) },
     fn(topic : protocol::Topic, value : base_codec::Json, stamp : String) -> Option[base_codec::Json] {
-      self.new_chat_retained_answer(topic, value, stamp)
+      self.new_chat_read_once(fn() -> Option[base_codec::Json] { self.new_chat_retained_answer(topic, value, stamp) })
     },
+    fn(read : () -> Unit) -> Unit { self.new_chat_read_once(read) },
   ))
+}
+
+/// `read` as one read of what the page is made of: the workspace's record parsed once (`workspace_docs_while`), each
+/// station's overview read once (`with_overview_read_scope`), however often the page and its stamp ask them.
+fn ClientCore::new_chat_read_once[T](self : ClientCore, read : () -> T) -> T {
+  self.workspace_docs_while(fn() -> T { self.with_overview_read_scope(read) })
 }
 
 fn ClientCore::new_chat_scope(self : ClientCore, topic : protocol::Topic) -> String {
@@ -82,7 +95,7 @@ fn ClientCore::new_chat_stamp(self : ClientCore, topic : protocol::Topic, value 
     None => present::choose_station_id(addr)
   }
   let scope_ws = self.new_chat_scope(topic)
-  Some(self.with_overview_read_scope(fn() -> String { self.new_chat_stamp_of(scope_ws, addr, id) }))
+  Some(self.new_chat_read_once(fn() -> String { self.new_chat_stamp_of(scope_ws, addr, id) }))
 }
 
 fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : String, id : String) -> String {
@@ -92,28 +105,65 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
       None => base_codec::Json::Null
     }
   }
-  // what the person chose: the station kept (or automatic assignment), the preset picked, a model borrowed for it;
-  // how a chat runs there is held to what it resolves to below, not to its record, which a chat made writes again
+  // what the person chose: the station kept (or automatic assignment), the preset picked (its record whole: its name
+  // is in `problem`), a model borrowed for it; how a chat runs there is held to what it resolves to below, not to its
+  // record, which a chat made writes again
+  let kept = self.choose_kept(scope_ws)
+  let picked = self.choose_picked_one(scope_ws)
   let chosen = [
-    base_codec::json_str(self.choose_kept(scope_ws)),
-    or_null(self.choose_record("ws:" + scope_ws + ":preset")),
+    base_codec::json_str(kept),
+    match picked { Some((p, at, _)) => base_codec::json_arr([p, base_codec::json_str(at)]); None => base_codec::Json::Null },
     or_null(self.choose_lent_for(addr, "new")),
   ]
-  // what keeps a chat from starting there (`choose_new_chat`'s `blocked`, `problem`, `waiting`)
+  // whether its chats are assigned across the workspace's stations now (`choose_is_auto_mode`, which reads the
+  // stations up only where none is kept), and among which: a station taking automatic assignment, up or down, moves it
+  let ups : Array[Array[base_codec::Json]] = []
+  let online = fn() -> Array[base_codec::Json] {
+    if ups.length() == 0 {
+      ups.push(match self.choose_online(scope_ws) { Ok((up, _)) => up; Err(_) => [] })
+    }
+    ups[0]
+  }
+  // (as `choose_is_auto_mode` decides it, the station kept read once: a preset binding its stations, never; automatic
+  // assignment kept, always; a station kept, never; none kept, by the stations up)
+  let binds_stations = match picked {
+    Some((p, _, _)) => present::preset_binds(p).1.is_some()
+    None => false
+  }
+  let auto = if binds_stations {
+    false
+  } else if kept == present::AUTO_STATION {
+    true
+  } else if kept.length() > 0 {
+    false
+  } else {
+    self.choose_is_auto_mode(scope_ws, online(), picked)
+  }
+  let pool : Array[base_codec::Json] = []
+  if auto {
+    for s in self.choose_auto_pool(online(), choose_allowlisted(online())) {
+      pool.push(or_null(present::cj_get(s, "station")))
+    }
+  }
+  chosen.push(base_codec::json_bool(auto))
+  chosen.push(base_codec::json_arr(pool))
+  // what keeps a chat from starting there (`choose_new_chat`'s `blocked`, `problem`, `waiting`), and the workspace's
+  // stations as listed: one taken off it is never answered from what was kept of it
   let mut joined = false
   let mut row = base_codec::Json::Null
+  let roster : Array[base_codec::Json] = []
   for s in self.choose_ws_stations(scope_ws) {
+    roster.push(or_null(present::cj_get(s, "id")))
     if cj_string(s, "id") == Some(id) {
       joined = present::cj_true(s, "joined")
       row = base_codec::json_arr([or_null(present::cj_get(s, "name")), or_null(present::cj_get(s, "home"))])
-      break
     }
   }
   let here = match self.choose_workspace(scope_ws) {
     Some(w) => match cj_string(w, "name") { Some(n) => n; None => self.choose_me_workspace_name(scope_ws) }
     None => self.choose_me_workspace_name(scope_ws)
   }
-  let block : Array[base_codec::Json] = [base_codec::json_bool(joined), row, base_codec::json_str(here)]
+  let block : Array[base_codec::Json] = [base_codec::json_arr(roster), base_codec::json_bool(joined), row, base_codec::json_str(here)]
   match self.choose_profiles_shown(addr) {
     None => {
       block.push(base_codec::json_str("unread"))
@@ -135,19 +185,11 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
       let raw = self.choose_model_overview_or_null(addr)
       let options = self.choose_models_of(addr, raw, scope_ws, Some(joined))
       block.push(base_codec::json_bool(options.length() == 0))
-      // (what a chat runs there, as the page says it: `model`, `runtime`, its control's `pick`)
+      // (what a chat runs there, as the page's control says it whole: `pick.value`)
       let r = present::resolve_choice(options, self.choose_choice(scope_ws, id), self.lang, subsets=present::cj_none(raw) || present::cj_true(raw, "accountSubsets"))
-      block.push(base_codec::json_arr([
-        match r.entry { Some(e) => or_null(present::cj_get(e, "model")); None => base_codec::Json::Null },
-        present::cj_opt_str(r.runtime),
-        present::cj_opt_str(r.effort),
-        present::cj_opt_bool(r.fast),
-        present::cj_opt_str(r.speed),
-        base_codec::json_bool(r.tui),
-        present::cj_opt_str(r.profile),
-      ]))
+      block.push(present::picked_value(r))
       // (a preset binding a model this station does not run: its own `problem`)
-      match self.choose_picked_one(scope_ws) {
+      match picked {
         Some((p, _, _)) =>
         match present::preset_binds(p) {
           (Some(pm), _) => block.push(base_codec::json_bool(self.choose_runs_bound(addr, pm)))

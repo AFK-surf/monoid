@@ -663,7 +663,12 @@ fn Slice1Router::evaluate_topic_value(self : Slice1Router, id : Int64, topic : T
 
 // These are the table names in the store's declared SELECTs. An evaluation served
 // by an in-memory memo retains its previous dependency until the subscription ends.
-fn Slice1Router::evaluate_read(self : Slice1Router, id : Int64, topic : Topic, read_value : Option[() -> CoreEvent] = None) -> (CoreEvent, Bool) {
+// A retained topic's read says what its value was made of too (`router_retained.pion`), as it was made.
+fn Slice1Router::evaluate_read(self : Slice1Router, id : Int64, topic : Topic, read_value : Option[() -> CoreEvent] = None) -> (CoreEvent, Bool, Option[String]) {
+  self.read_stamped(topic, fn() -> (CoreEvent, Bool) { self.evaluate_read_traced(id, topic, read_value) })
+}
+
+fn Slice1Router::evaluate_read_traced(self : Slice1Router, id : Int64, topic : Topic, read_value : Option[() -> CoreEvent]) -> (CoreEvent, Bool) {
   let read = [false]
   let value = self.db.with_read_trace(fn(q : String) -> Unit {
     if !read[0] {
@@ -671,7 +676,6 @@ fn Slice1Router::evaluate_read(self : Slice1Router, id : Int64, topic : Topic, r
       q.contains("FROM chat_tag ") || q.contains("JOIN chat_tag ") || q.contains("FROM chat_agent ")
     }
   }, fn() -> CoreEvent { match read_value { Some(read) => read(); None => self.evaluate_topic_value(id, topic) } })
-  self.note_retained_stamp(topic, value)
   (value, read[0])
 }
 
@@ -740,17 +744,14 @@ pub fn Slice1Router::refresh_sub(self : Slice1Router, id : Int64, read_value : O
   self.refresh_sub_read(sub, self.evaluate_read(id, sub.topic, read_value=read_value))
 }
 
-fn Slice1Router::refresh_sub_read(self : Slice1Router, sub : ActiveSub, read : (CoreEvent, Bool)) -> Option[CoreEvent] {
+fn Slice1Router::refresh_sub_read(self : Slice1Router, sub : ActiveSub, read : (CoreEvent, Bool, Option[String])) -> Option[CoreEvent] {
   let id = sub.id
-  let (value, reads_chats) = read
+  let (value, reads_chats, stamp) = read
   sub.reads_chats = sub.reads_chats || reads_chats
   sub.projected_at = self.db.write_generation()
   if topic_answers_retained(sub.topic) {
     // (what this read was made of, noted as it was made: whatever goes to it now is of that)
-    sub.retained_stamp = match value {
-      CoreEvent::Value(_, _, _) => self.retained.stamps.get(sub.topic_key)
-      _ => None
-    }
+    sub.retained_stamp = stamp
   }
   match value {
     CoreEvent::Value(_, next_val, bytes) => {
@@ -847,7 +848,7 @@ pub fn Slice1Router::refresh_topics_matching(
   timing : Option[RefreshTiming] = None,
   deferred_only : Bool = false,
 ) -> Array[(Topic, CoreEvent)] {
-  let projected : Map[String, (CoreEvent, Bool)] = Map::new()
+  let projected : Map[String, (CoreEvent, Bool, Option[String])] = Map::new()
   let out : Array[(Topic, CoreEvent)] = []
   for sid in self.sub_ids {
     let sub = match self.subs.get(sid) { Some(s) => s; None => continue }
@@ -916,8 +917,9 @@ pub fn Slice1Router::refresh_sub_force(self : Slice1Router, id : Int64) -> Optio
   self.note_sent(sub, None)
   sub.asked = None
   sub.unseen_change = false
-  let (value, reads_chats) = self.evaluate_read(id, sub.topic)
+  let (value, reads_chats, stamp) = self.evaluate_read(id, sub.topic)
   sub.reads_chats = sub.reads_chats || reads_chats
+  sub.retained_stamp = stamp
   match value {
     CoreEvent::Value(_, next_val, bytes) => {
       self.note_sent(sub, Some(next_val))

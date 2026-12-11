@@ -260,3 +260,110 @@ test "runtime: newChat entered again and again while readings, allowance and use
   // (all of them: none of what ticks is what the page was made of; at least half is what it is held to)
   rnc_must(at_once * 2 >= entered && at_once == entered, "answered at once " + at_once.to_string() + " of " + entered.to_string())
 }
+
+test "runtime: newChat asked again after a station took automatic assignment while none was kept is made as automatic assignment" {
+  // (none kept, none on the allowlist: the page starts on the first station, assigned by nobody)
+  let (h, sess, stations, shown) = rnc_setup()
+  rnc_must(!present::cj_true(shown, "autoStation") && rnc_text(shown, "kept") == "", "none kept, no automatic assignment: " + base_codec::json_stringify(shown))
+  // another station up takes automatic assignment while the page is away
+  rpi_push_overview(sess, stations[1], present::cj_with(rnc_overview(1, 0), "autoChats", base_codec::json_obj([("enabled", base_codec::json_bool(true))])))
+  rpi_flush(h, sess)
+  let (answered, made) = rnc_ask(h, sess, 3L)
+  let now = emitted_view(3L)
+  // (answered `autoStation: false`, the app makes the chat on the first station without asking where: refused there)
+  rnc_must(made && present::cj_true(now, "autoStation"), "made as automatic assignment (answered " + answered.to_string() + ", made " + made.to_string() + "): " + base_codec::json_stringify(now))
+}
+
+test "runtime: newChat asked again after a station was taken off the workspace is made without it, nothing of it kept" {
+  let (h, sess, _stations, shown) = rnc_setup()
+  let listed = fn(v : base_codec::Json) -> Array[String] {
+    let out : Array[String] = []
+    for s in present::cj_arr(v, "stations") { out.push(rnc_text(s, "id")) }
+    out
+  }
+  rnc_must(listed(shown).contains("st-2"), "the second station listed: " + base_codec::json_stringify(shown))
+  // the workspace read again without the second station (it was not the one picked)
+  let ws = match base_codec::json_parse(workspace_json(IT_WS1, ["st-1", "st-3", "st-4"])) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("a workspace")
+  }
+  match sync::parse_cloud_workspace_strict(ws, IT_WS1) {
+    Ok(parsed) => match sess.core.commit_cloud_workspace(parsed, req_seq=sess.core.membership.next_cloud_seq()) {
+      Ok(_) => ()
+      Err(e) => panic("commit: " + e)
+    }
+    Err(e) => panic("parse: " + e)
+  }
+  rpi_flush(h, sess)
+  rnc_must(sess.core.router.retained_count() == 0, "a station forgotten: nothing kept of its workspace (" + sess.core.router.retained_count().to_string() + ")")
+  let (answered, made) = rnc_ask(h, sess, 3L)
+  let now = emitted_view(3L)
+  rnc_must(made && !listed(now).contains("st-2"), "made without it (answered " + answered.to_string() + "): " + base_codec::json_stringify(now))
+}
+
+test "runtime: newChat asked again after the preset's name changed is made with it" {
+  let (h, sess, stations) = rpi_setup_four_stations()
+  let st1 = stations[0]
+  let records = fn(name : String, rev : Int) -> String {
+    "{\"records\":{\"p1\":{\"id\":\"p1\",\"owner\":\"u-lin\",\"rev\":" + rev.to_string() + ",\"updatedAt\":" + rev.to_string() + ",\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st-1\",\"name\":\"" + name + "\",\"instructions\":\"\",\"dirs\":[]}}}"
+  }
+  h.prefs.set(IT_WS1 + "\u{1}presetRecords", records("Daily", 1))
+  sess.core.choose.touched = true
+  rpi_flush(h, sess)
+  send(h, sess, "{\"id\":20,\"call\":\"newChat.pick\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"preset\":\"p1\",\"presetStation\":\"" + st1 + "\"}}")
+  rnc_must(emitted("\"id\":20,\"ok\"") == 1, "the preset picked: " + emitted_text())
+  rpi_flush(h, sess)
+  let show = fn(id : Int64) -> base_codec::Json {
+    pion_rt_test_emitted_clear()
+    send(h, sess, rnc_sub(id))
+    rpi_flush(h, sess)
+    let v = emitted_view(id)
+    send(h, sess, rnc_unsub(id))
+    rpi_flush(h, sess)
+    v
+  }
+  let first = show(2L)
+  rnc_must(rnc_text(first, "presetName") == "Daily", "the preset's name: " + base_codec::json_stringify(first))
+  // the preset renamed while the page is away
+  h.prefs.set(IT_WS1 + "\u{1}presetRecords", records("Weekly", 2))
+  sess.core.choose.touched = true
+  rpi_flush(h, sess)
+  let (answered, made) = rnc_ask(h, sess, 3L)
+  let renamed = emitted_view(3L)
+  rnc_must(made && rnc_text(renamed, "presetName") == "Weekly", "made with its name now (answered " + answered.to_string() + "): " + base_codec::json_stringify(renamed))
+  // (how a chat runs there is held to `pick.value` whole, `present::picked_value`, its context and accounts too; this
+  // fixture's models offer no context step to pick)
+}
+
+/// The statements a page asked again (`id`) asks in the message, answered of what was kept or made, by their kind.
+fn rnc_statements(h : Harness, sess : RuntimeSession, id : Int64) -> (Int64, String) {
+  let kinds : Map[String, Int] = Map::new()
+  let before = sess.core.db.statements
+  sess.core.db.with_read_trace(fn(q : String) -> Unit {
+    let at = q.index_of(" FROM ")
+    let end = if at >= 0 { at + 40 } else { 30 }
+    let k = q.slice(if at >= 0 { at + 6 } else { 0 }, if end < q.length() { end } else { q.length() })
+    kinds.set(k, kinds.get(k).unwrap_or(0) + 1)
+  }, fn() -> Unit { let _ = rnc_ask(h, sess, id) })
+  let said : Array[String] = []
+  for k in kinds.keys() { said.push(kinds.get(k).unwrap_or(0).to_string() + "x " + k) }
+  (sess.core.db.statements - before, said.join("; "))
+}
+
+test "runtime: newChat asked again answered of what was kept asks fewer statements than made" {
+  // made: the page asked first
+  let (h0, sess0, _stations0) = rpi_setup_four_stations()
+  let (made, made_kinds) = rnc_statements(h0, sess0, 2L)
+  // answered of what was kept, the same data: none kept, so the stations up are read for automatic assignment
+  let (h, sess, stations, shown) = rnc_setup()
+  rnc_must(sess.core.router.retained_count() == 1, "kept")
+  let (hit, hit_kinds) = rnc_statements(h, sess, 3L)
+  rnc_must(hit < made, "answered of what was kept: " + hit.to_string() + " statements [" + hit_kinds + "], made: " + made.to_string() + " [" + made_kinds + "]")
+  // a station kept: what it reads of the stations up is not read
+  send(h, sess, "{\"id\":19,\"call\":\"newChat.create\",\"params\":{\"station\":\"" + stations[0] + "\",\"key\":\"" + rnc_text(shown, "next") + "\"}}")
+  rpi_flush(h, sess)
+  send(h, sess, rnc_unsub(3L))
+  rpi_flush(h, sess)
+  let (hit_kept, hit_kept_kinds) = rnc_statements(h, sess, 5L)
+  rnc_must(hit_kept < hit, "a station kept: " + hit_kept.to_string() + " [" + hit_kept_kinds + "], none kept: " + hit.to_string())
+}
