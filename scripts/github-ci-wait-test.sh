@@ -405,9 +405,10 @@ refused() { # <name> <said> <script and arguments...>
   local what=$1 says=$2 code=0
   shift 2
   fresh
-  S=$S PATH="$T/count:$PATH" bash "$@" > "$T/out" 2>&1 || code=$?
-  [ "$code" = 2 ] || { cat "$T/out" >&2; fail "$what: exit $code, not 2"; }
+  S=$S PATH="$T/count:$PATH" bash "$@" > "$T/stdout" 2> "$T/out" || code=$?
+  [ "$code" = 2 ] || { cat "$T/stdout" "$T/out" >&2; fail "$what: exit $code, not 2"; }
   [ ! -s "$S/calls" ] || fail "$what: called gh $(wc -l < "$S/calls" | tr -d ' ') times: $(head -1 "$S/calls")"
+  [ ! -s "$T/stdout" ] || fail "$what: wrote stdout: $(head -1 "$T/stdout")"
   said "$what" "$says"
 }
 # shellcheck disable=SC2086 # (the error split into words, as the caller's $IDS was)
@@ -416,6 +417,21 @@ refused "run-wait: a good id, then an error's" "not a run id: API rate limit exc
   "$D/run-wait.sh" o/r 9 "${ERR#*\"message\": \"}"
 not_said "run-wait: an error's first 40 characters" "installation ID"
 refused "run-wait: a repository not owner/name" "not owner/name: o/r/x" "$D/run-wait.sh" o/r/x 9
+refused "run-wait: no arguments" "usage: run-wait.sh" "$D/run-wait.sh"
+refused "run-wait: empty repository" "not owner/name: " "$D/run-wait.sh" "" 9
+refused "run-wait: empty run id" "not a run id: " "$D/run-wait.sh" o/r ""
+refused "run-wait: dot-dot owner" "not owner/name: ../r" "$D/run-wait.sh" ../r 9
+refused "run-wait: dot owner" "not owner/name: ./r" "$D/run-wait.sh" ./r 9
+refused "run-wait: dot-dot repo" "not owner/name: o/.." "$D/run-wait.sh" o/.. 9
+refused "run-wait: dot repo" "not owner/name: o/." "$D/run-wait.sh" o/. 9
 refused "ci-wait: an error as the PR number" "not a PR number: {" "$D/ci-wait.sh" "{" o/r
 refused "ci-wait: a repository not owner/name" "not owner/name: o r" "$D/ci-wait.sh" 5 "o r"
+refused "ci-wait: no arguments" "usage: ci-wait.sh" "$D/ci-wait.sh"
+refused "ci-wait: empty PR number" "not a PR number: " "$D/ci-wait.sh" "" o/r
+refused "ci-wait: explicit empty repository" "not owner/name: " "$D/ci-wait.sh" 5 ""
+refused "ci-wait: extra argument" "usage: ci-wait.sh" "$D/ci-wait.sh" 5 o/r junk
+refused "ci-wait: dot-dot owner" "not owner/name: ../r" "$D/ci-wait.sh" 5 ../r
+refused "ci-wait: dot owner" "not owner/name: ./r" "$D/ci-wait.sh" 5 ./r
+refused "ci-wait: dot-dot repo" "not owner/name: o/.." "$D/ci-wait.sh" 5 o/..
+refused "ci-wait: dot repo" "not owner/name: o/." "$D/ci-wait.sh" 5 o/.
 echo "github-ci-wait-test: ok"

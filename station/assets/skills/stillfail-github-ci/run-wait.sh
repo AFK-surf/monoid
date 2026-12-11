@@ -13,7 +13,11 @@
 # often as GraphQL's quota falls.
 set -eu
 
-repo=${1:?usage: run-wait.sh <owner/name> <run id> [run id ...]}
+if [ "$#" -eq 0 ]; then
+  echo 'usage: run-wait.sh <owner/name> <run id> [run id ...]' >&2
+  exit 2
+fi
+repo=${1-}
 shift
 if [ "$#" -eq 0 ]; then
   echo 'at least one run id is needed' >&2
@@ -22,7 +26,12 @@ fi
 # Every argument is checked before GitHub is asked anything: `gh api` that fails writes its error to stdout, so
 # `ids=$(gh api …)` with the quota spent handed each word of the error here as a run id, and each was read by REST at
 # every look (from a spent quota, keeping it spent).
-[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "not owner/name: ${repo:0:40}" >&2; exit 2; }
+valid_repo() {
+  [[ "$1" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
+  case "${1%%/*}" in . | ..) return 1 ;; esac
+  case "${1#*/}" in . | ..) return 1 ;; esac
+}
+valid_repo "$repo" || { echo "not owner/name: ${repo:0:40}" >&2; exit 2; }
 for id in "$@"; do
   [[ "$id" =~ ^[0-9]+$ ]] || { echo "not a run id: ${id:0:40}" >&2; exit 2; }
 done
