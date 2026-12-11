@@ -8,12 +8,12 @@ import { startEnv } from "../ops/agent-env.ts";
 import type { SessionGitIdentity } from "../ops/git-identity.ts";
 
 /// The runtimes a station runs, in the order they are offered.
-export type RuntimeKind = "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro" | "fx";
-export const RUNTIME_KINDS: RuntimeKind[] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx"];
+export type RuntimeKind = "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro" | "fx" | "acp";
+export const RUNTIME_KINDS: RuntimeKind[] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp"];
 /// A runtime as stored or sent (a name of one of them), none for anything else.
 export const runtimeKind = (v: unknown): RuntimeKind | undefined => (RUNTIME_KINDS as unknown[]).includes(v) ? (v as RuntimeKind) : undefined;
 /// How a runtime is named to people.
-export const runtimeLabel = (r: RuntimeKind) => (r === "claude" ? "Claude Code" : r === "codex" ? "Codex" : r === "dsh" ? "DeepSeek Harness" : r === "grok" ? "Grok Build" : r === "cursor" ? "Cursor" : r === "hermes" ? "Hermes Agent" : r === "agy" ? "Antigravity CLI" : r === "pi" ? "Pi" : r === "copilot" ? "GitHub Copilot" : r === "kiro" ? "Kiro" : r === "fx" ? "fx" : "Devin");
+export const runtimeLabel = (r: RuntimeKind) => (r === "claude" ? "Claude Code" : r === "codex" ? "Codex" : r === "dsh" ? "DeepSeek Harness" : r === "grok" ? "Grok Build" : r === "cursor" ? "Cursor" : r === "hermes" ? "Hermes Agent" : r === "agy" ? "Antigravity CLI" : r === "pi" ? "Pi" : r === "copilot" ? "GitHub Copilot" : r === "kiro" ? "Kiro" : r === "fx" ? "fx" : r === "acp" ? "ACP" : "Devin");
 
 /// A runtime rejected the requested model during `open()` (for example `agy` offered a non-empty model catalog that omits
 /// the model, or `session/set_model` refused it with "Unknown model ID"). Carries `profileId` so `sessions_actors` can
@@ -67,6 +67,7 @@ export type RuntimeEvent =
 export type Profile = {
   id: string;
   runtime?: RuntimeKind;
+  acp?: { command: string; args: string[] };
   /// The profile's home (CLAUDE_CONFIG_DIR / CODEX_HOME / DSH_HOME; Grok Build's GROK_HOME is its grok/, Cursor's keeps cursor/, Devin's devin/, Pi's PI_CODING_AGENT_DIR pi/).
   home: string;
   /// Whatever else the profile's config says (env, access kind, machine…): read by the drivers as runtime/*.rs do.
@@ -110,6 +111,7 @@ export type OpenOptions = {
   route: string;
   /// An isolated, temporary text-only request. Drivers must explicitly support this without exposing their tools.
   textOnly?: boolean;
+  noLocalTools?: boolean;
   /// Aborted when the station gives up opening this session (timeout, stop, suspend, close: `node.cancelOpen`): a driver
   /// that opens again after a failure stops there, and starts no process after it.
   signal?: AbortSignal;
@@ -367,6 +369,7 @@ export const DRIVER_CAPABILITIES: Readonly<Record<RuntimeKind, DriverCapabilitie
   copilot: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
   kiro: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
   fx: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
+  acp: { outlived: false, signInExpired: false, setModel: false, openMeta: false, noticeFailure: false },
 };
 
 export function driverCapabilities(runtime: RuntimeKind): DriverCapabilities {

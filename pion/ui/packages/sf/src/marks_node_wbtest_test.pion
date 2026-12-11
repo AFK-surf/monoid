@@ -52,6 +52,7 @@ test "provider_maker maps GitHub Copilot to the github maker for both api-provid
   if !(provider_maker("kiro", "subscription", "") == "kiro") { panic("assert_eq failed at marks_node_wbtest.mbt:45") }
   // (fx on the Google AI Ultra plan: a subscription whose tile names fx, its own mark, never the plug)
   if !(provider_maker("fx", "subscription", "fx") == "fx") { panic("provider_maker(fx, subscription) is not fx") }
+  if !(provider_maker("acp", "env", "acp") == "acp") { panic("provider_maker(acp, env) is not acp") }
 }
 
 ///|

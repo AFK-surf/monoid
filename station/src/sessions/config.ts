@@ -54,6 +54,15 @@ export type Profile = RuntimeProfile & {
   contextDefault?: number;
 };
 
+export function profileNamed(profiles: Profile[], asked: string): Profile {
+  const id = profiles.find((p) => p.id === asked);
+  if (id !== undefined) return id;
+  const named = profiles.filter((p) => p.name.toLowerCase() === asked.toLowerCase());
+  if (named.length > 1) throw new Error(`Several profiles are named "${asked}": pass one of ${named.map((p) => p.id).join(", ")}`);
+  if (named.length === 0) throw new Error(`No profile "${asked}" on this station`);
+  return named[0]!;
+}
+
 export type ConnectMode = "multi-session" | "single-session";
 
 /// What a connect's bot is on: Slack, Feishu (src/feishu; Lark too), Comma (src/comma: Comma's Tasks), an IM server of
@@ -233,27 +242,30 @@ export function hubConfig(
     const closedCatalog =
       (p.access !== null && typeof p.access === "object" && p.access.kind === "subscription") ||
       (allRuntimes.length === 1 && allRuntimes[0] === "agy");
+    const isAcp = allRuntimes.includes("acp");
+    const keyOf = (m: string) => (isAcp ? m : modelKey(m));
+    const baseKeyOf = (m: string) => (isAcp ? m : baseModelKey(m));
     const isAgy = allRuntimes.includes("agy");
     const isDevin = allRuntimes.includes("devin");
     const allowedList = allowed(String(p.id));
     const offeredSource = closedCatalog && listed !== null && listed.length > 0 ? (allowedList ?? listed) : null;
-    const offered = offeredSource !== null ? new Set(offeredSource.map(baseModelKey)) : null;
+    const offered = offeredSource !== null ? new Set(offeredSource.map(baseKeyOf)) : null;
     const offeredAgyBases = isAgy && offeredSource !== null ? new Set(offeredSource.map((m) => baseModelKey(agyBaseModel(m).model))) : null;
     const isOffered = (m: string): boolean => {
       if (offered === null) return true;
-      if (offered.has(baseModelKey(m))) return true;
+      if (offered.has(baseKeyOf(m))) return true;
       if (offeredAgyBases !== null && offeredAgyBases.has(baseModelKey(agyBaseModel(m).model))) return true;
       return false;
     };
     const named = offered === null ? models : models.filter(isOffered);
     const allOffered = new Map<string, string>();
     for (const m of named) {
-      const k = modelKey(m);
+      const k = keyOf(m);
       if (m !== "" && !allOffered.has(k)) allOffered.set(k, m);
     }
     if (allRuntimes.length > 0) {
       for (const m of listed ?? []) {
-        const k = modelKey(m);
+        const k = keyOf(m);
         if (m !== "" && !allOffered.has(k)) allOffered.set(k, m);
       }
     }
@@ -262,22 +274,22 @@ export function hubConfig(
     const disableable = new Map<string, string>(allOffered);
     if (allRuntimes.length > 0) {
       for (const m of allowedList ?? []) {
-        const k = modelKey(m);
+        const k = keyOf(m);
         if (m !== "" && !disableable.has(k)) disableable.set(k, m);
       }
     }
     const disableableBases = new Set<string>();
     const disableableAgyBases = new Set<string>();
     for (const m of disableable.values()) {
-      disableableBases.add(baseModelKey(m));
+      disableableBases.add(baseKeyOf(m));
       if (isAgy) disableableAgyBases.add(baseModelKey(agyBaseModel(m).model));
     }
     const resolveDisabled = (m: string): string | null => {
       if (disableable.size === 0) return m;
-      const k = modelKey(m);
+      const k = keyOf(m);
       const exact = disableable.get(k);
       if (exact !== undefined) return exact;
-      if (k.includes("[") && disableableBases.has(baseModelKey(m))) return m;
+      if (!isAcp && k.includes("[") && disableableBases.has(baseModelKey(m))) return m;
       if (isDevin) {
         const split = splitDevinFusion(m);
         if (split !== null) {
@@ -300,13 +312,14 @@ export function hubConfig(
       if (m === "") continue;
       const resolved = resolveDisabled(m);
       if (resolved === null) continue;
-      const k = modelKey(resolved);
+      const k = isAcp ? resolved : modelKey(resolved);
       if (!disabledSeen.has(k)) {
         disabledSeen.add(k);
         disabledModels.push(resolved);
       }
     }
     const isDisabledEntry = (m: string): boolean => {
+      if (isAcp) return disabledSeen.has(m);
       const k = modelKey(m);
       if (disabledSeen.has(k)) return true;
       if (k.includes("[") && disabledSeen.has(baseModelKey(m))) return true;
@@ -396,6 +409,9 @@ export const allModelsDisabled = (profile: Profile): boolean =>
 export function modelDisabled(profile: Profile, model: string): boolean {
   const disabled = profile.disabledModels;
   if (!disabled || disabled.length === 0) return false;
+  if (profile.runtime === "acp" || (profile.runtimes.length === 1 && profile.runtimes[0] === "acp")) {
+    return disabled.some((d) => d === model);
+  }
   if (disabled.some((d) => sameModel(d, model))) return true;
   const k = modelKey(model);
   if (k.includes("[")) {
@@ -427,6 +443,9 @@ export function refusesModel(profile: Profile, model: string | null | undefined)
 /// openai/gpt-6-astra there).
 export function spelling(profile: Profile, model: string): string | null {
   if (modelDisabled(profile, model)) return null;
+  if (profile.runtime === "acp" || (profile.runtimes.length === 1 && profile.runtimes[0] === "acp")) {
+    return profile.models.find((m) => m === model) ?? null;
+  }
   const direct = profile.models.find((m) => m === model) ?? profile.models.find((m) => sameModel(m, model));
   if (direct !== undefined) return direct;
   if (profile.runtimes.includes("agy")) {
@@ -455,6 +474,7 @@ export const sameModel = (a: string, b: string): boolean => a === b || modelKey(
 /// including home (a null workspace denotes home).
 export const allowedIn = (profile: Profile, ws: string | null, home: string | null): boolean => {
   const at = ws ?? home;
+  if (profile.runtime === "acp" && at !== null && (home === null || at !== home)) return false;
   const share = profile.share as { borrowed?: unknown; workspaces?: unknown } | undefined;
   if (share?.borrowed === true) return at === null || !Array.isArray(share.workspaces) || share.workspaces.includes(at);
   return at === null || !(profile.withheld ?? []).includes(at);

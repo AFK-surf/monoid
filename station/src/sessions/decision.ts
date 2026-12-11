@@ -383,6 +383,7 @@ export const supportsDecision = (profile: Profile): boolean => connection(profil
 export function fingerprint(profile: Profile): string {
   const c = connection(profile);
   const value = [profile.id, accessKind(profile), profile.home, profile.named, profile.disabledModels ?? [], profile.model ?? null, c ? [c.base, c.key, c.provider] : null];
+  if (profile.runtime === "acp") value.push(JSON.stringify([profile.acp, profile.env]));
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 

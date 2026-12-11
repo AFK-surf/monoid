@@ -1124,7 +1124,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(SiteSigninPostFailed(id)) => signin_external_post_failed(w,db,owner,id)
               Some(Titled(done)) => keep_title(w,db,owner,remoting.events,done)
               Some(LoginRelayed(id,by)) => { remoting.logins.mark_relayed(id,by); remoting.logins_said() }
-              Some(ProfileCreated(id,ask,reserved)) => { let live = if reserved { profiles.pending_overviews.finish_reserved(ask.token()) } else { true }; if id != "" { profiles.pending_overviews.answer_or_detach(ask, WithField("id", id), overview_for(Some(ask.viewer)), live); profiles.after_machine_made(w,id); publish() } }
+              Some(ProfileCreated(id,ask,reserved,initial_check)) => {
+                let live = if reserved { profiles.pending_overviews.finish_reserved(ask.token()) } else { true }
+                if id != "" {
+                  match base_codec::json_parse(initial_check) { Ok(check) => { let _ = keep_profile_check_at(db,id,check,clock_now_ms(w)) }; Err(_) => () }
+                  profiles.pending_overviews.answer_or_detach(ask, WithField("id", id), overview_for(Some(ask.viewer)), live)
+                  if initial_check == "" { profiles.after_machine_made(w,id) }
+                  publish()
+                }
+              }
               Some(HandoffOpen(raw,back)) => {
                 let _ = back.send(handoff_open(w,db,owner,remoting.events,raw))
                 publish()

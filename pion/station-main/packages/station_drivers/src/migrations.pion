@@ -104,6 +104,7 @@ fn migration_notes() -> Array[(Int, String)] {
     (209, "secret_use may answer Granted at once, with no card, when the item's owner approved it for all the chats they start on this station: use the grant as any other."),
     (210, "In Claude Code sessions, station-managed and cross-station third-party MCP servers (and per-session MCP servers) are now mounted separately as sf-<server> (mcp__sf-<server>__…), while stillfail (mcp__stillfail__…) exposes only native station tools. On a resumed session's first turn after upgrade, any removal notice for third-party tools under stillfail reflects this move—the native stillfail tools remain available and the moved tools are under sf-<server>."),
     (211, "secret_list marks an item mine: true where this chat's request for it would be offered the card's choice for all the person's chats on this station (the chats their agents open included): before handing work that needs it to chats you open (chat_create), ask them to choose it, so those chats get it with no card; one who approved for one chat alone is not asked again for the wider choice."),
+    (212, "chat_create and chat_configure accept profile (an ID or unique name); choose a local profile when several custom ACP harnesses are available."),
   ]
 }
 
