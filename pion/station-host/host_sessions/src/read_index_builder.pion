@@ -58,6 +58,7 @@ pub struct ReadIndexBuilder {
   fg_writes : AtomicInt
   bg_busy : AtomicInt
   woken : AtomicInt
+  started : AtomicInt
   wake : Channel[Bool]
   stop : host_runtime::CancelToken
   parent_stop : host_runtime::CancelToken
@@ -177,6 +178,7 @@ pub fn ReadIndexBuilder::new(
     fg_writes: AtomicInt::new(0),
     bg_busy: AtomicInt::new(0),
     woken: AtomicInt::new(0),
+    started: AtomicInt::new(0),
     wake: Channel::new(1),
     stop: host_runtime::CancelToken::new(),
     parent_stop: parent_stop,
@@ -266,6 +268,7 @@ pub fn ReadIndexBuilder::start_with_gate(
   handover_open : Bool,
 ) -> ReadIndexBuilder {
   let b = ReadIndexBuilder::new(db_path, parent_stop, handover_open=handover_open)
+  b.started.store(1)
   b.activate()
   spawn(owners, fn() -> Unit { b.run(w) })
   b
