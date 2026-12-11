@@ -349,8 +349,12 @@ const mode = (() => { try { return readFileSync(${JSON.stringify(join(ctl, "kiro
 appendFileSync(${JSON.stringify(join(ctl, "kiro.runs"))}, process.argv.slice(2).join(" ") + "\\n");
 if (process.env.KIRO_DATA_DIR.includes("/k-slow/")) await new Promise((r) => setTimeout(r, 40_000));
 if (mode === "rotate") {
-  const db = new DatabaseSync(join(process.env.KIRO_DATA_DIR, "data.sqlite3"));
+  // (renewed under its lock as kiro-cli does: the station runs it beside itself, a check's and a quota's renewal of one
+  // login at once, and two writers each giving up on the other's lock left the login unrenewed)
+  const db = new DatabaseSync(join(process.env.KIRO_DATA_DIR, "data.sqlite3"), { timeout: 30_000 });
+  db.exec("BEGIN IMMEDIATE");
   db.prepare("UPDATE auth_kv SET value = ? WHERE key = 'kirocli:social:token'").run(JSON.stringify({ access_token: "tok-refreshed", expires_at: "2099-01-01T00:00:00Z", profile_arn: "arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK" }));
+  db.exec("COMMIT");
   db.close();
 }
 process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
@@ -430,7 +434,8 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
   const kiroDb = (id: string) => join(homeOf(id), "kiro", "data", "kiro-cli", "data.sqlite3");
   const makeKiroDb = (id: string, token: string, expiresAt: string, withKv = true) => {
     mkdirSync(join(kiroDb(id), ".."), { recursive: true });
-    const db = new DatabaseSync(kiroDb(id));
+    // (waits its turn behind a renewal the station still runs of it, as the stand-in's renewals do)
+    const db = new DatabaseSync(kiroDb(id), { timeout: 30_000 });
     db.exec("CREATE TABLE IF NOT EXISTS auth_kv (key TEXT PRIMARY KEY, value TEXT); CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value BLOB); DELETE FROM auth_kv;");
     const arn = "arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK";
     if (withKv) db.prepare("INSERT OR REPLACE INTO auth_kv (key, value) VALUES (?, ?)").run("kirocli:social:token", JSON.stringify({ access_token: token, expires_at: expiresAt, profile_arn: arn }));
