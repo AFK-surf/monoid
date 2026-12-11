@@ -441,13 +441,10 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     io_println(w, "PASS: platform_places_perms_e2e")
     return 0
   }
-  if args.length() >= 2 && args[1] == "--read-lane" {
-    if let Err(e) = test_member_read_lane_e2e(w, base) { return fail(w, e) }
-    io_println(w, "PASS: member_read_lane_e2e")
-    if let Err(e) = test_member_read_lane_acceptance(w, base) { return fail(w, e) }
-    io_println(w, "PASS: member_read_lane_acceptance")
-    if let Err(e) = test_member_read_lane_equivalence(w, base) { return fail(w, e) }
-    io_println(w, "PASS: member_read_lane_equivalence")
+  if args.length() >= 2 && (args[1] == "--read-lane" || args[1] == "--read-lane-only") {
+    if let Err(e) = run_e2e_step(w, "member_read_lane_e2e", test_member_read_lane_e2e(w, base)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "member_read_lane_acceptance", test_member_read_lane_acceptance(w, base)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "member_read_lane_equivalence", test_member_read_lane_equivalence(w, base)) { return fail(w, e) }
     return 0
   }
   if args.length() >= 2 && args[1] == "--agy-version-probe" {
@@ -707,10 +704,10 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   if let Err(e) = run_e2e_step(w, "wave11_signin_slack_external_http_e2e", test_wave11_signin_slack_external_http_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "colab_closed_key_e2e", test_colab_closed_key_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "connect_fence_foreground_and_coalesce_e2e", test_connect_fence_foreground_and_coalesce_e2e(w, base)) { return fail(w, e) }
+  if core_only { return 0 }
   if let Err(e) = run_e2e_step(w, "member_read_lane_e2e", test_member_read_lane_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "member_read_lane_acceptance", test_member_read_lane_acceptance(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "member_read_lane_equivalence", test_member_read_lane_equivalence(w, base)) { return fail(w, e) }
-  if core_only { return 0 }
   if let Err(e) = run_e2e_step(w, "linux_desktop_media_e2e_all", test_linux_desktop_media_e2e_all(w, base)) { return fail(w, e) }
   run_tail_e2e_suite(w, base)
 }

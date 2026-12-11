@@ -199,15 +199,19 @@ pub fn answer_read_at_with_cancel(
   if op == "usage" || op == "outflowUsage" { load_catalog_into_reader_state(reader.state, data) }
   let mut got : Result[reader_data::ReadResult, readops_core::ReadError] = Err(readops_core::ReadError::App("not read"))
   let mut signals = readops_core::ReadSignals::new()
+  if host_runtime::cancelled(cancel) {
+    return generic(503, "read cancelled")
+  }
   let path = conn.file()
   if READ_INDEXES_MADE.load() == 0 {
     match active_read_index_builder_for(path) {
-      Some(b) => match b.prepare_read_indexes(cancel) {
+      Some(b) if b.started.load() != 0 => match b.prepare_read_indexes(cancel) {
         Ok(_) => ()
         Err(e) if e == "read cancelled" => return generic(503, "read cancelled")
+        Err(e) if e == "station stopping" => return said(503, e)
         Err(e) => return said(500, e)
       }
-      None => ()
+      _ => ()
     }
   }
   // (a step this read takes itself, bounded by `bring` where given)
