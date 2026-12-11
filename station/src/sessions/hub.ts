@@ -3486,11 +3486,17 @@ export class Hub {
   /// uncapped account before throwing `AccountCapError`.
   private async acquireRunOn(key: string, holding = false, across = false, forceCap = false): Promise<RunOn> {
     const coord = this.slotCoordinator;
+    // Started past the cap as a person asked: on that profile the cap never queues it again (`Store.capAdmitted`), its
+    // later turns and a process opened again after it went idle alike.
+    const admit = (profile: RunOn) => {
+      if (forceCap && !billedPerUse(profile) && this.accounts.accountMaxSessions(profile.id) !== undefined) this.store.admitOverCap(key, profile.id);
+    };
     if (!coord) {
       const profile = this.accounts.runOn(key, holding, false, across, forceCap);
       if (!billedPerUse(profile) && this.accounts.accountMaxSessions(profile.id) !== undefined) {
         this.inFlightClaims.set(key, profile.id);
       }
+      admit(profile);
       return profile;
     }
     const initialRow = this.store.getSession(key);
@@ -3527,9 +3533,10 @@ export class Hub {
           this.activeMoved(prev, this.effectiveProfile(key));
         }
         this.finishRunOnNotice(key, initialRow, profile);
+        admit(profile);
         return profile;
       }
-      const force = forceCap || holding || initialRow.profilePinned;
+      const force = forceCap || holding || initialRow.profilePinned || this.store.capAdmitted(key) === profile.id;
       this.inFlightClaims.set(key, profile.id);
       let claimed: SlotClaimResult;
       try {
@@ -3541,6 +3548,7 @@ export class Hub {
       }
       if (claimed.ok) {
         this.finishRunOnNotice(key, initialRow, profile);
+        admit(profile);
         return profile;
       }
       this.dropInFlight(key);

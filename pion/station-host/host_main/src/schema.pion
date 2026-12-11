@@ -238,6 +238,9 @@ fn open_schema_db(path : String, now_ms : Int64) -> Result[Option[String], Strin
     // (the chats cut off by a restart a person let be (station_store core_ddl, host_sessions `dismiss_interrupted`): on a
     // store from before it)
     let _ = db.exec("CREATE TABLE IF NOT EXISTS cut_off_let_be (session TEXT PRIMARY KEY, turn TEXT NOT NULL, at INTEGER NOT NULL)")
+    // (the chats a person started past their account's concurrency cap (station_store core_ddl, host_sessions
+    // `cap_admitted`): on a store from before it)
+    let _ = db.exec("CREATE TABLE IF NOT EXISTS cap_admitted (session TEXT PRIMARY KEY, profile TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID")
     let _ = host_sessions::install_site_signin_save_index(db)
     if fresh_schema {
       // Fresh empty DB: initialize session_count_meta (complete=1 when sessions is empty) before any background writers start.

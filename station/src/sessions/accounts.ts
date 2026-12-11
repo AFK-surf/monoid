@@ -651,7 +651,10 @@ export class Accounts {
     const active = this.activeMap(key);
     const activeOf = (p: Profile) => active.get(this.accountKey(p.id)) ?? 0;
     const capOf = (p: Profile) => (billedPerUse(p) ? undefined : this.accountMaxSessions(p.id));
-    const capped = (p: Profile) => !billedPerUse(p) && (excludeCapped?.has(p.id) === true || isSessionCapped(p, capOf(p), activeOf(p)));
+    // The profile a person started it on past the cap (a retry or a reply to it queued, hub.ts `acquireRunOn`): on it the
+    // cap never queues it again, nor does a turn's move off it count it there.
+    const admitted = store.capAdmitted(key);
+    const capped = (p: Profile) => !billedPerUse(p) && p.id !== admitted && (excludeCapped?.has(p.id) === true || isSessionCapped(p, capOf(p), activeOf(p)));
     // Of the windows that weigh on its model alone (an Antigravity account's Claude / GPT ones do not on Gemini).
     const crowded = (p: Profile) => urgency(this.healthFor(p.id, row.model).quota, now).crowded;
     const overage = (p: Profile) => !withinWindows(this.healthFor(p.id, row.model).quota, now);
