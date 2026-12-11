@@ -303,7 +303,8 @@ test "a workspace's record is read and parsed once, for every chat's page, till 
   let at = s.ran.length()
   let parsed_before = core.station_searches.workspace_parses
   let renamed = co_chat(core, 7)
-  co_must(co_ran(s, at, store::sql_workspace_one()) == 1 && core.station_searches.workspace_parses == parsed_before + 1L, "read and parsed again once written")
+  // (`store::upsert_workspace` writes through `db.row_caches`, so the re-read hits memory with 0 SQL while still re-parsing.)
+  co_must(co_ran(s, at, store::sql_workspace_one()) == 0 && core.station_searches.workspace_parses == parsed_before + 1L, "parsed again via write-through row cache once written")
   let mut tokyo = 0
   match base_codec::json_get(renamed, "opened") {
     Some(base_codec::Json::Arr(xs)) => {
@@ -327,8 +328,8 @@ test "the workspace record is read once and again only once it is written, withi
     let both = co_ran(s, from, store::sql_workspace_one())
     co_must(both <= 1, "read once at most for both: " + both.to_string())
     let _ = store::upsert_workspace(core.db, CO_WS, co_workspace().replace("\"role\":\"owner\"", "\"role\":\"viewer\""), confirmed=Some(2000L))
-    co_must(role() == Some("viewer"), "a write of the table within it reads it again")
-    co_must(co_ran(s, from, store::sql_workspace_one()) == both + 1, "once more for that write")
+    co_must(role() == Some("viewer"), "a write of the table within it updates the cached record")
+    co_must(co_ran(s, from, store::sql_workspace_one()) == both, "write-through row cache serves the updated record with 0 extra SQL")
   })
   let at = s.ran.length()
   co_must(role() == Some("viewer") && role() == Some("viewer"), "outside a page being made")

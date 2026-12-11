@@ -790,7 +790,10 @@ test "runtime: pick lazy borrow scan, cross-call borrow/usual SQL cache, and inv
   let after_st4_on = emitted_view(303L, previous=after_all_off)
   rpi_must(present::cj_bool(after_st4_on, "otherStations") == Some(false), "re-enabling sharing on st-4 invalidates cache and restores otherStations")
 
-  // 4) Writing choice:usual:* bumps workspace_pref table_generation and invalidates usual_cache immediately.
+  // 4) Writing choice:usual:* bumps workspace_pref table_generation, invalidating usual_cache immediately,
+  // while db.row_caches write-through serves the new effort="low" value with 0 SQL.
+  let usual_key = IT_WS1 + "\u{1}claude-opus-5-5"
+  let usual_gen_before = sess.core.choose.usual_cache_gen
   let _ = store::put_workspace_pref(
     sess.core.db,
     IT_WS1,
@@ -804,7 +807,24 @@ test "runtime: pick lazy borrow scan, cross-call borrow/usual SQL cache, and inv
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":304,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
   rpi_flush(h, sess)
-  rpi_must(usual_reads.length() >= 1, "workspace_pref write invalidates usual_cache")
+  let cached_usual_effort = match sess.core.choose.usual_cache.get(usual_key) {
+    Some(Some(j)) => present::cj_string(j, "effort")
+    _ => None
+  }
+  rpi_must(
+    sess.core.choose.usual_cache_gen > usual_gen_before && cached_usual_effort == Some("low"),
+    "workspace_pref write invalidates usual_cache and repopulates effort=low (gen " + usual_gen_before.to_string() + "->" + sess.core.choose.usual_cache_gen.to_string() + " effort=" + cached_usual_effort.unwrap_or("") + ")",
+  )
+  rpi_must(usual_reads.length() == 0, "workspace_pref write-through serves invalidated usual_cache with 0 SQL (got " + usual_reads.length().to_string() + ")")
+  // Clearing db.row_caches + usual_cache forces a real SQLite read on next open.
+  sess.core.db.invalidate_caches()
+  sess.core.choose.usual_cache.clear()
+  send(h, sess, "{\"id\":304,\"unsubscribe\":true}")
+  h.rt.advance(100)
+  let _ = drain_and_emit(sess)
+  send(h, sess, "{\"id\":3040,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
+  rpi_flush(h, sess)
+  rpi_must(usual_reads.length() >= 1, "cold read after db.invalidate_caches queries SQLite (got " + usual_reads.length().to_string() + ")")
   tracing[0] = false
 
   // 5) Unreadable station_fit == 0 on sole lender st-4 suppresses borrowing.

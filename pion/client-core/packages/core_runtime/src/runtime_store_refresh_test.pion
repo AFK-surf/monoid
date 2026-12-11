@@ -185,12 +185,20 @@ test "runtime store: joinable follows the owner it reads across discovery, reass
 
   pion_rt_test_emitted_clear()
   b_docs.set("me", me_json("u-b", [IT_WS1]))
+  match sess.pool.slot("u-b") {
+    Some(s) => s.db.invalidate_caches()
+    None => ()
+  }
   refresh_test_cloud_me(h, sess, me)
   send(h, sess, "{\"id\":232,\"call\":\"prefs.get\"}")
   runtime_integration_must(emitted("\"id\":230,\"delta\"") == 0, "ownership of the current workspace does not change available rigs")
 
   pion_rt_test_emitted_clear()
   b_docs.set("me", me_json("u-b", [IT_WS1, IT_WS2]))
+  match sess.pool.slot("u-b") {
+    Some(s) => s.db.invalidate_caches()
+    None => ()
+  }
   sess.core.set_device_choice(base_codec::json_obj([
     ("workspaceOwners", base_codec::json_obj([(IT_WS1, base_codec::json_str("u-b")), (IT_WS2, base_codec::json_str("u-a"))])),
   ]))
@@ -200,6 +208,10 @@ test "runtime store: joinable follows the owner it reads across discovery, reass
 
   pion_rt_test_emitted_clear()
   b_docs.set("me", me_json("u-b", [IT_WS1]))
+  match sess.pool.slot("u-b") {
+    Some(s) => s.db.invalidate_caches()
+    None => ()
+  }
   refresh_test_cloud_me(h, sess, me_json("u-a", [IT_WS1]))
   send(h, sess, "{\"id\":234,\"call\":\"prefs.get\"}")
   runtime_integration_must(emitted("\"id\":230,\"delta\"") == 1, "removing the owned workspace clears its rig once")
