@@ -73,10 +73,16 @@ export type OpenTabOptions = {
   workspace?: string | null;
 };
 
+/// The pages on this machine's loopback: where a sign-in's page comes back to its command.
+const LOOPBACK_PAGES = ["localhost", "127.0.0.1", "[::1]"].map((host) => ({ urlPattern: `http://${host}:*`, resourceType: "Document" }));
+
 type LoginTab = {
   ctx: string;
   stateFile: () => string | null;
   ending: Promise<void> | null;
+  /// The DevTools session its requests to this machine are heard on (`#watchAsked`), and the last address asked there.
+  session?: string;
+  asked?: string;
   saving: Promise<void>;
 };
 
@@ -304,13 +310,15 @@ export class StationBrowser implements ScreenBrowser {
       const created = await up.cdp.send("Target.createTarget", { url, browserContextId, ...BEHIND });
       targetId = typeof created?.targetId === "string" ? created.targetId : "";
       if (targetId === "") throw new Error("Chrome opened no tab.");
-      up.loginTabs.set(targetId, {
+      const tab: LoginTab = {
         ctx: browserContextId,
         stateFile: options.stateFile,
         ending: null,
         saving: Promise.resolve(),
-      });
+      };
+      up.loginTabs.set(targetId, tab);
       await up.tabs.arrived(targetId);
+      await this.#watchAsked(up, tab, targetId);
       return targetId;
     } catch (e) {
       if (targetId !== "") up.loginTabs.delete(targetId);
@@ -318,6 +326,18 @@ export class StationBrowser implements ScreenBrowser {
       up.keys.forget(browserContextId);
       await up.cdp.send("Target.disposeBrowserContext", { browserContextId }).catch(() => {});
       throw e;
+    }
+  }
+
+  /// Each page of this machine the tab asks for held until its address is noted: a sign-in's command may exit as soon
+  /// as it has answered, before the tab is heard to have moved there.
+  async #watchAsked(up: Up, tab: LoginTab, targetId: string) {
+    try {
+      const { sessionId } = await up.cdp.send("Target.attachToTarget", { targetId, flatten: true });
+      tab.session = sessionId;
+      await up.cdp.send("Fetch.enable", { patterns: LOOPBACK_PAGES }, sessionId);
+    } catch (e) {
+      log.warn("browser", "a sign-in tab's callback is not watched", { error: (e as Error).message });
     }
   }
 
@@ -359,6 +379,11 @@ export class StationBrowser implements ScreenBrowser {
   /// Where tab `targetId` is now, or null where it is not there.
   tabUrl(targetId: string): string | null {
     return this.#up?.tabs.urlOf(targetId) ?? null;
+  }
+
+  /// The last page of this machine sign-in tab `targetId` asked for, answered or not.
+  askedUrl(targetId: string): string | null {
+    return this.#up?.loginTabs.get(targetId)?.asked ?? null;
   }
 
   /// Whether tab `targetId` is there.
@@ -626,7 +651,15 @@ export class StationBrowser implements ScreenBrowser {
   }
 
   #heardLogin(up: Up | null, e: CdpEvent) {
-    if (up === null || e.sessionId !== undefined) return;
+    if (up === null) return;
+    if (e.sessionId !== undefined) {
+      if (e.method !== "Fetch.requestPaused") return;
+      const tab = [...up.loginTabs.values()].find((t) => t.session === e.sessionId);
+      if (tab === undefined) return;
+      tab.asked = e.params?.request?.url;
+      void up.cdp.send("Fetch.continueRequest", { requestId: e.params?.requestId }, e.sessionId).catch(() => {});
+      return;
+    }
     if (e.method === "Target.targetInfoChanged") {
       const targetId = e.params?.targetInfo?.targetId;
       const tab = typeof targetId === "string" ? up.loginTabs.get(targetId) : undefined;
