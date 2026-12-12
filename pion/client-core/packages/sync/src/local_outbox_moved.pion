@@ -313,8 +313,29 @@ fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station
   true
 }
 
+/// A refusal during handover waits for the person to retry. The chat may already have moved, even
+/// back to the source, so look up the message now held on this lane.
+fn LocalOutbox::keep_moving_refusal(self : LocalOutbox, rt : effect::Runtime, st : String, th : Int, client_key : String, reply : HttpReply, send : Option[Int]) -> Bool {
+  if reply.status != 409 { return false }
+  match station_error_code(reply.body) {
+    Some(code) if j_str(code, "key") == "station.refused.chat.moving" => ()
+    _ => return false
+  }
+  if let Some(slot) = self.message_slot(st, th, client_key) {
+    let m = slot.value
+    if m.state == "sending" && m.seq.is_none() {
+      match self.send_reports { Some(r) => r.send_failed(send, rt.now()); None => () }
+      self.keep_refused_send(rt, m, reply.status, reply.body)
+      return true
+    }
+  }
+  // Already settled or discarded. Let the next message go.
+  self.pump_thread(rt, st, th)
+  true
+}
+
 /// Only the same POST still holding the destination may answer for it.
-/// Acknowledged there on success, otherwise tried again there unless interrupted.
+/// Keep a refusal during handover for manual retry. Retry other failures there unless interrupted.
 fn LocalOutbox::answer_moved_send(self : LocalOutbox, rt : effect::Runtime, delivery : OutboxDelivery, send : Option[Int], ex : effect::Exit[HttpReply]) -> Unit {
   let st = delivery.station
   let th = delivery.thread
@@ -345,6 +366,9 @@ fn LocalOutbox::answer_moved_send(self : LocalOutbox, rt : effect::Runtime, deli
         }
         _ => ()
       }
+    }
+    effect::Exit::Succeeded(reply) => {
+      if self.keep_moving_refusal(rt, st, th, client_key, reply, send) { return }
     }
     _ => ()
   }
