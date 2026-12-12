@@ -350,6 +350,7 @@ fn layout_slider_row(parent : view::View, name_key : String, label_w : () -> Dou
     |> ignore
     row.box(fn(v) {
       style_node(v, fn() { desk_slider_value_box() }, loc="src/controls/reader_layout_node.pion@ui")
+      v.width(.By(fn() { Some(ui::Space::S12.px() * v.words_scale()) }), loc="src/controls/reader_layout_node.pion@ui") |> ignore
       words_node(v, fn() { shown(now()) }, fn() { desk_slider_value.then(ui::text_style(color=.Data(p().ink))) }, loc="src/controls/reader_layout_node.pion@ui") |> ignore
     }, loc="src/controls/reader_layout_node.pion@ui")
     |> ignore
