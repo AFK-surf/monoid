@@ -439,12 +439,12 @@ test "one key said by a waiting chat's message and by a thread's: dropping or mo
     core.attach_station_transport(ch_st("st2"), ChStation::new().transport())
     let (session, sent) = if mode == 0 {
       let pending = sp_pending(core, st, 1)
-      let made = ch_ok(core, 2, "chat.send", b6b_params(st, fields=",\"session\":\"" + pending + "\",\"text\":\"private words\",\"idem\":\"dup\""))
+      let made = ch_ok(core, 2, "chat.send", b6b_params(st, fields=",\"session\":\"" + pending + "\",\"text\":\"private words\""))
       let _ = rt.run_ready()
       (pending, j_str(made, "id"))
     } else {
       core.set_online(false)
-      let made = ch_ok(core, 2, "chat.send", b6b_params(st, fields=",\"session\":\"uncached\",\"text\":\"private words\",\"idem\":\"dup\""))
+      let made = ch_ok(core, 2, "chat.send", b6b_params(st, fields=",\"session\":\"uncached\",\"text\":\"private words\""))
       let _ = rt.run_ready()
       core.set_online(true)
       let _ = rt.run_ready()
@@ -452,12 +452,28 @@ test "one key said by a waiting chat's message and by a thread's: dropping or mo
     }
     let wait_id = core.client_reports.send_seq
     let (waiting, _) = sp_latest_send(core)
+    // (a message to a chat by its session alone is keyed by the core (`chatSendTo`): its own key, read off its send)
+    let key = match core.client_reports.sends.get(wait_id) {
+      Some(t) => t.key
+      None => {
+        ch_must(false, "the waiting one's send is out")
+        ""
+      }
+    }
+    ch_must(key.length() > 0, "the waiting one's send has a key")
     // (then thread 8, the same key)
-    sp_send_keyed(core, st, 3, 8, "session-b", "dup")
+    sp_send_keyed(core, st, 3, 8, "session-b", key)
     let other_id = core.client_reports.send_seq
     let (other, _) = sp_latest_send(core)
     ch_must(other_id != wait_id && other != waiting && station.count("POST", "/threads/8/messages") == 1, "thread 8's is out")
-    let _ = sp_out(core, wait_id, "the waiting one")
+    match (core.client_reports.sends.get(wait_id), core.client_reports.sends.get(other_id)) {
+      (Some(w), Some(o)) => {
+        ch_must(!w.span.ended && !o.span.ended, "both still out, mode " + mode.to_string())
+        ch_must(w.station == st && o.station == st && w.session == Some(session) && o.session == Some("session-b") && w.thread.is_none() && o.thread == Some(8), "two chats of one station, mode " + mode.to_string())
+        ch_must(w.key == o.key && o.key.length() > 0, "one key, said by both, mode " + mode.to_string())
+      }
+      _ => ch_must(false, "both sends out, mode " + mode.to_string())
+    }
     if mode < 2 {
       let _ = ch_ok(core, 4, "chat.discard", b6b_params(st, fields=",\"session\":\"" + session + "\",\"id\":\"" + sent + "\""))
       let _ = rt.run_ready()
@@ -492,4 +508,64 @@ test "one key said by a waiting chat's message and by a thread's: dropping or mo
     let _ = sp_child_of(spans, sp_parent(station, "POST", "/threads/8/messages"), sp_sends_by_trace(spans, other))
     core.stop()
   }
+}
+
+test "a message queued behind one a 409 moved takes its own send along, its POST where the chat went is its own send's" {
+  let rt = effect::Runtime::new()
+  let source = ChStation::new()
+  let core = sp_core(rt, source)
+  let target = ChStation::new()
+  let from = ch_st("st1")
+  let to = ch_st("st2")
+  core.attach_station_transport(to, target.transport())
+  // (thread 7: one out, the next queued behind it with a key of its own; no event says the chat moved)
+  sp_send_keyed(core, from, 1, 7, "moved-session", "first-7")
+  let (first, _) = sp_latest_send(core)
+  let queued_began = rt.now()
+  sp_send_keyed(core, from, 2, 7, "moved-session", "queued-7")
+  let queued_id = core.client_reports.send_seq
+  let (queued, queued_span) = sp_latest_send(core)
+  ch_must(source.count("POST", "/threads/7/messages") == 1 && sp_trace_of(sp_parent(source, "POST", "/threads/7/messages")) == first, "the first is out, its own send's")
+  rt.advance(10)
+  source.answer("POST", "/threads/7/messages", 409, "{\"error\":\"moved\",\"moved\":" + b6b_moved_row("moved-session", "st2", 7, 42) + "}")
+  let _ = rt.run_ready()
+  ch_must(target.count("POST", "/threads/42/messages") == 1, "the first goes again where the chat went")
+  match core.client_reports.sends.get(queued_id) {
+    Some(t) => ch_must(!t.span.ended && t.station == to && t.thread == Some(42) && t.ack.is_none(), "the queued one's send went with the chat: " + t.station + " " + t.thread.unwrap_or(-1).to_string())
+    None => ch_must(false, "the queued one's send ended")
+  }
+  let again = sp_parent(target, "POST", "/threads/42/messages")
+  ch_must(sp_trace_of(again) != queued, "the first's POST there is not the queued one's send's")
+  rt.advance(10)
+  target.answer("POST", "/threads/42/messages", 200, "{\"n\":4}")
+  let _ = rt.run_ready()
+  ch_must(target.count("POST", "/threads/42/messages") == 2, "the queued one goes after the first's answer")
+  ch_must(sp_out(core, queued_id, "the queued one").is_none(), "the first's answer acknowledges nothing of it")
+  let mine = sp_parent(target, "POST", "/threads/42/messages", nth=1)
+  ch_must(sp_trace_of(mine) != first, "not the first's send")
+  ch_must(sp_trace_of(mine) == queued && sp_span_of(mine) != queued_span, "the queued one's POST where the chat went is its own send's child: " + mine)
+  rt.advance(20)
+  target.answer("POST", "/threads/42/messages", 200, "{\"n\":5}")
+  let _ = rt.run_ready()
+  ch_must(sp_out(core, queued_id, "the queued one, answered") == Some(rt.now() - queued_began), "its own ack, from its own answer")
+  send_trace_live(core, to, "moved-session")
+  let spans = core.take_client_spans()
+  sp_private(spans)
+  let mut firsts = 0
+  let mut lives = 0
+  for span in sp_named(spans, "chat.send.e2e") {
+    let attrs = span_attrs(span)
+    if j_str(span, "traceId") == first {
+      firsts += 1
+      ch_must(j_str(attrs, "stillfail.outcome") == "superseded", "the first is superseded by the queued one: " + base_codec::json_stringify(attrs))
+    } else {
+      ch_must(j_str(span, "traceId") == queued, "no other send: " + base_codec::json_stringify(span))
+      lives += 1
+      ch_must(j_str(attrs, "stillfail.outcome") == "live" && j_str(attrs, "stillfail.station") == "st2" && present::hw_num(attrs, "stillfail.ack_ms").is_some(), "the queued one ends live at st2, acknowledged: " + base_codec::json_stringify(attrs))
+    }
+  }
+  ch_must(firsts == 1 && lives == 1, "the first said once, superseded; the queued one once, live")
+  let post = sp_child_of(spans, mine, sp_sends_by_trace(spans, queued))
+  ch_must(j_str(span_attrs(post), "stillfail.station") == "st2" && j_str(post, "parentSpanId") == queued_span, "its POST span is under its own send, at st2")
+  core.stop()
 }
