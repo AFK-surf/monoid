@@ -802,12 +802,12 @@ test "R4 regressions: live A->B tail no-reset, external member tag update + late
 }
 
 ///|
-test "collapsed project keeps active chat visible and detail rename uses native top dialog" {
+test "project detail rename uses native top dialog" {
   sfbase::reset()
   reset()
   sf::set_words(sfbase::fill)
 
-  // 1. Project detail top 项目名称 row opens native rename dialog (no dangling bottom inline form)
+  // Project detail top 项目名称 row opens native rename dialog (no dangling bottom inline form)
   let td = setting_tester(.Project("monoid"), 390.0, platform=2, ready=fn() { sffixture::fx_projects_on.v = true })
   td.run_for(ui::move_most_ms)
   if !(td.find("项目名称") is Some(_)) { panic("assertion failed at projects_wbtest.mbt:1055: expected true") }
@@ -817,8 +817,11 @@ test "collapsed project keeps active chat visible and detail rename uses native 
   td.run_for(ui::move_most_ms)
   if !(td.find("重命名项目") is Some(_)) { panic("assertion failed at projects_wbtest.mbt:1060: expected true") }
   if !(td.audit() == []) { panic("assert_eq failed at projects_wbtest.mbt:1061") }
+  sffixture::fx_projects_reset()
+}
 
-  // 2. Collapsed project keeps active chat visible while hiding non-active sibling chats
+///|
+test "sidebar hover: a collapsed project keeps the active chat visible without republishing unchanged rows" {
   sfbase::reset()
   reset()
   sffixture::fixture_reset()
@@ -828,6 +831,7 @@ test "collapsed project keeps active chat visible and detail rename uses native 
   let src_grp = sffixture::fixture("projects-grouped")
   sfbase::app.nav.push(.Chat({ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
   sfbase::set_group_collapsed(src_grp, "ws1", "project:monoid", true)
+  let hovered = signals::signal(false)
   let t_side = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore
     c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
@@ -851,7 +855,7 @@ test "collapsed project keeps active chat visible and detail rename uses native 
     }
     root.box(fn(col) {
       col.grow(.Is(1.0), loc="src/sfpages/projects_wbtest.mbt:1097:9-1097:26@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/projects_wbtest.mbt:1097:9-1097:52@stillfail") |> ignore
-      chats_lists_node(col, src_grp, fn() { Some(rig_workspace) }, frame, tips, fn() { 0 })
+      chats_lists_node(col, src_grp, fn() { Some(rig_workspace) }, frame, tips, fn() { 0 }, hovered=fn() { hovered.get() })
     }, loc="src/sfpages/projects_wbtest.mbt:1096:7-1099:9@stillfail")
     |> ignore
     sf::presented_nodes(root, loc="src/sfpages/projects_wbtest.mbt:1101:7-1101:32@stillfail")
@@ -861,6 +865,14 @@ test "collapsed project keeps active chat visible and detail rename uses native 
   if !(t_side.find("整理发布清单") is Some(_)) { panic("assertion failed at projects_wbtest.mbt:1110: active chat must remain visible when its project group is collapsed") }
   if !(t_side.find("和 Ana 一起看新版的引导页") is Option::None) { panic("assertion failed at projects_wbtest.mbt:1111: non-active sibling chat must stay hidden when collapsed") }
   if collections::arr_iter(listed.v).any(fn(it) { it.title == "和 Ana 一起看新版的引导页" }) { panic("assertion failed at projects_wbtest.mbt:1112: listed.val must omit hidden siblings when collapsed") }
+  let rows = listed.v
+  if rows.is_empty() { panic("expected a populated sidebar") }
+  hovered.set(true)
+  t_side.draw()
+  if !physical_equal(rows, listed.v) { panic("entering republished unchanged rows") }
+  hovered.set(false)
+  t_side.draw()
+  if !physical_equal(rows, listed.v) { panic("leaving republished unchanged rows") }
   // Expanding and re-collapsing (pure collapse toggle without revision/open_chat change) must refresh `listed.val`!
   sfbase::set_group_collapsed(src_grp, "ws1", "project:monoid", false)
   t_side.run_for(ui::move_most_ms)
@@ -869,7 +881,7 @@ test "collapsed project keeps active chat visible and detail rename uses native 
   t_side.run_for(ui::move_most_ms)
   if collections::arr_iter(listed.v).any(fn(it) { it.title == "和 Ana 一起看新版的引导页" }) { panic("assertion failed at projects_wbtest.mbt:1119: re-collapsing group must immediately drop hidden siblings from listed.val") }
   if !(t_side.audit() == []) { panic("assert_eq failed at projects_wbtest.mbt:1120") }
-  // 3. Another chat opened in its place (as a row pressed on 中屏/大屏 replaces it, no page sliding) lets the kept row
+  // Another chat opened in its place (as a row pressed on 中屏/大屏 replaces it, no page sliding) lets the kept row
   // go as a row gone does (its line closing over a motion), not at once
   sfbase::app.nav.replace(.Chat({ station: "ws1/st1", session: "s-other", title: "别的对话", station_name: "Willow" }))
   t_side.run_for(ui::frame_period_default)
