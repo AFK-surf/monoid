@@ -536,7 +536,8 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
       match w { Some(world) => io_eprintln(world, "connect inbound error: " + e); None => () }
       match refusal {
         Some(out) if e.starts_with(CONNECT_REFUSED) => out.push(e)
-        _ => connect_refused_told(owner, home, ev, e)
+        // (a Telegram message not acked is taken again later, so nothing is said of it: only a refusal for good is told, as Node)
+        _ => if ev.kind != "telegram" || inbound_refused_for_good(e) { connect_refused_told(owner, home, ev, e) }
       }
       false
     }

@@ -81,6 +81,11 @@ test "a Telegram message refused only because the station is full is not acked, 
   sched_must(!handle_connect_inbound(None, db, owner, tgi_event("tg-a", "claude", "tg_555", ack)), "the station is full: no chat")
   sched_must(tgi_acked(ack) == "false", "full is a wait, not a refusal: not acked, so the update comes again")
   sched_must(cas_sessions(db).length() == 0, "and no session was made")
+  sched_must(pool.held.load() == 0, "and nothing is told of it")
+  // the update comes again while the station stays full: still nothing told
+  let ack_again = Channel::new(1)
+  sched_must(!handle_connect_inbound(None, db, owner, tgi_event("tg-a", "claude", "tg_555", ack_again)), "full again: no chat")
+  sched_must(tgi_acked(ack_again) == "false" && pool.held.load() == 0, "not acked, nothing told on the retry either")
   db.close()
   // what the placer words as full or circuit-open, and a policy store that cannot be read, are transient too
   sched_must(!inbound_refused_for_good(CONNECT_REFUSED + CONNECT_FULL + " (" + SCHED_REFUSED + " of this station run claude here)"), "full, whatever its reason says")
