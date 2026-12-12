@@ -862,7 +862,6 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
       }
       _ => ()
     }
-    // (roots said on a proved connection: kept only while nothing is pinned)
     self.personal_take_join_roots(sub, read(personal_join_roots_key(sub)))
     // (persisted unverified foreign Cloud CAS head: survives offline restart, P2-1)
     match read(personal_non_cas_head_key(sub)) {
@@ -1174,10 +1173,6 @@ fn ClientCore::personal_pin_k(
   let st = self.lock_writes.personal
   let c = native_lock_crypto()
   st.unheld = false
-  // (pinned: what a root said waited for is done with, whichever way the lock came)
-  if entries.length() > 0 {
-    self.personal_join_roots_drop(sub)
-  }
   let was = self.person_lock_entries
   let had = self.person_lock_aside
   let was_root = if was.length() > 0 { lock_entry_hash(codec_to_form(was[0]), c) } else { "" }
@@ -1260,6 +1255,10 @@ fn ClientCore::personal_pin_k(
       k(Err(personal_err("storage", "the person's own lock was not kept on this device")))
       return
     }
+    if entries.length() > 0 && self.personal_root() == Some(new_root) {
+      self.personal_join_roots_on_pin(sub, new_root)
+      if st.non_cas_head == Some(new_root) { let _ = self.personal_clear_non_cas_head(sub) }
+    }
     // (the genesis kept, let go of once this pin's own root is written and is not the root a restart goes in place of:
     // never by what is pinned now, a restart pinned meanwhile whose own write is still to come)
     match st.cloud_genesis {
@@ -1270,12 +1269,13 @@ fn ClientCore::personal_pin_k(
       }
       None => ()
     }
-    // (a pre-registration whose key the chain pinned now has on is claimed, `#pin`'s)
-    self.prereg_pinned_claim(fence)
-    // A device can be approved elsewhere even when no workspace lock moves.
-    self.pair_pending_prune()
-    self.pair_prompts_changed()
-    k(Ok(()))
+    self.prereg_after_pin_k(fence, new_root, fn(r) {
+      if self.personal_fence_broken(fence).is_none() {
+        self.pair_pending_prune()
+        self.pair_prompts_changed()
+      }
+      k(r)
+    })
   })
 }
 

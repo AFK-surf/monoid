@@ -681,6 +681,7 @@ fn ClientCore::personal_eval_cloud_root_diff(
   }
   let pc = self.verified_person_crypto()
   let cloud_folded = match lock::fold_person(cloud_entries, sub, pc) { Ok(p) => Some(p), Err(_) => None }
+  if cloud_folded.is_none() || self.personal_is_left(cloud_entries) || self.personal_root() != Some(pinned_root) { return }
   let archived_folded = if archived_old.length() > 0 && personal_root_of(archived_old) == pinned_root {
     match lock::fold_person(archived_old, sub, pc) { Ok(p) => Some(p), Err(_) => None }
   } else {
@@ -734,9 +735,16 @@ fn ClientCore::personal_eval_cloud_root_diff(
     let _ = self.personal_clear_non_cas_head(sub)
     self.person_lock_entries = []
     self.person_lock_aside = []
+    let fence = self.personal_fence()
     self.lock_writes.personal.cloud_seen = cloud_wire.copy()
     self.lock_writes.personal.seen = cloud_wire
-    self.keep_person_lock_pinned_k(sub, fn(_ : Bool) -> Unit { () }, aside_changed=true)
+    self.keep_person_lock_pinned_k(sub, fn(ok) {
+      if ok && self.personal_fence_broken(fence).is_none() && self.person_lock_entries.length() == 0 {
+        self.personal_update_join_roots(sub, fn(r) {
+          if r.from == Some(pinned_root) && r.root == cloud_root { Some(PersonalJoinRoot::{ ..r, from: None }) } else { None }
+        })
+      }
+    }, aside_changed=true)
     self.refresh_all_moved_effective()
     self.adb_lock_changed()
   } else if cloud_folded.is_some() {
@@ -900,15 +908,27 @@ fn ClientCore::personal_reject_elsewhere_k(self : ClientCore, fence : PersonalFe
       None => 0
     }
     let n = (if rd.not_mine_seq > last_n { rd.not_mine_seq } else { last_n }) + 1
-    self.personal_put_not_mine_k(fence, kept, Some((n, take, evicted)), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-      match r {
-        Ok(_) => {
-          self.pair_told(false, true)
-          self.vault_vaults_touched()
-        }
-        Err(_) => ()
+    self.in_personal_turn(fn(release) {
+      match self.personal_fence_broken(fence) {
+        Some(e) => { release(); answer(Err(e)); return }
+        None => ()
       }
-      answer(r)
+      self.personal_update_join_roots_k(fence.sub, fn(item) {
+        if take.contains(item.root) { None } else { Some(item) }
+      }, fn(pruned) {
+        release()
+        match pruned {
+          Err(e) => { answer(Err(e)); return }
+          Ok(_) => ()
+        }
+        self.personal_put_not_mine_k(fence, kept, Some((n, take, evicted)), fn(r) {
+          if r.is_ok() {
+            self.pair_told(false, true)
+            self.vault_vaults_touched()
+          }
+          answer(r)
+        })
+      }, durable=true)
     })
   })
 }
