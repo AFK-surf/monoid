@@ -82,7 +82,8 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
   };
   /// A pairing code for the member asking. Where the station cannot keep one (its state file cannot be read) none is made,
   /// and the person is told to ask again from the connect's page: a connect just made stays, with no code.
-  const start = (r: Request, id: string) => {
+  const start = async (r: Request, id: string) => {
+    await telegram.telegramState.recheck();
     try {
       return telegram.pairings.start(id, r.viewer.workspace || null, idOf(r.viewer), nameOf(r.viewer));
     } catch (e) {
@@ -131,7 +132,7 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
           busy(had.id);
           if (telegramConnects({ connects: [had] })[0]!.users.length >= MAX_USERS) throw new Refused(400, tr(r.lang, "station.telegram.tooManyUsers"));
         }
-        if (had !== undefined) return ok({ id: had.id, pairing: pair(had.id), overview: await deps.overview(r.viewer, r.lang) });
+        if (had !== undefined) return ok({ id: had.id, pairing: await pair(had.id), overview: await deps.overview(r.viewer, r.lang) });
         // A bot one Bot API reader serves: another workspace of this station connected it already, and two would read the
         // same updates. Said without naming that workspace, its connect or its people (a person here may not see them).
         const inUse = (doc: Json) => connectsRaw(doc).some((c: Json) => c?.kind === "telegram" && c?.telegram?.botId === botId && !ofViewer(r, c));
@@ -154,7 +155,7 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
         const overview = await putConnect(r, id, { ...i, kind: "telegram", telegram: fields }, (doc) => {
           if (inUse(doc)) throw new Refused(409, tr(r.lang, "station.telegram.botInUse"));
         });
-        return ok({ id, pairing: pair(id), overview });
+        return ok({ id, pairing: await pair(id), overview });
       }),
     },
     {
@@ -165,7 +166,7 @@ export const telegramRoutes = (deps: TelegramRoutesDeps): Route[] => {
         busy(id);
         const c = telegramConnects({ connects: [existing(r, id)] })[0]!;
         if (c.users.length >= MAX_USERS) throw new Refused(400, tr(r.lang, "station.telegram.tooManyUsers"));
-        const pairing = start(r, id);
+        const pairing = await start(r, id);
         return ok({ ...pairing, overview: await deps.overview(r.viewer, r.lang) });
       }),
     },
