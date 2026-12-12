@@ -166,10 +166,10 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
               }
             }
             let on = fn() { [("station", here.station), ("key", after().0)] }
-            notice_action_node(e, fn() { after().1 }, ink, fn() { src.read_only || (here.view)().offline || sfbase::core_doing(src, [after().2], on()) }, strut=strut, fn() {
+            notice_action_node(e, fn() { after().1 }, ink, fn() { src.read_only || (here.view)().offline || here_moving(here) || sfbase::core_doing(src, [after().2], on()) }, strut=strut, fn() {
               let now = signals::untracked(m)
               let (session, label, call) = signals::untracked(after)
-              if !src.read_only && !(here.view)().offline {
+              if !src.read_only && !signals::untracked(fn() { (here.view)().offline }) && !here_moving_refused(here) {
                 sfbase::act(src, label, "", call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(session)), ("thread", codec::Json::Number(now.thread, Option::None)), (// (of a notice folding several, the last: what its turn is bound to)
                   "seq", codec::Json::Number(now.notice_last_seq, Option::None))])))
               }
@@ -349,10 +349,12 @@ fn notice_report_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
     let now = m()
     [("station", here.station), ("thread", now.thread.to_int().to_string()), ("seq", now.notice_last_seq.to_int().to_string())]
   }
-  notice_action_node(v, action, ink, fn() { sfbase::core_doing(src, ["chat.report"], on()) }, strut=strut, fn() {
+  notice_action_node(v, action, ink, fn() { here_moving(here) || sfbase::core_doing(src, ["chat.report"], on()) }, strut=strut, fn() {
+    guard !here_moving_refused(here) else { return }
     let now = signals::untracked(m)
     let said = signals::untracked(action)
     sf::confirm(sf::t("common.report.title"), sf::t("common.report.lead") + "\n\n" + sf::t("common.report.sends"), said, fn() {
+      guard !here_moving_refused(here) else { return }
       sfbase::act(src, said, "", "chat.report", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(now.thread, Option::None)), ("seq", codec::Json::Number(now.notice_last_seq, Option::None))])), ok=fn(v) {
         ui::haptic(.Confirm)
         let number = match settings::field(Some(v), "number") {

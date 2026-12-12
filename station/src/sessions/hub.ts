@@ -1203,15 +1203,19 @@ export class Hub {
     return this.actors.get(key)?.processState() === "running";
   }
 
-  /// Once session `key`'s turn ended, as the store says it (at once where none runs).
-  turnEnded(key: string): Promise<void> {
-    if (!this.busy(key)) return Promise.resolve();
+  /// Wait until the store reports the turn ended, or the caller stops waiting. Never stop the turn itself.
+  turnEnded(key: string, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || !this.busy(key)) return Promise.resolve();
     return new Promise((resolve) => {
-      const off = this.store.subscribe((change) => {
-        if (change.type !== "session" || change.key !== key || this.busy(key)) return;
+      const done = () => {
         off();
+        signal?.removeEventListener("abort", done);
         resolve();
+      };
+      const off = this.store.subscribe((change) => {
+        if (change.type === "session" && change.key === key && !this.busy(key)) done();
       });
+      signal?.addEventListener("abort", done, { once: true });
     });
   }
 
@@ -2438,6 +2442,8 @@ export class Hub {
       this.store.touch(key);
       const row = this.store.getSession(key);
       if (!row) return;
+      // Keep external input in deliveries for the destination (or for wakeChat if it stays).
+      if (this.store.chatWrites.moving(key)) return;
       const actor = this.actor(row);
       if (command === null) {
         void actor.kick();
@@ -2520,6 +2526,11 @@ export class Hub {
     }
     rows.sort(cutOffOrder);
     return rows;
+  }
+
+  /// Check the whole selection before either batch operation changes its first session.
+  interruptedTargets(viewer: InWorkspace, keys?: string[]): string[] {
+    return (keys ?? [...this.interruptedByRestart]).filter((key) => this.interruptedByRestart.has(key) && sees(viewer, this.store.sessionWs(key) ?? null));
   }
 
   /// Resumes sessions interrupted by a non-update restart visible to `viewer` (optionally narrowed to `keys`),
@@ -3878,6 +3889,7 @@ export class Hub {
         return this.skillsLinker ? this.skillsLinker(row, person) : linkSkills(row, this.deps, person);
       },
       sessionSkills: async (key) => (await skillsForSession(this, key)).resolved,
+      moving: (key) => this.store.chatWrites.moving(key),
       pendingDeliveries: async (key, signal) => this.pendingDeliveries
         ? this.pendingDeliveries(key, signal) : this.store.pendingMessages(key),
       deliveryCardState: async (thread, n, signal) => {

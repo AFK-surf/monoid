@@ -1,7 +1,7 @@
 // The `doing` topic's one way in and one way out for every call, 1:1 with `client/core-ts/src/core.ts` `#call` (one
 // `doing.start` as a call begins, settled as it is answered: ended, or failed and kept `FAILED_SHOWN_MS`) and
 // `core/calls.ts` `counts` (which calls a person does and waits on). What a call is shown as is decided here alone,
-// off `pion/client-core/write-classes.json` (`scripts/check-structure.mjs` rule 9 holds the two together):
+// off `client/core-ts/src/write-classes.json` (`scripts/check-structure.mjs` rule 9 holds the two together):
 //
 // - `TrackInFlight`: under way from the press till its answer (`begin_call_doing` in `handle_call`, `finish_call` on
 //   every way a call is answered: at once, `reply_later`, the vault's answer, the runtime's `emit_reply`).
@@ -237,6 +237,8 @@ pub fn ClientCore::call_doing_said(self : ClientCore, id : Int64) -> Unit {
 fn ClientCore::finish_call(self : ClientCore, ev : protocol::CoreEvent) -> Unit {
   self.client_reports.finish_call_span(ev)
   self.finish_call_doing(ev)
+  // (a move of one chat its station took: that chat shut from now, cc_moving_gate.pion)
+  self.move_start_answered(ev)
 }
 
 /// Call `ev` answered: its row ended, or failed and kept a moment (`FAILED_SHOWN_MS`); stopped or never a call that

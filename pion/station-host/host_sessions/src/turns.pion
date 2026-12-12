@@ -329,8 +329,9 @@ fn handle_runner_ready(w : World, s : Scope, owner : TurnOwner, key : String, tu
   }
 }
 
+// The servers a Claude Code or Pi process mounts apart from `stillfail` (actor.ts `openOptions` `mcpServers`).
 fn claude_mcp_servers_for(w : World, db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json]) -> Array[String] {
-  if text_column(row, "runtime") != "claude" { return [] }
+  if !mounts_apart(text_column(row, "runtime")) { return [] }
   let key = text_column(row, "key")
   if is_external_plugin_session(db, key) { return [] }
   let managed = match owner.mcp {
@@ -340,11 +341,16 @@ fn claude_mcp_servers_for(w : World, db : sql_db::Db, owner : TurnOwner, row : M
   claude_mounts(owner.cmft.shadowed_servers(key), managed)
 }
 
-// Whether a Claude process mounts the workspace's plugin tools apart (`sf_plugins` -> `/mcp/plugins`): wherever the
-// station runs plugins and the chat is no external user's; what the chat may use of them is judged as they are listed
-// and called (`mcp_plugins_scope`).
+// Whether a runtime mounts third-party servers apart from `stillfail` (`/mcp/core`): Claude Code and Pi.
+fn mounts_apart(runtime : String) -> Bool {
+  runtime == "claude" || runtime == "pi"
+}
+
+// Whether a Claude Code or Pi process mounts the workspace's plugin tools apart (`sf_plugins` -> `/mcp/plugins`):
+// wherever the station runs plugins and the chat is no external user's; what the chat may use of them is judged as
+// they are listed and called (`mcp_plugins_scope`).
 fn claude_plugins_mounted(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json]) -> Bool {
-  text_column(row, "runtime") == "claude" && !is_external_plugin_session(db, text_column(row, "key")) && (match owner.mcp { Some(m) => m.plugins.is_some(); None => false })
+  mounts_apart(text_column(row, "runtime")) && !is_external_plugin_session(db, text_column(row, "key")) && (match owner.mcp { Some(m) => m.plugins.is_some(); None => false })
 }
 
 // What a Claude process mounts besides `stillfail` (mcp.ts `externalServersFor`), sorted, from one source: its session

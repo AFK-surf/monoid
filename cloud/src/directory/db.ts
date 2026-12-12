@@ -149,8 +149,10 @@ export class DirectoryDb {
    */
   stationViews(workspace: string | null): (StationView & { workspace: string })[] {
     const scope = stationScope(workspace);
+    // With many equal enrollment times, SQLite can otherwise scan and sort the whole index for each row.
     return this.rows(`SELECT m.workspace, m.station AS id, m.name, m.emoji, m.icon, m.enrolled_at, m.enrolled_by, s.last_seen, s.version,
-        EXISTS (SELECT 1 FROM station_members o WHERE o.station = m.station AND o.rig IS NULL AND (o.enrolled_at < m.enrolled_at OR (o.enrolled_at = m.enrolled_at AND o.rowid < m.rowid))) AS joined
+        m.rowid <> (SELECT o.rowid FROM station_members o INDEXED BY station_members_whole_by_station
+          WHERE o.station = m.station AND o.rig IS NULL ORDER BY o.enrolled_at, o.rowid LIMIT 1) AS joined
       FROM station_members m LEFT JOIN stations s ON s.id = m.station
       WHERE m.rig IS NULL${scope.sql} ORDER BY m.enrolled_at, m.rowid`, ...scope.args)
       .map(({ joined, ...row }) => ({ ...row, ...(joined ? { joined: true } : {}) })) as unknown as (StationView & { workspace: string })[];

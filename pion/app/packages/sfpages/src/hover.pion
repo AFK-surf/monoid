@@ -73,17 +73,22 @@ fn line_entry(key : String) -> Option[Int] {
 ///|
 /// What can be done to agent `key`'s context on `station` (useContextActions; `s` its session as its chat's view has
 /// it), a menu beside `from`: 压缩上下文 at once, 清空上下文 (in red) asked first; neither while one is under way.
-pub fn open_context_actions(src : sfbase::Source, station : String, key : String, s : Option[codec::Json], from : sf::Beside) -> Unit {
+pub fn open_context_actions(src : sfbase::Source, r : sfbase::ChatRef, key : String, s : Option[codec::Json], from : sf::Beside) -> Unit {
+  guard !sfbase::chat_moving_refused(src, r) else { return }
+  let station = r.station
+  let run = fn(what : String, call : String, params : codec::Json) {
+    if !sfbase::chat_moving_refused(src, r) { sfbase::act(src, what, "", call, params) }
+  }
   let params : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))]))
   let busy = sfbase::core_doing(src, context_calls, [("station", station), ("key", key)])
   let items : Array[Option[sf::MenuItem]] = []
   if settings::flag(s, "canCompact") {
-    items.push(Some(sf::menu_item_of(sf::t("web-pages.chat.compact"), fn() { sfbase::act(src, sf::t("web-pages.chat.compact"), "", "session.compact", params) }, icon="shrink", disabled=busy),))
+    items.push(Some(sf::menu_item_of(sf::t("web-pages.chat.compact"), fn() { run(sf::t("web-pages.chat.compact"), "session.compact", params) }, icon="shrink", disabled=busy),))
   }
   if settings::flag(s, "canClear") {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.chat.clear"), fn() {
       // asked as the web asks it
-      sf::confirm(sf::t("web-pages.chat.clearConfirm"), sf::t("web-pages.chat.clearBody"), sf::t("web-pages.chat.clear"), danger=true, fn() { sfbase::act(src, sf::t("web-pages.chat.clear"), "", "session.clear", params) })
+      sf::confirm(sf::t("web-pages.chat.clearConfirm"), sf::t("web-pages.chat.clearBody"), sf::t("web-pages.chat.clear"), danger=true, fn() { run(sf::t("web-pages.chat.clear"), "session.clear", params) })
     }, icon="refresh", danger=true, disabled=busy),))
   }
   if items.length() > 0 {

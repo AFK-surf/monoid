@@ -353,6 +353,8 @@ fn prepare_cli_login_spec(
   if runtime == "agy" {
     let stage = data + "/run/agy-login/" + id + "-" + run_id.to_string()
     if !station_sys::mkdir_p(stage) { return Err((500, words.tr("station.login.homeFailed", [("error", "cannot prepare agy stage dir")]))) }
+    // Keep the Google OAuth and Google Cloud choices that agy 1.5.30 no longer shows by default.
+    env_set_kv(env, "AGY_UNIFIED_LOGIN", "0")
     env_set_kv(env, "HOME", stage); env_set_kv(env, "USERPROFILE", stage); env.push("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1")
     env.push("SSH_CLIENT=127.0.0.1 0 0"); env.push("AGY_CLI_DISABLE_AUTO_UPDATE=1")
     return match pty_wrap_command("agy", [], PTY_LOGIN_COLS, PTY_LOGIN_ROWS) {

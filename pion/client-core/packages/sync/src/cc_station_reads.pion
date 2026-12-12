@@ -505,6 +505,8 @@ fn ClientCore::station_stream_opened(
 pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : String, data : base_codec::Json) -> Unit {
   if name == "stationMarks" && j_str(data, "workspace") == choose_scope_of(st) {
     self.read_station_marks(st)
+  } else if name == "moves-current" {
+    self.moves_current(st)
   } else if name == "overview-pace" {
     self.read_profile_pace_if_shown(st)
   } else if name == "usage" {

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import test from "node:test";
 import { importJWK, jwtVerify } from "jose";
@@ -547,6 +550,44 @@ test("station and rig views seek one workspace and keep enrollment order across 
     ]);
   } finally {
     sqlite.close();
+  }
+});
+
+test("a Directory from before rigs finds the first remaining whole membership after reopening", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "station-home-"));
+  const sqlite = new DatabaseSync(join(dir, "directory.sqlite"));
+  try {
+    sqlite.exec(`CREATE TABLE station_members (workspace TEXT NOT NULL, station TEXT NOT NULL, name TEXT NOT NULL,
+      emoji TEXT, icon TEXT, enrolled_at INTEGER NOT NULL, enrolled_by TEXT NOT NULL, PRIMARY KEY (workspace, station));
+      INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by) VALUES
+        ('z', 's', 'one', 20, 'bob'), ('a', 's', 'two', 20, 'bob'), ('last', 's', 'three', 20, 'bob')`);
+    const migrations = { freePlan() {}, stationMembers() {}, stationCapFloor() {} };
+    initSchema(directoryDb(sqlite), migrations);
+    sqlite.exec(`INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig)
+      VALUES ('rig', 's', 'build', 10, 'bob', 1)`);
+    sqlite.close();
+    sqlite.open();
+    const db = directoryDb(sqlite);
+    initSchema(db, migrations);
+    const reads = t.mock.method(db, "rows");
+    assert.equal(db.stationViews("last")[0].joined, true);
+    const [query, workspace] = reads.mock.calls[0].arguments;
+    assert.equal(workspace, "last");
+    const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all(workspace).map((r) => r.detail).join(" | ");
+    assert.match(plan, /SEARCH o USING (?:COVERING )?INDEX station_members_whole_by_station \(station=\?\)/);
+
+    const all = () => db.stationViews(null).map(({ workspace, joined }) => [workspace, joined]);
+    assert.deepEqual(all(), [["z", undefined], ["a", true], ["last", true]]);
+    sqlite.exec("DELETE FROM station_members WHERE workspace = 'z'");
+    assert.deepEqual(all(), [["a", undefined], ["last", true]]);
+    sqlite.exec("UPDATE station_members SET rig = 1 WHERE workspace = 'a'");
+    assert.deepEqual(all(), [["last", undefined]]);
+    assert.ok(!("joined" in db.stationViews("last")[0]));
+    sqlite.exec("UPDATE station_members SET rig = NULL WHERE workspace = 'a'");
+    assert.deepEqual(all(), [["a", undefined], ["last", true]]);
+  } finally {
+    if (sqlite.isOpen) sqlite.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

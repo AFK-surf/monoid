@@ -38,9 +38,11 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
   let w = signals::untracked(fn() { sfbase::writing(src, draft) })
   // the chat's keys (keymap.ts's chat group: the keymap's Chat), its actions here, taken while the tree gives the page
   // keys: Space with no field focused, the cursor in the composer (composer.focus, taken as it is next built); ⌘U the
-  // system's file picker for its draft (composer.file) but while the chat goes to another station; ⌘↓ the list's (chat_body_node)
+  // system's file picker for its draft (composer.file); neither while the chat goes to another station; ⌘↓ the list's (chat_body_node)
   v.key_context("Chat")
   .on_action("composer.focus", fn(e) {
+    // (not while the chat goes to another station: its composer laid out nowhere, read only; the key passed on)
+    guard !sfbase::chat_moving(src, r) else { return false }
     // (the page brought over first where the tape has it behind, at the key's moment, so that its composer takes keys;
     // then at once where its old view's field is drawn, Field::focus; asked of it as it is next built where it is not)
     (sfbase::page_for_key.v)(e.at)
@@ -52,23 +54,10 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
   .on_action("composer.file", fn(_) {
     // (as its ＋ (composer_box_node's `no_files`): offline it waits with the draft and goes up once the station is
     // reached; not while the chat goes to another station)
-    guard sfbase::chat_view_now(src, r) is Some(cv) && cv.moving is Option::None else { return false }
+    guard sfbase::chat_view_now(src, r) is Some(cv) && cv.moving is Option::None && !sfbase::chat_move_asked(r.station, r.session) else { return false }
     pick_files(w)
     true
   })
-  |> ignore
-  // what is let go on it from outside, wherever (a message, its ground; mbui's Tree::drop_at), but on a field (a field
-  // takes words where they were let go) or on the composer (its old view's capsule takes them itself): files from this
-  // machine's Finder, where it is a station, into the draft by their station and path, as a row of the 文件 tab put
-  // there (its composer takes them: draft_give); words dragged in from another app into the composer's field at its
-  // caret, as a paste's
-  // (by where they are only where this machine is a station of the chat's workspace, finder_by_station_in: elsewhere,
-  // or where the host says no paths, read and put in as files picked are, picked_files_into)
-  ui::paths_into(v, w.field, fn(paths) {
-    sfbase::files_into_many(draft, sfbase::finder_dragged(src, paths))
-  }, takes=fn() { sfbase::finder_by_station_in(settings::workspace_of(r.station)) })
-  |> ui::files_into(w.field, fn(files) { sfbase::picked_files_into(draft, files) })
-  |> ui::words_into(w.field)
   |> ignore
   // its words in pieces picked with the pointer (@ui.words_picked), as the old page's in its frame are (c.selectable):
   // nothing that holds it on any screen says so (a settings page's host does: context_node, made_at), a passage of a
@@ -130,6 +119,28 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
       _ => false
     }
   }, loc="src/sfpages/chat_page_node.pion@stillfail")
+  // what is let go on it from outside, wherever (a message, its ground; mbui's Tree::drop_at), but on a field (a field
+  // takes words where they were let go) or on the composer (its old view's capsule takes them itself): files from this
+  // machine's Finder, where it is a station, into the draft by their station and path, as a row of the 文件 tab put
+  // there (its composer takes them: draft_give); words dragged in from another app into the composer's field at its
+  // caret, as a paste's
+  // (by where they are only where this machine is a station of the chat's workspace, finder_by_station_in: elsewhere,
+  // or where the host says no paths, read and put in as files picked are, picked_files_into)
+  let writable = fn() {
+    !sfbase::chat_move_asked(r.station, r.session) && (match read.get() {
+      Some((cv, _)) => cv.moving is None
+      None => false
+    })
+  }
+  ui::paths_into(v, w.field, fn(paths) {
+    sfbase::files_into_many(draft, sfbase::finder_dragged(src, paths))
+  }, takes=fn() { writable() && sfbase::finder_by_station_in(settings::workspace_of(r.station)) })
+  |> ui::files_into(w.field, fn(files) { if writable() { sfbase::picked_files_into(draft, files) } }, takes=writable)
+  |> ignore
+  // words_into has no takes callback. Disconnect the draft for the duration of a move.
+  v.reacts(writable, fn(on) {
+    ui::words_into(v, if on { w.field } else { ui::Field::new() }) |> ignore
+  })
   // (what it read let go of where nothing follows it as the page is put by at rest, as it is let go, and after its chat is
   // told left (chat_read_left reads it once more): read untracked, it held the chat; worked out anew as it is read
   // again, from what it last was)

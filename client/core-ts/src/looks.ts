@@ -356,11 +356,54 @@ export function offlineNote(link: J, name: string): string {
   return name === "" ? t(key, { name: "station" }) : t(key, { name });
 }
 
+/// What each stage of a chat's hand-over (the station's `HandoverStage`, `move.chats[].stage`) says over its composer.
+/// Its files go in two rounds (`gather`, `lacking`, `put`: what the other lacks found and sent): the first while its chat
+/// is not held, the last of the changes once it is (`held`). A stage not here (a newer station's) says none.
+function stageWords(stage: string, held: boolean): string | null {
+  switch (stage) {
+    case "begin":
+      return t("core-logic.looks.moving.stage.begin");
+    case "gather":
+    case "lacking":
+    case "put":
+      return held ? t("core-logic.looks.moving.stage.syncHeld") : t("core-logic.looks.moving.stage.sync");
+    case "place":
+      return t("core-logic.looks.moving.stage.place");
+    case "turn":
+      return t("core-logic.looks.moving.stage.turn");
+    case "rows":
+      return t("core-logic.looks.moving.stage.rows");
+    case "prune":
+      return t("core-logic.looks.moving.stage.prune");
+    case "counts":
+      return t("core-logic.looks.moving.stage.counts");
+    case "show":
+      return t("core-logic.looks.moving.stage.show");
+    default:
+      return null;
+  }
+}
+
+/// How far the stage under way is (`move.chats[].progress`), as the station measured it: whole numbers, `done` of a
+/// `total` above none, in bytes or files; anything else (none, a guess, a unit not known) says none.
+function movingProgress(p: J): J {
+  const done = getU(p, "done");
+  const total = getU(p, "total");
+  const unit = getU(p, "unit");
+  if (typeof done !== "number" || typeof total !== "number" || !Number.isSafeInteger(done) || !Number.isSafeInteger(total)) return null;
+  if (total <= 0 || done < 0 || done > total || (unit !== "bytes" && unit !== "files")) return null;
+  const text = unit === "bytes" ? `${size(done)} / ${size(total)}` : t("core-logic.looks.moving.files", { done: String(done), total: String(total) });
+  return { done, total, unit, text };
+}
+
 /// A chat going to another station now, as its station's overview says (`move.chats`: each its sessions, where it goes,
-/// whether it is held yet) and the chat's sessions are `keys`: where it goes and what its composer says in its place;
-/// none where it goes nowhere. `named`: what the workspace calls a station by its id (the overview's name where it has
-/// none, its id's start where neither has one).
-export function movingOf(chats: J, keys: string[], named: (id: string) => string): J {
+/// whether it is held yet, the stage under way, how far it is, whether it was asked to stop) and the chat's sessions are
+/// `keys`: where it goes, what its composer says in its place (`text`), and what it is doing now (`detail`), with how
+/// far (`progress`, the chat's page alone: `brief` leaves it out of a list's row, which moves with each byte
+/// otherwise); none where it goes nowhere. `named`: what the workspace calls a station by its id (the overview's name
+/// where it has none, its id's start where neither has one). `offline`: its station is not reached now, so what it
+/// last said may be past: being confirmed, nothing of how far.
+export function movingOf(chats: J, keys: string[], named: (id: string) => string, o: { offline?: boolean; checking?: boolean; brief?: boolean } = {}): J {
   const mine = keys.filter((k) => k !== "");
   const going = (arrU(chats) ?? []).find((c) => (arrU(getU(c, "sessions")) ?? []).some((k) => mine.includes(k as string)));
   if (going === undefined) return null;
@@ -369,7 +412,44 @@ export function movingOf(chats: J, keys: string[], named: (id: string) => string
   const listed = named(id);
   const to = listed !== "" && listed !== id ? listed : given !== "" ? given : id.slice(0, 12);
   const held = getU(going, "held") === true;
-  return { to, text: t("core-logic.looks.moving", { station: to }), held };
+  const stage = getU(going, "stage");
+  // (how far only of a stage known and going on: none while being confirmed, stopping, or of a stage not known)
+  const staged = typeof stage === "string" ? stageWords(stage, held) : null;
+  const confirming = o.offline === true || o.checking === true;
+  const stopping = !confirming && getU(going, "stopping") === true;
+  const detail = o.offline ? t("core-logic.looks.moving.confirming") : o.checking ? t("core-logic.looks.moving.checking") : stopping ? t("core-logic.looks.moving.stopping") : staged;
+  const progress = confirming || stopping || staged === null || o.brief === true ? null : movingProgress(getU(going, "progress"));
+  return {
+    to,
+    text: t("core-logic.looks.moving", { station: to }),
+    held,
+    ...(detail !== null ? { detail } : {}),
+    ...(progress !== null ? { progress } : {}),
+  };
+}
+
+/// A chat whose move this device asked for and its station took (`move.start` of its item), before the station's
+/// overview says it moves (`movingOf`'s none): where it goes, its composer shut as it will be, saying it was asked.
+export function movingAsked(to: string, offline: boolean, checking = false): J {
+  return {
+    to,
+    text: t("core-logic.looks.moving", { station: to }),
+    held: false,
+    detail: offline ? t("core-logic.looks.moving.confirming") : checking ? t("core-logic.looks.moving.checking") : t("core-logic.looks.moving.asked"),
+  };
+}
+
+/// A station's move part as a list reads it (`movingOf`'s `brief`): each chat going without how far it is, so a list
+/// is made again only as a chat starts or ends moving, its stage or what it was asked changes, never with each byte.
+/// The part itself where none of it says how far.
+export function moveListed(move: J): J {
+  const chats = arrU(getU(move, "chats"));
+  if (chats === undefined || !chats.some((c) => getU(c, "progress") !== undefined)) return move;
+  return { ...move, chats: chats.map((c) => {
+    if (getU(c, "progress") === undefined) return c;
+    const { progress: _progress, ...rest } = c as Record<string, unknown>;
+    return rest;
+  }) };
 }
 
 /// A chat's latest failed or refused move to another station (`move.failed`), matching any session in `keys` and newer
