@@ -96,6 +96,38 @@ struct StreamProbe {
   mut trace : Option[(ClientReports, ClientSpan)]
 }
 
+/// What failed a stream's opening, said as its span's `error.type` (`station.connect`, `station.reconnect`): one of these
+/// words alone, never what a station or an error said. An opening let go of says none.
+enum OpenFailure {
+  // not opened within `STREAM_IDLE_MS` (or the grace after a freeze)
+  Timeout
+  // its transport ended before its head or a first chunk came
+  Eof
+  // its head said a station older than `OLDEST_STATION`
+  StationTooOld
+  // its transport failed it
+  StreamOpenFailed
+  // its transport let it go unasked (a new one opening in the place of one open)
+  Interrupted
+}
+
+fn OpenFailure::put(self : OpenFailure, t : ClientSpan) -> Unit {
+  let code = match self {
+    OpenFailure::Timeout => "timeout"
+    OpenFailure::Eof => "eof"
+    OpenFailure::StationTooOld => "station_too_old"
+    OpenFailure::StreamOpenFailed => "stream_open_failed"
+    OpenFailure::Interrupted => "interrupted"
+  }
+  t.put("error.type", base_codec::json_str(code))
+}
+
+/// What failed an opening its transport failed: a station too old as the transports themselves say it, before any head
+/// is told (`link_426_old`), or anything else (an app too old among it).
+fn open_failed_of(e : effect::EffectError) -> OpenFailure {
+  if link_426_old(e) == Some("station") { OpenFailure::StationTooOld } else { OpenFailure::StreamOpenFailed }
+}
+
 struct ProbeSink {
   on_headers : (Array[(String, String)]) -> Unit
   on_chunk : (Bytes) -> Unit
@@ -222,7 +254,13 @@ fn StationEvents::probe_open(self : StationEvents, rt : effect::Runtime) -> Unit
       None => {
         p.ended = Some(ex)
         p.fiber = None
-        if !p.opened && !p.cancelled { self.probe_failed(rt, p, false) }
+        if !p.opened && !p.cancelled {
+          self.probe_failed(rt, p, match ex {
+            effect::Exit::Succeeded(_) => OpenFailure::Eof
+            effect::Exit::Failed(e) => open_failed_of(e)
+            effect::Exit::Interrupted => OpenFailure::Interrupted
+          })
+        }
       }
     }
   }
@@ -246,7 +284,7 @@ fn StationEvents::probe_open(self : StationEvents, rt : effect::Runtime) -> Unit
       match sex {
         effect::Exit::Interrupted => dk(effect::Exit::Interrupted)
         _ => {
-          if !p.opened && !p.cancelled { self.probe_failed(rt, p, true) }
+          if !p.opened && !p.cancelled { self.probe_failed(rt, p, OpenFailure::Timeout) }
           dk(effect::Exit::Succeeded(()))
         }
       }
@@ -285,9 +323,9 @@ fn StationEvents::probe_opened(self : StationEvents, rt : effect::Runtime, p : S
 /// The new one could not open (or not within `STREAM_IDLE_MS`): its opening said failed, the one open goes on as it
 /// was, and the new one is tried again after a while, as a stream that could not open is
 /// (`reconnect_backoff_1based_ms`), while it is still wanted.
-fn StationEvents::probe_failed(self : StationEvents, rt : effect::Runtime, p : StreamProbe, timed_out : Bool) -> Unit {
+fn StationEvents::probe_failed(self : StationEvents, rt : effect::Runtime, p : StreamProbe, why : OpenFailure) -> Unit {
   let mine = match self.handoff.probe { Some(q) => physical_equal(q, p); None => false }
-  if timed_out {
+  if why is OpenFailure::Timeout {
     p.cancelled = true
     stop_fiber(p.fiber)
     p.fiber = None
@@ -298,6 +336,7 @@ fn StationEvents::probe_failed(self : StationEvents, rt : effect::Runtime, p : S
     Some((r, t)) => {
       p.trace = None
       t.failed = true
+      why.put(t)
       r.end_span(t)
     }
     None => ()
