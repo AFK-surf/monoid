@@ -521,7 +521,7 @@ fn tier_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : TierDecided) 
 
 fn delete_unstarted_acp_tier_session(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   let st = station_store::Store::{ db: db, path: owner.data + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: db.has_schema("index", "sessions_efforts").unwrap_or(false) }
-  let _ = st.delete_session(key)
+  let _ = st.delete_session(key, rollback=true)
 }
 
 fn tier_decided_connect(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, row : Map[String, base_codec::Json], ws : Option[String], home : Option[String], d : TierDecided, now_ms : Int64) -> Unit {

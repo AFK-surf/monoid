@@ -61,17 +61,18 @@ fn removed_of(db : sql_db::Db, key : String) -> RemovedChat {
 }
 
 // The chat deleted (store.ts `deleteSession`: `sessionRemoved`, and `threadRemoved` for each thread gone with it).
-fn tell_removed(copies : Option[host_upkeep::CopiesHandle], db : sql_db::Db, key : String, gone : RemovedChat) -> Unit {
+fn tell_removed(copies : Option[host_upkeep::CopiesHandle], db : sql_db::Db, key : String, gone : RemovedChat, tails : base_codec::Json) -> Unit {
   let c = match copies { Some(c) => c; None => return }
   let ws = match gone.ws { Some(w) => w; None => { c.poke(); return } }
   let went : Array[Int64] = []
   for t in gone.threads {
     match db.first("SELECT 1 AS x FROM threads WHERE id=?1",[sql_db::int64_to_json(t)]) {
       Ok(None) => went.push(t)
+      Ok(Some(_)) => c.told(base_codec::json_stringify(base_codec::json_arr([shared_thread_event(t)])))
       _ => ()
     }
   }
-  c.removed(key,ws,went)
+  c.removed(key,ws,went,tails)
 }
 
 // A chat's row changed in place here (archived, its settings, its login): told as the store tells it (`session`).
@@ -93,6 +94,10 @@ fn tell_removed_events(owner : TurnOwner, db : sql_db::Db, key : String, gone : 
   }
 }
 
+fn shared_thread_event(t : Int64) -> base_codec::Json {
+  base_codec::json_obj([("type",base_codec::json_str("thread")),("id",sql_db::int64_to_json(t)),("entries",base_codec::json_arr([]))])
+}
+
 fn tell_removed_events_to(f : (Array[base_codec::Json]) -> Unit, db : sql_db::Db, key : String, gone : RemovedChat) -> Unit {
   let ws = match gone.ws {
     Some(w) => w
@@ -106,7 +111,7 @@ fn tell_removed_events_to(f : (Array[base_codec::Json]) -> Unit, db : sql_db::Db
   let mut need_resync = !gone.threads_known
   for t in gone.threads {
     match db.first("SELECT 1 AS x FROM threads WHERE id=?1", [sql_db::int64_to_json(t)]) {
-      Ok(Some(_)) => ()
+      Ok(Some(_)) => rows.push(shared_thread_event(t))
       Ok(None) => rows.push(base_codec::json_obj([("type", base_codec::json_str("threadRemoved")), ("id", sql_db::int64_to_json(t)), ("ws", ws_json)]))
       Err(_) => need_resync = true
     }

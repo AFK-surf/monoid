@@ -1,3 +1,4 @@
+import "station_store"
 import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
@@ -7,12 +8,19 @@ import "station_jobs"
 import "station_sys"
 
 pub enum CloseWaiter {
+  Replay(station_store::CloudReplay, Option[World])
+  Retention
   Local(host_http::Pending)
   Member(host_mesh::MemberAsk)
 }
 
 fn CloseWaiter::answer(self : CloseWaiter, r : host_http::Reply) -> Unit {
   match self {
+    Replay(item, world) => {
+      if r.status != 200 { if let Some(w) = world { io_eprintln(w, "Session cleanup during backup replay failed: " + r.body) } }
+      host_upkeep::finish_cloud_replay(item)
+    }
+    Retention => ()
     Local(done) => { let _ = done.send(r) }
     Member(ask) => {
       let body = if r.status == 200 { "{\"ok\":true}" } else { r.body }

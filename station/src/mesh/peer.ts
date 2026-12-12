@@ -9,7 +9,7 @@
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type Cloud, NOT_GIVEN, UNPROTECTED, personChainsOf } from "../cloud/state.ts";
-import { BOOTSTRAP_PEER, BYTES, CHECK_BYTES, type Bytes, LAN_ONLY, NoBytes, NoLink, NotLan, type PeerBus, type Meter, type PathKind, type PeerCall, Refused, type Rtt, bytesOf, meterOf } from "./bus.ts";
+import { BOOTSTRAP_PEER, BYTES, CHECK_BYTES, type Bytes, LAN_ONLY, REUSE_ONLY, NoBytes, NoLink, NotLan, type PeerBus, type Meter, type PathKind, type PeerCall, Refused, type Rtt, bytesOf, meterOf } from "./bus.ts";
 import { LocalStreamHandoffError } from "./front.ts";
 import type { Addr, Connection, Endpoint, Stream } from "./native.ts";
 import { answerLock, answerLockBootstrap } from "./lock-sync.ts";
@@ -437,7 +437,7 @@ export function peerCall(
   // its Initial packets to every relay for the connection's idle timeout, ten minutes, and to a station started again
   // meanwhile they came as `authentication failed` by the batch (2026-11-16); one that came up too late is closed.
   const dialing = new Map<string, Dial>();
-  const connected = (target: string, ws: string | null): { made: Promise<Connection>; dial: Dial | null; leave(): void } => {
+  const connected = (target: string, ws: string | null, reuseOnly: boolean): { made: Promise<Connection>; dial: Dial | null; leave(): void } => {
     const open = connections.get(target);
     if (open !== undefined && !open.isClosed()) {
       // Kept from before its relay was turned off (the workspace's ways): let go, dialed anew through those on.
@@ -446,6 +446,7 @@ export function peerCall(
       log.info("mesh", "a station's connection goes through a relay turned off: closed, dialed anew", { peer: target.slice(0, 12) });
       open.close(0, "its relay turned off");
     }
+    if (reuseOnly) throw new NoLink("no open connection to that station");
     let dial = dialing.get(target);
     if (dial === undefined) {
       let giveUp = () => {};
@@ -542,6 +543,16 @@ export function peerCall(
     let starved = false;
     // Whether bytes of this request were written to the stream (once true, a non-Refused error is ambiguous).
     let wrote = false;
+    let cancelled = false;
+    const beforeWrite = () => {
+      try {
+        request?.[CHECK_BYTES]?.();
+      } catch (error) {
+        cancelled = true;
+        throw error;
+      }
+      wrote = true;
+    };
     const mark = <T>(e: T): T => {
       if (wrote && !(e instanceof Refused) && !(e instanceof NoBytes) && e !== null && typeof e === "object") {
         (e as { [MAY_HAVE_RUN]?: boolean })[MAY_HAVE_RUN] = true;
@@ -585,7 +596,7 @@ export function peerCall(
     const body = bytesOf(request);
     // Requests are bounded and retriable by their task key: a timeout is never "not run" (ask again by the key).
     const call = async () => {
-      const dialed = connected(target, ws);
+      const dialed = connected(target, ws, request?.[REUSE_ONLY] === true);
       dial = dialed.dial;
       leave = dialed.leave;
       conn = body === null ? await dialed.made : await within(answerMs, dialed.made, late);
@@ -596,7 +607,7 @@ export function peerCall(
         const before = received(conn);
         const bytes = Buffer.from(JSON.stringify({ workspace: ws, request }));
         if (bytes.length > MAX_MESSAGE) throw new Error("peer request too large");
-        wrote = true;
+        beforeWrite();
         await stream.write(bytes);
         await stream.finish();
         const watched = watch(target, conn, before);
@@ -615,14 +626,13 @@ export function peerCall(
       if (head.length > MAX_MESSAGE) throw new Error("peer request too large");
       const reader = new Reader(stream, MAX_MESSAGE);
       let answer: any;
+      beforeWrite();
       if (body === null) {
-        wrote = true;
         await stream.write(head);
         await stream.finish();
         const watched = watch(target, conn, before);
         answer = await Promise.race([reader.line(), watched.gone]).finally(watched.stop);
       } else {
-        wrote = true;
         await within(idleMs, stream.write(head), late);
         // A refusal can come before they all went (the other end read none of them): the rest is not sent.
         const answered = reader.line();
@@ -669,6 +679,8 @@ export function peerCall(
       // stops counting against the connection's streams, and its other end stops waiting to send an answer nobody reads.
       const stream = opened as Stream | null;
       if (stream !== null && !(error instanceof Refused) && !(error instanceof NoBytes)) void stream.reset(STOPPED).catch(() => {});
+      // A local cancellation says nothing about the connection.
+      if (cancelled) throw error;
       // Local front-to-Node Unix socket handoff failed (e.g. backlog full under local load): the remote peer QUIC
       // connection itself is healthy, so fail only this request without closing or probing/evicting the peer link.
       if (error instanceof LocalStreamHandoffError) throw mark(error);

@@ -60,7 +60,304 @@
     {"ts_file": "station/test/xshare-hub.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_sessions/src/xshare_test.pion", "test": "xshare: a chat shared with workspaces, used, lapsing after six hours unused, and the one chat its share gives"}, {"file": "pion/station-host/host_sessions/src/xshare_test.pion", "test": "xshare security: sharing chat A with fake station X never grants access to chat B shared with the same workspace"}, {"file": "pion/station-host/host_sessions/src/xshare_test.pion", "test": "xshare R3: locked thread delivery never falls into unshared home thread, worker checks per-chat read_grants, and save failure rolls back"}, {"file": "pion/station-host/host_sessions/src/xshare_hub_parity_test.pion", "test": "parity(xshare-hub): two-station read, write, session.put, reply-grant, 6h lapse, and re-share recovery"}, {"file": "pion/station-host/host_sessions/src/xshare_hub_parity_test.pion", "test": "parity(xshare-hub): target workspace enforcement after W3->W1 move, handover movedError before/after shownThere with zero leak, and reply-back movedError"}, {"file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs", "test": "hub-rig(xshare-live-actor-wave4): real XshareHandle -> run_xwork -> letter_from_peer wakes live actor.pion::run and revokes cleanly"}, {"file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs", "test": "hub-rig(peer-handover-nonblocking): slow stale-link session.message forward does not block move.open or concurrent text+attachment forwarding"}], "bugs_fixed": [], "missing_assertions": [], "notes": "Two-station xshare read/write/session.put/reply-grant/6h-lapse/re-share, W3->W1 move enforcement, live actor XshareHandle -> run_xwork -> letter_from_peer, and stale-link same-workspace handover streamed & multi-chunk session.put + session.message forwarding without local staging (peer_chat_files.pion + hub-rig(peer-handover-nonblocking)) all verified."},
     {"ts_file": "station/test/xshare.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_sessions/src/xshare_test.pion", "test": "xshare: state.json read and written as Node keeps it, reply grants of before naming no workspace dropped"}, {"file": "pion/station-host/host_sessions/src/xshare_test.pion", "test": "xshare: a chat's link and how its host describes it are checked to be of that host and workspace"}, {"file": "pion/station-host/host_sessions/src/xshare_test.pion", "test": "xshare security: rejected session.put discards spool, revoke invalidates in-flight xwork, and untrusted gone is a no-op"}, {"file": "pion/station-host/host_sessions/src/xshare_test.pion", "test": "xshare R4: roster_of rolls back on save failure, ignores stale legacy guests, and share tightens SQLite before state write"}, {"file": "pion/station-host/host_sessions/src/xshare_deep_parity_test.pion", "test": "parity(xshare): add thread scoping, trust + peer vouch, read-only vs write, revoke, roster update + offline catchup"}, {"file": "pion/station-host/host_sessions/src/xshare_deep_parity_test.pion", "test": "parity(xshare): multi-workspace host W1+W3, same chat id isolation, legacy gone ambiguity, stale list guard, ask_trust retry, and move stale_from"}, {"file": "pion/station-host/tests/e2e/xshare-workspaces.test.ts", "test": "a chat shared with other workspaces is reached by their stations alone, for what is shared with each, until it lapses or is no more"}, {"file": "pion/station-host/tests/e2e/xshare-caller-transport.test.ts", "test": "xshare live multi-station: multi-workspace host, untrusted rejection, guest roster update and offline catchup"}], "bugs_fixed": [], "missing_assertions": [], "notes": "Deep XShares protocol state machine plus live multi-station loopback iroh Plane outside-routing and XWork worker execution verified across multi-workspace hosts, peer vouch, guest roster updates, offline catchup, lapse, and selective revoke."},
     {"ts_file": "station/test/zip-time.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_connects/src/drive_zip_test.pion", "test": "parity(zip-time): hardcoded 3-timezone (America/Chicago, UTC, Asia/Shanghai) DOS timestamps via ZipStreamWriter"}, {"file": "pion/station-host/host_connects/src/drive_zip_test.pion", "test": "parity(zip-time): multi-chunk 256 KiB streaming deflate/store, distinct mtimes, and self-inclusion guard on download, stage, and Helper"}, {"file": "pion/station-host/host_connects/src/drive_zip_test.pion", "test": "parity(zip-time): partial first-write I/O failure cleans owned temp file and streaming budget stops mid-file"}, {"file": "pion/station-host/host_connects/src/helper_files_app_grants_test.pion", "test": "helper/files: protected directory proxy for list, read, write, stage, zip, errors, restart, and security"}], "bugs_fixed": ["pion/station-host/host_connects/src/drive_zip.pion + native/drive_own_fs.c: replaced hardcoded DOS time=0 / date=0x21 (1980-01-01) with localtime-clamped DOS date/time (POSIX localtime_r; Windows System32 icu.dll -> CRT POSIX TZ -> OS dynamic local time; 1980..2107, 2s steps) in both local and central directory headers", "pion/station-host/host_connects/src/{drive_zip,drive_zip_deflate,drive_helper}.pion + native/drive_own_fs.c: replaced whole-file buffered Store-only ZIP writer with 256 KiB chunked streaming ZipStreamWriter + incremental RFC 1951 ZipDeflateStream (Method 8 Deflate / Method 0 Store fallback + hc_path_truncate), metadata-first walk preventing self-inclusion when tmp is inside target folder, and O_CREAT|O_EXCL owned temp cleanup on partial first-write failure."], "missing_assertions": [], "notes": "Verified on Linux/macOS via host_connects drive_zip_test.pion across download, stage, and Helper paths (256 KiB chunks, multi-chunk deflate/store, distinct dir/file local+CD DOS timestamps, self-inclusion guard, partial-write cleanup, mid-stream budget cap); Windows System32\\icu.dll + OS fallback is implemented in drive_own_fs.c (note: Windows CI currently runs c-sys-shims-windows only and does not yet execute host_connects unit tests)."},
-    {"ts_file": "station/test/cloud-archive-interop.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_upkeep/src/cloud_archive_interop_test.pion", "test": "cloud interop: what the Node station sealed and let go is read back by this host byte for byte"}, {"file": "pion/station-host/host_upkeep/src/cloud_archive_interop_test.pion", "test": "cloud interop: what this host seals is Node's manifest, key for key, and makes the fixture the Node station reads"}], "bugs_fixed": [], "missing_assertions": [], "notes": "Bidirectional Node <-> Pion cloud archive interop verified byte-for-byte in host_upkeep cloud_archive_interop_test.pion (Node-sealed golden read back on Pion, Pion-sealed manifest verified against Node golden)."},
+    {"ts_file": "station/test/cloud-archive-interop.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_upkeep/src/cloud_archive_interop_test.pion", "test": "cloud interop: the Node station's v1 archive is read back byte for byte"}, {"file": "pion/station-host/host_upkeep/src/cloud_archive_interop_test.pion", "test": "cloud interop: the catalog keeps the manifest schema and restores under a custom prefix"}], "bugs_fixed": [], "missing_assertions": [], "notes": "Read the Node v1 fixture byte for byte. Verify the manifest field order and restore the chat, transcript and attachment under a custom prefix."},
+    {
+      "ts_file": "station/test/archive-legacy.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_upkeep/src/archive_legacy_test.pion", "test": "legacy eviction checks the Node station's v1 bytes without tags or writes"},
+        {"file": "pion/station-host/host_upkeep/src/cloud_archive_interop_test.pion", "test": "cloud interop: the Node station's v1 archive is read back byte for byte"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Verify untagged v1 objects, including transcript and upload lengths, checksums and content. Restore the original Node archive."
+    },
+    {
+      "ts_file": "station/test/cas-image.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station/packages/builders_replica/src/attachment_test.pion", "test": "attachment compression admits 4K PNG and bounds size, depth, pixels and net savings"},
+        {"file": "pion/station/packages/builders_replica/src/attachment_test.pion", "test": "attachment checks stored hash before unpacking and original hash afterwards"},
+        {"file": "pion/station-host/host_upkeep/src/cloud_archive_hardening_test.pion", "test": "cold 4K PNG serves WebP parts without reading the payload again"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Check PNG limits, savings and both hashes. Serve a WebP preview of a cold 4K PNG. Node also drives the Pion reader at the 16 MiB input limit."
+    },
+    {
+      "ts_file": "station/test/catalog-access.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_upkeep/src/catalog_access_test.pion", "test": "backup removal: a stale replay cannot advance a pin or remove a new session"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_access_test.pion", "test": "backup removal: legacy station names allow only the original manifest read"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_access_test.pion", "test": "backup removal: process more than one page even if the first batch fails"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_access_test.pion", "test": "backup removal: drain 513 queued deletions in two bounded passes over live archives"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_access_test.pion", "test": "backup removal: manual cleanup checks the target again before it runs"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_access_test.pion", "test": "backup removal: keep a removed Live destination and reject a new bucket with its name"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_access_test.pion", "test": "backup removal: only an eligible short conversation gets an expiry bucket"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_access_test.pion", "test": "backup removal: only an authenticated ledger page schedules session cleanup"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_access_test.pion", "test": "backup removal: read a cold upload from the same target during pending replay"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_access_test.pion", "test": "backup removal: offline upload transfers survive queue migration and reopening"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_access_test.pion", "test": "backup removal: an admin request waits for deletion, retirement and receipt recovery"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_access_test.pion", "test": "backup removal: verify two pages before a bounded replay and retry after an interruption"},
+        {"file": "pion/station-host/host_sessions/src/cloud_delete_test.pion", "test": "backup removal: cloud deletion preserves shared members and ignores an old session instance"},
+        {"file": "pion/station-host/host_sessions/src/cloud_delete_test.pion", "test": "backup removal: only administrators can submit an empty cleanup request for their workspace"},
+        {"file": "pion/station-host/host_sessions/src/cloud_delete_test.pion", "test": "backup removal: dropping an import does not retire backups"},
+        {"file": "pion/station-host/host_sessions/src/cloud_delete_test.pion", "test": "backup removal: replay queues only the offline backup and waits for session cleanup"},
+        {"file": "pion/station-host/host_upkeep/src/cloud_deletes_test.pion", "test": "backup removal: a wake advances another deletion while the first request waits"},
+        {"file": "pion/station-host/host_upkeep/src/archive_legacy_gc_test.pion", "test": "legacy cleanup retains the queue on lost publication and never lets an old pin clear pending work"},
+        {"file": "pion/station-main/packages/station_replica/src/s3_fence_test.pion", "test": "S3 fence: rollback, forks, missing pages and replay errors do not return a pin"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Check workspace and target identity, access, pins, durable transfers and deletion replay across pages, failures and restarts."
+    },
+    {
+      "ts_file": "station/test/cmft-expiry.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/cmft_expiry_test.pion", "test": "CMFT maintenance keeps shown and touched workers and passes a full busy page with workspace expiry off"},
+        {"file": "pion/station-host/host_sessions/src/cmft_retention_test.pion", "test": "CMFT retention keeps old chats and remembers activity after the evidence is removed"},
+        {"file": "pion/station-host/host_upkeep/src/p0_privacy_delete_archive_test.pion", "test": "CMFT retention skips remote eviction checks and protects chats that qualify during a read"},
+        {"file": "pion/station-host/host_upkeep/src/p0_privacy_delete_archive_test.pion", "test": "CMFT retention preserves the sealed evidence until expiry and reclaims its archive"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Keep active workers and their archives. Revisit busy workers and reclaim the archive after expiry."
+    },
+    {
+      "ts_file": "station/test/evicted-attachments-bounded.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/evicted_attachments_test.pion", "test": "evicted attachments survive until the last member deletes the thread or the chat returns"},
+        {"file": "pion/station-host/host_sessions/src/evicted_attachments_test.pion", "test": "evicted external uploads need a recorded path and readable sibling references"},
+        {"file": "pion/station-host/host_sessions/src/evicted_attachments_test.pion", "test": "evicted external uploads respect enclosing and nested Git indexes"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Retain paths across pages and rollback. Check the last member, sibling references and Git indexes before deletion."
+    },
+    {
+      "ts_file": "station/test/replica-archive-batch.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_upkeep/src/archive_recovery_test.pion", "test": "receipt pass protects the last of two cold targets across separate updates"},
+        {"file": "pion/station-host/host_upkeep/src/archive_recovery_test.pion", "test": "receipt pass holds a mixed bundle until compaction or explicit removal"},
+        {"file": "pion/station-host/host_upkeep/src/archive_recovery_test.pion", "test": "receipt pass resumes across catalog and legacy pages before writing receipts"},
+        {"file": "pion/station-host/host_upkeep/src/archive_recovery_test.pion", "test": "receipt pass allows private deletion while shared keys wait"},
+        {"file": "pion/station-host/host_upkeep/src/archive_recovery_test.pion", "test": "receipt pass migrates an older store and retains work after forced removal"},
+        {"file": "pion/station-host/host_upkeep/src/archive_recovery_test.pion", "test": "receipt pass restarts if an archive page changes and finishes exactly at the limit"},
+        {"file": "pion/station-host/host_upkeep/src/archive_recovery_test.pion", "test": "receipt pass checks retired legacy paths again even if archive pages did not change"},
+        {"file": "pion/station-host/host_upkeep/src/archive_recovery_test.pion", "test": "receipt pass gives aliases one budget and denies deletion after a read error"},
+        {"file": "pion/station-host/host_upkeep/src/archive_recovery_test.pion", "test": "receipt pass keeps invalid names pending after its last receipt and allows private deletion"},
+        {"file": "pion/station-host/host_upkeep/src/archive_recovery_test.pion", "test": "receipt pass keeps an unreadable manifest blocked even after the last receipt"},
+        {"file": "pion/station-host/host_upkeep/src/archive_recovery_test.pion", "test": "receipt pass rejects a duplicate, reversed or foreign listing without partial receipts"},
+        {"file": "pion/station-host/host_upkeep/src/archive_recovery_test.pion", "test": "receipt pass binds confirmation to both the old and removed targets"},
+        {"file": "pion/station-host/host_upkeep/src/archive_recovery_test.pion", "test": "receipt pass refuses a stale confirmation even after cleanup finishes"},
+        {"file": "pion/station-host/host_upkeep/src/archive_recovery_test.pion", "test": "receipt pass checks the expected S3 version before applying the update"},
+        {"file": "pion/station-host/host_upkeep/src/archive_recovery_test.pion", "test": "receipt pass keeps a concurrent target across stale edits, additions and removals"},
+        {"file": "pion/station-host/host_upkeep/src/archive_recovery_test.pion", "test": "receipt pass rejects a stale key and a force retry even when the removal token still matches"},
+        {"file": "pion/station-host/host_upkeep/src/archive_queue_test.pion", "test": "archive queue keeps v1 transfers in order across a failed page and restart"},
+        {"file": "pion/station-host/host_upkeep/src/archive_queue_test.pion", "test": "archive queue keeps v2 transfers in order across a failed page and restart"},
+        {"file": "pion/station-host/host_upkeep/src/archive_queue_test.pion", "test": "archive queue excludes unready and busy chains before the page limit"},
+        {"file": "pion/station-host/host_upkeep/src/archive_queue_test.pion", "test": "archive queue retains successors if the first acknowledgement fails"},
+        {"file": "pion/station-host/host_upkeep/src/archive_queue_test.pion", "test": "archive queue blocks tag-only transfers but not ordinary deletions"},
+        {"file": "pion/station-host/host_upkeep/src/archive_queue_test.pion", "test": "archive queue blocks a transfer before publishing marks if its predecessor fails preflight"},
+        {"file": "pion/station-host/host_upkeep/src/archive_rewrite_test.pion", "test": "backup removal: a shared picture keeps its bytes after the author leaves"},
+        {"file": "pion/station-host/host_upkeep/src/archive_rewrite_test.pion", "test": "backup removal: automatic upkeep compacts another bucket at twenty hours when the first is down"},
+        {"file": "pion/station-host/host_upkeep/src/archive_rewrite_test.pion", "test": "backup removal: one upkeep publishes twelve chats and restores one from bounded ranges"},
+        {"file": "pion/station-host/host_upkeep/src/archive_rewrite_test.pion", "test": "backup removal: a reader verifies the new pin after compaction and rejects a deleted member"},
+        {"file": "pion/station-host/host_upkeep/src/archive_rewrite_test.pion", "test": "backup removal: replace a root, a leaf, or a stream while reading a surviving upload"},
+        {"file": "pion/station-host/host_upkeep/src/cloud_deletes_test.pion", "test": "backup removal: a wake advances another deletion while the first request waits"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_access_test.pion", "test": "backup removal: drain 513 queued deletions in two bounded passes over live archives"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_access_test.pion", "test": "backup removal: an admin request waits for deletion, retirement and receipt recovery"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Check batch publication, bounded reads, ordered transfers, queue progress and compaction. Check versions and confirmation tokens after concurrent edits, additions, removals and key changes."
+    },
+    {
+      "ts_file": "station/test/replica-attachment-reuse.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_upkeep/src/attachment_reuse_test.pion", "test": "small attachment reuse: Archive and Live store the same bytes with either budget"},
+        {"file": "pion/station-host/host_upkeep/src/attachment_reuse_test.pion", "test": "small attachment reuse: a changed attachment cannot publish a bundle or a root"},
+        {"file": "pion/station-host/host_upkeep/src/live_attachment_test.pion", "test": "Live stages the archive bytes and reads a previous streaming frame"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Compare the bytes that Live and Archive store under both budgets. Reject changes before publication."
+    },
+    {
+      "ts_file": "station/test/replica-bundle.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-main/packages/station_replica/src/bundle_test.pion", "test": "bundle reads the Node directory once and only the requested frame"},
+        {"file": "pion/station-main/packages/station_replica/src/bundle_test.pion", "test": "bundle groups sessions, keeps attachment bytes and reads one solid frame"},
+        {"file": "pion/station-main/packages/station_replica/src/bundle_test.pion", "test": "bundle scopes deduplication by retention and codec and checks sizes before load"},
+        {"file": "pion/station-main/packages/station_replica/src/bundle_test.pion", "test": "bundle refuses short reads, swapped objects, wrong context, and damaged pointers and frames"},
+        {"file": "pion/station-main/packages/station_replica/src/bundle_test.pion", "test": "bundle seals a full batch before it loads the rest"},
+        {"file": "pion/station-main/packages/station_replica/src/bundle_test.pion", "test": "bundle checks the shape and item hashes even when the directory tag is valid"},
+        {"file": "pion/station-main/packages/station_replica/src/bundle_test.pion", "test": "bundle seals the directory at 4096 entries even when the data fits in one frame"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Read Node frames, group sessions and check retention, limits, hashes and malformed ranges."
+    },
+    {
+      "ts_file": "station/test/replica-catalog-mark.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_upkeep/src/catalog_mark_test.pion", "test": "catalog mark reads a bundle across sixteen leaves and stops on a missing leaf"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_page_test.pion", "test": "catalog page splits before encoding a large parent and reads the new root"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_page_test.pion", "test": "catalog page splits on the wire limit and keeps one large row"},
+        {"file": "pion/station-host/host_upkeep/src/live_append_test.pion", "test": "Live reuses only a complete consecutive publication and verifies a fold"},
+        {"file": "pion/station-host/host_upkeep/src/live_append_test.pion", "test": "Live keeps active logs across a catalog split and retries missing delete acknowledgements"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Walk a bundle across leaves. Stop on missing leaves and keep Live logs across splits and retries."
+    },
+    {
+      "ts_file": "station/test/replica-catalog-page.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_upkeep/src/catalog_page_test.pion", "test": "catalog page reads a Node frame and rejects malformed input"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_page_test.pion", "test": "catalog page routes only stored references by the chunk prefix"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_page_test.pion", "test": "catalog page reads both bundle members after a split beyond eight digits"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_page_test.pion", "test": "catalog page splits before encoding a large parent and reads the new root"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_page_test.pion", "test": "catalog page rejects duplicate rows in an authenticated compressed leaf"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_page_test.pion", "test": "catalog page splits on the wire limit and keeps one large row"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Check frame compatibility, chunk routing, duplicate keys and both page size limits."
+    },
+    {
+      "ts_file": "station/test/replica-catalog.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_upkeep/src/catalog_mark_test.pion", "test": "catalog mark publishes 150 attachments together and rewrites the last live item"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_mark_test.pion", "test": "catalog mark publishes a mixed pack rewrite before deleting the old pack and retries retirement"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_mark_test.pion", "test": "catalog mark fences a paused writer and gives orphans a full day"},
+        {"file": "pion/station-host/host_upkeep/src/object_proof_test.pion", "test": "cloud archive binds an eviction to the original pack and direct upload"},
+        {"file": "pion/station-host/host_upkeep/src/object_proof_test.pion", "test": "cloud archive rejects duplicate raw version or extent headers before folding names"},
+        {"file": "pion/station-main/packages/station_replica/src/s3_write_test.pion", "test": "S3 tracked reads distinguish missing tags from conflicts and invalid responses"},
+        {"file": "pion/station-host/host_upkeep/src/cloud_archive_hardening_test.pion", "test": "cloud eviction checks a shared attachment bundle with one range"},
+        {"file": "pion/station-host/host_upkeep/src/cloud_archive_hardening_test.pion", "test": "cloud eviction asks for a missing catalog root once and keeps the fence"},
+        {"file": "pion/station-host/host_upkeep/src/archive_rewrite_test.pion", "test": "backup removal: automatic upkeep compacts another bucket at twenty hours when the first is down"},
+        {"file": "pion/station-host/host_upkeep/src/archive_rewrite_test.pion", "test": "backup removal: a reader verifies the new pin after compaction and rejects a deleted member"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Check publication, cold reads, compaction, retirement and eviction proofs. The shared bundle test uses ca_published and ca_archived_object from cloud_archive_catalog_test.pion."
+    },
+    {
+      "ts_file": "station/test/replica-s3-fence.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-main/packages/station_replica/src/s3_fence_test.pion", "test": "S3 fence: a stale owner cannot publish a staged deletion after takeover"},
+        {"file": "pion/station-main/packages/station_replica/src/s3_fence_test.pion", "test": "S3 fence: rollback, forks, missing pages and replay errors do not return a pin"},
+        {"file": "pion/station-main/packages/station_replica/src/s3_fence_test.pion", "test": "S3 fence: unsupported conditions and missing ETags fail closed for writes"},
+        {"file": "pion/station-main/packages/station_replica/src/s3_fence_test.pion", "test": "SFB1 fence and deletion page match Node"},
+        {"file": "pion/station-main/packages/station_replica/src/s3_fence_test.pion", "test": "S3 strict ranges sign their preconditions and cap the native response"},
+        {"file": "pion/station-main/packages/station_replica/src/s3_fence_test.pion", "test": "S3 fence: a verified restore can advance a legacy backup directly to epoch two"},
+        {"file": "pion/station-main/packages/station_replica/src/s3_fence_test.pion", "test": "S3 fence: overlapping probes keep one private marker per workspace and origin"},
+        {"file": "pion/station-main/packages/station_replica/src/s3_fence_test.pion", "test": "S3 fence: an unknown probe marker prevents even the first conditional write"},
+        {"file": "pion/station-main/packages/station_replica/src/s3_fence_test.pion", "test": "S3 fence: the connection test checks writes and cleans only its own marker"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Verify signed ranges, takeover, replay, condition checks, v1 upgrades and ownership of probe markers."
+    },
+    {
+      "ts_file": "station/test/replica-s3-live.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_upkeep/src/live_publication_test.pion", "test": "Live publishes the first chat in two steps and removes all logs after the last deletion"},
+        {"file": "pion/station-host/host_upkeep/src/live_publication_test.pion", "test": "Live refuses an unknown legacy head and fences a paused owner after takeover"},
+        {"file": "pion/station-host/host_upkeep/src/live_restore_test.pion", "test": "Live restore filters deletions from an old head and keeps a neighbor and a new incarnation"},
+        {"file": "pion/station-host/host_upkeep/src/live_restore_test.pion", "test": "Live deletion scans transcripts on the first export and retries after failure"},
+        {"file": "pion/station-host/host_upkeep/src/live_restore_test.pion", "test": "Live checks unresolved names after its listing budget runs out"},
+        {"file": "pion/station-host/host_upkeep/src/live_restore_test.pion", "test": "Live checks a stored bundle directory and distinguishes damage from absence"},
+        {"file": "pion/station-host/host_upkeep/src/live_v1_test.pion", "test": "Live restores a v1 transcript with one GET per chunk and retires the old objects"},
+        {"file": "pion/station-host/host_upkeep/src/live_v1_test.pion", "test": "Live v1 same-generation upgrade replaces a materialized attachment"},
+        {"file": "pion/station-host/host_upkeep/src/live_v1_test.pion", "test": "Live v1 same-generation upgrade retires an explicitly deleted attachment"},
+        {"file": "pion/station-host/host_upkeep/src/live_v1_test.pion", "test": "Live v1 same-generation upgrade preserves a remote-only attachment"},
+        {"file": "pion/station-host/host_upkeep/src/live_v1_test.pion", "test": "Live v1 imports across generations and retires the last attachment reference"},
+        {"file": "pion/station-host/host_upkeep/src/live_v1_test.pion", "test": "Live v1 treats only a missing legacy object as a missing attachment"},
+        {"file": "pion/station-host/host_upkeep/src/live_v1_test.pion", "test": "Live v1 skips retired heads and attachment size mismatches"},
+        {"file": "pion/station-host/host_upkeep/src/live_v1_test.pion", "test": "Live v1 rejects changed direct and bundled attachments before publication"},
+        {"file": "pion/station-host/host_upkeep/src/live_v1_test.pion", "test": "Live v1 keeps its head if reading or importing the old attachment fails"},
+        {"file": "pion/station-host/host_upkeep/src/live_append_test.pion", "test": "Live checks only log objects that the catalog can reuse"},
+        {"file": "pion/station-host/host_upkeep/src/live_append_test.pion", "test": "Live reuses only a complete consecutive publication and verifies a fold"},
+        {"file": "pion/station-host/host_upkeep/src/live_append_test.pion", "test": "Live keeps active logs across a catalog split and retries missing delete acknowledgements"},
+        {"file": "pion/station-host/host_upkeep/src/live_chunks_test.pion", "test": "Live packs only new small transcript chunks and repairs both members of a lost bundle"},
+        {"file": "pion/station-host/host_upkeep/src/live_chunks_test.pion", "test": "Live and Archive share full transcript chunks that compress below the limit"},
+        {"file": "pion/station-host/host_upkeep/src/live_attachment_test.pion", "test": "Live stages the archive bytes and reads a previous streaming frame"},
+        {"file": "pion/station-host/host_upkeep/src/live_retire_former_test.pion", "test": "former Live root and exclusive attachment disappear after a complete successor publication"},
+        {"file": "pion/station-host/host_upkeep/src/live_retire_former_test.pion", "test": "former Live root in a v1 layout disappears after a complete successor publication"},
+        {"file": "pion/station-host/host_upkeep/src/live_retire_former_test.pion", "test": "former Live root is kept until the successor holds the fence and publishes a complete copy"},
+        {"file": "pion/station-host/host_upkeep/src/live_retire_former_test.pion", "test": "former Live root retirement preserves an archive that shares the attachment"},
+        {"file": "pion/station-host/host_upkeep/src/live_retire_former_test.pion", "test": "former Live root waits for the first transcript sweep before publishing"},
+        {"file": "pion/station-main/packages/station_replica/src/s3_fence_test.pion", "test": "S3 fence: a stale owner cannot publish a staged deletion after takeover"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Check partial and complete heads, ledger replay, append repair, v1 imports, shared attachments, damaged objects and retirement after a complete successor."
+    },
+    {
+      "ts_file": "station/test/replica-s3-write.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-main/packages/station_replica/src/s3_write_test.pion", "test": "S3 tracked writes hash the sealed stream and verify the completion document"},
+        {"file": "pion/station-main/packages/station_replica/src/s3_write_test.pion", "test": "S3 tracked reads distinguish missing tags from conflicts and invalid responses"},
+        {"file": "pion/station-host/host_upkeep/src/object_proof_test.pion", "test": "cloud archive binds an eviction to the original pack and direct upload"},
+        {"file": "pion/station-host/host_upkeep/src/object_proof_test.pion", "test": "cloud archive rejects duplicate raw version or extent headers before folding names"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Check the sealed stream digest, completion response, missing tags, conflicting tags and malformed headers."
+    },
+    {
+      "ts_file": "station/test/shared-pages.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_upkeep/src/shared_replay_test.pion", "test": "an old cold snapshot follows the shared upload after archive cleanup"},
+        {"file": "pion/station-host/host_upkeep/src/shared_replay_test.pion", "test": "a cold snapshot keeps the shared upload after two separate deletion pages"},
+        {"file": "pion/station-host/host_sessions/src/cold_replay_test.pion", "test": "cold replay checks every member again before it deletes a shared chat"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Recheck every member on cold replay and follow a shared upload across separate pages."
+    },
+    {
+      "ts_file": "station/test/shared-upload-delete.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_sessions/src/shared_uploads_test.pion", "test": "shared uploads follow surviving members without changing the writer"},
+        {"file": "pion/station-host/host_sessions/src/shared_uploads_test.pion", "test": "shared upload paths are cleared for a surviving Slack member in another workspace"},
+        {"file": "pion/station-host/host_sessions/src/shared_uploads_test.pion", "test": "stale shared upload plans leave the new reference and the winning copy intact"},
+        {"file": "pion/station-host/host_sessions/src/cloud_delete_test.pion", "test": "backup removal: cloud deletion preserves shared members and ignores an old session instance"},
+        {"file": "pion/station-host/host_upkeep/src/shared_replay_test.pion", "test": "Live replay restores a shared picture from an old head for local and external workspaces"},
+        {"file": "pion/station-host/host_upkeep/src/shared_replay_test.pion", "test": "Live replay binds NULL to the old head workspace and preserves stored workspace values"},
+        {"file": "pion/station-host/host_upkeep/src/shared_replay_test.pion", "test": "Live replay does not move shared pictures across workspaces in an old head"},
+        {"file": "pion/station-host/host_upkeep/src/shared_replay_test.pion", "test": "Live replay drops a thread with only foreign links from the old home head"},
+        {"file": "pion/station-host/host_upkeep/src/shared_replay_test.pion", "test": "Replica export limits shared-thread files to their workspace in both export orders"},
+        {"file": "pion/station-host/host_upkeep/src/shared_replay_test.pion", "test": "Replica replay retires a foreign file from the same old head"},
+        {"file": "pion/station-host/host_upkeep/src/shared_replay_test.pion", "test": "an old cold snapshot follows the shared upload after archive cleanup"},
+        {"file": "pion/station-host/host_upkeep/src/shared_replay_test.pion", "test": "a cold snapshot keeps the shared upload after two separate deletion pages"},
+        {"file": "pion/station-host/host_upkeep/src/archive_rewrite_test.pion", "test": "backup removal: a shared picture keeps its bytes after the author leaves"},
+        {"file": "pion/station-host/host_upkeep/src/archive_queue_test.pion", "test": "archive queue keeps v1 transfers in order across a failed page and restart"},
+        {"file": "pion/station-host/host_upkeep/src/archive_queue_test.pion", "test": "archive queue keeps v2 transfers in order across a failed page and restart"},
+        {"file": "pion/station-host/host_upkeep/src/archive_legacy_sequence_test.pion", "test": "archive members withdraw the original hot archive on consecutive deletions"},
+        {"file": "pion/station-host/host_upkeep/src/archive_legacy_sequence_test.pion", "test": "archive members withdraw the adopted hot archive on consecutive deletions"},
+        {"file": "pion/station-host/host_upkeep/src/archive_legacy_sequence_test.pion", "test": "archive members keep a cold receipt and update it after two deletions"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Transfer shared uploads in order. Preserve the writer and surviving references, isolate workspaces and reject stale plans."
+    },
     {"ts_file": "station/test/lock-cloud-level.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_mesh/src/lock_cloud_level_test.pion", "test": "a chain that did not move: its two stations ask each other no lock.*, lock.person.* or lock.bodies.*, whatever either keeps more of; turned off, its disable is not offered either"}, {"file": "pion/station-host/host_mesh/src/lock_cloud_level_test.pion", "test": "a station of a chain that did not move takes nothing of it from another: lock.put, lock.offer, lock.person.put, lock.person.offer and lock.bodies.offer refused, what it keeps and its file as they were; asked, it says nothing"}, {"file": "pion/station-host/host_mesh/src/lock_cloud_level_test.pion", "test": "a chain that moved is not the control plane's to keep level: its station answers another what it keeps, whole"}, {"file": "pion/station-host/host_mesh/src/lock_cloud_level_test.pion", "test": "the log a pinned chain binds a member by, not kept here: asked of the plane whole as its socket opens and as the binding comes while it is open, once a socket"}, {"file": "pion/station-host/host_mesh/src/lock_cloud_level_test.pion", "test": "an owner's device brings a station of a pinned chain that did not move a new moved directly: refused 403 handover_disabled, what it keeps, its file and cloud_level as they were; a chain that moved is given its own moved again"}, {"file": "pion/station-host/host_mesh/src/lock_cloud_level_test.pion", "test": "a station with no chain pinned, or its lock turned off, is brought a genesis and its moved the control plane never said: refused 403 handover_disabled, nothing pinned or written; with the plane's head that very moved, it goes on to the pin"}, {"file": "pion/station-main/packages/station_cloud/src/cloud_level_test.pion", "test": "cloud_level: a chain that did not move, pinned or off, on still.fail's plane; never one that moved, one offered, none, or another plane's"}, {"file": "pion/station-main/packages/station_cloud/src/cloud_level_test.pion", "test": "the log a pinned chain binds a member by is asked of the plane whole though none of it is kept, taken only for that person and genesis, and no other log"}, {"file": "pion/station-main/packages/station_cloud/src/cloud_level_test.pion", "test": "plane_tell: an entry taken while the socket is open is told the plane after its head, once; nothing where the plane said no lock head, nothing of what was kept as the socket opened"}], "bugs_fixed": [], "missing_assertions": [], "notes": "All 6 cloud-level lock, person-log, moved-chain, presence-socket binding, and 403 handover_disabled behaviors verified across host_mesh lock_cloud_level_test.pion and station_cloud cloud_level_test.pion."},
     {"ts_file": "station/test/refusal-texts.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_vault/src/refusal_codes_test.pion", "test": "vault refusals are coded by their legacy code and exact words"}, {"file": "pion/station-host/host_vault/src/refusal_codes_test.pion", "test": "vault decisions are coded by their words, this host's own words included"}, {"file": "pion/station-host/host_vault/src/refusal_codes_test.pion", "test": "request refusals are coded by their words"}, {"file": "pion/station-host/host_vault/src/refusal_codes_test.pion", "test": "words no key names have no code"}, {"file": "pion/station-host/host_vault/src/refusal_codes_test.pion", "test": "a refusal body keeps main's bytes and puts the code right after the words"}, {"file": "pion/station-host/host_passwords/src/refusal_codes_test.pion", "test": "password refusals are coded by their legacy code and words"}, {"file": "pion/station-host/host_passwords/src/refusal_codes_test.pion", "test": "password words no key names have no code and the body keeps main's bytes"}, {"file": "pion/station-host/host_passwords/src/refusal_codes_test.pion", "test": "the password needs-lock code takes main's words only"}, {"file": "pion/station-host/host_sessions/src/workspace_refusal_codes_test.pion", "test": "sign-in refusals say their code after main's words and legacy code"}, {"file": "pion/station-host/host_sessions/src/workspace_refusal_codes_test.pion", "test": "sign-in words no key names keep no code"}, {"file": "pion/station-host/host_sessions/src/workspace_refusal_codes_test.pion", "test": "every sign-in sentence the code table takes as main's own is in the sign-in site word for word"}, {"file": "pion/station-host/host_mesh/src/member_lock_refusal_test.pion", "test": "the ways' refusals take a code by their words alone"}, {"file": "pion/station-host/host_mesh/src/member_lock_refusal_test.pion", "test": "every words the ways store refuses a change with take their code"}, {"file": "pion/station-host/tests/e2e/blackbox-http-refusals.test.ts", "test": "blackbox HTTP: refusals carry their codes (B1 to B8)"}], "bugs_fixed": [], "missing_assertions": [], "notes": "All request, vault, password, sign-in, and ways refusal classifiers, strict non-classified word rejection, source sentence checks, and live HTTP refusal wire payloads verified across host_vault, host_passwords, host_sessions, host_mesh, and blackbox-http-refusals.test.ts."},
     {"ts_file": "station/test/search-profiles.test.ts", "status": "ported_new", "pion_tests": [{"file": "pion/station-host/host_upkeep/src/search_profiles_test.pion", "test": "parity(search-profiles): a Colab profile is found by its service, with the allowance last read where it serves"}], "bugs_fixed": [], "missing_assertions": [], "notes": "Colab service profile search, per-workspace quota allowance visibility/withholding, non-searchable quota text, secret redaction, and agent search tool output formatting verified in host_upkeep search_profiles_test.pion."},

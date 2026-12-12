@@ -11,7 +11,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
 import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from "node:fs";
-import { createServer, request as httpRequest } from "node:http";
+import { memoryS3 } from "./copies-s3.ts";
+import { request as httpRequest } from "node:http";
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
@@ -24,22 +25,15 @@ const json = (b: Buffer) => JSON.parse(b.toString("utf8"));
 const body = (o: unknown) => Buffer.from(JSON.stringify(o));
 const JSON_TYPE = { "content-type": "application/json" };
 
-/// A local S3 answering ListObjectsV2: one access key taken, any other refused as S3 refuses it.
-async function fakeS3(): Promise<{ endpoint: string; asked: string[] }> {
+async function fakeS3() {
   const asked: string[] = [];
-  const server = createServer((req, res) => {
-    asked.push(`${req.method} ${req.url} ${req.headers.authorization ?? ""}`);
-    if ((req.headers.authorization ?? "").includes("Credential=AKGOOD/")) {
-      res.writeHead(200, { "content-type": "application/xml" });
-      res.end("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>");
-    } else {
-      res.writeHead(403, { "content-type": "application/xml" });
-      res.end("<Error><Code>AccessDenied</Code><Message>Denied here</Message></Error>");
-    }
+  const server = await memoryS3(req => {
+    const auth = req.headers.authorization ?? "";
+    asked.push(`${req.method} ${req.url} ${auth}`);
+    return auth.includes("Credential=AKGOOD/") || (auth.includes("Credential=AKREAD/") && req.method === "GET");
   });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  closers.push(() => server.close());
-  return { endpoint: `http://127.0.0.1:${(server.address() as any).port}`, asked };
+  closers.push(server.close);
+  return { ...server, asked };
 }
 
 /// An agent's tool through the agents' door, as the session the bearer names: its text and whether it is an error.
@@ -159,6 +153,12 @@ test("members' copies, retire, move stop and drive watch over the member door; s
     assert.equal(ok.status, 200, ok.body.toString());
     assert.deepEqual(json(ok.body), { ok: true });
     assert.ok(s3.asked.some((x) => x.startsWith("GET /my-bucket?") && x.includes("list-type=2") && x.includes("max-keys=1") && x.includes("prefix=stillfail-backup%2F")), JSON.stringify(s3.asked));
+    assert.ok(s3.asked.some(x => x.startsWith("PUT /my-bucket/stillfail-backup/.stillfail-test/") && x.includes("if-match")));
+    assert.equal(s3.objects.size, 0);
+    const readOnly = await test(owner.conn, { id: "r2", accessKeyId: "AKREAD" });
+    assert.equal(readOnly.status, 200);
+    assert.equal(json(readOnly.body).reason, "conditional-write");
+    assert.equal(json(readOnly.body).ok, false);
     const denied = await test(owner.conn, { id: "r2", accessKeyId: "AKBAD" });
     assert.equal(denied.status, 200);
     assert.deepEqual(json(denied.body), { ok: false, error: "S3 403: AccessDenied Denied here" });

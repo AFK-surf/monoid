@@ -406,6 +406,8 @@ export const MeshLive = Layer.effectDiscard(
     yield* Effect.forkScoped(keptRunning(run));
     // (LIFO: closes the bus before keptRunning is interrupted so shutdown never leaves peers detached waiting MESH_WAIT_MS)
     yield* Effect.addFinalizer(() => Effect.sync(() => peers.close()));
+    // Run once on station shutdown, while the last transport is still attached.
+    yield* Effect.addFinalizer(() => Effect.promise(async () => { await side.beforePeersClose?.(); }));
   }),
 );
 

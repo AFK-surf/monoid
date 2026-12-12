@@ -126,12 +126,13 @@ fn locate_sources_with_hints(
   profiles : Array[(String, String)],
   sources : Array[locate::Source],
   places : Array[String],
+  anywhere : Bool = false,
 ) -> Result[Array[(String, String)], String] {
   if !host_native::acquire_shell(data + "/shell") { return Err("this station's shell is not available") }
   let res = locate_sources_with_hints_via(data, profiles, sources, places, fn(hints : base_codec::Json) -> (Array[(String, String)], base_codec::Json) {
     let finder = locate::Finder::new(builders_core::ShellClient::new(), "/")
-    finder.use_hints(hints)
-    let (paths, _) = finder.sources(data, profiles, sources, places)
+    finder.use_hints(hints, retry_misses=anywhere)
+    let (paths, _) = finder.sources(data, profiles, sources, places, anywhere=anywhere)
     (paths, finder.hints())
   })
   host_native::release_shell()

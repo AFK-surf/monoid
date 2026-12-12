@@ -432,6 +432,8 @@ fn ClientCore::call_station_read(
           base_codec::json_parse(bytes_to_str(reply.body))
         }
         match parsed {
+          base_codec::JsonParseResult::Ok(value) if call_name == "copies.compact" && (reply.status != 202 || !j_bool(value, "accepted")) =>
+          protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_response", message: i18n::tr(lang, "station.core.invalidReply") })
           base_codec::JsonParseResult::Ok(value) => protocol::CoreEvent::Ok(id, shape_station_answer(lang, req.method, req.path, value, self.rt.now(), self.utc_offset_min), None)
           base_codec::JsonParseResult::Err(_) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_response", message: i18n::tr(lang, "station.core.invalidReply") })
         }

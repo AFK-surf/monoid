@@ -82,8 +82,9 @@ export const PARAMS: Record<string, string> = {
   "mcpServers.reload": "name?:string",
   "search.setPersonal": "personal:boolean",
   "network.setCongestion": "congestion:string",
-  "copies.setSettings": "mode?:string stations?:strings acceptOthers?:boolean uploadMbps?:number evictArchivedAfterDays?:number s3?:json",
-  "copies.testS3": "id?:string endpoint?:string region?:string bucket?:string prefix?:string forcePathStyle?:boolean accessKeyId?:string secretAccessKey?:string encryptionKey?:string",
+  "copies.compact": "",
+  "copies.setSettings": "mode?:string stations?:strings acceptOthers?:boolean uploadMbps?:number evictArchivedAfterDays?:number s3?:json forceRemovePending?:boolean expectedS3Version?:string forceRemoveToken?:string",
+  "copies.testS3": "id?:string endpoint?:string region?:string bucket?:string prefix?:string forcePathStyle?:boolean includeTranscripts?:boolean accessKeyId?:string secretAccessKey?:string encryptionKey?:string",
   "copies.restore": "origin:string gen:string fromStation?:string fromS3?:string",
   "copies.history": "limit?:number",
   "copies.handoff": "origin:string thread:number key?:string runtime?:string model?:string",
@@ -518,12 +519,21 @@ function stationOp(name: string, params: unknown): Request | null {
       return op("PUT", () => "/search/settings", p.pick(["personal"]), OVERVIEW);
     case "network.setCongestion":
       return op("PUT", () => "/network/settings", p.pick(["congestion"]), OVERVIEW);
+    case "copies.compact":
+      return op("POST", () => "/copies/compact", {}, NONE);
     // Configure backup targets (station mode/selection, acceptOthers, upload rate, and external R2/S3 targets).
-    case "copies.setSettings":
-      return op("PUT", () => "/copies/settings", p.pick(["mode", "stations", "acceptOthers", "uploadMbps", "evictArchivedAfterDays", "s3"]), OVERVIEW);
+    case "copies.setSettings": {
+      const body = p.pick(["mode", "stations", "acceptOthers", "uploadMbps", "evictArchivedAfterDays", "s3", "forceRemovePending"]);
+      // The app sends this token only after it shows the station's refusal.
+      const token = p.word("forceRemoveToken");
+      if (token) body.forceRemoveToken = token;
+      const expected = p.word("expectedS3Version");
+      if (expected) body.expectedS3Version = expected;
+      return op("PUT", () => "/copies/settings", body, OVERVIEW);
+    }
     // Test connectivity and credentials for an R2/S3 backup target without saving.
     case "copies.testS3":
-      return op("POST", () => "/copies/s3/test", p.pick(["id", "endpoint", "region", "bucket", "prefix", "forcePathStyle", "accessKeyId", "secretAccessKey", "encryptionKey"]), NONE);
+      return op("POST", () => "/copies/s3/test", p.pick(["id", "endpoint", "region", "bucket", "prefix", "forcePathStyle", "includeTranscripts", "accessKeyId", "secretAccessKey", "encryptionKey"]), NONE);
     // A lost station's chats restored into a new one (the overview's `copies.offers`), from a station or S3/R2 target
     // that keeps them (its station's replica/copies.ts), by the workspace's owners and admins.
     case "copies.restore": {
