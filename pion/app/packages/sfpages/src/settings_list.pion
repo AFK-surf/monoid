@@ -510,7 +510,7 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       if settings::flag(lock, "locked") {
         [("my-devices", sf::t("web-pages.security.myDevices"), .Security, "受信任设备 我的设备 本机 续期 移除 trusted my device"), ("other-members", sf::t("web-pages.security.otherMembers"), .Security, "其他成员 成员设备 member device"), ("turn-off", sf::t("web-pages.security.turnOff"), .Security, "关闭安全模式 停用 turn off disable")]
       } else {
-        [("turn-on", sf::t("web-pages.security.turnOn"), .SecurityOpen, "开启安全模式 启用 turn on enable"), ("signing", sf::t("web-pages.security.signing"), .Security, "受信任设备 签名设备 trusted signing device")]
+        [("turn-on", sf::t("web-pages.security.turnOn"), .SecurityOpen, "开启安全模式 启用 turn on enable"), ("signing", sf::t("web-pages.security.trustedDevices"), .Security, "受信任设备 签名设备 trusted signing device")]
       }
     }
     "vault" =>

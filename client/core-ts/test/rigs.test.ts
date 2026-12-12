@@ -133,9 +133,13 @@ test("a rig is added by a command that names its person's own lock, begun with t
   try {
     // No lock of their own yet is no step of its own (as a phone's first grant): it is begun as the first is added.
     assert.equal(w.personal.root(SUB), null);
+    assert.equal(w.rigs.value(WS).ownDeviceCount, undefined);
+    w.rigs.touched(WS);
+    assert.ok(w.invalidated.includes(`rigs ${WS}`));
     const made: any = await w.run(w.rigs.run(call("rig.add", { workspace: WS, name: "build-box" })));
     const root = w.personal.root(SUB)!;
     assert.equal(w.personal.standing(SUB), "member");
+    assert.equal(w.rigs.value(WS).ownDeviceCount, 1);
     assert.deepEqual(w.cloudAsked, [{ method: "POST", path: `/v1/workspaces/${WS}/rigs/enrollments`, body: { name: "build-box", lang: prevLang } }]);
     assert.equal(made.install, `curl -fsSL https://x/install.sh | sh -s -- tok rig:${root}`);
     assert.equal(made.installWindows, `& (irm https://x/install.ps1) tok rig:${root}`);
@@ -163,6 +167,7 @@ test("the topic: the cloud's list, with how the stations last said each rig is a
   const w = world();
   try {
     let v = w.rigs.value(WS);
+    assert.equal(v.ownDeviceCount, undefined);
     assert.deepEqual([v.locked, v.app, v.personal], [false, true, "none"]);
     assert.deepEqual(v.rigs.map((r: any) => [r.name, r.mine, r.vouched, r.reached, r.known, r.open, r.code, r.grants, r.requests]), [
       ["build-box", true, true, null, false, false, shortCode(RIG), [], []],

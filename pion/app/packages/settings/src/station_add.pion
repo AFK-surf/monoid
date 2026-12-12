@@ -195,6 +195,14 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, he
     if joining {
       join_existing_node(b, core, here, manager, now.rows, close)
     } else {
+      b.show(fn() {
+        if !adding.tasks.get() { return false }
+        let rigs = (core.topic)("rigs", collections::ordered_map_from_array([("workspace", str(here.workspace))])).get().value
+        text(rigs, "personal") == "member" && suggest_second_device(here.sub, number(rigs, "ownDeviceCount").to_int())
+      }, fn(n) {
+        sf::style_node(n, fn() { sf::panel_card_out_node(n) }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        second_device_node(n, core, fn() { here.sub }, close=close)
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
       // this machine, where it has none: added here, no command to run (before a command is made)
       if here_addable {
         b.show(fn() { !made() && !adding.tasks.get() }, fn(h) {

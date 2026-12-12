@@ -1340,6 +1340,8 @@ let versions_state : VersionsState = VersionsState::{
 }
 
 // origin: station_parts.mbt:64:1:26:26
+let second_device_dismissed : signals::Signal[Array[String]] = signals::signal([])
+
 let adb_host : AdbHost = AdbHost::{ phone: signals::signal(Option::None), asking: false, readers: 0 }
 
 // origin: station_peek.mbt:36:1:34:34
@@ -1511,7 +1513,6 @@ let words_keys : String =
 "android-misc.adb.ask.ended\u{1e}" +
 "android-misc.adb.ask.first\u{1e}" +
 "android-misc.adb.ask.granted\u{1e}" +
-"android-misc.adb.ask.how\u{1e}" +
 "android-misc.adb.ask.link.connected\u{1e}" +
 "android-misc.adb.ask.link.failed\u{1e}" +
 "android-misc.adb.ask.link.gone\u{1e}" +
@@ -3517,6 +3518,7 @@ let words_keys : String =
 "web-pages.security.memberDevices\u{1e}" +
 "web-pages.security.members\u{1e}" +
 "web-pages.security.myDevices\u{1e}" +
+"web-pages.security.myTrustedDevices\u{1e}" +
 "web-pages.security.needsAppTitle\u{1e}" +
 "web-pages.security.newDeviceOf\u{1e}" +
 "web-pages.security.newDevices\u{1e}" +
@@ -3525,8 +3527,6 @@ let words_keys : String =
 "web-pages.security.notAsked\u{1e}" +
 "web-pages.security.notSignerApp\u{1e}" +
 "web-pages.security.notSignerWeb\u{1e}" +
-"web-pages.security.now\u{1e}" +
-"web-pages.security.nowRisk\u{1e}" +
 "web-pages.security.off\u{1e}" +
 "web-pages.security.offline\u{1e}" +
 "web-pages.security.olderClient\u{1e}" +
@@ -3596,6 +3596,32 @@ let words_keys : String =
 "web-pages.security.thisDevice\u{1e}" +
 "web-pages.security.title\u{1e}" +
 "web-pages.security.tooOld\u{1e}" +
+"web-pages.security.trustAdd\u{1e}" +
+"web-pages.security.trustAdded\u{1e}" +
+"web-pages.security.trustBack\u{1e}" +
+"web-pages.security.trustChat\u{1e}" +
+"web-pages.security.trustChecking\u{1e}" +
+"web-pages.security.trustContinue\u{1e}" +
+"web-pages.security.trustDismiss\u{1e}" +
+"web-pages.security.trustFirst\u{1e}" +
+"web-pages.security.trustGo\u{1e}" +
+"web-pages.security.trustGone\u{1e}" +
+"web-pages.security.trustLooking\u{1e}" +
+"web-pages.security.trustMissing\u{1e}" +
+"web-pages.security.trustNone\u{1e}" +
+"web-pages.security.trustOffline\u{1e}" +
+"web-pages.security.trustOnly\u{1e}" +
+"web-pages.security.trustPending\u{1e}" +
+"web-pages.security.trustReady\u{1e}" +
+"web-pages.security.trustRemove\u{1e}" +
+"web-pages.security.trustSecond\u{1e}" +
+"web-pages.security.trustSingle\u{1e}" +
+"web-pages.security.trustStay\u{1e}" +
+"web-pages.security.trustStepOne\u{1e}" +
+"web-pages.security.trustStepTwo\u{1e}" +
+"web-pages.security.trustUses\u{1e}" +
+"web-pages.security.trustWeb\u{1e}" +
+"web-pages.security.trustedDevices\u{1e}" +
 "web-pages.security.turnOff\u{1e}" +
 "web-pages.security.turnOffApproval\u{1e}" +
 "web-pages.security.turnOffBody\u{1e}" +
@@ -3997,7 +4023,6 @@ let en_packed : String =
 "Phone debugging ended: {why}\u{1e}" +
 "{step} first\u{1e}" +
 "Phone debugging allowed · {scope}\u{1e}" +
-"See how\u{1e}" +
 "connected\u{1e}" +
 "adb couldn't connect\u{1e}" +
 "the phone isn't shared with this station now\u{1e}" +
@@ -4151,10 +4176,10 @@ let en_packed : String =
 "Enter the code shown on your other device\u{1e}" +
 "Read the code shown on “{device}”\u{1e}" +
 "Confirm\u{1e}" +
-"Looking for your other devices. Open still.fail on one of them\u{1e}" +
+"Waiting for approval. Open still.fail on a nearby trusted device and check the request.\u{1e}" +
 "That was me, continue\u{1e}" +
-"No device that can approve was found. Open still.fail on another device and try again\u{1e}" +
-"Once a trusted device of yours approves this device, it can approve phone debugging.\u{1e}" +
+"No trusted device found. Open still.fail on one nearby and retry. Before leaving, you can extend a task grant or turn on approval-free access for the computer from a trusted device.\u{1e}" +
+"Bring both devices together and approve this one on a trusted device. You can then approve computer tasks and phone debugging, use your vault, and approve new devices.\u{1e}" +
 "Your trusted devices were set up again\u{1e}" +
 "This only happens if you chose “My other devices are all gone” on another device. If that wasn't you, don't continue: your account may have been stolen.\u{1e}" +
 "My other devices are all gone\u{1e}" +
@@ -4165,7 +4190,7 @@ let en_packed : String =
 "Reset your trusted devices?\u{1e}" +
 "Your personal vault can be opened again only with its 24 recovery words\u{1e}" +
 "Every workspace with security mode on needs an admin to remove you and add you again; where you are the only owner, security mode must be reset on its stations\u{1e}" +
-"If you continue, this becomes your only trusted device: phone debugging grants must be approved again, and your other devices must be approved again.\u{1e}" +
+"After resetting, only this device can approve computer tasks, phone debugging and new devices or use your vault. Approve other devices and debugging grants again. Reopen your personal vault with your recovery words.\u{1e}" +
 "{n} chats' grants need confirming\u{1e}" +
 "From before the update: confirm once and the phone lends again\u{1e}" +
 "To confirm\u{1e}" +
@@ -6003,6 +6028,7 @@ let en_packed : String =
 "{n} devices\u{1f}{n} device\u{1e}" +
 "Members\u{1e}" +
 "My devices\u{1e}" +
+"My trusted devices\u{1e}" +
 "Install the app first\u{1e}" +
 "{name}'s new device\u{1e}" +
 "New devices need approval\u{1e}" +
@@ -6011,21 +6037,19 @@ let en_packed : String =
 "This device isn't approved yet. Request approval, and your trusted device shows a security code to enter here.\u{1e}" +
 "This device isn't trusted yet: once it is, you can approve devices and renew here\u{1e}" +
 "The web app can't be a trusted device: approve devices and renew in the desktop or mobile app\u{1e}" +
-"Currently, still.fail's servers decide who can access your stations\u{1e}" +
-"If the servers were compromised, an attacker could grant themselves access, add machines, and run commands on your stations\u{1e}" +
 "Security mode is off\u{1e}" +
 "Offline · protect it here once it's online\u{1e}" +
 "Older client\u{1e}" +
 "Older client · identified by the address it used\u{1e}" +
 "Security mode is on\u{1e}" +
-"Adding members, devices or stations requires approval from a trusted device; even if still.fail's servers were compromised, they couldn't reach your stations\u{1e}" +
+"Adding members, devices, or stations requires local cryptographic approval from a trusted device, verified independently by each station\u{1e}" +
 "{signers} trusted devices · {stations} stations protected\u{1e}" +
 "These members, devices and stations become trusted; any later change needs approval from a trusted device. Uncheck anything you don't recognize.\u{1e}" +
 "Turn on security mode\u{1e}" +
 "Other members\u{1e}" +
 "Another device updated your trusted devices, and this one isn't approved there yet (it can't switch a station to task-only or approve borrowing yet). Request approval, and enter the security code shown on your other trusted device.\u{1e}" +
 "Finish approving this device\u{1e}" +
-"Once a trusted device of yours approves this device, it can act for you: use the vault, add tasks-only stations, and approve phone debugging.\u{1e}" +
+"Bring both devices together and approve this one on a trusted device. You can then approve computer tasks and phone debugging, use your vault, and approve new devices.\u{1e}" +
 "Only the owner can turn it on\u{1e}" +
 "Accept\u{1e}" +
 "Get a new code\u{1e}" +
@@ -6046,7 +6070,7 @@ let en_packed : String =
 "Shared workspace vault “{name}” ({workspace}) · {n} secrets\u{1f}Shared workspace vault “{name}” ({workspace}) · {n} secret\u{1e}" +
 "No trusted device answered. Open still.fail on a device that's already approved, then try again.\u{1e}" +
 "The security code shows only on this device and is never sent\u{1e}" +
-"Once approved, it can approve phone debugging\u{1e}" +
+"Once approved, this device can approve computer tasks and phone debugging, access the vault, and approve new devices.\u{1e}" +
 "Requester\u{1e}" +
 "Nothing yet? Ask again\u{1e}" +
 "New device approval\u{1e}" +
@@ -6073,18 +6097,44 @@ let en_packed : String =
 "Request approval\u{1e}" +
 "Couldn't send this device's approval request: {error}\u{1e}" +
 "Approve and turn on\u{1e}" +
-"Trusted devices\u{1e}" +
-"The desktop and mobile (iOS, Android) apps can be trusted devices; the web app's code comes from still.fail's servers, so it can't\u{1e}" +
+"Which devices can be trusted\u{1e}" +
+"Desktop and mobile (iOS, Android) apps store signing keys locally and can be trusted devices. The web app does not hold local keys and is for everyday access.\u{1e}" +
 "trusted\u{1e}" +
 "Approved on this device\u{1e}" +
 "Once on, adding members, devices or stations requires approval from your trusted device; stations accept only approved changes\u{1e}" +
-"Even if the servers were compromised, an attacker couldn't reach your stations; at worst, you can't connect for a while\u{1e}" +
+"Access control is signed locally by your trusted devices, and each station verifies every authorization independently\u{1e}" +
 "This device\u{1e}" +
 "Security\u{1e}" +
 "Too old, not protected · protect it here after updating\u{1e}" +
+"Add my device\u{1e}" +
+"Trusted device added\u{1e}" +
+"Back to request\u{1e}" +
+"Back to chat\u{1e}" +
+"Checking the request. You can also check it in the chat.\u{1e}" +
+"Once approved, return to the chat to review the request.\u{1e}" +
+"Got it\u{1e}" +
+"Trust this device\u{1e}" +
+"Get this device approved\u{1e}" +
+"This request has expired or was already handled.\u{1e}" +
+"Checking for trusted devices…\u{1e}" +
+"This request isn’t listed. Check the original chat.\u{1e}" +
+"If you don’t have a trusted device yet, trust this one to approve computer tasks and phone debugging, use your vault, and approve new devices.\u{1e}" +
+"The computer is offline. Return to the chat to review the request when it reconnects.\u{1e}" +
+"This is your only trusted device for computer tasks, phone debugging, vault access, and new device approvals. Add a phone or another computer to approve requests while away.\u{1e}" +
+"This device is trusted. Return to the chat to allow “{title}” manually.\u{1e}" +
+"Device approved\u{1e}" +
+"Once removed, this device will need approval again to approve computer tasks and phone debugging, access the vault, or approve new devices.\u{1e}" +
+"Add a second device\u{1e}" +
+"This is your only trusted device. Add a phone or another computer to approve tasks and vault requests while away.\u{1e}" +
+"Stay here\u{1e}" +
+"1. Open the app on your other phone or computer and sign in to the same account. In Settings › Security, select Send approval request.\u{1e}" +
+"2. The request opens here automatically. Check the device and accept, then enter the six-digit code shown here on the new device.\u{1e}" +
+"Use these devices to approve computer tasks and phone debugging, access your vault, and approve new devices.\u{1e}" +
+"Manage trusted devices in the desktop or mobile app.\u{1e}" +
+"Trusted devices\u{1e}" +
 "Turn off security mode\u{1e}" +
 "Adding members, devices, and stations will no longer need a trusted device's approval\u{1e}" +
-"Once off, still.fail's servers manage who can access your stations again\u{1e}" +
+"Once off, member, device, and station changes will no longer require trusted-device signing approval\u{1e}" +
 "Turn off security mode?\u{1e}" +
 "Type the workspace name “{name}” to confirm\u{1e}" +
 "The vaults are not affected: their secrets stay end-to-end encrypted, and only authorized devices can decrypt them\u{1e}" +
@@ -6092,7 +6142,7 @@ let en_packed : String =
 "Security mode is on\u{1e}" +
 "This workspace's server doesn't support security mode\u{1e}" +
 "Not protected\u{1e}" +
-"Unprotected stations still rely on the servers for access; remote tasks and sharing between them and protected stations stop\u{1e}" +
+"Unprotected stations do not verify trusted-device signatures; remote tasks and sharing between protected and unprotected stations will stop\u{1e}" +
 "Not in security mode: offline, outdated, or updated after it was turned on\u{1e}" +
 "Make this device a trusted device\u{1e}" +
 "Viewer\u{1e}" +
@@ -6100,10 +6150,10 @@ let en_packed : String =
 "“{name}” has security mode on, so new devices need approval from one of your trusted devices\u{1e}" +
 "Waiting for this device to be approved\u{1e}" +
 "web\u{1e}" +
-"The web app can't be a trusted device: its code comes from still.fail's servers. Turn it on in the desktop or mobile app.\u{1e}" +
+"The web app does not store local signing keys and cannot be a trusted device. Turn this on in the desktop or mobile app.\u{1e}" +
 "Web\u{1e}" +
 "Web devices need renewing every 30 days\u{1e}" +
-"The web app's code comes from still.fail's servers. If they were compromised, it could act as you while you have the page open. If that matters, use the desktop or mobile app.\u{1e}" +
+"The web app does not hold local signing keys and is for everyday access. Use the desktop or mobile app for local key verification and device approvals.\u{1e}" +
 "Apple account\u{1e}" +
 "Delete account\u{1e}" +
 "Delete\u{1e}" +
@@ -6471,7 +6521,6 @@ let ja_packed : String =
 "スマートフォンのデバッグが終了しました：{why}\u{1e}" +
 "先に{step}必要があります\u{1e}" +
 "スマートフォンのデバッグを許可しました · {scope}\u{1e}" +
-"手順を見る\u{1e}" +
 "接続済み\u{1e}" +
 "adb 接続に失敗しました\u{1e}" +
 "スマートフォンは現在この station に共有されていません\u{1e}" +
@@ -6625,10 +6674,10 @@ let ja_packed : String =
 "別のデバイスに表示されているセキュリティコードを入力\u{1e}" +
 "「{device}」に表示されているセキュリティコードを確認\u{1e}" +
 "確認\u{1e}" +
-"他のデバイスを探しています。いずれかのデバイスで still.fail を開いてください\u{1e}" +
+"承認を待っています。手元の信頼済みデバイスで still.fail を開き、リクエストを確認してください。\u{1e}" +
 "自分の操作です。続行する\u{1e}" +
-"承認できるデバイスが見つかりませんでした。別のデバイスで still.fail を開いてからもう一度お試しください\u{1e}" +
-"信頼済みデバイスでこのデバイスを承認すると、スマートフォンのデバッグを承認できるようになります。\u{1e}" +
+"信頼済みデバイスが見つかりません。本機の近くにある信頼済みデバイスで still.fail を開き、再試行してください。外出前に信頼済みデバイスでタスクの許可を延長するか、パソコンを承認不要にできます。\u{1e}" +
+"2台を手元に置き、信頼済みデバイスでこの端末を承認してください。パソコンのタスクとスマホのデバッグの承認、保管庫の利用、新しいデバイスの承認ができます。\u{1e}" +
 "信頼済みデバイスが再設定されました\u{1e}" +
 "これは別のデバイスで「他のデバイスはすべて手元にない」を選択した場合にのみ発生します。心当たりがない場合は続行しないでください。アカウントが乗っ取られている可能性があります。\u{1e}" +
 "他のデバイスはすべて手元にない\u{1e}" +
@@ -6639,7 +6688,7 @@ let ja_packed : String =
 "信頼済みデバイスをリセットしますか？\u{1e}" +
 "個人のキー保管庫を再び開くには、24 語の復元コードが必要です\u{1e}" +
 "セキュリティモードがオンのすべてのワークスペースで、管理者があなたを一度削除して再追加する必要があります。オーナーがあなただけの場合は、station 上でセキュリティモードをリセットする必要があります\u{1e}" +
-"続行すると、このデバイスが唯一の信頼済みデバイスになります。スマートフォンのデバッグ許可はすべて再承認が必要になり、他のデバイスも再承認が必要になります。\u{1e}" +
+"リセット後はこの端末だけがパソコンのタスク、スマホのデバッグ、新しいデバイスの承認と保管庫の利用ができます。ほかの端末とデバッグの許可は再承認し、個人用保管庫は復旧コードで開いてください。\u{1e}" +
 "{n} 件のチャットの許可に確認が必要です\u{1e}" +
 "アップデート前に承認された許可です。一度確認するとスマートフォンの貸し出しが再開されます\u{1e}" +
 "確認待ち\u{1e}" +
@@ -8477,6 +8526,7 @@ let ja_packed : String =
 "デバイス {n} 台\u{1f}デバイス {n} 台\u{1e}" +
 "メンバー\u{1e}" +
 "自分のデバイス\u{1e}" +
+"自分の信頼済みデバイス\u{1e}" +
 "先にアプリをインストールしてください\u{1e}" +
 "{name} の新しいデバイス\u{1e}" +
 "新しいデバイスのサインインには承認が必要\u{1e}" +
@@ -8485,21 +8535,19 @@ let ja_packed : String =
 "このデバイスはまだ承認されていません。承認をリクエストすると、信頼済みデバイスにセキュリティコードが表示されますので、ここに入力してください。\u{1e}" +
 "このデバイスはまだ信頼済みではありません。信頼済みデバイスになると、ここでデバイスの承認や更新を行えます\u{1e}" +
 "Web アプリは信頼済みデバイスになれません。デバイスの承認や更新はデスクトップまたはモバイルアプリで行ってください\u{1e}" +
-"現在は still.fail のサーバーがあなたの station へのアクセス権を管理しています\u{1e}" +
-"万が一サーバーが侵害された場合、攻撃者が自らにアクセス権を付与してマシンを追加し、あなたの station 上でコマンドを実行できるおそれがあります\u{1e}" +
 "セキュリティモードはオフです\u{1e}" +
 "オフライン・オンラインになるとここで保護できます\u{1e}" +
 "旧バージョンのクライアント\u{1e}" +
 "旧バージョンのクライアント・使用されたアドレスで識別\u{1e}" +
 "セキュリティモードはオンです\u{1e}" +
-"メンバー、デバイス、station の追加には信頼済みデバイスの承認が必要です。仮に still.fail のサーバーが侵害されても、あなたの station にはアクセスできません\u{1e}" +
+"メンバー、デバイス、station の追加には、信頼済みデバイスでのローカル署名による承認が必要です。各 station が変更内容を一件ずつ独立して検証します\u{1e}" +
 "信頼済みデバイス {signers} 台・保護された station {stations} 台\u{1e}" +
 "以下のメンバー、デバイス、station が信頼済みとして登録され、以降の変更には信頼済みデバイスの承認が必要になります。心当たりのない項目はチェックを外してください。\u{1e}" +
 "セキュリティモードをオンにする\u{1e}" +
 "他のメンバー\u{1e}" +
 "別のデバイスで信頼済みデバイス一覧が更新されたため、このデバイスはまだ承認されていません（タスク専用への station の切り替えや借用の承認はまだ行えません）。承認をリクエストし、他の信頼済みデバイスに表示されるセキュリティコードを入力してください。\u{1e}" +
 "このデバイスの承認を完了\u{1e}" +
-"信頼済みデバイスでこのデバイスを承認すると、あなたとしてキー保管庫の使用、タスク専用 station の追加、スマートフォンのデバッグの承認ができるようになります。\u{1e}" +
+"2台を手元に置き、信頼済みデバイスでこの端末を承認してください。パソコンのタスクとスマホのデバッグの承認、保管庫の利用、新しいデバイスの承認ができます。\u{1e}" +
 "オーナーのみオンにできます\u{1e}" +
 "承諾\u{1e}" +
 "新しいコードを取得\u{1e}" +
@@ -8520,7 +8568,7 @@ let ja_packed : String =
 "ワークスペース共有キー保管庫「{name}」（{workspace}）・{n} 件のシークレット\u{1f}ワークスペース共有キー保管庫「{name}」（{workspace}）・{n} 件のシークレット\u{1e}" +
 "オンラインの信頼済みデバイスが見つかりません。承認済みのデバイスで still.fail を開いてから再試行してください。\u{1e}" +
 "セキュリティコードはこのデバイスにのみ表示され、送信されることはありません\u{1e}" +
-"承認すると、このデバイスからスマートフォンのデバッグを承認できるようになります\u{1e}" +
+"承認後、このデバイスでパソコンのタスクやスマホのデバッグの承認、保管庫の利用、新しいデバイスの承認ができます。\u{1e}" +
 "申請者\u{1e}" +
 "届きませんか？再リクエスト\u{1e}" +
 "新しいデバイスの承認リクエスト\u{1e}" +
@@ -8547,18 +8595,44 @@ let ja_packed : String =
 "承認をリクエスト\u{1e}" +
 "このデバイスの承認リクエストを送信できませんでした：{error}\u{1e}" +
 "承認してオンにする\u{1e}" +
-"信頼済みデバイス\u{1e}" +
-"デスクトップアプリとモバイルアプリ（iOS・Android）は信頼済みデバイスになれますが、Web アプリのコードは still.fail のサーバーから配信されるため信頼済みデバイスにはなれません\u{1e}" +
+"信頼できるデバイス\u{1e}" +
+"デスクトップアプリとモバイルアプリ（iOS・Android）は署名鍵をローカルに安全に保存でき、信頼済みデバイスとして使用できます。Web アプリはローカルに鍵を保持せず、日常のアクセスにのみ使用できます。\u{1e}" +
 "信頼済み\u{1e}" +
 "このデバイスで承認\u{1e}" +
 "オンにすると、メンバー、デバイス、station の追加には信頼済みデバイスの承認が必要になり、station は承認された変更のみを受け入れます\u{1e}" +
-"仮にサーバーが侵害されても、攻撃者はあなたの station にアクセスできません。最悪の場合でも一時的に接続できなくなるだけです\u{1e}" +
+"信頼済みデバイスがローカルでアクセス権に署名し、各 station がすべての承認記録を個別に検証します\u{1e}" +
 "このデバイス\u{1e}" +
 "セキュリティ\u{1e}" +
 "バージョンが古いため未保護・アップデート後にここで保護できます\u{1e}" +
+"デバイスを追加\u{1e}" +
+"信頼済みデバイスを追加しました\u{1e}" +
+"リクエストに戻る\u{1e}" +
+"チャットに戻る\u{1e}" +
+"リクエストを確認中です。元のチャットでも確認できます。\u{1e}" +
+"承認後は元のチャットに戻ってリクエストを確認できます。\u{1e}" +
+"了解\u{1e}" +
+"このデバイスを信頼する\u{1e}" +
+"このデバイスの承認へ\u{1e}" +
+"このリクエストは無効か処理済みです。\u{1e}" +
+"信頼済みデバイスを確認しています…\u{1e}" +
+"リクエストが見つかりません。元のチャットで確認してください。\u{1e}" +
+"信頼済みデバイスがまだない場合は、このデバイスを追加してください。追加すると、パソコンのタスクとスマホのデバッグの承認、保管庫の利用、新しいデバイスの承認ができます。\u{1e}" +
+"パソコンがオフラインです。再接続後、元のチャットでリクエストを確認してください。\u{1e}" +
+"パソコンのタスク、スマホのデバッグ、保管庫へのアクセス、新しいデバイスの承認ができるのはこの1台だけです。スマホや別のパソコンを追加すると、外出先でも承認できます。\u{1e}" +
+"このデバイスは信頼済みです。元のチャットに戻って「{title}」を手動で許可できます。\u{1e}" +
+"デバイスを承認しました\u{1e}" +
+"削除したデバイスでパソコンのタスクやスマホのデバッグの承認、保管庫の利用、新しいデバイスの承認を行うには、再承認が必要です。\u{1e}" +
+"2台目を追加\u{1e}" +
+"信頼済みデバイスはこの1台だけです。スマホや別のパソコンを追加すると、外出先でもタスクや保管庫へのアクセスを承認できます。\u{1e}" +
+"ここに留まる\u{1e}" +
+"1. 追加するスマホかパソコンでアプリを開き、同じアカウントでログインします。「設定 › セキュリティ」で承認をリクエストします。\u{1e}" +
+"2. ここにリクエストが自動で表示されます。デバイスを確認して受け入れ、表示された6桁のコードを新しいデバイスに入力します。\u{1e}" +
+"ここからパソコンのタスクとスマホのデバッグを承認し、保管庫を使い、新しいデバイスを承認できます。\u{1e}" +
+"信頼済みデバイスの管理にはパソコンかスマホのアプリを使ってください。\u{1e}" +
+"信頼済みデバイス\u{1e}" +
 "セキュリティモードをオフにする\u{1e}" +
 "メンバー、デバイス、station の追加に信頼済みデバイスの承認が不要になります\u{1e}" +
-"オフにすると、station へのアクセス権は再び still.fail のサーバーによって管理されます\u{1e}" +
+"オフにすると、メンバー、デバイス、station の変更に、信頼済みデバイスの署名による承認が不要になります\u{1e}" +
 "セキュリティモードをオフにしますか？\u{1e}" +
 "確認のためワークスペース名「{name}」を入力してください\u{1e}" +
 "キー保管庫は影響を受けません。シークレットはエンドツーエンドで暗号化されたままで、復号できるのは許可されたデバイスだけです\u{1e}" +
@@ -8566,7 +8640,7 @@ let ja_packed : String =
 "セキュリティモードをオンにしました\u{1e}" +
 "このワークスペースのサーバーはセキュリティモードに対応していません\u{1e}" +
 "未保護\u{1e}" +
-"未保護の station は引き続きサーバーでアクセス管理されます。保護された station との間のリモートタスクや共有は停止します\u{1e}" +
+"保護されていない station は信頼済みデバイスの署名を検証しません。保護されている station と保護されていない station の間では、リモートタスクと共有が停止します\u{1e}" +
 "セキュリティモード未参加：オフライン、旧バージョン、またはオンにした後にアップデートされたため\u{1e}" +
 "このデバイスを信頼済みデバイスにする\u{1e}" +
 "閲覧のみ\u{1e}" +
@@ -8574,10 +8648,10 @@ let ja_packed : String =
 "「{name}」ではセキュリティモードがオンになっているため、新しいデバイスには信頼済みデバイスの承認が必要です\u{1e}" +
 "このデバイスの承認待ち\u{1e}" +
 "Web\u{1e}" +
-"Web アプリは信頼済みデバイスになれません（コードが still.fail のサーバーから配信されるため）。デスクトップまたはモバイルアプリからオンにしてください。\u{1e}" +
+"Web アプリはローカルに署名鍵を保存しないため、信頼済みデバイスとして使用できません。デスクトップアプリまたはモバイルアプリでオンにしてください。\u{1e}" +
 "Web\u{1e}" +
 "Web デバイスは 30 日ごとに更新が必要です\u{1e}" +
-"Web アプリのコードは still.fail のサーバーから配信されます。万が一サーバーが侵害された場合、ページを開いている間あなたとして操作されるおそれがあります。気になる場合は、デスクトップまたはモバイルアプリをご利用ください。\u{1e}" +
+"Web アプリはローカルに署名鍵を保存せず、日常のアクセスにのみ使用できます。ローカルで署名を検証したり、新しいデバイスを承認したりするには、デスクトップアプリまたはモバイルアプリを使用してください。\u{1e}" +
 "Apple アカウント\u{1e}" +
 "アカウントを削除\u{1e}" +
 "削除\u{1e}" +
@@ -8945,7 +9019,6 @@ let ko_packed : String =
 "휴대전화 디버깅 종료됨: {why}\u{1e}" +
 "먼저 {step}\u{1e}" +
 "휴대전화 디버깅 허용됨 · {scope}\u{1e}" +
-"방법 보기\u{1e}" +
 "연결됨\u{1e}" +
 "adb 연결 실패\u{1e}" +
 "현재 휴대폰이 이 station에 공유되어 있지 않습니다\u{1e}" +
@@ -9099,10 +9172,10 @@ let ko_packed : String =
 "다른 기기에 표시된 보안 코드를 입력하세요\u{1e}" +
 "“{device}”에 표시된 보안 코드 확인\u{1e}" +
 "확인\u{1e}" +
-"다른 기기를 찾는 중입니다. 다른 기기 중 하나에서 still.fail 앱을 여세요\u{1e}" +
+"승인을 기다리는 중입니다. 가까이 있는 신뢰하는 기기에서 still.fail을 열고 요청을 확인하세요.\u{1e}" +
 "내가 한 작업입니다. 계속\u{1e}" +
-"승인할 수 있는 기기를 찾지 못했습니다. 다른 기기에서 still.fail 앱을 열고 다시 시도하세요\u{1e}" +
-"신뢰할 수 있는 기기에서 이 기기를 승인하면 휴대폰 디버깅을 승인할 수 있습니다.\u{1e}" +
+"신뢰하는 기기를 찾지 못했습니다. 가까운 기기에서 still.fail을 열고 다시 시도하세요. 외출 전에 신뢰하는 기기에서 작업 권한을 연장하거나 컴퓨터의 승인 생략을 켤 수 있습니다.\u{1e}" +
+"두 기기를 나란히 놓고 신뢰하는 기기에서 이 기기를 승인하세요. 그러면 컴퓨터 작업과 휴대폰 디버깅을 승인하고 보관함을 사용하며 새 기기를 승인할 수 있습니다.\u{1e}" +
 "신뢰할 수 있는 기기가 재설정되었습니다\u{1e}" +
 "다른 기기에서 직접 “다른 기기가 모두 없습니다”를 선택한 경우에만 이 상태가 됩니다. 본인이 한 작업이 아니라면 계속하지 마세요. 계정이 도용되었을 수 있습니다.\u{1e}" +
 "다른 기기가 모두 없습니다\u{1e}" +
@@ -9113,7 +9186,7 @@ let ko_packed : String =
 "신뢰할 수 있는 기기를 재설정할까요?\u{1e}" +
 "개인 키 보관함은 24개 단어의 복구 코드로만 다시 열 수 있습니다\u{1e}" +
 "보안 모드가 켜진 모든 워크스페이스에서 관리자가 회원님을 제외했다가 다시 추가해야 합니다. owner가 회원님뿐이라면 station에서 보안 모드를 재설정해야 합니다\u{1e}" +
-"계속하면 이 기기가 유일한 신뢰할 수 있는 기기가 됩니다. 휴대폰 디버깅 권한을 다시 승인해야 하며, 다른 기기도 다시 승인받아야 합니다.\u{1e}" +
+"재설정 후 이 기기만 컴퓨터 작업, 휴대폰 디버깅, 새 기기를 승인하고 보관함을 사용할 수 있습니다. 다른 기기와 디버깅 권한은 다시 승인하고 개인 보관함은 복구 코드로 여세요.\u{1e}" +
 "대화 {n}개의 권한 확인 필요\u{1e}" +
 "업데이트 전에 승인된 권한입니다. 한 번 확인하면 휴대폰 대여가 계속됩니다\u{1e}" +
 "확인 대기\u{1e}" +
@@ -10951,6 +11024,7 @@ let ko_packed : String =
 "기기 {n}대\u{1f}기기 {n}대\u{1e}" +
 "멤버\u{1e}" +
 "내 기기\u{1e}" +
+"내 신뢰 기기\u{1e}" +
 "먼저 앱을 설치하세요\u{1e}" +
 "{name}의 새 기기\u{1e}" +
 "새 기기는 로그인 후 승인 필요\u{1e}" +
@@ -10959,21 +11033,19 @@ let ko_packed : String =
 "이 기기는 아직 승인되지 않았습니다. 승인을 요청하면 신뢰할 수 있는 기기에 보안 코드가 표시되며, 그 코드를 여기에 입력하면 됩니다.\u{1e}" +
 "이 기기는 아직 신뢰할 수 있는 기기가 아닙니다. 신뢰할 수 있는 기기가 되면 여기서 기기를 승인하고 갱신할 수 있습니다\u{1e}" +
 "웹 앱은 신뢰할 수 있는 기기가 될 수 없습니다. 데스크톱 또는 모바일 앱에서 기기를 승인하고 갱신하세요\u{1e}" +
-"현재는 still.fail 서버가 내 station에 접근할 수 있는 대상을 결정합니다\u{1e}" +
-"서버가 침해될 경우 공격자가 스스로 접근 권한을 부여하고 기기를 추가해 station에서 명령을 실행할 수 있습니다\u{1e}" +
 "보안 모드 꺼짐\u{1e}" +
 "오프라인 · 온라인 상태가 되면 여기서 보호할 수 있습니다\u{1e}" +
 "구버전 클라이언트\u{1e}" +
 "구버전 클라이언트 · 사용한 주소로 식별됨\u{1e}" +
 "보안 모드 켜짐\u{1e}" +
-"멤버, 기기, station을 추가하려면 신뢰할 수 있는 기기의 승인이 필요합니다. still.fail 서버가 침해되더라도 내 station에는 접근할 수 없습니다\u{1e}" +
+"멤버, 기기 또는 station을 추가하려면 신뢰하는 기기에서 로컬 서명으로 승인해야 합니다. 각 station이 모든 변경 사항을 독립적으로 검증합니다\u{1e}" +
 "신뢰할 수 있는 기기 {signers}대 · 보호된 station {stations}대\u{1e}" +
 "다음 멤버, 기기, station을 신뢰할 수 있는 대상으로 등록하며, 이후 모든 변경에는 신뢰할 수 있는 기기의 승인이 필요합니다. 알 수 없는 항목은 선택을 해제하세요.\u{1e}" +
 "보안 모드 켜기\u{1e}" +
 "다른 멤버\u{1e}" +
 "다른 기기에서 신뢰할 수 있는 기기 목록을 업데이트하여 이 기기가 아직 동기화 승인되지 않았습니다(일시적으로 station을 작업 전용으로 전환하거나 대여를 승인할 수 없음). 승인을 요청한 뒤 다른 신뢰할 수 있는 기기에 표시된 보안 코드를 여기에 입력하세요.\u{1e}" +
 "이 기기 승인 완료하기\u{1e}" +
-"신뢰할 수 있는 기기에서 이 기기를 승인하면 키 보관함 사용, 작업 전용 station 추가, 휴대폰 디버깅 승인을 이 기기에서 할 수 있습니다.\u{1e}" +
+"두 기기를 나란히 놓고 신뢰하는 기기에서 이 기기를 승인하세요. 그러면 컴퓨터 작업과 휴대폰 디버깅을 승인하고 보관함을 사용하며 새 기기를 승인할 수 있습니다.\u{1e}" +
 "소유자만 켤 수 있습니다\u{1e}" +
 "수락\u{1e}" +
 "새 보안 코드 받기\u{1e}" +
@@ -10994,7 +11066,7 @@ let ko_packed : String =
 "팀 공유 키 보관함 “{name}”({workspace}) · 시크릿 {n}개\u{1f}팀 공유 키 보관함 “{name}”({workspace}) · 시크릿 {n}개\u{1e}" +
 "온라인 상태인 신뢰할 수 있는 기기를 찾지 못했습니다. 이미 승인된 기기에서 still.fail 앱을 열고 다시 시도하세요.\u{1e}" +
 "보안 코드는 이 기기에만 표시되며 누구에게도 전송되지 않습니다\u{1e}" +
-"승인하면 휴대폰 디버깅을 승인할 수 있습니다\u{1e}" +
+"승인 후 이 기기에서 컴퓨터 작업과 휴대폰 디버깅을 승인하고, 보관함을 사용하고, 새 기기를 승인할 수 있습니다.\u{1e}" +
 "요청자\u{1e}" +
 "아직 안 왔나요? 다시 요청\u{1e}" +
 "새 기기 승인 요청\u{1e}" +
@@ -11022,17 +11094,43 @@ let ko_packed : String =
 "이 기기의 승인 요청을 보낼 수 없습니다: {error}\u{1e}" +
 "승인 및 켜기\u{1e}" +
 "신뢰할 수 있는 기기\u{1e}" +
-"데스크톱 및 모바일(iOS, Android) 앱은 신뢰할 수 있는 기기가 될 수 있지만, 웹 앱은 코드를 still.fail 서버에서 받아오므로 될 수 없습니다\u{1e}" +
+"데스크톱 및 모바일(iOS, Android) 앱은 서명 키를 로컬에 안전하게 저장할 수 있어 신뢰하는 기기로 사용할 수 있습니다. 웹 앱은 로컬 키를 보유하지 않으며 일상적인 접근에만 사용할 수 있습니다.\u{1e}" +
 "신뢰할 수 있음\u{1e}" +
 "이 기기에서 승인됨\u{1e}" +
 "켜면 멤버, 기기, station 추가 시 신뢰할 수 있는 기기의 승인이 필요하며, station은 승인된 변경 사항만 수락합니다\u{1e}" +
-"서버가 침해되더라도 공격자는 내 station에 접근할 수 없으며, 최악의 경우에도 일시적으로 연결만 제한됩니다\u{1e}" +
+"신뢰하는 기기에서 접근 권한에 로컬로 서명하며 각 station이 모든 승인 기록을 독립적으로 검증합니다\u{1e}" +
 "이 기기\u{1e}" +
 "보안\u{1e}" +
 "버전이 오래되어 보호되지 않음 · 업데이트 후 여기서 보호할 수 있습니다\u{1e}" +
+"내 기기 추가\u{1e}" +
+"신뢰하는 기기가 추가되었습니다\u{1e}" +
+"요청으로 돌아가기\u{1e}" +
+"대화로 돌아가기\u{1e}" +
+"요청 상태를 확인 중입니다. 원래 대화에서도 확인할 수 있습니다.\u{1e}" +
+"기기를 승인받은 후 원래 대화로 돌아가 요청을 검토할 수 있습니다.\u{1e}" +
+"확인\u{1e}" +
+"이 기기 신뢰하기\u{1e}" +
+"이 기기 승인받기\u{1e}" +
+"요청이 만료되었거나 이미 처리되었습니다.\u{1e}" +
+"신뢰 기기를 확인하고 있습니다…\u{1e}" +
+"요청을 찾을 수 없습니다. 원래 대화에서 확인하세요.\u{1e}" +
+"아직 신뢰하는 기기가 없다면 이 기기를 추가하세요. 추가하면 컴퓨터 작업과 휴대폰 디버깅을 승인하고 보관함을 사용하며 새 기기를 승인할 수 있습니다.\u{1e}" +
+"컴퓨터가 오프라인입니다. 다시 연결되면 원래 대화에서 요청을 검토하세요.\u{1e}" +
+"컴퓨터 작업, 휴대폰 디버깅, 보관함 접근 및 새 기기를 승인할 수 있는 기기가 이 기기 한 대뿐입니다. 휴대폰이나 다른 컴퓨터를 추가하면 외출 중에도 요청을 승인할 수 있습니다.\u{1e}" +
+"이제 신뢰하는 기기입니다. 원래 대화로 돌아가 ‘{title}’ 요청을 직접 허용할 수 있습니다.\u{1e}" +
+"기기 승인 완료\u{1e}" +
+"삭제한 기기에서 컴퓨터 작업과 휴대폰 디버깅을 승인하거나 보관함을 사용하거나 새 기기를 승인하려면 다시 승인을 받아야 합니다.\u{1e}" +
+"두 번째 기기 추가\u{1e}" +
+"신뢰하는 기기가 이 기기 한 대뿐입니다. 휴대폰이나 다른 컴퓨터를 추가하면 외출 중에도 작업과 보관함 사용 요청을 승인할 수 있습니다.\u{1e}" +
+"여기에 머물기\u{1e}" +
+"1. 추가할 휴대폰이나 컴퓨터에서 앱을 열고 같은 계정으로 로그인하세요. 설정 › 보안에서 승인 요청을 보내세요.\u{1e}" +
+"2. 이 기기에 요청이 자동으로 표시됩니다. 기기를 확인하고 수락한 뒤 여기에 표시된 6자리 코드를 새 기기에 입력하세요.\u{1e}" +
+"이 기기에서 컴퓨터 작업과 휴대폰 디버깅을 승인하고, 보관함을 사용하고, 새 기기를 승인할 수 있습니다.\u{1e}" +
+"컴퓨터나 휴대폰 앱에서 신뢰하는 기기를 관리하세요.\u{1e}" +
+"신뢰할 수 있는 기기\u{1e}" +
 "보안 모드 끄기\u{1e}" +
 "멤버, 기기, station을 추가할 때 더 이상 신뢰할 수 있는 기기의 승인이 필요하지 않습니다\u{1e}" +
-"끄면 다시 still.fail 서버가 내 station에 접근할 수 있는 대상을 관리합니다\u{1e}" +
+"끄면 멤버, 기기, station을 변경할 때 더 이상 신뢰하는 기기의 서명 승인이 필요하지 않습니다\u{1e}" +
 "보안 모드를 끌까요?\u{1e}" +
 "확인하려면 “{name}” 워크스페이스 이름을 입력하세요\u{1e}" +
 "키 보관함은 영향을 받지 않습니다. 시크릿은 계속 종단 간 암호화되며 승인된 기기에서만 복호화할 수 있습니다\u{1e}" +
@@ -11040,7 +11138,7 @@ let ko_packed : String =
 "보안 모드가 켜졌습니다\u{1e}" +
 "이 워크스페이스의 서버는 보안 모드를 지원하지 않습니다\u{1e}" +
 "보호되지 않음\u{1e}" +
-"보호되지 않는 station은 계속 서버를 통해 접근을 관리하며, 보호된 station과의 원격 작업 및 공유가 중단됩니다\u{1e}" +
+"보호되지 않는 station은 신뢰하는 기기의 서명을 검증하지 않습니다. 보호되는 station과 보호되지 않는 station 사이의 원격 작업과 공유가 중단됩니다\u{1e}" +
 "보안 모드 미적용: 오프라인이거나, 버전이 오래되었거나, 보안 모드를 켠 뒤 업데이트됨\u{1e}" +
 "이 기기를 신뢰할 수 있는 기기로 설정\u{1e}" +
 "읽기 전용\u{1e}" +
@@ -11048,10 +11146,10 @@ let ko_packed : String =
 "“{name}”에 보안 모드가 켜져 있어 새 기기는 신뢰할 수 있는 기기에서 승인해야 합니다\u{1e}" +
 "이 기기의 승인 대기 중\u{1e}" +
 "웹\u{1e}" +
-"웹 앱은 신뢰할 수 있는 기기가 될 수 없습니다. 페이지 코드를 still.fail 서버에서 받아오기 때문입니다. 데스크톱 또는 모바일 앱에서 켜세요.\u{1e}" +
+"웹 앱은 서명 키를 로컬에 저장하지 않으므로 신뢰하는 기기로 사용할 수 없습니다. 데스크톱 또는 모바일 앱에서 켜세요.\u{1e}" +
 "웹\u{1e}" +
 "웹 기기는 30일마다 갱신해야 합니다\u{1e}" +
-"웹 앱의 코드는 still.fail 서버에서 받아옵니다. 서버가 침해될 경우 페이지를 열어 둔 동안 사용자 권한으로 동작할 수 있습니다. 우려된다면 데스크톱 또는 모바일 앱을 사용하세요.\u{1e}" +
+"웹 앱은 서명 키를 로컬에 저장하지 않으며 일상적인 접근에만 사용할 수 있습니다. 로컬에서 서명을 검증하거나 새 기기를 승인하려면 데스크톱 또는 모바일 앱을 사용하세요.\u{1e}" +
 "Apple 계정\u{1e}" +
 "계정 삭제\u{1e}" +
 "삭제\u{1e}" +
@@ -11419,7 +11517,6 @@ let zh_packed : String =
 "调试手机已结束：{why}\u{1e}" +
 "需要先{step}\u{1e}" +
 "已允许调试手机 · {scope}\u{1e}" +
-"查看步骤\u{1e}" +
 "已连上\u{1e}" +
 "adb 连接失败\u{1e}" +
 "手机现在没有共享给这台 station\u{1e}" +
@@ -11573,10 +11670,10 @@ let zh_packed : String =
 "输入另一台设备上显示的安全码\u{1e}" +
 "看「{device}」上显示的安全码\u{1e}" +
 "确认\u{1e}" +
-"正在找你的其它设备，请打开其中一台的 still.fail app\u{1e}" +
+"正在等待批准。请在旁边的受信任设备上打开 still.fail，核对请求。\u{1e}" +
 "是我做的，继续\u{1e}" +
-"没找到可以批准的设备。打开另一台设备的 still.fail app 后再试一次\u{1e}" +
-"在你的受信任设备上批准这台设备后，它才能批准手机调试。\u{1e}" +
+"未找到受信任设备。请在本机旁边的受信任设备上打开 still.fail 后重试。出门前也可以先在受信任设备上延长任务授权，或为电脑开启免批准。\u{1e}" +
+"请把两台设备放在一起，在受信任设备上批准本机。获批后可批准电脑任务和手机调试、使用密钥库和批准新设备。\u{1e}" +
 "你的受信任设备被重新设置过\u{1e}" +
 "只有你自己在另一台设备上选过「我的其它设备都不在了」才会这样。如果不是你做的，不要继续，你的账号可能已经被盗。\u{1e}" +
 "我的其它设备都不在了\u{1e}" +
@@ -11587,7 +11684,7 @@ let zh_packed : String =
 "重置受信任设备？\u{1e}" +
 "你的个人密钥库需要用 24 个单词的恢复码才能重新打开\u{1e}" +
 "每个已开启安全模式的 workspace 都需要管理员先将你移出再重新添加；只有你一位 owner 时，需在 station 上重置安全模式\u{1e}" +
-"继续后，这台设备成为你唯一的受信任设备：手机调试的授权都要重新批准，你其它设备要重新获批。\u{1e}" +
+"重设后，仅本机能批准电脑任务和手机调试、使用密钥库和批准新设备。其他设备和原有调试授权需重新批准，个人密钥库需用恢复码打开。\u{1e}" +
 "{n} 个对话的授权需要确认\u{1e}" +
 "更新前批的授权，确认一次后手机继续出借\u{1e}" +
 "待确认\u{1e}" +
@@ -13425,6 +13522,7 @@ let zh_packed : String =
 "{n} 台设备\u{1f}{n} 台设备\u{1e}" +
 "成员\u{1e}" +
 "我的设备\u{1e}" +
+"我的受信任设备\u{1e}" +
 "请先安装客户端\u{1e}" +
 "{name}的新设备\u{1e}" +
 "新设备登录后需经批准\u{1e}" +
@@ -13433,21 +13531,19 @@ let zh_packed : String =
 "此设备尚未获批：发送批准请求后，你的受信任设备上会显示一个安全码，在这里输入即可\u{1e}" +
 "此设备尚未受信任：成为受信任设备后，才能在此批准设备和续期\u{1e}" +
 "网页版不能作为受信任设备：请在桌面或手机客户端中批准设备和续期\u{1e}" +
-"当前由 still.fail 的服务器决定谁能访问你的 station\u{1e}" +
-"如果服务器被攻破，攻击者可以为自己授予访问权限、添加机器，并在你的 station 上执行命令\u{1e}" +
 "安全模式未开启\u{1e}" +
 "离线 · 上线后可在此保护\u{1e}" +
 "旧版客户端\u{1e}" +
 "旧版客户端 · 按其使用过的地址识别\u{1e}" +
 "安全模式已开启\u{1e}" +
-"添加成员、设备和 station 都需受信任设备批准；即使 still.fail 的服务器被攻破，也无法访问你的 station\u{1e}" +
+"添加成员、设备和 station 都需由受信任设备本地签名批准，station 独立校验每项变更\u{1e}" +
 "{signers} 台受信任设备 · {stations} 台 station 受保护\u{1e}" +
 "以下成员、设备和 station 将被列为受信任，此后的任何变更都需受信任设备批准。请取消勾选不认识的项。\u{1e}" +
 "开启安全模式\u{1e}" +
 "其他成员\u{1e}" +
 "你的其他设备更新了受信任设备列表，此设备尚未同步获批（暂时无法将 station 改为只执行任务或批准借用）：发送批准请求后，在其他受信任设备上查看安全码并在这里输入即可\u{1e}" +
 "完成此设备的批准\u{1e}" +
-"在你的受信任设备上批准这台设备后，它才能代表你使用密钥库、添加只执行任务的 station、批准手机调试。\u{1e}" +
+"请把两台设备放在一起，在受信任设备上批准本机。获批后可批准电脑任务和手机调试、使用密钥库和批准新设备。\u{1e}" +
 "只有 owner 能开启\u{1e}" +
 "接受\u{1e}" +
 "重新获取安全码\u{1e}" +
@@ -13468,7 +13564,7 @@ let zh_packed : String =
 "团队共享密钥库「{name}」（{workspace}）· {n} 条密钥\u{1f}团队共享密钥库「{name}」（{workspace}）· {n} 条密钥\u{1e}" +
 "未找到在线的受信任设备：在你已获批的设备上打开 still.fail 后重试\u{1e}" +
 "安全码只显示在此设备上，不会发送给任何人\u{1e}" +
-"批准后，它可以批准手机调试\u{1e}" +
+"获批后，这台设备可以批准电脑任务和手机调试、使用密钥库和批准新设备。\u{1e}" +
 "申请人\u{1e}" +
 "没收到？重新申请\u{1e}" +
 "新设备请求批准\u{1e}" +
@@ -13495,18 +13591,44 @@ let zh_packed : String =
 "发送批准请求\u{1e}" +
 "此设备无法提交批准请求：{error}\u{1e}" +
 "批准并开启\u{1e}" +
-"受信任设备\u{1e}" +
-"桌面和手机（iOS、安卓）客户端可以作为受信任设备；网页版的代码来自 still.fail 的服务器，因此不能\u{1e}" +
+"哪些设备可以受信任\u{1e}" +
+"桌面和手机（iOS、安卓）客户端可以在本地安全保存签名密钥，可作为受信任设备；网页版不持有本地密钥，仅用于日常访问。\u{1e}" +
 "受信任\u{1e}" +
 "将由此设备批准\u{1e}" +
 "开启后，添加成员、设备和 station 都需要你的受信任设备批准，station 只接受经批准的变更\u{1e}" +
-"即使服务器被攻破，攻击者也无法访问你的 station；最坏情况是暂时无法连接\u{1e}" +
+"访问控制由你的受信任设备本地签名确认，station 会独立校验每条授权记录\u{1e}" +
 "此设备\u{1e}" +
 "安全\u{1e}" +
 "版本过旧，不受保护 · 更新后可在此保护\u{1e}" +
+"添加我的设备\u{1e}" +
+"已添加受信任设备\u{1e}" +
+"返回原请求\u{1e}" +
+"返回原对话\u{1e}" +
+"正在核对请求状态，也可返回原对话查看。\u{1e}" +
+"设备获批后，可返回原对话继续处理请求。\u{1e}" +
+"知道了\u{1e}" +
+"将此设备设为受信任设备\u{1e}" +
+"去批准这台设备\u{1e}" +
+"该请求已失效或已处理。\u{1e}" +
+"正在检查受信任设备…\u{1e}" +
+"暂未找到这条请求，请返回原对话查看。\u{1e}" +
+"如果还没有受信任设备，可以先添加这台。添加后就能批准电脑任务和手机调试、使用密钥库和批准新设备。\u{1e}" +
+"电脑当前离线。等它上线后，回到原对话再处理请求。\u{1e}" +
+"用这些设备批准电脑任务、手机调试、密钥库及新设备。目前只有这台受信任设备，建议再添加手机或另一台电脑，外出时也能随时批准请求。\u{1e}" +
+"此设备已受信任。返回原对话后，可手动允许「{title}」。\u{1e}" +
+"已完成设备批准\u{1e}" +
+"移除后，这台设备需重新获批，才能批准电脑任务和手机调试、使用密钥库或批准新设备。\u{1e}" +
+"添加第二台设备\u{1e}" +
+"目前只有这台受信任设备。建议再添加手机或另一台电脑，外出时也能批准任务和密钥使用请求。\u{1e}" +
+"留在此页\u{1e}" +
+"1. 在要添加的手机或电脑上打开应用，登录同一账号。在「设置 › 安全」点「发送批准请求」。\u{1e}" +
+"2. 本机会自动弹出请求。核对设备并接受后，将这里显示的 6 位安全码输入新设备。\u{1e}" +
+"用这些设备批准电脑任务和手机调试、使用密钥库，也可以批准新设备。\u{1e}" +
+"请在电脑或手机上的客户端中管理受信任设备。\u{1e}" +
+"受信任设备\u{1e}" +
 "关闭安全模式\u{1e}" +
 "添加成员、设备和 station 将不再需要受信任设备批准\u{1e}" +
-"关闭后，将重新由 still.fail 的服务器管理谁能访问你的 station\u{1e}" +
+"关闭后，成员、设备和 station 变更将不再需要受信任设备签名批准\u{1e}" +
 "关闭安全模式？\u{1e}" +
 "输入 workspace 名称「{name}」以确认\u{1e}" +
 "密钥库不受影响：其中的密钥仍保持端到端加密，只有已获授权的设备能解密\u{1e}" +
@@ -13514,7 +13636,7 @@ let zh_packed : String =
 "安全模式已开启\u{1e}" +
 "此 workspace 所在的服务器不支持安全模式\u{1e}" +
 "不受保护\u{1e}" +
-"未受保护的 station 仍由服务器管理访问；它与受保护 station 之间的远程任务和分享将停止\u{1e}" +
+"未受保护的 station 不校验受信任设备签名；它与受保护 station 之间的远程任务和分享将停止\u{1e}" +
 "未加入安全模式：离线、版本过旧，或在开启后才更新\u{1e}" +
 "将此设备设为受信任设备\u{1e}" +
 "只读\u{1e}" +
@@ -13522,10 +13644,10 @@ let zh_packed : String =
 "「{name}」已开启安全模式，新设备需由你的受信任设备批准\u{1e}" +
 "等待批准此设备\u{1e}" +
 "网页版\u{1e}" +
-"网页版不能作为受信任设备：页面代码来自 still.fail 的服务器。请在桌面或手机客户端中开启。\u{1e}" +
+"网页版不保存本地签名密钥，无法作为受信任设备。请在桌面或手机客户端中开启。\u{1e}" +
 "网页版\u{1e}" +
 "网页版设备每 30 天需续期\u{1e}" +
-"网页版的代码来自 still.fail 的服务器。如果服务器被攻破，在你打开网页期间，它可以以你的身份操作；如有顾虑，请使用桌面或手机客户端。\u{1e}" +
+"网页版不保存本地签名密钥，仅用于日常访问；需要本地验签保障或批准新设备时，请使用桌面或手机客户端。\u{1e}" +
 "Apple 账号\u{1e}" +
 "注销账号\u{1e}" +
 "注销\u{1e}" +
@@ -13893,7 +14015,6 @@ let zh_tw_packed : String =
 "偵錯手機已結束：{why}\u{1e}" +
 "需要先{step}\u{1e}" +
 "已允許偵錯手機 · {scope}\u{1e}" +
-"查看步驟\u{1e}" +
 "已連上\u{1e}" +
 "adb 連線失敗\u{1e}" +
 "手機現在沒有共享給這台 station\u{1e}" +
@@ -14047,10 +14168,10 @@ let zh_tw_packed : String =
 "輸入另一台裝置上顯示的安全碼\u{1e}" +
 "看「{device}」上顯示的安全碼\u{1e}" +
 "確認\u{1e}" +
-"正在找你的其他裝置，請開啟其中一台的 still.fail app\u{1e}" +
+"正在等候核准。請在身邊的受信任裝置上開啟 still.fail，核對請求。\u{1e}" +
 "是我做的，繼續\u{1e}" +
-"找不到可以核准的裝置。開啟另一台裝置的 still.fail app 後再試一次\u{1e}" +
-"在你的受信任裝置上核准這台裝置後，它才能核准手機偵錯。\u{1e}" +
+"找不到受信任裝置。請在本機旁邊的受信任裝置上開啟 still.fail 後重試。出門前也可先在受信任裝置上延長任務授權，或為電腦開啟免核准。\u{1e}" +
+"請將兩台裝置放在一起，在受信任裝置上核准本機。獲准後可核准電腦任務和手機偵錯、使用金鑰庫和核准新裝置。\u{1e}" +
 "你的受信任裝置被重新設定過\u{1e}" +
 "只有你自己在另一台裝置上選過「我的其他裝置都不在了」才會這樣。如果不是你做的，不要繼續，你的帳號可能已經被盜。\u{1e}" +
 "我的其他裝置都不在了\u{1e}" +
@@ -14061,7 +14182,7 @@ let zh_tw_packed : String =
 "重設受信任裝置？\u{1e}" +
 "你的個人金鑰庫需要用 24 個單字的復原碼才能重新開啟\u{1e}" +
 "每個已開啟安全模式的 workspace 都需要管理員先將你移出再重新新增；只有你一位 owner 時，需在 station 上重設安全模式\u{1e}" +
-"繼續後，這台裝置成為你唯一的受信任裝置：手機偵錯的授權都要重新核准，你的其他裝置也要重新核准。\u{1e}" +
+"重設後，只有本機能核准電腦任務和手機偵錯、使用金鑰庫和核准新裝置。其他裝置和原有偵錯授權需重新核准，個人金鑰庫需用復原碼開啟。\u{1e}" +
 "{n} 個對話的授權需要確認\u{1e}" +
 "更新前核准的授權，確認一次後手機繼續出借\u{1e}" +
 "待確認\u{1e}" +
@@ -15899,6 +16020,7 @@ let zh_tw_packed : String =
 "{n} 台裝置\u{1f}{n} 台裝置\u{1e}" +
 "成員\u{1e}" +
 "我的裝置\u{1e}" +
+"我的受信任裝置\u{1e}" +
 "請先安裝用戶端\u{1e}" +
 "{name}的新裝置\u{1e}" +
 "新裝置登入後需經核准\u{1e}" +
@@ -15907,21 +16029,19 @@ let zh_tw_packed : String =
 "此裝置尚未獲准：傳送核准請求後，你的受信任裝置上會顯示一組安全碼，在這裡輸入即可\u{1e}" +
 "此裝置尚未受信任：成為受信任裝置後，才能在此核准裝置與續期\u{1e}" +
 "網頁版不能作為受信任裝置：請在桌面或手機用戶端中核准裝置與續期\u{1e}" +
-"目前由 still.fail 的伺服器決定誰能存取你的 station\u{1e}" +
-"如果伺服器被攻破，攻擊者可以為自己授予存取權限、新增機器，並在你的 station 上執行命令\u{1e}" +
 "安全模式未開啟\u{1e}" +
 "離線 · 上線後可在此保護\u{1e}" +
 "舊版用戶端\u{1e}" +
 "舊版用戶端 · 依其使用過的位址識別\u{1e}" +
 "安全模式已開啟\u{1e}" +
-"新增成員、裝置和 station 都需受信任裝置核准；即使 still.fail 的伺服器被攻破，也無法存取你的 station\u{1e}" +
+"新增成員、裝置和 station 都需由受信任裝置在本機簽章核准，station 會獨立驗證每項變更\u{1e}" +
 "{signers} 台受信任裝置 · {stations} 台 station 受保護\u{1e}" +
 "以下成員、裝置和 station 將被列為受信任，此後的任何變更都需受信任裝置核准。請取消勾選不認識的項目。\u{1e}" +
 "開啟安全模式\u{1e}" +
 "其他成員\u{1e}" +
 "你的其他裝置更新了受信任裝置列表，此裝置尚未同步獲准（暫時無法將 station 改為僅執行任務或核准借用）：傳送核准請求後，在其他受信任裝置上查看安全碼並在這裡輸入即可\u{1e}" +
 "完成此裝置的核准\u{1e}" +
-"在你的受信任裝置上核准這台裝置後，它才能代表你使用金鑰庫、新增只執行任務的 station、核准手機偵錯。\u{1e}" +
+"請將兩台裝置放在一起，在受信任裝置上核准本機。獲准後可核准電腦任務和手機偵錯、使用金鑰庫和核准新裝置。\u{1e}" +
 "只有 owner 能開啟\u{1e}" +
 "接受\u{1e}" +
 "重新取得安全碼\u{1e}" +
@@ -15942,7 +16062,7 @@ let zh_tw_packed : String =
 "團隊共用金鑰庫「{name}」（{workspace}）· {n} 筆金鑰\u{1f}團隊共用金鑰庫「{name}」（{workspace}）· {n} 筆金鑰\u{1e}" +
 "找不到線上的受信任裝置：在你已獲准的裝置上開啟 still.fail 後重試\u{1e}" +
 "安全碼只顯示在此裝置上，不會傳送給任何人\u{1e}" +
-"核准後，它可以核准手機偵錯\u{1e}" +
+"獲得核准後，這台裝置可以核准電腦任務和手機偵錯、使用金鑰庫和核准新裝置。\u{1e}" +
 "申請人\u{1e}" +
 "沒收到？重新申請\u{1e}" +
 "新裝置請求核准\u{1e}" +
@@ -15969,18 +16089,44 @@ let zh_tw_packed : String =
 "傳送核准請求\u{1e}" +
 "此裝置無法送出核准請求：{error}\u{1e}" +
 "核准並開啟\u{1e}" +
-"受信任裝置\u{1e}" +
-"桌面和手機（iOS、Android）用戶端可以作為受信任裝置；網頁版的程式碼來自 still.fail 的伺服器，因此不能\u{1e}" +
+"哪些裝置可以受信任\u{1e}" +
+"桌面和手機（iOS、Android）用戶端可在本機安全儲存簽章金鑰，能作為受信任裝置。網頁版不持有本機金鑰，僅供日常存取。\u{1e}" +
 "受信任\u{1e}" +
 "將由此裝置核准\u{1e}" +
 "開啟後，新增成員、裝置和 station 都需要你的受信任裝置核准，station 只接受經核准的變更\u{1e}" +
-"即使伺服器被攻破，攻擊者也無法存取你的 station；最壞情況是暫時無法連線\u{1e}" +
+"存取控制由你的受信任裝置在本機簽章確認，station 會獨立驗證每筆授權記錄\u{1e}" +
 "此裝置\u{1e}" +
 "安全\u{1e}" +
 "版本過舊，不受保護 · 更新後可在此保護\u{1e}" +
+"加入我的裝置\u{1e}" +
+"已加入受信任裝置\u{1e}" +
+"返回原請求\u{1e}" +
+"返回原對話\u{1e}" +
+"正在核對請求狀態，也可返回原對話查看。\u{1e}" +
+"裝置獲准後，可返回原對話繼續處理請求。\u{1e}" +
+"知道了\u{1e}" +
+"將此裝置設為受信任裝置\u{1e}" +
+"前往核准這台裝置\u{1e}" +
+"此請求已失效或已處理。\u{1e}" +
+"正在檢查受信任裝置…\u{1e}" +
+"暫時找不到這項請求，請返回原對話查看。\u{1e}" +
+"如果還沒有受信任裝置，可以先加入這台。加入後就能核准電腦任務和手機偵錯、使用金鑰庫和核准新裝置。\u{1e}" +
+"電腦目前離線。等它上線後，回到原對話再處理請求。\u{1e}" +
+"用這些裝置核准電腦任務、手機偵錯、金鑰庫存取及新裝置。目前只有這台受信任裝置，建議再加入手機或另一台電腦，外出時也能隨時核准請求。\u{1e}" +
+"此裝置已受信任。返回原對話後，可手動允許「{title}」。\u{1e}" +
+"已核准裝置\u{1e}" +
+"移除後，這台裝置須重新獲得核准，才能核准電腦任務和手機偵錯、使用金鑰庫或核准新裝置。\u{1e}" +
+"加入第二台裝置\u{1e}" +
+"目前只有這台受信任裝置。建議再加入手機或另一台電腦，外出時也能核准任務和金鑰使用請求。\u{1e}" +
+"留在此頁\u{1e}" +
+"1. 在要加入的手機或電腦上開啟應用程式，登入同一帳號。在「設定 › 安全」點「傳送核准請求」。\u{1e}" +
+"2. 本機會自動顯示請求。核對裝置並接受後，將這裡顯示的 6 位安全碼輸入新裝置。\u{1e}" +
+"用這些裝置核准電腦任務和手機偵錯、使用金鑰庫，也可以核准新裝置。\u{1e}" +
+"請在電腦或手機上的應用程式中管理受信任裝置。\u{1e}" +
+"受信任裝置\u{1e}" +
 "關閉安全模式\u{1e}" +
 "新增成員、裝置和 station 將不再需要受信任裝置核准\u{1e}" +
-"關閉後，將重新由 still.fail 的伺服器管理誰能存取你的 station\u{1e}" +
+"關閉後，成員、裝置和 station 的變更將不再需要受信任裝置簽章核准\u{1e}" +
 "關閉安全模式？\u{1e}" +
 "輸入 workspace 名稱「{name}」以確認\u{1e}" +
 "金鑰庫不受影響：其中的金鑰仍保持端對端加密，只有已獲授權的裝置能解密\u{1e}" +
@@ -15988,7 +16134,7 @@ let zh_tw_packed : String =
 "安全模式已開啟\u{1e}" +
 "此 workspace 所在的伺服器不支援安全模式\u{1e}" +
 "不受保護\u{1e}" +
-"未受保護的 station 仍由伺服器管理存取；它與受保護 station 之間的遠端任務和分享將停止\u{1e}" +
+"未受保護的 station 不會驗證受信任裝置的簽章；它與受保護 station 之間的遠端任務和分享將停止\u{1e}" +
 "未加入安全模式：離線、版本過舊，或在開啟後才更新\u{1e}" +
 "將此裝置設為受信任裝置\u{1e}" +
 "唯讀\u{1e}" +
@@ -15996,10 +16142,10 @@ let zh_tw_packed : String =
 "「{name}」已開啟安全模式，新裝置需由你的受信任裝置核准\u{1e}" +
 "等待核准此裝置\u{1e}" +
 "網頁版\u{1e}" +
-"網頁版不能作為受信任裝置：頁面程式碼來自 still.fail 的伺服器。請在桌面或手機用戶端中開啟。\u{1e}" +
+"網頁版不儲存本機簽章金鑰，無法作為受信任裝置。請在桌面或手機用戶端中開啟。\u{1e}" +
 "網頁版\u{1e}" +
 "網頁版裝置每 30 天需續期\u{1e}" +
-"網頁版的程式碼來自 still.fail 的伺服器。如果伺服器被攻破，在你開啟網頁期間，它可以以你的身分操作；如有顧慮，請使用桌面或手機用戶端。\u{1e}" +
+"網頁版不儲存本機簽章金鑰，僅供日常存取。需要在本機驗證簽章或核准新裝置時，請使用桌面或手機用戶端。\u{1e}" +
 "Apple 帳號\u{1e}" +
 "註銷帳號\u{1e}" +
 "註銷\u{1e}" +

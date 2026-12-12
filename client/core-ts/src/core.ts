@@ -650,11 +650,14 @@ export class Core {
             return signer?.id ?? null;
           }) : Effect.succeed(null)),
           ...ownLockEnv(inner),
+          readChanged: (sub) => {
+            for (const [ws, owner] of inner.workspaces.owned()) if (owner === sub) lockSeen(inner).touch(`lock ${ws}`);
+          },
           changed: () => {
             inner.adb.touched();
             pairing.personalChanged(inner);
-            inner.rigs?.touched();
             for (const [ws] of inner.workspaces.owned()) {
+              inner.rigs?.touched(ws);
               lockSeen(inner).touch(`lock ${ws}`);
               inner.runner.fork(bindPerson(inner, ws));
               inner.runner.fork(keepToPerson(inner, ws));
