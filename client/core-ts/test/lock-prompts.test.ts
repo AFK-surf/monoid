@@ -11,7 +11,7 @@ import { CoreError, HostError } from "../src/error.ts";
 import { t } from "../src/i18n.ts";
 import { type Entry, Signer, entryHash, next, shortCode } from "../src/lock.ts";
 import { utf8 } from "../src/util.ts";
-import { BEHIND_MS, BEHIND_TRIES, Lock, fold, held, pendingHeld, read, refusedAgain, signerKnown } from "../src/views/lock.ts";
+import { BEHIND_MS, BEHIND_TRIES, Lock, fold, held, lockSeen, pendingHeld, read, refusedAgain, signerKnown } from "../src/views/lock.ts";
 import { jsonResponse } from "../src/testing.ts";
 import { ME, PHONE, elsewhere, genesis, rig, unhex } from "./lock-rig.ts";
 import { stationLater, stationReplies, status } from "./station-fixture.ts";
@@ -107,6 +107,46 @@ test("an iOS update that moved where its signing key was kept: the key the lock 
   const v = await lock();
   assert.deepEqual([v.signs, v.me.unsigned ?? false], [true, false]);
   assert.equal(Effect.runSync(Signer.load(r.host))!.id, signerOfLock(r), "kept as this one's again");
+});
+
+test("a signing key that cannot be read at start is never taken as none: nothing is recovered over it or written", async () => {
+  const r = await rig((me) => ({ ws: genesis("ws", me, true) }), (host) => {
+    host.securePastValues.set(Signer.KEY, [host.secure.get(Signer.KEY)!.value]);
+    // (the lock names a key an earlier install kept; the one kept now is another, which a refused read hides)
+    host.secure.set(Signer.KEY, { value: new Uint8Array(32).fill(9), user: false });
+    const get = host.secureGet!;
+    host.secureGet = (key: string, opts: { user: boolean }) => (key === Signer.KEY ? Effect.fail(new HostError("secure.get: Keychain -25308")) : get(key, opts));
+  });
+  const keyWrites: unknown[] = [];
+  const set = r.host.secureSet!;
+  r.host.secureSet = (key, value, opts) => (key === Signer.KEY ? Effect.sync(() => void keyWrites.push(value)) : set(key, value, opts));
+  const kept = r.host.secure.get(Signer.KEY)!.value.slice();
+  const lock = await r.watch({ topic: "lock", workspace: "ws" });
+  await r.host.time.pass(1_000);
+  const v = await lock();
+  assert.equal(v.signs, false);
+  assert.deepEqual(keyWrites, [], "no key written over one that could not be read");
+  assert.deepEqual([...r.host.secure.get(Signer.KEY)!.value], [...kept]);
+});
+
+test("a read of the earlier installs' keys that failed is tried again by a later view", async () => {
+  const down = { on: true, fails: 0 };
+  const r = await rig((me) => ({ ws: genesis("ws", me, true) }), (host) => {
+    host.securePastValues.set(Signer.KEY, [new Uint8Array(32).fill(7), host.secure.get(Signer.KEY)!.value]);
+    host.secure.set(Signer.KEY, { value: new Uint8Array(32).fill(9), user: false });
+    const past = host.securePast!;
+    host.securePast = (key) => (down.on ? ((down.fails += 1), Effect.fail(new HostError("secure.past: Keychain -25308"))) : past(key));
+  });
+  const lock = await r.watch({ topic: "lock", workspace: "ws" });
+  await r.host.time.pass(1_000);
+  assert.equal((await lock()).signs, false, "not recovered by a read that failed");
+  assert.ok(down.fails > 0);
+  down.on = false;
+  // The lock's view made again (what it reads changed): it asks again, and now finds it.
+  lockSeen(r.core.inner).touch("lock ws");
+  await r.host.time.pass(1_000);
+  assert.equal((await lock()).signs, true);
+  assert.equal(Effect.runSync(Signer.load(r.host))!.id, signerOfLock(r));
 });
 
 test("a station's refusal names the workspace and the code to approve, where the device is not in that workspace's lock", async () => {

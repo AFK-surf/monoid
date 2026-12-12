@@ -106,13 +106,13 @@ static OSStatus kc_quiet(OSStatus (^call)(void)) {
 #if TARGET_OS_OSX
   pthread_mutex_lock(&kc_lock);
   Boolean was = true;
-  BOOL known = SecKeychainGetUserInteractionAllowed(&was) == errSecSuccess;
-  // interaction that can't be turned off fails the call closed: it is never run with the person to be asked
-  OSStatus st = SecKeychainSetUserInteractionAllowed(false);
+  // interaction is turned off only where it can be turned back to what it was: if it can't be read, or can't be turned
+  // off, the call fails closed and is never run with the person to be asked
+  OSStatus st = SecKeychainGetUserInteractionAllowed(&was);
+  if (st == errSecSuccess) st = SecKeychainSetUserInteractionAllowed(false);
   if (st == errSecSuccess) {
     st = call();
-    // restored only to what was read: a value that could not be read is not guessed
-    if (known) SecKeychainSetUserInteractionAllowed(was);
+    SecKeychainSetUserInteractionAllowed(was);
   }
   pthread_mutex_unlock(&kc_lock);
   return st;

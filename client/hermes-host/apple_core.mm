@@ -439,13 +439,13 @@ static OSStatus kc_quiet(OSStatus (^call)(void)) {
 #if TARGET_OS_OSX
   pthread_mutex_lock(&kc_lock);
   Boolean was = true;
-  BOOL known = SecKeychainGetUserInteractionAllowed(&was) == errSecSuccess;
-  // interaction that can't be turned off fails the call closed: it is never run with the person to be asked
-  OSStatus st = SecKeychainSetUserInteractionAllowed(false);
+  // interaction is turned off only where it can be turned back to what it was: if it can't be read, or can't be turned
+  // off, the call fails closed and is never run with the person to be asked
+  OSStatus st = SecKeychainGetUserInteractionAllowed(&was);
+  if (st == errSecSuccess) st = SecKeychainSetUserInteractionAllowed(false);
   if (st == errSecSuccess) {
     st = call();
-    // restored only to what was read: a value that could not be read is not guessed
-    if (known) SecKeychainSetUserInteractionAllowed(was);
+    SecKeychainSetUserInteractionAllowed(was);
   }
   pthread_mutex_unlock(&kc_lock);
   return st;
@@ -455,6 +455,7 @@ static OSStatus kc_quiet(OSStatus (^call)(void)) {
 }
 static OSStatus kc_copy(CFDictionaryRef q, CFTypeRef *out) { return kc_quiet(^{ return SecItemCopyMatching(q, out); }); }
 static OSStatus kc_add(CFDictionaryRef q) { return kc_quiet(^{ return SecItemAdd(q, NULL); }); }
+static OSStatus kc_update(CFDictionaryRef q, CFDictionaryRef change) { return kc_quiet(^{ return SecItemUpdate(q, change); }); }
 static OSStatus kc_delete(CFDictionaryRef q) { return kc_quiet(^{ return SecItemDelete(q); }); }
 #pragma clang diagnostic pop
 
@@ -614,7 +615,8 @@ static NSData *electron_sealed(NSString *key, BOOL user, NSString **error) {
 }
 #pragma clang diagnostic pop
 
-// `value` kept under `key` (`user`'s or not): nil once done, else why not.
+// `value` kept under `key` (`user`'s or not): nil once done, else why not. The Keychain item is updated in place (added
+// only where there is none), so a failed write never loses the value kept before.
 static NSString *kept_set(NSString *key, BOOL user, NSData *value) {
   if (keys_in_files()) {
     NSString *path = secure_path(key, user);
@@ -624,11 +626,16 @@ static NSString *kept_set(NSString *key, BOOL user, NSData *value) {
     [[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions : @0600} ofItemAtPath:path error:nil];
     return nil;
   }
-  kc_delete((__bridge CFDictionaryRef)keychain_query(key, user));
-  NSMutableDictionary *q = keychain_query(key, user);
-  q[(id)kSecValueData] = value;
-  q[(id)kSecAttrAccessible] = (id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
-  OSStatus st = kc_add((__bridge CFDictionaryRef)q);
+  NSDictionary *change = @{
+    (id)kSecValueData : value,
+    (id)kSecAttrAccessible : (id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+  };
+  OSStatus st = kc_update((__bridge CFDictionaryRef)keychain_query(key, user), (__bridge CFDictionaryRef)change);
+  if (st == errSecItemNotFound) {
+    NSMutableDictionary *q = keychain_query(key, user);
+    [q addEntriesFromDictionary:change];
+    st = kc_add((__bridge CFDictionaryRef)q);
+  }
   return st == errSecSuccess ? nil : [NSString stringWithFormat:@"secure.set: Keychain %d", (int)st];
 }
 
@@ -658,7 +665,11 @@ static NSData *kept_get(NSString *key, BOOL user, NSString **error) {
   if (!past) return nil;
   NSData *old = past.firstObject ?: electron_sealed(key, user, error);
   if (*error || !old) return nil;
-  kept_set(key, user, old);
+  NSString *why = kept_set(key, user, old);
+  if (why) {
+    *error = why;
+    return nil;
+  }
   return old;
 }
 
