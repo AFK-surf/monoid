@@ -229,9 +229,11 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (
 
 // A turn the station's start cut off taken up again in its thread (hub.ts `resumeInterrupted` at start), or left to be
 // resumed by hand (its retry notice bound to it, the session marked interrupted) where it cannot be. Its one entry: a
-// start (maintenance.pion), a hold let go of, and a resume kept while its local Claude login was read
+// start (maintenance.pion), a hold let go of, and a resume kept while its login was read or lent
 // (claude_handed.pion `replay_parked`), which comes back here as it was asked.
 fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, tid : Int64) -> Unit {
+  // A local read completes by profile, a loan by profile and workspace. Keep the same
+  // stop-aware hold for both, and read the session again after the reply.
   auto_resume_turn_with(
     Some(w),
     db,
@@ -239,7 +241,12 @@ fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db:
     key,
     turn,
     tid,
-    fn(row : Map[String, base_codec::Json]) -> Bool { local_claude_reading(w, owner, text_column(row, "profile"), text_column(row, "runtime")) },
+    fn(row : Map[String, base_codec::Json]) -> Bool {
+      let profile = text_column(row, "profile")
+      let runtime = text_column(row, "runtime")
+      let ws = text_column(row, "ws")
+      owner.borrow.waits(w, owner, profile, runtime, ws)
+    },
     fn(row : Map[String, base_codec::Json], words : String, pending : Option[PendingInput]) -> Result[Unit, (Int, String)] {
       resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=true, pending=pending)
     },
@@ -248,7 +255,7 @@ fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db:
 }
 
 // `launch_auto_resume_turn`'s steps, `reading` and `resume` given: a session running or held here, archived, handed,
-// coming, retired or handed over is let be; one whose local Claude login is being read is kept (`ParkedResume`) to come
+// coming, retired or handed over is let be; one whose login is being read or lent is kept (`ParkedResume`) to come
 // back here once it is; otherwise resumed with what waits for it, and where that fails left to be resumed by hand.
 fn auto_resume_turn_with(
   w_opt : Option[World],
@@ -271,7 +278,14 @@ fn auto_resume_turn_with(
     _ => return
   }
   // (its place not held, it is not kept: resumed now, its login not at hand failing it as below)
-  let keep = match park { Some(f) => f; None => fn(profile : String, p : Parked) -> Bool { park_for_login(owner, profile, key, turn, p) } }
+  let keep = match park {
+    Some(f) => f
+    None => fn(profile : String, p : Parked) -> Bool {
+      let k = lend_key(profile, text_column(srow, "ws"))
+      let loan = owner.borrow.asking(k) || owner.borrow.copilot_asking.contains(k)
+      park_for_login_with(owner, profile, key, turn, p, fn() -> Result[Running, String] { held_run(profile, turn, [], "") }, wait_key=if loan { Some(k) } else { None })
+    }
+  }
   if tid > 0L && reading(srow) && keep(text_column(srow, "profile"), ParkedResume(key, ResumeAfterRestart(turn, tid))) { return }
   let (words, pending_input) = auto_resume_prompt_for(db, owner, key)
   let ok = if tid > 0L {

@@ -225,8 +225,9 @@ pub fn heard_put_in_burst(b : sql::Burst, workspace : String, address : String, 
 /// A position alone can share the account's next commit (account.ts putCursor).
 pub fn heard_put_soon(
   db : sql::Sql, workspace : String, address : String, id : String, schedule : (() -> Unit) -> (() -> Unit),
+  deadline_ms : Option[Int64] = None,
 ) -> sql::SqlResult[Unit] {
-  match db.run_soon(sql_pref_put(), heard_params(workspace, address, id), schedule) {
+  match db.run_soon(sql_pref_put(), heard_params(workspace, address, id), schedule, deadline_ms=deadline_ms) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
   }

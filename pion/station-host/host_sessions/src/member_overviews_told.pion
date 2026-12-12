@@ -9,13 +9,14 @@ let OVERVIEW_SOON_MS : Int64 = 10000L
 struct OverviewsTold {
   // By device and language (`overview_key`): the log's number the overview or patch was last told with.
   seqs : Map[String,Int64]
+  mut emails : Map[String, ProfileEmail]
   // When the member overviews were last made.
   mut told_at : Int64
   // When they are to be made again for a background change (-1: not asked).
   mut due : Int64
 }
 
-fn OverviewsTold::new() -> OverviewsTold { OverviewsTold::{ seqs: Map::new(), told_at: 0L, due: -1L } }
+fn OverviewsTold::new() -> OverviewsTold { OverviewsTold::{ emails: Map::new(), seqs: Map::new(), told_at: 0L, due: -1L } }
 
 // A background change the overview shows (events.ts `overviewSoon`): told at once when quiet, a burst once after
 // `OVERVIEW_SOON_MS`.
@@ -24,6 +25,13 @@ fn MemberEvents::overview_soon(self : MemberEvents) -> Unit {
   let now = events_now()
   let at = self.overviews.told_at + OVERVIEW_SOON_MS
   self.overviews.due = if at <= now { now } else { at }
+}
+
+// A round can finish dozens of account checks together. Each answer goes back at once,
+// but all streams (including local ones) share one publication deadline. Never postpone it.
+fn OverviewsTold::accounts_changed(self : OverviewsTold, now : Int64) -> Unit {
+  let at = now + 250L
+  if self.due < 0L || at < self.due { self.due = at }
 }
 
 // Whether the member overviews are due to be made again (`overview_soon`), taken as asked.

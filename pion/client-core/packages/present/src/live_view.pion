@@ -44,20 +44,27 @@ fn lv_round(v : Double) -> Double {
   js_round(v)
 }
 
+fn lv_main_model_step(step : base_codec::Json) -> Bool {
+  let kind = hw_s(step, "step")
+  !hw_is(step, "subagent", true) && (kind == "thinking" || kind == "text")
+}
+
 fn lv_ended_model_step(step : base_codec::Json) -> Bool {
   hw_is(step, "ended", true) && !hw_is(step, "subagent", true) && hw_s(step, "step") != "tool"
 }
 
 /// `applyStep`: one `step` event, as useLiveSession applies it; `held`, how far the transcript held goes as a step
-/// ends (its last item's number and one), kept with it. A phase event or the next main step replaces finished
-/// thinking and writing placeholders even when the transcript has not caught up. Tools and subagents can run in parallel.
+/// ends (its last item's number and one), kept with it. A new main step replaces thinking or writing even without an end.
+/// Tools and subagents can run in parallel. A responding phase can follow the start of the current step.
 pub fn apply_step(view : LiveView, event : base_codec::Json, now : Double, held : Int) -> Unit {
   let kind = hw_s(event, "kind")
   let id = hw_at(event, "id")
   if kind == "phase" {
+    let phase = hw_s(event, "phase")
+    let replace = phase == "requesting" || phase == "working"
     let kept : Array[base_codec::Json] = []
     for step in view.steps {
-      if !lv_ended_model_step(step) {
+      if !lv_ended_model_step(step) && !(replace && lv_main_model_step(step)) {
         kept.push(step)
       }
     }
@@ -74,7 +81,7 @@ pub fn apply_step(view : LiveView, event : base_codec::Json, now : Double, held 
     let subagent = hw_is(event, "subagent", true)
     let kept : Array[base_codec::Json] = []
     for s in view.steps {
-      if !lv_same_id(s, id) && (subagent || !lv_ended_model_step(s)) {
+      if !lv_same_id(s, id) && (subagent || (!lv_ended_model_step(s) && !lv_main_model_step(s))) {
         kept.push(s)
       }
     }

@@ -23,8 +23,8 @@
   `linux-libc-dev` or `ImageVersion`) to avoid mixed-compiler overwrites and same-compiler store splits.
 - Pion station jobs use `actions/pion-cas` before builds. Give each writer one CAS slot (`pion-cas-v2-*`).
   All `station-host-e2e` shards build the same host and read one slot. Only `faults-0` writes it.
-  Share `pion.lock` checkouts per scope (`pion-station-git-v1-*` for station/station-main/harness,
-  `pion-station-git-host-v1-*` for `pion/station-host` and `station-pion`). Drop bare mirrors before saving.
+  Share `pion.lock` checkouts per scope (`pion-station-git-v2-*` for station/station-main/harness,
+  `pion-station-git-host-v2-*` for `pion/station-host` and `station-pion`). Drop bare mirrors before saving.
   Save only on main with `reserve` seconds left before `JOB_END`. Skip caches on persistent self-hosted runners.
   The Pion station's real-process closed loop
   (`station/side/pion-station-sessions-host-e2e.test.ts`) runs in `check-base` (`scripts/check.sh` part station,

@@ -631,3 +631,73 @@ test "binary reads count once, mark through JSON and never retry failures or a p
   if t.calls != 5L || t.us != 25L || t.write_calls != 0L || t.marked.is_none() { panic("tally") }
   if !sql_strs_eq(ops, ["sql.attach", "sql.total", "sql.all.bin", "sql.all.bin", "sql.all.bin", "sql.all.bin", "sql.all.bin"]) { panic(ops.join(",")) }
 }
+
+test "soon: a borrowed burst leaves even a failed step for its caller to roll back" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "borrow"))
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { panic("no timer for a borrowed transaction") }
+  let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
+  let _ = unwrap_sql(db.in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] { b.run("INSERT first") }))
+  stand.fails = fn(stmt : String) -> Bool { stmt == "INSERT broken" }
+  match db.in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] { b.run("INSERT broken") }) {
+    SqlResult::Ok(_) => panic("error hidden")
+    SqlResult::Err(_) => ()
+  }
+  if !unwrap_sql(db.in_transaction()) || db.soon_rollback_count() != 0L { panic("caller lost transaction") }
+  let _ = unwrap_sql(db.exec("ROLLBACK"))
+  if !sql_strs_eq(stand.statements(), ["BEGIN IMMEDIATE", "INSERT first", "INSERT broken", "ROLLBACK"]) { panic("outer boundaries") }
+}
+
+test "soon: an error in a multi-statement step rolls back the entire deferred transaction" {
+  for shared in [false, true] {
+    let stand = Stand::new()
+    let db = unwrap_sql(Sql::open(stand.shell, "abort"))
+    let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+    if shared { let _ = unwrap_sql(db.run_soon("INSERT prior", [], schedule)) }
+    let gen = db.table_generation("other")
+    stand.fails = fn(stmt : String) -> Bool { stmt == "INSERT broken" }
+    match db.in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] {
+      let _ = unwrap_sql(b.run("INSERT first"))
+      b.run("INSERT broken")
+    }) {
+      SqlResult::Ok(_) => panic("error hidden")
+      SqlResult::Err(_) => ()
+    }
+    if unwrap_sql(db.in_transaction()) || db.soon_rollback_count() != 1L || db.table_generation("other") == gen { panic("failed rollback") }
+    let expected = ["BEGIN IMMEDIATE"]
+    if shared { expected.push("INSERT prior") }
+    expected.push("INSERT first")
+    expected.push("INSERT broken")
+    expected.push("ROLLBACK")
+    if !sql_strs_eq(stand.statements(), expected) { panic("partial commit") }
+  }
+}
+
+test "soon: the earliest account deadline wins and a cancelled timer cannot end a later batch" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "deadline"))
+  let timers : Array[() -> Unit] = []
+  let cancelled = [0]
+  let schedule = fn(ready : () -> Unit) -> (() -> Unit) {
+    timers.push(ready)
+    fn() -> Unit { cancelled[0] += 1 }
+  }
+  let _ = unwrap_sql(db.run_soon("INSERT a", [], schedule))
+  let _ = unwrap_sql(db.run_soon("INSERT b", [], schedule, deadline_ms=Some(5000L)))
+  let _ = unwrap_sql(db.in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] {
+    let _ = unwrap_sql(b.exec("UPDATE t SET n = 2"))
+    b.run("INSERT c")
+  }, deadline_ms=Some(2000L)))
+  let _ = unwrap_sql(db.run_soon("INSERT d", [], schedule, deadline_ms=Some(5000L)))
+  let _ = unwrap_sql(db.run_soon("INSERT e", [], schedule, deadline_ms=Some(2000L)))
+  if timers.length() != 3 || cancelled[0] != 2 || db.soon_deadline_ms != Some(2000L) { panic("deadline drift") }
+  let old = timers[1]
+  old()
+  let _ = unwrap_sql(db.flush_due_soon())
+  if !unwrap_sql(db.in_transaction()) { panic("stale timer") }
+  let due = timers[2]
+  due()
+  let _ = unwrap_sql(db.flush_due_soon())
+  if unwrap_sql(db.in_transaction()) || db.soon_deadline_ms.is_some() { panic("still pending") }
+  if !sql_strs_eq(stand.statements(), ["BEGIN IMMEDIATE", "INSERT a", "INSERT b", "UPDATE t SET n = 2", "INSERT c", "INSERT d", "INSERT e", "COMMIT"]) { panic("expected one commit") }
+}

@@ -295,8 +295,7 @@ fn cap_words_from_cfg(cfg : base_codec::Json) -> host_upkeep::Words {
   host_upkeep::Words::{ lang: station_ops::lang_of(optional(field(cfg, "language"))), product: station_ops::stillfail_product() }
 }
 
-fn cap_any_configured(owner : TurnOwner, cfg : base_codec::Json) -> Bool {
-  let view = owner.borrow.slots_snapshot()
+fn cap_any_configured(view : Map[String,String], cfg : base_codec::Json) -> Bool {
   for p in values(prop(cfg, "profiles")) {
     match prop(p, "maxConcurrentSessions") { Num(n, _) if n.to_int() > 0 => return true; _ => () }
     if host_upkeep::remote_cap_in(view, p).is_some() { return true }
@@ -364,7 +363,7 @@ fn cap_check_and_enqueue(
   if queue.take_forced(key, prof_id) { cap_admit(db, key, prof_id, now_ms) }
   let denied = owner.borrow.is_slot_capped(now_ms, key, prof_id)
   let restored = previous.is_none() && cap_restore_borrowed(db, cfg, queue, key, prof_id)
-  if !denied && previous.is_none() && !restored && !cap_any_configured(owner, cfg) { return Some(prof_id) }
+  if !denied && previous.is_none() && !restored && !cap_any_configured(owner.borrow.slots_snapshot(), cfg) { return Some(prof_id) }
   if cap_admitted(db, key) == prof_id {
     let _ = queue.remove(key)
     return Some(prof_id)

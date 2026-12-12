@@ -80,7 +80,12 @@ fn load_job_sandbox(db : sql_db::Db, cache : Map[String,base_codec::Json], id : 
 }
 
 fn hydrate_job_sandboxes(db : sql_db::Db, cache : Map[String,base_codec::Json]) -> Unit {
-  match db.all("SELECT id, size FROM jobs WHERE size IS NOT NULL AND size LIKE '{%'", []) {
+  // The queue needs each adoptable job's target before it counts CPU slots. Read older targets by id on demand.
+  // Use the two index ranges of station_store::list_adoptable_jobs without sorting or loading full records.
+  let sql =
+  "SELECT id, size FROM jobs INDEXED BY jobs_state WHERE state IN ('running', 'stopping', 'queued') AND size IS NOT NULL AND size LIKE '{%'" +
+  " UNION ALL SELECT id, size FROM jobs INDEXED BY jobs_up WHERE state = 'exited' AND port IS NOT NULL AND size IS NOT NULL AND size LIKE '{%'"
+  match db.all(sql, []) {
     Ok(rows) => {
       for row in rows {
         let id = text_column(row, "id")

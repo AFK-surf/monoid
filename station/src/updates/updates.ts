@@ -195,6 +195,8 @@ type Item = {
   /// Where the station's PATH finds it (a runtime's command), or where its package is (an SDK's prefix).
   at: string | null;
   repairable: boolean;
+  /// Installed runtime missing a required companion component (e.g. Codex host helper), whether repairable or not.
+  unusable: boolean;
   /// Why it cannot be updated from here.
   note: Words | null;
   /// When an update started, while it runs.
@@ -214,7 +216,7 @@ type Item = {
   earlier: Release[];
 };
 
-const empty = (): Item => ({ installed: false, version: null, latest: null, how: null, uninstall: null, unremovable: null, at: null, repairable: false, note: null, updating: null, progress: null, step: null, percent: null, done: null, failed: null, channel: null, earlier: [] });
+const empty = (): Item => ({ installed: false, version: null, latest: null, how: null, uninstall: null, unremovable: null, at: null, repairable: false, unusable: false, note: null, updating: null, progress: null, step: null, percent: null, done: null, failed: null, channel: null, earlier: [] });
 
 /// What the station's update started from the pages leaves in <data>/run/update.started, for whichever process runs
 /// the station when it ends.
@@ -669,6 +671,14 @@ export class Updates {
     return own;
   }
 
+  /// Internal view for local bootstrap: adds `unusable` without altering the public `SoftwareVersion` wire shape.
+  bootstrapLines(lang: Lang = stationLang()): (SoftwareVersion & { unusable: boolean })[] {
+    return this.get(lang).map((line) => ({
+      ...line,
+      unusable: this.items[line.id as Kind]?.unusable === true,
+    }));
+  }
+
   /// The releases the station can go back to now (release.ts backTo), as read from the channel it is on.
   private earlier(): string[] {
     const item = this.items.station;
@@ -862,6 +872,7 @@ export class Updates {
       latest,
       how: how instanceof Unable ? null : how,
       repairable,
+      unusable: missing !== null,
       note: missing ? { key: repairable ? "station.updates.codexMissingHostRepair" : "station.updates.codexMissingHost", args: { path: missing.helper } } : how instanceof Unable ? { key: how.key, args: how.args } : null,
     };
   }

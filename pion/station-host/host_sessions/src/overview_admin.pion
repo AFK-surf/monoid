@@ -59,8 +59,9 @@ fn build_overview_json(
   machine_logins : Option[host_upkeep::MachineLogins] = None,
   viewer : Option[host_mesh::Viewer] = None,
   elevation : Option[host_upkeep::ElevationDoor] = None,
+  batch~ : Option[OverviewBatch] = None,
 ) -> OverviewBuild {
-  let made = match build_overview_fields(w, db, data, ws, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=viewer, elevation=elevation) {
+  let made = match build_overview_fields(w, db, data, ws, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=viewer, elevation=elevation, batch=batch) {
     Ready(j) => j
     other => return other
   }
@@ -130,15 +131,16 @@ fn build_overview_fields(
   machine_logins : Option[host_upkeep::MachineLogins] = None,
   viewer : Option[host_mesh::Viewer] = None,
   elevation : Option[host_upkeep::ElevationDoor] = None,
+  batch~ : Option[OverviewBatch] = None,
 ) -> OverviewBuild {
   let _ = ws
-  let arch_base = read_archiving_json(w, data)
+  let cfg = match batch { Some(b) => b.cfg; None => base_codec::json_obj(read_config_obj(w, data)) }
+  let arch_base = archiving_from_config(cfg)
   let arch_fields = match arch_base { Obj(fs) => fs; _ => [] }
   base_codec::json_obj_set(arch_fields, "canEdit", base_codec::json_bool(match viewer { Some(v) => v.role == "owner" || v.role == "admin"; None => true }))
   // (what is of the viewer's workspace alone: overview_scope.pion)
   let sight = scope_of(viewer)
   let manages = match viewer { Some(v) => v.role == "owner" || v.role == "admin"; None => true }
-  let cfg = base_codec::json_obj(read_config_obj(w, data))
   let seen_connects = scoped_connect_ids(cfg, sight)
   let (total_sessions, counts_map) = match scoped_session_counts(db, sight, seen_connects.keys()) {
     Ok(pair) => pair
@@ -184,7 +186,7 @@ fn build_overview_fields(
     }
     None => ()
   }
-  let cloud = read_cloud_doc(w, data)
+  let cloud = match batch { Some(b) => b.cloud; None => read_cloud_doc(w, data) }
   let (ws_id, ws_name) = scoped_mesh(cloud, sight)
   let reached = read_presence_online(w, data)
   let updates_arr : Array[base_codec::Json] = []
@@ -201,8 +203,8 @@ fn build_overview_fields(
   let by = match viewer { Some(v) => v.email; None => "local" }
   let (slack_apps, slack_teams) = slack_overview(cfg, by)
   let logins_arr = match profile_logins { Some(pl) => pl.overview_json(viewer=viewer); None => [] }
-  let machine_arr = match machine_logins { Some(ml) => ml.overview_json(w); None => [] }
-  let profiles_arr = visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer, machine_logins=machine_arr), profile_logins, viewer)
+  let machine_arr = match batch { Some(b) => b.machines; None => match machine_logins { Some(ml) => ml.overview_json(w); None => [] } }
+  let profiles_arr = visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer, machine_logins=machine_arr, batch=batch), profile_logins, viewer)
   let overview = [
     ("connects", base_codec::json_arr(connects_arr)),
     // (every connect of the workspace wherever it runs, up or not, none of its secrets: connects/directory.ts)
@@ -237,7 +239,7 @@ fn build_overview_fields(
       None => base_codec::json_obj([("via", base_codec::json_str("mesh"))])
     }),
     ("updates", base_codec::json_arr(updates_arr)),
-    ("processes", overview_processes_view(w, db, data)),
+    ("processes", match batch { Some(b) => b.processes; None => overview_processes_view(w, db, data) }),
     // (the Slack people of the viewer this host knows, identities table; the apps they made waiting for a connect and the Slack
     // workspaces they make apps in, slack/index.ts `slackOverview`; their Feishu scans, feishu/module.ts)
     ("slackUsers", {
@@ -324,6 +326,28 @@ fn build_overview_fields(
   OverviewBuild::Ready(finalize_overview_json(overview, connects, elevation, manages, owner.assets, can_request_permission=can_request_permission))
 }
 
+// A resumed event stream reads the same inputs as a publication. Keep the
+// validated display emails between reads, never another viewer's projection.
+fn overview_batch(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  cfg : base_codec::Json,
+  machine_logins : Option[host_upkeep::MachineLogins],
+  previous : Map[String, ProfileEmail],
+) -> OverviewBatch {
+  OverviewBatch::{
+    cfg,
+    cloud: read_cloud_doc(w, data),
+    machines: match machine_logins { Some(ml) => ml.overview_json(w); None => [] },
+    processes: overview_processes_view(w, db, data),
+    profiles: Map::new(),
+    state: profile_share_state(w, data),
+    statuses: statuses_kept(db),
+    emails: ProfileEmails::new(previous),
+  }
+}
+
 fn publish_overview(
   w : World,
   db : sql_db::Db,
@@ -339,7 +363,10 @@ fn publish_overview(
 ) -> Unit {
   if is_rig_station(w, data) { return }
   refresh_connect_bots(owner, data, connects)
-  let ov = match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation) {
+  let loaded = disk_json(w, data + "/config.json")
+  let cfg = match loaded { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
+  let batch = overview_batch(w, db, data, cfg, machine_logins, match member_events { Some(me) => me.overviews.emails; None => Map::new() })
+  let ov = match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation, batch=Some(batch)) {
     Ready(j) => j
     NotReady | Err(_) => return
   }
@@ -349,16 +376,11 @@ fn publish_overview(
   let _ = events.send(host_http::Publication::{ name: "overview", data: payload })
   match member_events {
     Some(me) => {
-      match station_sys::read_file_strict(data + "/config.json") {
-        Ok(raw) => match base_codec::json_parse(raw.to_string()) {
-          Ok(cfg) => { let _ = me.config_changed(cfg) }
-          Err(_) => ()
-        }
-        Err(_) => ()
-      }
+      me.overviews.emails = batch.emails.current
+      if loaded is Ok(Obj(_)) { let _ = me.config_changed(batch.cfg) }
       me.tell_overview(payload)
       me.tell_member_overviews(fn(v : host_mesh::Viewer) -> Option[String] {
-        match build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v), elevation=elevation) {
+        match build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v), elevation=elevation, batch=Some(batch)) {
           Ready(mov) => Some(base_codec::json_stringify(mov))
           NotReady | Err(_) => None
         }

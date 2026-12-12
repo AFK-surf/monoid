@@ -47,7 +47,7 @@ struct Borrowing {
   // The profiles' logical login generations, the profile door's own (TokenQuotas `login_gens`): a sign-in, a token
   // given or an access changed bumps one, letting go of what was read of the login before.
   mut login_gens : Map[String,Int64]
-  // What was asked of a process while its local Claude login was being read, by profile, done as it is read
+  // What waits for a local read by profile, or for a loan by lend_key(profile, ws)
   // (claude_handed.pion `Parked`).
   parked : Array[(String,Parked)]
   // Local Claude logins whose read the wait pool, full, did not take: asked again each round (`read_unread`).

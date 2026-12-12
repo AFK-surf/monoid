@@ -71,9 +71,13 @@ fn stall_reopened(
     Some((d, t)) if d == "" || d == "waiting" => t
     _ => return false
   }
+  // Written acknowledges the input attached to this prompt. A continuation cannot stand in for it.
+  let prompt = if (kind == "stall_resend" || run.opening) && run.prompt != "" { run.prompt }
+  else if run.opening { return false }
+  else if kind == "auth_retry" { user_line(station_drivers::GO_ON_AFTER_AUTH) }
+  else { user_line(station_drivers::GO_ON_AFTER_STALL) }
   owner.failover.stalls.set(counted, next)
   // (its process ended before the turn after it opens one anew: warm.pion `warm_start` waits for it)
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
-  let prompt = if kind == "stall_resend" && run.prompt != "" { run.prompt } else if kind == "auth_retry" { user_line(station_drivers::GO_ON_AFTER_AUTH) } else { user_line(station_drivers::GO_ON_AFTER_STALL) }
-  start_tools_resume_turn(w_opt, s_opt, engine, db, owner, key, run.turn, thread, run.thread_id, run.trigger_ts, now_ms, true, on_start=on_start, kind=kind, prompt=prompt)
+  start_tools_resume_turn(w_opt, s_opt, engine, db, owner, key, run.turn, thread, run.thread_id, run.trigger_ts, now_ms, true, on_start=on_start, pending=run.relaunch_pending(), kind=kind, prompt=prompt)
 }

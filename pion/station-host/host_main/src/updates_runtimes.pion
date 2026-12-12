@@ -426,7 +426,11 @@ fn can_switch_codex(w : World, found : Found) -> Bool {
 fn codex_needs_repair_with(found : Found, os : String, features_output : () -> Result[String, String]) -> Bool {
   let binary = match codex_binary_path(found) { Some(b) => b; None => return false }
   let host_name = if os == "win32" { "codex-code-mode-host.exe" } else { "codex-code-mode-host" }
-  if station_sys::stat_raw(dirname_of(binary) + "/" + host_name).is_some() { return false }
+  let host_path = dirname_of(binary) + "/" + host_name
+  match station_sys::stat_raw_err(host_path) {
+    Ok(raw) if raw.starts_with("file|") && (os == "win32" || station_sys::is_executable(host_path)) => return false
+    _ => ()
+  }
   match features_output() {
     Ok(out) => codex_features_wants_host(out)
     Err(_) => false
@@ -493,7 +497,7 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, data : String, app 
     return Seen::{
       installed: version is Some(_), version: version, latest: latest_of(w, stop, kind), how: plan_how(update),
       uninstall: match removal { Some(r) => plan_how(r); None => None }, unremovable: match removal { Some(r) => plan_why(r); None => None },
-      at: None, repairable: false, note: plan_why(update),
+      at: None, repairable: false, unusable: false, note: plan_why(update),
     }
   }
   let found = find_command(path, kind_command(kind))
@@ -503,7 +507,7 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, data : String, app 
       let status = How::{ program: f.on_path, args: ["status", "--json"].to_imm(), node: None, no_update: None }
       let (_, out, _) = run_lines(w, stop, status, path, station_drivers::fx_probe_env(), 20000L, fn(_line : String) -> Unit { () })
       if !station_drivers::is_vercel_fx(out) {
-        return Seen::{ installed: false, version: None, latest: None, how: None, uninstall: None, unremovable: None, at: Some(f.on_path), repairable: false, note: Some(said("station.updates.fxOther", [("path", f.on_path)])) }
+        return Seen::{ installed: false, version: None, latest: None, how: None, uninstall: None, unremovable: None, at: Some(f.on_path), repairable: false, unusable: false, note: Some(said("station.updates.fxOther", [("path", f.on_path)])) }
       }
     }
     _ => ()
@@ -511,6 +515,7 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, data : String, app 
   let mut version : Option[String] = None
   let mut removal : Option[Plan] = None
   let mut repairable = false
+  let mut unusable = false
   match found {
     Some(f) => {
       let ver_how = How::{ program: f.on_path, args: ["--version"].to_imm(), node: None, no_update: None }
@@ -519,8 +524,10 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, data : String, app 
       if ver_ok { version = host_upkeep::version_in(ver_out) }
       removal = Some(how_to_uninstall(w, path, kind, f))
       if kind == "codex" && version is Some(_) {
+        let missing_host = codex_needs_repair(w, stop, f)
+        unusable = missing_host
         let can_npm = match npm_install(path, own, ["install", "-g", "@openai/codex@latest"], kind_name("codex")) { Plan::Do(_) => true; _ => false }
-        repairable = can_npm && codex_needs_repair(w, stop, f) && can_switch_codex(w, f)
+        repairable = missing_host && can_npm && can_switch_codex(w, f)
       }
     }
     None => ()
@@ -529,7 +536,7 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, data : String, app 
   let unremovable = match removal { Some(r) => plan_why(r); None => None }
   let at = match found { Some(f) => Some(f.on_path); None => None }
   if kind == "hermes" {
-    return Seen::{ installed: found is Some(_), version: version, latest: None, how: None, uninstall: uninstall, unremovable: unremovable, at: at, repairable: false, note: Some(said("station.updates.hermesExternal", [])) }
+    return Seen::{ installed: found is Some(_), version: version, latest: None, how: None, uninstall: uninstall, unremovable: unremovable, at: at, repairable: false, unusable: false, note: Some(said("station.updates.hermesExternal", [])) }
   }
   let latest = if kind == "agy" {
     host_connects::latest_agy(w, stop, agy_host_build(), None)
@@ -542,7 +549,7 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, data : String, app 
     None
   }
   let plan = match found { Some(f) => how_to_update(w, path, kind, f); None => how_to_install(path, own, kind) }
-  Seen::{ installed: found is Some(_), version: version, latest: latest, how: plan_how(plan), uninstall: uninstall, unremovable: unremovable, at: at, repairable: repairable, note: plan_why(plan) }
+  Seen::{ installed: found is Some(_), version: version, latest: latest, how: plan_how(plan), uninstall: uninstall, unremovable: unremovable, at: at, repairable: repairable, unusable: unusable, note: plan_why(plan) }
 }
 
 /// What `kind` is turned into a line of words for a page, when it cannot be removed (`uninstall`'s refusal).

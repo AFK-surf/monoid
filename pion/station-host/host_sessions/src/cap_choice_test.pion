@@ -393,7 +393,7 @@ test "cap choice: a borrowed pause survives restart and timeout before any slot 
       debug_assert(station_sys::write_file_atomic(path, cfg.split("\"maxConcurrentSessions\":1,").join("").to_bytes()), "no configured cap")
     }
     let config = match failover_disk_json(None, owner.data + "/config.json") { Ok(c) => c; Err(e) => panic(e) }
-    debug_assert(cap_any_configured(owner, config) == configured, "exercise both fast paths")
+    debug_assert(cap_any_configured(owner.borrow.slots_snapshot(), config) == configured, "exercise both fast paths")
     cap_answer(owner, "cc", "{\"ok\":false,\"capped\":true,\"active\":8,\"cap\":8}", 90L)
     debug_assert(nac_run_deliver(db, owner, 100L).length() == 0 && owner.failover.cap_queue.is_queued("chat"), "owner capped")
     let after = wt_test_owner(owner.data)

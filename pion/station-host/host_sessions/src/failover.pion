@@ -307,16 +307,20 @@ fn select_profile_with_config(
   let eff_models : Map[String, String] = Map::new()
   let circuits : Map[String, AccountCircuit] = Map::new()
   for key in owner.active.keys() { let id = owner.active[key].profile; active.set(id, active.get(id).unwrap_or(0) + 1) }
+  // Use one view of config and of the share's slots for the entire pick, as account_loads does.
+  // Reading them again for each candidate can mix different caps, loads and workspaces.
+  let slots = owner.borrow.slots_snapshot()
+  let elsewhere : Map[String, Int] = Map::new()
   let limits : Map[String, Int] = Map::new()
-  let count_caps = cap_from != "" || (new_chat && !uncapped && cap_any_configured(owner, cfg))
+  let count_caps = cap_from != "" || (new_chat && !uncapped && cap_any_configured(slots, cfg))
   let moving_loads : Map[String, Int] = if moving || count_caps {
-    account_loads(db, cfg, owner.data, active, owner.borrow.slots_snapshot(), caps=if count_caps { Some(limits) } else { None })
+    account_loads(db, cfg, owner.data, active, slots, caps=if count_caps { Some(limits) } else { None })
   } else { Map::new() }
   let eligible = fn(entry : base_codec::Json) -> Option[station_drivers::Profile] {
     let id = field(entry, "id")
     if id == "" || has_name(tried, id) || (listed.length() > 0 && !has_name(listed, id)) { return None }
-    let prof_raw = match failover_profile_config(w_opt, cfg, owner.data, id, runtime) { Ok(p) => p; Err(_) => return None }
-    if !profile_allowed_in(entry, prof_raw, ws, home) || !failover_borrowed_serves(w_opt, cfg, owner.data, id, ws, home) { return None }
+    let prof_raw = match parse_profile_config(cfg, owner.data, id, runtime) { Ok(p) => p; Err(_) => return None }
+    if !profile_allowed_in(entry, prof_raw, ws, home) || !copy_serves(entry, ws, home) { return None }
     if only_paid && station_drivers::billed_per_use(prof_raw) { return None }
     if require_ultrafast && !profile_supports_ultrafast(db, prof_raw, model) { return None }
     Some(prof_raw)
@@ -334,8 +338,9 @@ fn select_profile_with_config(
     let id = field(entry, "id")
     let prof_raw = match eligible(entry) { Some(p) => p; None => continue }
     if !allow_unhealthy_fallback && owner.failover.tools.is_tools_out(id, runtime, now_ms) { continue }
-    let remote = match w_opt { Some(world) => owner.borrow.remote_active(world, owner.data, id); None => 0 }
-    let remote_cap = match w_opt { Some(world) => owner.borrow.remote_cap(world, owner.data, id); None => None }
+    let remote = host_upkeep::remote_active_in(slots, entry)
+    elsewhere.set(id, remote)
+    let remote_cap = host_upkeep::remote_cap_in(slots, entry)
     let eff_cap = match (prof_raw.max_concurrent_sessions, remote_cap) {
       (Some(a), Some(b)) => Some(if a < b { a } else { b })
       (Some(a), None) => Some(a)
@@ -343,7 +348,7 @@ fn select_profile_with_config(
       (None, None) => None
     }
     if !uncapped && admit.is_none() && station_drivers::is_session_capped(prof_raw, eff_cap, active.get(id).unwrap_or(0) + remote) { continue }
-    let host_down = owner.borrow.is_host_unreachable(borrowed_host_of(entry))
+    let host_down = host_upkeep::host_unreachable_in(slots, borrowed_host_of(entry))
     if host_down { down.set(id, true) }
     let acc_key = resolve_account_key(db, prof_raw)
     accounts.set(id, acc_key)
@@ -393,12 +398,9 @@ fn select_profile_with_config(
       let acc = accounts.get(id).unwrap_or("")
       candidate_health_at(db, id, Some(owner), now_ms, host_unreachable=down.get(id).unwrap_or(false), account_key=acc)
     },
-    load_fn: fn(id : String) -> Int {
-      let rem = match w_opt { Some(world) => owner.borrow.remote_active(world, owner.data, id); None => 0 }
-      active.get(id).unwrap_or(0) + rem
-    },
+    load_fn: fn(id : String) -> Int { active.get(id).unwrap_or(0) + elsewhere.get(id).unwrap_or(0) },
     local_active_fn: fn(id : String) -> Int { active.get(id).unwrap_or(0) },
-    remote_active_fn: fn(id : String) -> Int { match w_opt { Some(world) => owner.borrow.remote_active(world, owner.data, id); None => 0 } },
+    remote_active_fn: fn(id : String) -> Int { elsewhere.get(id).unwrap_or(0) },
     last_picked_fn: fn(_ : String) -> Int64 { 0L },
     max_sessions_fn: fn(id : String) -> Option[Int] { caps.get(id) },
   }
@@ -407,7 +409,7 @@ fn select_profile_with_config(
   // Count even aliases excluded by this chat's allowed list. The policy and the
   // ordinary pick must see the same free places, counted once per account.
   let counted = fn(id : String) -> String { account_of(runtime, accounts.get(id).unwrap_or(id)) }
-  let slots = if count_caps {
+  let counted_signals = if count_caps {
     let total = fn(id : String) -> Int { moving_loads.get(counted(id)).unwrap_or(0) }
     station_drivers::PoolSignals::{
       ..shared, load_fn: total, local_active_fn: total, remote_active_fn: fn(_ : String) -> Int { 0 },
@@ -415,7 +417,7 @@ fn select_profile_with_config(
     }
   } else { shared }
   let signals = station_drivers::PoolSignals::{
-    ..slots,
+    ..counted_signals,
     health_fn: fn(id : String) -> station_drivers::ProfileHealth {
       let h = shared_health_fn(id)
       let acc = accounts.get(id).unwrap_or("")
@@ -439,7 +441,7 @@ fn select_profile_with_config(
       fit.push(p)
     }
   }
-  let loads = fn() -> Map[String, Int] { if moving || count_caps { moving_loads } else { account_loads(db, cfg, owner.data, active, owner.borrow.slots_snapshot()) } }
+  let loads = fn() -> Map[String, Int] { if moving || count_caps { moving_loads } else { account_loads(db, cfg, owner.data, active, slots) } }
   let of = match ws { Some(id) => id; None => home.unwrap_or("") }
   // (none running it, and asked strictly: the pick says so of those left)
   pick_among(db, owner.data, cfg, of, raw, if cap_from == "" { candidates } else { fit }, runtime, model, strict || serving_first, signals, down, accounts, loads, new_chat=new_chat && !allow_unhealthy_fallback, uncapped=uncapped, admit=admit, soft=sched_actor_soft(owner.failover.sched_signals, of, now_ms), circuits~)
@@ -1048,6 +1050,8 @@ fn session_refills_at_with_config(
 ) -> Int64 {
   let disabled = string_items(prop(cfg, "disabledRuntimes"))
   let raw_profs = match prop(cfg, "profiles") { Arr(v) => v; _ => [] }
+  let slots = match owner { Some(o) => o.borrow.slots_snapshot(); None => Map::new() }
+  let elsewhere : Map[String, Int] = Map::new()
   let same : Array[station_drivers::Profile] = []
   let across : Array[station_drivers::Profile] = []
   let caps : Map[String, Int] = Map::new()
@@ -1069,9 +1073,10 @@ fn session_refills_at_with_config(
         None => continue
       }
       if !profile_allowed_in(entry, prof_raw, ws, eff_home) { continue }
-      if !failover_borrowed_serves(w_opt, cfg, data_dir, id, ws, eff_home) { continue }
-      let remote = match (w_opt, owner) { (Some(world), Some(o)) => o.borrow.remote_active(world, o.data, id); _ => 0 }
-      let remote_cap = match (w_opt, owner) { (Some(world), Some(o)) => o.borrow.remote_cap(world, o.data, id); _ => None }
+      if !copy_serves(entry, ws, eff_home) { continue }
+      let remote = host_upkeep::remote_active_in(slots, entry)
+      elsewhere.set(id, remote)
+      let remote_cap = host_upkeep::remote_cap_in(slots, entry)
       let eff_cap = match (prof_raw.max_concurrent_sessions, remote_cap) {
         (Some(a), Some(b)) => Some(if a < b { a } else { b })
         (Some(a), None) => Some(a)
@@ -1079,7 +1084,7 @@ fn session_refills_at_with_config(
         (None, None) => None
       }
       if station_drivers::is_session_capped(prof_raw, eff_cap, active.get(id).unwrap_or(0) + remote) { continue }
-      let host_down = match owner { Some(o) => o.borrow.is_host_unreachable(borrowed_host_of(entry)); None => false }
+      let host_down = host_upkeep::host_unreachable_in(slots, borrowed_host_of(entry))
       if host_down { down.set(id, true) }
       let account = resolve_account_key(db, prof_raw)
       accounts.set(id, account)
@@ -1132,12 +1137,9 @@ fn session_refills_at_with_config(
     health_fn: fn(id : String) -> station_drivers::ProfileHealth {
       candidate_health_at(db, id, owner, now_ms, host_unreachable=down.get(id).unwrap_or(false), account_key=accounts.get(id).unwrap_or(""))
     },
-    load_fn: fn(id : String) -> Int {
-      let rem = match (w_opt, owner) { (Some(world), Some(o)) => o.borrow.remote_active(world, o.data, id); _ => 0 }
-      active.get(id).unwrap_or(0) + rem
-    },
+    load_fn: fn(id : String) -> Int { active.get(id).unwrap_or(0) + elsewhere.get(id).unwrap_or(0) },
     local_active_fn: fn(id : String) -> Int { active.get(id).unwrap_or(0) },
-    remote_active_fn: fn(id : String) -> Int { match (w_opt, owner) { (Some(world), Some(o)) => o.borrow.remote_active(world, o.data, id); _ => 0 } },
+    remote_active_fn: fn(id : String) -> Int { elsewhere.get(id).unwrap_or(0) },
     last_picked_fn: fn(_ : String) -> Int64 { 0L },
     max_sessions_fn: fn(id : String) -> Option[Int] { caps.get(id) },
   }

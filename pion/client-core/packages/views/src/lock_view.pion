@@ -963,6 +963,7 @@ pub struct SafeModeView {
   pub pending_text : Option[String]
   pub root_text : Option[String]
   pub on_again_text : Option[String]
+  pub own : Option[base_codec::Json]
   pub members_json : Array[base_codec::Json]
   pub renew_json : Array[base_codec::Json]
   pub stations_json : Array[base_codec::Json]
@@ -1094,13 +1095,14 @@ pub fn project_safe_mode(
   newcomer_requests : Array[base_codec::Json] = [],
   code_of : (String) -> String = fn(_ : String) -> String { "" },
   ask_text : String = "",
+  own : Option[base_codec::Json] = None,
 ) -> SafeModeView {
   let is_app = inp.device_kind == "app"
   let is_owner = inp.viewer_role == "owner"
   let is_manager = is_owner || inp.viewer_role == "admin"
-
   if lock_corrupt {
     return SafeModeView::{
+      own,
       available: inp.available,
       locked: true,
       lock_corrupt: true,
@@ -1152,6 +1154,7 @@ pub fn project_safe_mode(
         }
       }
       return SafeModeView::{
+        own,
         available: inp.available,
         locked: false,
         lock_corrupt: false,
@@ -1397,6 +1400,7 @@ pub fn project_safe_mode(
       out_text.is_none() && needs_app_text.is_none()
 
       SafeModeView::{
+        own,
         available: inp.available,
         locked: locked,
         lock_corrupt: false,
@@ -1485,13 +1489,12 @@ pub fn SafeModeView::to_json(self : SafeModeView) -> base_codec::Json {
     ("attention", base_codec::json_int(self.renew_json.length() + self.waiting_people.length())),
     ("pending", base_codec::json_arr(self.pending_rows)),
   ]
+  match self.own { Some(o) => out.push(("own", o)); None => () }
   if self.waiting_people.length() > 0 {
     out.push(("waitingPeople", base_codec::json_arr(self.waiting_people)))
   }
   push_opt_str(out, "pendingText", self.pending_text)
   push_opt_str(out, "rootText", self.root_text)
   push_opt_str(out, "onAgainText", self.on_again_text)
-  // (a lock kept here that could not be read is said in `me.stateText`, its way out, as the TypeScript core's
-  // `LockView` has no field of its own for it)
   base_codec::json_obj(out)
 }

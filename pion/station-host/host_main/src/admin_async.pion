@@ -38,6 +38,8 @@ enum AdminTask {
   Screens(String, String, String, host_http::Pending)
   ChangeScreenService(String, host_http::Pending)
   CheckUpdates(String, host_upkeep::UpdatesDoor, host_http::Pending)
+  BootstrapGet(host_upkeep::BootstrapState, host_upkeep::UpdatesDoor, host_http::Pending)
+  BootstrapPut(host_upkeep::BootstrapState, String, host_upkeep::ShareHandle, host_upkeep::UpdatesDoor, host_http::Pending)
   AccountsState(host_http::Pending)
   ShareState(Option[host_upkeep::ShareHandle], host_http::Pending)
   ShareStatus(Option[host_upkeep::ShareHandle], String, String, String, host_http::Pending)
@@ -136,6 +138,8 @@ fn reply_admin_task_cancelled(task : AdminTask) -> Unit {
     Screens(_, _, _, d) => d
     ChangeScreenService(_, d) => d
     CheckUpdates(_, _, d) => d
+    BootstrapGet(_, _, d) => d
+    BootstrapPut(_, _, _, _, d) => d
     AccountsState(d) => d
     ShareState(_, d) => d
     ShareStatus(_, _, _, _, d) => d
@@ -301,6 +305,15 @@ fn run_admin_task(
         Ok(_) => host_http::Reply::{ status: 200, body: base_codec::json_stringify(updates.view(w, data, "")) }
         Err((status, e)) => upkeep_err(status, e)
       }
+      let _ = done.send(reply)
+    }
+    BootstrapGet(state, updates, done) => {
+      let _ = done.send(host_upkeep::bootstrap_get(state, data, Some(updates)))
+    }
+    BootstrapPut(state, body, share, updates, done) => {
+      let reply = host_upkeep::bootstrap_put(state, data, body, Some(share), Some(updates), fn() -> Unit {
+        if sessions.try_send(host_sessions::Request::PublishOverview) { host_sessions::wake() }
+      })
       let _ = done.send(reply)
     }
     AccountsState(done) => {

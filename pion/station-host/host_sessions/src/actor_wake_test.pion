@@ -1,3 +1,4 @@
+import "host_mesh"
 import "host_runtime"
 import "station_jobs"
 import "station_sys"
@@ -83,4 +84,23 @@ test "an index's archived sessions' job ends flushed with one wake are all taken
   debug_assert(woken == arch_n, "woken again once a request still waiting")
   debug_assert(!box.waiting(), "none left")
   unregister_workspace_activity_sink(path)
+}
+
+test "a slow member yields the next mesh wake without dropping an event or starving another queue" {
+  let members = host_mesh::MemberQueue::new()
+  for i in 0..<11 { debug_assert(members.put(host_mesh::MemberNote::Gone(i.to_int64())), "one wake per note") }
+  let take = fn() -> Int64 { match members.try_take() { Some(Gone(tok)) => tok; _ => panic("missing queued member") } }
+  let first = MeshTurn::new(0L)
+  debug_assert(first.next(0L) && take() == 0L, "take the first member")
+  debug_assert(!first.next(2000L), "return after an expensive member")
+  let peers = MeshTurn::new(2000L)
+  debug_assert(peers.next(5000L), "one peer always gets through")
+  let fast = MeshTurn::new(5000L)
+  let mut count = 0
+  while fast.next(5000L) {
+    count += 1
+    debug_assert(take() == count.to_int64(), "members stay in order")
+  }
+  debug_assert(count == 8, "give up the turn even when the clock did not advance")
+  debug_assert(take() == 9L && take() == 10L, "the remaining wakes have their notes")
 }
