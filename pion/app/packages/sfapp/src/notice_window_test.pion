@@ -19,6 +19,7 @@ fn check_chat_spec(t : ui::Tester, role : String, w : Double, h : Double) -> Int
   guard t.windows_beside().length() == 1 else { panic("expected one chat window") }
   let (wid, what) = t.windows_beside()[0]
   guard codec::parse_json(what) is Ok(spec) else { panic(what) }
+  if settings::field(Some(spec), "level") is Some(_) { panic("level belongs to the opened window, not its spec") }
   if t.window_role(wid) != role || settings::number(Some(spec), "w") != w || settings::number(Some(spec), "h") != h ||
   settings::number(Some(spec), "minW") != 420.0 || settings::number(Some(spec), "minH") != 360.0 {
     panic("unexpected window spec: " + what)
@@ -162,11 +163,149 @@ test "web notice in a tab: a cached tap goes straight to the message" {
   })
 }
 
+test "desktop notice window builds its own toolbar when the chat arrives in the first window" {
+  for platform in [3, 0, 5] {
+    new_run()
+    let base = sffixture::fixture("home")
+    let other = sfbase::chat_ref("ws1/st1", "s-c2")
+    let ready = signals::signal(false)
+    let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "chat" && settings::text(Some(codec::Json::Object(params)), "session") == other.session && !ready.get() {
+        return sfbase::Topic::{ value: None, error: None, version: 0 }
+      }
+      (base.topic_read)(name, params)
+    } }
+    sfbase::open_chat(cw_chat)
+    let t = wsw_tester(src, 60.0, platform=platform)
+    tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+    let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+    t.set_window_beside_size(wid, 560.0, 640.0)
+    t.set_window_inset_of(wid, true)
+    t.run_for(ui::move_most_ms)
+    let info = sf::t("web-pages.chat.info")
+    let open = sf::t("web-pages.chatWindow.open")
+    let panel = sf::t("web-pages.chat.openPanel")
+    t.in_window(wid, fn() {
+      if t.query(.Button, label=info) is Some(_) { panic("setup: the chat already arrived") }
+    })
+    // The core answers with the first window in place. Its toolbar must stay independent of the new one.
+    t.in_window(0, fn() { ready.set(true) })
+    t.run_for(ui::move_most_ms)
+    t.in_window(0, fn() {
+      for label in [open, panel] {
+        if t.query(.Button, label=label) is None { panic("\{platform}: first window lost \{label}") }
+      }
+    })
+    t.in_window(wid, fn() {
+      guard sfbase::chat_view_now(src, other) is Some(v) && !v.agents.is_empty() else { panic("setup: no agent for the side panel") }
+      for label in [info, sf::t("common.more")] {
+        if t.query(.Button, label=label) is None { panic("\{platform}: missing \{label}") }
+      }
+      let docks = t.all(.Button, label=sf::t("web-pages.window.backToMain")).length()
+      let extra : Array[String] = []
+      for label in [open, sf::t("web-pages.chatWindow.openTab"), panel] {
+        if t.query(.Button, label=label) is Some(_) { extra.push(label) }
+      }
+      if docks != 1 || extra != [] { panic("\{platform}: expected one dock, got \{docks}, unexpected buttons: " + extra.join(", ")) }
+    })
+  }
+}
+
+test "desktop notice window delivers the first chat without taking its toolbar" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let ready = signals::signal(false)
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "chat" && settings::text(Some(codec::Json::Object(params)), "session") == cw_chat.session && !ready.get() {
+      return sfbase::Topic::{ value: None, error: None, version: 0 }
+    }
+    (base.topic_read)(name, params)
+  } }
+  sfbase::open_chat(cw_chat)
+  let t = wsw_tester(src, 60.0, platform=3)
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  t.set_window_beside_size(wid, 560.0, 640.0)
+  t.run_for(ui::move_most_ms)
+  let info = sf::t("web-pages.chat.info")
+  if t.query(.Button, label=info) is Some(_) { panic("setup: first chat already loaded") }
+  t.in_window(wid, fn() { ready.set(true) })
+  t.run_for(ui::move_most_ms)
+  t.in_window(0, fn() {
+    for label in [info, sf::t("web-pages.chat.openPanel"), sf::t("web-pages.chatWindow.open")] {
+      if t.query(.Button, label=label) is None { panic("first window lost " + label) }
+    }
+    if t.query(.Button, label=sf::t("web-pages.window.backToMain")) is Some(_) { panic("first window gained a dock") }
+  })
+}
+
+test "desktop notice window keeps the title and actions inside its own column" {
+  let faults : Array[String] = []
+  for mode in ["parked", "active", "delayed"] {
+    new_run()
+    let base = sffixture::fixture("home")
+    let ready = signals::signal(mode != "delayed")
+    let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "chat" && settings::text(Some(codec::Json::Object(params)), "session") == cw_chat.session && !ready.get() {
+        return sfbase::Topic::{ value: None, error: None, version: 0 }
+      }
+      (base.topic_read)(name, params)
+    } }
+    let other = sfbase::chat_ref("ws1/st1", "s-c2")
+    sfbase::open_chat(cw_chat)
+    let t = wsw_tester(src, 60.0, platform=3)
+    t.resize(2200.0, 1000.0)
+    t.run_for(ui::move_most_ms)
+    if mode != "active" {
+      sfbase::open_chat(other)
+      t.run_for(ui::move_most_ms)
+    }
+    tap_chat_notice(t, "/o/ws1/st1/s-c1\n3")
+    let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+    t.set_window_beside_size(wid, 571.0, 880.0)
+    t.set_window_inset_of(wid, true)
+    t.run_for(ui::move_most_ms)
+    t.in_window(0, fn() { ready.set(true) })
+    t.run_for(ui::move_most_ms)
+    let measure = fn(step : String) {
+      t.in_window(wid, fn() {
+        let at = "\{mode} \{step} \{t.size().0}"
+        let title = t.query(.Text, label=cw_chat.title)
+        let more = t.query(.Button, label=sf::t("common.more"))
+        let dock = t.query(.Button, label=sf::t("web-pages.window.backToMain"))
+        let keys = t.window_keys_faults()
+        if keys != [] { faults.push(at + ": " + cw_listed(keys)) }
+        guard title is Some(a) && more is Some(b) && dock is Some(c) else {
+          faults.push(at + ": missing title or actions")
+          return
+        }
+        if a.rect.0 < 0.0 || a.rect.0 > 48.0 || a.rect.0 + a.rect.2 > b.rect.0 || b.rect.0 + b.rect.2 > c.rect.0 - 8.0 {
+          faults.push(at + ": title x=\{a.rect.0}, more right=\{b.rect.0 + b.rect.2}, dock x=\{c.rect.0}")
+        }
+      })
+    }
+    measure("loaded")
+    t.in_window(0, fn() {
+      sffixture::fix_now(fn() { sffixture::fix_chat("s-c1").working = 1.0 })
+      if mode != "active" { sfdesk::side_change(src, other, "open", Some("files")) }
+    })
+    t.run_for(ui::move_most_ms)
+    measure("updated")
+    for w in [420.0, 560.0] {
+      t.set_window_beside_size(wid, w, 880.0)
+      t.run_for(ui::move_most_ms)
+      measure("resized")
+    }
+  }
+  if faults != [] { panic(cw_listed(faults)) }
+}
+
 test "desktop notice window on macOS, Windows and Linux: a second notice keeps the resized window until docked" {
   for platform in [0, 3, 5] {
     new_run()
     let src = sffixture::fixture("home")
     let t = wsw_tester(src, 60.0, platform=platform)
+    t.set_window_level_supported(false)
     tap_chat_notice(t, "/o/ws1/st1/s-c1\n3")
     let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
     t.set_window_inset_of(wid, true)
@@ -175,6 +314,7 @@ test "desktop notice window on macOS, Windows and Linux: a second notice keeps t
       let (w, h) = size
       t.set_window_beside_size(wid, w, h)
       t.run_for(ui::move_most_ms)
+      check_chat_pin(t, wid, None)
       t.in_window(wid, fn() {
         for label in [sf::t("android-misc.screen.full"), sf::t("android-misc.screen.unfull")] {
           if t.query(.Button, label=label) is Some(_) { panic("unexpected full screen button") }
@@ -197,6 +337,7 @@ test "desktop notice window on macOS, Windows and Linux: a second notice keeps t
     if !cw_press(t, wid, dock) { panic("missing dock") }
     t.run_for(ui::move_most_ms)
     if t.windows_beside() != [] || sfbase::app.nav.top() != .Chat(sfbase::chat_ref("ws1/st1", "s-c1")) { panic("dock did not move the chat") }
+    check_chat_levels(t, [])
   }
 }
 
@@ -772,4 +913,392 @@ test "desktop notice window owner: a missing workspace or failed read takes the 
   for outcome in ["absent", "error", "topic-error"] {
     notice_while_accounts_load(outcome)
   }
+}
+
+test "desktop notice window Escape closes find before the chat and leaves both drafts and the first search" {
+  new_run()
+  let src = sffixture::fixture("chat")
+  sfbase::open_chat(cw_chat)
+  let t = wsw_tester(src, 60.0)
+  t.tap_text("发消息")
+  t.type_text("主窗草稿")
+  find_typed(t, "截图")
+  t.run_for(sfpages::find_typing_ms + ui::move_most_ms)
+  let position = sfpages::find_position()
+  if position.1 == 0 { panic("setup: no matches in first window") }
+  let pages = sfbase::app.nav.pages().copy()
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  t.set_window_beside_size(wid, 560.0, 640.0)
+  t.run_for(ui::move_most_ms)
+  let other = sfbase::chat_ref("ws1/st1", "s-c2")
+  t.in_window(wid, fn() {
+    t.tap_text("发消息")
+    t.type_text("小窗草稿")
+    t.key(ui::key_of_char('f'), mods=ui::mod_cmd)
+  })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    if sfpages::find_chat() != sfpages::chat_key(other) { panic("setup: no find in the new window") }
+    t.type_text("处理")
+    t.key(ui::key_escape)
+  })
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 { panic("first Escape closed the chat") }
+  t.in_window(wid, fn() {
+    if sfpages::find_chat() != "" { panic("first Escape kept find") }
+    t.key(ui::key_escape)
+  })
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside() != [] { panic("second Escape kept the chat window") }
+  if sfbase::app.nav.pages() != pages || sfpages::find_chat() != sfpages::chat_key(cw_chat) ||
+  sfpages::find_query() != "截图" || sfpages::find_position() != position { panic("Escape changed the first window") }
+  if sfbase::writing(src, draft_key(cw_chat)).field.text() != "主窗草稿" ||
+  sfbase::writing(src, draft_key(other)).field.text() != "小窗草稿" { panic("Escape lost a draft") }
+}
+
+test "desktop notice window Escape respects menus, modifiers and the first window" {
+  new_run()
+  let src = sffixture::fixture("chat")
+  sfbase::open_chat(cw_chat)
+  let t = wsw_tester(src, 60.0, platform=3)
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  t.set_window_beside_size(wid, 560.0, 640.0)
+  t.run_for(ui::move_most_ms)
+  let kept = fn(why : String) {
+    t.run_for(ui::move_most_ms)
+    if t.windows_beside().length() != 1 || t.windows_beside()[0].0 != wid { panic("chat closed during " + why) }
+  }
+  t.in_window(0, fn() { t.key(ui::key_escape) })
+  kept("main Escape")
+  t.in_window(wid, fn() { t.key(ui::key_escape, mods=ui::mod_shift_key) })
+  kept("Shift Escape")
+  if !cw_press(t, wid, sf::t("common.more")) { panic("setup: missing more") }
+  kept("menu open")
+  t.in_window(wid, fn() {
+    if !sf::presenting() && sf::menu_open_key() == "" { panic("setup: menu did not open") }
+    t.key(ui::key_escape)
+  })
+  kept("menu Escape")
+  t.in_window(wid, fn() {
+    if sf::presenting() || sf::menu_open_key() != "" { panic("menu kept Escape") }
+    t.key(ui::key_of_char('w'), mods=ui::mod_ctrl)
+  })
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside() != [] { panic("Ctrl W no longer closes a chat") }
+}
+
+test "desktop notice window Escape leaves the composer alone while composing" {
+  new_run()
+  let src = sffixture::fixture("chat")
+  sfbase::open_chat(cw_chat)
+  let t = wsw_tester(src, 60.0)
+  let other = sfbase::chat_ref("ws1/st1", "s-c2")
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  t.set_window_beside_size(wid, 560.0, 640.0)
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    t.tap_text("发消息")
+    guard collections::ordered_map_get_mapkey(sfbase::writings, draft_key(other)) is Some(w) else { panic("missing draft") }
+    let field = w.field
+    if !t.ime().0 || !field.focused() { panic("setup: composer did not take focus") }
+    t.type_text("草稿")
+    t.compose("ni")
+    if !field.composing() { panic("setup: missing marked text") }
+    t.key(ui::key_escape)
+  })
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 { panic("Escape closed the chat while composing") }
+  t.in_window(wid, fn() {
+    guard collections::ordered_map_get_mapkey(sfbase::writings, draft_key(other)) is Some(w) else { panic("lost draft") }
+    if w.field.text() != "草稿" { panic("Escape changed the draft") }
+    t.compose("")
+    if w.field.composing() { panic("setup: composition still active") }
+    t.key(ui::key_escape)
+  })
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside() != [] { panic("Escape after composition kept the chat") }
+}
+
+test "desktop notice window Escape keeps the focused find field while composing" {
+  new_run()
+  let src = sffixture::fixture("chat")
+  sfbase::open_chat(cw_chat)
+  let t = wsw_tester(src, 60.0)
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  t.set_window_beside_size(wid, 560.0, 640.0)
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() { t.key(ui::key_of_char('f'), mods=ui::mod_cmd) })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    t.compose("chu")
+    if !sfpages::find_composing() { panic("setup: find is not composing") }
+    t.key(ui::key_escape)
+  })
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 { panic("Escape closed the chat while composing in find") }
+  t.in_window(wid, fn() {
+    if sfpages::find_chat() != sfpages::chat_key(sfbase::chat_ref("ws1/st1", "s-c2")) { panic("Escape closed find while composing") }
+  })
+}
+
+test "desktop notice window disabled on this device routes parsed and cached taps in the first window" {
+  for cached in [false, true] {
+    new_run()
+    let base = sffixture::fixture("home")
+    let shown = nj_notice_json("ws1", "st1", "s-c1", 3.0, "通知", "待处理回复")
+    let parses = signals::ref_new(0)
+    let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "prefs" {
+        let kept = (base.topic_read)(name, params)
+        let fields = match kept.value { Some(.Object(m)) => m.copy(); _ => collections::ordered_map_new() }
+        fields.set("noticeWindow", codec::Json::String("off"))
+        return sfbase::Topic::{ ..kept, value: Some(codec::Json::Object(fields)) }
+      }
+      if cached && name == "notify" && collections::ordered_map_contains_mapkey(params, "workspace") {
+        return sfbase::Topic::{ value: Some(settings::obj([("show", codec::Json::Array([shown]))])), error: None, version: 1 }
+      }
+      (base.topic_read)(name, params)
+    }, call: fn(name, params, done) {
+      if cached && name == "notice.claim" {
+        done(Ok(settings::obj([("show", codec::Json::True)])))
+      } else {
+        if name == "link.parse" { parses.v += 1 }
+        (base.call)(name, params, done)
+      }
+    } }
+    let t = wsw_tester(src, 60.0, platform=3)
+    t.set_window_level_supported(true)
+    let host = hostapi::host()
+    let claims = signals::ref_new(0)
+    let attempts = signals::ref_new(0)
+    let fronts : Array[Int] = []
+    hostapi::set_host(hostapi::Host::{ ..host, nt_state: fn(what) {
+      if what != 5 { return (host.nt_state)(what) }
+      claims.v += 1
+      1
+    }, window_front_id: fn(id) {
+      fronts.push(id)
+      (host.window_front_id)(id)
+    }, window_open_id: fn(spec) {
+      attempts.v += 1
+      (host.window_open_id)(spec)
+    } })
+    if cached {
+      if !hostapi::drive(6, "待处理回复") { panic("missing live notification") }
+      ui::view_outside_event(24, 0, 0)
+    } else {
+      notice_between_frames("/o/ws1/st1/s-c1\n3")
+    }
+    t.run_for(ui::move_most_ms)
+    hostapi::set_host(host)
+    if parses.v != (if cached { 0 } else { 1 }) { panic("wrong parse path") }
+    check_chat_levels(t, [])
+    if fronts != (if cached { [] } else { [0] }) { panic("only a claimed tap should restore the first window once") }
+    if claims.v != (if cached { 0 } else { 1 }) || attempts.v != 0 || t.windows_beside() != [] { panic("incorrect claim count or tried to open a disabled notice window") }
+    if sfbase::app.nav.top() != .Chat(sfbase::chat_ref("ws1/st1", "s-c1")) { panic("notice lost its chat") }
+    if !cw_finds(t, 0, "帮我把聊天页的列表做成虚拟列表") { panic("notice lost its message") }
+  }
+}
+
+test "desktop notice window waits for device preferences before acting on a cold tap" {
+  for mode in ["default", "disabled", "error"] {
+    new_run()
+    let sys = fake_system()
+    use_system(sys)
+    let base = sffixture::fixture("home")
+    let prefs = signals::signal(sfbase::Topic::{ value: None, error: None, version: 0 })
+    let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "prefs" { return prefs.get() }
+      (base.topic_read)(name, params)
+    } }
+    sys.opened.set("/o/ws1/st1/s-c1?message=8\n3")
+    let t = wsw_tester(src, 60.0)
+    if t.windows_beside() != [] || sfbase::app.nav.top() is .Chat(_) { panic("routed before device prefs arrived") }
+    t.set_window_level_supported(true)
+    check_chat_levels(t, [])
+    let value = match mode {
+      "error" => None
+      "disabled" => Some(settings::obj([("noticeWindow", codec::Json::String("off"))]))
+      _ => Some(settings::obj([]))
+    }
+    prefs.set(sfbase::Topic::{ value, error: if mode == "error" { Some(codec::Json::String("unavailable")) } else { None }, version: 1 })
+    t.run_for(ui::move_most_ms)
+    let wid = if mode == "default" {
+      check_chat_spec(t, "chat-notice", 560.0, 640.0)
+    } else {
+      if t.windows_beside() != [] || sfbase::app.nav.top() != .Chat(sfbase::chat_ref("ws1/st1", "s-c1")) { panic(mode + ": wrong fallback") }
+      0
+    }
+    if !cw_finds(t, wid, "帮我把聊天页的列表做成虚拟列表") { panic(mode + ": lost sequence") }
+    let fronts = t.window_ids_fronted().copy()
+    prefs.set(sfbase::Topic::{ value: Some(settings::obj([])), error: None, version: 2 })
+    t.run_for(ui::move_most_ms)
+    if t.window_ids_fronted() != fronts { panic("device preferences replayed a completed tap") }
+    check_chat_levels(t, if mode == "default" { ["window_level:\{wid}:1"] } else { [] })
+  }
+}
+
+// Compare the whole host trace of level changes, including any stray calls for the main window or another chat.
+fn check_chat_levels(t : ui::Tester, expected : Array[String]) -> Unit {
+  let levels : Array[String] = []
+  for event in t.window_lifecycle() {
+    if event.starts_with("window_level:") { levels.push(event) }
+  }
+  if levels != expected { panic("expected " + expected.join(", ") + ", got " + levels.join(", ")) }
+}
+
+fn check_chat_pin(t : ui::Tester, wid : Int, on : Option[Bool]) -> Unit {
+  t.in_window(wid, fn() {
+    let pin = sf::t("web-pages.chatWindow.pin")
+    let unpin = sf::t("web-pages.chatWindow.unpin")
+    if (t.query(.Button, label=pin) is Some(_)) != (on == Some(false)) ||
+    (t.query(.Button, label=unpin) is Some(_)) != (on == Some(true)) { panic("wrong pin button in window \{wid}") }
+    if sfbase::chat_window_floating() != (on == Some(true)) { panic("wrong pin state in window \{wid}") }
+  })
+}
+
+test "desktop notice window level belongs to its own instance even when the first window supplies the chat" {
+  for platform in [0, 3, 5] {
+    new_run()
+    let base = sffixture::fixture("home")
+    let ready = signals::signal(false)
+    let top = signals::signal(true)
+    let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "chat" && settings::text(Some(codec::Json::Object(params)), "session") == "s-c2" && !ready.get() {
+        return sfbase::Topic::{ value: None, error: None, version: 0 }
+      }
+      if name == "prefs" && !top.get() {
+        return sfbase::Topic::{ value: Some(settings::obj([("noticeWindowOnTop", codec::Json::String("off"))])), error: None, version: 2 }
+      }
+      (base.topic_read)(name, params)
+    } }
+    sfbase::open_chat(cw_chat)
+    let t = wsw_tester(src, 60.0, platform=platform)
+    t.set_window_level_supported(true)
+    tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+    let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+    let levels = ["window_level:\{wid}:1"]
+    check_chat_levels(t, levels)
+    t.set_window_beside_size(wid, 420.0, 640.0)
+    t.set_window_inset_of(wid, true)
+    t.run_for(ui::move_most_ms)
+    t.in_window(0, fn() { ready.set(true) })
+    t.run_for(ui::move_most_ms)
+    check_chat_pin(t, 0, None)
+    check_chat_pin(t, wid, Some(true))
+    check_chat_levels(t, levels)
+    let toggle = fn(label : String) {
+      if !cw_press(t, wid, sf::t(label)) { panic("missing pin action") }
+      t.run_for(ui::move_most_ms)
+      check_chat_pin(t, 0, None)
+    }
+    toggle("web-pages.chatWindow.unpin")
+    levels.push("window_level:\{wid}:0")
+    check_chat_levels(t, levels)
+    check_chat_pin(t, wid, Some(false))
+    tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+    t.run_for(ui::move_most_ms)
+    if check_chat_spec(t, "chat-notice", 560.0, 640.0) != wid { panic("duplicate notice replaced a window") }
+    check_chat_levels(t, levels)
+    check_chat_pin(t, wid, Some(false))
+    toggle("web-pages.chatWindow.pin")
+    levels.push("window_level:\{wid}:1")
+    check_chat_levels(t, levels)
+    top.set(false)
+    t.run_for(ui::move_most_ms)
+    check_chat_pin(t, wid, Some(true))
+    check_chat_levels(t, levels)
+    t.in_window(wid, fn() {
+      if t.window_keys_faults() != [] { panic(cw_listed(t.window_keys_faults())) }
+      if t.size() != (420.0, 640.0) { panic("level changed the window size") }
+    })
+    t.close_window_beside(wid)
+    t.run_for(ui::move_most_ms)
+    tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+    t.run_for(ui::move_most_ms)
+    let fresh = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+    check_chat_pin(t, fresh, Some(false))
+    check_chat_levels(t, levels)
+    if !cw_press(t, fresh, sf::t("web-pages.window.backToMain")) { panic("missing dock") }
+    t.run_for(ui::move_most_ms)
+    top.set(true)
+    t.run_for(ui::move_most_ms)
+    if !cw_press(t, 0, sf::t("web-pages.chatWindow.open")) { panic("missing manual open") }
+    t.run_for(ui::move_most_ms)
+    guard t.windows_beside().length() == 1 else { panic("missing manual window") }
+    let manual = t.windows_beside()[0].0
+    if t.window_role(manual) != "chat" { panic("wrong manual role") }
+    check_chat_pin(t, manual, Some(false))
+    check_chat_levels(t, levels)
+    t.close_window_beside(manual)
+    t.run_for(ui::move_most_ms)
+    tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+    t.run_for(ui::move_most_ms)
+    let reopened = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+    levels.push("window_level:\{reopened}:1")
+    check_chat_levels(t, levels)
+    check_chat_pin(t, reopened, Some(true))
+    check_chat_pin(t, 0, None)
+  }
+}
+
+test "desktop notice window pins address only the chat whose button was pressed" {
+  new_run()
+  let src = sffixture::fixture("home")
+  let t = wsw_tester(src, 60.0, platform=3)
+  t.set_window_level_supported(true)
+  tap_chat_notice(t, "/o/ws1/st1/s-c1\n3")
+  let a = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  t.run_for(ui::move_most_ms)
+  guard sfbase::chat_window_of("ws1/st1", "s-c2") is Some(b) && b != a else { panic("missing second chat") }
+  let levels = ["window_level:\{a}:1", "window_level:\{b}:1"]
+  check_chat_levels(t, levels)
+  for wid in [b, a] {
+    if !cw_press(t, wid, sf::t("web-pages.chatWindow.unpin")) { panic("missing unpin") }
+    t.run_for(ui::move_most_ms)
+    levels.push("window_level:\{wid}:0")
+    check_chat_levels(t, levels)
+    check_chat_pin(t, a, Some(wid != a))
+    check_chat_pin(t, b, Some(false))
+    check_chat_pin(t, 0, None)
+  }
+}
+
+test "desktop notice window Escape closes an unfocused search before closing a focused draft" {
+  new_run()
+  let src = sffixture::fixture("chat")
+  sfbase::open_chat(cw_chat)
+  let t = wsw_tester(src, 60.0)
+  let other = sfbase::chat_ref("ws1/st1", "s-c2")
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  t.set_window_beside_size(wid, 560.0, 640.0)
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() { t.key(ui::key_of_char('f'), mods=ui::mod_cmd) })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    t.tap_text("发消息")
+    t.type_text("保留这条草稿")
+    guard collections::ordered_map_get_mapkey(sfbase::writings, draft_key(other)) is Some(w) else { panic("missing draft") }
+    if !w.field.focused() || w.field.composing() || sfpages::find_chat() != sfpages::chat_key(other) {
+      panic("setup: expected the focused composer and an open search")
+    }
+    t.key(ui::key_escape)
+  })
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 { panic("first Escape closed the window instead of the search") }
+  t.in_window(wid, fn() {
+    guard collections::ordered_map_get_mapkey(sfbase::writings, draft_key(other)) is Some(w) else { panic("lost draft") }
+    if sfpages::find_chat() != "" || !w.field.focused() || w.field.text() != "保留这条草稿" { panic("wrong state after first Escape") }
+    t.key(ui::key_escape)
+  })
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside() != [] { panic("Escape in a focused draft kept the chat") }
+  guard collections::ordered_map_get_mapkey(sfbase::writings, draft_key(other)) is Some(w) else { panic("lost draft on close") }
+  if w.field.text() != "保留这条草稿" || sfbase::app.nav.top() != .Chat(cw_chat) { panic("Escape lost the draft or changed the first window") }
 }

@@ -55,17 +55,17 @@ struct ComposingNode {
 ///|
 /// Clear wide-layout node composer handoff state when switching to a page without a composer.
 pub fn composer_node_left() -> Unit {
-  composer_departed.v = Option::None
+  composer_departed.untracked().v = Option::None
 }
 
 ///|
 /// What composing_node keeps, forgotten as a run starts (composing_reset).
 fn composing_node_reset() -> Unit {
   draft_sent_counts.clear(loc="src/sfpages/composer_node.pion@stillfail")
-  composer_nodes.clear()
-  composer_extra_heights.clear()
-  composer_sent_holds.clear()
-  composer_departed.v = Option::None
+  composer_nodes.untracked().clear()
+  composer_extra_heights.untracked().clear()
+  composer_sent_holds.untracked().clear()
+  composer_departed.untracked().v = Option::None
   composing_node.held.clear(loc="src/sfpages/composer_node.pion@stillfail")
   composing_node.warmed.clear()
   composing_node.shown = ""
@@ -512,25 +512,26 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
     }
     // (wide-layout composer handoff: NewChat -> Chat on send via fresh_composer_at, or bidirectional sidebar
     // NewChat <-> Chat via composer_handoff_at / composer_departed; both use container=true morph on composer_move_flight)
+    let departed = composer_departed.untracked()
     let from_at = if !side_pane_is(foot) && signals::untracked(fn() { room.width() }) >= sf::page_narrow_most {
       if made is Option::None && signals::untracked(fn() { sfbase::fresh.became.get() }) == Some(r) {
-        let was = signals::untracked(fn() { sfbase::fresh_composer_at.get() })
+        let was = sfbase::fresh_composer_at.untracked()
         sfbase::fresh_composer_at.set(Option::None)
         sfbase::composer_handoff_at.set(Option::None)
-        composer_departed.v = Option::None
+        departed.v = Option::None
         was
       } else {
-        let was = signals::untracked(fn() { sfbase::composer_handoff_at.get() })
+        let was = sfbase::composer_handoff_at.untracked()
         sfbase::composer_handoff_at.set(Option::None)
         match was {
           Some(rect) => {
-            composer_departed.v = Option::None
+            departed.v = Option::None
             Some(rect)
           }
           None =>
-          match composer_departed.v {
+          match departed.v {
             Some((was_new, rect)) if was_new != (made is Some(_)) => {
-              composer_departed.v = Option::None
+              departed.v = Option::None
               Some(rect)
             }
             _ => None
@@ -822,6 +823,12 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   // flies from it and what the main pane's composers hand each other never the other's)
   let in_side = side_pane_is(foot)
   let node_key = composer_node_key(foot, draft)
+  // Rest, wake and disposal can run while another window is handling an event.
+  // Keep the maps and departure box of the instance that built this node.
+  let composer_nodes = composer_nodes.untracked()
+  let composer_extra_heights = composer_extra_heights.untracked()
+  let composer_sent_holds = composer_sent_holds.untracked()
+  let composer_departed = composer_departed.untracked()
   let will_focus = composing_node.focus_waits == draft
   let focused = fn() { w.field.focused() }
   // (roomy, a new chat's in the page's middle: a box all along, its words over its row)
@@ -1163,6 +1170,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     // (a chat's alone: what flies from it and what is set beside it find it)
     if spec.chat {
       let entry = (box, foot, sent_over, foot_shift)
+      let owner = signals::capture_reactive_context()
       composer_nodes.set(node_key, entry)
       let extra_fn = fn() {
         let (box_was, box_speed) = box.height_going_now()
@@ -1197,11 +1205,12 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
         }
       }, wake=fn() {
         if box.alive() {
+          let leave = match owner { Some(enter) => enter(), None => signals::reactive_context_noop_leave }
           composer_nodes.set(node_key, entry)
           composer_extra_heights.set(node_key, extra_fn)
           // (kept chat page woken from a wide NewChat sidebar switch: morph composer from departed box)
           if !in_side && !ui::reduced_motion() && signals::untracked(stand.wide) >= sf::page_narrow_most {
-            let wake_from = match signals::untracked(fn() { sfbase::composer_handoff_at.get() }) {
+            let wake_from = match sfbase::composer_handoff_at.untracked() {
               Some(rect) => {
                 sfbase::composer_handoff_at.set(Option::None)
                 composer_departed.v = Option::None
@@ -1223,6 +1232,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
               None => ()
             }
           }
+          leave()
         }
       })
       |> ignore
@@ -3391,7 +3401,7 @@ fn sent_from_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVie
   // was sent left it, as the old composer's on this page does (sfbase's sent_out_hold_ms: till what flies from it begins
   // its rise), then down on their flight's curve, by move_most_ms)
   if !ui::reduced_motion() {
-    match collections::ordered_map_get_mapkey(composer_sent_holds, box_key) {
+    match collections::ordered_map_get_mapkey(composer_sent_holds.untracked(), box_key) {
       Some(hold) => hold()
       Option::None => ()
     }
@@ -3740,13 +3750,13 @@ fn skill_menu_node(around : view::View, box : view::View, src : sfbase::Source, 
 ///|
 /// Extra height above one-line open height (multi-line text, attachments, or quotes) for draft `draft`'s composer node.
 pub fn composer_node_extra_height(draft : String) -> Double {
-  collections::opt_map(collections::ordered_map_get_mapkey(composer_extra_heights, draft), fn(f) { f() }).unwrap_or(0.0)
+  collections::opt_map(collections::ordered_map_get_mapkey(composer_extra_heights.untracked(), draft), fn(f) { f() }).unwrap_or(0.0)
 }
 
 ///|
 /// Number of active chat composer `sent_hold` registrations (parked and evicted chats must be removed).
 pub fn composer_sent_holds_count() -> Int {
-  composer_sent_holds.length()
+  composer_sent_holds.untracked().length()
 }
 
 ///|
@@ -3759,7 +3769,7 @@ fn composer_node_over(c : (view::View, view::View, motion::NodeWay, motion::Node
 ///|
 /// Where draft `draft`'s composer made as nodes is drawn now (its box's ground, in the window), none where none shows.
 pub fn composer_node_box(draft : String) -> Option[(Double, Double, Double, Double)] {
-  collections::opt_map(collections::ordered_map_get_mapkey(composer_nodes, draft), fn(c) { c.0.placed_window_now() })
+  collections::opt_map(collections::ordered_map_get_mapkey(composer_nodes.untracked(), draft), fn(c) { c.0.placed_window_now() })
 }
 
 ///|
@@ -3767,7 +3777,7 @@ pub fn composer_node_box(draft : String) -> Option[(Double, Double, Double, Doub
 /// with what its ground holds over it of the shape it had as words were sent from it: as the old composer's room is
 /// held for them, composer_room), none where none shows.
 pub fn composer_node_room(draft : String, at : Double) -> Option[Double] {
-  collections::opt_map(collections::ordered_map_get_mapkey(composer_nodes, draft), fn(c) { c.1.laid_window_now().3 + composer_node_over(c, at) })
+  collections::opt_map(collections::ordered_map_get_mapkey(composer_nodes.untracked(), draft), fn(c) { c.1.laid_window_now().3 + composer_node_over(c, at) })
 }
 
 ///|
@@ -3776,7 +3786,7 @@ pub fn composer_node_room(draft : String, at : Double) -> Option[Double] {
 /// words leave it is drawn, not laid out: composer_node_room's.)
 pub fn composer_node_shown(at : Double) -> Option[(Double, Double, Double, Double)] {
   ignore(at)
-  { let it = collections::ordered_map_iter_lazy(composer_nodes); while true { match (it.next)() { Some((k, c)) => {
+  { let it = collections::ordered_map_iter_lazy(composer_nodes.untracked()); while true { match (it.next)() { Some((k, c)) => {
     if c.0.alive() && !k.ends_with("\u{1}side") {
       return Some(c.0.placed_window_now())
     }

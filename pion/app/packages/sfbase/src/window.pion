@@ -320,7 +320,7 @@ enum WindowOpened {
 ///|
 /// Page `p` opened in a window of its own (window_opens_for): whether it was. Where it showed, the caller takes it off;
 /// a window of this run takes over what it showed (window_has_screen).
-pub fn open_window(p : Page, notice? : Bool) -> Bool {
+pub fn open_window(p : Page, notice? : Bool, floating? : Bool) -> Bool {
   guard window_opens_for(p) else { return false }
   if window_front(p) {
     return true
@@ -343,6 +343,7 @@ pub fn open_window(p : Page, notice? : Bool) -> Bool {
           windows_open.set(key, .Here(wid))
           windows_here_show.set(wid, p)
           windows_here_owner.set(wid, owner)
+          if floating.unwrap_or(false) { chat_window_set_floating(wid, true) }
           windows_here_told(p, wid)
           windows_here_changed()
           (window_page_given.v)(p, wid, owner)

@@ -163,9 +163,15 @@ pub fn signed_out_links(src : Source) -> Unit {
 }
 
 // A browser can open another tab, but a notification belongs in the current one.
-fn notice_windows_here() -> Bool {
+pub fn notice_windows_here() -> Bool {
   let p = ui::platform()
   (p == 0 || p == 3 || p == 5) && ui::windows_here()
+}
+
+// A cached target bypasses link.parse and has no claim yet. Keep a prior claim, including a refusal, on every resume.
+fn notice_wait_for(t : LinkTarget, at : Option[Double], claimed : Option[Bool]) -> Unit {
+  let taken = match claimed { Some(b) => b; None => hostapi::notice_claim() }
+  notice_waiting.push((t, at, taken))
 }
 
 ///|
@@ -224,7 +230,13 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
   // Open before any shell records history, changes workspace or brings its window forward.
   if notice && outside && t.workspace != "" && t.station != "" && t.service == "" &&
   notice_windows_here() && target_chat(t) is Some(r) {
-    if workspace_explicit_owner_of(t.workspace) is Some(_) {
+    let prefs = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get() })
+    if prefs.value is None && prefs.error is None && !workspace_is_revoked(t.workspace) && !window_has_chat(r.station, r.session) {
+      notice_wait_for(t, at, claimed)
+      return true
+    }
+    let open_new = prefs.value is Some(_) && settings::pref_from(prefs.value, "noticeWindow") != "off"
+    if open_new && workspace_explicit_owner_of(t.workspace) is Some(_) {
       if chat_window_front_at(r, at) { return true }
       // A tap or its reply can arrive in a chat's runtime. Only its full shell can open another window.
       let made = signals::ref_new(false)
@@ -235,13 +247,12 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
         // Give the reader back before the regular route opens it in its workspace.
         window_hand_back(.Chat(r)) |> ignore
       }
-    } else if !workspace_is_revoked(t.workspace) {
+    } else if open_new && !workspace_is_revoked(t.workspace) {
       // Another account may still own the chat. The ordinary link route would replace the current stack.
       let ws = signals::untracked(fn() { src.topic("workspaces", collections::ordered_map_new()).get().snapshot() })
       if ws.error is None && ws.value is Some(codec::Json::Array(accounts)) && !accounts.is_empty() && !workspaces_of(ws.value).1 {
         // A cached tap skips link.parse. Ask only when it first has to wait, never on a workspace update.
-        let taken = match claimed { Some(b) => b; None => hostapi::notice_claim() }
-        notice_waiting.push((t, at, taken))
+        notice_wait_for(t, at, claimed)
         return true
       }
     }
