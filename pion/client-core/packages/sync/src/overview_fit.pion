@@ -1003,25 +1003,26 @@ fn overview_for_fit_check(
 }
 
 // Page inputs outside the software and settings part revisions, including older nested documents.
-fn page_fields(value : base_codec::Json) -> (base_codec::Json, base_codec::Json) {
+fn page_fields(value : base_codec::Json) -> (base_codec::Json, base_codec::Json, Bool) {
   let nested = base_codec::json_get(value, "overview").unwrap_or(base_codec::Json::Null)
   let common = project_overview_fields(value, ["name", "online"])
   let updates = ["software", "dismissedUpdate"]
   (base_codec::json_arr([common, project_overview_fields(value, updates), project_overview_fields(nested, updates)]),
-    base_codec::json_arr([common, project_overview_fields(nested, ["automaticDecisions", "archiving"])]))
+    base_codec::json_arr([common, project_overview_fields(nested, ["automaticDecisions", "archiving"])]),
+    present::cj_true(value, "schedulingEnforced"))
 }
 
-fn StationEvents::page_changes(self : StationEvents, value : base_codec::Json, edits : Option[Map[String, Option[base_codec::Json]]]) -> (Bool, Bool) {
+fn StationEvents::page_changes(self : StationEvents, value : base_codec::Json, edits : Option[Map[String, Option[base_codec::Json]]]) -> (Bool, Bool, Bool) {
   match edits {
-    Some(ed) if !edits_touch_any(ed, ["name", "online", "software", "dismissedUpdate", "overview"]) => return (false, false)
+    Some(ed) if !edits_touch_any(ed, ["name", "online", "software", "dismissedUpdate", "overview", "schedulingEnforced"]) => return (false, false, false)
     _ => ()
   }
   let prev = self.last_page_fields
   let next = page_fields(value)
   self.last_page_fields = Some(next)
   match prev {
-    Some(p) => (!present::cj_eq(p.0, next.0), !present::cj_eq(p.1, next.1))
-    None => (true, true)
+    Some(p) => (!present::cj_eq(p.0, next.0), !present::cj_eq(p.1, next.1), p.2 != next.2)
+    None => (true, true, true)
   }
 }
 
@@ -1051,6 +1052,7 @@ pub struct OverviewDelta {
   pub pc_changed : Bool
   pub updates_changed : Bool
   pub settings_page_changed : Bool
+  pub scheduling_enforced_changed : Bool
   pub model_changed : Bool
   pub agent_changed : Bool
   pub fit_changed : Bool
@@ -1066,6 +1068,7 @@ pub fn OverviewDelta::merge(self : OverviewDelta, other : OverviewDelta) -> Over
     pc_changed: self.pc_changed || other.pc_changed,
     updates_changed: self.updates_changed || other.updates_changed,
     settings_page_changed: self.settings_page_changed || other.settings_page_changed,
+    scheduling_enforced_changed: self.scheduling_enforced_changed || other.scheduling_enforced_changed,
     model_changed: self.model_changed || other.model_changed,
     agent_changed: self.agent_changed || other.agent_changed,
     fit_changed: self.fit_changed || other.fit_changed,
@@ -1202,8 +1205,8 @@ pub fn overview_changes_pick(cols : Array[String], changed_station : String, top
 /// Whether an overview change affects `newChat` in the same workspace.
 pub fn overview_changes_new_chat(cols : Array[String], delta : Option[OverviewDelta] = None, read : Bool = true) -> Bool {
   match delta {
-    // (its row is in the page's stations whichever it is; what else it says, only where the page read it)
-    Some(d) => d.fit_changed || d.row_changed || (read && (d.model_changed || d.profiled_changed))
+    // Any station can change the pool. Only a station the page read can change its models.
+    Some(d) => d.fit_changed || d.row_changed || d.scheduling_enforced_changed || (read && (d.model_changed || d.profiled_changed))
     None => cols.length() == 0 || cols.contains("row") || cols.contains("profiled") || cols.contains("fit") || overview_changes_model(cols)
   }
 }

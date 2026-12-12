@@ -1066,11 +1066,12 @@ fn StationEvents::write_overview(
         self.last_connects_overview = Some(next_connects)
         chg
       }
-      let (updates_changed, settings_page_changed) = self.page_changes(value, edited)
+      let (updates_changed, settings_page_changed, scheduling_enforced_changed) = self.page_changes(value, edited)
       let delta = OverviewDelta::{
         pc_changed: !clear_mark,
         updates_changed,
         settings_page_changed,
+        scheduling_enforced_changed,
         model_changed,
         agent_changed,
         fit_changed: if fit_known { fit_changed } else { true },
