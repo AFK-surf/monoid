@@ -1281,7 +1281,7 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
               back_pill
               .width(.Is(Some(pg_back_pill_h)), loc="src/controls/reader_node.pion@ui")
               .height(.Is(Some(pg_back_pill_h)), loc="src/controls/reader_node.pion@ui")
-              .radius(.Is(pg_back_pill_h / 2.0), loc="src/controls/reader_node.pion@ui")
+              .radius(.Is(control_corner(pg_back_pill_h / 2.0)), loc="src/controls/reader_node.pion@ui")
               .shrink(.Is(0.0), loc="src/controls/reader_node.pion@ui")
               .lines_up(.Is(Some(.Middle)), loc="src/controls/reader_node.pion@ui")
               .lies_along(.Is(.Middle), loc="src/controls/reader_node.pion@ui")
@@ -1294,7 +1294,7 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
                   b
                   .width(.Is(Some(pg_back_pill_h)), loc="src/controls/reader_node.pion@ui")
                   .height(.Is(Some(pg_back_pill_h)), loc="src/controls/reader_node.pion@ui")
-                  .radius(.Is(pg_back_pill_h / 2.0), loc="src/controls/reader_node.pion@ui")
+                  .radius(.Is(control_corner(pg_back_pill_h / 2.0)), loc="src/controls/reader_node.pion@ui")
                   .lines_up(.Is(Some(.Middle)), loc="src/controls/reader_node.pion@ui")
                   .lies_along(.Is(.Middle), loc="src/controls/reader_node.pion@ui")
                   |> ignore
@@ -1307,7 +1307,7 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
                   b
                   .width(.Is(Some(pg_back_pill_h)), loc="src/controls/reader_node.pion@ui")
                   .height(.Is(Some(pg_back_pill_h)), loc="src/controls/reader_node.pion@ui")
-                  .radius(.Is(pg_back_pill_h / 2.0), loc="src/controls/reader_node.pion@ui")
+                  .radius(.Is(control_corner(pg_back_pill_h / 2.0)), loc="src/controls/reader_node.pion@ui")
                   .lines_up(.Is(Some(.Middle)), loc="src/controls/reader_node.pion@ui")
                   .lies_along(.Is(.Middle), loc="src/controls/reader_node.pion@ui")
                   |> ignore
@@ -1374,7 +1374,7 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
           .height(.Is(Some(pg_back_pill_h)), loc="src/controls/reader_node.pion@ui")
           .padding(.Is((pg_bar_pill_pad, pg_bar_pill_pad, pg_bar_pill_pad, pg_bar_pill_pad)), loc="src/controls/reader_node.pion@ui")
           .gap(.Is(pg_bar_pill_gap), loc="src/controls/reader_node.pion@ui")
-          .radius(.Is(pg_back_pill_h / 2.0), loc="src/controls/reader_node.pion@ui")
+          .radius(.Is(control_corner(pg_back_pill_h / 2.0)), loc="src/controls/reader_node.pion@ui")
           .shrink(.Is(0.0), loc="src/controls/reader_node.pion@ui")
           .lines_up(.Is(Some(.Middle)), loc="src/controls/reader_node.pion@ui")
           .lies_along(.Is(.Middle), loc="src/controls/reader_node.pion@ui")
@@ -1385,7 +1385,7 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
             b
             .width(.Is(Some(pg_bar_pill_key)), loc="src/controls/reader_node.pion@ui")
             .height(.Is(Some(pg_bar_pill_key)), loc="src/controls/reader_node.pion@ui")
-            .radius(.Is(pg_bar_pill_key / 2.0), loc="src/controls/reader_node.pion@ui")
+            .radius(.Is(small_control_corner(pg_bar_pill_key / 2.0)), loc="src/controls/reader_node.pion@ui")
             .lines_up(.Is(Some(.Middle)), loc="src/controls/reader_node.pion@ui")
             .lies_along(.Is(.Middle), loc="src/controls/reader_node.pion@ui")
             |> ignore

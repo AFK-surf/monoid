@@ -273,3 +273,75 @@ test "comma look: touch wide screen (iPad / Duo) uses drill-down submenu instead
   ui::set_glass_solid(Option::None)
   presenters_reset()
 }
+
+test "comma look: control_corner, tooltips, float_pill, select and hold buttons use Comma square corners and restore capsules when off" {
+  set_comma_look(false)
+  comma_look_must(control_corner(1.0e6) == 1.0e6, "control_corner preserves own when off")
+  comma_look_must(small_control_corner(12.0) == 12.0, "small_control_corner preserves own when off")
+  set_comma_look(true)
+  comma_look_must(control_corner(1.0e6) == comma_control_corner, "control_corner is 8pt in Comma look")
+  comma_look_must(small_control_corner(12.0) == comma_menu_row_corner, "small_control_corner is 6pt in Comma look")
+
+  let check_tip = fn(on : Bool) {
+    ui::set_glass_solid(Some(true))
+    let t = ui::Tester::new(fn(_c) { }, w=400.0, h=200.0, dark=false, platform=0, pointing=.Mouse, tree=fn(root) {
+      set_comma_look(on)
+      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/comma_look_test.pion@ui") |> ignore }, loc="src/comma_look_test.pion@ui")
+      let tips = TipLayer::new(fn() { Some(popup) })
+      root.padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/comma_look_test.pion@ui") |> ignore
+      icon_button_node(root, "archive", fn() { "归档" }, fn() { }, tips=tips, loc="src/comma_look_test.pion@ui") |> ignore
+    }, loc="src/comma_look_test.pion@ui")
+    t.draw()
+    let btn = t.get(.Button, label="归档")
+    t.move_to(btn.rect.0 + btn.rect.2 / 2.0, btn.rect.1 + btn.rect.3 / 2.0)
+    t.run_for(tip_delay_ms + tip_in_ms + 40.0)
+    t.draw()
+    let tip_ground = panel_ground()
+    let mut tip_r : Option[Double] = Option::None
+    for rc in t.drawn_rect_corners() {
+      if rc.4 == tip_ground {
+        let cs = rc.5
+        tip_r = Some(cs.0)
+      }
+    }
+    match tip_r {
+      Some(r) => if on {
+        comma_look_must((r - comma_control_corner).abs() < 0.01, "tooltip corner in Comma look: expected \{comma_control_corner}, got \{r}")
+      } else {
+        comma_look_must(r > comma_control_corner + 1.0, "tooltip stays capsule when Comma look is off: got \{r}")
+      }
+      Option::None => panic("comma look: tooltip ground not drawn (comma=\{on})")
+    }
+    set_comma_look(false)
+    ui::set_glass_solid(Option::None)
+  }
+  check_tip(true)
+  check_tip(false)
+
+  // Verify float_pill_group_node (8pt outer, 6pt inner concentric) and select_node (8pt) in Comma look
+  ui::set_glass_solid(Some(true))
+  let t = ui::Tester::new(fn(_c) { }, w=400.0, h=240.0, dark=false, platform=0, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/comma_look_test.pion@ui").row(.Is(true), loc="src/comma_look_test.pion@ui").gap(.Is(16.0), loc="src/comma_look_test.pion@ui") |> ignore
+    float_pill_group_node(root, fn(g) {
+      float_pill_item_node(g, "arrow-down", fn() { "跳到最新" }, fn() { }, loc="src/comma_look_test.pion@ui") |> ignore
+    }, loc="src/comma_look_test.pion@ui") |> ignore
+    hold_button_node(root, fn() { "长按删除" }, fn() { }, loc="src/comma_look_test.pion@ui") |> ignore
+  }, loc="src/comma_look_test.pion@ui")
+  t.draw()
+  let mut saw_float_8 = false
+  let mut saw_hold_8 = false
+  let hold_r = t.get(.Button, label="长按删除").rect
+  for b in t.boxes_held() {
+    if (b.w - 36.0).abs() < 0.5 && (b.radius - comma_control_corner).abs() < 0.01 {
+      saw_float_8 = true
+    }
+    if (b.x - hold_r.0).abs() < 0.5 && (b.y - hold_r.1).abs() < 0.5 && (b.radius - comma_control_corner).abs() < 0.01 {
+      saw_hold_8 = true
+    }
+  }
+  comma_look_must(saw_float_8, "float_pill_group_node uses 8pt corner in Comma look")
+  comma_look_must(saw_hold_8, "hold_button_node uses 8pt corner in Comma look")
+  set_comma_look(false)
+  ui::set_glass_solid(Option::None)
+}

@@ -160,7 +160,7 @@ pub fn tab_bar_node(parent : view::View, label : () -> String, keys : () -> Arra
             slot.box(fn(pill) {
               pill
               .over(view::Live::Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/controls/tab_bar_node.pion@ui")
-              .radius(view::Live::Is(1.0e6), loc="src/controls/tab_bar_node.pion@ui")
+              .radius(view::Live::Is(if look is .Groove { small_control_corner(1.0e6) } else { control_corner(1.0e6) }), loc="src/controls/tab_bar_node.pion@ui")
               .ground(view::Live::By(fn() {
                 if is_front() {
                   match look {

@@ -390,7 +390,7 @@ fn wide_bar_breadcrumb(row : view::View, view : () -> Option[sfbase::ChatView], 
           .padding(.Is((wide_crumb_inset, 0.0, wide_crumb_inset, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .gap(.Is(4.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-          .radius(.Is(1.0e6), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .radius(.Is(sf::small_control_corner(1.0e6)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .max_width(.By(fn() { Some(seg_max()) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           |> ignore
           sf::hover_ground_node(b)
@@ -439,7 +439,7 @@ fn wide_bar_breadcrumb(row : view::View, view : () -> Option[sfbase::ChatView], 
           .padding(.Is((wide_crumb_inset, 0.0, wide_crumb_inset, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .lies_along(.Is(.Middle), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-          .radius(.Is(1.0e6), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .radius(.Is(sf::small_control_corner(1.0e6)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           |> ignore
           sf::hover_ground_node(b)
           sf::focus_ring_node(b)

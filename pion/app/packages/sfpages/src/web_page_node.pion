@@ -499,7 +499,7 @@ fn web_quote_key_node(parent : view::View, press : () -> Unit, tips : sf::TipLay
     .padding(.Is((12.0, 0.0, 12.0, 0.0)))
     .lines_up(.Is(Some(.Middle)))
     .lies_along(.Is(.Middle))
-    .radius(.By(fn() { side() / 2.0 }))
+    .radius(.By(fn() { sf::small_control_corner(side() / 2.0) }))
     .ground(.By(fn() {
       let p = sf::theme().p
       if lit() { p.hover } else { p.neutral_bg }
@@ -745,7 +745,7 @@ fn web_stage_node(parent : view::View, s : sfbase::WebSession, tips : sf::TipLay
   parent.show(at_once=true, fn() { s.hover.get() != "" }, fn(h) {
     h.over(.Is(true)).lies_along(.Is(.End)).lines_up(.Is(Some(.Start))).padding(.Is((6.0, 0.0, 0.0, 6.0))).presses(.Is(false)) |> ignore
     h.box(fn(c) {
-      c.presses(.Is(false)).max_width(.Is(Some(web_hover_most))).padding(.Is((10.0, 4.0, 10.0, 4.0))).radius(.Is(1.0e6)).ground(.By(fn() { sf::theme().p.card })).edge(.By(fn() { (1.0, sf::theme().p.line) })) |> ignore
+      c.presses(.Is(false)).max_width(.Is(Some(web_hover_most))).padding(.Is((10.0, 4.0, 10.0, 4.0))).radius(.Is(sf::small_control_corner(1.0e6))).ground(.By(fn() { sf::theme().p.card })).edge(.By(fn() { (1.0, sf::theme().p.line) })) |> ignore
       sf::words_node(c, fn() { s.hover.get() }, fn() { address_name_words }).shrink(.Is(1.0)) |> ignore
     })
     |> ignore
@@ -793,7 +793,7 @@ fn web_find_bar_node(parent : view::View, s : sfbase::WebSession, tips : sf::Tip
     .width(.Is(Some(web_find_w)))
     .shrink(.Is(1.0))
     .min_width(.Is(Some(0.0)))
-    .radius(.Is(1.0e6))
+    .radius(.Is(sf::control_corner(1.0e6)))
     .ground(.By(fn() { sf::theme().p.card }))
     .edge(.By(fn() { (1.0, sf::theme().p.line) }))
     |> ignore

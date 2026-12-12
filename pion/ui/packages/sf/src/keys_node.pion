@@ -116,6 +116,7 @@ pub fn keys_row_node(parent : view::View, name : () -> String, keys : () -> Stri
 
 fn keys_record_node(parent : view::View, name : () -> String, keys : () -> String, none : () -> Bool, recording : () -> Bool, record : () -> Unit, recording_words : () -> String, fixed : Bool, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(b) {
+    let corner = small_control_corner(1.0e6)
     b
     .row(.Is(true), loc="src/controls/keys_node.pion@ui")
     // (on a line of its own and wider than it, giving way down to its least, its keys cut short)
@@ -125,12 +126,12 @@ fn keys_record_node(parent : view::View, name : () -> String, keys : () -> Strin
     .padding(.Is((keys_record_x, 2.0, keys_record_x, 2.0)), loc="src/controls/keys_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/keys_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/keys_node.pion@ui")
-    .radius(.Is(1.0e6), loc="src/controls/keys_node.pion@ui")
+    .radius(.Is(corner), loc="src/controls/keys_node.pion@ui")
     .ground(.By(fn() { ui::tree_theme().color(if recording() { .AccentBg } else { .Hover }) }), loc="src/controls/keys_node.pion@ui")
     |> ignore
     if !fixed {
       hover_ground_node(b)
-      pressed_node(b, record, .Is(1.0e6), .Button, name, loc="src/controls/keys_node.pion@ui")
+      pressed_node(b, record, .Is(corner), .Button, name, loc="src/controls/keys_node.pion@ui")
     }
     words_node(b, fn() { if recording() { recording_words() } else { keys() } }, fn() {
       if recording() {

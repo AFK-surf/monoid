@@ -85,7 +85,7 @@ pub fn hold_button_node(parent : view::View, label : () -> String, confirm : () 
     .min_height(.Is(Some(height)), loc="src/controls/hold_button_node.pion@ui")
     .padding(.Is((button_padx, 2.0, button_padx, 2.0)), loc="src/controls/hold_button_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/hold_button_node.pion@ui")
-    .radius(.Is(1.0e6), loc="src/controls/hold_button_node.pion@ui")
+    .radius(.Is(control_corner(1.0e6)), loc="src/controls/hold_button_node.pion@ui")
     .clips(.Is(true), loc="src/controls/hold_button_node.pion@ui")
     .ground(.By(fn() {
       let p = theme().p

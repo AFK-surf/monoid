@@ -423,7 +423,7 @@ pub fn search_page_node(v : view::View, src : sfbase::Source, workspace : () -> 
       .basis(.Is(Some(0.0)), loc="src/sfpages/search.pion@stillfail")
       .min_width(.Is(Some(0.0)), loc="src/sfpages/search.pion@stillfail")
       .height(.By(fn() { Some(sf::theme().chat_list.band_h) }), loc="src/sfpages/search.pion@stillfail")
-      .radius(.By(fn() { sf::theme().chat_list.band_h / 2.0 }), loc="src/sfpages/search.pion@stillfail")
+      .radius(.By(fn() { sf::control_corner(sf::theme().chat_list.band_h / 2.0) }), loc="src/sfpages/search.pion@stillfail")
       |> ignore
       let slot = if beside { slot } else { sf::search_capsule_decorate(slot) }
       slot

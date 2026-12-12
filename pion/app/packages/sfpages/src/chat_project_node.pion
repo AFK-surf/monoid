@@ -197,7 +197,7 @@ pub fn chat_bar_project_attrs_node(row : view::View, src : sfbase::Source, r : s
       .padding(.Is((proj_s2, 0.0, proj_s2, 0.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
       .gap(.Is(proj_s1), loc="src/sfpages/chat_project_node.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
-      .radius(.Is(999.0), loc="src/sfpages/chat_project_node.pion@stillfail")
+      .radius(.Is(sf::small_control_corner(999.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
       .max_width(.By(fn() { Some(sf::node_sp(b, 148.0)) }), loc="src/sfpages/chat_project_node.pion@stillfail")
       |> ignore
       sf::hover_ground_node(b)
@@ -226,7 +226,7 @@ pub fn chat_bar_project_attrs_node(row : view::View, src : sfbase::Source, r : s
         .min_height(.Is(Some(sf::bar_key_side)), loc="src/sfpages/chat_project_node.pion@stillfail")
         .padding(.Is((proj_s2, 0.0, proj_s2, 0.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
-        .radius(.Is(999.0), loc="src/sfpages/chat_project_node.pion@stillfail")
+        .radius(.Is(sf::small_control_corner(999.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
         .max_width(.By(fn() { Some(sf::node_sp(b, 104.0)) }), loc="src/sfpages/chat_project_node.pion@stillfail")
         |> ignore
         sf::hover_ground_node(b)
@@ -251,7 +251,7 @@ pub fn chat_bar_project_attrs_node(row : view::View, src : sfbase::Source, r : s
         .padding(.Is((proj_s1, 0.0, proj_s1, 0.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfpages/chat_project_node.pion@stillfail")
-        .radius(.Is(999.0), loc="src/sfpages/chat_project_node.pion@stillfail")
+        .radius(.Is(sf::small_control_corner(999.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
         |> ignore
         sf::hover_ground_node(b)
         sf::focus_ring_node(b)
@@ -673,7 +673,7 @@ pub fn chat_info_projects_section_node(parent : view::View, src : sfbase::Source
         }), loc="src/sfpages/chat_project_node.pion@stillfail")
         .gap(.Is(if in_sheet { 12.0 } else { 10.0 }), loc="src/sfpages/chat_project_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
-        .radius(.By(fn() { if in_sheet { 1.0e6 } else { ui::tree_theme().corner(sf::panel_in) } }), loc="src/sfpages/chat_project_node.pion@stillfail")
+        .radius(.By(fn() { if in_sheet { sf::control_corner(1.0e6) } else { ui::tree_theme().corner(sf::panel_in) } }), loc="src/sfpages/chat_project_node.pion@stillfail")
         |> ignore
         if active {
           sf::hover_ground_node(row, lit=Some(fn() { sf::lit_node(row) }), color=sf::panel_row_hover_color(box))
@@ -705,7 +705,7 @@ pub fn chat_info_projects_section_node(parent : view::View, src : sfbase::Source
             .padding(.By(fn() { if can_edit() { (8.0, 2.0, 4.0, 2.0) } else { (10.0, 2.0, 10.0, 2.0) } }), loc="src/sfpages/chat_project_node.pion@stillfail")
             .gap(.Is(4.0), loc="src/sfpages/chat_project_node.pion@stillfail")
             .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
-            .radius(.Is(1.0e6), loc="src/sfpages/chat_project_node.pion@stillfail")
+            .radius(.Is(sf::small_control_corner(1.0e6)), loc="src/sfpages/chat_project_node.pion@stillfail")
             .ground(.By(fn() { sf::theme().p.neutral_bg }), loc="src/sfpages/chat_project_node.pion@stillfail")
             |> ignore
             sf::words_node(chip, chip_label, fn() { proj_tag_words }, loc="src/sfpages/chat_project_node.pion@stillfail")
@@ -721,7 +721,7 @@ pub fn chat_info_projects_section_node(parent : view::View, src : sfbase::Source
                 .min_height(.Is(Some(18.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
                 .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
                 .lies_along(.Is(.Middle), loc="src/sfpages/chat_project_node.pion@stillfail")
-                .radius(.Is(1.0e6), loc="src/sfpages/chat_project_node.pion@stillfail")
+                .radius(.Is(if sf::comma_look_now() { 4.0 } else { 1.0e6 }), loc="src/sfpages/chat_project_node.pion@stillfail")
                 |> ignore
                 sf::hover_ground_node(xb)
                 sf::icon_node(xb, "close", 11.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
@@ -739,7 +739,7 @@ pub fn chat_info_projects_section_node(parent : view::View, src : sfbase::Source
             .padding(.Is((9.0, 2.0, 10.0, 2.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
             .gap(.Is(4.0), loc="src/sfpages/chat_project_node.pion@stillfail")
             .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
-            .radius(.Is(1.0e6), loc="src/sfpages/chat_project_node.pion@stillfail")
+            .radius(.Is(sf::small_control_corner(1.0e6)), loc="src/sfpages/chat_project_node.pion@stillfail")
             .edge(.By(fn() { sf::control_edge(hot=sf::lit_node(b)) }), loc="src/sfpages/chat_project_node.pion@stillfail")
             |> ignore
             sf::hover_ground_node(b)

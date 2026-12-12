@@ -20,7 +20,7 @@ pub fn bar_meter_button_node(parent : view::View, label : () -> String, press : 
     v
     .width(.By(fn() { Some(side()) }), loc="src/controls/bar_meter_button_node.pion@ui")
     .height(.By(fn() { Some(side()) }), loc="src/controls/bar_meter_button_node.pion@ui")
-    .radius(.By(fn() { side() / 2.0 }), loc="src/controls/bar_meter_button_node.pion@ui")
+    .radius(.By(fn() { small_control_corner(side() / 2.0) }), loc="src/controls/bar_meter_button_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/bar_meter_button_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/bar_meter_button_node.pion@ui")
     |> ignore

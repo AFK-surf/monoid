@@ -136,7 +136,8 @@ fn login_cancel_node(h : view::View, busy : () -> Bool, press : () -> Unit) -> U
     let in_sheet = b.lent(lc_in_sheet_lent).unwrap_or(false)
     sf::style_node(b, fn() {
       let base = if sf::lit_node(b) && !busy() { lc_cancel_lit() } else { login_cancel }
-      if in_sheet { base.then(lc_cancel_sheet()) } else { base }
+      let styled = if in_sheet { base.then(lc_cancel_sheet()) } else { base }
+      if sf::comma_look_now() { styled.then(ui::style(radius=.Exact(sf::comma_menu_row_corner))) } else { styled }
     }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
     b.pick(busy, fn(m, spins) {
       if spins {
@@ -391,7 +392,7 @@ pub fn step_card_node(v : view::View, title : () -> String, line : () -> String,
         }, loc="src/sfbase/login_step_card_node.pion@stillfail")
         |> ignore
         h.show(goes, fn(b) {
-          sf::style_node(b, fn() { login_cancel }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
+          sf::style_node(b, fn() { if sf::comma_look_now() { login_cancel.then(ui::style(radius=.Exact(sf::comma_menu_row_corner))) } else { login_cancel } }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
           sf::icon_node(b, "chevron-right", login_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
         }, loc="src/sfbase/login_step_card_node.pion@stillfail")
       }, loc="src/sfbase/login_step_card_node.pion@stillfail")

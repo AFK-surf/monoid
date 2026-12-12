@@ -53,7 +53,7 @@ pub fn bar_key_node(parent : view::View, icon : () -> String, label : () -> Stri
     v
     .width(.By(fn() { Some(side()) }), loc="src/controls/page_bar_node.pion@ui")
     .height(.By(fn() { Some(side()) }), loc="src/controls/page_bar_node.pion@ui")
-    .radius(.By(fn() { side() / 2.0 }), loc="src/controls/page_bar_node.pion@ui")
+    .radius(.By(fn() { small_control_corner(side() / 2.0) }), loc="src/controls/page_bar_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/page_bar_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/page_bar_node.pion@ui")
     .alpha(.By(fn() { if enabled() { 1.0 } else { bar_key_faint } }), loc="src/controls/page_bar_node.pion@ui")

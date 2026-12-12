@@ -16496,7 +16496,7 @@ let vault_dismiss_mr : Double = paint::capsule_in(sf::card_corner, vault_dismiss
 
 // origin: vault_ask_node.mbt:1034:1:39:39
 fn vault_dismiss_style() -> ui::Style {
-  style_kept("vault_dismiss_style", fn() { ui::css("w=S7 h=S7 radius=Full align=ACenter justify=JCenter hovered{bg=Hover}").then(ui::style(mt=sf::room_of(vault_dismiss_mt), mr=sf::room_of(vault_dismiss_mr))) })
+  style_kept("vault_dismiss_style", fn() { ui::css("w=S7 h=S7 radius=Full align=ACenter justify=JCenter hovered{bg=Hover}").then(ui::style(radius=sf::control_radius(.Full, compact=true), mt=sf::room_of(vault_dismiss_mt), mr=sf::room_of(vault_dismiss_mr))) })
 }
 
 // origin: vault_ask_node.mbt:1040:1:37:37
