@@ -46,7 +46,7 @@ jobs:
           )
           [ "$(printf '%s' "$tag" | tr -cd '"' | wc -c | tr -d ' ')" = 4 ] || { echo "::error::no ETags from $base: $tag"; exit 1; }
           echo "key=moonbit-${{ runner.os }}-${{ runner.arch }}-$TARGET_ENV-$(printf '%s' "$tag trimmed" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         id: had
         with:
           path: ${{ env.CACHE_PATH || format('{0}/moon-ci', runner.tool_cache) }}
@@ -77,7 +77,7 @@ jobs:
           # .github/actions/moonbit)
           if [ "$TARGET_ENV" = self-hosted ]; then rm -rf moon-ci-put && cp -R "$MOON_HOME" moon-ci-put; fi
       - if: steps.had.outputs.cache-matched-key == ''
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.CACHE_PATH || format('{0}/moon-ci', runner.tool_cache) }}
           key: ${{ steps.tag.outputs.key }}
@@ -85,7 +85,7 @@ jobs:
       # every put green with nothing saved. If a cancelled run left a stale reservation on the primary key — 45436742717
       # timed out on ci-1 and blocked 45443985070 and 45447800112 for an hour — fall back to a run-suffixed key under the
       # same prefix so actions/moonbit and subsequent hourly checks still find it.)
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         id: verify
         with:
           path: ${{ env.CACHE_PATH || format('{0}/moon-ci', runner.tool_cache) }}
@@ -93,12 +93,12 @@ jobs:
           restore-keys: ${{ steps.tag.outputs.key }}-
           lookup-only: true
       - if: steps.had.outputs.cache-matched-key == '' && steps.verify.outputs.cache-matched-key == ''
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.CACHE_PATH || format('{0}/moon-ci', runner.tool_cache) }}
           key: ${{ steps.tag.outputs.key }}-${{ github.run_id }}
       - if: steps.verify.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.CACHE_PATH || format('{0}/moon-ci', runner.tool_cache) }}
           key: ${{ steps.tag.outputs.key }}-${{ github.run_id }}
@@ -106,7 +106,7 @@ jobs:
           fail-on-cache-miss: true
       # Verify the cache with the same action that other jobs use.
       - if: env.TARGET_ENV == runner.environment
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with: { sparse-checkout: .github/actions }
       - if: env.TARGET_ENV == runner.environment
         uses: ./.github/actions/moonbit
@@ -130,7 +130,7 @@ jobs:
     runs-on: [self-hosted, mbui-render]
     timeout-minutes: 5
     steps:
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: moon-ci-put
           key: ${{ needs.put-self-hosted-mac.outputs.key }}
@@ -143,7 +143,7 @@ jobs:
           if [ -d .git ]; then
             git config --local --unset-all remote.origin.partialclonefilter 2>/dev/null || true
           fi
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Clear lingering partial-clone promisor state
         run: |
           if [ "$(git config --local --get remote.origin.promisor 2>/dev/null || true)" = true ]; then

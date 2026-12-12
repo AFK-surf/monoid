@@ -23,7 +23,7 @@ jobs:
       matrix:
         arch: [x64, arm64]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.revision }}
           sparse-checkout: |
@@ -31,11 +31,11 @@ jobs:
             pion/base
             pion/station/TOOLCHAIN
             pion/station/scripts/ensure-pionc.sh
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ${{ runner.tool_cache }}/zig-0.16.0
           key: zig-linux-x64-0.16.0-zb-0.24.1
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
           key: pion-updater-git-v1-${{ hashFiles('pion/updater/pion.lock') }}
@@ -60,7 +60,7 @@ jobs:
           fi
           bash pion/updater/scripts/build.sh win32-${{ matrix.arch }} "$out.tmp"
           mv "$out.tmp" "$out"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: seed-updater-win-${{ matrix.arch }}
           path: out/win-updater/stillfail-updater-win32-${{ matrix.arch }}.exe
@@ -72,7 +72,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.revision }}
           sparse-checkout: |
@@ -80,7 +80,7 @@ jobs:
             pion/base
             pion/station/TOOLCHAIN
             pion/station/scripts/ensure-pionc.sh
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: seed-updater-win-*
           path: out/win-updater
@@ -92,7 +92,7 @@ jobs:
           test -s out/win-updater/stillfail-updater-win32-arm64.exe
           mkdir -p ~/.cache/pion-station-toolchain
       # (the paths and key as stable.yml's desktop-updater-win restores them: a cache is found by both)
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         with:
           path: |
             out/win-updater
