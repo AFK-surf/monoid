@@ -279,7 +279,7 @@ fn LocalOutbox::move_chat_work(self : LocalOutbox, rt : effect::Runtime, station
   if let Some((from, next)) = first_move {
     self.in_flight_pending.remove(first_sends_key(station, session))
     let target = store::ChatLocation::{ ..dest, thread: next.thread }
-    for m in from.queue { self.retarget_send(self.send_trace_id(station, j_str(m, "id")), target) }
+    for m in from.queue { self.retarget_send(self.send_trace_id(station, None, Some(from.session), j_str(m, "id")), target) }
     // Both ends are committed. Publish both before a callback can append or clear either queue.
     let key = first_sends_key(next.station, next.session)
     self.set_first(first_sends_key(station, session), None)

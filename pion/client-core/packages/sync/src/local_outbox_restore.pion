@@ -134,7 +134,7 @@ fn LocalOutbox::restore_send_failed(self : LocalOutbox, rt : effect::Runtime, ms
     self.in_flight_threads.remove(lane)
   }
   if refused {
-    self.send_failed(msg.station, msg.client_key)
+    self.send_failed(msg.station, Some(msg.thread), None, msg.client_key)
     msg.state = "failed"
     msg.unreached = false
     msg.error = Some(reason)

@@ -940,7 +940,7 @@ pub fn LocalOutbox::send_message(
   on_kept()
   self.outbox.tell(CoreEvent::OutboxQueued(st, thread, client_key, text))
   if !self.online || self.wait_for_station(st) || self.transport_for(st).is_none() {
-    self.send_failed(st, client_key)
+    self.send_failed(st, Some(thread), None, client_key)
   }
   if self.online {
     self.pump_thread(rt, st, thread)
@@ -972,7 +972,7 @@ fn LocalOutbox::mark_message_transient_failed(
   recovery : String,
   error_code~ : Option[base_codec::Json] = None,
 ) -> Unit {
-  self.send_failed(msg.station, msg.client_key)
+  self.send_failed(msg.station, Some(msg.thread), None, msg.client_key)
   msg.state = "failed"
   msg.unreached = true
   msg.error = Some(code)
@@ -1037,7 +1037,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
     return
   }
   let req_fn = transport.request_k
-  let send = self.send_trace_id(msg.station, msg.client_key)
+  let send = self.send_trace_id(msg.station, Some(msg.thread), None, msg.client_key)
   let send_epoch = self.station_epoch(msg.station)
   let body = build_send_http_body(msg)
   let path = "/threads/" + msg.thread.to_string() + "/messages"

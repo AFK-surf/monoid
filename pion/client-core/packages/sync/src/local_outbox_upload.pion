@@ -142,7 +142,7 @@ fn LocalOutbox::dispatch_inline_upload(
     if !self.release_thread_slot(fk, epoch, msg.station, attempt) {
       return
     }
-    self.send_failed(msg.station, msg.client_key)
+    self.send_failed(msg.station, Some(msg.thread), None, msg.client_key)
     self.keep_refused_send(rt, msg, status, body)
   }
   // (up: the file among the entry's own, its uploads done, kept so; the words kept by the file's path; then sent)
@@ -609,7 +609,7 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
         if views::upload_unreached(e.code, None) || (self.station_down)(msg.station) {
           self.mark_message_transient_failed(msg, "network_error", network_error_hint(msg.station))
         } else if e.code == "auth_stale" {
-          self.send_failed(msg.station, msg.client_key)
+          self.send_failed(msg.station, Some(msg.thread), None, msg.client_key)
           let _ = self.remove_queued_message_in_thread(msg.station, msg.thread, msg.client_key)
           let burst = sql::Burst::new(self.db)
           let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
@@ -619,7 +619,7 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
         } else {
           // Keep the failed message in the outbox with `state = "failed"` and its upload source intact so
           // `chat.retry` re-uploads before delivery (`views/calls.ts:343`, `composer.test.ts:862, 921`).
-          self.send_failed(msg.station, msg.client_key)
+          self.send_failed(msg.station, Some(msg.thread), None, msg.client_key)
           msg.state = "failed"
           msg.unreached = false
           msg.error = Some(e.message)
