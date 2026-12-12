@@ -617,9 +617,10 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
       sub.box(fn(rt) {
         sf::style_node(rt, fn() { cn_runtime_slot() }, loc="src/sfpages/connects.pion@stillfail")
         rt.grow(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail").fits(.Is(true), loc="src/sfpages/connects.pion@stillfail") |> ignore
+        rt.fit_whole(.Is(true), loc="src/sfpages/connects.pion@stillfail") |> ignore
         rt.show(at_once=true, fn() { runtime_text() != "" }, fn(w) {
-          w.shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
-          sf::words_node(w, runtime_text, fn() { cn_meta_cut }, loc="src/sfpages/connects.pion@stillfail") |> ignore
+          w.fit_whole(.Is(true), loc="src/sfpages/connects.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
+          sf::words_node(w, runtime_text, fn() { cn_meta_cut }, loc="src/sfpages/connects.pion@stillfail").fit_whole(.Is(true), loc="src/sfpages/connects.pion@stillfail") |> ignore
         }, loc="src/sfpages/connects.pion@stillfail")
         rt.show(at_once=true, fn() { model_text() != "" }, fn(w) {
           w.drops(.Is(cn_drop_model), loc="src/sfpages/connects.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
