@@ -30,11 +30,12 @@ let CONNECT_REFUSED : String = "connect.event refused: "
 let ACP_REFUSED : String = "The ACP connect must bind one enabled profile that serves its model in the home workspace"
 
 // Whether a new chat's error is one only the connect's account could put right (the policy lets no account of this
-// station run it, an ACP connect binding no one), never a store's or a directory's: Node's `PermanentSessionError`. A
-// durable-cursor transport (Telegram) acks such a message, so its offset moves on, and tells its thread; any other error
-// is not acked, so the update comes again.
+// station run it, an ACP connect binding no one), never a store's or a directory's, nor one that passes (the station's
+// sessions all taken, every circuit open: they say "try again later"): Node's `PermanentSessionError`. A durable-cursor
+// transport (Telegram) acks such a message, so its offset moves on, and tells its thread; any other error is not
+// acked, so the update comes again. `connect_run`'s answers all carry `CONNECT_REFUSED`, so the cause is read after it.
 fn inbound_refused_for_good(error : String) -> Bool {
-  error.starts_with(CONNECT_REFUSED) || error.contains(ACP_REFUSED)
+  error.starts_with(CONNECT_REFUSED + SCHED_REFUSED) || error.contains(ACP_REFUSED)
 }
 
 // What a refusal says where the chat would be picked an account but for the sessions under way: the station is full
