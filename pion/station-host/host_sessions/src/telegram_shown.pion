@@ -66,17 +66,33 @@ fn TelegramCardsShown::look(self : TelegramCardsShown, db : sql_db::Db, data : S
     }
     return
   }
-  match db.all("SELECT e.rowid AS id, e.thread AS thread, e.n AS n FROM entries e JOIN threads t ON t.id=e.thread WHERE e.rowid>?1 AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL AND t.surface LIKE 'telegram:%' ORDER BY e.rowid LIMIT 500", [sql_db::int64_to_json(self.after)]) {
+  // A page of the entries written since, whatever their platform: the cursor moves to the last one read, so what is not
+  // a Telegram card is never read again (a card is written by the sessions actor, which is also this reader, so a later
+  // commit has no lower rowid).
+  match db.all("SELECT e.rowid AS id, e.thread AS thread, e.n AS n, e.kind AS kind, e.author_kind AS author_kind, e.card IS NOT NULL AS c, t.surface AS surface FROM entries e JOIN threads t ON t.id=e.thread WHERE e.rowid>?1 ORDER BY e.rowid LIMIT 500", [sql_db::int64_to_json(self.after)]) {
     Ok(rows) => {
-      for r in rows { self.open.set(slack_int(r, "id"), (slack_int(r, "thread"), slack_int(r, "n"))) }
+      for r in rows {
+        if text_column(r, "kind") == "message" && text_column(r, "author_kind") == "agent" && slack_int(r, "c") == 1L && text_column(r, "surface").starts_with("telegram:") {
+          self.open.set(slack_int(r, "id"), (slack_int(r, "thread"), slack_int(r, "n")))
+        }
+      }
       if rows.length() > 0 { self.after = slack_int(rows[rows.length() - 1], "id") }
     }
     Err(_) => return
   }
+  if self.open.length() == 0 { return }
+  // (which of the open cards still wait, in one read)
+  let threads : Array[base_codec::Json] = []
+  for id in self.open.keys() { threads.push(sql_db::int64_to_json(self.open[id].0)) }
+  let waiting : Map[String, Bool] = Map::new()
+  let known = match db.all("SELECT thread, n FROM pending_cards WHERE thread IN (SELECT value FROM json_each(?1))", [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(threads)))]) {
+    Ok(rows) => { for r in rows { waiting.set(slack_int(r, "thread").to_string() + ":" + slack_int(r, "n").to_string(), true) }; true }
+    Err(_) => false
+  }
   let gone : Array[Int64] = []
   for id in self.open.keys() {
     let (thread, n) = self.open[id]
-    let waits_still = match db.first("SELECT 1 FROM pending_cards WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)]) { Ok(Some(_)) => true; Ok(None) => false; Err(_) => true }
+    let waits_still = !known || waiting.contains(thread.to_string() + ":" + n.to_string())
     if !waits_still {
       gone.push(id)
       match build_telegram_card_ended_job(db, data, thread, n) {

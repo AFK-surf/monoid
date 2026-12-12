@@ -60,3 +60,48 @@ test "telegram(card-ends): a question that stopped waiting is changed once, unle
   store.close()
   d4_cleanup_dir(dir, path)
 }
+
+test "telegram cards looked at move past entries of other platforms" {
+  let (dir, path, store) = d4_open_temp_store("ce-telegram-cursor")
+  let db = store.db
+  let _ = d4_setup_session(store, "a")
+  let pool = WaitPool::new(1, 4)
+  let waits = WaitPool::new(1, 4)
+  let shown = TelegramCardsShown::new()
+  shown.look(db, dir, pool, waits)
+  debug_assert(shown.looked, "the first look")
+  // 600 entries of a Slack thread, none of them a Telegram card, written after it
+  let tx = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(50,'slack:T1','C1','5.1',1)", [])?
+    let _ = t.run("WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<600) INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) SELECT 50, i, 'message', '5.' || i, 'agent', 'a', 'x', '{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]}', 1 FROM c", [])?
+    Ok(())
+  })
+  debug_assert(tx.is_ok(), "seed")
+  let newest = match db.first("SELECT MAX(rowid) AS m FROM entries", []) { Ok(Some(r)) => int_column(r, "m"); _ => -1L }
+  shown.look(db, dir, pool, waits)
+  debug_assert(shown.after > 0L && shown.after < newest, "a look reads a bounded page: the cursor moved, not to the end yet")
+  shown.look(db, dir, pool, waits)
+  debug_assert(shown.after == newest, "the next look reaches the newest: nothing is read again")
+  debug_assert(shown.open.length() == 0, "none of them is a Telegram card")
+  // a Telegram question is followed from its entry, and changed once something ends its wait
+  let more = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(60,'telegram:tgc','tg_-100','tg_-100',1)", [])?
+    let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(60,'a','tgc',1)", [])?
+    let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(60,1,'message','601','agent','a','merge?','{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]}',1)", [])?
+    Ok(())
+  })
+  debug_assert(more.is_ok(), "seed the question")
+  shown.look(db, dir, pool, waits)
+  debug_assert(shown.open.length() == 1, "the question is followed")
+  debug_assert(pool.held.load() + waits.held.load() == 0, "and waits: nothing is changed")
+  let ended = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(60,2,'message','602','person','777','wait',2)", [])?
+    let _ = t.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(60,2,'a',2)", [])?
+    Ok(())
+  })
+  debug_assert(ended.is_ok(), "a person's message")
+  shown.look(db, dir, pool, waits)
+  debug_assert(shown.open.length() == 0 && pool.held.load() + waits.held.load() == 1, "its end is told once")
+  store.close()
+  d4_cleanup_dir(dir, path)
+}
