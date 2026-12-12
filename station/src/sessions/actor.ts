@@ -901,7 +901,8 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
     ...(row.cwd || basename(row.workspace) !== "workspace" ? {} : { tmpDir: sessionTmpDir(row.workspace) }),
     mcpToken: row.token,
     mcpUrl: deps.mcpUrl(),
-    ...(runtimeKind(row.runtime) === "claude" && deps.mcpServersFor !== undefined
+    // (Claude Code and Pi mount each third-party server apart from `stillfail`: claude.ts `mcpMounts`)
+    ...((runtimeKind(row.runtime) === "claude" || runtimeKind(row.runtime) === "pi") && deps.mcpServersFor !== undefined
       ? { mcpServers: await Promise.resolve(deps.mcpServersFor(row.key)).catch(() => []) }
       : {}),
     route: row.key,

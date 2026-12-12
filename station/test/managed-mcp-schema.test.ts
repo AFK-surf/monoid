@@ -142,6 +142,60 @@ test("invalid roots fall back to empty objects and recursion stops after 32 sche
   check(result, result);
 });
 
+test("a root union's branches give the root their properties, the root's and the first branch's first, never required", () => {
+  check({
+    type: "object", properties: { a: { type: "string" } }, required: ["a", "b", "c", "f", "g"],
+    allOf: [{ properties: { a: { type: "number" }, b: { const: 1 } }, required: ["b"] }],
+    anyOf: [
+      { properties: { c: { type: "string" } }, required: ["c"] },
+      { properties: { c: { type: "number" }, d: { type: "boolean" } }, allOf: [{ properties: { e: { type: "array", prefixItems: [{ type: "string" }] } } }] },
+    ],
+    oneOf: [{ properties: { f: { type: "null" } }, required: ["f"] }, null, 3, { properties: [] }],
+    not: { properties: { g: { type: "string" } } },
+  }, {
+    type: "object", required: ["a", "b", "c", "f"], properties: {
+      a: { type: "string" }, b: { enum: [1], type: "number" }, c: { type: "string" }, d: { type: "boolean" },
+      e: { type: "array", items: { type: "string" } }, f: { type: "null" },
+    },
+  });
+  check({ oneOf: [{ properties: { x: { const: "a" } }, required: ["x"] }, { properties: { y: { type: "integer" } } }] }, {
+    type: "object", properties: { x: { enum: ["a"], type: "string" }, y: { type: "integer" } },
+  });
+  check({ properties: [], anyOf: [{ properties: { x: { type: "string" } } }] }, { type: "object", properties: { x: { type: "string" } } });
+});
+
+test("a root union's branches are read 32 levels down at most", () => {
+  let deep: Record<string, unknown> = { properties: { end: { type: "string" } } };
+  for (let i = 999; i >= 0; i--) deep = { properties: { [`p${i}`]: { type: "integer" } }, allOf: [deep] };
+  const result = normalizeToolSchema({ allOf: [deep] });
+  assert.deepEqual(Object.keys(result.properties as object), Array.from({ length: 32 }, (_, i) => `p${i}`));
+  check(result, result);
+});
+
+test("a nested union left with no schema goes, and does not keep type off a node with properties", () => {
+  check({ properties: {
+    a: { properties: { x: { type: "string" } }, anyOf: [] },
+    b: { properties: {}, anyOf: [null, false], oneOf: [3], allOf: [] },
+    c: { anyOf: [], type: "string" },
+    d: { anyOf: [null, { type: "string" }] },
+    e: { properties: {}, anyOf: "x" },
+  } }, { type: "object", properties: {
+    a: { properties: { x: { type: "string" } }, type: "object" },
+    b: { properties: {}, type: "object" },
+    c: { type: "string" },
+    d: { anyOf: [{ type: "string" }] },
+    e: { properties: {}, anyOf: "x" },
+  } });
+});
+
+test("a branch property named __proto__ is kept as a property, required by the root", () => {
+  const input = JSON.parse('{"required":["__proto__","a"],"allOf":[{"properties":{"__proto__":{"type":"string"},"a":{"type":"number"}}},{"properties":{"__proto__":{"type":"null"}}}]}');
+  const want = '{"type":"object","required":["__proto__","a"],"properties":{"__proto__":{"type":"string"},"a":{"type":"number"}}}';
+  check(input, JSON.parse(want));
+  assert.equal(JSON.stringify(normalizeToolSchema(input)), want, "byte for byte as station_tools says it");
+  assert.equal(Object.getPrototypeOf(normalizeToolSchema(input).properties), Object.prototype);
+});
+
 test("live tools/list and an offline peer snapshot expose the same normalized schema", async () => {
   const tools = [{ name: "create_region_link", inputSchema: region }];
   const client = new RemoteMcpClient("Vellum", { type: "http", url: "https://example.invalid/mcp" }, {}, async (_, init) => {

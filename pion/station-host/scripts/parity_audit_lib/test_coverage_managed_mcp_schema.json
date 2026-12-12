@@ -33,6 +33,22 @@
           "test": "invalid roots fall back to empty objects and recursion stops after 32 schema levels"
         },
         {
+          "file": "pion/station-main/packages/station_tools/src/managed_mcp_schema_parity_test.pion",
+          "test": "a root union's branches give the root their properties, the root's and the first branch's first, never required"
+        },
+        {
+          "file": "pion/station-main/packages/station_tools/src/managed_mcp_schema_parity_test.pion",
+          "test": "a root union's branches are read 32 levels down at most"
+        },
+        {
+          "file": "pion/station-main/packages/station_tools/src/managed_mcp_schema_parity_test.pion",
+          "test": "a nested union left with no schema goes, and does not keep type off a node with properties"
+        },
+        {
+          "file": "pion/station-main/packages/station_tools/src/managed_mcp_schema_parity_test.pion",
+          "test": "a branch property named __proto__ is kept as a property, required by the root"
+        },
+        {
           "file": "pion/station-host/host_upkeep/src/managed_mcp_schema_test.pion",
           "test": "live tools/list and an offline peer snapshot expose the same normalized schema"
         }
