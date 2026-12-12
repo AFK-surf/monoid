@@ -1001,8 +1001,13 @@ fn page_entry_seen(serial : Int, source : Source, page : Page) -> Unit {
 
 ///|
 pub fn page_source_for_chat(fallback : Source, r : ChatRef) -> Source {
+  active_chat_source(r).unwrap_or(fallback)
+}
+
+///|
+fn active_chat_source(r : ChatRef) -> Option[Source] {
   let mut latest = -1
-  let mut result = fallback
+  let mut result : Option[Source] = None
   { let it = collections::ordered_map_iter_lazy(page_sources); while true { match (it.next)() { Some((serial, sources)) => {
     // (an entry put by on the stack's kept left reads nothing while it rests: none of its sources the chat's, so that
     // what reads a chat through its page's source (linger_tick, each frame) holds none of it meanwhile)
@@ -1013,7 +1018,7 @@ pub fn page_source_for_chat(fallback : Source, r : ChatRef) -> Source {
       match current.page {
         Some(.Chat(chat)) if current.active && chat.station == r.station && chat.session == r.session && current.seen > latest && signals::untracked(fn() { (current.source.topic_alive)() }) => {
           latest = current.seen
-          result = current.source
+          result = Some(current.source)
         }
         _ => ()
       }

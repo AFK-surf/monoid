@@ -270,7 +270,7 @@ fn parse_open_local_options(
   let context : Option[Int64] = match base_codec::json_get(asked, "context") {
     Some(Null) | None => None
     Some(Num(n, _)) if n >= 100000.0 && n <= 10000000.0 && sql_db::double_is_i64_integer(n) => {
-      if !["claude", "codex", "agy"].contains(mode) {
+      if !["claude", "codex", "agy", "mar"].contains(mode) {
         return Err(open_err_coded("station.session.contextRuntimes"))
       }
       Some(n.to_int64())

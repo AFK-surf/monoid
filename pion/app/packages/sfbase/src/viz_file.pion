@@ -351,10 +351,15 @@ pub fn is_viz(name : String) -> Bool {
 pub struct VizLoad {
   pub html : signals::Signal[Option[String]]
   pub state : signals::Signal[Option[codec::Json]]
+  // The first reply releases pages and Wasm even on error. Only a successful
+  // read (including no saved values) lets an inline widget replace the state.
+  state_ready : signals::Signal[Bool]
   pub state_read : signals::Signal[Bool]
   pub failed : signals::Signal[Bool]
   pub mut asked : Bool
   pub mut state_asked : Bool
+  mut parsed : Option[(String, Option[VizMbuiWidget])]
+  edits : collections::OrderedMap[String, codec::Json]
 }
 
 ///|
@@ -367,20 +372,146 @@ pub fn viz_id(station : String, key : String, path : String) -> String {
 }
 
 ///|
+/// Text supplied with the chat, keyed by the exact attachment path. String's
+/// length is the UTF-8 byte count used by the attachment and the chat budget.
+fn chat_previews(raw : codec::Json) -> Array[(String, String)] {
+  guard settings::field(Some(raw), "inlinePreviews") is Some(.Object(m)) && m.length() <= 4 else { return [] }
+  let out : Array[(String, String)] = []
+  let mut left = 16384
+  for pair in collections::ordered_map_iter_lazy(m).to_array() {
+    guard pair.1 is .String(text) else { return [] }
+    let size = text.length()
+    if size > left { return [] }
+    left -= size
+    if pair.0 != "" && size > 0 && !text.contains("\x00") && !text.trim().starts_with("wasm:base64:") {
+      out.push((pair.0, text))
+    }
+  }
+  out
+}
+
+///|
+fn preview_text(previews : Array[(String, String)], a : Attachment) -> Option[String] {
+  if previews.is_empty() || a.size <= 0.0 || !is_viz(a.name) || utf16::to_lower(a.name).ends_with(".wasm") { return None }
+  for entry in previews {
+    if entry.0 == a.path && entry.1.length().to_double() == a.size { return Some(entry.1) }
+  }
+  None
+}
+
+///|
+pub fn ChatView::preview_text(self : ChatView, a : Attachment) -> Option[String] {
+  preview_text(self.inline_previews, a)
+}
+
+///|
+/// As in chat_open_place, start at the first post at or after the read
+/// position. Without one, work back from the foot. Never walk the history.
+fn opening_preview(r : ChatRef, raw : codec::Json, limit : Int) -> Option[(String, String, Double, Option[String])] {
+  let messages = settings::items(Some(raw), "messages")
+  let at = match opt_number(Some(raw), "unreadLine") {
+    Some(line) => Some(line)
+    None => opt_number(Some(raw), "at")
+  }
+  let mut start = messages.length() - 1
+  let mut step = -1
+  if at is Some(seq) {
+    let mut lo = 0
+    let mut hi = messages.length()
+    while lo < hi {
+      let mid = lo + (hi - lo) / 2
+      if settings::number(Some(messages[mid]), "seq") < seq { lo = mid + 1 } else { hi = mid }
+    }
+    start = lo
+    step = 1
+  }
+  for n in 0..<limit {
+    let i = start + step * n
+    if i < 0 || i >= messages.length() { break }
+    let m = Some(messages[i])
+    if settings::text(m, "authorKind") != "agent" || settings::text(m, "text") == "" { continue }
+    guard settings::field(m, "placed") is Some(.Array(placed)) else { continue }
+    // The core lists placements in reading order. Start at the foot of the
+    // message, but resolve duplicate names to the first file as the renderer does.
+    let mut files : Option[Array[Attachment]] = None
+    for let mut j = placed.length() - 1; j >= 0; j = j - 1 {
+      guard placed[j] is .String(name) && is_viz(name) else { continue }
+      let candidates = match files {
+        Some(fs) => fs
+        None => {
+          let fs = files_beside_quotes(collections::arr_map(settings::items(m, "quotes"), quote_of), collections::arr_map(settings::items(m, "attachments"), attachment_of))
+          files = Some(fs)
+          fs
+        }
+      }
+      guard collections::arr_iter(candidates).find_first(fn(a) { a.name == name }) is Some(a) else { continue }
+      if a.path == "" || a.size > big_file { continue }
+      let first = collections::arr_get(settings::items(Some(raw), "agents"), 0)
+      let agent = collections::opt_map(first, fn(ag) { settings::text(settings::field(Some(ag), "session"), "key") })
+      let key = attachment_owner(a, agent, r.session)
+      if key != "" { return Some((key, a.path, a.size, preview_text(chat_previews(raw), a))) }
+    }
+  }
+  None
+}
+
+///|
+fn VizLoad::ask_once(self : VizLoad, src : Source, station : String, key : String, path : String, size : Double, carried? : String) -> Unit {
+  // A chat answer may carry the text while an earlier file read is in flight.
+  // The attachment is immutable. Keep the first content, including its parsed tree.
+  if carried is Some(raw) && self.html.untracked() is None {
+    self.asked = true
+    keep_read(viz_id(station, key, path), raw.to_bytes())
+    signals::batch(fn() {
+      self.failed.set(false)
+      self.html.set(Some(raw))
+    })
+    viz_ensure_state(src, station, key, path) |> ignore
+  } else if !self.asked {
+    self.asked = true
+    viz_ask(src, self, station, key, path, size)
+  }
+}
+
+///|
 /// The file's page and what it kept for a node of the window's tree `v`: asked as it is made (where not asked yet),
 /// read as it comes (a reader of its signals).
 pub fn viz_load_node(v : view::View, src : Source, station : String, key : String, path : String, size? : Double) -> () -> Option[Result[(String, Option[codec::Json]), Unit]] {
-  let size = match size { Some(x) => x, None => 0.0 }
-
-  let l = viz_load_of(viz_id(station, key, path))
-  // (asked in a handler, as it is made: its answer may come at once)
-  v.reacts(fn() { () }, fn(_) {
-    if !l.asked {
-      l.asked = true
-      viz_ask(src, l, station, key, path, size)
-    }
-  })
+  let l = viz_attachment_node(v, src, station, key, path, size=size.unwrap_or(0.0))
   fn() { viz_loaded(l) }
+}
+
+///|
+pub fn viz_attachment_node(v : view::View, src : Source, station : String, key : String, path : String, size~ : Double, carried? : () -> Option[String]) -> VizLoad {
+  let l = viz_load_of(viz_id(station, key, path))
+  v.reacts(fn() {
+    if carried is Some(read) && l.html.get() is None { read() } else { None }
+  }, fn(text) {
+    l.ask_once(src, station, key, path, size, carried?=text)
+  })
+  l
+}
+
+///|
+/// Only a chat can show defaults while the saved state is on its way. A fragment
+/// reads widgetState from its document and mbui_init takes the state as input.
+pub fn VizLoad::inline_preview(self : VizLoad, name : String) -> Option[Result[(String, Option[VizMbuiWidget]), Unit]] {
+  if self.failed.get() { return Some(Err(())) }
+  guard self.html.get() is Some(raw) else { return None }
+  let widget = match self.parsed {
+    Some((file, w)) if file == name => w
+    _ => {
+      let w = viz_mbui_parse(name, raw)
+      self.parsed = Some((name, w))
+      w
+    }
+  }
+  match widget {
+    Some(w) if w.wasm_bytes is Some(_) && !self.state_ready.get() => None
+    None if is_mbui_viz(name) => Some(Err(()))
+    None if viz_is_fragment(raw) && !self.state_ready.get() => None
+    _ => Some(Ok((raw, widget)))
+  }
 }
 
 ///|
@@ -401,28 +532,66 @@ pub fn viz_state_of(station : String, key : String, path : String) -> Option[cod
 }
 
 ///|
+/// The first saved state and its readiness must reach the mounted widget together.
+fn VizLoad::accept_state(self : VizLoad, state : Option[codec::Json]) -> Unit {
+  signals::batch(fn() {
+    self.edits.clear()
+    self.state.set(state)
+    self.state_read.set(true)
+    self.state_ready.set(true)
+  })
+}
+
+///|
 /// Ensures `widget.state` has been requested for `(station, key, path)` and returns its signal.
 pub fn viz_ensure_state(src : Source, station : String, key : String, path : String) -> signals::Signal[Option[codec::Json]] {
   let l = viz_load_of(viz_id(station, key, path))
-  if !l.state_asked && station != "" && key != "" && path != "" {
+  if !l.state_ready.untracked() { l.ask_state(src, station, key, path) }
+  l.state
+}
+
+///|
+fn VizLoad::ask_state(l : VizLoad, src : Source, station : String, key : String, path : String) -> Unit {
+  if !l.state_asked && !l.state_read.untracked() {
     l.state_asked = true
+    if station == "" || key == "" || path == "" {
+      l.accept_state(None)
+      return
+    }
     (src.call)(
       "widget.state",
-      codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(pairs) })),
+      codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("path", codec::Json::String(path))])),
       fn(r) {
-        match r {
-          Ok(v) =>
-          l.state.set(match settings::field(Some(v), "state") {
-            Some(codec::Json::Null) | Option::None => Option::None
-            Some(s) => Some(s)
-          })
-          Err(_) => ()
+        // A whole page may already have written a replacement state.
+        guard !l.state_read.untracked() else { return }
+        guard r is Ok(v) else {
+          // A failed read is not proof that the station has no other keys.
+          // Keep local edits. Retry the read and merge only when the user edits again.
+          l.state_asked = false
+          l.state_ready.set(true)
+          return
         }
-        l.state_read.set(true)
+        let saved = match settings::field(Some(v), "state") {
+          Some(codec::Json::Null) | None => None
+          Some(s) => Some(s)
+        }
+        if l.edits.length() == 0 {
+          l.accept_state(saved)
+          return
+        }
+        // Only keys the person changed win over saved ones. The first snapshot
+        // also contains defaults of controls they never touched.
+        let merged = viz_extract_state_map(l.state.untracked().unwrap_or(codec::Json::Null))
+        for pair in collections::ordered_map_iter_lazy(viz_extract_state_map(saved.unwrap_or(codec::Json::Null))).to_array() {
+          merged.set(pair.0, pair.1)
+        }
+        for pair in collections::ordered_map_iter_lazy(l.edits).to_array() {
+          merged.set(pair.0, pair.1)
+        }
+        viz_keep(src, station, key, path, codec::Json::Object(merged))
       },
     )
   }
-  l.state
 }
 
 ///|
@@ -431,7 +600,7 @@ fn viz_load_of(id : String) -> VizLoad {
   match collections::ordered_map_get_mapkey(viz_loads, id) {
     Some(l) => l
     Option::None => {
-      let l : VizLoad = VizLoad::{ html: signals::signal(Option::None), state: signals::signal(Option::None), state_read: signals::signal(false), failed: signals::signal(false), asked: false, state_asked: false }
+      let l : VizLoad = VizLoad::{ html: signals::signal(Option::None), state: signals::signal(Option::None), state_ready: signals::signal(false), state_read: signals::signal(false), failed: signals::signal(false), asked: false, state_asked: false, parsed: None, edits: collections::ordered_map_new() }
       viz_loads.set(id, l)
       l
     }
@@ -445,7 +614,7 @@ fn viz_loaded(l : VizLoad) -> Option[Result[(String, Option[codec::Json]), Unit]
     return Some(Err(()))
   }
   match l.html.get() {
-    Some(h) if l.state_read.get() => Some(Ok((h, l.state.get())))
+    Some(h) if l.state_ready.get() => Some(Ok((h, l.state.get())))
     _ => Option::None
   }
 }
@@ -453,55 +622,52 @@ fn viz_loaded(l : VizLoad) -> Option[Result[(String, Option[codec::Json]), Unit]
 ///|
 /// The file's page and what it kept asked of the core, into `l` (viz_load's).
 fn viz_ask(src : Source, l : VizLoad, station : String, key : String, path : String, size : Double) -> Unit {
-  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("name", codec::Json::String(viz_base_name(path)))])
-  chat_keep(p, size)
-  (src.read_bytes)(
-    "station.file",
-    codec::Json::Object(p),
-    fn(r) {
-      match r {
-        Ok((_, bytes)) => {
-          keep_read(station + "/" + key + "/" + path, bytes)
-          l.html.set(Some(if is_wasm_bytes(bytes) {
-            "wasm:base64:" + viz_base64_encode(bytes)
-          } else {
-            utf16::decode_utf8_lossy(bytes)
-          },))
-        }
-        Err(_) => l.failed.set(true)
-      }
-    },
-  )
-  if !l.state_asked {
-    l.state_asked = true
-    (src.call)(
-      "widget.state",
-      codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(pairs) })),
-      fn(r) {
-        match r {
-          Ok(v) =>
-          l.state.set(match settings::field(Some(v), "state") {
-            Some(codec::Json::Null) | Option::None => Option::None
-            Some(s) => Some(s)
-          })
-          Err(_) => ()
-        }
-        l.state_read.set(true)
-      },
-    )
+  let id = viz_id(station, key, path)
+  let accept = fn(bytes : Bytes) {
+    l.html.set(Some(if is_wasm_bytes(bytes) {
+      "wasm:base64:" + viz_base64_encode(bytes)
+    } else {
+      utf16::decode_utf8_lossy(bytes)
+    }))
   }
+  match kept_read(id) {
+    Some(bytes) => accept(bytes)
+    None => {
+      let p = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("name", codec::Json::String(viz_base_name(path)))])
+      chat_keep(p, size)
+      (src.read_bytes)("station.file", codec::Json::Object(p), fn(r) {
+        if l.html.untracked() is Some(_) { return }
+        match r {
+          Ok((_, bytes)) => {
+            keep_read(id, bytes)
+            accept(bytes)
+          }
+          Err(_) => l.failed.set(true)
+        }
+      })
+    }
+  }
+  viz_ensure_state(src, station, key, path) |> ignore
 }
 
 ///|
 /// Keeps what a visualization's widget keeps next: here at once, on its station after.
-pub fn viz_keep(src : Source, station : String, key : String, path : String, state : codec::Json) -> Unit {
+pub fn viz_keep(src : Source, station : String, key : String, path : String, state : codec::Json, inline_widget~ : Bool = false) -> Unit {
   match collections::ordered_map_get_mapkey(viz_loads, viz_id(station, key, path)) {
     Some(l) => {
-      l.state.set(match state {
+      let next = match state {
         codec::Json::Null => Option::None
         s => Some(s)
-      })
-      l.state_read.set(true)
+      }
+      if inline_widget && !l.state_read.untracked() && l.parsed is Some((_, Some(w))) && w.wasm_bytes is None {
+        // Even a button with no edits can emit a snapshot of the defaults.
+        if l.edits.length() > 0 && l.state.untracked() != next {
+          l.state.set(next)
+          l.ask_state(src, station, key, path)
+        }
+        return
+      }
+      l.accept_state(next)
     }
     Option::None => ()
   }

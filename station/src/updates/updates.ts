@@ -53,6 +53,7 @@ import { type Lang, Said, stationLang, tr } from "../ops/i18n.ts";
 import { code } from "../ops/notice-code.ts";
 import { log } from "../ops/log.ts";
 import { forgetShellPaths, withShellCommand } from "../ops/shell-path.ts";
+import { probeMar } from "../agents/mar-bin.ts";
 import type { RuntimeKind } from "../agents/runtime.ts";
 import { platform as machine } from "../platform/index.ts";
 import { holding, onLetGo } from "./holds.ts";
@@ -333,6 +334,7 @@ export class Updates {
   /// The asks of `stillfail-station channel` answered one after another (two SIGHUPs never interleave).
   private answering: Promise<void> = Promise.resolve();
   private items: Record<Kind, Item> = { station: empty(), claude: empty(), codex: empty(), dsh: empty(), grok: empty(), cursor: empty(), devin: empty(), hermes: empty(), agy: empty(), pi: empty(), copilot: empty(), kiro: empty(), fx: empty() };
+  marVersion: string | null = null;
   private checkedAt: number | null = null;
   private checking: Promise<void> | null = null;
   /// The reading asked for while one went on, after it (`check`).
@@ -441,7 +443,7 @@ export class Updates {
   /// A runtime a session found not on PATH: read again when the pages still say it is there (removed since the last
   /// check), so what they offer is installing it.
   missing(kind: RuntimeKind) {
-    if (kind === "acp") return;
+    if (kind === "acp" || kind === "mar") return;
     if (!this.items[kind].installed || this.items[kind].updating !== null) return;
     this.spawn(async () => {
       const read = await this.readRuntime(kind);
@@ -707,6 +709,15 @@ export class Updates {
     return this.checking;
   }
 
+  private async readMar() {
+    if (!this.kinds.length) return;
+    const version = (await probeMar(this.env))?.version ?? null;
+    if (!this.closed && version !== this.marVersion) {
+      this.marVersion = version;
+      this.changed();
+    }
+  }
+
   private async read(withStation: boolean) {
     // The station's release is taken as soon as it is read, and updated to where it updates itself: a runtime whose
     // version is slow to come (a command that hangs) holds back neither it nor the pages.
@@ -721,7 +732,7 @@ export class Updates {
           this.autoUpdate("a newer release out");
         })()
       : Promise.resolve();
-    const [, ...runtimes] = await Promise.all([station, ...this.kinds.map((kind) => this.safeReadRuntime(kind))]);
+    const [, , ...runtimes] = await Promise.all([station, this.readMar(), ...this.kinds.map((kind) => this.safeReadRuntime(kind))]);
     for (const [i, kind] of this.kinds.entries()) this.applyRead(kind, runtimes[i]!);
     this.checkedAt = this.fibers.now();
     this.lastCheck = this.fibers.now();

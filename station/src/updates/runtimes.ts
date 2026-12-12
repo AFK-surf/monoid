@@ -15,8 +15,8 @@ import { RUNTIME_KINDS, runtimeLabel, type RuntimeKind } from "../agents/runtime
 /// The environment commands run in: the station's own (its PATH says where the runtimes are).
 export type Env = Record<string, string | undefined>;
 
-export type Kind = "station" | Exclude<RuntimeKind, "acp">;
-export const RUNTIMES = RUNTIME_KINDS.filter((runtime) => runtime !== "acp");
+export type Kind = "station" | Exclude<RuntimeKind, "acp" | "mar">;
+export const RUNTIMES = RUNTIME_KINDS.filter((runtime) => runtime !== "acp" && runtime !== "mar");
 export const KINDS: Kind[] = ["station", ...RUNTIMES];
 
 export const kindName = (k: Kind) => (k === "station" ? "Station" : runtimeLabel(k));

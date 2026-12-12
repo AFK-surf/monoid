@@ -17,6 +17,7 @@ import { computed, observe, signal, tracking, untracked, type Derived, type Sour
 import { type AnyOp, diffKeyed, heavier, type Kept, share, specOf } from "./collections.ts";
 import { diff, largerThan, type Op } from "./delta.ts";
 import { Moments } from "./clock.ts";
+import { subscriptionWire } from "./inline-preview-wire.ts";
 import { Output } from "./output.ts";
 import type { ShapeDrop } from "./conform.ts";
 import { CoreError } from "./error.ts";
@@ -333,7 +334,7 @@ export class Store {
         if (!this.#isAuthorized(topic)) continue;
         const id = Number(at.slice(slash + 1));
         const gen = this.#wireGen(client, topic);
-        this.host.emit(client, to(whole(entry.sent), id, gen));
+        this.host.emit(client, subscriptionWire(topic, to(whole(entry.sent), id, gen)));
       }
     }
   }
@@ -671,7 +672,8 @@ export class Store {
     const deviceGlobal = DEVICE_GLOBAL_TOPIC_SET.has(topic.topic);
     if (cached !== undefined) {
       const gen = this.#wireGen(client, topic);
-      this.emitClient(client, this.#first(client, id, topic, keyed, cached, gen) ?? to(whole(cached), id, gen), false, deviceGlobal);
+      const msg = this.#first(client, id, topic, keyed, cached, gen) ?? to(whole(cached), id, gen);
+      this.emitClient(client, subscriptionWire(topic, msg), false, deviceGlobal);
     } else {
       if (entry.waiting === true) {
         const gen = this.#wireGen(client, topic);
@@ -1578,8 +1580,8 @@ export class Store {
         const gen = this.#wireGen(client, topic);
         // (its first value: `same`, or what changed from what the client holds, where it says so)
         const first = sent === undefined ? this.#first(client, id, topic, keyed, going, gen) : null;
-        if (first) this.emitClient(client, first, false, deviceGlobal);
-        else if (o) this.emitClient(client, to(o, id, gen), false, deviceGlobal);
+        const msg = first ?? (o && to(o, id, gen));
+        if (msg) this.emitClient(client, subscriptionWire(topic, msg), false, deviceGlobal);
       }
     });
     if (opening) {

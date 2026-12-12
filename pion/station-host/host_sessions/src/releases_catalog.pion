@@ -916,3 +916,22 @@ fn run_catalog_and_feed_watcher(
     }
   }
 }
+
+// overview.ts modelWindows. Resolve aliases against the same catalog used at launch.
+fn catalog_context_caps(data : String, profiles : Array[base_codec::Json]) -> base_codec::Json {
+  let windows : Array[(String,base_codec::Json)] = []
+  let seen : Map[String,Bool] = Map::new()
+  if catalog_models_in(data) is Some(models) {
+    for p in profiles {
+      for m in string_items(prop(p,"models")) {
+        if seen.contains(m) { continue }
+        seen.set(m,true)
+        if catalog_entry_for(models,m) is Some(entry) {
+          let cap = prop(entry,"context")
+          if cap is Num(n,_) && n > 0.0 { windows.push((m,cap)) }
+        }
+      }
+    }
+  }
+  base_codec::json_obj([("runtimes",strs_json(CONTEXT_RUNTIMES)),("least",base_codec::json_int(100000)),("windows",base_codec::json_obj(windows))])
+}

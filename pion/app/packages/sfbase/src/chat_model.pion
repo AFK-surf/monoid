@@ -96,6 +96,23 @@ pub fn quote_of(q : codec::Json) -> Quote {
 }
 
 ///|
+/// A placed file and the message's actions open the same copy on its station.
+pub fn attachment_owner(a : Attachment, agent : Option[String], session : String) -> String {
+  if a.owner != "" { a.owner } else { agent.unwrap_or(session) }
+}
+
+///|
+/// Files drawn by the message itself, except those already in its quotes.
+pub fn files_beside_quotes(quotes : Array[Quote], files : Array[Attachment]) -> Array[Attachment] {
+  let own = collections::arr_filter_map(quotes, fn(q) { if q.file == "" { None } else { Some(q.file) } })
+  if own.length() == 0 {
+    files
+  } else {
+    collections::arr_filter(files, fn(a) { !own.contains(a.name) })
+  }
+}
+
+///|
 /// An answer a card offers (DecisionOption).
 
 #derive(Eq)
@@ -976,6 +993,7 @@ pub struct ChatView {
   pub unread : Double
   pub people : Array[Person]
   pub agents : Array[Agent]
+  pub inline_previews : Array[(String, String)]
   pub messages : Array[Message]
   pub elsewhere : Array[Elsewhere]
   pub more : Bool
@@ -1133,6 +1151,7 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
     unread: settings::number(thread, "unread"),
     people: chat_part(v, was, "people", fn(w) { w.people }, fn() { collections::arr_map(settings::items(s, "people"), person_of) }),
     agents: chat_part(v, was, "agents", fn(w) { w.agents }, fn() { collections::arr_map(settings::items(s, "agents"), agent_of) }),
+    inline_previews: chat_part(v, was, "inlinePreviews", fn(w) { w.inline_previews }, fn() { chat_previews(v) }),
     messages: messages,
     elsewhere: chat_part(v, was, "elsewhere", fn(w) { w.elsewhere }, fn() { collections::arr_map(settings::items(s, "elsewhere"), elsewhere_of) }),
     more: settings::flag(s, "more"),

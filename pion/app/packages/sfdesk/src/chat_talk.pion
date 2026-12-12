@@ -54,7 +54,7 @@ fn chat_body_nodes(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ti
   // (its station offline too: the core holds the archive till the station is reached, as the bar's button does)
   v.on_action("chat.archive", fn(_) {
     guard chat_view() is Some(cv) && !cv.archived else { return false }
-    guard sfbase::workspace_in_view(src).0 is Some(w) else { return false }
+    let w = signals::untracked(fn() { sfbase::chat_workspace(src, r) })
     archive_asked(src, w, r, cv, sfbase::chat_head_json(src, r))
     true
   })

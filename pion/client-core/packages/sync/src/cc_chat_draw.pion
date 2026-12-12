@@ -15,10 +15,11 @@ pub struct DrawReads {
   mut linked : Map[String, Option[store::ChatNamed]]
   mut stations : Map[String, String]
   mut held : Map[String, Bool]
+  mut originals : Map[String, String]
 }
 
 fn DrawReads::new() -> DrawReads {
-  DrawReads::{ stations: Map::new(), opened: Map::new(), opened_cache_id: 0L, opened_chat_gen: -1L, lineage: Map::new(), linked: Map::new(), held: Map::new() }
+  DrawReads::{ stations: Map::new(), opened: Map::new(), opened_cache_id: 0L, opened_chat_gen: -1L, lineage: Map::new(), linked: Map::new(), held: Map::new(), originals: Map::new() }
 }
 
 fn DrawReads::named(self : DrawReads, db : sql::Sql, targets : Array[(String, String)], links : Bool, failed : Option[Array[Bool]] = None) -> Map[String, store::ChatNamed] {

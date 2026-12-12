@@ -282,6 +282,13 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       emit_topic_refresh(sess, tname, changed_keys=ck)
       let followers = call_refresh_followers(tname)
       for i in 0..<followers.length() {
+        // A sidebar write changes no list input. A device prefs reread can bring back other changes too.
+        if followers[i] == "chats" && call_ok && !reread_tried && sess.core.lang == previous_lang {
+          match req {
+            protocol::CoreRequest::Call(_, "prefs.set", base_codec::Json::Obj(fields), _) if fields.length() == 1 && fields[0].0 == "sidebars" => continue
+            _ => ()
+          }
+        }
         // views.ts chatPrefsIn: only these device preferences enter the chat projection.
         if followers[i] == "chat" {
           match req {

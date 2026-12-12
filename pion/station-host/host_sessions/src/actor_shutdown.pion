@@ -29,6 +29,7 @@ fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remo
 // What waits on the sessions actor as it stops, answered so: refused.
 fn refuse_stopping(req : Request, data : String = "") -> Unit {
   match req {
+    RemoteUpkeep(task) => task.finish(false)
     Lease(_,_,_,ch) => { let _ = ch.send(false) }
     Hold(_,ch) => { let _ = ch.send(false) }
     HoldAllOrWait(ks,ch) => { let _ = ch.send(HoldOutcome::Busy(ks)) }

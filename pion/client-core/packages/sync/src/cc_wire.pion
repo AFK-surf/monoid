@@ -293,6 +293,9 @@ pub fn ClientCore::encode_sub_event(
   ev : protocol::CoreEvent,
 ) -> (String, Option[Bytes]) {
   let gen = self.auth.wire_out_gen(topic)
+  if topic.name == "chat" {
+    return encode_chat_previews(ev, gen)
+  }
   protocol::encode_sub_event_with_auth(ev, gen)
 }
 

@@ -190,9 +190,12 @@ fn build_overview_fields(
   let (ws_id, ws_name) = scoped_mesh(cloud, sight)
   let reached = read_presence_online(w, data)
   let updates_arr : Array[base_codec::Json] = []
+  let mut mar : Option[base_codec::Json] = None
   match updates_view(w, data) {
     // (the station's and its runtimes' lines, as updates.ts `get` says them)
-    Some(Arr(lines)) => { for l in lines { updates_arr.push(l) } }
+    Some(Arr(lines)) => { for l in lines {
+      if field(l, "id") == "mar" { mar = Some(l) } else { updates_arr.push(l) }
+    } }
     _ => match read_cached_release(w, data) { Some(rel) => updates_arr.push(rel); None => () }
   }
   updates_arr.push(base_codec::json_obj([
@@ -200,11 +203,12 @@ fn build_overview_fields(
     ("version", base_codec::json_null()), ("latest", base_codec::json_null()), ("newer", base_codec::json_bool(false)),
     ("updatable", base_codec::json_bool(false)), ("uninstallable", base_codec::json_bool(false)), ("state", base_codec::json_str("idle")),
   ]))
+  if mar is Some(line) { updates_arr.push(line) }
   let by = match viewer { Some(v) => v.email; None => "local" }
   let (slack_apps, slack_teams) = slack_overview(cfg, by)
   let logins_arr = match profile_logins { Some(pl) => pl.overview_json(viewer=viewer); None => [] }
   let machine_arr = match batch { Some(b) => b.machines; None => match machine_logins { Some(ml) => ml.overview_json(w); None => [] } }
-  let profiles_arr = visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer, machine_logins=machine_arr, batch=batch), profile_logins, viewer)
+  let profiles_arr = visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer, machine_logins=machine_arr, batch=batch, mar_available=mar.is_some()), profile_logins, viewer)
   let overview = [
     ("connects", base_codec::json_arr(connects_arr)),
     // (every connect of the workspace wherever it runs, up or not, none of its secrets: connects/directory.ts)
@@ -291,7 +295,7 @@ fn build_overview_fields(
     ("profileWithheld", base_codec::json_bool(true)),
     ("agentEnv", agent_env_view(cfg)),
     ("modelMakers", catalog_model_makers(data, profiles_arr)),
-    ("contextCaps", base_codec::json_obj([])),
+    ("contextCaps", catalog_context_caps(data, profiles_arr)),
     // (how a session whose prompt cache is over goes on, whether its log goes to the cloud, the mesh's congestion
     // control: config.json, as routes/context.ts, routes/diagnostics.ts and mesh/settings.ts read it)
     ("context", base_codec::json_obj([

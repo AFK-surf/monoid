@@ -4,7 +4,6 @@ import "settings"
 import "sf"
 import "sfbase"
 import "signals"
-import "utf16"
 import "view"
 
 // A chat's message on the desktop (still.fail web/src/Chat.tsx MessageRow, MineMessage, OthersMessage, SystemNotice,
@@ -84,8 +83,7 @@ fn chat_title_of(m : sfbase::Message) -> (String) -> Option[String] {
 ///|
 /// Whether a file is drawn as a visualization where its message places it: an HTML one (PlacedFile, kindOf).
 fn is_viz(name : String) -> Bool {
-  let n = utf16::to_lower(name)
-  n.ends_with(".mbui") || n.ends_with(".wasm") || n.ends_with(".html") || n.ends_with(".htm")
+  sfbase::is_viz(name)
 }
 
 ///|
@@ -176,12 +174,7 @@ fn quote_file(q : sfbase::Quote, files : Array[sfbase::Attachment]) -> Option[sf
 ///|
 /// A message's files but those shown in its quotes' cards (besideQuotes).
 fn beside_quotes(quotes : Array[sfbase::Quote], files : Array[sfbase::Attachment]) -> Array[sfbase::Attachment] {
-  let own = collections::arr_filter_map(quotes, fn(q) { if q.file == "" { None } else { Some(q.file) } })
-  if own.length() == 0 {
-    files
-  } else {
-    collections::arr_filter(files, fn(a) { !own.contains(a.name) })
-  }
+  sfbase::files_beside_quotes(quotes, files)
 }
 
 ///|

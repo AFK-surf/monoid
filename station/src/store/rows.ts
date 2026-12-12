@@ -260,7 +260,7 @@ export type EntryKind = "message" | "edit";
 export type Quote = { author: string; text: string; comment: string; ts?: string; role?: string; file?: string };
 /// `width`, `height`: a picture's or a film's size as shown; `duration` (ms) and `frames`: a film's length and how many
 /// frames its picture has (sessions/image-size.ts shownFactsSoon), so a page says them before it reads the film.
-export type Attachment = { name: string; path: string; size: number; width?: number; height?: number; thumbhash?: string; duration?: number; frames?: number };
+export type Attachment = { name: string; path: string; size: number; width?: number; height?: number; thumbhash?: string; duration?: number; frames?: number; inlinePreview?: string };
 
 /// One entry of a thread's log (as the archive files hold them, one per line).
 export type EntryRow = {
@@ -554,6 +554,27 @@ export function attachment(a: Json): Attachment {
   return v;
 }
 
+// Raw UTF-8 bytes per post. Only entries carry source. Messages used in lists, histories and prompts
+// keep the ordinary attachment fields. A malformed preview must never discard the file or its neighbours.
+export const INLINE_PREVIEW_BYTES = 16 * 1024;
+export const previewFile = (name: string) => /\.(?:mbui|html?)$/i.test(name);
+export const previewText = (text: string) => text.isWellFormed() && !/[\x00-\x08\x0b\x0e-\x1f\x7f]/.test(text);
+
+export function entryAttachment(author: string, kind: string, letter: unknown): (a: Json) => Attachment {
+  if (author !== "agent" || kind !== "message" || letter != null) return attachment;
+  let left = INLINE_PREVIEW_BYTES;
+  return (a) => {
+    const file = attachment(a);
+    const text = a.inlinePreview;
+    if (typeof text === "string" && file.size > 0 && file.size <= left && previewFile(file.name) &&
+      Buffer.byteLength(text) === file.size && previewText(text)) {
+      file.inlinePreview = text;
+      left -= file.size;
+    }
+    return file;
+  };
+}
+
 export function quote(q: Json): Quote {
   if (!isObj(q) || !isStr(q.author) || !isStr(q.text) || !isStr(q.comment)) throw new Error("quote");
   if (!optional(q.ts, isStr) || !optional(q.role, isStr) || !optional(q.file, isStr)) throw new Error("quote");
@@ -708,7 +729,7 @@ export const toMembership = (r: Json): Membership => ({ thread: r.thread, sessio
 export function entryColumns(e: EntryRow): Json {
   return {
     thread: e.thread, n: e.n, kind: e.kind, target: e.target, ts: e.ts, author_kind: e.authorKind, author: e.author, text: e.text,
-    attachments: jsonList<Attachment>(e.attachments, attachment), quotes: jsonList<Quote>(e.quotes, quote), declared: e.declared,
+    attachments: jsonList<Attachment>(e.attachments, entryAttachment(e.authorKind, e.kind, e.letter)), quotes: jsonList<Quote>(e.quotes, quote), declared: e.declared,
     client: e.client, profile: e.profile, runtime: e.runtime, options: e.options === undefined ? null : JSON.stringify(e.options),
     card: e.card === undefined ? null : JSON.stringify(e.card), at: e.at,
     agent_identity: e.agentIdentity === undefined ? null : JSON.stringify(e.agentIdentity), letter: e.letter === undefined ? null : JSON.stringify(e.letter),
@@ -726,7 +747,7 @@ export function toEntry(r: Json): EntryRow {
   return {
     agentIdentity: parsed(r.agent_identity), thread: r.thread, n: r.n, kind: r.kind === "edit" ? "edit" : "message",
     target: r.target, ts: r.ts, authorKind: authorKind(r.author_kind), author: r.author, text: r.text,
-    attachments: fromJsonList(r.attachments, attachment), quotes: fromJsonList(r.quotes, quote), declared: r.declared,
+    attachments: fromJsonList(r.attachments, entryAttachment(r.author_kind, r.kind, r.letter)), quotes: fromJsonList(r.quotes, quote), declared: r.declared,
     client: r.client, profile: r.profile, runtime: r.runtime ?? null, options: parsed(r.options), card: parsed(r.card), at: r.at,
     ...withLetter(r.letter), ...withChange(r.change), ...withNoticeCode(r.notice), ...withProposal(r.proposal), ...withFromBot(r.from_bot),
   };

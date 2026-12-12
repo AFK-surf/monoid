@@ -595,6 +595,7 @@ fn test_empty_workspace_relieve_low_water_and_real_os_flock(w : World, base : St
     pack_state,
     gc_data,
     now,
+    true,
     state_lock,
     fn(m : String) -> Unit { warns.push(m) },
   )
@@ -610,6 +611,7 @@ fn test_empty_workspace_relieve_low_water_and_real_os_flock(w : World, base : St
     pack_state,
     gc_data,
     now + 60000L,
+    false,
     state_lock,
     fn(m : String) -> Unit { warns.push(m) },
   )
@@ -626,6 +628,7 @@ fn test_empty_workspace_relieve_low_water_and_real_os_flock(w : World, base : St
     host_upkeep::RepoPackState::new(),
     gc_data,
     now + 120000L,
+    false,
     state_lock,
     fn(m : String) -> Unit { warns.push(m) },
   )

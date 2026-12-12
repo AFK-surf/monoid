@@ -82,6 +82,7 @@ export const RUNTIME_KINDS = [
   "kiro",
   "fx",
   "acp",
+  "mar",
 ];
 
 export function resolvePionReader(): string {

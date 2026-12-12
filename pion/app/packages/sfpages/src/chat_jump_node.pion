@@ -314,18 +314,18 @@ fn chat_stand_left(jump : ChatJump, chat : String) -> Unit {
 }
 
 ///|
-/// Which slice of the row `k` of chat `chat`'s message `m` (among the list's rows `rs`) holds what a go-to brings before
-/// the eyes: its last where its ask is what is gone to (`card`); where it is drawn in slices (chat_body_pieces), the one
+/// Which slice of message `m` in row `k` holds what a go-to brings before
+/// the eyes: its last where its ask is what is gone to (`card`); where it is drawn in slices, the one
 /// the passage a quote quoted is in (`passage`), else the one where the `at`th time of `words` is (markdown_piece_with);
 /// its first else.
-fn chat_piece_sought(rs : ChatBodyNow, k : String, m : sfbase::Message, card : Bool, passage : String, words : Array[String], at : Int) -> Int {
+fn chat_piece_sought(rs : ChatBodyNow, k : String, row : ChatBodyRow, m : sfbase::Message, card : Bool, passage : String, words : Array[String], at : Int) -> Int {
   let n = rs.slices(k)
   guard n > 1 else { return 0 }
   if card {
     return n - 1
   }
   guard passage != "" || words.length() > 0 else { return 0 }
-  guard chat_body_pieces(sfbase::Entry::Said(m)) is Some(pieces) else { return 0 }
+  guard row.pieces() is Some(pieces) else { return 0 }
   let b = sf::markdown_piece_with(m.text, m.md, pieces, passage=passage, words=words, at=at)
   if b >= 0 && b < n {
     b
@@ -585,10 +585,10 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     let (first, last, found) = chat_jump_target(rs, target)
     let at = collections::opt_bind(found, fn(k) {
       guard rs.get(k) is Some(row) && row.entry is .Said(m) else { return None }
-      Some((k, m, row.gap))
+      Some((k, m, row))
     })
     match at {
-      Some((k, m, row_gap)) => {
+      Some((k, m, row)) => {
         // When jumping to an external `elsewhere` row whose `"s:<key>"` isn't in this window yet (e.g. many agent
         // replies separate the anchor person message from the external message), step forward one window via
         // `chat.around` before falling back to the anchor row.
@@ -641,14 +641,14 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         } else if back is Some(_) {
           0
         } else if finds {
-          chat_piece_sought(rs, k, m, false, "", find_words_in(chat), find_k())
+          chat_piece_sought(rs, k, row, m, false, "", find_words_in(chat), find_k())
         } else {
-          chat_piece_sought(rs, k, m, card, passage, words, sf::found_all)
+          chat_piece_sought(rs, k, row, m, card, passage, words, sf::found_all)
         }
         // (where it is put, as kept: a message gone to with what is read in it at the list's top, under the bar and its
         // room, the room over its block over that; a slice after its first has none over it)
         let c = signals::untracked(cover)
-        let gap = if pk == 0 { chat_body_gap_room(row_gap, signals::untracked(width)) } else { 0.0 }
+        let gap = if pk == 0 { chat_body_gap_room(row.gap, signals::untracked(width)) } else { 0.0 }
         let off = match back {
           Some(off) => off
           Option::None => sfbase::kept_place_of(signals::untracked(top) - c - gap, c)

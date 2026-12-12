@@ -621,6 +621,8 @@ let nav_key_side : Double = 34.0
 // origin: home.mbt:29:1:39:51
 let home_sheet_at_start : signals::Ref[Bool] = signals::ref_new(false)
 
+let find_at_start : signals::Ref[Option[(String, String)]] = signals::ref_new(Option::None)
+
 // origin: home.mbt:33:1:29:29
 let home_ws_mark : Double = 20.0
 

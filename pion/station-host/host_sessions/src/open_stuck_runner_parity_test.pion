@@ -433,7 +433,7 @@ test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_a
     spec,
     dir,
     "s-open",
-    WarmTurn::{ input: input1, prompt: "again", warm_only: false },
+    WarmTurn::{mar: None, input: input1, prompt: "again", warm_only: false },
     fn() -> Bool { host_runtime::cancelled(retry_stop) },
     fn() -> Bool { false },
     fn() -> String { "run-1" },

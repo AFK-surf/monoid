@@ -109,7 +109,7 @@ test "handover publication: Claude leaves a running turn and its partial result 
     outlived: None, sign_in_expired: None, credential_lease: None,
   }
   let (_, kept, exited) = warm_session_run(
-    slot.stop, slot.leave, WarmTurn::{ input: input, prompt: "", warm_only: false }, agent, slot.told,
+    slot.stop, slot.leave, WarmTurn::{ mar: None, input: input, prompt: "", warm_only: false }, agent, slot.told,
     fn() -> Bool { false }, fn() -> Option[WarmTurn] { None }, fn() -> Unit { slot.box.stop() },
     fn(_ : host_runtime::Mailbox[String]) -> Unit {}, fn() -> Unit {}, fn() -> Bool { true },
   )

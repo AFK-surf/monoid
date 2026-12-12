@@ -313,7 +313,8 @@ fn ClientCore::answer_chat_topic_made(
   self.attention_asked = Map::new()
   // (timed by its parts as `views.ts` times it, `chat.make` whole: a chat's opening says them, `stillfail.ms.*`)
   let make_from = self.spent_begin()
-  let made = self.answer_chat_view(id, topic, host, for_sub=for_sub, attend_session=attend_session)
+  let projection = ChatProjection::{ for_sub, page: None }
+  let made = self.answer_chat_view(id, topic, host, projection=projection, attend_session=attend_session)
   self.spent_end("chat.make", make_from)
   let asked = self.attention_asked
   self.attention_asked = Map::new()
@@ -330,7 +331,7 @@ fn ClientCore::answer_chat_topic_made(
         _ => self.station
       }
       let shape_from = self.spent_begin()
-      let shaped = self.chat_shown_out(if compact { views::compact_chat_json(tabbed) } else { tabbed }, station, host, topic=Some(topic))
+      let shaped = self.chat_shown_out(if compact { views::compact_chat_json(tabbed) } else { tabbed }, station, host, topic=Some(topic), page=projection.page)
       self.spent_end("chat.shape", shape_from)
       Some(protocol::CoreEvent::Value(i, shaped, extra))
     }
@@ -343,7 +344,7 @@ fn ClientCore::answer_chat_view(
   id : Int64,
   topic : protocol::Topic,
   host : TopicHost,
-  for_sub : Bool = true,
+  projection : ChatProjection = ChatProjection::{ for_sub: true, page: None },
   attend_session : Option[String] = None,
 ) -> Option[protocol::CoreEvent] {
   // (what it asks before its page is read: its station, thread and session, its gates, a move, its window)
@@ -372,7 +373,7 @@ fn ClientCore::answer_chat_view(
   }
   // (a chat asked for here, `new:…`: what is known of it here till its station makes it, `#pendingChat`)
   match (th_opt, sess_opt) {
-    (None, Some(key)) if key.starts_with("new:") => return self.answer_pending_chat_topic(id, topic, st, key, host)
+    (None, Some(key)) if key.starts_with("new:") => return self.answer_pending_chat_topic(id, topic, st, key, host, projection)
     _ => ()
   }
   // Validate selector consistency (`thread` vs `session`) and resolve moved destination ONCE,
@@ -412,7 +413,7 @@ fn ClientCore::answer_chat_view(
   self.spent_end("chat.gate", gate_from)
   let sync_from = self.spent_begin()
   let waits = match eff_th {
-    Some(th) => self.prepare_chat_open_sync(id, final_st, th, online, window.weighted, for_sub)
+    Some(th) => self.prepare_chat_open_sync(id, final_st, th, online, window.weighted, projection.for_sub)
     None => None
   }
   self.spent_end("chat.sync", sync_from)
@@ -432,7 +433,7 @@ fn ClientCore::answer_chat_view(
   self.spent_end("chat.entries", entries_from)
   // (a gap its window now shows, at its end: asked for, `cc_chat_gap.pion`)
   match (eff_th, read) {
-    (Some(th), Some(sql::SqlResult::Ok(_))) if for_sub => self.chat_gap_mend(final_st, th, page, online)
+    (Some(th), Some(sql::SqlResult::Ok(_))) if projection.for_sub => self.chat_gap_mend(final_st, th, page, online)
     _ => ()
   }
   let entries = match read {
@@ -556,7 +557,7 @@ fn ClientCore::answer_chat_view(
       let known_read = if thread_read_cell.length() > 0 { thread_read_cell[0].unwrap_or(0) } else { 0 }
       let attend_from = self.spent_begin()
       let final_view = match eff_th {
-        Some(th) if for_sub => self.attend_chat_view(final_st, th, attend_sess, station_styled, known_read, host.now_ms)
+        Some(th) if projection.for_sub => self.attend_chat_view(final_st, th, attend_sess, station_styled, known_read, host.now_ms)
         _ => station_styled
       }
       for pending in settlements {
@@ -569,6 +570,7 @@ fn ClientCore::answer_chat_view(
         ChatOlder::Failed(why) => j_set_field(j_set_field(final_view, "older", base_codec::json_str("failed")), "olderFailed", base_codec::json_str(why))
         ChatOlder::Ready(_) => final_view
       }
+      if projection.for_sub && eff_th is Some(th) { projection.page = Some((page, final_st, th)) }
       return Some(protocol::CoreEvent::Value(id, shown, None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -832,6 +834,7 @@ fn ClientCore::answer_pending_chat_topic(
   st : String,
   key : String,
   host : TopicHost,
+  projection : ChatProjection,
 ) -> Option[protocol::CoreEvent] {
   if !self.page_station_open(st, None) { return Some(protocol::CoreEvent::Waiting(id)) }
   // (one asked for on another station is no chat of this one's)
@@ -855,7 +858,7 @@ fn ClientCore::answer_pending_chat_topic(
         if compact {
           params.push(("compact", base_codec::json_bool(true)))
         }
-        return match self.answer_chat_view(id, protocol::Topic::{ name: "chat", params }, host, attend_session=Some(key)) {
+        return match self.answer_chat_view(id, protocol::Topic::{ name: "chat", params }, host, projection=projection, attend_session=Some(key)) {
           Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, views::chat_made_as(v, made_key), extra))
           other => other
         }
@@ -871,7 +874,7 @@ fn ClientCore::answer_pending_chat_topic(
       if compact {
         params.push(("compact", base_codec::json_bool(true)))
       }
-      match self.answer_chat_view(id, protocol::Topic::{ name: "chat", params }, host, attend_session=Some(key)) {
+      match self.answer_chat_view(id, protocol::Topic::{ name: "chat", params }, host, projection=projection, attend_session=Some(key)) {
         Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, views::chat_made_as(v, made_key), extra))
         other => other
       }

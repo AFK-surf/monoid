@@ -211,7 +211,7 @@ fn pp_strs(v : base_codec::Json) -> Array[String] {
 }
 
 /// `format.RUNTIMES`, in the order they are offered.
-let PP_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp"]
+let PP_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar"]
 
 /// `uses`: what a profile can do (each runtime it runs, and `decision`), and its provider's name and mark.
 fn pp_uses(p : base_codec::Json) -> (Array[String], Option[(String, Option[String])]) {

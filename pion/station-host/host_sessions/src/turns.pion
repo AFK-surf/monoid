@@ -263,7 +263,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
       Some(bin) if bin != "" => {
         let turn_cancel = turn_cancels(dl.spec.runtime)
         let fresh = dl.afresh_note.is_some() || owner.read_back.contains(dl.key)
-        match warm_start(w,s,owner,dl.row,bin,dl.spec,fresh,WarmTurn::{input:dl.input,prompt:dl.prompt,warm_only:false}) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
+        match warm_start(w,s,owner,dl.row,bin,dl.spec,fresh,WarmTurn::{mar: if dl.spec.runtime is Mar { dl.spec.setup_json } else { None }, input:dl.input,prompt:dl.prompt,warm_only:false}) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
         if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
         owner.active.set(dl.key,if turn_cancel { dl.run } else { Running::{..dl.run,stop:owner.warm[dl.key].stop} })
         owner.borrow.sync_local_active(owner)
@@ -282,6 +282,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
     owner.borrow.sync_local_active(owner)
     return Ok(())
   }
+  if dl.spec.runtime is Mar { dl.steer.release(w); return Err("MAR needs the station runner") }
   if dl.spec.runtime is Acp { dl.steer.release(w); return Err("ACP needs the station runner") }
   let box = owner.box
   let key = dl.key
@@ -571,7 +572,7 @@ fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String) -> R
     _ => return Err(NoConversation)
   }
   let rt = text_column(row,"runtime")
-  if rt != "claude" && rt != "codex" { return Err(CannotCompact(runtime_title_of(rt))) }
+  if rt != "claude" && rt != "codex" && rt != "mar" { return Err(CannotCompact(runtime_title_of(rt))) }
   let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) { Ok(p) => p; Err(e) => return Err(Other(e)) }
   Ok((row, cmft_prep))
 }
@@ -793,7 +794,7 @@ fn turn_notice(w : World, db : sql_db::Db, key : String, turn : String, text : S
 fn fallback_reply(db : sql_db::Db, key : String, turn : String, text : String, since : base_codec::Json, at : Int64) -> Result[Unit,sql_db::SqlError] {
   let k = base_codec::json_str(key)
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let row = match t.first("SELECT u.thread FROM turns u JOIN sessions s ON s.key=u.session_key WHERE u.id=?1 AND u.session_key=?2 AND u.ended_at IS NULL AND u.declared IS NULL AND s.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM entries e WHERE e.thread=u.thread AND e.at>=COALESCE(?3,u.started_at) AND e.author_kind='agent' AND e.author=?2)",[base_codec::json_str(turn),k,since])? { Some(r) => r; None => return Ok(()) }
+    let row = match t.first("SELECT u.thread FROM turns u JOIN sessions s ON s.key=u.session_key WHERE u.id=?1 AND u.session_key=?2 AND u.ended_at IS NULL AND u.declared IS NULL AND s.archived_at IS NULL AND s.runtime!='mar' AND NOT EXISTS(SELECT 1 FROM entries e WHERE e.thread=u.thread AND e.at>=COALESCE(?3,u.started_at) AND e.author_kind='agent' AND e.author=?2)",[base_codec::json_str(turn),k,since])? { Some(r) => r; None => return Ok(()) }
     let clipped = if text.length()>16384 { text.slice(0,16384) } else { text }
     let msg = station_store::NewMessage::{thread:row_id(row,"thread")?,ts:None,author_kind:"agent",author:key,agent_identity:None,text:Some("> "+clipped.replace("\n","\n> ")),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
     let _=station_store::insert_message_in_tx(t,msg)?

@@ -730,10 +730,10 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, found : Found
 /// `runLines`: a command to its end (`limit_ms` at most, cancelled by `stop`, its whole group ended on timeout/stop),
 /// what it said line by line (both streams), its exit (-1 a signal/stop, -2 timed out).
 /// (`extra` set in the program's environment beside its PATH)
-fn run_lines(w : World, stop : host_runtime::CancelToken, plan : How, path : String, extra : Array[(String, String)], limit_ms : Int64, on_line : (String) -> Unit) -> (Bool, String, Int) {
+fn run_lines(w : World, stop : host_runtime::CancelToken, plan : How, path : String, extra : Array[(String, String)], limit_ms : Int64, on_line : (String) -> Unit, isolated~ : Bool = false) -> (Bool, String, Int) {
   let os = station_sys::os_name()
   let cwd = run_lines_cwd(os, env_get(w, "TMPDIR"), env_get(w, "TEMP"), env_get(w, "TMP"), station_sys::tmpdir())
-  let opts = proc::SpawnOptions::{ cwd: cwd, env_set: Map::new(), env_unset: [], clear_env: false }
+  let opts = proc::SpawnOptions::{ cwd: cwd, env_set: Map::new(), env_unset: [], clear_env: isolated }
   for kv in extra { opts.env_set.set(kv.0, kv.1) }
   opts.env_set.set("PATH", run_lines_path_for(plan, path, os))
   let argv = [plan.program]
@@ -811,4 +811,21 @@ fn Updates::runtime_ended(self : Updates, w : World, s : Scope, kind : String, f
   self.changed(w)
   // (the station's own update waited for this one)
   self.auto_update(w, s, "a newer release out, waited for a runtime")
+}
+
+// This is a native tool. Keep it out of every install and uninstall plan.
+fn probe_mar(w : World, stop : host_runtime::CancelToken, app : String) -> Option[String] {
+  let env : Array[(String, String)] = []
+  for key in ["STILLFAIL_MAR_BIN", "STILLFAIL_AGENT_RUNTIME_BIN", "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
+    if env_get(w, key) is Some(value) { env.push((key, value)) }
+  }
+  let program = station_drivers::mar_program(env, app + "/station", "/", fn(p : String) -> Bool { fs_exists(w, p) })
+  let plan = How::{ program: program, args: ["--version"].to_imm(), node: None, no_update: None }
+  let (ok, out, _) = run_lines(w, stop, plan, env_get(w, "PATH").unwrap_or(""), station_drivers::mar_env(env), 5000L, fn(_ : String) -> Unit { () }, isolated=true)
+  if !ok { return None }
+  let version = host_upkeep::version_in(out)
+  match version {
+    Some(v) if out.trim() == "agent-runtime " + v + " (protocol=monoid-rpc/1)" => version
+    _ => None
+  }
 }

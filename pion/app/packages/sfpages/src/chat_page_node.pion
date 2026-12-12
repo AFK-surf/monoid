@@ -346,23 +346,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
         }),
         picture: Option::None,
       }
-      // (the workspace in view, else, where none is read yet, the one the chat's station is of)
-      let ws = signals::untracked(fn() {
-        let (now, all, _, _) = sfbase::workspace_in_view(src)
-        match now {
-          Some(w) => Some(w)
-          Option::None =>
-          match utf16::find(r.station, "/") {
-            Some(i) => {
-              let id = utf16::exact_view(r.station, end=i)
-              collections::arr_iter(all).find_first(fn(w) { w.id == id })
-            }
-            None => Option::None
-          }
-        }
-      })
-      // (none read yet at all: the chat's station's workspace by its id alone, so the chat's settings still reach it)
-      let ws = ws.unwrap_or({ id: settings::workspace_of(r.station), name: "", emoji: "", icon: "", email: "" })
+      let ws = signals::untracked(fn() { sfbase::chat_workspace(src, r) })
       let core = Some(sfbase::settings_core(src, ws))
       chat_body_node(o, src, here, fn() {
         match read.get() {

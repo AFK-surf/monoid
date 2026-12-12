@@ -74,15 +74,15 @@ fn keyed_faults(chat : codec::Json, name : String, sending? : Array[sfbase::Loca
               _ => false
             }
           }
-          if !(a.gap == b.gap && a.slices == b.slices && a.entry.id() == b.entry.id() && followed(a.entry) == followed(b.entry)) {
-            faults.push("\{name}: row \{k} otherwise (gap \{a.gap == b.gap}, slices \{a.slices == b.slices}, followed \{followed(a.entry)} \{followed(b.entry)}, \{a.entry.id()} \{b.entry.id()})")
+          if !(a.gap == b.gap && a.slices() == b.slices() && a.entry.id() == b.entry.id() && followed(a.entry) == followed(b.entry)) {
+            faults.push("\{name}: row \{k} otherwise (gap \{a.gap == b.gap}, slices \{a.slices() == b.slices()}, followed \{followed(a.entry)} \{followed(b.entry)}, \{a.entry.id()} \{b.entry.id()})")
           }
         }
         _ => faults.push("\{name}: row \{k} missing")
       }
       // (how many slices each is drawn in, worked out of its JSON alone, as of it read whole)
       let n = (keyed.slices)(k)
-      let want = collections::opt_map_or(collections::ordered_map_get_mapkey(made.rows, k), 1, fn(r) { r.slices })
+      let want = collections::opt_map_or(collections::ordered_map_get_mapkey(made.rows, k), 1, fn(r) { r.slices() })
       if n != want {
         faults.push("\{name}: row \{k} in \{n} slices, \{want} made whole")
       }
@@ -147,7 +147,7 @@ test "a chat's rows by key are its rows made whole" {
       let base = keyed_with(chat, ({ let pairs : Array[(String, codec::Json)] = [("messages", codec::Json::Array(ms))]; collections::ordered_map_from_array(pairs) }))
       // (those in slices in it, and those not: a key each all the same)
       let whole = chat_body_rows(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, sfbase::chat_view_made(base), sfbase::entries_of(sfbase::chat_view_made(base)), [])
-      let slices = fn(k : String) { collections::opt_map_or(collections::ordered_map_get_mapkey(whole.rows, k), 0, fn(r) { r.slices }) }
+      let slices = fn(k : String) { collections::opt_map_or(collections::ordered_map_get_mapkey(whole.rows, k), 0, fn(r) { r.slices() }) }
       if !(slices("m:t9") >= 3 && slices("m:t7") >= 4) { panic("assertion failed at chat_body_keyed_wbtest.mbt:132: \{slices("m:t9")} \{slices("m:t7")}") }
       if !((slices("m:t11"), slices("m:t5"), slices("m:t6")) == (1, 1, 1)) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:133") }
       if !(!collections::arr_iter(whole.keys).any(fn(k) { k.contains("#") })) { panic("assertion failed at chat_body_keyed_wbtest.mbt:134: \{repr_array(collections::arr_map(whole.keys, fn(x) { utf16::debug_quote(x) }))}") }
@@ -414,4 +414,38 @@ test "outbox and message sharing a sent_as key on the same frame never duplicate
   if !(collections::arr_filter(keys3, fn(k) { k == "o:local:1" }).length() == 1) { panic("assert_eq failed at chat_body_keyed_wbtest.mbt:407: missing key after outbox clear: \{repr_array(collections::arr_map(keys3, fn(x) { utf16::debug_quote(x) }))}") }
   if !(match row2 { Option::Some(at) => if ((match at.entry { .Said(_) => true, _ => false })) { true } else { false }, _ => false }) { panic("assertion failed at chat_body_keyed_wbtest.mbt:408: expected Said row during overlap frame") }
   if !(match row3 { Option::Some(at) => if ((match at.entry { .Said(_) => true, _ => false })) { true } else { false }, _ => false }) { panic("assertion failed at chat_body_keyed_wbtest.mbt:409: expected Said row after outbox clear, got None") }
+}
+
+///|
+test "a live message keeps its key when the kind or number of pieces changes" {
+  sfbase::reset()
+  reset()
+  let head = sfbase::chat_view_made(scale_chat(0))
+  let list = keyed_of(scale_chat(1))
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let era = signals::computed(fn(_) { 0 }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:426@stillfail")
+  let rows = chat_body_keyed(kept, era, fn() { head }, sfbase::chat_messages_of(list), sending=fn() { [] })
+  let watch = signals::watch(fn() { })
+  let para = body_para("first")
+  let heading = codec::Json::Array([codec::Json::String("h"), codec::Json::Array([codec::Json::String("first")])])
+  watch.read(fn() {
+    let change = fn(blocks : Array[codec::Json]) {
+      let msg = keyed_with(scale_message(1, "first\n\nlast"), collections::ordered_map_from_array([("md", codec::Json::Array(blocks)), ("said", codec::Json::True)]))
+      list.put(keyed_key(msg), msg)
+      (rows.keys)() |> ignore
+      let row = collections::opt_unwrap((rows.row)("m:t1"))
+      if row.slices() != blocks.length() || (rows.slices)("m:t1") != row.slices() { panic("stale slice count") }
+      row
+    }
+    let a = change([para, body_para("last")])
+    let b = change([heading, body_para("last")])
+    let c = change([heading, para, body_para("last")])
+    if chat_body_row_same(a, b) || collections::opt_unwrap(a.piece(0)).kind != 0 ||
+    collections::opt_unwrap(b.piece(0)).kind != 1 || !collections::opt_unwrap(b.piece(1)).last ||
+    collections::opt_unwrap(c.piece(1)).last || !collections::opt_unwrap(c.piece(2)).last {
+      panic("an edit reused an old piece")
+    }
+  })
+  watch.stop()
+  era.dispose()
 }

@@ -229,7 +229,7 @@ test "parity(handover-recovery): warm runner with unstarted resume turn B after 
   let wjoined : Channel[Bool] = Channel::new(1)
   let wtold : Channel[String] = Channel::new(1)
   let mk_wt = fn(skey : String, tid : String) -> WarmTurn {
-    WarmTurn::{
+    WarmTurn::{mar: None,
       input: RunnerInput::{
         compact: false, data: dir, profile_home: dir, mcp_url: "http://127.0.0.1:0/mcp", credential: "tok",
         model: "", effort: "", instructions: "", skills_dir: None, resume: "",

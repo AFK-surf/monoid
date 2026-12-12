@@ -368,9 +368,9 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     let days = seen.v
     let hover = at.5
     let hold = hover || (at.1 && !sfbase::viewer_moved(key, days))
-    // (only whether it is still catching up changed: nothing of its rows to say again, what comes next told by it)
+    // A hold only affects incoming changes. On release, restore the order only if we published while held.
     if at.0 == said_stamp.v &&
-    hold == said_hold.v &&
+    (hold || !said_hold.v) &&
     at.2 == motion.stint &&
     (!at.3 || motion.had) {
       motion.syncing = at.4

@@ -421,7 +421,7 @@ export async function retuneAgent(deps: SessionDeps, key: string, session: Agent
   const retunes = row && profile && !restart && profile.id === profileNow && session.retune;
   const person = retunes ? await personOf(row, deps) : "";
   const ready = retunes ? await deps.linkSkills(row, person) : "";
-  if (!restart && row && profile && profile.id === profileNow && session.retune?.(await openOptions(row, profile, deps, ready, person))) {
+  if (!restart && row && profile && profile.id === profileNow && await session.retune?.(await openOptions(row, profile, deps, ready, person))) {
     return { runtime, model: (row.model ?? null) as string | null, effort: (row.effort ?? null) as string | null };
   }
   return null;
@@ -881,6 +881,7 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
   }
   // What its chat was opened with (presets.ts): told after the station's own instructions (its folders' skills are in
   // its workspace already).
+  if (row.runtime === "mar" && /^plugin:/i.test(String(row.createdBy ?? row.created_by ?? "").trim())) throw new Error("MAR cannot run an external plugin session");
   const isolated = isolatedOf(deps, row.key);
   const preset = row.cwd || isolated ? null : await presetCopyOf(row.workspace);
   const gitIdentity = person !== "" && deps.gitIdentity ? await deps.gitIdentity(person, row.key) : null;
@@ -904,6 +905,7 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
       ? { mcpServers: await Promise.resolve(deps.mcpServersFor(row.key)).catch(() => []) }
       : {}),
     route: row.key,
+    ...(row.runtime === "mar" ? { hostIsolated: isolated, noLocalTools: isolated } : {}),
     ...(row.runtime === "acp" && (row.noLocalTools === true || isolated) ? { noLocalTools: true } : {}),
     ...(gitIdentity !== null ? { gitIdentity } : {}),
   };
