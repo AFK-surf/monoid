@@ -1821,7 +1821,6 @@ jobs:
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-      - run: bash scripts/git-history.sh main
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
         with: { harness: 'true', manifests: "${{ needs.plan.outputs.branch_manifests }}" }
@@ -1829,10 +1828,9 @@ jobs:
       - run: sudo -n sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: The station's tests, slice ${{ matrix.shard }} of 8
         run: |
-          range='${{ needs.plan.outputs.range }}'
-          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
+          # plan selected the suite. With the part and shard set above, all runs just this slice.
           # (exec: the runner's signal when the job's time is up reaches the check, which says what was still running)
-          if [ "$range" = all ]; then exec sh scripts/check.sh all; else exec sh scripts/check.sh full "$range"; fi
+          exec sh scripts/check.sh all
 
   # The core's tests (client/core-ts/test: scripts/check.sh's core-tests), a slice to a job on a Linux runner of its
   # own, as the station's. In check-linux beside the rest of ts they ran three files at a time on its 4 vCPUs with the
@@ -1856,15 +1854,13 @@ jobs:
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-      - run: bash scripts/git-history.sh main
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
         with: { harness: 'true', manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - name: The core's tests, slice ${{ matrix.shard }} of 3
         run: |
-          range='${{ needs.plan.outputs.range }}'
-          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
-          if [ "$range" = all ]; then exec sh scripts/check.sh all; else exec sh scripts/check.sh full "$range"; fi
+          # plan selected the suite. With the part and shard set above, all runs just this slice.
+          exec sh scripts/check.sh all
 
   # The Pion core's scale gate (pion/client-core/test/pion-scale-gate.test.mjs), a branch's: one job, its corpus taken
   # from the Actions cache main keeps by what it is made of (scale-corpus.yml), made here only where main kept none of
@@ -2105,6 +2101,29 @@ jobs:
           echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
+        with:
+          sparse-checkout: &station-host-paths |
+            .github/actions
+            scripts
+            shared
+            station
+            libs
+            vendor
+            client/shell
+            client/iroh-wasm
+            client/hermes-host
+            client/i18n
+            pion/station-host
+            pion/station
+            pion/station-main
+            pion/station-test-harness
+            pion/cli
+            pion/sched
+            pion/rules
+            pion/base
+            pion/plugin_registry
+            pion/plugin_sdk
+            pion/tools
       - uses: ./.github/actions/node
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -2172,6 +2191,8 @@ jobs:
         with: { fetch-depth: 0 }
       - if: runner.environment != 'self-hosted'
         uses: actions/checkout@v5
+        with:
+          sparse-checkout: *station-host-paths
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
@@ -2249,6 +2270,8 @@ jobs:
         with: { fetch-depth: 0 }
       - if: runner.environment != 'self-hosted'
         uses: actions/checkout@v5
+        with:
+          sparse-checkout: *station-host-paths
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
@@ -2324,6 +2347,8 @@ jobs:
         with: { fetch-depth: 0 }
       - if: runner.environment != 'self-hosted'
         uses: actions/checkout@v5
+        with:
+          sparse-checkout: *station-host-paths
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
